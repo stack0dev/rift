@@ -1,0 +1,5 @@
+A vending machine refuses sales that it could complete. The case from the service log: a bottle of water costs 1.40 and the customer inserted a 2.00 coin, so the change is 0.60. The machine held one 0.50 coin, three 0.20 coins and no 0.10 coins, and refused the sale with `no_change`, although three 0.20 coins make 0.60. A second complaint, from another site with other coin values, is that the machine hands out more coins than it needs to.
+
+The rules are in the comment at the top of `vending.ts`. Make `makeChange`, and with it `sell`, follow them for every machine, whatever coin values it accepts and whatever it holds. Keep the exported names, their parameters and their results as they are. A sample runs with `node --experimental-strip-types --no-warnings main.ts`.
+
+In Rift: the file is `vending.rift`, names are in lower_snake_case (`makeChange` is `make_change`), and the sample runs with `rift run . --entry main.main`. `make_change` returns `Option<List<CoinCount>>`, with `None` when the change cannot be given, and `sell` returns a `SaleResult`: `Sold(Sale)` or `Refused(RefusalReason)`.

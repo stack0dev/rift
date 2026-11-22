@@ -1,0 +1,20 @@
+module main
+import hands
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  for hand in ["AS KS QS JS TS", "9C 9D 4H 4S KD", "AD 2C 3H 4S 5D", "2C 7D 9H JS KD"] {
+    print(hand + ": " + (match hands.evaluate_text(hand) {
+      Some(value) => hands.category_text(value.category) + " " + text_join(list_map<I64, Text>(value.ranks, text_of_int), ",")
+      None => "not a hand"
+    }))
+  }
+  const result = hands.showdown([
+    hands.Player { name: "ana", hand: "9C 9D 4H 4S KD" },
+    hands.Player { name: "ben", hand: "AD 2C 3H 4S 5D" },
+    hands.Player { name: "cho", hand: "KC KD 4C 4D 9S" },
+  ])
+  print(text_join(list_map<List<Text>, Text>(result.places, fn(names: List<Text>) -> Text { return text_join(names, "=") }), " > "))
+}

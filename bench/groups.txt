@@ -1,0 +1,50 @@
+# Which way each measured task leans because of how it was made and ported, for
+# `rift run bench/analysis -- RESULTS --groups bench/groups.txt`. A line is a task, its
+# group, and the reason after `#`. The tasks were written in TypeScript first; several
+# are hard there for a reason that does not exist in Rift, and some lose something in
+# the port. The groups follow the porters' notes.
+#
+#   neutral        the task is the same work in both languages
+#   rift-favored   easier in Rift than in TypeScript
+#   rift-hindered  harder in Rift than in TypeScript
+
+change-config-result         rift-favored   # the Rift starter already returns `Result`, so the checker finds every caller; in TypeScript every throw is found by reading
+change-route-cost            rift-favored   # two roads cannot share one `Cost` value in Rift, so the trap of slowing both directions does not exist
+change-rule-priority         rift-favored   # `Option<I64>` to `I64` makes the checker flag every place, the JSON reader included; the TypeScript cast still compiles
+change-seat-id               rift-favored   # records compare by value, and a record as a map key is refused by the checker; TypeScript compares by identity
+change-shift-times           rift-favored   # a number needs `text_of_int` to go into text, so the checker finds every place that prints a time
+change-ticket-status         rift-favored   # `==` on a union compares by value, and a union cannot be joined to text; TypeScript compiles both and goes wrong
+fix-stock-allocation         rift-favored   # the stock a rejected order keeps is passed on in the code in Rift; in TypeScript it is a change made in place
+fix-search-pagination        rift-favored   # the Rift starter must clamp the slice end by hand three lines above a fault, and the clamp is nearly the fix
+fix-invoice-rounding         rift-favored   # the rounding fault is written out as add 0.5 then floor, where TypeScript hides it in Math.round
+fix-order-transitions        rift-favored   # the fault relies on mutation before a refusal; in Rift the refusal must return the changed order explicitly
+trace-ledger-audit           rift-favored   # the refusal returns a changed ledger where every other refusal returns the unchanged one
+
+trace-build-order            neutral        # the crash is an `Err` from `main`; `rift run --json` gives where it was made, as the TypeScript stack does
+trace-calc-definitions       rift-hindered  # the crash is an internal error that `main` makes again as text, so `rift run --json` gives that place and not where it began; TypeScript prints the stack
+trace-job-queue              neutral        # as trace-build-order
+trace-meter-readings         neutral        # as trace-build-order
+trace-session-report         neutral        # as trace-build-order
+
+fix-quote-cache              neutral        # the cache class is a record in Rift; the faults are the same code
+fix-recurring-dates          neutral        # the same arithmetic in both
+fix-room-free-slots          neutral        # the same comparisons in both
+fix-text-wrap                neutral        # the same text handling in both
+change-expense-money         neutral        # the duplicate key built from text still compiles in both
+change-session-milliseconds  neutral        # plain numbers in both, so neither checker helps
+trace-rate-limit             neutral        # whole numbers in both, and no crash
+trace-statement-match        neutral        # no crash in either language
+
+# The second set. Its author aimed at faults that do not depend on the language.
+fix-card-hands               neutral        # a missing case and two missing orderings, in insertion loops written the same way in both
+fix-league-table             neutral        # an order of comparisons, a missing replace, and an "or" for an "and", the same code in both
+fix-parking-fee              neutral        # boundaries and a limit per period, whole-number arithmetic in both
+fix-vending-change           neutral        # a greedy algorithm where a search is needed, the same loop in both
+change-cost-breakdown        neutral        # the result type changes from a number to a record, and each checker flags the same uses
+change-fx-rate-by-day        neutral        # a new parameter that each checker flags at every call; Rift passes a missing rate on with `?` where TypeScript tests `ok`
+change-library-fine-cap      neutral        # removing `fine_for` breaks the same five places in both
+change-vote-ranking          neutral        # the counting is rewritten in both; the field that goes away is flagged by each checker
+trace-disk-quota             neutral        # the prefix test is written out character by character in both; the program prints FAULT and exits 1 in both, with no stack in either
+trace-points-expiry          neutral        # no crash in either; the fix adds a record to a redemption in both
+trace-share-lots             neutral        # one comparison too many in `split`; FAULT line and exit 1 in both
+trace-sheet-recalc           neutral        # the order of recalculation is wrong in the same loop in both; FAULT line and exit 1 in both

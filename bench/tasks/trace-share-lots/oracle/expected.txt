@@ -1,0 +1,2102 @@
+2: sold HELM 14 proceeds 291004 cost 289702 gain 1302
+3: refused insufficient_shares
+7: sold BOLT 5 proceeds 107915 cost 108415 gain -500
+10: statement ok ACME 42
+15: sold DYNA 39 proceeds 369369 cost 375141 gain -5772
+16: refused insufficient_shares
+18: sold ECHO 12 proceeds 255228 cost 253236 gain 1992
+19: sold CORE 54 proceeds 734508 cost 738234 gain -3726
+21: refused bad_command
+22: statement ok CORE 6
+23: refused insufficient_shares
+24: sold ACME 36 proceeds 279648 cost 287640 gain -7992
+25: sold HELM 89 proceeds 618194 cost 613705 gain 4489
+28: sold DYNA 3 proceeds 28278 cost 28857 gain -579
+29: sold CORE 3 proceeds 40224 cost 41013 gain -789
+31: refused out_of_order
+32: sold FLUX 23 proceeds 502182 cost 499100 gain 3082
+36: sold ECHO 11 proceeds 232562 cost 232133 gain 429
+38: statement ok FLUX 41
+39: statement ok ACME 81
+41: sold ACME 54 proceeds 413424 cost 417820 gain -4396
+42: sold DYNA 27 proceeds 247428 cost 254250 gain -6822
+44: sold FLUX 19 proceeds 417810 cost 410959 gain 6851
+45: refused bad_command
+47: statement ok ACME 79
+49: sold HELM 86 proceeds 581876 cost 615549 gain -33673
+57: refused insufficient_shares
+59: statement ok DYNA 99
+60: sold BOLT 26 proceeds 560508 cost 564824 gain -4316
+61: sold HELM 3 proceeds 20820 cost 21117 gain -297
+62: sold GRID 65 proceeds 1853150 cost 1845600 gain 7550
+63: sold CORE 2 proceeds 27306 cost 27342 gain -36
+66: statement ok ECHO 13
+69: sold HELM 30 proceeds 213720 cost 207192 gain 6528
+72: sold FLUX 50 proceeds 238750 cost 215510 gain 23240
+74: sold ECHO 2 proceeds 21664 cost 21103 gain 561
+75: sold FLUX 45 proceeds 227475 cost 195102 gain 32373
+76: statement ok ACME 79
+78: sold HELM 23 proceeds 156837 cost 157829 gain -992
+82: sold BOLT 58 proceeds 1276058 cost 1258753 gain 17305
+83: sold GRID 50 proceeds 1415950 cost 1414358 gain 1592
+85: sold GRID 30 proceeds 849720 cost 852690 gain -2970
+86: sold CORE 6 proceeds 82134 cost 80771 gain 1363
+87: sold DYNA 30 proceeds 263790 cost 280710 gain -16920
+89: statement ok ACME 109
+90: sold HELM 53 proceeds 362467 cost 362981 gain -514
+91: sold ECHO 51 proceeds 555645 cost 554468 gain 1177
+93: sold ECHO 29 proceeds 317956 cost 317230 gain 726
+94: sold ACME 2 proceeds 14342 cost 15062 gain -720
+95: refused insufficient_shares
+96: sold HELM 10 proceeds 67830 cost 68860 gain -1030
+97: sold DYNA 13 proceeds 113360 cost 121641 gain -8281
+98: sold GRID 20 proceeds 566220 cost 564643 gain 1577
+99: sold FLUX 89 proceeds 445356 cost 388835 gain 56521
+101: sold HELM 1 proceeds 6900 cost 6886 gain 14
+102: sold BOLT 27 proceeds 592272 cost 584955 gain 7317
+104: refused bad_command
+109: sold CORE 31 proceeds 429505 cost 418396 gain 11109
+110: sold DYNA 67 proceeds 563202 cost 604281 gain -41079
+111: sold DYNA 5 proceeds 41940 cost 42275 gain -335
+112: statement ok FLUX 196
+113: sold HELM 77 proceeds 267883 cost 259913 gain 7970
+115: statement ok CORE 28
+116: statement ok BOLT 31
+117: sold ECHO 59 proceeds 642982 cost 643254 gain -272
+118: sold GRID 49 proceeds 1398264 cost 1398411 gain -147
+119: sold BOLT 15 proceeds 327930 cost 325367 gain 2563
+121: sold FLUX 44 proceeds 240152 cost 191966 gain 48186
+122: sold DYNA 3 proceeds 24258 cost 25125 gain -867
+123: sold ACME 55 proceeds 388355 cost 418015 gain -29660
+124: sold GRID 22 proceeds 630916 cost 627858 gain 3058
+127: sold ACME 23 proceeds 158056 cost 175906 gain -17850
+128: sold BOLT 35 proceeds 753515 cost 761541 gain -8026
+129: statement ok GRID 0
+131: statement ok GRID 0
+132: statement ok CORE 62
+133: sold ACME 15 proceeds 104565 cost 111450 gain -6885
+135: sold CORE 39 proceeds 546195 cost 534345 gain 11850
+138: statement ok BOLT 108
+141: sold HELM 77 proceeds 256256 cost 255927 gain 329
+143: sold FLUX 32 proceeds 170976 cost 138496 gain 32480
+144: sold CORE 30 proceeds 83340 cost 83202 gain 138
+146: sold HELM 1 proceeds 100 cost 3152 gain -3052
+148: sold FLUX 9 proceeds 50670 cost 38952 gain 11718
+149: sold BOLT 79 proceeds 1693997 cost 1714683 gain -20686
+150: sold GRID 84 proceeds 2410044 cost 2421264 gain -11220
+151: sold ACME 13 proceeds 91481 cost 96590 gain -5109
+155: sold GRID 20 proceeds 570180 cost 573260 gain -3080
+156: sold BOLT 21 proceeds 445494 cost 452907 gain -7413
+159: sold GRID 13 proceeds 370981 cost 372619 gain -1638
+160: sold CORE 81 proceeds 212787 cost 224645 gain -11858
+161: sold FLUX 67 proceeds 376272 cost 317550 gain 58722
+162: sold HELM 47 proceeds 152891 cost 148144 gain 4747
+163: sold GRID 1 proceeds 28608 cost 28663 gain -55
+164: sold ACME 76 proceeds 509656 cost 520501 gain -10845
+166: sold ECHO 37 proceeds 400747 cost 400718 gain 29
+167: sold CORE 1 proceeds 2692 cost 2773 gain -81
+172: sold ECHO 74 proceeds 815110 cost 805198 gain 9912
+173: statement ok GRID 1
+174: sold ECHO 16 proceeds 171824 cost 172659 gain -835
+175: sold ACME 11 proceeds 75031 cost 76120 gain -1089
+176: statement ok GRID 1
+179: sold GRID 1 proceeds 28687 cost 28663 gain 24
+185: sold ECHO 35 proceeds 391230 cost 376348 gain 14882
+190: sold CORE 3 proceeds 7224 cost 8321 gain -1097
+191: sold ECHO 66 proceeds 722040 cost 724468 gain -2428
+192: sold CORE 19 proceeds 48108 cost 50540 gain -2432
+193: sold BOLT 44 proceeds 939048 cost 930480 gain 8568
+195: sold DYNA 30 proceeds 239130 cost 236063 gain 3067
+196: refused insufficient_shares
+197: sold FLUX 75 proceeds 425025 cost 398439 gain 26586
+198: statement ok HELM 200
+199: sold DYNA 86 proceeds 680690 cost 668655 gain 12035
+200: statement ok FLUX 186
+201: sold ECHO 24 proceeds 269784 cost 264528 gain 5256
+203: refused insufficient_shares
+205: refused bad_command
+206: statement ok DYNA 102
+208: statement ok GRID 58
+209: sold CORE 16 proceeds 36240 cost 39725 gain -3485
+210: sold CORE 5 proceeds 10545 cost 11725 gain -1180
+211: sold BOLT 2 proceeds 43074 cost 42108 gain 966
+212: refused bad_command
+214: sold CORE 1 proceeds 2298 cost 2345 gain -47
+215: sold FLUX 24 proceeds 136128 cost 129358 gain 6770
+217: sold DYNA 50 proceeds 396550 cost 388945 gain 7605
+224: sold DYNA 47 proceeds 395035 cost 363058 gain 31977
+227: statement ok BOLT 162
+230: statement ok BOLT 226
+231: statement ok GRID 181
+233: sold HELM 16 proceeds 41232 cost 25216 gain 16016
+237: statement ok FLUX 181
+240: sold CORE 2 proceeds 5144 cost 4690 gain 454
+241: sold CORE 2 proceeds 5302 cost 4690 gain 612
+242: sold GRID 88 proceeds 2453000 cost 2501240 gain -48240
+244: sold BOLT 44 proceeds 942392 cost 936672 gain 5720
+245: statement ok HELM 264
+249: refused bad_command
+253: refused insufficient_shares
+255: sold BOLT 25 proceeds 540675 cost 531940 gain 8735
+258: sold CORE 1 proceeds 2255 cost 2460 gain -205
+259: sold ECHO 38 proceeds 85462 cost 83767 gain 1695
+265: sold DYNA 23 proceeds 101936 cost 92051 gain 9885
+266: sold ACME 15 proceeds 96345 cost 103896 gain -7551
+268: sold HELM 30 proceeds 85560 cost 46800 gain 38760
+275: sold BOLT 24 proceeds 513072 cost 511895 gain 1177
+278: sold CORE 4 proceeds 9708 cost 9840 gain -132
+282: sold GRID 85 proceeds 2374560 cost 2405134 gain -30574
+284: sold DYNA 17 proceeds 73780 cost 70286 gain 3494
+286: sold FLUX 67 proceeds 361130 cost 392754 gain -31624
+287: sold CORE 2 proceeds 5092 cost 5144 gain -52
+288: sold CORE 1 proceeds 2620 cost 2684 gain -64
+289: sold FLUX 79 proceeds 414039 cost 433905 gain -19866
+290: statement ok BOLT 320
+293: sold CORE 1 proceeds 2779 cost 2684 gain 95
+296: refused bad_command
+297: sold ACME 72 proceeds 433584 cost 490468 gain -56884
+298: sold GRID 2 proceeds 56102 cost 56708 gain -606
+299: sold DYNA 14 proceeds 62328 cost 57883 gain 4445
+300: statement ok DYNA 246
+301: sold ACME 25 proceeds 150825 cost 173661 gain -22836
+305: sold BOLT 23 proceeds 485783 cost 492223 gain -6440
+306: refused bad_command
+308: sold ACME 1 proceeds 6046 cost 7013 gain -967
+310: sold ECHO 31 proceeds 98394 cost 68336 gain 30058
+311: sold HELM 7 proceeds 20265 cost 10822 gain 9443
+312: sold CORE 63 proceeds 165816 cost 180624 gain -14808
+313: statement ok GRID 8
+314: refused bad_command
+316: sold CORE 2 proceeds 5748 cost 5740 gain 8
+317: sold ACME 4 proceeds 24060 cost 28052 gain -3992
+318: sold FLUX 3 proceeds 16827 cost 16179 gain 648
+319: sold FLUX 34 proceeds 183702 cost 187888 gain -4186
+320: sold GRID 3 proceeds 84822 cost 85062 gain -240
+321: statement ok ECHO 727
+322: statement ok CORE 12
+324: sold BOLT 8 proceeds 165808 cost 171208 gain -5400
+325: statement ok BOLT 291
+326: statement ok FLUX 350
+328: statement ok ACME 399
+330: statement ok BOLT 291
+331: statement ok ECHO 727
+333: sold DYNA 72 proceeds 165096 cost 148842 gain 16254
+335: statement ok CORE 12
+336: sold ACME 80 proceeds 487200 cost 540496 gain -53296
+338: sold FLUX 49 proceeds 262199 cost 268079 gain -5880
+339: sold CORE 8 proceeds 21624 cost 22960 gain -1336
+340: statement ok BOLT 298
+341: sold FLUX 77 proceeds 419034 cost 439883 gain -20849
+342: sold ACME 86 proceeds 538102 cost 560080 gain -21978
+343: sold GRID 17 proceeds 480012 cost 479650 gain 362
+345: sold GRID 1 proceeds 28089 cost 28454 gain -365
+347: statement ok GRID 32
+349: sold HELM 62 proceeds 193316 cost 102707 gain 90609
+350: statement ok FLUX 224
+354: refused bad_command
+357: sold ACME 73 proceeds 438073 cost 448410 gain -10337
+359: sold BOLT 7 proceeds 143710 cost 149807 gain -6097
+360: sold DYNA 66 proceeds 158400 cost 136439 gain 21961
+361: refused insufficient_shares
+362: sold ACME 12 proceeds 68868 cost 69354 gain -486
+365: sold GRID 85 proceeds 2393855 cost 2392224 gain 1631
+366: sold HELM 60 proceeds 65040 cost 30420 gain 34620
+368: sold ACME 56 proceeds 321328 cost 321104 gain 224
+369: sold GRID 69 proceeds 1941867 cost 1944162 gain -2295
+375: sold HELM 61 proceeds 74847 cost 30927 gain 43920
+376: sold GRID 23 proceeds 650325 cost 646875 gain 3450
+380: sold HELM 45 proceeds 64395 cost 24281 gain 40114
+381: refused bad_command
+382: sold ECHO 13 proceeds 45253 cost 28657 gain 16596
+383: sold DYNA 81 proceeds 176256 cost 170172 gain 6084
+384: sold CORE 42 proceeds 76524 cost 108618 gain -32094
+385: sold HELM 35 proceeds 47880 cost 19798 gain 28082
+388: sold HELM 1 proceeds 1188 cost 565 gain 623
+390: sold CORE 56 proceeds 105448 cost 102326 gain 3122
+391: statement ok FLUX 299
+392: sold BOLT 81 proceeds 1669248 cost 1746731 gain -77483
+395: refused out_of_order
+397: sold DYNA 21 proceeds 44646 cost 44320 gain 326
+398: sold BOLT 30 proceeds 610770 cost 645884 gain -35114
+399: statement ok DYNA 624
+400: statement ok HELM 1066
+401: sold ACME 51 proceeds 282387 cost 300594 gain -18207
+403: refused bad_command
+405: statement ok CORE 140
+407: sold ACME 31 proceeds 169043 cost 185194 gain -16151
+408: sold BOLT 12 proceeds 248064 cost 256920 gain -8856
+414: statement ok GRID 4
+415: sold HELM 24 proceeds 23496 cost 13576 gain 9920
+418: sold ECHO 30 proceeds 105690 cost 66176 gain 39514
+419: sold CORE 21 proceeds 30996 cost 35847 gain -4851
+421: statement ok CORE 199
+422: sold BOLT 7 proceeds 146881 cost 149870 gain -2989
+423: sold CORE 70 proceeds 84840 cost 113792 gain -28952
+424: refused bad_command
+429: statement ok ACME 166
+430: sold HELM 31 proceeds 28985 cost 17724 gain 11261
+434: sold BOLT 55 proceeds 1184205 cost 1184659 gain -454
+436: refused bad_command
+437: sold GRID 20 proceeds 297000 cost 287166 gain 9834
+440: statement ok DYNA 728
+441: sold HELM 77 proceeds 50204 cost 57917 gain -7713
+442: sold CORE 12 proceeds 17940 cost 18636 gain -696
+443: sold ECHO 90 proceeds 343080 cost 198720 gain 144360
+444: sold ECHO 43 proceeds 151618 cost 94944 gain 56674
+445: sold HELM 32 proceeds 18496 cost 25034 gain -6538
+449: sold ECHO 5 proceeds 18960 cost 11040 gain 7920
+451: sold ACME 6 proceeds 33462 cost 35844 gain -2382
+452: sold CORE 5 proceeds 8835 cost 7765 gain 1070
+454: sold ACME 8 proceeds 43784 cost 45640 gain -1856
+457: sold GRID 69 proceeds 989874 cost 1004930 gain -15056
+459: sold GRID 28 proceeds 410676 cost 405398 gain 5278
+460: statement ok GRID 115
+461: refused bad_command
+465: statement ok BOLT 211
+467: sold CORE 88 proceeds 154176 cost 130616 gain 23560
+468: sold HELM 61 proceeds 9089 cost 47722 gain -38633
+471: refused out_of_order
+474: sold FLUX 27 proceeds 34236 cost 30720 gain 3516
+475: sold GRID 80 proceeds 1178240 cost 1154680 gain 23560
+477: sold CORE 7 proceeds 13209 cost 10115 gain 3094
+480: sold GRID 6 proceeds 89838 cost 87294 gain 2544
+481: sold ECHO 58 proceeds 204972 cost 130489 gain 74483
+484: statement ok HELM 973
+485: sold FLUX 45 proceeds 5220 cost 10240 gain -5020
+487: refused insufficient_shares
+488: sold CORE 46 proceeds 94162 cost 76765 gain 17397
+489: statement ok ECHO 714
+491: statement ok ECHO 714
+492: sold CORE 45 proceeds 90720 cost 84248 gain 6472
+493: statement ok ACME 174
+494: sold ACME 46 proceeds 258566 cost 250056 gain 8510
+495: sold ACME 28 proceeds 150920 cost 152978 gain -2058
+496: sold GRID 27 proceeds 406458 cost 392823 gain 13635
+497: refused out_of_order
+500: sold BOLT 47 proceeds 1003168 cost 1014083 gain -10915
+503: sold HELM 18 proceeds 3006 cost 14082 gain -11076
+506: refused out_of_order
+507: sold ECHO 61 proceeds 215269 cost 138128 gain 77141
+508: statement ok GRID 52
+512: sold ACME 27 proceeds 160380 cost 148662 gain 11718
+514: sold DYNA 75 proceeds 156375 cost 158288 gain -1913
+516: statement ok DYNA 950
+517: sold FLUX 75 proceeds 34125 cost 17067 gain 17058
+518: refused bad_command
+519: sold BOLT 29 proceeds 623993 cost 625037 gain -1044
+520: sold FLUX 56 proceeds 11144 cost 12743 gain -1599
+522: sold FLUX 72 proceeds 35568 cost 16384 gain 19184
+523: sold DYNA 78 proceeds 166608 cost 166756 gain -148
+524: sold ECHO 27 proceeds 85833 cost 61138 gain 24695
+530: sold BOLT 78 proceeds 1687608 cost 1656128 gain 31480
+531: sold ECHO 22 proceeds 68728 cost 49816 gain 18912
+534: sold DYNA 67 proceeds 159795 cost 140788 gain 19007
+535: sold BOLT 87 proceeds 1892163 cost 1855040 gain 37123
+537: refused bad_command
+538: sold GRID 13 proceeds 200811 cost 193581 gain 7230
+539: sold ECHO 74 proceeds 217560 cost 167566 gain 49994
+542: sold HELM 59 proceeds 21358 cost 46681 gain -25323
+543: sold FLUX 36 proceeds 21600 cost 8192 gain 13408
+546: sold ECHO 43 proceeds 131752 cost 97369 gain 34383
+548: statement ok FLUX 11145
+549: sold DYNA 39 proceeds 90597 cost 83150 gain 7447
+550: sold BOLT 31 proceeds 680109 cost 661788 gain 18321
+551: sold GRID 42 proceeds 661290 cost 628857 gain 32433
+554: sold DYNA 74 proceeds 198468 cost 174492 gain 23976
+556: sold HELM 26 proceeds 6760 cost 21848 gain -15088
+557: sold DYNA 9 proceeds 23256 cost 21222 gain 2034
+559: sold ACME 39 proceeds 238641 cost 218078 gain 20563
+561: statement ok CORE 519
+562: refused insufficient_shares
+563: sold HELM 8 proceeds 5464 cost 6722 gain -1258
+564: refused bad_command
+566: sold BOLT 32 proceeds 708800 cost 699455 gain 9345
+567: sold CORE 73 proceeds 22703 cost 37084 gain -14381
+569: sold GRID 12 proceeds 189300 cost 182760 gain 6540
+570: refused insufficient_shares
+572: sold GRID 1 proceeds 15610 cost 15230 gain 380
+577: sold HELM 59 proceeds 54988 cost 49580 gain 5408
+578: sold FLUX 7 proceeds 4830 cost 1592 gain 3238
+580: sold DYNA 80 proceeds 203440 cost 188190 gain 15250
+581: refused out_of_order
+582: sold BOLT 3 proceeds 65844 cost 66129 gain -285
+584: sold HELM 41 proceeds 42312 cost 34454 gain 7858
+587: sold CORE 8 proceeds 1720 cost 812 gain 908
+588: sold CORE 52 proceeds 2600 cost 5283 gain -2683
+589: statement ok FLUX 11171
+590: sold ECHO 25 proceeds 87200 cost 56610 gain 30590
+591: statement ok HELM 900
+592: statement ok DYNA 762
+594: sold DYNA 41 proceeds 99261 cost 91728 gain 7533
+595: sold CORE 54 proceeds 2700 cost 5486 gain -2786
+596: refused bad_command
+598: refused bad_command
+600: refused bad_command
+603: sold CORE 49 proceeds 8036 cost 4978 gain 3058
+604: sold CORE 71 proceeds 22507 cost 7213 gain 15294
+605: sold CORE 62 proceeds 10168 cost 6299 gain 3869
+606: sold BOLT 11 proceeds 242451 cost 242473 gain -22
+607: statement ok ECHO 620
+608: sold GRID 5 proceeds 79645 cost 76150 gain 3495
+609: sold BOLT 2 proceeds 44328 cost 44086 gain 242
+611: sold DYNA 71 proceeds 160531 cost 162732 gain -2201
+613: statement ok FLUX 11171
+615: sold BOLT 41 proceeds 917129 cost 901747 gain 15382
+618: statement ok DYNA 690
+623: refused out_of_order
+624: statement ok GRID 109
+627: sold GRID 12 proceeds 195564 cost 184372 gain 11192
+628: sold ECHO 8 proceeds 6600 cost 3623 gain 2977
+630: statement ok CORE 2154
+631: sold ECHO 17 proceeds 17867 cost 7699 gain 10168
+635: sold BOLT 40 proceeds 897160 cost 868280 gain 28880
+636: sold DYNA 7 proceeds 14056 cost 13629 gain 427
+638: sold ACME 55 proceeds 180730 cost 159462 gain 21268
+639: statement ok DYNA 683
+646: refused out_of_order
+650: statement ok GRID 117
+651: refused insufficient_shares
+652: statement ok CORE 2170
+653: sold FLUX 75 proceeds 76500 cost 17067 gain 59433
+658: sold ACME 27 proceeds 92610 cost 76423 gain 16187
+661: statement ok CORE 2225
+662: statement ok DYNA 838
+663: statement ok BOLT 61
+667: statement ok HELM 1104
+668: statement ok HELM 1104
+670: sold CORE 14 proceeds 7882 cost 1422 gain 6460
+672: statement ok ECHO 3275
+674: statement ok FLUX 11203
+675: statement ok HELM 1153
+676: sold FLUX 51 proceeds 40035 cost 11605 gain 28430
+677: sold ACME 41 proceeds 86428 cost 57881 gain 28547
+678: sold DYNA 29 proceeds 48488 cost 56463 gain -7975
+680: sold HELM 34 proceeds 45152 cost 28571 gain 16581
+684: refused out_of_order
+685: sold GRID 72 proceeds 1211328 cost 1133640 gain 77688
+688: statement ok FLUX 11166
+689: refused bad_command
+693: sold HELM 33 proceeds 44055 cost 27806 gain 16249
+698: sold BOLT 52 proceeds 240552 cost 225752 gain 14800
+699: sold CORE 40 proceeds 32640 cost 4064 gain 28576
+703: sold ACME 31 proceeds 80786 cost 43670 gain 37116
+708: sold ACME 14 proceeds 39032 cost 20479 gain 18553
+709: statement ok CORE 2247
+711: sold FLUX 9 proceeds 7434 cost 2048 gain 5386
+713: statement ok FLUX 11273
+716: sold ACME 27 proceeds 61776 cost 41505 gain 20271
+719: sold BOLT 2 proceeds 8784 cost 8682 gain 102
+722: sold ECHO 71 proceeds 62409 cost 32155 gain 30254
+723: sold BOLT 83 proceeds 376156 cost 365241 gain 10915
+725: sold FLUX 5 proceeds 4930 cost 1137 gain 3793
+727: sold FLUX 32 proceeds 32448 cost 7282 gain 25166
+730: sold BOLT 32 proceeds 135488 cost 143789 gain -8301
+731: statement ok DYNA 911
+732: statement ok DYNA 911
+734: sold BOLT 15 proceeds 60225 cost 67401 gain -7176
+735: sold GRID 38 proceeds 636994 cost 617630 gain 19364
+739: sold HELM 35 proceeds 44415 cost 32060 gain 12355
+742: sold HELM 73 proceeds 84023 cost 66868 gain 17155
+745: refused bad_command
+747: sold FLUX 55 proceeds 30195 cost 12516 gain 17679
+749: statement ok HELM 1039
+751: sold FLUX 71 proceeds 60208 cost 16158 gain 44050
+752: sold HELM 13 proceeds 14482 cost 11908 gain 2574
+757: statement ok HELM 1026
+759: refused insufficient_shares
+763: statement ok CORE 2325
+765: sold BOLT 69 proceeds 276414 cost 310851 gain -34437
+766: statement ok BOLT 328
+767: sold FLUX 64 proceeds 61632 cost 14565 gain 47067
+771: sold DYNA 26 proceeds 44798 cost 50622 gain -5824
+774: refused insufficient_shares
+775: refused insufficient_shares
+777: statement ok CORE 2325
+779: statement ok HELM 1075
+781: refused bad_command
+782: sold FLUX 44 proceeds 51040 cost 10013 gain 41027
+783: sold ECHO 27 proceeds 19332 cost 6114 gain 13218
+785: sold GRID 15 proceeds 249930 cost 250335 gain -405
+790: statement ok ECHO 6713
+793: sold ECHO 24 proceeds 23784 cost 5434 gain 18350
+794: sold FLUX 75 proceeds 81600 cost 15595 gain 66005
+795: statement ok ACME 1558
+800: sold CORE 48 proceeds 22272 cost 1625 gain 20647
+801: sold BOLT 19 proceeds 77178 cost 85694 gain -8516
+803: refused insufficient_shares
+805: statement ok FLUX 11285
+810: sold CORE 86 proceeds 49536 cost 2912 gain 46624
+811: sold CORE 83 proceeds 36852 cost 2811 gain 34041
+813: sold HELM 65 proceeds 72020 cost 60626 gain 11394
+816: sold FLUX 4 proceeds 3988 cost 806 gain 3182
+818: sold FLUX 76 proceeds 58064 cost 15330 gain 42734
+820: refused bad_command
+821: sold FLUX 1 proceeds 560 cost 201 gain 359
+823: sold FLUX 31 proceeds 26350 cost 6253 gain 20097
+824: sold FLUX 51 proceeds 49164 cost 10287 gain 38877
+825: statement ok FLUX 11215
+826: sold CORE 20 proceeds 4320 cost 677 gain 3643
+828: statement ok HELM 1135
+829: statement ok GRID 409
+830: sold DYNA 70 proceeds 129500 cost 150473 gain -20973
+833: refused out_of_order
+836: sold BOLT 78 proceeds 309426 cost 350167 gain -40741
+839: sold BOLT 34 proceeds 127092 cost 152116 gain -25024
+840: sold GRID 25 proceeds 412650 cost 423565 gain -10915
+842: sold DYNA 11 proceeds 19217 cost 24420 gain -5203
+843: sold FLUX 13 proceeds 10114 cost 2622 gain 7492
+850: refused insufficient_shares
+851: sold GRID 74 proceeds 1232988 cost 1259062 gain -26074
+852: sold GRID 32 proceeds 533984 cost 545689 gain -11705
+853: statement ok ECHO 6728
+854: sold HELM 18 proceeds 18864 cost 17657 gain 1207
+857: statement ok DYNA 1200
+859: sold ECHO 53 proceeds 35139 cost 12001 gain 23138
+861: sold ACME 48 proceeds 84096 cost 73788 gain 10308
+862: sold CORE 57 proceeds 27759 cost 1930 gain 25829
+864: statement ok ACME 1655
+867: sold ACME 36 proceeds 65880 cost 55341 gain 10539
+868: sold FLUX 81 proceeds 68364 cost 16339 gain 52025
+869: statement ok BOLT 521
+872: sold ACME 61 proceeds 112301 cost 93772 gain 18529
+875: sold GRID 43 proceeds 701932 cost 735901 gain -33969
+880: sold HELM 32 proceeds 29344 cost 32128 gain -2784
+881: sold FLUX 23 proceeds 18354 cost 4639 gain 13715
+884: refused bad_command
+885: sold FLUX 14 proceeds 10948 cost 2824 gain 8124
+888: sold GRID 20 proceeds 319720 cost 340860 gain -21140
+889: statement ok GRID 462
+891: statement ok FLUX 11477
+892: statement ok BOLT 601
+895: sold HELM 81 proceeds 76059 cost 81324 gain -5265
+898: sold ACME 43 proceeds 86559 cost 66103 gain 20456
+899: sold DYNA 87 proceeds 162168 cost 175546 gain -13378
+903: sold ACME 85 proceeds 183175 cost 131038 gain 52137
+905: sold DYNA 56 proceeds 113960 cost 113064 gain 896
+906: sold BOLT 59 proceeds 260780 cost 263966 gain -3186
+908: sold FLUX 77 proceeds 71918 cost 15532 gain 56386
+910: refused bad_command
+912: refused insufficient_shares
+915: sold ECHO 65 proceeds 52130 cost 14719 gain 37411
+917: refused insufficient_shares
+918: statement ok ACME 1505
+919: sold BOLT 88 proceeds 415096 cost 384416 gain 30680
+920: sold HELM 47 proceeds 31819 cost 47188 gain -15369
+924: sold FLUX 70 proceeds 78890 cost 14120 gain 64770
+925: sold CORE 64 proceeds 60288 cost 2167 gain 58121
+929: sold ECHO 40 proceeds 33240 cost 9058 gain 24182
+932: sold DYNA 17 proceeds 850 cost 6885 gain -6035
+934: refused bad_command
+935: refused bad_command
+938: sold ECHO 18 proceeds 19854 cost 4076 gain 15778
+939: statement ok CORE 7211
+940: sold ECHO 23 proceeds 31257 cost 5208 gain 26049
+941: statement ok CORE 7211
+943: sold ECHO 30 proceeds 45300 cost 6793 gain 38507
+944: sold HELM 76 proceeds 58900 cost 78836 gain -19936
+945: statement ok HELM 1025
+946: sold CORE 67 proceeds 77854 cost 2269 gain 75585
+949: refused bad_command
+952: statement ok GRID 588
+955: statement ok GRID 588
+956: sold BOLT 22 proceeds 103642 cost 85719 gain 17923
+957: sold GRID 35 proceeds 539875 cost 596227 gain -56352
+959: sold CORE 61 proceeds 79910 cost 2066 gain 77844
+960: sold CORE 75 proceeds 83325 cost 2540 gain 80785
+962: statement ok CORE 7061
+963: sold DYNA 65 proceeds 3250 cost 26325 gain -23075
+964: sold GRID 44 proceeds 667172 cost 737660 gain -70488
+965: statement ok BOLT 536
+967: statement ok ACME 1607
+968: sold BOLT 89 proceeds 420703 cost 352018 gain 68685
+969: sold ACME 7 proceeds 15946 cost 11173 gain 4773
+970: sold ECHO 46 proceeds 78844 cost 10415 gain 68429
+973: sold CORE 41 proceeds 58343 cost 1388 gain 56955
+974: sold ECHO 42 proceeds 64008 cost 9504 gain 54504
+979: statement ok ECHO 6703
+980: sold DYNA 19 proceeds 950 cost 7695 gain -6745
+981: sold GRID 36 proceeds 551016 cost 605377 gain -54361
+984: sold HELM 8 proceeds 11392 cost 8317 gain 3075
+985: sold GRID 45 proceeds 677430 cost 753948 gain -76518
+988: sold ACME 58 proceeds 161878 cost 92301 gain 69577
+990: sold ACME 79 proceeds 233366 cost 125630 gain 107736
+991: refused bad_command
+992: sold BOLT 62 proceeds 307706 cost 236565 gain 71141
+993: sold ECHO 4 proceeds 5724 cost 905 gain 4819
+994: sold DYNA 88 proceeds 4400 cost 36496 gain -32096
+996: sold GRID 46 proceeds 714564 cost 761550 gain -46986
+998: sold BOLT 46 proceeds 227792 cost 178992 gain 48800
+999: sold FLUX 51 proceeds 42075 cost 10287 gain 31788
+1000: sold ECHO 59 proceeds 89444 cost 13352 gain 76092
+1001: statement ok ECHO 6640
+1004: sold BOLT 54 proceeds 254178 cost 215688 gain 38490
+1005: refused out_of_order
+1006: sold GRID 72 proceeds 1134072 cost 1183896 gain -49824
+1007: sold FLUX 16 proceeds 18320 cost 3227 gain 15093
+1008: sold FLUX 74 proceeds 76220 cost 14927 gain 61293
+1010: statement ok BOLT 285
+1011: statement ok BOLT 285
+1012: refused insufficient_shares
+1013: sold BOLT 50 proceeds 251250 cost 203748 gain 47502
+1014: sold ECHO 3 proceeds 5286 cost 679 gain 4607
+1015: sold GRID 90 proceeds 1430820 cost 1492126 gain -61306
+1016: sold ECHO 90 proceeds 165870 cost 19378 gain 146492
+1018: sold BOLT 76 proceeds 405004 cost 311337 gain 93667
+1019: sold GRID 19 proceeds 304190 cost 311342 gain -7152
+1020: statement ok CORE 7142
+1026: refused bad_command
+1027: sold HELM 3 proceeds 5178 cost 3480 gain 1698
+1028: statement ok BOLT 232
+1029: sold CORE 85 proceeds 80835 cost 2879 gain 77956
+1031: sold CORE 83 proceeds 101177 cost 2812 gain 98365
+1032: sold FLUX 44 proceeds 58344 cost 8876 gain 49468
+1039: sold BOLT 15 proceeds 87075 cost 62235 gain 24840
+1041: sold HELM 49 proceeds 11711 cost 22866 gain -11155
+1042: refused out_of_order
+1043: statement ok GRID 452
+1045: sold FLUX 11 proceeds 14553 cost 2219 gain 12334
+1046: sold HELM 62 proceeds 3100 cost 28933 gain -25833
+1048: statement ok BOLT 272
+1049: refused bad_command
+1051: sold HELM 34 proceeds 8806 cost 15866 gain -7060
+1053: sold GRID 6 proceeds 94728 cost 98418 gain -3690
+1054: sold CORE 90 proceeds 151560 cost 3049 gain 148511
+1055: sold HELM 51 proceeds 26673 cost 23800 gain 2873
+1056: sold DYNA 90 proceeds 39780 cost 38718 gain 1062
+1058: sold ECHO 37 proceeds 63566 cost 7947 gain 55619
+1059: refused bad_command
+1063: sold HELM 56 proceeds 22792 cost 25517 gain -2725
+1067: sold GRID 57 proceeds 921006 cost 929895 gain -8889
+1068: sold HELM 50 proceeds 11550 cost 21616 gain -10066
+1070: sold FLUX 68 proceeds 84524 cost 13717 gain 70807
+1071: sold BOLT 35 proceeds 183995 cost 145215 gain 38780
+1074: statement ok GRID 497
+1075: sold GRID 72 proceeds 1148616 cost 1145184 gain 3432
+1077: sold ACME 11 proceeds 34848 cost 17492 gain 17356
+1079: statement ok FLUX 11366
+1080: sold CORE 84 proceeds 138936 cost 2845 gain 136091
+1082: sold ACME 54 proceeds 167076 cost 85874 gain 81202
+1085: sold HELM 82 proceeds 58138 cost 29148 gain 28990
+1086: sold ACME 56 proceeds 159712 cost 89054 gain 70658
+1087: refused insufficient_shares
+1088: sold ECHO 62 proceeds 93558 cost 13318 gain 80240
+1089: sold FLUX 53 proceeds 62010 cost 10691 gain 51319
+1092: sold ECHO 54 proceeds 83106 cost 11599 gain 71507
+1093: refused insufficient_shares
+1094: sold CORE 89 proceeds 156818 cost 3015 gain 153803
+1102: refused insufficient_shares
+1106: statement ok BOLT 559
+1107: sold HELM 6 proceeds 4632 cost 1222 gain 3410
+1108: sold GRID 13 proceeds 206128 cost 206063 gain 65
+1109: sold ACME 67 proceeds 251384 cost 103626 gain 147758
+1115: sold ECHO 1 proceeds 1701 cost 214 gain 1487
+1120: sold DYNA 89 proceeds 59541 cost 38288 gain 21253
+1121: sold CORE 83 proceeds 149732 cost 2724 gain 147008
+1125: sold HELM 31 proceeds 16492 cost 3296 gain 13196
+1126: sold ACME 48 proceeds 177936 cost 73284 gain 104652
+1127: statement ok FLUX 11399
+1128: sold BOLT 36 proceeds 202068 cost 156804 gain 45264
+1129: sold GRID 77 proceeds 1173403 cost 1201879 gain -28476
+1130: sold BOLT 16 proceeds 87744 cost 70224 gain 17520
+1132: refused insufficient_shares
+1133: sold FLUX 50 proceeds 20250 cost 10086 gain 10164
+1135: sold ECHO 21 proceeds 33705 cost 4511 gain 29194
+1137: sold CORE 55 proceeds 102685 cost 1629 gain 101056
+1139: sold ECHO 67 proceeds 117384 cost 14463 gain 102921
+1140: statement ok CORE 6732
+1142: sold ACME 14 proceeds 55846 cost 21374 gain 34472
+1144: sold FLUX 71 proceeds 21513 cost 14322 gain 7191
+1145: refused insufficient_shares
+1150: statement ok GRID 627
+1154: sold CORE 85 proceeds 114665 cost 2519 gain 112146
+1155: sold DYNA 42 proceeds 43512 cost 18068 gain 25444
+1157: statement ok CORE 6711
+1159: sold ECHO 14 proceeds 28364 cost 3061 gain 25303
+1167: sold FLUX 73 proceeds 4161 cost 14726 gain -10565
+1172: refused bad_command
+1173: sold GRID 19 proceeds 287527 cost 287831 gain -304
+1174: sold BOLT 79 proceeds 411274 cost 391079 gain 20195
+1176: statement ok DYNA 5639
+1177: sold HELM 35 proceeds 16800 cost 3721 gain 13079
+1180: statement ok ACME 1684
+1185: sold DYNA 52 proceeds 33644 cost 22371 gain 11273
+1187: statement ok HELM 3393
+1188: statement ok ACME 3368
+1190: refused bad_command
+1192: sold DYNA 24 proceeds 9048 cost 10693 gain -1645
+1194: statement ok ECHO 6676
+1196: refused bad_command
+1197: statement ok ECHO 6676
+1198: statement ok FLUX 11484
+1199: sold CORE 41 proceeds 37556 cost 1215 gain 36341
+1200: refused insufficient_shares
+1202: sold ECHO 58 proceeds 102892 cost 12684 gain 90208
+1206: sold BOLT 69 proceeds 357144 cost 371169 gain -14025
+1209: statement ok DYNA 5733
+1211: statement ok ECHO 6666
+1212: statement ok DYNA 5733
+1218: statement ok ACME 3402
+1219: sold BOLT 33 proceeds 175428 cost 184932 gain -9504
+1221: sold FLUX 83 proceeds 11620 cost 16743 gain -5123
+1222: statement ok ECHO 6695
+1226: sold CORE 5 proceeds 6785 cost 148 gain 6637
+1228: statement ok DYNA 5868
+1230: sold CORE 52 proceeds 76492 cost 1541 gain 74951
+1231: statement ok DYNA 5868
+1232: sold GRID 47 proceeds 721920 cost 710791 gain 11129
+1233: statement ok ACME 3402
+1237: sold FLUX 14 proceeds 700 cost 2824 gain -2124
+1238: refused insufficient_shares
+1241: refused bad_command
+1243: statement ok CORE 6882
+1245: sold GRID 8 proceeds 120808 cost 120384 gain 424
+1246: statement ok DYNA 5948
+1247: statement ok CORE 6882
+1249: sold ACME 80 proceeds 145040 cost 61070 gain 83970
+1250: sold ACME 53 proceeds 104251 cost 41253 gain 62998
+1260: sold DYNA 75 proceeds 3750 cost 35736 gain -31986
+1261: sold ECHO 53 proceeds 102396 cost 11591 gain 90805
+1262: refused out_of_order
+1265: statement ok CORE 6961
+1269: sold GRID 13 proceeds 196742 cost 195624 gain 1118
+1271: statement ok HELM 10805
+1272: sold ECHO 29 proceeds 52635 cost 6342 gain 46293
+1273: sold ECHO 35 proceeds 55370 cost 7654 gain 47716
+1275: sold ACME 62 proceeds 117862 cost 49026 gain 68836
+1279: sold ACME 65 proceeds 132795 cost 51399 gain 81396
+1282: sold ECHO 4 proceeds 7660 cost 874 gain 6786
+1283: sold DYNA 51 proceeds 2550 cost 23205 gain -20655
+1286: sold BOLT 81 proceeds 408159 cost 443501 gain -35342
+1289: statement ok FLUX 11728
+1292: sold HELM 27 proceeds 5535 cost 957 gain 4578
+1295: statement ok HELM 10873
+1297: sold FLUX 66 proceeds 11418 cost 13314 gain -1896
+1298: statement ok DYNA 5933
+1300: statement ok CORE 7050
+1302: statement ok ACME 3389
+1305: sold HELM 35 proceeds 1750 cost 1241 gain 509
+1307: sold ECHO 49 proceeds 108437 cost 10716 gain 97721
+1308: statement ok FLUX 11759
+1309: sold HELM 10 proceeds 500 cost 354 gain 146
+1312: sold ECHO 16 proceeds 40240 cost 3499 gain 36741
+1321: statement ok FLUX 11759
+1331: statement ok ACME 3504
+1333: sold CORE 26 proceeds 40456 cost 770 gain 39686
+1338: sold CORE 36 proceeds 53640 cost 1066 gain 52574
+1339: statement ok ECHO 6842
+1340: statement ok HELM 11023
+1342: sold ECHO 37 proceeds 99493 cost 8092 gain 91401
+1346: statement ok BOLT 591
+1347: sold ACME 5 proceeds 10580 cost 3953 gain 6627
+1348: statement ok HELM 11036
+1349: sold GRID 38 proceeds 603896 cost 578544 gain 25352
+1350: sold DYNA 4 proceeds 2492 cost 1820 gain 672
+1351: statement ok BOLT 591
+1354: statement ok FLUX 11759
+1355: sold BOLT 21 proceeds 107058 cost 115101 gain -8043
+1359: sold DYNA 59 proceeds 26019 cost 27525 gain -1506
+1360: refused bad_command
+1362: statement ok GRID 957
+1367: sold ECHO 63 proceeds 168273 cost 13779 gain 154494
+1371: statement ok FLUX 11850
+1372: sold GRID 1 proceeds 16049 cost 15272 gain 777
+1377: sold GRID 50 proceeds 819700 cost 766540 gain 53160
+1383: sold DYNA 55 proceeds 16610 cost 25773 gain -9163
+1384: sold ECHO 83 proceeds 256719 cost 18153 gain 238566
+1385: sold BOLT 11 proceeds 57211 cost 60291 gain -3080
+1387: sold FLUX 85 proceeds 4250 cost 17147 gain -12897
+1388: sold CORE 4 proceeds 7864 cost 118 gain 7746
+1392: sold GRID 75 proceeds 1222275 cost 1187442 gain 34833
+1395: sold BOLT 78 proceeds 394992 cost 420679 gain -25687
+1396: sold ACME 44 proceeds 49764 cost 34793 gain 14971
+1397: sold GRID 84 proceeds 1351392 cost 1337085 gain 14307
+1400: sold ECHO 87 proceeds 266742 cost 19028 gain 247714
+1403: refused bad_command
+1404: statement ok CORE 7361
+1406: sold HELM 48 proceeds 38256 cost 1315 gain 36941
+1407: sold BOLT 12 proceeds 61776 cost 65435 gain -3659
+1408: sold FLUX 56 proceeds 17080 cost 11297 gain 5783
+1410: sold FLUX 40 proceeds 5720 cost 8069 gain -2349
+1413: sold ECHO 73 proceeds 264698 cost 17148 gain 247550
+1416: statement ok ACME 3951
+1417: sold DYNA 59 proceeds 12390 cost 27647 gain -15257
+1418: sold DYNA 15 proceeds 3945 cost 7029 gain -3084
+1419: sold ECHO 77 proceeds 284592 cost 19173 gain 265419
+1421: sold ACME 57 proceeds 78090 cost 45073 gain 33017
+1422: statement ok DYNA 5973
+1424: sold DYNA 3 proceeds 1680 cost 1405 gain 275
+1425: sold CORE 83 proceeds 189240 cost 2460 gain 186780
+1427: statement ok BOLT 641
+1428: statement ok FLUX 11718
+1432: sold FLUX 69 proceeds 41538 cost 13919 gain 27619
+1433: statement ok GRID 998
+1435: statement ok GRID 998
+1436: statement ok BOLT 641
+1439: sold DYNA 69 proceeds 15180 cost 32333 gain -17153
+1440: sold GRID 12 proceeds 201000 cost 190284 gain 10716
+1441: sold FLUX 84 proceeds 42756 cost 16946 gain 25810
+1442: statement ok ECHO 6564
+1444: sold CORE 82 proceeds 168756 cost 2430 gain 166326
+1446: sold ECHO 1 proceeds 4090 cost 249 gain 3841
+1448: sold BOLT 7 proceeds 36778 cost 37954 gain -1176
+1449: sold ECHO 86 proceeds 335658 cost 21414 gain 314244
+1452: sold FLUX 77 proceeds 40040 cost 15597 gain 24443
+1453: statement ok ACME 3894
+1454: refused bad_command
+1456: sold ECHO 74 proceeds 285122 cost 18426 gain 266696
+1457: sold GRID 27 proceeds 451737 cost 425493 gain 26244
+1459: sold ACME 82 proceeds 112258 cost 64907 gain 47351
+1460: statement ok DYNA 5974
+1462: statement ok ACME 3812
+1464: refused bad_command
+1466: refused out_of_order
+1468: sold DYNA 27 proceeds 9666 cost 12652 gain -2986
+1471: sold BOLT 56 proceeds 142856 cost 151816 gain -8960
+1472: statement ok GRID 959
+1473: statement ok ACME 3888
+1475: sold HELM 63 proceeds 67221 cost 1071 gain 66150
+1478: sold CORE 84 proceeds 192276 cost 2490 gain 189786
+1479: statement ok ECHO 6426
+1480: refused bad_command
+1486: sold ACME 2 proceeds 3492 cost 1585 gain 1907
+1489: sold FLUX 51 proceeds 32334 cost 10685 gain 21649
+1490: sold FLUX 63 proceeds 28161 cost 13199 gain 14962
+1494: sold ECHO 5 proceeds 19620 cost 1292 gain 18328
+1496: sold GRID 14 proceeds 236222 cost 220626 gain 15596
+1497: sold BOLT 60 proceeds 166920 cost 164160 gain 2760
+1499: sold ECHO 74 proceeds 293558 cost 20172 gain 273386
+1503: refused out_of_order
+1505: sold BOLT 57 proceeds 27531 cost 31332 gain -3801
+1506: sold HELM 57 proceeds 23997 cost 969 gain 23028
+1507: sold BOLT 7 proceeds 4186 cost 3847 gain 339
+1509: sold CORE 8 proceeds 20320 cost 237 gain 20083
+1510: sold ACME 35 proceeds 55370 cost 27746 gain 27624
+1513: statement ok FLUX 11691
+1515: sold HELM 1 proceeds 100 cost 17 gain 83
+1516: statement ok ECHO 6468
+1518: sold HELM 21 proceeds 9954 cost 347 gain 9607
+1524: sold GRID 45 proceeds 751995 cost 710639 gain 41356
+1525: sold GRID 13 proceeds 220571 cost 205556 gain 15015
+1526: sold BOLT 56 proceeds 58744 cost 30783 gain 27961
+1529: statement ok ECHO 6546
+1530: sold GRID 68 proceeds 1150832 cost 1060477 gain 90355
+1531: sold FLUX 26 proceeds 32916 cost 5447 gain 27469
+1532: statement ok BOLT 6576
+1533: refused out_of_order
+1537: sold CORE 1 proceeds 2880 cost 29 gain 2851
+1538: statement ok BOLT 6576
+1539: sold HELM 5 proceeds 1395 cost 36 gain 1359
+1545: sold FLUX 84 proceeds 91560 cost 17599 gain 73961
+1546: sold FLUX 79 proceeds 70468 cost 16552 gain 53916
+1547: sold DYNA 71 proceeds 124534 cost 33271 gain 91263
+1549: statement ok DYNA 6110
+1550: sold BOLT 11 proceeds 13849 cost 6046 gain 7803
+1553: sold BOLT 35 proceeds 35035 cost 19239 gain 15796
+1554: sold FLUX 42 proceeds 42546 cost 8799 gain 33747
+1555: sold ECHO 57 proceeds 262257 cost 15538 gain 246719
+1556: sold ACME 43 proceeds 81614 cost 33137 gain 48477
+1557: sold BOLT 52 proceeds 63440 cost 28584 gain 34856
+1560: sold DYNA 62 proceeds 121210 cost 28830 gain 92380
+1561: refused insufficient_shares
+1562: statement ok BOLT 6519
+1565: sold FLUX 78 proceeds 43056 cost 16342 gain 26714
+1568: sold ACME 22 proceeds 40348 cost 16692 gain 23656
+1569: refused bad_command
+1577: sold ACME 26 proceeds 48854 cost 19728 gain 29126
+1579: statement ok ACME 4034
+1580: sold ECHO 60 proceeds 267480 cost 16940 gain 250540
+1581: refused bad_command
+1582: sold FLUX 44 proceeds 2200 cost 9219 gain -7019
+1583: statement ok ECHO 6618
+1585: sold CORE 25 proceeds 74425 cost 742 gain 73683
+1586: sold FLUX 70 proceeds 3500 cost 14666 gain -11166
+1587: sold FLUX 64 proceeds 3200 cost 13409 gain -10209
+1589: sold FLUX 64 proceeds 4096 cost 13409 gain -9313
+1590: statement ok ECHO 6618
+1592: sold HELM 44 proceeds 2200 cost 317 gain 1883
+1595: sold DYNA 4 proceeds 9256 cost 1792 gain 7464
+1596: refused insufficient_shares
+1597: sold CORE 72 proceeds 208440 cost 1749 gain 206691
+1599: statement ok ECHO 6618
+1600: sold CORE 6 proceeds 18354 cost 131 gain 18223
+1601: statement ok FLUX 11449
+1606: sold HELM 56 proceeds 12320 cost 404 gain 11916
+1607: statement ok ACME 4124
+1609: refused bad_command
+1612: statement ok CORE 7348
+1615: sold BOLT 11 proceeds 13926 cost 6046 gain 7880
+1616: sold GRID 18 proceeds 285606 cost 279414 gain 6192
+1617: statement ok FLUX 11545
+1618: sold HELM 64 proceeds 20480 cost 462 gain 20018
+1625: refused insufficient_shares
+1626: statement ok CORE 7348
+1627: statement ok FLUX 11545
+1630: statement ok HELM 11302
+1632: sold GRID 70 proceeds 1085630 cost 1073674 gain 11956
+1633: sold DYNA 15 proceeds 34500 cost 6723 gain 27777
+1635: refused out_of_order
+1636: refused bad_command
+1638: statement ok HELM 11302
+1639: statement ok HELM 11302
+1640: statement ok ACME 4177
+1641: sold DYNA 71 proceeds 163726 cost 31822 gain 131904
+1646: sold GRID 86 proceeds 1316574 cost 1310571 gain 6003
+1650: refused bad_command
+1651: sold FLUX 76 proceeds 3800 cost 15923 gain -12123
+1652: sold FLUX 44 proceeds 2596 cost 9219 gain -6623
+1657: sold GRID 34 proceeds 524280 cost 504424 gain 19856
+1658: sold ECHO 30 proceeds 125400 cost 8709 gain 116691
+1659: sold ACME 89 proceeds 188858 cost 72461 gain 116397
+1661: sold CORE 75 proceeds 227850 cost 1645 gain 226205
+1665: sold ACME 15 proceeds 32640 cost 12176 gain 20464
+1667: sold DYNA 63 proceeds 146160 cost 28237 gain 117923
+1668: statement ok FLUX 11530
+1669: sold CORE 63 proceeds 184842 cost 1381 gain 183461
+1672: sold DYNA 87 proceeds 186354 cost 38994 gain 147360
+1673: statement ok HELM 11304
+1674: sold FLUX 1 proceeds 50 cost 209 gain -159
+1675: sold DYNA 41 proceeds 80360 cost 19082 gain 61278
+1676: sold ACME 80 proceeds 174720 cost 65336 gain 109384
+1680: refused bad_command
+1681: sold FLUX 79 proceeds 3950 cost 16552 gain -12602
+1682: sold GRID 47 proceeds 720745 cost 704012 gain 16733
+1683: sold DYNA 78 proceeds 142272 cost 39546 gain 102726
+1684: statement ok ACME 4169
+1686: sold GRID 3 proceeds 46545 cost 45516 gain 1029
+1687: sold ACME 75 proceeds 159825 cost 65707 gain 94118
+1689: sold BOLT 78 proceeds 75114 cost 42877 gain 32237
+1690: sold ECHO 34 proceeds 154156 cost 9870 gain 144286
+1691: sold CORE 65 proceeds 176865 cost 1425 gain 175440
+1692: sold ACME 14 proceeds 28462 cost 13027 gain 15435
+1693: statement ok GRID 1241
+1694: sold HELM 16 proceeds 3632 cost 115 gain 3517
+1698: statement ok HELM 11288
+1699: sold DYNA 6 proceeds 11622 cost 3042 gain 8580
+1701: sold ECHO 90 proceeds 390420 cost 26127 gain 364293
+1706: sold ECHO 53 proceeds 239560 cost 15386 gain 224174
+1707: statement ok BOLT 6649
+1712: sold HELM 53 proceeds 2650 cost 383 gain 2267
+1717: sold ECHO 30 proceeds 145680 cost 8709 gain 136971
+1718: sold CORE 18 proceeds 50526 cost 394 gain 50132
+1723: sold CORE 23 proceeds 65711 cost 504 gain 65207
+1727: sold GRID 72 proceeds 1133928 cost 1091214 gain 42714
+1728: sold DYNA 39 proceeds 79131 cost 19773 gain 59358
+1729: sold GRID 24 proceeds 382032 cost 363192 gain 18840
+1733: sold HELM 73 proceeds 11753 cost 528 gain 11225
+1735: sold FLUX 52 proceeds 48672 cost 10895 gain 37777
+1736: sold CORE 18 proceeds 45180 cost 394 gain 44786
+1737: sold ACME 89 proceeds 189926 cost 103175 gain 86751
+1739: sold ECHO 54 proceeds 259740 cost 15676 gain 244064
+1740: statement ok FLUX 11607
+1741: refused insufficient_shares
+1742: sold ECHO 35 proceeds 177975 cost 10161 gain 167814
+1743: sold FLUX 54 proceeds 38826 cost 11314 gain 27512
+1746: statement ok CORE 7251
+1747: sold GRID 25 proceeds 407825 cost 379642 gain 28183
+1748: sold HELM 20 proceeds 1000 cost 145 gain 855
+1749: sold DYNA 37 proceeds 78810 cost 18759 gain 60051
+1752: sold BOLT 61 proceeds 53436 cost 33532 gain 19904
+1753: statement ok BOLT 6642
+1755: sold FLUX 13 proceeds 7865 cost 2723 gain 5142
+1756: sold ECHO 32 proceeds 163392 cost 9290 gain 154102
+1758: statement ok BOLT 6642
+1759: refused bad_command
+1761: sold ACME 19 proceeds 40812 cost 22515 gain 18297
+1764: sold FLUX 5 proceeds 2730 cost 1047 gain 1683
+1765: refused bad_command
+1767: sold GRID 58 proceeds 916284 cost 883910 gain 32374
+1768: sold HELM 8 proceeds 400 cost 58 gain 342
+1769: sold BOLT 26 proceeds 24700 cost 14292 gain 10408
+1775: sold DYNA 59 proceeds 143783 cost 29913 gain 113870
+1776: sold FLUX 22 proceeds 9614 cost 4609 gain 5005
+1777: sold GRID 83 proceeds 1330241 cost 1283669 gain 46572
+1780: sold BOLT 42 proceeds 46620 cost 23088 gain 23532
+1781: statement ok HELM 11444
+1782: sold FLUX 84 proceeds 36120 cost 17600 gain 18520
+1783: sold GRID 54 proceeds 868374 cost 853809 gain 14565
+1785: statement ok FLUX 11431
+1787: sold FLUX 26 proceeds 17134 cost 5447 gain 11687
+1788: sold BOLT 79 proceeds 74102 cost 43428 gain 30674
+1789: sold CORE 88 proceeds 199760 cost 1930 gain 197830
+1794: statement ok BOLT 6581
+1795: refused bad_command
+1796: sold GRID 74 proceeds 1189624 cost 1170155 gain 19469
+1797: sold BOLT 52 proceeds 47112 cost 28585 gain 18527
+1798: sold GRID 81 proceeds 1313577 cost 1314571 gain -994
+1800: statement ok CORE 7211
+1802: sold GRID 69 proceeds 1110624 cost 1126677 gain -16053
+1803: sold BOLT 66 proceeds 59202 cost 37060 gain 22142
+1805: sold CORE 21 proceeds 50463 cost 460 gain 50003
+1806: sold ACME 87 proceeds 170781 cost 110458 gain 60323
+1807: sold ACME 69 proceeds 134343 cost 78366 gain 55977
+1808: statement ok ACME 4213
+1809: statement ok DYNA 6087
+1810: sold ACME 70 proceeds 133980 cost 78064 gain 55916
+1811: refused insufficient_shares
+1816: statement ok CORE 7190
+1817: sold ACME 33 proceeds 54516 cost 37273 gain 17243
+1818: sold GRID 59 proceeds 940578 cost 995173 gain -54595
+1819: refused bad_command
+1820: sold ECHO 23 proceeds 111228 cost 7178 gain 104050
+1822: sold CORE 75 proceeds 188700 cost 1645 gain 187055
+1823: statement ok ACME 4110
+1826: sold ECHO 49 proceeds 236131 cost 15978 gain 220153
+1827: sold GRID 72 proceeds 1126440 cost 1222221 gain -95781
+1829: statement ok ACME 4113
+1830: sold ECHO 84 proceeds 429744 cost 27392 gain 402352
+1832: refused insufficient_shares
+1833: sold FLUX 74 proceeds 71632 cost 15505 gain 56127
+1835: sold BOLT 8 proceeds 8552 cost 4515 gain 4037
+1836: sold HELM 71 proceeds 34364 cost 1391 gain 32973
+1840: sold BOLT 39 proceeds 48087 cost 22011 gain 26076
+1841: sold HELM 84 proceeds 23688 cost 2053 gain 21635
+1842: sold ACME 90 proceeds 192960 cost 101755 gain 91205
+1843: sold FLUX 79 proceeds 94800 cost 16553 gain 78247
+1844: sold BOLT 88 proceeds 120560 cost 49667 gain 70893
+1845: sold GRID 22 proceeds 348876 cost 367246 gain -18370
+1847: sold BOLT 86 proceeds 124700 cost 48538 gain 76162
+1848: refused out_of_order
+1851: sold BOLT 12 proceeds 16260 cost 6772 gain 9488
+1853: statement ok FLUX 11452
+1857: sold ACME 41 proceeds 97088 cost 46674 gain 50414
+1858: sold ECHO 79 proceeds 416725 cost 25762 gain 390963
+1859: sold BOLT 43 proceeds 62565 cost 24269 gain 38296
+1862: sold BOLT 57 proceeds 95817 cost 32171 gain 63646
+1863: sold FLUX 33 proceeds 46992 cost 6914 gain 40078
+1866: sold GRID 32 proceeds 517472 cost 532448 gain -14976
+1869: statement ok BOLT 6344
+1871: sold ACME 25 proceeds 64325 cost 28850 gain 35475
+1873: sold ACME 33 proceeds 90849 cost 38082 gain 52767
+1874: statement ok FLUX 11419
+1876: statement ok FLUX 11419
+1880: sold GRID 16 proceeds 260192 cost 266792 gain -6600
+1881: statement ok BOLT 6442
+1890: sold ECHO 29 proceeds 149727 cost 9456 gain 140271
+1894: sold FLUX 62 proceeds 102610 cost 12992 gain 89618
+1896: statement ok CORE 7163
+1899: sold FLUX 50 proceeds 73150 cost 10477 gain 62673
+1900: sold FLUX 45 proceeds 59220 cost 9429 gain 49791
+1901: sold CORE 40 proceeds 97800 cost 877 gain 96923
+1902: refused bad_command
+1903: sold DYNA 41 proceeds 96268 cost 20787 gain 75481
+1906: sold BOLT 1 proceeds 2057 cost 564 gain 1493
+1907: sold FLUX 82 proceeds 92250 cost 17217 gain 75033
+1908: sold HELM 13 proceeds 4173 cost 317 gain 3856
+1909: refused bad_command
+1911: sold ECHO 29 proceeds 156861 cost 9457 gain 147404
+1914: statement ok ACME 3997
+1915: sold BOLT 46 proceeds 89240 cost 25962 gain 63278
+1919: sold BOLT 65 proceeds 133185 cost 36686 gain 96499
+1920: sold CORE 68 proceeds 165648 cost 1492 gain 164156
+1922: statement ok FLUX 11343
+1923: sold CORE 65 proceeds 152620 cost 1426 gain 151194
+1924: sold ECHO 41 proceeds 220703 cost 13370 gain 207333
+1925: refused bad_command
+1927: sold HELM 66 proceeds 35508 cost 1489 gain 34019
+1928: statement ok CORE 6990
+1929: refused bad_command
+1930: sold DYNA 32 proceeds 79712 cost 16224 gain 63488
+1932: refused bad_command
+1936: statement ok ECHO 6568
+1939: sold ECHO 6 proceeds 31476 cost 1956 gain 29520
+1942: refused bad_command
+1943: refused insufficient_shares
+1944: sold BOLT 58 proceeds 114376 cost 32736 gain 81640
+1945: statement ok GRID 977
+1947: sold GRID 11 proceeds 176165 cost 183810 gain -7645
+1948: sold BOLT 14 proceeds 28420 cost 7901 gain 20519
+1951: refused bad_command
+1953: statement ok HELM 11561
+1956: sold CORE 60 proceeds 170100 cost 1317 gain 168783
+1958: sold ECHO 90 proceeds 483750 cost 29349 gain 454401
+1959: sold FLUX 25 proceeds 20875 cost 5448 gain 15427
+1962: sold CORE 78 proceeds 180882 cost 1712 gain 179170
+1964: sold FLUX 36 proceeds 38772 cost 7845 gain 30927
+1965: sold DYNA 33 proceeds 70455 cost 16343 gain 54112
+1966: sold HELM 76 proceeds 11476 cost 498 gain 10978
+1967: sold GRID 54 proceeds 871020 cost 898801 gain -27781
+1969: refused insufficient_shares
+1970: sold FLUX 14 proceeds 18382 cost 3050 gain 15332
+1971: sold ECHO 11 proceeds 60599 cost 3587 gain 57012
+1972: sold FLUX 6 proceeds 7458 cost 1307 gain 6151
+1977: sold DYNA 22 proceeds 53812 cost 10766 gain 43046
+1980: sold ECHO 16 proceeds 90432 cost 5217 gain 85215
+1981: sold GRID 12 proceeds 191700 cost 198816 gain -7116
+1985: sold CORE 47 proceeds 106267 cost 1032 gain 105235
+1989: sold BOLT 71 proceeds 107494 cost 40075 gain 67419
+1990: sold DYNA 26 proceeds 56810 cost 12724 gain 44086
+1991: sold ACME 22 proceeds 55374 cost 25388 gain 29986
+1994: statement ok ECHO 6535
+1995: sold HELM 58 proceeds 16646 cost 380 gain 16266
+1996: sold HELM 54 proceeds 28188 cost 354 gain 27834
+1998: sold ECHO 29 proceeds 158891 cost 9457 gain 149434
+1999: sold GRID 41 proceeds 652064 cost 674338 gain -22274
+2000: statement ok DYNA 6532
+2001: sold DYNA 3 proceeds 6351 cost 1468 gain 4883
+2002: sold HELM 32 proceeds 13696 cost 210 gain 13486
+2004: sold ACME 3 proceeds 8262 cost 3462 gain 4800
+2012: sold HELM 11 proceeds 5401 cost 72 gain 5329
+2014: statement ok HELM 11393
+2015: statement ok DYNA 6529
+2017: sold FLUX 65 proceeds 113360 cost 14164 gain 99196
+2019: sold DYNA 60 proceeds 123180 cost 29365 gain 93815
+2023: sold ACME 31 proceeds 76229 cost 35774 gain 40455
+2024: sold DYNA 76 proceeds 153140 cost 36412 gain 116728
+2025: refused out_of_order
+2027: sold FLUX 14 proceeds 19446 cost 3050 gain 16396
+2028: statement ok GRID 2912
+2029: sold CORE 47 proceeds 86527 cost 902 gain 85625
+2030: refused insufficient_shares
+2031: sold BOLT 84 proceeds 95760 cost 48062 gain 47698
+2035: sold GRID 33 proceeds 195063 cost 179773 gain 15290
+2037: refused insufficient_shares
+2039: refused insufficient_shares
+2040: sold CORE 23 proceeds 49197 cost 76 gain 49121
+2041: sold CORE 50 proceeds 116250 cost 166 gain 116084
+2045: refused out_of_order
+2046: sold BOLT 90 proceeds 89280 cost 51392 gain 37888
+2052: sold DYNA 35 proceeds 75005 cost 14854 gain 60151
+2054: statement ok ECHO 6528
+2056: sold ACME 21 proceeds 53214 cost 24234 gain 28980
+2057: statement ok ECHO 6528
+2059: sold GRID 70 proceeds 381150 cost 381336 gain -186
+2060: sold DYNA 59 proceeds 117233 cost 25039 gain 92194
+2061: statement ok BOLT 6401
+2062: statement ok CORE 7242
+2066: statement ok CORE 7242
+2069: sold HELM 32 proceeds 7392 cost 210 gain 7182
+2071: sold GRID 55 proceeds 302940 cost 297447 gain 5493
+2073: refused insufficient_shares
+2076: statement ok CORE 7242
+2080: statement ok GRID 2934
+2081: sold ACME 76 proceeds 184072 cost 93759 gain 90313
+2083: sold DYNA 43 proceeds 88494 cost 18249 gain 70245
+2089: statement ok BOLT 6546
+2091: statement ok BOLT 6546
+2092: statement ok GRID 3012
+2093: refused insufficient_shares
+2097: statement ok CORE 7322
+2098: refused insufficient_shares
+2099: sold DYNA 21 proceeds 47628 cost 8912 gain 38716
+2103: sold ACME 27 proceeds 68337 cost 33026 gain 35311
+2105: statement ok ECHO 6675
+2108: statement ok ECHO 6729
+2111: sold CORE 21 proceeds 64113 cost 70 gain 64043
+2112: refused bad_command
+2113: statement ok GRID 3012
+2114: sold ACME 40 proceeds 104360 cost 47920 gain 56440
+2116: sold HELM 18 proceeds 9828 cost 119 gain 9709
+2118: sold BOLT 29 proceeds 48952 cost 15532 gain 33420
+2121: sold ACME 6 proceeds 17022 cost 7188 gain 9834
+2122: statement ok GRID 3012
+2123: refused bad_command
+2124: sold DYNA 73 proceeds 179799 cost 30991 gain 148808
+2125: sold ACME 23 proceeds 59570 cost 24056 gain 35514
+2126: statement ok HELM 11608
+2131: sold GRID 44 proceeds 247280 cost 236397 gain 10883
+2132: sold GRID 9 proceeds 49122 cost 48354 gain 768
+2134: sold BOLT 14 proceeds 22106 cost 7498 gain 14608
+2135: sold FLUX 55 proceeds 40590 cost 11985 gain 28605
+2136: refused bad_command
+2137: sold GRID 11 proceeds 57068 cost 59099 gain -2031
+2138: sold HELM 75 proceeds 26775 cost 2025 gain 24750
+2139: sold CORE 56 proceeds 187320 cost 186 gain 187134
+2140: sold FLUX 85 proceeds 40035 cost 18523 gain 21512
+2141: sold DYNA 27 proceeds 65799 cost 11464 gain 54335
+2143: sold ACME 77 proceeds 203742 cost 80003 gain 123739
+2144: refused insufficient_shares
+2146: sold GRID 54 proceeds 278748 cost 290124 gain -11376
+2150: statement ok ECHO 6770
+2152: sold HELM 58 proceeds 9164 cost 1566 gain 7598
+2153: refused bad_command
+2154: refused insufficient_shares
+2158: sold CORE 69 proceeds 238050 cost 230 gain 237820
+2159: sold HELM 65 proceeds 3250 cost 1755 gain 1495
+2163: sold CORE 70 proceeds 254660 cost 233 gain 254427
+2164: statement ok ACME 4550
+2165: sold FLUX 18 proceeds 10980 cost 3922 gain 7058
+2168: statement ok ECHO 6770
+2170: refused bad_command
+2172: sold BOLT 45 proceeds 75690 cost 24102 gain 51588
+2174: refused bad_command
+2177: sold ECHO 56 proceeds 312592 cost 18262 gain 294330
+2178: sold BOLT 29 proceeds 40513 cost 15532 gain 24981
+2182: sold DYNA 38 proceeds 96976 cost 16134 gain 80842
+2183: sold ECHO 37 proceeds 197765 cost 12066 gain 185699
+2185: refused insufficient_shares
+2187: sold GRID 85 proceeds 406980 cost 456231 gain -49251
+2188: sold DYNA 89 proceeds 231934 cost 38613 gain 193321
+2189: sold HELM 64 proceeds 3200 cost 1728 gain 1472
+2190: sold CORE 69 proceeds 220386 cost 230 gain 220156
+2191: statement ok ECHO 6775
+2192: sold ACME 14 proceeds 29330 cost 14546 gain 14784
+2195: refused bad_command
+2196: sold ACME 23 proceeds 48001 cost 24747 gain 23254
+2198: sold CORE 84 proceeds 246456 cost 280 gain 246176
+2200: sold ECHO 86 proceeds 422690 cost 28046 gain 394644
+2204: statement ok CORE 7046
+2206: sold CORE 56 proceeds 154840 cost 186 gain 154654
+2210: sold ACME 64 proceeds 125696 cost 66686 gain 59010
+2214: statement ok BOLT 6720
+2215: statement ok CORE 7079
+2216: sold CORE 7 proceeds 22841 cost 23 gain 22818
+2219: statement ok GRID 2835
+2220: sold HELM 64 proceeds 12480 cost 1728 gain 10752
+2222: sold CORE 21 proceeds 70539 cost 70 gain 70469
+2225: statement ok BOLT 6761
+2226: sold HELM 80 proceeds 38880 cost 2160 gain 36720
+2228: sold CORE 78 proceeds 281892 cost 260 gain 281632
+2229: sold FLUX 42 proceeds 38598 cost 9152 gain 29446
+2230: sold ECHO 78 proceeds 387348 cost 25437 gain 361911
+2232: statement ok FLUX 11455
+2234: sold ACME 9 proceeds 18207 cost 9171 gain 9036
+2236: refused insufficient_shares
+2237: statement ok ECHO 6713
+2240: statement ok ACME 4656
+2241: sold HELM 27 proceeds 11637 cost 729 gain 10908
+2249: refused insufficient_shares
+2252: statement ok HELM 11272
+2257: sold GRID 47 proceeds 198998 cost 250901 gain -51903
+2258: refused bad_command
+2259: sold FLUX 5 proceeds 2210 cost 1089 gain 1121
+2260: statement ok ACME 4656
+2261: refused insufficient_shares
+2263: refused bad_command
+2264: sold GRID 4 proceeds 16636 cost 21353 gain -4717
+2267: refused bad_command
+2269: statement ok BOLT 6902
+2270: sold BOLT 27 proceeds 59292 cost 14461 gain 44831
+2272: sold GRID 63 proceeds 257040 cost 334470 gain -77430
+2273: sold HELM 22 proceeds 14718 cost 594 gain 14124
+2274: sold HELM 10 proceeds 7740 cost 270 gain 7470
+2275: refused bad_command
+2276: statement ok DYNA 6429
+2277: sold HELM 68 proceeds 52292 cost 2822 gain 49470
+2278: sold GRID 65 proceeds 249340 cost 344586 gain -95246
+2279: statement ok DYNA 6429
+2280: sold DYNA 15 proceeds 30015 cost 6732 gain 23283
+2281: statement ok FLUX 11567
+2282: sold FLUX 14 proceeds 7280 cost 3050 gain 4230
+2283: sold FLUX 77 proceeds 40425 cost 16780 gain 23645
+2284: sold GRID 36 proceeds 140832 cost 190848 gain -50016
+2287: statement ok DYNA 6414
+2290: sold DYNA 20 proceeds 45460 cost 8976 gain 36484
+2291: statement ok CORE 7172
+2295: statement ok DYNA 6471
+2298: statement ok FLUX 11476
+2302: sold HELM 62 proceeds 60636 cost 3782 gain 56854
+2303: sold GRID 28 proceeds 30436 cost 49479 gain -19043
+2305: statement ok BOLT 6909
+2307: sold ECHO 51 proceeds 274635 cost 16978 gain 257657
+2308: sold DYNA 90 proceeds 182430 cost 40392 gain 142038
+2309: sold ECHO 14 proceeds 79212 cost 4673 gain 74539
+2310: sold CORE 43 proceeds 124915 cost 143 gain 124772
+2311: sold DYNA 90 proceeds 209340 cost 40392 gain 168948
+2312: sold GRID 38 proceeds 50768 cost 67150 gain -16382
+2313: sold FLUX 36 proceeds 16164 cost 7845 gain 8319
+2314: sold ACME 5 proceeds 7900 cost 5095 gain 2805
+2318: sold GRID 46 proceeds 54004 cost 80958 gain -26954
+2321: sold CORE 67 proceeds 206561 cost 223 gain 206338
+2322: statement ok BOLT 6937
+2323: sold HELM 88 proceeds 96360 cost 5368 gain 90992
+2324: sold FLUX 65 proceeds 41990 cost 14165 gain 27825
+2328: sold ECHO 31 proceeds 173321 cost 10347 gain 162974
+2329: sold DYNA 55 proceeds 121055 cost 24684 gain 96371
+2330: sold FLUX 14 proceeds 9758 cost 3050 gain 6708
+2332: statement ok FLUX 11361
+2333: sold ECHO 45 proceeds 251820 cost 15021 gain 236799
+2334: refused bad_command
+2339: sold BOLT 13 proceeds 26299 cost 6962 gain 19337
+2340: statement ok ECHO 6828
+2341: sold GRID 3 proceeds 4581 cost 5256 gain -675
+2343: sold ECHO 38 proceeds 222300 cost 12685 gain 209615
+2344: sold HELM 84 proceeds 102900 cost 4825 gain 98075
+2345: sold HELM 34 proceeds 42398 cost 1152 gain 41246
+2350: statement ok BOLT 7152
+2351: sold ECHO 43 proceeds 252754 cost 14497 gain 238257
+2353: sold GRID 65 proceeds 91000 cost 113887 gain -22887
+2354: sold GRID 67 proceeds 74973 cost 117038 gain -42065
+2355: sold HELM 79 proceeds 90218 cost 2677 gain 87541
+2358: sold BOLT 42 proceeds 71988 cost 22495 gain 49493
+2359: sold FLUX 85 proceeds 58990 cost 18523 gain 40467
+2360: sold BOLT 18 proceeds 31716 cost 9641 gain 22075
+2363: sold ECHO 18 proceeds 100080 cost 6080 gain 94000
+2368: sold FLUX 28 proceeds 33768 cost 6101 gain 27667
+2369: statement ok CORE 7310
+2370: sold FLUX 60 proceeds 90000 cost 13075 gain 76925
+2373: sold FLUX 58 proceeds 86942 cost 12639 gain 74303
+2375: sold CORE 35 proceeds 92155 cost 117 gain 92038
+2376: sold BOLT 15 proceeds 19605 cost 8034 gain 11571
+2377: sold DYNA 22 proceeds 43208 cost 9861 gain 33347
+2378: refused bad_command
+2379: sold CORE 67 proceeds 189141 cost 224 gain 188917
+2380: statement ok ECHO 6817
+2382: sold DYNA 8 proceeds 14920 cost 3492 gain 11428
+2383: statement ok CORE 7208
+2387: sold BOLT 74 proceeds 80290 cost 39635 gain 40655
+2388: sold ACME 19 proceeds 34048 cost 19361 gain 14687
+2394: sold GRID 65 proceeds 87230 cost 113490 gain -26260
+2396: sold CORE 28 proceeds 78260 cost 93 gain 78167
+2402: sold CORE 85 proceeds 204850 cost 284 gain 204566
+2404: refused bad_command
+2405: sold BOLT 78 proceeds 93678 cost 40396 gain 53282
+2407: statement ok ACME 4850
+2408: refused insufficient_shares
+2409: statement ok ECHO 6822
+2410: refused insufficient_shares
+2411: sold BOLT 3 proceeds 2478 cost 1522 gain 956
+2417: sold DYNA 60 proceeds 122280 cost 26196 gain 96084
+2418: sold CORE 62 proceeds 155186 cost 207 gain 154979
+2419: refused out_of_order
+2420: statement ok FLUX 11283
+2421: sold CORE 58 proceeds 162284 cost 194 gain 162090
+2422: sold DYNA 9 proceeds 16911 cost 3929 gain 12982
+2425: sold FLUX 68 proceeds 113968 cost 14819 gain 99149
+2426: sold FLUX 54 proceeds 84834 cost 11768 gain 73066
+2427: sold ACME 61 proceeds 100589 cost 61998 gain 38591
+2428: statement ok GRID 8686
+2431: sold FLUX 15 proceeds 25050 cost 3268 gain 21782
+2433: sold BOLT 36 proceeds 39888 cost 18266 gain 21622
+2434: sold GRID 89 proceeds 109648 cost 155394 gain -45746
+2436: sold HELM 12 proceeds 10356 cost 406 gain 9950
+2438: refused out_of_order
+2440: statement ok ECHO 6832
+2441: sold ECHO 70 proceeds 399350 cost 23646 gain 375704
+2442: sold BOLT 60 proceeds 59940 cost 30444 gain 29496
+2443: statement ok ECHO 6762
+2444: statement ok ECHO 6762
+2446: sold BOLT 46 proceeds 62974 cost 23340 gain 39634
+2448: sold ECHO 6 proceeds 32376 cost 2027 gain 30349
+2451: sold HELM 15 proceeds 4515 cost 508 gain 4007
+2452: sold BOLT 18 proceeds 22644 cost 9133 gain 13511
+2454: sold ACME 70 proceeds 126490 cost 75992 gain 50498
+2455: statement ok HELM 11212
+2456: sold ACME 52 proceeds 99788 cost 53040 gain 46748
+2458: sold HELM 64 proceeds 27968 cost 3334 gain 24634
+2459: refused insufficient_shares
+2460: sold HELM 47 proceeds 25709 cost 4809 gain 20900
+2461: sold ECHO 43 proceeds 234178 cost 14643 gain 219535
+2463: statement ok ECHO 6807
+2464: sold HELM 59 proceeds 42775 cost 6038 gain 36737
+2465: sold GRID 80 proceeds 123680 cost 137805 gain -14125
+2467: sold CORE 10 proceeds 31390 cost 33 gain 31357
+2468: statement ok DYNA 6478
+2469: sold DYNA 10 proceeds 25240 cost 4366 gain 20874
+2474: sold FLUX 53 proceeds 104940 cost 11550 gain 93390
+2475: sold GRID 7 proceeds 10787 cost 12049 gain -1262
+2476: sold ECHO 54 proceeds 297702 cost 18504 gain 279198
+2480: sold CORE 89 proceeds 279282 cost 299 gain 278983
+2481: sold CORE 65 proceeds 197210 cost 1300 gain 195910
+2482: sold BOLT 62 proceeds 77500 cost 31459 gain 46041
+2487: sold HELM 12 proceeds 12072 cost 1228 gain 10844
+2488: sold FLUX 83 proceeds 137531 cost 18088 gain 119443
+2492: statement ok CORE 6965
+2494: sold GRID 2 proceeds 2978 cost 3442 gain -464
+2495: sold DYNA 84 proceeds 231168 cost 36675 gain 194493
+2496: sold FLUX 85 proceeds 99450 cost 18524 gain 80926
+2497: sold DYNA 67 proceeds 205355 cost 29253 gain 176102
+2499: sold GRID 51 proceeds 72369 cost 87788 gain -15419
+2501: sold CORE 56 proceeds 168672 cost 1120 gain 167552
+2502: sold ACME 31 proceeds 91884 cost 32063 gain 59821
+2503: statement ok FLUX 11048
+2505: sold DYNA 75 proceeds 233400 cost 29187 gain 204213
+2507: sold CORE 30 proceeds 94170 cost 600 gain 93570
+2508: sold FLUX 57 proceeds 89832 cost 12422 gain 77410
+2510: statement ok DYNA 6306
+2515: sold DYNA 57 proceeds 169518 cost 17352 gain 152166
+2516: statement ok DYNA 6249
+2520: sold DYNA 10 proceeds 27010 cost 2773 gain 24237
+2521: sold BOLT 81 proceeds 120690 cost 41100 gain 79590
+2523: sold ACME 45 proceeds 122805 cost 55137 gain 67668
+2524: sold HELM 18 proceeds 18594 cost 1842 gain 16752
+2525: sold DYNA 8 proceeds 19984 cost 2225 gain 17759
+2526: refused insufficient_shares
+2529: statement ok ECHO 6795
+2533: statement ok ECHO 6795
+2537: sold BOLT 27 proceeds 39528 cost 13751 gain 25777
+2538: statement ok BOLT 7248
+2540: refused out_of_order
+2541: sold DYNA 88 proceeds 203632 cost 24615 gain 179017
+2542: sold FLUX 89 proceeds 187879 cost 19396 gain 168483
+2544: sold BOLT 49 proceeds 90160 cost 24975 gain 65185
+2545: sold BOLT 23 proceeds 49657 cost 11723 gain 37934
+2546: sold CORE 16 proceeds 56080 cost 320 gain 55760
+2548: sold FLUX 71 proceeds 138947 cost 15473 gain 123474
+2549: statement ok ECHO 6795
+2551: statement ok BOLT 7251
+2552: statement ok GRID 8708
+2554: sold DYNA 84 proceeds 225288 cost 23671 gain 201617
+2558: sold ACME 32 proceeds 103264 cost 41920 gain 61344
+2560: sold ECHO 71 proceeds 402144 cost 24211 gain 377933
+2561: sold CORE 38 proceeds 128060 cost 760 gain 127300
+2562: refused out_of_order
+2564: sold GRID 49 proceeds 83594 cost 84345 gain -751
+2566: statement ok HELM 11195
+2567: sold BOLT 71 proceeds 163371 cost 35667 gain 127704
+2568: sold BOLT 59 proceeds 118059 cost 29511 gain 88548
+2571: sold BOLT 71 proceeds 152721 cost 35514 gain 117207
+2573: statement ok HELM 11221
+2575: statement ok CORE 7052
+2581: sold BOLT 65 proceeds 141635 cost 32513 gain 109122
+2583: sold HELM 12 proceeds 15180 cost 1310 gain 13870
+2584: statement ok HELM 11275
+2585: sold CORE 16 proceeds 51456 cost 320 gain 51136
+2586: refused insufficient_shares
+2590: sold ACME 90 proceeds 297360 cost 115740 gain 181620
+2591: statement ok ACME 5030
+2594: sold HELM 73 proceeds 129502 cost 9457 gain 120045
+2596: statement ok DYNA 6164
+2598: sold CORE 75 proceeds 245325 cost 1500 gain 243825
+2599: sold HELM 39 proceeds 80379 cost 5052 gain 75327
+2601: refused bad_command
+2602: statement ok FLUX 11025
+2603: sold ACME 31 proceeds 111724 cost 37820 gain 73904
+2604: sold FLUX 12 proceeds 25032 cost 2615 gain 22417
+2605: sold DYNA 62 proceeds 179862 cost 17471 gain 162391
+2607: sold CORE 16 proceeds 57344 cost 320 gain 57024
+2608: sold CORE 73 proceeds 240316 cost 1460 gain 238856
+2609: sold CORE 72 proceeds 252072 cost 1440 gain 250632
+2610: statement ok CORE 6893
+2611: refused insufficient_shares
+2612: statement ok DYNA 6102
+2614: statement ok ECHO 6821
+2616: statement ok CORE 6894
+2617: sold ECHO 64 proceeds 358528 cost 21796 gain 336732
+2619: sold CORE 69 proceeds 275379 cost 1380 gain 273999
+2622: statement ok CORE 6825
+2623: sold FLUX 49 proceeds 95991 cost 10679 gain 85312
+2624: statement ok HELM 11333
+2628: sold HELM 79 proceeds 200818 cost 10235 gain 190583
+2629: statement ok ACME 5062
+2630: sold FLUX 6 proceeds 11976 cost 1307 gain 10669
+2632: refused insufficient_shares
+2633: sold ACME 3 proceeds 10104 cost 3660 gain 6444
+2634: sold GRID 10 proceeds 17210 cost 17213 gain -3
+2635: statement ok FLUX 10958
+2637: sold HELM 11 proceeds 24893 cost 1425 gain 23468
+2639: sold FLUX 70 proceeds 148750 cost 15256 gain 133494
+2640: sold BOLT 9 proceeds 16839 cost 4501 gain 12338
+2641: statement ok HELM 11314
+2643: sold FLUX 53 proceeds 111830 cost 11551 gain 100279
+2644: statement ok HELM 11352
+2646: sold CORE 69 proceeds 291801 cost 1380 gain 290421
+2647: sold ECHO 6 proceeds 34716 cost 1963 gain 32753
+2648: sold DYNA 82 proceeds 264450 cost 23108 gain 241342
+2649: sold GRID 43 proceeds 72971 cost 74017 gain -1046
+2655: sold HELM 87 proceeds 217413 cost 11463 gain 205950
+2656: refused bad_command
+2658: sold HELM 51 proceeds 146829 cost 8211 gain 138618
+2661: sold ECHO 19 proceeds 107350 cost 6216 gain 101134
+2667: refused bad_command
+2668: refused bad_command
+2669: refused bad_command
+2670: statement ok DYNA 6170
+2672: statement ok ACME 5066
+2674: sold ACME 59 proceeds 176646 cost 73016 gain 103630
+2675: statement ok DYNA 6170
+2676: sold HELM 52 proceeds 138268 cost 8372 gain 129896
+2682: sold HELM 6 proceeds 16518 cost 966 gain 15552
+2685: statement ok GRID 9211
+2689: sold CORE 42 proceeds 164934 cost 840 gain 164094
+2690: sold FLUX 22 proceeds 58894 cost 4795 gain 54099
+2692: refused bad_command
+2693: sold BOLT 29 proceeds 43587 cost 14506 gain 29081
+2695: refused out_of_order
+2696: sold CORE 45 proceeds 181710 cost 900 gain 180810
+2697: sold BOLT 73 proceeds 132787 cost 37352 gain 95435
+2700: sold HELM 25 proceeds 81500 cost 4025 gain 77475
+2702: sold DYNA 7 proceeds 28546 cost 1972 gain 26574
+2704: statement ok GRID 9268
+2705: refused out_of_order
+2707: statement ok FLUX 10837
+2708: sold FLUX 19 proceeds 56468 cost 4141 gain 52327
+2709: refused insufficient_shares
+2711: sold FLUX 80 proceeds 229840 cost 17970 gain 211870
+2712: statement ok CORE 6774
+2715: sold FLUX 15 proceeds 43095 cost 3388 gain 39707
+2716: statement ok CORE 6774
+2719: sold GRID 63 proceeds 147042 cost 108444 gain 38598
+2721: sold BOLT 69 proceeds 127995 cost 35921 gain 92074
+2722: sold CORE 73 proceeds 314119 cost 1460 gain 312659
+2725: sold BOLT 13 proceeds 23881 cost 6767 gain 17114
+2727: sold ACME 2 proceeds 5668 cost 2496 gain 3172
+2728: refused bad_command
+2729: refused out_of_order
+2730: sold FLUX 73 proceeds 167243 cost 16492 gain 150751
+2731: statement ok GRID 9321
+2732: statement ok CORE 6701
+2735: sold FLUX 80 proceeds 162160 cost 18073 gain 144087
+2736: sold GRID 20 proceeds 40320 cost 34426 gain 5894
+2740: sold FLUX 7 proceeds 16002 cost 1581 gain 14421
+2742: sold GRID 36 proceeds 77040 cost 61968 gain 15072
+2743: sold DYNA 45 proceeds 190890 cost 12681 gain 178209
+2744: sold HELM 30 proceeds 87060 cost 4830 gain 82230
+2745: sold GRID 32 proceeds 69888 cost 55082 gain 14806
+2746: refused bad_command
+2748: statement ok BOLT 7187
+2750: refused bad_command
+2752: sold FLUX 36 proceeds 81540 cost 8133 gain 73407
+2753: sold GRID 78 proceeds 184158 cost 134264 gain 49894
+2754: refused bad_command
+2755: statement ok HELM 11491
+2756: sold GRID 50 proceeds 112300 cost 86067 gain 26233
+2757: sold BOLT 36 proceeds 51624 cost 18741 gain 32883
+2759: sold DYNA 13 proceeds 57096 cost 3663 gain 53433
+2760: statement ok ACME 5156
+2763: sold ACME 11 proceeds 35299 cost 13728 gain 21571
+2765: sold HELM 21 proceeds 56616 cost 3381 gain 53235
+2767: sold CORE 34 proceeds 138482 cost 680 gain 137802
+2768: refused out_of_order
+2770: sold BOLT 53 proceeds 101018 cost 27592 gain 73426
+2771: sold ACME 63 proceeds 203364 cost 74490 gain 128874
+2772: sold GRID 50 proceeds 110900 cost 86067 gain 24833
+2777: statement ok DYNA 6443
+2778: sold ECHO 9 proceeds 54774 cost 2944 gain 51830
+2780: sold GRID 26 proceeds 51714 cost 44755 gain 6959
+2784: sold HELM 21 proceeds 56427 cost 3381 gain 53046
+2785: sold ECHO 81 proceeds 512811 cost 26619 gain 486192
+2788: sold FLUX 54 proceeds 129600 cost 12199 gain 117401
+2789: sold BOLT 45 proceeds 76320 cost 23427 gain 52893
+2790: sold GRID 90 proceeds 156420 cost 154921 gain 1499
+2792: sold FLUX 59 proceeds 129682 cost 13329 gain 116353
+2793: sold DYNA 56 proceeds 244720 cost 17285 gain 227435
+2794: statement ok BOLT 7190
+2795: sold BOLT 51 proceeds 92514 cost 26552 gain 65962
+2796: sold CORE 5 proceeds 20100 cost 100 gain 20000
+2797: sold HELM 82 proceeds 230830 cost 13202 gain 217628
+2798: refused insufficient_shares
+2803: sold ECHO 32 proceeds 201280 cost 10684 gain 190596
+2804: sold BOLT 35 proceeds 73395 cost 18056 gain 55339
+2807: sold CORE 33 proceeds 147543 cost 660 gain 146883
+2808: statement ok HELM 11621
+2813: sold CORE 43 proceeds 196338 cost 860 gain 195478
+2815: sold BOLT 76 proceeds 152152 cost 37489 gain 114663
+2817: statement ok DYNA 6500
+2821: sold ECHO 1 proceeds 6352 cost 333 gain 6019
+2824: sold FLUX 42 proceeds 101514 cost 9488 gain 92026
+2825: sold DYNA 3 proceeds 11625 cost 1018 gain 10607
+2827: sold HELM 70 proceeds 208110 cost 11270 gain 196840
+2831: sold DYNA 44 proceeds 174768 cost 16402 gain 158366
+2832: sold DYNA 14 proceeds 53606 cost 5373 gain 48233
+2837: sold ECHO 86 proceeds 527094 cost 28716 gain 498378
+2838: sold CORE 46 proceeds 211278 cost 653 gain 210625
+2839: sold DYNA 10 proceeds 36670 cost 3838 gain 32832
+2842: sold HELM 57 proceeds 158403 cost 9177 gain 149226
+2843: statement ok BOLT 7077
+2844: sold CORE 41 proceeds 192946 cost 136 gain 192810
+2846: sold GRID 90 proceeds 156420 cost 154833 gain 1587
+2847: sold FLUX 57 proceeds 153615 cost 12877 gain 140738
+2848: sold BOLT 18 proceeds 29574 cost 8629 gain 20945
+2849: sold BOLT 9 proceeds 14112 cost 4314 gain 9798
+2850: statement ok ECHO 6800
+2851: sold ACME 9 proceeds 23481 cost 10530 gain 12951
+2852: sold BOLT 27 proceeds 50355 cost 12943 gain 37412
+2853: sold BOLT 34 proceeds 55692 cost 16299 gain 39393
+2855: statement ok GRID 8954
+2856: sold ECHO 72 proceeds 423648 cost 24041 gain 399607
+2858: sold GRID 86 proceeds 160476 cost 147891 gain 12585
+2859: sold GRID 54 proceeds 112698 cost 92862 gain 19836
+2865: statement ok CORE 6595
+2869: sold FLUX 4 proceeds 11752 cost 903 gain 10849
+2874: statement ok GRID 8906
+2876: statement ok FLUX 10578
+2877: sold FLUX 29 proceeds 80214 cost 6551 gain 73663
+2878: sold ECHO 20 proceeds 114720 cost 6678 gain 108042
+2879: sold ACME 51 proceeds 141576 cost 59572 gain 82004
+2882: refused insufficient_shares
+2884: sold DYNA 44 proceeds 164780 cost 16887 gain 147893
+2885: refused insufficient_shares
+2887: sold ACME 51 proceeds 123063 cost 59196 gain 63867
+2888: sold FLUX 89 proceeds 242970 cost 20107 gain 222863
+2889: refused bad_command
+2890: statement ok ECHO 6708
+2892: sold BOLT 52 proceeds 82004 cost 24929 gain 57075
+2894: sold FLUX 25 proceeds 75725 cost 5648 gain 70077
+2897: sold BOLT 70 proceeds 118930 cost 33559 gain 85371
+2902: sold ACME 77 proceeds 186494 cost 87549 gain 98945
+2907: sold HELM 76 proceeds 178372 cost 12236 gain 166136
+2908: sold DYNA 7 proceeds 24367 cost 2686 gain 21681
+2910: sold ECHO 41 proceeds 212913 cost 14173 gain 198740
+2911: statement ok HELM 11995
+2913: statement ok GRID 8983
+2915: sold FLUX 50 proceeds 153800 cost 11296 gain 142504
+2918: sold ECHO 63 proceeds 333963 cost 22636 gain 311327
+2919: refused insufficient_shares
+2920: sold BOLT 61 proceeds 68686 cost 29244 gain 39442
+2921: sold BOLT 14 proceeds 12152 cost 6811 gain 5341
+2922: sold BOLT 34 proceeds 39746 cost 17139 gain 22607
+2923: sold FLUX 87 proceeds 258651 cost 19655 gain 238996
+2924: sold HELM 82 proceeds 202376 cost 13202 gain 189174
+2928: sold HELM 27 proceeds 65664 cost 4347 gain 61317
+2929: sold ACME 37 proceeds 97606 cost 41899 gain 55707
+2930: sold BOLT 46 proceeds 64860 cost 23189 gain 41671
+2931: sold HELM 13 proceeds 30056 cost 2093 gain 27963
+2933: refused insufficient_shares
+2937: sold FLUX 18 proceeds 48942 cost 4066 gain 44876
+2938: sold CORE 39 proceeds 198354 cost 130 gain 198224
+2939: sold ACME 63 proceeds 175644 cost 71095 gain 104549
+2940: refused bad_command
+2941: sold BOLT 49 proceeds 75019 cost 24526 gain 50493
+2944: sold HELM 44 proceeds 114488 cost 6979 gain 107509
+2945: sold GRID 84 proceeds 162792 cost 144452 gain 18340
+2946: sold BOLT 89 proceeds 147740 cost 44455 gain 103285
+2947: sold HELM 43 proceeds 113133 cost 5800 gain 107333
+2950: sold ECHO 47 proceeds 245810 cost 16887 gain 228923
+2952: sold FLUX 36 proceeds 100440 cost 8133 gain 92307
+2955: statement ok ACME 5199
+2956: statement ok FLUX 10557
+2962: sold FLUX 77 proceeds 167321 cost 17396 gain 149925
+2963: refused insufficient_shares
+2965: statement ok GRID 9076
+2966: sold HELM 20 proceeds 55280 cost 2697 gain 52583
+2967: sold ECHO 77 proceeds 402787 cost 27666 gain 375121
+2968: refused insufficient_shares
+2971: sold ECHO 48 proceeds 260208 cost 16868 gain 243340
+2972: sold CORE 77 proceeds 362824 cost 256 gain 362568
+2974: sold BOLT 5 proceeds 8585 cost 2649 gain 5936
+2975: sold FLUX 28 proceeds 63896 cost 6326 gain 57570
+2976: sold ACME 20 proceeds 55600 cost 22570 gain 33030
+2977: sold HELM 36 proceeds 110736 cost 4856 gain 105880
+2978: statement ok CORE 6918
+2980: sold GRID 77 proceeds 177716 cost 132414 gain 45302
+2981: sold FLUX 28 proceeds 72352 cost 6326 gain 66026
+2982: sold HELM 75 proceeds 251775 cost 10117 gain 241658
+2983: sold GRID 39 proceeds 81159 cost 67067 gain 14092
+2986: sold CORE 46 proceeds 214498 cost 153 gain 214345
+2987: sold ACME 84 proceeds 246288 cost 103082 gain 143206
+2988: sold ECHO 60 proceeds 311640 cost 21042 gain 290598
+2990: sold BOLT 66 proceeds 127842 cost 34966 gain 92876
+2991: refused insufficient_shares
+2992: refused insufficient_shares
+2993: sold FLUX 32 proceeds 85696 cost 7229 gain 78467
+2994: sold BOLT 55 proceeds 116215 cost 29139 gain 87076
+2997: statement ok ECHO 6479
+2999: statement ok ACME 5173
+3000: sold BOLT 6 proceeds 13500 cost 3178 gain 10322
+3001: sold ECHO 19 proceeds 96634 cost 6663 gain 89971
+3003: sold HELM 85 proceeds 292145 cost 11465 gain 280680
+3004: refused out_of_order
+3005: sold GRID 90 proceeds 219330 cost 154770 gain 64560
+3006: sold DYNA 34 proceeds 128248 cost 13049 gain 115199
+3007: sold HELM 32 proceeds 102112 cost 4316 gain 97796
+3010: sold FLUX 36 proceeds 89676 cost 8133 gain 81543
+3016: sold BOLT 11 proceeds 25674 cost 5827 gain 19847
+3019: sold BOLT 31 proceeds 72323 cost 16424 gain 55899
+3020: sold DYNA 16 proceeds 70624 cost 6140 gain 64484
+3024: sold DYNA 24 proceeds 101760 cost 9211 gain 92549
+3026: sold FLUX 68 proceeds 162452 cost 15363 gain 147089
+3028: sold HELM 61 proceeds 189039 cost 8229 gain 180810
+3029: statement ok ACME 5248
+3030: sold BOLT 38 proceeds 96026 cost 20132 gain 75894
+3031: sold ECHO 33 proceeds 154506 cost 11573 gain 142933
+3032: sold DYNA 77 proceeds 314160 cost 29553 gain 284607
+3033: refused out_of_order
+3035: sold CORE 17 proceeds 83147 cost 56 gain 83091
+3037: statement ok GRID 9001
+3038: statement ok DYNA 6721
+3041: sold ECHO 57 proceeds 262542 cost 19990 gain 242552
+3042: sold CORE 24 proceeds 112800 cost 80 gain 112720
+3043: sold CORE 6 proceeds 28434 cost 20 gain 28414
+3044: statement ok ECHO 6550
+3046: sold FLUX 32 proceeds 81824 cost 7229 gain 74595
+3047: sold CORE 68 proceeds 313752 cost 226 gain 313526
+3048: sold GRID 66 proceeds 161370 cost 113498 gain 47872
+3049: sold ACME 74 proceeds 225256 cost 102106 gain 123150
+3050: sold ECHO 77 proceeds 337799 cost 27004 gain 310795
+3052: statement ok HELM 11763
+3055: sold HELM 4 proceeds 11888 cost 539 gain 11349
+3056: sold ECHO 83 proceeds 375077 cost 29108 gain 345969
+3058: sold DYNA 6 proceeds 26124 cost 2302 gain 23822
+3059: refused bad_command
+3060: statement ok BOLT 6498
+3061: statement ok BOLT 6498
+3063: refused insufficient_shares
+3064: sold BOLT 66 proceeds 189552 cost 34967 gain 154585
+3065: sold GRID 39 proceeds 85722 cost 67042 gain 18680
+3067: sold ACME 60 proceeds 201840 cost 82442 gain 119398
+3068: sold CORE 64 proceeds 301632 cost 213 gain 301419
+3070: sold ACME 42 proceeds 141120 cost 64267 gain 76853
+3074: sold BOLT 26 proceeds 68484 cost 13775 gain 54709
+3075: statement ok HELM 11848
+3078: sold DYNA 16 proceeds 71680 cost 6141 gain 65539
+3079: statement ok BOLT 6474
+3083: statement ok ECHO 6433
+3086: sold DYNA 81 proceeds 357453 cost 31089 gain 326364
+3088: sold HELM 42 proceeds 130662 cost 5666 gain 124996
+3089: statement ok ACME 5072
+3090: refused bad_command
+3091: sold FLUX 26 proceeds 74802 cost 5874 gain 68928
+3096: sold BOLT 28 proceeds 63224 cost 14834 gain 48390
+3104: statement ok BOLT 6525
+3105: sold DYNA 86 proceeds 367994 cost 28855 gain 339139
+3106: sold ECHO 35 proceeds 164255 cost 12275 gain 151980
+3107: sold BOLT 74 proceeds 159396 cost 39206 gain 120190
+3109: sold GRID 16 proceeds 29920 cost 27377 gain 2543
+3112: sold DYNA 4 proceeds 17176 cost 1248 gain 15928
+3113: refused insufficient_shares
+3114: sold DYNA 6 proceeds 27402 cost 1873 gain 25529
+3116: sold ECHO 76 proceeds 354236 cost 26237 gain 327999
+3117: statement ok DYNA 6575
+3120: statement ok FLUX 10692
+3124: sold ACME 86 proceeds 320178 cost 139299 gain 180879
+3125: sold FLUX 81 proceeds 209061 cost 18301 gain 190760
+3126: statement ok FLUX 10611
+3131: sold HELM 88 proceeds 303248 cost 13044 gain 290204
+3134: sold ECHO 88 proceeds 400488 cost 30289 gain 370199
+3135: sold ECHO 22 proceeds 99946 cost 7572 gain 92374
+3141: statement ok CORE 6993
+3142: statement ok FLUX 10611
+3143: statement ok GRID 9152
+3146: statement ok ACME 5121
+3147: sold FLUX 90 proceeds 240660 cost 20334 gain 220326
+3150: sold HELM 30 proceeds 117480 cost 4926 gain 112554
+3154: sold CORE 74 proceeds 382728 cost 247 gain 382481
+3155: sold BOLT 26 proceeds 61776 cost 13775 gain 48001
+3157: statement ok ACME 5121
+3159: sold ECHO 58 proceeds 237394 cost 19964 gain 217430
+3160: sold FLUX 21 proceeds 56595 cost 4744 gain 51851
+3161: sold CORE 84 proceeds 441672 cost 280 gain 441392
+3162: statement ok ACME 5121
+3163: sold FLUX 24 proceeds 72024 cost 5422 gain 66602
+3165: statement ok HELM 11986
+3166: sold ECHO 38 proceeds 148162 cost 13080 gain 135082
+3167: statement ok GRID 9152
+3168: sold ECHO 81 proceeds 334773 cost 27587 gain 307186
+3170: statement ok DYNA 6645
+3172: statement ok FLUX 10554
+3173: refused insufficient_shares
+3174: sold CORE 79 proceeds 433631 cost 263 gain 433368
+3175: refused bad_command
+3177: sold GRID 58 proceeds 136416 cost 99244 gain 37172
+3178: statement ok FLUX 10554
+3179: sold CORE 48 proceeds 264144 cost 160 gain 263984
+3180: refused out_of_order
+3181: statement ok ACME 5121
+3183: refused insufficient_shares
+3184: sold DYNA 59 proceeds 255411 cost 18420 gain 236991
+3187: statement ok CORE 6743
+3188: sold BOLT 63 proceeds 164745 cost 33378 gain 131367
+3189: sold DYNA 69 proceeds 312018 cost 21542 gain 290476
+3191: refused bad_command
+3192: sold CORE 1 proceeds 5450 cost 3 gain 5447
+3193: sold BOLT 83 proceeds 213642 cost 43974 gain 169668
+3195: sold ECHO 46 proceeds 190762 cost 14605 gain 176157
+3197: statement ok CORE 6775
+3199: sold BOLT 64 proceeds 157568 cost 33983 gain 123585
+3201: sold CORE 20 proceeds 108640 cost 66 gain 108574
+3202: sold DYNA 55 proceeds 240185 cost 17171 gain 223014
+3204: sold BOLT 33 proceeds 88044 cost 17539 gain 70505
+3205: sold GRID 23 proceeds 56143 cost 39355 gain 16788
+3206: sold BOLT 71 proceeds 178352 cost 37736 gain 140616
+3211: refused bad_command
+3216: sold BOLT 62 proceeds 152148 cost 32953 gain 119195
+3217: statement ok HELM 12021
+3218: sold HELM 46 proceeds 170476 cost 7554 gain 162922
+3219: sold GRID 55 proceeds 136510 cost 94112 gain 42398
+3220: statement ok FLUX 10611
+3221: statement ok CORE 6890
+3223: statement ok ECHO 6451
+3226: statement ok ACME 5217
+3229: sold ACME 36 proceeds 124992 cost 62010 gain 62982
+3231: statement ok GRID 9162
+3235: sold DYNA 28 proceeds 114940 cost 8741 gain 106199
+3237: statement ok CORE 6961
+3238: refused insufficient_shares
+3242: sold FLUX 70 proceeds 224560 cost 15817 gain 208743
+3245: refused bad_command
+3247: sold CORE 69 proceeds 361836 cost 231 gain 361605
+3249: sold HELM 41 proceeds 145304 cost 6733 gain 138571
+3250: statement ok HELM 11938
+3251: sold CORE 62 proceeds 318246 cost 207 gain 318039
+3253: sold HELM 42 proceeds 138852 cost 6897 gain 131955
+3254: statement ok ECHO 6560
+3257: sold CORE 35 proceeds 184240 cost 117 gain 184123
+3260: statement ok HELM 11896
+3264: statement ok BOLT 6479
+3269: sold BOLT 64 proceeds 172928 cost 34016 gain 138912
+3271: statement ok HELM 11928
+3273: sold GRID 12 proceeds 32784 cost 20624 gain 12160
+3275: statement ok GRID 9344
+3276: statement ok ACME 5333
+3277: sold ACME 45 proceeds 154080 cost 77512 gain 76568
+3278: sold ACME 3 proceeds 9975 cost 5167 gain 4808
+3279: statement ok ECHO 6584
+3280: sold ACME 32 proceeds 101760 cost 56521 gain 45239
+3281: sold GRID 38 proceeds 110010 cost 65702 gain 44308
+3286: sold ECHO 65 proceeds 229775 cost 20637 gain 209138
+3287: sold DYNA 15 proceeds 60990 cost 4683 gain 56307
+3288: sold BOLT 82 proceeds 259366 cost 43583 gain 215783
+3289: sold GRID 29 proceeds 91640 cost 50141 gain 41499
+3290: sold GRID 83 proceeds 285437 cost 143507 gain 141930
+3291: sold DYNA 45 proceeds 178560 cost 14049 gain 164511
+3292: statement ok HELM 11928
+3293: sold BOLT 83 proceeds 249083 cost 44114 gain 204969
+3295: refused insufficient_shares
+3296: sold ACME 35 proceeds 105350 cost 62247 gain 43103
+3300: sold BOLT 26 proceeds 73268 cost 13819 gain 59449
+3301: statement ok CORE 6796
+3302: statement ok GRID 9206
+3303: sold DYNA 42 proceeds 176232 cost 13113 gain 163119
+3306: sold ACME 58 proceeds 206886 cost 115603 gain 91283
+3307: sold BOLT 90 proceeds 255060 cost 47835 gain 207225
+3308: sold HELM 36 proceeds 151632 cost 5913 gain 145719
+3309: refused insufficient_shares
+3310: refused insufficient_shares
+3311: sold HELM 47 proceeds 208774 cost 7668 gain 201106
+3313: sold BOLT 51 proceeds 141780 cost 27107 gain 114673
+3314: sold HELM 61 proceeds 258335 cost 8980 gain 249355
+3317: refused bad_command
+3318: sold GRID 18 proceeds 64098 cost 31122 gain 32976
+3321: sold CORE 4 proceeds 20400 cost 13 gain 20387
+3323: sold ECHO 70 proceeds 238630 cost 22683 gain 215947
+3324: sold DYNA 61 proceeds 289201 cost 20145 gain 269056
+3327: sold GRID 59 proceeds 219598 cost 102011 gain 117587
+3330: sold ECHO 74 proceeds 235616 cost 24301 gain 211315
+3331: sold GRID 82 proceeds 285278 cost 141778 gain 143500
+3335: sold ECHO 9 proceeds 27567 cost 2955 gain 24612
+3339: sold DYNA 25 proceeds 117325 cost 8390 gain 108935
+3341: sold FLUX 32 proceeds 100640 cost 7231 gain 93409
+3342: statement ok HELM 11918
+3344: statement ok ACME 5241
+3345: sold GRID 57 proceeds 182913 cost 98163 gain 84750
+3347: sold DYNA 21 proceeds 94059 cost 7047 gain 87012
+3350: sold HELM 62 proceeds 259718 cost 9127 gain 250591
+3351: statement ok ACME 5241
+3352: sold HELM 3 proceeds 12228 cost 441 gain 11787
+3354: statement ok CORE 6860
+3356: sold GRID 84 proceeds 251160 cost 144106 gain 107054
+3357: sold HELM 78 proceeds 308256 cost 11484 gain 296772
+3358: sold HELM 7 proceeds 25620 cost 1030 gain 24590
+3359: refused bad_command
+3360: sold ACME 47 proceeds 156557 cost 93718 gain 62839
+3363: sold GRID 71 proceeds 208740 cost 122156 gain 86584
+3364: sold GRID 29 proceeds 84361 cost 52299 gain 32062
+3365: statement ok HELM 11768
+3368: sold CORE 17 proceeds 81600 cost 57 gain 81543
+3370: sold FLUX 53 proceeds 183115 cost 11747 gain 171368
+3371: sold GRID 6 proceeds 19734 cost 10820 gain 8914
+3375: refused bad_command
+3377: sold ECHO 84 proceeds 237720 cost 27586 gain 210134
+3379: sold ECHO 37 proceeds 102675 cost 12151 gain 90524
+3381: sold DYNA 17 proceeds 72675 cost 5705 gain 66970
+3384: sold CORE 17 proceeds 79730 cost 57 gain 79673
+3386: statement ok CORE 6914
+3387: refused insufficient_shares
+3388: sold ACME 85 proceeds 294610 cost 156386 gain 138224
+3390: statement ok ECHO 6705
+3391: statement ok DYNA 6709
+3393: refused bad_command
+3394: refused insufficient_shares
+3401: sold FLUX 22 proceeds 78628 cost 4872 gain 73756
+3404: sold HELM 33 proceeds 137973 cost 4858 gain 133115
+3405: sold DYNA 15 proceeds 67785 cost 5034 gain 62751
+3406: refused insufficient_shares
+3407: sold HELM 7 proceeds 28336 cost 1030 gain 27306
+3409: sold GRID 28 proceeds 74732 cost 50496 gain 24236
+3410: sold FLUX 77 proceeds 260645 cost 17054 gain 243591
+3412: sold CORE 5 proceeds 22395 cost 16 gain 22379
+3417: sold HELM 5 proceeds 21580 cost 736 gain 20844
+3419: sold ECHO 89 proceeds 233625 cost 29228 gain 204397
+3420: sold BOLT 24 proceeds 46584 cost 12757 gain 33827
+3424: sold HELM 11 proceeds 48851 cost 1619 gain 47232
+3425: sold ACME 62 proceeds 235538 cost 99939 gain 135599
+3427: statement ok ACME 5261
+3428: sold HELM 77 proceeds 325479 cost 11337 gain 314142
+3430: sold FLUX 71 proceeds 232099 cost 15725 gain 216374
+3436: statement ok GRID 9102
+3437: sold DYNA 24 proceeds 108072 cost 8191 gain 99881
+3438: sold ACME 44 proceeds 181676 cost 78793 gain 102883
+3441: sold FLUX 45 proceeds 148365 cost 9966 gain 138399
+3445: sold ACME 50 proceeds 218450 cost 90430 gain 128020
+3446: statement ok CORE 7029
+3447: refused insufficient_shares
+3449: sold BOLT 17 proceeds 20910 cost 8469 gain 12441
+3451: sold CORE 29 proceeds 125715 cost 98 gain 125617
+3453: refused insufficient_shares
+3454: statement ok ECHO 6748
+3455: sold DYNA 33 proceeds 151767 cost 12857 gain 138910
+3456: refused bad_command
+3457: statement ok ECHO 6748
+3461: sold BOLT 34 proceeds 49912 cost 16938 gain 32974
+3463: sold FLUX 73 proceeds 260464 cost 16168 gain 244296
+3464: sold ACME 13 proceeds 63570 cost 24674 gain 38896
+3465: sold HELM 66 proceeds 256014 cost 9718 gain 246296
+3469: sold ECHO 16 proceeds 38320 cost 5254 gain 33066
+3472: sold ECHO 89 proceeds 223835 cost 29228 gain 194607
+3474: refused bad_command
+3475: sold FLUX 82 proceeds 300366 cost 18431 gain 281935
+3477: sold CORE 43 proceeds 222869 cost 315 gain 222554
+3483: sold ACME 5 proceeds 24325 cost 9490 gain 14835
+3486: sold ECHO 84 proceeds 234528 cost 28763 gain 205765
+3489: sold CORE 6 proceeds 33606 cost 60 gain 33546
+3491: sold FLUX 25 proceeds 89825 cost 5856 gain 83969
+3495: sold BOLT 28 proceeds 42728 cost 13950 gain 28778
+3498: statement ok ECHO 6648
+3500: refused bad_command
+3502: sold HELM 90 proceeds 365580 cost 13327 gain 352253
+3504: sold ACME 62 proceeds 288486 cost 124781 gain 163705
+3505: sold GRID 65 proceeds 170430 cost 117224 gain 53206
+3510: sold FLUX 5 proceeds 19620 cost 1171 gain 18449
+3511: sold CORE 35 proceeds 204260 cost 354 gain 203906
+3513: sold HELM 61 proceeds 277184 cost 9055 gain 268129
+3515: sold CORE 37 proceeds 219336 cost 375 gain 218961
+3516: statement ok CORE 7085
+3517: refused bad_command
+3520: statement ok GRID 9499
+3521: statement ok ACME 5163
+3523: sold HELM 35 proceeds 163660 cost 5195 gain 158465
+3526: sold DYNA 2 proceeds 8932 cost 799 gain 8133
+3529: statement ok CORE 7085
+3530: sold CORE 40 proceeds 239840 cost 405 gain 239435
+3531: sold CORE 63 proceeds 383859 cost 639 gain 383220
+3532: sold HELM 42 proceeds 189840 cost 6234 gain 183606
+3534: sold ECHO 28 proceeds 56896 cost 9640 gain 47256
+3536: sold BOLT 78 proceeds 95550 cost 38996 gain 56554
+3539: sold ECHO 7 proceeds 15015 cost 2410 gain 12605
+3540: sold ECHO 68 proceeds 128792 cost 23412 gain 105380
+3541: sold ACME 68 proceeds 301920 cost 123992 gain 177928
+3542: statement ok CORE 7008
+3544: sold HELM 30 proceeds 136470 cost 4453 gain 132017
+3546: sold BOLT 58 proceeds 82998 cost 29064 gain 53934
+3547: sold BOLT 35 proceeds 40040 cost 17538 gain 22502
+3548: statement ok DYNA 6916
+3550: statement ok ECHO 6673
+3551: sold GRID 48 proceeds 125664 cost 86565 gain 39099
+3552: sold ECHO 31 proceeds 56761 cost 10673 gain 46088
+3553: sold ECHO 26 proceeds 50908 cost 8951 gain 41957
+3554: sold GRID 8 proceeds 22104 cost 14427 gain 7677
+3557: sold FLUX 9 proceeds 38655 cost 2108 gain 36547
+3558: sold GRID 59 proceeds 154816 cost 106404 gain 48412
+3560: sold GRID 83 proceeds 225594 cost 149687 gain 75907
+3561: refused insufficient_shares
+3563: refused insufficient_shares
+3564: sold HELM 33 proceeds 162426 cost 4899 gain 157527
+3565: sold DYNA 74 proceeds 292670 cost 29570 gain 263100
+3568: statement ok CORE 7008
+3570: statement ok FLUX 10325
+3571: sold BOLT 7 proceeds 10227 cost 3507 gain 6720
+3572: refused insufficient_shares
+3575: sold CORE 13 proceeds 83590 cost 131 gain 83459
+3576: statement ok DYNA 6887
+3578: refused out_of_order
+3586: sold ECHO 87 proceeds 167388 cost 29954 gain 137434
+3588: sold ACME 2 proceeds 8762 cost 3412 gain 5350
+3589: refused bad_command
+3591: statement ok ECHO 6658
+3592: sold BOLT 69 proceeds 109365 cost 34659 gain 74706
+3593: sold HELM 23 proceeds 120014 cost 3414 gain 116600
+3598: sold FLUX 2 proceeds 8378 cost 468 gain 7910
+3599: statement ok DYNA 7020
+3600: sold HELM 48 proceeds 252720 cost 7226 gain 245494
+3601: sold FLUX 89 proceeds 366680 cost 20847 gain 345833
+3609: statement ok GRID 9553
+3612: sold ACME 41 proceeds 174455 cost 69946 gain 104509
+3613: sold CORE 11 proceeds 71324 cost 111 gain 71213
+3614: sold CORE 82 proceeds 543660 cost 833 gain 542827
+3615: sold FLUX 79 proceeds 316711 cost 18505 gain 298206
+3616: sold HELM 79 proceeds 401399 cost 12508 gain 388891
+3617: sold CORE 1 proceeds 6402 cost 10 gain 6392
+3619: sold CORE 80 proceeds 493840 cost 1223 gain 492617
+3621: sold FLUX 54 proceeds 214596 cost 12649 gain 201947
+3624: sold DYNA 8 proceeds 27128 cost 3196 gain 23932
+3625: sold CORE 43 proceeds 248626 cost 716 gain 247910
+3626: statement ok BOLT 6655
+3630: sold ECHO 13 proceeds 21528 cost 4475 gain 17053
+3631: sold CORE 10 proceeds 58930 cost 166 gain 58764
+3634: refused bad_command
+3635: sold GRID 64 proceeds 118656 cost 115421 gain 3235
+3644: sold FLUX 64 proceeds 244928 cost 14991 gain 229937
+3646: refused bad_command
+3647: sold GRID 15 proceeds 26745 cost 27052 gain -307
+3648: refused insufficient_shares
+3649: refused bad_command
+3650: sold HELM 29 proceeds 155295 cost 4591 gain 150704
+3652: sold ECHO 54 proceeds 79272 cost 18592 gain 60680
+3655: sold CORE 44 proceeds 265628 cost 734 gain 264894
+3659: sold HELM 78 proceeds 404664 cost 12351 gain 392313
+3665: sold ECHO 73 proceeds 122859 cost 25134 gain 97725
+3666: statement ok FLUX 10279
+3669: refused insufficient_shares
+3670: sold DYNA 34 proceeds 99586 cost 13586 gain 86000
+3671: statement ok BOLT 6751
+3675: refused bad_command
+3677: sold ECHO 59 proceeds 98412 cost 20314 gain 78098
+3678: refused insufficient_shares
+3682: sold GRID 77 proceeds 134981 cost 140455 gain -5474
+3683: sold HELM 37 proceeds 185037 cost 5527 gain 179510
+3684: sold ECHO 67 proceeds 101572 cost 23069 gain 78503
+3685: statement ok DYNA 7179
+3686: statement ok BOLT 6780
+3691: sold ACME 4 proceeds 17244 cost 6824 gain 10420
+3692: sold DYNA 45 proceeds 154080 cost 17982 gain 136098
+3693: sold DYNA 88 proceeds 294184 cost 36480 gain 257704
+3694: sold DYNA 53 proceeds 180147 cost 23288 gain 156859
+3695: refused insufficient_shares
+3697: sold CORE 23 proceeds 141289 cost 384 gain 140905
+3700: sold FLUX 19 proceeds 87609 cost 4450 gain 83159
+3701: refused insufficient_shares
+3702: refused bad_command
+3704: statement ok ECHO 6614
+3705: sold DYNA 22 proceeds 74492 cost 9666 gain 64826
+3707: refused bad_command
+3709: sold BOLT 80 proceeds 159840 cost 41176 gain 118664
+3712: sold DYNA 14 proceeds 46130 cost 6151 gain 39979
+3713: sold GRID 34 proceeds 55862 cost 62174 gain -6312
+3715: sold CORE 44 proceeds 274164 cost 733 gain 273431
+3717: sold ECHO 34 proceeds 62594 cost 11707 gain 50887
+3718: sold FLUX 88 proceeds 438944 cost 20909 gain 418035
+3723: refused insufficient_shares
+3728: sold ACME 69 proceeds 298908 cost 137712 gain 161196
+3729: refused out_of_order
+3733: sold CORE 76 proceeds 468920 cost 1266 gain 467654
+3735: sold GRID 64 proceeds 91200 cost 114762 gain -23562
+3736: sold DYNA 56 proceeds 149576 cost 24608 gain 124968
+3737: sold BOLT 71 proceeds 185239 cost 36543 gain 148696
+3739: statement ok HELM 11970
+3744: sold BOLT 2 proceeds 5638 cost 1029 gain 4609
+3747: sold FLUX 35 proceeds 176435 cost 8541 gain 167894
+3749: refused bad_command
+3750: statement ok ECHO 6653
+3753: sold FLUX 19 proceeds 95133 cost 4636 gain 90497
+3755: sold CORE 22 proceeds 139942 cost 722 gain 139220
+3757: sold GRID 40 proceeds 62960 cost 71680 gain -8720
+3759: sold DYNA 39 proceeds 112242 cost 14128 gain 98114
+3760: refused insufficient_shares
+3762: sold HELM 6 proceeds 28866 cost 938 gain 27928
+3763: sold BOLT 33 proceeds 96690 cost 16985 gain 79705
+3766: sold HELM 14 proceeds 65212 cost 2190 gain 63022
+3768: sold FLUX 72 proceeds 379224 cost 17570 gain 361654
+3774: sold BOLT 35 proceeds 92260 cost 18014 gain 74246
+3776: sold FLUX 29 proceeds 144536 cost 7077 gain 137459
+3778: statement ok HELM 12217
+3780: sold ECHO 27 proceeds 74223 cost 9500 gain 64723
+3781: refused insufficient_shares
+3784: sold DYNA 71 proceeds 222869 cost 24140 gain 198729
+3786: sold ECHO 35 proceeds 104055 cost 12939 gain 91116
+3787: sold FLUX 49 proceeds 252301 cost 11958 gain 240343
+3791: sold CORE 43 proceeds 275501 cost 949 gain 274552
+3794: sold GRID 74 proceeds 119436 cost 132608 gain -13172
+3798: statement ok CORE 6889
+3799: sold GRID 30 proceeds 44340 cost 53760 gain -9420
+3801: sold HELM 10 proceeds 49040 cost 1564 gain 47476
+3802: sold CORE 40 proceeds 278560 cost 1264 gain 277296
+3803: statement ok GRID 9648
+3805: sold CORE 29 proceeds 197780 cost 1024 gain 196756
+3806: sold GRID 46 proceeds 56994 cost 82432 gain -25438
+3807: sold BOLT 35 proceeds 82040 cost 18014 gain 64026
+3808: refused insufficient_shares
+3809: sold FLUX 52 proceeds 266084 cost 12690 gain 253394
+3811: sold GRID 32 proceeds 47680 cost 57344 gain -9664
+3813: refused bad_command
+3814: sold DYNA 84 proceeds 231756 cost 28560 gain 203196
+3815: refused insufficient_shares
+3816: sold ACME 53 proceeds 220162 cost 102424 gain 117738
+3817: sold ACME 35 proceeds 140700 cost 59479 gain 81221
+3820: sold CORE 21 proceeds 150885 cost 742 gain 150143
+3821: sold ECHO 13 proceeds 35776 cost 4806 gain 30970
+3822: sold BOLT 77 proceeds 186340 cost 39632 gain 146708
+3824: sold BOLT 18 proceeds 38808 cost 9264 gain 29544
+3825: refused insufficient_shares
+3826: sold FLUX 57 proceeds 281694 cost 13910 gain 267784
+3828: sold CORE 35 proceeds 251265 cost 1236 gain 250029
+3831: sold GRID 50 proceeds 87800 cost 89600 gain -1800
+3832: statement ok BOLT 6665
+3836: statement ok FLUX 10304
+3837: sold FLUX 55 proceeds 272910 cost 13422 gain 259488
+3838: sold GRID 53 proceeds 91902 cost 94976 gain -3074
+3840: statement ok FLUX 10249
+3841: sold GRID 84 proceeds 170184 cost 149466 gain 20718
+3844: sold HELM 42 proceeds 197400 cost 6570 gain 190830
+3845: sold DYNA 67 proceeds 175473 cost 22780 gain 152693
+3846: statement ok CORE 6859
+3849: sold CORE 72 proceeds 500328 cost 2398 gain 497930
+3851: sold CORE 70 proceeds 498610 cost 2007 gain 496603
+3852: sold ECHO 21 proceeds 59304 cost 7763 gain 51541
+3855: sold FLUX 20 proceeds 103660 cost 4880 gain 98780
+3856: sold DYNA 23 proceeds 57891 cost 7820 gain 50071
+3857: sold BOLT 86 proceeds 194618 cost 44264 gain 150354
+3858: statement ok ACME 5680
+3859: statement ok CORE 6717
+3861: sold ECHO 48 proceeds 130224 cost 17746 gain 112478
+3862: sold GRID 42 proceeds 96180 cost 74120 gain 22060
+3863: sold BOLT 11 proceeds 22033 cost 5661 gain 16372
+3864: sold BOLT 21 proceeds 44940 cost 10808 gain 34132
+3866: sold CORE 60 proceeds 434460 cost 2639 gain 431821
+3868: refused bad_command
+3870: sold ECHO 75 proceeds 203700 cost 27728 gain 175972
+3875: sold BOLT 35 proceeds 68495 cost 18015 gain 50480
+3876: statement ok FLUX 10382
+3877: sold HELM 72 proceeds 330696 cost 11264 gain 319432
+3878: sold ECHO 24 proceeds 64056 cost 9025 gain 55031
+3879: sold ACME 81 proceeds 313470 cost 122252 gain 191218
+3880: sold FLUX 83 proceeds 428446 cost 20255 gain 408191
+3881: statement ok CORE 6697
+3882: sold ECHO 76 proceeds 198588 cost 28918 gain 169670
+3883: sold DYNA 69 proceeds 177399 cost 23439 gain 153960
+3885: sold CORE 87 proceeds 629793 cost 17846 gain 611947
+3890: sold CORE 8 proceeds 55888 cost 2325 gain 53563
+3891: sold FLUX 8 proceeds 38456 cost 1952 gain 36504
+3897: sold HELM 83 proceeds 405372 cost 12985 gain 392387
+3898: sold FLUX 58 proceeds 278574 cost 14154 gain 264420
+3900: refused insufficient_shares
+3902: sold DYNA 13 proceeds 34333 cost 4375 gain 29958
+3905: statement ok CORE 6674
+3906: sold BOLT 16 proceeds 38624 cost 8235 gain 30389
+3909: sold FLUX 28 proceeds 127008 cost 6833 gain 120175
+3911: sold ECHO 42 proceeds 88704 cost 15981 gain 72723
+3912: sold BOLT 48 proceeds 106992 cost 24706 gain 82286
+3914: sold CORE 75 proceeds 546000 cost 25833 gain 520167
+3915: sold BOLT 45 proceeds 96615 cost 23162 gain 73453
+3916: sold ACME 68 proceeds 284852 cost 83810 gain 201042
+3917: refused insufficient_shares
+3918: sold GRID 27 proceeds 80649 cost 47649 gain 33000
+3921: sold BOLT 20 proceeds 47060 cost 10294 gain 36766
+3923: refused bad_command
+3924: statement ok BOLT 6580
+3925: sold FLUX 42 proceeds 191982 cost 10249 gain 181733
+3926: sold HELM 13 proceeds 67054 cost 2033 gain 65021
+3927: sold HELM 33 proceeds 166848 cost 5163 gain 161685
+3928: sold ACME 53 proceeds 213325 cost 54837 gain 158488
+3929: sold FLUX 35 proceeds 159565 cost 8541 gain 151024
+3932: sold CORE 17 proceeds 128741 cost 6431 gain 122310
+3935: statement ok HELM 12476
+3938: sold HELM 8 proceeds 41016 cost 1251 gain 39765
+3939: statement ok DYNA 7045
+3941: sold FLUX 28 proceeds 124348 cost 6833 gain 117515
+3943: sold DYNA 56 proceeds 183008 cost 18850 gain 164158
+3944: refused insufficient_shares
+3948: statement ok BOLT 6592
+3950: sold DYNA 27 proceeds 84105 cost 9088 gain 75017
+3953: sold GRID 76 proceeds 258932 cost 134123 gain 124809
+3956: sold CORE 32 proceeds 254624 cost 12107 gain 242517
+3957: sold HELM 9 proceeds 36684 cost 1408 gain 35276
+3958: sold CORE 34 proceeds 265336 cost 13444 gain 251892
+3960: statement ok ECHO 6748
+3962: statement ok GRID 9495
+3963: sold HELM 19 proceeds 83049 cost 2972 gain 80077
+3964: sold BOLT 48 proceeds 102432 cost 24706 gain 77726
+3968: sold BOLT 14 proceeds 32718 cost 7206 gain 25512
+3969: sold DYNA 69 proceeds 247158 cost 23226 gain 223932
+3971: refused bad_command
+3972: sold GRID 58 proceeds 206190 cost 102357 gain 103833
+3973: sold DYNA 86 proceeds 316394 cost 32688 gain 283706
+3974: sold ACME 43 proceeds 196381 cost 39025 gain 157356
+3975: sold CORE 23 proceeds 184621 cost 10925 gain 173696
+3978: statement ok CORE 6655
+3979: sold CORE 77 proceeds 627242 cost 34210 gain 593032
+3980: refused insufficient_shares
+3981: statement ok CORE 6578
+3982: statement ok GRID 9480
+3989: statement ok FLUX 10344
+3991: sold BOLT 10 proceeds 21280 cost 5147 gain 16133
+3993: sold DYNA 25 proceeds 94650 cost 9100 gain 85550
+3994: refused bad_command
+3999: sold ECHO 48 proceeds 88272 cost 17304 gain 70968
+ACME shares 5811 cost 16812575 lots 154 realized 7032527
+BOLT shares 6658 cost 10553437 lots 154 realized 7679699
+CORE shares 6626 cost 22458138 lots 179 realized 25391279
+DYNA shares 6907 cost 17067873 lots 179 realized 11608625
+ECHO shares 6802 cost 23748258 lots 184 realized 22406827
+FLUX shares 10388 cost 14132093 lots 207 realized 13700885
+GRID shares 9566 cost 18491522 lots 147 realized 1168869
+HELM shares 12690 cost 18922952 lots 210 realized 11753093

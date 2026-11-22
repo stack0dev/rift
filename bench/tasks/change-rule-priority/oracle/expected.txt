@@ -1,0 +1,116 @@
+default 100
+== reading
+r1: allow admin write /docs/* priority 100 | priority 100
+r2: deny * * /* priority 7 | priority 7
+r3: allow a b /c priority -5 | priority -5
+r4: allow a b /c priority 0 | priority 0
+r5: deny guest read /x priority 100 | priority 100
+"r1 allow admin write /docs/*": refused
+"r1: permit admin write /docs/*": refused
+"r1: allow admin write docs": refused
+"r1: allow admin write /docs priority": refused
+"r1: allow admin write /docs priority high": refused
+"r1: allow admin write /docs priority 1.5": refused
+a: allow x y /z priority 100 | b: deny x y /z priority 100 | c: allow x y /z priority 3
+== json
+-- json rules
+  j6: allow ops delete /apps/* priority 101
+  j1: allow dev deploy /apps/* priority 100
+  j2: deny dev deploy /apps/prod priority 100
+  j5: deny * delete /apps/* priority 100
+  j3: deny dev deploy /apps/legacy priority 99
+  j4: allow dev deploy /apps/tools priority 0
+  conflicts: none
+  shadowed: j3<j1 j4<j1
+  counts: 101:1 100:3 99:1 0:1
+  priorities are numbers: true
+dev deploy /apps/prod: deny (rule j2, priority 100)
+dev deploy /apps/legacy: allow (rule j1, priority 100)
+dev deploy /apps/tools: allow (rule j1, priority 100)
+dev deploy /apps/web: allow (rule j1, priority 100)
+ops delete /apps/web: allow (rule j6, priority 101)
+dev delete /apps/web: deny (rule j5, priority 100)
+ops deploy /apps/web: deny (no rule matches)
+json refused
+json refused
+json refused
+json refused
+== built-in
+-- built-in
+  b-audit-log: deny * write /audit/* priority 2000
+  b-admin: allow admin * /* priority 1000
+  b-editor-drafts: allow editor * /docs/drafts/* priority 200
+  b-billing: allow finance * /billing/* priority 100
+  b-drafts: deny * read /docs/drafts/* priority 100
+  b-edit-docs: allow editor write /docs/* priority 100
+  b-guest: deny guest write /* priority 100
+  b-read-docs: allow * read /docs/* priority 100
+  conflicts: none
+  shadowed: none
+  counts: 2000:1 1000:1 200:1 100:5
+  priorities are numbers: true
+suspend-contractor: deny contractor * /* priority 5000
+b-read-docs-partner: allow partner read /docs/* priority 100 | b-editor-drafts-partner: allow partner * /docs/drafts/* priority 200 | z-q: deny q b /c priority 100
+== site rules
+-- all
+  suspend-contractor: deny contractor * /* priority 5000
+  b-audit-log: deny * write /audit/* priority 2000
+  b-admin: allow admin * /* priority 1000
+  b-editor-drafts: allow editor * /docs/drafts/* priority 200
+  c8: allow finance read /billing/archive/2024 priority 101
+  b-billing: allow finance * /billing/* priority 100
+  b-drafts: deny * read /docs/drafts/* priority 100
+  b-edit-docs: allow editor write /docs/* priority 100
+  b-guest: deny guest write /* priority 100
+  b-read-docs: allow * read /docs/* priority 100
+  c1: deny intern read /docs/salaries priority 100
+  c2: allow intern read /docs/salaries priority 100
+  c3: allow guest read /public/* priority 100
+  c4: allow guest write /public/inbox priority 100
+  c7: deny finance read /billing/archive/* priority 100
+  c5: deny * read /docs/secret priority 99
+  c6: allow intern read /docs/secret priority 98
+  conflicts: c1/c2
+  shadowed: c5<b-read-docs c6<b-read-docs
+  counts: 5000:1 2000:1 1000:1 200:1 101:1 100:10 99:1 98:1
+  priorities are numbers: true
+intern read /docs/salaries: deny (rule c1, priority 100) | deny c1
+editor read /docs/drafts/plan: allow (rule b-editor-drafts, priority 200) | allow b-editor-drafts
+guest write /docs/handbook: deny (rule b-guest, priority 100) | deny b-guest
+guest write /public/inbox: deny (rule b-guest, priority 100) | deny b-guest
+guest read /public/logo: allow (rule c3, priority 100) | allow c3
+intern read /docs/secret: allow (rule b-read-docs, priority 100) | allow b-read-docs
+intern read /docs/drafts/x: deny (rule b-drafts, priority 100) | deny b-drafts
+admin write /audit/2024: deny (rule b-audit-log, priority 2000) | deny b-audit-log
+admin read /audit/2024: allow (rule b-admin, priority 1000) | allow b-admin
+finance read /billing/archive/2023: deny (rule c7, priority 100) | deny c7
+finance read /billing/archive/2024: allow (rule c8, priority 101) | allow c8
+finance pay /billing/run: allow (rule b-billing, priority 100) | allow b-billing
+contractor read /docs/handbook: deny (rule suspend-contractor, priority 5000) | deny suspend-contractor
+nobody dance /floor: deny (no rule matches) | deny -
+editor write /docs/drafts/x: allow (rule b-editor-drafts, priority 200) | allow b-editor-drafts
+editor write /docs/handbook: allow (rule b-edit-docs, priority 100) | allow b-edit-docs
+intern write /docs/handbook: deny (no rule matches) | deny -
+guest read /docs/handbook: allow (rule b-read-docs, priority 100) | allow b-read-docs
+== explicit priorities only
+-- explicit
+  e3: allow dev read /a/b priority 11
+  e1: allow * read /a/* priority 10
+  e2: deny * read /a/b priority 10
+  e6: deny ops read /a/b priority 10
+  e7: allow ops read /a/b priority 10
+  e4: deny dev * /a/* priority 0
+  e5: allow dev write /a/b priority -1
+  e8: allow * * /* priority -100
+  conflicts: e6/e7
+  shadowed: e5<e4
+  counts: 11:1 10:4 0:1 -1:1 -100:1
+  priorities are numbers: true
+x read /a/b: deny (rule e2, priority 10)
+dev read /a/b: allow (rule e3, priority 11)
+dev write /a/b: deny (rule e4, priority 0)
+dev write /a/c: deny (rule e4, priority 0)
+ops read /a/b: deny (rule e2, priority 10)
+ops sing /z: allow (rule e8, priority -100)
+x read /a/c: allow (rule e1, priority 10)
+true false true false

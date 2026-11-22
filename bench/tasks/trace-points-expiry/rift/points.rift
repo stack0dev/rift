@@ -1,0 +1,203 @@
+module points
+// Loyalty points that expire.
+//
+// Rules
+//
+// 1. Points earned on day d can be used on day d and on the 364 days after it.
+//    From day d + 365 on they have expired and count for nothing.
+// 2. A member's balance on a day is the member's points that have not been
+//    used and have not expired on that day.
+// 3. A redemption uses the member's points that expire soonest first; points
+//    earned on the same day are used in the order they were earned. It is
+//    refused when the balance on that day is too small (insufficient_points),
+//    and it needs a reference that no redemption has used before
+//    (duplicate_ref).
+// 4. A refund undoes a redemption, once (already_refunded; unknown_ref when no
+//    redemption has that reference). The points go back to where they came
+//    from: each lot of earned points gets back what the redemption took from
+//    it, and those points keep the expiry they always had. Points whose expiry
+//    has passed on the day of the refund are not given back; they are lost.
+// 5. Days never go down from one line to the next.
+
+type Lot = record {
+  member: Text
+  earned_day: I64
+  remaining: I64
+}
+
+type Redemption = record {
+  ref: Text
+  member: Text
+  points: I64
+  refunded: Bool
+}
+
+type MemberTotals = record {
+  member: Text
+  earned: I64
+  redeemed: I64
+  returned: I64
+}
+
+type Program = record {
+  // Lots of earned points, in the order they were earned.
+  lots: List<Lot>
+  redemptions: List<Redemption>
+  totals: List<MemberTotals>
+}
+
+function lifetime_days() -> I64 {
+  return 365
+}
+
+type Reason = union {
+  InsufficientPoints
+  DuplicateRef
+  UnknownRef
+  AlreadyRefunded
+}
+
+type RedeemResult = union {
+  Redeemed(Program)
+  Refused(Reason)
+}
+
+/// The program after a refund, the points given back, and the points lost.
+type Refund = record {
+  program: Program
+  returned: I64
+  lost: I64
+}
+
+type RefundResult = union {
+  Refunded(Refund)
+  Refused(Reason)
+}
+
+function reason_text(reason: Reason) -> Text {
+  match reason {
+    Reason.InsufficientPoints => return "insufficient_points"
+    Reason.DuplicateRef => return "duplicate_ref"
+    Reason.UnknownRef => return "unknown_ref"
+    Reason.AlreadyRefunded => return "already_refunded"
+  }
+}
+
+function empty_program() -> Program {
+  return Program { lots: [], redemptions: [], totals: [] }
+}
+
+function usable(lot: Lot, day: I64) -> Bool {
+  return day < lot.earned_day + lifetime_days()
+}
+
+function balance(program: Program, member: Text, day: I64) -> I64 {
+  var total = 0
+  for lot in program.lots {
+    if lot.member == member && usable(lot, day) {
+      total = total + lot.remaining
+    }
+  }
+  return total
+}
+
+function add_totals(totals: List<MemberTotals>, member: Text, earned: I64, redeemed: I64, returned: I64) -> List<MemberTotals> {
+  var found = false
+  var result: List<MemberTotals> = []
+  for entry in totals {
+    if entry.member != member {
+      result = list_push<MemberTotals>(result, entry)
+      continue
+    }
+    found = true
+    result = list_push<MemberTotals>(result, MemberTotals { member: member, earned: entry.earned + earned, redeemed: entry.redeemed + redeemed, returned: entry.returned + returned })
+  }
+  if found {
+    return result
+  }
+  return list_push<MemberTotals>(result, MemberTotals { member: member, earned: earned, redeemed: redeemed, returned: returned })
+}
+
+function earn(program: Program, day: I64, member: Text, points: I64) -> Program {
+  return Program {
+    lots: list_push<Lot>(program.lots, Lot { member: member, earned_day: day, remaining: points }),
+    redemptions: program.redemptions,
+    totals: add_totals(program.totals, member, points, 0, 0),
+  }
+}
+
+function redeem(program: Program, day: I64, member: Text, points: I64, ref: Text) -> RedeemResult {
+  for redemption in program.redemptions {
+    if redemption.ref == ref {
+      return RedeemResult.Refused(Reason.DuplicateRef)
+    }
+  }
+  if balance(program, member, day) < points {
+    return RedeemResult.Refused(Reason.InsufficientPoints)
+  }
+  // Lots are kept in the order they were earned, and days never go down, so
+  // the first usable lots are the ones that expire soonest.
+  var needed = points
+  var lots: List<Lot> = []
+  for lot in program.lots {
+    if lot.member != member || !usable(lot, day) || needed == 0 {
+      lots = list_push<Lot>(lots, lot)
+      continue
+    }
+    const taken = if lot.remaining < needed { lot.remaining } else { needed }
+    needed = needed - taken
+    lots = list_push<Lot>(lots, Lot { member: lot.member, earned_day: lot.earned_day, remaining: lot.remaining - taken })
+  }
+  return RedeemResult.Redeemed(Program {
+    lots: lots,
+    redemptions: list_push<Redemption>(program.redemptions, Redemption { ref: ref, member: member, points: points, refunded: false }),
+    totals: add_totals(program.totals, member, 0, points, 0),
+  })
+}
+
+function refund(program: Program, day: I64, ref: Text) -> RefundResult {
+  var found = false
+  var target = Redemption { ref: ref, member: "", points: 0, refunded: false }
+  for redemption in program.redemptions {
+    if redemption.ref == ref {
+      found = true
+      target = redemption
+    }
+  }
+  if !found {
+    return RefundResult.Refused(Reason.UnknownRef)
+  }
+  if target.refunded {
+    return RefundResult.Refused(Reason.AlreadyRefunded)
+  }
+  const returned = target.points
+  return RefundResult.Refunded(Refund {
+    program: Program {
+      lots: list_push<Lot>(program.lots, Lot { member: target.member, earned_day: day, remaining: returned }),
+      redemptions: list_map<Redemption, Redemption>(program.redemptions, fn(redemption: Redemption) -> Redemption {
+        if redemption.ref == ref {
+          return Redemption { ref: ref, member: redemption.member, points: redemption.points, refunded: true }
+        }
+        return redemption
+      }),
+      totals: add_totals(program.totals, target.member, 0, 0, returned),
+    },
+    returned: returned,
+    lost: 0,
+  })
+}
+
+/// The members' totals in alphabetical order of member.
+function sorted_totals(program: Program) -> List<MemberTotals> {
+  var result = program.totals
+  for i in list_range(1, list_length<MemberTotals>(result)) {
+    var j = i
+    while j > 0 && result[j - 1].member > result[j].member {
+      const swap = result[j - 1]
+      result = list_set<MemberTotals>(result, j - 1, result[j])
+      result = list_set<MemberTotals>(result, j, swap)
+      j = j - 1
+    }
+  }
+  return result
+}

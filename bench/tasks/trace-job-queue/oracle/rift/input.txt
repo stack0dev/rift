@@ -1,0 +1,4500 @@
+enqueue j0001 2
+enqueue j0002 5
+enqueue j0003 1
+enqueue j0004 0
+enqueue j0005 0
+enqueue j0006 6
+enqueue j0007 5
+enqueue j0008 0
+enqueue j0009 8
+enqueue j0010 8
+enqueue j0011 0
+enqueue j0012 0
+tick 1798
+lease w5
+lease w5
+enqueue j0013 0
+stats
+retry j0001
+enqueue j0014 4
+tick 1328
+enqueue j0015 1
+enqueue j0016 0
+enqueue j0017 1
+enqueue j0018 5
+lease w2
+enqueue j0019 6
+cancel j0007
+lease w4
+lease w1
+enqueue j0020 3
+ack w5 j0004
+tick 987
+lease w2
+lease w2
+enqueue j0021 12
+enqueue j0022 8
+enqueue j0023 3
+lease w6
+stats
+lease w3
+retry j0011
+lease w5
+enqueue j0024 4
+ack w5 j0016
+lease w2
+lease w5
+ack w1 j0011
+enqueue j0025 1
+lease w6
+enqueue j0026 1
+tick 435
+ack w4 j0008
+ack w4 j0008
+stats
+tick 1787
+fail w6 j0012
+ack w3 j0013
+enqueue j0027 5
+lease w1
+enqueue j0014 9
+enqueue j0028 4
+enqueue j0029 9
+tick 2439
+tick 1779
+ack w1 j0015
+ack w5 j0003
+lease w1
+tick 1568
+enqueue j0030 5
+tick 2018
+enqueue j0031 6
+drain w1
+enqueue j0032 1
+lease w2
+tick 2235
+enqueue j0033 8
+enqueue j0034 9
+lease w6
+cancel j0002
+enqueue j0035 4
+lease w4
+enqueue j0036 4
+lease w3
+lease w5
+drain w5
+ack w2 j0005
+enqueue j0037 4
+cancel j0010
+ack w3 j0025
+cancel j0037
+cancel j0036
+lease w6
+stats
+ack w4 j0017
+tick 2221
+lease w5
+enqueue j0038 12
+lease w6
+lease w3
+stats
+tick 1044
+enqueue j0039 6
+enqueue j0040 2
+retry j0023
+lease w5
+lease w3
+ack w5 j0032
+drain w1
+tick 1462
+lease w6
+tick 369
+fail w3 j0026
+enqueue j0041 8
+lease w1
+tick 2433
+fail w3 j0026
+lease w4
+ack w6 j0012
+enqueue j0042 7
+enqueue j0043 0
+lease w2
+tick 30826
+lease w1
+fail w2 j0043
+retry j0016
+enqueue j0044 5
+lease w4
+retry j0031
+drain w3
+lease w2
+lease w1
+fail w1 j0043
+enqueue j0045 7
+retry j0029
+ack w4 j0026
+enqueue j0046 9
+cancel j0022
+enqueue j0047 2
+tick 299
+tick 2370
+lease w1
+tick 1403
+lease w3
+ack w4 j0026
+ack w3 j0001
+enqueue j0048 6
+drain w1
+enqueue j0049 2
+enqueue j0050 3
+lease w2
+enqueue j0051 3
+lease w4
+lease w1
+fail w4 j0043
+enqueue j0030 0
+retry j0043
+tick 846
+tick 798
+ack w5 j0032
+tick 2087
+enqueue j0052 4
+ack w5 j0032
+lease w6
+enqueue j0053 6
+enqueue j0054 8
+lease w3
+enqueue j0055 5
+fail w6 j0043
+enqueue j0056 5
+retry j0055
+tick 632
+retry j0028
+ack w3 j0049
+stats
+tick 512
+enqueue j0057 1
+enqueue j0058 3
+fail w1 j0047
+ack w2 j0040
+lease w5
+enqueue j0059 2
+lease w5
+lease w6
+lease w5
+lease w5
+stats
+tick 1393
+lease w5
+cancel j0050
+ack w6 j0057
+drain w2
+tick 2139
+tick 2051
+enqueue j0060 0
+enqueue j0061 6
+fail w1 j0047
+tick 1903
+enqueue j0062 3
+retry j0048
+lease w5
+fail w5 j0043
+enqueue j0063 1
+lease w4
+lease w1
+stats
+enqueue j0064 4
+tick 1623
+enqueue j0065 3
+lease w1
+drain w2
+enqueue j0066 5
+lease w1
+lease w4
+lease
+tick 1492
+enqueue j0067 5
+lease w3
+ack w6 j0057
+enqueue j0068 8
+cancel j0001
+enqueue j0069 8
+tick 2189
+tick 1720
+tick 1081
+retry j0059
+fail w1 j0063
+lease w2
+lease w4
+enqueue j0058 5
+enqueue j0070 7
+tick 1912
+tick 733
+lease w4
+lease w5
+tick 1109
+ack w4 j0060
+retry j0004
+tick 291
+drain w1
+tick 803
+ack w5 j0063
+enqueue j0071 5
+enqueue j0072 5
+lease w6
+tick 998
+enqueue j0073 7
+lease w2
+tick 1926
+tick 793
+lease w4
+tick 2004
+lease w6
+tick 2345
+ack w3 j0043
+enqueue j0074 5
+fail w3 j0043
+ack w3 j0043
+lease w2
+ack w6 j0047
+lease w1
+ack w1 j0023
+lease w3
+lease w5
+retry j0048
+enqueue j0075 0
+enqueue j0076 5
+ack w3 j0051
+ack w3 j0051
+tick 328
+lease w6
+stats
+lease w3
+drain w5
+enqueue j0077 6
+enqueue j0078 8
+fail w6 j0075
+lease w1
+enqueue j0079 7
+enqueue j0080 3
+tick 576
+cancel j0076
+retry j0064
+cancel j0027
+ack w1 j0065
+ack w4 j0020
+enqueue j0081 7
+lease w2
+enqueue j0082 3
+lease w3
+ack w3 j0062
+enqueue j0083 6
+ack w2 j0059
+lease w4
+enqueue j0084 9
+cancel j0071
+enqueue j0085 1
+enqueue j0086 5
+enqueue j0004 3
+lease w2
+ack w4 j0058
+ack w6 j0075
+drain w5
+fail w4 j0058
+lease w5
+fail w2 j0085
+enqueue j0087 1
+cancel j0064
+lease w4
+enqueue j0088 1
+retry j0042
+fail w4 j0087
+lease w3
+enqueue j0089 4
+ack w1 j0065
+ack w2 j0085
+enqueue j0090 2
+tick 1408
+tick 720
+lease w4
+ack w5 j0080
+lease w5
+lease w4
+lease w1
+enqueue j0091 4
+lease w4
+tick 1693
+ack w3 j0088
+cancel j0006
+enqueue j0092 9
+lease w2
+enqueue j0093 5
+lease w1
+lease w6
+fail w6 j0082
+cancel j0086
+enqueue j0094 12
+tick 2202
+ack w1 j0087
+tick 2314
+enqueue j0095 1
+ack w5 j0085
+cancel j0083
+tick 1689
+lease w6
+enqueue j0096 5
+enqueue j0097 8
+enqueue j0098 8
+fail w6 j0095
+enqueue j0099 4
+stats
+enqueue j0100 8
+ack w4 j0075
+tick 1001
+ack w5 j0085
+lease w5
+retry j0014
+drain w6
+ack w6 j0095
+tick 1978
+lease w3
+retry j0068
+lease w4
+enqueue j0101 2
+enqueue j0102 7
+cancel j0019
+ack w5 j0095
+stats
+lease w1
+tick 606
+enqueue j0103 8
+enqueue j0094 9
+enqueue j0104 3
+tick 400
+fail w4 j0014
+lease w3
+tick 399
+enqueue j0105 8
+enqueue j0106 8
+lease w1
+tick 1496
+enqueue j0107 1
+enqueue j0108 5
+lease w1
+ack w2 j0090
+fail w1 j0101
+tick 923
+drain w3
+lease w4
+drain w6
+ack w2 j0090
+lease w1
+lease w5
+drain w4
+lease w4
+ack w1 j0104
+enqueue j0109 3
+drain w3
+fail w4 j0107
+cancel j0074
+enqueue j0110 9
+ack w2 j0090
+fail w5 j0082
+retry j0030
+lease w5
+tick 33091
+lease w6
+enqueue j0111 6
+tick 1760
+lease w1
+retry j0037
+enqueue j0112 0
+enqueue j0113 9
+lease w1
+tick 719
+lease w5
+enqueue j0114 8
+pause w2
+lease w2
+ack w2 j0082
+ack w5 j0112
+retry j0110
+ack w6 j0107
+lease w1
+lease w4
+tick 1928
+tick 2179
+enqueue j0115 7
+enqueue j0116 6
+lease w3
+tick 456
+lease w2
+tick 1264
+tick 1520
+ack w2 j0028
+tick 1201
+enqueue j0117 4
+tick 2302
+ack w5 j0112
+enqueue j0118 1
+fail w4 j0109
+cancel j0084
+drain w2
+retry j0067
+enqueue j0119 7
+lease w3
+enqueue j0120 8
+enqueue j0121 9
+enqueue j0122 6
+lease w2
+enqueue j0123 9
+enqueue j0124 5
+tick 1780
+lease w3
+tick 1424
+lease w2
+lease w2
+lease w5
+ack w1 j0101
+stats
+lease w4
+lease w3
+enqueue j0125 2
+lease w4
+enqueue j0126 6
+enqueue j0127 3
+tick 995
+enqueue j0128 5
+lease w2
+tick 597
+tick 2141
+stats
+lease w1
+lease w2
+lease w2
+enqueue j0129 4
+tick 211
+tick 1766
+ack w6 j0107
+lease w6
+tick 39047
+tick 0
+tick 347
+lease w5
+tick 908
+enqueue j0130 6
+tick 1746
+cancel j0096
+lease w5
+lease w1
+stats
+tick 929
+ack w2 j0118
+ack w4 j0035
+lease w5
+enqueue j0131 4
+enqueue j0067 0
+lease w6
+fail w3 j0024
+enqueue j0132 6
+ack w3 j0024
+lease w3
+retry j0109
+stats
+enqueue j0133 7
+ack w4 j9999
+lease w4
+stats
+lease w3
+lease w2
+retry j0001
+tick 2253
+ack w4 j0109
+lease w1
+enqueue j0134 4
+tick 1718
+stats
+fail w3 j0052
+lease w3
+drain w1
+enqueue j0135 7
+enqueue j0136 5
+enqueue j0137 4
+lease w1
+lease w3
+enqueue j0138 0
+tick 1007
+fail w6 j0127
+enqueue j0139 1
+tick 1414
+tick 1693
+cancel j0110
+lease w5
+fail w3 j0091
+ack w3 j0091
+enqueue j0140 0
+lease w3
+tick 30335
+lease w1
+lease w2
+ack w3 j0138
+lease w6
+ack w6 j0139
+retry j0051
+enqueue j0141 4
+enqueue j0142 1
+enqueue j0143 2
+lease w6
+enqueue j0144 9
+retry j0064
+cancel j0067
+tick 1069
+enqueue j0145 8
+fail w6 j0118
+drain w2
+ack w1 j0140
+tick 2387
+retry j0118
+enqueue j0146 7
+enqueue j0147 8
+enqueue j0148 5
+retry j0091
+lease w2
+enqueue j0149 0
+ack w2 j0138
+tick 2230
+tick 1690
+enqueue j0150 2
+enqueue j0151 5
+lease w2
+fail w4 j0109
+ack w2 j0149
+ack w5 j0118
+tick 1870
+lease w4
+lease w3
+drain w1
+enqueue j0152 1
+retry j0035
+fail w2 j0149
+tick 1145
+enqueue j0153 7
+ack w4 j0142
+enqueue j0154 2
+tick 800
+tick 1011
+tick 1917
+lease w1
+ack w6 j0118
+ack w1 j0152
+tick 975
+lease
+enqueue j0155 1
+retry j0066
+lease w5
+retry j0069
+enqueue j0156 2
+lease w3
+fail w6 j0118
+lease w4
+lease w1
+ack w3 j0118
+retry j0110
+stats
+enqueue j0157 9
+ack w4 j0125
+lease w5
+enqueue j0158 6
+ack w5 j0155
+tick 540
+enqueue j0159 9
+enqueue j0160 6
+enqueue j0161 5
+enqueue j0162 3
+tick 1467
+lease w4
+lease w3
+lease w6
+ack w4 j0150
+ack w3 j0154
+lease w2
+lease w2
+tick 822
+enqueue j0163 7
+tick 1140
+ack w1 j0143
+enqueue j0164 3
+ack w5 j0155
+ack w4 j0150
+ack w5 j0155
+lease w1
+retry j0130
+ack w6 j0156
+lease w3
+ack w2 j0127
+tick 2237
+tick 728
+ack w1 j0162
+tick soon
+lease w1
+tick 1968
+tick 948
+cancel j0098
+tick 284
+lease w6
+ack w1 j0099
+enqueue j0165 1
+lease w2
+tick 1124
+tick 1357
+lease w4
+lease w4
+lease w6
+ack w3 j0164
+ack w1 j0099
+lease w5
+drain w2
+ack w6 j0014
+enqueue j0166 7
+ack w5 j0129
+enqueue j0167 3
+lease w4
+enqueue j0168 8
+enqueue j0169 9
+enqueue j0170 1
+lease w4
+enqueue j0171 8
+tick 314
+lease w5
+retry j0045
+retry j0026
+tick 1755
+retry j0061
+cancel j0157
+enqueue j0172 6
+enqueue j0173 6
+lease w6
+tick 937
+ack w6 j0170
+enqueue j0174 8
+retry j0019
+ack w4 j0117
+lease w4
+lease w2
+enqueue j0175 1
+enqueue j0176 4
+lease w6
+ack w4 j0167
+pause w2
+ack w5 j0165
+ack w6 j0175
+enqueue j0177 5
+ack w2 j0024
+stats
+retry j0015
+ack w4 j0167
+lease w1
+enqueue j0178 2
+cancel j0029
+enqueue j0179 3
+drain w2
+stats
+enqueue j0180 3
+cancel j0101
+fail w1 j0035
+lease w2
+ack w1 j0035
+enqueue j0181 8
+ack w2 j0178
+cancel j9999
+lease w6
+lease w6
+enqueue j0182 8
+lease w2
+tick 1792
+enqueue j0183 7
+stats
+enqueue j0184 4
+lease w4
+fail w6 j0179
+enqueue j0185 1
+tick 621
+lease w5
+tick 1200
+fail w9 j0001
+enqueue j0186 6
+tick soon
+ack w2 j0180
+enqueue j0187 3
+fail w5 j0185
+lease w6
+enqueue j0188 12
+ack w3 j0164
+ack w4 j0131
+ack w6 j0179
+tick 1778
+ack w2 j0180
+stats
+drain w4
+enqueue j0189 6
+lease w5
+lease w5
+fail w5 j0185
+tick 2089
+ack w5 j0185
+lease w3
+enqueue j0190 0
+ack w1 j0035
+enqueue j0191 4
+lease w5
+enqueue j0192 4
+lease w1
+lease w3
+cancel j0094
+lease w5
+enqueue j0193 9
+ack w2 j0180
+tick 806
+cancel j0145
+ack w5 j0190
+ack w3 j0185
+lease w5
+lease w1
+tick 209
+tick 999
+enqueue j0194 7
+lease w6
+lease w4
+lease w4
+enqueue j0195 2
+enqueue j0196 3
+enqueue j0197 9
+lease w1
+lease w5
+lease w6
+retry j0047
+lease w3
+ack w1 j0187
+fail w2 j0180
+tick 1509
+ack w2 j0180
+lease w2
+lease w5
+lease w6
+tick 2002
+tick 1519
+stats
+lease w5
+ack w3 j0195
+enqueue j0198 0
+tick 633
+lease w5
+fail w4 j0052
+lease w1
+ack w1 j0198
+tick 2086
+lease w4
+enqueue j0199 8
+fail w6 j0137
+enqueue j0200 3
+tick 1527
+ack w5 j0134
+enqueue j0201 2
+lease w2
+lease w6
+enqueue j0202 7
+lease w3
+ack w3 j0200
+ack w2 j0196
+lease w2
+ack w5 j0134
+lease w4
+fail w2 j0089
+enqueue j0203 4
+lease w3
+enqueue j0204 7
+enqueue j0205 6
+tick 1763
+lease w2
+enqueue j0206 6
+retry j0099
+enqueue j0207 4
+enqueue j0208 6
+enqueue j0209 1
+retry j0124
+enqueue j0210 3
+lease w6
+enqueue j0211 0
+ack w6 j0201
+ack w3 j0141
+fail w2 j0176
+enqueue j0212 2
+fail w9 j0001
+lease w1
+tick 790
+ack w3 j0141
+enqueue j0213 12
+ack w3 j0141
+tick 774
+ack w4 j0091
+ack w6 j0201
+enqueue j0214 5
+tick 649
+lease w1
+retry j0212
+enqueue j0215 2
+enqueue j0216 7
+lease w3
+ack w1 j0211
+retry j0009
+ack w6 j0201
+tick 742
+cancel j0174
+ack w3 j0209
+tick 393
+enqueue j0217 9
+stats
+enqueue j0218 3
+lease w2
+tick 1294
+tick 2282
+tick 2106
+ack w5 j0134
+lease w3
+retry j0194
+lease w6
+lease w6
+lease w6
+cancel j0053
+enqueue j0219 2
+fail w6 j0210
+enqueue j0050 7
+fail w4 j0091
+enqueue j0220 0
+lease w1
+tick 30953
+lease w2
+fail w1 j0220
+ack w5 j0134
+tick 2094
+lease w2
+tick 1833
+lease
+lease w6
+enqueue j0129 9
+lease w4
+retry j0177
+enqueue j0221 2
+lease w6
+enqueue j0222 9
+tick 1201
+tick 993
+lease w1
+lease w1
+tick 2491
+lease w2
+enqueue j0223 2
+ack w1 j0215
+lease w2
+retry j0024
+lease w3
+lease w4
+fail w6 j0219
+enqueue j0224 0
+tick 1469
+enqueue j0225 1
+lease w6
+enqueue j0226 12
+ack w4 j0212
+enqueue j0227 5
+lease
+tick 1440
+enqueue j0228 5
+ack w4 j0212
+cancel j0126
+fail w5 j0134
+tick 784
+lease w1
+enqueue j0229 1
+retry j0054
+ack w2 j0220
+ack w3 j0221
+stats
+lease w1
+enqueue j0230 5
+tick 2306
+lease w3
+enqueue j0231 9
+enqueue j0232 0
+lease w1
+fail w1 j0225
+enqueue j0233 1
+fail w5 j0134
+fail w2 j0220
+enqueue j0234 6
+lease w6
+tick 2314
+lease w5
+ack w6 j0224
+lease w1
+ack w1 j0233
+lease w6
+ack w5 j0232
+tick 1568
+lease w1
+cancel j0054
+tick 974
+lease w6
+enqueue j0235 1
+lease w5
+lease w6
+drain w2
+lease w5
+enqueue j0236 3
+enqueue j0099 2
+lease w4
+ack w5 j0235
+cancel j0146
+enqueue j0237 4
+tick 1311
+lease w4
+enqueue j0238 3
+tick 1353
+ack w4 j0219
+lease w6
+lease w4
+ack w5 j0235
+lease w2
+tick 701
+fail w6 j0225
+tick 1514
+ack w3 j0229
+lease w1
+tick 1514
+lease w4
+stats
+enqueue j0239 2
+lease w5
+enqueue j0240 6
+lease w5
+lease w5
+enqueue j0241 0
+enqueue j0242 5
+lease w4
+ack w1 j0223
+lease w1
+lease w2
+ack w3 j0229
+tick 1882
+enqueue j0243 8
+enqueue j0244 0
+lease w1
+enqueue j0245 0
+enqueue j0246 0
+lease w5
+ack w5 j0225
+drain w4
+tick 1385
+lease w1
+lease w4
+ack w2 j0210
+lease w3
+enqueue j0247 3
+lease w6
+lease w6
+enqueue j0248 4
+lease w4
+ack w5 j0225
+enqueue j0249 4
+tick 2025
+lease w6
+ack w3 j0245
+lease w3
+enqueue j0250 4
+lease w1
+enqueue j0251 8
+lease w1
+retry j0129
+drain w3
+lease w6
+lease w3
+tick 1004
+ack w2 j0210
+fail w5 j0225
+tick 724
+ack w4 j0244
+enqueue j0252 3
+tick 970
+ack w5 j0225
+tick 1644
+drain w1
+lease w4
+cancel j0039
+enqueue j0253 6
+enqueue j0254 3
+ack w4 j0241
+stats
+stats
+retry j0027
+tick 2377
+drain w2
+lease w4
+ack w6 j0246
+enqueue j0255 2
+ack w4 j0236
+enqueue j9
+lease w3
+enqueue j0256 7
+lease w3
+lease w3
+cancel j0173
+tick 35060
+enqueue j0257 5
+enqueue j0258 5
+lease w4
+enqueue j0259 4
+enqueue j0260 6
+stats
+fail w4 j0255
+lease w1
+enqueue j0261 1
+lease w4
+lease w3
+lease w3
+enqueue j0262 7
+ack w3 j0238
+enqueue j0263 9
+tick 282
+enqueue j0264 0
+cancel j0207
+drain w1
+ack w2 j0210
+retry j0097
+tick 2215
+ack w6 j0246
+tick 1935
+lease w4
+enqueue j0265 9
+lease w4
+tick 1622
+tick 2203
+enqueue j0266 2
+lease w3
+tick 2415
+lease w4
+enqueue j0267 9
+ack w6 j0246
+lease w2
+enqueue j0268 9
+fail w3 j0264
+ack w1 j0239
+tick 2471
+enqueue j0269 2
+ack w2 j0239
+enqueue j0270 4
+ack w4 j0261
+tick 2343
+retry j0162
+ack w1 j0239
+enqueue j0271 1
+tick 555
+tick 1489
+enqueue j0272 6
+stats
+fail w9 j0001
+tick 1601
+enqueue j0273 6
+ack w2 j0239
+lease w4
+tick 1769
+tick 518
+tick 1347
+ack w3 j0264
+enqueue j0274 0
+fail w5 j0225
+lease w5
+lease w5
+enqueue j0275 5
+enqueue j0194 7
+lease w3
+fail w4 j0264
+lease w6
+tick 1431
+retry j0111
+lease w6
+stats
+lease w5
+tick 587
+lease w4
+enqueue j0276 9
+lease w1
+ack w4 j0264
+ack w4 j0264
+ack w2 j0239
+enqueue j0277 5
+lease w5
+tick 2067
+tick 639
+lease w5
+lease w3
+tick 647
+fail w1 j0266
+stats
+enqueue j0278 0
+lease w1
+tick 30237
+lease w2
+lease w3
+fail w1 j0278
+cancel j0197
+enqueue j0279 6
+tick 1036
+stats
+fail w5 j0274
+enqueue j0280 2
+tick 952
+lease w1
+tick 1944
+tick 1736
+enqueue j0281 2
+lease w6
+retry j0256
+stats
+lease w3
+cancel j0248
+stats
+enqueue j0282 7
+ack w1 j0271
+ack w5 j0274
+lease w1
+tick 764
+fail w3 j0278
+ack w2 j0274
+ack w6 j0269
+drain w4
+enqueue j0283 7
+lease w4
+enqueue j0284 3
+tick 984
+tick 730
+lease w6
+ack w6 j0280
+tick 1453
+enqueue j0285 2
+retry j0109
+ack w1
+lease w4
+ack w6 j0280
+lease w3
+fail w4 j0255
+ack w1 j0266
+enqueue j0286 9
+tick 1933
+lease w3
+fail w4 j0255
+lease w5
+enqueue j0287 6
+lease w4
+enqueue j0288 3
+fail w5 j0281
+lease w1
+ack w3 j0278
+tick 936
+enqueue j0289 6
+enqueue j0290 0
+lease w2
+lease w5
+enqueue j0291 0
+enqueue j0292 3
+enqueue j0293 1
+enqueue j0294 7
+lease w2
+stats
+tick 2082
+enqueue j0295 0
+lease w2
+stats
+enqueue j0296 7
+lease w1
+lease w3
+enqueue j0297 4
+ack w6 j0280
+tick 1280
+tick 1069
+enqueue j0298 8
+lease w4
+lease w4
+tick 415
+lease w6
+lease w4
+enqueue j0299 7
+retry j0255
+lease w6
+ack w5 j0247
+tick 935
+lease w2
+ack w2 j0290
+ack w4 j0285
+ack w2 j0290
+fail w6 j0295
+drain w3
+tick 1186
+tick 1558
+lease w3
+enqueue j0300 6
+lease w2
+tick 1385
+fail w3 j0291
+tick 39320
+tick 2318
+lease w2
+enqueue j0301 4
+drain w2
+pause w2
+lease w6
+lease w6
+tick 1980
+lease w3
+lease w2
+tick 905
+stats
+cancel j0259
+lease w4
+lease w4
+enqueue j0302 5
+ack w3 j0291
+tick 1116
+lease w4
+tick 657
+enqueue j0303 2
+lease w6
+ack w2 j0293
+tick 262
+tick 2435
+lease w4
+lease w2
+enqueue j0304 3
+fail w6 j0295
+stats
+tick 841
+lease w5
+ack w5 j0303
+tick 1059
+ack w2 j0255
+enqueue j0305 3
+cancel j9999
+enqueue j0306 3
+tick 695
+tick 1623
+fail w4 j0281
+lease w2
+tick 0
+lease w3
+lease w2
+lease w2
+lease w3
+ack w3 j0254
+ack w2 j0252
+lease w4
+lease w6
+enqueue j0307 5
+lease w2
+enqueue j0308 5
+tick 892
+lease w3
+enqueue j0309 2
+lease w3
+ack w3 j0218
+enqueue j0310 3
+enqueue j0311 6
+tick 1173
+ack w6 j0288
+lease w6
+fail w3 j0218
+fail w6 j0309
+ack w1 j0218
+tick 1911
+tick 1738
+enqueue j0312 8
+lease w5
+fail w4 j0284
+lease w1
+lease w3
+ack w2 j0292
+tick 1367
+lease w1
+lease w3
+ack w1 j0309
+tick 34225
+tick 1992
+enqueue j0313 5
+tick 1837
+tick 2066
+enqueue j0314 4
+enqueue j0315 1
+enqueue j0151 1
+enqueue j0316 0
+ack w4 j0284
+stats
+enqueue j0317 1
+retry j0295
+lease w6
+enqueue j0318 9
+lease w5
+lease w4
+stats
+lease w2
+fail w6 j0295
+lease w2
+fail w1 j0309
+enqueue j0319 3
+tick 1825
+cancel j0044
+enqueue j0320 4
+retry j0281
+lease w5
+lease w2
+cancel j9999
+enqueue j0321 5
+tick 1649
+tick 30640
+tick 824
+enqueue j0322 7
+lease w6
+enqueue j0323 1
+retry j0056
+tick 1387
+lease w5
+enqueue j0324 7
+fail w5 j0316
+tick 2226
+ack w3 j0304
+fail w5 j0316
+enqueue j0325 3
+lease w6
+lease w5
+fail w5 j0316
+retry j0316
+tick 1670
+lease w1
+lease w3
+lease w6
+tick 485
+lease w1
+fail w4 j0315
+ack w1 j0316
+enqueue j0326 4
+tick 1829
+enqueue j0327 5
+lease w3
+ack w1 j0316
+lease w5
+enqueue j0328 2
+enqueue j0130 0
+ack w6 j0295
+lease w6
+ack w5 j0317
+enqueue j0329 9
+enqueue j0330 7
+enqueue j0331 8
+fail w3 j0315
+enqueue j0332 3
+enqueue j0333 8
+tick 2404
+lease w3
+ack w4 j0315
+tick 2231
+tick 2158
+lease w5
+tick 746
+fail w4 j0315
+lease w1
+ack w1 j0328
+tick 1266
+tick 1882
+tick 1185
+lease w3
+enqueue j0334 3
+lease w3
+enqueue j0335 0
+enqueue j0336 0
+enqueue j0337 2
+enqueue j0338 5
+ack w3 j0315
+tick 678
+tick 1069
+lease w1
+enqueue j0339 5
+cancel j0312
+tick 2038
+tick 2001
+lease w1
+ack w1 j0335
+tick 442
+retry j0071
+enqueue j0340 0
+lease w6
+enqueue j0341 0
+lease w1
+tick 30539
+lease w2
+lease w3
+lease w4
+ack w1 j0336
+tick 665
+enqueue j0342 9
+lease w3
+enqueue j0343 1
+ack w2 j0340
+ack w4 j0336
+enqueue j0344 9
+stats
+lease w4
+lease w4
+lease w5
+ack w6 j0323
+drain w5
+enqueue j0345 7
+lease w6
+ack w2 j0340
+ack w2 j0340
+enqueue j0346 7
+enqueue j0347 4
+lease w5
+enqueue j0348 0
+lease w6
+fail w3 j0341
+lease w2
+enqueue j0349 8
+cancel j0273
+lease w2
+ack w6 j0343
+enqueue j0350 8
+tick 2351
+ack w6 j0343
+enqueue j0351 6
+ack w4 j0323
+ack w2 j0348
+enqueue j0352 4
+enqueue j0353 8
+lease w2
+enqueue j0354 0
+ack w4 j0323
+lease w1
+fail w5 j0337
+lease w3
+ack w1 j0354
+tick 1581
+tick 2443
+ack w2 j0341
+fail w3 j0281
+lease w2
+lease w4
+enqueue j0355 3
+enqueue j0356 1
+enqueue j0357 8
+enqueue j0358 7
+lease w4
+tick 1321
+tick 756
+lease w5
+lease w4
+lease w6
+lease w1
+enqueue j0359 7
+ack w4 j0305
+enqueue j0360 3
+enqueue j0361 1
+tick 639
+tick 713
+ack w1 j0306
+enqueue j0362 2
+lease w4
+fail w4 j0361
+enqueue j0363 6
+lease w5
+tick 1405
+tick 1860
+enqueue j0364 0
+lease w5
+cancel j0353
+enqueue j0365 8
+tick 2126
+enqueue j0366 2
+ack w3 j0281
+ack w2 j0337
+lease w4
+lease w4
+stats
+ack w5 j0356
+lease w5
+enqueue j0367 8
+tick 1097
+lease w4
+enqueue j0368 0
+fail w6 j0281
+lease w6
+cancel j0105
+tick 1962
+fail w2 j0337
+tick 1023
+ack w4 j0364
+ack w6 j0368
+lease w6
+ack w5 j0361
+ack w3 j0281
+fail w5 j0361
+tick 1911
+enqueue j0369 2
+tick 1845
+lease w3
+lease w6
+tick 1070
+enqueue j0370 9
+tick 1461
+enqueue j0371 0
+drain w5
+cancel j0251
+lease w6
+ack w3 j0366
+enqueue j9
+tick 561
+fail w6 j0362
+lease w3
+enqueue j0372 2
+enqueue j0373 1
+enqueue j0374 7
+tick 378
+tick 1275
+enqueue j0375 12
+ack w3 j0371
+stats
+enqueue j0376 4
+enqueue j0377 9
+enqueue j0378 4
+enqueue j0379 6
+enqueue j0380 4
+lease w5
+tick 1895
+stats
+tick 435
+tick 863
+fail w5 j0373
+lease w1
+retry j9999
+ack w1 j0369
+lease w6
+lease w3
+ack w6 j0372
+enqueue j0381 2
+ack w3 j0362
+lease w5
+cancel j0242
+tick 1108
+lease w2
+tick 1402
+lease w5
+tick 782
+lease w3
+tick 2403
+enqueue j0382 1
+enqueue j0383 0
+enqueue j0384 9
+enqueue j0385 2
+fail w5 j0381
+ack w3 j0310
+lease w5
+ack w5 j0383
+ack w3 j0310
+enqueue j0386 9
+ack w1 j0369
+tick 2268
+lease w4
+ack w3 j0310
+enqueue j0387 4
+enqueue j0388 5
+fail w6 j0372
+tick 1293
+tick 1997
+lease w6
+enqueue j0389 6
+ack w3 j0310
+enqueue j0390 4
+enqueue j0391 7
+tick 364
+enqueue j0392 0
+lease w1
+ack w3 j0310
+ack w6 j0385
+enqueue j0393 0
+ack w2 j0373
+enqueue j0394 3
+lease w5
+lease w1
+lease w1
+ack w1 j0392
+tick 1897
+lease w4
+enqueue j0395 5
+lease w2
+enqueue j0396 7
+enqueue j0397 7
+tick 489
+fail w5 j0393
+lease w6
+tick 1898
+stats
+ack w4 j0382
+lease w5
+lease w2
+ack w6 j0284
+tick 1129
+lease w2
+ack w5 j0393
+ack w4 j0382
+ack w4 j0382
+ack w2 j0381
+tick 866
+lease w1
+tick 2326
+lease w4
+enqueue j0398 7
+tick 1848
+ack w4 j0319
+tick 1406
+enqueue j0241 4
+enqueue j0399 8
+cancel j0359
+ack w2 j0381
+lease w2
+lease w6
+ack w5 j9999
+enqueue j0400 3
+fail w4 j0319
+lease w1
+ack w2 j0325
+ack w6 j0332
+ack w6 j0332
+enqueue j0401 7
+ack w1 j0304
+lease w6
+enqueue j0402 2
+enqueue j0403 6
+enqueue j0404 9
+tick 1839
+ack w5 j0393
+enqueue j0405 3
+stats
+lease w6
+lease w2
+lease w1
+enqueue j0406 3
+tick 647
+ack w2 j0402
+enqueue j0407 6
+drain w1
+fail w2 j0402
+lease w1
+drain w5
+lease w4
+lease w1
+retry j0281
+lease w3
+tick 946
+tick 1305
+lease w4
+enqueue j0408 1
+lease w1
+lease w6
+tick 728
+retry j0150
+enqueue j0409 4
+lease w1
+tick 1401
+lease w1
+cancel j0299
+lease w3
+ack w4 j0394
+fail w6 j0334
+lease w1
+ack w1 j0360
+ack w3 j0281
+fail w1 j0360
+ack w1
+lease w5
+tick 1521
+enqueue j0410 4
+enqueue j0411 2
+tick 35015
+lease w4
+enqueue j0412 8
+retry j0284
+enqueue j0413 4
+cancel j0214
+ack w4 j0408
+tick 2279
+enqueue j0414 9
+ack w3 j0281
+tick 2416
+ack w3 j0281
+enqueue j0415 7
+enqueue j0416 5
+enqueue j0417 5
+lease w5
+ack w1
+lease w2
+lease w3
+ack w5 j0411
+enqueue j0418 9
+lease w1
+enqueue j0419 2
+fail w3 j0405
+lease w6
+ack w1 j0406
+enqueue j0420 3
+enqueue j0421 4
+lease w3
+fail w2 j0400
+enqueue j0422 9
+ack w6 j0419
+stats
+lease w3
+enqueue j0423 3
+lease w2
+tick 39642
+tick 1651
+tick 1793
+ack w5 j0411
+enqueue j0424 5
+cancel j0320
+lease w2
+retry j0039
+lease w4
+ack w2 j0420
+ack w3 j0355
+lease w4
+lease w2
+enqueue j0291 4
+enqueue j0425 4
+stats
+lease w4
+tick 1144
+ack w3 j0355
+lease w4
+enqueue j0426 1
+lease w6
+tick 1221
+lease w2
+lease w5
+lease w2
+fail w5 j0405
+enqueue j0427 5
+tick 563
+enqueue j0428 0
+ack w1 j0406
+drain w4
+enqueue j0429 9
+tick 1621
+enqueue j0430 8
+cancel j0342
+stats
+tick 594
+lease w5
+enqueue j0431 4
+fail w2 j0400
+enqueue j0432 4
+lease w3
+enqueue j0433 0
+cancel j0189
+ack w3 j0334
+stats
+fail w2 j0400
+ack w6 j0426
+stats
+cancel j0081
+lease
+enqueue j0434 5
+cancel j0108
+fail w5 j0428
+tick 1029
+lease w2
+enqueue j0435 0
+lease w5
+enqueue j0436 3
+lease w2
+retry j0276
+enqueue j0437 8
+lease w1
+enqueue j0438 0
+enqueue j0439 6
+drain w4
+fail w5 j0428
+tick 867
+tick 1200
+ack w6 j0426
+lease w2
+enqueue j0440 5
+tick 2271
+lease w4
+lease
+enqueue j0441 0
+retry j0157
+retry j0023
+lease w4
+ack w6 j0426
+enqueue j0442 5
+cancel j0412
+tick 2409
+cancel j0253
+retry j0363
+enqueue j0443 4
+enqueue j0444 2
+stats
+enqueue j0445 1
+fail w1 j0435
+fail w4 j0438
+tick 1435
+enqueue j0446 0
+lease w6
+enqueue j0447 0
+ack w3 j0334
+lease w1
+enqueue j0448 4
+retry j0137
+enqueue j0449 2
+enqueue j0450 4
+retry j0027
+ack w5 j0428
+stats
+tick 955
+stats
+ack w1 j0441
+cancel j0092
+enqueue j0451 6
+enqueue j0122 7
+fail w3 j0334
+lease w1
+enqueue j0452 8
+ack w1 j0435
+tick 417
+drain w2
+enqueue j0453 8
+enqueue j0454 8
+lease w3
+tick 1154
+enqueue j0455 0
+lease w1
+tick 30068
+lease w2
+lease w3
+lease w4
+lease w5
+lease w6
+ack w1 j0446
+lease w6
+enqueue j0456 2
+tick 1993
+lease w3
+tick 1690
+ack w3 j0433
+lease w4
+cancel j0148
+tick 1166
+ack w2 j0447
+tick 308
+enqueue j0457 2
+enqueue j0458 9
+lease w2
+tick 443
+fail w5 j0438
+retry j0438
+tick 1708
+tick 443
+lease w6
+tick 1854
+tick 2362
+fail w2 j0445
+tick 942
+enqueue j0459 8
+retry j0367
+enqueue j0460 8
+lease w6
+drain w6
+retry j0428
+tick 417
+stats
+lease w1
+lease w4
+tick 1303
+lease w5
+ack w4 j0455
+enqueue j0461 0
+ack w4 j0455
+lease w5
+lease w5
+lease w4
+tick 1037
+ack w6 j0446
+tick 2179
+tick 2419
+tick 252
+lease w1
+lease w5
+drain w3
+ack w5 j0428
+stats
+enqueue j0462 2
+ack w4 j0446
+tick 1375
+lease w5
+enqueue j0463 3
+lease w4
+retry j0421
+lease w3
+tick 870
+enqueue j0464 1
+lease w4
+ack w4 j0445
+enqueue j0465 4
+lease w4
+tick 1449
+lease w5
+ack w4 j0464
+lease w6
+tick 1998
+stats
+tick 732
+enqueue j0466 6
+lease w1
+cancel j9999
+lease w1
+fail w1 j0438
+ack w6 j0449
+retry j0165
+lease w3
+tick 33372
+fail w4 j0464
+tick 2009
+tick 553
+stats
+lease w5
+enqueue j0467 6
+lease w5
+lease w2
+lease w1
+tick 1139
+stats
+cancel j0206
+retry j0347
+enqueue j0468 0
+lease w1
+lease w3
+enqueue j0469 7
+tick 1877
+lease w4
+ack w1 j0456
+enqueue j0470 8
+enqueue j0471 4
+lease w1
+lease w1
+cancel j0444
+ack w1 j0462
+fail w3 j0468
+enqueue j0472 5
+enqueue j0473 5
+lease w2
+tick 202
+ack w5 j9999
+retry j0024
+lease w4
+tick 2373
+enqueue j0474 0
+ack w5 j0438
+enqueue j0475 1
+stats
+tick 2427
+lease w5
+lease w2
+ack w5 j0468
+lease w4
+tick 1492
+stats
+lease w2
+stats
+ack w2 j0461
+ack w3 j0468
+enqueue j0476 0
+fail w6 j0449
+tick 321
+lease w2
+ack w2 j0474
+tick 1982
+lease w4
+enqueue j0477 7
+lease w6
+lease w4
+cancel j0193
+ack w6 j0476
+lease w5
+enqueue j0478 3
+enqueue j0479 0
+lease w3
+tick 954
+lease w3
+tick 2229
+ack w1 j0462
+retry j0150
+ack w2 j0474
+lease w4
+fail w4 j0457
+ack w3 j0479
+tick 1791
+tick 1030
+tick 275
+lease w6
+enqueue j0480 1
+tick 1291
+enqueue j0481 2
+enqueue j0482 2
+fail w6 j0457
+lease w1
+enqueue j0483 9
+drain w2
+lease w4
+ack w5 j0475
+enqueue j0484 5
+ack w5 j0475
+enqueue j0485 1
+tick 1915
+tick 502
+tick 1932
+lease w4
+ack w4 j0481
+enqueue j0486 5
+tick 2446
+lease w4
+enqueue j0487 1
+fail w4 j0485
+ack w3 j0479
+enqueue j0488 5
+fail w4 j0485
+lease w4
+tick 1533
+enqueue j0489 3
+enqueue j0490 9
+fail w1 j0480
+lease w5
+lease w1
+tick 1132
+lease w5
+lease w4
+stats
+enqueue j0491 6
+ack w3 j0479
+tick 1513
+ack w1 j0482
+stats
+ack w5 j0485
+cancel j0054
+enqueue j0492 6
+enqueue j0493 2
+enqueue j0494 2
+lease w5
+tick 2135
+lease w5
+tick 562
+stats
+tick 1083
+enqueue j0495 8
+lease w1
+ack w1 j0457
+cancel j0489
+lease w2
+lease w2
+tick 1647
+lease w4
+enqueue j0496 1
+lease w1
+tick 811
+enqueue j0497 3
+lease w3
+tick 629
+tick 2025
+ack w3 j0494
+ack w5 j0480
+lease w1
+cancel j0227
+retry j0341
+drain w1
+tick 1414
+enqueue j0498 0
+enqueue j0499 4
+lease w1
+lease w3
+lease w6
+lease w3
+pause w2
+lease w3
+ack w2 j9999
+tick 1870
+lease w5
+enqueue j0500 4
+ack w5 j0423
+cancel j0077
+lease w1
+lease w5
+enqueue j0501 6
+enqueue j0502 5
+tick 378
+enqueue j0503 7
+ack w5 j0405
+fail w2 j0493
+ack w6 j0355
+lease w4
+lease w4
+enqueue j0504 0
+ack w3 j0496
+enqueue j0505 6
+tick soon
+enqueue j0506 4
+enqueue j0507 12
+lease w2
+enqueue j0508 4
+enqueue j0509 0
+ack w2 j0504
+lease w5
+ack w4 j0487
+drain w4
+enqueue j0510 8
+drain w2
+drain w6
+lease w2
+enqueue j0511 1
+tick 457
+lease w1
+lease w6
+ack w3 j0496
+enqueue j0512 9
+ack w2 j0436
+ack w1 j0498
+stats
+lease w1
+fail w5 j0509
+enqueue j0513 5
+enqueue j0514 1
+tick 308
+enqueue j0515 1
+lease w5
+lease w6
+tick 1391
+stats
+tick 961
+lease w6
+tick 2479
+lease w1
+tick 1248
+drain w3
+tick 538
+ack w3 j0496
+enqueue j0516 7
+enqueue j0517 6
+ack w4 j0487
+ack w1 j0400
+enqueue j0518 5
+lease w3
+enqueue j0519 4
+tick 2123
+lease w5
+enqueue j0520 7
+tick 1527
+fail w3 j0509
+enqueue j0521 2
+ack w4 j0487
+tick 681
+drain w1
+enqueue j0522 9
+drain w3
+tick 1922
+tick 210
+enqueue j0523 1
+lease w4
+tick 606
+enqueue j0524 1
+lease w2
+ack w5 j0514
+ack w2 j0515
+tick 326
+enqueue j0525 5
+enqueue j0526 3
+enqueue j0527 3
+tick 1111
+ack w5 j0514
+lease w5
+tick 2251
+enqueue j0528 6
+lease w2
+lease w4
+enqueue j0529 3
+ack w4 j0509
+enqueue j0530 5
+drain w3
+tick 1955
+lease w2
+tick 2318
+lease w4
+lease w4
+enqueue j0531 2
+tick 1269
+enqueue j0532 7
+lease w1
+fail w1 j0521
+tick 1441
+ack w6 j0511
+lease w2
+tick 1403
+enqueue j0533 3
+cancel j0497
+enqueue j0534 7
+fail w4 j0493
+enqueue j0535 2
+lease w2
+enqueue j0536 4
+tick 1289
+cancel j0279
+tick 1480
+enqueue j0537 6
+ack w2 j0524
+tick 1775
+tick 843
+lease w3
+cancel j0243
+fail w4 j0493
+lease w3
+enqueue j0538 5
+fail w3 j0531
+lease w6
+tick 0
+tick 1919
+enqueue j0539 0
+enqueue j0540 0
+enqueue j0541 1
+lease w2
+lease w4
+lease w4
+enqueue j0542 4
+ack w2 j0539
+stats
+tick 424
+retry j0189
+stats
+enqueue j0543 7
+stats
+enqueue j0544 4
+fail w6 j0521
+retry j0162
+fail w5 j0523
+fail w3 j0531
+ack w1 j0521
+enqueue j0545 1
+enqueue j0546 2
+ack w4 j0540
+enqueue j0547 4
+enqueue j0548 2
+lease w6
+enqueue j0549 6
+fail w5 j0523
+enqueue j0550 1
+ack w5 j9999
+enqueue j0551 9
+drain w2
+tick 483
+enqueue j0552 3
+lease w6
+ack w1 j0521
+enqueue j0553 3
+tick 1041
+tick 1919
+enqueue j0554 6
+enqueue j0555 4
+lease w1
+lease w6
+drain w2
+lease w6
+retry j0548
+stats
+enqueue j0556 1
+tick 2377
+cancel j0267
+enqueue j0557 9
+lease w1
+lease w1
+tick 239
+ack w2 j0539
+enqueue j0558 6
+enqueue j0559 6
+retry j0124
+tick 2366
+enqueue j0560 8
+tick 1068
+lease w1
+ack w1 j0545
+lease w2
+cancel j0249
+cancel j0069
+tick 734
+lease w6
+tick 1383
+retry j0358
+tick 257
+lease w6
+lease w5
+enqueue j0561 0
+lease w5
+fail w2 j0550
+fail w6 j0541
+pause w2
+retry j0548
+tick 1321
+lease w4
+retry j0216
+enqueue j0562 9
+lease w6
+lease w1
+enqueue j0563 3
+ack w4 j0561
+enqueue j0564 8
+enqueue j0565 9
+stats
+drain w2
+lease w5
+enqueue j0566 3
+ack w1 j0541
+tick 2095
+ack w6 j0556
+enqueue j0567 7
+lease w6
+lease w4
+enqueue j0568 0
+lease w1
+enqueue j0569 9
+lease w5
+tick 1696
+enqueue j0570 7
+lease w2
+lease w3
+ack w6 j0550
+lease w3
+cancel j0552
+lease w3
+tick 1696
+fail w4 j0535
+ack w1 j9999
+enqueue j0571 0
+lease w4
+tick 30359
+lease w1
+lease w2
+ack w4 j0571
+lease w6
+ack w1 j0568
+lease w5
+ack w2 j0571
+ack w6 j0523
+lease w1
+lease w4
+tick 226
+retry j0493
+tick 2300
+ack w1 j0548
+enqueue j0572 6
+ack w4 j0521
+lease w1
+lease w4
+lease w6
+enqueue j0573 8
+lease w4
+lease w3
+lease w3
+fail w6 j0493
+cancel j0454
+tick 2494
+cancel j0387
+drain w5
+enqueue j0574 5
+enqueue j0575 0
+lease w3
+cancel j0407
+lease w2
+enqueue j0576 1
+enqueue j0577 7
+enqueue j0578 3
+drain w5
+fail w4 j0531
+enqueue j0579 8
+lease w5
+enqueue j0580 1
+enqueue j0581 4
+ack w3 j0463
+tick 1294
+enqueue j0582 0
+ack w2 j0575
+lease w2
+tick 1547
+tick 804
+fail w1 j0535
+lease w1
+stats
+enqueue j0583 3
+drain w1
+tick 228
+ack w2 j0582
+drain w5
+lease w5
+retry j0531
+drain w6
+enqueue j0584 6
+tick 25936
+lease w1
+tick 870
+enqueue j0585 0
+stats
+tick 2458
+tick 1225
+enqueue j0586 2
+ack w1 j0576
+enqueue j0284 5
+ack w6 j0493
+enqueue j0587 4
+enqueue j0588 3
+fail w5 j0580
+tick 1897
+lease w5
+lease w4
+tick 2407
+tick 2142
+lease w1
+enqueue j0589 0
+lease w2
+lease w3
+lease w1
+enqueue j0590 1
+ack w4 j0580
+lease w3
+enqueue j0591 4
+ack w1 j0493
+lease w3
+fail w5 j0585
+tick 518
+enqueue j0592 8
+lease w5
+lease w1
+lease w5
+enqueue j0593 2
+lease w6
+stats
+stats
+enqueue j0594 1
+retry j0218
+enqueue j0595 4
+lease w6
+fail w6 j0535
+lease w6
+tick 903
+lease w6
+enqueue j0596 8
+lease w6
+lease w6
+enqueue j0597 4
+lease w5
+cancel j9999
+enqueue j0598 8
+ack w3 j0546
+ack w4 j0580
+retry j0535
+enqueue j0599 6
+lease w6
+enqueue j0600 0
+fail w2 j0589
+ack w3 j0546
+enqueue j0601 5
+tick 1288
+enqueue j0602 3
+lease w6
+tick 383
+ack w5 j0590
+lease w4
+ack w4 j0585
+enqueue j0603 4
+tick 1751
+lease w3
+ack w1 j0531
+lease w4
+fail w6 j0594
+fail w4 j0589
+lease w2
+tick 1776
+tick 2199
+lease w1
+enqueue j0604 2
+lease w1
+enqueue j0605 1
+tick 857
+drain w2
+enqueue j0606 4
+enqueue j0607 5
+lease w2
+ack w1 j0589
+retry j0395
+lease w1
+tick 541
+tick 927
+ack w3 j0600
+enqueue j0608 7
+enqueue j0609 7
+tick 39109
+enqueue j0610 3
+lease w3
+stats
+tick 870
+drain w6
+ack w3 j0594
+tick 1456
+ack w1 j0605
+tick 2373
+tick 1457
+tick 461
+tick 1814
+enqueue j0611 6
+enqueue j0612 1
+enqueue j0613 5
+ack w5 j9999
+lease w1
+lease w3
+ack w1 j0605
+lease w5
+lease w5
+drain w3
+stats
+fail w5 j0593
+enqueue j0440 8
+tick 1088
+lease w1
+ack w1 j0612
+enqueue j0614 5
+enqueue j0615 5
+tick 1325
+enqueue j0616 0
+lease w4
+ack w1 j0612
+enqueue j0617 7
+fail w6 j0594
+enqueue j0618 7
+retry j0295
+ack w1 j0612
+lease w1
+enqueue j0619 0
+enqueue j0620 7
+tick 2042
+fail w9 j0001
+enqueue j0621 9
+fail w1 j0535
+enqueue j0622 5
+tick 2120
+tick 1329
+lease w3
+fail w1 j0535
+tick 1496
+lease w5
+tick 1303
+enqueue j0623 8
+enqueue j0624 8
+lease w6
+ack w3 j0619
+enqueue j0625 5
+enqueue j0626 3
+drain w2
+lease w3
+ack w2 j0594
+tick 2421
+lease w3
+tick 1473
+tick 1116
+enqueue j0627 7
+enqueue j0628 5
+enqueue j0629 6
+tick 1065
+tick 0
+tick 1230
+enqueue j0008 8
+tick 1984
+lease w3
+fail w6 j0586
+lease w6
+ack w1 j0535
+lease w5
+lease w1
+cancel j0137
+lease w1
+enqueue j0165 5
+enqueue j0630 4
+tick 1513
+tick 624
+lease w2
+lease w5
+tick 616
+fail w1 j0478
+enqueue j0631 5
+tick 2405
+lease w4
+tick 2239
+enqueue j0632 1
+ack w4 j0616
+drain w3
+enqueue j0633 8
+lease w6
+stats
+enqueue j0634 9
+lease w4
+lease w3
+enqueue j0635 7
+tick 1190
+lease w3
+tick 33637
+enqueue j0636 0
+lease w1
+tick 30805
+lease w2
+fail w1 j0636
+tick 1220
+enqueue j0637 4
+lease w5
+ack w1 j0636
+stats
+enqueue j0638 12
+lease w6
+drain w3
+enqueue j0639 3
+ack w2 j0636
+enqueue j0640 1
+ack w5 j0632
+tick 965
+enqueue j0641 1
+drain w5
+stats
+enqueue j9
+enqueue j0642 4
+fail w5 j0632
+enqueue j0643 0
+lease w2
+enqueue j0644 7
+enqueue j0645 4
+lease w2
+enqueue j0646 9
+lease w2
+enqueue j0647 2
+drain w2
+enqueue j0648 3
+ack w1 j0636
+enqueue j0649 9
+lease w4
+enqueue j0650 2
+retry j0272
+stats
+lease w2
+lease w3
+lease w2
+ack w2 j0640
+fail w2 j0640
+ack w4 j0643
+enqueue j0651 8
+lease w5
+enqueue j0652 9
+tick 1419
+cancel j0621
+ack w6 j0535
+lease w4
+tick 1696
+fail w3 j0641
+lease w6
+fail w6 j0604
+tick 2005
+enqueue j0653 0
+lease w2
+enqueue j0654 3
+tick 960
+lease w5
+lease w2
+fail w6 j0604
+tick 1331
+tick 1118
+lease w5
+tick 922
+lease w5
+enqueue j0655 5
+lease w1
+enqueue j0656 8
+lease w3
+lease w5
+tick 984
+stats
+enqueue j0657 9
+enqueue j0658 1
+enqueue j0659 1
+enqueue j0660 8
+enqueue j0661 1
+lease w4
+lease w1
+enqueue j0662 0
+lease w4
+lease w6
+retry j0264
+fail w4 j0593
+stats
+lease w3
+lease w6
+enqueue j0663 2
+lease w6
+lease w1
+lease w1
+tick 1098
+ack w1 j0641
+lease w3
+ack w2 j0653
+stats
+tick 1218
+enqueue j0664 4
+ack w5 j0586
+ack w6 j0662
+lease w6
+enqueue j0665 6
+tick 39562
+enqueue j0666 4
+cancel j0614
+lease w2
+enqueue j0667 0
+stats
+drain w1
+lease w3
+lease w4
+tick 1148
+lease w4
+enqueue j0668 12
+lease w4
+tick 1744
+lease w5
+lease w2
+lease w4
+lease w3
+retry j0593
+retry j0401
+enqueue j0669 1
+lease w6
+fail w3 j0667
+enqueue j0670 5
+enqueue j0671 1
+lease w3
+fail w5 j0658
+lease w6
+lease w4
+enqueue j0672 12
+tick 1469
+enqueue j0673 8
+lease w1
+lease w6
+tick 1126
+enqueue j0674 6
+enqueue j0675 4
+tick 1389
+ack w2 j0659
+cancel j0113
+lease w3
+tick 269
+lease w2
+lease w4
+tick 1964
+tick 681
+tick 1786
+enqueue j0676 3
+ack w4 j0661
+tick 1089
+tick 571
+enqueue j0677 6
+enqueue j0678 12
+lease w1
+enqueue j0679 3
+stats
+ack w3 j0671
+tick 571
+ack w4 j0661
+enqueue j0371 0
+lease w2
+lease w6
+stats
+ack w6 j0669
+ack w2 j0658
+tick 2042
+tick 702
+tick 1870
+lease w1
+lease w3
+lease w1
+tick 1033
+enqueue j0680 2
+lease w5
+tick 2124
+lease w5
+tick 1397
+stats
+ack w4 j0661
+lease w6
+ack w2 j0658
+fail w3 j0650
+lease w5
+lease w5
+lease w6
+tick 1725
+enqueue j0681 3
+retry j0291
+tick 741
+ack w5 j0604
+fail w6 j0663
+lease w2
+tick 1231
+enqueue j0682 6
+enqueue j0683 0
+enqueue j0684 6
+cancel j0579
+lease w5
+enqueue j0685 8
+enqueue j0686 0
+cancel j0673
+lease w1
+lease w6
+fail w5 j0683
+tick 434
+enqueue j0687 0
+tick 1535
+lease w4
+stats
+lease w2
+retry j0346
+enqueue j0688 2
+enqueue j0689 1
+lease w1
+lease w3
+fail w2 j0647
+enqueue j0690 0
+tick 2349
+ack w2 j0647
+ack w6 j0686
+tick 1957
+tick 534
+lease w1
+retry j0260
+cancel j0228
+lease w1
+retry j0554
+enqueue j0691 9
+tick 2048
+enqueue j0692 8
+enqueue j0693 4
+cancel j0347
+lease w4
+lease w1
+enqueue j0694 7
+enqueue j0695 1
+tick 494
+enqueue j9
+lease w3
+enqueue j0696 8
+ack w3 j0683
+enqueue j0697 4
+tick 1751
+retry j0191
+retry j0015
+ack w6 j0686
+lease w5
+lease
+enqueue j0698 5
+enqueue j0699 5
+lease w1
+tick 288
+lease w1
+tick 34816
+lease w1
+ack w1 j0687
+lease w3
+tick 2322
+tick soon
+enqueue j0700 1
+lease w2
+tick 278
+tick 827
+lease w1
+enqueue j0701 3
+ack w3 j0690
+tick 1061
+enqueue j0702 1
+lease w4
+lease w6
+enqueue j0703 0
+ack w6 j0702
+tick 935
+tick 1206
+enqueue j0704 6
+drain w6
+enqueue j0705 9
+fail w2 j0689
+enqueue j0706 8
+stats
+lease w5
+enqueue j0707 2
+lease w2
+lease w6
+ack w6 j0680
+retry j0667
+lease w1
+lease w4
+lease w6
+cancel j0609
+retry j0081
+enqueue j0708 5
+tick 1917
+ack w1 j0695
+enqueue j0709 6
+tick 1510
+ack w4 j0700
+lease w1
+enqueue j0710 8
+fail w2 j0593
+ack w5 j0703
+enqueue j0711 1
+tick 558
+ack w5 j9999
+enqueue j0712 7
+stats
+tick 2114
+fail w3 j0690
+fail w6 j0667
+tick 1503
+ack w1 j0689
+lease w2
+drain w2
+tick 1393
+lease w2
+tick 2480
+lease w3
+lease w6
+cancel j0308
+ack w6 j0650
+ack w6 j0650
+tick 2028
+enqueue j0713 7
+lease w5
+lease w4
+tick 1695
+cancel j0593
+tick 1484
+ack w5 j0663
+ack w2 j0667
+tick 1346
+enqueue j0714 6
+fail w3 j0711
+retry j0306
+lease w1
+lease w1
+enqueue j0715 3
+enqueue j0716 8
+ack w1 j0647
+tick 1255
+lease w4
+enqueue j0717 0
+lease w2
+fail w9 j0001
+cancel j0352
+ack w4 j0688
+retry j0237
+lease w1
+retry j0485
+enqueue j0718 3
+lease w2
+lease w4
+lease w2
+fail w2 j0717
+tick 2195
+enqueue j0719 6
+ack w1 j0711
+tick 0
+retry j0182
+cancel j0442
+lease w6
+tick 1492
+lease w2
+tick 32271
+lease w3
+stats
+lease w4
+pause w2
+enqueue j0720 1
+ack w3 j0717
+enqueue j0721 8
+enqueue j0722 3
+tick 1128
+lease w1
+enqueue j0723 1
+enqueue j0724 1
+cancel j0055
+lease w4
+enqueue j0725 2
+tick 1173
+ack w4 j0707
+tick 1506
+cancel j0563
+lease w6
+stats
+drain w6
+lease w4
+enqueue j0726 1
+tick 1417
+tick 1490
+lease w1
+enqueue j0727 1
+lease w1
+tick 1176
+enqueue j0728 5
+enqueue j0729 4
+enqueue j0730 2
+enqueue j0731 0
+tick 247
+cancel j0710
+enqueue j0732 2
+cancel j0684
+lease w2
+stats
+lease w5
+drain w1
+fail w4 j0724
+lease w5
+tick 809
+stats
+lease w1
+ack w5 j0723
+lease w4
+enqueue j0733 0
+lease w3
+tick 30815
+lease w1
+lease w2
+ack w3 j0733
+cancel j0276
+fail w3 j0733
+lease w6
+enqueue j0734 6
+lease w1
+ack w6 j0720
+ack w1 j0731
+tick 1522
+lease w2
+enqueue j0735 0
+lease w3
+lease w1
+lease w1
+stats
+tick 1543
+tick 1756
+ack w4 j0727
+enqueue j0736 2
+enqueue j0737 3
+enqueue j0738 3
+tick 1578
+enqueue j0739 8
+enqueue j0740 0
+fail w2 j0733
+lease w1
+tick 787
+ack w3 j0735
+lease w4
+lease w2
+stats
+tick 859
+lease w2
+stats
+lease w4
+enqueue j0741 9
+lease w6
+lease w4
+tick 1721
+lease w6
+tick 1704
+enqueue j0742 5
+lease w3
+tick 1784
+cancel j0275
+ack w4 j0740
+tick 1414
+lease w4
+enqueue j0743 3
+lease w5
+enqueue j0744 9
+tick 1471
+ack w4 j0725
+lease w5
+fail w6 j0727
+ack w5 j0730
+lease w2
+stats
+drain w2
+lease w6
+ack w4 j0725
+tick 1449
+lease w4
+enqueue j0745 6
+lease w3
+tick 414
+ack w6 j0726
+ack w4 j0732
+ack w5 j0730
+enqueue j0746 1
+tick 2473
+fail w3 j0733
+retry j0733
+lease w1
+lease w4
+tick 2025
+drain w3
+fail w4 j0733
+enqueue j0747 2
+ack w4 j0733
+lease w5
+ack w5 j0746
+enqueue j0748 1
+ack w5 j0746
+enqueue j0749 0
+lease w3
+enqueue j0750 1
+enqueue j0751 4
+enqueue j0752 2
+lease w6
+lease w4
+lease w2
+lease w1
+tick 713
+drain w4
+ack w3 j0749
+tick 518
+enqueue j0753 9
+retry j0288
+lease w3
+tick 711
+lease w6
+enqueue j0754 2
+enqueue j0755 6
+cancel j0398
+lease w5
+tick 1593
+lease w5
+tick 1606
+enqueue j0756 6
+ack w2 j0750
+enqueue j0757 0
+ack w3 j0733
+ack w2 j0750
+lease w6
+stats
+ack w5 j0748
+cancel j0525
+enqueue j0758 7
+lease w5
+retry j0452
+tick 2058
+ack w6 j0727
+lease w1
+lease w5
+tick 465
+lease w6
+lease w1
+ack w4 j0748
+enqueue j0759 9
+tick 883
+retry j0387
+ack w5 j0757
+enqueue j0301 3
+lease w2
+tick 693
+ack w2 j0747
+enqueue j0760 2
+lease w4
+ack w4 j0724
+fail w6 j0736
+enqueue j0761 3
+enqueue j0762 1
+tick 2449
+lease w4
+tick 1278
+tick 2494
+ack w4 j0762
+enqueue j0763 8
+lease w1
+ack w1 j0752
+enqueue j0764 7
+tick 2087
+cancel j0186
+ack w5 j0757
+lease w2
+lease w5
+lease w4
+tick 438
+lease w1
+retry j0164
+retry j0569
+retry j0190
+fail w2 j0754
+lease w5
+enqueue j0765 3
+tick 680
+lease w4
+enqueue j0766 6
+tick 2091
+ack w6 j0736
+cancel j0391
+enqueue j0767 6
+tick 1584
+ack w1 j0527
+lease w6
+drain w5
+enqueue j0768 9
+tick 1053
+lease w4
+lease w1
+ack w6 j0754
+retry j0085
+lease w1
+ack w6 j0754
+enqueue j0769 7
+lease w5
+fail w5 j0529
+lease w6
+lease w6
+ack w1 j0760
+tick 1608
+tick 1015
+lease w6
+enqueue j0770 3
+enqueue j0771 1
+drain w4
+lease w4
+lease w1
+enqueue j0772 12
+enqueue j0773 7
+ack w5 j0529
+lease w3
+enqueue j0774 9
+cancel j0302
+tick 2223
+cancel j0608
+enqueue j0775 6
+tick 2110
+stats
+drain w1
+ack w6 j0533
+stats
+enqueue j0776 3
+fail w1 j0736
+ack w3 j0553
+cancel j0066
+enqueue j0777 4
+drain w1
+lease w5
+enqueue j0778 7
+tick soon
+cancel j0181
+drain w5
+lease w3
+enqueue j0779 0
+lease w1
+enqueue j0780 3
+enqueue j0781 6
+enqueue j0782 9
+enqueue j0783 8
+lease w3
+ack w3 j0736
+lease w6
+enqueue j0784 0
+stats
+ack w6 j0566
+lease w3
+cancel j0294
+fail w1 j0779
+tick 1350
+tick 2414
+enqueue j0785 6
+stats
+ack w3 j0784
+enqueue j0786 3
+lease w2
+enqueue j0787 1
+tick 1362
+fail w4 j0771
+enqueue j0788 5
+enqueue j0789 2
+enqueue j0790 1
+drain w6
+retry j9999
+drain w6
+lease w2
+enqueue j0791 0
+ack w1 j0779
+lease w4
+tick 967
+lease w5
+drain w5
+enqueue j0792 1
+enqueue j0793 7
+enqueue j0794 1
+fail w5 j0787
+tick 547
+ack w3 j0784
+fail w5 j0787
+enqueue j0795 3
+enqueue j0796 2
+lease w4
+enqueue j0797 5
+enqueue j0798 4
+tick 2185
+ack w1 j0779
+fail w3 j0784
+lease w2
+ack w5 j0787
+tick 37703
+enqueue j0799 7
+lease w6
+tick 1724
+fail w6 j0779
+enqueue j0800 7
+lease w1
+tick 1447
+cancel j0510
+ack w4 j0791
+tick 2079
+lease w5
+lease w6
+lease w3
+retry j0779
+enqueue j0801 7
+lease w2
+ack w6 j0787
+pause w2
+enqueue j0802 6
+lease w1
+fail w1 j0791
+ack w2 j0779
+enqueue j0803 4
+lease w5
+enqueue j0804 7
+tick 0
+stats
+lease w1
+enqueue j0805 6
+enqueue j0806 1
+tick 654
+lease w3
+lease w3
+tick 2455
+enqueue j0807 9
+lease w3
+retry j0407
+tick 1008
+cancel j0578
+lease w6
+fail w3 j0792
+lease w3
+enqueue j0808 5
+drain w2
+tick 1483
+lease w6
+ack w5 j0790
+ack w5 j0790
+lease w5
+enqueue j0809 4
+enqueue j0810 9
+enqueue j0811 3
+tick 1115
+lease w4
+tick 33482
+enqueue j0812 0
+lease w1
+tick 30240
+lease w2
+fail w1 j0812
+enqueue j0813 5
+tick 2376
+lease w1
+tick 2244
+lease w1
+lease w2
+lease w1
+tick 1999
+enqueue j0814 4
+enqueue j0815 9
+ack w5 j0806
+cancel j0428
+retry j0012
+enqueue j0816 9
+enqueue j0817 8
+tick 1745
+tick 1919
+tick 2088
+enqueue j0818 3
+cancel j0071
+tick 1950
+tick 1212
+lease w3
+lease w5
+ack w3 j0792
+fail w1 j0771
+enqueue j0819 12
+enqueue j0820 1
+retry j0180
+ack w4 j0792
+enqueue j0821 2
+stats
+tick 1718
+lease w3
+enqueue j0822 8
+lease w3
+enqueue j0823 6
+ack w2 j0812
+lease w3
+lease w2
+lease w6
+ack w1 j0771
+ack w6 j0789
+lease w1
+tick 1932
+lease w4
+ack w5 j0794
+enqueue j0824 0
+ack w3 j0806
+enqueue j0825 4
+enqueue j0826 1
+ack w4 j0821
+ack w6 j0789
+cancel j0805
+cancel j0330
+lease w4
+ack w4 j0824
+lease w2
+tick 2262
+cancel j0506
+lease w4
+enqueue j0827 5
+ack w2 j0820
+lease w6
+enqueue j0828 2
+tick 1575
+ack w4 j0826
+tick 747
+cancel j0542
+enqueue j0829 2
+lease w5
+fail w5 j0828
+lease w3
+lease w6
+ack w5 j0828
+lease w3
+fail w1 j0796
+lease w3
+ack w2 j0820
+lease w5
+tick 1504
+ack w1 j0796
+enqueue j0830 1
+lease w2
+enqueue j0831 6
+tick 1690
+tick 1255
+enqueue j0832 4
+tick 1764
+drain w5
+retry j0791
+ack w1 j0796
+enqueue j0833 9
+drain w1
+lease w2
+fail w3 j0829
+enqueue j0834 0
+enqueue j0642 7
+lease w1
+fail w4 j0826
+ack w2 j0830
+lease w2
+tick 1658
+lease w2
+lease w2
+enqueue j0835 6
+enqueue j0836 3
+lease w1
+enqueue j0837 4
+stats
+lease w2
+ack w5 j0588
+tick 1013
+enqueue j0838 2
+tick 1312
+stats
+lease w3
+lease w1
+enqueue j0839 9
+cancel j0345
+ack w3 j0796
+enqueue j0840 12
+retry j0771
+retry j0153
+retry j0516
+tick 0
+enqueue j0841 6
+cancel j0698
+lease w6
+ack w6 j0583
+fail w1 j0791
+enqueue j0842 5
+cancel j0729
+ack w2 j0834
+cancel j0204
+fail w5 j0588
+tick 2237
+lease w1
+ack w1
+tick 675
+cancel j0801
+enqueue j0843 7
+lease w2
+ack w2 j0771
+lease w4
+tick 1985
+ack w1 j0791
+tick 1235
+ack w3 j0796
+drain w2
+lease w3
+tick 1410
+cancel j0244
+lease w1
+ack w4 j0828
+enqueue j0844 3
+ack w1 j0838
+lease w1
+ack w1 j0602
+tick 1958
+enqueue j0845 8
+lease w2
+enqueue j0846 7
+enqueue j0847 0
+ack w1 j0602
+lease w1
+tick 464
+ack w3 j0829
+tick 1019
+ack w6 j0583
+lease w1
+lease w1
+enqueue j0848 7
+lease w3
+retry j0037
+lease w6
+tick 1541
+lease w5
+ack w1 j0847
+enqueue j0849 3
+ack w6 j0478
+lease w2
+cancel j0831
+tick 2248
+tick 1764
+ack w2 j0610
+stats
+tick 2005
+enqueue j0850 1
+retry j0008
+enqueue j0851 5
+lease w3
+cancel j9999
+fail w3 j0626
+ack w3 j0626
+enqueue j0852 7
+retry j9999
+enqueue j0853 4
+ack w5 j0639
+tick 0
+enqueue j0854 6
+enqueue j0855 2
+enqueue j0856 8
+enqueue j0857 9
+tick 714
+retry j0468
+lease w2
+retry j0511
+lease w4
+tick 2337
+stats
+lease w6
+enqueue j0858 7
+fail w6 j0648
+lease w1
+pause w2
+stats
+tick 1531
+lease w5
+stats
+retry j0456
+tick 1874
+retry j0335
+enqueue j0859 12
+lease w5
+lease w6
+ack w6 j0679
+lease w6
+tick 1277
+drain w1
+ack w6 j0681
+cancel j9999
+enqueue j0134 7
+ack w4 j0855
+tick 1265
+tick 1484
+tick 769
+tick 1321
+lease w3
+lease w2
+ack w6 j0681
+lease w1
+drain w6
+lease w1
+enqueue j0860 3
+enqueue j0861 4
+lease w5
+lease w3
+enqueue j0862 1
+tick 645
+enqueue j0863 2
+lease w5
+enqueue j0864 4
+ack w4 j0855
+tick 0
+tick 992
+lease w3
+enqueue j0865 1
+enqueue j0866 1
+enqueue j0867 8
+stats
+enqueue j0868 1
+enqueue j0869 5
+ack w2 j0850
+lease w2
+ack w1 j0715
+ack w5 j0676
+tick 2139
+lease w5
+retry j0624
+lease w5
+retry j0738
+fail w5 j0865
+enqueue j0870 12
+enqueue j0871 1
+lease w4
+ack w4 j0866
+ack w5 j0865
+ack w5 j0865
+ack w2 j0862
+stats
+enqueue j0872 6
+lease w2
+ack w2 j0868
+tick 38823
+drain w3
+ack w1
+tick 1864
+lease w5
+lease w2
+tick 2485
+ack w5 j0871
+tick 1111
+enqueue j0873 5
+tick 1577
+lease w1
+ack w2 j0865
+lease w4
+enqueue j0874 7
+tick 358
+enqueue j0875 1
+lease w1
+drain w4
+fail w4 j0718
+tick 1455
+stats
+cancel j0513
+stats
+tick 2414
+tick 623
+fail w6 j0681
+enqueue j0876 7
+cancel j0322
+fail w1 j0863
+lease w4
+enqueue j0877 0
+tick 857
+tick 615
+drain w1
+ack w5 j0871
+enqueue j0878 2
+tick 478
+ack w3 j0701
+enqueue j0879 8
+enqueue j0880 6
+lease w2
+fail w1 j0863
+enqueue j0881 7
+lease w4
+tick 0
+enqueue j0882 2
+enqueue j0883 6
+tick 1614
+tick 2241
+ack w3 j0701
+lease w6
+stats
+enqueue j0884 1
+lease w4
+retry j0787
+tick 747
+enqueue j0885 2
+lease w1
+pause w2
+lease w1
+lease w4
+stats
+lease w4
+lease w1
+enqueue j0886 6
+drain w4
+lease w2
+fail w6 j0863
+enqueue j0887 1
+retry j0824
+lease w3
+ack w3 j0875
+enqueue j0888 9
+cancel j0802
+lease w6
+lease w5
+lease w3
+lease w6
+retry j0546
+ack w2 j0877
+cancel j0129
+enqueue j0889 0
+fail w5 j0878
+ack w5 j0878
+enqueue j0541 6
+enqueue j0890 0
+lease w2
+tick 30519
+lease w1
+lease w3
+ack w2 j0889
+tick 641
+lease w4
+enqueue j0891 3
+ack w1 j0890
+enqueue j0892 8
+tick 2166
+ack w3 j0889
+tick 2315
+fail w1 j0890
+lease w6
+cancel j0072
+lease w4
+tick 2251
+enqueue j0893 7
+enqueue j0894 8
+enqueue j0895 9
+tick 781
+lease w3
+enqueue j0896 1
+fail w6 j0887
+lease w1
+enqueue j0897 1
+lease w5
+retry j0398
+lease w3
+enqueue j0898 0
+tick 2148
+tick 1413
+tick 2079
+enqueue j0899 0
+ack w6 j0887
+tick 375
+enqueue j0900 12
+tick 2445
+tick 1020
+cancel j0450
+retry j0396
+tick 29150
+tick 1702
+stats
+fail w9 j0001
+lease w5
+lease w5
+fail w5 j0898
+enqueue j0901 6
+retry j0029
+retry j0308
+enqueue j0902 4
+enqueue j0903 7
+lease w6
+ack w1
+lease w3
+fail w6 j0899
+enqueue j0904 7
+lease w4
+lease
+enqueue j0905 7
+ack w3 j0887
+retry j0212
+fail w5 j0898
+tick 1833
+enqueue j0906 2
+enqueue j0907 5
+lease w2
+enqueue j0908 8
+tick 1368
+fail w4 j0884
+enqueue j0909 1
+tick 1374
+enqueue j0910 0
+cancel j0434
+ack w2 j0898
+tick 651
+enqueue j0911 7
+enqueue j0912 1
+lease w1
+retry j0884
+tick 1336
+tick 754
+retry j0775
+cancel j0910
+enqueue j0913 8
+retry j0899
+lease w6
+ack w2 j0898
+ack w6 j0896
+fail w1 j0899
+lease w2
+ack w1 j0899
+lease w4
+enqueue j0914 8
+lease w1
+enqueue j0915 4
+tick 467
+ack w2 j0897
+ack w3 j0887
+tick 2265
+tick 387
+fail w1 j0884
+lease w5
+fail w4 j0909
+enqueue j0916 9
+enqueue j0917 3
+tick 846
+enqueue j0918 1
+stats
+retry j0491
+stats
+enqueue j0919 5
+stats
+enqueue j0920 9
+retry j0558
+lease w3
+lease w5
+ack w5 j0899
+lease w4
+fail w3 j0912
+ack w4 j0918
+lease w6
+enqueue j0921 0
+enqueue j0922 7
+drain w3
+tick 1990
+enqueue j0923 2
+enqueue j0924 5
+tick 871
+lease w3
+tick 1726
+tick 821
+enqueue j0925 1
+enqueue j0926 5
+enqueue j0927 5
+cancel j0505
+ack w6 j0878
+ack w5 j0899
+lease w5
+lease w3
+cancel j0034
+tick 2263
+tick 1705
+tick 1882
+tick 2319
+lease w5
+tick 1741
+enqueue j0928 8
+fail w3 j0921
+enqueue j0929 7
+ack w3 j0921
+fail w4 j0918
+enqueue j0930 7
+ack w4 j0918
+lease w5
+lease w4
+lease w1
+ack w4 j0909
+lease w5
+stats
+retry j0594
+enqueue j0931 7
+enqueue j0932 4
+stats
+tick 592
+enqueue j0933 4
+tick 2122
+retry j0599
+fail w5 j0884
+tick 1006
+tick 1323
+drain w4
+retry j0379
+tick 1280
+enqueue j0934 8
+ack w4 j0909
+lease w5
+enqueue j0935 8
+lease w2
+lease w2
+enqueue j0936 8
+retry j0520
+tick 713
+ack w2 j0925
+lease w3
+lease w6
+lease w2
+lease w6
+ack w4 j0909
+drain w1
+lease w6
+enqueue j0937 5
+fail w6 j0863
+enqueue j0938 8
+enqueue j0939 6
+enqueue j0940 6
+tick 1971
+enqueue j0941 4
+ack w3 j0884
+tick 724
+lease w6
+enqueue j0942 3
+tick 2020
+lease w6
+enqueue j0943 3
+fail w2 j0882
+stats
+lease w4
+lease w5
+stats
+drain w1
+lease w5
+lease w4
+enqueue j0944 8
+tick 653
+stats
+stats
+enqueue j0945 8
+drain w2
+ack w1 j0912
+stats
+tick 1907
+lease w1
+lease w6
+fail w1 j0906
+stats
+cancel j0567
+drain w4
+lease w3
+fail w2 j0882
+stats
+ack w3 j0923
+tick 1409
+lease w6
+enqueue j0946 0
+lease w3
+fail w3 j0946
+lease w4
+ack w6 j0912
+enqueue j0947 7
+enqueue j0948 0
+enqueue j0949 6
+enqueue j0950 4
+ack w5 j0921
+lease w1
+lease w5
+tick 457
+enqueue j0951 8
+tick 1392
+enqueue j0952 3
+tick 1477
+tick 464
+tick 2168
+enqueue j0953 7
+tick 1882
+enqueue j0954 3
+enqueue j0955 6
+retry j0863
+enqueue j0956 8
+enqueue j0957 2
+tick 282
+ack w5 j0885
+enqueue j0958 4
+fail w3 j0946
+enqueue j0959 1
+lease w4
+lease w4
+tick 1635
+lease w2
+cancel j0644
+tick 1243
+enqueue j0960 6
+lease w1
+tick 1310
+tick 417
+tick 30389
+lease w6
+lease w1
+enqueue j0961 6
+enqueue j0962 7
+ack w5 j0885
+lease w1
+tick 2406
+lease w5
+lease w3
+lease w3
+enqueue j0963 4
+lease w4
+ack w4 j0863
+ack w3 j0906
+drain w6
+retry j9999
+tick 432
+tick 1184
+lease w5
+lease w4
+enqueue j0964 8
+tick 1806
+lease w6
+tick 1790
+stats
+ack w1 j0948
+enqueue j0965 2
+fail w4 j0946
+enqueue j0966 6
+ack w3 j0906
+tick 2199
+enqueue j0967 6
+lease w3
+cancel j0529
+tick 552
+lease w3
+enqueue j0968 8
+lease w2
+enqueue j0969 9
+ack w5 j0959
+tick 1581
+enqueue j0970 2
+fail w3 j0965
+fail w6 j0957
+ack w2 j0526
+enqueue j0971 0
+enqueue j0972 1
+enqueue j0973 6
+fail w2 j0526
+tick 2021
+enqueue j0974 7
+lease w1
+enqueue j0975 0
+lease w2
+tick 30230
+lease w1
+lease w3
+ack w2 j0975
+tick 1215
+enqueue j0976 4
+lease w3
+ack w1 j0971
+lease w3
+enqueue j0977 6
+fail w3 j0975
+lease w1
+ack w4 j0946
+lease w2
+lease w2
+tick 1920
+enqueue j0978 5
+enqueue j0979 0
+enqueue j0980 1
+stats
+tick 1104
+lease w1
+retry j0882
+tick 1008
+lease w2
+enqueue j0981 3
+ack w2 j0970
+lease w3
+enqueue j0982 8
+drain w5
+enqueue j0983 4
+enqueue j0984 4
+enqueue j0985 3
+tick 1805
+tick 1071
+enqueue j0986 5
+drain w6
+enqueue j0987 2
+stats
+ack w1 j0972
+tick 2080
+ack w2 j0970
+enqueue j0988 2
+lease w1
+ack w1 j0975
+enqueue j0989 2
+tick 1378
+retry j0782
+lease w6
+cancel j0940
+enqueue j0990 1
+enqueue j0991 5
+lease w1
+tick 1046
+ack w6 j0980
+tick 1276
+enqueue j0992 5
+tick 416
+enqueue j0993 7
+enqueue j0994 5
+tick 1680
+cancel j0473
+lease w1
+lease w3
+lease w4
+enqueue j0995 6
+enqueue j0996 9
+tick 903
+fail w5 j0959
+ack w3 j0979
+ack w4 j0957
+ack w4 j0957
+lease w4
+lease w2
+fail w4 j0965
+enqueue j0997 8
+lease w2
+stats
+tick 1022
+enqueue j0998 12
+lease w6
+ack w2 j0882
+enqueue j0999 4
+enqueue j1000 0
+lease w6
+lease w1
+lease w3
+lease w5
+lease w5
+ack w6 j0987
+ack w3 j1000
+ack w5 j0988
+ack w3 j1000
+enqueue j1001 4
+lease w2
+enqueue j1002 6
+ack w2 j0989
+tick 1685
+lease w4
+enqueue j0922 3
+fail w3 j1000
+cancel j0117
+tick 683
+tick 1206
+tick 1829
+enqueue j1003 8
+lease w6
+lease w1
+ack w6 j0722
+tick 2019
+tick 826
+retry j9999
+stats
+tick 418
+enqueue j1004 0
+enqueue j1005 3
+ack w1 j0990
+lease w1
+tick 593
+drain w5
+tick 926
+tick 393
+tick 1702
+lease w1
+enqueue j1006 2
+ack w3 j1000
+lease w2
+enqueue j1007 6
+enqueue j1008 7
+tick 971
+enqueue j1009 0
+ack w1 j1004
+tick 2007
+enqueue j1010 0
+drain w5
+stats
+enqueue j1011 6
+fail w4 j0965
+tick 35067
+lease w5
+lease w3
+fail w3 j1010
+drain w5
+ack w1 j1004
+lease w2
+lease w4
+lease w5
+ack w2 j1009
+enqueue j0655 5
+lease w6
+ack w6 j0738
+lease w6
+retry j0946
+lease w4
+tick 445
+tick 794
+fail w6 j0743
+lease w2
+tick 1013
+ack w1 j1004
+tick 442
+lease w6
+tick 1984
+tick 1014
+cancel j0782
+lease w6
+tick 1329
+lease w4
+lease w4
+ack w6 j1010
+retry j0965
+enqueue j1012 8
+lease w3
+pause w2
+lease w4
+enqueue j1013 4
+enqueue j1014 12
+enqueue j1015 3
+enqueue j1016 6
+enqueue j1017 0
+lease w6
+lease w1
+enqueue j9
+tick 1939
+tick 875
+tick 1106
+lease w4
+fail w2 j0946
+lease w2
+lease w1
+ack w3 j0965
+tick 1363
+stats
+lease w3
+lease w2
+fail w6 j1017
+fail w2 j0765
+lease w5
+ack w4 j1006
+fail w3 j0946
+fail w1 j0761
+enqueue j0799 9
+enqueue j1018 5
+lease w4
+ack w5 j0737
+stats
+enqueue j1019 9
+enqueue j1020 5
+enqueue j1021 5
+enqueue j1022 1
+tick 744
+enqueue j1023 7
+lease w2
+drain w4
+lease w4
+lease w2
+enqueue j1024 9
+fail w5 j0737
+lease w3
+cancel j0964
+lease w3
+fail w3 j0780
+ack w2 j1022
+lease w5
+lease w6
+tick 657
+lease w1
+tick 1223
+enqueue j1025 0
+ack w6 j0795
+lease w3
+fail w4 j0776
+enqueue j1026 3
+tick 1898
+fail w1 j1017
+enqueue j1027 7
+tick 718
+lease w2
+fail w5 j0786
+lease w1
+lease w2
+retry j0726
+lease w3
+ack w2 j1025
+tick 903
+lease w6
+lease w2
+retry j0733
+lease w4
+ack w2 j0588
+enqueue j1028 6
+tick 793
+lease w3
+enqueue j1029 2
+fail w1 j0811
+lease w1
+ack w5 j0786
+lease w1
+tick 223
+stats
+ack w1 j1017
+ack w3 j0946
+lease w1
+fail w2 j0588
+tick 1806
+ack w1 j1029
+lease w4
+ack w1 j1029
+lease w6
+retry j0768
+ack w4 j0836
+retry j1008
+retry j0367
+ack w5 j0786
+retry j0183
+ack w6 j0818
+enqueue j1030 5
+lease w3
+enqueue j1031 1
+stats
+enqueue j1032 2
+enqueue j1033 9
+lease w6
+ack w3 j0844
+enqueue j1034 1
+tick 2237
+lease w6
+enqueue j1035 12
+enqueue j1036 5
+lease w3
+enqueue j1037 7
+tick 1421
+tick soon
+enqueue j1038 0
+fail w1 j1029
+tick 245
+ack w5 j0786
+lease w2
+tick 1428
+enqueue j1039 8
+ack w4 j0836
+tick 1041
+lease w2
+pause w2
+tick 2194
+tick 2394
+enqueue j1040 3
+fail w6 j1031
+tick 1062
+tick 1055
+lease w1
+enqueue j1041 7
+lease w3
+enqueue j1042 0
+lease w4
+tick 30927
+lease w1
+lease w2
+ack w4 j1042
+fail w2 j1042
+enqueue j1043 8
+enqueue j1044 9
+tick 1571
+tick 334
+tick 1711
+stats
+tick 1195
+tick 2073
+lease w1
+lease w2
+lease w4
+enqueue j1045 2
+lease w1
+tick 2343
+enqueue j1046 8
+lease w3
+ack w1 j1038
+lease w4
+lease w5
+lease w4
+tick 38491
+enqueue j1047 3
+ack w1 j1038
+tick 1169
+cancel j0363
+lease w1
+cancel j0177
+ack w6 j1031
+fail w1 j1034
+lease w5
+enqueue j1048 6
+tick 302
+enqueue j1049 2
+enqueue j1050 0
+lease w4
+tick 1281
+lease w2
+lease w5
+tick 1619
+enqueue j1051 4
+cancel j0861
+ack w5 j1045
+lease w5
+lease w5
+tick 643
+lease w5
+tick 293
+enqueue j1052 8
+ack w2 j1032

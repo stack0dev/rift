@@ -1,0 +1,168 @@
+module oracle
+import money
+import expenses
+import importer
+import report
+
+function list(totals: List<money.Money>) -> Text {
+  return "[" + text_join(list_map<money.Money, Text>(totals, money.format_money), "; ") + "]"
+}
+
+function text() -> Text {
+  return "\n" +
+    "# first quarter\n" +
+    "E1,ana,travel,120.50 EUR,2024-03-01,Y\n" +
+    "E2,ana,meals,18.20 EUR,2024-03-01,Y\n" +
+    "E3,ben,meals,64.00 EUR,2024-03-02,Y\n" +
+    "E4,ben,software,49.99 USD,2024-03-02,N\n" +
+    "E5,ana,meals,18.20 EUR,2024-03-01,Y\n" +
+    "E6,ana,meals,18.20 USD,2024-03-01,Y\n" +
+    "E7,cho,travel,900 SEK,2024-03-04,Y\n" +
+    "E8,cho,meals,64.00 USD,2024-03-04,N\n" +
+    "E9,cho,meals,51.00 EUR,2024-03-05,N\n" +
+    "E10,ben,travel,120.50 GBP,2024-03-06,Y\n" +
+    "E11,ana,meals,18.20 USD,2024-03-01,Y\n" +
+    "E12,dee,meals,50.00 EUR,2024-03-07,N\n" +
+    "E13,dee,travel,5000.00 SEK,2024-03-07,Y\n" +
+    "E14,dee,travel,5000.01 SEK,2024-03-07,Y\n" +
+    "E15,ana,meals,0.5 EUR,2024-03-08,N\n"
+}
+
+function id_of(expense: expenses.Expense) -> Text {
+  return expense.id
+}
+
+function id_and_amount(expense: expenses.Expense) -> Text {
+  return expense.id + "=" + money.format_money(expense.amount)
+}
+
+function bool_text(value: Bool) -> Text {
+  return if value { "true" } else { "false" }
+}
+
+function limits_of(text: Text) -> Map<Text, money.Money> {
+  match importer.parse_limits(text) {
+    Ok(limits) => return limits
+    Err(_) => return map_empty<Text, money.Money>()
+  }
+}
+
+function shares_of(expense: expenses.Expense, employees: List<Text>) -> List<expenses.Expense> {
+  match expenses.split_expense(expense, employees) {
+    Ok(shares) => return shares
+    Err(_) => return []
+  }
+}
+
+function cents_text(result: Result<I64, money.MoneyError>) -> Text {
+  match result {
+    Ok(cents) => return text_of_int(cents)
+    Err(error) => return "error: " + error.message
+  }
+}
+
+function parts_text(result: Result<List<I64>, money.MoneyError>) -> Text {
+  match result {
+    Ok(parts) => return text_join(list_map<I64, Text>(parts, text_of_int), ",")
+    Err(error) => return "error: " + error.message
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const imported = importer.parse_expenses(text())
+  const all = imported.expenses
+  print("imported " + text_of_int(list_length<expenses.Expense>(all)) + ", rejected " + text_of_int(list_length<importer.Rejection>(imported.rejected)))
+  for expense in all {
+    print(expense.id + " " + text_of_int(expense.amount.cents) + " " + expense.amount.currency + " " + money.format_money(expense.amount))
+  }
+
+  print("== totals")
+  print("total " + list(expenses.total(all)))
+  print("total of nothing " + list(expenses.total([])))
+  const by_category = expenses.total_by_category(all)
+  for category in map_keys<Text, List<money.Money>>(by_category) {
+    print("category " + category + " " + list(map_get_or<Text, List<money.Money>>(by_category, category, [])))
+  }
+  const by_employee = expenses.total_by_employee(all)
+  for employee in map_keys<Text, List<money.Money>>(by_employee) {
+    print("employee " + employee + " " + list(map_get_or<Text, List<money.Money>>(by_employee, employee, [])) + " due " + list(expenses.reimbursement_due(all, employee)))
+  }
+  print("due nobody " + list(expenses.reimbursement_due(all, "nobody")))
+
+  print("== limits")
+  const limits = limits_of("meals,50.00 EUR\ntravel,5000 SEK\nsoftware,10 EUR")
+  for category in map_keys<Text, money.Money>(limits) {
+    match map_get<Text, money.Money>(limits, category) {
+      Some(limit) => print("limit " + category + " " + money.format_money(limit))
+      None => print("limit " + category + " missing")
+    }
+  }
+  for violation in expenses.find_violations(all, limits) {
+    print(violation.expense_id + " " + violation.category + " limit " + money.format_money(violation.limit) + " over " + money.format_money(violation.over_by))
+  }
+  const usd_limits = map_set<Text, money.Money>(map_empty<Text, money.Money>(), "meals", money.Money { cents: 1819, currency: "USD" })
+  print(text_join(list_map<expenses.Violation, Text>(expenses.find_violations(all, usd_limits), fn(v: expenses.Violation) -> Text { return v.expense_id + ":" + text_of_int(v.over_by.cents) + v.over_by.currency }), " "))
+  print("no limits: " + text_of_int(list_length<expenses.Violation>(expenses.find_violations(all, map_empty<Text, money.Money>()))))
+
+  print("== duplicates")
+  print(text_join(list_map<List<Text>, Text>(expenses.find_duplicates(all), fn(ids: List<Text>) -> Text { return text_join(ids, "+") }), " "))
+
+  print("== top")
+  for currency in ["EUR", "USD", "SEK", "GBP", "JPY"] {
+    print(currency + ": " + text_join(list_map<expenses.Expense, Text>(expenses.top_expenses(all, 3, currency), id_and_amount), " "))
+  }
+  print("EUR top 1: " + text_join(list_map<expenses.Expense, Text>(expenses.top_expenses(all, 1, "EUR"), id_of), " "))
+  print("input order kept: " + bool_text(text_join(list_map<expenses.Expense, Text>(all, id_of), ",") == text_join(list_map<expenses.Expense, Text>(importer.parse_expenses(text()).expenses, id_of), ",")))
+
+  print("== split")
+  const dinner = expenses.Expense {
+    id: "D1", employee: "ana", category: "meals", amount: money.Money { cents: 10000, currency: "SEK" }, date: "2024-03-09", reimbursable: true,
+  }
+  for share in shares_of(dinner, ["ana", "ben", "cho"]) {
+    print(share.id + " " + share.employee + " " + share.category + " " + money.format_money(share.amount) + " " + share.date + " " + bool_text(share.reimbursable))
+  }
+  print("original unchanged: " + money.format_money(dinner.amount))
+  print(list(expenses.total(shares_of(dinner, ["a", "b", "c", "d", "e", "f", "g"]))))
+
+  print("== import rejections")
+  const bad = importer.parse_expenses(text_join([
+    "A1,ana,meals,10.00,2024-03-01,Y",
+    "A2,ana,meals,10.00 eur,2024-03-01,Y",
+    "A3,ana,meals,10.00  EUR,2024-03-01,Y",
+    "A4,ana,meals,10.00 EURO,2024-03-01,Y",
+    "A5,ana,meals,EUR 10.00,2024-03-01,Y",
+    "A6,ana,meals,10.001 EUR,2024-03-01,Y",
+    "A7,ana,meals,0.00 EUR,2024-03-01,Y",
+    "A8,ana,meals,10.00 EUR,03/01/2024,Y",
+    "A9,ana,meals,10.00 EUR,2024-03-01,yes",
+    "A10,ana,meals,10.00 EUR,2024-03-01",
+    "A11,ana,meals,10.00 EUR,2024-03-01,Y",
+    "A11,ana,meals,12.00 EUR,2024-03-01,Y",
+    "A12,ana,meals,-4.00 EUR,2024-03-01,Y",
+    "A13 , ana , meals , 7 CHF , 2024-03-01 , N",
+    "A14,ana,meals,10.00EUR,2024-03-01,Y",
+    "A15,ana,meals,0 USD,2024-03-01,Y",
+  ], "\n"))
+  print(text_join(list_map<importer.Rejection, Text>(bad.rejected, fn(r: importer.Rejection) -> Text { return text_of_int(r.line_number) + ":" + importer.reason_text(r.reason) }), " "))
+  print(text_join(list_map<expenses.Expense, Text>(bad.expenses, id_and_amount), " "))
+  for limit_text in ["meals,50.00", "meals,50.00 eur", "meals", "meals,x EUR"] {
+    match importer.parse_limits(limit_text) {
+      Ok(_) => print("limits \"" + limit_text + "\": accepted")
+      Err(_) => print("limits \"" + limit_text + "\": refused")
+    }
+  }
+
+  print("== report")
+  print(report.render_report(all, limits))
+  print("== report, one currency")
+  const single = importer.parse_expenses("S1,ana,meals,12.00 EUR,2024-04-01,N\nS2,ana,meals,12.00 EUR,2024-04-01,N\nS3,ben,taxi,30.10 EUR,2024-04-02,Y")
+  print(report.render_report(single.expenses, limits_of("taxi,30.10 EUR")))
+  print("== report, empty")
+  print(report.render_report([], map_empty<Text, money.Money>()))
+
+  print("== unchanged helpers")
+  print(money.format_cents(-5) + " " + money.format_cents(1234) + " " + cents_text(money.parse_cents("7")) + " " + cents_text(money.parse_cents("0.5")) + " " + parts_text(money.split_cents(100, 3)))
+  print(money.format_money(money.Money { cents: 5, currency: "JPY" }) + " " + money.format_money(money.Money { cents: -1050, currency: "EUR" }))
+}

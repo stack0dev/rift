@@ -1,0 +1,213 @@
+module stock
+// Stock lots and customer orders, and the text formats they are read from.
+//
+// Stock text, one lot per line:
+//
+//   lot <lot_id> <sku> <warehouse> <quantity> <expiry date or ->
+//
+// Order text, an order line followed by its item lines:
+//
+//   order <order_id> priority <n> [prefer <warehouse>] [partial]
+//   item <sku> <quantity>
+//
+// Empty lines and lines that start with # are skipped.
+
+type Lot = record {
+  lot_id: Text
+  sku: Text
+  warehouse: Text
+  quantity: I64
+  // "YYYY-MM-DD", or None for stock that does not expire.
+  expires: Option<Text>
+  // Position in the stock list. A lower number was received earlier.
+  received_seq: I64
+}
+
+type OrderItem = record {
+  sku: Text
+  quantity: I64
+}
+
+type Order = record {
+  order_id: Text
+  priority: I64
+  preferred_warehouse: Option<Text>
+  allow_partial: Bool
+  items: List<OrderItem>
+  // Position in the order list. A lower number was placed earlier.
+  created_seq: I64
+}
+
+type StockError = record {
+  message: Text
+}
+
+type ContentLine = record {
+  words: List<Text>
+  line_number: I64
+}
+
+/// True when the text is one or more digits.
+function is_digits(text: Text) -> Bool {
+  if text == "" {
+    return false
+  }
+  for code in text_codes(text) {
+    if code < 48 || code > 57 {
+      return false
+    }
+  }
+  return true
+}
+
+/// True when the text is written as "YYYY-MM-DD" in digits.
+function is_date(text: Text) -> Bool {
+  if text_length(text) != 10 {
+    return false
+  }
+  return is_digits(text_slice(text, 0, 4)) && text_slice(text, 4, 5) == "-" &&
+    is_digits(text_slice(text, 5, 7)) && text_slice(text, 7, 8) == "-" &&
+    is_digits(text_slice(text, 8, 10))
+}
+
+function parse_quantity(text: Text, line_number: I64) -> Result<I64, StockError> {
+  if !is_digits(text) {
+    return Err(StockError { message: "line " + text_of_int(line_number) + ": bad quantity \"" + text + "\"" })
+  }
+  match int_of_text(text) {
+    Some(quantity) => return Ok(quantity)
+    None => return Err(StockError { message: "line " + text_of_int(line_number) + ": bad quantity \"" + text + "\"" })
+  }
+}
+
+/// The parts of a trimmed line between its runs of whitespace.
+function split_words(line: Text) -> List<Text> {
+  var words: List<Text> = []
+  var word = ""
+  for character in text_chars(line) {
+    if text_trim(character) == "" {
+      if word != "" {
+        words = list_push<Text>(words, word)
+        word = ""
+      }
+    } else {
+      word = word + character
+    }
+  }
+  if word != "" {
+    words = list_push<Text>(words, word)
+  }
+  return words
+}
+
+function content_lines(text: Text) -> List<ContentLine> {
+  var result: List<ContentLine> = []
+  const lines = text_split(text, "\n")
+  for i in list_range(0, list_length<Text>(lines)) {
+    const line = text_trim(lines[i])
+    if line == "" || text_starts_with(line, "#") {
+      continue
+    }
+    result = list_push<ContentLine>(result, ContentLine { words: split_words(line), line_number: i + 1 })
+  }
+  return result
+}
+
+function parse_stock(text: Text) -> Result<List<Lot>, StockError> {
+  var lots: List<Lot> = []
+  var seen: Map<Text, Bool> = map_empty<Text, Bool>()
+  for content in content_lines(text) {
+    const words = content.words
+    const line_number = content.line_number
+    if words[0] != "lot" || list_length<Text>(words) != 6 {
+      return Err(StockError { message: "line " + text_of_int(line_number) + ": expected \"lot <lot_id> <sku> <warehouse> <quantity> <expiry>\"" })
+    }
+    const lot_id = words[1]
+    const sku = words[2]
+    const warehouse = words[3]
+    const quantity_text = words[4]
+    const expiry_text = words[5]
+    if map_has<Text, Bool>(seen, lot_id) {
+      return Err(StockError { message: "line " + text_of_int(line_number) + ": lot " + lot_id + " is listed twice" })
+    }
+    seen = map_set<Text, Bool>(seen, lot_id, true)
+    if expiry_text != "-" && !is_date(expiry_text) {
+      return Err(StockError { message: "line " + text_of_int(line_number) + ": bad expiry date \"" + expiry_text + "\"" })
+    }
+    lots = list_push<Lot>(lots, Lot {
+      lot_id: lot_id,
+      sku: sku,
+      warehouse: warehouse,
+      quantity: parse_quantity(quantity_text, line_number)?,
+      expires: if expiry_text == "-" { None } else { Some(expiry_text) },
+      received_seq: list_length<Lot>(lots),
+    })
+  }
+  return Ok(lots)
+}
+
+function parse_orders(text: Text) -> Result<List<Order>, StockError> {
+  var orders: List<Order> = []
+  var seen: Map<Text, Bool> = map_empty<Text, Bool>()
+  for content in content_lines(text) {
+    const words = content.words
+    const line_number = content.line_number
+    if words[0] == "order" {
+      if list_length<Text>(words) < 4 || words[2] != "priority" || !is_digits(words[3]) {
+        return Err(StockError { message: "line " + text_of_int(line_number) + ": expected \"order <order_id> priority <n>\"" })
+      }
+      const order_id = words[1]
+      if map_has<Text, Bool>(seen, order_id) {
+        return Err(StockError { message: "line " + text_of_int(line_number) + ": order " + order_id + " is listed twice" })
+      }
+      seen = map_set<Text, Bool>(seen, order_id, true)
+      var current = Order {
+        order_id: order_id,
+        priority: parse_quantity(words[3], line_number)?,
+        preferred_warehouse: None,
+        allow_partial: false,
+        items: [],
+        created_seq: list_length<Order>(orders),
+      }
+      var i = 4
+      while i < list_length<Text>(words) {
+        if words[i] == "partial" {
+          current = Order { ..current, allow_partial: true }
+          i = i + 1
+        } else if words[i] == "prefer" && i + 1 < list_length<Text>(words) {
+          current = Order { ..current, preferred_warehouse: Some(words[i + 1]) }
+          i = i + 2
+        } else {
+          return Err(StockError { message: "line " + text_of_int(line_number) + ": cannot read \"" + words[i] + "\"" })
+        }
+      }
+      orders = list_push<Order>(orders, current)
+    } else if words[0] == "item" {
+      if list_length<Order>(orders) == 0 {
+        return Err(StockError { message: "line " + text_of_int(line_number) + ": item before any order" })
+      }
+      if list_length<Text>(words) != 3 {
+        return Err(StockError { message: "line " + text_of_int(line_number) + ": expected \"item <sku> <quantity>\"" })
+      }
+      const quantity = parse_quantity(words[2], line_number)?
+      if quantity < 1 {
+        return Err(StockError { message: "line " + text_of_int(line_number) + ": quantity must be 1 or more" })
+      }
+      // The item goes to the last order read.
+      orders = list_update<Order>(orders, list_length<Order>(orders) - 1, fn(order: Order) -> Order {
+        return Order { ..order, items: list_push<OrderItem>(order.items, OrderItem { sku: words[1], quantity: quantity }) }
+      })
+    } else {
+      return Err(StockError { message: "line " + text_of_int(line_number) + ": cannot read \"" + words[0] + "\"" })
+    }
+  }
+  return Ok(orders)
+}
+
+function available_by_sku(lots: List<Lot>) -> Map<Text, I64> {
+  var totals: Map<Text, I64> = map_empty<Text, I64>()
+  for lot in lots {
+    totals = map_set<Text, I64>(totals, lot.sku, map_get_or<Text, I64>(totals, lot.sku, 0) + lot.quantity)
+  }
+  return totals
+}

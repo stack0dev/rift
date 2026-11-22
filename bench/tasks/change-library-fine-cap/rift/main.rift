@@ -1,0 +1,22 @@
+module main
+import fines
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  const loans = [
+    fines.Loan { id: "L1", member: "ana", item: "atlas", due_day: 10, returned_day: 14, daily_fine_cents: 50 },
+    fines.Loan { id: "L2", member: "ana", item: "novel", due_day: 12, returned_day: -1, daily_fine_cents: 25 },
+    fines.Loan { id: "L3", member: "ben", item: "atlas", due_day: 20, returned_day: -1, daily_fine_cents: 50 },
+    fines.Loan { id: "L4", member: "ana", item: "film", due_day: 15, returned_day: -1, daily_fine_cents: 100 },
+  ]
+  const today = 60
+  for line in fines.render_statement(loans, "ana", today) {
+    print(line)
+  }
+  const payment = fines.apply_payment(loans, "ana", today, 1500)
+  print("payment: " + text_join(list_map<fines.Paid, Text>(payment.paid, fn(p: fines.Paid) -> Text { return p.loan_id + "=" + text_of_int(p.cents) }), " ") + " left over " + text_of_int(payment.left_over_cents))
+  print("atlas " + text_of_int(fines.item_fines(loans, "atlas", today)) + ", library " + text_of_int(fines.library_total(loans, today)))
+  print(text_join(list_map<fines.Debtor, Text>(fines.top_debtors(loans, today, 2), fn(d: fines.Debtor) -> Text { return d.member + " " + text_of_int(d.cents) }), ", "))
+}

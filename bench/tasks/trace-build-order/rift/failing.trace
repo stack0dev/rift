@@ -1,0 +1,1002 @@
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"88b26921d489e89b","returned":{"error":"the dependencies of test-42 lead back to test-42"}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target crypto-1 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-2 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target http-3 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target http-4 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-5 24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target docs-6 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target cache-7 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target text-8 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target ui-9 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target rpc-10 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target log-11 34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-2 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-12 38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cache-7 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-1 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target util-13 39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-2 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-3 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep rpc-10 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target tls-14 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-15 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target ui-16 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-14 codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-16 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-16 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-1 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-5 http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-2 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-3 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-2 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-4 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cache-7 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-10 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-12 json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-14 util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-5 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target ui-17 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-4 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-10 docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cache-7 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sched-18 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target api-19 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep rpc-10 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-2 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-8 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-9 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target crypto-20 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep docs-6 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target log-21 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep log-21 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target cache-22 39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target net-23 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-16 util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove crypto-20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cache-22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sched-18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sched-24 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-10 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-10 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-23 net-23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users ui-16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target math-25 31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-12 docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan math-25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-19 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target rpc-26 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep log-11 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target api-27 21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove sched-24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sync-28 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target crypto-29 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web-30 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-23 cache-22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-30 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep ui-17 web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-10 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target util-31 35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-31 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-4 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web fast"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-28 codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan log-21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users sched-18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep math-25 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-1 net-23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-14 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-1 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep json-12 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan net-23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target api-32 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users ui-16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users cache-22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-33 37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-1 net-23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target auth-34 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 math-25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan log-21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-35 35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target tls-36 41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-26 rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove log-21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep docs-6 http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-27 rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep net-23 cache-22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-3 ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users api-27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sync-37 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-1 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sched-18 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-9 json-33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove ui-16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target docs-38 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-5 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep json-12 docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cache-22 codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-26 net-23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-29 docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target http-39 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-29 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target cli-40 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sched-18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep cli-40 core-35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target util-41 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target test-42 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target crypto-43 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target cli-44 21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target net-45 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-45 ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep test-42 crypto-43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target tls-46 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-43 cli-44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-44 net-45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-45 test-42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-8 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sched-18 util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target crypto-47 37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-28 rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-2 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target net-48 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-19 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-17 json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-23 net-23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target rpc-49 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-50 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users api-19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users tls-46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-37 tls-36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove cache-22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-51 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target store-52 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cli-40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-30 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-5 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sched-18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target util-53 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target parse-54 34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target rpc-55 44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-13 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sched-18 sched-18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-27 sched-18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep parse-54 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-37 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target db-56 23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-5 http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target base-57 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep json-33 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-38 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users net-45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users sync-37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target auth-58 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users db-56"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove api-27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-33 api-32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target math-59 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users crypto-47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target db-60 13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-50 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-1 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-2 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan math-59"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep auth-34 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan store-52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep auth-58 core-35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-41 util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-61 35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users api-19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target test-62 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users core-35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove json-33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 rpc-49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target rpc-63 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-13 docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-10 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-19 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-56 db-56"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-53 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan test-62"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-47 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-64 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-55 docs-38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-64 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cache-7 rpc-49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target queue-65 24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove sched-18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-14 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target store-66 31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target base-67 31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-68 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan tls-36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-38 tls-46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-56 db-56"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target test-69 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-14 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove auth-34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-2 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target http-39 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep parse-54 codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-19 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target math-70 31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-40 api-19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-46 http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep auth-58 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target cli-71 37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users db-60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users db-60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-40 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-33 crypto-47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep test-62 tls-36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan store-66"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep cli-71 tls-14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-33 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users api-19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep store-66 store-66"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users json-51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-47 crypto-47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan auth-58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan docs-38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan core-50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan auth-58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target db-72 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan core-35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sync-73 37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-37 http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-41 util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan queue-65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan test-69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep store-52 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-13 net-48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-23 json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-5 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-4 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-12 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan util-53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep store-52 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep log-11 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target net-74 21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove math-59"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-71 web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan tls-46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-75 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-68 queue-65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan core-35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target api-76 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-19 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep base-57 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-30 docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-51 net-48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-55 math-25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep queue-65 ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target text-77 13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan base-57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users auth-58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep json-51 net-48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep ui-17 api-19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-76"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-78 26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-40 docs-38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users store-52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users store-66"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users sync-37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-28 docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-30 parse-54"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target cli-79 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan test-62"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-26 codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target gui-80 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-5 codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep test-62 json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-33 math-25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep log-11 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web-81 34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target http-3 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-1 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-60 db-60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["build all"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users gui-80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sync-82 42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-77 rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target rpc-55 33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users core-75"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-71 test-69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target docs-83 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep json-68 queue-65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-74 math-25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-36 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target http-84 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-55 rpc-55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-81 cli-71"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep log-11 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-64 codec-64"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-85 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target log-86 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-40 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users crypto-29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan text-77"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target crypto-87 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cli-71"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-80 gui-80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-76 sync-37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target gui-88 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target docs-89 25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-14 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-72 http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-36 http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target gui-90 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users cli-79"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep db-56 test-69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep queue-65 queue-65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target ui-91 35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sched-92 33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-61"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target net-93 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-90 gui-90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-72 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep queue-65 test-69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target auth-94 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web-95 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-87"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep auth-58 json-51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target net-96 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep json-78 store-66"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cli-71"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-17 ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-72 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sched-92"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-81 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-63"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-31 api-32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-46 util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sched-97 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-47 crypto-47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan db-72"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-98 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-55 web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-46 crypto-29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep store-52 util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep store-52 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep cli-40 api-19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-15 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users crypto-43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-47 crypto-47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-76"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan db-72"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-33 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-32 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan auth-58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-80 rpc-49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-36 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan util-53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-83 queue-65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sched-97 gui-90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users http-84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-99 17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target text-100 31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-26 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan net-23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target ui-101 39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users rpc-55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-17 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-98 json-98"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-78 json-78"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target time-102 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target docs-103 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep math-25 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-13 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target cache-104 42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan net-48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep time-102 json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan core-35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-14 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sched-105 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target rpc-106 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep db-60 core-50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep time-102 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan store-52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target io-107 24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target net-108 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target gui-109 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target tls-110 38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan tls-46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-83 web-81"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users http-84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-80 gui-80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan net-96"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep api-19 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["build all"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep cache-7 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target gui-111 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove core-75"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep auth-58 json-51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sched-92 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep rpc-26 codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep nothing-0 codec-64"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-80 core-35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-64 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-112 44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target auth-113 44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web-114 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target ui-115 16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove json-78"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-38 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target gui-116 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan io-107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sync-117 37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target test-118 26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target cache-119 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep parse-54 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users text-77"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep math-70 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-116 gui-116"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-103 json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-55 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-114 cli-40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target db-120 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-63 http-39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove gui-109"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep base-67 cli-40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep auth-113 ui-115"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan gui-80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target store-121 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-1 io-107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep docs-103 json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sched-92"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-41 util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove tls-14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web fast"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users store-66"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target parse-122 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-76 core-50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cache-119"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users io-107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-112"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target queue-123 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan net-96"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target rpc-124 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-30 crypto-29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users codec-64"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-76 queue-65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-79 base-57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-39 util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target io-125 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-35 rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target crypto-126 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cli-71"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep queue-65 sched-105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep sync-82 auth-113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target text-127 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-36 ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sched-105 ui-17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users auth-94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep io-107 tls-36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cli-40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-117 ui-115"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target api-32 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-37 sync-37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sched-128 16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-120 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target rpc-106 13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan gui-88"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-115"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan queue-65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target tls-129 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-64 codec-64"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan db-120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-17 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep json-12 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-129 net-108"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target log-130 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-35 core-35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep json-12 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target api-131 26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-63"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target db-132 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target time-133 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-120 crypto-47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-36 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove queue-123"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-100 util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep rpc-10 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target queue-134 17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-56 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove gui-111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-103 rpc-49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan db-72"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target net-135 24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep io-125 io-107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-71 http-3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target gui-136 34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan base-57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-114 base-57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove store-66"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep queue-65 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users time-133"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-137 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-138 41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-120 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-138 auth-94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep auth-113 auth-94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-139 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-3 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan core-99"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-28 docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-135 json-68"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-48 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-41 util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web-140 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users test-118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users gui-88"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-99 base-57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-46 tls-46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-91 api-32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-76 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-131 web-114"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-38 util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-63"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-101"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-15 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users queue-65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan tls-36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan math-70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-98 rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users crypto-87"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-137 util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users cli-71"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan net-108"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users rpc-49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove sched-105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan store-121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-89 base-67"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-129 store-52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove rpc-106"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users http-84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-80 db-60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-117 test-69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-76 docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users web-114"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-73 sync-73"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web fast"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep tls-36 http-39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep auth-113 codec-85"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-108 api-76"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-98"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sync-141 31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target tls-142 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan time-133"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-81 store-52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-127 test-69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-68 auth-58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep test-62 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target base-143 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan auth-94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan net-108"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep db-120 crypto-47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users gui-80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target docs-144 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-26 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-140 web-114"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sync-82"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target rpc-145 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep queue-134 io-125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users math-25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep http-84 math-25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-79 cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-77 text-77"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sched-105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users nothing-0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-126 sched-97"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users sync-73"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sync-146 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove tls-110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep api-76 sync-37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target parse-147 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan queue-134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target text-148 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-40 web-95"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target cache-149 22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-1 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target api-150 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-140 text-127"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users sync-73"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep docs-83 web-81"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan text-148"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep db-132 sched-97"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-55 util-13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-144 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target queue-151 23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep auth-58 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cache-104 sched-92"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-77 text-77"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sync-141"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sync-82"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-88 rpc-55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep api-32 rpc-145"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target http-152 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan base-143"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target cache-153 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-145 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-124"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-152"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep parse-54 codec-5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove tls-129"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-71 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-90 tls-142"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-101 ui-101"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sched-105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-26 net-23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-63 json-33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sched-154 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep io-125 core-99"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-48 ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep io-107 gui-116"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-77 rpc-63"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target time-155 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-63 tls-46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep parse-147 test-62"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-15 cli-79"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep codec-112 crypto-126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users rpc-55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep ui-9 json-33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-76"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-124 rpc-124"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sched-105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cache-149 io-107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sched-128 ui-91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-138 io-125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-114 web-114"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users text-127"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target store-156 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep store-156 test-42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan store-156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-157 44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-82 sync-82"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan tls-36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-131 crypto-29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-72 web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-76 test-62"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep queue-151 auth-94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove json-68"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target db-158 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-112 json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan gui-80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-116 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove sync-73"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep base-67 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-48 rpc-10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan gui-116"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-49 rpc-49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan net-23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sched-92 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep parse-54 parse-54"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target test-159 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target math-160 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target text-161 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep ui-91 parse-122"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-138"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sched-128 sched-128"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep api-19 log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-51 json-33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users rpc-63"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep api-32 api-32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep time-102 time-102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan auth-94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-35 core-35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove gui-116"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep test-159 cache-149"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web-162 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target time-163 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web-164 13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users gui-80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan store-121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan web-140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-2 api-150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan time-133"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-114 base-57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-3 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-61"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-157 api-131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-87"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-2 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-165 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cli-40 web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan tls-142"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-33 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cli-44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove core-157"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan log-130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan time-102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan text-161"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users queue-151"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep cli-40 web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sched-97"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users test-159"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove net-74"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-64 store-52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-64"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove codec-85"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-60 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users cli-44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-9 core-99"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-10 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-76"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users json-33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target gui-166 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan tls-46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-64"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-26 test-69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-167 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep text-77 rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-99 json-51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-168 38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-146 sync-146"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan auth-113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sched-169 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep time-102 web-164"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-85 sync-146"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target crypto-170 26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan api-19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-72 test-69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-63 test-69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target base-171 39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep ui-91 test-62"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cache-7 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-89 gui-80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users json-98"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-61 api-32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove core-139"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target base-172 35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target gui-173 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-174 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target queue-175 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep time-163 core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove time-163"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-68 codec-61"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep crypto-87 net-93"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan web-164"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep core-168 core-168"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-136 text-100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep test-62 sched-154"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-39 rpc-26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove sync-117"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-124"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep cache-104 docs-83"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep rpc-55 web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-126 util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-90 text-77"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users text-161"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep log-130 cli-71"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target util-176 33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-93 codec-85"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep parse-54 sync-28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-10 text-8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target math-177 25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web-178 38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-135 util-41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan base-171"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-179 21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep io-125 io-125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web-180 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep auth-58 auth-58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep gui-88 rpc-55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-68 json-68"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users cache-7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users net-135"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep web-180 sync-37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan rpc-55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan base-171"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users net-135"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan web-114"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sync-146"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-161 web-140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep parse-147 parse-147"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target api-181 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target parse-182 13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove gui-136"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sync-82 sync-82"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users base-172"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-85 docs-103"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-6 docs-6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan queue-134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users api-32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep log-86 log-86"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target ui-183 42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan http-84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users db-158"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-108 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan net-96"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target web-184 35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep util-53 web-30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan sched-105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep net-135 db-132"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-115"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target math-185 22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep docs-38 tls-46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep crypto-126 auth-94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan cli-44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sched-186 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep codec-5 http-4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan codec-112"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users core-15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target tls-187 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-188 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target docs-189 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan gui-166"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan json-33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep math-185 codec-112"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-184 auth-94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan gui-90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target sync-190 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan docs-189"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-191 22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan core-99"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target gui-192 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep db-72 docs-38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep sched-105 web-95"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target io-193 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep docs-189 codec-2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["users json-98"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["remove util-176"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan base-171"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["undep a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep web-95 http-84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target time-194 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan crypto-43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep rpc-55 store-121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan web-178"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep gui-90 gui-90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan log-11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-100 text-100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target json-195 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep http-39 docs-38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target db-196 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan net-45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep store-121 store-121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["target core-197 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["plan ui-9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-127 crypto-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep text-100 parse-54"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep parse-54 util-31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["dep json-12 json-12"]}}
+{"effect":"read_line","args":[],"result":{"tag":1,"values":[]}}

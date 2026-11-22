@@ -1,0 +1,1000 @@
+target crypto-1 6
+target codec-2 14
+target http-3 10
+target http-4 27
+target codec-5 24
+target docs-6 4
+target cache-7 27
+target text-8 10
+target ui-9 19
+target rpc-10 9
+target log-11 34
+dep docs-6 http-4
+dep codec-2 crypto-1
+plan codec-2
+target json-12 38
+plan text-8
+dep cache-7 crypto-1
+dep crypto-1 crypto-1
+target util-13 39
+plan http-4
+dep docs-6 rpc-10
+plan codec-2
+dep codec-2 crypto-1
+dep http-3 codec-2
+plan http-4
+undep rpc-10 http-4
+target tls-14 8
+target core-15 18
+target ui-16 36
+dep tls-14 codec-5
+dep ui-16 text-8
+dep ui-16 rpc-10
+dep crypto-1 crypto-1
+users json-12
+dep codec-5 http-3
+dep codec-2 text-8
+plan http-4
+plan core-15
+dep http-3 crypto-1
+users docs-6
+dep codec-2 crypto-1
+dep http-4 text-8
+dep cache-7 ui-9
+dep rpc-10 text-8
+dep json-12 json-12
+dep docs-6 http-3
+dep tls-14 util-13
+dep codec-5 crypto-1
+target ui-17 20
+dep http-4 codec-2
+plan http-3
+dep rpc-10 docs-6
+dep cache-7 cache-7
+plan text-8
+target sched-18 11
+target api-19 11
+remove nothing-0
+undep rpc-10 cache-7
+dep codec-2 rpc-10
+dep text-8 core-15
+dep ui-9 ui-9
+plan crypto-1
+target crypto-20 2
+users util-13
+plan crypto-20
+undep docs-6 rpc-10
+target log-21 28
+undep log-21 codec-2
+target cache-22 39
+target net-23 18
+dep ui-16 util-13
+remove crypto-20
+plan cache-22
+plan sched-18
+target sched-24 8
+dep rpc-10 text-8
+dep rpc-10 rpc-10
+dep net-23 net-23
+users docs-6
+plan ui-17
+users ui-16
+target math-25 31
+dep json-12 docs-6
+plan math-25
+dep api-19 core-15
+undep a
+target rpc-26 29
+dep log-11 text-8
+target api-27 21
+remove sched-24
+target sync-28 32
+target crypto-29 6
+target web-30 12
+plan api-27
+users codec-2
+dep net-23 cache-22
+dep web-30 sync-28
+undep ui-17 web-30
+plan api-19
+dep rpc-10 cache-7
+dep docs-6 codec-5
+target util-31 35
+dep util-31 util-31
+dep http-4 http-4
+plan rpc-26
+target web fast
+dep sync-28 codec-5
+plan log-21
+plan api-19
+users sched-18
+dep math-25 core-15
+dep crypto-1 net-23
+dep tls-14 cache-7
+plan core-15
+plan api-27
+dep crypto-1 crypto-1
+undep json-12 cache-7
+plan net-23
+plan cache-7
+target api-32 43
+users ui-16
+users cache-22
+target json-33 37
+dep crypto-1 net-23
+target auth-34 40
+dep docs-6 math-25
+plan log-21
+plan docs-6
+plan json-12
+target core-35 35
+target tls-36 41
+dep rpc-26 rpc-26
+remove log-21
+undep docs-6 http-3
+dep api-27 rpc-26
+plan codec-5
+undep net-23 cache-22
+plan log-11
+dep http-3 ui-17
+plan ui-17
+users api-27
+target sync-37 28
+dep crypto-1 crypto-1
+dep sched-18 log-11
+dep ui-9 json-33
+remove ui-16
+plan crypto-29
+users docs-6
+users codec-2
+target docs-38 12
+dep codec-5 crypto-1
+users ui-17
+plan web-30
+undep json-12 docs-6
+plan json-33
+dep cache-22 codec-5
+dep rpc-26 net-23
+dep crypto-29 docs-6
+plan util-13
+users http-4
+dep docs-6 codec-2
+target http-39 36
+plan codec-5
+dep crypto-29 sync-28
+target cli-40 20
+plan sched-18
+plan http-3
+undep cli-40 core-35
+target util-41 43
+target test-42 14
+target crypto-43 29
+target cli-44 21
+target net-45 20
+dep net-45 ui-17
+dep test-42 crypto-43
+target tls-46 9
+dep crypto-43 cli-44
+dep cli-44 net-45
+dep net-45 test-42
+dep text-8 crypto-1
+dep sched-18 util-13
+target crypto-47 37
+users rpc-26
+plan rpc-26
+dep sync-28 rpc-26
+target codec-2 43
+target net-48 27
+plan api-32
+dep api-19 log-11
+plan codec-5
+dep ui-17 json-12
+plan util-31
+dep net-23 net-23
+target rpc-49 32
+target core-50 7
+users rpc-26
+users api-19
+users tls-46
+dep sync-37 tls-36
+remove cache-22
+plan ui-9
+target json-51 40
+target store-52 10
+plan cli-40
+dep web-30 sync-28
+dep codec-5 crypto-1
+plan sched-18
+target util-53 11
+target parse-54 34
+plan json-33
+target rpc-55 44
+dep util-13 log-11
+dep sched-18 sched-18
+dep api-27 sched-18
+dep parse-54 util-31
+plan rpc-49
+plan sync-28
+dep sync-37 rpc-10
+target db-56 23
+dep codec-5 http-3
+target base-57 32
+undep json-33 crypto-1
+dep docs-38 http-4
+users net-45
+users sync-37
+target auth-58 3
+users nothing-0
+plan http-3
+users db-56
+remove api-27
+dep json-33 api-32
+target math-59 1
+users crypto-47
+target db-60 13
+dep core-50 util-31
+dep crypto-1 crypto-1
+plan web-30
+dep codec-2 crypto-1
+undep a
+plan math-59
+undep auth-34 sync-28
+plan store-52
+remove sync-28
+dep auth-58 core-35
+dep util-41 util-41
+target codec-61 35
+users api-19
+target test-62 19
+users core-35
+remove json-33
+dep docs-6 rpc-49
+target rpc-63 12
+dep util-13 docs-6
+dep rpc-10 cache-7
+dep api-19 ui-9
+users ui-17
+remove nothing-0
+dep db-56 db-56
+dep util-53 codec-2
+plan test-62
+dep crypto-47 core-15
+target codec-64 30
+dep rpc-55 docs-38
+dep codec-64 sync-28
+plan web-30
+dep cache-7 rpc-49
+users core-15
+target queue-65 24
+remove sched-18
+plan util-31
+dep tls-14 log-11
+target store-66 31
+target base-67 31
+target json-68 20
+plan tls-36
+dep docs-38 tls-46
+dep db-56 db-56
+target test-69 45
+dep tls-14 text-8
+plan json-12
+plan json-51
+remove auth-34
+target codec-2 10
+target http-39 2
+dep parse-54 codec-5
+dep api-19 log-11
+users ui-17
+target math-70 31
+dep cli-40 api-19
+dep tls-46 http-3
+dep auth-58 util-31
+target cli-71 37
+users db-60
+users db-60
+dep cli-40 http-4
+dep json-33 crypto-47
+dep test-62 tls-36
+plan store-66
+undep cli-71 tls-14
+dep json-33 core-15
+users api-19
+remove codec-5
+dep store-66 store-66
+users json-51
+dep crypto-47 crypto-47
+plan auth-58
+plan docs-38
+plan core-50
+plan auth-58
+target db-72 30
+plan core-35
+target sync-73 37
+dep sync-37 http-3
+dep util-41 util-41
+plan queue-65
+plan test-69
+plan util-41
+dep store-52 http-4
+dep util-13 net-48
+dep net-23 json-12
+plan ui-17
+dep codec-5 http-4
+dep http-4 http-4
+plan util-13
+dep json-12 ui-9
+undep a
+plan util-53
+dep store-52 cache-7
+dep log-11 cache-7
+target net-74 21
+remove math-59
+dep cli-71 web-30
+plan tls-46
+target core-75 4
+plan crypto-1
+dep json-68 queue-65
+plan core-35
+plan http-39
+target api-76 2
+dep api-19 core-15
+undep base-57 sync-28
+dep web-30 docs-6
+dep json-51 net-48
+dep rpc-55 math-25
+dep queue-65 ui-17
+target text-77 13
+plan rpc-55
+plan docs-6
+dep docs-6 http-4
+plan base-57
+users auth-58
+undep json-51 net-48
+undep ui-17 api-19
+plan api-76
+target json-78 26
+dep cli-40 docs-38
+users store-52
+users store-66
+users sync-37
+dep sync-28 docs-6
+dep web-30 parse-54
+target cli-79 3
+plan test-62
+dep rpc-26 codec-5
+plan rpc-49
+target gui-80 5
+dep codec-5 codec-5
+dep test-62 json-12
+dep json-33 math-25
+undep log-11 text-8
+target web-81 34
+target http-3 43
+dep crypto-1 crypto-1
+dep db-60 db-60
+build all
+users gui-80
+target sync-82 42
+dep text-77 rpc-26
+target rpc-55 33
+users nothing-0
+users core-75
+dep cli-71 test-69
+plan crypto-29
+target docs-83 40
+undep json-68 queue-65
+dep net-74 math-25
+plan
+dep tls-36 text-8
+target http-84 9
+dep rpc-55 rpc-55
+dep web-81 cli-71
+users nothing-0
+dep log-11 crypto-1
+dep codec-64 codec-64
+target codec-85 15
+target log-86 5
+dep cli-40 sync-28
+users crypto-29
+plan text-77
+target crypto-87 32
+plan cli-71
+plan cache-7
+dep gui-80 gui-80
+dep api-76 sync-37
+target gui-88 32
+target docs-89 25
+dep tls-14 log-11
+dep db-72 http-3
+dep tls-36 http-3
+target gui-90 45
+users cli-79
+undep db-56 test-69
+dep queue-65 queue-65
+target ui-91 35
+target sched-92 33
+plan json-51
+plan codec-61
+target net-93 36
+plan crypto-47
+dep gui-90 gui-90
+dep db-72 ui-9
+dep queue-65 test-69
+target auth-94 14
+target web-95 11
+plan crypto-87
+dep auth-58 json-51
+target net-96 9
+undep json-78 store-66
+plan cli-71
+dep ui-17 ui-17
+dep db-72 log-11
+plan sched-92
+dep web-81 codec-2
+plan rpc-63
+dep util-31 api-32
+dep tls-46 util-13
+plan codec-5
+target sched-97 45
+dep crypto-47 crypto-47
+plan db-72
+plan docs-6
+target json-98 18
+dep rpc-55 web-30
+dep tls-46 crypto-29
+dep store-52 util-41
+dep store-52 log-11
+undep cli-40 api-19
+dep core-15 core-15
+users crypto-43
+dep crypto-47 crypto-47
+plan api-76
+plan db-72
+dep json-33 core-15
+dep api-32 util-31
+plan auth-58
+dep gui-80 rpc-49
+dep tls-36 text-8
+plan text-8
+plan util-53
+remove rpc-10
+dep docs-83 queue-65
+dep sched-97 gui-90
+dep core
+users http-84
+plan codec-2
+dep docs-6 codec-2
+target core-99 17
+target text-100 31
+dep rpc-26 rpc-10
+plan net-23
+target ui-101 39
+users rpc-55
+dep ui-17 cache-7
+dep json-98 json-98
+dep json-78 json-78
+target time-102 5
+target docs-103 32
+dep math-25 core-15
+users util-41
+dep util-13 http-4
+target cache-104 42
+dep core
+plan util-41
+plan net-48
+dep time-102 json-12
+users nothing-0
+plan core-35
+dep tls-14 cache-7
+target sched-105 15
+target rpc-106 30
+undep db-60 core-50
+dep time-102 crypto-1
+plan store-52
+target io-107 24
+target net-108 32
+target gui-109 12
+target tls-110 38
+plan tls-46
+dep docs-83 web-81
+users http-84
+dep gui-80 gui-80
+users nothing-0
+plan net-96
+undep api-19 ui-9
+build all
+undep cache-7 ui-9
+target gui-111 12
+remove core-75
+undep auth-58 json-51
+dep sched-92 rpc-10
+undep rpc-26 codec-5
+undep nothing-0 codec-64
+dep gui-80 core-35
+dep codec-64 text-8
+target codec-112 44
+target auth-113 44
+target web-114 15
+target ui-115 16
+remove json-78
+dep docs-38 ui-9
+target gui-116 8
+plan io-107
+target sync-117 37
+target test-118 26
+target cache-119 36
+dep parse-54 codec-2
+users text-77
+plan codec-2
+dep math-70 log-11
+dep gui-116 gui-116
+dep docs-103 json-12
+plan util-13
+dep rpc-55 rpc-10
+dep web-114 cli-40
+target db-120 8
+dep rpc-63 http-39
+remove gui-109
+dep base-67 cli-40
+plan crypto-1
+dep auth-113 ui-115
+plan gui-80
+plan
+target store-121 7
+dep crypto-1 io-107
+undep docs-103 json-12
+plan codec-5
+dep docs-6 http-4
+plan sched-92
+dep util-41 util-41
+remove tls-14
+target web fast
+users store-66
+target parse-122 40
+dep api-76 core-50
+plan cache-119
+users io-107
+plan codec-112
+target queue-123 29
+plan net-96
+target rpc-124 27
+dep web-30 crypto-29
+users codec-64
+dep api-76 queue-65
+dep cli-79 base-57
+dep http-39 util-13
+target io-125 36
+dep core-35 rpc-26
+target crypto-126 30
+plan cli-71
+dep queue-65 sched-105
+users ui-17
+plan docs-6
+undep sync-82 auth-113
+target text-127 40
+dep tls-36 ui-17
+plan nothing-0
+dep sched-105 ui-17
+users auth-94
+undep io-107 tls-36
+plan cli-40
+dep sync-117 ui-115
+target api-32 14
+dep sync-37 sync-37
+target sched-128 16
+plan rpc-26
+dep db-120 util-31
+target rpc-106 13
+plan gui-88
+plan ui-115
+plan queue-65
+target tls-129 10
+dep codec-64 codec-64
+plan db-120
+plan core-15
+users http-4
+dep ui-17 ui-9
+plan json-33
+undep json-12 ui-9
+dep tls-129 net-108
+target log-130 1
+dep core-35 core-35
+undep json-12 rpc-10
+target api-131 26
+plan rpc-63
+plan ui-9
+target db-132 36
+target time-133 18
+dep db-120 crypto-47
+dep tls-36 ui-9
+remove queue-123
+dep text-100 util-41
+undep rpc-10 text-8
+target queue-134 17
+dep db-56 core-15
+remove gui-111
+dep docs-103 rpc-49
+plan db-72
+target net-135 24
+undep io-125 io-107
+dep cli-71 http-3
+target gui-136 34
+plan base-57
+dep web-114 base-57
+remove store-66
+users text-8
+dep queue-65 util-31
+users time-133
+users crypto-1
+plan crypto-29
+plan json-51
+target json-137 32
+target codec-138 41
+dep db-120 util-31
+dep codec-138 auth-94
+dep auth-113 auth-94
+target core-139 27
+dep http-3 codec-2
+users ui-9
+plan core-99
+dep sync-28 docs-6
+dep net-135 json-68
+dep net-48 log-11
+dep util-41 util-41
+plan nothing-0
+target web-140 43
+users test-118
+users gui-88
+dep core-99 base-57
+dep tls-46 tls-46
+dep ui-91 api-32
+dep api-76 codec-2
+dep api-131 web-114
+users cache-7
+dep docs-38 util-13
+plan rpc-63
+users util-41
+plan ui-101
+plan sync-28
+dep core-15 cache-7
+users queue-65
+plan tls-36
+plan math-70
+dep json-98 rpc-26
+users crypto-87
+dep json-137 util-13
+users cli-71
+plan net-108
+users rpc-49
+remove sched-105
+plan store-121
+dep docs-89 base-67
+dep tls-129 store-52
+plan nothing-0
+remove rpc-106
+users http-84
+plan ui-9
+dep gui-80 db-60
+plan api-19
+dep sync-117 test-69
+dep api-76 docs-6
+users web-114
+dep sync-73 sync-73
+target web fast
+dep tls-36 http-39
+dep auth-113 codec-85
+dep net-108 api-76
+plan json-98
+target sync-141 31
+target tls-142 3
+plan time-133
+dep web-81 store-52
+dep text-127 test-69
+dep json-68 auth-58
+dep test-62 text-8
+plan api-32
+target base-143 7
+plan auth-94
+plan net-108
+undep db-120 crypto-47
+users gui-80
+target docs-144 29
+dep rpc-26 crypto-1
+dep web-140 web-114
+plan sync-82
+plan
+target rpc-145 11
+dep queue-134 io-125
+users math-25
+undep http-84 math-25
+dep cli-79 cache-7
+dep text-77 text-77
+users util-41
+plan sched-105
+users nothing-0
+dep crypto-126 sched-97
+users sync-73
+plan ui-91
+target sync-146 11
+remove tls-110
+undep api-76 sync-37
+target parse-147 29
+plan queue-134
+target text-148 3
+dep cli-40 web-95
+target cache-149 22
+dep crypto-1 crypto-1
+target api-150 19
+dep web-140 text-127
+users sync-73
+undep docs-83 web-81
+plan text-148
+undep db-132 sched-97
+dep rpc-55 util-13
+dep docs-144 log-11
+target queue-151 23
+undep auth-58 util-31
+dep cache-104 sched-92
+dep text-77 text-77
+plan sync-141
+plan sync-82
+dep gui-88 rpc-55
+undep api-32 rpc-145
+target http-152 29
+plan base-143
+target cache-153 32
+dep rpc-145 ui-9
+plan rpc-124
+plan http-152
+undep parse-54 codec-5
+remove tls-129
+users sync-28
+dep cli-71 sync-28
+dep gui-90 tls-142
+dep ui-101 ui-101
+plan sched-105
+dep rpc-26 net-23
+dep rpc-63 json-33
+target sched-154 19
+dep io-125 core-99
+dep net-48 ui-9
+undep io-107 gui-116
+dep text-77 rpc-63
+target time-155 20
+dep rpc-63 tls-46
+dep parse-147 test-62
+dep core-15 cli-79
+undep codec-112 crypto-126
+users rpc-55
+undep ui-9 json-33
+plan api-76
+plan cache-7
+dep rpc-124 rpc-124
+users cache-7
+plan sched-105
+dep cache-149 io-107
+dep sched-128 ui-91
+dep codec-138 io-125
+dep web-114 web-114
+users text-127
+target store-156 12
+dep store-156 test-42
+plan store-156
+target core-157 44
+dep sync-82 sync-82
+plan tls-36
+dep api-131 crypto-29
+plan json-51
+dep db-72 web-30
+dep api-76 test-62
+dep queue-151 auth-94
+remove json-68
+target db-158 6
+dep codec-112 json-12
+plan gui-80
+dep gui-116 text-8
+remove sync-73
+dep base-67 sync-28
+dep net-48 rpc-10
+plan gui-116
+dep rpc-49 rpc-49
+plan net-23
+dep sched-92 core-15
+dep parse-54 parse-54
+target test-159 8
+target math-160 1
+target text-161 1
+undep ui-91 parse-122
+plan codec-138
+dep sched-128 sched-128
+undep api-19 log-11
+dep json-51 json-33
+users rpc-63
+dep api-32 api-32
+dep time-102 time-102
+plan auth-94
+dep core-35 core-35
+remove gui-116
+dep test-159 cache-149
+target web-162 29
+target time-163 18
+target web-164 13
+users gui-80
+plan store-121
+plan web-140
+dep codec-2 api-150
+plan time-133
+dep web-114 base-57
+dep http-3 crypto-1
+plan codec-61
+dep core-157 api-131
+plan crypto-87
+dep codec-2 crypto-1
+target core-165 28
+dep cli-40 web-30
+plan util-31
+plan tls-142
+target json-33 10
+plan cli-44
+remove core-157
+plan http-4
+plan log-130
+plan time-102
+plan text-161
+users ui-9
+users queue-151
+undep cli-40 web-30
+plan sched-97
+users test-159
+plan ui-91
+remove net-74
+dep codec-64 store-52
+plan codec-64
+remove codec-85
+dep db-60 sync-28
+users cli-44
+dep ui-9 core-99
+dep rpc-10 codec-2
+plan api-76
+users json-33
+target gui-166 19
+plan tls-46
+plan codec-64
+dep rpc-26 test-69
+target json-167 9
+undep text-77 rpc-26
+dep core-99 json-51
+target core-168 38
+dep sync-146 sync-146
+plan auth-113
+target sched-169 20
+plan http-39
+dep time-102 web-164
+dep codec-85 sync-146
+target crypto-170 26
+plan api-19
+dep db-72 test-69
+dep rpc-63 test-69
+target base-171 39
+dep ui-91 test-62
+dep cache-7 crypto-1
+dep docs-89 gui-80
+users json-98
+dep codec-61 api-32
+remove core-139
+target base-172 35
+target gui-173 32
+target core-174 30
+target queue-175 45
+dep time-163 core-15
+plan crypto-170
+remove time-163
+dep json-68 codec-61
+undep crypto-87 net-93
+plan web-164
+dep core-168 core-168
+dep gui-136 text-100
+dep test-62 sched-154
+dep http-39 rpc-26
+remove sync-117
+plan rpc-124
+dep cache-104 docs-83
+undep rpc-55 web-30
+dep crypto-126 util-41
+dep gui-90 text-77
+users text-161
+dep log-130 cli-71
+target util-176 33
+dep net-93 codec-85
+dep parse-54 sync-28
+dep rpc-10 text-8
+target math-177 25
+target web-178 38
+dep net-135 util-41
+plan base-171
+target codec-179 21
+dep io-125 io-125
+target web-180 28
+dep auth-58 auth-58
+undep gui-88 rpc-55
+plan crypto-47
+dep json-68 json-68
+users cache-7
+users net-135
+undep web-180 sync-37
+plan rpc-55
+plan base-171
+users net-135
+plan web-114
+plan sync-146
+dep text-161 web-140
+dep parse-147 parse-147
+target api-181 1
+target parse-182 13
+remove gui-136
+dep sync-82 sync-82
+users base-172
+dep codec-85 docs-103
+dep docs-6 docs-6
+plan queue-134
+users api-32
+dep log-86 log-86
+target ui-183 42
+plan http-84
+users db-158
+dep net-108 util-31
+plan net-96
+target web-184 35
+dep util-53 web-30
+plan sched-105
+dep net-135 db-132
+plan ui-115
+target math-185 22
+undep docs-38 tls-46
+dep crypto-126 auth-94
+plan cli-44
+target sched-186 7
+dep codec-5 http-4
+plan codec-112
+users core-15
+target tls-187 8
+target codec-188 11
+target docs-189 27
+plan gui-166
+plan json-33
+dep math-185 codec-112
+dep web-184 auth-94
+plan gui-90
+target sync-190 20
+plan docs-189
+target json-191 22
+plan core-99
+target gui-192 1
+dep db-72 docs-38
+dep sched-105 web-95
+target io-193 1
+plan crypto-43
+dep docs-189 codec-2
+users json-98
+remove util-176
+plan base-171
+undep a
+dep web-95 http-84
+target time-194 12
+plan crypto-43
+dep rpc-55 store-121
+plan web-178
+dep gui-90 gui-90
+plan log-11
+dep text-100 text-100
+target json-195 20
+dep http-39 docs-38
+target db-196 40
+plan net-45
+dep store-121 store-121
+target core-197 29
+plan ui-9
+dep text-127 crypto-1
+dep text-100 parse-54
+dep parse-54 util-31
+dep json-12 json-12

@@ -1,0 +1,147 @@
+module fx
+// Value of foreign-currency invoices in the home currency.
+//
+// Every amount is a whole number of cents of its own currency. A rate says how
+// many home cents 1000 foreign cents are worth. Days are whole day numbers.
+//
+// Rules
+//
+// 1. An amount in the home currency is worth itself. An amount in another
+//    currency is worth amount times rate divided by 1000, rounded to the
+//    nearest home cent, a half rounding up. A currency without a rate has no
+//    value (no_rate).
+// 2. An invoice is in one currency. Payments on it are in the same currency.
+//    What is open on an invoice is its amount minus its payments.
+// 3. The exposure to a customer is the value of everything open on that
+//    customer's invoices. If any of those values cannot be worked out, the
+//    exposure cannot either.
+
+type Rate = record {
+  currency: Text
+  per_thousand: I64
+}
+
+type Invoice = record {
+  id: Text
+  customer: Text
+  currency: Text
+  amount_cents: I64
+  issued_day: I64
+}
+
+type Payment = record {
+  invoice_id: Text
+  amount_cents: I64
+  paid_day: I64
+}
+
+type Books = record {
+  home_currency: Text
+  rates: List<Rate>
+  invoices: List<Invoice>
+  payments: List<Payment>
+}
+
+type Reason = union {
+  NoRate
+  UnknownInvoice
+}
+
+function reason_text(reason: Reason) -> Text {
+  match reason {
+    Reason.NoRate => return "no_rate"
+    Reason.UnknownInvoice => return "unknown_invoice"
+  }
+}
+
+/// amount * rate / 1000, a half rounding up. The amount is 0 or more.
+function scale(amount_cents: I64, per_thousand: I64) -> I64 {
+  const product = amount_cents * per_thousand + 500
+  return (product - product % 1000) / 1000
+}
+
+/// The rate of a currency per thousand, or `Err(Reason.NoRate)`.
+function rate_of(books: Books, currency: Text) -> Result<I64, Reason> {
+  if currency == books.home_currency {
+    return Ok(1000)
+  }
+  for rate in books.rates {
+    if rate.currency == currency {
+      return Ok(rate.per_thousand)
+    }
+  }
+  return Err(Reason.NoRate)
+}
+
+/// The value in home cents, or the reason there is none.
+function to_home(books: Books, currency: Text, amount_cents: I64) -> Result<I64, Reason> {
+  const rate = rate_of(books, currency)?
+  return Ok(scale(amount_cents, rate))
+}
+
+function find_invoice(books: Books, invoice_id: Text) -> Result<Invoice, Reason> {
+  for invoice in books.invoices {
+    if invoice.id == invoice_id {
+      return Ok(invoice)
+    }
+  }
+  return Err(Reason.UnknownInvoice)
+}
+
+/// The payments on an invoice, added up, in the invoice's currency.
+function paid_foreign(books: Books, invoice_id: Text) -> I64 {
+  var total = 0
+  for payment in books.payments {
+    if payment.invoice_id == invoice_id {
+      total = total + payment.amount_cents
+    }
+  }
+  return total
+}
+
+function invoice_value(books: Books, invoice_id: Text) -> Result<I64, Reason> {
+  const invoice = find_invoice(books, invoice_id)?
+  return to_home(books, invoice.currency, invoice.amount_cents)
+}
+
+function received_value(books: Books, invoice_id: Text) -> Result<I64, Reason> {
+  const invoice = find_invoice(books, invoice_id)?
+  return to_home(books, invoice.currency, paid_foreign(books, invoice_id))
+}
+
+function open_value(books: Books, invoice_id: Text) -> Result<I64, Reason> {
+  const invoice = find_invoice(books, invoice_id)?
+  return to_home(books, invoice.currency, invoice.amount_cents - paid_foreign(books, invoice_id))
+}
+
+function customer_exposure(books: Books, customer: Text) -> Result<I64, Reason> {
+  var total = 0
+  for invoice in books.invoices {
+    if invoice.customer != customer {
+      continue
+    }
+    total = total + open_value(books, invoice.id)?
+  }
+  return Ok(total)
+}
+
+/// The invoices with something open that were issued more than `days` days
+/// before `today`, in the order of the books.
+function overdue(books: Books, today: I64, days: I64) -> List<Text> {
+  return list_map<Invoice, Text>(list_filter<Invoice>(books.invoices, fn(invoice: Invoice) -> Bool { return today - invoice.issued_day > days && invoice.amount_cents - paid_foreign(books, invoice.id) > 0 }), fn(invoice: Invoice) -> Text { return invoice.id })
+}
+
+function show(money: Result<I64, Reason>) -> Text {
+  match money {
+    Ok(cents) => return text_of_int(cents)
+    Err(reason) => return reason_text(reason)
+  }
+}
+
+/// One line per invoice, in the order of the books.
+function summary(books: Books) -> List<Text> {
+  return list_map<Invoice, Text>(books.invoices, fn(invoice: Invoice) -> Text {
+    return invoice.id + " " + invoice.customer + " " + text_of_int(invoice.amount_cents) + " " + invoice.currency + ": value " + show(invoice_value(books, invoice.id)) + " " +
+      "received " + show(received_value(books, invoice.id)) + " open " + show(open_value(books, invoice.id))
+  })
+}

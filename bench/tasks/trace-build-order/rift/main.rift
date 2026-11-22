@@ -1,0 +1,143 @@
+module main
+// Replays build-graph commands from standard input, one per line:
+//
+//   target <name> <minutes>
+//   dep <name> <needs>
+//   undep <name> <needs>
+//   remove <name>
+//   users <name>
+//   plan <name>
+//
+// Output, with the number of the input line first:
+//
+//   <line>: refused <reason>          a command the graph refuses
+//   <line>: refused bad_command       a line that is not a command
+//   <line>: users <name>: <targets that need it directly, or "none">
+//   <line>: plan <name>: <targets in build order> | total <minutes> span <minutes>
+//
+// `users` and `plan` of a target that is not declared are refused (unknown).
+// The rules are at the top of graph.rift.
+//
+// Run: rift run . < failing-input.txt
+
+import graph
+
+/// True when the text is one or more digits and nothing else.
+function is_digits(text: Text) -> Bool {
+  if text == "" {
+    return false
+  }
+  for code in text_codes(text) {
+    if code < 48 || code > 57 {
+      return false
+    }
+  }
+  return true
+}
+
+/// The words of a line, which are separated by whitespace.
+function split_words(line: Text) -> List<Text> {
+  var words: List<Text> = []
+  var word = ""
+  for char in text_chars(line) {
+    if text_trim(char) == "" {
+      if word != "" {
+        words = list_push<Text>(words, word)
+        word = ""
+      }
+    } else {
+      word = word + char
+    }
+  }
+  if word != "" {
+    words = list_push<Text>(words, word)
+  }
+  return words
+}
+
+function run(lines: List<Text>) -> Result<List<Text>, Text> {
+  var state = graph.new_build_graph()
+  var out: List<Text> = []
+
+  for i in list_range(0, list_length<Text>(lines)) {
+    const line = text_trim(lines[i])
+    if line == "" {
+      continue
+    }
+    const n = text_of_int(i + 1)
+    const words = split_words(line)
+    const command = words[0]
+    const count = list_length<Text>(words)
+    var step: Option<graph.Step> = None
+
+    if command == "target" && count == 3 && is_digits(words[2]) {
+      match int_of_text(words[2]) {
+        Some(minutes) => {
+          step = Some(graph.declare(state, words[1], minutes))
+        }
+        None => {
+          out = list_push<Text>(out, n + ": refused bad_command")
+        }
+      }
+    } else if command == "dep" && count == 3 {
+      step = Some(graph.add_dependency(state, words[1], words[2]))
+    } else if command == "undep" && count == 3 {
+      step = Some(graph.remove_dependency(state, words[1], words[2]))
+    } else if command == "remove" && count == 2 {
+      step = Some(graph.remove(state, words[1]))
+    } else if command == "users" && count == 2 {
+      match graph.needed_by(state, words[1]) {
+        None => {
+          out = list_push<Text>(out, n + ": refused unknown")
+        }
+        Some(users) => {
+          out = list_push<Text>(out, n + ": users " + words[1] + ": " + (if list_length<Text>(users) == 0 { "none" } else { text_join(users, " ") }))
+        }
+      }
+    } else if command == "plan" && count == 2 {
+      match graph.plan(state, words[1])? {
+        None => {
+          out = list_push<Text>(out, n + ": refused unknown")
+        }
+        Some(plan) => {
+          out = list_push<Text>(out, n + ": plan " + words[1] + ": " + text_join(plan.order, " ") + " | total " + text_of_int(plan.total_minutes) + " span " + text_of_int(plan.span_minutes))
+        }
+      }
+    } else {
+      out = list_push<Text>(out, n + ": refused bad_command")
+    }
+
+    match step {
+      Some(done) => {
+        state = done.graph
+        match done.outcome {
+          graph.Outcome.Refused(reason) => {
+            out = list_push<Text>(out, n + ": refused " + graph.reason_text(reason))
+          }
+          graph.Outcome.Ok => {}
+        }
+      }
+      None => {}
+    }
+  }
+  return Ok(out)
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  var lines: List<Text> = []
+  var reading = true
+  while reading {
+    match read_line() {
+      Some(line) => {
+        lines = list_push<Text>(lines, line)
+      }
+      None => {
+        reading = false
+      }
+    }
+  }
+  print(text_join(run(lines)?, "\n"))
+  return Ok(())
+}

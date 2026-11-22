@@ -1,0 +1,35 @@
+module main
+import availability
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  match sample() {
+    Ok(_) => {}
+    Err(error) => {
+      eprint(error.message)
+      set_exit_status(1)
+    }
+  }
+}
+
+function sample() -> Result<Unit, availability.AvailabilityError>
+effects { io }
+{
+  const room = availability.Room {
+    name: "Room 4",
+    opens_at: 8 * 60,
+    closes_at: 18 * 60,
+    busy: availability.parse_intervals("09:00-10:00 09:30-11:00 13:00-14:00")?,
+  }
+
+  print("busy: " + availability.format_intervals(availability.merge_busy(room.busy)?))
+  print("free (30 min or more): " + availability.format_intervals(availability.free_slots(room, 30)?))
+  const start = availability.first_fit(room, 120)?
+  print("first 2-hour slot: " + (match start {
+    Some(minutes) => availability.format_time(minutes)
+    None => "none"
+  }))
+  return Ok(())
+}

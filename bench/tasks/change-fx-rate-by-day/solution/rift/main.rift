@@ -1,0 +1,26 @@
+module main
+import fx
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  const books = fx.Books {
+    home_currency: "EUR",
+    rates: [fx.Rate { currency: "USD", from_day: 0, per_thousand: 920 }, fx.Rate { currency: "SEK", from_day: 0, per_thousand: 88 }],
+    invoices: [
+      fx.Invoice { id: "INV-1", customer: "acme", currency: "USD", amount_cents: 150000, issued_day: 10 },
+      fx.Invoice { id: "INV-2", customer: "acme", currency: "EUR", amount_cents: 40000, issued_day: 12 },
+      fx.Invoice { id: "INV-3", customer: "nord", currency: "SEK", amount_cents: 990000, issued_day: 20 },
+    ],
+    payments: [
+      fx.Payment { invoice_id: "INV-1", amount_cents: 50000, paid_day: 25 },
+      fx.Payment { invoice_id: "INV-3", amount_cents: 990000, paid_day: 41 },
+    ],
+  }
+  for line in fx.summary(books, 45) {
+    print(line)
+  }
+  print("acme exposure " + fx.show(fx.customer_exposure(books, "acme", 45)))
+  print("overdue: " + text_join(fx.overdue(books, 45, 30), " "))
+}

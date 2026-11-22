@@ -1,0 +1,223 @@
+== exact fit (width 10)
+|aaaa bbbbb|
+|cc|
+lines=2 too long=0
+== exact fit, three lines (width 10)
+|aaaa bbbbb|
+|cc ddddddd|
+|e ffffffff|
+|g|
+lines=4 too long=0
+== one over (width 10)
+|aaaa|
+|bbbbbb cc|
+lines=2 too long=0
+== fox (width 20)
+|The quick brown fox|
+|jumps over the lazy|
+|dog and then runs|
+|back to the den|
+|before the rain|
+|starts.|
+lines=6 too long=0
+== fox (width 20, justify)
+|The  quick brown fox|
+|jumps  over the lazy|
+|dog  and  then  runs|
+|back   to   the  den|
+|before    the   rain|
+|starts.|
+lines=6 too long=0
+== fox narrow (width 5)
+|The|
+|quick|
+|brown|
+|fox|
+|jumps|
+|over|
+|the|
+|lazy|
+|dog|
+|and|
+|then|
+|runs|
+|back|
+|to|
+|the|
+|den|
+|befor|
+|e the|
+|rain|
+|start|
+|s.|
+lines=21 too long=0
+== fox wide (width 200, justify)
+|The quick brown fox jumps over the lazy dog and then runs back to the den before the rain starts.|
+lines=1 too long=0
+== long word in the middle (width 20)
+|See|
+|https://example.com/|
+|a/very/long/path/tha|
+|t/does/not/fit for|
+|details.|
+lines=5 too long=0
+== long word in the middle (width 20, justify)
+|See|
+|https://example.com/|
+|a/very/long/path/tha|
+|t/does/not/fit   for|
+|details.|
+lines=5 too long=0
+== long word first (width 10)
+|abcdefghij|
+|klmnopqrst|
+|uvwxyz ab|
+|cd|
+lines=4 too long=0
+== long word last (width 10)
+|ab cd|
+|abcdefghij|
+|klmnopqrst|
+|uvwxyz|
+lines=4 too long=0
+== long word exact multiple (width 10)
+|xy|
+|abcdefghij|
+|klmnopqrst|
+|uv|
+lines=4 too long=0
+== two long words (width 6)
+|one|
+|abcdef|
+|ghijkl|
+|m two|
+|nopqrs|
+|tuvwxy|
+|zabc|
+|three|
+lines=8 too long=0
+== only a long word (width 10, justify)
+|abcdefghij|
+|klmnopqrst|
+|uvwxy|
+lines=3 too long=0
+== word of exactly the width (width 10)
+|ab|
+|abcdefghij|
+|cd|
+lines=3 too long=0
+== width 1 (width 1)
+|a|
+|b|
+|c|
+|d|
+|e|
+|f|
+lines=6 too long=0
+== paragraphs (width 24, justify)
+|The   quick   brown  fox|
+|jumps  over the lazy dog|
+|and  then  runs  back to|
+|the  den before the rain|
+|starts.|
+||
+|See|
+|https://example.com/a/ve|
+|ry/long/path/that/does/n|
+|ot/fit for details.|
+||
+|Short one.|
+||
+|The   quick   brown  fox|
+|jumps  over the lazy dog|
+|and  then  runs  back to|
+|the  den before the rain|
+|starts.|
+lines=18 too long=0
+== paragraphs (width 24)
+|The quick brown fox|
+|jumps over the lazy dog|
+|and then runs back to|
+|the den before the rain|
+|starts.|
+||
+|See|
+|https://example.com/a/ve|
+|ry/long/path/that/does/n|
+|ot/fit for details.|
+||
+|Short one.|
+||
+|The quick brown fox|
+|jumps over the lazy dog|
+|and then runs back to|
+|the den before the rain|
+|starts.|
+lines=18 too long=0
+== many blank lines (width 12)
+|first|
+|paragraph|
+|here|
+||
+|second|
+|paragraph|
+|with gaps|
+lines=7 too long=0
+== many blank lines (width 12, justify)
+|first|
+|paragraph|
+|here|
+||
+|second|
+|paragraph|
+|with gaps|
+lines=7 too long=0
+== empty (width 10, justify)
+lines=0 too long=0
+== blank only (width 10)
+lines=0 too long=0
+== single words (width 10, justify)
+|a|
+||
+|b|
+||
+|c|
+lines=5 too long=0
+== justify uneven (width 11, justify)
+|aa bb cc dd|
+|ee ff gg hh|
+|ii jj kk ll|
+|mm nn oo pp|
+lines=4 too long=0
+== justify two-line paragraphs (width 9, justify)
+|aaa   bbb|
+|ccc ddd|
+||
+|eee   fff|
+|ggg hhh|
+||
+|iii   jjj|
+|kkk lll|
+lines=8 too long=0
+== justify long word then words (width 7, justify)
+|a     b|
+|abcdefg|
+|hijklmn|
+|op  q r|
+|s t u v|
+|w x y z|
+lines=6 too long=0
+== parts
+[["a","b","c"],["d"],["e","f"]]
+[["aaa"],["bbb","cc"],["d"]]
+[["aaa","bbb"],["cc","d"]]
+[]
+[["x"],["abc"],["def"],["gh"],["y"]]
+|a    b   c|
+|a  b  c  d|
+|solo|
+|ab cd|
+== invalid
+0: refused
+-3: refused
+2.5: refused

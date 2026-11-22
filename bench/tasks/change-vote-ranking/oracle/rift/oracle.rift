@@ -1,0 +1,135 @@
+module oracle
+import election
+
+type Extra = record {
+  candidate: Text
+  lines: List<Text>
+}
+
+function number(text: Text) -> I64 {
+  match int_of_text(text) {
+    Some(n) => return n
+    None => return 0
+  }
+}
+
+function words(text: Text) -> List<Text> {
+  return list_filter<Text>(text_split(text, " "), fn(w: Text) -> Bool { return text_length(w) > 0 })
+}
+
+/// "3 north: a b c" -> three ballots in district north ranking a, b, c.
+/// No check reads a ballot's id, so the ids count from 1 in each list.
+function ballots(lines: List<Text>) -> List<election.Ballot> {
+  var result: List<election.Ballot> = []
+  for line in lines {
+    const colon = match text_find(line, ":") {
+      Some(at) => at
+      None => text_length(line)
+    }
+    const head = text_split(text_slice(line, 0, colon), " ")
+    const ranking = words(text_slice(line, int_min(colon + 1, text_length(line)), text_length(line)))
+    for _ in list_range(0, number(head[0])) {
+      result = list_push<election.Ballot>(result, election.Ballot { id: "b" + text_of_int(list_length<election.Ballot>(result) + 1), district: head[1], ranking: ranking })
+    }
+  }
+  return result
+}
+
+function show(result: election.Tally) -> List<Text> {
+  var out: List<Text> = []
+  for index in list_range(0, list_length<election.Round>(result.rounds)) {
+    const round = result.rounds[index]
+    out = list_push<Text>(out, "  round " + text_of_int(index + 1) + ": " + text_join(list_map<election.CandidateCount, Text>(round.counts, fn(c: election.CandidateCount) -> Text { return c.candidate + "=" + text_of_int(c.votes) }), " ") + " exhausted " + text_of_int(round.exhausted) + " eliminated [" + text_join(round.eliminated, " ") + "]")
+  }
+  return list_push<Text>(out, "  spoiled " + text_of_int(result.spoiled) + "; " + election.describe_outcome(result) + "; margin " + text_of_int(election.margin(result)))
+}
+
+function print_all(lines: List<Text>) -> Unit
+effects { io }
+{
+  for line in lines {
+    print(line)
+  }
+}
+
+function scenario(name: Text, candidates: List<Text>, lines: List<Text>) -> Unit
+effects { io }
+{
+  print("== " + name)
+  print_all(show(election.tally(candidates, ballots(lines))))
+}
+
+function bool_text(value: Bool) -> Text {
+  return if value { "true" } else { "false" }
+}
+
+function ex(candidate: Text, lines: List<Text>) -> Extra {
+  return Extra { candidate: candidate, lines: lines }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const abc = ["a", "b", "c"]
+  const abcd = ["a", "b", "c", "d"]
+  scenario("majority at once", abc, ["6 x: a b", "3 x: b a", "2 x: c b"])
+  scenario("exactly half is not a majority", abc, ["5 x: a", "3 x: b a", "2 x: c b"])
+  scenario("second round decides", abc, ["4 x: a", "3 x: b c", "2 x: c b"])
+  scenario("the first-round leader loses", abc, ["5 x: a", "4 x: b c", "3 x: c b"])
+  scenario("exhausted ballots lower the bar", abc, ["4 x: a", "3 x: b", "2 x: c"])
+  scenario("all first choices equal", abc, ["2 x: a b", "2 x: b c", "2 x: c a"])
+  scenario("two lowest go together", abcd, ["5 x: a", "4 x: b", "2 x: c b", "2 x: d b"])
+  scenario("two lowest go together and decide it", abcd, ["5 x: a c", "4 x: b", "2 x: c b", "2 x: d b a"])
+  scenario("candidates without votes go first", abcd, ["3 x: a", "3 x: b", "1 x: c a"])
+  scenario("tie after eliminations", abcd, ["3 x: a", "3 x: b", "1 x: c d", "1 x: d c"])
+  scenario("tie of two after a transfer", abc, ["3 x: a", "2 x: b", "1 x: c b"])
+  scenario("three rounds", abcd, ["6 x: a", "5 x: b", "4 x: c b", "2 x: d c b"])
+  scenario("skips an eliminated second choice", abcd, ["6 x: a", "5 x: b", "4 x: c d b", "1 x: d a"])
+  scenario("everything exhausted but one", abc, ["1 x: c", "2 x: b", "2 x: a"])
+  scenario("one candidate", ["solo"], ["3 x: solo", "1 x: other"])
+  scenario("one candidate, no valid ballot", ["solo"], ["2 x: other"])
+  scenario("no ballots", abc, [])
+  scenario("no candidates", [], ["2 x: a"])
+  scenario("spoiled ballots", abc, ["2 x: a a", "1 x: a z", "1 x:", "1 x: z", "1 x: b c b", "1 x: c", "1 x: a b c", "1 x: c b a a"])
+  scenario("candidate order decides the listing", ["c", "a", "b"], ["2 x: a", "2 x: b", "2 x: c"])
+  scenario("winner with nobody else left", abc, ["2 x: a", "2 x: b", "3 x: c"])
+  scenario("large", ["p", "q", "r", "s", "t"],
+    ["120 x: p q", "95 x: q r p", "80 x: r q", "40 x: s r q", "30 x: t s r", "12 x: t", "9 x: s p", "3 x: bad"])
+
+  print("== districts")
+  const c = ["ann", "bob", "cat"]
+  const all = ballots([
+    "5 east: ann", "4 east: bob cat", "3 east: cat bob",
+    "2 north: bob", "2 north: cat", "1 north: ann bob",
+    "6 south: cat ann", "1 south: ann", "1 south: nobody",
+    "3 west: ann bob", "3 west: bob ann",
+    "1 isle: zed",
+  ])
+  print(text_join(election.districts(all), " "))
+  for entry in election.district_tallies(c, all) {
+    print("district " + entry.district)
+    print_all(show(entry.result))
+  }
+  for candidate in list_push<Text>(c, "zed") {
+    const won = text_join(election.districts_won_by(c, all, candidate), " ")
+    print(candidate + " wins: " + (if won == "" { "-" } else { won }))
+  }
+  print("whole election")
+  print_all(show(election.tally(c, all)))
+  print_all(election.report(c, all))
+  print_all(election.report(c, []))
+
+  print("== extra ballots")
+  const base = ballots(["4 x: a", "3 x: b c", "2 x: c b"])
+  const extras = [
+    ex("a", []), ex("b", []), ex("a", ["1 x: a"]), ex("a", ["2 x: a"]), ex("c", ["2 x: c"]), ex("b", ["2 x: c"]), ex("a", ["1 x: c a"]),
+    ex("a", ["2 x: c a"]), ex("b", ["5 x: nobody"]), ex("a", ["1 x: b a"]), ex("c", ["3 x: c a"]),
+  ]
+  for extra in extras {
+    print(extra.candidate + " with [" + text_join(extra.lines, "; ") + "]: " + bool_text(election.would_win_with(abc, base, ballots(extra.lines), extra.candidate)))
+  }
+  const none: List<Text> = []
+  print(text_join(list_map<List<Text>, Text>([["a"], ["a", "b", "c"], none, ["z"], ["a", "a"], ["c", "b", "a", "c"], ["b", ""]], fn(ranking: List<Text>) -> Text {
+    return bool_text(election.is_valid(abc, election.Ballot { id: "t", district: "x", ranking: ranking }))
+  }), " "))
+}

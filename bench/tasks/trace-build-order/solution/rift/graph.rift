@@ -1,0 +1,243 @@
+module graph
+// Build targets and what they depend on.
+//
+// Rules
+//
+// 1. A target has a name and the minutes its own build step takes. A name can
+//    be declared once (duplicate), until the target is removed.
+// 2. `dep A B` records that A needs B built first. Both must be declared
+//    (unknown). The same dependency cannot be recorded twice (duplicate).
+// 3. The dependencies must never form a cycle: a target cannot need itself,
+//    directly or through any chain of other targets. A `dep` that would close a
+//    cycle is refused (cycle) and records nothing.
+// 4. `undep A B` removes a recorded dependency (unknown when either target or
+//    the dependency does not exist).
+// 5. A target that another target depends on cannot be removed (in_use).
+//    Removing a target also removes the dependencies it has on others.
+// 6. The plan for a target lists everything that must be built, each target
+//    once, and every target after all the targets it needs. The order is fixed:
+//    to place a target, first place the targets it needs, in alphabetical
+//    order, each with what it needs in turn; then the target itself.
+// 7. The total of a plan is the sum of the minutes of the targets in it. The
+//    span of a plan is the shortest time in which it can be built when
+//    independent targets are built at the same time: a target's span is its own
+//    minutes plus the largest span among the targets it needs.
+
+type Reason = union {
+  Duplicate
+  Unknown
+  Cycle
+  InUse
+}
+
+type Outcome = union {
+  Ok
+  Refused(Reason)
+}
+
+function ok() -> Outcome {
+  return Outcome.Ok
+}
+
+function refuse(reason: Reason) -> Outcome {
+  return Outcome.Refused(reason)
+}
+
+function reason_text(reason: Reason) -> Text {
+  return match reason {
+    Reason.Duplicate => "duplicate"
+    Reason.Unknown => "unknown"
+    Reason.Cycle => "cycle"
+    Reason.InUse => "in_use"
+  }
+}
+
+type Target = record {
+  name: Text
+  minutes: I64
+  needs: Map<Text, Bool>
+}
+
+type Plan = record {
+  order: List<Text>
+  total_minutes: I64
+  span_minutes: I64
+}
+
+type BuildGraph = record {
+  targets: Map<Text, Target>
+}
+
+type Step = record {
+  graph: BuildGraph
+  outcome: Outcome
+}
+
+type Progress = record {
+  order: List<Text>
+  span: Map<Text, I64>
+  placing: Map<Text, Bool>
+  total_minutes: I64
+}
+
+type Placed = record {
+  progress: Progress
+  span: I64
+}
+
+function new_build_graph() -> BuildGraph {
+  return BuildGraph { targets: map_empty<Text, Target>() }
+}
+
+function declare(graph: BuildGraph, name: Text, minutes: I64) -> Step {
+  if map_has<Text, Target>(graph.targets, name) {
+    return Step { graph: graph, outcome: refuse(Reason.Duplicate) }
+  }
+  const declared = BuildGraph {
+    targets: map_set<Text, Target>(graph.targets, name, Target { name: name, minutes: minutes, needs: map_empty<Text, Bool>() }),
+  }
+  return Step { graph: declared, outcome: ok() }
+}
+
+function add_dependency(graph: BuildGraph, name: Text, needs: Text) -> Step {
+  const target = match map_get<Text, Target>(graph.targets, name) {
+    Some(found) => found
+    None => {
+      return Step { graph: graph, outcome: refuse(Reason.Unknown) }
+    }
+  }
+  const needed = match map_get<Text, Target>(graph.targets, needs) {
+    Some(found) => found
+    None => {
+      return Step { graph: graph, outcome: refuse(Reason.Unknown) }
+    }
+  }
+  if map_has<Text, Bool>(target.needs, needs) {
+    return Step { graph: graph, outcome: refuse(Reason.Duplicate) }
+  }
+  if reaches(graph, needed, name) {
+    return Step { graph: graph, outcome: refuse(Reason.Cycle) }
+  }
+  const added = BuildGraph {
+    targets: map_set<Text, Target>(graph.targets, name, Target { ..target, needs: map_set<Text, Bool>(target.needs, needs, true) }),
+  }
+  return Step { graph: added, outcome: ok() }
+}
+
+/// True when `goal` is the start itself or can be reached from it by following
+/// dependencies.
+function reaches(graph: BuildGraph, start: Target, goal: Text) -> Bool {
+  var seen = map_empty<Text, Bool>()
+  var pending: List<Target> = [start]
+  while list_length<Target>(pending) > 0 {
+    const last = list_length<Target>(pending) - 1
+    const current = pending[last]
+    pending = list_remove<Target>(pending, last)
+    if map_has<Text, Bool>(seen, current.name) {
+      continue
+    }
+    if current.name == goal {
+      return true
+    }
+    seen = map_set<Text, Bool>(seen, current.name, true)
+    for needed_name in map_keys<Text, Bool>(current.needs) {
+      match map_get<Text, Target>(graph.targets, needed_name) {
+        Some(next) => {
+          pending = list_push<Target>(pending, next)
+        }
+        None => {}
+      }
+    }
+  }
+  return false
+}
+
+function remove_dependency(graph: BuildGraph, name: Text, needs: Text) -> Step {
+  const target = match map_get<Text, Target>(graph.targets, name) {
+    Some(found) => found
+    None => {
+      return Step { graph: graph, outcome: refuse(Reason.Unknown) }
+    }
+  }
+  if !map_has<Text, Target>(graph.targets, needs) || !map_has<Text, Bool>(target.needs, needs) {
+    return Step { graph: graph, outcome: refuse(Reason.Unknown) }
+  }
+  const removed = BuildGraph {
+    targets: map_set<Text, Target>(graph.targets, name, Target { ..target, needs: map_remove<Text, Bool>(target.needs, needs) }),
+  }
+  return Step { graph: removed, outcome: ok() }
+}
+
+function remove(graph: BuildGraph, name: Text) -> Step {
+  if !map_has<Text, Target>(graph.targets, name) {
+    return Step { graph: graph, outcome: refuse(Reason.Unknown) }
+  }
+  for other in map_values<Text, Target>(graph.targets) {
+    if map_has<Text, Bool>(other.needs, name) {
+      return Step { graph: graph, outcome: refuse(Reason.InUse) }
+    }
+  }
+  const removed = BuildGraph { targets: map_remove<Text, Target>(graph.targets, name) }
+  return Step { graph: removed, outcome: ok() }
+}
+
+/// The targets that directly need the given one, in alphabetical order.
+function needed_by(graph: BuildGraph, name: Text) -> Option<List<Text>> {
+  if !map_has<Text, Target>(graph.targets, name) {
+    return None
+  }
+  const users = list_filter<Target>(map_values<Text, Target>(graph.targets), fn(target: Target) -> Bool {
+    return map_has<Text, Bool>(target.needs, name)
+  })
+  return Some(list_sort<Text>(list_map<Target, Text>(users, fn(target: Target) -> Text { return target.name })))
+}
+
+function place(graph: BuildGraph, progress: Progress, target: Target) -> Result<Placed, Text> {
+  match map_get<Text, I64>(progress.span, target.name) {
+    Some(known) => {
+      return Ok(Placed { progress: progress, span: known })
+    }
+    None => {}
+  }
+  if map_has<Text, Bool>(progress.placing, target.name) {
+    return Err("the dependencies of " + target.name + " lead back to " + target.name)
+  }
+  var current = Progress { ..progress, placing: map_set<Text, Bool>(progress.placing, target.name, true) }
+  var longest = 0
+  for needed_name in list_sort<Text>(map_keys<Text, Bool>(target.needs)) {
+    const needed = match map_get<Text, Target>(graph.targets, needed_name) {
+      Some(found) => found
+      None => {
+        return Err(target.name + " needs " + needed_name + ", which does not exist")
+      }
+    }
+    const placed = place(graph, current, needed)?
+    current = placed.progress
+    longest = int_max(longest, placed.span)
+  }
+  const own = target.minutes + longest
+  current = Progress {
+    order: list_push<Text>(current.order, target.name),
+    span: map_set<Text, I64>(current.span, target.name, own),
+    placing: map_remove<Text, Bool>(current.placing, target.name),
+    total_minutes: current.total_minutes + target.minutes,
+  }
+  return Ok(Placed { progress: current, span: own })
+}
+
+function plan(graph: BuildGraph, name: Text) -> Result<Option<Plan>, Text> {
+  const root = match map_get<Text, Target>(graph.targets, name) {
+    Some(found) => found
+    None => {
+      return Ok(None)
+    }
+  }
+  const start = Progress {
+    order: [],
+    span: map_empty<Text, I64>(),
+    placing: map_empty<Text, Bool>(),
+    total_minutes: 0,
+  }
+  const placed = place(graph, start, root)?
+  return Ok(Some(Plan { order: placed.progress.order, total_minutes: placed.progress.total_minutes, span_minutes: placed.span }))
+}

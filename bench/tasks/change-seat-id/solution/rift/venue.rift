@@ -1,0 +1,123 @@
+module venue
+// A venue with numbered seats.
+//
+// A seat is identified by its row and its position in the row. Rows are
+// lettered from A at the front, and positions are counted from 1. The label of
+// a seat is its row letter followed by its position: "B2". Seat order is by
+// row, front first, and then by position.
+//
+// An aisle runs through every row after the positions listed in `aisles_after`.
+// Two seats are next to each other when they are in the same row, their
+// positions differ by one, and no aisle runs between them.
+
+type Venue = record {
+  name: Text
+  rows: I64 // 1 to 26
+  seats_per_row: I64
+  // The first `premium_rows` rows from the front are premium.
+  premium_rows: I64
+  aisles_after: List<I64>
+}
+
+type SeatId = record {
+  row: Text
+  number: I64
+}
+
+type Prices = record {
+  premium_cents: I64
+  standard_cents: I64
+}
+
+type VenueError = record {
+  message: Text
+}
+
+function seat_count(venue: Venue) -> I64 {
+  return venue.rows * venue.seats_per_row
+}
+
+/// 0 for row "A". Only meaningful for a one-letter row.
+function row_number(seat: SeatId) -> I64 {
+  return text_codes(seat.row)[0] - 65
+}
+
+function is_valid_seat(venue: Venue, seat: SeatId) -> Bool {
+  const codes = text_codes(seat.row)
+  if list_length<I64>(codes) != 1 || codes[0] < 65 || codes[0] > 90 || row_number(seat) >= venue.rows {
+    return false
+  }
+  return seat.number >= 1 && seat.number <= venue.seats_per_row
+}
+
+function format_seat(seat: SeatId) -> Text {
+  return seat.row + text_of_int(seat.number)
+}
+
+function same_seat(a: SeatId, b: SeatId) -> Bool {
+  return a.row == b.row && a.number == b.number
+}
+
+/// True when seat `a` comes before seat `b` in seat order.
+function seat_before(a: SeatId, b: SeatId) -> Bool {
+  if a.row != b.row {
+    return a.row < b.row
+  }
+  return a.number < b.number
+}
+
+function parse_seat(venue: Venue, label: Text) -> Result<SeatId, VenueError> {
+  const codes = text_codes(label)
+  const count = list_length<I64>(codes)
+  if count < 2 || codes[0] < 65 || codes[0] > 90 || !list_all<I64>(list_slice<I64>(codes, 1, count), fn(code: I64) -> Bool { return code >= 48 && code <= 57 }) {
+    return Err(VenueError { message: "cannot read seat \"" + label + "\"" })
+  }
+  const no_seat = VenueError { message: "no seat \"" + label + "\" in " + venue.name }
+  match int_of_text(text_slice(label, 1, count)) {
+    Some(number) => {
+      const seat = SeatId { row: text_slice(label, 0, 1), number: number }
+      if !is_valid_seat(venue, seat) {
+        return Err(no_seat)
+      }
+      return Ok(seat)
+    }
+    None => return Err(no_seat)
+  }
+}
+
+function all_seats(venue: Venue) -> List<SeatId> {
+  var seats: List<SeatId> = []
+  for row in list_range(0, venue.rows) {
+    for number in list_range(1, venue.seats_per_row + 1) {
+      seats = list_push<SeatId>(seats, SeatId { row: text_of_codes([65 + row]), number: number })
+    }
+  }
+  return seats
+}
+
+function is_premium(venue: Venue, seat: SeatId) -> Bool {
+  return row_number(seat) < venue.premium_rows
+}
+
+function price_of(venue: Venue, seat: SeatId, prices: Prices) -> I64 {
+  return if is_premium(venue, seat) { prices.premium_cents } else { prices.standard_cents }
+}
+
+function are_next_to_each_other(venue: Venue, a: SeatId, b: SeatId) -> Bool {
+  if a.row != b.row {
+    return false
+  }
+  const left = int_min(a.number, b.number)
+  const right = int_max(a.number, b.number)
+  return right - left == 1 && !list_contains<I64>(venue.aisles_after, left)
+}
+
+/// The seat to the left or right (step -1 or +1) of a seat, or None at the
+/// end of a row or at an aisle.
+function neighbour(venue: Venue, seat: SeatId, step: I64) -> Option<SeatId> {
+  const other = SeatId { row: seat.row, number: seat.number + step }
+  if !is_valid_seat(venue, other) || !are_next_to_each_other(venue, seat, other) {
+    return None
+  }
+  return Some(other)
+}

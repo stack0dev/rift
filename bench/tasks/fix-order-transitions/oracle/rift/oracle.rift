@@ -1,0 +1,168 @@
+module oracle
+import orders
+
+type Step = union {
+  Apply(orders.OrderEvent)
+  /// An event of the TypeScript check with a quantity or an amount that is not whole.
+  /// It is an I64 in Rift, so the event cannot be written: the checker refuses it. The
+  /// text is the line the TypeScript check prints for it. A program that follows the
+  /// rules refuses the event and changes nothing, so no call is made for it.
+  NotWhole(Text)
+}
+
+function add(sku: Text, quantity: I64, unit_price_cents: I64) -> Step {
+  return Step.Apply(orders.OrderEvent.AddItem(sku, quantity, unit_price_cents))
+}
+
+function remove(sku: Text) -> Step {
+  return Step.Apply(orders.OrderEvent.RemoveItem(sku))
+}
+
+function pay(amount_cents: I64) -> Step {
+  return Step.Apply(orders.OrderEvent.Pay(amount_cents))
+}
+
+function refund(amount_cents: I64) -> Step {
+  return Step.Apply(orders.OrderEvent.Refund(amount_cents))
+}
+
+function ship(tracking: Text) -> Step {
+  return Step.Apply(orders.OrderEvent.Ship(tracking))
+}
+
+function place() -> Step {
+  return Step.Apply(orders.OrderEvent.Place)
+}
+
+function pack() -> Step {
+  return Step.Apply(orders.OrderEvent.Pack)
+}
+
+function deliver() -> Step {
+  return Step.Apply(orders.OrderEvent.Deliver)
+}
+
+function cancel() -> Step {
+  return Step.Apply(orders.OrderEvent.Cancel)
+}
+
+function label(event: orders.OrderEvent) -> Text {
+  return match event {
+    orders.OrderEvent.AddItem(sku, quantity, _) => "add_item " + sku + " " + text_of_int(quantity)
+    orders.OrderEvent.RemoveItem(sku) => "remove_item " + sku
+    orders.OrderEvent.Pay(amount_cents) => "pay " + text_of_int(amount_cents)
+    orders.OrderEvent.Refund(amount_cents) => "refund " + text_of_int(amount_cents)
+    orders.OrderEvent.Ship(tracking) => "ship \"" + tracking + "\""
+    orders.OrderEvent.Place => "place"
+    orders.OrderEvent.Pack => "pack"
+    orders.OrderEvent.Deliver => "deliver"
+    orders.OrderEvent.Cancel => "cancel"
+  }
+}
+
+function state_code(state: orders.OrderState) -> Text {
+  return match state {
+    orders.OrderState.Draft => "draft"
+    orders.OrderState.Placed => "placed"
+    orders.OrderState.Paid => "paid"
+    orders.OrderState.Packed => "packed"
+    orders.OrderState.Shipped => "shipped"
+    orders.OrderState.Delivered => "delivered"
+    orders.OrderState.Cancelled => "cancelled"
+    orders.OrderState.Refunded => "refunded"
+  }
+}
+
+function reason_code(reason: orders.RefusalReason) -> Text {
+  return match reason {
+    orders.RefusalReason.WrongState => "wrong_state"
+    orders.RefusalReason.BadQuantity => "bad_quantity"
+    orders.RefusalReason.UnknownItem => "unknown_item"
+    orders.RefusalReason.EmptyOrder => "empty_order"
+    orders.RefusalReason.BadAmount => "bad_amount"
+    orders.RefusalReason.OverTotal => "over_total"
+    orders.RefusalReason.OverPaid => "over_paid"
+    orders.RefusalReason.MissingTracking => "missing_tracking"
+  }
+}
+
+function outcome_of(result: orders.ApplyResult) -> Text {
+  return match result {
+    orders.ApplyResult.Accepted => "ok"
+    orders.ApplyResult.Refused(reason) => "refused " + reason_code(reason)
+  }
+}
+
+function run(name: Text, steps: List<Step>) -> Unit
+effects { io }
+{
+  print("== " + name)
+  var order = orders.new_order(name)
+  for step in steps {
+    match step {
+      Step.Apply(event) => {
+        const applied = orders.apply(order, event)
+        const changed = if applied.result != orders.ApplyResult.Accepted && applied.order != order { " (order changed by refused event)" } else { "" }
+        print(label(event) + " -> " + outcome_of(applied.result) + changed)
+        order = applied.order
+      }
+      Step.NotWhole(line) => print(line)
+    }
+  }
+  print(orders.describe(order))
+  print(text_join(order.history, " | "))
+}
+
+type Path = record {
+  state: orders.OrderState
+  steps: List<Step>
+}
+
+function main() -> Unit
+effects { io }
+{
+  run("happy", [add("mug", 2, 900), add("tea", 1, 650), place(), pay(2450), pack(), ship("T1"), deliver()])
+  run("partial-pay", [add("mug", 2, 900), place(), pay(800), pay(1001), pay(1000), pay(1), pack()])
+  run("overpay-first", [add("mug", 1, 900), place(), pay(901), pay(900), pack()])
+  run("cancel-draft", [add("mug", 1, 900), cancel(), add("tea", 1, 100), place()])
+  run("cancel-empty-draft", [cancel(), cancel()])
+  run("cancel-placed-partly-paid", [add("mug", 2, 900), place(), pay(500), cancel(), pay(100), refund(100)])
+  run("cancel-paid", [add("mug", 2, 900), place(), pay(1800), cancel(), pack()])
+  run("cancel-packed", [add("mug", 2, 900), place(), pay(1800), pack(), cancel(), ship("T2"), cancel(), deliver(), cancel()])
+  run("refund-twice", [add("mug", 2, 900), add("tea", 1, 650), place(), pay(2450), pack(), ship("T3"), deliver(),
+    refund(2000), refund(2000), refund(451), refund(450), refund(1)])
+  run("refund-all", [add("mug", 1, 900), place(), pay(900), pack(), ship("T4"), deliver(), refund(901), refund(900), deliver()])
+  run("refund-early", [add("mug", 1, 900), place(), pay(900), refund(900), pack(), refund(900), ship("T5"), refund(900)])
+  run("refund-bad-amount", [add("mug", 1, 900), place(), pay(900), pack(), ship("T6"), deliver(), refund(0), refund(-5), Step.NotWhole("refund 1.5 -> refused bad_amount"), refund(300), refund(300), refund(301), refund(300)])
+  run("items", [add("mug", 0, 900), Step.NotWhole("add_item mug 1.5 -> refused bad_quantity"), add("mug", 1, 900), add("mug", 3, 900),
+    remove("tea"), add("tea", 2, 100), remove("mug"), place(),
+    add("mug", 1, 900), remove("tea"), pay(200)])
+  run("place-empty", [place(), add("a", 1, 1), remove("a"), place(), add("a", 1, 1), place(), place()])
+  run("skip-steps", [add("a", 1, 500), pay(500), pack(), ship("X"), deliver(), place(), pack(), ship("X"), deliver(),
+    pay(500), ship("X"), deliver(), pack(), deliver(), ship(""), ship("X"), ship("Y"), pack(), deliver(), pay(1)])
+  run("pay-bad-amount", [add("a", 1, 500), place(), pay(0), pay(-1), Step.NotWhole("pay 2.5 -> refused bad_amount"), pay(499), pay(2), pay(1), pay(1)])
+
+  print("== cancel from every state")
+  const paths = [
+    Path { state: orders.OrderState.Draft, steps: [] },
+    Path { state: orders.OrderState.Placed, steps: [add("a", 1, 500), place()] },
+    Path { state: orders.OrderState.Paid, steps: [add("a", 1, 500), place(), pay(500)] },
+    Path { state: orders.OrderState.Packed, steps: [add("a", 1, 500), place(), pay(500), pack()] },
+    Path { state: orders.OrderState.Shipped, steps: [add("a", 1, 500), place(), pay(500), pack(), ship("Z")] },
+    Path { state: orders.OrderState.Delivered, steps: [add("a", 1, 500), place(), pay(500), pack(), ship("Z"), deliver()] },
+    Path { state: orders.OrderState.Refunded, steps: [add("a", 1, 500), place(), pay(500), pack(), ship("Z"), deliver(), refund(500)] },
+    Path { state: orders.OrderState.Cancelled, steps: [add("a", 1, 500), place(), cancel()] },
+  ]
+  for path in paths {
+    var order = orders.new_order(state_code(path.state))
+    for step in path.steps {
+      match step {
+        Step.Apply(event) => order = orders.apply(order, event).order
+        Step.NotWhole(_) => {}
+      }
+    }
+    const reached = if order.state == path.state { "" } else { " (reached " + state_code(order.state) + ")" }
+    const applied = orders.apply(order, orders.OrderEvent.Cancel)
+    print(state_code(path.state) + reached + ": " + outcome_of(applied.result) + " -> " + orders.describe(applied.order))
+  }
+}

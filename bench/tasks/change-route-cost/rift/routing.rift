@@ -1,0 +1,149 @@
+module routing
+// Routes through a road network.
+import network
+
+type Route = record {
+  // The places passed, from the start to the destination.
+  stops: List<Text>
+  minutes: I64
+}
+
+/// A place and the minutes needed to reach it.
+type Reached = record {
+  place: Text
+  minutes: I64
+}
+
+/// The route with the fewest minutes, or None when the destination cannot
+/// be reached. A route from a place to itself has one stop and takes 0 minutes.
+/// When several routes take the same number of minutes, which one is returned
+/// is not specified.
+function shortest_route(roads: network.Network, from: Text, to: Text) -> Option<Route> {
+  if !map_has<Text, List<network.Road>>(roads.roads_from, from) || !map_has<Text, List<network.Road>>(roads.roads_from, to) {
+    return None
+  }
+  var best = map_set<Text, I64>(map_empty<Text, I64>(), from, 0)
+  var previous = map_empty<Text, Text>()
+  var done = map_empty<Text, Bool>()
+
+  while true {
+    var current: Option<Text> = None
+    for place in map_keys<Text, I64>(best) {
+      const minutes = map_get_or<Text, I64>(best, place, 0)
+      const sooner = match current {
+        Some(chosen) => minutes < map_get_or<Text, I64>(best, chosen, 0)
+        None => true
+      }
+      if !map_has<Text, Bool>(done, place) && sooner {
+        current = Some(place)
+      }
+    }
+    const here = match current {
+      Some(place) => place
+      None => {
+        return None
+      }
+    }
+    if here == to {
+      break
+    }
+    done = map_set<Text, Bool>(done, here, true)
+    const minutes_here = map_get_or<Text, I64>(best, here, 0)
+    for road in map_get_or<Text, List<network.Road>>(roads.roads_from, here, []) {
+      const candidate = minutes_here + road.minutes
+      const improves = match map_get<Text, I64>(best, road.to) {
+        Some(known) => candidate < known
+        None => true
+      }
+      if improves {
+        best = map_set<Text, I64>(best, road.to, candidate)
+        previous = map_set<Text, Text>(previous, road.to, here)
+      }
+    }
+  }
+
+  var stops = [to]
+  while stops[0] != from {
+    match map_get<Text, Text>(previous, stops[0]) {
+      Some(before) => stops = list_insert<Text>(stops, 0, before)
+      None => return None
+    }
+  }
+  return Some(Route { stops: stops, minutes: map_get_or<Text, I64>(best, to, 0) })
+}
+
+/// The minutes needed to drive through the stops in the order given, using the
+/// direct road between each pair. None when a pair has no direct road.
+function drive_time(roads: network.Network, stops: List<Text>) -> Option<I64> {
+  var minutes = 0
+  var i = 0
+  while i + 1 < list_length<Text>(stops) {
+    const road = network.find_road(roads, stops[i], stops[i + 1])?
+    minutes = minutes + road.minutes
+    i = i + 1
+  }
+  return Some(minutes)
+}
+
+/// The places that can be reached from `from` in at most `limit_minutes`,
+/// in alphabetical order, with the minutes needed. The start is included (0).
+function reachable_within(roads: network.Network, from: Text, limit_minutes: I64) -> List<Reached> {
+  var result: List<Reached> = []
+  for place in list_sort<Text>(map_keys<Text, List<network.Road>>(roads.roads_from)) {
+    match shortest_route(roads, from, place) {
+      Some(route) => {
+        if route.minutes <= limit_minutes {
+          result = list_push<Reached>(result, Reached { place: place, minutes: route.minutes })
+        }
+      }
+      None => {}
+    }
+  }
+  return result
+}
+
+/// The candidate that is the fewest minutes away from `from`; among equals, the
+/// first in alphabetical order. None when none can be reached.
+function nearest(roads: network.Network, from: Text, candidates: List<Text>) -> Option<Text> {
+  var best_place: Option<Text> = None
+  var best_minutes = 0
+  for candidate in list_sort<Text>(candidates) {
+    match shortest_route(roads, from, candidate) {
+      Some(route) => {
+        if best_place == None || route.minutes < best_minutes {
+          best_place = Some(candidate)
+          best_minutes = route.minutes
+        }
+      }
+      None => {}
+    }
+  }
+  return best_place
+}
+
+/// A trip that visits the stops in the order given, taking the best route between
+/// each pair. None when any leg is impossible. The stops of the result do
+/// not repeat the place where one leg ends and the next begins.
+function itinerary(roads: network.Network, visits: List<Text>) -> Option<Route> {
+  if list_length<Text>(visits) == 0 {
+    return None
+  }
+  var stops = [visits[0]]
+  var minutes = 0
+  var i = 0
+  while i + 1 < list_length<Text>(visits) {
+    const leg = shortest_route(roads, visits[i], visits[i + 1])?
+    stops = list_concat<Text>(stops, list_slice<Text>(leg.stops, 1, list_length<Text>(leg.stops)))
+    minutes = minutes + leg.minutes
+    i = i + 1
+  }
+  return Some(Route { stops: stops, minutes: minutes })
+}
+
+/// How many more minutes it takes to go from `from` to `to` through `via` than
+/// to go there directly. None when either trip is impossible.
+function detour(roads: network.Network, from: Text, via: Text, to: Text) -> Option<I64> {
+  const direct = shortest_route(roads, from, to)?
+  const around = itinerary(roads, [from, via, to])?
+  return Some(around.minutes - direct.minutes)
+}

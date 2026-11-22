@@ -1,0 +1,181 @@
+module main
+// Replays meter commands from standard input, one per line:
+//
+//   meter <id> <digits> <counter>          a new meter and what its device shows
+//   read <day> <id> <counter>              a reading
+//   swap <day> <id> <digits> <counter>     a new device for the meter
+//   bill <day>                             bill every meter
+//   audit <id> <total usage>               compare with the utility's records
+//
+// <digits> is 4, 5, 6 or 7. <day> and every counter are whole numbers.
+//
+// Output, with the number of the input line first:
+//
+//   <line>: refused <reason>            a command that is refused
+//   <line>: refused bad_command         a line that is not a command
+//   <line>: bill <day> <id> <usage>     one line per meter, in order of id
+//   <line>: bill <day> total <usage>    after them
+//   <line>: audit ok <id>
+//
+// and after the last line, for every meter in order of id:
+//
+//   <id> total <usage> readings <accepted> refused <refused>
+//
+// The rules are at the top of meters.rift.
+//
+// Run: rift run . < failing-input.txt
+import meters
+
+function whole_number(text: Text) -> Option<I64> {
+  if text == "" {
+    return None
+  }
+  for code in text_codes(text) {
+    if code < 48 || code > 57 {
+      return None
+    }
+  }
+  return int_of_text(text)
+}
+
+function digit_count(text: Text) -> Option<I64> {
+  const digits = whole_number(text)?
+  if digits >= 4 && digits <= 7 {
+    return Some(digits)
+  }
+  return None
+}
+
+/// The words of a text that has no white space at its ends.
+function split_words(text: Text) -> List<Text> {
+  var words: List<Text> = []
+  var word = ""
+  for char in text_chars(text) {
+    if text_trim(char) == "" {
+      if word != "" {
+        words = list_push<Text>(words, word)
+        word = ""
+      }
+    } else {
+      word = word + char
+    }
+  }
+  return list_push<Text>(words, word)
+}
+
+function run(lines: List<Text>) -> Result<List<Text>, Text> {
+  var book = meters.new_meter_book()
+  var out: List<Text> = []
+
+  for i in list_range(0, list_length<Text>(lines)) {
+    const line = text_trim(lines[i])
+    if line == "" {
+      continue
+    }
+    const n = text_of_int(i + 1)
+    const words = split_words(line)
+    const command = words[0]
+    var outcome: Option<meters.Outcome> = None
+    var known = false
+
+    if command == "meter" && list_length<Text>(words) == 4 {
+      match digit_count(words[2]) {
+        Some(digits) => {
+          match whole_number(words[3]) {
+            Some(counter) => {
+              const step = meters.register(book, words[1], digits, counter)
+              book = step.book
+              outcome = Some(step.outcome)
+              known = true
+            }
+            None => {}
+          }
+        }
+        None => {}
+      }
+    } else if command == "read" && list_length<Text>(words) == 4 {
+      match whole_number(words[3]) {
+        Some(counter) => {
+          if whole_number(words[1]) != None {
+            const step = meters.read(book, words[2], counter)
+            book = step.book
+            outcome = Some(step.outcome)
+            known = true
+          }
+        }
+        None => {}
+      }
+    } else if command == "swap" && list_length<Text>(words) == 5 {
+      match digit_count(words[3]) {
+        Some(digits) => {
+          match whole_number(words[4]) {
+            Some(counter) => {
+              if whole_number(words[1]) != None {
+                const step = meters.swap(book, words[2], digits, counter)
+                book = step.book
+                outcome = Some(step.outcome)
+                known = true
+              }
+            }
+            None => {}
+          }
+        }
+        None => {}
+      }
+    } else if command == "bill" && list_length<Text>(words) == 2 && whole_number(words[1]) != None {
+      var total = 0
+      const billing = meters.bill(book)
+      book = billing.book
+      for entry in billing.entries {
+        out = list_push<Text>(out, n + ": bill " + words[1] + " " + entry.id + " " + text_of_int(entry.usage))
+        total = total + entry.usage
+      }
+      out = list_push<Text>(out, n + ": bill " + words[1] + " total " + text_of_int(total))
+      known = true
+    } else if command == "audit" && list_length<Text>(words) == 3 {
+      match whole_number(words[2]) {
+        Some(recorded) => {
+          const audited = meters.audit(book, words[1], recorded)?
+          outcome = Some(audited)
+          known = true
+          if audited == meters.Outcome.Ok {
+            out = list_push<Text>(out, n + ": audit ok " + words[1])
+          }
+        }
+        None => {}
+      }
+    }
+
+    if !known {
+      out = list_push<Text>(out, n + ": refused bad_command")
+    } else {
+      match outcome {
+        Some(meters.Outcome.Refused(reason)) => {
+          out = list_push<Text>(out, n + ": refused " + meters.reason_name(reason))
+        }
+        _ => {}
+      }
+    }
+  }
+
+  for summary in meters.summaries(book) {
+    out = list_push<Text>(out, summary.id + " total " + text_of_int(summary.total) + " readings " +
+      text_of_int(summary.accepted) + " refused " + text_of_int(summary.refused))
+  }
+  return Ok(out)
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  var lines: List<Text> = []
+  var reading = true
+  while reading {
+    match read_line() {
+      Some(line) => lines = list_push<Text>(lines, line)
+      None => reading = false
+    }
+  }
+  print(text_join(run(lines)?, "\n"))
+  return Ok(())
+}

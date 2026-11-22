@@ -1,0 +1,5 @@
+# Three of the measured tasks, one of each kind, for a first run of the harness with a
+# model (`--list bench/smoke.txt --runs 1`). Its results are not part of the measurement.
+fix-room-free-slots
+change-shift-times
+trace-session-report

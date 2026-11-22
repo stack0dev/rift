@@ -8,7 +8,9 @@ type Run = record {
 }
 
 type Settings = record {
+  mode: Text
   tasks: Text
+  list: Option<Text>
   langs: List<Text>
   only: Option<Text>
   agent: Text
@@ -17,22 +19,43 @@ type Settings = record {
   timeout_seconds: I64
   out: Text
   rift_bin: Text
+  config_dir: Text
+  claude: Text
+  transcripts: Text
 }
 
 type Outcome = record {
   pass: Bool
+  counted: Bool
+  env_ok: Bool
   seconds: F64
+  model_seconds: F64
   cost_usd: F64
   turns: I64
+  tokens_in: I64
+  tokens_cache_write: I64
+  tokens_cache_read: I64
+  tokens_out: I64
   timed_out: Bool
+  guide_bytes: I64
   work: Text
+  transcript: Text
   note: Text
+  given: Json
+}
+
+/// What one run of Claude Code wrote, read from its stream of JSON lines.
+type Transcript = record {
+  init: Option<Map<Text, Json>>
+  result: Option<Map<Text, Json>>
+  usage_by_message: Map<Text, Json>
 }
 
 /// Runs agents on benchmark tasks and appends one JSON line per run:
-/// `rift run bench/harness -- --tasks bench/tasks --rift-bin DIR [--langs rift,ts]
-/// [--task NAME] [--agent claude] [--model sonnet] [--runs 1] [--timeout 900]
-/// [--out results.jsonl]`
+/// `rift run bench/harness -- --tasks bench/tasks --rift-bin DIR [--list FILE]
+/// [--langs rift,ts] [--task NAME] [--agent claude] [--config-dir DIR] [--model sonnet]
+/// [--runs 1] [--timeout 900] [--out results.jsonl] [--transcripts DIR]
+/// [--mode run] [--claude claude]`
 function main() -> Unit
 effects { io, fs, env, process, clock }
 {
@@ -42,7 +65,12 @@ effects { io, fs, env, process, clock }
       set_exit_status(2)
     }
     Ok(s) => {
-      match run_all(s) {
+      const done = match s.mode {
+        "check-env" => check_env(s)
+        "probe" => probe(s)
+        _ => run_all(s)
+      }
+      match done {
         Ok(lines) => {
           for line in lines {
             print(line)
@@ -57,8 +85,12 @@ effects { io, fs, env, process, clock }
   }
 }
 
+function usage() -> Text {
+  return "usage: harness --tasks DIR --rift-bin DIR [--list FILE] [--langs rift,ts] [--task NAME] [--agent claude|solution|none] [--config-dir DIR] [--model sonnet] [--runs N] [--timeout SECONDS] [--out FILE] [--transcripts DIR] [--mode run|check-env|probe] [--claude PROGRAM]"
+}
+
 function settings(args: List<Text>) -> Result<Settings, Text> {
-  var s = Settings { tasks: "", langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, out: "results.jsonl", rift_bin: "" }
+  var s = Settings { mode: "run", tasks: "", list: None, langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, out: "results.jsonl", rift_bin: "", config_dir: "", claude: "claude", transcripts: "target/bench/transcripts" }
   var i = 0
   while i < list_length<Text>(args) {
     if i + 1 >= list_length<Text>(args) {
@@ -66,7 +98,9 @@ function settings(args: List<Text>) -> Result<Settings, Text> {
     }
     const value = args[i + 1]
     match args[i] {
+      "--mode" => s = Settings { ..s, mode: value }
       "--tasks" => s = Settings { ..s, tasks: value }
+      "--list" => s = Settings { ..s, list: Some(value) }
       "--langs" => s = Settings { ..s, langs: text_split(value, ",") }
       "--task" => s = Settings { ..s, only: Some(value) }
       "--agent" => s = Settings { ..s, agent: value }
@@ -75,15 +109,25 @@ function settings(args: List<Text>) -> Result<Settings, Text> {
       "--timeout" => s = Settings { ..s, timeout_seconds: whole(value)? }
       "--out" => s = Settings { ..s, out: value }
       "--rift-bin" => s = Settings { ..s, rift_bin: value }
+      "--config-dir" => s = Settings { ..s, config_dir: without_slash(value) }
+      "--claude" => s = Settings { ..s, claude: value }
+      "--transcripts" => s = Settings { ..s, transcripts: without_slash(value) }
       other => return Err("unknown option `" + other + "`")
     }
     i = i + 2
   }
-  if s.tasks == "" || s.rift_bin == "" {
-    return Err("usage: harness --tasks DIR --rift-bin DIR [--langs rift,ts] [--task NAME] [--agent claude] [--model sonnet] [--runs N] [--timeout SECONDS] [--out FILE]")
+  if s.mode != "run" && s.mode != "check-env" && s.mode != "probe" {
+    return Err("the modes are `run`, `check-env`, which looks for anything a run of Claude Code would be given besides the task, and `probe`, which also starts Claude Code once and prints what it was given")
   }
-  if s.agent != "claude" && s.agent != "solution" {
-    return Err("the agents are `claude`, and `solution`, which copies in the reference solution to test the harness")
+  if s.agent != "claude" && s.agent != "solution" && s.agent != "none" {
+    return Err("the agents are `claude`, `solution`, which copies in the reference solution, and `none`, which changes nothing; the last two test the harness")
+  }
+  const needs_claude = s.mode != "run" || s.agent == "claude"
+  if needs_claude && s.config_dir == "" {
+    return Err("Claude Code runs need `--config-dir DIR`: a configuration folder of their own, which the owner logged in to once with `CLAUDE_CONFIG_DIR=DIR claude auth login`")
+  }
+  if s.mode == "run" && (s.tasks == "" || s.rift_bin == "") {
+    return Err(usage())
   }
   return Ok(s)
 }
@@ -100,25 +144,121 @@ function whole(text: Text) -> Result<I64, Text> {
   }
 }
 
-/// Runs every task, language, and repetition, and returns a summary per language.
-function run_all(s: Settings) -> Result<List<Text>, Text>
-effects { io, fs, env, process, clock }
+function without_slash(path: Text) -> Text {
+  if text_length(path) > 1 && text_ends_with(path, "/") {
+    return text_slice(path, 0, text_length(path) - 1)
+  }
+  return path
+}
+
+/// The tasks to run, in order: the names in the list file when there is one,
+/// otherwise every folder of the tasks folder that holds a `task.md`.
+function task_names(s: Settings) -> Result<List<Text>, Text>
+effects { fs }
 {
-  var runs: List<Run> = []
-  for task in dir_list(s.tasks)? {
-    const wanted = match_only(s.only, task)
-    if wanted && file_exists(s.tasks + "/" + task + "/task.md") {
-      for lang in s.langs {
-        if file_exists(s.tasks + "/" + task + "/" + lang) {
-          for i in list_range(1, s.runs + 1) {
-            runs = list_push<Run>(runs, Run { task: task, lang: lang, index: i })
+  var names: List<Text> = []
+  match s.list {
+    Some(file) => {
+      for line in text_split(file_read(file)?, "\n") {
+        const name = text_trim(line)
+        if name == "" || text_starts_with(name, "#") {
+          continue
+        }
+        if !file_exists(s.tasks + "/" + name + "/task.md") {
+          return Err("`" + file + "` names `" + name + "`, which is not a task in " + s.tasks)
+        }
+        names = list_push<Text>(names, name)
+      }
+    }
+    None => {
+      for name in dir_list(s.tasks)? {
+        if file_exists(s.tasks + "/" + name + "/task.md") {
+          names = list_push<Text>(names, name)
+        }
+      }
+    }
+  }
+  match s.only {
+    Some(only) => return Ok(list_filter<Text>(names, fn(name: Text) -> Bool { return name == only }))
+    None => return Ok(names)
+  }
+}
+
+/// The kind of a task: the part of its name before the first `-`.
+function task_kind(task: Text) -> Text {
+  match text_find(task, "-") {
+    Some(at) => return text_slice(task, 0, at)
+    None => return task
+  }
+}
+
+function run_key(agent: Text, model: Text, r: Run) -> Text {
+  return agent + "|" + model + "|" + r.task + "|" + r.lang + "|" + text_of_int(r.index)
+}
+
+/// The runs that the results file already holds and that count, so that a run of
+/// the harness that was stopped can be started again with the same command.
+function runs_done(out: Text) -> Map<Text, Bool>
+effects { fs }
+{
+  var done = map_empty<Text, Bool>()
+  if !file_exists(out) {
+    return done
+  }
+  match file_read(out) {
+    Err(_) => return done
+    Ok(text) => {
+      for line in text_split(text, "\n") {
+        match json_parse(line) {
+          Ok(Json.Object(f)) => {
+            if bool_of(map_get<Text, Json>(f, "counted")) {
+              const r = Run { task: text_of(map_get<Text, Json>(f, "task")), lang: text_of(map_get<Text, Json>(f, "lang")), index: int_of(map_get<Text, Json>(f, "run")) }
+              done = map_set<Text, Bool>(done, run_key(text_of(map_get<Text, Json>(f, "agent")), text_of(map_get<Text, Json>(f, "model")), r), true)
+            }
+          }
+          _ => {
           }
         }
       }
     }
   }
-  if list_length<Run>(runs) == 0 {
+  return done
+}
+
+/// Runs every repetition of every task in every language, and returns a summary per
+/// language. Repetition 1 of every task comes before repetition 2, and the languages
+/// take turns, so a run that is stopped early leaves the same number of runs of each.
+function run_all(s: Settings) -> Result<List<Text>, Text>
+effects { io, fs, env, process, clock }
+{
+  const names = task_names(s)?
+  const done = runs_done(s.out)
+  var runs: List<Run> = []
+  var skipped = 0
+  for i in list_range(1, s.runs + 1) {
+    for task in names {
+      for lang in s.langs {
+        const r = Run { task: task, lang: lang, index: i }
+        if map_has<Text, Bool>(done, run_key(s.agent, s.model, r)) {
+          skipped = skipped + 1
+        } else {
+          runs = list_push<Run>(runs, r)
+        }
+      }
+    }
+  }
+  if list_length<Run>(runs) == 0 && skipped == 0 {
     return Err("no tasks match")
+  }
+  // The environment is checked before the results file is made, so a harness that
+  // refuses to start leaves no results file.
+  if s.agent == "claude" && list_length<Run>(runs) > 0 {
+    refuse_unclean(s.config_dir, work_root())?
+  }
+  // A results file that cannot be written must stop the harness before a run is spent.
+  file_append(s.out, "")?
+  if skipped > 0 {
+    eprint(text_of_int(skipped) + " run(s) are in " + s.out + " already and are not run again")
   }
   var passed = map_empty<Text, I64>()
   var total = map_empty<Text, I64>()
@@ -129,6 +269,9 @@ effects { io, fs, env, process, clock }
     const o = run_one(s, r)?
     eprint("  " + (if o.pass { "pass" } else { "fail" }) + " in " + text_of_f64_fixed(o.seconds, 1) + " s" + (if o.note == "" { "" } else { ": " + o.note }))
     file_append(s.out, json_text(record_json(s, r, o)) + "\n")?
+    if !o.counted {
+      return Err("stopped at " + r.task + " in " + r.lang + " (" + text_of_int(r.index) + "): " + o.note + ". The run is in " + s.out + " with `counted` false. Start the harness again with the same command to go on from here.")
+    }
     total = map_set<Text, I64>(total, r.lang, map_get_or<Text, I64>(total, r.lang, 0) + 1)
     passed = map_set<Text, I64>(passed, r.lang, map_get_or<Text, I64>(passed, r.lang, 0) + (if o.pass { 1 } else { 0 }))
     seconds = map_set<Text, F64>(seconds, r.lang, map_get_or<Text, F64>(seconds, r.lang, 0.0) + o.seconds)
@@ -143,66 +286,70 @@ effects { io, fs, env, process, clock }
   return Ok(lines)
 }
 
-function match_only(only: Option<Text>, task: Text) -> Bool {
-  match only {
-    Some(name) => return name == task
-    None => return true
-  }
+/// An outcome with nothing measured.
+function no_outcome() -> Outcome {
+  return Outcome { pass: false, counted: true, env_ok: true, seconds: 0.0, model_seconds: 0.0, cost_usd: 0.0, turns: 0, tokens_in: 0, tokens_cache_write: 0, tokens_cache_read: 0, tokens_out: 0, timed_out: false, guide_bytes: 0, work: "", transcript: "", note: "", given: Json.Null }
 }
 
 /// Copies the starter to a new directory, runs the agent there, then adds the
-/// oracle and runs its check.
+/// oracle and runs its check. A task that has no starter in the language was not
+/// ported to it: the run fails without an agent.
 function run_one(s: Settings, r: Run) -> Result<Outcome, Text>
 effects { fs, env, process, clock }
 {
   const task_dir = s.tasks + "/" + r.task
-  const root = map_get_or<Text, Text>(env_map(), "TMPDIR", "/tmp")
-  const work = root + "/rift-bench/" + r.task + "-" + r.lang + "-" + text_of_int(r.index) + "-" + text_of_int(now_ms())
-  dir_create(work)?
+  if !file_exists(task_dir + "/" + r.lang) {
+    return Ok(Outcome { ..no_outcome(), note: "the task has no starter in " + r.lang })
+  }
+  const name = r.task + "-" + r.lang + "-" + text_of_int(r.index) + "-" + text_of_int(now_ms())
+  const work = work_root() + "/" + name
+  make_dir(work)?
   copy_into(task_dir + "/" + r.lang, work)?
-  const prompt = file_read(task_dir + "/task.md")? + "\n" + language_note(r.lang)
-  const path = s.rift_bin + ":" + map_get_or<Text, Text>(env_map(), "PATH", "/usr/bin:/bin")
+  const path = s.rift_bin + ":" + env_or("PATH", "/usr/bin:/bin")
   const started = now_ms()
-  const agent = if s.agent == "solution" {
-    copy_solution(task_dir + "/solution/" + r.lang, work)?
-  } else {
-    process_run_in(work, "env", list_concat<Text>(list_concat<Text>(["PATH=" + path, "timeout", text_of_int(s.timeout_seconds), "claude", "-p", prompt, "--output-format", "json", "--model", s.model, "--permission-mode", "acceptEdits", "--no-session-persistence"], system_prompt(s, r.lang)?), list_concat<Text>(["--allowedTools"], allowed_tools(r.lang))))?
+  var o = no_outcome()
+  match s.agent {
+    "solution" => copy_into(task_dir + "/solution/" + r.lang, work)?
+    "none" => {
+    }
+    _ => {
+      const guide_bytes = add_guide(s, r.lang, work)?
+      const prompt = file_read(task_dir + "/task.md")? + "\n" + language_note(r.lang)
+      const agent = run_claude(s, name, work, path, prompt, allowed_tools(r.lang))?
+      o = Outcome { ..agent, guide_bytes: guide_bytes }
+    }
   }
   const seconds = f64_of_int(now_ms() - started) / 1000.0
   copy_into(task_dir + "/oracle/" + r.lang, work)?
   const _ = process_run("cp", [task_dir + "/oracle/expected.txt", work + "/expected.txt"])?
   const checked = process_run_in(work, "env", ["PATH=" + path, "sh", "check.sh"])?
-  const report = agent_report(agent.stdout)
-  return Ok(Outcome { ..report, pass: checked.status == 0, seconds: seconds, timed_out: agent.status == 124, work: work })
+  return Ok(Outcome { ..o, pass: checked.status == 0, seconds: seconds, work: work })
 }
 
-/// The environment variables the harness reads, as a map.
-function env_map() -> Map<Text, Text>
+/// The folder that holds the work folders: `rift-bench` in the temporary directory.
+function work_root() -> Text
 effects { env }
 {
-  var m = map_empty<Text, Text>()
-  for name in ["TMPDIR", "PATH"] {
-    match env_get(name) {
-      Some(v) => m = map_set<Text, Text>(m, name, text_trim(v))
-      None => {
-      }
-    }
-  }
-  if map_has<Text, Text>(m, "TMPDIR") {
-    const t = map_get_or<Text, Text>(m, "TMPDIR", "/tmp")
-    if text_ends_with(t, "/") {
-      m = map_set<Text, Text>(m, "TMPDIR", text_slice(t, 0, text_length(t) - 1))
-    }
-  }
-  return m
+  return without_slash(text_trim(env_or("TMPDIR", "/tmp"))) + "/rift-bench"
 }
 
-/// The `solution` agent: copies the reference solution over the starter.
-function copy_solution(from: Text, to: Text) -> Result<ProcessOutput, Text>
+function env_or(name: Text, default: Text) -> Text
+effects { env }
+{
+  match env_get(name) {
+    Some(v) => return v
+    None => return default
+  }
+}
+
+function make_dir(path: Text) -> Result<Unit, Text>
 effects { process }
 {
-  copy_into(from, to)?
-  return Ok(ProcessOutput { status: 0, stdout: "{}", stderr: "" })
+  const out = process_run("mkdir", ["-p", path])?
+  if out.status != 0 {
+    return Err("cannot create " + path + ": " + out.stderr)
+  }
+  return Ok(())
 }
 
 function copy_into(from: Text, to: Text) -> Result<Unit, Text>
@@ -215,28 +362,36 @@ effects { process }
   return Ok(())
 }
 
-/// For Rift, the guide as an appended system prompt: the same text in every run, so
-/// it is prompt-cached after the first instead of read as a tool result each time.
-function system_prompt(s: Settings, lang: Text) -> Result<List<Text>, Text>
-effects { process }
+/// For Rift, writes the guide of the installed compiler to `guide.md` in the work
+/// folder and returns its size in bytes. Nothing is added for another language.
+function add_guide(s: Settings, lang: Text, work: Text) -> Result<I64, Text>
+effects { fs, process }
 {
   if lang != "rift" {
-    return Ok([])
+    return Ok(0)
   }
   const out = process_run(s.rift_bin + "/rift", ["guide"])?
   if out.status != 0 {
     return Err("cannot read the guide: " + out.stderr)
   }
-  return Ok(["--append-system-prompt", out.stdout])
+  file_write(work + "/guide.md", out.stdout)?
+  return Ok(bytes_length(bytes_of_text(out.stdout)))
 }
 
 function language_note(lang: Text) -> Text {
   match lang {
-    "rift" => return "The project is written in Rift, described by the guide in your instructions. Check the code with `rift check .`. Run a function with no parameters with `rift run . --entry module.function`."
+    "rift" => return "The project is written in Rift. `guide.md` in this folder is the reference for the language; read it first. The task above names files, commands, and identifiers as they are in the TypeScript version of the project, and its last paragraph gives the Rift ones. Check the code with `rift check .`. Run a function with no parameters with `rift run . --entry module.function`."
     _ => return "The project is strict TypeScript. Type-check it with `tsc -p .`. Run a file with `node --experimental-strip-types FILE.ts`."
   }
 }
 
+/// The built-in tools every run has, in each language.
+function tools() -> List<Text> {
+  return ["Read", "Edit", "Write", "Glob", "Grep", "Bash"]
+}
+
+/// What a run may do without asking: the file tools, and shell commands of the
+/// language's own tools only.
 function allowed_tools(lang: Text) -> List<Text> {
   const common = ["Read", "Edit", "Write", "Glob", "Grep"]
   match lang {
@@ -245,20 +400,475 @@ function allowed_tools(lang: Text) -> List<Text> {
   }
 }
 
-/// The cost, turns, and any error from Claude's JSON output.
-function agent_report(stdout: Text) -> Outcome {
-  const empty = Outcome { pass: false, seconds: 0.0, cost_usd: 0.0, turns: 0, timed_out: false, work: "", note: "" }
-  match json_parse(stdout) {
-    Ok(Json.Object(fields)) => {
-      var note = ""
-      match map_get<Text, Json>(fields, "is_error") {
-        Some(Json.Bool(true)) => note = "the agent stopped with an error"
-        _ => {
+/// The environment of a Claude Code run: the variables a program needs to start,
+/// the configuration folder of the runs, and nothing else of the caller's.
+function claude_env(s: Settings, path: Text) -> List<Text>
+effects { env }
+{
+  var vars = ["-i", "PATH=" + path, "CLAUDE_CONFIG_DIR=" + s.config_dir, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"]
+  for name in ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR"] {
+    match env_get(name) {
+      Some(v) => vars = list_push<Text>(vars, name + "=" + v)
+      None => {
+      }
+    }
+  }
+  return vars
+}
+
+/// Fails when a run of Claude Code in `work`, or in a folder inside it, would be
+/// given anything besides the task.
+function refuse_unclean(config_dir: Text, work: Text) -> Result<Unit, Text>
+effects { fs, env }
+{
+  const found = environment_problems(config_dir, work)
+  if list_length<Text>(found) > 0 {
+    return Err("the environment is not clean, so nothing was run:\n" + text_join(found, "\n"))
+  }
+  return Ok(())
+}
+
+/// Runs Claude Code in print mode in `work` and reads what it wrote. The stream is
+/// kept as a file in the transcripts folder. The run does not count when the
+/// environment is not clean or when Claude Code ended without a result for a reason
+/// other than the time limit.
+function run_claude(s: Settings, name: Text, work: Text, path: Text, prompt: Text, allowed: List<Text>) -> Result<Outcome, Text>
+effects { fs, env, process }
+{
+  refuse_unclean(s.config_dir, work)?
+  const flags = ["timeout", text_of_int(s.timeout_seconds), s.claude, "-p", prompt, "--output-format", "stream-json", "--verbose", "--model", s.model, "--permission-mode", "acceptEdits", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--tools", text_join(tools(), ","), "--allowedTools"]
+  const ran = process_run_in(work, "env", list_concat<Text>(claude_env(s, path), list_concat<Text>(flags, allowed)))?
+  make_dir(s.transcripts)?
+  const transcript = s.transcripts + "/" + name + ".jsonl"
+  file_write(transcript, ran.stdout)?
+  if ran.stderr != "" {
+    file_write(s.transcripts + "/" + name + ".stderr.txt", ran.stderr)?
+  }
+  const t = read_transcript(ran.stdout)
+  const measured = outcome_of(t)
+  const timed_out = ran.status == 124
+  const given_problems = problems_of_given(t.init)
+  var note = measured.note
+  var counted = true
+  if list_length<Text>(given_problems) > 0 {
+    counted = false
+    note = "the environment is not clean: " + text_join(given_problems, "; ")
+  } else if note != "" {
+    counted = false
+  } else if !timed_out {
+    match t.result {
+      Some(_) => {
+      }
+      None => {
+        counted = false
+        note = "Claude Code ended with status " + text_of_int(ran.status) + " and no result: " + text_slice(ran.stderr, 0, int_min(text_length(ran.stderr), 200))
+      }
+    }
+  }
+  return Ok(Outcome { ..measured, counted: counted, env_ok: list_length<Text>(given_problems) == 0, timed_out: timed_out, transcript: transcript, note: note })
+}
+
+/// Reads the stream of JSON lines of one run: the first event, which lists what the
+/// run was given, the result event, and the token counts of each message.
+function read_transcript(stdout: Text) -> Transcript {
+  var t = Transcript { init: None, result: None, usage_by_message: map_empty<Text, Json>() }
+  for line in text_split(stdout, "\n") {
+    match json_parse(line) {
+      Ok(Json.Object(f)) => {
+        match text_of(map_get<Text, Json>(f, "type")) {
+          "system" => {
+            if text_of(map_get<Text, Json>(f, "subtype")) == "init" {
+              t = Transcript { ..t, init: Some(f) }
+            }
+          }
+          "result" => t = Transcript { ..t, result: Some(f) }
+          "assistant" => {
+            match map_get<Text, Json>(f, "message") {
+              Some(Json.Object(m)) => {
+                match map_get<Text, Json>(m, "usage") {
+                  Some(usage) => t = Transcript { ..t, usage_by_message: map_set<Text, Json>(t.usage_by_message, text_of(map_get<Text, Json>(m, "id")), usage) }
+                  None => {
+                  }
+                }
+              }
+              _ => {
+              }
+            }
+          }
+          _ => {
+          }
         }
       }
-      return Outcome { ..empty, cost_usd: number_of(map_get<Text, Json>(fields, "total_cost_usd")), turns: int_of(map_get<Text, Json>(fields, "num_turns")), note: note }
+      _ => {
+      }
     }
-    _ => return Outcome { ..empty, note: "the agent's output is not JSON" }
+  }
+  return t
+}
+
+/// The time, turns, tokens, and cost of a run. They come from the result event. A
+/// run that was stopped at the time limit has none, and its tokens are the sum over
+/// its messages. `note` is set when Claude Code reports that the run ended in an
+/// error of its own, such as a refused request or a usage limit.
+function outcome_of(t: Transcript) -> Outcome {
+  const given = match t.init {
+    Some(init) => given_json(init)
+    None => Json.Null
+  }
+  match t.result {
+    Some(f) => {
+      const usage = object_of(map_get<Text, Json>(f, "usage"))
+      var note = ""
+      if bool_of(map_get<Text, Json>(f, "is_error")) {
+        const said = text_of(map_get<Text, Json>(f, "result"))
+        note = "Claude Code reported an error (" + text_of(map_get<Text, Json>(f, "subtype")) + "): " + text_slice(said, 0, int_min(text_length(said), 200))
+      }
+      return Outcome { ..no_outcome(), model_seconds: number_of(map_get<Text, Json>(f, "duration_api_ms")) / 1000.0, cost_usd: number_of(map_get<Text, Json>(f, "total_cost_usd")), turns: int_of(map_get<Text, Json>(f, "num_turns")), tokens_in: int_of(map_get<Text, Json>(usage, "input_tokens")), tokens_cache_write: int_of(map_get<Text, Json>(usage, "cache_creation_input_tokens")), tokens_cache_read: int_of(map_get<Text, Json>(usage, "cache_read_input_tokens")), tokens_out: int_of(map_get<Text, Json>(usage, "output_tokens")), note: note, given: given }
+    }
+    None => {
+      var o = Outcome { ..no_outcome(), given: given }
+      for id in map_keys<Text, Json>(t.usage_by_message) {
+        const usage = object_of(map_get<Text, Json>(t.usage_by_message, id))
+        o = Outcome { ..o, turns: o.turns + 1, tokens_in: o.tokens_in + int_of(map_get<Text, Json>(usage, "input_tokens")), tokens_cache_write: o.tokens_cache_write + int_of(map_get<Text, Json>(usage, "cache_creation_input_tokens")), tokens_cache_read: o.tokens_cache_read + int_of(map_get<Text, Json>(usage, "cache_read_input_tokens")), tokens_out: o.tokens_out + int_of(map_get<Text, Json>(usage, "output_tokens")) }
+      }
+      return o
+    }
+  }
+}
+
+/// The fields of the first event that say what the run was given.
+function given_names() -> List<Text> {
+  return ["claude_code_version", "model", "apiKeySource", "permissionMode", "output_style", "tools", "mcp_servers", "slash_commands", "skills", "agents", "plugins", "memory_paths"]
+}
+
+function given_json(init: Map<Text, Json>) -> Json {
+  var g = map_empty<Text, Json>()
+  for name in given_names() {
+    match map_get<Text, Json>(init, name) {
+      Some(v) => g = map_set<Text, Json>(g, name, v)
+      None => {
+      }
+    }
+  }
+  return Json.Object(g)
+}
+
+/// What the first event of a run shows that a clean run does not have: an MCP
+/// server, a plugin, a skill, an agent or a command of the user's, or a tool
+/// outside the list. A run without a first event cannot be shown to be clean.
+function problems_of_given(init: Option<Map<Text, Json>>) -> List<Text> {
+  match init {
+    None => return ["Claude Code did not say what the run was given (no `init` event)"]
+    Some(f) => {
+      var found: List<Text> = []
+      for name in ["mcp_servers", "plugins", "skills", "slash_commands"] {
+        const n = list_length<Json>(array_of(map_get<Text, Json>(f, name)))
+        if n > 0 {
+          found = list_push<Text>(found, "the run was given " + text_of_int(n) + " `" + name + "`: " + json_text(Json.Array(array_of(map_get<Text, Json>(f, name)))))
+        }
+      }
+      for tool in array_of(map_get<Text, Json>(f, "tools")) {
+        if !list_contains<Text>(tools(), text_of(Some(tool))) {
+          found = list_push<Text>(found, "the run was given the tool " + json_text(tool))
+        }
+      }
+      return found
+    }
+  }
+}
+
+/// Everything on disk that a run of Claude Code in `work` with the configuration
+/// folder `config_dir` would be given besides the task: instruction files, memory,
+/// MCP servers, skills, agents, commands, plugins, hooks, and settings that change
+/// what the model does. An empty list means none was found.
+function environment_problems(config_dir: Text, work: Text) -> List<Text>
+effects { fs, env }
+{
+  var found: List<Text> = []
+  if !file_exists(config_dir) {
+    return ["the configuration folder " + config_dir + " does not exist"]
+  }
+  match env_get("HOME") {
+    Some(home) => {
+      if config_dir == without_slash(home) + "/.claude" {
+        found = list_push<Text>(found, config_dir + " is the owner's own configuration folder")
+      }
+    }
+    None => {
+    }
+  }
+  for name in ["CLAUDE.md", "CLAUDE.local.md"] {
+    if file_exists(config_dir + "/" + name) {
+      found = list_push<Text>(found, "global instructions: " + config_dir + "/" + name)
+    }
+  }
+  for name in ["rules", "skills", "agents", "commands", "output-styles", "hooks", "workflows"] {
+    found = list_concat<Text>(found, entries_problem(config_dir + "/" + name))
+  }
+  found = list_concat<Text>(found, settings_problems(config_dir + "/settings.json"))
+  found = list_concat<Text>(found, settings_problems(config_dir + "/settings.local.json"))
+  found = list_concat<Text>(found, state_problems(config_dir + "/.claude.json"))
+  found = list_concat<Text>(found, plugin_problems(config_dir + "/plugins/installed_plugins.json"))
+  found = list_concat<Text>(found, memory_problems(config_dir, work))
+  for dir in ["/Library/Application Support/ClaudeCode", "/etc/claude-code"] {
+    for name in ["CLAUDE.md", "managed-settings.json", "managed-mcp.json"] {
+      if file_exists(dir + "/" + name) {
+        found = list_push<Text>(found, "managed by the machine, for every configuration folder: " + dir + "/" + name)
+      }
+    }
+  }
+  for dir in ancestors(work) {
+    for name in ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json", ".claude"] {
+      const path = (if dir == "/" { "" } else { dir }) + "/" + name
+      if file_exists(path) {
+        found = list_push<Text>(found, "visible from the work folder: " + path)
+      }
+    }
+  }
+  return found
+}
+
+/// `path` and every folder above it, up to `/`.
+function ancestors(path: Text) -> List<Text> {
+  var dirs: List<Text> = []
+  var parts = list_filter<Text>(text_split(path, "/"), fn(part: Text) -> Bool { return part != "" })
+  while list_length<Text>(parts) > 0 {
+    dirs = list_push<Text>(dirs, "/" + text_join(parts, "/"))
+    parts = list_slice<Text>(parts, 0, list_length<Text>(parts) - 1)
+  }
+  return list_push<Text>(dirs, "/")
+}
+
+/// A folder of the configuration folder that must hold nothing.
+function entries_problem(dir: Text) -> List<Text>
+effects { fs }
+{
+  match dir_list(dir) {
+    Ok(names) => {
+      if list_length<Text>(names) > 0 {
+        return [dir + " holds " + text_join(names, ", ")]
+      }
+      return []
+    }
+    Err(_) => return []
+  }
+}
+
+/// The settings that change what a run is given or does. Other settings, such as
+/// the theme, are allowed.
+function settings_problems(file: Text) -> List<Text>
+effects { fs }
+{
+  if !file_exists(file) {
+    return []
+  }
+  match file_read(file) {
+    Err(message) => return [message]
+    Ok(text) => {
+      match json_parse(text) {
+        Ok(Json.Object(f)) => {
+          var found: List<Text> = []
+          for name in ["hooks", "env", "permissions", "mcpServers", "enabledPlugins", "extraKnownMarketplaces", "enableAllProjectMcpServers", "enabledMcpjsonServers", "outputStyle", "model", "apiKeyHelper", "agent", "systemPrompt", "appendSystemPrompt", "autoMemoryEnabled", "effortLevel", "alwaysThinkingEnabled"] {
+            match map_get<Text, Json>(f, name) {
+              Some(v) => {
+                if !is_empty(v) {
+                  found = list_push<Text>(found, file + " sets `" + name + "`")
+                }
+              }
+              None => {
+              }
+            }
+          }
+          return found
+        }
+        _ => return [file + " is not a JSON object"]
+      }
+    }
+  }
+}
+
+/// MCP servers in the state file of the configuration folder, for every project or
+/// for one.
+function state_problems(file: Text) -> List<Text>
+effects { fs }
+{
+  if !file_exists(file) {
+    return []
+  }
+  match file_read(file) {
+    Err(message) => return [message]
+    Ok(text) => {
+      match json_parse(text) {
+        Ok(Json.Object(f)) => {
+          var found: List<Text> = []
+          if !is_empty(json_or_null(map_get<Text, Json>(f, "mcpServers"))) {
+            found = list_push<Text>(found, file + " has MCP servers")
+          }
+          const projects = object_of(map_get<Text, Json>(f, "projects"))
+          for project in map_keys<Text, Json>(projects) {
+            const p = object_of(map_get<Text, Json>(projects, project))
+            if !is_empty(json_or_null(map_get<Text, Json>(p, "mcpServers"))) {
+              found = list_push<Text>(found, file + " has MCP servers for " + project)
+            }
+          }
+          return found
+        }
+        _ => return [file + " is not a JSON object"]
+      }
+    }
+  }
+}
+
+function plugin_problems(file: Text) -> List<Text>
+effects { fs }
+{
+  if !file_exists(file) {
+    return []
+  }
+  match file_read(file) {
+    Err(message) => return [message]
+    Ok(text) => {
+      match json_parse(text) {
+        Ok(Json.Object(f)) => {
+          if !is_empty(json_or_null(map_get<Text, Json>(f, "plugins"))) {
+            return [file + " lists installed plugins"]
+          }
+          return []
+        }
+        _ => return [file + " is not a JSON object"]
+      }
+    }
+  }
+}
+
+/// Memory that Claude Code keeps for the work folder. It keeps memory per project in
+/// `projects/<the project's path with - for every other character>/memory`.
+function memory_problems(config_dir: Text, work: Text) -> List<Text>
+effects { fs }
+{
+  const parts = text_split(work, "/")
+  const slug = path_slug(parts[list_length<Text>(parts) - 1])
+  var found: List<Text> = []
+  match dir_list(config_dir + "/projects") {
+    Err(_) => return found
+    Ok(projects) => {
+      for project in projects {
+        if text_ends_with(project, slug) {
+          found = list_concat<Text>(found, entries_problem(config_dir + "/projects/" + project + "/memory"))
+        }
+      }
+    }
+  }
+  return found
+}
+
+function path_slug(name: Text) -> Text {
+  var codes: List<I64> = []
+  for code in text_codes(name) {
+    const keeps = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+    codes = list_push<I64>(codes, if keeps { code } else { 45 })
+  }
+  return text_of_codes(codes)
+}
+
+/// `--mode check-env`: looks for anything a run would be given besides the task,
+/// without starting Claude Code. It fails when it finds something.
+function check_env(s: Settings) -> Result<List<Text>, Text>
+effects { fs, env, process, clock }
+{
+  const work = work_root() + "/check-env-" + text_of_int(now_ms())
+  make_dir(work)?
+  const found = environment_problems(s.config_dir, work)
+  if list_length<Text>(found) > 0 {
+    return Err("the environment is not clean:\n" + text_join(found, "\n"))
+  }
+  return Ok(["configuration folder: " + s.config_dir, "work folder: " + work, "no instruction file, memory, MCP server, skill, agent, command, plugin, hook, or setting that changes a run was found"])
+}
+
+/// `--mode probe`: the check of `check-env`, then one small run of Claude Code with
+/// the flags of a measured run, in an empty folder. Prints what Claude Code says the
+/// run was given and what the model says it was given.
+function probe(s: Settings) -> Result<List<Text>, Text>
+effects { fs, env, process, clock }
+{
+  var lines = check_env(s)?
+  const name = "probe-" + text_of_int(now_ms())
+  const work = work_root() + "/" + name
+  make_dir(work)?
+  const path = s.rift_bin + ":" + env_or("PATH", "/usr/bin:/bin")
+  const prompt = "List, one per line, the name of every tool, MCP server, skill, and instruction or memory file you were given in this session, and say whether you were given any instructions besides this message and your built-in ones. Then write the word END. Use no tool."
+  const o = run_claude(s, name, work, path, prompt, allowed_tools("rift"))?
+  lines = list_push<Text>(lines, "transcript: " + o.transcript)
+  match o.given {
+    Json.Object(g) => {
+      for key in map_keys<Text, Json>(g) {
+        lines = list_push<Text>(lines, key + ": " + json_text(json_or_null(map_get<Text, Json>(g, key))))
+      }
+    }
+    _ => {
+    }
+  }
+  lines = list_push<Text>(lines, "tokens of the run with no task: " + text_of_int(o.tokens_in + o.tokens_cache_write + o.tokens_cache_read) + " in, " + text_of_int(o.tokens_out) + " out")
+  match file_read(o.transcript) {
+    Ok(text) => {
+      match read_transcript(text).result {
+        Some(f) => lines = list_push<Text>(lines, "the model's answer:\n" + text_of(map_get<Text, Json>(f, "result")))
+        None => {
+        }
+      }
+    }
+    Err(_) => {
+    }
+  }
+  if !o.counted {
+    return Err(text_join(lines, "\n") + "\n" + o.note)
+  }
+  return Ok(list_push<Text>(lines, "the run was given nothing besides the tools above"))
+}
+
+function is_empty(j: Json) -> Bool {
+  match j {
+    Json.Null => return true
+    Json.Bool(b) => return !b
+    Json.Text(t) => return t == ""
+    Json.Array(items) => return list_length<Json>(items) == 0
+    Json.Object(fields) => return map_size<Text, Json>(fields) == 0
+    _ => return false
+  }
+}
+
+function json_or_null(j: Option<Json>) -> Json {
+  match j {
+    Some(v) => return v
+    None => return Json.Null
+  }
+}
+
+function object_of(j: Option<Json>) -> Map<Text, Json> {
+  match j {
+    Some(Json.Object(fields)) => return fields
+    _ => return map_empty<Text, Json>()
+  }
+}
+
+function array_of(j: Option<Json>) -> List<Json> {
+  match j {
+    Some(Json.Array(items)) => return items
+    _ => return []
+  }
+}
+
+function text_of(j: Option<Json>) -> Text {
+  match j {
+    Some(Json.Text(t)) => return t
+    _ => return ""
+  }
+}
+
+function bool_of(j: Option<Json>) -> Bool {
+  match j {
+    Some(Json.Bool(b)) => return b
+    _ => return false
   }
 }
 
@@ -281,16 +891,27 @@ function int_of(j: Option<Json>) -> I64 {
 function record_json(s: Settings, r: Run, o: Outcome) -> Json {
   var f = map_empty<Text, Json>()
   f = map_set<Text, Json>(f, "task", Json.Text(r.task))
+  f = map_set<Text, Json>(f, "kind", Json.Text(task_kind(r.task)))
   f = map_set<Text, Json>(f, "lang", Json.Text(r.lang))
   f = map_set<Text, Json>(f, "run", Json.Int(r.index))
   f = map_set<Text, Json>(f, "agent", Json.Text(s.agent))
   f = map_set<Text, Json>(f, "model", Json.Text(s.model))
   f = map_set<Text, Json>(f, "pass", Json.Bool(o.pass))
+  f = map_set<Text, Json>(f, "counted", Json.Bool(o.counted))
+  f = map_set<Text, Json>(f, "env_ok", Json.Bool(o.env_ok))
   f = map_set<Text, Json>(f, "seconds", Json.Float(o.seconds))
-  f = map_set<Text, Json>(f, "cost_usd", Json.Float(o.cost_usd))
+  f = map_set<Text, Json>(f, "model_seconds", Json.Float(o.model_seconds))
   f = map_set<Text, Json>(f, "turns", Json.Int(o.turns))
+  f = map_set<Text, Json>(f, "tokens_in", Json.Int(o.tokens_in))
+  f = map_set<Text, Json>(f, "tokens_cache_write", Json.Int(o.tokens_cache_write))
+  f = map_set<Text, Json>(f, "tokens_cache_read", Json.Int(o.tokens_cache_read))
+  f = map_set<Text, Json>(f, "tokens_out", Json.Int(o.tokens_out))
+  f = map_set<Text, Json>(f, "cost_usd", Json.Float(o.cost_usd))
   f = map_set<Text, Json>(f, "timed_out", Json.Bool(o.timed_out))
+  f = map_set<Text, Json>(f, "guide_bytes", Json.Int(o.guide_bytes))
   f = map_set<Text, Json>(f, "note", Json.Text(o.note))
   f = map_set<Text, Json>(f, "work", Json.Text(o.work))
+  f = map_set<Text, Json>(f, "transcript", Json.Text(o.transcript))
+  f = map_set<Text, Json>(f, "given", o.given)
   return Json.Object(f)
 }

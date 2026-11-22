@@ -1,0 +1,15 @@
+module main
+import parking
+
+function at(day: I64, hour: I64, minute: I64) -> I64 {
+  return day * 1440 + hour * 60 + minute
+}
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  print(parking.receipt(parking.Ticket { entry: at(0, 9, 0), exit: at(0, 10, 10), validated: false, lost: false }))
+  print(parking.receipt(parking.Ticket { entry: at(0, 9, 0), exit: at(0, 12, 0), validated: true, lost: false }))
+  print(parking.receipt(parking.Ticket { entry: at(0, 22, 0), exit: at(1, 7, 0), validated: false, lost: false }))
+}

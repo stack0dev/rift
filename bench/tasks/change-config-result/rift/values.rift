@@ -1,0 +1,198 @@
+module values
+// Values in a configuration file.
+//
+//   "text"          a string; the escapes \" \\ and \n are allowed
+//   42  -7          a whole number
+//   true  false     a boolean
+//   [1, 2, 3]       a list of strings, numbers and booleans (no lists inside lists)
+
+type Scalar = union {
+  Text(Text)
+  Int(I64)
+  Bool(Bool)
+}
+
+type Value = union {
+  Scalar(Scalar)
+  List(List<Scalar>)
+}
+
+type ErrorCode = union {
+  BadValue
+  UnterminatedString
+  BadEscape
+  BadSection
+  DuplicateSection
+  NoSection
+  MissingEquals
+  BadKey
+  DuplicateKey
+  BadOverride
+  Missing
+  WrongType
+  OutOfRange
+}
+
+function code_text(code: ErrorCode) -> Text {
+  return match code {
+    ErrorCode.BadValue => "bad_value"
+    ErrorCode.UnterminatedString => "unterminated_string"
+    ErrorCode.BadEscape => "bad_escape"
+    ErrorCode.BadSection => "bad_section"
+    ErrorCode.DuplicateSection => "duplicate_section"
+    ErrorCode.NoSection => "no_section"
+    ErrorCode.MissingEquals => "missing_equals"
+    ErrorCode.BadKey => "bad_key"
+    ErrorCode.DuplicateKey => "duplicate_key"
+    ErrorCode.BadOverride => "bad_override"
+    ErrorCode.Missing => "missing"
+    ErrorCode.WrongType => "wrong_type"
+    ErrorCode.OutOfRange => "out_of_range"
+  }
+}
+
+/// Returned in Err for every problem in the input. `line` is the line of the configuration
+/// text the problem is on, or 0 when the problem is not on a line of that text.
+type ConfigError = record {
+  message: Text
+  code: ErrorCode
+  line: I64
+}
+
+function config_error(code: ErrorCode, line: I64) -> ConfigError {
+  return ConfigError { message: code_text(code) + " (line " + text_of_int(line) + ")", code: code, line: line }
+}
+
+function parse_string(text: Text, line: I64) -> Result<Text, ConfigError> {
+  const chars = text_chars(text)
+  const length = list_length<Text>(chars)
+  var result = ""
+  var i = 1
+  while i < length {
+    const ch = chars[i]
+    if ch == "\"" {
+      if i != length - 1 {
+        return Err(config_error(ErrorCode.BadValue, line))
+      }
+      return Ok(result)
+    }
+    if ch == "\\" {
+      if i + 1 >= length {
+        return Err(config_error(ErrorCode.UnterminatedString, line))
+      }
+      const next = chars[i + 1]
+      if next == "\"" || next == "\\" {
+        result = result + next
+      } else if next == "n" {
+        result = result + "\n"
+      } else {
+        return Err(config_error(ErrorCode.BadEscape, line))
+      }
+      i = i + 2
+      continue
+    }
+    result = result + ch
+    i = i + 1
+  }
+  return Err(config_error(ErrorCode.UnterminatedString, line))
+}
+
+/// Splits the inside of a list at the commas that are not inside a string.
+function split_list_items(inner: Text) -> List<Text> {
+  const chars = text_chars(inner)
+  const length = list_length<Text>(chars)
+  var items: List<Text> = []
+  var current = ""
+  var in_string = false
+  var i = 0
+  while i < length {
+    const ch = chars[i]
+    if in_string && ch == "\\" {
+      current = current + ch + (if i + 1 < length { chars[i + 1] } else { "" })
+      i = i + 2
+      continue
+    }
+    if ch == "\"" {
+      in_string = !in_string
+    }
+    if ch == "," && !in_string {
+      items = list_push<Text>(items, text_trim(current))
+      current = ""
+    } else {
+      current = current + ch
+    }
+    i = i + 1
+  }
+  items = list_push<Text>(items, text_trim(current))
+  return items
+}
+
+/// Whether the text is a whole number: an optional "-" and then digits only.
+function is_whole_number(text: Text) -> Bool {
+  const digits = if text_starts_with(text, "-") { text_slice(text, 1, text_length(text)) } else { text }
+  if digits == "" {
+    return false
+  }
+  for code in text_codes(digits) {
+    if code < 48 || code > 57 {
+      return false
+    }
+  }
+  return true
+}
+
+function parse_scalar(text: Text, line: I64) -> Result<Scalar, ConfigError> {
+  if text_starts_with(text, "\"") {
+    return Ok(Scalar.Text(parse_string(text, line)?))
+  }
+  if text == "true" {
+    return Ok(Scalar.Bool(true))
+  }
+  if text == "false" {
+    return Ok(Scalar.Bool(false))
+  }
+  if is_whole_number(text) {
+    match int_of_text(text) {
+      Some(number) => return Ok(Scalar.Int(number))
+      None => return Err(config_error(ErrorCode.BadValue, line))
+    }
+  }
+  return Err(config_error(ErrorCode.BadValue, line))
+}
+
+function parse_value(text: Text, line: I64) -> Result<Value, ConfigError> {
+  const trimmed = text_trim(text)
+  if text_starts_with(trimmed, "[") {
+    if !text_ends_with(trimmed, "]") {
+      return Err(config_error(ErrorCode.BadValue, line))
+    }
+    const inner = text_trim(text_slice(trimmed, 1, text_length(trimmed) - 1))
+    if inner == "" {
+      return Ok(Value.List([]))
+    }
+    var items: List<Scalar> = []
+    for item in split_list_items(inner) {
+      items = list_push<Scalar>(items, parse_scalar(item, line)?)
+    }
+    return Ok(Value.List(items))
+  }
+  return Ok(Value.Scalar(parse_scalar(trimmed, line)?))
+}
+
+function format_scalar(value: Scalar) -> Text {
+  match value {
+    Scalar.Text(text) => {
+      const escaped = text_replace(text_replace(text_replace(text, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n")
+      return "\"" + escaped + "\""
+    }
+    Scalar.Int(number) => return text_of_int(number)
+    Scalar.Bool(flag) => return if flag { "true" } else { "false" }
+  }
+}
+
+function format_value(value: Value) -> Text {
+  match value {
+    Value.List(items) => return "[" + text_join(list_map<Scalar, Text>(items, format_scalar), ", ") + "]"
+    Value.Scalar(scalar) => return format_scalar(scalar)
+  }
+}

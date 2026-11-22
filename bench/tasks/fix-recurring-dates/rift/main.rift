@@ -1,0 +1,40 @@
+module main
+import recurrence
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  match sample() {
+    Ok(_) => {}
+    Err(error) => {
+      eprint(error.message)
+      set_exit_status(1)
+    }
+  }
+}
+
+function dates_text(dates: List<recurrence.CalendarDate>) -> Text {
+  if list_length<recurrence.CalendarDate>(dates) == 0 {
+    return "none"
+  }
+  return text_join(list_map<recurrence.CalendarDate, Text>(dates, recurrence.format_date), " ")
+}
+
+function sample() -> Result<Unit, recurrence.DateError>
+effects { io }
+{
+  const rent = recurrence.parse_rule("monthly from 2024-01-31")?
+  const dates = recurrence.occurrences_between(rent, recurrence.parse_date("2024-01-01")?, recurrence.parse_date("2024-06-30")?)?
+  print("rent, first half of 2024: " + text_join(list_map<recurrence.CalendarDate, Text>(dates, recurrence.format_date), " "))
+
+  const march = recurrence.occurrences_between(rent, recurrence.parse_date("2024-03-01")?, recurrence.parse_date("2024-03-31")?)?
+  print("rent, March 2024: " + dates_text(march))
+
+  const next = recurrence.next_occurrence(recurrence.parse_rule("weekly from 2024-01-06 weekdays")?, recurrence.parse_date("2024-02-01")?)?
+  print("next weekly check: " + (match next {
+    Some(date) => recurrence.format_date(date)
+    None => "none"
+  }))
+  return Ok(())
+}

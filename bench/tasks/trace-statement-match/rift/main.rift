@@ -1,0 +1,27 @@
+module main
+// Reads book and bank lines from standard input and prints the reconciliation
+// report. The input and the rules are described in reconcile.rift, the report in
+// report.rift. Empty lines are ignored.
+//
+// Run: rift run . < failing-input.txt
+import reconcile
+import report
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  var reconciler = reconcile.new_reconciler()
+  var reading = true
+  while reading {
+    match read_line() {
+      Some(line) => {
+        if text_trim(line) != "" {
+          reconciler = reconcile.accept(reconciler, line)
+        }
+      }
+      None => reading = false
+    }
+  }
+  print(text_join(report.render_report(reconcile.finish(reconciler)?), "\n"))
+  return Ok(())
+}

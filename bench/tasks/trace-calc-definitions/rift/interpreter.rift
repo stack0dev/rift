@@ -1,0 +1,319 @@
+module interpreter
+// Runs statements of the calculator language.
+//
+//   let <name> = <expression>          sets a variable (again, if it exists)
+//   fn <name>(<parameters>) = <expression>   defines a function (again, if it exists)
+//   print <expression>                 prints a value
+//   unset <name>                       removes a variable
+//
+// Values are whole numbers. "/" divides and drops the fraction (7 / 2 is 3,
+// -7 / 2 is -3). "%" is the remainder of that division (-7 % 2 is -1). The
+// built-in functions are min(a, b), max(a, b) and abs(a).
+//
+// Rules
+//
+// 1. An expression in a let or a print may use the variables that exist at that
+//    moment and the functions defined at that moment. A name that is not a
+//    variable is unknown_name; a call to something that is not a function is
+//    unknown_function; a call with the wrong number of arguments is wrong_arity.
+// 2. A function is checked when it is defined, not when it is called. Its body
+//    may use its own parameters, the variables that exist at the moment of the
+//    definition, the built-in functions, and the functions defined before it.
+//    It may not call itself. Any other name, any other call, or a call with the
+//    wrong number of arguments refuses the definition with the same codes as in
+//    rule 1. Two parameters with the same name refuse it with
+//    duplicate_parameter.
+// 3. A definition that is refused defines nothing: if the name had an earlier
+//    definition, that one stays; if not, the name stays undefined.
+// 4. A function may not be defined again while the body of another function
+//    calls it (in_use), and a variable may not be unset while the body of a
+//    function uses it (in_use). A parameter of the same name does not count as
+//    a use of the variable. Unsetting a variable that does not exist is
+//    unknown_name.
+// 5. Rules 2 to 4 mean that a call of a defined function can fail in one way
+//    only: a division by zero (division_by_zero). The same goes for let and
+//    print. A statement that fails changes nothing and prints its error.
+// 6. A variable used in a function body is read when the function is called,
+//    so a later `let` of that variable changes what the function returns.
+// 7. A line that is not a statement is a syntax error.
+//
+// Every error is reported as "<line>: error <code>".
+
+import syntax
+
+type ErrorCode = union {
+  Syntax
+  UnknownName
+  UnknownFunction
+  WrongArity
+  DuplicateParameter
+  InUse
+  DivisionByZero
+}
+
+function code_text(code: ErrorCode) -> Text {
+  return match code {
+    ErrorCode.Syntax => "syntax"
+    ErrorCode.UnknownName => "unknown_name"
+    ErrorCode.UnknownFunction => "unknown_function"
+    ErrorCode.WrongArity => "wrong_arity"
+    ErrorCode.DuplicateParameter => "duplicate_parameter"
+    ErrorCode.InUse => "in_use"
+    ErrorCode.DivisionByZero => "division_by_zero"
+  }
+}
+
+type RunError = record {
+  code: ErrorCode
+}
+
+type Failure = union {
+  Run(RunError)
+  Internal(Text)
+}
+
+function run_error(code: ErrorCode) -> Failure {
+  return Failure.Run(RunError { code: code })
+}
+
+type FunctionDef = record {
+  name: Text
+  params: List<Text>
+  body: syntax.Expr
+}
+
+function builtin_arity() -> Map<Text, I64> {
+  var arity = map_empty<Text, I64>()
+  arity = map_set<Text, I64>(arity, "min", 2)
+  arity = map_set<Text, I64>(arity, "max", 2)
+  arity = map_set<Text, I64>(arity, "abs", 1)
+  return arity
+}
+
+/// Calls visit for every node of the expression.
+function walk<A>(expr: syntax.Expr, state: A, visit: fn(A, syntax.Expr) -> A) -> A {
+  var visited = visit(state, expr)
+  match expr {
+    syntax.Expr.Binary(_, left, right) => {
+      visited = walk<A>(left, visited, visit)
+      visited = walk<A>(right, visited, visit)
+    }
+    syntax.Expr.Call(_, args) => {
+      for arg in args {
+        visited = walk<A>(arg, visited, visit)
+      }
+    }
+    _ => {}
+  }
+  return visited
+}
+
+type Interpreter = record {
+  variables: Map<Text, I64>
+  functions: Map<Text, FunctionDef>
+}
+
+function new_interpreter() -> Interpreter {
+  return Interpreter { variables: map_empty<Text, I64>(), functions: map_empty<Text, FunctionDef>() }
+}
+
+/// Checks the names and calls of an expression (rules 1 and 2). `locals` are
+/// parameter names; `self` is the function being defined, if any.
+function check(interpreter: Interpreter, expr: syntax.Expr, locals: List<Text>, self: Option<Text>) -> Result<Unit, Failure> {
+  return walk<Result<Unit, Failure>>(expr, Ok(()), fn(state: Result<Unit, Failure>, node: syntax.Expr) -> Result<Unit, Failure> {
+    match state {
+      Err(_) => {
+        return state
+      }
+      Ok(_) => {}
+    }
+    match node {
+      syntax.Expr.Name(name) => {
+        if !list_contains<Text>(locals, name) && !map_has<Text, I64>(interpreter.variables, name) {
+          return Err(run_error(ErrorCode.UnknownName))
+        }
+      }
+      syntax.Expr.Call(name, args) => {
+        const builtin = map_get<Text, I64>(builtin_arity(), name)
+        const defined: Option<FunctionDef> = if self == Some(name) { None } else { map_get<Text, FunctionDef>(interpreter.functions, name) }
+        const arity = match builtin {
+          Some(count) => Some(count)
+          None => match defined {
+            Some(def) => Some(list_length<Text>(def.params))
+            None => None
+          }
+        }
+        match arity {
+          None => {
+            return Err(run_error(ErrorCode.UnknownFunction))
+          }
+          Some(count) => {
+            if count != list_length<syntax.Expr>(args) {
+              return Err(run_error(ErrorCode.WrongArity))
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+    return Ok(())
+  })
+}
+
+/// The variables (not parameters) that a function body reads.
+function variables_used_by(def: FunctionDef) -> Map<Text, Bool> {
+  return walk<Map<Text, Bool>>(def.body, map_empty<Text, Bool>(), fn(used: Map<Text, Bool>, node: syntax.Expr) -> Map<Text, Bool> {
+    match node {
+      syntax.Expr.Name(name) => {
+        if !list_contains<Text>(def.params, name) {
+          return map_set<Text, Bool>(used, name, true)
+        }
+      }
+      _ => {}
+    }
+    return used
+  })
+}
+
+function functions_called_by(def: FunctionDef) -> Map<Text, Bool> {
+  return walk<Map<Text, Bool>>(def.body, map_empty<Text, Bool>(), fn(called: Map<Text, Bool>, node: syntax.Expr) -> Map<Text, Bool> {
+    match node {
+      syntax.Expr.Call(name, _) => {
+        return map_set<Text, Bool>(called, name, true)
+      }
+      _ => {}
+    }
+    return called
+  })
+}
+
+function evaluate(interpreter: Interpreter, expr: syntax.Expr, locals: Map<Text, I64>) -> Result<I64, Failure> {
+  match expr {
+    syntax.Expr.Number(value) => {
+      return Ok(value)
+    }
+    syntax.Expr.Name(name) => {
+      match map_get<Text, I64>(locals, name) {
+        Some(value) => {
+          return Ok(value)
+        }
+        None => {
+          match map_get<Text, I64>(interpreter.variables, name) {
+            Some(value) => {
+              return Ok(value)
+            }
+            None => {
+              return Err(Failure.Internal("internal error: no value for \"" + name + "\""))
+            }
+          }
+        }
+      }
+    }
+    syntax.Expr.Negate(operand) => {
+      const value = evaluate(interpreter, operand, locals)?
+      return Ok(-value)
+    }
+    syntax.Expr.Binary(op, left_operand, right_operand) => {
+      const left = evaluate(interpreter, left_operand, locals)?
+      const right = evaluate(interpreter, right_operand, locals)?
+      match op {
+        "+" => {
+          return Ok(int_add_wrapping(left, right))
+        }
+        "-" => {
+          return Ok(int_sub_wrapping(left, right))
+        }
+        "*" => {
+          return Ok(int_mul_wrapping(left, right))
+        }
+        "/" | "%" => {
+          if right == 0 {
+            return Err(run_error(ErrorCode.DivisionByZero))
+          }
+          const quotient = left / right
+          return Ok(if op == "/" { quotient } else { left - quotient * right })
+        }
+        _ => {
+          return Err(Failure.Internal("internal error: unknown expression"))
+        }
+      }
+    }
+    syntax.Expr.Call(name, arg_exprs) => {
+      var args: List<I64> = []
+      for arg in arg_exprs {
+        args = list_push<I64>(args, evaluate(interpreter, arg, locals)?)
+      }
+      if name == "min" {
+        return Ok(int_min(args[0], args[1]))
+      }
+      if name == "max" {
+        return Ok(int_max(args[0], args[1]))
+      }
+      if name == "abs" {
+        return Ok(int_abs(args[0]))
+      }
+      match map_get<Text, FunctionDef>(interpreter.functions, name) {
+        None => {
+          return Err(Failure.Internal("internal error: no function \"" + name + "\""))
+        }
+        Some(def) => {
+          var frame = map_empty<Text, I64>()
+          for index in list_range(0, list_length<Text>(def.params)) {
+            frame = map_set<Text, I64>(frame, def.params[index], args[index])
+          }
+          return evaluate(interpreter, def.body, frame)
+        }
+      }
+    }
+  }
+}
+
+type RunResult = record {
+  interpreter: Interpreter
+  value: Option<I64>
+}
+
+/// Runs one statement. Returns the value to print, or None. Returns Err with
+/// a RunError for an error in the program being run.
+function run(interpreter: Interpreter, statement: syntax.Statement) -> Result<RunResult, Failure> {
+  match statement {
+    syntax.Statement.Let(name, expr) => {
+      check(interpreter, expr, [], None)?
+      const value = evaluate(interpreter, expr, map_empty<Text, I64>())?
+      return Ok(RunResult { interpreter: Interpreter { ..interpreter, variables: map_set<Text, I64>(interpreter.variables, name, value) }, value: None })
+    }
+    syntax.Statement.Print(expr) => {
+      check(interpreter, expr, [], None)?
+      const value = evaluate(interpreter, expr, map_empty<Text, I64>())?
+      return Ok(RunResult { interpreter: interpreter, value: Some(value) })
+    }
+    syntax.Statement.Fn(name, params, body) => {
+      var distinct = map_empty<Text, Bool>()
+      for param in params {
+        distinct = map_set<Text, Bool>(distinct, param, true)
+      }
+      if map_size<Text, Bool>(distinct) != list_length<Text>(params) {
+        return Err(run_error(ErrorCode.DuplicateParameter))
+      }
+      check(interpreter, body, params, Some(name))?
+      for other in map_values<Text, FunctionDef>(interpreter.functions) {
+        if other.name != name && map_has<Text, Bool>(functions_called_by(other), name) {
+          return Err(run_error(ErrorCode.InUse))
+        }
+      }
+      const def = FunctionDef { name: name, params: params, body: body }
+      return Ok(RunResult { interpreter: Interpreter { ..interpreter, functions: map_set<Text, FunctionDef>(interpreter.functions, name, def) }, value: None })
+    }
+    syntax.Statement.Unset(name) => {
+      if !map_has<Text, I64>(interpreter.variables, name) {
+        return Err(run_error(ErrorCode.UnknownName))
+      }
+      for def in map_values<Text, FunctionDef>(interpreter.functions) {
+        if map_has<Text, Bool>(variables_used_by(def), name) {
+          return Err(run_error(ErrorCode.InUse))
+        }
+      }
+      return Ok(RunResult { interpreter: Interpreter { ..interpreter, variables: map_remove<Text, I64>(interpreter.variables, name) }, value: None })
+    }
+  }
+}

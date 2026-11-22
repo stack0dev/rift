@@ -1,0 +1,1229 @@
+7: refused bad_command
+9: c4 = 40
+12: c4 = -6
+13: refused unknown_cell
+15: refused unknown_cell
+16: c4 = -6
+17: refused bad_command
+19: refused bad_command
+22: c6 = 15
+23: c6 = 15
+25: refused bad_command
+26: refused cycle
+28: c4 = -28
+29: audit ok 7
+30: audit ok 7
+32: c3 = 8
+35: c9 = 46
+37: refused unknown_cell
+38: audit ok 9
+45: c3 = 8
+59: c10 = -7
+60: c2 = 3
+62: c6 = 36
+63: refused bad_command
+65: c12 = 26
+68: c20 = 44
+69: refused cycle
+76: c5 = -33
+79: audit ok 21
+85: c19 = 26
+86: refused bad_command
+92: c10 = -14
+93: c3 = 0
+95: c10 = -14
+98: c19 = -7
+100: audit ok 28
+101: refused unknown_cell
+104: c23 = 55
+105: refused unknown_cell
+106: refused bad_command
+110: c8 = 298
+111: refused unknown_cell
+113: refused unknown_cell
+115: c16 = 287
+117: c29 = 60
+119: audit ok 30
+121: refused bad_command
+129: c19 = 33
+130: c6 = -22
+133: c28 = 6
+134: audit ok 34
+139: c17 = -27
+142: c22 = -104
+143: c20 = 68
+147: c12 = 3
+149: refused unknown_cell
+151: c43 = -137
+153: refused bad_command
+154: refused cycle
+161: audit ok 45
+166: c2 = 60
+170: refused bad_command
+171: c13 = -10
+172: refused bad_command
+173: c37 = -22
+174: refused cycle
+177: refused bad_command
+182: refused bad_command
+183: c17 = -16
+185: c33 = 31
+189: c5 = -5
+190: c19 = -22
+191: refused cycle
+192: c41 = 6
+193: c16 = -21
+194: c53 = 25
+195: refused unknown_cell
+196: audit ok 50
+198: c31 = -22
+199: c18 = -3
+200: refused bad_command
+204: c23 = -5
+205: c11 = -9
+207: audit ok 51
+210: c54 = -29
+211: c42 = -36
+213: c40 = -126
+215: c43 = 10
+216: c3 = -25
+219: c41 = 6
+224: c60 = 13
+225: c60 = 13
+226: refused bad_command
+227: audit ok 56
+229: c62 = -59
+231: c4 = -34
+233: refused cycle
+237: audit ok 59
+243: audit ok 62
+246: c4 = -34
+247: c9 = -16
+250: c36 = -5
+254: refused cycle
+258: refused cycle
+261: refused cycle
+264: refused bad_command
+265: c17 = -34
+267: c47 = 107
+270: refused bad_command
+271: c73 = 22
+272: c35 = -52
+273: c36 = -5
+274: c1 = -25
+275: c73 = 22
+277: c16 = -435
+289: c16 = -435
+290: c41 = -39
+293: c17 = -34
+294: c72 = -325
+295: refused cycle
+296: refused bad_command
+298: c14 = -407
+299: refused cycle
+300: c67 = -3
+301: c2 = -33
+302: c57 = -4
+303: c35 = -52
+306: c43 = -65
+308: c61 = 0
+319: c82 = -46
+320: audit ok 78
+321: c79 = 6
+325: c23 = -5
+326: c45 = -39
+327: c9 = -25
+329: c25 = -31
+331: refused unknown_cell
+335: c68 = 37
+336: audit ok 83
+337: c40 = -34
+341: c83 = 27
+342: refused unknown_cell
+345: c92 = 53
+350: c6 = 22
+351: audit ok 87
+353: c48 = 25
+356: refused bad_command
+362: refused unknown_cell
+364: refused bad_command
+368: c21 = 26
+371: c64 = 24
+373: c53 = 32
+375: c41 = -39
+376: c13 = -36
+378: refused unknown_cell
+381: c61 = 0
+382: c82 = 73
+384: c20 = 42
+387: refused cycle
+388: refused cycle
+391: c35 = 21
+392: c3 = -63
+393: refused cycle
+395: refused bad_command
+397: c22 = 35
+403: c64 = 24
+405: c46 = 35
+406: audit ok 95
+414: refused unknown_cell
+416: audit ok 99
+417: c10 = -34
+419: c80 = -62
+426: c96 = 49
+427: c57 = 4
+428: audit ok 100
+429: refused bad_command
+430: audit ok 100
+431: audit ok 100
+432: c96 = 49
+433: c56 = -10
+434: c63 = -10
+436: c105 = -60
+442: refused unknown_cell
+443: c28 = 28
+450: c16 = -99
+454: refused cycle
+455: c92 = 1
+457: c27 = -38
+461: c19 = 36
+465: c78 = -36
+468: c9 = -25
+472: c110 = 74
+478: c86 = -68
+479: c9 = -25
+480: c35 = 71
+481: c73 = 68
+484: refused cycle
+486: c85 = -17
+487: refused cycle
+489: c61 = 0
+490: c22 = 57
+494: c28 = 37
+496: audit ok 116
+497: refused bad_command
+500: c122 = -88
+501: c103 = 18
+502: refused bad_command
+503: c39 = -14
+504: c8 = 230
+505: c71 = 50
+506: c112 = -32
+507: c108 = 396
+508: c98 = 219
+511: c51 = 3
+512: c43 = 18
+513: refused unknown_cell
+514: c23 = 27
+515: c64 = 56
+519: c100 = -18
+523: c11 = -149
+524: c27 = -38
+534: c43 = 18
+535: c78 = -32
+544: c9 = -25
+545: c50 = 31
+547: audit ok 128
+553: c124 = -32
+555: refused bad_command
+563: c76 = 38
+564: c61 = 0
+567: c64 = 36
+569: c56 = -10
+573: c140 = -17
+574: c29 = 189
+575: c35 = 20
+578: refused unknown_cell
+580: refused unknown_cell
+581: refused unknown_cell
+586: c61 = 0
+591: refused unknown_cell
+592: refused unknown_cell
+600: c13 = -23
+603: c77 = 33
+605: c86 = -96
+607: c48 = -39
+610: refused cycle
+611: audit ok 139
+613: refused cycle
+615: c143 = 41
+618: refused cycle
+622: c78 = -32
+623: refused cycle
+624: c61 = 0
+626: c41 = -1
+628: c141 = 172
+629: c86 = -96
+631: refused bad_command
+635: c38 = 7
+636: c65 = 49
+639: audit ok 142
+640: c118 = 41
+641: refused cycle
+645: refused bad_command
+647: audit ok 143
+649: c60 = -25
+650: c60 = -25
+653: c81 = 89
+656: refused unknown_cell
+658: c3 = -202
+660: c53 = -36
+670: c125 = 28
+671: c24 = -32
+672: audit ok 149
+674: audit ok 149
+676: c136 = -145
+678: c153 = 303
+680: c88 = 29
+682: refused unknown_cell
+684: c58 = -35
+686: c91 = -22
+687: audit ok 152
+688: c136 = -123
+690: audit ok 153
+693: refused bad_command
+696: c54 = 59
+697: refused cycle
+698: refused bad_command
+702: c13 = -23
+709: audit ok 156
+710: refused unknown_cell
+712: audit ok 156
+713: refused cycle
+716: c21 = 144
+718: c50 = 31
+721: c128 = 18
+722: refused unknown_cell
+724: c149 = 23
+726: c65 = 55
+729: c6 = 132
+730: c133 = -2016
+731: c87 = 30
+733: c145 = -6
+734: c109 = 37
+736: refused unknown_cell
+737: c78 = -14
+740: c130 = 3
+742: refused unknown_cell
+747: c114 = -12
+748: refused cycle
+749: c151 = 10
+752: c98 = 116
+753: c103 = 45
+754: c136 = -22
+757: audit ok 163
+759: refused cycle
+760: refused unknown_cell
+762: c70 = 25
+765: audit ok 164
+769: c92 = 86
+770: c23 = 10
+776: refused bad_command
+779: refused unknown_cell
+780: c157 = 86
+781: c54 = 47
+782: c8 = 54
+783: c162 = 19
+784: refused unknown_cell
+785: audit ok 166
+786: refused bad_command
+790: c65 = 55
+791: refused unknown_cell
+795: refused unknown_cell
+796: c1 = 127
+797: refused cycle
+798: refused unknown_cell
+799: refused bad_command
+801: c151 = 10
+802: refused bad_command
+807: c64 = 61
+808: refused bad_command
+809: c17 = 50
+811: c17 = 50
+819: c121 = 5
+821: audit ok 174
+823: c1 = 107
+828: c187 = 86
+831: refused unknown_cell
+834: c105 = 41
+835: c184 = -1
+836: c54 = 47
+838: refused unknown_cell
+842: c112 = -14
+844: audit ok 177
+847: c12 = 127
+851: c59 = 277
+855: audit ok 178
+859: c36 = -32
+863: audit ok 181
+865: c29 = 52
+866: c110 = 7
+872: audit ok 185
+873: audit ok 185
+875: c168 = 3
+877: c100 = 41
+879: refused unknown_cell
+885: c170 = -11
+887: c127 = 125
+891: refused unknown_cell
+892: c75 = 44
+894: c125 = 21
+899: c112 = 14
+901: audit ok 193
+904: c39 = 42
+911: c113 = 85
+914: c174 = 4
+916: c31 = -5
+918: c17 = 50
+919: c63 = -39
+920: refused bad_command
+924: c37 = 118
+925: c158 = 25
+927: refused cycle
+929: c153 = 574
+930: refused bad_command
+931: c18 = -25
+934: c47 = 212
+935: refused cycle
+938: c167 = 8800
+942: c67 = 19
+943: c146 = -51
+945: refused unknown_cell
+946: refused cycle
+949: refused unknown_cell
+950: audit ok 200
+956: audit ok 202
+960: refused cycle
+963: audit ok 204
+965: c212 = -46
+968: refused unknown_cell
+969: audit ok 206
+972: refused unknown_cell
+973: c114 = -12
+975: refused bad_command
+978: c10 = 181
+981: c167 = 8800
+982: c167 = 8800
+990: c77 = 155
+992: c222 = -39
+994: refused bad_command
+995: refused unknown_cell
+996: c54 = 143
+1002: c48 = 3
+1008: c29 = 27
+1009: audit ok 216
+1010: c147 = 71
+1017: refused unknown_cell
+1025: refused unknown_cell
+1028: c182 = 0
+1029: c139 = 37
+1032: c208 = -16
+1034: audit ok 226
+1035: c42 = 12
+1039: c63 = -39
+1041: refused bad_command
+1047: c200 = -8
+1052: audit ok 230
+1053: audit ok 230
+1056: audit ok 230
+1057: c19 = -38
+1058: c205 = 14
+1060: c35 = 125
+1061: refused unknown_cell
+1067: c73 = 41
+1068: c156 = 83
+1069: refused unknown_cell
+1072: refused unknown_cell
+1074: c154 = 21
+1075: c155 = 276
+1077: c185 = 95
+1078: c105 = 6
+1079: c18 = -34
+1080: c73 = 41
+1081: c166 = 17
+1085: c195 = -21
+1086: c200 = -26
+1089: c229 = 51
+1090: c20 = -11
+1092: c151 = 29
+1094: audit ok 237
+1096: refused unknown_cell
+1097: refused bad_command
+1099: c102 = 14
+1100: refused cycle
+1103: refused unknown_cell
+1104: c99 = 33
+1106: c195 = -21
+1107: c241 = 20
+1109: c253 = 0
+1110: c250 = 23
+1114: c241 = 20
+1115: c46 = 13
+1123: c10 = 152
+1126: c20 = -11
+1127: c13 = 36
+1128: c35 = 125
+1130: refused bad_command
+1131: c139 = 37
+1136: c56 = 206
+1138: c31 = -5
+1139: audit ok 250
+1140: c250 = 23
+1141: audit ok 250
+1142: c254 = 56
+1143: refused cycle
+1145: c143 = 17
+1153: refused unknown_cell
+1154: c214 = 71
+1156: c256 = 46
+1157: c35 = 125
+1158: c62 = 42
+1161: refused unknown_cell
+1162: refused cycle
+1164: c249 = 54
+1168: c69 = 56
+1169: refused bad_command
+1171: refused cycle
+1172: c153 = 236
+1177: c245 = 47
+1180: refused bad_command
+1181: c26 = 9
+1184: refused cycle
+1188: c229 = 51
+1189: c24 = -40
+1190: refused cycle
+1191: c175 = -144
+1192: c62 = 42
+1193: c46 = 13
+1195: c178 = 241
+1197: audit ok 259
+1198: refused bad_command
+1199: audit ok 259
+1201: c240 = 38
+1205: c265 = -23
+1207: c78 = -15
+1213: refused cycle
+1214: audit ok 261
+1215: c109 = 2
+1217: refused unknown_cell
+1219: c235 = -10
+1223: c86 = -4
+1224: audit ok 262
+1225: c193 = 71
+1226: refused bad_command
+1227: c25 = 7945
+1229: c44 = 2
+1232: c222 = -39
+1242: refused cycle
+1247: c235 = -10
+1248: refused bad_command
+1253: c58 = 40
+1254: audit ok 266
+1256: c206 = 88
+1258: c271 = 13
+1259: c134 = 10
+1269: audit ok 268
+1271: c230 = 44
+1272: c138 = -24
+1277: c178 = 142
+1279: c291 = 223
+1281: audit ok 272
+1285: c154 = 21
+1288: c156 = -25
+1289: refused unknown_cell
+1291: c95 = 14
+1292: c46 = 13
+1294: refused bad_command
+1297: refused bad_command
+1298: refused cycle
+1303: c41 = 10
+1304: refused cycle
+1307: refused bad_command
+1312: refused bad_command
+1313: c248 = 10
+1315: c36 = -32
+1316: c28 = -26
+1319: refused cycle
+1320: c65 = 55
+1321: c61 = -23
+1326: c247 = 1720
+1333: c281 = 9
+1335: c285 = -32
+1338: c203 = 7
+1340: c140 = -19
+1343: c248 = 10
+1345: refused unknown_cell
+1346: audit ok 285
+1347: c187 = 103
+1349: c155 = 75
+1353: c106 = 26
+1355: c89 = 52
+1357: c112 = -15
+1360: c271 = 59
+1361: c248 = 10
+1362: audit ok 287
+1363: c207 = 27
+1367: refused bad_command
+1371: c250 = 23
+1372: c151 = 29
+1373: c8 = 4
+1376: c184 = 15
+1378: c22 = 55
+1379: refused unknown_cell
+1380: c46 = 13
+1382: c26 = 59
+1383: c59 = 52
+1385: c199 = 24
+1389: c241 = 20
+1395: audit ok 295
+1397: refused bad_command
+1398: c175 = -281
+1401: c306 = 10
+1405: refused bad_command
+1408: c185 = 10
+1409: c75 = -2
+1410: c270 = 368
+1412: refused cycle
+1413: c115 = 16
+1415: c74 = -9
+1416: c33 = 4
+1417: c209 = -158
+1422: c40 = 11
+1423: refused bad_command
+1424: c134 = 10
+1428: c41 = 10
+1434: refused cycle
+1438: refused unknown_cell
+1440: audit ok 303
+1441: refused unknown_cell
+1442: audit ok 303
+1444: c295 = -92
+1445: refused unknown_cell
+1447: c174 = 28
+1448: refused bad_command
+1449: refused unknown_cell
+1450: refused bad_command
+1453: refused cycle
+1456: c163 = 23
+1459: c229 = -7
+1461: refused unknown_cell
+1464: c109 = 30
+1465: c269 = 3
+1467: c92 = 6
+1468: refused cycle
+1471: refused unknown_cell
+1476: c256 = -33
+1477: c152 = 2
+1479: c315 = 33
+1481: c175 = -301
+1482: refused unknown_cell
+1486: c213 = 26
+1488: c49 = 188
+1489: refused cycle
+1492: c160 = 56
+1494: c106 = 62
+1496: refused unknown_cell
+1500: c53 = -37
+1501: refused unknown_cell
+1502: audit ok 309
+1505: c94 = 1
+1506: refused unknown_cell
+1507: refused unknown_cell
+1511: refused cycle
+1513: c82 = 75
+1514: c315 = 33
+1515: c214 = 98
+1516: c317 = -39
+1517: c110 = 35
+1518: c62 = 42
+1519: c153 = 107
+1523: audit ok 311
+1524: c146 = -51
+1528: refused bad_command
+1529: refused bad_command
+1532: refused unknown_cell
+1533: c163 = 38
+1535: c226 = -79
+1539: refused cycle
+1540: audit ok 312
+1541: refused unknown_cell
+1542: c328 = 60
+1543: refused unknown_cell
+1544: refused unknown_cell
+1547: audit ok 312
+1548: c322 = 29
+1549: c152 = 2
+1552: c50 = 14600
+1556: c128 = -14
+1557: refused unknown_cell
+1558: c201 = -6
+1563: audit ok 316
+1574: c208 = 260
+1575: refused cycle
+1578: c195 = 18
+1579: c96 = 260
+1580: c113 = 84
+1582: c74 = 27
+1584: c255 = 69
+1586: audit ok 319
+1587: refused unknown_cell
+1590: c61 = 36
+1593: refused cycle
+1594: audit ok 320
+1596: c74 = 27
+1597: c163 = 38
+1598: c74 = 27
+1600: refused unknown_cell
+1605: c125 = 45
+1608: c225 = -27
+1610: c69 = 49
+1612: c234 = 25
+1617: c28 = -19
+1618: c1 = 131
+1619: c80 = 28
+1620: c265 = 36
+1621: c250 = 14609
+1622: refused unknown_cell
+1625: c120 = 14628
+1629: c64 = 56
+1630: refused bad_command
+1631: audit ok 326
+1636: audit ok 327
+1639: audit ok 328
+1641: refused bad_command
+1644: c259 = 17
+1648: refused bad_command
+1650: c238 = 51
+1652: c220 = 31
+1653: refused cycle
+1654: c60 = 26
+1655: c133 = 115
+1656: c147 = 17
+1659: refused bad_command
+1660: c206 = 120
+1661: c122 = 14616
+1662: c122 = 14616
+1665: refused bad_command
+1667: refused cycle
+1669: refused bad_command
+1673: c54 = 65
+1679: c47 = 96
+1681: refused bad_command
+1682: refused bad_command
+1683: refused bad_command
+1685: c100 = 54
+1687: c156 = -33
+1688: c315 = -23
+1689: refused bad_command
+1690: c53 = -37
+1693: refused cycle
+1694: audit ok 337
+1696: refused bad_command
+1697: refused bad_command
+1699: refused unknown_cell
+1701: c144 = 14615
+1702: c336 = 14912
+1703: refused bad_command
+1708: c63 = -31
+1714: refused unknown_cell
+1716: refused unknown_cell
+1717: c250 = 15492
+1718: refused unknown_cell
+1719: refused unknown_cell
+1720: c192 = 43
+1723: refused unknown_cell
+1726: c197 = 49
+1728: audit ok 342
+1732: refused bad_command
+1733: c191 = -33
+1736: c28 = -19
+1737: audit ok 343
+1738: c101 = 2
+1740: refused cycle
+1741: audit ok 343
+1742: refused cycle
+1745: c85 = 28
+1746: c209 = 17
+1749: refused unknown_cell
+1750: c6 = 21
+1751: c181 = -6
+1752: c49 = 224
+1753: c151 = 29
+1754: refused bad_command
+1761: c1 = 71
+1765: c111 = 19
+1767: c12 = 240
+1770: c288 = 285
+1771: refused cycle
+1774: refused unknown_cell
+1776: refused cycle
+1780: refused unknown_cell
+1781: c170 = -24
+1782: refused bad_command
+1783: c128 = -14
+1785: c336 = 304
+1788: audit ok 351
+1794: c50 = 14150
+1796: audit ok 352
+1807: refused unknown_cell
+1808: c375 = -6
+1815: c344 = 17
+1818: refused cycle
+1820: c11 = 29
+1822: refused bad_command
+1825: refused cycle
+1831: c337 = 133
+1833: c204 = -3
+1837: refused unknown_cell
+1838: c170 = -24
+1846: c73 = -3
+1849: refused unknown_cell
+1852: c154 = 44
+1853: c125 = 53
+1855: c163 = 38
+1859: refused cycle
+1860: c8 = 16
+1861: c160 = 28
+1862: c53 = 18
+1865: c151 = 29
+1867: refused cycle
+1869: audit ok 363
+1870: refused bad_command
+1871: c307 = 10
+1874: c184 = -5
+1875: c146 = -51
+1880: refused bad_command
+1884: c179 = -69
+1885: c179 = -69
+1888: c281 = 99
+1889: refused unknown_cell
+1894: audit ok 369
+1896: c256 = -8
+1897: c159 = 544
+1899: audit ok 370
+1902: c57 = -28
+1906: refused unknown_cell
+1907: c44 = 2
+1908: audit ok 373
+1912: c273 = 27
+1915: c248 = 57
+1916: refused unknown_cell
+1917: audit ok 374
+1918: c392 = -21
+1919: c46 = 9
+1920: c405 = 24
+1922: c325 = -51
+1926: c396 = -2
+1928: c395 = 47
+1932: refused cycle
+1937: c83 = 93
+1941: refused bad_command
+1943: c94 = 1
+1944: refused unknown_cell
+1945: c97 = -24
+1950: refused cycle
+1951: c56 = 63
+1953: refused unknown_cell
+1954: c13 = -3
+1955: c59 = 15
+1956: refused cycle
+1957: c324 = 10
+1958: audit ok 383
+1959: refused cycle
+1965: c266 = -34
+1977: refused unknown_cell
+1978: c411 = 57
+1980: refused bad_command
+1982: refused bad_command
+1985: refused cycle
+1986: c422 = 4
+1987: audit ok 390
+1988: refused cycle
+1989: c277 = -11
+1992: refused unknown_cell
+2000: refused cycle
+2003: c17 = -4
+2005: refused unknown_cell
+2008: c156 = 37
+2013: c270 = 79
+2018: refused unknown_cell
+2020: refused bad_command
+2022: refused unknown_cell
+2023: c107 = 26
+2025: c368 = -22
+2031: refused bad_command
+2032: c57 = -28
+2040: c387 = 11968
+2042: c6 = -36
+2043: c302 = 12322
+2048: c328 = -53
+2054: c287 = 55
+2059: refused unknown_cell
+2062: refused bad_command
+2063: c289 = 204
+2064: audit ok 408
+2066: refused unknown_cell
+2068: c371 = 0
+2073: c228 = -21
+2074: c128 = 25712
+2076: refused cycle
+2077: c12 = -181
+2080: c133 = -50
+2081: c86 = 26
+2082: refused cycle
+2084: c377 = -36
+2091: c386 = 68
+2092: c162 = 49
+2096: c72 = -43
+2099: c205 = 31
+2103: refused unknown_cell
+2104: c79 = 59
+2105: c136 = -222
+2109: refused cycle
+2113: c1 = -165
+2115: refused cycle
+2117: c49 = 44
+2118: refused unknown_cell
+2124: refused bad_command
+2125: c108 = 181
+2127: c141 = 64
+2128: c148 = 13
+2129: c84 = -14
+2138: c324 = -240
+2139: audit ok 424
+2140: refused cycle
+2146: refused unknown_cell
+2149: c233 = 60
+2152: refused unknown_cell
+2153: refused bad_command
+2154: c246 = -72
+2157: c399 = 84
+2160: refused unknown_cell
+2162: c58 = 40
+2164: refused bad_command
+2167: refused unknown_cell
+2169: c416 = -38
+2171: c450 = -24
+2177: c379 = 29
+2180: c344 = 9
+2182: refused cycle
+2183: c351 = -13
+2185: refused unknown_cell
+2189: refused cycle
+2191: c61 = 2
+2193: refused bad_command
+2195: refused bad_command
+2199: c47 = -251
+2208: refused cycle
+2209: refused unknown_cell
+2215: c336 = 35
+2216: c345 = -162
+2217: c442 = 68
+2222: c382 = 43
+2223: refused bad_command
+2225: c280 = 1
+2229: refused cycle
+2231: audit ok 452
+2233: c184 = -32
+2235: c458 = 68
+2237: c27 = 27
+2238: refused bad_command
+2239: c292 = 36
+2240: c298 = -5
+2242: c167 = -68
+2245: c1 = -165
+2246: c250 = 57
+2247: c483 = 6
+2248: refused unknown_cell
+2251: refused cycle
+2253: c142 = 27
+2258: refused unknown_cell
+2261: c3 = -31
+2262: refused bad_command
+2265: refused cycle
+2266: c340 = -25
+2268: c2 = 21
+2270: c106 = -222
+2272: audit ok 460
+2275: refused cycle
+2276: c134 = 43
+2277: refused unknown_cell
+2279: c12 = -886
+2280: c24 = -20
+2281: c119 = -22
+2282: refused bad_command
+2284: c266 = -20
+2287: c140 = -11
+2294: c147 = 17
+2296: c225 = 76
+2297: c359 = 16731
+2305: audit ok 466
+2306: c320 = 34
+2308: refused unknown_cell
+2311: refused cycle
+2312: c247 = 16494
+2313: c109 = 3
+2318: c128 = 92789
+2321: c215 = 20
+2324: c226 = 96
+2327: c213 = -34
+2328: refused unknown_cell
+2329: c369 = 9
+2331: c74 = 27
+2332: c128 = 92789
+2333: audit ok 473
+2337: c71 = 43
+2340: refused cycle
+2344: c225 = 76
+2347: refused cycle
+2349: c165 = -10
+2351: refused unknown_cell
+2354: c366 = 17
+2357: c251 = -28
+2361: refused bad_command
+2362: c274 = 45
+2364: c78 = 20
+2365: refused cycle
+2368: refused unknown_cell
+2370: c203 = 99
+2371: c158 = -20
+2372: refused cycle
+2374: c299 = 49
+2376: refused unknown_cell
+2381: c117 = 5
+2383: audit ok 484
+2392: audit ok 484
+2394: refused cycle
+2396: refused cycle
+2397: c238 = 51
+2399: c25 = 41
+2402: refused unknown_cell
+2403: refused cycle
+2404: refused unknown_cell
+2407: c403 = 18
+2410: c423 = 191
+2414: refused unknown_cell
+2415: c137 = -1
+2416: refused cycle
+2417: audit ok 488
+2418: c300 = -15
+2426: audit ok 492
+2428: c409 = 296
+2429: refused bad_command
+2430: c68 = -14
+2434: c4 = -72
+2435: c251 = -16
+2437: c21 = -67
+2440: c506 = -396
+2442: c390 = 59
+2444: refused cycle
+2447: refused bad_command
+2453: c305 = -57
+2454: c59 = -162
+2455: audit ok 499
+2459: refused cycle
+2460: refused bad_command
+2462: c537 = 157
+2464: refused unknown_cell
+2465: refused unknown_cell
+2467: c224 = -17
+2469: refused cycle
+2470: refused bad_command
+2471: c520 = -86
+2472: c184 = -32
+2474: refused unknown_cell
+2475: c44 = -32
+2476: c122 = 10
+2479: c108 = 345
+2483: refused cycle
+2487: c428 = -405
+2491: refused bad_command
+2497: refused unknown_cell
+2498: refused bad_command
+2499: c511 = -14
+2503: audit ok 510
+2505: refused unknown_cell
+2511: c101 = -33
+2513: c365 = 98531
+2517: c285 = 33
+2519: refused unknown_cell
+2523: c234 = 34
+2525: c292 = 14
+2528: c45 = -14
+2530: c97 = -45
+2533: c288 = -66
+2535: c440 = -30
+2537: refused unknown_cell
+2538: refused unknown_cell
+2549: c545 = 167
+2550: c390 = 59
+2551: refused bad_command
+2553: refused unknown_cell
+2554: c404 = -43
+2559: c278 = 51
+2566: c456 = 55
+2570: c429 = -286
+2572: refused cycle
+2574: refused cycle
+2576: c528 = -20
+2579: refused bad_command
+2580: audit ok 524
+2587: c550 = 0
+2596: refused unknown_cell
+2599: refused unknown_cell
+2600: c274 = 45
+2602: c372 = 2
+2604: c550 = 0
+2605: c159 = 224
+2607: audit ok 529
+2609: c571 = 31
+2610: c462 = 82
+2612: c362 = -16
+2619: c249 = 4
+2620: c402 = -37
+2625: c333 = 34
+2627: refused bad_command
+2628: refused bad_command
+2634: c520 = -86
+2639: refused cycle
+2640: c230 = 43
+2644: c312 = 48412
+2648: audit ok 536
+2651: refused unknown_cell
+2653: refused bad_command
+2654: refused cycle
+2656: refused unknown_cell
+2659: c275 = -10
+2661: c561 = -634
+2662: refused bad_command
+2666: refused unknown_cell
+2668: c468 = 5
+2672: c490 = -44
+2675: refused unknown_cell
+2676: audit ok 540
+2679: c6 = -38
+2680: refused unknown_cell
+2686: c348 = 37
+2687: c52 = 3
+2689: c243 = 93
+2690: c287 = 29
+2691: c408 = 1320
+2692: c534 = 38
+2695: audit ok 541
+2699: c367 = -61
+2701: refused bad_command
+2705: c214 = 41
+2718: audit ok 548
+2720: refused bad_command
+2723: c118 = -79
+2724: c407 = 95001
+2725: refused unknown_cell
+2728: c50 = -1846
+2732: c382 = 43
+2735: c139 = 0
+2736: refused bad_command
+2738: c268 = -36
+2739: refused bad_command
+2745: c218 = -33
+2746: refused unknown_cell
+2747: c479 = 21
+2750: c539 = 0
+2752: c294 = 14
+2754: refused unknown_cell
+2757: audit ok 557
+2764: c563 = 8
+2765: c269 = 95
+2766: c510 = 17
+2767: c64 = 0
+2784: c532 = 36
+2785: c209 = -163
+2786: refused unknown_cell
+2793: c497 = 56
+2795: c580 = 96932
+2796: refused unknown_cell
+2799: c220 = 59
+2806: c319 = -7
+2807: c527 = -26
+2808: audit ok 569
+2810: c299 = 67
+2812: c269 = 143
+2814: c606 = -332
+2815: c351 = 35
+2816: c75 = 37
+2817: c99 = -68
+2823: audit ok 571
+2824: c10 = 22
+2825: c213 = 49
+2826: audit ok 571
+2829: c40 = 43
+2831: audit ok 573
+2834: audit ok 573
+2837: c467 = 10
+2839: c4 = -80
+2840: audit ok 575
+2842: c491 = -2
+2843: c16 = 7
+2846: c370 = 71
+2851: refused unknown_cell
+2853: c317 = 57
+2854: c488 = 251
+2855: c382 = 43
+2856: audit ok 579
+2861: c383 = 4
+2862: refused unknown_cell
+2865: audit ok 580
+2866: c601 = 4
+2869: audit ok 581
+2871: c533 = -8
+2875: c41 = -9
+2876: refused unknown_cell
+2886: c459 = 53
+2888: refused unknown_cell
+2890: c388 = -232
+2894: c285 = 33
+2896: refused cycle
+2897: c414 = -381
+2901: audit ok 585
+2902: c532 = 36
+2908: c462 = 195
+2911: c437 = -50
+2913: c221 = -94
+2916: refused cycle
+2918: audit ok 590
+2919: c539 = 0
+2920: c302 = -545
+2921: c581 = 74
+2922: c611 = -12
+2923: refused unknown_cell
+2927: refused unknown_cell
+2930: c463 = -21
+2932: refused cycle
+2936: c485 = 29
+2938: c92 = 30
+2939: refused bad_command
+2941: refused unknown_cell
+2944: refused cycle
+2949: refused unknown_cell
+2951: c464 = 55
+2953: c240 = 12
+2956: c224 = -17
+2958: c638 = 44
+2966: c481 = 8
+2971: c4 = -80
+2978: c413 = -2
+2981: c36 = 40
+2982: c33 = -80
+2983: c442 = -14
+2985: refused bad_command
+2986: c134 = -5
+2987: c331 = -3
+2988: refused bad_command
+2989: refused bad_command
+2990: c87 = 29
+2991: c643 = -33
+2992: audit ok 604
+2994: audit ok 604
+2995: refused unknown_cell
+2997: c93 = 225
+2998: c167 = 17
+end: 605 cells, total 57754

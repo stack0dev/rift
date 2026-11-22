@@ -1,0 +1,186 @@
+module shifts
+// Work shifts for one week.
+//
+// A shift line reads:
+//
+//   <id> <employee> <day> <start>-<end> <role>
+//
+// for example  S1 ana mon 09:00-17:30 cashier
+//
+// Days are mon, tue, wed, thu, fri, sat, sun. Times are written HH:MM in the
+// 24-hour clock, always with two digits each, and a shift ends later on the
+// same day than it starts. In a Shift a time is held as the number of minutes
+// after midnight.
+
+type Shift = record {
+  id: Text
+  employee: Text
+  day: Text
+  start: I64 // minutes after midnight
+  end: I64 // minutes after midnight
+  role: Text
+}
+
+type ShiftError = record {
+  message: Text
+}
+
+type Conflict = record {
+  first: Text
+  second: Text
+}
+
+function days() -> List<Text> {
+  return ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+}
+
+function is_digit(code: I64) -> Bool {
+  return code >= 48 && code <= 57
+}
+
+function is_valid_time(text: Text) -> Bool {
+  const codes = text_codes(text)
+  if list_length<I64>(codes) != 5 {
+    return false
+  }
+  const hour = ((codes[0] == 48 || codes[0] == 49) && is_digit(codes[1])) || (codes[0] == 50 && codes[1] >= 48 && codes[1] <= 51)
+  return hour && codes[2] == 58 && codes[3] >= 48 && codes[3] <= 53 && is_digit(codes[4])
+}
+
+/// The number written by the two characters at `at`, or 0 when they are not a number.
+function number_at(text: Text, at: I64) -> I64 {
+  return match int_of_text(text_slice(text, at, at + 2)) {
+    Some(number) => number
+    None => 0
+  }
+}
+
+/// "09:30" -> 570
+function parse_time(text: Text) -> Result<I64, ShiftError> {
+  if !is_valid_time(text) {
+    return Err(ShiftError { message: "cannot read time \"" + text + "\"" })
+  }
+  return Ok(number_at(text, 0) * 60 + number_at(text, 3))
+}
+
+function two_digits(value: I64) -> Text {
+  if value < 10 {
+    return "0" + text_of_int(value)
+  }
+  return text_of_int(value)
+}
+
+/// 570 -> "09:30"
+function format_time(minutes: I64) -> Text {
+  const hours = two_digits(minutes / 60)
+  const rest = two_digits(minutes % 60)
+  return hours + ":" + rest
+}
+
+/// The parts of a trimmed line between its runs of whitespace.
+function split_words(line: Text) -> List<Text> {
+  var words: List<Text> = []
+  var word = ""
+  for character in text_chars(line) {
+    if text_trim(character) == "" {
+      if word != "" {
+        words = list_push<Text>(words, word)
+        word = ""
+      }
+    } else {
+      word = word + character
+    }
+  }
+  if word != "" {
+    words = list_push<Text>(words, word)
+  }
+  return words
+}
+
+function parse_shift(line: Text) -> Result<Shift, ShiftError> {
+  const words = split_words(text_trim(line))
+  if list_length<Text>(words) != 5 {
+    return Err(ShiftError { message: "expected 5 fields in \"" + line + "\"" })
+  }
+  const id = words[0]
+  const employee = words[1]
+  const day = words[2]
+  const times = words[3]
+  const role = words[4]
+  if !list_contains<Text>(days(), day) {
+    return Err(ShiftError { message: "unknown day \"" + day + "\"" })
+  }
+  const parts = text_split(times, "-")
+  if list_length<Text>(parts) != 2 || !is_valid_time(parts[0]) || !is_valid_time(parts[1]) {
+    return Err(ShiftError { message: "cannot read times \"" + times + "\"" })
+  }
+  const start = parse_time(parts[0])?
+  const end = parse_time(parts[1])?
+  if start >= end {
+    return Err(ShiftError { message: "shift " + id + " must end after it starts" })
+  }
+  return Ok(Shift { id: id, employee: employee, day: day, start: start, end: end, role: role })
+}
+
+function parse_shifts(text: Text) -> Result<List<Shift>, ShiftError> {
+  var shifts: List<Shift> = []
+  for line in text_split(text, "\n") {
+    if text_trim(line) != "" {
+      shifts = list_push<Shift>(shifts, parse_shift(line)?)
+    }
+  }
+  return Ok(shifts)
+}
+
+function format_shift(shift: Shift) -> Text {
+  return shift.id + " " + shift.employee + " " + shift.day + " " + format_time(shift.start) + "-" + format_time(shift.end) + " " + shift.role
+}
+
+function duration_minutes(shift: Shift) -> I64 {
+  return shift.end - shift.start
+}
+
+/// Two shifts overlap when they are on the same day and share some time. A shift
+/// that starts exactly when another ends does not overlap it.
+function overlaps(a: Shift, b: Shift) -> Bool {
+  return a.day == b.day && a.start < b.end && b.start < a.end
+}
+
+/// Pairs of shifts of the same employee that overlap, each pair once, in list order.
+function find_conflicts(shifts: List<Shift>) -> List<Conflict> {
+  var conflicts: List<Conflict> = []
+  for i in list_range(0, list_length<Shift>(shifts)) {
+    for j in list_range(i + 1, list_length<Shift>(shifts)) {
+      if shifts[i].employee == shifts[j].employee && overlaps(shifts[i], shifts[j]) {
+        conflicts = list_push<Conflict>(conflicts, Conflict { first: shifts[i].id, second: shifts[j].id })
+      }
+    }
+  }
+  return conflicts
+}
+
+/// Minutes worked per employee, employees in alphabetical order.
+function minutes_by_employee(shifts: List<Shift>) -> Map<Text, I64> {
+  var totals: Map<Text, I64> = map_empty<Text, I64>()
+  for shift in shifts {
+    totals = map_set<Text, I64>(totals, shift.employee, map_get_or<Text, I64>(totals, shift.employee, 0) + duration_minutes(shift))
+  }
+  var sorted: Map<Text, I64> = map_empty<Text, I64>()
+  for employee in list_sort<Text>(map_keys<Text, I64>(totals)) {
+    sorted = map_set<Text, I64>(sorted, employee, map_get_or<Text, I64>(totals, employee, 0))
+  }
+  return sorted
+}
+
+/// Minutes of the shift that fall at or after the evening start.
+function evening_minutes(shift: Shift, evening_start: I64) -> I64 {
+  if shift.end <= evening_start {
+    return 0
+  }
+  return shift.end - int_max(shift.start, evening_start)
+}
+
+/// A shift of more than six hours must include a break.
+function needs_break(shift: Shift) -> Bool {
+  return duration_minutes(shift) > 360
+}

@@ -1,0 +1,1402 @@
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"6a3697369d67be11","returned":{"ok":true}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 1 ECHO 41 21584"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 1 ACME 72 7857"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 1 ECHO 37 21731"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 1 ACME 64 7846"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 2 FLUX 60 10645"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 2 CORE 5 14340"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 2 ACME 23 7762"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 2 GRID 4 20326"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 2 FLUX 37 10858"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 4 CORE 12 14099"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 4 DYNA 13 9610"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 4 ECHO 21 21823"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 4 ECHO 79 21861"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 178"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 13 FLUX 11 11175"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 15 ACME 84 7747"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 15 GRID 74 20115"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 178"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 15 CORE 4 13912"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 15 FLUX 9 11340"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 15 GRID 48 20029"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 15 DYNA 13 9327"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement CORE 21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 20 CORE 29 14177"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 20 DYNA 8 9452"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 20 ACME 38 8031"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 20 HELM 19 6825"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 20 ACME 60 8115"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 21 ECHO 4 21597"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 21 CORE 19 14021"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 21 CORE 63 13783"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 21 FLUX 1 11270"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 21 BOLT 4 24725"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 21 HELM 4 7144"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 21 GRID 74 20153"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 21 BOLT 79 25035"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 21 GRID 78 20364"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement HELM 23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 22 ACME 41 8057"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 83"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 22 HELM 6 7367"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 22 FLUX 69 11242"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 BOLT 66 25219"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 BOLT 30 25507"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 ACME 141 8146"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 FLUX 10 11013"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 BOLT 2 25214"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 GRID 6 20440"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 BOLT 5 25326"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 HELM 75 7364"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 174"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 ECHO 85 21441"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 GRID 3 20537"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 ACME 63 8459"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 ECHO 30 21740"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 GRID 16 20464"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 ECHO 8 21876"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 DYNA 43 9363"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 ECHO 50 22171"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 ECHO 38 21874"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 HELM 39 7613"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 CORE 32 13968"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 CORE 7 14250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 ACME 59 8547"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 ECHO 28 22098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 ECHO 16 22398"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 FLUX 13 11107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 FLUX 52 10894"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 FLUX 22 10954"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 ECHO 14 22705"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 GRID 45 20605"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 ECHO 28 22661"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 FLUX 25 10729"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 DYNA 3 9499"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement CORE 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 157"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 BOLT 22 25474"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 23 DYNA 17 9282"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement HELM 131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 23 ECHO 15 22453"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement HELM 131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 27 ACME 82 8500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 30 CORE 8 14113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement CORE 98"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 30 HELM 49 7682"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 30 BOLT 45 25534"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 30 ECHO 4 22570"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 30 HELM 8 7757"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 54"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 34 ACME 9 8277"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 34 ECHO 73 22345"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 34 FLUX 61 10900"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 35 CORE 88 14064"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 35 FLUX 51 10711"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 35 ACME 13 8595"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 35 ACME 3 8585"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 35 ECHO 29 22578"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 35 FLUX 17 10754"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 35 CORE 15 13796"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 35 CORE 27 13637"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 35 CORE 6 13768"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 35 ACME 12 8617"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 35 DYNA 19 9496"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 36 DYNA 24 9332"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 63"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 36 CORE 2 13961"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 36 ACME 11 8884"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 36 BOLT 0 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 36 ACME 7 9193"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 36 HELM 22 7986"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 36 CORE 15 13820"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 36 FLUX 24 10682"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 36 FLUX 1 10957"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 36 HELM 6 8025"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 36 CORE 14 13890"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 36 CORE 2 13941"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 36 ECHO 6 22371"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 36 HELM 4 7813"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement HELM 176"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 36 ACME 12 9111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 36 BOLT 60 25762"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 36 GRID 49 20331"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 38 ECHO 13 22469"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 38 FLUX 2 11246"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 38 ACME 44 9326"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 38 CORE 69 14101"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 38 GRID 11 20100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 38 CORE 1 13829"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 38 BOLT 2 25530"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 38 FLUX 10 11266"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 40 DYNA 4 9157"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 46 ACME 86 9429"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 46 ECHO 14 22609"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 46 FLUX 70 11324"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement CORE 72"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 46 FLUX 7 11341"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 46 DYNA 38 9228"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 46 ACME 20 9358"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 49 ACME 5 100 now"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 49 GRID 14 20067"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 51 DYNA 16 9090"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 51 ECHO 28 22747"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 51 FLUX 66 11470"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 51 CORE 20 13595"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 51 HELM 31 8080"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 51 FLUX 84 11746"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 51 GRID 24 19770"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 51 FLUX 44 11922"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 51 ACME 9 9633"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 56 CORE 55 13616"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 56 DYNA 22 9361"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 56 BOLT 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 56 ACME 86 9518"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 56 HELM 47 7902"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 56 FLUX 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 56 ACME 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 56 ECHO 55 22875"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 57 DYNA 14 9219"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 57 HELM 80 8061"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 57 DYNA 17 9181"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 57 ACME 41 5034"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 57 CORE 43 13643"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 59 BOLT 75 8563"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 78"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 59 ACME 23 5216"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 59 BOLT 28 8843"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 59 FLUX 6 5980"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 59 BOLT 49 8581"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 59 HELM 2 7903"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 CORE 33 13584"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 ACME 30 5260"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 60 CORE 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 FLUX 55 5757"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 BOLT 28 8346"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 ACME 59 5121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 60 DYNA 42 9239"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 GRID 20 19944"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 GRID 66 20242"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 ACME 29 5129"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 60 HELM 32 7796"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 60 HELM 67 8022"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 60 FLUX 12 5530"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 BOLT 39 8472"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 226"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 60 FLUX 8 5249"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 60 ECHO 47 22894"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 FLUX 54 5174"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 60 GRID 64 20382"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 ECHO 59 22616"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 64 ACME 52 5355"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 FLUX 48 5378"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 ECHO 42 22811"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 64 BOLT 53 8788"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 64 FLUX 38 5664"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 152"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 169"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 152"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 174"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 ACME 14 5291"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 HELM 45 7742"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 BOLT 34 8686"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 DYNA 71 8984"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 64 GRID 73 20529"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 64 BOLT"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 DYNA 42 9040"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 64 FLUX 47 5614"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 188"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 FLUX 11 5610"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 GRID 32 20391"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 64 BOLT 3 8391"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 64 ECHO 68 22925"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 64 BOLT 107 8199"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 67 ECHO 17 23161"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 67 HELM 11 8016"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 67 GRID 72 20305"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 67 HELM 21 7812"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 67 ACME 16 5540"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 67 ECHO 50 23307"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 56"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 56"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 72 HELM 75 8090"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 72 ECHO 28 23216"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 72 ACME 42 5511"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 72 ECHO 66 23374"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 72 GRID 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 297"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 72 BOLT 65 8459"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 72 FLUX 60 5920"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 72 FLUX 40 5666"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 74 HELM 17 7958"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 74 DYNA 16 9340"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 74 BOLT 5 8550"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 172"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 74 ACME 24 5756"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 74 FLUX 16 5505"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 DYNA 0 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 ECHO 10 23362"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 76 FLUX 88 5504"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 GRID 66 4118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 BOLT 12 8839"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 76 BOLT 36 8754"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 BOLT 25 8638"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 76 ACME 48 5647"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 ACME 57 5468"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 FLUX 78 5298"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 ACME 76 5468"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 76 DYNA 147 9554"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 ACME 8 5687"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 FLUX 1 5416"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 GRID 17 4254"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 76 FLUX 76 5428"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 76 DYNA 74 9333"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 76 FLUX 102 5727"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement HELM 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 76 GRID 30 3998"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 76 HELM 149 8103"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 ACME 65 5676"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 76 BOLT 14 8622"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 79 GRID 64 4038"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 82 FLUX 24 5646"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 82 HELM 16 8315"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 82 HELM 58 8372"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 84 DYNA 48 9563"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 84 BOLT 9 8468"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 84 ACME 3 5741"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 84 ECHO 39 23555"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 84 ECHO 38 23632"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 397"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 89 ACME 83 5688"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 89 ACME 70 5663"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 89 ECHO 34 23423"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 89 FLUX 49 5686"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 89 DYNA 40 9670"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 89 FLUX 17 5616"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 89 GRID 74 4302"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 91 DYNA 8 9830"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 91 GRID 42 4061"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 91 GRID 74 4344"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 91 GRID 43 4543"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 91 BOLT 27 8778"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 91 FLUX 6 5808"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 91 ECHO 52 23619"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 94 FLUX 81 6056"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 94 FLUX 53 5779"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 94 ACME 78 5523"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 94 FLUX 20 5901"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 94 ACME 60 5751"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 94 BOLT 25 9006"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 95 GRID 51 4248"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 95 DYNA 2 9934"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 95 DYNA 39 10202"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 95 DYNA 52 10339"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 95 FLUX 26 5981"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 95 ECHO 8 23738"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 99 FLUX 2 5759"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 99 ACME 73 5568"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 99 ECHO 73 23764"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 99 FLUX 15 5811"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 99 ACME 63 5848"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 99 GRID 87 4291"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 99 ACME 70 5684"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 99 FLUX 11 5862"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 102 GRID 35 4433"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 102 FLUX 8 5810"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 102 ACME 72 5788"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 102 ECHO 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 105 DYNA 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 105 BOLT 11 8974"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 105 HELM 57 8377"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 105 ACME 52 5913"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 105 GRID 33 4323"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 106 FLUX 33 5615"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 106 ACME 29 5957"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 106 HELM 76 8275"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 106 FLUX 36 5918"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 106 ACME 18 6088"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 106 ACME 10 6016"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 106 BOLT 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 106 DYNA 22 5141"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 561"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 109 FLUX 61 5622"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 109 ACME 23 6222"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 109 ACME 59 6461"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 109 FLUX 33 5639"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 109 FLUX 79 5428"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 109 HELM 23 8188"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 112 FLUX 58 5259"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 112 ACME 62 6748"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 561"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 112 GRID 37 4383"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 112 ECHO 44 12043"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 112 BOLT 38 2776"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 112 ACME 42 6930"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 112 FLUX 79 5165"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 112 HELM 77 8440"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 112 ECHO 50 12186"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 112 HELM 58 8418"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 112 DYNA 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 115 GRID 64 4229"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 504"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 115 DYNA 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 115 ACME 66 6778"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 114 ECHO 1 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 523"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 ECHO 68 12081"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 BOLT 17 2546"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement HELM 91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 116 GRID 70 4452"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 BOLT 23 2688"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 FLUX 62 4983"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 ACME 67 6694"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 FLUX 16 5169"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 ECHO 80 12174"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 FLUX 20 5214"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 BOLT 34 2669"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 BOLT 31 2561"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 FLUX 35 5341"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement HELM 91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 116 HELM 20 8635"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 116 GRID 20 4375"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 117 ECHO 35 12479"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 117 FLUX 62 5649"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 120 HELM 35 8552"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 120 BOLT 45 2482"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 408"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 120 ACME 21 6943"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 121 GRID 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 121 ECHO 76 12628"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 124 ECHO 56 12908"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 422"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 124 ACME 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 124 ECHO 29 13082"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 124 ACME 8 2197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 124 HELM 82 8855"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 124 ECHO"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 124 GRID 30 2094"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 124 ACME 90 2456"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 124 GRID 37 2216"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 124 ECHO 60 13331"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 583"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 124 GRID 3 2420"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 124 HELM 54 8750"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 124 DYNA 72 1042"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 124 ECHO 10 13312"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 124 GRID 4 2483"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 124 GRID 87 2246"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 583"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 124 GRID 85 2204"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 127 HELM 42 8931"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 127 BOLT 0 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 127 ACME 14 2572"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 583"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 127 GRID 149 2468"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 127 BOLT 48 2433"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 127 ACME 12 2531"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 127 BOLT 22 2625"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 127 BOLT 8 2488"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 127 HELM 42 8637"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 129 BOLT 46 2641"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 129 FLUX 30 5754"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 129 HELM 33 8583"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 129 GRID 71 2772"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 129 HELM 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 129 BOLT 27 2849"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 129 FLUX 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 129 ECHO 20 13245"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 129 ECHO 87 13102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 129 HELM 13 4428"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 129 DYNA 51 1238"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 133 GRID 40 2714"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 133 DYNA 33 1517"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 133 ACME 36 2378"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 133 GRID 20 2928"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 133 FLUX 59 1267"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 134 ACME 10 2306"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 GRID 42 3036"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 136 BOLT 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 ECHO 50 12900"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 DYNA 44 1296"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 GRID 44 2900"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 ACME 60 2613"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 ACME 19 2336"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 HELM 37 4410"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 136 FLUX 4 987"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 GRID 20 2805"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 GRID 6 3065"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 136 ACME 83 2619"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 GRID 41 3107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 ACME 76 2711"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 136 ACME 10 2834"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 HELM 31 4434"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 136 ACME 7 2959"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 139 DYNA 62 1063"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 139 HELM 63 4713"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 139 BOLT 58 1493"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 139 FLUX 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 954"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 139 BOLT 69 1325"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 142 HELM 90 4454"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 1046"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 142 ECHO 1 13160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 142 DYNA 69 989"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 142 ACME 65 2809"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 142 BOLT 54 1275"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 142 BOLT 53 1097"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 142 HELM 7 4517"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 142 HELM 18 4240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 143 ACME 64 3053"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 146 ACME 14 2826"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 149 HELM 26 4218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 149 ACME 25 2934"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 149 FLUX 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 471"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 152 ACME 89 2780"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 152 DYNA 22 714"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 152 HELM 80 4400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 152 ECHO 17 13378"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 155 ECHO 46 13630"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 155 BOLT 42 1151"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 155 BOLT 69 1426"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 155 ACME 32 2638"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 155 BOLT 9 1201"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 155 BOLT 54 1396"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 155 ACME 77 2385"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 155 ACME 48 2135"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 155 ACME 81 2142"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 157 FLUX 57 381"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 157 BOLT 10 1377"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 157 DYNA 16 989"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 158 BOLT 1081 1171"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 161 HELM 66 4152"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 161 FLUX 60 211"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 164 HELM 48 3980"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 164 HELM 23 4226"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 166 ACME 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 166 HELM 72 4416"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 166 BOLT 39 1293"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 166 ACME 26 519"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 166 DYNA 6 1228"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 166 BOLT 75 1595"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 166 ECHO 59 13666"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 166 GRID 76 2961"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 164 FLUX 1 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 166 GRID 37 2749"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 166 DYNA 57 1120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 166 FLUX 87 159"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 168 ACME 47 512"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 169 GRID 61 2718"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 1824"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 169 BOLT 22 1709"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 169 DYNA 80 876"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 1824"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 170 HELM 67 4585"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 170 FLUX 9400 362"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 170 ECHO 16 13696"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 170 ACME 32 615"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 172 ECHO 80 13625"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 175 ACME 46 827"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 175 BOLT 19 1609"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 175 ECHO 35 13416"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 9395"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 177 HELM 61 4598"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 177 DYNA 26 776"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 177 BOLT 9 1668"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 177 DYNA 85 549"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 1098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 1098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 1902"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 1098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 179 HELM 44 4649"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 179 ECHO 1 13355"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 179 ECHO 18 13642"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 179 GRID 52 2679"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 179 HELM 87 4552"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 181 ACME 65 1024"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 181 BOLT 57 1903"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 181 ACME 72 882"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 183 DYNA 3 776"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 183 DYNA 5 663"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 183 ACME 57 763"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 186 ACME 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 186 DYNA 30 668"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 186 GRID 40 2726"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 186 BOLT"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 186 DYNA 82 387"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 186 ECHO 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 187 DYNA 18 503"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 187 DYNA 28 317"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 187 ACME 2 337"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 187 HELM 6 4869"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 187 DYNA 47 415"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 187 BOLT 34 1866"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 187 FLUX 7 145"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 187 DYNA 72 585"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 187 DYNA 22 394"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 187 ECHO 71 7045"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 187 GRID 55 2959"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 187 ECHO 78 7138"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 192 FLUX 60 104"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 192 ACME 47 242"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 191 FLUX 5 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 191"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 192 HELM 15 4607"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 192 HELM 19 4363"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 192 DYNA 33 128"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 193 ACME 88 261"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 196 BOLT 69 1893"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 196 HELM 20 4160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 199 ACME 22 534"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 199 FLUX 27 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 199 HELM 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 200 BOLT 6 2167"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 200 ECHO 2082 6907"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 9239"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement HELM 615"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 200 FLUX 58 142"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 200 GRID 200 2834"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 200 HELM 14 1180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 200 FLUX 61 174"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 202 ECHO 34 6805"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 202 ACME 69 496"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 202 ACME 0 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 202 ECHO 59 6671"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 202 BOLT 41 2270"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 202 BOLT 63 2189"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 208 FLUX 9199 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 208 FLUX 37 249"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 211 GRID 52 2938"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 210 FLUX 5 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 213 GRID 45 3109"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 213 GRID 53 3401"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 213 BOLT ten 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 213 GRID 33 3177"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 9159"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 213 FLUX 60 431"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 213 BOLT 30 2391"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 213 BOLT 10 2640"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 216 GRID 69 3077"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 216 FLUX 9228 748"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 218 BOLT 8 2474"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 218 FLUX 66 598"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 222 ECHO"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 222 GRID 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 222 ACME 37 408"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 222 FLUX 78 513"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 222 HELM 68 1489"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 222 ACME 44 473"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 222 HELM 66 1444"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 9389"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 224 HELM 60 1271"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 224 HELM 18 1317"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 224 DYNA 33 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 385"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 224 ACME 72 706"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 224 DYNA 50 259"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 224 ECHO 53 6960"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 224 FLUX 3 350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 224 GRID 34 390"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 229 FLUX 58 307"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 229 BOLT 41 2415"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 229 DYNA 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 229 ECHO 47 6755"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 351"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 229 DYNA 51 57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 1107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 230 BOLT 74 2545"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 235 DYNA 64 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 235 FLUX 14 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 235 FLUX 56 283"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 235 GRID 48 209"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 235 ACME 13 634"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 235 ACME 2 884"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 237 GRID 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 237 ACME 44 655"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 237 ACME 87 573"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 237 DYNA 5 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 626"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 237 DYNA 51 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 677"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 237 BOLT 13 2681"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 237 ECHO 80 6744"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 237 HELM 24 1447"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 237 ECHO 65 6726"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 239 FLUX 4 313"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 239 ECHO 43 6524"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 9198"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 239 FLUX 81 238"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 239 ECHO 37 6604"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 239 ACME 12 731"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 239 GRID 7 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 239 DYNA 39 291"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 239 ECHO 25 6526"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 240 DYNA 3 165"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 240 HELM 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 240 DYNA 1 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 243 GRID 51 185"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 246 GRID 30 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 1285"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 1194"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 246 ACME 18 786"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 246 BOLT 22 2824"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 246 FLUX 35 306"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 246 ECHO 11 6562"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 248 BOLT 85 3108"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 248 ECHO 61 6326"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 249 FLUX 34 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 249 HELM 9 729"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 249 DYNA 70 156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 249 BOLT 77 3316"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 1285"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 251 DYNA 51 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 9295"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 251 BOLT 20 3469"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 252 FLUX 2 187"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 251 ACME 5 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 252 BOLT 45 3692"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 252 HELM 64 564"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 252 GRID 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 253 HELM 76 616"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 253 ECHO 72 6423"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 253 DYNA 26 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 253 GRID 49 354"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 253 HELM 27 624"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 253 ACME 9302 1069"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 253 BOLT 2 3472"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 255 ECHO 30 6450"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 255 ECHO 34 6680"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 9295"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 258 GRID 78 69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 3884"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 258 HELM 1 379"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 258 ACME 24 1284"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 1121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 258 FLUX 7 147"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 258 ACME 25 1239"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 260 DYNA 78 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 260 HELM 48 621"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 260 DYNA 56 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 263 ECHO 36 6979"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 263 GRID 15 58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 483"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement HELM 2712"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 263 BOLT 69 3704"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 263 GRID 29 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 263 ACME 60 1048"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 263 ECHO 13 6869"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 263 FLUX 5 100 now"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 263 HELM 55 697"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 263 ACME 88 1037"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 263 HELM 63 622"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 263 FLUX 88 178"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 ECHO 23 7156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 FLUX 70 254"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 HELM 44 598"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 GRID 58 310"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 FLUX 24 503"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 FLUX 62 307"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 HELM 2 513"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 GRID 39 221"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 BOLT 18 3791"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 GRID 41 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 DYNA 80 91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 HELM 2 749"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 BOLT 26 3514"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 FLUX 43 530"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 DYNA 74 339"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 264 ECHO 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 FLUX 82 333"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 ACME 12 846"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 GRID 7 67"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 BOLT 75 3423"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 489"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 BOLT 1262 3636"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 FLUX 19 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 264 GRID 50 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 GRID 71 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 264 GRID 30 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 270 HELM 50 501"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 276 BOLT 79 3387"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 276 GRID 32 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 276 GRID 50 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 276 ACME 9 811"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 276 GRID 40 309"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 277 GRID 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 277 DYNA 44 653"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 279 BOLT 24 3463"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 279 DYNA 4 433"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 279 ECHO 49 1445"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 279 HELM 33 386"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 279 FLUX 34 292"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 279 ECHO 71 1676"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 279 BOLT 0 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 279 ACME 10 636"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 279 GRID 20 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 279 HELM 18 245"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 279 BOLT 30 3262"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 9183"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 1330"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 282 FLUX 79 280"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 282 GRID 8 191"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 282 HELM 8 117"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 282 ECHO 5 1795"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 282 ECHO 32 1664"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 282 FLUX 34 566"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 282 HELM 2832 52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 282 GRID 18 340"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 282 BOLT 46 2998"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 285 BOLT"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 285 GRID 29 131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 285 DYNA 11 454"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 285 HELM 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 285 FLUX 53 279"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 285 FLUX 18 356"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 285 HELM 56 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 285 ECHO 35 1586"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 285 BOLT 43 2914"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 285 ECHO 26 1490"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 285 ACME 77 435"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 285 DYNA 30 446"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 285 GRID 60 307"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 9748"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 285 GRID 25 136"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 548"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 288 GRID 42 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 291 ECHO 3 1697"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 291 DYNA 11 202"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 291 GRID 52 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement CORE 126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 291 FLUX 29 174"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 291 DYNA 21 322"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 291 ACME 2 363"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 291 GRID 12 58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 291 GRID 7 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement HELM 8549"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 293 ACME 62 336"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 293 BOLT 48 2774"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 293 ACME 9209 613"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 294 HELM 70 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 1467"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 294 ECHO 8 1936"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 294 HELM 34 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 294 ECHO 73 1726"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 294 CORE 80 4477"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 294 DYNA 32 396"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 294 BOLT 36 2640"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 296 DYNA 6 637"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 296 CORE 43 4642"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 296 GRID 1 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 296 HELM 69 336"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 296 DYNA 29 838"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 296 BOLT 53 2714"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 296 CORE 66 4346"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 296 BOLT 49 2687"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 296 HELM 76 444"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 296 HELM 16 525"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 296 HELM 49 729"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 297 FLUX 24 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 297 HELM 51 1023"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 297 DYNA 17 649"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 299 DYNA 72 509"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 299 HELM 58 1146"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 299 GRID 85 276"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 299 BOLT 61 2511"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 299 HELM 33 1439"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 299 FLUX 21 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 299 HELM 73 1395"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 299 CORE 53 4582"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 299 CORE 18 4707"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 299 CORE 59 4694"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 299 ACME 19 864"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 299 FLUX 28 306"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 299 GRID 14 591"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 299 DYNA 49 805"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 721"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 299 BOLT 27 2498"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 299 BOLT 2 2327"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 9181"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 299 HELM 24 1473"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 300 HELM 56 1410"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 303 ECHO 85 1791"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 303 DYNA 70 942"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 303 ACME 34 751"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 303 ECHO 28 1754"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 303 DYNA 9 852"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 303 CORE 34 4441"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 303 ECHO 5 100 now"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 303 CORE 88 4260"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 303 ACME 12 612"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 303 BOLT 55 2212"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 303 CORE 14 4205"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 303 HELM 8520 1113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 303 CORE 10 3907"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 303 HELM 1 1024"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 303 FLUX 10 136"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 305 CORE 75 4081"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 305 HELM 1 932"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 305 CORE 26 3800"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 305 HELM 6 1028"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 9613"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 305 CORE 75 4046"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 305 CORE 58 3880"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 305 HELM 13 782"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 305 ECHO 60 1911"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement CORE 53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 305 HELM 23 659"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 305 BOLT ten 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 305 CORE 43 3683"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 305 ACME 8 548"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 305 FLUX 43 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 305 BOLT 10 2344"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 305 DYNA 2 895"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 307 DYNA 37 734"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 307 HELM 64 872"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 307 BOLT 30 2321"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 19629"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 307 DYNA 17 707"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 307 CORE 52 3942"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 310 ACME 6 650"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 310 GRID 35 390"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 310 BOLT 38 2090"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement CORE 62"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 310 CORE 51 3674"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 310 BOLT 37 1824"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 315 HELM 60 969"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 315 ECHO 3 1802"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 315 ECHO 39 1685"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 315 HELM 44 1264"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 315 BOLT 66 2070"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 315 ACME 54 352"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 315 FLUX 14 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 315 BOLT 80 2069"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 315 DYNA 80 487"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 315 HELM 27 1453"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement DYNA 704"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 315 ACME 38 94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 315 DYNA 36 614"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 315 HELM 1 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 317 BOLT 23 1911"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 317 FLUX 79 235"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 317 HELM 10 1688"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 317 ECHO 70 1698"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 318 GRID 61 541"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 318 DYNA 32 879"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 318 ECHO 15 1609"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement BOLT 1416"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 321 CORE 56 3776"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 321 FLUX 33 523"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 321 DYNA 3 870"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 321 DYNA 780 840"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 321 ACME 43 300"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 321 BOLT 15 1867"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 322 GRID 42 386"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["split 322 BOLT 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 322 FLUX 11 254"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 324 ECHO 62 1703"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 325 FLUX 76 148"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 325 FLUX 9144 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 325 HELM 32 1934"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 325 DYNA 36 1060"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 328 BOLT 35 1107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 328 ECHO 54 1909"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 328 FLUX 7 249"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 328 ACME 51 129"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 330 GRID 24 697"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 330 BOLT 35 1084"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 330 HELM 62 2191"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 330 CORE 43 3924"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 330 ACME 7 227"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 330 ACME 13 427"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 332 ECHO 1 2173"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 337 CORE 60 4126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement GRID 19659"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 336 FLUX 5 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement CORE 74"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 338 CORE 38 4006"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 338 GRID 26 860"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 9577"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 338 DYNA 16 883"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 338 BOLT 32 1036"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 339 DYNA 18 763"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 339 CORE 4 4016"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 339 BOLT 30 1102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 339 BOLT 73 887"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 339 ACME 57 365"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 9114"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 FLUX 79 162"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 341 DYNA 784 621"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 341 ACME 37 469"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 HELM 61 2221"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 9577"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 ACME 40 720"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 FLUX 78 219"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 ACME 49 570"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 341 FLUX 24 122"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 DYNA 76 597"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 FLUX 58 154"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 FLUX 31 398"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 9370"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 ACME 13 295"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ACME 9179"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 FLUX 61 546"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 341 HELM 40 2081"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 CORE 12 4149"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 CORE 53 4412"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 341 CORE 45 4707"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 341 FLUX 47 491"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 349 DYNA 45 436"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 349 HELM 13 2165"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 349 ECHO 65 2268"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 349 DYNA 2 288"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 349 DYNA 25 253"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 350 DYNA 13 447"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 350 DYNA 17 168"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 350 ECHO 11 2357"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 350 ECHO 54 2310"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 350 GRID 1 1083"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 350 GRID 24 1122"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 350 FLUX 86 323"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 350 DYNA 50 84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 350 FLUX 47 313"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 350 DYNA 3 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 350 FLUX 64 541"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement ECHO 9447"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 350 ACME 87 312"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 350 GRID 16 1046"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 350 ECHO 75 2516"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 350 CORE 19 4575"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 350 FLUX 29 811"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement FLUX 9286"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 350 DYNA 58 192"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 350 ACME 17 560"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 350 ECHO 6 2386"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 352 GRID 24 784"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["buy 352 HELM 34 2054"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 352 CORE 82 4552"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["statement CORE 155"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sell 353 FLUX 72 868"]}}
+{"effect":"read_line","args":[],"result":{"tag":1,"values":[]}}
+{"effect":"print","args":["9: sold FLUX 37 proceeds 401746 cost 393865 gain 7881"],"result":null}
+{"effect":"print","args":["14: statement ok GRID 4"],"result":null}
+{"effect":"print","args":["15: statement ok ECHO 178"],"result":null}
+{"effect":"print","args":["17: sold ACME 84 proceeds 650748 cost 659856 gain -9108"],"result":null}
+{"effect":"print","args":["19: statement ok ECHO 178"],"result":null}
+{"effect":"print","args":["22: sold GRID 48 proceeds 961392 cost 966364 gain -4972"],"result":null}
+{"effect":"print","args":["24: statement ok CORE 21"],"result":null}
+{"effect":"print","args":["25: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["30: sold ECHO 4 proceeds 86388 cost 86336 gain 52"],"result":null}
+{"effect":"print","args":["31: sold CORE 19 proceeds 266399 cost 268712 gain -2313"],"result":null}
+{"effect":"print","args":["32: statement ok GRID 30"],"result":null}
+{"effect":"print","args":["34: sold FLUX 1 proceeds 11270 cost 10645 gain 625"],"result":null}
+{"effect":"print","args":["39: sold GRID 78 proceeds 1588392 cost 1570794 gain 17598"],"result":null}
+{"effect":"print","args":["40: statement ok HELM 23"],"result":null}
+{"effect":"print","args":["41: sold ACME 41 proceeds 330337 cost 321686 gain 8651"],"result":null}
+{"effect":"print","args":["42: statement ok BOLT 83"],"result":null}
+{"effect":"print","args":["43: sold HELM 6 proceeds 44202 cost 40950 gain 3252"],"result":null}
+{"effect":"print","args":["45: sold BOLT 66 proceeds 1664454 cost 1651070 gain 13384"],"result":null}
+{"effect":"print","args":["47: statement ok GRID 26"],"result":null}
+{"effect":"print","args":["48: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["50: sold BOLT 2 proceeds 50428 cost 50070 gain 358"],"result":null}
+{"effect":"print","args":["51: sold GRID 6 proceeds 122640 cost 120918 gain 1722"],"result":null}
+{"effect":"print","args":["52: sold BOLT 5 proceeds 126630 cost 125175 gain 1455"],"result":null}
+{"effect":"print","args":["54: statement ok ECHO 174"],"result":null}
+{"effect":"print","args":["55: sold ECHO 85 proceeds 1822485 cost 1842708 gain -20223"],"result":null}
+{"effect":"print","args":["56: sold GRID 3 proceeds 61611 cost 60459 gain 1152"],"result":null}
+{"effect":"print","args":["59: sold GRID 16 proceeds 327424 cost 322448 gain 4976"],"result":null}
+{"effect":"print","args":["61: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["63: sold ECHO 38 proceeds 831212 cost 830338 gain 874"],"result":null}
+{"effect":"print","args":["66: sold CORE 7 proceeds 99750 cost 96739 gain 3011"],"result":null}
+{"effect":"print","args":["67: sold ACME 59 proceeds 504273 cost 465607 gain 38666"],"result":null}
+{"effect":"print","args":["68: sold ECHO 28 proceeds 618744 cost 612108 gain 6636"],"result":null}
+{"effect":"print","args":["70: sold FLUX 13 proceeds 144391 cost 138385 gain 6006"],"result":null}
+{"effect":"print","args":["73: sold ECHO 14 proceeds 317870 cost 306054 gain 11816"],"result":null}
+{"effect":"print","args":["74: statement ok BOLT 40"],"result":null}
+{"effect":"print","args":["77: sold FLUX 25 proceeds 268225 cost 275430 gain -7205"],"result":null}
+{"effect":"print","args":["79: statement ok CORE 90"],"result":null}
+{"effect":"print","args":["80: statement ok FLUX 157"],"result":null}
+{"effect":"print","args":["81: sold BOLT 22 proceeds 560428 cost 556434 gain 3994"],"result":null}
+{"effect":"print","args":["83: statement ok HELM 131"],"result":null}
+{"effect":"print","args":["84: sold ECHO 15 proceeds 336795 cost 327189 gain 9606"],"result":null}
+{"effect":"print","args":["85: statement ok HELM 131"],"result":null}
+{"effect":"print","args":["86: sold ACME 82 proceeds 697000 cost 667434 gain 29566"],"result":null}
+{"effect":"print","args":["87: statement ok GRID 46"],"result":null}
+{"effect":"print","args":["89: statement ok CORE 98"],"result":null}
+{"effect":"print","args":["92: sold ECHO 4 proceeds 90280 cost 86960 gain 3320"],"result":null}
+{"effect":"print","args":["94: statement ok GRID 46"],"result":null}
+{"effect":"print","args":["95: statement ok ACME 54"],"result":null}
+{"effect":"print","args":["97: sold ECHO 73 proceeds 1631185 cost 1607503 gain 23682"],"result":null}
+{"effect":"print","args":["98: sold FLUX 61 proceeds 664900 cost 686154 gain -21254"],"result":null}
+{"effect":"print","args":["99: sold CORE 88 proceeds 1237632 cost 1218454 gain 19178"],"result":null}
+{"effect":"print","args":["100: sold FLUX 51 proceeds 546261 cost 560960 gain -14699"],"result":null}
+{"effect":"print","args":["101: statement ok FLUX 45"],"result":null}
+{"effect":"print","args":["104: sold ECHO 29 proceeds 654762 cost 650511 gain 4251"],"result":null}
+{"effect":"print","args":["105: statement ok ECHO 20"],"result":null}
+{"effect":"print","args":["106: sold FLUX 17 proceeds 182818 cost 185198 gain -2380"],"result":null}
+{"effect":"print","args":["107: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["109: sold CORE 6 proceeds 82608 cost 84388 gain -1780"],"result":null}
+{"effect":"print","args":["111: sold DYNA 19 proceeds 180424 cost 180892 gain -468"],"result":null}
+{"effect":"print","args":["112: sold DYNA 24 proceeds 223968 cost 225094 gain -1126"],"result":null}
+{"effect":"print","args":["113: statement ok BOLT 63"],"result":null}
+{"effect":"print","args":["116: refused bad_command"],"result":null}
+{"effect":"print","args":["118: sold HELM 22 proceeds 175692 cost 154121 gain 21571"],"result":null}
+{"effect":"print","args":["119: sold CORE 15 proceeds 207300 cost 206459 gain 841"],"result":null}
+{"effect":"print","args":["120: statement ok GRID 46"],"result":null}
+{"effect":"print","args":["121: sold FLUX 24 proceeds 256368 cost 262536 gain -6168"],"result":null}
+{"effect":"print","args":["122: sold FLUX 1 proceeds 10957 cost 10954 gain 3"],"result":null}
+{"effect":"print","args":["124: sold CORE 14 proceeds 194460 cost 190918 gain 3542"],"result":null}
+{"effect":"print","args":["125: sold CORE 2 proceeds 27882 cost 27274 gain 608"],"result":null}
+{"effect":"print","args":["126: sold ECHO 6 proceeds 134226 cost 135966 gain -1740"],"result":null}
+{"effect":"print","args":["128: statement ok HELM 176"],"result":null}
+{"effect":"print","args":["130: sold BOLT 60 proceeds 1545720 cost 1531554 gain 14166"],"result":null}
+{"effect":"print","args":["131: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["132: statement ok GRID 46"],"result":null}
+{"effect":"print","args":["133: sold ECHO 13 proceeds 292097 cost 294593 gain -2496"],"result":null}
+{"effect":"print","args":["134: sold FLUX 2 proceeds 22492 cost 21908 gain 584"],"result":null}
+{"effect":"print","args":["139: sold BOLT 2 proceeds 51060 cost 51068 gain -8"],"result":null}
+{"effect":"print","args":["141: sold DYNA 4 proceeds 36628 cost 37128 gain -500"],"result":null}
+{"effect":"print","args":["142: sold ACME 86 proceeds 810894 cost 729088 gain 81806"],"result":null}
+{"effect":"print","args":["145: statement ok CORE 72"],"result":null}
+{"effect":"print","args":["149: refused bad_command"],"result":null}
+{"effect":"print","args":["150: sold GRID 14 proceeds 280938 cost 288018 gain -7080"],"result":null}
+{"effect":"print","args":["151: sold DYNA 16 proceeds 145440 cost 148026 gain -2586"],"result":null}
+{"effect":"print","args":["154: sold CORE 20 proceeds 271900 cost 281740 gain -9840"],"result":null}
+{"effect":"print","args":["156: sold FLUX 84 proceeds 986664 cost 950317 gain 36347"],"result":null}
+{"effect":"print","args":["157: sold GRID 24 proceeds 474480 cost 494520 gain -20040"],"result":null}
+{"effect":"print","args":["160: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["163: sold ACME 86 proceeds 818548 cost 790342 gain 28206"],"result":null}
+{"effect":"print","args":["164: sold HELM 47 proceeds 371394 cost 346108 gain 25286"],"result":null}
+{"effect":"print","args":["168: sold DYNA 14 proceeds 129066 cost 129192 gain -126"],"result":null}
+{"effect":"print","args":["172: sold CORE 43 proceeds 586649 cost 606343 gain -19694"],"result":null}
+{"effect":"print","args":["174: statement ok BOLT 78"],"result":null}
+{"effect":"print","args":["178: sold BOLT 49 proceeds 420469 cost 419432 gain 1037"],"result":null}
+{"effect":"print","args":["186: sold DYNA 42 proceeds 388038 cost 390267 gain -2229"],"result":null}
+{"effect":"print","args":["187: statement ok ACME 197"],"result":null}
+{"effect":"print","args":["191: sold HELM 32 proceeds 249472 cost 237889 gain 11583"],"result":null}
+{"effect":"print","args":["192: sold HELM 67 proceeds 537474 cost 512624 gain 24850"],"result":null}
+{"effect":"print","args":["193: sold FLUX 12 proceeds 66360 cost 68304 gain -1944"],"result":null}
+{"effect":"print","args":["195: statement ok ACME 226"],"result":null}
+{"effect":"print","args":["196: sold FLUX 8 proceeds 41992 cost 45880 gain -3888"],"result":null}
+{"effect":"print","args":["197: statement ok GRID 105"],"result":null}
+{"effect":"print","args":["198: sold ECHO 47 proceeds 1076018 cost 1067603 gain 8415"],"result":null}
+{"effect":"print","args":["202: sold ACME 52 proceeds 278460 cost 248623 gain 29837"],"result":null}
+{"effect":"print","args":["205: sold BOLT 53 proceeds 465764 cost 460559 gain 5205"],"result":null}
+{"effect":"print","args":["206: sold FLUX 38 proceeds 215232 cost 217930 gain -2698"],"result":null}
+{"effect":"print","args":["207: statement ok ECHO 152"],"result":null}
+{"effect":"print","args":["208: statement ok GRID 169"],"result":null}
+{"effect":"print","args":["209: statement ok ECHO 152"],"result":null}
+{"effect":"print","args":["210: statement ok ACME 174"],"result":null}
+{"effect":"print","args":["215: sold GRID 73 proceeds 1498617 cost 1473048 gain 25569"],"result":null}
+{"effect":"print","args":["216: refused bad_command"],"result":null}
+{"effect":"print","args":["218: sold FLUX 47 proceeds 263858 cost 269545 gain -5687"],"result":null}
+{"effect":"print","args":["219: statement ok ACME 188"],"result":null}
+{"effect":"print","args":["222: sold BOLT 3 proceeds 25173 cost 26529 gain -1356"],"result":null}
+{"effect":"print","args":["224: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["225: sold ECHO 17 proceeds 393737 cost 388875 gain 4862"],"result":null}
+{"effect":"print","args":["226: sold HELM 11 proceeds 88176 cost 84502 gain 3674"],"result":null}
+{"effect":"print","args":["227: sold GRID 72 proceeds 1461960 cost 1463024 gain -1064"],"result":null}
+{"effect":"print","args":["229: statement ok DYNA 125"],"result":null}
+{"effect":"print","args":["232: statement ok GRID 56"],"result":null}
+{"effect":"print","args":["233: statement ok BOLT 102"],"result":null}
+{"effect":"print","args":["234: statement ok GRID 56"],"result":null}
+{"effect":"print","args":["235: sold HELM 75 proceeds 606750 cost 601145 gain 5605"],"result":null}
+{"effect":"print","args":["237: sold ACME 42 proceeds 231462 cost 213066 gain 18396"],"result":null}
+{"effect":"print","args":["240: statement ok FLUX 297"],"result":null}
+{"effect":"print","args":["242: sold FLUX 60 proceeds 355200 cost 349750 gain 5450"],"result":null}
+{"effect":"print","args":["243: sold FLUX 40 proceeds 226640 cost 238440 gain -11800"],"result":null}
+{"effect":"print","args":["244: statement ok FLUX 197"],"result":null}
+{"effect":"print","args":["248: statement ok BOLT 172"],"result":null}
+{"effect":"print","args":["249: sold ACME 24 proceeds 138144 cost 125624 gain 12520"],"result":null}
+{"effect":"print","args":["250: sold FLUX 16 proceeds 88080 cost 95376 gain -7296"],"result":null}
+{"effect":"print","args":["251: refused bad_command"],"result":null}
+{"effect":"print","args":["253: sold FLUX 88 proceeds 484352 cost 497722 gain -13370"],"result":null}
+{"effect":"print","args":["256: sold BOLT 36 proceeds 315144 cost 301835 gain 13309"],"result":null}
+{"effect":"print","args":["258: sold ACME 48 proceeds 271056 cost 248588 gain 22468"],"result":null}
+{"effect":"print","args":["262: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["266: sold FLUX 76 proceeds 412528 cost 401792 gain 10736"],"result":null}
+{"effect":"print","args":["267: sold DYNA 74 proceeds 690642 cost 667180 gain 23462"],"result":null}
+{"effect":"print","args":["268: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["269: statement ok HELM 140"],"result":null}
+{"effect":"print","args":["270: sold GRID 30 proceeds 119940 cost 122292 gain -2352"],"result":null}
+{"effect":"print","args":["271: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["276: sold HELM 16 proceeds 133040 cost 128976 gain 4064"],"result":null}
+{"effect":"print","args":["278: sold DYNA 48 proceeds 459024 cost 433416 gain 25608"],"result":null}
+{"effect":"print","args":["280: sold ACME 3 proceeds 17223 cost 15363 gain 1860"],"result":null}
+{"effect":"print","args":["281: sold ECHO 39 proceeds 918645 cost 890830 gain 27815"],"result":null}
+{"effect":"print","args":["283: statement ok GRID 397"],"result":null}
+{"effect":"print","args":["284: sold ACME 83 proceeds 472104 cost 432683 gain 39421"],"result":null}
+{"effect":"print","args":["285: sold ACME 70 proceeds 396410 cost 383048 gain 13362"],"result":null}
+{"effect":"print","args":["286: sold ECHO 34 proceeds 796382 cost 768944 gain 27438"],"result":null}
+{"effect":"print","args":["289: sold FLUX 17 proceeds 95472 cost 93978 gain 1494"],"result":null}
+{"effect":"print","args":["290: sold GRID 74 proceeds 318348 cost 301653 gain 16695"],"result":null}
+{"effect":"print","args":["291: sold DYNA 8 proceeds 78640 cost 73820 gain 4820"],"result":null}
+{"effect":"print","args":["292: sold GRID 42 proceeds 170562 cost 171256 gain -694"],"result":null}
+{"effect":"print","args":["294: sold GRID 43 proceeds 195349 cost 175362 gain 19987"],"result":null}
+{"effect":"print","args":["296: sold FLUX 6 proceeds 34848 cost 31788 gain 3060"],"result":null}
+{"effect":"print","args":["297: sold ECHO 52 proceeds 1228188 cost 1182272 gain 45916"],"result":null}
+{"effect":"print","args":["298: sold FLUX 81 proceeds 490536 cost 432040 gain 58496"],"result":null}
+{"effect":"print","args":["299: sold FLUX 53 proceeds 306287 cost 300718 gain 5569"],"result":null}
+{"effect":"print","args":["302: statement ok ACME 218"],"result":null}
+{"effect":"print","args":["303: sold ACME 60 proceeds 345060 cost 328080 gain 16980"],"result":null}
+{"effect":"print","args":["304: sold BOLT 25 proceeds 225150 cost 211800 gain 13350"],"result":null}
+{"effect":"print","args":["305: sold GRID 51 proceeds 216648 cost 207988 gain 8660"],"result":null}
+{"effect":"print","args":["306: statement ok DYNA 51"],"result":null}
+{"effect":"print","args":["309: sold DYNA 52 proceeds 537628 cost 499474 gain 38154"],"result":null}
+{"effect":"print","args":["310: sold FLUX 26 proceeds 155506 cost 150846 gain 4660"],"result":null}
+{"effect":"print","args":["312: sold FLUX 2 proceeds 11518 cost 11802 gain -284"],"result":null}
+{"effect":"print","args":["314: sold ECHO 73 proceeds 1734772 cost 1672385 gain 62387"],"result":null}
+{"effect":"print","args":["317: statement ok FLUX 19"],"result":null}
+{"effect":"print","args":["318: sold GRID 87 proceeds 373317 cost 356675 gain 16642"],"result":null}
+{"effect":"print","args":["321: sold GRID 35 proceeds 155155 cost 146306 gain 8849"],"result":null}
+{"effect":"print","args":["323: sold ACME 72 proceeds 416736 cost 407304 gain 9432"],"result":null}
+{"effect":"print","args":["326: sold BOLT 11 proceeds 98714 cost 94048 gain 4666"],"result":null}
+{"effect":"print","args":["327: sold HELM 57 proceeds 477489 cost 454057 gain 23432"],"result":null}
+{"effect":"print","args":["329: sold GRID 33 proceeds 142659 cost 133470 gain 9189"],"result":null}
+{"effect":"print","args":["330: sold FLUX 33 proceeds 185295 cost 192681 gain -7386"],"result":null}
+{"effect":"print","args":["331: sold ACME 29 proceeds 172753 cost 161391 gain 11362"],"result":null}
+{"effect":"print","args":["332: sold HELM 76 proceeds 628900 cost 599204 gain 29696"],"result":null}
+{"effect":"print","args":["335: sold ACME 10 proceeds 60160 cost 55230 gain 4930"],"result":null}
+{"effect":"print","args":["336: statement ok FLUX 41"],"result":null}
+{"effect":"print","args":["339: statement ok BOLT 561"],"result":null}
+{"effect":"print","args":["342: sold ACME 59 proceeds 381199 cost 326397 gain 54802"],"result":null}
+{"effect":"print","args":["348: statement ok BOLT 561"],"result":null}
+{"effect":"print","args":["351: sold BOLT 38 proceeds 105488 cost 110022 gain -4534"],"result":null}
+{"effect":"print","args":["352: sold ACME 42 proceeds 291060 cost 233856 gain 57204"],"result":null}
+{"effect":"print","args":["356: sold HELM 58 proceeds 488244 cost 483920 gain 4324"],"result":null}
+{"effect":"print","args":["359: statement ok ECHO 504"],"result":null}
+{"effect":"print","args":["361: sold ACME 66 proceeds 447348 cost 380648 gain 66700"],"result":null}
+{"effect":"print","args":["362: refused out_of_order"],"result":null}
+{"effect":"print","args":["363: statement ok BOLT 523"],"result":null}
+{"effect":"print","args":["366: statement ok HELM 91"],"result":null}
+{"effect":"print","args":["367: sold GRID 70 proceeds 311640 cost 294288 gain 17352"],"result":null}
+{"effect":"print","args":["377: statement ok HELM 91"],"result":null}
+{"effect":"print","args":["378: sold HELM 20 proceeds 172700 cost 165272 gain 7428"],"result":null}
+{"effect":"print","args":["381: sold FLUX 62 proceeds 350238 cost 360160 gain -9922"],"result":null}
+{"effect":"print","args":["383: sold BOLT 45 proceeds 111690 cost 130290 gain -18600"],"result":null}
+{"effect":"print","args":["384: statement ok DYNA 408"],"result":null}
+{"effect":"print","args":["389: statement ok FLUX 422"],"result":null}
+{"effect":"print","args":["393: sold HELM 82 proceeds 726110 cost 693312 gain 32798"],"result":null}
+{"effect":"print","args":["394: refused bad_command"],"result":null}
+{"effect":"print","args":["396: sold ACME 90 proceeds 221040 cost 173144 gain 47896"],"result":null}
+{"effect":"print","args":["397: sold GRID 37 proceeds 81992 cost 80364 gain 1628"],"result":null}
+{"effect":"print","args":["399: statement ok BOLT 583"],"result":null}
+{"effect":"print","args":["402: sold DYNA 72 proceeds 75024 cost 91550 gain -16526"],"result":null}
+{"effect":"print","args":["403: sold ECHO 10 proceeds 133120 cost 114625 gain 18495"],"result":null}
+{"effect":"print","args":["405: sold GRID 87 proceeds 195402 cost 189978 gain 5424"],"result":null}
+{"effect":"print","args":["406: statement ok BOLT 583"],"result":null}
+{"effect":"print","args":["407: sold GRID 85 proceeds 187340 cost 181426 gain 5914"],"result":null}
+{"effect":"print","args":["408: sold HELM 42 proceeds 375102 cost 362748 gain 12354"],"result":null}
+{"effect":"print","args":["409: refused bad_command"],"result":null}
+{"effect":"print","args":["411: statement ok BOLT 583"],"result":null}
+{"effect":"print","args":["412: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["413: sold BOLT 48 proceeds 116784 cost 135874 gain -19090"],"result":null}
+{"effect":"print","args":["415: sold BOLT 22 proceeds 57750 cost 62032 gain -4282"],"result":null}
+{"effect":"print","args":["418: sold BOLT 46 proceeds 121486 cost 129705 gain -8219"],"result":null}
+{"effect":"print","args":["419: sold FLUX 30 proceeds 172620 cost 168660 gain 3960"],"result":null}
+{"effect":"print","args":["420: sold HELM 33 proceeds 283239 cost 288750 gain -5511"],"result":null}
+{"effect":"print","args":["421: sold GRID 71 proceeds 196812 cost 150568 gain 46244"],"result":null}
+{"effect":"print","args":["423: sold BOLT 27 proceeds 76923 cost 76131 gain 792"],"result":null}
+{"effect":"print","args":["426: sold ECHO 87 proceeds 1139874 cost 1013854 gain 126020"],"result":null}
+{"effect":"print","args":["429: sold GRID 40 proceeds 108560 cost 86939 gain 21621"],"result":null}
+{"effect":"print","args":["432: sold GRID 20 proceeds 58560 cost 41880 gain 16680"],"result":null}
+{"effect":"print","args":["433: sold FLUX 59 proceeds 74753 cost 66370 gain 8383"],"result":null}
+{"effect":"print","args":["443: sold FLUX 4 proceeds 3948 cost 4511 gain -563"],"result":null}
+{"effect":"print","args":["446: sold ACME 83 proceeds 217377 cost 157257 gain 60120"],"result":null}
+{"effect":"print","args":["449: sold ACME 10 proceeds 28340 cost 18946 gain 9394"],"result":null}
+{"effect":"print","args":["452: sold DYNA 62 proceeds 65906 cost 79065 gain -13159"],"result":null}
+{"effect":"print","args":["453: sold HELM 63 proceeds 296919 cost 272404 gain 24515"],"result":null}
+{"effect":"print","args":["456: statement ok BOLT 954"],"result":null}
+{"effect":"print","args":["458: sold HELM 90 proceeds 400860 cost 394976 gain 5884"],"result":null}
+{"effect":"print","args":["459: statement ok ACME 1046"],"result":null}
+{"effect":"print","args":["462: sold ACME 65 proceeds 182585 cost 123154 gain 59431"],"result":null}
+{"effect":"print","args":["465: refused bad_command"],"result":null}
+{"effect":"print","args":["466: sold HELM 7 proceeds 31619 cost 31038 gain 581"],"result":null}
+{"effect":"print","args":["468: sold ACME 64 proceeds 195392 cost 125381 gain 70011"],"result":null}
+{"effect":"print","args":["469: sold ACME 14 proceeds 39564 cost 27594 gain 11970"],"result":null}
+{"effect":"print","args":["470: sold HELM 26 proceeds 109668 cost 112374 gain -2706"],"result":null}
+{"effect":"print","args":["472: refused bad_command"],"result":null}
+{"effect":"print","args":["473: statement ok DYNA 471"],"result":null}
+{"effect":"print","args":["474: sold ACME 89 proceeds 247420 cost 175477 gain 71943"],"result":null}
+{"effect":"print","args":["475: sold DYNA 22 proceeds 15708 cost 28055 gain -12347"],"result":null}
+{"effect":"print","args":["479: sold BOLT 42 proceeds 48342 cost 59213 gain -10871"],"result":null}
+{"effect":"print","args":["480: sold BOLT 69 proceeds 98394 cost 97279 gain 1115"],"result":null}
+{"effect":"print","args":["481: sold ACME 32 proceeds 84416 cost 64938 gain 19478"],"result":null}
+{"effect":"print","args":["482: sold BOLT 9 proceeds 10809 cost 12719 gain -1910"],"result":null}
+{"effect":"print","args":["484: sold ACME 77 proceeds 183645 cost 158761 gain 24884"],"result":null}
+{"effect":"print","args":["485: sold ACME 48 proceeds 102480 cost 105688 gain -3208"],"result":null}
+{"effect":"print","args":["486: sold ACME 81 proceeds 173502 cost 182196 gain -8694"],"result":null}
+{"effect":"print","args":["490: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["492: sold FLUX 60 proceeds 12660 cost 13533 gain -873"],"result":null}
+{"effect":"print","args":["494: sold HELM 23 proceeds 97198 cost 100720 gain -3522"],"result":null}
+{"effect":"print","args":["496: sold HELM 72 proceeds 317952 cost 313824 gain 4128"],"result":null}
+{"effect":"print","args":["497: sold BOLT 39 proceeds 50427 cost 56104 gain -5677"],"result":null}
+{"effect":"print","args":["498: sold ACME 26 proceeds 13494 cost 19494 gain -6000"],"result":null}
+{"effect":"print","args":["501: sold ECHO 59 proceeds 806294 cost 685464 gain 120830"],"result":null}
+{"effect":"print","args":["503: refused out_of_order"],"result":null}
+{"effect":"print","args":["506: sold FLUX 87 proceeds 13833 cost 19623 gain -5790"],"result":null}
+{"effect":"print","args":["509: statement ok ACME 1824"],"result":null}
+{"effect":"print","args":["510: sold BOLT 22 proceeds 37598 cost 32409 gain 5189"],"result":null}
+{"effect":"print","args":["512: statement ok ACME 1824"],"result":null}
+{"effect":"print","args":["514: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["521: statement ok FLUX 9395"],"result":null}
+{"effect":"print","args":["524: sold BOLT 9 proceeds 15012 cost 13258 gain 1754"],"result":null}
+{"effect":"print","args":["525: sold DYNA 85 proceeds 46665 cost 108396 gain -61731"],"result":null}
+{"effect":"print","args":["526: statement ok BOLT 1098"],"result":null}
+{"effect":"print","args":["527: statement ok BOLT 1098"],"result":null}
+{"effect":"print","args":["528: statement ok ACME 1902"],"result":null}
+{"effect":"print","args":["529: statement ok BOLT 1098"],"result":null}
+{"effect":"print","args":["531: sold ECHO 1 proceeds 13355 cost 11608 gain 1747"],"result":null}
+{"effect":"print","args":["533: sold GRID 52 proceeds 139308 cost 150044 gain -10736"],"result":null}
+{"effect":"print","args":["534: sold HELM 87 proceeds 396024 cost 355548 gain 40476"],"result":null}
+{"effect":"print","args":["535: sold ACME 65 proceeds 66560 cost 48735 gain 17825"],"result":null}
+{"effect":"print","args":["536: sold BOLT 57 proceeds 108471 cost 83068 gain 25403"],"result":null}
+{"effect":"print","args":["538: sold DYNA 3 proceeds 2328 cost 3825 gain -1497"],"result":null}
+{"effect":"print","args":["540: sold ACME 57 proceeds 43491 cost 42738 gain 753"],"result":null}
+{"effect":"print","args":["543: sold GRID 40 proceeds 109040 cost 116136 gain -7096"],"result":null}
+{"effect":"print","args":["544: refused bad_command"],"result":null}
+{"effect":"print","args":["545: sold DYNA 82 proceeds 31734 cost 104632 gain -72898"],"result":null}
+{"effect":"print","args":["548: sold DYNA 28 proceeds 8876 cost 35987 gain -27111"],"result":null}
+{"effect":"print","args":["549: sold ACME 2 proceeds 674 cost 299 gain 375"],"result":null}
+{"effect":"print","args":["550: sold HELM 6 proceeds 29214 cost 23880 gain 5334"],"result":null}
+{"effect":"print","args":["556: sold ECHO 71 proceeds 500195 cost 414177 gain 86018"],"result":null}
+{"effect":"print","args":["557: sold GRID 55 proceeds 162745 cost 163558 gain -813"],"result":null}
+{"effect":"print","args":["559: sold FLUX 60 proceeds 6240 cost 13533 gain -7293"],"result":null}
+{"effect":"print","args":["561: refused out_of_order"],"result":null}
+{"effect":"print","args":["562: statement ok GRID 191"],"result":null}
+{"effect":"print","args":["563: sold HELM 15 proceeds 69105 cost 63330 gain 5775"],"result":null}
+{"effect":"print","args":["566: sold ACME 88 proceeds 22968 cost 13196 gain 9772"],"result":null}
+{"effect":"print","args":["567: sold BOLT 69 proceeds 130617 cost 99337 gain 31280"],"result":null}
+{"effect":"print","args":["570: sold FLUX 27 proceeds 1350 cost 6090 gain -4740"],"result":null}
+{"effect":"print","args":["573: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["574: statement ok ACME 9239"],"result":null}
+{"effect":"print","args":["575: statement ok HELM 615"],"result":null}
+{"effect":"print","args":["576: sold FLUX 58 proceeds 8236 cost 13082 gain -4846"],"result":null}
+{"effect":"print","args":["577: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["579: sold FLUX 61 proceeds 10614 cost 13759 gain -3145"],"result":null}
+{"effect":"print","args":["580: sold ECHO 34 proceeds 231370 cost 198679 gain 32691"],"result":null}
+{"effect":"print","args":["582: refused bad_command"],"result":null}
+{"effect":"print","args":["586: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["587: sold FLUX 37 proceeds 9213 cost 8346 gain 867"],"result":null}
+{"effect":"print","args":["588: sold GRID 52 proceeds 152776 cost 156454 gain -3678"],"result":null}
+{"effect":"print","args":["589: refused out_of_order"],"result":null}
+{"effect":"print","args":["590: sold GRID 45 proceeds 139905 cost 132397 gain 7508"],"result":null}
+{"effect":"print","args":["591: sold GRID 53 proceeds 180253 cost 145077 gain 35176"],"result":null}
+{"effect":"print","args":["592: refused bad_command"],"result":null}
+{"effect":"print","args":["593: sold GRID 33 proceeds 104841 cost 89694 gain 15147"],"result":null}
+{"effect":"print","args":["594: statement ok FLUX 9159"],"result":null}
+{"effect":"print","args":["599: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["600: sold BOLT 8 proceeds 19792 cost 11517 gain 8275"],"result":null}
+{"effect":"print","args":["602: refused bad_command"],"result":null}
+{"effect":"print","args":["605: sold FLUX 78 proceeds 40014 cost 17594 gain 22420"],"result":null}
+{"effect":"print","args":["609: refused bad_command"],"result":null}
+{"effect":"print","args":["610: statement ok ACME 9389"],"result":null}
+{"effect":"print","args":["612: sold HELM 18 proceeds 23706 cost 27510 gain -3804"],"result":null}
+{"effect":"print","args":["614: statement ok GRID 385"],"result":null}
+{"effect":"print","args":["615: sold ACME 72 proceeds 50832 cost 10797 gain 40035"],"result":null}
+{"effect":"print","args":["619: sold GRID 34 proceeds 13260 cost 18482 gain -5222"],"result":null}
+{"effect":"print","args":["620: sold FLUX 58 proceeds 17806 cost 13082 gain 4724"],"result":null}
+{"effect":"print","args":["621: sold BOLT 41 proceeds 99015 cost 59026 gain 39989"],"result":null}
+{"effect":"print","args":["622: refused bad_command"],"result":null}
+{"effect":"print","args":["623: sold ECHO 47 proceeds 317485 cost 274644 gain 42841"],"result":null}
+{"effect":"print","args":["624: statement ok GRID 351"],"result":null}
+{"effect":"print","args":["625: sold DYNA 51 proceeds 2907 cost 65548 gain -62641"],"result":null}
+{"effect":"print","args":["626: statement ok BOLT 1107"],"result":null}
+{"effect":"print","args":["627: refused bad_command"],"result":null}
+{"effect":"print","args":["629: sold DYNA 64 proceeds 3200 cost 82164 gain -78964"],"result":null}
+{"effect":"print","args":["630: sold FLUX 14 proceeds 700 cost 3158 gain -2458"],"result":null}
+{"effect":"print","args":["637: sold ACME 87 proceeds 49851 cost 13047 gain 36804"],"result":null}
+{"effect":"print","args":["638: sold DYNA 5 proceeds 250 cost 7585 gain -7335"],"result":null}
+{"effect":"print","args":["639: statement ok DYNA 626"],"result":null}
+{"effect":"print","args":["641: statement ok DYNA 677"],"result":null}
+{"effect":"print","args":["643: sold ECHO 80 proceeds 539520 cost 467480 gain 72040"],"result":null}
+{"effect":"print","args":["645: sold ECHO 65 proceeds 437190 cost 379783 gain 57407"],"result":null}
+{"effect":"print","args":["648: statement ok FLUX 9198"],"result":null}
+{"effect":"print","args":["649: sold FLUX 81 proceeds 19278 cost 18271 gain 1007"],"result":null}
+{"effect":"print","args":["651: sold ACME 12 proceeds 8772 cost 1799 gain 6973"],"result":null}
+{"effect":"print","args":["655: sold DYNA 3 proceeds 495 cost 4551 gain -4056"],"result":null}
+{"effect":"print","args":["657: sold DYNA 1 proceeds 50 cost 1517 gain -1467"],"result":null}
+{"effect":"print","args":["660: statement ok GRID 1285"],"result":null}
+{"effect":"print","args":["661: statement ok BOLT 1194"],"result":null}
+{"effect":"print","args":["666: sold BOLT 85 proceeds 264180 cost 122159 gain 142021"],"result":null}
+{"effect":"print","args":["667: sold ECHO 61 proceeds 385886 cost 358701 gain 27185"],"result":null}
+{"effect":"print","args":["670: sold DYNA 70 proceeds 10920 cost 90130 gain -79210"],"result":null}
+{"effect":"print","args":["671: sold BOLT 77 proceeds 255332 cost 109757 gain 145575"],"result":null}
+{"effect":"print","args":["672: statement ok GRID 1285"],"result":null}
+{"effect":"print","args":["673: sold DYNA 51 proceeds 2550 cost 50439 gain -47889"],"result":null}
+{"effect":"print","args":["674: statement ok ACME 9295"],"result":null}
+{"effect":"print","args":["677: refused out_of_order"],"result":null}
+{"effect":"print","args":["682: sold ECHO 72 proceeds 462456 cost 425376 gain 37080"],"result":null}
+{"effect":"print","args":["684: sold GRID 49 proceeds 17346 cost 2959 gain 14387"],"result":null}
+{"effect":"print","args":["686: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["688: sold ECHO 30 proceeds 193500 cost 177240 gain 16260"],"result":null}
+{"effect":"print","args":["689: sold ECHO 34 proceeds 227120 cost 201402 gain 25718"],"result":null}
+{"effect":"print","args":["690: statement ok ACME 9295"],"result":null}
+{"effect":"print","args":["692: statement ok GRID 3884"],"result":null}
+{"effect":"print","args":["695: statement ok BOLT 1121"],"result":null}
+{"effect":"print","args":["696: sold FLUX 7 proceeds 1029 cost 1579 gain -550"],"result":null}
+{"effect":"print","args":["698: sold DYNA 78 proceeds 3900 cost 85126 gain -81226"],"result":null}
+{"effect":"print","args":["700: sold DYNA 56 proceeds 2800 cost 50764 gain -47964"],"result":null}
+{"effect":"print","args":["703: statement ok DYNA 483"],"result":null}
+{"effect":"print","args":["704: statement ok HELM 2712"],"result":null}
+{"effect":"print","args":["706: sold GRID 29 proceeds 1450 cost 1944 gain -494"],"result":null}
+{"effect":"print","args":["707: sold ACME 60 proceeds 62880 cost 8985 gain 53895"],"result":null}
+{"effect":"print","args":["709: refused bad_command"],"result":null}
+{"effect":"print","args":["711: sold ACME 88 proceeds 91256 cost 13090 gain 78166"],"result":null}
+{"effect":"print","args":["713: sold FLUX 88 proceeds 15664 cost 19850 gain -4186"],"result":null}
+{"effect":"print","args":["714: sold ECHO 23 proceeds 164588 cost 137450 gain 27138"],"result":null}
+{"effect":"print","args":["715: sold FLUX 70 proceeds 17780 cost 15571 gain 2209"],"result":null}
+{"effect":"print","args":["720: sold HELM 2 proceeds 1026 cost 1018 gain 8"],"result":null}
+{"effect":"print","args":["723: sold GRID 41 proceeds 2050 cost 2803 gain -753"],"result":null}
+{"effect":"print","args":["726: sold BOLT 26 proceeds 91364 cost 38038 gain 53326"],"result":null}
+{"effect":"print","args":["727: sold FLUX 43 proceeds 22790 cost 9336 gain 13454"],"result":null}
+{"effect":"print","args":["728: sold DYNA 74 proceeds 25086 cost 58663 gain -33577"],"result":null}
+{"effect":"print","args":["730: sold FLUX 82 proceeds 27306 cost 17803 gain 9503"],"result":null}
+{"effect":"print","args":["731: sold ACME 12 proceeds 10152 cost 1785 gain 8367"],"result":null}
+{"effect":"print","args":["734: statement ok DYNA 489"],"result":null}
+{"effect":"print","args":["735: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["736: sold FLUX 19 proceeds 950 cost 4125 gain -3175"],"result":null}
+{"effect":"print","args":["738: sold GRID 71 proceeds 3550 cost 4854 gain -1304"],"result":null}
+{"effect":"print","args":["739: sold GRID 30 proceeds 1500 cost 2051 gain -551"],"result":null}
+{"effect":"print","args":["740: sold HELM 50 proceeds 25050 cost 25472 gain -422"],"result":null}
+{"effect":"print","args":["745: sold GRID 40 proceeds 12360 cost 2735 gain 9625"],"result":null}
+{"effect":"print","args":["749: sold DYNA 4 proceeds 1732 cost 2672 gain -940"],"result":null}
+{"effect":"print","args":["752: sold FLUX 34 proceeds 9928 cost 7382 gain 2546"],"result":null}
+{"effect":"print","args":["754: refused bad_command"],"result":null}
+{"effect":"print","args":["755: sold ACME 10 proceeds 6360 cost 1487 gain 4873"],"result":null}
+{"effect":"print","args":["757: sold HELM 18 proceeds 4410 cost 9170 gain -4760"],"result":null}
+{"effect":"print","args":["758: sold BOLT 30 proceeds 97860 cost 43890 gain 53970"],"result":null}
+{"effect":"print","args":["759: statement ok ACME 9183"],"result":null}
+{"effect":"print","args":["760: statement ok BOLT 1330"],"result":null}
+{"effect":"print","args":["763: sold HELM 8 proceeds 936 cost 4075 gain -3139"],"result":null}
+{"effect":"print","args":["767: refused insufficient_shares"],"result":null}
+{"effect":"print","args":["770: refused bad_command"],"result":null}
+{"effect":"print","args":["772: sold DYNA 11 proceeds 4994 cost 7348 gain -2354"],"result":null}
+{"effect":"print","args":["782: sold GRID 60 proceeds 18420 cost 820 gain 17600"],"result":null}
+{"effect":"print","args":["783: statement ok ECHO 9748"],"result":null}
+{"effect":"print","args":["784: sold GRID 25 proceeds 3400 cost 341 gain 3059"],"result":null}
+{"effect":"print","args":["785: statement ok DYNA 548"],"result":null}
+{"effect":"print","args":["790: FAULT statement for CORE: broker has 126, holdings have 60"],"result":null}
+{"effect":"set_exit_status","args":[1],"result":null}

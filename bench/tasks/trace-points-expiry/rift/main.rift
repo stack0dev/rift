@@ -1,0 +1,115 @@
+module main
+// Replays loyalty-point events from standard input, one per line:
+//
+//   earn <day> <member> <points>
+//   redeem <day> <member> <points> <reference>
+//   refund <day> <reference>
+//   balance <day> <member>
+//
+// Days are whole numbers, 0 or more; points are whole numbers, 1 or more.
+//
+// Output, with the number of the input line first:
+//
+//   <line>: balance <member> <points>
+//   <line>: refunded <reference> <points given back> lost <points lost>
+//   <line>: refused <reason>
+//
+// Reasons: bad_command (not one of the four forms), out_of_order (a day lower
+// than the day of an earlier line), and the reasons given in points.rift.
+//
+// After the last line, for every member who ever earned points, in
+// alphabetical order, with the balance on the day of the last line:
+//
+//   <member> earned <e> redeemed <r> returned <t> expired <x> balance <b>
+//
+// where expired is earned - redeemed + returned - balance.
+//
+// Run: rift run . < failing-input.txt
+import points
+
+function whole_number(text: Text) -> I64 {
+  if text_length(text) == 0 || text_length(text) > 9 {
+    return -1
+  }
+  var value = 0
+  for character in text_chars(text) {
+    match text_find("0123456789", character) {
+      Some(digit) => value = value * 10 + digit
+      None => return -1
+    }
+  }
+  return value
+}
+
+/// Every line of standard input.
+function read_lines() -> List<Text>
+effects { io }
+{
+  var lines: List<Text> = []
+  while true {
+    match read_line() {
+      Some(line) => lines = list_push<Text>(lines, line)
+      None => break
+    }
+  }
+  return lines
+}
+
+function main() -> Unit
+effects { io }
+{
+  const lines = read_lines()
+  var program = points.empty_program()
+  var last_day = 0
+
+  for i in list_range(0, list_length<Text>(lines)) {
+    const words = list_filter<Text>(text_split(lines[i], " "), fn(word: Text) -> Bool { return text_length(word) > 0 })
+    const count = list_length<Text>(words)
+    if count == 0 {
+      continue
+    }
+    const n = text_of_int(i + 1)
+    const command = words[0]
+    const day = if count > 1 { whole_number(words[1]) } else { -1 }
+    const amount = if count > 3 { whole_number(words[3]) } else { -1 }
+    const well_formed =
+      (command == "earn" && count == 4 && amount >= 1) ||
+      (command == "redeem" && count == 5 && amount >= 1) ||
+      (command == "refund" && count == 3) ||
+      (command == "balance" && count == 3)
+    if !well_formed || day < 0 {
+      print(n + ": refused bad_command")
+      continue
+    }
+    if day < last_day {
+      print(n + ": refused out_of_order")
+      continue
+    }
+    last_day = day
+
+    if command == "earn" {
+      program = points.earn(program, day, words[2], amount)
+    } else if command == "redeem" {
+      match points.redeem(program, day, words[2], amount, words[4]) {
+        points.RedeemResult.Redeemed(next) => program = next
+        points.RedeemResult.Refused(reason) => print(n + ": refused " + points.reason_text(reason))
+      }
+    } else if command == "refund" {
+      match points.refund(program, day, words[2]) {
+        points.RefundResult.Refunded(result) => {
+          program = result.program
+          print(n + ": refunded " + words[2] + " " + text_of_int(result.returned) + " lost " + text_of_int(result.lost))
+        }
+        points.RefundResult.Refused(reason) => print(n + ": refused " + points.reason_text(reason))
+      }
+    } else {
+      print(n + ": balance " + words[2] + " " + text_of_int(points.balance(program, words[2], day)))
+    }
+  }
+
+  for totals in points.sorted_totals(program) {
+    const now = points.balance(program, totals.member, last_day)
+    const expired = totals.earned - totals.redeemed + totals.returned - now
+    print(totals.member + " earned " + text_of_int(totals.earned) + " redeemed " + text_of_int(totals.redeemed) + " returned " + text_of_int(totals.returned) + " expired " + text_of_int(expired) + " balance " + text_of_int(now))
+  }
+}

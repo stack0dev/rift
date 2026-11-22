@@ -1,0 +1,59 @@
+module main
+import queries
+import ticket
+import workflow
+
+type Step = record {
+  id: Text
+  name: Text
+  action: workflow.Action
+}
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  match sample() {
+    Ok(_) => {}
+    Err(error) => {
+      eprint(error.message)
+      set_exit_status(1)
+    }
+  }
+}
+
+function sample() -> Result<Unit, ticket.TicketError>
+effects { io }
+{
+  var tickets = ticket.parse_tickets("\nT1|Login page times out|ana|in_progress|1|3|9\nT2|Export misses a column|-|open|3|5|5\nT3|Invoice total is wrong|ben|waiting:customer|2|1|4\nT4|Login is slow|-|closed:duplicate:T1|2|6|7\nT5|Typo on the pricing page|ben|closed:fixed|4|2|8\n")?
+
+  var log: List<workflow.LogEntry> = []
+  const steps = [
+    Step { id: "T2", name: "start", action: workflow.Action.Start },
+    Step { id: "T3", name: "wait", action: workflow.Action.Wait(ticket.Party.Customer) },
+    Step { id: "T3", name: "resume", action: workflow.Action.Resume },
+    Step { id: "T5", name: "reopen", action: workflow.Action.Reopen },
+    Step { id: "T1", name: "close", action: workflow.Action.Close(ticket.Resolution.Fixed) },
+  ]
+  for step in steps {
+    match list_index_by<ticket.Ticket>(tickets, fn(t: ticket.Ticket) -> Bool { return t.id == step.id }) {
+      Some(index) => {
+        const applied = workflow.apply_action(tickets[index], step.action, 12, log)
+        tickets = list_set<ticket.Ticket>(tickets, index, applied.ticket)
+        log = applied.log
+        print(step.id + " " + step.name + ": " + workflow.outcome_name(applied.outcome))
+      }
+      None => {}
+    }
+  }
+
+  print(queries.render_board(tickets))
+  const counts = queries.count_by_status(tickets)
+  for status in map_keys<Text, I64>(counts) {
+    print(status + ": " + text_of_int(map_get_or<Text, I64>(counts, status, 0)))
+  }
+  print("stale: " + text_join(list_map<ticket.Ticket, Text>(queries.stale_tickets(tickets, 14, 5), fn(t: ticket.Ticket) -> Text { return t.id }), " "))
+  print(text_join(list_map<workflow.LogEntry, Text>(log, workflow.format_log_entry), "\n"))
+  print(text_join(list_map<ticket.Ticket, Text>(tickets, ticket.format_ticket), "\n"))
+  return Ok(())
+}

@@ -1,0 +1,214 @@
+module election
+// Counting an election with several districts.
+//
+// Rules
+//
+// 1. A ballot names one candidate. A ballot whose choice is not one of the
+//    candidates is spoiled: it is counted as spoiled and for nothing else.
+// 2. Each valid ballot is one vote for its choice. The candidate with the most
+//    votes wins. When several candidates share the most votes, the outcome is a
+//    tie among them. When there is no valid ballot, the outcome is no_votes.
+// 3. The margin is the winner's votes minus the votes of the candidate with
+//    the next most. It is 0 for a tie and for no_votes.
+// 4. Counts always list every candidate, in the order of the candidate list.
+// 5. Each district is also counted on its own, by the same rules, from the
+//    ballots of that district.
+
+type Ballot = record {
+  id: Text
+  district: Text
+  ranking: List<Text>
+}
+
+type CandidateCount = record {
+  candidate: Text
+  votes: I64
+}
+
+type Outcome = union {
+  Winner(Text)
+  Tie(List<Text>)
+  NoVotes
+}
+
+type Round = record {
+  counts: List<CandidateCount>
+  exhausted: I64
+  eliminated: List<Text>
+}
+
+type Tally = record {
+  rounds: List<Round>
+  spoiled: I64
+  outcome: Outcome
+}
+
+/// A district and the result of counting its ballots.
+type DistrictTally = record {
+  district: Text
+  result: Tally
+}
+
+function is_candidate(candidates: List<Text>, name: Text) -> Bool {
+  for candidate in candidates {
+    if candidate == name {
+      return true
+    }
+  }
+  return false
+}
+
+function is_valid(candidates: List<Text>, ballot: Ballot) -> Bool {
+  if list_length<Text>(ballot.ranking) == 0 {
+    return false
+  }
+  for i in list_range(0, list_length<Text>(ballot.ranking)) {
+    if !is_candidate(candidates, ballot.ranking[i]) {
+      return false
+    }
+    for j in list_range(0, i) {
+      if ballot.ranking[j] == ballot.ranking[i] {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+function tally(candidates: List<Text>, ballots: List<Ballot>) -> Tally {
+  const valid = list_filter<Ballot>(ballots, fn(ballot: Ballot) -> Bool { return is_valid(candidates, ballot) })
+  const spoiled = list_length<Ballot>(ballots) - list_length<Ballot>(valid)
+  var rounds: List<Round> = []
+  var remaining = candidates
+  while true {
+    const in_count = remaining
+    var exhausted = 0
+    var counts = list_map<Text, CandidateCount>(in_count, fn(candidate: Text) -> CandidateCount { return CandidateCount { candidate: candidate, votes: 0 } })
+    for ballot in valid {
+      var counted = false
+      for name in ballot.ranking {
+        if counted || !is_candidate(in_count, name) {
+          continue
+        }
+        for i in list_range(0, list_length<CandidateCount>(counts)) {
+          if counts[i].candidate == name {
+            counts = list_set<CandidateCount>(counts, i, CandidateCount { candidate: name, votes: counts[i].votes + 1 })
+          }
+        }
+        counted = true
+      }
+      if !counted {
+        exhausted = exhausted + 1
+      }
+    }
+    var votes = 0
+    var most = 0
+    var fewest = -1
+    for count in counts {
+      votes = votes + count.votes
+      if count.votes > most {
+        most = count.votes
+      }
+      if fewest < 0 || count.votes < fewest {
+        fewest = count.votes
+      }
+    }
+    if votes == 0 {
+      rounds = list_push<Round>(rounds, Round { counts: counts, exhausted: exhausted, eliminated: [] })
+      return Tally { rounds: rounds, spoiled: spoiled, outcome: Outcome.NoVotes }
+    }
+    const top = most
+    if most * 2 > votes {
+      rounds = list_push<Round>(rounds, Round { counts: counts, exhausted: exhausted, eliminated: [] })
+      const winner = list_filter<CandidateCount>(counts, fn(count: CandidateCount) -> Bool { return count.votes == top })[0].candidate
+      return Tally { rounds: rounds, spoiled: spoiled, outcome: Outcome.Winner(winner) }
+    }
+    if most == fewest {
+      rounds = list_push<Round>(rounds, Round { counts: counts, exhausted: exhausted, eliminated: [] })
+      return Tally { rounds: rounds, spoiled: spoiled, outcome: Outcome.Tie(list_map<CandidateCount, Text>(counts, fn(count: CandidateCount) -> Text { return count.candidate })) }
+    }
+    const lowest = fewest
+    const eliminated = list_map<CandidateCount, Text>(list_filter<CandidateCount>(counts, fn(count: CandidateCount) -> Bool { return count.votes == lowest }), fn(count: CandidateCount) -> Text { return count.candidate })
+    rounds = list_push<Round>(rounds, Round { counts: counts, exhausted: exhausted, eliminated: eliminated })
+    remaining = list_filter<Text>(in_count, fn(candidate: Text) -> Bool { return !is_candidate(eliminated, candidate) })
+  }
+  return Tally { rounds: rounds, spoiled: spoiled, outcome: Outcome.NoVotes }
+}
+
+function margin(result: Tally) -> I64 {
+  match result.outcome {
+    Outcome.Winner(_) => {}
+    _ => return 0
+  }
+  var most = 0
+  var next = 0
+  for count in result.rounds[list_length<Round>(result.rounds) - 1].counts {
+    if count.votes > most {
+      next = most
+      most = count.votes
+    } else if count.votes > next {
+      next = count.votes
+    }
+  }
+  return most - next
+}
+
+/// The districts that have at least one ballot, in alphabetical order.
+function districts(ballots: List<Ballot>) -> List<Text> {
+  var names: List<Text> = []
+  for ballot in ballots {
+    var position = 0
+    while position < list_length<Text>(names) && names[position] < ballot.district {
+      position = position + 1
+    }
+    if position == list_length<Text>(names) || names[position] != ballot.district {
+      names = list_insert<Text>(names, position, ballot.district)
+    }
+  }
+  return names
+}
+
+function district_tallies(candidates: List<Text>, ballots: List<Ballot>) -> List<DistrictTally> {
+  return list_map<Text, DistrictTally>(districts(ballots), fn(district: Text) -> DistrictTally {
+    return DistrictTally {
+      district: district,
+      result: tally(candidates, list_filter<Ballot>(ballots, fn(ballot: Ballot) -> Bool { return ballot.district == district })),
+    }
+  })
+}
+
+/// The districts in which the candidate is the winner (not a tie).
+function districts_won_by(candidates: List<Text>, ballots: List<Ballot>, candidate: Text) -> List<Text> {
+  return list_map<DistrictTally, Text>(list_filter<DistrictTally>(district_tallies(candidates, ballots), fn(entry: DistrictTally) -> Bool { return entry.result.outcome == Outcome.Winner(candidate) }), fn(entry: DistrictTally) -> Text { return entry.district })
+}
+
+/// Whether the candidate would be the winner of the whole election if the extra
+/// ballots were added.
+function would_win_with(candidates: List<Text>, ballots: List<Ballot>, extra: List<Ballot>, candidate: Text) -> Bool {
+  const result = tally(candidates, list_concat<Ballot>(ballots, extra))
+  return result.outcome == Outcome.Winner(candidate)
+}
+
+function describe_outcome(result: Tally) -> Text {
+  match result.outcome {
+    Outcome.Winner(candidate) => return "winner " + candidate + " by " + text_of_int(margin(result))
+    Outcome.Tie(candidates) => return "tie " + text_join(candidates, " ")
+    Outcome.NoVotes => return "no votes"
+  }
+}
+
+function report(candidates: List<Text>, ballots: List<Ballot>) -> List<Text> {
+  var out: List<Text> = []
+  const whole = tally(candidates, ballots)
+  for index in list_range(0, list_length<Round>(whole.rounds)) {
+    const round = whole.rounds[index]
+    const eliminated = if list_length<Text>(round.eliminated) > 0 { " eliminated " + text_join(round.eliminated, " ") } else { "" }
+    out = list_push<Text>(out, "round " + text_of_int(index + 1) + ": " + text_join(list_map<CandidateCount, Text>(round.counts, fn(count: CandidateCount) -> Text { return count.candidate + "=" + text_of_int(count.votes) }), " ") + " exhausted " + text_of_int(round.exhausted) + eliminated)
+  }
+  out = list_push<Text>(out, "spoiled: " + text_of_int(whole.spoiled))
+  out = list_push<Text>(out, "outcome: " + describe_outcome(whole))
+  for entry in district_tallies(candidates, ballots) {
+    out = list_push<Text>(out, "district " + entry.district + ": " + describe_outcome(entry.result))
+  }
+  return out
+}

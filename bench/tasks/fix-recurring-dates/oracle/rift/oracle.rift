@@ -1,0 +1,151 @@
+module oracle
+import recurrence
+
+function day_names() -> List<Text> {
+  return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+}
+
+function dates_text(dates: List<recurrence.CalendarDate>) -> Text {
+  if list_length<recurrence.CalendarDate>(dates) == 0 {
+    return "none"
+  }
+  return text_join(list_map<recurrence.CalendarDate, Text>(dates, recurrence.format_date), " ")
+}
+
+function refusal<T>(index: I64, result: Result<T, recurrence.DateError>) -> Text {
+  match result {
+    Ok(_) => return text_of_int(index) + ": accepted"
+    Err(_) => return text_of_int(index) + ": refused"
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  match cases() {
+    Ok(_) => return Ok(())
+    Err(error) => return Err(error.message)
+  }
+}
+
+function cases() -> Result<Unit, recurrence.DateError>
+effects { io }
+{
+  print("== calendar")
+  print(text_join(list_map<I64, Text>([1970, 1972, 1999, 2000, 2023, 2024, 2100, 2104, 2200, 2300, 2396, 2399], fn(year: I64) -> Text {
+    return text_of_int(year) + ":" + (if recurrence.is_leap_year(year) { "leap" } else { "common" })
+  }), " "))
+  print(text_join(list_map<List<I64>, Text>([[2024, 2], [2023, 2], [2100, 2], [2000, 2], [2024, 4], [2024, 12]], fn(pair: List<I64>) -> Text {
+    return text_of_int(pair[0]) + "-" + text_of_int(pair[1]) + ":" + text_of_int(recurrence.days_in_month(pair[0], pair[1]))
+  }), " "))
+  for text in ["1970-01-01", "1970-12-31", "1972-02-29", "2000-02-29", "2000-03-01", "2024-02-29", "2024-11-21",
+    "2099-12-31", "2100-02-28", "2100-03-01", "2100-12-31", "2101-01-01", "2200-03-01", "2399-12-31"] {
+    const date = recurrence.parse_date(text)?
+    const number = recurrence.to_day_number(date)
+    print(text + " day " + text_of_int(number) + " " + day_names()[recurrence.weekday(date)] + " back " + recurrence.format_date(recurrence.from_day_number(number)))
+  }
+  print(text_join([
+    recurrence.format_date(recurrence.add_days(recurrence.parse_date("2100-02-28")?, 1)),
+    recurrence.format_date(recurrence.add_days(recurrence.parse_date("2000-02-28")?, 1)),
+    recurrence.format_date(recurrence.add_days(recurrence.parse_date("2024-12-31")?, 1)),
+    recurrence.format_date(recurrence.add_days(recurrence.parse_date("2024-03-01")?, -1)),
+  ], " "))
+  print(text_join([
+    recurrence.format_date(recurrence.add_months(recurrence.parse_date("2024-01-31")?, 1)),
+    recurrence.format_date(recurrence.add_months(recurrence.parse_date("2024-01-31")?, 13)),
+    recurrence.format_date(recurrence.add_months(recurrence.parse_date("2024-11-30")?, 3)),
+    recurrence.format_date(recurrence.add_months(recurrence.parse_date("2024-12-15")?, 1)),
+    recurrence.format_date(recurrence.add_months(recurrence.parse_date("2096-02-29")?, 48)),
+    recurrence.format_date(recurrence.add_months(recurrence.parse_date("2024-05-31")?, 0)),
+  ], " "))
+
+  print("== occurrences")
+  const ranges = [
+    ["monthly from 2024-01-31", "2024-01-01", "2024-12-31"],
+    ["monthly from 2024-01-31", "2024-03-01", "2024-03-31"],
+    ["monthly from 2024-01-31", "2024-03-31", "2024-03-31"],
+    ["monthly from 2024-01-31", "2024-04-01", "2024-04-29"],
+    ["monthly from 2023-01-31", "2023-01-01", "2023-07-01"],
+    ["monthly from 2023-08-30 every 3", "2023-01-01", "2025-03-01"],
+    ["monthly from 2024-01-29 every 1", "2024-12-01", "2025-04-30"],
+    ["monthly from 2024-01-15", "2024-01-15", "2024-04-15"],
+    ["monthly from 2024-01-15", "2024-01-16", "2024-04-14"],
+    ["monthly from 2024-03-31 count 4", "2024-01-01", "2025-12-31"],
+    ["monthly from 2024-03-31 until 2024-06-30", "2024-01-01", "2025-12-31"],
+    ["monthly from 2024-03-31 until 2024-06-29", "2024-01-01", "2025-12-31"],
+    ["monthly from 2024-10-31 every 2", "2024-10-01", "2025-10-31"],
+    ["yearly from 2024-02-29", "2024-01-01", "2032-12-31"],
+    ["yearly from 2096-02-29 every 4", "2096-01-01", "2112-12-31"],
+    ["yearly from 2020-12-31 count 3", "2021-12-31", "2030-01-01"],
+    ["daily from 2024-02-26 every 2", "2024-02-26", "2024-03-05"],
+    ["daily from 2100-02-25", "2100-02-27", "2100-03-02"],
+    ["daily from 2024-03-01 count 0", "2024-01-01", "2024-12-31"],
+    ["daily from 2024-03-01 count 1", "2024-03-01", "2024-03-01"],
+    ["weekly from 2024-01-01", "2024-01-29", "2024-02-26"],
+    ["weekly from 2024-01-01 every 2 until 2024-02-12", "2024-01-01", "2024-12-31"],
+    ["weekly from 2099-12-28", "2100-02-15", "2100-03-15"],
+    ["daily from 2024-03-01 weekdays", "2024-03-01", "2024-03-12"],
+    ["daily from 2024-03-01 weekdays count 2", "2024-03-01", "2024-03-12"],
+    ["daily from 2024-03-02 weekdays count 2", "2024-03-01", "2024-03-12"],
+    ["daily from 2024-03-01 weekdays until 2024-03-09", "2024-03-01", "2024-03-31"],
+    ["daily from 2024-03-01 every 2 weekdays", "2024-03-04", "2024-03-12"],
+    ["monthly from 2024-01-31 weekdays", "2024-01-01", "2024-12-31"],
+    ["monthly from 2024-03-30 weekdays", "2024-03-01", "2024-04-01"],
+    ["monthly from 2024-03-30 weekdays", "2024-03-01", "2024-03-31"],
+    ["monthly from 2024-03-30 weekdays until 2024-03-30", "2024-03-01", "2024-04-30"],
+    ["weekly from 2024-01-06 weekdays", "2024-01-01", "2024-01-31"],
+    ["weekly from 2100-01-02 weekdays", "2100-02-20", "2100-03-20"],
+    ["yearly from 2025-06-01 weekdays", "2025-01-01", "2031-12-31"],
+    ["monthly from 2099-11-30", "2099-11-01", "2100-04-30"],
+    ["monthly from 2024-06-30", "2024-01-01", "2024-06-29"],
+    ["monthly from 2024-06-30", "2025-02-28", "2025-02-28"],
+  ]
+  for range in ranges {
+    const rule_text = range[0]
+    const from = range[1]
+    const to = range[2]
+    const dates = recurrence.occurrences_between(recurrence.parse_rule(rule_text)?, recurrence.parse_date(from)?, recurrence.parse_date(to)?)?
+    print(rule_text + " [" + from + ".." + to + "]: " + dates_text(dates))
+  }
+
+  print("== next")
+  const nexts = [
+    ["monthly from 2024-01-31", "2024-01-30"],
+    ["monthly from 2024-01-31", "2024-01-31"],
+    ["monthly from 2024-01-31", "2024-02-29"],
+    ["monthly from 2024-01-31", "2025-02-27"],
+    ["monthly from 2024-01-31 count 2", "2024-02-29"],
+    ["monthly from 2024-01-31 until 2024-03-30", "2024-02-29"],
+    ["weekly from 2024-01-06 weekdays", "2024-01-08"],
+    ["weekly from 2024-01-06 weekdays", "2024-01-07"],
+    ["daily from 2024-03-01 weekdays", "2024-03-01"],
+    ["yearly from 2096-02-29", "2099-12-31"],
+    ["yearly from 2096-02-29", "2100-02-28"],
+    ["daily from 2099-12-31 every 60", "2099-12-31"],
+    ["yearly from 2398-06-01", "2399-06-01"],
+  ]
+  for pair in nexts {
+    const rule_text = pair[0]
+    const after = pair[1]
+    const next = recurrence.next_occurrence(recurrence.parse_rule(rule_text)?, recurrence.parse_date(after)?)?
+    print(rule_text + " after " + after + ": " + (match next {
+      Some(date) => recurrence.format_date(date)
+      None => "none"
+    }))
+  }
+
+  print("== invalid")
+  print(refusal<recurrence.CalendarDate>(1, recurrence.parse_date("2023-02-29")))
+  print(refusal<recurrence.CalendarDate>(2, recurrence.parse_date("2100-02-29")))
+  print(refusal<recurrence.CalendarDate>(3, recurrence.parse_date("2024-13-01")))
+  print(refusal<recurrence.CalendarDate>(4, recurrence.parse_date("2024-04-31")))
+  print(refusal<recurrence.CalendarDate>(5, recurrence.parse_date("1969-12-31")))
+  print(refusal<recurrence.CalendarDate>(6, recurrence.parse_date("24-01-01")))
+  print(refusal<recurrence.RecurrenceRule>(7, recurrence.parse_rule("hourly from 2024-01-01")))
+  print(refusal<recurrence.RecurrenceRule>(8, recurrence.parse_rule("daily from 2024-01-01 every 0")))
+  print(refusal<recurrence.RecurrenceRule>(9, recurrence.parse_rule("daily from 2024-01-01 count 3 until 2024-02-01")))
+  print(refusal<recurrence.RecurrenceRule>(10, recurrence.parse_rule("daily 2024-01-01")))
+  print(refusal<recurrence.RecurrenceRule>(11, recurrence.parse_rule("daily from 2024-01-01 sometimes")))
+  print("2000-02-29 valid: " + recurrence.format_date(recurrence.parse_date("2000-02-29")?))
+  return Ok(())
+}

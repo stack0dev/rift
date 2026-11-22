@@ -1,0 +1,178 @@
+module routing
+// Routes through a road network.
+import network
+
+type Preference = union {
+  Fastest
+  Cheapest
+}
+
+type Route = record {
+  // The places passed, from the start to the destination.
+  stops: List<Text>
+  cost: network.Cost
+}
+
+/// A place and the minutes needed to reach it.
+type Reached = record {
+  place: Text
+  minutes: I64
+}
+
+/// True when a is better than b under the preference: Fastest compares
+/// minutes and then toll, Cheapest compares toll and then minutes.
+function better(a: network.Cost, b: network.Cost, prefer: Preference) -> Bool {
+  const first_a = if prefer == Preference.Fastest { a.minutes } else { a.toll_cents }
+  const first_b = if prefer == Preference.Fastest { b.minutes } else { b.toll_cents }
+  if first_a != first_b {
+    return first_a < first_b
+  }
+  const second_a = if prefer == Preference.Fastest { a.toll_cents } else { a.minutes }
+  const second_b = if prefer == Preference.Fastest { b.toll_cents } else { b.minutes }
+  return second_a < second_b
+}
+
+function add(a: network.Cost, b: network.Cost) -> network.Cost {
+  return network.Cost { minutes: a.minutes + b.minutes, toll_cents: a.toll_cents + b.toll_cents }
+}
+
+function nothing() -> network.Cost {
+  return network.Cost { minutes: 0, toll_cents: 0 }
+}
+
+/// The best route under the preference, or None when the destination
+/// cannot be reached. Fastest is the route with the fewest minutes and, among
+/// those, the lowest toll. Cheapest is the route with the lowest toll and,
+/// among those, the fewest minutes. A route from a place to itself has one stop
+/// and costs nothing. When several routes are equal in both minutes and toll,
+/// which one is returned is not specified.
+function shortest_route(roads: network.Network, from: Text, to: Text, prefer: Preference) -> Option<Route> {
+  if !map_has<Text, List<network.Road>>(roads.roads_from, from) || !map_has<Text, List<network.Road>>(roads.roads_from, to) {
+    return None
+  }
+  var best = map_set<Text, network.Cost>(map_empty<Text, network.Cost>(), from, nothing())
+  var previous = map_empty<Text, Text>()
+  var done = map_empty<Text, Bool>()
+
+  while true {
+    var current: Option<Text> = None
+    var current_cost = nothing()
+    for place in map_keys<Text, network.Cost>(best) {
+      const cost = map_get_or<Text, network.Cost>(best, place, nothing())
+      if !map_has<Text, Bool>(done, place) && (current == None || better(cost, current_cost, prefer)) {
+        current = Some(place)
+        current_cost = cost
+      }
+    }
+    const here = match current {
+      Some(place) => place
+      None => {
+        return None
+      }
+    }
+    if here == to {
+      break
+    }
+    done = map_set<Text, Bool>(done, here, true)
+    for road in map_get_or<Text, List<network.Road>>(roads.roads_from, here, []) {
+      const candidate = add(current_cost, road.cost)
+      const improves = match map_get<Text, network.Cost>(best, road.to) {
+        Some(known) => better(candidate, known, prefer)
+        None => true
+      }
+      if improves {
+        best = map_set<Text, network.Cost>(best, road.to, candidate)
+        previous = map_set<Text, Text>(previous, road.to, here)
+      }
+    }
+  }
+
+  var stops = [to]
+  while stops[0] != from {
+    match map_get<Text, Text>(previous, stops[0]) {
+      Some(before) => stops = list_insert<Text>(stops, 0, before)
+      None => return None
+    }
+  }
+  return Some(Route { stops: stops, cost: map_get_or<Text, network.Cost>(best, to, nothing()) })
+}
+
+/// The cost of driving through the stops in the order given, using the direct
+/// road between each pair. None when a pair has no direct road.
+function drive_cost(roads: network.Network, stops: List<Text>) -> Option<network.Cost> {
+  var total = nothing()
+  var i = 0
+  while i + 1 < list_length<Text>(stops) {
+    const road = network.find_road(roads, stops[i], stops[i + 1])?
+    total = add(total, road.cost)
+    i = i + 1
+  }
+  return Some(total)
+}
+
+/// The places that can be reached from `from` in at most `limit_minutes`,
+/// in alphabetical order, with the minutes needed. The start is included (0).
+function reachable_within(roads: network.Network, from: Text, limit_minutes: I64) -> List<Reached> {
+  var result: List<Reached> = []
+  for place in list_sort<Text>(map_keys<Text, List<network.Road>>(roads.roads_from)) {
+    match shortest_route(roads, from, place, Preference.Fastest) {
+      Some(route) => {
+        if route.cost.minutes <= limit_minutes {
+          result = list_push<Reached>(result, Reached { place: place, minutes: route.cost.minutes })
+        }
+      }
+      None => {}
+    }
+  }
+  return result
+}
+
+/// The candidate that is the fewest minutes away from `from`; among equals, the
+/// first in alphabetical order. None when none can be reached.
+function nearest(roads: network.Network, from: Text, candidates: List<Text>) -> Option<Text> {
+  var best_place: Option<Text> = None
+  var best_minutes = 0
+  for candidate in list_sort<Text>(candidates) {
+    match shortest_route(roads, from, candidate, Preference.Fastest) {
+      Some(route) => {
+        if best_place == None || route.cost.minutes < best_minutes {
+          best_place = Some(candidate)
+          best_minutes = route.cost.minutes
+        }
+      }
+      None => {}
+    }
+  }
+  return best_place
+}
+
+/// A trip that visits the stops in the order given, taking the best route between
+/// each pair. None when any leg is impossible. The stops of the result do
+/// not repeat the place where one leg ends and the next begins.
+function itinerary(roads: network.Network, visits: List<Text>, prefer: Preference) -> Option<Route> {
+  if list_length<Text>(visits) == 0 {
+    return None
+  }
+  var stops = [visits[0]]
+  var cost = nothing()
+  var i = 0
+  while i + 1 < list_length<Text>(visits) {
+    const leg = shortest_route(roads, visits[i], visits[i + 1], prefer)?
+    stops = list_concat<Text>(stops, list_slice<Text>(leg.stops, 1, list_length<Text>(leg.stops)))
+    cost = add(cost, leg.cost)
+    i = i + 1
+  }
+  return Some(Route { stops: stops, cost: cost })
+}
+
+/// How much more it costs to go from `from` to `to` through `via` than to go
+/// there directly: the minutes and the toll of the trip through `via`, minus
+/// those of the direct trip. None when either trip is impossible.
+function detour(roads: network.Network, from: Text, via: Text, to: Text, prefer: Preference) -> Option<network.Cost> {
+  const direct = shortest_route(roads, from, to, prefer)?
+  const around = itinerary(roads, [from, via, to], prefer)?
+  return Some(network.Cost {
+    minutes: around.cost.minutes - direct.cost.minutes,
+    toll_cents: around.cost.toll_cents - direct.cost.toll_cents,
+  })
+}

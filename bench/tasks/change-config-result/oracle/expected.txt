@@ -1,0 +1,72 @@
+== values
+value "plain" -> ok "plain"
+value "with \"quotes\" and \\ and \n" -> ok "with \"quotes\" and \\ and \n"
+value 42 -> ok 42
+value -7 -> ok -7
+value 0 -> ok 0
+value true -> ok true
+value false -> ok false
+value [] -> ok []
+value [ ] -> ok []
+value [1, 2, 3] -> ok [1, 2, 3]
+value ["a", "b,c", "d\"e"] -> ok ["a", "b,c", "d\"e"]
+value [true, 1, "x"] -> ok [true, 1, "x"]
+value   12   -> ok 12
+value "unterminated -> issues 7:unterminated_string
+value "bad \q escape" -> issues 7:bad_escape
+value "ends with \ -> issues 7:unterminated_string
+value "a" b -> issues 7:bad_value
+value 12.5 -> issues 7:bad_value
+value yes -> issues 7:bad_value
+value  -> issues 7:bad_value
+value [1, 2 -> issues 7:bad_value
+value [1, [2]] -> issues 7:bad_value
+value [1, , 2] -> issues 7:bad_value
+value [1, "x] -> issues 7:unterminated_string
+value [nope] -> issues 7:bad_value
+value +5 -> issues 7:bad_value
+value 1e3 -> issues 7:bad_value
+value ["a" "b"] -> issues 7:bad_value
+value - 3 -> issues 7:bad_value
+== parse
+good -> ok [server] / host = "example.org" / port = 8443 / tls = true / [limits] / allowed_origins = ["https://a.example", "https://b.example"] / max_body_kb = 2048 / [log] / file = "/var/log/server.log" / level = "warn"
+empty -> ok sections=0
+comments only -> ok sections=0
+lines: port 5 file 13 missing true
+bad -> issues 1:no_section 4:bad_value 5:duplicate_key 6:bad_section 7:bad_value 8:duplicate_section 10:bad_key 11:missing_equals 12:bad_section 15:bad_value 18:unterminated_string 19:bad_value 20:bad_escape 21:bad_section 22:duplicate_section 24:bad_key 25:bad_key
+one bad line -> issues 3:bad_value
+bad header then keys -> issues 3:bad_section 5:duplicate_key 6:duplicate_section
+no section at all -> issues 1:no_section 2:no_section 4:missing_equals
+== override
+override server.port=9000 -> ok server.port=9000 line 0
+override server.port = 9001 -> ok server.port=9001 line 0
+override cache.size=64 -> ok cache.size=64 line 0
+override log.level="debug" -> ok log.level="debug" line 0
+override limits.allowed_origins=[] -> ok limits.allowed_origins=[] line 0
+override server.port -> issues 0:bad_override
+override serverport=1 -> issues 0:bad_override
+override server=port.1 -> issues 0:bad_override
+override Server.port=1 -> issues 0:bad_override
+override server.Port=1 -> issues 0:bad_override
+override server.port= -> issues 0:bad_value
+override server.port=abc -> issues 0:bad_value
+override server.port="x -> issues 0:unterminated_string
+override .port=1 -> issues 0:bad_override
+override server.=1 -> issues 0:bad_override
+override server.port=[1, 2 -> issues 0:bad_value
+base unchanged: true
+== settings
+settings good -> ok https://example.org:8443 workers=4 max_body_kb=2048 origins=https://a.example,https://b.example log=warn:/var/log/server.log
+settings good with overrides -> ok http://example.org:9000 workers=4 max_body_kb=2048 origins=any log=debug:/var/log/server.log
+settings minimal -> ok http://localhost:1 workers=4 max_body_kb=1024 origins=any log=info:f
+settings limits at the edges -> ok http://localhost:65535 workers=64 max_body_kb=1048576 origins=any log=info:f
+settings empty -> issues 0:missing 0:missing
+settings everything wrong -> issues 2:wrong_type 3:out_of_range 4:wrong_type 5:out_of_range 7:wrong_type 8:wrong_type 10:out_of_range 11:wrong_type
+settings some wrong -> issues 8:out_of_range 7:out_of_range 5:out_of_range 4:wrong_type 2:wrong_type 0:missing
+settings parse problems hide the rest -> issues 3:bad_value 6:missing_equals
+settings overrides fix it -> ok http://localhost:80 workers=4 max_body_kb=1024 origins=any log=error:out.log
+settings overrides break it -> issues 0:bad_override 0:bad_value 0:out_of_range 0:out_of_range
+settings bad override is left out -> issues 0:bad_value
+settings bad overrides and missing settings -> issues 0:bad_override 0:bad_value 0:wrong_type 0:missing
+readSettings good -> ok https://example.org:8443 workers=4 max_body_kb=2048 origins=https://a.example,https://b.example log=warn:/var/log/server.log
+readSettings partial -> issues 0:missing 2:out_of_range 0:missing

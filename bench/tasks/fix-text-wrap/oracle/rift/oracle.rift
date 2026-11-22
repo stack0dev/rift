@@ -1,0 +1,84 @@
+module oracle
+import wrap
+
+function show(name: Text, text: Text, width: I64, justify: Bool) -> Unit
+effects { io }
+{
+  print("== " + name + " (width " + text_of_int(width) + (if justify { ", justify" } else { "" }) + ")")
+  match wrap.wrap_text(text, wrap.WrapOptions { width: width, justify: justify }) {
+    Ok(lines) => {
+      for line in lines {
+        print("|" + line + "|")
+      }
+      const too_long = list_length<Text>(list_filter<Text>(lines, fn(line: Text) -> Bool { return text_length(line) > width }))
+      print("lines=" + text_of_int(list_length<Text>(lines)) + " too long=" + text_of_int(too_long))
+    }
+    Err(error) => print("error: " + error.message)
+  }
+}
+
+/// A list of lists of words as JSON.stringify writes it.
+function json_of(lists: List<List<Text>>) -> Text {
+  return json_text(Json.Array(list_map<List<Text>, Json>(lists, fn(words: List<Text>) -> Json {
+    return Json.Array(list_map<Text, Json>(words, fn(word: Text) -> Json { return Json.Text(word) }))
+  })))
+}
+
+function refusal(shown: Text, width: I64) -> Text {
+  match wrap.wrap_text("a b", wrap.WrapOptions { width: width, justify: false }) {
+    Ok(_) => return shown + ": accepted"
+    Err(_) => return shown + ": refused"
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const fox = "The quick brown fox jumps over the lazy dog and then\nruns back to the den before the rain starts."
+  const link = "See https://example.com/a/very/long/path/that/does/not/fit for details."
+
+  show("exact fit", "aaaa bbbbb cc", 10, false)
+  show("exact fit, three lines", "aaaa bbbbb cc ddddddd e ffffffff g", 10, false)
+  show("one over", "aaaa bbbbbb cc", 10, false)
+  show("fox", fox, 20, false)
+  show("fox", fox, 20, true)
+  show("fox narrow", fox, 5, false)
+  show("fox wide", fox, 200, true)
+  show("long word in the middle", link, 20, false)
+  show("long word in the middle", link, 20, true)
+  show("long word first", "abcdefghijklmnopqrstuvwxyz ab cd", 10, false)
+  show("long word last", "ab cd abcdefghijklmnopqrstuvwxyz", 10, false)
+  show("long word exact multiple", "xy abcdefghijklmnopqrst uv", 10, false)
+  show("two long words", "one abcdefghijklm two nopqrstuvwxyzabc three", 6, false)
+  show("only a long word", "abcdefghijklmnopqrstuvwxy", 10, true)
+  show("word of exactly the width", "ab abcdefghij cd", 10, false)
+  show("width 1", "ab c def", 1, false)
+  show("paragraphs", fox + "\n\n" + link + "\n\nShort one.\n\n" + fox, 24, true)
+  show("paragraphs", fox + "\n\n" + link + "\n\nShort one.\n\n" + fox, 24, false)
+  show("many blank lines", "\n\n  \nfirst paragraph here\n\n\n\t\n \nsecond   paragraph\twith\tgaps\n\n\n", 12, false)
+  show("many blank lines", "\n\n  \nfirst paragraph here\n\n\n\t\n \nsecond   paragraph\twith\tgaps\n\n\n", 12, true)
+  show("empty", "", 10, true)
+  show("blank only", " \n\t\n  \n", 10, false)
+  show("single words", "a\n\nb\n\nc", 10, true)
+  show("justify uneven", "aa bb cc dd ee ff gg hh ii jj kk ll mm nn oo pp", 11, true)
+  show("justify two-line paragraphs", "aaa bbb ccc ddd\n\neee fff ggg hhh\n\niii jjj kkk lll", 9, true)
+  show("justify long word then words", "a b abcdefghijklmnop q r s t u v w x y z", 7, true)
+
+  print("== parts")
+  print(json_of(wrap.split_paragraphs("a b\nc\n \nd\n\n\ne f")))
+  print(json_of(wrap.break_lines(["aaa", "bbb", "cc", "d"], 6)))
+  print(json_of(wrap.break_lines(["aaa", "bbb", "cc", "d"], 7)))
+  print(json_of(wrap.break_lines([], 7)))
+  print(json_of(wrap.break_lines(["x", "abcdefgh", "y"], 3)))
+  print("|" + wrap.justify_line(["a", "b", "c"], 10) + "|")
+  print("|" + wrap.justify_line(["a", "b", "c", "d"], 10) + "|")
+  print("|" + wrap.justify_line(["solo"], 10) + "|")
+  print("|" + wrap.justify_line(["ab", "cd"], 5) + "|")
+
+  print("== invalid")
+  print(refusal("0", 0))
+  print(refusal("-3", -3))
+  // The third width in TypeScript is 2.5. A width is an I64 in Rift, so the call
+  // cannot be written: the checker refuses it.
+  print("2.5: refused")
+}

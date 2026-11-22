@@ -1,0 +1,55 @@
+module main
+import orders
+
+function event_type(event: orders.OrderEvent) -> Text {
+  return match event {
+    orders.OrderEvent.AddItem(_, _, _) => "add_item"
+    orders.OrderEvent.RemoveItem(_) => "remove_item"
+    orders.OrderEvent.Place => "place"
+    orders.OrderEvent.Pay(_) => "pay"
+    orders.OrderEvent.Pack => "pack"
+    orders.OrderEvent.Ship(_) => "ship"
+    orders.OrderEvent.Deliver => "deliver"
+    orders.OrderEvent.Cancel => "cancel"
+    orders.OrderEvent.Refund(_) => "refund"
+  }
+}
+
+function reason_code(reason: orders.RefusalReason) -> Text {
+  return match reason {
+    orders.RefusalReason.WrongState => "wrong_state"
+    orders.RefusalReason.BadQuantity => "bad_quantity"
+    orders.RefusalReason.UnknownItem => "unknown_item"
+    orders.RefusalReason.EmptyOrder => "empty_order"
+    orders.RefusalReason.BadAmount => "bad_amount"
+    orders.RefusalReason.OverTotal => "over_total"
+    orders.RefusalReason.OverPaid => "over_paid"
+    orders.RefusalReason.MissingTracking => "missing_tracking"
+  }
+}
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  var order = orders.new_order("ORD-1")
+  const events = [
+    orders.OrderEvent.AddItem("mug", 2, 900),
+    orders.OrderEvent.AddItem("tea", 1, 650),
+    orders.OrderEvent.Place,
+    orders.OrderEvent.Pay(2450),
+    orders.OrderEvent.Pack,
+    orders.OrderEvent.Ship("TRK123"),
+    orders.OrderEvent.Deliver,
+    orders.OrderEvent.Refund(650),
+  ]
+  for event in events {
+    const applied = orders.apply(order, event)
+    order = applied.order
+    print(event_type(event) + ": " + (match applied.result {
+      orders.ApplyResult.Accepted => "accepted"
+      orders.ApplyResult.Refused(reason) => "refused (" + reason_code(reason) + ")"
+    }))
+    print("  " + orders.describe(order))
+  }
+}

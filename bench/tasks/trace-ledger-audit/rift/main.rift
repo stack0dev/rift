@@ -1,0 +1,154 @@
+module main
+// Runs ledger commands from standard input, one per line:
+//
+//   open <account>
+//   close <account>
+//   deposit <account> <cents>
+//   withdraw <account> <cents>
+//   transfer <ref> <from> <to> <cents>
+//   reverse <ref>
+//   hold <ref> <account> <cents>
+//   release <ref>
+//   capture <ref>
+//   balance <account>
+//   audit
+//
+// Output, with the number of the input line first:
+//
+//   <line>: refused <reason>              for a command the ledger refuses
+//   <line>: refused bad_command           for a line that is not a command
+//   <line>: balance <account> <balance> <available>
+//   <line>: audit ok <accounts> <total>
+//
+// Accepted commands other than balance and audit print nothing. After the last
+// line the program runs one more audit and prints every open account with its
+// balance, in alphabetical order, and the total.
+//
+// Run: rift run . < failing-input.txt
+
+import ledger
+
+function parse_amount(text: Text) -> I64 {
+  if text == "" {
+    return -1
+  }
+  for code in text_codes(text) {
+    if code < 48 || code > 57 {
+      return -1
+    }
+  }
+  return match int_of_text(text) {
+    Some(amount) => amount
+    None => -1
+  }
+}
+
+/// The words of a line, which are separated by whitespace.
+function split_words(line: Text) -> List<Text> {
+  var words: List<Text> = []
+  var word = ""
+  for char in text_chars(line) {
+    if text_trim(char) == "" {
+      if word != "" {
+        words = list_push<Text>(words, word)
+        word = ""
+      }
+    } else {
+      word = word + char
+    }
+  }
+  if word != "" {
+    words = list_push<Text>(words, word)
+  }
+  return words
+}
+
+function run(lines: List<Text>) -> Result<List<Text>, Text> {
+  var state = ledger.new_ledger()
+  var out: List<Text> = []
+
+  for i in list_range(0, list_length<Text>(lines)) {
+    const line = text_trim(lines[i])
+    if line == "" {
+      continue
+    }
+    const line_number = text_of_int(i + 1)
+    const words = split_words(line)
+    const command = words[0]
+    const count = list_length<Text>(words)
+    var step: Option<ledger.Step> = None
+
+    if command == "open" && count == 2 {
+      step = Some(ledger.open(state, words[1]))
+    } else if command == "close" && count == 2 {
+      step = Some(ledger.close(state, words[1]))
+    } else if command == "deposit" && count == 3 {
+      step = Some(ledger.deposit(state, words[1], parse_amount(words[2])))
+    } else if command == "withdraw" && count == 3 {
+      step = Some(ledger.withdraw(state, words[1], parse_amount(words[2])))
+    } else if command == "transfer" && count == 5 {
+      step = Some(ledger.transfer(state, words[1], words[2], words[3], parse_amount(words[4])))
+    } else if command == "reverse" && count == 2 {
+      step = Some(ledger.reverse(state, words[1]))
+    } else if command == "hold" && count == 4 {
+      step = Some(ledger.hold(state, words[1], words[2], parse_amount(words[3])))
+    } else if command == "release" && count == 2 {
+      step = Some(ledger.release(state, words[1]))
+    } else if command == "capture" && count == 2 {
+      step = Some(ledger.capture(state, words[1]))
+    } else if command == "balance" && count == 2 {
+      match ledger.balance_of(state, words[1]) {
+        None => {
+          out = list_push<Text>(out, line_number + ": refused unknown_account")
+        }
+        Some(found) => {
+          out = list_push<Text>(out, line_number + ": balance " + words[1] + " " + text_of_int(found.balance) + " " + text_of_int(found.available))
+        }
+      }
+    } else if command == "audit" && count == 1 {
+      const result = ledger.audit(state)?
+      out = list_push<Text>(out, line_number + ": audit ok " + text_of_int(result.accounts) + " " + text_of_int(result.total))
+    } else {
+      out = list_push<Text>(out, line_number + ": refused bad_command")
+    }
+
+    match step {
+      Some(done) => {
+        state = done.ledger
+        match done.outcome {
+          ledger.Outcome.Refused(reason) => {
+            out = list_push<Text>(out, line_number + ": refused " + ledger.reason_text(reason))
+          }
+          ledger.Outcome.Ok => {}
+        }
+      }
+      None => {}
+    }
+  }
+
+  const final = ledger.audit(state)?
+  for account in ledger.open_accounts(state) {
+    out = list_push<Text>(out, account.name + " " + text_of_int(account.balance))
+  }
+  out = list_push<Text>(out, "total " + text_of_int(final.total))
+  return Ok(out)
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  var lines: List<Text> = []
+  var reading = true
+  while reading {
+    match read_line() {
+      Some(line) => {
+        lines = list_push<Text>(lines, line)
+      }
+      None => {
+        reading = false
+      }
+    }
+  }
+  print(text_join(run(lines)?, "\n"))
+  return Ok(())
+}

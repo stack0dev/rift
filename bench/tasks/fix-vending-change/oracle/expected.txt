@@ -1,0 +1,85 @@
+== change
+[200x1 100x1 50x1 20x3 10x0] 60: 3x20 (3 coins)
+[200x1 100x1 50x1 20x3 10x0] 0: nothing (0 coins)
+[200x1 100x1 50x1 20x3 10x0] 10: cannot
+[200x1 100x1 50x1 20x3 10x0] 110: 1x50 3x20 (4 coins)
+[200x1 100x1 50x1 20x3 10x0] 160: 1x100 3x20 (4 coins)
+[200x1 100x1 50x1 20x3 10x0] 410: 1x200 1x100 1x50 3x20 (6 coins)
+[200x1 100x1 50x1 20x3 10x0] 420: cannot
+[200x0 100x0 50x3 20x4 10x1] 80: 1x50 1x20 1x10 (3 coins)
+[200x0 100x0 50x3 20x4 10x1] 90: 1x50 2x20 (3 coins)
+[200x0 100x0 50x3 20x4 10x1] 130: 2x50 1x20 1x10 (4 coins)
+[200x0 100x0 50x3 20x4 10x1] 240: 3x50 4x20 1x10 (8 coins)
+[200x0 100x0 50x3 20x4 10x1] 230: 3x50 4x20 (7 coins)
+[25x1 10x3 1x10] 30: 3x10 (3 coins)
+[25x1 10x3 1x10] 31: 3x10 1x1 (4 coins)
+[25x1 10x2 1x10] 30: 1x25 5x1 (6 coins)
+[25x4 10x10 1x4] 80: 2x25 3x10 (5 coins)
+[25x4 10x10 1x4] 99: 3x25 2x10 4x1 (9 coins)
+[25x4 10x10 1x3] 99: cannot
+[25x3 10x0 5x0 1x100] 40: 1x25 15x1 (16 coins)
+[40x2 25x2 10x2 5x2] 50: 1x40 1x10 (2 coins)
+[40x2 25x2 10x2 5x2] 65: 1x40 1x25 (2 coins)
+[40x2 25x2 10x2 5x2] 90: 2x40 1x10 (3 coins)
+[40x2 25x2 10x2 5x2] 100: 2x40 2x10 (4 coins)
+[40x2 25x2 10x2 5x2] 160: 2x40 2x25 2x10 2x5 (8 coins)
+[40x2 25x2 10x2 5x2] 165: cannot
+[40x2 25x2 10x2 5x2] 3: cannot
+[40x1 25x4 10x0 5x1] 75: 3x25 (3 coins)
+[40x1 25x4 10x0 5x1] 80: 3x25 1x5 (4 coins)
+[12x2 9x3 4x3 1x2] 18: 2x9 (2 coins)
+[12x2 9x3 4x3 1x2] 16: 1x12 1x4 (2 coins)
+[12x2 9x3 4x3 1x2] 21: 1x12 1x9 (2 coins)
+[12x2 9x3 4x3 1x2] 22: 1x12 1x9 1x1 (3 coins)
+[12x2 9x3 4x3 1x2] 65: 2x12 3x9 3x4 2x1 (10 coins)
+[12x2 9x3 4x3 1x2] 66: cannot
+[12x2 9x3 4x3 1x0] 7: cannot
+[7x5] 21: 3x7 (3 coins)
+[7x2] 21: cannot
+[7x5] 20: cannot
+[30x3 20x3 15x3] 60: 2x30 (2 coins)
+[30x1 20x3 15x4] 60: 1x30 2x15 (3 coins)
+[30x0 20x1 15x4] 60: 4x15 (4 coins)
+[30x1 20x1 15x4] 65: 1x30 1x20 1x15 (3 coins)
+[200x9 100x9 50x9 20x9 10x9 5x9] 485: 2x200 1x50 1x20 1x10 1x5 (6 coins)
+[200x0 100x2 50x1 20x9 10x0 5x9] 485: cannot
+[200x2 100x0 50x0 20x4 10x9 5x1] 485: 2x200 4x20 1x5 (7 coins)
+== sales
+water [200]: sold, change 3x20
+  coins 1x200 1x100 1x50 (350) stock water:2 nuts:1 gum:5
+nuts [100]: refused no_change
+  coins 1x200 1x100 1x50 (350) stock water:2 nuts:1 gum:5
+nuts [100]: refused no_change
+  coins 1x200 1x100 1x50 (350) stock water:2 nuts:1 gum:5
+tea [100]: refused unknown_product
+  coins 1x200 1x100 1x50 (350) stock water:2 nuts:1 gum:5
+gum [50]: refused insufficient_payment
+  coins 1x200 1x100 1x50 (350) stock water:2 nuts:1 gum:5
+gum [50,5]: refused bad_coin
+  coins 1x200 1x100 1x50 (350) stock water:2 nuts:1 gum:5
+tea [3]: refused unknown_product
+  coins 1x200 1x100 1x50 (350) stock water:2 nuts:1 gum:5
+gum [20,20,20]: sold, change nothing
+  coins 1x200 1x100 1x50 3x20 (410) stock water:2 nuts:1 gum:4
+gum [100]: sold, change 2x20
+  coins 1x200 2x100 1x50 1x20 (470) stock water:2 nuts:1 gum:3
+water [200]: refused no_change
+  coins 1x200 2x100 1x50 1x20 (470) stock water:2 nuts:1 gum:3
+water [100,20,20]: sold, change nothing
+  coins 1x200 3x100 1x50 3x20 (610) stock water:1 nuts:1 gum:3
+gum [200]: sold, change 1x100 2x20
+  coins 2x200 2x100 1x50 1x20 (670) stock water:1 nuts:1 gum:2
+gum [50,10]: sold, change nothing
+  coins 2x200 2x100 2x50 1x20 1x10 (730) stock water:1 nuts:1 gum:1
+gum [50,20]: sold, change 1x10
+  coins 2x200 2x100 3x50 2x20 (790) stock water:1 nuts:1 gum:0
+water [200,200]: refused no_change
+  coins 2x200 2x100 3x50 2x20 (790) stock water:1 nuts:1 gum:0
+gum [10,10,10,10,10,10,10]: refused sold_out
+  coins 2x200 2x100 3x50 2x20 (790) stock water:1 nuts:1 gum:0
+gum [100]: refused sold_out
+  coins 2x200 2x100 3x50 2x20 (790) stock water:1 nuts:1 gum:0
+gum []: refused sold_out
+  coins 2x200 2x100 3x50 2x20 (790) stock water:1 nuts:1 gum:0
+nuts [1]: refused bad_coin
+  coins 2x200 2x100 3x50 2x20 (790) stock water:1 nuts:1 gum:0

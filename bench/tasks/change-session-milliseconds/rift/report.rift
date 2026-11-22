@@ -1,0 +1,99 @@
+module report
+// Text shown to administrators and sent to browsers.
+
+import sessions
+
+/// a / b rounded down, for b above 0.
+function floor_div(a: I64, b: I64) -> I64 {
+  if a % b < 0 {
+    return a / b - 1
+  }
+  return a / b
+}
+
+/// 3723 -> "1h 02m 03s", 125 -> "2m 05s", 45 -> "45s"
+function format_duration(seconds: I64) -> Text {
+  const hours = floor_div(seconds, 3600)
+  const minutes = floor_div(seconds % 3600, 60)
+  const rest = seconds % 60
+  const two = fn(n: I64) -> Text {
+    if n >= 0 && n < 10 {
+      return "0" + text_of_int(n)
+    }
+    return text_of_int(n)
+  }
+  if hours > 0 {
+    return text_of_int(hours) + "h " + two(minutes) + "m " + two(rest) + "s"
+  }
+  if minutes > 0 {
+    return text_of_int(minutes) + "m " + two(rest) + "s"
+  }
+  return text_of_int(rest) + "s"
+}
+
+/// The cookie that carries the session id. Max-Age is in whole seconds.
+function cookie_for(store: sessions.SessionStore, session: sessions.Session, now: I64) -> Text {
+  return "sid=" + session.id + "; Max-Age=" + text_of_int(sessions.remaining(store, session.id, now)) + "; HttpOnly"
+}
+
+function session_line(store: sessions.SessionStore, session: sessions.Session, now: I64) -> Text {
+  const state = sessions.state_of(store, session, now)
+  const age = format_duration(now - session.created_at)
+  const unused = format_duration(now - session.last_seen_at)
+  const left = format_duration(sessions.remaining(store, session.id, now))
+  const remembered = if session.remembered { " remembered" } else { "" }
+  return session.id + " " + sessions.state_name(state) + remembered + ": age " + age + ", unused " + unused + ", expires in " + left
+}
+
+/// Number of sessions created in each hour. The key is the number of whole hours
+/// since the starting point of the time scale. Keys are in increasing order.
+function creations_per_hour(session_list: List<sessions.Session>) -> Map<I64, I64> {
+  var counts = map_empty<I64, I64>()
+  for session in session_list {
+    const hour = floor_div(session.created_at, 3600)
+    counts = map_set<I64, I64>(counts, hour, map_get_or<I64, I64>(counts, hour, 0) + 1)
+  }
+  var sorted = map_empty<I64, I64>()
+  for hour in list_sort<I64>(map_keys<I64, I64>(counts)) {
+    sorted = map_set<I64, I64>(sorted, hour, map_get_or<I64, I64>(counts, hour, 0))
+  }
+  return sorted
+}
+
+/// The average age of the sessions, rounded down, or 0 when there are none.
+function average_age(session_list: List<sessions.Session>, now: I64) -> I64 {
+  if list_length<sessions.Session>(session_list) == 0 {
+    return 0
+  }
+  const sum = list_fold<sessions.Session, I64>(session_list, 0, fn(total: I64, session: sessions.Session) -> I64 { return total + (now - session.created_at) })
+  return floor_div(sum, list_length<sessions.Session>(session_list))
+}
+
+/// The session that will expire first among those that expire within `within`
+/// from now, or None. Used to warn the user before they are logged out.
+function expiring_soon(store: sessions.SessionStore, user: Text, now: I64, within: I64) -> Option<sessions.Session> {
+  const candidates = list_sort_by<sessions.Session>(
+    list_filter<sessions.Session>(sessions.sessions_of(store, user), fn(session: sessions.Session) -> Bool {
+      return sessions.state_of(store, session, now) == sessions.SessionState.Active && session.expires_at - now <= within
+    }),
+    fn(a: sessions.Session, b: sessions.Session) -> Bool { return a.expires_at < b.expires_at })
+  if list_length<sessions.Session>(candidates) == 0 {
+    return None
+  }
+  return Some(candidates[0])
+}
+
+function render_report(store: sessions.SessionStore, now: I64) -> Text {
+  const session_list = sessions.all(store)
+  var out: List<Text> = []
+  out = list_push<Text>(out, "Sessions: " + text_of_int(list_length<sessions.Session>(session_list)))
+  for session in session_list {
+    out = list_push<Text>(out, "  " + session_line(store, session, now))
+  }
+  out = list_push<Text>(out, "Average age: " + format_duration(average_age(session_list, now)))
+  const per_hour = creations_per_hour(session_list)
+  for hour in map_keys<I64, I64>(per_hour) {
+    out = list_push<Text>(out, "Created in hour " + text_of_int(hour) + ": " + text_of_int(map_get_or<I64, I64>(per_hour, hour, 0)))
+  }
+  return text_join(out, "\n")
+}

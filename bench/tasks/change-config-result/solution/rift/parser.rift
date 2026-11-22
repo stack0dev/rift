@@ -1,0 +1,164 @@
+module parser
+// Reads configuration text into sections of keys.
+//
+//   # a comment
+//   [server]
+//   host = "example.org"
+//   port = 8080
+//
+// Section and key names start with a lower-case letter and continue with
+// lower-case letters, digits and "_". Every key belongs to the section whose
+// header comes before it. Empty lines and lines that start with # are skipped.
+
+import values
+
+type Entry = record {
+  value: values.Value
+  // The line of the configuration text that set the value, or 0 for a value
+  // that came from an override.
+  line: I64
+}
+
+type Config = record {
+  sections: Map<Text, Map<Text, Entry>>
+}
+
+/// Whether the text is a name: a lower-case letter, then lower-case letters, digits and "_".
+function is_name(text: Text) -> Bool {
+  const codes = text_codes(text)
+  if list_length<I64>(codes) == 0 {
+    return false
+  }
+  for i in list_range(0, list_length<I64>(codes)) {
+    const code = codes[i]
+    const letter = code >= 97 && code <= 122
+    const digit = code >= 48 && code <= 57
+    if !letter && (i == 0 || !digit && code != 95) {
+      return false
+    }
+  }
+  return true
+}
+
+/// What parse_config has read so far: the configuration and the name of the
+/// section that the next key goes to.
+type Reading = record {
+  config: Config
+  current: Option<Text>
+}
+
+/// Reads one line into what was read before it. A line with a problem gives its issue.
+function parse_line(reading: Reading, line: Text, line_number: I64) -> Result<Reading, List<values.Issue>> {
+  const config = reading.config
+  if line == "" || text_starts_with(line, "#") {
+    return Ok(reading)
+  }
+  if text_starts_with(line, "[") {
+    const name = if text_ends_with(line, "]") { text_trim(text_slice(line, 1, text_length(line) - 1)) } else { "" }
+    if !is_name(name) {
+      return values.fail<Reading>(values.ErrorCode.BadSection, line_number)
+    }
+    if map_has<Text, Map<Text, Entry>>(config.sections, name) {
+      return values.fail<Reading>(values.ErrorCode.DuplicateSection, line_number)
+    }
+    return Ok(Reading {
+      config: Config { sections: map_set<Text, Map<Text, Entry>>(config.sections, name, map_empty<Text, Entry>()) },
+      current: Some(name),
+    })
+  }
+  const equals = match text_find(line, "=") {
+    Some(at) => at
+    None => {
+      return values.fail<Reading>(values.ErrorCode.MissingEquals, line_number)
+    }
+  }
+  const key = text_trim(text_slice(line, 0, equals))
+  if !is_name(key) {
+    return values.fail<Reading>(values.ErrorCode.BadKey, line_number)
+  }
+  const section = match reading.current {
+    Some(name) => name
+    None => {
+      return values.fail<Reading>(values.ErrorCode.NoSection, line_number)
+    }
+  }
+  const entries = map_get_or<Text, Map<Text, Entry>>(config.sections, section, map_empty<Text, Entry>())
+  if map_has<Text, Entry>(entries, key) {
+    return values.fail<Reading>(values.ErrorCode.DuplicateKey, line_number)
+  }
+  const value = values.parse_value(text_slice(line, equals + 1, text_length(line)), line_number)?
+  return Ok(Reading {
+    ..reading,
+    config: Config { sections: map_set<Text, Map<Text, Entry>>(config.sections, section, map_set<Text, Entry>(entries, key, Entry { value: value, line: line_number })) },
+  })
+}
+
+/// Reports every line that has a problem. Such a line is otherwise ignored.
+function parse_config(text: Text) -> Result<Config, List<values.Issue>> {
+  var reading = Reading { config: Config { sections: map_empty<Text, Map<Text, Entry>>() }, current: None }
+  var issues: List<values.Issue> = []
+  const lines = text_split(text, "\n")
+
+  for i in list_range(0, list_length<Text>(lines)) {
+    match parse_line(reading, text_trim(lines[i]), i + 1) {
+      Ok(next) => reading = next
+      Err(found) => issues = list_concat<values.Issue>(issues, found)
+    }
+  }
+  if list_length<values.Issue>(issues) > 0 {
+    return Err(issues)
+  }
+  return Ok(reading.config)
+}
+
+/// Returns a copy of the configuration with one value replaced or added.
+/// The override text is "section.key=value", for example "server.port=9090".
+/// The section is created when it does not exist. Problems are reported on line 0.
+function apply_override(config: Config, override: Text) -> Result<Config, List<values.Issue>> {
+  const equals = match text_find(override, "=") {
+    Some(at) => at
+    None => {
+      return values.fail<Config>(values.ErrorCode.BadOverride, 0)
+    }
+  }
+  const dot = match text_find(override, ".") {
+    Some(at) => at
+    None => {
+      return values.fail<Config>(values.ErrorCode.BadOverride, 0)
+    }
+  }
+  if dot > equals {
+    return values.fail<Config>(values.ErrorCode.BadOverride, 0)
+  }
+  const section = text_trim(text_slice(override, 0, dot))
+  const key = text_trim(text_slice(override, dot + 1, equals))
+  if !is_name(section) || !is_name(key) {
+    return values.fail<Config>(values.ErrorCode.BadOverride, 0)
+  }
+  const value = values.parse_value(text_slice(override, equals + 1, text_length(override)), 0)?
+
+  const target = map_get_or<Text, Map<Text, Entry>>(config.sections, section, map_empty<Text, Entry>())
+  return Ok(Config { sections: map_set<Text, Map<Text, Entry>>(config.sections, section, map_set<Text, Entry>(target, key, Entry { value: value, line: 0 })) })
+}
+
+function lookup(config: Config, section: Text, key: Text) -> Option<Entry> {
+  const entries = map_get<Text, Map<Text, Entry>>(config.sections, section)?
+  return map_get<Text, Entry>(entries, key)
+}
+
+/// Writes the configuration back as text, sections and keys in the order they
+/// were first set.
+function render_config(config: Config) -> Text {
+  var out: List<Text> = []
+  for name in map_keys<Text, Map<Text, Entry>>(config.sections) {
+    out = list_push<Text>(out, "[" + name + "]")
+    const entries = map_get_or<Text, Map<Text, Entry>>(config.sections, name, map_empty<Text, Entry>())
+    for key in map_keys<Text, Entry>(entries) {
+      match map_get<Text, Entry>(entries, key) {
+        Some(entry) => out = list_push<Text>(out, key + " = " + values.format_value(entry.value))
+        None => {}
+      }
+    }
+  }
+  return text_join(out, "\n")
+}

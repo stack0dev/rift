@@ -1,0 +1,41 @@
+module main
+import quotes
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  match sample() {
+    Ok(_) => {}
+    Err(error) => {
+      eprint(error.message)
+      set_exit_status(1)
+    }
+  }
+}
+
+function sample() -> Result<Unit, quotes.QuoteError>
+effects { io }
+{
+  var cache = quotes.new_quote_cache(3)?
+  const requests = [
+    quotes.QuoteRequest { origin: "N1", destination: "12", weight_grams: 500, service: quotes.Service.Standard },
+    quotes.QuoteRequest { origin: "N11", destination: "2", weight_grams: 500, service: quotes.Service.Standard },
+    quotes.QuoteRequest { origin: "N1", destination: "12", weight_grams: 500, service: quotes.Service.Standard },
+    quotes.QuoteRequest { origin: "S4", destination: "W9", weight_grams: 1200, service: quotes.Service.Express },
+  ]
+  for request in requests {
+    const quoted = quotes.quote(cache, request)?
+    cache = quoted.cache
+    print(quotes.format_request(request) + ": " + text_of_int(quoted.price_cents))
+  }
+  print(text_join(list_map<quotes.QuoteRequest, Text>(quotes.entries(cache), quotes.format_request), " | "))
+  const stats = quotes.stats(cache)
+  var fields = map_empty<Text, Json>()
+  fields = map_set<Text, Json>(fields, "hits", Json.Int(stats.hits))
+  fields = map_set<Text, Json>(fields, "misses", Json.Int(stats.misses))
+  fields = map_set<Text, Json>(fields, "evictions", Json.Int(stats.evictions))
+  fields = map_set<Text, Json>(fields, "computations", Json.Int(stats.computations))
+  print(json_text(Json.Object(fields)))
+  return Ok(())
+}

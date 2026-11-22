@@ -1,0 +1,149 @@
+module settings
+// The settings of the server, read from configuration text.
+//
+// Settings table (checked in this order):
+//
+//   server.host             string, default "localhost"
+//   server.port             number 1 to 65535, required
+//   server.tls              boolean, default false
+//   server.workers          number 1 to 64, default 4
+//   limits.max_body_kb      number 1 to 1048576, default 1024
+//   limits.allowed_origins  list of strings, default empty
+//   log.level               one of "debug", "info", "warn", "error", default "info"
+//   log.file                string, required
+//
+// A required setting that is not present is "missing" (line 0). A setting with a
+// value of the wrong kind is "wrong_type", and a number or level outside what is
+// allowed is "out_of_range"; both are reported on the line that set the value.
+
+import values
+import parser
+
+type ServerSettings = record {
+  host: Text
+  port: I64
+  tls: Bool
+  workers: I64
+  max_body_kb: I64
+  allowed_origins: List<Text>
+  log_level: Text
+  log_file: Text
+}
+
+function log_levels() -> List<Text> {
+  return ["debug", "info", "warn", "error"]
+}
+
+function get_string(config: parser.Config, section: Text, key: Text, fallback: Option<Text>) -> Result<Text, values.ConfigError> {
+  match parser.lookup(config, section, key) {
+    None => {
+      match fallback {
+        None => return Err(values.config_error(values.ErrorCode.Missing, 0))
+        Some(text) => return Ok(text)
+      }
+    }
+    Some(entry) => {
+      match entry.value {
+        values.Value.Scalar(values.Scalar.Text(text)) => return Ok(text)
+        _ => return Err(values.config_error(values.ErrorCode.WrongType, entry.line))
+      }
+    }
+  }
+}
+
+function get_number(config: parser.Config, section: Text, key: Text, fallback: Option<I64>, min: I64, max: I64) -> Result<I64, values.ConfigError> {
+  match parser.lookup(config, section, key) {
+    None => {
+      match fallback {
+        None => return Err(values.config_error(values.ErrorCode.Missing, 0))
+        Some(number) => return Ok(number)
+      }
+    }
+    Some(entry) => {
+      match entry.value {
+        values.Value.Scalar(values.Scalar.Int(number)) => {
+          if number < min || number > max {
+            return Err(values.config_error(values.ErrorCode.OutOfRange, entry.line))
+          }
+          return Ok(number)
+        }
+        _ => return Err(values.config_error(values.ErrorCode.WrongType, entry.line))
+      }
+    }
+  }
+}
+
+function get_boolean(config: parser.Config, section: Text, key: Text, fallback: Bool) -> Result<Bool, values.ConfigError> {
+  match parser.lookup(config, section, key) {
+    None => return Ok(fallback)
+    Some(entry) => {
+      match entry.value {
+        values.Value.Scalar(values.Scalar.Bool(flag)) => return Ok(flag)
+        _ => return Err(values.config_error(values.ErrorCode.WrongType, entry.line))
+      }
+    }
+  }
+}
+
+function get_string_list(config: parser.Config, section: Text, key: Text) -> Result<List<Text>, values.ConfigError> {
+  match parser.lookup(config, section, key) {
+    None => return Ok([])
+    Some(entry) => {
+      match entry.value {
+        values.Value.List(items) => {
+          var result: List<Text> = []
+          for item in items {
+            match item {
+              values.Scalar.Text(text) => result = list_push<Text>(result, text)
+              _ => return Err(values.config_error(values.ErrorCode.WrongType, entry.line))
+            }
+          }
+          return Ok(result)
+        }
+        _ => return Err(values.config_error(values.ErrorCode.WrongType, entry.line))
+      }
+    }
+  }
+}
+
+function get_level(config: parser.Config) -> Result<Text, values.ConfigError> {
+  const level = get_string(config, "log", "level", Some("info"))?
+  if !list_contains<Text>(log_levels(), level) {
+    const line = match parser.lookup(config, "log", "level") {
+      Some(entry) => entry.line
+      None => 0
+    }
+    return Err(values.config_error(values.ErrorCode.OutOfRange, line))
+  }
+  return Ok(level)
+}
+
+function read_settings(config: parser.Config) -> Result<ServerSettings, values.ConfigError> {
+  return Ok(ServerSettings {
+    host: get_string(config, "server", "host", Some("localhost"))?,
+    port: get_number(config, "server", "port", None, 1, 65535)?,
+    tls: get_boolean(config, "server", "tls", false)?,
+    workers: get_number(config, "server", "workers", Some(4), 1, 64)?,
+    max_body_kb: get_number(config, "limits", "max_body_kb", Some(1024), 1, 1048576)?,
+    allowed_origins: get_string_list(config, "limits", "allowed_origins")?,
+    log_level: get_level(config)?,
+    log_file: get_string(config, "log", "file", None)?,
+  })
+}
+
+/// Reads the configuration text, applies the overrides in order, and reads the
+/// settings from the result.
+function load_server_settings(text: Text, overrides: List<Text>) -> Result<ServerSettings, values.ConfigError> {
+  var config = parser.parse_config(text)?
+  for override in overrides {
+    config = parser.apply_override(config, override)?
+  }
+  return read_settings(config)
+}
+
+function describe_settings(settings: ServerSettings) -> Text {
+  const scheme = if settings.tls { "https" } else { "http" }
+  const origins = if list_length<Text>(settings.allowed_origins) == 0 { "any" } else { text_join(settings.allowed_origins, ",") }
+  return scheme + "://" + settings.host + ":" + text_of_int(settings.port) + " workers=" + text_of_int(settings.workers) + " " +
+    "max_body_kb=" + text_of_int(settings.max_body_kb) + " origins=" + origins + " log=" + settings.log_level + ":" + settings.log_file
+}

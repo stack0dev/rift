@@ -1,0 +1,174 @@
+module lots
+// Share holdings kept as purchase lots.
+//
+// Rules
+//
+// 1. Every purchase is a lot: the day, the number of shares, and what was paid
+//    for them in total (shares times price), in whole cents.
+// 2. A sale takes shares from the oldest lots first, in the order the lots were
+//    bought. A sale of more shares than are held is refused and changes
+//    nothing.
+// 3. When a sale takes only part of a lot, the cost that leaves with the sold
+//    shares is the lot's cost times the shares taken, divided by the lot's
+//    shares, rounded down. The lot keeps the rest of its shares and the rest
+//    of its cost, so no cost is ever lost or made up.
+// 4. The gain of a sale is what it brought in (shares times price) minus the
+//    cost that left the lots.
+// 5. A split of ratio n turns every share into n shares. It applies to every
+//    lot of that symbol that exists when the split is read, on whatever day
+//    the lot was bought, the day of the split included. A lot's cost does not
+//    change in a split. Lots bought after the split line are not touched.
+// 6. Days never go down from one line to the next.
+
+type Lot = record {
+  symbol: Text
+  day: I64
+  shares: I64
+  cost_cents: I64
+}
+
+/// The gains of all sales of one symbol.
+type Realized = record {
+  symbol: Text
+  cents: I64
+}
+
+type Holdings = record {
+  // Open lots, in the order they were bought.
+  lots: List<Lot>
+  // Gains of all sales so far, per symbol.
+  realized: List<Realized>
+}
+
+type SaleSummary = record {
+  shares: I64
+  proceeds_cents: I64
+  cost_cents: I64
+  gain_cents: I64
+}
+
+/// The holdings after a sale, and the sale.
+type Sold = record {
+  holdings: Holdings
+  sale: SaleSummary
+}
+
+type Reason = union {
+  InsufficientShares
+}
+
+type SellResult = union {
+  Sold(Sold)
+  Refused(Reason)
+}
+
+function reason_text(reason: Reason) -> Text {
+  match reason {
+    Reason.InsufficientShares => return "insufficient_shares"
+  }
+}
+
+function empty_holdings() -> Holdings {
+  return Holdings { lots: [], realized: [] }
+}
+
+function shares_held(holdings: Holdings, symbol: Text) -> I64 {
+  var total = 0
+  for lot in holdings.lots {
+    if lot.symbol == symbol {
+      total = total + lot.shares
+    }
+  }
+  return total
+}
+
+function buy(holdings: Holdings, day: I64, symbol: Text, shares: I64, price_cents: I64) -> Holdings {
+  const lot = Lot { symbol: symbol, day: day, shares: shares, cost_cents: shares * price_cents }
+  return Holdings { lots: list_push<Lot>(holdings.lots, lot), realized: holdings.realized }
+}
+
+function add_realized(realized: List<Realized>, symbol: Text, cents: I64) -> List<Realized> {
+  var found = false
+  var result: List<Realized> = []
+  for entry in realized {
+    if entry.symbol != symbol {
+      result = list_push<Realized>(result, entry)
+      continue
+    }
+    found = true
+    result = list_push<Realized>(result, Realized { symbol: symbol, cents: entry.cents + cents })
+  }
+  if found {
+    return result
+  }
+  return list_push<Realized>(result, Realized { symbol: symbol, cents: cents })
+}
+
+function sell(holdings: Holdings, symbol: Text, shares: I64, price_cents: I64) -> SellResult {
+  if shares_held(holdings, symbol) < shares {
+    return SellResult.Refused(Reason.InsufficientShares)
+  }
+  var to_sell = shares
+  var cost_cents = 0
+  var lots: List<Lot> = []
+  for lot in holdings.lots {
+    if lot.symbol != symbol || to_sell == 0 {
+      lots = list_push<Lot>(lots, lot)
+      continue
+    }
+    if lot.shares <= to_sell {
+      to_sell = to_sell - lot.shares
+      cost_cents = cost_cents + lot.cost_cents
+      continue
+    }
+    const product = lot.cost_cents * to_sell
+    const leaving = (product - product % lot.shares) / lot.shares
+    cost_cents = cost_cents + leaving
+    lots = list_push<Lot>(lots, Lot { symbol: symbol, day: lot.day, shares: lot.shares - to_sell, cost_cents: lot.cost_cents - leaving })
+    to_sell = 0
+  }
+  const proceeds_cents = shares * price_cents
+  const sale = SaleSummary { shares: shares, proceeds_cents: proceeds_cents, cost_cents: cost_cents, gain_cents: proceeds_cents - cost_cents }
+  return SellResult.Sold(Sold { holdings: Holdings { lots: lots, realized: add_realized(holdings.realized, symbol, sale.gain_cents) }, sale: sale })
+}
+
+function split(holdings: Holdings, day: I64, symbol: Text, ratio: I64) -> Holdings {
+  const lots = list_map<Lot, Lot>(holdings.lots, fn(lot: Lot) -> Lot {
+    if lot.symbol == symbol {
+      return Lot { symbol: lot.symbol, day: lot.day, shares: lot.shares * ratio, cost_cents: lot.cost_cents }
+    }
+    return lot
+  })
+  return Holdings { lots: lots, realized: holdings.realized }
+}
+
+type Position = record {
+  symbol: Text
+  shares: I64
+  cost_cents: I64
+  lots: I64
+  realized_cents: I64
+}
+
+/// One position for every symbol that was ever bought, in alphabetical order.
+function positions(holdings: Holdings, symbols: List<Text>) -> List<Position> {
+  return list_map<Text, Position>(symbols, fn(symbol: Text) -> Position {
+    var shares = 0
+    var cost_cents = 0
+    var lots = 0
+    for lot in holdings.lots {
+      if lot.symbol == symbol {
+        shares = shares + lot.shares
+        cost_cents = cost_cents + lot.cost_cents
+        lots = lots + 1
+      }
+    }
+    var realized_cents = 0
+    for entry in holdings.realized {
+      if entry.symbol == symbol {
+        realized_cents = entry.cents
+      }
+    }
+    return Position { symbol: symbol, shares: shares, cost_cents: cost_cents, lots: lots, realized_cents: realized_cents }
+  })
+}

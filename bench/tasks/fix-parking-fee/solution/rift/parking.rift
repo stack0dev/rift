@@ -1,0 +1,215 @@
+module parking
+// Parking fees for a car park.
+//
+// A time is a whole number of minutes counted from midnight at the start of
+// some day 0, so minute 1440 is midnight at the start of day 1. All money is in
+// whole cents.
+//
+// Rules
+//
+// 1. The stay is the exit time minus the entry time. An exit before the entry
+//    is refused (bad_times).
+// 2. A lost ticket costs a flat 3000, whatever the times are.
+// 3. A stay of 15 minutes or less is free.
+// 4. Charging starts at the entry time. For a ticket validated by a shop it
+//    starts 120 minutes after the entry time instead; a validated stay of 120
+//    minutes or less is free.
+// 5. From the start of charging the time is cut into blocks of 30 minutes.
+//    Every block that has started is charged in full.
+// 6. A block is charged at the rate in force at the minute the block starts:
+//    150 for the day rate, from 08:00 up to but not including 20:00, and 50 for
+//    the night rate at all other times.
+// 7. The stay is also cut into periods of 24 hours counted from the entry time
+//    (not from the start of charging). The blocks that start in one period
+//    cost at most 2000 together. Each period has its own limit; what one
+//    period stays under its limit does not help another.
+
+type Ticket = record {
+  entry: I64
+  exit: I64
+  validated: Bool
+  lost: Bool
+}
+
+type Fee = record {
+  cents: I64
+  blocks: I64
+  capped_periods: I64
+}
+
+type Reason = union {
+  BadTimes
+}
+
+/// The fee, or the reason the ticket is refused.
+type FeeResult = union {
+  Charged(Fee)
+  Refused(Reason)
+}
+
+function reason_text(reason: Reason) -> Text {
+  match reason {
+    Reason.BadTimes => return "bad_times"
+  }
+}
+
+function grace_minutes() -> I64 {
+  return 15
+}
+
+function validation_minutes() -> I64 {
+  return 120
+}
+
+function block_minutes() -> I64 {
+  return 30
+}
+
+function day_rate() -> I64 {
+  return 150
+}
+
+function night_rate() -> I64 {
+  return 50
+}
+
+function day_starts() -> I64 {
+  return 8 * 60
+}
+
+function day_ends() -> I64 {
+  return 20 * 60
+}
+
+function period_minutes() -> I64 {
+  return 24 * 60
+}
+
+function period_cap() -> I64 {
+  return 2000
+}
+
+function lost_ticket_fee() -> I64 {
+  return 3000
+}
+
+function rate_at(minute: I64) -> I64 {
+  const time_of_day = minute % period_minutes()
+  if time_of_day >= day_starts() && time_of_day < day_ends() {
+    return day_rate()
+  }
+  return night_rate()
+}
+
+/// The start minutes of the charged blocks of a stay (rules 4 and 5).
+function block_starts(ticket: Ticket) -> List<I64> {
+  const charge_from = if ticket.validated { ticket.entry + validation_minutes() } else { ticket.entry }
+  var starts: List<I64> = []
+  var start = charge_from
+  while start < ticket.exit {
+    starts = list_push<I64>(starts, start)
+    start = start + block_minutes()
+  }
+  return starts
+}
+
+function fee(ticket: Ticket) -> FeeResult {
+  if ticket.exit < ticket.entry {
+    return FeeResult.Refused(Reason.BadTimes)
+  }
+  if ticket.lost {
+    return FeeResult.Charged(Fee { cents: lost_ticket_fee(), blocks: 0, capped_periods: 0 })
+  }
+  const stay = ticket.exit - ticket.entry
+  if stay <= grace_minutes() {
+    return FeeResult.Charged(Fee { cents: 0, blocks: 0, capped_periods: 0 })
+  }
+  const starts = block_starts(ticket)
+  // Add up the blocks period by period, and apply the limit to each period.
+  var total = 0
+  var capped_periods = 0
+  var period_end = ticket.entry + period_minutes()
+  var in_period = 0
+  for start in starts {
+    while start >= period_end {
+      if in_period > period_cap() {
+        capped_periods = capped_periods + 1
+      }
+      total = total + int_min(in_period, period_cap())
+      in_period = 0
+      period_end = period_end + period_minutes()
+    }
+    in_period = in_period + rate_at(start)
+  }
+  if in_period > period_cap() {
+    capped_periods = capped_periods + 1
+  }
+  total = total + int_min(in_period, period_cap())
+  return FeeResult.Charged(Fee { cents: total, blocks: list_length<I64>(starts), capped_periods: capped_periods })
+}
+
+function two(n: I64) -> Text {
+  if n < 10 {
+    return "0" + text_of_int(n)
+  }
+  return text_of_int(n)
+}
+
+/// 1565 -> "day 1 02:05"
+function format_time(minute: I64) -> Text {
+  const day = (minute - minute % period_minutes()) / period_minutes()
+  const time_of_day = minute % period_minutes()
+  const hours = (time_of_day - time_of_day % 60) / 60
+  return "day " + text_of_int(day) + " " + two(hours) + ":" + two(time_of_day % 60)
+}
+
+function format_cents(cents: I64) -> Text {
+  return text_of_int((cents - cents % 100) / 100) + "." + two(cents % 100)
+}
+
+function receipt(ticket: Ticket) -> Text {
+  match fee(ticket) {
+    FeeResult.Refused(reason) => return "refused " + reason_text(reason)
+    FeeResult.Charged(result) => {
+      const notes = (if ticket.lost { " lost ticket" } else { "" }) + (if ticket.validated { " validated" } else { "" }) +
+        (if result.capped_periods > 0 { " daily limit reached " + text_of_int(result.capped_periods) + "x" } else { "" })
+      return format_time(ticket.entry) + " to " + format_time(ticket.exit) + ": " + text_of_int(result.blocks) + " blocks, " + format_cents(result.cents) + notes
+    }
+  }
+}
+
+type Summary = record {
+  tickets: I64
+  refused: I64
+  free: I64
+  paid: I64
+  lost_tickets: I64
+  reached_limit: I64
+  blocks: I64
+  revenue_cents: I64
+}
+
+/// The day's figures for the operator. A lost ticket counts as paid and as lost;
+/// a ticket that reached the daily limit in any period counts once.
+function summarize(tickets: List<Ticket>) -> Summary {
+  var summary = Summary {
+    tickets: list_length<Ticket>(tickets), refused: 0, free: 0, paid: 0, lost_tickets: 0, reached_limit: 0, blocks: 0, revenue_cents: 0,
+  }
+  for ticket in tickets {
+    match fee(ticket) {
+      FeeResult.Refused(_) => summary = Summary { ..summary, refused: summary.refused + 1 }
+      FeeResult.Charged(result) => {
+        summary = Summary {
+          ..summary,
+          free: summary.free + (if result.cents == 0 { 1 } else { 0 }),
+          paid: summary.paid + (if result.cents > 0 { 1 } else { 0 }),
+          lost_tickets: summary.lost_tickets + (if ticket.lost { 1 } else { 0 }),
+          reached_limit: summary.reached_limit + (if result.capped_periods > 0 { 1 } else { 0 }),
+          blocks: summary.blocks + result.blocks,
+          revenue_cents: summary.revenue_cents + result.cents,
+        }
+      }
+    }
+  }
+  return summary
+}

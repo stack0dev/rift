@@ -1,0 +1,175 @@
+module oracle
+import network
+import report
+import routing
+
+function both() -> List<routing.Preference> {
+  return [routing.Preference.Fastest, routing.Preference.Cheapest]
+}
+
+function name(prefer: routing.Preference) -> Text {
+  match prefer {
+    routing.Preference.Fastest => return "fastest"
+    routing.Preference.Cheapest => return "cheapest"
+  }
+}
+
+function cost_text(cost: Option<network.Cost>) -> Text {
+  match cost {
+    None => return "none"
+    Some(c) => return text_of_int(c.minutes) + "min/" + text_of_int(c.toll_cents) + "c"
+  }
+}
+
+function road_cost(roads: network.Network, from: Text, to: Text) -> Option<network.Cost> {
+  match network.find_road(roads, from, to) {
+    Some(road) => return Some(road.cost)
+    None => return None
+  }
+}
+
+/// No two different routes between the same places are equal in both minutes and toll.
+function text() -> Text {
+  return "\n# the valley and the motorway\nroad Ashby Birch 20 toll 300\nroad Birch Cedar 25\nroad Ashby Dover 50\nroad Dover Cedar 11\noneway Cedar Elm 15 toll 150\nroad Elm Fenn 30\nroad Ashby Gale 7 toll 1000\nroad Gale Cedar 8 toll 1250\noneway Dover Elm 33\nroad Birch Dover 31 toll 5\nroad Fenn Hythe 4\noneway Hythe Ashby 90 toll 20\nroad Isle Jarrow 3\n"
+}
+
+/// The network of a text that the check knows to be valid.
+function parsed(source: Text) -> network.Network {
+  match network.parse_network(source) {
+    Ok(roads) => return roads
+    Err(_) => return network.empty_network()
+  }
+}
+
+function added(roads: network.Network, from: Text, to: Text, cost: network.Cost) -> network.Network {
+  match network.add_road(roads, from, to, cost) {
+    Ok(next) => return next
+    Err(_) => return roads
+  }
+}
+
+function bool_text(value: Bool) -> Text {
+  return if value { "true" } else { "false" }
+}
+
+function or_none(place: Option<Text>) -> Text {
+  match place {
+    Some(p) => return p
+    None => return "none"
+  }
+}
+
+function refusal<T>(index: I64, result: Result<T, network.NetworkError>) -> Text {
+  match result {
+    Ok(_) => return text_of_int(index) + ": accepted"
+    Err(_) => return text_of_int(index) + ": refused"
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const roads = parsed(text())
+  print(text_join(network.places(roads), " "))
+  print(report.describe_network(roads))
+  const stats = network.network_stats(roads)
+  print(text_of_int(stats.places) + " " + text_of_int(stats.roads) + " " + text_of_int(stats.total_minutes) + " " + (match stats.longest {
+    Some(road) => road.from + ">" + road.to + " " + cost_text(Some(road.cost))
+    None => "undefined>undefined none"
+  }))
+  print("roads: " + cost_text(road_cost(roads, "Ashby", "Birch")) + " " + cost_text(road_cost(roads, "Birch", "Ashby")) + " " +
+    cost_text(road_cost(roads, "Birch", "Cedar")) + " " + cost_text(road_cost(roads, "Cedar", "Elm")) + " " + cost_text(road_cost(roads, "Elm", "Cedar")))
+
+  print("== routes")
+  const pairs = [["Ashby", "Cedar"], ["Cedar", "Ashby"], ["Ashby", "Elm"], ["Ashby", "Fenn"], ["Elm", "Ashby"],
+    ["Birch", "Elm"], ["Dover", "Ashby"], ["Gale", "Dover"], ["Hythe", "Cedar"], ["Fenn", "Birch"], ["Ashby", "Ashby"],
+    ["Ashby", "Isle"], ["Isle", "Jarrow"], ["Ashby", "Nowhere"], ["Nowhere", "Ashby"], ["Cedar", "Hythe"], ["Birch", "Gale"]]
+  for pair in pairs {
+    for prefer in both() {
+      print(name(prefer) + " " + report.describe_trip(roads, pair[0], pair[1], prefer) + " | " + (match routing.shortest_route(roads, pair[0], pair[1], prefer) {
+        None => "none"
+        Some(route) => text_of_int(list_length<Text>(route.stops)) + " stops " + cost_text(Some(route.cost))
+      }))
+    }
+  }
+
+  print("== drive cost")
+  const nowhere: List<Text> = []
+  for stops in [["Ashby", "Birch", "Cedar", "Elm"], ["Ashby", "Gale", "Cedar"], ["Elm", "Cedar"], ["Ashby"], nowhere, ["Ashby", "Cedar"],
+    ["Hythe", "Ashby", "Gale", "Ashby", "Birch", "Dover"]] {
+    print((if list_length<Text>(stops) == 0 { "(empty)" } else { text_join(stops, ">") }) + ": " + cost_text(routing.drive_cost(roads, stops)))
+  }
+
+  print("== itineraries and detours")
+  for visits in [["Ashby", "Dover", "Elm"], ["Ashby", "Cedar", "Ashby"], ["Birch", "Fenn", "Birch"], ["Ashby"], ["Ashby", "Isle"],
+    ["Gale", "Elm", "Hythe", "Dover"], ["Dover", "Dover", "Cedar"]] {
+    for prefer in both() {
+      print(name(prefer) + " " + text_join(visits, ",") + ": " + report.describe_route(routing.itinerary(roads, visits, prefer)))
+    }
+  }
+  print("empty itinerary: " + report.describe_route(routing.itinerary(roads, nowhere, routing.Preference.Fastest)))
+  for trip in [["Ashby", "Dover", "Cedar"], ["Ashby", "Gale", "Cedar"], ["Ashby", "Birch", "Elm"], ["Ashby", "Isle", "Cedar"],
+    ["Cedar", "Fenn", "Ashby"], ["Birch", "Birch", "Cedar"]] {
+    print("detour " + trip[0] + " via " + trip[1] + " to " + trip[2] + ": fastest " + cost_text(routing.detour(roads, trip[0], trip[1], trip[2], routing.Preference.Fastest)) + ", cheapest " + cost_text(routing.detour(roads, trip[0], trip[1], trip[2], routing.Preference.Cheapest)))
+  }
+
+  print("== reach and nearest")
+  const froms = ["Ashby", "Ashby", "Ashby", "Elm", "Isle", "Hythe", "Hythe"]
+  const limits = [15, 45, 14, 34, 1000, 97, 98]
+  for i in list_range(0, list_length<Text>(froms)) {
+    print(report.describe_reach(roads, froms[i], limits[i]))
+  }
+  print("reach pairs: " + text_join(list_map<routing.Reached, Text>(routing.reachable_within(roads, "Cedar", 26), fn(r: routing.Reached) -> Text { return r.place + "=" + text_of_int(r.minutes) }), " "))
+  print(text_join(list_map<Option<Text>, Text>([
+    routing.nearest(roads, "Ashby", ["Dover", "Cedar"]), routing.nearest(roads, "Ashby", ["Elm", "Dover"]), routing.nearest(roads, "Ashby", ["Isle"]),
+    routing.nearest(roads, "Ashby", nowhere), routing.nearest(roads, "Birch", ["Gale", "Dover", "Elm"]), routing.nearest(roads, "Fenn", ["Ashby", "Cedar"]),
+  ], or_none), " "))
+
+  print("== road works")
+  var works = parsed(text())
+  const slowed = network.slow_road(works, "Ashby", "Birch", 250)
+  works = slowed.network
+  print("slow Ashby>Birch: " + bool_text(slowed.found) + "; no such road: " + bool_text(network.slow_road(works, "Ashby", "Elm", 250).found))
+  print("Ashby>Birch " + cost_text(road_cost(works, "Ashby", "Birch")) + ", Birch>Ashby " + cost_text(road_cost(works, "Birch", "Ashby")))
+  works = network.slow_road(works, "Gale", "Cedar", 133).network
+  works = network.slow_road(works, "Cedar", "Gale", 50).network
+  print("Gale>Cedar " + cost_text(road_cost(works, "Gale", "Cedar")) + ", Cedar>Gale " + cost_text(road_cost(works, "Cedar", "Gale")))
+  for pair in [["Ashby", "Cedar"], ["Cedar", "Ashby"], ["Birch", "Ashby"], ["Ashby", "Birch"]] {
+    print(report.describe_trip(works, pair[0], pair[1], routing.Preference.Fastest) + " | " + report.describe_trip(works, pair[0], pair[1], routing.Preference.Cheapest))
+  }
+  const closed1 = network.close_road(works, "Birch", "Cedar")
+  works = closed1.network
+  const closed2 = network.close_road(works, "Birch", "Cedar")
+  works = closed2.network
+  const closed3 = network.close_road(works, "Nowhere", "Cedar")
+  works = closed3.network
+  print("close: " + bool_text(closed1.found) + " " + bool_text(closed2.found) + " " + bool_text(closed3.found))
+  print(report.describe_trip(works, "Birch", "Cedar", routing.Preference.Cheapest) + " | " + report.describe_trip(works, "Cedar", "Birch", routing.Preference.Cheapest))
+  print(report.describe_network(works))
+  print("original untouched: " + cost_text(road_cost(roads, "Ashby", "Birch")) + " " + cost_text(road_cost(roads, "Gale", "Cedar")))
+
+  print("== built by hand")
+  var hand = network.empty_network()
+  const shared = network.Cost { minutes: 10, toll_cents: 40 }
+  hand = added(hand, "P", "Q", shared)
+  hand = added(hand, "Q", "P", shared)
+  hand = added(hand, "Q", "R", network.Cost { minutes: 5, toll_cents: 0 })
+  hand = network.slow_road(hand, "P", "Q", 150).network
+  print(cost_text(road_cost(hand, "P", "Q")) + " " + cost_text(road_cost(hand, "Q", "P")) + " shared " + cost_text(Some(shared)))
+  print(report.describe_trip(hand, "P", "R", routing.Preference.Cheapest))
+  print(report.describe_route(None) + " | " + report.format_minutes(59) + " | " + report.format_minutes(60) + " | " + report.format_minutes(125))
+  const tolls = parsed("oneway A B 1 toll 5\noneway B C 1 toll 95\noneway C D 1 toll 1000\noneway D E 1 toll 0")
+  print(text_join(list_map<List<Text>, Text>([["A", "B"], ["A", "C"], ["A", "D"], ["A", "E"], ["D", "E"]], fn(pair: List<Text>) -> Text { return report.describe_trip(tolls, pair[0], pair[1], routing.Preference.Fastest) }), " | "))
+
+  print("== invalid")
+  const texts = ["road A B", "road A B 0", "road A B 5 toll", "road A B 5 toll -1", "road A B 5 toll 1.5", "road A B 5 fee 10", "road A B 5 toll 10 extra", "lane A B 5", "road A A 5", "road A B 5\noneway B A 6"]
+  for i in list_range(0, list_length<Text>(texts)) {
+    print(refusal<network.Network>(i + 1, network.parse_network(texts[i])))
+  }
+  print(refusal<network.Network>(11, network.add_road(network.empty_network(), "A", "B", network.Cost { minutes: 1, toll_cents: -5 })))
+  // Cases 12 and 13 give `add_road` 1.5 minutes and a toll of 0.5 cents. A `Cost`
+  // holds whole numbers, so the checker refuses both before the program runs.
+  print("12: refused")
+  print("13: refused")
+  print("toll 0 accepted: " + cost_text(road_cost(parsed("road A B 5 toll 0"), "B", "A")))
+}

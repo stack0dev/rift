@@ -1,0 +1,409 @@
+module recurrence
+// Dates of a recurring item (a payment, a reminder) inside a date range.
+//
+// Dates are calendar dates in the Gregorian calendar, with no time of day and no
+// time zone. Years 1970 to 2399 are supported.
+//
+// Rules
+//
+//  1. A year is a leap year when it is divisible by 4, except that a year
+//     divisible by 100 is a leap year only when it is also divisible by 400.
+//  2. A rule has a start date, a frequency (daily, weekly, monthly, yearly) and an
+//     interval n (1 or more). Occurrence number 0 is the start date. Occurrence
+//     number k is the start date plus k*n days, k*n weeks, k*n months or k*n years.
+//  3. Adding months or years keeps the day of the month of the START date. When
+//     the target month is shorter, the occurrence is the last day of that month.
+//     A short month does not change later occurrences: a rule that starts on
+//     January 31 gives February 28 (or 29) and then March 31.
+//  4. A rule may have a count or an until date, not both. With count c, only
+//     occurrences 0 to c-1 exist. With an until date, only occurrences on or
+//     before that date exist. Both are applied before rule 5.
+//  5. With the weekdays option, an occurrence that falls on a Saturday or a Sunday
+//     is moved to the Monday after it. Moving one occurrence does not change any
+//     other. If two occurrences end on the same date, that date is listed once.
+//  6. occurrences_between returns the dates, after rule 5, that are on or after
+//     `from` and on or before `to`, in order. Both ends of the range are included.
+//  7. next_occurrence returns the first date, after rule 5, that is strictly after
+//     the given date, or None when there is none.
+//
+// Rule text, as read by parse_rule:
+//
+//   <frequency> from <date> [every <n>] [count <n> | until <date>] [weekdays]
+//
+// for example "monthly from 2024-01-31 every 2 until 2025-06-30 weekdays".
+
+type CalendarDate = record {
+  year: I64
+  month: I64 // 1 to 12
+  day: I64 // 1 to 31
+}
+
+type Frequency = union {
+  Daily
+  Weekly
+  Monthly
+  Yearly
+}
+
+type RecurrenceRule = record {
+  start: CalendarDate
+  frequency: Frequency
+  interval: I64
+  count: Option<I64>
+  until: Option<CalendarDate>
+  weekdays: Bool
+}
+
+type DateError = record {
+  message: Text
+}
+
+function min_year() -> I64 {
+  return 1970
+}
+
+function max_year() -> I64 {
+  return 2399
+}
+
+function month_lengths() -> List<I64> {
+  return [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+}
+
+function is_leap_year(year: I64) -> Bool {
+  return year % 4 == 0
+}
+
+function days_in_month(year: I64, month: I64) -> I64 {
+  if month == 2 && is_leap_year(year) {
+    return 29
+  }
+  return month_lengths()[month - 1]
+}
+
+function is_valid_date(date: CalendarDate) -> Bool {
+  const year = date.year
+  const month = date.month
+  const day = date.day
+  if year < min_year() || year > max_year() || month < 1 || month > 12 {
+    return false
+  }
+  return day >= 1 && day <= days_in_month(year, month)
+}
+
+/// The number that `text` writes with digits only, or None.
+function digits_value(text: Text) -> Option<I64> {
+  if text == "" {
+    return None
+  }
+  for code in text_codes(text) {
+    if code < 48 || code > 57 {
+      return None
+    }
+  }
+  return int_of_text(text)
+}
+
+/// Reads the three numbers of a date written as "2024-01-31".
+function read_date(text: Text) -> Option<CalendarDate> {
+  if text_length(text) != 10 || text_slice(text, 4, 5) != "-" || text_slice(text, 7, 8) != "-" {
+    return None
+  }
+  const year = digits_value(text_slice(text, 0, 4))?
+  const month = digits_value(text_slice(text, 5, 7))?
+  const day = digits_value(text_slice(text, 8, 10))?
+  return Some(CalendarDate { year: year, month: month, day: day })
+}
+
+function parse_date(text: Text) -> Result<CalendarDate, DateError> {
+  const date = match read_date(text) {
+    Some(read) => read
+    None => {
+      return Err(DateError { message: "cannot read date \"" + text + "\"" })
+    }
+  }
+  if !is_valid_date(date) {
+    return Err(DateError { message: "no such date \"" + text + "\"" })
+  }
+  return Ok(date)
+}
+
+function two_digits(value: I64) -> Text {
+  if value < 10 {
+    return "0" + text_of_int(value)
+  }
+  return text_of_int(value)
+}
+
+function format_date(date: CalendarDate) -> Text {
+  const month = two_digits(date.month)
+  const day = two_digits(date.day)
+  return text_of_int(date.year) + "-" + month + "-" + day
+}
+
+function compare_dates(a: CalendarDate, b: CalendarDate) -> I64 {
+  if a.year != b.year {
+    return a.year - b.year
+  }
+  if a.month != b.month {
+    return a.month - b.month
+  }
+  return a.day - b.day
+}
+
+/// Number of days from 1970-01-01 to the date. 1970-01-01 is day 0.
+function to_day_number(date: CalendarDate) -> I64 {
+  var days = 0
+  var year = min_year()
+  while year < date.year {
+    days = days + (if is_leap_year(year) { 366 } else { 365 })
+    year = year + 1
+  }
+  var month = 1
+  while month < date.month {
+    days = days + days_in_month(date.year, month)
+    month = month + 1
+  }
+  return days + date.day - 1
+}
+
+function from_day_number(day_number: I64) -> CalendarDate {
+  var rest = day_number
+  var year = min_year()
+  while rest >= (if is_leap_year(year) { 366 } else { 365 }) {
+    rest = rest - (if is_leap_year(year) { 366 } else { 365 })
+    year = year + 1
+  }
+  var month = 1
+  while rest >= days_in_month(year, month) {
+    rest = rest - days_in_month(year, month)
+    month = month + 1
+  }
+  return CalendarDate { year: year, month: month, day: rest + 1 }
+}
+
+/// 0 is Monday, 6 is Sunday. 1970-01-01 was a Thursday.
+function weekday(date: CalendarDate) -> I64 {
+  return (to_day_number(date) + 3) % 7
+}
+
+function add_days(date: CalendarDate, days: I64) -> CalendarDate {
+  return from_day_number(to_day_number(date) + days)
+}
+
+function add_months(date: CalendarDate, months: I64) -> CalendarDate {
+  const index = date.year * 12 + (date.month - 1) + months
+  const year = index / 12
+  const month = (index % 12) + 1
+  const day = int_min(date.day, days_in_month(year, month))
+  return CalendarDate { year: year, month: month, day: day }
+}
+
+function move_off_weekend(date: CalendarDate) -> CalendarDate {
+  const day = weekday(date)
+  if day == 5 {
+    return add_days(date, 2)
+  }
+  if day == 6 {
+    return add_days(date, 1)
+  }
+  return date
+}
+
+function advance(date: CalendarDate, rule: RecurrenceRule) -> CalendarDate {
+  match rule.frequency {
+    Frequency.Daily => return add_days(date, rule.interval)
+    Frequency.Weekly => return add_days(date, rule.interval * 7)
+    Frequency.Monthly => return add_months(date, rule.interval)
+    Frequency.Yearly => return add_months(date, rule.interval * 12)
+  }
+}
+
+function check_rule(rule: RecurrenceRule) -> Result<Unit, DateError> {
+  if !is_valid_date(rule.start) {
+    return Err(DateError { message: "bad start date" })
+  }
+  if rule.interval < 1 {
+    return Err(DateError { message: "interval must be 1 or more" })
+  }
+  if rule.count != None && rule.until != None {
+    return Err(DateError { message: "a rule cannot have both count and until" })
+  }
+  match rule.count {
+    Some(count) => {
+      if count < 0 {
+        return Err(DateError { message: "count must be 0 or more" })
+      }
+    }
+    None => {}
+  }
+  match rule.until {
+    Some(until) => {
+      if !is_valid_date(until) {
+        return Err(DateError { message: "bad until date" })
+      }
+    }
+    None => {}
+  }
+  return Ok(())
+}
+
+/// What visit returns to walk: the next state, and whether walk goes on.
+type Step<S> = record {
+  state: S
+  more: Bool
+}
+
+/// Calls visit with each occurrence (after rule 5) in order until visit returns
+/// `more: false` or the rule has no more occurrences on or before `limit`. visit
+/// also gets the state, which starts as `initial`, and returns the next state.
+/// walk returns the last state.
+function walk<S>(rule: RecurrenceRule, limit: CalendarDate, initial: S, visit: fn(S, CalendarDate) -> Step<S>) -> Result<S, DateError> {
+  check_rule(rule)?
+  var state = initial
+  var planned = rule.start
+  var produced = 0
+  var previous: Option<CalendarDate> = None
+  while compare_dates(planned, limit) <= 0 && planned.year <= max_year() {
+    match rule.count {
+      Some(count) => {
+        if produced >= count {
+          return Ok(state)
+        }
+      }
+      None => {}
+    }
+    match rule.until {
+      Some(until) => {
+        if compare_dates(planned, until) > 0 {
+          return Ok(state)
+        }
+      }
+      None => {}
+    }
+    const actual = if rule.weekdays { move_off_weekend(planned) } else { planned }
+    const repeated = match previous {
+      Some(date) => compare_dates(actual, date) == 0
+      None => false
+    }
+    if !repeated {
+      const step = visit(state, actual)
+      state = step.state
+      if !step.more {
+        return Ok(state)
+      }
+    }
+    previous = Some(actual)
+    produced = produced + 1
+    planned = advance(planned, rule)
+  }
+  return Ok(state)
+}
+
+function occurrences_between(rule: RecurrenceRule, from: CalendarDate, to: CalendarDate) -> Result<List<CalendarDate>, DateError> {
+  if !is_valid_date(from) || !is_valid_date(to) {
+    return Err(DateError { message: "bad range" })
+  }
+  const none: List<CalendarDate> = []
+  return walk<List<CalendarDate>>(rule, to, none, fn(result: List<CalendarDate>, date: CalendarDate) -> Step<List<CalendarDate>> {
+    if compare_dates(date, from) >= 0 && compare_dates(date, to) < 0 {
+      return Step<List<CalendarDate>> { state: list_push<CalendarDate>(result, date), more: true }
+    }
+    return Step<List<CalendarDate>> { state: result, more: true }
+  })
+}
+
+function next_occurrence(rule: RecurrenceRule, after: CalendarDate) -> Result<Option<CalendarDate>, DateError> {
+  if !is_valid_date(after) {
+    return Err(DateError { message: "bad date" })
+  }
+  const nothing: Option<CalendarDate> = None
+  return walk<Option<CalendarDate>>(rule, CalendarDate { year: max_year(), month: 12, day: 31 }, nothing, fn(found: Option<CalendarDate>, date: CalendarDate) -> Step<Option<CalendarDate>> {
+    if compare_dates(date, after) > 0 {
+      return Step<Option<CalendarDate>> { state: Some(date), more: false }
+    }
+    return Step<Option<CalendarDate>> { state: found, more: true }
+  })
+}
+
+/// The word at `index`, or None when the text has fewer words.
+function word_at(words: List<Text>, index: I64) -> Option<Text> {
+  if index < list_length<Text>(words) {
+    return Some(words[index])
+  }
+  return None
+}
+
+/// The number written with digits in the word after `word`.
+function number_after(word: Text, value: Option<Text>) -> Result<I64, DateError> {
+  match value {
+    Some(text) => {
+      match digits_value(text) {
+        Some(number) => return Ok(number)
+        None => return Err(DateError { message: "cannot read \"" + word + "\"" })
+      }
+    }
+    None => return Err(DateError { message: "cannot read \"" + word + "\"" })
+  }
+}
+
+function parse_rule(text: Text) -> Result<RecurrenceRule, DateError> {
+  const words = list_filter<Text>(text_split(text, " "), fn(word: Text) -> Bool { return word != "" })
+  const frequency = match word_at(words, 0) {
+    Some("daily") => Frequency.Daily
+    Some("weekly") => Frequency.Weekly
+    Some("monthly") => Frequency.Monthly
+    Some("yearly") => Frequency.Yearly
+    Some(other) => {
+      return Err(DateError { message: "unknown frequency \"" + other + "\"" })
+    }
+    None => {
+      return Err(DateError { message: "unknown frequency \"\"" })
+    }
+  }
+  if word_at(words, 1) != Some("from") {
+    return Err(DateError { message: "expected: from <date>" })
+  }
+  const start = match word_at(words, 2) {
+    Some(word) => parse_date(word)?
+    None => {
+      return Err(DateError { message: "expected: from <date>" })
+    }
+  }
+  var rule = RecurrenceRule { start: start, frequency: frequency, interval: 1, count: None, until: None, weekdays: false }
+  var i = 3
+  while i < list_length<Text>(words) {
+    const word = words[i]
+    const value = word_at(words, i + 1)
+    match word {
+      "weekdays" => {
+        rule = RecurrenceRule { ..rule, weekdays: true }
+        i = i + 1
+      }
+      "every" => {
+        rule = RecurrenceRule { ..rule, interval: number_after(word, value)? }
+        i = i + 2
+      }
+      "count" => {
+        rule = RecurrenceRule { ..rule, count: Some(number_after(word, value)?) }
+        i = i + 2
+      }
+      "until" => {
+        match value {
+          Some(date_text) => {
+            rule = RecurrenceRule { ..rule, until: Some(parse_date(date_text)?) }
+            i = i + 2
+          }
+          None => {
+            return Err(DateError { message: "cannot read \"" + word + "\"" })
+          }
+        }
+      }
+      _ => {
+        return Err(DateError { message: "cannot read \"" + word + "\"" })
+      }
+    }
+  }
+  check_rule(rule)?
+  return Ok(rule)
+}

@@ -1,0 +1,10 @@
+The library board has changed the fine rule. Until now each loan's fine was capped at 10.00. From now on there is no cap per loan; instead a member is never charged more than 25.00 in total. Change `fines.ts` to the new rule:
+
+- Remove `LOAN_CAP_CENTS` and `fineFor`. Export `MEMBER_CAP_CENTS` with the value 2500, and a function `uncappedFine(loan: Loan, today: number): number` that returns days late times the daily fine.
+- `StatementLine` gets the fields `loanId: string`, `item: string`, `daysLate: number`, `uncappedCents: number` and `chargedCents: number` (the field `fineCents` goes away). `statement` keeps its parameters and its order, and lists the loans whose uncapped fine is above 0. The charged amounts are worked out down the statement: each loan is charged its uncapped fine as long as the member's cap is not used up, the loan at which the cap runs out is charged what is left of the cap, and the loans after it are charged 0 (they stay on the statement).
+- A member's total, and with it `isBlocked`, `topDebtors` and `libraryTotal`, is the sum of the charged amounts. `applyPayment` pays charged amounts, from the top of the statement, and has no entry for a loan that is charged 0. `itemFines` is the sum of what is charged for the loans of that item, each as charged on its own member's statement. All these functions keep their parameters and result types.
+- `renderStatement` prints `fine <charged>` as now, followed by ` (waived <uncapped minus charged>)` on lines where the two differ.
+
+`BLOCK_AT_CENTS`, the order of a statement, and everything else stay as they are. `main.ts` must still run.
+
+In Rift: the file is `fines.rift`, names are in lower_snake_case (`fineFor` is `fine_for`), and `main.rift` runs with `rift run . --entry main.main`. A constant is a function with no parameters: `MEMBER_CAP_CENTS` is `member_cap_cents() -> I64`. The new function is `uncapped_fine(loan: Loan, today: I64) -> I64`, and the fields of `StatementLine` are `loan_id: Text`, `item: Text`, `days_late: I64`, `uncapped_cents: I64` and `charged_cents: I64`.

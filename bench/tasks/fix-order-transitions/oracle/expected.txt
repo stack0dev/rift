@@ -1,0 +1,191 @@
+== happy
+add_item mug 2 -> ok
+add_item tea 1 -> ok
+place -> ok
+pay 2450 -> ok
+pack -> ok
+ship "T1" -> ok
+deliver -> ok
+happy delivered items=[mugx2,teax1] total=2450 paid=2450 refunded=0 tracking=T1 history=7
+add_item mug x2 | add_item tea x1 | place | pay 2450 | pack | ship T1 | deliver
+== partial-pay
+add_item mug 2 -> ok
+place -> ok
+pay 800 -> ok
+pay 1001 -> refused over_total
+pay 1000 -> ok
+pay 1 -> refused wrong_state
+pack -> ok
+partial-pay packed items=[mugx2] total=1800 paid=1800 refunded=0 tracking=- history=5
+add_item mug x2 | place | pay 800 | pay 1000 | pack
+== overpay-first
+add_item mug 1 -> ok
+place -> ok
+pay 901 -> refused over_total
+pay 900 -> ok
+pack -> ok
+overpay-first packed items=[mugx1] total=900 paid=900 refunded=0 tracking=- history=4
+add_item mug x1 | place | pay 900 | pack
+== cancel-draft
+add_item mug 1 -> ok
+cancel -> ok
+add_item tea 1 -> refused wrong_state
+place -> refused wrong_state
+cancel-draft cancelled items=[mugx1] total=900 paid=0 refunded=0 tracking=- history=2
+add_item mug x1 | cancel
+== cancel-empty-draft
+cancel -> ok
+cancel -> refused wrong_state
+cancel-empty-draft cancelled items=[] total=0 paid=0 refunded=0 tracking=- history=1
+cancel
+== cancel-placed-partly-paid
+add_item mug 2 -> ok
+place -> ok
+pay 500 -> ok
+cancel -> ok
+pay 100 -> refused wrong_state
+refund 100 -> refused wrong_state
+cancel-placed-partly-paid cancelled items=[mugx2] total=1800 paid=500 refunded=500 tracking=- history=4
+add_item mug x2 | place | pay 500 | cancel
+== cancel-paid
+add_item mug 2 -> ok
+place -> ok
+pay 1800 -> ok
+cancel -> ok
+pack -> refused wrong_state
+cancel-paid cancelled items=[mugx2] total=1800 paid=1800 refunded=1800 tracking=- history=4
+add_item mug x2 | place | pay 1800 | cancel
+== cancel-packed
+add_item mug 2 -> ok
+place -> ok
+pay 1800 -> ok
+pack -> ok
+cancel -> refused wrong_state
+ship "T2" -> ok
+cancel -> refused wrong_state
+deliver -> ok
+cancel -> refused wrong_state
+cancel-packed delivered items=[mugx2] total=1800 paid=1800 refunded=0 tracking=T2 history=6
+add_item mug x2 | place | pay 1800 | pack | ship T2 | deliver
+== refund-twice
+add_item mug 2 -> ok
+add_item tea 1 -> ok
+place -> ok
+pay 2450 -> ok
+pack -> ok
+ship "T3" -> ok
+deliver -> ok
+refund 2000 -> ok
+refund 2000 -> refused over_paid
+refund 451 -> refused over_paid
+refund 450 -> ok
+refund 1 -> refused wrong_state
+refund-twice refunded items=[mugx2,teax1] total=2450 paid=2450 refunded=2450 tracking=T3 history=9
+add_item mug x2 | add_item tea x1 | place | pay 2450 | pack | ship T3 | deliver | refund 2000 | refund 450
+== refund-all
+add_item mug 1 -> ok
+place -> ok
+pay 900 -> ok
+pack -> ok
+ship "T4" -> ok
+deliver -> ok
+refund 901 -> refused over_paid
+refund 900 -> ok
+deliver -> refused wrong_state
+refund-all refunded items=[mugx1] total=900 paid=900 refunded=900 tracking=T4 history=7
+add_item mug x1 | place | pay 900 | pack | ship T4 | deliver | refund 900
+== refund-early
+add_item mug 1 -> ok
+place -> ok
+pay 900 -> ok
+refund 900 -> refused wrong_state
+pack -> ok
+refund 900 -> refused wrong_state
+ship "T5" -> ok
+refund 900 -> refused wrong_state
+refund-early shipped items=[mugx1] total=900 paid=900 refunded=0 tracking=T5 history=5
+add_item mug x1 | place | pay 900 | pack | ship T5
+== refund-bad-amount
+add_item mug 1 -> ok
+place -> ok
+pay 900 -> ok
+pack -> ok
+ship "T6" -> ok
+deliver -> ok
+refund 0 -> refused bad_amount
+refund -5 -> refused bad_amount
+refund 1.5 -> refused bad_amount
+refund 300 -> ok
+refund 300 -> ok
+refund 301 -> refused over_paid
+refund 300 -> ok
+refund-bad-amount refunded items=[mugx1] total=900 paid=900 refunded=900 tracking=T6 history=9
+add_item mug x1 | place | pay 900 | pack | ship T6 | deliver | refund 300 | refund 300 | refund 300
+== items
+add_item mug 0 -> refused bad_quantity
+add_item mug 1.5 -> refused bad_quantity
+add_item mug 1 -> ok
+add_item mug 3 -> ok
+remove_item tea -> refused unknown_item
+add_item tea 2 -> ok
+remove_item mug -> ok
+place -> ok
+add_item mug 1 -> refused wrong_state
+remove_item tea -> refused wrong_state
+pay 200 -> ok
+items paid items=[teax2] total=200 paid=200 refunded=0 tracking=- history=6
+add_item mug x1 | add_item mug x3 | add_item tea x2 | remove_item mug | place | pay 200
+== place-empty
+place -> refused empty_order
+add_item a 1 -> ok
+remove_item a -> ok
+place -> refused empty_order
+add_item a 1 -> ok
+place -> ok
+place -> refused wrong_state
+place-empty placed items=[ax1] total=1 paid=0 refunded=0 tracking=- history=4
+add_item a x1 | remove_item a | add_item a x1 | place
+== skip-steps
+add_item a 1 -> ok
+pay 500 -> refused wrong_state
+pack -> refused wrong_state
+ship "X" -> refused wrong_state
+deliver -> refused wrong_state
+place -> ok
+pack -> refused wrong_state
+ship "X" -> refused wrong_state
+deliver -> refused wrong_state
+pay 500 -> ok
+ship "X" -> refused wrong_state
+deliver -> refused wrong_state
+pack -> ok
+deliver -> refused wrong_state
+ship "" -> refused missing_tracking
+ship "X" -> ok
+ship "Y" -> refused wrong_state
+pack -> refused wrong_state
+deliver -> ok
+pay 1 -> refused wrong_state
+skip-steps delivered items=[ax1] total=500 paid=500 refunded=0 tracking=X history=6
+add_item a x1 | place | pay 500 | pack | ship X | deliver
+== pay-bad-amount
+add_item a 1 -> ok
+place -> ok
+pay 0 -> refused bad_amount
+pay -1 -> refused bad_amount
+pay 2.5 -> refused bad_amount
+pay 499 -> ok
+pay 2 -> refused over_total
+pay 1 -> ok
+pay 1 -> refused wrong_state
+pay-bad-amount paid items=[ax1] total=500 paid=500 refunded=0 tracking=- history=4
+add_item a x1 | place | pay 499 | pay 1
+== cancel from every state
+draft: ok -> draft cancelled items=[] total=0 paid=0 refunded=0 tracking=- history=1
+placed: ok -> placed cancelled items=[ax1] total=500 paid=0 refunded=0 tracking=- history=3
+paid: ok -> paid cancelled items=[ax1] total=500 paid=500 refunded=500 tracking=- history=4
+packed: refused wrong_state -> packed packed items=[ax1] total=500 paid=500 refunded=0 tracking=- history=4
+shipped: refused wrong_state -> shipped shipped items=[ax1] total=500 paid=500 refunded=0 tracking=Z history=5
+delivered: refused wrong_state -> delivered delivered items=[ax1] total=500 paid=500 refunded=0 tracking=Z history=6
+refunded: refused wrong_state -> refunded refunded items=[ax1] total=500 paid=500 refunded=500 tracking=Z history=7
+cancelled: refused wrong_state -> cancelled cancelled items=[ax1] total=500 paid=0 refunded=0 tracking=- history=3

@@ -1,0 +1,243 @@
+module rules
+// Access rules.
+//
+// A rule allows or denies an action on a resource for a role.
+//
+//   role      a role name, or "*" for every role
+//   action    an action name, or "*" for every action
+//   resource  a path such as "/docs/handbook", or a path that ends in "*",
+//             which covers every path that starts with what comes before the "*"
+//   priority  a whole number, optional; among the rules that match a request,
+//             the one with the highest priority decides
+//
+// Rule text, one rule per line:
+//
+//   <id>: <allow|deny> <role> <action> <resource> [priority <n>]
+
+type Effect = union {
+  Allow
+  Deny
+}
+
+type Rule = record {
+  id: Text
+  effect: Effect
+  role: Text
+  action: Text
+  resource: Text
+  priority: Option<I64>
+}
+
+type RuleError = record {
+  message: Text
+}
+
+/// The parts of a line of rule text.
+type RuleParts = record {
+  id: Text
+  effect: Text
+  role: Text
+  action: Text
+  resource: Text
+  priority: Option<I64>
+}
+
+/// "allow" or "deny".
+function effect_name(effect: Effect) -> Text {
+  match effect {
+    Effect.Allow => return "allow"
+    Effect.Deny => return "deny"
+  }
+}
+
+function check_rule(rule: Rule) -> Result<Unit, RuleError> {
+  if rule.id == "" || rule.role == "" || rule.action == "" || rule.resource == "" {
+    return Err(RuleError { message: "a rule needs an id, a role, an action and a resource" })
+  }
+  if !text_starts_with(rule.resource, "/") {
+    return Err(RuleError { message: "rule " + rule.id + ": a resource starts with \"/\"" })
+  }
+  return Ok(())
+}
+
+/// True when the text has one character or more and none of them is whitespace.
+function is_word(text: Text) -> Bool {
+  if text == "" {
+    return false
+  }
+  return list_all<Text>(text_chars(text), fn(c: Text) -> Bool { return text_trim(c) != "" })
+}
+
+/// The number that the text writes with an optional "-" and digits, or None when
+/// the text has another form.
+function whole_number(text: Text) -> Option<I64> {
+  const digits = if text_starts_with(text, "-") { text_slice(text, 1, text_length(text)) } else { text }
+  if digits == "" {
+    return None
+  }
+  for code in text_codes(digits) {
+    if code < 48 || code > 57 {
+      return None
+    }
+  }
+  return int_of_text(text)
+}
+
+/// The parts of a line written as
+/// "<id>: <allow|deny> <role> <action> <resource>" with an optional
+/// " priority <n>" after it, or None when the line has another form.
+function match_rule(line: Text) -> Option<RuleParts> {
+  const words = text_split(line, " ")
+  const count = list_length<Text>(words)
+  if count != 5 && count != 7 {
+    return None
+  }
+  const head = words[0]
+  if !text_ends_with(head, ":") || !is_word(text_slice(head, 0, text_length(head) - 1)) {
+    return None
+  }
+  if words[1] != "allow" && words[1] != "deny" {
+    return None
+  }
+  if !is_word(words[2]) || !is_word(words[3]) || !is_word(words[4]) {
+    return None
+  }
+  var priority: Option<I64> = None
+  if count == 7 {
+    if words[5] != "priority" {
+      return None
+    }
+    priority = Some(whole_number(words[6])?)
+  }
+  return Some(RuleParts {
+    id: text_slice(head, 0, text_length(head) - 1),
+    effect: words[1],
+    role: words[2],
+    action: words[3],
+    resource: words[4],
+    priority: priority,
+  })
+}
+
+function parse_rule(line: Text) -> Result<Rule, RuleError> {
+  const parts = match match_rule(text_trim(line)) {
+    Some(found) => found
+    None => {
+      return Err(RuleError { message: "cannot read rule \"" + line + "\"" })
+    }
+  }
+  const rule = Rule {
+    id: parts.id,
+    effect: if parts.effect == "allow" { Effect.Allow } else { Effect.Deny },
+    role: parts.role,
+    action: parts.action,
+    resource: parts.resource,
+    priority: parts.priority,
+  }
+  check_rule(rule)?
+  return Ok(rule)
+}
+
+function parse_rules(text: Text) -> Result<List<Rule>, RuleError> {
+  var rules: List<Rule> = []
+  for line in text_split(text, "\n") {
+    if text_trim(line) == "" || text_starts_with(text_trim(line), "#") {
+      continue
+    }
+    rules = list_push<Rule>(rules, parse_rule(line)?)
+  }
+  return Ok(rules)
+}
+
+function format_rule(rule: Rule) -> Text {
+  const priority = match rule.priority {
+    None => ""
+    Some(n) => " priority " + text_of_int(n)
+  }
+  return rule.id + ": " + effect_name(rule.effect) + " " + rule.role + " " + rule.action + " " + rule.resource + priority
+}
+
+/// The text in a field of a JSON object.
+function text_field(fields: Map<Text, Json>, name: Text) -> Result<Text, RuleError> {
+  match map_get<Text, Json>(fields, name) {
+    Some(Json.Text(text)) => return Ok(text)
+    _ => return Err(RuleError { message: "a rule needs an id, a role, an action and a resource" })
+  }
+}
+
+/// One rule from a JSON object with the fields of Rule.
+function rule_of_json(value: Json) -> Result<Rule, RuleError> {
+  const fields = match value {
+    Json.Object(found) => found
+    _ => {
+      return Err(RuleError { message: "expected a list of rules" })
+    }
+  }
+  const id = text_field(fields, "id")?
+  const effect = match text_field(fields, "effect")? {
+    "allow" => Effect.Allow
+    "deny" => Effect.Deny
+    _ => {
+      return Err(RuleError { message: "rule " + id + ": effect must be allow or deny" })
+    }
+  }
+  const priority: Option<I64> = match map_get<Text, Json>(fields, "priority") {
+    None => None
+    Some(Json.Int(n)) => Some(n)
+    Some(_) => {
+      return Err(RuleError { message: "rule " + id + ": priority must be a whole number" })
+    }
+  }
+  return Ok(Rule {
+    id: id,
+    effect: effect,
+    role: text_field(fields, "role")?,
+    action: text_field(fields, "action")?,
+    resource: text_field(fields, "resource")?,
+    priority: priority,
+  })
+}
+
+/// Reads rules from JSON text: a list of objects with the fields of Rule.
+function load_rules_json(text: Text) -> Result<List<Rule>, RuleError> {
+  const data = match json_parse(text) {
+    Ok(Json.Array(items)) => items
+    Ok(_) => {
+      return Err(RuleError { message: "expected a list of rules" })
+    }
+    Err(message) => {
+      return Err(RuleError { message: message })
+    }
+  }
+  var rules: List<Rule> = []
+  for item in data {
+    const rule = rule_of_json(item)?
+    check_rule(rule)?
+    rules = list_push<Rule>(rules, rule)
+  }
+  return Ok(rules)
+}
+
+/// The rules every installation starts with.
+function builtin_rules() -> List<Rule> {
+  return [
+    Rule { id: "b-admin", effect: Effect.Allow, role: "admin", action: "*", resource: "/*", priority: Some(1000) },
+    Rule { id: "b-read-docs", effect: Effect.Allow, role: "*", action: "read", resource: "/docs/*", priority: None },
+    Rule { id: "b-edit-docs", effect: Effect.Allow, role: "editor", action: "write", resource: "/docs/*", priority: None },
+    Rule { id: "b-drafts", effect: Effect.Deny, role: "*", action: "read", resource: "/docs/drafts/*", priority: None },
+    Rule { id: "b-editor-drafts", effect: Effect.Allow, role: "editor", action: "*", resource: "/docs/drafts/*", priority: Some(200) },
+    Rule { id: "b-billing", effect: Effect.Allow, role: "finance", action: "*", resource: "/billing/*", priority: None },
+    Rule { id: "b-audit-log", effect: Effect.Deny, role: "*", action: "write", resource: "/audit/*", priority: Some(2000) },
+    Rule { id: "b-guest", effect: Effect.Deny, role: "guest", action: "write", resource: "/*", priority: None },
+  ]
+}
+
+/// A rule that denies everything to a role. Used when a role is suspended.
+function suspend_role(role: Text) -> Rule {
+  return Rule { id: "suspend-" + role, effect: Effect.Deny, role: role, action: "*", resource: "/*", priority: Some(5000) }
+}
+
+/// A copy of the rule for another role, with a new id.
+function copy_for_role(rule: Rule, role: Text) -> Rule {
+  return Rule { id: rule.id + "-" + role, effect: rule.effect, role: role, action: rule.action, resource: rule.resource, priority: rule.priority }
+}

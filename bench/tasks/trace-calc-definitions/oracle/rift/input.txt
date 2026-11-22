@@ -1,0 +1,3600 @@
+let v1 = 8
+let v2 = 17
+let v3 = 16
+let v4 = 25
+let v5 = 2
+let v6 = 30
+# functions and variables are added as the program goes
+print min(v4, v5) + (v2) + -(abs(1))
+let v7 = phantom((8))
+let v1 = (v4)
+let v5 = max(11, v1) + min(v1, v6)
+print 11 + (-v5 + (12 - v2))
+let v5 = 2
+print min((max(v2, v4)), -v1)
+
+let v8 = abs(-v1)
+print 1 * (v3 - v1) + ghost9
+let v9 = 5 + abs(0)
+print --(8 + v6)
+let v10 = v9 / v3 * ((v1) * 2) - v2
+let v6 = (min(v10, 2) + (v2 + v9))
+let v11 = 1
+print v2
+fn f12(a, b) = abs(v10)
+let v9 = (7 - v9) * min(v9, v9) + v2 * 3 / (8 * 7)
+print 12 * (10 * 6) + ghost2
+fn f13(a) = f12(3, v11 * 8)
+print -(abs(v3) % (v5 - v9))
+fn f14(a, b, a) = a + b
+let v15 = ((-v2 - (f13(v6))) % (v10 - v9 - 11 * (v9)))
+print 5
+fn f16(a, b, a) = a + b
+unset v11
+let v17 = (-12 + 1 * 5) * v9
+fn f18(a) = abs(abs(v15))
+print v1 - v6 * 3 % 11
+print (2 * 3
+print f18((8)) - ((6) + 6) + ghost8
+print (v3 + 9 + 9) * v10
+let v4 = v5
+let v15 = 10 / 12 + -8 + (f13(1) - f13(v17))
+print max(max(v11, v1), v3 * v17)
+show 4
+fn f19(a, b) = -((v11) - 3) / (v3 - -b)
+
+print max(0 - (8), v8 * 8)
+let v20 = -(0 * v5 + -v3)
+let v21 = -v9
+print (v5 + (v15) - v4 * v21) * max(v11, v17)
+print max(-v4)
+print abs(f19(v8, v4))
+let v1 = v20 * (v17 * v3) - f19(v6, 2) % (v10 + 12)
+print -((v8) + v21 + (7 + v1))
+print v2 * f19(v21, v1)
+print 8
+let v22 = f18(-v8)
+fn f23() = (v3 % (v9 * v9)) % v2
+print min(-1, v6 - v20)
+let v15 = -(-1 / (9 + 11))
+fn f24(a, b, c) = f13(b * b)
+fn f25(a) = a + missing7 * 2
+fn f12(a) = a + 1
+
+let v26 = abs(v10) * (((7) - v1) % (v10 + 3))
+fn f27(a) = abs(a, 1)
+let v21 = v11
+let v2 = f19(v9, 11) * (f24(12, 12, v4) * f18(1))
+print v2 - v10
+fn f28(a) = abs(a, 1)
+let v29 = 37
+fn f30(a) = a - -v29
+unset v29
+print (v10 - v8) - -9 + v9 * v10 % (4 * 0)
+let v31 = (v21 - v9) * (v9 / 12) + (-v6 - v5 * v3)
+print f13(v11) * f12(11, v8) + v20
+print -(f24(2, 2, v26) % (v4 % v2))
+let v32 = f24(v6 - v3, v6, 7 + v21)
+print abs((v8) + v26)
+let v32 = v17 * (f23() % -v5)
+let v31 = -(v6 / v10 - (v2 - 2))
+fn f33(a) = -(5 - 10) * -(a / v2)
+fn f33(a, b, c) = -11
+print 1 +
+let v34 = f24(v20 + v17, v9 + v17, max(12, 6))
+let v20 = min(6 - 11, abs(4))
+fn f23() = (v21)
+fn f35(a, b) = max(v11, b) * v5
+let v4 = 9
+print f12(v1, v15) - (0 - v22) - v17 % v5 * 5
+fn f36(a) = a * f36(a - 1)
+print (f19(v11, v21) - 7) * abs(v21)
+let v1 = --(v2 * v2)
+let v26 = (v20 * v6 - (10 - (v11))) / 5
+let v37 = (v31 - 3 + 5) % (v26 / v4 * -0)
+print -max(1)
+let v39 = (-v31 + (v2 - 10)) * f23()
+fn f40(a, b) = v15
+unset v20
+print f12(v17, 10) / f19(v9, (v4)) + (5 + (v31) + f40(2, 10))
+fn f41(a, b, c) = (c % (9) - (-b)) / v15
+print v3 - (8 + v32) / f23()
+unset v32
+
+print min(v15, v22) + v17 - (11 + -v26)
+fn f42(a) = f35(v5 * 12, v26 + v31)
+let v43 = v15
+let v8 = -(v11 / v4) - (v31)
+let v1 = min(f35(v1, v34), v17 % v26)
+print -(-8 % 4)
+let v43 = (v17 + 1 + min(0, 0)) * 3
+fn f44() = (f13(v17) + (12 + v10)) * -((10) % v34)
+print abs(-v9)
+print v21 + ghost6
+let v15 = -f33(1, 3, v1)
+let v45 = f23()
+let v46 = f40((v45), 1) % (3 * v34) + --3
+let v47 = phantom(f40(v17, v34))
+print -ghost3
+print f35(0 / 1, v6 * 6)
+print f23() - -v6
+print v10
+let v49 = 7 + f33((v2), (v8), 0)
+let v34 = -((v11 / 6) * 7)
+fn f42() = (10 % 3 - (9 - v17)) * (0 / v8 + ((v8) - v8))
+print -0
+print f23() * (2 % (10 + v9))
+print v8 * (v6) * (v1 + 10) + -v46 * v4
+print max(9)
+print ((v3 - v1 - -v17) % (10 - 2 - 4))
+print -11 * (v10 + v6) + (v49 * v10 + -0)
+unset v43
+print v17
+let v50 = 1
+print 1 - -(v22 % 4)
+print max(12)
+let v51 = v50
+print 2 / v49 + (1 + v2) - -(2 + v6)
+let v52 = 9
+unset v3
+fn f53(a, b) = f41(12, 12, v50) / (v52 / v45 - (v39 - v11))
+print v39
+let v54 = (v15) * ((9 + v8) * v5)
+print v4 * (4 * v34 / (v54 * v11))
+let v15 = 1 * (9) * (1 / v52) + v54 * f35(v6, v1)
+let v55 = (-(-v50 * (v2 + 1)))
+print f44() - v17 % v5 - v55 % (5 * v52)
+print (v31 - v6) - v46
+let v56 = f41(10, v51, v26) + 9 * v21
+let v17 = v34
+print 0
+fn f57(a, b, a) = a + b
+print 7 * f23()
+fn f(a = a
+fn f35(a, b, c) = v49 * v11 / b + ((-v6) - 3 / b)
+fn f18() = (v17 * 11) * (v2 - v55) * (v56 * 10 - (v56 + v4))
+print (4) - v55
+unset v52
+print max(f12(6, v22))
+print (-(v26 - v54) % (v34 % v45 % (v10 * v5)))
+print v26 + ghost4
+print f44() * (v51 * 9) % -v55
+let v58 = -(10 - v9) - (2 + v1) * -1
+let v59 = v45
+print f44()
+let v60 = (max(f33(11, v58, v50), v17 + v49))
+let v61 = v26 / 1 - 8 - v39 / v49
+let v39 = (-v22) * -1
+let v62 = -2 % (v61 % (12)) / (f35(v1, 3, 9) - 4 % v45)
+fn f63(a, b, c) = 2
+let v50 = f24(f41(0, 8, v22), v58 / v21, -v52)
+unset v21
+let v31 = -v5 % 2 - v50 * v62 / 2
+let v64 = v11
+print v21 / v50 / v61 * ((v62) * (0 % 9))
+let v65 = -(f12(10, v60) / (v59 * v62))
+let v50 = f40(12, 11) + -v5 + -9
+
+print (v22 * v9 - 11 * 4) % f33(v11, 1, v62)
+let v62 = (-(v8 + 2)) + f63(v21, v8, v3) * (v1 / v45)
+print f18() * (8 / v59 - (2))
+
+fn f66(a) = (-v64) - -v46 / (v46 * 9)
+print f33(v54, 10, v4) - 5
+let v67 = phantom(v2 - v54 % v61)
+fn f68(a) = (v61 * 5 * -v15 % (f42() - f18()))
+unset v31
+fn f69(a) = abs(a, 1)
+print 9
+print (v34 - v54) * (min(v6, 11) * v2)
+print f68((v34 * v10))
+let v70 = --f35(v60, v6, 8)
+print v46 * f33(v10, 3, 6)
+print v6 / 2 % (1 + v59) % v15
+print f12(v64, 5) * v21 * (f63(1, v21, v11) + v22 * v50)
+print v58 / 11
+fn f71(a, b, c) = v59
+let v72 = -(v49 + f44())
+let v4 = 5
+unset v39
+print f30(9)
+unset v1
+print f66(1, 1)
+let v70 = -v21 % -v52 + v4
+print f53(f68(v8), f41(12, v50, v11))
+fn f73(a) = a + missing1 * 2
+let v54 = f71(-5, (v51) + v51, v2 - 8)
+fn f74(a, b, c) = 10
+print (v34 - v60) % (v8 + (v56)) - ((-v49) - f35(10, (v22), 10))
+let v8 = f71(8 - 5, 8 - v52, v39)
+fn f63() = v50
+let v75 = v15
+fn f76() = -v59
+print min(v52, v75) * (v61 / v8 * (11 - v51))
+print v8 % (-12 + v60 / v39)
+print (6 + v49) * (v54 - v59) + ghost6
+print v46
+let v77 = v64 * (-v5 + -7)
+let v22 = -1 * (5 / v5) / (f13(v9) - (v5 + v58))
+print 10
+fn f78(a) = (7) + -v5 / min(v39, v75)
+fn f79(a, b, a) = a + b
+fn f80() = -f53(4, v26) - f63()
+fn f66(a, b) = f18()
+print f40(v75, -v34)
+unset nothing8
+unset v26
+print f76()
+let v81 = -(v22 / v51) * 5
+let v82 = f76()
+let v5 = (-3 + (v5 - v34)) * f23()
+fn f33() = v9
+print f35(f12(v39, (v82)), v64, 7 * v21)
+print 8 - (v62 + v17 - v70 * 12)
+print f35(5 * v4, v45 - 6, 3 - v82)
+unset v34
+print 0 * f53(v6, v70)
+print v50 * (v5 - v34)
+print v61
+fn f83(a) = abs(a, 1)
+print v4
+print v10 + 12 + (v21 - v17)
+print 6 / v75 + v64 * (v10 - v3)
+let v77 = -v5
+unset nothing8
+print (v26)
+print -(-3 / (v81 * 11))
+print v70
+print -max(1)
+let v4 = ((v39 + v58) / v15) * (v51 - -v60)
+let v85 = v77
+print (v21)
+print ((5) * v52 / (v49 + v61) + -(10 * 3))
+let v86 = 3 * -phantom(2)
+let v4 = (-(f76() / (v9 - 8)))
+print min(2, 0) * (4 - 6) % (f40(v64, v77) + (7 + v49))
+
+let v11 = (v22 - v39) / (11 - v45) % (-v56 % (v9 + 2))
+print f78(3) / (v2 - v77) - -((12) % v39)
+print -7
+print (2 * 3
+fn f87() = (8 - v50) % (-5) % (v55 % 0 - min(v3, v34))
+print (v39 + v4 + 3 * 3) % 8
+print v3 % 4
+print f23(1)
+print -f71(v82, v5, v10)
+let v88 = 11 + (f24(v4, v46, v17) + v9)
+let v89 = f44() + f87()
+fn f90(a, b, a) = a + b
+let v91 = phantom(3 * -v3)
+fn f18(a) = a + 1
+let v92 = f23()
+let v93 = -f23() * f87()
+fn f94(a) = f63()
+print 9
+print -(f53(v60, 12) - (v81 + v3))
+let v95 = (-(v52 - (4 - v17)))
+let v96 = 3
+fn f97(a) = -f63() + (1 - v62) / f41(2, v96, v51)
+let v59 = f13(0) * (-v9 + (v51 + v10))
+print f76() + ((v21) - v54) * -(5)
+print v61 / 5 * f68(v2) + (8 % 2 - (v34 + v54))
+print f33() / (1 / v75) / ((v88 * (v5)) - f80())
+print v4
+print -f87()
+print f12(v77 % v22, v3 * v5)
+unset v3
+unset v55
+let v98 = v5 + (v82 - 5 * v95)
+let v9 = 4
+fn f99(a) = f18() - (f94(12) + (11 - v75))
+unset v56
+print -(v54) * abs((v59)) - (v88 % 5 - 9 * 1)
+fn f100(a, b) = -(v50 + 9 + -v22)
+let v51 = (v60 + 1) * ((4) + v21) + -(v51 + 7)
+let v101 = (-v45) * (-11) + v75 * v61 * (v55 * v46)
+let v102 = (v82 - v21 - f44()) / ((f94(0)) / (v51 * v21))
+fn f66(a, b, c) = b * v92
+print v39
+print v52
+print v2
+fn f103(a, b, c) = f100((8) + 4, (v39) + 2)
+fn f104(a, b) = -f35(v81, v34, 6)
+print max(-(v54 + 7))
+
+let v6 = 3 - 3
+fn f68(a) = -(v49 + v59)
+print v45 / (v51 * -v15)
+let v105 = -(f53(v34, v39) % -v54)
+let v106 = -((v105) * 2 - (11 + 8))
+unset v59
+let v50 = f33()
+print v92 % (v50 + 3) % (-v70 + 7 % v60)
+let v107 = f100(f80(), 0)
+print f24(7 / v81, -v77, f74(v59, v49, 2))
+fn f108(a, b) = -v77
+let v109 = f78(-5)
+fn f110(a) = f66(f97(11), f78(12), f100(v52, v6))
+print 6
+print v34 + (v56 - (v45 + 2))
+unset nothing4
+let v111 = (-f63()) + (f108((v58), v8) - (v34 - v58))
+let v112 = v26
+let v15 = f108((12 % v52), 1 * v45)
+let v113 = 1
+print f24(4, 12, 4) * -v95 % 8
+fn f76(a, b, c) = v9 * (12 * (v82 + b))
+let v5 = --(7 / v8)
+fn f114(a, b) = v88
+let v56 = f99(v51) + (-v70 + max(v64, 10))
+let v115 = 14
+fn f116(a) = a - -v115
+unset v115
+let v117 = f42() + f99(v106)
+fn f118(a, b, a) = a + b
+print (v85 - v58 / 12 % f71(v6, v60, v4))
+let v119 = v54
+print -((f63()) - -10)
+print -f66(11, 2, v92)
+print 11 + f104(v107, v45)
+fn f120(a, b, a) = a + b
+
+fn f121() = f110(f97(v70))
+fn f35(a) = a + 1
+print v8
+let v122 = phantom(v77 - v49)
+let v123 = phantom(10 + v113 + f71(v112, v101, 5))
+print v59 * (v61) * (v51 * 7 + (4 - 11))
+print (6 % 11 + -4) * (v92 - 8)
+let v124 = -v70 + -v6 + -f104(9, v3)
+print v60 - --(v17)
+print v95
+let v2 = abs(f80())
+let v125 = (--v117 * 2)
+print max(v5 * 4 + v112 % v109)
+unset v85
+print f68(v61 - v81)
+let v126 = 12
+let q = 3 )
+let v55 = -v49 * (4 % v113) * ((4 + v52) / (v98 + v9))
+let v127 = f99(v60) * -v82 / -(v106 * v101)
+let v128 = f40(v50 / v17, (v59) * v88)
+print 7
+fn f129(a) = a + missing7 * 2
+let v56 = f13(6) % v62
+fn f44(a, b) = f114(v95 + v101, f121())
+print f63() * (f100(v52, v82) + -1)
+fn f12(a) = a + 1
+let v8 = v52 / 3 - -0 + (v50 - ((v111) - 4))
+print abs(9) / f63() - 7 * 8 / 5
+let v130 = 5 - -7 - f12(v39, v112)
+let v77 = min(v60, v39) * -(v117 + 2)
+fn f131(a, b) = 7
+fn f132(a) = 5
+fn (a) = a
+fn f133(a) = abs(a, 1)
+fn f134(a, b) = f132(5 - 1)
+unset nothing8
+fn f18(a) = a + 1
+fn f135(a, b, a) = a + b
+let v88 = 10
+fn f136(a, b, c) = v105 * f131(v82, v9) * (f74(2, v59, v9) % f80())
+print v111 / v126
+print f99(v59) * (v17 * v60 - f44(v75, v10))
+fn f137(a, b, c) = v15 * (1 - (v39)) / (-v105 / v17)
+fn f138() = -11 + v92 - v46
+let v139 = f97(v3 * v22)
+print -v112 + f137((v106), v127, v81)
+let v140 = f41(v70, v5, v106) % ((v95 + v61) % (8 - v109))
+print f116(9)
+let v141 = (v61 / v2 - max(v10, 7)) * (f44(1, v46) % v45)
+let v50 = f74(v117, v34, (v54)) % -v11 * (v88 % v81 % f108(2, v49))
+print (10 / (f94(v8) - f71(2, v10, 11)))
+print f137(v88 % v119, (f100(v96, v119)), v6)
+print v26 % v107
+print min(v62, v70) - (-10 - 8 % v34)
+let v142 = 3 * -phantom(2)
+print -v101 - -(11) * (v49 * 6)
+fn f143(a) = abs(a, 1)
+
+print -f80() % v112
+print v46 * f97(4)
+let v144 = 10 * (v50 - 4 + f76(v119, v127, 1))
+print (f18())
+print -(v141 * 0) * f94(v4)
+print (-7)
+print f100((-10), v5 - 6)
+let v126 = v10 % 1 * (1 - 3) * f110(v96)
+print f12(v15, 9) * (v127)
+fn (a) = a
+fn f145(a, b, c) = ((9) % v107 + f94(1)) / (c * 5 * (10 - 0))
+let v21 = f41(v82, -v60, f136(v9, v101, v49))
+let v56 = -f110((v54))
+print -(v5 / v62 + v11)
+let v119 = 7 - v54 / 2 + v92
+print (f110(11)) / (v15 * 6) + ghost2
+let v98 = v139 - min(8, v54)
+let v146 = -v77 * -8 - f24(v51, v64, v106)
+print (((v46) - v117) % f114(v11, v54) + 6)
+let v147 = 8
+print (11 + 11) / v21 - -v105 * (v10 - v113)
+let v148 = f110(v51 + 5)
+let v149 = (f12(v54, -8))
+print 12
+let v61 = f103(-1, 1 / v9, f12(v5, v34))
+print -max(1)
+let v88 = -9 + v70 - f97(v149)
+print min(0, v61) + v127
+fn f137(a, b, c) = 8
+print v62
+fn f137() = abs(v112 + 3)
+let v17 = -(((11) - 3) * v75)
+let v151 = ((8) + 0) * (v39 / v4) / -(v39 - (v34))
+fn f152() = 12
+let v77 = v144 * v34 % f138() * f13(12)
+let v106 = f42() * v64
+fn f153(a, b) = f76(v54, v51, 12) + -(1 + v52)
+print v26 - v127
+print -max(1)
+print -f44(v51, v149) * f136(v9, 3, v77)
+let v98 = -v51
+print -v98 * ((v146) + v70) / v139
+let v52 = v144 * 6 / -v3 * v62
+fn f155(a, b) = f76(v126, v2, v49) / v144 % -min(v6, v106)
+print ((6) + f153(v64, v111)) / -1
+print v6
+print (v111)
+fn f156(a) = a + missing4 * 2
+
+let v58 = f131(6, 8) / f99(2)
+let v106 = f110(f66(v9, 3, 8))
+print -(f35(1, v98, 3) * -v55)
+print 7
+print v148
+print f138()
+print f114(8, f114(v17, v126))
+let v101 = f145(v88, 4, v5) % (4 - 9) * (8 / v141 - v105 % v112)
+unset nothing4
+print -(5 * 8) + 3
+print 1
+print v82 * v58 + -f97(v113)
+print 5 * (v60 % v139) % ((v9 - 7) - (v17 - 8))
+print v59
+fn f157(a) = f131(v141, 4)
+print 7
+let v98 = -(v21)
+
+print 6 + ghost9
+let v158 = f136(v22, v3, v58) + ((-v106) + 2 * v62)
+fn f159(a) = a + missing6 * 2
+let v160 = f42() * f138()
+fn f161(a) = a * f161(a - 1)
+let v61 = ((v26 % v50) + -v126) * -(v96 * v10)
+let v46 = (v126 - v96) / v55 * ((10 + v130) * 7)
+let v162 = v9
+print (f74(5 + 6, 0, 9))
+let v77 = v126
+let v163 = (v162 - v148) * (v5 + v96) - f114(v148, v160)
+print f99(f35(0, 1, 1))
+print -(2 + v105) % ((2) % v111 * (v96 % v6))
+print f41(v147, (11) - 12, -9)
+print f94(v101)
+let v164 = (v52 + 2 + (v81) * v17) + --v52
+let v165 = f12(f103(4, v117, 4), v139 + v34)
+fn f166(a, b, a) = a + b
+print (4 - 1) * f33() + 3 * v52 * (7 / (v64))
+print v149
+fn f167() = (-f145(v59, v105, v98))
+let v168 = 11
+print -v107
+print (-f110(v6) % (1 * v148))
+print v9 % (-7 / (v55 * v61))
+print 11 % ((-(v22)) - -v139)
+fn f131(a) = a + 1
+let v130 = 2
+let v8 = 2 + f42() / v34
+fn f169(a) = a * f169(a - 1)
+let v58 = 8 % v144 + v112 - (v54 / v60 * v49)
+print -(v111 * f44(1, v109))
+print (v51 + 10) * 9 / -(v81 + 8)
+let v170 = abs(v95)
+fn f35(a) = a + 1
+let v64 = 5 / v160
+let v139 = (v61 + v58) * (4 * (v168)) * v4
+fn f171() = -(9 - v56) - v49
+
+let v172 = -(-5 + v162 * v146)
+let v173 = (10 * 3 - -0) % (f152() - (12 * v8))
+let v146 = 12
+let v11 = (12) - f152() * f40(v49, 11)
+let v11 = f121() - f71(v158, v75, v148)
+let v82 = v6 * v111 - -v52 + (-v45 - v34)
+print v163
+fn f174(a, b) = 0 * -0
+print min(-v164, 5 - 12)
+print f78(f121())
+let v175 = v147 / (v96) / (v88 % 0) + v107 * v75
+
+unset v26
+print (2 * 3
+print f33(1)
+let v144 = (--(v126 % v6))
+fn f176(a, b, a) = a + b
+print f87()
+let v177 = v113 % v92 % f40(v106, v4) + f12(v172, 3)
+print -3
+print v46
+print v170 - v81 + v62 * 4 + v158
+unset v164
+fn f178(a) = abs(a, 1)
+unset v177
+
+fn f179(a, b) = -f104(v77, v125) - (f100(0, v58) - v149 * v60)
+print -(v49 - 3)
+let v112 = f153(f157(v111), (f100(v160, v61)))
+print f23() - (-7 - (9 + v158))
+let v180 = (11) / f100(v75, 2)
+print -f74(v105, 4, 12)
+let v172 = f24(f110(v101), f74(8, v113, v61), v92)
+fn f181() = v58 * v45 + -v88 + f87()
+let v182 = f157((1)) / (f97(1) + (v172))
+fn f138(a, b, c) = v125
+print (v144)
+fn f183(a, b) = -v173 - v92 % v70 + (v58 + -7)
+let v184 = v56
+print f100(v147, v139) + ghost6
+print 4
+fn f185(a, b, a) = a + b
+unset v50
+let v186 = v101
+fn f187(a, b, c) = 4 - (f97(v107)) % (v106 + a)
+fn f157(a, b) = 11 / (10)
+let v188 = 8
+fn f40(a) = (v17 % (6 / (v5 % v52)))
+let v189 = v105
+let v146 = -((v111 % 1) * ((v182) + v3))
+let v190 = (v107 + -(v10 % v39))
+fn f191(a) = a + missing2 * 2
+unset v109
+let v192 = (v10 + 9) * 12 - (v95 + v45 - -3)
+print f145(v52 / v10, v64 + v88, (v170 * v26))
+let v50 = v147 + v81
+let v193 = -v160
+fn f194(a) = 4
+print v54
+fn f103(a, b, c) = f138(v82, 9, v180) - v62 - (f66(7, v172, 11) - v54)
+fn f195(a, b, a) = a + b
+print f71(v182, (v101), v130) - v193
+print f131(v64, v8 + v182)
+print (f66(v162, v51, v144)) + f44(v186, v88)
+print (11 % v21 - -5) * f153(v51, 0)
+let v196 = -8
+let v95 = f134(-v188, -11)
+print (v82) * (5 + v149) / 9
+print -max(1)
+let v180 = 3
+print (f131(v46, v119) + v17 % 3) % v88
+print f174(v163 - v50, v163 % v6)
+fn f198(a) = v105 * v117 * -(v188 % v95)
+print (v95) / v21
+let = 5
+let v199 = (f53(v117 + v58, f23()))
+let v200 = f153(v127 * 8, f99(v52))
+fn f76(a) = a + 1
+let v201 = 3 * -phantom(2)
+print -(v58 - -9)
+print 4 % 8 % (v184 + 12) % -(3 * v189)
+print (3 / v130 * 6) + abs(v21)
+print (-v141) * (v3 * v111) + (f152() + -0)
+fn f202(a, b, a) = a + b
+let v203 = 7
+fn f204(a) = a - -v203
+unset v203
+let v113 = -2 * f33()
+unset v51
+print 7
+unset v95
+let v205 = -v59 % (f74(v15, 1, 6)) * ((v95) * f33())
+fn f181() = f35(v172, v105, 7 - 4)
+print (3) / 10
+
+let v15 = (8 - v188 * v11 - ((v106) - v180 + v34))
+fn f206() = abs(v141) + f23()
+fn f207(a) = a * f207(a - 1)
+fn f44(a, b) = -f24(0, (11), 2) - -v165
+let v117 = f41(7, v82, v96) % f40(v22)
+let v208 = phantom(f12(12, v50))
+fn f209() = v172
+fn f210(a) = a * f210(a - 1)
+fn f211(a) = a * f211(a - 1)
+fn f212(a, b, c) = -f12(8, v50)
+fn f209(a, b) = v34
+print 12
+let v213 = f24(v5, v61, 11) - 0
+let v9 = -(-8 * -v192)
+print -((v10 + v160) / (v106 - v119))
+let v214 = (v62 % (v141) - v200 % v170) / ((v51 + 4) - 12)
+let v130 = v165
+print v107
+print f78(-(0))
+let v215 = 9 % v119
+fn f216(a, b) = f198(5 * 7)
+print f204(5)
+fn f217(a, b) = 11
+let v218 = (v141 * 10 + 7) + 11
+let v219 = f104(v117 + v88, 11 - 1)
+let v64 = -v117 + f53(v111, v127) * (v117 + 4)
+let v220 = v113
+print -(9 % f153((v26), (4)))
+let v8 = (-v105 - 0 % v56) % (v56 % (v55) - 11 % v95)
+let v221 = phantom(v34 - 2)
+print f97(4) + v39 * 8 + -(v127 * v199)
+unset v144
+fn f222(a, b) = ((v113) + v162) * f132(v51)
+print v184 * ((max(v59, v22)) + v149 / 6)
+fn f223(a) = a + missing2 * 2
+fn f42(a, b, c) = f114(-v188, 4)
+let v224 = v205 + 1
+print -ghost8
+fn f226(a, b) = 1 * (v34 + v126) - f171()
+
+print (v39 + f68((v163))) * ((-2) / 2)
+let v106 = -9 - 5 * v5 + (v182 + 10)
+print f222(8 + 12, v2 % 3)
+let v227 = -(v51 / v158 * (11 - 6))
+print v130 / -f68(v26)
+let v228 = f78(-v56)
+let v46 = 9 / (v220 * v190) / ((v34 - (4)) / f194(v113))
+print (-11 + v54 * v188) % f35(v105, v39, (v50))
+fn f229(a, b) = v172
+let v230 = -((f167()) / v173)
+fn f222(a, b) = -(v107 * 2) * f33()
+let v55 = --v186 / 5
+let v231 = -(f13(v224)) - -(v200 - v8)
+print -((5) + v92 - (8 - v199))
+fn f232(a) = a * f232(a - 1)
+let v233 = v60
+print ((3 + v224) * max(v64, 7) / v39)
+print v3
+unset nothing6
+let v234 = -(v54 / v182 - v81 * 1)
+print -3
+print f179(v9 % v111, f53((v188), v213))
+let v235 = f87() / ((0) * (v46 % 8))
+print f194((v3) % v126)
+print 0
+fn f236(a, b, c) = f145(v168 + 7, v144 - v227, 5 * 9)
+fn f237(a) = abs(a, 1)
+print -v218 * -v26 * (-v5 + -v77)
+unset v15
+unset v50
+unset v205
+print 2
+print v149
+print f152()
+print -(v215 * v92) / v199
+print max((v117 + v163) / (v117 / 1))
+print min(v6, v39 - v233)
+print f74(f71((7), v119, 4), f216(v56, (v231)), f100(v56, 7))
+
+fn f238() = (5 - v224) * (v186 + 6) * (2 % (v119 + v170))
+print 0 / v112 - -f12(v199, v55)
+fn f239(a) = a + missing6 * 2
+print 0
+let v240 = --(v77 + v125)
+fn f241() = 1 % v141 * -f167()
+print 4
+print (f42(7 - v5, (v105) + 0, v112 - v15))
+fn f179(a, b) = f94(v17) * (4 % a * (11 % 2))
+print -(v227 * v213) % ((v3 + 8) % (v113 + 4))
+let v148 = 3
+print (v26 % v162 - 2 * 2) % (-v106 - f12(v233, v58))
+print (f66(v213, v144, 4) - v49 / 4) / f121()
+fn f242(a, b, c) = v101
+print -v172
+print v189
+let v243 = f108(v11 - v34, f181())
+fn f183(a) = -(v230 * 7) - (v146 + v98 - (v96 - v4))
+let v59 = (8 / 0 + -v199) * (v163 - (v111) + v6 * 9)
+let v244 = f97(-6)
+fn f179(a) = v228
+print -(11 / 3 * ((1) % v49))
+print f136(f24(v146, v213, v160), v96 - v3, 4 * v220)
+print f183(f103(1, 0, v130))
+print f94(1, 1)
+let v245 = (v168 - v199) * f63() + (v141 - 0) / (v163 + 0)
+print 8 * (v5 + v113)
+print v228
+fn f97(a) = a + 1
+let v246 = phantom(f76(v45, 5, v51))
+fn f247(a, b, c) = (5 + v190) * (v8 - v240) * (f100(v168, v50) * f206())
+unset nothing7
+print f42(v230, 8, v4) % f226(v55, v21)
+print v81 * (f23() + (v172 + v130))
+let v10 = 11
+let v228 = -(v192 / (2 + 1))
+print (---2)
+unset v61
+let v189 = -v240 + (v218 + v46 - f153(v149, v5))
+unset nothing1
+let v46 = v101
+print f94(1, 1)
+print (abs(v106 + v82))
+let v248 = -(3 - v95 - v26)
+fn f249(a) = abs(a, 1)
+unset v127
+let v250 = 1
+fn f251(a) = v248 % -f104(v126, v77)
+fn f252(a) = v148
+let v92 = f12(v62, v82) / ((v2 + v2) * v147)
+fn f253(a, b, c) = v26 - (v51 + v55) * v34
+let v254 = f226(v126, v227) / (f171())
+print v26 * (10 * 6) + ghost8
+fn f255(a, b) = f194(12)
+let v119 = -f198(v192)
+print v240 % v141 % (v196) + (v193 * 11 + (v220 + v230))
+print f153(f236(v196, v158, v168), 9)
+let v256 = f183(v182) + f183(v224)
+print 8 / 2
+print v11
+fn f257(a, b) = --(12 * v168)
+fn f258(a) = abs(a, 1)
+let v259 = 5
+print -((v56 + 10) % (v130 - v15))
+let v149 = --10
+let v260 = v158
+fn f261(a) = 7 % -10 * 6
+print (v49)
+let v113 = f226(v101, v172) - ((10 + v6) * f229(v193, 6))
+fn f262(a, b, c) = f114(v119, v240) - v2
+
+let v248 = v192 * (f179(2))
+print f13(10 - (v26))
+let v263 = f108(v56, v10) - f131(v147, v196)
+print (-f153(8, 8))
+let v248 = (v82 + (v165) + (6 + 2)) * f63()
+let v264 = v168
+print f262(1, 1, 1, 1)
+print f181()
+print v213 * (10 - v3) + (v190 * 10 + v193)
+let v158 = (9 + v170) * (v144 - (v218)) * 8
+fn f265() = v49
+fn f266(a, b) = (v180 * v55 - (v193 - v117)) * (8 - 10 - (2 / v75))
+print f252(v160)
+let v45 = -v230 % f155(3, 6) + (v26 - 11 / v95)
+print max(v180 - v62 - (9 - (v10)))
+fn f267(a, b, a) = a + b
+let v268 = f66(5, v130, 5) * -((v218) + 9)
+let v269 = v218
+print 7
+
+print -f134(v81, (6))
+fn f270() = v196
+print -(f209(v230, v96) % v147)
+fn f271(a, b, c) = (v162) + v264
+print -(12 / v125 % (v26 + 3))
+
+print f44(9, 3) % v220
+print v189
+unset v215
+print f152(1)
+print (v148) * (v218 * (3) + v148)
+print f217(v231 * v213, 9 % v50)
+let v272 = v21 * -(v158) - f71(3, v45, v9)
+let v273 = f131(f153(9, (2)), v190 - v125)
+print (v39 / (10 / 6) / v250)
+print -(v172 % 5 * v92)
+let v184 = (v240 * (v224 - f145(v218, v162, v144)))
+print -11 % (v92 * (v39)) * f44(4, 2)
+print f242(1, 1, 1, 1)
+print v107 * f42(v162, v26, v98) - f247(v273, v125, v52)
+fn f275(a) = 7
+fn f276(a, b, a) = a + b
+print (f97(v220) + 4 * v125) - -(v272 / v139)
+let v182 = 0 * v50
+print f53(v82, v231) % 3
+print v240
+let v55 = -v168 + (12 + 10 * v105)
+let v263 = -v11
+print f41(v64, v107, v50) * (-5 - v64 * 2)
+print 6
+let v180 = f68(-7)
+let v277 = f222(f226(9, (v3)), v22 * v268)
+fn f278(a) = (f68(11 / v75))
+fn f279(a) = -(f271(v141, v51, v165))
+let v280 = --v273 - -0
+let v5 = f68(v254) * (5 - v163) - f35(v269, (v188), v9)
+fn f281(a) = abs(a, 1)
+let v34 = 3
+print 9 - v46 - (v256 + (v125)) - 9 / v192 * f167()
+print 11
+fn f282(a) = abs(a, 1)
+print max(10)
+print v172
+fn f283(a, b) = ((v22 - v269) % v220 % (f174(12, v3) / v230))
+print 12 - v158
+
+let v259 = v130 / v51 / (v273 * 9) % ((v17 + 0) / (6 * v15))
+fn f284(a) = f270()
+let v285 = phantom(f80() * 4)
+print f13(v231)
+fn f286(a, b, c) = 9
+let v287 = f252(v245 - v26)
+let v288 = phantom(1 % (11 * v218))
+unset v260
+print f23() * (-12) * (f132(5) * (v146 - 9))
+print v119 - (v149 - 9) * f136(12, 4, 1)
+print 12 % (f103(v105, v192, (v160)) + (7 - v77))
+print (f174(v182, 7) - (f271(2, v105, 10))) * 9
+let v289 = -(v62 - 2 * v168)
+print (v189 + v3) * (v263 * 11) % (-(v188 % 8))
+let v290 = 8
+fn f291() = -12 * (4 + f153(v233, v113))
+fn f292(a, b, c) = v280 - v70 + v184
+fn f293(a, b) = f286(v256, v52, v5) - (v170 - 8) + f222(2, v46) / ((v64) % v290)
+let v70 = --v54 * v160
+fn f294(a) = v82 + v95 - v168 - v141
+print v106
+let v193 = 5 - v188 + v213 % v62 - (-v287 - 12)
+let v295 = --v149 - v141
+print v149 % (2 - v182) % (f266(9, v34) % (v58 - 10))
+fn f209() = -f293(6, 8) * ((0 + 12) % (v272 + v52))
+print max(v62 * (v22 - v59))
+let v296 = (f78(12)) - -v189 * f265()
+fn f242(a, b, c) = c + (v144) - f293(v231, 5) + (v11 * 11 + f206())
+print -((v144 + v224) % (v160 * 1))
+print v186
+print f278(v269) + f108(9, 10) - v49
+let v297 = (4 - v49) / -v163 * (v17 - v117 / 3)
+print v196
+let v298 = 27
+fn f299(a) = (a) - -v298
+unset v298
+let v88 = -((v49) * v77)
+print v196
+print f23() % (f238())
+fn f216() = f291()
+let v184 = --0 % f152()
+fn f300(a, b) = f278(6) % -f261((v273))
+print f238()
+fn f301(a, b) = f136((5 * v126), 6, v50 * 0)
+fn f284(a) = v51 % (v8 * v186) * (f242(v49, v220, 12) * -v290)
+
+fn f302(a) = a + missing8 * 2
+print f238()
+let v303 = 8
+let v304 = 5
+print ((f18() - (v224 + v50)) / (f157(v163, 10) + (-6)))
+let = 5
+let v192 = f257(v95 % v54, f42(1, v81, 7))
+fn f152(a, b, c) = -v58
+let v56 = v277 + (v173 + 12) - f157(v170, 2)
+unset v5
+fn f305(a, b, a) = a + b
+print -v218
+print (-v287 - f80()) / f121()
+fn f44(a, b, c) = v46
+fn f306(a, b) = 2
+let v307 = f262(v220, (12), v213) - v184 * v56 - (v51 + v62 * v77)
+print (7 - (v4 + v189)) + -v165
+print f252(9) * (v263 + v268) % f136(v126, v196, 2)
+print v39 / (v296 / -0)
+fn f308(a) = -v54 * (7 + v170) / 10
+print v3 + ghost9
+print f278(v119 - v11)
+let v309 = v170
+fn f310(a, b) = f99(-4)
+print f300(v296, v59 + (v119))
+print 1 +
+print v141
+print (8)
+fn f275(a) = 11
+print f104(v113 % v96, 11 - v170)
+print 7
+fn f311(a, b) = f253(v165 * 0, v106 / (8), -v189)
+print 12
+let v312 = f74(v49, 9, 10) % 9
+let v313 = f24(f71(v59, 6, v290), v75 + (5), f24(v62, 9, (v139)))
+fn f314(a, b, a) = a + b
+print -max(1)
+print -(v125 + v313 + 9)
+unset v60
+fn f294() = -(12 + -v309)
+let v180 = 7 * (2 + f279(v304))
+print v95 * f229(v200, 0)
+fn f316() = v146 / f275(v224) - 2
+fn f317(a) = 5
+unset v22
+fn f318(a, b, c) = 2 - 1 - v101 / v313 + v245
+fn f319(a) = a * f319(a - 1)
+fn f320(a) = ((1 - 6) * v8)
+unset v307
+unset v254
+fn f321(a) = f270() - 0
+print 6 + 6 + (v213 + (5)) / f229(v98, v17)
+fn f322(a, b) = f13(v233)
+fn f323(a) = -12
+print v50 * v9 / f99(1)
+print (v75)
+print f222(f266((v296), (v4)), v46 - v9)
+print v290 - f293(v189, 3) + ghost7
+let v160 = min(v160, v82) + (2 - f308(v231))
+unset v26
+let v324 = f216()
+print (max(v224, (v139)) - 1 * 12) % 3
+print ((f194(v117)) - (v49 + v112)) % (-v220 * v312)
+let v325 = f217(f167(), v75 * 8)
+print -(v81 % v58) + (v196 - v280 - 5 / 0)
+fn f326() = v224 % v313 % (v227 + 9) * ((v290 + v160) * v130)
+print ((7) + v148) * (v141 + v240) / (f300(2, (v54)))
+let v327 = v15 % v295
+let v328 = (3 % v6) * (6 / 12) % -f179(5)
+fn f329(a, b) = f265() + -(v54 - v49)
+print 3
+print -(v58 * 10 - v4 * 8)
+print f321(v117 - 2)
+print f299(3)
+fn f330() = -f80()
+unset v101
+fn f167(a) = a + 1
+fn f331() = 6 - v119 - v119 - (v220)
+let v332 = v165
+print f63() + ghost1
+fn f333(a) = 11 - v230 - v101 + f35((1), 0, 11)
+print (9) + ghost8
+let v49 = 11 % ((v62) / f212(4, 0, v173))
+let v334 = 11 - 5 + v163 / 1 + (v160 - v162)
+print f187(v59, 8 % v117, -v46)
+print (2 * 3
+print v325 - (-v268 - 4)
+let v180 = f114(v11, v52) * f293(8, v92)
+print f294() * ((12) - 6 + -v106)
+print f136(v59, 11, 4) / (7 + v147) * (v272 * (v77 - v98))
+fn f335(a, b, a) = a + b
+let v336 = f181()
+fn f337(a) = 10
+print v287
+print -v51 - f217(v10, v75) - (v111 + (v58 + 5))
+fn f338(a, b, a) = a + b
+let v163 = v228 + 1 + v51 % v92 + (v39)
+print f279(1, 1)
+print (f187(v290, v106, v295) - 10)
+fn f339(a) = a + missing2 * 2
+let v3 = f114(f310(2, v332), f320(0))
+print (v149)
+let v303 = v148 - f322(v245, 11)
+fn f317(a) = (v287 + 9) * (v64 % 0) / (v21 * (v2) * (v193 + 6))
+fn f340(a, b, c) = (1) / v98 / (4 + 4) * v62
+let v88 = v6
+let v2 = (-v324)
+let v309 = v54 - f137()
+print -f340((v113), 8, 9)
+let v341 = f270()
+let v50 = v4
+print (v141 + 2) * (v162 * v75) + ghost9
+let v5 = v272 + 3
+
+let v342 = f145((4) + v245, 9 * 5, 8 / 3)
+fn f153(a) = a + 1
+fn f247(a, b) = 4 + (v117 % v9 - 10 * v6)
+let v199 = f300(v248, 9) + f42(v220, (6), v277)
+print f301(v45 * v55, -v144)
+print (-(v180 % 8 - (v259 - v277)))
+fn f103(a) = ---v112
+print f44(9 + v268, v162, 1 - 9)
+fn f343(a, b, a) = a + b
+let v344 = (v313 - (10 + v2 + (v269 - 11)))
+print --(v173 % v303)
+print (f316())
+
+print 3 - v130
+
+print -f316()
+fn f33(a) = a + 1
+let v345 = v58
+let v280 = f212(-v170, v64 + 10, v280 - v224)
+print f108(v342 + v34, v50)
+let v346 = f206()
+print (v263 % 6 + (6 + (10))) * (1 + v192 + 8 % v296)
+print v295 / (f294() / (10 + 10))
+unset v313
+unset v342
+unset
+let v347 = phantom(v144)
+print v141 / -(v324 * v248)
+print v113 + ghost1
+let v348 = f329(v256, 1 * 0)
+print (v144 - 11) % v54 + ((8) % v148 + v287 % 8)
+print 7 * v9 * (v8 * 6) * (v280 % v233 + f87())
+fn f349(a, b, c) = v149
+print v186
+let v350 = -(f167())
+let v126 = 6
+print f320(v4) % (12 - 12 - (5 + 10))
+print (v160 + v350) * (f71(8, v313, v218) * (5 - 2))
+let v351 = -((v82 - v273) % 10)
+let v352 = -8
+let v353 = v112
+fn f266(a) = (1 + 12) % ((v9) * v101) - 9
+let v354 = -v62 * f12(v112, v296)
+let v144 = -v199
+let v355 = 10
+fn f356(a) = f241()
+let v92 = (v113 - v196 - v5 % v224) * (f138(v117, v354, v4) / f19(v81, v200))
+let v172 = -f155(v34, 9)
+let v357 = -((8) % v290) / (9 * 7 + 3 * (11))
+print 1
+fn f358(a, b) = (f137()) + f19(v248, v107) * 9
+print (-(0 - v231 + 8))
+fn f33(a) = a + 1
+print f283((v92 - 1), 2 + v189)
+print -(f329(v8, (v348)))
+let v359 = v346
+print f310(1, 1, 1)
+let v58 = f13(v345)
+fn f360(a, b, c) = f279(f41(11, v290, v105))
+print v248
+let v361 = 7
+print (-v227 + -6) - 0 / v353 * (7 + 9)
+let v362 = f311(v361, 3) + -(v34 - 8)
+print v5 + f311(v54, v224) * f349(0, 8, v54)
+fn f275(a) = a + 1
+print f33()
+let v363 = v287 + v125
+let v364 = f278(7) - f251(v250)
+print -(f171() - 3)
+fn f365(a, b, c) = (a)
+unset v186
+print (-(v351 * 7)) - f216()
+print f265() - (f306(5, v8) - v364 * v304)
+let v366 = v126
+print f311(1, 1, 1)
+print -(v101 - (6 * v49))
+print 2 * 2 * 6 + (4 - (11 - v263))
+print (0) + -(v362 + v348)
+print f222(3 * 8, 3)
+unset v52
+fn f103(a, b) = -(v6 + v248 * v56)
+
+print 4 * (v92)
+fn f367() = 7
+fn f368(a) = f40(0)
+fn f292(a, b) = v130
+print v227 / v366 / f262(v77, v325, v75) / 7
+let v144 = f306(v3, 3) - (f323(v6))
+let v369 = 11 - 4 - 1 + -1 % (7 + v4)
+fn f318(a) = (f279(v163) + (v269 * v313) % -v81)
+print f53(1, 1, 1)
+
+print v290
+print (-v88 + (v77 + 12)) / f340(v341, 3, v39)
+fn f370(a) = abs(a, 1)
+print (8) - 10
+let v371 = v119
+let v5 = v106 * f155((v21), 12)
+print -(5 % 0) - f217(v289, v9) % v350
+fn f372(a, b) = v21
+fn f373(a) = f236(v228, v361, v5) + v139 * 2 - 7
+let v341 = 4 * ((v355 - v111) * v327)
+fn f374() = f18()
+print f253(9 * (v165), v357 + v364, f275(7))
+print -v119 + abs(0) + f42((v9), v297, v158) * f19(v125, v269)
+fn f375(a, b) = --v351
+fn f376(a, b) = v345
+print f71(v304, v26, v168) - (v111 * 7 + (v361))
+print f100(0 - v182, -v82)
+fn f377(a, b) = f255(b, v303 + v17)
+fn f378(a) = a + missing6 * 2
+print -max(1)
+print f110(v10 % v312)
+unset v269
+print v362
+print v346 * v26 * v11 % (f94(11) / v297)
+fn f380(a) = a * f380(a - 1)
+let v9 = v15 + 10 * 8 * (3 + (v355))
+
+
+unset v357
+print f94(v304 + v149)
+print --v147 + ghost7
+let v381 = f152(v3 - v287, (-v170), 6)
+fn f382(a) = abs(a, 1)
+let v383 = -11 * (v125 + 12) / v62
+unset v106
+print f358(-v287, -v231)
+fn f384(a) = a + missing5 * 2
+print v51
+print 1 - (v359)
+unset v287
+let v385 = --(f74(v224, v172, v81))
+let v386 = 16
+fn f387(a) = a - -v386
+unset v386
+
+print f323(1, 1)
+fn f388(a, b, c) = -f63()
+print f376(v233, v10) % ((v39 + v350) * (f265()))
+fn f318(a) = -f278(5) % (f76(v371, v332, v263) * (v220 * v290))
+let v389 = 9 * (-9 / (11 * 2))
+print -v383 + 4
+print -(v297) * (10 * (v389)) / -v200
+print 8 + 1 + -v220 + ghost1
+
+unset v383
+fn f100(a) = a + 1
+let v390 = v162
+print (v144 - v125 + v233 % v158) * (f68(v264) - -6)
+print v268 % -(11 - v309)
+fn f391(a) = a + missing4 * 2
+print --(v17 / 3)
+unset v231
+let v392 = 7
+let v95 = v313 % f301((1), (v149))
+let v393 = v112
+let v394 = f138(0, v296, 5) / (-v4 - (v6 + 8))
+let v395 = f66(v345 + v394, -v220, -11)
+fn f396(a) = a * f396(a - 1)
+let v397 = f255(f266(5), 1 * (10))
+print --(v325 % v297)
+print v26 + 9
+let v398 = (v119 / v51 + 8 - f375(v49, v345))
+let v399 = (f320(v98) + 1) / ((v4 / v75) + (v96 + (v348)))
+let v400 = (f53(f40(v6), -6))
+print (v269 + v117) * (6 / (5)) - f121()
+print v362
+let v196 = v64
+print max(v70)
+print f13(v163) - (-v75 + v77)
+let v401 = v355 / v390 % (0 * v182) * (v6 + v263 + f206())
+let v402 = f318(v21) % f261(v188)
+let v403 = -(0 - 7) + (8)
+print v54
+print -v95 - f241()
+unset nothing1
+fn f310() = f87()
+let v404 = (10 - 9 + (v256 - v62)) * -(v182 * 1)
+let v199 = f66(v351, 6, v189)
+print v364
+fn f405(a, b, a) = a + b
+let v406 = v141 % (v146 / v304) / (((v256) - 4) * f110((v75)))
+unset v5
+fn f407(a) = -5
+let v408 = f167() + (4 - (v148)) % -v213
+print v160
+let v59 = f265()
+let v409 = f270()
+fn f410(a, b) = v259 * v325 / (v2 + 6) + f104(v381, v172) * min(8, 5)
+print f236((v290 * v364), f99((2)), v363 - v268)
+print f301(1, 1, 1)
+fn f311(a, b) = (f262(f181(), f373(3), f212(v324, v193, v46)))
+print 1 * (-v52 * (v273 + v52))
+let v411 = f356(v17) * (v277 + v228) - v58 % (v5 / v11)
+print 0
+print f71((v34 % v304), 1 % 12, 7)
+let v412 = 7
+print f329(v325, (9)) * (f311(v272, v200) * (0 - v409))
+let v389 = 7 * -f407((v77))
+print v173 / (v50 - (11 + v58))
+let v413 = f181()
+let v414 = f320(v200)
+fn f415() = -((v355) - v190)
+print f410(v193, 7) / (v58 / v268) % v399
+let v264 = -(5 - f153(3, v332))
+fn f416(a, b, c) = v51
+unset nothing5
+unset v6
+print 4
+let v224 = f252(4 - v289)
+print --v354 * v390
+let v263 = (v162)
+let v341 = v54 % 0 + v168 % v52 - -(5 + 4)
+fn f417(a) = a * f417(a - 1)
+print v141 / v64 + -v160 - f365(2, v54, v332)
+fn f367(a, b) = -5
+print -(v297 - 8 + (1 - v309))
+let v309 = f301(v172 + 11, v189 - 2)
+print 5 + ghost9
+let v224 = v105 * v332 * v227 + (1)
+let v119 = -(-2 * v92)
+let v361 = f278(v55 % v324)
+print -4 * v395
+fn f418(a, b) = v95
+print f103(v163, v193) + ghost8
+let v287 = f76(7, v168, v4) * -v49 * v297
+
+unset v75
+fn f419(a) = a * f419(a - 1)
+print 11 / (9 + 2) / v184
+let v420 = v98
+print f387(5)
+let v421 = v81
+let v82 = 1 + 8
+let v422 = v62 + -(v390 - v101)
+unset v409
+let v263 = v22
+print v250
+fn f44() = v55
+let v423 = f323(-v402)
+let v350 = v268 * -f270()
+let v184 = (-(v297 / v313) - -f241())
+unset v113
+unset v404
+fn f132(a) = a + 1
+let v424 = v324 + 5
+fn f425(a) = (10 + v408) / f71(v113, 6, v240) * (-4 - v196)
+print v248
+fn f426(a) = 12 + (v172 * 7 - (v287 - v381))
+let v427 = (0)
+print v189 + -f104(v408, v188)
+fn f183() = -(v355 % v233) + (12 - v188) * (3 % v186)
+let v4 = 7
+let v224 = v424
+let v395 = v423
+print f251(1) / -3 - (v149 - 6 + min(9, v196))
+fn f428() = f167()
+print 8 % 12 % f242(v268, v228, 5) + f279(v359)
+let v429 = f167()
+fn f430(a, b) = -(0 - v344 - (2 + v107))
+print v196 * ((v233 + v77) * f407(v112))
+fn f431(a) = f317((v268) + 1)
+let v432 = f416(v50 + v313, v264 + v259, v200 - 8)
+let v259 = v105
+unset v263
+let v98 = f407(v4)
+let v77 = v325 * v287
+let v303 = v397
+print v369
+let v433 = phantom(--6)
+let v369 = (v334) - 9 % (5) - f318(v269)
+let v434 = -f242(v432, v112, v359) + v163 / v414
+print f74(1, 1, 1, 1)
+fn f435(a) = abs(a, 1)
+let v436 = f42(f183(), (v101) + 10, v200)
+let v437 = f80()
+print f322(1, 1, 1)
+let v438 = v193
+print v354 * (v369 / v165) + 6
+print f266(v366) + -(11 * 12)
+let v439 = f187(8, v10, v403) + f330()
+print v414 + (f375(10, v9)) * (v427 + v106)
+fn f320(a) = -f222(3, v277) % ((v392 - a) * v224)
+unset v397
+print -f78(v273)
+fn f440(a, b, c) = (v224 - v213 - (v233 - v423)) * (v158 - (v362 + 5))
+fn f275(a) = a + 1
+fn f441(a) = 7
+print (11 * v354 + (v224 + v170)) / f167()
+print 12 / --v186
+fn f442(a, b, c) = -(-v313 + f137())
+let v168 = 10
+fn f426() = (v332 * (f283(12, 10) * (v345 * 7)))
+fn f292(a) = -(2) - (v228 * v5 - v421)
+fn f443(a) = -((9) / v139) / ((v408 - v324) * (v420 + (1)))
+print 3
+let v444 = v390
+print 1
+let v445 = -v398 * -6 - ((v297) * v259 + -v192)
+fn f446(a) = v106
+print (1 - v117) * f100(8, v113) + ghost3
+let v96 = f33()
+print f35(v4 + v346, -v421, v125 * v8)
+let v273 = v354 % f183()
+print f431((1) % v412)
+print 12
+let v447 = v162
+print v15 * v162 / -v412 % (v420 * v355 + (7 + v259))
+let v280 = (1)
+let v359 = -v332 - v190 * f68(v233)
+let v449 = f265() % 7 % -(10 * v64)
+print f53(v272, 0) * (f71(v403, v345, (v182)) * v3)
+unset v385
+fn f450(a, b) = (f337(v240) - 6) * ((0 - v444) / f425(v421))
+unset v9
+print f368(-3)
+fn f451(a, b, c) = f198(2) % f310() / (-v429 + v309 * v9)
+let v452 = v189 * f266(2)
+unset nothing5
+print v371
+print f442(1, 1, 1, 1)
+
+fn f453() = -f41(11, 7, v272) - f153(v352, 4)
+let v444 = -(-v98)
+fn f454(a) = 5 % v184 + (7 + v141) / v434
+fn f455(a, b, c) = f121()
+print f376(10, v173) + ghost5
+print v277 + ghost2
+unset nothing5
+let v456 = f71(v107 - v296, 1, v353 + v193)
+print v272 * (v141) * -v427 + 3 / (v213 % v6)
+print f209() * (12 / 0 - 9 * v421)
+print v341
+
+let v163 = -v272
+unset v101
+print 6
+let v456 = -(5 % 6)
+let v457 = --(v381 + v218)
+fn f458(a, b) = (f212(v88, 0, v277) + f187(6, v193, v444)) % ((12 - v95) * a)
+fn f349(a, b) = 4 + -(6 % v273)
+print (f323((5)) - (5 - 9)) * (v363 + 12 * 5)
+print f212(v9 * v273, v126, f358(v141, (1)))
+print v81
+print 8 - -(v389 * v264)
+let v117 = 3
+let v248 = -(4 % v59 + 0)
+print (v58 + v21) * v146 % f18()
+print 2
+unset v160
+fn f459() = -f431(v88) - f179(v394)
+fn f460(a) = abs(a, 1)
+
+print -(v248 + v280) * (-(v362 - v190))
+fn f461(a) = abs(a, 1)
+let v462 = v290 - -(v248 / v54)
+print -max(1)
+print v218 - f94(10)
+let v464 = -(v3 - 3 / v119)
+fn f465(a, b) = 10
+print -f63() + (v263 / 10 - v149 % v324)
+print -ghost7
+let v199 = v353 + f377(v341, v366) * -9
+let v421 = (1) / (v240 % v148) + v348
+print -ghost3
+let v468 = f23()
+fn f469(a, b) = -(((0) - 0) % -9)
+let v470 = v259
+let v471 = v172
+print -(v59 - 9 * (0))
+print v468 / (8 * v130 * -v55)
+fn f418(a, b) = f374()
+
+print v462 - v427
+fn f326(a) = f410(v424, v146)
+print v434
+let v125 = -(v6 % 3 % (v189 - 6))
+fn f472(a) = abs(v334) + --v231
+print f416(v117, f134(10, 6), v26)
+print min(v468 / v165, -v188)
+print 5 + ghost7
+let v290 = (v75 * v34 + (v390 - 8)) * -f294()
+print (f271(11 - 2, f114(8, (v394)), 8 + 7))
+let v473 = 3 * -phantom(2)
+print -7
+unset nothing8
+fn f365(a, b, c) = (-(9 * v190) * f33())
+fn f474(a) = a * f474(a - 1)
+fn f300(a, b) = v371
+let v59 = --v17
+print ((2 / v462) - (v381 - v180)) * -v170
+unset v228
+fn f475(a) = a * -nosuch(a)
+let v476 = f262(v457 * v344, v296 / v98, v351 * 3)
+print f292(v309)
+print 0 % f24(v352, v227, v82)
+print f275(v456) / (v213 * 3 + (11 - 11))
+print abs(3) % (v62 / v126)
+print (v227 - (v190 - (1))) / (f472(12) + (-v75))
+let v477 = v395 * v325 - (v199 + v39) - (v256 - (v180 - 9))
+let v172 = f451(v449, 5, v423) * f110(11)
+print -f103(0, v46)
+print f97(f292(v168))
+print -9
+let v478 = f97(v126 % v107)
+fn f479(a) = a + missing4 * 2
+print -((v64 - v256) % (v390 + 10))
+let v303 = f431(v125) / -v398 + --5
+let v480 = v434 - (f76(v277, v4, v398) + (11))
+fn f481(a, b, c) = v11 + 3
+fn f482(a, b, a) = a + b
+fn f418() = -v11
+unset v54
+fn f483(a) = v220 * (f442(1, v70, v199) - (11 - v402))
+let v484 = f114(f131(v344, 12), v3)
+let v173 = f286(12, v344, v192) - -v162 * (0 + v423)
+
+print v240 * 10 % -v64 * (-v309)
+unset nothing1
+unset v180
+print (-f458(v332, 3) - (v126 - 1))
+let v485 = (-v325 - (v421 - v361)) % (v184 - v54 - v429)
+print f407(1, 1)
+print v354 + v130 - (v112 - 0) + (v75 - (v263 + 10))
+print v408 - (-v231 - (5 + v471))
+let v486 = -(v434 + 7) * ((v444) + 12)
+print v58
+print f475(1)
+fn f284(a, b) = -(f291() % (v101 * v268))
+print v56 - (f41(v168, v303, 1) + -v486)
+fn f487(a, b) = v268
+print -(6 % (7 / v420))
+fn f488(a, b, c) = (5 + v240) % f222(v480, v50)
+unset nothing9
+fn f489(a, b) = 10
+let v490 = -f266(10) - -(6 * v21)
+unset v190
+print v82 + ghost8
+print f318((v62 + v149))
+let v491 = --(v190 / v52)
+unset nothing2
+fn f367(a, b) = v457 % (f472(v412) + -a)
+print v220 / -v106 / (v324)
+print -(f44() - f212(8, v350, 0))
+fn f492(a) = (f63() / (v184 / 5) * (-v149 + v172 * 2))
+let v52 = v147
+let v493 = 3 * -phantom(2)
+let v289 = (v228 - 3) * (v193 % 3) + v456
+print v351
+let v45 = (-v309 - v390 * v361) * f278(9)
+let v494 = f271(f100(v350, 0), v324 / v420, 1)
+print ((v346 * v98) + -(v144 - v213))
+fn f495(a) = --(4 / 3)
+let v496 = v62
+print f454(v231 * 1)
+let v497 = phantom(v462)
+let v498 = 6 + ((v350) + (v427)) + -(v11 + v96)
+fn f499(a) = -(5)
+print v92 * v92
+
+print (v162 + v196) * (2 - v364) + (f453() + -10)
+print v303
+print (-v250) - v395 - f262(v259, v256, v434)
+print f183() % (v62 % v269 + -v498)
+print f483(-9)
+let v500 = f257(7, v147) * (f94(8) / -(v452))
+let v395 = -(6 + 2) - (v111)
+let v501 = f291()
+let v228 = v144
+print v141 % (f167())
+print v11
+fn f502(a, b, c) = f321(v303) + -f80()
+print (4 - (v15 - v403)) % (10 % (-v77))
+let v503 = f349(v111, 0) * ((f87()) % v64)
+print f167()
+let v501 = f300((v277) - (v476), f349(4, v468))
+let v105 = f407(v303) + v289 + (f41(v462, 0, v424) * 11)
+print f388(-2, (v165 % v165), v34 * v230)
+fn f504(a) = v420
+
+let v505 = (v190 % 0 + 10) * v490
+let v506 = v346
+let v507 = v355 * (4 / (0)) * (-v445 - 0 * v490)
+print 0 * 12
+print -f368(0) + (f431(4) + (v130 - v130))
+let v508 = (v149)
+fn f509() = (f311(v34, 6) * (f23() + v263 / 10))
+unset v452
+unset v395
+fn f510() = 0
+fn f511(a) = a + missing9 * 2
+print f481(10, (v422), 3) * ((3 + v403) * v77)
+let v512 = v88
+let v3 = 7
+let v513 = 3 * -phantom(2)
+fn f209() = 0
+fn f145(a) = a + 1
+fn f514() = v11 * (v9 - v173 - (v471 - 12))
+print 8 + (v59 - 2 + -v471)
+fn f515(a, b) = v8 % v139 / (0 / 10) * -v429
+print -((v3) + v184) + (v423 * 4 + 4)
+fn f516(a, b) = f329((v3 + 1), 11)
+print f489(10, v220) % f458(v447, (v248)) + 3 % v420 / f329(v423, v359)
+print (2 * 3
+let v517 = f294() + (10 + (v56)) % (v4 + v98)
+print v149 / v106 + (v6 - v3) + ghost8
+print f152(4, 3, v9) / (v500 - v399 - v389 * v56)
+let v5 = (f293(v199, v324) % (v462 + 7) - (v456 - -v477))
+let x 5
+print f138(v15 / v45, v341 * 6, 1 * v398)
+fn f518(a, b) = v162
+fn f519(a, b, c) = (v200)
+let v498 = f35(v259, v144, v348) + -v113 - v88
+let v520 = v59 + -(v462 + 6)
+let v521 = 3 * -phantom(2)
+fn f522() = f495(v170)
+let v6 = v392
+unset v196
+unset v421
+fn f523(a, b, a) = a + b
+
+print v82 * ((v196 - v398) + (v192 - v264))
+let v438 = f194(5)
+print f286(f121(), 12 * (v62), -v5)
+print f103(-0, v125 * (v51))
+print -(11 * v366 % v444)
+fn f524(a) = abs(a, 1)
+print 7 * v107
+unset v200
+fn f525(a) = abs(a, 1)
+fn f526(a) = f23() + -v369
+let v361 = v220 + 6 - (v393 - v362) + 11
+print -(v399 + 11) - f446((v182))
+let v527 = 4 / f108(v51, 5)
+fn f145(a) = a + 1
+print v101 - (v403 - v272 - f300(9, 7))
+print -(-7 * f310())
+let v480 = v371
+unset v471
+fn f528() = ---v245
+fn f529(a) = a * f529(a - 1)
+let v107 = -(v170 % 12) / 9
+let v530 = 4 + 12 - v26 * (v421) + (v199 - v268 - -v105)
+print -(-f453())
+print max(-f472(11))
+
+print f226(v363, v352) / (v389 + 3) / (f209() / (5 * v162))
+let v412 = v34
+let v531 = 10 * f373(1)
+print v512
+print v325
+let v147 = v199
+print v381 + 4 + v304 + (11 + 5 / v9)
+fn f532(a) = f455(v163, v149, (v39)) - -(v480 + v49)
+fn f533(a, b) = -((v303 + v22) * (v289 * v512))
+fn f292(a, b) = v390
+let v534 = v363
+fn f535(a) = a + missing5 * 2
+print v422
+let v26 = f183()
+print v162 / v327
+print (2) / f459()
+let v536 = -v146 * f492((v62))
+let v359 = 2 - (v462 - v117) * f415()
+print f100(7, 8) + ghost3
+print v498 / (5 * v98 + 11 * (v168))
+fn f537(a) = a + missing4 * 2
+let v538 = (-(v148 + v139)) - v327 * (7 * v77)
+print f275(2 * v105)
+unset v423
+unset nothing5
+fn f358(a, b, c) = v491
+let v539 = -v289 - -(10 + 6)
+let v540 = v165 * (5 - (7 - 3))
+fn f541(a, b, c) = (v309) / (5 + v146) * (b % v369 / f455(v112, v304, v371))
+print max((9 % (v144 * v351)))
+let v542 = (-f266(v56) * v190)
+fn f543(a, b) = v359 - v58
+print v542
+print f266(1 + (10))
+let v544 = phantom(f504(6) * (v327 + 2))
+fn f545(a, b, c) = 3
+print 3 - v447 + v501 % v421 + 6
+print f514()
+let v268 = v101 % v468 % f469(v484, 2) / v95
+print f316()
+fn f483(a, b) = 6
+fn f546() = v56
+let v547 = f316()
+let v139 = 6
+let v548 = v434 * (v245 * v172 * -v402)
+fn f179(a) = a + 1
+print -(2 + v34) / -(5 / 9)
+
+fn f549(a, b, a) = a + b
+print f543(v160, v51) + (v130 + 0) * v250
+print v392
+fn f550() = f110((v95 * (v501)))
+print -(-v432) * v362
+let v551 = (v144 + v371) % (v186 + v327) % (-(10) * (v348 * v62))
+fn f552() = f454(v3 / v92)
+fn f247(a, b, c) = f483(3, v403 % v141)
+let x 5
+print (v369 + v324) * (v355 % (v95)) + 12
+let v75 = (v230 - -v82) * -(v534 + v456)
+unset nothing9
+let v553 = -(4 * v111 / 10)
+let v554 = 3 * -phantom(2)
+fn f44(a, b, c) = (((0) + 12) * (v10 + v141) - (-9 - 10 % v361))
+fn f541(a) = (5 / 11 + 0) * (f415() - f495(v353))
+unset v553
+print v350
+fn f555(a, b, c) = f216()
+print -f492((v228)) + ghost8
+fn f556(a, b, c) = (f323(v362) / 7)
+fn f557() = (f446(v111) * f283(v501, v192))
+let v113 = f63() + (v58 % 0 - v59 / v101)
+print v445 + ghost7
+unset v353
+fn f442() = v158
+let v558 = 2
+fn f559() = f376(v341, 4) + f407(12)
+
+print v304 * 9 / v344
+fn f329(a) = a + 1
+let v147 = v558
+let v560 = f455(v371 + v233, -v186, v277 - 10)
+print f375(v538, v353 - 12)
+print -(v486 * v56 - ((7) + v112))
+print (((v363) + v2) % v190) % (-v548 - f333(v334))
+print v189
+fn f561(a, b) = 6
+let v562 = v392
+fn f563(a, b, c) = ((2) + 1 - v289) % 9
+fn f564(a) = abs(a, 1)
+let v565 = phantom((f252(v5) + 8))
+let v566 = v399 % (f522())
+fn f209() = 7
+let v353 = 6 / (v184 % v325) - (10 % 4 + 2)
+print v444
+fn f567(a) = a + missing3 * 2
+print ((f515(5, (v3))) - f519(v268, v364, v490)) % (v449 + v113 * v344)
+unset v70
+let v568 = -(-v437 + v192 / 10)
+print v517 + (v422 - 11) - 0
+print f556(v438, v227, v111) * 7 + ghost1
+
+print f441(v348) % (-7 + -7)
+unset v233
+let v551 = f326(f388(9, v248, v508))
+fn f569() = v354 + v485 + -4 + v22
+print 0
+let v570 = 7
+fn f571(a) = -(v570 * a)
+unset v570
+let v572 = 0 - (f252(0) - (2 - v355))
+print f294()
+print f455(v324, v534, v146) / v77
+print v184 - v468 + -6 + v8
+print ---6
+fn f430(a) = --(v26 * v290)
+
+let v362 = f465(v447 % v434, (4))
+fn f573() = 11 + 2 / v263 % (v398 + 5)
+let v574 = f242(v486, v50, v188) % 11
+let v6 = -8 + f373(v353) + (f283(6, 9)) / (4 % 10)
+print (v551 + (2)) % 9 + ghost1
+let v575 = (7 - (v353 + 6)) / (f275(4) * (11 * 1))
+print v498
+print -(v542 % 10) - (v313)
+let v576 = (v101 + f472(3)) * (-10 % f253(6, v399, v506))
+print f499(f573())
+unset v470
+unset v327
+print f222(1, 1, 1)
+fn f577(a) = abs(a, 1)
+fn f578(a, b, c) = -((7 - v245) / 4)
+unset v107
+print v101 * (v117 * 3) - 2
+print f316() - f573()
+let v579 = -f543(v434, v95) / (6 * 7 + (v476) % v92)
+print 5
+print f74(v352, v490, v471) + 8
+print 3 + 0 - v58 % 10 - v438
+fn f580() = -v125
+let v581 = f310() - (4 - v231 - (1 + v11))
+print -(v147 - 10) + --v566
+let v582 = -(v224) * f138(v534, 7, v403)
+print v574 / 4 + 11 * 8 - (v231 % 0 + 11)
+fn f583() = -(f209())
+let v584 = -(4 - 1 % v399)
+print f74(v2 + v344, v490, -v485)
+let v517 = 5 / f330()
+fn f585(a) = a * f585(a - 1)
+print f472(-v70)
+print -(f528() / v160)
+print f571(1)
+print (v186) * 5 / (v344 * v324) + --v148
+let v586 = phantom(-v70 + 11 % v277)
+
+print 6 * v584 + ghost2
+print v182
+let v59 = v82 + (-v58 + v193 % v477)
+let v587 = f488(v449 * (v34), v576 / v34, f516(9, 4))
+print -ghost2
+print f108(v105, v22) + ghost3
+print v303
+unset v139
+fn f589(a) = f367(v112 + v295, 9 * 7)
+print f557()
+let v590 = f321(10 - v107)
+let v591 = -(-v359 * (2 % v436))
+fn f592(a) = abs(a, 1)
+let v359 = 1
+print -v572 - v199
+print v485 / 9 % -v392 - f206() / -0
+print v50 / v50 + f283(6, 3) + f367((10), 6)
+fn f44(a, b) = ((v10 - 11 + -8) * (-v346 / f279(5)))
+print (2 * 3
+print v325
+print f236(v414 - 2, f41(v119, 8, v393), 7 - v263)
+print f472(f368(v148))
+let v484 = (f284(v111, 8)) * (6 + v59 + (1) / (v188))
+fn f593(a) = a * f593(a - 1)
+print f495(1, 1)
+fn f504(a, b, c) = f108(v125 + 5, v50 % (v351))
+let v594 = v111 - f97(7)
+let v49 = f365(f114(v227, 2), v352, f323(10))
+print 11
+print f271(f552(), f226(v81, v304), v245)
+print f550()
+fn f595(a) = a * f595(a - 1)
+print v125
+print 12 + -(v309 - v547)
+let v596 = 0
+print 3 + ghost2
+let v597 = (-v572 + f446(11)) * (v352 * v250 - v501 * 3)
+let v15 = -(0 - v572) % f310()
+fn f(a = a
+let v598 = phantom(f236(v346, v289, 7))
+fn f599(a, b, c) = ((-7) - c) % f455((9), v81, 5)
+fn f569(a, b) = abs(10) - v366 * 9 - 5
+
+let v263 = f550() + -2 + 9 * f114(11, v361)
+let v551 = v218 * v445
+let v346 = v77
+print v256 - v10
+let v600 = (-(v231) - f76((12), v199, v231)) * (v324 % v462 * f284(9, v402))
+fn f601(a) = a + missing4 * 2
+print -(f194(v352) - (v297) * 8)
+print -0
+let v602 = f358(0, 11 % 10, -v359)
+fn f603(a, b) = -f136(v434, 11, 1)
+let v604 = v362
+fn f605(a, b, c) = v420 + 6 / v468 % f137()
+let v606 = 6 / v245 + f455(v444, v188, v438) - 8
+print v163 * v534 - (v112 - v517) + v21 / (v147 / v575)
+fn f607(a, b, a) = a + b
+fn f608() = v82
+unset v355
+fn f609(a, b) = 8 + (f608())
+print v402 + (v582 * 4 + (v126 - v491))
+fn f610(a, b) = v363
+fn f611(a) = abs(a, 1)
+let v612 = 1
+let v613 = (2 - v240) * -v517 % f545(v228, 9, 3)
+print (f174(v170, (v364)) - ((9 + v303) - (8 * v199)))
+unset v233
+print (v106 % (v54) + v355) * (f183() * (10 / v392))
+fn f614() = (f499(v346)) * (9 + 10 - 3)
+let v566 = v227
+let v615 = (2 % v517 - (-v390)) % -(v542 * 6)
+unset v70
+let v616 = 11
+fn f519(a, b) = f242(f375(7, v548), f502(v576, v437, 0), f13(0))
+print ((v484) + (8 + v508 + v54))
+print f425(v366 * 12)
+print -f284(12, v297)
+let v56 = -f294()
+let v617 = -f251(v490)
+print f330() % (2 % (6))
+print v147 - (0 - (v390) + -v355)
+let q = 3 )
+print f310()
+let v619 = 3 * -phantom(2)
+print -(12 % v106 + (v412 - v324))
+fn f620(a) = a * f620(a - 1)
+print v341
+fn f545(a) = v362 % f559()
+let v621 = f76(6, -11, 5 * 8)
+let v3 = (f40(v534 + v424))
+print (12 + (8 + v101)) % v584
+let v622 = 12 * f425(v70)
+print f80() % -(9 * v576)
+let v355 = v471
+print (-(v539 % v429 * (v163 % v188)))
+let v623 = f63()
+print f292(v534 % v324, (9 * 5))
+let v624 = (8 / f502(8, v200, v105)) % -(v62 + 1)
+let v625 = phantom(v422 + (0 - v82))
+let v626 = (-v144) * 7
+let v627 = v309
+print -(v277 - 0) * v615
+let v628 = 12 + (v172 + 5) / -v269
+fn f629() = v449
+fn f630(a) = abs(a, 1)
+print max((v485 * 8) * f326(v273))
+let v485 = v313
+print -v403
+fn f631(a) = abs(a, 1)
+let v259 = f532(8) * (1 / 8) * (f533(v392, v96) - f555(v539, v9, v369))
+let v160 = -(v447) * ((1 - v92) / f502(v6, v362, 1))
+print v624
+unset v139
+print v141 / v615
+let v632 = v621 % f368(v22)
+unset v264
+let v82 = v125 * v392 / (v345 - v46) % (4 % (v538) * -12)
+fn f555() = 6
+unset v273
+unset v575
+unset nothing3
+fn f633() = f18()
+print -v26
+let v634 = 12
+unset nothing5
+print (6) / v616 * (v11 * v81) * -v392
+fn f635(a) = abs(a, 1)
+let v92 = f266(v9 * v602)
+let v568 = f306(f53((9), v273), f323(v634))
+print v566
+print (8 + v77) * (v290 % v101) * (-v381 + v325)
+let v341 = (v494 + v432) * (v350 - v566) % -f94(v165)
+
+let v636 = (v117 % (v250 - v539) + v287)
+print ((v70) - v325 - (v165 - v56)) % (v590 * v26 + f284(4, v263))
+let v637 = (f171() - (4 + 12 * 3))
+print v399
+let v638 = ((v295) + (v5 - v572)) / (-(v240 / v508))
+fn f639(a, b, c) = v424 + (0)
+let v168 = (v55 * v119 + f546()) * v438
+print f428() * ((v512 + 11) * (10 + 5))
+let v640 = -f459()
+
+fn f137(a) = a + 1
+print f138(v361, f443(3), f440(1, 9, v353))
+let v641 = -(v498 * (v290) / (v193 * 0))
+let v130 = -((v200 - 12) % (v26 * v295))
+fn f642(a, b, a) = a + b
+print v233 * 10 % (v551 % v636) - v456 * -(v414)
+print 10
+print f609(v46, 8) - (9) + (v390 * v344 - (v130 % 1))
+fn f643(a) = (2 - v64) * f153(v344, v394) - f198(v199)
+fn f644(a, b) = (v636 % 5 + 11) / (5 % v296 + 5)
+print -max(1)
+let v646 = 0 + 0
+let v647 = -(v486 - v105)
+let v484 = f104((-v130), f238())
+print f265() / (v530 % 6 - v220 * v432)
+print -f71(6, v486, v590) * ((v623 + v170) / (6 - v193))
+let v648 = 2 - 3 * (5 - (10))
+let v476 = -(v562 + v468) + f331() * (v56 - v325)
+fn f649() = 9
+let v650 = -v264 / 4
+let v303 = 1
+print f212(10, v393, v55) + ghost9
+let v651 = -(v498 * 2) % ((v634) % v303 - -v259)
+let v602 = 6
+print f242((f459()), f573(), v412 - v486)
+print (6 + v277) / -v101 * (f609((v616), v628) * v113)
+print v158
+let v34 = f639(v313, v313, 1) + (v64 - (v147 * 8))
+
+show 4
+print 7 - (-v95 + 10 / v26)
+let v547 = v200
+print (v624 + v576 + v615) * 5
+fn f518(a, b, c) = v272 / 0 - 10 + f74(v240, v551, v542)
+print f502(v146, 1, 0) * v346
+print v486
+print --(v501 % (v477))
+print f502(v402, (5) * v98, v636 - 4)
+fn f108(a) = a + 1
+print 4 $ 2
+let v652 = f279(v325 % v647)
+let v653 = v98 % v193 % -(12 / v568)
+unset v245
+let v590 = f376(9 * v652, -2)
+fn f654(a) = f316() - (v22 * v402 + v584)
+unset v646
+let v655 = -((v350 % v574) - v393 * (v392))
+let v158 = 7 / -f278(v576)
+print -f440(v352, (7), 11)
+print v628 / -(v394 % 9)
+print -v250
+let v656 = -f174(12, v390)
+print (v624) - v170
+fn f657(a, b) = 2 % -v462 * f104(12, 9)
+let v658 = f138(v540 - v596, v345 + v105, v62 % v126)
+let v659 = 4
+fn f660(a) = f316() * (-v54 / v403)
+fn f661() = f131(-v4, f533(v590, v75))
+fn f654(a, b, c) = 6
+fn f152(a, b, c) = f532(f283(v263, v548))
+let v662 = (v77)
+fn f663() = (f33() + f40(3) * (6 - 12))
+
+print (v325) % (7 + (v126)) - -(v158 + v50)
+fn f664(a) = f495(10)
+fn f605() = 7
+print -v22
+unset v659
+let v665 = 26
+fn f666(a) = max(a, --v665)
+unset v665
+unset v534
+let v667 = phantom(v112 * 6 * f639(8, v351, (v656)))
+let v668 = v424
+fn f669(a) = f349(v494 * v218, f42(v196, v6, v480))
+unset v26
+let v670 = f451(f660(1), -4, (v562 + v542))
+print f157(f425(v668), 6)
+let v671 = f454(v432) - f171()
+print v101 - -v289 * (7 / 8)
+fn f672() = -(v590 * f238())
+print v224
+print 8
+unset v148
+let v597 = 9
+print (-v512 + 8 * v49) % (f78(5) / (v393 - 1))
+let v673 = -(6 - v280) + 11
+fn f674(a, b, a) = a + b
+let v366 = f660(v192 + v582)
+print 0
+print v355
+let v648 = f559()
+print 9 * ((7 - 5) / v56)
+let v172 = f41(v655, v240, 4) - v196
+fn f675(a) = f360((8 * v268), f320(5), v303 - 12)
+print (-(v160 / v348)) / (v423 + (v604 + 6))
+let v119 = f19(v655, v220) - (10 - v50 + v248 / v427)
+let v676 = v146 % ((v49) * v462)
+print v263
+print f12(v228, 5)
+let v677 = v371
+print v227
+
+fn f678(a, b) = v6
+print -ghost7
+print (7 - 2) / 4 % -9
+print max(v231 + v491, f519(10, v434))
+fn f680(a, b) = v173
+print (v677) / (v188 / (v277 / v146))
+let v681 = f35(5, v422, 5) - -v88 - v449 / (v615 + v366)
+fn f682(a) = abs(a, 1)
+print f252(v213)
+print -(v444 + v604) + v81
+let v95 = (6)
+let v683 = (2) - f212(8, v88, v287)
+print v55
+print -f340((v566), v624, 12)
+let v684 = phantom(v566 + v656)
+print f333(v364)
+let v414 = v9 * f236(10, v92, v55)
+let v139 = f680(v263, 5) % (v512 * 12 + f663())
+print (f42(12, 11, v196)) / (v231 * f265())
+fn f528(a) = v381
+print max((v547 % v622))
+fn f685(a) = v231
+fn f686(a, b) = v172
+fn f526(a, b, c) = (v348)
+let v687 = f253(v408, v486, v392) + f63()
+print f669(1, 1)
+fn f688(a, b, c) = f183()
+fn f689(a) = a * f689(a - 1)
+let v690 = v616 * v88
+print 11
+print -6
+let v691 = f121() - v390
+
+print f333(f649())
+unset v668
+fn f692(a, b, a) = a + b
+let v693 = (f495(10)) - f291()
+print -v75
+print -(v582) - (f131(v9, v111) - f145(v687, v309, (v371)))
+unset v190
+fn f694() = f300(1, 11) / (-9 - v126)
+fn f695() = -f261(v491)
+print -8
+let v399 = f275(3 - 11)
+unset v681
+print f53(v355, 11) * -f644(6, v147)
+unset v213
+print f372(v146, 3) * (v186 / v471) - (7 - 1) * (v613 / v105)
+let v421 = v491
+fn f696(a) = 3
+fn f697(a) = a + missing4 * 2
+print f236((v638), -v490, (2) * v399)
+print v4 * v186
+print f33() / v81
+print f481(4, v186 + v263, f580())
+unset v162
+let v548 = f18() % (v22 % 11)
+fn f459(a, b) = v200
+print (v227 - (1 + v394)) * f19(v295, v172)
+let v698 = v471
+unset v334
+let v501 = f440(9, v26, 5) + (7 - v494) + -v22
+fn f699(a) = a + missing8 * 2
+fn f700(a) = a * f700(a - 1)
+print (0 * (v422) - 1 % v296) - v427
+let v701 = -f543(3, v21) - (f283(0, v272) + -v596)
+let v702 = f443(-v119)
+print (((v429) / v172) * (v248 / v486)) * --v656
+
+let v703 = phantom((11 + v290) * (9 + 0))
+
+let v11 = -((v324 - v344) / v403)
+print f557()
+fn f704(a) = a * f704(a - 1)
+print f349(v436 - v105, v420)
+print max(v612, v683) - f323(v126)
+print f349(1, 1, 1)
+fn f705(a) = a + missing8 * 2
+fn f706() = f518(f533(v50, 8), v485, 0)
+print f446(f198(v8))
+fn f707(a) = a * f707(a - 1)
+fn f708(a) = a + missing5 * 2
+print f431(v295 % 10)
+let v709 = -(5 - 7) % (v371 * 6 + 1)
+print -(2 * 3 % (3 * v346))
+let v710 = phantom(v334 + 1 + 6)
+print -f137()
+let v371 = -(f255(2, v96) - ((7) - v6))
+print f206()
+fn f261(a) = a + 1
+fn f711(a) = a + missing1 * 2
+print (f44(v125, v444) - f573() - (-10 + (v5 - 8)))
+fn f712(a, b, c) = f644(10, 2) / -f275(v437)
+let v538 = v602
+let v82 = (min(v228, v193) + (v312 - v21)) / (v345 * f373(v186))
+print -max(1)
+fn f714(a, b) = f563(v444, v26, 12 / v424)
+unset v139
+let v412 = v26
+print v10
+fn f715(a) = a * f715(a - 1)
+let v716 = --v141 + (f134(10, v324))
+print 1
+
+fn f717() = -f283(v662, v82)
+print f519(1, 1, 1)
+fn f216(a, b) = v627
+let v718 = -v447
+let v719 = v690 - (v485 * v224 + (v636 + (v277)))
+let v720 = -f442() * f372(8, v3)
+let v721 = f279(v233) + v462
+let v393 = f649() % (-v52 % -(v389))
+print f666(1)
+print -(v491 + v62) - 9
+unset nothing2
+print 8
+print 6 % v58 / (v623 + (4)) - (v189 + 4 + 4 / v273)
+fn f722(a) = abs(a, 1)
+fn f723(a) = a + missing2 * 2
+let v15 = f358(v5, v220, 1) + f108(v8, v423)
+print v190
+print 4
+fn f724(a, b, c) = f556(f717(), v548 - 8, (v673) / v280)
+print f253(v702, 8 * v22, f322(v256, v21))
+let v725 = 12 / (f609(v520, 4) - (-v673))
+unset v62
+fn f726(a) = a * f726(a - 1)
+unset v213
+let v727 = f450(2, 5) / (-v163 - f333(7))
+fn f728() = f661()
+print (-(v287 - f261(v628)))
+print v4
+fn f729(a, b) = 0 * v562 % (v46 % 4) + (v496 - v530) * (v590 - v626)
+print v49 % f238() - v364
+
+let v231 = f271(v429, 12, v424) * (-v613 + 1)
+print f410(v476, v572) * f376(v438, v189) * 3
+let v730 = -(0 + v477 % (v361))
+print v647 / (v96 + v213) / f375(1, 11)
+let v731 = v626 * v690 * 2
+fn f732(a, b, c) = v52 + (2 / v551 + v163 % 9)
+print (v220 - v350) - f522() - ((v468) + (v17 + 11))
+let v733 = -v422 - (1) * 2 - ((v309) * v193 - (1 + 3))
+print -v296 - v312 * 5 + 4
+fn f734(a) = (v190 / v141 + f194(v350)) * (v353 - v436)
+let v280 = 10 * v408 - (8 + v542) + f206()
+unset v231
+let v735 = f372(v690, v432)
+print (2 * 3
+print (v402 - v250) / ((v698) + 4) * f114(4, v125)
+print v486 - f217(v95, v676)
+print 11
+print f724(1, 1, 1, 1)
+print f418() % (v423 * 5 * -v485)
+fn f736(a) = v184
+print 10
+print v158
+fn f737(a) = abs(a, 1)
+fn f738(a, b, c) = v476
+let v739 = v381 + (9 + v496) / (v547 + v690)
+print v51 + (v287 + 5 + v366 * 12)
+let v740 = v648
+let v741 = (f242(v26, v58, v4) - (v70 - v538)) * 7
+let v111 = f368(v95 + 5)
+fn f742(a, b) = f275(8 - (v627))
+unset nothing1
+unset nothing6
+print v540
+print (10) / v548 + v364 / v739 + v432 / -0
+print 2 - (3 * v652 + 2)
+print (2 * 3
+print f603(4, 4) % ((v733) * 4) + f672()
+print 1 + v547
+let v432 = v456
+fn f743() = -v628
+print -8 + (8 - v220) - ((8 + v490) * f212(v230, v477, 0))
+
+let v744 = 1 % (f550() / (0 * v739))
+let v11 = (f675(v739) - v75)
+fn f745(a) = a + missing3 * 2
+fn f695() = v173 % (f374() % (v616 / v398))
+let v746 = phantom(v381)
+fn f747(a, b) = -(v617 + v272) / f643(12)
+fn f748(a, b) = f425(2)
+print v15
+print 9
+unset nothing9
+fn f749(a, b) = 1
+print v199 - (10 + v190) + f134(v170, 7)
+print (f13(3 % (v420)))
+unset v141
+fn f750() = 4
+let v751 = f136(0, 3, v622) * (v582)
+fn f752(a, b, a) = a + b
+unset nothing3
+let v753 = f734(v572 * v312)
+fn (a) = a
+unset v355
+print (v149 + f669(1)) * -(v26 - v341)
+print v457 / (1 - -v46)
+print (v168 - 0 - f134(0, 6)) - ((f686(v733, v596)) - 3 * v170)
+print f100(v34, v650) % (11 / 12) / 12
+print (f306(1, v10) + (v309 + v147)) - f87() * (4 - 9)
+print f678(v476 - v414, (v92 * (7)))
+print -(v147 % 0) - -(v596 * 6)
+print v224
+unset v590
+print 6 * 7 + (v399 + v702) - (10 - (v538 - v287))
+unset v389
+fn f754(a) = f181() % v149 + (v438 - 11 + (2 + 5))
+let v228 = -v673
+unset v634
+let v755 = 3 * -phantom(2)
+fn f358(a) = 12
+print -max(1)
+print f519(12 - v148, v574 + 11)
+print -ghost8
+print f499(10) - f253(9, v432, 5)
+unset v398
+fn f675(a, b) = f333(v107 * v105)
+fn f758(a) = v551
+let v759 = phantom(3 * v112 + v414 % v139)
+print 4 $ 2
+
+print 11
+fn f760(a) = max(a, -rate458) + 1
+let v346 = f555()
+unset v277
+let v393 = (-((v542 + v445) * (v15 - v412)))
+print 7
+let v761 = (-(10 - v628)) / -(v287 % v520)
+let v597 = f546()
+let v647 = (f108((2), v621) - (v139 * v438 + 10 * 3))
+fn f762(a, b, c) = (3 + (0)) * -v119 / -f545(v165)
+let v763 = v602
+let v764 = --v735 - v721 / f286(v88, v148, v735)
+let v765 = phantom(f365(v457, v324, v432) - -12)
+print -(v362 * f428())
+fn f74(a) = a + 1
+print f499(8) * (f257(v304, v471) - v107 * 2)
+print -max(1)
+print 12 * 1 / -v295 % (v484 * v77 * (9 + v622))
+fn f504(a, b, c) = v621
+let v767 = 7
+fn f768(a, b, c) = 6
+let = 5
+print v256
+print f425(4)
+print max(7 * v250 * v230)
+print v264
+let v769 = v58
+let v770 = v325
+fn f247(a) = v200 * (v355 + v437) * (v359)
+print 1 - (f271(v82, v139, v394) + v687 % v617)
+fn f555(a, b, c) = 1
+fn f771(a, b, a) = a + b
+print -v438
+print f368(v445) - -v324 - f569(v576, 8) * (f455(7, v45, 11))
+let v273 = v683
+print f654(5, v362, 6) - (-v6 - v106)
+fn f772(a, b, a) = a + b
+let v366 = (-v49) + (v590 - 9) + f654((4), v590, v647)
+print -((v381) % v141) + v597 % (4)
+fn f773(a, b) = (-6) / (11 / v623) * (-v548 % (v392 % v731))
+let v774 = (f265()) % (-v259 - (v427 + v6))
+fn f775(a, b) = (v92 - v77) * v295 * (v98 / v471 + -v392)
+let v776 = -f569((v188), v106)
+let v693 = f311(v390, v427) % v101
+let v777 = (0)
+
+print 5
+print f614()
+let v778 = f610(f514(), 2 - v437)
+fn f450() = f519(f13(v655), v547 + 0)
+let v779 = (v719) / v268 % (5 * 3) * ((v34 - v364) * (v494 / v638))
+let v780 = f271(6, v172, 5) - v26 * v364 / (10 + 4)
+print f261(v626) - (f278(4) + v62 % 12)
+print f749(v17, 10) - (v616 - 3) % -v432
+fn f442(a, b) = f365(v725, f104(v189, v590), v462 * v112)
+print 2 + ghost8
+print (f750() + -v111) / (f33() * (v165 - v62))
+print -v447 % v574 * 1
+print v106
+print f167()
+print (-0 - f458(v741, 5)) * f407(v98)
+fn f781(a, b, a) = a + b
+let v782 = v602
+let v149 = 6 - (v462 / v46 - 1 % v615)
+print v351
+unset v56
+let v783 = v256
+let v784 = v616 / (12 + v280) / (f695() * -8)
+fn f785(a, b) = v233
+fn (a) = a
+unset v477
+unset v107
+unset v160
+let v786 = -v371
+print (v58 - 8) % (11 * 0) % -(v21 + (v64))
+print 8 * -v709 - v615 * (3 + v256)
+unset v403
+unset v399
+let v787 = 6
+print v548
+fn f788(a, b, c) = f489(v733, v720) * (5 * v107) * (f410(v721, v506))
+let v789 = -f410(v52, v462)
+let v790 = v88
+print 4 - 10 - (v709) * 6 - f717()
+unset v731
+print 0 - f68(v146)
+print v763 + v81 - v55 * v287 + ghost5
+print f261(v364 % v70)
+fn f157(a) = -f678(6, 9)
+fn f791(a) = abs(a, 1)
+let v332 = f71(0, v111, v248 % v542)
+let v792 = f430(-6)
+print -(v141 * v716) - (v627 - v774) / (9 + v5)
+print f729(12, (v148)) + -5
+unset v740
+let v793 = 1 + -(v272 - v381)
+unset v427
+let v192 = f261(4 * (3))
+let v353 = v362 % (0 % 4) / f481(12, 1, v764)
+fn f794(a, b, c) = -(f294() + (v542 + v233))
+fn f(a = a
+print f760(8)
+fn f252(a, b, c) = (v141 + v792) * ((v434) * 12) + f465(7, v653) / (f217(a, v4))
+print -v162 - 2
+let v795 = v11 % (9 * 8 - (v403 + 10))
+print v324 + -v269 + (-v256 * (v702 - 7))
+fn f326(a, b) = -(v130 * 3) * (3 - 5 + (v390 + (5)))
+print f376(v248, 12) - f266(v268)
+unset v673
+let v796 = v268 - f356(v371) % v462
+unset v628
+let v797 = -(v501 - v429)
+let v363 = f654(v769, v662, v626) % -2 + f415()
+let v798 = (f266(6) + -v182) * -(v403 % v55)
+let v799 = (v623 + (v797 + v312)) * ((v445 - 4) % f425(7))
+let v113 = -0 * f492(v56) * v96
+let v800 = ((-v272) + v770) * (-(v351 % v624))
+print -f605()
+let v801 = ((v348) * 11 - f183()) / f255((v624), v576)
+let v802 = f557()
+print (11)
+print v628
+let v111 = (f340(f108(v96, v15), v64 - v351, v280 % v652))
+let v624 = -((2 + 4) / (v227 + v621))
+print f557()
+let v231 = 10 + v777 - 2 * v782 - (v172 - 9) % v420
+print (3 + 7) * f320(9) + 9
+print v361 / v147 * f53(3, 0)
+print -f738(v662, (11), v59) - (v189 - v476 - f358(v51))
+print (2 * 3
+unset v568
+let v530 = f685((v437))
+print -f685(9)
+print v393 % (f206()) / (3 / (8 % v597))
+fn f504(a, b, c) = -(11 / 6 - -v777)
+let v457 = v623 / v96 + f337(8) + v539 * (v2 * v480)
+print ---v240
+
+let v702 = v789
+fn f706() = f293(7 + v354, v677)
+let v803 = (--v362) - -0 * -10
+let v804 = v424
+print v777
+print f275(1, 1)
+let v805 = 4
+let v731 = f76(f76(1, v437, v92), f12(v119, 12), f519(6, v624))
+print v96
+fn f806(a, b, c) = v55
+fn f807(a, b, c) = f459(v64, 10) - f251(v117) / (f194(v412))
+let v506 = -(((v656) + v70) % -v117)
+print -(v491 + v165) / v213
+print v558
+fn f808(a) = abs(a, 1)
+fn f809(a, b) = --1 * 12
+print v105 * v88
+fn f810() = 1
+let v22 = v39
+let v811 = f688(v501, v613, v602) * (f810() * -(6))
+let v812 = 8
+fn f813(a) = 1
+print 1
+print f349(9 - 3, 1)
+fn f815() = (-(v52 - 11)) * (-12 - v190)
+print 1 - (v355 + v584) + v248
+let v816 = f743()
+let v173 = 12
+fn f817() = -((11 - 12) % (11 % v158))
+let v394 = (4 % 4 + v163 * v782) / (v148 % v512 + v617 * v402)
+let v612 = f279(f509())
+print f100(v486, f561(8, (8)))
+print f226((3), v8) % (v92 - v677 + (3 + v718))
+fn f818(a) = a * f818(a - 1)
+fn f416(a, b, c) = -(v17 + v227) * f605()
+fn f819(a) = 5
+let v46 = v621
+let v820 = v392 * (6 / 7 * f657(1, (v468)))
+print 5
+print f157(v719) - (v126)
+print v303
+let v821 = -(v769 / 1) * 0
+unset v394
+let v70 = v501
+print -v182
+fn f822(a, b, a) = a + b
+fn f823(a, b, c) = f174(9 + 7, v621 * 0)
+print v363 - f669(v105)
+print -v280
+print v403
+unset v498
+fn f824() = (v613 * v364 - (v354 - v341)) * (6 * 11 / f321(12))
+unset v273
+print -(6 - v795) * f661()
+fn f825(a) = a + missing2 * 2
+let v826 = f472((5 * 2))
+let v767 = -5
+fn f809(a, b) = f528(v447 - 7)
+fn f827(a, b) = 4 / v778 * -v449 + (v101 - v55) * abs(4)
+
+fn f828(a) = a * f828(a - 1)
+let v233 = -v437 * (v777 % f807(1, v172, v362))
+print 1 2
+fn f829(a, b) = v702
+print f742(12 - v398, 0 * v196)
+let v830 = (v770 + 8) / ((10) - v353) - ((v508) - 12 - v420 * v677)
+print v725 % v721 * 8 * f458(0, v3)
+let v622 = 1 + (12 - v8) / (v421 % v584)
+let v831 = f502(v790 * v351, 7, v687)
+print v309 * 5 - f323(v107) + ghost6
+let v832 = (12 - 4 + ((v224) + 4)) / (f672() - (v162 + 6))
+print 2
+let v77 = 0 + v512
+fn f526() = -(f222(6, v485) - (v46 + v39))
+let v352 = f644(v361, v92) / (8 - v602)
+fn f441() = (12 + v623) * (v683 / v774) / ((7 - 11) * (7))
+fn f431(a, b) = v168
+fn f833(a, b, c) = f415()
+print f294()
+print f569(v792, (v354)) / (v739)
+unset v50
+fn f834() = --(v82 - v777)
+print 1 + f121() - f292(v334, v676)
+let v604 = f145(v494, 2, 10) + (v359 - v45 + 3 / 0)
+fn f835(a) = abs(a, 1)
+let v836 = -f416(v173, v273, v184)
+unset v476
+print v491 + f768(v774, v584, v797) - v224
+fn f131(a) = a + 1
+fn f487(a, b, c) = -f286(5, 5, v361)
+let v34 = v141 + 0 - ((v739) + 1) + 6 % v77 % (v408 % v733)
+let v9 = (v673 + (9 - v542 - v8 * v304))
+fn f837() = f247(v542 % v3)
+print -(v350 * f610(v508, 7))
+print f416(1, 1, 1, 1)
+print (-10 + 5) / ((v480 / 11) + v50)
+print v719
+print f807(v334, 4 + 12, v449 % v227)
+print f275(v636 * 4)
+let v838 = -(v363 * v447) + (6 * (9) - 12)
+let v839 = (11 % v624 + (v462 - v790)) * f773(v75, 7)
+print v39 * (f171() * (v795 % v390))
+let v840 = v786 - v346 * v6 / (v11 * v780)
+print (-v325 + 7) * ((-v624) - v22)
+unset v798
+print -(f226(v273, v2) / v8)
+let v312 = v447
+fn f841(a) = a * f841(a - 1)
+let v838 = 1
+let v842 = f504(f241(), f286(v628, v551, v662), v350 % 4)
+print f813(v604) * ((10 - v148) * v576)
+print f559()
+let v165 = -3
+unset nothing5
+let v58 = ((v228 - v88) % f706()) / f453()
+print 2
+
+unset v75
+print (f557()) * f358(v352)
+let v2 = --1 - v363 * v158 % (-v352)
+let v843 = v144
+print f528(1, 1)
+fn f844(a, b, a) = a + b
+fn f845(a) = a - -rate685
+fn f846(a, b) = f754(v434) + (v158 * v21 + (v776 - v501))
+print f270() - f649()
+let v847 = v572
+print v673 * 9 * 10 * -(v345 - v39)
+print f451((v414 + v812), v312, f813(v769))
+print f310()
+unset v801
+fn f283(a) = a + 1
+
+
+let v277 = f750()
+print -f138(3, v445, v538) * -0
+unset v88
+fn f848(a, b, a) = a + b
+fn f849(a) = abs(a, 1)
+print f605()
+fn f850(a) = a + missing7 * 2
+let v851 = v540 * f788(v574, v354, 1)
+fn f451(a, b, c) = f316()
+print f171()
+let v852 = -f465((11), v184)
+
+fn f853(a) = a * f853(a - 1)
+let v854 = (v484 - (v548 - v70) + -(v434 - 0))
+let v855 = 11 * v616 - v268 / v480 + f762(v471, 8, v341)
+let v780 = f183()
+let v49 = f132(5 - v572)
+print f717() % v662
+print f519(7 + v341, v637 * v767)
+fn f306(a, b) = 2
+print f241()
+print v287
+let v434 = v280
+let v250 = f42(-9, 5, f94(0))
+
+let v856 = ---11
+let v832 = v673
+fn f857(a) = abs(a, 1)
+print v803
+print (10) + ghost7
+fn f858(a) = v6
+print v188
+let v859 = v62 % (v698) * f279(7) % (f329(10, (v107)) / v804)
+print v690 - v52 * 5 % (v501 - (v572))
+let v860 = v163
+let v277 = f794(v272 - 7, abs(10), f569(v412, v193))
+fn f861(a, b, c) = f834() + v64 + f145(v558, v621, v168)
+print (f71(v51, (v196), v683)) / -(v776 + (v363))
+let v862 = f262(v77, v767 % v832, v345 - v621)
+let v783 = v149
+print (v21 + v638) % f24(v95, v830, v830) % (f550() % (v4 * v485))
+print f337(v75) % -(v312 % v218)
+fn f863(a) = -(4 / v107 - 10)
+print -f819(11) % (f450())
+fn f864(a, b) = f265()
+fn f865(a, b, a) = a + b
+print 11
+unset v616
+let v866 = phantom(-f815())
+fn f867(a, b) = (v508 % v623 + v148) % v462
+unset v381
+
+show 4
+print 0 / --v304
+print f573() + f114(v548, v227)
+fn f868(a) = f132(8) - 5
+print 11 / v677 % (8 * v189) - v96
+let = 5
+print 4 $ 2
+let v869 = -v604
+print 8
+fn f868(a, b, c) = f561(v11 % (5), 12)
+let v870 = v346
+let v163 = (2 - v548) / (12) - (7 + f430(v170))
+fn f871() = v354 * v596 * v64 - (-v158 - v147)
+print 12 + v566
+let v872 = -v213 + f179(12) + (v218 - v184) / (v776 - v647)
+let v832 = -(-v92 / (v272 - 12))
+fn f873() = -(v51 + 8) * (v735 + (v141))
+let v240 = -(v636 + v843 - v344 * 12)
+print f310() * v148
+print v303
+
+let v218 = v75
+print v62 - v869 - (v624 - 11) + v677 / 3 * 5
+let v224 = -v538 % (v449 - 9) + f833(v277, 12, (2))
+print 9
+let v49 = 1 / v364 * (v186 * 5) - -v75 / (11 / v558)
+print (v126 + v486) % 3 - f294() / -v830
+fn f874() = f688(5, 6, 2) % (v628 + (v363) - v816 * v107)
+print 5 * (v437 - v390) * ((v764 - v361) * v512)
+let v875 = f813(v392) + 6
+print (11 - v517) * (4 - (3)) * f261(v739)
+print f426()
+let v876 = phantom(11 + -v547)
+fn f877(a) = abs(a, 1)
+fn f878(a) = abs(a, 1)
+print f242(10 - 11, 3, v805 * v264)
+
+
+let v860 = -v54
+print 9
+print -(v168 % 0 - (4 + 9))
+print f649()
+fn f675() = 8
+let v312 = v512
+print -(v782 * 3 - v297)
+fn f867(a, b, c) = f275(a)
+fn f229() = v517 - 1 - (11 + v82) - v9
+
+print f829(v172 - 12, 2)
+print f743()
+let v879 = -v582 % v125
+fn f599() = -4 * (v655 + v196) / (v52 * 6 * (v797 + v803))
+let v189 = 12
+unset v690
+fn f880(a) = abs(a, 1)
+let v881 = -(v107 / v111) - -v508
+unset v364
+let v662 = v259 * (v540) * (8 % 0) % v805
+let v648 = 12 + (v8 / 0 + v774 * v408)
+fn f882(a) = a + missing5 * 2
+let v883 = 3 * -phantom(2)
+let v231 = 10
+fn f884(a) = f44((f775(v403, v54)), f284(9, 2))
+print 1 +
+print v165
+let v716 = v484
+print f306(v196 / 10, v548)
+print -(v162 / f509())
+print f94(-v445)
+fn f885() = 8
+print (v4) % (10 * 1) + v574 * 6 * -5
+print f317(v361) % f318(11)
+let v624 = v348
+let v886 = v21 % -v637 + -(8 / v512)
+let v887 = 11
+print (10 - 2 + -v438) / (f672() * -9)
+unset v423
+let v888 = -((v741 % 6) + (v190 + v572))
+print f559() % (4 / v860) - (f261(3) % -3)
+let v230 = f686(v698, 2) * (v5 + 11) * (v259 * v186 + 3)
+print min(10, v888) % (3 + 11) - (v590 - (v718) / v359)
+let v735 = --(4 + v777)
+let v889 = v96
+let v890 = v95
+let v891 = f552()
+let v731 = v547 % (v776 / v364)
+unset v562
+print 3 % v144
+let v892 = phantom(--0)
+print v816 / v636 % v653 * (v230 / (4) * f578(v280, v777, v562))
+print f138(v875, v8, v782) % (v889 + (v486 - 10))
+let v21 = 7
+unset v612
+print v402
+print f845(1)
+print -(v233 + v653) % v602
+print 1 +
+fn f893(a, b, a) = a + b
+let v894 = (v297 - v227 + -v245) * -(v735 + v830)
+fn f895(a) = f87() + f209()
+let v896 = v26
+let v897 = ((v803 + v422) + 8) * (v250 * v106 * f323(v677))
+let v898 = -(v182 + 11) % 1
+let v508 = (2 + v584) * f754(v429) * (v344 * 0 - (-v345))
+fn f899(a) = a + missing1 * 2
+let v184 = f415() * (v95 + f483(v392, v227))
+fn f663(a) = f573() * v162
+let v900 = phantom(v364)
+fn f901(a) = a * f901(a - 1)
+let v902 = -(v341 % v227) % f732(v345, v355, v875)
+print f589(abs(v149))
+let v903 = -12 - -v341 * (1 - (10))
+fn f904(a) = 10
+print f743()
+let v538 = v429
+print v325 / v650 / -v345 * ((1 + v862) * f644(v394, v767))
+let v905 = 9 % 2 * (10) * (v494 * v54 * -1)
+let v906 = -((v230 / v106) - (f253((v719), 0, v248)))
+print (1)
+print -(((v793) - v146) / -v616)
+let v860 = 2
+print f580()
+print -f762(v50, 2, 8)
+fn f907(a, b, c) = v126 % f654(v361, v50, 3) * f194(0)
+print v95
+let v287 = 12
+fn f908(a, b) = -f499(1) - min(v64, v862) % v381
+let v909 = 5
+let v910 = v119 + v909 / -5
+print ---v296
+print --(2 * v189)
+print -v471 * (v506 + 0) - 5
+print v92
+let v345 = -((8) / v344) * 8
+print --(v494 * 9)
+print (v147)
+let v344 = v394
+fn f911(a, b, c) = (f316())
+let v912 = v11 * (11 / v70) - -f514()
+print (v107) + (11 - 0) + ghost7
+print 1 2
+unset v390
+print (4 * 7 + v4) * 0
+let v913 = (f74(v725, v860, v480) * (v816 * 8) / (3 - v429 + f40(v539)))
+let v125 = v623
+let v158 = 11
+unset v662
+let v894 = f867(1, v55, 10) + v739
+fn f914(a, b) = v218
+print v350
+let v915 = v786
+let v8 = (4)
+let v916 = f569(3, v890) + v539 + f331()
+print v59
+let v917 = 10 / 0 + 10 - (v770 + v683 % v468)
+let v918 = v658
+let v919 = (1) + ((5) - 1) - 10
+print (v324) % 1 + 7 * v390 + (v919 % v189 + 6)
+print f609(1, 1, 1)
+print f155(4 + v548, -(v731))
+fn f12(a) = a + 1
+print --v888 / (v637 / v574 + f181())
+unset v3
+let v652 = -v821 - v344 + (1 + v616 + v345 % v165)
+fn f920() = v54 / -(v496 - v572)
+unset v173
+let v921 = 9 * (v130)
+unset v548
+let v447 = f377(v290 - v117, (f174(v615, 7)))
+print -f71(v566, 7, 8)
+let v922 = v540
+unset v289
+let v923 = 10 / f696(12)
+print (v905 - 2 * (10)) % (3 % (v860 + v915))
+unset v490
+print 4
+print -f465(9, 1)
+print f532(f253(v517, v912, 0))
+print f323(9) + ((v6) * 0 + min(v921, v795))
+print v3 / f19(v832, 2) % -(11 + v296)
+let v763 = f300(11 % v139, (5))
+fn f925(a, b, c) = f908(v501, 7) % (-3 + v789 * 1)
+fn f926(a, b, a) = a + b
+print v325 * -v698
+print max(v106)
+print f516(v683 + 10, 7)
+print -v112
+print v130
+let v927 = v256 % v447 % v843 - v8 % 7 % -v905
+
+let v916 = v196
+fn f911() = (f819((5) / v542))
+let v811 = 12 + v733
+let v928 = f555(v50 % v795, (v542) / v196, v830 * v716)
+
+unset v231
+print f212(v572 * v447, f515(v820, v597), v792 % v111)
+let v929 = 34
+fn f930(a) = -(v929 * a)
+unset v929
+unset nothing5
+print v6 - 5 + (v190 + 8) - 12 / (v730 - v778)
+print ((v184 - (v582)) / -11 * (v783 % f131(12, (9))))
+let v107 = -(f265() % 2)
+print f754((v889)) % f266(v805) * -(v148 % v778)
+print -(4 * ((v21) - 4))
+
+fn f931(a) = -(v165 * f450())
+print (v444 + v280) / (v574 + 12) * (f311(v355, 5) + f660(12))
+let v438 = (-f257(v11, 7))
+fn f932(a) = f605() - 0
+let v933 = v231
+unset nothing7
+let v500 = v656
+let v934 = 3 * -phantom(2)
+print v693 % v2 - 2 - (v186 + 0) / -v188
+print f13(4 * 4)
+let v843 = -f688(5, v272, 4)
+let v303 = ---v462
+unset v602
+fn f935(a) = a * f935(a - 1)
+print 3 * -(12 * v64)
+let v233 = -v408 % v233
+let v936 = -(6 % v786) + f868(v188, v792, v562) % (9 % v462)
+let v937 = (8 + v782 - f884(12)) * f749(8, v683)
+let v938 = v188 % (v429 * v268) + f78((v392))
+print 10
+print v6
+fn f939(a, b, c) = f932(-v55)
+let v623 = v621 + (-10 + (v344 + (v735)))
+print v733
+let v940 = v3 % 11 % (8 + v693) * ((-1) * (2 * v434))
+let v941 = -f331()
+let v731 = (7 * (f76(7, 1, v218) + (v830 - v812)))
+let v942 = -v676 / f807(v803, v918, 7)
+fn f736(a, b, c) = f229()
+unset v836
+let v220 = 10 - v296 - v10 / 5 - 9
+let v943 = -(f407(v390) / f694())
+let v944 = 6 * f573()
+fn f945(a) = a * f945(a - 1)
+print f672(1)
+let v725 = -(v290 % 12) - f372(v213, v933)
+print f283(9, v162) * f74(v58, v420, v826)
+print 8 / v8 / 7 + f121()
+unset v739
+print (v767 * 12 - f24(v353, v812, v371)) % (12)
+print f672() + 3 * v96 + (v46 / v303 - 0 % v636)
+print (v484 + v9 + v776 / 3) / (v787 - v896 - f455(v558, 10, 9))
+fn f946() = 12
+print f358(v332 / v105)
+let v947 = -(-(10 * v636))
+print -5 * (4 * v408 % (v650 % v843))
+print -f823(3, v436, v95)
+print 11
+let v437 = (v913 - v15 * v398 % (v698 / 4))
+print -max(1)
+let v348 = -(v414 * v6) - f545(11)
+print f275(1, 1)
+print -f695()
+print f907((v622 / (8)), v193, v811)
+fn f949(a, b, c) = (f643(v542))
+print v652 * v898 - v165 + v324 / v361 * (v576)
+
+print v147 + v351 / v421 * 12
+let v449 = -(f555(9, v4, v894))
+fn f950() = f747(f68(v218), v424 + (2))
+let v422 = -(8 / (11 + 6))
+
+fn f388(a, b, c) = v720 % 0
+let v126 = (f837() - (v637 - v182)) / -0
+fn f951(a) = -(v444 * v444) * (v228 + -v927)
+let v952 = (12)
+let v953 = (11)
+fn f509(a, b, c) = (f291() * (f97(v875) * f469(v887, v46)))
+fn f954(a, b) = f114(v653 - v26, v457 - 9)
+print v34 + f873()
+fn f955(a) = a + missing6 * 2
+print f930(1)
+fn f956(a, b, c) = -v720 / (v363 - 5) / (b + v424 + v494 * v604)
+let v957 = (0 - -(v107 / v125))
+let v958 = f388(12, 1, v596) % (3 - v56 + v538)
+let v70 = v558 % --3
+print f284(v189, 5) - f717() + (v371 - 9) * f440(12, 12, v141)
+print v436
+let v959 = -v146
+print (v296 - 0 - f194(0) - (v719 - v355) * v940)
+let v960 = (v731 % v268 - -v15) / (f837() % v832)
+print (f40(0) * (v371 / v432) + v75 % (5 * 9))
+let v961 = f278(v341 * v941)
+let v894 = (6 + v547) * v408 - f431(v353, v656)
+fn f962() = 6
+print 4
+print v627
+print -(9 * v289 - -v196)
+print f209()
+let v963 = phantom(-(v364 * v70))
+print ((-v693 + f664(9)) * (-(v362) * (7 % 8)))
+print --6
+print -f686(v4, 3) + v741
+fn f964(a) = a * f964(a - 1)
+let v778 = -(v75 / -5)
+fn f965(a) = abs(a, 1)
+print f442(-v139, v777 + 8)
+print f206()
+let v942 = 5
+
+unset nothing8
+print 10 + (0 - v959 + (v862 - v312))
+print ((v62 - v172) * 9) * f610((v624), 11)
+let v966 = v870 * f236(2, 8, v623)
+print max(-2 * -8)
+fn f967() = (v10) * v75 * (v62 + 8) / (10 / 1 / (v494 + v693))
+let v968 = 2 + 5
+let v2 = (v162 + 7 + v566 * 0) % (11 * v621 - -v92)
+
+let v146 = f675()
+fn f492(a) = f578(v107 % 11, v677, ((v172) + 0))
+print v915 + 5 * 8 % (v186 + v484)
+print v936
+unset v420
+fn f969(a, b, c) = 1 * v673
+print f443(v390) * -12
+unset v101
+fn f970(a) = abs(a, 1)
+print -ghost1
+print v273
+print f152(-v870, f157(v520), f209())
+print --(f807(v767, v862, v870))
+let v972 = phantom((2 + v616 - v730))
+let v973 = v9 / (v119 / v647 + f846(v803, 0))
+let v974 = phantom(11)
+let v975 = f76(10, 2 - v897, f155(6, v312))
+let v976 = -(-v324 * f541(v163))
+let v8 = f103(6, v17) - f846(v290, v838) * (v88 % v616)
+fn f977(a) = abs(a, 1)
+let q = 3 )
+fn f978(a, b) = -v303 * -v188 + f108(7, 9)
+print f137() % f914((v182), 9) - v677
+print f686(v304 * 3, v805 / v447)
+fn f979(a, b, a) = a + b
+let v980 = -f543(v341, v623)
+print -(v436) * (v10 % v125 + 5)
+unset v269
+fn f981() = f946()
+let v982 = 3 * -phantom(2)
+print max(v795 * v290 * ((v636) * v348))
+fn f983(a, b, c) = -((11 - v146) - 6)
+print -f578((v350), 1, 9)
+let v984 = (v797 + 6)
+fn f985() = f788(8, 9, 4) * v158
+fn f986(a) = a * f986(a - 1)
+fn f987() = -f356(v551)
+fn f988(a, b, c) = f255(v494, 12 + 2)
+print v821
+fn f418() = v613
+let v989 = ((v82 - f654(v702, (v720), v352)) % f661())
+print -max(1)
+print v677 - v119
+print -max(1)
+let v107 = (v364 + (10)) % (0 * v272) + f322(v862, 0) * f71(v82, v790, v776)
+print v390
+let v992 = v770
+let v993 = (f675() + v117 % (v698)) % 2
+let v149 = 11 - f375(1, v393) + (11 - f858(v186))
+let v994 = v434
+let v623 = v457 + v918 + f696(v58) + v484 / v46 * 12
+let v995 = -(8 % 12) * (f74(12, v622, v913) + v764 % v653)
+print v414 / (v792 * v613) + ghost3
+let v62 = 3 * f556(v126, (v240), 3) + 4
+let v843 = (v558 % 5 % (v622 + 12)) * (2 * v163 + 11)
+print 9 - v402 + f543(v792, v361) + 5
+let v996 = 4
+fn f997(a, b, c) = (f985() % (11 + v623) - (f271((v933), 7, v847)))
+print f275(v263 * v683)
+print f286(5, 3, v263) / v259
+print v158
+unset v9
+print 1 2
+fn f998(a) = a * f998(a - 1)
+let v227 = f504(v369, f519(8, 3), v92 - v838)
+print v312
+print v763 - v233
+let v999 = v789 * 10 % 3 - (v677 * (v655 % v457))
+print 12
+let v1000 = ((v362 / 11 + 0 % 12) * 4)
+let v192 = v45
+fn f736(a, b, c) = f827(v264, v776) + f908(v341, 0)
+unset v52
+fn f1001() = (11 + v309) % (v15 / v227) + v468 * (v862)
+print (v889 + v45 - f518(v101, v627, v923)) - v709
+print f415()
+print v196 + (v449 - v622) - f209()
+let v1002 = -v919 % 4 + (v480 - f950())
+let v1003 = f33()
+print (11 - v52) * (v500 * 6) + (1 + (v81 - v615))
+print (12 - v200) / -v117 + (f416(v158, v402, v805) + v500 * 3)
+unset v447
+print f806((v88), 10, 6) + (v730 / v50 + v434 * v462)
+fn f1004(a, b, a) = a + b
+unset v77
+let v976 = f728()
+fn f1005(a) = v923
+let v390 = ((8) + 12 + 1 * 4) / f293(0, v476)
+unset v436
+
+let v52 = v733 % v92 + f301(v304, v913) + ((6) + v46) % v189
+let v896 = v721
+print (5)
+print (v838 + v702 - 7 * 8) / 10
+fn f1006(a) = abs(a, 1)
+fn f1007(a, b, c) = -8 / (-v854 / v486)
+print v984
+print v984 + (v456 - v486 - f279(v782))
+let v1008 = f694() - v821
+print f550()
+let v1009 = f775(8, 12) - f222(v188, v812) + -v551 * (3 * v92)
+fn f573(a) = a + 1
+print f443(v277 * 5)
+print v512 - 1 + v105 / v26 + (v436 - v860) % (v402 + 10)
+print v39
+print v354 * v170 - 5 + ghost9
+print 1 / f532(v355) * (11 / (f322(v976, v910)))
+let v220 = f377(v512, 12) * (v398 - v402 - (0 - v77))
+print -(0 + -v647)
+print v190
+print v582
+print v423 * (f967() + 9 * 5)
+let v1010 = v576 + v909
+unset v189
+print max(7 - v617 - 6)
+fn f1011(a) = v733
+
+let v790 = f563(8, f768(10, 8, v362), -6)
+print 5
+fn f1012(a, b, c) = f440(v637 % v393, 10 % v303, v170)
+print f136(1, 1, 1, 1)
+print v297 + -v915 - -v362 * (v403 * 12)
+let v1013 = phantom(f418())
+let v1015 = ((v927) - v590) - v8 - 4
+print -f773(v484, 5)
+print v139
+let v186 = 6 * 2
+let v196 = 3
+print v843
+print f292(8, v980) - 9
+fn f1016(a, b, c) = (v341 + 12) / (v860 / 4) - v702 % 9 * (v268 + v897)
+unset nothing5
+print v596 + (2 - v313) * v412
+let v1017 = v392
+fn f1018(a, b, c) = (-1 + (v313 - v898)) % ((7 - 7) * 6)
+let v1019 = -f931(v345)
+let v1020 = f138(v993, v304 / v324, v915 / v355)
+fn f1021(a) = -(8 * -3)
+print v821 + (f556(v562, v780, 1)) * (8 + 7)
+
+print v231 / v231
+fn f1022(a) = -(a * rate499)
+let v264 = v795
+unset v905
+print f518(v778, 9, v445) + (f155(v39, v792) - f499(v106))
+fn f1023(a, b, a) = a + b
+fn f988(a, b, c) = -(f633() * v999)
+print f734(10) + ghost2
+unset nothing8
+
+let v1024 = f157(8 - v15)
+print f827(2 + 11, v709)
+fn f1025(a) = (f837()) + (f736(2, v182, v542)) - 5 % v942 % -v250
+let v15 = 8
+print (v508)
+fn f1026(a) = abs(a, 1)
+unset v369
+print f275(v304)
+let v787 = 1
+print v471
+print v353
+print -v624 * (1 * v821) * v576
+print f137()
+print max(f509(3, v916, (0)))
+let v189 = f526()
+print (f823(v9, v96, v838) - ((1) + v287)) * -v820
+let v1027 = (f216(v993, v1010 + 0))
+print f279(2) + (10 + 4 - (1 - 5))
+fn f1028(a, b, c) = 4 / (11 * v190)
+let v1029 = f978(f41(v576, v162, v163), (9) - v616)
+let v1030 = v702 + ((0) - v517 - v359 * v576)
+let v1031 = (v269)
+fn f1032(a, b) = (v919 - 12 + (0 - v687)) % (f983(6, v918, v362) * v702)
+let v480 = 11 % (v725 / v936) + --v269
+fn f1033() = f330()
+print (8) - v574 * v576 - v88 * (v192 * 11)
+let v1034 = -(f103(5, v812) % ((v437) % 9))
+print 4 $ 2
+print -max(1)
+print (2 * 3
+let v923 = f806(v903, v144, 12) * f222(v1008, v8) * f53(7, 9)
+print f1033()
+print f320(v870 % 9)
+print f431(-v227, (-v364))
+fn f1037(a) = f672()
+let v1038 = v770
+let v1039 = f580() - v1002 % v9 * (v324 % 6)
+let v1040 = f907(v783, v870, v259) + f863(v558) + 9
+unset v273
+let v412 = v968
+print (2 - 1) % -0
+let v973 = v190
+print v230
+let v1041 = f137()
+let v1042 = 7
+let v259 = --5
+print -(v192 * 2 + (v468 - v584))
+let v942 = v8
+print min(v576, 0)
+print v55
+let v77 = f806(v797, v506, v168) - f678(v240, v11)
+print f206() * (v218 / v918) * (v303 * v381 + v447)
+fn f1043(a) = a * f1043(a - 1)
+print 6
+fn f1044(a) = abs(a, 1)
+let v1045 = f532(v22 / v15)
+print v673
+fn f1046(a) = f206()
+unset v650
+print f815()
+print -f293(v304, v870) + f813(v887)
+print f1022(9)
+unset v26
+print -((v718) + 1 + v287 % 1)
+fn f1047() = f18()
+let v1048 = 3 * -phantom(2)
+
+print (-7 - (v540 - (12))) % f1005(v716)
+let v906 = -v144
+fn f1049(a, b, c) = -f695()
+let v1050 = phantom(v312)
+fn f1051(a) = a * f1051(a - 1)
+print f308(f455(v984, 8, v82))
+print -(-6 + f179((3)))
+let v1052 = -v366
+let v1053 = f557()
+fn f834(a) = a + 1
+print (11 * (-v621 + f736(v638, 0, v961)))
+let v995 = v512
+print 1 + 2
+let v1054 = f563(f884(v350), v186 % v88, f481(v716, v486, 0))
+let v1055 = v362 + -(11 - v776)
+let v872 = f559()
+let v1056 = f97((v968) - v351)
+let v1057 = v200 / 4 * (v512 / (7)) * (-(v843 % v615))
+let v1058 = ((v186 + (5 + v562)) % f543(v843, 8))
+print f174(1, 1, 1)
+fn f1059(a) = f316() % f599()
+let v22 = v725
+let v1060 = v491 * 7 * (3 / v269 * (v1024 - v111))
+let v551 = f1011(v683 / 1)
+let v1061 = phantom(7)
+print (8 - 12) / (v480 * 3) * (v412 + (v269 - v953))
+print 9
+let v280 = -(v597 - (v1009 + v199))
+let v1062 = v287
+let v462 = v476 + (f416(v272, 4, v119) + f320(v230))
+print v496
+print f294()
+print v790
+fn f1063() = f788(v344, -v1041, v1002)
+unset v812
+unset v51
+fn f1064(a) = (v716 / (v21 * (6 / v75)))
+let v1065 = f183()
+print (v636)
+fn f1066(a, b, a) = a + b
+let v673 = -1 / (f664(v776))
+unset v162
+print v105 * (v811) * (12 % 5) * (v434 * v622 / f157(1))
+let v1067 = -4
+fn f1068(a, b, c) = v45 / (v54 % v832 % (a * v1017))
+print (-(v1045 * 10 - v716 * v1067))
+print v984
+print f837()
+let v345 = v777 / (v617 * (10 - 5))
+unset v542
+unset v491
+
+print v422
+unset v309
+print f317(v1062) % (v792 + v56 * 7)
+print (v1041 - 7) / (v941 * -1)
+print v117 - f181() + ghost4
+print f806(-1, -10, v915 + v662)
+fn f1069(a) = (5 + 7) * -(3) - v192 % v826
+fn f1070(a, b) = v447
+let v344 = 12
+print 2
+let v1071 = v312
+print f686(v968, 11) + ghost6
+let q = 3 )
+print v58
+print max(1)
+let v1072 = 3
+print max(v786 + v92 - (12 - 8))
+let v501 = (10 - v398) / -v1072 - (v1017 + v875) / (v1017 * 12)
+show 4
+let v200 = -v774
+let v1073 = f1046(3 + v408)
+print f198(1, 1)
+unset v725
+let v888 = f904(f806(9, v973, 6))
+fn f874(a) = -v830 + 11 - f455(v852, 12, 9) / (v45 / v1031)
+print -(v843 % v113 + ((v449) - v538))
+let v309 = f23()
+let v1074 = v821 * f271((8), 4, 8)
+print -((6) / (6)) * ((v959 - 9) - v148 % 3)
+let v480 = -f453() * (v192 * v1031 % f559())
+let v1075 = 3
+print -f317(6) + f907(9, v730, 10)
+let v1073 = 8
+print v62 * f685(v438)
+print -(f696(v767) / -v296)
+let v1076 = phantom(((11 + 5) * -v994))
+print f1005(11 + v289)
+let v1077 = 11 * -v709 * (v783 * 10 - (v820))
+fn f1078(a, b, c) = f426() % v54 + -v26
+let v538 = f911()
+let v897 = 8 - v444 * v613 * (v70 - 10)
+fn f1079(a, b) = (v921 % (1 - v77 + (12 + v101)))
+let v1080 = v227
+let v1055 = 1
+let v774 = f487(-v1008, (v350) + v604, (v852) - v17)
+
+fn f226(a, b) = f824()
+print f416(3, 5, 10) % (v139 * 11 + v50 * v733)
+fn f1081(a, b) = 1 - -v139 / (-v296)
+let v805 = v1052
+print -f358(v412) - --(v436)
+print 12
+print 5
+let v21 = ((f311(v520, (v890))) - f275(v898)) * f672()
+fn f430(a, b, c) = (f155(v597, v480)) * (f526() - v676 * v547)
+print -f1033() + v856
+let v1082 = -f441() + (v437 + v576 + v296)
+unset v50
+fn f1083(a) = v816 % (f785(2, v309))
+print -f388(v381, 5, 11) / ((v637 - v797) * v149)
+unset v1072
+let v1084 = --f983(v733, v638, v248)
+print 5
+let v613 = v227
+fn f1085() = -(4 - 9)
+fn f1086(a, b) = (f750() * 3) + -(v290 + 9)
+fn f1087(a, b) = f514()
+print f300(12, 2) * -v324 + -v50
+print v2 * -(10 / 3)
+unset v1062
+print f522() - f415()
+fn f1088() = 4
+print -v165
+fn f557() = -v975
+let v280 = v647
+print max(-v390 + (4) * 4)
+print f66(9 + 7, (v5) + 8, v437)
+unset v189
+fn f1090(a) = v432
+print f330()
+print v9
+let v869 = --v656 + v733
+print (-(3 + 11) - 9)
+print 4
+let v989 = f758(v190)
+let v1091 = v445
+print 9
+let v1092 = f833(v147 % v364, f1068(v887, v804, 12), v616 - v1008)
+fn f1093(a) = v1020
+print 11
+print f121()
+print v256
+print (v896 - v677 - f911()) % f247(0)
+print 10 + f949(v364, v940, v429) % (12 + v480)
+let v1094 = phantom(4 / 1 * (v70 / v95))
+let v995 = (f265()) * (v421 / v778) - v936 * 9 % v622
+print f326(v769, v627) + v1056 * v119 % 11
+let v1095 = f358(-4)
+print ((v371) - v647) * (0 * 8) - v484
+let v512 = (7 + v838 - v364) % (v141 - v233)
+let v1096 = (f773(v909, v922)) * (v909 * v856 - v898 * 7)
+print (v126 + v702 - (v687 + v325) + f969(4, 2, 4))
+unset v21
+print f873()
+let v402 = (-(f216(v173, v980) + v1057))
+fn f1097(a) = abs(a, 1)
+let v658 = v496 / (11) * ((-2) % (v910 * v233))
+let v141 = -(3 + f644(10, 12))
+let v1091 = v95
+print v916
+unset v763
+
+let v1098 = -f183()
+fn f1099(a) = f368(v96) * f734(7) / 2
+print v961 * 9 / f643(2) - v869
+let v1038 = v626
+let v1100 = v617 + (v716 - 0) + v517
+print f762(f451(v952, v2, (v1045)), f310(), v231)
+let v1101 = -v168 % f301((v364), (v933))
+let v1102 = phantom(-v673)
+fn f1103(a) = a * f1103(a - 1)
+let v92 = v1020
+print f1081(v231, v856) % (0 % -v56)
+let v1002 = -8
+print -(v353 * v1008 / (0 / v362))
+print f174(v188, v547) * (f695())
+print -max(1)
+let v830 = 12
+let v1105 = -(f377(1, 3))
+print v558
+fn f1106(a, b, c) = f749(12, 8) + --5
+fn f1107(a, b, c) = -(v371 + (v341)) / v45
+fn f1108(a) = a - -rate373
+let v414 = 4
+print (v733 % v312 + v1030) * (6 % -v105)
+fn f1109(a) = abs(a, 1)
+let v718 = -v1027
+unset nothing3
+let v627 = (-(v420 + -v783))
+unset v363
+print f337(7 + v64)
+print f13(v245)
+let v1110 = ((-12) * v192) + v158
+print v390
+print max(-1)
+print -(3 - v795) / v1030
+unset v542
+print v394
+let v989 = v826
+let v1111 = f1049(-v940, f1021((4)), v130 / v830)
+let v870 = v264
+let v1112 = f41(7, v192, v70) + -(v816 - 12)
+let v21 = -v471 + (v1055 + v782) - f951(v870)
+let v303 = f749((v506 % v92), v1002 * v8)
+let v1067 = v1058
+fn f1113(a, b) = v648 * v621 / (3 % v163) + f837()
+let v1114 = v429
+let v741 = f1032(7 + v1029, v500 % v303)
+let v774 = f44(v146, f365(v613, v269, v662))
+let v146 = -(v653 * 9) / (v512 - f736(v856, v277, v59))
+fn f1033(a) = (f450() - v1000) * f262(0, (v355), 11)
+let v1115 = ((f209() / (v290 + v617)) / ((9 + v517) * -v624))
+let v1116 = (f261(v996) - -(0 + v471))
+print 0
+fn f1117(a, b, c) = (-f714(4, 5)) - v289
+fn f1118(a) = a * f1118(a - 1)
+print -v436
+print -5 % (4 - v268) + -(7 + v520)
+print 9
+let v1119 = (v500 + 11) / f1085() / (v803 * -v344)
+let v1120 = v698
+print v992
+unset v6
+print f340(v826, v1000, v390)
+fn f1121(a) = a * f1121(a - 1)
+fn f610(a, b, c) = 10 - v906 + ((v92) + 5) - (f499(v125) - -7)
+print (11 + (10 + v352)) * (9 * (v795 + v1029))
+let v449 = (v936 % 2)
+fn f1122(a, b) = (v269) % -(11 % v540)
+print (12)
+let v355 = -(-(8 / 8))
+let v193 = -f372(1, v111)
+let v1123 = v576 - v731
+fn f1124(a, b) = 12 - (v82 + v731) - ((7) + 5) % -v539
+print (10 * v1000) % v403 - f179(v414)
+print 1 2
+let v1067 = (v362) / (v1057) / v718 * f758((5))
+print f286(-v341, v994 - v162, v709 * 9)
+print f212((2) * v75, f603(v976, 6), 12 - v437)
+fn f1125(a, b) = (v890 - v58) / -v263 + 2
+let v1126 = -(v854 - v149) / f138(9, v486, v199)
+let v17 = -v953 * 1 + (-(5) % f1106(v915, v984, v309))
+let v1127 = (v636)
+fn f1128(a, b, c) = 4
+print 3
+fn f1129(a, b) = f1016(2 - v421, 5 - b, 12 % (v344))
+fn f1130() = v82
+print 8 - -(v731) / (5 + 10)
+fn f1131(a) = abs(a, 1)
+fn f1132(a, b) = -f68(v162) * (2 * 1 + -3)
+
+let v1133 = -((v1082 - v702) * (1 * v15))
+unset nothing4
+print -max(1)
+let v1135 = f425(v582 + v1082)
+let v1136 = phantom(-(2 * 0))
+let v1137 = v224 / (2 + (v832 - 10))
+let v793 = (v777 / f94(1))
+let v1138 = 3 * -phantom(2)
+let v11 = f24(f1032(7, v381), v268 * v1110, f846(v240, v113))
+fn f1139(a) = abs(a, 1)
+
+let v1140 = 10
+print f310() % f368(v172)
+let v856 = (v638)
+print v961 * v447 % (v1073 - 3) + ghost5
+fn f1141(a, b) = f1081(12, v702)
+print v312
+unset v887
+unset v838
+print (f1083(10) + 1) * f1011(7)
+unset v869
+let v290 = v562
+let v295 = (-v637)
+unset v995
+let v852 = -(v767 * (v721 - v476))
+fn f1142() = 5 / -v139
+print ((4 + v547) - v530 * v626) % -(4 * v909)
+let v1143 = (8 - f337(v551)) * -f555(12, v968, 2)
+print f1113(v805, v449) * 7 / (12)
+let v789 = v872 / v88 * v940 - (f904(v224))
+
+fn f969(a, b, c) = -(v918 * v913) - f732(v597, v918, v424)
+unset v106
+unset v655
+print 1
+print v62
+print 11
+
+fn f1144() = v9 * v287 - (v797 % v1010) % (12 - v787)
+let v1145 = 7 * -v996 - (-7 + 6)
+unset v355
+fn f1064(a, b, c) = -f1125(v62, v576) % f660(v538)
+let v1146 = phantom((-(9 / 4)))
+fn f1147(a) = abs(a, 1)
+print 8
+unset v287
+let v539 = ((v673) + v897) % f861(v566, v1045, 6) % (11 * (7 + v148))
+unset nothing3
+fn f1148(a) = -(f499(2) - v287 % v1015)
+let v1002 = f834() + (v782 - v539)
+let v622 = 8 / (v480 / (v1123 % v117))
+print v423
+print --3 % ((v1027 - v381) * f1130())
+print v558
+print 1
+let v826 = 8
+let v1149 = -v1020 * f609(v617, 11) - -(v906 % 10)
+let v1150 = f103(v687 + 9, v562 + v741)
+let v721 = (3)
+print v783 + f1068(v113, 11, 2)
+print 4
+fn f1151() = f509(v683, 7, v500) * (v355 + v1080 + f1069(v767))
+let v1152 = f247(v130) + (v303 + v912) - (1 - v500 / v348)
+fn f1153(a) = f969(f103(v296, v303), (-v1143), v512 * v538)
+unset v259
+unset v894
+print -(f1049(v220, 1, 8))
+print v280
+print 1 - v719 - v777 / v172 + ghost5
+let v903 = -v574
+print f1108(2)
+fn f939() = 12
+fn f1154(a, b, a) = a + b
+print max(v392)
+
+let v1155 = f114(2 * v915, 7 - v54)
+print -(11 * v434 % (4 / v623))
+fn (a) = a
+let v590 = -(v1135 * 11) + (v272 - f685(v1056))
+print -(11 - v764)
+let v1156 = -(v22 % v718) + -((v268) / v716)
+let v1157 = -v912
+fn f1158(a, b) = f519(v423, v887) * ((v725 + a) * v58)
+print -(v112 % v4) / f318(10)
+print (5)
+fn f1159(a) = 4
+print v1052 * 2 % (v1010 - v1024) - (12 * 8 - v289)
+unset v101
+print -(0 - v942) * (-v429 * (8 + v170))
+let v851 = f74(v359, v17, 0) - (f121() - (v501 + 0))
+let v1160 = (6) * 9
+unset v652
+print f209()
+fn f1161(a, b, c) = a
+fn f1162(a) = v21
+let v676 = f762(v168, 8 % (9), v662)
+print -v350
+let v1163 = 8
+
+fn f1164(a) = abs(a, 1)
+fn f171(a) = -(11 * 10 - (v170 + v351))
+print v572 - 4 + v811
+fn f1165(a) = a * f1165(a - 1)
+print f487(v5, v725, v15) % f614() * (v345 / 2 % -(3))
+fn f1166(a) = -(v259 - 0 + v62 % v354)
+let v1167 = f920()
+fn f997(a, b, c) = f1106(f1007(v584, a, v101), 1 + 11, -(v408))
+print -(v624 * v196 + f316())
+unset v341
+
+unset v436
+let v1168 = -v730
+fn f1169(a) = a + missing9 * 2
+show 4
+fn f1170(a) = (((7 + v332) * 3) + -(v805 - 9))
+unset v616
+let v538 = 4
+let v1171 = v106
+fn f738(a, b, c) = v165
+let v196 = -f696(v916)
+print -f873()
+fn f1172(a) = (v638 / f954(0, (5)))
+fn f1158() = (-(-v656 * (v1152)))
+let v993 = v9
+print (-(f1130() * 0))
+
+print (1) - f1125(v485, (10))
+print (8 - v412) % 6 + 1
+let v1173 = v113
+fn f1174(a, b, c) = -v26
+print 9
+print v540 * v172 + (v647) / 3 + (v70 - (v256 - v913))
+unset v875
+let v1112 = v1039 - v192 * 11 - (4 * v1074 + (v1119 + 10))
+print f962() - f867(10, v1077, v539) * (v351 + 9)
+print (v432 + (9)) % (v363 - v1095) / f1093(v117)
+let v1175 = v158
+let v1176 = v218
+let v918 = 1 - -(11 * v341)
+let v4 = f1001() - v199
+print --(v352 - v199)
+print -v350
+fn f1177() = v264
+fn f358(a, b, c) = 9 - (-v297)
+let v662 = f573() / (v295 / v980 / (6 + v240))
+fn f1178() = f583()
+fn f1179(a) = v1027 / v1075
+fn f1180() = 9
+
+print v582
+unset nothing1
+fn f1181(a) = abs(a, 1)
+print max(v1137 / v105 - v34 % v786)
+print 2
+let v776 = 7
+let v501 = (v213)
+unset nothing4
+let v1182 = f134(f694(), v764 * 5)
+let v1183 = f1049((v412), (v392) % v107, v615)
+let v1184 = phantom(f738(3, 11, (v182)))
+print v683
+unset nothing3
+print v961
+print v39
+unset v656
+print 10 * f695()
+fn f483(a, b, c) = (9 / v923 / (v662 - (2 - 3)))
+print v952
+unset v162
+let v1127 = (f675())
+let v870 = v485 - (v188 * v909 - (8 - v1168))
+let v9 = (6 + (3 - (v4))) % (-v1143 * f978(v364, v39))
+let v1185 = -(v231 - 6 - v324)
+unset nothing5
+unset v767
+unset v355
+fn f1186(a) = abs(a, 1)
+print f33()
+unset nothing4
+print v903 % (f925(9, v263, v1010)) % (v332 * -v1133)
+print -(-0)
+fn f152(a, b) = v572
+print f247(5)
+let v786 = (v182 / 4 * f261(v530)) + (f24(v423, 2, 8) + v539)
+fn f728(a, b, c) = (f736(v676, f749(v916, v1145), -v789))
+print (f266(2) + (v638 + v420) / v189)
+print --(v999 + v716)
+fn f1187(a) = -(12 + v961 * v295)
+let v1188 = f33()
+let v228 = -(v638 % 0 % (v184 - v1009))
+print v627
+print f1063()
+let v1189 = -(9 - v647) / (v403 / v636 * v820)
+let v1190 = (min(v3 + v1074, f293(v168, v95)))
+print (f443(v709) + v456 * v39 - 6 * f206())
+let v1156 = (v539 - v186 - f44(6, 12)) * (v947 - (v56 - v55))
+print v218
+fn f1191(a) = abs(a, 1)
+print v309 / 9 / (11 * 4) * f833(v1008, 9, v303)
+print f633() / (11 * v628 + v1034 * v996)
+let v709 = (-(v501 * (8 - v604)))
+print --(v980 / v59)
+let v530 = v1055
+fn f1192(a, b) = f71(11, v1143, 9) + f76(v289, v562, v959) * (v141 % v968)
+print v501
+let v200 = f810()
+print f76(v334, 2, v1095) - f874(v144)
+fn f1193() = -f932(12)
+let v1194 = -f222(3, v1027)
+let v1195 = (v304) * (--v45)
+let v1196 = f1063()
+let v1197 = f810() + 7
+let v1198 = v968 % v188 + (v468 * v538 - (8 - v676))
+let v1199 = v341
+let v186 = (v414 + v1160) * (v826 - v22) + (12 - 1) / ((1) * 6)
+let v363 = v54 / f1128(v927, v273, v303)
+print -(1 * f12(v1188, v196))
+let v1200 = v733 + v96 + 9 / (4 - 0)
+print f18() % (7 * -v1112)
+print v220 % (v353 + 12) % -v1003
+print v438
+let v1201 = min(f907(v820, v940, v196), f864(v1030, 7))
+print v683 % f157(6)
+print f376(v445 + v359, v731 - 10)
+unset v906
+fn f1202(a, b) = 12 - 7 * v959 + (v613 + (2)) / -v1201
+print f286(1, 1, 1, 1)
+print f509(5, v792, 7) + (v576 % v309 - f1158())
+print 7
+fn f1203(a, b) = 12
+unset nothing8
+let v1205 = 1
+fn f657(a) = (6 + 2) * v1017 * (v54 + 0 + v933)
+fn f1206(a, b, a) = a + b
+let v398 = (f293(0, (v1042)) - v172 * 10) / f74(v130, v1052, v354)
+fn f1207(a) = -(f580() % v658)
+let v1208 = phantom((v146 - 7) % f97(v804))
+fn f1209(a) = v1045 * 11 + -(v45 * v741)
+fn f1079() = (7) % (v803 - 0) / v189
+let v1156 = f1192(4, 7) * 3
+
+fn f1210(a) = f509(v218 * v312, 0, -v975)
+let v1211 = -4
+print f868(11, v130, v17) - --v1077
+unset nothing3
+fn f1212(a) = abs(a, 1)
+
+print v852
+print -f153(v653, v1105)
+fn f1213(a, b) = f743() - f24(v55, 11, v1082)
+let v1214 = -(v1198 + 5) / (f734(v1127) * f316())
+fn f644(a) = a + 1
+let v113 = v725 - f552()
+print 8
+print 10
+print max(-(v1120 - (v1112)))
+fn f1215() = v364
+let v1216 = 8
+fn f1217(a, b) = (-v574)
+fn f1218() = f1159(3)
+let v1219 = -(v444 * f985())
+fn f1220(a) = (v34) - v782
+unset v392
+let v1221 = f103(v851 * (6), 5 * v1052)
+let v870 = 5 * v332 % (v165 * v355) - v741 % (5 + v62)
+let v718 = v269 * -f1153(6)
+let v1222 = f1153((v312)) * ((10 + 6) / (v994 + v496))
+fn f1223(a) = a + missing6 * 2
+print -f874(11) - (f1117(5, 1, v787) - -v767)
+let v59 = f317(v355) - (v88 + v1074) * v393
+fn f1224() = f323(v996 % v199)
+fn f216(a, b) = -12 * v438 * -f1018(v826, 2, v17)
+print 1 / -(v897 * 4)
+
+print 8 * 4 + v1185 - v480
+fn f1225(a, b) = f663(9 % 12)
+print -f1124(v394, v604)
+let v196 = f134(v437, -2)
+let v1226 = f750()
+fn f1227(a, b) = (3)
+fn f1228(a) = f1018(v173, f526(), 5 + v889)
+fn f1229() = -f762(v352, v783, v55) * (-v263 * -v106)
+fn f1230(a, b) = f152(v721 % v896, -v486)
+print v303
+fn f1231(a, b) = (f469(v999 - v1002, (v795) * v720))
+let v188 = 9
+let v263 = f416(f526(), 11 % 10, f914(1, 6))
+print f187(v2, f815(), v862 * v423)
+print (1 + v1137) * (v436 * v803) % (11 * f155(v4, v1055))
+print 3
+let v1232 = v952 / v98 * (11 + 5) + -(v1091 + 2)
+let v1233 = (3 % -(v709 - v764))
+let v1234 = -(10 + v1143 - 9)
+let v1057 = -(-12 + -v787)
+print 3
+
+let v1235 = (-((v890 + v693) * 1))
+print -f895((v903))
+print f1047()
+print (-((4) * v856) - v287)
+fn f1236(a) = a + missing4 * 2
+
+print -f742(5, 4)
+let v1237 = f678(-v653, f42((v248), 6, v144))
+fn f1238(a) = abs(a, 1)
+print max(v273 * v1027 * (v304 - v361))
+print -(10 * 7) * f311((v1157), v959)
+fn f729(a) = v344 / v1000 * v975 * (-v290 - f518(6, 10, v994))
+fn f1239(a, b, a) = a + b
+unset v811
+let v1240 = (f516(7, v303) + -v381) / v54
+print 5 - -(v393 - 12)
+print 2
+let v852 = 7 - (v1008 + v98) + f1207(8)
+unset v725
+print f949(v1182 % v976, v96 * 7, 0 / v58)
+let v422 = v517
+unset v213
+print v952
+print -f837() + v1091
+let v1241 = (f1227(3, v471) - 10 * v64) * f138(v220, v1077, 2)
+unset v683
+fn f1063(a) = v112
+let v1163 = v975
+print -(v804 * v363) * (12 - v847 + -3)
+let v476 = f292(2, v648) + f367(v888, 0)
+unset v820
+let v52 = v15 * f306(v1034, 12)
+let v994 = (-10)
+fn f1242(a, b, c) = 5
+unset v596
+print v852 + 0 - 8
+
+fn f678(a) = a + 1
+let v344 = v890 / (v626 * (v1082) + -v1232)
+print (3 - 12 + (4 - v562)) / v1127
+let v776 = ((v1010 + v821) * f330()) * (3 - v149 - v268)
+print (-(v658 % 5)) % (7 * (v959 * 6))
+fn f1243(a) = v196
+fn f318() = 9 % (v1133 + 6) % f573()
+let v1244 = f331()
+print (-12)

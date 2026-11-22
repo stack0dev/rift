@@ -1,0 +1,117 @@
+module oracle
+import availability
+
+type FreeCase = record {
+  opens: Text
+  closes: Text
+  busy: Text
+  min: I64
+}
+
+function to_minutes(text: Text) -> I64 {
+  return int_or_zero(text_slice(text, 0, 2)) * 60 + int_or_zero(text_slice(text, 3, 5))
+}
+
+function int_or_zero(text: Text) -> I64 {
+  match int_of_text(text) {
+    Some(n) => return n
+    None => return 0
+  }
+}
+
+function intervals(text: Text) -> List<availability.Interval> {
+  match availability.parse_intervals(text) {
+    Ok(list) => return list
+    Err(_) => return []
+  }
+}
+
+function shown(result: Result<List<availability.Interval>, availability.AvailabilityError>) -> Text {
+  match result {
+    Ok(list) => return availability.format_intervals(list)
+    Err(error) => return "error: " + error.message
+  }
+}
+
+function refusal<T>(index: I64, result: Result<T, availability.AvailabilityError>) -> Text {
+  match result {
+    Ok(_) => return text_of_int(index) + ": accepted"
+    Err(_) => return text_of_int(index) + ": refused"
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  print("merge")
+  const merge_cases = [
+    "",
+    "09:00-10:00",
+    "09:00-10:00 10:00-11:00",
+    "09:00-10:00 10:01-11:00",
+    "09:00-12:00 09:30-10:00",
+    "09:00-12:00 09:30-10:00 11:00-12:30",
+    "13:00-14:00 09:00-10:00 09:30-11:00",
+    "09:00-17:00 10:00-11:00 12:00-13:00 16:00-16:30",
+    "09:00-10:00 09:00-10:00 09:00-10:00",
+    "08:00-08:30 08:30-09:00 09:00-09:30 12:00-12:01",
+    "10:00-11:00 09:00-12:00 08:00-09:30",
+    "00:00-24:00 05:00-06:00",
+  ]
+  for text in merge_cases {
+    const input = intervals(text)
+    const before = intervals(text)
+    const merged = availability.merge_busy(input)
+    const unchanged = if input == before { "" } else { " (input changed)" }
+    print("[" + text + "] -> " + shown(merged) + unchanged)
+  }
+
+  print("free")
+  const free_cases = [
+    FreeCase { opens: "08:00", closes: "18:00", busy: "", min: 30 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "09:00-12:00 09:30-10:00", min: 30 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "09:00-10:00 10:30-11:00", min: 30 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "09:00-10:00 10:30-11:00", min: 31 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "09:00-10:00 10:29-11:00", min: 30 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "19:00-21:00", min: 60 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "06:00-07:00 19:00-21:00", min: 60 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "07:00-09:00 17:00-19:00", min: 60 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "07:00-09:00 17:00-19:00 20:00-21:00", min: 1 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "06:00-08:00 18:00-20:00", min: 600 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "06:00-08:00 18:00-20:00", min: 601 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "07:00-19:00", min: 1 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "08:00-18:00", min: 1 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "08:00-17:59", min: 1 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "08:01-18:00", min: 1 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "17:30-17:45 18:30-19:00 19:00-20:00", min: 15 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "05:00-06:00 06:30-07:00 08:30-09:00", min: 30 },
+    FreeCase { opens: "08:00", closes: "18:00", busy: "07:00-10:00 06:00-08:30 12:00-13:00 12:30-12:45", min: 120 },
+    FreeCase { opens: "00:00", closes: "24:00", busy: "00:00-00:01 23:59-24:00", min: 1 },
+    FreeCase { opens: "09:00", closes: "09:30", busy: "", min: 30 },
+    FreeCase { opens: "09:00", closes: "09:30", busy: "", min: 31 },
+    FreeCase { opens: "12:00", closes: "13:00", busy: "13:00-14:00 11:00-12:00 12:20-12:40", min: 20 },
+  ]
+  for c in free_cases {
+    const room = availability.Room { name: "r", opens_at: to_minutes(c.opens), closes_at: to_minutes(c.closes), busy: intervals(c.busy) }
+    const before = availability.Room { name: "r", opens_at: to_minutes(c.opens), closes_at: to_minutes(c.closes), busy: intervals(c.busy) }
+    const slots = availability.free_slots(room, c.min)
+    const fit = match availability.first_fit(room, c.min) {
+      Ok(Some(minutes)) => availability.format_time(minutes)
+      Ok(None) => "none"
+      Err(error) => "error: " + error.message
+    }
+    const total = match availability.total_free_minutes(room) {
+      Ok(minutes) => text_of_int(minutes)
+      Err(error) => "error: " + error.message
+    }
+    const unchanged = if room == before { "" } else { " (input changed)" }
+    print(c.opens + "-" + c.closes + " [" + c.busy + "] min " + text_of_int(c.min) + ": " + shown(slots) + " | first " + fit + " | total " + total + unchanged)
+  }
+
+  print("invalid")
+  print(refusal<List<availability.Interval>>(1, availability.merge_busy([availability.Interval { start: 600, end: 600 }])))
+  print(refusal<List<availability.Interval>>(2, availability.merge_busy([availability.Interval { start: 700, end: 600 }])))
+  print(refusal<List<availability.Interval>>(3, availability.merge_busy([availability.Interval { start: -1, end: 600 }])))
+  print(refusal<List<availability.Interval>>(4, availability.free_slots(availability.Room { name: "r", opens_at: 600, closes_at: 600, busy: [] }, 30)))
+  print(refusal<List<availability.Interval>>(5, availability.free_slots(availability.Room { name: "r", opens_at: 480, closes_at: 600, busy: [] }, 0)))
+}

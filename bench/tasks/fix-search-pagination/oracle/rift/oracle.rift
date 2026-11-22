@@ -1,0 +1,113 @@
+module oracle
+import paginate
+
+function make_results(count: I64) -> List<paginate.SearchResult> {
+  var results: List<paginate.SearchResult> = []
+  for i in list_range(0, count) {
+    const id = ((i * 37) % count) + 1
+    results = list_push<paginate.SearchResult>(results, paginate.SearchResult { id: id, title: "T" + text_of_int(id), score: (id * 3) % 5 })
+  }
+  return results
+}
+
+function text_of_bool(value: Bool) -> Text {
+  return if value { "true" } else { "false" }
+}
+
+function join_ints(numbers: List<I64>, separator: Text) -> Text {
+  return text_join(list_map<I64, Text>(numbers, text_of_int), separator)
+}
+
+function ids_of(items: List<paginate.SearchResult>) -> Text {
+  return join_ints(list_map<paginate.SearchResult, I64>(items, fn(item: paginate.SearchResult) -> I64 { return item.id }), ",")
+}
+
+function rendered(count: I64, requested: I64, size: I64, link_width: I64) -> Text {
+  match paginate.paginate(make_results(count), requested, size) {
+    Ok(page) => {
+      match paginate.render_page(page, link_width) {
+        Ok(text) => return text
+        Err(error) => return "error: " + error.message
+      }
+    }
+    Err(error) => return "error: " + error.message
+  }
+}
+
+function refusal<T>(index: I64, result: Result<T, paginate.PageError>) -> Text {
+  match result {
+    Ok(_) => return text_of_int(index) + ": accepted"
+    Err(_) => return text_of_int(index) + ": refused"
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  print("countPages")
+  const count_cases = [[0, 10], [1, 10], [9, 10], [10, 10], [11, 10], [40, 10], [41, 10], [100, 100], [101, 100], [7, 1], [0, 1], [99, 100]]
+  for c in count_cases {
+    print(text_of_int(c[0]) + "/" + text_of_int(c[1]) + ": " + text_of_int(paginate.count_pages(c[0], c[1])))
+  }
+
+  print("pages")
+  const requests = [
+    [0, 1, 10], [0, 3, 10], [1, 1, 10], [1, 2, 1], [10, 1, 10], [10, 2, 10], [11, 2, 10], [40, 4, 10], [40, 5, 10],
+    [45, 5, 10], [45, 4, 10], [45, 99, 10], [41, 5, 10], [23, 3, 10], [7, 7, 1], [7, 8, 1], [100, 1, 100], [100, 2, 100],
+    [30, 2, 15], [31, 3, 15], [5, 1, 100],
+  ]
+  for r in requests {
+    const count = r[0]
+    const requested = r[1]
+    const size = r[2]
+    const input = make_results(count)
+    const before = make_results(count)
+    const result = paginate.paginate(input, requested, size)
+    const changed = if input == before { "" } else { " (input changed)" }
+    const head = text_of_int(count) + " results, page " + text_of_int(requested) + ", size " + text_of_int(size) + ": "
+    match result {
+      Ok(page) => {
+        print(head + "page " + text_of_int(page.page) + "/" + text_of_int(page.total_pages) + " " +
+          "first " + text_of_int(page.first) + " last " + text_of_int(page.last) + " prev " + text_of_bool(page.has_previous) + " next " + text_of_bool(page.has_next) + " " +
+          "\"" + paginate.summary(page) + "\" ids [" + ids_of(page.items) + "]" + changed)
+      }
+      Err(error) => print(head + "error: " + error.message + changed)
+    }
+  }
+
+  print("links")
+  const link_cases = [
+    [1, 1, 5], [1, 20, 5], [2, 20, 5], [3, 20, 5], [4, 20, 5], [10, 20, 5], [18, 20, 5], [19, 20, 5], [20, 20, 5],
+    [1, 3, 5], [3, 3, 5], [2, 3, 5], [5, 5, 5], [4, 5, 5], [6, 6, 5], [5, 6, 5], [1, 6, 5], [7, 9, 1], [9, 9, 3],
+    [8, 9, 3], [50, 100, 9], [98, 100, 9], [100, 100, 9], [3, 4, 7],
+  ]
+  for l in link_cases {
+    const links = match paginate.page_links(l[0], l[1], l[2]) {
+      Ok(numbers) => join_ints(numbers, " ")
+      Err(error) => "error: " + error.message
+    }
+    print("current " + text_of_int(l[0]) + " of " + text_of_int(l[1]) + ", width " + text_of_int(l[2]) + ": " + links)
+  }
+
+  print("render")
+  print(rendered(12, 2, 5, 3))
+  print(rendered(12, 3, 5, 3))
+  print(rendered(12, 3, 4, 3))
+  print(rendered(0, 1, 5, 3))
+  print(ids_of(paginate.order_results([
+    paginate.SearchResult { id: 3, title: "c", score: 1 },
+    paginate.SearchResult { id: 1, title: "a", score: 1 },
+    paginate.SearchResult { id: 2, title: "b", score: 2 },
+  ])))
+
+  print("invalid")
+  print(refusal<paginate.Page>(1, paginate.paginate([], 0, 10)))
+  print(refusal<paginate.Page>(2, paginate.paginate([], 1, 0)))
+  print(refusal<paginate.Page>(3, paginate.paginate([], 1, 101)))
+  // Case 4 in TypeScript is paginate([], 1.5, 10). A page number is an I64 in Rift, so
+  // the call cannot be written: the checker refuses it.
+  print("4: refused")
+  print(refusal<List<I64>>(5, paginate.page_links(1, 5, 4)))
+  print(refusal<List<I64>>(6, paginate.page_links(6, 5, 3)))
+  print(refusal<List<I64>>(7, paginate.page_links(0, 5, 3)))
+}

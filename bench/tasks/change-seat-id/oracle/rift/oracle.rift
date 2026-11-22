@@ -1,0 +1,188 @@
+module oracle
+import boxoffice
+import report
+import venue
+
+/// Always builds a new value.
+function s(label: Text) -> venue.SeatId {
+  const number = match int_of_text(text_slice(label, 1, text_length(label))) {
+    Some(n) => n
+    None => 0
+  }
+  return venue.SeatId { row: text_slice(label, 0, 1), number: number }
+}
+
+function ss(labels: Text) -> List<venue.SeatId> {
+  return list_map<Text, venue.SeatId>(list_filter<Text>(text_split(labels, " "), fn(label: Text) -> Bool { return label != "" }), s)
+}
+
+function labels(seats: List<venue.SeatId>) -> Text {
+  if list_length<venue.SeatId>(seats) == 0 {
+    return "-"
+  }
+  return text_join(list_map<venue.SeatId, Text>(seats, venue.format_seat), " ")
+}
+
+function labels_or_none(seats: Option<List<venue.SeatId>>) -> Text {
+  match seats {
+    Some(list) => return labels(list)
+    None => return "none"
+  }
+}
+
+function one_or_dash(seat: Option<venue.SeatId>) -> Text {
+  match seat {
+    Some(found) => return labels([found])
+    None => return "-"
+  }
+}
+
+function bool_text(value: Bool) -> Text {
+  return if value { "true" } else { "false" }
+}
+
+function booking_id(booking: Option<boxoffice.Booking>) -> Text {
+  match booking {
+    Some(found) => return found.id
+    None => return "-"
+  }
+}
+
+function book(office: boxoffice.BoxOffice, customer: Text, seat_labels: Text) -> boxoffice.BoxOffice
+effects { io }
+{
+  const outcome = boxoffice.book(office, customer, ss(seat_labels))
+  print(customer + " [" + seat_labels + "]: " + report.describe_result(outcome.office.venue, outcome.result))
+  return outcome.office
+}
+
+function book_block(office: boxoffice.BoxOffice, customer: Text, size: I64) -> boxoffice.BoxOffice
+effects { io }
+{
+  const outcome = boxoffice.book_block(office, customer, size)
+  print(customer + " " + text_of_int(size) + " together: " + report.describe_result(outcome.office.venue, outcome.result))
+  return outcome.office
+}
+
+function main() -> Unit
+effects { io }
+{
+  const hall = venue.Venue { name: "Hall", rows: 5, seats_per_row: 10, premium_rows: 2, aisles_after: [3, 7] }
+  const prices = venue.Prices { premium_cents: 4500, standard_cents: 3000 }
+
+  print("== venue")
+  const every = venue.all_seats(hall)
+  const every_count = list_length<venue.SeatId>(every)
+  print(text_of_int(venue.seat_count(hall)) + " " + text_of_int(every_count) + " " + labels(list_slice<venue.SeatId>(every, 0, 12)) + " " + labels(list_slice<venue.SeatId>(every, every_count - 2, every_count)))
+  print(text_join(list_map<Text, Text>(["A1", "E10", "C5"], fn(label: Text) -> Text { return label + ":" + bool_text(venue.is_valid_seat(hall, s(label))) }), " "))
+  // The seventh value stands for the seat { row: "B", number: 2.5 } of the TypeScript
+  // check. A SeatId in Rift holds a whole number, so that seat cannot be written.
+  const invalid_seats = [
+    bool_text(venue.is_valid_seat(hall, venue.SeatId { row: "F", number: 1 })),
+    bool_text(venue.is_valid_seat(hall, venue.SeatId { row: "A", number: 0 })),
+    bool_text(venue.is_valid_seat(hall, venue.SeatId { row: "A", number: 11 })),
+    bool_text(venue.is_valid_seat(hall, venue.SeatId { row: "a", number: 1 })),
+    bool_text(venue.is_valid_seat(hall, venue.SeatId { row: "AB", number: 1 })),
+    bool_text(venue.is_valid_seat(hall, venue.SeatId { row: "", number: 1 })),
+    "false",
+    bool_text(venue.is_valid_seat(hall, venue.SeatId { row: "Z", number: 3 })),
+    bool_text(venue.is_valid_seat(hall, venue.SeatId { row: "@", number: 1 })),
+  ]
+  print(text_join(invalid_seats, " "))
+  for label in ["B2", "E10", "A01", "F1", "B0", "B11", "b2", "2B", "B", "", "B2 ", "BB2", "B-2"] {
+    match venue.parse_seat(hall, label) {
+      Ok(seat) => print("parse \"" + label + "\": row " + seat.row + " number " + text_of_int(seat.number) + " -> " + venue.format_seat(seat))
+      Err(_) => print("parse \"" + label + "\": refused")
+    }
+  }
+  print(text_join(list_map<Text, Text>(["A1", "B10", "C1", "E5"], fn(label: Text) -> Text {
+    return label + ":" + bool_text(venue.is_premium(hall, s(label))) + ":" + text_of_int(venue.price_of(hall, s(label), prices))
+  }), " "))
+  const pairs = [["A1", "A2"], ["A2", "A1"], ["A3", "A4"], ["A4", "A5"], ["A7", "A8"], ["A10", "B1"], ["A5", "B5"], ["A5", "A5"], ["A5", "A7"], ["C9", "C10"], ["B1", "A10"]]
+  print(text_join(list_map<List<Text>, Text>(pairs, fn(pair: List<Text>) -> Text {
+    return pair[0] + "/" + pair[1] + ":" + bool_text(venue.are_next_to_each_other(hall, s(pair[0]), s(pair[1])))
+  }), " "))
+  print(text_join(list_map<Text, Text>(["A1", "A3", "A4", "A7", "A8", "A10", "E10", "C5"], fn(label: Text) -> Text {
+    return label + ":" + one_or_dash(venue.neighbour(hall, s(label), -1)) + "/" + one_or_dash(venue.neighbour(hall, s(label), 1))
+  }), " "))
+
+  print("== booking")
+  var office = boxoffice.new_office(hall)
+  office = book(office, "ana", "A2 A1")
+  office = book(office, "ben", "B10 A10 B9 A9")
+  office = book(office, "cho", "A1")
+  office = book(office, "cho", "A3 C1 A2")
+  office = book(office, "dee", "C4 C4")
+  office = book(office, "dee", "C4 F1 C4")
+  office = book(office, "dee", "C4 A1 C11")
+  office = book(office, "dee", "")
+  office = book(office, "dee", "C5 C4 C6")
+  office = book(office, "eve", "A5 B5 C5")
+  office = book(office, "eve", "E10")
+  print("taken: " + labels(boxoffice.taken_seats(office)))
+  const free = boxoffice.free_seats(office)
+  print("free count: " + text_of_int(list_length<venue.SeatId>(free)) + ", first free: " + labels(list_slice<venue.SeatId>(free, 0, 4)))
+  const booked = office
+  print(text_join(list_map<Text, Text>(["A1", "A3", "E10", "E9", "F1"], fn(label: Text) -> Text { return label + ":" + bool_text(boxoffice.is_free(booked, s(label))) }), " "))
+  print(text_join(list_map<Text, Text>(["A1", "A2", "B9", "C5", "A3"], fn(label: Text) -> Text { return label + ":" + booking_id(boxoffice.booking_for(booked, s(label))) }), " "))
+  const first = boxoffice.all_bookings(office)[0]
+  print(first.id + " " + first.customer + " " + text_join(list_map<venue.SeatId, Text>(first.seats, fn(seat: venue.SeatId) -> Text { return seat.row + "/" + text_of_int(seat.number) }), " "))
+
+  print("== blocks")
+  print("1: " + labels_or_none(boxoffice.find_block(office, 1)))
+  print("2: " + labels_or_none(boxoffice.find_block(office, 2)))
+  print("3: " + labels_or_none(boxoffice.find_block(office, 3)))
+  print("4: " + labels_or_none(boxoffice.find_block(office, 4)))
+  print("5: " + labels_or_none(boxoffice.find_block(office, 5)))
+  print("0: " + labels_or_none(boxoffice.find_block(office, 0)))
+  office = book_block(office, "fay", 4)
+  office = book_block(office, "gus", 3)
+  office = book_block(office, "gus", 3)
+  office = book_block(office, "hal", 5)
+  office = book_block(office, "hal", 0)
+  print(report.seat_map(office))
+  print("stranded: " + labels(boxoffice.stranded_seats(office)))
+
+  print("== release and cancel")
+  const release_1 = boxoffice.release_seat(office, "K1", s("A3"))
+  print("release K1 A3: " + bool_text(release_1.done))
+  const release_2 = boxoffice.release_seat(release_1.office, "K1", s("A1"))
+  print("release K1 A1: " + bool_text(release_2.done))
+  const release_3 = boxoffice.release_seat(release_2.office, "K1", s("A1"))
+  print("release K1 A1 again: " + bool_text(release_3.done))
+  office = release_3.office
+  const k1_seats = match boxoffice.booking_for(office, s("A2")) {
+    Some(booking) => labels(booking.seats)
+    None => "none"
+  }
+  print("K1 now: " + k1_seats + "; A1 free " + bool_text(boxoffice.is_free(office, s("A1"))) + "; A1 booking " + booking_id(boxoffice.booking_for(office, s("A1"))))
+  const release_4 = boxoffice.release_seat(office, "K1", s("A2"))
+  print("release K1 A2: " + bool_text(release_4.done) + "; bookings " + text_join(list_map<boxoffice.Booking, Text>(boxoffice.all_bookings(release_4.office), fn(b: boxoffice.Booking) -> Text { return b.id }), " "))
+  const release_5 = boxoffice.release_seat(release_4.office, "K9", s("A2"))
+  print("release K9 A2: " + bool_text(release_5.done))
+  const cancel_1 = boxoffice.cancel(release_5.office, "K2")
+  const cancel_2 = boxoffice.cancel(cancel_1.office, "K2")
+  print("cancel K2: " + bool_text(cancel_1.done) + "; again: " + bool_text(cancel_2.done))
+  office = cancel_2.office
+  print("taken: " + labels(boxoffice.taken_seats(office)))
+  office = book(office, "ivy", "A1 A2 A9 A10")
+  print(report.seat_map(office))
+  print(report.manifest(office, prices))
+  print("revenue " + text_of_int(report.revenue(office, prices)))
+  for row in ["A", "B", "C", "D", "E"] {
+    print(report.row_listing(office, row))
+  }
+  print("stranded: " + labels(boxoffice.stranded_seats(office)))
+  print("seat list: " + report.seat_list(hall, ss("E10 A1 C3")))
+
+  print("== requests")
+  const small = venue.Venue { name: "Studio 2", rows: 12, seats_per_row: 12, premium_rows: 0, aisles_after: [] }
+  const requested = report.run_requests(boxoffice.new_office(small), "\nana: A1 A2\nben: 11 together\ncho: B3 B2 B1\ndee: A2 A3\neve: 12 together\nfay: B5 B7 L12 K10 A12\ngus: M1\ngus: A0\ngus: L13\nhal: 2 together\nivy: 13 together\njon: B10 B11 B12 B10\n")
+  const studio = requested.office
+  print(text_join(requested.lines, "\n"))
+  print(report.seat_map(studio))
+  print("taken: " + labels(boxoffice.taken_seats(studio)))
+  print(report.row_listing(studio, "B"))
+  print(report.row_listing(studio, "L"))
+  print("stranded: " + labels(boxoffice.stranded_seats(studio)))
+}

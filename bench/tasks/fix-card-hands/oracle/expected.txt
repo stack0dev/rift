@@ -1,0 +1,95 @@
+== hands
+[AS KS QS JS TS] straight_flush 14
+[5H 4H 3H 2H AH] straight_flush 5
+[AH 5H 4H 3H 2H] straight_flush 5
+[2H 3H AH 5H 4H] straight_flush 5
+[6C 5C 4C 3C 2C] straight_flush 6
+[9D 9C 9H 9S 2C] four 9,2
+[2C 9D 9C 9H 9S] four 9,2
+[3C 3D 3H KS KD] full_house 3,13
+[KS 3C KD 3D 3H] full_house 3,13
+[KS KC KD 3D 3H] full_house 13,3
+[2D 7D 9D JD KD] flush 13,11,9,7,2
+[KD 2D JD 7D 9D] flush 13,11,9,7,2
+[AD 2C 3H 4S 5D] straight 5
+[5D 4S 3H 2C AD] straight 5
+[3H AD 5D 2C 4S] straight 5
+[TC JD QH KS AD] straight 14
+[AD KS QH JD TC] straight 14
+[QC KD AH 2S 3D] high_card 14,13,12,3,2
+[KD AH 2S 3D 4C] high_card 14,13,4,3,2
+[2C 3D 4H 5S 6D] straight 6
+[2C 3D 4H 5S 7D] high_card 7,5,4,3,2
+[7C 7D 7H 2S KD] three 7,13,2
+[2S 7C KD 7D 7H] three 7,13,2
+[9C 9D 4H 4S KD] two_pair 9,4,13
+[4H 4S 9C 9D KD] two_pair 9,4,13
+[KD 4H 9C 4S 9D] two_pair 9,4,13
+[4C 4D 9H 9S KC] two_pair 9,4,13
+[JC JD 3H 3S AC] two_pair 11,3,14
+[3H 3S JC JD AC] two_pair 11,3,14
+[AC 3H JC 3S JD] two_pair 11,3,14
+[5C 5D AH 7S 2D] pair 5,14,7,2
+[2D 7S AH 5C 5D] pair 5,14,7,2
+[AH 5C 7S 5D 2D] pair 5,14,7,2
+[AC AD 2H 3S 4D] pair 14,4,3,2
+[2C 2D AH KS QD] pair 2,14,13,12
+[2C 7D 9H JS KD] high_card 13,11,9,7,2
+[KD JS 9H 7D 2C] high_card 13,11,9,7,2
+[9H 2C KD 7D JS] high_card 13,11,9,7,2
+[AC 2D 3H 4S 6D] high_card 14,6,4,3,2
+[AC KD QH JS 9D] high_card 14,13,12,11,9
+[AS KS QS JS] not a hand
+[AS KS QS JS TS 9S] not a hand
+[AS AS QS JS TS] not a hand
+[AS KS QS JS 1S] not a hand
+[AS KS QS JS TX] not a hand
+[as ks qs js ts] not a hand
+[] not a hand
+[AS KS QS JS T] not a hand
+[AS  KS QS JS TS] straight_flush 14
+[10S AS KS QS JS] not a hand
+== comparisons
+[AD 2C 3H 4S 5D] > [2C 2D AH KS QD]
+[AD 2C 3H 4S 5D] < [2C 3D 4H 5S 6D]
+[AD 2C 3H 4S 5D] > [KC KD KH AS QD]
+[5H 4H 3H 2H AH] > [9D 9C 9H 9S 2C]
+[5H 4H 3H 2H AH] < [6C 5C 4C 3C 2C]
+[3H AD 5D 2C 4S] = [5C 4D 3S 2H AS]
+[4H 4S 9C 9D KD] < [JC JD 3H 3S AC]
+[4H 4S 9C 9D KD] < [3H 3S JC JD AC]
+[9C 9D 4H 4S KD] < [9H 9S 4C 4D AD]
+[4H 4S 9C 9D KD] < [9H 9S 5C 5D 2D]
+[KD 4H 9C 4S 9D] = [4C 4D 9H 9S KC]
+[2C 2D 3H 3S 4D] > [AC AD KH QS JD]
+[3C 3D 3H KS KD] < [4C 4D 4H 2S 2D]
+[KS 3C KD 3D 3H] < [2C 2D 4H 4S 4D]
+[KS KC KD 3D 3H] < [KS KC KD 4D 4H]
+[2S 7C KD 7D 7H] < [8C 8D 8H 2S 3D]
+[7C 7D 7H 2S KD] > [7C 7D 7H 3S QD]
+[7C 7D 7H QS 2D] < [7C 7D 7H QS 3D]
+[2C 9D 9C 9H 9S] > [8D 8C 8H 8S AC]
+[9D 9C 9H 9S 2C] < [9D 9C 9H 9S 3C]
+[2D 7S AH 5C 5D] > [5H 5S KC QD JH]
+[AH 5C 7S 5D 2D] < [5H 5S AC 7D 3H]
+[AH 5C 7S 5D 2D] = [2H 7C AS 5S 5H]
+[2D 7D 9D JD KD] > [AC KD QH JS TD]
+[2D 7D 9D JD KD] < [2H 7H 9H JH AH]
+[KD 2D JD 7D 9D] < [KH JH 9H 7H 3H]
+[2C 7D 9H JS KD] = [9H 2C KD 7D JS]
+[2C 7D 9H JS KD] < [2H 8D 9S JC KH]
+[AC KD QH JS 9D] > [AC 2D 3H 4S 6D]
+[TC JD QH KS AD] > [AD 2C 3H 4S 5D]
+[AS KS QS JS TS] > [5H 4H 3H 2H AH]
+[QC KD AH 2S 3D] < [2C 2D 4H 5S 6D]
+[3C 3D 3H KS KD] > [2D 7D 9D JD KD]
+[2C 3D 4H 5S 6D] > [7C 7D 7H 2S KD]
+== showdowns
+ben > cho > ana | invalid: none
+kim > amy=bob=zed | invalid: none
+p1=p2 > p4 | invalid: p3 p0
+a=c > b=d > e | invalid: none
+solo | invalid: none
+nobody | invalid: none
+w > v=x=y | invalid: none
+2C 14S 10D no no no no no

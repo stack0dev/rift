@@ -1,0 +1,122 @@
+module oracle
+import vending
+
+type ChangeCase = record {
+  held: Text
+  amount: I64
+}
+
+type Step = record {
+  product: Text
+  inserted: List<I64>
+}
+
+function number(text: Text) -> I64 {
+  match int_of_text(text) {
+    Some(n) => return n
+    None => return 0
+  }
+}
+
+/// "50x1 20x3" -> coins, in the order written (highest value first)
+function coins(text: Text) -> List<vending.CoinCount> {
+  return list_map<Text, vending.CoinCount>(list_filter<Text>(text_split(text, " "), fn(w: Text) -> Bool { return text_length(w) > 0 }), fn(w: Text) -> vending.CoinCount {
+    const parts = text_split(w, "x")
+    return vending.CoinCount { value: number(parts[0]), count: number(parts[1]) }
+  })
+}
+
+function cc(held: Text, amount: I64) -> ChangeCase {
+  return ChangeCase { held: held, amount: amount }
+}
+
+function st(product: Text, inserted: List<I64>) -> Step {
+  return Step { product: product, inserted: inserted }
+}
+
+function main() -> Unit
+effects { io }
+{
+  print("== change")
+  const change_cases = [
+    cc("200x1 100x1 50x1 20x3 10x0", 60),
+    cc("200x1 100x1 50x1 20x3 10x0", 0),
+    cc("200x1 100x1 50x1 20x3 10x0", 10),
+    cc("200x1 100x1 50x1 20x3 10x0", 110),
+    cc("200x1 100x1 50x1 20x3 10x0", 160),
+    cc("200x1 100x1 50x1 20x3 10x0", 410),
+    cc("200x1 100x1 50x1 20x3 10x0", 420),
+    cc("200x0 100x0 50x3 20x4 10x1", 80),
+    cc("200x0 100x0 50x3 20x4 10x1", 90),
+    cc("200x0 100x0 50x3 20x4 10x1", 130),
+    cc("200x0 100x0 50x3 20x4 10x1", 240),
+    cc("200x0 100x0 50x3 20x4 10x1", 230),
+    cc("25x1 10x3 1x10", 30),
+    cc("25x1 10x3 1x10", 31),
+    cc("25x1 10x2 1x10", 30),
+    cc("25x4 10x10 1x4", 80),
+    cc("25x4 10x10 1x4", 99),
+    cc("25x4 10x10 1x3", 99),
+    cc("25x3 10x0 5x0 1x100", 40),
+    cc("40x2 25x2 10x2 5x2", 50),
+    cc("40x2 25x2 10x2 5x2", 65),
+    cc("40x2 25x2 10x2 5x2", 90),
+    cc("40x2 25x2 10x2 5x2", 100),
+    cc("40x2 25x2 10x2 5x2", 160),
+    cc("40x2 25x2 10x2 5x2", 165),
+    cc("40x2 25x2 10x2 5x2", 3),
+    cc("40x1 25x4 10x0 5x1", 75),
+    cc("40x1 25x4 10x0 5x1", 80),
+    cc("12x2 9x3 4x3 1x2", 18),
+    cc("12x2 9x3 4x3 1x2", 16),
+    cc("12x2 9x3 4x3 1x2", 21),
+    cc("12x2 9x3 4x3 1x2", 22),
+    cc("12x2 9x3 4x3 1x2", 65),
+    cc("12x2 9x3 4x3 1x2", 66),
+    cc("12x2 9x3 4x3 1x0", 7),
+    cc("7x5", 21),
+    cc("7x2", 21),
+    cc("7x5", 20),
+    cc("30x3 20x3 15x3", 60),
+    cc("30x1 20x3 15x4", 60),
+    cc("30x0 20x1 15x4", 60),
+    cc("30x1 20x1 15x4", 65),
+    cc("200x9 100x9 50x9 20x9 10x9 5x9", 485),
+    cc("200x0 100x2 50x1 20x9 10x0 5x9", 485),
+    cc("200x2 100x0 50x0 20x4 10x9 5x1", 485),
+  ]
+  for case in change_cases {
+    const text = match vending.make_change(coins(case.held), case.amount) {
+      None => "cannot"
+      Some(given) => {
+        const count = list_fold<vending.CoinCount, I64>(given, 0, fn(sum: I64, coin: vending.CoinCount) -> I64 { return sum + coin.count })
+        const exact = if vending.coin_total(given) == case.amount { "" } else { " WRONG TOTAL" }
+        vending.describe_coins(given) + " (" + text_of_int(count) + " coins)" + exact
+      }
+    }
+    print("[" + case.held + "] " + text_of_int(case.amount) + ": " + text)
+  }
+
+  print("== sales")
+  var machine = vending.Machine {
+    coins: coins("200x0 100x1 50x1 20x3 10x0"),
+    products: [vending.Product { id: "water", price_cents: 140, stock: 3 }, vending.Product { id: "nuts", price_cents: 90, stock: 1 }, vending.Product { id: "gum", price_cents: 60, stock: 5 }],
+  }
+  const sales = [
+    st("water", [200]), st("nuts", [100]), st("nuts", [100]), st("tea", [100]), st("gum", [50]), st("gum", [50, 5]), st("tea", [3]),
+    st("gum", [20, 20, 20]), st("gum", [100]), st("water", [200]), st("water", [100, 20, 20]), st("gum", [200]), st("gum", [50, 10]),
+    st("gum", [50, 20]), st("water", [200, 200]), st("gum", [10, 10, 10, 10, 10, 10, 10]), st("gum", [100]), st("gum", []), st("nuts", [1]),
+  ]
+  for step in sales {
+    const before = vending.describe_machine(machine)
+    const inserted = text_join(list_map<I64, Text>(step.inserted, text_of_int), ",")
+    match vending.sell(machine, step.product, step.inserted) {
+      vending.SaleResult.Sold(sale) => {
+        machine = sale.machine
+        print(step.product + " [" + inserted + "]: sold, change " + vending.describe_coins(sale.change))
+      }
+      vending.SaleResult.Refused(reason) => print(step.product + " [" + inserted + "]: refused " + vending.reason_text(reason) + (if vending.describe_machine(machine) == before { "" } else { " (machine changed)" }))
+    }
+    print("  " + vending.describe_machine(machine))
+  }
+}

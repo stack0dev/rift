@@ -1,0 +1,267 @@
+module hands
+// Ranking of five-card hands in a card game.
+//
+// A card is written as a rank and a suit: ranks 2 3 4 5 6 7 8 9 T J Q K A
+// (lowest to highest), suits C D H S. "TD" is the ten of diamonds.
+//
+// Rules
+//
+// 1. A hand is five different cards. Anything else is not a valid hand.
+// 2. Categories, from the lowest to the highest:
+//      high_card, pair, two_pair, three, straight, flush, full_house, four,
+//      straight_flush
+//    A straight is five ranks in a row. The ace may also count as the rank
+//    below 2, so A 2 3 4 5 is a straight; it is the lowest straight, and its
+//    highest card is the 5. The ace cannot be in the middle: Q K A 2 3 is not
+//    a straight.
+// 3. Two hands of the same category are compared by these ranks, one after the
+//    other, until one is higher:
+//      high_card, flush       the five ranks from the highest down
+//      pair                   the pair, then the other three from the highest down
+//      two_pair               the higher pair, the lower pair, the fifth card
+//      three                  the three, then the other two from the highest down
+//      straight, straight_flush   the highest card of the straight
+//      full_house             the three, then the pair
+//      four                   the four, then the fifth card
+// 4. Suits never decide. Two hands equal by rule 3 are equal.
+// 5. In a showdown the valid hands are placed from the best to the worst.
+//    Equal hands share a place, and the players sharing a place are listed in
+//    alphabetical order. Players whose hand is not valid are listed apart.
+
+type Card = record {
+  // 2 to 14; 14 is the ace
+  rank: I64
+  suit: Text
+}
+
+type Category = union {
+  HighCard
+  Pair
+  TwoPair
+  Three
+  Straight
+  Flush
+  FullHouse
+  Four
+  StraightFlush
+}
+
+type HandValue = record {
+  category: Category
+  // The ranks of rule 3, in the order they are compared.
+  ranks: List<I64>
+}
+
+function rank_letters() -> Text {
+  return "23456789TJQKA"
+}
+
+function suit_letters() -> Text {
+  return "CDHS"
+}
+
+function category_order() -> List<Category> {
+  return [
+    Category.HighCard, Category.Pair, Category.TwoPair, Category.Three, Category.Straight, Category.Flush, Category.FullHouse, Category.Four, Category.StraightFlush,
+  ]
+}
+
+function category_text(category: Category) -> Text {
+  match category {
+    Category.HighCard => return "high_card"
+    Category.Pair => return "pair"
+    Category.TwoPair => return "two_pair"
+    Category.Three => return "three"
+    Category.Straight => return "straight"
+    Category.Flush => return "flush"
+    Category.FullHouse => return "full_house"
+    Category.Four => return "four"
+    Category.StraightFlush => return "straight_flush"
+  }
+}
+
+/// The card, or None when the text is not a card.
+function parse_card(text: Text) -> Option<Card> {
+  if text_length(text) != 2 {
+    return None
+  }
+  const rank_index = text_find(rank_letters(), text_slice(text, 0, 1))?
+  const _ = text_find(suit_letters(), text_slice(text, 1, 2))?
+  return Some(Card { rank: rank_index + 2, suit: text_slice(text, 1, 2) })
+}
+
+/// The ranks from the highest down.
+function sorted_down(ranks: List<I64>) -> List<I64> {
+  var result = ranks
+  for i in list_range(1, list_length<I64>(result)) {
+    var j = i
+    while j > 0 && result[j - 1] < result[j] {
+      const swap = result[j - 1]
+      result = list_set<I64>(result, j - 1, result[j])
+      result = list_set<I64>(result, j, swap)
+      j = j - 1
+    }
+  }
+  return result
+}
+
+type Group = record {
+  rank: I64
+  count: I64
+}
+
+/// The different ranks of the hand with how often each occurs: the rank that
+/// occurs most often first.
+function groups_of(ranks: List<I64>) -> List<Group> {
+  var groups: List<Group> = []
+  for rank in ranks {
+    var found = false
+    for i in list_range(0, list_length<Group>(groups)) {
+      if groups[i].rank == rank {
+        groups = list_set<Group>(groups, i, Group { rank: rank, count: groups[i].count + 1 })
+        found = true
+      }
+    }
+    if !found {
+      groups = list_push<Group>(groups, Group { rank: rank, count: 1 })
+    }
+  }
+  for i in list_range(1, list_length<Group>(groups)) {
+    var j = i
+    while j > 0 && groups[j - 1].count < groups[j].count {
+      const swap = groups[j - 1]
+      groups = list_set<Group>(groups, j - 1, groups[j])
+      groups = list_set<Group>(groups, j, swap)
+      j = j - 1
+    }
+  }
+  return groups
+}
+
+/// The highest card of the straight, or 0 when the ranks (highest first, all
+/// different) are not a straight.
+function straight_top(down: List<I64>) -> I64 {
+  for i in list_range(1, list_length<I64>(down)) {
+    if down[i] != down[i - 1] - 1 {
+      return 0
+    }
+  }
+  return down[0]
+}
+
+/// The value of the hand, or None when the cards are not a valid hand.
+function evaluate(cards: List<Card>) -> Option<HandValue> {
+  if list_length<Card>(cards) != 5 {
+    return None
+  }
+  for i in list_range(0, list_length<Card>(cards)) {
+    for j in list_range(i + 1, list_length<Card>(cards)) {
+      if cards[i].rank == cards[j].rank && cards[i].suit == cards[j].suit {
+        return None
+      }
+    }
+  }
+  const ranks = list_map<Card, I64>(cards, fn(card: Card) -> I64 { return card.rank })
+  const down = sorted_down(ranks)
+  const groups = groups_of(ranks)
+  const group_ranks = list_map<Group, I64>(groups, fn(group: Group) -> I64 { return group.rank })
+  const first_suit = cards[0].suit
+  const flush = list_all<Card>(cards, fn(card: Card) -> Bool { return card.suit == first_suit })
+  const top = if list_length<Group>(groups) == 5 { straight_top(down) } else { 0 }
+
+  if top > 0 && flush {
+    return Some(HandValue { category: Category.StraightFlush, ranks: [top] })
+  } else if groups[0].count == 4 {
+    return Some(HandValue { category: Category.Four, ranks: group_ranks })
+  } else if groups[0].count == 3 && groups[1].count == 2 {
+    return Some(HandValue { category: Category.FullHouse, ranks: group_ranks })
+  } else if flush {
+    return Some(HandValue { category: Category.Flush, ranks: down })
+  } else if top > 0 {
+    return Some(HandValue { category: Category.Straight, ranks: [top] })
+  } else if groups[0].count == 3 {
+    return Some(HandValue { category: Category.Three, ranks: group_ranks })
+  } else if groups[0].count == 2 && groups[1].count == 2 {
+    return Some(HandValue { category: Category.TwoPair, ranks: group_ranks })
+  } else if groups[0].count == 2 {
+    return Some(HandValue { category: Category.Pair, ranks: group_ranks })
+  }
+  return Some(HandValue { category: Category.HighCard, ranks: down })
+}
+
+/// Reads a hand written as five cards separated by spaces.
+function evaluate_text(text: Text) -> Option<HandValue> {
+  var cards: List<Card> = []
+  for word in text_split(text, " ") {
+    if text_length(word) == 0 {
+      continue
+    }
+    cards = list_push<Card>(cards, parse_card(word)?)
+  }
+  return evaluate(cards)
+}
+
+function category_index(category: Category) -> I64 {
+  match list_index_of<Category>(category_order(), category) {
+    Some(index) => return index
+    None => return -1
+  }
+}
+
+/// Negative when a is the lower hand, positive when it is the higher, 0 when equal.
+function compare_hands(a: HandValue, b: HandValue) -> I64 {
+  const category_a = category_index(a.category)
+  const category_b = category_index(b.category)
+  if category_a != category_b {
+    return category_a - category_b
+  }
+  var i = 0
+  while i < list_length<I64>(a.ranks) && i < list_length<I64>(b.ranks) {
+    if a.ranks[i] != b.ranks[i] {
+      return a.ranks[i] - b.ranks[i]
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+type Player = record {
+  name: Text
+  hand: Text
+}
+
+type Showdown = record {
+  // Each place holds the names of the players who share it, best place first.
+  places: List<List<Text>>
+  invalid: List<Text>
+}
+
+/// A player with a valid hand, and the value of the hand.
+type Entry = record {
+  name: Text
+  value: HandValue
+}
+
+function showdown(players: List<Player>) -> Showdown {
+  var invalid: List<Text> = []
+  var valid: List<Entry> = []
+  for player in players {
+    match evaluate_text(player.hand) {
+      Some(value) => valid = list_push<Entry>(valid, Entry { name: player.name, value: value })
+      None => invalid = list_push<Text>(invalid, player.name)
+    }
+  }
+  var places: List<List<Text>> = []
+  while list_length<Entry>(valid) > 0 {
+    var best = valid[0]
+    for entry in valid {
+      if compare_hands(entry.value, best.value) > 0 {
+        best = entry
+      }
+    }
+    places = list_push<List<Text>>(places, [best.name])
+    const best_name = best.name
+    valid = list_filter<Entry>(valid, fn(entry: Entry) -> Bool { return entry.name != best_name })
+  }
+  return Showdown { places: places, invalid: invalid }
+}

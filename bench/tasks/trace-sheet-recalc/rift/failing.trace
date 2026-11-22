@@ -1,0 +1,1198 @@
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"24d3393cba065ed8","returned":{"ok":true}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c1 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c2 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c3 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c4 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c5 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c6 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c4 -16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c2 add c5 zz1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c6 42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c1 17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c7 c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c7 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c7 47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c4 -40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c2 sub c3 c2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c8 add c7 c1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c5 13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c7 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c2 -17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c9 add c2 c7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c10 c5 c9 c2 c8 c8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c4 sub c3 c9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c11 -1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c2 -25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c10 c8 c10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c12 c2 c8 c10 c5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c7 -16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c5 -27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c13 add c6 zz4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c6 -24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c1 -40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c9 --3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c14 -36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c14 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c15 -12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c16 c14 c8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c6 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c17 max c1 c9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c16 54"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c1 c9 c1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c14 -12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c18 42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c1 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c12 c16 c12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c3 31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c18 div c18 c18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c6 --3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c15 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print zz1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c19 34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c3 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c2 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c19 add c12 c14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c15 38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c20 c4 c1 c9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print zz7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c1 c8 c19 c15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c21 min c7 c14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c22 -22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c23 -33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c15 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c5 add c18 zz8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c23 -29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c24 min c16 c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c25 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c1 max c1 c5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c6 add c12 c18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c25 -11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c2 -27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c22 58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c26 add c7 c19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c11 -38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c23 47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c27 -10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c11 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c28 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c1 -18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c25 -32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c17 -15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c3 mul c23 c15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c22 max c22 c27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c27 21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c11 51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c4 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c27 c7 c1 c11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c2 56"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c29 c18 c25 c11 c1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c11 max c17 c20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c8 -32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c22 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c14 -20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c30 -15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c17 47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c4 -22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c9 add c8 c24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c14 -12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c25 -18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c8 add c1 zz6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c31 add c22 c28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c21 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c22 25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c16 34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c32 add c3 c6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c25 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c1 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c15 53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c33 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c34 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c35 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c15 -37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c21 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c24 -29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c36 add c9 c9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c23 17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c2 57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c5 max c5 c33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c37 add c12 c31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c38 add c17 zz3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c35 -4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c25 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c17 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c23 -25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c39 c28 c6 c14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c34 33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c40 c21 c36 c28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c35 48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c41 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c41 1.5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c24 -27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c7 44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c42 -39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c4 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c43 add c40 c29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c44 max c1 c33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c45 c37 c33 c24 c4 c15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c25 -22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c35 add c41 zz8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c46 add c35 c43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c47 add c45 c25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c48 sub c24 c41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c49 c48 c33 c44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c23 -20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c50 sub c14 c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["total"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c51 add c41 c41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set rate 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc net mul rate c1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc tax add net net"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc due add rate tax"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set rate 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c25 add c11 zz5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c52 max c18 c3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c35 35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c15 -29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print net"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c42 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c2 25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c3 c1 c22 c45 c40 c35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c30 c23 c45 c51 c16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c7 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c33 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c17 -2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c17 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c4 39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c4 max tax c8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c23 -29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c21 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c53 c29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set rate -20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c54 add c29 c39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c23 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c34 52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c46 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c25 1.5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c55 46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c41 26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c35 -3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c44 add c28 zz5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c53 c45 c53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c55 -28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c34 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c35 min c32 c43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c1 c49 c5 c30 c33 c34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print zz3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c56 -4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c23 31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c57 sub c3 c8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c58 c31 c48 c8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c21 c49 c30 c30 c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c42 -35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c59 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c60 add c11 zz6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c61 -12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c62 sub c58 c50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c42 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c59 -31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c63 sub c37 c32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c24 add c17 c24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c55 -39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c11 c48 c19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c64 52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c46 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c65 add c36 c20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c52 max c52 c65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c23 -16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c55 44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c66 add c43 c12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c18 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print net"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c67 add c41 zz6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c68 add c51 c62"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c16 16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c7 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c65 -36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c46 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c5 c37 c1 c4 c12 c48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c65 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c69 sub c14 c2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c61 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c70 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c71 sub c64 c50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c72 sub c65 c9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c68 max c68 c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c73 sub c23 c52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c74 -29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c21 -10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c75 min c19 c17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c54 max c54 c44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c37 add c24 zz2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c76 c23 c14 c16 c52 c19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set rate -34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c15 max tax c62"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c61"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c46 -26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c41 add c41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c77 c66 c47 c34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c35 max c35 c55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c66 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c78 max c50 c6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c42 -30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print rate"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c34 58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c17 -21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c79 max c40 c11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c65 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c42 49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c77"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c80 add c22 c71"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c81 c12 c61 c3 c43 c31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c56 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c7 53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c64 -22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c42 c70 c42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c16 max c16 c16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c17 max c17 c55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c82 add c76 zz1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c49 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c83 add c24 zz9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c61 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c84 add c40 c74"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c66 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c64"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c85 sub rate c72"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c86 add c71 zz1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c87 add c49 zz6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set rate 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c88 -32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c89 -18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c90 add c20 zz5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c63"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c16 c69 c16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c78 12345678901"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c91 sub net c19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c92 c78"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set rate 52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c93 c24 c19 c55 c9 c84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c21 -30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c49 48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c94 -30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c81"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c95 -28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c21 -18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c96 mul c91 c20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c65 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c21 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c46 -31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c97 add c39 c28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c59 -32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c70 --3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c46 33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c99 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c42 37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c100 add c6 c17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c101 add c76 zz9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c74"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c102 c100 c99 c100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c103 c71 c63 c10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c104 51"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c66 add c14 zz4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c105 max c61 c18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c106 c31 c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c41 c85 c41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print net"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c107 c106"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c46 sub c103 c106"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c108 add c73 c48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c109 c65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c65 c68 c65"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c99 -28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c62"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c110 add c30 zz2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c75"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c111 add c27 c47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c35 -25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c17 -29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c97"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c7 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c112 c56 c55 c3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c95"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c113 c27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c73 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c93"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c114 sub c79 c96"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c49 div c49 c49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c115 add rate c36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c116 max c24 c52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c66"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c1 add c27 c70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c31 c95 c31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c117 max c15 c55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c64 -15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c118 c58 c111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c119 -16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c50 c22 c50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c120 min tax c63"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c25 -24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c121 c42 c75 c81 c35 c94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c102 --3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c122 add c11 zz9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c56 -17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c123 add c30 zz8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c46 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c55 -1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c104 42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c124 sub c70 c57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c49 -35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c77"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c76 1.5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c56 46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c125 add c102 c44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c114 add c34 zz3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c126 -27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c127 min c9 c102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c99 -10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c49 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c129 max c19 c111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c64 c6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c130 -28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c42 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c89 add c55 zz1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c131 -37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c104"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c89 -5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c132 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c133 add c32 c81"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c66 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c33 44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c131 12345678901"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c134 -7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c135 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c136 add c5 c36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c134 53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c116"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print net"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c55 -8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c33 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c137 add c132 zz8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c74 -17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c45 -18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c138 sub c127 c130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c139 -27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c99 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c77 c28 c77"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c104 -25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["total"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c49 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c42 57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c140 max c27 c75"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c141 c3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c24 max c61 c97"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c72 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c61 -16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c94 46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c111 12345678901"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c25 -4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c33 55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c130 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c68"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c97"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c142 sub c91 c78"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c143 59"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c144 sub c85 c29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print net"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c16 49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c130 48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c143 -19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c145 min c61 c8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c146 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c80 42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c147 48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print zz3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c131 41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c88 33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c95 37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c147 add c37 zz2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c143 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c148 c84 c20 c36 c16 c30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c134 -25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c109 c74 c109"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c149 sub c64 c53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c142 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c142 31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c33 -2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c150 -19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c151 sub c136 c100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c66 34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c49 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c111 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c47 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c77 -39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c147"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c94 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c152 -19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c153 -15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c154 add c113 c95"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c155 add c100 c28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c156 sub c134 c55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c126 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c93"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c152 -13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c104 -7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c47 -31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c157 max net c42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c158 add rate c129"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c159 add c40 zz1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c160 sub c1 c76"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print zz3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c70 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c161 c41 c61 c15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c162 c106 c158 c40 c109 rate"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c85 -17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c126 -33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c132 c26 c136 c143 c144 c120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c49 -16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c163 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c95 -27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c22 56"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c164 c2 c94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c114"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c119 34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c16 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c104 52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c50 c103 c50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c165 min c43 c164"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c21 42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c89 -37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c149"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c49 c88 c49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c103"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c119 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c129"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c129"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c111 add c111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c126 max c106 c68"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c166 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c70 -28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c167 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c168 57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c169 c7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c170 47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c104 49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c170 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c166 -38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c74 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print net"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c23 c40 c23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c171 add c138 zz4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c16 -4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c153 17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c34 -29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c143 -14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c172 add c146 zz1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c173 -35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c174 39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c97"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c66"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c146 max c25 c34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c126 31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c93"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c16 39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c168"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c175 -1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c168 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print zz9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c176 min c119 c131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c177 c162"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c168 div c168 c168"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c178 max c103 c105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c179 55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c42 41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c180 -38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c181 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c89 42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c22 -1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c99"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c150 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c182 -24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c152 -37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c66"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c183 -7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c157 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c184 c167"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c93"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c185 -33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c186 add c106 zz1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c153"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c187 add c27 zz8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c22 38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c112 add c112"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c56 16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c149 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c188 add c25 c121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c77 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c147 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c147 -5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c189 sub c113 c3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c190 mul c50 c160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c111 -4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c74"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c191 -18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c192 add c15 zz5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c193 -9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c80 46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c134 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c183"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print zz6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c194 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c166"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c185 add c18 c20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c195 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c196 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c197 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c198 c121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c183 48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c199 add c157 c173"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c2 add c126 zz8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c191"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c124"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c200 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c95 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c33 -30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c119"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c201 max c194 c68"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c202 c135 c99 c72 net"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c154"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c163 -32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c33 -39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c22 -13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c203 c193 c7 c68"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c166 53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c48 1.5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c204 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c155 -40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c174 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c205 35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c206 c127 c195 c11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c66 21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c207 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c208 sub c15 c153"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c194 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c84 c132 c84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c185 max c185 c103"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c167 -15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c130 55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c209 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c164 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c210 add c6 c78"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c169"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c188"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c152"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c211 sub c194 c113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c71 -19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c66 min c70 c184"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c142"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c212 -39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c213 add c184 c199"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c57"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c214 sub c27 c125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c215 -24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c174 -19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c196 -35"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c119 59"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c216 add c153 zz5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c16 38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c196 1.5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c135 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c143"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c211 div c211 c211"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c182"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c89 -22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c99 -17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c118 -4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c217 c45 c42 c5 c183 c25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c218 33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c200 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c219 add c168 c170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c220 add c197 c132"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c195 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c221 c125 c204 c51 c154 c217"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c219 -29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c202"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c112 1.5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c158"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c222 -30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c223 -20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c130 -19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c224 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c225 add c200 c183"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c197 -36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c226 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c77 -4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c168 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c227 33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c228 c25 c190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c180 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c229 c148 c3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c230 c224 c169 c194"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c31"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c231 add c141 c97"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c85 add c6 c39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c232 c224 c43 c118 c62"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c234 24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c235 sub c120 c61"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c236 c52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c237 sub c177 c221"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c222"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c231"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c238 max c56 c94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c175 --3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c61"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c226 -16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c239 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c240 c37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c205"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c191 -32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c56 47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c241 mul c238 c59"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c227"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print zz1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c242 add c157 zz8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c243 sub c30 c42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c168"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c244 min c37 c75"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print zz4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c245 add c170 zz7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c246 min c61 c69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c85"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c247 17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c201"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c248 53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c155 44"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c249 max c135 c219"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c119"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c49 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c119 min c208 c239"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c139 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c215 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c17 52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c14 -12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c250 add c61 zz5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c214"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c153 -19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c251 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c76 -7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c20 add c29 c204"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c252 add c164 c151"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c253 add c41 c227"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c142 49"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c157 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c254 add c35 c25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c255 14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c226 add c11 c136"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c256 max c155 c56"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c92"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c147 -8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c208"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c248 -1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c165 46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c163 -7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c174 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c157 34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c257 add c66 zz9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c212 -21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c94 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c258 c42 c132"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c203 c198 c203"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c259 add c251 zz7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c260 sub c160 c58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c141"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c261 c19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c168 18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum c262 c161 c260 c126 c26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c80 max c180 c214"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c263 add c188 c47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c228 -29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c264 add c66 c32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c181 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c33 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c265 max c52 c243"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c263 -38"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c59 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum due c55 due"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c266 25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c194 -22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c61"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["set c95 -33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print c166"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["calc c267 add c252 zz8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["sum"]}}
+{"effect":"read_line","args":[],"result":{"tag":1,"values":[]}}
+{"effect":"print","args":["8: refused unknown_cell"],"result":null}
+{"effect":"print","args":["13: c1 = 17"],"result":null}
+{"effect":"print","args":["14: c1 = 17"],"result":null}
+{"effect":"print","args":["15: c4 = -16"],"result":null}
+{"effect":"print","args":["17: c4 = -16"],"result":null}
+{"effect":"print","args":["19: refused cycle"],"result":null}
+{"effect":"print","args":["23: refused bad_command"],"result":null}
+{"effect":"print","args":["24: refused bad_command"],"result":null}
+{"effect":"print","args":["28: refused bad_command"],"result":null}
+{"effect":"print","args":["30: c3 = 2"],"result":null}
+{"effect":"print","args":["31: audit ok 10"],"result":null}
+{"effect":"print","args":["34: refused cycle"],"result":null}
+{"effect":"print","args":["38: refused unknown_cell"],"result":null}
+{"effect":"print","args":["41: refused bad_command"],"result":null}
+{"effect":"print","args":["49: refused cycle"],"result":null}
+{"effect":"print","args":["53: c14 = -12"],"result":null}
+{"effect":"print","args":["54: refused cycle"],"result":null}
+{"effect":"print","args":["56: refused bad_command"],"result":null}
+{"effect":"print","args":["57: refused bad_command"],"result":null}
+{"effect":"print","args":["59: refused unknown_cell"],"result":null}
+{"effect":"print","args":["61: c5 = -27"],"result":null}
+{"effect":"print","args":["63: refused bad_command"],"result":null}
+{"effect":"print","args":["68: refused unknown_cell"],"result":null}
+{"effect":"print","args":["69: refused cycle"],"result":null}
+{"effect":"print","args":["72: c17 = 6"],"result":null}
+{"effect":"print","args":["74: c11 = -1"],"result":null}
+{"effect":"print","args":["76: refused unknown_cell"],"result":null}
+{"effect":"print","args":["78: c4 = 23"],"result":null}
+{"effect":"print","args":["81: c15 = 18"],"result":null}
+{"effect":"print","args":["82: refused cycle"],"result":null}
+{"effect":"print","args":["83: audit ok 24"],"result":null}
+{"effect":"print","args":["85: audit ok 24"],"result":null}
+{"effect":"print","args":["86: c10 = -39"],"result":null}
+{"effect":"print","args":["87: c24 = 23"],"result":null}
+{"effect":"print","args":["88: audit ok 24"],"result":null}
+{"effect":"print","args":["90: c1 = 6"],"result":null}
+{"effect":"print","args":["92: c15 = 18"],"result":null}
+{"effect":"print","args":["97: c15 = 18"],"result":null}
+{"effect":"print","args":["99: c23 = 47"],"result":null}
+{"effect":"print","args":["103: c20 = 1"],"result":null}
+{"effect":"print","args":["105: c7 = -16"],"result":null}
+{"effect":"print","args":["106: audit ok 27"],"result":null}
+{"effect":"print","args":["109: refused cycle"],"result":null}
+{"effect":"print","args":["110: c3 = 846"],"result":null}
+{"effect":"print","args":["111: c10 = -165"],"result":null}
+{"effect":"print","args":["112: c22 = 58"],"result":null}
+{"effect":"print","args":["123: audit ok 28"],"result":null}
+{"effect":"print","args":["125: c16 = 54"],"result":null}
+{"effect":"print","args":["126: c15 = 18"],"result":null}
+{"effect":"print","args":["131: c23 = 47"],"result":null}
+{"effect":"print","args":["133: refused unknown_cell"],"result":null}
+{"effect":"print","args":["139: c12 = -92"],"result":null}
+{"effect":"print","args":["140: c27 = 13"],"result":null}
+{"effect":"print","args":["149: c18 = 42"],"result":null}
+{"effect":"print","args":["154: refused cycle"],"result":null}
+{"effect":"print","args":["155: c6 = -55"],"result":null}
+{"effect":"print","args":["157: c25 = 40"],"result":null}
+{"effect":"print","args":["158: refused unknown_cell"],"result":null}
+{"effect":"print","args":["162: c32 = -684"],"result":null}
+{"effect":"print","args":["163: c8 = -32"],"result":null}
+{"effect":"print","args":["164: audit ok 36"],"result":null}
+{"effect":"print","args":["165: c20 = -81"],"result":null}
+{"effect":"print","args":["168: c28 = 28"],"result":null}
+{"effect":"print","args":["169: c28 = 28"],"result":null}
+{"effect":"print","args":["170: c27 = 1"],"result":null}
+{"effect":"print","args":["175: c8 = -32"],"result":null}
+{"effect":"print","args":["176: c14 = -12"],"result":null}
+{"effect":"print","args":["177: refused bad_command"],"result":null}
+{"effect":"print","args":["186: refused unknown_cell"],"result":null}
+{"effect":"print","args":["191: c44 = 20"],"result":null}
+{"effect":"print","args":["193: c49 = -1"],"result":null}
+{"effect":"print","args":["194: refused bad_command"],"result":null}
+{"effect":"print","args":["196: refused bad_command"],"result":null}
+{"effect":"print","args":["197: audit ok 48"],"result":null}
+{"effect":"print","args":["199: c46 = 24"],"result":null}
+{"effect":"print","args":["205: refused unknown_cell"],"result":null}
+{"effect":"print","args":["209: c16 = 34"],"result":null}
+{"effect":"print","args":["210: net = 14"],"result":null}
+{"effect":"print","args":["214: c32 = -238"],"result":null}
+{"effect":"print","args":["218: refused bad_command"],"result":null}
+{"effect":"print","args":["227: c3 = -175"],"result":null}
+{"effect":"print","args":["232: refused bad_command"],"result":null}
+{"effect":"print","args":["236: refused unknown_cell"],"result":null}
+{"effect":"print","args":["237: refused cycle"],"result":null}
+{"effect":"print","args":["240: c15 = -29"],"result":null}
+{"effect":"print","args":["241: c37 = -106"],"result":null}
+{"effect":"print","args":["242: refused cycle"],"result":null}
+{"effect":"print","args":["243: refused cycle"],"result":null}
+{"effect":"print","args":["244: refused unknown_cell"],"result":null}
+{"effect":"print","args":["252: c51 = 52"],"result":null}
+{"effect":"print","args":["253: refused unknown_cell"],"result":null}
+{"effect":"print","args":["259: refused cycle"],"result":null}
+{"effect":"print","args":["264: c50 = 20"],"result":null}
+{"effect":"print","args":["266: c49 = 33"],"result":null}
+{"effect":"print","args":["267: c4 = -32"],"result":null}
+{"effect":"print","args":["268: c23 = 31"],"result":null}
+{"effect":"print","args":["269: refused cycle"],"result":null}
+{"effect":"print","args":["270: c36 = -118"],"result":null}
+{"effect":"print","args":["275: net = -40"],"result":null}
+{"effect":"print","args":["276: refused unknown_cell"],"result":null}
+{"effect":"print","args":["279: c46 = 10"],"result":null}
+{"effect":"print","args":["282: c12 = -159"],"result":null}
+{"effect":"print","args":["284: refused cycle"],"result":null}
+{"effect":"print","args":["285: c19 = -171"],"result":null}
+{"effect":"print","args":["288: c28 = 28"],"result":null}
+{"effect":"print","args":["293: c31 = 53"],"result":null}
+{"effect":"print","args":["294: c57 = -382"],"result":null}
+{"effect":"print","args":["295: refused cycle"],"result":null}
+{"effect":"print","args":["296: c41 = 26"],"result":null}
+{"effect":"print","args":["301: c21 = -10"],"result":null}
+{"effect":"print","args":["302: refused cycle"],"result":null}
+{"effect":"print","args":["303: refused unknown_cell"],"result":null}
+{"effect":"print","args":["307: c61 = 8"],"result":null}
+{"effect":"print","args":["309: refused bad_command"],"result":null}
+{"effect":"print","args":["311: refused cycle"],"result":null}
+{"effect":"print","args":["315: rate = -34"],"result":null}
+{"effect":"print","args":["317: c42 = -30"],"result":null}
+{"effect":"print","args":["322: c77 = -127"],"result":null}
+{"effect":"print","args":["327: c53 = -216"],"result":null}
+{"effect":"print","args":["328: c36 = -118"],"result":null}
+{"effect":"print","args":["330: refused cycle"],"result":null}
+{"effect":"print","args":["331: refused cycle"],"result":null}
+{"effect":"print","args":["332: refused cycle"],"result":null}
+{"effect":"print","args":["333: refused unknown_cell"],"result":null}
+{"effect":"print","args":["335: refused unknown_cell"],"result":null}
+{"effect":"print","args":["336: c19 = -171"],"result":null}
+{"effect":"print","args":["337: c69 = -37"],"result":null}
+{"effect":"print","args":["338: c50 = 20"],"result":null}
+{"effect":"print","args":["342: c64 = -22"],"result":null}
+{"effect":"print","args":["344: refused unknown_cell"],"result":null}
+{"effect":"print","args":["345: refused unknown_cell"],"result":null}
+{"effect":"print","args":["349: refused unknown_cell"],"result":null}
+{"effect":"print","args":["350: c63 = 47"],"result":null}
+{"effect":"print","args":["351: c3 = -22"],"result":null}
+{"effect":"print","args":["352: refused cycle"],"result":null}
+{"effect":"print","args":["353: refused bad_command"],"result":null}
+{"effect":"print","args":["359: refused bad_command"],"result":null}
+{"effect":"print","args":["360: c69 = -37"],"result":null}
+{"effect":"print","args":["363: c81 = -211"],"result":null}
+{"effect":"print","args":["365: c40 = -120"],"result":null}
+{"effect":"print","args":["368: c3 = 242"],"result":null}
+{"effect":"print","args":["374: refused bad_command"],"result":null}
+{"effect":"print","args":["379: refused unknown_cell"],"result":null}
+{"effect":"print","args":["380: c74 = -29"],"result":null}
+{"effect":"print","args":["384: refused unknown_cell"],"result":null}
+{"effect":"print","args":["387: refused cycle"],"result":null}
+{"effect":"print","args":["388: c32 = 161"],"result":null}
+{"effect":"print","args":["389: net = 104"],"result":null}
+{"effect":"print","args":["390: c34 = 58"],"result":null}
+{"effect":"print","args":["395: refused cycle"],"result":null}
+{"effect":"print","args":["397: c62 = 188"],"result":null}
+{"effect":"print","args":["398: refused unknown_cell"],"result":null}
+{"effect":"print","args":["399: c75 = -171"],"result":null}
+{"effect":"print","args":["403: c97 = -87"],"result":null}
+{"effect":"print","args":["406: c95 = -28"],"result":null}
+{"effect":"print","args":["409: c93 = -300"],"result":null}
+{"effect":"print","args":["411: refused bad_command"],"result":null}
+{"effect":"print","args":["414: c66 = 2"],"result":null}
+{"effect":"print","args":["415: refused bad_command"],"result":null}
+{"effect":"print","args":["416: refused cycle"],"result":null}
+{"effect":"print","args":["417: refused cycle"],"result":null}
+{"effect":"print","args":["421: c20 = 151"],"result":null}
+{"effect":"print","args":["423: refused cycle"],"result":null}
+{"effect":"print","args":["425: c16 = 16"],"result":null}
+{"effect":"print","args":["427: refused bad_command"],"result":null}
+{"effect":"print","args":["429: refused bad_command"],"result":null}
+{"effect":"print","args":["430: refused unknown_cell"],"result":null}
+{"effect":"print","args":["432: refused unknown_cell"],"result":null}
+{"effect":"print","args":["433: c57 = 302"],"result":null}
+{"effect":"print","args":["435: c102 = -348"],"result":null}
+{"effect":"print","args":["437: c43 = -276"],"result":null}
+{"effect":"print","args":["441: c77 = 362"],"result":null}
+{"effect":"print","args":["442: refused bad_command"],"result":null}
+{"effect":"print","args":["445: c25 = -24"],"result":null}
+{"effect":"print","args":["446: c113 = -221"],"result":null}
+{"effect":"print","args":["447: refused unknown_cell"],"result":null}
+{"effect":"print","args":["453: c46 = 7"],"result":null}
+{"effect":"print","args":["457: c32 = 139"],"result":null}
+{"effect":"print","args":["458: refused unknown_cell"],"result":null}
+{"effect":"print","args":["460: c104 = 42"],"result":null}
+{"effect":"print","args":["463: c9 = -59"],"result":null}
+{"effect":"print","args":["465: c23 = -16"],"result":null}
+{"effect":"print","args":["468: refused bad_command"],"result":null}
+{"effect":"print","args":["469: c8 = -32"],"result":null}
+{"effect":"print","args":["471: c28 = 28"],"result":null}
+{"effect":"print","args":["473: c118 = 50"],"result":null}
+{"effect":"print","args":["476: c84 = -87"],"result":null}
+{"effect":"print","args":["477: c116 = 271"],"result":null}
+{"effect":"print","args":["478: net = 104"],"result":null}
+{"effect":"print","args":["481: refused unknown_cell"],"result":null}
+{"effect":"print","args":["482: c91 = 275"],"result":null}
+{"effect":"print","args":["483: c57 = 266"],"result":null}
+{"effect":"print","args":["484: c10 = -125"],"result":null}
+{"effect":"print","args":["490: refused cycle"],"result":null}
+{"effect":"print","args":["492: refused bad_command"],"result":null}
+{"effect":"print","args":["497: refused cycle"],"result":null}
+{"effect":"print","args":["500: c34 = 58"],"result":null}
+{"effect":"print","args":["502: refused bad_command"],"result":null}
+{"effect":"print","args":["504: c131 = -37"],"result":null}
+{"effect":"print","args":["507: c68 = 240"],"result":null}
+{"effect":"print","args":["508: c97 = -87"],"result":null}
+{"effect":"print","args":["512: net = 104"],"result":null}
+{"effect":"print","args":["514: c80 = 114"],"result":null}
+{"effect":"print","args":["518: c29 = -198"],"result":null}
+{"effect":"print","args":["521: c113 = -221"],"result":null}
+{"effect":"print","args":["523: refused unknown_cell"],"result":null}
+{"effect":"print","args":["527: refused unknown_cell"],"result":null}
+{"effect":"print","args":["528: c125 = -257"],"result":null}
+{"effect":"print","args":["532: refused cycle"],"result":null}
+{"effect":"print","args":["540: c24 = -27"],"result":null}
+{"effect":"print","args":["543: c46 = 7"],"result":null}
+{"effect":"print","args":["546: c147 = 48"],"result":null}
+{"effect":"print","args":["554: c93 = -340"],"result":null}
+{"effect":"print","args":["560: refused unknown_cell"],"result":null}
+{"effect":"print","args":["562: refused unknown_cell"],"result":null}
+{"effect":"print","args":["564: c6 = -131"],"result":null}
+{"effect":"print","args":["575: c114 = -41583"],"result":null}
+{"effect":"print","args":["579: refused cycle"],"result":null}
+{"effect":"print","args":["583: c47 = -31"],"result":null}
+{"effect":"print","args":["584: c149 = 67"],"result":null}
+{"effect":"print","args":["585: refused cycle"],"result":null}
+{"effect":"print","args":["586: c103 = 53"],"result":null}
+{"effect":"print","args":["587: c107 = 292"],"result":null}
+{"effect":"print","args":["588: c33 = -2"],"result":null}
+{"effect":"print","args":["589: c156 = -17"],"result":null}
+{"effect":"print","args":["591: c129 = 36"],"result":null}
+{"effect":"print","args":["592: c129 = 36"],"result":null}
+{"effect":"print","args":["593: c21 = 42"],"result":null}
+{"effect":"print","args":["594: refused bad_command"],"result":null}
+{"effect":"print","args":["595: c91 = 275"],"result":null}
+{"effect":"print","args":["596: refused bad_command"],"result":null}
+{"effect":"print","args":["599: refused bad_command"],"result":null}
+{"effect":"print","args":["606: refused bad_command"],"result":null}
+{"effect":"print","args":["607: c111 = 36"],"result":null}
+{"effect":"print","args":["611: net = 104"],"result":null}
+{"effect":"print","args":["612: refused cycle"],"result":null}
+{"effect":"print","args":["613: refused unknown_cell"],"result":null}
+{"effect":"print","args":["618: refused unknown_cell"],"result":null}
+{"effect":"print","args":["621: c97 = -87"],"result":null}
+{"effect":"print","args":["622: c41 = 26"],"result":null}
+{"effect":"print","args":["623: c66 = 34"],"result":null}
+{"effect":"print","args":["626: c93 = -277"],"result":null}
+{"effect":"print","args":["628: c48 = -53"],"result":null}
+{"effect":"print","args":["629: c168 = 57"],"result":null}
+{"effect":"print","args":["632: refused unknown_cell"],"result":null}
+{"effect":"print","args":["635: refused bad_command"],"result":null}
+{"effect":"print","args":["643: c99 = 8"],"result":null}
+{"effect":"print","args":["647: c66 = 34"],"result":null}
+{"effect":"print","args":["651: c93 = -277"],"result":null}
+{"effect":"print","args":["652: c17 = -29"],"result":null}
+{"effect":"print","args":["654: refused unknown_cell"],"result":null}
+{"effect":"print","args":["655: c153 = 17"],"result":null}
+{"effect":"print","args":["656: refused unknown_cell"],"result":null}
+{"effect":"print","args":["658: refused bad_command"],"result":null}
+{"effect":"print","args":["668: c5 = -27"],"result":null}
+{"effect":"print","args":["669: c74 = 36"],"result":null}
+{"effect":"print","args":["671: refused unknown_cell"],"result":null}
+{"effect":"print","args":["674: c105 = 28"],"result":null}
+{"effect":"print","args":["676: c183 = -7"],"result":null}
+{"effect":"print","args":["677: refused unknown_cell"],"result":null}
+{"effect":"print","args":["679: refused bad_command"],"result":null}
+{"effect":"print","args":["683: c8 = -32"],"result":null}
+{"effect":"print","args":["688: refused unknown_cell"],"result":null}
+{"effect":"print","args":["689: c191 = -18"],"result":null}
+{"effect":"print","args":["690: c124 = -9"],"result":null}
+{"effect":"print","args":["694: c119 = 15"],"result":null}
+{"effect":"print","args":["697: c154 = -171"],"result":null}
+{"effect":"print","args":["699: c37 = -93"],"result":null}
+{"effect":"print","args":["701: c125 = -310"],"result":null}
+{"effect":"print","args":["703: c12 = -159"],"result":null}
+{"effect":"print","args":["705: refused bad_command"],"result":null}
+{"effect":"print","args":["707: refused bad_command"],"result":null}
+{"effect":"print","args":["712: c100 = -160"],"result":null}
+{"effect":"print","args":["713: c180 = -38"],"result":null}
+{"effect":"print","args":["719: refused cycle"],"result":null}
+{"effect":"print","args":["720: refused cycle"],"result":null}
+{"effect":"print","args":["722: c17 = -29"],"result":null}
+{"effect":"print","args":["725: c126 = 31"],"result":null}
+{"effect":"print","args":["728: refused bad_command"],"result":null}
+{"effect":"print","args":["729: c200 = 28"],"result":null}
+{"effect":"print","args":["730: c169 = 1"],"result":null}
+{"effect":"print","args":["731: c188 = -637"],"result":null}
+{"effect":"print","args":["732: c152 = -37"],"result":null}
+{"effect":"print","args":["736: c142 = 31"],"result":null}
+{"effect":"print","args":["739: c57 = -70"],"result":null}
+{"effect":"print","args":["745: refused unknown_cell"],"result":null}
+{"effect":"print","args":["747: refused bad_command"],"result":null}
+{"effect":"print","args":["748: c19 = -171"],"result":null}
+{"effect":"print","args":["750: c143 = -14"],"result":null}
+{"effect":"print","args":["751: refused bad_command"],"result":null}
+{"effect":"print","args":["752: c182 = -24"],"result":null}
+{"effect":"print","args":["754: c134 = 45"],"result":null}
+{"effect":"print","args":["755: c156 = 53"],"result":null}
+{"effect":"print","args":["756: c105 = 28"],"result":null}
+{"effect":"print","args":["760: FAULT due carries 124 but its definition gives 260"],"result":null}
+{"effect":"set_exit_status","args":[1],"result":null}

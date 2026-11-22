@@ -1,0 +1,28 @@
+module main
+import invoice
+
+/// A sample invoice. Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  const sample = invoice.InvoiceInput {
+    id: "INV-1001",
+    credit_cents: 500,
+    lines: [
+      invoice.Line { description: "Team plan, 12 seats", quantity: 12, unit_price_cents: 1500, tax_rate_bp: 825, discount_bp: None, proration: None },
+      invoice.Line { description: "Extra storage (15 of 30 days)", quantity: 1, unit_price_cents: 999, tax_rate_bp: 825, discount_bp: None,
+        proration: Some(invoice.Proration { days_used: 15, days_in_period: 30 }) },
+      invoice.Line { description: "Support add-on, 20% off", quantity: 1, unit_price_cents: 4900, tax_rate_bp: 0, discount_bp: Some(2000), proration: None },
+    ],
+  }
+
+  match invoice.compute_invoice(sample) {
+    Ok(computed) => {
+      print(invoice.render_invoice(computed))
+    }
+    Err(error) => {
+      eprint(error.message)
+      set_exit_status(1)
+    }
+  }
+}

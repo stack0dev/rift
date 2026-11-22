@@ -1,0 +1,216 @@
+module main
+// Turns a log of user events into sessions and prints a usage report.
+//
+// Input, one event per line:
+//
+//   <time> <collector> <user> <action>
+//
+// <time> is a whole number of seconds. <action> is one of view, search, cart,
+// purchase, logout. Lines that do not have this form are skipped and counted.
+//
+// Where the lines come from: several collectors record events. Each collector
+// writes its own events in time order, and every ten minutes the collectors'
+// batches are appended to the log one collector after another. A user is
+// usually served by one collector but can move to another at any time.
+//
+// Rules
+//
+// 1. The events of a user are taken in order of time. Events of one user with
+//    the same time are taken in the order they appear in the log.
+// 2. A session is a run of events of one user in which each event is at most
+//    1800 seconds after the one before it. An event more than 1800 seconds
+//    after the user's previous event starts a new session.
+// 3. A logout ends the session it belongs to: the user's next event starts a
+//    new session, however soon it comes.
+// 4. The length of a session is the time of its last event minus the time of
+//    its first event.
+//
+// Output
+//
+//   One line per session, users in alphabetical order and each user's sessions
+//   in order of time:
+//     <user> #<n> start <time> length <seconds> events <count> purchases <count> first <action> last <action>
+//   Then:
+//     users <count>
+//     sessions <count>
+//     longest <user> #<n> <seconds>        (the earliest listed among equals; left out when there are no sessions)
+//     average <seconds>                    (total length divided by sessions, rounded down; 0 when there are none)
+//     skipped <count>
+//
+// Run: rift run . < failing-input.txt
+
+function session_gap() -> I64 {
+  return 1800
+}
+
+function actions() -> List<Text> {
+  return ["view", "search", "cart", "purchase", "logout"]
+}
+
+type LogEvent = record {
+  time: I64
+  collector: Text
+  user: Text
+  action: Text
+}
+
+type Session = record {
+  user: Text
+  start: I64
+  end: I64
+  events: I64
+  purchases: I64
+  first_action: Text
+  last_action: Text
+  closed: Bool
+}
+
+type Events = record {
+  events: List<LogEvent>
+  skipped: I64
+}
+
+type Longest = record {
+  label: Text
+  length: I64
+}
+
+/// The parts of a text between its runs of white space.
+function split_at_spaces(text: Text) -> List<Text> {
+  var words: List<Text> = []
+  var word = ""
+  for character in text_chars(text) {
+    if text_trim(character) == "" {
+      if word != "" {
+        words = list_push<Text>(words, word)
+        word = ""
+      }
+    } else {
+      word = word + character
+    }
+  }
+  return list_push<Text>(words, word)
+}
+
+function parse_line(line: Text) -> Option<LogEvent> {
+  const words = split_at_spaces(text_trim(line))
+  if list_length<Text>(words) != 4 || words[0] == "" || !list_all<I64>(text_codes(words[0]), fn(code: I64) -> Bool { return code >= 48 && code <= 57 }) || !list_contains<Text>(actions(), words[3]) {
+    return None
+  }
+  return Some(LogEvent { time: int_of_text(words[0])?, collector: words[1], user: words[2], action: words[3] })
+}
+
+function read_events(input: List<Text>) -> Events {
+  var events: List<LogEvent> = []
+  var skipped = 0
+  for line in input {
+    if text_trim(line) == "" {
+      continue
+    }
+    match parse_line(line) {
+      Some(event) => events = list_push<LogEvent>(events, event)
+      None => skipped = skipped + 1
+    }
+  }
+  return Events { events: events, skipped: skipped }
+}
+
+function new_session(event: LogEvent) -> Session {
+  return Session {
+    user: event.user,
+    start: event.time,
+    end: event.time,
+    events: 0,
+    purchases: 0,
+    first_action: event.action,
+    last_action: event.action,
+    closed: false,
+  }
+}
+
+/// Builds the sessions of every user. The result maps each user to that user's
+/// sessions in order of time.
+function build_sessions(events: List<LogEvent>) -> Map<Text, List<Session>> {
+  var by_user = map_empty<Text, List<Session>>()
+  // The log is in time order only inside one collector's batch, so the events
+  // are put in time order first. The sort keeps the log order of equal times.
+  const ordered = list_sort_by<LogEvent>(events, fn(a: LogEvent, b: LogEvent) -> Bool { return a.time < b.time })
+  for event in ordered {
+    var sessions = map_get_or<Text, List<Session>>(by_user, event.user, [])
+    const count = list_length<Session>(sessions)
+    if count == 0 || sessions[count - 1].closed || event.time - sessions[count - 1].end > session_gap() {
+      sessions = list_push<Session>(sessions, new_session(event))
+    }
+    const last = list_length<Session>(sessions) - 1
+    var current = sessions[last]
+    current = Session { ..current, end: event.time, events: current.events + 1, last_action: event.action }
+    if event.action == "purchase" {
+      current = Session { ..current, purchases: current.purchases + 1 }
+    }
+    if event.action == "logout" {
+      current = Session { ..current, closed: true }
+    }
+    by_user = map_set<Text, List<Session>>(by_user, event.user, list_set<Session>(sessions, last, current))
+  }
+  return by_user
+}
+
+function session_length(session: Session) -> Result<I64, Text> {
+  const length = session.end - session.start
+  if length < 0 {
+    return Err("session of " + session.user + " starting at " + text_of_int(session.start) + " has a negative length (" + text_of_int(length) + ")")
+  }
+  return Ok(length)
+}
+
+function report(by_user: Map<Text, List<Session>>, skipped: I64) -> Result<List<Text>, Text> {
+  var out: List<Text> = []
+  var count = 0
+  var total_length = 0
+  var longest: Option<Longest> = None
+
+  for user in list_sort<Text>(map_keys<Text, List<Session>>(by_user)) {
+    const sessions = map_get_or<Text, List<Session>>(by_user, user, [])
+    for index in list_range(0, list_length<Session>(sessions)) {
+      const session = sessions[index]
+      const length = session_length(session)?
+      const label = user + " #" + text_of_int(index + 1)
+      out = list_push<Text>(out, label + " start " + text_of_int(session.start) + " length " + text_of_int(length) + " events " + text_of_int(session.events) + " " +
+        "purchases " + text_of_int(session.purchases) + " first " + session.first_action + " last " + session.last_action)
+      count = count + 1
+      total_length = total_length + length
+      const longer = match longest {
+        Some(found) => length > found.length
+        None => true
+      }
+      if longer {
+        longest = Some(Longest { label: label, length: length })
+      }
+    }
+  }
+
+  out = list_push<Text>(out, "users " + text_of_int(map_size<Text, List<Session>>(by_user)))
+  out = list_push<Text>(out, "sessions " + text_of_int(count))
+  match longest {
+    Some(found) => out = list_push<Text>(out, "longest " + found.label + " " + text_of_int(found.length))
+    None => {}
+  }
+  out = list_push<Text>(out, "average " + text_of_int(if count == 0 { 0 } else { total_length / count }))
+  out = list_push<Text>(out, "skipped " + text_of_int(skipped))
+  return Ok(out)
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  var input: List<Text> = []
+  while true {
+    match read_line() {
+      Some(line) => input = list_push<Text>(input, line)
+      None => break
+    }
+  }
+  const read = read_events(input)
+  print(text_join(report(build_sessions(read.events), read.skipped)?, "\n"))
+  return Ok(())
+}

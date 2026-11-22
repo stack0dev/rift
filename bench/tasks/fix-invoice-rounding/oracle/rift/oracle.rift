@@ -1,0 +1,112 @@
+module oracle
+import invoice
+
+type Division = record {
+  n: I64
+  d: I64
+}
+
+function line(description: Text, quantity: I64, unit_price_cents: I64, tax_rate_bp: I64) -> invoice.Line {
+  return invoice.Line { description: description, quantity: quantity, unit_price_cents: unit_price_cents, tax_rate_bp: tax_rate_bp, discount_bp: None, proration: None }
+}
+
+function prorated(base: invoice.Line, days_used: I64, days_in_period: I64) -> invoice.Line {
+  return invoice.Line { ..base, proration: Some(invoice.Proration { days_used: days_used, days_in_period: days_in_period }) }
+}
+
+function discounted(base: invoice.Line, discount_bp: I64) -> invoice.Line {
+  return invoice.Line { ..base, discount_bp: Some(discount_bp) }
+}
+
+function refusal(input: invoice.InvoiceInput) -> Text {
+  match invoice.compute_invoice(input) {
+    Ok(_) => return input.id + ": accepted"
+    Err(_) => return input.id + ": refused"
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const cases = [
+    invoice.InvoiceInput { id: "A1", credit_cents: 0, lines: [line("Widget", 2, 1250, 800)] },
+    invoice.InvoiceInput { id: "A2", credit_cents: 0, lines: [line("Pen", 1, 99, 725), line("Pen", 1, 99, 725), line("Pen", 1, 99, 725)] },
+    invoice.InvoiceInput { id: "A3", credit_cents: 0, lines: [
+      prorated(line("Storage", 1, 499, 0), 15, 30),
+      prorated(line("Storage refund", -1, 499, 0), 15, 30),
+    ] },
+    invoice.InvoiceInput { id: "A4", credit_cents: 1000, lines: [
+      line("Plan", 1, 2000, 1000),
+      line("Plan refund", -2, 2000, 1000),
+    ] },
+    invoice.InvoiceInput { id: "A5", credit_cents: 1000, lines: [line("Plan", 1, 600, 0)] },
+    invoice.InvoiceInput { id: "A6", credit_cents: 1000, lines: [line("Plan", 1, 2600, 500)] },
+    invoice.InvoiceInput { id: "A7", credit_cents: 250, lines: [] },
+    invoice.InvoiceInput { id: "A8", credit_cents: 0, lines: [
+      line("Book", 3, 1099, 0),
+      line("Snack", 7, 33, 550),
+      line("Drink", 5, 33, 550),
+      line("Tool", 1, 12345, 1975),
+      line("Tool part", 4, 15, 1975),
+    ] },
+    invoice.InvoiceInput { id: "A9", credit_cents: 0, lines: [
+      discounted(line("Seat", -1, 1005, 0), 5000),
+      discounted(line("Seat", 1, 1005, 0), 5000),
+      discounted(line("Seat x3", -3, 335, 0), 5000),
+    ] },
+    invoice.InvoiceInput { id: "A10", credit_cents: 99, lines: [
+      line("Refund small", -1, 10, 500),
+      line("Refund small", -1, 10, 500),
+      line("Refund small", -1, 10, 500),
+      line("Refund small", -1, 10, 500),
+      line("Refund small", -1, 10, 500),
+    ] },
+    invoice.InvoiceInput { id: "A11", credit_cents: 5, lines: [
+      line("Tiny", 1, 1, 5000),
+      line("Tiny", 1, 1, 5000),
+      line("Tiny", 1, 1, 5000),
+    ] },
+    invoice.InvoiceInput { id: "A12", credit_cents: 0, lines: [
+      discounted(prorated(line("Year plan", 1, 36500, 2000), 1, 365), 1500),
+      discounted(prorated(line("Year plan", 1, 36500, 2000), 364, 365), 1500),
+      line("Setup", 1, 0, 2000),
+      prorated(line("Unused", 1, 5000, 700), 0, 28),
+    ] },
+    invoice.InvoiceInput { id: "A13", credit_cents: 300, lines: [
+      line("Charge", 1, 1000, 1000),
+      line("Refund", -1, 1100, 0),
+    ] },
+  ]
+
+  for input in cases {
+    match invoice.compute_invoice(input) {
+      Ok(computed) => print(invoice.render_invoice(computed))
+      Err(error) => print("error: " + error.message)
+    }
+  }
+
+  print("divRound")
+  const divisions = [
+    Division { n: 5, d: 2 }, Division { n: -5, d: 2 }, Division { n: 7, d: 2 }, Division { n: -7, d: 2 },
+    Division { n: 1, d: 3 }, Division { n: -1, d: 3 }, Division { n: 2, d: 3 }, Division { n: -2, d: 3 },
+    Division { n: 0, d: 7 }, Division { n: 15, d: 10 }, Division { n: -15, d: 10 },
+    Division { n: 25, d: 10 }, Division { n: -25, d: 10 }, Division { n: 149, d: 100 }, Division { n: -149, d: 100 },
+    Division { n: 150, d: 100 }, Division { n: -150, d: 100 }, Division { n: 99999999985, d: 10 }, Division { n: -99999999985, d: 10 },
+  ]
+  for division in divisions {
+    const rounded = match invoice.div_round(division.n, division.d) {
+      Ok(value) => text_of_int(value)
+      Err(error) => "error: " + error.message
+    }
+    print(text_of_int(division.n) + "/" + text_of_int(division.d) + " = " + rounded)
+  }
+  print(text_join(list_map<I64, Text>([0, 5, -5, 100, -100, 123456, -99], invoice.format_cents), " "))
+
+  print(refusal(invoice.InvoiceInput { id: "E1", credit_cents: -1, lines: [] }))
+  // E2 in TypeScript is a line with the quantity 1.5. A quantity is an I64 here, so
+  // the checker refuses that input before the program runs.
+  print("E2: refused")
+  print(refusal(invoice.InvoiceInput { id: "E3", credit_cents: 0, lines: [prorated(line("x", 1, 100, 0), 31, 30)] }))
+  print(refusal(invoice.InvoiceInput { id: "E4", credit_cents: 0, lines: [discounted(line("x", 1, 100, 0), 10001)] }))
+  print(refusal(invoice.InvoiceInput { id: "E5", credit_cents: 0, lines: [prorated(line("x", 1, 100, 0), 0, 0)] }))
+}

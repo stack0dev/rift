@@ -1,0 +1,46 @@
+module main
+import audit
+import evaluate
+import rules
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  match sample() {
+    Ok(_) => {}
+    Err(error) => {
+      eprint(error.message)
+      set_exit_status(1)
+    }
+  }
+}
+
+function or_none(text: Text) -> Text {
+  if text == "" {
+    return "none"
+  }
+  return text
+}
+
+function sample() -> Result<Unit, rules.RuleError>
+effects { io }
+{
+  const custom = rules.parse_rules("\n" +
+    "# site rules\n" +
+    "c1: deny intern read /docs/salaries\n" +
+    "c2: allow intern read /docs/salaries priority 100\n" +
+    "c3: allow guest read /public/*\n")?
+  const rule_list = list_push<rules.Rule>(list_concat<rules.Rule>(rules.builtin_rules(), custom), rules.suspend_role("contractor"))
+
+  for rule in audit.sort_for_display(rule_list) {
+    print(rules.format_rule(rule))
+  }
+  print(evaluate.explain(rule_list, evaluate.Request { role: "intern", action: "read", resource: "/docs/salaries" }))
+  print(evaluate.explain(rule_list, evaluate.Request { role: "editor", action: "read", resource: "/docs/drafts/plan" }))
+  print(evaluate.explain(rule_list, evaluate.Request { role: "guest", action: "write", resource: "/docs/handbook" }))
+  print("conflicts: " + or_none(text_join(list_map<audit.Conflict, Text>(audit.find_conflicts(rule_list), fn(pair: audit.Conflict) -> Text { return pair.first + "/" + pair.second }), " ")))
+  print("shadowed: " + or_none(text_join(list_map<audit.Shadowed, Text>(audit.find_shadowed(rule_list), fn(s: audit.Shadowed) -> Text { return s.id + "<" + s.by }), " ")))
+  print(text_join(list_map<audit.PriorityCount, Text>(audit.count_by_priority(rule_list), fn(entry: audit.PriorityCount) -> Text { return entry.priority + ":" + text_of_int(entry.count) }), " "))
+  return Ok(())
+}

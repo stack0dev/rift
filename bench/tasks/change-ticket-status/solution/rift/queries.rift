@@ -1,0 +1,129 @@
+module queries
+// Questions asked about a list of tickets, and the board shown to the team.
+import ticket
+
+/// Number of closed tickets per resolution.
+type Breakdown = record {
+  fixed: I64
+  wontfix: I64
+  duplicate: I64
+}
+
+/// Number of tickets per status text, with the status texts in alphabetical order.
+function count_by_status(tickets: List<ticket.Ticket>) -> Map<Text, I64> {
+  var counts = map_empty<Text, I64>()
+  for t in tickets {
+    const text = ticket.format_status(t.status)
+    counts = map_set<Text, I64>(counts, text, map_get_or<Text, I64>(counts, text, 0) + 1)
+  }
+  var sorted = map_empty<Text, I64>()
+  for status in list_sort<Text>(map_keys<Text, I64>(counts)) {
+    sorted = map_set<Text, I64>(sorted, status, map_get_or<Text, I64>(counts, status, 0))
+  }
+  return sorted
+}
+
+/// How many different statuses are in use.
+function distinct_status_count(tickets: List<ticket.Ticket>) -> I64 {
+  var seen = map_empty<Text, Bool>()
+  for t in tickets {
+    seen = map_set<Text, Bool>(seen, ticket.format_status(t.status), true)
+  }
+  return map_size<Text, Bool>(seen)
+}
+
+function waiting_on(tickets: List<ticket.Ticket>, party: ticket.Party) -> List<ticket.Ticket> {
+  return list_filter<ticket.Ticket>(tickets, fn(t: ticket.Ticket) -> Bool { return t.status == ticket.Status.Waiting(party) })
+}
+
+/// Number of closed tickets per resolution: fixed, wontfix, duplicate.
+function closed_breakdown(tickets: List<ticket.Ticket>) -> Breakdown {
+  var breakdown = Breakdown { fixed: 0, wontfix: 0, duplicate: 0 }
+  for t in tickets {
+    match t.status {
+      ticket.Status.Duplicate(_) => breakdown = Breakdown { ..breakdown, duplicate: breakdown.duplicate + 1 }
+      ticket.Status.Closed(ticket.Resolution.Fixed) => breakdown = Breakdown { ..breakdown, fixed: breakdown.fixed + 1 }
+      ticket.Status.Closed(ticket.Resolution.Wontfix) => breakdown = Breakdown { ..breakdown, wontfix: breakdown.wontfix + 1 }
+      _ => {}
+    }
+  }
+  return breakdown
+}
+
+/// The ids of the tickets closed as duplicates of the given ticket, directly or
+/// through a chain of duplicates, in input order.
+function duplicates_of(tickets: List<ticket.Ticket>, id: Text) -> List<Text> {
+  var found = map_set<Text, Bool>(map_empty<Text, Bool>(), id, true)
+  var grew = true
+  while grew {
+    grew = false
+    for t in tickets {
+      match ticket.duplicate_of(t) {
+        Some(original) => {
+          if map_has<Text, Bool>(found, original) && !map_has<Text, Bool>(found, t.id) {
+            found = map_set<Text, Bool>(found, t.id, true)
+            grew = true
+          }
+        }
+        None => {}
+      }
+    }
+  }
+  var ids: List<Text> = []
+  for t in tickets {
+    if t.id != id && map_has<Text, Bool>(found, t.id) {
+      ids = list_push<Text>(ids, t.id)
+    }
+  }
+  return ids
+}
+
+/// Tickets that are not closed and were last updated more than max_age days before
+/// today. Tickets waiting on a customer get twice the time.
+function stale_tickets(tickets: List<ticket.Ticket>, today: I64, max_age: I64) -> List<ticket.Ticket> {
+  return list_filter<ticket.Ticket>(tickets, fn(t: ticket.Ticket) -> Bool {
+    if ticket.is_closed(t) {
+      return false
+    }
+    const allowed = if t.status == ticket.Status.Waiting(ticket.Party.Customer) { max_age * 2 } else { max_age }
+    return today - t.updated_day > allowed
+  })
+}
+
+/// Two tickets are in the same column of the board when they have the same status.
+function same_column(a: ticket.Ticket, b: ticket.Ticket) -> Bool {
+  return a.status == b.status
+}
+
+/// The board: tickets that are not closed, by status text (alphabetical), then
+/// priority (1 first), then id. After them one line with the number of closed tickets.
+function render_board(tickets: List<ticket.Ticket>) -> Text {
+  const active = list_sort_by<ticket.Ticket>(list_filter<ticket.Ticket>(tickets, fn(t: ticket.Ticket) -> Bool { return !ticket.is_closed(t) }), fn(a: ticket.Ticket, b: ticket.Ticket) -> Bool {
+    const status_a = ticket.format_status(a.status)
+    const status_b = ticket.format_status(b.status)
+    if status_a != status_b {
+      return status_a < status_b
+    }
+    if a.priority != b.priority {
+      return a.priority < b.priority
+    }
+    return a.id < b.id
+  })
+  var out: List<Text> = []
+  var column: Option<Text> = None
+  for t in active {
+    const status = ticket.format_status(t.status)
+    if Some(status) != column {
+      column = Some(status)
+      out = list_push<Text>(out, "[" + status + "]")
+    }
+    const marker = if ticket.is_waiting(t) { " (blocked)" } else { "" }
+    const assignee = match t.assignee {
+      Some(name) => name
+      None => "nobody"
+    }
+    out = list_push<Text>(out, "  P" + text_of_int(t.priority) + " " + t.id + " " + t.title + " @" + assignee + marker)
+  }
+  out = list_push<Text>(out, "closed: " + text_of_int(list_length<ticket.Ticket>(tickets) - list_length<ticket.Ticket>(active)))
+  return text_join(out, "\n")
+}

@@ -1,0 +1,66 @@
+module report
+// The expense report as text.
+
+import money
+import expenses
+
+function expense_line(expense: expenses.Expense) -> Text {
+  const flag = if expense.reimbursable { " reimbursable" } else { "" }
+  return "  " + expense.id + " " + expense.date + " " + expense.employee + " " + expense.category + " " + money.format_money(expense.amount) + flag
+}
+
+function render_report(expense_list: List<expenses.Expense>, limits: Map<Text, money.Money>) -> Text {
+  var out: List<Text> = []
+
+  out = list_push<Text>(out, "Expenses")
+  for expense in expense_list {
+    out = list_push<Text>(out, expense_line(expense))
+  }
+
+  out = list_push<Text>(out, "By category")
+  const by_category = expenses.total_by_category(expense_list)
+  for category in map_keys<Text, List<money.Money>>(by_category) {
+    const totals = map_get_or<Text, List<money.Money>>(by_category, category, [])
+    out = list_push<Text>(out, "  " + category + ": " + money.format_totals(totals))
+  }
+
+  out = list_push<Text>(out, "By employee")
+  const by_employee = expenses.total_by_employee(expense_list)
+  for employee in map_keys<Text, List<money.Money>>(by_employee) {
+    const totals = map_get_or<Text, List<money.Money>>(by_employee, employee, [])
+    const due = expenses.reimbursement_due(expense_list, employee)
+    out = list_push<Text>(out, "  " + employee + ": " + money.format_totals(totals) + " (to reimburse " + money.format_totals(due) + ")")
+  }
+
+  const grand_total = expenses.total(expense_list)
+  out = list_push<Text>(out, "Total: " + money.format_totals(grand_total))
+
+  out = list_push<Text>(out, "Highest")
+  for entry in grand_total {
+    out = list_push<Text>(out, "  " + entry.currency)
+    for expense in expenses.top_expenses(expense_list, 3, entry.currency) {
+      out = list_push<Text>(out, "    " + expense.id + " " + money.format_money(expense.amount))
+    }
+  }
+
+  out = list_push<Text>(out, "Over the limit")
+  const violations = expenses.find_violations(expense_list, limits)
+  if list_length<expenses.Violation>(violations) == 0 {
+    out = list_push<Text>(out, "  none")
+  }
+  for violation in violations {
+    out = list_push<Text>(out, "  " + violation.expense_id + " " + violation.category + ": limit " + money.format_money(violation.limit) + ", " +
+      "over by " + money.format_money(violation.over_by))
+  }
+
+  out = list_push<Text>(out, "Possible duplicates")
+  const duplicates = expenses.find_duplicates(expense_list)
+  if list_length<List<Text>>(duplicates) == 0 {
+    out = list_push<Text>(out, "  none")
+  }
+  for ids in duplicates {
+    out = list_push<Text>(out, "  " + text_join(ids, " "))
+  }
+
+  return text_join(out, "\n")
+}

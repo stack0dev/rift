@@ -1,0 +1,23 @@
+module main
+import boxoffice
+import report
+import venue
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  const hall = venue.Venue { name: "Studio 2", rows: 4, seats_per_row: 8, premium_rows: 1, aisles_after: [4] }
+  const prices = venue.Prices { premium_cents: 4500, standard_cents: 3000 }
+  const requested = report.run_requests(boxoffice.new_office(hall), "\nana: A1 A2\nben: 3 together\ncho: B3 B2 B1\ndee: A2 A3\neve: 5 together\nfay: B5 B7\n")
+  const office = requested.office
+  print(text_join(requested.lines, "\n"))
+  print(report.seat_map(office))
+  print(report.manifest(office, prices))
+  print("revenue " + text_of_int(report.revenue(office, prices)))
+  print(report.row_listing(office, "B"))
+  print("stranded: " + report.seat_list(hall, boxoffice.stranded_seats(office)))
+  const released = boxoffice.release_seat(office, "K3", venue.SeatId { row: "B", number: 2 })
+  print("released: " + (if released.done { "true" } else { "false" }))
+  print("taken: " + report.seat_list(hall, boxoffice.taken_seats(released.office)))
+}

@@ -1,0 +1,692 @@
+//! The benchmark harness (`bench/harness`) and the analysis of its results
+//! (`bench/analysis`). No test here starts a model: Claude Code is replaced by a
+//! script that prints a recorded stream.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use common::TestDir;
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn rift_bin() -> PathBuf {
+    Path::new(env!("CARGO_BIN_EXE_rift"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn have(program: &str) -> bool {
+    Command::new("sh")
+        .args(["-c", &format!("command -v {program}")])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// A folder in the system's temporary directory, outside the repository, so that no
+/// folder above it holds a file Claude Code would read. Removed when dropped.
+struct OutsideDir(PathBuf);
+
+impl OutsideDir {
+    fn new(label: &str) -> OutsideDir {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "rift-bench-test-{label}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        OutsideDir(path)
+    }
+
+    fn join(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
+    }
+}
+
+impl Drop for OutsideDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Runs the harness with these arguments, with work folders under `tmp`.
+fn harness(tmp: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["run", "bench/harness", "--"])
+        .args(args)
+        .current_dir(root())
+        .env("TMPDIR", tmp)
+        .env("RIFT_BENCH_CANARY", "must not reach the agent")
+        .output()
+        .unwrap()
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+/// The lines of a results file, each as the fields the tests read.
+fn results(file: &Path) -> Vec<rift::json::Json> {
+    std::fs::read_to_string(file)
+        .unwrap()
+        .lines()
+        .map(|line| rift::json::parse(line).unwrap())
+        .collect()
+}
+
+fn field<'a>(line: &'a rift::json::Json, name: &str) -> &'a rift::json::Json {
+    line.get(name)
+        .unwrap_or_else(|| panic!("no `{name}` in {line:?}"))
+}
+
+fn flag(line: &rift::json::Json, name: &str) -> bool {
+    matches!(field(line, name), rift::json::Json::Bool(true))
+}
+
+fn number(line: &rift::json::Json, name: &str) -> f64 {
+    match field(line, name) {
+        rift::json::Json::Num(n) => n.parse().unwrap(),
+        other => panic!("`{name}` is not a number: {other}"),
+    }
+}
+
+fn whole(line: &rift::json::Json, name: &str) -> i64 {
+    number(line, name) as i64
+}
+
+fn word(line: &rift::json::Json, name: &str) -> String {
+    match field(line, name) {
+        rift::json::Json::Str(s) => s.clone(),
+        other => panic!("`{name}` is not text: {other}"),
+    }
+}
+
+fn langs() -> &'static str {
+    if have("tsc") { "rift,ts" } else { "rift" }
+}
+
+/// A stand-in for Claude Code. It writes the environment and the arguments it got
+/// into the work folder and prints a stream with these MCP servers in its first
+/// event.
+fn fake_claude(dir: &Path, mcp_servers: &str) -> PathBuf {
+    let script = format!(
+        r#"#!/bin/sh
+env > given-env.txt
+printf '%s\n' "$@" > given-args.txt
+cat <<'EOF'
+{{"type":"system","subtype":"init","cwd":"/x","tools":["Read","Edit","Write","Glob","Grep","Bash"],"mcp_servers":{mcp_servers},"model":"claude-test","permissionMode":"acceptEdits","slash_commands":[],"apiKeySource":"none","claude_code_version":"0.0.0","output_style":"default","agents":[],"skills":[],"plugins":[]}}
+{{"type":"assistant","message":{{"id":"m1","usage":{{"input_tokens":10,"cache_creation_input_tokens":100,"cache_read_input_tokens":0,"output_tokens":5}}}}}}
+{{"type":"assistant","message":{{"id":"m2","usage":{{"input_tokens":3,"cache_creation_input_tokens":0,"cache_read_input_tokens":110,"output_tokens":20}}}}}}
+{{"type":"result","subtype":"success","is_error":false,"duration_ms":4000,"duration_api_ms":2500,"num_turns":2,"result":"ready","total_cost_usd":0.0125,"usage":{{"input_tokens":13,"cache_creation_input_tokens":100,"cache_read_input_tokens":110,"output_tokens":27}}}}
+EOF
+"#
+    );
+    let file = dir.join("fake-claude");
+    std::fs::write(&file, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    file
+}
+
+#[test]
+fn the_solution_agent_passes_every_measured_task_and_the_agent_that_does_nothing_fails_every_one() {
+    let tmp = TestDir::new("bench-harness-agents");
+    let rift_bin = rift_bin();
+    for (agent, passes) in [("solution", true), ("none", false)] {
+        let out = tmp.join(format!("{agent}.jsonl"));
+        let run = harness(
+            &tmp,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--list",
+                "bench/measured.txt",
+                "--rift-bin",
+                rift_bin.to_str().unwrap(),
+                "--langs",
+                langs(),
+                "--agent",
+                agent,
+                "--out",
+                out.to_str().unwrap(),
+            ],
+        );
+        assert!(run.status.success(), "{agent}: {}", text(&run.stderr));
+        let lines = results(&out);
+        let per_task = langs().split(',').count();
+        assert_eq!(lines.len(), 36 * per_task, "{agent}");
+        for line in &lines {
+            assert_eq!(
+                flag(line, "pass"),
+                passes,
+                "{agent}: {} in {}: {}",
+                word(line, "task"),
+                word(line, "lang"),
+                word(line, "note")
+            );
+            assert!(flag(line, "counted"));
+        }
+        let kinds: std::collections::BTreeSet<String> =
+            lines.iter().map(|l| word(l, "kind")).collect();
+        assert_eq!(
+            kinds.into_iter().collect::<Vec<_>>(),
+            ["change", "fix", "trace"]
+        );
+    }
+}
+
+#[test]
+fn a_task_without_a_starter_in_a_language_is_a_failed_run_in_it() {
+    let tmp = TestDir::new("bench-harness-unported");
+    let task = tmp.join("tasks/fix-room-free-slots");
+    std::fs::create_dir_all(task.join("oracle/rift")).unwrap();
+    std::fs::write(task.join("task.md"), "Fix it.\n").unwrap();
+    let out = tmp.join("out.jsonl");
+    let run = harness(
+        &tmp,
+        &[
+            "--tasks",
+            tmp.join("tasks").to_str().unwrap(),
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--langs",
+            "rift",
+            "--agent",
+            "solution",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    let lines = results(&out);
+    assert_eq!(lines.len(), 1);
+    assert!(!flag(&lines[0], "pass"));
+    assert!(flag(&lines[0], "counted"));
+    assert_eq!(word(&lines[0], "note"), "the task has no starter in rift");
+}
+
+#[test]
+fn the_environment_check_passes_on_an_empty_configuration_folder() {
+    let outside = OutsideDir::new("clean");
+    let config = outside.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    // What a login leaves: account state without MCP servers, and settings that do
+    // not change a run.
+    std::fs::write(
+        config.join(".claude.json"),
+        r#"{"numStartups":1,"projects":{"/x":{"mcpServers":{}}}}"#,
+    )
+    .unwrap();
+    std::fs::write(config.join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
+    let run = harness(
+        &outside.join("tmp"),
+        &[
+            "--mode",
+            "check-env",
+            "--config-dir",
+            config.to_str().unwrap(),
+        ],
+    );
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    assert!(text(&run.stdout).contains("no instruction file"));
+}
+
+#[test]
+fn the_environment_check_fails_when_the_run_would_be_given_something() {
+    let cases: [(&str, &str, &str); 9] = [
+        ("CLAUDE.md", "Answer in French.\n", "global instructions"),
+        ("rules/style.md", "Use tabs.\n", "rules holds style.md"),
+        ("skills/deploy/SKILL.md", "x\n", "skills holds deploy"),
+        ("agents/reviewer.md", "x\n", "agents holds reviewer.md"),
+        ("commands/ship.md", "x\n", "commands holds ship.md"),
+        (
+            "settings.json",
+            r#"{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[]}]}}"#,
+            "sets `hooks`",
+        ),
+        (
+            ".claude.json",
+            r#"{"mcpServers":{"docs":{"command":"x"}}}"#,
+            "has MCP servers",
+        ),
+        (
+            "plugins/installed_plugins.json",
+            r#"{"version":2,"plugins":{"a@b":[{}]}}"#,
+            "lists installed plugins",
+        ),
+        (
+            "projects/-tmp-rift-bench-check-env-0/memory/MEMORY.md",
+            "x\n",
+            "",
+        ),
+    ];
+    for (file, content, says) in cases {
+        let outside = OutsideDir::new("dirty");
+        let config = outside.join("config");
+        let path = config.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        let run = harness(
+            &outside.join("tmp"),
+            &[
+                "--mode",
+                "check-env",
+                "--config-dir",
+                config.to_str().unwrap(),
+            ],
+        );
+        if says.is_empty() {
+            // Memory of another project is not given to a run in a new work folder.
+            assert!(run.status.success(), "{file}: {}", text(&run.stderr));
+            continue;
+        }
+        assert_eq!(run.status.code(), Some(1), "{file}");
+        let stderr = text(&run.stderr);
+        assert!(stderr.contains("the environment is not clean"), "{stderr}");
+        assert!(stderr.contains(says), "{file}: {stderr}");
+    }
+}
+
+#[test]
+fn the_environment_check_fails_when_an_instruction_file_is_above_the_work_folder() {
+    let outside = OutsideDir::new("above");
+    let config = outside.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let project = outside.join("project");
+    std::fs::create_dir_all(project.join("tmp")).unwrap();
+    std::fs::write(project.join("CLAUDE.md"), "Always add a license header.\n").unwrap();
+    let run = harness(
+        &project.join("tmp"),
+        &[
+            "--mode",
+            "check-env",
+            "--config-dir",
+            config.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    let stderr = text(&run.stderr);
+    assert!(
+        stderr.contains("visible from the work folder") && stderr.contains("project/CLAUDE.md"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_claude_run_refuses_to_start_in_an_environment_that_is_not_clean() {
+    if !have("timeout") {
+        return;
+    }
+    let outside = OutsideDir::new("refuse");
+    let config = outside.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("CLAUDE.md"), "Answer in French.\n").unwrap();
+    let fake = fake_claude(&outside.0, "[]");
+    let out = outside.join("out.jsonl");
+    let transcripts = outside.join("transcripts");
+    let run = harness(
+        &outside.join("tmp"),
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--task",
+            "fix-room-free-slots",
+            "--langs",
+            "rift",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--agent",
+            "claude",
+            "--claude",
+            fake.to_str().unwrap(),
+            "--config-dir",
+            config.to_str().unwrap(),
+            "--transcripts",
+            transcripts.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    assert!(
+        text(&run.stderr).contains("nothing was run"),
+        "{}",
+        text(&run.stderr)
+    );
+    assert!(!out.exists(), "a run was recorded");
+    assert!(!transcripts.exists(), "Claude Code was started");
+}
+
+#[test]
+fn a_claude_run_records_what_it_was_given_and_what_it_cost_and_is_not_run_twice() {
+    if !have("timeout") {
+        return;
+    }
+    let outside = OutsideDir::new("run");
+    let config = outside.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let fake = fake_claude(&outside.0, "[]");
+    let out = outside.join("out.jsonl");
+    let transcripts = outside.join("transcripts");
+    let rift_bin = rift_bin();
+    let args = [
+        "--tasks",
+        "bench/tasks",
+        "--task",
+        "fix-room-free-slots",
+        "--langs",
+        "rift",
+        "--rift-bin",
+        rift_bin.to_str().unwrap(),
+        "--agent",
+        "claude",
+        "--claude",
+        fake.to_str().unwrap(),
+        "--config-dir",
+        config.to_str().unwrap(),
+        "--transcripts",
+        transcripts.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    let run = harness(&outside.join("tmp"), &args);
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    let lines = results(&out);
+    assert_eq!(lines.len(), 1);
+    let line = &lines[0];
+    // The stand-in changes nothing, so the check fails; the run still counts.
+    assert!(!flag(line, "pass"));
+    assert!(flag(line, "counted"));
+    assert!(flag(line, "env_ok"));
+    assert_eq!(whole(line, "turns"), 2);
+    assert_eq!(whole(line, "tokens_in"), 13);
+    assert_eq!(whole(line, "tokens_cache_write"), 100);
+    assert_eq!(whole(line, "tokens_cache_read"), 110);
+    assert_eq!(whole(line, "tokens_out"), 27);
+    assert_eq!(number(line, "model_seconds"), 2.5);
+    assert_eq!(number(line, "cost_usd"), 0.0125);
+    assert!(whole(line, "guide_bytes") > 50_000);
+    let given = field(line, "given");
+    assert_eq!(
+        field(given, "tools").to_string(),
+        r#"["Read","Edit","Write","Glob","Grep","Bash"]"#
+    );
+    assert_eq!(field(given, "mcp_servers").to_string(), "[]");
+    let transcript = PathBuf::from(word(line, "transcript"));
+    assert!(
+        std::fs::read_to_string(&transcript)
+            .unwrap()
+            .contains(r#""subtype":"init""#)
+    );
+
+    // The run got the configuration folder and the guide, and nothing of the
+    // caller's environment that the harness does not pass on.
+    let work = PathBuf::from(word(line, "work"));
+    let env = std::fs::read_to_string(work.join("given-env.txt")).unwrap();
+    assert!(
+        env.contains(&format!("CLAUDE_CONFIG_DIR={}", config.display())),
+        "{env}"
+    );
+    assert!(!env.contains("RIFT_BENCH_CANARY"), "{env}");
+    assert!(work.join("guide.md").exists());
+    let given_args = std::fs::read_to_string(work.join("given-args.txt")).unwrap();
+    for flag in [
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "Bash(rift *)",
+    ] {
+        assert!(given_args.contains(flag), "{flag}: {given_args}");
+    }
+    assert!(
+        given_args.contains("In Rift:"),
+        "the task's Rift paragraph is in the prompt"
+    );
+    assert!(
+        given_args.contains("guide.md"),
+        "the prompt names the guide"
+    );
+
+    // The same command again runs nothing: the run is in the results file.
+    let again = harness(&outside.join("tmp"), &args);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert!(text(&again.stderr).contains("not run again"));
+    assert_eq!(results(&out).len(), 1);
+}
+
+#[test]
+fn a_claude_run_that_was_given_an_mcp_server_does_not_count_and_stops_the_harness() {
+    if !have("timeout") {
+        return;
+    }
+    let outside = OutsideDir::new("mcp");
+    let config = outside.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let fake = fake_claude(&outside.0, r#"[{"name":"docs","status":"connected"}]"#);
+    let out = outside.join("out.jsonl");
+    let run = harness(
+        &outside.join("tmp"),
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--task",
+            "fix-room-free-slots",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--langs",
+            "rift",
+            "--runs",
+            "2",
+            "--agent",
+            "claude",
+            "--claude",
+            fake.to_str().unwrap(),
+            "--config-dir",
+            config.to_str().unwrap(),
+            "--transcripts",
+            outside.join("transcripts").to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(run.status.code(), Some(1));
+    let lines = results(&out);
+    assert_eq!(lines.len(), 1, "the harness went on after the first run");
+    assert!(!flag(&lines[0], "counted"));
+    assert!(!flag(&lines[0], "env_ok"));
+    assert!(word(&lines[0], "note").contains("mcp_servers"));
+}
+
+/// A results file with known rates: per task, how many of 5 runs pass in Rift and
+/// in TypeScript. Rift passes 25 of 40 and TypeScript 18 of 40; Rift is higher on 5
+/// tasks, TypeScript on 1, and 2 are equal. A Rift run takes 100 s and a TypeScript
+/// run 120 s, and every run uses 1,000 tokens in and 200 out.
+fn made_up_results() -> String {
+    let tasks = [
+        ("fix-a", 5, 4),
+        ("fix-b", 4, 3),
+        ("fix-c", 3, 3),
+        ("change-a", 5, 2),
+        ("change-b", 2, 4),
+        ("change-c", 1, 1),
+        ("trace-a", 4, 1),
+        ("trace-b", 1, 0),
+    ];
+    let mut text = String::new();
+    let mut line = |task: &str,
+                    lang: &str,
+                    run: i64,
+                    pass: bool,
+                    agent: &str,
+                    counted: bool,
+                    env_ok: bool| {
+        let kind = task.split('-').next().unwrap();
+        let seconds = if lang == "rift" { 100.0 } else { 120.0 };
+        let guide = if lang == "rift" { 120_000 } else { 0 };
+        text.push_str(&format!(
+            r#"{{"task":"{task}","kind":"{kind}","lang":"{lang}","run":{run},"agent":"{agent}","model":"m","pass":{pass},"counted":{counted},"env_ok":{env_ok},"seconds":{seconds:?},"model_seconds":50.0,"turns":7,"tokens_in":100,"tokens_cache_write":300,"tokens_cache_read":600,"tokens_out":200,"cost_usd":0.5,"timed_out":false,"guide_bytes":{guide},"note":"","work":"/w","transcript":"/t/{task}-{lang}-{run}.jsonl","given":null}}"#
+        ));
+        text.push('\n');
+    };
+    for (task, rift, ts) in tasks {
+        for run in 1..=5 {
+            line(task, "rift", run, run <= rift, "claude", true, true);
+            line(task, "ts", run, run <= ts, "claude", true, true);
+        }
+    }
+    // Lines that must not be counted.
+    line("fix-a", "ts", 6, true, "claude", false, true);
+    line("fix-a", "ts", 7, true, "claude", true, false);
+    line("fix-a", "ts", 1, true, "solution", true, true);
+    text.push_str("not json\n");
+    text
+}
+
+#[test]
+fn the_analysis_gives_the_known_rates_of_a_made_up_results_file() {
+    let tmp = TestDir::new("bench-analysis");
+    let file = tmp.join("results.jsonl");
+    std::fs::write(&file, made_up_results()).unwrap();
+    // Three groups: Rift passes 8 of 15 against 7 of 15 in the first, 14 of 15
+    // against 7 of 15 in the second, and 3 of 10 against 4 of 10 in the third.
+    let groups = tmp.join("groups.txt");
+    std::fs::write(
+        &groups,
+        "# made-up groups\nfix-b neutral # a reason\nfix-c neutral\nchange-c   neutral\n\n\
+         fix-a rift-favored\nchange-a rift-favored\ntrace-a rift-favored\n\
+         change-b rift-hindered # another reason\ntrace-b rift-hindered\n",
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["run", "bench/analysis", "--", file.to_str().unwrap()])
+        .args(["--groups", groups.to_str().unwrap()])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    let out = text(&run.stdout);
+    let has = |what: &str| assert!(out.contains(what), "no `{what}` in:\n{out}");
+    has(
+        "80 counted, 2 left out (not counted, or the environment check failed), 1 of another agent, 1 line(s) not read",
+    );
+    let row = |lang: &str, kind: &str| -> Vec<String> {
+        out.lines()
+            .find(|l| {
+                let mut w = l.split_whitespace();
+                w.next() == Some(lang) && w.next() == Some(kind)
+            })
+            .unwrap_or_else(|| panic!("no row for {lang} {kind} in:\n{out}"))
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    };
+    // language kind runs passed rate low "to" high per-hour tokens out-tokens cost timed-out
+    assert_eq!(
+        row("rift", "all"),
+        [
+            "rift", "all", "40", "25", "62.5%", "47.0%", "to", "75.8%", "22.50", "1920", "320",
+            "0.800", "0"
+        ]
+    );
+    assert_eq!(
+        row("ts", "all"),
+        [
+            "ts", "all", "40", "18", "45.0%", "30.7%", "to", "60.2%", "13.50", "2667", "444",
+            "1.111", "0"
+        ]
+    );
+    assert_eq!(
+        row("rift", "fix")[..8],
+        ["rift", "fix", "15", "12", "80.0%", "54.8%", "to", "93.0%"]
+    );
+    assert_eq!(
+        row("ts", "trace")[..8],
+        ["ts", "trace", "10", "1", "10.0%", "1.8%", "to", "40.4%"]
+    );
+    has("correct tasks per agent-hour, Rift over TypeScript: 1.67 (the target is 1.25)");
+    has("the guide in a Rift run: 120000 bytes, about 30000 tokens");
+    has("change-b                      2/5      4/5      -40.0");
+    has(
+        "tasks in both languages: 8; Rift higher on 5, TypeScript higher on 1, equal on 2; mean difference +17.5 points",
+    );
+    // 2 * (C(6,0) + C(6,1)) / 2^6
+    has("sign test over the tasks that differ, two-sided: p = 0.2188");
+    has("Rift runs that failed:");
+    has("change-b /t/change-b-rift-3.jsonl");
+    has("a difference of about 25 points");
+
+    // Each group has the tables of its own tasks, in this order after all tasks.
+    let sections: Vec<&str> = out.split("\n== ").collect();
+    let titles: Vec<&str> = sections[1..]
+        .iter()
+        .map(|s| s.lines().next().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "all tasks (8 tasks, 80 runs)",
+            "group neutral (3 tasks, 30 runs)",
+            "group rift-favored (3 tasks, 30 runs)",
+            "group rift-hindered (2 tasks, 20 runs)"
+        ]
+    );
+    let in_section = |at: usize, what: &str| {
+        assert!(
+            sections[at].contains(what),
+            "no `{what}` in:\n{}",
+            sections[at]
+        )
+    };
+    in_section(
+        2,
+        "rift      all      15    8       53.3%   30.1% to 75.2%    19.20",
+    );
+    in_section(
+        2,
+        "ts        all      15    7       46.7%   24.8% to 69.9%    14.00",
+    );
+    in_section(2, "Rift over TypeScript: 1.37");
+    in_section(
+        2,
+        "Rift higher on 1, TypeScript higher on 0, equal on 2; mean difference +6.7 points",
+    );
+    in_section(2, "p = 1.0000");
+    in_section(
+        3,
+        "rift      all      15    14      93.3%   70.2% to 98.8%    33.60",
+    );
+    in_section(3, "Rift over TypeScript: 2.40");
+    in_section(
+        3,
+        "Rift higher on 3, TypeScript higher on 0, equal on 0; mean difference +46.7 points",
+    );
+    // 2 * C(3,0) / 2^3
+    in_section(3, "p = 0.2500");
+    in_section(
+        4,
+        "rift      all      10    3       30.0%   10.8% to 60.3%    10.80",
+    );
+    in_section(
+        4,
+        "ts        all      10    4       40.0%   16.8% to 68.7%    12.00",
+    );
+    in_section(4, "Rift over TypeScript: 0.90");
+    in_section(
+        4,
+        "Rift higher on 1, TypeScript higher on 1, equal on 0; mean difference -10.0 points",
+    );
+    assert!(
+        !sections[2].contains("trace-a"),
+        "a task of another group is in the neutral group"
+    );
+}

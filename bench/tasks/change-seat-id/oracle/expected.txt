@@ -1,0 +1,113 @@
+== venue
+50 50 A1 A2 A3 A4 A5 A6 A7 A8 A9 A10 B1 B2 E9 E10
+A1:true E10:true C5:true
+false false false false false false false false false
+parse "B2": row B number 2 -> B2
+parse "E10": row E number 10 -> E10
+parse "A01": row A number 1 -> A1
+parse "F1": refused
+parse "B0": refused
+parse "B11": refused
+parse "b2": refused
+parse "2B": refused
+parse "B": refused
+parse "": refused
+parse "B2 ": refused
+parse "BB2": refused
+parse "B-2": refused
+A1:true:4500 B10:true:4500 C1:false:3000 E5:false:3000
+A1/A2:true A2/A1:true A3/A4:false A4/A5:true A7/A8:false A10/B1:false A5/B5:false A5/A5:false A5/A7:false C9/C10:true B1/A10:false
+A1:-/A2 A3:A2/- A4:-/A5 A7:A6/- A8:-/A9 A10:A9/- E10:E9/- C5:C4/C6
+== booking
+ana [A2 A1]: K1 A1 A2
+ben [B10 A10 B9 A9]: K2 A9 A10 B9 B10
+cho [A1]: refused: taken A1
+cho [A3 C1 A2]: refused: taken A2
+dee [C4 C4]: refused: duplicate_seat C4
+dee [C4 F1 C4]: refused: invalid_seat F1
+dee [C4 A1 C11]: refused: invalid_seat C11
+dee []: refused: empty
+dee [C5 C4 C6]: K3 C4 C5 C6
+eve [A5 B5 C5]: refused: taken C5
+eve [E10]: K4 E10
+taken: A1 A2 A9 A10 B9 B10 C4 C5 C6 E10
+free count: 40, first free: A3 A4 A5 A6
+A1:false A3:true E10:false E9:true F1:false
+A1:K1 A2:K1 B9:K2 C5:K3 A3:-
+K1 ana A/1 A/2
+== blocks
+1: A3
+2: A4 A5
+3: A4 A5 A6
+4: A4 A5 A6 A7
+5: none
+0: none
+fay 4 together: K5 A4 A5 A6 A7
+gus 3 together: K6 B1 B2 B3
+gus 3 together: K7 B4 B5 B6
+hal 5 together: refused: taken
+hal 0 together: refused: empty
+A ##. #### .## *
+B ### ###. .## *
+C ... ###. ...
+D ... .... ...
+E ... .... ..#
+stranded: A3 A8 B7 B8 C7
+== release and cancel
+release K1 A3: false
+release K1 A1: true
+release K1 A1 again: false
+K1 now: A2; A1 free true; A1 booking -
+release K1 A2: true; bookings K2 K3 K4 K5 K6 K7
+release K9 A2: false
+cancel K2: true; again: false
+taken: A4 A5 A6 A7 B1 B2 B3 B4 B5 B6 C4 C5 C6 E10
+ivy [A1 A2 A9 A10]: K8 A1 A2 A9 A10
+A ##. #### .## *
+B ### ###. ... *
+C ... ###. ...
+D ... .... ...
+E ... .... ..#
+K3 dee: C4 C5 C6 (9000)
+K4 eve: E10 (3000)
+K5 fay: A4 A5 A6 A7 (18000)
+K6 gus: B1 B2 B3 (13500)
+K7 gus: B4 B5 B6 (13500)
+K8 ivy: A1 A2 A9 A10 (18000)
+revenue 75000
+A: A1 ivy, A2 ivy, A4 fay, A5 fay, A6 fay, A7 fay, A9 ivy, A10 ivy
+B: B1 gus, B2 gus, B3 gus, B4 gus, B5 gus, B6 gus
+C: C4 dee, C5 dee, C6 dee
+D: 
+E: E10 eve
+stranded: A3 A8 B7 C7
+seat list: E10 A1 C3
+== requests
+ana: K1 A1 A2
+ben: K2 B1 B2 B3 B4 B5 B6 B7 B8 B9 B10 B11
+cho: refused: taken B3
+dee: refused: taken A2
+eve: K3 C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11 C12
+fay: refused: taken B5
+gus: refused: invalid_seat
+gus: refused: invalid_seat
+gus: refused: invalid_seat
+hal: K4 A3 A4
+ivy: refused: taken
+jon: refused: duplicate_seat B10
+A ####........
+B ###########.
+C ############
+D ............
+E ............
+F ............
+G ............
+H ............
+I ............
+J ............
+K ............
+L ............
+taken: A1 A2 A3 A4 B1 B2 B3 B4 B5 B6 B7 B8 B9 B10 B11 C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11 C12
+B: B1 ben, B2 ben, B3 ben, B4 ben, B5 ben, B6 ben, B7 ben, B8 ben, B9 ben, B10 ben, B11 ben
+L: 
+stranded: B12

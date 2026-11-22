@@ -1,0 +1,436 @@
+module ledger
+// A ledger of accounts, kept in whole cents.
+//
+// Rules
+//
+//  1. An account must be opened before it is used and can be opened only once
+//     while it is open. A closed account may be opened again later; it starts
+//     again at 0.
+//  2. An account can be closed only when its balance is 0 and it has no holds.
+//  3. An amount is a whole number of cents, 1 or more.
+//  4. A hold reserves part of a balance for a card payment that is not final
+//     yet. The available amount of an account is its balance minus its holds.
+//     A hold needs that much available. A hold ends by being released (nothing
+//     moves) or captured (the amount leaves the account for good), once.
+//  5. A withdrawal or a transfer needs the amount to be available in the
+//     account it takes from.
+//  6. Every transfer and every hold has a reference. A reference can be used
+//     only once in the whole run, even after its transfer is reversed or its
+//     hold has ended.
+//  7. A transfer can be reversed once: the amount moves back from the account
+//     that received it to the account that sent it. The reversal is refused
+//     when either account is closed (unknown_account), when the receiving
+//     the transfer was reversed before (already_reversed), or when the
+//     receiving account does not have the amount available
+//     (insufficient_funds), checked in that order. A reversal that was refused
+//     for lack of funds can be tried again later.
+//  8. A refused command changes nothing at all.
+//
+// The ledger also keeps a journal of what happened, and `audit` rebuilds every
+// balance from the journal alone and compares it with the balance the ledger
+// carries. A difference means the ledger has a fault, and stops the program.
+
+type Reason = union {
+  UnknownAccount
+  AccountExists
+  NotEmpty
+  BadAmount
+  InsufficientFunds
+  DuplicateRef
+  UnknownRef
+  AlreadyReversed
+  HoldEnded
+}
+
+type Outcome = union {
+  Ok
+  Refused(Reason)
+}
+
+function ok() -> Outcome {
+  return Outcome.Ok
+}
+
+function refuse(reason: Reason) -> Outcome {
+  return Outcome.Refused(reason)
+}
+
+function reason_text(reason: Reason) -> Text {
+  return match reason {
+    Reason.UnknownAccount => "unknown_account"
+    Reason.AccountExists => "account_exists"
+    Reason.NotEmpty => "not_empty"
+    Reason.BadAmount => "bad_amount"
+    Reason.InsufficientFunds => "insufficient_funds"
+    Reason.DuplicateRef => "duplicate_ref"
+    Reason.UnknownRef => "unknown_ref"
+    Reason.AlreadyReversed => "already_reversed"
+    Reason.HoldEnded => "hold_ended"
+  }
+}
+
+type Account = record {
+  name: Text
+  balance: I64
+  held: I64
+  // Counts the times the name has been opened, to tell apart two lives of one name.
+  generation: I64
+}
+
+type Transfer = record {
+  ref: Text
+  from: Text
+  to: Text
+  amount: I64
+  from_generation: I64
+  to_generation: I64
+  reversed: Bool
+}
+
+type HoldState = union {
+  Active
+  Released
+  Captured
+}
+
+type Hold = record {
+  ref: Text
+  account: Text
+  amount: I64
+  state: HoldState
+  generation: I64
+}
+
+type JournalEntry = union {
+  Open(Text, I64)
+  Deposit(Text, I64, I64)
+  Withdraw(Text, I64, I64)
+  Transfer(Text)
+  Capture(Text)
+}
+
+type Ledger = record {
+  accounts: Map<Text, Account>
+  generations: Map<Text, I64>
+  transfers: Map<Text, Transfer>
+  holds: Map<Text, Hold>
+  journal: List<JournalEntry>
+}
+
+type Step = record {
+  ledger: Ledger
+  outcome: Outcome
+}
+
+type Balance = record {
+  balance: I64
+  available: I64
+}
+
+type OpenAccount = record {
+  name: Text
+  balance: I64
+}
+
+type AuditResult = record {
+  accounts: I64
+  total: I64
+}
+
+function new_ledger() -> Ledger {
+  return Ledger {
+    accounts: map_empty<Text, Account>(),
+    generations: map_empty<Text, I64>(),
+    transfers: map_empty<Text, Transfer>(),
+    holds: map_empty<Text, Hold>(),
+    journal: [],
+  }
+}
+
+function is_amount(amount: I64) -> Bool {
+  return amount >= 1
+}
+
+function available(account: Account) -> I64 {
+  return account.balance - account.held
+}
+
+function open(ledger: Ledger, name: Text) -> Step {
+  if map_has<Text, Account>(ledger.accounts, name) {
+    return Step { ledger: ledger, outcome: refuse(Reason.AccountExists) }
+  }
+  const generation = map_get_or<Text, I64>(ledger.generations, name, 0) + 1
+  const opened = Ledger {
+    ..ledger,
+    generations: map_set<Text, I64>(ledger.generations, name, generation),
+    accounts: map_set<Text, Account>(ledger.accounts, name, Account { name: name, balance: 0, held: 0, generation: generation }),
+    journal: list_push<JournalEntry>(ledger.journal, JournalEntry.Open(name, generation)),
+  }
+  return Step { ledger: opened, outcome: ok() }
+}
+
+function close(ledger: Ledger, name: Text) -> Step {
+  const account = match map_get<Text, Account>(ledger.accounts, name) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+    }
+  }
+  if account.balance != 0 || account.held != 0 {
+    return Step { ledger: ledger, outcome: refuse(Reason.NotEmpty) }
+  }
+  const closed = Ledger { ..ledger, accounts: map_remove<Text, Account>(ledger.accounts, name) }
+  return Step { ledger: closed, outcome: ok() }
+}
+
+function deposit(ledger: Ledger, name: Text, amount: I64) -> Step {
+  const account = match map_get<Text, Account>(ledger.accounts, name) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+    }
+  }
+  if !is_amount(amount) {
+    return Step { ledger: ledger, outcome: refuse(Reason.BadAmount) }
+  }
+  const paid = Ledger {
+    ..ledger,
+    accounts: map_set<Text, Account>(ledger.accounts, name, Account { ..account, balance: account.balance + amount }),
+    journal: list_push<JournalEntry>(ledger.journal, JournalEntry.Deposit(name, account.generation, amount)),
+  }
+  return Step { ledger: paid, outcome: ok() }
+}
+
+function withdraw(ledger: Ledger, name: Text, amount: I64) -> Step {
+  const account = match map_get<Text, Account>(ledger.accounts, name) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+    }
+  }
+  if !is_amount(amount) {
+    return Step { ledger: ledger, outcome: refuse(Reason.BadAmount) }
+  }
+  if available(account) < amount {
+    return Step { ledger: ledger, outcome: refuse(Reason.InsufficientFunds) }
+  }
+  const paid = Ledger {
+    ..ledger,
+    accounts: map_set<Text, Account>(ledger.accounts, name, Account { ..account, balance: account.balance - amount }),
+    journal: list_push<JournalEntry>(ledger.journal, JournalEntry.Withdraw(name, account.generation, amount)),
+  }
+  return Step { ledger: paid, outcome: ok() }
+}
+
+function ref_in_use(ledger: Ledger, ref: Text) -> Bool {
+  return map_has<Text, Transfer>(ledger.transfers, ref) || map_has<Text, Hold>(ledger.holds, ref)
+}
+
+function transfer(ledger: Ledger, ref: Text, from_name: Text, to_name: Text, amount: I64) -> Step {
+  const from = match map_get<Text, Account>(ledger.accounts, from_name) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+    }
+  }
+  const to = match map_get<Text, Account>(ledger.accounts, to_name) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+    }
+  }
+  if !is_amount(amount) {
+    return Step { ledger: ledger, outcome: refuse(Reason.BadAmount) }
+  }
+  if ref_in_use(ledger, ref) {
+    return Step { ledger: ledger, outcome: refuse(Reason.DuplicateRef) }
+  }
+  if available(from) < amount {
+    return Step { ledger: ledger, outcome: refuse(Reason.InsufficientFunds) }
+  }
+  var accounts = map_set<Text, Account>(ledger.accounts, from_name, Account { ..from, balance: from.balance - amount })
+  accounts = map_update<Text, Account>(accounts, to_name, to, fn(account: Account) -> Account {
+    return Account { ..account, balance: account.balance + amount }
+  })
+  const moved = Ledger {
+    ..ledger,
+    accounts: accounts,
+    transfers: map_set<Text, Transfer>(ledger.transfers, ref, Transfer {
+      ref: ref, from: from_name, to: to_name, amount: amount,
+      from_generation: from.generation, to_generation: to.generation, reversed: false,
+    }),
+    journal: list_push<JournalEntry>(ledger.journal, JournalEntry.Transfer(ref)),
+  }
+  return Step { ledger: moved, outcome: ok() }
+}
+
+function reverse(ledger: Ledger, ref: Text) -> Step {
+  const transfer = match map_get<Text, Transfer>(ledger.transfers, ref) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownRef) }
+    }
+  }
+  const from = match map_get<Text, Account>(ledger.accounts, transfer.from) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+    }
+  }
+  const to = match map_get<Text, Account>(ledger.accounts, transfer.to) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+    }
+  }
+  if from.generation != transfer.from_generation || to.generation != transfer.to_generation {
+    return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+  }
+  if transfer.reversed {
+    return Step { ledger: ledger, outcome: refuse(Reason.AlreadyReversed) }
+  }
+  if available(to) < transfer.amount {
+    return Step { ledger: ledger, outcome: refuse(Reason.InsufficientFunds) }
+  }
+  const marked = Ledger { ..ledger, transfers: map_set<Text, Transfer>(ledger.transfers, ref, Transfer { ..transfer, reversed: true }) }
+  var accounts = map_set<Text, Account>(marked.accounts, transfer.to, Account { ..to, balance: to.balance - transfer.amount })
+  accounts = map_update<Text, Account>(accounts, transfer.from, from, fn(account: Account) -> Account {
+    return Account { ..account, balance: account.balance + transfer.amount }
+  })
+  return Step { ledger: Ledger { ..marked, accounts: accounts }, outcome: ok() }
+}
+
+function hold(ledger: Ledger, ref: Text, name: Text, amount: I64) -> Step {
+  const account = match map_get<Text, Account>(ledger.accounts, name) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+    }
+  }
+  if !is_amount(amount) {
+    return Step { ledger: ledger, outcome: refuse(Reason.BadAmount) }
+  }
+  if ref_in_use(ledger, ref) {
+    return Step { ledger: ledger, outcome: refuse(Reason.DuplicateRef) }
+  }
+  if available(account) < amount {
+    return Step { ledger: ledger, outcome: refuse(Reason.InsufficientFunds) }
+  }
+  const held = Ledger {
+    ..ledger,
+    accounts: map_set<Text, Account>(ledger.accounts, name, Account { ..account, held: account.held + amount }),
+    holds: map_set<Text, Hold>(ledger.holds, ref, Hold { ref: ref, account: name, amount: amount, state: HoldState.Active, generation: account.generation }),
+  }
+  return Step { ledger: held, outcome: ok() }
+}
+
+function end_hold(ledger: Ledger, ref: Text, state: HoldState) -> Step {
+  const hold = match map_get<Text, Hold>(ledger.holds, ref) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownRef) }
+    }
+  }
+  if hold.state != HoldState.Active {
+    return Step { ledger: ledger, outcome: refuse(Reason.HoldEnded) }
+  }
+  const account = match map_get<Text, Account>(ledger.accounts, hold.account) {
+    Some(found) => found
+    None => {
+      return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+    }
+  }
+  if account.generation != hold.generation {
+    return Step { ledger: ledger, outcome: refuse(Reason.UnknownAccount) }
+  }
+  var updated = Account { ..account, held: account.held - hold.amount }
+  var journal = ledger.journal
+  if state == HoldState.Captured {
+    updated = Account { ..updated, balance: updated.balance - hold.amount }
+    journal = list_push<JournalEntry>(journal, JournalEntry.Capture(ref))
+  }
+  const ended = Ledger {
+    ..ledger,
+    accounts: map_set<Text, Account>(ledger.accounts, hold.account, updated),
+    holds: map_set<Text, Hold>(ledger.holds, ref, Hold { ..hold, state: state }),
+    journal: journal,
+  }
+  return Step { ledger: ended, outcome: ok() }
+}
+
+function release(ledger: Ledger, ref: Text) -> Step {
+  return end_hold(ledger, ref, HoldState.Released)
+}
+
+function capture(ledger: Ledger, ref: Text) -> Step {
+  return end_hold(ledger, ref, HoldState.Captured)
+}
+
+function balance_of(ledger: Ledger, name: Text) -> Option<Balance> {
+  return match map_get<Text, Account>(ledger.accounts, name) {
+    Some(account) => Some(Balance { balance: account.balance, available: available(account) })
+    None => None
+  }
+}
+
+function open_accounts(ledger: Ledger) -> List<OpenAccount> {
+  const listed = list_map<Account, OpenAccount>(map_values<Text, Account>(ledger.accounts), fn(account: Account) -> OpenAccount {
+    return OpenAccount { name: account.name, balance: account.balance }
+  })
+  return list_sort_by<OpenAccount>(listed, fn(a: OpenAccount, b: OpenAccount) -> Bool { return a.name < b.name })
+}
+
+/// Rebuilds the balance of every life of every account from the journal and
+/// compares the open accounts with what the ledger carries.
+function audit(ledger: Ledger) -> Result<AuditResult, Text> {
+  var rebuilt = map_empty<Text, I64>()
+  const key = fn(account: Text, generation: I64) -> Text {
+    return account + "#" + text_of_int(generation)
+  }
+  const add = fn(sums: Map<Text, I64>, account: Text, generation: I64, amount: I64) -> Map<Text, I64> {
+    return map_set<Text, I64>(sums, key(account, generation), map_get_or<Text, I64>(sums, key(account, generation), 0) + amount)
+  }
+  for entry in ledger.journal {
+    match entry {
+      JournalEntry.Open(account, generation) => {
+        rebuilt = add(rebuilt, account, generation, 0)
+      }
+      JournalEntry.Deposit(account, generation, amount) => {
+        rebuilt = add(rebuilt, account, generation, amount)
+      }
+      JournalEntry.Withdraw(account, generation, amount) => {
+        rebuilt = add(rebuilt, account, generation, -amount)
+      }
+      JournalEntry.Transfer(ref) => {
+        match map_get<Text, Transfer>(ledger.transfers, ref) {
+          Some(transfer) => {
+            if !transfer.reversed {
+              rebuilt = add(rebuilt, transfer.from, transfer.from_generation, -transfer.amount)
+              rebuilt = add(rebuilt, transfer.to, transfer.to_generation, transfer.amount)
+            }
+          }
+          None => {}
+        }
+      }
+      JournalEntry.Capture(ref) => {
+        match map_get<Text, Hold>(ledger.holds, ref) {
+          Some(hold) => {
+            rebuilt = add(rebuilt, hold.account, hold.generation, -hold.amount)
+          }
+          None => {}
+        }
+      }
+    }
+  }
+  var total = 0
+  for account in map_values<Text, Account>(ledger.accounts) {
+    const expected = map_get_or<Text, I64>(rebuilt, key(account.name, account.generation), 0)
+    if expected != account.balance {
+      return Err(
+        "audit failed for " + account.name + ": the journal gives " + text_of_int(expected) + ", the ledger carries " + text_of_int(account.balance)
+      )
+    }
+    total = total + account.balance
+  }
+  return Ok(AuditResult { accounts: map_size<Text, Account>(ledger.accounts), total: total })
+}

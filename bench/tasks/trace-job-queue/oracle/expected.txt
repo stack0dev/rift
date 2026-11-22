@@ -1,0 +1,2089 @@
+14: lease w5 j0004 1
+15: refused busy
+17: stats waiting 12 delayed 0 leased 1 done 0 dead 0 cancelled 0
+18: refused not_dead
+25: lease w2 j0005 1
+28: lease w4 j0008 1
+29: lease w1 j0011 1
+33: refused busy
+34: refused busy
+35: refused bad_command
+38: lease w6 j0012 1
+39: stats waiting 16 delayed 0 leased 4 done 1 dead 0 cancelled 1
+40: lease w3 j0013 1
+41: refused not_dead
+42: lease w5 j0016 1
+45: refused busy
+46: lease w5 j0003 1
+49: refused busy
+53: refused stale
+54: stats waiting 16 delayed 0 leased 4 done 4 dead 0 cancelled 1
+59: lease w1 j0015 1
+60: refused duplicate
+67: lease w1 j0012 2
+72: released j0012
+74: refused busy
+78: lease w6 j0012 2
+81: lease w4 j0017 1
+83: lease w3 j0025 1
+84: lease w5 j0026 1
+85: released j0026
+92: refused busy
+93: stats waiting 20 delayed 0 leased 2 done 9 dead 0 cancelled 5
+96: lease w5 j0032 1
+97: refused bad_command
+98: refused busy
+99: lease w3 j0026 1
+100: stats waiting 18 delayed 0 leased 3 done 10 dead 0 cancelled 5
+104: refused not_dead
+105: refused busy
+106: refused busy
+108: refused idle
+110: refused busy
+114: lease w1 j0001 1
+116: refused stale
+117: lease w4 j0026 2
+121: lease w2 j0043 1
+122: expired j0001 w1
+122: expired j0026 w4
+122: expired j0043 w2
+123: lease w1 j0043 2
+124: refused stale
+125: refused not_dead
+127: lease w4 j0026 3
+128: refused not_dead
+129: refused idle
+130: lease w2 j0040 1
+131: refused busy
+134: refused not_dead
+141: lease w1 j0043 3
+143: lease w3 j0001 2
+144: refused stale
+147: released j0043
+150: refused busy
+152: lease w4 j0043 3
+153: lease w1 j0047 1
+154: dead j0043
+155: refused duplicate
+159: refused stale
+162: refused stale
+163: lease w6 j0043 1
+166: lease w3 j0049 1
+170: refused not_dead
+172: refused not_dead
+174: stats waiting 30 delayed 1 leased 2 done 15 dead 0 cancelled 6
+180: lease w5 j0043 2
+182: refused busy
+183: lease w6 j0057 1
+184: refused busy
+185: refused busy
+186: stats waiting 32 delayed 1 leased 2 done 16 dead 0 cancelled 6
+188: refused busy
+191: refused idle
+196: refused stale
+199: refused not_dead
+200: refused busy
+203: lease w4 j0060 1
+204: lease w1 j0063 1
+205: stats waiting 34 delayed 1 leased 2 done 17 dead 0 cancelled 7
+209: refused busy
+210: refused idle
+212: refused busy
+213: refused busy
+214: refused bad_command
+217: lease w3 j0043 3
+218: refused stale
+220: refused not_waiting
+225: refused not_dead
+227: lease w2 j0059 1
+228: refused busy
+229: refused duplicate
+233: refused busy
+234: lease w5 j0063 2
+237: refused not_dead
+239: refused idle
+244: lease w6 j0047 2
+247: refused busy
+250: lease w4 j0020 1
+252: refused busy
+256: refused stale
+257: refused stale
+258: refused busy
+260: lease w1 j0023 1
+262: lease w3 j0051 1
+263: lease w5 j0058 1
+264: refused not_dead
+268: refused stale
+270: lease w6 j0075 1
+271: stats waiting 40 delayed 0 leased 4 done 23 dead 0 cancelled 7
+272: lease w3 j0062 1
+273: released j0058
+277: lease w1 j0065 1
+282: refused not_dead
+287: refused busy
+289: refused busy
+293: lease w4 j0058 1
+298: refused duplicate
+299: lease w2 j0085 1
+301: refused stale
+302: refused idle
+303: refused stale
+304: lease w5 j0080 1
+308: lease w4 j0087 1
+310: refused not_dead
+312: lease w3 j0088 1
+314: refused stale
+315: refused stale
+319: lease w4 j0075 2
+321: lease w5 j0085 2
+322: refused busy
+323: lease w1 j0087 2
+325: refused busy
+330: lease w2 j0090 1
+332: refused busy
+333: lease w6 j0082 1
+336: refused bad_command
+344: lease w6 j0095 1
+350: stats waiting 47 delayed 1 leased 2 done 32 dead 0 cancelled 14
+354: refused stale
+355: lease w5 j0095 2
+356: refused not_dead
+357: refused idle
+358: refused stale
+360: lease w3 j0082 2
+361: refused not_dead
+362: lease w4 j0014 1
+367: stats waiting 47 delayed 0 leased 3 done 34 dead 0 cancelled 15
+368: lease w1 j0101 1
+375: refused busy
+379: refused busy
+383: refused busy
+387: released j0082
+388: lease w4 j0107 1
+389: refused idle
+390: refused stale
+391: lease w1 j0104 1
+392: lease w5 j0082 2
+393: released j0107
+394: lease w4 j0107 1
+397: refused idle
+401: refused stale
+403: refused not_dead
+404: lease w5 j0109 1
+405: expired j0109 w5
+406: lease w6 j0107 2
+409: lease w1 j0101 2
+410: refused not_dead
+413: refused busy
+415: lease w5 j0112 1
+417: refused bad_command
+418: lease w2 j0082 3
+421: refused not_dead
+423: refused busy
+424: lease w4 j0109 2
+429: lease w3 j0024 1
+431: lease w2 j0028 1
+438: refused stale
+442: refused idle
+443: refused not_dead
+445: refused busy
+449: lease w2 j0118 1
+453: refused busy
+455: refused busy
+456: refused busy
+457: lease w5 j0109 3
+459: stats waiting 61 delayed 0 leased 3 done 41 dead 0 cancelled 17
+460: lease w4 j0035 1
+461: refused busy
+463: refused busy
+468: refused busy
+471: stats waiting 64 delayed 0 leased 4 done 41 dead 0 cancelled 17
+472: lease w1 j0125 1
+473: refused busy
+474: refused busy
+478: refused stale
+479: lease w6 j0127 1
+480: expired j0024 w3
+480: expired j0118 w2
+480: expired j0035 w4
+480: expired j0109 w5
+480: dead j0109
+480: expired j0125 w1
+480: expired j0127 w6
+481: refused bad_command
+483: lease w5 j0118 2
+488: refused busy
+489: lease w1 j0125 2
+490: stats waiting 66 delayed 0 leased 2 done 41 dead 1 cancelled 18
+492: refused stale
+493: refused stale
+494: refused busy
+496: refused duplicate
+497: lease w6 j0127 2
+498: refused stale
+500: refused stale
+501: lease w3 j0052 1
+503: stats waiting 67 delayed 0 leased 4 done 41 dead 0 cancelled 18
+505: refused unknown_job
+506: lease w4 j0109 1
+507: stats waiting 67 delayed 0 leased 5 done 41 dead 0 cancelled 18
+508: refused busy
+509: lease w2 j0089 1
+510: refused not_dead
+513: refused busy
+516: stats waiting 67 delayed 0 leased 5 done 42 dead 0 cancelled 18
+518: lease w3 j0091 1
+519: released j0125
+523: lease w1 j0125 2
+524: refused busy
+532: refused busy
+534: refused stale
+536: lease w3 j0138 1
+537: expired j0118 w5
+537: expired j0089 w2
+537: expired j0125 w1
+537: expired j0138 w3
+538: lease w1 j0140 1
+539: lease w2 j0138 2
+540: refused stale
+541: lease w6 j0139 1
+543: refused not_dead
+547: lease w6 j0118 3
+549: refused not_dead
+553: dead j0118
+554: released j0138
+561: refused not_dead
+562: lease w2 j0138 2
+569: lease w2 j0149 1
+570: refused stale
+572: refused stale
+574: lease w4 j0142 1
+575: lease w3 j0118 1
+576: refused idle
+578: refused not_dead
+579: refused stale
+587: lease w1 j0152 1
+588: refused stale
+591: refused bad_command
+593: refused not_dead
+594: lease w5 j0155 1
+595: refused not_dead
+597: refused busy
+598: refused stale
+599: lease w4 j0125 3
+600: lease w1 j0143 1
+602: refused not_dead
+603: stats waiting 82 delayed 0 leased 3 done 49 dead 0 cancelled 20
+606: refused busy
+615: lease w4 j0150 1
+616: lease w3 j0154 1
+617: lease w6 j0156 1
+620: lease w2 j0127 3
+621: refused busy
+627: refused stale
+628: refused stale
+629: refused stale
+630: lease w1 j0162 1
+631: refused not_dead
+633: lease w3 j0164 1
+638: refused bad_command
+639: lease w1 j0099 1
+644: lease w6 j0014 2
+647: lease w2 j0165 1
+650: lease w4 j0117 1
+651: refused busy
+652: refused busy
+654: refused stale
+655: lease w5 j0129 1
+656: released j0165
+661: refused busy
+665: refused busy
+668: lease w5 j0165 1
+669: refused not_dead
+670: refused not_dead
+672: refused not_dead
+676: lease w6 j0170 1
+680: refused not_dead
+682: lease w4 j0167 1
+683: lease w2 j0024 2
+686: lease w6 j0175 1
+688: refused bad_command
+693: stats waiting 86 delayed 0 leased 0 done 67 dead 0 cancelled 22
+694: refused not_dead
+695: refused stale
+696: lease w1 j0035 2
+700: refused idle
+701: stats waiting 86 delayed 0 leased 1 done 67 dead 0 cancelled 23
+703: refused not_waiting
+705: lease w2 j0178 1
+706: refused stale
+709: refused unknown_job
+710: lease w6 j0179 1
+711: refused busy
+713: lease w2 j0180 1
+716: stats waiting 87 delayed 1 leased 2 done 68 dead 0 cancelled 23
+718: lease w4 j0131 1
+722: lease w5 j0185 1
+724: refused stale
+726: refused bad_command
+730: lease w6 j0179 2
+731: refused bad_command
+732: refused stale
+736: refused stale
+737: stats waiting 91 delayed 0 leased 0 done 71 dead 0 cancelled 23
+738: refused idle
+740: lease w5 j0185 2
+741: refused busy
+744: refused stale
+745: lease w3 j0185 3
+747: refused stale
+749: lease w5 j0190 1
+751: lease w1 j0187 1
+752: refused busy
+754: refused busy
+756: refused stale
+761: lease w5 j0134 1
+762: refused busy
+766: lease w6 j0137 1
+767: lease w4 j0052 2
+768: refused busy
+772: refused busy
+773: refused busy
+774: refused busy
+775: refused not_dead
+776: lease w3 j0195 1
+778: refused stale
+780: refused stale
+781: lease w2 j0196 1
+782: refused busy
+783: refused busy
+786: stats waiting 90 delayed 0 leased 5 done 74 dead 0 cancelled 25
+787: refused busy
+791: refused busy
+793: lease w1 j0198 1
+796: lease w4 j0091 2
+803: refused busy
+804: lease w6 j0201 1
+806: lease w3 j0200 1
+809: lease w2 j0089 2
+810: refused stale
+811: refused busy
+814: lease w3 j0141 1
+818: lease w2 j0176 1
+820: refused not_dead
+824: refused not_dead
+826: refused busy
+832: refused stale
+833: lease w1 j0211 1
+835: refused stale
+836: refused bad_command
+837: refused stale
+840: refused stale
+843: refused busy
+844: refused not_dead
+847: lease w3 j0209 1
+849: refused not_dead
+850: refused stale
+856: stats waiting 103 delayed 0 leased 0 done 84 dead 0 cancelled 26
+858: lease w2 j0212 1
+862: refused stale
+863: lease w3 j0215 1
+864: refused not_dead
+865: lease w6 j0210 1
+866: refused busy
+867: refused busy
+871: refused duplicate
+872: refused stale
+874: lease w1 j0220 1
+875: expired j0212 w2
+875: expired j0215 w3
+875: expired j0220 w1
+876: lease w2 j0220 2
+877: refused stale
+878: refused stale
+880: refused busy
+882: refused bad_command
+883: lease w6 j0219 1
+884: refused duplicate
+885: lease w4 j0212 2
+886: refused not_dead
+888: refused busy
+892: lease w1 j0215 2
+893: refused busy
+895: refused busy
+898: refused busy
+899: refused not_dead
+900: lease w3 j0221 1
+901: refused busy
+906: lease w6 j0224 1
+907: refused bad_command
+910: refused bad_command
+913: refused stale
+915: refused stale
+917: lease w1 j0225 1
+919: refused not_dead
+922: stats waiting 106 delayed 0 leased 2 done 88 dead 0 cancelled 28
+923: refused busy
+926: lease w3 j0229 1
+929: refused busy
+932: refused stale
+933: refused stale
+935: refused busy
+937: lease w5 j0232 1
+939: lease w1 j0233 1
+941: lease w6 j0225 2
+944: lease w1 j0223 1
+947: refused busy
+949: lease w5 j0235 1
+950: refused busy
+951: refused idle
+952: refused busy
+954: refused duplicate
+955: lease w4 j0219 2
+960: refused busy
+964: refused busy
+965: lease w4 j0218 1
+966: refused stale
+967: lease w2 j0210 2
+972: refused busy
+974: refused busy
+975: stats waiting 106 delayed 0 leased 3 done 94 dead 0 cancelled 30
+977: lease w5 j0225 3
+979: refused busy
+980: refused busy
+983: refused busy
+985: lease w1 j0241 1
+986: refused busy
+987: refused stale
+991: refused busy
+994: refused busy
+996: released j0218
+998: refused busy
+999: lease w4 j0244 1
+1001: lease w3 j0245 1
+1003: lease w6 j0246 1
+1004: refused busy
+1006: refused busy
+1007: refused stale
+1010: refused busy
+1012: lease w3 j0239 1
+1014: refused busy
+1016: refused busy
+1017: refused not_dead
+1018: released j0239
+1019: refused busy
+1020: lease w3 j0239 1
+1022: refused stale
+1023: refused stale
+1028: refused stale
+1030: released j0241
+1031: lease w4 j0241 1
+1036: stats waiting 116 delayed 0 leased 2 done 100 dead 0 cancelled 31
+1037: stats waiting 116 delayed 0 leased 2 done 100 dead 0 cancelled 31
+1038: refused not_dead
+1040: refused idle
+1041: lease w4 j0236 1
+1045: refused bad_command
+1046: refused busy
+1048: refused busy
+1049: refused busy
+1051: expired j0239 w3
+1054: lease w4 j0255 1
+1057: stats waiting 120 delayed 0 leased 1 done 102 dead 0 cancelled 32
+1059: lease w1 j0239 2
+1061: lease w4 j0261 1
+1062: lease w3 j0238 1
+1063: refused busy
+1070: released j0239
+1071: refused stale
+1072: refused not_dead
+1074: refused stale
+1076: refused busy
+1078: refused busy
+1082: lease w3 j0264 1
+1084: refused busy
+1086: refused stale
+1087: lease w2 j0239 2
+1090: refused stale
+1097: refused not_dead
+1098: refused stale
+1103: stats waiting 129 delayed 0 leased 0 done 105 dead 0 cancelled 33
+1104: refused stale
+1107: refused stale
+1108: lease w4 j0264 2
+1112: refused stale
+1114: refused stale
+1115: lease w5 j0274 1
+1116: refused busy
+1118: refused duplicate
+1119: lease w3 j0271 1
+1121: lease w6 j0255 2
+1123: refused not_dead
+1124: refused busy
+1125: stats waiting 128 delayed 1 leased 3 done 105 dead 0 cancelled 33
+1126: refused busy
+1128: lease w4 j0264 3
+1130: lease w1 j0266 1
+1132: refused stale
+1133: refused stale
+1135: refused busy
+1138: refused busy
+1139: refused busy
+1142: stats waiting 129 delayed 1 leased 3 done 106 dead 0 cancelled 33
+1144: lease w1 j0278 1
+1145: expired j0255 w6
+1145: expired j0271 w3
+1145: expired j0274 w5
+1145: expired j0278 w1
+1146: lease w2 j0274 2
+1147: lease w3 j0278 2
+1148: refused stale
+1152: stats waiting 132 delayed 0 leased 2 done 106 dead 0 cancelled 34
+1153: refused stale
+1156: lease w1 j0271 2
+1160: lease w6 j0269 1
+1161: refused not_dead
+1162: stats waiting 132 delayed 0 leased 4 done 106 dead 0 cancelled 34
+1163: refused busy
+1165: stats waiting 131 delayed 0 leased 4 done 106 dead 0 cancelled 35
+1168: refused stale
+1169: lease w1 j0266 2
+1174: refused idle
+1176: lease w4 j0255 3
+1180: lease w6 j0280 1
+1184: refused not_dead
+1185: refused bad_command
+1186: refused busy
+1187: refused stale
+1188: lease w3 j0278 3
+1189: dead j0255
+1193: refused busy
+1194: refused stale
+1195: lease w5 j0281 1
+1197: lease w4 j0285 1
+1200: lease w1 j0218 1
+1205: lease w2 j0290 1
+1206: lease w5 j0247 1
+1211: refused busy
+1212: stats waiting 136 delayed 1 leased 4 done 112 dead 1 cancelled 35
+1215: refused busy
+1216: stats waiting 138 delayed 0 leased 4 done 112 dead 1 cancelled 35
+1218: refused busy
+1219: lease w3 j0291 1
+1221: refused stale
+1225: refused busy
+1226: refused busy
+1228: lease w6 j0295 1
+1229: refused busy
+1232: refused busy
+1235: refused busy
+1238: refused stale
+1240: released j0291
+1243: lease w3 j0291 1
+1245: lease w2 j0295 2
+1248: expired j0218 w1
+1248: expired j0295 w2
+1250: lease w2 j0291 2
+1252: released j0291
+1253: refused bad_command
+1254: lease w6 j0295 3
+1255: refused busy
+1257: lease w3 j0291 2
+1258: lease w2 j0293 1
+1260: stats waiting 143 delayed 0 leased 3 done 115 dead 0 cancelled 35
+1262: lease w4 j0281 2
+1263: refused busy
+1267: refused busy
+1270: refused busy
+1274: refused busy
+1275: lease w2 j0255 1
+1277: dead j0295
+1278: stats waiting 143 delayed 0 leased 2 done 117 dead 1 cancelled 36
+1280: lease w5 j0303 1
+1285: refused unknown_job
+1290: lease w2 j0252 1
+1291: refused bad_command
+1292: lease w3 j0254 1
+1293: refused busy
+1294: refused busy
+1295: refused busy
+1298: lease w4 j0284 1
+1299: lease w6 j0288 1
+1301: lease w2 j0292 1
+1304: lease w3 j0218 2
+1306: refused busy
+1312: lease w6 j0309 1
+1313: refused stale
+1315: refused stale
+1319: lease w5 j0281 3
+1321: lease w1 j0309 2
+1322: lease w3 j0304 1
+1325: refused busy
+1326: refused busy
+1328: expired j0281 w5
+1328: dead j0281
+1328: expired j0304 w3
+1335: refused duplicate
+1337: refused stale
+1338: stats waiting 148 delayed 0 leased 0 done 125 dead 2 cancelled 36
+1341: lease w6 j0295 1
+1343: lease w5 j0316 1
+1344: lease w4 j0315 1
+1345: stats waiting 148 delayed 0 leased 3 done 125 dead 1 cancelled 36
+1346: lease w2 j0317 1
+1348: refused busy
+1349: refused stale
+1355: refused busy
+1356: refused busy
+1357: refused unknown_job
+1360: expired j0315 w4
+1360: expired j0316 w5
+1360: expired j0317 w2
+1363: lease w6 j0295 2
+1365: refused not_dead
+1367: lease w5 j0316 2
+1371: refused stale
+1372: refused stale
+1374: refused busy
+1375: lease w5 j0316 3
+1376: dead j0316
+1379: lease w1 j0316 1
+1380: lease w3 j0315 2
+1381: refused busy
+1383: refused busy
+1384: refused stale
+1389: refused busy
+1390: refused stale
+1391: lease w5 j0317 2
+1393: refused duplicate
+1395: lease w6 j0323 1
+1404: lease w3 j0315 3
+1405: refused stale
+1408: lease w5 j0281 1
+1410: refused stale
+1411: lease w1 j0328 1
+1416: refused busy
+1418: refused busy
+1426: lease w1 j0335 1
+1431: refused busy
+1434: refused not_dead
+1436: refused busy
+1438: lease w1 j0336 1
+1439: expired j0323 w6
+1439: expired j0281 w5
+1439: expired j0336 w1
+1440: lease w2 j0340 1
+1441: lease w3 j0341 1
+1442: lease w4 j0336 2
+1443: refused stale
+1446: refused busy
+1451: stats waiting 167 delayed 0 leased 1 done 133 dead 0 cancelled 38
+1452: lease w4 j0323 2
+1453: refused busy
+1454: lease w5 j0343 1
+1455: refused stale
+1456: released j0343
+1458: lease w6 j0343 1
+1459: refused stale
+1460: refused stale
+1463: lease w5 j0337 1
+1465: refused busy
+1467: lease w2 j0348 1
+1470: refused busy
+1474: refused stale
+1480: lease w2 j0341 2
+1482: refused stale
+1483: lease w1 j0354 1
+1485: lease w3 j0281 2
+1491: lease w2 j0337 2
+1492: lease w4 j0305 1
+1497: refused busy
+1500: lease w5 j0356 1
+1501: refused busy
+1502: lease w6 j0281 3
+1503: lease w1 j0306 1
+1512: lease w4 j0361 1
+1515: refused busy
+1519: refused busy
+1524: refused stale
+1526: lease w4 j0364 1
+1527: refused busy
+1528: stats waiting 177 delayed 0 leased 3 done 141 dead 0 cancelled 40
+1530: lease w5 j0361 2
+1533: refused busy
+1535: dead j0281
+1536: lease w6 j0368 1
+1539: refused stale
+1543: lease w6 j0362 1
+1545: refused stale
+1546: refused stale
+1550: lease w3 j0366 1
+1551: refused busy
+1556: refused idle
+1558: refused busy
+1560: refused bad_command
+1563: lease w3 j0371 1
+1569: refused bad_command
+1571: stats waiting 179 delayed 0 leased 0 done 147 dead 1 cancelled 42
+1577: lease w5 j0373 1
+1579: stats waiting 183 delayed 0 leased 1 done 147 dead 1 cancelled 42
+1583: lease w1 j0369 1
+1584: refused unknown_job
+1586: lease w6 j0372 1
+1587: lease w3 j0362 2
+1591: lease w5 j0381 1
+1594: lease w2 j0373 2
+1596: refused busy
+1598: lease w3 j0310 1
+1606: lease w5 j0383 1
+1608: refused stale
+1610: refused stale
+1612: lease w4 j0382 1
+1613: refused stale
+1616: refused stale
+1619: lease w6 j0385 1
+1621: refused stale
+1626: lease w1 j0392 1
+1627: refused stale
+1632: lease w5 j0393 1
+1633: refused busy
+1634: refused busy
+1637: refused busy
+1639: lease w2 j0381 2
+1644: lease w6 j0284 2
+1646: stats waiting 189 delayed 0 leased 3 done 155 dead 1 cancelled 43
+1648: lease w5 j0393 2
+1649: refused busy
+1652: refused busy
+1654: refused stale
+1655: refused stale
+1658: lease w1 j0304 2
+1660: lease w4 j0319 1
+1665: refused duplicate
+1668: refused stale
+1669: lease w2 j0325 1
+1670: lease w6 j0332 1
+1671: refused unknown_job
+1673: refused stale
+1674: refused busy
+1677: refused stale
+1680: lease w6 j0334 1
+1685: refused stale
+1687: stats waiting 190 delayed 0 leased 1 done 163 dead 1 cancelled 44
+1688: refused busy
+1689: lease w2 j0402 1
+1690: lease w1 j0355 1
+1695: released j0355
+1696: refused stale
+1697: lease w1 j0360 1
+1698: refused idle
+1699: lease w4 j0394 1
+1700: refused busy
+1702: lease w3 j0281 1
+1705: refused busy
+1707: refused busy
+1708: refused busy
+1710: refused not_dead
+1712: refused busy
+1714: refused busy
+1716: refused busy
+1719: refused busy
+1722: refused stale
+1723: refused bad_command
+1724: lease w5 j0408 1
+1728: expired j0408 w5
+1729: lease w4 j0408 2
+1731: refused not_dead
+1737: refused stale
+1739: refused stale
+1743: lease w5 j0411 1
+1744: refused bad_command
+1745: lease w2 j0400 1
+1746: lease w3 j0405 1
+1749: lease w1 j0406 1
+1752: lease w6 j0419 1
+1756: lease w3 j0355 1
+1760: stats waiting 196 delayed 2 leased 1 done 171 dead 0 cancelled 46
+1761: refused busy
+1763: lease w2 j0334 2
+1764: expired j0334 w2
+1764: expired j0355 w3
+1767: refused stale
+1770: lease w2 j0420 1
+1771: refused not_dead
+1772: lease w4 j0423 1
+1774: refused stale
+1775: refused busy
+1776: lease w2 j0400 2
+1777: refused duplicate
+1779: stats waiting 198 delayed 0 leased 2 done 172 dead 0 cancelled 47
+1780: refused busy
+1782: refused stale
+1783: refused busy
+1785: lease w6 j0426 1
+1787: refused busy
+1788: lease w5 j0405 2
+1789: refused busy
+1794: refused stale
+1795: released j0423
+1800: stats waiting 202 delayed 0 leased 2 done 172 dead 0 cancelled 48
+1802: lease w5 j0428 1
+1806: lease w3 j0334 3
+1810: stats waiting 202 delayed 1 leased 2 done 173 dead 0 cancelled 49
+1811: refused stale
+1813: stats waiting 202 delayed 1 leased 1 done 174 dead 0 cancelled 49
+1815: refused bad_command
+1820: lease w2 j0433 1
+1822: lease w5 j0428 2
+1824: refused busy
+1825: refused not_dead
+1827: lease w1 j0435 1
+1830: refused idle
+1834: refused stale
+1835: refused busy
+1838: lease w4 j0438 1
+1839: refused bad_command
+1841: refused not_dead
+1842: refused not_dead
+1843: refused busy
+1844: refused stale
+1849: refused not_dead
+1852: stats waiting 208 delayed 0 leased 3 done 174 dead 0 cancelled 53
+1858: lease w6 j0428 3
+1860: refused stale
+1861: lease w1 j0441 1
+1863: refused not_dead
+1866: refused not_dead
+1867: refused stale
+1868: stats waiting 214 delayed 0 leased 3 done 174 dead 0 cancelled 53
+1870: stats waiting 214 delayed 0 leased 3 done 174 dead 0 cancelled 53
+1874: refused duplicate
+1875: refused stale
+1876: lease w1 j0435 2
+1880: released j0433
+1883: lease w3 j0438 2
+1886: lease w1 j0446 1
+1887: expired j0428 w6
+1887: dead j0428
+1887: expired j0438 w3
+1887: expired j0446 w1
+1888: lease w2 j0447 1
+1889: lease w3 j0433 1
+1890: lease w4 j0455 1
+1891: lease w5 j0438 3
+1892: lease w6 j0446 2
+1893: refused stale
+1894: refused busy
+1897: refused busy
+1900: refused busy
+1907: lease w2 j0445 1
+1909: dead j0438
+1913: refused busy
+1919: refused not_dead
+1921: refused busy
+1922: released j0446
+1925: stats waiting 220 delayed 0 leased 1 done 178 dead 0 cancelled 55
+1926: lease w1 j0438 1
+1927: refused busy
+1929: lease w5 j0428 1
+1932: refused stale
+1933: refused busy
+1934: refused busy
+1935: lease w4 j0446 2
+1937: refused stale
+1941: refused busy
+1942: refused busy
+1943: refused idle
+1945: stats waiting 218 delayed 0 leased 2 done 180 dead 0 cancelled 55
+1949: lease w5 j0461 1
+1951: lease w4 j0445 2
+1952: refused not_dead
+1953: lease w3 j0444 1
+1956: refused busy
+1959: lease w4 j0464 1
+1961: refused busy
+1963: lease w6 j0449 1
+1965: stats waiting 217 delayed 0 leased 4 done 183 dead 0 cancelled 55
+1968: refused busy
+1969: refused unknown_job
+1970: refused busy
+1973: refused not_dead
+1974: refused busy
+1975: expired j0444 w3
+1975: expired j0461 w5
+1976: refused stale
+1979: stats waiting 221 delayed 0 leased 0 done 184 dead 0 cancelled 55
+1980: lease w5 j0438 2
+1982: refused busy
+1983: lease w2 j0461 2
+1984: lease w1 j0456 1
+1986: stats waiting 219 delayed 0 leased 3 done 184 dead 0 cancelled 55
+1988: refused not_dead
+1990: refused busy
+1991: lease w3 j0468 1
+1994: lease w4 j0457 1
+1998: lease w1 j0462 1
+1999: refused busy
+2005: refused busy
+2007: refused unknown_job
+2008: refused not_dead
+2009: refused busy
+2014: stats waiting 223 delayed 0 leased 2 done 187 dead 0 cancelled 57
+2016: lease w5 j0468 2
+2017: refused busy
+2019: refused busy
+2021: stats waiting 222 delayed 0 leased 2 done 188 dead 0 cancelled 57
+2022: refused busy
+2023: stats waiting 222 delayed 0 leased 2 done 188 dead 0 cancelled 57
+2025: refused stale
+2027: refused stale
+2029: lease w2 j0474 1
+2032: refused busy
+2034: lease w6 j0476 1
+2035: refused busy
+2038: lease w5 j0475 1
+2041: lease w3 j0479 1
+2043: refused busy
+2045: refused stale
+2046: refused not_dead
+2047: refused stale
+2048: refused busy
+2054: lease w6 j0457 2
+2060: lease w1 j0480 1
+2062: refused idle
+2063: lease w4 j0481 1
+2066: refused stale
+2071: refused busy
+2075: lease w4 j0485 1
+2078: refused stale
+2080: refused stale
+2081: lease w4 j0487 1
+2086: lease w5 j0485 2
+2087: lease w1 j0482 1
+2089: refused busy
+2090: refused busy
+2091: stats waiting 229 delayed 0 leased 3 done 194 dead 0 cancelled 58
+2093: refused stale
+2096: stats waiting 230 delayed 0 leased 2 done 195 dead 0 cancelled 58
+2098: refused not_waiting
+2102: lease w5 j0480 2
+2104: refused busy
+2106: stats waiting 232 delayed 0 leased 2 done 196 dead 0 cancelled 58
+2109: lease w1 j0457 3
+2112: lease w2 j0493 1
+2113: refused busy
+2115: refused busy
+2117: lease w1 j0496 1
+2120: lease w3 j0494 1
+2125: refused busy
+2127: refused not_dead
+2128: released j0496
+2132: lease w1 j0498 1
+2133: lease w3 j0496 1
+2134: lease w6 j0355 2
+2135: refused busy
+2136: refused bad_command
+2137: refused busy
+2138: refused unknown_job
+2140: lease w5 j0423 1
+2144: refused busy
+2145: lease w5 j0405 3
+2153: refused busy
+2154: refused busy
+2158: refused bad_command
+2160: refused bad_command
+2161: lease w2 j0504 1
+2165: lease w5 j0509 1
+2167: refused idle
+2169: refused idle
+2170: refused idle
+2171: lease w2 j0436 1
+2174: refused busy
+2175: lease w6 j0511 1
+2176: refused stale
+2180: stats waiting 234 delayed 1 leased 2 done 207 dead 0 cancelled 61
+2181: lease w1 j0400 3
+2187: lease w5 j0514 1
+2188: refused busy
+2190: stats waiting 237 delayed 0 leased 3 done 207 dead 0 cancelled 61
+2192: refused busy
+2194: refused busy
+2196: refused idle
+2198: refused stale
+2201: refused stale
+2204: lease w3 j0509 2
+2207: refused busy
+2212: refused stale
+2214: refused idle
+2216: refused idle
+2220: lease w4 j0509 3
+2223: lease w2 j0515 1
+2231: refused stale
+2232: lease w5 j0523 1
+2235: lease w2 j0524 1
+2236: refused busy
+2240: refused idle
+2242: refused busy
+2244: lease w4 j0493 2
+2245: refused busy
+2249: lease w1 j0521 1
+2253: refused busy
+2260: refused busy
+2269: lease w3 j0531 1
+2271: refused stale
+2272: refused busy
+2275: lease w6 j0521 2
+2276: refused bad_command
+2281: lease w2 j0539 1
+2282: lease w4 j0540 1
+2283: refused busy
+2286: stats waiting 254 delayed 0 leased 3 done 214 dead 0 cancelled 64
+2288: refused not_dead
+2289: stats waiting 254 delayed 0 leased 3 done 214 dead 0 cancelled 64
+2291: stats waiting 255 delayed 0 leased 3 done 214 dead 0 cancelled 64
+2294: refused not_dead
+2296: refused stale
+2297: refused stale
+2303: lease w6 j0541 1
+2305: refused stale
+2307: refused unknown_job
+2309: refused idle
+2312: refused busy
+2313: refused stale
+2319: lease w1 j0545 1
+2320: refused busy
+2321: refused idle
+2322: refused busy
+2323: refused not_dead
+2324: stats waiting 267 delayed 0 leased 2 done 215 dead 0 cancelled 64
+2329: refused busy
+2330: refused busy
+2332: refused stale
+2335: refused not_dead
+2339: refused busy
+2341: lease w2 j0550 1
+2345: refused busy
+2347: refused not_dead
+2349: refused busy
+2350: lease w5 j0523 2
+2352: refused busy
+2355: refused bad_command
+2356: refused not_dead
+2358: lease w4 j0561 1
+2359: refused not_dead
+2361: lease w6 j0556 1
+2362: lease w1 j0541 2
+2367: stats waiting 271 delayed 0 leased 3 done 217 dead 0 cancelled 67
+2368: refused idle
+2369: refused busy
+2375: lease w6 j0550 2
+2376: lease w4 j0535 1
+2378: lease w1 j0568 1
+2380: refused busy
+2383: lease w2 j0493 3
+2384: lease w3 j0531 2
+2386: refused busy
+2388: refused busy
+2391: refused unknown_job
+2393: lease w4 j0571 1
+2394: expired j0523 w5
+2394: expired j0568 w1
+2394: expired j0493 w2
+2394: dead j0493
+2394: expired j0531 w3
+2394: expired j0571 w4
+2395: lease w1 j0568 2
+2396: lease w2 j0571 2
+2397: refused stale
+2398: lease w6 j0523 3
+2400: lease w5 j0546 1
+2403: lease w1 j0548 1
+2404: lease w4 j0521 3
+2411: lease w1 j0535 2
+2412: lease w4 j0531 3
+2413: lease w6 j0493 1
+2415: refused busy
+2416: lease w3 j0463 1
+2417: refused busy
+2422: released j0546
+2425: refused busy
+2427: lease w2 j0575 1
+2431: refused idle
+2432: dead j0531
+2434: lease w5 j0576 1
+2441: lease w2 j0582 1
+2445: lease w1 j0580 1
+2446: stats waiting 272 delayed 1 leased 3 done 227 dead 1 cancelled 71
+2448: released j0580
+2451: released j0576
+2452: lease w5 j0580 1
+2454: refused idle
+2457: lease w1 j0576 1
+2460: stats waiting 277 delayed 0 leased 2 done 228 dead 0 cancelled 71
+2462: expired j0580 w5
+2465: refused duplicate
+2466: refused stale
+2469: refused stale
+2471: lease w5 j0585 1
+2472: lease w4 j0580 2
+2475: lease w1 j0493 2
+2477: lease w2 j0589 1
+2478: lease w3 j0546 1
+2479: refused busy
+2482: refused busy
+2485: refused busy
+2489: lease w5 j0590 1
+2490: lease w1 j0531 1
+2491: refused busy
+2493: lease w6 j0535 3
+2494: stats waiting 278 delayed 1 leased 5 done 231 dead 0 cancelled 71
+2495: stats waiting 278 delayed 1 leased 5 done 231 dead 0 cancelled 71
+2497: refused not_dead
+2499: refused busy
+2500: dead j0535
+2501: lease w6 j0594 1
+2503: refused busy
+2505: refused busy
+2506: refused busy
+2508: refused busy
+2509: refused unknown_job
+2512: refused stale
+2515: refused busy
+2518: refused stale
+2522: refused busy
+2525: lease w4 j0585 2
+2529: lease w3 j0600 1
+2531: lease w4 j0589 2
+2534: lease w2 j0586 1
+2537: lease w1 j0589 3
+2539: refused busy
+2542: released j0586
+2545: lease w2 j0594 2
+2547: refused not_dead
+2548: lease w1 j0605 1
+2554: expired j0594 w2
+2554: expired j0605 w1
+2556: lease w3 j0594 3
+2557: stats waiting 294 delayed 0 leased 1 done 237 dead 0 cancelled 71
+2559: refused idle
+2562: refused stale
+2570: refused unknown_job
+2571: lease w1 j0605 2
+2572: lease w3 j0612 1
+2574: lease w5 j0593 1
+2575: refused busy
+2576: released j0612
+2577: stats waiting 295 delayed 0 leased 1 done 239 dead 0 cancelled 71
+2579: refused duplicate
+2581: lease w1 j0612 1
+2587: lease w4 j0616 1
+2588: refused stale
+2590: refused stale
+2592: refused not_dead
+2593: refused stale
+2594: lease w1 j0535 1
+2598: refused stale
+2604: lease w3 j0619 1
+2605: refused stale
+2607: lease w5 j0604 1
+2611: lease w6 j0586 1
+2615: refused idle
+2616: lease w3 j0593 2
+2617: refused stale
+2619: refused busy
+2626: refused bad_command
+2628: refused duplicate
+2630: refused busy
+2632: lease w6 j0535 2
+2633: refused stale
+2634: refused busy
+2635: lease w1 j0478 1
+2637: refused busy
+2638: refused duplicate
+2642: lease w2 j0586 2
+2643: refused busy
+2648: refused busy
+2652: released j0593
+2654: refused busy
+2655: stats waiting 309 delayed 0 leased 3 done 242 dead 0 cancelled 72
+2657: lease w4 j0632 1
+2658: lease w3 j0593 2
+2661: refused busy
+2662: expired j0604 w5
+2662: expired j0535 w6
+2662: expired j0586 w2
+2662: expired j0593 w3
+2662: expired j0632 w4
+2664: lease w1 j0636 1
+2665: expired j0636 w1
+2666: lease w2 j0636 2
+2667: refused stale
+2670: lease w5 j0632 2
+2671: refused stale
+2672: stats waiting 314 delayed 0 leased 2 done 242 dead 0 cancelled 72
+2673: refused bad_command
+2674: lease w6 j0535 3
+2675: refused idle
+2682: refused idle
+2683: stats waiting 316 delayed 0 leased 1 done 244 dead 0 cancelled 72
+2684: refused bad_command
+2686: refused stale
+2688: lease w2 j0643 1
+2691: refused busy
+2693: refused busy
+2695: released j0643
+2697: refused stale
+2699: lease w4 j0643 1
+2701: refused not_dead
+2702: stats waiting 324 delayed 0 leased 2 done 244 dead 0 cancelled 72
+2703: lease w2 j0640 1
+2704: lease w3 j0641 1
+2705: refused busy
+2707: refused stale
+2710: lease w5 j0586 3
+2715: lease w4 j0593 3
+2718: lease w6 j0604 2
+2722: lease w2 j0653 1
+2725: refused busy
+2726: refused busy
+2727: refused stale
+2730: refused busy
+2732: refused busy
+2734: lease w1 j0641 2
+2736: lease w3 j0647 1
+2737: refused busy
+2739: stats waiting 323 delayed 0 leased 5 done 247 dead 0 cancelled 73
+2745: refused busy
+2746: refused busy
+2748: refused busy
+2749: lease w6 j0662 1
+2750: refused not_dead
+2751: dead j0593
+2752: stats waiting 328 delayed 0 leased 5 done 247 dead 1 cancelled 73
+2753: refused busy
+2754: refused busy
+2756: refused busy
+2757: refused busy
+2758: refused busy
+2761: refused busy
+2763: stats waiting 329 delayed 0 leased 3 done 249 dead 1 cancelled 73
+2768: lease w6 j0658 1
+2770: expired j0647 w3
+2770: expired j0658 w6
+2773: lease w2 j0659 1
+2775: stats waiting 332 delayed 0 leased 1 done 251 dead 1 cancelled 74
+2776: refused idle
+2777: lease w3 j0667 1
+2778: lease w4 j0661 1
+2780: refused busy
+2781: refused bad_command
+2782: refused busy
+2784: lease w5 j0658 2
+2785: refused busy
+2786: refused busy
+2787: refused busy
+2789: refused not_dead
+2791: lease w6 j0669 1
+2795: lease w3 j0671 1
+2797: refused busy
+2798: refused busy
+2799: refused bad_command
+2802: lease w1 j0667 2
+2803: refused busy
+2810: refused busy
+2812: lease w2 j0658 3
+2813: refused busy
+2822: refused bad_command
+2823: refused busy
+2825: stats waiting 336 delayed 0 leased 4 done 253 dead 0 cancelled 75
+2828: refused stale
+2829: refused duplicate
+2830: refused busy
+2831: refused busy
+2832: stats waiting 336 delayed 0 leased 3 done 254 dead 0 cancelled 75
+2838: refused busy
+2839: lease w3 j0650 1
+2840: refused busy
+2843: lease w5 j0604 3
+2845: refused busy
+2847: stats waiting 335 delayed 0 leased 3 done 256 dead 0 cancelled 75
+2848: refused stale
+2849: lease w6 j0663 1
+2850: refused stale
+2852: refused busy
+2853: refused busy
+2854: refused busy
+2857: refused not_dead
+2861: lease w2 j0647 2
+2867: lease w5 j0683 1
+2871: refused busy
+2872: lease w6 j0686 1
+2877: lease w4 j0687 1
+2878: stats waiting 338 delayed 0 leased 4 done 257 dead 0 cancelled 77
+2879: refused busy
+2880: refused not_dead
+2883: refused busy
+2884: lease w3 j0683 2
+2888: refused stale
+2892: refused busy
+2893: refused not_dead
+2895: refused busy
+2896: refused not_dead
+2898: expired j0667 w1
+2902: refused busy
+2903: lease w1 j0690 1
+2907: refused bad_command
+2908: refused busy
+2913: refused not_dead
+2914: refused not_dead
+2915: refused stale
+2916: lease w5 j0667 3
+2917: refused bad_command
+2920: refused busy
+2922: refused busy
+2923: expired j0687 w4
+2923: expired j0690 w1
+2923: expired j0667 w5
+2923: dead j0667
+2924: lease w1 j0687 2
+2926: lease w3 j0690 2
+2928: refused bad_command
+2930: lease w2 j0689 1
+2933: lease w1 j0695 1
+2938: lease w4 j0700 1
+2939: lease w6 j0702 1
+2945: refused idle
+2949: stats waiting 350 delayed 1 leased 2 done 262 dead 1 cancelled 79
+2950: lease w5 j0703 1
+2952: lease w2 j0593 1
+2953: lease w6 j0680 1
+2956: refused busy
+2957: refused busy
+2958: lease w6 j0667 1
+2960: refused not_dead
+2967: lease w1 j0689 2
+2973: refused unknown_job
+2975: stats waiting 352 delayed 1 leased 2 done 266 dead 0 cancelled 80
+2977: refused stale
+2981: lease w2 j0667 2
+2982: released j0667
+2984: lease w2 j0667 2
+2986: lease w3 j0711 1
+2987: lease w6 j0650 2
+2990: refused stale
+2993: lease w5 j0663 2
+2994: lease w4 j0688 1
+3003: refused not_dead
+3004: lease w1 j0647 3
+3005: refused busy
+3010: refused busy
+3012: lease w2 j0717 1
+3013: refused stale
+3016: refused not_dead
+3017: lease w1 j0711 2
+3018: refused not_dead
+3020: refused busy
+3021: lease w4 j0707 1
+3022: refused busy
+3027: refused bad_command
+3028: refused not_dead
+3030: lease w6 j0717 2
+3032: lease w2 j0526 1
+3033: expired j0707 w4
+3033: expired j0717 w6
+3033: expired j0526 w2
+3034: lease w3 j0717 3
+3035: stats waiting 350 delayed 0 leased 1 done 273 dead 0 cancelled 84
+3036: lease w4 j0707 2
+3037: refused bad_command
+3043: lease w1 j0720 1
+3047: refused busy
+3053: lease w6 j0723 1
+3054: stats waiting 351 delayed 0 leased 2 done 275 dead 0 cancelled 86
+3055: released j0723
+3056: lease w4 j0724 1
+3060: refused busy
+3062: refused busy
+3072: lease w2 j0731 1
+3073: stats waiting 355 delayed 0 leased 3 done 275 dead 0 cancelled 88
+3074: lease w5 j0723 1
+3075: released j0720
+3077: refused busy
+3079: stats waiting 355 delayed 1 leased 2 done 275 dead 0 cancelled 88
+3080: lease w1 j0726 1
+3082: lease w4 j0727 1
+3084: lease w3 j0733 1
+3085: expired j0731 w2
+3085: expired j0726 w1
+3085: expired j0727 w4
+3085: expired j0733 w3
+3086: lease w1 j0731 2
+3087: lease w2 j0733 2
+3088: refused stale
+3090: refused stale
+3091: lease w6 j0720 1
+3093: refused busy
+3097: refused busy
+3099: lease w3 j0735 1
+3100: lease w1 j0724 2
+3101: refused busy
+3102: stats waiting 354 delayed 0 leased 3 done 278 dead 0 cancelled 89
+3105: refused stale
+3113: refused busy
+3116: lease w4 j0740 1
+3117: lease w2 j0726 2
+3118: stats waiting 357 delayed 1 leased 3 done 279 dead 0 cancelled 89
+3120: refused busy
+3121: stats waiting 357 delayed 1 leased 3 done 279 dead 0 cancelled 89
+3122: refused busy
+3124: lease w6 j0727 2
+3125: refused busy
+3127: refused busy
+3130: lease w3 j0733 3
+3135: lease w4 j0725 1
+3137: lease w5 j0730 1
+3141: refused busy
+3144: refused busy
+3145: stats waiting 357 delayed 1 leased 3 done 282 dead 0 cancelled 90
+3146: released j0726
+3147: lease w6 j0726 2
+3148: refused stale
+3150: lease w4 j0732 1
+3152: refused busy
+3156: refused stale
+3159: dead j0733
+3161: refused busy
+3162: lease w4 j0733 1
+3164: refused idle
+3167: refused stale
+3168: lease w5 j0746 1
+3171: refused stale
+3173: lease w3 j0749 1
+3177: lease w6 j0727 3
+3178: lease w4 j0748 1
+3179: lease w2 j0750 1
+3180: refused busy
+3182: released j0748
+3186: refused not_dead
+3187: lease w3 j0733 2
+3189: refused busy
+3193: lease w5 j0748 1
+3195: refused busy
+3201: refused stale
+3202: refused busy
+3203: stats waiting 364 delayed 0 leased 3 done 288 dead 0 cancelled 91
+3207: lease w5 j0757 1
+3208: refused not_dead
+3211: refused busy
+3212: refused busy
+3214: lease w6 j0736 1
+3215: refused busy
+3216: refused stale
+3219: refused not_dead
+3221: refused duplicate
+3222: lease w2 j0747 1
+3223: expired j0724 w1
+3226: lease w4 j0724 3
+3232: lease w4 j0762 1
+3237: lease w1 j0752 1
+3242: refused stale
+3243: lease w2 j0754 1
+3244: lease w5 j0760 1
+3245: lease w4 j0736 2
+3247: lease w1 j0527 1
+3248: refused not_dead
+3249: refused not_dead
+3250: refused not_dead
+3252: refused busy
+3255: refused busy
+3258: refused stale
+3263: lease w6 j0754 2
+3264: released j0760
+3267: refused busy
+3268: lease w1 j0760 1
+3270: refused not_dead
+3271: refused busy
+3272: refused stale
+3274: lease w5 j0529 1
+3276: lease w6 j0533 1
+3277: refused busy
+3281: refused busy
+3284: released j0736
+3285: lease w4 j0771 1
+3286: lease w1 j0736 2
+3287: refused bad_command
+3289: refused stale
+3290: lease w3 j0553 1
+3297: stats waiting 365 delayed 0 leased 4 done 298 dead 0 cancelled 96
+3298: released j0736
+3300: stats waiting 366 delayed 0 leased 2 done 299 dead 0 cancelled 96
+3302: refused stale
+3306: refused idle
+3307: lease w5 j0736 2
+3309: refused bad_command
+3311: released j0736
+3312: lease w3 j0736 2
+3314: lease w1 j0779 1
+3319: refused busy
+3321: lease w6 j0566 1
+3323: stats waiting 370 delayed 0 leased 3 done 301 dead 0 cancelled 98
+3325: lease w3 j0784 1
+3331: stats waiting 370 delayed 0 leased 2 done 302 dead 0 cancelled 99
+3334: lease w2 j0779 2
+3341: refused idle
+3342: refused unknown_job
+3343: refused idle
+3344: refused busy
+3346: refused stale
+3347: lease w4 j0791 1
+3349: lease w5 j0787 1
+3350: released j0787
+3354: refused stale
+3356: refused stale
+3357: refused stale
+3360: refused busy
+3364: refused stale
+3365: refused stale
+3366: refused busy
+3367: refused stale
+3368: expired j0779 w2
+3368: expired j0791 w4
+3370: lease w6 j0779 3
+3372: dead j0779
+3374: lease w1 j0791 2
+3377: refused stale
+3379: lease w5 j0790 1
+3380: lease w6 j0787 1
+3381: lease w3 j0792 1
+3384: lease w2 j0779 1
+3386: refused bad_command
+3388: refused busy
+3392: refused busy
+3394: refused bad_command
+3395: stats waiting 384 delayed 1 leased 2 done 305 dead 0 cancelled 100
+3396: lease w1 j0794 1
+3400: refused busy
+3401: refused busy
+3404: refused busy
+3405: refused not_dead
+3408: lease w6 j0791 3
+3410: lease w3 j0771 2
+3412: refused idle
+3414: refused busy
+3416: refused stale
+3417: lease w5 j0806 1
+3422: lease w4 j0792 2
+3423: expired j0794 w1
+3423: expired j0771 w3
+3423: expired j0791 w6
+3423: dead j0791
+3423: expired j0806 w5
+3423: expired j0792 w4
+3425: lease w1 j0812 1
+3426: expired j0812 w1
+3427: lease w2 j0812 2
+3428: refused stale
+3431: lease w1 j0771 3
+3433: refused busy
+3434: refused busy
+3435: refused busy
+3439: refused stale
+3440: refused not_waiting
+3441: refused not_dead
+3448: refused not_waiting
+3451: lease w3 j0792 3
+3452: lease w5 j0794 2
+3454: dead j0771
+3455: refused bad_command
+3457: refused not_dead
+3458: refused stale
+3460: stats waiting 396 delayed 0 leased 2 done 307 dead 2 cancelled 101
+3462: lease w3 j0806 2
+3464: refused busy
+3467: refused busy
+3468: lease w2 j0820 1
+3469: lease w6 j0789 1
+3470: refused stale
+3472: lease w1 j0796 1
+3474: lease w4 j0821 1
+3481: refused stale
+3484: lease w4 j0824 1
+3486: refused busy
+3489: lease w4 j0826 1
+3492: lease w6 j0583 1
+3499: lease w5 j0828 1
+3501: lease w3 j0829 1
+3502: refused busy
+3503: refused stale
+3504: refused busy
+3506: refused busy
+3507: refused stale
+3508: lease w5 j0588 1
+3510: refused stale
+3512: lease w2 j0830 1
+3518: released j0588
+3520: refused stale
+3522: refused idle
+3523: refused busy
+3526: refused duplicate
+3527: lease w1 j0791 1
+3528: refused stale
+3530: lease w2 j0834 1
+3532: refused busy
+3533: refused busy
+3536: refused busy
+3538: stats waiting 399 delayed 0 leased 3 done 316 dead 1 cancelled 105
+3539: refused busy
+3540: refused stale
+3544: stats waiting 400 delayed 0 leased 3 done 316 dead 1 cancelled 105
+3545: lease w3 j0796 2
+3546: refused busy
+3550: refused bad_command
+3552: refused not_dead
+3553: refused not_dead
+3554: refused bad_command
+3557: refused busy
+3564: refused stale
+3566: lease w1 j0791 2
+3567: refused bad_command
+3571: lease w2 j0771 1
+3573: lease w4 j0828 2
+3577: refused stale
+3578: refused idle
+3579: lease w3 j0829 2
+3581: refused not_waiting
+3582: lease w1 j0838 1
+3586: lease w1 j0602 1
+3590: lease w2 j0610 1
+3593: refused stale
+3594: lease w1 j0847 1
+3598: refused stale
+3599: refused busy
+3600: refused busy
+3602: lease w3 j0626 1
+3603: refused not_dead
+3604: lease w6 j0478 2
+3606: lease w5 j0639 1
+3610: refused busy
+3615: stats waiting 394 delayed 0 leased 2 done 328 dead 0 cancelled 111
+3618: refused not_dead
+3620: refused busy
+3621: refused unknown_job
+3623: refused stale
+3625: refused unknown_job
+3628: refused bad_command
+3634: refused not_dead
+3635: lease w2 j0850 1
+3636: refused not_dead
+3637: lease w4 j0855 1
+3639: stats waiting 401 delayed 0 leased 2 done 329 dead 0 cancelled 111
+3640: lease w6 j0648 1
+3643: lease w1 j0654 1
+3644: refused bad_command
+3645: stats waiting 400 delayed 1 leased 3 done 329 dead 0 cancelled 111
+3647: lease w5 j0676 1
+3648: stats waiting 400 delayed 0 leased 4 done 329 dead 0 cancelled 111
+3649: refused not_dead
+3651: refused not_dead
+3652: refused bad_command
+3653: refused busy
+3654: lease w6 j0679 1
+3656: lease w6 j0681 1
+3658: released j0654
+3660: refused unknown_job
+3661: refused duplicate
+3667: lease w3 j0701 1
+3668: refused busy
+3669: refused stale
+3670: lease w1 j0715 1
+3671: refused idle
+3672: refused busy
+3675: refused busy
+3676: refused busy
+3680: refused busy
+3682: refused stale
+3683: refused bad_command
+3685: refused busy
+3689: stats waiting 405 delayed 0 leased 4 done 332 dead 0 cancelled 111
+3693: lease w2 j0862 1
+3697: lease w5 j0865 1
+3698: refused not_dead
+3699: refused busy
+3700: refused not_dead
+3702: refused bad_command
+3704: lease w4 j0866 1
+3706: refused stale
+3707: refused stale
+3709: stats waiting 405 delayed 1 leased 1 done 337 dead 0 cancelled 111
+3711: lease w2 j0868 1
+3713: expired j0701 w3
+3714: refused idle
+3715: refused bad_command
+3717: lease w5 j0871 1
+3718: lease w2 j0865 2
+3724: lease w1 j0863 1
+3726: lease w4 j0718 1
+3730: refused busy
+3731: released j0718
+3732: refused stale
+3734: stats waiting 407 delayed 0 leased 1 done 340 dead 0 cancelled 111
+3736: stats waiting 406 delayed 0 leased 1 done 340 dead 0 cancelled 112
+3739: refused stale
+3743: lease w4 j0875 1
+3747: refused idle
+3748: refused stale
+3751: refused stale
+3754: lease w2 j0877 1
+3755: refused stale
+3757: refused busy
+3758: refused bad_command
+3763: refused stale
+3764: lease w6 j0863 2
+3765: stats waiting 411 delayed 0 leased 3 done 340 dead 0 cancelled 113
+3767: refused busy
+3768: refused not_dead
+3771: lease w1 j0884 1
+3772: refused bad_command
+3773: refused busy
+3774: refused busy
+3775: stats waiting 412 delayed 0 leased 4 done 340 dead 0 cancelled 113
+3776: refused busy
+3777: refused busy
+3779: released j0875
+3780: refused busy
+3783: refused not_dead
+3784: lease w3 j0875 1
+3788: lease w6 j0887 1
+3789: lease w5 j0878 1
+3790: lease w3 j0882 1
+3791: refused busy
+3792: refused not_dead
+3794: refused not_waiting
+3797: refused stale
+3798: refused duplicate
+3800: lease w2 j0889 1
+3801: expired j0882 w3
+3801: expired j0884 w1
+3801: expired j0887 w6
+3801: expired j0889 w2
+3802: lease w1 j0890 1
+3803: lease w3 j0889 2
+3804: refused stale
+3806: lease w4 j0884 2
+3813: refused stale
+3814: lease w6 j0887 2
+3816: refused busy
+3822: lease w3 j0885 1
+3825: lease w1 j0896 1
+3827: lease w5 j0897 1
+3828: refused not_dead
+3829: refused busy
+3835: refused stale
+3837: refused bad_command
+3841: refused not_dead
+3842: expired j0884 w4
+3842: expired j0885 w3
+3842: expired j0896 w1
+3842: expired j0897 w5
+3844: stats waiting 423 delayed 0 leased 0 done 344 dead 0 cancelled 116
+3845: refused stale
+3846: lease w5 j0898 1
+3847: refused busy
+3850: refused not_dead
+3851: refused not_dead
+3854: lease w6 j0899 1
+3855: refused bad_command
+3856: lease w3 j0887 3
+3859: lease w4 j0884 3
+3860: refused bad_command
+3863: refused not_dead
+3864: refused stale
+3868: lease w2 j0898 2
+3871: dead j0884
+3880: lease w1 j0899 2
+3884: refused not_dead
+3887: refused not_dead
+3888: lease w6 j0896 2
+3889: refused stale
+3892: lease w2 j0897 2
+3893: refused stale
+3894: lease w4 j0909 1
+3896: lease w1 j0884 1
+3900: refused stale
+3904: lease w5 j0899 3
+3910: stats waiting 432 delayed 2 leased 1 done 348 dead 0 cancelled 118
+3911: refused not_dead
+3912: stats waiting 432 delayed 2 leased 1 done 348 dead 0 cancelled 118
+3914: stats waiting 433 delayed 2 leased 1 done 348 dead 0 cancelled 118
+3916: refused not_dead
+3917: lease w3 j0912 1
+3918: refused busy
+3920: lease w4 j0918 1
+3923: lease w6 j0878 2
+3926: refused idle
+3931: lease w3 j0921 1
+3939: refused stale
+3940: lease w5 j0884 2
+3941: refused busy
+3947: refused busy
+3952: refused stale
+3953: refused stale
+3955: refused stale
+3956: refused busy
+3957: lease w4 j0909 2
+3958: lease w1 j0912 2
+3960: refused busy
+3961: stats waiting 438 delayed 1 leased 2 done 352 dead 0 cancelled 120
+3962: refused not_dead
+3965: stats waiting 440 delayed 1 leased 2 done 352 dead 0 cancelled 120
+3969: refused not_dead
+3973: refused idle
+3974: refused not_dead
+3977: refused stale
+3978: lease w5 j0921 2
+3980: lease w2 j0925 1
+3981: refused busy
+3983: refused not_dead
+3986: lease w3 j0884 3
+3987: lease w6 j0863 3
+3988: lease w2 j0882 2
+3989: refused busy
+3990: refused stale
+3991: released j0912
+3992: refused busy
+3994: dead j0863
+4002: lease w6 j0912 2
+4005: refused busy
+4008: stats waiting 448 delayed 1 leased 2 done 354 dead 1 cancelled 120
+4009: lease w4 j0885 2
+4010: refused busy
+4011: stats waiting 447 delayed 1 leased 3 done 354 dead 1 cancelled 120
+4012: refused idle
+4013: refused busy
+4014: refused busy
+4017: stats waiting 448 delayed 1 leased 3 done 354 dead 1 cancelled 120
+4018: stats waiting 448 delayed 1 leased 3 done 354 dead 1 cancelled 120
+4020: refused idle
+4021: refused stale
+4022: stats waiting 449 delayed 1 leased 3 done 354 dead 1 cancelled 120
+4024: lease w1 j0906 1
+4025: refused busy
+4027: stats waiting 449 delayed 1 leased 3 done 354 dead 1 cancelled 120
+4029: released j0885
+4030: lease w3 j0923 1
+4031: refused stale
+4032: stats waiting 448 delayed 1 leased 3 done 354 dead 1 cancelled 121
+4035: refused busy
+4037: lease w3 j0946 1
+4039: lease w4 j0882 3
+4046: lease w1 j0948 1
+4047: lease w5 j0885 2
+4065: refused stale
+4067: refused busy
+4068: refused busy
+4070: lease w2 j0946 2
+4074: refused busy
+4077: expired j0882 w4
+4077: dead j0882
+4077: expired j0948 w1
+4077: expired j0946 w2
+4078: lease w6 j0946 3
+4079: lease w1 j0948 2
+4082: refused stale
+4083: refused busy
+4085: lease w5 j0959 1
+4086: lease w3 j0906 2
+4087: refused busy
+4089: lease w4 j0863 1
+4092: released j0946
+4093: refused unknown_job
+4096: refused busy
+4097: lease w4 j0946 3
+4100: lease w6 j0957 1
+4102: stats waiting 460 delayed 0 leased 4 done 360 dead 1 cancelled 122
+4105: dead j0946
+4107: refused stale
+4110: lease w3 j0965 1
+4113: refused busy
+4115: lease w2 j0526 2
+4126: refused stale
+4129: lease w1 j0971 1
+4131: lease w2 j0975 1
+4132: expired j0971 w1
+4132: expired j0975 w2
+4133: lease w1 j0971 2
+4134: lease w3 j0975 2
+4135: refused stale
+4138: refused busy
+4140: refused busy
+4143: lease w1 j0972 1
+4144: refused stale
+4145: lease w2 j0970 1
+4146: refused busy
+4151: stats waiting 471 delayed 1 leased 2 done 364 dead 2 cancelled 123
+4153: refused busy
+4156: refused busy
+4159: lease w3 j0979 1
+4161: refused idle
+4168: refused idle
+4170: stats waiting 479 delayed 0 leased 2 done 365 dead 1 cancelled 123
+4173: refused stale
+4175: lease w1 j0975 3
+4179: refused not_dead
+4180: lease w6 j0980 1
+4184: lease w1 j0990 1
+4194: refused busy
+4195: refused busy
+4196: lease w4 j0957 2
+4200: refused stale
+4203: refused stale
+4204: lease w4 j0965 2
+4205: lease w2 j0882 1
+4208: refused busy
+4209: stats waiting 481 delayed 1 leased 2 done 370 dead 1 cancelled 125
+4211: refused bad_command
+4212: lease w6 j0987 1
+4216: refused busy
+4217: refused busy
+4218: lease w3 j1000 1
+4219: lease w5 j0988 1
+4220: refused busy
+4224: refused stale
+4226: lease w2 j0989 1
+4230: lease w4 j0965 3
+4231: refused duplicate
+4232: refused stale
+4233: refused not_waiting
+4238: lease w6 j0722 1
+4239: refused busy
+4243: refused unknown_job
+4244: stats waiting 481 delayed 0 leased 2 done 376 dead 1 cancelled 125
+4249: lease w1 j1004 1
+4251: refused idle
+4255: refused busy
+4257: refused stale
+4258: lease w2 j1006 1
+4266: refused idle
+4267: stats waiting 486 delayed 0 leased 2 done 378 dead 1 cancelled 125
+4269: dead j0965
+4270: expired j1006 w2
+4271: lease w5 j1009 1
+4272: lease w3 j1010 1
+4274: released j1009
+4275: refused stale
+4276: lease w2 j1009 1
+4277: lease w4 j1006 2
+4278: lease w5 j0737 1
+4280: refused duplicate
+4281: lease w6 j0738 1
+4283: lease w6 j0743 1
+4285: refused busy
+4289: lease w2 j0946 1
+4291: refused stale
+4293: lease w6 j1010 2
+4297: refused busy
+4299: refused busy
+4300: refused busy
+4304: lease w3 j0965 1
+4305: refused bad_command
+4306: refused busy
+4308: refused bad_command
+4312: lease w6 j1017 1
+4313: lease w1 j0761 1
+4314: refused bad_command
+4318: refused busy
+4320: lease w2 j0765 1
+4321: refused busy
+4324: stats waiting 485 delayed 0 leased 5 done 382 dead 0 cancelled 126
+4325: lease w3 j0946 2
+4326: refused busy
+4329: refused busy
+4333: refused duplicate
+4335: lease w4 j0770 1
+4337: stats waiting 484 delayed 4 leased 1 done 384 dead 0 cancelled 126
+4344: lease w2 j1022 1
+4345: released j0770
+4346: lease w4 j0776 1
+4347: refused busy
+4349: refused stale
+4350: lease w3 j0780 1
+4352: refused busy
+4355: lease w5 j0786 1
+4356: lease w6 j0795 1
+4358: lease w1 j1017 2
+4362: lease w3 j0946 3
+4369: lease w2 j1025 1
+4371: lease w1 j0811 1
+4372: refused busy
+4373: refused not_dead
+4374: refused busy
+4377: lease w6 j0818 1
+4378: lease w2 j0588 1
+4379: refused not_dead
+4380: lease w4 j0836 1
+4384: refused busy
+4387: lease w1 j1017 3
+4388: refused stale
+4389: refused busy
+4391: stats waiting 490 delayed 1 leased 4 done 388 dead 0 cancelled 127
+4394: lease w1 j1029 1
+4395: refused stale
+4398: refused busy
+4399: refused stale
+4400: refused busy
+4401: refused not_dead
+4403: refused not_dead
+4404: refused not_dead
+4405: refused stale
+4406: refused not_dead
+4409: lease w3 j0844 1
+4411: stats waiting 491 delayed 0 leased 1 done 393 dead 0 cancelled 127
+4414: lease w6 j1031 1
+4418: refused busy
+4419: refused bad_command
+4421: lease w3 j1034 1
+4424: refused bad_command
+4426: refused stale
+4428: refused stale
+4429: lease w2 j1038 1
+4432: refused stale
+4434: refused busy
+4435: refused bad_command
+4442: lease w1 j1031 2
+4444: refused busy
+4446: lease w4 j1042 1
+4447: expired j1034 w3
+4447: expired j1038 w2
+4447: expired j1031 w1
+4447: expired j1042 w4
+4448: lease w1 j1038 2
+4449: lease w2 j1042 2
+4450: refused stale
+4457: stats waiting 502 delayed 0 leased 1 done 394 dead 0 cancelled 127
+4460: refused busy
+4461: lease w2 j1042 3
+4462: lease w4 j1031 3
+4464: refused busy
+4467: lease w3 j1034 2
+4469: refused busy
+4470: lease w5 j1032 1
+4471: refused busy
+4472: expired j1031 w4
+4472: dead j1031
+4472: expired j1042 w2
+4472: dead j1042
+4472: expired j1032 w5
+4472: expired j1034 w3
+4474: refused stale
+4477: lease w1 j1034 3
+4479: refused stale
+4480: dead j1034
+4481: lease w5 j1045 1
+4486: lease w4 j1050 1
+4488: lease w2 j1032 2
+4489: refused busy
+4494: lease w5 j1049 1
+4495: refused busy
+4497: refused busy
+end: stats waiting 500 delayed 0 leased 2 done 397 dead 3 cancelled 130
+dead: j1031 j1034 j1042

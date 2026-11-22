@@ -1,0 +1,88 @@
+module oracle
+import hands
+
+function describe(hand: Text) -> Text {
+  match hands.evaluate_text(hand) {
+    Some(value) => return hands.category_text(value.category) + " " + text_join(list_map<I64, Text>(value.ranks, text_of_int), ",")
+    None => return "not a hand"
+  }
+}
+
+function p(name: Text, hand: Text) -> hands.Player {
+  return hands.Player { name: name, hand: hand }
+}
+
+function compare_line(a: Text, b: Text) -> Option<Text> {
+  const ra = hands.evaluate_text(a)?
+  const rb = hands.evaluate_text(b)?
+  const c = hands.compare_hands(ra, rb)
+  const back = hands.compare_hands(rb, ra)
+  const sign = if c < 0 { "<" } else if c > 0 { ">" } else { "=" }
+  const mirror = if (c < 0 && back > 0) || (c > 0 && back < 0) || (c == 0 && back == 0) { "" } else { " (not mirrored)" }
+  return Some("[" + a + "] " + sign + " [" + b + "]" + mirror)
+}
+
+function main() -> Unit
+effects { io }
+{
+  print("== hands")
+  const all = [
+    "AS KS QS JS TS", "5H 4H 3H 2H AH", "AH 5H 4H 3H 2H", "2H 3H AH 5H 4H", "6C 5C 4C 3C 2C", "9D 9C 9H 9S 2C", "2C 9D 9C 9H 9S",
+    "3C 3D 3H KS KD", "KS 3C KD 3D 3H", "KS KC KD 3D 3H", "2D 7D 9D JD KD", "KD 2D JD 7D 9D", "AD 2C 3H 4S 5D", "5D 4S 3H 2C AD",
+    "3H AD 5D 2C 4S", "TC JD QH KS AD", "AD KS QH JD TC", "QC KD AH 2S 3D", "KD AH 2S 3D 4C", "2C 3D 4H 5S 6D", "2C 3D 4H 5S 7D",
+    "7C 7D 7H 2S KD", "2S 7C KD 7D 7H", "9C 9D 4H 4S KD", "4H 4S 9C 9D KD", "KD 4H 9C 4S 9D", "4C 4D 9H 9S KC", "JC JD 3H 3S AC",
+    "3H 3S JC JD AC", "AC 3H JC 3S JD", "5C 5D AH 7S 2D", "2D 7S AH 5C 5D", "AH 5C 7S 5D 2D", "AC AD 2H 3S 4D", "2C 2D AH KS QD",
+    "2C 7D 9H JS KD", "KD JS 9H 7D 2C", "9H 2C KD 7D JS", "AC 2D 3H 4S 6D", "AC KD QH JS 9D",
+    "AS KS QS JS", "AS KS QS JS TS 9S", "AS AS QS JS TS", "AS KS QS JS 1S", "AS KS QS JS TX", "as ks qs js ts", "", "AS KS QS JS T",
+    "AS  KS QS JS TS", "10S AS KS QS JS",
+  ]
+  for hand in all {
+    print("[" + hand + "] " + describe(hand))
+  }
+
+  print("== comparisons")
+  const pairs = [
+    ["AD 2C 3H 4S 5D", "2C 2D AH KS QD"], ["AD 2C 3H 4S 5D", "2C 3D 4H 5S 6D"], ["AD 2C 3H 4S 5D", "KC KD KH AS QD"],
+    ["5H 4H 3H 2H AH", "9D 9C 9H 9S 2C"], ["5H 4H 3H 2H AH", "6C 5C 4C 3C 2C"], ["3H AD 5D 2C 4S", "5C 4D 3S 2H AS"],
+    ["4H 4S 9C 9D KD", "JC JD 3H 3S AC"], ["4H 4S 9C 9D KD", "3H 3S JC JD AC"], ["9C 9D 4H 4S KD", "9H 9S 4C 4D AD"],
+    ["4H 4S 9C 9D KD", "9H 9S 5C 5D 2D"], ["KD 4H 9C 4S 9D", "4C 4D 9H 9S KC"], ["2C 2D 3H 3S 4D", "AC AD KH QS JD"],
+    ["3C 3D 3H KS KD", "4C 4D 4H 2S 2D"], ["KS 3C KD 3D 3H", "2C 2D 4H 4S 4D"], ["KS KC KD 3D 3H", "KS KC KD 4D 4H"],
+    ["2S 7C KD 7D 7H", "8C 8D 8H 2S 3D"], ["7C 7D 7H 2S KD", "7C 7D 7H 3S QD"], ["7C 7D 7H QS 2D", "7C 7D 7H QS 3D"],
+    ["2C 9D 9C 9H 9S", "8D 8C 8H 8S AC"], ["9D 9C 9H 9S 2C", "9D 9C 9H 9S 3C"],
+    ["2D 7S AH 5C 5D", "5H 5S KC QD JH"], ["AH 5C 7S 5D 2D", "5H 5S AC 7D 3H"], ["AH 5C 7S 5D 2D", "2H 7C AS 5S 5H"],
+    ["2D 7D 9D JD KD", "AC KD QH JS TD"], ["2D 7D 9D JD KD", "2H 7H 9H JH AH"], ["KD 2D JD 7D 9D", "KH JH 9H 7H 3H"],
+    ["2C 7D 9H JS KD", "9H 2C KD 7D JS"], ["2C 7D 9H JS KD", "2H 8D 9S JC KH"], ["AC KD QH JS 9D", "AC 2D 3H 4S 6D"],
+    ["TC JD QH KS AD", "AD 2C 3H 4S 5D"], ["AS KS QS JS TS", "5H 4H 3H 2H AH"], ["QC KD AH 2S 3D", "2C 2D 4H 5S 6D"],
+    ["3C 3D 3H KS KD", "2D 7D 9D JD KD"], ["2C 3D 4H 5S 6D", "7C 7D 7H 2S KD"],
+  ]
+  for pair in pairs {
+    match compare_line(pair[0], pair[1]) {
+      Some(line) => print(line)
+      None => {}
+    }
+  }
+
+  print("== showdowns")
+  const nobody: List<hands.Player> = []
+  const tables = [
+    [p("ana", "9C 9D 4H 4S KD"), p("ben", "AD 2C 3H 4S 5D"), p("cho", "KC KD 4C 4D 9S")],
+    [p("zed", "2C 7D 9H JS KD"), p("amy", "KH JC 9S 7H 2D"), p("bob", "2S 7C 9D JH KC"), p("kim", "2C 2D 3H 4S 5D")],
+    [p("p1", "AS KS QS JS TS"), p("p2", "AH KH QH JH TH"), p("p3", "AS KS QS JS"), p("p4", "5H 4H 3H 2H AH"), p("p0", "XX")],
+    [p("d", "4H 4S 9C 9D KD"), p("c", "3H 3S JC JD AC"), p("b", "9H 9S 4C 4D KH"), p("a", "JH JS 3C 3D AD"), p("e", "AC KD QH JS 9D")],
+    [p("solo", "2C 3D 4H 5S 7D")],
+    nobody,
+    [p("x", "5C 5D AH 7S 2D"), p("y", "2H 7C AS 5S 5H"), p("w", "5C 5D AH 7S 3D"), p("v", "AH 5C 7S 5D 2D")],
+  ]
+  for players in tables {
+    const result = hands.showdown(players)
+    const places = text_join(list_map<List<Text>, Text>(result.places, fn(names: List<Text>) -> Text { return text_join(names, "=") }), " > ")
+    const invalid = text_join(result.invalid, " ")
+    print((if places == "" { "nobody" } else { places }) + " | invalid: " + (if invalid == "" { "none" } else { invalid }))
+  }
+  print(text_join(list_map<Text, Text>(["2C", "AS", "TD", "1C", "2X", "", "2CC", "c2"], fn(t: Text) -> Text {
+    match hands.parse_card(t) {
+      Some(card) => return text_of_int(card.rank) + card.suit
+      None => return "no"
+    }
+  }), " "))
+}

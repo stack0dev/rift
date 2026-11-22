@@ -1,0 +1,192 @@
+module sessions
+// Login sessions.
+//
+// Every time (`now`, created_at, last_seen_at, expires_at) is a whole number of
+// seconds since a fixed starting point, and every duration is in seconds. The
+// caller passes the current time in; nothing here reads a clock.
+//
+// Rules
+//
+// 1. A new session expires ttl after it is created. A remembered session expires
+//    ttl * remember_factor after it is created.
+// 2. A session is "expired" from 5 seconds after its expiry time (the 5 seconds
+//    allow for clients whose clock is behind). Otherwise it is "idle" when it was
+//    last used more than the idle time ago; a remembered session is never idle.
+//    Otherwise it is "active".
+// 3. Using a session (touch) that is not active removes it and is rejected.
+//    Using an active session sets its last-seen time. When it then has the renew
+//    window or less left to live, it is renewed: it expires a full lifetime
+//    (rule 1) from now.
+// 4. A user may have at most max_per_user sessions. Creating one more removes the
+//    user's session that was used least recently (the lowest id among equals).
+// 5. remaining is the time until expiry, and 0 once the expiry time has passed.
+
+import policy
+
+type Session = record {
+  id: Text
+  user: Text
+  created_at: I64
+  last_seen_at: I64
+  expires_at: I64
+  remembered: Bool
+  // Position in which the session was created; used to break ties.
+  sequence: I64
+}
+
+type SessionState = union {
+  Active
+  Idle
+  Expired
+}
+
+type TouchResult = union {
+  Ok
+  Renewed
+  Rejected
+}
+
+type SessionStore = record {
+  policy: policy.SessionPolicy
+  sessions: Map<Text, Session>
+  next_sequence: I64
+}
+
+/// The store after `create`, and the new session.
+type Created = record {
+  store: SessionStore
+  session: Session
+}
+
+/// The store after `touch`, and what the touch did.
+type Touched = record {
+  store: SessionStore
+  result: TouchResult
+}
+
+/// The store after `sweep`, and the ids it removed.
+type Swept = record {
+  store: SessionStore
+  removed: List<Text>
+}
+
+function clock_skew() -> I64 {
+  return 5
+}
+
+/// "active", "idle" or "expired".
+function state_name(state: SessionState) -> Text {
+  match state {
+    SessionState.Active => return "active"
+    SessionState.Idle => return "idle"
+    SessionState.Expired => return "expired"
+  }
+}
+
+/// "ok", "renewed" or "rejected".
+function touch_name(result: TouchResult) -> Text {
+  match result {
+    TouchResult.Ok => return "ok"
+    TouchResult.Renewed => return "renewed"
+    TouchResult.Rejected => return "rejected"
+  }
+}
+
+function new_store(policy: policy.SessionPolicy) -> SessionStore {
+  return SessionStore { policy: policy, sessions: map_empty<Text, Session>(), next_sequence: 1 }
+}
+
+function lifetime(store: SessionStore, remembered: Bool) -> I64 {
+  if remembered {
+    return store.policy.ttl_seconds * store.policy.remember_factor
+  }
+  return store.policy.ttl_seconds
+}
+
+function create(store: SessionStore, user: Text, now: I64, remembered: Bool) -> Created {
+  const sequence = store.next_sequence
+  const session = Session {
+    id: user + "-" + text_of_int(sequence),
+    user: user,
+    created_at: now,
+    last_seen_at: now,
+    expires_at: now + lifetime(store, remembered),
+    remembered: remembered,
+    sequence: sequence,
+  }
+  var next = SessionStore { ..store, sessions: map_set<Text, Session>(store.sessions, session.id, session), next_sequence: sequence + 1 }
+
+  const mine = sessions_of(next, user)
+  if list_length<Session>(mine) > next.policy.max_per_user {
+    const victim = list_sort_by<Session>(mine, fn(a: Session, b: Session) -> Bool {
+      if a.last_seen_at != b.last_seen_at {
+        return a.last_seen_at < b.last_seen_at
+      }
+      return a.sequence < b.sequence
+    })[0]
+    next = SessionStore { ..next, sessions: map_remove<Text, Session>(next.sessions, victim.id) }
+  }
+  return Created { store: next, session: session }
+}
+
+function get(store: SessionStore, id: Text) -> Option<Session> {
+  return map_get<Text, Session>(store.sessions, id)
+}
+
+function state_of(store: SessionStore, session: Session, now: I64) -> SessionState {
+  if now >= session.expires_at + clock_skew() {
+    return SessionState.Expired
+  }
+  if !session.remembered && now - session.last_seen_at > store.policy.idle_seconds {
+    return SessionState.Idle
+  }
+  return SessionState.Active
+}
+
+function touch(store: SessionStore, id: Text, now: I64) -> Touched {
+  var session = match map_get<Text, Session>(store.sessions, id) {
+    Some(found) => found
+    None => {
+      return Touched { store: store, result: TouchResult.Rejected }
+    }
+  }
+  if state_of(store, session, now) != SessionState.Active {
+    return Touched { store: SessionStore { ..store, sessions: map_remove<Text, Session>(store.sessions, id) }, result: TouchResult.Rejected }
+  }
+  session = Session { ..session, last_seen_at: now }
+  if session.expires_at - now <= store.policy.renew_window_seconds {
+    session = Session { ..session, expires_at: now + lifetime(store, session.remembered) }
+    return Touched { store: SessionStore { ..store, sessions: map_set<Text, Session>(store.sessions, id, session) }, result: TouchResult.Renewed }
+  }
+  return Touched { store: SessionStore { ..store, sessions: map_set<Text, Session>(store.sessions, id, session) }, result: TouchResult.Ok }
+}
+
+function remaining(store: SessionStore, id: Text, now: I64) -> I64 {
+  match map_get<Text, Session>(store.sessions, id) {
+    Some(session) => return int_max(0, session.expires_at - now)
+    None => return 0
+  }
+}
+
+/// Removes every session that is not active. Returns the removed ids in the
+/// order the sessions were created.
+function sweep(store: SessionStore, now: I64) -> Swept {
+  var sessions = store.sessions
+  var removed: List<Text> = []
+  for session in all(store) {
+    if state_of(store, session, now) != SessionState.Active {
+      sessions = map_remove<Text, Session>(sessions, session.id)
+      removed = list_push<Text>(removed, session.id)
+    }
+  }
+  return Swept { store: SessionStore { ..store, sessions: sessions }, removed: removed }
+}
+
+function sessions_of(store: SessionStore, user: Text) -> List<Session> {
+  return list_filter<Session>(all(store), fn(session: Session) -> Bool { return session.user == user })
+}
+
+/// Every session, in the order they were created.
+function all(store: SessionStore) -> List<Session> {
+  return list_sort_by<Session>(map_values<Text, Session>(store.sessions), fn(a: Session, b: Session) -> Bool { return a.sequence < b.sequence })
+}

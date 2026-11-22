@@ -1,0 +1,102 @@
+== costs
+bolt purchased 12 = 12 + 0 + 0
+plate purchased 345 = 345 + 0 + 0
+motor purchased 2199 = 2199 + 0 + 0
+free purchased 0 = 0 + 0 + 0
+chip purchased 1 = 1 + 0 + 0
+bracket assembly 1467 = 786 + 490 + 191
+drive assembly 7915 = 3771 + 2730 + 1414
+machine assembly 55622 = 15730 + 27440 + 12452
+kit assembly 1380 = 1200 + 0 + 180
+empty assembly 0 = 0 + 0 + 0
+service assembly 7245 = 0 + 6300 + 945
+gift assembly 0 = 0 + 0 + 0
+twin assembly 3455 = 1572 + 1050 + 833
+broken assembly unknown_part
+uses-broken assembly unknown_part
+loop-a assembly cycle
+loop-b assembly cycle
+self assembly cycle
+loop-and-ghost assembly unknown_part
+diamond assembly 15004 = 6129 + 4480 + 4395
+tiny assembly 82 = 1 + 70 + 11
+drive: 7915 = 3771 + 2730 + 1414
+nothing: unknown_part
+== quotes
+drive x12 at 30%: cost 7915 = 3771 + 2730 + 1414 | margin 2375 | price 10290 = 4903 + 3549 + 1838 | total 123480
+drive x1 at 0%: cost 7915 = 3771 + 2730 + 1414 | margin 0 | price 7915 = 3771 + 2730 + 1414 | total 7915
+drive x1 at 1%: cost 7915 = 3771 + 2730 + 1414 | margin 79 | price 7994 = 3809 + 2757 + 1428 | total 7994
+drive x1 at 100%: cost 7915 = 3771 + 2730 + 1414 | margin 7915 | price 15830 = 7542 + 5460 + 2828 | total 15830
+machine x3 at 17%: cost 55622 = 15730 + 27440 + 12452 | margin 9456 | price 65078 = 18404 + 32105 + 14569 | total 195234
+bracket x10 at 33%: cost 1467 = 786 + 490 + 191 | margin 484 | price 1951 = 1045 + 652 + 254 | total 19510
+bolt x1000 at 50%: cost 12 = 12 + 0 + 0 | margin 6 | price 18 = 18 + 0 + 0 | total 18000
+bolt x1 at 4%: cost 12 = 12 + 0 + 0 | margin 0 | price 12 = 12 + 0 + 0 | total 12
+chip x5 at 50%: cost 1 = 1 + 0 + 0 | margin 1 | price 2 = 2 + 0 + 0 | total 10
+chip x5 at 49%: cost 1 = 1 + 0 + 0 | margin 0 | price 1 = 1 + 0 + 0 | total 5
+tiny x1 at 10%: cost 82 = 1 + 70 + 11 | margin 8 | price 90 = 1 + 77 + 12 | total 90
+tiny x1 at 25%: cost 82 = 1 + 70 + 11 | margin 21 | price 103 = 1 + 88 + 14 | total 103
+tiny x2 at 60%: cost 82 = 1 + 70 + 11 | margin 49 | price 131 = 2 + 112 + 17 | total 262
+service x1 at 20%: cost 7245 = 0 + 6300 + 945 | margin 1449 | price 8694 = 0 + 7560 + 1134 | total 8694
+kit x4 at 7%: cost 1380 = 1200 + 0 + 180 | margin 97 | price 1477 = 1284 + 0 + 193 | total 5908
+free x9 at 80%: cost 0 = 0 + 0 + 0 | margin 0 | price 0 = 0 + 0 + 0 | total 0
+gift x2 at 80%: cost 0 = 0 + 0 + 0 | margin 0 | price 0 = 0 + 0 + 0 | total 0
+empty x2 at 80%: cost 0 = 0 + 0 + 0 | margin 0 | price 0 = 0 + 0 + 0 | total 0
+twin x1 at 9%: cost 3455 = 1572 + 1050 + 833 | margin 311 | price 3766 = 1713 + 1145 + 908 | total 3766
+diamond x7 at 13%: cost 15004 = 6129 + 4480 + 4395 | margin 1951 | price 16955 = 6926 + 5063 + 4966 | total 118685
+broken x1 at 10%: unknown_part
+loop-a x1 at 10%: cycle
+ghost x1 at 10%: unknown_part
+bracket x1 at 1%: cost 1467 = 786 + 490 + 191 | margin 15 | price 1482 = 794 + 495 + 193 | total 1482
+bracket x1 at 2%: cost 1467 = 786 + 490 + 191 | margin 29 | price 1496 = 801 + 500 + 195 | total 1496
+bracket x1 at 3%: cost 1467 = 786 + 490 + 191 | margin 44 | price 1511 = 809 + 505 + 197 | total 1511
+bracket x0 at 40%: cost 1467 = 786 + 490 + 191 | margin 587 | price 2054 = 1101 + 686 + 267 | total 0
+machine x1 at 1%: cost 55622 = 15730 + 27440 + 12452 | margin 556 | price 56178 = 15887 + 27714 + 12577 | total 56178
+== components
+drive: bracket x2 2934
+machine: drive x3 23745
+bracket: plate x2 690
+twin: bracket x1 1467
+kit: bolt x100 1200
+empty: no_components
+bolt: not_an_assembly
+ghost: unknown_part
+broken: unknown_part
+uses-broken: unknown_part
+loop-a: cycle
+gift: free x3 0
+diamond: drive x1 7915
+== price changes
+drive when plate costs 400: 293 = 220 + 0 + 73
+drive when plate costs 345: 0 = 0 + 0 + 0
+drive when plate costs 0: -1823 = -1380 + 0 + -443
+machine when bolt costs 13: 183 = 128 + 0 + 55
+machine when bolt costs 11: -167 = -128 + 0 + -39
+machine when motor costs 3000: 3181 = 2403 + 0 + 778
+bracket when motor costs 1: 0 = 0 + 0 + 0
+plate when plate costs 500: 155 = 155 + 0 + 0
+bolt when plate costs 500: 0 = 0 + 0 + 0
+kit when bolt costs 0: -1380 = -1200 + 0 + -180
+drive when ghost costs 5: 0 = 0 + 0 + 0
+broken when bolt costs 5: unknown_part
+loop-b when bolt costs 5: cycle
+drive when bracket costs 5: 0 = 0 + 0 + 0
+tiny when chip costs 3: 2 = 2 + 0 + 0
+diamond when plate costs 346: 20 = 10 + 0 + 10
+== budget
+over 0: bolt plate motor chip bracket drive machine kit service twin diamond tiny
+over 12: plate motor bracket drive machine kit service twin diamond tiny
+over 1161: motor bracket drive machine kit service twin diamond
+over 1162: motor bracket drive machine kit service twin diamond
+over 5000: drive machine service diamond
+over 100000: -
+== other rates
+no overhead bracket: 1175 = 786 + 389 + 0 | 435 -> 1610 = 1077 + 533 + 0 x2 = 3220
+no overhead drive: 5938 = 3771 + 2167 + 0 | 2197 -> 8135 = 5166 + 2969 + 0 x2 = 16270
+no overhead machine: 37508 = 15730 + 21778 + 0 | 13878 -> 51386 = 21550 + 29836 + 0 x2 = 102772
+no overhead service: 5000 = 0 + 5000 + 0 | 1850 -> 6850 = 0 + 6850 + 0 x2 = 13700
+no overhead tiny: 57 = 1 + 56 + 0 | 21 -> 78 = 1 + 77 + 0 x2 = 156
+steep bracket: 1968 = 786 + 1 + 1181 | 728 -> 2696 = 1077 + 1 + 1618 x2 = 5392
+steep drive: 15340 = 3771 + 3 + 11566 | 5676 -> 21016 = 5166 + 4 + 15846 x2 = 42032
+steep machine: 140878 = 15730 + 18 + 125130 | 52125 -> 193003 = 21550 + 25 + 171428 x2 = 386006
+steep service: 5 = 0 + 2 + 3 | 2 -> 7 = 0 + 3 + 4 x2 = 14
+steep tiny: 5 = 1 + 1 + 3 | 2 -> 7 = 2 + 1 + 4 x2 = 14

@@ -1,0 +1,1513 @@
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"927c862d516e4554","returned":{"ok":true}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/f1 1802"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /f1 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/img/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/img/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/xy 4901"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/b2 938"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/f1 2345"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/img/notes 510"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/img/a.txt.bak 13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc /home/a/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/img /proj/img/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home/a/abc/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /home/a/abc/log/a.txt 4471"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /home/a.txt.bak 3068"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home/a/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /home/a.txt.bak 2930"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /home/a/xy 2840"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /home/b2 750"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/a.txt.bak 824"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/notes 1342"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/ab 2700"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /home/a/f10 3264"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/ab/v2/deep"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data /f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/ab/x 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home/a/abc/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home/a/abc/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /home/b2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/b2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/ab/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/raw 3156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/v2/b2 1191"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/f10 4433"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /home/b2 3372"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /home/a.txt.bak /log/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /home/a/abc/abc/a.txt.bak 1607"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/v2/a.txt.bak /proj/data/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /home/b2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/x 1353"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/b2 /proj/data/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /notes.md 3883"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj 1443"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home/a/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /home/a/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /home/a/img2/x 1289"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /home/a/a.txt.bak 4416"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /home/a/abc/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /log 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/ab/x /home/a/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/a.txt.bak 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /home/a/abc/abc/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /home/a/img2/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /home/a/img2/raw.gz /proj/data/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/f10 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/log/tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/imgs/f10 3886"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /home/a/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home/a/ab/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/f1 2620"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/ab/x /log/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/imgs/xy 2977"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/f10 /log/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/f1 2669"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/a.txt.bak 4141"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/log/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/imgs/f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/v2/notes.md 4929"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/docs/b2 3685"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home/a/img2/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home/a/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/raw 2936"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /notes.md 2493"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /a//b 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj 21156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /home /proj/data/ab/img/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /home/a/img2/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/abc/b 2880"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /home/a/img2 /proj/data/log/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/log/raw /log/abc/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/tmp-1/log/f1 1792"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /home"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/imgs/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/v2/xy 2816"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/notes.md /proj/data/log/tmp-1/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/imgs/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/imgs/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/tmp-1/xy 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ls /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/data/log/tmp-1/log 6266"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/ab/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/a.txt.bak 3501"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/ab/img/b 313"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/log/tmp-1/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/log/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/log/img/a.txt.bak /proj/data/log/img/a.txt.bak2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/imgs/f10 1683"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/data/log/data 5022"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/logs/x 4840"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/logs/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/ab/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/data/docs/b2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/ab/b 4899"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/abc/b /proj/data/log/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/logs/docs /proj/data/logs/docs/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/imgs/v10/a.txt.bak 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /notes.md /proj/data/ab/img2/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log 1256"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/data.old/a.txt 3042"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/img/x 3948"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/b 3422"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/logs/docs/xy 1448"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/logs/x /proj/data/log/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/x five"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/data.old/a.txt /proj/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/data/a.txt 1057"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /logs/notes.md 4118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/b 3721"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/b /proj/data/imgs/v10/b2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/ab/raw.gz 3241"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /logs/abc/deep"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/docs/b 2299"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/data/ab 1660"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/log/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/imgs/v10 /proj/data/log/tmp-1/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/imgs/src /proj/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/ab/img2/raw.gz"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/ab/a.txt 96"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/data/ab/img2 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /logs/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/ab/img2/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/data/ab/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /logs/docs/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/tmp-1/f10 2377"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/log/tmp-1/tmp-1/xy"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/ab/img2/raw 1483"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/imgs/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/tmp-1/v2/notes.md 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/data/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/imgs/src/xy 3960"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/imgs/src/notes.md 2167"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ls /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/log/tmp-1/xy /proj/data/docs/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ls /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/logs/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /notes 4383"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/tmp/notes.md 4518"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/data.old/notes 3392"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/tmp-1/v2/f10 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/tmp-1/tmp-1/b 2170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/docs/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/data/log/tmp-1 4874"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/imgs/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/data.old/docs /proj/data/log/tmp-1/tmp-1/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/notes 313"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/ab/img/notes.md 156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /log/abc 7269"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/ab/notes 2126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/data/docs 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/log/data/a.txt /proj/data/docs/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/docs /proj/data/log/img/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/data.old/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/abc/notes.md /v2/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/data/ab/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ls /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /logs/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/img/log/notes.md 2875"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/x 2012"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/data/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/imgs/tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/notes 4968"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/notes /proj/data/log/img/log/b2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /logs/imgs/a.txt.bak 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota / 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /vault"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /vault/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /vault/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /vault/imgs/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /vault/img/b 870"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /vault/imgs/raw/f1 1121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /vault/imgs/notes 295"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /vault/out"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /vault/img /vault/out/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/log/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /raw 2607"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/x -5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/b 218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /logs/f1 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/logs/b2 1409"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data/log/tmp-1/xy /proj/data/imgs/v1/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/data.old/a.txt /proj/src/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/data/logs/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv / /elsewhere"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/logs/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/x 1309"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/logs/docs/raw.gz 1291"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/img/tmp/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/logs/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/tmp-1/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/xy /proj/data/imgs/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/data/log/tmp-1/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/data/log/tmp-1/tmp-1/tmp-1/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/data/log/v1 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/log/tmp-1/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/log/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/v1/notes 1521"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/data.old/raw 2744"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/data.old/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/v10/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/imgs/src/f1 2296"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/tmp-1/tmp-1/x 78"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/log/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/x -5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /logs/docs/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /logs/imgs/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/logs/v10/x 3029"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/imgs/v1/raw 4690"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /log/img/v10/log 2484"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/img/tmp/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /logs/imgs/v10 /v2/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/doc/f10 33"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write / 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/notes 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/raw 1159"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/v1/raw.gz 555"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /logs/docs/imgs/xy 1048"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/v10/notes.md 4530"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/abc/b /proj/data/imgs/doc/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/log/v1/f1 4523"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /notes.md /proj/data/log/srcs/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/a.txt.bak 245"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /logs/docs /logs/docs/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/data.old/raw 1175"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/data.old/a.txt.bak 3125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/v10/a.txt 3795"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/data/imgs/src/a.txt.bak 2566"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /logs/docs/imgs 767"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/data/imgs/tmp 5151"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/data/a/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /logs/docs/b2 3550"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /logs/imgs/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/f10 2048"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/f10 2792"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/img/v10/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/v10 /proj/v10/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/data/log/f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/data /proj/doc/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/notes.md 2197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/logs/docs/raw.gz /proj/doc/tmp-1/log/tmp-1/tmp-1/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/raw 3425"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/a.txt 3873"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/tmp-1/tmp-1/b2 /log/img/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/raw.gz"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/logs/notes.md 3666"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /logs/imgs/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/tmp/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/data.old/f10 1163"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/logs/v10/b 2412"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/data.old/ab/xy 814"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log/img 4806"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/data.old/a.txt /proj/imgs/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /logs/imgs /proj/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/raw.gz 242"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1 2427"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/xy"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/v1/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /logs/notes.md /logs/notes.md/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/data.old/ab/xy /proj/doc/tmp-1/log/img/log/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/tmp-1/tmp-1/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/doc/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/tmp-1/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/doc/raw 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /v2 16294"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/tmp-1/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /logs/imgs/b 456"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/a/data/notes.md 211"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/imgs/a.txt.bak 1820"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/logs/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/v1/raw.gz"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/img/log /v2/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/v1/a.txt.bak 2335"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/data.old/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /logs/imgs/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/tmp-1/data.old/deep"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/x five"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/src/raw 4114"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /log 43577"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/v10/notes.md 3315"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/abc/a.txt 2019"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/data.old/f10 /proj/doc/tmp-1/imgs/xy"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/img/tmp/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/logs/img /proj/doc/tmp-1/log/tmp-1/v2/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/logs/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/tmp-1/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /logs/notes.md /proj/doc/tmp-1/logs/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/img/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /logs/docs/b2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/tmp-1/tmp-1/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/b 347"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/a.txt.bak 4009"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/ab/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/imgs/tmp /proj/doc/tmp-1/imgs/tmp/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /logs/docs 4989"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/b 3453"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/a/data/x 4916"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/img/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/a.txt 3088"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/tmp/notes.md 329"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/tmp-1/v2/tmp-1 /proj/src/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /logs/imgs/notes.md 4935"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/tmp/log/notes 4838"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/imgs/f1 /proj/doc/tmp-1/a/data/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/logs/raw 820"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/notes 648"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/img/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/notes /proj/doc/tmp-1/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /logs/f1 /proj/doc/tmp-1/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /a//b 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/f1 /proj/doc/tmp-1/imgs/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /logs/docs/notes 2975"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/v1/xy 4007"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/img/log/x 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write / 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /xy 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/tmp-1/v2/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /v2/tmp-1/img2 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/abc/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/abc/logs/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/img2/raw.gz 442"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/img/tmp/log/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/tmp/srcs/deep"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/f10 4184"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/abc/logs/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/logs 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/tmp-1/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/tmp-1/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/doc/img/raw 4118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /tmp/deep"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/doc/raw.gz 757"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/ab/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/tmp-1/v2/notes.md /proj/doc/tmp-1/imgs/tmp/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/img/doc/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/imgs/v1 /v2/tmp-1/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/ab/img2/raw 3899"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/doc/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/a/notes.md 3703"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/tmp/b 3516"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/srcs/x 4827"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/v2/b 3011"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/imgs 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/data.old/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/abc/xy 3367"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/logs/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/v2/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/doc/f10 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/v2/ab/f10 420"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /log/img/tmp 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/a.txt 3944"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/tmp-1/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/notes.md 2132"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/v2/b2 1342"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/tmp/log/x 1841"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /a//b 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/tmp/notes 3181"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/imgs/doc /log/ab/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/img/v2/ab/f10 /proj/doc/tmp-1/log/tmp-1/v2/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/raw.gz"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log/img 8225"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/v2/raw 1732"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/a.txt.bak 4582"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/ab/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/f1 3279"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/tmp-1/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/img/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/doc/b 3953"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/data.old 4308"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ls /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/data.old/src/x 4694"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/ab/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/abc/logs/a.txt.bak 3886"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/data.old/src/notes 3589"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/img2/raw.gz"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/abc/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/data.old/tmp-1/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/logs /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/doc/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/v10/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv / /elsewhere"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/srcs/f1 /proj/doc/tmp-1/a/data/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/src/b /proj/doc/tmp-1/log/srcs/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/a/b 2167"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /log/f1 /proj/doc/tmp-1/log/tmp-1/xy"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /log/img 22551"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/notes.md 1617"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/v2/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/doc/logs 92"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/ab/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/ab/a.txt /proj/ab/a.txt2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/srcs/f1 1848"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/img/tmp/log/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /log/img/doc/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/doc/f10 /proj/doc/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/srcs/b 3030"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/img/xy 2519"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/ab /proj/doc/tmp-1/log/srcs/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/src/raw.gz 3968"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/srcs/ab/v10/notes 1668"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/v2/img2/a.txt 2936"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/data.old/a.txt 3283"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/img/ab/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/img/xy 751"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/raw 4184"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/v2/img2 3870"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/srcs/notes.md 2211"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/data.old/notes.md 1965"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/notes 418"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/data.old/src/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/raw 4050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/imgs 304"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/ab/v2/notes.md 729"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/logs/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/xy 3379"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/data.old/tmp-1/a.txt.bak 1981"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/v2/ab/b 1131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/ab/src/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/srcs/x 3660"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/srcs/ab/v10/a.txt 3961"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log/data.old/tmp-1/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/data.old/tmp-1/logs/raw 3923"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /log/img/f10 2259"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/img2 /proj/src/logs/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /log/img/imgs/deep"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/data.old/notes 864"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/imgs/tmp 268"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/logs/ab/a.txt 3013"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/logs/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /bad_name"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log/tmp-1/tmp-1 4517"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/v1/notes 762"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/srcs /proj/doc/tmp-1/imgs/src/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/src/f1 4947"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log/v1 6177"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/logs/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1 717"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/xy 2107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/v1/b2 1060"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/v1/raw 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/imgs/xy 4491"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/src/raw.gz 379"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/x y"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/b2 3587"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/img/log/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/a.txt.bak /proj/f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/src /proj/src/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/a.txt.bak 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/v10/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/tmp-1/tmp-1/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/a/notes 604"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /v2/tmp-1/logs/doc 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/a/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/imgs/src/a/ab/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/src/a/a.txt.bak 626"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/srcs/raw.gz 596"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/tmp-1/logs/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/tmp/a.txt 2207"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/src/f10 433"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/raw.gz"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/img"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/a.txt 1945"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/f10 1516"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/doc/x 4252"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/v10/x 108"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/img/log/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/logs/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/raw.gz 2953"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/notes 2621"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/src/a/ab/raw.gz 2508"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/img/log/f1 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /v2/tmp-1/logs/doc 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/a/xy 4358"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/src/a/ab/v10/notes 1260"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/tmp-1/tmp-1 /proj/doc/tmp-1/data.old/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/tmp-1/logs/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/logs/f10 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/tmp-1/logs/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/tmp-1/xy /v2/tmp-1/src/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/imgs/src/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /a//b 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/data.old/x 3884"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/v10/raw 854"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/log/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/tmp-1/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/tmp-1/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/docs/x /v2/tmp-1/v10/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/imgs/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/srcs/raw.gz"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/v1 2440"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv / /elsewhere"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/v10/x /proj/src/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/v10/imgs/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/notes 4146"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /a.txt 2329"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/notes 340"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/img/log/b2 /v2/tmp-1/logs/a/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/logs/ab/f10 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/srcs/a.txt.bak 2194"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj /proj/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/logs/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/v10/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota / 45935"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/f1 2961"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/a/raw.gz 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/v1/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/a.txt 3053"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/src/notes 3341"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/data.old 2715"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/abc/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/raw.gz 1252"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/src/imgs /proj/doc/tmp-1/log/v1/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/imgs/src 2054"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/v1/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/imgs 6920"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/src/x 565"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/raw 2884"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/src/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/v1/notes.md 78"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/data.old/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/logs/abc/xy 4769"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/v10/docs/x 173"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/v10/docs/notes.md 3394"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/f10 234"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/src/logs/abc 2604"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/tmp-1/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/v10/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/v10/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/tmp-1/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/v1/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/xy 2428"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/v1/logs/xy 2360"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/v10/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/doc/f1 1313"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/src/logs/f10 /v2/tmp-1/log/a/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/tmp-1/b /proj/src/logs/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/abc/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/src/notes.md 3228"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/tmp-1/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/logs/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/src/ab/notes.md 4455"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/img/notes.md 2622"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /notes /v2/tmp-1/v10/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log/img/log 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/x 670"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /bad_name"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/b 559"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/v10/docs /proj/src/logs/log/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/v1/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/srcs 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/logs/ab/f1 4287"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/abc/raw 827"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/logs/abc/notes 1271"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/v1/data/notes 4306"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/data.old/docs/xy 3001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/x 356"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/v10/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/tmp-1/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/tmp-1/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/x y"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/tmp-1/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/abc 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /data/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/a/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/v1/logs/notes 4487"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/f10 1259"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/imgs/tmp /proj/src/v1/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/raw 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/tmp-1/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/data.old/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/v10/x 1534"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/a/a.txt.bak 1536"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/data.old/x /proj/doc/v1/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/f10 2018"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/logs/ab/b 4730"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/src/logs/ab/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /a.txt /proj/doc/tmp-1/log/img/log/xy"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/a.txt.bak 3352"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/src/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/logs/log/raw.gz 4954"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log/v1 3103"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/img2/f1 2314"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/data.old/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/a.txt 2259"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/src/a.txt.bak 4767"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/v1/xy 3753"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/imgs/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/src/f10 3554"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/img2/a.txt 3748"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/tmp/raw.gz 4624"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/f1 2745"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/a/a.txt 3794"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/a/f10 1575"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/log/a/notes.md /data/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/a/b2 4830"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/v10/f10 3430"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/v10/src/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/v1/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/x 4351"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/img 4233"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/v10/src/v2/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/tmp-1/notes /v2/tmp-1/src/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/v1/notes 643"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /data/src/raw /v2/tmp-1/src/ab/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/abc/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/v10/raw 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/f10 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/v1/notes /proj/src/abc/a/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/v1/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/data.old/raw.gz 1570"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/src/b 1326"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/src/img2/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/x 788"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/v10/src/xy"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/src/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/v1/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/b2 1485"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/a/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/img2/log/f10 3794"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota / 48178"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/tmp-1/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/data.old/docs/b2 4520"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/abc/a.txt.bak 698"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/v1/notes /v2/tmp-1/v10/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/ab/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/v10/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/log/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /data/src/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/v10/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/logs/src/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/xy 2333"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/v10/notes 1861"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/imgs/tmp/f10 /data/src/v1/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/img /data.old/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/v10/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/a/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/data/notes.md 25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/data.old/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /data/src/img2/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/log/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/a.txt.bak /v2/v10/log/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/data.old/docs/b 2348"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/v1/a/a.txt 2832"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /v2 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/a/a.txt.bak 3368"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /data.old/v1/log/xy"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/src/abc/a/a.txt /v2/tmp-1/log/data/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/ab/deep"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/src/abc 4049"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/v1/v2/f1 2192"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /raw /data/src/v1/xy"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/src/v1/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/a/b2 2984"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/v1/log/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/notes.md 676"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/src/raw.gz 3762"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/v1/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/tmp-1/b /proj/src/logs/abc/f10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/f10 4926"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /v2/tmp-1/log/data 4630"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/v1/logs/a.txt.bak 609"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/src/logs/abc /v2/v10/ab/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/v1 /proj/doc/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/src/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/v1/tmp-1/notes 1726"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/x 2469"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/v1/data/b2 2672"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /data/src/v1/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /data.old/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/docs/notes.md 3802"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/tmp/xy 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/v10 /proj/v10/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs 2891"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/f1 2083"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/log/raw.gz 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/logs/a/notes /proj/src/abc/a/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /v2/tmp-1/log 3894"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/v1/logs/raw 3915"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/tmp-1/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /data.old/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /b 540"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/xy 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/f1 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/src/v1/v2 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/logs/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/abc/a 350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/src/v2/b 2214"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/src/x /proj/doc/tmp-1/imgs/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/x five"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/abc/src/b 3644"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/v1/a.txt.bak 2662"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/v1/notes.md 1736"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/a/xy 2915"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/v10/imgs/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/v1/notes.md /proj/doc/v1/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/a.txt 236"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/tmp-1/logs/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/tmp/notes.md 4338"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/f10 /proj/doc/v1/a/f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/src/v1 2279"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/x five"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /tmp/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /data/src/v1/xy /data/src/v1/xy/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/v10/src/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /data.old/v1/log/b2 /proj/doc/log/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/src/v1/src"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/x 4254"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/v1/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/log/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/a/x 3781"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/src/v1/v2/f1 /proj/src/v1/v2/f1/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/src/logs/docs/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/v1/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /data.old/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/src/notes 992"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/ab/imgs/a.txt 3899"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/x y"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/img2/f10 3625"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /a/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/a.txt.bak 2149"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /vault/b2 3059"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/log/tmp-1/notes.md"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /vault/out"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/a/notes 751"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/v1/log/log/f10 3273"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/data/b 777"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /vault/imgs/raw/xy 530"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/data.old/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/ab/imgs/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/v1/raw.gz 2500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/v1/b2 1469"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp/deep"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/abc/a/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv / /elsewhere"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/log 3724"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /tmp/a /proj/doc/data.old/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/abc/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj 18796"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/a/raw.gz 1637"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/docs/xy 3697"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/notes /proj/src/v1/v2/tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/v1 /proj/v10/src/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/v1/x 4401"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/logs/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/x y"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/v1/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log 2946"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/log/raw.gz"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /vault/imgs/raw/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/tmp-1/log/tmp-1 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv / /elsewhere"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /vault/imgs/raw/raw 3101"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/notes 2135"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /a/ab/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /tmp/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/v1/notes 782"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/v10/src/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /data.old/v1/log /vault/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/src/logs/log/data 5040"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1/log/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/img2/log/raw.gz 4059"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/v1/tmp-1/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/logs/xy 3660"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/f10 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/ab/data/deep"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/imgs/src/xy 3861"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /tmp/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/v2 /proj/doc/a/v1/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/imgs 4156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /vault/x 2968"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/v10/src /proj/v10/src/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/logs/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/x five"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /f1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/v1/tmp-1/raw.gz 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /data/src/v1/src /v2/tmp-1/logs/a/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/v1/a/notes 1755"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/v1/a/raw 1350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/notes.md /vault/imgs/raw/v1/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /xy /v2/tmp-1/logs/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /tmp/raw 4902"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/tmp-1/raw.gz 1273"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/b2 1564"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/tmp-1/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /a/a.txt 3268"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/a 4657"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/v1/f1 2851"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /data/a.txt"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /vault/imgs/raw /proj/v10/src/imgs/logs/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/ab/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/src/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /xy /a/b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/ab/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /data/f10 /proj/v10/src/data.old/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/imgs/xy"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/notes.md 691"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/tmp/f1 4718"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/b2 1243"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/log /proj/v10/src/imgs/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/data/raw.gz 54"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /data.old/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/v1/f1 3840"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/x -5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/img2/log/f1 2647"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/log/a.txt.bak 1730"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /data/src/v1 8329"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/log/tmp-1/f10 /proj/doc/tmp-1/log/tmp-1/f10/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/v1/log/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /a/ab/docs/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/b2 2122"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/abc/log"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/v1/notes.md 4929"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/data.old/f10 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /a//b 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/abc/log/raw 2783"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/v1/f1 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["verify"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/v1/log/log/raw 1209"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/src/imgs/data 2915"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/tmp/a.txt 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/logs/x 866"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/v1/xy 3383"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/v1/tmp-1/tmp-1/deep"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /a/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/logs/a/a /vault/nowhere/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data.old/v1/log/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/tmp-1/imgs/tmp/xy /a/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /vault/imgs/raw/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/src/v1/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/v1/v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /vault/f1 2218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/ab/abc/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/v1 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /v2/tmp-1/logs/srcs 1243"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/doc/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /data.old/v1 10667"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/v1/log/b 270"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /data/ab 1143"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/v1/tmp-1/notes 3125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /tmp /v2/tmp-1/log/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /a/ab/docs/img2/notes.md 3281"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/a/b2 1247"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/abc/src/a.txt.bak 1087"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/abc/src/notes.md 1808"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/log/data/raw.gz /proj/doc/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/raw /vault/imgs/raw/img2/x"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/v1/a 7027"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /v2/tmp-1/log/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /vault/imgs/raw/img2/a.txt.bak 2316"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/data/b 2129"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /a/data.old"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /vault/imgs/raw/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/a/srcs /v2/tmp-1/log/data/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/tmp-1/raw 4599"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/v10/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/src/data.old/a.txt 1095"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /v2/tmp-1/logs/a 4951"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/ab/srcs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /data.old/v1/log/a.txt.bak"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/tmp-1/log/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/data.old/docs/f1 1972"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /vault/imgs/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/ab/srcs/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/tmp-1/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/v1/a /proj/doc/v1/a/a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write / 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/v1/data"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/v1/f10 2890"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/a/f1 1374"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/data.old/docs/notes 3837"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/v1/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/imgs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/src/data.old/raw.gz 2462"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/doc 1253"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/ab/srcs/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/doc/data.old /proj/doc/v1/a/v10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /vault/ab"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /vault/ab/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/xy 2324"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /xy 2435"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/src/data.old/raw 4193"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/img2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/imgs/a.txt.bak 866"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log/logs/notes 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /proj/doc/tmp-1/tmp-1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/img2/v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /v2/tmp-1/log/data/notes.md /v2/tmp-1/logs/a/a/xy"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/logs/b2 4555"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write / 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /a/ab/tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/tmp-1/a/raw.gz"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/tmp-1/logs/notes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/a/f1 4012"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/tmp-1/tmp-1/x 535"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/src/abc/docs/b2 4316"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/x five"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/v10/src/imgs/logs/notes.md 2384"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /proj/doc/v1/a/v10/docs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old/v1/raw.gz 2704"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mv /proj/src/abc /proj/v10/src/imgs/raw"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /data/img2/v2/tmp"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["quota /proj/doc/a 3277"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /v2/logs"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /proj/doc/v1/f1 2697"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /v2/tmp-1/logs/doc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data/src/v1/raw 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["du /proj/src/abc"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /v2/tmp-1/log 4660"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["write /data.old 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["mkdir /bad_name"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["rm /"]}}
+{"effect":"read_line","args":[],"result":{"tag":1,"values":[]}}
+{"effect":"print","args":["9: du /proj/img 0"],"result":null}
+{"effect":"print","args":["10: du /proj/img/img2 0"],"result":null}
+{"effect":"print","args":["18: refused exists"],"result":null}
+{"effect":"print","args":["19: verify ok 8 6 8707"],"result":null}
+{"effect":"print","args":["20: verify ok 8 6 8707"],"result":null}
+{"effect":"print","args":["25: refused bad_command"],"result":null}
+{"effect":"print","args":["35: refused is_directory"],"result":null}
+{"effect":"print","args":["37: refused no_parent"],"result":null}
+{"effect":"print","args":["38: refused exists"],"result":null}
+{"effect":"print","args":["41: refused exists"],"result":null}
+{"effect":"print","args":["43: du /proj/b2 938"],"result":null}
+{"effect":"print","args":["52: refused not_found"],"result":null}
+{"effect":"print","args":["53: du /home/b2 3372"],"result":null}
+{"effect":"print","args":["55: refused bad_path"],"result":null}
+{"effect":"print","args":["58: refused is_directory"],"result":null}
+{"effect":"print","args":["60: du /log/notes 1342"],"result":null}
+{"effect":"print","args":["61: refused not_found"],"result":null}
+{"effect":"print","args":["67: refused exists"],"result":null}
+{"effect":"print","args":["71: verify ok 15 17 37985"],"result":null}
+{"effect":"print","args":["72: refused not_found"],"result":null}
+{"effect":"print","args":["73: refused not_found"],"result":null}
+{"effect":"print","args":["74: refused not_found"],"result":null}
+{"effect":"print","args":["75: verify ok 15 17 37985"],"result":null}
+{"effect":"print","args":["76: verify ok 15 17 37985"],"result":null}
+{"effect":"print","args":["92: refused not_found"],"result":null}
+{"effect":"print","args":["101: refused bad_command"],"result":null}
+{"effect":"print","args":["104: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["105: refused exists"],"result":null}
+{"effect":"print","args":["115: du /log/a.txt 4433"],"result":null}
+{"effect":"print","args":["116: verify ok 15 20 43142"],"result":null}
+{"effect":"print","args":["122: du /f1 0"],"result":null}
+{"effect":"print","args":["123: refused bad_command"],"result":null}
+{"effect":"print","args":["124: refused bad_command"],"result":null}
+{"effect":"print","args":["125: verify ok 19 21 43142"],"result":null}
+{"effect":"print","args":["130: verify ok 21 22 46643"],"result":null}
+{"effect":"print","args":["135: refused not_found"],"result":null}
+{"effect":"print","args":["140: du /v2 3501"],"result":null}
+{"effect":"print","args":["144: du /proj/data 17078"],"result":null}
+{"effect":"print","args":["146: du /proj/data/docs/b2 3685"],"result":null}
+{"effect":"print","args":["147: du /log/x 0"],"result":null}
+{"effect":"print","args":["148: verify ok 23 19 38610"],"result":null}
+{"effect":"print","args":["149: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["150: refused no_parent"],"result":null}
+{"effect":"print","args":["151: refused into_itself"],"result":null}
+{"effect":"print","args":["153: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["154: refused is_directory"],"result":null}
+{"effect":"print","args":["156: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["158: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["160: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["161: refused exists"],"result":null}
+{"effect":"print","args":["162: refused bad_command"],"result":null}
+{"effect":"print","args":["163: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["167: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["169: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["170: refused exists"],"result":null}
+{"effect":"print","args":["171: refused no_parent"],"result":null}
+{"effect":"print","args":["172: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["174: du /proj/f1 2669"],"result":null}
+{"effect":"print","args":["177: du /log/data.old 3042"],"result":null}
+{"effect":"print","args":["178: refused exists"],"result":null}
+{"effect":"print","args":["179: refused not_found"],"result":null}
+{"effect":"print","args":["180: du /f1 0"],"result":null}
+{"effect":"print","args":["184: verify ok 28 25 50644"],"result":null}
+{"effect":"print","args":["185: refused not_found"],"result":null}
+{"effect":"print","args":["186: du /proj/data/ab/img 313"],"result":null}
+{"effect":"print","args":["187: refused not_found"],"result":null}
+{"effect":"print","args":["189: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["190: refused bad_path"],"result":null}
+{"effect":"print","args":["191: refused not_found"],"result":null}
+{"effect":"print","args":["192: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["195: du /proj/data/logs 4840"],"result":null}
+{"effect":"print","args":["196: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["197: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["198: refused bad_command"],"result":null}
+{"effect":"print","args":["199: refused no_parent"],"result":null}
+{"effect":"print","args":["200: refused bad_command"],"result":null}
+{"effect":"print","args":["205: du /log/img 4518"],"result":null}
+{"effect":"print","args":["207: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["210: verify ok 32 30 62937"],"result":null}
+{"effect":"print","args":["216: verify ok 33 32 63406"],"result":null}
+{"effect":"print","args":["217: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["221: refused not_found"],"result":null}
+{"effect":"print","args":["224: refused not_found"],"result":null}
+{"effect":"print","args":["225: du /proj/data/ab/data.old 0"],"result":null}
+{"effect":"print","args":["226: refused bad_command"],"result":null}
+{"effect":"print","args":["229: refused exists"],"result":null}
+{"effect":"print","args":["230: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["232: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["233: du /proj/data/x 1353"],"result":null}
+{"effect":"print","args":["236: refused exists"],"result":null}
+{"effect":"print","args":["239: verify ok 35 31 67809"],"result":null}
+{"effect":"print","args":["252: refused bad_command"],"result":null}
+{"effect":"print","args":["255: du / 72920"],"result":null}
+{"effect":"print","args":["256: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["257: refused no_parent"],"result":null}
+{"effect":"print","args":["259: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["260: du /proj/data/logs/img 0"],"result":null}
+{"effect":"print","args":["261: refused bad_path"],"result":null}
+{"effect":"print","args":["266: du /log/abc 5816"],"result":null}
+{"effect":"print","args":["267: refused bad_command"],"result":null}
+{"effect":"print","args":["268: du /log/img/tmp/notes.md 4518"],"result":null}
+{"effect":"print","args":["269: refused bad_command"],"result":null}
+{"effect":"print","args":["272: du /v2/tmp-1/x 1309"],"result":null}
+{"effect":"print","args":["273: refused not_found"],"result":null}
+{"effect":"print","args":["275: du /proj/data/log/tmp-1/a.txt 938"],"result":null}
+{"effect":"print","args":["276: du /proj/data 14273"],"result":null}
+{"effect":"print","args":["277: du /proj/data/log/tmp-1/tmp-1/tmp-1/srcs 0"],"result":null}
+{"effect":"print","args":["282: refused bad_command"],"result":null}
+{"effect":"print","args":["290: refused bad_command"],"result":null}
+{"effect":"print","args":["294: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["295: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["297: refused not_found"],"result":null}
+{"effect":"print","args":["301: refused is_directory"],"result":null}
+{"effect":"print","args":["308: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["309: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["310: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["313: refused into_itself"],"result":null}
+{"effect":"print","args":["314: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["315: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["317: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["318: refused is_directory"],"result":null}
+{"effect":"print","args":["323: du /logs/imgs/a.txt.bak 0"],"result":null}
+{"effect":"print","args":["324: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["327: du /log/b 3721"],"result":null}
+{"effect":"print","args":["329: refused into_itself"],"result":null}
+{"effect":"print","args":["330: refused not_found"],"result":null}
+{"effect":"print","args":["331: refused bad_command"],"result":null}
+{"effect":"print","args":["332: refused not_found"],"result":null}
+{"effect":"print","args":["338: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["339: refused exists"],"result":null}
+{"effect":"print","args":["340: refused not_found"],"result":null}
+{"effect":"print","args":["341: refused not_found"],"result":null}
+{"effect":"print","args":["347: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["350: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["351: refused no_parent"],"result":null}
+{"effect":"print","args":["354: refused not_found"],"result":null}
+{"effect":"print","args":["355: du /proj/doc/tmp-1/log/v1/notes 1521"],"result":null}
+{"effect":"print","args":["356: refused no_parent"],"result":null}
+{"effect":"print","args":["357: refused no_parent"],"result":null}
+{"effect":"print","args":["358: du /proj/doc/tmp-1/log/tmp-1/tmp-1/a.txt.bak 0"],"result":null}
+{"effect":"print","args":["365: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["366: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["370: refused exists"],"result":null}
+{"effect":"print","args":["371: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["373: refused exists"],"result":null}
+{"effect":"print","args":["374: refused no_parent"],"result":null}
+{"effect":"print","args":["375: refused bad_command"],"result":null}
+{"effect":"print","args":["376: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["379: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["380: du /log/f1 2620"],"result":null}
+{"effect":"print","args":["381: refused exists"],"result":null}
+{"effect":"print","args":["383: du /v2/notes 313"],"result":null}
+{"effect":"print","args":["386: du /proj/doc/tmp-1/log/tmp-1/tmp-1 1369"],"result":null}
+{"effect":"print","args":["387: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["388: refused bad_command"],"result":null}
+{"effect":"print","args":["389: du /log/img/doc 0"],"result":null}
+{"effect":"print","args":["393: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["396: refused into_itself"],"result":null}
+{"effect":"print","args":["399: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["402: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["404: refused exists"],"result":null}
+{"effect":"print","args":["406: refused exists"],"result":null}
+{"effect":"print","args":["408: refused not_found"],"result":null}
+{"effect":"print","args":["409: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["411: du /log/img/notes 648"],"result":null}
+{"effect":"print","args":["412: du /v2/notes.md 2197"],"result":null}
+{"effect":"print","args":["413: refused exists"],"result":null}
+{"effect":"print","args":["415: refused bad_command"],"result":null}
+{"effect":"print","args":["416: refused exists"],"result":null}
+{"effect":"print","args":["417: du /proj/a.txt.bak 245"],"result":null}
+{"effect":"print","args":["420: du /proj/doc/tmp-1/logs 0"],"result":null}
+{"effect":"print","args":["421: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["424: refused is_directory"],"result":null}
+{"effect":"print","args":["426: du /proj/doc/tmp-1/log/tmp-1/v2/f10 0"],"result":null}
+{"effect":"print","args":["428: refused bad_command"],"result":null}
+{"effect":"print","args":["432: du /log/img/tmp/log/notes 4838"],"result":null}
+{"effect":"print","args":["433: refused no_parent"],"result":null}
+{"effect":"print","args":["435: refused exists"],"result":null}
+{"effect":"print","args":["438: du /proj/doc/tmp-1/log/tmp-1/x 1289"],"result":null}
+{"effect":"print","args":["440: refused no_parent"],"result":null}
+{"effect":"print","args":["441: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["448: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["451: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["455: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["463: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["465: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["467: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["468: refused bad_command"],"result":null}
+{"effect":"print","args":["469: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["472: du /proj/doc/tmp-1/log/raw.gz 242"],"result":null}
+{"effect":"print","args":["475: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["476: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["478: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["480: refused not_found"],"result":null}
+{"effect":"print","args":["482: du /proj/doc/tmp-1/logs 0"],"result":null}
+{"effect":"print","args":["483: refused is_directory"],"result":null}
+{"effect":"print","args":["485: refused bad_command"],"result":null}
+{"effect":"print","args":["486: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["488: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["489: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["492: du /log/data.old/tmp-1/logs 0"],"result":null}
+{"effect":"print","args":["493: refused exists"],"result":null}
+{"effect":"print","args":["496: refused bad_path"],"result":null}
+{"effect":"print","args":["497: refused not_found"],"result":null}
+{"effect":"print","args":["499: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["500: refused exists"],"result":null}
+{"effect":"print","args":["501: refused bad_path"],"result":null}
+{"effect":"print","args":["503: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["505: refused is_directory"],"result":null}
+{"effect":"print","args":["506: du /proj/ab/v10 0"],"result":null}
+{"effect":"print","args":["507: refused not_found"],"result":null}
+{"effect":"print","args":["508: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["509: du /log/img/tmp/log/notes 4838"],"result":null}
+{"effect":"print","args":["510: du /log/img/doc/log 0"],"result":null}
+{"effect":"print","args":["511: refused exists"],"result":null}
+{"effect":"print","args":["512: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["513: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["516: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["517: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["518: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["519: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["520: refused not_found"],"result":null}
+{"effect":"print","args":["521: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["522: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["523: refused is_directory"],"result":null}
+{"effect":"print","args":["524: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["530: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["531: refused is_directory"],"result":null}
+{"effect":"print","args":["534: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["535: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["538: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["539: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["541: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["544: refused no_parent"],"result":null}
+{"effect":"print","args":["546: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["548: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["551: refused bad_command"],"result":null}
+{"effect":"print","args":["552: du /proj/doc/raw 1159"],"result":null}
+{"effect":"print","args":["554: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["556: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["559: refused is_directory"],"result":null}
+{"effect":"print","args":["560: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["561: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["563: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["564: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["565: refused bad_command"],"result":null}
+{"effect":"print","args":["567: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["568: refused not_found"],"result":null}
+{"effect":"print","args":["570: refused exists"],"result":null}
+{"effect":"print","args":["571: refused into_itself"],"result":null}
+{"effect":"print","args":["578: du /proj/doc/tmp-1/imgs/src/a/ab/v10 0"],"result":null}
+{"effect":"print","args":["582: du /v2/tmp-1/logs/doc 0"],"result":null}
+{"effect":"print","args":["583: refused bad_path"],"result":null}
+{"effect":"print","args":["584: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["585: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["588: du /proj/doc/tmp-1/log/img 4742"],"result":null}
+{"effect":"print","args":["589: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["591: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["593: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["595: refused not_found"],"result":null}
+{"effect":"print","args":["596: du /proj/src/logs/ab 0"],"result":null}
+{"effect":"print","args":["598: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["599: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["600: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["603: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["605: du /v2/v10 108"],"result":null}
+{"effect":"print","args":["606: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["607: refused no_parent"],"result":null}
+{"effect":"print","args":["608: du /v2/tmp-1/logs/srcs 0"],"result":null}
+{"effect":"print","args":["610: refused not_found"],"result":null}
+{"effect":"print","args":["612: refused bad_command"],"result":null}
+{"effect":"print","args":["613: du /v2/tmp-1/logs/srcs 0"],"result":null}
+{"effect":"print","args":["615: du /proj/doc 17872"],"result":null}
+{"effect":"print","args":["617: du /raw 2607"],"result":null}
+{"effect":"print","args":["619: refused bad_command"],"result":null}
+{"effect":"print","args":["620: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["622: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["625: du /v2/tmp-1/logs 604"],"result":null}
+{"effect":"print","args":["626: du /v2/tmp-1/f10 4184"],"result":null}
+{"effect":"print","args":["628: refused not_found"],"result":null}
+{"effect":"print","args":["630: du /proj/doc/tmp-1/log/tmp-1/tmp-1/tmp-1/srcs/raw.gz 596"],"result":null}
+{"effect":"print","args":["631: refused is_directory"],"result":null}
+{"effect":"print","args":["632: refused bad_path"],"result":null}
+{"effect":"print","args":["633: refused exists"],"result":null}
+{"effect":"print","args":["635: du /proj/src 15"],"result":null}
+{"effect":"print","args":["636: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["638: refused bad_command"],"result":null}
+{"effect":"print","args":["641: refused no_parent"],"result":null}
+{"effect":"print","args":["644: du /proj/src/abc 0"],"result":null}
+{"effect":"print","args":["645: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["646: refused into_itself"],"result":null}
+{"effect":"print","args":["650: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["652: refused not_found"],"result":null}
+{"effect":"print","args":["653: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["654: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["655: refused is_directory"],"result":null}
+{"effect":"print","args":["657: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["661: refused into_itself"],"result":null}
+{"effect":"print","args":["665: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["669: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["670: du /proj/doc/v1 0"],"result":null}
+{"effect":"print","args":["672: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["676: du /proj/doc/tmp-1/docs 0"],"result":null}
+{"effect":"print","args":["679: refused not_found"],"result":null}
+{"effect":"print","args":["680: du /proj/doc/tmp-1/log/tmp-1/x 1289"],"result":null}
+{"effect":"print","args":["682: refused bad_command"],"result":null}
+{"effect":"print","args":["683: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["684: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["686: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["688: refused exists"],"result":null}
+{"effect":"print","args":["690: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["692: du /proj/doc/tmp-1/log/tmp-1/x 1289"],"result":null}
+{"effect":"print","args":["694: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["695: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["697: refused no_parent"],"result":null}
+{"effect":"print","args":["699: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["700: refused bad_command"],"result":null}
+{"effect":"print","args":["701: du /raw 2607"],"result":null}
+{"effect":"print","args":["706: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["707: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["708: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["709: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["710: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["711: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["713: du /v2/tmp-1/logs 944"],"result":null}
+{"effect":"print","args":["714: refused exists"],"result":null}
+{"effect":"print","args":["716: refused bad_command"],"result":null}
+{"effect":"print","args":["718: refused is_directory"],"result":null}
+{"effect":"print","args":["719: du /data/src 0"],"result":null}
+{"effect":"print","args":["721: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["723: refused exists"],"result":null}
+{"effect":"print","args":["727: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["728: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["729: refused not_found"],"result":null}
+{"effect":"print","args":["730: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["731: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["732: refused bad_path"],"result":null}
+{"effect":"print","args":["735: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["737: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["739: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["741: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["742: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["743: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["744: du /proj/doc/tmp-1/imgs/src 2296"],"result":null}
+{"effect":"print","args":["745: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["747: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["748: du /proj/doc/data.old 0"],"result":null}
+{"effect":"print","args":["749: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["750: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["751: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["755: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["756: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["759: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["760: refused is_directory"],"result":null}
+{"effect":"print","args":["761: refused not_found"],"result":null}
+{"effect":"print","args":["766: du /proj/src/abc/src 0"],"result":null}
+{"effect":"print","args":["767: refused bad_path"],"result":null}
+{"effect":"print","args":["770: refused no_parent"],"result":null}
+{"effect":"print","args":["771: refused not_found"],"result":null}
+{"effect":"print","args":["772: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["775: refused exists"],"result":null}
+{"effect":"print","args":["776: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["777: refused not_found"],"result":null}
+{"effect":"print","args":["780: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["782: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["784: du /proj/doc/tmp-1/log/tmp-1/b 559"],"result":null}
+{"effect":"print","args":["785: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["786: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["788: refused bad_command"],"result":null}
+{"effect":"print","args":["792: du /data/src/img2 0"],"result":null}
+{"effect":"print","args":["796: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["801: refused exists"],"result":null}
+{"effect":"print","args":["803: refused exists"],"result":null}
+{"effect":"print","args":["804: du /data/src/img2/log 0"],"result":null}
+{"effect":"print","args":["806: refused no_parent"],"result":null}
+{"effect":"print","args":["812: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["814: refused not_found"],"result":null}
+{"effect":"print","args":["815: refused no_parent"],"result":null}
+{"effect":"print","args":["819: refused not_found"],"result":null}
+{"effect":"print","args":["820: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["824: du /proj/doc/tmp-1/log/v1/notes 1521"],"result":null}
+{"effect":"print","args":["826: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["831: refused exists"],"result":null}
+{"effect":"print","args":["833: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["834: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["835: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["836: refused not_found"],"result":null}
+{"effect":"print","args":["839: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["842: refused is_directory"],"result":null}
+{"effect":"print","args":["844: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["848: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["849: refused exists"],"result":null}
+{"effect":"print","args":["850: refused exists"],"result":null}
+{"effect":"print","args":["851: du /data.old/ab 0"],"result":null}
+{"effect":"print","args":["857: refused is_directory"],"result":null}
+{"effect":"print","args":["858: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["859: refused no_parent"],"result":null}
+{"effect":"print","args":["860: refused bad_command"],"result":null}
+{"effect":"print","args":["861: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["862: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["863: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["864: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["870: du /v2/tmp-1/logs/notes 340"],"result":null}
+{"effect":"print","args":["871: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["872: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["875: refused bad_command"],"result":null}
+{"effect":"print","args":["877: refused no_parent"],"result":null}
+{"effect":"print","args":["878: du /proj/v10/src/v2 0"],"result":null}
+{"effect":"print","args":["879: refused quota_exceeded"],"result":null}
+{"effect":"print","args":["880: FAULT /vault/out carries 870 bytes but its files add up to 2286"],"result":null}
+{"effect":"set_exit_status","args":[1],"result":null}

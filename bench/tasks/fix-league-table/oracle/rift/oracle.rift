@@ -1,0 +1,69 @@
+module oracle
+import league
+
+function number(text: Text) -> I64 {
+  match int_of_text(text) {
+    Some(n) => return n
+    None => return 0
+  }
+}
+
+/// "A 2 B 1" -> a result
+function r(text: Text) -> league.MatchResult {
+  const w = text_split(text, " ")
+  return league.MatchResult { home: w[0], home_goals: number(w[1]), away: w[2], away_goals: number(w[3]) }
+}
+
+function rs(texts: List<Text>) -> List<league.MatchResult> {
+  return list_map<Text, league.MatchResult>(texts, r)
+}
+
+function show(name: Text, teams: List<Text>, results: List<league.MatchResult>) -> Unit
+effects { io }
+{
+  print("== " + name)
+  for line in league.render_table(league.table(teams, results)) {
+    print(line)
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  show("no matches", ["Delta", "Alpha", "Charlie", "Bravo"], [])
+  show("no teams", [], rs(["A 1 B 0"]))
+  show("points first", ["A", "B", "C"], rs(["A 1 B 0", "B 5 C 0", "C 1 A 0", "A 1 C 1"]))
+  show("goal difference before goals scored", ["Harbour", "Riverside", "Third"],
+    rs(["Harbour 6 Third 5", "Riverside 3 Third 0", "Third 0 Harbour 1", "Third 0 Riverside 2"]))
+  show("goals scored when the difference is equal", ["A", "B", "C", "D"],
+    rs(["A 1 C 0", "B 3 D 2", "C 0 D 0"]))
+  show("correction replaces", ["Ajax", "Brava", "Corinth", "Dynamo"],
+    rs(["Ajax 2 Brava 0", "Brava 1 Corinth 1", "Corinth 3 Dynamo 2", "Dynamo 1 Ajax 0", "Ajax 2 Brava 1"]))
+  show("correction changes the winner, return match stays", ["A", "B"],
+    rs(["A 3 B 0", "B 1 A 1", "A 0 B 2", "A 0 B 0", "B 1 A 1"]))
+  show("three corrections of one match", ["A", "B", "C"],
+    rs(["A 1 B 0", "C 2 A 2", "A 0 B 1", "A 4 B 4", "B 0 C 0"]))
+  show("ignored results", ["A", "B"], rs(["A 3 A 0", "A 1 X 0", "Y 9 B 0", "X 1 Y 1", "B 2 A 1"]))
+  // Zeta beat Mira and Alba, Mira beat Alba; all three are level overall.
+  show("three level, one beat both", ["Alba", "Mira", "Zeta", "P", "Q"],
+    rs(["Zeta 1 Mira 0", "Zeta 1 Alba 0", "Mira 1 Alba 0",
+      "P 1 Zeta 0", "Q 1 Zeta 0", "Mira 1 P 0", "Q 1 Mira 0", "Alba 1 P 0", "Alba 1 Q 0"]))
+  // Nova beat Mars. Counting matches against the others too, they are level again.
+  show("two level, head to head", ["Mars", "Nova", "O1", "O2"],
+    rs(["Nova 1 Mars 0", "Mars 1 O1 0", "O2 1 Nova 0"]))
+  // A cycle among three level teams: all get 3 points in the mini table, so names decide.
+  show("three level, a cycle", ["Tigers", "Lions", "Bears", "Owls"],
+    rs(["Tigers 1 Lions 0", "Lions 1 Bears 0", "Bears 1 Tigers 0",
+      "Owls 0 Tigers 0", "Owls 0 Lions 0", "Owls 0 Bears 0"]))
+  // Four level. Among them only two matches were played: Wren beat Ash, Yew beat Elm.
+  show("four level", ["Ash", "Elm", "Wren", "Yew", "Top"],
+    rs(["Wren 1 Ash 0", "Yew 1 Elm 0", "Ash 1 Top 0", "Elm 1 Top 0", "Top 1 Wren 0", "Top 1 Yew 0"]))
+  show("draw in head to head falls to names", ["Zed", "Abe", "Mid"], rs(["Zed 2 Abe 2", "Zed 1 Mid 0", "Abe 1 Mid 0"]))
+  show("correction inside a head to head", ["K", "L", "M"],
+    rs(["K 1 L 0", "K 0 M 1", "L 1 M 0", "M 0 K 1", "L 0 K 1", "M 1 L 0", "K 0 L 1"]))
+
+  print("== parts")
+  const counted = league.counted_results(["A", "B", "C"], rs(["A 1 B 0", "B 2 A 2", "A 3 B 3", "C 0 C 0", "A 0 D 0", "C 1 A 0", "A 0 B 0"]))
+  print(text_join(list_sort<Text>(list_map<league.MatchResult, Text>(counted, fn(m: league.MatchResult) -> Text { return m.home + " " + text_of_int(m.home_goals) + " " + m.away + " " + text_of_int(m.away_goals) })), " | "))
+  print(text_join(list_map<league.Row, Text>(league.rows_for(["B", "A"], rs(["A 1 B 0", "B 2 A 2"])), fn(row: league.Row) -> Text { return row.team + ":" + text_of_int(row.points) + ":" + text_of_int(row.goals_for) }), " "))
+}

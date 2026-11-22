@@ -1,0 +1,139 @@
+== majority at once
+  round 1: a=6 b=3 c=2 exhausted 0 eliminated []
+  spoiled 0; winner a by 3; margin 3
+== exactly half is not a majority
+  round 1: a=5 b=3 c=2 exhausted 0 eliminated [c]
+  round 2: a=5 b=5 exhausted 0 eliminated []
+  spoiled 0; tie a b; margin 0
+== second round decides
+  round 1: a=4 b=3 c=2 exhausted 0 eliminated [c]
+  round 2: a=4 b=5 exhausted 0 eliminated []
+  spoiled 0; winner b by 1; margin 1
+== the first-round leader loses
+  round 1: a=5 b=4 c=3 exhausted 0 eliminated [c]
+  round 2: a=5 b=7 exhausted 0 eliminated []
+  spoiled 0; winner b by 2; margin 2
+== exhausted ballots lower the bar
+  round 1: a=4 b=3 c=2 exhausted 0 eliminated [c]
+  round 2: a=4 b=3 exhausted 2 eliminated []
+  spoiled 0; winner a by 1; margin 1
+== all first choices equal
+  round 1: a=2 b=2 c=2 exhausted 0 eliminated []
+  spoiled 0; tie a b c; margin 0
+== two lowest go together
+  round 1: a=5 b=4 c=2 d=2 exhausted 0 eliminated [c d]
+  round 2: a=5 b=8 exhausted 0 eliminated []
+  spoiled 0; winner b by 3; margin 3
+== two lowest go together and decide it
+  round 1: a=5 b=4 c=2 d=2 exhausted 0 eliminated [c d]
+  round 2: a=5 b=8 exhausted 0 eliminated []
+  spoiled 0; winner b by 3; margin 3
+== candidates without votes go first
+  round 1: a=3 b=3 c=1 d=0 exhausted 0 eliminated [d]
+  round 2: a=3 b=3 c=1 exhausted 0 eliminated [c]
+  round 3: a=4 b=3 exhausted 0 eliminated []
+  spoiled 0; winner a by 1; margin 1
+== tie after eliminations
+  round 1: a=3 b=3 c=1 d=1 exhausted 0 eliminated [c d]
+  round 2: a=3 b=3 exhausted 2 eliminated []
+  spoiled 0; tie a b; margin 0
+== tie of two after a transfer
+  round 1: a=3 b=2 c=1 exhausted 0 eliminated [c]
+  round 2: a=3 b=3 exhausted 0 eliminated []
+  spoiled 0; tie a b; margin 0
+== three rounds
+  round 1: a=6 b=5 c=4 d=2 exhausted 0 eliminated [d]
+  round 2: a=6 b=5 c=6 exhausted 0 eliminated [b]
+  round 3: a=6 c=6 exhausted 5 eliminated []
+  spoiled 0; tie a c; margin 0
+== skips an eliminated second choice
+  round 1: a=6 b=5 c=4 d=1 exhausted 0 eliminated [d]
+  round 2: a=7 b=5 c=4 exhausted 0 eliminated [c]
+  round 3: a=7 b=9 exhausted 0 eliminated []
+  spoiled 0; winner b by 2; margin 2
+== everything exhausted but one
+  round 1: a=2 b=2 c=1 exhausted 0 eliminated [c]
+  round 2: a=2 b=2 exhausted 1 eliminated []
+  spoiled 0; tie a b; margin 0
+== one candidate
+  round 1: solo=3 exhausted 0 eliminated []
+  spoiled 1; winner solo by 3; margin 3
+== one candidate, no valid ballot
+  round 1: solo=0 exhausted 0 eliminated []
+  spoiled 2; no votes; margin 0
+== no ballots
+  round 1: a=0 b=0 c=0 exhausted 0 eliminated []
+  spoiled 0; no votes; margin 0
+== no candidates
+  round 1:  exhausted 0 eliminated []
+  spoiled 2; no votes; margin 0
+== spoiled ballots
+  round 1: a=1 b=0 c=1 exhausted 0 eliminated [b]
+  round 2: a=1 c=1 exhausted 0 eliminated []
+  spoiled 7; tie a c; margin 0
+== candidate order decides the listing
+  round 1: c=2 a=2 b=2 exhausted 0 eliminated []
+  spoiled 0; tie c a b; margin 0
+== winner with nobody else left
+  round 1: a=2 b=2 c=3 exhausted 0 eliminated [a b]
+  round 2: c=3 exhausted 4 eliminated []
+  spoiled 0; winner c by 3; margin 3
+== large
+  round 1: p=120 q=95 r=80 s=49 t=42 exhausted 0 eliminated [t]
+  round 2: p=120 q=95 r=80 s=79 exhausted 12 eliminated [s]
+  round 3: p=129 q=95 r=150 exhausted 12 eliminated [q]
+  round 4: p=129 r=245 exhausted 12 eliminated []
+  spoiled 3; winner r by 116; margin 116
+== districts
+east isle north south west
+district east
+  round 1: ann=5 bob=4 cat=3 exhausted 0 eliminated [cat]
+  round 2: ann=5 bob=7 exhausted 0 eliminated []
+  spoiled 0; winner bob by 2; margin 2
+district isle
+  round 1: ann=0 bob=0 cat=0 exhausted 0 eliminated []
+  spoiled 1; no votes; margin 0
+district north
+  round 1: ann=1 bob=2 cat=2 exhausted 0 eliminated [ann]
+  round 2: bob=3 cat=2 exhausted 0 eliminated []
+  spoiled 0; winner bob by 1; margin 1
+district south
+  round 1: ann=1 bob=0 cat=6 exhausted 0 eliminated []
+  spoiled 1; winner cat by 5; margin 5
+district west
+  round 1: ann=3 bob=3 cat=0 exhausted 0 eliminated [cat]
+  round 2: ann=3 bob=3 exhausted 0 eliminated []
+  spoiled 0; tie ann bob; margin 0
+ann wins: -
+bob wins: east north
+cat wins: south
+zed wins: -
+whole election
+  round 1: ann=10 bob=9 cat=11 exhausted 0 eliminated [bob]
+  round 2: ann=13 cat=15 exhausted 2 eliminated []
+  spoiled 2; winner cat by 2; margin 2
+round 1: ann=10 bob=9 cat=11 exhausted 0 eliminated bob
+round 2: ann=13 cat=15 exhausted 2
+spoiled: 2
+outcome: winner cat by 2
+district east: winner bob by 2
+district isle: no votes
+district north: winner bob by 1
+district south: winner cat by 5
+district west: tie ann bob
+round 1: ann=0 bob=0 cat=0 exhausted 0
+spoiled: 0
+outcome: no votes
+== extra ballots
+a with []: false
+b with []: true
+a with [1 x: a]: false
+a with [2 x: a]: true
+c with [2 x: c]: true
+b with [2 x: c]: false
+a with [1 x: c a]: true
+a with [2 x: c a]: false
+b with [5 x: nobody]: true
+a with [1 x: b a]: false
+c with [3 x: c a]: true
+true true false false false false false

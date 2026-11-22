@@ -1,0 +1,243 @@
+module allocation
+// Allocation of stock lots to customer orders.
+//
+// Rules
+//
+//  1. Orders are handled one at a time: lowest priority number first, and for the
+//     same priority the order placed first. Stock given to one order is not
+//     available to the orders after it.
+//  2. An order may list the same sku on more than one item line. The lines are
+//     added together and the sku is allocated once, for the total quantity. The
+//     skus of an order are allocated in alphabetical order.
+//  3. A lot can be used only if it has stock left and has not expired. A lot with
+//     an expiry date on or before `today` has expired. A lot without an expiry
+//     date never expires.
+//  4. Lots are used in this order: the earliest expiry date first; lots without an
+//     expiry date after all lots that have one; then the lot received first.
+//  5. When the order names a preferred warehouse, all usable lots in that
+//     warehouse are used (in rule 4 order) before any lot in another warehouse.
+//  6. An order that does not allow partial delivery gets either everything it
+//     asked for or nothing. When any of its skus cannot be filled in full, the
+//     order is rejected, it gets no picks, and the stock is left exactly as it
+//     was before the order was handled.
+//  7. An order that allows partial delivery gets as much as the stock allows. It
+//     is "filled" when nothing is short, "partial" when something is short and
+//     something was allocated, and "rejected" when nothing at all was allocated.
+//  8. The result of an order lists its picks in the order they were made, and its
+//     shortages (sku and missing quantity) in alphabetical order of sku. A
+//     rejected order lists the full quantity of every sku as short.
+//  9. allocate does not change the lots or the orders it is given. It returns the
+//     results in the order the orders were handled, and the stock that is left.
+
+import stock
+
+type OrderStatus = union {
+  Filled
+  Partial
+  Rejected
+}
+
+type Pick = record {
+  sku: Text
+  lot_id: Text
+  warehouse: Text
+  quantity: I64
+}
+
+type Shortage = record {
+  sku: Text
+  quantity: I64
+}
+
+type OrderResult = record {
+  order_id: Text
+  status: OrderStatus
+  picks: List<Pick>
+  shortages: List<Shortage>
+}
+
+type AllocationResult = record {
+  orders: List<OrderResult>
+  remaining: List<stock.Lot>
+}
+
+function handling_order(orders: List<stock.Order>) -> List<stock.Order> {
+  return list_sort_by<stock.Order>(orders, fn(a: stock.Order, b: stock.Order) -> Bool {
+    if a.priority != b.priority {
+      return a.priority < b.priority
+    }
+    return a.created_seq < b.created_seq
+  })
+}
+
+/// Total quantity asked for per sku, in alphabetical order of sku (rule 2).
+function combine_items(order: stock.Order) -> List<stock.OrderItem> {
+  var totals: Map<Text, I64> = map_empty<Text, I64>()
+  for item in order.items {
+    totals = map_set<Text, I64>(totals, item.sku, map_get_or<Text, I64>(totals, item.sku, 0) + item.quantity)
+  }
+  const summed = totals
+  const combined = list_map<Text, stock.OrderItem>(map_keys<Text, I64>(summed), fn(sku: Text) -> stock.OrderItem {
+    return stock.OrderItem { sku: sku, quantity: map_get_or<Text, I64>(summed, sku, 0) }
+  })
+  return list_sort_by<stock.OrderItem>(combined, fn(a: stock.OrderItem, b: stock.OrderItem) -> Bool { return a.sku < b.sku })
+}
+
+function compare_lots(a: stock.Lot, b: stock.Lot) -> Bool {
+  if a.expires != b.expires {
+    match a.expires {
+      None => return false
+      Some(expiry_a) => {
+        match b.expires {
+          None => return true
+          Some(expiry_b) => return expiry_a < expiry_b
+        }
+      }
+    }
+  }
+  return a.received_seq < b.received_seq
+}
+
+/// The lots that can serve the sku, in the order they are to be used (rules 3 to 5).
+function usable_lots(lots: List<stock.Lot>, sku: Text, today: Text, preferred_warehouse: Option<Text>) -> List<stock.Lot> {
+  const usable = list_sort_by<stock.Lot>(list_filter<stock.Lot>(lots, fn(lot: stock.Lot) -> Bool {
+    return lot.sku == sku && lot.quantity > 0 && (match lot.expires {
+      Some(date) => date > today
+      None => true
+    })
+  }), compare_lots)
+  match preferred_warehouse {
+    None => return usable
+    Some(wanted) => {
+      const preferred = list_filter<stock.Lot>(usable, fn(lot: stock.Lot) -> Bool { return lot.warehouse == wanted })
+      const others = list_filter<stock.Lot>(usable, fn(lot: stock.Lot) -> Bool { return lot.warehouse != wanted })
+      return list_concat<stock.Lot>(preferred, others)
+    }
+  }
+}
+
+type Taken = record {
+  lots: List<stock.Lot>
+  picks: List<Pick>
+  missing: I64
+}
+
+/// Takes up to `quantity` of the sku from the lots. Returns the lots as they are
+/// after that, the picks made and the quantity that could not be taken.
+function take_from_lots(lots: List<stock.Lot>, sku: Text, quantity: I64, today: Text, preferred_warehouse: Option<Text>) -> Taken {
+  var left = lots
+  var picks: List<Pick> = []
+  var missing = quantity
+  for lot in usable_lots(lots, sku, today, preferred_warehouse) {
+    if missing == 0 {
+      break
+    }
+    const taken = int_min(lot.quantity, missing)
+    left = list_map<stock.Lot, stock.Lot>(left, fn(other: stock.Lot) -> stock.Lot {
+      if other.lot_id == lot.lot_id {
+        return stock.Lot { ..other, quantity: other.quantity - taken }
+      }
+      return other
+    })
+    missing = missing - taken
+    picks = list_push<Pick>(picks, Pick { sku: sku, lot_id: lot.lot_id, warehouse: lot.warehouse, quantity: taken })
+  }
+  return Taken { lots: left, picks: picks, missing: missing }
+}
+
+type Allocated = record {
+  lots: List<stock.Lot>
+  result: OrderResult
+}
+
+function allocate_order(lots: List<stock.Lot>, order: stock.Order, today: Text) -> Allocated {
+  const wanted = combine_items(order)
+  var left = lots
+  var picks: List<Pick> = []
+  var shortages: List<Shortage> = []
+
+  for item in wanted {
+    const taken = take_from_lots(left, item.sku, item.quantity, today, order.preferred_warehouse)
+    left = taken.lots
+    if taken.missing > 0 && !order.allow_partial {
+      return Allocated {
+        lots: lots,
+        result: OrderResult {
+          order_id: order.order_id,
+          status: OrderStatus.Rejected,
+          picks: [],
+          shortages: list_map<stock.OrderItem, Shortage>(wanted, fn(each: stock.OrderItem) -> Shortage { return Shortage { sku: each.sku, quantity: each.quantity } }),
+        },
+      }
+    }
+    picks = list_concat<Pick>(picks, taken.picks)
+    if taken.missing > 0 {
+      shortages = list_push<Shortage>(shortages, Shortage { sku: item.sku, quantity: taken.missing })
+    }
+  }
+
+  var status = OrderStatus.Filled
+  if list_length<Shortage>(shortages) > 0 {
+    status = if list_length<Pick>(picks) > 0 { OrderStatus.Partial } else { OrderStatus.Rejected }
+  }
+  return Allocated { lots: left, result: OrderResult { order_id: order.order_id, status: status, picks: picks, shortages: shortages } }
+}
+
+function allocate(lots: List<stock.Lot>, orders: List<stock.Order>, today: Text) -> AllocationResult {
+  var working = lots
+  var results: List<OrderResult> = []
+  for order in handling_order(orders) {
+    const allocated = allocate_order(working, order, today)
+    working = allocated.lots
+    results = list_push<OrderResult>(results, allocated.result)
+  }
+  return AllocationResult { orders: results, remaining: working }
+}
+
+/// The quantity short per sku, added up over all orders, in alphabetical order
+/// of sku. This is what purchasing has to order.
+function shortage_by_sku(result: AllocationResult) -> List<Shortage> {
+  var totals: Map<Text, I64> = map_empty<Text, I64>()
+  for order in result.orders {
+    for shortage in order.shortages {
+      totals = map_set<Text, I64>(totals, shortage.sku, map_get_or<Text, I64>(totals, shortage.sku, 0) + shortage.quantity)
+    }
+  }
+  const summed = totals
+  return list_map<Text, Shortage>(list_sort<Text>(map_keys<Text, I64>(summed)), fn(sku: Text) -> Shortage {
+    return Shortage { sku: sku, quantity: map_get_or<Text, I64>(summed, sku, 0) }
+  })
+}
+
+function status_text(status: OrderStatus) -> Text {
+  return match status {
+    OrderStatus.Filled => "filled"
+    OrderStatus.Partial => "partial"
+    OrderStatus.Rejected => "rejected"
+  }
+}
+
+function render_result(result: AllocationResult) -> Text {
+  var out: List<Text> = []
+  for order in result.orders {
+    out = list_push<Text>(out, order.order_id + ": " + status_text(order.status))
+    for pick in order.picks {
+      out = list_push<Text>(out, "  pick " + pick.sku + " " + text_of_int(pick.quantity) + " from " + pick.lot_id + " (" + pick.warehouse + ")")
+    }
+    for shortage in order.shortages {
+      out = list_push<Text>(out, "  short " + shortage.sku + " " + text_of_int(shortage.quantity))
+    }
+  }
+  out = list_push<Text>(out, "remaining:")
+  for lot in result.remaining {
+    out = list_push<Text>(out, "  " + lot.lot_id + " " + lot.sku + " " + lot.warehouse + " " + text_of_int(lot.quantity))
+  }
+  const to_order = shortage_by_sku(result)
+  if list_length<Shortage>(to_order) > 0 {
+    out = list_push<Text>(out, "to order:")
+    for shortage in to_order {
+      out = list_push<Text>(out, "  " + shortage.sku + " " + text_of_int(shortage.quantity))
+    }
+  }
+  return text_join(out, "\n")
+}

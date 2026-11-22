@@ -1,0 +1,158 @@
+module main
+// Replays commands on a sheet of cells, one per line:
+//
+//   set <cell> <whole number>            the number may start with "-"
+//   calc <cell> <add|sub|mul|min|max> <cell> <cell>
+//   sum <cell> <cell> [<cell> ...]
+//   print <cell>
+//   audit
+//
+// Output, with the number of the input line first:
+//
+//   <line>: <cell> = <value>          for print
+//   <line>: audit ok <number of cells>
+//   <line>: refused <reason>
+//
+// Reasons: bad_command (not one of the forms above), unknown_cell (also for
+// print of a cell that does not exist), cycle.
+//
+// `audit` works every value out again from the definitions. When a carried
+// value differs, the program prints
+//   <line>: FAULT <cell> carries <n> but its definition gives <m>
+// for the first such cell in the order the cells were first defined, and stops
+// with exit code 1. The same check runs after the last line, with "end" in
+// place of the line number, followed by
+//   end: <number of cells> cells, total <sum of all values>
+//
+// The rules are at the top of sheet.rift.
+//
+// Run: rift run . < failing-input.txt
+import sheet
+
+/// The number, or None when the text is not a whole number.
+function whole_number(text: Text) -> Option<I64> {
+  const negative = text_length(text) > 0 && text_slice(text, 0, 1) == "-"
+  const digits = if negative { text_slice(text, 1, text_length(text)) } else { text }
+  if text_length(digits) == 0 || text_length(digits) > 9 {
+    return None
+  }
+  var value = 0
+  for character in text_chars(digits) {
+    value = value * 10 + text_find("0123456789", character)?
+  }
+  return Some(if negative { 0 - value } else { value })
+}
+
+/// Returns false when a carried value differs; the program then stops.
+function check(cells: List<sheet.Cell>, label: Text) -> Bool
+effects { io }
+{
+  const fresh = sheet.recalculate_all(cells)
+  for i in list_range(0, list_length<sheet.Cell>(cells)) {
+    if cells[i].value != fresh[i].value {
+      print(label + ": FAULT " + cells[i].name + " carries " + text_of_int(cells[i].value) + " but its definition gives " + text_of_int(fresh[i].value))
+      return false
+    }
+  }
+  if label == "end" {
+    var total = 0
+    for cell in cells {
+      total = total + cell.value
+    }
+    print("end: " + text_of_int(list_length<sheet.Cell>(cells)) + " cells, total " + text_of_int(total))
+  } else {
+    print(label + ": audit ok " + text_of_int(list_length<sheet.Cell>(cells)))
+  }
+  return true
+}
+
+function operation_named(name: Text) -> Option<sheet.Operation> {
+  match name {
+    "add" => return Some(sheet.Operation.Add)
+    "sub" => return Some(sheet.Operation.Sub)
+    "mul" => return Some(sheet.Operation.Mul)
+    "min" => return Some(sheet.Operation.Min)
+    "max" => return Some(sheet.Operation.Max)
+    _ => return None
+  }
+}
+
+/// Every line of standard input.
+function read_lines() -> List<Text>
+effects { io }
+{
+  var lines: List<Text> = []
+  while true {
+    match read_line() {
+      Some(line) => lines = list_push<Text>(lines, line)
+      None => break
+    }
+  }
+  return lines
+}
+
+function main() -> Unit
+effects { io }
+{
+  const lines = read_lines()
+  var cells: List<sheet.Cell> = []
+
+  for i in list_range(0, list_length<Text>(lines)) {
+    const words = list_filter<Text>(text_split(lines[i], " "), fn(word: Text) -> Bool { return text_length(word) > 0 })
+    const count = list_length<Text>(words)
+    if count == 0 {
+      continue
+    }
+    const n = text_of_int(i + 1)
+    const command = words[0]
+    var definition = sheet.Definition.Number(0)
+    var defines = false
+
+    if command == "set" && count == 3 {
+      match whole_number(words[2]) {
+        Some(value) => {
+          definition = sheet.Definition.Number(value)
+          defines = true
+        }
+        None => {}
+      }
+    } else if command == "calc" && count == 5 {
+      match operation_named(words[2]) {
+        Some(operation) => {
+          definition = sheet.Definition.Operation(operation, words[3], words[4])
+          defines = true
+        }
+        None => {}
+      }
+    } else if command == "sum" && count >= 3 {
+      definition = sheet.Definition.Sum(list_slice<Text>(words, 2, count))
+      defines = true
+    } else if command == "print" && count == 2 {
+      if sheet.has(cells, words[1]) {
+        print(n + ": " + words[1] + " = " + text_of_int(sheet.value_of(cells, words[1])))
+      } else {
+        print(n + ": refused unknown_cell")
+      }
+      continue
+    } else if command == "audit" && count == 1 {
+      if !check(cells, n) {
+        set_exit_status(1)
+        return ()
+      }
+      continue
+    }
+
+    if !defines {
+      print(n + ": refused bad_command")
+      continue
+    }
+    match sheet.define(cells, words[1], definition) {
+      sheet.DefineResult.Defined(next) => cells = next
+      sheet.DefineResult.Refused(reason) => print(n + ": refused " + sheet.reason_text(reason))
+    }
+  }
+
+  if !check(cells, "end") {
+    set_exit_status(1)
+  }
+}

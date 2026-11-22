@@ -1,0 +1,129 @@
+module paginate
+// Pages of search results.
+//
+// Rules
+//
+// 1. Results are ordered by score, highest first. Results with the same score are
+//    ordered by id, lowest first.
+// 2. Pages are numbered from 1. page_size is between 1 and 100.
+// 3. total_pages is the number of pages needed to show every result. A search with
+//    no results has 1 page, and that page is empty.
+// 4. A requested page below 1 is an error. A requested page above total_pages
+//    returns the last page; the page number in the result is the page returned.
+// 5. first and last are the 1-based positions of the first and last result on the
+//    page. On an empty page both are 0.
+// 6. has_previous is true when a page comes before this one, has_next when a page
+//    comes after it.
+// 7. The summary reads "11-20 of 45". For one result on the page it reads
+//    "41 of 41". For no results it reads "0 of 0".
+// 8. page_links returns the page numbers to show as links around the current page.
+//    It returns `width` consecutive page numbers (width is odd) with the current
+//    page in the middle. Near the first or last page the run is moved so that it
+//    stays inside 1..total_pages and still has `width` numbers. When total_pages is
+//    less than width it returns every page.
+
+type SearchResult = record {
+  id: I64
+  title: Text
+  score: I64
+}
+
+type Page = record {
+  items: List<SearchResult>
+  page: I64
+  page_size: I64
+  total_items: I64
+  total_pages: I64
+  first: I64
+  last: I64
+  has_previous: Bool
+  has_next: Bool
+}
+
+type PageError = record {
+  message: Text
+}
+
+function max_page_size() -> I64 {
+  return 100
+}
+
+function order_results(results: List<SearchResult>) -> List<SearchResult> {
+  return list_sort_by<SearchResult>(results, fn(a: SearchResult, b: SearchResult) -> Bool {
+    if a.score != b.score {
+      return a.score > b.score
+    }
+    return a.id < b.id
+  })
+}
+
+function count_pages(total_items: I64, page_size: I64) -> I64 {
+  return total_items / page_size + 1
+}
+
+function paginate(results: List<SearchResult>, requested_page: I64, page_size: I64) -> Result<Page, PageError> {
+  if page_size < 1 || page_size > max_page_size() {
+    return Err(PageError { message: "page size must be between 1 and " + text_of_int(max_page_size()) })
+  }
+  if requested_page < 1 {
+    return Err(PageError { message: "page must be 1 or more" })
+  }
+  const ordered = order_results(results)
+  const total_items = list_length<SearchResult>(ordered)
+  const total_pages = count_pages(total_items, page_size)
+  const page = int_min(requested_page, total_pages)
+
+  const offset = (page - 1) * page_size
+  const items = list_slice<SearchResult>(ordered, offset, int_min(offset + page_size, total_items))
+
+  return Ok(Page {
+    items: items,
+    page: page,
+    page_size: page_size,
+    total_items: total_items,
+    total_pages: total_pages,
+    first: if total_items == 0 { 0 } else { offset + 1 },
+    last: if total_items == 0 { 0 } else { offset + page_size },
+    has_previous: page > 1,
+    has_next: page < total_pages,
+  })
+}
+
+function summary(page: Page) -> Text {
+  if page.first == page.last {
+    return text_of_int(page.first) + " of " + text_of_int(page.total_items)
+  }
+  return text_of_int(page.first) + "-" + text_of_int(page.last) + " of " + text_of_int(page.total_items)
+}
+
+function page_links(current: I64, total_pages: I64, width: I64) -> Result<List<I64>, PageError> {
+  if width < 1 || width % 2 == 0 {
+    return Err(PageError { message: "width must be an odd number, 1 or more" })
+  }
+  if current < 1 || current > total_pages {
+    return Err(PageError { message: "current page is out of range" })
+  }
+  const half = (width - 1) / 2
+  const start = int_max(1, current - half)
+  const end = int_min(total_pages, start + width - 1)
+  var links: List<I64> = []
+  for n in list_range(start, end + 1) {
+    links = list_push<I64>(links, n)
+  }
+  return Ok(links)
+}
+
+function render_page(page: Page, link_width: I64) -> Result<Text, PageError> {
+  var out: List<Text> = []
+  out = list_push<Text>(out, "Page " + text_of_int(page.page) + " of " + text_of_int(page.total_pages) + " (" + summary(page) + ")")
+  for item in page.items {
+    out = list_push<Text>(out, "  " + text_of_int(item.id) + " " + item.title + " [" + text_of_int(item.score) + "]")
+  }
+  const links = text_join(list_map<I64, Text>(page_links(page.page, page.total_pages, link_width)?, fn(n: I64) -> Text {
+    return if n == page.page { "[" + text_of_int(n) + "]" } else { text_of_int(n) }
+  }), " ")
+  const previous = if page.has_previous { "< " } else { "" }
+  const next = if page.has_next { " >" } else { "" }
+  out = list_push<Text>(out, "  " + previous + links + next)
+  return Ok(text_join(out, "\n"))
+}

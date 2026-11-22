@@ -1,0 +1,52 @@
+module main
+import policy
+import report
+import sessions
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  match sample() {
+    Ok(_) => {}
+    Err(error) => {
+      eprint(error.message)
+      set_exit_status(1)
+    }
+  }
+}
+
+function sample() -> Result<Unit, policy.PolicyError>
+effects { io }
+{
+  const session_policy = policy.parse_policy("ttl=30m idle=10m renew=5m max=2")?
+  print(policy.describe_policy(session_policy))
+
+  var store = sessions.new_store(session_policy)
+  const start = 1700000000000
+  const created_a = sessions.create(store, "ana", start, false)
+  store = created_a.store
+  const a = created_a.session
+  const created_b = sessions.create(store, "ben", start + 120000, true)
+  store = created_b.store
+  const b = created_b.session
+  store = sessions.create(store, "ana", start + 300000, false).store
+
+  const first = sessions.touch(store, a.id, start + 500000)
+  store = first.store
+  print("touch " + a.id + ": " + sessions.touch_name(first.result))
+  const second = sessions.touch(store, a.id, start + 1600000)
+  store = second.store
+  print("touch " + a.id + ": " + sessions.touch_name(second.result))
+  print(report.cookie_for(store, a, start + 1700000))
+  print(report.cookie_for(store, b, start + 1700000))
+  print(report.render_report(store, start + 1700000))
+
+  const soon = report.expiring_soon(store, "ana", start + 3000000, 600000)
+  print("expiring soon for ana: " + (match soon {
+    Some(session) => session.id
+    None => "none"
+  }))
+  print("swept: " + text_join(sessions.sweep(store, start + 4000000).removed, " "))
+  return Ok(())
+}

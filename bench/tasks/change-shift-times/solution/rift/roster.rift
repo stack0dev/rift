@@ -1,0 +1,147 @@
+module roster
+// The weekly roster and questions about cover.
+
+import shifts
+
+type Gap = record {
+  start: I64
+  end: I64
+}
+
+type SharedStart = record {
+  key: Text
+  ids: List<Text>
+}
+
+/// The shifts of one day, by start time, then end time, then employee.
+function shifts_on(all: List<shifts.Shift>, day: Text) -> List<shifts.Shift> {
+  return list_sort_by<shifts.Shift>(list_filter<shifts.Shift>(all, fn(shift: shifts.Shift) -> Bool { return shift.day == day }), fn(a: shifts.Shift, b: shifts.Shift) -> Bool {
+    if a.start != b.start {
+      return a.start < b.start
+    }
+    if a.end != b.end {
+      return a.end < b.end
+    }
+    return a.employee < b.employee
+  })
+}
+
+/// The employees at work on the day at the given time, in alphabetical order.
+/// A shift covers its start time but not its end time.
+function on_duty_at(all: List<shifts.Shift>, day: Text, time: I64) -> List<Text> {
+  const working = list_filter<shifts.Shift>(all, fn(shift: shifts.Shift) -> Bool { return shift.day == day && shift.start <= time && time < shift.end })
+  return list_sort<Text>(list_map<shifts.Shift, Text>(working, fn(shift: shifts.Shift) -> Text { return shift.employee }))
+}
+
+/// The times between opening and closing on the day when nobody is at work.
+function cover_gaps(all: List<shifts.Shift>, day: Text, opens: I64, closes: I64) -> List<Gap> {
+  var gaps: List<Gap> = []
+  var covered = opens
+  for shift in shifts_on(all, day) {
+    if shift.end <= covered {
+      continue
+    }
+    if shift.start >= closes {
+      break
+    }
+    if shift.start > covered {
+      gaps = list_push<Gap>(gaps, Gap { start: covered, end: shift.start })
+    }
+    covered = shift.end
+  }
+  if covered < closes {
+    gaps = list_push<Gap>(gaps, Gap { start: covered, end: closes })
+  }
+  return gaps
+}
+
+/// The earliest start and the latest end on the day, or None when the day
+/// has no shifts.
+function day_span(all: List<shifts.Shift>, day: Text) -> Option<Gap> {
+  const today = list_filter<shifts.Shift>(all, fn(shift: shifts.Shift) -> Bool { return shift.day == day })
+  if list_length<shifts.Shift>(today) == 0 {
+    return None
+  }
+  var start = today[0].start
+  var end = today[0].end
+  for shift in today {
+    if shift.start < start {
+      start = shift.start
+    }
+    if shift.end > end {
+      end = shift.end
+    }
+  }
+  return Some(Gap { start: start, end: end })
+}
+
+/// Shifts that start at the same time on the same day, as "day@time" -> ids.
+/// Only times with two or more shifts are listed, in day order and then by time.
+function shared_starts(all: List<shifts.Shift>) -> List<SharedStart> {
+  var groups: Map<Text, List<Text>> = map_empty<Text, List<Text>>()
+  for day in shifts.days() {
+    for shift in shifts_on(all, day) {
+      const key = shift.day + "@" + shifts.format_time(shift.start)
+      groups = map_update<Text, List<Text>>(groups, key, [], fn(ids: List<Text>) -> List<Text> { return list_push<Text>(ids, shift.id) })
+    }
+  }
+  var shared: List<SharedStart> = []
+  for key in map_keys<Text, List<Text>>(groups) {
+    const ids = map_get_or<Text, List<Text>>(groups, key, [])
+    if list_length<Text>(ids) > 1 {
+      shared = list_push<SharedStart>(shared, SharedStart { key: key, ids: ids })
+    }
+  }
+  return shared
+}
+
+function two_digits(value: I64) -> Text {
+  if value < 10 {
+    return "0" + text_of_int(value)
+  }
+  return text_of_int(value)
+}
+
+function format_hours(minutes: I64) -> Text {
+  return text_of_int(minutes / 60) + "h" + two_digits(minutes % 60)
+}
+
+function render_roster(all: List<shifts.Shift>, opens: I64, closes: I64) -> Text {
+  var out: List<Text> = []
+  for day in shifts.days() {
+    const today = shifts_on(all, day)
+    if list_length<shifts.Shift>(today) == 0 {
+      continue
+    }
+    const span_text = match day_span(all, day) {
+      Some(span) => shifts.format_time(span.start) + " to " + shifts.format_time(span.end)
+      None => ""
+    }
+    out = list_push<Text>(out, day + " (" + span_text + ")")
+    for shift in today {
+      const flag = if shifts.needs_break(shift) { " +break" } else { "" }
+      out = list_push<Text>(out, "  " + shifts.format_time(shift.start) + "-" + shifts.format_time(shift.end) + " " + shift.employee + " (" + shift.role + ") " + format_hours(shifts.duration_minutes(shift)) + flag)
+    }
+    for gap in cover_gaps(all, day, opens, closes) {
+      out = list_push<Text>(out, "  no cover " + shifts.format_time(gap.start) + "-" + shifts.format_time(gap.end) + " (" + text_of_int(gap.end - gap.start) + " min)")
+    }
+  }
+  out = list_push<Text>(out, "hours")
+  const minutes = shifts.minutes_by_employee(all)
+  for employee in map_keys<Text, I64>(minutes) {
+    out = list_push<Text>(out, "  " + employee + " " + format_hours(map_get_or<Text, I64>(minutes, employee, 0)))
+  }
+  return text_join(out, "\n")
+}
+
+/// The shifts as lines that parse_shifts reads back, in day order and then as
+/// shifts_on orders them.
+function export_shifts(all: List<shifts.Shift>) -> Text {
+  var lines: List<Text> = []
+  for day in shifts.days() {
+    for shift in shifts_on(all, day) {
+      lines = list_push<Text>(lines, shifts.format_shift(shift))
+    }
+  }
+  return text_join(lines, "\n")
+}

@@ -1,0 +1,145 @@
+module importer
+// Reads expenses from text, one expense per line:
+//
+//   id,employee,category,amount currency,date,reimbursable
+//
+// for example  E7,ana,travel,120.50 EUR,2024-03-01,Y
+//
+// Empty lines and lines that start with # are skipped. A line that cannot be read
+// is rejected with a reason code and the other lines are still imported.
+
+import money
+import expenses
+
+type RejectReason = union {
+  Fields
+  Amount
+  Zero
+  Date
+  Flag
+  DuplicateId
+}
+
+type Rejection = record {
+  line_number: I64
+  reason: RejectReason
+}
+
+type ImportResult = record {
+  expenses: List<expenses.Expense>
+  rejected: List<Rejection>
+}
+
+/// The reason code as text: "fields", "amount", "zero", "date", "flag", or "duplicate_id".
+function reason_text(reason: RejectReason) -> Text {
+  return match reason {
+    RejectReason.Fields => "fields"
+    RejectReason.Amount => "amount"
+    RejectReason.Zero => "zero"
+    RejectReason.Date => "date"
+    RejectReason.Flag => "flag"
+    RejectReason.DuplicateId => "duplicate_id"
+  }
+}
+
+function read_amount(text: Text) -> Option<money.Money> {
+  match money.parse_money(text) {
+    Ok(amount) => return Some(amount)
+    Err(_) => return None
+  }
+}
+
+/// True when the text is written as YYYY-MM-DD, with a digit for each letter.
+function is_date(text: Text) -> Bool {
+  const codes = text_codes(text)
+  if list_length<I64>(codes) != 10 {
+    return false
+  }
+  for i in list_range(0, 10) {
+    if i == 4 || i == 7 {
+      if codes[i] != 45 {
+        return false
+      }
+    } else if codes[i] < 48 || codes[i] > 57 {
+      return false
+    }
+  }
+  return true
+}
+
+function parse_expenses(text: Text) -> ImportResult {
+  var expenses: List<expenses.Expense> = []
+  var rejected: List<Rejection> = []
+  var ids = map_empty<Text, Bool>()
+  const lines = text_split(text, "\n")
+
+  for i in list_range(0, list_length<Text>(lines)) {
+    const line = text_trim(lines[i])
+    const line_number = i + 1
+    if line == "" || text_starts_with(line, "#") {
+      continue
+    }
+    const fields = list_map<Text, Text>(text_split(line, ","), fn(field: Text) -> Text { return text_trim(field) })
+    if list_length<Text>(fields) != 6 || list_any<Text>(fields, fn(field: Text) -> Bool { return field == "" }) {
+      rejected = list_push<Rejection>(rejected, Rejection { line_number: line_number, reason: RejectReason.Fields })
+      continue
+    }
+    const id = fields[0]
+    const employee = fields[1]
+    const category = fields[2]
+    const amount_text = fields[3]
+    const date = fields[4]
+    const flag = fields[5]
+    match read_amount(amount_text) {
+      None => {
+        rejected = list_push<Rejection>(rejected, Rejection { line_number: line_number, reason: RejectReason.Amount })
+        continue
+      }
+      Some(amount) => {
+        if amount.cents == 0 {
+          rejected = list_push<Rejection>(rejected, Rejection { line_number: line_number, reason: RejectReason.Zero })
+          continue
+        }
+        if !is_date(date) {
+          rejected = list_push<Rejection>(rejected, Rejection { line_number: line_number, reason: RejectReason.Date })
+          continue
+        }
+        if flag != "Y" && flag != "N" {
+          rejected = list_push<Rejection>(rejected, Rejection { line_number: line_number, reason: RejectReason.Flag })
+          continue
+        }
+        if map_has<Text, Bool>(ids, id) {
+          rejected = list_push<Rejection>(rejected, Rejection { line_number: line_number, reason: RejectReason.DuplicateId })
+          continue
+        }
+        ids = map_set<Text, Bool>(ids, id, true)
+        expenses = list_push<expenses.Expense>(expenses, expenses.Expense {
+          id: id,
+          employee: employee,
+          category: category,
+          amount: amount,
+          date: date,
+          reimbursable: flag == "Y",
+        })
+      }
+    }
+  }
+  return ImportResult { expenses: expenses, rejected: rejected }
+}
+
+/// Reads category limits, one per line:  category,amount currency
+function parse_limits(text: Text) -> Result<Map<Text, money.Money>, money.MoneyError> {
+  var limits = map_empty<Text, money.Money>()
+  for raw in text_split(text, "\n") {
+    const line = text_trim(raw)
+    if line == "" {
+      continue
+    }
+    const fields = list_map<Text, Text>(text_split(line, ","), fn(field: Text) -> Text { return text_trim(field) })
+    if list_length<Text>(fields) != 2 {
+      return Err(money.MoneyError { message: "cannot read limit \"" + line + "\"" })
+    }
+    limits = map_set<Text, money.Money>(limits, fields[0], money.parse_money(fields[1])?)
+  }
+  return Ok(limits)
+}
