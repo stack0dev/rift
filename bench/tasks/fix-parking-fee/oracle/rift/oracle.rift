@@ -1,0 +1,93 @@
+module oracle
+import parking
+
+type Case = record {
+  name: Text
+  ticket: parking.Ticket
+}
+
+function at(day: I64, hour: I64, minute: I64) -> I64 {
+  return day * 1440 + hour * 60 + minute
+}
+
+function t(entry: I64, exit: I64) -> parking.Ticket {
+  return parking.Ticket { entry: entry, exit: exit, validated: false, lost: false }
+}
+
+function tv(entry: I64, exit: I64, validated: Bool, lost: Bool) -> parking.Ticket {
+  return parking.Ticket { entry: entry, exit: exit, validated: validated, lost: lost }
+}
+
+function c(name: Text, ticket: parking.Ticket) -> Case {
+  return Case { name: name, ticket: ticket }
+}
+
+function joined(numbers: List<I64>) -> Text {
+  return text_join(list_map<I64, Text>(numbers, text_of_int), ",")
+}
+
+function main() -> Unit
+effects { io }
+{
+  print("== rates")
+  print(text_join(list_map<I64, Text>([at(0, 0, 0), at(0, 7, 59), at(0, 8, 0), at(0, 19, 59), at(0, 20, 0), at(3, 8, 0), at(3, 7, 59), at(9, 23, 59)], fn(m: I64) -> Text { return parking.format_time(m) + "=" + text_of_int(parking.rate_at(m)) }), " "))
+
+  print("== stays")
+  const cases = [
+    c("zero", t(at(0, 9, 0), at(0, 9, 0))),
+    c("14 min", t(at(0, 9, 0), at(0, 9, 14))),
+    c("15 min", t(at(0, 9, 0), at(0, 9, 15))),
+    c("16 min", t(at(0, 9, 0), at(0, 9, 16))),
+    c("30 min", t(at(0, 9, 0), at(0, 9, 30))),
+    c("31 min", t(at(0, 9, 0), at(0, 9, 31))),
+    c("70 min", t(at(0, 9, 0), at(0, 10, 10))),
+    c("block starts by day, ends at night", t(at(0, 19, 40), at(0, 20, 5))),
+    c("block starts 19:59", t(at(0, 19, 59), at(0, 20, 20))),
+    c("block starts 20:00", t(at(0, 20, 0), at(0, 20, 20))),
+    c("block starts at night, ends by day", t(at(0, 7, 45), at(0, 8, 10))),
+    c("blocks 07:31 and 08:01", t(at(0, 7, 31), at(0, 8, 20))),
+    c("blocks 07:30 and 08:00", t(at(0, 7, 30), at(0, 8, 20))),
+    c("evening into night", t(at(0, 18, 50), at(0, 21, 0))),
+    c("night", t(at(0, 22, 0), at(1, 7, 0))),
+    c("whole day rate", t(at(0, 8, 0), at(0, 20, 0))),
+    c("just under the limit", t(at(0, 8, 0), at(0, 14, 30))),
+    c("one block over the limit", t(at(0, 8, 0), at(0, 15, 0))),
+    c("exactly the limit", t(at(0, 20, 0), at(1, 12, 0))),
+    c("24 hours from 08:00", t(at(0, 8, 0), at(1, 8, 0))),
+    c("24 hours and a minute", t(at(0, 8, 0), at(1, 8, 1))),
+    c("28 hours from 08:00", t(at(0, 8, 0), at(1, 12, 0))),
+    c("first day under the limit, second over", t(at(0, 18, 0), at(2, 17, 0))),
+    c("first day over, second under", t(at(0, 8, 0), at(1, 9, 30))),
+    c("three days", t(at(2, 6, 10), at(5, 6, 10))),
+    c("three days and a night block", t(at(2, 6, 10), at(5, 6, 11))),
+    c("a week", t(at(0, 12, 0), at(7, 12, 0))),
+    c("periods count from entry, not midnight", t(at(0, 14, 0), at(1, 13, 50))),
+    c("validated 100 min", tv(at(0, 9, 0), at(0, 10, 40), true, false)),
+    c("validated 120 min", tv(at(0, 9, 0), at(0, 11, 0), true, false)),
+    c("validated 121 min", tv(at(0, 9, 0), at(0, 11, 1), true, false)),
+    c("validated 10 min", tv(at(0, 9, 0), at(0, 9, 10), true, false)),
+    c("validated, charging starts at night rate", tv(at(0, 18, 10), at(0, 21, 0), true, false)),
+    c("validated, charging starts at 19:59", tv(at(0, 17, 59), at(0, 20, 40), true, false)),
+    c("validated two days", tv(at(0, 7, 0), at(2, 7, 0), true, false)),
+    c("validated, period boundary inside a block", tv(at(0, 7, 50), at(1, 8, 30), true, false)),
+    c("lost", tv(at(0, 9, 0), at(0, 9, 5), false, true)),
+    c("lost and validated, long", tv(at(0, 9, 0), at(4, 9, 5), true, true)),
+    c("exit before entry", t(at(1, 9, 0), at(0, 9, 0))),
+    c("lost, exit before entry", tv(at(1, 9, 0), at(0, 9, 0), false, true)),
+  ]
+  for case in cases {
+    const numbers = match parking.fee(case.ticket) {
+      parking.FeeResult.Charged(result) => text_of_int(result.cents) + " " + text_of_int(result.blocks) + " " + text_of_int(result.capped_periods)
+      parking.FeeResult.Refused(reason) => parking.reason_text(reason)
+    }
+    print(case.name + ": " + parking.receipt(case.ticket) + " [" + numbers + "]")
+  }
+  print("== parts")
+  print(text_of_int(list_length<I64>(parking.block_starts(t(100, 100)))) + " " + joined(parking.block_starts(t(100, 101))) + " " + joined(parking.block_starts(t(100, 160))) + " " +
+    joined(parking.block_starts(t(100, 161))) + " " + joined(parking.block_starts(tv(100, 250, true, false))) + " " + text_of_int(list_length<I64>(parking.block_starts(tv(100, 220, true, false)))))
+  print(parking.format_cents(0) + " " + parking.format_cents(5) + " " + parking.format_cents(150) + " " + parking.format_cents(2000) + " " + parking.format_cents(123456))
+  const s = parking.summarize(list_map<Case, parking.Ticket>(cases, fn(case: Case) -> parking.Ticket { return case.ticket }))
+  print("summary: tickets " + text_of_int(s.tickets) + " refused " + text_of_int(s.refused) + " free " + text_of_int(s.free) + " paid " + text_of_int(s.paid) + " lost " + text_of_int(s.lost_tickets) + " limit " + text_of_int(s.reached_limit) + " blocks " + text_of_int(s.blocks) + " revenue " + text_of_int(s.revenue_cents))
+  const none = parking.summarize([])
+  print("summary of none: " + text_of_int(none.tickets) + " " + text_of_int(none.refused) + " " + text_of_int(none.free) + " " + text_of_int(none.paid) + " " + text_of_int(none.revenue_cents))
+}
