@@ -37,7 +37,7 @@ module main
 //     average <seconds>                    (total length divided by sessions, rounded down; 0 when there are none)
 //     skipped <count>
 //
-// Run: rift run . --replay failing.trace
+// Run: rift run . < failing-input.txt
 
 function session_gap() -> I64 {
   return 1800

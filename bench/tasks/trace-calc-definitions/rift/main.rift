@@ -6,7 +6,7 @@ module main
 // every statement that fails. The language and its rules are described at the
 // top of interpreter.rift.
 //
-// Run: rift run . --replay failing.trace
+// Run: rift run . < failing-input.txt
 
 import interpreter
 import syntax

@@ -23,7 +23,7 @@ module main
 //
 // The rules are at the top of meters.rift.
 //
-// Run: rift run . --replay failing.trace
+// Run: rift run . < failing-input.txt
 import meters
 
 function whole_number(text: Text) -> Option<I64> {

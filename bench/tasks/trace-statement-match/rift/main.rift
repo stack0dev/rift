@@ -3,7 +3,7 @@ module main
 // report. The input and the rules are described in reconcile.rift, the report in
 // report.rift. Empty lines are ignored.
 //
-// Run: rift run . --replay failing.trace
+// Run: rift run . < failing-input.txt
 import reconcile
 import report
 

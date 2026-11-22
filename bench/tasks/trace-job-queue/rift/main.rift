@@ -28,7 +28,7 @@ module main
 //   end: stats ...
 //   dead: <ids of dead jobs in alphabetical order, or "none">
 //
-// Run: rift run . --replay failing.trace
+// Run: rift run . < failing-input.txt
 import queue
 
 function whole_number(text: Text) -> Option<I64> {

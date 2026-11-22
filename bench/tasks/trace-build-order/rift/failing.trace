@@ -1,4 +1,4 @@
-{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"e1593c068ee35ad1","returned":{"error":"the dependencies of test-42 lead back to test-42"}}
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"681e840222de3012","returned":{"error":"the dependencies of test-42 lead back to test-42"}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["target crypto-1 6"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["target codec-2 14"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["target http-3 10"]}}

@@ -24,7 +24,7 @@ module main
 // line the program runs one more audit and prints every open account with its
 // balance, in alphabetical order, and the total.
 //
-// Run: rift run . --replay failing.trace
+// Run: rift run . < failing-input.txt
 
 import ledger
 

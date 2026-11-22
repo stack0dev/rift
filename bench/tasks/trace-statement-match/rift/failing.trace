@@ -1,4 +1,4 @@
-{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"800839d7ad1ee443","returned":{"ok":true}}
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"5d584afc29946d72","returned":{"ok":true}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["bank 2024-03-01 6 P-0158 31750"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["bank 2024-03-01 5 P-0157 21725"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["bank 2024-03-01 13 P-0418 5200"]}}

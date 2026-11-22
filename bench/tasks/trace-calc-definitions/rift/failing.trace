@@ -1,4 +1,4 @@
-{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"5c460d7b8111d805","returned":{"error":"internal error: no value for \"v46\""}}
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"3a0ff011e3b1da64","returned":{"error":"internal error: no value for \"v46\""}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["let v1 = 8"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["let v2 = 20"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["let v3 = 17"]}}

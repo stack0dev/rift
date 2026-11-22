@@ -1,4 +1,4 @@
-{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"8667f7ad922803b4","returned":{"error":"audit failed for acct02: the journal gives 1791, the ledger carries 553"}}
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"8bbb90d11a2d9cdf","returned":{"error":"audit failed for acct02: the journal gives 1791, the ledger carries 553"}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct01"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct02"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct03"]}}
