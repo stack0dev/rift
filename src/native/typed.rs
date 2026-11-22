@@ -1341,15 +1341,38 @@ enum Cold {
     /// operand that is an integer constant is built here, since the code may not have
     /// written it (`Immediate`). `undo` is for a sum with an immediate that wrote its
     /// result over its operand before the check failed (`Undo`): the operand is computed
-    /// back first.
+    /// back first. `early` steps were counted before their `Step` ran
+    /// (`FnGen::insts`), and are given back first.
     Stop {
         site: u64,
         operands: Vec<Val>,
         undo: Option<Undo>,
+        early: u32,
     },
     /// Calls `rt_stop` for the site, after storing the registers, as they are at the branch
-    /// to this code, in the context as the operands.
-    StopWords { site: u64, words: [X; 2] },
+    /// to this code, in the context as the operands. `early` is as in `Stop`.
+    StopWords {
+        site: u64,
+        words: [X; 2],
+        early: u32,
+    },
+    /// The steps of a group of `Step`s of one block that were counted with one
+    /// subtraction (`FnGen::insts`), where fewer than `count` are left: gives the
+    /// `count` back, then writes the instructions `first..=last` of block `block`
+    /// again, each `Step` counted alone, and goes to `done`, after the last of them in
+    /// the block's code. So the run takes its next steps, gives way, or stops at the
+    /// same `Step` as with no group. `around`, `writing`, and `with_facts` are those of
+    /// the block's code where the group starts.
+    StepGroup {
+        block: usize,
+        first: usize,
+        last: usize,
+        count: u32,
+        done: Label,
+        around: Box<[crate::span::Span]>,
+        writing: (usize, usize),
+        with_facts: bool,
+    },
     /// A callee stopped: calls `rt_frame` for the site.
     Frame { site: u64 },
     /// A `Step` at `site` found no steps left: calls the batch's `steps_trampoline`, which
@@ -1383,7 +1406,9 @@ enum Cold {
     /// list the code keeps in registers, calls its runtime function, with every register
     /// kept when `kept` (`Facts::keeps_registers`), loads the registers of `reload`
     /// again (`FnGen::reloads`), and goes back to `back`, after the tests of `again`
-    /// when the code at `back` relies on facts.
+    /// when the code at `back` relies on facts. `early` steps were counted before their
+    /// `Step` ran (`FnGen::insts`): they are given back before the call, which may stop
+    /// the program, and counted again where the code goes back to `back`.
     List {
         slow: ListSlow,
         back: Label,
@@ -1391,6 +1416,7 @@ enum Cold {
         again: Option<Again>,
         kept: bool,
         reload: Vec<KeptList>,
+        early: u32,
     },
     /// On the way into a loop, the list in the owned slot at `sp + slot` did not pass
     /// the tests of the facts that the loop's body relies on (plan 103, `FnGen::enter`):
@@ -1432,6 +1458,10 @@ struct Again {
     facts: SlotFacts,
     resume: Label,
 }
+
+/// The most instructions between the `Step`s of a group that is counted as one
+/// (`FnGen::insts`): the out-of-line code of the group writes each again.
+const MOST_BETWEEN: usize = 16;
 
 /// What a failed check of `adds reg, reg, #imm` or `subs reg, reg, #imm` does before it
 /// stops: the opposite instruction, which puts the operand back in `reg`. Both are exact
@@ -2445,6 +2475,7 @@ impl<'g> FnGen<'g> {
             site,
             operands,
             undo,
+            early: 0,
         };
         self.cold.push((l, stop));
         l
@@ -2471,7 +2502,7 @@ impl<'g> FnGen<'g> {
             self.prologue();
             self.around = Box::new([]);
             for (k, inst) in self.f.blocks[0].insts.iter().enumerate() {
-                self.inst((0, k), inst);
+                self.inst((0, k), inst, 0);
             }
             self.pass(proved);
             self.a.b(self.blocks[proved.block.0 as usize]);
@@ -2587,9 +2618,7 @@ impl<'g> FnGen<'g> {
             } else {
                 usize::MAX
             };
-            for (k, inst) in block.insts.iter().enumerate() {
-                self.inst((bi, k), inst);
-            }
+            self.insts(bi, &block.insts);
             self.end(bi, &block.end);
         }
     }
@@ -2706,7 +2735,9 @@ impl<'g> FnGen<'g> {
                 site,
                 operands,
                 undo,
+                early,
             } => {
+                self.give_back(early);
                 if let Some(Undo { reg, added, imm }) = undo {
                     if added {
                         self.a.subs_imm12(reg, reg, imm);
@@ -2728,7 +2759,8 @@ impl<'g> FnGen<'g> {
                 self.drop_frame();
                 self.a.movz(STOP, 1, 0);
             }
-            Cold::StopWords { site, words } => {
+            Cold::StopWords { site, words, early } => {
+                self.give_back(early);
                 for (i, r) in words.into_iter().enumerate() {
                     self.a.str_x(r, CONTEXT, OPERANDS + i as u32);
                 }
@@ -2801,7 +2833,9 @@ impl<'g> FnGen<'g> {
                 again,
                 kept,
                 reload,
+                early,
             } => {
+                self.give_back(early);
                 if let Some(list) = held {
                     self.held_to_slot(list);
                 }
@@ -2810,9 +2844,36 @@ impl<'g> FnGen<'g> {
                     self.load_kept(k);
                 }
                 match again {
-                    Some(again) => self.test_again(again, back),
-                    None => self.a.b(back),
+                    Some(again) => self.test_again(again, back, early),
+                    None => {
+                        self.count_again(early);
+                        self.a.b(back);
+                    }
                 }
+                return;
+            }
+            Cold::StepGroup {
+                block,
+                first,
+                last,
+                count,
+                done,
+                around,
+                writing,
+                with_facts,
+            } => {
+                self.give_back(count);
+                let around = std::mem::replace(&mut self.around, around);
+                let with_facts = std::mem::replace(&mut self.with_facts, with_facts);
+                let writing = std::mem::replace(&mut self.writing, writing);
+                let f = self.f;
+                for k in first..=last {
+                    self.at = (block, k);
+                    self.inst_code(&f.blocks[block].insts[k]);
+                    self.writing.1 += 1;
+                }
+                self.a.b(done);
+                (self.around, self.with_facts, self.writing) = (around, with_facts, writing);
                 return;
             }
             Cold::Update {
@@ -2853,7 +2914,7 @@ impl<'g> FnGen<'g> {
                 for k in &reload {
                     self.load_kept(k);
                 }
-                self.test_again(again, back);
+                self.test_again(again, back, 0);
                 return;
             }
             Cold::Reenter { header } => {
@@ -3022,7 +3083,11 @@ impl<'g> FnGen<'g> {
     /// second copy: the second copy comes after all the cold code of the first, which
     /// can be further than a conditional branch reaches in a large function, and a `b`
     /// reaches 128 MB.
-    fn test_again(&mut self, again: Again, back: Label) {
+    ///
+    /// `early` steps that were counted before their `Step` ran are counted again on the
+    /// way back to `back`, and not on the way to the second copy, which counts each
+    /// step where it is (`insts`).
+    fn test_again(&mut self, again: Again, back: Label, early: u32) {
         let Again {
             slot,
             facts,
@@ -3030,6 +3095,7 @@ impl<'g> FnGen<'g> {
         } = again;
         let resume = self.a.label();
         self.tests_of(slot, &facts, resume);
+        self.count_again(early);
         self.a.b(back);
         self.a.bind(resume);
         self.a.b(second);
@@ -3271,15 +3337,167 @@ impl<'g> FnGen<'g> {
 
     /// Writes instruction `at`, a block and an index in it. In the second copy of the
     /// blocks, binds after it the place a slow path of the first copy asked for.
-    fn inst(&mut self, at: (usize, usize), inst: &Inst) {
+    ///
+    /// With `early` steps counted before their `Step` ran (`insts`), every piece of
+    /// out-of-line code that the instruction asks for gives them back before it leaves
+    /// the code: a stop, and the runtime call of a list instruction. An instruction
+    /// with any other out-of-line code is never written with steps counted early
+    /// (`counts_on`), and this fails for one that is.
+    fn inst(&mut self, at: (usize, usize), inst: &Inst, early: u32) {
         self.at = at;
+        let asked = self.cold.len();
         self.inst_code(inst);
+        if early > 0 {
+            for (_, cold) in &mut self.cold[asked..] {
+                match cold {
+                    Cold::Stop { early: e, .. }
+                    | Cold::StopWords { early: e, .. }
+                    | Cold::List { early: e, .. } => *e = early,
+                    // Reached after a runtime call, which the code above made with the
+                    // steps given back, or on the way to stopping the process.
+                    Cold::Stopped | Cold::Overflow => {}
+                    _ => unreachable!("out-of-line code between two steps counted as one"),
+                }
+            }
+        }
+        self.placed();
+    }
+
+    /// Ends an instruction of the block being written: in the second copy of the
+    /// blocks, binds the place a slow path of the first copy asked for after it.
+    fn placed(&mut self) {
         if self.second
             && let Some(&resume) = self.resume.get(&self.writing)
         {
             self.a.bind(resume);
         }
         self.writing.1 += 1;
+    }
+
+    /// Gives back `early` steps that were counted before their `Step` ran, where the
+    /// code leaves for the runtime: `x20` then holds what it would hold with each step
+    /// counted where it is.
+    fn give_back(&mut self, early: u32) {
+        if early > 0 {
+            self.a.add_imm(STEPS, STEPS, early);
+        }
+    }
+
+    /// Counts again the `early` steps that `give_back` gave back.
+    fn count_again(&mut self, early: u32) {
+        if early > 0 {
+            self.a.sub_imm(STEPS, STEPS, early);
+        }
+    }
+
+    /// Writes the instructions `insts` of block `bi`, in order (plan 103). Two `Step`s
+    /// or more with only instructions between them that go on to the next
+    /// (`counts_on`) are counted together: the first is one subtraction of their number
+    /// and one branch, taken when fewer steps are left, and the others are nothing.
+    ///
+    /// Why a run counts, gives way, and stops as with each step counted alone. `x20`,
+    /// the steps left, is read by a `Step`, by the code that stores it for the runtime
+    /// (the entry stub when the code returns, a call of a function with effects, a
+    /// `wait`, a channel operation, a `select`, and a call of a prelude function
+    /// through a function value), and by a callee. With at least as many steps left as
+    /// the group has, no `Step` of the group would have found none: the group counts
+    /// them at its start, and between there and its last `Step` only instructions of
+    /// `counts_on` run, none of which is a reader. One of them can leave the code, to
+    /// stop the program or for the runtime call of a list instruction; its out-of-line
+    /// code first gives back the steps counted early, so a stop reports the count it
+    /// reported before, and counts them again if it comes back (`inst`). With fewer
+    /// steps left, the out-of-line code gives all of them back and runs the same
+    /// instructions with each `Step` alone (`Cold::StepGroup`), so the `Step` that
+    /// finds no step left, where the task takes its next chunk, waits, or stops, is the
+    /// same one, with the same values computed before it.
+    fn insts(&mut self, bi: usize, insts: &'g [Inst]) {
+        let mut k = 0;
+        while k < insts.len() {
+            let Some((last, count)) = self.step_group(bi, insts, k) else {
+                self.inst((bi, k), &insts[k], 0);
+                k += 1;
+                continue;
+            };
+            let (cold, done) = (self.a.label(), self.a.label());
+            let group = Cold::StepGroup {
+                block: bi,
+                first: k,
+                last,
+                count,
+                done,
+                around: self.around.clone(),
+                writing: self.writing,
+                with_facts: self.with_facts,
+            };
+            self.cold.push((cold, group));
+            self.a.subs_imm(STEPS, STEPS, count);
+            self.a.b_cond(Cond::Lo, cold);
+            let mut early = count;
+            for (j, inst) in insts.iter().enumerate().take(last + 1).skip(k) {
+                if matches!(inst.op, Op::Step) {
+                    early -= 1;
+                    self.at = (bi, j);
+                    self.placed();
+                } else {
+                    self.inst((bi, j), inst, early);
+                }
+            }
+            self.a.bind(done);
+            k = last + 1;
+        }
+    }
+
+    /// The group of `Step`s that starts at instruction `k` of `insts`, the instructions
+    /// of block `bi`, when `k` is a `Step` with another after it and only instructions
+    /// of `counts_on` between: the index of the last `Step` of the group and how many
+    /// it has. The out-of-line code writes the instructions between them again, so a
+    /// group holds at most `MOST_BETWEEN` of them.
+    fn step_group(&self, bi: usize, insts: &[Inst], k: usize) -> Option<(usize, u32)> {
+        if !matches!(insts[k].op, Op::Step) {
+            return None;
+        }
+        let (mut last, mut count, mut between) = (k, 1, 0);
+        for (j, inst) in insts.iter().enumerate().skip(k + 1) {
+            if matches!(inst.op, Op::Step) {
+                (last, count) = (j, count + 1);
+            } else if self.counts_on(bi, j, inst) && between < MOST_BETWEEN {
+                between += 1;
+            } else {
+                break;
+            }
+        }
+        (count > 1).then_some((last, count))
+    }
+
+    /// Whether instruction `j` of block `bi` may run between two `Step`s that are
+    /// counted as one (`insts`): it reads no count of steps, calls no function, makes
+    /// no effect, and its out-of-line code is only a stop or the runtime call of a
+    /// list instruction that keeps every register, both of which `inst` makes give the
+    /// steps back. These are a constant, arithmetic and comparisons of numbers, a
+    /// list's length, and, in the code made with facts, a `ListGet` or a `ListSet`
+    /// whose list is known to have its kind and, for a set, one reference
+    /// (`Facts::keeps_registers`): the call of such an instruction is made only for an
+    /// index outside the list, and stops the program. In the code made with no facts a
+    /// list instruction is its runtime call, after which the first copy's slow paths
+    /// come in (`resume`), each with its steps counted where they are, so no group
+    /// there holds one.
+    fn counts_on(&self, bi: usize, j: usize, inst: &Inst) -> bool {
+        match &inst.op {
+            Op::Const(_)
+            | Op::IntArith { .. }
+            | Op::IntNeg { .. }
+            | Op::IntBit { .. }
+            | Op::IntNot { .. }
+            | Op::F64Neg { .. }
+            | Op::Compare { .. }
+            | Op::Not { .. }
+            | Op::ListLen { .. } => true,
+            Op::F64Arith { op, .. } => *op != Arith::Rem,
+            Op::ListGet { .. } | Op::ListSet { .. } => {
+                self.with_facts && !self.second && self.facts.keeps_registers(bi, j)
+            }
+            _ => false,
+        }
     }
 
     /// What is known about the list of the list instruction being written (`facts.rs`):
@@ -4254,6 +4472,7 @@ impl<'g> FnGen<'g> {
                 again,
                 kept,
                 reload,
+                early: 0,
             },
         ));
         Some((label, back))
@@ -4500,6 +4719,7 @@ impl<'g> FnGen<'g> {
                 Cold::StopWords {
                     site,
                     words: [i, T1],
+                    early: 0,
                 },
             ));
             self.a.b_cond(Cond::Hs, fail);
@@ -5897,9 +6117,7 @@ impl<'g> FnGen<'g> {
                     let header = &f.blocks[to];
                     let around = f.calls_around(header.inlined).into();
                     let around = std::mem::replace(&mut self.around, around);
-                    for (k, inst) in header.insts.iter().enumerate() {
-                        self.inst((to, k), inst);
-                    }
+                    self.insts(to, &header.insts);
                     let End::Branch { cond, then, els } = &header.end else {
                         unreachable!("`tests_again` found a branch");
                     };

@@ -1,8 +1,9 @@
 //! List checks before the loop (plan 103): machine code tests the kind and the one
 //! reference of a list once on the way into a loop whose body starts with an instruction
 //! that needs them, calls the runtime there to copy a shared list or to give the empty
-//! list an allocation, and keeps the address of the elements and the length in
-//! registers across the loop (`src/native/facts.rs`, `regs.rs`, `typed.rs`). Each
+//! list an allocation, keeps the address of the elements and the length in registers
+//! across the loop, and counts the steps of a block together when only a stop can
+//! come between them (`src/native/facts.rs`, `regs.rs`, `typed.rs`). Each
 //! program here is built to show a
 //! difference if one of those were done where it must not be: the list has another
 //! holder before the loop or gets one inside it, the loop makes no pass, the instruction

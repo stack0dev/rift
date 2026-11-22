@@ -701,13 +701,14 @@ function f(p0: P, n: I64) -> P {
 /// Before plan 101 it had 28, nine of them moves of the list from slot to slot; before
 /// plan 102, 19, with a test of the kind; and before plan 103, 16, with a test of the
 /// count, which the way into the loop now makes once, and three loads and sums for the
-/// length and the address of the elements, which the outer loop now keeps in registers:
-/// the two steps (two each), the compare and the branch of the index, the store, the
-/// sum, and the test (two).
-const PASS_OF_SIEVE: usize = 10;
+/// length and the address of the elements, which the outer loop now keeps in registers,
+/// and two instructions for the second step, which is counted with the first: the two
+/// steps (two), the compare and the branch of the index, the store, the sum, and the
+/// test (two).
+const PASS_OF_SIEVE: usize = 8;
 
 #[test]
-fn the_inner_pass_of_sieve_rift_has_at_most_ten_instructions() {
+fn the_inner_pass_of_sieve_rift_has_at_most_eight_instructions() {
     // A debug build adds the calls of its checks to the pass.
     if cfg!(debug_assertions) {
         return;
@@ -1170,4 +1171,63 @@ fn a_pass_of_a_loop_of_pushes_reads_the_length_and_not_the_address_of_the_list()
         1,
         "{pass:08x?}"
     );
+}
+
+/// `subs x20, x20, #n`: the steps of a group, counted together. Its number.
+fn counts_steps(w: u32) -> Option<u64> {
+    match sum_immediate(w) {
+        Some((true, n, false)) if w & 0x3FF == 20 << 5 | 20 => Some(n),
+        _ => None,
+    }
+}
+
+/// Whether `w` is `cbz x20`, the test of a step that is counted alone.
+fn tests_steps(w: u32) -> bool {
+    w & 0xFF00_001F == 0xB400_0014
+}
+
+#[test]
+fn the_steps_of_a_pass_are_counted_with_one_subtraction_when_only_a_stop_can_come_between() {
+    if cfg!(debug_assertions) {
+        return;
+    }
+    // The step of the set and the step of the jump back, with the set and a sum
+    // between them: one subtraction of 2. Two sets and the jump back: one of 3.
+    for (body, steps) in [
+        ("    xs = list_set<I64>(xs, m, 7)", 2),
+        (
+            "    xs = list_set<I64>(xs, m, 7)\n    xs = list_set<I64>(xs, m, k)",
+            3,
+        ),
+    ] {
+        let words = code(&list_loop("I64", body), "f");
+        let &(start, end) = loops_by_length(&words)
+            .first()
+            .expect("the code has a loop");
+        let pass = &words[start..=end];
+        let counted: Vec<u64> = pass.iter().filter_map(|&w| counts_steps(w)).collect();
+        assert_eq!(counted, [steps], "{body}: {pass:08x?}");
+        assert!(!pass.iter().any(|&w| tests_steps(w)), "{body}: {pass:08x?}");
+        // The out-of-line code counts each step alone.
+        let alone = words[end..].iter().filter(|&&w| tests_steps(w)).count();
+        assert!(alone >= steps as usize, "{body}: {alone}");
+    }
+    // A push between the two steps can call the runtime and come back: each step is
+    // counted alone.
+    {
+        let src = list_loop("I64", "    xs = list_push<I64>(xs, m)");
+        let words = code(&src, "f");
+        let &(start, end) = loops_by_length(&words)
+            .first()
+            .expect("the code has a loop");
+        let pass = &words[start..=end];
+        assert!(
+            !pass.iter().any(|&w| counts_steps(w).is_some()),
+            "{pass:08x?}"
+        );
+        assert!(
+            pass.iter().filter(|&&w| tests_steps(w)).count() >= 2,
+            "{pass:08x?}"
+        );
+    }
 }
