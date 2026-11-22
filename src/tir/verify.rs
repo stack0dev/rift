@@ -218,6 +218,9 @@ fn proved_checks(func: &Func, audited: bool) -> Result<(), String> {
 /// `Stop` accepts any set: the program stops there, and the frame's owned values are
 /// dropped with it. Each error names the function, the value, and a path from the
 /// entry.
+///
+/// A function that passes is then checked by `held_are_live`: a value a path holds is
+/// read again on some path from there.
 fn ownership(func: &Func, order: &[usize]) -> Result<(), String> {
     let borrowed = func.borrowed();
     let owned = |v: Val| func.kind(v) == Kind::Value && !borrowed.contains(v);
@@ -321,6 +324,113 @@ fn ownership(func: &Func, order: &[usize]) -> Result<(), String> {
                         b,
                     );
                 }
+            }
+        }
+    }
+    held_are_live(func, &owned, &at_start)
+}
+
+/// Checks that every owned value a path holds is live (plan 102): at each position
+/// where `ownership` found the value held, some path from there reads it. `at_start` is
+/// the owned values at the start of each block, before its parameters.
+///
+/// Machine code relies on this. Owned values share frame slots by their live ranges
+/// (`native::regs::owned_slots`), so a value that is held where it is dead may have its
+/// slot written by another value, with no drop of the first. `own` gives a value up at
+/// its last use, and the rule of `ownership` alone does not say so: a value held and
+/// never read again in a loop that never returns passed it, since no `Return` is reached
+/// with the value held.
+///
+/// A value stops being live after its last read in a block, when it is not live out of
+/// the block (`liveness`), so the check is made at the start of each block, for every
+/// value held there, and after each instruction, for its result and for the operands it
+/// read and did not take. A block that only stops is reached with any set, as in
+/// `ownership`: nothing is defined between the jump there and the stop, which drops
+/// the frame's slots.
+fn held_are_live(
+    func: &Func,
+    owned: &dyn Fn(Val) -> bool,
+    at_start: &[Option<Held>],
+) -> Result<(), String> {
+    if !func.holds_owned() {
+        return Ok(());
+    }
+    // Where a `Return` can be reached, `ownership` has checked this already: a value
+    // held there is given up before that `Return`, and giving it up reads it. So the
+    // check is needed only in a function with a block, other than one that only stops,
+    // from which no `Return` is reached: a loop that never ends, or instructions that
+    // lead only to stops. Most functions have none, and skip the live values.
+    let only_stops = |b: &Block| matches!(b.end, End::Stop { .. }) && b.insts.is_empty();
+    let mut returns: Vec<bool> = (func.blocks.iter())
+        .map(|b| matches!(b.end, End::Return(_)))
+        .collect();
+    loop {
+        let mut changed = false;
+        for (b, block) in func.blocks.iter().enumerate().rev() {
+            if !returns[b] && block.end.each_target().any(|t| returns[t.block.0 as usize]) {
+                returns[b] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if (func.blocks.iter().zip(&returns)).all(|(b, &reached)| reached || only_stops(b)) {
+        return Ok(());
+    }
+    let live = super::liveness(func);
+    // By `Val`: the last position of the block being checked that reads the value, an
+    // instruction's index or the count of instructions for the block's end, and the
+    // block that position is in, counted from 1.
+    let mut last = vec![0usize; func.kinds.len()];
+    let mut seen = vec![0usize; func.kinds.len()];
+    let fail = |v: Val, at: String| {
+        Err(format!(
+            "in `{}`, {v} is held {at} and never read again",
+            func.name
+        ))
+    };
+    let mut operands = Vec::new();
+    for (b, block) in func.blocks.iter().enumerate() {
+        let Some(mut held) = at_start[b].clone() else {
+            continue;
+        };
+        if only_stops(block) {
+            continue;
+        }
+        let end = block.insts.len();
+        for (ii, inst) in block.insts.iter().enumerate() {
+            inst.op.each_operand(|v, _| {
+                (seen[v.0 as usize], last[v.0 as usize]) = (b + 1, ii);
+            });
+        }
+        let mut at_end = |v: Val| (seen[v.0 as usize], last[v.0 as usize]) = (b + 1, end);
+        block.end.each_operand(|v, _| at_end(v));
+        for t in block.end.each_target() {
+            t.args.iter().for_each(|&a| at_end(a));
+        }
+        // Whether `v` is read after position `after` of the block, or at any position of
+        // it for `None`.
+        let read_after = |v: Val, after: Option<usize>| {
+            let i = v.0 as usize;
+            seen[i] == b + 1 && after.is_none_or(|p| last[i] > p) || live.live_out[b].contains(v)
+        };
+        for &p in block.params.iter().filter(|&&p| owned(p)) {
+            held.insert(p);
+        }
+        if let Some(v) = held.iter().find(|&v| !read_after(v, None)) {
+            return fail(v, format!("at the start of b{b}"));
+        }
+        for (ii, inst) in block.insts.iter().enumerate() {
+            operands.clear();
+            inst.op.each_operand(|v, how| operands.push((v, how)));
+            let kept = (operands.iter())
+                .filter(|&&(v, how)| owned(v) && how != Use::Take)
+                .map(|&(v, _)| v);
+            let result = inst.dst.filter(|&d| owned(d));
+            if let Some(v) = kept.chain(result).find(|&v| !read_after(v, Some(ii))) {
+                return fail(v, format!("after b{b}, instruction {ii}"));
             }
         }
     }
@@ -521,6 +631,15 @@ impl Held {
             *a = new;
         }
         changed
+    }
+
+    /// The values in the set, in order.
+    fn iter(&self) -> impl Iterator<Item = Val> + '_ {
+        self.0.iter().enumerate().flat_map(|(w, &bits)| {
+            (0..64)
+                .filter(move |b| bits & (1 << b) != 0)
+                .map(move |b| Val((w * 64) as u32 + b))
+        })
     }
 
     /// The lowest value in the set.
@@ -1992,6 +2111,60 @@ b3(v5: I64):
             &f,
             "v2 is owned on the jump from b0 to b2 but not on the jump from b1",
         );
+    }
+
+    /// `f(v0: Value) -> Unit` with values of `kinds` after `v0`: b0 jumps to b1, which
+    /// jumps to itself for ever, so no `Return` is reached and the rule that a value is
+    /// given up before one says nothing.
+    fn never_returns(kinds: &[Kind], first: Vec<Inst>, body: Vec<Inst>) -> Func {
+        let mut all = vec![VALUE];
+        all.extend_from_slice(kinds);
+        func(
+            &[0],
+            Kind::Unit,
+            all,
+            vec![
+                block(&[], first, jump(1, vec![])),
+                block(&[], body, jump(1, vec![])),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_value_held_and_never_read_again_in_a_loop_that_never_returns_fails() {
+        let len = || inst(Some(1), Op::ListLen { list: Val(0) });
+        let give_up = || inst(None, Op::Drop { a: Val(0) });
+        let step = || inst(None, Op::Step);
+        // Read in every pass: live wherever it is held.
+        let f = never_returns(&[I64], vec![], vec![len(), step()]);
+        assert_eq!(verify(&f, false), Ok(()));
+        // Given up before the loop.
+        let f = never_returns(&[I64], vec![len(), give_up()], vec![step()]);
+        assert_eq!(verify(&f, false), Ok(()));
+        // Held through the loop, which never reads it.
+        fails(
+            &never_returns(&[I64], vec![len()], vec![step()]),
+            "in `t.f`, v0 is held after b0, instruction 0 and never read again",
+        );
+        fails(
+            &never_returns(&[], vec![], vec![step()]),
+            "in `t.f`, v0 is held at the start of b0 and never read again",
+        );
+        // A result that nothing reads, held through the loop.
+        let boxed = inst(Some(2), Op::Box { a: Val(1) });
+        fails(
+            &never_returns(&[I64, VALUE], vec![len(), give_up(), boxed], vec![step()]),
+            "in `t.f`, v2 is held after b0, instruction 2 and never read again",
+        );
+    }
+
+    #[test]
+    fn a_value_held_at_a_block_that_only_stops_passes_and_at_one_that_does_more_fails() {
+        // b2 of `shaped` only stops, and is reached with v0 and v2 held.
+        let mut f = shaped();
+        assert_eq!(verify(&f, false), Ok(()));
+        f.blocks[2].insts.push(inst(None, Op::Step));
+        fails(&f, "is held at the start of b2 and never read again");
     }
 
     /// `f(v0: Value, v1: I64) -> Value`: makes a function value that holds `v0`, calls

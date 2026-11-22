@@ -4,8 +4,20 @@
 //! `tests/review_constants_and_compares.rs` compare what the same code computes with
 //! the other modes.
 
-use super::typed::generate_graph;
+use super::typed::{GraphCode, generate_graph};
 use crate::store::Workspace;
+
+/// The words of `g` from word `start`, with zero in place of each word of the second copy
+/// of a function's blocks (plan 102, `Generated::seconds`): these tests read the first
+/// copy, which is the code that runs unless a list changes its kind under a generic
+/// function. The words keep their places.
+fn first_copy(g: GraphCode, start: usize) -> Vec<u32> {
+    let mut words = g.generated.words;
+    for &(from, to) in &g.generated.seconds {
+        words[from..to].fill(0);
+    }
+    words[start..].to_vec()
+}
 
 /// The words of the code of function `name` of the module body `src`, from the
 /// function's start to the end of its cold code.
@@ -17,7 +29,8 @@ fn code(src: &str, name: &str) -> Vec<u32> {
         .expect("the module defines the function");
     let f = ws.typed(id).expect("the function has a typed form");
     let g = generate_graph(&[f], &[], false).expect("the function has machine code");
-    g.generated.words[g.starts[&(id, None)]..].to_vec()
+    let start = g.starts[&(id, None)];
+    first_copy(g, start)
 }
 
 /// `adds` or `subs` of 64 bits with an immediate, `cmp` and `cmn` included: whether it
@@ -398,7 +411,8 @@ fn bench_main(name: &str) -> Vec<u32> {
     let (ws, _) = Workspace::build(vec![(format!("{name}.rift"), text)], 1);
     let main = ws.typed(ws.lookup(name, "main").unwrap()).unwrap();
     let g = generate_graph(&[main], &[], false).expect("`main` has machine code");
-    g.generated.words[g.starts[&(main.symbol, None)]..].to_vec()
+    let start = g.starts[&(main.symbol, None)];
+    first_copy(g, start)
 }
 
 /// Whether `w` is `b`.
@@ -707,4 +721,292 @@ fn the_inner_pass_of_sieve_rift_has_at_most_nineteen_instructions() {
     assert_eq!(pass.iter().filter(|&&w| stores_byte(w)).count(), 1);
     assert!(!pass.iter().any(|&w| stores_to_frame(w)), "{pass:08x?}");
     assert!(pass.len() <= PASS_OF_SIEVE, "{}: {pass:08x?}", pass.len());
+}
+
+/// A function body of `lines` statements, each of which makes one owned value that
+/// takes the place of the one before: a `list_push` and a `list_set` in turn.
+fn many_owned_values(lines: usize) -> String {
+    let mut body = String::from("function f() -> List<I64> {\n  var xs = [0]\n");
+    for i in 0..lines {
+        if i % 2 == 0 {
+            body += &format!("  xs = list_push<I64>(xs, {i})\n");
+        } else {
+            body += &format!("  xs = list_set<I64>(xs, {}, {i})\n", i / 2);
+        }
+    }
+    body + "  return xs\n}\n"
+}
+
+/// A function with between 2,049 and 4,096 owned values had a frame over the 32 KB of
+/// `typed::Frame::new` while each owned value had a slot of its own, and ran in the typed
+/// interpreter. Its values share slots since plan 101 (`regs::owned_slots`, up to
+/// `MOST_GROUPED` values), so it fits a frame and has machine code.
+/// `tests/review_owned_slots.rs` runs the same function in the three modes.
+#[test]
+fn a_function_with_three_thousand_owned_values_shares_slots_and_has_machine_code() {
+    use crate::tir::Kind;
+    let text = format!("module t\n\n{}", many_owned_values(3000));
+    let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+    let id = ws.lookup("t", "f").expect("the module defines `f`");
+    let f = ws.typed(id).expect("the function has a typed form");
+    let borrowed = f.borrowed();
+    let owned = (0..f.kinds.len() as u32)
+        .map(crate::tir::Val)
+        .filter(|&v| f.kind(v) == Kind::Value && !borrowed.contains(v))
+        .count();
+    assert!((2049..=4096).contains(&owned), "{owned} owned values");
+    let asg = super::regs::assign(f);
+    assert!(asg.owned <= 2, "{} owned slots", asg.owned);
+    assert!(generate_graph(&[f], &[], false).is_some());
+    // With more values than the groups take, each keeps a slot of its own, and the
+    // function has no code.
+    let text = format!("module t\n\n{}", many_owned_values(4100));
+    let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+    let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+    assert!(super::regs::assign(f).owned > 4096);
+    assert!(generate_graph(&[f], &[], false).is_none());
+}
+
+/// How many words of `pass` load into the scratch register of the list tests (`T1`),
+/// from any base register, what `load` loads from the base `T0`: the kind byte, the
+/// length, or the count of a list's header.
+fn header_loads(pass: &[u32], load: impl Fn(&mut super::arm64::Asm)) -> usize {
+    let mut a = super::arm64::Asm::new();
+    load(&mut a);
+    // Bits 5 to 9 name the base register.
+    let base = 0x1F << 5;
+    let wanted = a.finish().expect("one word")[0] & !base;
+    pass.iter().filter(|&&w| w & !base == wanted).count()
+}
+
+/// The tests of a list in the pass `pass` of a loop: how many times it loads the kind
+/// byte, the length, and a count (a list's, or that of a record's fields, which is at
+/// the same offset), and how many times it starts to give up a reference (`ldxr`).
+fn list_tests(pass: &[u32]) -> (usize, usize, usize, usize) {
+    use super::num::{T0, T1};
+    use crate::value::layout;
+    let kind = header_loads(pass, |a| a.ldrb(T1, T0, layout::LIST_KIND as u32));
+    let length = header_loads(pass, |a| a.ldr_x(T1, T0, (layout::LIST_LEN / 8) as u32));
+    let count = header_loads(pass, |a| a.ldr_x(T1, T0, (layout::LIST_COUNT / 8) as u32));
+    let gives_up = pass
+        .iter()
+        .filter(|&&w| w & 0xFFFF_FC00 == 0xC85F_7C00)
+        .count();
+    (kind, length, count, gives_up)
+}
+
+#[test]
+fn two_reads_of_one_list_at_one_index_test_its_kind_and_the_index_once() {
+    // The loop is entered with nothing known about the list, so the first read of a
+    // pass tests the kind and the index; the second read relies on both (plan 102).
+    let words = code(
+        "function f(xs: List<I64>, n: I64) -> List<I64> {
+  var ys = xs
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + ys[i] + ys[i]
+    i = i + 1
+  }
+  return list_push<I64>(ys, t)
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    assert_eq!(list_tests(pass), (1, 1, 0, 0), "{pass:08x?}");
+    // Two loads of an element, scaled by 8.
+    let loads = pass.iter().filter(|&&w| w & 0xFFE0_FC00 == 0xF860_7800);
+    assert_eq!(loads.count(), 2, "{pass:08x?}");
+}
+
+#[test]
+fn a_take_an_update_and_a_put_at_one_index_test_the_list_once_and_give_up_nothing() {
+    // The take tests the kind, the count, and the index of the list. The update tests
+    // the count of the record, which another list may hold too. The put relies on the
+    // three facts of the take, and moves the record over the `Unit` the take left, so
+    // it reads no old element and gives none up (plan 102).
+    let words = code(
+        "type P = record {
+  n: I64
+}
+
+function f(xs: List<P>, n: I64) -> List<P> {
+  var ys = xs
+  var i = 0
+  while i < n {
+    ys = list_update<P>(ys, i, fn(q: P) -> P { return P { ..q, n: q.n + 1 } })
+    i = i + 1
+  }
+  return ys
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    assert_eq!(list_tests(pass), (1, 1, 2, 0), "{pass:08x?}");
+}
+
+/// How many words of `pass` store a general or a floating-point register through the
+/// scratch register that holds the address of a record's fields (`T0`), with an offset.
+fn field_stores(pass: &[u32]) -> usize {
+    let base = (super::num::T0.0 as u32) << 5;
+    let stores =
+        |w: u32| w & 0xFFC0_03E0 == 0xF900_0000 | base || w & 0xFFC0_03E0 == 0xFD00_0000 | base;
+    pass.iter().filter(|&&w| stores(w)).count()
+}
+
+#[test]
+fn an_update_of_a_number_field_stores_the_number_and_not_its_tag() {
+    // An integer and an `F64` field: one store each, the number. The tag word of each
+    // holds the tag of its type already (plan 102).
+    let words = code(
+        "type P = record {
+  n: I64
+  x: F64
+  none: Unit
+}
+
+function f(p0: P, n: I64) -> P {
+  var p = p0
+  var i = 0
+  while i < n {
+    p = P { ..p, n: p.n + 1, x: p.x + 0.5, none: () }
+    i = i + 1
+  }
+  return p
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    assert_eq!(field_stores(pass), 2, "{pass:08x?}");
+    // A field of a nominal type over `F64` is moved out with `TakeField` where it is
+    // read for the update, which leaves `Unit` there: the update stores its tag word too.
+    // The three stores are that `Unit`, the tag, and the number.
+    let words = code(
+        "type Meters = nominal F64
+
+type Q = record {
+  far: Meters
+  n: I64
+}
+
+function f(q0: Q, n: I64) -> Q {
+  var q = q0
+  var i = 0
+  while i < n {
+    q = Q { ..q, far: Meters(q.far.value + 1.0) }
+    i = i + 1
+  }
+  return q
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    assert_eq!(field_stores(pass), 3, "{pass:08x?}");
+}
+
+/// How many words of `words` test the calls left before a call (`cbz x21`), count a
+/// call (`sub x21, x21, #1`), and count it back (`add x21, x21, #1`).
+fn call_counts(words: &[u32]) -> (usize, usize, usize) {
+    use super::typed::CALLS;
+    let one = |emit: fn(&mut super::arm64::Asm)| {
+        let mut a = super::arm64::Asm::new();
+        emit(&mut a);
+        a.finish().expect("one word")[0]
+    };
+    let down = one(|a| a.sub_imm(CALLS, CALLS, 1));
+    let up = one(|a| a.add_imm(CALLS, CALLS, 1));
+    let count = |word: u32| words.iter().filter(|&&w| w == word).count();
+    // `cbz` of a 64-bit register: the register is in the low five bits.
+    let tests = words
+        .iter()
+        .filter(|&&w| w & 0xFF00_001F == 0xB400_0000 | CALLS.0 as u32);
+    (tests.count(), count(down), count(up))
+}
+
+#[test]
+fn a_function_value_written_in_place_counts_its_call_only_when_its_body_reads_the_count() {
+    let program = |body: &str| {
+        format!(
+            "type P = record {{
+  n: I64
+}}
+
+function leaf(q: P) -> P {{
+  return P {{ ..q, n: q.n + 1 }}
+}}
+
+function f(xs: List<P>, i: I64) -> List<P> {{
+  return list_update<P>(xs, i, fn(q: P) -> P {{ return {body} }})
+}}
+"
+        )
+    };
+    // The body calls nothing: its `Enter` tests the calls left and does not count the
+    // call, and its `Leave` is no instruction (plan 102).
+    let words = code(&program("P { ..q, n: q.n + 1 }"), "f");
+    assert_eq!(call_counts(&words), (1, 0, 0));
+    // The body calls a function, which tests the calls left: the body's call is counted,
+    // and so is the call in it.
+    let text = format!("module t\n\n{}", program("leaf(q)"));
+    let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+    let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+    let leaf = ws.typed(ws.lookup("t", "leaf").unwrap()).unwrap();
+    let g = generate_graph(&[f, leaf], &[], false).expect("the graph has machine code");
+    let (start, end) = (g.starts[&(f.symbol, None)], g.starts[&(leaf.symbol, None)]);
+    assert!(start < end, "`f` is written before `leaf`");
+    let words = first_copy(g, start);
+    assert_eq!(call_counts(&words[..end - start]), (2, 2, 2));
+}
+
+#[test]
+fn a_record_read_field_by_field_and_updated_has_its_address_loaded_once() {
+    // Three reads of a number field and an update of one record in its slot: the first
+    // read loads the address of the record's fields from the slot into the scratch
+    // register, and the others find it there (plan 102, `Asm::holds`).
+    let words = code(
+        "type P = record {
+  x: F64
+  y: F64
+  z: F64
+}
+
+function f(p0: P, n: I64) -> P {
+  var p = p0
+  var i = 0
+  while i < n {
+    p = P { ..p, x: p.x + p.y * p.z }
+    i = i + 1
+  }
+  return p
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    // `ldr x12, [sp, #offset]`, for any offset.
+    let scratch = super::num::T0.0 as u32;
+    let loads = |w: u32| w & 0xFFC0_03FF == 0xF940_03E0 | scratch;
+    // A debug build calls a check between the reads, which ends what is known.
+    let most = if cfg!(debug_assertions) { 4 } else { 1 };
+    let found = pass.iter().filter(|&&w| loads(w)).count();
+    assert!((1..=most).contains(&found), "{found}: {pass:08x?}");
 }

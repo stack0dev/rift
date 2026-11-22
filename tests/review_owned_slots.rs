@@ -611,3 +611,43 @@ fn a_list_set_ten_thousand_times_in_a_loop_allocates_it_once() {
     }
     agree(&ws, "fill", &[int(10_000)], None);
 }
+
+/// A function body of `lines` statements, each of which makes one owned value that
+/// takes the place of the one before: a `list_push` and a `list_set` in turn. At
+/// `outside`, the index of the `list_set` is outside the list.
+fn many_owned_values(lines: usize, outside: Option<usize>) -> String {
+    let mut body = String::from("function f() -> Text {\n  var xs = [0]\n");
+    for i in 0..lines {
+        if i % 2 == 0 {
+            body += &format!("  xs = list_push<I64>(xs, {i})\n");
+        } else if outside == Some(i) {
+            body += &format!("  xs = list_set<I64>(xs, {lines}, {i})\n");
+        } else {
+            body += &format!("  xs = list_set<I64>(xs, {}, {i})\n", i / 2);
+        }
+    }
+    body + "  return text_of_int(list_length<I64>(xs)) + \" \" + text_of_int(xs[700]) + \" \" + text_of_int(xs[1500])\n}\n"
+}
+
+/// A function with 3,000 owned values, more than a frame has room for when each has a
+/// slot of its own (2,048), runs as machine code since its values share slots (the test
+/// `a_function_with_three_thousand_owned_values_shares_slots_and_has_machine_code` in
+/// `src/native/code_tests.rs` checks that it has code). The three modes agree on the
+/// whole run, on a stop in the middle, and at step limits through the function, and no
+/// run leaks.
+#[test]
+fn a_function_with_three_thousand_owned_values_agrees_and_leaks_nothing() {
+    let ws = workspace(&many_owned_values(3000, None));
+    let whole = agree(&ws, "f", &[], None);
+    let text = whole.result.as_ref().expect("the run ends well");
+    assert!(text.contains("1501 1401 2998"), "{text}");
+    for limit in [1, 2, 3, 1499, 1500, 2998, whole.steps - 1, whole.steps] {
+        agree(&ws, "f", &[], Some(limit));
+        no_leak(&ws, "f", &[], Native::Typed, limit);
+        no_leak(&ws, "f", &[], Native::Tir, limit);
+    }
+    let ws = workspace(&many_owned_values(3000, Some(2001)));
+    let stopped = agree(&ws, "f", &[], None);
+    assert!(stopped.result.is_err(), "{:?}", stopped.result);
+    no_leak(&ws, "f", &[], Native::Typed, STEP_CAP);
+}

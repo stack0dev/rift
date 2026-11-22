@@ -123,6 +123,78 @@ pub struct Asm {
     words: Vec<u32>,
     labels: Vec<Option<usize>>,
     fixups: Vec<(usize, Label, Field)>,
+    /// The general registers known to hold a word of the frame (plan 102): each with the
+    /// index of the 8-byte word at `sp + 8 * index` that `ldr_x` loaded into it, while
+    /// nothing written since can have changed the register, that word, or `sp`
+    /// (`keeps`), and no label was bound. At most `MOST_LOADED`.
+    loaded: Vec<(u8, u32)>,
+}
+
+/// The most registers `Asm::loaded` follows. The oldest is forgotten first.
+const MOST_LOADED: usize = 4;
+
+/// Whether the instruction `w` leaves general register `r`, the 8-byte word at
+/// `sp + 8 * index`, and `sp` as they are, and runs on to the next word or branches to a
+/// label. The answer is read from the word, by the encoding tables of the Arm
+/// architecture, not from which method of `Asm` wrote it, and it is `false` for every
+/// word this function does not know. So an instruction added to `Asm` ends what is
+/// known unless it is of a kind listed here, and the test
+/// `every_instruction_that_writes_a_register_ends_what_is_known_of_it` writes each
+/// method's instruction over a known register.
+///
+/// What it knows, by the top-level groups of the A64 encodings (bits 28 to 25):
+///
+/// - Data processing with an immediate (`100x`: add, subtract, logical, move wide,
+///   bitfield, extract) and with registers (`x101`: add, subtract, logical, multiply,
+///   divide, shift, conditional select) write the register in bits 0 to 4 and nothing
+///   else. Register 31 there is `sp` for some of them; it is the zero register, so that
+///   nothing is written, only in an add or subtract that sets the flags (`cmp`, `cmn`).
+/// - Scalar floating-point instructions (`x111` with bits 30, 29, 28 to 24, and 21 as
+///   `0`, `0`, `11110`, `1`) write floating-point registers and flags, but for the
+///   conversions between a floating-point and a general register (bits 15 to 10 zero),
+///   which are taken to write the general register in bits 0 to 4.
+/// - Loads and stores (`x1x0`) with an unsigned offset or a register offset: a load
+///   writes the register in bits 0 to 4, when that is a general register; a store with
+///   `sp` as its base of 8 bytes changes the word at its offset; a store through any
+///   other base is taken to change the word, since the base may hold an address in the
+///   frame. Every other load and store, the pairs, the forms that write their base back,
+///   and the atomic ones among them, is not known.
+/// - Of the branches (`101x`), `b`, `b.cond`, `cbz`, and `cbnz` go to a label or on, and
+///   write nothing. A call, a `ret`, and a `br` are not known: a callee may change every
+///   scratch register.
+fn keeps(w: u32, r: u8, index: u32) -> bool {
+    let rd = (w & 31) as u8;
+    let rn = (w >> 5 & 31) as u8;
+    let sets_flags = w >> 29 & 1 == 1;
+    if w >> 26 & 7 == 0b100 {
+        let add_or_sub = w & 0x1F80_0000 == 0x1100_0000;
+        return rd != r && (rd != 31 || add_or_sub && sets_flags);
+    }
+    if w >> 25 & 7 == 0b101 {
+        let add_or_sub = w & 0x1F00_0000 == 0x0B00_0000;
+        return rd != r && (rd != 31 || add_or_sub && sets_flags);
+    }
+    if w >> 25 & 7 == 0b111 {
+        let scalar = w & 0x7F20_0000 == 0x1E20_0000;
+        let converts = w >> 10 & 0x3F == 0;
+        return scalar && (!converts || rd != r);
+    }
+    if w >> 25 & 5 == 0b100 {
+        let unsigned_offset = w & 0x3B00_0000 == 0x3900_0000;
+        let register_offset = w & 0x3B20_0C00 == 0x3820_0800;
+        let float = w >> 26 & 1 == 1;
+        let load = w >> 22 & 3 == 1;
+        let store = w >> 22 & 3 == 0;
+        if (unsigned_offset || register_offset) && load {
+            return float || rd != r;
+        }
+        let eight_bytes = w >> 30 == 3;
+        return unsigned_offset && store && rn == 31 && eight_bytes && w >> 10 & 0xFFF != index;
+    }
+    let b = w & 0xFC00_0000 == 0x1400_0000;
+    let b_cond = w & 0xFF00_0010 == 0x5400_0000;
+    let cbz = w & 0x7E00_0000 == 0x3400_0000;
+    b || b_cond || cbz
 }
 
 fn x(r: X) -> u32 {
@@ -156,6 +228,17 @@ impl Asm {
 
     fn put(&mut self, word: u32) {
         self.words.push(word);
+        if !self.loaded.is_empty() {
+            self.loaded.retain(|&(r, index)| keeps(word, r, index));
+        }
+    }
+
+    /// Whether `r` holds the 8-byte word at `sp + 8 * index` here: `ldr_x` loaded it
+    /// there, and no instruction written since can have changed `r`, that word, or `sp`,
+    /// and no label was bound since, so every path to here ran that load (`keeps`). A
+    /// load of the same word into `r` here would change nothing.
+    pub fn holds(&self, r: X, index: u32) -> bool {
+        self.loaded.contains(&(r.0, index))
     }
 
     pub fn label(&mut self) -> Label {
@@ -167,6 +250,8 @@ impl Asm {
     pub fn bind(&mut self, l: Label) {
         debug_assert!(self.labels[l.0].is_none(), "a label is bound once");
         self.labels[l.0] = Some(self.words.len());
+        // Another path joins here, with other words in the registers.
+        self.loaded.clear();
     }
 
     /// The words with every branch offset written, or `None` when a branch is too far
@@ -205,6 +290,14 @@ impl Asm {
             "the offset does not fit in the instruction"
         );
         self.put(0xF940_0000 | index << 10 | x(rn) << 5 | x(rt));
+        // `put` ended what was known of `rt`. `sp` is never loaded into: register 31 of
+        // a load is the zero register.
+        if rn == SP && rt != XZR {
+            if self.loaded.len() == MOST_LOADED {
+                self.loaded.remove(0);
+            }
+            self.loaded.push((rt.0, index));
+        }
     }
 
     /// `str rt, [rn, #8*index]`.
@@ -1366,5 +1459,285 @@ mod tests {
         a.bind(far);
         a.ret();
         assert!(a.finish().is_none());
+    }
+
+    // What a register is known to hold (plan 102, `Asm::holds`).
+
+    /// The register the tests load a word of the frame into, the index of that word,
+    /// and registers that are not it.
+    const R: X = X(12);
+    const WORD: u32 = 5;
+    const A: X = X(3);
+    const B: X = X(9);
+
+    /// An assembler in which `R` is known to hold word `WORD` of the frame.
+    fn knowing() -> Asm {
+        let mut a = Asm::new();
+        a.ldr_x(R, SP, WORD);
+        assert!(a.holds(R, WORD));
+        a
+    }
+
+    type Writes = fn(&mut Asm, X);
+
+    /// Each method of `Asm` that writes a general register, with a call of it that
+    /// writes the register it is given and reads only others.
+    fn writers() -> Vec<(&'static str, Writes)> {
+        vec![
+            ("ldr_x", |a, r| a.ldr_x(r, A, 2)),
+            ("ldrb", |a, r| a.ldrb(r, A, 2)),
+            ("ldrh", |a, r| a.ldrh(r, A, 2)),
+            ("ldr_x_scaled", |a, r| a.ldr_x_scaled(r, A, B)),
+            ("ldrb_indexed", |a, r| a.ldrb_indexed(r, A, B)),
+            ("ldadd", |a, r| a.ldadd(A, r, B)),
+            ("ldxr", |a, r| a.ldxr(r, A)),
+            ("stlxr", |a, r| a.stlxr(r, A, B)),
+            ("pop_x", |a, r| a.pop_x(A, r)),
+            ("movz", |a, r| a.movz(r, 7, 0)),
+            ("movk", |a, r| a.movk(r, 7, 1)),
+            ("mov_imm", |a, r| a.mov_imm(r, 0x1_0002_0003)),
+            ("mov", |a, r| a.mov(r, A)),
+            ("mov_from_sp", |a, r| a.mov_from_sp(r)),
+            ("fmov_to_x", |a, r| a.fmov_to_x(r, D(1))),
+            ("adds", |a, r| a.adds(r, A, B)),
+            ("subs", |a, r| a.subs(r, A, B)),
+            ("subs_imm", |a, r| a.subs_imm(r, A, 1)),
+            ("adds_imm12", |a, r| {
+                a.adds_imm12(r, A, Imm12::of(1).unwrap())
+            }),
+            ("subs_imm12", |a, r| {
+                a.subs_imm12(r, A, Imm12::of(4096).unwrap())
+            }),
+            ("add_w_imm12", |a, r| {
+                a.add_w_imm12(r, A, Imm12::of(1).unwrap())
+            }),
+            ("sub_w_imm12", |a, r| {
+                a.sub_w_imm12(r, A, Imm12::of(1).unwrap())
+            }),
+            ("negs", |a, r| a.negs(r, A)),
+            ("mul", |a, r| a.mul(r, A, B)),
+            ("smulh", |a, r| a.smulh(r, A, B)),
+            ("sdiv", |a, r| a.sdiv(r, A, B)),
+            ("umulh", |a, r| a.umulh(r, A, B)),
+            ("udiv", |a, r| a.udiv(r, A, B)),
+            ("msub", |a, r| a.msub(r, A, B, A)),
+            ("asr", |a, r| a.asr(r, A, 3)),
+            ("add_imm", |a, r| a.add_imm(r, A, 8)),
+            ("add_imm_lsl12", |a, r| a.add_imm_lsl12(r, A, 1)),
+            ("sub_imm", |a, r| a.sub_imm(r, A, 8)),
+            ("sub_imm_lsl12", |a, r| a.sub_imm_lsl12(r, A, 1)),
+            ("cset", |a, r| a.cset(r, Cond::Eq)),
+            ("orr_lsl", |a, r| a.orr_lsl(r, A, B, 8)),
+            ("add_lsl", |a, r| a.add_lsl(r, A, B, 4)),
+            ("and_w_mask", |a, r| a.and_w_mask(r, A, 0, 7)),
+            ("and_low", |a, r| a.and_low(r, A, 8)),
+            ("eor_one", |a, r| a.eor_one(r, A)),
+            ("and", |a, r| a.and(r, A, B)),
+            ("eor", |a, r| a.eor(r, A, B)),
+            ("mvn", |a, r| a.mvn(r, A)),
+            ("lslv", |a, r| a.lslv(r, A, B)),
+            ("lsrv", |a, r| a.lsrv(r, A, B)),
+            ("asrv", |a, r| a.asrv(r, A, B)),
+            ("lsl", |a, r| a.lsl(r, A, 3)),
+            ("lsr", |a, r| a.lsr(r, A, 3)),
+            ("add_w", |a, r| a.add_w(r, A, B)),
+            ("sub_w", |a, r| a.sub_w(r, A, B)),
+            ("mul_w", |a, r| a.mul_w(r, A, B)),
+            ("mvn_w", |a, r| a.mvn_w(r, A)),
+            ("lsl_w", |a, r| a.lsl_w(r, A, 3)),
+            ("lslv_w", |a, r| a.lslv_w(r, A, B)),
+            ("ror_w", |a, r| a.ror_w(r, A, 3)),
+            ("ror", |a, r| a.ror(r, A, 3)),
+            ("sxtw", |a, r| a.sxtw(r, A)),
+            ("uxtw", |a, r| a.uxtw(r, A)),
+            ("uxtb", |a, r| a.uxtb(r, A)),
+        ]
+    }
+
+    /// The methods of `Asm` that write no general register: stores, instructions on
+    /// floating-point registers, comparisons, branches, and the methods that write no
+    /// instruction.
+    const NOT_WRITERS: [&str; 46] = [
+        "new",
+        "with_capacity",
+        "position",
+        "holds",
+        "label",
+        "bind",
+        "finish",
+        "str_x",
+        "ldr_d",
+        "str_d",
+        "str_x_scaled",
+        "ldr_d_scaled",
+        "str_d_scaled",
+        "strb_indexed",
+        "push_x",
+        "push_d",
+        "pop_d",
+        "fmov",
+        "fmov_from_x",
+        "cmp_imm",
+        "cmn_imm",
+        "cmp_imm12",
+        "cmn_imm12",
+        "cmp_asr",
+        "cmp",
+        "cmp_extended",
+        "mov_to_sp",
+        "fadd",
+        "fsub",
+        "fmul",
+        "fdiv",
+        "fneg",
+        "fcmp",
+        "fsqrt",
+        "fabs",
+        "frintm",
+        "frintp",
+        "frinta",
+        "scvtf",
+        "b",
+        "bl",
+        "b_cond",
+        "cbz",
+        "cbnz",
+        "blr",
+        "br",
+    ];
+
+    /// `ret` and `brk`, which `NOT_WRITERS` has no room to name apart from the rest.
+    const ENDS: [&str; 2] = ["ret", "brk"];
+
+    #[test]
+    fn every_instruction_that_writes_a_register_ends_what_is_known_of_it() {
+        for (name, write) in writers() {
+            let mut a = knowing();
+            write(&mut a, R);
+            assert!(!a.holds(R, WORD), "`{name}` writes the register");
+            // The same instruction on another register leaves it known, but for the
+            // ones that change `sp`, that are not known to `keeps`, or that load from
+            // the frame into a fifth register.
+            let mut a = knowing();
+            write(&mut a, X(14));
+            let unknown = ["ldadd", "ldxr", "stlxr", "pop_x"];
+            assert_eq!(a.holds(R, WORD), !unknown.contains(&name), "`{name}`");
+        }
+    }
+
+    #[test]
+    fn every_method_of_the_assembler_is_named_as_a_writer_of_a_register_or_not() {
+        // The methods of `Asm` in this file: a new one must be added to `writers` with a
+        // call that writes a register, or to `NOT_WRITERS`, so that the test above
+        // covers every instruction that writes a general register.
+        let source = include_str!("arm64.rs");
+        let methods = source
+            .split("\nimpl Asm {")
+            .nth(1)
+            .expect("the methods of `Asm`");
+        let methods = methods
+            .split("\n#[cfg(test)]")
+            .next()
+            .expect("before the tests");
+        let mut named: Vec<&str> = writers().iter().map(|w| w.0).collect();
+        named.extend(NOT_WRITERS);
+        named.extend(ENDS);
+        let mut found = 0;
+        for line in methods.lines() {
+            let Some(rest) = line.strip_prefix("    pub fn ") else {
+                continue;
+            };
+            let name = rest.split('(').next().expect("a name");
+            assert!(named.contains(&name), "`{name}` is in neither list");
+            found += 1;
+        }
+        assert_eq!(
+            found,
+            named.len(),
+            "a list names a method that is not there"
+        );
+    }
+
+    #[test]
+    fn a_register_stays_known_only_through_instructions_that_leave_it_and_its_word() {
+        // Instructions on other registers, loads from the heap, floating-point
+        // arithmetic, comparisons, branches to a label, and a store to another word of
+        // the frame leave it known.
+        let mut a = knowing();
+        let l = a.label();
+        a.ldr_d(D(3), R, 9);
+        a.fmul(D(4), D(3), D(8));
+        a.fsub(D(3), D(3), D(4));
+        a.fsqrt(D(5), D(3));
+        a.fcmp(D(3), D(4));
+        a.scvtf(D(3), A);
+        a.fmov_from_x(D(4), A);
+        a.ldr_x(X(13), R, 0);
+        a.cmp_imm(X(13), 1);
+        a.cmp(X(13), A);
+        a.cmn_imm(X(13), 1);
+        a.b_cond(Cond::Ne, l);
+        a.cbz(X(13), l);
+        a.cbnz(X(13), l);
+        a.movz(X(14), 3, 0);
+        a.add_lsl(X(13), R, A, 4);
+        a.str_x(A, SP, WORD + 1);
+        a.str_d(D(3), SP, WORD - 1);
+        assert!(a.holds(R, WORD));
+        assert!(!a.holds(R, WORD + 1) && !a.holds(X(13), WORD));
+        // A label, where another path joins.
+        a.bind(l);
+        assert!(!a.holds(R, WORD));
+        // A store to the word, through `sp` or through any other register, which may
+        // hold an address of the frame; a store of one byte to the frame.
+        type Ends = fn(&mut Asm);
+        let ends: [(&str, Ends); 14] = [
+            ("str_x to the word", |a| a.str_x(A, SP, WORD)),
+            ("str_d to the word", |a| a.str_d(D(1), SP, WORD)),
+            ("str_x through a register", |a| a.str_x(A, B, 0)),
+            ("str_d through a register", |a| a.str_d(D(1), B, 0)),
+            ("str_x_scaled", |a| a.str_x_scaled(A, B, X(4))),
+            ("str_d_scaled", |a| a.str_d_scaled(D(1), B, X(4))),
+            ("strb_indexed", |a| a.strb_indexed(A, B, X(4))),
+            // Instructions that change `sp`, so that the index names another word.
+            ("push_x", |a| a.push_x(A, B)),
+            ("push_d", |a| a.push_d(D(1), D(2))),
+            ("pop_d", |a| a.pop_d(D(1), D(2))),
+            ("mov_to_sp", |a| a.mov_to_sp(A)),
+            ("sub sp", |a| a.sub_imm(SP, SP, 16)),
+            // Calls, after which a scratch register holds anything.
+            ("blr", |a| a.blr(A)),
+            ("bl", |a| {
+                let l = a.label();
+                a.bl(l);
+                a.bind(l);
+            }),
+        ];
+        for (name, end) in ends {
+            let mut a = knowing();
+            end(&mut a);
+            assert!(!a.holds(R, WORD), "{name}");
+        }
+        for (name, end) in [
+            ("br", (|a| a.br(A)) as Ends),
+            ("ret", |a| a.ret()),
+            ("brk", |a| a.brk(1)),
+        ] {
+            let mut a = knowing();
+            end(&mut a);
+            assert!(!a.holds(R, WORD), "{name}");
+        }
+        // A fifth register loaded from the frame takes the place of the first.
+        let mut a = knowing();
+        for (k, r) in [X(13), X(14), X(15)].into_iter().enumerate() {
+            a.ldr_x(r, SP, 20 + k as u32);
+        }
+        assert!(a.holds(R, WORD) && a.holds(X(15), 22));
+        a.ldr_x(X(16), SP, 30);
+        assert!(!a.holds(R, WORD) && a.holds(X(13), 20) && a.holds(X(16), 30));
+        // A load into the zero register is not followed.
+        let mut a = Asm::new();
+        a.ldr_x(XZR, SP, 3);
+        assert!(!a.holds(XZR, 3));
     }
 }

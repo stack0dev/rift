@@ -568,6 +568,61 @@ impl Gen {
                 ));
                 self.sink(&format!("{l}[{v}]"));
                 self.line("}");
+                // Half the time the list is then updated twice at every index, with
+                // `list_set` or `list_update`, as numbers or as a list of texts made from
+                // it, and half of those times another name takes the list between the two
+                // updates of one pass, so the update after it copies the list and the
+                // name keeps it as it was (plan 102: machine code keeps what it tested
+                // of a list from one instruction to the next through a loop, and a list
+                // that gets a second holder must be tested again).
+                if self.rng.chance(50) {
+                    let shared = self.rng.chance(50);
+                    let texts = self.rng.chance(50);
+                    let update = self.rng.chance(50);
+                    let pass = self.rng.below(3);
+                    let (kept, j) = (self.name("kept"), self.name("j"));
+                    let (list, ty, one) = if texts {
+                        let ts = self.name("ts");
+                        self.line(&format!("var {ts}: List<Text> = []"));
+                        self.line(&format!("for {j} in {l} {{"));
+                        self.line(&format!("{ts} = list_push<Text>({ts}, text_of_int({j}))"));
+                        self.line("}");
+                        (ts, "Text", "\"!\"")
+                    } else {
+                        (l.clone(), "I64", "1")
+                    };
+                    self.line(&format!("var {kept}: List<{ty}> = []"));
+                    let k = self.name("k");
+                    let change = if update {
+                        format!(
+                            "{list} = list_update<{ty}>({list}, {k}, fn(v: {ty}) -> {ty} {{ return v + {one} }})"
+                        )
+                    } else {
+                        format!("{list} = list_set<{ty}>({list}, {k}, {list}[{k}] + {one})")
+                    };
+                    self.line(&format!(
+                        "for {k} in list_range(0, list_length<{ty}>({list})) {{"
+                    ));
+                    self.line(&change);
+                    if shared {
+                        self.line(&format!("if {k} == {pass} {{"));
+                        self.line(&format!("{kept} = {list}"));
+                        self.line("}");
+                    }
+                    self.line(&change);
+                    self.line("}");
+                    // The first element of each list goes to the result, so a write
+                    // that reached the other holder shows.
+                    let first = |name: &str| match texts {
+                        true => format!("text_length({name}[0])"),
+                        false => format!("{name}[0]"),
+                    };
+                    for name in [&kept, &list] {
+                        self.line(&format!("if list_length<{ty}>({name}) > 0 {{"));
+                        self.sink(&first(name));
+                        self.line("}");
+                    }
+                }
             }
             18 if self.loops > 0 => {
                 let c = self.cond(1);
