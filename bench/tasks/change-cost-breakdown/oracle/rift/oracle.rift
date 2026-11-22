@@ -1,0 +1,148 @@
+module oracle
+import costing
+
+type QuoteCase = record {
+  id: Text
+  quantity: I64
+  margin: I64
+}
+
+type ChangeCase = record {
+  id: Text
+  purchased: Text
+  price: I64
+}
+
+function number(text: Text) -> I64 {
+  match int_of_text(text) {
+    Some(n) => return n
+    None => return 0
+  }
+}
+
+function buy(id: Text, price_cents: I64) -> costing.Part {
+  return costing.Part.Purchased(costing.Purchased { id: id, price_cents: price_cents })
+}
+
+/// "plate*2 bolt*8"
+function asm(id: Text, components: Text, labour_minutes: I64) -> costing.Part {
+  const list = list_map<Text, costing.Component>(list_filter<Text>(text_split(components, " "), fn(w: Text) -> Bool { return text_length(w) > 0 }), fn(w: Text) -> costing.Component {
+    const parts = text_split(w, "*")
+    return costing.Component { part_id: parts[0], quantity: number(parts[1]) }
+  })
+  return costing.Part.Assembly(costing.Assembly { id: id, components: list, labour_minutes: labour_minutes })
+}
+
+function b(cost: costing.CostBreakdown) -> Text {
+  const sum = cost.materials_cents + cost.labour_cents + cost.overhead_cents
+  return text_of_int(cost.total_cents) + " = " + text_of_int(cost.materials_cents) + " + " + text_of_int(cost.labour_cents) + " + " + text_of_int(cost.overhead_cents) + (if sum == cost.total_cents { "" } else { " DOES NOT ADD UP" })
+}
+
+function cost_text(result: costing.CostResult) -> Text {
+  match result {
+    costing.CostResult.Cost(cost) => return b(cost)
+    costing.CostResult.NoCost(reason) => return costing.reason_text(reason)
+  }
+}
+
+function qc(id: Text, quantity: I64, margin: I64) -> QuoteCase {
+  return QuoteCase { id: id, quantity: quantity, margin: margin }
+}
+
+function ch(id: Text, purchased: Text, price: I64) -> ChangeCase {
+  return ChangeCase { id: id, purchased: purchased, price: price }
+}
+
+function parts() -> List<costing.Part> {
+  return [
+    buy("bolt", 12), buy("plate", 345), buy("motor", 2199), buy("free", 0), buy("chip", 1),
+    asm("bracket", "plate*2 bolt*8", 7),
+    asm("drive", "motor*1 bracket*2", 25),
+    asm("machine", "drive*3 bracket*5 bolt*40 chip*7", 240),
+    asm("kit", "bolt*100", 0),
+    asm("empty", "", 0),
+    asm("service", "", 90),
+    asm("gift", "free*3", 0),
+    asm("twin", "bracket*1 bracket*1", 1),
+    asm("broken", "bolt*1 ghost*2", 5),
+    asm("uses-broken", "broken*1", 5),
+    asm("loop-a", "loop-b*1 bolt*1", 5),
+    asm("loop-b", "loop-a*1", 5),
+    asm("self", "self*1", 5),
+    asm("loop-and-ghost", "loop-a*1 ghost*1", 5),
+    asm("diamond", "bracket*1 twin*1 drive*1", 3),
+    asm("tiny", "chip*1", 1),
+  ]
+}
+
+function other_rates(name: Text, c: costing.Catalog) -> Unit
+effects { io }
+{
+  for id in ["bracket", "drive", "machine", "service", "tiny"] {
+    const quoted = match costing.quote(c, id, 2, 37) {
+      costing.QuoteResult.Quoted(q) => text_of_int(q.margin_cents) + " -> " + b(q.unit_price) + " x2 = " + text_of_int(q.total_cents)
+      costing.QuoteResult.NoQuote(reason) => costing.reason_text(reason)
+    }
+    print(name + " " + id + ": " + cost_text(costing.unit_cost(c, id)) + " | " + quoted)
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const catalog = costing.Catalog { labour_cents_per_hour: 4200, overhead_percent: 15, parts: parts() }
+
+  print("== costs")
+  for line in costing.cost_report(catalog) {
+    print(line)
+  }
+  for id in ["drive", "nothing"] {
+    print(id + ": " + cost_text(costing.unit_cost(catalog, id)))
+  }
+
+  print("== quotes")
+  const quotes = [
+    qc("drive", 12, 30), qc("drive", 1, 0), qc("drive", 1, 1), qc("drive", 1, 100), qc("machine", 3, 17), qc("bracket", 10, 33), qc("bolt", 1000, 50),
+    qc("bolt", 1, 4), qc("chip", 5, 50), qc("chip", 5, 49), qc("tiny", 1, 10), qc("tiny", 1, 25), qc("tiny", 2, 60), qc("service", 1, 20), qc("kit", 4, 7),
+    qc("free", 9, 80), qc("gift", 2, 80), qc("empty", 2, 80), qc("twin", 1, 9), qc("diamond", 7, 13), qc("broken", 1, 10), qc("loop-a", 1, 10), qc("ghost", 1, 10),
+    qc("bracket", 1, 1), qc("bracket", 1, 2), qc("bracket", 1, 3), qc("bracket", 0, 40), qc("machine", 1, 1),
+  ]
+  for case in quotes {
+    match costing.quote(catalog, case.id, case.quantity, case.margin) {
+      costing.QuoteResult.NoQuote(reason) => print(case.id + " x" + text_of_int(case.quantity) + " at " + text_of_int(case.margin) + "%: " + costing.reason_text(reason))
+      costing.QuoteResult.Quoted(q) => {
+        const consistent = q.unit_price.total_cents == q.unit_cost.total_cents + q.margin_cents && q.total_cents == q.unit_price.total_cents * q.quantity
+        print(case.id + " x" + text_of_int(q.quantity) + " at " + text_of_int(case.margin) + "%: cost " + b(q.unit_cost) + " | margin " + text_of_int(q.margin_cents) + " | price " + b(q.unit_price) + " | total " + text_of_int(q.total_cents) + (if consistent { "" } else { " INCONSISTENT" }))
+      }
+    }
+  }
+
+  print("== components")
+  for id in ["drive", "machine", "bracket", "twin", "kit", "empty", "bolt", "ghost", "broken", "uses-broken", "loop-a", "gift", "diamond"] {
+    match costing.costliest_component(catalog, id) {
+      costing.ComponentResult.Costliest(top) => print(id + ": " + top.part_id + " x" + text_of_int(top.quantity) + " " + text_of_int(top.extended_cents))
+      costing.ComponentResult.NoComponent(reason) => print(id + ": " + costing.component_reason_text(reason))
+    }
+  }
+
+  print("== price changes")
+  const changes = [
+    ch("drive", "plate", 400), ch("drive", "plate", 345), ch("drive", "plate", 0), ch("machine", "bolt", 13), ch("machine", "bolt", 11),
+    ch("machine", "motor", 3000), ch("bracket", "motor", 1), ch("plate", "plate", 500), ch("bolt", "plate", 500), ch("kit", "bolt", 0),
+    ch("drive", "ghost", 5), ch("broken", "bolt", 5), ch("loop-b", "bolt", 5), ch("drive", "bracket", 5), ch("tiny", "chip", 3), ch("diamond", "plate", 346),
+  ]
+  for case in changes {
+    print(case.id + " when " + case.purchased + " costs " + text_of_int(case.price) + ": " + cost_text(costing.price_impact(catalog, case.id, case.purchased, case.price)))
+  }
+
+  print("== budget")
+  const all = list_push<Text>(list_map<costing.Part, Text>(catalog.parts, costing.part_id), "ghost")
+  for budget in [0, 12, 1161, 1162, 5000, 100000] {
+    const over = text_join(costing.over_budget(catalog, all, budget), " ")
+    print("over " + text_of_int(budget) + ": " + (if over == "" { "-" } else { over }))
+  }
+
+  print("== other rates")
+  other_rates("no overhead", costing.Catalog { labour_cents_per_hour: 3333, overhead_percent: 0, parts: catalog.parts })
+  other_rates("steep", costing.Catalog { labour_cents_per_hour: 1, overhead_percent: 150, parts: catalog.parts })
+}

@@ -1,0 +1,325 @@
+module costing
+// Cost of manufactured parts, rolled up through their assemblies. All money is
+// in whole cents.
+//
+// Rules
+//
+// 1. A purchased part costs its price.
+// 2. An assembly is built from components (a part and a quantity each) with
+//    some minutes of labour. Its cost is the sum of three amounts:
+//      - the cost of its components: for each, the unit cost of the part times
+//        the quantity;
+//      - its own labour: minutes times the labour rate per hour, divided by 60
+//        and rounded up to a whole cent;
+//      - its own overhead: the overhead percentage of the first two amounts
+//        together, rounded to the nearest cent, a half rounding up.
+// 3. A cost cannot be worked out when the part, or any part below it, is not
+//    in the catalog (unknown_part), or when an assembly contains itself at any
+//    depth (cycle). unknown_part is reported when both apply.
+// 4. A quoted unit price is the unit cost plus the margin: the margin
+//    percentage of the unit cost, rounded to the nearest cent, a half rounding
+//    up. The quoted total is the unit price times the quantity.
+
+type Purchased = record {
+  id: Text
+  price_cents: I64
+}
+
+type Assembly = record {
+  id: Text
+  components: List<Component>
+  labour_minutes: I64
+}
+
+type Part = union {
+  Purchased(Purchased)
+  Assembly(Assembly)
+}
+
+type Component = record {
+  part_id: Text
+  quantity: I64
+}
+
+type Catalog = record {
+  parts: List<Part>
+  labour_cents_per_hour: I64
+  overhead_percent: I64
+}
+
+type Reason = union {
+  UnknownPart
+  Cycle
+}
+
+type CostBreakdown = record {
+  materials_cents: I64
+  labour_cents: I64
+  overhead_cents: I64
+  total_cents: I64
+}
+
+/// The cost, or the reason it cannot be worked out.
+type CostResult = union {
+  Cost(CostBreakdown)
+  NoCost(Reason)
+}
+
+type Quote = record {
+  unit_cost: CostBreakdown
+  margin_cents: I64
+  unit_price: CostBreakdown
+  quantity: I64
+  total_cents: I64
+}
+
+type QuoteResult = union {
+  Quoted(Quote)
+  NoQuote(Reason)
+}
+
+type ComponentCost = record {
+  part_id: Text
+  quantity: I64
+  extended_cents: I64
+}
+
+type ComponentReason = union {
+  NoCost(Reason)
+  NotAnAssembly
+  NoComponents
+}
+
+type ComponentResult = union {
+  Costliest(ComponentCost)
+  NoComponent(ComponentReason)
+}
+
+function breakdown(materials_cents: I64, labour_cents: I64, overhead_cents: I64) -> CostBreakdown {
+  return CostBreakdown { materials_cents: materials_cents, labour_cents: labour_cents, overhead_cents: overhead_cents, total_cents: materials_cents + labour_cents + overhead_cents }
+}
+
+function reason_text(reason: Reason) -> Text {
+  match reason {
+    Reason.UnknownPart => return "unknown_part"
+    Reason.Cycle => return "cycle"
+  }
+}
+
+function component_reason_text(reason: ComponentReason) -> Text {
+  match reason {
+    ComponentReason.NoCost(inner) => return reason_text(inner)
+    ComponentReason.NotAnAssembly => return "not_an_assembly"
+    ComponentReason.NoComponents => return "no_components"
+  }
+}
+
+function part_id(part: Part) -> Text {
+  match part {
+    Part.Purchased(p) => return p.id
+    Part.Assembly(a) => return a.id
+  }
+}
+
+function kind_text(part: Part) -> Text {
+  match part {
+    Part.Purchased(_) => return "purchased"
+    Part.Assembly(_) => return "assembly"
+  }
+}
+
+/// numerator / denominator rounded to the nearest whole number, a half up.
+/// Both are 0 or more.
+function divide_rounded(numerator: I64, denominator: I64) -> I64 {
+  const twice = numerator * 2 + denominator
+  return (twice - twice % (denominator * 2)) / (denominator * 2)
+}
+
+function divide_up(numerator: I64, denominator: I64) -> I64 {
+  const rest = numerator % denominator
+  return (numerator - rest) / denominator + (if rest > 0 { 1 } else { 0 })
+}
+
+function find_part(catalog: Catalog, id: Text) -> List<Part> {
+  return list_filter<Part>(catalog.parts, fn(part: Part) -> Bool { return part_id(part) == id })
+}
+
+function cost_within(catalog: Catalog, id: Text, above: List<Text>) -> CostResult {
+  const found = find_part(catalog, id)
+  if list_length<Part>(found) == 0 {
+    return CostResult.NoCost(Reason.UnknownPart)
+  }
+  const part = match found[0] {
+    Part.Purchased(p) => {
+      return CostResult.Cost(breakdown(p.price_cents, 0, 0))
+    }
+    Part.Assembly(a) => a
+  }
+  var cycle = false
+  for other in above {
+    if other == id {
+      cycle = true
+    }
+  }
+  if cycle {
+    return CostResult.NoCost(Reason.Cycle)
+  }
+  var components_cents = 0
+  var materials = 0
+  var labour = 0
+  var overhead = 0
+  var saw_cycle = false
+  for component in part.components {
+    match cost_within(catalog, component.part_id, list_push<Text>(above, id)) {
+      CostResult.NoCost(Reason.UnknownPart) => return CostResult.NoCost(Reason.UnknownPart)
+      CostResult.NoCost(Reason.Cycle) => saw_cycle = true
+      CostResult.Cost(cost) => {
+        components_cents = components_cents + cost.total_cents * component.quantity
+        materials = materials + cost.materials_cents * component.quantity
+        labour = labour + cost.labour_cents * component.quantity
+        overhead = overhead + cost.overhead_cents * component.quantity
+      }
+    }
+  }
+  if saw_cycle {
+    return CostResult.NoCost(Reason.Cycle)
+  }
+  const labour_cents = divide_up(part.labour_minutes * catalog.labour_cents_per_hour, 60)
+  const overhead_cents = divide_rounded((components_cents + labour_cents) * catalog.overhead_percent, 100)
+  return CostResult.Cost(breakdown(materials, labour + labour_cents, overhead + overhead_cents))
+}
+
+/// Shares `amount` over the three categories in proportion to their cost, so
+/// that the shares add up to the amount exactly.
+function share_out(amount: I64, cost: CostBreakdown) -> List<I64> {
+  const weights = [cost.materials_cents, cost.labour_cents, cost.overhead_cents]
+  if cost.total_cents == 0 {
+    return [0, 0, 0]
+  }
+  var shares = list_map<I64, I64>(weights, fn(weight: I64) -> I64 { return (amount * weight - amount * weight % cost.total_cents) / cost.total_cents })
+  var remainders = list_map<I64, I64>(weights, fn(weight: I64) -> I64 { return amount * weight % cost.total_cents })
+  var missing = amount - shares[0] - shares[1] - shares[2]
+  while missing > 0 {
+    var pick = 0
+    for i in list_range(1, 3) {
+      if remainders[i] > remainders[pick] {
+        pick = i
+      }
+    }
+    shares = list_set<I64>(shares, pick, shares[pick] + 1)
+    remainders = list_set<I64>(remainders, pick, -1)
+    missing = missing - 1
+  }
+  return shares
+}
+
+function unit_cost(catalog: Catalog, id: Text) -> CostResult {
+  return cost_within(catalog, id, [])
+}
+
+function quote(catalog: Catalog, id: Text, quantity: I64, margin_percent: I64) -> QuoteResult {
+  const cost = match unit_cost(catalog, id) {
+    CostResult.Cost(found) => found
+    CostResult.NoCost(reason) => {
+      return QuoteResult.NoQuote(reason)
+    }
+  }
+  const margin_cents = divide_rounded(cost.total_cents * margin_percent, 100)
+  const shares = share_out(margin_cents, cost)
+  const unit_price = breakdown(cost.materials_cents + shares[0], cost.labour_cents + shares[1], cost.overhead_cents + shares[2])
+  return QuoteResult.Quoted(Quote { unit_cost: cost, margin_cents: margin_cents, unit_price: unit_price, quantity: quantity, total_cents: unit_price.total_cents * quantity })
+}
+
+/// The component of an assembly that costs the most (unit cost times quantity);
+/// among equals, the one listed first.
+function costliest_component(catalog: Catalog, assembly_id: Text) -> ComponentResult {
+  const found = find_part(catalog, assembly_id)
+  if list_length<Part>(found) == 0 {
+    return ComponentResult.NoComponent(ComponentReason.NoCost(Reason.UnknownPart))
+  }
+  const part = match found[0] {
+    Part.Purchased(_) => {
+      return ComponentResult.NoComponent(ComponentReason.NotAnAssembly)
+    }
+    Part.Assembly(a) => a
+  }
+  match unit_cost(catalog, assembly_id) {
+    CostResult.NoCost(reason) => return ComponentResult.NoComponent(ComponentReason.NoCost(reason))
+    CostResult.Cost(_) => {}
+  }
+  var best = ComponentResult.NoComponent(ComponentReason.NoComponents)
+  for component in part.components {
+    const cents = match unit_cost(catalog, component.part_id) {
+      CostResult.Cost(cost) => cost.total_cents
+      CostResult.NoCost(reason) => {
+        return ComponentResult.NoComponent(ComponentReason.NoCost(reason))
+      }
+    }
+    const extended_cents = cents * component.quantity
+    const higher = match best {
+      ComponentResult.Costliest(so_far) => extended_cents > so_far.extended_cents
+      ComponentResult.NoComponent(_) => true
+    }
+    if higher {
+      best = ComponentResult.Costliest(ComponentCost { part_id: component.part_id, quantity: component.quantity, extended_cents: extended_cents })
+    }
+  }
+  return best
+}
+
+/// How much the unit cost of a part changes when the price of one purchased
+/// part changes to a new price. 0 when the part does not use it.
+function price_impact(catalog: Catalog, id: Text, purchased_id: Text, new_price_cents: I64) -> CostResult {
+  const before = match unit_cost(catalog, id) {
+    CostResult.Cost(cost) => cost
+    CostResult.NoCost(reason) => {
+      return CostResult.NoCost(reason)
+    }
+  }
+  const changed = Catalog {
+    labour_cents_per_hour: catalog.labour_cents_per_hour,
+    overhead_percent: catalog.overhead_percent,
+    parts: list_map<Part, Part>(catalog.parts, fn(part: Part) -> Part {
+      match part {
+        Part.Purchased(p) => {
+          if p.id == purchased_id {
+            return Part.Purchased(Purchased { id: p.id, price_cents: new_price_cents })
+          }
+          return part
+        }
+        Part.Assembly(_) => return part
+      }
+    }),
+  }
+  const after = match unit_cost(changed, id) {
+    CostResult.Cost(cost) => cost
+    CostResult.NoCost(reason) => {
+      return CostResult.NoCost(reason)
+    }
+  }
+  return CostResult.Cost(breakdown(
+    after.materials_cents - before.materials_cents,
+    after.labour_cents - before.labour_cents,
+    after.overhead_cents - before.overhead_cents))
+}
+
+/// The parts among `part_ids` whose unit cost is above the budget, in the order
+/// given. Parts whose cost cannot be worked out are left out.
+function over_budget(catalog: Catalog, part_ids: List<Text>, budget_cents: I64) -> List<Text> {
+  return list_filter<Text>(part_ids, fn(id: Text) -> Bool {
+    match unit_cost(catalog, id) {
+      CostResult.Cost(cost) => return cost.total_cents > budget_cents
+      CostResult.NoCost(_) => return false
+    }
+  })
+}
+
+/// One line per part of the catalog, in catalog order.
+function cost_report(catalog: Catalog) -> List<Text> {
+  return list_map<Part, Text>(catalog.parts, fn(part: Part) -> Text {
+    match unit_cost(catalog, part_id(part)) {
+      CostResult.Cost(cost) => return part_id(part) + " " + kind_text(part) + " " + text_of_int(cost.total_cents) + " = " + text_of_int(cost.materials_cents) + " + " + text_of_int(cost.labour_cents) + " + " + text_of_int(cost.overhead_cents)
+      CostResult.NoCost(reason) => return part_id(part) + " " + kind_text(part) + " " + reason_text(reason)
+    }
+  })
+}

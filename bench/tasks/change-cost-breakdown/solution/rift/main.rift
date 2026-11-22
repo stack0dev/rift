@@ -1,0 +1,34 @@
+module main
+import costing
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  const catalog = costing.Catalog {
+    labour_cents_per_hour: 4200,
+    overhead_percent: 15,
+    parts: [
+      costing.Part.Purchased(costing.Purchased { id: "bolt", price_cents: 12 }),
+      costing.Part.Purchased(costing.Purchased { id: "plate", price_cents: 345 }),
+      costing.Part.Purchased(costing.Purchased { id: "motor", price_cents: 2199 }),
+      costing.Part.Assembly(costing.Assembly { id: "bracket", components: [costing.Component { part_id: "plate", quantity: 2 }, costing.Component { part_id: "bolt", quantity: 8 }], labour_minutes: 7 }),
+      costing.Part.Assembly(costing.Assembly { id: "drive", components: [costing.Component { part_id: "motor", quantity: 1 }, costing.Component { part_id: "bracket", quantity: 2 }], labour_minutes: 25 }),
+    ],
+  }
+  for line in costing.cost_report(catalog) {
+    print(line)
+  }
+  match costing.quote(catalog, "drive", 12, 30) {
+    costing.QuoteResult.Quoted(q) => print("drive x" + text_of_int(q.quantity) + ": cost " + text_of_int(q.unit_cost.total_cents) + " margin " + text_of_int(q.margin_cents) + " price " + text_of_int(q.unit_price.total_cents) + " total " + text_of_int(q.total_cents))
+    costing.QuoteResult.NoQuote(_) => {}
+  }
+  match costing.costliest_component(catalog, "drive") {
+    costing.ComponentResult.Costliest(top) => print("costliest in drive: " + top.part_id + " x" + text_of_int(top.quantity) + " " + text_of_int(top.extended_cents))
+    costing.ComponentResult.NoComponent(reason) => print(costing.component_reason_text(reason))
+  }
+  match costing.price_impact(catalog, "drive", "plate", 400) {
+    costing.CostResult.Cost(cost) => print("plate at 400 changes drive by " + text_of_int(cost.total_cents))
+    costing.CostResult.NoCost(reason) => print(costing.reason_text(reason))
+  }
+}
