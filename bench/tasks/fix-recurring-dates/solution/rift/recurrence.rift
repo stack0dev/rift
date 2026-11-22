@@ -262,10 +262,10 @@ type Step<S> = record {
 function walk<S>(rule: RecurrenceRule, limit: CalendarDate, initial: S, visit: fn(S, CalendarDate) -> Step<S>) -> Result<S, DateError> {
   check_rule(rule)?
   var state = initial
-  var nominal = rule.start
+  var planned = rule.start
   var produced = 0
   var previous: Option<CalendarDate> = None
-  while compare_dates(nominal, limit) <= 0 && nominal.year <= max_year() {
+  while compare_dates(planned, limit) <= 0 && planned.year <= max_year() {
     match rule.count {
       Some(count) => {
         if produced >= count {
@@ -276,13 +276,13 @@ function walk<S>(rule: RecurrenceRule, limit: CalendarDate, initial: S, visit: f
     }
     match rule.until {
       Some(until) => {
-        if compare_dates(nominal, until) > 0 {
+        if compare_dates(planned, until) > 0 {
           return Ok(state)
         }
       }
       None => {}
     }
-    const actual = if rule.weekdays { move_off_weekend(nominal) } else { nominal }
+    const actual = if rule.weekdays { move_off_weekend(planned) } else { planned }
     const repeated = match previous {
       Some(date) => compare_dates(actual, date) == 0
       None => false
@@ -296,7 +296,7 @@ function walk<S>(rule: RecurrenceRule, limit: CalendarDate, initial: S, visit: f
     }
     previous = Some(actual)
     produced = produced + 1
-    nominal = nth_occurrence(rule, produced)
+    planned = nth_occurrence(rule, produced)
   }
   return Ok(state)
 }
@@ -305,7 +305,8 @@ function occurrences_between(rule: RecurrenceRule, from: CalendarDate, to: Calen
   if !is_valid_date(from) || !is_valid_date(to) {
     return Err(DateError { message: "bad range" })
   }
-  return walk<List<CalendarDate>>(rule, to, [], fn(result: List<CalendarDate>, date: CalendarDate) -> Step<List<CalendarDate>> {
+  const none: List<CalendarDate> = []
+  return walk<List<CalendarDate>>(rule, to, none, fn(result: List<CalendarDate>, date: CalendarDate) -> Step<List<CalendarDate>> {
     if compare_dates(date, from) >= 0 && compare_dates(date, to) <= 0 {
       return Step<List<CalendarDate>> { state: list_push<CalendarDate>(result, date), more: true }
     }
@@ -317,7 +318,8 @@ function next_occurrence(rule: RecurrenceRule, after: CalendarDate) -> Result<Op
   if !is_valid_date(after) {
     return Err(DateError { message: "bad date" })
   }
-  return walk<Option<CalendarDate>>(rule, CalendarDate { year: max_year(), month: 12, day: 31 }, None, fn(found: Option<CalendarDate>, date: CalendarDate) -> Step<Option<CalendarDate>> {
+  const nothing: Option<CalendarDate> = None
+  return walk<Option<CalendarDate>>(rule, CalendarDate { year: max_year(), month: 12, day: 31 }, nothing, fn(found: Option<CalendarDate>, date: CalendarDate) -> Step<Option<CalendarDate>> {
     if compare_dates(date, after) > 0 {
       return Step<Option<CalendarDate>> { state: Some(date), more: false }
     }
