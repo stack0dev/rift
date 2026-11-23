@@ -77,22 +77,21 @@ impl Twins {
 
     /// Syncs both copies and compares them. Returns what the sync in place did.
     fn sync(&mut self, what: &str) -> SyncStats {
-        match self.try_sync(None) {
+        match self.try_sync() {
             Ok(did) => did,
             Err(e) => panic!("{what}: {e}"),
         }
     }
 
-    /// `sync`, with the difference as an error. With `sample`, the tools are asked
-    /// about that many definitions only.
-    fn try_sync(&mut self, sample: Option<usize>) -> Result<SyncStats, String> {
+    /// `sync`, with the difference as an error.
+    fn try_sync(&mut self) -> Result<SyncStats, String> {
         let before = self.p[0].sync_stats();
         let a = self.p[0].sync()?;
         let b = self.p[1].sync_by_rebuild()?;
         if a != b {
             return Err(format!("whether anything changed: {a} against {b}"));
         }
-        self.check(sample)?;
+        self.check()?;
         let after = self.p[0].sync_stats();
         Ok(SyncStats {
             rebuilds: after.rebuilds - before.rebuilds,
@@ -104,14 +103,14 @@ impl Twins {
     }
 
     fn compare(&mut self, what: &str) {
-        if let Err(e) = self.check(None) {
+        if let Err(e) = self.check() {
             panic!("{what}: {e}");
         }
     }
 
     /// The first difference between the two copies, and between the first and a
     /// workspace built now from its files on disk.
-    fn check(&mut self, sample: Option<usize>) -> Result<(), String> {
+    fn check(&mut self) -> Result<(), String> {
         let (a, b) = self.p.split_at_mut(1);
         let (a, b) = (&mut a[0], &mut b[0]);
         if let Some(d) = a.differs_from_rebuild()? {
@@ -147,20 +146,31 @@ impl Twins {
                 ));
             }
         }
-        // `rift_diagnostics` answers from the diagnostics compared above. It is not
-        // asked here: a repair that suggests a name can name another of several names
-        // that are as close (see `Workspace::differs_from`).
-        let mut asked = vec![("rift_search", r#"{"limit":100000}"#.to_string())];
+        let all = r#"{"limit":100000}"#;
+        let mut asked = vec![
+            ("rift_diagnostics", all.to_string()),
+            ("rift_search", all.to_string()),
+            ("rift_status", "{}".to_string()),
+            ("rift_stops", all.to_string()),
+            (
+                "rift_stops",
+                r#"{"limit":100000,"prelude":true}"#.to_string(),
+            ),
+            ("rift_migrations", "{}".to_string()),
+        ];
         for (path, _) in &files {
             asked.push(("rift_read", format!(r#"{{"file":"{path}"}}"#)));
         }
-        for name in now.iter().take(sample.unwrap_or(usize::MAX)) {
+        for name in &now {
             asked.push(("rift_read", format!(r#"{{"symbols":["{name}"]}}"#)));
             asked.push(("rift_context", format!(r#"{{"symbol":"{name}"}}"#)));
             asked.push(("rift_references", format!(r#"{{"symbol":"{name}"}}"#)));
         }
         for (name, args) in asked {
-            let (x, y) = (tool(a, name, &args), tool(b, name, &args));
+            // `rift_status` has the project's folder, which is another for each copy.
+            let (ra, rb) = (a.root.display().to_string(), b.root.display().to_string());
+            let x = tool(a, name, &args).replace(&ra, "");
+            let y = tool(b, name, &args).replace(&rb, "");
             if x != y {
                 return Err(format!("{name} {args}: {x} against {y}"));
             }
@@ -1140,17 +1150,32 @@ struct Draft {
     defs: Vec<String>,
     /// Whether the file is on disk.
     there: bool,
+    /// Whether its lines end with a carriage return and a line feed.
+    crlf: bool,
+    /// Whether it has a `proved` line, which makes each open site a diagnostic.
+    proved: bool,
+    /// Whether its last line has no end.
+    ragged: bool,
 }
 
 impl Draft {
     fn text(&self) -> String {
         let mut text = format!("module {}\n", self.module);
+        if self.proved {
+            text.push_str("proved\n");
+        }
         for i in &self.imports {
             text.push_str(&format!("import {i}\n"));
         }
         text.push('\n');
         for d in &self.defs {
             text.push_str(d);
+        }
+        if self.ragged {
+            text.truncate(text.trim_end_matches('\n').len());
+        }
+        if self.crlf {
+            text = text.replace('\n', "\r\n");
         }
         text
     }
@@ -1160,6 +1185,8 @@ impl Draft {
 struct Model {
     files: Vec<Draft>,
     start: Vec<Draft>,
+    /// The files as they were after each save, to go back to.
+    history: Vec<Vec<Draft>>,
     /// Definitions that were removed, to add again.
     spare: Vec<String>,
     /// The number for the next new name.
@@ -1185,6 +1212,9 @@ impl Model {
                 imports: MODULES.iter().copied().filter(|m| *m != module).collect(),
                 defs: Vec::new(),
                 there: true,
+                crlf: false,
+                proved: module == "mc",
+                ragged: false,
             })
             .collect();
         // Functions made so far, to call: the name and the module.
@@ -1203,7 +1233,7 @@ impl Model {
             };
             let n = next;
             next += 1;
-            let def = match pick(&mut rng, 6) {
+            let def = match pick(&mut rng, 17) {
                 0 => {
                     types.push((format!("T{n}"), module));
                     union_def(n)
@@ -1215,6 +1245,47 @@ impl Model {
                 }
                 2 if !functions.is_empty() => {
                     law_def(n, &named(&functions[pick(&mut rng, functions.len())]))
+                }
+                3 | 4 => {
+                    functions.push((format!("f{n}"), module));
+                    divider_def(n, pick(&mut rng, 3) == 0)
+                }
+                5 | 6 if !functions.is_empty() => {
+                    let callee = named(&functions[pick(&mut rng, functions.len())]);
+                    functions.push((format!("f{n}"), module));
+                    stopper_def(n, &callee, pick(&mut rng, 2))
+                }
+                7 if !functions.is_empty() => {
+                    small_law_def(n, &named(&functions[pick(&mut rng, functions.len())]))
+                }
+                8 if functions.iter().any(|f| f.1 == module) => {
+                    let own: Vec<&(String, &str)> =
+                        functions.iter().filter(|f| f.1 == module).collect();
+                    let newer = own[pick(&mut rng, own.len())].0.clone();
+                    functions.push((format!("f{n}"), module));
+                    old_def(n, &newer)
+                }
+                9 if !functions.is_empty() => {
+                    let callee = named(&functions[pick(&mut rng, functions.len())]);
+                    functions.push((format!("f{n}"), module));
+                    ensures_def(n, &callee)
+                }
+                10 if !functions.is_empty() => {
+                    let callee = named(&functions[pick(&mut rng, functions.len())]);
+                    functions.push((format!("f{n}"), module));
+                    missing_def(n, &callee)
+                }
+                11 if !functions.is_empty() => {
+                    let callee = named(&functions[pick(&mut rng, functions.len())]);
+                    functions.push((format!("f{n}"), module));
+                    contract_def(n, &callee)
+                }
+                12 if !types.is_empty() => {
+                    passer_def(n, &named(&types[pick(&mut rng, types.len())]))
+                }
+                13 if !types.is_empty() => {
+                    let t = format!("{}x", named(&types[pick(&mut rng, types.len())]));
+                    passer_def(n, &t)
                 }
                 _ => {
                     let callee = (!functions.is_empty() && pick(&mut rng, 4) > 0)
@@ -1228,6 +1299,7 @@ impl Model {
         Model {
             start: files.clone(),
             files,
+            history: Vec::new(),
             spare: Vec::new(),
             next,
             rng,
@@ -1237,7 +1309,7 @@ impl Model {
     /// Changes the model once and says how.
     fn change(&mut self) -> String {
         let f = pick(&mut self.rng, self.files.len());
-        let kind = pick(&mut self.rng, 40);
+        let kind = pick(&mut self.rng, 54);
         let path = self.files[f].path.clone();
         if !self.files[f].there {
             self.files[f].there = true;
@@ -1369,6 +1441,53 @@ impl Model {
                 def.insert_str(0, "/// What it is.\n");
                 "a line of documentation added"
             }
+            39 | 40 => {
+                self.files[f].crlf = !self.files[f].crlf;
+                "the ends of its lines changed"
+            }
+            41 | 42 => match self.history.len() {
+                0 => "nothing",
+                n => {
+                    self.files = self.history[pick(rng, n)].clone();
+                    "every file as it was after an earlier save"
+                }
+            },
+            43 => {
+                swap(
+                    def,
+                    "\n{\n  return 10 / a",
+                    "\nrequires a != 0\n{\n  return 10 / a",
+                );
+                "a `requires` added or removed"
+            }
+            44 => {
+                swap(def, "ensures result > a\n", "ensures result >= a\n");
+                "an `ensures` changed"
+            }
+            45 | 46 => {
+                swap(def, "(0) == 1\n", "(1) == 1\n");
+                "the argument of an example changed"
+            }
+            47 => {
+                swap(def, "10 / a", "20 / a");
+                "a division changed"
+            }
+            48 => {
+                swap(def, "\nreplaced_by ", "\n// replaced_by ");
+                "a `replaced_by` added or removed"
+            }
+            49 => {
+                swap(def, "function f", "type f");
+                "a function made a type or a type a function"
+            }
+            50 => {
+                self.files[f].proved = !self.files[f].proved;
+                "a `proved` line added or removed"
+            }
+            51 => {
+                self.files[f].ragged = !self.files[f].ragged;
+                "the end of the last line added or removed"
+            }
             _ => "the same text saved again",
         };
         format!("{path}: {did} (definition {d})")
@@ -1389,6 +1508,53 @@ fn law_def(n: usize, callee: &str) -> String {
     format!(
         "law l{n}(a: I64)\nrequires a > -100 && a < 100\n{{\n  return {callee}(a) == {callee}(a)\n}}\n\n"
     )
+}
+
+/// A function that stops when it is called with 0.
+fn divider_def(n: usize, requires: bool) -> String {
+    let requires = if requires { "requires a != 0\n" } else { "" };
+    format!("function f{n}(a: I64) -> I64\n{requires}{{\n  return 10 / a\n}}\n\n")
+}
+
+/// A function with an example that stops inside `callee` when that one divides by its
+/// argument.
+fn stopper_def(n: usize, callee: &str, argument: usize) -> String {
+    format!(
+        "function f{n}(a: I64) -> I64\nexample f{n}({argument}) == 1\n{{\n  return {callee}(a) + 1\n}}\n\n"
+    )
+}
+
+/// A law whose cases include 0.
+fn small_law_def(n: usize, callee: &str) -> String {
+    format!(
+        "law l{n}(a: I64)\nrequires a > -3 && a < 3\n{{\n  return {callee}(a) == {callee}(a)\n}}\n\n"
+    )
+}
+
+/// An old version of `newer`, a function of its module.
+fn old_def(n: usize, newer: &str) -> String {
+    format!("function f{n}(a: I64) -> I64\nreplaced_by {newer}\n{{\n  return a\n}}\n\n")
+}
+
+fn ensures_def(n: usize, callee: &str) -> String {
+    format!(
+        "function f{n}(a: I64) -> I64\nensures result > a\n{{\n  return {callee}(a) + 1\n}}\n\n"
+    )
+}
+
+/// A function whose `requires` calls `callee`.
+fn contract_def(n: usize, callee: &str) -> String {
+    format!("function f{n}(a: I64) -> I64\nrequires {callee}(a) > 0\n{{\n  return a\n}}\n\n")
+}
+
+/// A function that takes and returns a type of the project.
+fn passer_def(n: usize, t: &str) -> String {
+    format!("function g{n}(t: {t}) -> {t}\n{{\n  return t\n}}\n\n")
+}
+
+/// A function that calls a name close to `callee`, which may be in another module.
+fn missing_def(n: usize, callee: &str) -> String {
+    format!("function f{n}(a: I64) -> I64\n{{\n  return {callee}x(a)\n}}\n\n")
 }
 
 fn function_def(n: usize, callee: Option<&str>, times: usize) -> String {
@@ -1439,7 +1605,8 @@ fn sequence(seed: u64) -> Result<SyncStats, String> {
             }
             on_disk[i] = now;
         }
-        match t.try_sync(Some(3)) {
+        model.history.push(model.files.clone());
+        match t.try_sync() {
             Ok(did) => {
                 total.rebuilds += did.rebuilds;
                 total.in_place += did.in_place;

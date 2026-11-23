@@ -2771,10 +2771,10 @@ impl Workspace {
 impl Workspace {
     /// The first difference between what this workspace and `other` answer, or `None`
     /// when they answer the same: the files and the text of every definition, which
-    /// definition owns each name, the diagnostics (but for the repairs that suggest a
-    /// name), the results of examples and laws, the sites with their verdicts, who
-    /// names whom, and the program hash. Ids are not compared: a definition is the one
-    /// at its place in its file.
+    /// definition owns each name, the diagnostics with their notes and repairs, the
+    /// results of examples and laws, the sites with their verdicts, who names whom,
+    /// and the program hash. Ids are not compared: a definition is the one at its
+    /// place in its file.
     ///
     /// `Project::sync` compares the workspace it changed in place with one built from
     /// the same texts (plan 106), and the tests of that do too.
@@ -2787,7 +2787,7 @@ impl Workspace {
                 other.files.len()
             ));
         }
-        let (mine, theirs) = (self.places(), other.places());
+        let (mine, theirs) = (self.ranks(), other.ranks());
         for (a, b) in self.files.iter().zip(&other.files) {
             let path = &a.path;
             if a.path != b.path {
@@ -2840,24 +2840,17 @@ impl Workspace {
                 if ux != uy {
                     return differ("named by", &ux, &uy);
                 }
+                let (ix, iy) = (self.iface_ranked(x, &mine), other.iface_ranked(y, &theirs));
+                if ix != iy {
+                    return differ("resolved signature", &ix, &iy);
+                }
+                let (dx, dy) = (deps_ranked(ex, &mine), deps_ranked(ey, &theirs));
+                if dx != dy {
+                    return differ("what its check read", &dx, &dy);
+                }
             }
         }
-        // `replace_name` repairs are left out, for two faults of the checker that plan
-        // 106 found and did not change. The repair names the closest name, and of
-        // several that are as close the one the checker meets first in a `HashMap` of
-        // the module's names (`check::suggest`): that order differs between two maps
-        // with the same names, also between two builds of one text. And a lookup in
-        // another module (`m.name`) does not record that its repair read the names of
-        // `m`, so the repair stays as it is when the name it suggests is removed
-        // (`tests/sync.rs` has the case, ignored).
-        let comparable = |ws: &Workspace| {
-            let mut all = ws.diagnostics();
-            for d in &mut all {
-                d.repairs.retain(|r| r.kind != "replace_name");
-            }
-            all
-        };
-        let (da, db) = (comparable(self), comparable(other));
+        let (da, db) = (self.diagnostics(), other.diagnostics());
         if da != db {
             let first = da.iter().zip(&db).position(|(a, b)| a != b);
             let at = first.unwrap_or(da.len().min(db.len()));
@@ -2867,6 +2860,18 @@ impl Workspace {
                 db.len(),
                 da.get(at),
                 db.get(at)
+            ));
+        }
+        let (ta, tb) = (self.tables_ranked(&mine), other.tables_ranked(&theirs));
+        if ta != tb {
+            let (a, b) = (format!("{ta:#?}"), format!("{tb:#?}"));
+            let odd = a.lines().zip(b.lines()).position(|(a, b)| a != b);
+            let from = odd.unwrap_or(0).saturating_sub(12);
+            let part = |t: &str| t.lines().skip(from).take(24).collect::<Vec<_>>().join("\n");
+            return Some(format!(
+                "the tables of who waits for what:\n{}\nagainst\n{}",
+                part(&a),
+                part(&b)
             ));
         }
         let counts = |ws: &Workspace| (ws.error_count(), ws.example_counts(), ws.law_counts());
@@ -2883,15 +2888,86 @@ impl Workspace {
         None
     }
 
-    /// The file and the place in it of every live definition.
-    fn places(&self) -> HashMap<SymbolId, (FileId, usize)> {
-        let mut out = HashMap::new();
-        for (fi, f) in self.files.iter().enumerate() {
-            for (pos, &id) in f.chunks.iter().enumerate() {
-                out.insert(id, (fi as FileId, pos));
+    /// The place of every live definition in program order, counted from 0. Two
+    /// workspaces with the same texts give a definition the same rank, whatever its id.
+    fn ranks(&self) -> Ranks {
+        let ids = self.files.iter().flat_map(|f| f.chunks.iter().copied());
+        ids.enumerate().map(|(n, id)| (id, n as u32)).collect()
+    }
+
+    /// The resolved signature of a definition with ranks for ids.
+    fn iface_ranked(&self, id: SymbolId, ranks: &Ranks) -> Option<Iface> {
+        let mut iface = self.ifaces[id as usize].clone()?;
+        match &mut iface {
+            Iface::Nominal { inner } => rank_type(inner, ranks),
+            Iface::Record { fields, .. } => {
+                fields.iter_mut().for_each(|f| rank_type(&mut f.1, ranks))
+            }
+            Iface::Union { variants, .. } => {
+                let types = variants.iter_mut().flat_map(|v| v.1.iter_mut());
+                types.for_each(|t| rank_type(t, ranks));
+            }
+            Iface::Function(sig) | Iface::Law(sig) => {
+                sig.params
+                    .iter_mut()
+                    .for_each(|p| rank_type(&mut p.1, ranks));
+                rank_type(&mut sig.ret, ranks);
+                sig.replaced_by = sig.replaced_by.map(|r| rank_of(r, ranks));
             }
         }
-        out
+        Some(iface)
+    }
+
+    /// The tables the edit functions keep to know what to check again, with ranks for
+    /// ids: who claims each name, who waits for a name that is missing, who searched
+    /// the names of a module, who has a diagnostic, and who depends on whom.
+    fn tables_ranked(&self, ranks: &Ranks) -> impl PartialEq + std::fmt::Debug + use<> {
+        use std::collections::BTreeMap;
+        let set = |ids: &mut dyn Iterator<Item = SymbolId>| -> BTreeSet<u32> {
+            ids.map(|id| rank_of(id, ranks)).collect()
+        };
+        let by_name =
+            |table: &HashMap<NameKey, BTreeSet<SymbolId>>| -> BTreeMap<NameKey, BTreeSet<u32>> {
+                let entries = table.iter().filter(|(_, ids)| !ids.is_empty());
+                entries
+                    .map(|(k, ids)| (k.clone(), set(&mut ids.iter().copied())))
+                    .collect()
+            };
+        let by_module =
+            |table: &HashMap<ModuleId, BTreeSet<SymbolId>>| -> BTreeMap<ModuleId, BTreeSet<u32>> {
+                let entries = table.iter().filter(|(_, ids)| !ids.is_empty());
+                entries
+                    .map(|(k, ids)| (*k, set(&mut ids.iter().copied())))
+                    .collect()
+            };
+        // Who depends on a definition that is gone does not count: its slot is only
+        // read again if `revive_def` fills it.
+        let dependents = |table: &[BTreeSet<SymbolId>]| -> BTreeMap<u32, BTreeSet<u32>> {
+            let live = table
+                .iter()
+                .enumerate()
+                .filter(|(id, users)| ranks.contains_key(&(*id as SymbolId)) && !users.is_empty());
+            live.map(|(id, users)| (ranks[&(id as SymbolId)], set(&mut users.iter().copied())))
+                .collect()
+        };
+        let claims: BTreeMap<NameKey, BTreeSet<u32>> = (self.claims.iter())
+            .map(|(k, ids)| (k.clone(), set(&mut ids.iter().copied())))
+            .collect();
+        let anywhere: BTreeMap<Box<str>, BTreeSet<u32>> = (self.anywhere_body.iter())
+            .filter(|(_, ids)| !ids.is_empty())
+            .map(|(k, ids)| (k.clone(), set(&mut ids.iter().copied())))
+            .collect();
+        (
+            claims,
+            by_name(&self.missing_iface),
+            by_name(&self.missing_body),
+            anywhere,
+            by_module(&self.name_sets_iface),
+            by_module(&self.name_sets_body),
+            set(&mut self.with_diags.iter().copied()),
+            dependents(&self.iface_dependents),
+            dependents(&self.body_dependents),
+        )
     }
 
     /// Whether a lookup of the definition's name finds this definition.
@@ -2902,11 +2978,7 @@ impl Workspace {
     }
 
     /// Every place that names a definition, each by the place of its holder.
-    fn users_shown(
-        &self,
-        id: SymbolId,
-        places: &HashMap<SymbolId, (FileId, usize)>,
-    ) -> Vec<(Option<(FileId, usize)>, Span)> {
+    fn users_shown(&self, id: SymbolId, places: &Ranks) -> Vec<(Option<u32>, Span)> {
         let mut out: Vec<_> = self
             .references_to(id)
             .into_iter()
@@ -2915,6 +2987,48 @@ impl Workspace {
         out.sort_by_key(|(place, span)| (*place, span.start, span.end));
         out
     }
+}
+
+/// The rank of each live definition; see `Workspace::ranks`.
+type Ranks = HashMap<SymbolId, u32>;
+
+/// The rank of a definition, or the highest number for one that is gone.
+fn rank_of(id: SymbolId, ranks: &Ranks) -> u32 {
+    ranks.get(&id).copied().unwrap_or(u32::MAX)
+}
+
+/// Puts the rank of each definition a type names in the place of its id.
+fn rank_type(t: &mut Ty, ranks: &Ranks) {
+    match t {
+        Ty::Named(id, args) => {
+            *id = rank_of(*id, ranks);
+            args.iter_mut().for_each(|a| rank_type(a, ranks));
+        }
+        Ty::Option(x) | Ty::List(x) | Ty::Task(x) | Ty::Channel(x) => rank_type(x, ranks),
+        Ty::Result(a, b) | Ty::Map(a, b) => {
+            rank_type(a, ranks);
+            rank_type(b, ranks);
+        }
+        Ty::Fn(f) => {
+            f.params.iter_mut().for_each(|p| rank_type(p, ranks));
+            rank_type(&mut f.ret, ranks);
+        }
+        Ty::Unit | Ty::Bool | Ty::Text | Ty::Bytes | Ty::F64 | Ty::Int(_) => {}
+        Ty::Listener | Ty::Conn | Ty::Param(_) | Ty::Error => {}
+    }
+}
+
+/// What the checks of a definition's signature and body read, with ranks for ids.
+fn deps_ranked(e: &DefEntry, ranks: &Ranks) -> (Deps, Deps) {
+    let ranked = |deps: &Deps| {
+        let mut deps = deps.clone();
+        deps.syms
+            .iter_mut()
+            .for_each(|id| *id = rank_of(*id, ranks));
+        deps.syms.sort_unstable();
+        deps
+    };
+    (ranked(&e.iface_deps), ranked(&e.body_deps))
 }
 
 /// What to delete to remove an import statement: its whole line, with one line break,
