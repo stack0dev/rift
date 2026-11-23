@@ -696,6 +696,10 @@ impl<'a> Resolver<'a> {
                     Some(id) => self.found(name, id),
                     None => {
                         self.deps.missing.push((mid, name.text.clone()));
+                        // The repair names the closest name of that module, so the
+                        // store checks this definition again when a name is added,
+                        // removed, or changes kind there, as for its own module.
+                        self.deps.name_sets.push(mid);
                         let items = modules.items[mid as usize].keys().map(|k| &**k);
                         let mut d = Diag::error(
                             "NAM001",

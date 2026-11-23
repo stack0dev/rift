@@ -729,14 +729,17 @@ impl Workspace {
         for &c in &claimants {
             self.note_diags(c);
         }
-        // A suggestion reads which names exist, so a name appearing or disappearing
-        // wakes the definitions that searched this module. A new winner among
-        // duplicates leaves the set of names unchanged, so it wakes none of them.
-        if prev.is_some() != winner.is_some() {
+        // A suggestion reads which names exist and of which kind each is (a type is
+        // suggested only for a type), so a name appearing or disappearing wakes the
+        // definitions that searched this module, and so does a new owner among
+        // definitions with one name: it can be of another kind.
+        if prev != winner {
             self.wake_name_sets(key.0, resolve, check);
-            if let Some(waiting) = self.anywhere_body.get(&key.1) {
-                check.extend(waiting);
-            }
+        }
+        if prev.is_some() != winner.is_some()
+            && let Some(waiting) = self.anywhere_body.get(&key.1)
+        {
+            check.extend(waiting);
         }
         if prev == winner {
             return;

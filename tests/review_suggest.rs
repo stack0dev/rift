@@ -237,3 +237,46 @@ fn a_suggestion_follows_the_kind_of_the_definition_that_owns_a_name() {
     ws.insert_def(file, 0, format!("{union}\n"));
     same_as_cold(&ws, "the type before the function");
 }
+
+/// What the dependency of plan 112 costs. A definition with a failed lookup in another
+/// module is checked again when a name is added to that module, removed from it, or
+/// changes kind there, and at no other edit. With 10,000 such definitions, a definition
+/// added to the module checks 10,001 bodies; an edit of a body there checks one, and
+/// so does a definition added to a module nothing failed to look a name up in.
+#[test]
+fn a_failed_lookup_in_another_module_is_checked_again_only_when_its_names_change() {
+    let util = "module util\n\nfunction double(n: I64) -> I64\n{\n  return n * 2\n}\n";
+    let mut users = String::from("module users\nimport util\n\n");
+    for i in 0..10_000 {
+        users.push_str(&format!(
+            "function user_{i}() -> I64\n{{\n  return util.missing_{i}(1)\n}}\n\n"
+        ));
+    }
+    let quiet = "module quiet\n\nfunction one() -> I64\n{\n  return 1\n}\n";
+    let mut ws = build(&[
+        ("quiet.rift", quiet),
+        ("users.rift", &users),
+        ("util.rift", util),
+    ]);
+    let added = "function triple(n: I64) -> I64\n{\n  return n * 3\n}\n";
+    let file = ws.file_id("util.rift").unwrap();
+    let start = std::time::Instant::now();
+    let (id, stats) = ws.add_def(file, added.to_string());
+    eprintln!(
+        "a definition added to a module with 10,000 failed lookups into it: {:?}",
+        start.elapsed()
+    );
+    assert_eq!((stats.bodies_checked, stats.ifaces_resolved), (10_001, 1));
+    let stats = ws.replace_def(id, added.replace("n * 3", "3 * n"));
+    assert_eq!((stats.bodies_checked, stats.ifaces_resolved), (1, 1));
+    let start = std::time::Instant::now();
+    let stats = ws.remove_def(id);
+    eprintln!("the definition removed again: {:?}", start.elapsed());
+    assert_eq!(stats.bodies_checked, 10_000);
+    let file = ws.file_id("quiet.rift").unwrap();
+    let (_, stats) = ws.add_def(file, added.to_string());
+    assert_eq!((stats.bodies_checked, stats.ifaces_resolved), (1, 1));
+    let file = ws.file_id("users.rift").unwrap();
+    let (_, stats) = ws.add_def(file, added.to_string());
+    assert_eq!((stats.bodies_checked, stats.ifaces_resolved), (1, 1));
+}
