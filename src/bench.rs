@@ -496,6 +496,16 @@ fn diagnostics_after_a_save(
     Ok((took, errors))
 }
 
+/// How the syncs of the project took the saves: in place or by a rebuild, and what the
+/// syncs in place checked again.
+fn in_place_line(project: &crate::project::Project) -> String {
+    let did = project.sync_stats();
+    format!(
+        "  ({} syncs in place changed {} definitions and checked {} bodies and {} signatures again; {} syncs rebuilt)\n",
+        did.in_place, did.definitions, did.bodies, did.signatures, did.rebuilds
+    )
+}
+
 /// How long it takes to read one file and cut it into definitions: the least a save of
 /// that file can cost.
 fn read_and_split(path: &std::path::Path, times: usize) -> Result<Series, String> {
@@ -560,6 +570,14 @@ fn saves_in_many_files(
         let start = Instant::now();
         ok &= !project.sync()?;
         idle.times.push(start.elapsed());
+    }
+    // The request alone: on a project of this size most of it is the search for
+    // imports that are not used, which looks at every definition.
+    let mut asked = Series::new();
+    for _ in 0..saves {
+        let (took, errors) = diagnostics_after_a_save(&mut project)?;
+        asked.times.push(took);
+        ok &= errors == 0;
     }
 
     let mut body = Series::new();
@@ -657,6 +675,7 @@ fn saves_in_many_files(
         names.len()
     );
     out.push_str(&idle.times_line("sync, nothing changed"));
+    out.push_str(&asked.times_line("rift_diagnostics alone"));
     out.push_str(&body.times_line("body change"));
     out.push_str(&signature.times_line("signature change"));
     out.push_str(&signature_edit.times_line("  same by rift_edit"));
@@ -664,6 +683,9 @@ fn saves_in_many_files(
     out.push_str(&removed.times_line("definition removed"));
     out.push_str(&many.times_line(&format!("{at_once} files at once")));
     out.push_str(&split.times_line("read + split one file"));
+    out.push_str(&in_place_line(&project));
+    // Every save here is of a kind that is taken in place.
+    ok &= project.sync_stats().rebuilds == 0;
     drop(project);
     Ok((out, ok))
 }
@@ -705,6 +727,8 @@ fn saves_in_one_file(defs: usize, saves: usize, threads: usize) -> Result<(Strin
     );
     out.push_str(&body.times_line("body change"));
     out.push_str(&split.times_line("read + split the file"));
+    out.push_str(&in_place_line(&project));
+    ok &= project.sync_stats().rebuilds == 0;
     drop(project);
     Ok((out, ok))
 }
