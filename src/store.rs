@@ -2418,6 +2418,9 @@ impl Workspace {
             let e = self.defs[id as usize].as_mut().expect("checked above");
             e.results = results;
             e.results_before = before;
+            // A failed example is a diagnostic; `run_examples` indexes only the
+            // definitions whose results it changes, and these it may keep.
+            self.index_diags(id);
         }
     }
 
@@ -2622,6 +2625,9 @@ impl Workspace {
             if let Some(e) = self.defs[id as usize].as_mut() {
                 e.stops = kept;
             }
+            // A site that stops every run is a diagnostic; `prove_stops` indexes only
+            // the definitions whose sites it changes, and these it may keep.
+            self.index_diags(id);
         }
     }
 
