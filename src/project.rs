@@ -27,7 +27,7 @@ use crate::json::{self, Json};
 use crate::lexer::Fnv;
 use crate::parser::{parse_def, split_file};
 use crate::span::{Span, count_newlines, offset_of};
-use crate::store::{FileId, Located, LocatedEdit, PRELUDE_PATH, Workspace};
+use crate::store::{EditStats, FileId, Located, LocatedEdit, PRELUDE_PATH, Workspace};
 use crate::wal;
 
 /// Resolves `rel` inside `root`. Refuses absolute paths, `..`, hidden names (unless
@@ -353,6 +353,24 @@ pub struct Project {
     /// could not be undone for certain. Nothing is written after that; the project must
     /// be opened again, and recovery settles the outcome.
     poisoned: std::cell::RefCell<Option<String>>,
+    /// What the syncs of this project did; see `SyncStats`.
+    synced: SyncStats,
+}
+
+/// What the syncs of a project that found a change on disk did, counted since the
+/// project was opened. The tests of plan 106 and the benchmark read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SyncStats {
+    /// Syncs that built the workspace again from every file.
+    pub rebuilds: u64,
+    /// Syncs that changed the workspace in place.
+    pub in_place: u64,
+    /// Definitions those added, replaced, moved, or removed.
+    pub definitions: u64,
+    /// Signatures those resolved again and bodies they checked again, as the edit
+    /// functions count them (`EditStats`).
+    pub signatures: u64,
+    pub bodies: u64,
 }
 
 /// Records bigger than this together cause a checkpoint at the end of a commit.
@@ -542,6 +560,7 @@ impl Project {
             unplaced: BTreeSet::new(),
             journal_behind: false,
             poisoned: std::cell::RefCell::new(None),
+            synced: SyncStats::default(),
         };
         p.recover()?;
         let saved = p.read_state();
@@ -949,6 +968,16 @@ impl Project {
             if !self.unplaced.is_empty() {
                 let only = self.unplaced.clone();
                 let kept = self.place_from_log(&records, &only)?;
+                // Rift wrote these files, so their stamps are known, as after a
+                // commit: a sync does not take them for a change made outside Rift.
+                for rel in &only {
+                    let meta = (self.dir.parent_of(rel, false))
+                        .and_then(|(dir, name)| dir.open_regular(name, false, false))
+                        .and_then(|f| f.metadata());
+                    if let Ok(meta) = meta {
+                        self.disk.insert(rel.clone(), Stamp::of(&meta));
+                    }
+                }
                 self.unplaced.clear();
                 self.journal_kept(kept)?;
             }
@@ -1163,7 +1192,23 @@ impl Project {
     }
 
     /// Picks up edits made outside Rift. Returns true when anything changed.
+    ///
+    /// A save that changes definitions inside files the project already has is taken
+    /// in place: only the changed files are read, and only the changed definitions and
+    /// what depends on them are checked again (`disk_change` says which saves these
+    /// are). Every other change builds the workspace again from the disk (`reload`).
     pub fn sync(&mut self) -> Result<bool, String> {
+        self.sync_with(true)
+    }
+
+    /// `sync` as it was before plan 106: whatever changed, the workspace is built again
+    /// from the disk. The tests compare `sync` with it.
+    #[doc(hidden)]
+    pub fn sync_by_rebuild(&mut self) -> Result<bool, String> {
+        self.sync_with(false)
+    }
+
+    fn sync_with(&mut self, in_place: bool) -> Result<bool, String> {
         let scanned = scan(&self.root)?;
         let same = scanned.len() == self.disk.len()
             && scanned
@@ -1174,7 +1219,11 @@ impl Project {
         }
         // Flush earlier commits first. A crash later then cannot bring their text back
         // over the change made outside Rift.
+        let places = !self.unplaced.is_empty();
         self.checkpoint()?;
+        // A checkpoint that put a committed file in place changed that file's stamp,
+        // so the stamps are taken again, after it, as `reload` takes them.
+        let scanned = if places { scan(&self.root)? } else { scanned };
         let mut files: BTreeSet<String> = scanned
             .iter()
             .filter(|(rel, stamp)| self.disk.get(rel) != Some(stamp))
@@ -1187,14 +1236,414 @@ impl Project {
                 .filter(|rel| !live.contains(rel.as_str()))
                 .cloned(),
         );
+        // Reading the changed files changes nothing, so it can come before the journal
+        // entry. A file that cannot be read fails the sync here, with no snapshot used.
+        let change = if in_place {
+            self.disk_change(&scanned)?
+        } else {
+            DiskChange::Rebuild
+        };
         // The snapshot is on the disk before any revision that uses it can be read.
         self.snapshot += 1;
         if let Err(e) = self.journal_disk_change(files.into_iter().collect()) {
             self.snapshot -= 1;
             return Err(e);
         }
-        self.reload()?;
+        match change {
+            DiskChange::Rebuild => {
+                self.reload()?;
+                self.synced.rebuilds += 1;
+            }
+            DiskChange::Edits(edits) => {
+                self.apply_disk_edits(edits, scanned);
+                self.synced.in_place += 1;
+            }
+        }
         Ok(true)
+    }
+
+    /// What the syncs of this project did since it was opened.
+    pub fn sync_stats(&self) -> SyncStats {
+        self.synced
+    }
+
+    /// Decides how `sync` takes in what the scan found, and reads the changed files.
+    ///
+    /// In place (`DiskChange::Edits`), when every file whose stamp changed is a file the
+    /// workspace has, its lines before the first definition are the same, and each
+    /// definition that is new or has a new text parses:
+    ///
+    /// - a definition with the same name and a new text is replaced (`replace_def`);
+    /// - a name only on disk is inserted at its place (`insert_def`);
+    /// - a name only in the workspace is removed (`remove_def`);
+    /// - a definition whose order among the others changed is removed and put back
+    ///   under its id at the new place (`remove_def`, `revive_def`);
+    /// - a stamp that changed over the same text changes nothing in the workspace.
+    ///
+    /// This is right because these are the functions an edit transaction uses: each
+    /// leaves the workspace as a build from the same texts would, whatever the order
+    /// of the calls, and they check again the definition and, when its signature or
+    /// its name changed, what names it. The file is cut by `split_file`, as
+    /// `Workspace::build` cuts it, so both agree on where a definition ends.
+    ///
+    /// By a rebuild (`DiskChange::Rebuild`):
+    ///
+    /// - a file added, removed, or renamed: the set of modules and the order of files
+    ///   decide which definition owns a name, and no edit function changes them;
+    /// - a change in the lines before the first definition (`module`, `proved`,
+    ///   `import`, and comments there): they decide the module of every definition of
+    ///   the file and what its names resolve to. A file made empty is one of these;
+    /// - a changed or new definition that does not parse: its text may hold what the
+    ///   author meant as several definitions, or none, and its name may be missing, so
+    ///   a match by name says little about which definition it was;
+    /// - more changed definitions than `IN_PLACE_LIMIT` allows: the edit functions
+    ///   check one definition after the other, and a build checks them on all threads.
+    fn disk_change(&self, scanned: &[(String, Stamp)]) -> Result<DiskChange, String> {
+        if scanned.len() != self.disk.len() {
+            return Ok(DiskChange::Rebuild);
+        }
+        let mut edits = Vec::new();
+        let mut changes = 0;
+        for (rel, stamp) in scanned {
+            match self.disk.get(rel) {
+                Some(known) if known == stamp => continue,
+                Some(_) => {}
+                None => return Ok(DiskChange::Rebuild),
+            }
+            let Some(file) = self.ws.file_id(rel) else {
+                return Ok(DiskChange::Rebuild);
+            };
+            let text = self
+                .dir
+                .parent_of(rel, false)
+                .and_then(|(dir, name)| dir.read_text(name))
+                .map_err(|e| format!("cannot read {rel}: {e}"))?;
+            let Some(edit) = self.file_edits(file, text) else {
+                return Ok(DiskChange::Rebuild);
+            };
+            changes += edit.changes();
+            if changes > IN_PLACE_LIMIT && changes * IN_PLACE_SHARE > self.ws.definition_count() {
+                return Ok(DiskChange::Rebuild);
+            }
+            edits.push(edit);
+        }
+        Ok(DiskChange::Edits(edits))
+    }
+
+    /// The edits that turn the definitions of `file` into those of `text`, or `None`
+    /// when the change is one `disk_change` leaves to a rebuild.
+    ///
+    /// Definitions are matched first by their text, in order, then by their name. A
+    /// matched definition keeps its id. The longest run of matched definitions that are
+    /// in the same order in both stays where it is; the others move.
+    fn file_edits(&self, file: FileId, text: String) -> Option<FileEdits> {
+        let f = &self.ws.files[file as usize];
+        let split = split_file(&text);
+        if text[split.preamble.clone()] != f.preamble_text {
+            return None;
+        }
+        let new: Vec<&str> = split.defs.iter().map(|r| &text[r.clone()]).collect();
+        let old = &f.chunks;
+        let same = |id: SymbolId, t: &str| self.ws.def_text(id) == t;
+        let shorter = old.len().min(new.len());
+        let mut head = 0;
+        while head < shorter && same(old[head], new[head]) {
+            head += 1;
+        }
+        let mut tail = 0;
+        while tail < shorter - head && same(old[old.len() - 1 - tail], new[new.len() - 1 - tail]) {
+            tail += 1;
+        }
+        let old = &old[head..old.len() - tail];
+        let new = &new[head..new.len() - tail];
+
+        // For each new definition, the old one it continues.
+        let mut from: Vec<Option<usize>> = vec![None; new.len()];
+        let mut taken = vec![false; old.len()];
+        let mut by_text: HashMap<&str, std::collections::VecDeque<usize>> = HashMap::new();
+        for (i, &id) in old.iter().enumerate() {
+            by_text
+                .entry(self.ws.def_text(id))
+                .or_default()
+                .push_back(i);
+        }
+        for (j, t) in new.iter().enumerate() {
+            if let Some(i) = by_text.get_mut(t).and_then(|q| q.pop_front()) {
+                from[j] = Some(i);
+                taken[i] = true;
+            }
+        }
+        let unmatched =
+            from.iter().filter(|m| m.is_none()).count() + taken.iter().filter(|t| !**t).count();
+        if unmatched > IN_PLACE_LIMIT && unmatched * IN_PLACE_SHARE > self.ws.definition_count() {
+            return None;
+        }
+        let mut by_name: HashMap<Box<str>, std::collections::VecDeque<usize>> = HashMap::new();
+        for (i, &id) in old.iter().enumerate() {
+            if !taken[i]
+                && let Some(name) = parse_def(self.ws.def_text(id)).name
+            {
+                by_name.entry(name.text).or_default().push_back(i);
+            }
+        }
+        for (j, t) in new.iter().enumerate() {
+            if from[j].is_some() {
+                continue;
+            }
+            let parsed = parse_def(t);
+            parsed.def.as_ref()?;
+            let name = parsed.name.map(|n| n.text);
+            if let Some(i) = name.and_then(|n| by_name.get_mut(&n)?.pop_front()) {
+                from[j] = Some(i);
+                taken[i] = true;
+            }
+        }
+
+        let pairs: Vec<(usize, usize)> = from
+            .iter()
+            .enumerate()
+            .filter_map(|(j, m)| m.map(|i| (j, i)))
+            .collect();
+        let olds: Vec<usize> = pairs.iter().map(|&(_, i)| i).collect();
+        let mut stays = vec![false; new.len()];
+        for k in longest_rising(&olds) {
+            stays[pairs[k].0] = true;
+        }
+        let middle = new
+            .iter()
+            .enumerate()
+            .map(|(j, t)| match from[j] {
+                None => DiskDef::Added(t.to_string()),
+                Some(i) if !stays[j] => DiskDef::Moved(old[i], t.to_string()),
+                Some(i) if same(old[i], t) => DiskDef::Kept(old[i]),
+                Some(i) => DiskDef::Replaced(old[i], t.to_string()),
+            })
+            .collect();
+        let removed = (0..old.len())
+            .filter(|&i| !taken[i])
+            .map(|i| old[i])
+            .collect();
+        Some(FileEdits {
+            file,
+            hash: hash(&text),
+            tail,
+            middle,
+            removed,
+            text,
+        })
+    }
+
+    /// Changes the workspace in place as `edits` say, then does for the changed part
+    /// what `reload` does for everything: the stamps of the scan, the examples and laws
+    /// that can reach a changed definition, the sites of the changed definitions and of
+    /// what names them, and the revisions of the changed names and files. `run_examples`,
+    /// `prove_stops`, and `refresh_revisions` are the ones an edit transaction calls.
+    ///
+    /// Definitions that are new go in first, then the new texts, then the removals, so
+    /// a function renamed together with its callers is checked once and not once for
+    /// each state between.
+    fn apply_disk_edits(&mut self, mut edits: Vec<FileEdits>, scanned: Vec<(String, Stamp)>) {
+        let check = checks_sync().then(|| self.expectation(&edits));
+        let mut names = Vec::new();
+        let mut done = EditStats::default();
+        let mut count = |s: EditStats| {
+            done.ifaces_resolved += s.ifaces_resolved;
+            done.bodies_checked += s.bodies_checked;
+        };
+        let note = |ws: &Workspace, id: SymbolId, names: &mut Vec<String>| {
+            if ws.headers[id as usize].is_some() {
+                names.push(ws.qualified_name(id));
+            }
+        };
+        // A definition that moves leaves first: `revive_def` fills an empty slot.
+        for e in &edits {
+            for c in &e.middle {
+                if let DiskDef::Moved(id, _) = c {
+                    note(&self.ws, *id, &mut names);
+                    count(self.ws.remove_def(*id));
+                }
+            }
+        }
+        // From the last definition to the first, `at` is the place of the definition
+        // that follows the one in hand; definitions still to be removed lie between.
+        for e in &mut edits {
+            let mut at = self.ws.files[e.file as usize].chunks.len() - e.tail;
+            for c in e.middle.iter_mut().rev() {
+                match c {
+                    DiskDef::Added(text) => {
+                        let (id, s) = self.ws.insert_def(e.file, at, std::mem::take(text));
+                        count(s);
+                        note(&self.ws, id, &mut names);
+                    }
+                    DiskDef::Moved(id, text) => {
+                        count(self.ws.revive_def(*id, e.file, at, std::mem::take(text)));
+                        note(&self.ws, *id, &mut names);
+                    }
+                    DiskDef::Kept(id) | DiskDef::Replaced(id, _) => {
+                        let chunks = &self.ws.files[e.file as usize].chunks;
+                        at = chunks[..at]
+                            .iter()
+                            .rposition(|c| *c == *id)
+                            .expect("a definition that stays is before the one after it");
+                    }
+                }
+            }
+        }
+        for e in &mut edits {
+            for c in &mut e.middle {
+                if let DiskDef::Replaced(id, text) = c {
+                    note(&self.ws, *id, &mut names);
+                    count(self.ws.replace_def(*id, std::mem::take(text)));
+                    note(&self.ws, *id, &mut names);
+                }
+            }
+        }
+        for e in &edits {
+            for &id in &e.removed {
+                note(&self.ws, id, &mut names);
+                count(self.ws.remove_def(id));
+            }
+        }
+        self.synced.definitions += edits.iter().map(|e| e.changes() as u64).sum::<u64>();
+        self.synced.signatures += done.ifaces_resolved as u64;
+        self.synced.bodies += done.bodies_checked as u64;
+        self.ws.run_examples();
+        self.ws.prove_stops();
+        self.disk = scanned.into_iter().collect();
+        names.sort();
+        names.dedup();
+        self.refresh_revisions(names);
+        for e in &edits {
+            let path = &self.ws.files[e.file as usize].path;
+            if self.file_hashes.get(path) != Some(&e.hash) {
+                self.file_hashes.insert(path.clone(), e.hash);
+                self.file_revisions.insert(path.clone(), self.snapshot);
+                self.dirty = true;
+            }
+        }
+        if let Some(expected) = check
+            && let Some(difference) = self.differs_from_expected(expected)
+        {
+            panic!(
+                "a sync in place left the project different from a rebuild of the same files: {difference}"
+            );
+        }
+    }
+
+    /// What a rebuild would make of the project with `edits` applied: every file's
+    /// text, and the revisions and hashes as they are before the edits. Taken before
+    /// the edits are applied, for `differs_from_expected` after.
+    fn expectation(&self, edits: &[FileEdits]) -> Expected {
+        let files = (0..self.ws.files.len() as FileId)
+            .filter(|&f| self.ws.files[f as usize].path != PRELUDE_PATH)
+            .map(|f| {
+                let text = match edits.iter().find(|e| e.file == f) {
+                    Some(e) => e.text.clone(),
+                    None => self.ws.file_text(f),
+                };
+                (self.ws.files[f as usize].path.clone(), text)
+            })
+            .collect();
+        Expected {
+            files,
+            revisions: self.revisions.clone(),
+            def_hashes: self.def_hashes.clone(),
+            file_revisions: self.file_revisions.clone(),
+            file_hashes: self.file_hashes.clone(),
+        }
+    }
+
+    /// Builds a workspace from the texts of `expected`, runs its examples and laws and
+    /// decides its sites, and gives the first difference between it and this project:
+    /// in what the workspace answers (`Workspace::differs_from`), or in the revisions,
+    /// which a rebuild gives to exactly the names and files whose text changed.
+    fn differs_from_expected(&self, expected: Expected) -> Option<String> {
+        let mut fresh = Workspace::build(expected.files, self.threads).0;
+        fresh.deny_open = self.ws.deny_open;
+        fresh.stops_of_prelude = self.ws.stops_of_prelude;
+        fresh.examples_native = self.ws.examples_native;
+        fresh.compile_options = self.ws.compile_options;
+        fresh.run_examples();
+        fresh.prove_stops();
+        if let Some(d) = self.ws.differs_from(&fresh) {
+            return Some(d);
+        }
+        let mut revisions = HashMap::new();
+        let mut def_hashes = HashMap::new();
+        for id in 0..fresh.headers.len() as SymbolId {
+            let Some(h) = &fresh.headers[id as usize] else {
+                continue;
+            };
+            if Some(h.module) == fresh.prelude
+                || fresh.modules.lookup(h.module, &h.name) != Some(id)
+            {
+                continue;
+            }
+            let name = fresh.qualified_name(id);
+            let h = hash(body_of(fresh.def_text(id)));
+            let kept = expected.def_hashes.get(&name) == Some(&h);
+            let revision = match expected.revisions.get(&name) {
+                Some(r) if kept => *r,
+                _ => self.snapshot,
+            };
+            revisions.insert(name.clone(), revision);
+            def_hashes.insert(name, h);
+        }
+        if revisions != self.revisions || def_hashes != self.def_hashes {
+            let mut names: Vec<&String> = revisions.keys().chain(self.revisions.keys()).collect();
+            names.sort();
+            names.dedup();
+            let odd = names.into_iter().find(|n| {
+                revisions.get(*n) != self.revisions.get(*n)
+                    || def_hashes.get(*n) != self.def_hashes.get(*n)
+            });
+            return Some(format!(
+                "the revision of `{}`: {:?} against {:?}",
+                odd.map_or("?", |n| n.as_str()),
+                odd.and_then(|n| self.revisions.get(n)),
+                odd.and_then(|n| revisions.get(n)),
+            ));
+        }
+        for (fid, f) in fresh.files.iter().enumerate() {
+            if f.path == PRELUDE_PATH {
+                continue;
+            }
+            let h = hash(&fresh.file_text(fid as FileId));
+            let revision = if expected.file_hashes.get(&f.path) == Some(&h) {
+                expected.file_revisions.get(&f.path).copied()
+            } else {
+                Some(self.snapshot)
+            };
+            if self.file_hashes.get(&f.path) != Some(&h)
+                || self.file_revisions.get(&f.path).copied() != revision
+            {
+                return Some(format!(
+                    "the revision of the file `{}`: {:?} against {:?}",
+                    f.path,
+                    self.file_revisions.get(&f.path),
+                    revision
+                ));
+            }
+        }
+        None
+    }
+
+    /// The first difference between this project and one built now from the files on
+    /// disk, in what the workspace answers, or `None`. The tests call it after a sync.
+    #[doc(hidden)]
+    pub fn differs_from_rebuild(&self) -> Result<Option<String>, String> {
+        let mut inputs = Vec::new();
+        for (rel, _) in scan(&self.root)? {
+            inputs.push((rel.clone(), self.read_file(&rel, false)?));
+        }
+        let mut fresh = Workspace::build(inputs, self.threads).0;
+        fresh.deny_open = self.ws.deny_open;
+        fresh.stops_of_prelude = self.ws.stops_of_prelude;
+        fresh.examples_native = self.ws.examples_native;
+        fresh.compile_options = self.ws.compile_options;
+        fresh.run_examples();
+        fresh.prove_stops();
+        Ok(self.ws.differs_from(&fresh))
     }
 
     /// Reads a file inside the project, refusing links and special files. Hidden paths
@@ -2237,7 +2686,7 @@ impl Project {
             callers.sort();
             callers.dedup();
             let origin = made.get(&old);
-            out.push(Migration {
+            let migration = Migration {
                 new: self.ws.qualified_name(newer),
                 old_signature: self.signature_text(id),
                 new_signature: self.signature_text(newer),
@@ -2245,10 +2694,14 @@ impl Project {
                 owner: origin.map(|o| o.0.clone()),
                 since: origin.map(|o| o.1),
                 old,
-            });
+            };
+            out.push((id, migration));
         }
-        out.sort_by(|a, b| a.old.cmp(&b.old));
-        out
+        // By name, and old versions with one name (all but the first have `NAM002`) in
+        // program order: an id says only when a definition was added.
+        self.ws.sort_in_program_order(&mut out, |(id, _)| *id);
+        out.sort_by(|a, b| a.1.old.cmp(&b.1.old));
+        out.into_iter().map(|(_, m)| m).collect()
     }
 
     /// Every parameter, variable, and pattern binding name in a function.
@@ -2646,7 +3099,8 @@ impl Project {
     /// Turns the edits of a repair into a transaction. Edits inside a definition become
     /// a `replace`; an edit to `module` or `import` lines rewrites the file.
     pub fn repair_ops(&self, edits: &[LocatedEdit]) -> Result<Vec<Op>, String> {
-        let mut by_file: HashMap<&str, Vec<&LocatedEdit>> = HashMap::new();
+        // By path, so the changes of a repair are in one order whatever a hash gives.
+        let mut by_file: BTreeMap<&str, Vec<&LocatedEdit>> = BTreeMap::new();
         for e in edits {
             by_file.entry(e.at.file.as_str()).or_default().push(e);
         }
@@ -2835,6 +3289,107 @@ fn separated(text: &str) -> String {
 /// rewritten by the transaction has no symbol yet.
 type DraftFile = (String, String, Vec<(Option<SymbolId>, String)>);
 
+/// How `Project::sync` takes in what changed on disk; see `Project::disk_change`.
+enum DiskChange {
+    /// The workspace is built again from every file (`Project::reload`).
+    Rebuild,
+    /// The workspace is changed in place, file by file.
+    Edits(Vec<FileEdits>),
+}
+
+/// A sync in place goes to a rebuild when it would change more definitions than
+/// `IN_PLACE_LIMIT` and more than one in `IN_PLACE_SHARE` of all definitions, the
+/// prelude's included.
+///
+/// Measured on 2026-11-22 on 28 threads with 100,000 definitions: each definition
+/// changed in place adds about 19 microseconds to a sync. A rebuild of 500 files takes
+/// 630 ms, as much as 29,000 changes in place, and a rebuild of one file of 5.3 MB
+/// takes 250 ms, as much as 10,500. One in 16 is 6,250 changes, about 170 ms in the
+/// one file. A rebuild checks on every thread and the edit functions on one, so with
+/// fewer threads a sync in place is ahead for longer.
+const IN_PLACE_LIMIT: usize = 256;
+const IN_PLACE_SHARE: usize = 16;
+
+/// What one file changed by a save outside Rift needs.
+struct FileEdits {
+    file: FileId,
+    /// The hash of the file's new text.
+    hash: u64,
+    /// How many definitions at the end of the file are as they were. Those at the
+    /// start that are as they were are not listed either.
+    tail: usize,
+    /// The definitions between those, as the disk has them now, in order.
+    middle: Vec<DiskDef>,
+    /// Definitions the file no longer has.
+    removed: Vec<SymbolId>,
+    /// The file's new text, for the comparison with a rebuild.
+    text: String,
+}
+
+impl FileEdits {
+    /// How many definitions the edits add, change, move, or remove.
+    fn changes(&self) -> usize {
+        let kept = |d: &&DiskDef| matches!(d, DiskDef::Kept(_));
+        self.middle.len() - self.middle.iter().filter(kept).count() + self.removed.len()
+    }
+}
+
+/// One definition of a file as a save outside Rift left it.
+enum DiskDef {
+    /// The same text at the same place among the others.
+    Kept(SymbolId),
+    /// The same name with a new text.
+    Replaced(SymbolId, String),
+    /// A definition of the workspace at another place among the others, with its text
+    /// on disk.
+    Moved(SymbolId, String),
+    /// A definition the workspace does not have.
+    Added(String),
+}
+
+/// What a rebuild would start from; see `Project::expectation`.
+struct Expected {
+    files: Vec<(String, String)>,
+    revisions: HashMap<String, u64>,
+    def_hashes: HashMap<String, u64>,
+    file_revisions: HashMap<String, u64>,
+    file_hashes: HashMap<String, u64>,
+}
+
+/// Whether each sync in place is compared with a rebuild of the same texts: in a debug
+/// build always, and in a release build when `RIFT_CHECK_SYNC` is `1`, which only tests
+/// set. The comparison costs a rebuild.
+fn checks_sync() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(debug_assertions)
+        || *ASKED.get_or_init(|| std::env::var_os("RIFT_CHECK_SYNC").is_some_and(|v| v == "1"))
+}
+
+/// The places in `values` of one longest run of values that rise from left to right.
+fn longest_rising(values: &[usize]) -> Vec<usize> {
+    // `ends[n]` is the place of the smallest value that ends a rising run of n + 1
+    // values, and `before[k]` the place of the value before `values[k]` in its run.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before: Vec<Option<usize>> = vec![None; values.len()];
+    for (k, &v) in values.iter().enumerate() {
+        let n = ends.partition_point(|&e| values[e] < v);
+        before[k] = n.checked_sub(1).map(|n| ends[n]);
+        if n == ends.len() {
+            ends.push(k);
+        } else {
+            ends[n] = k;
+        }
+    }
+    let mut out = Vec::with_capacity(ends.len());
+    let mut at = ends.last().copied();
+    while let Some(k) = at {
+        out.push(k);
+        at = before[k];
+    }
+    out.reverse();
+    out
+}
+
 /// The names and files an incremental transaction changed.
 #[derive(Default)]
 struct Touched {
@@ -2891,5 +3446,26 @@ mod tests {
         assert_eq!(offset_of("ab\ncd", 1, 9), 2);
         assert_eq!(offset_of("ab\ncd", 2, 2), 4);
         assert_eq!(offset_of("ab\ncd", 3, 1), 5);
+    }
+
+    #[test]
+    fn the_longest_rising_run_is_found() {
+        let run = |values: &[usize]| -> Vec<usize> {
+            longest_rising(values)
+                .into_iter()
+                .map(|k| values[k])
+                .collect()
+        };
+        assert_eq!(run(&[]), Vec::<usize>::new());
+        assert_eq!(run(&[0, 1, 2, 3]), vec![0, 1, 2, 3]);
+        // The last moved to the front: the rest stays.
+        assert_eq!(run(&[3, 0, 1, 2]), vec![0, 1, 2]);
+        // Two swapped: one of them stays.
+        assert_eq!(run(&[0, 2, 1, 3]).len(), 3);
+        assert_eq!(run(&[4, 3, 2, 1, 0]).len(), 1);
+        assert_eq!(
+            run(&[2, 5, 3, 7, 11, 8, 10, 13, 6]),
+            vec![2, 3, 7, 8, 10, 13]
+        );
     }
 }

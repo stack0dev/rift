@@ -183,7 +183,7 @@ pub enum LawFailure {
     False(LawCase),
     /// A run-time error or the step limit of a case stopped it: the message and the
     /// call stack, innermost first.
-    Stopped(LawCase, String, Vec<(SymbolId, Span)>),
+    Stopped(LawCase, String, Vec<Frame>),
     /// `requires` rejected this many inputs of the cases run.
     Rejected { rejected: usize, cases: usize },
 }
@@ -212,7 +212,21 @@ pub enum ExampleOutcome {
     False(Option<(String, String)>),
     /// A run-time error or the step limit stopped the example: the message and the call
     /// stack, innermost first, without the example itself.
-    Stopped(String, Vec<(SymbolId, Span)>),
+    Stopped(String, Vec<Frame>),
+}
+
+/// One call frame of a stopped example or law: the definition as `module.name` and the
+/// place in its text.
+///
+/// The definition is kept by name, not by id. Results are kept while the texts they
+/// were found from are the same (`Workspace::example_key`), and in that time a
+/// definition can be removed and written again, or move among the others of its file:
+/// it then has another id or another line, and the same name and text. The name is
+/// looked up, and the line found, when the diagnostic is made (`frame_note`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub name: String,
+    pub span: Span,
 }
 
 /// The host examples and laws run with. The checker lets neither use an effect; this
@@ -715,14 +729,17 @@ impl Workspace {
         for &c in &claimants {
             self.note_diags(c);
         }
-        // A suggestion reads which names exist, so a name appearing or disappearing
-        // wakes the definitions that searched this module. A new winner among
-        // duplicates leaves the set of names unchanged, so it wakes none of them.
-        if prev.is_some() != winner.is_some() {
+        // A suggestion reads which names exist and of which kind each is (a type is
+        // suggested only for a type), so a name appearing or disappearing wakes the
+        // definitions that searched this module, and so does a new owner among
+        // definitions with one name: it can be of another kind.
+        if prev != winner {
             self.wake_name_sets(key.0, resolve, check);
-            if let Some(waiting) = self.anywhere_body.get(&key.1) {
-                check.extend(waiting);
-            }
+        }
+        if prev.is_some() != winner.is_some()
+            && let Some(waiting) = self.anywhere_body.get(&key.1)
+        {
+            check.extend(waiting);
         }
         if prev == winner {
             return;
@@ -1601,6 +1618,31 @@ impl Workspace {
         Some((file, pos))
     }
 
+    /// Sorts definitions into program order: by file, then by place in the file. Ids
+    /// are in that order only in a workspace that was just built: a definition added
+    /// later has the highest id wherever it is. What a tool lists is in program order,
+    /// so the answer does not depend on how the workspace came to be.
+    pub fn sort_in_program_order<T>(&self, items: &mut [T], id: impl Fn(&T) -> SymbolId) {
+        let wanted: HashSet<SymbolId> = items.iter().map(&id).collect();
+        let files: BTreeSet<FileId> = wanted
+            .iter()
+            .filter_map(|&d| Some(self.defs.get(d as usize)?.as_ref()?.file))
+            .collect();
+        let mut place: HashMap<SymbolId, (FileId, usize)> = HashMap::new();
+        for f in files {
+            for (pos, c) in self.files[f as usize].chunks.iter().enumerate() {
+                if wanted.contains(c) {
+                    place.insert(*c, (f, pos));
+                }
+            }
+        }
+        // A removed definition has no place; it goes last, by id.
+        items.sort_by_key(|item| {
+            let d = id(item);
+            (place.get(&d).copied().unwrap_or((FileId::MAX, 0)), d)
+        });
+    }
+
     pub fn lookup(&self, module: &str, name: &str) -> Option<SymbolId> {
         self.modules.lookup(self.modules.get(module)?, name)
     }
@@ -1918,7 +1960,7 @@ impl Workspace {
                     // The outermost frame is the example itself.
                     frames.pop();
                     frames.truncate(EXAMPLE_FRAMES);
-                    ExampleOutcome::Stopped(trap.message, frames)
+                    ExampleOutcome::Stopped(trap.message, self.named_frames(&frames))
                 }
             };
             failures.push(ExampleFailure { index: i, outcome });
@@ -2003,6 +2045,7 @@ impl Workspace {
                     Err(trap) => {
                         let mut frames = trap.frames;
                         frames.truncate(EXAMPLE_FRAMES);
+                        let frames = self.named_frames(&frames);
                         let failure = LawFailure::Stopped(case(), trap.message, frames);
                         return Found::Law(Some(failure));
                     }
@@ -2272,8 +2315,8 @@ impl Workspace {
                 ExampleOutcome::Stopped(message, frames) => {
                     let msg = format!("example {n} of `{name}` stopped: {message}");
                     let mut d = Diag::error("EXA002", msg, span);
-                    for &(fid, fspan) in frames {
-                        d = d.note(self.frame_note(fid, fspan));
+                    for frame in frames {
+                        d = d.note(self.frame_note(frame));
                     }
                     d
                 }
@@ -2313,8 +2356,8 @@ impl Workspace {
         for input in &case.inputs {
             d = d.note(input.clone());
         }
-        for &(fid, fspan) in frames {
-            d = d.note(self.frame_note(fid, fspan));
+        for frame in frames {
+            d = d.note(self.frame_note(frame));
         }
         d = d.note(format!("case {} of {}", case.number, case.of));
         if defect {
@@ -2325,10 +2368,28 @@ impl Workspace {
         d
     }
 
+    /// The frames of a run with each definition by its name.
+    fn named_frames(&self, frames: &[(SymbolId, Span)]) -> Vec<Frame> {
+        let named = |&(id, span): &(SymbolId, Span)| Frame {
+            name: self.qualified_name(id),
+            span,
+        };
+        frames.iter().map(named).collect()
+    }
+
+    /// The definition a frame names, as it is now.
+    pub fn frame_definition(&self, frame: &Frame) -> Option<SymbolId> {
+        let (module, name) = frame.name.split_once('.')?;
+        self.lookup(module, name)
+    }
+
     /// A note for one call frame: `at m.f (file.rift:3:10)`.
-    fn frame_note(&self, id: SymbolId, span: Span) -> String {
-        let func = self.qualified_name(id);
-        match self.locate_span(id, span) {
+    fn frame_note(&self, frame: &Frame) -> String {
+        let func = &frame.name;
+        let at = self
+            .frame_definition(frame)
+            .and_then(|id| self.locate_span(id, frame.span));
+        match at {
             Some(at) => format!("at {func} ({}:{}:{})", at.file, at.line, at.col),
             None => format!("at {func}"),
         }
@@ -2410,39 +2471,15 @@ impl Workspace {
             else {
                 continue;
             };
-            let results = prev.results.as_ref().and_then(|r| self.moved(old, r));
-            let before = prev
-                .results_before
-                .as_ref()
-                .and_then(|r| self.moved(old, r));
+            // Results hold no ids (`Frame`), so they are taken as they are.
+            let (results, before) = (prev.results.clone(), prev.results_before.clone());
             let e = self.defs[id as usize].as_mut().expect("checked above");
             e.results = results;
             e.results_before = before;
+            // A failed example is a diagnostic; `run_examples` indexes only the
+            // definitions whose results it changes, and these it may keep.
+            self.index_diags(id);
         }
-    }
-
-    /// Results from `old` with their call frames naming the definitions of the same name
-    /// here, or `None` when one of them is missing.
-    fn moved(&self, old: &Workspace, r: &TestResults) -> Option<TestResults> {
-        let mut r = r.clone();
-        let mut frames: Vec<&mut Vec<(SymbolId, Span)>> = Vec::new();
-        match &mut r.found {
-            Found::Examples { failures, .. } => {
-                for failure in failures {
-                    if let ExampleOutcome::Stopped(_, f) = &mut failure.outcome {
-                        frames.push(f);
-                    }
-                }
-            }
-            Found::Law(Some(LawFailure::Stopped(_, _, f))) => frames.push(f),
-            Found::Law(_) => {}
-        }
-        for (fid, _) in frames.into_iter().flatten() {
-            let name = old.qualified_name(*fid);
-            let (m, n) = name.split_once('.')?;
-            *fid = self.lookup(m, n)?;
-        }
-        Some(r)
     }
 
     /// Decides the sites (`crate::stops`) of every function and law that changed, or
@@ -2622,6 +2659,9 @@ impl Workspace {
             if let Some(e) = self.defs[id as usize].as_mut() {
                 e.stops = kept;
             }
+            // A site that stops every run is a diagnostic; `prove_stops` indexes only
+            // the definitions whose sites it changes, and these it may keep.
+            self.index_diags(id);
         }
     }
 
@@ -2726,6 +2766,269 @@ impl Workspace {
             })
             .collect()
     }
+}
+
+impl Workspace {
+    /// The first difference between what this workspace and `other` answer, or `None`
+    /// when they answer the same: the files and the text of every definition, which
+    /// definition owns each name, the diagnostics with their notes and repairs, the
+    /// results of examples and laws, the sites with their verdicts, who names whom,
+    /// and the program hash. Ids are not compared: a definition is the one at its
+    /// place in its file.
+    ///
+    /// `Project::sync` compares the workspace it changed in place with one built from
+    /// the same texts (plan 106), and the tests of that do too.
+    #[doc(hidden)]
+    pub fn differs_from(&self, other: &Workspace) -> Option<String> {
+        if self.files.len() != other.files.len() {
+            return Some(format!(
+                "{} files against {}",
+                self.files.len(),
+                other.files.len()
+            ));
+        }
+        let (mine, theirs) = (self.ranks(), other.ranks());
+        for (a, b) in self.files.iter().zip(&other.files) {
+            let path = &a.path;
+            if a.path != b.path {
+                return Some(format!("file `{path}` against `{}`", b.path));
+            }
+            if a.preamble_text != b.preamble_text || a.preamble_diags != b.preamble_diags {
+                return Some(format!("{path}: the lines before the first definition"));
+            }
+            if a.chunks.len() != b.chunks.len() {
+                return Some(format!(
+                    "{path}: {} definitions against {}",
+                    a.chunks.len(),
+                    b.chunks.len()
+                ));
+            }
+            for (pos, (&x, &y)) in a.chunks.iter().zip(&b.chunks).enumerate() {
+                let (Some(ex), Some(ey)) = (&self.defs[x as usize], &other.defs[y as usize]) else {
+                    return Some(format!("{path}: definition {pos} is removed in one"));
+                };
+                let differ = |what: &str, a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
+                    let name = self.qualified_name(x);
+                    Some(format!(
+                        "{path}: definition {pos} (`{name}`): {what}: {a:?} against {b:?}"
+                    ))
+                };
+                if ex.text != ey.text {
+                    return differ("text", &ex.text, &ey.text);
+                }
+                let (nx, ny) = (self.qualified_name(x), other.qualified_name(y));
+                let named = |h: &Option<Header>| h.as_ref().map(|h| h.shape);
+                let (hx, hy) = (&self.headers[x as usize], &other.headers[y as usize]);
+                if named(hx) != named(hy) || (hx.is_some() && nx != ny) {
+                    return differ("name", &nx, &ny);
+                }
+                let (ox, oy) = (self.owns_its_name(x), other.owns_its_name(y));
+                if ox != oy {
+                    return differ("owns its name", &ox, &oy);
+                }
+                let found = |e: &DefEntry| e.results.as_ref().map(|r| r.found.clone());
+                let (rx, ry) = (found(ex), found(ey));
+                if rx != ry {
+                    return differ("examples or law", &rx, &ry);
+                }
+                let sites = |e: &DefEntry| e.stops.as_ref().map(|r| (r.sites.clone(), r.gave_up));
+                let (sx, sy) = (sites(ex), sites(ey));
+                if sx != sy {
+                    return differ("sites", &sx, &sy);
+                }
+                let (ux, uy) = (self.users_shown(x, &mine), other.users_shown(y, &theirs));
+                if ux != uy {
+                    return differ("named by", &ux, &uy);
+                }
+                let (ix, iy) = (self.iface_ranked(x, &mine), other.iface_ranked(y, &theirs));
+                if ix != iy {
+                    return differ("resolved signature", &ix, &iy);
+                }
+                let (dx, dy) = (deps_ranked(ex, &mine), deps_ranked(ey, &theirs));
+                if dx != dy {
+                    return differ("what its check read", &dx, &dy);
+                }
+            }
+        }
+        let (da, db) = (self.diagnostics(), other.diagnostics());
+        if da != db {
+            let first = da.iter().zip(&db).position(|(a, b)| a != b);
+            let at = first.unwrap_or(da.len().min(db.len()));
+            return Some(format!(
+                "diagnostics: {} against {}, the first that differs: {:?} against {:?}",
+                da.len(),
+                db.len(),
+                da.get(at),
+                db.get(at)
+            ));
+        }
+        let (ta, tb) = (self.tables_ranked(&mine), other.tables_ranked(&theirs));
+        if ta != tb {
+            let (a, b) = (format!("{ta:#?}"), format!("{tb:#?}"));
+            let odd = a.lines().zip(b.lines()).position(|(a, b)| a != b);
+            let from = odd.unwrap_or(0).saturating_sub(12);
+            let part = |t: &str| t.lines().skip(from).take(24).collect::<Vec<_>>().join("\n");
+            return Some(format!(
+                "the tables of who waits for what:\n{}\nagainst\n{}",
+                part(&a),
+                part(&b)
+            ));
+        }
+        let counts = |ws: &Workspace| (ws.error_count(), ws.example_counts(), ws.law_counts());
+        if counts(self) != counts(other) {
+            return Some(format!(
+                "errors, examples, and laws: {:?} against {:?}",
+                counts(self),
+                counts(other)
+            ));
+        }
+        if self.program_hash() != other.program_hash() {
+            return Some("the program hash".into());
+        }
+        None
+    }
+
+    /// The place of every live definition in program order, counted from 0. Two
+    /// workspaces with the same texts give a definition the same rank, whatever its id.
+    fn ranks(&self) -> Ranks {
+        let ids = self.files.iter().flat_map(|f| f.chunks.iter().copied());
+        ids.enumerate().map(|(n, id)| (id, n as u32)).collect()
+    }
+
+    /// The resolved signature of a definition with ranks for ids.
+    fn iface_ranked(&self, id: SymbolId, ranks: &Ranks) -> Option<Iface> {
+        let mut iface = self.ifaces[id as usize].clone()?;
+        match &mut iface {
+            Iface::Nominal { inner } => rank_type(inner, ranks),
+            Iface::Record { fields, .. } => {
+                fields.iter_mut().for_each(|f| rank_type(&mut f.1, ranks))
+            }
+            Iface::Union { variants, .. } => {
+                let types = variants.iter_mut().flat_map(|v| v.1.iter_mut());
+                types.for_each(|t| rank_type(t, ranks));
+            }
+            Iface::Function(sig) | Iface::Law(sig) => {
+                sig.params
+                    .iter_mut()
+                    .for_each(|p| rank_type(&mut p.1, ranks));
+                rank_type(&mut sig.ret, ranks);
+                sig.replaced_by = sig.replaced_by.map(|r| rank_of(r, ranks));
+            }
+        }
+        Some(iface)
+    }
+
+    /// The tables the edit functions keep to know what to check again, with ranks for
+    /// ids: who claims each name, who waits for a name that is missing, who searched
+    /// the names of a module, who has a diagnostic, and who depends on whom.
+    fn tables_ranked(&self, ranks: &Ranks) -> impl PartialEq + std::fmt::Debug + use<> {
+        use std::collections::BTreeMap;
+        let set = |ids: &mut dyn Iterator<Item = SymbolId>| -> BTreeSet<u32> {
+            ids.map(|id| rank_of(id, ranks)).collect()
+        };
+        let by_name =
+            |table: &HashMap<NameKey, BTreeSet<SymbolId>>| -> BTreeMap<NameKey, BTreeSet<u32>> {
+                let entries = table.iter().filter(|(_, ids)| !ids.is_empty());
+                entries
+                    .map(|(k, ids)| (k.clone(), set(&mut ids.iter().copied())))
+                    .collect()
+            };
+        let by_module =
+            |table: &HashMap<ModuleId, BTreeSet<SymbolId>>| -> BTreeMap<ModuleId, BTreeSet<u32>> {
+                let entries = table.iter().filter(|(_, ids)| !ids.is_empty());
+                entries
+                    .map(|(k, ids)| (*k, set(&mut ids.iter().copied())))
+                    .collect()
+            };
+        // Who depends on a definition that is gone does not count: its slot is only
+        // read again if `revive_def` fills it.
+        let dependents = |table: &[BTreeSet<SymbolId>]| -> BTreeMap<u32, BTreeSet<u32>> {
+            let live = table
+                .iter()
+                .enumerate()
+                .filter(|(id, users)| ranks.contains_key(&(*id as SymbolId)) && !users.is_empty());
+            live.map(|(id, users)| (ranks[&(id as SymbolId)], set(&mut users.iter().copied())))
+                .collect()
+        };
+        let claims: BTreeMap<NameKey, BTreeSet<u32>> = (self.claims.iter())
+            .map(|(k, ids)| (k.clone(), set(&mut ids.iter().copied())))
+            .collect();
+        let anywhere: BTreeMap<Box<str>, BTreeSet<u32>> = (self.anywhere_body.iter())
+            .filter(|(_, ids)| !ids.is_empty())
+            .map(|(k, ids)| (k.clone(), set(&mut ids.iter().copied())))
+            .collect();
+        (
+            claims,
+            by_name(&self.missing_iface),
+            by_name(&self.missing_body),
+            anywhere,
+            by_module(&self.name_sets_iface),
+            by_module(&self.name_sets_body),
+            set(&mut self.with_diags.iter().copied()),
+            dependents(&self.iface_dependents),
+            dependents(&self.body_dependents),
+        )
+    }
+
+    /// Whether a lookup of the definition's name finds this definition.
+    fn owns_its_name(&self, id: SymbolId) -> bool {
+        self.headers[id as usize]
+            .as_ref()
+            .is_some_and(|h| self.modules.lookup(h.module, &h.name) == Some(id))
+    }
+
+    /// Every place that names a definition, each by the place of its holder.
+    fn users_shown(&self, id: SymbolId, places: &Ranks) -> Vec<(Option<u32>, Span)> {
+        let mut out: Vec<_> = self
+            .references_to(id)
+            .into_iter()
+            .map(|(holder, span)| (places.get(&holder).copied(), span))
+            .collect();
+        out.sort_by_key(|(place, span)| (*place, span.start, span.end));
+        out
+    }
+}
+
+/// The rank of each live definition; see `Workspace::ranks`.
+type Ranks = HashMap<SymbolId, u32>;
+
+/// The rank of a definition, or the highest number for one that is gone.
+fn rank_of(id: SymbolId, ranks: &Ranks) -> u32 {
+    ranks.get(&id).copied().unwrap_or(u32::MAX)
+}
+
+/// Puts the rank of each definition a type names in the place of its id.
+fn rank_type(t: &mut Ty, ranks: &Ranks) {
+    match t {
+        Ty::Named(id, args) => {
+            *id = rank_of(*id, ranks);
+            args.iter_mut().for_each(|a| rank_type(a, ranks));
+        }
+        Ty::Option(x) | Ty::List(x) | Ty::Task(x) | Ty::Channel(x) => rank_type(x, ranks),
+        Ty::Result(a, b) | Ty::Map(a, b) => {
+            rank_type(a, ranks);
+            rank_type(b, ranks);
+        }
+        Ty::Fn(f) => {
+            f.params.iter_mut().for_each(|p| rank_type(p, ranks));
+            rank_type(&mut f.ret, ranks);
+        }
+        Ty::Unit | Ty::Bool | Ty::Text | Ty::Bytes | Ty::F64 | Ty::Int(_) => {}
+        Ty::Listener | Ty::Conn | Ty::Param(_) | Ty::Error => {}
+    }
+}
+
+/// What the checks of a definition's signature and body read, with ranks for ids.
+fn deps_ranked(e: &DefEntry, ranks: &Ranks) -> (Deps, Deps) {
+    let ranked = |deps: &Deps| {
+        let mut deps = deps.clone();
+        deps.syms
+            .iter_mut()
+            .for_each(|id| *id = rank_of(*id, ranks));
+        deps.syms.sort_unstable();
+        deps
+    };
+    (ranked(&e.iface_deps), ranked(&e.body_deps))
 }
 
 /// What to delete to remove an import statement: its whole line, with one line break,
