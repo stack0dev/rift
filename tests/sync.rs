@@ -934,16 +934,10 @@ fn the_tools_list_definitions_in_program_order_whatever_their_ids() {
     assert_eq!(plain(&before), plain(&after));
 }
 
-/// A fault of the checker that plan 106 found and did not change (the checker was out
-/// of its scope): a name looked up in another module, `util.duble`, gets a repair that
-/// names the closest name of that module, and the lookup records the missing name but
-/// not that it read the module's names. When the suggested definition is removed, the
-/// definition with the repair is not checked again and keeps a repair that names a
-/// definition that is gone. `rift_edit` has the fault, and so has a sync in place.
-/// `Workspace::differs_from` leaves `replace_name` repairs out for this reason and
-/// because the name they pick among equally close ones follows the order of a `HashMap`.
+/// A name looked up in another module, `util.duble`, gets a repair that names the
+/// closest name of that module. The lookup did not record that it read the module's
+/// names, so the repair stayed when the definition it names was removed (plan 112).
 #[test]
-#[ignore = "a fault of the checker's dependencies that plan 106 reports"]
 fn a_repair_that_names_a_definition_of_another_module_follows_its_removal() {
     let user = "module user\nimport util\n\nfunction four() -> I64\n{\n  return util.duble(2)\n}\n";
     let mut ws = common::build(&[("util.rift", &util()), ("user.rift", user)]);
