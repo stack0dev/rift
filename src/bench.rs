@@ -248,6 +248,8 @@ pub fn run(defs: usize, edits: usize, threads: usize) -> Report {
         project_edits(defs, edits, threads),
         one_file_edits(defs, edits, threads),
         old_version_edits(defs, edits, threads),
+        saves_in_many_files(defs, edits, threads),
+        saves_in_one_file(defs, edits, threads),
     ] {
         match result {
             Ok((text, good)) => {
@@ -427,5 +429,282 @@ fn old_version_edits(defs: usize, edits: usize, threads: usize) -> Result<(Strin
     }
     let _ = std::fs::remove_dir(dir.join(".rift"));
     let _ = std::fs::remove_dir(&dir);
+    Ok((out, ok))
+}
+
+/// The project directory of a benchmark of saves, in the system's temporary directory.
+/// Dropping it removes the files the benchmark wrote and the files Rift keeps in
+/// `.rift`, one by one, then the two directories, also when the benchmark fails.
+struct SavesDir {
+    path: std::path::PathBuf,
+    files: Vec<String>,
+}
+
+impl SavesDir {
+    fn new(label: &str) -> Result<SavesDir, String> {
+        let path = std::env::temp_dir().join(format!("rift-bench-{label}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        Ok(SavesDir {
+            path,
+            files: Vec::new(),
+        })
+    }
+
+    /// Writes `text` to the file `name` the way an editor or an agent's own file tool
+    /// does: straight to the disk, without Rift.
+    fn write(&mut self, name: &str, text: &str) -> Result<(), String> {
+        if !self.files.iter().any(|f| f == name) {
+            self.files.push(name.to_string());
+        }
+        std::fs::write(self.path.join(name), text).map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for SavesDir {
+    fn drop(&mut self) {
+        for name in &self.files {
+            let _ = std::fs::remove_file(self.path.join(name));
+        }
+        let rift = self.path.join(".rift");
+        for name in ["journal.jsonl", "state.json", "wal.log", "lock"] {
+            let _ = std::fs::remove_file(rift.join(name));
+        }
+        let _ = std::fs::remove_dir(&rift);
+        let _ = std::fs::remove_dir(&self.path);
+    }
+}
+
+/// Asks for the diagnostics of the project, as a session does after a save: the request
+/// first picks up what changed on disk (`Project::sync`). Returns how long the answer
+/// took and how many errors it counts.
+fn diagnostics_after_a_save(
+    project: &mut crate::project::Project,
+) -> Result<(Duration, u64), String> {
+    use crate::json::Json;
+    let start = Instant::now();
+    let answer = crate::tools::call(
+        project,
+        "rift_diagnostics",
+        &Json::Object(Vec::new()),
+        "bench",
+    )?;
+    let took = start.elapsed();
+    let errors = match answer.get("errors") {
+        Some(Json::Num(n)) => n.parse().unwrap_or(u64::MAX),
+        _ => u64::MAX,
+    };
+    Ok((took, errors))
+}
+
+/// How long it takes to read one file and cut it into definitions: the least a save of
+/// that file can cost.
+fn read_and_split(path: &std::path::Path, times: usize) -> Result<Series, String> {
+    let mut series = Series::new();
+    for _ in 0..times {
+        let start = Instant::now();
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let split = crate::parser::split_file(&text);
+        series.times.push(start.elapsed());
+        std::hint::black_box(split);
+    }
+    Ok(series)
+}
+
+/// Times saves made outside Rift on a generated project in many files: a file is
+/// rewritten on disk, and the time runs from the end of the write to the answer of the
+/// next `rift_diagnostics` request. Each kind of save runs `saves` times, and the save
+/// of 50 files a tenth of that.
+fn saves_in_many_files(
+    defs: usize,
+    saves: usize,
+    threads: usize,
+) -> Result<(String, bool), String> {
+    use crate::project::{Op, Project, TxOptions};
+    let mut dir = SavesDir::new("saves")?;
+    let files = synth::generate(defs, 1);
+    let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+    let mut texts: Vec<String> = files.into_iter().map(|(_, text)| text).collect();
+    for (name, text) in names.iter().zip(&texts) {
+        dir.write(name, text)?;
+    }
+    let mut project = Project::load(&dir.path, threads)?;
+    let mut ok = true;
+    let mut rng = Rng::new(19);
+    let pick = |rng: &mut Rng| -> (usize, String) {
+        let m = rng.range(0, names.len() as u64) as usize;
+        let i = rng.range(0, (FUNCTIONS / 5) as u64) * 5;
+        (m, format!("m{m}.f{i}"))
+    };
+    // The file `m` with `change` applied to the definition `symbol`.
+    let changed = |project: &Project,
+                   texts: &[String],
+                   m: usize,
+                   symbol: &str,
+                   change: &dyn Fn(&str) -> String|
+     -> Result<String, String> {
+        let id = project
+            .resolve(symbol)
+            .ok_or("generated function is missing")?;
+        let old = project.ws.def_text(id);
+        Ok(texts[m].replacen(old, &change(old), 1))
+    };
+    let same = |project: &Project, name: &str, text: &str| {
+        project
+            .ws
+            .file_id(name)
+            .is_some_and(|f| project.ws.file_text(f) == text)
+    };
+
+    let mut idle = Series::new();
+    for _ in 0..saves {
+        let start = Instant::now();
+        ok &= !project.sync()?;
+        idle.times.push(start.elapsed());
+    }
+
+    let mut body = Series::new();
+    for _ in 0..saves {
+        let (m, symbol) = pick(&mut rng);
+        texts[m] = changed(&project, &texts, m, &symbol, &bump_multiplier)?;
+        dir.write(&names[m], &texts[m])?;
+        let (took, errors) = diagnostics_after_a_save(&mut project)?;
+        body.times.push(took);
+        ok &= errors == 0 && same(&project, &names[m], &texts[m]);
+    }
+
+    // The same change of a signature, first as a save and then back through `rift_edit`.
+    let swap = |t: &str| {
+        if t.contains("y: I64") {
+            rename_ident(t, "y", "w")
+        } else {
+            rename_ident(t, "w", "y")
+        }
+    };
+    let opts = TxOptions {
+        author: "bench".into(),
+        ..TxOptions::default()
+    };
+    let mut signature = Series::new();
+    let mut signature_edit = Series::new();
+    for _ in 0..saves {
+        let (m, symbol) = pick(&mut rng);
+        texts[m] = changed(&project, &texts, m, &symbol, &swap)?;
+        dir.write(&names[m], &texts[m])?;
+        let (took, errors) = diagnostics_after_a_save(&mut project)?;
+        signature.times.push(took);
+        ok &= errors == 0 && same(&project, &names[m], &texts[m]);
+
+        let id = project
+            .resolve(&symbol)
+            .ok_or("generated function is missing")?;
+        let op = Op::Replace {
+            text: swap(project.ws.def_text(id)),
+            expected: project.revision(&symbol).unwrap_or(0),
+            symbol,
+        };
+        let start = Instant::now();
+        let r = project.transact(vec![op], &opts)?;
+        signature_edit.times.push(start.elapsed());
+        ok &= r.committed && r.errors == 0;
+        let fid = project.ws.file_id(&names[m]).ok_or("a file is missing")?;
+        texts[m] = project.ws.file_text(fid);
+    }
+
+    let mut added = Series::new();
+    let mut removed = Series::new();
+    for k in 0..saves {
+        let m = rng.range(0, names.len() as u64) as usize;
+        let before = texts[m].clone();
+        let _ = write!(
+            texts[m],
+            "function added_{k}() -> I64\n{{\n  return {k}\n}}\n"
+        );
+        dir.write(&names[m], &texts[m])?;
+        let (took, errors) = diagnostics_after_a_save(&mut project)?;
+        added.times.push(took);
+        ok &= errors == 0 && same(&project, &names[m], &texts[m]);
+        ok &= project.resolve(&format!("m{m}.added_{k}")).is_some();
+
+        texts[m] = before;
+        dir.write(&names[m], &texts[m])?;
+        let (took, errors) = diagnostics_after_a_save(&mut project)?;
+        removed.times.push(took);
+        ok &= errors == 0 && same(&project, &names[m], &texts[m]);
+        ok &= project.resolve(&format!("m{m}.added_{k}")).is_none();
+    }
+
+    // A branch switch: one function's body changes in each of 50 files.
+    let mut many = Series::new();
+    let at_once = 50.min(names.len());
+    for round in 0..saves.div_ceil(10) {
+        let first = (round * at_once) % names.len();
+        let picked: Vec<usize> = (0..at_once).map(|k| (first + k) % names.len()).collect();
+        for &m in &picked {
+            let i = rng.range(0, (FUNCTIONS / 5) as u64) * 5;
+            let symbol = format!("m{m}.f{i}");
+            texts[m] = changed(&project, &texts, m, &symbol, &bump_multiplier)?;
+            dir.write(&names[m], &texts[m])?;
+        }
+        let (took, errors) = diagnostics_after_a_save(&mut project)?;
+        many.times.push(took);
+        ok &= errors == 0 && picked.iter().all(|&m| same(&project, &names[m], &texts[m]));
+    }
+
+    let mut split = read_and_split(&dir.path.join(&names[0]), saves)?;
+    let mut out = format!(
+        "\nSaves outside Rift, {} definitions in {} files (from the end of the write to the answer of rift_diagnostics)\n",
+        project.ws.definition_count(),
+        names.len()
+    );
+    out.push_str(&idle.times_line("sync, nothing changed"));
+    out.push_str(&body.times_line("body change"));
+    out.push_str(&signature.times_line("signature change"));
+    out.push_str(&signature_edit.times_line("  same by rift_edit"));
+    out.push_str(&added.times_line("definition added"));
+    out.push_str(&removed.times_line("definition removed"));
+    out.push_str(&many.times_line(&format!("{at_once} files at once")));
+    out.push_str(&split.times_line("read + split one file"));
+    drop(project);
+    Ok((out, ok))
+}
+
+/// Times a save made outside Rift when every definition is in one file: the file is
+/// rewritten whole with one function's body changed.
+fn saves_in_one_file(defs: usize, saves: usize, threads: usize) -> Result<(String, bool), String> {
+    use crate::project::Project;
+    let mut dir = SavesDir::new("saves-one")?;
+    let mut text = String::from("module one\n\n");
+    for i in 0..defs {
+        let _ = write!(
+            text,
+            "function function_{i}() -> I64\n{{\n  return {i}\n}}\n\n"
+        );
+    }
+    dir.write("one.rift", &text)?;
+    let mut project = Project::load(&dir.path, threads)?;
+    let file = project.ws.file_id("one.rift").ok_or("a file is missing")?;
+    let mut rng = Rng::new(23);
+    let mut body = Series::new();
+    let mut ok = true;
+    for k in 0..saves {
+        let i = rng.range(0, defs as u64);
+        let id = project
+            .resolve(&format!("one.function_{i}"))
+            .ok_or("generated function is missing")?;
+        let new = format!("function function_{i}() -> I64\n{{\n  return {k}\n}}\n\n");
+        text = text.replacen(project.ws.def_text(id), &new, 1);
+        dir.write("one.rift", &text)?;
+        let (took, errors) = diagnostics_after_a_save(&mut project)?;
+        body.times.push(took);
+        ok &= errors == 0 && project.ws.file_text(file) == text;
+    }
+    let mut split = read_and_split(&dir.path.join("one.rift"), saves)?;
+    let mut out = format!(
+        "\nSaves outside Rift, {defs} functions in one file ({:.1} MB)\n",
+        text.len() as f64 / 1e6
+    );
+    out.push_str(&body.times_line("body change"));
+    out.push_str(&split.times_line("read + split the file"));
+    drop(project);
     Ok((out, ok))
 }
