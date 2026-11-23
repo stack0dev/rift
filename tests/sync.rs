@@ -1038,6 +1038,50 @@ fn the_call_stack_of_a_kept_result_names_a_definition_that_was_written_again() {
     assert_eq!(notes(&t.p[0]), stack(22));
 }
 
+/// `rift_migrations` listed old versions by name, and those with one name by id. Two
+/// old versions of one name came in another order after an edit than after the same
+/// files were opened again.
+#[test]
+fn old_versions_with_one_name_are_listed_in_program_order() {
+    let new = "function f(n: I64) -> I64\n{\n  return n\n}\n";
+    let first = "function f_old() -> I64\nreplaced_by f\n{\n  return 0\n}\n";
+    let second = "function f_old(a: I64) -> I64\nreplaced_by f\n{\n  return a\n}\n";
+    let dir = TestDir::with_files(
+        "sync-migrations",
+        &[("a.rift", &file("module m\n", &[new, first, second]))],
+    );
+    let mut p = Project::load(&dir, 2).unwrap();
+    let options = TxOptions {
+        author: "test".into(),
+        ..TxOptions::default()
+    };
+    // The first of the two is removed and added again where it was: it has the
+    // highest id now, and is still before the other.
+    let ops = vec![
+        Op::Remove {
+            symbol: "m.f_old".into(),
+            expected: p.revision("m.f_old").unwrap(),
+        },
+        Op::Add {
+            file: None,
+            module: None,
+            after: Some("m.f".into()),
+            text: first.into(),
+        },
+    ];
+    let r = p.transact(ops, &options).unwrap();
+    assert!(r.committed, "{:?}", r.reason);
+    let before = tool(&mut p, "rift_migrations", "{}");
+    let at = |part: &str| {
+        before
+            .find(part)
+            .unwrap_or_else(|| panic!("{part}: {before}"))
+    };
+    assert!(at("function f_old() -> I64") < at("function f_old(a: I64) -> I64"));
+    p.reopen().unwrap();
+    assert_eq!(tool(&mut p, "rift_migrations", "{}"), before);
+}
+
 // Generated sequences of saves.
 
 /// One file of a generated project.

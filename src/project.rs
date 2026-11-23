@@ -2672,7 +2672,7 @@ impl Project {
             callers.sort();
             callers.dedup();
             let origin = made.get(&old);
-            out.push(Migration {
+            let migration = Migration {
                 new: self.ws.qualified_name(newer),
                 old_signature: self.signature_text(id),
                 new_signature: self.signature_text(newer),
@@ -2680,10 +2680,14 @@ impl Project {
                 owner: origin.map(|o| o.0.clone()),
                 since: origin.map(|o| o.1),
                 old,
-            });
+            };
+            out.push((id, migration));
         }
-        out.sort_by(|a, b| a.old.cmp(&b.old));
-        out
+        // By name, and old versions with one name (all but the first have `NAM002`) in
+        // program order: an id says only when a definition was added.
+        self.ws.sort_in_program_order(&mut out, |(id, _)| *id);
+        out.sort_by(|a, b| a.1.old.cmp(&b.1.old));
+        out.into_iter().map(|(_, m)| m).collect()
     }
 
     /// Every parameter, variable, and pattern binding name in a function.
