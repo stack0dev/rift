@@ -3081,7 +3081,8 @@ impl Project {
     /// Turns the edits of a repair into a transaction. Edits inside a definition become
     /// a `replace`; an edit to `module` or `import` lines rewrites the file.
     pub fn repair_ops(&self, edits: &[LocatedEdit]) -> Result<Vec<Op>, String> {
-        let mut by_file: HashMap<&str, Vec<&LocatedEdit>> = HashMap::new();
+        // By path, so the changes of a repair are in one order whatever a hash gives.
+        let mut by_file: BTreeMap<&str, Vec<&LocatedEdit>> = BTreeMap::new();
         for e in edits {
             by_file.entry(e.at.file.as_str()).or_default().push(e);
         }
