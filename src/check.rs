@@ -435,7 +435,9 @@ fn bag_distance(a: &str, b: &str) -> usize {
     extra.max(lacking) as usize
 }
 
-/// The closest candidate within a few edits, if any.
+/// The closest candidate within a few edits, if any. Of several that are as close it
+/// is the one whose name sorts first, so the answer depends on the names alone and not
+/// on the order they come in: the names of a module come from a `HashMap`.
 pub fn suggest<'b>(target: &str, cands: impl IntoIterator<Item = &'b str>) -> Option<&'b str> {
     let limit = match target.chars().count() {
         0..=2 => 1,
@@ -450,7 +452,7 @@ pub fn suggest<'b>(target: &str, cands: impl IntoIterator<Item = &'b str>) -> Op
             continue;
         }
         let d = edit_distance(target, c);
-        if d <= limit && best.is_none_or(|(bd, _)| d < bd) {
+        if d <= limit && best.is_none_or(|(bd, bc)| (d, c) < (bd, bc)) {
             best = Some((d, c));
         }
     }
