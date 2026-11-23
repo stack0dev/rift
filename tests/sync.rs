@@ -962,6 +962,88 @@ fn a_repair_that_names_a_definition_of_another_module_follows_its_removal() {
     assert_eq!(titles(&ws), titles(&cold));
 }
 
+/// The results of an example or a law are kept while the texts they were found from are
+/// the same, and a definition in their call stack can be removed and written again in
+/// that time. It then has a new id. The stack named the definition by its id, and the
+/// diagnostic said `at #179` where a fresh check says `at m.g (a.rift:11:10)`.
+#[test]
+fn the_call_stack_of_a_kept_result_names_a_definition_that_was_written_again() {
+    let f = "function f(n: I64) -> I64\nexample f(0) == 1\n{\n  return g(n)\n}\n";
+    let g = "function g(n: I64) -> I64\n{\n  return 10 / n\n}\n";
+    let law = "law holds(n: I64)\nrequires n == 0\n{\n  return g(n) == g(n)\n}\n";
+    let with_g = file("module m\n", &[f, law, g]);
+    let without_g = file("module m\n", &[f, law]);
+    let notes = |p: &Project| -> Vec<(&str, Vec<String>)> {
+        let all = p.diagnostics();
+        all.iter().map(|d| (d.code, d.notes.clone())).collect()
+    };
+    let stack = |line: u32| {
+        vec![
+            (
+                "EXA002",
+                vec![
+                    format!("at m.g (a.rift:{line}:10)"),
+                    "at m.f (a.rift:6:10)".to_string(),
+                ],
+            ),
+            (
+                "LAW002",
+                vec![
+                    "n: 0".to_string(),
+                    format!("at m.g (a.rift:{line}:10)"),
+                    "at m.holds (a.rift:12:10)".to_string(),
+                    "case 1 of 200".to_string(),
+                ],
+            ),
+        ]
+    };
+    let mut t = Twins::new(&[("a.rift", &with_g), ("b.rift", "module m\n\n")]);
+    assert_eq!(notes(&t.p[0]), stack(17));
+
+    // Removed and written again by two saves.
+    t.save("a.rift", &without_g);
+    in_place(t.sync("the callee removed"), 2);
+    t.save("a.rift", &with_g);
+    in_place(t.sync("the callee written again"), 2);
+    assert_eq!(notes(&t.p[0]), stack(17));
+
+    // To another file of the module and back.
+    t.save("a.rift", &without_g);
+    t.save("b.rift", &file("module m\n", &[g]));
+    t.sync("the callee in another file");
+    t.save("a.rift", &with_g);
+    t.save("b.rift", "module m\n\n");
+    t.sync("the callee back");
+    assert_eq!(notes(&t.p[0]), stack(17));
+
+    // Removed and added again through `rift_edit`.
+    let options = TxOptions {
+        author: "test".into(),
+        ..TxOptions::default()
+    };
+    for p in &mut t.p {
+        let op = Op::Remove {
+            symbol: "m.g".into(),
+            expected: p.revision("m.g").unwrap(),
+        };
+        assert!(p.transact(vec![op], &options).unwrap().committed);
+        let op = Op::Add {
+            file: Some("a.rift".into()),
+            module: None,
+            after: None,
+            text: g.into(),
+        };
+        assert!(p.transact(vec![op], &options).unwrap().committed);
+    }
+    t.compare("after the edits");
+    assert_eq!(notes(&t.p[0]), stack(17));
+
+    // The callee moves down in its file: the same results, and the line follows.
+    t.save("a.rift", &file("module m\n", &[f, law, FIRST, g]));
+    t.sync("a definition before the callee");
+    assert_eq!(notes(&t.p[0]), stack(22));
+}
+
 // Generated sequences of saves.
 
 /// One file of a generated project.

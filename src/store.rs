@@ -183,7 +183,7 @@ pub enum LawFailure {
     False(LawCase),
     /// A run-time error or the step limit of a case stopped it: the message and the
     /// call stack, innermost first.
-    Stopped(LawCase, String, Vec<(SymbolId, Span)>),
+    Stopped(LawCase, String, Vec<Frame>),
     /// `requires` rejected this many inputs of the cases run.
     Rejected { rejected: usize, cases: usize },
 }
@@ -212,7 +212,21 @@ pub enum ExampleOutcome {
     False(Option<(String, String)>),
     /// A run-time error or the step limit stopped the example: the message and the call
     /// stack, innermost first, without the example itself.
-    Stopped(String, Vec<(SymbolId, Span)>),
+    Stopped(String, Vec<Frame>),
+}
+
+/// One call frame of a stopped example or law: the definition as `module.name` and the
+/// place in its text.
+///
+/// The definition is kept by name, not by id. Results are kept while the texts they
+/// were found from are the same (`Workspace::example_key`), and in that time a
+/// definition can be removed and written again, or move among the others of its file:
+/// it then has another id or another line, and the same name and text. The name is
+/// looked up, and the line found, when the diagnostic is made (`frame_note`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    pub name: String,
+    pub span: Span,
 }
 
 /// The host examples and laws run with. The checker lets neither use an effect; this
@@ -1943,7 +1957,7 @@ impl Workspace {
                     // The outermost frame is the example itself.
                     frames.pop();
                     frames.truncate(EXAMPLE_FRAMES);
-                    ExampleOutcome::Stopped(trap.message, frames)
+                    ExampleOutcome::Stopped(trap.message, self.named_frames(&frames))
                 }
             };
             failures.push(ExampleFailure { index: i, outcome });
@@ -2028,6 +2042,7 @@ impl Workspace {
                     Err(trap) => {
                         let mut frames = trap.frames;
                         frames.truncate(EXAMPLE_FRAMES);
+                        let frames = self.named_frames(&frames);
                         let failure = LawFailure::Stopped(case(), trap.message, frames);
                         return Found::Law(Some(failure));
                     }
@@ -2297,8 +2312,8 @@ impl Workspace {
                 ExampleOutcome::Stopped(message, frames) => {
                     let msg = format!("example {n} of `{name}` stopped: {message}");
                     let mut d = Diag::error("EXA002", msg, span);
-                    for &(fid, fspan) in frames {
-                        d = d.note(self.frame_note(fid, fspan));
+                    for frame in frames {
+                        d = d.note(self.frame_note(frame));
                     }
                     d
                 }
@@ -2338,8 +2353,8 @@ impl Workspace {
         for input in &case.inputs {
             d = d.note(input.clone());
         }
-        for &(fid, fspan) in frames {
-            d = d.note(self.frame_note(fid, fspan));
+        for frame in frames {
+            d = d.note(self.frame_note(frame));
         }
         d = d.note(format!("case {} of {}", case.number, case.of));
         if defect {
@@ -2350,10 +2365,28 @@ impl Workspace {
         d
     }
 
+    /// The frames of a run with each definition by its name.
+    fn named_frames(&self, frames: &[(SymbolId, Span)]) -> Vec<Frame> {
+        let named = |&(id, span): &(SymbolId, Span)| Frame {
+            name: self.qualified_name(id),
+            span,
+        };
+        frames.iter().map(named).collect()
+    }
+
+    /// The definition a frame names, as it is now.
+    pub fn frame_definition(&self, frame: &Frame) -> Option<SymbolId> {
+        let (module, name) = frame.name.split_once('.')?;
+        self.lookup(module, name)
+    }
+
     /// A note for one call frame: `at m.f (file.rift:3:10)`.
-    fn frame_note(&self, id: SymbolId, span: Span) -> String {
-        let func = self.qualified_name(id);
-        match self.locate_span(id, span) {
+    fn frame_note(&self, frame: &Frame) -> String {
+        let func = &frame.name;
+        let at = self
+            .frame_definition(frame)
+            .and_then(|id| self.locate_span(id, frame.span));
+        match at {
             Some(at) => format!("at {func} ({}:{}:{})", at.file, at.line, at.col),
             None => format!("at {func}"),
         }
@@ -2435,11 +2468,8 @@ impl Workspace {
             else {
                 continue;
             };
-            let results = prev.results.as_ref().and_then(|r| self.moved(old, r));
-            let before = prev
-                .results_before
-                .as_ref()
-                .and_then(|r| self.moved(old, r));
+            // Results hold no ids (`Frame`), so they are taken as they are.
+            let (results, before) = (prev.results.clone(), prev.results_before.clone());
             let e = self.defs[id as usize].as_mut().expect("checked above");
             e.results = results;
             e.results_before = before;
@@ -2447,30 +2477,6 @@ impl Workspace {
             // definitions whose results it changes, and these it may keep.
             self.index_diags(id);
         }
-    }
-
-    /// Results from `old` with their call frames naming the definitions of the same name
-    /// here, or `None` when one of them is missing.
-    fn moved(&self, old: &Workspace, r: &TestResults) -> Option<TestResults> {
-        let mut r = r.clone();
-        let mut frames: Vec<&mut Vec<(SymbolId, Span)>> = Vec::new();
-        match &mut r.found {
-            Found::Examples { failures, .. } => {
-                for failure in failures {
-                    if let ExampleOutcome::Stopped(_, f) = &mut failure.outcome {
-                        frames.push(f);
-                    }
-                }
-            }
-            Found::Law(Some(LawFailure::Stopped(_, _, f))) => frames.push(f),
-            Found::Law(_) => {}
-        }
-        for (fid, _) in frames.into_iter().flatten() {
-            let name = old.qualified_name(*fid);
-            let (m, n) = name.split_once('.')?;
-            *fid = self.lookup(m, n)?;
-        }
-        Some(r)
     }
 
     /// Decides the sites (`crate::stops`) of every function and law that changed, or
@@ -2817,7 +2823,8 @@ impl Workspace {
                 if ox != oy {
                     return differ("owns its name", &ox, &oy);
                 }
-                let (rx, ry) = (self.tests_shown(ex, &mine), other.tests_shown(ey, &theirs));
+                let found = |e: &DefEntry| e.results.as_ref().map(|r| r.found.clone());
+                let (rx, ry) = (found(ex), found(ey));
                 if rx != ry {
                     return differ("examples or law", &rx, &ry);
                 }
@@ -2889,34 +2896,6 @@ impl Workspace {
         self.headers[id as usize]
             .as_ref()
             .is_some_and(|h| self.modules.lookup(h.module, &h.name) == Some(id))
-    }
-
-    /// What the examples or the law of a definition found, with each call frame named
-    /// by the place of its definition instead of its id.
-    fn tests_shown(
-        &self,
-        e: &DefEntry,
-        places: &HashMap<SymbolId, (FileId, usize)>,
-    ) -> Option<String> {
-        let mut found = e.results.as_ref()?.found.clone();
-        let mut frames: Vec<&mut Vec<(SymbolId, Span)>> = Vec::new();
-        match &mut found {
-            Found::Examples { failures, .. } => {
-                for failure in failures {
-                    if let ExampleOutcome::Stopped(_, f) = &mut failure.outcome {
-                        frames.push(f);
-                    }
-                }
-            }
-            Found::Law(Some(LawFailure::Stopped(_, _, f))) => frames.push(f),
-            Found::Law(_) => {}
-        }
-        let mut at = Vec::new();
-        for (id, _) in frames.into_iter().flatten() {
-            at.push(places.get(id).copied());
-            *id = 0;
-        }
-        Some(format!("{found:?} {at:?}"))
     }
 
     /// Every place that names a definition, each by the place of its holder.

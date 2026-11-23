@@ -78,9 +78,12 @@ fn show(p: &mut Program, main_steps: Option<u64>, native: Native) -> Shown {
             }
         }
         let name = p.ws.qualified_name(id);
-        let trap = |message: &str, frames: &[(SymbolId, Span)]| Trap {
+        let trap = |message: &str, frames: &[crate::store::Frame]| Trap {
             message: message.to_string(),
-            frames: frames.to_vec(),
+            frames: frames
+                .iter()
+                .filter_map(|f| Some((p.ws.frame_definition(f)?, f.span)))
+                .collect(),
             omitted: 0,
             spawns: Vec::new(),
             waiting: Vec::new(),
