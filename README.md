@@ -92,6 +92,13 @@ definitions. A save that adds, removes, or renames a file, changes the lines bef
 first definition, or holds a definition that does not parse builds everything again:
 555 ms for the 500 files and 242 ms for the one file.
 
+A change is found by the stamp of its file: length, modification time, change time, and
+inode. A file whose content changed while all four stayed the same is not seen. Before
+saves were taken in place, the next save of any other file read every file again and
+picked such a file up; now only a rebuild does. Reading and hashing every file at each
+save would keep that: by the measurement of the 5.3 MB file, about 50 ms more for the
+18.8 MB of the 500 files. It is not built.
+
 ## Interpreter
 
 The interpreter runs bytecode compiled per function and cached until the body is
