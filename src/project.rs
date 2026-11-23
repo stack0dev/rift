@@ -1415,6 +1415,7 @@ impl Project {
             tail,
             middle,
             removed,
+            text,
         })
     }
 
@@ -1428,6 +1429,7 @@ impl Project {
     /// a function renamed together with its callers is checked once and not once for
     /// each state between.
     fn apply_disk_edits(&mut self, mut edits: Vec<FileEdits>, scanned: Vec<(String, Stamp)>) {
+        let check = checks_sync().then(|| self.expectation(&edits));
         let mut names = Vec::new();
         let mut done = EditStats::default();
         let mut count = |s: EditStats| {
@@ -1505,6 +1507,129 @@ impl Project {
                 self.dirty = true;
             }
         }
+        if let Some(expected) = check
+            && let Some(difference) = self.differs_from_expected(expected)
+        {
+            panic!(
+                "a sync in place left the project different from a rebuild of the same files: {difference}"
+            );
+        }
+    }
+
+    /// What a rebuild would make of the project with `edits` applied: every file's
+    /// text, and the revisions and hashes as they are before the edits. Taken before
+    /// the edits are applied, for `differs_from_expected` after.
+    fn expectation(&self, edits: &[FileEdits]) -> Expected {
+        let files = (0..self.ws.files.len() as FileId)
+            .filter(|&f| self.ws.files[f as usize].path != PRELUDE_PATH)
+            .map(|f| {
+                let text = match edits.iter().find(|e| e.file == f) {
+                    Some(e) => e.text.clone(),
+                    None => self.ws.file_text(f),
+                };
+                (self.ws.files[f as usize].path.clone(), text)
+            })
+            .collect();
+        Expected {
+            files,
+            revisions: self.revisions.clone(),
+            def_hashes: self.def_hashes.clone(),
+            file_revisions: self.file_revisions.clone(),
+            file_hashes: self.file_hashes.clone(),
+        }
+    }
+
+    /// Builds a workspace from the texts of `expected`, runs its examples and laws and
+    /// decides its sites, and gives the first difference between it and this project:
+    /// in what the workspace answers (`Workspace::differs_from`), or in the revisions,
+    /// which a rebuild gives to exactly the names and files whose text changed.
+    fn differs_from_expected(&self, expected: Expected) -> Option<String> {
+        let mut fresh = Workspace::build(expected.files, self.threads).0;
+        fresh.deny_open = self.ws.deny_open;
+        fresh.stops_of_prelude = self.ws.stops_of_prelude;
+        fresh.examples_native = self.ws.examples_native;
+        fresh.compile_options = self.ws.compile_options;
+        fresh.run_examples();
+        fresh.prove_stops();
+        if let Some(d) = self.ws.differs_from(&fresh) {
+            return Some(d);
+        }
+        let mut revisions = HashMap::new();
+        let mut def_hashes = HashMap::new();
+        for id in 0..fresh.headers.len() as SymbolId {
+            let Some(h) = &fresh.headers[id as usize] else {
+                continue;
+            };
+            if Some(h.module) == fresh.prelude
+                || fresh.modules.lookup(h.module, &h.name) != Some(id)
+            {
+                continue;
+            }
+            let name = fresh.qualified_name(id);
+            let h = hash(body_of(fresh.def_text(id)));
+            let kept = expected.def_hashes.get(&name) == Some(&h);
+            let revision = match expected.revisions.get(&name) {
+                Some(r) if kept => *r,
+                _ => self.snapshot,
+            };
+            revisions.insert(name.clone(), revision);
+            def_hashes.insert(name, h);
+        }
+        if revisions != self.revisions || def_hashes != self.def_hashes {
+            let mut names: Vec<&String> = revisions.keys().chain(self.revisions.keys()).collect();
+            names.sort();
+            names.dedup();
+            let odd = names.into_iter().find(|n| {
+                revisions.get(*n) != self.revisions.get(*n)
+                    || def_hashes.get(*n) != self.def_hashes.get(*n)
+            });
+            return Some(format!(
+                "the revision of `{}`: {:?} against {:?}",
+                odd.map_or("?", |n| n.as_str()),
+                odd.and_then(|n| self.revisions.get(n)),
+                odd.and_then(|n| revisions.get(n)),
+            ));
+        }
+        for (fid, f) in fresh.files.iter().enumerate() {
+            if f.path == PRELUDE_PATH {
+                continue;
+            }
+            let h = hash(&fresh.file_text(fid as FileId));
+            let revision = if expected.file_hashes.get(&f.path) == Some(&h) {
+                expected.file_revisions.get(&f.path).copied()
+            } else {
+                Some(self.snapshot)
+            };
+            if self.file_hashes.get(&f.path) != Some(&h)
+                || self.file_revisions.get(&f.path).copied() != revision
+            {
+                return Some(format!(
+                    "the revision of the file `{}`: {:?} against {:?}",
+                    f.path,
+                    self.file_revisions.get(&f.path),
+                    revision
+                ));
+            }
+        }
+        None
+    }
+
+    /// The first difference between this project and one built now from the files on
+    /// disk, in what the workspace answers, or `None`. The tests call it after a sync.
+    #[doc(hidden)]
+    pub fn differs_from_rebuild(&self) -> Result<Option<String>, String> {
+        let mut inputs = Vec::new();
+        for (rel, _) in scan(&self.root)? {
+            inputs.push((rel.clone(), self.read_file(&rel, false)?));
+        }
+        let mut fresh = Workspace::build(inputs, self.threads).0;
+        fresh.deny_open = self.ws.deny_open;
+        fresh.stops_of_prelude = self.ws.stops_of_prelude;
+        fresh.examples_native = self.ws.examples_native;
+        fresh.compile_options = self.ws.compile_options;
+        fresh.run_examples();
+        fresh.prove_stops();
+        Ok(self.ws.differs_from(&fresh))
     }
 
     /// Reads a file inside the project, refusing links and special files. Hidden paths
@@ -3178,6 +3303,8 @@ struct FileEdits {
     middle: Vec<DiskDef>,
     /// Definitions the file no longer has.
     removed: Vec<SymbolId>,
+    /// The file's new text, for the comparison with a rebuild.
+    text: String,
 }
 
 impl FileEdits {
@@ -3199,6 +3326,24 @@ enum DiskDef {
     Moved(SymbolId, String),
     /// A definition the workspace does not have.
     Added(String),
+}
+
+/// What a rebuild would start from; see `Project::expectation`.
+struct Expected {
+    files: Vec<(String, String)>,
+    revisions: HashMap<String, u64>,
+    def_hashes: HashMap<String, u64>,
+    file_revisions: HashMap<String, u64>,
+    file_hashes: HashMap<String, u64>,
+}
+
+/// Whether each sync in place is compared with a rebuild of the same texts: in a debug
+/// build always, and in a release build when `RIFT_CHECK_SYNC` is `1`, which only tests
+/// set. The comparison costs a rebuild.
+fn checks_sync() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    cfg!(debug_assertions)
+        || *ASKED.get_or_init(|| std::env::var_os("RIFT_CHECK_SYNC").is_some_and(|v| v == "1"))
 }
 
 /// The places in `values` of one longest run of values that rise from left to right.

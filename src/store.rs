@@ -2759,6 +2759,182 @@ impl Workspace {
     }
 }
 
+impl Workspace {
+    /// The first difference between what this workspace and `other` answer, or `None`
+    /// when they answer the same: the files and the text of every definition, which
+    /// definition owns each name, the diagnostics (but for the repairs that suggest a
+    /// name), the results of examples and laws, the sites with their verdicts, who
+    /// names whom, and the program hash. Ids are not compared: a definition is the one
+    /// at its place in its file.
+    ///
+    /// `Project::sync` compares the workspace it changed in place with one built from
+    /// the same texts (plan 106), and the tests of that do too.
+    #[doc(hidden)]
+    pub fn differs_from(&self, other: &Workspace) -> Option<String> {
+        if self.files.len() != other.files.len() {
+            return Some(format!(
+                "{} files against {}",
+                self.files.len(),
+                other.files.len()
+            ));
+        }
+        let (mine, theirs) = (self.places(), other.places());
+        for (a, b) in self.files.iter().zip(&other.files) {
+            let path = &a.path;
+            if a.path != b.path {
+                return Some(format!("file `{path}` against `{}`", b.path));
+            }
+            if a.preamble_text != b.preamble_text || a.preamble_diags != b.preamble_diags {
+                return Some(format!("{path}: the lines before the first definition"));
+            }
+            if a.chunks.len() != b.chunks.len() {
+                return Some(format!(
+                    "{path}: {} definitions against {}",
+                    a.chunks.len(),
+                    b.chunks.len()
+                ));
+            }
+            for (pos, (&x, &y)) in a.chunks.iter().zip(&b.chunks).enumerate() {
+                let (Some(ex), Some(ey)) = (&self.defs[x as usize], &other.defs[y as usize]) else {
+                    return Some(format!("{path}: definition {pos} is removed in one"));
+                };
+                let differ = |what: &str, a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| {
+                    let name = self.qualified_name(x);
+                    Some(format!(
+                        "{path}: definition {pos} (`{name}`): {what}: {a:?} against {b:?}"
+                    ))
+                };
+                if ex.text != ey.text {
+                    return differ("text", &ex.text, &ey.text);
+                }
+                let (nx, ny) = (self.qualified_name(x), other.qualified_name(y));
+                let named = |h: &Option<Header>| h.as_ref().map(|h| h.shape);
+                let (hx, hy) = (&self.headers[x as usize], &other.headers[y as usize]);
+                if named(hx) != named(hy) || (hx.is_some() && nx != ny) {
+                    return differ("name", &nx, &ny);
+                }
+                let (ox, oy) = (self.owns_its_name(x), other.owns_its_name(y));
+                if ox != oy {
+                    return differ("owns its name", &ox, &oy);
+                }
+                let (rx, ry) = (self.tests_shown(ex, &mine), other.tests_shown(ey, &theirs));
+                if rx != ry {
+                    return differ("examples or law", &rx, &ry);
+                }
+                let sites = |e: &DefEntry| e.stops.as_ref().map(|r| (r.sites.clone(), r.gave_up));
+                let (sx, sy) = (sites(ex), sites(ey));
+                if sx != sy {
+                    return differ("sites", &sx, &sy);
+                }
+                let (ux, uy) = (self.users_shown(x, &mine), other.users_shown(y, &theirs));
+                if ux != uy {
+                    return differ("named by", &ux, &uy);
+                }
+            }
+        }
+        // `replace_name` repairs are left out, for two faults of the checker that plan
+        // 106 found and did not change. The repair names the closest name, and of
+        // several that are as close the one the checker meets first in a `HashMap` of
+        // the module's names (`check::suggest`): that order differs between two maps
+        // with the same names, also between two builds of one text. And a lookup in
+        // another module (`m.name`) does not record that its repair read the names of
+        // `m`, so the repair stays as it is when the name it suggests is removed
+        // (`tests/sync.rs` has the case, ignored).
+        let comparable = |ws: &Workspace| {
+            let mut all = ws.diagnostics();
+            for d in &mut all {
+                d.repairs.retain(|r| r.kind != "replace_name");
+            }
+            all
+        };
+        let (da, db) = (comparable(self), comparable(other));
+        if da != db {
+            let first = da.iter().zip(&db).position(|(a, b)| a != b);
+            let at = first.unwrap_or(da.len().min(db.len()));
+            return Some(format!(
+                "diagnostics: {} against {}, the first that differs: {:?} against {:?}",
+                da.len(),
+                db.len(),
+                da.get(at),
+                db.get(at)
+            ));
+        }
+        let counts = |ws: &Workspace| (ws.error_count(), ws.example_counts(), ws.law_counts());
+        if counts(self) != counts(other) {
+            return Some(format!(
+                "errors, examples, and laws: {:?} against {:?}",
+                counts(self),
+                counts(other)
+            ));
+        }
+        if self.program_hash() != other.program_hash() {
+            return Some("the program hash".into());
+        }
+        None
+    }
+
+    /// The file and the place in it of every live definition.
+    fn places(&self) -> HashMap<SymbolId, (FileId, usize)> {
+        let mut out = HashMap::new();
+        for (fi, f) in self.files.iter().enumerate() {
+            for (pos, &id) in f.chunks.iter().enumerate() {
+                out.insert(id, (fi as FileId, pos));
+            }
+        }
+        out
+    }
+
+    /// Whether a lookup of the definition's name finds this definition.
+    fn owns_its_name(&self, id: SymbolId) -> bool {
+        self.headers[id as usize]
+            .as_ref()
+            .is_some_and(|h| self.modules.lookup(h.module, &h.name) == Some(id))
+    }
+
+    /// What the examples or the law of a definition found, with each call frame named
+    /// by the place of its definition instead of its id.
+    fn tests_shown(
+        &self,
+        e: &DefEntry,
+        places: &HashMap<SymbolId, (FileId, usize)>,
+    ) -> Option<String> {
+        let mut found = e.results.as_ref()?.found.clone();
+        let mut frames: Vec<&mut Vec<(SymbolId, Span)>> = Vec::new();
+        match &mut found {
+            Found::Examples { failures, .. } => {
+                for failure in failures {
+                    if let ExampleOutcome::Stopped(_, f) = &mut failure.outcome {
+                        frames.push(f);
+                    }
+                }
+            }
+            Found::Law(Some(LawFailure::Stopped(_, _, f))) => frames.push(f),
+            Found::Law(_) => {}
+        }
+        let mut at = Vec::new();
+        for (id, _) in frames.into_iter().flatten() {
+            at.push(places.get(id).copied());
+            *id = 0;
+        }
+        Some(format!("{found:?} {at:?}"))
+    }
+
+    /// Every place that names a definition, each by the place of its holder.
+    fn users_shown(
+        &self,
+        id: SymbolId,
+        places: &HashMap<SymbolId, (FileId, usize)>,
+    ) -> Vec<(Option<(FileId, usize)>, Span)> {
+        let mut out: Vec<_> = self
+            .references_to(id)
+            .into_iter()
+            .map(|(holder, span)| (places.get(&holder).copied(), span))
+            .collect();
+        out.sort_by_key(|(place, span)| (*place, span.start, span.end));
+        out
+    }
+}
+
 /// What to delete to remove an import statement: its whole line, with one line break,
 /// when nothing else is on the line; otherwise the statement alone. A comment inside the
 /// statement stays: then only the `import` keyword and the module name go.
