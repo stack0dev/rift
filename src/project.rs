@@ -968,6 +968,16 @@ impl Project {
             if !self.unplaced.is_empty() {
                 let only = self.unplaced.clone();
                 let kept = self.place_from_log(&records, &only)?;
+                // Rift wrote these files, so their stamps are known, as after a
+                // commit: a sync does not take them for a change made outside Rift.
+                for rel in &only {
+                    let meta = (self.dir.parent_of(rel, false))
+                        .and_then(|(dir, name)| dir.open_regular(name, false, false))
+                        .and_then(|f| f.metadata());
+                    if let Ok(meta) = meta {
+                        self.disk.insert(rel.clone(), Stamp::of(&meta));
+                    }
+                }
                 self.unplaced.clear();
                 self.journal_kept(kept)?;
             }
@@ -1209,7 +1219,11 @@ impl Project {
         }
         // Flush earlier commits first. A crash later then cannot bring their text back
         // over the change made outside Rift.
+        let places = !self.unplaced.is_empty();
         self.checkpoint()?;
+        // A checkpoint that put a committed file in place changed that file's stamp,
+        // so the stamps are taken again, after it, as `reload` takes them.
+        let scanned = if places { scan(&self.root)? } else { scanned };
         let mut files: BTreeSet<String> = scanned
             .iter()
             .filter(|(rel, stamp)| self.disk.get(rel) != Some(stamp))

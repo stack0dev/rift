@@ -817,6 +817,53 @@ fn saves_while_a_sync_runs_on_another_thread_are_taken_by_a_later_sync() {
     assert!(!p.sync().unwrap());
 }
 
+/// A commit whose file could not be put in place is placed by the checkpoint at the
+/// start of the next sync. The sync took the stamps before that checkpoint, so the
+/// placed file looked changed to the sync after it, which spent a snapshot and a
+/// journal entry on text Rift wrote itself.
+#[test]
+fn a_file_the_checkpoint_of_a_sync_puts_in_place_is_not_a_change_for_the_next_sync() {
+    let dir = TestDir::with_files(
+        "sync-placed",
+        &[("util.rift", &util()), ("more.rift", &more())],
+    );
+    let mut p = Project::load(&dir, 2).unwrap();
+    // A directory stands where the new file goes, so the commit cannot place it.
+    fs::create_dir(dir.join("late.rift")).unwrap();
+    let op = Op::WriteFile {
+        file: "late.rift".into(),
+        text: file("module late\n", &[FIRST]),
+        expected: None,
+    };
+    let r = p.transact(vec![op], &TxOptions::default()).unwrap();
+    assert!(r.committed && r.warnings.len() == 1, "{:?}", r.warnings);
+    fs::remove_dir(dir.join("late.rift")).unwrap();
+    fs::write(dir.join("more.rift"), more().replace("n * 3", "3 * n")).unwrap();
+    assert!(p.sync().unwrap());
+    assert_eq!(p.sync_stats().in_place, 1, "{:?}", p.sync_stats());
+    assert!(dir.join("late.rift").is_file());
+    let (snapshot, lines) = (p.snapshot, journal(&p).len());
+    assert!(!p.sync().unwrap());
+    assert_eq!((p.snapshot, journal(&p).len()), (snapshot, lines));
+    assert_eq!(p.differs_from_rebuild().unwrap(), None);
+
+    // The same when a checkpoint outside a sync places the file.
+    fs::create_dir(dir.join("later.rift")).unwrap();
+    let op = Op::WriteFile {
+        file: "later.rift".into(),
+        text: file("module later\n", &[FIRST]),
+        expected: None,
+    };
+    let r = p.transact(vec![op], &TxOptions::default()).unwrap();
+    assert!(r.committed && r.warnings.len() == 1, "{:?}", r.warnings);
+    fs::remove_dir(dir.join("later.rift")).unwrap();
+    p.checkpoint().unwrap();
+    assert!(dir.join("later.rift").is_file());
+    let (snapshot, lines) = (p.snapshot, journal(&p).len());
+    assert!(!p.sync().unwrap());
+    assert_eq!((p.snapshot, journal(&p).len()), (snapshot, lines));
+}
+
 // Faults the comparison of the two copies found outside the sync in place.
 
 /// A rebuild takes the results of examples from the workspace before it. Before plan
