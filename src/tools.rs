@@ -367,6 +367,7 @@ fn context(p: &Project, args: &Json) -> Result<Json, String> {
         .collect();
     uses.sort_unstable();
     uses.dedup();
+    p.ws.sort_in_program_order(&mut uses, |d| *d);
     let uses = uses
         .into_iter()
         .map(|d| {
@@ -527,7 +528,10 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
         };
         hits.push((rank, p.ws.qualified_name(id), id));
     }
-    hits.sort();
+    // Definitions with one name (all but the first have `NAM002`) are listed in program
+    // order.
+    p.ws.sort_in_program_order(&mut hits, |hit| hit.2);
+    hits.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     let total = hits.len();
     let results = hits
         .into_iter()
@@ -551,17 +555,19 @@ fn references(p: &Project, args: &Json) -> Result<Json, String> {
     let id = p
         .resolve(symbol)
         .ok_or(format!("there is no definition `{symbol}`"))?;
-    let refs =
-        p.ws.references_to(id)
-            .into_iter()
-            .map(|(holder, span)| {
-                let mut f = vec![("in", s(p.ws.qualified_name(holder)))];
-                if let Some(at) = p.ws.locate_span(holder, span) {
-                    f.extend(location_json(&at));
-                }
-                obj(f)
-            })
-            .collect();
+    // By holder in program order; the places inside one holder stay in text order.
+    let mut found = p.ws.references_to(id);
+    p.ws.sort_in_program_order(&mut found, |(holder, _)| *holder);
+    let refs = found
+        .into_iter()
+        .map(|(holder, span)| {
+            let mut f = vec![("in", s(p.ws.qualified_name(holder)))];
+            if let Some(at) = p.ws.locate_span(holder, span) {
+                f.extend(location_json(&at));
+            }
+            obj(f)
+        })
+        .collect();
     Ok(obj(vec![
         ("symbol", s(symbol)),
         ("references", Json::Array(refs)),

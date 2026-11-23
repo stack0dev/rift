@@ -1601,6 +1601,31 @@ impl Workspace {
         Some((file, pos))
     }
 
+    /// Sorts definitions into program order: by file, then by place in the file. Ids
+    /// are in that order only in a workspace that was just built: a definition added
+    /// later has the highest id wherever it is. What a tool lists is in program order,
+    /// so the answer does not depend on how the workspace came to be.
+    pub fn sort_in_program_order<T>(&self, items: &mut [T], id: impl Fn(&T) -> SymbolId) {
+        let wanted: HashSet<SymbolId> = items.iter().map(&id).collect();
+        let files: BTreeSet<FileId> = wanted
+            .iter()
+            .filter_map(|&d| Some(self.defs.get(d as usize)?.as_ref()?.file))
+            .collect();
+        let mut place: HashMap<SymbolId, (FileId, usize)> = HashMap::new();
+        for f in files {
+            for (pos, c) in self.files[f as usize].chunks.iter().enumerate() {
+                if wanted.contains(c) {
+                    place.insert(*c, (f, pos));
+                }
+            }
+        }
+        // A removed definition has no place; it goes last, by id.
+        items.sort_by_key(|item| {
+            let d = id(item);
+            (place.get(&d).copied().unwrap_or((FileId::MAX, 0)), d)
+        });
+    }
+
     pub fn lookup(&self, module: &str, name: &str) -> Option<SymbolId> {
         self.modules.lookup(self.modules.get(module)?, name)
     }
