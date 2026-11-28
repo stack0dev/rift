@@ -1,0 +1,4885 @@
+//! Pure-Wasm runtime helper function bodies (linear-memory allocator, COW lists,
+//! LSD radix `list_sort`, Boyer-Moore-Horspool text ops, `Bytes`, COW hash `Map`,
+//! structural value equality/hashing, and WASI I/O).
+
+use super::encode::*;
+
+/// Feature flags determined by scanning the reachable call graph so small programs
+/// (like `fib`) emit tiny `.wasm` binaries without unused runtime helpers.
+#[derive(Default, Clone, Copy)]
+pub struct Features {
+    pub wasi_io: bool,
+    pub text_fmt: bool,
+    pub text_ops: bool,
+    pub list_sort: bool,
+    pub list_extra: bool,
+    pub bytes: bool,
+    pub map: bool,
+    pub val_eq: bool,
+    pub closures: bool,
+}
+
+/// Indices of internal runtime helper functions emitted in the `.wasm` module.
+pub struct Helpers {
+    pub alloc: u32,
+    pub dup: u32,
+    pub box_i64: u32,
+    pub print: Option<u32>,
+    pub eprint: Option<u32>,
+    pub concat: u32,
+    pub cmp_text: u32,
+    pub text_of_int: Option<u32>,
+    pub text_of_f64_fixed: Option<u32>,
+    pub text_length: Option<u32>,
+    pub text_slice: Option<u32>,
+    pub text_join: Option<u32>,
+    pub text_contains: Option<u32>,
+    pub text_starts_with: Option<u32>,
+    pub text_ends_with: Option<u32>,
+    pub text_upper: Option<u32>,
+    pub text_lower: Option<u32>,
+    pub text_split: Option<u32>,
+    pub list_alloc: u32,
+    pub list_unique: u32,
+    pub list_grow: u32,
+    pub list_range: u32,
+    pub list_get_boxed: u32,
+    pub list_set_boxed: u32,
+    pub list_push_boxed: u32,
+    pub list_sort: Option<u32>,
+    pub list_slice: Option<u32>,
+    pub list_concat: Option<u32>,
+    pub list_reverse: Option<u32>,
+    pub list_contains: Option<u32>,
+    pub record_unique: u32,
+    pub bytes_alloc: Option<u32>,
+    pub bytes_unique: Option<u32>,
+    pub bytes_reserve: Option<u32>,
+    pub bytes_slice: Option<u32>,
+    pub bytes_concat: Option<u32>,
+    pub hex_of_bytes: Option<u32>,
+    pub val_eq: Option<u32>,
+    pub map_empty: Option<u32>,
+    pub map_set: Option<u32>,
+    pub map_get: Option<u32>,
+    pub map_get_or: Option<u32>,
+    pub map_has: Option<u32>,
+    pub map_remove: Option<u32>,
+    pub map_keys: Option<u32>,
+    pub map_values: Option<u32>,
+    pub map_take_at: Option<u32>,
+    pub map_put_at: Option<u32>,
+}
+
+struct HelperEmitter<'a> {
+    types: &'a mut TypePool,
+    func_types: &'a mut Vec<u32>,
+    func_bodies: &'a mut Vec<Vec<u8>>,
+    next_fn_idx: &'a mut u32,
+}
+
+impl<'a> HelperEmitter<'a> {
+    fn add(&mut self, params: Vec<u8>, results: Vec<u8>, body: Vec<u8>) -> u32 {
+        let ty_idx = self.types.intern(params, results);
+        self.func_types.push(ty_idx);
+        self.func_bodies.push(body);
+        let idx = *self.next_fn_idx;
+        *self.next_fn_idx += 1;
+        idx
+    }
+
+    fn add_self(
+        &mut self,
+        params: Vec<u8>,
+        results: Vec<u8>,
+        make: impl FnOnce(u32) -> Vec<u8>,
+    ) -> u32 {
+        let idx = *self.next_fn_idx;
+        let body = make(idx);
+        self.add(params, results, body)
+    }
+}
+
+/// Emits helper functions for the enabled features and returns their function indices.
+pub fn emit_helpers(
+    feat: Features,
+    fd_write: Option<u32>,
+    types: &mut TypePool,
+    func_types: &mut Vec<u32>,
+    func_bodies: &mut Vec<Vec<u8>>,
+    next_fn_idx: &mut u32,
+) -> Helpers {
+    let mut e = HelperEmitter {
+        types,
+        func_types,
+        func_bodies,
+        next_fn_idx,
+    };
+
+    let alloc = e.add(vec![TY_I32], vec![TY_I32], build_alloc_body());
+    let memcpy = e.add(vec![TY_I32, TY_I32, TY_I32], vec![], build_memcpy_body());
+    let dup = e.add(vec![TY_I32], vec![TY_I32], build_dup_body());
+    let box_i64 = e.add(vec![TY_I64], vec![TY_I32], build_box_i64_body(alloc));
+    let print = fd_write.map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(1, fdw)));
+    let eprint = fd_write.map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(2, fdw)));
+    let concat = e.add(
+        vec![TY_I32, TY_I32],
+        vec![TY_I32],
+        build_concat_body(alloc, memcpy),
+    );
+    let cmp_text = e.add(vec![TY_I32, TY_I32], vec![TY_I32], build_cmp_text_body());
+
+    let (text_of_int, text_of_f64_fixed) = if feat.text_fmt {
+        (
+            Some(e.add(
+                vec![TY_I64],
+                vec![TY_I32],
+                build_text_of_int_body(alloc, memcpy),
+            )),
+            Some(e.add(
+                vec![TY_F64, TY_I64],
+                vec![TY_I32],
+                build_text_of_f64_fixed_body(alloc, memcpy),
+            )),
+        )
+    } else {
+        (None, None)
+    };
+
+    let list_elem_size = e.add(vec![TY_I32], vec![TY_I32], build_list_elem_size_body());
+    let list_alloc = e.add(
+        vec![TY_I32, TY_I32],
+        vec![TY_I32],
+        build_list_alloc_body(alloc, list_elem_size),
+    );
+    let list_unique = e.add(
+        vec![TY_I32, TY_I32],
+        vec![TY_I32],
+        build_list_unique_body(list_alloc, list_elem_size, memcpy),
+    );
+    let list_grow = e.add(
+        vec![TY_I32],
+        vec![],
+        build_list_grow_body(alloc, list_elem_size, memcpy),
+    );
+    let list_range = e.add(
+        vec![TY_I64, TY_I64],
+        vec![TY_I32],
+        build_list_range_body(list_alloc),
+    );
+    let list_get_boxed = e.add(
+        vec![TY_I32, TY_I32],
+        vec![TY_I32],
+        build_list_get_boxed_body(box_i64, dup),
+    );
+    let list_set_boxed = e.add(
+        vec![TY_I32, TY_I32, TY_I32],
+        vec![TY_I32],
+        build_list_set_boxed_body(list_unique),
+    );
+    let list_push_boxed = e.add(
+        vec![TY_I32, TY_I32],
+        vec![TY_I32],
+        build_list_push_boxed_body(list_unique, list_grow),
+    );
+    let record_unique = e.add(
+        vec![TY_I32],
+        vec![TY_I32],
+        build_record_unique_body(alloc, memcpy),
+    );
+
+    let (
+        text_length,
+        text_slice,
+        text_join,
+        text_contains,
+        text_starts_with,
+        text_ends_with,
+        text_upper,
+        text_lower,
+        text_split,
+    ) = if feat.text_ops {
+        (
+            Some(e.add(vec![TY_I32], vec![TY_I64], build_text_length_body())),
+            Some(e.add(
+                vec![TY_I32, TY_I64, TY_I64],
+                vec![TY_I32],
+                build_text_slice_body(alloc, memcpy),
+            )),
+            Some(e.add(
+                vec![TY_I32, TY_I32],
+                vec![TY_I32],
+                build_text_join_body(alloc, memcpy),
+            )),
+            Some(e.add(
+                vec![TY_I32, TY_I32],
+                vec![TY_I32],
+                build_text_contains_body(),
+            )),
+            Some(e.add(
+                vec![TY_I32, TY_I32],
+                vec![TY_I32],
+                build_text_starts_with_body(),
+            )),
+            Some(e.add(
+                vec![TY_I32, TY_I32],
+                vec![TY_I32],
+                build_text_ends_with_body(),
+            )),
+            Some(e.add(
+                vec![TY_I32],
+                vec![TY_I32],
+                build_text_case_body(alloc, true),
+            )),
+            Some(e.add(
+                vec![TY_I32],
+                vec![TY_I32],
+                build_text_case_body(alloc, false),
+            )),
+            Some(e.add(
+                vec![TY_I32, TY_I32],
+                vec![TY_I32],
+                build_text_split_body(alloc, memcpy, list_alloc, list_grow),
+            )),
+        )
+    } else {
+        (None, None, None, None, None, None, None, None, None)
+    };
+
+    let list_sort = if feat.list_sort {
+        let sort_i64 = e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+            build_list_sort_i64_body(alloc, list_unique),
+        );
+        let sort_shell = e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+            build_list_sort_shell_body(list_unique, cmp_text),
+        );
+        Some(e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+            build_list_sort_dispatch_body(sort_i64, sort_shell),
+        ))
+    } else {
+        None
+    };
+
+    let (val_eq, val_hash) = if feat.val_eq || feat.map || feat.list_extra {
+        let eq_idx = e.add_self(vec![TY_I32, TY_I32], vec![TY_I32], |idx| {
+            build_val_eq_body(idx, cmp_text, list_get_boxed)
+        });
+        let hash_idx = e.add(vec![TY_I32], vec![TY_I32], build_val_hash_body());
+        (Some(eq_idx), Some(hash_idx))
+    } else {
+        (None, None)
+    };
+
+    let (list_slice, list_concat, list_reverse, list_contains) = if feat.list_extra {
+        (
+            Some(e.add(
+                vec![TY_I32, TY_I64, TY_I64],
+                vec![TY_I32],
+                build_list_slice_body(list_alloc, list_elem_size, memcpy),
+            )),
+            Some(e.add(
+                vec![TY_I32, TY_I32],
+                vec![TY_I32],
+                build_list_concat_body(list_alloc, list_elem_size, memcpy, list_get_boxed),
+            )),
+            Some(e.add(
+                vec![TY_I32],
+                vec![TY_I32],
+                build_list_reverse_body(list_alloc, list_elem_size, memcpy),
+            )),
+            Some(e.add(
+                vec![TY_I32, TY_I32],
+                vec![TY_I32],
+                build_list_contains_body(list_get_boxed, val_eq.unwrap()),
+            )),
+        )
+    } else {
+        (None, None, None, None)
+    };
+
+    let (bytes_alloc, bytes_unique, bytes_reserve, bytes_slice, bytes_concat, hex_of_bytes) =
+        if feat.bytes {
+            let ba = e.add(vec![TY_I32], vec![TY_I32], build_bytes_alloc_body(alloc));
+            let bu = e.add(
+                vec![TY_I32],
+                vec![TY_I32],
+                build_bytes_unique_body(ba, memcpy),
+            );
+            let br = e.add(
+                vec![TY_I32, TY_I32],
+                vec![],
+                build_bytes_reserve_body(alloc, memcpy),
+            );
+            let bs = e.add(
+                vec![TY_I32, TY_I64, TY_I64],
+                vec![TY_I32],
+                build_bytes_slice_body(ba, memcpy),
+            );
+            let bc = e.add(
+                vec![TY_I32, TY_I32],
+                vec![TY_I32],
+                build_bytes_concat_body(bu, br, memcpy),
+            );
+            let hx = e.add(vec![TY_I32], vec![TY_I32], build_hex_of_bytes_body(alloc));
+            (Some(ba), Some(bu), Some(br), Some(bs), Some(bc), Some(hx))
+        } else {
+            (None, None, None, None, None, None)
+        };
+
+    let (
+        map_empty,
+        map_set,
+        map_get,
+        map_get_or,
+        map_has,
+        map_remove,
+        map_keys,
+        map_values,
+        map_take_at,
+        map_put_at,
+    ) = if feat.map {
+        let eq = val_eq.unwrap();
+        let vh = val_hash.unwrap();
+        let me = e.add(vec![], vec![TY_I32], build_map_empty_body(alloc));
+        let mf = e.add(
+            vec![TY_I32, TY_I32, TY_I32],
+            vec![TY_I32],
+            build_map_find_body(eq),
+        );
+        let mrehash = e.add(vec![TY_I32, TY_I32], vec![], build_map_rehash_body(alloc));
+        let muniq = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_map_unique_body(alloc, memcpy),
+        );
+        let mset = e.add(
+            vec![TY_I32, TY_I32, TY_I32],
+            vec![TY_I32],
+            build_map_set_body(alloc, memcpy, muniq, mrehash, mf, vh),
+        );
+        let mget = e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+            build_map_get_body(alloc, mf, vh, dup),
+        );
+        let mgetor = e.add(
+            vec![TY_I32, TY_I32, TY_I32],
+            vec![TY_I32],
+            build_map_get_or_body(mf, vh, dup),
+        );
+        let mhas = e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+            build_map_has_body(mf, vh),
+        );
+        let mrem = e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+            build_map_remove_body(muniq, eq, vh),
+        );
+        let mkeys = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_map_collect_body(list_alloc, dup, 0),
+        );
+        let mvals = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_map_collect_body(list_alloc, dup, 4),
+        );
+        let mtake = e.add(
+            vec![TY_I32, TY_I32, TY_I32],
+            vec![TY_I32],
+            build_map_take_at_body(mf, vh, dup),
+        );
+        let mput = e.add(
+            vec![TY_I32, TY_I32, TY_I32],
+            vec![TY_I32],
+            build_map_put_at_body(mset),
+        );
+        (
+            Some(me),
+            Some(mset),
+            Some(mget),
+            Some(mgetor),
+            Some(mhas),
+            Some(mrem),
+            Some(mkeys),
+            Some(mvals),
+            Some(mtake),
+            Some(mput),
+        )
+    } else {
+        (None, None, None, None, None, None, None, None, None, None)
+    };
+
+    Helpers {
+        alloc,
+        dup,
+        box_i64,
+        print,
+        eprint,
+        concat,
+        cmp_text,
+        text_of_int,
+        text_of_f64_fixed,
+        text_length,
+        text_slice,
+        text_join,
+        text_contains,
+        text_starts_with,
+        text_ends_with,
+        text_upper,
+        text_lower,
+        text_split,
+        list_alloc,
+        list_unique,
+        list_grow,
+        list_range,
+        list_get_boxed,
+        list_set_boxed,
+        list_push_boxed,
+        list_sort,
+        list_slice,
+        list_concat,
+        list_reverse,
+        list_contains,
+        record_unique,
+        bytes_alloc,
+        bytes_unique,
+        bytes_reserve,
+        bytes_slice,
+        bytes_concat,
+        hex_of_bytes,
+        val_eq,
+        map_empty,
+        map_set,
+        map_get,
+        map_get_or,
+        map_has,
+        map_remove,
+        map_keys,
+        map_values,
+        map_take_at,
+        map_put_at,
+    }
+}
+
+fn build_alloc_body() -> Vec<u8> {
+    // param 0: size (i32) -> i32 (8-byte aligned ptr)
+    // locals: 1: ptr, 2: next, 3: cur_bytes
+    let mut c = Code::new();
+    c.global_get(0);
+    c.local_set(1);
+    c.local_get(1);
+    c.local_get(0);
+    c.i32_const(7);
+    c.op(OP_I32_ADD);
+    c.i32_const(-8);
+    c.op(OP_I32_AND);
+    c.op(OP_I32_ADD);
+    c.local_tee(2);
+    c.op(OP_MEMORY_SIZE);
+    c.buf.push(0x00);
+    c.i32_const(16);
+    c.op(OP_I32_SHL);
+    c.local_tee(3);
+    c.op(OP_I32_GT_U);
+    c.if_(TY_VOID);
+    {
+        c.local_get(2);
+        c.local_get(3);
+        c.op(OP_I32_SUB);
+        c.i32_const(65535);
+        c.op(OP_I32_ADD);
+        c.i32_const(16);
+        c.op(OP_I32_SHR_U);
+        c.op(OP_MEMORY_GROW);
+        c.buf.push(0x00);
+        c.i32_const(-1);
+        c.op(OP_I32_EQ);
+        c.if_(TY_VOID);
+        c.op(OP_UNREACHABLE);
+        c.op(OP_END);
+    }
+    c.op(OP_END);
+    c.local_get(2);
+    c.global_set(0);
+    c.local_get(1);
+    c.finish_body(&[(3, TY_I32)])
+}
+
+fn build_memcpy_body() -> Vec<u8> {
+    // params: 0: dst, 1: src, 2: len -> ()
+    // local: 3: i
+    // Fast word-at-a-time copy (8 bytes per iter) followed by tail bytes.
+    let mut c = Code::new();
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(3);
+    c.i32_const(8);
+    c.op(OP_I32_ADD);
+    c.local_get(2);
+    c.op(OP_I32_GT_U);
+    c.br_if(1);
+    c.local_get(0);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.local_get(1);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.load(OP_I64_LOAD, 0, 0);
+    c.store(OP_I64_STORE, 0, 0);
+    c.local_get(3);
+    c.i32_const(8);
+    c.op(OP_I32_ADD);
+    c.local_set(3);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(3);
+    c.local_get(2);
+    c.op(OP_I32_GE_U);
+    c.br_if(1);
+    c.local_get(0);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.local_get(1);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.store(OP_I32_STORE8, 0, 0);
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(3);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.finish_body(&[(1, TY_I32)])
+}
+
+fn build_dup_body() -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(0);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.i32_const(0);
+        c.op(OP_I32_GT_S);
+        c.if_(TY_VOID);
+        {
+            c.local_get(0);
+            c.local_get(0);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.store(OP_I32_STORE, 2, 0);
+        }
+        c.op(OP_END);
+    }
+    c.op(OP_END);
+    c.local_get(0);
+    c.finish_body(&[])
+}
+
+fn build_box_i64_body(alloc_idx: u32) -> Vec<u8> {
+    // param 0: val (i64) -> i32 (TAG_BOX ptr)
+    // local 1: ptr
+    let mut c = Code::new();
+    c.i32_const(16);
+    c.call(alloc_idx);
+    c.local_tee(1);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(1);
+    c.i32_const(TAG_BOX);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(1);
+    c.local_get(0);
+    c.store(OP_I64_STORE, 3, 8);
+    c.local_get(1);
+    c.finish_body(&[(1, TY_I32)])
+}
+
+fn build_print_body(fd: i32, fd_write_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.i32_const(SCRATCH_NL);
+    c.i32_const(10);
+    c.store(OP_I32_STORE8, 0, 0);
+    c.i32_const(SCRATCH_IOV);
+    c.local_get(0);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.store(OP_I32_STORE, 2, 0);
+    c.i32_const(SCRATCH_IOV + 4);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.store(OP_I32_STORE, 2, 0);
+    c.i32_const(SCRATCH_IOV + 8);
+    c.i32_const(SCRATCH_NL);
+    c.store(OP_I32_STORE, 2, 0);
+    c.i32_const(SCRATCH_IOV + 12);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.i32_const(fd);
+    c.i32_const(SCRATCH_IOV);
+    c.i32_const(2);
+    c.i32_const(SCRATCH_NWRITTEN);
+    c.call(fd_write_idx);
+    c.op(OP_DROP);
+    c.finish_body(&[])
+}
+
+fn build_concat_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(2);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.i32_const(12);
+    c.local_get(2);
+    c.op(OP_I32_ADD);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.call(alloc_idx);
+    c.local_tee(4);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(4);
+    c.i32_const(TAG_TEXT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(4);
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(4);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(0);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(2);
+    c.call(memcpy_idx);
+    c.local_get(4);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(2);
+    c.op(OP_I32_ADD);
+    c.local_get(1);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(3);
+    c.call(memcpy_idx);
+    c.local_get(4);
+    c.finish_body(&[(3, TY_I32)])
+}
+
+fn build_cmp_text_body() -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(2);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I32_LT_U);
+    c.if_(TY_I32);
+    c.local_get(2);
+    c.op(OP_ELSE);
+    c.local_get(3);
+    c.op(OP_END);
+    c.local_set(4);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(5);
+    c.local_get(4);
+    c.op(OP_I32_GE_U);
+    c.br_if(1);
+    c.local_get(0);
+    c.local_get(5);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 12);
+    c.local_tee(6);
+    c.local_get(1);
+    c.local_get(5);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 12);
+    c.local_tee(7);
+    c.op(OP_I32_NE);
+    c.if_(TY_VOID);
+    c.local_get(6);
+    c.local_get(7);
+    c.op(OP_I32_SUB);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(5);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(5);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I32_SUB);
+    c.finish_body(&[(6, TY_I32)])
+}
+
+fn build_text_of_int_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.i32_const(SCRATCH_BUF + 64);
+    c.local_set(1);
+    c.local_get(0);
+    c.i64_const(0);
+    c.op(OP_I64_LT_S);
+    c.if_(TY_VOID);
+    {
+        c.i32_const(1);
+        c.local_set(4);
+        c.i64_const(0);
+        c.local_get(0);
+        c.i64_const(1);
+        c.op(OP_I64_ADD);
+        c.op(OP_I64_SUB);
+        c.i64_const(1);
+        c.op(OP_I64_ADD);
+        c.local_set(5);
+    }
+    c.op(OP_ELSE);
+    {
+        c.local_get(0);
+        c.local_set(5);
+    }
+    c.op(OP_END);
+    c.loop_(TY_VOID);
+    {
+        c.local_get(1);
+        c.i32_const(1);
+        c.op(OP_I32_SUB);
+        c.local_tee(1);
+        c.local_get(5);
+        c.i64_const(10);
+        c.op(OP_I64_REM_U);
+        c.op(OP_I32_WRAP_I64);
+        c.i32_const(48);
+        c.op(OP_I32_ADD);
+        c.store(OP_I32_STORE8, 0, 0);
+        c.local_get(5);
+        c.i64_const(10);
+        c.op(OP_I64_DIV_U);
+        c.local_tee(5);
+        c.i64_const(0);
+        c.op(OP_I64_NE);
+        c.br_if(0);
+    }
+    c.op(OP_END);
+    c.local_get(4);
+    c.if_(TY_VOID);
+    {
+        c.local_get(1);
+        c.i32_const(1);
+        c.op(OP_I32_SUB);
+        c.local_tee(1);
+        c.i32_const(45);
+        c.store(OP_I32_STORE8, 0, 0);
+    }
+    c.op(OP_END);
+    c.i32_const(SCRATCH_BUF + 64);
+    c.local_get(1);
+    c.op(OP_I32_SUB);
+    c.local_set(2);
+    c.i32_const(12);
+    c.local_get(2);
+    c.op(OP_I32_ADD);
+    c.call(alloc_idx);
+    c.local_tee(3);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(3);
+    c.i32_const(TAG_TEXT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(3);
+    c.local_get(2);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(3);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(1);
+    c.local_get(2);
+    c.call(memcpy_idx);
+    c.local_get(3);
+    c.finish_body(&[(4, TY_I32), (1, TY_I64)])
+}
+
+fn build_text_of_f64_fixed_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(1);
+    c.i64_const(0);
+    c.op(OP_I64_LT_S);
+    c.local_get(1);
+    c.i64_const(17);
+    c.op(OP_I64_GT_S);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.local_get(1);
+    c.op(OP_I32_WRAP_I64);
+    c.local_set(3);
+    c.local_get(0);
+    c.op(OP_I64_REINTERPRET_F64);
+    c.i64_const(63);
+    c.op(OP_I64_SHR_U);
+    c.op(OP_I32_WRAP_I64);
+    c.local_set(2);
+    c.local_get(0);
+    c.op(OP_F64_ABS);
+    c.local_set(12);
+    c.i64_const(1);
+    c.local_set(11);
+    c.i32_const(0);
+    c.local_set(5);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(5);
+    c.local_get(3);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(11);
+    c.i64_const(10);
+    c.op(OP_I64_MUL);
+    c.local_set(11);
+    c.local_get(5);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(5);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(12);
+    c.local_get(11);
+    c.op(OP_F64_CONVERT_I64_S);
+    c.op(OP_F64_MUL);
+    c.op(OP_F64_NEAREST);
+    c.op(OP_I64_TRUNC_F64_S);
+    c.local_set(8);
+    c.local_get(8);
+    c.local_get(11);
+    c.op(OP_I64_DIV_U);
+    c.local_set(9);
+    c.local_get(8);
+    c.local_get(11);
+    c.op(OP_I64_REM_U);
+    c.local_set(10);
+    c.i32_const(SCRATCH_BUF + 96);
+    c.local_set(4);
+    c.local_get(3);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    {
+        c.i32_const(0);
+        c.local_set(5);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(5);
+        c.local_get(3);
+        c.op(OP_I32_GE_S);
+        c.br_if(1);
+        c.local_get(4);
+        c.i32_const(1);
+        c.op(OP_I32_SUB);
+        c.local_tee(4);
+        c.local_get(10);
+        c.i64_const(10);
+        c.op(OP_I64_REM_U);
+        c.op(OP_I32_WRAP_I64);
+        c.i32_const(48);
+        c.op(OP_I32_ADD);
+        c.store(OP_I32_STORE8, 0, 0);
+        c.local_get(10);
+        c.i64_const(10);
+        c.op(OP_I64_DIV_U);
+        c.local_set(10);
+        c.local_get(5);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(5);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.local_get(4);
+        c.i32_const(1);
+        c.op(OP_I32_SUB);
+        c.local_tee(4);
+        c.i32_const(46);
+        c.store(OP_I32_STORE8, 0, 0);
+    }
+    c.op(OP_END);
+    c.loop_(TY_VOID);
+    {
+        c.local_get(4);
+        c.i32_const(1);
+        c.op(OP_I32_SUB);
+        c.local_tee(4);
+        c.local_get(9);
+        c.i64_const(10);
+        c.op(OP_I64_REM_U);
+        c.op(OP_I32_WRAP_I64);
+        c.i32_const(48);
+        c.op(OP_I32_ADD);
+        c.store(OP_I32_STORE8, 0, 0);
+        c.local_get(9);
+        c.i64_const(10);
+        c.op(OP_I64_DIV_U);
+        c.local_tee(9);
+        c.i64_const(0);
+        c.op(OP_I64_NE);
+        c.br_if(0);
+    }
+    c.op(OP_END);
+    c.local_get(2);
+    c.if_(TY_VOID);
+    {
+        c.local_get(4);
+        c.i32_const(1);
+        c.op(OP_I32_SUB);
+        c.local_tee(4);
+        c.i32_const(45);
+        c.store(OP_I32_STORE8, 0, 0);
+    }
+    c.op(OP_END);
+    c.i32_const(SCRATCH_BUF + 96);
+    c.local_get(4);
+    c.op(OP_I32_SUB);
+    c.local_set(6);
+    c.i32_const(12);
+    c.local_get(6);
+    c.op(OP_I32_ADD);
+    c.call(alloc_idx);
+    c.local_tee(7);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(7);
+    c.i32_const(TAG_TEXT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(7);
+    c.local_get(6);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(7);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(4);
+    c.local_get(6);
+    c.call(memcpy_idx);
+    c.local_get(7);
+    c.finish_body(&[(6, TY_I32), (4, TY_I64), (1, TY_F64)])
+}
+
+fn build_text_length_body() -> Vec<u8> {
+    // param 0: text_ptr -> i64 (UTF-8 char count)
+    // locals: 1: blen, 2: i, 3: cnt
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(1);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(2);
+    c.local_get(1);
+    c.op(OP_I32_GE_U);
+    c.br_if(1);
+    c.local_get(0);
+    c.local_get(2);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 12);
+    c.i32_const(0xc0);
+    c.op(OP_I32_AND);
+    c.i32_const(0x80);
+    c.op(OP_I32_NE);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.local_set(3);
+    c.local_get(2);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(2);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(3);
+    c.op(OP_I64_EXTEND_I32_U);
+    c.finish_body(&[(3, TY_I32)])
+}
+
+fn build_text_slice_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // params: 0: text (i32), 1: start (i64), 2: end (i64) -> i32 (Text)
+    // locals: 3: blen, 4: i, 5: cp, 6: sb, 7: eb, 8: s32, 9: e32, 10: slen, 11: out
+    let mut c = Code::new();
+    c.local_get(1);
+    c.i64_const(0);
+    c.op(OP_I64_LT_S);
+    c.local_get(2);
+    c.local_get(1);
+    c.op(OP_I64_LT_S);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.local_get(1);
+    c.op(OP_I32_WRAP_I64);
+    c.local_set(8);
+    c.local_get(2);
+    c.op(OP_I32_WRAP_I64);
+    c.local_set(9);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.i32_const(-1);
+    c.local_set(6);
+    c.i32_const(-1);
+    c.local_set(7);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    {
+        c.local_get(5);
+        c.local_get(8);
+        c.op(OP_I32_EQ);
+        c.local_get(6);
+        c.i32_const(0);
+        c.op(OP_I32_LT_S);
+        c.op(OP_I32_AND);
+        c.if_(TY_VOID);
+        c.local_get(4);
+        c.local_set(6);
+        c.op(OP_END);
+
+        c.local_get(5);
+        c.local_get(9);
+        c.op(OP_I32_EQ);
+        c.if_(TY_VOID);
+        c.local_get(4);
+        c.local_set(7);
+        c.br(2);
+        c.op(OP_END);
+
+        c.local_get(4);
+        c.local_get(3);
+        c.op(OP_I32_GE_U);
+        c.br_if(1);
+
+        // Advance one UTF-8 character
+        c.local_get(4);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(4);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(4);
+        c.local_get(3);
+        c.op(OP_I32_GE_U);
+        c.br_if(1);
+        c.local_get(0);
+        c.local_get(4);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD8_U, 0, 12);
+        c.i32_const(0xc0);
+        c.op(OP_I32_AND);
+        c.i32_const(0x80);
+        c.op(OP_I32_NE);
+        c.br_if(1);
+        c.local_get(4);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(4);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.local_get(5);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(5);
+        c.br(0);
+    }
+    c.op(OP_END);
+    c.op(OP_END);
+    // Validate sb >= 0 && eb >= 0
+    c.local_get(6);
+    c.i32_const(0);
+    c.op(OP_I32_LT_S);
+    c.local_get(7);
+    c.i32_const(0);
+    c.op(OP_I32_LT_S);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.local_get(7);
+    c.local_get(6);
+    c.op(OP_I32_SUB);
+    c.local_set(10);
+    c.i32_const(12);
+    c.local_get(10);
+    c.op(OP_I32_ADD);
+    c.call(alloc_idx);
+    c.local_tee(11);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(11);
+    c.i32_const(TAG_TEXT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(11);
+    c.local_get(10);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(11);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(0);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(6);
+    c.op(OP_I32_ADD);
+    c.local_get(10);
+    c.call(memcpy_idx);
+    c.local_get(11);
+    c.finish_body(&[(9, TY_I32)])
+}
+
+fn build_text_join_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // params: 0: list_ptr, 1: sep_ptr -> i32 (Text)
+    // locals: 2: n, 3: sep_len, 4: data, 5: i, 6: total, 7: out, 8: pos, 9: item, 10: ilen
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(2);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(4);
+    // Pass 1: total byte length
+    c.local_get(2);
+    c.i32_const(1);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    c.local_get(2);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.local_get(3);
+    c.op(OP_I32_MUL);
+    c.local_set(6);
+    c.op(OP_END);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(5);
+    c.local_get(2);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(6);
+    c.local_get(4);
+    c.local_get(5);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.op(OP_I32_ADD);
+    c.local_set(6);
+    c.local_get(5);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(5);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    // Allocate output Text
+    c.i32_const(12);
+    c.local_get(6);
+    c.op(OP_I32_ADD);
+    c.call(alloc_idx);
+    c.local_tee(7);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(7);
+    c.i32_const(TAG_TEXT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(7);
+    c.local_get(6);
+    c.store(OP_I32_STORE, 2, 8);
+    // Pass 2: copy pieces + separator
+    c.local_get(7);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_set(8);
+    c.i32_const(0);
+    c.local_set(5);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(5);
+    c.local_get(2);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(5);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.local_get(3);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.op(OP_I32_AND);
+    c.if_(TY_VOID);
+    {
+        c.local_get(8);
+        c.local_get(1);
+        c.i32_const(12);
+        c.op(OP_I32_ADD);
+        c.local_get(3);
+        c.call(memcpy_idx);
+        c.local_get(8);
+        c.local_get(3);
+        c.op(OP_I32_ADD);
+        c.local_set(8);
+    }
+    c.op(OP_END);
+    c.local_get(4);
+    c.local_get(5);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.local_tee(9);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(10);
+    c.local_get(8);
+    c.local_get(9);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(10);
+    c.call(memcpy_idx);
+    c.local_get(8);
+    c.local_get(10);
+    c.op(OP_I32_ADD);
+    c.local_set(8);
+    c.local_get(5);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(5);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(7);
+    c.finish_body(&[(9, TY_I32)])
+}
+
+/// Boyer-Moore-Horspool substring search in pure Wasm 1.0 (~10x faster than naive scan).
+fn build_text_contains_body() -> Vec<u8> {
+    // params: 0: hay, 1: needle -> i32 (0 or 1)
+    // locals: 2: n, 3: m, 4: hptr, 5: nptr, 6: i, 7: last, 8: pos, 9: lim, 10: ch, 11: k
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(2);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(3);
+    c.op(OP_I32_EQZ);
+    c.if_(TY_VOID);
+    c.i32_const(1);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(3);
+    c.local_get(2);
+    c.op(OP_I32_GT_U);
+    c.if_(TY_VOID);
+    c.i32_const(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_set(4);
+    c.local_get(1);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_set(5);
+
+    // Clamp skip value to <= 255 since SCRATCH_BMH stores bytes.
+    // local 11 holds default_skip = min(m, 255)
+    c.local_get(3);
+    c.i32_const(255);
+    c.op(OP_I32_GT_U);
+    c.if_(TY_I32);
+    c.i32_const(255);
+    c.op(OP_ELSE);
+    c.local_get(3);
+    c.op(OP_END);
+    c.local_set(11);
+
+    // Fill SCRATCH_BMH[0..256] = default_skip
+    c.i32_const(0);
+    c.local_set(6);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(6);
+    c.i32_const(256);
+    c.op(OP_I32_GE_U);
+    c.br_if(1);
+    c.i32_const(SCRATCH_BMH);
+    c.local_get(6);
+    c.op(OP_I32_ADD);
+    c.local_get(11);
+    c.store(OP_I32_STORE8, 0, 0);
+    c.local_get(6);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(6);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+
+    // Populate skip table for needle[0 .. m-1]
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.local_set(7); // last = m - 1
+    c.i32_const(0);
+    c.local_set(6);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(6);
+    c.local_get(7);
+    c.op(OP_I32_GE_U);
+    c.br_if(1);
+    c.i32_const(SCRATCH_BMH);
+    c.local_get(5);
+    c.local_get(6);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.op(OP_I32_ADD);
+    // skip = min(last - i, 255)
+    c.local_get(7);
+    c.local_get(6);
+    c.op(OP_I32_SUB);
+    c.local_tee(10);
+    c.i32_const(255);
+    c.op(OP_I32_GT_U);
+    c.if_(TY_I32);
+    c.i32_const(255);
+    c.op(OP_ELSE);
+    c.local_get(10);
+    c.op(OP_END);
+    c.store(OP_I32_STORE8, 0, 0);
+    c.local_get(6);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(6);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+
+    // Main BMH scan: pos = 0 ..= n - m
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I32_SUB);
+    c.local_set(9); // lim = n - m
+    c.local_get(5);
+    c.local_get(7);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.local_set(6); // needle_last = needle[last]
+    c.i32_const(0);
+    c.local_set(8); // pos = 0
+
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(8);
+    c.local_get(9);
+    c.op(OP_I32_GT_U);
+    c.br_if(1);
+    c.local_get(4);
+    c.local_get(8);
+    c.op(OP_I32_ADD);
+    c.local_get(7);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.local_tee(10); // ch = hay[pos + last]
+    c.local_get(6);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        // Verify remaining bytes 0..last
+        c.i32_const(0);
+        c.local_set(11);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(11);
+        c.local_get(7);
+        c.op(OP_I32_GE_U);
+        c.if_(TY_VOID);
+        c.i32_const(1);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+        c.local_get(4);
+        c.local_get(8);
+        c.op(OP_I32_ADD);
+        c.local_get(11);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD8_U, 0, 0);
+        c.local_get(5);
+        c.local_get(11);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD8_U, 0, 0);
+        c.op(OP_I32_NE);
+        c.br_if(1);
+        c.local_get(11);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(11);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+    }
+    c.op(OP_END);
+    c.local_get(8);
+    c.i32_const(SCRATCH_BMH);
+    c.local_get(10);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.op(OP_I32_ADD);
+    c.local_set(8);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.i32_const(0);
+    c.finish_body(&[(10, TY_I32)])
+}
+
+fn build_text_starts_with_body() -> Vec<u8> {
+    // params: 0: text, 1: prefix -> i32 (0/1)
+    // locals: 2: n, 3: m, 4: i
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(2);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(3);
+    c.local_get(2);
+    c.op(OP_I32_GT_U);
+    c.if_(TY_VOID);
+    c.i32_const(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(4);
+    c.local_get(3);
+    c.op(OP_I32_GE_U);
+    c.br_if(1);
+    c.local_get(0);
+    c.local_get(4);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 12);
+    c.local_get(1);
+    c.local_get(4);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 12);
+    c.op(OP_I32_NE);
+    c.if_(TY_VOID);
+    c.i32_const(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(4);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(4);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.i32_const(1);
+    c.finish_body(&[(3, TY_I32)])
+}
+
+fn build_text_ends_with_body() -> Vec<u8> {
+    // params: 0: text, 1: suffix -> i32 (0/1)
+    // locals: 2: n, 3: m, 4: off, 5: i
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(2);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(3);
+    c.local_get(2);
+    c.op(OP_I32_GT_U);
+    c.if_(TY_VOID);
+    c.i32_const(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I32_SUB);
+    c.local_set(4);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(5);
+    c.local_get(3);
+    c.op(OP_I32_GE_U);
+    c.br_if(1);
+    c.local_get(0);
+    c.local_get(4);
+    c.op(OP_I32_ADD);
+    c.local_get(5);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 12);
+    c.local_get(1);
+    c.local_get(5);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 12);
+    c.op(OP_I32_NE);
+    c.if_(TY_VOID);
+    c.i32_const(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(5);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(5);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.i32_const(1);
+    c.finish_body(&[(4, TY_I32)])
+}
+
+fn build_text_case_body(alloc_idx: u32, to_upper: bool) -> Vec<u8> {
+    // param 0: text -> i32 (new Text)
+    // locals: 1: len, 2: out, 3: i, 4: ch
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(1);
+    c.i32_const(12);
+    c.local_get(1);
+    c.op(OP_I32_ADD);
+    c.call(alloc_idx);
+    c.local_tee(2);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(2);
+    c.i32_const(TAG_TEXT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(2);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 8);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(3);
+    c.local_get(1);
+    c.op(OP_I32_GE_U);
+    c.br_if(1);
+    c.local_get(0);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 12);
+    c.local_tee(4);
+    if to_upper {
+        c.i32_const(b'a' as i32);
+        c.op(OP_I32_GE_U);
+        c.local_get(4);
+        c.i32_const(b'z' as i32);
+        c.op(OP_I32_LE_U);
+        c.op(OP_I32_AND);
+        c.if_(TY_VOID);
+        c.local_get(4);
+        c.i32_const(32);
+        c.op(OP_I32_SUB);
+        c.local_set(4);
+        c.op(OP_END);
+    } else {
+        c.i32_const(b'A' as i32);
+        c.op(OP_I32_GE_U);
+        c.local_get(4);
+        c.i32_const(b'Z' as i32);
+        c.op(OP_I32_LE_U);
+        c.op(OP_I32_AND);
+        c.if_(TY_VOID);
+        c.local_get(4);
+        c.i32_const(32);
+        c.op(OP_I32_ADD);
+        c.local_set(4);
+        c.op(OP_END);
+    }
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.local_get(4);
+    c.store(OP_I32_STORE8, 0, 12);
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(3);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(2);
+    c.finish_body(&[(4, TY_I32)])
+}
+
+fn build_text_split_body(
+    alloc_idx: u32,
+    memcpy_idx: u32,
+    list_alloc_idx: u32,
+    list_grow_idx: u32,
+) -> Vec<u8> {
+    // params: 0: text, 1: sep -> i32 (List<Text>)
+    // locals: 2: n, 3: m, 4: out, 5: start, 6: pos, 7: k, 8: matched, 9: piece, 10: plen, 11: lidx
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(2);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(3);
+    c.op(OP_I32_EQZ);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.i32_const(LK_VAL);
+    c.i32_const(16);
+    c.call(list_alloc_idx);
+    c.local_set(4);
+
+    // Loop while pos + m <= n
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    {
+        c.local_get(6);
+        c.local_get(3);
+        c.op(OP_I32_ADD);
+        c.local_get(2);
+        c.op(OP_I32_GT_U);
+        c.br_if(1);
+
+        // Check if text[pos..pos+m] == sep[0..m]
+        c.i32_const(1);
+        c.local_set(8);
+        c.i32_const(0);
+        c.local_set(7);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(7);
+        c.local_get(3);
+        c.op(OP_I32_GE_U);
+        c.br_if(1);
+        c.local_get(0);
+        c.local_get(6);
+        c.op(OP_I32_ADD);
+        c.local_get(7);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD8_U, 0, 12);
+        c.local_get(1);
+        c.local_get(7);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD8_U, 0, 12);
+        c.op(OP_I32_NE);
+        c.if_(TY_VOID);
+        c.i32_const(0);
+        c.local_set(8);
+        c.br(2);
+        c.op(OP_END);
+        c.local_get(7);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(7);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+
+        c.local_get(8);
+        c.if_(TY_VOID);
+        {
+            // Push slice text[start..pos]
+            c.local_get(6);
+            c.local_get(5);
+            c.op(OP_I32_SUB);
+            c.local_set(10);
+            c.i32_const(12);
+            c.local_get(10);
+            c.op(OP_I32_ADD);
+            c.call(alloc_idx);
+            c.local_tee(9);
+            c.i32_const(1);
+            c.store(OP_I32_STORE, 2, 0);
+            c.local_get(9);
+            c.i32_const(TAG_TEXT);
+            c.store(OP_I32_STORE, 2, 4);
+            c.local_get(9);
+            c.local_get(10);
+            c.store(OP_I32_STORE, 2, 8);
+            c.local_get(9);
+            c.i32_const(12);
+            c.op(OP_I32_ADD);
+            c.local_get(0);
+            c.i32_const(12);
+            c.op(OP_I32_ADD);
+            c.local_get(5);
+            c.op(OP_I32_ADD);
+            c.local_get(10);
+            c.call(memcpy_idx);
+
+            // Append piece to out (inline cap check)
+            c.local_get(4);
+            c.load(OP_I32_LOAD, 2, 8);
+            c.local_tee(11);
+            c.local_get(4);
+            c.load(OP_I32_LOAD, 2, 12);
+            c.op(OP_I32_GE_S);
+            c.if_(TY_VOID);
+            c.local_get(4);
+            c.call(list_grow_idx);
+            c.op(OP_END);
+            c.local_get(4);
+            c.load(OP_I32_LOAD, 2, 20);
+            c.local_get(11);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.local_get(9);
+            c.store(OP_I32_STORE, 2, 0);
+            c.local_get(4);
+            c.local_get(11);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.store(OP_I32_STORE, 2, 8);
+
+            c.local_get(6);
+            c.local_get(3);
+            c.op(OP_I32_ADD);
+            c.local_tee(5);
+            c.local_set(6);
+        }
+        c.op(OP_ELSE);
+        {
+            c.local_get(6);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(6);
+        }
+        c.op(OP_END);
+        c.br(0);
+    }
+    c.op(OP_END);
+    c.op(OP_END);
+
+    // Push final slice text[start..n]
+    c.local_get(2);
+    c.local_get(5);
+    c.op(OP_I32_SUB);
+    c.local_set(10);
+    c.i32_const(12);
+    c.local_get(10);
+    c.op(OP_I32_ADD);
+    c.call(alloc_idx);
+    c.local_tee(9);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(9);
+    c.i32_const(TAG_TEXT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(9);
+    c.local_get(10);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(9);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(0);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(5);
+    c.op(OP_I32_ADD);
+    c.local_get(10);
+    c.call(memcpy_idx);
+    c.local_get(4);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(11);
+    c.local_get(4);
+    c.load(OP_I32_LOAD, 2, 12);
+    c.op(OP_I32_GE_S);
+    c.if_(TY_VOID);
+    c.local_get(4);
+    c.call(list_grow_idx);
+    c.op(OP_END);
+    c.local_get(4);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(11);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_get(9);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(4);
+    c.local_get(11);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.store(OP_I32_STORE, 2, 8);
+
+    c.local_get(4);
+    c.finish_body(&[(10, TY_I32)])
+}
+
+fn build_list_elem_size_body() -> Vec<u8> {
+    // param 0: ek (LK_*) -> i32 (0, 1, 4, or 8)
+    let mut c = Code::new();
+    c.local_get(0);
+    c.i32_const(LK_I64);
+    c.op(OP_I32_EQ);
+    c.local_get(0);
+    c.i32_const(LK_F64);
+    c.op(OP_I32_EQ);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.i32_const(8);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.i32_const(LK_I32);
+    c.op(OP_I32_EQ);
+    c.local_get(0);
+    c.i32_const(LK_VAL);
+    c.op(OP_I32_EQ);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.i32_const(4);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.i32_const(LK_BOOL);
+    c.op(OP_I32_EQ);
+    c.local_get(0);
+    c.i32_const(LK_U8);
+    c.op(OP_I32_EQ);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.i32_const(1);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.i32_const(0);
+    c.finish_body(&[])
+}
+
+fn build_list_alloc_body(alloc_idx: u32, elem_size_idx: u32) -> Vec<u8> {
+    // params: 0: elem_kind (LK_*), 1: cap -> i32 (List ptr)
+    // locals: 2: hdr, 3: es
+    let mut c = Code::new();
+    c.i32_const(24);
+    c.call(alloc_idx);
+    c.local_tee(2);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(2);
+    c.i32_const(TAG_LIST);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(2);
+    c.i32_const(0);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(2);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 12);
+    c.local_get(2);
+    c.local_get(0);
+    c.store(OP_I32_STORE, 2, 16);
+    c.local_get(0);
+    c.call(elem_size_idx);
+    c.local_set(3);
+    c.local_get(1);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.local_get(3);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.op(OP_I32_AND);
+    c.if_(TY_VOID);
+    {
+        c.local_get(2);
+        c.local_get(1);
+        c.local_get(3);
+        c.op(OP_I32_MUL);
+        c.call(alloc_idx);
+        c.store(OP_I32_STORE, 2, 20);
+    }
+    c.op(OP_ELSE);
+    {
+        c.local_get(2);
+        c.i32_const(0);
+        c.store(OP_I32_STORE, 2, 20);
+    }
+    c.op(OP_END);
+    c.local_get(2);
+    c.finish_body(&[(2, TY_I32)])
+}
+
+fn build_list_unique_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // params: 0: list_ptr, 1: want_ek -> i32
+    // locals: 2: len, 3: cap, 4: ek, 5: nl, 6: es
+    let mut c = Code::new();
+    c.local_get(0);
+    c.op(OP_I32_EQZ);
+    c.if_(TY_VOID);
+    c.local_get(1);
+    c.i32_const(4);
+    c.call(list_alloc_idx);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_set(4);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(4);
+        c.op(OP_I32_EQZ);
+        c.if_(TY_VOID);
+        c.local_get(0);
+        c.local_get(1);
+        c.store(OP_I32_STORE, 2, 16);
+        c.op(OP_END);
+        c.local_get(0);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+    c.local_get(0);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(2);
+    c.local_get(4);
+    c.op(OP_I32_EQZ);
+    c.if_(TY_VOID);
+    c.local_get(1);
+    c.local_set(4);
+    c.op(OP_END);
+    c.local_get(2);
+    c.i32_const(4);
+    c.op(OP_I32_LT_S);
+    c.if_(TY_I32);
+    c.i32_const(4);
+    c.op(OP_ELSE);
+    c.local_get(2);
+    c.op(OP_END);
+    c.local_set(3);
+    c.local_get(4);
+    c.local_get(3);
+    c.call(list_alloc_idx);
+    c.local_tee(5);
+    c.local_get(2);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(2);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(4);
+        c.call(elem_size_idx);
+        c.local_set(6);
+        c.local_get(5);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(2);
+        c.local_get(6);
+        c.op(OP_I32_MUL);
+        c.call(memcpy_idx);
+    }
+    c.op(OP_END);
+    c.local_get(5);
+    c.finish_body(&[(5, TY_I32)])
+}
+
+fn build_list_grow_body(alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // param 0: list_ptr -> ()
+    // locals: 1: len, 2: cap, 3: es, 4: ncap, 5: ndata
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(1);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 12);
+    c.local_tee(2);
+    c.op(OP_I32_LT_S);
+    c.if_(TY_VOID);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.call(elem_size_idx);
+    c.local_set(3);
+    c.local_get(2);
+    c.i32_const(4);
+    c.op(OP_I32_LT_S);
+    c.if_(TY_I32);
+    c.i32_const(4);
+    c.op(OP_ELSE);
+    c.local_get(2);
+    c.i32_const(1);
+    c.op(OP_I32_SHL);
+    c.op(OP_END);
+    c.local_set(4);
+    c.local_get(4);
+    c.local_get(3);
+    c.op(OP_I32_MUL);
+    c.call(alloc_idx);
+    c.local_set(5);
+    c.local_get(1);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(5);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(1);
+        c.local_get(3);
+        c.op(OP_I32_MUL);
+        c.call(memcpy_idx);
+    }
+    c.op(OP_END);
+    c.local_get(0);
+    c.local_get(4);
+    c.store(OP_I32_STORE, 2, 12);
+    c.local_get(0);
+    c.local_get(5);
+    c.store(OP_I32_STORE, 2, 20);
+    c.finish_body(&[(5, TY_I32)])
+}
+
+fn build_list_range_body(list_alloc_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(1);
+    c.local_get(0);
+    c.op(OP_I64_GT_S);
+    c.if_(TY_I32);
+    c.local_get(1);
+    c.local_get(0);
+    c.op(OP_I64_SUB);
+    c.op(OP_I32_WRAP_I64);
+    c.op(OP_ELSE);
+    c.i32_const(0);
+    c.op(OP_END);
+    c.local_set(2);
+    c.i32_const(LK_I64);
+    c.local_get(2);
+    c.call(list_alloc_idx);
+    c.local_tee(3);
+    c.local_get(2);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(3);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(4);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(5);
+    c.local_get(2);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(4);
+    c.local_get(5);
+    c.i32_const(3);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_get(0);
+    c.local_get(5);
+    c.op(OP_I64_EXTEND_I32_S);
+    c.op(OP_I64_ADD);
+    c.store(OP_I64_STORE, 3, 0);
+    c.local_get(5);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(5);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(3);
+    c.finish_body(&[(4, TY_I32)])
+}
+
+/// Reads element `idx` from any list (flat or boxed) and returns a `Value` ptr (dupped if `LK_VAL`).
+fn build_list_get_boxed_body(box_i64_idx: u32, dup_idx: u32) -> Vec<u8> {
+    // params: 0: list, 1: idx (i32) -> i32 (Value ptr)
+    // locals: 2: ek, 3: data
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_set(2);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(3);
+    c.local_get(2);
+    c.i32_const(LK_VAL);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(3);
+        c.local_get(1);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.call(dup_idx);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+    c.local_get(2);
+    c.i32_const(LK_I64);
+    c.op(OP_I32_EQ);
+    c.local_get(2);
+    c.i32_const(LK_F64);
+    c.op(OP_I32_EQ);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    {
+        c.local_get(3);
+        c.local_get(1);
+        c.i32_const(3);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I64_LOAD, 3, 0);
+        c.call(box_i64_idx);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+    c.local_get(2);
+    c.i32_const(LK_I32);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(3);
+        c.local_get(1);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.op(OP_I64_EXTEND_I32_U);
+        c.call(box_i64_idx);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+    // LK_BOOL / LK_U8 (1 byte)
+    c.local_get(3);
+    c.local_get(1);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.op(OP_I64_EXTEND_I32_U);
+    c.call(box_i64_idx);
+    c.finish_body(&[(2, TY_I32)])
+}
+
+/// Sets element `idx` in any list from a boxed `Value` ptr, unboxing if the list is flat.
+fn build_list_set_boxed_body(list_unique_idx: u32) -> Vec<u8> {
+    // params: 0: list, 1: idx (i32), 2: val (Value ptr) -> i32 (List)
+    // locals: 3: l, 4: ek, 5: data
+    let mut c = Code::new();
+    c.local_get(0);
+    c.i32_const(LK_VAL);
+    c.call(list_unique_idx);
+    c.local_tee(3);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_set(4);
+    c.local_get(3);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(5);
+    c.local_get(4);
+    c.i32_const(LK_VAL);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(5);
+        c.local_get(1);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_get(2);
+        c.store(OP_I32_STORE, 2, 0);
+        c.local_get(3);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+    c.local_get(4);
+    c.i32_const(LK_I64);
+    c.op(OP_I32_EQ);
+    c.local_get(4);
+    c.i32_const(LK_F64);
+    c.op(OP_I32_EQ);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    {
+        c.local_get(5);
+        c.local_get(1);
+        c.i32_const(3);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_get(2);
+        c.load(OP_I64_LOAD, 3, 8);
+        c.store(OP_I64_STORE, 3, 0);
+        c.local_get(3);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+    c.local_get(4);
+    c.i32_const(LK_I32);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(5);
+        c.local_get(1);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_get(2);
+        c.load(OP_I64_LOAD, 3, 8);
+        c.op(OP_I32_WRAP_I64);
+        c.store(OP_I32_STORE, 2, 0);
+        c.local_get(3);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+    // 1 byte
+    c.local_get(5);
+    c.local_get(1);
+    c.op(OP_I32_ADD);
+    c.local_get(2);
+    c.load(OP_I64_LOAD, 3, 8);
+    c.op(OP_I32_WRAP_I64);
+    c.store(OP_I32_STORE8, 0, 0);
+    c.local_get(3);
+    c.finish_body(&[(3, TY_I32)])
+}
+
+/// Pushes a boxed `Value` ptr onto any list (flat or `LK_VAL`).
+fn build_list_push_boxed_body(list_unique_idx: u32, list_grow_idx: u32) -> Vec<u8> {
+    // params: 0: list, 1: val (Value ptr) -> i32 (List)
+    // locals: 2: l, 3: len, 4: ek, 5: data
+    let mut c = Code::new();
+    c.local_get(0);
+    c.i32_const(LK_VAL);
+    c.call(list_unique_idx);
+    c.local_tee(2);
+    c.call(list_grow_idx);
+    c.local_get(2);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(2);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_set(4);
+    c.local_get(2);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(5);
+    c.local_get(4);
+    c.i32_const(LK_VAL);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(5);
+        c.local_get(3);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_get(1);
+        c.store(OP_I32_STORE, 2, 0);
+    }
+    c.op(OP_ELSE);
+    {
+        c.local_get(4);
+        c.i32_const(LK_I64);
+        c.op(OP_I32_EQ);
+        c.local_get(4);
+        c.i32_const(LK_F64);
+        c.op(OP_I32_EQ);
+        c.op(OP_I32_OR);
+        c.if_(TY_VOID);
+        {
+            c.local_get(5);
+            c.local_get(3);
+            c.i32_const(3);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.local_get(1);
+            c.load(OP_I64_LOAD, 3, 8);
+            c.store(OP_I64_STORE, 3, 0);
+        }
+        c.op(OP_ELSE);
+        {
+            c.local_get(4);
+            c.i32_const(LK_I32);
+            c.op(OP_I32_EQ);
+            c.if_(TY_VOID);
+            {
+                c.local_get(5);
+                c.local_get(3);
+                c.i32_const(2);
+                c.op(OP_I32_SHL);
+                c.op(OP_I32_ADD);
+                c.local_get(1);
+                c.load(OP_I64_LOAD, 3, 8);
+                c.op(OP_I32_WRAP_I64);
+                c.store(OP_I32_STORE, 2, 0);
+            }
+            c.op(OP_ELSE);
+            {
+                c.local_get(5);
+                c.local_get(3);
+                c.op(OP_I32_ADD);
+                c.local_get(1);
+                c.load(OP_I64_LOAD, 3, 8);
+                c.op(OP_I32_WRAP_I64);
+                c.store(OP_I32_STORE8, 0, 0);
+            }
+            c.op(OP_END);
+        }
+        c.op(OP_END);
+    }
+    c.op(OP_END);
+    c.local_get(2);
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(2);
+    c.finish_body(&[(4, TY_I32)])
+}
+
+/// 8-bit LSD radix sort for flat `LK_I64` lists, skipping zero-variance byte passes.
+fn build_list_sort_i64_body(alloc_idx: u32, list_unique_idx: u32) -> Vec<u8> {
+    // params: 0: list, 1: unsigned (0/1) -> i32 (List)
+    // locals i32: 2: l, 3: n, 4: src, 5: dst, 6: counts, 7: pass, 8: i, 9: b, 10: acc, 11: cnt, 12: tmp_ptr
+    // locals i64: 13: first, 14: diff, 15: val
+    let mut c = Code::new();
+    c.local_get(0);
+    c.i32_const(LK_I64);
+    c.call(list_unique_idx);
+    c.local_tee(2);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(3);
+    c.i32_const(1);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    c.local_get(2);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    c.local_get(2);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(4); // src
+    // Compute diff = OR_i (src[i] ^ src[0]) to skip invariant byte passes
+    c.local_get(4);
+    c.load(OP_I64_LOAD, 3, 0);
+    c.local_set(13);
+    c.i32_const(1);
+    c.local_set(8);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(8);
+    c.local_get(3);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(14);
+    c.local_get(4);
+    c.local_get(8);
+    c.i32_const(3);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.load(OP_I64_LOAD, 3, 0);
+    c.local_get(13);
+    c.op(OP_I64_XOR);
+    c.op(OP_I64_OR);
+    c.local_set(14);
+    c.local_get(8);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(8);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+
+    c.local_get(14);
+    c.i64_const(0);
+    c.op(OP_I64_EQ);
+    c.if_(TY_VOID);
+    c.local_get(2);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    // Allocate counts (1024 bytes) and dst (n * 8 bytes)
+    c.i32_const(1024);
+    c.call(alloc_idx);
+    c.local_set(6);
+    c.local_get(3);
+    c.i32_const(3);
+    c.op(OP_I32_SHL);
+    c.call(alloc_idx);
+    c.local_set(5);
+
+    // For pass = 0..8
+    c.i32_const(0);
+    c.local_set(7);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    {
+        c.local_get(7);
+        c.i32_const(8);
+        c.op(OP_I32_GE_S);
+        c.br_if(1);
+
+        // Skip pass if ((diff >> (pass * 8)) & 0xff) == 0
+        c.local_get(14);
+        c.local_get(7);
+        c.i32_const(3);
+        c.op(OP_I32_SHL);
+        c.op(OP_I64_EXTEND_I32_U);
+        c.op(OP_I64_SHR_U);
+        c.i64_const(0xff);
+        c.op(OP_I64_AND);
+        c.i64_const(0);
+        c.op(OP_I64_NE);
+        c.if_(TY_VOID);
+        {
+            // Zero counts[0..256]
+            c.i32_const(0);
+            c.local_set(8);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(8);
+            c.i32_const(1024);
+            c.op(OP_I32_GE_U);
+            c.br_if(1);
+            c.local_get(6);
+            c.local_get(8);
+            c.op(OP_I32_ADD);
+            c.i64_const(0);
+            c.store(OP_I64_STORE, 3, 0);
+            c.local_get(8);
+            c.i32_const(8);
+            c.op(OP_I32_ADD);
+            c.local_set(8);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+
+            // flip_mask in local 12: (pass == 7 && unsigned == 0) ? 0x80 : 0
+            c.local_get(7);
+            c.i32_const(7);
+            c.op(OP_I32_EQ);
+            c.local_get(1);
+            c.op(OP_I32_EQZ);
+            c.op(OP_I32_AND);
+            c.if_(TY_I32);
+            c.i32_const(0x80);
+            c.op(OP_ELSE);
+            c.i32_const(0);
+            c.op(OP_END);
+            c.local_set(12);
+
+            // Count occurrences using byte load directly at src + i*8 + pass!
+            c.i32_const(0);
+            c.local_set(8);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(8);
+            c.local_get(3);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+            c.local_get(4);
+            c.local_get(8);
+            c.i32_const(3);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.local_get(7);
+            c.op(OP_I32_ADD);
+            c.load(OP_I32_LOAD8_U, 0, 0);
+            c.local_get(12);
+            c.op(OP_I32_XOR);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.local_get(6);
+            c.op(OP_I32_ADD);
+            c.local_tee(9);
+            c.local_get(9);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.store(OP_I32_STORE, 2, 0);
+            c.local_get(8);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(8);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+
+            // Prefix sums in counts[0..256]
+            c.i32_const(0);
+            c.local_set(10); // acc = 0
+            c.i32_const(0);
+            c.local_set(8);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(8);
+            c.i32_const(256);
+            c.op(OP_I32_GE_U);
+            c.br_if(1);
+            c.local_get(6);
+            c.local_get(8);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.local_tee(9);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.local_set(11); // cnt
+            c.local_get(9);
+            c.local_get(10);
+            c.store(OP_I32_STORE, 2, 0);
+            c.local_get(10);
+            c.local_get(11);
+            c.op(OP_I32_ADD);
+            c.local_set(10);
+            c.local_get(8);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(8);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+
+            // Scatter src -> dst
+            c.i32_const(0);
+            c.local_set(8);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(8);
+            c.local_get(3);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+            c.local_get(4);
+            c.local_get(8);
+            c.i32_const(3);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.local_tee(11); // elem_addr
+            c.load(OP_I64_LOAD, 3, 0);
+            c.local_set(15);
+            c.local_get(11);
+            c.local_get(7);
+            c.op(OP_I32_ADD);
+            c.load(OP_I32_LOAD8_U, 0, 0);
+            c.local_get(12);
+            c.op(OP_I32_XOR);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.local_get(6);
+            c.op(OP_I32_ADD);
+            c.local_tee(9); // &counts[b]
+            c.load(OP_I32_LOAD, 2, 0);
+            c.local_tee(10); // pos
+            c.i32_const(3);
+            c.op(OP_I32_SHL);
+            c.local_get(5);
+            c.op(OP_I32_ADD);
+            c.local_get(15);
+            c.store(OP_I64_STORE, 3, 0);
+            c.local_get(9);
+            c.local_get(10);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.store(OP_I32_STORE, 2, 0);
+            c.local_get(8);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(8);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+
+            // Swap src and dst
+            c.local_get(4);
+            c.local_set(12);
+            c.local_get(5);
+            c.local_set(4);
+            c.local_get(12);
+            c.local_set(5);
+        }
+        c.op(OP_END);
+
+        c.local_get(7);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(7);
+        c.br(0);
+    }
+    c.op(OP_END);
+    c.op(OP_END);
+
+    // Point list.data at final sorted buffer `src` and set cap = n if swapped.
+    c.local_get(2);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(4);
+    c.op(OP_I32_NE);
+    c.if_(TY_VOID);
+    c.local_get(2);
+    c.local_get(4);
+    c.store(OP_I32_STORE, 2, 20);
+    c.local_get(2);
+    c.local_get(3);
+    c.store(OP_I32_STORE, 2, 12);
+    c.op(OP_END);
+
+    c.local_get(2);
+    c.finish_body(&[(11, TY_I32), (3, TY_I64)])
+}
+
+/// Shellsort fallback for `LK_F64`, `LK_I32`, `LK_BOOL`, `LK_U8`, and `LK_VAL` (Text/boxed ints).
+fn build_list_sort_shell_body(list_unique_idx: u32, cmp_text_idx: u32) -> Vec<u8> {
+    // params: 0: list, 1: unsigned -> i32 (List)
+    // locals i32: 2: l, 3: n, 4: ek, 5: data, 6: gap, 7: i, 8: j, 9: key32, 10: cur32, 11: cmp
+    // locals i64: 12: key64, 13: cur64
+    // locals f64: 14: keyf, 15: curf
+    let mut c = Code::new();
+    c.local_get(0);
+    c.i32_const(LK_VAL);
+    c.call(list_unique_idx);
+    c.local_tee(2);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(3);
+    c.i32_const(1);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    c.local_get(2);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    c.local_get(2);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_set(4);
+    c.local_get(2);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(5);
+
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_SHR_U);
+    c.local_set(6); // gap = n >> 1
+
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    {
+        c.local_get(6);
+        c.op(OP_I32_EQZ);
+        c.br_if(1);
+
+        c.local_get(6);
+        c.local_set(7); // i = gap
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        {
+            c.local_get(7);
+            c.local_get(3);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+
+            c.local_get(7);
+            c.local_set(8); // j = i
+
+            c.local_get(4);
+            c.i32_const(LK_F64);
+            c.op(OP_I32_EQ);
+            c.if_(TY_VOID);
+            {
+                c.local_get(5);
+                c.local_get(7);
+                c.i32_const(3);
+                c.op(OP_I32_SHL);
+                c.op(OP_I32_ADD);
+                c.load(OP_F64_LOAD, 3, 0);
+                c.local_set(14);
+                c.block(TY_VOID);
+                c.loop_(TY_VOID);
+                c.local_get(8);
+                c.local_get(6);
+                c.op(OP_I32_LT_S);
+                c.br_if(1);
+                c.local_get(5);
+                c.local_get(8);
+                c.local_get(6);
+                c.op(OP_I32_SUB);
+                c.i32_const(3);
+                c.op(OP_I32_SHL);
+                c.op(OP_I32_ADD);
+                c.load(OP_F64_LOAD, 3, 0);
+                c.local_tee(15);
+                c.local_get(14);
+                c.op(OP_F64_LE);
+                c.br_if(1);
+                c.local_get(5);
+                c.local_get(8);
+                c.i32_const(3);
+                c.op(OP_I32_SHL);
+                c.op(OP_I32_ADD);
+                c.local_get(15);
+                c.store(OP_F64_STORE, 3, 0);
+                c.local_get(8);
+                c.local_get(6);
+                c.op(OP_I32_SUB);
+                c.local_set(8);
+                c.br(0);
+                c.op(OP_END);
+                c.op(OP_END);
+                c.local_get(5);
+                c.local_get(8);
+                c.i32_const(3);
+                c.op(OP_I32_SHL);
+                c.op(OP_I32_ADD);
+                c.local_get(14);
+                c.store(OP_F64_STORE, 3, 0);
+            }
+            c.op(OP_ELSE);
+            {
+                c.local_get(4);
+                c.i32_const(LK_VAL);
+                c.op(OP_I32_EQ);
+                c.if_(TY_VOID);
+                {
+                    // Value pointers: Text or Box
+                    c.local_get(5);
+                    c.local_get(7);
+                    c.i32_const(2);
+                    c.op(OP_I32_SHL);
+                    c.op(OP_I32_ADD);
+                    c.load(OP_I32_LOAD, 2, 0);
+                    c.local_set(9);
+                    c.block(TY_VOID);
+                    c.loop_(TY_VOID);
+                    c.local_get(8);
+                    c.local_get(6);
+                    c.op(OP_I32_LT_S);
+                    c.br_if(1);
+                    c.local_get(5);
+                    c.local_get(8);
+                    c.local_get(6);
+                    c.op(OP_I32_SUB);
+                    c.i32_const(2);
+                    c.op(OP_I32_SHL);
+                    c.op(OP_I32_ADD);
+                    c.load(OP_I32_LOAD, 2, 0);
+                    c.local_tee(10);
+                    c.load(OP_I32_LOAD, 2, 4);
+                    c.i32_const(TAG_TEXT);
+                    c.op(OP_I32_EQ);
+                    c.if_(TY_I32);
+                    {
+                        c.local_get(10);
+                        c.local_get(9);
+                        c.call(cmp_text_idx);
+                        c.i32_const(0);
+                        c.op(OP_I32_GT_S);
+                    }
+                    c.op(OP_ELSE);
+                    {
+                        c.local_get(10);
+                        c.load(OP_I64_LOAD, 3, 8);
+                        c.local_set(13);
+                        c.local_get(9);
+                        c.load(OP_I64_LOAD, 3, 8);
+                        c.local_set(12);
+                        c.local_get(1);
+                        c.if_(TY_I32);
+                        c.local_get(13);
+                        c.local_get(12);
+                        c.op(OP_I64_GT_U);
+                        c.op(OP_ELSE);
+                        c.local_get(13);
+                        c.local_get(12);
+                        c.op(OP_I64_GT_S);
+                        c.op(OP_END);
+                    }
+                    c.op(OP_END);
+                    c.op(OP_I32_EQZ);
+                    c.br_if(1);
+                    c.local_get(5);
+                    c.local_get(8);
+                    c.i32_const(2);
+                    c.op(OP_I32_SHL);
+                    c.op(OP_I32_ADD);
+                    c.local_get(10);
+                    c.store(OP_I32_STORE, 2, 0);
+                    c.local_get(8);
+                    c.local_get(6);
+                    c.op(OP_I32_SUB);
+                    c.local_set(8);
+                    c.br(0);
+                    c.op(OP_END);
+                    c.op(OP_END);
+                    c.local_get(5);
+                    c.local_get(8);
+                    c.i32_const(2);
+                    c.op(OP_I32_SHL);
+                    c.op(OP_I32_ADD);
+                    c.local_get(9);
+                    c.store(OP_I32_STORE, 2, 0);
+                }
+                c.op(OP_ELSE);
+                {
+                    c.local_get(4);
+                    c.i32_const(LK_I32);
+                    c.op(OP_I32_EQ);
+                    c.if_(TY_VOID);
+                    {
+                        c.local_get(5);
+                        c.local_get(7);
+                        c.i32_const(2);
+                        c.op(OP_I32_SHL);
+                        c.op(OP_I32_ADD);
+                        c.load(OP_I32_LOAD, 2, 0);
+                        c.local_set(9);
+                        c.block(TY_VOID);
+                        c.loop_(TY_VOID);
+                        c.local_get(8);
+                        c.local_get(6);
+                        c.op(OP_I32_LT_S);
+                        c.br_if(1);
+                        c.local_get(5);
+                        c.local_get(8);
+                        c.local_get(6);
+                        c.op(OP_I32_SUB);
+                        c.i32_const(2);
+                        c.op(OP_I32_SHL);
+                        c.op(OP_I32_ADD);
+                        c.load(OP_I32_LOAD, 2, 0);
+                        c.local_set(10);
+                        c.local_get(1);
+                        c.if_(TY_I32);
+                        c.local_get(10);
+                        c.local_get(9);
+                        c.op(OP_I32_GT_U);
+                        c.op(OP_ELSE);
+                        c.local_get(10);
+                        c.local_get(9);
+                        c.op(OP_I32_GT_S);
+                        c.op(OP_END);
+                        c.op(OP_I32_EQZ);
+                        c.br_if(1);
+                        c.local_get(5);
+                        c.local_get(8);
+                        c.i32_const(2);
+                        c.op(OP_I32_SHL);
+                        c.op(OP_I32_ADD);
+                        c.local_get(10);
+                        c.store(OP_I32_STORE, 2, 0);
+                        c.local_get(8);
+                        c.local_get(6);
+                        c.op(OP_I32_SUB);
+                        c.local_set(8);
+                        c.br(0);
+                        c.op(OP_END);
+                        c.op(OP_END);
+                        c.local_get(5);
+                        c.local_get(8);
+                        c.i32_const(2);
+                        c.op(OP_I32_SHL);
+                        c.op(OP_I32_ADD);
+                        c.local_get(9);
+                        c.store(OP_I32_STORE, 2, 0);
+                    }
+                    c.op(OP_ELSE);
+                    {
+                        // 1 byte (LK_BOOL / LK_U8)
+                        c.local_get(5);
+                        c.local_get(7);
+                        c.op(OP_I32_ADD);
+                        c.load(OP_I32_LOAD8_U, 0, 0);
+                        c.local_set(9);
+                        c.block(TY_VOID);
+                        c.loop_(TY_VOID);
+                        c.local_get(8);
+                        c.local_get(6);
+                        c.op(OP_I32_LT_S);
+                        c.br_if(1);
+                        c.local_get(5);
+                        c.local_get(8);
+                        c.local_get(6);
+                        c.op(OP_I32_SUB);
+                        c.op(OP_I32_ADD);
+                        c.load(OP_I32_LOAD8_U, 0, 0);
+                        c.local_tee(10);
+                        c.local_get(9);
+                        c.op(OP_I32_LE_U);
+                        c.br_if(1);
+                        c.local_get(5);
+                        c.local_get(8);
+                        c.op(OP_I32_ADD);
+                        c.local_get(10);
+                        c.store(OP_I32_STORE8, 0, 0);
+                        c.local_get(8);
+                        c.local_get(6);
+                        c.op(OP_I32_SUB);
+                        c.local_set(8);
+                        c.br(0);
+                        c.op(OP_END);
+                        c.op(OP_END);
+                        c.local_get(5);
+                        c.local_get(8);
+                        c.op(OP_I32_ADD);
+                        c.local_get(9);
+                        c.store(OP_I32_STORE8, 0, 0);
+                    }
+                    c.op(OP_END);
+                }
+                c.op(OP_END);
+            }
+            c.op(OP_END);
+
+            c.local_get(7);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(7);
+            c.br(0);
+        }
+        c.op(OP_END);
+        c.op(OP_END);
+
+        c.local_get(6);
+        c.i32_const(1);
+        c.op(OP_I32_SHR_U);
+        c.local_set(6);
+        c.br(0);
+    }
+    c.op(OP_END);
+    c.op(OP_END);
+
+    let _ = 11; // unused placeholder avoided
+    c.local_get(2);
+    c.finish_body(&[(10, TY_I32), (2, TY_I64), (2, TY_F64)])
+}
+
+fn build_list_sort_dispatch_body(sort_i64_idx: u32, sort_shell_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.i32_const(1);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    c.local_get(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.i32_const(LK_I64);
+    c.op(OP_I32_EQ);
+    c.if_(TY_I32);
+    c.local_get(0);
+    c.local_get(1);
+    c.call(sort_i64_idx);
+    c.op(OP_ELSE);
+    c.local_get(0);
+    c.local_get(1);
+    c.call(sort_shell_idx);
+    c.op(OP_END);
+    c.finish_body(&[])
+}
+
+fn build_list_slice_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // params: 0: list, 1: start (i64), 2: end (i64) -> i32 (List)
+    // locals: 3: len, 4: s, 5: e, 6: nlen, 7: ek, 8: es, 9: out
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(1);
+    c.i64_const(0);
+    c.op(OP_I64_LT_S);
+    c.local_get(2);
+    c.local_get(1);
+    c.op(OP_I64_LT_S);
+    c.op(OP_I32_OR);
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I64_EXTEND_I32_S);
+    c.op(OP_I64_GT_S);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.local_get(1);
+    c.op(OP_I32_WRAP_I64);
+    c.local_set(4);
+    c.local_get(2);
+    c.op(OP_I32_WRAP_I64);
+    c.local_set(5);
+    c.local_get(5);
+    c.local_get(4);
+    c.op(OP_I32_SUB);
+    c.local_set(6);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_set(7);
+    c.local_get(7);
+    c.local_get(6);
+    c.call(list_alloc_idx);
+    c.local_tee(9);
+    c.local_get(6);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(6);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(7);
+        c.call(elem_size_idx);
+        c.local_set(8);
+        c.local_get(9);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(4);
+        c.local_get(8);
+        c.op(OP_I32_MUL);
+        c.op(OP_I32_ADD);
+        c.local_get(6);
+        c.local_get(8);
+        c.op(OP_I32_MUL);
+        c.call(memcpy_idx);
+    }
+    c.op(OP_END);
+    c.local_get(9);
+    c.finish_body(&[(7, TY_I32)])
+}
+
+fn build_list_concat_body(
+    list_alloc_idx: u32,
+    elem_size_idx: u32,
+    memcpy_idx: u32,
+    list_get_boxed_idx: u32,
+) -> Vec<u8> {
+    // params: 0: a, 1: b -> i32 (List)
+    // locals: 2: la, 3: lb, 4: eka, 5: ekb, 6: es, 7: out, 8: i
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(2);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_set(4);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_set(5);
+    c.local_get(4);
+    c.op(OP_I32_EQZ);
+    c.if_(TY_VOID);
+    c.local_get(5);
+    c.local_set(4);
+    c.op(OP_END);
+    c.local_get(5);
+    c.op(OP_I32_EQZ);
+    c.if_(TY_VOID);
+    c.local_get(4);
+    c.local_set(5);
+    c.op(OP_END);
+
+    // Same kind fast path
+    c.local_get(4);
+    c.local_get(5);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(4);
+        c.local_get(2);
+        c.local_get(3);
+        c.op(OP_I32_ADD);
+        c.call(list_alloc_idx);
+        c.local_tee(7);
+        c.local_get(2);
+        c.local_get(3);
+        c.op(OP_I32_ADD);
+        c.store(OP_I32_STORE, 2, 8);
+        c.local_get(4);
+        c.call(elem_size_idx);
+        c.local_set(6);
+        c.local_get(2);
+        c.i32_const(0);
+        c.op(OP_I32_GT_S);
+        c.if_(TY_VOID);
+        c.local_get(7);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(2);
+        c.local_get(6);
+        c.op(OP_I32_MUL);
+        c.call(memcpy_idx);
+        c.op(OP_END);
+        c.local_get(3);
+        c.i32_const(0);
+        c.op(OP_I32_GT_S);
+        c.if_(TY_VOID);
+        c.local_get(7);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(2);
+        c.local_get(6);
+        c.op(OP_I32_MUL);
+        c.op(OP_I32_ADD);
+        c.local_get(1);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(3);
+        c.local_get(6);
+        c.op(OP_I32_MUL);
+        c.call(memcpy_idx);
+        c.op(OP_END);
+        c.local_get(7);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // Mixed flat/boxed fallback: produce LK_VAL list
+    c.i32_const(LK_VAL);
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.call(list_alloc_idx);
+    c.local_tee(7);
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I32_ADD);
+    c.store(OP_I32_STORE, 2, 8);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(8);
+    c.local_get(2);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(7);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(8);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_get(0);
+    c.local_get(8);
+    c.call(list_get_boxed_idx);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(8);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(8);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.i32_const(0);
+    c.local_set(8);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(8);
+    c.local_get(3);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(7);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(2);
+    c.local_get(8);
+    c.op(OP_I32_ADD);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_get(1);
+    c.local_get(8);
+    c.call(list_get_boxed_idx);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(8);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(8);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(7);
+    c.finish_body(&[(7, TY_I32)])
+}
+
+fn build_list_reverse_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // param 0: list -> i32
+    // locals: 1: n, 2: ek, 3: es, 4: out, 5: i
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(1);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_set(2);
+    c.local_get(2);
+    c.local_get(1);
+    c.call(list_alloc_idx);
+    c.local_tee(4);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(2);
+    c.call(elem_size_idx);
+    c.local_set(3);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(5);
+    c.local_get(1);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(4);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(5);
+    c.local_get(3);
+    c.op(OP_I32_MUL);
+    c.op(OP_I32_ADD);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(1);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.local_get(5);
+    c.op(OP_I32_SUB);
+    c.local_get(3);
+    c.op(OP_I32_MUL);
+    c.op(OP_I32_ADD);
+    c.local_get(3);
+    c.call(memcpy_idx);
+    c.local_get(5);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(5);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(4);
+    c.finish_body(&[(5, TY_I32)])
+}
+
+fn build_list_contains_body(list_get_boxed_idx: u32, val_eq_idx: u32) -> Vec<u8> {
+    // params: 0: list, 1: item (boxed Value ptr) -> i32 (0/1)
+    // locals: 2: n, 3: i
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(2);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(3);
+    c.local_get(2);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(0);
+    c.local_get(3);
+    c.call(list_get_boxed_idx);
+    c.local_get(1);
+    c.call(val_eq_idx);
+    c.if_(TY_VOID);
+    c.i32_const(1);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(3);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.i32_const(0);
+    c.finish_body(&[(2, TY_I32)])
+}
+
+fn build_record_unique_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    c.local_get(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(1);
+    c.i32_const(16);
+    c.local_get(1);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_tee(2);
+    c.call(alloc_idx);
+    c.local_set(3);
+    c.local_get(3);
+    c.local_get(0);
+    c.local_get(2);
+    c.call(memcpy_idx);
+    c.local_get(3);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(3);
+    c.finish_body(&[(3, TY_I32)])
+}
+
+// ---------------------------------------------------------------------------
+// Bytes runtime helpers
+// Layout: [0: rc][4: TAG_BYTES][8: len][12: cap][16: 0][20: data_ptr]
+// ---------------------------------------------------------------------------
+
+fn build_bytes_alloc_body(alloc_idx: u32) -> Vec<u8> {
+    // param 0: cap -> i32 (Bytes ptr)
+    // local 1: hdr
+    let mut c = Code::new();
+    c.i32_const(24);
+    c.call(alloc_idx);
+    c.local_tee(1);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(1);
+    c.i32_const(TAG_BYTES);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(1);
+    c.i32_const(0);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(1);
+    c.local_get(0);
+    c.store(OP_I32_STORE, 2, 12);
+    c.local_get(1);
+    c.i32_const(0);
+    c.store(OP_I32_STORE, 2, 16);
+    c.local_get(0);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    c.local_get(1);
+    c.local_get(0);
+    c.call(alloc_idx);
+    c.store(OP_I32_STORE, 2, 20);
+    c.op(OP_ELSE);
+    c.local_get(1);
+    c.i32_const(0);
+    c.store(OP_I32_STORE, 2, 20);
+    c.op(OP_END);
+    c.local_get(1);
+    c.finish_body(&[(1, TY_I32)])
+}
+
+fn build_bytes_unique_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // param 0: b -> i32
+    // locals: 1: len, 2: cap, 3: nb
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    c.local_get(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(1);
+    c.i32_const(16);
+    c.op(OP_I32_LT_S);
+    c.if_(TY_I32);
+    c.i32_const(16);
+    c.op(OP_ELSE);
+    c.local_get(1);
+    c.op(OP_END);
+    c.local_set(2);
+    c.local_get(2);
+    c.call(bytes_alloc_idx);
+    c.local_tee(3);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(1);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    c.local_get(3);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(1);
+    c.call(memcpy_idx);
+    c.op(OP_END);
+    c.local_get(3);
+    c.finish_body(&[(3, TY_I32)])
+}
+
+fn build_bytes_reserve_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // params: 0: b, 1: extra -> ()
+    // locals: 2: len, 3: need, 4: cap, 5: ndata
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(2);
+    c.local_get(1);
+    c.op(OP_I32_ADD);
+    c.local_tee(3);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 12);
+    c.local_tee(4);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(4);
+    c.i32_const(16);
+    c.op(OP_I32_LT_S);
+    c.if_(TY_VOID);
+    c.i32_const(16);
+    c.local_set(4);
+    c.op(OP_END);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(4);
+    c.local_get(3);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(4);
+    c.i32_const(1);
+    c.op(OP_I32_SHL);
+    c.local_set(4);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(4);
+    c.call(alloc_idx);
+    c.local_set(5);
+    c.local_get(2);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    c.local_get(5);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(2);
+    c.call(memcpy_idx);
+    c.op(OP_END);
+    c.local_get(0);
+    c.local_get(4);
+    c.store(OP_I32_STORE, 2, 12);
+    c.local_get(0);
+    c.local_get(5);
+    c.store(OP_I32_STORE, 2, 20);
+    c.finish_body(&[(4, TY_I32)])
+}
+
+fn build_bytes_slice_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // params: 0: b, 1: start (i64), 2: end (i64) -> i32
+    // locals: 3: len, 4: s, 5: e, 6: nlen, 7: out
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(1);
+    c.i64_const(0);
+    c.op(OP_I64_LT_S);
+    c.local_get(2);
+    c.local_get(1);
+    c.op(OP_I64_LT_S);
+    c.op(OP_I32_OR);
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I64_EXTEND_I32_S);
+    c.op(OP_I64_GT_S);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.local_get(1);
+    c.op(OP_I32_WRAP_I64);
+    c.local_set(4);
+    c.local_get(2);
+    c.op(OP_I32_WRAP_I64);
+    c.local_set(5);
+    c.local_get(5);
+    c.local_get(4);
+    c.op(OP_I32_SUB);
+    c.local_set(6);
+    c.local_get(6);
+    c.call(bytes_alloc_idx);
+    c.local_tee(7);
+    c.local_get(6);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(6);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    c.local_get(7);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(4);
+    c.op(OP_I32_ADD);
+    c.local_get(6);
+    c.call(memcpy_idx);
+    c.op(OP_END);
+    c.local_get(7);
+    c.finish_body(&[(5, TY_I32)])
+}
+
+fn build_bytes_concat_body(
+    bytes_unique_idx: u32,
+    bytes_reserve_idx: u32,
+    memcpy_idx: u32,
+) -> Vec<u8> {
+    // params: 0: a, 1: b -> i32
+    // locals: 2: out, 3: la, 4: lb
+    let mut c = Code::new();
+    c.local_get(0);
+    c.call(bytes_unique_idx);
+    c.local_set(2);
+    c.local_get(2);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(4);
+    c.local_get(4);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(2);
+        c.local_get(4);
+        c.call(bytes_reserve_idx);
+        c.local_get(2);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(3);
+        c.op(OP_I32_ADD);
+        c.local_get(1);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(4);
+        c.call(memcpy_idx);
+        c.local_get(2);
+        c.local_get(3);
+        c.local_get(4);
+        c.op(OP_I32_ADD);
+        c.store(OP_I32_STORE, 2, 8);
+    }
+    c.op(OP_END);
+    c.local_get(2);
+    c.finish_body(&[(3, TY_I32)])
+}
+
+fn build_hex_of_bytes_body(alloc_idx: u32) -> Vec<u8> {
+    // param 0: b -> i32 (Text)
+    // locals: 1: len, 2: out, 3: data, 4: i, 5: byte, 6: nib
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(1);
+    c.i32_const(12);
+    c.local_get(1);
+    c.i32_const(1);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.call(alloc_idx);
+    c.local_tee(2);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(2);
+    c.i32_const(TAG_TEXT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(2);
+    c.local_get(1);
+    c.i32_const(1);
+    c.op(OP_I32_SHL);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(3);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(4);
+    c.local_get(1);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(3);
+    c.local_get(4);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.local_set(5);
+    // High nibble
+    c.local_get(5);
+    c.i32_const(4);
+    c.op(OP_I32_SHR_U);
+    c.local_tee(6);
+    c.i32_const(10);
+    c.op(OP_I32_LT_U);
+    c.if_(TY_I32);
+    c.local_get(6);
+    c.i32_const(48);
+    c.op(OP_I32_ADD);
+    c.op(OP_ELSE);
+    c.local_get(6);
+    c.i32_const(87); // 'a' - 10
+    c.op(OP_I32_ADD);
+    c.op(OP_END);
+    c.local_set(6);
+    c.local_get(2);
+    c.local_get(4);
+    c.i32_const(1);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_get(6);
+    c.store(OP_I32_STORE8, 0, 12);
+    // Low nibble
+    c.local_get(5);
+    c.i32_const(15);
+    c.op(OP_I32_AND);
+    c.local_tee(6);
+    c.i32_const(10);
+    c.op(OP_I32_LT_U);
+    c.if_(TY_I32);
+    c.local_get(6);
+    c.i32_const(48);
+    c.op(OP_I32_ADD);
+    c.op(OP_ELSE);
+    c.local_get(6);
+    c.i32_const(87);
+    c.op(OP_I32_ADD);
+    c.op(OP_END);
+    c.local_set(6);
+    c.local_get(2);
+    c.local_get(4);
+    c.i32_const(1);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_get(6);
+    c.store(OP_I32_STORE8, 0, 13);
+
+    c.local_get(4);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(4);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(2);
+    c.finish_body(&[(6, TY_I32)])
+}
+
+// ---------------------------------------------------------------------------
+// Value equality & hashing
+// ---------------------------------------------------------------------------
+
+fn build_val_eq_body(self_idx: u32, cmp_text_idx: u32, list_get_boxed_idx: u32) -> Vec<u8> {
+    // params: 0: a, 1: b -> i32 (0 or 1)
+    // locals: 2: ta, 3: tb, 4: n, 5: i
+    let mut c = Code::new();
+    c.local_get(0);
+    c.local_get(1);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    c.i32_const(1);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.op(OP_I32_EQZ);
+    c.local_get(1);
+    c.op(OP_I32_EQZ);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.i32_const(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 4);
+    c.local_tee(2);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 4);
+    c.local_tee(3);
+    c.op(OP_I32_NE);
+    c.if_(TY_VOID);
+    c.i32_const(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    // TAG_TEXT
+    c.local_get(2);
+    c.i32_const(TAG_TEXT);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    c.local_get(0);
+    c.local_get(1);
+    c.call(cmp_text_idx);
+    c.op(OP_I32_EQZ);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    // TAG_BOX
+    c.local_get(2);
+    c.i32_const(TAG_BOX);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    c.local_get(0);
+    c.load(OP_I64_LOAD, 3, 8);
+    c.local_get(1);
+    c.load(OP_I64_LOAD, 3, 8);
+    c.op(OP_I64_EQ);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    // TAG_LIST
+    c.local_get(2);
+    c.i32_const(TAG_LIST);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.local_tee(4);
+        c.local_get(1);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.op(OP_I32_NE);
+        c.if_(TY_VOID);
+        c.i32_const(0);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(5);
+        c.local_get(4);
+        c.op(OP_I32_GE_S);
+        c.br_if(1);
+        c.local_get(0);
+        c.local_get(5);
+        c.call(list_get_boxed_idx);
+        c.local_get(1);
+        c.local_get(5);
+        c.call(list_get_boxed_idx);
+        c.call(self_idx);
+        c.op(OP_I32_EQZ);
+        c.if_(TY_VOID);
+        c.i32_const(0);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+        c.local_get(5);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(5);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.i32_const(1);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // TAG_RECORD
+    c.local_get(2);
+    c.i32_const(TAG_RECORD);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.local_tee(4);
+        c.local_get(1);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.op(OP_I32_NE);
+        c.if_(TY_VOID);
+        c.i32_const(0);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(5);
+        c.local_get(4);
+        c.op(OP_I32_GE_S);
+        c.br_if(1);
+        c.local_get(0);
+        c.local_get(5);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 16);
+        c.local_get(1);
+        c.local_get(5);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 16);
+        c.call(self_idx);
+        c.op(OP_I32_EQZ);
+        c.if_(TY_VOID);
+        c.i32_const(0);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+        c.local_get(5);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(5);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.i32_const(1);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // TAG_VARIANT
+    c.local_get(2);
+    c.i32_const(TAG_VARIANT);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.local_get(1);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.op(OP_I32_NE);
+        c.if_(TY_VOID);
+        c.i32_const(0);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 12);
+        c.local_tee(4);
+        c.local_get(1);
+        c.load(OP_I32_LOAD, 2, 12);
+        c.op(OP_I32_NE);
+        c.if_(TY_VOID);
+        c.i32_const(0);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(5);
+        c.local_get(4);
+        c.op(OP_I32_GE_S);
+        c.br_if(1);
+        c.local_get(0);
+        c.local_get(5);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 16);
+        c.local_get(1);
+        c.local_get(5);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 16);
+        c.call(self_idx);
+        c.op(OP_I32_EQZ);
+        c.if_(TY_VOID);
+        c.i32_const(0);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+        c.local_get(5);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(5);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.i32_const(1);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // TAG_BYTES
+    c.local_get(2);
+    c.i32_const(TAG_BYTES);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.local_tee(4);
+        c.local_get(1);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.op(OP_I32_NE);
+        c.if_(TY_VOID);
+        c.i32_const(0);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(5);
+        c.local_get(4);
+        c.op(OP_I32_GE_S);
+        c.br_if(1);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(5);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD8_U, 0, 0);
+        c.local_get(1);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(5);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD8_U, 0, 0);
+        c.op(OP_I32_NE);
+        c.if_(TY_VOID);
+        c.i32_const(0);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+        c.local_get(5);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(5);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.i32_const(1);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    c.i32_const(0);
+    c.finish_body(&[(4, TY_I32)])
+}
+
+fn build_val_hash_body() -> Vec<u8> {
+    // param 0: v -> i32 (32-bit FNV-1a / Murmur mix)
+    // locals: 1: tag, 2: h, 3: len, 4: i, 5: lo (i64)
+    let mut c = Code::new();
+    c.local_get(0);
+    c.op(OP_I32_EQZ);
+    c.if_(TY_VOID);
+    c.i32_const(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 4);
+    c.local_set(1);
+
+    c.local_get(1);
+    c.i32_const(TAG_TEXT);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.i32_const(-2128831035_i32); // 0x811c9dc5
+        c.local_set(2);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.local_set(3);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(4);
+        c.local_get(3);
+        c.op(OP_I32_GE_U);
+        c.br_if(1);
+        c.local_get(2);
+        c.local_get(0);
+        c.local_get(4);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD8_U, 0, 12);
+        c.op(OP_I32_XOR);
+        c.i32_const(16777619); // FNV prime
+        c.op(OP_I32_MUL);
+        c.local_set(2);
+        c.local_get(4);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(4);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.local_get(2);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    c.local_get(1);
+    c.i32_const(TAG_BOX);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I64_LOAD, 3, 8);
+        c.local_tee(5);
+        c.op(OP_I32_WRAP_I64);
+        c.local_get(5);
+        c.i64_const(32);
+        c.op(OP_I64_SHR_U);
+        c.op(OP_I32_WRAP_I64);
+        c.op(OP_I32_XOR);
+        c.i32_const(-1640531527_i32); // 0x9e3779b9
+        c.op(OP_I32_MUL);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    c.i32_const(0);
+    c.finish_body(&[(4, TY_I32), (1, TY_I64)])
+}
+
+// ---------------------------------------------------------------------------
+// Insertion-ordered COW hash Map<K, V>
+// Header (32B): [0: rc][4: TAG_MAP][8: len][12: entries_len][16: entries_cap]
+//               [20: buckets_cap][24: entries_ptr][28: buckets_ptr]
+// Entry (16B):  [0: key][4: val][8: hash][12: used (0/1)]
+// Bucket (4B):  i32 entry index, -1 = empty, -2 = tombstone
+// ---------------------------------------------------------------------------
+
+fn build_map_empty_body(alloc_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.i32_const(32);
+    c.call(alloc_idx);
+    c.local_tee(0);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(0);
+    c.i32_const(TAG_MAP);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(0);
+    c.i64_const(0);
+    c.store(OP_I64_STORE, 3, 8);
+    c.local_get(0);
+    c.i64_const(0);
+    c.store(OP_I64_STORE, 3, 16);
+    c.local_get(0);
+    c.i64_const(0);
+    c.store(OP_I64_STORE, 3, 24);
+    c.local_get(0);
+    c.finish_body(&[(1, TY_I32)])
+}
+
+fn build_map_find_body(val_eq_idx: u32) -> Vec<u8> {
+    // params: 0: m, 1: key, 2: hash -> i32 (entry index or -1)
+    // locals: 3: bcap, 4: mask, 5: slot, 6: bptr, 7: eptr, 8: eidx, 9: eoff
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_tee(3);
+    c.op(OP_I32_EQZ);
+    c.if_(TY_VOID);
+    c.i32_const(-1);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.local_set(4);
+    c.local_get(2);
+    c.local_get(4);
+    c.op(OP_I32_AND);
+    c.local_set(5);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 28);
+    c.local_set(6);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 24);
+    c.local_set(7);
+
+    c.loop_(TY_VOID);
+    {
+        c.local_get(6);
+        c.local_get(5);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.local_tee(8);
+        c.i32_const(-1);
+        c.op(OP_I32_EQ);
+        c.if_(TY_VOID);
+        c.i32_const(-1);
+        c.op(OP_RETURN);
+        c.op(OP_END);
+
+        c.local_get(8);
+        c.i32_const(0);
+        c.op(OP_I32_GE_S);
+        c.if_(TY_VOID);
+        {
+            c.local_get(7);
+            c.local_get(8);
+            c.i32_const(4);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.local_tee(9);
+            c.load(OP_I32_LOAD, 2, 8); // entry.hash
+            c.local_get(2);
+            c.op(OP_I32_EQ);
+            c.if_(TY_VOID);
+            {
+                c.local_get(9);
+                c.load(OP_I32_LOAD, 2, 0); // entry.key
+                c.local_get(1);
+                c.call(val_eq_idx);
+                c.if_(TY_VOID);
+                c.local_get(8);
+                c.op(OP_RETURN);
+                c.op(OP_END);
+            }
+            c.op(OP_END);
+        }
+        c.op(OP_END);
+
+        c.local_get(5);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_get(4);
+        c.op(OP_I32_AND);
+        c.local_set(5);
+        c.br(0);
+    }
+    c.op(OP_END);
+    c.i32_const(-1);
+    c.finish_body(&[(7, TY_I32)])
+}
+
+fn build_map_rehash_body(alloc_idx: u32) -> Vec<u8> {
+    // params: 0: m, 1: new_bcap -> ()
+    // locals: 2: nb, 3: i, 4: mask, 5: elen, 6: eptr, 7: eoff, 8: slot
+    let mut c = Code::new();
+    c.local_get(1);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.call(alloc_idx);
+    c.local_set(2);
+    // Fill buckets with -1
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(3);
+    c.local_get(1);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(2);
+    c.local_get(3);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.i32_const(-1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(3);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+
+    c.local_get(1);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.local_set(4);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 12);
+    c.local_set(5);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 24);
+    c.local_set(6);
+    c.i32_const(0);
+    c.local_set(3);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(3);
+    c.local_get(5);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(6);
+    c.local_get(3);
+    c.i32_const(4);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_tee(7);
+    c.load(OP_I32_LOAD, 2, 12); // used
+    c.if_(TY_VOID);
+    {
+        c.local_get(7);
+        c.load(OP_I32_LOAD, 2, 8); // hash
+        c.local_get(4);
+        c.op(OP_I32_AND);
+        c.local_set(8);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(2);
+        c.local_get(8);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.i32_const(-1);
+        c.op(OP_I32_EQ);
+        c.br_if(1);
+        c.local_get(8);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_get(4);
+        c.op(OP_I32_AND);
+        c.local_set(8);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.local_get(2);
+        c.local_get(8);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_get(3);
+        c.store(OP_I32_STORE, 2, 0);
+    }
+    c.op(OP_END);
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(3);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+
+    c.local_get(0);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 20);
+    c.local_get(0);
+    c.local_get(2);
+    c.store(OP_I32_STORE, 2, 28);
+    c.finish_body(&[(7, TY_I32)])
+}
+
+fn build_map_unique_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // param 0: m -> i32
+    // locals: 1: nm, 2: ecap, 3: bcap, 4: nep, 5: nbp
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    c.local_get(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.store(OP_I32_STORE, 2, 0);
+
+    c.i32_const(32);
+    c.call(alloc_idx);
+    c.local_set(1);
+    c.local_get(1);
+    c.local_get(0);
+    c.i32_const(32);
+    c.call(memcpy_idx);
+    c.local_get(1);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_tee(2);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(2);
+        c.i32_const(4);
+        c.op(OP_I32_SHL);
+        c.call(alloc_idx);
+        c.local_set(4);
+        c.local_get(4);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 24);
+        c.local_get(2);
+        c.i32_const(4);
+        c.op(OP_I32_SHL);
+        c.call(memcpy_idx);
+        c.local_get(1);
+        c.local_get(4);
+        c.store(OP_I32_STORE, 2, 24);
+    }
+    c.op(OP_END);
+
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_tee(3);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(3);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.call(alloc_idx);
+        c.local_set(5);
+        c.local_get(5);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 28);
+        c.local_get(3);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.call(memcpy_idx);
+        c.local_get(1);
+        c.local_get(5);
+        c.store(OP_I32_STORE, 2, 28);
+    }
+    c.op(OP_END);
+
+    c.local_get(1);
+    c.finish_body(&[(5, TY_I32)])
+}
+
+fn build_map_set_body(
+    alloc_idx: u32,
+    memcpy_idx: u32,
+    map_unique_idx: u32,
+    map_rehash_idx: u32,
+    map_find_idx: u32,
+    val_hash_idx: u32,
+) -> Vec<u8> {
+    // params: 0: m, 1: key, 2: val -> i32 (Map)
+    // locals: 3: nm, 4: h, 5: idx, 6: elen, 7: ecap, 8: bcap, 9: nep, 10: mask, 11: slot, 12: bptr
+    let mut c = Code::new();
+    c.local_get(0);
+    c.call(map_unique_idx);
+    c.local_set(3);
+    c.local_get(1);
+    c.call(val_hash_idx);
+    c.local_set(4);
+
+    // Check if key already exists
+    c.local_get(3);
+    c.local_get(1);
+    c.local_get(4);
+    c.call(map_find_idx);
+    c.local_tee(5);
+    c.i32_const(0);
+    c.op(OP_I32_GE_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(3);
+        c.load(OP_I32_LOAD, 2, 24);
+        c.local_get(5);
+        c.i32_const(4);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_get(2);
+        c.store(OP_I32_STORE, 2, 4);
+        c.local_get(3);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // Ensure bucket capacity: if bcap == 0 || (entries_len + 1) * 4 >= bcap * 3
+    c.local_get(3);
+    c.load(OP_I32_LOAD, 2, 12);
+    c.local_set(6); // elen
+    c.local_get(3);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_tee(8);
+    c.op(OP_I32_EQZ);
+    c.local_get(6);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.i32_const(4);
+    c.op(OP_I32_MUL);
+    c.local_get(8);
+    c.i32_const(3);
+    c.op(OP_I32_MUL);
+    c.op(OP_I32_GE_S);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    {
+        c.local_get(3);
+        c.local_get(8);
+        c.op(OP_I32_EQZ);
+        c.if_(TY_I32);
+        c.i32_const(16);
+        c.op(OP_ELSE);
+        c.local_get(8);
+        c.i32_const(1);
+        c.op(OP_I32_SHL);
+        c.op(OP_END);
+        c.call(map_rehash_idx);
+        c.local_get(3);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_set(8);
+    }
+    c.op(OP_END);
+
+    // Ensure entries capacity
+    c.local_get(3);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.local_set(7);
+    c.local_get(6);
+    c.local_get(7);
+    c.op(OP_I32_GE_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(7);
+        c.i32_const(8);
+        c.op(OP_I32_LT_S);
+        c.if_(TY_I32);
+        c.i32_const(8);
+        c.op(OP_ELSE);
+        c.local_get(7);
+        c.i32_const(1);
+        c.op(OP_I32_SHL);
+        c.op(OP_END);
+        c.local_tee(7);
+        c.i32_const(4);
+        c.op(OP_I32_SHL);
+        c.call(alloc_idx);
+        c.local_set(9);
+        c.local_get(6);
+        c.i32_const(0);
+        c.op(OP_I32_GT_S);
+        c.if_(TY_VOID);
+        c.local_get(9);
+        c.local_get(3);
+        c.load(OP_I32_LOAD, 2, 24);
+        c.local_get(6);
+        c.i32_const(4);
+        c.op(OP_I32_SHL);
+        c.call(memcpy_idx);
+        c.op(OP_END);
+        c.local_get(3);
+        c.local_get(7);
+        c.store(OP_I32_STORE, 2, 16);
+        c.local_get(3);
+        c.local_get(9);
+        c.store(OP_I32_STORE, 2, 24);
+    }
+    c.op(OP_END);
+
+    // Write entry at entries[elen]
+    c.local_get(3);
+    c.load(OP_I32_LOAD, 2, 24);
+    c.local_get(6);
+    c.i32_const(4);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_tee(9);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(9);
+    c.local_get(2);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(9);
+    c.local_get(4);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(9);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 12);
+
+    // Insert into buckets at first empty or tombstone slot
+    c.local_get(8);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.local_set(10);
+    c.local_get(4);
+    c.local_get(10);
+    c.op(OP_I32_AND);
+    c.local_set(11);
+    c.local_get(3);
+    c.load(OP_I32_LOAD, 2, 28);
+    c.local_set(12);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(12);
+    c.local_get(11);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(0);
+    c.op(OP_I32_LT_S);
+    c.br_if(1);
+    c.local_get(11);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_get(10);
+    c.op(OP_I32_AND);
+    c.local_set(11);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(12);
+    c.local_get(11);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_get(6);
+    c.store(OP_I32_STORE, 2, 0);
+
+    // len += 1, entries_len += 1
+    c.local_get(3);
+    c.local_get(3);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(3);
+    c.local_get(6);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.store(OP_I32_STORE, 2, 12);
+
+    c.local_get(3);
+    c.finish_body(&[(10, TY_I32)])
+}
+
+fn build_map_get_body(
+    alloc_idx: u32,
+    map_find_idx: u32,
+    val_hash_idx: u32,
+    dup_idx: u32,
+) -> Vec<u8> {
+    // params: 0: m, 1: key -> i32 (Option<V> variant)
+    // locals: 2: idx, 3: vr
+    let mut c = Code::new();
+    c.local_get(0);
+    c.local_get(1);
+    c.local_get(1);
+    c.call(val_hash_idx);
+    c.call(map_find_idx);
+    c.local_tee(2);
+    c.i32_const(0);
+    c.op(OP_I32_LT_S);
+    c.if_(TY_VOID);
+    {
+        // None (tag 1, 0 fields)
+        c.i32_const(16);
+        c.call(alloc_idx);
+        c.local_tee(3);
+        c.i32_const(1);
+        c.store(OP_I32_STORE, 2, 0);
+        c.local_get(3);
+        c.i32_const(TAG_VARIANT);
+        c.store(OP_I32_STORE, 2, 4);
+        c.local_get(3);
+        c.i32_const(1);
+        c.store(OP_I32_STORE, 2, 8);
+        c.local_get(3);
+        c.i32_const(0);
+        c.store(OP_I32_STORE, 2, 12);
+        c.local_get(3);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+    // Some(val) (tag 0, 1 field)
+    c.i32_const(20);
+    c.call(alloc_idx);
+    c.local_tee(3);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(3);
+    c.i32_const(TAG_VARIANT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(3);
+    c.i32_const(0);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(3);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 12);
+    c.local_get(3);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 24);
+    c.local_get(2);
+    c.i32_const(4);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD, 2, 4);
+    c.call(dup_idx);
+    c.store(OP_I32_STORE, 2, 16);
+    c.local_get(3);
+    c.finish_body(&[(2, TY_I32)])
+}
+
+fn build_map_get_or_body(map_find_idx: u32, val_hash_idx: u32, dup_idx: u32) -> Vec<u8> {
+    // params: 0: m, 1: key, 2: def -> i32 (Value)
+    // local: 3: idx
+    let mut c = Code::new();
+    c.local_get(0);
+    c.local_get(1);
+    c.local_get(1);
+    c.call(val_hash_idx);
+    c.call(map_find_idx);
+    c.local_tee(3);
+    c.i32_const(0);
+    c.op(OP_I32_LT_S);
+    c.if_(TY_I32);
+    c.local_get(2);
+    c.op(OP_ELSE);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 24);
+    c.local_get(3);
+    c.i32_const(4);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD, 2, 4);
+    c.call(dup_idx);
+    c.op(OP_END);
+    c.finish_body(&[(1, TY_I32)])
+}
+
+fn build_map_has_body(map_find_idx: u32, val_hash_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(0);
+    c.local_get(1);
+    c.local_get(1);
+    c.call(val_hash_idx);
+    c.call(map_find_idx);
+    c.i32_const(0);
+    c.op(OP_I32_GE_S);
+    c.finish_body(&[])
+}
+
+fn build_map_remove_body(map_unique_idx: u32, val_eq_idx: u32, val_hash_idx: u32) -> Vec<u8> {
+    // params: 0: m, 1: key -> i32 (Map)
+    // locals: 2: nm, 3: bcap, 4: mask, 5: h, 6: slot, 7: bptr, 8: eptr, 9: eidx, 10: eoff
+    let mut c = Code::new();
+    c.local_get(0);
+    c.call(map_unique_idx);
+    c.local_tee(2);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_tee(3);
+    c.op(OP_I32_EQZ);
+    c.if_(TY_VOID);
+    c.local_get(2);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.local_set(4);
+    c.local_get(1);
+    c.call(val_hash_idx);
+    c.local_tee(5);
+    c.local_get(4);
+    c.op(OP_I32_AND);
+    c.local_set(6);
+    c.local_get(2);
+    c.load(OP_I32_LOAD, 2, 28);
+    c.local_set(7);
+    c.local_get(2);
+    c.load(OP_I32_LOAD, 2, 24);
+    c.local_set(8);
+
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    {
+        c.local_get(7);
+        c.local_get(6);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.local_tee(9);
+        c.i32_const(-1);
+        c.op(OP_I32_EQ);
+        c.br_if(1);
+        c.local_get(9);
+        c.i32_const(0);
+        c.op(OP_I32_GE_S);
+        c.if_(TY_VOID);
+        {
+            c.local_get(8);
+            c.local_get(9);
+            c.i32_const(4);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.local_tee(10);
+            c.load(OP_I32_LOAD, 2, 8);
+            c.local_get(5);
+            c.op(OP_I32_EQ);
+            c.if_(TY_VOID);
+            {
+                c.local_get(10);
+                c.load(OP_I32_LOAD, 2, 0);
+                c.local_get(1);
+                c.call(val_eq_idx);
+                c.if_(TY_VOID);
+                {
+                    c.local_get(10);
+                    c.i32_const(0);
+                    c.store(OP_I32_STORE, 2, 12); // used = 0
+                    c.local_get(7);
+                    c.local_get(6);
+                    c.i32_const(2);
+                    c.op(OP_I32_SHL);
+                    c.op(OP_I32_ADD);
+                    c.i32_const(-2); // tombstone
+                    c.store(OP_I32_STORE, 2, 0);
+                    c.local_get(2);
+                    c.local_get(2);
+                    c.load(OP_I32_LOAD, 2, 8);
+                    c.i32_const(1);
+                    c.op(OP_I32_SUB);
+                    c.store(OP_I32_STORE, 2, 8);
+                    c.local_get(2);
+                    c.op(OP_RETURN);
+                }
+                c.op(OP_END);
+            }
+            c.op(OP_END);
+        }
+        c.op(OP_END);
+        c.local_get(6);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_get(4);
+        c.op(OP_I32_AND);
+        c.local_set(6);
+        c.br(0);
+    }
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(2);
+    c.finish_body(&[(9, TY_I32)])
+}
+
+fn build_map_collect_body(list_alloc_idx: u32, dup_idx: u32, field_off: u32) -> Vec<u8> {
+    // param 0: m -> i32 (List of keys [field_off=0] or values [field_off=4])
+    // locals: 1: len, 2: elen, 3: eptr, 4: out, 5: odata, 6: i, 7: k, 8: eoff
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(1);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 12);
+    c.local_set(2);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 24);
+    c.local_set(3);
+    c.i32_const(LK_VAL);
+    c.local_get(1);
+    c.call(list_alloc_idx);
+    c.local_tee(4);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(4);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(5);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(6);
+    c.local_get(2);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(3);
+    c.local_get(6);
+    c.i32_const(4);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_tee(8);
+    c.load(OP_I32_LOAD, 2, 12);
+    c.if_(TY_VOID);
+    {
+        c.local_get(5);
+        c.local_get(7);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_get(8);
+        c.load(OP_I32_LOAD, 2, field_off);
+        c.call(dup_idx);
+        c.store(OP_I32_STORE, 2, 0);
+        c.local_get(7);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(7);
+    }
+    c.op(OP_END);
+    c.local_get(6);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(6);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(4);
+    c.finish_body(&[(8, TY_I32)])
+}
+
+fn build_map_take_at_body(map_find_idx: u32, val_hash_idx: u32, dup_idx: u32) -> Vec<u8> {
+    // params: 0: m (already unique or shared), 1: key, 2: def -> i32 (Value)
+    // locals: 3: idx, 4: eoff, 5: val
+    let mut c = Code::new();
+    c.local_get(0);
+    c.local_get(1);
+    c.local_get(1);
+    c.call(val_hash_idx);
+    c.call(map_find_idx);
+    c.local_tee(3);
+    c.i32_const(0);
+    c.op(OP_I32_LT_S);
+    c.if_(TY_VOID);
+    c.local_get(2);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 24);
+    c.local_get(3);
+    c.i32_const(4);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.local_tee(4);
+    c.load(OP_I32_LOAD, 2, 4);
+    c.local_set(5);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.i32_const(1);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    c.local_get(4);
+    c.i32_const(0);
+    c.store(OP_I32_STORE, 2, 4);
+    c.op(OP_ELSE);
+    c.local_get(5);
+    c.call(dup_idx);
+    c.op(OP_DROP);
+    c.op(OP_END);
+    c.local_get(5);
+    c.finish_body(&[(3, TY_I32)])
+}
+
+fn build_map_put_at_body(map_set_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(0);
+    c.local_get(1);
+    c.local_get(2);
+    c.call(map_set_idx);
+    c.finish_body(&[])
+}

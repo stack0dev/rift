@@ -731,3 +731,106 @@ const {{ WASI }} = require('node:wasi');
         assert_eq!(node_out, "fib=610,tree=127,x=11.50,ok=yes\n");
     }
 }
+
+#[test]
+fn wasm_supports_closures_maps_sort_text_and_bytes_in_node() {
+    let dir = common::TestDir::new("build-wasm-rich");
+    let src = dir.join("rich.rift");
+    std::fs::write(
+        &src,
+        r#"module rich
+
+function double(x: I64) -> I64 {
+  return x * 2
+}
+
+function apply(x: I64, f: fn(I64) -> I64) -> I64 {
+  return f(x)
+}
+
+function main() -> Unit
+effects { io }
+{
+  const offset = 5
+  const mapped = list_map<I64, I64>([3, -1, 4, 1, 5, -9], fn(x: I64) -> I64 { return x + offset })
+  const sorted = list_sort<I64>(mapped)
+  const folded = list_fold<I64, I64>(sorted, 0, fn(acc: I64, x: I64) -> I64 { return acc * 10 + x })
+
+  const ref_val = apply(21, double)
+
+  const words = text_split("alpha beta alpha gamma beta alpha", " ")
+  var counts = map_empty<Text, I64>()
+  for w in words {
+    counts = map_set<Text, I64>(counts, w, map_get_or<Text, I64>(counts, w, 0) + 1)
+  }
+  counts = map_update<Text, I64>(counts, "gamma", 0, fn(v: I64) -> I64 { return v + 9 })
+  const has_beta = map_has<Text, I64>(counts, "beta")
+  const joined = text_upper(text_join(map_keys<Text, I64>(counts), "-"))
+  const found = text_contains(joined, "BETA-GAMMA")
+
+  var b = bytes_empty()
+  b = bytes_push_u32_be(b, 305419896)
+  b = bytes_push(b, 171)
+  const word = bytes_u32_be(b, 0)
+  const hex = hex_of_bytes(bytes_slice(b, 0, 5))
+
+  const ok = if has_beta && found && word == 305419896 { "ok" } else { "bad" }
+  print(text_of_int(sorted[0]) + "," + text_of_int(folded) + "," + text_of_int(ref_val) + "," + text_of_int(map_size<Text, I64>(counts)) + "," + text_of_int(map_get_or<Text, I64>(counts, "alpha", 0)) + "," + text_of_int(map_get_or<Text, I64>(counts, "gamma", 0)) + "," + text_slice(joined, 0, 10) + "," + hex + "," + ok)
+}
+"#,
+    )
+    .unwrap();
+
+    let wasm_out = dir.join("rich.wasm");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--wasm",
+            src.to_str().unwrap(),
+            "-o",
+            wasm_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "wasm rich build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let wasm_bytes = std::fs::read(&wasm_out).unwrap();
+    assert_eq!(&wasm_bytes[..8], b"\0asm\x01\x00\x00\x00");
+
+    if Command::new("node")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let js = format!(
+            r#"
+const fs = require('fs');
+const {{ WASI }} = require('node:wasi');
+(async () => {{
+  const wasi = new WASI({{ version: 'preview1' }});
+  const mod = await WebAssembly.instantiate(fs.readFileSync({:?}), wasi.getImportObject());
+  wasi.start(mod.instance);
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"#,
+            wasm_out.to_str().unwrap()
+        );
+        let run_node = Command::new("node").args(["-e", &js]).output().unwrap();
+        assert!(
+            run_node.status.success(),
+            "node wasm rich execution failed: {}",
+            String::from_utf8_lossy(&run_node.stderr)
+        );
+        let node_out = String::from_utf8(run_node.stdout).unwrap();
+        let run_jit = Command::new(rift_bin())
+            .args(["run", src.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(run_jit.status.success());
+        let jit_out = String::from_utf8(run_jit.stdout).unwrap();
+        assert_eq!(node_out, jit_out);
+        assert_eq!(node_out, "-4,-353100,42,3,3,10,ALPHA-BETA,12345678ab,ok\n");
+    }
+}
