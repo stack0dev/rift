@@ -365,3 +365,115 @@ pub fn call(spec: &CallSpec, args: &[Value]) -> Result<Value, String> {
         CRet::F64 => unreachable!("handled above"),
     }
 }
+
+/// Allocates `size` zero-initialized bytes in C heap memory and returns the address as `U64`.
+pub fn c_alloc(size: i64) -> Result<Value, String> {
+    if size <= 0 {
+        return Err(format!("c_alloc size must be positive, got {size}"));
+    }
+    // SAFETY: `size > 0`; `calloc` returns either NULL or a valid zeroed allocation of `size` bytes.
+    let ptr = unsafe { libc::calloc(1, size as usize) };
+    if ptr.is_null() {
+        return Err(format!("c_alloc({size}) ran out of memory"));
+    }
+    Ok(Value::Int(ptr as usize as u64 as i64))
+}
+
+/// Frees a C heap pointer (`0` is a no-op).
+pub fn c_free(ptr: u64) -> Value {
+    if ptr != 0 {
+        // SAFETY: Caller passes a pointer obtained from `c_alloc` or C `malloc`/`calloc`.
+        unsafe { libc::free(ptr as usize as *mut libc::c_void) };
+    }
+    Value::Unit
+}
+
+/// Reads an unaligned 64-bit word at `ptr + offset`.
+pub fn c_read_u64(ptr: u64, offset: i64) -> Result<Value, String> {
+    if ptr == 0 {
+        return Err("c_read_u64 called with NULL pointer".into());
+    }
+    if offset < 0 {
+        return Err(format!(
+            "c_read_u64 offset must be non-negative, got {offset}"
+        ));
+    }
+    let addr = (ptr as usize)
+        .checked_add(offset as usize)
+        .ok_or_else(|| "c_read_u64 address overflow".to_string())?;
+    // SAFETY: Caller guarantees `ptr + offset` points to 8 readable bytes in C memory;
+    // `read_unaligned` places no alignment requirement on `addr`.
+    let val = unsafe { std::ptr::read_unaligned(addr as *const u64) };
+    Ok(Value::Int(val as i64))
+}
+
+/// Writes an unaligned 64-bit word at `ptr + offset`.
+pub fn c_write_u64(ptr: u64, offset: i64, value: u64) -> Result<Value, String> {
+    if ptr == 0 {
+        return Err("c_write_u64 called with NULL pointer".into());
+    }
+    if offset < 0 {
+        return Err(format!(
+            "c_write_u64 offset must be non-negative, got {offset}"
+        ));
+    }
+    let addr = (ptr as usize)
+        .checked_add(offset as usize)
+        .ok_or_else(|| "c_write_u64 address overflow".to_string())?;
+    // SAFETY: Caller guarantees `ptr + offset` points to 8 writable bytes in C memory;
+    // `write_unaligned` places no alignment requirement on `addr`.
+    unsafe { std::ptr::write_unaligned(addr as *mut u64, value) };
+    Ok(Value::Unit)
+}
+
+/// Copies `length` bytes from `ptr` into an owned Rift `Bytes` value.
+pub fn c_read_bytes(ptr: u64, length: i64) -> Result<Value, String> {
+    if length < 0 {
+        return Err(format!(
+            "c_read_bytes length must be non-negative, got {length}"
+        ));
+    }
+    if length == 0 {
+        return Ok(Value::Bytes(crate::value::Bytes::new()));
+    }
+    if ptr == 0 {
+        return Err("c_read_bytes called with NULL pointer".into());
+    }
+    // SAFETY: Caller guarantees `ptr` points to `length` readable bytes in C memory.
+    let slice = unsafe { std::slice::from_raw_parts(ptr as usize as *const u8, length as usize) };
+    Ok(Value::Bytes(crate::value::Bytes::from_slice(slice)))
+}
+
+/// Copies `data` into C memory starting at `ptr + offset`.
+pub fn c_write_bytes(ptr: u64, offset: i64, data: &[u8]) -> Result<Value, String> {
+    if offset < 0 {
+        return Err(format!(
+            "c_write_bytes offset must be non-negative, got {offset}"
+        ));
+    }
+    if data.is_empty() {
+        return Ok(Value::Unit);
+    }
+    if ptr == 0 {
+        return Err("c_write_bytes called with NULL pointer".into());
+    }
+    let addr = (ptr as usize)
+        .checked_add(offset as usize)
+        .ok_or_else(|| "c_write_bytes address overflow".to_string())?;
+    // SAFETY: Caller guarantees `ptr + offset` points to `data.len()` writable bytes in C memory
+    // that do not overlap `data`.
+    unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), addr as *mut u8, data.len()) };
+    Ok(Value::Unit)
+}
+
+/// Reads a NUL-terminated UTF-8 C string at `ptr`, returning `None` for NULL.
+pub fn c_read_text(ptr: u64) -> Result<Value, String> {
+    if ptr == 0 {
+        return Ok(Value::variant(1, Vec::new()));
+    }
+    // SAFETY: Caller guarantees non-null `ptr` points to a valid NUL-terminated C string.
+    let s = unsafe { CStr::from_ptr(ptr as usize as *const libc::c_char) }
+        .to_str()
+        .map_err(|_| "c_read_text encountered non-UTF-8 bytes".to_string())?;
+    Ok(Value::variant(0, vec![Value::text(s)]))
+}

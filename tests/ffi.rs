@@ -297,3 +297,147 @@ fn formatter_preserves_extern_c_declarations() {
     let formatted = rift::format::format_file(src);
     assert_eq!(formatted, src);
 }
+
+#[test]
+fn c_memory_helpers_round_trip_words_bytes_and_text_across_all_modes() {
+    let src = r#"module app
+
+function main() -> Unit
+effects { io, ffi }
+{
+  const buf = c_alloc(32)
+  c_write_u64(buf, 0, u64_bits(9876543210))
+  const w = int_bits(c_read_u64(buf, 0))
+  c_write_bytes(buf, 8, b"hello\0")
+  const raw = c_read_bytes(buf + 8, 5)
+  const txt = match c_read_text(buf + 8) {
+    Some(s) => s
+    None => "none"
+  }
+  const nil = match c_read_text(0) {
+    Some(s) => s
+    None => "null"
+  }
+  c_free(buf)
+  c_free(0)
+  print(text_of_int(w) + ":" + text_of_int(bytes_length(raw)) + ":" + txt + ":" + nil)
+}
+"#;
+    let out = run_all_modes(src);
+    assert_eq!(out, "9876543210:5:hello:null\n");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn real_libsqlite3_queries_and_deterministic_replay_work_in_every_mode() {
+    let src = r#"module sqlite_demo
+
+extern "C" "libsqlite3" function sqlite3_open(filename: Text, pp_db: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_exec(db: U64, sql: Text, cb: U64, arg: U64, errmsg: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_prepare_v2(db: U64, sql: Text, n_byte: I32, pp_stmt: U64, pz_tail: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_step(stmt: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_int64(stmt: U64, col: I32) -> I64
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_text(stmt: U64, col: I32) -> Option<Text>
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_finalize(stmt: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_close(db: U64) -> I32
+effects { ffi }
+
+function main() -> Unit
+effects { io, ffi }
+{
+  const null: U64 = 0
+  const db_slot = c_alloc(8)
+  const rc1 = sqlite3_open(":memory:", db_slot)
+  const db = c_read_u64(db_slot, 0)
+  const rc2 = sqlite3_exec(
+    db,
+    "CREATE TABLE items(name TEXT, qty INTEGER); INSERT INTO items VALUES ('rift', 42), ('sqlite', 100);",
+    null,
+    null,
+    null
+  )
+  const stmt_slot = c_alloc(8)
+  const rc3 = sqlite3_prepare_v2(db, "SELECT name, qty FROM items ORDER BY qty;", i32_wrap(-1), stmt_slot, null)
+  const stmt = c_read_u64(stmt_slot, 0)
+  while int_of_i32(sqlite3_step(stmt)) == 100 {
+    const name = match sqlite3_column_text(stmt, i32_wrap(0)) {
+      Some(t) => t
+      None => ""
+    }
+    const qty = sqlite3_column_int64(stmt, i32_wrap(1))
+    print(name + "=" + text_of_int(qty))
+  }
+  const _f = sqlite3_finalize(stmt)
+  const _c = sqlite3_close(db)
+  c_free(stmt_slot)
+  c_free(db_slot)
+  print("rc=" + text_of_int(int_of_i32(rc1)) + "," + text_of_int(int_of_i32(rc2)) + "," + text_of_int(int_of_i32(rc3)))
+}
+"#;
+    let out = run_all_modes(src);
+    assert_eq!(out, "rift=42\nsqlite=100\nrc=0,0,0\n");
+
+    // Record and replay the entire SQLite session deterministically across all 3 modes.
+    let (ws, _) = Workspace::build(vec![("app.rift".into(), src.into())], 1);
+    let entry = rift::vm::find_entry(&ws, None).unwrap();
+    let mut rec_out = Vec::new();
+    let mut live_host = LiveHost::new(&mut rec_out, true);
+    rift::vm::run(
+        &ws,
+        entry,
+        Vec::new(),
+        &mut live_host,
+        Limits {
+            max_steps: Some(1_000_000),
+            native: Native::Typed,
+            tasks: 1,
+        },
+    )
+    .unwrap();
+    let entries = live_host.recorded.take().unwrap();
+    drop(live_host);
+    let trace = Trace {
+        entry: "sqlite_demo.main".into(),
+        program: "hash".into(),
+        entries,
+        returned: Some(rift::host::Returned::Ok),
+        waiting: false,
+    };
+    let trace = rift::host::read_trace(&rift::host::write_trace(&trace)).unwrap();
+    for native in [Native::Off, Native::Tir, Native::Typed] {
+        let mut rep_out = Vec::new();
+        let mut rep_host = ReplayHost::new(&mut rep_out, trace.clone());
+        rift::vm::run(
+            &ws,
+            entry,
+            Vec::new(),
+            &mut rep_host,
+            Limits {
+                max_steps: Some(1_000_000),
+                native,
+                tasks: 1,
+            },
+        )
+        .unwrap();
+        drop(rep_host);
+        assert_eq!(
+            String::from_utf8(rep_out).unwrap(),
+            out,
+            "replay {native:?}"
+        );
+    }
+}

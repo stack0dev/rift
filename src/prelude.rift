@@ -784,3 +784,36 @@ effects { net, clock }
 /// so close the connection.
 extern function net_write_within(conn: Conn, data: Bytes, ms: I64) -> Result<Unit, Text>
 effects { net, clock }
+
+/// Allocate `size` zero-initialized bytes in C heap memory and return the address.
+/// Requires `size > 0`. Free with `c_free`.
+extern function c_alloc(size: I64) -> U64
+effects { ffi }
+
+/// Free a pointer allocated by `c_alloc` (or C `malloc`). A zero pointer does nothing.
+extern function c_free(ptr: U64) -> Unit
+effects { ffi }
+
+/// Read a 64-bit unsigned integer (or C pointer) at byte offset `offset` from `ptr`.
+/// Stops the program if `ptr` is 0 or `offset` is negative.
+extern function c_read_u64(ptr: U64, offset: I64) -> U64
+effects { ffi }
+
+/// Write a 64-bit unsigned integer (or C pointer) at byte offset `offset` from `ptr`.
+/// Stops the program if `ptr` is 0 or `offset` is negative.
+extern function c_write_u64(ptr: U64, offset: I64, value: U64) -> Unit
+effects { ffi }
+
+/// Copy `length` bytes starting at `ptr` into a Rift `Bytes` value.
+/// Stops the program if `length < 0`, or if `length > 0` and `ptr` is 0.
+extern function c_read_bytes(ptr: U64, length: I64) -> Bytes
+effects { ffi }
+
+/// Copy all bytes of `data` into C memory starting at byte offset `offset` from `ptr`.
+/// Stops the program if `offset < 0`, or if `data` is non-empty and `ptr` is 0.
+extern function c_write_bytes(ptr: U64, offset: I64, data: Bytes) -> Unit
+effects { ffi }
+
+/// Read a NUL-terminated UTF-8 C string at `ptr`, or `None` when `ptr` is 0.
+extern function c_read_text(ptr: U64) -> Option<Text>
+effects { ffi }

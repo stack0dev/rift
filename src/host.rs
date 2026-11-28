@@ -647,6 +647,21 @@ impl<W: Write> LiveHost<W> {
                 Ok(v) => some(Value::text(&v)),
                 Err(_) => none(),
             },
+            "c_alloc" => crate::ffi::c_alloc(args[0].as_int())?,
+            "c_free" => crate::ffi::c_free(args[0].as_int() as u64),
+            "c_read_u64" => crate::ffi::c_read_u64(args[0].as_int() as u64, args[1].as_int())?,
+            "c_write_u64" => crate::ffi::c_write_u64(
+                args[0].as_int() as u64,
+                args[1].as_int(),
+                args[2].as_int() as u64,
+            )?,
+            "c_read_bytes" => crate::ffi::c_read_bytes(args[0].as_int() as u64, args[1].as_int())?,
+            "c_write_bytes" => crate::ffi::c_write_bytes(
+                args[0].as_int() as u64,
+                args[1].as_int(),
+                args[2].as_bytes().as_slice(),
+            )?,
+            "c_read_text" => crate::ffi::c_read_text(args[0].as_int() as u64)?,
             other => return Err(format!("the runtime has no effect `{other}`")),
         })
     }

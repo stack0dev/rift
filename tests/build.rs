@@ -423,3 +423,88 @@ effects { io }
     assert_eq!(aot_out, jit_out);
     assert_eq!(aot_out, "13,22,70,3,11,16,ok\n");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn aot_c_compiles_real_libsqlite3_program_to_tiny_native_binary() {
+    let dir = common::TestDir::new("build-aot-c-sqlite");
+    let src = dir.join("sqlite_app.rift");
+    std::fs::write(
+        &src,
+        r#"module sqlite_app
+
+extern "C" "libsqlite3" function sqlite3_open(filename: Text, pp_db: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_exec(db: U64, sql: Text, cb: U64, arg: U64, errmsg: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_prepare_v2(db: U64, sql: Text, n_byte: I32, pp_stmt: U64, pz_tail: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_step(stmt: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_int64(stmt: U64, col: I32) -> I64
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_text(stmt: U64, col: I32) -> Option<Text>
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_finalize(stmt: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_close(db: U64) -> I32
+effects { ffi }
+
+function main() -> Unit
+effects { io, ffi }
+{
+  const null: U64 = 0
+  const db_slot = c_alloc(8)
+  const _r1 = sqlite3_open(":memory:", db_slot)
+  const db = c_read_u64(db_slot, 0)
+  const _r2 = sqlite3_exec(db, "CREATE TABLE t(k TEXT, v INT); INSERT INTO t VALUES ('aot', 777);", null, null, null)
+  const stmt_slot = c_alloc(8)
+  const _r3 = sqlite3_prepare_v2(db, "SELECT k, v FROM t;", i32_wrap(-1), stmt_slot, null)
+  const stmt = c_read_u64(stmt_slot, 0)
+  while int_of_i32(sqlite3_step(stmt)) == 100 {
+    const k = match sqlite3_column_text(stmt, i32_wrap(0)) {
+      Some(s) => s
+      None => ""
+    }
+    const v = sqlite3_column_int64(stmt, i32_wrap(1))
+    print(k + ":" + text_of_int(v))
+  }
+  const _r4 = sqlite3_finalize(stmt)
+  const _r5 = sqlite3_close(db)
+  c_free(stmt_slot)
+  c_free(db_slot)
+}
+"#,
+    )
+    .unwrap();
+    let out_bin = dir.join("sqlite_app_bin");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--aot-c",
+            src.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "aot-c sqlite build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&out_bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "aot-c sqlite run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), "aot:777\n");
+}

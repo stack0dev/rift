@@ -2462,6 +2462,32 @@ effects { ffi }
 - Every call goes through the run's `Host` under effect name `ffi:<lib>:<symbol>`, so
   `--record` and `--replay` reproduce C FFI calls deterministically without loading or
   calling the C library during replay.
+- For stateful C libraries that use opaque pointers, out-pointers (`T**`), or raw buffers
+  (such as SQLite, zlib, TLS, or ggml), the prelude provides `ffi`-effected C memory
+  helpers (passing opaque C pointers as `U64`, where `0` is `NULL`):
+
+```rift
+extern function c_alloc(size: I64) -> U64
+effects { ffi }
+
+extern function c_free(ptr: U64) -> Unit
+effects { ffi }
+
+extern function c_read_u64(ptr: U64, offset: I64) -> U64
+effects { ffi }
+
+extern function c_write_u64(ptr: U64, offset: I64, value: U64) -> Unit
+effects { ffi }
+
+extern function c_read_bytes(ptr: U64, length: I64) -> Bytes
+effects { ffi }
+
+extern function c_write_bytes(ptr: U64, offset: I64, data: Bytes) -> Unit
+effects { ffi }
+
+extern function c_read_text(ptr: U64) -> Option<Text>
+effects { ffi }
+```
 
 ## Not in v0
 

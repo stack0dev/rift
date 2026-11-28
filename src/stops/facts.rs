@@ -553,6 +553,14 @@ pub(crate) const NO_ROW: &[&str] = &[
     "send",
     "receive",
     "close",
+    // C FFI memory helpers: pointer and size checks are not analysed by this prover.
+    "c_alloc",
+    "c_free",
+    "c_read_u64",
+    "c_write_u64",
+    "c_read_bytes",
+    "c_write_bytes",
+    "c_read_text",
 ];
 
 #[cfg(test)]

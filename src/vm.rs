@@ -1143,6 +1143,13 @@ pub(crate) const BUILTINS: &[Row] = {
         host("net_accept_within", &[T, I], VALUE),
         host("net_connect_within", &[T, I], VALUE),
         host("net_write_within", &[T, T, I], VALUE),
+        host("c_alloc", &[I], tir::Kind::Int(U64)),
+        host("c_free", &[I], UNIT),
+        host("c_read_u64", &[I, I], tir::Kind::Int(U64)),
+        host("c_write_u64", &[I, I, I], UNIT),
+        host("c_read_bytes", &[I, I], VALUE),
+        host("c_write_bytes", &[I, I, T], UNIT),
+        host("c_read_text", &[I], VALUE),
     ]
 };
 
