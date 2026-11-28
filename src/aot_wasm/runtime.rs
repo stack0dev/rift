@@ -3,6 +3,7 @@
 //! structural value equality/hashing, and WASI I/O).
 
 use super::encode::*;
+use super::json::{JsonDeps, emit_json_helpers};
 
 /// Feature flags determined by scanning the reachable call graph so small programs
 /// (like `fib`) emit tiny `.wasm` binaries without unused runtime helpers.
@@ -17,6 +18,7 @@ pub struct Features {
     pub map: bool,
     pub val_eq: bool,
     pub closures: bool,
+    pub json: bool,
 }
 
 /// Indices of internal runtime helper functions emitted in the `.wasm` module.
@@ -69,6 +71,9 @@ pub struct Helpers {
     pub map_values: Option<u32>,
     pub map_take_at: Option<u32>,
     pub map_put_at: Option<u32>,
+    pub json_text: Option<u32>,
+    pub json_parse: Option<u32>,
+    pub text_of_f64: Option<u32>,
 }
 
 struct HelperEmitter<'a> {
@@ -105,6 +110,7 @@ pub fn emit_helpers(
     feat: Features,
     fd_write: Option<u32>,
     types: &mut TypePool,
+    data: &mut DataPool,
     func_types: &mut Vec<u32>,
     func_bodies: &mut Vec<Vec<u8>>,
     next_fn_idx: &mut u32,
@@ -419,6 +425,35 @@ pub fn emit_helpers(
         (None, None, None, None, None, None, None, None, None, None)
     };
 
+    let (json_text, json_parse, text_of_f64) = if feat.json {
+        let err_msg_addr = data.intern_text("invalid json");
+        let jh = emit_json_helpers(
+            JsonDeps {
+                alloc,
+                memcpy,
+                box_i64,
+                list_alloc,
+                list_grow,
+                bytes_alloc: bytes_alloc.expect("bytes_alloc for json"),
+                bytes_reserve: bytes_reserve.expect("bytes_reserve for json"),
+                map_empty: map_empty.expect("map_empty for json"),
+                map_set: map_set.expect("map_set for json"),
+                err_msg_addr,
+            },
+            e.types,
+            e.func_types,
+            e.func_bodies,
+            e.next_fn_idx,
+        );
+        (
+            Some(jh.json_text),
+            Some(jh.json_parse),
+            Some(jh.text_of_f64),
+        )
+    } else {
+        (None, None, None)
+    };
+
     Helpers {
         alloc,
         dup,
@@ -468,6 +503,9 @@ pub fn emit_helpers(
         map_values,
         map_take_at,
         map_put_at,
+        json_text,
+        json_parse,
+        text_of_f64,
     }
 }
 

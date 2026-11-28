@@ -19,6 +19,7 @@
 //!   functions (`Table` + `call_indirect`), `CompareValue`, `Borrow`, and `Box`/`Unbox`.
 
 mod encode;
+mod json;
 mod runtime;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -154,6 +155,7 @@ pub fn emit_wasm_roots(
         feat,
         fd_write,
         &mut types,
+        &mut data,
         &mut func_types,
         &mut func_bodies,
         &mut next_fn_idx,
@@ -463,6 +465,12 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         | "bytes_push_u64_le" | "bytes_push_u64_be" | "hex_of_bytes" => feat.bytes = true,
         "map_empty" | "map_size" | "map_get" | "map_get_or" | "map_has" | "map_set"
         | "map_remove" | "map_keys" | "map_values" => {
+            feat.map = true;
+            feat.val_eq = true;
+        }
+        "json_text" | "json_parse" | "text_of_f64" => {
+            feat.json = true;
+            feat.bytes = true;
             feat.map = true;
             feat.val_eq = true;
         }
@@ -2516,6 +2524,21 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[0]));
             c.local_get(lay.loc(args[1]));
             c.call(helpers.text_of_f64_fixed.expect("text_of_f64_fixed"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_of_f64" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.text_of_f64.expect("text_of_f64"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "json_text" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.json_text.expect("json_text"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "json_parse" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.json_parse.expect("json_parse"));
             c.local_set(lay.loc(dst.unwrap()));
         }
         "text_length" => {

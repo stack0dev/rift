@@ -126,6 +126,7 @@ pub const SCRATCH_NL: i32 = 16; // '\n' byte
 pub const SCRATCH_NWRITTEN: i32 = 24;
 pub const SCRATCH_BUF: i32 = 32; // 224 bytes scratch for formatting
 pub const SCRATCH_BMH: i32 = 256; // 256 bytes Boyer-Moore-Horspool skip table
+pub const SCRATCH_JSON_POS: i32 = 512; // 4-byte cursor for recursive JSON parser
 pub const CALL_STACK_BASE: i32 = 1024; // 7 KiB call-value argument stack (1024..8192)
 pub const DATA_START: u32 = 8192;
 

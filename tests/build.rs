@@ -834,3 +834,108 @@ const {{ WASI }} = require('node:wasi');
         assert_eq!(node_out, "-4,-353100,42,3,3,10,ALPHA-BETA,12345678ab,ok\n");
     }
 }
+
+#[test]
+fn wasm_supports_json_parse_and_json_text_round_trip_in_node() {
+    let dir = common::TestDir::new("build-wasm-json");
+    let src = dir.join("jtest.rift");
+    std::fs::write(
+        &src,
+        r#"module jtest
+
+function main() -> Unit
+effects { io }
+{
+  var obj = map_empty<Text, Json>()
+  obj = map_set<Text, Json>(obj, "n", Json.Int(-42))
+  obj = map_set<Text, Json>(obj, "f", Json.Float(12.25))
+  obj = map_set<Text, Json>(obj, "ok", Json.Bool(true))
+  obj = map_set<Text, Json>(obj, "nil", Json.Null)
+  obj = map_set<Text, Json>(obj, "s", Json.Text("hi\n\"\\"))
+  obj = map_set<Text, Json>(obj, "arr", Json.Array([Json.Int(1), Json.Float(0.5), Json.Bool(false)]))
+  const encoded = json_text(Json.Object(obj))
+  const rt = match json_parse(encoded) {
+    Ok(v) => json_text(v)
+    Err(e) => "ERR:" + e
+  }
+  const uni = match json_parse("{\"a\":\"\\u0041\\nB\",\"e\":1.5e2}") {
+    Ok(Json.Object(m)) => {
+      const a = match map_get<Text, Json>(m, "a") {
+        Some(Json.Text(s)) => text_of_int(text_length(s))
+        _ => "bad"
+      }
+      const e = match map_get<Text, Json>(m, "e") {
+        Some(Json.Float(x)) => text_of_f64_fixed(x, 1)
+        _ => "bad"
+      }
+      a + "," + e
+    }
+    _ => "bad"
+  }
+  const bad1 = match json_parse("{broken") {
+    Err(_) => "err"
+    Ok(_) => "ok"
+  }
+  const bad2 = match json_parse("123 trailing") {
+    Err(_) => "err"
+    Ok(_) => "ok"
+  }
+  const flt = text_of_f64(3.25)
+  print(rt + "|" + uni + "|" + bad1 + "," + bad2 + "|" + flt)
+}
+"#,
+    )
+    .unwrap();
+
+    let wasm_out = dir.join("jtest.wasm");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--wasm",
+            src.to_str().unwrap(),
+            "-o",
+            wasm_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "wasm json build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let wasm_bytes = std::fs::read(&wasm_out).unwrap();
+    assert_eq!(&wasm_bytes[..8], b"\0asm\x01\x00\x00\x00");
+
+    if Command::new("node")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let js = format!(
+            r#"
+const fs = require('fs');
+const {{ WASI }} = require('node:wasi');
+(async () => {{
+  const wasi = new WASI({{ version: 'preview1' }});
+  const mod = await WebAssembly.instantiate(fs.readFileSync({:?}), wasi.getImportObject());
+  wasi.start(mod.instance);
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"#,
+            wasm_out.to_str().unwrap()
+        );
+        let run_node = Command::new("node").args(["-e", &js]).output().unwrap();
+        assert!(
+            run_node.status.success(),
+            "node wasm json execution failed: {}",
+            String::from_utf8_lossy(&run_node.stderr)
+        );
+        let node_out = String::from_utf8(run_node.stdout).unwrap();
+        let run_jit = Command::new(rift_bin())
+            .args(["run", src.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(run_jit.status.success());
+        let jit_out = String::from_utf8(run_jit.stdout).unwrap();
+        assert_eq!(node_out, jit_out);
+    }
+}
