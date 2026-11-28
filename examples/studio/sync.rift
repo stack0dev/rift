@@ -1,0 +1,721 @@
+module sync
+import http
+
+/// A live-synced Rift document shown in the Playground & Proofs view.
+type Doc = record {
+  id: Text
+  title: Text
+  code: Text
+  rev: I64
+  updated_ms: I64
+}
+
+/// A live-synced collaborative board item (Pylon-style reactive collection).
+type SyncItem = record {
+  id: Text
+  title: Text
+  status: Text
+  owner: Text
+  rev: I64
+  updated_ms: I64
+}
+
+/// One committed mutation in the event log (supports SSE `Last-Event-ID` catch-up).
+type LogEvent = record {
+  rev: I64
+  kind: Text
+  key: Text
+  summary: Text
+  at_ms: I64
+  frame: Text
+}
+
+/// Pure, comparable state held by the live-sync broker.
+type State = record {
+  rev: I64
+  docs: Map<Text, Doc>
+  items: Map<Text, SyncItem>
+  history: List<LogEvent>
+}
+
+/// One connected SSE client subscribed to live broker deltas.
+type Subscriber = record {
+  id: I64
+  out: Channel<Text>
+}
+
+/// Messages sent to the live-sync broker task.
+type Op = union {
+  Snapshot
+  UpsertDoc(Text, Text, Text, I64)
+  DeleteDoc(Text, I64)
+  UpsertItem(Text, Text, Text, Text, I64)
+  DeleteItem(Text, I64)
+  Subscribe(Channel<Text>, I64)
+  Unsubscribe(I64)
+  Shutdown
+}
+
+/// Request envelope sent to the broker.
+type Ask = record {
+  op: Op
+  reply: Channel<Answer>
+}
+
+/// Response from the broker.
+type Answer = union {
+  JsonBody(Text)
+  Subscribed(I64, List<Text>)
+  NotFound
+  Done
+}
+
+/// Result of applying a mutation to `State`.
+type Step = record {
+  state: State
+  event: Option<LogEvent>
+  found: Bool
+}
+
+/// Maximum number of recent events retained in memory for SSE catch-up.
+function history_limit() -> I64
+example history_limit() == 200
+{
+  return 200
+}
+
+/// Built-in seed documents so Studio opens with ready-to-prove and ready-to-trace Rift code.
+function seed_state() -> State
+example seed_state().rev == 1
+{
+  const stops_code =
+  "module demo\n\n" +
+  "/// Try adding `requires balance >= amount` to prove the subtraction safe.\n" +
+  "function withdraw(balance: I64, amount: I64) -> I64\n" +
+  "requires amount >= 0\n" +
+  "requires balance >= 0\n" +
+  "ensures result >= 0\n" +
+  "example withdraw(100, 35) == 65\n" +
+  "{\n" +
+  "  if balance < amount {\n" +
+  "    return balance\n" +
+  "  }\n" +
+  "  return balance - amount\n" +
+  "}\n\n" +
+  "/// Open stop demo: Rift tells you the exact missing condition.\n" +
+  "function unchecked_sub(stock: U32) -> U32 {\n" +
+  "  return stock - 1\n" +
+  "}\n\n" +
+  "function main() -> Unit\n" +
+  "effects { io }\n" +
+  "{\n" +
+  "  print(\"after withdraw: \" + text_of_int(withdraw(100, 35)))\n" +
+  "  print(\"stock left: \" + text_of_int(int_of_u32(unchecked_sub(5))))\n" +
+  "}\n"
+
+  const trace_code =
+  "module workers\n\n" +
+  "type Msg = record {\n" +
+  "  worker: Text\n" +
+  "  value: I64\n" +
+  "}\n\n" +
+  "function producer(name: Text, start: I64, out: Channel<Msg>) -> I64 {\n" +
+  "  var sum = 0\n" +
+  "  for i in list_range(0, 3) {\n" +
+  "    const v = start + i * 10\n" +
+  "    send<Msg>(out, Msg { worker: name, value: v })\n" +
+  "    sum = sum + v\n" +
+  "  }\n" +
+  "  return sum\n" +
+  "}\n\n" +
+  "function main() -> Unit\n" +
+  "effects { io }\n" +
+  "{\n" +
+  "  const ch = channel<Msg>(8)\n" +
+  "  const a = spawn producer(\"alpha\", 1, ch)\n" +
+  "  const b = spawn producer(\"beta\", 2, ch)\n" +
+  "  var total = 0\n" +
+  "  for _ in list_range(0, 6) {\n" +
+  "    match receive<Msg>(ch) {\n" +
+  "      Some(m) => {\n" +
+  "        print(m.worker + \" -> \" + text_of_int(m.value))\n" +
+  "        total = total + m.value\n" +
+  "      }\n" +
+  "      None => {}\n" +
+  "    }\n" +
+  "  }\n" +
+  "  const _ = wait<I64>(a)\n" +
+  "  const _ = wait<I64>(b)\n" +
+  "  close<Msg>(ch)\n" +
+  "  print(\"total = \" + text_of_int(total))\n" +
+  "}\n"
+
+  const laws_code =
+  "module ledger\n\n" +
+  "function clamp(x: I64, lo: I64, hi: I64) -> I64\n" +
+  "requires lo <= hi\n" +
+  "example clamp(5, 0, 10) == 5\n" +
+  "example clamp(-3, 0, 10) == 0\n" +
+  "example clamp(99, 0, 10) == 10\n" +
+  "{\n" +
+  "  if x < lo {\n" +
+  "    return lo\n" +
+  "  }\n" +
+  "  if x > hi {\n" +
+  "    return hi\n" +
+  "  }\n" +
+  "  return x\n" +
+  "}\n\n" +
+  "law clamp_stays_in_bounds(x: I64, lo: I64, hi: I64)\n" +
+  "requires lo <= hi\n" +
+  "{\n" +
+  "  const y = clamp(x, lo, hi)\n" +
+  "  return y >= lo && y <= hi\n" +
+  "}\n\n" +
+  "function main() -> Unit\n" +
+  "effects { io }\n" +
+  "{\n" +
+  "  print(\"clamped = \" + text_of_int(clamp(42, 0, 10)))\n" +
+  "}\n"
+
+  var docs = map_empty<Text, Doc>()
+  docs = map_set<Text, Doc>(docs, "stops-demo", Doc {
+    id: "stops-demo"
+    title: "Safe Transfer (stops)"
+    code: stops_code
+    rev: 1
+    updated_ms: 0
+  })
+  docs = map_set<Text, Doc>(docs, "trace-demo", Doc {
+    id: "trace-demo"
+    title: "Channels & Tasks (trace)"
+    code: trace_code
+    rev: 1
+    updated_ms: 0
+  })
+  docs = map_set<Text, Doc>(docs, "laws-demo", Doc {
+    id: "laws-demo"
+    title: "Proved Laws (law)"
+    code: laws_code
+    rev: 1
+    updated_ms: 0
+  })
+
+  var items = map_empty<Text, SyncItem>()
+  items = map_set<Text, SyncItem>(items, "sync-1", SyncItem {
+    id: "sync-1"
+    title: "Actor broker serializes mutations with monotonic rev"
+    status: "done"
+    owner: "rift"
+    rev: 1
+    updated_ms: 0
+  })
+  items = map_set<Text, SyncItem>(items, "sync-2", SyncItem {
+    id: "sync-2"
+    title: "Fan out SSE deltas to all tabs without blocking slow peers"
+    status: "done"
+    owner: "rift"
+    rev: 1
+    updated_ms: 0
+  })
+  items = map_set<Text, SyncItem>(items, "sync-3", SyncItem {
+    id: "sync-3"
+    title: "Open a second tab and toggle status to test live sync"
+    status: "doing"
+    owner: "you"
+    rev: 1
+    updated_ms: 0
+  })
+  items = map_set<Text, SyncItem>(items, "sync-4", SyncItem {
+    id: "sync-4"
+    title: "Add C FFI + SQLite backing store for full Pylon parity"
+    status: "todo"
+    owner: "roadmap"
+    rev: 1
+    updated_ms: 0
+  })
+
+  return State {
+    rev: 1
+    docs: docs
+    items: items
+    history: []
+  }
+}
+
+/// Converts a `Doc` into a `Json` object.
+function doc_json(d: Doc) -> Json {
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "id", Json.Text(d.id))
+  m = map_set<Text, Json>(m, "title", Json.Text(d.title))
+  m = map_set<Text, Json>(m, "code", Json.Text(d.code))
+  m = map_set<Text, Json>(m, "rev", Json.Int(d.rev))
+  m = map_set<Text, Json>(m, "updated_ms", Json.Int(d.updated_ms))
+  return Json.Object(m)
+}
+
+/// Converts a `SyncItem` into a `Json` object.
+function item_json(it: SyncItem) -> Json {
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "id", Json.Text(it.id))
+  m = map_set<Text, Json>(m, "title", Json.Text(it.title))
+  m = map_set<Text, Json>(m, "status", Json.Text(it.status))
+  m = map_set<Text, Json>(m, "owner", Json.Text(it.owner))
+  m = map_set<Text, Json>(m, "rev", Json.Int(it.rev))
+  m = map_set<Text, Json>(m, "updated_ms", Json.Int(it.updated_ms))
+  return Json.Object(m)
+}
+
+/// Converts a `LogEvent` into a `Json` object (without its raw SSE frame).
+function event_json(ev: LogEvent) -> Json {
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "rev", Json.Int(ev.rev))
+  m = map_set<Text, Json>(m, "kind", Json.Text(ev.kind))
+  m = map_set<Text, Json>(m, "key", Json.Text(ev.key))
+  m = map_set<Text, Json>(m, "summary", Json.Text(ev.summary))
+  m = map_set<Text, Json>(m, "at_ms", Json.Int(ev.at_ms))
+  return Json.Object(m)
+}
+
+/// Serializes the entire state snapshot as compact JSON.
+function snapshot_json(s: State, subscribers: I64) -> Text {
+  var doc_list: List<Json> = []
+  for d in map_values<Text, Doc>(s.docs) {
+    doc_list = list_push<Json>(doc_list, doc_json(d))
+  }
+  var item_list: List<Json> = []
+  for it in map_values<Text, SyncItem>(s.items) {
+    item_list = list_push<Json>(item_list, item_json(it))
+  }
+  var hist_list: List<Json> = []
+  for ev in s.history {
+    hist_list = list_push<Json>(hist_list, event_json(ev))
+  }
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "rev", Json.Int(s.rev))
+  m = map_set<Text, Json>(m, "subscribers", Json.Int(subscribers))
+  m = map_set<Text, Json>(m, "docs", Json.Array(doc_list))
+  m = map_set<Text, Json>(m, "items", Json.Array(item_list))
+  m = map_set<Text, Json>(m, "history", Json.Array(hist_list))
+  return json_text(Json.Object(m))
+}
+
+/// Appends `ev` to `history`, trimming the oldest entry past `history_limit`.
+function push_history(history: List<LogEvent>, ev: LogEvent) -> List<LogEvent> {
+  const next = list_push<LogEvent>(history, ev)
+  const count = list_length<LogEvent>(next)
+  if count > history_limit() {
+    return list_slice<LogEvent>(next, count - history_limit(), count)
+  }
+  return next
+}
+
+/// Upserts a document and produces its SSE delta event.
+function apply_upsert_doc(s: State, id: Text, title: Text, code: Text, at_ms: I64) -> Step
+example apply_upsert_doc(seed_state(), "a", "A", "module a", 10).state.rev == 2
+{
+  const next_rev = s.rev + 1
+  const doc = Doc {
+    id: id
+    title: title
+    code: code
+    rev: next_rev
+    updated_ms: at_ms
+  }
+  var payload = map_empty<Text, Json>()
+  payload = map_set<Text, Json>(payload, "rev", Json.Int(next_rev))
+  payload = map_set<Text, Json>(payload, "kind", Json.Text("doc.upsert"))
+  payload = map_set<Text, Json>(payload, "key", Json.Text(id))
+  payload = map_set<Text, Json>(payload, "summary", Json.Text("updated doc " + title))
+  payload = map_set<Text, Json>(payload, "at_ms", Json.Int(at_ms))
+  payload = map_set<Text, Json>(payload, "doc", doc_json(doc))
+  const frame = http.sse_frame(next_rev, "delta", json_text(Json.Object(payload)))
+  const ev = LogEvent {
+    rev: next_rev
+    kind: "doc.upsert"
+    key: id
+    summary: "updated doc " + title
+    at_ms: at_ms
+    frame: frame
+  }
+  return Step {
+    state: State {
+      ..s
+      rev: next_rev
+      docs: map_set<Text, Doc>(s.docs, id, doc)
+      history: push_history(s.history, ev)
+    }
+    event: Some(ev)
+    found: true
+  }
+}
+
+/// Deletes a document by `id`.
+function apply_delete_doc(s: State, id: Text, at_ms: I64) -> Step
+example !apply_delete_doc(seed_state(), "missing", 10).found
+example apply_delete_doc(seed_state(), "stops-demo", 10).state.rev == 2
+{
+  if !map_has<Text, Doc>(s.docs, id) {
+    return Step { state: s, event: None, found: false }
+  }
+  const next_rev = s.rev + 1
+  var payload = map_empty<Text, Json>()
+  payload = map_set<Text, Json>(payload, "rev", Json.Int(next_rev))
+  payload = map_set<Text, Json>(payload, "kind", Json.Text("doc.delete"))
+  payload = map_set<Text, Json>(payload, "key", Json.Text(id))
+  payload = map_set<Text, Json>(payload, "summary", Json.Text("deleted doc " + id))
+  payload = map_set<Text, Json>(payload, "at_ms", Json.Int(at_ms))
+  const frame = http.sse_frame(next_rev, "delta", json_text(Json.Object(payload)))
+  const ev = LogEvent {
+    rev: next_rev
+    kind: "doc.delete"
+    key: id
+    summary: "deleted doc " + id
+    at_ms: at_ms
+    frame: frame
+  }
+  return Step {
+    state: State {
+      ..s
+      rev: next_rev
+      docs: map_remove<Text, Doc>(s.docs, id)
+      history: push_history(s.history, ev)
+    }
+    event: Some(ev)
+    found: true
+  }
+}
+
+/// Upserts a live-sync board item and produces its SSE delta event.
+function apply_upsert_item(s: State, id: Text, title: Text, status: Text, owner: Text, at_ms: I64) -> Step
+example apply_upsert_item(seed_state(), "x", "Ship", "todo", "me", 10).state.rev == 2
+{
+  const next_rev = s.rev + 1
+  const it = SyncItem {
+    id: id
+    title: title
+    status: status
+    owner: owner
+    rev: next_rev
+    updated_ms: at_ms
+  }
+  var payload = map_empty<Text, Json>()
+  payload = map_set<Text, Json>(payload, "rev", Json.Int(next_rev))
+  payload = map_set<Text, Json>(payload, "kind", Json.Text("item.upsert"))
+  payload = map_set<Text, Json>(payload, "key", Json.Text(id))
+  payload = map_set<Text, Json>(payload, "summary", Json.Text(status + ": " + title))
+  payload = map_set<Text, Json>(payload, "at_ms", Json.Int(at_ms))
+  payload = map_set<Text, Json>(payload, "item", item_json(it))
+  const frame = http.sse_frame(next_rev, "delta", json_text(Json.Object(payload)))
+  const ev = LogEvent {
+    rev: next_rev
+    kind: "item.upsert"
+    key: id
+    summary: status + ": " + title
+    at_ms: at_ms
+    frame: frame
+  }
+  return Step {
+    state: State {
+      ..s
+      rev: next_rev
+      items: map_set<Text, SyncItem>(s.items, id, it)
+      history: push_history(s.history, ev)
+    }
+    event: Some(ev)
+    found: true
+  }
+}
+
+/// Deletes a live-sync board item by `id`.
+function apply_delete_item(s: State, id: Text, at_ms: I64) -> Step
+example !apply_delete_item(seed_state(), "none", 10).found
+example apply_delete_item(seed_state(), "sync-1", 10).state.rev == 2
+{
+  if !map_has<Text, SyncItem>(s.items, id) {
+    return Step { state: s, event: None, found: false }
+  }
+  const next_rev = s.rev + 1
+  var payload = map_empty<Text, Json>()
+  payload = map_set<Text, Json>(payload, "rev", Json.Int(next_rev))
+  payload = map_set<Text, Json>(payload, "kind", Json.Text("item.delete"))
+  payload = map_set<Text, Json>(payload, "key", Json.Text(id))
+  payload = map_set<Text, Json>(payload, "summary", Json.Text("deleted item " + id))
+  payload = map_set<Text, Json>(payload, "at_ms", Json.Int(at_ms))
+  const frame = http.sse_frame(next_rev, "delta", json_text(Json.Object(payload)))
+  const ev = LogEvent {
+    rev: next_rev
+    kind: "item.delete"
+    key: id
+    summary: "deleted item " + id
+    at_ms: at_ms
+    frame: frame
+  }
+  return Step {
+    state: State {
+      ..s
+      rev: next_rev
+      items: map_remove<Text, SyncItem>(s.items, id)
+      history: push_history(s.history, ev)
+    }
+    event: Some(ev)
+    found: true
+  }
+}
+
+/// Returns SSE frames to send when a client subscribes with `since` (`Last-Event-ID`).
+/// If `since` is within the in-memory history window, returns only missed deltas;
+/// otherwise returns a full `snapshot` frame.
+function initial_frames(s: State, subscribers: I64, since: I64) -> List<Text>
+example list_length<Text>(initial_frames(seed_state(), 1, 0)) == 1
+{
+  const count = list_length<LogEvent>(s.history)
+  if since > 0 && count > 0 {
+    const oldest = s.history[0].rev
+    if since >= oldest - 1 && since <= s.rev {
+      var frames: List<Text> = []
+      for ev in s.history {
+        if ev.rev > since {
+          frames = list_push<Text>(frames, ev.frame)
+        }
+      }
+      return frames
+    }
+  }
+  return [http.sse_frame(s.rev, "snapshot", snapshot_json(s, subscribers))]
+}
+
+/// Builds a `peers` SSE frame announcing the active subscriber count.
+function peers_frame(rev: I64, subscribers: I64) -> Text {
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "rev", Json.Int(rev))
+  m = map_set<Text, Json>(m, "subscribers", Json.Int(subscribers))
+  return http.sse_frame(0, "peers", json_text(Json.Object(m)))
+}
+
+/// Extracts a text field from a JSON map, or `fallback`.
+function json_str(m: Map<Text, Json>, key: Text, fallback: Text) -> Text {
+  return match map_get<Text, Json>(m, key) {
+    Some(Json.Text(t)) => t
+    _ => fallback
+  }
+}
+
+/// Extracts an integer field from a JSON map, or `fallback`.
+function json_int(m: Map<Text, Json>, key: Text, fallback: I64) -> I64 {
+  return match map_get<Text, Json>(m, key) {
+    Some(Json.Int(n)) => n
+    _ => fallback
+  }
+}
+
+/// Replays an append-only NDJSON WAL file onto `seed_state` when it exists.
+function load_wal(wal_path: Text) -> State
+effects { fs }
+{
+  var s = seed_state()
+  if text_length(wal_path) == 0 || !file_exists(wal_path) {
+    return s
+  }
+  const text = match file_read(wal_path) {
+    Ok(t) => t
+    Err(_) => {
+      return s
+    }
+  }
+  for line in text_split(text, "\n") {
+    const trimmed = text_trim(line)
+    if text_length(trimmed) > 0 {
+      match json_parse(trimmed) {
+        Ok(Json.Object(m)) => {
+          const op = json_str(m, "op", "")
+          const at_ms = json_int(m, "at_ms", 0)
+          if op == "doc.upsert" {
+            const id = json_str(m, "id", "")
+            const title = json_str(m, "title", id)
+            const code = json_str(m, "code", "")
+            if text_length(id) > 0 {
+              s = apply_upsert_doc(s, id, title, code, at_ms).state
+            }
+          } else if op == "doc.delete" {
+            const id = json_str(m, "id", "")
+            s = apply_delete_doc(s, id, at_ms).state
+          } else if op == "item.upsert" {
+            const id = json_str(m, "id", "")
+            const title = json_str(m, "title", "")
+            const status = json_str(m, "status", "todo")
+            const owner = json_str(m, "owner", "anon")
+            if text_length(id) > 0 {
+              s = apply_upsert_item(s, id, title, status, owner, at_ms).state
+            }
+          } else if op == "item.delete" {
+            const id = json_str(m, "id", "")
+            s = apply_delete_item(s, id, at_ms).state
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+  return s
+}
+
+/// Appends one committed mutation line to the WAL file (best-effort).
+function append_wal(wal_path: Text, entry: Json) -> Unit
+effects { fs }
+{
+  if text_length(wal_path) == 0 {
+    return ()
+  }
+  const _ = file_append(wal_path, json_text(entry) + "\n")
+  return ()
+}
+
+/// Broadcasts `frame` non-blockingly to every subscriber. Subscribers whose channel is
+/// full are left unblocked (the SSE task handles disconnect cleanup).
+function broadcast(subs: List<Subscriber>, frame: Text) -> Unit {
+  for sub in subs {
+    select {
+      send<Text>(sub.out, frame) => {}
+      otherwise => {}
+    }
+  }
+  return ()
+}
+
+/// Removes subscriber `id` from `subs`.
+function remove_sub(subs: List<Subscriber>, id: I64) -> List<Subscriber> {
+  var kept: List<Subscriber> = []
+  for sub in subs {
+    if sub.id != id {
+      kept = list_push<Subscriber>(kept, sub)
+    }
+  }
+  return kept
+}
+
+/// The live-sync broker task: owns `State` and the subscriber list, serializes every
+/// mutation with a monotonic `rev`, appends to the WAL, and fans out SSE frames.
+function serve(asks: Channel<Ask>, wal_path: Text) -> I64
+effects { fs }
+{
+  var s = load_wal(wal_path)
+  var subs: List<Subscriber> = []
+  var next_sub_id = 1
+  var ops = 0
+  var going = true
+  while going {
+    match receive<Ask>(asks) {
+      Some(ask) => {
+        match ask.op {
+          Op.Snapshot => {
+            send<Answer>(ask.reply, Answer.JsonBody(snapshot_json(s, list_length<Subscriber>(subs))))
+          }
+          Op.UpsertDoc(id, title, code, at_ms) => {
+            const step = apply_upsert_doc(s, id, title, code, at_ms)
+            s = step.state
+            var row = map_empty<Text, Json>()
+            row = map_set<Text, Json>(row, "op", Json.Text("doc.upsert"))
+            row = map_set<Text, Json>(row, "id", Json.Text(id))
+            row = map_set<Text, Json>(row, "title", Json.Text(title))
+            row = map_set<Text, Json>(row, "code", Json.Text(code))
+            row = map_set<Text, Json>(row, "at_ms", Json.Int(at_ms))
+            append_wal(wal_path, Json.Object(row))
+            match step.event {
+              Some(ev) => {
+                broadcast(subs, ev.frame)
+              }
+              None => {}
+            }
+            send<Answer>(ask.reply, Answer.JsonBody(snapshot_json(s, list_length<Subscriber>(subs))))
+          }
+          Op.DeleteDoc(id, at_ms) => {
+            const step = apply_delete_doc(s, id, at_ms)
+            s = step.state
+            if step.found {
+              var row = map_empty<Text, Json>()
+              row = map_set<Text, Json>(row, "op", Json.Text("doc.delete"))
+              row = map_set<Text, Json>(row, "id", Json.Text(id))
+              row = map_set<Text, Json>(row, "at_ms", Json.Int(at_ms))
+              append_wal(wal_path, Json.Object(row))
+              match step.event {
+                Some(ev) => {
+                  broadcast(subs, ev.frame)
+                }
+                None => {}
+              }
+              send<Answer>(ask.reply, Answer.JsonBody(snapshot_json(s, list_length<Subscriber>(subs))))
+            } else {
+              send<Answer>(ask.reply, Answer.NotFound)
+            }
+          }
+          Op.UpsertItem(id, title, status, owner, at_ms) => {
+            const step = apply_upsert_item(s, id, title, status, owner, at_ms)
+            s = step.state
+            var row = map_empty<Text, Json>()
+            row = map_set<Text, Json>(row, "op", Json.Text("item.upsert"))
+            row = map_set<Text, Json>(row, "id", Json.Text(id))
+            row = map_set<Text, Json>(row, "title", Json.Text(title))
+            row = map_set<Text, Json>(row, "status", Json.Text(status))
+            row = map_set<Text, Json>(row, "owner", Json.Text(owner))
+            row = map_set<Text, Json>(row, "at_ms", Json.Int(at_ms))
+            append_wal(wal_path, Json.Object(row))
+            match step.event {
+              Some(ev) => {
+                broadcast(subs, ev.frame)
+              }
+              None => {}
+            }
+            send<Answer>(ask.reply, Answer.JsonBody(snapshot_json(s, list_length<Subscriber>(subs))))
+          }
+          Op.DeleteItem(id, at_ms) => {
+            const step = apply_delete_item(s, id, at_ms)
+            s = step.state
+            if step.found {
+              var row = map_empty<Text, Json>()
+              row = map_set<Text, Json>(row, "op", Json.Text("item.delete"))
+              row = map_set<Text, Json>(row, "id", Json.Text(id))
+              row = map_set<Text, Json>(row, "at_ms", Json.Int(at_ms))
+              append_wal(wal_path, Json.Object(row))
+              match step.event {
+                Some(ev) => {
+                  broadcast(subs, ev.frame)
+                }
+                None => {}
+              }
+              send<Answer>(ask.reply, Answer.JsonBody(snapshot_json(s, list_length<Subscriber>(subs))))
+            } else {
+              send<Answer>(ask.reply, Answer.NotFound)
+            }
+          }
+          Op.Subscribe(out, since) => {
+            const sub_id = next_sub_id
+            next_sub_id = next_sub_id + 1
+            subs = list_push<Subscriber>(subs, Subscriber { id: sub_id, out: out })
+            const count = list_length<Subscriber>(subs)
+            const init = initial_frames(s, count, since)
+            broadcast(subs, peers_frame(s.rev, count))
+            send<Answer>(ask.reply, Answer.Subscribed(sub_id, init))
+          }
+          Op.Unsubscribe(sub_id) => {
+            subs = remove_sub(subs, sub_id)
+            broadcast(subs, peers_frame(s.rev, list_length<Subscriber>(subs)))
+            send<Answer>(ask.reply, Answer.Done)
+          }
+          Op.Shutdown => {
+            going = false
+            send<Answer>(ask.reply, Answer.Done)
+          }
+        }
+        ops = ops + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  for sub in subs {
+    close<Text>(sub.out)
+  }
+  return ops
+}

@@ -202,6 +202,10 @@ extern function text_slice(value: Text, start: I64, end: I64) -> Text
 /// The position of the first occurrence of `part`, or `None`.
 extern function text_find(value: Text, part: Text) -> Option<I64>
 
+/// The position of the first occurrence of `part` at or after `from`, or `None`.
+/// Requires 0 <= from <= the text's length.
+extern function text_find_from(value: Text, part: Text, from: I64) -> Option<I64>
+
 /// Whether `part` occurs in the text.
 extern function text_contains(value: Text, part: Text) -> Bool
 
@@ -219,6 +223,9 @@ extern function text_join(parts: List<Text>, separator: Text) -> Text
 
 /// The text without whitespace at the start and the end.
 extern function text_trim(value: Text) -> Text
+
+/// The text without any character of `set` at the start and the end.
+extern function text_trim_set(value: Text, set: Text) -> Text
 
 /// The text with each occurrence of `from` changed to `to`. `from` must not be empty.
 extern function text_replace(value: Text, from: Text, to: Text) -> Text

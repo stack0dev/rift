@@ -140,6 +140,9 @@ pub struct FnTy {
 }
 
 pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
+    if args.is_empty() {
+        return t.clone();
+    }
     match t {
         Ty::Param(i) => args.get(*i as usize).cloned().unwrap_or(Ty::Error),
         Ty::Named(id, a) => Ty::Named(*id, a.iter().map(|x| subst(x, args)).collect()),
@@ -1207,14 +1210,20 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
     }
 }
 
-/// The locals in scope, in declaration order, with an index from each name to its
-/// positions. This is the only place that changes either, so they stay in step.
+/// Below this many locals, `Locals::find` scans the small `Vec` in reverse instead of
+/// allocating a `HashMap` and per-local `Vec<usize>` for every function body.
+const SMALL_LOCALS: usize = 32;
+
+/// The locals in scope, in declaration order, with a lazy index from each name to its
+/// positions once a function grows past `SMALL_LOCALS`. This is the only place that
+/// changes either, so they stay in step.
 #[derive(Default)]
 struct Locals<'a> {
     list: Vec<Local<'a>>,
-    /// Positions in `list` per name, the most recent last. A name has more than one
-    /// only after `NAM006`.
+    /// Positions in `list` per name, the most recent last. Populated lazily once
+    /// `list.len() > SMALL_LOCALS`. A name has more than one only after `NAM006`.
     by_name: HashMap<&'a str, Vec<usize>>,
+    indexed: bool,
 }
 
 impl<'a> Locals<'a> {
@@ -1223,11 +1232,18 @@ impl<'a> Locals<'a> {
     }
 
     fn push(&mut self, local: Local<'a>) {
-        self.by_name
-            .entry(local.name)
-            .or_default()
-            .push(self.list.len());
+        let pos = self.list.len();
+        if self.indexed {
+            self.by_name.entry(local.name).or_default().push(pos);
+        }
         self.list.push(local);
+        if !self.indexed && self.list.len() > SMALL_LOCALS {
+            self.indexed = true;
+            self.by_name.reserve(self.list.len());
+            for (i, l) in self.list.iter().enumerate() {
+                self.by_name.entry(l.name).or_default().push(i);
+            }
+        }
     }
 
     /// Removes every local after `mark`. Returns them, the most recent first.
@@ -1235,7 +1251,9 @@ impl<'a> Locals<'a> {
         let mut removed = Vec::with_capacity(self.list.len().saturating_sub(mark));
         while self.list.len() > mark {
             let local = self.list.pop().expect("longer than mark");
-            if let Some(positions) = self.by_name.get_mut(local.name) {
+            if self.indexed
+                && let Some(positions) = self.by_name.get_mut(local.name)
+            {
                 positions.pop();
                 if positions.is_empty() {
                     self.by_name.remove(local.name);
@@ -1248,7 +1266,11 @@ impl<'a> Locals<'a> {
 
     /// The position of the most recent local with this name.
     fn find(&self, name: &str) -> Option<usize> {
-        self.by_name.get(name)?.last().copied()
+        if self.indexed {
+            self.by_name.get(name)?.last().copied()
+        } else {
+            self.list.iter().rposition(|l| l.name == name)
+        }
     }
 
     fn last_mut(&mut self) -> Option<&mut Local<'a>> {
@@ -2816,6 +2838,26 @@ impl<'a> BodyCk<'a> {
                 }
                 _ => Ty::Error,
             },
+            Ty::Option(_) => {
+                self.err(Diag::error(
+                    "TYP005",
+                    format!(
+                        "`{shown}` has no fields or methods; unwrap it with `match` (`Some(v)` / `None`) or `?`"
+                    ),
+                    name.span,
+                ));
+                Ty::Error
+            }
+            Ty::Result(_, _) => {
+                self.err(Diag::error(
+                    "TYP005",
+                    format!(
+                        "`{shown}` has no fields or methods; unwrap it with `match` (`Ok(v)` / `Err(e)`) or `?`"
+                    ),
+                    name.span,
+                ));
+                Ty::Error
+            }
             _ => {
                 self.err(Diag::error(
                     "TYP005",

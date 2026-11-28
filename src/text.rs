@@ -54,6 +54,47 @@ pub fn find(s: &str, ascii: bool, part: &str) -> Value {
     }
 }
 
+pub fn find_from(s: &str, ascii: bool, part: &str, from: i64) -> Result<Value, String> {
+    let Some(start) = usize::try_from(from)
+        .ok()
+        .and_then(|i| byte_of(s, ascii, i))
+    else {
+        return Err(format!(
+            "text_find_from from {from} is outside the text (length {})",
+            length(s, ascii)
+        ));
+    };
+    let tail = &s[start..];
+    Ok(match crate::search::find(tail, part) {
+        Some(b) => some(Value::Int((from as usize + char_of(tail, ascii, b)) as i64)),
+        None => none(),
+    })
+}
+
+pub fn trim_set(s: &str, ascii: bool, set: &str) -> Value {
+    if set.is_empty() {
+        return part(s, ascii);
+    }
+    if ascii && set.is_ascii() {
+        let mut table = [false; 128];
+        for &b in set.as_bytes() {
+            table[b as usize] = true;
+        }
+        let bytes = s.as_bytes();
+        let mut start = 0;
+        while start < bytes.len() && table[bytes[start] as usize] {
+            start += 1;
+        }
+        let mut end = bytes.len();
+        while end > start && table[bytes[end - 1] as usize] {
+            end -= 1;
+        }
+        return part(&s[start..end], true);
+    }
+    let trimmed = s.trim_matches(|c: char| set.contains(c));
+    part(trimmed, ascii)
+}
+
 #[inline]
 pub fn split(s: &str, ascii: bool, separator: &str) -> Result<Value, String> {
     if separator.is_empty() {

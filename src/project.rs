@@ -210,12 +210,35 @@ pub struct Conflict {
     pub current_text: Option<String>,
 }
 
+/// Project-level commit gates loaded from `.rift/policy.json`.
+///
+/// `.rift/` is refused by `safe_join`, so `rift_edit` cannot modify or weaken this file;
+/// humans or CI configure it on disk and the daemon enforces it on every transaction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Policy {
+    /// Refuse transactions that modify, rename, or remove any existing `law` definition.
+    pub lock_laws: bool,
+    /// Refuse transactions while any law in the project fails (`LAW001`, `LAW002`, `LAW006`).
+    pub block_failed_laws: bool,
+    /// Refuse transactions while any law in the project is not statically `proved`.
+    pub block_unproved_laws: bool,
+    /// Refuse transactions while any stop site in the project is `open` or `fails`
+    /// (or while errors prevent deciding stops).
+    pub block_open_stops: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TxOptions {
     /// Check the result, then roll it back.
     pub dry_run: bool,
     /// Commit only if the transaction adds no errors.
     pub reject_new_errors: bool,
+    /// Commit only if no law in the project fails.
+    pub reject_failed_laws: bool,
+    /// Commit only if every law in the project is statically `proved`.
+    pub reject_unproved_laws: bool,
+    /// Commit only if every stop site in the project is `proved` (and there are no errors).
+    pub reject_open_stops: bool,
     /// Who made the change, for the journal.
     pub author: String,
     /// Allow new references to old versions (functions with `replaced_by`).
@@ -301,6 +324,76 @@ enum Undo {
     Remove(SymbolId),
     /// Puts a removed definition back under its old id.
     Insert(SymbolId, FileId, usize, String),
+}
+
+/// Snapshot of every project `law` definition as `(file, module.name) -> trimmed text`.
+fn law_snapshots(ws: &Workspace) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    for f in &ws.files {
+        if f.path == PRELUDE_PATH {
+            continue;
+        }
+        for &id in &f.chunks {
+            if ws.headers[id as usize]
+                .as_ref()
+                .is_some_and(|h| h.shape == Shape::Law)
+            {
+                out.insert(
+                    (f.path.clone(), ws.qualified_name(id)),
+                    ws.def_text(id).trim().to_string(),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Checks that every previously existing `law` still exists in the same file with the
+/// same text. Returns the rejection message on the first modified or removed law.
+fn locked_law_violation(
+    before: &BTreeMap<(String, String), String>,
+    after: &BTreeMap<(String, String), String>,
+) -> Option<String> {
+    for ((file, name), old_text) in before {
+        match after.get(&(file.clone(), name.clone())) {
+            None => {
+                return Some(format!(
+                    "law `{name}` in `{file}` is locked by .rift/policy.json and cannot be removed or renamed; the transaction was rolled back"
+                ));
+            }
+            Some(new_text) if new_text != old_text => {
+                return Some(format!(
+                    "law `{name}` in `{file}` is locked by .rift/policy.json and cannot be modified; the transaction was rolled back"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    None
+}
+
+/// Parses `.rift/policy.json`, failing closed on invalid JSON, unknown keys, or wrong types.
+fn parse_policy(text: &str) -> Result<Policy, String> {
+    let val = json::parse(text).map_err(|e| format!("invalid .rift/policy.json: {e}"))?;
+    let Json::Object(fields) = val else {
+        return Err("invalid .rift/policy.json: expected a JSON object".into());
+    };
+    let mut p = Policy::default();
+    for (k, v) in fields {
+        let Json::Bool(b) = v else {
+            return Err(format!(
+                "invalid .rift/policy.json: `{k}` must be true or false"
+            ));
+        };
+        match k.as_str() {
+            "lock_laws" => p.lock_laws = b,
+            "block_failed_laws" => p.block_failed_laws = b,
+            "block_unproved_laws" => p.block_unproved_laws = b,
+            "block_open_stops" => p.block_open_stops = b,
+            _ => return Err(format!("invalid .rift/policy.json: unknown key `{k}`")),
+        }
+    }
+    Ok(p)
 }
 
 /// Key for comparing errors before and after an edit. Lines are left out because
@@ -2032,6 +2125,16 @@ impl Project {
             .collect()
     }
 
+    /// Reads `.rift/policy.json` if present, or returns the default (all gates off).
+    /// Fails closed if the file exists and cannot be read or parsed.
+    pub fn policy(&self) -> Result<Policy, String> {
+        match self.rift.read_text("policy.json") {
+            Ok(text) => parse_policy(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Policy::default()),
+            Err(e) => Err(format!("cannot read .rift/policy.json: {e}")),
+        }
+    }
+
     /// Applies a transaction: every change or none.
     pub fn transact(&mut self, ops: Vec<Op>, opts: &TxOptions) -> Result<TxResult, String> {
         self.transact_with(ops, opts, false)
@@ -2050,6 +2153,8 @@ impl Project {
         preview: bool,
     ) -> Result<TxResult, String> {
         self.sync()?;
+        let policy = self.policy()?;
+        let locked_before = policy.lock_laws.then(|| law_snapshots(&self.ws));
         // Every text a transaction writes is in Rift's one layout.
         let ops: Vec<Op> = ops.into_iter().map(formatted).collect();
         if ops.is_empty() {
@@ -2150,6 +2255,17 @@ impl Project {
             }
         }
 
+        // Locked laws (`.rift/policy.json`: `lock_laws`) cannot be altered, renamed, or
+        // removed by `rift_edit`, even through `write_file` or a sibling rename.
+        if let Some(before_laws) = &locked_before {
+            let after_laws = law_snapshots(&self.ws);
+            if let Some(reason) = locked_law_violation(before_laws, &after_laws) {
+                applied.roll_back(self);
+                result.reason = Some(reason);
+                return Ok(result);
+            }
+        }
+
         // Code may move away from old versions, never toward them.
         if !opts.allow_old_versions {
             let violation = match &applied {
@@ -2173,9 +2289,84 @@ impl Project {
                 "the transaction adds {} error(s); it was rolled back",
                 result.new_errors.len()
             ))
+        } else if opts.reject_failed_laws || policy.block_failed_laws {
+            let failing: Vec<Located> = self
+                .ws
+                .diagnostics()
+                .into_iter()
+                .filter(|d| d.at.file != PRELUDE_PATH && crate::diag::is_law(d.code))
+                .collect();
+            if !failing.is_empty() {
+                if result.failed_laws.is_empty() {
+                    result.failed_laws = failing.clone();
+                }
+                let first = failing[0].symbol.as_deref().unwrap_or(&failing[0].at.file);
+                Some(format!(
+                    "{} law(s) failed (first: `{first}`: {}); the transaction was rolled back",
+                    failing.len(),
+                    failing[0].message
+                ))
+            } else {
+                None
+            }
         } else {
             None
         };
+        let refuse = refuse.or_else(|| {
+            if opts.dry_run {
+                return None;
+            }
+            if opts.reject_unproved_laws || policy.block_unproved_laws {
+                let rows = crate::stops::law::rows(&self.ws);
+                let unproved: Vec<_> = rows
+                    .iter()
+                    .filter(|r| r.verdict != crate::stops::law::LawVerdict::Proved)
+                    .collect();
+                if let Some(first) = unproved.first() {
+                    let why = match &first.verdict {
+                        crate::stops::law::LawVerdict::Tried(s) => s.as_str(),
+                        crate::stops::law::LawVerdict::Fails => "law fails",
+                        crate::stops::law::LawVerdict::Proved => unreachable!(),
+                    };
+                    return Some(format!(
+                        "{} law(s) are not proved (first: `{}`: {why}); the transaction was rolled back",
+                        unproved.len(),
+                        first.law
+                    ));
+                }
+            }
+            if opts.reject_open_stops || policy.block_open_stops {
+                if !after.is_empty() {
+                    return Some(format!(
+                        "cannot verify stop proofs while the project has {} error(s); the transaction was rolled back",
+                        after.len()
+                    ));
+                }
+                let filter = crate::stops::report::Filter {
+                    open: true,
+                    prelude: false,
+                    ..Default::default()
+                };
+                let open = crate::stops::report::rows(&self.ws, &filter);
+                if let Some(first) = open.first() {
+                    let detail = match &first.site.verdict {
+                        crate::stops::Verdict::Open(cond) => format!("needs `{cond}`"),
+                        crate::stops::Verdict::Fails => "always stops".to_string(),
+                        crate::stops::Verdict::Proved => unreachable!(),
+                    };
+                    return Some(format!(
+                        "{} stop site(s) are not proved (first: `{}` at {}:{} {} `{}`: {detail}); the transaction was rolled back",
+                        open.len(),
+                        first.function,
+                        first.at.file,
+                        first.at.line,
+                        first.site.kind.name(),
+                        first.site.what
+                    ));
+                }
+            }
+            None
+        });
         if let Some(reason) = refuse {
             applied.roll_back(self);
             result.reason = Some(reason);
@@ -2876,8 +3067,21 @@ impl Project {
         match op {
             Op::Replace { symbol, text, .. } => {
                 let id = self.symbol_id(symbol)?;
-                let text = one_definition(text)?;
-                self.replace_touching(id, text, undo, touched);
+                let mut defs = split_definitions(text)?;
+                let first = defs.remove(0);
+                self.replace_touching(id, first, undo, touched);
+                if !defs.is_empty() {
+                    let (fid, mut pos) = self
+                        .ws
+                        .position_in_file(id)
+                        .ok_or("the definition has no file")?;
+                    for def in defs {
+                        pos += 1;
+                        let (new_id, _) = self.ws.insert_def(fid, pos, separated(&def));
+                        undo.push(Undo::Remove(new_id));
+                        self.touch(new_id, touched);
+                    }
+                }
             }
             Op::Add {
                 file,
@@ -2885,8 +3089,8 @@ impl Project {
                 after,
                 text,
             } => {
-                let (fid, pos) = self.add_target(file, module, after)?;
-                let text = separated(&one_definition(text)?);
+                let (fid, mut pos) = self.add_target(file, module, after)?;
+                let defs = split_definitions(text)?;
                 // The definition before must end its last line, or the new one would not
                 // start at column 0 on disk.
                 if pos > 0 {
@@ -2901,9 +3105,12 @@ impl Project {
                         "internal: an add after an unterminated preamble needs a rebuild".into(),
                     );
                 }
-                let (id, _) = self.ws.insert_def(fid, pos, text);
-                undo.push(Undo::Remove(id));
-                self.touch(id, touched);
+                for def in defs {
+                    let (id, _) = self.ws.insert_def(fid, pos, separated(&def));
+                    undo.push(Undo::Remove(id));
+                    self.touch(id, touched);
+                    pos += 1;
+                }
             }
             Op::Remove { symbol, .. } => {
                 let id = self.symbol_id(symbol)?;
@@ -2984,7 +3191,15 @@ impl Project {
                         .ok_or(format!("`{symbol}` is in a file this transaction rewrites"))?;
                     changed.insert(files[fi].0.clone());
                     match op {
-                        Op::Replace { text, .. } => files[fi].2[pos].1 = one_definition(text)?,
+                        Op::Replace { text, .. } => {
+                            let mut defs = split_definitions(text)?;
+                            files[fi].2[pos].1 = defs.remove(0);
+                            for (offset, def) in defs.into_iter().enumerate() {
+                                files[fi]
+                                    .2
+                                    .insert(pos + 1 + offset, (None, separated(&def)));
+                            }
+                        }
                         _ => {
                             files[fi].2.remove(pos);
                         }
@@ -3021,9 +3236,10 @@ impl Project {
                     } else if !entry.2[at - 1].1.ends_with('\n') {
                         entry.2[at - 1].1.push('\n');
                     }
-                    entry
-                        .2
-                        .insert(at, (None, separated(&one_definition(text)?)));
+                    let defs = split_definitions(text)?;
+                    for (offset, def) in defs.into_iter().enumerate() {
+                        entry.2.insert(at + offset, (None, separated(&def)));
+                    }
                 }
                 Op::Rename { .. } => {
                     return Err(
@@ -3180,15 +3396,29 @@ fn apply_edits(text: &mut String, edits: &[&LocatedEdit], first_line: u32) {
     }
 }
 
-/// A `replace` or `add` holds exactly one definition starting at column 0, so memory
+/// A `change_signature` holds exactly one definition starting at column 0, so memory
 /// and disk split into the same definitions. Returns it without blank lines before it
 /// and with a newline at the end.
 fn one_definition(text: &str) -> Result<String, String> {
     let split = split_file(text);
     if split.defs.len() != 1 || !text[split.preamble.clone()].trim().is_empty() {
-        return Err("each `replace` or `add` must hold exactly one definition, starting at column 0 with `type`, `function`, or `extern`".into());
+        return Err("each `change_signature` must hold exactly one definition, starting at column 0 with `type`, `function`, or `extern`".into());
     }
     Ok(ensure_newline(&text[split.defs[0].start..]))
+}
+
+/// A `replace` or `add` holds one or more definitions starting at column 0, with no
+/// preamble before the first. Splitting them here keeps memory and disk in agreement.
+fn split_definitions(text: &str) -> Result<Vec<String>, String> {
+    let split = split_file(text);
+    if split.defs.is_empty() || !text[split.preamble.clone()].trim().is_empty() {
+        return Err("each `replace` or `add` must hold one or more definitions, starting at column 0 with `type`, `function`, `law`, or `extern`".into());
+    }
+    Ok(split
+        .defs
+        .iter()
+        .map(|r| ensure_newline(&text[r.clone()]))
+        .collect())
 }
 
 /// Definition text ends with a newline so the next definition starts at column 0.

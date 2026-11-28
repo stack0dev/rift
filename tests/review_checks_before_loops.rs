@@ -1189,3 +1189,50 @@ fn loops_with_continue_for_loops_and_an_inner_loop_that_comes_back_agree_at_ever
         "57[3 4 2 12 27 57 3 4 5 7 8 9 12 13 14 27 28 29 ]"
     );
 }
+
+#[test]
+fn computed_index_sets_hoist_uniqueness_without_early_copy_at_every_step_limit() {
+    let src = format!(
+        "{SHOW}
+function unique_computed(n: I64) -> Text {{
+  var xs = [10, 20, 30]
+  var i = 0
+  while i < n {{
+    xs = list_set<I64>(xs, i % 3, i + 1)
+    i = i + 1
+  }}
+  return ints(xs)
+}}
+
+function shared_computed(n: I64, bad: I64) -> Text {{
+  const kept = [10, 20, 30]
+  var xs = kept
+  var i = 0
+  while i < n {{
+    xs = list_set<I64>(xs, i % 3 + bad, i + 1)
+    i = i + 1
+  }}
+  return ints(xs) + ints(kept)
+}}
+
+function always_shared_computed(n: I64) -> Text {{
+  var xs = [1, 2, 3]
+  var all: List<List<I64>> = []
+  var i = 0
+  while i < n {{
+    all = list_push<List<I64>>(all, xs)
+    xs = list_set<I64>(xs, i % 3, i + 10)
+    i = i + 1
+  }}
+  return ints(xs) + text_of_int(list_length<List<I64>>(all))
+}}
+"
+    );
+    let ws = workspace(&src);
+    assert_eq!(text(&ws, "unique_computed", &[7]), "[7 5 6 ]");
+    assert_eq!(text(&ws, "unique_computed", &[0]), "[10 20 30 ]");
+    assert_eq!(text(&ws, "shared_computed", &[5, 0]), "[4 5 3 ][10 20 30 ]");
+    let msg = stops(&ws, "shared_computed", &[5, 10]);
+    assert!(msg.contains("is outside the list"), "{msg}");
+    assert_eq!(text(&ws, "always_shared_computed", &[5]), "[13 14 12 ]5");
+}

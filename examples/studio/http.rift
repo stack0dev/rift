@@ -1,0 +1,358 @@
+module http
+
+/// Maximum bytes accepted in an HTTP request head, including the blank line.
+function head_limit() -> I64
+example head_limit() == 16384
+{
+  return 16384
+}
+
+/// Maximum bytes accepted in an HTTP request body (2 MiB).
+function body_limit() -> I64
+example body_limit() == 2097152
+{
+  return 2097152
+}
+
+/// Parsed HTTP/1.1 request head.
+type Head = record {
+  method: Text
+  path: Text
+  query: Bytes
+  length: I64
+  close: Bool
+  last_event_id: Option<I64>
+}
+
+/// Position immediately after `\r\n\r\n`, or -1 if incomplete.
+function find_head(buf: Bytes, from: I64) -> I64
+example find_head(b"GET / HTTP/1.1\r\n\r\n", 0) == 18
+example find_head(b"GET / HTTP/1.1\r\n\r", 0) == -1
+{
+  const start = int_max(0, int_min(from, bytes_length(buf)))
+  return match bytes_find(buf, b"\r\n\r\n", start) {
+    Some(i) => i + 4
+    None => -1
+  }
+}
+
+/// Starting offset for the next head search when `find_head` returned -1.
+function next_search(buf: Bytes) -> I64
+example next_search(b"GET / HT") == 5
+example next_search(b"\r\n") == 0
+{
+  return int_max(0, bytes_length(buf) - 3)
+}
+
+/// Parses an HTTP/1.1 request head (up to and including `\r\n\r\n`).
+function parse_head(head: Bytes) -> Result<Head, I64>
+example parse_head(b"GET /api/state HTTP/1.1\r\nHost: localhost\r\n\r\n") == Ok(Head {
+  method: "GET"
+  path: "/api/state"
+  query: bytes_empty()
+  length: 0
+  close: false
+  last_event_id: None
+})
+example parse_head(b"GET /events?since=4 HTTP/1.1\r\nLast-Event-ID: 12\r\n\r\n") == Ok(Head {
+  method: "GET"
+  path: "/events"
+  query: b"since=4"
+  length: 0
+  close: false
+  last_event_id: Some(12)
+})
+example parse_head(b"POST /api/items HTTP/1.1\r\nContent-Length: 5\r\n\r\n") == Ok(Head {
+  method: "POST"
+  path: "/api/items"
+  query: bytes_empty()
+  length: 5
+  close: false
+  last_event_id: None
+})
+example parse_head(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n") == Err(501)
+example parse_head(b"GET / HTTP/2\r\n\r\n") == Err(400)
+{
+  const crlf = b"\r\n"
+  const size = bytes_length(head)
+  const first = match bytes_find(head, crlf, 0) {
+    Some(i) => i
+    None => {
+      return Err(400)
+    }
+  }
+  const line = bytes_slice(head, 0, first)
+  const sp1 = match bytes_find(line, b" ", 0) {
+    Some(i) => i
+    None => -1
+  }
+  if sp1 < 1 {
+    return Err(400)
+  }
+  const sp2 = match bytes_find(line, b" ", sp1 + 1) {
+    Some(i) => i
+    None => {
+      return Err(400)
+    }
+  }
+  const method = bytes_slice(line, 0, sp1)
+  const target = bytes_slice(line, sp1 + 1, sp2)
+  const version = bytes_slice(line, sp2 + 1, bytes_length(line))
+  if !all_upper(method) || bytes_length(method) > 16 {
+    return Err(400)
+  }
+  if !visible(target) || bytes_length(target) == 0 || target[0] != b'/' {
+    return Err(400)
+  }
+  var close = false
+  if version == b"HTTP/1.0" {
+    close = true
+  } else if version != b"HTTP/1.1" {
+    return Err(400)
+  }
+  var length = -1
+  var last_id: Option<I64> = None
+  var at = first + 2
+  var going = true
+  while going {
+    const end = match bytes_find(head, crlf, at) {
+      Some(i) => i
+      None => {
+        return Err(400)
+      }
+    }
+    if end == at {
+      going = false
+    } else {
+      const field = bytes_slice(head, at, end)
+      const colon = match bytes_find(field, b":", 0) {
+        Some(i) => i
+        None => -1
+      }
+      if colon < 1 {
+        return Err(400)
+      }
+      const name = bytes_slice(field, 0, colon)
+      const value = bytes_trim(bytes_slice(field, colon + 1, bytes_length(field)))
+      if bytes_equal_ignore_ascii_case(name, b"content-length") {
+        const n = parse_length(value)?
+        if length >= 0 && length != n {
+          return Err(400)
+        }
+        length = n
+      } else if bytes_equal_ignore_ascii_case(name, b"transfer-encoding") {
+        return Err(501)
+      } else if bytes_equal_ignore_ascii_case(name, b"connection") {
+        for option in bytes_split(bytes_lower_ascii(value), b",") {
+          const o = bytes_trim(option)
+          if o == b"close" {
+            close = true
+          } else if o == b"keep-alive" && version == b"HTTP/1.0" {
+            close = false
+          }
+        }
+      } else if bytes_equal_ignore_ascii_case(name, b"last-event-id") {
+        last_id = int_of_bytes(value)
+      }
+      at = end + 2
+    }
+  }
+  if at + 2 != size {
+    return Err(400)
+  }
+  const q = match bytes_find(target, b"?", 0) {
+    Some(i) => i
+    None => bytes_length(target)
+  }
+  const path = match text_of_bytes(bytes_slice(target, 0, q)) {
+    Some(t) => t
+    None => ""
+  }
+  const query = if q < bytes_length(target) {
+    bytes_slice(target, q + 1, bytes_length(target))
+  } else {
+    bytes_empty()
+  }
+  return Ok(Head {
+    method: text_of_bytes_lossy(method)
+    path: path
+    query: query
+    length: int_max(length, 0)
+    close: close
+    last_event_id: last_id
+  })
+}
+
+/// Parses a non-negative decimal `Content-Length` within `body_limit`.
+function parse_length(b: Bytes) -> Result<I64, I64>
+example parse_length(b"0") == Ok(0)
+example parse_length(b"2097152") == Ok(2097152)
+example parse_length(b"2097153") == Err(413)
+example parse_length(b"-1") == Err(400)
+{
+  if bytes_length(b) == 0 {
+    return Err(400)
+  }
+  var n = 0
+  var large = false
+  for i in list_range(0, bytes_length(b)) {
+    const d = digit(b[i])
+    if d < 0 {
+      return Err(400)
+    }
+    if !large {
+      n = n * 10 + d
+      large = n > body_limit()
+    }
+  }
+  if large {
+    return Err(413)
+  }
+  return Ok(n)
+}
+
+/// Value 0..9 of an ASCII digit, or -1.
+function digit(b: U8) -> I64
+example digit(b'0') == 0
+example digit(b'9') == 9
+example digit(b'a') == -1
+{
+  if b >= b'0' && b <= b'9' {
+    return int_of_u8(b) - 48
+  }
+  return -1
+}
+
+/// First query parameter value matching `name`, percent-decoded.
+function query_value(query: Bytes, name: Text) -> Result<Option<Bytes>, I64>
+example query_value(b"since=7&mode=live", "since") == Ok(Some(b"7"))
+example query_value(b"a=1", "since") == Ok(None)
+{
+  const want = bytes_of_text(name)
+  for pair in bytes_split(query, b"&") {
+    if bytes_length(pair) > 0 {
+      const eq = match bytes_find(pair, b"=", 0) {
+        Some(i) => i
+        None => bytes_length(pair)
+      }
+      const raw = if eq < bytes_length(pair) {
+        bytes_slice(pair, eq + 1, bytes_length(pair))
+      } else {
+        bytes_empty()
+      }
+      match percent_decode(bytes_slice(pair, 0, eq)) {
+        Some(key) => {
+          match percent_decode(raw) {
+            Some(value) => {
+              if key == want {
+                return Ok(Some(value))
+              }
+            }
+            None => {
+              return Err(400)
+            }
+          }
+        }
+        None => {
+          return Err(400)
+        }
+      }
+    }
+  }
+  return Ok(None)
+}
+
+/// Whether `b` is one or more ASCII uppercase letters.
+function all_upper(b: Bytes) -> Bool
+example all_upper(b"POST")
+example !all_upper(b"Post")
+{
+  if bytes_length(b) == 0 {
+    return false
+  }
+  for i in list_range(0, bytes_length(b)) {
+    if b[i] < b'A' || b[i] > b'Z' {
+      return false
+    }
+  }
+  return true
+}
+
+/// Whether every byte of `b` is a visible ASCII character.
+function visible(b: Bytes) -> Bool
+example visible(b"/api/check?x=1")
+example !visible(b"/a b")
+{
+  for i in list_range(0, bytes_length(b)) {
+    if b[i] < b'!' || b[i] > b'~' {
+      return false
+    }
+  }
+  return true
+}
+
+/// HTTP reason phrase for status codes returned by Studio.
+function reason(status: I64) -> Text
+example reason(200) == "OK"
+example reason(404) == "Not Found"
+{
+  return match status {
+    200 => "OK"
+    204 => "No Content"
+    400 => "Bad Request"
+    404 => "Not Found"
+    405 => "Method Not Allowed"
+    409 => "Conflict"
+    413 => "Content Too Large"
+    500 => "Internal Server Error"
+    501 => "Not Implemented"
+    _ => "Unknown"
+  }
+}
+
+/// Builds an HTTP/1.1 response with an explicit `Content-Type`.
+function response(status: I64, content_type: Text, body: Bytes, close: Bool) -> Bytes
+example response(204, "", bytes_empty(), false) == b"HTTP/1.1 204 No Content\r\n\r\n"
+example response(200, "application/json", b"{}", true) == b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+{
+  var head = "HTTP/1.1 " + text_of_int(status) + " " + reason(status) + "\r\n"
+  if status != 204 {
+    if text_length(content_type) > 0 {
+      head = head + "Content-Type: " + content_type + "\r\n"
+    }
+    head = head + "Cache-Control: no-store\r\n"
+    head = head + "Content-Length: " + text_of_int(bytes_length(body)) + "\r\n"
+  }
+  if close {
+    head = head + "Connection: close\r\n"
+  }
+  const out = bytes_of_text(head + "\r\n")
+  if status == 204 {
+    return out
+  }
+  return bytes_concat(out, body)
+}
+
+/// Response head that upgrades a connection into an SSE stream.
+function sse_head() -> Bytes
+example bytes_starts_with(sse_head(), b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream")
+{
+  return bytes_of_text(
+    "HTTP/1.1 200 OK\r\n" +
+    "Content-Type: text/event-stream; charset=utf-8\r\n" +
+    "Cache-Control: no-cache\r\n" +
+    "Connection: keep-alive\r\n" +
+    "X-Accel-Buffering: no\r\n\r\n"
+  )
+}
+
+/// Formats one Server-Sent Event frame with optional event id.
+function sse_frame(rev: I64, event: Text, data: Text) -> Text
+example sse_frame(3, "item", "{\"ok\":true}") == "id: 3\nevent: item\ndata: {\"ok\":true}\n\n"
+{
+  var out = ""
+  if rev > 0 {
+    out = "id: " + text_of_int(rev) + "\n"
+  }
+  return out + "event: " + event + "\ndata: " + data + "\n\n"
+}

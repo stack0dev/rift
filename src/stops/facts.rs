@@ -229,6 +229,11 @@ pub(crate) fn rows() -> Vec<Row> {
         row("text_length", &[], Int(Exactly(len(0, 0)))),
         row("text_slice", &[slice(0, 1, 2)], Seq(Exactly(diff), Unknown)),
         row("text_find", &[], SomeInt(Between(zero(0), less))),
+        row(
+            "text_find_from",
+            &[start(0, 2)],
+            SomeInt(Between(arg(2), less)),
+        ),
         row("text_contains", &[], Gives::TrueWhen(len(1, 0), len(0, 0))),
         row(
             "text_starts_with",
@@ -243,6 +248,7 @@ pub(crate) fn rows() -> Vec<Row> {
         ),
         row("text_replace", &[Check::NotEmpty { seq: 1, least: 1 }], Top),
         row("text_trim", &[], Seq(AtMost(len(0, 0)), Unknown)),
+        row("text_trim_set", &[], Seq(AtMost(len(0, 0)), Unknown)),
         row("text_upper_ascii", &[], Seq(Exactly(len(0, 0)), Unknown)),
         row("text_lower_ascii", &[], Seq(Exactly(len(0, 0)), Unknown)),
         row("text_chars", &[], Seq(Exactly(len(0, 0)), Unknown)),

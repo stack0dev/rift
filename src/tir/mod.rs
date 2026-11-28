@@ -367,6 +367,21 @@ pub enum Op {
         bytes: Val,
         index: Val,
     },
+    /// Defines the `width`-byte integer at `at` of `bytes`, most significant byte first
+    /// when `big`: `bytes_u16_le` through `bytes_u64_be`. Stops when `at..at + width` is
+    /// outside the bytes. A `Step` comes before it, as before the call it stands for.
+    BytesRead {
+        bytes: Val,
+        at: Val,
+        width: crate::vm::Width,
+        big: bool,
+    },
+    /// `bytes_push`: defines `bytes` with `byte` added at the end, in place when `bytes`
+    /// has one reference and room for it. A `Step` comes before it.
+    BytesPush {
+        bytes: Val,
+        byte: Val,
+    },
     /// Defines the length of `list`, an `I64`: `list_length` of a list of any element
     /// type, and the bound of a `for` loop.
     ListLen {
@@ -1026,6 +1041,14 @@ impl Op {
                 f(*bytes, Borrow);
                 f(*index, Borrow);
             }
+            Op::BytesRead { bytes, at, .. } => {
+                f(*bytes, Borrow);
+                f(*at, Borrow);
+            }
+            Op::BytesPush { bytes, byte } => {
+                f(*bytes, Take);
+                f(*byte, Borrow);
+            }
             Op::ListGet { list, index } => {
                 f(*list, Borrow);
                 f(*index, Borrow);
@@ -1174,9 +1197,18 @@ impl Op {
             Op::Index { list, index }
             | Op::ListGet { list, index }
             | Op::BytesGet { bytes: list, index }
+            | Op::BytesRead {
+                bytes: list,
+                at: index,
+                ..
+            }
             | Op::ListTakeAt { list, index } => {
                 f(list);
                 f(index);
+            }
+            Op::BytesPush { bytes, byte } => {
+                f(bytes);
+                f(byte);
             }
             Op::ListSet { list, index, value } | Op::ListPutAt { list, index, value } => {
                 f(list);
@@ -1237,6 +1269,7 @@ impl Op {
                 | Op::ListLen { .. }
                 | Op::ListGet { .. }
                 | Op::BytesGet { .. }
+                | Op::BytesRead { .. }
                 | Op::Field { .. }
                 | Op::FieldNumber { .. }
                 | Op::Payload { .. }

@@ -243,6 +243,7 @@ fn add_refuses_the_prelude() {
 fn definitions_split_the_same_way_in_memory_and_on_disk() {
     let dir = project_dir(&[("a.rift", A)]);
     let mut p = load(&dir);
+    // Replacing one definition with two splits into two chunks in memory and on disk.
     let two = Op::Replace {
         symbol: "t.a".into(),
         text: "function a() -> I64\n{\n  return 1\n}\n\nfunction b() -> I64\n{\n  return 2\n}\n"
@@ -250,8 +251,35 @@ fn definitions_split_the_same_way_in_memory_and_on_disk() {
         expected: 0,
     };
     let r = p.transact(vec![two], &opts()).unwrap();
+    assert!(r.committed, "{:?}", r.reason);
+    assert!(p.resolve("t.a").is_some());
+    assert!(p.resolve("t.b").is_some());
+    let disk = disk_check(&dir, &["a.rift"]);
+    assert_eq!(normalized(&disk), normalized(&p.ws));
+    assert!(normalized(&disk).is_empty(), "{:?}", normalized(&disk));
+
+    // A replace with a preamble (module header) is still rejected.
+    let with_header = Op::Replace {
+        symbol: "t.a".into(),
+        text: "module t\n\nfunction a() -> I64\n{\n  return 3\n}\n".into(),
+        expected: p.revision("t.a").unwrap(),
+    };
+    let r = p.transact(vec![with_header], &opts()).unwrap();
     assert!(!r.committed);
-    assert!(r.reason.unwrap().contains("exactly one definition"));
+    assert!(r.reason.unwrap().contains("one or more definitions"));
+
+    // Multi-definition replace rolls back cleanly on dry_run or error.
+    let mut dry = opts();
+    dry.dry_run = true;
+    let two_more = Op::Replace {
+        symbol: "t.b".into(),
+        text: "function b() -> I64\n{\n  return 20\n}\n\nfunction c() -> I64\n{\n  return 30\n}\n"
+            .into(),
+        expected: p.revision("t.b").unwrap(),
+    };
+    let r = p.transact(vec![two_more], &dry).unwrap();
+    assert!(!r.committed);
+    assert!(p.resolve("t.c").is_none());
 
     let no_newline = "module t\n\nfunction a() -> I64\n{\n  return 1\n}";
     let dir = project_dir(&[("a.rift", no_newline)]);
@@ -281,6 +309,41 @@ fn definitions_split_the_same_way_in_memory_and_on_disk() {
     assert!(r.committed, "{:?}", r.reason);
     assert!(normalized(&disk_check(&dir, &["m.rift"])).is_empty());
     assert!(p.resolve("m.c").is_some());
+}
+
+#[test]
+fn rift_guide_defaults_to_brief_and_supports_sections() {
+    let dir = project_dir(&[("a.rift", A)]);
+    let mut p = load(&dir);
+    let brief =
+        rift::tools::call(&mut p, "rift_guide", &rift::json::Json::Object(vec![]), "t").unwrap();
+    assert_eq!(brief, rift::json::Json::Str(rift::GUIDE_BRIEF.into()));
+    let section = rift::tools::call(
+        &mut p,
+        "rift_guide",
+        &rift::json::Json::Object(vec![(
+            "section".into(),
+            rift::json::Json::Str("laws".into()),
+        )]),
+        "t",
+    )
+    .unwrap();
+    let rift::json::Json::Str(body) = section else {
+        panic!("expected string");
+    };
+    assert!(body.starts_with("## Laws"));
+    assert!(body.len() < rift::GUIDE.len() / 5);
+    let err = rift::tools::call(
+        &mut p,
+        "rift_guide",
+        &rift::json::Json::Object(vec![(
+            "section".into(),
+            rift::json::Json::Str("nonexistent-topic".into()),
+        )]),
+        "t",
+    )
+    .unwrap_err();
+    assert!(err.contains("available sections:"));
 }
 
 #[test]

@@ -139,6 +139,27 @@ fn unknown_field_suggests_the_close_match() {
 }
 
 #[test]
+fn field_access_on_option_or_result_suggests_match() {
+    let src = "module t\n\nfunction f(x: Option<I64>, r: Result<I64, Text>) -> I64\n{\n  const a = x.value\n  const b = r.ok\n  return a + b\n}\n";
+    let (ws, _) = Workspace::build(vec![("test.rift".into(), src.into())], 1);
+    let diags = ws.diagnostics();
+    let msgs: Vec<&str> = diags
+        .iter()
+        .filter(|d| d.code == "TYP005")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(msgs.len(), 2, "{msgs:?}");
+    assert!(
+        msgs[0].contains("match") && msgs[0].contains("Some(v)"),
+        "{msgs:?}"
+    );
+    assert!(
+        msgs[1].contains("match") && msgs[1].contains("Ok(v)"),
+        "{msgs:?}"
+    );
+}
+
+#[test]
 fn type_errors_have_stable_codes() {
     let cases: &[(&str, &str)] = &[
         ("function f() -> I64\n{\n  return \"text\"\n}\n", "TYP001"),

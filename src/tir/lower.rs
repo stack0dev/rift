@@ -2871,6 +2871,39 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Step, None, span);
                 Some(self.value(Op::ListPush { list, value }, Kind::Value, span))
             }
+            ("bytes_push", [bytes, byte]) => {
+                let bytes = self.expr(*bytes);
+                let byte = self.expr(*byte);
+                self.emit(Op::Step, None, span);
+                Some(self.value(Op::BytesPush { bytes, byte }, Kind::Value, span))
+            }
+            (
+                name @ ("bytes_u16_le" | "bytes_u16_be" | "bytes_u32_le" | "bytes_u32_be"
+                | "bytes_u64_le" | "bytes_u64_be"),
+                [bytes, at],
+            ) => {
+                let (width, big, ret) = match name {
+                    "bytes_u16_le" => (crate::vm::Width::U16, false, Kind::Int(IntKind::I64)),
+                    "bytes_u16_be" => (crate::vm::Width::U16, true, Kind::Int(IntKind::I64)),
+                    "bytes_u32_le" => (crate::vm::Width::U32, false, Kind::Int(IntKind::U32)),
+                    "bytes_u32_be" => (crate::vm::Width::U32, true, Kind::Int(IntKind::U32)),
+                    "bytes_u64_le" => (crate::vm::Width::U64, false, Kind::Int(IntKind::U64)),
+                    _ => (crate::vm::Width::U64, true, Kind::Int(IntKind::U64)),
+                };
+                let bytes = self.expr(*bytes);
+                let at = self.expr(*at);
+                self.emit(Op::Step, None, span);
+                Some(self.value(
+                    Op::BytesRead {
+                        bytes,
+                        at,
+                        width,
+                        big,
+                    },
+                    ret,
+                    span,
+                ))
+            }
             _ => None,
         }
     }

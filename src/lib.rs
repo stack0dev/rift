@@ -54,6 +54,9 @@ pub mod wal;
 /// The agent guide, shipped with the compiler so it always matches this version.
 pub const GUIDE: &str = include_str!("../docs/guide.md");
 
+/// A compact (~2.5k-token) quick-reference guide (`rift guide --brief`).
+pub const GUIDE_BRIEF: &str = include_str!("../docs/guide-brief.md");
+
 /// Declarations that every module can use without an import.
 pub const PRELUDE: &str = include_str!("prelude.rift");
 

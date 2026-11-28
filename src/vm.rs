@@ -694,6 +694,8 @@ pub enum Builtin {
     TextLowerAscii,
     TextUpperAscii,
     TextEqualIgnoreAsciiCase,
+    TextFindFrom,
+    TextTrimSet,
     /// A function on integers that machine code runs as instructions: a conversion or a
     /// wrapping operation (`tir::Builtin::Convert` and `tir::Builtin::Wrapping`).
     Number(tir::Builtin),
@@ -960,12 +962,14 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("text_length", B::TextLength, &[R], INT, OK),
         rust("text_slice", B::TextSlice, &[R, I, I], VALUE, FAILS),
         rust("text_find", B::TextFind, &[R, R], VALUE, OK),
+        rust("text_find_from", B::TextFindFrom, &[R, R, I], VALUE, FAILS),
         rust("text_contains", B::TextContains, &[R, R], BOOL, OK),
         rust("text_starts_with", B::TextStartsWith, &[R, R], BOOL, OK),
         rust("text_ends_with", B::TextEndsWith, &[R, R], BOOL, OK),
         rust("text_split", B::TextSplit, &[R, R], VALUE, FAILS),
         rust("text_join", B::TextJoin, &[R, R], VALUE, OK),
         rust("text_trim", B::TextTrim, &[R], VALUE, OK),
+        rust("text_trim_set", B::TextTrimSet, &[R, R], VALUE, OK),
         rust("text_replace", B::TextReplace, &[R, R, R], VALUE, FAILS),
         rust("text_upper", B::TextUpper, &[R], VALUE, OK),
         rust("text_lower", B::TextLower, &[R], VALUE, OK),
@@ -1309,12 +1313,14 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
         Builtin::TextLength => Value::Int(text_length(args.read(0))),
         Builtin::TextSlice => text_slice(args.read(0), int(args, 1), int(args, 2))?,
         Builtin::TextFind => text_find(args.read(0), args.read(1)),
+        Builtin::TextFindFrom => text_find_from(args.read(0), args.read(1), int(args, 2))?,
         Builtin::TextContains => Value::Bool(text_contains(args.read(0), args.read(1))),
         Builtin::TextStartsWith => Value::Bool(text_starts_with(args.read(0), args.read(1))),
         Builtin::TextEndsWith => Value::Bool(text_ends_with(args.read(0), args.read(1))),
         Builtin::TextSplit => text_split(args.read(0), args.read(1))?,
         Builtin::TextJoin => text_join(args.read(0), args.read(1)),
         Builtin::TextTrim => text_trim(args.read(0)),
+        Builtin::TextTrimSet => text_trim_set(args.read(0), args.read(1)),
         Builtin::TextReplace => text_replace(args.read(0), args.read(1), args.read(2))?,
         Builtin::TextUpper => text_upper(args.read(0)),
         Builtin::TextLower => text_lower(args.read(0)),
@@ -1824,15 +1830,15 @@ pub(crate) fn hex_of_bytes(b: &Value) -> Value {
 }
 
 /// The width of a number that `bytes_u16_le` and the others read and write.
-#[derive(Clone, Copy)]
-pub(crate) enum Width {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Width {
     U16,
     U32,
     U64,
 }
 
 impl Width {
-    fn bytes(self) -> usize {
+    pub(crate) fn bytes(self) -> usize {
         match self {
             Width::U16 => 2,
             Width::U32 => 4,
@@ -1840,13 +1846,25 @@ impl Width {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Width::U16 => "u16",
             Width::U32 => "u32",
             Width::U64 => "u64",
         }
     }
+}
+
+/// The error that `bytes_u16_le` and the others stop with when `at` reads outside bytes
+/// of length `len`.
+#[cold]
+pub(crate) fn bytes_read_error(at: i64, len: i64, width: Width, big: bool) -> String {
+    let n = width.bytes();
+    let end = if big { "be" } else { "le" };
+    format!(
+        "bytes_{}_{end} at {at} reads {n} bytes outside the bytes (length {len})",
+        width.name()
+    )
 }
 
 /// The number of `width` at `at` of `b`, most significant byte first when `big`, as the
@@ -1859,11 +1877,7 @@ pub(crate) fn bytes_read(b: &Value, at: i64, width: Width, big: bool) -> Result<
         .ok()
         .and_then(|a| bytes.get(a..a.checked_add(n)?))
     else {
-        let end = if big { "be" } else { "le" };
-        return Err(format!(
-            "bytes_{}_{end} at {at} reads {n} bytes outside the bytes (length {len})",
-            width.name()
-        ));
+        return Err(bytes_read_error(at, len as i64, width, big));
     };
     let mut word = [0u8; 8];
     if big {
@@ -1925,6 +1939,11 @@ pub(crate) fn text_find(s: &Value, part: &Value) -> Value {
     text::find(s, ascii, part.as_text())
 }
 
+pub(crate) fn text_find_from(s: &Value, part: &Value, from: i64) -> Result<Value, String> {
+    let (s, ascii) = s.as_text_ascii();
+    text::find_from(s, ascii, part.as_text(), from)
+}
+
 pub(crate) fn text_contains(s: &Value, part: &Value) -> bool {
     crate::search::contains(s.as_text(), part.as_text())
 }
@@ -1949,6 +1968,11 @@ pub(crate) fn text_join(parts: &Value, separator: &Value) -> Value {
 pub(crate) fn text_trim(s: &Value) -> Value {
     let (s, ascii) = s.as_text_ascii();
     text::part(s.trim(), ascii)
+}
+
+pub(crate) fn text_trim_set(s: &Value, set: &Value) -> Value {
+    let (s, ascii) = s.as_text_ascii();
+    text::trim_set(s, ascii, set.as_text())
 }
 
 pub(crate) fn text_replace(s: &Value, from: &Value, to: &Value) -> Result<Value, String> {

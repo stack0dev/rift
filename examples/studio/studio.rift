@@ -1,0 +1,514 @@
+module studio
+import http
+import inspector
+import sync
+
+/// Server runtime configuration shared across connection tasks.
+type Config = record {
+  rift_bin: Text
+  data_dir: Text
+  ui_path: Text
+}
+
+/// One HTTP reply produced by a route.
+type Reply = record {
+  status: I64
+  content_type: Text
+  body: Bytes
+  stop: Bool
+}
+
+/// Builds a JSON reply.
+function json_reply(status: I64, body: Text) -> Reply {
+  return Reply {
+    status: status
+    content_type: "application/json; charset=utf-8"
+    body: bytes_of_text(body)
+    stop: false
+  }
+}
+
+/// Builds an empty status reply.
+function bare(status: I64) -> Reply {
+  return Reply {
+    status: status
+    content_type: ""
+    body: bytes_empty()
+    stop: false
+  }
+}
+
+/// Sends one operation to the live-sync broker and awaits its answer.
+function ask_broker(asks: Channel<sync.Ask>, op: sync.Op) -> sync.Answer {
+  const reply = channel<sync.Answer>(1)
+  send<sync.Ask>(asks, sync.Ask { op: op, reply: reply })
+  return match receive<sync.Answer>(reply) {
+    Some(a) => a
+    None => sync.Answer.NotFound
+  }
+}
+
+/// Parses a JSON request body into a key-value map.
+function body_object(body: Bytes) -> Result<Map<Text, Json>, I64> {
+  const text = match text_of_bytes(body) {
+    Some(t) => t
+    None => {
+      return Err(400)
+    }
+  }
+  return match json_parse(text) {
+    Ok(Json.Object(m)) => Ok(m)
+    _ => Err(400)
+  }
+}
+
+/// Decodes a percent-encoded path segment into non-empty UTF-8 text.
+function path_id(part: Text) -> Result<Text, I64>
+example path_id("doc-1") == Ok("doc-1")
+example path_id("a%20b") == Ok("a b")
+example path_id("") == Err(400)
+{
+  return match percent_decode(bytes_of_text(part)) {
+    Some(b) => {
+      if bytes_length(b) == 0 {
+        return Err(400)
+      }
+      match text_of_bytes(b) {
+        Some(t) => Ok(t)
+        None => Err(400)
+      }
+    }
+    None => Err(400)
+  }
+}
+
+/// Loads the minimalist UI HTML from disk.
+function load_ui(ui_path: Text) -> Reply
+effects { fs }
+{
+  return match file_read_bytes(ui_path) {
+    Ok(b) => Reply {
+      status: 200
+      content_type: "text/html; charset=utf-8"
+      body: b
+      stop: false
+    }
+    Err(e) => Reply {
+      status: 500
+      content_type: "text/plain; charset=utf-8"
+      body: bytes_of_text("Could not read UI file (" + ui_path + "): " + e)
+      stop: false
+    }
+  }
+}
+
+/// Handles a single non-SSE HTTP request.
+function route(cfg: Config, asks: Channel<sync.Ask>, seq: I64, h: http.Head, body: Bytes) -> Result<Reply, I64>
+effects { fs, process, clock }
+{
+  const m = h.method
+  const p = h.path
+  if (p == "/" || p == "/index.html") && m == "GET" {
+    return Ok(load_ui(cfg.ui_path))
+  }
+  if p == "/api/state" && m == "GET" {
+    return match ask_broker(asks, sync.Op.Snapshot) {
+      sync.Answer.JsonBody(j) => Ok(json_reply(200, j))
+      _ => Ok(bare(500))
+    }
+  }
+  if p == "/api/docs" && m == "POST" {
+    const obj = body_object(body)?
+    const id = text_trim(sync.json_str(obj, "id", ""))
+    const title = text_trim(sync.json_str(obj, "title", id))
+    const code = sync.json_str(obj, "code", "")
+    if text_length(id) == 0 {
+      return Ok(json_reply(400, inspector.error_json("missing doc id")))
+    }
+    const clean_title = if text_length(title) > 0 { title } else { id }
+    return match ask_broker(asks, sync.Op.UpsertDoc(id, clean_title, code, now_ms())) {
+      sync.Answer.JsonBody(j) => Ok(json_reply(200, j))
+      _ => Ok(bare(500))
+    }
+  }
+  if p == "/api/items" && m == "POST" {
+    const obj = body_object(body)?
+    const raw_id = text_trim(sync.json_str(obj, "id", ""))
+    const id = if text_length(raw_id) > 0 { raw_id } else { "item-" + text_of_int(now_ms()) + "-" + text_of_int(seq) }
+    const title = text_trim(sync.json_str(obj, "title", ""))
+    const status = text_trim(sync.json_str(obj, "status", "todo"))
+    const owner = text_trim(sync.json_str(obj, "owner", "agent"))
+    if text_length(title) == 0 {
+      return Ok(json_reply(400, inspector.error_json("missing item title")))
+    }
+    return match ask_broker(asks, sync.Op.UpsertItem(id, title, status, owner, now_ms())) {
+      sync.Answer.JsonBody(j) => Ok(json_reply(200, j))
+      _ => Ok(bare(500))
+    }
+  }
+  if p == "/api/check" && m == "POST" {
+    const obj = body_object(body)?
+    const code = sync.json_str(obj, "code", "")
+    const out = inspector.check_and_prove(cfg.rift_bin, cfg.data_dir + "/scratch", seq, code)
+    return Ok(json_reply(200, out))
+  }
+  if p == "/api/run" && m == "POST" {
+    const obj = body_object(body)?
+    const code = sync.json_str(obj, "code", "")
+    const out = inspector.run_and_trace(cfg.rift_bin, cfg.data_dir + "/scratch", seq, code)
+    return Ok(json_reply(200, out))
+  }
+  if p == "/api/fmt" && m == "POST" {
+    const obj = body_object(body)?
+    const code = sync.json_str(obj, "code", "")
+    const out = inspector.format_code(cfg.rift_bin, cfg.data_dir + "/scratch", seq, code)
+    return Ok(json_reply(200, out))
+  }
+  if p == "/shutdown" && m == "POST" {
+    return Ok(Reply {
+      status: 204
+      content_type: ""
+      body: bytes_empty()
+      stop: true
+    })
+  }
+  const parts = text_split(p, "/")
+  const count = list_length<Text>(parts)
+  if count == 4 && parts[1] == "api" && parts[2] == "docs" && m == "DELETE" {
+    const id = path_id(parts[3])?
+    return match ask_broker(asks, sync.Op.DeleteDoc(id, now_ms())) {
+      sync.Answer.JsonBody(j) => Ok(json_reply(200, j))
+      sync.Answer.NotFound => Ok(bare(404))
+      _ => Ok(bare(500))
+    }
+  }
+  if count == 4 && parts[1] == "api" && parts[2] == "items" && m == "DELETE" {
+    const id = path_id(parts[3])?
+    return match ask_broker(asks, sync.Op.DeleteItem(id, now_ms())) {
+      sync.Answer.JsonBody(j) => Ok(json_reply(200, j))
+      sync.Answer.NotFound => Ok(bare(404))
+      _ => Ok(bare(500))
+    }
+  }
+  return Ok(bare(404))
+}
+
+/// Extracts `?since=N` or `Last-Event-ID` from an SSE request head.
+function sse_since(h: http.Head) -> I64 {
+  match h.last_event_id {
+    Some(n) => {
+      return n
+    }
+    None => {}
+  }
+  return match http.query_value(h.query, "since") {
+    Ok(Some(b)) => match int_of_bytes(b) {
+      Some(n) => n
+      None => 0
+    }
+    _ => 0
+  }
+}
+
+/// Upgrades connection `c` to a live SSE stream backed by a broker subscriber channel.
+function serve_sse(c: Conn, asks: Channel<sync.Ask>, h: http.Head) -> Unit
+effects { net, clock }
+{
+  match net_write(c, http.sse_head()) {
+    Ok(_) => {}
+    Err(_) => {
+      net_close(c)
+      return ()
+    }
+  }
+  const out = channel<Text>(64)
+  const since = sse_since(h)
+  const sub_id = match ask_broker(asks, sync.Op.Subscribe(out, since)) {
+    sync.Answer.Subscribed(id, init_frames) => {
+      for frame in init_frames {
+        match net_write(c, bytes_of_text(frame)) {
+          Ok(_) => {}
+          Err(_) => {
+            const _ = ask_broker(asks, sync.Op.Unsubscribe(id))
+            net_close(c)
+            return ()
+          }
+        }
+      }
+      id
+    }
+    _ => {
+      net_close(c)
+      return ()
+    }
+  }
+  var going = true
+  var broker_closed = false
+  while going {
+    select {
+      receive<Text>(out) as got => {
+        match got {
+          Some(frame) => {
+            match net_write(c, bytes_of_text(frame)) {
+              Ok(_) => {}
+              Err(_) => {
+                going = false
+              }
+            }
+          }
+          None => {
+            broker_closed = true
+            going = false
+          }
+        }
+      }
+      after 15000 => {
+        match net_write(c, bytes_of_text(": ping\n\n")) {
+          Ok(_) => {}
+          Err(_) => {
+            going = false
+          }
+        }
+      }
+    }
+  }
+  if !broker_closed {
+    const _ = ask_broker(asks, sync.Op.Unsubscribe(sub_id))
+  }
+  net_close(c)
+  return ()
+}
+
+/// Answers an error status and closes the connection cleanly.
+function refuse(c: Conn, status: I64) -> Unit
+effects { net, clock }
+{
+  const _ = net_write(c, http.response(status, "", bytes_empty(), true))
+  net_close_write(c)
+  const _ = net_read_within(c, 4096, 1000)
+  net_close(c)
+  return ()
+}
+
+/// Serves one accepted TCP connection (either keep-alive HTTP requests or one SSE stream).
+function handle_conn(c: Conn, cfg: Config, asks: Channel<sync.Ask>, stop: Channel<Bool>, conn_id: I64) -> Unit
+effects { net, clock, fs, process }
+{
+  var buf = bytes_empty()
+  var from = 0
+  var req_n = 0
+  var head: Option<http.Head> = None
+  while true {
+    match head {
+      None => {
+        const end = http.find_head(buf, from)
+        if end < 0 && bytes_length(buf) > http.head_limit() || end > http.head_limit() {
+          refuse(c, 413)
+          return ()
+        }
+        if end >= 0 {
+          match http.parse_head(bytes_slice(buf, 0, end)) {
+            Ok(h) => {
+              head = Some(h)
+              buf = bytes_slice(buf, end, bytes_length(buf))
+              from = 0
+            }
+            Err(status) => {
+              refuse(c, status)
+              return ()
+            }
+          }
+          continue
+        }
+        from = http.next_search(buf)
+      }
+      Some(h) => {
+        if bytes_length(buf) >= h.length {
+          const body = bytes_slice(buf, 0, h.length)
+          buf = bytes_slice(buf, h.length, bytes_length(buf))
+          head = None
+          if h.path == "/events" && h.method == "GET" {
+            serve_sse(c, asks, h)
+            return ()
+          }
+          req_n = req_n + 1
+          const seq = conn_id * 10000 + req_n
+          const r = match route(cfg, asks, seq, h, body) {
+            Ok(routed) => routed
+            Err(status) => bare(status)
+          }
+          const close = h.close || r.stop
+          match net_write(c, http.response(r.status, r.content_type, r.body, close)) {
+            Ok(_) => {}
+            Err(_) => {
+              net_close(c)
+              if r.stop {
+                select {
+                  send<Bool>(stop, true) => {}
+                  otherwise => {}
+                }
+              }
+              return ()
+            }
+          }
+          if r.stop {
+            select {
+              send<Bool>(stop, true) => {}
+              otherwise => {}
+            }
+          }
+          if close {
+            net_close(c)
+            return ()
+          }
+          continue
+        }
+      }
+    }
+    match net_read_within(c, 65536, 30000) {
+      Ok(b) => {
+        if bytes_length(b) == 0 {
+          net_close(c)
+          return ()
+        }
+        buf = bytes_concat(buf, b)
+      }
+      Err(_) => {
+        net_close(c)
+        return ()
+      }
+    }
+  }
+  return ()
+}
+
+/// Accepts incoming TCP connections and forwards them on `found` until `l` closes.
+function accept_all(l: Listener, found: Channel<Conn>) -> I64
+effects { io, net }
+{
+  var accepted = 0
+  var going = true
+  while going {
+    match net_accept(l) {
+      Ok(c) => {
+        send<Conn>(found, c)
+        accepted = accepted + 1
+      }
+      Err(e) => {
+        if e == "the listener is closed" {
+          going = false
+        } else {
+          eprint("accept: " + e)
+        }
+      }
+    }
+  }
+  close<Conn>(found)
+  return accepted
+}
+
+/// Resolves the `rift` executable path from arg, `RIFT_BIN`, or local build output.
+function resolve_rift_bin(args: List<Text>) -> Text
+effects { env, fs }
+{
+  if list_length<Text>(args) >= 2 && text_length(args[1]) > 0 {
+    return args[1]
+  }
+  match env_get("RIFT_BIN") {
+    Some(p) => {
+      if text_length(p) > 0 {
+        return p
+      }
+    }
+    None => {}
+  }
+  if file_exists("target/release/rift") {
+    return "target/release/rift"
+  }
+  if file_exists("target/debug/rift") {
+    return "target/debug/rift"
+  }
+  return "rift"
+}
+
+/// Resolves the UI HTML path from `STUDIO_UI` or `examples/studio/ui.html`.
+function resolve_ui_path() -> Text
+effects { env, fs }
+{
+  match env_get("STUDIO_UI") {
+    Some(p) => {
+      if text_length(p) > 0 {
+        return p
+      }
+    }
+    None => {}
+  }
+  if file_exists("examples/studio/ui.html") {
+    return "examples/studio/ui.html"
+  }
+  return "ui.html"
+}
+
+/// Rift Studio: a live-sync server + interactive Rift playground, proof inspector, and
+/// deterministic trace viewer written in Rift.
+/// Usage: `rift run examples/studio -- [ADDRESS] [RIFT_BIN] [DATA_DIR]`
+function main() -> Result<Unit, Text>
+effects { io, env, fs, net, clock, process }
+{
+  const args = program_args()
+  const addr = if list_length<Text>(args) >= 1 && text_length(args[0]) > 0 {
+    args[0]
+  } else {
+    "127.0.0.1:4173"
+  }
+  const data_dir = if list_length<Text>(args) >= 3 && text_length(args[2]) > 0 {
+    args[2]
+  } else {
+    "/tmp/rift-studio"
+  }
+  const _ = dir_create(data_dir)
+  const cfg = Config {
+    rift_bin: resolve_rift_bin(args)
+    data_dir: data_dir
+    ui_path: resolve_ui_path()
+  }
+  const l = net_listen(addr)?
+  const bound = net_listener_address(l)
+  print("Rift Studio listening on http://" + bound)
+  const asks = channel<sync.Ask>(128)
+  const found = channel<Conn>(64)
+  const stop = channel<Bool>(1)
+  const wal_path = data_dir + "/sync.wal"
+  const broker = spawn sync.serve(asks, wal_path)
+  const acceptor = spawn accept_all(l, found)
+  var conn_id = 0
+  var tasks: List<Task<Unit>> = []
+  var going = true
+  while going {
+    select {
+      receive<Bool>(stop) as _ => {
+        going = false
+      }
+      receive<Conn>(found) as got => {
+        match got {
+          Some(c) => {
+            conn_id = conn_id + 1
+            tasks = list_push<Task<Unit>>(tasks, spawn handle_conn(c, cfg, asks, stop, conn_id))
+          }
+          None => {
+            going = false
+          }
+        }
+      }
+    }
+  }
+  net_close_listener(l)
+  const _ = wait<I64>(acceptor)
+  const _ = ask_broker(asks, sync.Op.Shutdown)
+  const ops = wait<I64>(broker)
+  for t in tasks {
+    wait<Unit>(t)
+  }
+  print("Rift Studio stopped after " + text_of_int(ops) + " broker operations")
+  return Ok(())
+}

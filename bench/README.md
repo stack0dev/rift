@@ -48,7 +48,9 @@ language's author. They are not in `measured.txt`.
 ```
 rift run bench/harness -- --tasks bench/tasks --rift-bin "$PWD/target/release" \
   [--list bench/measured.txt] [--task NAME] [--langs rift,ts] \
-  [--agent claude|solution|none] [--config-dir DIR] [--model sonnet] \
+  [--agent claude|openai|solution|none] [--config-dir DIR] [--model sonnet] \
+  [--api-base http://127.0.0.1:11434/v1] [--api-key-env OPENAI_API_KEY] \
+  [--rift-mcp true|false] [--max-turns 40] [--price-in USD] [--price-out USD] \
   [--runs N] [--timeout SECONDS] [--out results.jsonl] \
   [--transcripts target/bench/transcripts] [--mode run|check-env|probe]
 ```
@@ -67,8 +69,36 @@ Agents:
 
 - `claude`: Claude Code in print mode on the owner's subscription, in the clean
   environment below.
+- `openai`: a zero-dependency tool-calling agent (`bench/harness/openai_agent.py`) for
+  any OpenAI-compatible `/v1/chat/completions` endpoint—local Ollama (the default
+  `--api-base http://127.0.0.1:11434/v1`), vLLM, OpenRouter, Together, Fireworks, Groq,
+  or OpenAI. Exposes the same 6 sandboxed file/command tools as `claude`, and with
+  `--rift-mcp true` attaches the project's live `rift mcp` server over stdio so you can
+  measure Rift CLI vs. Rift MCP on the same model. Pass `--price-in` and `--price-out`
+  (USD per 1M tokens) to record exact `cost_usd` for tasks-per-dollar comparisons.
 - `solution`: copies in the reference solution. It tests the harness without a model.
 - `none`: changes nothing, so every check fails. It tests the harness too.
+
+Example — local open model via Ollama on the 3-task smoke suite:
+
+```
+ollama pull qwen2.5-coder:14b
+rift run bench/harness -- --tasks bench/tasks --rift-bin "$PWD/target/release" \
+  --list bench/smoke.txt --agent openai --model qwen2.5-coder:14b \
+  --out target/bench/ollama-smoke.jsonl
+rift run bench/analysis -- target/bench/ollama-smoke.jsonl --agent openai --groups bench/groups.txt
+```
+
+Example — hosted cheap/frontier model via OpenRouter with Rift MCP enabled:
+
+```
+OPENROUTER_API_KEY=... rift run bench/harness -- --tasks bench/tasks \
+  --rift-bin "$PWD/target/release" --list bench/measured.txt --runs 3 \
+  --agent openai --api-base https://openrouter.ai/api/v1 --api-key-env OPENROUTER_API_KEY \
+  --model qwen/qwen3-coder --rift-mcp true --price-in 0.20 --price-out 0.80 \
+  --out target/bench/openrouter-mcp.jsonl
+rift run bench/analysis -- target/bench/openrouter-mcp.jsonl --agent openai --groups bench/groups.txt
+```
 
 One line of the results file has: `task`, `kind`, `lang`, `run`, `agent`, `model`,
 `pass`, `counted`, `env_ok`, `seconds` (wall time of the agent), `model_seconds` (time
@@ -170,8 +200,7 @@ shows less.
 ## Not yet in place
 
 - Typed Python and Vercel Zero tasks. Neither toolchain is installed here.
-- Open models. Ollama is installed but has no models, and how to run open models is not
-  decided.
-- Rift through MCP. Agents use the `rift` command line for now.
-- A measurement. The harness has run with `solution`, with `none`, and with a script in
-  place of Claude Code; no model has run on the 36 tasks.
+- A live measurement run on the 36 tasks. Both the `claude` driver and the OpenAI/Ollama
+  + Rift MCP driver (`--agent openai`, `--rift-mcp true`) are implemented and tested; run
+  a smoke or full measurement with your chosen model(s) and record the results in
+  `docs/scorecard.md`.

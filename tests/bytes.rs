@@ -809,3 +809,112 @@ law not_every_bytes_is_empty(b: Bytes) {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].1.contains("not_every_bytes_is_empty"), "{found:?}");
 }
+
+#[test]
+fn text_find_from_and_text_trim_set_agree_in_every_mode() {
+    let body = r#"  const s = "ab-ab-ab"
+  for from in [0, 1, 3, 6, 8] {
+    match text_find_from(s, "ab", from) {
+      Some(i) => print("ascii " + text_of_int(i))
+      None => print("ascii none")
+    }
+  }
+  match text_find_from(s, "", 8) {
+    Some(i) => print("empty " + text_of_int(i))
+    None => print("empty none")
+  }
+  const u = "éabécdé"
+  for from in [0, 1, 4, 7] {
+    match text_find_from(u, "é", from) {
+      Some(i) => print("uni " + text_of_int(i))
+      None => print("uni none")
+    }
+  }
+  print(text_trim_set("---/hello/---", "-/"))
+  print(text_trim_set("hello", ""))
+  print(text_trim_set("é-hi-é", "é-"))
+  print(text_trim_set("aaaa", "a"))
+"#;
+    let out = prints(&main_of(body));
+    assert_eq!(
+        out,
+        "ascii 0\nascii 3\nascii 3\nascii 6\nascii none\nempty 8\nuni 0\nuni 3\nuni 6\nuni none\nhello\nhello\nhi\n\n"
+    );
+
+    for (from, expected) in [
+        (
+            "-1",
+            "text_find_from from -1 is outside the text (length 3)",
+        ),
+        ("4", "text_find_from from 4 is outside the text (length 3)"),
+    ] {
+        let src = main_of(&format!(
+            "  const _ = text_find_from(\"abc\", \"a\", {from})"
+        ));
+        assert_eq!(stops_with(&src), expected);
+    }
+}
+
+#[test]
+fn inline_bytes_read_push_and_bic_agree_in_every_mode() {
+    let body = r#"  var b = bytes_empty()
+  var i = 0
+  while i < 16 {
+    b = bytes_push(b, u8_wrap(i * 17 + 3))
+    i = i + 1
+  }
+  const shared = b
+  b = bytes_push(b, 99)
+  print(text_of_int(bytes_length(shared)) + " " + text_of_int(bytes_length(b)) + " " + text_of_int(int_of_u8(b[16])))
+  for at in [0, 1, 3, 7] {
+    print(
+      text_of_int(bytes_u16_le(b, at)) + " " +
+      text_of_int(bytes_u16_be(b, at)) + " " +
+      text_of_int(int_of_u32(bytes_u32_le(b, at))) + " " +
+      text_of_int(int_of_u32(bytes_u32_be(b, at))) + " " +
+      text_of_int(int_bits(bytes_u64_le(b, at))) + " " +
+      text_of_int(int_bits(bytes_u64_be(b, at)))
+    )
+  }
+  const e32: U32 = 305419896
+  const g32: U32 = 2271560481
+  const e64: I64 = -123456789012345
+  const g64: I64 = 987654321098765
+  const e32s: I32 = -12345
+  const g32s: I32 = 67890
+  const e8: U8 = 170
+  const g8: U8 = 240
+  print(
+    text_of_int(int_of_u32(~e32 & g32)) + " " +
+    text_of_int(int_of_u32(g32 & ~e32)) + " " +
+    text_of_int(~e64 & g64) + " " +
+    text_of_int(g64 & ~e64) + " " +
+    text_of_int(int_of_i32(~e32s & g32s)) + " " +
+    text_of_int(int_of_u8(~e8 & g8))
+  )
+"#;
+    let out = prints(&main_of(body));
+    assert!(out.starts_with("16 17 99\n"), "{out}");
+
+    for (call, expected) in [
+        (
+            "bytes_u32_be(b\"abc\", 0)",
+            "bytes_u32_be at 0 reads 4 bytes outside the bytes (length 3)",
+        ),
+        (
+            "bytes_u32_le(b\"abcd\", 1)",
+            "bytes_u32_le at 1 reads 4 bytes outside the bytes (length 4)",
+        ),
+        (
+            "bytes_u16_be(b\"ab\", -1)",
+            "bytes_u16_be at -1 reads 2 bytes outside the bytes (length 2)",
+        ),
+        (
+            "bytes_u64_le(b\"12345678\", 9223372036854775807)",
+            "bytes_u64_le at 9223372036854775807 reads 8 bytes outside the bytes (length 8)",
+        ),
+    ] {
+        let src = main_of(&format!("  const _ = {call}"));
+        assert_eq!(stops_with(&src), expected);
+    }
+}

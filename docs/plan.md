@@ -18,12 +18,13 @@ A programming language for AI agents. Compile time must be immediate.
 - `system` profile: no GC, no runtime, allocator and `Unsafe` capabilities, second-class references, linear resources, explicit layout. `app` code can call `system` code; the reverse is not allowed.
 - All effects go through the runtime, so failures replay exactly. Tests use a seeded scheduler.
 - Packages: no code runs at install time, content-hash pins, symbol-level dependencies, authority derived from signatures, authority diffs on upgrade, signed revisions, a store with GC.
-- Builds: one global content-addressed artifact store. LLVM and specialization run only for release builds, once per function revision.
-- Proof tier (later): `law` declarations, a proof gate on commit, a kernel formalized in Lean, a lemma library.
+- Builds: one global content-addressed artifact store. Standalone AOT binaries (`rift build` via LLVM or C emission) and specialization for release builds, once per function revision.
+- Proof tier: `law` declarations and `rift stops` static proving are live; next is a commit-blocking gate with human-locked laws, optional inductive lemmas where automatic proving gives up, and later a kernel formalized in Lean.
 - Agent interface: an MCP server, a 5k-token guide shipped with the compiler and matched to its version, diagnostics with repair operations.
 
 ## Stack
 - The compiler and runtime are in Rust. The runtime and GC move to the Rift `system` profile later.
+- Self-hosting rule: dogfood a Rift-in-Rift frontend/formatter whenever useful as a testbed, but switch the production compiler only after standalone AOT `rift build` and packages exist and still meet the <1s cold-check and <10ms edit targets.
 - One persistent daemon holds the store, the query engine, and the runtime. The CLI and the MCP server are thin clients.
 - Store: an append-only object log plus an index (redb or SQLite).
 - Query engine in the style of salsa. Evaluate the salsa crate first.
@@ -32,20 +33,22 @@ A programming language for AI agents. Compile time must be immediate.
 ## Scope
 Decided 2026-11-08: Rift is a general-purpose language meant to replace the languages in use today, from application code (TypeScript, Python, Go) to systems code (Rust, C). It is independent of any Stack0 product or framework.
 
+Near-term winning wedge: high-assurance, deterministically replayable services, agent runtimes, and inference/serving control planes (calling GPU/ML kernels like CUDA, Metal, or ggml over C FFI). A custom GPU kernel or HVM compiler is explicitly out of scope.
+
 Long-term goal: rebuild Pylon on Rift. Pylon has a Rust server and runs app code on Bun, so this needs the `system` profile, the app profile, and a UI story. It is a proving target for a mature Rift, not a driver of near-term phases.
 
 ## Phases
 0. Done. Synthetic program generator, latency bench, agent guide draft.
-1. Mostly done. Per-definition parser, type and effect checker, incremental store, JSON diagnostics with repairs. Missing: structured edits, versioned interfaces, preamble edits.
-2. Interpreter and runtime. Done: bytecode cached per definition revision, reference counting (complete while values are immutable and acyclic), checked integer arithmetic, contracts at run time, effects through the runtime with record and replay, lists (`[...]`, indexing, `for`, `break`, `continue`; a list grows in place when nothing else refers to it), text functions and number conversions in the prelude, text ordering, maps (insertion order, changed in place when nothing else refers to them), JSON, list sorting and searching, nested and literal patterns, function values and closures, files, standard input and error, environment, processes, and exit status, all recorded and replayed. Left: network access (HTTP needs a TLS library, the first dependency besides libc); structured tasks and affine handles, which first need syntax; a tracing collector once heap values can change.
-3. Agent interface. Done (3a): per-project daemon, MCP server with ten tools, optimistic multi-agent transactions with rollback, rename across modules, repairs as transactions, file sync, journal. Done (3b): versioned interfaces. `change_signature` keeps the current function as `name_vN` with `replaced_by name` and points existing callers at it; transactions may not add references to old versions; `rift_migrations` tracks remaining callers, owner, and snapshot. Functions only; types change with `replace`. Durability: commits go through a write-ahead log flushed to the disk (one flush per commit); checkpoints flush the files and empty the log.
-4. Decision gate. Two measures, on the same held-out tasks (bug fixes, API migrations, replay debugging) in strict TypeScript, typed Python, Vercel Zero, and Rift:
+1. Done. Per-definition parser, type and effect checker, incremental store (~187 ms cold check for 100k defs, <1 ms incremental edits), JSON diagnostics with repairs, structured edits, versioned interfaces.
+2. Done. Typed IR (`tir`) and custom arm64 native JIT (`typed`, default), bytecode oracle (`off`), reference counting with flat numeric lists and inline codegen, checked integer arithmetic, `Bytes` and bit operations, contracts, `example`s, `law`s, full effect record-and-replay (`rift trace`), multi-threaded tasks (`spawn`/`wait`), channels, `select`, TCP networking, timers (`sleep_ms`, `*_within`), files, processes, and JSON. Left: TLS and UDP, idle-connection stack memory (plan 090), and a tracing collector once heap values can mutate.
+3. Done. Per-project daemon, MCP server with ten tools, optimistic multi-agent transactions with rollback, rename across modules, repairs as transactions, file sync, journal, WAL durability, versioned interfaces (`change_signature`, `rift_migrations`), and dry-run behavior diffs. Next high-ROI addition before Phase 5: opt-in commit-blocking `law` / `0 open stops` gates and daemon-locked `law` definitions so agents cannot pass checks by weakening specs.
+4. Decision gate (current priority — run before Phases 5–7). Two measures on 10–15 held-out tasks (bug fixes, concurrency/replay debugging, API migrations) in strict TypeScript, Go/Rust, typed Python, and Rift (plus a tooling-only control arm where practical):
    - Throughput: correct tasks per agent-hour for frontier models. Target: 25% more with no loss in correctness.
-   - Model lift: how close cheap open models (small open-weight models served locally or cheaply) get to frontier models. The question is whether Rift's explicit signatures, structured errors with repairs, and fast checks let a cheap model in Rift match a frontier model in TypeScript. Report correct tasks per dollar too.
-5. Packages and FFI. Content-addressed packages, authority from signatures, foreign libraries in isolated workers.
-6. Native code and WASM. Cranelift baseline per function; release builds use LLVM with deduplicated specialization. WASM covers browsers.
-7. `system` profile. Ownership, no GC, freestanding. Prototype a zero-copy parser and an allocator first. Rewrite the GC and scheduler in Rift.
-8. Proof tier.
+   - Model lift: how close cheap open models (small open-weight models served locally or cheaply) get to frontier models. Report correct tasks per dollar too.
+5. C FFI, standalone AOT (`rift build`), and Packages. Prioritize C FFI and standalone AOT native binaries (via LLVM or C emission) on Linux x86_64/arm64 and macOS first—unlocking TLS, databases, OS APIs, and calling CUDA/Metal/ggml inference kernels without rewriting existing libraries. Then content-addressed packages, authority derived from signatures, and authority diffs on upgrade.
+6. Release optimization and WASM. LLVM release optimization with deduplicated specialization; WASM covers browsers. No custom GPU kernel / HVM backend (use C FFI to existing GPU libraries).
+7. `system` profile. Ownership, no GC, explicit `repr(C)` layout, bounded allocation/stack, freestanding AOT. Unblocks mission-critical/embedded code; prototype a zero-copy parser and an allocator first, then rewrite the GC and scheduler in Rift.
+8. Proof tier (partially pulled forward). Done: `law` declarations, `rift stops` static range/difference prover, and proved check elimination (`plans/096–098`). Next: locked, commit-blocking `law`s and optional `0 open stops` gate in `rift_edit`, optional inductive lemmas where automatic proving gives up, and later a kernel formalized in Lean.
 
 ## Prior art
 - Vercel Zero (vercel-labs/zerolang): graph-first store, a `World` capability, JSON diagnostics with repair plans, skills shipped with the compiler. Run agent tasks in it before phase 1.

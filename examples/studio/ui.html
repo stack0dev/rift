@@ -1,0 +1,1438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Rift Studio — Live Sync &amp; Proof Inspector</title>
+<style>
+  :root {
+    --bg: #fafaf9;
+    --surface: #ffffff;
+    --surface-2: #f5f5f4;
+    --border: #e7e5e4;
+    --border-strong: #d6d3d1;
+    --ink: #18181b;
+    --muted: #57534e;
+    --subtle: #78716c;
+    --accent: #18181b;
+    --accent-ink: #fafaf9;
+    --ok: #059669;
+    --ok-bg: #ecfdf5;
+    --ok-border: #a7f3d0;
+    --warn: #b45309;
+    --warn-bg: #fffbeb;
+    --warn-border: #fde68a;
+    --err: #dc2626;
+    --err-bg: #fef2f2;
+    --err-border: #fecaca;
+    --info: #2563eb;
+    --info-bg: #eff6ff;
+    --info-border: #bfdbfe;
+    --code-bg: #fcfcfb;
+    --line-hi: #fef3c7;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    --font-mono: "SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, Menlo, monospace;
+    --radius: 8px;
+  }
+  [data-theme="dark"] {
+    --bg: #0c0c0e;
+    --surface: #141417;
+    --surface-2: #1c1c21;
+    --border: #27272a;
+    --border-strong: #3f3f46;
+    --ink: #f4f4f5;
+    --muted: #a1a1aa;
+    --subtle: #71717a;
+    --accent: #f4f4f5;
+    --accent-ink: #0c0c0e;
+    --ok: #34d399;
+    --ok-bg: rgba(16, 185, 129, 0.12);
+    --ok-border: rgba(52, 211, 153, 0.3);
+    --warn: #fbbf24;
+    --warn-bg: rgba(245, 158, 11, 0.12);
+    --warn-border: rgba(251, 191, 36, 0.3);
+    --err: #f87171;
+    --err-bg: rgba(239, 68, 68, 0.12);
+    --err-border: rgba(248, 113, 113, 0.3);
+    --info: #60a5fa;
+    --info-bg: rgba(59, 130, 246, 0.12);
+    --info-border: rgba(96, 165, 250, 0.3);
+    --code-bg: #101013;
+    --line-hi: rgba(251, 191, 36, 0.14);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  .shell {
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+    height: 100dvh;
+  }
+
+  header {
+    height: 52px;
+    padding: 0 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-shrink: 0;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand-mark {
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    background: var(--accent);
+    color: var(--accent-ink);
+    display: grid;
+    place-items: center;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: -0.04em;
+  }
+  .brand-name {
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-size: 14px;
+  }
+  .brand-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--subtle);
+    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+
+  nav.tabs {
+    display: flex;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 2px;
+    gap: 2px;
+  }
+  nav.tabs button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-weight: 500;
+    font-size: 12px;
+    padding: 5px 12px;
+    border-radius: 5px;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  nav.tabs button:hover { color: var(--ink); }
+  nav.tabs button.active {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+
+  .status-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    transition: border-color 180ms ease, background 180ms ease;
+  }
+  .pill.flash {
+    border-color: var(--ok);
+    background: var(--ok-bg);
+    color: var(--ok);
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--subtle);
+  }
+  .dot.live { background: var(--ok); }
+  .dot.err { background: var(--err); }
+
+  button.btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 11px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+  }
+  button.btn:hover { background: var(--surface-2); }
+  button.btn:active { transform: scale(0.98); }
+  button.btn.primary {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: var(--accent);
+  }
+  button.btn.primary:hover { opacity: 0.9; }
+  button.btn.ghost { border-color: transparent; background: transparent; color: var(--muted); }
+  button.btn.ghost:hover { background: var(--surface-2); color: var(--ink); }
+  button.btn:disabled { opacity: 0.5; cursor: default; }
+
+  main {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .view {
+    display: none;
+    flex: 1;
+    min-height: 0;
+  }
+  .view.active { display: grid; }
+
+  /* Playground & Proofs */
+  #view-playground {
+    grid-template-columns: 230px minmax(0, 1fr) 390px;
+  }
+  .pane {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+    background: var(--surface);
+  }
+  .pane:last-child { border-right: 0; }
+  .pane-head {
+    height: 42px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .pane-title {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--subtle);
+  }
+  .scroll {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+  }
+
+  /* Docs rail */
+  .doc-list {
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .doc-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    cursor: pointer;
+    text-align: left;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    width: 100%;
+  }
+  .doc-item:hover { background: var(--surface-2); }
+  .doc-item.active {
+    background: var(--surface-2);
+    border-color: var(--border-strong);
+  }
+  .doc-item-title {
+    font-size: 12.5px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .doc-item-meta {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--subtle);
+  }
+
+  /* Code editor */
+  .editor-title-input {
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+    font-size: 13px;
+    outline: none;
+    min-width: 120px;
+    flex: 1;
+  }
+  .editor-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    background: var(--code-bg);
+    position: relative;
+    overflow: hidden;
+  }
+  .gutter {
+    width: 56px;
+    padding: 14px 8px 14px 6px;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: var(--subtle);
+    text-align: right;
+    user-select: none;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .gutter-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 20.625px;
+  }
+  .gutter-row.hi {
+    background: var(--line-hi);
+    margin: 0 -8px 0 -6px;
+    padding: 0 8px 0 6px;
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .gdot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    display: inline-block;
+    flex-shrink: 0;
+  }
+  .gdot.proved { background: var(--ok); }
+  .gdot.open { background: var(--warn); }
+  .gdot.fail { background: var(--err); }
+  .gdot.empty { background: transparent; }
+
+  textarea#code-editor {
+    flex: 1;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    resize: none;
+    outline: none;
+    padding: 14px 16px;
+    background: transparent;
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.65;
+    tab-size: 2;
+    white-space: pre;
+    overflow: auto;
+  }
+
+  /* Inspector right pane */
+  .metrics-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .metric {
+    padding: 7px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .metric-label {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--subtle);
+  }
+  .metric-val {
+    font-family: var(--font-mono);
+    font-size: 16px;
+    font-weight: 600;
+    margin-top: 2px;
+  }
+  .metric-val.ok { color: var(--ok); }
+  .metric-val.warn { color: var(--warn); }
+  .metric-val.err { color: var(--err); }
+
+  .section {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .card {
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    margin-bottom: 6px;
+    cursor: pointer;
+    transition: border-color 120ms ease;
+  }
+  .card:hover { border-color: var(--border-strong); }
+  .card:last-child { margin-bottom: 0; }
+  .card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+  }
+  .badge.proved, .badge.done, .badge.ok {
+    color: var(--ok);
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
+  }
+  .badge.open, .badge.doing, .badge.tried {
+    color: var(--warn);
+    background: var(--warn-bg);
+    border-color: var(--warn-border);
+  }
+  .badge.fail, .badge.error, .badge.err {
+    color: var(--err);
+    background: var(--err-bg);
+    border-color: var(--err-border);
+  }
+  .badge.todo, .badge.info {
+    color: var(--info);
+    background: var(--info-bg);
+    border-color: var(--info-border);
+  }
+  .cond-chip {
+    margin-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 4px 7px;
+    border-radius: 4px;
+    background: var(--warn-bg);
+    border: 1px solid var(--warn-border);
+    color: var(--warn);
+    word-break: break-word;
+  }
+  pre.out-box {
+    margin: 0;
+    padding: 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--code-bg);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 180px;
+    overflow: auto;
+  }
+
+  /* Trace & Replay View */
+  #view-trace {
+    grid-template-rows: auto auto minmax(0, 1fr);
+    background: var(--surface);
+  }
+  .trace-toolbar {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .filter-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .chip {
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    color: var(--muted);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  .chip.active {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: var(--accent);
+  }
+  .scrubber {
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .scrubber input[type="range"] { flex: 1; accent-color: var(--accent); }
+  .trace-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 370px;
+    min-height: 0;
+  }
+  table.trace-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+  table.trace-table th {
+    position: sticky;
+    top: 0;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    padding: 7px 10px;
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--subtle);
+    font-family: var(--font-sans);
+  }
+  table.trace-table td {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  table.trace-table tr { cursor: pointer; }
+  table.trace-table tr:hover td { background: var(--surface-2); }
+  table.trace-table tr.selected td { background: var(--line-hi); }
+
+  /* Live Sync View */
+  #view-sync {
+    grid-template-columns: minmax(0, 1fr) 390px;
+  }
+  .sync-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 120px 100px auto;
+    gap: 8px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+  }
+  input.field, select.field {
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12.5px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    outline: none;
+  }
+  input.field:focus, select.field:focus { border-color: var(--accent); }
+  .sync-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .sync-row:hover { background: var(--surface-2); }
+  .wire-entry {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  .empty-state {
+    padding: 28px 16px;
+    text-align: center;
+    color: var(--subtle);
+    font-size: 12.5px;
+  }
+
+  @media (max-width: 1024px) {
+    #view-playground { grid-template-columns: 1fr; }
+    #view-sync { grid-template-columns: 1fr; }
+    .trace-split { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <div class="brand-mark">R</div>
+      <span class="brand-name">Rift Studio</span>
+      <span class="brand-tag">Served by Rift</span>
+    </div>
+
+    <nav class="tabs" role="tablist">
+      <button class="active" data-tab="playground" role="tab">Playground &amp; Proofs</button>
+      <button data-tab="trace" role="tab">Trace &amp; Replay</button>
+      <button data-tab="sync" role="tab">Live Sync</button>
+    </nav>
+
+    <div class="status-bar">
+      <div class="pill" id="sse-pill" title="Server-Sent Events stream from Rift sync broker">
+        <span class="dot" id="sse-dot"></span>
+        <span id="sse-label">connecting</span>
+      </div>
+      <div class="pill" id="rev-pill">rev #0</div>
+      <div class="pill" id="peers-pill">0 peers</div>
+      <button class="btn" id="btn-new-tab" title="Open a second tab to watch live sync">Open Tab</button>
+      <button class="btn ghost" id="btn-theme" title="Toggle light/dark theme">Theme</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- VIEW 1: PLAYGROUND & PROOFS -->
+    <section class="view active" id="view-playground">
+      <aside class="pane">
+        <div class="pane-head">
+          <span class="pane-title">Synced Docs</span>
+          <button class="btn" id="btn-new-doc">+ New</button>
+        </div>
+        <div class="scroll">
+          <div class="doc-list" id="doc-list"></div>
+        </div>
+      </aside>
+
+      <div class="pane">
+        <div class="pane-head">
+          <input class="editor-title-input" id="doc-title" placeholder="Document title" />
+          <span class="mono" id="sync-note" style="font-size:11px;color:var(--subtle)">synced</span>
+          <button class="btn" id="btn-fmt">Format</button>
+          <button class="btn" id="btn-check">Check &amp; Prove</button>
+          <button class="btn primary" id="btn-run">Run &amp; Record</button>
+        </div>
+        <div class="editor-wrap">
+          <div class="gutter" id="gutter"></div>
+          <textarea id="code-editor" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+        </div>
+      </div>
+
+      <aside class="pane">
+        <div class="pane-head">
+          <span class="pane-title">Proofs &amp; Output</span>
+          <span class="mono" id="check-ms" style="font-size:11px;color:var(--subtle)">—</span>
+        </div>
+        <div class="metrics-grid">
+          <div class="metric"><div class="metric-label">Errors</div><div class="metric-val" id="m-errors">0</div></div>
+          <div class="metric"><div class="metric-label">Proved</div><div class="metric-val ok" id="m-proved">0</div></div>
+          <div class="metric"><div class="metric-label">Open</div><div class="metric-val warn" id="m-open">0</div></div>
+          <div class="metric"><div class="metric-label">Fail</div><div class="metric-val err" id="m-fail">0</div></div>
+        </div>
+        <div class="scroll">
+          <div class="section" id="sec-diags" style="display:none">
+            <div class="section-head"><span class="pane-title">Diagnostics</span></div>
+            <div id="diags-list"></div>
+          </div>
+
+          <div class="section">
+            <div class="section-head">
+              <span class="pane-title">Static Stop Proofs (rift stops)</span>
+              <span class="mono" id="laws-summary" style="font-size:11px;color:var(--subtle)"></span>
+            </div>
+            <div id="stops-list"><div class="empty-state">Click <strong>Check &amp; Prove</strong> (or press Cmd/Ctrl+Enter).</div></div>
+          </div>
+
+          <div class="section" id="sec-laws" style="display:none">
+            <div class="section-head"><span class="pane-title">Law Verdicts</span></div>
+            <div id="laws-list"></div>
+          </div>
+
+          <div class="section">
+            <div class="section-head">
+              <span class="pane-title">Run Output</span>
+              <button class="btn ghost" id="btn-jump-trace" style="display:none;padding:2px 7px;font-size:11px"></button>
+            </div>
+            <pre class="out-box" id="run-output">Not run yet.</pre>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- VIEW 2: TRACE & REPLAY -->
+    <section class="view" id="view-trace">
+      <div class="trace-toolbar">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <button class="btn primary" id="btn-record-now">Record Active Doc</button>
+          <span class="mono" id="trace-meta" style="font-size:11.5px;color:var(--muted)">No trace loaded</span>
+        </div>
+        <div class="filter-group" id="trace-filters">
+          <button class="chip active" data-kind="all">all</button>
+          <button class="chip" data-kind="effect">effect</button>
+          <button class="chip" data-kind="spawn">spawn</button>
+          <button class="chip" data-kind="wait">wait</button>
+          <button class="chip" data-kind="send">send</button>
+          <button class="chip" data-kind="receive">receive</button>
+          <button class="chip" data-kind="return">return</button>
+        </div>
+        <input class="field mono" id="trace-search" placeholder="Filter events..." style="width:190px;padding:4px 9px;font-size:11.5px" />
+      </div>
+      <div class="scrubber">
+        <button class="btn" id="btn-prev-ev">Prev</button>
+        <button class="btn" id="btn-play-ev">Play</button>
+        <button class="btn" id="btn-next-ev">Next</button>
+        <input type="range" id="trace-range" min="0" max="0" value="0" />
+        <span class="mono" id="trace-pos" style="font-size:11.5px;color:var(--muted);min-width:74px;text-align:right">0 / 0</span>
+      </div>
+      <div class="trace-split">
+        <div class="scroll" style="border-right:1px solid var(--border)">
+          <table class="trace-table">
+            <thead>
+              <tr>
+                <th style="width:52px">Seq</th>
+                <th style="width:76px">Task</th>
+                <th style="width:140px">Function</th>
+                <th style="width:82px">Kind</th>
+                <th>Event Detail</th>
+                <th style="width:62px">Line</th>
+              </tr>
+            </thead>
+            <tbody id="trace-tbody">
+              <tr><td colspan="6" class="empty-state">Run a program with <strong>Run &amp; Record</strong> (try <em>Channels &amp; Tasks</em>) to inspect its deterministic trace.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pane" style="border-right:0">
+          <div class="pane-head"><span class="pane-title">Event Inspector</span></div>
+          <div class="scroll" style="padding:12px" id="trace-detail">
+            <div class="empty-state">Select any event to inspect its arguments, result, and source line.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VIEW 3: LIVE SYNC (PYLON PROTOTYPE) -->
+    <section class="view" id="view-sync">
+      <div class="pane">
+        <div class="pane-head">
+          <span class="pane-title">Reactive Sync Collection (Actor + WAL + SSE)</span>
+          <div style="display:flex;gap:6px;align-items:center">
+            <div class="filter-group" id="sync-filters">
+              <button class="chip active" data-status="all">all</button>
+              <button class="chip" data-status="todo">todo</button>
+              <button class="chip" data-status="doing">doing</button>
+              <button class="chip" data-status="done">done</button>
+            </div>
+            <button class="btn" id="btn-burst" title="Send 10 concurrent mutations at once">Burst &times;10</button>
+          </div>
+        </div>
+        <form class="sync-form" id="sync-form">
+          <input class="field" id="item-title" placeholder="Add a synced item (broadcasts instantly to all tabs)..." required />
+          <input class="field" id="item-owner" placeholder="Owner" value="agent" />
+          <select class="field" id="item-status">
+            <option value="todo">todo</option>
+            <option value="doing">doing</option>
+            <option value="done">done</option>
+          </select>
+          <button class="btn primary" type="submit">Add</button>
+        </form>
+        <div class="scroll" id="sync-items"></div>
+      </div>
+
+      <aside class="pane">
+        <div class="pane-head">
+          <span class="pane-title">SSE Wire Log</span>
+          <button class="btn ghost" id="btn-reconnect" style="padding:2px 8px;font-size:11px">Reconnect</button>
+        </div>
+        <div class="scroll" id="wire-log">
+          <div class="empty-state">Waiting for live SSE frames from Rift...</div>
+        </div>
+      </aside>
+    </section>
+  </main>
+</div>
+
+<script>
+(() => {
+  const state = {
+    rev: 0,
+    subscribers: 0,
+    docs: new Map(),
+    items: new Map(),
+    history: [],
+    activeDocId: null,
+    dirtyTimer: null,
+    highlightLine: null,
+    stopsByLine: new Map(),
+    traceEvents: [],
+    traceSource: "",
+    traceFilter: "all",
+    traceSearch: "",
+    traceIndex: 0,
+    playTimer: null,
+    itemFilter: "all",
+    es: null
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function flashRev(rev) {
+    state.rev = Math.max(state.rev, rev || 0);
+    const pill = $("rev-pill");
+    pill.textContent = "rev #" + state.rev;
+    pill.classList.add("flash");
+    setTimeout(() => pill.classList.remove("flash"), 360);
+  }
+
+  function setPeers(n) {
+    state.subscribers = n;
+    $("peers-pill").textContent = n + (n === 1 ? " peer" : " peers");
+  }
+
+  // Tabs
+  document.querySelectorAll("nav.tabs button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("nav.tabs button").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll("section.view").forEach((v) => v.classList.remove("active"));
+      btn.classList.add("active");
+      $("view-" + btn.dataset.tab).classList.add("active");
+    });
+  });
+
+  // Theme
+  const savedTheme = localStorage.getItem("rift-studio-theme");
+  if (savedTheme === "dark") document.documentElement.dataset.theme = "dark";
+  $("btn-theme").addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "" : "dark";
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("rift-studio-theme", next);
+  });
+  $("btn-new-tab").addEventListener("click", () => window.open(window.location.href, "_blank"));
+
+  // Gutter rendering
+  function renderGutter() {
+    const code = $("code-editor").value;
+    const lines = code.split("\n").length;
+    let html = "";
+    for (let i = 1; i <= lines; i++) {
+      const st = state.stopsByLine.get(i);
+      const cls = st ? st.verdict : "empty";
+      const tip = st ? `${st.verdict.toUpperCase()} (${st.kind})${st.condition ? " — needs: " + st.condition : ""}` : "";
+      const hi = state.highlightLine === i ? " hi" : "";
+      html += `<div class="gutter-row${hi}" title="${esc(tip)}"><span class="gdot ${cls}"></span><span>${i}</span></div>`;
+    }
+    $("gutter").innerHTML = html;
+  }
+  $("code-editor").addEventListener("scroll", () => {
+    $("gutter").scrollTop = $("code-editor").scrollTop;
+  });
+
+  function jumpToLine(line) {
+    state.highlightLine = line;
+    renderGutter();
+    const ta = $("code-editor");
+    const lines = ta.value.split("\n");
+    let offset = 0;
+    for (let i = 0; i < Math.min(line - 1, lines.length); i++) offset += lines[i].length + 1;
+    ta.focus();
+    ta.setSelectionRange(offset, offset + (lines[line - 1] || "").length);
+    ta.scrollTop = Math.max(0, (line - 6) * 20.625);
+    $("gutter").scrollTop = ta.scrollTop;
+  }
+
+  // Docs rendering
+  function renderDocs() {
+    const list = $("doc-list");
+    const docs = Array.from(state.docs.values());
+    if (!state.activeDocId && docs.length > 0) {
+      selectDoc(docs[0].id, false);
+    }
+    list.innerHTML = docs.map((d) => `
+      <button class="doc-item ${d.id === state.activeDocId ? "active" : ""}" data-id="${esc(d.id)}">
+        <div style="min-width:0">
+          <div class="doc-item-title">${esc(d.title)}</div>
+          <div class="doc-item-meta">${esc(d.id)} &middot; r${d.rev}</div>
+        </div>
+      </button>
+    `).join("");
+    list.querySelectorAll(".doc-item").forEach((el) => {
+      el.addEventListener("click", () => selectDoc(el.dataset.id, true));
+    });
+  }
+
+  function selectDoc(id, autoCheck) {
+    const d = state.docs.get(id);
+    if (!d) return;
+    state.activeDocId = id;
+    state.highlightLine = null;
+    state.stopsByLine.clear();
+    $("doc-title").value = d.title;
+    $("code-editor").value = d.code;
+    $("sync-note").textContent = "r" + d.rev;
+    renderDocs();
+    renderGutter();
+    if (autoCheck) checkActiveDoc();
+  }
+
+  function scheduleDocSave() {
+    const id = state.activeDocId;
+    if (!id) return;
+    $("sync-note").textContent = "syncing...";
+    clearTimeout(state.dirtyTimer);
+    state.dirtyTimer = setTimeout(async () => {
+      const title = $("doc-title").value.trim() || id;
+      const code = $("code-editor").value;
+      const res = await fetch("/api/docs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, title, code })
+      });
+      if (res.ok) $("sync-note").textContent = "synced";
+    }, 350);
+  }
+
+  $("code-editor").addEventListener("input", () => {
+    renderGutter();
+    scheduleDocSave();
+  });
+  $("doc-title").addEventListener("input", scheduleDocSave);
+  $("code-editor").addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      if (e.shiftKey) runActiveDoc();
+      else checkActiveDoc();
+    }
+  });
+
+  $("btn-new-doc").addEventListener("click", async () => {
+    const id = "doc-" + (Date.now() % 100000);
+    const code = `module scratch\n\nfunction double(x: I64) -> I64\nrequires x >= -1000 && x <= 1000\nexample double(21) == 42\n{\n  return x + x\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  print("double(21) = " + text_of_int(double(21)))\n}\n`;
+    await fetch("/api/docs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, title: "Untitled " + id, code })
+    });
+    setTimeout(() => selectDoc(id, true), 60);
+  });
+
+  // Check & Prove
+  async function checkActiveDoc() {
+    const code = $("code-editor").value;
+    $("btn-check").disabled = true;
+    try {
+      const res = await fetch("/api/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code })
+      });
+      const data = await res.json();
+      renderCheckResult(data);
+    } finally {
+      $("btn-check").disabled = false;
+    }
+  }
+
+  function renderCheckResult(data) {
+    const chk = data.check || {};
+    const stp = data.stops || {};
+    const counts = stp.counts || chk.stops || { proved: 0, open: 0, fail: 0 };
+    $("m-errors").textContent = chk.errors ?? 0;
+    $("m-errors").className = "metric-val " + ((chk.errors || 0) > 0 ? "err" : "ok");
+    $("m-proved").textContent = counts.proved ?? 0;
+    $("m-open").textContent = counts.open ?? 0;
+    $("m-fail").textContent = counts.fail ?? 0;
+    const ms = chk.elapsed_ms != null ? `${Number(chk.elapsed_ms).toFixed(1)} ms` : `${data.elapsed_ms ?? 0} ms`;
+    $("check-ms").textContent = ms;
+
+    const ex = chk.examples || { run: 0, failed: 0 };
+    const lw = chk.laws || { run: 0, failed: 0 };
+    $("laws-summary").textContent = `${ex.run - ex.failed}/${ex.run} ex · ${lw.run - lw.failed}/${lw.run} laws`;
+
+    // Diagnostics
+    const diags = chk.diagnostics || [];
+    $("sec-diags").style.display = diags.length ? "block" : "none";
+    $("diags-list").innerHTML = diags.map((d) => {
+      const line = d.at?.line || 1;
+      return `<div class="card" data-line="${line}">
+        <div class="card-top">
+          <span class="badge ${d.severity === "error" ? "err" : "open"}">${esc(d.code)}</span>
+          <span class="mono" style="font-size:11px;color:var(--subtle)">line ${line}:${d.at?.col || 1}</span>
+        </div>
+        <div style="margin-top:5px;font-size:12px">${esc(d.message)}</div>
+      </div>`;
+    }).join("");
+
+    // Stops
+    state.stopsByLine.clear();
+    const sites = stp.sites || [];
+    const rank = { fail: 3, open: 2, proved: 1 };
+    for (const s of sites) {
+      const prev = state.stopsByLine.get(s.line);
+      if (!prev || (rank[s.verdict] || 0) > (rank[prev.verdict] || 0)) {
+        state.stopsByLine.set(s.line, s);
+      }
+    }
+    renderGutter();
+
+    if (!sites.length) {
+      $("stops-list").innerHTML = `<div class="empty-state">No stop sites reported.</div>`;
+    } else {
+      $("stops-list").innerHTML = sites.map((s) => `
+        <div class="card" data-line="${s.line}">
+          <div class="card-top">
+            <span class="mono" style="font-size:11.5px;font-weight:600">${esc(s.function)}:${s.line}</span>
+            <span class="badge ${esc(s.verdict)}">${esc(s.verdict)}</span>
+          </div>
+          <div class="mono" style="font-size:11px;color:var(--muted);margin-top:3px">${esc(s.kind)} &middot; ${esc(s.what)}</div>
+          ${s.condition ? `<div class="cond-chip">needs: ${esc(s.condition)}</div>` : ""}
+        </div>
+      `).join("");
+    }
+
+    // Laws
+    const verdicts = chk.law_verdicts || [];
+    $("sec-laws").style.display = verdicts.length ? "block" : "none";
+    $("laws-list").innerHTML = verdicts.map((v) => `
+      <div class="card">
+        <div class="card-top">
+          <span class="mono" style="font-size:11.5px">${esc(v.law)}</span>
+          <span class="badge ${esc(v.verdict)}">${esc(v.verdict)}</span>
+        </div>
+      </div>
+    `).join("");
+
+    document.querySelectorAll("#stops-list .card, #diags-list .card").forEach((c) => {
+      c.addEventListener("click", () => jumpToLine(Number(c.dataset.line || 1)));
+    });
+  }
+
+  // Run & Record
+  async function runActiveDoc() {
+    const code = $("code-editor").value;
+    $("btn-run").disabled = true;
+    $("btn-record-now").disabled = true;
+    $("run-output").textContent = "Running and recording trace...";
+    try {
+      const res = await fetch("/api/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code })
+      });
+      const data = await res.json();
+      let text = "";
+      if (data.stdout) text += data.stdout;
+      if (data.stderr) text += (text ? "\n--- stderr ---\n" : "") + data.stderr;
+      if (!text) text = `(exit status ${data.status}, no output)`;
+      $("run-output").textContent = text + `\n\n[exit ${data.status} · ${data.elapsed_ms} ms]`;
+
+      state.traceEvents = data.events || [];
+      state.traceSource = code;
+      state.traceIndex = 0;
+      const jump = $("btn-jump-trace");
+      if (state.traceEvents.length > 0) {
+        jump.style.display = "inline-flex";
+        jump.textContent = `Inspect ${state.traceEvents.length} trace events →`;
+      } else {
+        jump.style.display = "none";
+      }
+      renderTrace();
+    } finally {
+      $("btn-run").disabled = false;
+      $("btn-record-now").disabled = false;
+    }
+  }
+
+  $("btn-fmt").addEventListener("click", async () => {
+    const res = await fetch("/api/fmt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: $("code-editor").value })
+    });
+    const data = await res.json();
+    if (data.ok && typeof data.code === "string") {
+      $("code-editor").value = data.code;
+      renderGutter();
+      scheduleDocSave();
+    }
+  });
+  $("btn-check").addEventListener("click", checkActiveDoc);
+  $("btn-run").addEventListener("click", runActiveDoc);
+  $("btn-record-now").addEventListener("click", runActiveDoc);
+  $("btn-jump-trace").addEventListener("click", () => {
+    document.querySelector('nav.tabs button[data-tab="trace"]').click();
+  });
+
+  // Trace View
+  function filteredTrace() {
+    const q = state.traceSearch.trim().toLowerCase();
+    return state.traceEvents.filter((ev) => {
+      if (state.traceFilter !== "all" && ev.kind !== state.traceFilter) return false;
+      if (!q) return true;
+      return JSON.stringify(ev).toLowerCase().includes(q);
+    });
+  }
+
+  function eventSummary(ev) {
+    if (ev.kind === "effect") {
+      const a = ev.args ? JSON.stringify(ev.args) : "[]";
+      return `${ev.effect}(${a.slice(1, -1)}) → ${JSON.stringify(ev.result)}`;
+    }
+    if (ev.kind === "send" || ev.kind === "receive") {
+      return `ch#${ev.channel ?? "?"} ${ev.value !== undefined ? JSON.stringify(ev.value) : ""}`;
+    }
+    if (ev.kind === "spawn") return `spawn ${ev.child ?? ""} (${ev.child_fn ?? ""})`;
+    if (ev.kind === "wait") return `wait ${ev.target ?? ""} → ${JSON.stringify(ev.result ?? "")}`;
+    if (ev.kind === "return") return `return ${JSON.stringify(ev.result ?? "")}`;
+    if (ev.kind === "error") return ev.message || "error";
+    return JSON.stringify(ev);
+  }
+
+  function renderTrace() {
+    const list = filteredTrace();
+    const tbody = $("trace-tbody");
+    $("trace-meta").textContent = `${list.length} of ${state.traceEvents.length} events recorded`;
+    const range = $("trace-range");
+    range.max = Math.max(0, list.length - 1);
+    if (state.traceIndex >= list.length) state.traceIndex = Math.max(0, list.length - 1);
+    range.value = state.traceIndex;
+    $("trace-pos").textContent = list.length ? `${state.traceIndex + 1} / ${list.length}` : "0 / 0";
+
+    if (!list.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-state">No matching trace events.</td></tr>`;
+      $("trace-detail").innerHTML = `<div class="empty-state">No event selected.</div>`;
+      return;
+    }
+
+    tbody.innerHTML = list.map((ev, idx) => {
+      const taskLabel = ev.task === "" ? "main" : ("t:" + ev.task);
+      const line = ev.at?.line ?? "—";
+      const kindCls = ev.kind === "error" ? "err" : (ev.kind === "effect" ? "info" : (ev.kind === "send" || ev.kind === "receive" ? "proved" : "open"));
+      return `<tr class="${idx === state.traceIndex ? "selected" : ""}" data-idx="${idx}">
+        <td>#${ev.seq}</td>
+        <td><span class="badge ${ev.task === "" ? "info" : "proved"}">${esc(taskLabel)}</span></td>
+        <td>${esc(ev.fn || "")}</td>
+        <td><span class="badge ${kindCls}">${esc(ev.kind)}</span></td>
+        <td style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(eventSummary(ev))}</td>
+        <td>${esc(line)}</td>
+      </tr>`;
+    }).join("");
+
+    tbody.querySelectorAll("tr").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        state.traceIndex = Number(tr.dataset.idx);
+        renderTrace();
+      });
+    });
+
+    const cur = list[state.traceIndex];
+    const srcLines = state.traceSource.split("\n");
+    const ln = cur.at?.line;
+    const snippet = ln && srcLines[ln - 1] !== undefined
+      ? `<div style="margin-top:12px"><div class="pane-title" style="margin-bottom:6px">Source Line ${ln}</div><pre class="out-box">${esc(String(ln).padStart(3, " "))} | ${esc(srcLines[ln - 1])}</pre></div>`
+      : "";
+    $("trace-detail").innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+        <span class="mono" style="font-weight:600">Event #${cur.seq}</span>
+        <span class="badge info">${esc(cur.kind)}</span>
+      </div>
+      <div class="mono" style="font-size:11.5px;color:var(--muted);margin-bottom:10px">
+        task: <strong>${esc(cur.task === "" ? "main" : cur.task)}</strong> &middot; fn: <strong>${esc(cur.fn || "")}</strong>
+      </div>
+      <div class="pane-title" style="margin-bottom:6px">Event Payload</div>
+      <pre class="out-box" style="max-height:260px">${esc(JSON.stringify(cur, null, 2))}</pre>
+      ${snippet}
+    `;
+  }
+
+  document.querySelectorAll("#trace-filters .chip").forEach((c) => {
+    c.addEventListener("click", () => {
+      document.querySelectorAll("#trace-filters .chip").forEach((x) => x.classList.remove("active"));
+      c.classList.add("active");
+      state.traceFilter = c.dataset.kind;
+      state.traceIndex = 0;
+      renderTrace();
+    });
+  });
+  $("trace-search").addEventListener("input", (e) => {
+    state.traceSearch = e.target.value;
+    state.traceIndex = 0;
+    renderTrace();
+  });
+  $("trace-range").addEventListener("input", (e) => {
+    state.traceIndex = Number(e.target.value);
+    renderTrace();
+  });
+  $("btn-prev-ev").addEventListener("click", () => {
+    state.traceIndex = Math.max(0, state.traceIndex - 1);
+    renderTrace();
+  });
+  $("btn-next-ev").addEventListener("click", () => {
+    const list = filteredTrace();
+    state.traceIndex = Math.min(Math.max(0, list.length - 1), state.traceIndex + 1);
+    renderTrace();
+  });
+  $("btn-play-ev").addEventListener("click", () => {
+    if (state.playTimer) {
+      clearInterval(state.playTimer);
+      state.playTimer = null;
+      $("btn-play-ev").textContent = "Play";
+      return;
+    }
+    $("btn-play-ev").textContent = "Pause";
+    state.playTimer = setInterval(() => {
+      const list = filteredTrace();
+      if (!list.length || state.traceIndex >= list.length - 1) {
+        clearInterval(state.playTimer);
+        state.playTimer = null;
+        $("btn-play-ev").textContent = "Play";
+        return;
+      }
+      state.traceIndex += 1;
+      renderTrace();
+    }, 280);
+  });
+
+  // Live Sync View
+  const nextStatus = { todo: "doing", doing: "done", done: "todo" };
+  function renderItems() {
+    const container = $("sync-items");
+    const items = Array.from(state.items.values())
+      .filter((it) => state.itemFilter === "all" || it.status === state.itemFilter)
+      .sort((a, b) => b.rev - a.rev);
+    if (!items.length) {
+      container.innerHTML = `<div class="empty-state">No items in this view.</div>`;
+      return;
+    }
+    container.innerHTML = items.map((it) => `
+      <div class="sync-row">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0">
+          <button class="badge ${esc(it.status)}" data-cycle="${esc(it.id)}" style="cursor:pointer" title="Click to cycle status">${esc(it.status)}</button>
+          <div style="min-width:0">
+            <div style="font-weight:500">${esc(it.title)}</div>
+            <div class="mono" style="font-size:10.5px;color:var(--subtle)">${esc(it.id)} &middot; owner: ${esc(it.owner)} &middot; r${it.rev}</div>
+          </div>
+        </div>
+        <button class="btn ghost" data-del="${esc(it.id)}" style="padding:3px 8px;font-size:11px">Delete</button>
+      </div>
+    `).join("");
+
+    container.querySelectorAll("[data-cycle]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const it = state.items.get(btn.dataset.cycle);
+        if (!it) return;
+        await fetch("/api/items", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: it.id,
+            title: it.title,
+            status: nextStatus[it.status] || "todo",
+            owner: it.owner
+          })
+        });
+      });
+    });
+    container.querySelectorAll("[data-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await fetch("/api/items/" + encodeURIComponent(btn.dataset.del), { method: "DELETE" });
+      });
+    });
+  }
+
+  function renderWireLog() {
+    const log = $("wire-log");
+    if (!state.history.length) {
+      log.innerHTML = `<div class="empty-state">Connected. Mutate a doc or item to watch live SSE deltas stream in.</div>`;
+      return;
+    }
+    log.innerHTML = state.history.slice(-80).reverse().map((ev) => `
+      <div class="wire-entry">
+        <div style="display:flex;justify-content:space-between;gap:8px">
+          <span style="font-weight:600">rev #${ev.rev}</span>
+          <span class="badge info">${esc(ev.kind)}</span>
+        </div>
+        <div style="color:var(--muted);margin-top:3px">${esc(ev.summary)}</div>
+      </div>
+    `).join("");
+  }
+
+  document.querySelectorAll("#sync-filters .chip").forEach((c) => {
+    c.addEventListener("click", () => {
+      document.querySelectorAll("#sync-filters .chip").forEach((x) => x.classList.remove("active"));
+      c.classList.add("active");
+      state.itemFilter = c.dataset.status;
+      renderItems();
+    });
+  });
+
+  $("sync-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("item-title").value.trim();
+    if (!title) return;
+    const owner = $("item-owner").value.trim() || "agent";
+    const status = $("item-status").value;
+    $("item-title").value = "";
+    await fetch("/api/items", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title, owner, status })
+    });
+  });
+
+  $("btn-burst").addEventListener("click", async () => {
+    const tag = Date.now() % 10000;
+    const calls = [];
+    for (let i = 1; i <= 10; i++) {
+      calls.push(fetch("/api/items", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: `burst-${tag}-${i}`,
+          title: `Concurrent write #${i} (batch ${tag})`,
+          status: i % 3 === 0 ? "done" : (i % 2 === 0 ? "doing" : "todo"),
+          owner: "burst"
+        })
+      }));
+    }
+    await Promise.all(calls);
+  });
+
+  // SSE Connection
+  function connectSSE(sinceRev) {
+    if (state.es) state.es.close();
+    const url = sinceRev ? `/events?since=${sinceRev}` : "/events";
+    const es = new EventSource(url);
+    state.es = es;
+    $("sse-dot").className = "dot";
+    $("sse-label").textContent = "connecting";
+
+    es.onopen = () => {
+      $("sse-dot").className = "dot live";
+      $("sse-label").textContent = "live sse";
+    };
+    es.onerror = () => {
+      $("sse-dot").className = "dot err";
+      $("sse-label").textContent = "reconnecting";
+    };
+
+    es.addEventListener("snapshot", (e) => {
+      const snap = JSON.parse(e.data);
+      const firstLoad = state.docs.size === 0;
+      state.docs.clear();
+      (snap.docs || []).forEach((d) => state.docs.set(d.id, d));
+      state.items.clear();
+      (snap.items || []).forEach((it) => state.items.set(it.id, it));
+      state.history = snap.history || [];
+      flashRev(snap.rev);
+      setPeers(snap.subscribers || 1);
+      renderDocs();
+      renderItems();
+      renderWireLog();
+      if (firstLoad && state.activeDocId) checkActiveDoc();
+    });
+
+    es.addEventListener("delta", (e) => {
+      const d = JSON.parse(e.data);
+      flashRev(d.rev);
+      state.history.push({ rev: d.rev, kind: d.kind, key: d.key, summary: d.summary, at_ms: d.at_ms });
+      if (d.kind === "doc.upsert" && d.doc) {
+        state.docs.set(d.doc.id, d.doc);
+        if (d.doc.id === state.activeDocId && document.activeElement !== $("code-editor")) {
+          $("doc-title").value = d.doc.title;
+          $("code-editor").value = d.doc.code;
+          renderGutter();
+        }
+        if (d.doc.id === state.activeDocId) $("sync-note").textContent = "r" + d.doc.rev;
+        renderDocs();
+      } else if (d.kind === "doc.delete") {
+        state.docs.delete(d.key);
+        if (state.activeDocId === d.key) state.activeDocId = null;
+        renderDocs();
+      } else if (d.kind === "item.upsert" && d.item) {
+        state.items.set(d.item.id, d.item);
+        renderItems();
+      } else if (d.kind === "item.delete") {
+        state.items.delete(d.key);
+        renderItems();
+      }
+      renderWireLog();
+    });
+
+    es.addEventListener("peers", (e) => {
+      const p = JSON.parse(e.data);
+      setPeers(p.subscribers || 0);
+    });
+  }
+
+  $("btn-reconnect").addEventListener("click", () => connectSSE(state.rev));
+  connectSSE(0);
+})();
+</script>
+</body>
+</html>

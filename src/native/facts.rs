@@ -425,6 +425,11 @@ pub struct Make {
     pub kind: u8,
     pub test_kind: bool,
     pub test_unique: bool,
+    /// Whether the way in may call `rt_list_ready` to copy a shared list (true for a
+    /// push and for an indexed write whose index is live at the start of the body or
+    /// constant; false for a computed index, where a shared list goes straight to the
+    /// second copy with no call and no early allocation, plan 111).
+    pub can_ready: bool,
     pub extra: u8,
     /// The index operand of the instruction that needs the fact, when it has one: the
     /// way in copies or allocates nothing unless that index is inside the list, since
@@ -459,6 +464,7 @@ struct Wanted {
     slot: u32,
     kind: u8,
     unique: bool,
+    can_ready: bool,
     extra: u8,
     /// The index in the body's block of the instruction that needs the fact.
     inst: usize,
@@ -718,6 +724,7 @@ impl Facts {
                         kind: w.kind,
                         test_kind: f.is_none_or(|f| f.kind != Some(w.kind)),
                         test_unique: w.unique && f.is_none_or(|f| !f.unique),
+                        can_ready: w.can_ready,
                         extra: w.extra,
                         index: w.index,
                         steps: w.steps,
@@ -922,7 +929,8 @@ fn wanted(
                         at,
                         slot,
                         kind,
-                        unique: writes && o.index.is_none_or(readable),
+                        unique: writes,
+                        can_ready: !writes || o.index.is_none_or(readable),
                         extra: (o.access == Access::Push) as u8,
                         inst: k,
                         index: o.index.filter(|&i| readable(i)),
@@ -1588,8 +1596,8 @@ pub(super) mod tests {
 }
 ";
         assert_eq!(made(again, "f"), [format!("k{values}u+")]);
-        // The index of the set is computed in the body, so the way in cannot tell
-        // whether the set would stop before it copies: only the kind is made.
+        // The index of the set is computed in the body, so the way in tests the kind and
+        // one reference without calling `rt_list_ready` (`can_ready == false`, plan 111).
         let computed = "function f(xs0: List<I64>) -> List<I64> {
   var xs = xs0
   var i = 0
@@ -1600,11 +1608,35 @@ pub(super) mod tests {
   return xs
 }
 ";
-        assert_eq!(made(computed, "f"), [format!("k{ints}")]);
+        assert_eq!(made(computed, "f"), [format!("k{ints}u")]);
+        let computed_facts = {
+            let (ws, _) =
+                Workspace::build(vec![("t.rift".into(), format!("module t\n{computed}"))], 1);
+            let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+            facts_of(f, false)
+        };
+        assert!(
+            computed_facts
+                .entries()
+                .flat_map(|e| &e.makes)
+                .all(|m| !m.can_ready)
+        );
         // A constant index and one that is live where the body starts can be read on
-        // the way in.
+        // the way in (`can_ready == true`).
         let constant = computed.replace("i + 1, 7", "2, 7");
         assert_eq!(made(&constant, "f"), [format!("k{ints}u")]);
+        let constant_facts = {
+            let (ws, _) =
+                Workspace::build(vec![("t.rift".into(), format!("module t\n{constant}"))], 1);
+            let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+            facts_of(f, false)
+        };
+        assert!(
+            constant_facts
+                .entries()
+                .flat_map(|e| &e.makes)
+                .all(|m| m.can_ready)
+        );
     }
 
     #[test]

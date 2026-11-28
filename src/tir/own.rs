@@ -388,6 +388,7 @@ fn replace_take(op: &mut Op, v: Val, copy: Val) {
         Op::ListSet { list, value, .. } | Op::ListPush { list, value } => {
             [list, value].into_iter().find(|a| **a == v)
         }
+        Op::BytesPush { bytes, .. } => Some(bytes).filter(|a| **a == v),
         Op::MapTakeAt { default, .. } => Some(default),
         Op::MapPutAt { map, key, value } => [map, key, value].into_iter().find(|a| **a == v),
         _ => None,

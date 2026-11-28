@@ -690,3 +690,211 @@ fn the_analysis_gives_the_known_rates_of_a_made_up_results_file() {
         "a task of another group is in the neutral group"
     );
 }
+
+fn serve_mock_openai(
+    responses: Vec<String>,
+) -> (std::net::SocketAddr, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        let mut bodies = Vec::new();
+        for reply in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut content_len = None;
+            let mut head_end = None;
+            loop {
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if head_end.is_none()
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    head_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse::<usize>().ok();
+                        }
+                    }
+                }
+                if let (Some(end), Some(len)) = (head_end, content_len)
+                    && buf.len() >= end + len
+                {
+                    break;
+                }
+            }
+            let body = head_end
+                .map(|end| String::from_utf8_lossy(&buf[end..]).into_owned())
+                .unwrap_or_default();
+            bodies.push(body);
+            let http = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            stream.write_all(http.as_bytes()).unwrap();
+        }
+        bodies
+    });
+    (addr, handle)
+}
+
+#[test]
+fn openai_agent_solves_a_task_with_tools_and_supports_rift_mcp() {
+    if !have("python3") {
+        return;
+    }
+    let tmp = OutsideDir::new("openai_agent");
+    let solution = std::fs::read_to_string(
+        root().join("bench/tasks/fix-room-free-slots/solution/rift/availability.rift"),
+    )
+    .unwrap();
+    let write_args = rift::json::Json::Object(vec![
+        (
+            "path".into(),
+            rift::json::Json::Str("availability.rift".into()),
+        ),
+        ("content".into(), rift::json::Json::Str(solution)),
+    ])
+    .to_string();
+    let write_args_str = rift::json::Json::Str(write_args).to_string();
+
+    // 1. CLI mode: list_files -> write_file + run_command("rift check .") -> done.
+    let cli_replies = vec![
+        r#"{"id":"m1","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"list_files","arguments":"{}"}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}"#.to_string(),
+        format!(
+            r#"{{"id":"m2","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c2","type":"function","function":{{"name":"write_file","arguments":{write_args_str}}}}},{{"id":"c3","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"rift check .\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":120,"completion_tokens":50}}}}"#
+        ),
+        r#"{"id":"m3","choices":[{"message":{"role":"assistant","content":"Fixed and verified."}}],"usage":{"prompt_tokens":80,"completion_tokens":20}}"#.to_string(),
+    ];
+    let (addr, server) = serve_mock_openai(cli_replies);
+    let out_file = tmp.join("openai.jsonl");
+    let transcripts = tmp.join("transcripts");
+    let out = harness(
+        &tmp.0,
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--task",
+            "fix-room-free-slots",
+            "--langs",
+            "rift",
+            "--agent",
+            "openai",
+            "--model",
+            "mock-open-7b",
+            "--api-base",
+            &format!("http://{addr}/v1"),
+            "--price-in",
+            "0.5",
+            "--price-out",
+            "1.5",
+            "--out",
+            out_file.to_str().unwrap(),
+            "--transcripts",
+            transcripts.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let reqs = server.join().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs[1].contains("availability.rift"), "{}", reqs[1]);
+    assert!(reqs[2].contains("0 error(s)"), "{}", reqs[2]);
+
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(flag(&rows[0], "pass"));
+    assert!(flag(&rows[0], "counted"));
+    assert!(flag(&rows[0], "env_ok"));
+    assert_eq!(word(&rows[0], "agent"), "openai");
+    assert_eq!(whole(&rows[0], "turns"), 3);
+    assert_eq!(whole(&rows[0], "tokens_in"), 300);
+    assert_eq!(whole(&rows[0], "tokens_out"), 90);
+    assert!(number(&rows[0], "cost_usd") > 0.0);
+
+    // Analysis reads the `--agent openai` results file cleanly.
+    let analysis = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args([
+            "run",
+            "bench/analysis",
+            "--",
+            out_file.to_str().unwrap(),
+            "--agent",
+            "openai",
+        ])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(analysis.status.success(), "{}", text(&analysis.stderr));
+    assert!(text(&analysis.stdout).contains("100.0%"));
+
+    // 2. Rift MCP mode: invokes live `rift_status` and `rift_diagnostics` over `rift mcp`.
+    let mcp_replies = vec![
+        format!(
+            r#"{{"id":"m1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"rift_status","arguments":"{{}}"}}}},{{"id":"c2","type":"function","function":{{"name":"write_file","arguments":{write_args_str}}}}}]}}}}],"usage":{{"prompt_tokens":110,"completion_tokens":40}}}}"#
+        ),
+        r#"{"id":"m2","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c3","type":"function","function":{"name":"rift_diagnostics","arguments":"{}"}}]}}],"usage":{"prompt_tokens":90,"completion_tokens":15}}"#.to_string(),
+        r#"{"id":"m3","choices":[{"message":{"role":"assistant","content":"Done via MCP."}}],"usage":{"prompt_tokens":70,"completion_tokens":10}}"#.to_string(),
+    ];
+    let (mcp_addr, mcp_server) = serve_mock_openai(mcp_replies);
+    let mcp_out = tmp.join("openai-mcp.jsonl");
+    let out = harness(
+        &tmp.0,
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--task",
+            "fix-room-free-slots",
+            "--langs",
+            "rift",
+            "--agent",
+            "openai",
+            "--model",
+            "mock-mcp-7b",
+            "--api-base",
+            &format!("http://{mcp_addr}/v1"),
+            "--rift-mcp",
+            "true",
+            "--out",
+            mcp_out.to_str().unwrap(),
+            "--transcripts",
+            transcripts.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let mcp_reqs = mcp_server.join().unwrap();
+    assert_eq!(mcp_reqs.len(), 3);
+    assert!(mcp_reqs[1].contains("snapshot"), "{}", mcp_reqs[1]);
+    assert!(mcp_reqs[2].contains("\\\"errors\\\":0"), "{}", mcp_reqs[2]);
+
+    let mcp_rows = results(&mcp_out);
+    assert_eq!(mcp_rows.len(), 1);
+    assert!(flag(&mcp_rows[0], "pass"));
+    assert!(flag(&mcp_rows[0], "counted"));
+    assert!(
+        field(&mcp_rows[0], "given")
+            .to_string()
+            .contains("\"mcp_servers\":[\"rift\"]")
+    );
+}

@@ -1,0 +1,111 @@
+# Rift Brief Agent Guide
+
+Compact reference for Rift (`rift guide` prints the full reference).
+
+## Commands
+- `rift check [PATH]` / `rift check --json [PATH]` — check types, effects, examples, laws, and stops.
+- `rift stops [PATH]` / `rift stops --format json [PATH]` — list potential runtime trap sites (`proved`, `open` with missing condition, `fails`).
+- `rift run [PATH] [--entry module.fn] [--record FILE] [--replay FILE] [-- ARG...]` — check and run.
+- `rift trace [PATH] --replay FILE [--format json|text] [--task ID] [--fn NAME] [--effect NAME] [--limit N]` — inspect recorded events.
+- `rift fix [DIR] [--dry-run] [--json]` — apply unambiguous compiler repairs.
+- `rift fmt [PATH]` — format `.rift` files.
+- `rift guide` — print the full language reference.
+
+## Files, Modules, and Layout
+- File starts with `module <lower_snake>`, optional `proved` line, then `import <module>` lines.
+- Every top-level definition (`type`, `function`, `law`) MUST start at column 0. Indent everything inside.
+- Qualified cross-module access: `other.item` (must `import other` first). `prelude` is always imported.
+- Multiline binary expressions: put the operator at the END of the line (`a +\n  b`), never at the start.
+
+## Types
+- Primitives: `I64` (default int literal), `I32`, `U8`, `U32`, `U64`, `F64`, `Bool`, `Text`, `Bytes`, `Unit` (`()`).
+- Built-in generics: `List<T>`, `Map<K, V>`, `Option<T>` (`Some(v)` / `None`), `Result<T, E>` (`Ok(v)` / `Err(e)`), `Task<T>`, `Channel<T>`.
+- Records (nominal):
+  ```rift
+  type Point = record {
+    x: I64
+    y: I64
+  }
+  const p = Point { x: 1, y: 2 }
+  const q = Point { ..p, x: 10 }   // functional update (in-place when unique)
+  ```
+- Tagged unions (exhaustive `match`):
+  ```rift
+  type Shape = union {
+    Empty
+    Circle(F64)
+    Rect(F64, F64)
+  }
+  const s = Shape.Rect(3.0, 4.0)
+  ```
+- Nominal wrappers: `type UserId = I64` → wrap `UserId(7)`, unwrap `id.value`.
+- Generic types: `type Box<T> = record { value: T }` → `Box<I64> { value: 1 }`.
+- Equality `==` / `!=` works on all values except functions and handles (`Task`, `Channel`, `Listener`, `Conn`). No implicit numeric conversions.
+
+## Functions, Generics, Closures, Effects, Contracts
+```rift
+function add(a: I64, b: I64) -> I64
+requires a >= 0 && b >= 0
+ensures result >= a
+example add(2, 3) == 5
+{
+  return a + b
+}
+```
+- **Explicit type arguments are REQUIRED on every generic call**: `list_push<I64>(xs, 1)`, `list_length<Text>(xs)`, `map_empty<Text, I64>()`, `map_get<Text, I64>(m, "k")`.
+- Empty list literals need a type annotation: `var out: List<I64> = []`.
+- Function values / closures: `fn(x: I64) -> Bool { return x > 0 }`; type is `fn(I64) -> Bool`.
+- Effects MUST be declared on functions that perform them: `effects { io, fs, net, clock, random, env, process }` or polymorphic `effects { ..f }`.
+- Laws: `law prop(x: I64) requires x >= 0 { return x + 1 > x }` (must return `Bool`, no effects).
+- Entry `main` takes no params and returns `Unit` or `Result<Unit, Text>`.
+
+## Statements, Control Flow, Match, `?`
+- Bindings: `const x = 1` (immutable), `var y = 0` (reassignable: `y = y + 1`). No `++`/`+=`.
+- `if cond { ... } else if cond2 { ... } else { ... }` — `if c { a } else { b }` is also an expression.
+- Loops: `while cond { ... }`, `for x in xs { ... }` (over `List<T>`), `break`, `continue`. For index loops use `for i in list_range(0, n) { ... }` or `while i < n`.
+- `match` (statement or expression, arms can be values or `{ ... }` blocks whose last line is the value):
+  ```rift
+  const n = match opt {
+    Some(v) => v
+    None => 0
+  }
+  ```
+- Error propagation `?` works on `Option<T>` and `Result<T, E>` (returns `None` or `Err(e)` early).
+- Arithmetic (`+`, `-`, `*`, `/`, `%`) is checked and traps on overflow or divide-by-zero. Bitwise: `&`, `|`, `^`, `~`, `<<`, `>>` (parenthesize mixed precedence).
+- Indexing: `list[i]`, `bytes[i]` (returns `U8`). Lists and maps are value types (in-place when unshared).
+
+## Tasks, Channels, Select
+- `const t = spawn f(a, b)` → `Task<R>`; `wait<R>(t)` returns `R`.
+- `const ch = channel<T>(cap)`; `send<T>(ch, v)`; `receive<T>(ch) -> Option<T>`; `close<T>(ch)`; `receive_within<T>(ch, ms) -> Result<Option<T>, Text>`.
+- `select { receive<T>(ch) as got => { ... } send<T>(ch, v) => { ... } after 100 => { ... } otherwise => { ... } }`.
+
+## Core Prelude Signatures
+- **IO / Env / Time / Random:**
+  `print(text: Text) -> Unit` `{io}`, `eprint(text: Text) -> Unit` `{io}`, `read_line() -> Option<Text>` `{io}`, `set_exit_status(status: I64) -> Unit` `{io}`, `program_args() -> List<Text>` `{env}`, `env_get(name: Text) -> Option<Text>` `{env}`, `now_ms() -> I64` `{clock}`, `sleep_ms(ms: I64) -> Unit` `{clock}`, `random_below(limit: I64) -> I64` `{random}`.
+- **Files / Process:**
+  `file_read(path: Text) -> Result<Text, Text>` `{fs}`, `file_write(path: Text, content: Text) -> Result<Unit, Text>` `{fs}`, `file_append(path: Text, content: Text) -> Result<Unit, Text>` `{fs}`, `file_read_bytes(path: Text) -> Result<Bytes, Text>` `{fs}`, `file_write_bytes(path: Text, content: Bytes) -> Result<Unit, Text>` `{fs}`, `file_exists(path: Text) -> Bool` `{fs}`, `file_remove(path: Text) -> Result<Unit, Text>` `{fs}`, `dir_list(path: Text) -> Result<List<Text>, Text>` `{fs}`, `dir_create(path: Text) -> Result<Unit, Text>` `{fs}`, `process_run(program: Text, args: List<Text>) -> Result<ProcessOutput, Text>` `{process}`.
+- **Numbers:**
+  `int_min(a: I64, b: I64) -> I64`, `int_max(a: I64, b: I64) -> I64`, `int_abs(a: I64) -> I64`, `int_add_checked(a: I64, b: I64) -> Option<I64>` (and `sub`/`mul`/`div`/`rem`), `int_of_u8(v: U8) -> I64`, `int_of_i32(v: I32) -> I64`, `int_of_u32(v: U32) -> I64`, `u8_wrap(v: I64) -> U8`, `i32_wrap(v: I64) -> I32`, `u32_wrap(v: I64) -> U32`, `u64_bits(v: I64) -> U64`, `int_bits(v: U64) -> I64`, `f64_sqrt(v: F64) -> F64`, `f64_of_int(v: I64) -> F64`, `int_of_f64(v: F64) -> I64`, `text_of_int(v: I64) -> Text`, `int_of_text(t: Text) -> Option<I64>`, `text_of_f64(v: F64) -> Text`, `text_of_f64_fixed(v: F64, decimals: I64) -> Text`, `f64_of_text(t: Text) -> Option<F64>`.
+- **Text (`a + b` concatenates):**
+  `text_length(t: Text) -> I64`, `text_slice(t: Text, start: I64, end: I64) -> Text`, `text_contains(t: Text, part: Text) -> Bool`, `text_find(t: Text, part: Text) -> Option<I64>`, `text_find_from(t: Text, part: Text, from: I64) -> Option<I64>`, `text_starts_with(t: Text, prefix: Text) -> Bool`, `text_ends_with(t: Text, suffix: Text) -> Bool`, `text_split(t: Text, sep: Text) -> List<Text>`, `text_join(parts: List<Text>, sep: Text) -> Text`, `text_trim(t: Text) -> Text`, `text_trim_set(t: Text, set: Text) -> Text`, `text_replace(t: Text, from: Text, to: Text) -> Text`, `text_lower(t: Text) -> Text`, `text_upper(t: Text) -> Text`, `text_chars(t: Text) -> List<Text>`, `text_codes(t: Text) -> List<I64>`, `text_of_codes(codes: List<I64>) -> Text`.
+- **Lists (`<T>` required on calls):**
+  `list_length<T>(items: List<T>) -> I64`, `list_push<T>(items: List<T>, item: T) -> List<T>`, `list_set<T>(items: List<T>, index: I64, item: T) -> List<T>`, `list_update<T>(items: List<T>, index: I64, f: fn(T) -> T) -> List<T>`, `list_slice<T>(items: List<T>, start: I64, end: I64) -> List<T>`, `list_concat<T>(a: List<T>, b: List<T>) -> List<T>`, `list_sort<T>(items: List<T>) -> List<T>`, `list_sort_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> List<T>`, `list_sort_by_keys<T, K>(items: List<T>, keys: List<K>) -> List<T>`, `list_contains<T>(items: List<T>, item: T) -> Bool`, `list_index_of<T>(items: List<T>, item: T) -> Option<I64>`, `list_index_by<T>(items: List<T>, test: fn(T) -> Bool) -> Option<I64>`, `list_reverse<T>(items: List<T>) -> List<T>`, `list_insert<T>(items: List<T>, index: I64, item: T) -> List<T>`, `list_remove<T>(items: List<T>, index: I64) -> List<T>`, `list_range(start: I64, end: I64) -> List<I64>`, `list_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U>`, `list_filter<T>(items: List<T>, keep: fn(T) -> Bool) -> List<T>`, `list_fold<T, A>(items: List<T>, init: A, f: fn(A, T) -> A) -> A`, `list_any<T>(items: List<T>, test: fn(T) -> Bool) -> Bool`, `list_all<T>(items: List<T>, test: fn(T) -> Bool) -> Bool`, `list_find<T>(items: List<T>, test: fn(T) -> Bool) -> Option<T>`, `list_min_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> Option<T>`, `list_max_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> Option<T>`.
+- **Maps (`<K, V>` required on calls; preserves insertion order):**
+  `map_empty<K, V>() -> Map<K, V>`, `map_size<K, V>(m: Map<K, V>) -> I64`, `map_get<K, V>(m: Map<K, V>, k: K) -> Option<V>`, `map_get_or<K, V>(m: Map<K, V>, k: K, default: V) -> V`, `map_has<K, V>(m: Map<K, V>, k: K) -> Bool`, `map_set<K, V>(m: Map<K, V>, k: K, v: V) -> Map<K, V>`, `map_update<K, V>(m: Map<K, V>, k: K, default: V, f: fn(V) -> V) -> Map<K, V>`, `map_remove<K, V>(m: Map<K, V>, k: K) -> Map<K, V>`, `map_keys<K, V>(m: Map<K, V>) -> List<K>`, `map_values<K, V>(m: Map<K, V>) -> List<V>`.
+- **Bytes:**
+  Literals `b"abc"`, `b'a'`. `bytes_empty() -> Bytes`, `bytes_length(b: Bytes) -> I64`, `bytes_push(b: Bytes, byte: U8) -> Bytes`, `bytes_concat(a: Bytes, b: Bytes) -> Bytes`, `bytes_slice(b: Bytes, start: I64, end: I64) -> Bytes`, `bytes_set(b: Bytes, index: I64, byte: U8) -> Bytes`, `bytes_find(b: Bytes, part: Bytes, from: I64) -> Option<I64>`, `bytes_find_byte(b: Bytes, byte: U8, from: I64) -> Option<I64>`, `bytes_starts_with`/`bytes_ends_with`, `bytes_split(b: Bytes, sep: Bytes) -> List<Bytes>`, `bytes_trim`/`bytes_trim_set`, `bytes_lower_ascii`/`bytes_upper_ascii`/`bytes_equal_ignore_ascii_case`, `int_of_bytes(b: Bytes) -> Option<I64>`, `percent_decode`/`percent_encode`, `bytes_of_text(t: Text) -> Bytes`, `text_of_bytes(b: Bytes) -> Option<Text>`, `text_of_bytes_lossy(b: Bytes) -> Text`, `bytes_of_hex`/`hex_of_bytes`, `bytes_u16_le/be(b, at) -> I64`, `bytes_u32_le/be(b, at) -> U32`, `bytes_u64_le/be(b, at) -> U64`, `bytes_push_u16/u32/u64_le/be`.
+- **JSON:**
+  `type Json = union { Null, Bool(Bool), Int(I64), Float(F64), Text(Text), Array(List<Json>), Object(Map<Text, Json>) }`. `json_parse(text: Text) -> Result<Json, Text>`, `json_text(value: Json) -> Text`.
+- **Network (`{net}` / `{net, clock}`):**
+  `net_listen`, `net_listener_address`, `net_accept`, `net_connect`, `net_read`, `net_write`, `net_peer_address`, `net_close`, `net_close_listener`, `net_close_write`, `net_read_within`, `net_accept_within`, `net_connect_within`, `net_write_within`.
+
+## Common Gotchas
+- Always write explicit type parameters on generic functions (`list_length<I64>(xs)`, NOT `list_length(xs)`).
+- Always use `return` explicitly in function bodies (`return x`, not bare `x`); `match`/`if` value expressions do not need `return` inside arms.
+- Do not use `let`; bindings are `const` (immutable) and `var` (mutable).
+- Records have no methods (`p.x` accesses fields; functions are standalone `fn(p)`).
+- `Option<T>` and `Result<T, E>` have NO `.value` or `.unwrap()` — always extract with `match x { Some(v) => ... None => ... }` / `match r { Ok(v) => ... Err(e) => ... }` or `?`.
+- No index assignment (`xs[i] = v` is a syntax error) — lists and maps are values, so write `xs = list_set<T>(xs, i, v)` and `m = map_set<K, V>(m, k, v)`.
+- `Map<K, V>` keys must be primitives (or nominal types over primitives) like `Text` or `I64`, never records or unions; key by a `Text` or `I64` field instead.
+- When Rift MCP tools (`rift_read`, `rift_edit`, `rift_diagnostics`, `rift_guide`, `rift_run`) are attached, call them directly as tools (never inside a shell command); use `rift_guide({"section": "..."})` to read one full section instead of dumping the entire guide.
+- If a check fails with a code you don't recognize, run `rift check --json .` (includes structured repairs) or `rift_guide({"section": "diagnostics"})`.

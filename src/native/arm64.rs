@@ -385,6 +385,21 @@ impl Asm {
         self.put(0x3860_6800 | x(rm) << 16 | x(rn) << 5 | x(rt));
     }
 
+    /// `ldrh wt, [rn, rm]`: the 16-bit halfword at `rn + rm`, zero-extended into `rt`.
+    pub fn ldrh_indexed(&mut self, rt: X, rn: X, rm: X) {
+        self.put(0x7860_6800 | x(rm) << 16 | x(rn) << 5 | x(rt));
+    }
+
+    /// `ldr wt, [rn, rm]`: the 32-bit word at `rn + rm`, zero-extended into `rt`.
+    pub fn ldr_w_indexed(&mut self, rt: X, rn: X, rm: X) {
+        self.put(0xB860_6800 | x(rm) << 16 | x(rn) << 5 | x(rt));
+    }
+
+    /// `ldr xt, [rn, rm]`: the 64-bit word at `rn + rm`.
+    pub fn ldr_x_indexed(&mut self, rt: X, rn: X, rm: X) {
+        self.put(0xF860_6800 | x(rm) << 16 | x(rn) << 5 | x(rt));
+    }
+
     /// `strb wt, [rn, rm]`: the low byte of `rt` at `rn + rm`.
     pub fn strb_indexed(&mut self, rt: X, rn: X, rm: X) {
         self.put(0x3820_6800 | x(rm) << 16 | x(rn) << 5 | x(rt));
@@ -678,6 +693,16 @@ impl Asm {
         self.put(0x8A00_0000 | x(rm) << 16 | x(rn) << 5 | x(rd));
     }
 
+    /// `bic rd, rn, rm`: `rn & ~rm`.
+    pub fn bic(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x8A20_0000 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `bic wd, wn, wm`: the low 32 bits of `rn & ~rm`, with zeros above.
+    pub fn bic_w(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x0A20_0000 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
     /// `eor rd, rn, rm`.
     pub fn eor(&mut self, rd: X, rn: X, rm: X) {
         self.put(0xCA00_0000 | x(rm) << 16 | x(rn) << 5 | x(rd));
@@ -759,6 +784,21 @@ impl Asm {
     pub fn ror(&mut self, rd: X, rn: X, shift: u32) {
         assert!(shift < 64);
         self.put(0x93C0_0000 | x(rn) << 16 | shift << 10 | x(rn) << 5 | x(rd));
+    }
+
+    /// `rev16 wd, wn`: reverses the bytes of each 16-bit halfword of `wn`, with zeros above.
+    pub fn rev16_w(&mut self, rd: X, rn: X) {
+        self.put(0x5AC0_0400 | x(rn) << 5 | x(rd));
+    }
+
+    /// `rev wd, wn`: reverses the 4 bytes of `wn`, with zeros above.
+    pub fn rev_w(&mut self, rd: X, rn: X) {
+        self.put(0x5AC0_0800 | x(rn) << 5 | x(rd));
+    }
+
+    /// `rev xd, xn`: reverses the 8 bytes of `xn`.
+    pub fn rev(&mut self, rd: X, rn: X) {
+        self.put(0xDAC0_0C00 | x(rn) << 5 | x(rd));
     }
 
     /// `sxtw rd, wn`: the low 32 bits of `rn`, with copies of bit 31 above.
@@ -1081,6 +1121,14 @@ mod tests {
         assert_eq!(one(|a| a.ror_w(X(0), X(28), 31)), [0x139c7f80]); // ror w0, w28, #31
         assert_eq!(one(|a| a.ror(X(11), X(9), 7)), [0x93c91d2b]); // ror x11, x9, #7
         assert_eq!(one(|a| a.ror(X(0), X(28), 63)), [0x93dcff80]); // ror x0, x28, #63
+        assert_eq!(one(|a| a.bic(X(1), X(2), X(3))), [0x8a230041]); // bic x1, x2, x3
+        assert_eq!(one(|a| a.bic_w(X(1), X(2), X(3))), [0x0a230041]); // bic w1, w2, w3
+        assert_eq!(one(|a| a.ldrh_indexed(X(1), X(2), X(3))), [0x78636841]); // ldrh w1, [x2, x3]
+        assert_eq!(one(|a| a.ldr_w_indexed(X(1), X(2), X(3))), [0xb8636841]); // ldr w1, [x2, x3]
+        assert_eq!(one(|a| a.ldr_x_indexed(X(1), X(2), X(3))), [0xf8636841]); // ldr x1, [x2, x3]
+        assert_eq!(one(|a| a.rev16_w(X(1), X(2))), [0x5ac00441]); // rev16 w1, w2
+        assert_eq!(one(|a| a.rev_w(X(1), X(2))), [0x5ac00841]); // rev w1, w2
+        assert_eq!(one(|a| a.rev(X(1), X(2))), [0xdac00c41]); // rev x1, x2
     }
 
     #[test]
@@ -1547,6 +1595,14 @@ mod tests {
             ("and_low", |a, r| a.and_low(r, A, 8)),
             ("eor_one", |a, r| a.eor_one(r, A)),
             ("and", |a, r| a.and(r, A, B)),
+            ("bic", |a, r| a.bic(r, A, B)),
+            ("bic_w", |a, r| a.bic_w(r, A, B)),
+            ("ldrh_indexed", |a, r| a.ldrh_indexed(r, A, B)),
+            ("ldr_w_indexed", |a, r| a.ldr_w_indexed(r, A, B)),
+            ("ldr_x_indexed", |a, r| a.ldr_x_indexed(r, A, B)),
+            ("rev16_w", |a, r| a.rev16_w(r, A)),
+            ("rev_w", |a, r| a.rev_w(r, A)),
+            ("rev", |a, r| a.rev(r, A)),
             ("eor", |a, r| a.eor(r, A, B)),
             ("mvn", |a, r| a.mvn(r, A)),
             ("lslv", |a, r| a.lslv(r, A, B)),

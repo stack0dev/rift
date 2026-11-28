@@ -6,18 +6,18 @@ Rift is a programming language for AI agents. It has a checker, a bytecode inter
 
 ## Verify a change
 
-`sh scripts/verify.sh` must pass before a change is done. It runs:
+`sh scripts/verify.sh` must pass before a change is done (use `sh scripts/verify.sh --fast` during iteration for a ~2–3 minute `fmt` + `clippy` + `typed` check, and `sh scripts/verify.sh --all` to force Miri unconditionally). The default run checks:
 
 - `cargo fmt --check`
 - `cargo clippy --release --all-targets -- -D warnings`
 - `cargo test --release` (the default mode, `typed`: every function as machine code built from the typed form)
-- `RIFT_NATIVE=tir cargo test --release` (the whole suite with every function in the typed interpreter)
-- `RIFT_NATIVE=off cargo test --release` (the whole suite in the bytecode interpreter)
-- `RIFT_AUDIT_PROOFS=1 cargo test --release` (the whole suite with every check kept and every proved site watched: a stop at one is a panic, plan 097)
+- `RIFT_NATIVE=tir cargo test --release` (the typed interpreter, skipping the non-runtime sync fuzz and benchmark-harness tests already run in `typed`)
+- `RIFT_NATIVE=off cargo test --release` (the bytecode interpreter, with the same non-runtime skips)
+- `RIFT_AUDIT_PROOFS=1 cargo test --release` (every check kept and every proved site watched: a stop at one is a panic, plan 097, with the same non-runtime skips)
 - `sh scripts/stress-end-of-entry.sh --short` (the end of an entry while tasks wait on the network, 300 runs under load, in under a minute)
-- `cargo test` without the four tests that run every benchmark program (a debug build, in the default mode: it runs `debug_assert!`, the checks that machine code calls, such as `rt_check_list` and `rt_check_borrow`, and the slot tag checks; the whole debug suite takes about 30 minutes in each mode; run it in all three modes after a change to the runtime or to machine code)
+- `cargo test` without the benchmark and external-harness tests (a debug build, in the default mode: it runs `debug_assert!`, the checks that machine code calls, such as `rt_check_list` and `rt_check_borrow`, and the slot tag checks; run all three modes after a change to the runtime or to machine code)
 - `sh tests/fault/run.sh` (fault-injection tests, macOS only)
-- `cargo +nightly miri test --lib -- items:: map:: thin:: value:: handle:: search:: tasks:: channel:: lock::` (Miri on the unsafe code, on the note of a map that threads read at once, on the handle of `src/handle.rs` of each kind and moved to another thread, on the task cell, the queue, and the step budget of `tasks::` with threads, on the channel's queue, lists of waiters, and close against send and receive from several threads, and on the lock of `src/lock.rs` from several threads)
+- `cargo +nightly miri test --lib -- items:: map:: thin:: value:: handle:: search:: tasks:: channel:: lock::` (runs automatically when any of those unsafe runtime files changed, or always with `--all`)
 
 The script skips the fault-injection tests and Miri with a message when the platform or the tools are missing.
 

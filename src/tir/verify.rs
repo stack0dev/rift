@@ -1108,6 +1108,22 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*index, Kind::Int(IntKind::I64))?;
             Some(Kind::Int(IntKind::U8))
         }
+        Op::BytesRead {
+            bytes, at, width, ..
+        } => {
+            expect(*bytes, Kind::Value)?;
+            expect(*at, Kind::Int(IntKind::I64))?;
+            Some(match width {
+                crate::vm::Width::U16 => Kind::Int(IntKind::I64),
+                crate::vm::Width::U32 => Kind::Int(IntKind::U32),
+                crate::vm::Width::U64 => Kind::Int(IntKind::U64),
+            })
+        }
+        Op::BytesPush { bytes, byte } => {
+            expect(*bytes, Kind::Value)?;
+            expect(*byte, Kind::Int(IntKind::U8))?;
+            Some(Kind::Value)
+        }
         Op::ListLen { list } => {
             expect(*list, Kind::Value)?;
             Some(Kind::Int(IntKind::I64))

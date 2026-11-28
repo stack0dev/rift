@@ -306,6 +306,105 @@ enum Phase {
     Body,
 }
 
+/// Compact ordered set of `SymbolId`s: inline sorted `Vec` up to `ID_SET_SMALL` items
+/// (avoiding a `BTreeSet` heap node for the vast majority of symbols with few dependents),
+/// promoted to a `BTreeSet` past that so high-fan-in symbols stay O(log n) on removal.
+const ID_SET_SMALL: usize = 64;
+
+#[derive(Clone, Debug)]
+enum IdSet {
+    Small(Vec<SymbolId>),
+    Large(BTreeSet<SymbolId>),
+}
+
+impl Default for IdSet {
+    fn default() -> Self {
+        IdSet::Small(Vec::new())
+    }
+}
+
+enum IdSetIter<'a> {
+    Small(std::slice::Iter<'a, SymbolId>),
+    Large(std::collections::btree_set::Iter<'a, SymbolId>),
+}
+
+impl<'a> Iterator for IdSetIter<'a> {
+    type Item = &'a SymbolId;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            IdSetIter::Small(it) => it.next(),
+            IdSetIter::Large(it) => it.next(),
+        }
+    }
+}
+
+impl IdSet {
+    fn is_empty(&self) -> bool {
+        match self {
+            IdSet::Small(v) => v.is_empty(),
+            IdSet::Large(s) => s.is_empty(),
+        }
+    }
+
+    fn iter(&self) -> IdSetIter<'_> {
+        match self {
+            IdSet::Small(v) => IdSetIter::Small(v.iter()),
+            IdSet::Large(s) => IdSetIter::Large(s.iter()),
+        }
+    }
+
+    fn insert(&mut self, id: SymbolId) {
+        match self {
+            IdSet::Small(v) => {
+                if let Err(at) = v.binary_search(&id) {
+                    v.insert(at, id);
+                    if v.len() > ID_SET_SMALL {
+                        let set: BTreeSet<SymbolId> = v.drain(..).collect();
+                        *self = IdSet::Large(set);
+                    }
+                }
+            }
+            IdSet::Large(s) => {
+                s.insert(id);
+            }
+        }
+    }
+
+    /// Cold-build insert when ids arrive in non-decreasing order.
+    fn insert_ascending(&mut self, id: SymbolId) {
+        match self {
+            IdSet::Small(v) => {
+                debug_assert!(v.last().is_none_or(|&last| last <= id));
+                if v.last() == Some(&id) {
+                    return;
+                }
+                v.push(id);
+                if v.len() > ID_SET_SMALL {
+                    let set: BTreeSet<SymbolId> = v.drain(..).collect();
+                    *self = IdSet::Large(set);
+                }
+            }
+            IdSet::Large(s) => {
+                s.insert(id);
+            }
+        }
+    }
+
+    fn remove(&mut self, id: &SymbolId) {
+        match self {
+            IdSet::Small(v) => {
+                if let Ok(at) = v.binary_search(id) {
+                    v.remove(at);
+                }
+            }
+            IdSet::Large(s) => {
+                s.remove(id);
+            }
+        }
+    }
+}
+
 pub struct Workspace {
     pub files: Vec<FileEntry>,
     /// Indexed by `SymbolId`. `None` marks a removed definition; ids are never reused.
@@ -315,10 +414,12 @@ pub struct Workspace {
     pub modules: Modules,
     pub prelude: Option<ModuleId>,
     /// Definitions whose signature names this symbol.
-    iface_dependents: Vec<BTreeSet<SymbolId>>,
+    iface_dependents: Vec<IdSet>,
     /// Definitions whose body uses this symbol.
-    body_dependents: Vec<BTreeSet<SymbolId>>,
-    /// Every definition that claims each name. The earliest in program order wins.
+    body_dependents: Vec<IdSet>,
+    /// Definitions that share a `(module, name)` with at least one other definition
+    /// (plus transient entries between `claim`/`unclaim` and `reconcile`). A name with a
+    /// single claimant lives only in `modules.items`.
     claims: HashMap<NameKey, Vec<SymbolId>>,
     /// Signatures that looked for a name that did not exist.
     missing_iface: HashMap<NameKey, BTreeSet<SymbolId>>,
@@ -336,17 +437,18 @@ pub struct Workspace {
     code: Vec<OnceLock<Arc<Chunk>>>,
     /// The typed form per definition (`tir::finish`), built on first use and dropped with
     /// the bytecode, or when an answer of `lending` it follows is dropped. `Err` for a
-    /// definition that is not a checked function with a body.
-    typed: Vec<OnceLock<Result<tir::Func, String>>>,
+    /// definition that is not a checked function with a body. Boxed so an empty cell is
+    /// small during cold builds.
+    typed: Vec<OnceLock<Box<Result<tir::Func, String>>>>,
     /// The sites the typed form of each definition was made from (`analysed`), decided
     /// the first time the form is made and dropped with it.
-    analysed: Vec<OnceLock<Analysed>>,
+    analysed: Vec<OnceLock<Box<Analysed>>>,
     /// Whether runs keep every check and report a stop at a proved site as a defect of
     /// Rift (`rift run --audit-proofs`, `audit_proofs`).
     audit: bool,
     /// How each definition's forms use their parameters (`tir::param_uses`), found the
     /// first time an answer of `lending` needs it, and dropped with the bytecode.
-    uses: Vec<OnceLock<Result<tir::Uses, String>>>,
+    uses: Vec<OnceLock<Box<Result<tir::Uses, String>>>>,
     /// The form `tir::lower_body` built for `uses`, until `typed` takes it, so a
     /// definition is lowered once.
     bodies: Vec<Mutex<Option<Box<tir::Func>>>>,
@@ -357,7 +459,7 @@ pub struct Workspace {
     /// The typed forms of each definition's `example` lines or law's `requires` lines
     /// (`tir::lower_tests`), built the first time its tests run in the `tir` or `typed`
     /// mode and dropped with the typed form.
-    tests: Vec<OnceLock<Result<tir::Tests, String>>>,
+    tests: Vec<OnceLock<Box<Result<tir::Tests, String>>>>,
     /// What runs decided from the typed forms about each function's call graph.
     /// `drop_code` drops what depended on a typed form it drops.
     answers: tir::Answers,
@@ -379,10 +481,13 @@ pub struct Workspace {
     /// While a transaction runs, what each definition was before its first change.
     recording: Option<Recording>,
     /// Definitions whose text, names, or diagnostics may have changed since examples and
-    /// laws last ran.
+    /// laws last ran, or `all_examples_dirty` when every definition is dirty (cold build).
     examples_dirty: BTreeSet<SymbolId>,
-    /// Definitions whose diagnostics changed since the last `prove_stops`.
+    all_examples_dirty: bool,
+    /// Definitions whose diagnostics changed since the last `prove_stops`, or
+    /// `all_stops_dirty` when every definition is dirty (cold build).
     stops_dirty: BTreeSet<SymbolId>,
+    all_stops_dirty: bool,
     /// How many definitions `prove_stops` has decided the sites of.
     stops_decided: u64,
     /// Whether every open site is a diagnostic (`STP001`): `rift check --deny-open`.
@@ -538,7 +643,9 @@ impl Workspace {
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
             examples_dirty: BTreeSet::new(),
+            all_examples_dirty: true,
             stops_dirty: BTreeSet::new(),
+            all_stops_dirty: true,
             stops_decided: 0,
             deny_open: false,
             stops_of_prelude: true,
@@ -572,8 +679,8 @@ impl Workspace {
             ws.headers.push(header);
         }
         ws.ifaces = vec![None; n];
-        ws.iface_dependents = vec![BTreeSet::new(); n];
-        ws.body_dependents = vec![BTreeSet::new(); n];
+        ws.iface_dependents = vec![IdSet::default(); n];
+        ws.body_dependents = vec![IdSet::default(); n];
         ws.code = (0..n).map(|_| OnceLock::new()).collect();
         ws.typed = (0..n).map(|_| OnceLock::new()).collect();
         ws.analysed = (0..n).map(|_| OnceLock::new()).collect();
@@ -582,22 +689,31 @@ impl Workspace {
         ws.lending = tir::Lending::new(n);
         ws.tests = (0..n).map(|_| OnceLock::new()).collect();
         ws.answers = tir::Answers::new(n);
-        // Ids follow program order here, so the first claim of a name wins.
+        // Pre-size each module's name map to avoid rehashing during cold registration.
+        let mut per_mod = vec![0usize; ws.modules.names.len()];
+        for h in ws.headers.iter().flatten() {
+            per_mod[h.module as usize] += 1;
+        }
+        for (items, &cap) in ws.modules.items.iter_mut().zip(&per_mod) {
+            items.reserve(cap);
+        }
+        // Ids follow program order here, so the first claim of a name wins. Only names
+        // with duplicates need an entry in `ws.claims`.
         for id in 0..n {
             let Some(h) = &ws.headers[id] else { continue };
             let items = &mut ws.modules.items[h.module as usize];
-            if items.contains_key(&h.name) {
+            if let Some(&first) = items.get(&h.name) {
                 let module = &ws.modules.names[h.module as usize];
                 if let Some(e) = ws.defs[id].as_mut() {
                     e.reg_diags = vec![duplicate_diag(&h.name, module, e.name_span)];
                 }
+                ws.claims
+                    .entry(name_key(h))
+                    .or_insert_with(|| vec![first])
+                    .push(id as SymbolId);
             } else {
                 items.insert(h.name.clone(), id as SymbolId);
             }
-            ws.claims
-                .entry(name_key(h))
-                .or_default()
-                .push(id as SymbolId);
         }
         ws.check_preambles();
         timings.register = t.elapsed();
@@ -645,11 +761,26 @@ impl Workspace {
         let t = Instant::now();
         for (id, (body, iface_deps)) in checked.into_iter().zip(iface_deps).enumerate() {
             let id = id as SymbolId;
-            ws.set_deps(id, Phase::Iface, iface_deps);
-            ws.apply_body(id, body);
-        }
-        for id in 0..ws.defs.len() as SymbolId {
-            ws.note_diags(id);
+            ws.init_deps(id, Phase::Iface, iface_deps);
+            let checked = body.is_some();
+            let body = body.unwrap_or_default();
+            ws.init_deps(id, Phase::Body, body.deps);
+            if let Some(e) = ws.defs[id as usize].as_mut() {
+                let has_body = checked
+                    && e.parsed.as_ref().is_some_and(|d| match &d.kind {
+                        DefKind::Function(f) => !f.is_extern,
+                        DefKind::Law(_) => true,
+                        _ => false,
+                    });
+                e.body_diags = body.diags;
+                e.body_refs = body.refs;
+                e.body_modules = body.modules;
+                e.match_work = body.match_work;
+                e.ann = has_body.then(|| Arc::new(body.ann));
+                if entry_diags(e).next().is_some() {
+                    ws.with_diags.insert(id);
+                }
+            }
         }
         timings.index = t.elapsed();
         (ws, timings)
@@ -682,9 +813,20 @@ impl Workspace {
     }
 
     fn claim(&mut self, id: SymbolId, h: &Header) {
-        let list = self.claims.entry(name_key(h)).or_default();
-        if !list.contains(&id) {
-            list.push(id);
+        let key = name_key(h);
+        if let Some(list) = self.claims.get_mut(&key) {
+            if !list.contains(&id) {
+                list.push(id);
+            }
+        } else {
+            let mut list = Vec::new();
+            if let Some(&owner) = self.modules.items[h.module as usize].get(&h.name) {
+                list.push(owner);
+            }
+            if !list.contains(&id) {
+                list.push(id);
+            }
+            self.claims.insert(key, list);
         }
     }
 
@@ -694,9 +836,8 @@ impl Workspace {
             if let Some(i) = list.iter().position(|&c| c == id) {
                 list.swap_remove(i);
             }
-            if list.is_empty() {
-                self.claims.remove(&key);
-            }
+        } else if self.modules.items[h.module as usize].get(&h.name) == Some(&id) {
+            self.claims.insert(key, Vec::new());
         }
     }
 
@@ -704,7 +845,17 @@ impl Workspace {
     /// order, the same rule a cold build follows. Refreshes duplicate errors and queues
     /// every definition whose lookup of the name can change.
     fn reconcile(&mut self, key: &NameKey, resolve: &mut Vec<SymbolId>, check: &mut Vec<SymbolId>) {
-        let claimants = self.claims.get(key).cloned().unwrap_or_default();
+        let claimants = match self.claims.get(key) {
+            Some(list) => list.clone(),
+            None => self.modules.items[key.0 as usize]
+                .get(&key.1)
+                .copied()
+                .into_iter()
+                .collect(),
+        };
+        if claimants.len() <= 1 {
+            self.claims.remove(key);
+        }
         let winner = claimants.iter().copied().min_by_key(|&c| self.order_key(c));
         let items = &mut self.modules.items[key.0 as usize];
         let prev = items.get(&key.1).copied();
@@ -814,6 +965,44 @@ impl Workspace {
                 }
                 seen.push(&i.text);
             }
+        }
+    }
+
+    /// Cold-build dependency installation: moves `new` into `id` without cloning or
+    /// diffing against an empty previous `Deps`, and appends `id` in ascending order.
+    fn init_deps(&mut self, id: SymbolId, phase: Phase, new: Deps) {
+        let Some(e) = self.defs[id as usize].as_mut() else {
+            return;
+        };
+        let dependents = match phase {
+            Phase::Iface => &mut self.iface_dependents,
+            Phase::Body => &mut self.body_dependents,
+        };
+        for &s in &new.syms {
+            dependents[s as usize].insert_ascending(id);
+        }
+        let missing = match phase {
+            Phase::Iface => &mut self.missing_iface,
+            Phase::Body => &mut self.missing_body,
+        };
+        for k in &new.missing {
+            missing.entry(k.clone()).or_default().insert(id);
+        }
+        if phase == Phase::Body {
+            for k in &new.missing_anywhere {
+                self.anywhere_body.entry(k.clone()).or_default().insert(id);
+            }
+        }
+        let name_sets = match phase {
+            Phase::Iface => &mut self.name_sets_iface,
+            Phase::Body => &mut self.name_sets_body,
+        };
+        for &m in &new.name_sets {
+            name_sets.entry(m).or_default().insert(id);
+        }
+        match phase {
+            Phase::Iface => e.iface_deps = new,
+            Phase::Body => e.body_deps = new,
         }
     }
 
@@ -988,8 +1177,12 @@ impl Workspace {
     /// Keeps `with_diags` in step with one definition's diagnostics, and marks the
     /// examples that can reach the definition to run again.
     fn note_diags(&mut self, id: SymbolId) {
-        self.examples_dirty.insert(id);
-        self.stops_dirty.insert(id);
+        if !self.all_examples_dirty {
+            self.examples_dirty.insert(id);
+        }
+        if !self.all_stops_dirty {
+            self.stops_dirty.insert(id);
+        }
         self.index_diags(id);
     }
 
@@ -1061,8 +1254,8 @@ impl Workspace {
         self.defs.push(None);
         self.headers.push(None);
         self.ifaces.push(None);
-        self.iface_dependents.push(BTreeSet::new());
-        self.body_dependents.push(BTreeSet::new());
+        self.iface_dependents.push(IdSet::default());
+        self.body_dependents.push(IdSet::default());
         self.code.push(OnceLock::new());
         self.typed.push(OnceLock::new());
         self.analysed.push(OnceLock::new());
@@ -1169,7 +1362,7 @@ impl Workspace {
         let users: Vec<SymbolId> = [&self.iface_dependents, &self.body_dependents]
             .into_iter()
             .filter_map(|d| d.get(id as usize))
-            .flatten()
+            .flat_map(IdSet::iter)
             .copied()
             .filter(|&u| u != id && made(u))
             .collect();
@@ -1201,17 +1394,20 @@ impl Workspace {
             return Err("it is not a definition");
         };
         cell.get_or_init(|| {
-            let kept = self.bodies[id as usize]
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
-            let body = match kept {
-                Some(f) => *f,
-                None => tir::lower_body(self, id)?,
-            };
-            self.uses[id as usize].get_or_init(|| Ok(tir::param_uses(&body)));
-            Ok(tir::finish(self, id, body))
+            Box::new((|| {
+                let kept = self.bodies[id as usize]
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                let body = match kept {
+                    Some(f) => *f,
+                    None => tir::lower_body(self, id)?,
+                };
+                self.uses[id as usize].get_or_init(|| Box::new(Ok(tir::param_uses(&body))));
+                Ok(tir::finish(self, id, body))
+            })())
         })
+        .as_ref()
         .as_ref()
         .map_err(String::as_str)
     }
@@ -1226,21 +1422,22 @@ impl Workspace {
             return NONE.get_or_init(Analysed::default);
         };
         cell.get_or_init(|| {
-            let kept = (self.stops_dirty.is_empty())
+            let kept = (!self.all_stops_dirty && self.stops_dirty.is_empty())
                 .then(|| self.defs[id as usize].as_ref()?.stops.as_ref())
                 .flatten();
             let (sites, gave_up) = match kept {
                 Some(r) => (r.sites.clone(), r.gave_up),
                 None => match crate::stops::analyse_whole(self, id) {
                     Some(a) => (a.sites, a.gave_up),
-                    None => return Analysed::default(),
+                    None => return Box::new(Analysed::default()),
                 },
             };
-            Analysed {
+            Box::new(Analysed {
                 proofs: tir::Proofs::of(&sites, gave_up),
                 sites: if self.audit { sites } else { Vec::new() },
-            }
+            })
         })
+        .as_ref()
     }
 
     /// The proved sites the typed form of definition `id` takes its flags from.
@@ -1289,15 +1486,18 @@ impl Workspace {
             return Err("it is not a definition");
         };
         cell.get_or_init(|| {
-            let body = tir::lower_body(self, id)?;
-            let uses = tir::param_uses(&body);
-            if self.typed[id as usize].get().is_none() {
-                *self.bodies[id as usize]
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(body));
-            }
-            Ok(uses)
+            Box::new((|| {
+                let body = tir::lower_body(self, id)?;
+                let uses = tir::param_uses(&body);
+                if self.typed[id as usize].get().is_none() {
+                    *self.bodies[id as usize]
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(body));
+                }
+                Ok(uses)
+            })())
         })
+        .as_ref()
         .as_ref()
         .map_err(String::as_str)
     }
@@ -1316,7 +1516,8 @@ impl Workspace {
         let Some(cell) = self.tests.get(id as usize) else {
             return Err("it is not a definition");
         };
-        cell.get_or_init(|| tir::lower_tests(self, id))
+        cell.get_or_init(|| Box::new(tir::lower_tests(self, id)))
+            .as_ref()
             .as_ref()
             .map_err(String::as_str)
     }
@@ -1583,7 +1784,7 @@ impl Workspace {
     fn references(&self, id: SymbolId, with_signatures: bool) -> Vec<(SymbolId, Span)> {
         let mut holders: Vec<SymbolId> = self.iface_dependents[id as usize]
             .iter()
-            .chain(&self.body_dependents[id as usize])
+            .chain(self.body_dependents[id as usize].iter())
             .copied()
             .collect();
         holders.push(id);
@@ -1750,27 +1951,39 @@ impl Workspace {
     /// function or law is skipped while it or a definition it can reach has an error.
     /// Returns the definitions whose results changed, in id order.
     pub fn run_examples(&mut self) -> Vec<SymbolId> {
-        let dirty = std::mem::take(&mut self.examples_dirty);
-        let mut todo: Vec<SymbolId> = dirty.iter().copied().collect();
-        let mut seen: HashSet<SymbolId> = dirty.into_iter().collect();
         let mut affected = Vec::new();
-        while let Some(id) = todo.pop() {
-            let Some(e) = self.defs.get(id as usize).and_then(Option::as_ref) else {
-                continue;
-            };
-            if has_tests(e) || e.results.is_some() || e.results_before.is_some() {
-                affected.push(id);
-            }
-            for &d in self.iface_dependents[id as usize]
-                .iter()
-                .chain(&self.body_dependents[id as usize])
-            {
-                if seen.insert(d) {
-                    todo.push(d);
+        if std::mem::take(&mut self.all_examples_dirty) {
+            self.examples_dirty.clear();
+            for (id, entry) in self.defs.iter().enumerate() {
+                let Some(e) = entry else {
+                    continue;
+                };
+                if has_tests(e) || e.results.is_some() || e.results_before.is_some() {
+                    affected.push(id as SymbolId);
                 }
             }
+        } else {
+            let dirty = std::mem::take(&mut self.examples_dirty);
+            let mut todo: Vec<SymbolId> = dirty.iter().copied().collect();
+            let mut seen: HashSet<SymbolId> = dirty.into_iter().collect();
+            while let Some(id) = todo.pop() {
+                let Some(e) = self.defs.get(id as usize).and_then(Option::as_ref) else {
+                    continue;
+                };
+                if has_tests(e) || e.results.is_some() || e.results_before.is_some() {
+                    affected.push(id);
+                }
+                for &d in self.iface_dependents[id as usize]
+                    .iter()
+                    .chain(self.body_dependents[id as usize].iter())
+                {
+                    if seen.insert(d) {
+                        todo.push(d);
+                    }
+                }
+            }
+            affected.sort_unstable();
         }
-        affected.sort_unstable();
         let mut hashes = HashMap::new();
         let mut changed = Vec::new();
         let mut to_run = Vec::new();
@@ -2488,21 +2701,27 @@ impl Workspace {
     /// it or a definition it names has an error. Returns the definitions decided, in id
     /// order.
     pub fn prove_stops(&mut self) -> Vec<SymbolId> {
-        let dirty = std::mem::take(&mut self.stops_dirty);
-        // The sites of a definition read the contracts of the functions it names, and
-        // a contract is typed by the signatures of what it names: two steps of users.
-        let mut affected: BTreeSet<SymbolId> = dirty;
-        for _ in 0..2 {
-            let mut more = Vec::new();
-            for &id in &affected {
-                for users in [&self.iface_dependents, &self.body_dependents] {
-                    if let Some(set) = users.get(id as usize) {
-                        more.extend(set.iter().copied());
+        let affected: Vec<SymbolId> = if std::mem::take(&mut self.all_stops_dirty) {
+            self.stops_dirty.clear();
+            (0..self.defs.len() as SymbolId).collect()
+        } else {
+            let dirty = std::mem::take(&mut self.stops_dirty);
+            // The sites of a definition read the contracts of the functions it names, and
+            // a contract is typed by the signatures of what it names: two steps of users.
+            let mut affected: BTreeSet<SymbolId> = dirty;
+            for _ in 0..2 {
+                let mut more = Vec::new();
+                for &id in &affected {
+                    for users in [&self.iface_dependents, &self.body_dependents] {
+                        if let Some(set) = users.get(id as usize) {
+                            more.extend(set.iter().copied());
+                        }
                     }
                 }
+                affected.extend(more);
             }
-            affected.extend(more);
-        }
+            affected.into_iter().collect()
+        };
         let mut hashes = StopParts::default();
         let mut todo = Vec::new();
         let mut changed = Vec::new();
@@ -2629,7 +2848,7 @@ impl Workspace {
     /// Whether the sites kept are those of the definitions as they are now: no
     /// definition changed since the last `prove_stops`.
     pub fn stops_current(&self) -> bool {
-        self.stops_dirty.is_empty()
+        !self.all_stops_dirty && self.stops_dirty.is_empty()
     }
 
     /// The sites of a definition, as of the last `prove_stops`.
@@ -2942,7 +3161,7 @@ impl Workspace {
             };
         // Who depends on a definition that is gone does not count: its slot is only
         // read again if `revive_def` fills it.
-        let dependents = |table: &[BTreeSet<SymbolId>]| -> BTreeMap<u32, BTreeSet<u32>> {
+        let dependents = |table: &[IdSet]| -> BTreeMap<u32, BTreeSet<u32>> {
             let live = table
                 .iter()
                 .enumerate()

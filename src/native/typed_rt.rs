@@ -265,6 +265,8 @@ pub enum SiteKind {
     Bit(IntKind, BitOp),
     /// `BytesGet`, whose index and the length of the bytes are in `Context::operands`.
     BytesIndex,
+    /// `BytesRead`, whose index and the length of the bytes are in `Context::operands`.
+    BytesRead(vm::Width, bool),
     /// A `requires` or `ensures` check with this message.
     Check(Box<str>),
     /// `int_of_f64`, which stops when its runtime function fails.
@@ -471,6 +473,9 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                     (m.expect_err("the shift fails"), false)
                 }
                 SiteKind::BytesIndex => (vm::bytes_index_error(a, b), false),
+                SiteKind::BytesRead(width, big) => {
+                    (vm::bytes_read_error(a, b, *width, *big), false)
+                }
                 SiteKind::Check(message) | SiteKind::Stop(message) => (message.to_string(), false),
                 SiteKind::Frame
                 | SiteKind::Steps
@@ -1519,6 +1524,8 @@ entries! {
     TextSlice => rt_text_slice(|_, _| s: read, start: int, end: int) -> value fails =
         vm::text_slice(s, start, end);
     TextFind => rt_text_find(|_, _| s: read, part: read) -> value ok = vm::text_find(s, part);
+    TextFindFrom => rt_text_find_from(|_, _| s: read, part: read, from: int) -> value fails =
+        vm::text_find_from(s, part, from);
     TextContains => rt_text_contains(|_, _| s: read, part: read) -> bool ok =
         vm::text_contains(s, part);
     TextStartsWith => rt_text_starts_with(|_, _| s: read, prefix: read) -> bool ok =
@@ -1530,6 +1537,8 @@ entries! {
     TextJoin => rt_text_join(|_, _| parts: read, separator: read) -> value ok =
         vm::text_join(parts, separator);
     TextTrim => rt_text_trim(|_, _| s: read) -> value ok = vm::text_trim(s);
+    TextTrimSet => rt_text_trim_set(|_, _| s: read, set: read) -> value ok =
+        vm::text_trim_set(s, set);
     TextReplace => rt_text_replace(|_, _| s: read, from: read, to: read) -> value fails =
         vm::text_replace(s, from, to);
     TextUpper => rt_text_upper(|_, _| s: read) -> value ok = vm::text_upper(s);
@@ -2823,6 +2832,10 @@ pub fn list_set_address() -> u64 {
 
 pub fn list_push_address() -> u64 {
     rt_list_push as *const () as u64
+}
+
+pub fn bytes_push_address() -> u64 {
+    rt_bytes_push as *const () as u64
 }
 
 pub fn list_ready_address() -> u64 {

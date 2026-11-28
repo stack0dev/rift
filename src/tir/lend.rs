@@ -190,6 +190,7 @@ fn reason(op: &Op, how: Use, at: u32) -> Taken {
         Op::UpdateRecord { .. }
         | Op::ListSet { .. }
         | Op::ListPush { .. }
+        | Op::BytesPush { .. }
         | Op::ListPutAt { .. }
         | Op::MapPutAt { .. } => {
             if at == 0 {

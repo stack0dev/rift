@@ -1,0 +1,174 @@
+module inspector
+
+/// Parses NDJSON lines emitted by `rift trace --format json` into a JSON array.
+function parse_ndjson(text: Text) -> List<Json>
+example list_length<Json>(parse_ndjson("{\"seq\":1}\n{\"seq\":2}\n")) == 2
+example list_length<Json>(parse_ndjson("")) == 0
+{
+  var events: List<Json> = []
+  for line in text_split(text, "\n") {
+    const trimmed = text_trim(line)
+    if text_length(trimmed) > 0 {
+      match json_parse(trimmed) {
+        Ok(v) => {
+          events = list_push<Json>(events, v)
+        }
+        Err(_) => {}
+      }
+    }
+  }
+  return events
+}
+
+/// Parses JSON output from a `rift` subcommand, or wraps raw text in `{ "raw": ... }`.
+function parse_or_raw(text: Text) -> Json {
+  return match json_parse(text) {
+    Ok(v) => v
+    Err(_) => {
+      var m = map_empty<Text, Json>()
+      m = map_set<Text, Json>(m, "raw", Json.Text(text))
+      Json.Object(m)
+    }
+  }
+}
+
+/// Builds a JSON error response object.
+function error_json(message: Text) -> Text {
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "ok", Json.Bool(false))
+  m = map_set<Text, Json>(m, "error", Json.Text(message))
+  return json_text(Json.Object(m))
+}
+
+/// Runs `rift check --json` and `rift stops --format json` on `code`.
+function check_and_prove(rift_bin: Text, scratch_dir: Text, seq: I64, code: Text) -> Text
+effects { fs, process, clock }
+{
+  const started = now_ms()
+  const _ = dir_create(scratch_dir)
+  const path = scratch_dir + "/check-" + text_of_int(seq) + ".rift"
+  match file_write(path, code) {
+    Ok(_) => {}
+    Err(e) => {
+      return error_json("write temp file: " + e)
+    }
+  }
+  const check_out = match process_run(rift_bin, ["check", "--json", path]) {
+    Ok(o) => o
+    Err(e) => {
+      const _ = file_remove(path)
+      return error_json("run rift check: " + e)
+    }
+  }
+  const stops_out = match process_run(rift_bin, ["stops", "--format", "json", path]) {
+    Ok(o) => o
+    Err(e) => {
+      const _ = file_remove(path)
+      return error_json("run rift stops: " + e)
+    }
+  }
+  const _ = file_remove(path)
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "ok", Json.Bool(true))
+  m = map_set<Text, Json>(m, "check_status", Json.Int(check_out.status))
+  m = map_set<Text, Json>(m, "check", parse_or_raw(check_out.stdout))
+  m = map_set<Text, Json>(m, "check_stderr", Json.Text(check_out.stderr))
+  m = map_set<Text, Json>(m, "stops_status", Json.Int(stops_out.status))
+  m = map_set<Text, Json>(m, "stops", parse_or_raw(stops_out.stdout))
+  m = map_set<Text, Json>(m, "elapsed_ms", Json.Int(now_ms() - started))
+  return json_text(Json.Object(m))
+}
+
+/// Runs `code` with `--record` and extracts the full event trace via `rift trace --format json`.
+function run_and_trace(rift_bin: Text, scratch_dir: Text, seq: I64, code: Text) -> Text
+effects { fs, process, clock }
+{
+  const started = now_ms()
+  const _ = dir_create(scratch_dir)
+  const path = scratch_dir + "/run-" + text_of_int(seq) + ".rift"
+  const trace_path = scratch_dir + "/trace-" + text_of_int(seq) + ".json"
+  match file_write(path, code) {
+    Ok(_) => {}
+    Err(e) => {
+      return error_json("write temp file: " + e)
+    }
+  }
+  const run_out = match process_run(rift_bin, [
+    "run",
+    "--max-steps",
+    "500000",
+    "--record",
+    trace_path,
+    path
+  ]) {
+    Ok(o) => o
+    Err(e) => {
+      const _ = file_remove(path)
+      return error_json("run rift: " + e)
+    }
+  }
+  var events: List<Json> = []
+  var trace_err = ""
+  if file_exists(trace_path) {
+    match process_run(rift_bin, [
+      "trace",
+      path,
+      "--replay",
+      trace_path,
+      "--format",
+      "json",
+      "--limit",
+      "400"
+    ]) {
+      Ok(to) => {
+        events = parse_ndjson(to.stdout)
+        trace_err = to.stderr
+      }
+      Err(e) => {
+        trace_err = e
+      }
+    }
+    const _ = file_remove(trace_path)
+  }
+  const _ = file_remove(path)
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "ok", Json.Bool(true))
+  m = map_set<Text, Json>(m, "status", Json.Int(run_out.status))
+  m = map_set<Text, Json>(m, "stdout", Json.Text(run_out.stdout))
+  m = map_set<Text, Json>(m, "stderr", Json.Text(run_out.stderr))
+  m = map_set<Text, Json>(m, "trace_stderr", Json.Text(trace_err))
+  m = map_set<Text, Json>(m, "events", Json.Array(events))
+  m = map_set<Text, Json>(m, "elapsed_ms", Json.Int(now_ms() - started))
+  return json_text(Json.Object(m))
+}
+
+/// Formats `code` using `rift fmt` and returns the formatted source.
+function format_code(rift_bin: Text, scratch_dir: Text, seq: I64, code: Text) -> Text
+effects { fs, process }
+{
+  const _ = dir_create(scratch_dir)
+  const path = scratch_dir + "/fmt-" + text_of_int(seq) + ".rift"
+  match file_write(path, code) {
+    Ok(_) => {}
+    Err(e) => {
+      return error_json("write temp file: " + e)
+    }
+  }
+  const fmt_out = match process_run(rift_bin, ["fmt", path]) {
+    Ok(o) => o
+    Err(e) => {
+      const _ = file_remove(path)
+      return error_json("run rift fmt: " + e)
+    }
+  }
+  const formatted = match file_read(path) {
+    Ok(t) => t
+    Err(_) => code
+  }
+  const _ = file_remove(path)
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "ok", Json.Bool(fmt_out.status == 0))
+  m = map_set<Text, Json>(m, "code", Json.Text(formatted))
+  m = map_set<Text, Json>(m, "stderr", Json.Text(fmt_out.stderr))
+  return json_text(Json.Object(m))
+}

@@ -36,7 +36,11 @@ Print it with `rift guide`. It always matches the installed compiler.
   status other than 0.
 - `rift trace PATH --replay FILE` replays a trace and prints what each task did, one
   event per line (see "Read a trace").
-- `rift guide` prints this guide.
+- `rift fix [DIR]` applies every unambiguous compiler repair in `DIR` (default: `.`).
+  Pass `--dry-run` to preview without changing files, or `--json` for JSON output.
+- `rift skill` prints a version-matched `SKILL.md` for coding agents; `rift skill --install [DIR]`
+  writes it to `DIR/.agents/skills/rift/SKILL.md`.
+- `rift guide` prints this guide. Pass `--brief` for a compact quick-reference (~2.5k tokens).
 
 ## Agent tools
 
@@ -52,7 +56,7 @@ project, so sessions with different `TMPDIR` values share one daemon.
 
 | Tool | Use |
 |---|---|
-| `rift_guide` | Read this guide. |
+| `rift_guide` | Read the brief language guide, or pass `section` for one full section. |
 | `rift_status` | Get the snapshot number and the error count. |
 | `rift_diagnostics` | Get errors with ids and repairs. |
 | `rift_fix` | Apply a repair by error id. |
@@ -136,11 +140,39 @@ Rift picks up changes that people or git make to the files, and keeps revisions 
 restarts in `.rift/state.json`. A definition changed while Rift was not running gets a
 new revision.
 
-Each `replace` or `add` holds exactly one definition. Paths must stay inside the project;
+Each `replace` or `add` holds one or more definitions (with no `module` or `import` header). Paths must stay inside the project;
 Rift does not follow symbolic links, including for `.rift`. The prelude cannot be edited.
 A `write_file` without a revision creates a file; Rift rejects it when the disk
 already has a file at that path, also under another spelling such as `MAIN.rift`
 for `main.rift`.
+
+### Commit gates and locked laws (`.rift/policy.json`)
+
+A project can place a `.rift/policy.json` file on disk to turn laws and proved sites into
+hard commit gates for `rift_edit` (because `.rift/` cannot be edited through `rift_edit`,
+agents cannot weaken or disable the policy):
+
+```json
+{
+  "lock_laws": true,
+  "block_failed_laws": true,
+  "block_unproved_laws": false,
+  "block_open_stops": false
+}
+```
+
+- `lock_laws`: rolls back any transaction that modifies, renames, or removes an existing
+  `law` definition (including through `write_file` or a sibling `rename`). Adding a new
+  law and editing non-law definitions stay allowed.
+- `block_failed_laws`: rolls back any transaction while any law fails (`LAW001`, `LAW002`,
+  `LAW006`). Also available per transaction as `reject_failed_laws: true` on `rift_edit`.
+- `block_unproved_laws`: rolls back any transaction while any law is not statically
+  `proved`. Also available per transaction as `reject_unproved_laws: true`.
+- `block_open_stops`: rolls back any transaction while any stop site in the project is
+  `open` or `fails` (or while errors prevent deciding stops). Also available per
+  transaction as `reject_open_stops: true`.
+
+`rift_status` reports the active `policy`. An invalid `.rift/policy.json` fails closed.
 
 Rift formats every text it commits, so you do not need to format code. The format:
 
@@ -1272,12 +1304,14 @@ and `limit` must be above 0.
 ```rift
 extern function text_slice(value: Text, start: I64, end: I64) -> Text
 extern function text_find(value: Text, part: Text) -> Option<I64>
+extern function text_find_from(value: Text, part: Text, from: I64) -> Option<I64>
 extern function text_contains(value: Text, part: Text) -> Bool
 extern function text_starts_with(value: Text, prefix: Text) -> Bool
 extern function text_ends_with(value: Text, suffix: Text) -> Bool
 extern function text_split(value: Text, separator: Text) -> List<Text>
 extern function text_join(parts: List<Text>, separator: Text) -> Text
 extern function text_trim(value: Text) -> Text
+extern function text_trim_set(value: Text, set: Text) -> Text
 extern function text_replace(value: Text, from: Text, to: Text) -> Text
 extern function text_upper(value: Text) -> Text
 extern function text_lower(value: Text) -> Text
@@ -1291,13 +1325,16 @@ extern function text_of_codes(codes: List<I64>) -> Text
 
 - Positions count characters, like `text_length`, and start at 0.
   `text_slice(t, start, end)` returns the characters from `start` up to, but not
-  including, `end`. `text_find` returns the position of the first match.
+  including, `end`. `text_find` returns the position of the first match, and
+  `text_find_from(t, part, from)` searches from character position `from` (requiring
+  `0 <= from <= text_length(t)`).
 - Finding a position is instant in text that is all ASCII. In other text it takes time
   in proportion to the position; to go through such text character by character, use
   `text_chars` or `text_codes`.
 - `text_split("a,,b", ",")` is `["a", "", "b"]`. The separator in `text_split` and
   the `from` text in `text_replace` must not be empty.
-- `text_trim` removes Unicode whitespace. `text_upper` and `text_lower` use the
+- `text_trim` removes Unicode whitespace, and `text_trim_set(t, set)` removes any
+  character of `set` from the start and end. `text_upper` and `text_lower` use the
   Unicode case rules, so `text_upper("ß")` is `"SS"`. `text_upper_ascii` and
   `text_lower_ascii` change only `a` to `z` and `A` to `Z`, as HTTP header names need:
   `text_upper_ascii("é-a")` is `"é-A"`. `text_equal_ignore_ascii_case` compares that

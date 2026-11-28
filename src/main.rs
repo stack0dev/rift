@@ -120,7 +120,13 @@ Commands:
   fmt [PATH...]       Format .rift files in place. A path you name is opened as
                       given; links found inside a directory are skipped.
       --check         Change nothing; list files that are not formatted
+  fix [DIR]           Apply unambiguous compiler repairs in DIR (default: .)
+      --dry-run       Report repairs that would apply without changing files
+      --json          Print the result as JSON
+  skill [DIR]         Print a version-matched agent SKILL.md for this compiler
+      --install       Write it to DIR/.agents/skills/rift/SKILL.md (default: .)
   guide               Print the agent guide for this version
+      --brief         Print the compact quick-reference guide (~2.5k tokens)
   version             Print the version
 
 Common options:
@@ -1240,6 +1246,242 @@ fn cmd_fmt(raw: &[String]) -> Result<ExitCode, String> {
     })
 }
 
+fn cmd_fix(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(args) = parse_args(raw, &["threads"], &["dry-run", "json"], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    if args.positional.len() > 1 {
+        return Err("fix takes at most one directory".into());
+    }
+    let dir = args
+        .positional
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let threads = args.num("threads", default_threads())?;
+    let dry_run = args.has("dry-run");
+    let as_json = args.has("json");
+
+    let mut project = rift::project::Project::load(&dir, threads)?;
+    let mut applied: Vec<(String, u32, u32, &'static str, String)> = Vec::new();
+    let mut rejected: Vec<(String, &'static str, String)> = Vec::new();
+
+    if dry_run {
+        for d in project.diagnostics() {
+            if d.at.file != PRELUDE_PATH && d.repairs.len() == 1 {
+                applied.push((
+                    d.at.file.clone(),
+                    d.at.line,
+                    d.at.col,
+                    d.code,
+                    d.repairs[0].title.clone(),
+                ));
+            }
+        }
+    } else {
+        let mut skipped: std::collections::HashSet<(String, Option<String>, &'static str, String)> =
+            std::collections::HashSet::new();
+        for _ in 0..64 {
+            let next = project.diagnostics().into_iter().find(|d| {
+                d.at.file != PRELUDE_PATH
+                    && d.repairs.len() == 1
+                    && !skipped.contains(&(
+                        d.at.file.clone(),
+                        d.symbol.clone(),
+                        d.code,
+                        d.repairs[0].title.clone(),
+                    ))
+            });
+            let Some(d) = next else {
+                break;
+            };
+            let title = d.repairs[0].title.clone();
+            let key = (d.at.file.clone(), d.symbol.clone(), d.code, title.clone());
+            let ops = match project.repair_ops(&d.repairs[0].edits) {
+                Ok(ops) => ops,
+                Err(reason) => {
+                    skipped.insert(key);
+                    rejected.push((d.at.file, d.code, reason));
+                    continue;
+                }
+            };
+            let opts = rift::project::TxOptions {
+                author: "rift-fix".into(),
+                ..rift::project::TxOptions::default()
+            };
+            let tx = project.transact(ops, &opts)?;
+            if tx.committed {
+                applied.push((d.at.file, d.at.line, d.at.col, d.code, title));
+            } else {
+                skipped.insert(key);
+                rejected.push((
+                    d.at.file,
+                    d.code,
+                    tx.reason.unwrap_or_else(|| "transaction rejected".into()),
+                ));
+            }
+        }
+    }
+
+    let remaining_errors = project.errors().len();
+    if as_json {
+        let fixes = applied
+            .iter()
+            .map(|(file, line, col, code, title)| {
+                json::Json::Object(vec![
+                    ("file".into(), json::Json::Str(file.clone())),
+                    ("line".into(), json::Json::Num(line.to_string())),
+                    ("col".into(), json::Json::Num(col.to_string())),
+                    ("code".into(), json::Json::Str((*code).into())),
+                    ("title".into(), json::Json::Str(title.clone())),
+                ])
+            })
+            .collect();
+        let skipped_json = rejected
+            .iter()
+            .map(|(file, code, reason)| {
+                json::Json::Object(vec![
+                    ("file".into(), json::Json::Str(file.clone())),
+                    ("code".into(), json::Json::Str((*code).into())),
+                    ("reason".into(), json::Json::Str(reason.clone())),
+                ])
+            })
+            .collect();
+        let payload = json::Json::Object(vec![
+            ("dry_run".into(), json::Json::Bool(dry_run)),
+            ("applied".into(), json::Json::Num(applied.len().to_string())),
+            ("fixes".into(), json::Json::Array(fixes)),
+            ("skipped".into(), json::Json::Array(skipped_json)),
+            (
+                "remaining_errors".into(),
+                json::Json::Num(remaining_errors.to_string()),
+            ),
+        ]);
+        say!("{payload}");
+    } else {
+        for (file, line, col, code, title) in &applied {
+            let verb = if dry_run { "would apply" } else { "applied" };
+            say!("{file}:{line}:{col}: {verb} [{code}] {title}");
+        }
+        for (file, code, reason) in &rejected {
+            report!("{file}: skipped [{code}]: {reason}");
+        }
+        report!(
+            "{} repair(s) {}, {} error(s) remaining",
+            applied.len(),
+            if dry_run { "available" } else { "applied" },
+            remaining_errors
+        );
+    }
+
+    Ok(if remaining_errors > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+fn skill_markdown() -> String {
+    format!(
+        "\
+---
+name: rift
+description: Write, check, prove, fix, run, and replay Rift programs using the installed rift {v} CLI and MCP server.
+---
+
+# Rift {v} Agent Skill
+
+Always run `rift guide` when you need the complete syntax or prelude reference—the embedded guide always matches this installed compiler (`rift {v}`).
+
+## Core Workflow
+
+1. **Check & prove fast (machine-readable):**
+   - `rift check --json [PATH]` — checks types, effects, `example`s, `law`s, and `stops` counts.
+   - `rift stops --format json [PATH]` — lists every potential runtime trap (`proved`, `open` with the exact missing condition, or `fails`).
+   - `rift fix [DIR]` — applies unambiguous compiler repairs atomically (add `--dry-run` or `--json`).
+   - `rift fmt [PATH]` — formats `.rift` files into Rift's canonical layout.
+2. **Run, record, and deterministically replay:**
+   - `rift run [PATH] -- [ARGS...]` — checks and runs `main`.
+   - `rift run --record trace.json [PATH]` — records all effects, tasks, channels, timers, and TCP I/O.
+   - `rift trace [PATH] --replay trace.json --format json` — inspects recorded task/channel/effect events.
+3. **Prefer MCP for multi-agent or large repos (`rift mcp [DIR]`):**
+   - Read revisions with `rift_read` / `rift_context`.
+   - Submit atomic symbol edits via `rift_edit` (`dry_run: true`, `behavior: true` to diff against recorded traces).
+   - Check `rift_status` for active `.rift/policy.json` commit gates (`lock_laws`, `block_failed_laws`, `block_unproved_laws`, `block_open_stops`).
+
+## High-Signal Language Rules
+
+- Top-level definitions start at column 0 (`type`, `function`, `law`); indent everything inside.
+- Generic calls always take explicit type arguments: `list_push<I64>(xs, 1)`, `map_get<Text, I64>(m, \"k\")`.
+- Declare all side effects on signatures: `effects {{ io, fs, net, clock, random, env, process }}` (or polymorphic `effects {{ ..f }}`).
+- Add `requires`, `ensures`, `example`, and `law` clauses so Rift verifies invariants and proves stop sites statically.
+",
+        v = rift::VERSION
+    )
+}
+
+fn cmd_skill(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(args) = parse_args(raw, &[], &["install"], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    if args.positional.len() > 1 {
+        return Err("skill takes at most one directory".into());
+    }
+    let content = skill_markdown();
+    if !args.has("install") {
+        if !args.positional.is_empty() {
+            return Err("pass `--install` to write the skill into a directory".into());
+        }
+        return print_text(&content);
+    }
+    let root = args
+        .positional
+        .first()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut cur = root.clone();
+    for comp in [".agents", "skills", "rift"] {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur)
+            && meta.file_type().is_symlink()
+        {
+            return Err(format!(
+                "`{}` is a symbolic link; Rift does not follow them",
+                cur.display()
+            ));
+        }
+        std::fs::create_dir_all(&cur)
+            .map_err(|e| format!("cannot create `{}`: {e}", cur.display()))?;
+    }
+    let dest = cur.join("SKILL.md");
+    if let Ok(meta) = std::fs::symlink_metadata(&dest)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format!(
+            "`{}` is a symbolic link; Rift does not follow them",
+            dest.display()
+        ));
+    }
+    std::fs::write(&dest, content)
+        .map_err(|e| format!("cannot write `{}`: {e}", dest.display()))?;
+    say!("installed {}", dest.display());
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_guide(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(args) = parse_args(raw, &[], &["brief"], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    if !args.positional.is_empty() {
+        return Err("guide takes no path arguments".into());
+    }
+    print_text(if args.has("brief") {
+        rift::GUIDE_BRIEF
+    } else {
+        rift::GUIDE
+    })
+}
+
 fn main() -> ExitCode {
     // The measurement build of stage 2 of plan 097 says what it is, every time.
     #[cfg(rift_stage2)]
@@ -1260,7 +1502,9 @@ fn main() -> ExitCode {
         Some("gen") => cmd_gen(rest),
         Some("bench") => cmd_bench(rest),
         Some("fmt") => cmd_fmt(rest),
-        Some("guide") => print_text(rift::GUIDE),
+        Some("fix") => cmd_fix(rest),
+        Some("skill") => cmd_skill(rest),
+        Some("guide") => cmd_guide(rest),
         Some("version" | "--version") => print_text(&format!("rift {}\n", rift::VERSION)),
         Some("help" | "--help" | "-h") | None => print_text(USAGE),
         Some(other) => Err(format!("unknown command `{other}`\n\n{USAGE}")),

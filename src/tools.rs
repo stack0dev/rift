@@ -19,14 +19,14 @@ use crate::vm::{self, Limits};
 
 /// Tool names, descriptions, and input schemas, as MCP lists them.
 const DEFINITIONS: &str = r#"[
-{"name":"rift_guide","description":"Return the Rift language guide for this version. Read it before you write Rift code.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+{"name":"rift_guide","description":"Return the brief Rift language quick reference. Pass `section` (e.g. `channels`, `laws`, `prelude`, `diagnostics`, `record and replay`) to read one full section from the complete reference.","inputSchema":{"type":"object","properties":{"section":{"type":"string","description":"Optional section name from the full guide (case-insensitive match, e.g. `channels`, `laws`, `match`, `prelude`). Omit for the brief quick reference."}},"additionalProperties":false}},
 {"name":"rift_status","description":"Return the project root, the snapshot number, and the counts of files, definitions, and errors.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"rift_diagnostics","description":"Return the current errors. Each error has an id for rift_fix and repairs that you can apply.","inputSchema":{"type":"object","properties":{"file":{"type":"string","description":"Only errors in this file."},"symbol":{"type":"string","description":"Only errors in this definition, as module.name."},"limit":{"type":"integer","description":"The most errors to return. The default is 50."}},"additionalProperties":false}},
 {"name":"rift_read","description":"Return the text and revision of definitions or of a whole file. Pass the revision to rift_edit.","inputSchema":{"type":"object","properties":{"symbols":{"type":"array","items":{"type":"string"},"description":"Definitions as module.name."},"file":{"type":"string","description":"A file path relative to the project root."}},"additionalProperties":false}},
 {"name":"rift_context","description":"Return a definition, the signatures of everything it uses, and the names of the definitions that use it.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_search","description":"Find definitions by name, kind, parameter type, return type, or effect.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Part of the name, or a name with a typing error."},"kind":{"type":"string","enum":["function","type","law"]},"returns":{"type":"string","description":"The return type as written, for example Option<I64>."},"takes":{"type":"string","description":"A parameter type as written."},"effect":{"type":"string","enum":["io","net","fs","clock","random","env","process"]},"limit":{"type":"integer","description":"The most results to return. The default is 20."}},"additionalProperties":false}},
 {"name":"rift_references","description":"Return every place that names a definition.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
-{"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text. For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
+{"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text (one or more definitions for replace and add). For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"reject_failed_laws":{"type":"boolean","description":"Commit only if no law in the project fails."},"reject_unproved_laws":{"type":"boolean","description":"Commit only if every law in the project is statically proved."},"reject_open_stops":{"type":"boolean","description":"Commit only if every stop site in the project is proved."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}},
@@ -111,7 +111,7 @@ pub fn call(p: &mut Project, tool: &str, args: &Json, client: &str) -> Result<Js
         p.sync()?;
     }
     match tool {
-        "rift_guide" => Ok(s(crate::GUIDE)),
+        "rift_guide" => guide(args),
         "rift_status" => Ok(status(p)),
         "rift_diagnostics" => diagnostics(p, args),
         "rift_read" => read(p, args),
@@ -126,6 +126,32 @@ pub fn call(p: &mut Project, tool: &str, args: &Json, client: &str) -> Result<Js
         "rift_stops" => stops(p, args),
         other => Err(format!("there is no tool `{other}`")),
     }
+}
+
+fn guide(args: &Json) -> Result<Json, String> {
+    let Some(section) = arg_str(args, "section")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(s(crate::GUIDE_BRIEF));
+    };
+    let needle = section.to_ascii_lowercase();
+    let mut headings = Vec::new();
+    let mut matched = Vec::new();
+    for chunk in crate::GUIDE.split("\n## ").skip(1) {
+        let heading = chunk.lines().next().unwrap_or("").trim();
+        headings.push(heading);
+        if heading.to_ascii_lowercase().contains(&needle) {
+            matched.push(format!("## {chunk}"));
+        }
+    }
+    if matched.is_empty() {
+        return Err(format!(
+            "no guide section matches `{section}`; available sections: {}",
+            headings.join(", ")
+        ));
+    }
+    Ok(s(matched.join("\n\n")))
 }
 
 fn status(p: &Project) -> Json {
@@ -146,8 +172,22 @@ fn status(p: &Project) -> Json {
             "law_verdicts",
             crate::stops::law::json(&crate::stops::law::rows(&p.ws)),
         ),
+        ("policy", policy_json(p)),
         ("migrations", n(p.migrations().len())),
     ])
+}
+
+/// Active `.rift/policy.json` commit gates, or an error string if the file is invalid.
+fn policy_json(p: &Project) -> Json {
+    match p.policy() {
+        Ok(pol) => obj(vec![
+            ("lock_laws", Json::Bool(pol.lock_laws)),
+            ("block_failed_laws", Json::Bool(pol.block_failed_laws)),
+            ("block_unproved_laws", Json::Bool(pol.block_unproved_laws)),
+            ("block_open_stops", Json::Bool(pol.block_open_stops)),
+        ]),
+        Err(e) => obj(vec![("error", s(e))]),
+    }
 }
 
 /// How many examples ran and how many of those failed.
@@ -729,6 +769,9 @@ fn edit_input(args: &Json, client: &str) -> Result<(Vec<Op>, TxOptions), String>
     let opts = TxOptions {
         dry_run: arg_bool(args, "dry_run")?,
         reject_new_errors: arg_bool(args, "reject_new_errors")?,
+        reject_failed_laws: arg_bool(args, "reject_failed_laws")?,
+        reject_unproved_laws: arg_bool(args, "reject_unproved_laws")?,
+        reject_open_stops: arg_bool(args, "reject_open_stops")?,
         author: arg_str(args, "author")?.unwrap_or(client).to_string(),
         allow_old_versions: arg_bool(args, "allow_old_versions")?,
     };
@@ -961,9 +1004,8 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
     let ops = p.repair_ops(&repair.edits)?;
     let opts = TxOptions {
         dry_run: arg_bool(args, "dry_run")?,
-        reject_new_errors: false,
         author: client.to_string(),
-        allow_old_versions: false,
+        ..TxOptions::default()
     };
     Ok(tx_json(&p.transact(ops, &opts)?))
 }

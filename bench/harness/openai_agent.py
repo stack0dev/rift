@@ -1,0 +1,782 @@
+#!/usr/bin/env python3
+"""Zero-dependency OpenAI-compatible coding agent for Rift Phase 4 benchmarks.
+
+Works with local Ollama (http://127.0.0.1:11434/v1), vLLM, OpenRouter, Together,
+Fireworks, Groq, or OpenAI. Emits the same stream-json JSONL event format that
+`bench/harness/harness.rift` and `bench/analysis/analysis.rift` expect.
+
+Supports both:
+  1. Standard 6-tool CLI mode (apples-to-apples across Rift and TypeScript)
+  2. Rift MCP mode (--rift-mcp), speaking JSON-RPC 2.0 to `rift mcp <work>`
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import shlex
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+
+SHELL_META = ("&&", "||", ";", "|", "`", "$(", ">", "<", "\n", "\r")
+
+
+def emit(event: dict) -> None:
+    sys.stdout.write(json.dumps(event, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def safe_path(root: pathlib.Path, rel: str) -> pathlib.Path:
+    if not rel or rel.startswith("/") or "\\" in rel or "\x00" in rel:
+        raise ValueError(f"path `{rel}` must stay relative inside the workspace")
+    cur = root
+    for part in rel.split("/"):
+        if part in ("", ".", ".."):
+            raise ValueError(f"path `{rel}` escapes workspace")
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"path `{rel}` traverses a symlink")
+    resolved = cur.resolve()
+    root_resolved = root.resolve()
+    if resolved != root_resolved and root_resolved not in resolved.parents:
+        raise ValueError(f"path `{rel}` resolves outside workspace")
+    return cur
+
+
+class McpClient:
+    """Minimal stdio JSON-RPC 2.0 client for `rift mcp`."""
+
+    def __init__(self, rift_bin: str, work: pathlib.Path, env: dict):
+        self._id = 0
+        self.rift_bin = rift_bin
+        self.work = work
+        self.env = dict(env)
+        # Keep Unix domain socket paths well under macOS's 104-byte sun_path limit.
+        if len(self.env.get("TMPDIR", "")) > 40 and not self.env.get("XDG_RUNTIME_DIR"):
+            self.env["XDG_RUNTIME_DIR"] = "/tmp"
+        self.proc = subprocess.Popen(
+            [rift_bin, "mcp", str(work)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=str(work),
+            env=self.env,
+            text=True,
+            bufsize=1,
+        )
+        self.request(
+            "initialize",
+            {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "rift-bench-openai", "version": "0.1"},
+            },
+        )
+        self.notify("notifications/initialized", {})
+        listed = self.request("tools/list", {})
+        self.tools = listed.get("tools", [])
+
+    def notify(self, method: str, params: dict) -> None:
+        msg = {"jsonrpc": "2.0", "method": method, "params": params}
+        assert self.proc.stdin is not None
+        self.proc.stdin.write(json.dumps(msg) + "\n")
+        self.proc.stdin.flush()
+
+    def request(self, method: str, params: dict) -> dict:
+        self._id += 1
+        req_id = self._id
+        msg = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+        assert self.proc.stdin is not None and self.proc.stdout is not None
+        self.proc.stdin.write(json.dumps(msg) + "\n")
+        self.proc.stdin.flush()
+        while True:
+            line = self.proc.stdout.readline()
+            if not line:
+                err = self.proc.stderr.read() if self.proc.stderr else ""
+                raise RuntimeError(f"rift mcp closed unexpectedly: {err[:400]}")
+            line = line.strip()
+            if not line:
+                continue
+            resp = json.loads(line)
+            if resp.get("id") != req_id:
+                continue
+            if "error" in resp:
+                raise RuntimeError(str(resp["error"]))
+            return resp.get("result", {})
+
+    def call_tool(self, name: str, arguments: dict) -> str:
+        res = self.request("tools/call", {"name": name, "arguments": arguments})
+        parts = []
+        for item in res.get("content", []):
+            if item.get("type") == "text":
+                parts.append(item.get("text", ""))
+        return "\n".join(parts) if parts else json.dumps(res)
+
+    def close(self) -> None:
+        try:
+            if self.proc.stdin:
+                self.proc.stdin.close()
+            self.proc.wait(timeout=5)
+        except Exception:
+            try:
+                self.proc.kill()
+            except Exception:
+                pass
+        try:
+            subprocess.run(
+                [self.rift_bin, "daemon", "--stop", str(self.work)],
+                env=self.env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except Exception:
+            pass
+
+
+def base_tools() -> list:
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": "list_files",
+                "description": "List files inside the workspace (relative paths).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a UTF-8 file inside the workspace.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Relative file path."}
+                    },
+                    "required": ["path"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "edit_file",
+                "description": "Replace exact text `target` with `replacement` in a workspace file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "target": {"type": "string"},
+                        "replacement": {"type": "string"},
+                    },
+                    "required": ["path", "target", "replacement"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "write_file",
+                "description": "Write full content to a workspace file.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                    },
+                    "required": ["path", "content"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "grep_files",
+                "description": "Search workspace files for a plain substring.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_command",
+                "description": (
+                    "Run one allowed language tool command (e.g. `rift check .`, "
+                    "`rift run . --entry main.main`, `rift run . --replay failing.trace`, "
+                    "or `tsc -p .`). Do not use shell operators or grep here—use `grep_files` "
+                    "to search files, and pass `stdin_file` instead of `< file`."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "stdin_file": {
+                            "type": "string",
+                            "description": "Optional relative workspace file to feed to stdin.",
+                        },
+                    },
+                    "required": ["command"],
+                    "additionalProperties": False,
+                },
+            },
+        },
+    ]
+
+
+def execute_base_tool(
+    name: str,
+    args: dict,
+    work: pathlib.Path,
+    allowed_bins: set,
+    env: dict,
+    deadline: float,
+) -> str:
+    if name == "list_files":
+        files = []
+        for dirpath, dirnames, filenames in os.walk(work):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            for fn in sorted(filenames):
+                if fn.startswith("."):
+                    continue
+                rel = pathlib.Path(dirpath, fn).relative_to(work).as_posix()
+                files.append(rel)
+        return "\n".join(files)
+
+    if name == "read_file":
+        p = safe_path(work, args["path"])
+        text = p.read_text(encoding="utf-8", errors="replace")
+        if len(text) > 120_000:
+            text = text[:120_000] + "\n... [truncated]"
+        return text
+
+    if name == "edit_file":
+        p = safe_path(work, args["path"])
+        text = p.read_text(encoding="utf-8")
+        target = args["target"]
+        if target not in text:
+            return f"error: target text not found in {args['path']}"
+        updated = text.replace(target, args["replacement"], 1)
+        p.write_text(updated, encoding="utf-8")
+        return f"edited {args['path']}"
+
+    if name == "write_file":
+        p = safe_path(work, args["path"])
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(args["content"], encoding="utf-8")
+        return f"wrote {args['path']}"
+
+    if name == "grep_files":
+        query = args["query"]
+        hits = []
+        for dirpath, dirnames, filenames in os.walk(work):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            for fn in sorted(filenames):
+                if fn.startswith("."):
+                    continue
+                fp = pathlib.Path(dirpath, fn)
+                rel = fp.relative_to(work).as_posix()
+                try:
+                    for idx, line in enumerate(
+                        fp.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+                    ):
+                        if query in line:
+                            hits.append(f"{rel}:{idx}: {line[:200]}")
+                            if len(hits) >= 100:
+                                return "\n".join(hits)
+                except OSError:
+                    pass
+        return "\n".join(hits) if hits else "(no matches)"
+
+    if name == "run_command":
+        cmd_str = args["command"].strip()
+        if any(m in cmd_str for m in SHELL_META):
+            return (
+                "error: shell chaining, pipes, and redirections are not allowed; "
+                "run one command at a time, use `grep_files` to search files, and "
+                "pass `stdin_file` to feed a file on stdin"
+            )
+        argv = shlex.split(cmd_str)
+        if not argv:
+            return "error: empty command"
+        if argv[0] not in allowed_bins:
+            if argv[0].startswith("rift_"):
+                return (
+                    f"error: `{argv[0]}` is an MCP tool, not a shell command — "
+                    f"invoke the `{argv[0]}` tool directly instead of `run_command`."
+                )
+            allowed_list = ", ".join(sorted(allowed_bins))
+            return (
+                f"error: command `{argv[0]}` is not allowed (allowed: {allowed_list}); "
+                "use `read_file`/`grep_files`/`list_files` instead of shell utilities"
+            )
+        stdin_text = None
+        if args.get("stdin_file"):
+            stdin_text = safe_path(work, args["stdin_file"]).read_text(
+                encoding="utf-8", errors="replace"
+            )
+        remaining = max(1.0, min(60.0, deadline - time.monotonic()))
+        try:
+            proc = subprocess.run(
+                argv,
+                cwd=str(work),
+                env=env,
+                input=stdin_text,
+                capture_output=True,
+                text=True,
+                timeout=remaining,
+            )
+            out = (proc.stdout or "") + (
+                ("\n[stderr]\n" + proc.stderr) if proc.stderr else ""
+            )
+            if len(out) > 24_000:
+                out = out[:24_000] + "\n... [truncated]"
+            return f"[exit {proc.returncode}]\n{out}"
+        except subprocess.TimeoutExpired:
+            return "error: command timed out"
+
+    return f"error: unknown tool `{name}`"
+
+
+def chat_completion(
+    api_base: str,
+    api_key: str,
+    model: str,
+    messages: list,
+    tools: list,
+    timeout_s: float,
+    num_ctx: int,
+    think: str,
+    temperature: float = 0.2,
+) -> dict:
+    base = api_base.rstrip("/")
+    # Native Ollama `/api` endpoint honors `options.num_ctx` (whereas Ollama's
+    # `/v1/chat/completions` silently ignores `num_ctx` and defaults to 4096/8192).
+    if base.endswith("/api"):
+        url = base + "/chat"
+        ollama_msgs = []
+        for m in messages:
+            msg = {"role": m["role"], "content": m.get("content") or ""}
+            if m.get("tool_calls"):
+                tc_out = []
+                for tc in m["tool_calls"]:
+                    fn = tc.get("function") or {}
+                    raw_a = fn.get("arguments")
+                    parsed_a = (
+                        json.loads(raw_a)
+                        if isinstance(raw_a, str)
+                        else (raw_a or {})
+                    )
+                    tc_out.append(
+                        {"function": {"name": fn.get("name", ""), "arguments": parsed_a}}
+                    )
+                msg["tool_calls"] = tc_out
+            if m["role"] == "tool" and m.get("name"):
+                msg["tool_name"] = m["name"]
+            ollama_msgs.append(msg)
+        payload = {
+            "model": model,
+            "messages": ollama_msgs,
+            "tools": tools,
+            "stream": False,
+            "options": {"temperature": temperature, "num_ctx": num_ctx, "num_predict": 12288},
+        }
+        if think == "false" or think == "off":
+            payload["think"] = False
+        elif think in ("low", "medium", "high"):
+            payload["think"] = think
+        elif think == "true":
+            payload["think"] = True
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=max(5.0, timeout_s)) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        m = raw.get("message") or {}
+        norm_tcs = []
+        for idx, tc in enumerate(m.get("tool_calls") or []):
+            fn = tc.get("function") or {}
+            a = fn.get("arguments")
+            a_str = a if isinstance(a, str) else json.dumps(a or {})
+            norm_tcs.append(
+                {
+                    "id": f"call_{idx}",
+                    "type": "function",
+                    "function": {"name": fn.get("name", ""), "arguments": a_str},
+                }
+            )
+        norm_msg = {"role": "assistant", "content": m.get("content") or None}
+        if norm_tcs:
+            norm_msg["tool_calls"] = norm_tcs
+        cached = int(raw.get("prompt_eval_cached_count") or 0)
+        return {
+            "id": f"ollama-{raw.get('created_at', '')}",
+            "choices": [
+                {
+                    "message": norm_msg,
+                    "finish_reason": raw.get("done_reason") or "stop",
+                }
+            ],
+            "usage": {
+                "prompt_tokens": int(raw.get("prompt_eval_count") or 0) + cached,
+                "prompt_tokens_details": {"cached_tokens": cached},
+                "completion_tokens": int(raw.get("eval_count") or 0),
+            },
+        }
+
+    url = base + "/chat/completions"
+    payload = {
+        "model": model,
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": "auto",
+    }
+    lower = model.lower()
+    if not any(lower.startswith(p) for p in ("gpt-5", "o1", "o3", "o4")):
+        payload["temperature"] = 0.0
+    data = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=max(5.0, timeout_s)) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--work", required=True)
+    ap.add_argument("--lang", required=True)
+    ap.add_argument("--model", required=True)
+    ap.add_argument("--api-base", required=True)
+    ap.add_argument("--api-key-env", default="OPENAI_API_KEY")
+    ap.add_argument("--prompt-file", required=True)
+    ap.add_argument("--max-turns", type=int, default=40)
+    ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--rift-bin", default="rift")
+    ap.add_argument("--rift-mcp", action="store_true")
+    ap.add_argument("--price-in", type=float, default=0.0)
+    ap.add_argument("--price-out", type=float, default=0.0)
+    ap.add_argument("--num-ctx", type=int, default=65536)
+    ap.add_argument("--think", default="")
+    args = ap.parse_args()
+
+    work = pathlib.Path(args.work)
+    prompt = pathlib.Path(args.prompt_file).read_text(encoding="utf-8")
+    api_key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
+    allowed_bins = {"rift"} if args.lang == "rift" else {"tsc", "node", "bun"}
+
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k in ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR")
+    }
+
+    mcp = None
+    mcp_tool_names = set()
+    tools = base_tools()
+    if args.rift_mcp and args.lang == "rift":
+        try:
+            mcp = McpClient(args.rift_bin, work, clean_env)
+            for t in mcp.tools:
+                tname = t["name"]
+                mcp_tool_names.add(tname)
+                tools.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": tname,
+                            "description": t.get("description", ""),
+                            "parameters": t.get("inputSchema", {"type": "object"}),
+                        },
+                    }
+                )
+        except Exception as exc:
+            emit(
+                {
+                    "type": "result",
+                    "subtype": "error",
+                    "is_error": True,
+                    "duration_ms": 0,
+                    "duration_api_ms": 0,
+                    "num_turns": 0,
+                    "result": f"failed to start rift mcp: {exc}",
+                    "total_cost_usd": 0.0,
+                    "usage": {"input_tokens": 0, "output_tokens": 0},
+                }
+            )
+            return 1
+
+    tool_names = [t["function"]["name"] for t in tools]
+    emit(
+        {
+            "type": "system",
+            "subtype": "init",
+            "cwd": str(work),
+            "model": args.model,
+            "api_base": args.api_base,
+            "tools": tool_names,
+            "mcp_servers": ["rift"] if mcp is not None else [],
+            "skills": [],
+            "plugins": [],
+            "slash_commands": [],
+        }
+    )
+
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You are a focused software engineering agent working inside a single "
+                "project directory. Use the provided tools to inspect files, make edits, "
+                "and verify your work. Stop with a brief summary once the task is solved "
+                "and passes all checks."
+            ),
+        },
+        {"role": "user", "content": prompt},
+    ]
+
+    started = time.monotonic()
+    deadline = started + args.timeout
+    api_ms = 0.0
+    total_in = 0
+    total_cache_read = 0
+    total_out = 0
+    turns = 0
+    empty_retries = 0
+    length_retries = 0
+    final_text = ""
+    is_error = False
+    subtype = "success"
+
+    try:
+        while turns < args.max_turns:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                is_error = False
+                subtype = "timeout"
+                final_text = "timed out"
+                return_code = 124
+                break
+            turns += 1
+            t0 = time.monotonic()
+            try:
+                resp = None
+                last_exc = None
+                for attempt in range(4):
+                    try:
+                        resp = chat_completion(
+                            args.api_base,
+                            api_key,
+                            args.model,
+                            messages,
+                            tools,
+                            deadline - time.monotonic(),
+                            args.num_ctx,
+                            args.think,
+                            temperature=0.2 + attempt * 0.2,
+                        )
+                        break
+                    except urllib.error.HTTPError as exc:
+                        body = ""
+                        try:
+                            body = exc.read().decode("utf-8", errors="replace")[:300]
+                        except Exception:
+                            pass
+                        last_exc = f"{exc}: {body}" if body else str(exc)
+                        if exc.code >= 500 and attempt < 3 and deadline - time.monotonic() > 5.0:
+                            time.sleep(2.0)
+                            continue
+                        raise RuntimeError(last_exc)
+                assert resp is not None
+            except TimeoutError:
+                is_error = False
+                subtype = "timeout"
+                final_text = "timed out"
+                return_code = 124
+                break
+            except (urllib.error.URLError, OSError, json.JSONDecodeError, RuntimeError) as exc:
+                if time.monotonic() >= deadline - 1.0 or "timed out" in str(exc):
+                    is_error = False
+                    subtype = "timeout"
+                    final_text = "timed out"
+                    return_code = 124
+                    break
+                is_error = True
+                subtype = "api_error"
+                final_text = f"API request failed: {exc}"
+                return_code = 1
+                break
+            api_ms += (time.monotonic() - t0) * 1000.0
+
+            usage = resp.get("usage") or {}
+            raw_in = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+            details = usage.get("prompt_tokens_details") or {}
+            cache_read = int(details.get("cached_tokens") or 0)
+            in_tok = max(0, raw_in - cache_read)
+            out_tok = int(
+                usage.get("completion_tokens") or usage.get("output_tokens") or 0
+            )
+            total_in += in_tok
+            total_cache_read += cache_read
+            total_out += out_tok
+
+            choices = resp.get("choices") or []
+            if not choices:
+                is_error = True
+                subtype = "empty_response"
+                final_text = f"API returned no choices: {json.dumps(resp)[:200]}"
+                return_code = 1
+                break
+
+            msg = choices[0].get("message") or {}
+            messages.append(msg)
+            emit(
+                {
+                    "type": "assistant",
+                    "message": {
+                        "id": resp.get("id") or f"turn-{turns}",
+                        "content": msg.get("content"),
+                        "tool_calls": msg.get("tool_calls") or [],
+                        "usage": {
+                            "input_tokens": in_tok,
+                            "cache_creation_input_tokens": 0,
+                            "cache_read_input_tokens": cache_read,
+                            "output_tokens": out_tok,
+                        },
+                    },
+                }
+            )
+
+            tool_calls = msg.get("tool_calls") or []
+            finish_reason = choices[0].get("finish_reason") or ""
+            if not tool_calls:
+                text_body = (msg.get("content") or "").strip()
+                if (
+                    out_tok == 0
+                    and not text_body
+                    and empty_retries < 2
+                    and turns < args.max_turns
+                ):
+                    empty_retries += 1
+                    messages.pop()
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": "Continue with your next tool call to complete the task.",
+                        }
+                    )
+                    continue
+                if (
+                    finish_reason == "length"
+                    and length_retries < 2
+                    and turns < args.max_turns
+                ):
+                    length_retries += 1
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                "Your previous response hit the output length limit before "
+                                "emitting a tool call. Make smaller, incremental edits "
+                                "(one file or a few definitions per tool call) and continue."
+                            ),
+                        }
+                    )
+                    continue
+                final_text = msg.get("content") or ""
+                return_code = 0
+                break
+
+            for tc in tool_calls:
+                fn = tc.get("function") or {}
+                tname = fn.get("name", "")
+                raw_args = fn.get("arguments") or "{}"
+                try:
+                    parsed_args = (
+                        json.loads(raw_args)
+                        if isinstance(raw_args, str)
+                        else dict(raw_args)
+                    )
+                except json.JSONDecodeError as exc:
+                    result_text = f"error: invalid JSON arguments: {exc}"
+                else:
+                    try:
+                        if tname in mcp_tool_names and mcp is not None:
+                            result_text = mcp.call_tool(tname, parsed_args)
+                        else:
+                            result_text = execute_base_tool(
+                                tname,
+                                parsed_args,
+                                work,
+                                allowed_bins,
+                                clean_env,
+                                deadline,
+                            )
+                    except Exception as exc:
+                        result_text = f"error: {exc}"
+
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.get("id") or f"call-{turns}",
+                        "name": tname,
+                        "content": result_text,
+                    }
+                )
+        else:
+            subtype = "max_turns"
+            final_text = f"reached max turns ({args.max_turns})"
+            return_code = 0
+    finally:
+        if mcp is not None:
+            mcp.close()
+
+    cost_usd = (
+        (total_in / 1_000_000.0) * args.price_in
+        + (total_cache_read / 1_000_000.0) * (args.price_in * 0.25)
+        + (total_out / 1_000_000.0) * args.price_out
+    )
+    elapsed_ms = int((time.monotonic() - started) * 1000.0)
+    emit(
+        {
+            "type": "result",
+            "subtype": subtype,
+            "is_error": is_error,
+            "duration_ms": elapsed_ms,
+            "duration_api_ms": int(api_ms),
+            "num_turns": turns,
+            "result": final_text[:500],
+            "total_cost_usd": cost_usd,
+            "usage": {
+                "input_tokens": total_in,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": total_cache_read,
+                "output_tokens": total_out,
+            },
+        }
+    )
+    return return_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

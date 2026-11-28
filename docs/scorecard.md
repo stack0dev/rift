@@ -1,0 +1,543 @@
+# Rift scorecard
+
+The goal is a language for AI agents that is better than existing languages in
+every respect. This file lists each respect, the languages to beat, how it is
+measured, and where Rift stands. A row is "ahead" or "behind" only when a
+measurement says so. Update a row in the same commit that changes its number.
+
+Measured on 2026-11-09 at commit `f518f83`, on an Apple M3 Ultra (28 cores),
+macOS, with Python 3.13.7, Node 22.19.0, and Go 1.25.4, except where a section
+gives its own date.
+
+## Summary
+
+| Respect | Languages to beat | Status |
+|---|---|---|
+| Agent success | TypeScript, Python | Not measured on frontier models (see Cheap-model success for local open-model baseline) |
+| Cheap-model success | TypeScript, Python | Ahead of strict TypeScript on local `inkling-2-mini:latest` (36 tasks, `n = 1`): `neutral` 83.3% vs 66.7%, 16.13 vs 10.18 correct/agent-hour (1.58×, `p = 0.2891`); all 36 tasks 80.6% vs 75.0% (1.23×, `p = 0.7744`). Python not measured |
+| Check latency | TypeScript, Go, Python with a type checker | Rift meets its own targets except one; not compared |
+| Diagnostics an agent can act on | TypeScript, Rust | Not compared. `rift stops` gives each place a function can stop a verdict: proved, open, or fails (plan 096) |
+| Safe edits by several agents | Any language with git | Not compared |
+| Changing an interface | Any | Not compared |
+| Record and replay | Any | Not compared |
+| Run speed | Python, Node, Go, Rust | Ahead of Python on 10 of 10 programs; ahead of Node on 7 of 10, equal on 2, behind on 1; behind Go on 6 of 10; behind Rust on 8 of 10, ahead on 1, equal on 1 |
+| Memory use | Python, Node, Go, Rust | Against Python, Node, and Go: lowest on 5 of 10 programs, highest on none; above Rust on 9 of 10 |
+| Program size | Python, Node, Go | Behind: about twice the bytes of Python |
+| Expressiveness | TypeScript, Rust, Go | Behind |
+| Concurrency | Go, Rust | Tasks (`spawn`, `wait`) run on worker threads. Against Go: a spawn then a wait costs less; independent tasks spread over threads the same within 10%; tasks that wait for tasks spread the same within 10%. Channels work and replay exactly, at 0.8 to 2.3 times Go's wall time (worst with 8 producers and 8 consumers on one channel on 8 or more threads). A task that waits for input, a child process, or a file leaves its thread, so other tasks run meanwhile, also on one thread (plan 085). TCP works (plan 087): a waiting connection costs no thread, a server on 8 threads answers 102,000 requests per second against Go's 104,000 with the same p99, and a recording of a server replays with no network. Behind Go: 10,000 idle connections hold 526 MB against 45 MB. `sleep_ms` and a time limit on a network call or a `receive` exist (plan 094); timers cost no thread. `select` over receive, send, wait, and time arms exists and replays (plan 095), at 1.7 to 2.4 times Go's wall time. No TLS or UDP yet |
+| Mutable data | All | Not built |
+| Libraries and packages | All | Behind |
+| Systems programming | Rust, C | Not built. `Bytes` and bit operations exist (plan 086) |
+| Model familiarity | TypeScript, Python | Behind |
+
+## Agent success
+
+The measure is correct tasks per agent-hour on held-out tasks (bug fixes, API
+migrations, replay debugging), in Rift and in each language to beat. The target
+in `docs/plan.md` is 25% more than strict TypeScript with no loss in
+correctness.
+
+Not measured. `bench/tasks` has three tasks (`fix-pricing`, `migrate-quantity`,
+`replay-ledger`), all written by the language's author, in Rift and TypeScript
+only. `bench/README.md` lists what is missing: a clean agent environment, typed
+Python tasks, runs through the MCP tools, and more tasks.
+
+To separate the language from its tools, the measurement needs a third arm: the
+same daemon, transactions, and repairs over an existing language.
+
+## Cheap-model success
+
+The measure is how close a small open model in Rift gets to a frontier model in
+TypeScript on the same tasks, and correct tasks per dollar.
+
+Measured on 2026-11-28 on an Apple M3 Ultra running local Ollama
+(`inkling-2-mini:latest`, `--think low`, `--max-turns 25`, `--timeout 480`,
+`$0.00` API cost) across all 36 tasks in `bench/measured.txt` (`n = 1` counted
+run per task per language; 72 counted runs, 4 uncounted HTTP 500 tool-call
+retries). Rift ran with `--brief-guide true` (11 KB brief guide, ~2.8k tokens)
+and `--rift-mcp true` (`rift mcp` tools attached alongside the 6 base tools);
+strict TypeScript ran with the 6 base tools (`tsc -p .`, `node`).
+
+Primary comparison — `group neutral` (24 tasks, 48 runs):
+
+| Language | Kind | Passed | Rate (95% CI) | Correct / agent-hour | Output tok / correct | Timed out |
+|---|---|---:|---:|---:|---:|---:|
+| Rift MCP | `fix` | 8 / 8 | 100.0% (67.6%–100.0%) | 31.70 | 4,240 | 0 |
+| Rift MCP | `change` | 2 / 6 | 33.3% (9.7%–70.0%) | 4.30 | 34,706 | 0 |
+| Rift MCP | `trace` | 10 / 10 | 100.0% (72.2%–100.0%) | 19.14 | 6,034 | 0 |
+| **Rift MCP** | **all** | **20 / 24** | **83.3% (64.1%–93.3%)** | **16.13** | **8,184** | **0** |
+| TypeScript | `fix` | 5 / 8 | 62.5% (30.6%–86.3%) | 10.02 | 13,102 | 1 |
+| TypeScript | `change` | 4 / 6 | 66.7% (30.0%–90.3%) | 14.72 | 10,883 | 0 |
+| TypeScript | `trace` | 7 / 10 | 70.0% (39.7%–89.2%) | 8.74 | 14,181 | 1 |
+| **TypeScript** | **all** | **16 / 24** | **66.7% (46.7%–82.0%)** | **10.18** | **13,019** | **2** |
+
+- `neutral` throughput ratio (Rift over TypeScript): **1.58×** (target 1.25×);
+  Rift higher on 6 tasks, TypeScript higher on 2, equal on 16 (`+16.7` points,
+  two-sided sign test `p = 0.2891`).
+- All 36 tasks (72 runs): Rift **29 / 36 (80.6%, 13.51/hr, 8,861 out
+  tok/correct)** vs. TypeScript **27 / 36 (75.0%, 10.97/hr, 12,312 out
+  tok/correct)** — **1.23×** throughput, Rift higher on 7, TypeScript higher on
+  5, equal on 24 (`+5.6` points, `p = 0.7744`). By kind across all 36 tasks:
+  Rift went **12 / 12 (100%, 32.52/hr = 2.65× TS)** on `fix` and **12 / 12
+  (100%, 16.99/hr = 1.75× TS)** on `trace`, while lagging on `change` (**5 / 12
+  = 41.7%, 4.67/hr** vs. TS **9 / 12 = 75.0%, 11.23/hr**).
+- `group rift-favored` (11 tasks): Rift 8 / 11 (72.7%, 9.34/hr) vs. TypeScript
+  10 / 11 (90.9%, 11.93/hr; 0.78×, `p = 0.6250`). `group rift-hindered` (1 task,
+  `trace-calc-definitions`): both 1 / 1 (19.91 vs. 19.41/hr; 1.03×).
+- Caveats: `n = 1` run per task lacks statistical power for small pass-rate
+  differences (5 runs per task are needed to reach ~25-point resolution on
+  `neutral`); Rift had MCP tools attached while TypeScript used plain file and
+  CLI tools; typed Python and a frontier-model comparison are not yet measured.
+
+## Check latency
+
+Measured with `rift bench --defs 100000`: a generated program with 100,003
+definitions in 500 modules.
+
+| Measurement | Target | Result |
+|---|---|---|
+| Cold check, all threads | under 1 s | 177 ms |
+| Body edit, p99 | under 10 ms | 0.017 ms |
+| Signature edit, p99 | | 0.035 ms |
+| Union variant added or removed, p99 | | 0.070 ms |
+| Edit with a typo, 100,000 names in one module, p99 | under 10 ms | 7.8 ms |
+| `rift_edit` transaction on disk, 500 files, p99 | under 10 ms | 14.3 ms (p50 9.1 ms) |
+| `rift_edit` transaction, 100,000 functions in one 5.3 MB file | under 10 ms | p50 28.5 ms, p99 55.5 ms |
+
+Each figure is the worse of two runs. The 500-file transaction p99 varied
+between 11 and 14 ms across sessions on the same machine.
+
+Two cases outside the benchmark used to grow with the square of their size
+and were fixed in `e418755`: a module of 80,000 functions that call prelude
+functions now checks in 210 ms (it took 1.16 s), and one function with 40,000
+constants in 17 ms (it took 1.16 s).
+
+A function with many large matches is limited to twice the work of one
+`match` (since `bd67d26`): ten heavy matches in one function are rejected with
+`MAT006` in 1.2 s, where they took 5.7 s.
+
+Not compared with `tsc`, `go build`, or a Python type checker on a program of
+the same size. `rift gen` can write the Rift program; the comparison needs the
+same generator for the other languages.
+
+## Diagnostics an agent can act on
+
+What Rift has: every diagnostic has a stable code, a position in characters,
+and for most codes a repair as a list of edits. Tests apply each repair and
+check that the result has no errors (`tests/check.rs`, `repair_fixes` in
+`tests/common/mod.rs`). `tests/guide.rs` checks that the guide lists exactly
+the codes in the source.
+
+Proved sites (plan 096, on `main` at `7f9b52c`): `rift stops` and the tool
+`rift_stops` list each place a function can stop (overflow, division by zero,
+shift count, index, range, `requires`, `ensures`, and the arguments a prelude
+function refuses) with a verdict: `proved`, `open` with the condition that
+would prove it, or `fails`. The engine is in-house (ranges and difference
+relations, `src/stops/`). A program with 0 open sites and 0 fails has no stop
+of an analysed kind, live or in replay; the step limit, the nesting limit,
+channel misuse, and memory are not analysed. In `examples/kv`, 41 of 45 index
+and range sites and 28 of 37 overflow sites are proved. The analysis makes
+`rift check` 60% to 67% slower cold on a generated program of 3,000
+definitions. Not compared with another language's tools.
+
+No check at a proved site (plan 097, on `main` at `f83c3d8`): `typed` and `tir`
+leave out the check for overflow, division by zero, shift count, `requires`,
+and `ensures` where the verdict is `proved`; `off` keeps every check, and
+`RIFT_AUDIT_PROOFS=1` keeps them all and reports a proved site that stops.
+Instructions in `typed`: `loop` 35% fewer (3.09 to 2.01 times C), `fib` 6.5%
+fewer, `sieve` 5.6% fewer. Index checks are not removed yet.
+
+Machine code (plans 099 and 100, on `main` at `fa8697f`): immediate forms, a
+constant built once per loop, compare and branch as one instruction, and the
+loop test at the bottom. Instructions in `typed` against C: `loop` 1.12 times,
+`sieve` 3.66 times, `nbody` 6.16 times. `list_sort` uses a radix sort on flat
+integer lists and `map_set(m, k, f(map_get_or(m, k, d)))` hashes once: `sort`
+38.3% fewer instructions, `wordfreq` 6.5% fewer, `json` 0.1% to 0.4% more.
+
+One slot for an owned value through a loop (plan 101, on `main` at `69b1892`):
+a list updated in a loop stays in one frame slot. Instructions in `typed`:
+`sieve` 30.6% fewer (3.67 to 2.55 times C), `nbody` 15.5% fewer (6.19 to 5.23
+times C), `sort` 6.6% fewer, `hash` 2.9% fewer, `records` 1.9% fewer. The inner
+loop of `sieve` runs 19 instructions a pass; C runs 4.
+
+List checks made once (plan 102, on `main` at `9fa4a6c`): in a loop, the kind,
+the reference count, and an index of a list are tested once and known until
+something can change them; a slow path tests them again. Instructions in
+`typed`: `nbody` 34.1% fewer (5.23 to 3.44 times C), `sieve` 7.4% fewer (2.55
+to 2.36 times C), `hash` 3.6% fewer, `wordfreq` 1.1% fewer. The pair loop of
+`nbody` runs 116 instructions a pass, from 188. The code the benchmarks run is
+12.5% larger. `loop` is 1.12 times C.
+
+List checks before the loop (plan 103, on `main` at `f9ead76`): the kind and
+the reference count of a list are tested once on the way into a loop, the
+address of its elements and its length stay in registers across the loop, and
+steps with nothing between them that can stop are counted with one
+subtraction. Instructions in `typed`: `sieve` 38.6% fewer (2.36 to 1.45 times
+C), `hash` 4.6% fewer, `nbody` 2.3% fewer (3.44 to 3.37 times C). The inner
+loop of `sieve` runs 8 instructions a pass, from 16. The code the benchmarks
+run is 2.2% larger. No index check was removed. A set whose index is computed
+in the body of the loop still tests the reference count in each pass.
+
+A save made outside Rift (plan 106, on `main` at `8a93fc3`): the daemon reads
+only the changed files and rechecks only the changed definitions, through the
+functions `rift_edit` uses. On 100,000 definitions in 500 files, from the
+write to the answer of `rift_diagnostics`, p99: a body change 27.1 ms (was
+574 ms), a signature change 26.0 ms, 50 files at once 40.1 ms (was 578 ms).
+The bar of 10 ms for a body change is not met: about 10 ms are two flushes to
+disk that crash recovery uses. A file added, removed, or renamed, a change
+before the first definition, and a definition that does not parse still
+rebuild everything. Every such save is compared with a fresh build in debug
+builds and in 2,000 generated sequences. That comparison found and fixed five
+older faults that `rift_edit` had too: a failed example lost its diagnostic
+after a rebuild, the trace of a failed example could name a removed
+definition, a name suggestion could name a removed definition of another
+module, a tie between suggestions depended on the run, and three tools
+listed definitions in an order that changed after an edit.
+
+Laws (plan 098): each law gets a verdict, `proved` for every input, `tried`
+on 200 inputs, or `fails`. The engine proves laws over integers and lengths.
+None of the 14 laws in `examples/` is proved; they are about text, maps, or
+need induction. A proved law says nothing about the step limit.
+
+Not compared. A measure: for a fixed set of seeded mistakes in each language,
+the share that the first diagnostic locates correctly, and the share fixed by
+applying the tool's own suggested edit with no model in the loop.
+
+## Safe edits by several agents
+
+What Rift has: `rift_edit` applies changes as one transaction against the
+revisions the agent read, with a write-ahead log. A stale revision changes
+nothing and returns the current text
+(`two_agent_sessions_share_one_daemon_and_cannot_overwrite_each_other` in
+`tests/project.rs`).
+
+Not compared. A measure: two agents given overlapping tasks on one project, and
+the count of lost or broken changes, against the same agents on files and git.
+
+## Changing an interface
+
+What Rift has: `change_signature` keeps the old function as `name_vN`, points
+existing callers at it, and `rift_migrations` lists who still has to move
+(`tests/versions.rs`). Functions only; a type change still breaks every user in
+one transaction.
+
+Not compared. `bench/tasks/migrate-quantity` is the one task of this kind.
+
+## Record and replay
+
+What Rift has: every effect goes through the runtime, so `--record` and
+`--replay` reproduce a run exactly, including failed effects (`tests/run.rs`,
+`tests/io.rs`). `bench/tasks/replay-ledger` is the one task that uses it.
+
+`examples/kv` (plan 088, `docs/showcase.md`) is an HTTP service with a
+concurrency bug in `/transfer`. A load client breaks its invariant within 7
+rounds; the recording of that run replays with the same output 20 of 20
+times on 1 thread and 20 of 20 on 8, with no network. The same service in
+Go under `-race` shows the bug and the race detector reports nothing.
+
+`rift trace` (plan 091) replays a trace with an observer and prints one event
+per effect, channel operation, spawn, wait, and task end: the task's function,
+the source line, and the value of each channel message, which the trace does
+not hold. Filters narrow by task, function, channel, effect, range, text, and
+the events around one event. The demo of `examples/kv` uses it in place of
+57 lines of `awk`. The same query is the tool `rift_trace_events`. A query of
+100 events in a trace of 190,000 lines takes 0.5 s, since the replay runs from
+the start.
+
+Not compared. The languages to beat have no built-in equivalent; the measure is
+agent success on replay-debugging tasks, which is part of "Agent success".
+
+## Run speed and memory use
+
+Measured on 2026-11-12 at commit `a33c7c7` with `bench/lang` (see
+`bench/lang/README.md`): ten programs, best of five runs, CPU seconds (user
+plus system) and peak memory, at a load average of 3.4 to 5.3 (a game was
+running on the machine). Rust is 1.98.1, built by `bench/lang/rs/build.sh`
+with `-C opt-level=3 -C target-cpu=native`, measured the same way in the same
+session.
+
+| Program | Rift | Python | Node | Go | Rust |
+|---|---|---|---|---|---|
+| fib | 0.01 s, 5 MB | 0.19 s, 14 MB | 0.02 s, 43 MB | 0.00 s, 4 MB | 0.00 s, 2 MB |
+| loop | 0.30 s, 5 MB | 8.60 s, 14 MB | 0.31 s, 43 MB | 0.27 s, 4 MB | 0.27 s, 2 MB |
+| sieve | 0.02 s, 11 MB | 1.34 s, 54 MB | 0.08 s, 153 MB | 0.01 s, 22 MB | 0.01 s, 9 MB |
+| wordfreq | 0.11 s, 105 MB | 0.40 s, 130 MB | 0.28 s, 156 MB | 0.08 s, 67 MB | 0.05 s, 48 MB |
+| sort | 0.01 s, 14 MB | 0.27 s, 66 MB | 0.41 s, 131 MB | 0.10 s, 24 MB | 0.01 s, 19 MB |
+| json | 0.09 s, 99 MB | 0.23 s, 102 MB | 0.09 s, 129 MB | 0.53 s, 110 MB | 0.05 s, 87 MB |
+| strings | 0.31 s, 63 MB | 0.63 s, 96 MB | 0.54 s, 166 MB | 1.53 s, 34 MB | 1.01 s, 53 MB |
+| trees | 0.13 s, 11 MB | 0.62 s, 22 MB | 0.10 s, 79 MB | 0.72 s, 18 MB | 0.08 s, 4 MB |
+| nbody | 0.03 s, 5 MB | 1.32 s, 14 MB | 0.03 s, 46 MB | 0.01 s, 4 MB | 0.00 s, 2 MB |
+| records | 0.06 s, 43 MB | 0.44 s, 123 MB | 0.07 s, 109 MB | 0.02 s, 46 MB | 0.01 s, 31 MB |
+
+- Against Python: faster on all ten.
+- Against Node: faster on fib, loop, sieve, wordfreq, sort, strings, and
+  records; equal on json and nbody at this resolution; slower on trees
+  (0.13 s against 0.10 s).
+- Against Go: faster on sort, json, strings, and trees; slower on the other
+  six. wordfreq is 0.11 s against 0.08 s.
+- Against Rust: faster on strings (0.31 s against 1.01 s; Rust's standard
+  library search has no SIMD path on arm64 for this pattern); equal on sort
+  at this resolution; slower on the other eight. About 2 times slower on
+  wordfreq, json, and trees, 6 times on records; nbody is 0.03 s against
+  under 0.005 s.
+- Memory against Python, Node, and Go: lowest on sieve, sort, json, trees,
+  and records; within 1 MB of Go on fib, loop, and nbody; highest on none.
+  Against Rust: lower on sort, higher on the other nine.
+- `wordfreq`'s peak memory differs between runs of the same binary: about
+  75 MB in most runs and 105 to 110 MB in some, against 69 MB before plan 065.
+  Bytes in use at once fell (64.7 MB to 56.4 MB); the macOS allocator does not
+  reuse the freed pages. Not fixed. `json` varies the same way (81 to 108 MB).
+
+Changes since the table at `7eab5a0`: wordfreq 0.17 s to 0.11 s, json 0.15 s
+and 125 MB to 0.10 s and 96 MB, trees 0.16 s to 0.14 s. What changed:
+
+- A parameter a function only reads is borrowed, with no reference counted
+  (plan 068).
+- Maps have their own table with stored hashes and a keyed fold hash, and
+  `json_parse` shares key texts (plan 069).
+- Map keys are hashed with SipHash-1-3 in
+  place of the fold hash (plan 078, `2bcc039`, the owner's decision). Measured
+  by the executor, base against new: wordfreq 4.4% to 4.8% more CPU time, json
+  1.6% more; records and strings unchanged. The table above was measured
+  after it.
+- A tree is freed by bounded recursion instead of a work list (plan 070).
+- A borrowed value that is only read through its words stays in registers
+  (plan 072, part 1).
+- Each hot built-in has a runtime entry of its own with unboxed numbers and
+  borrowed arguments, and `map_get_or` builds no `Option` (plan 073).
+
+Changes since the table of 2026-11-10 (commit `0227682`): sieve 0.37 s and
+83 MB to 0.03 s and 10 MB, sort 0.05 s to 0.01 s, nbody 0.44 s to 0.03 s,
+strings 1.15 s to 0.31 s, trees 0.26 s to 0.16 s, wordfreq 0.25 s to 0.17 s,
+records 0.11 s and 81 MB to 0.06 s and 43 MB, json 0.19 s and 182 MB to 0.15 s
+and 125 MB. What changed:
+
+- Lists of integers, `F64`, and `Bool` are stored flat (plan 054).
+- Machine code reads and writes list elements, record fields, and case values,
+  and counts references, without a runtime call (plans 057, 059, 061).
+- A function value written at `list_update` or `map_update` is lowered in
+  place of its call (plan 062).
+- A value read out of a list, record, or case that is only read while its
+  holder lives is read without a reference (plan 063).
+- A text and a case are one allocation each, and a record or case is freed
+  without a work list unless it frees a nested container (plan 065).
+- `json_parse` builds values straight from the text (plan 066).
+- Text search scans 64 bytes a step with NEON (plan 067).
+
+Since `c64fc40` the default mode runs every function as arm64 machine code
+written in this repository, built from a typed form of the checked source
+(`src/tir/`, `src/native/typed.rs`). Against the bytecode interpreter with
+native number loops, the default before it (table of 2026-11-09): fib 0.14 s to
+0.01 s, sieve 0.71 s to 0.37 s, wordfreq 0.40 s to 0.25 s, trees 0.67 s to
+0.26 s, nbody 0.97 s to 0.44 s, records 0.43 s to 0.11 s; loop, sort, json, and
+strings changed by 0.02 s or less.
+
+Where the remaining distance to Go and Rust is:
+
+- A record field and an element of a list of records is a 16-byte tagged
+  value, and a record is a separate allocation behind a reference count.
+  `nbody`'s pair loop is 279 instructions against about 40 floating-point
+  instructions in Go: each `bodies[i]` tests the list's kind and the index,
+  and each field read reloads the record's address from the stack. No pass
+  removes a repeated check or keeps an address in a register.
+- A call takes its arguments, so a function that only reads a value still
+  costs its caller a copy and a drop. Plan 068 makes such parameters borrowed;
+  it is held back until freeing a whole tree at once is as fast as freeing it
+  node by node (plan 070).
+- Each case and record is built by a runtime call and an allocation of the
+  system allocator (`trees`: 48 bytes a node against 16 in Rust).
+- A map is an `Arc` holding a vector of entries and a standard-library hash
+  index with a copy of every key (`json`: 100,000 maps of 4 entries;
+  `wordfreq`: one lookup is 32% of the run). Plan 069.
+- A function value that is stored, passed, or returned still makes two runtime
+  calls per call and one allocation. No named function is inlined.
+- Machine code exists for arm64 only. On another CPU the same typed form runs
+  in an interpreter.
+
+Startup: a one-line program runs in 3 ms. A generated program of 2,000
+functions takes 47 ms in the default mode against 34 ms in the bytecode
+interpreter, and 54 MB against 36 MB, because all the code it can reach is
+built before it starts.
+
+## Program size
+
+Measured on the same nine programs in `bench/lang`, non-blank lines and bytes,
+comments included.
+
+| Language | Lines | Bytes |
+|---|---|---|
+| Rift | 269 | 7,599 |
+| Go | 167 | 4,574 |
+| JavaScript | 91 | 4,081 |
+| Python | 119 | 3,831 |
+
+Rift is 1.98 times the bytes of Python and 1.66 times Go. The causes are
+written-out type arguments (`list_push<I64>(items, x)`), braces on their own
+lines, and explicit signatures. Explicitness is a design choice for agents, so
+the number to watch is tokens per solved task in the agent benchmark, not
+bytes. That number is not measured.
+
+## Expressiveness
+
+Behind. From "Not in v0" in `docs/guide.md` and the audit:
+
+- A function can have the effects of a function passed to it
+  (`effects { ..f }`, since `a196453`), so `list_map` and the other list
+  functions can do I/O. It works only for a function passed directly as a
+  parameter: not for functions stored in a list or a record, and a function
+  value cannot call such a parameter.
+- A generic function cannot state that a type has an order or equality. The
+  checker lists the four built-in functions that need one by name (`bound_of`
+  in `src/check.rs`).
+- `Bytes`, the bit operators, integer conversions, and wrapping arithmetic
+  exist since plan 086 (`3ddb46f`), with file effects for bytes. A bit
+  operator next to a different one or next to arithmetic needs parentheses
+  (`SYN009`). Measured 2026-11-14 on `bench/lang` `hash` (16 MB): FNV-1a
+  0.010 s against Go's 0.019 s (the same in cycles); SHA-256 written with
+  the operators 0.121 s against Go's hand-written loop at 0.053 s.
+- Writing `examples/kv` (plan 088) found eight gaps (`docs/showcase.md`).
+  Plan 092 closed five: a task, channel, listener, or connection can be a
+  record field, a list element, a function result, and a message; `==`
+  compares every value that holds no function or handle by structure; an arm
+  of a `match` or `if` used as a value can be a block; `b'%'` and `b"\r\n"`
+  are literals; and the prelude has split, trim, find, case, number, and
+  percent functions on `Bytes`. The three example directories went from
+  3,047 to 2,518 lines. `select` exists since plan 095. A time limit on
+  a read and a half close exist since plan 094. Values that refer to each
+  other in a cycle through a handle are not freed (no cycle collector).
+- No methods, traits, or interfaces.
+- Types have no versions; functions do.
+
+No measurement yet. A measure: a fixed list of small programs (for example the
+Rosetta-style tasks an agent benchmark already uses), and the share that can be
+written without a workaround.
+
+## Concurrency
+
+`spawn f(args)` gives a `Task<T>` and `wait` gives its result. Tasks run on
+worker threads (`rift run --tasks N`, default the number of cores). One
+thread gives the same output, trace, and step count on every run; on more
+threads each task's effects and results are the same and a recorded run
+replays exactly (plans 075, 076, 081).
+Tasks talk through channels: `channel<T>(capacity)`, `send`, `receive`,
+`close` (plan 082). A task that waits, for a task or in a channel operation,
+leaves its thread, which takes other work, in the three ways of running. When
+every task waits the run stops with an error that lists each task and its
+line. A recording keeps each channel operation's place in its channel's order,
+and a run recorded on 8 threads replays byte-equal on 1 or 8.
+A slow effect (`read_line`, `process_run`, a file call) does not hold the
+host's lock while it waits: its task leaves its thread, a thread kept for
+blocking calls (64 at most) makes the call, and other tasks run meanwhile,
+also with `--tasks 1` (plan 085). A stop kills a child process that a task
+waits for. Output that tasks wrote is flushed before the run sleeps with an
+effect in flight. Recordings replay byte-equal on 1 and 8 threads.
+A program opens, accepts, reads, writes, and closes TCP connections with the
+`net` effect (`Listener`, `Conn`, nine functions, data as `Bytes`; plan 087).
+Sockets are non-blocking and one poller thread (`kqueue`, `epoll`) wakes the
+task whose socket can go on, so a waiting connection costs no thread. A stop
+closes every socket. A recording holds every byte read and written and
+replays with no socket opened, byte-equal on 1 and 8 threads. Measured on
+loopback, 64 kept-alive connections, 8 threads: 102,115 requests per second
+and p99 1.25 ms, against Go's 104,098 and 1.25 ms (the load generator on the
+same machine is probably the limit). With 10,000 idle connections the Rift
+server holds 526 MB and Go 45 MB: each waiting task keeps about 50 KB (two
+stack pages and a 16 KB value stack). The Linux form compiles and has not
+been run.
+Timers (plan 094, on `main` at `7f9b52c`): `sleep_ms`; `net_read_within`,
+`net_accept_within`, `net_connect_within`, `net_write_within`, and
+`receive_within`, which return `Err(timed_out)` after their limit; and
+`net_close_write`. The poller thread serves the timers from one heap, so a
+timer costs no thread, and a recording replays the time-outs with no clock.
+`net_read_within` costs 4.1% more instructions per request than `net_read`.
+A sleeping task holds 54 KB; a sleeping goroutine holds 3.8 KB (plan 090).
+
+`select` exists (plan 095): 1.7 to 2.4 times slower than Go on the select
+benchmarks. There is no channel of capacity 0, no TLS, and no UDP.
+
+Channels against Go 1.25.4, measured on 2026-11-13 at `912bcd6` (after plan
+084) by the reviewer, load average 7.6 to 9, best wall time of five runs,
+seconds (`bench/lang/rift/channels.rift`, `bench/lang/go/channels/main.go`):
+
+| Part | Threads | Rift | Go |
+|---|---|---|---|
+| 1 producer, 1 consumer, 10 million values, capacity 64 | 1 | 0.25 | 0.22 |
+| The same | 8 | 0.25 | 0.29 |
+| 8 producers, 8 consumers, 10 million values, capacity 64 | 1 | 0.25 | 0.22 |
+| The same | 2 | 0.42 | 0.31 |
+| The same | 8 | 0.85 | 0.37 |
+| The same | 28 | 1.15 | 0.56 |
+| A ring of 100 tasks, one token, 100,000 laps, capacity 1 | 1 | 1.32 | 0.93 |
+| The same | 2 | 1.15 | 1.38 |
+| The same | 8 | 1.14 | 1.36 |
+
+Ahead of Go with one producer and with the ring on more than one thread;
+behind on one thread (1.1 to 1.4 times). With 8 producers and 8 consumers on
+one channel Rift is 1.4 to 2.3 times Go's wall time and uses 4.08 s of CPU on
+8 threads against Go's 0.63 s: threads sleep and wake in the channel's lock
+while each holds a task in the middle of an operation. A wake policy did not
+help (tasks suspend on 1% of operations). Open: an inline machine-code path
+for `send` and `receive`, and placing the tasks of a hot channel on one
+thread.
+
+Measured on 2026-11-12 at `a33c7c7`, load average 3.7 to 6.2, best wall time
+of five runs, against Go 1.25.4 (goroutines and channels) and Rust 1.98.1
+(`std::thread::scope`, one OS thread per task). The programs are in
+`bench/lang` (`tasks`, `tree`); the last two rows used programs that are not
+in the repository.
+
+`tasks`: 64 independent tasks of 16 million steps each. Wall seconds:
+
+| Threads | 1 | 2 | 4 | 8 | 16 | 28 |
+|---|---|---|---|---|---|---|
+| Rift | 3.10 | 1.54 | 0.83 | 0.42 | 0.21 | 0.17 |
+| Go | 2.80 | 1.45 | 0.79 | 0.40 | 0.21 | 0.14 |
+
+Rust with 64 threads: 0.13 s.
+
+`tree`: a tree 12 levels deep where each node spawns two tasks and waits for
+both; 4,096 leaves of 250,000 steps. Wall seconds:
+
+| Threads | 1 | 2 | 4 | 8 | 16 | 28 |
+|---|---|---|---|---|---|---|
+| Rift, before plan 080 (`a33c7c7`) | 2.97 | 1.62 | 1.12 | 0.54 | 0.32 | 0.21 |
+| Rift, `5966492`, measured 2026-11-13 at load 3.8 | 2.96 | 1.53 | 0.82 | 0.42 | 0.21 | 0.14 |
+| Go | 2.80 | 1.45 | 0.77 | 0.38 | 0.19 | 0.13 |
+
+Rust with up to 8,190 threads: 0.69 s, 57 MB (Rift 8 MB, Go 15 MB at 28).
+Rift's CPU time grows from 2.96 s on 1 thread to 3.68 s on 28; Go's from
+2.80 s to 3.49 s. The 16-thread number is the executor's.
+
+| Program | Rift | Go | Rust |
+|---|---|---|---|
+| 1 million times: spawn an empty function, wait for it; 1 thread | 0.07 s, 5 MB | 0.18 s, 9 MB | 15.3 s, 2 MB |
+| The same on 8 threads | 0.07 s, 5 MB | 0.30 s, 10 MB | |
+| A chain of 99,990 tasks, each waits for the next; 1 thread | 0.04 s, 260 MB | 0.11 s, 270 MB (100,000) | fails: the OS allows 16,383 threads |
+| The same on 8 threads | 0.04 s, 261 MB | 0.12 s, 272 MB (100,000) | |
+
+- A `spawn` puts its job on a queue, and a `wait` for a task that has not
+  started runs it on the waiting thread, on every thread count (plan 081;
+  the two rows above and the chain were measured after it, on 2026-11-13).
+  Before plan 081 a `spawn` on one thread was a call: 0.02 s for the million
+  pairs and 14 MB for the chain. That way cannot stay with channels.
+- Rift stops a chain of 100,000 with its limit of 100,000 nested calls. Go
+  has no such limit.
+- One thread is 6% to 10% slower than Go on these loops (integer remainder
+  in a loop, as `loop` in the table above).
+
+## Mutable data, systems programming
+
+Not built. Mutable heap values with a tracing collector and the `system`
+profile are phases 2 and 7 in `docs/plan.md`.
+
+## Libraries and packages
+
+Behind. The prelude has 155 extern functions. There are no packages
+(`docs/plan.md`, phases 2 and 5), and the network is TCP only (plan 087).
+
+## Model familiarity
+
+Behind, and not fixable by language design alone. Models have no training data
+for Rift. The guide (`docs/guide.md`, about 8,000 tokens) is sent to every
+session as the substitute. The measure is the first-attempt check-clean rate
+for a model that has only the guide, against the same model in TypeScript. Not
+measured.

@@ -468,6 +468,7 @@ fn calls(op: &Op) -> bool {
             | Op::ListGet { .. }
             | Op::ListSet { .. }
             | Op::ListPush { .. }
+            | Op::BytesPush { .. }
             | Op::Concat { .. }
             | Op::CompareText { .. }
             | Op::CompareValue { .. }
@@ -536,6 +537,7 @@ pub fn borrowed_needs(func: &Func) -> Vec<Option<Need>> {
                 | Op::ListLen { .. }
                 | Op::ListGet { .. }
                 | Op::BytesGet { .. }
+                | Op::BytesRead { .. }
                 | Op::Index { .. }
                 | Op::Borrow { .. } => Need::Payload,
                 Op::TagIs { .. } => Need::Tag,
@@ -789,6 +791,7 @@ pub fn in_place(op: &Op) -> Option<Val> {
         Op::ListSet { list, .. } | Op::ListPush { list, .. } | Op::ListPutAt { list, .. } => {
             Some(*list)
         }
+        Op::BytesPush { bytes, .. } => Some(*bytes),
         Op::UpdateRecord { base, .. } => Some(*base),
         Op::MapPutAt { map, .. } => Some(*map),
         _ => None,

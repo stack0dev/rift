@@ -80,6 +80,7 @@ pub fn kind_of(message: &str) -> Option<Kind> {
     } else if message.starts_with("list_slice from")
         || message.starts_with("bytes_slice from")
         || message.starts_with("text_slice from")
+        || message.starts_with("text_find_from from")
         || message.starts_with("bytes_find from")
         || message.starts_with("bytes_find_byte from")
     {

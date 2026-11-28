@@ -237,6 +237,16 @@ impl Func {
             Op::Index { list, index } => format!("index {list}, {index}"),
             Op::ListLen { list } => format!("len {list}"),
             Op::BytesGet { bytes, index } => format!("byte {bytes}[{index}]"),
+            Op::BytesRead {
+                bytes,
+                at,
+                width,
+                big,
+            } => {
+                let end = if *big { "be" } else { "le" };
+                format!("bytes_{}_{end} {bytes}[{at}]", width.name())
+            }
+            Op::BytesPush { bytes, byte } => format!("bytes_push {bytes}, {byte}"),
             // The element's kind, as `unbox` shows it.
             Op::ListGet { list, index } => {
                 let kind = inst.dst.map_or("?", |d| self.kind(d).name());

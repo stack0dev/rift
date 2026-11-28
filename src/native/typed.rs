@@ -1391,6 +1391,15 @@ enum Cold {
         args: Vec<Arg>,
         back: Label,
     },
+    /// `bytes_push` slow path (empty, shared, or full `Bytes`): calls `rt_bytes_push`
+    /// with the bytes slot at `bytes`, the byte value `byte`, and the result slot at
+    /// `out`, stops on nonzero status, and else goes back to `back`.
+    BytesPush {
+        bytes: u32,
+        byte: Val,
+        out: u32,
+        back: Label,
+    },
     /// A call of a function value at `site` whose target is a prelude function the
     /// runtime implements: calls `rt_value_extern` with the function value's slot at
     /// `f`, the `count` arguments in the argument area, and the result's slot at `out`,
@@ -1467,7 +1476,7 @@ struct Again {
 
 /// The most instructions between the `Step`s of a group that is counted as one
 /// (`FnGen::insts`): the out-of-line code of the group writes each again.
-const MOST_BETWEEN: usize = 16;
+const MOST_BETWEEN: usize = 32;
 
 /// What a failed check of `adds reg, reg, #imm` or `subs reg, reg, #imm` does before it
 /// stops: the opposite instruction, which puts the operand back in `reg`. Both are exact
@@ -1608,6 +1617,9 @@ struct FnGen<'g> {
     /// By the `Val` of the `|` of each rotation, the second shift's `Val`, which holds the
     /// rotated value.
     rotated: HashMap<Val, Val>,
+    /// Adjacent `~a & b` or `b & ~a` pairs collapsed into ARM64 `bic`/`bic_w`, by the
+    /// `Val` of the `&`.
+    bit_clears: HashMap<Val, BitClear>,
     /// Whether the code audits proofs (`generate`): it then keeps the check of each
     /// instruction whose site is proved and marks the check's site.
     audit: bool,
@@ -1855,6 +1867,62 @@ fn rotations(
     (found, rotated, skipped)
 }
 
+#[derive(Clone, Copy)]
+struct BitClear {
+    kind: IntKind,
+    other: Val,
+    negated: Val,
+}
+
+/// Adjacent single-use `~x` followed immediately by `other & ~x` or `~x & other` of the
+/// same integer kind, collapsed into one `bic` or `bic_w` instruction. Returns the map
+/// from each `&`'s `Val` to its `BitClear` and the `IntNot` `Val`s to skip.
+fn bit_clears(f: &Func, uses: &[u32]) -> (HashMap<Val, BitClear>, Vec<Val>) {
+    let mut found = HashMap::new();
+    let mut skipped = Vec::new();
+    for block in &f.blocks {
+        for pair in block.insts.windows(2) {
+            let [first, second] = pair else { continue };
+            let (Some(not_v), Some(and_v)) = (first.dst, second.dst) else {
+                continue;
+            };
+            let Op::IntNot { kind, a: x } = first.op else {
+                continue;
+            };
+            let Op::IntBit {
+                kind: k2,
+                op: BitOp::And,
+                a,
+                b,
+                ..
+            } = second.op
+            else {
+                continue;
+            };
+            if k2 != kind || uses[not_v.0 as usize] != 1 {
+                continue;
+            }
+            let other = if a == not_v {
+                b
+            } else if b == not_v {
+                a
+            } else {
+                continue;
+            };
+            found.insert(
+                and_v,
+                BitClear {
+                    kind,
+                    other,
+                    negated: x,
+                },
+            );
+            skipped.push(not_v);
+        }
+    }
+    (found, skipped)
+}
+
 impl Operands for FnGen<'_> {
     fn asm(&mut self) -> &mut Asm {
         self.a
@@ -1990,10 +2058,11 @@ impl<'g> FnGen<'g> {
             needed,
         } = Uses::of(f);
         let (rotations, rotated, skipped) = rotations(f, &count, &ints);
+        let (bit_clears, skipped_not) = bit_clears(f, &count);
         let mut written: Vec<bool> = (0..f.kinds.len())
             .map(|v| ints[v].is_none() || needed[v])
             .collect();
-        for v in skipped {
+        for v in skipped.into_iter().chain(skipped_not) {
             written[v.0 as usize] = false;
         }
         // A constant kept across a loop is written before the loop, not where it is.
@@ -2048,6 +2117,7 @@ impl<'g> FnGen<'g> {
             fused,
             rotations,
             rotated,
+            bit_clears,
             audit: false,
             facts: &asg.facts,
             uncounted: uncounted(f),
@@ -2809,6 +2879,28 @@ impl<'g> FnGen<'g> {
                 self.a.b(back);
                 return;
             }
+            Cold::BytesPush {
+                bytes,
+                byte,
+                out,
+                back,
+            } => {
+                let b = self.read_x(byte, T0);
+                if b != T0 {
+                    self.a.mov(T0, b);
+                }
+                self.a.mov(X(0), CONTEXT);
+                self.a.movz(X(1), 0, 0);
+                self.address(X(2), bytes);
+                self.a.mov(X(3), T0);
+                self.address(X(4), out);
+                self.a.mov_imm(TARGET, typed_rt::bytes_push_address());
+                self.a.blr(TARGET);
+                let stopped = self.stopped();
+                self.a.cbnz(X(0), stopped);
+                self.a.b(back);
+                return;
+            }
             Cold::ValueExtern {
                 site,
                 f,
@@ -2990,6 +3082,7 @@ impl<'g> FnGen<'g> {
                 kind,
                 test_kind,
                 test_unique,
+                can_ready,
                 extra,
                 index,
                 steps,
@@ -3000,6 +3093,21 @@ impl<'g> FnGen<'g> {
                 let len = Arg::Imm(typed_rt::ListAccess::Len as u64);
                 let args = [Arg::Slot(at), len, Arg::Imm(0), Arg::Imm(0)];
                 self.debug_check(typed_rt::check_list_address(), &args);
+            }
+            if !can_ready && test_unique {
+                // Plan 111: the write's index is computed in the body, so the way in
+                // cannot check it before copying. A unique list of the right kind passes
+                // inline; any other list goes straight to the second copy with no call
+                // and no early allocation, and `Cold::Reenter` brings it back after the
+                // write copies it.
+                let a = &mut *self.a;
+                let resume = *self.second_starts.entry(body).or_insert_with(|| a.label());
+                self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
+                if test_kind {
+                    self.unless_list_kind(T0, kind, resume);
+                }
+                self.unless_list_unique(T0, resume);
+                continue;
             }
             let (slow, back) = (self.a.label(), self.a.label());
             self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
@@ -3529,7 +3637,10 @@ impl<'g> FnGen<'g> {
             | Op::F64Neg { .. }
             | Op::Compare { .. }
             | Op::Not { .. }
-            | Op::ListLen { .. } => true,
+            | Op::ListLen { .. }
+            | Op::BytesGet { .. }
+            | Op::BytesRead { .. } => true,
+            Op::CallBuiltin { builtin, .. } => *builtin != Builtin::IntOfF64,
             Op::F64Arith { op, .. } => *op != Arith::Rem,
             Op::ListGet { .. } | Op::ListSet { .. } => {
                 self.with_facts && !self.second && self.facts.keeps_registers(bi, j)
@@ -3649,6 +3760,22 @@ impl<'g> FnGen<'g> {
                 let x = self.read_x(self.rotated[&out()], T0);
                 self.write_x(out(), x);
             }
+            Op::IntBit { .. } if self.bit_clears.contains_key(&out()) => {
+                let BitClear {
+                    kind,
+                    other,
+                    negated,
+                } = self.bit_clears[&out()];
+                let rn = self.read_x(other, T0);
+                let rm = self.read_x(negated, T1);
+                let r = self.dst_x(out(), T2);
+                if kind == IntKind::U32 {
+                    self.a.bic_w(r, rn, rm);
+                } else {
+                    self.a.bic(r, rn, rm);
+                }
+                self.write_x(out(), r);
+            }
             Op::IntBit {
                 kind,
                 op,
@@ -3656,6 +3783,7 @@ impl<'g> FnGen<'g> {
                 b,
                 proved,
             } => self.int_bit(span, *kind, *op, out(), *a, *b, *proved),
+            Op::IntNot { .. } if !self.written[out().0 as usize] => {}
             Op::IntNot { kind, a } => {
                 let x = self.read_x(*a, T0);
                 let r = self.dst_x(out(), T2);
@@ -3804,6 +3932,13 @@ impl<'g> FnGen<'g> {
             Op::ListLen { list } => self.list_len(out(), *list),
             Op::ListGet { list, index } => self.list_get(span, out(), *list, *index),
             Op::BytesGet { bytes, index } => self.bytes_get(span, out(), *bytes, *index),
+            Op::BytesRead {
+                bytes,
+                at,
+                width,
+                big,
+            } => self.bytes_read(span, out(), *bytes, *at, *width, *big),
+            Op::BytesPush { bytes, byte } => self.bytes_push(out(), *bytes, *byte),
             Op::ListSet { list, index, value } => {
                 self.list_set(span, out(), *list, *index, *value);
             }
@@ -4766,6 +4901,97 @@ impl<'g> FnGen<'g> {
         let r = self.dst_x(v, T1);
         self.a.ldrb_indexed(r, T0, i);
         self.write_x(v, r);
+    }
+
+    /// `BytesRead` at `span`, which defines `v`: `width` bytes starting at `at` of a
+    /// `Bytes`, most significant byte first when `big`. Checks `len >= width` and
+    /// unsigned `at <= len - width` (which also rejects negative `at` and empty bytes),
+    /// then loads directly and byte-swaps when `big`.
+    fn bytes_read(
+        &mut self,
+        span: crate::span::Span,
+        v: Val,
+        bytes: Val,
+        at: Val,
+        width: crate::vm::Width,
+        big: bool,
+    ) {
+        let site = self.site(span, SiteKind::BytesRead(width, big));
+        let head = self.payload(bytes, T0);
+        let i = self.read_x(at, T2);
+        self.a.ldr_x(T3, head, LIST_LEN_WORD);
+        self.a.subs_imm(T1, T3, width.bytes() as u32);
+        let fail = self.a.label();
+        self.cold.push((
+            fail,
+            Cold::StopWords {
+                site,
+                words: [i, T3],
+                early: 0,
+            },
+        ));
+        self.a.b_cond(Cond::Lo, fail);
+        self.a.cmp(i, T1);
+        self.a.b_cond(Cond::Hi, fail);
+        self.a.add_imm(T0, head, layout::LIST_DATA as u32);
+        let r = self.dst_x(v, T1);
+        match width {
+            crate::vm::Width::U16 => {
+                self.a.ldrh_indexed(r, T0, i);
+                if big {
+                    self.a.rev16_w(r, r);
+                }
+            }
+            crate::vm::Width::U32 => {
+                self.a.ldr_w_indexed(r, T0, i);
+                if big {
+                    self.a.rev_w(r, r);
+                }
+            }
+            crate::vm::Width::U64 => {
+                self.a.ldr_x_indexed(r, T0, i);
+                if big {
+                    self.a.rev(r, r);
+                }
+            }
+        }
+        self.write_x(v, r);
+    }
+
+    /// `BytesPush`, which defines `v`: when `bytes` has kind `KIND_BYTES`, one reference,
+    /// and room for one more byte, stores the byte in place and adds one to the length;
+    /// else calls `rt_bytes_push` via `Cold::BytesPush`.
+    fn bytes_push(&mut self, v: Val, bytes: Val, byte: Val) {
+        let (at, to) = (self.owned(bytes), self.owned(v));
+        let (slow, back) = (self.a.label(), self.a.label());
+        self.cold.push((
+            slow,
+            Cold::BytesPush {
+                bytes: at,
+                byte,
+                out: to,
+                back,
+            },
+        ));
+        let head = self.payload(bytes, T0);
+        self.unless_list_kind(head, layout::KIND_BYTES, slow);
+        self.unless_list_unique(head, slow);
+        self.a.ldr_x(T1, head, LIST_LEN_WORD);
+        self.a.ldr_x(T2, head, LIST_CAP_WORD);
+        self.a.cmp(T1, T2);
+        self.a.b_cond(Cond::Hs, slow);
+        let b = self.read_x(byte, T3);
+        self.a.add_imm(T2, head, layout::LIST_DATA as u32);
+        self.a.strb_indexed(b, T2, T1);
+        self.a.add_imm(T1, T1, 1);
+        self.a.str_x(T1, head, LIST_LEN_WORD);
+        if at != to {
+            self.a.movz(T1, layout::TAG_BYTES as u16, 0);
+            self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+            self.a.str_x(head, SP, to / 8 + PAYLOAD_WORD);
+            self.unit(SP, at);
+        }
+        self.a.bind(back);
     }
 
     /// `Index` at `span`, which defines `v`: when the list has kind `KIND_VALUES` and the

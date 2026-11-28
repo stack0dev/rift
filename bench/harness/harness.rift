@@ -22,6 +22,15 @@ type Settings = record {
   config_dir: Text
   claude: Text
   transcripts: Text
+  api_base: Text
+  api_key_env: Text
+  openai_runner: Text
+  max_turns: I64
+  rift_mcp: Bool
+  brief_guide: Bool
+  think: Text
+  price_in: Text
+  price_out: Text
 }
 
 type Outcome = record {
@@ -86,11 +95,11 @@ effects { io, fs, env, process, clock }
 }
 
 function usage() -> Text {
-  return "usage: harness --tasks DIR --rift-bin DIR [--list FILE] [--langs rift,ts] [--task NAME] [--agent claude|solution|none] [--config-dir DIR] [--model sonnet] [--runs N] [--timeout SECONDS] [--out FILE] [--transcripts DIR] [--mode run|check-env|probe] [--claude PROGRAM]"
+  return "usage: harness --tasks DIR --rift-bin DIR [--list FILE] [--langs rift,ts] [--task NAME] [--agent claude|openai|solution|none] [--config-dir DIR] [--model sonnet] [--runs N] [--timeout SECONDS] [--out FILE] [--transcripts DIR] [--mode run|check-env|probe] [--claude PROGRAM] [--api-base URL] [--api-key-env VAR] [--openai-runner FILE] [--max-turns N] [--rift-mcp true|false] [--brief-guide true|false] [--think MODE] [--price-in USD] [--price-out USD]"
 }
 
 function settings(args: List<Text>) -> Result<Settings, Text> {
-  var s = Settings { mode: "run", tasks: "", list: None, langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, out: "results.jsonl", rift_bin: "", config_dir: "", claude: "claude", transcripts: "target/bench/transcripts" }
+  var s = Settings { mode: "run", tasks: "", list: None, langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, out: "results.jsonl", rift_bin: "", config_dir: "", claude: "claude", transcripts: "target/bench/transcripts", api_base: "http://127.0.0.1:11434/v1", api_key_env: "OPENAI_API_KEY", openai_runner: "bench/harness/openai_agent.py", max_turns: 40, rift_mcp: false, brief_guide: false, think: "", price_in: "0", price_out: "0" }
   var i = 0
   while i < list_length<Text>(args) {
     if i + 1 >= list_length<Text>(args) {
@@ -112,6 +121,15 @@ function settings(args: List<Text>) -> Result<Settings, Text> {
       "--config-dir" => s = Settings { ..s, config_dir: without_slash(value) }
       "--claude" => s = Settings { ..s, claude: value }
       "--transcripts" => s = Settings { ..s, transcripts: without_slash(value) }
+      "--api-base" => s = Settings { ..s, api_base: value }
+      "--api-key-env" => s = Settings { ..s, api_key_env: value }
+      "--openai-runner" => s = Settings { ..s, openai_runner: value }
+      "--max-turns" => s = Settings { ..s, max_turns: whole(value)? }
+      "--rift-mcp" => s = Settings { ..s, rift_mcp: parse_bool_flag("--rift-mcp", value)? }
+      "--brief-guide" => s = Settings { ..s, brief_guide: parse_bool_flag("--brief-guide", value)? }
+      "--think" => s = Settings { ..s, think: value }
+      "--price-in" => s = Settings { ..s, price_in: value }
+      "--price-out" => s = Settings { ..s, price_out: value }
       other => return Err("unknown option `" + other + "`")
     }
     i = i + 2
@@ -119,8 +137,8 @@ function settings(args: List<Text>) -> Result<Settings, Text> {
   if s.mode != "run" && s.mode != "check-env" && s.mode != "probe" {
     return Err("the modes are `run`, `check-env`, which looks for anything a run of Claude Code would be given besides the task, and `probe`, which also starts Claude Code once and prints what it was given")
   }
-  if s.agent != "claude" && s.agent != "solution" && s.agent != "none" {
-    return Err("the agents are `claude`, `solution`, which copies in the reference solution, and `none`, which changes nothing; the last two test the harness")
+  if s.agent != "claude" && s.agent != "openai" && s.agent != "solution" && s.agent != "none" {
+    return Err("the agents are `claude`, `openai`, `solution`, which copies in the reference solution, and `none`, which changes nothing; the last two test the harness")
   }
   const needs_claude = s.mode != "run" || s.agent == "claude"
   if needs_claude && s.config_dir == "" {
@@ -130,6 +148,14 @@ function settings(args: List<Text>) -> Result<Settings, Text> {
     return Err(usage())
   }
   return Ok(s)
+}
+
+function parse_bool_flag(flag: Text, value: Text) -> Result<Bool, Text> {
+  match value {
+    "true" => return Ok(true)
+    "false" => return Ok(false)
+    _ => return Err("`" + flag + "` must be `true` or `false`")
+  }
 }
 
 function whole(text: Text) -> Result<I64, Text> {
@@ -312,6 +338,13 @@ effects { fs, env, process, clock }
     "solution" => copy_into(task_dir + "/solution/" + r.lang, work)?
     "none" => {
     }
+    "openai" => {
+      const guide_bytes = add_guide(s, r.lang, work)?
+      const note = if r.lang == "rift" && s.rift_mcp { mcp_language_note() } else { language_note(r.lang) }
+      const prompt = file_read(task_dir + "/task.md")? + "\n" + note
+      const agent = run_openai(s, name, work, path, r.lang, prompt)?
+      o = Outcome { ..agent, guide_bytes: guide_bytes }
+    }
     _ => {
       const guide_bytes = add_guide(s, r.lang, work)?
       const prompt = file_read(task_dir + "/task.md")? + "\n" + language_note(r.lang)
@@ -370,7 +403,8 @@ effects { fs, process }
   if lang != "rift" {
     return Ok(0)
   }
-  const out = process_run(s.rift_bin + "/rift", ["guide"])?
+  const guide_args = if s.brief_guide { ["guide", "--brief"] } else { ["guide"] }
+  const out = process_run(s.rift_bin + "/rift", guide_args)?
   if out.status != 0 {
     return Err("cannot read the guide: " + out.stderr)
   }
@@ -383,6 +417,67 @@ function language_note(lang: Text) -> Text {
     "rift" => return "The project is written in Rift. `guide.md` in this folder is the reference for the language; read it first. The task above names files, commands, and identifiers as they are in the TypeScript version of the project, and its last paragraph gives the Rift ones. Check the code with `rift check .`. Run a function with no parameters with `rift run . --entry module.function`."
     _ => return "The project is strict TypeScript. Type-check it with `tsc -p .`. Run a file with `node --experimental-strip-types FILE.ts`."
   }
+}
+
+function mcp_language_note() -> Text {
+  return "The project is written in Rift, with the Rift MCP tools attached (`rift_status`, `rift_diagnostics`, `rift_read`, `rift_context`, `rift_edit`, `rift_fix`, `rift_stops`, `rift_run`, `rift_trace_events`). `guide.md` in this folder is the reference for the language; read it first. The task above names files, commands, and identifiers as they are in the TypeScript version of the project, and its last paragraph gives the Rift ones. Read `.rift` files with `rift_read` (not `read_file`) so you get revisions in one step, apply `rift_edit` one file at a time, and verify with `rift_diagnostics` and `rift_run`."
+}
+
+/// Runs the OpenAI-compatible agent (`openai_agent.py`) in `work` against `--api-base`
+/// (Ollama, OpenRouter, OpenAI, vLLM, etc.), optionally attaching `rift mcp`.
+function run_openai(s: Settings, name: Text, work: Text, path: Text, lang: Text, prompt: Text) -> Result<Outcome, Text>
+effects { fs, env, process }
+{
+  const prompt_file = work_root() + "/prompt-" + name + ".txt"
+  file_write(prompt_file, prompt)?
+  var env_vars = ["-i", "PATH=" + path]
+  for k in ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR"] {
+    match env_get(k) {
+      Some(v) => env_vars = list_push<Text>(env_vars, k + "=" + v)
+      None => {
+      }
+    }
+  }
+  if s.api_key_env != "" {
+    match env_get(s.api_key_env) {
+      Some(v) => env_vars = list_push<Text>(env_vars, s.api_key_env + "=" + v)
+      None => {
+      }
+    }
+  }
+  var argv = ["python3", s.openai_runner, "--work", work, "--lang", lang, "--model", s.model, "--api-base", s.api_base, "--api-key-env", s.api_key_env, "--prompt-file", prompt_file, "--max-turns", text_of_int(s.max_turns), "--timeout", text_of_int(s.timeout_seconds), "--rift-bin", s.rift_bin + "/rift", "--price-in", s.price_in, "--price-out", s.price_out]
+  if s.rift_mcp && lang == "rift" {
+    argv = list_push<Text>(argv, "--rift-mcp")
+  }
+  if s.think != "" {
+    argv = list_concat<Text>(argv, ["--think", s.think])
+  }
+  const ran = process_run("env", list_concat<Text>(env_vars, argv))?
+  const _ = file_remove(prompt_file)
+  make_dir(s.transcripts)?
+  const transcript = s.transcripts + "/" + name + ".jsonl"
+  file_write(transcript, ran.stdout)?
+  if ran.stderr != "" {
+    file_write(s.transcripts + "/" + name + ".stderr.txt", ran.stderr)?
+  }
+  const t = read_transcript(ran.stdout)
+  const measured = outcome_of(t)
+  const timed_out = ran.status == 124
+  var note = measured.note
+  var counted = true
+  if note != "" {
+    counted = false
+  } else if !timed_out {
+    match t.result {
+      Some(_) => {
+      }
+      None => {
+        counted = false
+        note = "openai agent ended with status " + text_of_int(ran.status) + " and no result: " + text_slice(ran.stderr, 0, int_min(text_length(ran.stderr), 200))
+      }
+    }
+  }
+  return Ok(Outcome { ..measured, counted: counted, env_ok: true, timed_out: timed_out, transcript: transcript, note: note })
 }
 
 /// The built-in tools every run has, in each language.

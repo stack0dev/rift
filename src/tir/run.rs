@@ -526,6 +526,18 @@ enum Ins {
         bytes: u32,
         index: u32,
     },
+    BytesRead {
+        d: u32,
+        bytes: u32,
+        at: u32,
+        width: vm::Width,
+        big: bool,
+    },
+    BytesPush {
+        d: u32,
+        bytes: u32,
+        byte: u32,
+    },
     ListSet {
         /// The kind of `value`: an owned value is in its owned slot, a number in its word.
         kind: Kind,
@@ -1709,6 +1721,23 @@ fn translate<'f>(
                     bytes: owned_of(*bytes),
                     index: word_of(*index),
                 },
+                Op::BytesRead {
+                    bytes,
+                    at,
+                    width,
+                    big,
+                } => Ins::BytesRead {
+                    d: word_of(d()),
+                    bytes: owned_of(*bytes),
+                    at: word_of(*at),
+                    width: *width,
+                    big: *big,
+                },
+                Op::BytesPush { bytes, byte } => Ins::BytesPush {
+                    d: owned_of(d()),
+                    bytes: owned_of(*bytes),
+                    byte: word_of(*byte),
+                },
                 Op::ListSet { list, index, value } => Ins::ListSet {
                     kind: func.kind(*value),
                     d: owned_of(d()),
@@ -2817,6 +2846,22 @@ fn run_until_error<'w>(
                 let i = w[index as usize] as i64;
                 let byte = check!(vm::bytes_get(&read!(bytes), i));
                 st.words[wb + d as usize] = byte as u64;
+            }
+            Ins::BytesRead {
+                d,
+                bytes,
+                at,
+                width,
+                big,
+            } => {
+                let i = w[at as usize] as i64;
+                let word = check!(vm::bytes_read(&read!(bytes), i, width, big));
+                st.words[wb + d as usize] = word as u64;
+            }
+            Ins::BytesPush { d, bytes, byte } => {
+                let b = w[byte as usize] as i64;
+                let bytes = take(&mut st.owned, ob + bytes as usize);
+                st.owned[ob + d as usize] = Some(vm::bytes_push(bytes, b));
             }
             Ins::ListSet {
                 kind,
