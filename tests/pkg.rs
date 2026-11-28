@@ -1,0 +1,261 @@
+//! Tests for Phase 5c content-addressed packages (`rift pkg`):
+//! - Pure SHA-256 vectors
+//! - `rift pkg init`, `add`, `sync`, `audit`, `upgrade`, `gc`
+//! - Fail-closed tamper detection on `.rift/store/<sha256>/`
+//! - Signature-derived authority diffs blocking escalation unless `--allow-new-authority`
+//! - Automatic loading of locked packages by `rift check`, `rift run`, and `rift build --aot-c`
+
+mod common;
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn rift_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_rift"))
+}
+
+#[test]
+fn sha256_matches_fips_test_vectors() {
+    assert_eq!(
+        rift::pkg::sha256_hex(b""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        rift::pkg::sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn pkg_lifecycle_audit_tamper_detection_authority_diff_and_gc() {
+    let dir = common::TestDir::new("pkg-lifecycle");
+    let lib_dir = dir.join("mathlib");
+    let app_dir = dir.join("app");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    // v1 of mathlib: completely pure (zero effects).
+    std::fs::write(
+        lib_dir.join("mathlib.rift"),
+        r#"module mathlib
+
+function double(n: I64) -> I64
+{
+  return n * 2
+}
+"#,
+    )
+    .unwrap();
+
+    // App imports `mathlib` from locked package.
+    std::fs::write(
+        app_dir.join("main.rift"),
+        r#"module main
+import mathlib
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(mathlib.double(21)))
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. init + add
+    let init = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "init",
+            app_dir.to_str().unwrap(),
+            "--name",
+            "demo_app",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    let add = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "add",
+            "mathlib",
+            "../mathlib",
+            app_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let add_out = String::from_utf8(add.stdout).unwrap();
+    assert!(add_out.contains("authority: pure"), "{add_out}");
+
+    // 2. `rift check`, `rift run`, and `rift build --aot-c` automatically load locked packages.
+    let run = Command::new(rift_bin())
+        .args(["run", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), "42\n");
+
+    let aot_bin = dir.join("demo_aot");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--aot-c",
+            app_dir.to_str().unwrap(),
+            "-o",
+            aot_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let aot_run = Command::new(&aot_bin).output().unwrap();
+    assert!(aot_run.status.success());
+    assert_eq!(String::from_utf8(aot_run.stdout).unwrap(), "42\n");
+
+    // 3. `rift pkg audit --json` reports pure authority.
+    let audit1 = Command::new(rift_bin())
+        .args(["pkg", "audit", app_dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(audit1.status.success());
+    let audit1_str = String::from_utf8(audit1.stdout).unwrap();
+    assert!(audit1_str.contains("\"effects\":[]"), "{audit1_str}");
+
+    // 4. Tamper with `.rift/store/<sha256>/mathlib.rift`: `rift run` MUST fail closed!
+    let lock_v1 = rift::pkg::read_lockfile(&app_dir).unwrap();
+    let hex_v1 = lock_v1.packages[0].hash.strip_prefix("sha256:").unwrap();
+    let stored_file = app_dir
+        .join(".rift")
+        .join("store")
+        .join(hex_v1)
+        .join("mathlib.rift");
+    let orig_stored = std::fs::read_to_string(&stored_file).unwrap();
+    std::fs::write(&stored_file, orig_stored.replace("n * 2", "n * 9")).unwrap();
+    let tampered = Command::new(rift_bin())
+        .args(["run", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!tampered.status.success());
+    let tamper_err = String::from_utf8_lossy(&tampered.stderr);
+    assert!(
+        tamper_err.contains("content-hash verification failed"),
+        "{tamper_err}"
+    );
+    // Restore untampered store file.
+    std::fs::write(&stored_file, orig_stored).unwrap();
+
+    // 5. Pure upgrade (no new effects): commits automatically.
+    std::fs::write(
+        lib_dir.join("mathlib.rift"),
+        r#"module mathlib
+
+function double(n: I64) -> I64
+{
+  return n + n
+}
+"#,
+    )
+    .unwrap();
+    let up_pure = Command::new(rift_bin())
+        .args(["pkg", "upgrade", "mathlib", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        up_pure.status.success(),
+        "{}",
+        String::from_utf8_lossy(&up_pure.stderr)
+    );
+    let lock_v2 = rift::pkg::read_lockfile(&app_dir).unwrap();
+    assert_ne!(lock_v1.packages[0].hash, lock_v2.packages[0].hash);
+
+    // 6. Store GC removes the old v1 store directory and keeps v2.
+    let gc = Command::new(rift_bin())
+        .args(["pkg", "gc", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(gc.status.success());
+    assert!(String::from_utf8(gc.stdout).unwrap().contains("removed 1"));
+    assert!(!app_dir.join(".rift").join("store").join(hex_v1).exists());
+
+    // 7. Authority-escalating upgrade (adds `ffi` + `extern "C"`): BLOCKED by default!
+    std::fs::write(
+        lib_dir.join("mathlib.rift"),
+        r#"module mathlib
+
+extern "C" "libm" function sin(x: F64) -> F64
+effects { ffi }
+
+function double(n: I64) -> I64
+{
+  return n + n
+}
+"#,
+    )
+    .unwrap();
+    let up_blocked = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "upgrade",
+            "mathlib",
+            app_dir.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(!up_blocked.status.success());
+    let blocked_json = String::from_utf8(up_blocked.stdout).unwrap();
+    assert!(
+        blocked_json.contains("\"committed\":false"),
+        "{blocked_json}"
+    );
+    assert!(
+        blocked_json.contains("\"added_effects\":[\"ffi\"]"),
+        "{blocked_json}"
+    );
+    assert!(
+        blocked_json.contains("\"added_extern_c\":[\"libm:sin\"]"),
+        "{blocked_json}"
+    );
+    // Lockfile must remain unchanged at v2!
+    assert_eq!(
+        rift::pkg::read_lockfile(&app_dir).unwrap().packages[0].hash,
+        lock_v2.packages[0].hash
+    );
+
+    // 8. Re-running with `--allow-new-authority` accepts the escalation and records it.
+    let up_allow = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "upgrade",
+            "mathlib",
+            app_dir.to_str().unwrap(),
+            "--allow-new-authority",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        up_allow.status.success(),
+        "{}",
+        String::from_utf8_lossy(&up_allow.stderr)
+    );
+    let lock_v3 = rift::pkg::read_lockfile(&app_dir).unwrap();
+    assert_eq!(lock_v3.packages[0].effects, vec!["ffi".to_string()]);
+    assert_eq!(lock_v3.packages[0].extern_c, vec!["libm:sin".to_string()]);
+}

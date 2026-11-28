@@ -212,8 +212,14 @@ effects { io, ffi }
     );
 
     let c_text = std::fs::read_to_string(&out_c).unwrap();
-    assert!(c_text.contains("extern double sin(double);"), "{c_text}");
-    assert!(c_text.contains("extern int32_t abs(int32_t);"), "{c_text}");
+    assert!(
+        c_text.contains("__asm__(\"_sin\")") || c_text.contains("__asm__(\"sin\")"),
+        "{c_text}"
+    );
+    assert!(
+        c_text.contains("__asm__(\"_abs\")") || c_text.contains("__asm__(\"abs\")"),
+        "{c_text}"
+    );
 
     // Tiny native binary (< 512 KB, unlike full bundled runtime).
     let bin_size = std::fs::metadata(&out_bin).unwrap().len();
@@ -238,4 +244,93 @@ effects { io, ffi }
         .unwrap();
     assert!(run_jit.status.success());
     assert_eq!(String::from_utf8(run_jit.stdout).unwrap(), aot_out);
+}
+
+#[test]
+fn aot_c_supports_records_unions_packed_bool_lists_and_bytes_ffi() {
+    let dir = common::TestDir::new("build-aot-c-rich");
+    let src = dir.join("rich.rift");
+    std::fs::write(
+        &src,
+        r#"module rich
+
+extern "C" "libc" function memcmp(a: Bytes, b: Bytes, n: I64) -> I32
+effects { ffi }
+
+type Point = record {
+  x: F64
+  y: F64
+}
+
+type Tree = union {
+  Leaf
+  Node(Tree, Tree)
+}
+
+function make_tree(d: I64) -> Tree {
+  if d == 0 {
+    return Tree.Leaf
+  }
+  return Tree.Node(make_tree(d - 1), make_tree(d - 1))
+}
+
+function count_tree(t: Tree) -> I64 {
+  match t {
+    Tree.Leaf => return 1
+    Tree.Node(l, r) => return 1 + count_tree(l) + count_tree(r)
+  }
+}
+
+function main() -> Unit
+effects { io, ffi }
+{
+  var pts = [Point { x: 1.0, y: 2.0 }, Point { x: 3.0, y: 4.0 }]
+  pts = list_update<Point>(pts, 0, fn(p: Point) -> Point {
+    return Point { ..p, x: p.x + 10.0 }
+  })
+  const t = make_tree(6)
+  var flags: List<Bool> = [false, true, false]
+  flags = list_set<Bool>(flags, 2, true)
+  var buf = bytes_empty()
+  buf = bytes_push(buf, u8_wrap(65))
+  buf = bytes_push(buf, u8_wrap(66))
+  const cmp = memcmp(buf, b"AB", 2)
+  const same = pts[0] == Point { x: 11.0, y: 2.0 }
+  print(
+    text_of_f64_fixed(pts[0].x, 1) + "," +
+      text_of_int(count_tree(t)) + "," +
+      (if flags[2] && same { "yes" } else { "no" }) + "," +
+      text_of_int(int_of_i32(cmp))
+  )
+}
+"#,
+    )
+    .unwrap();
+
+    let out_bin = dir.join("rich_bin");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--aot-c",
+            src.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "aot-c rich build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run_aot = Command::new(&out_bin).output().unwrap();
+    assert!(
+        run_aot.status.success(),
+        "aot-c rich run failed: {}",
+        String::from_utf8_lossy(&run_aot.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(run_aot.stdout).unwrap(),
+        "11.0,127,yes,0\n"
+    );
 }

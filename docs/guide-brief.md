@@ -7,6 +7,7 @@ Compact reference for Rift (`rift guide` prints the full reference).
 - `rift stops [PATH]` / `rift stops --format json [PATH]` — list potential runtime trap sites (`proved`, `open` with missing condition, `fails`).
 - `rift run [PATH] [--entry module.fn] [--record FILE] [--replay FILE] [-- ARG...]` — check and run.
 - `rift build [PATH] -o FILE [--entry module.fn] [--deny-open] [--aot-c] [--emit-c FILE]` — build a standalone native binary (default: full runtime; `--aot-c`: TIR → C99 via `cc -O3`).
+- `rift pkg <init|add|sync|audit|upgrade|gc>` — content-addressed packages (`rift.json`/`rift.lock`, SHA-256 store, signature-derived authority diffs on upgrade).
 - `rift trace [PATH] --replay FILE [--format json|text] [--task ID] [--fn NAME] [--effect NAME] [--limit N]` — inspect recorded events.
 - `rift fix [DIR] [--dry-run] [--json]` — apply unambiguous compiler repairs.
 - `rift fmt [PATH]` — format `.rift` files.

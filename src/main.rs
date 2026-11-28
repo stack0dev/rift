@@ -132,6 +132,16 @@ Commands:
       --json          Print the result as JSON
   skill [DIR]         Print a version-matched agent SKILL.md for this compiler
       --install       Write it to DIR/.agents/skills/rift/SKILL.md (default: .)
+  pkg <subcommand>    Manage content-addressed packages (rift.json / rift.lock)
+      init [DIR]      Create rift.json (--name NAME)
+      add NAME PATH [DIR]
+                      Pin a path dependency into .rift/store/ and rift.lock
+      sync [DIR]      Verify and populate .rift/store/ from rift.lock
+      audit [DIR]     Print signature-derived authority (effects, extern \"C\")
+      upgrade [NAME] [DIR]
+                      Upgrade dependencies; blocks new authority unless
+                      --allow-new-authority is passed (--json supported)
+      gc [DIR]        Remove unreferenced entries from .rift/store/
   guide               Print the agent guide for this version
       --brief         Print the compact quick-reference guide (~2.5k tokens)
   version             Print the version
@@ -350,6 +360,18 @@ fn read_sources(positional: &[String]) -> Result<Vec<Input>, String> {
             relative,
             text,
         });
+    }
+    for r in &roots {
+        let root = Path::new(r);
+        if root.is_dir() {
+            for (name, relative, text) in rift::pkg::load_locked_sources(root)? {
+                inputs.push(Input {
+                    name,
+                    relative,
+                    text,
+                });
+            }
+        }
     }
     Ok(inputs)
 }
@@ -1480,6 +1502,253 @@ fn cmd_skill(raw: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(sub) = raw.first().map(String::as_str) else {
+        return Err("`pkg` needs a subcommand: init, add, sync, audit, upgrade, or gc".into());
+    };
+    if sub == "--help" || sub == "-h" || sub == "help" {
+        return print_text(USAGE);
+    }
+    let rest = &raw[1..];
+    match sub {
+        "init" => {
+            let Some(args) = parse_args(rest, &["name"], &[], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            let dir = project_dir(&args);
+            let m = rift::pkg::init(dir, args.value("name"))?;
+            say!(
+                "initialized {} (`{}` {})",
+                dir.join(rift::pkg::MANIFEST_FILE).display(),
+                m.name,
+                m.version
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        "add" => {
+            let Some(args) = parse_args(rest, &[], &[], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            if args.positional.len() < 2 {
+                return Err("`pkg add` requires `<name> <path> [dir]`".into());
+            }
+            let name = &args.positional[0];
+            let dep_path = &args.positional[1];
+            let dir = Path::new(args.positional.get(2).map_or(".", String::as_str));
+            let locked = rift::pkg::add(dir, name, dep_path)?;
+            let effs = if locked.effects.is_empty() {
+                "pure".to_string()
+            } else {
+                locked.effects.join(", ")
+            };
+            say!(
+                "locked `{}` ({}, {} file(s), authority: {effs})",
+                locked.name,
+                locked.hash,
+                locked.files
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        "sync" => {
+            let Some(args) = parse_args(rest, &[], &[], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            let dir = project_dir(&args);
+            let lock = rift::pkg::sync(dir)?;
+            say!("synced {} package(s)", lock.packages.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        "audit" => {
+            let Some(args) = parse_args(rest, &[], &["json"], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            let dir = project_dir(&args);
+            let rows = rift::pkg::audit(dir)?;
+            if args.has("json") {
+                let items = rows
+                    .into_iter()
+                    .map(|(pkg, auth)| {
+                        json::Json::Object(vec![
+                            ("name".into(), json::Json::Str(pkg.name)),
+                            ("hash".into(), json::Json::Str(pkg.hash)),
+                            ("files".into(), json::Json::Num(pkg.files.to_string())),
+                            (
+                                "effects".into(),
+                                json::Json::Array(
+                                    auth.effects.into_iter().map(json::Json::Str).collect(),
+                                ),
+                            ),
+                            (
+                                "extern_c".into(),
+                                json::Json::Array(
+                                    auth.extern_c.into_iter().map(json::Json::Str).collect(),
+                                ),
+                            ),
+                        ])
+                    })
+                    .collect();
+                say!(
+                    "{}",
+                    json::Json::Object(vec![("packages".into(), json::Json::Array(items))])
+                );
+            } else if rows.is_empty() {
+                say!("no locked packages");
+            } else {
+                for (pkg, auth) in rows {
+                    let effs = if auth.effects.is_empty() {
+                        "pure".to_string()
+                    } else {
+                        auth.effects.join(", ")
+                    };
+                    let ext = if auth.extern_c.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" | extern \"C\": {}", auth.extern_c.join(", "))
+                    };
+                    say!("{} {} [{}]{ext}", pkg.name, pkg.hash, effs);
+                    for (fn_name, f_effs, f_ext) in auth.functions {
+                        let extra = f_ext
+                            .map(|b| format!(" (extern \"C\" {b})"))
+                            .unwrap_or_default();
+                        say!("  {fn_name}: {}{extra}", f_effs.join(", "));
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "upgrade" => {
+            let Some(args) = parse_args(rest, &["dir"], &["allow-new-authority", "json"], false)?
+            else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            let (only_name, dir) = match (args.value("dir"), args.positional.as_slice()) {
+                (Some(d), []) => (None, Path::new(d)),
+                (Some(d), [name, ..]) => (Some(name.as_str()), Path::new(d)),
+                (None, []) => (None, Path::new(".")),
+                (None, [single]) => {
+                    let p = Path::new(single);
+                    if p.is_dir() && p.join(rift::pkg::MANIFEST_FILE).exists() {
+                        (None, p)
+                    } else {
+                        (Some(single.as_str()), Path::new("."))
+                    }
+                }
+                (None, [name, d, ..]) => (Some(name.as_str()), Path::new(d)),
+            };
+            let report = rift::pkg::upgrade(dir, only_name, args.has("allow-new-authority"))?;
+            if args.has("json") {
+                let items = report
+                    .entries
+                    .iter()
+                    .map(|e| {
+                        json::Json::Object(vec![
+                            ("name".into(), json::Json::Str(e.name.clone())),
+                            ("changed".into(), json::Json::Bool(e.changed)),
+                            ("blocked".into(), json::Json::Bool(e.blocked)),
+                            ("old_hash".into(), json::Json::Str(e.old_hash.clone())),
+                            ("new_hash".into(), json::Json::Str(e.new_hash.clone())),
+                            (
+                                "added_effects".into(),
+                                json::Json::Array(
+                                    e.diff
+                                        .added_effects
+                                        .iter()
+                                        .cloned()
+                                        .map(json::Json::Str)
+                                        .collect(),
+                                ),
+                            ),
+                            (
+                                "removed_effects".into(),
+                                json::Json::Array(
+                                    e.diff
+                                        .removed_effects
+                                        .iter()
+                                        .cloned()
+                                        .map(json::Json::Str)
+                                        .collect(),
+                                ),
+                            ),
+                            (
+                                "added_extern_c".into(),
+                                json::Json::Array(
+                                    e.diff
+                                        .added_extern_c
+                                        .iter()
+                                        .cloned()
+                                        .map(json::Json::Str)
+                                        .collect(),
+                                ),
+                            ),
+                            (
+                                "removed_extern_c".into(),
+                                json::Json::Array(
+                                    e.diff
+                                        .removed_extern_c
+                                        .iter()
+                                        .cloned()
+                                        .map(json::Json::Str)
+                                        .collect(),
+                                ),
+                            ),
+                        ])
+                    })
+                    .collect();
+                say!(
+                    "{}",
+                    json::Json::Object(vec![
+                        ("committed".into(), json::Json::Bool(report.committed)),
+                        ("packages".into(), json::Json::Array(items)),
+                    ])
+                );
+            } else {
+                for e in &report.entries {
+                    if !e.changed {
+                        say!("{}: unchanged ({})", e.name, e.new_hash);
+                        continue;
+                    }
+                    let status = if e.blocked { "BLOCKED" } else { "upgraded" };
+                    say!("{}: {status} {} -> {}", e.name, e.old_hash, e.new_hash);
+                    if !e.diff.added_effects.is_empty() {
+                        say!("  + effects: {}", e.diff.added_effects.join(", "));
+                    }
+                    if !e.diff.removed_effects.is_empty() {
+                        say!("  - effects: {}", e.diff.removed_effects.join(", "));
+                    }
+                    if !e.diff.added_extern_c.is_empty() {
+                        say!("  + extern \"C\": {}", e.diff.added_extern_c.join(", "));
+                    }
+                    if !e.diff.removed_extern_c.is_empty() {
+                        say!("  - extern \"C\": {}", e.diff.removed_extern_c.join(", "));
+                    }
+                }
+                if !report.committed {
+                    report!(
+                        "rift: upgrade blocked by new package authority; re-run with --allow-new-authority to accept"
+                    );
+                }
+            }
+            Ok(if report.committed {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        "gc" => {
+            let Some(args) = parse_args(rest, &[], &[], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            let dir = project_dir(&args);
+            let removed = rift::pkg::gc(dir)?;
+            say!("removed {} unreferenced store entry(ies)", removed.len());
+            Ok(ExitCode::SUCCESS)
+        }
+        other => Err(format!(
+            "unknown `pkg` subcommand `{other}` (expected init, add, sync, audit, upgrade, or gc)"
+        )),
+    }
+}
+
 fn cmd_guide(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(raw, &[], &["brief"], false)? else {
         return Ok(ExitCode::SUCCESS);
@@ -1724,6 +1993,7 @@ fn main() -> ExitCode {
         Some("fmt") => cmd_fmt(rest),
         Some("fix") => cmd_fix(rest),
         Some("skill") => cmd_skill(rest),
+        Some("pkg") => cmd_pkg(rest),
         Some("guide") => cmd_guide(rest),
         Some("version" | "--version") => print_text(&format!("rift {}\n", rift::VERSION)),
         Some("help" | "--help" | "-h") | None => print_text(USAGE),

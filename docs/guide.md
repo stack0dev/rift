@@ -47,6 +47,11 @@ Print it with `rift guide`. It always matches the installed compiler.
   Pass `--dry-run` to preview without changing files, or `--json` for JSON output.
 - `rift skill` prints a version-matched `SKILL.md` for coding agents; `rift skill --install [DIR]`
   writes it to `DIR/.agents/skills/rift/SKILL.md`.
+- `rift pkg <init|add|sync|audit|upgrade|gc>` manages content-addressed packages pinned in
+  `rift.json` and `rift.lock` under `.rift/store/<sha256>/`. Zero code runs at install time;
+  every package's authority (effects and `extern "C"` bindings) is derived directly from its
+  signatures, and `rift pkg upgrade` refuses authority escalation unless
+  `--allow-new-authority` is passed.
 - `rift guide` prints this guide. Pass `--brief` for a compact quick-reference (~2.5k tokens).
 
 ## Agent tools

@@ -37,6 +37,7 @@ pub mod net;
 pub mod observe;
 pub mod par;
 pub mod parser;
+pub mod pkg;
 pub mod poller;
 pub mod project;
 pub mod report;

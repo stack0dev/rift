@@ -5,9 +5,13 @@
 //! - Proved overflow/divide-by-zero checks from `src/stops/` emit raw unchecked C ops.
 //! - Unproved checks emit `__builtin_{add,sub,mul}_overflow` and divide-by-zero traps.
 //! - Supports integers (`I64`, `I32`, `U8`, `U32`, `U64`), `F64`, `Bool`, `Unit`,
-//!   `Text` (literals, `print`, `eprint`, `text_of_*`, `+`), flat numeric `List<T>`
-//!   (refcounted with copy-on-write / in-place mutation when unique), and direct
-//!   `extern "C"` calls with zero `dlsym` overhead.
+//!   `Text`, `Bytes` (with `BytesGet`, `BytesRead`, `BytesPush`, and C FFI marshaling),
+//!   byte-packed `List<Bool>` / `List<U8>`, flat numeric `List<T>`, owned-element
+//!   `List<T>` (with in-place `ListTakeAt`/`ListPutAt`), records (`MakeRecord`, `Field`,
+//!   `FieldNumber`, `TakeField`, in-place `UpdateRecord`), tagged unions / `Option` /
+//!   `Result` (zero-alloc payloadless cases, `TagIs`, `Payload`, `PayloadNumber`),
+//!   borrowed reads (`Borrow`), structural equality (`CompareValue`), inlined
+//!   `list_update` blocks (`Enter`/`Leave`), and direct `extern "C"` calls.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
@@ -18,7 +22,7 @@ use crate::check::{Iface, IntKind, SymbolId};
 use crate::compile::{Arith, BitOp, Rel};
 use crate::ffi::{CRet, CType, c_param_type, c_ret_type};
 use crate::store::Workspace;
-use crate::tir::{self, Builtin, Const, End, Func, Kind, Op, Target, Val};
+use crate::tir::{self, Builtin, Const, End, Func, Kind, Op, Part, Target, Val};
 use crate::value::Value;
 use crate::vm;
 
@@ -113,123 +117,525 @@ static void rift_trap(const char *msg) {
   exit(1);
 }
 
-typedef enum {
+enum {
   RK_UNIT = 0,
-  RK_TEXT = 1,
-  RK_LIST = 2,
-  RK_OPT_TEXT = 3
-} RiftTag;
+  RK_BOOL = 1,
+  RK_INT = 2,
+  RK_F64 = 3,
+  RK_TEXT = 4,
+  RK_RECORD = 5,
+  RK_VARIANT = 6,
+  RK_LIST = 7,
+  RK_BYTES = 8
+};
+
+enum {
+  LK_EMPTY = 0,
+  LK_WORD = 1,
+  LK_BYTE = 2,
+  LK_VAL = 3
+};
+
+typedef struct RiftVal RiftVal;
+
+struct RiftVal {
+  uint8_t tag;
+  uint16_t vtag;
+  union {
+    int64_t i;
+    uint64_t u;
+    double f;
+    const char *s;
+    void *p;
+  } data;
+};
+
+typedef struct {
+  int64_t rc;
+  int64_t len;
+  RiftVal fields[];
+} RiftRecord;
+
+typedef struct {
+  int64_t rc;
+  int64_t len;
+  RiftVal fields[];
+} RiftVariant;
 
 typedef struct {
   int64_t rc;
   int64_t len;
   int64_t cap;
-  uint64_t *data;
+  uint8_t kind;
+  void *data;
 } RiftList;
 
 typedef struct {
-  RiftTag tag;
-  const char *text;
-  bool has_text;
-  RiftList *list;
-} RiftVal;
+  int64_t rc;
+  int64_t len;
+  int64_t cap;
+  uint8_t *data;
+} RiftBytes;
 
 static inline RiftVal rift_val_unit(void) {
-  RiftVal v = { RK_UNIT, NULL, false, NULL };
+  RiftVal v;
+  v.tag = RK_UNIT;
+  v.vtag = 0;
+  v.data.u = 0;
+  return v;
+}
+
+static inline RiftVal rift_val_bool(bool b) {
+  RiftVal v;
+  v.tag = RK_BOOL;
+  v.vtag = 0;
+  v.data.u = b ? 1 : 0;
+  return v;
+}
+
+static inline RiftVal rift_val_int(int64_t i) {
+  RiftVal v;
+  v.tag = RK_INT;
+  v.vtag = 0;
+  v.data.i = i;
+  return v;
+}
+
+static inline RiftVal rift_val_f64(double f) {
+  RiftVal v;
+  v.tag = RK_F64;
+  v.vtag = 0;
+  v.data.f = f;
   return v;
 }
 
 static inline RiftVal rift_val_text(const char *s) {
-  RiftVal v = { RK_TEXT, s ? s : "", true, NULL };
-  return v;
-}
-
-static inline RiftVal rift_val_opt_text(const char *s) {
-  RiftVal v = { RK_OPT_TEXT, s, s != NULL, NULL };
+  RiftVal v;
+  v.tag = RK_TEXT;
+  v.vtag = 0;
+  v.data.s = s ? s : "";
   return v;
 }
 
 static inline RiftVal rift_val_list(RiftList *l) {
-  RiftVal v = { RK_LIST, NULL, false, l };
+  RiftVal v;
+  v.tag = RK_LIST;
+  v.vtag = 0;
+  v.data.p = l;
   return v;
 }
 
-static RiftList *rift_list_alloc(int64_t cap) {
-  RiftList *l = (RiftList *)malloc(sizeof(RiftList));
-  if (!l) rift_trap("out of memory");
-  l->rc = 1;
-  l->len = 0;
-  l->cap = cap > 0 ? cap : 4;
-  l->data = (uint64_t *)malloc((size_t)l->cap * sizeof(uint64_t));
-  if (!l->data) rift_trap("out of memory");
-  return l;
+static inline RiftVal rift_val_bytes(RiftBytes *b) {
+  RiftVal v;
+  v.tag = RK_BYTES;
+  v.vtag = 0;
+  v.data.p = b;
+  return v;
+}
+
+static inline RiftVal rift_val_variant_unit(uint16_t tag) {
+  RiftVal v;
+  v.tag = RK_VARIANT;
+  v.vtag = tag;
+  v.data.p = NULL;
+  return v;
+}
+
+static RiftVal rift_dup(RiftVal v);
+static void rift_drop(RiftVal v);
+
+static RiftVal rift_val_opt_text(const char *s) {
+  if (!s) return rift_val_variant_unit(1);
+  RiftVariant *vr = (RiftVariant *)malloc(sizeof(RiftVariant) + sizeof(RiftVal));
+  if (!vr) rift_trap("out of memory");
+  vr->rc = 1;
+  vr->len = 1;
+  vr->fields[0] = rift_val_text(s);
+  RiftVal v;
+  v.tag = RK_VARIANT;
+  v.vtag = 0;
+  v.data.p = vr;
+  return v;
 }
 
 static RiftVal rift_dup(RiftVal v) {
-  if (v.tag == RK_LIST && v.list) v.list->rc += 1;
+  switch (v.tag) {
+    case RK_RECORD:
+      if (v.data.p) ((RiftRecord *)v.data.p)->rc += 1;
+      break;
+    case RK_VARIANT:
+      if (v.data.p) ((RiftVariant *)v.data.p)->rc += 1;
+      break;
+    case RK_LIST:
+      if (v.data.p) ((RiftList *)v.data.p)->rc += 1;
+      break;
+    case RK_BYTES:
+      if (v.data.p) ((RiftBytes *)v.data.p)->rc += 1;
+      break;
+    default:
+      break;
+  }
   return v;
 }
 
 static void rift_drop(RiftVal v) {
-  if (v.tag == RK_LIST && v.list) {
-    v.list->rc -= 1;
-    if (v.list->rc == 0) {
-      free(v.list->data);
-      free(v.list);
+  switch (v.tag) {
+    case RK_RECORD: {
+      RiftRecord *r = (RiftRecord *)v.data.p;
+      if (r && --r->rc == 0) {
+        for (int64_t i = 0; i < r->len; i++) rift_drop(r->fields[i]);
+        free(r);
+      }
+      break;
     }
+    case RK_VARIANT: {
+      RiftVariant *vr = (RiftVariant *)v.data.p;
+      if (vr && --vr->rc == 0) {
+        for (int64_t i = 0; i < vr->len; i++) rift_drop(vr->fields[i]);
+        free(vr);
+      }
+      break;
+    }
+    case RK_LIST: {
+      RiftList *l = (RiftList *)v.data.p;
+      if (l && --l->rc == 0) {
+        if (l->kind == LK_VAL && l->data) {
+          RiftVal *arr = (RiftVal *)l->data;
+          for (int64_t i = 0; i < l->len; i++) rift_drop(arr[i]);
+        }
+        free(l->data);
+        free(l);
+      }
+      break;
+    }
+    case RK_BYTES: {
+      RiftBytes *b = (RiftBytes *)v.data.p;
+      if (b && --b->rc == 0) {
+        free(b->data);
+        free(b);
+      }
+      break;
+    }
+    default:
+      break;
   }
 }
 
-static RiftList *rift_list_unique(RiftList *l) {
+static size_t rift_list_elem_size(uint8_t kind) {
+  if (kind == LK_BYTE) return sizeof(uint8_t);
+  if (kind == LK_VAL) return sizeof(RiftVal);
+  return sizeof(uint64_t);
+}
+
+static RiftList *rift_list_alloc(uint8_t kind, int64_t cap) {
+  RiftList *l = (RiftList *)malloc(sizeof(RiftList));
+  if (!l) rift_trap("out of memory");
+  l->rc = 1;
+  l->len = 0;
+  l->kind = kind;
+  if (kind == LK_EMPTY || cap <= 0) {
+    l->cap = 0;
+    l->data = NULL;
+  } else {
+    l->cap = cap;
+    l->data = malloc((size_t)cap * rift_list_elem_size(kind));
+    if (!l->data) rift_trap("out of memory");
+  }
+  return l;
+}
+
+static RiftList *rift_list_unique(RiftList *l, uint8_t want_kind) {
+  if (!l) return rift_list_alloc(want_kind, 4);
+  if (l->kind == LK_EMPTY) {
+    if (l->rc == 1) {
+      l->kind = want_kind;
+      return l;
+    }
+    l->rc -= 1;
+    return rift_list_alloc(want_kind, 4);
+  }
   if (l->rc == 1) return l;
-  RiftList *n = rift_list_alloc(l->cap > l->len ? l->cap : l->len);
+  RiftList *n = rift_list_alloc(l->kind, l->cap > l->len ? l->cap : l->len);
   n->len = l->len;
-  if (l->len > 0) memcpy(n->data, l->data, (size_t)l->len * sizeof(uint64_t));
+  if (l->len > 0) {
+    if (l->kind == LK_VAL) {
+      RiftVal *src = (RiftVal *)l->data;
+      RiftVal *dst = (RiftVal *)n->data;
+      for (int64_t i = 0; i < l->len; i++) dst[i] = rift_dup(src[i]);
+    } else {
+      memcpy(n->data, l->data, (size_t)l->len * rift_list_elem_size(l->kind));
+    }
+  }
   l->rc -= 1;
   return n;
 }
 
-static int64_t rift_list_len(RiftVal v) {
-  return (v.tag == RK_LIST && v.list) ? v.list->len : 0;
+static void rift_list_grow(RiftList *l) {
+  if (l->len < l->cap) return;
+  int64_t ncap = l->cap < 4 ? 4 : l->cap * 2;
+  void *nd = realloc(l->data, (size_t)ncap * rift_list_elem_size(l->kind));
+  if (!nd) rift_trap("out of memory");
+  l->data = nd;
+  l->cap = ncap;
 }
 
-static uint64_t rift_list_get(RiftVal v, int64_t idx) {
-  if (v.tag != RK_LIST || !v.list || idx < 0 || idx >= v.list->len) {
-    rift_trap("list index out of range");
-  }
-  return v.list->data[idx];
+static inline int64_t rift_list_len(RiftVal v) {
+  RiftList *l = (v.tag == RK_LIST) ? (RiftList *)v.data.p : NULL;
+  return l ? l->len : 0;
 }
 
-static RiftVal rift_list_set(RiftVal v, int64_t idx, uint64_t word) {
-  if (v.tag != RK_LIST || !v.list || idx < 0 || idx >= v.list->len) {
-    rift_trap("list index out of range");
-  }
-  RiftList *l = rift_list_unique(v.list);
-  l->data[idx] = word;
+static inline uint64_t rift_list_get_word(RiftVal v, int64_t idx) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || idx < 0 || idx >= l->len) rift_trap("list index out of range");
+  if (l->kind == LK_BYTE) return (uint64_t)((uint8_t *)l->data)[idx];
+  return ((uint64_t *)l->data)[idx];
+}
+
+static inline uint8_t rift_list_get_byte(RiftVal v, int64_t idx) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || idx < 0 || idx >= l->len) rift_trap("list index out of range");
+  if (l->kind == LK_BYTE) return ((uint8_t *)l->data)[idx];
+  return (uint8_t)((uint64_t *)l->data)[idx];
+}
+
+static inline RiftVal rift_list_get_val(RiftVal v, int64_t idx) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || idx < 0 || idx >= l->len) rift_trap("list index out of range");
+  return rift_dup(((RiftVal *)l->data)[idx]);
+}
+
+static inline RiftVal rift_list_borrow_val(RiftVal v, int64_t idx) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || idx < 0 || idx >= l->len) rift_trap("list index out of range");
+  return ((RiftVal *)l->data)[idx];
+}
+
+static inline RiftVal rift_list_set_word(RiftVal v, int64_t idx, uint64_t word) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || idx < 0 || idx >= l->len) rift_trap("list index out of range");
+  l = rift_list_unique(l, LK_WORD);
+  ((uint64_t *)l->data)[idx] = word;
   return rift_val_list(l);
 }
 
-static RiftVal rift_list_push(RiftVal v, uint64_t word) {
-  RiftList *l = (v.tag == RK_LIST && v.list) ? rift_list_unique(v.list) : rift_list_alloc(4);
-  if (l->len == l->cap) {
-    int64_t ncap = l->cap < 4 ? 4 : l->cap * 2;
-    uint64_t *nd = (uint64_t *)realloc(l->data, (size_t)ncap * sizeof(uint64_t));
-    if (!nd) rift_trap("out of memory");
-    l->data = nd;
-    l->cap = ncap;
-  }
-  l->data[l->len++] = word;
+static inline RiftVal rift_list_set_byte(RiftVal v, int64_t idx, uint8_t byte) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || idx < 0 || idx >= l->len) rift_trap("list index out of range");
+  l = rift_list_unique(l, LK_BYTE);
+  ((uint8_t *)l->data)[idx] = byte;
   return rift_val_list(l);
+}
+
+static inline RiftVal rift_list_set_val(RiftVal v, int64_t idx, RiftVal item) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || idx < 0 || idx >= l->len) rift_trap("list index out of range");
+  l = rift_list_unique(l, LK_VAL);
+  RiftVal *arr = (RiftVal *)l->data;
+  rift_drop(arr[idx]);
+  arr[idx] = item;
+  return rift_val_list(l);
+}
+
+static inline RiftVal rift_list_push_word(RiftVal v, uint64_t word) {
+  RiftList *l = rift_list_unique((v.tag == RK_LIST) ? (RiftList *)v.data.p : NULL, LK_WORD);
+  rift_list_grow(l);
+  ((uint64_t *)l->data)[l->len++] = word;
+  return rift_val_list(l);
+}
+
+static inline RiftVal rift_list_push_byte(RiftVal v, uint8_t byte) {
+  RiftList *l = rift_list_unique((v.tag == RK_LIST) ? (RiftList *)v.data.p : NULL, LK_BYTE);
+  rift_list_grow(l);
+  ((uint8_t *)l->data)[l->len++] = byte;
+  return rift_val_list(l);
+}
+
+static inline RiftVal rift_list_push_val(RiftVal v, RiftVal item) {
+  RiftList *l = rift_list_unique((v.tag == RK_LIST) ? (RiftList *)v.data.p : NULL, LK_VAL);
+  rift_list_grow(l);
+  ((RiftVal *)l->data)[l->len++] = item;
+  return rift_val_list(l);
+}
+
+static RiftVal rift_list_take_at(RiftVal *list_slot, int64_t idx) {
+  RiftList *l = (list_slot->tag == RK_LIST) ? (RiftList *)list_slot->data.p : NULL;
+  if (!l || idx < 0 || idx >= l->len) rift_trap("list index out of range");
+  l = rift_list_unique(l, l->kind);
+  list_slot->data.p = l;
+  if (l->kind == LK_VAL) {
+    RiftVal *arr = (RiftVal *)l->data;
+    RiftVal item = arr[idx];
+    arr[idx] = rift_val_unit();
+    return item;
+  }
+  if (l->kind == LK_BYTE) return rift_val_int((int64_t)((uint8_t *)l->data)[idx]);
+  return rift_val_int((int64_t)((uint64_t *)l->data)[idx]);
+}
+
+static RiftVal rift_list_put_at(RiftVal list_v, int64_t idx, RiftVal item) {
+  RiftList *l = (RiftList *)list_v.data.p;
+  if (l->kind == LK_VAL) {
+    RiftVal *arr = (RiftVal *)l->data;
+    rift_drop(arr[idx]);
+    arr[idx] = item;
+  } else if (l->kind == LK_BYTE) {
+    ((uint8_t *)l->data)[idx] = (uint8_t)item.data.u;
+  } else {
+    ((uint64_t *)l->data)[idx] = item.data.u;
+  }
+  return list_v;
 }
 
 static RiftVal rift_list_range(int64_t start, int64_t end) {
   int64_t n = end > start ? (end - start) : 0;
-  RiftList *l = rift_list_alloc(n > 0 ? n : 1);
+  RiftList *l = rift_list_alloc(LK_WORD, n > 0 ? n : 1);
   l->len = n;
-  for (int64_t i = 0; i < n; i++) {
-    l->data[i] = (uint64_t)(start + i);
-  }
+  uint64_t *d = (uint64_t *)l->data;
+  for (int64_t i = 0; i < n; i++) d[i] = (uint64_t)(start + i);
   return rift_val_list(l);
+}
+
+static RiftBytes *rift_bytes_alloc(int64_t cap) {
+  RiftBytes *b = (RiftBytes *)malloc(sizeof(RiftBytes));
+  if (!b) rift_trap("out of memory");
+  b->rc = 1;
+  b->len = 0;
+  b->cap = cap > 0 ? cap : 4;
+  b->data = (uint8_t *)malloc((size_t)b->cap);
+  if (!b->data) rift_trap("out of memory");
+  return b;
+}
+
+static RiftVal rift_bytes_from_slice(const uint8_t *src, int64_t len) {
+  RiftBytes *b = rift_bytes_alloc(len > 0 ? len : 4);
+  b->len = len;
+  if (len > 0) memcpy(b->data, src, (size_t)len);
+  return rift_val_bytes(b);
+}
+
+static inline int64_t rift_bytes_len(RiftVal v) {
+  RiftBytes *b = (v.tag == RK_BYTES) ? (RiftBytes *)v.data.p : NULL;
+  return b ? b->len : 0;
+}
+
+static inline const uint8_t *rift_bytes_ptr(RiftVal v) {
+  static const uint8_t empty = 0;
+  RiftBytes *b = (v.tag == RK_BYTES) ? (RiftBytes *)v.data.p : NULL;
+  return (b && b->data) ? b->data : &empty;
+}
+
+static inline uint8_t rift_bytes_get(RiftVal v, int64_t idx) {
+  RiftBytes *b = (v.tag == RK_BYTES) ? (RiftBytes *)v.data.p : NULL;
+  if (!b || idx < 0 || idx >= b->len) rift_trap("bytes index out of range");
+  return b->data[idx];
+}
+
+static RiftVal rift_bytes_push(RiftVal v, uint8_t byte) {
+  RiftBytes *b = (v.tag == RK_BYTES) ? (RiftBytes *)v.data.p : NULL;
+  if (!b) {
+    b = rift_bytes_alloc(4);
+  } else if (b->rc != 1) {
+    RiftBytes *n = rift_bytes_alloc(b->cap > b->len ? b->cap : b->len + 1);
+    n->len = b->len;
+    if (b->len > 0) memcpy(n->data, b->data, (size_t)b->len);
+    b->rc -= 1;
+    b = n;
+  }
+  if (b->len == b->cap) {
+    int64_t ncap = b->cap < 4 ? 4 : b->cap * 2;
+    uint8_t *nd = (uint8_t *)realloc(b->data, (size_t)ncap);
+    if (!nd) rift_trap("out of memory");
+    b->data = nd;
+    b->cap = ncap;
+  }
+  b->data[b->len++] = byte;
+  return rift_val_bytes(b);
+}
+
+static uint64_t rift_bytes_read(RiftVal v, int64_t at, int64_t width, bool big) {
+  RiftBytes *b = (v.tag == RK_BYTES) ? (RiftBytes *)v.data.p : NULL;
+  if (!b || at < 0 || at + width > b->len) rift_trap("bytes read out of range");
+  uint64_t acc = 0;
+  if (big) {
+    for (int64_t i = 0; i < width; i++) acc = (acc << 8) | (uint64_t)b->data[at + i];
+  } else {
+    for (int64_t i = 0; i < width; i++) acc |= ((uint64_t)b->data[at + i]) << (8 * i);
+  }
+  return acc;
+}
+
+static RiftRecord *rift_record_unique(RiftRecord *r) {
+  if (r->rc == 1) return r;
+  RiftRecord *n = (RiftRecord *)malloc(sizeof(RiftRecord) + (size_t)r->len * sizeof(RiftVal));
+  if (!n) rift_trap("out of memory");
+  n->rc = 1;
+  n->len = r->len;
+  for (int64_t i = 0; i < r->len; i++) n->fields[i] = rift_dup(r->fields[i]);
+  r->rc -= 1;
+  return n;
+}
+
+static RiftVal rift_take_field(RiftVal *rec_slot, uint16_t idx) {
+  RiftRecord *r = (RiftRecord *)rec_slot->data.p;
+  if (r->rc == 1) {
+    RiftVal f = r->fields[idx];
+    r->fields[idx] = rift_val_unit();
+    return f;
+  }
+  return rift_dup(r->fields[idx]);
+}
+
+static bool rift_val_eq(RiftVal a, RiftVal b) {
+  if (a.tag != b.tag) return false;
+  switch (a.tag) {
+    case RK_UNIT: return true;
+    case RK_BOOL: return a.data.u == b.data.u;
+    case RK_INT: return a.data.i == b.data.i;
+    case RK_F64: return a.data.f == b.data.f;
+    case RK_TEXT: return strcmp(a.data.s ? a.data.s : "", b.data.s ? b.data.s : "") == 0;
+    case RK_RECORD: {
+      RiftRecord *ra = (RiftRecord *)a.data.p, *rb = (RiftRecord *)b.data.p;
+      if (ra == rb) return true;
+      if (ra->len != rb->len) return false;
+      for (int64_t i = 0; i < ra->len; i++) {
+        if (!rift_val_eq(ra->fields[i], rb->fields[i])) return false;
+      }
+      return true;
+    }
+    case RK_VARIANT: {
+      if (a.vtag != b.vtag) return false;
+      RiftVariant *va = (RiftVariant *)a.data.p, *vb = (RiftVariant *)b.data.p;
+      if (va == vb) return true;
+      if (!va || !vb || va->len != vb->len) return false;
+      for (int64_t i = 0; i < va->len; i++) {
+        if (!rift_val_eq(va->fields[i], vb->fields[i])) return false;
+      }
+      return true;
+    }
+    case RK_LIST: {
+      RiftList *la = (RiftList *)a.data.p, *lb = (RiftList *)b.data.p;
+      if (la == lb) return true;
+      int64_t na = la ? la->len : 0, nb = lb ? lb->len : 0;
+      if (na != nb) return false;
+      if (na == 0) return true;
+      if (la->kind == LK_VAL && lb->kind == LK_VAL) {
+        RiftVal *aa = (RiftVal *)la->data, *ab = (RiftVal *)lb->data;
+        for (int64_t i = 0; i < na; i++) if (!rift_val_eq(aa[i], ab[i])) return false;
+        return true;
+      }
+      if (la->kind == lb->kind) {
+        return memcmp(la->data, lb->data, (size_t)na * rift_list_elem_size(la->kind)) == 0;
+      }
+      return false;
+    }
+    case RK_BYTES: {
+      RiftBytes *ba = (RiftBytes *)a.data.p, *bb = (RiftBytes *)b.data.p;
+      int64_t na = ba ? ba->len : 0, nb = bb ? bb->len : 0;
+      if (na != nb) return false;
+      return na == 0 || memcmp(ba->data, bb->data, (size_t)na) == 0;
+    }
+    default: return false;
+  }
 }
 
 static RiftVal rift_text_of_int(int64_t x) {
@@ -255,8 +661,8 @@ static RiftVal rift_text_of_f64_fixed(double x, int64_t decimals) {
 }
 
 static RiftVal rift_concat(RiftVal a, RiftVal b) {
-  const char *sa = a.text ? a.text : "";
-  const char *sb = b.text ? b.text : "";
+  const char *sa = a.data.s ? a.data.s : "";
+  const char *sb = b.data.s ? b.data.s : "";
   size_t la = strlen(sa), lb = strlen(sb);
   char *buf = (char *)malloc(la + lb + 1);
   if (!buf) rift_trap("out of memory");
@@ -284,6 +690,31 @@ static inline int64_t rift_int_of_f64(double d) {
   return (int64_t)d;
 }
 "#;
+
+fn box_expr(kind: Kind, v: Val) -> String {
+    let n = vname(v);
+    match kind {
+        Kind::Int(_) => format!("rift_val_int((int64_t){n})"),
+        Kind::F64 => format!("rift_val_f64({n})"),
+        Kind::Bool => format!("rift_val_bool({n})"),
+        Kind::Unit => "rift_val_unit()".into(),
+        Kind::Value => n,
+    }
+}
+
+fn unbox_expr(kind: Kind, val_expr: &str) -> String {
+    match kind {
+        Kind::Int(k) => format!("({})({val_expr}).data.i", c_type_of_kind(Kind::Int(k))),
+        Kind::F64 => format!("({val_expr}).data.f"),
+        Kind::Bool => format!("(({val_expr}).data.u != 0)"),
+        Kind::Unit => "0".into(),
+        Kind::Value => val_expr.to_string(),
+    }
+}
+
+fn is_byte_kind(k: Kind) -> bool {
+    matches!(k, Kind::Bool | Kind::Int(IntKind::U8))
+}
 
 fn emit_int_arith(
     out: &mut String,
@@ -353,7 +784,6 @@ fn emit_int_arith(
 fn emit_jump(out: &mut String, func: &Func, target: &Target, indent: &str) {
     let params = &func.blocks[target.block.0 as usize].params;
     if !params.is_empty() {
-        // Copy through temporaries so self-edges with cyclic args never clobber.
         let _ = writeln!(out, "{indent}{{");
         for (i, (&p, &a)) in params.iter().zip(&target.args).enumerate() {
             let ty = c_type_of_kind(func.kind(p));
@@ -367,29 +797,25 @@ fn emit_jump(out: &mut String, func: &Func, target: &Target, indent: &str) {
     let _ = writeln!(out, "{indent}goto bb_{};", target.block.0);
 }
 
-fn list_word_in(kind: Kind, v: Val) -> Result<String, String> {
+fn list_word_in(kind: Kind, v: Val) -> String {
     let n = vname(v);
-    Ok(match kind {
+    match kind {
         Kind::Int(_) => format!("(uint64_t){n}"),
         Kind::Bool => format!("(uint64_t)({n} ? 1 : 0)"),
         Kind::F64 => format!("rift_f64_to_bits({n})"),
         Kind::Unit => "0ULL".into(),
-        Kind::Value => {
-            return Err("`--aot-c` currently supports flat numeric/Bool lists only; use default `rift build` for nested owned lists".into());
-        }
-    })
+        Kind::Value => unreachable!("handled in value branch"),
+    }
 }
 
-fn list_word_out(kind: Kind, expr: &str) -> Result<String, String> {
-    Ok(match kind {
+fn list_word_out(kind: Kind, expr: &str) -> String {
+    match kind {
         Kind::Int(k) => format!("({})({expr})", c_type_of_kind(Kind::Int(k))),
         Kind::Bool => format!("(({expr}) != 0)"),
         Kind::F64 => format!("rift_bits_to_f64({expr})"),
         Kind::Unit => "0".into(),
-        Kind::Value => {
-            return Err("`--aot-c` currently supports flat numeric/Bool lists only; use default `rift build` for nested owned lists".into());
-        }
-    })
+        Kind::Value => unreachable!("handled in value branch"),
+    }
 }
 
 fn rel_op(rel: Rel) -> &'static str {
@@ -405,7 +831,6 @@ fn rel_op(rel: Rel) -> &'static str {
 
 /// Emits a self-contained C99 source file for `entry` and its reachable call graph.
 pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
-    // 1. Collect reachable functions in deterministic order.
     let mut queue: VecDeque<SymbolId> = VecDeque::new();
     let mut funcs: BTreeMap<SymbolId, &Func> = BTreeMap::new();
     let mut extern_c_syms: BTreeSet<SymbolId> = BTreeSet::new();
@@ -440,12 +865,11 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         funcs.insert(id, f);
     }
 
-    let mut out = String::with_capacity(8192);
+    let mut out = String::with_capacity(16384);
     out.push_str(RUNTIME_HEADER);
     out.push('\n');
 
-    // 2. Direct `extern` prototypes for any `extern "C"` declarations.
-    let mut emitted_c_decls: BTreeSet<String> = BTreeSet::new();
+    let mut emitted_c_decls: BTreeSet<SymbolId> = BTreeSet::new();
     for &id in &extern_c_syms {
         let Some(Iface::Function(sig)) = &ws.ifaces[id as usize] else {
             continue;
@@ -453,7 +877,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         let Some(ext) = &sig.extern_c else {
             continue;
         };
-        if !emitted_c_decls.insert(ext.symbol.to_string()) {
+        if !emitted_c_decls.insert(id) {
             continue;
         }
         let ret = c_ret_type(&sig.ret)
@@ -473,19 +897,26 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         } else {
             plist.join(", ")
         };
+        let alias = format!("rift_c_{id}");
+        let sym = &ext.symbol;
+        let _ = writeln!(out, "#ifdef __APPLE__");
         let _ = writeln!(
             out,
-            "extern {} {}({});",
-            c_ret_decl(ret),
-            ext.symbol,
-            params_str
+            "extern {} {alias}({params_str}) __asm__(\"_{sym}\");",
+            c_ret_decl(ret)
         );
+        let _ = writeln!(out, "#else");
+        let _ = writeln!(
+            out,
+            "extern {} {alias}({params_str}) __asm__(\"{sym}\");",
+            c_ret_decl(ret)
+        );
+        let _ = writeln!(out, "#endif");
     }
     if !emitted_c_decls.is_empty() {
         out.push('\n');
     }
 
-    // 3. Forward declarations for every reachable Rift function.
     for (&id, f) in &funcs {
         let ret = c_type_of_kind(f.ret);
         let mut params = Vec::with_capacity(f.params.len() + 1);
@@ -497,7 +928,6 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     }
     out.push('\n');
 
-    // 4. Function definitions.
     for (&id, f) in &funcs {
         let ret = c_type_of_kind(f.ret);
         let mut sig_params = Vec::with_capacity(f.params.len() + 1);
@@ -512,7 +942,6 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
             sig_params.join(", ")
         );
         let _ = writeln!(out, "  (void)_proved;");
-        // Declare all non-parameter SSA locals up front.
         let param_set: BTreeSet<u32> = f.params.iter().map(|v| v.0).collect();
         for (i, &k) in f.kinds.iter().enumerate() {
             let vi = i as u32;
@@ -560,7 +989,6 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         out.push_str("}\n\n");
     }
 
-    // 5. C `main` wrapper.
     let entry_fn = &funcs[&entry];
     if !entry_fn.params.is_empty() {
         return Err("entry function for `--aot-c` must take no parameters".into());
@@ -579,7 +1007,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
 fn emit_inst(out: &mut String, ws: &Workspace, f: &Func, inst: &tir::Inst) -> Result<(), String> {
     let dst = inst.dst;
     match &inst.op {
-        Op::Step => {}
+        Op::Step | Op::Enter | Op::Leave | Op::ErrMade { .. } | Op::ErrPassed { .. } => {}
         Op::Const(c) => {
             let d = vname(dst.expect("const has dst"));
             match *c {
@@ -634,8 +1062,40 @@ fn emit_inst(out: &mut String, ws: &Workspace, f: &Func, inst: &tir::Inst) -> Re
                 Value::Text(t) => {
                     let _ = writeln!(out, "  {d} = rift_val_text({});", c_escape(t.as_str()));
                 }
+                Value::Bytes(b) => {
+                    let slice = b.as_slice();
+                    if slice.is_empty() {
+                        let _ = writeln!(out, "  {d} = rift_bytes_from_slice(NULL, 0);");
+                    } else {
+                        let bytes_lit: Vec<String> =
+                            slice.iter().map(|x| format!("{x}U")).collect();
+                        let _ = writeln!(
+                            out,
+                            "  {{ static const uint8_t _b[] = {{ {} }}; {d} = rift_bytes_from_slice(_b, {}); }}",
+                            bytes_lit.join(", "),
+                            slice.len()
+                        );
+                    }
+                }
                 Value::Unit => {
                     let _ = writeln!(out, "  {d} = rift_val_unit();");
+                }
+                Value::Int(n) => {
+                    if *n == i64::MIN {
+                        let _ = writeln!(out, "  {d} = rift_val_int(INT64_MIN);");
+                    } else {
+                        let _ = writeln!(out, "  {d} = rift_val_int({n}LL);");
+                    }
+                }
+                Value::Bool(b) => {
+                    let _ = writeln!(
+                        out,
+                        "  {d} = rift_val_bool({});",
+                        if *b { "true" } else { "false" }
+                    );
+                }
+                Value::F64(x) => {
+                    let _ = writeln!(out, "  {d} = rift_val_f64({x:?});");
                 }
                 other => {
                     return Err(format!(
@@ -760,6 +1220,22 @@ fn emit_inst(out: &mut String, ws: &Workspace, f: &Func, inst: &tir::Inst) -> Re
         Op::Not { a } => {
             let _ = writeln!(out, "  {} = !{};", vname(dst.unwrap()), vname(*a));
         }
+        Op::Box { a } => {
+            let _ = writeln!(
+                out,
+                "  {} = {};",
+                vname(dst.unwrap()),
+                box_expr(f.kind(*a), *a)
+            );
+        }
+        Op::Unbox { a, kind } => {
+            let _ = writeln!(
+                out,
+                "  {} = {};",
+                vname(dst.unwrap()),
+                unbox_expr(*kind, &vname(*a))
+            );
+        }
         Op::Call {
             func, args, proved, ..
         } => {
@@ -841,7 +1317,7 @@ fn emit_inst(out: &mut String, ws: &Workspace, f: &Func, inst: &tir::Inst) -> Re
         Op::CompareText { rel, a, b } => {
             let _ = writeln!(
                 out,
-                "  {} = (strcmp({}.text ? {}.text : \"\", {}.text ? {}.text : \"\") {} 0);",
+                "  {} = (strcmp({}.data.s ? {}.data.s : \"\", {}.data.s ? {}.data.s : \"\") {} 0);",
                 vname(dst.unwrap()),
                 vname(*a),
                 vname(*a),
@@ -850,18 +1326,51 @@ fn emit_inst(out: &mut String, ws: &Workspace, f: &Func, inst: &tir::Inst) -> Re
                 rel_op(*rel)
             );
         }
+        Op::CompareValue { rel, a, b } => {
+            let eq = format!("rift_val_eq({}, {})", vname(*a), vname(*b));
+            let expr = if matches!(rel, Rel::Ne) {
+                format!("!{eq}")
+            } else {
+                eq
+            };
+            let _ = writeln!(out, "  {} = {expr};", vname(dst.unwrap()));
+        }
         Op::MakeList { items } => {
             let d = vname(dst.unwrap());
             let n = items.len();
-            let _ = writeln!(
-                out,
-                "  {{ RiftList *_l = rift_list_alloc({n}); _l->len = {n};"
-            );
-            for (i, &it) in items.iter().enumerate() {
-                let w = list_word_in(f.kind(it), it)?;
-                let _ = writeln!(out, "    _l->data[{i}] = {w};");
+            if n == 0 {
+                let _ = writeln!(out, "  {d} = rift_val_list(rift_list_alloc(LK_EMPTY, 0));");
+            } else {
+                let k0 = f.kind(items[0]);
+                if k0 == Kind::Value {
+                    let _ = writeln!(
+                        out,
+                        "  {{ RiftList *_l = rift_list_alloc(LK_VAL, {n}); _l->len = {n}; RiftVal *_a = (RiftVal *)_l->data;"
+                    );
+                    for (i, &it) in items.iter().enumerate() {
+                        let _ = writeln!(out, "    _a[{i}] = {};", vname(it));
+                    }
+                    let _ = writeln!(out, "    {d} = rift_val_list(_l); }}");
+                } else if is_byte_kind(k0) {
+                    let _ = writeln!(
+                        out,
+                        "  {{ RiftList *_l = rift_list_alloc(LK_BYTE, {n}); _l->len = {n}; uint8_t *_a = (uint8_t *)_l->data;"
+                    );
+                    for (i, &it) in items.iter().enumerate() {
+                        let _ = writeln!(out, "    _a[{i}] = (uint8_t){};", vname(it));
+                    }
+                    let _ = writeln!(out, "    {d} = rift_val_list(_l); }}");
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "  {{ RiftList *_l = rift_list_alloc(LK_WORD, {n}); _l->len = {n}; uint64_t *_a = (uint64_t *)_l->data;"
+                    );
+                    for (i, &it) in items.iter().enumerate() {
+                        let _ = writeln!(out, "    _a[{i}] = {};", list_word_in(f.kind(it), it));
+                    }
+                    let _ = writeln!(out, "    {d} = rift_val_list(_l); }}");
+                }
             }
-            let _ = writeln!(out, "    {d} = rift_val_list(_l); }}");
         }
         Op::ListLen { list } => {
             let _ = writeln!(
@@ -871,30 +1380,277 @@ fn emit_inst(out: &mut String, ws: &Workspace, f: &Func, inst: &tir::Inst) -> Re
                 vname(*list)
             );
         }
-        Op::ListGet { list, index } => {
-            let d = dst.unwrap();
-            let raw = format!("rift_list_get({}, {})", vname(*list), vname(*index));
-            let val = list_word_out(f.kind(d), &raw)?;
-            let _ = writeln!(out, "  {} = {val};", vname(d));
-        }
-        Op::ListSet { list, index, value } => {
-            let w = list_word_in(f.kind(*value), *value)?;
+        Op::Index { list, index } => {
             let _ = writeln!(
                 out,
-                "  {} = rift_list_set({}, {}, {w});",
+                "  {} = rift_list_get_val({}, {});",
                 vname(dst.unwrap()),
                 vname(*list),
                 vname(*index)
             );
         }
+        Op::ListGet { list, index } => {
+            let d = dst.unwrap();
+            let dk = f.kind(d);
+            if is_byte_kind(dk) {
+                let raw = format!("rift_list_get_byte({}, {})", vname(*list), vname(*index));
+                let expr = if dk == Kind::Bool {
+                    format!("({raw} != 0)")
+                } else {
+                    raw
+                };
+                let _ = writeln!(out, "  {} = {expr};", vname(d));
+            } else {
+                let raw = format!("rift_list_get_word({}, {})", vname(*list), vname(*index));
+                let _ = writeln!(out, "  {} = {};", vname(d), list_word_out(dk, &raw));
+            }
+        }
+        Op::ListSet { list, index, value } => {
+            let vk = f.kind(*value);
+            if vk == Kind::Value {
+                let _ = writeln!(
+                    out,
+                    "  {} = rift_list_set_val({}, {}, {});",
+                    vname(dst.unwrap()),
+                    vname(*list),
+                    vname(*index),
+                    vname(*value)
+                );
+            } else if is_byte_kind(vk) {
+                let _ = writeln!(
+                    out,
+                    "  {} = rift_list_set_byte({}, {}, (uint8_t){});",
+                    vname(dst.unwrap()),
+                    vname(*list),
+                    vname(*index),
+                    vname(*value)
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  {} = rift_list_set_word({}, {}, {});",
+                    vname(dst.unwrap()),
+                    vname(*list),
+                    vname(*index),
+                    list_word_in(vk, *value)
+                );
+            }
+        }
         Op::ListPush { list, value } => {
-            let w = list_word_in(f.kind(*value), *value)?;
+            let vk = f.kind(*value);
+            if vk == Kind::Value {
+                let _ = writeln!(
+                    out,
+                    "  {} = rift_list_push_val({}, {});",
+                    vname(dst.unwrap()),
+                    vname(*list),
+                    vname(*value)
+                );
+            } else if is_byte_kind(vk) {
+                let _ = writeln!(
+                    out,
+                    "  {} = rift_list_push_byte({}, (uint8_t){});",
+                    vname(dst.unwrap()),
+                    vname(*list),
+                    vname(*value)
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  {} = rift_list_push_word({}, {});",
+                    vname(dst.unwrap()),
+                    vname(*list),
+                    list_word_in(vk, *value)
+                );
+            }
+        }
+        Op::ListTakeAt { list, index } => {
             let _ = writeln!(
                 out,
-                "  {} = rift_list_push({}, {w});",
+                "  {} = rift_list_take_at(&{}, {});",
                 vname(dst.unwrap()),
-                vname(*list)
+                vname(*list),
+                vname(*index)
             );
+        }
+        Op::ListPutAt { list, index, value } => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_list_put_at({}, {}, {});",
+                vname(dst.unwrap()),
+                vname(*list),
+                vname(*index),
+                box_expr(f.kind(*value), *value)
+            );
+        }
+        Op::BytesGet { bytes, index } => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_bytes_get({}, {});",
+                vname(dst.unwrap()),
+                vname(*bytes),
+                vname(*index)
+            );
+        }
+        Op::BytesRead {
+            bytes,
+            at,
+            width,
+            big,
+        } => {
+            let d = dst.unwrap();
+            let w: i64 = match width {
+                vm::Width::U16 => 2,
+                vm::Width::U32 => 4,
+                vm::Width::U64 => 8,
+            };
+            let raw = format!(
+                "rift_bytes_read({}, {}, {w}, {})",
+                vname(*bytes),
+                vname(*at),
+                if *big { "true" } else { "false" }
+            );
+            let _ = writeln!(
+                out,
+                "  {} = ({})({raw});",
+                vname(d),
+                c_type_of_kind(f.kind(d))
+            );
+        }
+        Op::BytesPush { bytes, byte } => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_bytes_push({}, {});",
+                vname(dst.unwrap()),
+                vname(*bytes),
+                vname(*byte)
+            );
+        }
+        Op::MakeRecord { fields } => {
+            let d = vname(dst.unwrap());
+            let n = fields.len();
+            let _ = writeln!(
+                out,
+                "  {{ RiftRecord *_r = (RiftRecord *)malloc(sizeof(RiftRecord) + {n} * sizeof(RiftVal)); if (!_r) rift_trap(\"out of memory\"); _r->rc = 1; _r->len = {n};"
+            );
+            for (i, &fv) in fields.iter().enumerate() {
+                let _ = writeln!(out, "    _r->fields[{i}] = {};", box_expr(f.kind(fv), fv));
+            }
+            let _ = writeln!(
+                out,
+                "    {d}.tag = RK_RECORD; {d}.vtag = 0; {d}.data.p = _r; }}"
+            );
+        }
+        Op::Field { record, index } => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_dup(((RiftRecord *){}.data.p)->fields[{index}]);",
+                vname(dst.unwrap()),
+                vname(*record)
+            );
+        }
+        Op::FieldNumber { record, index } => {
+            let d = dst.unwrap();
+            let field_expr = format!("((RiftRecord *){}.data.p)->fields[{index}]", vname(*record));
+            let _ = writeln!(
+                out,
+                "  {} = {};",
+                vname(d),
+                unbox_expr(f.kind(d), &field_expr)
+            );
+        }
+        Op::TakeField { record, index } => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_take_field(&{}, {index});",
+                vname(dst.unwrap()),
+                vname(*record)
+            );
+        }
+        Op::UpdateRecord {
+            base,
+            values,
+            positions,
+        } => {
+            let d = vname(dst.unwrap());
+            let _ = writeln!(
+                out,
+                "  {{ RiftRecord *_r = rift_record_unique((RiftRecord *){}.data.p);",
+                vname(*base)
+            );
+            for (&val, &pos) in values.iter().zip(positions.iter()) {
+                let _ = writeln!(out, "    rift_drop(_r->fields[{pos}]);");
+                let _ = writeln!(
+                    out,
+                    "    _r->fields[{pos}] = {};",
+                    box_expr(f.kind(val), val)
+                );
+            }
+            let _ = writeln!(
+                out,
+                "    {d}.tag = RK_RECORD; {d}.vtag = 0; {d}.data.p = _r; }}"
+            );
+        }
+        Op::MakeVariant { tag, values } => {
+            let d = vname(dst.unwrap());
+            let n = values.len();
+            if n == 0 {
+                let _ = writeln!(out, "  {d} = rift_val_variant_unit({tag});");
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  {{ RiftVariant *_vr = (RiftVariant *)malloc(sizeof(RiftVariant) + {n} * sizeof(RiftVal)); if (!_vr) rift_trap(\"out of memory\"); _vr->rc = 1; _vr->len = {n};"
+                );
+                for (i, &vv) in values.iter().enumerate() {
+                    let _ = writeln!(out, "    _vr->fields[{i}] = {};", box_expr(f.kind(vv), vv));
+                }
+                let _ = writeln!(
+                    out,
+                    "    {d}.tag = RK_VARIANT; {d}.vtag = {tag}; {d}.data.p = _vr; }}"
+                );
+            }
+        }
+        Op::TagIs { a, tag } => {
+            let _ = writeln!(
+                out,
+                "  {} = ({}.tag == RK_VARIANT && {}.vtag == {tag});",
+                vname(dst.unwrap()),
+                vname(*a),
+                vname(*a)
+            );
+        }
+        Op::Payload { a, index } => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_dup(((RiftVariant *){}.data.p)->fields[{index}]);",
+                vname(dst.unwrap()),
+                vname(*a)
+            );
+        }
+        Op::PayloadNumber { a, index } => {
+            let d = dst.unwrap();
+            let field_expr = format!("((RiftVariant *){}.data.p)->fields[{index}]", vname(*a));
+            let _ = writeln!(
+                out,
+                "  {} = {};",
+                vname(d),
+                unbox_expr(f.kind(d), &field_expr)
+            );
+        }
+        Op::Borrow { holder, part } => {
+            let d = vname(dst.unwrap());
+            let h = vname(*holder);
+            match part {
+                Part::Element(idx) => {
+                    let _ = writeln!(out, "  {d} = rift_list_borrow_val({h}, {});", vname(*idx));
+                }
+                Part::Field(index) => {
+                    let _ = writeln!(out, "  {d} = ((RiftRecord *){h}.data.p)->fields[{index}];");
+                }
+                Part::Payload(index) => {
+                    let _ = writeln!(out, "  {d} = ((RiftVariant *){h}.data.p)->fields[{index}];");
+                }
+            }
         }
         Op::Dup { a } => {
             let _ = writeln!(out, "  {} = rift_dup({});", vname(dst.unwrap()), vname(*a));
@@ -949,16 +1705,16 @@ fn emit_extern(
                 )
             })?;
             match ct {
-                CType::Text => {
-                    c_args.push(format!("({}.text ? {}.text : \"\")", vname(v), vname(v)))
-                }
-                CType::Bytes => {
-                    return Err("`--aot-c` does not yet marshal `Bytes` to `extern \"C\"`; use default `rift build`".into());
-                }
+                CType::Text => c_args.push(format!(
+                    "({}.data.s ? {}.data.s : \"\")",
+                    vname(v),
+                    vname(v)
+                )),
+                CType::Bytes => c_args.push(format!("rift_bytes_ptr({})", vname(v))),
                 _ => c_args.push(vname(v)),
             }
         }
-        let call = format!("{}({})", ext.symbol, c_args.join(", "));
+        let call = format!("rift_c_{func}({})", c_args.join(", "));
         match ret {
             CRet::Unit => {
                 let _ = writeln!(out, "  {call};");
@@ -989,7 +1745,7 @@ fn emit_extern(
     match name {
         "print" => {
             let a = vname(args[0]);
-            let _ = writeln!(out, "  puts({a}.text ? {a}.text : \"\");");
+            let _ = writeln!(out, "  puts({a}.data.s ? {a}.data.s : \"\");");
             if let Some(d) = dst {
                 let _ = writeln!(out, "  {} = 0;", vname(d));
             }
@@ -998,7 +1754,7 @@ fn emit_extern(
             let a = vname(args[0]);
             let _ = writeln!(
                 out,
-                "  fprintf(stderr, \"%s\\n\", {a}.text ? {a}.text : \"\");"
+                "  fprintf(stderr, \"%s\\n\", {a}.data.s ? {a}.data.s : \"\");"
             );
             if let Some(d) = dst {
                 let _ = writeln!(out, "  {} = 0;", vname(d));
@@ -1036,6 +1792,29 @@ fn emit_extern(
                 vname(dst.unwrap()),
                 vname(args[0]),
                 vname(args[1])
+            );
+        }
+        "bytes_empty" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_bytes_from_slice(NULL, 0);",
+                vname(dst.unwrap())
+            );
+        }
+        "bytes_length" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_bytes_len({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "bytes_of_text" => {
+            let a = vname(args[0]);
+            let _ = writeln!(
+                out,
+                "  {{ const char *_s = {a}.data.s ? {a}.data.s : \"\"; {} = rift_bytes_from_slice((const uint8_t *)_s, (int64_t)strlen(_s)); }}",
+                vname(dst.unwrap())
             );
         }
         other => {
