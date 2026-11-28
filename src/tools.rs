@@ -188,7 +188,7 @@ fn packages_json(p: &Project) -> Json {
             lock.packages
                 .into_iter()
                 .map(|pkg| {
-                    obj(vec![
+                    let mut fields = vec![
                         ("name", s(pkg.name)),
                         ("hash", s(pkg.hash)),
                         ("files", n(pkg.files)),
@@ -200,7 +200,11 @@ fn packages_json(p: &Project) -> Json {
                             "extern_c",
                             Json::Array(pkg.extern_c.into_iter().map(Json::Str).collect()),
                         ),
-                    ])
+                    ];
+                    if let Some(rev) = pkg.rev {
+                        fields.push(("rev", s(rev)));
+                    }
+                    obj(fields)
                 })
                 .collect(),
         ),

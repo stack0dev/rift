@@ -16,6 +16,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::check::Iface;
 use crate::json::{self, Json};
@@ -26,16 +28,81 @@ pub const MANIFEST_FILE: &str = "rift.json";
 pub const LOCK_FILE: &str = "rift.lock";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DepSource {
+    Path(String),
+    Git {
+        url: String,
+        reference: Option<String>,
+    },
+    Url(String),
+}
+
+impl DepSource {
+    /// Parses a CLI source argument (`../lib`, `git+https://...#ref`, `https://.../pkg.tar.gz`)
+    /// with an optional `--rev <ref>` override.
+    pub fn parse_arg(spec: &str, rev_override: Option<&str>) -> Self {
+        if let Some(rest) = spec.strip_prefix("git+") {
+            let (url, frag) = match rest.split_once('#') {
+                Some((u, r)) if !r.is_empty() => (u.to_string(), Some(r.to_string())),
+                Some((u, _)) => (u.to_string(), None),
+                None => (rest.to_string(), None),
+            };
+            return DepSource::Git {
+                url,
+                reference: rev_override.map(str::to_string).or(frag),
+            };
+        }
+        if spec.starts_with("https://")
+            || spec.starts_with("http://")
+            || spec.starts_with("file://")
+        {
+            let (base, frag) = match spec.split_once('#') {
+                Some((u, r)) if !r.is_empty() => (u, Some(r.to_string())),
+                Some((u, _)) => (u, None),
+                None => (spec, None),
+            };
+            if base.ends_with(".git") || frag.is_some() || rev_override.is_some() {
+                return DepSource::Git {
+                    url: base.to_string(),
+                    reference: rev_override.map(str::to_string).or(frag),
+                };
+            }
+            return DepSource::Url(base.to_string());
+        }
+        if let Some(r) = rev_override {
+            return DepSource::Git {
+                url: spec.to_string(),
+                reference: Some(r.to_string()),
+            };
+        }
+        DepSource::Path(spec.to_string())
+    }
+
+    /// Canonical string stored in `rift.lock`'s `source` field.
+    pub fn canonical_source(&self) -> String {
+        match self {
+            DepSource::Path(p) => p.clone(),
+            DepSource::Git { url, reference } => match reference {
+                Some(r) => format!("git+{url}#{r}"),
+                None => format!("git+{url}"),
+            },
+            DepSource::Url(u) => u.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub name: String,
     pub version: String,
-    pub dependencies: BTreeMap<String, String>,
+    pub dependencies: BTreeMap<String, DepSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockedPackage {
     pub name: String,
     pub source: String,
+    pub rev: Option<String>,
     pub hash: String,
     pub files: usize,
     pub effects: Vec<String>,
@@ -380,27 +447,45 @@ pub fn read_manifest(project_dir: &Path) -> Result<Manifest, String> {
             "dependencies" => match v {
                 Json::Object(deps) => {
                     for (dep_name, dep_val) in deps {
-                        let dep_path = match dep_val {
-                            Json::Object(df) => df
-                                .into_iter()
-                                .find(|(dk, _)| dk == "path")
-                                .and_then(|(_, dv)| match dv {
-                                    Json::Str(s) => Some(s),
-                                    _ => None,
-                                })
-                                .ok_or_else(|| {
-                                    format!(
-                                        "`{MANIFEST_FILE}`: dependency `{dep_name}` must specify `{{\"path\": \"...\"}}`"
-                                    )
-                                })?,
-                            Json::Str(s) => s,
+                        let dep_src = match dep_val {
+                            Json::Object(df) => {
+                                let mut path = None;
+                                let mut git = None;
+                                let mut reference = None;
+                                let mut url = None;
+                                for (dk, dv) in df {
+                                    match (dk.as_str(), dv) {
+                                        ("path", Json::Str(s)) => path = Some(s),
+                                        ("git", Json::Str(s)) => git = Some(s),
+                                        ("ref" | "rev", Json::Str(s)) => reference = Some(s),
+                                        ("url", Json::Str(s)) => url = Some(s),
+                                        _ => {
+                                            return Err(format!(
+                                                "`{MANIFEST_FILE}`: invalid field `{dk}` for dependency `{dep_name}`"
+                                            ));
+                                        }
+                                    }
+                                }
+                                if let Some(p) = path {
+                                    DepSource::Path(p)
+                                } else if let Some(g) = git {
+                                    DepSource::Git { url: g, reference }
+                                } else if let Some(u) = url {
+                                    DepSource::Url(u)
+                                } else {
+                                    return Err(format!(
+                                        "`{MANIFEST_FILE}`: dependency `{dep_name}` must specify `path`, `git`, or `url`"
+                                    ));
+                                }
+                            }
+                            Json::Str(s) => DepSource::parse_arg(&s, None),
                             _ => {
                                 return Err(format!(
                                     "`{MANIFEST_FILE}`: invalid dependency entry for `{dep_name}`"
                                 ));
                             }
                         };
-                        dependencies.insert(dep_name, dep_path);
+                        dependencies.insert(dep_name, dep_src);
                     }
                 }
                 _ => {
@@ -428,11 +513,19 @@ pub fn write_manifest(project_dir: &Path, m: &Manifest) -> Result<(), String> {
     let deps_json = Json::Object(
         m.dependencies
             .iter()
-            .map(|(k, p)| {
-                (
-                    k.clone(),
-                    Json::Object(vec![("path".into(), Json::Str(p.clone()))]),
-                )
+            .map(|(k, src)| {
+                let val = match src {
+                    DepSource::Path(p) => Json::Object(vec![("path".into(), Json::Str(p.clone()))]),
+                    DepSource::Git { url, reference } => {
+                        let mut fields = vec![("git".into(), Json::Str(url.clone()))];
+                        if let Some(r) = reference {
+                            fields.push(("ref".into(), Json::Str(r.clone())));
+                        }
+                        Json::Object(fields)
+                    }
+                    DepSource::Url(u) => Json::Object(vec![("url".into(), Json::Str(u.clone()))]),
+                };
+                (k.clone(), val)
             })
             .collect(),
     );
@@ -487,6 +580,7 @@ fn parse_locked_pkg(j: Json) -> Result<LockedPackage, String> {
     };
     let mut name = String::new();
     let mut source = String::new();
+    let mut rev = None;
     let mut hash = String::new();
     let mut files = 0usize;
     let mut effects = Vec::new();
@@ -495,6 +589,7 @@ fn parse_locked_pkg(j: Json) -> Result<LockedPackage, String> {
         match k.as_str() {
             "name" => name = expect_str(v, "name")?,
             "source" => source = expect_str(v, "source")?,
+            "rev" => rev = Some(expect_str(v, "rev")?),
             "hash" => hash = expect_str(v, "hash")?,
             "files" => match v {
                 Json::Num(n) => {
@@ -516,6 +611,7 @@ fn parse_locked_pkg(j: Json) -> Result<LockedPackage, String> {
     Ok(LockedPackage {
         name,
         source,
+        rev,
         hash,
         files,
         effects,
@@ -543,20 +639,24 @@ pub fn write_lockfile(project_dir: &Path, lock: &Lockfile) -> Result<(), String>
     let arr = Json::Array(
         pkgs.into_iter()
             .map(|p| {
-                Json::Object(vec![
+                let mut fields = vec![
                     ("name".into(), Json::Str(p.name)),
                     ("source".into(), Json::Str(p.source)),
-                    ("hash".into(), Json::Str(p.hash)),
-                    ("files".into(), Json::Num(p.files.to_string())),
-                    (
-                        "effects".into(),
-                        Json::Array(p.effects.into_iter().map(Json::Str).collect()),
-                    ),
-                    (
-                        "extern_c".into(),
-                        Json::Array(p.extern_c.into_iter().map(Json::Str).collect()),
-                    ),
-                ])
+                ];
+                if let Some(r) = p.rev {
+                    fields.push(("rev".into(), Json::Str(r)));
+                }
+                fields.push(("hash".into(), Json::Str(p.hash)));
+                fields.push(("files".into(), Json::Num(p.files.to_string())));
+                fields.push((
+                    "effects".into(),
+                    Json::Array(p.effects.into_iter().map(Json::Str).collect()),
+                ));
+                fields.push((
+                    "extern_c".into(),
+                    Json::Array(p.extern_c.into_iter().map(Json::Str).collect()),
+                ));
+                Json::Object(fields)
             })
             .collect(),
     );
@@ -654,22 +754,217 @@ pub fn init(project_dir: &Path, name: Option<&str>) -> Result<Manifest, String> 
     Ok(m)
 }
 
-/// Adds or updates a path dependency in `rift.json`, copies its `.rift` files into
-/// `.rift/store/<sha256>/`, derives its signature authority, and updates `rift.lock`.
-pub fn add(project_dir: &Path, name: &str, dep_path: &str) -> Result<LockedPackage, String> {
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{n}", std::process::id()));
+        if dir.exists() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create temporary directory `{}`: {e}", dir.display()))?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .arg("-c")
+        .arg("core.hooksPath=/dev/null")
+        .arg("-c")
+        .arg("protocol.file.allow=always")
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| format!("cannot invoke `git`: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "`git {}` failed: {}",
+            args.join(" "),
+            stderr.trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn fetch_git(
+    url: &str,
+    reference: Option<&str>,
+    pinned_rev: Option<&str>,
+) -> Result<(Vec<(String, String)>, String), String> {
+    let tmp = TempDirGuard::new("rift-pkg-git")?;
+    run_git(&tmp.0, &["init", "-q"])?;
+    run_git(&tmp.0, &["remote", "add", "origin", url])?;
+    let target = pinned_rev.or(reference).unwrap_or("HEAD");
+    if run_git(&tmp.0, &["fetch", "-q", "--depth", "1", "origin", target]).is_err() {
+        // Fallback when server refuses shallow fetch by commit SHA.
+        run_git(&tmp.0, &["fetch", "-q", "origin"])?;
+        run_git(&tmp.0, &["checkout", "-q", "--detach", target])?;
+    } else {
+        run_git(&tmp.0, &["checkout", "-q", "--detach", "FETCH_HEAD"])?;
+    }
+    let rev = run_git(&tmp.0, &["rev-parse", "HEAD"])?;
+    if let Some(want) = pinned_rev
+        && rev != want
+    {
+        return Err(format!(
+            "git revision mismatch for `{url}`: expected `{want}`, checked out `{rev}`"
+        ));
+    }
+    let files = read_package_dir(&tmp.0)?;
+    Ok((files, rev))
+}
+
+fn fetch_url(url: &str) -> Result<Vec<(String, String)>, String> {
+    let tmp = TempDirGuard::new("rift-pkg-url")?;
+    let clean = url.split('?').next().unwrap_or(url);
+    let fname = clean.rsplit('/').next().unwrap_or("package");
+    if fname.is_empty() || fname == "." || fname == ".." || fname.contains('\\') {
+        return Err(format!("invalid package URL filename in `{url}`"));
+    }
+    let downloaded = tmp.0.join(fname);
+    let out = Command::new("curl")
+        .args(["-fsSL", "--max-time", "60", "-o"])
+        .arg(&downloaded)
+        .arg(url)
+        .output()
+        .map_err(|e| format!("cannot invoke `curl`: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("cannot download `{url}`: {}", stderr.trim()));
+    }
+    if fname.ends_with(".rift") {
+        let text = fs::read_to_string(&downloaded)
+            .map_err(|e| format!("downloaded `{url}` is not valid UTF-8: {e}"))?;
+        return Ok(vec![(fname.to_string(), text)]);
+    }
+    let is_tar = fname.ends_with(".tar.gz") || fname.ends_with(".tgz") || fname.ends_with(".tar");
+    if !is_tar {
+        return Err(format!(
+            "unsupported URL package format `{url}` (expected `.rift`, `.tar.gz`, `.tgz`, or `.tar`)"
+        ));
+    }
+    // Inspect archive entries before extracting: refuse absolute paths, `..`, and symlinks.
+    let list_flag = if fname.ends_with(".tar") {
+        "-tvf"
+    } else {
+        "-tzvf"
+    };
+    let inspect = Command::new("tar")
+        .arg(list_flag)
+        .arg(&downloaded)
+        .output()
+        .map_err(|e| format!("cannot invoke `tar`: {e}"))?;
+    if !inspect.status.success() {
+        return Err(format!("cannot inspect archive `{url}`"));
+    }
+    for line in String::from_utf8_lossy(&inspect.stdout).lines() {
+        if line.starts_with('l') || line.starts_with('h') {
+            return Err(format!(
+                "refusing archive `{url}` containing symlink or hardlink"
+            ));
+        }
+    }
+    let names_flag = if fname.ends_with(".tar") {
+        "-tf"
+    } else {
+        "-tzf"
+    };
+    let names = Command::new("tar")
+        .arg(names_flag)
+        .arg(&downloaded)
+        .output()
+        .map_err(|e| format!("cannot invoke `tar`: {e}"))?;
+    if !names.status.success() {
+        return Err(format!("cannot list archive `{url}`"));
+    }
+    for entry in String::from_utf8_lossy(&names.stdout).lines() {
+        if entry.starts_with('/') || entry.split('/').any(|c| c == "..") || entry.contains('\\') {
+            return Err(format!(
+                "refusing archive `{url}` with unsafe path `{entry}`"
+            ));
+        }
+    }
+    let extract_dir = tmp.0.join("extracted");
+    fs::create_dir_all(&extract_dir)
+        .map_err(|e| format!("cannot create extract directory: {e}"))?;
+    let x_flag = if fname.ends_with(".tar") {
+        "-xf"
+    } else {
+        "-xzf"
+    };
+    let extract = Command::new("tar")
+        .arg(x_flag)
+        .arg(&downloaded)
+        .arg("-C")
+        .arg(&extract_dir)
+        .output()
+        .map_err(|e| format!("cannot invoke `tar`: {e}"))?;
+    if !extract.status.success() {
+        let stderr = String::from_utf8_lossy(&extract.stderr);
+        return Err(format!("cannot extract `{url}`: {}", stderr.trim()));
+    }
+    read_package_dir(&extract_dir)
+}
+
+type Fetched = (Vec<(String, String)>, Option<String>);
+
+fn fetch_source(
+    project_dir: &Path,
+    src: &DepSource,
+    pinned_rev: Option<&str>,
+) -> Result<Fetched, String> {
+    match src {
+        DepSource::Path(p) => {
+            let abs = resolve_dep_path(project_dir, p);
+            Ok((read_package_dir(&abs)?, None))
+        }
+        DepSource::Git { url, reference } => {
+            let (files, rev) = fetch_git(url, reference.as_deref(), pinned_rev)?;
+            Ok((files, Some(rev)))
+        }
+        DepSource::Url(u) => Ok((fetch_url(u)?, None)),
+    }
+}
+
+/// Adds or updates a dependency (`path`, `git+...`, or `https://...`) in `rift.json`,
+/// copies its `.rift` files into `.rift/store/<sha256>/`, derives its signature authority,
+/// and updates `rift.lock`.
+pub fn add(project_dir: &Path, name: &str, source_arg: &str) -> Result<LockedPackage, String> {
+    add_with_rev(project_dir, name, source_arg, None)
+}
+
+/// Like `add`, with an optional `--rev <commit|tag|branch>` for git dependencies.
+pub fn add_with_rev(
+    project_dir: &Path,
+    name: &str,
+    source_arg: &str,
+    rev: Option<&str>,
+) -> Result<LockedPackage, String> {
     let mut m = if project_dir.join(MANIFEST_FILE).exists() {
         read_manifest(project_dir)?
     } else {
         init(project_dir, None)?
     };
-    let abs = resolve_dep_path(project_dir, dep_path);
-    let files = read_package_dir(&abs)?;
+    let dep_src = DepSource::parse_arg(source_arg, rev);
+    let (files, resolved_rev) = fetch_source(project_dir, &dep_src, None)?;
     let hash = hash_files(&files);
     let auth = derive_authority(&files);
     write_store_entry(project_dir, &hash, &files)?;
 
-    m.dependencies
-        .insert(name.to_string(), dep_path.to_string());
+    m.dependencies.insert(name.to_string(), dep_src.clone());
     write_manifest(project_dir, &m)?;
 
     let mut lock = if project_dir.join(LOCK_FILE).exists() {
@@ -682,7 +977,8 @@ pub fn add(project_dir: &Path, name: &str, dep_path: &str) -> Result<LockedPacka
     };
     let entry = LockedPackage {
         name: name.to_string(),
-        source: dep_path.to_string(),
+        source: dep_src.canonical_source(),
+        rev: resolved_rev,
         hash,
         files: files.len(),
         effects: auth.effects,
@@ -716,8 +1012,8 @@ pub fn sync(project_dir: &Path) -> Result<Lockfile, String> {
                     ));
                 }
             } else {
-                let abs = resolve_dep_path(project_dir, &pkg.source);
-                let files = read_package_dir(&abs)?;
+                let dep_src = DepSource::parse_arg(&pkg.source, None);
+                let (files, _) = fetch_source(project_dir, &dep_src, pkg.rev.as_deref())?;
                 let actual = hash_files(&files);
                 if actual != pkg.hash {
                     return Err(format!(
@@ -733,15 +1029,15 @@ pub fn sync(project_dir: &Path) -> Result<Lockfile, String> {
 
     let manifest = read_manifest(project_dir)?;
     let mut packages = Vec::new();
-    for (name, source) in &manifest.dependencies {
-        let abs = resolve_dep_path(project_dir, source);
-        let files = read_package_dir(&abs)?;
+    for (name, dep_src) in &manifest.dependencies {
+        let (files, resolved_rev) = fetch_source(project_dir, dep_src, None)?;
         let hash = hash_files(&files);
         let auth = derive_authority(&files);
         write_store_entry(project_dir, &hash, &files)?;
         packages.push(LockedPackage {
             name: name.clone(),
-            source: source.clone(),
+            source: dep_src.canonical_source(),
+            rev: resolved_rev,
             hash,
             files: files.len(),
             effects: auth.effects,
@@ -792,20 +1088,24 @@ pub fn upgrade(
     let mut staged: Vec<(LockedPackage, Vec<(String, String)>)> = Vec::new();
     let mut any_blocked = false;
 
-    for (name, source) in &manifest.dependencies {
+    for (name, dep_src) in &manifest.dependencies {
         if only_name.is_some_and(|want| want != name) {
             continue;
         }
-        let abs = resolve_dep_path(project_dir, source);
-        let files = read_package_dir(&abs)?;
+        let (files, resolved_rev) = fetch_source(project_dir, dep_src, None)?;
         let new_hash = hash_files(&files);
         let new_auth = derive_authority(&files);
         let old = lock.packages.iter().find(|p| p.name == *name);
-        let (old_hash, old_eff, old_ext) = match old {
-            Some(o) => (o.hash.clone(), o.effects.as_slice(), o.extern_c.as_slice()),
-            None => (String::new(), &[][..], &[][..]),
+        let (old_hash, old_rev, old_eff, old_ext) = match old {
+            Some(o) => (
+                o.hash.clone(),
+                o.rev.as_deref(),
+                o.effects.as_slice(),
+                o.extern_c.as_slice(),
+            ),
+            None => (String::new(), None, &[][..], &[][..]),
         };
-        let changed = old_hash != new_hash;
+        let changed = old_hash != new_hash || old_rev != resolved_rev.as_deref();
         let diff = diff_authority(old_eff, old_ext, &new_auth);
         let blocked = changed && diff.escalates() && !allow_new_authority;
         if blocked {
@@ -824,7 +1124,8 @@ pub fn upgrade(
             staged.push((
                 LockedPackage {
                     name: name.clone(),
-                    source: source.clone(),
+                    source: dep_src.canonical_source(),
+                    rev: resolved_rev,
                     hash: new_hash,
                     files: files.len(),
                     effects: new_auth.effects,

@@ -383,3 +383,190 @@ function triple(n: I64) -> I64
     .to_string();
     assert!(status2.contains("\"failed\":1"), "{status2}");
 }
+
+fn git_in(dir: &std::path::Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "Rift Test")
+        .env("GIT_AUTHOR_EMAIL", "test@rift.local")
+        .env("GIT_COMMITTER_NAME", "Rift Test")
+        .env("GIT_COMMITTER_EMAIL", "test@rift.local")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn git_package_pins_commit_and_hash_rehydrates_pinned_rev_on_sync_and_gates_authority_on_upgrade() {
+    let dir = common::TestDir::new("pkg-git");
+    let repo_dir = dir.join("gitlib");
+    let app_dir = dir.join("app");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    // Initialize local git repo with v1 (pure) + a non-rift script file that must never enter store.
+    git_in(&repo_dir, &["init", "-b", "main"]);
+    std::fs::write(
+        repo_dir.join("gitlib.rift"),
+        r#"module gitlib
+
+function bump(n: I64) -> I64
+{
+  return n + 10
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(repo_dir.join("install.sh"), "#!/bin/sh\nexit 99\n").unwrap();
+    git_in(&repo_dir, &["add", "."]);
+    git_in(&repo_dir, &["commit", "-m", "v1"]);
+
+    std::fs::write(
+        app_dir.join("main.rift"),
+        r#"module main
+import gitlib
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(gitlib.bump(5)))
+}
+"#,
+    )
+    .unwrap();
+
+    let git_url = format!(
+        "git+file://{}",
+        repo_dir.to_str().unwrap().replace('\\', "/")
+    );
+    let add = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "add",
+            "gitlib",
+            &git_url,
+            app_dir.to_str().unwrap(),
+            "--rev",
+            "main",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "pkg add git failed: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let lock_v1 = rift::pkg::read_lockfile(&app_dir).unwrap();
+    let rev_v1 = lock_v1.packages[0].rev.clone().expect("git rev pinned");
+    assert_eq!(rev_v1.len(), 40);
+    // Only `.rift` files enter `.rift/store/` (never `install.sh`).
+    let hex_v1 = lock_v1.packages[0].hash.strip_prefix("sha256:").unwrap();
+    assert!(
+        !app_dir
+            .join(".rift/store")
+            .join(hex_v1)
+            .join("install.sh")
+            .exists()
+    );
+
+    let run1 = Command::new(rift_bin())
+        .args(["run", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run1.status.success());
+    assert_eq!(String::from_utf8(run1.stdout).unwrap(), "15\n");
+
+    // Advance upstream `main` to v2 (still pure), wipe `.rift/store/`, and run `rift pkg sync`.
+    // Sync MUST fetch pinned `rev_v1` (NOT v2!) and verify SHA-256 matches `lock_v1`.
+    std::fs::write(
+        repo_dir.join("gitlib.rift"),
+        r#"module gitlib
+
+function bump(n: I64) -> I64
+{
+  return n + 100
+}
+"#,
+    )
+    .unwrap();
+    git_in(&repo_dir, &["add", "gitlib.rift"]);
+    git_in(&repo_dir, &["commit", "-m", "v2"]);
+
+    std::fs::remove_dir_all(app_dir.join(".rift/store")).unwrap();
+    let sync = Command::new(rift_bin())
+        .args(["pkg", "sync", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        sync.status.success(),
+        "pkg sync git failed: {}",
+        String::from_utf8_lossy(&sync.stderr)
+    );
+    let run_pinned = Command::new(rift_bin())
+        .args(["run", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(run_pinned.stdout).unwrap(), "15\n");
+
+    // `rift pkg upgrade gitlib` advances to v2 cleanly (pure -> pure).
+    let up2 = Command::new(rift_bin())
+        .args(["pkg", "upgrade", "gitlib", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        up2.status.success(),
+        "pkg upgrade v2 failed: {}",
+        String::from_utf8_lossy(&up2.stderr)
+    );
+    let run2 = Command::new(rift_bin())
+        .args(["run", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(run2.stdout).unwrap(), "105\n");
+
+    // Commit v3 adding `extern "C"`: upgrade MUST be blocked until `--allow-new-authority`.
+    std::fs::write(
+        repo_dir.join("gitlib.rift"),
+        r#"module gitlib
+
+extern "C" "libm" function cos(x: F64) -> F64
+effects { ffi }
+
+function bump(n: I64) -> I64
+{
+  return n + 200
+}
+"#,
+    )
+    .unwrap();
+    git_in(&repo_dir, &["add", "gitlib.rift"]);
+    git_in(&repo_dir, &["commit", "-m", "v3-ffi"]);
+
+    let up3_blocked = Command::new(rift_bin())
+        .args(["pkg", "upgrade", "gitlib", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!up3_blocked.status.success());
+
+    let up3_allow = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "upgrade",
+            "gitlib",
+            app_dir.to_str().unwrap(),
+            "--allow-new-authority",
+        ])
+        .output()
+        .unwrap();
+    assert!(up3_allow.status.success());
+    let lock_v3 = rift::pkg::read_lockfile(&app_dir).unwrap();
+    assert_eq!(lock_v3.packages[0].effects, vec!["ffi".to_string()]);
+    assert_eq!(lock_v3.packages[0].extern_c, vec!["libm:cos".to_string()]);
+}

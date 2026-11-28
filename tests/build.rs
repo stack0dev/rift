@@ -508,3 +508,62 @@ effects { io, ffi }
     );
     assert_eq!(String::from_utf8(run.stdout).unwrap(), "aot:777\n");
 }
+
+#[test]
+fn aot_c_supports_json_parse_and_json_text_round_trip() {
+    let dir = common::TestDir::new("build-aot-c-json");
+    let src = dir.join("json_app.rift");
+    std::fs::write(
+        &src,
+        r#"module json_app
+
+function main() -> Unit
+effects { io }
+{
+  var obj = map_empty<Text, Json>()
+  obj = map_set<Text, Json>(obj, "id", Json.Int(42))
+  obj = map_set<Text, Json>(obj, "msg", Json.Text("hi\n\"rift\""))
+  obj = map_set<Text, Json>(obj, "ok", Json.Bool(true))
+  obj = map_set<Text, Json>(obj, "pi", Json.Float(3.5))
+  obj = map_set<Text, Json>(obj, "arr", Json.Array([Json.Null, Json.Int(7)]))
+  const encoded = json_text(Json.Object(obj))
+  const parsed = match json_parse(encoded) {
+    Ok(v) => json_text(v)
+    Err(e) => "ERR:" + e
+  }
+  const bad = match json_parse("{bad") {
+    Ok(_) => "unexpected-ok"
+    Err(_) => "err-ok"
+  }
+  print(if encoded == parsed { "match:" + bad + ":" + encoded } else { "mismatch" })
+}
+"#,
+    )
+    .unwrap();
+    let out_bin = dir.join("json_app_bin");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--aot-c",
+            src.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "aot-c json build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run_aot = Command::new(&out_bin).output().unwrap();
+    assert!(run_aot.status.success());
+    let aot_out = String::from_utf8(run_aot.stdout).unwrap();
+    let run_jit = Command::new(rift_bin())
+        .args(["run", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run_jit.status.success());
+    assert_eq!(aot_out, String::from_utf8(run_jit.stdout).unwrap());
+    assert!(aot_out.starts_with("match:err-ok:{"), "{aot_out}");
+}

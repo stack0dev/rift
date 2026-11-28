@@ -48,10 +48,13 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift skill` prints a version-matched `SKILL.md` for coding agents; `rift skill --install [DIR]`
   writes it to `DIR/.agents/skills/rift/SKILL.md`.
 - `rift pkg <init|add|sync|audit|upgrade|gc>` manages content-addressed packages pinned in
-  `rift.json` and `rift.lock` under `.rift/store/<sha256>/`. Zero code runs at install time;
-  every package's authority (effects and `extern "C"` bindings) is derived directly from its
-  signatures, and `rift pkg upgrade` refuses authority escalation unless
-  `--allow-new-authority` is passed. The project daemon (`rift mcp`) automatically loads
+  `rift.json` and `rift.lock` under `.rift/store/<sha256>/`. `rift pkg add <name> <source> [dir] [--rev REF]`
+  accepts local directories, Git repositories (`git+<url>[#<ref>]` or `--rev`), and direct
+  `.rift` / `.tar.gz` URLs (`https://...`), pinning the exact Git commit SHA (`rev`) and
+  canonical SHA-256 content hash. Zero code runs at install time (`core.hooksPath=/dev/null`,
+  symlinks/traversal rejected); every package's authority (effects and `extern "C"` bindings)
+  is derived directly from its signatures, and `rift pkg upgrade` refuses authority escalation
+  unless `--allow-new-authority` is passed. The project daemon (`rift mcp`) automatically loads
   locked packages read-only, reloads when `rift.lock` changes, refuses `rift_edit` changes to
   locked packages, and reports them under `packages` in `rift_status`.
 - `rift guide` prints this guide. Pass `--brief` for a compact quick-reference (~2.5k tokens).

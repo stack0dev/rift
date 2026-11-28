@@ -1526,23 +1526,30 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "add" => {
-            let Some(args) = parse_args(rest, &[], &[], false)? else {
+            let Some(args) = parse_args(rest, &["rev"], &[], false)? else {
                 return Ok(ExitCode::SUCCESS);
             };
             if args.positional.len() < 2 {
-                return Err("`pkg add` requires `<name> <path> [dir]`".into());
+                return Err(
+                    "`pkg add` requires `<name> <path|git+url|url> [dir] [--rev REF]`".into(),
+                );
             }
             let name = &args.positional[0];
-            let dep_path = &args.positional[1];
+            let source_arg = &args.positional[1];
             let dir = Path::new(args.positional.get(2).map_or(".", String::as_str));
-            let locked = rift::pkg::add(dir, name, dep_path)?;
+            let locked = rift::pkg::add_with_rev(dir, name, source_arg, args.value("rev"))?;
             let effs = if locked.effects.is_empty() {
                 "pure".to_string()
             } else {
                 locked.effects.join(", ")
             };
+            let rev_note = locked
+                .rev
+                .as_deref()
+                .map(|r| format!(", rev {}", &r[..r.len().min(12)]))
+                .unwrap_or_default();
             say!(
-                "locked `{}` ({}, {} file(s), authority: {effs})",
+                "locked `{}` ({}{rev_note}, {} file(s), authority: {effs})",
                 locked.name,
                 locked.hash,
                 locked.files
