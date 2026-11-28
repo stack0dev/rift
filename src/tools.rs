@@ -173,8 +173,39 @@ fn status(p: &Project) -> Json {
             crate::stops::law::json(&crate::stops::law::rows(&p.ws)),
         ),
         ("policy", policy_json(p)),
+        ("packages", packages_json(p)),
         ("migrations", n(p.migrations().len())),
     ])
+}
+
+/// Locked packages pinned in `rift.lock` (if present), with signature-derived authority.
+fn packages_json(p: &Project) -> Json {
+    if !p.root.join(crate::pkg::LOCK_FILE).exists() {
+        return Json::Array(Vec::new());
+    }
+    match crate::pkg::read_lockfile(&p.root) {
+        Ok(lock) => Json::Array(
+            lock.packages
+                .into_iter()
+                .map(|pkg| {
+                    obj(vec![
+                        ("name", s(pkg.name)),
+                        ("hash", s(pkg.hash)),
+                        ("files", n(pkg.files)),
+                        (
+                            "effects",
+                            Json::Array(pkg.effects.into_iter().map(Json::Str).collect()),
+                        ),
+                        (
+                            "extern_c",
+                            Json::Array(pkg.extern_c.into_iter().map(Json::Str).collect()),
+                        ),
+                    ])
+                })
+                .collect(),
+        ),
+        Err(e) => obj(vec![("error", s(e))]),
+    }
 }
 
 /// Active `.rift/policy.json` commit gates, or an error string if the file is invalid.

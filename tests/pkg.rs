@@ -259,3 +259,127 @@ function double(n: I64) -> I64
     assert_eq!(lock_v3.packages[0].effects, vec!["ffi".to_string()]);
     assert_eq!(lock_v3.packages[0].extern_c, vec!["libm:sin".to_string()]);
 }
+
+#[test]
+fn project_and_mcp_tools_load_locked_packages_read_only_and_reload_on_upgrade() {
+    let dir = common::TestDir::new("pkg-mcp");
+    let lib_dir = dir.join("calc");
+    let app_dir = dir.join("app");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    std::fs::write(
+        lib_dir.join("calc.rift"),
+        r#"module calc
+
+function triple(n: I64) -> I64
+{
+  return n * 3
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app_dir.join("main.rift"),
+        r#"module main
+import calc
+
+function answer() -> I64
+example answer() == 21
+{
+  return calc.triple(7)
+}
+"#,
+    )
+    .unwrap();
+
+    assert!(
+        Command::new(rift_bin())
+            .args(["pkg", "init", app_dir.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new(rift_bin())
+            .args(["pkg", "add", "calc", "../calc", app_dir.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // 1. Project::load resolves imports from `.rift/store/<sha256>/` and passes examples.
+    let mut proj = rift::project::Project::load(&app_dir, 1).unwrap();
+    assert!(
+        proj.errors().is_empty(),
+        "unexpected errors: {:?}",
+        proj.errors()
+    );
+
+    // 2. `rift_status` includes `packages` with name, hash, and pure authority.
+    let status = rift::tools::call(
+        &mut proj,
+        "rift_status",
+        &rift::json::Json::Object(vec![]),
+        "test",
+    )
+    .unwrap()
+    .to_string();
+    assert!(status.contains("\"packages\":[{"), "{status}");
+    assert!(status.contains("\"name\":\"calc\""), "{status}");
+    assert!(status.contains("\"effects\":[]"), "{status}");
+
+    // 3. `rift_edit` refuses to modify a locked package symbol or write into `.rift/store/`.
+    let bad_edit = rift::json::parse(
+        r#"{"changes":[{"op":"replace","symbol":"calc.triple","expected_revision":0,"text":"function triple(n: I64) -> I64 { return n * 4 }"}]}"#,
+    )
+    .unwrap();
+    let edit_err = rift::tools::call(&mut proj, "rift_edit", &bad_edit, "test").unwrap_err();
+    assert!(
+        edit_err.contains("locked package"),
+        "expected read-only rejection, got: {edit_err}"
+    );
+    let bad_write = rift::json::parse(
+        r#"{"changes":[{"op":"write_file","file":".rift/store/evil/calc.rift","text":"module calc\n"}]}"#,
+    )
+    .unwrap();
+    let write_err = rift::tools::call(&mut proj, "rift_edit", &bad_write, "test").unwrap_err();
+    assert!(
+        write_err.contains("locked package"),
+        "expected write_file rejection, got: {write_err}"
+    );
+
+    // 4. Upgrading the package on disk causes `Project::sync` to reload automatically.
+    std::fs::write(
+        lib_dir.join("calc.rift"),
+        r#"module calc
+
+function triple(n: I64) -> I64
+{
+  return n + n + n + 1
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new(rift_bin())
+            .args(["pkg", "upgrade", "calc", app_dir.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        proj.sync().unwrap(),
+        "sync should detect rift.lock change and rebuild"
+    );
+    // Now `example answer() == 21` should fail (returns 22).
+    let status2 = rift::tools::call(
+        &mut proj,
+        "rift_status",
+        &rift::json::Json::Object(vec![]),
+        "test",
+    )
+    .unwrap()
+    .to_string();
+    assert!(status2.contains("\"failed\":1"), "{status2}");
+}

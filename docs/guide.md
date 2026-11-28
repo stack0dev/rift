@@ -51,7 +51,9 @@ Print it with `rift guide`. It always matches the installed compiler.
   `rift.json` and `rift.lock` under `.rift/store/<sha256>/`. Zero code runs at install time;
   every package's authority (effects and `extern "C"` bindings) is derived directly from its
   signatures, and `rift pkg upgrade` refuses authority escalation unless
-  `--allow-new-authority` is passed.
+  `--allow-new-authority` is passed. The project daemon (`rift mcp`) automatically loads
+  locked packages read-only, reloads when `rift.lock` changes, refuses `rift_edit` changes to
+  locked packages, and reports them under `packages` in `rift_status`.
 - `rift guide` prints this guide. Pass `--brief` for a compact quick-reference (~2.5k tokens).
 
 ## Agent tools
@@ -184,7 +186,9 @@ agents cannot weaken or disable the policy):
   `open` or `fails` (or while errors prevent deciding stops). Also available per
   transaction as `reject_open_stops: true`.
 
-`rift_status` reports the active `policy`. An invalid `.rift/policy.json` fails closed.
+`rift_status` reports the active `policy` and locked `packages` (name, hash, file count,
+effects, and `extern "C"` bindings from `rift.lock`). An invalid `.rift/policy.json` fails
+closed.
 
 Rift formats every text it commits, so you do not need to format code. The format:
 

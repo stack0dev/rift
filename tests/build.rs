@@ -334,3 +334,92 @@ effects { io, ffi }
         "11.0,127,yes,0\n"
     );
 }
+
+#[test]
+fn aot_c_supports_closures_funcref_maps_sort_and_text_ops() {
+    let dir = common::TestDir::new("build-aot-c-closures-maps");
+    let src = dir.join("closures_maps.rift");
+    std::fs::write(
+        &src,
+        r#"module closures_maps
+
+function add_ten(x: I64) -> I64 {
+  return x + 10
+}
+
+function main() -> Unit
+effects { io }
+{
+  // Closures + FuncRef + generic prelude list_map / list_fold / list_sort_by
+  const factor = 3
+  const scale = fn(x: I64) -> I64 { return x * factor }
+  const xs = list_map<I64, I64>([4, 1, 3, 2], scale)
+  const ys = list_map<I64, I64>(xs, add_ten)
+  const sorted = list_sort<I64>(ys)
+  const sum = list_fold<I64, I64>(sorted, 0, fn(acc: I64, v: I64) -> I64 { return acc + v })
+
+  // Text split/join + Map<Text, I64> + map_update
+  const words = text_split("beta alpha beta gamma alpha beta", " ")
+  var counts = map_empty<Text, I64>()
+  for w in words {
+    counts = map_set<Text, I64>(counts, w, map_get_or<Text, I64>(counts, w, 0) + 1)
+  }
+  counts = map_update<Text, I64>(counts, "gamma", 0, fn(v: I64) -> I64 { return v + 5 })
+  const keys = text_join(map_keys<Text, I64>(counts), ",")
+  const vals = map_values<Text, I64>(counts)
+  var vsum = 0
+  for v in vals {
+    vsum = vsum + v
+  }
+  const flags =
+    (if text_contains(keys, "alpha") && text_starts_with(keys, "beta") && text_ends_with(keys, "gamma") {
+      "ok"
+    } else {
+      "bad"
+    })
+  print(
+    text_of_int(sorted[0]) + "," +
+      text_of_int(sorted[3]) + "," +
+      text_of_int(sum) + "," +
+      text_of_int(map_size<Text, I64>(counts)) + "," +
+      text_of_int(vsum) + "," +
+      text_of_int(text_length(keys)) + "," +
+      flags
+  )
+}
+"#,
+    )
+    .unwrap();
+
+    let out_bin = dir.join("closures_maps_bin");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--aot-c",
+            src.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "aot-c build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run_aot = Command::new(&out_bin).output().unwrap();
+    assert!(
+        run_aot.status.success(),
+        "aot-c run failed: {}",
+        String::from_utf8_lossy(&run_aot.stderr)
+    );
+    let aot_out = String::from_utf8(run_aot.stdout).unwrap();
+    let run_jit = Command::new(rift_bin())
+        .args(["run", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run_jit.status.success());
+    let jit_out = String::from_utf8(run_jit.stdout).unwrap();
+    assert_eq!(aot_out, jit_out);
+    assert_eq!(aot_out, "13,22,70,3,11,16,ok\n");
+}

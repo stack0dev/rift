@@ -326,11 +326,23 @@ enum Undo {
     Insert(SymbolId, FileId, usize, String),
 }
 
+/// Whether a workspace file path belongs to a read-only locked package in `.rift/store/`.
+fn is_locked_pkg_path(path: &str) -> bool {
+    path.starts_with(".rift/store/")
+}
+
+/// Metadata stamp of `rift.lock` if present in `root`.
+fn lock_stamp(root: &Path) -> Option<Stamp> {
+    fs::metadata(root.join(crate::pkg::LOCK_FILE))
+        .ok()
+        .map(|m| Stamp::of(&m))
+}
+
 /// Snapshot of every project `law` definition as `(file, module.name) -> trimmed text`.
 fn law_snapshots(ws: &Workspace) -> BTreeMap<(String, String), String> {
     let mut out = BTreeMap::new();
     for f in &ws.files {
-        if f.path == PRELUDE_PATH {
+        if f.path == PRELUDE_PATH || is_locked_pkg_path(&f.path) {
             continue;
         }
         for &id in &f.chunks {
@@ -431,6 +443,8 @@ pub struct Project {
     file_hashes: HashMap<String, u64>,
     /// What each file looked like on disk when Rift last read or wrote it.
     disk: HashMap<String, Stamp>,
+    /// What `rift.lock` looked like when locked packages were last loaded.
+    lock_stamp: Option<Stamp>,
     /// Revisions changed since `.rift/state.json` was last written.
     dirty: bool,
     /// The length of `.rift/wal.log` as this project wrote it.
@@ -647,6 +661,7 @@ impl Project {
             file_revisions: HashMap::new(),
             file_hashes: HashMap::new(),
             disk: HashMap::new(),
+            lock_stamp: None,
             dirty: false,
             wal_len: 0,
             pending: BTreeSet::new(),
@@ -1200,7 +1215,10 @@ impl Project {
         // A file whose hash is not known yet gets one here.
         for i in 0..self.ws.files.len() {
             let path = self.ws.files[i].path.clone();
-            if path != PRELUDE_PATH && !self.file_hashes.contains_key(&path) {
+            if path != PRELUDE_PATH
+                && !is_locked_pkg_path(&path)
+                && !self.file_hashes.contains_key(&path)
+            {
                 let h = hash(&self.ws.file_text(i as FileId));
                 self.file_hashes.insert(path, h);
             }
@@ -1268,7 +1286,11 @@ impl Project {
             disk.insert(rel.clone(), *stamp);
             inputs.push((rel.clone(), text));
         }
+        for (disp, _rel, text) in crate::pkg::load_locked_sources(&self.root)? {
+            inputs.push((disp, text));
+        }
         self.disk = disk;
+        self.lock_stamp = lock_stamp(&self.root);
         let mut names: Vec<String> = self.revisions.keys().cloned().collect();
         let mut ws = Workspace::build(inputs, self.threads).0;
         ws.adopt_examples(&self.ws);
@@ -1303,7 +1325,10 @@ impl Project {
 
     fn sync_with(&mut self, in_place: bool) -> Result<bool, String> {
         let scanned = scan(&self.root)?;
-        let same = scanned.len() == self.disk.len()
+        let lock_now = lock_stamp(&self.root);
+        let lock_changed = lock_now != self.lock_stamp;
+        let same = !lock_changed
+            && scanned.len() == self.disk.len()
             && scanned
                 .iter()
                 .all(|(rel, stamp)| self.disk.get(rel) == Some(stamp));
@@ -1331,7 +1356,7 @@ impl Project {
         );
         // Reading the changed files changes nothing, so it can come before the journal
         // entry. A file that cannot be read fails the sync here, with no snapshot used.
-        let change = if in_place {
+        let change = if in_place && !lock_changed {
             self.disk_change(&scanned)?
         } else {
             DiskChange::Rebuild
@@ -1669,6 +1694,9 @@ impl Project {
             };
             if Some(h.module) == fresh.prelude
                 || fresh.modules.lookup(h.module, &h.name) != Some(id)
+                || fresh
+                    .position_in_file(id)
+                    .is_some_and(|(fid, _)| is_locked_pkg_path(&fresh.files[fid as usize].path))
             {
                 continue;
             }
@@ -1698,7 +1726,7 @@ impl Project {
             ));
         }
         for (fid, f) in fresh.files.iter().enumerate() {
-            if f.path == PRELUDE_PATH {
+            if f.path == PRELUDE_PATH || is_locked_pkg_path(&f.path) {
                 continue;
             }
             let h = hash(&fresh.file_text(fid as FileId));
@@ -1728,6 +1756,9 @@ impl Project {
         let mut inputs = Vec::new();
         for (rel, _) in scan(&self.root)? {
             inputs.push((rel.clone(), self.read_file(&rel, false)?));
+        }
+        for (disp, _rel, text) in crate::pkg::load_locked_sources(&self.root)? {
+            inputs.push((disp, text));
         }
         let mut fresh = Workspace::build(inputs, self.threads).0;
         fresh.deny_open = self.ws.deny_open;
@@ -1770,10 +1801,14 @@ impl Project {
             .map_err(|e| format!("cannot write `.rift/{rel}`: {e}"))
     }
 
-    /// `module.name` of every live definition, in program order.
+    /// `module.name` of every live project definition, in program order.
     fn all_names(&self) -> Vec<String> {
         (0..self.ws.headers.len() as SymbolId)
-            .filter(|&id| self.ws.headers[id as usize].is_some() && !self.is_prelude(id))
+            .filter(|&id| {
+                self.ws.headers[id as usize].is_some()
+                    && !self.is_prelude(id)
+                    && !self.is_locked_pkg(id)
+            })
             .map(|id| self.ws.qualified_name(id))
             .collect()
     }
@@ -1782,6 +1817,12 @@ impl Project {
         self.ws.headers[id as usize]
             .as_ref()
             .is_some_and(|h| Some(h.module) == self.ws.prelude)
+    }
+
+    fn is_locked_pkg(&self, id: SymbolId) -> bool {
+        self.ws
+            .position_in_file(id)
+            .is_some_and(|(fid, _)| is_locked_pkg_path(&self.ws.files[fid as usize].path))
     }
 
     /// Updates revisions for these names: a changed or new text gets the current snapshot,
@@ -1816,7 +1857,7 @@ impl Project {
         let mut changed = Vec::new();
         for &i in only.unwrap_or(&all) {
             let path = self.ws.files[i as usize].path.clone();
-            if path == PRELUDE_PATH {
+            if path == PRELUDE_PATH || is_locked_pkg_path(&path) {
                 continue;
             }
             let h = hash(&self.ws.file_text(i));
@@ -1930,7 +1971,7 @@ impl Project {
         let mut writes: Vec<(String, FileId)> = Vec::new();
         for &i in only.unwrap_or(&all) {
             let path = self.ws.files[i as usize].path.clone();
-            if path == PRELUDE_PATH {
+            if path == PRELUDE_PATH || is_locked_pkg_path(&path) {
                 continue;
             }
             // In a full rebuild, files whose text did not change stay as they are.
@@ -2117,10 +2158,13 @@ impl Project {
         out
     }
 
-    /// The path and text of every file in the project, except the prelude.
+    /// The path and text of every editable file in the project, except the prelude and locked packages.
     pub fn file_texts(&self) -> Vec<(String, String)> {
         (0..self.ws.files.len() as u32)
-            .filter(|&f| self.ws.files[f as usize].path != PRELUDE_PATH)
+            .filter(|&f| {
+                let p = &self.ws.files[f as usize].path;
+                p != PRELUDE_PATH && !is_locked_pkg_path(p)
+            })
             .map(|f| (self.ws.files[f as usize].path.clone(), self.ws.file_text(f)))
             .collect()
     }
@@ -2163,6 +2207,30 @@ impl Project {
                 "the transaction has no changes".into(),
                 Vec::new(),
             ));
+        }
+        for op in &ops {
+            match op {
+                Op::Replace { symbol, .. }
+                | Op::ChangeSignature { symbol, .. }
+                | Op::Remove { symbol, .. }
+                | Op::Rename { symbol, .. } => {
+                    if self
+                        .resolve(symbol)
+                        .is_some_and(|id| self.is_locked_pkg(id))
+                    {
+                        return Err(format!(
+                            "`{symbol}` is in a locked package, which cannot be edited"
+                        ));
+                    }
+                }
+                Op::WriteFile { file, .. } if is_locked_pkg_path(file) => {
+                    return Err("a locked package cannot be edited".into());
+                }
+                Op::Add { file: Some(f), .. } if is_locked_pkg_path(f) => {
+                    return Err("a locked package cannot be edited".into());
+                }
+                _ => {}
+            }
         }
         let conflicts = self.check_revisions(&ops);
         if !conflicts.is_empty() {
@@ -2507,6 +2575,9 @@ impl Project {
         let (fid, pos) = self.target_file(file, module, after)?;
         if self.ws.files[fid as usize].path == PRELUDE_PATH {
             return Err("the prelude cannot be edited".into());
+        }
+        if is_locked_pkg_path(&self.ws.files[fid as usize].path) {
+            return Err("a locked package cannot be edited".into());
         }
         Ok((fid, pos))
     }
@@ -2992,6 +3063,11 @@ impl Project {
                 "`{symbol}` is in the prelude, which cannot be edited"
             ));
         }
+        if self.is_locked_pkg(id) {
+            return Err(format!(
+                "`{symbol}` is in a locked package, which cannot be edited"
+            ));
+        }
         Ok(id)
     }
 
@@ -3253,6 +3329,9 @@ impl Project {
                     );
                 }
                 Op::WriteFile { file, text, .. } => {
+                    if is_locked_pkg_path(file) {
+                        return Err("a locked package cannot be edited".into());
+                    }
                     if file.split('/').any(|c| c == "target") {
                         return Err(format!(
                             "`{file}` is under `target/`, which is not part of the project"
