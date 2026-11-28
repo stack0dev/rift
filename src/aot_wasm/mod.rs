@@ -19,6 +19,7 @@
 //!   functions (`Table` + `call_indirect`), `CompareValue`, `Borrow`, and `Box`/`Unbox`.
 
 mod encode;
+mod js;
 mod json;
 mod runtime;
 
@@ -69,6 +70,13 @@ fn is_unsigned_sort_ty(ws: &Workspace, ty: &Ty) -> bool {
     false
 }
 
+/// Output of `rift build --wasm --js`: the `.wasm` binary plus its typed ESM/TS wrapper.
+pub struct WasmBundle {
+    pub wasm: Vec<u8>,
+    pub js: String,
+    pub dts: String,
+}
+
 /// Emits a standalone WebAssembly 1.0 (`.wasm`) binary for `entry` and its reachable call graph.
 pub fn emit_wasm(ws: &Workspace, entry: SymbolId) -> Result<Vec<u8>, String> {
     emit_wasm_roots(ws, &[entry], Some(entry))
@@ -82,6 +90,30 @@ pub fn emit_wasm_roots(
     roots: &[SymbolId],
     start_entry: Option<SymbolId>,
 ) -> Result<Vec<u8>, String> {
+    let (wasm, _, _, _) = emit_wasm_inner(ws, roots, start_entry, false)?;
+    Ok(wasm)
+}
+
+/// Emits a `.wasm` binary (with internal JS-marshaling ABI exports) together with a
+/// zero-dependency ES module (`.mjs`) and TypeScript declarations (`.d.ts`).
+pub fn emit_wasm_with_js(
+    ws: &Workspace,
+    roots: &[SymbolId],
+    start_entry: Option<SymbolId>,
+    wasm_filename: &str,
+) -> Result<WasmBundle, String> {
+    let (wasm, exported_fns, has_start, needs_wasi_io) =
+        emit_wasm_inner(ws, roots, start_entry, true)?;
+    let (js, dts) = js::emit_js_and_dts(ws, wasm_filename, &exported_fns, has_start, needs_wasi_io);
+    Ok(WasmBundle { wasm, js, dts })
+}
+
+fn emit_wasm_inner<'a>(
+    ws: &'a Workspace,
+    roots: &[SymbolId],
+    start_entry: Option<SymbolId>,
+    export_abi: bool,
+) -> Result<(Vec<u8>, Vec<js::ExportedFn<'a>>, bool, bool), String> {
     if roots.is_empty() {
         return Err("`--wasm` found no functions to compile".into());
     }
@@ -260,6 +292,89 @@ pub fn emit_wasm_roots(
     // 6. Build clean JS/WASI export wrappers (omitting internal `_proved` parameter).
     let mut exports: Vec<(String, u8, u32)> = vec![("memory".into(), 0x02, 0)];
     let mut used_short_names: BTreeSet<String> = BTreeSet::new();
+    let mut exported_fns: Vec<js::ExportedFn<'a>> = Vec::new();
+    let mut has_start = false;
+
+    if export_abi {
+        exports.push(("__rift_alloc".into(), 0x00, helpers.alloc));
+        exports.push(("__rift_box_i64".into(), 0x00, helpers.box_i64));
+
+        // `__rift_alloc_text(len: i32) -> i32`
+        let mut c = Code::new();
+        c.i32_const(12);
+        c.local_get(0);
+        c.op(OP_I32_ADD);
+        c.call(helpers.alloc);
+        c.local_tee(1);
+        c.i32_const(1);
+        c.store(OP_I32_STORE, 2, 0);
+        c.local_get(1);
+        c.i32_const(TAG_TEXT);
+        c.store(OP_I32_STORE, 2, 4);
+        c.local_get(1);
+        c.local_get(0);
+        c.store(OP_I32_STORE, 2, 8);
+        c.local_get(1);
+        let ty_idx = types.intern(vec![TY_I32], vec![TY_I32]);
+        func_types.push(ty_idx);
+        func_bodies.push(c.finish_body(&[(1, TY_I32)]));
+        exports.push(("__rift_alloc_text".into(), 0x00, next_fn_idx));
+        next_fn_idx += 1;
+
+        // `__rift_alloc_bytes(len: i32) -> i32`
+        let mut c = Code::new();
+        c.i32_const(24);
+        c.call(helpers.alloc);
+        c.local_tee(1);
+        c.i32_const(1);
+        c.store(OP_I32_STORE, 2, 0);
+        c.local_get(1);
+        c.i32_const(TAG_BYTES);
+        c.store(OP_I32_STORE, 2, 4);
+        c.local_get(1);
+        c.local_get(0);
+        c.store(OP_I32_STORE, 2, 8);
+        c.local_get(1);
+        c.local_get(0);
+        c.store(OP_I32_STORE, 2, 12);
+        c.local_get(1);
+        c.i32_const(0);
+        c.store(OP_I32_STORE, 2, 16);
+        c.local_get(0);
+        c.i32_const(0);
+        c.op(OP_I32_GT_S);
+        c.if_(TY_VOID);
+        c.local_get(1);
+        c.local_get(0);
+        c.call(helpers.alloc);
+        c.store(OP_I32_STORE, 2, 20);
+        c.op(OP_ELSE);
+        c.local_get(1);
+        c.i32_const(0);
+        c.store(OP_I32_STORE, 2, 20);
+        c.op(OP_END);
+        c.local_get(1);
+        let ty_idx = types.intern(vec![TY_I32], vec![TY_I32]);
+        func_types.push(ty_idx);
+        func_bodies.push(c.finish_body(&[(1, TY_I32)]));
+        exports.push(("__rift_alloc_bytes".into(), 0x00, next_fn_idx));
+        next_fn_idx += 1;
+
+        // `__rift_alloc_list(ek: i32, len: i32) -> i32`
+        let mut c = Code::new();
+        c.local_get(0);
+        c.local_get(1);
+        c.call(helpers.list_alloc);
+        c.local_tee(2);
+        c.local_get(1);
+        c.store(OP_I32_STORE, 2, 8);
+        c.local_get(2);
+        let ty_idx = types.intern(vec![TY_I32, TY_I32], vec![TY_I32]);
+        func_types.push(ty_idx);
+        func_bodies.push(c.finish_body(&[(1, TY_I32)]));
+        exports.push(("__rift_alloc_list".into(), 0x00, next_fn_idx));
+        next_fn_idx += 1;
+    }
 
     if let Some(entry) = start_entry
         && funcs[&entry].params.is_empty()
@@ -274,6 +389,7 @@ pub fn emit_wasm_roots(
         let start_idx = next_fn_idx;
         next_fn_idx += 1;
         exports.push(("_start".into(), 0x00, start_idx));
+        has_start = true;
     }
 
     for (&id, &f) in &funcs {
@@ -310,10 +426,14 @@ pub fn emit_wasm_roots(
         let wrap_idx = next_fn_idx;
         next_fn_idx += 1;
 
-        if short_name != "_start" && used_short_names.insert(short_name.clone()) {
-            exports.push((short_name, 0x00, wrap_idx));
+        let export_name = if short_name != "_start" && used_short_names.insert(short_name.clone()) {
+            short_name
         } else {
-            exports.push((ws.qualified_name(id), 0x00, wrap_idx));
+            ws.qualified_name(id)
+        };
+        exports.push((export_name.clone(), 0x00, wrap_idx));
+        if let Some(Iface::Function(sig)) = &ws.ifaces[id as usize] {
+            exported_fns.push(js::ExportedFn { export_name, sig });
         }
     }
 
@@ -448,7 +568,7 @@ pub fn emit_wasm_roots(
         push_section(&mut wasm, 11, &sec);
     }
 
-    Ok(wasm)
+    Ok((wasm, exported_fns, has_start, feat.wasi_io))
 }
 
 fn scan_extern_feature(name: &str, feat: &mut Features) {

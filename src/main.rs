@@ -92,6 +92,7 @@ Commands:
       --aot-c         Compile reachable TIR to standalone C99 via `cc -O3`
       --emit-c FILE   Write generated C99 source to FILE
       --wasm          Compile reachable TIR directly to a standalone `.wasm` binary (no external toolchain)
+      --js            With `--wasm`, also emit typed ESM (`.mjs`) and TypeScript (`.d.ts`) bindings
   trace [PATH...] --replay FILE
                       Replay a trace and print what each task did, one event
                       per line: effects, channel operations with their values,
@@ -1775,7 +1776,7 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
         &["threads", "out", "entry", "emit-c"],
-        &["deny-open", "aot-c", "wasm"],
+        &["deny-open", "aot-c", "wasm", "js"],
         false,
     )?
     else {
@@ -1784,7 +1785,11 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
     let out_path = args.value("out").map(PathBuf::from);
     let emit_c_path = args.value("emit-c").map(PathBuf::from);
     let use_wasm = args.has("wasm");
+    let emit_js = args.has("js");
     let use_aot_c = args.has("aot-c") || emit_c_path.is_some();
+    if emit_js && !use_wasm {
+        return Err("`build`: `--js` requires `--wasm`".into());
+    }
     if use_wasm && use_aot_c {
         return Err("`build`: `--wasm` cannot be combined with `--aot-c` or `--emit-c`".into());
     }
@@ -1851,7 +1856,6 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
             let lbl = format!("{} exported function(s)", all.len());
             (all, None, lbl)
         };
-        let wasm_bytes = rift::aot_wasm::emit_wasm_roots(&ws, &roots, start_entry)?;
         let wasm_path = out_path.expect("checked above");
         if let Some(parent) = wasm_path.parent()
             && !parent.as_os_str().is_empty()
@@ -1859,13 +1863,38 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
-        std::fs::write(&wasm_path, &wasm_bytes)
-            .map_err(|e| format!("cannot write {}: {e}", wasm_path.display()))?;
-        say!(
-            "built {} (wasm, {} bytes, {label})",
-            wasm_path.display(),
-            wasm_bytes.len()
-        );
+        if emit_js {
+            let wasm_filename = wasm_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("module.wasm");
+            let bundle =
+                rift::aot_wasm::emit_wasm_with_js(&ws, &roots, start_entry, wasm_filename)?;
+            let js_path = wasm_path.with_extension("mjs");
+            let dts_path = wasm_path.with_extension("d.ts");
+            std::fs::write(&wasm_path, &bundle.wasm)
+                .map_err(|e| format!("cannot write {}: {e}", wasm_path.display()))?;
+            std::fs::write(&js_path, &bundle.js)
+                .map_err(|e| format!("cannot write {}: {e}", js_path.display()))?;
+            std::fs::write(&dts_path, &bundle.dts)
+                .map_err(|e| format!("cannot write {}: {e}", dts_path.display()))?;
+            say!(
+                "built {} (+ {}, {}; wasm, {} bytes, {label})",
+                wasm_path.display(),
+                js_path.display(),
+                dts_path.display(),
+                bundle.wasm.len()
+            );
+        } else {
+            let wasm_bytes = rift::aot_wasm::emit_wasm_roots(&ws, &roots, start_entry)?;
+            std::fs::write(&wasm_path, &wasm_bytes)
+                .map_err(|e| format!("cannot write {}: {e}", wasm_path.display()))?;
+            say!(
+                "built {} (wasm, {} bytes, {label})",
+                wasm_path.display(),
+                wasm_bytes.len()
+            );
+        }
         return Ok(ExitCode::SUCCESS);
     }
 

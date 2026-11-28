@@ -939,3 +939,160 @@ const {{ WASI }} = require('node:wasi');
         assert_eq!(node_out, jit_out);
     }
 }
+
+#[test]
+fn wasm_js_emits_esm_and_dts_with_full_type_marshaling_in_node() {
+    let dir = common::TestDir::new("build-wasm-js");
+    let src = dir.join("sdk.rift");
+    std::fs::write(
+        &src,
+        r#"module sdk
+
+type Point = record {
+  x: F64
+  y: F64
+  label: Text
+}
+
+function greet(name: Text) -> Text {
+  return "Hello, " + text_upper(name) + "!"
+}
+
+function translate(p: Point, dx: F64, dy: F64) -> Point {
+  return Point { ..p, x: p.x + dx, y: p.y + dy }
+}
+
+function sort_and_sum(xs: List<I64>) -> List<I64> {
+  const s = list_sort<I64>(xs)
+  var total = 0
+  for x in s {
+    total = total + x
+  }
+  return list_push<I64>(s, total)
+}
+
+function hex_prefix(data: Bytes, n: I64) -> Text {
+  return hex_of_bytes(bytes_slice(data, 0, n))
+}
+
+function safe_div(a: I64, b: I64) -> Result<I64, Text> {
+  if b == 0 {
+    return Err("division by zero")
+  }
+  return Ok(a / b)
+}
+
+function find_pos(xs: List<Text>, needle: Text) -> Option<I64> {
+  var i = 0
+  while i < list_length<Text>(xs) {
+    if xs[i] == needle {
+      return Some(i)
+    }
+    i = i + 1
+  }
+  return None
+}
+
+function log_line(msg: Text) -> Unit
+effects { io }
+{
+  print("[rift] " + msg)
+}
+"#,
+    )
+    .unwrap();
+
+    let wasm_out = dir.join("sdk.wasm");
+    let js_out = dir.join("sdk.mjs");
+    let dts_out = dir.join("sdk.d.ts");
+
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--wasm",
+            "--js",
+            src.to_str().unwrap(),
+            "-o",
+            wasm_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "wasm --js build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(wasm_out.exists(), "sdk.wasm missing");
+    assert!(js_out.exists(), "sdk.mjs missing");
+    assert!(dts_out.exists(), "sdk.d.ts missing");
+
+    let dts = std::fs::read_to_string(&dts_out).unwrap();
+    assert!(
+        dts.contains("export interface Point {"),
+        "missing Point in dts:\n{dts}"
+    );
+    assert!(
+        dts.contains("\"greet\"(name: string): string;"),
+        "missing greet in dts:\n{dts}"
+    );
+    assert!(
+        dts.contains("\"translate\"(p: Point, dx: number, dy: number): Point;"),
+        "missing translate in dts:\n{dts}"
+    );
+    assert!(
+        dts.contains("\"safe_div\"(a: bigint, b: bigint): { ok: true; value: bigint } | { ok: false; error: string };"),
+        "missing safe_div in dts:\n{dts}"
+    );
+    assert!(
+        dts.contains("\"find_pos\"(xs: Array<string>, needle: string): bigint | null;"),
+        "missing find_pos in dts:\n{dts}"
+    );
+
+    if Command::new("node")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let runner = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const mod = await import(pathToFileURL({:?}).href);
+let captured = "";
+const sdk = await mod.instantiate(undefined, {{ onStdout: (s) => {{ captured += s; }} }});
+
+const assertEq = (a, b, label) => {{
+  const ja = JSON.stringify(a, (_, v) => typeof v === "bigint" ? v.toString() + "n" : v);
+  const jb = JSON.stringify(b, (_, v) => typeof v === "bigint" ? v.toString() + "n" : v);
+  if (ja !== jb) throw new Error(`${{label}}: expected ${{jb}}, got ${{ja}}`);
+}};
+
+assertEq(sdk.greet("Rift"), "Hello, RIFT!", "greet");
+assertEq(sdk.translate({{ x: 1.5, y: 2.0, label: "origin" }}, 10.0, -0.5), {{ x: 11.5, y: 1.5, label: "origin" }}, "translate");
+assertEq(sdk.sort_and_sum([5n, -2n, 3n, 1n]), [-2n, 1n, 3n, 5n, 7n], "sort_and_sum");
+assertEq(sdk.hex_prefix(new Uint8Array([0xde, 0xad, 0xbe, 0xef]), 3n), "deadbe", "hex_prefix");
+assertEq(sdk.safe_div(42n, 6n), {{ ok: true, value: 7n }}, "safe_div ok");
+assertEq(sdk.safe_div(42n, 0n), {{ ok: false, error: "division by zero" }}, "safe_div err");
+assertEq(sdk.find_pos(["a", "b", "c"], "b"), 1n, "find_pos some");
+assertEq(sdk.find_pos(["a", "b", "c"], "z"), null, "find_pos none");
+sdk.log_line("hello browser");
+assertEq(captured, "[rift] hello browser\n", "onStdout");
+console.log("ALL_JS_BINDINGS_OK");
+"#,
+            js_out.to_str().unwrap()
+        );
+        let run_node = Command::new("node")
+            .args(["--input-type=module", "-e", &runner])
+            .output()
+            .unwrap();
+        assert!(
+            run_node.status.success(),
+            "node --js ESM execution failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&run_node.stdout),
+            String::from_utf8_lossy(&run_node.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_node.stdout).trim(),
+            "ALL_JS_BINDINGS_OK"
+        );
+    }
+}

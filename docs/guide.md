@@ -34,7 +34,7 @@ Print it with `rift guide`. It always matches the installed compiler.
   them. The exit status is the one set with `set_exit_status`, 0 by default. It is 1
   after a run-time error, and when the entry returns `Err` and the program set no
   status other than 0.
-- `rift build [PATH...] -o FILE [--entry module.function] [--deny-open] [--aot-c] [--emit-c FILE] [--wasm]`
+- `rift build [PATH...] -o FILE [--entry module.function] [--deny-open] [--aot-c] [--emit-c FILE] [--wasm] [--js]`
   checks the program and builds a standalone executable or WebAssembly module. Default mode
   embeds the checked program into a self-contained binary supporting every Rift feature
   (`program_args()`, tasks, channels, networking, `extern "C"`, and `RIFT_RECORD` /
@@ -42,7 +42,9 @@ Print it with `rift guide`. It always matches the installed compiler.
   to standalone C99 via `cc -O3` with proved checks eliminated and direct `extern "C"`
   calls. `--wasm` compiles the reachable typed IR directly in pure Rust (zero external
   toolchain) to a WebAssembly 1.0 `.wasm` binary with direct function exports and WASI
-  `_start` / `fd_write` support.
+  `_start` / `fd_write` support; adding `--js` also writes a zero-dependency ES module
+  (`.mjs`) and TypeScript declarations (`.d.ts`) that marshal strings, bytes, lists,
+  options, results, and records automatically across browsers, Node.js, Deno, and Bun.
 - `rift trace PATH --replay FILE` replays a trace and prints what each task did, one
   event per line (see "Read a trace").
 - `rift fix [DIR]` applies every unambiguous compiler repair in `DIR` (default: `.`).
