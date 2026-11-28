@@ -601,7 +601,7 @@ pub(super) fn kind_of(ws: &Workspace, t: &Ty) -> Option<Kind> {
 pub(super) fn extern_call(ws: &Workspace, func: SymbolId) -> (Option<vm::Builtin>, Borrows) {
     match vm::resolve_extern(ws, func) {
         vm::Extern::Builtin(b) => (Some(b), b.row().reads()),
-        vm::Extern::Effect | vm::Extern::Missing => (None, Borrows::NONE),
+        vm::Extern::Effect | vm::Extern::Ffi | vm::Extern::Missing => (None, Borrows::NONE),
     }
 }
 
@@ -2733,8 +2733,8 @@ impl<'a> Lowerer<'a> {
             };
         }
         let header = self.ws.headers[func as usize].as_ref();
-        if !header.is_some_and(|h| Some(h.module) == self.ws.prelude) {
-            // `EXT001`: only the prelude declares `extern` functions.
+        if !header.is_some_and(|h| Some(h.module) == self.ws.prelude) && sig.extern_c.is_none() {
+            // `EXT001`: only the prelude declares bare `extern` functions.
             self.bug(format!(
                 "a call of `{}`, an `extern` function outside the prelude",
                 self.ws.qualified_name(func)
@@ -2757,7 +2757,9 @@ impl<'a> Lowerer<'a> {
                 span,
             );
         }
-        if let Some(v) = self.list_op(header.map(|h| &*h.name), args, span) {
+        if sig.extern_c.is_none()
+            && let Some(v) = self.list_op(header.map(|h| &*h.name), args, span)
+        {
             return v;
         }
         // The type arguments the bytecode passes: only those of a function whose type

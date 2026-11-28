@@ -84,6 +84,13 @@ Commands:
       --audit-proofs  Keep every check, and report a check that fails at a
                       site that is proved not to stop
       --json          Print a run-time error as JSON on stderr
+  build [PATH...] --out FILE
+                      Check and build a standalone native executable.
+      -o, --out FILE  Output binary path (required unless --emit-c is given)
+      --entry M.F     Entry function (default: the only `main`)
+      --deny-open     Refuse to build if any open stop site remains
+      --aot-c         Compile reachable TIR to standalone C99 via `cc -O3`
+      --emit-c FILE   Write generated C99 source to FILE
   trace [PATH...] --replay FILE
                       Replay a trace and print what each task did, one event
                       per line: effects, channel operations with their values,
@@ -193,6 +200,11 @@ impl Args {
                     }
                     return Err(ArgError::Bad(message));
                 }
+            } else if a == "-o" && with_value.contains(&"out") {
+                let v = it
+                    .next()
+                    .ok_or_else(|| ArgError::Bad("-o needs a value".into()))?;
+                flags.push(("out".to_string(), Some(v.clone())));
             } else {
                 positional.push(a.clone());
             }
@@ -1482,7 +1494,214 @@ fn cmd_guide(raw: &[String]) -> Result<ExitCode, String> {
     })
 }
 
+fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(args) = parse_args(
+        raw,
+        &["threads", "out", "entry", "emit-c"],
+        &["deny-open", "aot-c"],
+        false,
+    )?
+    else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let out_path = args.value("out").map(PathBuf::from);
+    let emit_c_path = args.value("emit-c").map(PathBuf::from);
+    let use_aot_c = args.has("aot-c") || emit_c_path.is_some();
+    if out_path.is_none() && emit_c_path.is_none() {
+        return Err("`build` requires `--out FILE` (or `-o FILE`) or `--emit-c FILE`".into());
+    }
+    let threads = args.num("threads", default_threads())?;
+    let sources = read_sources(&args.positional)?;
+    let files = named_texts(&sources);
+    let (mut ws, _) = Workspace::build(files.clone(), threads);
+    let errors: Vec<Located> = user_diagnostics(&ws)
+        .into_iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .collect();
+    if !errors.is_empty() {
+        for d in &errors {
+            report_raw!("{}", human(d));
+        }
+        return Err(format!(
+            "{} error(s); fix them before building",
+            errors.len()
+        ));
+    }
+    if args.has("deny-open") {
+        ws.prove_stops();
+        let filter = rift::stops::report::Filter {
+            function: None,
+            kind: None,
+            open: true,
+            prelude: false,
+        };
+        let open_rows = rift::stops::report::rows(&ws, &filter);
+        if !open_rows.is_empty() {
+            report_raw!("{}", rift::stops::report::text(&open_rows));
+            return Err(format!(
+                "{} open stop site(s); refusing to build with --deny-open",
+                open_rows.len()
+            ));
+        }
+    }
+    let entry = vm::find_entry(&ws, args.value("entry"))?;
+    let entry_name = ws.qualified_name(entry);
+
+    if use_aot_c {
+        ws.prove_stops();
+        let emitted = rift::aot_c::emit_c(&ws, entry)?;
+        if let Some(c_path) = &emit_c_path {
+            if let Some(parent) = c_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            }
+            std::fs::write(c_path, &emitted.c_source)
+                .map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
+        }
+        if let Some(bin_path) = &out_path {
+            rift::aot_c::compile_c(&emitted.c_source, &emitted.libs, bin_path)?;
+            say!("built {} (aot-c, entry {})", bin_path.display(), entry_name);
+        } else if let Some(c_path) = &emit_c_path {
+            say!("emitted {} (entry {})", c_path.display(), entry_name);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let bin_path = out_path.expect("checked above");
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("cannot locate current rift executable: {e}"))?;
+    let bundle = rift::bundle::Bundle {
+        entry: entry_name.clone(),
+        files,
+    };
+    rift::bundle::write_executable(&exe, &bin_path, &bundle)?;
+    say!(
+        "built {} ({} file(s), entry {})",
+        bin_path.display(),
+        bundle.files.len(),
+        entry_name
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn run_embedded_bundle(
+    bundle: rift::bundle::Bundle,
+    cli_args: Vec<String>,
+) -> Result<ExitCode, String> {
+    let hash =
+        rift::store::hash_program(bundle.files.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+    let (ws, _) = Workspace::build(bundle.files, default_threads());
+    let errors: Vec<Located> = user_diagnostics(&ws)
+        .into_iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .collect();
+    if !errors.is_empty() {
+        for d in &errors {
+            report_raw!("{}", human(d));
+        }
+        return Err(format!("embedded program has {} error(s)", errors.len()));
+    }
+    let entry = vm::find_entry(&ws, Some(&bundle.entry))?;
+    let replay_path = std::env::var("RIFT_REPLAY").ok().filter(|s| !s.is_empty());
+    let record_path = std::env::var("RIFT_RECORD").ok().filter(|s| !s.is_empty());
+    let limits = Limits {
+        max_steps: None,
+        native: Native::from_env(),
+        tasks: if replay_path.is_some() {
+            1
+        } else {
+            default_threads()
+        },
+    };
+    let stdout = std::io::BufWriter::new(std::io::stdout());
+    let (result, error_path, recorded, flushed) = match &replay_path {
+        Some(path) => {
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("cannot read `{path}`: {e}"))?;
+            let trace = read_trace(&text).map_err(|e| format!("`{path}`: {e}"))?;
+            let mut host = ReplayHost::new(stdout, trace);
+            let (result, error_path) =
+                vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
+            let flushed = if result.is_err() {
+                host.flush()
+            } else {
+                Ok(())
+            };
+            (
+                result.map(|value| (host.exit_status(), Returned::of_value(&value))),
+                error_path,
+                None,
+                flushed,
+            )
+        }
+        None => {
+            let mut host = LiveHost::new(stdout, record_path.is_some()).with_args(cli_args);
+            let (result, error_path) =
+                vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
+            let flushed = if result.is_err() {
+                host.flush()
+            } else {
+                Ok(())
+            };
+            (
+                result.map(|value| (host.exit_status(), Returned::of_value(&value))),
+                error_path,
+                host.recorded.take(),
+                flushed,
+            )
+        }
+    };
+    if let (Some(path), Some(entries)) = (&record_path, recorded) {
+        let trace = Trace {
+            entry: ws.qualified_name(entry),
+            program: hash,
+            entries,
+            returned: result.as_ref().ok().map(|(_, returned)| returned.clone()),
+            waiting: result.as_ref().is_err_and(|t| !t.waiting.is_empty()),
+        };
+        std::fs::write(path, write_trace(&trace))
+            .map_err(|e| format!("cannot write `{path}`: {e}"))?;
+    }
+    match result {
+        Ok((status, returned)) => {
+            let status = match (&returned, status) {
+                (Returned::Err(_), 0) => 1,
+                _ => status,
+            };
+            if let Some(text) = returned.error() {
+                report!("error: {text}");
+            }
+            Ok(ExitCode::from(status))
+        }
+        Err(trap) => {
+            print_trap(&ws, &trap, error_path.as_ref(), false);
+            if let Err(e) = flushed {
+                report!("rift: {e}");
+            }
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    if let Ok(exe) = std::env::current_exe() {
+        match rift::bundle::read_embedded(&exe) {
+            Ok(Some(bundle)) => {
+                let cli_args: Vec<String> = std::env::args().skip(1).collect();
+                return run_embedded_bundle(bundle, cli_args).unwrap_or_else(|e| {
+                    report!("rift: {e}");
+                    ExitCode::from(2)
+                });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                report!("rift: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     // The measurement build of stage 2 of plan 097 says what it is, every time.
     #[cfg(rift_stage2)]
     report!(
@@ -1494,6 +1713,7 @@ fn main() -> ExitCode {
         Some("check") => cmd_check(rest),
         Some("stops") => cmd_stops(rest),
         Some("run") => cmd_run(rest),
+        Some("build") => cmd_build(rest),
         Some("trace") => cmd_trace(rest),
         Some("mcp") => cmd_mcp(rest),
         Some("daemon") => cmd_daemon(rest),

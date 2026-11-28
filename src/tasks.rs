@@ -306,6 +306,17 @@ pub trait Effects {
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String>;
 
+    /// Performs a C FFI call for the task that runs (`Host::ffi_call`).
+    fn ffi_call(
+        &mut self,
+        effect_name: &str,
+        spec: &crate::ffi::CallSpec,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let _ = spec;
+        self.effect(effect_name, args, &mut || 0)
+    }
+
     /// Whether the run is over: the host can perform no more effects (`Host::ended`), or
     /// the run is stopping. The error that stops a task then stops the run: a task does
     /// not hold it.
@@ -5405,6 +5416,27 @@ impl Effects for Here<'_, '_> {
         let ended = self.run.host(|h| {
             h.end(&id, name, args, &result);
             h.ended()
+        });
+        if ended {
+            self.run.stop_by(self.token);
+        }
+        result
+    }
+
+    fn ffi_call(
+        &mut self,
+        effect_name: &str,
+        spec: &crate::ffi::CallSpec,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        if self.run.stopping() {
+            return Err("the run stopped before this effect".into());
+        }
+        self.publish_ready();
+        let id = self.kept_id();
+        let (result, ended) = self.run.host(|h| {
+            let r = h.ffi_call(&id, effect_name, spec, args);
+            (r, h.ended())
         });
         if ended {
             self.run.stop_by(self.token);

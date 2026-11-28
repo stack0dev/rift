@@ -5,9 +5,11 @@
 //! signature, and `check::check_body` checks each body against the signatures it uses.
 //! `store::Workspace` keeps the results and re-checks only what an edit can affect.
 
+pub mod aot_c;
 pub mod ast;
 pub mod bench;
 pub mod blocking;
+pub mod bundle;
 pub mod channel;
 pub mod check;
 pub mod compile;
@@ -15,6 +17,7 @@ pub mod daemon;
 pub mod depth;
 pub mod diag;
 pub mod exhaust;
+pub mod ffi;
 pub mod format;
 pub mod fsafe;
 pub mod r#gen;

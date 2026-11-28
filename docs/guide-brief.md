@@ -6,6 +6,7 @@ Compact reference for Rift (`rift guide` prints the full reference).
 - `rift check [PATH]` / `rift check --json [PATH]` — check types, effects, examples, laws, and stops.
 - `rift stops [PATH]` / `rift stops --format json [PATH]` — list potential runtime trap sites (`proved`, `open` with missing condition, `fails`).
 - `rift run [PATH] [--entry module.fn] [--record FILE] [--replay FILE] [-- ARG...]` — check and run.
+- `rift build [PATH] -o FILE [--entry module.fn] [--deny-open] [--aot-c] [--emit-c FILE]` — build a standalone native binary (default: full runtime; `--aot-c`: TIR → C99 via `cc -O3`).
 - `rift trace [PATH] --replay FILE [--format json|text] [--task ID] [--fn NAME] [--effect NAME] [--limit N]` — inspect recorded events.
 - `rift fix [DIR] [--dry-run] [--json]` — apply unambiguous compiler repairs.
 - `rift fmt [PATH]` — format `.rift` files.
@@ -55,7 +56,8 @@ example add(2, 3) == 5
 - **Explicit type arguments are REQUIRED on every generic call**: `list_push<I64>(xs, 1)`, `list_length<Text>(xs)`, `map_empty<Text, I64>()`, `map_get<Text, I64>(m, "k")`.
 - Empty list literals need a type annotation: `var out: List<I64> = []`.
 - Function values / closures: `fn(x: I64) -> Bool { return x > 0 }`; type is `fn(I64) -> Bool`.
-- Effects MUST be declared on functions that perform them: `effects { io, fs, net, clock, random, env, process }` or polymorphic `effects { ..f }`.
+- Effects MUST be declared on functions that perform them: `effects { io, fs, net, clock, random, env, process, ffi }` or polymorphic `effects { ..f }`.
+- C FFI: `extern "C" "libm" function sin(x: F64) -> F64 effects { ffi }` (optional 3rd string for custom C symbol; supports primitives, `Text`, `Bytes` params, primitives/`Unit`/`Text`/`Option<Text>` returns; recorded and replayed deterministically).
 - Laws: `law prop(x: I64) requires x >= 0 { return x + 1 > x }` (must return `Bool`, no effects).
 - Entry `main` takes no params and returns `Unit` or `Result<Unit, Text>`.
 

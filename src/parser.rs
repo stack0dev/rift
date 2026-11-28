@@ -430,14 +430,40 @@ impl<'a> P<'a> {
     fn def(&mut self) -> PResult<Def> {
         match self.peek() {
             Tok::Kw(Kw::Type) => self.type_def(),
-            Tok::Kw(Kw::Function) => self.fn_def(false),
+            Tok::Kw(Kw::Function) => self.fn_def(false, None),
             Tok::Kw(Kw::Law) => self.law_def(),
             Tok::Kw(Kw::Extern) => {
                 self.bump();
-                if !self.at(Tok::Kw(Kw::Function)) {
-                    return Err(self.unexpected("`function` after `extern`"));
+                if self.at(Tok::Text) {
+                    let abi_tok = self.bump();
+                    let abi = unescape(self.src(abi_tok), abi_tok.span)?;
+                    if &*abi != "C" {
+                        return Err(Diag::error(
+                            "SYN007",
+                            format!("unsupported extern ABI `{abi}`; only `\"C\"` is supported"),
+                            abi_tok.span,
+                        ));
+                    }
+                    if !self.at(Tok::Text) {
+                        return Err(self.unexpected("a library name string after `extern \"C\"`"));
+                    }
+                    let lib_tok = self.bump();
+                    let lib = unescape(self.src(lib_tok), lib_tok.span)?;
+                    let sym = if self.at(Tok::Text) {
+                        let sym_tok = self.bump();
+                        Some(unescape(self.src(sym_tok), sym_tok.span)?)
+                    } else {
+                        None
+                    };
+                    if !self.at(Tok::Kw(Kw::Function)) {
+                        return Err(self.unexpected("`function` in `extern \"C\"` declaration"));
+                    }
+                    self.fn_def(true, Some((lib, sym)))
+                } else if self.at(Tok::Kw(Kw::Function)) {
+                    self.fn_def(true, None)
+                } else {
+                    Err(self.unexpected("`function` or `\"C\"` after `extern`"))
                 }
-                self.fn_def(true)
             }
             _ => Err(self.unexpected("`type`, `function`, `law`, or `extern`")),
         }
@@ -528,7 +554,11 @@ impl<'a> P<'a> {
         })
     }
 
-    fn fn_def(&mut self, is_extern: bool) -> PResult<Def> {
+    fn fn_def(
+        &mut self,
+        is_extern: bool,
+        extern_c_spec: Option<(Box<str>, Option<Box<str>>)>,
+    ) -> PResult<Def> {
         self.bump();
         let name = self.ident("a function name")?;
         self.name = Some(name.clone());
@@ -600,8 +630,13 @@ impl<'a> P<'a> {
             Some(self.block()?)
         };
         self.end()?;
+        let extern_c = extern_c_spec.map(|(lib, sym)| ExternC {
+            lib,
+            symbol: sym.unwrap_or_else(|| name.text.clone()),
+        });
         let f = FnDef {
             is_extern,
+            extern_c,
             tparams,
             params,
             ret,
@@ -698,6 +733,7 @@ impl<'a> P<'a> {
         };
         let f = FnDef {
             is_extern: false,
+            extern_c: None,
             tparams: Vec::new(),
             params,
             ret,

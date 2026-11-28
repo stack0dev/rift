@@ -34,6 +34,13 @@ Print it with `rift guide`. It always matches the installed compiler.
   them. The exit status is the one set with `set_exit_status`, 0 by default. It is 1
   after a run-time error, and when the entry returns `Err` and the program set no
   status other than 0.
+- `rift build [PATH...] -o FILE [--entry module.function] [--deny-open] [--aot-c] [--emit-c FILE]`
+  checks the program and builds a standalone native executable. Default mode embeds the
+  checked program into a self-contained binary supporting every Rift feature
+  (`program_args()`, tasks, channels, networking, `extern "C"`, and `RIFT_RECORD` /
+  `RIFT_REPLAY`). `--aot-c` (or `--emit-c FILE`) compiles the reachable typed IR directly
+  to standalone C99 via `cc -O3` with proved checks eliminated and direct `extern "C"`
+  calls.
 - `rift trace PATH --replay FILE` replays a trace and prints what each task did, one
   event per line (see "Read a trace").
 - `rift fix [DIR]` applies every unambiguous compiler repair in `DIR` (default: `.`).
@@ -216,9 +223,10 @@ import pricing
   You must import the module first.
 - Items in the `prelude` module are visible everywhere without an import.
 
-Every top-level definition starts at column 0 with `type`, `function`, or `law`.
-Nothing else starts at column 0. Indent everything inside a definition. The prelude also
-uses `extern function`; `extern` is an error anywhere else (`EXT001`).
+Every top-level definition starts at column 0 with `type`, `function`, `law`, or
+`extern "C"`. Nothing else starts at column 0. Indent everything inside a definition.
+The prelude also uses bare `extern function`; a bare `extern` without `"C"` is an error
+anywhere else (`EXT001`).
 
 ## Types
 
@@ -398,7 +406,7 @@ function adder(n: I64) -> fn(I64) -> I64
 ### Effects
 
 A function that does I/O lists its effects. The effects are
-`io`, `net`, `fs`, `clock`, `random`, `env`, and `process`.
+`io`, `net`, `fs`, `clock`, `random`, `env`, `process`, and `ffi`.
 
 ```rift
 function report(item: Item) -> Unit
@@ -2379,7 +2387,8 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | RET001 | Function can end without returning a value |
 | RET002 | Code after `return`, `break`, or `continue` never runs |
 | LOP001 | `break` or `continue` outside a loop |
-| EXT001 | `extern` outside the prelude |
+| EXT001 | Bare `extern` outside the prelude |
+| EXT002 | Invalid `extern "C"` declaration (missing `ffi` effect, unsupported type, generics, or too many arguments) |
 | SYN008 | Code, or the type of a value, is nested too deeply |
 | VER001 | `replaced_by` names an unknown function or one in another module |
 | VER002 | `replaced_by` names something that is not a function |
@@ -2411,6 +2420,39 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | SEL005 | An arm that is a `receive` or a `send` on a channel name that an earlier arm has with the same operation: it is never taken |
 | STP001 | Stop: a site is not proved, with `rift check --deny-open` or in a file with a `proved` line. The note has the condition that would prove it. |
 | STP002 | Stop: a site stops every run that reaches it |
+
+## C FFI
+
+A module can call non-variadic C functions from dynamic libraries (or from the current
+process, such as `libc` / `libm`) with `extern "C"`:
+
+```rift
+extern "C" "libm" function sin(x: F64) -> F64
+effects { ffi }
+
+extern "C" "libc" "abs" function c_abs(x: I32) -> I32
+effects { ffi }
+
+extern "C" "./libmath.dylib" function dot2(ax: F64, ay: F64, bx: F64, by: F64) -> F64
+effects { ffi }
+```
+
+- The first string is the ABI (`"C"`).
+- The second string is the library name or path (`""`, `"libc"`, or `"libm"` searches the
+  process's loaded libraries via `RTLD_DEFAULT`; bare library names try `.dylib` on macOS
+  and `.so` on Linux).
+- An optional third string gives the C symbol name when it differs from the Rift function
+  name.
+- Every `extern "C"` function must declare `effects { ffi }`, cannot be generic, and can
+  take at most 6 integer/pointer parameters and 8 `F64` parameters (`EXT002`).
+- Supported parameter types: `I64`, `I32`, `U8`, `U32`, `U64`, `F64`, `Bool`, `Text`
+  (NUL-terminated `const char*`; rejects interior NUL bytes), and `Bytes` (`const uint8_t*`).
+- Supported return types: `Unit`, `I64`, `I32`, `U8`, `U32`, `U64`, `F64`, `Bool`, `Text`
+  (non-NULL `const char*` copied to owned `Text`), and `Option<Text>` (`NULL` -> `None`,
+  non-NULL -> `Some(Text)`).
+- Every call goes through the run's `Host` under effect name `ffi:<lib>:<symbol>`, so
+  `--record` and `--replay` reproduce C FFI calls deterministically without loading or
+  calling the C library during replay.
 
 ## Not in v0
 

@@ -1,0 +1,241 @@
+//! Tests for `rift build`:
+//! 1. Standalone full-runtime executables (deleted sources, CLI args, C FFI, record/replay, --deny-open).
+//! 2. True TIR -> C99 AOT binaries (`--aot-c` / `--emit-c`) including benchmarks and direct `extern "C"` calls.
+
+mod common;
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn rift_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_rift"))
+}
+
+#[test]
+fn standalone_bundle_runs_without_source_files_with_args_ffi_and_replay() {
+    let dir = common::TestDir::new("build-bundle");
+    let src_dir = dir.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(
+        src_dir.join("math.rift"),
+        r#"module math
+
+extern "C" "libc" "abs" function c_abs(x: I32) -> I32
+effects { ffi }
+
+function abs_i64(n: I64) -> I64
+effects { ffi }
+{
+  return int_of_i32(c_abs(i32_wrap(n)))
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        src_dir.join("main.rift"),
+        r#"module main
+import math
+
+function main() -> Unit
+effects { io, env, ffi }
+{
+  const args = program_args()
+  const joined = text_join(args, ",")
+  const v = math.abs_i64(-123)
+  print("args=" + joined + ";abs=" + text_of_int(v))
+}
+"#,
+    )
+    .unwrap();
+
+    let out_bin = dir.join("my_app");
+    let build = Command::new(rift_bin())
+        .arg("build")
+        .arg(&src_dir)
+        .arg("-o")
+        .arg(&out_bin)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    // Delete the entire source tree so the standalone binary cannot read any .rift file.
+    std::fs::remove_dir_all(&src_dir).unwrap();
+    assert!(!src_dir.exists());
+
+    // Run standalone binary directly with CLI args and record a trace.
+    let trace_file = dir.join("run.trace");
+    let run = Command::new(&out_bin)
+        .args(["alpha", "beta"])
+        .env("RIFT_RECORD", &trace_file)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "standalone binary failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(run.stdout).unwrap(),
+        "args=alpha,beta;abs=123\n"
+    );
+    assert!(trace_file.exists());
+
+    // Replay using RIFT_REPLAY (ignoring different CLI args).
+    let replay = Command::new(&out_bin)
+        .args(["ignored"])
+        .env("RIFT_REPLAY", &trace_file)
+        .output()
+        .unwrap();
+    assert!(
+        replay.status.success(),
+        "replay failed: {}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(replay.stdout).unwrap(),
+        "args=alpha,beta;abs=123\n"
+    );
+}
+
+#[test]
+fn build_deny_open_rejects_unproved_stop_site() {
+    let dir = common::TestDir::new("build-deny-open");
+    let src = dir.join("app.rift");
+    std::fs::write(
+        &src,
+        r#"module app
+
+function divide(a: I64, b: I64) -> I64
+{
+  return a / b
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(divide(10, 2)))
+}
+"#,
+    )
+    .unwrap();
+    let out_bin = dir.join("app");
+    let res = Command::new(rift_bin())
+        .args([
+            "build",
+            src.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+            "--deny-open",
+        ])
+        .output()
+        .unwrap();
+    assert!(!res.status.success());
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    assert!(stderr.contains("open stop site"), "{stderr}");
+    assert!(!out_bin.exists());
+}
+
+#[test]
+fn aot_c_compiles_numeric_list_and_extern_c_programs_to_tiny_native_binaries() {
+    let dir = common::TestDir::new("build-aot-c");
+    let src = dir.join("compute.rift");
+    std::fs::write(
+        &src,
+        r#"module compute
+
+extern "C" "libm" function sin(x: F64) -> F64
+effects { ffi }
+
+extern "C" "libc" "abs" function c_abs(x: I32) -> I32
+effects { ffi }
+
+function fib(n: I64) -> I64
+{
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function sum_squares(limit: I64) -> I64
+{
+  var xs: List<I64> = []
+  var i = 0
+  while i < limit {
+    xs = list_push<I64>(xs, i * i)
+    i = i + 1
+  }
+  var total = 0
+  var j = 0
+  while j < list_length<I64>(xs) {
+    total = total + xs[j]
+    j = j + 1
+  }
+  return total
+}
+
+function main() -> Unit
+effects { io, ffi }
+{
+  const f = fib(15)
+  const s = sum_squares(10)
+  const a = int_of_i32(c_abs(i32_wrap(-99)))
+  const trig = sin(0.0)
+  print("fib=" + text_of_int(f) + ";sum=" + text_of_int(s) + ";abs=" + text_of_int(a) + ";sin=" + text_of_f64_fixed(trig, 1))
+}
+"#,
+    )
+    .unwrap();
+
+    let out_bin = dir.join("compute_bin");
+    let out_c = dir.join("compute.c");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--aot-c",
+            src.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+            "--emit-c",
+            out_c.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "aot-c build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let c_text = std::fs::read_to_string(&out_c).unwrap();
+    assert!(c_text.contains("extern double sin(double);"), "{c_text}");
+    assert!(c_text.contains("extern int32_t abs(int32_t);"), "{c_text}");
+
+    // Tiny native binary (< 512 KB, unlike full bundled runtime).
+    let bin_size = std::fs::metadata(&out_bin).unwrap().len();
+    assert!(
+        bin_size < 512 * 1024,
+        "aot-c binary unexpectedly large: {bin_size} bytes"
+    );
+
+    // Output matches `rift run` identically.
+    let run_aot = Command::new(&out_bin).output().unwrap();
+    assert!(
+        run_aot.status.success(),
+        "aot binary failed: {}",
+        String::from_utf8_lossy(&run_aot.stderr)
+    );
+    let aot_out = String::from_utf8(run_aot.stdout).unwrap();
+    assert_eq!(aot_out, "fib=610;sum=285;abs=99;sin=0.0\n");
+
+    let run_jit = Command::new(rift_bin())
+        .args(["run", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run_jit.status.success());
+    assert_eq!(String::from_utf8(run_jit.stdout).unwrap(), aot_out);
+}

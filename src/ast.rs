@@ -79,9 +79,16 @@ pub enum DefKind {
     Law(Box<FnDef>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ExternC {
+    pub lib: Box<str>,
+    pub symbol: Box<str>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FnDef {
     pub is_extern: bool,
+    pub extern_c: Option<ExternC>,
     pub tparams: Vec<Ident>,
     pub params: Vec<(Ident, TypeExpr)>,
     pub ret: TypeExpr,

@@ -1175,6 +1175,8 @@ pub(crate) fn row(name: &str) -> Option<&'static Row> {
 pub(crate) enum Extern {
     /// It has effects: the host performs it.
     Effect,
+    /// A C FFI function (`extern "C"`): the host invokes it via `ffi_call` (or replays it).
+    Ffi,
     Builtin(Builtin),
     /// No implementation; calling it is an error.
     Missing,
@@ -1183,6 +1185,7 @@ pub(crate) enum Extern {
 pub(crate) fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
     let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match &ws.ifaces[func as usize] {
+        Some(Iface::Function(sig)) if sig.extern_c.is_some() => Extern::Ffi,
         Some(Iface::Function(sig)) if sig.effects.0 != 0 => Extern::Effect,
         Some(Iface::Function(_)) => Builtin::of(name).map_or(Extern::Missing, Extern::Builtin),
         _ => Extern::Missing,
@@ -1207,6 +1210,41 @@ pub(crate) fn call_extern(
     match kind {
         Extern::Builtin(b) => run_builtin(ws, b, args, types),
         Extern::Missing => Err(format!("the runtime has no function `{}`", name())),
+        Extern::Ffi => {
+            let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
+                return Err(format!("`{}` is not a function", name()));
+            };
+            let Some(ext) = &sig.extern_c else {
+                return Err(format!("`{}` is not an `extern \"C\"` function", name()));
+            };
+            let mut params = Vec::with_capacity(sig.params.len());
+            for (_, ty) in &sig.params {
+                let ct = crate::ffi::c_param_type(ty).ok_or_else(|| {
+                    format!(
+                        "`{}` has an unsupported `extern \"C\"` parameter type",
+                        name()
+                    )
+                })?;
+                params.push(ct);
+            }
+            let ret = crate::ffi::c_ret_type(&sig.ret).ok_or_else(|| {
+                format!("`{}` has an unsupported `extern \"C\"` return type", name())
+            })?;
+            let spec = crate::ffi::CallSpec {
+                lib: ext.lib.clone(),
+                symbol: ext.symbol.clone(),
+                params,
+                ret,
+            };
+            let eff_name = crate::ffi::effect_name(&ext.lib, &ext.symbol);
+            let v = host.ffi_call(&eff_name, &spec, args)?;
+            if !has_type(ws, &v, &sig.ret, 0) {
+                return Err(format!(
+                    "effect `{eff_name}` returned a value that does not have its return type"
+                ));
+            }
+            Ok(v)
+        }
         Extern::Effect => {
             let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
                 return Err(format!("`{}` is not a function", name()));

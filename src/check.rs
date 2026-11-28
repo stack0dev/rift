@@ -198,16 +198,18 @@ pub fn compatible(a: &Ty, b: &Ty) -> bool {
     }
 }
 
-pub const EFFECT_NAMES: [&str; 7] = ["io", "net", "fs", "clock", "random", "env", "process"];
+pub const EFFECT_NAMES: [&str; 8] = [
+    "io", "net", "fs", "clock", "random", "env", "process", "ffi",
+];
 
 /// A set of effects, one bit per entry in `EFFECT_NAMES`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Effects(pub u8);
+pub struct Effects(pub u16);
 
 impl Effects {
     /// Inside a function with spread parameters: whatever those parameters do. It never
     /// appears in a signature that callers see or in a written type.
-    pub const SPREAD: Effects = Effects(1 << 7);
+    pub const SPREAD: Effects = Effects(1 << 15);
 
     pub fn without_spread(self) -> Effects {
         Effects(self.0 & !Effects::SPREAD.0)
@@ -244,6 +246,9 @@ pub struct FnSig {
     /// Callers compile to a different instruction for an `extern` function, so
     /// changing this must re-check them.
     pub is_extern: bool,
+    /// Present for `extern "C"` foreign functions; `None` for prelude built-ins and
+    /// normal Rift functions.
+    pub extern_c: Option<crate::ast::ExternC>,
     /// The newer version of this function, when this is an old version.
     pub replaced_by: Option<SymbolId>,
 }
@@ -1127,7 +1132,7 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
         }
         DefKind::Function(f) => {
             r.check_name(&def.name, "function", false);
-            if f.is_extern && Some(scope.module) != env.prelude {
+            if f.is_extern && f.extern_c.is_none() && Some(scope.module) != env.prelude {
                 r.err(Diag::error(
                     "EXT001",
                     "only the prelude can declare `extern` functions",
@@ -1138,6 +1143,76 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
             let params = r.params(&f.params, &tps);
             let ret = r.resolve_type(&f.ret, &tps);
             let effects = r.resolve_effects(&f.effects, !f.effect_spreads.is_empty());
+            if f.extern_c.is_some() {
+                if !tps.is_empty() {
+                    r.err(Diag::error(
+                        "EXT002",
+                        "an `extern \"C\"` function cannot have type parameters",
+                        def.name.span,
+                    ));
+                }
+                let ffi_bit = Effects::from_name("ffi").expect("`ffi` is an effect");
+                if !effects.contains(ffi_bit) {
+                    r.err(Diag::error(
+                        "EXT002",
+                        "an `extern \"C\"` function must declare `effects { ffi }`",
+                        def.name.span,
+                    ));
+                }
+                let mut int_count = 0usize;
+                let mut float_count = 0usize;
+                for ((_, ty), (p_ident, _)) in params.iter().zip(&f.params) {
+                    if *ty == Ty::Error {
+                        continue;
+                    }
+                    match crate::ffi::c_param_type(ty) {
+                        Some(ct) => {
+                            if ct.is_float() {
+                                float_count += 1;
+                            } else {
+                                int_count += 1;
+                            }
+                        }
+                        None => {
+                            r.err(Diag::error(
+                                "EXT002",
+                                format!(
+                                    "parameter `{}` has an unsupported `extern \"C\"` type",
+                                    p_ident.text
+                                ),
+                                p_ident.span,
+                            ));
+                        }
+                    }
+                }
+                if int_count > crate::ffi::MAX_INT_ARGS {
+                    r.err(Diag::error(
+                        "EXT002",
+                        format!(
+                            "an `extern \"C\"` function can take at most {} integer/pointer parameters",
+                            crate::ffi::MAX_INT_ARGS
+                        ),
+                        def.name.span,
+                    ));
+                }
+                if float_count > crate::ffi::MAX_FLOAT_ARGS {
+                    r.err(Diag::error(
+                        "EXT002",
+                        format!(
+                            "an `extern \"C\"` function can take at most {} `F64` parameters",
+                            crate::ffi::MAX_FLOAT_ARGS
+                        ),
+                        def.name.span,
+                    ));
+                }
+                if ret != Ty::Error && crate::ffi::c_ret_type(&ret).is_none() {
+                    r.err(Diag::error(
+                        "EXT002",
+                        "unsupported `extern \"C\"` return type",
+                        f.ret.span,
+                    ));
+                }
+            }
             let replaced_by = f
                 .replaced_by
                 .as_ref()
@@ -1184,6 +1259,7 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                 effects,
                 spread,
                 is_extern: f.is_extern,
+                extern_c: f.extern_c.clone(),
                 replaced_by,
             })
         }
@@ -1196,6 +1272,7 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                 effects: Effects::default(),
                 spread: Vec::new(),
                 is_extern: false,
+                extern_c: None,
                 replaced_by: None,
             })
         }
@@ -1421,9 +1498,9 @@ struct BodyCk<'a> {
     fn_name: &'a str,
     text: &'a str,
     locals: Locals<'a>,
-    reported_effects: u8,
+    reported_effects: u16,
     /// Effects that calls in the body use.
-    used_effects: u8,
+    used_effects: u16,
     /// Lints, kept apart: they are reported only when the body has no errors.
     lints: Vec<Diag>,
     ann: Annotations,
@@ -1470,7 +1547,7 @@ struct LambdaFrame {
     effects: Effects,
     /// Enclosing locals the body reads, in first-read order.
     captures: Vec<Box<str>>,
-    reported_effects: u8,
+    reported_effects: u16,
     /// Reads of enclosing `var`s, which a function value cannot capture (`CLO001`).
     var_reads: Vec<(Box<str>, Span)>,
     /// The start of the enclosing statement that creates the value.
@@ -3129,7 +3206,7 @@ impl<'a> BodyCk<'a> {
             return Effects::default();
         };
         let open = Ty::Fn(Box::new(FnTy {
-            effects: Effects(u8::MAX),
+            effects: Effects(u16::MAX),
             ..(**ft).clone()
         }));
         let found = self.expr(arg, Some(&open));

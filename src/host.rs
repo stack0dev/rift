@@ -62,6 +62,20 @@ pub trait Host: Send {
     /// that message.
     fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String>;
 
+    /// Performs a C FFI call for `task`, recording it under `effect_name` if recording.
+    /// Defaults to `effect(task, effect_name, args)`, so `ReplayHost`, `Observer`, and
+    /// test hosts automatically match, replay, or refuse it without touching native code.
+    fn ffi_call(
+        &mut self,
+        task: &TaskId,
+        effect_name: &str,
+        spec: &crate::ffi::CallSpec,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let _ = spec;
+        self.effect(task, effect_name, args)
+    }
+
     /// Begins effect `name` of `task`: its result, or, for a slow effect that waits for
     /// the world, the part that waits (`Begun::Perform`), whose result goes to `end`.
     fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
@@ -1124,6 +1138,18 @@ impl<W: Write + Send> Host for LiveHost<W> {
 
     fn end(&mut self, task: &TaskId, name: &str, args: &[Value], result: &Result<Value, String>) {
         self.record(task, name, args, result);
+    }
+
+    fn ffi_call(
+        &mut self,
+        task: &TaskId,
+        effect_name: &str,
+        spec: &crate::ffi::CallSpec,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        let result = crate::ffi::call(spec, args);
+        self.record(task, effect_name, args, &result);
+        result
     }
 
     fn orders_channels(&self) -> bool {

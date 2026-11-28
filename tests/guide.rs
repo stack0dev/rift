@@ -147,8 +147,8 @@ fn the_guide_names_every_effect() {
         .copied()
         .collect::<Vec<_>>()
         .join(" ");
-    let sentence_end = text.find("process`.").map(|i| i + "process`.".len());
-    let sentence = &text[..sentence_end.expect("the effect list does not end with `process`.")];
+    let sentence_end = text.find("ffi`.").map(|i| i + "ffi`.".len());
+    let sentence = &text[..sentence_end.expect("the effect list does not end with `ffi`.")];
     let listed: BTreeSet<&str> = sentence.split('`').skip(1).step_by(2).collect();
     let expected: BTreeSet<&str> = rift::check::EFFECT_NAMES.into_iter().collect();
     assert_eq!(

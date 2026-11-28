@@ -84,6 +84,16 @@ Primary comparison — `group neutral` (24 tasks, 48 runs):
 - `group rift-favored` (11 tasks): Rift 8 / 11 (72.7%, 9.34/hr) vs. TypeScript
   10 / 11 (90.9%, 11.93/hr; 0.78×, `p = 0.6250`). `group rift-hindered` (1 task,
   `trace-calc-definitions`): both 1 / 1 (19.91 vs. 19.41/hr; 1.03×).
+- Targeted follow-up after commit `caa750b` (adding `match`/`?` unwrap hints to
+  `TYP005` on `Option`/`Result`, `list_set`/`Map`-key gotchas to
+  `docs/guide-brief.md`, and an MCP-tool reminder in `openai_agent.py`):
+  re-running the 7 previously failed `change-*` Rift tasks alone flipped **6 / 7
+  to pass** (85.7%), including **4 / 4 (100%)** of the failed `neutral`
+  `change-*` tasks (`change-cost-breakdown`, `change-fx-rate-by-day`,
+  `change-library-fine-cap`, `change-vote-ranking`), plus `change-config-result`
+  and `change-ticket-status`; only `change-seat-id` timed out. (Reported
+  separately from the single-pass 36-task run above; a fresh paired 36-task
+  re-run is needed before combining pass rates.)
 - Caveats: `n = 1` run per task lacks statistical power for small pass-rate
   differences (5 runs per task are needed to reach ~25-point resolution on
   `neutral`); Rift had MCP tools attached while TypeScript used plain file and
