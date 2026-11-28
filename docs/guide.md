@@ -51,16 +51,19 @@ Print it with `rift guide`. It always matches the installed compiler.
   Pass `--dry-run` to preview without changing files, or `--json` for JSON output.
 - `rift skill` prints a version-matched `SKILL.md` for coding agents; `rift skill --install [DIR]`
   writes it to `DIR/.agents/skills/rift/SKILL.md`.
-- `rift pkg <init|add|sync|audit|upgrade|gc>` manages content-addressed packages pinned in
+- `rift pkg <init|add|remove|list|sync|audit|upgrade|update|gc>` manages content-addressed packages pinned in
   `rift.json` and `rift.lock` under `.rift/store/<sha256>/`. `rift pkg add <name> <source> [dir] [--rev REF]`
   accepts local directories, Git repositories (`git+<url>[#<ref>]` or `--rev`), and direct
   `.rift` / `.tar.gz` URLs (`https://...`), pinning the exact Git commit SHA (`rev`) and
-  canonical SHA-256 content hash. Zero code runs at install time (`core.hooksPath=/dev/null`,
-  symlinks/traversal rejected); every package's authority (effects and `extern "C"` bindings)
-  is derived directly from its signatures, and `rift pkg upgrade` refuses authority escalation
-  unless `--allow-new-authority` is passed. The project daemon (`rift mcp`) automatically loads
-  locked packages read-only, reloads when `rift.lock` changes, refuses `rift_edit` changes to
-  locked packages, and reports them under `packages` in `rift_status`.
+  canonical SHA-256 content hash. `rift pkg list [dir] [--json]` lists declared and locked
+  packages with their hashes, store presence, and authority; `rift pkg remove <name> [dir] [--gc]`
+  removes a dependency from `rift.json` and `rift.lock` (and prunes `.rift/store/` with `--gc`).
+  Zero code runs at install time (`core.hooksPath=/dev/null`, symlinks/traversal rejected); every
+  package's authority (effects and `extern "C"` bindings) is derived directly from its signatures,
+  and `rift pkg upgrade` (or `update`, supporting `--dry-run` and `--json`) refuses authority
+  escalation unless `--allow-new-authority` is passed. The project daemon (`rift mcp`)
+  automatically loads locked packages read-only, reloads when `rift.lock` changes, refuses
+  `rift_edit` changes to locked packages, and reports them under `packages` in `rift_status`.
 - `rift guide` prints this guide. Pass `--brief` for a compact quick-reference (~2.5k tokens).
 
 ## Agent tools

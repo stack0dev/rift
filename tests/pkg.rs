@@ -570,3 +570,168 @@ function bump(n: I64) -> I64
     assert_eq!(lock_v3.packages[0].effects, vec!["ffi".to_string()]);
     assert_eq!(lock_v3.packages[0].extern_c, vec!["libm:cos".to_string()]);
 }
+
+#[test]
+fn pkg_list_remove_update_and_dry_run_lifecycle() {
+    let dir = common::TestDir::new("pkg-list-rm");
+    let lib_dir = dir.join("util");
+    let app_dir = dir.join("app");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+
+    std::fs::write(
+        lib_dir.join("util.rift"),
+        r#"module util
+
+function inc(x: I64) -> I64 {
+  return x + 1
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        app_dir.join("main.rift"),
+        r#"module main
+import util
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(util.inc(9)))
+}
+"#,
+    )
+    .unwrap();
+
+    assert!(
+        Command::new(rift_bin())
+            .args(["pkg", "add", "util", "../util", app_dir.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    // 1. `rift pkg list` (text + --json) shows locked package, store presence, and pure authority.
+    let list_txt = Command::new(rift_bin())
+        .args(["pkg", "list", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(list_txt.status.success());
+    let txt = String::from_utf8(list_txt.stdout).unwrap();
+    assert!(txt.contains("util: ../util"), "{txt}");
+    assert!(txt.contains("[pure]"), "{txt}");
+
+    let list_json = Command::new(rift_bin())
+        .args(["pkg", "list", app_dir.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(list_json.status.success());
+    let js = String::from_utf8(list_json.stdout).unwrap();
+    assert!(js.contains("\"name\":\"util\""), "{js}");
+    assert!(js.contains("\"stored\":true"), "{js}");
+
+    let lock_v1 = rift::pkg::read_lockfile(&app_dir).unwrap();
+    let hex_v1 = lock_v1.packages[0]
+        .hash
+        .strip_prefix("sha256:")
+        .unwrap()
+        .to_string();
+
+    // 2. Edit dependency and preview with `rift pkg update --dry-run --json`: MUST NOT modify lockfile!
+    std::fs::write(
+        lib_dir.join("util.rift"),
+        r#"module util
+
+function inc(x: I64) -> I64 {
+  return x + 10
+}
+"#,
+    )
+    .unwrap();
+    let dry = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "update",
+            "util",
+            app_dir.to_str().unwrap(),
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_out = String::from_utf8(dry.stdout).unwrap();
+    assert!(dry_out.contains("\"dry_run\":true"), "{dry_out}");
+    assert!(dry_out.contains("\"committed\":false"), "{dry_out}");
+    assert!(dry_out.contains("\"changed\":true"), "{dry_out}");
+    assert_eq!(
+        rift::pkg::read_lockfile(&app_dir).unwrap().packages[0].hash,
+        lock_v1.packages[0].hash
+    );
+
+    // 3. Apply via `rift pkg update` (alias of `upgrade`).
+    let upd = Command::new(rift_bin())
+        .args(["pkg", "update", "util", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        upd.status.success(),
+        "{}",
+        String::from_utf8_lossy(&upd.stderr)
+    );
+    let lock_v2 = rift::pkg::read_lockfile(&app_dir).unwrap();
+    assert_ne!(lock_v2.packages[0].hash, lock_v1.packages[0].hash);
+    let hex_v2 = lock_v2.packages[0]
+        .hash
+        .strip_prefix("sha256:")
+        .unwrap()
+        .to_string();
+
+    // 4. `rift pkg remove util --gc` removes from rift.json & rift.lock and prunes both store entries.
+    let rm = Command::new(rift_bin())
+        .args(["pkg", "remove", "util", app_dir.to_str().unwrap(), "--gc"])
+        .output()
+        .unwrap();
+    assert!(
+        rm.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rm.stderr)
+    );
+    let rm_out = String::from_utf8(rm.stdout).unwrap();
+    assert!(rm_out.contains("removed `util`"), "{rm_out}");
+    assert!(rm_out.contains("pruned 2"), "{rm_out}");
+    assert!(
+        rift::pkg::read_manifest(&app_dir)
+            .unwrap()
+            .dependencies
+            .is_empty()
+    );
+    assert!(
+        rift::pkg::read_lockfile(&app_dir)
+            .unwrap()
+            .packages
+            .is_empty()
+    );
+    assert!(!app_dir.join(".rift").join("store").join(&hex_v1).exists());
+    assert!(!app_dir.join(".rift").join("store").join(&hex_v2).exists());
+
+    // 5. Removing again fails cleanly, and `rift pkg list` reports empty.
+    let rm_again = Command::new(rift_bin())
+        .args(["pkg", "remove", "util", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!rm_again.status.success());
+    let list_empty = Command::new(rift_bin())
+        .args(["pkg", "list", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(list_empty.status.success());
+    assert_eq!(
+        String::from_utf8(list_empty.stdout).unwrap().trim(),
+        "no packages"
+    );
+}

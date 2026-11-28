@@ -136,13 +136,16 @@ Commands:
       --install       Write it to DIR/.agents/skills/rift/SKILL.md (default: .)
   pkg <subcommand>    Manage content-addressed packages (rift.json / rift.lock)
       init [DIR]      Create rift.json (--name NAME)
-      add NAME PATH [DIR]
-                      Pin a path dependency into .rift/store/ and rift.lock
+      add NAME SOURCE [DIR] [--rev REF]
+                      Pin a local path, git+URL, or .rift/.tar.gz URL into .rift/store/ and rift.lock
+      remove NAME [DIR] [--gc]
+                      Remove a dependency from rift.json and rift.lock (with --gc, prune store)
+      list [DIR]      List declared and locked packages with hashes and authority (--json)
       sync [DIR]      Verify and populate .rift/store/ from rift.lock
       audit [DIR]     Print signature-derived authority (effects, extern \"C\")
-      upgrade [NAME] [DIR]
+      upgrade|update [NAME] [DIR]
                       Upgrade dependencies; blocks new authority unless
-                      --allow-new-authority is passed (--json supported)
+                      --allow-new-authority is passed (--dry-run and --json supported)
       gc [DIR]        Remove unreferenced entries from .rift/store/
   guide               Print the agent guide for this version
       --brief         Print the compact quick-reference guide (~2.5k tokens)
@@ -1506,7 +1509,10 @@ fn cmd_skill(raw: &[String]) -> Result<ExitCode, String> {
 
 fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
     let Some(sub) = raw.first().map(String::as_str) else {
-        return Err("`pkg` needs a subcommand: init, add, sync, audit, upgrade, or gc".into());
+        return Err(
+            "`pkg` needs a subcommand: init, add, remove, list, sync, audit, upgrade/update, or gc"
+                .into(),
+        );
     };
     if sub == "--help" || sub == "-h" || sub == "help" {
         return print_text(USAGE);
@@ -1556,6 +1562,95 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
                 locked.hash,
                 locked.files
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        "remove" | "rm" => {
+            let Some(args) = parse_args(rest, &[], &["gc"], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            if args.positional.is_empty() {
+                return Err("`pkg remove` requires `<name> [dir] [--gc]`".into());
+            }
+            let name = &args.positional[0];
+            let dir = Path::new(args.positional.get(1).map_or(".", String::as_str));
+            let rep = rift::pkg::remove(dir, name, args.has("gc"))?;
+            if args.has("gc") {
+                say!(
+                    "removed `{}` (pruned {} unreferenced store entry(ies))",
+                    rep.name,
+                    rep.gc_removed.len()
+                );
+            } else {
+                say!("removed `{}`", rep.name);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "list" | "ls" => {
+            let Some(args) = parse_args(rest, &[], &["json"], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            let dir = project_dir(&args);
+            let rows = rift::pkg::list(dir)?;
+            if args.has("json") {
+                let items = rows
+                    .into_iter()
+                    .map(|p| {
+                        let mut fields = vec![
+                            ("name".into(), json::Json::Str(p.name)),
+                            ("source".into(), json::Json::Str(p.source)),
+                        ];
+                        if let Some(r) = p.rev {
+                            fields.push(("rev".into(), json::Json::Str(r)));
+                        }
+                        if let Some(h) = p.hash {
+                            fields.push(("hash".into(), json::Json::Str(h)));
+                        }
+                        fields.push(("files".into(), json::Json::Num(p.files.to_string())));
+                        fields.push(("stored".into(), json::Json::Bool(p.stored)));
+                        fields.push((
+                            "effects".into(),
+                            json::Json::Array(p.effects.into_iter().map(json::Json::Str).collect()),
+                        ));
+                        fields.push((
+                            "extern_c".into(),
+                            json::Json::Array(
+                                p.extern_c.into_iter().map(json::Json::Str).collect(),
+                            ),
+                        ));
+                        json::Json::Object(fields)
+                    })
+                    .collect();
+                say!(
+                    "{}",
+                    json::Json::Object(vec![("packages".into(), json::Json::Array(items))])
+                );
+            } else if rows.is_empty() {
+                say!("no packages");
+            } else {
+                for p in rows {
+                    let effs = if p.effects.is_empty() {
+                        "pure".to_string()
+                    } else {
+                        p.effects.join(", ")
+                    };
+                    let state = match (&p.hash, p.stored) {
+                        (Some(h), true) => format!("{h} ({} file(s))", p.files),
+                        (Some(h), false) => format!("{h} (missing from store)"),
+                        (None, _) => "unlocked".to_string(),
+                    };
+                    let rev_note = p
+                        .rev
+                        .as_deref()
+                        .map(|r| format!(" @{}", &r[..r.len().min(12)]))
+                        .unwrap_or_default();
+                    let ext = if p.extern_c.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" | extern \"C\": {}", p.extern_c.join(", "))
+                    };
+                    say!("{}: {}{rev_note} — {state} [{effs}]{ext}", p.name, p.source);
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         "sync" => {
@@ -1625,11 +1720,17 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        "upgrade" => {
-            let Some(args) = parse_args(rest, &["dir"], &["allow-new-authority", "json"], false)?
+        "upgrade" | "update" => {
+            let Some(args) = parse_args(
+                rest,
+                &["dir"],
+                &["allow-new-authority", "dry-run", "json"],
+                false,
+            )?
             else {
                 return Ok(ExitCode::SUCCESS);
             };
+            let dry_run = args.has("dry-run");
             let (only_name, dir) = match (args.value("dir"), args.positional.as_slice()) {
                 (Some(d), []) => (None, Path::new(d)),
                 (Some(d), [name, ..]) => (Some(name.as_str()), Path::new(d)),
@@ -1644,7 +1745,13 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
                 }
                 (None, [name, d, ..]) => (Some(name.as_str()), Path::new(d)),
             };
-            let report = rift::pkg::upgrade(dir, only_name, args.has("allow-new-authority"))?;
+            let report = rift::pkg::upgrade_with_options(
+                dir,
+                only_name,
+                args.has("allow-new-authority"),
+                dry_run,
+            )?;
+            let any_blocked = report.entries.iter().any(|e| e.blocked);
             if args.has("json") {
                 let items = report
                     .entries
@@ -1707,6 +1814,7 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
                     "{}",
                     json::Json::Object(vec![
                         ("committed".into(), json::Json::Bool(report.committed)),
+                        ("dry_run".into(), json::Json::Bool(dry_run)),
                         ("packages".into(), json::Json::Array(items)),
                     ])
                 );
@@ -1716,7 +1824,13 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
                         say!("{}: unchanged ({})", e.name, e.new_hash);
                         continue;
                     }
-                    let status = if e.blocked { "BLOCKED" } else { "upgraded" };
+                    let status = if e.blocked {
+                        "BLOCKED"
+                    } else if dry_run {
+                        "would upgrade"
+                    } else {
+                        "upgraded"
+                    };
                     say!("{}: {status} {} -> {}", e.name, e.old_hash, e.new_hash);
                     if !e.diff.added_effects.is_empty() {
                         say!("  + effects: {}", e.diff.added_effects.join(", "));
@@ -1731,16 +1845,16 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
                         say!("  - extern \"C\": {}", e.diff.removed_extern_c.join(", "));
                     }
                 }
-                if !report.committed {
+                if any_blocked {
                     report!(
                         "rift: upgrade blocked by new package authority; re-run with --allow-new-authority to accept"
                     );
                 }
             }
-            Ok(if report.committed {
-                ExitCode::SUCCESS
-            } else {
+            Ok(if any_blocked {
                 ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
             })
         }
         "gc" => {
@@ -1753,7 +1867,7 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         other => Err(format!(
-            "unknown `pkg` subcommand `{other}` (expected init, add, sync, audit, upgrade, or gc)"
+            "unknown `pkg` subcommand `{other}` (expected init, add, remove, list, sync, audit, upgrade/update, or gc)"
         )),
     }
 }

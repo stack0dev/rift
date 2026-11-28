@@ -154,6 +154,25 @@ pub struct UpgradeReport {
     pub committed: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageListing {
+    pub name: String,
+    pub source: String,
+    pub rev: Option<String>,
+    pub hash: Option<String>,
+    pub files: usize,
+    pub stored: bool,
+    pub effects: Vec<String>,
+    pub extern_c: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoveReport {
+    pub name: String,
+    pub removed_hash: Option<String>,
+    pub gc_removed: Vec<String>,
+}
+
 /// Pure-Rust SHA-256 (FIPS 180-4) so Rift keeps its single-dependency (`libc`) rule.
 pub fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
@@ -1074,6 +1093,17 @@ pub fn upgrade(
     only_name: Option<&str>,
     allow_new_authority: bool,
 ) -> Result<UpgradeReport, String> {
+    upgrade_with_options(project_dir, only_name, allow_new_authority, false)
+}
+
+/// Like [`upgrade`], with optional `dry_run` preview (computes hashes and authority diffs
+/// without modifying `.rift/store/` or `rift.lock`).
+pub fn upgrade_with_options(
+    project_dir: &Path,
+    only_name: Option<&str>,
+    allow_new_authority: bool,
+    dry_run: bool,
+) -> Result<UpgradeReport, String> {
     let manifest = read_manifest(project_dir)?;
     let mut lock = if project_dir.join(LOCK_FILE).exists() {
         read_lockfile(project_dir)?
@@ -1142,7 +1172,7 @@ pub fn upgrade(
         return Err(format!("no dependency named `{want}` in `{MANIFEST_FILE}`"));
     }
 
-    if any_blocked {
+    if any_blocked || dry_run {
         return Ok(UpgradeReport {
             entries,
             committed: false,
@@ -1158,6 +1188,103 @@ pub fn upgrade(
     Ok(UpgradeReport {
         entries,
         committed: true,
+    })
+}
+
+/// Lists all declared and/or locked packages in `project_dir` along with their pinned
+/// hashes, store presence, and signature-derived authority.
+pub fn list(project_dir: &Path) -> Result<Vec<PackageListing>, String> {
+    let manifest = if project_dir.join(MANIFEST_FILE).exists() {
+        Some(read_manifest(project_dir)?)
+    } else {
+        None
+    };
+    let lock = if project_dir.join(LOCK_FILE).exists() {
+        Some(read_lockfile(project_dir)?)
+    } else {
+        None
+    };
+
+    let mut locked_by_name: BTreeMap<String, LockedPackage> = BTreeMap::new();
+    if let Some(l) = lock {
+        for p in l.packages {
+            locked_by_name.insert(p.name.clone(), p);
+        }
+    }
+
+    let mut names: BTreeSet<String> = locked_by_name.keys().cloned().collect();
+    if let Some(m) = &manifest {
+        names.extend(m.dependencies.keys().cloned());
+    }
+
+    let mut out = Vec::with_capacity(names.len());
+    for name in names {
+        if let Some(p) = locked_by_name.get(&name) {
+            let stored = hex_of_hash(&p.hash)
+                .map(|hex| store_root(project_dir).join(hex).is_dir())
+                .unwrap_or(false);
+            out.push(PackageListing {
+                name,
+                source: p.source.clone(),
+                rev: p.rev.clone(),
+                hash: Some(p.hash.clone()),
+                files: p.files,
+                stored,
+                effects: p.effects.clone(),
+                extern_c: p.extern_c.clone(),
+            });
+        } else if let Some(src) = manifest.as_ref().and_then(|m| m.dependencies.get(&name)) {
+            out.push(PackageListing {
+                name,
+                source: src.canonical_source(),
+                rev: None,
+                hash: None,
+                files: 0,
+                stored: false,
+                effects: Vec::new(),
+                extern_c: Vec::new(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Removes dependency `name` from `rift.json` and `rift.lock`, optionally running [`gc`]
+/// to prune unreferenced `.rift/store/` entries immediately.
+pub fn remove(project_dir: &Path, name: &str, run_gc: bool) -> Result<RemoveReport, String> {
+    let manifest_path = project_dir.join(MANIFEST_FILE);
+    let lock_path = project_dir.join(LOCK_FILE);
+
+    let mut found = false;
+    if manifest_path.exists() {
+        let mut m = read_manifest(project_dir)?;
+        if m.dependencies.remove(name).is_some() {
+            found = true;
+            write_manifest(project_dir, &m)?;
+        }
+    }
+
+    let mut removed_hash = None;
+    if lock_path.exists() {
+        let mut lock = read_lockfile(project_dir)?;
+        if let Some(pos) = lock.packages.iter().position(|p| p.name == name) {
+            removed_hash = Some(lock.packages.remove(pos).hash);
+            found = true;
+            write_lockfile(project_dir, &lock)?;
+        }
+    }
+
+    if !found {
+        return Err(format!(
+            "no dependency named `{name}` in `{MANIFEST_FILE}` or `{LOCK_FILE}`"
+        ));
+    }
+
+    let gc_removed = if run_gc { gc(project_dir)? } else { Vec::new() };
+    Ok(RemoveReport {
+        name: name.to_string(),
+        removed_hash,
+        gc_removed,
     })
 }
 
