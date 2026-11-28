@@ -91,6 +91,7 @@ Commands:
       --deny-open     Refuse to build if any open stop site remains
       --aot-c         Compile reachable TIR to standalone C99 via `cc -O3`
       --emit-c FILE   Write generated C99 source to FILE
+      --wasm          Compile reachable TIR directly to a standalone `.wasm` binary (no external toolchain)
   trace [PATH...] --replay FILE
                       Replay a trace and print what each task did, one event
                       per line: effects, channel operations with their values,
@@ -1774,7 +1775,7 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
         &["threads", "out", "entry", "emit-c"],
-        &["deny-open", "aot-c"],
+        &["deny-open", "aot-c", "wasm"],
         false,
     )?
     else {
@@ -1782,7 +1783,11 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
     };
     let out_path = args.value("out").map(PathBuf::from);
     let emit_c_path = args.value("emit-c").map(PathBuf::from);
+    let use_wasm = args.has("wasm");
     let use_aot_c = args.has("aot-c") || emit_c_path.is_some();
+    if use_wasm && use_aot_c {
+        return Err("`build`: `--wasm` cannot be combined with `--aot-c` or `--emit-c`".into());
+    }
     if out_path.is_none() && emit_c_path.is_none() {
         return Err("`build` requires `--out FILE` (or `-o FILE`) or `--emit-c FILE`".into());
     }
@@ -1820,6 +1825,50 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
             ));
         }
     }
+    if use_wasm {
+        ws.prove_stops();
+        let (roots, start_entry, label) = if let Some(req) = args.value("entry") {
+            let (m, n) = req
+                .split_once('.')
+                .ok_or_else(|| format!("--entry `{req}` must be `module.function`"))?;
+            let sym = ws
+                .lookup(m, n)
+                .ok_or_else(|| format!("there is no function `{req}`"))?;
+            (vec![sym], Some(sym), ws.qualified_name(sym))
+        } else if let Ok(entry) = vm::find_entry(&ws, None) {
+            (vec![entry], Some(entry), ws.qualified_name(entry))
+        } else {
+            let mut all = Vec::new();
+            for (id, iface) in ws.ifaces.iter().enumerate() {
+                if let (Some(h), Some(rift::check::Iface::Function(sig))) = (&ws.headers[id], iface)
+                    && Some(h.module) != ws.prelude
+                    && sig.tparams.is_empty()
+                    && sig.extern_c.is_none()
+                {
+                    all.push(id as rift::check::SymbolId);
+                }
+            }
+            let lbl = format!("{} exported function(s)", all.len());
+            (all, None, lbl)
+        };
+        let wasm_bytes = rift::aot_wasm::emit_wasm_roots(&ws, &roots, start_entry)?;
+        let wasm_path = out_path.expect("checked above");
+        if let Some(parent) = wasm_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&wasm_path, &wasm_bytes)
+            .map_err(|e| format!("cannot write {}: {e}", wasm_path.display()))?;
+        say!(
+            "built {} (wasm, {} bytes, {label})",
+            wasm_path.display(),
+            wasm_bytes.len()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let entry = vm::find_entry(&ws, args.value("entry"))?;
     let entry_name = ws.qualified_name(entry);
 

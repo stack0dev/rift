@@ -567,3 +567,167 @@ effects { io }
     assert_eq!(aot_out, String::from_utf8(run_jit.stdout).unwrap());
     assert!(aot_out.starts_with("match:err-ok:{"), "{aot_out}");
 }
+
+#[test]
+fn wasm_emits_valid_binary_and_executes_pure_exports_and_wasi_in_node() {
+    let dir = common::TestDir::new("build-wasm");
+
+    // 1. Pure library compiled with `--wasm`: ZERO host imports, callable directly from JS!
+    let lib_src = dir.join("math.rift");
+    std::fs::write(
+        &lib_src,
+        r#"module math
+
+function fib(n: I64) -> I64 {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function sum_squares(limit: I64) -> I64 {
+  var xs: List<I64> = []
+  var i = 0
+  while i < limit {
+    xs = list_push<I64>(xs, i * i)
+    i = i + 1
+  }
+  var total = 0
+  for x in xs {
+    total = total + x
+  }
+  return total
+}
+"#,
+    )
+    .unwrap();
+    let lib_wasm = dir.join("math.wasm");
+    let build_lib = Command::new(rift_bin())
+        .args([
+            "build",
+            "--wasm",
+            lib_src.to_str().unwrap(),
+            "--entry",
+            "math.sum_squares",
+            "-o",
+            lib_wasm.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build_lib.status.success(),
+        "wasm lib build failed: {}",
+        String::from_utf8_lossy(&build_lib.stderr)
+    );
+    let wasm_bytes = std::fs::read(&lib_wasm).unwrap();
+    assert_eq!(&wasm_bytes[0..8], b"\0asm\x01\x00\x00\x00");
+
+    // 2. Full WASI program with records, unions, lists, floats, and `print(...)`.
+    let app_src = dir.join("app.rift");
+    std::fs::write(
+        &app_src,
+        r#"module app
+
+type Point = record {
+  x: F64
+  y: F64
+}
+
+type Tree = union {
+  Leaf
+  Node(Tree, Tree)
+}
+
+function make_tree(d: I64) -> Tree {
+  if d == 0 {
+    return Tree.Leaf
+  }
+  return Tree.Node(make_tree(d - 1), make_tree(d - 1))
+}
+
+function count_tree(t: Tree) -> I64 {
+  match t {
+    Tree.Leaf => return 1
+    Tree.Node(l, r) => return 1 + count_tree(l) + count_tree(r)
+  }
+}
+
+function fib(n: I64) -> I64 {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function main() -> Unit
+effects { io }
+{
+  var pts = [Point { x: 1.5, y: 2.5 }]
+  pts = list_update<Point>(pts, 0, fn(p: Point) -> Point {
+    return Point { ..p, x: p.x + 10.0 }
+  })
+  var flags: List<Bool> = [false, true, false]
+  flags = list_set<Bool>(flags, 2, true)
+  const total = count_tree(make_tree(6))
+  print("fib=" + text_of_int(fib(15)) + ",tree=" + text_of_int(total) + ",x=" + text_of_f64_fixed(pts[0].x, 2) + ",ok=" + (if flags[2] { "yes" } else { "no" }))
+}
+"#,
+    )
+    .unwrap();
+    let app_wasm = dir.join("app.wasm");
+    let build_app = Command::new(rift_bin())
+        .args([
+            "build",
+            "--wasm",
+            app_src.to_str().unwrap(),
+            "-o",
+            app_wasm.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build_app.status.success(),
+        "wasm app build failed: {}",
+        String::from_utf8_lossy(&build_app.stderr)
+    );
+
+    // If Node.js is available, instantiate and execute BOTH `.wasm` modules for real!
+    if Command::new("node")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let js = format!(
+            r#"
+const fs = require('fs');
+const {{ WASI }} = require('node:wasi');
+(async () => {{
+  const libMod = await WebAssembly.instantiate(fs.readFileSync({:?}));
+  const sum = libMod.instance.exports.sum_squares(10n);
+  if (sum !== 285n) throw new Error('expected 285, got ' + sum);
+
+  const wasi = new WASI({{ version: 'preview1' }});
+  const appMod = await WebAssembly.instantiate(fs.readFileSync({:?}), wasi.getImportObject());
+  if (appMod.instance.exports.fib(15n) !== 610n) throw new Error('bad fib');
+  wasi.start(appMod.instance);
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"#,
+            lib_wasm.to_str().unwrap(),
+            app_wasm.to_str().unwrap()
+        );
+        let run_node = Command::new("node").args(["-e", &js]).output().unwrap();
+        assert!(
+            run_node.status.success(),
+            "node wasm execution failed: {}",
+            String::from_utf8_lossy(&run_node.stderr)
+        );
+        let node_out = String::from_utf8(run_node.stdout).unwrap();
+        let run_jit = Command::new(rift_bin())
+            .args(["run", app_src.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(run_jit.status.success());
+        assert_eq!(node_out, String::from_utf8(run_jit.stdout).unwrap());
+        assert_eq!(node_out, "fib=610,tree=127,x=11.50,ok=yes\n");
+    }
+}

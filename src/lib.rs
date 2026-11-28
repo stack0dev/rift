@@ -6,6 +6,7 @@
 //! `store::Workspace` keeps the results and re-checks only what an edit can affect.
 
 pub mod aot_c;
+pub mod aot_wasm;
 pub mod ast;
 pub mod bench;
 pub mod blocking;
