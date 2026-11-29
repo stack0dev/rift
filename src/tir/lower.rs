@@ -78,9 +78,15 @@ pub fn lower_body(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
     l.lambdas = (0..l.order.len()).map(|_| None).collect();
     let ret = l.kind_of_type(&sig.ret);
     let params = l.params(sig);
+    l.inout_params = sig.inout.clone();
     l.body(body, ret, law);
     let lambdas = l.made_lambdas(0);
-    let mut func = l.finish_func(params, ret, ws.qualified_name(id).into());
+    let func_ret = if sig.inout.is_empty() {
+        ret
+    } else {
+        Kind::Value
+    };
+    let mut func = l.finish_func(params, func_ret, ws.qualified_name(id).into());
     for mut lambda in lambdas {
         lambda.callees = func.callees.clone();
         lambda.externs = func.externs.clone();
@@ -449,7 +455,8 @@ impl Selects {
                 | Stmt::Break { .. }
                 | Stmt::Continue { .. }
                 | Stmt::Return { .. }
-                | Stmt::Expr { .. } => {}
+                | Stmt::Expr { .. }
+                | Stmt::Consume { .. } => {}
             }
         }
         let mut all = Vec::new();
@@ -690,8 +697,10 @@ struct Lowerer<'a> {
     /// The variables in scope, innermost last.
     vars: Vec<Var>,
     loops: Vec<Loop>,
-    /// Where `return` goes when there are `ensures` checks.
+    /// Where `return` goes when there are `ensures` checks or `inout` parameters.
     epilogue: Option<Join>,
+    /// Parameter positions declared `inout` on the function being lowered.
+    inout_params: Vec<u16>,
     callees: Vec<Callee>,
     /// The symbols in `callees`, so that adding one does not search the list.
     callee_symbols: HashSet<SymbolId>,
@@ -780,6 +789,7 @@ impl<'a> Lowerer<'a> {
             vars: Vec::new(),
             loops: Vec::new(),
             epilogue: None,
+            inout_params: Vec::new(),
             callees: Vec::new(),
             callee_symbols: HashSet::new(),
             externs: Vec::new(),
@@ -1479,7 +1489,7 @@ impl<'a> Lowerer<'a> {
                 self.contract(r, "requires", false);
             }
         }
-        if !self.f.ensures.is_empty() {
+        if !self.f.ensures.is_empty() || !self.inout_params.is_empty() {
             self.epilogue = Some(Join {
                 vars: self.vars.len(),
                 extra: vec![ret],
@@ -1501,15 +1511,33 @@ impl<'a> Lowerer<'a> {
             if self.cur.is_none() {
                 return;
             }
-            self.vars.push(Var {
-                name: "result".into(),
-                kind: ret,
-                value: result[0],
-            });
-            for &e in &self.f.ensures {
-                self.contract(e, "ensures", false);
+            if !self.f.ensures.is_empty() {
+                self.vars.push(Var {
+                    name: "result".into(),
+                    kind: ret,
+                    value: result[0],
+                });
+                for &e in &self.f.ensures {
+                    self.contract(e, "ensures", false);
+                }
             }
-            self.end(End::Return(result[0]));
+            if self.inout_params.is_empty() {
+                self.end(End::Return(result[0]));
+            } else {
+                let end = Span::new(
+                    body.span.end.saturating_sub(1) as usize,
+                    body.span.end as usize,
+                );
+                let mut vals = Vec::with_capacity(1 + self.inout_params.len());
+                vals.push(self.boxed(result[0], end));
+                let inout_params = self.inout_params.clone();
+                for pidx in inout_params {
+                    let v = self.vars[pidx as usize].value;
+                    vals.push(self.boxed(v, end));
+                }
+                let rec = self.value(Op::MakeRecord { fields: vals }, Kind::Value, end);
+                self.end(End::Return(rec));
+            }
         }
     }
 
@@ -1681,6 +1709,7 @@ impl<'a> Lowerer<'a> {
                     l.cur.is_some().then(Vec::new)
                 });
             }
+            Stmt::Consume { .. } => {}
         }
     }
 
@@ -2101,7 +2130,8 @@ impl<'a> Lowerer<'a> {
                 Stmt::Break { .. }
                 | Stmt::Continue { .. }
                 | Stmt::Return { .. }
-                | Stmt::Expr { .. } => {}
+                | Stmt::Expr { .. }
+                | Stmt::Consume { .. } => {}
             }
         }
         let mut out = BTreeSet::new();
@@ -2113,6 +2143,23 @@ impl<'a> Lowerer<'a> {
         for &(span, b) in &self.value_blocks {
             if within(span) {
                 scan_block(self, b, &mut Vec::new(), &mut out);
+            }
+        }
+        // Any `inout` argument of a call inside the loop body mutates that outer local.
+        for e in &self.f.exprs {
+            if within(e.span)
+                && let ExprKind::Call {
+                    args, inout_args, ..
+                } = &e.kind
+            {
+                for &idx in inout_args {
+                    if let Some(&arg_id) = args.get(idx as usize)
+                        && let ExprKind::Name(n) = &self.f.exprs[arg_id.0 as usize].kind
+                        && let Some(i) = self.lookup(&n.text)
+                    {
+                        out.insert(i);
+                    }
+                }
             }
         }
         out.into_iter().collect()
@@ -2725,6 +2772,61 @@ impl<'a> Lowerer<'a> {
                 borrows: Borrows::NONE,
                 proved: false,
             };
+            if !sig.inout.is_empty() {
+                let rec = self.value(op, Kind::Value, span);
+                let inout = sig.inout.clone();
+                for (j, pidx) in inout.into_iter().enumerate() {
+                    if let ExprKind::Name(n) = &self.ex(args[pidx as usize]).kind
+                        && let Some(vi) = self.lookup(&n.text)
+                    {
+                        let var_kind = self.vars[vi].kind;
+                        let field_idx = (1 + j) as u16;
+                        let updated = if var_kind == Kind::Unit {
+                            self.value(Op::Const(Const::Unit), Kind::Unit, span)
+                        } else if var_kind == Kind::Value {
+                            self.value(
+                                Op::Field {
+                                    record: rec,
+                                    index: field_idx,
+                                },
+                                Kind::Value,
+                                span,
+                            )
+                        } else {
+                            self.value(
+                                Op::FieldNumber {
+                                    record: rec,
+                                    index: field_idx,
+                                },
+                                var_kind,
+                                span,
+                            )
+                        };
+                        self.vars[vi].value = updated;
+                    }
+                }
+                return if kind == Kind::Unit {
+                    self.value(Op::Const(Const::Unit), Kind::Unit, span)
+                } else if kind == Kind::Value {
+                    self.value(
+                        Op::Field {
+                            record: rec,
+                            index: 0,
+                        },
+                        Kind::Value,
+                        span,
+                    )
+                } else {
+                    self.value(
+                        Op::FieldNumber {
+                            record: rec,
+                            index: 0,
+                        },
+                        kind,
+                        span,
+                    )
+                };
+            }
             return match kind_of(self.ws, &sig.ret) {
                 Some(Kind::Value) => {
                     let v = self.value(op, Kind::Value, span);

@@ -764,9 +764,11 @@ fn cases() -> Vec<(&'static str, Expect, Case)> {
                 "  const r = clamp(value, low, high)\n  return r >= low && r <= high",
             ),
         ),
+        // Pure loop-free direct callees are symbolically unfolded in laws, so `clamp`
+        // proves even without repeating `ensures`.
         (
             "clamp without its ensures",
-            Tried,
+            Proved,
             case(
                 CLAMP_BARE,
                 "value: I64, low: I64, high: I64",

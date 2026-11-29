@@ -529,6 +529,10 @@ impl<'a> P<'a> {
         let params = self.tparams()?;
         self.shape = Some(Shape::Type(params.len()));
         self.expect(Tok::Eq, "`=`")?;
+        let linear = self.at(Tok::Ident) && self.src(self.tok()) == "linear";
+        if linear {
+            self.bump();
+        }
         let kind = match self.peek() {
             Tok::Kw(Kw::Nominal) => {
                 self.bump();
@@ -629,6 +633,7 @@ impl<'a> P<'a> {
         Ok(Def {
             name,
             kind,
+            linear,
             iface_hash: 0,
             body_hash: 0,
         })
@@ -644,7 +649,14 @@ impl<'a> P<'a> {
         self.name = Some(name.clone());
         self.shape = Some(Shape::Function);
         let tparams = self.tparams()?;
-        let (params, _) = self.params()?;
+        let (params, inout_params, _) = self.params(true)?;
+        if is_extern && !inout_params.is_empty() {
+            return Err(Diag::error(
+                "SYS006",
+                "`extern` functions cannot have `inout` parameters",
+                name.span,
+            ));
+        }
         self.expect(Tok::Arrow, "`->` and a return type")?;
         let ret = self.type_expr()?;
         let effects_insert = ret.span.end;
@@ -719,6 +731,7 @@ impl<'a> P<'a> {
             extern_c,
             tparams,
             params,
+            inout_params,
             ret,
             effects,
             effect_spreads,
@@ -734,16 +747,36 @@ impl<'a> P<'a> {
         Ok(Def {
             name,
             kind: DefKind::Function(Box::new(f)),
+            linear: false,
             iface_hash: 0,
             body_hash: 0,
         })
     }
 
-    /// `(name: Type, ...)`, and the span of the `)`.
-    fn params(&mut self) -> PResult<(Vec<(Ident, TypeExpr)>, Span)> {
+    /// `([inout] name: Type, ...)`, the `inout` parameter positions, and the span of `)`.
+    #[allow(clippy::type_complexity)]
+    fn params(&mut self, allow_inout: bool) -> PResult<(Vec<(Ident, TypeExpr)>, Vec<u16>, Span)> {
         self.expect(Tok::LParen, "`(`")?;
         let mut params = Vec::new();
+        let mut inout_params = Vec::new();
         while !self.at(Tok::RParen) {
+            if self.at(Tok::Ident)
+                && self.src(self.tok()) == "inout"
+                && self
+                    .toks
+                    .get(self.pos + 1)
+                    .is_some_and(|t| t.tok == Tok::Ident)
+            {
+                let kw = self.bump();
+                if !allow_inout {
+                    return Err(Diag::error(
+                        "SYN007",
+                        "a law cannot have `inout` parameters",
+                        kw.span,
+                    ));
+                }
+                inout_params.push(params.len() as u16);
+            }
             let n = self.ident("a parameter name")?;
             self.expect(Tok::Colon, "`:` and a type")?;
             self.room_for(params.len())?;
@@ -753,7 +786,7 @@ impl<'a> P<'a> {
             }
         }
         let close = self.expect(Tok::RParen, "`,` or `)`")?;
-        Ok((params, close.span))
+        Ok((params, inout_params, close.span))
     }
 
     /// `law name(params)`, then `requires` lines, then the body, which returns `Bool`.
@@ -770,7 +803,7 @@ impl<'a> P<'a> {
                 at,
             ));
         }
-        let (params, close) = self.params()?;
+        let (params, _, close) = self.params(false)?;
         if self.at(Tok::Arrow) {
             let at = self.tok().span;
             return Err(Diag::error(
@@ -816,6 +849,7 @@ impl<'a> P<'a> {
             extern_c: None,
             tparams: Vec::new(),
             params,
+            inout_params: Vec::new(),
             ret,
             effects: Vec::new(),
             effect_spreads: Vec::new(),
@@ -831,6 +865,7 @@ impl<'a> P<'a> {
         Ok(Def {
             name,
             kind: DefKind::Law(Box::new(f)),
+            linear: false,
             iface_hash: 0,
             body_hash: 0,
         })
@@ -1143,6 +1178,16 @@ impl<'a> P<'a> {
                         span: start.to(self.span_of(value)),
                     })
                 }
+            }
+            Tok::Ident
+                if self.src(self.tok()) == "consume"
+                    && self.peek_at(1) == Tok::Ident
+                    && !self.toks[(self.pos + 1).min(self.toks.len() - 1)].nl_before =>
+            {
+                self.bump();
+                let name = self.ident("a variable name")?;
+                let span = start.to(name.span);
+                Ok(Stmt::Consume { name, span })
             }
             Tok::Ident if self.peek_at(1) == Tok::Eq => {
                 let target = self.ident("a variable name")?;
@@ -1501,8 +1546,19 @@ impl<'a> P<'a> {
     fn call(&mut self, callee: ExprId, targs: Vec<TypeExpr>) -> PResult<ExprId> {
         self.expect(Tok::LParen, "`(`")?;
         let mut args = Vec::new();
+        let mut inout_args = Vec::new();
         while !self.at(Tok::RParen) {
             self.room_for(args.len())?;
+            if self.at(Tok::Ident)
+                && self.src(self.tok()) == "inout"
+                && self
+                    .toks
+                    .get(self.pos + 1)
+                    .is_some_and(|t| t.tok == Tok::Ident && !t.nl_before)
+            {
+                self.bump();
+                inout_args.push(args.len() as u16);
+            }
             args.push(self.expr(false)?);
             if !self.eat(Tok::Comma) {
                 break;
@@ -1515,6 +1571,7 @@ impl<'a> P<'a> {
                 callee,
                 targs,
                 args,
+                inout_args,
             },
             span,
         )

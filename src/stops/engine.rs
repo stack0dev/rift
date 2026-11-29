@@ -206,11 +206,16 @@ pub(super) enum AVal {
     Opt(Box<AVal>),
     /// A `Result`: the values of `Ok` and `Err`.
     Res(Box<AVal>, Box<AVal>),
+    /// An immutable record: the abstract values of its fields in declaration order.
+    Rec(Vec<AVal>),
     /// A named function.
     Func(SymbolId),
     /// A function value written in place. It has no `requires`.
     Lambda,
 }
+
+/// The most fields a record abstract value tracks per value.
+const MAX_REC_FIELDS: usize = 16;
 
 fn is_seq(t: &Ty) -> bool {
     matches!(t, Ty::List(_) | Ty::Bytes | Ty::Text | Ty::Map(..))
@@ -303,6 +308,14 @@ fn join_val(a: &AVal, b: &AVal) -> AVal {
         (AVal::Res(a1, b1), AVal::Res(a2, b2)) => {
             AVal::Res(Box::new(join_val(a1, a2)), Box::new(join_val(b1, b2)))
         }
+        (AVal::Rec(xs), AVal::Rec(ys)) if xs.len() == ys.len() => {
+            let fs: Vec<AVal> = xs.iter().zip(ys).map(|(x, y)| join_val(x, y)).collect();
+            if fs.iter().all(|f| *f == AVal::Top) {
+                AVal::Top
+            } else {
+                AVal::Rec(fs)
+            }
+        }
         (AVal::Func(x), AVal::Func(y)) if x == y => AVal::Func(*x),
         (AVal::Lambda, AVal::Lambda) => AVal::Lambda,
         _ => AVal::Top,
@@ -341,6 +354,9 @@ fn val_within(a: &AVal, b: &AVal) -> bool {
         }
         (AVal::Opt(x), AVal::Opt(y)) => val_within(x, y),
         (AVal::Res(a1, b1), AVal::Res(a2, b2)) => val_within(a1, a2) && val_within(b1, b2),
+        (AVal::Rec(xs), AVal::Rec(ys)) if xs.len() == ys.len() => {
+            xs.iter().zip(ys).all(|(x, y)| val_within(x, y))
+        }
         _ => a == b,
     }
 }
@@ -487,6 +503,27 @@ type Key = (u32, u32, Kind, u16);
 /// A loop variable: its name, its type, and what is known about each element.
 type LoopVar<'a> = (&'a str, Ty, AVal);
 
+/// Inductive hypothesis active while unfolding a recursive function `target` inside a `law`.
+#[derive(Clone)]
+struct Induction<'a> {
+    target: SymbolId,
+    law_frame: Frame<'a>,
+    param_slots: Vec<Option<u16>>,
+    form: IndForm<'a>,
+}
+
+#[derive(Clone)]
+enum IndForm<'a> {
+    /// `const <result_name> = target(params); return <pred>`
+    Bound { result_name: &'a str, pred: ExprId },
+    /// `return target(params) <op> <other>` or `return <other> <op> target(params)`.
+    Compare {
+        op: BinOp,
+        other: ExprId,
+        call_on_left: bool,
+    },
+}
+
 struct Engine<'a> {
     ws: &'a Workspace,
     frames: Vec<Frame<'a>>,
@@ -526,6 +563,12 @@ struct Engine<'a> {
     bools: BTreeMap<u32, BoolDef<'a>>,
     /// How many `Bool` names are being read again, one inside another.
     rereads: u32,
+    /// When symbolically unfolding a pure direct callee inside a `law`, the caller's
+    /// local mark and collected `(returned_value, return_state)` pairs.
+    inlined_mark: Option<usize>,
+    inlined_returns: Option<Vec<(AVal, State)>>,
+    /// Active well-founded induction hypothesis when unfolding a recursive callee in a `law`.
+    induction: Option<Induction<'a>>,
 }
 
 pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
@@ -565,6 +608,9 @@ pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
         law: matches!(def.kind, DefKind::Law(_)),
         bools: BTreeMap::new(),
         rereads: 0,
+        inlined_mark: None,
+        inlined_returns: None,
+        induction: None,
     };
     let mut s = State::new();
     for (i, (name, _)) in f.params.iter().enumerate() {
@@ -661,6 +707,7 @@ fn walk_stmt<'a>(f: &'a FnDef, st: &'a Stmt, exprs: &mut Vec<ExprId>, assigned: 
                 walk_block(f, &arm.body, exprs, assigned);
             }
         }
+        Stmt::Consume { .. } => {}
     }
 }
 
@@ -679,9 +726,21 @@ fn walk_expr<'a>(f: &'a FnDef, id: ExprId, exprs: &mut Vec<ExprId>, assigned: &m
         ExprKind::Field(x, _) | ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => {
             kids.push(*x)
         }
-        ExprKind::Call { callee, args, .. } => {
+        ExprKind::Call {
+            callee,
+            args,
+            inout_args,
+            ..
+        } => {
             kids.push(*callee);
             kids.extend(args);
+            for &i in inout_args {
+                if let Some(&arg_id) = args.get(i as usize)
+                    && let ExprKind::Name(n) = &f.exprs[arg_id.0 as usize].kind
+                {
+                    assigned.push(&n.text);
+                }
+            }
         }
         ExprKind::Record { base, fields, .. } => {
             kids.extend(base);
@@ -1163,6 +1222,17 @@ impl<'a> Engine<'a> {
                 Box::new(self.settle(*o, mark, s)),
                 Box::new(self.settle(*e, mark, s)),
             ),
+            AVal::Rec(fields) => {
+                let fs: Vec<AVal> = fields
+                    .into_iter()
+                    .map(|f| self.settle(f, mark, s))
+                    .collect();
+                if fs.iter().all(|f| *f == AVal::Top) {
+                    AVal::Top
+                } else {
+                    AVal::Rec(fs)
+                }
+            }
             other => other,
         }
     }
@@ -1240,6 +1310,31 @@ impl<'a> Engine<'a> {
                 len: self.join_ints(&lens),
                 elem: elem.map(Box::new),
             };
+        }
+        if let Some((AVal::Rec(first), _)) = live.first() {
+            let n = first.len();
+            if n > 0
+                && live
+                    .iter()
+                    .all(|(v, _)| matches!(v, AVal::Rec(fs) if fs.len() == n))
+            {
+                let mut fields = Vec::with_capacity(n);
+                for idx in 0..n {
+                    let per_field: Vec<(AVal, State)> = live
+                        .iter()
+                        .map(|(v, st)| match v {
+                            AVal::Rec(fs) => (fs[idx].clone(), st.clone()),
+                            _ => unreachable!(),
+                        })
+                        .collect();
+                    fields.push(self.join_in(&per_field));
+                }
+                return if fields.iter().all(|f| *f == AVal::Top) {
+                    AVal::Top
+                } else {
+                    AVal::Rec(fields)
+                };
+            }
         }
         let mut out = AVal::Never;
         for (v, _) in live {
@@ -2216,6 +2311,7 @@ impl<'a> Engine<'a> {
                     s.join(&a);
                 }
             }
+            Stmt::Consume { .. } => {}
         }
     }
 
@@ -2450,7 +2546,21 @@ impl<'a> Engine<'a> {
 
     /// A `return` of `v` at `s`: each `ensures` line is a site.
     fn ret(&mut self, v: AVal, s: &State) {
-        if self.lambdas > 0 || self.frames.len() != 1 {
+        if self.lambdas > 0 {
+            return;
+        }
+        if let Some(mark) = self.inlined_mark
+            && self.frames.len() == 2
+        {
+            if !s.is_dead() {
+                let settled = self.settle(v, mark, s);
+                if let Some(rets) = self.inlined_returns.as_mut() {
+                    rets.push((settled, s.clone()));
+                }
+            }
+            return;
+        }
+        if self.frames.len() != 1 {
             return;
         }
         let fr = self.frame();
@@ -2524,19 +2634,60 @@ impl<'a> Engine<'a> {
                     AVal::Top => top_of(ty),
                     v => v,
                 },
-                Res::Field(_) => {
-                    self.value(*base, s);
+                Res::Field(idx) => {
+                    let bv = self.value(*base, s);
+                    if let AVal::Rec(mut fs) = bv
+                        && (*idx as usize) < fs.len()
+                    {
+                        let fv = fs.swap_remove(*idx as usize);
+                        if fv != AVal::Top {
+                            return fv;
+                        }
+                    }
                     top_of(ty)
                 }
                 _ => top_of(ty),
             },
-            ExprKind::Call { callee, args, .. } => self.call(id, e.span, *callee, args, s),
-            ExprKind::Record { base, fields, .. } => {
-                if let Some(b) = base {
-                    self.value(*b, s);
+            ExprKind::Call {
+                callee,
+                args,
+                inout_args,
+                ..
+            } => {
+                let res = self.call(id, e.span, *callee, args, s);
+                for &i in inout_args {
+                    if let Some(&arg_id) = args.get(i as usize)
+                        && let ExprKind::Name(n) = &fr.f.exprs[arg_id.0 as usize].kind
+                        && let Some(loc) = self.lookup(&n.text)
+                    {
+                        let arg_ty = &fr.ann.tys[arg_id.0 as usize];
+                        self.assign(loc, top_of(arg_ty), s);
+                    }
                 }
+                res
+            }
+            ExprKind::Record { base, fields, .. } => {
+                let base_val = base.map(|b| self.value(b, s));
+                let mut field_vals = Vec::with_capacity(fields.len());
                 for (_, v) in fields {
-                    self.value(*v, s);
+                    field_vals.push(self.value(*v, s));
+                }
+                if let Res::Record(order, total) = res
+                    && (*total as usize) <= MAX_REC_FIELDS
+                {
+                    let total = *total as usize;
+                    let mut out = match base_val {
+                        Some(AVal::Rec(bv)) if bv.len() == total => bv,
+                        _ => vec![AVal::Top; total],
+                    };
+                    for (val, &decl_idx) in field_vals.into_iter().zip(order.iter()) {
+                        if (decl_idx as usize) < total {
+                            out[decl_idx as usize] = val;
+                        }
+                    }
+                    if out.iter().any(|v| *v != AVal::Top) {
+                        return AVal::Rec(out);
+                    }
                 }
                 AVal::Top
             }
@@ -3443,8 +3594,229 @@ impl<'a> Engine<'a> {
         text
     }
 
+    /// Whether `expr` contains no calls, control-flow blocks, lambdas, or `try`/`spawn`,
+    /// so it can be safely evaluated inside a well-founded induction hypothesis.
+    fn is_pure_expr(f: &FnDef, id: ExprId) -> bool {
+        let mut exprs = Vec::new();
+        let mut assigned = Vec::new();
+        walk_expr(f, id, &mut exprs, &mut assigned);
+        exprs.into_iter().all(|x| {
+            !matches!(
+                f.exprs[x.0 as usize].kind,
+                ExprKind::Call { .. }
+                    | ExprKind::Block(..)
+                    | ExprKind::Match(..)
+                    | ExprKind::Lambda(_)
+                    | ExprKind::Try(_)
+                    | ExprKind::Select(_)
+                    | ExprKind::Spawn(_)
+            )
+        })
+    }
+
+    /// Whether `f`'s body contains any `while` or `for` loop.
+    fn has_loops(f: &FnDef) -> bool {
+        fn check_block(b: &Block) -> bool {
+            b.stmts.iter().any(check_stmt)
+        }
+        fn check_stmt(s: &Stmt) -> bool {
+            match s {
+                Stmt::While { .. } | Stmt::For { .. } => true,
+                Stmt::If { then, els, .. } => {
+                    check_block(then)
+                        || match els.as_deref() {
+                            Some(Else::Block(b)) => check_block(b),
+                            Some(Else::If(s)) => check_stmt(s),
+                            None => false,
+                        }
+                }
+                Stmt::Match { arms, .. } => arms.iter().any(|a| check_block(&a.body)),
+                Stmt::Select { select, .. } => select.arms.iter().any(|a| check_block(&a.body)),
+                _ => false,
+            }
+        }
+        f.body.as_ref().is_some_and(check_block)
+    }
+
+    /// Whether `f`'s body directly calls `sym`.
+    fn calls_self(f: &FnDef, ann: &Annotations, sym: SymbolId) -> bool {
+        ann.res
+            .iter()
+            .any(|r| matches!(r, Res::Call(target) if *target == sym))
+            && f.body.is_some()
+    }
+
+    /// Detects whether the current top-level `law` has an inductive form over `target`
+    /// called at `call_id` with `args`.
+    fn detect_induction(
+        &self,
+        target: SymbolId,
+        call_id: ExprId,
+        args: &[ExprId],
+    ) -> Option<Induction<'a>> {
+        if !self.law || self.frames.len() != 1 {
+            return None;
+        }
+        let law = self.frames[0];
+        let body = law.f.body.as_ref()?;
+        if args.len() != law.f.params.len() || args.is_empty() {
+            return None;
+        }
+        // The call must pass the law's parameters in order.
+        for (&arg, (param, _)) in args.iter().zip(&law.f.params) {
+            match &law.f.exprs[arg.0 as usize].kind {
+                ExprKind::Name(n) if n.text == param.text => {}
+                _ => return None,
+            }
+        }
+        // Every `requires` of the law must be pure so we can verify it on recursive args.
+        if !law.f.requires.iter().all(|&r| Self::is_pure_expr(law.f, r)) {
+            return None;
+        }
+        let form = match body.stmts.as_slice() {
+            [
+                Stmt::Return {
+                    value: Some(ret), ..
+                },
+            ] => {
+                let ExprKind::Binary(op, l, r) = &law.f.exprs[ret.0 as usize].kind else {
+                    return None;
+                };
+                if !matches!(
+                    op,
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                ) {
+                    return None;
+                }
+                if *l == call_id && Self::is_pure_expr(law.f, *r) {
+                    IndForm::Compare {
+                        op: *op,
+                        other: *r,
+                        call_on_left: true,
+                    }
+                } else if *r == call_id && Self::is_pure_expr(law.f, *l) {
+                    IndForm::Compare {
+                        op: *op,
+                        other: *l,
+                        call_on_left: false,
+                    }
+                } else {
+                    return None;
+                }
+            }
+            [
+                Stmt::Let { name, value, .. },
+                Stmt::Return {
+                    value: Some(pred), ..
+                },
+            ] if *value == call_id && Self::is_pure_expr(law.f, *pred) => IndForm::Bound {
+                result_name: &name.text,
+                pred: *pred,
+            },
+            _ => return None,
+        };
+        let param_slots: Vec<Option<u16>> = (0..law.f.params.len())
+            .map(|i| self.locals.get(i).and_then(|l| l.slot))
+            .collect();
+        // Need at least one integer parameter to serve as the well-founded decreasing measure.
+        if !param_slots.iter().any(Option::is_some) {
+            return None;
+        }
+        Some(Induction {
+            target,
+            law_frame: law,
+            param_slots,
+            form,
+        })
+    }
+
+    /// Applies the active well-founded induction hypothesis at a recursive call `sym(vals)`
+    /// inside an unfolded callee body, if some integer parameter strictly decreases in `ℕ`
+    /// (`0 <= arg_k < param_k`) and all `requires` of the law hold for `vals`.
+    fn apply_induction(
+        &mut self,
+        sym: SymbolId,
+        sig_params: &[(Box<str>, Ty)],
+        vals: &[AVal],
+        ty: &Ty,
+        s: &State,
+    ) -> Option<AVal> {
+        let ind = self.induction.as_ref()?;
+        if ind.target != sym || vals.len() != ind.param_slots.len() || s.is_dead() {
+            return None;
+        }
+        let zero = AInt::constant(0);
+        let decreases = ind
+            .param_slots
+            .iter()
+            .zip(vals)
+            .any(|(slot, v)| match (*slot, v) {
+                (Some(p_slot), AVal::Int(arg_int)) => {
+                    self.implies_le(s, &zero, 0, arg_int)
+                        && self.implies_le(s, arg_int, 1, &self.term(p_slot, s))
+                }
+                _ => false,
+            });
+        if !decreases {
+            return None;
+        }
+        let ind = self.induction.take()?;
+        let mark = self.locals.len();
+        let mut st = s.clone();
+        let mut law_frame = ind.law_frame;
+        law_frame.base = mark;
+        for ((p, _), (v, (_, pt))) in law_frame.f.params.iter().zip(vals.iter().zip(sig_params)) {
+            self.declare(&p.text, pt, v.clone(), &mut st);
+        }
+        self.frames.push(law_frame);
+        let mut reqs_ok = true;
+        for &req in &law_frame.f.requires {
+            let (t, f) = self.cond(req, st.clone());
+            if !f.is_dead() {
+                reqs_ok = false;
+                break;
+            }
+            st = t;
+        }
+        let result = if reqs_ok {
+            match ind.form {
+                IndForm::Bound { result_name, pred } => {
+                    self.declare(result_name, ty, top_of(ty), &mut st);
+                    let res_idx = self.locals.len() - 1;
+                    st = self.cond(pred, st).0;
+                    Some(self.export(res_idx, mark, &st))
+                }
+                IndForm::Compare {
+                    op,
+                    other,
+                    call_on_left,
+                } => {
+                    let other_val = self.value(other, &mut st);
+                    self.declare("$ih_res", ty, top_of(ty), &mut st);
+                    let res_idx = self.locals.len() - 1;
+                    let res_val = self.read_local(res_idx, &st);
+                    if let (AVal::Int(rv), AVal::Int(ov)) = (&res_val, &other_val) {
+                        if call_on_left {
+                            self.assume_rel(&mut st, op, rv, ov);
+                        } else {
+                            self.assume_rel(&mut st, op, ov, rv);
+                        }
+                    }
+                    Some(self.export(res_idx, mark, &st))
+                }
+            }
+        } else {
+            None
+        };
+        self.frames.pop();
+        self.pop_locals(mark, &mut st);
+        self.induction = Some(ind);
+        result
+    }
+
     /// A call of a function with a body: each `requires` line is a site, and each
-    /// `ensures` line is a fact about the result.
+    /// `ensures` line is a fact about the result. Inside a `law`, pure direct callees
+    /// are also symbolically unfolded (with well-founded induction when recursive).
     fn call_user(
         &mut self,
         id: ExprId,
@@ -3458,14 +3830,16 @@ impl<'a> Engine<'a> {
         let Some(mut callee) = self.callee(sym) else {
             return top_of(&ty);
         };
-        if callee.f.requires.is_empty() && callee.f.ensures.is_empty() {
+        let ws: &'a Workspace = self.ws;
+        let Some(Iface::Function(sig)) = ws.ifaces.get(sym as usize).and_then(Option::as_ref)
+        else {
             return top_of(&ty);
-        }
-        let name = self.symbol_name(sym);
-        // A contract is read only from the definition analysed: the sites of a
-        // definition then depend on what it names and no further
-        // (`Workspace::stops_key`).
+        };
         if self.frames.len() > 1 {
+            if let Some(ih_val) = self.apply_induction(sym, &sig.params, &vals, &ty, s) {
+                return ih_val;
+            }
+            let name = self.symbol_name(sym);
             for i in 0..callee.f.requires.len() {
                 self.record(
                     s,
@@ -3480,11 +3854,26 @@ impl<'a> Engine<'a> {
             }
             return top_of(&ty);
         }
-        let ws: &'a Workspace = self.ws;
-        let Some(Iface::Function(sig)) = ws.ifaces.get(sym as usize).and_then(Option::as_ref)
-        else {
-            return top_of(&ty);
+        let can_unfold = self.law
+            && !self.gave_up
+            && sig.effects.0 == 0
+            && sig.inout.is_empty()
+            && callee.f.exprs.len() <= 128
+            && callee.f.body.is_some()
+            && !Self::has_loops(callee.f);
+        let unfold_ind = if can_unfold {
+            if Self::calls_self(callee.f, callee.ann, sym) {
+                self.detect_induction(sym, id, args).map(Some)
+            } else {
+                Some(None)
+            }
+        } else {
+            None
         };
+        if callee.f.requires.is_empty() && callee.f.ensures.is_empty() && unfold_ind.is_none() {
+            return top_of(&ty);
+        }
+        let name = self.symbol_name(sym);
         let mark = self.locals.len();
         callee.base = mark;
         for ((p, _), (v, (_, pt))) in callee
@@ -3520,8 +3909,47 @@ impl<'a> Engine<'a> {
             *s = t;
         }
         let mut out = top_of(&ty);
-        if !callee.f.ensures.is_empty() {
-            self.declare("result", &ty, AVal::Top, s);
+        if let Some(ind) = unfold_ind
+            && !s.is_dead()
+            && let Some(cbody) = &callee.f.body
+        {
+            let prev_mark = self.inlined_mark.replace(mark);
+            let prev_rets = self.inlined_returns.replace(Vec::new());
+            let prev_ind = self.induction.replace(ind.clone().unwrap_or(Induction {
+                target: sym,
+                law_frame: self.frames[0],
+                param_slots: Vec::new(),
+                form: IndForm::Bound {
+                    result_name: "",
+                    pred: ExprId(0),
+                },
+            }));
+            if ind.is_none() {
+                self.induction = None;
+            }
+            self.frames.push(callee);
+            self.quiet += 1;
+            let mut body_s = s.clone();
+            self.block(cbody, &mut body_s);
+            if !body_s.is_dead()
+                && let Some(rets) = self.inlined_returns.as_mut()
+            {
+                rets.push((AVal::Top, body_s));
+            }
+            self.quiet -= 1;
+            self.frames.pop();
+            self.induction = prev_ind;
+            self.inlined_mark = prev_mark;
+            let rets = std::mem::replace(&mut self.inlined_returns, prev_rets).unwrap_or_default();
+            if !rets.is_empty() && !self.gave_up {
+                let joined = self.join_in(&rets);
+                if joined != AVal::Never {
+                    out = joined;
+                }
+            }
+        }
+        if !callee.f.ensures.is_empty() && sig.inout.is_empty() {
+            self.declare("result", &ty, out, s);
             let result = self.locals.len() - 1;
             self.frames.push(callee);
             self.quiet += 1;

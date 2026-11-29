@@ -53,6 +53,8 @@ pub enum Shape {
 pub struct Def {
     pub name: Ident,
     pub kind: DefKind,
+    /// Whether this type definition is a `linear` resource that must be consumed exactly once.
+    pub linear: bool,
     /// Hash of the signature tokens. A type definition is all signature.
     pub iface_hash: u64,
     /// Hash of the body tokens. Zero for types and extern functions.
@@ -101,6 +103,8 @@ pub struct FnDef {
     pub extern_c: Option<ExternC>,
     pub tparams: Vec<Ident>,
     pub params: Vec<(Ident, TypeExpr)>,
+    /// Parameter positions declared with `inout` (second-class exclusive mutable reference).
+    pub inout_params: Vec<u16>,
     pub ret: TypeExpr,
     pub effects: Vec<Ident>,
     /// The parameters named with `..` in the `effects { ... }` clause.
@@ -184,6 +188,12 @@ pub enum Stmt {
         select: Select<Block>,
         span: Span,
     },
+    /// `consume name`: discharges a `linear` resource binding inside its defining module.
+    /// Zero runtime cost (compile-time linearity discharge only).
+    Consume {
+        name: Ident,
+        span: Span,
+    },
 }
 
 /// A `select`: its arms, each with a block in a statement and a value in a `select` used
@@ -257,7 +267,8 @@ impl Stmt {
             | Stmt::Match { span, .. }
             | Stmt::Return { span, .. }
             | Stmt::Expr { span, .. }
-            | Stmt::Select { span, .. } => *span,
+            | Stmt::Select { span, .. }
+            | Stmt::Consume { span, .. } => *span,
         }
     }
 }
@@ -340,6 +351,8 @@ pub enum ExprKind {
         callee: ExprId,
         targs: Vec<TypeExpr>,
         args: Vec<ExprId>,
+        /// Argument positions passed with `inout`.
+        inout_args: Vec<u16>,
     },
     /// `Item { id: i, name: n }`, or `Item { ..item, name: n }`: a copy of `base` with
     /// the written fields changed.

@@ -435,3 +435,407 @@ fn cli_build_freestanding_emits_c_and_object_file() {
     assert!(!c_text.contains("<stdlib.h>"));
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn sys005_linear_resource_rules() {
+    // Reject: unconsumed local, double move, branch mismatch, loop consumption,
+    // early return leak with `?`, closure capture, discarding via `_`, and `consume`
+    // outside the type's defining module.
+    let bad = check_codes(vec![
+        (
+            "res.rift",
+            r#"module res
+
+type Handle = linear nominal U64
+
+function open(id: U64) -> Handle {
+  return Handle(id)
+}
+
+function close(h: Handle) -> U64 {
+  const id = h.value
+  consume h
+  return id
+}
+
+function leak() -> U64 {
+  const h = open(1)
+  return h.value
+}
+
+function double_use() -> U64 {
+  const h = open(2)
+  const a = close(h)
+  const b = close(h)
+  return a + b
+}
+
+function branch_mismatch(flag: Bool) -> U64 {
+  const h = open(3)
+  if flag {
+    const _ = close(h)
+  }
+  return 0
+}
+
+function loop_consume() -> U64 {
+  const h = open(4)
+  var i: I64 = 0
+  while i < 2 {
+    const _ = close(h)
+    i = i + 1
+  }
+  return 0
+}
+
+function discard_wild() -> Unit {
+  const _ = open(5)
+  return ()
+}
+
+function try_leak(opt: Option<I64>) -> Option<U64> {
+  const h = open(6)
+  const _ = opt?
+  return Some(close(h))
+}
+
+function capture_linear() -> U64 {
+  const h = open(7)
+  const f = fn() -> U64 { return close(h) }
+  return f()
+}
+"#,
+        ),
+        (
+            "caller.rift",
+            r#"module caller
+import res
+
+function illegal_consume() -> Unit {
+  const h = res.open(9)
+  consume h
+  return ()
+}
+"#,
+        ),
+    ]);
+    let sys005 = bad.iter().filter(|&&c| c == "SYS005").count();
+    assert!(
+        sys005 >= 8,
+        "expected >= 8 SYS005 diagnostics across all linear violations, got {sys005}: {bad:?}"
+    );
+
+    // Valid: field borrow + consume in defining module, ownership transfer across module,
+    // both branches consuming, and match consuming on every arm.
+    let ok = check_codes(vec![
+        (
+            "res.rift",
+            r#"module res
+profile system
+
+type Buf = linear repr(C) record {
+  ptr: U64
+  len: U64
+}
+
+function make(ptr: U64, len: U64) -> Buf {
+  return Buf { ptr: ptr, len: len }
+}
+
+function free_buf(b: Buf) -> U64 {
+  const n = b.len
+  consume b
+  return n
+}
+"#,
+        ),
+        (
+            "user.rift",
+            r#"module user
+profile system
+import res
+
+function use_buf(flag: Bool) -> U64 {
+  const b = res.make(100, 64)
+  const p = b.ptr
+  if flag {
+    return p + res.free_buf(b)
+  } else {
+    return res.free_buf(b)
+  }
+}
+"#,
+        ),
+    ]);
+    assert!(
+        ok.is_empty(),
+        "expected 0 errors for valid linear usage, got: {ok:?}"
+    );
+}
+
+#[test]
+fn sys006_inout_reference_rules() {
+    let bad = check_codes(vec![(
+        "bad_inout.rift",
+        r#"module bad_inout
+
+type Token = linear nominal U64
+
+function inc(inout x: I64) -> Unit {
+  x = x + 1
+  return ()
+}
+
+function swap_i64(inout a: I64, inout b: I64) -> Unit {
+  const t = a
+  a = b
+  b = t
+  return ()
+}
+
+function normal(x: I64) -> I64 {
+  return x
+}
+
+function consume_tok(t: Token) -> Unit {
+  consume t
+  return ()
+}
+
+function bad_consume_inout(inout t: Token) -> Unit {
+  consume_tok(t)
+  return ()
+}
+
+function callers() -> I64 {
+  const c: I64 = 10
+  var v: I64 = 1
+  inc(v)
+  inc(inout c)
+  swap_i64(inout v, inout v)
+  const _ = normal(inout v)
+  const f = inc
+  const _ = f
+  return v
+}
+
+function bad_spawn() -> I64 {
+  var v: I64 = 1
+  const t = spawn inc(inout v)
+  wait<Unit>(t)
+  return v
+}
+"#,
+    )]);
+    let sys006 = bad.iter().filter(|&&c| c == "SYS006").count();
+    assert!(
+        sys006 >= 7,
+        "expected >= 7 SYS006 diagnostics (missing inout, const arg, alias, extra inout, fn val, spawn, consumed inout linear), got {sys006}: {bad:?}"
+    );
+}
+
+#[test]
+fn linear_and_inout_execute_identically_across_all_modes() {
+    let src = r#"module inout_demo
+
+type Counter = linear repr(C) record {
+  val: I64
+  steps: I64
+}
+
+function counter_new(start: I64) -> Counter {
+  return Counter { val: start, steps: 0 }
+}
+
+function counter_add(inout c: Counter, delta: I64) -> I64 {
+  const next = c.val + delta
+  const s = c.steps + 1
+  consume c
+  c = Counter { val: next, steps: s }
+  return next
+}
+
+function counter_close(c: Counter) -> I64 {
+  const out = c.val * 100 + c.steps
+  consume c
+  return out
+}
+
+function add_into(inout acc: I64, delta: I64) -> I64
+ensures result == acc
+{
+  acc = acc + delta
+  return acc
+}
+
+function forward_add(inout x: I64, inout y: I64) -> Unit {
+  const _ = add_into(inout x, y)
+  y = y + 1
+  return ()
+}
+
+function main() -> I64 {
+  var c = counter_new(10)
+  var total: I64 = 0
+  var step: I64 = 1
+  var i: I64 = 0
+  while i < 4 {
+    const v = counter_add(inout c, step)
+    forward_add(inout total, inout step)
+    total = total + v
+    i = i + 1
+  }
+  const closed = counter_close(c)
+  return closed * 1000 + total
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("inout_demo.rift".into(), src.into())], 1);
+    ws.prove_stops();
+    let diags: Vec<_> = ws
+        .diagnostics()
+        .into_iter()
+        .filter(|d| d.at.file != rift::store::PRELUDE_PATH && !rift::diag::is_lint(d.code))
+        .collect();
+    assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+
+    let entry = ws.lookup("inout_demo", "main").expect("inout_demo.main");
+    // Trace:
+    // i=0: c=(11,1), v=11, total=0+1+11=12, step=2
+    // i=1: c=(13,2), v=13, total=12+2+13=27, step=3
+    // i=2: c=(16,3), v=16, total=27+3+16=46, step=4
+    // i=3: c=(20,4), v=20, total=46+4+20=70, step=5
+    // closed = 20*100 + 4 = 2004; result = 2004*1000 + 70 = 2004070
+    let mut results = Vec::new();
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let mut buf = Vec::new();
+        let mut host = LiveHost::new(&mut buf, false);
+        let limits = Limits {
+            native: mode,
+            ..Limits::default()
+        };
+        let out = vm::run(&ws, entry, Vec::new(), &mut host, limits)
+            .unwrap_or_else(|e| panic!("inout_demo.main failed in mode {mode:?}: {e:?}"));
+        results.push(format!("{out:?}"));
+        assert_eq!(out, rift::value::Value::Int(2_004_070), "mode {mode:?}");
+    }
+    assert_eq!(results[0], results[1]);
+    assert_eq!(results[1], results[2]);
+}
+
+#[test]
+fn freestanding_c11_compiles_inout_as_zero_copy_pointers_and_linear_handles() {
+    let src = r#"module bump
+profile system
+
+type Cursor = linear repr(C) record {
+  pos: U64
+  cap: U64
+}
+
+function cursor_new(cap: U64) -> Cursor {
+  return Cursor { pos: 0, cap: cap }
+}
+
+function cursor_advance(inout cur: Cursor, n: U64) -> Bool {
+  if cur.pos > cur.cap {
+    return false
+  }
+  const rem = cur.cap - cur.pos
+  if n > rem {
+    return false
+  }
+  const next = cur.pos + n
+  const cap = cur.cap
+  consume cur
+  cur = Cursor { pos: next, cap: cap }
+  return true
+}
+
+function cursor_finish(cur: Cursor) -> U64 {
+  const used = cur.pos
+  consume cur
+  return used
+}
+
+function run_cursor(cap: U64) -> U64 {
+  var c = cursor_new(cap)
+  const _ = cursor_advance(inout c, 12)
+  const _ = cursor_advance(inout c, 20)
+  return cursor_finish(c)
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("bump.rift".into(), src.into())], 1);
+    ws.prove_stops();
+    let diags: Vec<_> = ws
+        .diagnostics()
+        .into_iter()
+        .filter(|d| d.at.file != rift::store::PRELUDE_PATH && !rift::diag::is_lint(d.code))
+        .collect();
+    assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+
+    let roots: Vec<_> = [
+        "cursor_new",
+        "cursor_advance",
+        "cursor_finish",
+        "run_cursor",
+    ]
+    .into_iter()
+    .map(|n| ws.lookup("bump", n).unwrap())
+    .collect();
+    let c_src = emit_c_freestanding(&ws, &roots).expect("emit freestanding C11");
+
+    // Verify `inout cur: Cursor` lowered to a true zero-copy C pointer `Cursor *p_cur_0`.
+    assert!(
+        c_src.contains("Cursor *p_cur_0"),
+        "expected `Cursor *p_cur_0` pointer param in freestanding C:\n{c_src}"
+    );
+    assert!(
+        c_src.contains("bump_cursor_advance(&("),
+        "expected address-of call in freestanding C:\n{c_src}"
+    );
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("rift_inout_freestanding_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let obj = tmp_dir.join("bump.o");
+    compile_c_freestanding(&c_src, &obj).expect("compile freestanding .o");
+    assert!(obj.exists());
+
+    let driver_c = tmp_dir.join("driver.c");
+    let driver_bin = tmp_dir.join("driver");
+    let driver_src = format!(
+        r#"{c_src}
+#include <stdio.h>
+#include <inttypes.h>
+
+int main(void) {{
+  uint64_t r = bump_run_cursor(64);
+  Cursor c = bump_cursor_new(100);
+  if (!bump_cursor_advance(&c, 40)) return 1;
+  if (!bump_cursor_advance(&c, 60)) return 2;
+  if (bump_cursor_advance(&c, 1)) return 3;
+  uint64_t u = bump_cursor_finish(c);
+  printf("%" PRIu64 ":%" PRIu64 "\n", r, u);
+  return 0;
+}}
+"#
+    );
+    std::fs::write(&driver_c, driver_src).expect("write driver.c");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let build = Command::new(&cc)
+        .args(["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror"])
+        .arg(&driver_c)
+        .arg("-o")
+        .arg(&driver_bin)
+        .output()
+        .expect("run cc");
+    assert!(
+        build.status.success(),
+        "driver C compile failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&driver_bin).output().expect("run driver");
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "32:100");
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

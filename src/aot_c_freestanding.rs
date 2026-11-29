@@ -695,7 +695,12 @@ fn fn_prototype(ws: &Workspace, reg: &TypeReg<'_>, id: SymbolId, sig: &FnSig) ->
             .enumerate()
             .map(|(i, (pname, pty))| {
                 let pt = reg.lower_ty_ro(pty);
-                format!("{} p_{}_{i}", reg.c_name(&pt), sanitize_c_ident(pname))
+                let ptr = if sig.inout.contains(&(i as u16)) {
+                    "*"
+                } else {
+                    ""
+                };
+                format!("{} {ptr}p_{}_{i}", reg.c_name(&pt), sanitize_c_ident(pname))
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -900,7 +905,11 @@ impl<'a> FnEmitter<'a> {
         let proto = fn_prototype(self.ws, self.reg, id, self.sig);
         let _ = writeln!(self.out, "{vis}{proto} {{");
         for (i, (pname, _)) in self.sig.params.iter().enumerate() {
-            let cname = format!("p_{}_{i}", sanitize_c_ident(pname));
+            let cname = if self.sig.inout.contains(&(i as u16)) {
+                format!("(*p_{}_{i})", sanitize_c_ident(pname))
+            } else {
+                format!("p_{}_{i}", sanitize_c_ident(pname))
+            };
             self.bind_var(pname, cname);
         }
         // Emit `requires` checks (omitted if proved by caller/contract — always checked at
@@ -1056,6 +1065,7 @@ impl<'a> FnEmitter<'a> {
                 }
                 Ok(())
             }
+            Stmt::Consume { .. } => Ok(()),
             Stmt::For { .. } | Stmt::Select { .. } => {
                 Err("`for` and `select` are not supported in `--freestanding`".into())
             }
@@ -1709,7 +1719,18 @@ impl<'a> FnEmitter<'a> {
                     return self.emit_prelude_builtin(&h.name, span, &eval_args, ret_cty);
                 }
                 let cname = exported_fn_cname(self.ws, callee_id);
-                let call = format!("{cname}({})", eval_args.join(", "));
+                let call_args: Vec<String> = eval_args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        if csig.inout.contains(&(i as u16)) {
+                            format!("&({v})")
+                        } else {
+                            v.clone()
+                        }
+                    })
+                    .collect();
+                let call = format!("{cname}({})", call_args.join(", "));
                 if *ret_cty == CTy::Unit {
                     let ind = self.ind();
                     let _ = writeln!(self.out, "{ind}{call};");

@@ -673,7 +673,12 @@ impl Workspace {
         ws.defs.reserve(n);
         ws.headers.reserve(n);
         for ((text, p), file) in def_texts.into_iter().zip(parsed).zip(def_files) {
-            let header = ws.header_for(file, p.name.as_ref(), p.shape);
+            let header = ws.header_for(
+                file,
+                p.name.as_ref(),
+                p.shape,
+                p.def.as_ref().is_some_and(|d| d.linear),
+            );
             ws.defs.push(Some(DefEntry {
                 file,
                 text,
@@ -797,6 +802,7 @@ impl Workspace {
         file: FileId,
         name: Option<&Ident>,
         shape: Option<Shape>,
+        linear: bool,
     ) -> Option<Header> {
         let f = &self.files[file as usize];
         Some(Header {
@@ -804,6 +810,7 @@ impl Workspace {
             name: name?.text.clone(),
             shape: shape?,
             profile: f.preamble.profile,
+            linear,
         })
     }
 
@@ -1213,7 +1220,12 @@ impl Workspace {
             .as_ref()
             .expect("replace_def on a removed definition")
             .file;
-        let new_header = self.header_for(file, parsed.name.as_ref(), parsed.shape);
+        let new_header = self.header_for(
+            file,
+            parsed.name.as_ref(),
+            parsed.shape,
+            parsed.def.as_ref().is_some_and(|d| d.linear),
+        );
         let entry = self.defs[id as usize].as_mut().expect("checked above");
         entry.text = text;
         entry.name_span = parsed.name.as_ref().map_or(Span::default(), |n| n.span);
@@ -1288,7 +1300,12 @@ impl Workspace {
     /// Fills the empty slot `id` with a definition at position `at` in `file`.
     fn place(&mut self, id: SymbolId, file: FileId, at: usize, text: String) -> EditStats {
         let parsed = parse_def(&text);
-        let header = self.header_for(file, parsed.name.as_ref(), parsed.shape);
+        let header = self.header_for(
+            file,
+            parsed.name.as_ref(),
+            parsed.shape,
+            parsed.def.as_ref().is_some_and(|d| d.linear),
+        );
         self.defs[id as usize] = Some(DefEntry {
             file,
             text,

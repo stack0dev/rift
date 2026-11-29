@@ -1039,3 +1039,243 @@ fn a_rebuilt_workspace_keeps_no_flag_of_a_call_whose_proof_an_edit_far_away_took
         }
     }
 }
+
+#[test]
+fn record_fields_are_tracked_through_construction_update_and_field_reads() {
+    let src = r#"module rec_proof
+proved
+
+type Span2 = record {
+  lo: I64
+  hi: I64
+}
+
+type Boxed = record {
+  span: Span2
+  tag: I64
+}
+
+function make_and_index(items: List<I64>, n: I64) -> I64
+requires n >= 0
+requires n < list_length<I64>(items)
+ensures result >= 0
+{
+  const s = Span2 { lo: n, hi: list_length<I64>(items) }
+  const b = Boxed { span: s, tag: 1 }
+  const s2 = Span2 { ..b.span, hi: n }
+  const _ = items[s2.lo]
+  return b.tag + s2.lo
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("rec_proof.rift".into(), src.into())], 1);
+    ws.prove_stops();
+    let diags: Vec<_> = ws
+        .diagnostics()
+        .into_iter()
+        .filter(|d| d.at.file != rift::store::PRELUDE_PATH && !rift::diag::is_lint(d.code))
+        .collect();
+    assert!(
+        diags.is_empty(),
+        "expected 0 open stops with record field tracking, got: {diags:?}"
+    );
+
+    // Negative check: an out-of-bounds record field must stay open.
+    let bad = r#"module rec_bad
+
+type Pair = record {
+  idx: I64
+  val: I64
+}
+
+function bad_index(items: List<I64>, i: I64) -> I64 {
+  const p = Pair { idx: i, val: 0 }
+  return items[p.idx]
+}
+"#;
+    let (mut ws_bad, _) = Workspace::build(vec![("rec_bad.rift".into(), bad.into())], 1);
+    ws_bad.prove_stops();
+    let f = ws_bad.lookup("rec_bad", "bad_index").unwrap();
+    let sites = ws_bad.stop_sites(f).unwrap();
+    assert!(
+        sites.iter().any(|s| matches!(s.verdict, Verdict::Open(_))),
+        "expected open index site for unbounded record field, got: {sites:?}"
+    );
+}
+
+#[test]
+fn laws_prove_pure_callees_by_unfolding_and_recursive_functions_by_induction() {
+    let src = r#"module ind_laws
+
+function clamp(x: I64, lo: I64, hi: I64) -> I64
+requires lo <= hi
+{
+  if x < lo {
+    return lo
+  }
+  if x > hi {
+    return hi
+  }
+  return x
+}
+
+function abs_safe(x: I64) -> I64
+requires x > -9223372036854775807
+{
+  if x < 0 {
+    return -x
+  }
+  return x
+}
+
+function sum_to(n: I64) -> I64
+requires n >= 0
+requires n <= 200
+{
+  if n == 0 {
+    return 0
+  }
+  return n + sum_to(n - 1)
+}
+
+function fib(n: I64) -> I64
+requires n >= 0
+requires n <= 20
+{
+  if n <= 1 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function pow2(n: I64) -> I64
+requires n >= 0
+requires n <= 20
+{
+  if n == 0 {
+    return 1
+  }
+  return pow2(n - 1) + pow2(n - 1)
+}
+
+function loop_bad(n: I64) -> I64
+requires n >= 0
+{
+  return loop_bad(n)
+}
+
+law clamp_in_bounds(x: I64, lo: I64, hi: I64)
+requires lo <= hi
+{
+  const c = clamp(x, lo, hi)
+  return c >= lo && c <= hi
+}
+
+law clamp_idempotent(x: I64, lo: I64, hi: I64)
+requires lo <= hi
+{
+  const c = clamp(x, lo, hi)
+  return clamp(c, lo, hi) == c
+}
+
+law abs_nonneg(x: I64)
+requires x > -9223372036854775807
+{
+  return abs_safe(x) >= 0
+}
+
+law sum_to_nonneg(n: I64)
+requires n >= 0
+requires n <= 200
+{
+  return sum_to(n) >= 0
+}
+
+law sum_to_ge_n(n: I64)
+requires n >= 0
+requires n <= 200
+{
+  const r = sum_to(n)
+  return r >= 0 && r >= n
+}
+
+law fib_nonneg(n: I64)
+requires n >= 0
+requires n <= 20
+{
+  return fib(n) >= 0
+}
+
+law pow2_pos(n: I64)
+requires n >= 0
+requires n <= 20
+{
+  return pow2(n) >= 1
+}
+
+law bad_fib_pos(n: I64)
+requires n >= 0
+requires n <= 20
+{
+  return fib(n) >= 1
+}
+
+law bad_nondecreasing(n: I64)
+requires n >= 0
+{
+  return loop_bad(n) >= 1
+}
+
+law bad_req_shift(n: I64)
+requires n >= 5
+requires n <= 200
+{
+  return sum_to(n) >= 100
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("ind_laws.rift".into(), src.into())], 1);
+    ws.prove_stops();
+    let errs: Vec<_> = ws
+        .diagnostics()
+        .into_iter()
+        .filter(|d| d.at.file != rift::store::PRELUDE_PATH && !rift::diag::is_lint(d.code))
+        .collect();
+    assert!(errs.is_empty(), "unexpected diagnostics: {errs:?}");
+
+    let law_proved = |name: &str| {
+        let id = ws.lookup("ind_laws", name).expect(name);
+        let sites = ws.stop_sites(id).expect("sites");
+        let law_sites: Vec<_> = sites
+            .iter()
+            .filter(|s| s.kind == rift::stops::Kind::Law)
+            .collect();
+        assert!(!law_sites.is_empty(), "{name} has no law site: {sites:?}");
+        (
+            law_sites.iter().all(|s| s.verdict == Verdict::Proved),
+            sites.to_vec(),
+        )
+    };
+
+    for must_prove in [
+        "clamp_in_bounds",
+        "clamp_idempotent",
+        "abs_nonneg",
+        "sum_to_nonneg",
+        "sum_to_ge_n",
+        "fib_nonneg",
+        "pow2_pos",
+    ] {
+        let (proved, sites) = law_proved(must_prove);
+        assert!(
+            proved,
+            "expected `{must_prove}` to be PROVED, got: {sites:?}"
+        );
+    }
+
+    for must_not_prove in ["bad_fib_pos", "bad_nondecreasing", "bad_req_shift"] {
+        let (proved, sites) = law_proved(must_not_prove);
+        assert!(
+            !proved,
+            "soundness failure: `{must_not_prove}` must NOT be proved, got: {sites:?}"
+        );
+    }
+}

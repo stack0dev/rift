@@ -241,6 +241,8 @@ impl Effects {
 pub struct FnSig {
     pub tparams: Vec<Box<str>>,
     pub params: Vec<(Box<str>, Ty)>,
+    /// Parameter positions declared with `inout` (second-class exclusive mutable reference).
+    pub inout: Vec<u16>,
     pub ret: Ty,
     pub effects: Effects,
     /// The positions of the parameters named with `..` in the effects clause, in order.
@@ -291,6 +293,7 @@ pub struct Header {
     pub name: Box<str>,
     pub shape: Shape,
     pub profile: Profile,
+    pub linear: bool,
 }
 
 #[derive(Debug, Default)]
@@ -1555,6 +1558,7 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
             Iface::Function(FnSig {
                 tparams: tps,
                 params,
+                inout: f.inout_params.clone(),
                 ret,
                 effects,
                 spread,
@@ -1574,6 +1578,7 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
             Iface::Law(FnSig {
                 tparams: Vec::new(),
                 params,
+                inout: Vec::new(),
                 ret: Ty::Bool,
                 effects: Effects::default(),
                 spread: Vec::new(),
@@ -1793,6 +1798,12 @@ struct Local<'a> {
     used: bool,
     /// The variable is assigned after its declaration.
     assigned: bool,
+    /// Whether this local holds a `linear` resource that must be consumed exactly once.
+    linear: bool,
+    /// Span where this linear local was consumed (moved or discharged via `consume`).
+    consumed: Option<Span>,
+    /// Whether this local is an `inout` parameter (mutably borrowed from caller).
+    inout: bool,
 }
 
 /// Whether `text` is one parenthesized expression: its first `(` closes at its last
@@ -1942,6 +1953,9 @@ struct BodyCk<'a> {
     /// and its declaration's statement, for the lint of a task never waited. Kept apart
     /// from `Local`, whose size every local pays.
     spawned: Vec<(u32, Span)>,
+    /// True while checking the direct receiver of `.field` so reading a non-linear field
+    /// of a linear local borrows it instead of consuming it.
+    borrowing_field: bool,
 }
 
 /// A function value whose body is being checked.
@@ -2010,6 +2024,7 @@ pub fn check_body<'a>(
         loop_conds: 0,
         repair_names: Vec::new(),
         spawned: Vec::new(),
+        borrowing_field: false,
     };
     for (i, (p, _)) in f.params.iter().enumerate() {
         let mut ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
@@ -2018,15 +2033,20 @@ pub fn check_body<'a>(
         {
             ft.effects.0 |= Effects::SPREAD.0;
         }
+        let is_inout = sig.inout.contains(&(i as u16));
+        let linear = ck.is_linear_ty(&ty);
         ck.locals.push(Local {
             name: &p.text,
             ty,
-            mutable: false,
+            mutable: is_inout,
             const_kw: None,
             decl: None,
             var_kw: None,
             used: false,
             assigned: false,
+            linear,
+            consumed: None,
+            inout: is_inout,
         });
     }
     if ck.in_law {
@@ -2039,6 +2059,15 @@ pub fn check_body<'a>(
     ck.in_contract = false;
     if let Some(body) = &f.body {
         let returns = ck.block(body) == Exit::Returns;
+        if !returns {
+            // Function fell through (valid for `Unit`): verify every linear parameter was consumed.
+            let end = body.span.end as usize;
+            ck.check_unconsumed_from(
+                0,
+                Span::new(end.saturating_sub(1), end),
+                "before leaving the function",
+            );
+        }
         if !returns && sig.ret != Ty::Unit && sig.ret != Ty::Error {
             let end = body.span.end as usize;
             let msg = format!(
@@ -2059,6 +2088,9 @@ pub fn check_body<'a>(
             var_kw: None,
             used: false,
             assigned: false,
+            linear: false,
+            consumed: None,
+            inout: false,
         });
         ck.in_contract = true;
         for &e in &f.ensures {
@@ -2111,10 +2143,149 @@ impl<'a> BodyCk<'a> {
         self.locals.find(name).map(|i| &self.locals[i])
     }
 
+    /// Whether `ty` is (or transitively contains) a `linear` resource type that must be
+    /// consumed exactly once.
+    fn is_linear_ty(&mut self, ty: &Ty) -> bool {
+        let mut seen = Vec::new();
+        self.is_linear_ty_inner(ty, &mut seen)
+    }
+
+    fn is_linear_ty_inner(&mut self, ty: &Ty, seen: &mut Vec<SymbolId>) -> bool {
+        match ty {
+            Ty::Option(t) | Ty::List(t) => self.is_linear_ty_inner(t, seen),
+            Ty::Result(ok, err) | Ty::Map(ok, err) => {
+                self.is_linear_ty_inner(ok, seen) || self.is_linear_ty_inner(err, seen)
+            }
+            Ty::Named(id, args) => {
+                if self.r.header(*id).is_some_and(|h| h.linear) {
+                    return true;
+                }
+                if args.iter().any(|a| self.is_linear_ty_inner(a, seen)) {
+                    return true;
+                }
+                if seen.contains(id) {
+                    return false;
+                }
+                seen.push(*id);
+                let found = match self.r.iface(*id).cloned() {
+                    Some(Iface::Nominal { inner }) => self.is_linear_ty_inner(&inner, seen),
+                    Some(Iface::Record { fields, .. }) => fields
+                        .iter()
+                        .any(|(_, ft)| self.is_linear_ty_inner(ft, seen)),
+                    Some(Iface::Union { variants, .. }) => variants
+                        .iter()
+                        .any(|(_, ps)| ps.iter().any(|pt| self.is_linear_ty_inner(pt, seen))),
+                    _ => false,
+                };
+                seen.pop();
+                found
+            }
+            _ => false,
+        }
+    }
+
+    fn snapshot_linear(&self) -> Vec<Option<Span>> {
+        self.locals.iter().map(|l| l.consumed).collect()
+    }
+
+    fn restore_linear(&mut self, snap: &[Option<Span>]) {
+        for (i, &c) in snap.iter().enumerate() {
+            if i < self.locals.len() {
+                self.locals[i].consumed = c;
+            }
+        }
+    }
+
+    /// Reports `SYS005` for every unconsumed owned linear local from `from` upward,
+    /// and `SYS006` for any `inout` linear parameter left consumed on exit.
+    fn check_unconsumed_from(&mut self, from: usize, span: Span, where_msg: &str) {
+        if self.in_contract {
+            return;
+        }
+        let mut errs = Vec::new();
+        let mut inout_errs = Vec::new();
+        for i in from..self.locals.len() {
+            let l = &self.locals[i];
+            if !l.linear {
+                continue;
+            }
+            if l.inout {
+                if let Some(at) = l.consumed {
+                    inout_errs.push((l.name.to_string(), at));
+                }
+            } else if l.consumed.is_none() {
+                errs.push((l.name.to_string(), l.decl.unwrap_or(span)));
+            }
+        }
+        for (name, at) in errs {
+            self.err(
+                Diag::error(
+                    "SYS005",
+                    format!("linear value `{name}` must be consumed {where_msg}"),
+                    at,
+                )
+                .note("pass it to a consuming function, return it, or discharge it with `consume` in its defining module"),
+            );
+        }
+        for (name, at) in inout_errs {
+            self.err(
+                Diag::error(
+                    "SYS006",
+                    format!("`inout` linear parameter `{name}` was consumed and must be assigned a new value {where_msg}"),
+                    at,
+                )
+                .note("an `inout` reference must leave a live value for the caller"),
+            );
+        }
+    }
+
+    /// Verifies that two non-diverging control-flow branches consumed the exact same set
+    /// of outer linear locals, reporting `SYS005` on any mismatch.
+    fn reconcile_linear_branches(&mut self, a: &[Option<Span>], b: &[Option<Span>], span: Span) {
+        let len = a.len().min(b.len()).min(self.locals.len());
+        let mut errs = Vec::new();
+        for i in 0..len {
+            if !self.locals[i].linear {
+                continue;
+            }
+            if a[i].is_some() != b[i].is_some() {
+                errs.push(self.locals[i].name.to_string());
+                self.locals[i].consumed = a[i].or(b[i]);
+            } else {
+                self.locals[i].consumed = a[i];
+            }
+        }
+        for name in errs {
+            self.err(
+                Diag::error(
+                    "SYS005",
+                    format!("linear value `{name}` is consumed on one branch but not the other"),
+                    span,
+                )
+                .note("every branch must consume the exact same outer linear values"),
+            );
+        }
+    }
+
     /// Ends the scope of every local after `mark`, linting the ones never read and the
-    /// `var`s never changed.
+    /// `var`s never changed, and rejecting unconsumed linear locals unless `diverged`.
     fn drop_locals(&mut self, mark: usize) {
+        self.drop_locals_with(mark, false);
+    }
+
+    fn drop_locals_with(&mut self, mark: usize, diverged: bool) {
         for l in self.locals.truncate(mark) {
+            if !diverged && !self.in_contract && l.linear && l.consumed.is_none() {
+                let at = l.decl.unwrap_or(Span::new(0, 0));
+                self.err(
+                    Diag::error(
+                        "SYS005",
+                        format!("linear value `{}` must be consumed before leaving this scope", l.name),
+                        at,
+                    )
+                    .note("pass it to a consuming function, return it, or discharge it with `consume` in its defining module"),
+                );
+            }
             let Some(decl) = l.decl else { continue };
             if l.name.starts_with('_') {
                 continue;
@@ -2843,14 +3014,32 @@ impl<'a> BodyCk<'a> {
                         _ => Ty::Error,
                     };
                 }
+                let prev = self.borrowing_field;
+                self.borrowing_field = true;
                 let bt = self.expr(*base, None);
-                self.field_of(id, &bt, name)
+                self.borrowing_field = prev;
+                let ft = self.field_of(id, &bt, name);
+                if !self.in_contract && self.is_linear_ty(&bt) && self.is_linear_ty(&ft) {
+                    self.err(
+                        Diag::error(
+                            "SYS005",
+                            format!(
+                                "cannot project linear field `{}` from a linear value without consuming it",
+                                name.text
+                            ),
+                            name.span,
+                        )
+                        .note("reading a field borrows the record; only non-linear fields can be read by field access"),
+                    );
+                }
+                ft
             }
             ExprKind::Call {
                 callee,
                 targs,
                 args,
-            } => self.call(id, e.span, *callee, targs, args, expected),
+                inout_args,
+            } => self.call(id, e.span, *callee, targs, args, inout_args, expected),
             ExprKind::Record { ty, base, fields } => self.record(id, e.span, ty, *base, fields),
             ExprKind::If(c, a, b) => self.if_value(*c, *a, *b, e.span, expected),
             ExprKind::Lambda(l) => self.lambda(id, l),
@@ -2962,7 +3151,33 @@ impl<'a> BodyCk<'a> {
         let i = self.locals.find(&n.text)?;
         self.locals[i].used = true;
         let ty = self.locals[i].ty.clone();
+        if self.locals[i].linear && !self.in_contract {
+            if let Some(prev) = self.locals[i].consumed {
+                let _ = prev;
+                self.err(
+                    Diag::error(
+                        "SYS005",
+                        format!("linear value `{}` was already consumed", n.text),
+                        n.span,
+                    )
+                    .note("a linear value can be moved or consumed only once"),
+                );
+            } else if !self.borrowing_field {
+                self.locals[i].consumed = Some(n.span);
+            }
+        }
         if self.lambdas.last().is_some_and(|f| f.base > i) {
+            if self.locals[i].linear {
+                self.err(
+                    Diag::error(
+                        "SYS005",
+                        format!("a function value cannot capture linear value `{}`", n.text),
+                        n.span,
+                    )
+                    .note("closures may be called zero or many times, so they cannot capture linear values"),
+                );
+                return Some(ty);
+            }
             if self.locals[i].mutable {
                 // Reported when the outermost function value that reads it ends, with
                 // a repair that copies the variable to a constant before it.
@@ -3034,6 +3249,17 @@ impl<'a> BodyCk<'a> {
             );
         }
         match self.r.iface(id) {
+            Some(Iface::Function(sig)) if !sig.inout.is_empty() => {
+                let msg = format!(
+                    "`{}` has `inout` parameters and cannot be used as a function value",
+                    n.text
+                );
+                self.err(
+                    Diag::error("SYS006", msg, n.span)
+                        .note("`inout` parameters are second-class references and can only be called directly"),
+                );
+                Ty::Error
+            }
             Some(Iface::Function(sig)) if !sig.spread.is_empty() => {
                 let msg = format!(
                     "`{}` has the effects of its argument, so it is not one function value; wrap a call in a function value",
@@ -3287,9 +3513,15 @@ impl<'a> BodyCk<'a> {
                     );
                     self.err(Diag::error("TYP015", msg, span));
                 }
+                let base = self.lambdas.last().map_or(0, |f| f.base);
+                self.check_unconsumed_from(base, span, "before early return with `?`");
                 *ok
             }
-            (Ty::Option(x), Ty::Option(_)) => *x,
+            (Ty::Option(x), Ty::Option(_)) => {
+                let base = self.lambdas.last().map_or(0, |f| f.base);
+                self.check_unconsumed_from(base, span, "before early return with `?`");
+                *x
+            }
             (Ty::Result(..), _) => {
                 let msg = format!(
                     "`?` on a `Result` needs {what} to return a `Result`, but it returns `{}`",
@@ -3395,6 +3627,25 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    fn reject_inout_args(&mut self, inout_args: &[u16], args: &[ExprId], what: &str) {
+        for &i in inout_args {
+            let span = args
+                .get(i as usize)
+                .map_or(Span::new(0, 0), |a| self.ex(*a).span);
+            self.err(
+                Diag::error(
+                    "SYS006",
+                    format!("`inout` argument is not allowed when calling {what}"),
+                    span,
+                )
+                .note(
+                    "`inout` can only be used on direct calls to functions with `inout` parameters",
+                ),
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn call(
         &mut self,
         at: ExprId,
@@ -3402,22 +3653,25 @@ impl<'a> BodyCk<'a> {
         callee: ExprId,
         targs: &'a [TypeExpr],
         args: &'a [ExprId],
+        inout_args: &'a [u16],
         expected: Option<&Ty>,
     ) -> Ty {
         match &self.ex(callee).kind {
             ExprKind::Name(n) => {
                 if let Some(t) = self.read_local(n) {
+                    self.reject_inout_args(inout_args, args, "a function value");
                     return self.call_value(at, span, n, t, targs, args);
                 }
                 match &*n.text {
                     "Some" | "Ok" | "Err" => {
+                        self.reject_inout_args(inout_args, args, &format!("`{}`", n.text));
                         self.no_type_args(targs, &n.text);
                         return self.builtin_ctor(at, span, n, args, expected);
                     }
                     _ => {}
                 }
                 match self.r.lookup(None, n) {
-                    Found::Sym(id) => self.call_symbol(at, id, n, span, targs, args),
+                    Found::Sym(id) => self.call_symbol(at, id, n, span, targs, args, inout_args),
                     Found::Missing => {
                         self.unknown_name(n);
                         self.args_unknown(args);
@@ -3431,6 +3685,7 @@ impl<'a> BodyCk<'a> {
             }
             ExprKind::Field(base, name) => {
                 if let Some((module, tname)) = self.type_path(*base) {
+                    self.reject_inout_args(inout_args, args, "a union variant constructor");
                     self.no_type_args(targs, &format!("{}.{}", tname.text, name.text));
                     let path = VariantPath {
                         module,
@@ -3444,7 +3699,9 @@ impl<'a> BodyCk<'a> {
                     && !is_upper(&m.text)
                 {
                     return match self.r.lookup(Some(m), name) {
-                        Found::Sym(id) => self.call_symbol(at, id, name, span, targs, args),
+                        Found::Sym(id) => {
+                            self.call_symbol(at, id, name, span, targs, args, inout_args)
+                        }
                         _ => {
                             self.args_unknown(args);
                             Ty::Error
@@ -3454,7 +3711,10 @@ impl<'a> BodyCk<'a> {
                 // A field that holds a function value: `handler.on_line(text)`.
                 let t = self.expr(callee, None);
                 match t {
-                    Ty::Fn(_) | Ty::Error => self.call_value(at, span, name, t, targs, args),
+                    Ty::Fn(_) | Ty::Error => {
+                        self.reject_inout_args(inout_args, args, "a function value");
+                        self.call_value(at, span, name, t, targs, args)
+                    }
                     _ => {
                         let msg = format!(
                             "field `{}` is a `{}`, not a function; Rift has no methods, so write `f(x)`, not `x.f()`",
@@ -3518,6 +3778,7 @@ impl<'a> BodyCk<'a> {
         f.ret
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn call_symbol(
         &mut self,
         at: ExprId,
@@ -3526,6 +3787,7 @@ impl<'a> BodyCk<'a> {
         span: Span,
         targs: &'a [TypeExpr],
         args: &'a [ExprId],
+        inout_args: &'a [u16],
     ) -> Ty {
         match self.r.iface(id) {
             Some(Iface::Function(sig)) => {
@@ -3614,13 +3876,145 @@ impl<'a> BodyCk<'a> {
                     )));
                     self.args_unknown(args);
                 } else {
-                    for (i, (a, (_, pt))) in args.iter().zip(&sig.params).enumerate() {
+                    let mut seen_inout: Vec<usize> = Vec::new();
+                    let mut inout_linear: Vec<(usize, Span)> = Vec::new();
+                    let lambda_base = self.lambdas.last().map_or(0, |f| f.base);
+                    for (i, (a, (pname, pt))) in args.iter().zip(&sig.params).enumerate() {
                         let expected = subst(pt, &tys);
-                        if sig.spread.contains(&(i as u16)) {
+                        let is_inout_param = sig.inout.contains(&(i as u16));
+                        let is_inout_arg = inout_args.contains(&(i as u16));
+                        let aspan = self.ex(*a).span;
+                        if is_inout_param && !is_inout_arg {
+                            self.err(
+                                Diag::error(
+                                    "SYS006",
+                                    format!(
+                                        "parameter `{pname}` of `{}` is `inout`; pass it with `inout`",
+                                        name.text
+                                    ),
+                                    aspan,
+                                )
+                                .note("write `inout <var>` at the call site"),
+                            );
+                        } else if !is_inout_param && is_inout_arg {
+                            self.err(Diag::error(
+                                "SYS006",
+                                format!(
+                                    "parameter `{pname}` of `{}` is not `inout`; remove `inout`",
+                                    name.text
+                                ),
+                                aspan,
+                            ));
+                        }
+                        if is_inout_param {
+                            if self.in_contract {
+                                self.err(Diag::error(
+                                    "SYS006",
+                                    format!(
+                                        "cannot call `{}` with `inout` parameters in a contract or example",
+                                        name.text
+                                    ),
+                                    aspan,
+                                ));
+                                self.expect_expr(*a, &expected);
+                                continue;
+                            }
+                            if let ExprKind::Name(an) = &self.ex(*a).kind {
+                                if let Some(idx) = self.locals.find(&an.text) {
+                                    if idx < lambda_base {
+                                        self.err(Diag::error(
+                                            "SYS006",
+                                            format!(
+                                                "cannot pass outer variable `{}` as `inout` from inside a function value",
+                                                an.text
+                                            ),
+                                            an.span,
+                                        ));
+                                    }
+                                    if !self.locals[idx].mutable {
+                                        self.err(
+                                            Diag::error(
+                                                "SYS006",
+                                                format!(
+                                                    "`inout` argument `{}` must be a mutable `var` or `inout` parameter",
+                                                    an.text
+                                                ),
+                                                an.span,
+                                            )
+                                            .note("declare it with `var` to pass it as `inout`"),
+                                        );
+                                    }
+                                    if seen_inout.contains(&idx) {
+                                        self.err(
+                                            Diag::error(
+                                                "SYS006",
+                                                format!(
+                                                    "`{}` cannot be passed as `inout` more than once in the same call",
+                                                    an.text
+                                                ),
+                                                an.span,
+                                            )
+                                            .note("`inout` references must be exclusive (no aliasing)"),
+                                        );
+                                    } else {
+                                        seen_inout.push(idx);
+                                    }
+                                    if self.locals[idx].linear
+                                        && self.locals[idx].consumed.is_some()
+                                    {
+                                        self.err(Diag::error(
+                                            "SYS005",
+                                            format!(
+                                                "linear value `{}` was already consumed and cannot be passed as `inout`",
+                                                an.text
+                                            ),
+                                            an.span,
+                                        ));
+                                    }
+                                    self.locals[idx].used = true;
+                                    self.locals[idx].assigned = true;
+                                    let found = self.locals[idx].ty.clone();
+                                    self.ann.tys[a.0 as usize] = found.clone();
+                                    self.expect_ty(&expected, &found, an.span);
+                                    if self.locals[idx].linear {
+                                        inout_linear.push((idx, an.span));
+                                    }
+                                } else {
+                                    self.err(Diag::error(
+                                        "SYS006",
+                                        format!(
+                                            "`inout` argument `{}` must be a mutable local variable",
+                                            an.text
+                                        ),
+                                        an.span,
+                                    ));
+                                    self.expect_expr(*a, &expected);
+                                }
+                            } else {
+                                self.err(Diag::error(
+                                    "SYS006",
+                                    "`inout` argument must be a mutable local variable",
+                                    aspan,
+                                ));
+                                self.expect_expr(*a, &expected);
+                            }
+                        } else if sig.spread.contains(&(i as u16)) {
                             // The argument may have any effects; the caller pays for them.
                             need.0 |= self.spread_argument(*a, &expected).0;
                         } else {
                             self.expect_expr(*a, &expected);
+                        }
+                    }
+                    for (idx, aspan) in inout_linear {
+                        if self.locals[idx].consumed.is_some() {
+                            let lname = self.locals[idx].name;
+                            self.err(Diag::error(
+                                "SYS006",
+                                format!(
+                                    "linear value `{lname}` cannot be both passed as `inout` and moved in the same call"
+                                ),
+                                aspan,
+                            ));
                         }
                     }
                 }
@@ -3635,6 +4029,7 @@ impl<'a> BodyCk<'a> {
                 subst(&sig.ret, &tys)
             }
             Some(Iface::Nominal { inner }) => {
+                self.reject_inout_args(inout_args, args, &format!("`{}`", name.text));
                 self.no_type_args(targs, &name.text);
                 self.resolved(at, Res::Nominal);
                 if args.len() == 1 {
@@ -4078,6 +4473,7 @@ impl<'a> BodyCk<'a> {
             );
             self.err(Diag::error("NAM006", msg, name.span));
         }
+        let linear = self.is_linear_ty(&ty);
         self.locals.push(Local {
             name: &name.text,
             ty,
@@ -4087,6 +4483,9 @@ impl<'a> BodyCk<'a> {
             var_kw,
             used: false,
             assigned: false,
+            linear,
+            consumed: None,
+            inout: false,
         });
     }
 
@@ -4095,7 +4494,7 @@ impl<'a> BodyCk<'a> {
     fn block(&mut self, b: &'a Block) -> Exit {
         let mark = self.locals.len();
         let exit = self.statements(b);
-        self.drop_locals(mark);
+        self.drop_locals_with(mark, exit != Exit::Falls);
         exit
     }
 
@@ -4272,6 +4671,16 @@ impl<'a> BodyCk<'a> {
                     (ExprKind::Spawn(_), Ty::Task(result)) => Some((**result).clone()),
                     _ => None,
                 };
+                if &*name.text == "_" && !self.in_contract && self.is_linear_ty(&ty) {
+                    self.err(
+                        Diag::error(
+                            "SYS005",
+                            "a linear value cannot be discarded with `_`",
+                            *span,
+                        )
+                        .note("bind it to a variable and pass it to a consuming function or `consume` it in its defining module"),
+                    );
+                }
                 if &*name.text == "_"
                     && let Some(result) = &spawned
                 {
@@ -4318,27 +4727,74 @@ impl<'a> BodyCk<'a> {
                     self.err(d);
                 }
                 self.expect_expr(*value, &ty);
+                if self.locals[index].linear && !self.in_contract {
+                    if self.locals[index].consumed.is_none() {
+                        self.err(
+                            Diag::error(
+                                "SYS005",
+                                format!(
+                                    "cannot overwrite unconsumed linear value `{}`",
+                                    target.text
+                                ),
+                                target.span,
+                            )
+                            .note("consume the existing value before assigning a new one"),
+                        );
+                    }
+                    self.locals[index].consumed = None;
+                }
                 Exit::Falls
             }
             Stmt::If {
-                cond, then, els, ..
+                cond,
+                then,
+                els,
+                span,
             } => {
                 self.expect_expr(*cond, &Ty::Bool);
+                let before = self.snapshot_linear();
                 let t = self.block(then);
+                let after_then = self.snapshot_linear();
+                self.restore_linear(&before);
                 let e = match els.as_deref() {
                     Some(Else::Block(b)) => self.block(b),
                     Some(Else::If(s)) => self.stmt(s),
                     None => Exit::Falls,
                 };
+                let after_else = self.snapshot_linear();
+                match (t, e) {
+                    (Exit::Falls, Exit::Falls) => {
+                        self.reconcile_linear_branches(&after_then, &after_else, *span);
+                    }
+                    (Exit::Falls, _) => self.restore_linear(&after_then),
+                    (_, Exit::Falls) => self.restore_linear(&after_else),
+                    _ => {}
+                }
                 t.either(e)
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { cond, body, span } => {
+                let before = self.snapshot_linear();
                 self.loop_conds += 1;
                 self.expect_expr(*cond, &Ty::Bool);
                 self.loop_conds -= 1;
                 self.loops += 1;
                 self.block(body);
                 self.loops -= 1;
+                let after = self.snapshot_linear();
+                for i in 0..before.len().min(after.len()) {
+                    if self.locals[i].linear && before[i].is_none() && after[i].is_some() {
+                        let name = self.locals[i].name.to_string();
+                        self.err(
+                            Diag::error(
+                                "SYS005",
+                                format!("cannot consume outer linear value `{name}` inside a `while` loop"),
+                                *span,
+                            )
+                            .note("a loop body may execute zero or many times"),
+                        );
+                    }
+                }
+                self.restore_linear(&before);
                 Exit::Falls
             }
             Stmt::For {
@@ -4401,6 +4857,8 @@ impl<'a> BodyCk<'a> {
                     }
                     None => {}
                 }
+                let base = self.lambdas.last().map_or(0, |f| f.base);
+                self.check_unconsumed_from(base, *span, "before returning");
                 Exit::Returns
             }
             Stmt::Expr { expr, span } => {
@@ -4414,6 +4872,15 @@ impl<'a> BodyCk<'a> {
                 if let (ExprKind::Spawn(_), Ty::Task(result)) = (&self.ex(*expr).kind, &t) {
                     let d = self.spawn_discarded(*expr, result, true);
                     self.err(d);
+                } else if !self.in_contract && self.is_linear_ty(&t) {
+                    self.err(
+                        Diag::error(
+                            "SYS005",
+                            format!("linear result of type `{}` cannot be discarded", self.show(&t)),
+                            *span,
+                        )
+                        .note("bind it to a variable and pass it to a consuming function or `consume` it in its defining module"),
+                    );
                 } else if !is_call {
                     self.err(Diag::error(
                         "TYP011",
@@ -4430,6 +4897,58 @@ impl<'a> BodyCk<'a> {
                 Exit::Falls
             }
             Stmt::Select { select, .. } => self.select_stmt(select),
+            Stmt::Consume { name, span } => {
+                let Some(index) = self.locals.find(&name.text) else {
+                    self.unknown_name(name);
+                    return Exit::Falls;
+                };
+                self.locals[index].used = true;
+                let ty = self.locals[index].ty.clone();
+                if !self.locals[index].linear {
+                    self.err(Diag::error(
+                        "SYS005",
+                        format!(
+                            "`{}` has type `{}`, which is not a `linear` type",
+                            name.text,
+                            self.show(&ty)
+                        ),
+                        *span,
+                    ));
+                    return Exit::Falls;
+                }
+                if self.locals[index].consumed.is_some() {
+                    self.err(Diag::error(
+                        "SYS005",
+                        format!("linear value `{}` was already consumed", name.text),
+                        *span,
+                    ));
+                    return Exit::Falls;
+                }
+                // Direct `consume x` is only allowed inside the module that defines `x`'s linear type.
+                let allowed = match &ty {
+                    Ty::Named(tid, _) => self
+                        .r
+                        .header(*tid)
+                        .is_some_and(|h| h.linear && h.module == self.r.scope.module),
+                    _ => false,
+                };
+                if !allowed {
+                    self.err(
+                        Diag::error(
+                            "SYS005",
+                            format!(
+                                "only the module that defines `{}` may `consume` it directly",
+                                self.show(&ty)
+                            ),
+                            *span,
+                        )
+                        .note("pass the linear value to a consuming function in its defining module instead"),
+                    );
+                    return Exit::Falls;
+                }
+                self.locals[index].consumed = Some(*span);
+                Exit::Falls
+            }
         }
     }
 
@@ -4670,6 +5189,13 @@ impl<'a> BodyCk<'a> {
                         text(self, *callee)
                     ),
                 ),
+                Some(Iface::Function(sig)) if !sig.inout.is_empty() => (
+                    "SYS006",
+                    format!(
+                        "`spawn` cannot run `{}`, which has `inout` parameters",
+                        text(self, *callee)
+                    ),
+                ),
                 Some(Iface::Function(sig)) if !sig.spread.is_empty() => (
                     "TSK004",
                     format!(
@@ -4819,17 +5345,32 @@ impl<'a> BodyCk<'a> {
 
     fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], close: Span, span: Span) -> Exit {
         let pat_ty = self.match_scrutinee(scrut);
+        let before_all = self.snapshot_linear();
+        let mut falling_state: Option<Vec<Option<Span>>> = None;
         let mut rows = Vec::with_capacity(arms.len());
         let mut pattern_errors = false;
         let mut exit: Option<Exit> = None;
         for arm in arms {
+            self.restore_linear(&before_all);
             let mark = self.locals.len();
             let before = self.r.diags.len();
             rows.push(vec![self.check_pattern(&arm.pat, &pat_ty)]);
             pattern_errors |= self.r.diags.len() != before;
             let e = self.block(&arm.body);
             exit = Some(exit.map_or(e, |x| x.either(e)));
-            self.drop_locals(mark);
+            self.drop_locals_with(mark, e != Exit::Falls);
+            if e == Exit::Falls {
+                let after = self.snapshot_linear();
+                if let Some(prev) = &falling_state {
+                    self.reconcile_linear_branches(prev, &after, arm.pat.span);
+                    falling_state = Some(self.snapshot_linear());
+                } else {
+                    falling_state = Some(after);
+                }
+            }
+        }
+        if let Some(final_state) = &falling_state {
+            self.restore_linear(final_state);
         }
         let spans: Vec<Span> = arms.iter().map(|a| a.pat.span).collect();
         if self.match_coverage(&rows, &spans, pat_ty, pattern_errors, Some(close), span) {

@@ -16,7 +16,7 @@ Compact reference for Rift (`rift guide` prints the full reference).
 
 ## Files, Modules, Profiles, and Layout
 - File starts with `module <lower_snake>`, optional `proved` and/or `profile system` (`profile app` default) lines in either order, then `import <module>` lines.
-- `profile system` has no GC/runtime heap (`SYS001` forbids `Text`/`List`/`Map`/`Task`/`Channel`/sockets/closures; `SYS002` enforces one-way `app` -> `system` calls; `SYS003` forbids `spawn`/`select`/effects other than `ffi`). `repr(C) record { ... }` enforces exact C99/LP64 struct layout (`SYS004`) and compiles via `--freestanding` with `_Static_assert` verification.
+- `profile system` has no GC/runtime heap (`SYS001` forbids `Text`/`List`/`Map`/`Task`/`Channel`/sockets/closures; `SYS002` enforces one-way `app` -> `system` calls; `SYS003` forbids `spawn`/`select`/effects other than `ffi`). `repr(C) record { ... }` enforces exact C99/LP64 struct layout (`SYS004`); `linear` types (`type Handle = linear nominal U64`) enforce single-use consumption with defining-module `consume` (`SYS005`); `inout` parameters (`function bump(inout x: I64) -> Unit`, called as `bump(inout v)`) provide second-class exclusive mutable references (`SYS006`) compiled to zero-copy C pointers under `--freestanding`.
 - Every top-level definition (`type`, `function`, `law`, `extern "C"`) MUST start at column 0. Indent everything inside.
 - Qualified cross-module access: `other.item` (must `import other` first). `prelude` is always imported.
 - Multiline binary expressions: put the operator at the END of the line (`a +\n  b`), never at the start.

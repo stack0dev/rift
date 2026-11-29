@@ -47,13 +47,19 @@ fn analyze<'a>(f: &'a FnDef, ann: &'a Annotations) -> Analysis<'a> {
     let Some(body) = &f.body else {
         return a;
     };
-    // `ensures` reads the parameters after `return`, so they stay live there.
+    // `ensures` reads the parameters after `return`, and `inout` parameters are packed
+    // into the return value, so all of them stay live at `return` and `?`.
     let mut ensured = Live::new();
     for &e in &f.ensures {
         a.record = false;
         ensured = a.expr(e, ensured);
     }
     ensured.remove("result");
+    for &i in &f.inout_params {
+        if let Some((p, _)) = f.params.get(i as usize) {
+            ensured.insert(&*p.text);
+        }
+    }
     a.record = true;
     a.at_return = ensured.clone();
     let mut live = a.block(body, ensured);
@@ -229,6 +235,7 @@ impl<'a> Analysis<'a> {
                 }
                 self.select_heads(select, live)
             }
+            Stmt::Consume { .. } => out,
         }
     }
 
@@ -316,8 +323,23 @@ impl<'a> Analysis<'a> {
                 Res::Variant(_) | Res::FuncRef(_) => out,
                 _ => self.expr(*base, out),
             },
-            ExprKind::Call { callee, args, .. } => {
-                let live = self.exprs(args, out);
+            ExprKind::Call {
+                callee,
+                args,
+                inout_args,
+                ..
+            } => {
+                // `inout` arguments are overwritten immediately when the call returns,
+                // so their prior value is not live past the call.
+                let mut after = out;
+                for &i in inout_args {
+                    if let Some(&arg_id) = args.get(i as usize)
+                        && let ExprKind::Name(n) = &self.ex(arg_id).kind
+                    {
+                        after.remove(&*n.text);
+                    }
+                }
+                let live = self.exprs(args, after);
                 // A function value in a local is read before its arguments.
                 if matches!(self.ann.res[id.0 as usize], Res::CallValue) {
                     self.expr(*callee, live)
@@ -539,7 +561,7 @@ impl<'a> TakeScan<'a> {
                     self.block(&arm.body);
                 }
             }
-            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Consume { .. } => {}
         }
     }
 
@@ -766,7 +788,7 @@ impl<'a> TakeScan<'a> {
                     self.block_uses(&arm.body, out);
                 }
             }
-            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Consume { .. } => {}
         }
     }
 

@@ -726,7 +726,7 @@ fn build(
             g.contract(r, "requires");
         }
     }
-    if !f.ensures.is_empty() {
+    if !f.ensures.is_empty() || !f.inout_params.is_empty() {
         g.result_slot = Some(g.declare("$result", false));
     }
     let body = f.body.as_ref().expect("extern functions have no bytecode");
@@ -740,15 +740,25 @@ fn build(
         for j in std::mem::take(&mut g.to_epilogue) {
             g.patch(j, epilogue);
         }
-        g.scope.push(Local {
-            name: "result",
-            slot,
-            clear: false,
-        });
-        for &e in &f.ensures {
-            g.contract(e, "ensures");
+        if !f.ensures.is_empty() {
+            g.scope.push(Local {
+                name: "result",
+                slot,
+                clear: false,
+            });
+            for &e in &f.ensures {
+                g.contract(e, "ensures");
+            }
         }
-        g.emit(Op::Load(slot), end);
+        if f.inout_params.is_empty() {
+            g.emit(Op::Load(slot), end);
+        } else {
+            g.emit(Op::Take(slot), end);
+            for &pidx in &f.inout_params {
+                g.emit(Op::Take(pidx as u32), end);
+            }
+            g.emit(Op::MakeRecord((1 + f.inout_params.len()) as u16), end);
+        }
         g.emit(Op::Return, end);
     }
     let examples = if law {
@@ -1310,6 +1320,7 @@ impl<'a> Gen<'a> {
                 self.emit(Op::Pop, *span);
             }
             Stmt::Select { select, .. } => self.select(select, |g, b| g.block(b)),
+            Stmt::Consume { .. } => {}
         }
     }
 
@@ -1900,7 +1911,12 @@ impl<'a> Gen<'a> {
                 }
                 other => panic!("field access resolved to {other:?}"),
             },
-            ExprKind::Call { callee, args, .. } => {
+            ExprKind::Call {
+                callee,
+                args,
+                inout_args,
+                ..
+            } => {
                 let kind = match self.res(id) {
                     Res::Call(func) => (self.call_kind)(*func),
                     _ => CallKind::Body,
@@ -1948,6 +1964,21 @@ impl<'a> Gen<'a> {
                     self.emit(Op::CallValue(args.len() as u16), span);
                 } else {
                     self.emit_call(id, args.len() as u16, span);
+                }
+                if !inout_args.is_empty() {
+                    let tmp = self.nlocals;
+                    self.nlocals += 1;
+                    self.emit(Op::Store(tmp), span);
+                    for (j, &arg_idx) in inout_args.iter().enumerate() {
+                        if let ExprKind::Name(n) = &self.ex(args[arg_idx as usize]).kind {
+                            let var_slot = self.slot(&n.text);
+                            self.emit(Op::Load(tmp), span);
+                            self.emit(Op::Field((1 + j) as u16), span);
+                            self.emit(Op::Store(var_slot), span);
+                        }
+                    }
+                    self.emit(Op::Take(tmp), span);
+                    self.emit(Op::Field(0), span);
                 }
             }
             ExprKind::Lambda(l) => self.lambda(id, l, span),
