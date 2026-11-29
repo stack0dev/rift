@@ -1,0 +1,42 @@
+module app_demo
+import packet
+import arena
+
+/// Normal `app`-profile entry point calling `profile system` modules (`packet` and `arena`).
+function main() -> Unit
+effects { io }
+{
+  const frame: Bytes = b"\x52\x49\x46\x54\x01\x03\x00\x00\x00\x04\x00\x00\x00\x00\x00\x00\x00\x07ping"
+  match packet.parse_header(frame) {
+    Some(h) => {
+      print("seq=" + text_of_int(int_bits(h.seq)) + " len=" + text_of_int(int_of_u32(h.payload_len)))
+      match packet.payload_slice(frame, h) {
+        Some(body) => {
+          print("payload=" + text_of_bytes_lossy(body))
+        }
+        None => {
+          print("truncated")
+        }
+      }
+    }
+    None => {
+      print("invalid")
+    }
+  }
+  const a0 = arena.arena_new(64)
+  match arena.arena_alloc(a0, 13, 8) {
+    Some(r1) => {
+      match arena.arena_alloc(r1.next, 12, 8) {
+        Some(r2) => {
+          print("alloc1=" + text_of_int(r1.offset) + " alloc2=" + text_of_int(r2.offset) + " rem=" + text_of_int(arena.arena_remaining(r2.next)))
+        }
+        None => {
+          print("oom2")
+        }
+      }
+    }
+    None => {
+      print("oom1")
+    }
+  }
+}

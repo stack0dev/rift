@@ -86,6 +86,11 @@ impl Proofs {
         self.proved.is_empty()
     }
 
+    /// Public query for whether a stop site at `span` of `kind` and `part` is proved.
+    pub fn is_proved(&self, span: Span, kind: Kind, part: u16) -> bool {
+        self.has(span, kind, part)
+    }
+
     /// Whether the site of `kind` and `part` at `span` is proved. Never for an empty
     /// span: every site is an expression or a line, and lowering gives an empty span to
     /// a stopping instruction that has no site (the addition of a `for` loop's index).

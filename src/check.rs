@@ -263,6 +263,7 @@ pub enum Iface {
         inner: Ty,
     },
     Record {
+        repr_c: bool,
         params: Vec<Box<str>>,
         fields: Vec<(Box<str>, Ty)>,
     },
@@ -275,12 +276,21 @@ pub enum Iface {
     Law(FnSig),
 }
 
+/// Standard C99/LP64 struct layout for a `repr(C)` record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CLayout {
+    pub size: u64,
+    pub align: u64,
+    pub offsets: Vec<u64>,
+}
+
 /// What other definitions see before signatures resolve.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     pub module: ModuleId,
     pub name: Box<str>,
     pub shape: Shape,
+    pub profile: Profile,
 }
 
 #[derive(Debug, Default)]
@@ -323,9 +333,161 @@ pub struct Env<'a> {
 /// Where a definition lives.
 pub struct Scope<'a> {
     pub module: ModuleId,
+    pub profile: Profile,
     pub imports: &'a [Box<str>],
     /// Offset in the file preamble where a new `import` line goes.
     pub import_insert: u32,
+}
+
+/// Zero-allocation prelude operations callable from `profile system` modules.
+pub fn is_system_prelude_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        // Integer math, wrapping, checked arithmetic, and fixed-width conversions
+        "int_min"
+            | "int_max"
+            | "int_abs"
+            | "int_add_checked"
+            | "int_sub_checked"
+            | "int_mul_checked"
+            | "int_div_checked"
+            | "int_rem_checked"
+            | "int_of_u8"
+            | "int_of_i32"
+            | "int_of_u32"
+            | "int_of_u64"
+            | "u8_wrap"
+            | "i32_wrap"
+            | "u32_wrap"
+            | "u64_bits"
+            | "int_bits"
+            | "u8_of_int"
+            | "i32_of_int"
+            | "u32_of_int"
+            | "u64_of_int"
+            | "int_add_wrapping"
+            | "int_sub_wrapping"
+            | "int_mul_wrapping"
+            | "u64_add_wrapping"
+            | "u64_sub_wrapping"
+            | "u64_mul_wrapping"
+            | "u32_add_wrapping"
+            | "u32_sub_wrapping"
+            | "u32_mul_wrapping"
+            // Floating-point operations
+            | "f64_round"
+            | "f64_floor"
+            | "f64_ceil"
+            | "f64_abs"
+            | "f64_sqrt"
+            | "f64_of_int"
+            | "int_of_f64"
+            // Zero-copy read-only Bytes operations (pointer + length slice)
+            | "bytes_empty"
+            | "bytes_length"
+            | "bytes_slice"
+            | "bytes_find"
+            | "bytes_find_byte"
+            | "bytes_starts_with"
+            | "bytes_ends_with"
+            | "bytes_trim"
+            | "bytes_trim_set"
+            | "bytes_equal_ignore_ascii_case"
+            | "int_of_bytes"
+            | "bytes_u16_le"
+            | "bytes_u16_be"
+            | "bytes_u32_le"
+            | "bytes_u32_be"
+            | "bytes_u64_le"
+            | "bytes_u64_be"
+            // Explicit C memory FFI helpers (`effects { ffi }`)
+            | "c_alloc"
+            | "c_free"
+            | "c_read_u64"
+            | "c_write_u64"
+            | "c_read_bytes"
+            | "c_write_bytes"
+    )
+}
+
+/// Computes the C99/LP64 size, alignment, and field offsets of a `repr(C)` record.
+/// Returns `None` if `id` is not a valid non-cyclic `repr(C)` record.
+pub fn c_layout(ifaces: &[Option<Iface>], id: SymbolId) -> Option<CLayout> {
+    let mut visiting = Vec::new();
+    c_record_layout(ifaces, id, &mut visiting)
+}
+
+fn c_record_layout(
+    ifaces: &[Option<Iface>],
+    id: SymbolId,
+    visiting: &mut Vec<SymbolId>,
+) -> Option<CLayout> {
+    if visiting.contains(&id) {
+        return None;
+    }
+    let Some(Some(Iface::Record {
+        repr_c: true,
+        params,
+        fields,
+    })) = ifaces.get(id as usize)
+    else {
+        return None;
+    };
+    if !params.is_empty() || fields.is_empty() {
+        return None;
+    }
+    visiting.push(id);
+    let mut offset = 0u64;
+    let mut max_align = 1u64;
+    let mut offsets = Vec::with_capacity(fields.len());
+    for (_, ty) in fields {
+        let Some((sz, al)) = c_ty_size_align(ifaces, ty, visiting) else {
+            visiting.pop();
+            return None;
+        };
+        let rem = offset % al;
+        if rem != 0 {
+            offset += al - rem;
+        }
+        offsets.push(offset);
+        offset += sz;
+        if al > max_align {
+            max_align = al;
+        }
+    }
+    visiting.pop();
+    let rem = offset % max_align;
+    let size = if rem != 0 {
+        offset + (max_align - rem)
+    } else {
+        offset
+    };
+    Some(CLayout {
+        size,
+        align: max_align,
+        offsets,
+    })
+}
+
+fn c_ty_size_align(
+    ifaces: &[Option<Iface>],
+    ty: &Ty,
+    visiting: &mut Vec<SymbolId>,
+) -> Option<(u64, u64)> {
+    match ty {
+        Ty::Bool | Ty::Int(IntKind::U8) => Some((1, 1)),
+        Ty::Int(IntKind::I32 | IntKind::U32) => Some((4, 4)),
+        Ty::Int(IntKind::I64 | IntKind::U64) | Ty::F64 => Some((8, 8)),
+        Ty::Named(id, args) if args.is_empty() => match ifaces.get(*id as usize)? {
+            Some(Iface::Nominal { inner }) => c_ty_size_align(ifaces, inner, visiting),
+            Some(Iface::Record { repr_c: true, .. }) => {
+                let l = c_record_layout(ifaces, *id, visiting)?;
+                Some((l.size, l.align))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The symbols a phase read, the names it looked for but did not find, and the modules
@@ -633,6 +795,71 @@ impl<'a> Resolver<'a> {
 
     fn header(&self, id: SymbolId) -> Option<&'a Header> {
         self.env.headers.get(id as usize).and_then(|h| h.as_ref())
+    }
+
+    /// Rejects runtime-managed / GC types and `app`-profile named types inside `profile system`.
+    fn check_system_ty(&mut self, ty: &Ty, span: Span) {
+        if self.scope.profile != Profile::System {
+            return;
+        }
+        match ty {
+            Ty::Unit | Ty::Bool | Ty::Int(_) | Ty::F64 | Ty::Bytes | Ty::Param(_) | Ty::Error => {}
+            Ty::Option(inner) => self.check_system_ty(inner, span),
+            Ty::Result(ok, err) => {
+                self.check_system_ty(ok, span);
+                self.check_system_ty(err, span);
+            }
+            Ty::Named(id, args) => {
+                if let Some(h) = self.header(*id)
+                    && h.profile != Profile::System
+                {
+                    self.err(
+                        Diag::error(
+                            "SYS001",
+                            format!(
+                                "`{}` is defined in an `app` module and cannot be used in `profile system`",
+                                h.name
+                            ),
+                            span,
+                        )
+                        .note("`profile system` code may only use primitive types, `Bytes`, `Option`, `Result`, and `profile system` types"),
+                    );
+                }
+                for a in args {
+                    self.check_system_ty(a, span);
+                }
+            }
+            Ty::Text
+            | Ty::List(_)
+            | Ty::Map(_, _)
+            | Ty::Task(_)
+            | Ty::Channel(_)
+            | Ty::Listener
+            | Ty::Conn
+            | Ty::UdpSocket
+            | Ty::Fn(_) => {
+                let kind = match ty {
+                    Ty::Text => "`Text`",
+                    Ty::List(_) => "`List`",
+                    Ty::Map(_, _) => "`Map`",
+                    Ty::Task(_) => "`Task`",
+                    Ty::Channel(_) => "`Channel`",
+                    Ty::Listener => "`Listener`",
+                    Ty::Conn => "`Conn`",
+                    Ty::UdpSocket => "`UdpSocket`",
+                    Ty::Fn(_) => "function values (`fn(...)`)",
+                    _ => unreachable!(),
+                };
+                self.err(
+                    Diag::error(
+                        "SYS001",
+                        format!("{kind} is not allowed in `profile system`"),
+                        span,
+                    )
+                    .note("`profile system` forbids GC-managed heap types; use fixed-width integers, `F64`, `Bool`, `Bytes`, or `repr(C)` records"),
+                );
+            }
+        }
     }
 
     /// Reads another definition's resolved signature and records the dependency, so an
@@ -1097,14 +1324,34 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                 r.err(Diag::error("TYP013", msg, inner.span));
                 Iface::Nominal { inner: Ty::Error }
             } else {
-                Iface::Nominal {
-                    inner: r.resolve_type(inner, &[]),
-                }
+                let ty = r.resolve_type(inner, &[]);
+                r.check_system_ty(&ty, inner.span);
+                Iface::Nominal { inner: ty }
             }
         }
-        DefKind::Record { params, fields } => {
+        DefKind::Record {
+            repr_c,
+            params,
+            fields,
+        } => {
             r.check_name(&def.name, "type", true);
             let ps = r.param_names(params);
+            if *repr_c {
+                if !ps.is_empty() {
+                    r.err(Diag::error(
+                        "SYS004",
+                        "a `repr(C)` record cannot have type parameters",
+                        def.name.span,
+                    ));
+                }
+                if fields.is_empty() {
+                    r.err(Diag::error(
+                        "SYS004",
+                        "a `repr(C)` record must have at least one field",
+                        def.name.span,
+                    ));
+                }
+            }
             let mut out: Vec<(Box<str>, Ty)> = Vec::new();
             for (n, t) in fields {
                 r.check_name(n, "field", false);
@@ -1116,9 +1363,11 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                     ));
                 }
                 let ty = r.resolve_type(t, &ps);
+                r.check_system_ty(&ty, t.span);
                 out.push((n.text.clone(), ty));
             }
             Iface::Record {
+                repr_c: *repr_c,
                 params: ps,
                 fields: out,
             }
@@ -1136,7 +1385,14 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                         n.span,
                     ));
                 }
-                let tys: Vec<Ty> = payload.iter().map(|t| r.resolve_type(t, &ps)).collect();
+                let tys: Vec<Ty> = payload
+                    .iter()
+                    .map(|t| {
+                        let ty = r.resolve_type(t, &ps);
+                        r.check_system_ty(&ty, t.span);
+                        ty
+                    })
+                    .collect();
                 out.push((n.text.clone(), tys));
             }
             if out.is_empty() {
@@ -1164,6 +1420,29 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
             let params = r.params(&f.params, &tps);
             let ret = r.resolve_type(&f.ret, &tps);
             let effects = r.resolve_effects(&f.effects, !f.effect_spreads.is_empty());
+            if scope.profile == Profile::System {
+                for ((_, ty), (_, te)) in params.iter().zip(&f.params) {
+                    r.check_system_ty(ty, te.span);
+                }
+                r.check_system_ty(&ret, f.ret.span);
+                let ffi_bit = Effects::from_name("ffi").expect("`ffi` is an effect");
+                if (effects.0 & !ffi_bit.0) != 0 || !f.effect_spreads.is_empty() {
+                    let span = f
+                        .effects
+                        .first()
+                        .map(|e| e.span)
+                        .or_else(|| f.effect_spreads.first().map(|e| e.span))
+                        .unwrap_or(def.name.span);
+                    r.err(
+                        Diag::error(
+                            "SYS003",
+                            "only `effects { ffi }` is allowed in `profile system`",
+                            span,
+                        )
+                        .note("runtime-managed effects (`io`, `fs`, `net`, `env`, `process`, `clock`, `random`) are not available in `profile system`"),
+                    );
+                }
+            }
             if f.extern_c.is_some() {
                 if !tps.is_empty() {
                     r.err(Diag::error(
@@ -1286,9 +1565,15 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
         }
         DefKind::Law(f) => {
             r.check_name(&def.name, "law", false);
+            let params = r.params(&f.params, &[]);
+            if scope.profile == Profile::System {
+                for ((_, ty), (_, te)) in params.iter().zip(&f.params) {
+                    r.check_system_ty(ty, te.span);
+                }
+            }
             Iface::Law(FnSig {
                 tparams: Vec::new(),
-                params: r.params(&f.params, &[]),
+                params,
                 ret: Ty::Bool,
                 effects: Effects::default(),
                 spread: Vec::new(),
@@ -1305,6 +1590,105 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
         deps: r.deps,
         refs: r.refs,
         modules: r.modules,
+    }
+}
+
+/// Validates cross-type invariants that need resolved `Iface`s (currently `repr(C)`
+/// field layout and cycle checks). Returns `None` for types that need no body-phase work.
+pub fn check_type_body<'a>(
+    id: SymbolId,
+    def: &'a Def,
+    iface: &'a Iface,
+    env: &'a Env<'a>,
+    scope: &'a Scope<'a>,
+) -> Option<BodyOut> {
+    let (
+        Iface::Record {
+            repr_c: true,
+            params,
+            fields,
+        },
+        DefKind::Record {
+            fields: ast_fields, ..
+        },
+    ) = (iface, &def.kind)
+    else {
+        return None;
+    };
+    if !params.is_empty() || fields.is_empty() {
+        return Some(BodyOut::default());
+    }
+    let mut r = Resolver::new(env, scope);
+    for ((fname, fty), (_, te)) in fields.iter().zip(ast_fields) {
+        if *fty == Ty::Error {
+            continue;
+        }
+        let mut visiting = vec![id];
+        if let Err(reason) = check_c_field_ty(&mut r, fty, &mut visiting) {
+            r.err(Diag::error(
+                "SYS004",
+                format!("`repr(C)` field `{fname}` {reason}"),
+                te.span,
+            ));
+        }
+    }
+    r.deps.finish();
+    Some(BodyOut {
+        diags: r.diags,
+        deps: r.deps,
+        refs: r.refs,
+        modules: r.modules,
+        ..BodyOut::default()
+    })
+}
+
+fn check_c_field_ty(
+    r: &mut Resolver<'_>,
+    ty: &Ty,
+    visiting: &mut Vec<SymbolId>,
+) -> Result<(), String> {
+    match ty {
+        Ty::Bool
+        | Ty::Int(IntKind::U8 | IntKind::I32 | IntKind::U32 | IntKind::I64 | IntKind::U64)
+        | Ty::F64
+        | Ty::Error => Ok(()),
+        Ty::Named(id, args) if args.is_empty() => {
+            if visiting.contains(id) {
+                return Err("forms a recursive cycle; `repr(C)` structs must have finite size".into());
+            }
+            match r.iface(*id) {
+                Some(Iface::Nominal { inner }) => {
+                    visiting.push(*id);
+                    let res = check_c_field_ty(r, inner, visiting);
+                    visiting.pop();
+                    res
+                }
+                Some(Iface::Record {
+                    repr_c: true,
+                    params,
+                    fields,
+                }) if params.is_empty() && !fields.is_empty() => {
+                    visiting.push(*id);
+                    for (_, fty) in fields {
+                        if let Err(e) = check_c_field_ty(r, fty, visiting) {
+                            visiting.pop();
+                            return Err(e);
+                        }
+                    }
+                    visiting.pop();
+                    Ok(())
+                }
+                Some(Iface::Record { repr_c: false, .. }) => {
+                    let name = r.header(*id).map_or("record", |h| &*h.name);
+                    Err(format!(
+                        "has record type `{name}` which is not `repr(C)`"
+                    ))
+                }
+                Some(Iface::Record { .. }) => Err("has an invalid `repr(C)` record type".into()),
+                _ => Err("must have a C-ABI type (`Bool`, `U8`, `I32`, `U32`, `I64`, `U64`, `F64`, or another `repr(C)` record)".into()),
+            }
+        }
+        _ => Err("must have a C-ABI type (`Bool`, `U8`, `I32`, `U32`, `I64`, `U64`, `F64`, or another `repr(C)` record)".into()),
     }
 }
 
@@ -2422,7 +2806,19 @@ impl<'a> BodyCk<'a> {
                 Ty::Int(kind)
             }
             ExprKind::Float(_) => Ty::F64,
-            ExprKind::Text(_) => Ty::Text,
+            ExprKind::Text(_) => {
+                if self.r.scope.profile == Profile::System {
+                    self.err(
+                        Diag::error(
+                            "SYS001",
+                            "`Text` literals are not allowed in `profile system`",
+                            e.span,
+                        )
+                        .note("use `Bytes` (`b\"...\"`) or integer types in `profile system`"),
+                    );
+                }
+                Ty::Text
+            }
             ExprKind::Byte(_) => Ty::Int(IntKind::U8),
             ExprKind::Bytes(_) => Ty::Bytes,
             ExprKind::Bool(_) => Ty::Bool,
@@ -2527,6 +2923,16 @@ impl<'a> BodyCk<'a> {
     }
 
     fn list_lit(&mut self, span: Span, items: &'a [ExprId], expected: Option<&Ty>) -> Ty {
+        if self.r.scope.profile == Profile::System {
+            self.err(
+                Diag::error(
+                    "SYS001",
+                    "`List` literals are not allowed in `profile system`",
+                    span,
+                )
+                .note("`profile system` forbids GC-managed collections"),
+            );
+        }
         let elem = match (expected, items.first()) {
             (Some(Ty::List(t)), _) => (**t).clone(),
             (_, Some(&first)) => self.expr(first, None),
@@ -2617,6 +3023,16 @@ impl<'a> BodyCk<'a> {
 
     /// A named function used as a value, or an error for a type or a generic function.
     fn function_value(&mut self, at: ExprId, id: SymbolId, n: &Ident) -> Ty {
+        if self.r.scope.profile == Profile::System {
+            self.err(
+                Diag::error(
+                    "SYS001",
+                    "function values are not allowed in `profile system`",
+                    n.span,
+                )
+                .note("`profile system` supports direct calls only; call the function directly instead"),
+            );
+        }
         match self.r.iface(id) {
             Some(Iface::Function(sig)) if !sig.spread.is_empty() => {
                 let msg = format!(
@@ -2661,6 +3077,16 @@ impl<'a> BodyCk<'a> {
     /// Checks a function value: its parameters, its body against its own return type
     /// and effects, and the enclosing constants it reads.
     fn lambda(&mut self, at: ExprId, l: &'a Lambda) -> Ty {
+        if self.r.scope.profile == Profile::System {
+            self.err(
+                Diag::error(
+                    "SYS001",
+                    "function values (`fn(...) { ... }`) are not allowed in `profile system`",
+                    self.ex(at).span,
+                )
+                .note("`profile system` forbids closures; define a top-level function instead"),
+            );
+        }
         let tparams = self.tparams();
         let params: Vec<Ty> = l
             .params
@@ -3120,12 +3546,45 @@ impl<'a> BodyCk<'a> {
                 }
                 let tys: Vec<Ty> = targs
                     .iter()
-                    .map(|t| self.r.resolve_type(t, self.tparams()))
+                    .map(|t| {
+                        let ty = self.r.resolve_type(t, self.tparams());
+                        self.r.check_system_ty(&ty, t.span);
+                        ty
+                    })
                     .collect();
-                let prelude = self
-                    .r
-                    .header(id)
-                    .filter(|h| Some(h.module) == self.env.prelude);
+                let header = self.r.header(id);
+                let prelude = header.filter(|h| Some(h.module) == self.env.prelude);
+                if self.r.scope.profile == Profile::System {
+                    if let Some(h) = prelude {
+                        if !is_system_prelude_builtin(&h.name) {
+                            self.err(
+                                Diag::error(
+                                    "SYS002",
+                                    format!(
+                                        "prelude function `{}` is not available in `profile system`",
+                                        h.name
+                                    ),
+                                    span,
+                                )
+                                .note("`profile system` only allows zero-allocation numeric, `Bytes` read/slice, and `c_*` FFI prelude functions"),
+                            );
+                        }
+                    } else if let Some(h) = header
+                        && h.profile != Profile::System
+                    {
+                        self.err(
+                            Diag::error(
+                                "SYS002",
+                                format!(
+                                    "`profile system` function cannot call `app` function `{}`",
+                                    name.text
+                                ),
+                                span,
+                            )
+                            .note("the call boundary is one-way: `app` modules may call `profile system` functions, not the reverse"),
+                        );
+                    }
+                }
                 if prelude.is_some_and(|h| &*h.name == "channel")
                     && let [capacity] = args
                     && let Some(n) = self.int_literal(*capacity)
@@ -3398,7 +3857,9 @@ impl<'a> BodyCk<'a> {
             None => {}
         }
         self.resolved(at, Res::Variant(idx as u16));
-        Ty::Named(id, targs)
+        let ty = Ty::Named(id, targs);
+        self.r.check_system_ty(&ty, span);
+        ty
     }
 
     fn record(
@@ -3410,6 +3871,7 @@ impl<'a> BodyCk<'a> {
         fields: &'a [(Ident, ExprId)],
     ) -> Ty {
         let t = self.r.resolve_type(ty, self.tparams());
+        self.r.check_system_ty(&t, ty.span);
         // The record to copy is evaluated first, before the written fields.
         if let Some(b) = base {
             self.expect_expr(b, &t);
@@ -3787,7 +4249,11 @@ impl<'a> BodyCk<'a> {
                 mutable,
                 span,
             } => {
-                let declared = ty.as_ref().map(|t| self.r.resolve_type(t, self.tparams()));
+                let declared = ty.as_ref().map(|t| {
+                    let resolved = self.r.resolve_type(t, self.tparams());
+                    self.r.check_system_ty(&resolved, t.span);
+                    resolved
+                });
                 let vt = self.expr(*value, declared.as_ref());
                 let ty = match declared {
                     Some(d) => {
@@ -3976,6 +4442,16 @@ impl<'a> BodyCk<'a> {
     /// `Option` of a `receive`, the result of the task of a `wait`, and `None` for an arm
     /// with no result.
     fn select_heads<B>(&mut self, s: &'a Select<B>) -> Vec<Option<Ty>> {
+        if self.r.scope.profile == Profile::System {
+            self.err(
+                Diag::error(
+                    "SYS003",
+                    "`select` is not allowed in `profile system`",
+                    s.kw.to(s.close),
+                )
+                .note("`profile system` runs without the task scheduler or channels"),
+            );
+        }
         if s.arms.is_empty() {
             self.err(Diag::error(
                 "SEL004",
@@ -4162,6 +4638,16 @@ impl<'a> BodyCk<'a> {
     /// `spawn f(args)` at `at`: the call `call` of a named function with a body, whose
     /// result is the task's. The arguments and effects are checked as for the call.
     fn spawn(&mut self, call: ExprId, expected: Option<&Ty>) -> Ty {
+        if self.r.scope.profile == Profile::System {
+            self.err(
+                Diag::error(
+                    "SYS003",
+                    "`spawn` is not allowed in `profile system`",
+                    self.ex(call).span,
+                )
+                .note("`profile system` runs without the task scheduler"),
+            );
+        }
         let inner = match expected {
             Some(Ty::Task(t)) => Some(&**t),
             _ => None,

@@ -92,6 +92,7 @@ Commands:
       --deny-open     Refuse to build if any open stop site remains
       --aot-c         Compile reachable TIR to standalone C99 via `cc -O3`
       --emit-c FILE   Write generated C99 source to FILE
+      --freestanding  Emit/compile zero-libc, zero-heap freestanding C11 from `profile system` modules
       --wasm          Compile reachable TIR directly to a standalone `.wasm` binary (no external toolchain)
       --js            With `--wasm`, also emit typed ESM (`.mjs`) and TypeScript (`.d.ts`) bindings
   trace [PATH...] --replay FILE
@@ -2171,7 +2172,7 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
         &["threads", "out", "entry", "emit-c"],
-        &["deny-open", "aot-c", "wasm", "js"],
+        &["deny-open", "aot-c", "freestanding", "wasm", "js"],
         false,
     )?
     else {
@@ -2181,12 +2182,16 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
     let emit_c_path = args.value("emit-c").map(PathBuf::from);
     let use_wasm = args.has("wasm");
     let emit_js = args.has("js");
-    let use_aot_c = args.has("aot-c") || emit_c_path.is_some();
+    let freestanding = args.has("freestanding");
+    let use_aot_c = args.has("aot-c") || emit_c_path.is_some() || freestanding;
     if emit_js && !use_wasm {
         return Err("`build`: `--js` requires `--wasm`".into());
     }
     if use_wasm && use_aot_c {
-        return Err("`build`: `--wasm` cannot be combined with `--aot-c` or `--emit-c`".into());
+        return Err(
+            "`build`: `--wasm` cannot be combined with `--aot-c`, `--emit-c`, or `--freestanding`"
+                .into(),
+        );
     }
     if out_path.is_none() && emit_c_path.is_none() {
         return Err("`build` requires `--out FILE` (or `-o FILE`) or `--emit-c FILE`".into());
@@ -2289,6 +2294,51 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
                 wasm_path.display(),
                 wasm_bytes.len()
             );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if freestanding {
+        ws.prove_stops();
+        let (roots, label) = if let Some(req) = args.value("entry") {
+            let (m, n) = req
+                .split_once('.')
+                .ok_or_else(|| format!("--entry `{req}` must be `module.function`"))?;
+            let sym = ws
+                .lookup(m, n)
+                .ok_or_else(|| format!("there is no function `{req}`"))?;
+            (vec![sym], ws.qualified_name(sym))
+        } else {
+            let mut all = Vec::new();
+            for (id, iface) in ws.ifaces.iter().enumerate() {
+                if let (Some(h), Some(rift::check::Iface::Function(sig))) = (&ws.headers[id], iface)
+                    && Some(h.module) != ws.prelude
+                    && h.profile == rift::ast::Profile::System
+                    && sig.tparams.is_empty()
+                    && sig.extern_c.is_none()
+                {
+                    all.push(id as rift::check::SymbolId);
+                }
+            }
+            let lbl = format!("{} system function(s)", all.len());
+            (all, lbl)
+        };
+        let c_source = rift::aot_c_freestanding::emit_c_freestanding(&ws, &roots)?;
+        if let Some(c_path) = &emit_c_path {
+            if let Some(parent) = c_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+            }
+            std::fs::write(c_path, &c_source)
+                .map_err(|e| format!("cannot write {}: {e}", c_path.display()))?;
+        }
+        if let Some(obj_path) = &out_path {
+            rift::aot_c_freestanding::compile_c_freestanding(&c_source, obj_path)?;
+            say!("built {} (freestanding C11, {label})", obj_path.display());
+        } else if let Some(c_path) = &emit_c_path {
+            say!("emitted {} (freestanding C11, {label})", c_path.display());
         }
         return Ok(ExitCode::SUCCESS);
     }

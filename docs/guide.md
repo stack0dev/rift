@@ -36,13 +36,16 @@ Print it with `rift guide`. It always matches the installed compiler.
   them. The exit status is the one set with `set_exit_status`, 0 by default. It is 1
   after a run-time error, and when the entry returns `Err` and the program set no
   status other than 0.
-- `rift build [PATH...] -o FILE [--entry module.function] [--deny-open] [--aot-c] [--emit-c FILE] [--wasm] [--js]`
+- `rift build [PATH...] -o FILE [--entry module.function] [--deny-open] [--aot-c] [--emit-c FILE] [--freestanding] [--wasm] [--js]`
   checks the program and builds a standalone executable or WebAssembly module. Default mode
   embeds the checked program into a self-contained binary supporting every Rift feature
   (`program_args()`, tasks, channels, networking, `extern "C"`, and `RIFT_RECORD` /
   `RIFT_REPLAY`). `--aot-c` (or `--emit-c FILE`) compiles the reachable typed IR directly
   to standalone C99 via `cc -O3` with proved checks eliminated and direct `extern "C"`
-  calls. `--wasm` compiles the reachable typed IR directly in pure Rust (zero external
+  calls. Adding `--freestanding` compiles `profile system` modules into zero-libc,
+  zero-heap freestanding C11 (`.c` via `--emit-c` and/or `.o` via `cc -std=c11 -O3 -ffreestanding -c`),
+  including only `<stdint.h>`, `<stdbool.h>`, and `<stddef.h>`, with exact `repr(C)` struct
+  layouts verified by `_Static_assert`. `--wasm` compiles the reachable typed IR directly in pure Rust (zero external
   toolchain) to a WebAssembly 1.0 `.wasm` binary with direct function exports and WASI
   preview1 support (`_start`, `fd_write`, `clock_time_get` for `now_ms`, `random_get` for
   `random_below`, `args_sizes_get`/`args_get` for `program_args`, and `proc_exit` for
@@ -252,6 +255,18 @@ import pricing
 - Module names use lower_snake_case.
 - A line `proved` after the module name asks for proof in this file: each site in it
   that is not proved is `STP001` (see "Proved sites"). `proved` is a word only there.
+- A line `profile system` (or `profile app`, the default) after the module name selects the
+  module's execution profile (`profile` and `proved` may appear in either order). A
+  `profile system` module has no GC or runtime-managed heap: `Text`, `List`, `Map`,
+  `Task`, `Channel`, sockets, and function values are forbidden (`SYS001`); only
+  `profile system` functions and zero-allocation numeric / `Bytes` read / `c_*` prelude
+  functions may be called (`SYS002`, while `app` modules may freely call `profile system`
+  functions); only `effects { ffi }` is allowed and `spawn` / `select` are forbidden
+  (`SYS003`).
+- A record declared with `repr(C) record { ... }` has standard C99/LP64 struct layout
+  (no type parameters, at least one field, and every field must be `Bool`, `U8`, `I32`,
+  `U32`, `I64`, `U64`, `F64`, a nominal wrapper over one, or another `repr(C)` record;
+  `SYS004`).
 - Several files can declare the same module.
 - Use an item from another module as `pricing.total(...)` or `pricing.Price`.
   You must import the module first.
@@ -2497,6 +2512,10 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | SEL005 | An arm that is a `receive` or a `send` on a channel name that an earlier arm has with the same operation: it is never taken |
 | STP001 | Stop: a site is not proved, with `rift check --deny-open` or in a file with a `proved` line. The note has the condition that would prove it. |
 | STP002 | Stop: a site stops every run that reaches it |
+| SYS001 | `profile system` forbids GC/runtime-managed types (`Text`, `List`, `Map`, `Task`, `Channel`, sockets, function values) and `app`-profile types |
+| SYS002 | `profile system` cannot call `app` functions or heap-allocating/runtime prelude functions (the call boundary is one-way: `app` may call `system`) |
+| SYS003 | `profile system` forbids `spawn`, `select`, and runtime-managed effects (only `effects { ffi }` is allowed) |
+| SYS004 | Invalid `repr(C)` record (type parameters, zero fields, non-C-ABI field type, or recursive cycle) |
 
 ## C FFI
 

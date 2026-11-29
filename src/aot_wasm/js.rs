@@ -46,7 +46,9 @@ fn collect_named(
     let ty = unwrap_nominal(ws, ty);
     match ty {
         Ty::Named(id, args) if args.is_empty() => match &ws.ifaces[*id as usize] {
-            Some(Iface::Record { params, fields }) if params.is_empty() && records.insert(*id) => {
+            Some(Iface::Record { params, fields, .. })
+                if params.is_empty() && records.insert(*id) =>
+            {
                 for (_, fty) in fields {
                     collect_named(ws, fty, records, unions);
                 }

@@ -528,6 +528,7 @@ struct Split {
 fn scope_of(file: &FileEntry) -> Option<Scope<'_>> {
     Some(Scope {
         module: file.module?,
+        profile: file.preamble.profile,
         imports: &file.imports,
         import_insert: file.preamble.insert_at,
     })
@@ -554,11 +555,16 @@ fn check_entry(
 ) -> Option<BodyOut> {
     let d = d?;
     let def = d.parsed.as_ref()?;
-    let Some(Some(Iface::Function(sig) | Iface::Law(sig))) = env.ifaces.get(id as usize) else {
-        return None;
-    };
     let scope = scope_of(&files[d.file as usize])?;
-    Some(check::check_body(id, def, sig, env, &scope, &d.text))
+    match env.ifaces.get(id as usize)? {
+        Some(Iface::Function(sig) | Iface::Law(sig)) => {
+            Some(check::check_body(id, def, sig, env, &scope, &d.text))
+        }
+        Some(iface @ (Iface::Record { .. } | Iface::Union { .. } | Iface::Nominal { .. })) => {
+            check::check_type_body(id, def, iface, env, &scope)
+        }
+        None => None,
+    }
 }
 
 fn duplicate_diag(name: &str, module: &str, span: Span) -> Diag {
@@ -792,10 +798,12 @@ impl Workspace {
         name: Option<&Ident>,
         shape: Option<Shape>,
     ) -> Option<Header> {
+        let f = &self.files[file as usize];
         Some(Header {
-            module: self.files[file as usize].module?,
+            module: f.module?,
             name: name?.text.clone(),
             shape: shape?,
+            profile: f.preamble.profile,
         })
     }
 

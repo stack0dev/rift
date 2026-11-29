@@ -1,0 +1,83 @@
+module arena
+profile system
+proved
+
+/// State of a bounded bump allocator backed by a fixed byte region.
+///   offset 0: capacity (I64, 8 bytes)
+///   offset 8: used     (I64, 8 bytes)
+///   total: 16 bytes, align 8
+type ArenaState = repr(C) record {
+  capacity: I64
+  used: I64
+}
+
+/// Result of one aligned bump allocation: the starting byte offset and updated arena state.
+///   offset 0: offset (I64, 8 bytes)
+///   offset 8: next   (ArenaState, 16 bytes, align 8)
+///   total: 24 bytes, align 8
+type ArenaAlloc = repr(C) record {
+  offset: I64
+  next: ArenaState
+}
+
+/// Create an empty arena of `capacity` bytes.
+function arena_new(capacity: I64) -> ArenaState
+requires capacity >= 0
+example arena_new(4096).capacity == 4096 && arena_new(4096).used == 0
+{
+  return ArenaState {
+    capacity: capacity,
+    used: 0,
+  }
+}
+
+/// Allocate `size` bytes aligned to `align` (between 1 and 64).
+/// Returns `None` if the arena invariants do not hold or the request does not fit.
+function arena_alloc(state: ArenaState, size: I64, align: I64) -> Option<ArenaAlloc>
+requires size >= 0 && size <= 1073741824
+requires align >= 1 && align <= 64
+example match arena_alloc(ArenaState { capacity: 64, used: 3 }, 12, 8) {
+  Some(a) => a.offset == 8 && a.next.used == 20
+  None => false
+}
+example arena_alloc(ArenaState { capacity: 16, used: 12 }, 8, 8) == None
+{
+  const cap: I64 = state.capacity
+  const used: I64 = state.used
+  if cap < 0 || used < 0 || used > cap {
+    return None
+  }
+  const rem: I64 = used % align
+  var aligned: I64 = used
+  if rem != 0 {
+    const pad: I64 = align - rem
+    if pad > cap - used {
+      return None
+    }
+    aligned = int_add_checked(used, pad)?
+  }
+  if size > cap - aligned {
+    return None
+  }
+  const next_used: I64 = int_add_checked(aligned, size)?
+  return Some(ArenaAlloc {
+    offset: aligned,
+    next: ArenaState {
+      capacity: cap,
+      used: next_used,
+    },
+  })
+}
+
+/// Remaining free bytes in the arena (clamped to 0 if state is invalid).
+function arena_remaining(state: ArenaState) -> I64
+ensures result >= 0
+example arena_remaining(ArenaState { capacity: 64, used: 20 }) == 44
+{
+  const cap: I64 = state.capacity
+  const used: I64 = state.used
+  if cap < 0 || used < 0 || used > cap {
+    return 0
+  }
+  return cap - used
+}

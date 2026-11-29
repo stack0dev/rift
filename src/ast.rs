@@ -59,12 +59,22 @@ pub struct Def {
     pub body_hash: u64,
 }
 
+/// Module execution profile: `app` (default) or `system` (no GC/runtime-managed heap,
+/// explicit C layout, freestanding AOT target).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Profile {
+    #[default]
+    App,
+    System,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum DefKind {
     Nominal {
         inner: TypeExpr,
     },
     Record {
+        repr_c: bool,
         params: Vec<Ident>,
         fields: Vec<(Ident, TypeExpr)>,
     },

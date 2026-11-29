@@ -119,7 +119,7 @@ fn ty_mentions_map(ws: &Workspace, ty: &crate::check::Ty, seen: &mut BTreeSet<Sy
             }
             match &ws.ifaces[*id as usize] {
                 Some(Iface::Nominal { inner }) => ty_mentions_map(ws, inner, seen),
-                Some(Iface::Record { params, fields }) if params.is_empty() => {
+                Some(Iface::Record { params, fields, .. }) if params.is_empty() => {
                     fields.iter().any(|(_, t)| ty_mentions_map(ws, t, seen))
                 }
                 Some(Iface::Union { params, variants }) if params.is_empty() => variants

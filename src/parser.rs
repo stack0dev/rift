@@ -60,6 +60,9 @@ pub struct Preamble {
     /// The `proved` line after the `module` line: every open site of the module
     /// (`crate::stops`) is a diagnostic.
     pub proved: Option<Span>,
+    /// The `profile <app|system>` line after the `module` line. Defaults to `Profile::App`.
+    pub profile: Profile,
+    pub profile_span: Option<Span>,
     /// Each import statement, from `import` to the end of the module name, in the same
     /// order as `imports`.
     pub import_spans: Vec<Span>,
@@ -404,11 +407,46 @@ impl<'a> P<'a> {
         let m = self.ident("a module name")?;
         pre.insert_at = m.span.end;
         pre.module = Some(m);
-        // `proved` is a word only here, so a program may use it as a name.
-        if self.at(Tok::Ident) && self.src(self.tok()) == "proved" {
-            let t = self.bump();
-            pre.insert_at = t.span.end;
-            pre.proved = Some(t.span);
+        // `proved` and `profile <app|system>` are contextual directives right after `module`,
+        // in either order, so normal programs may still use `proved` and `profile` as names.
+        loop {
+            if self.at(Tok::Ident) && self.src(self.tok()) == "proved" {
+                let t = self.bump();
+                if pre.proved.is_some() {
+                    return Err(Diag::error(
+                        "SYN007",
+                        "duplicate `proved` directive in file preamble",
+                        t.span,
+                    ));
+                }
+                pre.insert_at = t.span.end;
+                pre.proved = Some(t.span);
+            } else if self.at(Tok::Ident) && self.src(self.tok()) == "profile" {
+                let kw = self.bump();
+                if pre.profile_span.is_some() {
+                    return Err(Diag::error(
+                        "SYN007",
+                        "duplicate `profile` directive in file preamble",
+                        kw.span,
+                    ));
+                }
+                let val = self.ident("a profile name (`app` or `system`)")?;
+                pre.profile = match &*val.text {
+                    "app" => Profile::App,
+                    "system" => Profile::System,
+                    other => {
+                        return Err(Diag::error(
+                            "SYN007",
+                            format!("unknown profile `{other}`; expected `app` or `system`"),
+                            val.span,
+                        ));
+                    }
+                };
+                pre.insert_at = val.span.end;
+                pre.profile_span = Some(Span::new(kw.span.start as usize, val.span.end as usize));
+            } else {
+                break;
+            }
         }
         while self.at(Tok::Kw(Kw::Import)) {
             let start = self.tok().span.start;
@@ -421,7 +459,7 @@ impl<'a> P<'a> {
         }
         if !self.at(Tok::Eof) {
             return Err(self.unexpected(
-                "`import`, `proved` after the module name, or a definition at column 0",
+                "`import`, `proved` or `profile` after the module name, or a definition at column 0",
             ));
         }
         Ok(())
@@ -505,6 +543,44 @@ impl<'a> P<'a> {
                     inner: self.type_expr()?,
                 }
             }
+            Tok::Ident if self.src(self.tok()) == "repr" => {
+                let repr_tok = self.bump();
+                self.expect(Tok::LParen, "`(` after `repr`")?;
+                let abi = self.ident("a representation name (`C`)")?;
+                if &*abi.text != "C" {
+                    return Err(Diag::error(
+                        "SYN007",
+                        format!(
+                            "unsupported representation `{}`; only `repr(C)` is supported",
+                            abi.text
+                        ),
+                        abi.span,
+                    ));
+                }
+                self.expect(Tok::RParen, "`)` after `repr(C`")?;
+                if !self.eat(Tok::Kw(Kw::Record)) {
+                    return Err(Diag::error(
+                        "SYN007",
+                        "`repr(C)` is only allowed on `record` types",
+                        repr_tok.span,
+                    ));
+                }
+                self.expect(Tok::LBrace, "`{`")?;
+                let mut fields = Vec::new();
+                while !self.at(Tok::RBrace) {
+                    let n = self.ident("a field name")?;
+                    self.expect(Tok::Colon, "`:` and a type")?;
+                    self.room_for(fields.len())?;
+                    fields.push((n, self.type_expr()?));
+                    self.list_sep(Tok::RBrace, "`,`, a newline, or `}`")?;
+                }
+                self.bump();
+                DefKind::Record {
+                    repr_c: true,
+                    params,
+                    fields,
+                }
+            }
             Tok::Kw(Kw::Record) => {
                 self.bump();
                 self.expect(Tok::LBrace, "`{`")?;
@@ -517,7 +593,11 @@ impl<'a> P<'a> {
                     self.list_sep(Tok::RBrace, "`,`, a newline, or `}`")?;
                 }
                 self.bump();
-                DefKind::Record { params, fields }
+                DefKind::Record {
+                    repr_c: false,
+                    params,
+                    fields,
+                }
             }
             Tok::Kw(Kw::Union) => {
                 self.bump();
