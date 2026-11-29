@@ -39,6 +39,30 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
+/// OS socket handle type (`c_int` fd on Unix, `SOCKET` (`usize`) on Windows).
+#[cfg(unix)]
+pub type RawSock = i32;
+#[cfg(windows)]
+pub type RawSock = usize;
+
+/// Sentinel value representing no socket (e.g., a replay socket).
+#[cfg(unix)]
+pub const INVALID_SOCK: RawSock = -1;
+#[cfg(windows)]
+pub const INVALID_SOCK: RawSock = usize::MAX;
+
+#[inline]
+pub fn is_valid_sock(fd: RawSock) -> bool {
+    #[cfg(unix)]
+    {
+        fd >= 0
+    }
+    #[cfg(windows)]
+    {
+        fd != INVALID_SOCK
+    }
+}
+
 /// What the poller tells of a socket.
 pub trait Watched: Send + Sync {
     /// Direction `dir` of the socket may go on: the descriptor is ready, or at its end.
@@ -100,6 +124,9 @@ pub fn forget(token: u64) {
     if slot.generation == generation && slot.socket.take().is_some() {
         t.free.push(index);
     }
+    drop(t);
+    #[cfg(windows)]
+    sys::forget_token(token);
 }
 
 fn parts(token: u64) -> (u32, u32) {
@@ -143,6 +170,7 @@ fn poller() -> Result<&'static Poller, String> {
         match started {
             Ok(_) => Ok(Poller { fd, wake }),
             Err(e) => {
+                #[cfg(unix)]
                 // SAFETY: the descriptors are the ones `create` made, which nothing else
                 // uses.
                 unsafe {
@@ -168,9 +196,42 @@ pub fn start() -> Result<(), String> {
 
 /// Watches direction `dir` of descriptor `fd`, whose socket has token `token`, for the
 /// life of the descriptor. The system reports at once a direction that is ready now.
-pub fn watch(fd: i32, token: u64, dir: crate::net::Dir) -> Result<(), String> {
+pub fn watch(fd: RawSock, token: u64, dir: crate::net::Dir) -> Result<(), String> {
     let p = poller()?;
     sys::watch(p.fd, fd, token, dir)
+}
+
+/// Polls `(fd, dir)` pairs once for up to `timeout_ms` milliseconds, returning a boolean
+/// for each entry indicating whether it is ready (or errored/closed).
+pub fn poll_ready(items: &[(RawSock, crate::net::Dir)], timeout_ms: i32) -> Vec<bool> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    #[cfg(unix)]
+    {
+        let mut fds: Vec<libc::pollfd> = items
+            .iter()
+            .map(|&(fd, dir)| libc::pollfd {
+                fd,
+                events: match dir {
+                    crate::net::Dir::Read => libc::POLLIN,
+                    crate::net::Dir::Write => libc::POLLOUT,
+                },
+                revents: 0,
+            })
+            .collect();
+        // SAFETY: `fds` holds `fds.len()` valid `pollfd` entries.
+        let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout_ms) };
+        if n > 0 {
+            fds.into_iter().map(|p| p.revents != 0).collect()
+        } else {
+            vec![false; items.len()]
+        }
+    }
+    #[cfg(windows)]
+    {
+        sys::poll_ready(items, timeout_ms)
+    }
 }
 
 /// For a test: how long the poller sleeps after the system gave it events and before it
@@ -814,6 +875,207 @@ mod sys {
         // SAFETY: `events` has room for `BATCH` events.
         let n = unsafe { libc::epoll_wait(ep, events.0.as_mut_ptr(), BATCH as i32, ms) };
         n.max(0) as usize
+    }
+}
+
+#[cfg(windows)]
+mod sys {
+    use std::io::{Read as _, Write as _};
+    use std::net::{TcpListener, TcpStream};
+    use std::os::windows::io::AsRawSocket;
+    use std::sync::{Mutex, OnceLock, PoisonError};
+
+    use crate::net::Dir;
+
+    pub const POLLRDNORM: i16 = 0x0100;
+    pub const POLLWRNORM: i16 = 0x0010;
+    pub const POLLERR: i16 = 0x0001;
+    pub const POLLHUP: i16 = 0x0002;
+    pub const POLLNVAL: i16 = 0x0004;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct WsaPollFd {
+        pub fd: usize,
+        pub events: i16,
+        pub revents: i16,
+    }
+
+    #[link(name = "ws2_32")]
+    unsafe extern "system" {
+        pub fn WSAPoll(fd_array: *mut WsaPollFd, fds: u32, timeout: i32) -> i32;
+    }
+
+    struct WakePair {
+        reader: Mutex<TcpStream>,
+        writer: Mutex<TcpStream>,
+        read_raw: usize,
+    }
+
+    static WAKE: OnceLock<WakePair> = OnceLock::new();
+    /// Watched sockets: `(raw_socket, token, read_armed, write_armed)`.
+    static WATCHED: Mutex<Vec<(usize, u64, bool, bool)>> = Mutex::new(Vec::new());
+
+    fn watched() -> std::sync::MutexGuard<'static, Vec<(usize, u64, bool, bool)>> {
+        WATCHED.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn create() -> Result<(i32, i32), String> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("cannot create poller wake socket: {e}"))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| format!("cannot read poller wake address: {e}"))?;
+        let writer = TcpStream::connect(addr)
+            .map_err(|e| format!("cannot connect poller wake socket: {e}"))?;
+        let (reader, _) = listener
+            .accept()
+            .map_err(|e| format!("cannot accept poller wake socket: {e}"))?;
+        let _ = reader.set_nonblocking(true);
+        let _ = writer.set_nonblocking(true);
+        let read_raw = reader.as_raw_socket() as usize;
+        let _ = WAKE.set(WakePair {
+            reader: Mutex::new(reader),
+            writer: Mutex::new(writer),
+            read_raw,
+        });
+        Ok((0, 0))
+    }
+
+    pub fn wake(_fd: i32, _wake: i32) {
+        if let Some(pair) = WAKE.get() {
+            let mut w = pair.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = w.write(&[1u8]);
+        }
+    }
+
+    pub fn woken(_wake: i32) {
+        if let Some(pair) = WAKE.get() {
+            let mut r = pair.reader.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut buf = [0u8; 64];
+            while r.read(&mut buf).is_ok_and(|n| n > 0) {}
+        }
+    }
+
+    pub fn watch(_ep: i32, fd: usize, token: u64, dir: Dir) -> Result<(), String> {
+        let mut list = watched();
+        if let Some(entry) = list.iter_mut().find(|e| e.1 == token) {
+            entry.0 = fd;
+            match dir {
+                Dir::Read => entry.2 = true,
+                Dir::Write => entry.3 = true,
+            }
+        } else {
+            list.push((fd, token, dir == Dir::Read, dir == Dir::Write));
+        }
+        drop(list);
+        wake(0, 0);
+        Ok(())
+    }
+
+    pub fn forget_token(token: u64) {
+        watched().retain(|e| e.1 != token);
+    }
+
+    pub struct Events(Vec<(u64, [Option<Dir>; 2])>);
+
+    impl Events {
+        pub fn new() -> Events {
+            Events(Vec::with_capacity(64))
+        }
+
+        pub fn get(&self, i: usize) -> (u64, [Option<Dir>; 2]) {
+            self.0[i]
+        }
+    }
+
+    pub fn wait(_ep: i32, events: &mut Events, timeout: Option<u64>) -> usize {
+        events.0.clear();
+        let Some(pair) = WAKE.get() else {
+            return 0;
+        };
+        let mut pollfds: Vec<WsaPollFd> = Vec::new();
+        let mut tokens: Vec<u64> = Vec::new();
+        pollfds.push(WsaPollFd {
+            fd: pair.read_raw,
+            events: POLLRDNORM,
+            revents: 0,
+        });
+        tokens.push(0);
+        {
+            let list = watched();
+            for &(fd, tok, r, w) in list.iter() {
+                let mut ev = 0i16;
+                if r {
+                    ev |= POLLRDNORM;
+                }
+                if w {
+                    ev |= POLLWRNORM;
+                }
+                if ev != 0 {
+                    pollfds.push(WsaPollFd {
+                        fd,
+                        events: ev,
+                        revents: 0,
+                    });
+                    tokens.push(tok);
+                }
+            }
+        }
+        let ms = timeout.map_or(-1, |ns| {
+            ns.min(super::LONGEST_WAIT_NS).div_ceil(1_000_000) as i32
+        });
+        // SAFETY: `pollfds` holds `pollfds.len()` valid `WsaPollFd` entries.
+        let n = unsafe { WSAPoll(pollfds.as_mut_ptr(), pollfds.len() as u32, ms) };
+        if n <= 0 {
+            return 0;
+        }
+        let mut drop_nval = Vec::new();
+        for (p, tok) in pollfds.iter().zip(tokens) {
+            if p.revents == 0 {
+                continue;
+            }
+            if tok == 0 {
+                events.0.push((0, [None, None]));
+                continue;
+            }
+            if p.revents & POLLNVAL != 0 {
+                drop_nval.push(tok);
+                continue;
+            }
+            let end = p.revents & (POLLERR | POLLHUP) != 0;
+            let read = end || p.revents & POLLRDNORM != 0;
+            let write = end || p.revents & POLLWRNORM != 0;
+            events.0.push((
+                tok,
+                [read.then_some(Dir::Read), write.then_some(Dir::Write)],
+            ));
+        }
+        if !drop_nval.is_empty() {
+            watched().retain(|e| !drop_nval.contains(&e.1));
+        }
+        events.0.len()
+    }
+
+    pub fn poll_ready(items: &[(usize, Dir)], timeout_ms: i32) -> Vec<bool> {
+        let mut fds: Vec<WsaPollFd> = items
+            .iter()
+            .map(|&(fd, dir)| WsaPollFd {
+                fd,
+                events: match dir {
+                    Dir::Read => POLLRDNORM,
+                    Dir::Write => POLLWRNORM,
+                },
+                revents: 0,
+            })
+            .collect();
+        // SAFETY: `fds` holds `fds.len()` valid `WsaPollFd` entries.
+        let n = unsafe { WSAPoll(fds.as_mut_ptr(), fds.len() as u32, timeout_ms) };
+        if n > 0 {
+            fds.into_iter().map(|p| p.revents != 0).collect()
+        } else {
+            vec![false; items.len()]
+        }
     }
 }
 

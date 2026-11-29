@@ -41,6 +41,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
+use crate::poller::{INVALID_SOCK, RawSock, is_valid_sock};
 use crate::tasks::{Run, RunPtr, TaskId};
 use crate::value::Bytes;
 
@@ -188,8 +189,8 @@ impl WeakSocket {
 pub struct SocketData {
     id: SocketId,
     kind: Kind,
-    /// The descriptor, non-blocking, or -1 for a socket a replay made from its trace.
-    fd: i32,
+    /// The descriptor, non-blocking, or `INVALID_SOCK` for a socket a replay made from its trace.
+    fd: RawSock,
     /// Optional TLS session wrapping `fd` (`None` for plain TCP / listeners / UDP / replay).
     /// Locked only for a single non-blocking `SSL_*` call, never while parked.
     tls: Mutex<Option<crate::tls::TlsSession>>,
@@ -447,8 +448,8 @@ impl Socket {
         Socket::with_fd(id, kind, fd.into_raw())
     }
 
-    /// The socket of the descriptor `fd`, or of none for -1.
-    fn with_fd(id: SocketId, kind: Kind, fd: i32) -> Socket {
+    /// The socket of the descriptor `fd`, or of none for `INVALID_SOCK`.
+    fn with_fd(id: SocketId, kind: Kind, fd: RawSock) -> Socket {
         Socket(Arc::new(SocketData {
             id,
             kind,
@@ -486,7 +487,7 @@ impl Socket {
 
     /// The socket that a trace names: an id and no descriptor.
     pub fn recorded(id: SocketId, kind: Kind) -> Socket {
-        Socket::with_fd(id, kind, -1)
+        Socket::with_fd(id, kind, INVALID_SOCK)
     }
 
     pub fn id(&self) -> &SocketId {
@@ -498,7 +499,7 @@ impl Socket {
     }
 
     /// The descriptor; valid while an operation of this thread holds a direction.
-    pub fn fd(&self) -> i32 {
+    pub fn fd(&self) -> RawSock {
         self.0.fd
     }
 
@@ -708,13 +709,11 @@ impl Socket {
             // SAFETY: this thread holds the lock and took the task out of the socket.
             unsafe { parked.wake() };
         }
-        if self.0.fd >= 0 {
+        if is_valid_sock(self.0.fd) {
             if let Some(session) = lock(&self.0.tls).as_mut() {
                 session.shutdown_best_effort();
             }
-            // SAFETY: `shutdown` has no memory precondition; the socket is not closed,
-            // so its descriptor is open (`release_fd`), and this thread holds the lock.
-            unsafe { libc::shutdown(self.0.fd, libc::SHUT_WR) };
+            shutdown_write(self.0.fd);
         }
         let blocked = s.blocked > 0;
         drop(s);
@@ -724,27 +723,16 @@ impl Socket {
     }
 
     /// The directions in which a task waits for the descriptor, each with its descriptor
-    /// and the events of `poll` that would let it go on (`tasks::Run::strand_unless_ready`).
-    pub fn waited_for(&self) -> Vec<(Dir, libc::pollfd)> {
+    /// (`tasks::Run::strand_unless_ready`).
+    pub fn waited_for(&self) -> Vec<(Dir, RawSock)> {
         let s = lock(&self.0.state);
-        if s.closed || self.0.fd < 0 {
+        if s.closed || !is_valid_sock(self.0.fd) {
             return Vec::new();
         }
         [Dir::Read, Dir::Write]
             .into_iter()
             .filter(|&d| s.sides[d as usize].ready.is_some())
-            .map(|d| {
-                let events = match d {
-                    Dir::Read => libc::POLLIN,
-                    Dir::Write => libc::POLLOUT,
-                };
-                let p = libc::pollfd {
-                    fd: self.0.fd,
-                    events,
-                    revents: 0,
-                };
-                (d, p)
-            })
+            .map(|d| (d, self.0.fd))
             .collect()
     }
 
@@ -776,10 +764,8 @@ impl Socket {
                 unsafe { parked.wake() };
             }
         }
-        if self.0.fd >= 0 && s.busy() {
-            // SAFETY: `shutdown` has no memory precondition; the descriptor is open while
-            // a direction is used (`release_fd`).
-            unsafe { libc::shutdown(self.0.fd, libc::SHUT_RDWR) };
+        if is_valid_sock(self.0.fd) && s.busy() {
+            shutdown_both(self.0.fd);
         }
         let blocked = s.blocked > 0;
         self.release_fd(&mut s);
@@ -793,14 +779,10 @@ impl Socket {
     /// the empty text when it is closed. Under the lock, so the descriptor stays open.
     pub fn address(&self, peer: bool) -> String {
         let s = lock(&self.0.state);
-        if s.closed || self.0.fd < 0 {
+        if s.closed || !is_valid_sock(self.0.fd) {
             return String::new();
         }
-        let f: NameFn = match peer {
-            true => libc::getpeername,
-            false => libc::getsockname,
-        };
-        let shown = name_of(self.0.fd, f).unwrap_or_default();
+        let shown = sock_address(self.0.fd, peer).unwrap_or_default();
         drop(s);
         shown
     }
@@ -871,41 +853,17 @@ impl Drop for SocketData {
     }
 }
 
-fn close_fd(fd: i32) {
-    if fd >= 0 {
-        // SAFETY: `fd` is the socket's own descriptor, open until this call, and nothing
-        // uses it any more (`release_fd`, `drop`).
-        unsafe { libc::close(fd) };
-    }
-}
-
 /// Waits on this thread until descriptor `fd` may go on in direction `dir`, or is at its
 /// end, or, with `deadline`, until the clock of the timers is there: for a task that has
 /// no stack run to suspend, or when nothing else could run.
-pub fn wait_fd(fd: i32, dir: Dir, deadline: Option<u64>) {
-    let events = match dir {
-        Dir::Read => libc::POLLIN,
-        Dir::Write => libc::POLLOUT,
-    };
-    let mut p = libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    };
+pub fn wait_fd(fd: RawSock, dir: Dir, deadline: Option<u64>) {
     // The time left in milliseconds, rounded up, so the wait does not end early; a
     // longer one than `poll` takes is waited for in parts by the caller's loop.
     let ms = deadline.map_or(-1, |at| {
         let left = at.saturating_sub(crate::poller::now()).div_ceil(1_000_000);
         left.min(i32::MAX as u64) as i32
     });
-    // SAFETY: `p` is one `pollfd`, as the count says. An interrupted wait returns, and
-    // the caller tries its operation again.
-    unsafe { libc::poll(&mut p, 1, ms) };
-}
-
-/// The system's message for the last error, without the trailing `(os error N)`.
-fn last_error() -> String {
-    message(&std::io::Error::last_os_error())
+    let _ = crate::poller::poll_ready(&[(fd, dir)], ms);
 }
 
 fn message(e: &std::io::Error) -> String {
@@ -952,84 +910,20 @@ pub fn resolve(name: &str) -> Result<Vec<SocketAddr>, String> {
     Ok(found)
 }
 
-/// A C socket address for `a`, and its length.
-fn sockaddr(a: &SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
-    // SAFETY: `sockaddr_storage` is a C struct of integers, for which all zeros is a value.
-    let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-    let len = match a {
-        SocketAddr::V4(v4) => {
-            let sin = libc::sockaddr_in {
-                #[cfg(target_os = "macos")]
-                sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
-                sin_family: libc::AF_INET as libc::sa_family_t,
-                sin_port: v4.port().to_be(),
-                sin_addr: libc::in_addr {
-                    s_addr: u32::from_ne_bytes(v4.ip().octets()),
-                },
-                sin_zero: [0; 8],
-            };
-            // SAFETY: `sockaddr_storage` is larger than `sockaddr_in` and aligned for it.
-            unsafe { std::ptr::write((&raw mut storage).cast(), sin) };
-            std::mem::size_of::<libc::sockaddr_in>()
-        }
-        SocketAddr::V6(v6) => {
-            let sin6 = libc::sockaddr_in6 {
-                #[cfg(target_os = "macos")]
-                sin6_len: std::mem::size_of::<libc::sockaddr_in6>() as u8,
-                sin6_family: libc::AF_INET6 as libc::sa_family_t,
-                sin6_port: v6.port().to_be(),
-                sin6_flowinfo: v6.flowinfo(),
-                sin6_addr: libc::in6_addr {
-                    s6_addr: v6.ip().octets(),
-                },
-                sin6_scope_id: v6.scope_id(),
-            };
-            // SAFETY: as for `sockaddr_in`.
-            unsafe { std::ptr::write((&raw mut storage).cast(), sin6) };
-            std::mem::size_of::<libc::sockaddr_in6>()
-        }
-    };
-    (storage, len as libc::socklen_t)
-}
-
-/// The address in `storage`, which the system wrote.
-fn from_sockaddr(storage: &libc::sockaddr_storage) -> Option<SocketAddr> {
-    match storage.ss_family as i32 {
-        libc::AF_INET => {
-            // SAFETY: the family says the system wrote a `sockaddr_in`.
-            let sin: &libc::sockaddr_in = unsafe { &*(storage as *const _ as *const _) };
-            let ip = std::net::Ipv4Addr::from(sin.sin_addr.s_addr.to_ne_bytes());
-            Some(SocketAddr::from((ip, u16::from_be(sin.sin_port))))
-        }
-        libc::AF_INET6 => {
-            // SAFETY: the family says the system wrote a `sockaddr_in6`.
-            let sin6: &libc::sockaddr_in6 = unsafe { &*(storage as *const _ as *const _) };
-            let ip = std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr);
-            Some(SocketAddr::V6(std::net::SocketAddrV6::new(
-                ip,
-                u16::from_be(sin6.sin6_port),
-                sin6.sin6_flowinfo,
-                sin6.sin6_scope_id,
-            )))
-        }
-        _ => None,
-    }
-}
-
 /// A descriptor that no `Socket` owns yet: it closes it when it is dropped, until
 /// `Socket::new` takes it (`into_raw`). Every descriptor the system gives is held in one
 /// from the call that made it, so no path drops a bare number: an accepted connection
 /// whose listener was closed meanwhile is closed with the result that holds it.
-pub struct Fd(i32);
+pub struct Fd(RawSock);
 
 impl Fd {
     /// The number, for a system call; this `Fd` still owns it.
-    pub fn raw(&self) -> i32 {
+    pub fn raw(&self) -> RawSock {
         self.0
     }
 
     /// The number, which the caller owns from now on.
-    fn into_raw(self) -> i32 {
+    fn into_raw(self) -> RawSock {
         let fd = self.0;
         std::mem::forget(self);
         fd
@@ -1042,139 +936,12 @@ impl Drop for Fd {
     }
 }
 
-/// A new non-blocking TCP socket for `a` (`prepare`).
-fn new_socket(a: &SocketAddr) -> Result<Fd, String> {
-    let family = match a {
-        SocketAddr::V4(_) => libc::AF_INET,
-        SocketAddr::V6(_) => libc::AF_INET6,
-    };
-    // SAFETY: `socket` has no memory precondition.
-    let fd = unsafe { libc::socket(family, libc::SOCK_STREAM, 0) };
-    if fd < 0 {
-        return Err(last_error());
-    }
-    OPENED.fetch_add(1, Ordering::Relaxed);
-    let fd = Fd(fd);
-    prepare(fd.raw())?;
-    Ok(fd)
-}
-
-/// Makes `fd` non-blocking and closed on `exec`, and, where the system has the option,
-/// raise no `SIGPIPE` when the other side closed (elsewhere each write passes
-/// `MSG_NOSIGNAL`).
-fn prepare(fd: i32) -> Result<(), String> {
-    // SAFETY: `fcntl` with `F_SETFD`, `F_GETFL`, and `F_SETFL` has no memory
-    // precondition.
-    unsafe {
-        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
-            return Err(last_error());
-        }
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-            return Err(last_error());
-        }
-    }
-    #[cfg(target_os = "macos")]
-    set_option(fd, libc::SOL_SOCKET, libc::SO_NOSIGPIPE, 1)?;
-    Ok(())
-}
-
-fn set_option(fd: i32, level: i32, name: i32, value: libc::c_int) -> Result<(), String> {
-    // SAFETY: `value` is a `c_int` that lives for the call, and the length says so.
-    let r = unsafe {
-        libc::setsockopt(
-            fd,
-            level,
-            name,
-            (&raw const value).cast(),
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    if r < 0 {
-        return Err(last_error());
-    }
-    Ok(())
-}
-
-/// A socket that listens on `a`: `SO_REUSEADDR`, bound, listening. `Err` with the
-/// system's message.
-pub fn listen(a: &SocketAddr) -> Result<Fd, String> {
-    let fd = new_socket(a)?;
-    set_option(fd.raw(), libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
-    let (storage, len) = sockaddr(a);
-    // SAFETY: `storage` holds an address of `len` bytes.
-    if unsafe { libc::bind(fd.raw(), (&raw const storage).cast(), len) } < 0 {
-        return Err(last_error());
-    }
-    // SAFETY: `listen` has no memory precondition.
-    if unsafe { libc::listen(fd.raw(), libc::SOMAXCONN) } < 0 {
-        return Err(last_error());
-    }
-    Ok(fd)
-}
-
-/// Starts a connection to `a`: the new socket, and whether it is connected already.
-/// When it is not, the caller waits until the descriptor may be written, then reads the
-/// result with `connected`.
-pub fn connect(a: &SocketAddr) -> Result<(Fd, bool), String> {
-    let fd = new_socket(a)?;
-    let (storage, len) = sockaddr(a);
-    // SAFETY: `storage` holds an address of `len` bytes.
-    if unsafe { libc::connect(fd.raw(), (&raw const storage).cast(), len) } == 0 {
-        return Ok((fd, true));
-    }
-    let e = std::io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::EINPROGRESS | libc::EINTR) => Ok((fd, false)),
-        _ => Err(message(&e)),
-    }
-}
-
-/// Whether the connection that `connect` started on `fd` is made: `Again` while it is
-/// not, `Failed` with the system's message when it was refused.
-pub fn connected(fd: i32) -> Io<()> {
-    let mut error: libc::c_int = 0;
-    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-    // SAFETY: `error` is a `c_int`, and `len` says so.
-    let r = unsafe {
-        libc::getsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_ERROR,
-            (&raw mut error).cast(),
-            &mut len,
-        )
-    };
-    if r < 0 {
-        return Io::Failed(last_error());
-    }
-    if error != 0 {
-        return Io::Failed(message(&std::io::Error::from_raw_os_error(error)));
-    }
-    match name_of(fd, libc::getpeername) {
-        Ok(_) => Io::Done(()),
-        Err(_) => Io::Again,
-    }
-}
-
 /// The result of a system call that may not be able to go on yet.
 pub enum Io<T> {
     Done(T),
     /// It would wait: the descriptor is not ready.
     Again,
     Failed(String),
-}
-
-/// `None` when the last error says the call would wait, or was interrupted (the caller
-/// tries again as for one that would wait); else the system's message.
-fn would_wait() -> Option<String> {
-    let e = std::io::Error::last_os_error();
-    match e.raw_os_error() {
-        Some(libc::EAGAIN | libc::EINTR) => None,
-        #[allow(unreachable_patterns)]
-        Some(libc::EWOULDBLOCK) => None,
-        _ => Some(message(&e)),
-    }
 }
 
 /// For a test: how long `accept` sleeps after the system gave it a descriptor, so that a
@@ -1189,147 +956,336 @@ pub fn pause_after_accept(ms: u64) {
     PAUSE_AFTER_ACCEPT_MS.store(ms, Ordering::Relaxed);
 }
 
-/// Accepts a connection on the listener `fd`: the new descriptor, prepared as every
-/// socket is (`prepare`).
-pub fn accept(fd: i32) -> Io<Fd> {
-    // SAFETY: a null address asks for none.
-    let c = unsafe { libc::accept(fd, std::ptr::null_mut(), std::ptr::null_mut()) };
-    if c < 0 {
-        return match would_wait() {
-            None => Io::Again,
-            Some(e) => Io::Failed(e),
-        };
-    }
-    OPENED.fetch_add(1, Ordering::Relaxed);
-    let c = Fd(c);
-    let pause = PAUSE_AFTER_ACCEPT_MS.load(Ordering::Relaxed);
-    if pause > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(pause));
-    }
-    match prepare(c.raw()) {
-        Ok(()) => Io::Done(c),
-        Err(e) => Io::Failed(e),
-    }
-}
+pub use os_net::{accept, connect, connected, listen, read, udp_bind, udp_recv, udp_send, write};
+use os_net::{close_fd, shutdown_both, shutdown_write, sock_address};
 
-/// Reads up to `max` bytes (at most `MOST_READ`) from `fd`: the bytes, or none at the end
-/// of the stream.
-///
-/// The bytes are read into a buffer of the thread, not one on the stack: a task's stack
-/// run keeps every page its frames touched while it waits, and a server has thousands of
-/// tasks that wait in a read. Not inlined, so the buffer's address is found on the thread
-/// that reads, after any switch (see `tasks::Leave::suspend`); nothing here switches.
-#[inline(never)]
-pub fn read(fd: i32, max: usize) -> Io<Bytes> {
-    thread_local! {
-        static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let want = max.min(MOST_READ);
-    BUFFER.with_borrow_mut(|buf| {
-        if buf.len() < want {
-            buf.resize(MOST_READ, 0);
+#[cfg(unix)]
+mod os_net {
+    use super::*;
+
+    pub fn close_fd(fd: i32) {
+        if fd >= 0 {
+            // SAFETY: `fd` is the socket's own descriptor, open until this call, and nothing
+            // uses it any more (`release_fd`, `drop`).
+            unsafe { libc::close(fd) };
         }
-        // SAFETY: `buf` has room for `want` bytes, which `recv` writes.
-        let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), want, 0) };
+    }
+
+    pub fn shutdown_write(fd: i32) {
+        // SAFETY: `shutdown` has no memory precondition; the caller holds the lock while open.
+        unsafe { libc::shutdown(fd, libc::SHUT_WR) };
+    }
+
+    pub fn shutdown_both(fd: i32) {
+        // SAFETY: `shutdown` has no memory precondition; the descriptor is open while busy.
+        unsafe { libc::shutdown(fd, libc::SHUT_RDWR) };
+    }
+
+    pub fn sock_address(fd: i32, peer: bool) -> Result<String, String> {
+        let f: NameFn = match peer {
+            true => libc::getpeername,
+            false => libc::getsockname,
+        };
+        name_of(fd, f)
+    }
+
+    /// The system's message for the last error, without the trailing `(os error N)`.
+    fn last_error() -> String {
+        message(&std::io::Error::last_os_error())
+    }
+
+    /// A C socket address for `a`, and its length.
+    fn sockaddr(a: &SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
+        // SAFETY: `sockaddr_storage` is a C struct of integers, for which all zeros is a value.
+        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let len = match a {
+            SocketAddr::V4(v4) => {
+                let sin = libc::sockaddr_in {
+                    #[cfg(target_os = "macos")]
+                    sin_len: std::mem::size_of::<libc::sockaddr_in>() as u8,
+                    sin_family: libc::AF_INET as libc::sa_family_t,
+                    sin_port: v4.port().to_be(),
+                    sin_addr: libc::in_addr {
+                        s_addr: u32::from_ne_bytes(v4.ip().octets()),
+                    },
+                    sin_zero: [0; 8],
+                };
+                // SAFETY: `sockaddr_storage` is larger than `sockaddr_in` and aligned for it.
+                unsafe { std::ptr::write((&raw mut storage).cast(), sin) };
+                std::mem::size_of::<libc::sockaddr_in>()
+            }
+            SocketAddr::V6(v6) => {
+                let sin6 = libc::sockaddr_in6 {
+                    #[cfg(target_os = "macos")]
+                    sin6_len: std::mem::size_of::<libc::sockaddr_in6>() as u8,
+                    sin6_family: libc::AF_INET6 as libc::sa_family_t,
+                    sin6_port: v6.port().to_be(),
+                    sin6_flowinfo: v6.flowinfo(),
+                    sin6_addr: libc::in6_addr {
+                        s6_addr: v6.ip().octets(),
+                    },
+                    sin6_scope_id: v6.scope_id(),
+                };
+                // SAFETY: as for `sockaddr_in`.
+                unsafe { std::ptr::write((&raw mut storage).cast(), sin6) };
+                std::mem::size_of::<libc::sockaddr_in6>()
+            }
+        };
+        (storage, len as libc::socklen_t)
+    }
+
+    /// The address in `storage`, which the system wrote.
+    fn from_sockaddr(storage: &libc::sockaddr_storage) -> Option<SocketAddr> {
+        match storage.ss_family as i32 {
+            libc::AF_INET => {
+                // SAFETY: the family says the system wrote a `sockaddr_in`.
+                let sin: &libc::sockaddr_in = unsafe { &*(storage as *const _ as *const _) };
+                let ip = std::net::Ipv4Addr::from(sin.sin_addr.s_addr.to_ne_bytes());
+                Some(SocketAddr::from((ip, u16::from_be(sin.sin_port))))
+            }
+            libc::AF_INET6 => {
+                // SAFETY: the family says the system wrote a `sockaddr_in6`.
+                let sin6: &libc::sockaddr_in6 = unsafe { &*(storage as *const _ as *const _) };
+                let ip = std::net::Ipv6Addr::from(sin6.sin6_addr.s6_addr);
+                Some(SocketAddr::V6(std::net::SocketAddrV6::new(
+                    ip,
+                    u16::from_be(sin6.sin6_port),
+                    sin6.sin6_flowinfo,
+                    sin6.sin6_scope_id,
+                )))
+            }
+            _ => None,
+        }
+    }
+
+    /// A new non-blocking TCP socket for `a` (`prepare`).
+    fn new_socket(a: &SocketAddr) -> Result<Fd, String> {
+        let family = match a {
+            SocketAddr::V4(_) => libc::AF_INET,
+            SocketAddr::V6(_) => libc::AF_INET6,
+        };
+        // SAFETY: `socket` has no memory precondition.
+        let fd = unsafe { libc::socket(family, libc::SOCK_STREAM, 0) };
+        if fd < 0 {
+            return Err(last_error());
+        }
+        OPENED.fetch_add(1, Ordering::Relaxed);
+        let fd = Fd(fd);
+        prepare(fd.raw())?;
+        Ok(fd)
+    }
+
+    /// Makes `fd` non-blocking and closed on `exec`, and, where the system has the option,
+    /// raise no `SIGPIPE` when the other side closed (elsewhere each write passes
+    /// `MSG_NOSIGNAL`).
+    fn prepare(fd: i32) -> Result<(), String> {
+        // SAFETY: `fcntl` with `F_SETFD`, `F_GETFL`, and `F_SETFL` has no memory
+        // precondition.
+        unsafe {
+            if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+                return Err(last_error());
+            }
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                return Err(last_error());
+            }
+        }
+        #[cfg(target_os = "macos")]
+        set_option(fd, libc::SOL_SOCKET, libc::SO_NOSIGPIPE, 1)?;
+        Ok(())
+    }
+
+    fn set_option(fd: i32, level: i32, name: i32, value: libc::c_int) -> Result<(), String> {
+        // SAFETY: `value` is a `c_int` that lives for the call, and the length says so.
+        let r = unsafe {
+            libc::setsockopt(
+                fd,
+                level,
+                name,
+                (&raw const value).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if r < 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    /// A socket that listens on `a`: `SO_REUSEADDR`, bound, listening. `Err` with the
+    /// system's message.
+    pub fn listen(a: &SocketAddr) -> Result<Fd, String> {
+        let fd = new_socket(a)?;
+        set_option(fd.raw(), libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
+        let (storage, len) = sockaddr(a);
+        // SAFETY: `storage` holds an address of `len` bytes.
+        if unsafe { libc::bind(fd.raw(), (&raw const storage).cast(), len) } < 0 {
+            return Err(last_error());
+        }
+        // SAFETY: `listen` has no memory precondition.
+        if unsafe { libc::listen(fd.raw(), libc::SOMAXCONN) } < 0 {
+            return Err(last_error());
+        }
+        Ok(fd)
+    }
+
+    /// Starts a connection to `a`: the new socket, and whether it is connected already.
+    /// When it is not, the caller waits until the descriptor may be written, then reads the
+    /// result with `connected`.
+    pub fn connect(a: &SocketAddr) -> Result<(Fd, bool), String> {
+        let fd = new_socket(a)?;
+        let (storage, len) = sockaddr(a);
+        // SAFETY: `storage` holds an address of `len` bytes.
+        if unsafe { libc::connect(fd.raw(), (&raw const storage).cast(), len) } == 0 {
+            return Ok((fd, true));
+        }
+        let e = std::io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EINPROGRESS | libc::EINTR) => Ok((fd, false)),
+            _ => Err(message(&e)),
+        }
+    }
+
+    /// Whether the connection that `connect` started on `fd` is made: `Again` while it is
+    /// not, `Failed` with the system's message when it was refused.
+    pub fn connected(fd: i32) -> Io<()> {
+        let mut error: libc::c_int = 0;
+        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: `error` is a `c_int`, and `len` says so.
+        let r = unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_ERROR,
+                (&raw mut error).cast(),
+                &mut len,
+            )
+        };
+        if r < 0 {
+            return Io::Failed(last_error());
+        }
+        if error != 0 {
+            return Io::Failed(message(&std::io::Error::from_raw_os_error(error)));
+        }
+        match name_of(fd, libc::getpeername) {
+            Ok(_) => Io::Done(()),
+            Err(_) => Io::Again,
+        }
+    }
+
+    /// `None` when the last error says the call would wait, or was interrupted (the caller
+    /// tries again as for one that would wait); else the system's message.
+    fn would_wait() -> Option<String> {
+        let e = std::io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EAGAIN | libc::EINTR) => None,
+            #[allow(unreachable_patterns)]
+            Some(libc::EWOULDBLOCK) => None,
+            _ => Some(message(&e)),
+        }
+    }
+
+    /// Accepts a connection on the listener `fd`: the new descriptor, prepared as every
+    /// socket is (`prepare`).
+    pub fn accept(fd: i32) -> Io<Fd> {
+        // SAFETY: a null address asks for none.
+        let c = unsafe { libc::accept(fd, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if c < 0 {
+            return match would_wait() {
+                None => Io::Again,
+                Some(e) => Io::Failed(e),
+            };
+        }
+        OPENED.fetch_add(1, Ordering::Relaxed);
+        let c = Fd(c);
+        let pause = PAUSE_AFTER_ACCEPT_MS.load(Ordering::Relaxed);
+        if pause > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(pause));
+        }
+        match prepare(c.raw()) {
+            Ok(()) => Io::Done(c),
+            Err(e) => Io::Failed(e),
+        }
+    }
+
+    /// Reads up to `max` bytes (at most `MOST_READ`) from `fd`: the bytes, or none at the end
+    /// of the stream.
+    #[inline(never)]
+    pub fn read(fd: i32, max: usize) -> Io<Bytes> {
+        thread_local! {
+            static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let want = max.min(MOST_READ);
+        BUFFER.with_borrow_mut(|buf| {
+            if buf.len() < want {
+                buf.resize(MOST_READ, 0);
+            }
+            // SAFETY: `buf` has room for `want` bytes, which `recv` writes.
+            let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), want, 0) };
+            if n < 0 {
+                return match would_wait() {
+                    None => Io::Again,
+                    Some(e) => Io::Failed(e),
+                };
+            }
+            Io::Done(Bytes::from_slice(&buf[..n as usize]))
+        })
+    }
+
+    /// The flags of a write: no `SIGPIPE` where the socket option does not exist.
+    #[cfg(target_os = "macos")]
+    const SEND_FLAGS: i32 = 0;
+    #[cfg(not(target_os = "macos"))]
+    const SEND_FLAGS: i32 = libc::MSG_NOSIGNAL;
+
+    /// Writes some of `data` to `fd`: how many bytes went.
+    pub fn write(fd: i32, data: &[u8]) -> Io<usize> {
+        // SAFETY: `data` is valid for its length.
+        let n = unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), SEND_FLAGS) };
         if n < 0 {
             return match would_wait() {
                 None => Io::Again,
                 Some(e) => Io::Failed(e),
             };
         }
-        Io::Done(Bytes::from_slice(&buf[..n as usize]))
-    })
-}
+        Io::Done(n as usize)
+    }
 
-/// The flags of a write: no `SIGPIPE` where the socket option does not exist.
-#[cfg(target_os = "macos")]
-const SEND_FLAGS: i32 = 0;
-#[cfg(not(target_os = "macos"))]
-const SEND_FLAGS: i32 = libc::MSG_NOSIGNAL;
-
-/// Writes some of `data` to `fd`: how many bytes went.
-pub fn write(fd: i32, data: &[u8]) -> Io<usize> {
-    // SAFETY: `data` is valid for its length.
-    let n = unsafe { libc::send(fd, data.as_ptr().cast(), data.len(), SEND_FLAGS) };
-    if n < 0 {
-        return match would_wait() {
-            None => Io::Again,
-            Some(e) => Io::Failed(e),
+    /// A new non-blocking UDP socket bound to `a`.
+    pub fn udp_bind(a: &SocketAddr) -> Result<Fd, String> {
+        let family = match a {
+            SocketAddr::V4(_) => libc::AF_INET,
+            SocketAddr::V6(_) => libc::AF_INET6,
         };
-    }
-    Io::Done(n as usize)
-}
-
-/// A new non-blocking UDP socket bound to `a`.
-pub fn udp_bind(a: &SocketAddr) -> Result<Fd, String> {
-    let family = match a {
-        SocketAddr::V4(_) => libc::AF_INET,
-        SocketAddr::V6(_) => libc::AF_INET6,
-    };
-    // SAFETY: `socket` has no memory precondition.
-    let fd = unsafe { libc::socket(family, libc::SOCK_DGRAM, 0) };
-    if fd < 0 {
-        return Err(last_error());
-    }
-    OPENED.fetch_add(1, Ordering::Relaxed);
-    let fd = Fd(fd);
-    prepare(fd.raw())?;
-    set_option(fd.raw(), libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
-    let (storage, len) = sockaddr(a);
-    // SAFETY: `storage` holds an address of `len` bytes.
-    if unsafe { libc::bind(fd.raw(), (&raw const storage).cast(), len) } < 0 {
-        return Err(last_error());
-    }
-    Ok(fd)
-}
-
-/// Sends a UDP datagram `data` to `a` on non-blocking `fd`, returning bytes sent.
-pub fn udp_send(fd: i32, a: &SocketAddr, data: &[u8]) -> Io<usize> {
-    let (storage, len) = sockaddr(a);
-    // SAFETY: `data` is valid for its length, and `storage` holds an address of `len` bytes.
-    let n = unsafe {
-        libc::sendto(
-            fd,
-            data.as_ptr().cast(),
-            data.len(),
-            SEND_FLAGS,
-            (&raw const storage).cast(),
-            len,
-        )
-    };
-    if n < 0 {
-        return match would_wait() {
-            None => Io::Again,
-            Some(e) => Io::Failed(e),
-        };
-    }
-    Io::Done(n as usize)
-}
-
-/// Receives one UDP datagram up to `max` bytes (capped at `MOST_READ`) from `fd`,
-/// returning `(data, sender_address)`.
-#[inline(never)]
-pub fn udp_recv(fd: i32, max: usize) -> Io<(Bytes, String)> {
-    thread_local! {
-        static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let want = max.min(MOST_READ);
-    BUFFER.with_borrow_mut(|buf| {
-        if buf.len() < want {
-            buf.resize(MOST_READ, 0);
+        // SAFETY: `socket` has no memory precondition.
+        let fd = unsafe { libc::socket(family, libc::SOCK_DGRAM, 0) };
+        if fd < 0 {
+            return Err(last_error());
         }
-        // SAFETY: `sockaddr_storage` is a C struct of integers, for which all zeros is valid.
-        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-        let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-        // SAFETY: `buf` has room for `want` bytes and `storage` has room for `len` bytes.
+        OPENED.fetch_add(1, Ordering::Relaxed);
+        let fd = Fd(fd);
+        prepare(fd.raw())?;
+        set_option(fd.raw(), libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
+        let (storage, len) = sockaddr(a);
+        // SAFETY: `storage` holds an address of `len` bytes.
+        if unsafe { libc::bind(fd.raw(), (&raw const storage).cast(), len) } < 0 {
+            return Err(last_error());
+        }
+        Ok(fd)
+    }
+
+    /// Sends a UDP datagram `data` to `a` on non-blocking `fd`, returning bytes sent.
+    pub fn udp_send(fd: i32, a: &SocketAddr, data: &[u8]) -> Io<usize> {
+        let (storage, len) = sockaddr(a);
+        // SAFETY: `data` is valid for its length, and `storage` holds an address of `len` bytes.
         let n = unsafe {
-            libc::recvfrom(
+            libc::sendto(
                 fd,
-                buf.as_mut_ptr().cast(),
-                want,
-                0,
-                (&raw mut storage).cast(),
-                &mut len,
+                data.as_ptr().cast(),
+                data.len(),
+                SEND_FLAGS,
+                (&raw const storage).cast(),
+                len,
             )
         };
         if n < 0 {
@@ -1338,24 +1294,514 @@ pub fn udp_recv(fd: i32, max: usize) -> Io<(Bytes, String)> {
                 Some(e) => Io::Failed(e),
             };
         }
-        let from = from_sockaddr(&storage)
+        Io::Done(n as usize)
+    }
+
+    /// Receives one UDP datagram up to `max` bytes (capped at `MOST_READ`) from `fd`,
+    /// returning `(data, sender_address)`.
+    #[inline(never)]
+    pub fn udp_recv(fd: i32, max: usize) -> Io<(Bytes, String)> {
+        thread_local! {
+            static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let want = max.min(MOST_READ);
+        BUFFER.with_borrow_mut(|buf| {
+            if buf.len() < want {
+                buf.resize(MOST_READ, 0);
+            }
+            // SAFETY: `sockaddr_storage` is a C struct of integers, for which all zeros is valid.
+            let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+            // SAFETY: `buf` has room for `want` bytes and `storage` has room for `len` bytes.
+            let n = unsafe {
+                libc::recvfrom(
+                    fd,
+                    buf.as_mut_ptr().cast(),
+                    want,
+                    0,
+                    (&raw mut storage).cast(),
+                    &mut len,
+                )
+            };
+            if n < 0 {
+                return match would_wait() {
+                    None => Io::Again,
+                    Some(e) => Io::Failed(e),
+                };
+            }
+            let from = from_sockaddr(&storage)
+                .map(|a| a.to_string())
+                .unwrap_or_default();
+            Io::Done((Bytes::from_slice(&buf[..n as usize]), from))
+        })
+    }
+
+    type NameFn = unsafe extern "C" fn(i32, *mut libc::sockaddr, *mut libc::socklen_t) -> i32;
+
+    fn name_of(fd: i32, f: NameFn) -> Result<String, String> {
+        // SAFETY: as in `sockaddr`.
+        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        // SAFETY: `storage` has room for `len` bytes.
+        if unsafe { f(fd, (&raw mut storage).cast(), &mut len) } < 0 {
+            return Err(last_error());
+        }
+        from_sockaddr(&storage)
             .map(|a| a.to_string())
-            .unwrap_or_default();
-        Io::Done((Bytes::from_slice(&buf[..n as usize]), from))
-    })
+            .ok_or_else(|| "the system gave an address of another family".to_string())
+    }
 }
 
-type NameFn = unsafe extern "C" fn(i32, *mut libc::sockaddr, *mut libc::socklen_t) -> i32;
+#[cfg(windows)]
+mod os_net {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+    use std::sync::Once;
 
-fn name_of(fd: i32, f: NameFn) -> Result<String, String> {
-    // SAFETY: as in `sockaddr`.
-    let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-    let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-    // SAFETY: `storage` has room for `len` bytes.
-    if unsafe { f(fd, (&raw mut storage).cast(), &mut len) } < 0 {
-        return Err(last_error());
+    use super::*;
+
+    const AF_INET: i32 = 2;
+    const AF_INET6: i32 = 23;
+    const SOCK_STREAM: i32 = 1;
+    const SOCK_DGRAM: i32 = 2;
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_REUSEADDR: i32 = 0x0004;
+    const SO_ERROR: i32 = 0x1007;
+    const SOMAXCONN: i32 = 0x7fff_ffff;
+    const SD_SEND: i32 = 1;
+    const SD_BOTH: i32 = 2;
+    const FIONBIO: u32 = 0x8004_667e;
+    const WSAEINTR: i32 = 10004;
+    const WSAEWOULDBLOCK: i32 = 10035;
+    const WSAEINPROGRESS: i32 = 10036;
+
+    mod raw {
+        use std::ffi::c_void;
+
+        #[repr(C)]
+        pub struct WsaData {
+            pub data: [u8; 512],
+        }
+
+        #[link(name = "ws2_32")]
+        unsafe extern "system" {
+            pub fn WSAStartup(version: u16, data: *mut WsaData) -> i32;
+            pub fn WSAGetLastError() -> i32;
+            pub fn socket(af: i32, ty: i32, protocol: i32) -> usize;
+            pub fn closesocket(s: usize) -> i32;
+            pub fn shutdown(s: usize, how: i32) -> i32;
+            pub fn ioctlsocket(s: usize, cmd: i32, argp: *mut u32) -> i32;
+            pub fn setsockopt(
+                s: usize,
+                level: i32,
+                optname: i32,
+                optval: *const i8,
+                optlen: i32,
+            ) -> i32;
+            pub fn getsockopt(
+                s: usize,
+                level: i32,
+                optname: i32,
+                optval: *mut i8,
+                optlen: *mut i32,
+            ) -> i32;
+            pub fn bind(s: usize, name: *const c_void, namelen: i32) -> i32;
+            pub fn listen(s: usize, backlog: i32) -> i32;
+            pub fn connect(s: usize, name: *const c_void, namelen: i32) -> i32;
+            pub fn accept(s: usize, addr: *mut c_void, addrlen: *mut i32) -> usize;
+            pub fn recv(s: usize, buf: *mut i8, len: i32, flags: i32) -> i32;
+            pub fn send(s: usize, buf: *const i8, len: i32, flags: i32) -> i32;
+            pub fn sendto(
+                s: usize,
+                buf: *const i8,
+                len: i32,
+                flags: i32,
+                to: *const c_void,
+                tolen: i32,
+            ) -> i32;
+            pub fn recvfrom(
+                s: usize,
+                buf: *mut i8,
+                len: i32,
+                flags: i32,
+                from: *mut c_void,
+                fromlen: *mut i32,
+            ) -> i32;
+            pub fn getsockname(s: usize, name: *mut c_void, namelen: *mut i32) -> i32;
+            pub fn getpeername(s: usize, name: *mut c_void, namelen: *mut i32) -> i32;
+        }
     }
-    from_sockaddr(&storage)
-        .map(|a| a.to_string())
-        .ok_or_else(|| "the system gave an address of another family".to_string())
+
+    fn init_wsa() {
+        static INIT: Once = Once::new();
+        INIT.call_once(|| {
+            let mut data = raw::WsaData { data: [0; 512] };
+            // SAFETY: `WSAStartup` initializes Winsock 2.2 into `data`.
+            unsafe {
+                let _ = raw::WSAStartup(0x0202, &mut data);
+            }
+        });
+    }
+
+    fn wsa_err() -> i32 {
+        // SAFETY: `WSAGetLastError` reads thread-local Winsock error status.
+        unsafe { raw::WSAGetLastError() }
+    }
+
+    fn last_error() -> String {
+        message(&std::io::Error::from_raw_os_error(wsa_err()))
+    }
+
+    fn would_wait() -> Option<String> {
+        let code = wsa_err();
+        if code == WSAEWOULDBLOCK || code == WSAEINTR {
+            None
+        } else {
+            Some(message(&std::io::Error::from_raw_os_error(code)))
+        }
+    }
+
+    pub fn close_fd(fd: usize) {
+        if fd != INVALID_SOCK {
+            // SAFETY: `fd` is owned exclusively by this socket until closed.
+            unsafe {
+                let _ = raw::closesocket(fd);
+            }
+        }
+    }
+
+    pub fn shutdown_write(fd: usize) {
+        // SAFETY: `fd` is open under the socket's lock.
+        unsafe {
+            let _ = raw::shutdown(fd, SD_SEND);
+        }
+    }
+
+    pub fn shutdown_both(fd: usize) {
+        // SAFETY: `fd` is open while busy.
+        unsafe {
+            let _ = raw::shutdown(fd, SD_BOTH);
+        }
+    }
+
+    #[repr(C)]
+    struct SockAddrIn {
+        sin_family: u16,
+        sin_port: u16,
+        sin_addr: [u8; 4],
+        sin_zero: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct SockAddrIn6 {
+        sin6_family: u16,
+        sin6_port: u16,
+        sin6_flowinfo: u32,
+        sin6_addr: [u8; 16],
+        sin6_scope_id: u32,
+    }
+
+    #[repr(C, align(8))]
+    struct SockAddrStorage {
+        ss_family: u16,
+        pad: [u8; 126],
+    }
+
+    fn sockaddr(a: &SocketAddr) -> (SockAddrStorage, i32) {
+        let mut storage = SockAddrStorage {
+            ss_family: 0,
+            pad: [0; 126],
+        };
+        let len = match a {
+            SocketAddr::V4(v4) => {
+                let sin = SockAddrIn {
+                    sin_family: AF_INET as u16,
+                    sin_port: v4.port().to_be(),
+                    sin_addr: v4.ip().octets(),
+                    sin_zero: [0; 8],
+                };
+                // SAFETY: `SockAddrStorage` is larger and 8-byte aligned.
+                unsafe { std::ptr::write((&raw mut storage).cast(), sin) };
+                std::mem::size_of::<SockAddrIn>()
+            }
+            SocketAddr::V6(v6) => {
+                let sin6 = SockAddrIn6 {
+                    sin6_family: AF_INET6 as u16,
+                    sin6_port: v6.port().to_be(),
+                    sin6_flowinfo: v6.flowinfo(),
+                    sin6_addr: v6.ip().octets(),
+                    sin6_scope_id: v6.scope_id(),
+                };
+                // SAFETY: `SockAddrStorage` is larger and 8-byte aligned.
+                unsafe { std::ptr::write((&raw mut storage).cast(), sin6) };
+                std::mem::size_of::<SockAddrIn6>()
+            }
+        };
+        (storage, len as i32)
+    }
+
+    fn from_sockaddr(storage: &SockAddrStorage) -> Option<SocketAddr> {
+        match storage.ss_family as i32 {
+            AF_INET => {
+                // SAFETY: `ss_family == AF_INET` guarantees a valid `SockAddrIn`.
+                let sin: &SockAddrIn = unsafe { &*(storage as *const _ as *const SockAddrIn) };
+                Some(SocketAddr::from((
+                    Ipv4Addr::from(sin.sin_addr),
+                    u16::from_be(sin.sin_port),
+                )))
+            }
+            AF_INET6 => {
+                // SAFETY: `ss_family == AF_INET6` guarantees a valid `SockAddrIn6`.
+                let sin6: &SockAddrIn6 = unsafe { &*(storage as *const _ as *const SockAddrIn6) };
+                Some(SocketAddr::V6(SocketAddrV6::new(
+                    Ipv6Addr::from(sin6.sin6_addr),
+                    u16::from_be(sin6.sin6_port),
+                    sin6.sin6_flowinfo,
+                    sin6.sin6_scope_id,
+                )))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn sock_address(fd: usize, peer: bool) -> Result<String, String> {
+        let mut storage = SockAddrStorage {
+            ss_family: 0,
+            pad: [0; 126],
+        };
+        let mut len = std::mem::size_of::<SockAddrStorage>() as i32;
+        // SAFETY: `storage` has room for `len` bytes.
+        let r = unsafe {
+            if peer {
+                raw::getpeername(fd, (&raw mut storage).cast(), &mut len)
+            } else {
+                raw::getsockname(fd, (&raw mut storage).cast(), &mut len)
+            }
+        };
+        if r != 0 {
+            return Err(last_error());
+        }
+        from_sockaddr(&storage)
+            .map(|a| a.to_string())
+            .ok_or_else(|| "the system gave an address of another family".to_string())
+    }
+
+    fn prepare(fd: usize) -> Result<(), String> {
+        let mut nonblocking: u32 = 1;
+        // SAFETY: `nonblocking` lives for the call.
+        if unsafe { raw::ioctlsocket(fd, FIONBIO as i32, &mut nonblocking) } != 0 {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    fn set_option(fd: usize, level: i32, name: i32, value: i32) -> Result<(), String> {
+        // SAFETY: `value` lives for the call.
+        if unsafe {
+            raw::setsockopt(
+                fd,
+                level,
+                name,
+                (&raw const value).cast(),
+                std::mem::size_of::<i32>() as i32,
+            )
+        } != 0
+        {
+            return Err(last_error());
+        }
+        Ok(())
+    }
+
+    fn new_socket(a: &SocketAddr, ty: i32) -> Result<Fd, String> {
+        init_wsa();
+        let family = match a {
+            SocketAddr::V4(_) => AF_INET,
+            SocketAddr::V6(_) => AF_INET6,
+        };
+        // SAFETY: `socket` has no memory precondition after `WSAStartup`.
+        let fd = unsafe { raw::socket(family, ty, 0) };
+        if fd == INVALID_SOCK {
+            return Err(last_error());
+        }
+        OPENED.fetch_add(1, Ordering::Relaxed);
+        let fd = Fd(fd);
+        prepare(fd.raw())?;
+        Ok(fd)
+    }
+
+    pub fn listen(a: &SocketAddr) -> Result<Fd, String> {
+        let fd = new_socket(a, SOCK_STREAM)?;
+        set_option(fd.raw(), SOL_SOCKET, SO_REUSEADDR, 1)?;
+        let (storage, len) = sockaddr(a);
+        // SAFETY: `storage` holds an address of `len` bytes.
+        if unsafe { raw::bind(fd.raw(), (&raw const storage).cast(), len) } != 0 {
+            return Err(last_error());
+        }
+        // SAFETY: `fd` is a valid bound socket.
+        if unsafe { raw::listen(fd.raw(), SOMAXCONN) } != 0 {
+            return Err(last_error());
+        }
+        Ok(fd)
+    }
+
+    pub fn connect(a: &SocketAddr) -> Result<(Fd, bool), String> {
+        let fd = new_socket(a, SOCK_STREAM)?;
+        let (storage, len) = sockaddr(a);
+        // SAFETY: `storage` holds an address of `len` bytes.
+        if unsafe { raw::connect(fd.raw(), (&raw const storage).cast(), len) } == 0 {
+            return Ok((fd, true));
+        }
+        let code = wsa_err();
+        if code == WSAEWOULDBLOCK || code == WSAEINPROGRESS || code == WSAEINTR {
+            Ok((fd, false))
+        } else {
+            Err(message(&std::io::Error::from_raw_os_error(code)))
+        }
+    }
+
+    pub fn connected(fd: usize) -> Io<()> {
+        let mut error: i32 = 0;
+        let mut len = std::mem::size_of::<i32>() as i32;
+        // SAFETY: `error` has room for `len` bytes.
+        let r =
+            unsafe { raw::getsockopt(fd, SOL_SOCKET, SO_ERROR, (&raw mut error).cast(), &mut len) };
+        if r != 0 {
+            return Io::Failed(last_error());
+        }
+        if error != 0 {
+            return Io::Failed(message(&std::io::Error::from_raw_os_error(error)));
+        }
+        match sock_address(fd, true) {
+            Ok(_) => Io::Done(()),
+            Err(_) => Io::Again,
+        }
+    }
+
+    pub fn accept(fd: usize) -> Io<Fd> {
+        // SAFETY: null address asks for none.
+        let c = unsafe { raw::accept(fd, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if c == INVALID_SOCK {
+            return match would_wait() {
+                None => Io::Again,
+                Some(e) => Io::Failed(e),
+            };
+        }
+        OPENED.fetch_add(1, Ordering::Relaxed);
+        let c = Fd(c);
+        let pause = PAUSE_AFTER_ACCEPT_MS.load(Ordering::Relaxed);
+        if pause > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(pause));
+        }
+        match prepare(c.raw()) {
+            Ok(()) => Io::Done(c),
+            Err(e) => Io::Failed(e),
+        }
+    }
+
+    #[inline(never)]
+    pub fn read(fd: usize, max: usize) -> Io<Bytes> {
+        thread_local! {
+            static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let want = max.min(MOST_READ);
+        BUFFER.with_borrow_mut(|buf| {
+            if buf.len() < want {
+                buf.resize(MOST_READ, 0);
+            }
+            // SAFETY: `buf` has room for `want` bytes.
+            let n = unsafe { raw::recv(fd, buf.as_mut_ptr().cast(), want as i32, 0) };
+            if n < 0 {
+                return match would_wait() {
+                    None => Io::Again,
+                    Some(e) => Io::Failed(e),
+                };
+            }
+            Io::Done(Bytes::from_slice(&buf[..n as usize]))
+        })
+    }
+
+    pub fn write(fd: usize, data: &[u8]) -> Io<usize> {
+        let len = data.len().min(i32::MAX as usize) as i32;
+        // SAFETY: `data` is valid for `len` bytes.
+        let n = unsafe { raw::send(fd, data.as_ptr().cast(), len, 0) };
+        if n < 0 {
+            return match would_wait() {
+                None => Io::Again,
+                Some(e) => Io::Failed(e),
+            };
+        }
+        Io::Done(n as usize)
+    }
+
+    pub fn udp_bind(a: &SocketAddr) -> Result<Fd, String> {
+        let fd = new_socket(a, SOCK_DGRAM)?;
+        set_option(fd.raw(), SOL_SOCKET, SO_REUSEADDR, 1)?;
+        let (storage, len) = sockaddr(a);
+        // SAFETY: `storage` holds an address of `len` bytes.
+        if unsafe { raw::bind(fd.raw(), (&raw const storage).cast(), len) } != 0 {
+            return Err(last_error());
+        }
+        Ok(fd)
+    }
+
+    pub fn udp_send(fd: usize, a: &SocketAddr, data: &[u8]) -> Io<usize> {
+        let (storage, len) = sockaddr(a);
+        let dlen = data.len().min(i32::MAX as usize) as i32;
+        // SAFETY: `data` and `storage` are valid for their lengths.
+        let n = unsafe {
+            raw::sendto(
+                fd,
+                data.as_ptr().cast(),
+                dlen,
+                0,
+                (&raw const storage).cast(),
+                len,
+            )
+        };
+        if n < 0 {
+            return match would_wait() {
+                None => Io::Again,
+                Some(e) => Io::Failed(e),
+            };
+        }
+        Io::Done(n as usize)
+    }
+
+    #[inline(never)]
+    pub fn udp_recv(fd: usize, max: usize) -> Io<(Bytes, String)> {
+        thread_local! {
+            static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let want = max.min(MOST_READ);
+        BUFFER.with_borrow_mut(|buf| {
+            if buf.len() < want {
+                buf.resize(MOST_READ, 0);
+            }
+            let mut storage = SockAddrStorage {
+                ss_family: 0,
+                pad: [0; 126],
+            };
+            let mut len = std::mem::size_of::<SockAddrStorage>() as i32;
+            // SAFETY: `buf` and `storage` are valid for their lengths.
+            let n = unsafe {
+                raw::recvfrom(
+                    fd,
+                    buf.as_mut_ptr().cast(),
+                    want as i32,
+                    0,
+                    (&raw mut storage).cast(),
+                    &mut len,
+                )
+            };
+            if n < 0 {
+                return match would_wait() {
+                    None => Io::Again,
+                    Some(e) => Io::Failed(e),
+                };
+            }
+            let from = from_sockaddr(&storage)
+                .map(|a| a.to_string())
+                .unwrap_or_default();
+            Io::Done((Bytes::from_slice(&buf[..n as usize]), from))
+        })
+    }
 }

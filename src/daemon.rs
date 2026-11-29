@@ -8,17 +8,32 @@
 
 use std::fs;
 use std::hash::Hasher;
-use std::io::{self, BufRead, BufReader, Read, Write};
+#[cfg(unix)]
+use std::io;
+use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(windows)]
+use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+type Stream = UnixStream;
+#[cfg(windows)]
+type Stream = TcpStream;
 
 use crate::fsafe::Dir;
 use crate::json::{self, Json};
@@ -52,8 +67,10 @@ impl From<String> for ServeError {
 
 /// The longest socket path Rift uses. Unix socket paths are limited to 104 bytes on
 /// macOS and 108 on Linux, including the final zero byte.
+#[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 100;
 
+#[cfg(unix)]
 fn current_uid() -> u32 {
     // SAFETY: `geteuid` takes no arguments and cannot fail.
     unsafe { libc::geteuid() }
@@ -64,6 +81,7 @@ fn current_uid() -> u32 {
 /// missing. An existing directory must be a real directory that belongs to the user and
 /// is closed to group and others. Its owner and mode are never changed, and no other
 /// place is tried.
+#[cfg(unix)]
 pub fn socket_dir() -> Result<PathBuf, String> {
     let uid = current_uid();
     let base = match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
@@ -96,18 +114,37 @@ pub fn socket_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// The socket for a project, in the user's socket directory.
+#[cfg(windows)]
+pub fn socket_dir() -> Result<PathBuf, String> {
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("rift-daemon");
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("cannot create the socket directory {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// The socket (or Windows endpoint file) for a project, in the user's socket directory.
 pub fn socket_path(root: &Path) -> Result<PathBuf, String> {
     let mut h = Fnv::new();
     h.write(root.to_string_lossy().as_bytes());
-    let path = socket_dir()?.join(format!("{:016x}.sock", h.finish()));
-    if path.as_os_str().len() > MAX_SOCKET_PATH {
-        return Err(format!(
-            "the socket path {} is longer than {MAX_SOCKET_PATH} bytes; set XDG_RUNTIME_DIR or TMPDIR to a shorter directory",
-            path.display()
-        ));
+    #[cfg(unix)]
+    {
+        let path = socket_dir()?.join(format!("{:016x}.sock", h.finish()));
+        if path.as_os_str().len() > MAX_SOCKET_PATH {
+            return Err(format!(
+                "the socket path {} is longer than {MAX_SOCKET_PATH} bytes; set XDG_RUNTIME_DIR or TMPDIR to a shorter directory",
+                path.display()
+            ));
+        }
+        Ok(path)
     }
-    Ok(path)
+    #[cfg(windows)]
+    {
+        Ok(socket_dir()?.join(format!("{:016x}.addr", h.finish())))
+    }
 }
 
 /// The user id of the process on the other end of a connected Unix socket.
@@ -162,26 +199,31 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     Ok(cred.uid)
 }
 
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "dragonfly",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "linux"
-)))]
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "linux"
+    ))
+))]
 compile_error!(
     "the daemon must check the user of each connection; add `peer_uid` for this platform"
 );
 
 /// Whether the process on the other end of `stream` runs as the current user.
+#[cfg(unix)]
 fn peer_is_current_user(stream: &UnixStream) -> io::Result<bool> {
     Ok(peer_uid(stream)? == current_uid())
 }
 
 /// Whether `path` is a socket that belongs to the current user. `Ok(false)` means
 /// nothing is there. Anything else at the path is an error. Links are not followed.
+#[cfg(unix)]
 fn own_socket(path: &Path) -> Result<bool, String> {
     let meta = match fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -195,6 +237,53 @@ fn own_socket(path: &Path) -> Result<bool, String> {
         return Err(format!("{} belongs to another user", path.display()));
     }
     Ok(true)
+}
+
+#[cfg(windows)]
+fn random_auth_token() -> String {
+    #[link(name = "bcrypt")]
+    unsafe extern "system" {
+        fn BCryptGenRandom(
+            h_algorithm: *mut std::ffi::c_void,
+            pb_buffer: *mut u8,
+            cb_buffer: u32,
+            dw_flags: u32,
+        ) -> i32;
+    }
+    let mut bytes = [0u8; 16];
+    // SAFETY: `BCryptGenRandom` writes `bytes.len()` random bytes using the system RNG.
+    let _ = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            0x0000_0002,
+        )
+    };
+    let mut out = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+#[cfg(windows)]
+fn read_win_endpoint(path: &Path) -> Option<(String, String)> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut parts = text.split_whitespace();
+    let addr = parts.next()?.to_string();
+    let token = parts.next()?.to_string();
+    Some((addr, token))
+}
+
+#[cfg(windows)]
+fn connect_win_endpoint(path: &Path) -> Option<TcpStream> {
+    let (addr, token) = read_win_endpoint(path)?;
+    let mut stream = TcpStream::connect(addr).ok()?;
+    writeln!(stream, "{token}").ok()?;
+    stream.flush().ok()?;
+    Some(stream)
 }
 
 /// The socket named in `.rift/daemon.json`, read through directory handles that do not
@@ -223,7 +312,14 @@ fn lock(p: &Mutex<Project>) -> std::sync::MutexGuard<'_, Project> {
 
 /// Whether a daemon answers at `path`.
 fn answers(path: &Path) -> bool {
-    path.exists() && UnixStream::connect(path).is_ok()
+    #[cfg(unix)]
+    {
+        path.exists() && UnixStream::connect(path).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        read_win_endpoint(path).is_some_and(|(addr, _)| TcpStream::connect(addr).is_ok())
+    }
 }
 
 /// Runs the daemon until it is stopped or has had no client for `idle`.
@@ -275,10 +371,26 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), ServeErr
     if path.exists() {
         fs::remove_file(&path).map_err(|e| format!("cannot remove the old socket: {e}"))?;
     }
-    let listener = UnixListener::bind(&path)
-        .map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("cannot protect the socket: {e}"))?;
+    #[cfg(unix)]
+    let listener = {
+        let l = UnixListener::bind(&path)
+            .map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("cannot protect the socket: {e}"))?;
+        l
+    };
+    #[cfg(windows)]
+    let (listener, auth_token) = {
+        let l = TcpListener::bind("127.0.0.1:0")
+            .map_err(|e| format!("cannot bind daemon loopback port: {e}"))?;
+        let addr = l
+            .local_addr()
+            .map_err(|e| format!("cannot read daemon address: {e}"))?;
+        let token = random_auth_token();
+        fs::write(&path, format!("{addr} {token}\n"))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        (l, Arc::new(token))
+    };
     let info = Json::Object(vec![
         ("pid".into(), Json::Num(std::process::id().to_string())),
         ("socket".into(), Json::Str(path.display().to_string())),
@@ -307,6 +419,7 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), ServeErr
     }
     for conn in listener.incoming() {
         let Ok(stream) = conn else { continue };
+        #[cfg(unix)]
         // A connection from another user is closed without a read.
         if !peer_is_current_user(&stream).unwrap_or(false) {
             continue;
@@ -315,9 +428,20 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), ServeErr
         let clients = clients.clone();
         let last_seen = last_seen.clone();
         let path = path.clone();
+        #[cfg(windows)]
+        let auth_token = auth_token.clone();
         let started = std::thread::Builder::new()
             .stack_size(crate::par::STACK_BYTES)
             .spawn(move || {
+                #[cfg(windows)]
+                let stream = {
+                    let mut reader = BufReader::new(stream);
+                    let mut tok = String::new();
+                    if reader.read_line(&mut tok).is_err() || tok.trim() != auth_token.as_str() {
+                        return;
+                    }
+                    reader.into_inner()
+                };
                 clients.fetch_add(1, Ordering::SeqCst);
                 handle(stream, &shared, &last_seen, &path);
                 clients.fetch_sub(1, Ordering::SeqCst);
@@ -342,14 +466,17 @@ pub fn stop_group_after(limit: Duration, last_words: impl FnOnce() -> String + S
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{}", last_words());
         let _ = out.flush();
-        // SAFETY: `getpgrp` and `getpid` take no arguments and cannot fail.
-        let leads_group = unsafe { libc::getpgrp() == libc::getpid() };
-        if leads_group {
-            // SAFETY: `kill` takes two integers and reads no memory. Process id 0 means
-            // the caller's own process group, and this process leads it, so no other
-            // program's processes are in it.
-            unsafe {
-                libc::kill(0, libc::SIGKILL);
+        #[cfg(unix)]
+        {
+            // SAFETY: `getpgrp` and `getpid` take no arguments and cannot fail.
+            let leads_group = unsafe { libc::getpgrp() == libc::getpid() };
+            if leads_group {
+                // SAFETY: `kill` takes two integers and reads no memory. Process id 0 means
+                // the caller's own process group, and this process leads it, so no other
+                // program's processes are in it.
+                unsafe {
+                    libc::kill(0, libc::SIGKILL);
+                }
             }
         }
         std::process::exit(124);
@@ -490,13 +617,17 @@ fn read_capped(mut reader: impl Read, keep: u64) -> Vec<u8> {
 /// working directory. The process leads its own group, so the group can be stopped.
 fn run_child(root: &Path, request: &Json, timeout_ms: u64) -> Result<Json, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut child = Command::new(exe)
-        .arg("run-snapshot")
+    let mut cmd = Command::new(exe);
+    cmd.arg("run-snapshot")
         .current_dir(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0000_0200);
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("cannot start the program's process: {e}"))?;
     let (Some(mut stdin), Some(stdout), Some(stderr)) =
@@ -517,11 +648,16 @@ fn run_child(root: &Path, request: &Json, timeout_ms: u64) -> Result<Json, Strin
     let grace = Duration::from_millis(timeout_ms) + Duration::from_secs(2);
     let mut out = rx.recv_timeout(grace);
     if out.is_err() {
+        #[cfg(unix)]
         // The process did not stop itself. It leads a group, so `-pid` is the group.
         // SAFETY: `kill` takes two integers and reads no memory. The child is not
         // waited for yet, so its pid still names its group.
         unsafe {
             libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            let _ = child.kill();
         }
         out = rx.recv_timeout(Duration::from_secs(2));
     }
@@ -547,7 +683,7 @@ fn run_child(root: &Path, request: &Json, timeout_ms: u64) -> Result<Json, Strin
     }
 }
 
-fn handle(stream: UnixStream, shared: &Mutex<Project>, last_seen: &Mutex<Instant>, path: &Path) {
+fn handle(stream: Stream, shared: &Mutex<Project>, last_seen: &Mutex<Instant>, path: &Path) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
     };
@@ -646,8 +782,8 @@ impl CallError {
 
 /// A connection to a project's daemon.
 pub struct Client {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
+    reader: BufReader<Stream>,
+    writer: Stream,
     next_id: u64,
 }
 
@@ -666,14 +802,18 @@ impl Client {
             .and_then(|d| d.child(".rift", true))
             .and_then(|d| d.open_append("daemon.log"))
             .map_err(|e| format!("cannot open `.rift/daemon.log`: {e}"))?;
-        let mut child = Command::new(exe)
-            .arg("daemon")
+        let mut cmd = Command::new(exe);
+        cmd.arg("daemon")
             .arg(&root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(log)
-            // Its own process group, so the daemon outlives the session that started it.
-            .process_group(0)
+            .stderr(log);
+        // Its own process group, so the daemon outlives the session that started it.
+        #[cfg(unix)]
+        cmd.process_group(0);
+        #[cfg(windows)]
+        cmd.creation_flags(0x0000_0200 | 0x0000_0008);
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("cannot start the daemon: {e}"))?;
         let start = Instant::now();
@@ -699,10 +839,8 @@ impl Client {
         Err(not_started(&root, "no daemon answered"))
     }
 
-    /// Connects to a running daemon, or returns `None` when none answers. The socket
-    /// named in `.rift/daemon.json` is tried first, then the computed one. A recorded
-    /// socket that is not the user's own is skipped. Anything but the user's own socket
-    /// at the computed path is an error.
+    /// Connects to a running daemon, or returns `None` when none answers.
+    #[cfg(unix)]
     fn connect_existing(root: &Path) -> Result<Option<Client>, String> {
         if let Some(recorded) = recorded_socket(root)
             && matches!(own_socket(&recorded), Ok(true))
@@ -720,8 +858,23 @@ impl Client {
         }
     }
 
+    #[cfg(windows)]
+    fn connect_existing(root: &Path) -> Result<Option<Client>, String> {
+        if let Some(recorded) = recorded_socket(root)
+            && let Some(stream) = connect_win_endpoint(&recorded)
+        {
+            return Client::from_stream(stream).map(Some);
+        }
+        let path = socket_path(root)?;
+        match connect_win_endpoint(&path) {
+            Some(stream) => Client::from_stream(stream).map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// Takes a connected stream after checking that the daemon runs as the current user.
     /// Nothing is written before this check.
+    #[cfg(unix)]
     fn from_peer(stream: UnixStream, path: &Path) -> Result<Client, String> {
         match peer_is_current_user(&stream) {
             Ok(true) => Client::from_stream(stream),
@@ -736,7 +889,7 @@ impl Client {
         }
     }
 
-    fn from_stream(s: UnixStream) -> Result<Client, String> {
+    fn from_stream(s: Stream) -> Result<Client, String> {
         let writer = s.try_clone().map_err(|e| e.to_string())?;
         Ok(Client {
             reader: BufReader::new(s),

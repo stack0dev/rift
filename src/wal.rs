@@ -257,12 +257,19 @@ fn read_one(bytes: &[u8]) -> Option<(Record, usize)> {
 /// Pushes a file's data from the operating system to the disk (`fsync`). On macOS this
 /// does not wait for the disk's own cache; `barrier` does.
 pub fn flush(file: &File) -> io::Result<()> {
-    use std::os::fd::AsRawFd;
-    // SAFETY: `fsync` only reads the descriptor, which `file` keeps open.
-    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: `fsync` only reads the descriptor, which `file` keeps open.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(windows)]
+    {
+        file.sync_data()
     }
 }
 

@@ -3125,19 +3125,18 @@ impl<'h> Run<'h> {
             .filter_map(WeakSocket::upgrade)
             .collect();
         let mut waits: Vec<(&Socket, Dir)> = Vec::new();
-        let mut fds: Vec<libc::pollfd> = Vec::new();
+        let mut fds: Vec<(crate::poller::RawSock, Dir)> = Vec::new();
         for s in &made {
-            for (dir, p) in s.waited_for() {
+            for (dir, fd) in s.waited_for() {
                 waits.push((s, dir));
-                fds.push(p);
+                fds.push((fd, dir));
             }
         }
         if !fds.is_empty() {
-            // SAFETY: `fds` holds `fds.len()` `pollfd`s, which `poll` writes only.
-            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, SETTLE_MS) };
-            if n > 0 {
-                for (&(s, dir), p) in waits.iter().zip(&fds) {
-                    if p.revents != 0 {
+            let ready = crate::poller::poll_ready(&fds, SETTLE_MS);
+            if ready.iter().any(|&r| r) {
+                for (&(s, dir), is_ready) in waits.iter().zip(ready) {
+                    if is_ready {
                         s.ready(dir);
                     }
                 }
@@ -4851,7 +4850,7 @@ impl Here<'_, '_> {
         dir: Dir,
         deadline: Option<u64>,
         unused: &mut dyn FnMut() -> u64,
-        mut attempt: impl FnMut(i32) -> Io<T>,
+        mut attempt: impl FnMut(crate::poller::RawSock) -> Io<T>,
     ) -> Result<Result<T, String>, String> {
         let closed = || Ok(Err(socket.kind().closed().to_string()));
         let timed_out = || Ok(Err(net::TIMED_OUT.to_string()));

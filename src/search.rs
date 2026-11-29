@@ -53,10 +53,12 @@ const RANK: [u8; 256] = [
 ];
 
 /// The bytes charged per position scanned before the search changes to `str::find`.
+#[allow(dead_code)]
 const CHARGE_PER_BYTE: u64 = 8;
 
 /// The patterns' worth of bytes charged before the search changes to `str::find`, so
 /// that a few early comparisons of a long pattern do not end the scan.
+#[allow(dead_code)]
 const CHARGE_AT_START: u64 = 4;
 
 /// Texts shorter than this many bytes are searched by `contains` with
@@ -243,6 +245,7 @@ pub fn replace(haystack: &str, from: &str, to: &str) -> String {
 }
 
 /// A pattern and the positions in it of the two bytes the scan compares first.
+#[allow(dead_code)]
 struct Finder<'n> {
     needle: &'n str,
     /// The position of the rarest byte, the first if several are as rare.

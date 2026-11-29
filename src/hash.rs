@@ -37,15 +37,42 @@ static KEY: OnceLock<[u64; 2]> = OnceLock::new();
 /// Reads 16 bytes from the operating system's random source.
 fn from_os() -> [u64; 2] {
     let mut bytes = [0u8; 16];
-    // SAFETY: `getentropy` writes at most `len` bytes to `buf`, and `bytes` has 16
-    // bytes, the length passed; 16 is under the 256-byte limit of the call.
-    let r = unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) };
-    assert_eq!(
-        r,
-        0,
-        "getentropy failed: {}",
-        std::io::Error::last_os_error()
-    );
+    #[cfg(unix)]
+    {
+        // SAFETY: `getentropy` writes at most `len` bytes to `buf`, and `bytes` has 16
+        // bytes, the length passed; 16 is under the 256-byte limit of the call.
+        let r = unsafe { libc::getentropy(bytes.as_mut_ptr().cast(), bytes.len()) };
+        assert_eq!(
+            r,
+            0,
+            "getentropy failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut std::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        // SAFETY: `BCryptGenRandom` writes `bytes.len()` bytes into `bytes` using the
+        // system-preferred CSPRNG when `h_algorithm` is null and `BCRYPT_USE_SYSTEM_PREFERRED_RNG` is set.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        assert!(status >= 0, "BCryptGenRandom failed: NTSTATUS {status:#x}");
+    }
     let word = |i: usize| u64::from_le_bytes(bytes[i * 8..i * 8 + 8].try_into().unwrap());
     [word(0), word(1)]
 }

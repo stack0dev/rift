@@ -2793,6 +2793,7 @@ fn trap(message: String, inner: Option<&Trap>, cur: &Frame, frames: &[Frame]) ->
 }
 
 /// The trap of a stop of machine code.
+#[allow(dead_code)]
 pub(crate) fn trap_of_machine(s: native::Stopped) -> Trap {
     machine_stop(s).trap()
 }

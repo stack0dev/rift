@@ -6,15 +6,22 @@
 //! the name. A directory that another process replaces with a link after Rift opened it
 //! therefore cannot send a write outside the project.
 
+#[cfg(unix)]
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 /// An open directory.
 pub struct Dir {
+    #[cfg(unix)]
     fd: OwnedFd,
+    #[cfg(windows)]
+    path: PathBuf,
 }
 
 /// What a name in a directory is, without following links.
@@ -26,6 +33,7 @@ pub enum Kind {
     Other,
 }
 
+#[cfg(unix)]
 fn check(ret: libc::c_int) -> io::Result<libc::c_int> {
     if ret < 0 {
         Err(io::Error::last_os_error())
@@ -35,6 +43,7 @@ fn check(ret: libc::c_int) -> io::Result<libc::c_int> {
 }
 
 /// One path component as a C string. Refuses empty names, `.`, `..`, and names with `/`.
+#[cfg(unix)]
 fn component(name: &str) -> io::Result<CString> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') {
         return Err(io::Error::new(
@@ -51,9 +60,11 @@ fn link_error(name: &str) -> io::Error {
     ))
 }
 
+#[cfg(unix)]
 const DIR_FLAGS: libc::c_int =
     libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
+#[cfg(unix)]
 impl Dir {
     /// Opens a directory by path. Use this only for the project root.
     pub fn open(path: &Path) -> io::Result<Dir> {
@@ -322,6 +333,7 @@ impl Dir {
 
 /// Refuses anything but a regular file. A file opened for writing must also have one
 /// name: a hard link from outside the project would let a write reach that file.
+#[cfg(unix)]
 fn check_regular(f: &File, name: &str, write: bool) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let meta = f.metadata()?;
@@ -334,6 +346,305 @@ fn check_regular(f: &File, name: &str, write: bool) -> io::Result<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(windows)]
+mod win_fs {
+    use std::ffi::c_void;
+    use std::fs::{File, OpenOptions};
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    pub const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    pub const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    pub const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
+    pub const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+    pub const ERROR_LOCK_VIOLATION: i32 = 33;
+
+    #[repr(C)]
+    pub struct Overlapped {
+        pub internal: usize,
+        pub internal_high: usize,
+        pub offset: u32,
+        pub offset_high: u32,
+        pub h_event: *mut c_void,
+    }
+
+    #[repr(C)]
+    pub struct ByHandleFileInformation {
+        pub dw_file_attributes: u32,
+        pub ft_creation_time: [u32; 2],
+        pub ft_last_access_time: [u32; 2],
+        pub ft_last_write_time: [u32; 2],
+        pub dw_volume_serial_number: u32,
+        pub n_file_size_high: u32,
+        pub n_file_size_low: u32,
+        pub n_number_of_links: u32,
+        pub n_file_index_high: u32,
+        pub n_file_index_low: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn GetFileInformationByHandle(
+            h_file: *mut c_void,
+            lp_file_information: *mut ByHandleFileInformation,
+        ) -> i32;
+        pub fn LockFileEx(
+            h_file: *mut c_void,
+            dw_flags: u32,
+            dw_reserved: u32,
+            n_number_of_bytes_to_lock_low: u32,
+            n_number_of_bytes_to_lock_high: u32,
+            lp_overlapped: *mut Overlapped,
+        ) -> i32;
+    }
+
+    pub fn handle_info(f: &File) -> io::Result<ByHandleFileInformation> {
+        let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+        // SAFETY: `f` keeps the handle alive and `info` is valid writable storage.
+        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), info.as_mut_ptr()) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `GetFileInformationByHandle` succeeded and initialized `info`.
+        Ok(unsafe { info.assume_init() })
+    }
+
+    pub fn file_id_of_handle(f: &File) -> io::Result<(u64, u64)> {
+        let info = handle_info(f)?;
+        let ino = ((info.n_file_index_high as u64) << 32) | (info.n_file_index_low as u64);
+        Ok((info.dw_volume_serial_number as u64, ino))
+    }
+
+    pub fn path_file_id(path: &Path) -> io::Result<Option<(u64, u64)>> {
+        match OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            Ok(f) => Ok(Some(file_id_of_handle(&f)?)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn validate_component(name: &str) -> io::Result<()> {
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains('/')
+            || name.contains('\\')
+            || name.contains(':')
+            || name.contains('\0')
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("`{name}` is not a file name"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn check_regular(f: &File, name: &str, write: bool) -> io::Result<()> {
+        let meta = f.metadata()?;
+        if !meta.file_type().is_file() {
+            return Err(io::Error::other(format!("`{name}` is not a regular file")));
+        }
+        if write && handle_info(f)?.n_number_of_links > 1 {
+            return Err(io::Error::other(format!(
+                "`{name}` has more than one name (a hard link); Rift does not write to it"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Dir {
+    pub fn open(path: &Path) -> io::Result<Dir> {
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_dir() {
+            return Err(io::Error::other(format!(
+                "`{}` is not a directory",
+                path.display()
+            )));
+        }
+        Ok(Dir {
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn child(&self, name: &str, create: bool) -> io::Result<Dir> {
+        win_fs::validate_component(name)?;
+        let p = self.path.join(name);
+        match std::fs::symlink_metadata(&p) {
+            Ok(m) => {
+                if m.file_type().is_symlink() || !m.is_dir() {
+                    return Err(link_error(name));
+                }
+                Ok(Dir { path: p })
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && create => {
+                match std::fs::create_dir(&p) {
+                    Ok(()) => Ok(Dir { path: p }),
+                    Err(ce) if ce.kind() == io::ErrorKind::AlreadyExists => {
+                        let m = std::fs::symlink_metadata(&p)?;
+                        if m.file_type().is_symlink() || !m.is_dir() {
+                            return Err(link_error(name));
+                        }
+                        Ok(Dir { path: p })
+                    }
+                    Err(ce) => Err(ce),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn walk(&self, rel: &str, create: bool) -> io::Result<Dir> {
+        let mut dir = Dir {
+            path: self.path.clone(),
+        };
+        for part in rel.split(['/', '\\']).filter(|p| !p.is_empty()) {
+            dir = dir.child(part, create)?;
+        }
+        Ok(dir)
+    }
+
+    pub fn parent_of<'a>(&self, rel: &'a str, create: bool) -> io::Result<(Dir, &'a str)> {
+        match rel.rsplit_once(['/', '\\']) {
+            Some((dirs, name)) => Ok((self.walk(dirs, create)?, name)),
+            None => Ok((
+                Dir {
+                    path: self.path.clone(),
+                },
+                rel,
+            )),
+        }
+    }
+
+    fn refuse_link(&self, name: &str) -> io::Result<PathBuf> {
+        win_fs::validate_component(name)?;
+        let p = self.path.join(name);
+        if let Ok(m) = std::fs::symlink_metadata(&p)
+            && m.file_type().is_symlink()
+        {
+            return Err(io::Error::other(format!(
+                "`{name}` is a symbolic link; Rift does not follow links"
+            )));
+        }
+        Ok(p)
+    }
+
+    pub fn create_new(&self, name: &str) -> io::Result<File> {
+        let p = self.refuse_link(name)?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(p)
+    }
+
+    pub fn create_fresh(&self, name: &str) -> io::Result<File> {
+        match self.kind(name)? {
+            Some(Kind::Dir) => {
+                return Err(io::Error::other(format!("`{name}` is a directory")));
+            }
+            Some(_) => self.remove(name)?,
+            None => {}
+        }
+        self.create_new(name)
+    }
+
+    pub fn open_regular(&self, name: &str, write: bool, create: bool) -> io::Result<File> {
+        let p = self.refuse_link(name)?;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(write)
+            .create(create)
+            .open(p)?;
+        win_fs::check_regular(&f, name, write)?;
+        Ok(f)
+    }
+
+    pub fn open_append(&self, name: &str) -> io::Result<File> {
+        let p = self.refuse_link(name)?;
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)?;
+        win_fs::check_regular(&f, name, true)?;
+        Ok(f)
+    }
+
+    pub fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        self.open_regular(name, false, false)?
+            .read_to_end(&mut out)?;
+        Ok(out)
+    }
+
+    pub fn read_text(&self, name: &str) -> io::Result<String> {
+        String::from_utf8(self.read(name)?).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("`{name}` is not UTF-8"))
+        })
+    }
+
+    pub fn file_id(&self, name: &str) -> io::Result<Option<(u64, u64)>> {
+        win_fs::validate_component(name)?;
+        win_fs::path_file_id(&self.path.join(name))
+    }
+
+    pub fn kind(&self, name: &str) -> io::Result<Option<Kind>> {
+        win_fs::validate_component(name)?;
+        match std::fs::symlink_metadata(self.path.join(name)) {
+            Ok(m) => {
+                let ft = m.file_type();
+                Ok(Some(if ft.is_symlink() {
+                    Kind::Link
+                } else if ft.is_file() {
+                    Kind::File
+                } else if ft.is_dir() {
+                    Kind::Dir
+                } else {
+                    Kind::Other
+                }))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        win_fs::validate_component(from)?;
+        win_fs::validate_component(to)?;
+        std::fs::rename(self.path.join(from), self.path.join(to))
+    }
+
+    pub fn remove(&self, name: &str) -> io::Result<()> {
+        win_fs::validate_component(name)?;
+        std::fs::remove_file(self.path.join(name))
+    }
+
+    pub fn is_child(&self, name: &str, other: &Dir) -> io::Result<bool> {
+        let Some(entry_id) = self.file_id(name)? else {
+            return Ok(false);
+        };
+        let Some(other_id) = win_fs::path_file_id(&other.path)? else {
+            return Ok(false);
+        };
+        Ok(entry_id == other_id)
+    }
+
+    pub fn flush(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn flush_path(&self, _rel: &str) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Holds an exclusive lock on a file for as long as it lives. The lock ends when the
@@ -426,6 +737,7 @@ impl Lock {
 
     /// One try, under the table's lock. `None` when the lock is free but `first`, the
     /// line of the holder an earlier try found, is no longer the file's line.
+    #[cfg(unix)]
     fn try_take(dir: &Dir, name: &str, first: Option<&[u8]>) -> io::Result<Option<Tried>> {
         use std::os::unix::fs::{FileExt, MetadataExt};
         let mut table = held();
@@ -483,6 +795,80 @@ impl Lock {
         let line = format!("{} {nanos} {count}\n", std::process::id());
         f.set_len(0)?;
         f.write_all_at(line.as_bytes(), 0)?;
+        let mut kept = line.into_bytes();
+        kept.truncate(HOLDER_BYTES);
+        table.push((id, kept));
+        Ok(Some(Tried::Got(Lock { file: Some(f), id })))
+    }
+
+    #[cfg(windows)]
+    fn try_take(dir: &Dir, name: &str, first: Option<&[u8]>) -> io::Result<Option<Tried>> {
+        use std::os::windows::fs::FileExt;
+        use std::os::windows::io::AsRawHandle;
+
+        let mut table = held();
+        let line_of = |table: &[(FileId, Vec<u8>)], id: FileId| {
+            (table.iter().find(|h| h.0 == id)).map(|h| h.1.clone())
+        };
+        if let Some(id) = dir.file_id(name)?
+            && let Some(line) = line_of(&table, id)
+        {
+            return Ok(Some(Tried::Held(line)));
+        }
+        let f = dir.open_regular(name, true, true)?;
+        let id = win_fs::file_id_of_handle(&f)?;
+        if let Some(line) = line_of(&table, id) {
+            return Ok(Some(Tried::Held(line)));
+        }
+        let holder = |f: &File| -> io::Result<Vec<u8>> {
+            let mut buf = vec![0; HOLDER_BYTES];
+            let n = f.seek_read(&mut buf, 0)?;
+            buf.truncate(n);
+            Ok(buf)
+        };
+        // Lock the byte region starting after `HOLDER_BYTES` so another process can still
+        // read the holder line at byte 0 to detect `Taken::Passed`.
+        let mut ov = win_fs::Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: HOLDER_BYTES as u32,
+            offset_high: 0,
+            h_event: std::ptr::null_mut(),
+        };
+        // SAFETY: `f` is a valid open file handle and `ov` lives for the duration of the call.
+        let locked = unsafe {
+            win_fs::LockFileEx(
+                f.as_raw_handle(),
+                win_fs::LOCKFILE_EXCLUSIVE_LOCK | win_fs::LOCKFILE_FAIL_IMMEDIATELY,
+                0,
+                u32::MAX,
+                0,
+                &mut ov,
+            )
+        };
+        if locked == 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(win_fs::ERROR_LOCK_VIOLATION) => Ok(Some(Tried::Held(holder(&f)?))),
+                _ => Err(e),
+            };
+        }
+        if first.is_some_and(|first| holder(&f).is_ok_and(|now| now != first)) {
+            return Ok(None);
+        }
+        static TAKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let count = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let line = format!("{} {nanos} {count}\n", std::process::id());
+        f.set_len(0)?;
+        let mut pos = 0;
+        let bytes = line.as_bytes();
+        while pos < bytes.len() {
+            let n = f.seek_write(&bytes[pos..], pos as u64)?;
+            pos += n;
+        }
         let mut kept = line.into_bytes();
         kept.truncate(HOLDER_BYTES);
         table.push((id, kept));

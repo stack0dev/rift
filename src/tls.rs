@@ -89,14 +89,34 @@ fn api() -> Result<&'static OpenSsl, String> {
         .map_err(Clone::clone)
 }
 
+#[cfg(windows)]
+mod win_dl {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn LoadLibraryA(lp_lib_file_name: *const i8) -> *mut c_void;
+        pub fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const i8) -> *mut c_void;
+    }
+}
+
 fn dlopen_first(candidates: &[String]) -> Option<*mut c_void> {
     for path in candidates {
         let Ok(c_path) = CString::new(path.as_str()) else {
             continue;
         };
-        // SAFETY: `c_path` is a valid NUL-terminated path; RTLD_LAZY | RTLD_LOCAL keeps
-        // symbols isolated and the handle stays open for the lifetime of the process.
-        let handle = unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) };
+        #[cfg(unix)]
+        let handle = {
+            // SAFETY: `c_path` is a valid NUL-terminated path; RTLD_LAZY | RTLD_LOCAL keeps
+            // symbols isolated and the handle stays open for the lifetime of the process.
+            unsafe { libc::dlopen(c_path.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) }
+        };
+        #[cfg(windows)]
+        let handle = {
+            // SAFETY: `c_path` is a valid NUL-terminated path and the handle stays open for
+            // the lifetime of the process.
+            unsafe { win_dl::LoadLibraryA(c_path.as_ptr()) }
+        };
         if !handle.is_null() {
             return Some(handle);
         }
@@ -114,19 +134,35 @@ unsafe fn sym<T: Copy>(
     name: &str,
 ) -> Result<T, String> {
     let c_name = CString::new(name).map_err(|_| format!("invalid OpenSSL symbol `{name}`"))?;
-    // SAFETY: `primary` is a valid open `dlopen` handle and `c_name` is NUL-terminated.
-    let mut ptr = unsafe { libc::dlsym(primary, c_name.as_ptr()) };
+    #[cfg(unix)]
+    let mut ptr = {
+        // SAFETY: `primary` is a valid open `dlopen` handle and `c_name` is NUL-terminated.
+        unsafe { libc::dlsym(primary, c_name.as_ptr()) }
+    };
+    #[cfg(windows)]
+    let mut ptr = {
+        // SAFETY: `primary` is a valid open `HMODULE` and `c_name` is NUL-terminated.
+        unsafe { win_dl::GetProcAddress(primary, c_name.as_ptr()) }
+    };
     if ptr.is_null()
         && let Some(sec) = secondary
     {
-        // SAFETY: `sec` is a valid open `dlopen` handle and `c_name` is NUL-terminated.
-        ptr = unsafe { libc::dlsym(sec, c_name.as_ptr()) };
+        #[cfg(unix)]
+        {
+            // SAFETY: `sec` is a valid open `dlopen` handle and `c_name` is NUL-terminated.
+            ptr = unsafe { libc::dlsym(sec, c_name.as_ptr()) };
+        }
+        #[cfg(windows)]
+        {
+            // SAFETY: `sec` is a valid open `HMODULE` and `c_name` is NUL-terminated.
+            ptr = unsafe { win_dl::GetProcAddress(sec, c_name.as_ptr()) };
+        }
     }
     if ptr.is_null() {
         return Err(format!("OpenSSL library is missing symbol `{name}`"));
     }
     // SAFETY: Caller guarantees `T` matches the function signature of `name`, and
-    // `ptr` is non-null from `dlsym`.
+    // `ptr` is non-null from the dynamic loader.
     Ok(unsafe { std::mem::transmute_copy(&ptr) })
 }
 
@@ -183,7 +219,7 @@ fn load_openssl() -> Result<OpenSsl, String> {
         );
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         ssl_candidates.extend(
             ["libssl.so.3", "libssl.so.1.1", "libssl.so"]
@@ -194,6 +230,30 @@ fn load_openssl() -> Result<OpenSsl, String> {
             ["libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so"]
                 .into_iter()
                 .map(String::from),
+        );
+    }
+
+    #[cfg(windows)]
+    {
+        ssl_candidates.extend(
+            [
+                "libssl-3-x64.dll",
+                "libssl-3.dll",
+                "libssl-1_1-x64.dll",
+                "libssl.dll",
+            ]
+            .into_iter()
+            .map(String::from),
+        );
+        crypto_candidates.extend(
+            [
+                "libcrypto-3-x64.dll",
+                "libcrypto-3.dll",
+                "libcrypto-1_1-x64.dll",
+                "libcrypto.dll",
+            ]
+            .into_iter()
+            .map(String::from),
         );
     }
 
@@ -300,7 +360,11 @@ impl Drop for TlsSession {
 impl TlsSession {
     /// Creates a client TLS session bound to non-blocking `fd`, verifying the peer
     /// certificate against system roots (or `ca_file` when provided) and `server_name`.
-    pub fn client(fd: i32, server_name: &str, ca_file: Option<&str>) -> Result<TlsSession, String> {
+    pub fn client(
+        fd: crate::poller::RawSock,
+        server_name: &str,
+        ca_file: Option<&str>,
+    ) -> Result<TlsSession, String> {
         let api = api()?;
         clear_errors(api);
         // SAFETY: `TLS_client_method` returns a static method descriptor for `SSL_CTX_new`.
@@ -405,7 +469,7 @@ impl TlsSession {
         }
 
         // SAFETY: `ssl` is valid and `fd` is an open non-blocking TCP socket descriptor.
-        if unsafe { (api.ssl_set_fd)(ssl, fd) } != 1 {
+        if unsafe { (api.ssl_set_fd)(ssl, fd as c_int) } != 1 {
             return Err(openssl_error(api, "failed to attach socket to TLS session"));
         }
         Ok(session)
@@ -413,7 +477,11 @@ impl TlsSession {
 
     /// Creates a server TLS session bound to non-blocking `fd`, loading PEM certificate
     /// chain `cert_file` and PEM private key `key_file`.
-    pub fn server(fd: i32, cert_file: &str, key_file: &str) -> Result<TlsSession, String> {
+    pub fn server(
+        fd: crate::poller::RawSock,
+        cert_file: &str,
+        key_file: &str,
+    ) -> Result<TlsSession, String> {
         let api = api()?;
         clear_errors(api);
         // SAFETY: `TLS_server_method` returns a static method descriptor for `SSL_CTX_new`.
@@ -468,7 +536,7 @@ impl TlsSession {
         }
         session.ssl = ssl;
         // SAFETY: `ssl` is valid and `fd` is an open non-blocking TCP socket descriptor.
-        if unsafe { (api.ssl_set_fd)(ssl, fd) } != 1 {
+        if unsafe { (api.ssl_set_fd)(ssl, fd as c_int) } != 1 {
             return Err(openssl_error(api, "failed to attach socket to TLS session"));
         }
         Ok(session)

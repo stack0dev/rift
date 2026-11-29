@@ -70,6 +70,7 @@ impl Kind {
     }
 
     /// The kind of a list whose kind byte is `byte` (`value::layout::KIND_*`).
+    #[allow(dead_code)]
     pub(crate) fn of_byte(byte: u8) -> Option<Kind> {
         [Kind::Values, Kind::Ints, Kind::F64s, Kind::Bools]
             .into_iter()
@@ -484,6 +485,7 @@ impl Items {
     /// `Kind::Values`: a generic function stores a number through the instructions for
     /// values, and its first `push` makes a flat list (`Kind::of`), which `ready` cannot
     /// know. A list of any other kind is left as it is.
+    #[allow(dead_code)]
     pub(crate) fn ready(&mut self, kind: Kind, extra: usize) -> bool {
         match self.kind() {
             Kind::Empty if matches!(kind, Kind::Ints | Kind::F64s | Kind::Bools) => {

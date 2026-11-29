@@ -13,9 +13,29 @@ use super::typed_rt::RawContext;
 /// context, and returns the stop flag. See `typed_rt`.
 pub type TypedEnter = unsafe extern "C" fn(cx: *mut RawContext, at: *const u8, top: *mut u8) -> u64;
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     /// Makes the instruction cache see new code (libSystem).
     fn sys_icache_invalidate(start: *mut libc::c_void, len: libc::size_t);
+}
+
+#[cfg(target_os = "linux")]
+unsafe extern "C" {
+    /// Makes the instruction cache see new code (libgcc / compiler-rt).
+    fn __clear_cache(start: *mut libc::c_void, end: *mut libc::c_void);
+}
+
+unsafe fn flush_icache(start: *mut libc::c_void, len: usize) {
+    #[cfg(target_os = "macos")]
+    // SAFETY: Caller guarantees `[start, start + len)` is a mapped code range.
+    unsafe {
+        sys_icache_invalidate(start, len);
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: Caller guarantees `[start, start + len)` is a mapped code range.
+    unsafe {
+        __clear_cache(start, start.cast::<u8>().add(len).cast());
+    }
 }
 
 /// How a mapping became executable.
@@ -112,10 +132,13 @@ impl ExecMem {
             ),
             // The hardware keeps `MAP_JIT` memory writable or executable for each
             // thread, never both; `pthread_jit_write_protect_np` picks which.
+            #[cfg(target_os = "macos")]
             Method::MapJit => (
                 libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
                 libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT,
             ),
+            #[cfg(not(target_os = "macos"))]
+            Method::MapJit => return None,
         };
         // SAFETY: an anonymous mapping at an address the system picks touches no
         // existing memory.
@@ -149,6 +172,7 @@ impl ExecMem {
                     return None;
                 }
             }
+            #[cfg(target_os = "macos")]
             Method::MapJit => {
                 // SAFETY: turning writes on for this thread changes only this thread's
                 // view of `MAP_JIT` memory, and no code in this mapping runs yet.
@@ -161,9 +185,11 @@ impl ExecMem {
                 // SAFETY: turns this thread's view back to execute-only, its default.
                 unsafe { libc::pthread_jit_write_protect_np(1) };
             }
+            #[cfg(not(target_os = "macos"))]
+            Method::MapJit => return None,
         }
         // SAFETY: the range is inside the mapping, which holds the new code.
-        unsafe { sys_icache_invalidate(ptr, bytes) };
+        unsafe { flush_icache(ptr, bytes) };
         Some(mem)
     }
 

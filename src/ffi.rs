@@ -119,6 +119,7 @@ fn cache() -> &'static Mutex<Cache> {
     CACHE.get_or_init(|| Mutex::new(Cache::default()))
 }
 
+#[cfg(unix)]
 fn last_dlerror() -> String {
     // SAFETY: `dlerror` returns either NULL or a valid NUL-terminated error string owned
     // by the dynamic linker until the next dl* call on this thread; we copy it immediately.
@@ -133,6 +134,7 @@ fn last_dlerror() -> String {
     }
 }
 
+#[cfg(unix)]
 fn open_lib(lib: &str) -> Result<*mut libc::c_void, String> {
     if lib.is_empty() || lib == "libc" || lib == "libm" {
         return Ok(libc::RTLD_DEFAULT);
@@ -159,6 +161,55 @@ fn open_lib(lib: &str) -> Result<*mut libc::c_void, String> {
     Err(format!("cannot load C library `{lib}`: {last_err}"))
 }
 
+#[cfg(windows)]
+mod win_dl {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn LoadLibraryA(lp_lib_file_name: *const i8) -> *mut c_void;
+        pub fn GetModuleHandleA(lp_module_name: *const i8) -> *mut c_void;
+        pub fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const i8) -> *mut c_void;
+    }
+}
+
+#[cfg(windows)]
+fn open_lib(lib: &str) -> Result<*mut libc::c_void, String> {
+    if lib.is_empty() {
+        // SAFETY: Passing NULL to `GetModuleHandleA` returns the current process module handle.
+        let h = unsafe { win_dl::GetModuleHandleA(std::ptr::null()) };
+        if h.is_null() {
+            return Err(format!(
+                "cannot open current module handle: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        return Ok(h);
+    }
+    let mut candidates = Vec::new();
+    if lib == "libc" || lib == "libm" {
+        candidates.push("ucrtbase.dll".to_string());
+        candidates.push("msvcrt.dll".to_string());
+    } else {
+        candidates.push(lib.to_string());
+        if !lib.contains('/') && !lib.contains('\\') && !lib.contains('.') {
+            candidates.push(format!("{lib}.dll"));
+        }
+    }
+    let mut last_err = String::new();
+    for cand in &candidates {
+        let c_path = CString::new(cand.as_str())
+            .map_err(|_| format!("library name `{lib}` contains an interior NUL byte"))?;
+        // SAFETY: `c_path` is a valid NUL-terminated C string; handle stays open for process lifetime.
+        let handle = unsafe { win_dl::LoadLibraryA(c_path.as_ptr()) };
+        if !handle.is_null() {
+            return Ok(handle);
+        }
+        last_err = std::io::Error::last_os_error().to_string();
+    }
+    Err(format!("cannot load C library `{lib}`: {last_err}"))
+}
+
 fn resolve_symbol(lib: &str, symbol: &str) -> Result<usize, String> {
     let mut guard = cache()
         .lock()
@@ -167,6 +218,7 @@ fn resolve_symbol(lib: &str, symbol: &str) -> Result<usize, String> {
     if let Some(&addr) = guard.syms.get(&key) {
         return Ok(addr);
     }
+    #[cfg(unix)]
     let handle = if let Some(&h) = guard.libs.get(lib) {
         if h == 0 {
             libc::RTLD_DEFAULT
@@ -183,13 +235,33 @@ fn resolve_symbol(lib: &str, symbol: &str) -> Result<usize, String> {
         guard.libs.insert(lib.to_string(), stored);
         h
     };
+    #[cfg(windows)]
+    let handle = if let Some(&h) = guard.libs.get(lib) {
+        h as *mut libc::c_void
+    } else {
+        let h = open_lib(lib)?;
+        guard.libs.insert(lib.to_string(), h as usize);
+        h
+    };
     let c_sym = CString::new(symbol)
         .map_err(|_| format!("C symbol `{symbol}` contains an interior NUL byte"))?;
-    // SAFETY: `handle` is either `RTLD_DEFAULT` or a live `dlopen` handle kept open for
-    // the lifetime of the process, and `c_sym` is a valid NUL-terminated C string.
-    let ptr = unsafe { libc::dlsym(handle, c_sym.as_ptr()) };
+    #[cfg(unix)]
+    let ptr = {
+        // SAFETY: `handle` is either `RTLD_DEFAULT` or a live `dlopen` handle kept open for
+        // the lifetime of the process, and `c_sym` is a valid NUL-terminated C string.
+        unsafe { libc::dlsym(handle, c_sym.as_ptr()) }
+    };
+    #[cfg(windows)]
+    let ptr = {
+        // SAFETY: `handle` is a live `HMODULE` kept open for the lifetime of the process,
+        // and `c_sym` is a valid NUL-terminated C string.
+        unsafe { win_dl::GetProcAddress(handle, c_sym.as_ptr()) }
+    };
     if ptr.is_null() {
+        #[cfg(unix)]
         let err = last_dlerror();
+        #[cfg(windows)]
+        let err = std::io::Error::last_os_error().to_string();
         return Err(format!("cannot find C symbol `{symbol}` in `{lib}`: {err}"));
     }
     let addr = ptr as usize;

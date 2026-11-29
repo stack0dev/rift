@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::Hasher;
 use std::io::Write as _;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -596,6 +597,7 @@ struct Stamp {
 }
 
 impl Stamp {
+    #[cfg(unix)]
     fn of(meta: &fs::Metadata) -> Stamp {
         Stamp {
             len: meta.len(),
@@ -604,6 +606,59 @@ impl Stamp {
             ino: meta.ino(),
         }
     }
+
+    #[cfg(windows)]
+    fn of(meta: &fs::Metadata) -> Stamp {
+        use std::os::windows::fs::MetadataExt;
+        Stamp {
+            len: meta.len(),
+            mtime: (meta.last_write_time() as i64, 0),
+            ctime: (meta.creation_time() as i64, 0),
+            ino: meta.file_attributes() as u64,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn file_identity(file: &fs::File) -> std::io::Result<(u64, u64)> {
+    let m = file.metadata()?;
+    Ok((m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+fn file_identity(file: &fs::File) -> std::io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        dw_file_attributes: u32,
+        ft_creation_time: [u32; 2],
+        ft_last_access_time: [u32; 2],
+        ft_last_write_time: [u32; 2],
+        dw_volume_serial_number: u32,
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        n_number_of_links: u32,
+        n_file_index_high: u32,
+        n_file_index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(
+            h_file: *mut std::ffi::c_void,
+            lp_file_information: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+    // SAFETY: `file` keeps the OS file handle alive for the duration of the call, and
+    // `info` points to valid writable storage of `ByHandleFileInformation`.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandle` succeeded and initialized `info`.
+    let info = unsafe { info.assume_init() };
+    let ino = ((info.n_file_index_high as u64) << 32) | (info.n_file_index_low as u64);
+    Ok((info.dw_volume_serial_number as u64, ino))
 }
 
 /// Every `.rift` file under `root`, skipping hidden directories, `target`, and symbolic
@@ -2058,8 +2113,7 @@ impl Project {
         for ((path, _), (dir, name)) in writes.iter().zip(&dirs) {
             let id = dir
                 .open_regular(&tmp_name(name, &tag), false, false)
-                .and_then(|f| f.metadata())
-                .map(|m| (m.dev(), m.ino()));
+                .and_then(|f| file_identity(&f));
             let clash = match id {
                 Ok(id) => seen
                     .insert(id, path)
