@@ -137,17 +137,24 @@ Commands:
       --install       Write it to DIR/.agents/skills/rift/SKILL.md (default: .)
   pkg <subcommand>    Manage content-addressed packages (rift.json / rift.lock)
       init [DIR]      Create rift.json (--name NAME)
-      add NAME SOURCE [DIR] [--rev REF]
-                      Pin a local path, git+URL, or .rift/.tar.gz URL into .rift/store/ and rift.lock
+      add NAME SOURCE [DIR] [--rev REF] [--key PUB_OR_FILE]
+                      Pin a local path, git+URL, or .rift/.tar.gz URL (and transitive deps)
+                      into .rift/store/ (~/.rift/store/ cache) and rift.lock
       remove NAME [DIR] [--gc]
                       Remove a dependency from rift.json and rift.lock (with --gc, prune store)
       list [DIR]      List declared and locked packages with hashes and authority (--json)
-      sync [DIR]      Verify and populate .rift/store/ from rift.lock
+      sync [DIR]      Verify and populate .rift/store/ from ~/.rift/store/ or source
       audit [DIR]     Print signature-derived authority (effects, extern \"C\")
       upgrade|update [NAME] [DIR]
                       Upgrade dependencies; blocks new authority unless
                       --allow-new-authority is passed (--dry-run and --json supported)
-      gc [DIR]        Remove unreferenced entries from .rift/store/
+      gc [DIR] [--global]
+                      Remove unreferenced entries from .rift/store/ (or corrupt global cache entries)
+      keygen [DIR]    Generate an Ed25519 keypair (rift-signing.key / rift-signing.pub)
+      sign DIR --key KEY_FILE
+                      Sign a package directory with Ed25519 (writes rift.sig)
+      verify DIR [--key PUB_OR_FILE]
+                      Verify a package directory's Ed25519 signature (rift.sig)
   policy <subcommand> Configure or inspect .rift/policy.json commit gates
       init [DIR]      Write .rift/policy.json (--strict, --lock-laws, --block-failed-laws,
                       --block-unproved-laws, --block-open-stops, --force)
@@ -1621,18 +1628,25 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         "add" => {
-            let Some(args) = parse_args(rest, &["rev"], &[], false)? else {
+            let Some(args) = parse_args(rest, &["rev", "key"], &[], false)? else {
                 return Ok(ExitCode::SUCCESS);
             };
             if args.positional.len() < 2 {
                 return Err(
-                    "`pkg add` requires `<name> <path|git+url|url> [dir] [--rev REF]`".into(),
+                    "`pkg add` requires `<name> <path|git+url|url> [dir] [--rev REF] [--key PUB]`"
+                        .into(),
                 );
             }
             let name = &args.positional[0];
             let source_arg = &args.positional[1];
             let dir = Path::new(args.positional.get(2).map_or(".", String::as_str));
-            let locked = rift::pkg::add_with_rev(dir, name, source_arg, args.value("rev"))?;
+            let locked = rift::pkg::add_with_options(
+                dir,
+                name,
+                source_arg,
+                args.value("rev"),
+                args.value("key"),
+            )?;
             let effs = if locked.effects.is_empty() {
                 "pure".to_string()
             } else {
@@ -1643,8 +1657,13 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
                 .as_deref()
                 .map(|r| format!(", rev {}", &r[..r.len().min(12)]))
                 .unwrap_or_default();
+            let sig_note = if locked.signature.is_some() {
+                ", signed"
+            } else {
+                ""
+            };
             say!(
-                "locked `{}` ({}{rev_note}, {} file(s), authority: {effs})",
+                "locked `{}` ({}{rev_note}{sig_note}, {} file(s), authority: {effs})",
                 locked.name,
                 locked.hash,
                 locked.files
@@ -1693,6 +1712,10 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
                             fields.push(("hash".into(), json::Json::Str(h)));
                         }
                         fields.push(("files".into(), json::Json::Num(p.files.to_string())));
+                        fields.push(("direct".into(), json::Json::Bool(p.direct)));
+                        if let Some(pk) = p.public_key {
+                            fields.push(("public_key".into(), json::Json::Str(pk)));
+                        }
                         fields.push(("stored".into(), json::Json::Bool(p.stored)));
                         fields.push((
                             "effects".into(),
@@ -1735,7 +1758,18 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
                     } else {
                         format!(" | extern \"C\": {}", p.extern_c.join(", "))
                     };
-                    say!("{}: {}{rev_note} — {state} [{effs}]{ext}", p.name, p.source);
+                    let mut tags = String::new();
+                    if !p.direct {
+                        tags.push_str(" (transitive)");
+                    }
+                    if p.public_key.is_some() {
+                        tags.push_str(" (signed)");
+                    }
+                    say!(
+                        "{}: {}{rev_note} — {state}{tags} [{effs}]{ext}",
+                        p.name,
+                        p.source
+                    );
                 }
             }
             Ok(ExitCode::SUCCESS)
@@ -1945,16 +1979,63 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
             })
         }
         "gc" => {
+            let Some(args) = parse_args(rest, &[], &["global"], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            if args.has("global") {
+                let (kept, removed) = rift::pkg::gc_global()?;
+                say!(
+                    "global store: kept {kept} entry(ies), removed {} corrupt entry(ies)",
+                    removed.len()
+                );
+            } else {
+                let dir = project_dir(&args);
+                let removed = rift::pkg::gc(dir)?;
+                say!("removed {} unreferenced store entry(ies)", removed.len());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "keygen" => {
             let Some(args) = parse_args(rest, &[], &[], false)? else {
                 return Ok(ExitCode::SUCCESS);
             };
             let dir = project_dir(&args);
-            let removed = rift::pkg::gc(dir)?;
-            say!("removed {} unreferenced store entry(ies)", removed.len());
+            let (key_path, pub_path, pk_hex) = rift::pkg::keygen(dir)?;
+            say!(
+                "wrote {} and {} (public key: {pk_hex})",
+                key_path.display(),
+                pub_path.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        "sign" => {
+            let Some(args) = parse_args(rest, &["key"], &[], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            let key_arg = args
+                .value("key")
+                .ok_or("`pkg sign` requires `--key KEY_FILE`")?;
+            let dir = project_dir(&args);
+            let sig = rift::pkg::sign_package(dir, Path::new(key_arg))?;
+            say!(
+                "signed {} ({}, public key {})",
+                dir.join(rift::pkg::SIG_FILE).display(),
+                sig.hash,
+                &sig.public_key[..16]
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        "verify" => {
+            let Some(args) = parse_args(rest, &["key"], &[], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            let dir = project_dir(&args);
+            let sig = rift::pkg::verify_package(dir, args.value("key"))?;
+            say!("verified {} (public key {})", sig.hash, sig.public_key);
             Ok(ExitCode::SUCCESS)
         }
         other => Err(format!(
-            "unknown `pkg` subcommand `{other}` (expected init, add, remove, list, sync, audit, upgrade/update, or gc)"
+            "unknown `pkg` subcommand `{other}` (expected init, add, remove, list, sync, audit, upgrade/update, gc, keygen, sign, or verify)"
         )),
     }
 }

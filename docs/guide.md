@@ -55,13 +55,19 @@ Print it with `rift guide`. It always matches the installed compiler.
   Pass `--dry-run` to preview without changing files, or `--json` for JSON output.
 - `rift skill` prints a version-matched `SKILL.md` for coding agents; `rift skill --install [DIR]`
   writes it to `DIR/.agents/skills/rift/SKILL.md`.
-- `rift pkg <init|add|remove|list|sync|audit|upgrade|update|gc>` manages content-addressed packages pinned in
-  `rift.json` and `rift.lock` under `.rift/store/<sha256>/`. `rift pkg add <name> <source> [dir] [--rev REF]`
+- `rift pkg <init|add|remove|list|sync|audit|upgrade|update|gc|keygen|sign|verify>` manages content-addressed packages pinned in
+  `rift.json` and `rift.lock` under `.rift/store/<sha256>/` (with a shared offline cache in
+  `~/.rift/store/`, overridable via `RIFT_STORE_DIR`). `rift pkg add <name> <source> [dir] [--rev REF] [--key PUB_OR_FILE]`
   accepts local directories, Git repositories (`git+<url>[#<ref>]` or `--rev`), and direct
-  `.rift` / `.tar.gz` URLs (`https://...`), pinning the exact Git commit SHA (`rev`) and
-  canonical SHA-256 content hash. `rift pkg list [dir] [--json]` lists declared and locked
-  packages with their hashes, store presence, and authority; `rift pkg remove <name> [dir] [--gc]`
-  removes a dependency from `rift.json` and `rift.lock` (and prunes `.rift/store/` with `--gc`).
+  `.rift` / `.tar.gz` URLs (`https://...`), recursively resolving transitive `rift.json`
+  dependencies, pinning exact Git commit SHAs (`rev`), canonical SHA-256 content hashes, and
+  optional Ed25519 signer public keys (`--key`). `rift pkg keygen [dir]`, `rift pkg sign <dir> --key <key_file>`,
+  and `rift pkg verify <dir> [--key <pub_or_file>]` generate keys, write `rift.sig`, and
+  verify signed package revisions. `rift pkg list [dir] [--json]` lists declared and locked
+  packages (including transitive and signed status) with their hashes, store presence, and authority;
+  `rift pkg remove <name> [dir] [--gc]` removes a dependency and any orphaned transitive deps
+  (pruning `.rift/store/` with `--gc`); `rift pkg gc [dir] [--global]` prunes unreferenced local
+  entries or corrupt global cache entries.
   Zero code runs at install time (`core.hooksPath=/dev/null`, symlinks/traversal rejected); every
   package's authority (effects and `extern "C"` bindings) is derived directly from its signatures,
   and `rift pkg upgrade` (or `update`, supporting `--dry-run` and `--json`) refuses authority

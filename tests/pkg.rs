@@ -735,3 +735,316 @@ function inc(x: I64) -> I64 {
         "no packages"
     );
 }
+
+#[test]
+fn pkg_ed25519_keygen_sign_verify_and_key_pinned_add() {
+    let root = common::TestDir::new("pkg-ed25519");
+    let keys_a = root.join("keys_a");
+    let keys_b = root.join("keys_b");
+    let pkg_dir = root.join("signed_lib");
+    let app_dir = root.join("app");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::create_dir_all(&app_dir).unwrap();
+    std::fs::write(
+        pkg_dir.join("lib.rift"),
+        "module signed_lib\n\nfunction answer() -> I64 {\n  return 42\n}\n",
+    )
+    .unwrap();
+
+    // 1. Generate two independent Ed25519 keypairs.
+    let kg_a = Command::new(rift_bin())
+        .args(["pkg", "keygen", keys_a.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        kg_a.status.success(),
+        "{}",
+        String::from_utf8_lossy(&kg_a.stderr)
+    );
+    let kg_b = Command::new(rift_bin())
+        .args(["pkg", "keygen", keys_b.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(kg_b.status.success());
+
+    let key_a = keys_a.join("rift-signing.key");
+    let pub_a = keys_a.join("rift-signing.pub");
+    let pub_b = keys_b.join("rift-signing.pub");
+
+    // 2. Adding with `--key` before signing must fail closed.
+    let add_unsigned = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "add",
+            "signed_lib",
+            pkg_dir.to_str().unwrap(),
+            app_dir.to_str().unwrap(),
+            "--key",
+            pub_a.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!add_unsigned.status.success());
+    assert!(
+        String::from_utf8_lossy(&add_unsigned.stderr).contains("missing `rift.sig`"),
+        "{}",
+        String::from_utf8_lossy(&add_unsigned.stderr)
+    );
+
+    // 3. Sign package with key A and verify with pub A (succeeds) and pub B (fails).
+    let sign = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "sign",
+            pkg_dir.to_str().unwrap(),
+            "--key",
+            key_a.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        sign.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sign.stderr)
+    );
+    assert!(pkg_dir.join("rift.sig").is_file());
+
+    let ver_ok = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "verify",
+            pkg_dir.to_str().unwrap(),
+            "--key",
+            pub_a.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ver_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ver_ok.stderr)
+    );
+
+    let ver_wrong = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "verify",
+            pkg_dir.to_str().unwrap(),
+            "--key",
+            pub_b.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!ver_wrong.status.success());
+
+    // 4. Add signed package with pinned `--key pub_a` succeeds and records signature in lockfile.
+    let add_ok = Command::new(rift_bin())
+        .args([
+            "pkg",
+            "add",
+            "signed_lib",
+            pkg_dir.to_str().unwrap(),
+            app_dir.to_str().unwrap(),
+            "--key",
+            pub_a.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        add_ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add_ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&add_ok.stdout).contains("signed"));
+
+    let lock = rift::pkg::read_lockfile(&app_dir).unwrap();
+    assert!(lock.packages[0].public_key.is_some());
+    assert!(lock.packages[0].signature.is_some());
+
+    // 5. Tampering with source after signing fails both `verify` and `upgrade`.
+    std::fs::write(
+        pkg_dir.join("lib.rift"),
+        "module signed_lib\n\nfunction answer() -> I64 {\n  return 99\n}\n",
+    )
+    .unwrap();
+    let ver_tampered = Command::new(rift_bin())
+        .args(["pkg", "verify", pkg_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!ver_tampered.status.success());
+
+    let up_tampered = Command::new(rift_bin())
+        .args(["pkg", "upgrade", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!up_tampered.status.success());
+    assert!(
+        String::from_utf8_lossy(&up_tampered.stderr).contains("signature hash mismatch"),
+        "{}",
+        String::from_utf8_lossy(&up_tampered.stderr)
+    );
+}
+
+#[test]
+fn pkg_transitive_diamond_dedup_orphan_pruning_and_global_cache() {
+    let root = common::TestDir::new("pkg-transitive-cache");
+    let cache_dir = root.join("global_store");
+    let leaf_dir = root.join("leaf");
+    let mid_a_dir = root.join("mid_a");
+    let mid_b_dir = root.join("mid_b");
+    let app_dir = root.join("app");
+    for d in [&leaf_dir, &mid_a_dir, &mid_b_dir, &app_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    std::fs::write(
+        leaf_dir.join("leaf.rift"),
+        "module leaf\n\nfunction base_val() -> I64 {\n  return 10\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mid_a_dir.join("rift.json"),
+        "{\n  \"name\": \"mid_a\",\n  \"version\": \"0.1.0\",\n  \"dependencies\": {\n    \"leaf\": { \"path\": \"../leaf\" }\n  }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mid_a_dir.join("a.rift"),
+        "module mid_a\nimport leaf\n\nfunction from_a() -> I64 {\n  return leaf.base_val() + 5\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mid_b_dir.join("rift.json"),
+        "{\n  \"name\": \"mid_b\",\n  \"version\": \"0.1.0\",\n  \"dependencies\": {\n    \"leaf\": { \"path\": \"../leaf\" }\n  }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        mid_b_dir.join("b.rift"),
+        "module mid_b\nimport leaf\n\nfunction from_b() -> I64 {\n  return leaf.base_val() * 3\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app_dir.join("main.rift"),
+        "module app\nimport mid_a\nimport mid_b\n\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_int(mid_a.from_a() + mid_b.from_b()))\n}\n",
+    )
+    .unwrap();
+
+    // 1. Add both mid_a and mid_b with shared RIFT_STORE_DIR: `leaf` is resolved transitively and deduplicated.
+    for (name, dir) in [("mid_a", &mid_a_dir), ("mid_b", &mid_b_dir)] {
+        let out = Command::new(rift_bin())
+            .env("RIFT_STORE_DIR", &cache_dir)
+            .args([
+                "pkg",
+                "add",
+                name,
+                dir.to_str().unwrap(),
+                app_dir.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let lock = rift::pkg::read_lockfile(&app_dir).unwrap();
+    assert_eq!(lock.packages.len(), 3, "{:?}", lock.packages);
+    let leaf_pkg = lock.packages.iter().find(|p| p.name == "leaf").unwrap();
+    assert!(!leaf_pkg.direct, "leaf should be marked transitive");
+    assert!(
+        lock.packages
+            .iter()
+            .find(|p| p.name == "mid_a")
+            .unwrap()
+            .direct
+    );
+
+    // 2. Run the app: 15 + 30 = 45.
+    let run = Command::new(rift_bin())
+        .args(["run", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "45");
+
+    // 3. Delete BOTH local `.rift/store/` AND all original source directories, then sync offline from global cache!
+    std::fs::remove_dir_all(app_dir.join(".rift").join("store")).unwrap();
+    std::fs::remove_dir_all(&leaf_dir).unwrap();
+    std::fs::remove_dir_all(&mid_a_dir).unwrap();
+    std::fs::remove_dir_all(&mid_b_dir).unwrap();
+
+    let sync_offline = Command::new(rift_bin())
+        .env("RIFT_STORE_DIR", &cache_dir)
+        .args(["pkg", "sync", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        sync_offline.status.success(),
+        "offline global cache sync failed: {}",
+        String::from_utf8_lossy(&sync_offline.stderr)
+    );
+    let run_after_sync = Command::new(rift_bin())
+        .args(["run", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(run_after_sync.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_after_sync.stdout).trim(), "45");
+
+    // 4. Corrupt an extra entry in global cache and verify `rift pkg gc --global` removes only the corrupt one.
+    let bogus = cache_dir.join("0000000000000000000000000000000000000000000000000000000000000000");
+    std::fs::create_dir_all(&bogus).unwrap();
+    std::fs::write(bogus.join("bad.rift"), "module bad\n").unwrap();
+    let gc_glob = Command::new(rift_bin())
+        .env("RIFT_STORE_DIR", &cache_dir)
+        .args(["pkg", "gc", "--global"])
+        .output()
+        .unwrap();
+    assert!(
+        gc_glob.status.success(),
+        "{}",
+        String::from_utf8_lossy(&gc_glob.stderr)
+    );
+    assert!(!bogus.exists());
+    let gc_out = String::from_utf8_lossy(&gc_glob.stdout);
+    assert!(gc_out.contains("kept 3"), "{gc_out}");
+    assert!(gc_out.contains("removed 1"), "{gc_out}");
+
+    // 5. Removing mid_a and mid_b prunes orphaned transitive `leaf` too (when sources exist for re-resolution).
+    std::fs::create_dir_all(&leaf_dir).unwrap();
+    std::fs::write(
+        leaf_dir.join("leaf.rift"),
+        "module leaf\n\nfunction base_val() -> I64 {\n  return 10\n}\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(&mid_b_dir).unwrap();
+    std::fs::write(mid_b_dir.join("rift.json"), "{\n  \"name\": \"mid_b\",\n  \"version\": \"0.1.0\",\n  \"dependencies\": {\n    \"leaf\": { \"path\": \"../leaf\" }\n  }\n}\n").unwrap();
+    std::fs::write(mid_b_dir.join("b.rift"), "module mid_b\nimport leaf\n\nfunction from_b() -> I64 {\n  return leaf.base_val() * 3\n}\n").unwrap();
+
+    let rm_a = Command::new(rift_bin())
+        .args(["pkg", "remove", "mid_a", app_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(rm_a.status.success());
+    let lock_after_a = rift::pkg::read_lockfile(&app_dir).unwrap();
+    assert_eq!(
+        lock_after_a.packages.len(),
+        2,
+        "leaf must stay while mid_b needs it"
+    );
+
+    let rm_b = Command::new(rift_bin())
+        .args(["pkg", "remove", "mid_b", app_dir.to_str().unwrap(), "--gc"])
+        .output()
+        .unwrap();
+    assert!(rm_b.status.success());
+    let lock_after_b = rift::pkg::read_lockfile(&app_dir).unwrap();
+    assert!(
+        lock_after_b.packages.is_empty(),
+        "orphaned transitive leaf must be pruned"
+    );
+}

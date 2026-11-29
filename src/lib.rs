@@ -17,6 +17,7 @@ pub mod compile;
 pub mod daemon;
 pub mod depth;
 pub mod diag;
+pub mod ed25519;
 pub mod exhaust;
 pub mod ffi;
 pub mod format;

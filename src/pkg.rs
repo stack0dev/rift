@@ -20,12 +20,23 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::check::Iface;
+use crate::ed25519;
 use crate::json::{self, Json};
 use crate::par::default_threads;
 use crate::store::Workspace;
 
 pub const MANIFEST_FILE: &str = "rift.json";
 pub const LOCK_FILE: &str = "rift.lock";
+pub const SIG_FILE: &str = "rift.sig";
+pub const KEY_FILE: &str = "rift-signing.key";
+pub const PUB_FILE: &str = "rift-signing.pub";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageSignature {
+    pub hash: String,
+    pub public_key: String,
+    pub signature: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DepSource {
@@ -96,6 +107,8 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub dependencies: BTreeMap<String, DepSource>,
+    /// Optional pinned Ed25519 public key (64 hex chars) per dependency name.
+    pub keys: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +118,9 @@ pub struct LockedPackage {
     pub rev: Option<String>,
     pub hash: String,
     pub files: usize,
+    pub direct: bool,
+    pub public_key: Option<String>,
+    pub signature: Option<String>,
     pub effects: Vec<String>,
     pub extern_c: Vec<String>,
 }
@@ -161,6 +177,8 @@ pub struct PackageListing {
     pub rev: Option<String>,
     pub hash: Option<String>,
     pub files: usize,
+    pub direct: bool,
+    pub public_key: Option<String>,
     pub stored: bool,
     pub effects: Vec<String>,
     pub extern_c: Vec<String>,
@@ -412,18 +430,27 @@ fn store_root(project_dir: &Path) -> PathBuf {
     project_dir.join(".rift").join("store")
 }
 
-/// Copies a package's `.rift` files into `.rift/store/<sha256>/`.
-fn write_store_entry(
-    project_dir: &Path,
-    hash: &str,
-    files: &[(String, String)],
-) -> Result<PathBuf, String> {
+/// Shared global content-addressed store (`$RIFT_STORE_DIR` if set, otherwise `~/.rift/store`).
+pub fn global_store_root() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("RIFT_STORE_DIR")
+        && !custom.is_empty()
+    {
+        return Some(PathBuf::from(custom));
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".rift").join("store"))
+}
+
+fn write_store_at(root: &Path, hash: &str, files: &[(String, String)]) -> Result<PathBuf, String> {
     let hex = hex_of_hash(hash)?;
-    let entry_dir = store_root(project_dir).join(hex);
+    let entry_dir = root.join(hex);
     if entry_dir.exists() {
         // Verify existing content-addressed entry is intact.
-        let existing = read_package_dir(&entry_dir)?;
-        if hash_files(&existing) == hash {
+        if let Ok(existing) = read_package_dir(&entry_dir)
+            && hash_files(&existing) == hash
+        {
             return Ok(entry_dir);
         }
         fs::remove_dir_all(&entry_dir)
@@ -442,6 +469,247 @@ fn write_store_entry(
     Ok(entry_dir)
 }
 
+/// Copies a package's `.rift` files into `.rift/store/<sha256>/` and best-effort mirrors
+/// them into the shared global store (`~/.rift/store/<sha256>/`).
+fn write_store_entry(
+    project_dir: &Path,
+    hash: &str,
+    files: &[(String, String)],
+) -> Result<PathBuf, String> {
+    let entry_dir = write_store_at(&store_root(project_dir), hash, files)?;
+    if let Some(global) = global_store_root() {
+        let _ = write_store_at(&global, hash, files);
+    }
+    Ok(entry_dir)
+}
+
+/// Attempts to read and hash-verify a package from the shared global cache (`~/.rift/store/`).
+fn read_from_global_store(hash: &str) -> Option<Vec<(String, String)>> {
+    let hex = hex_of_hash(hash).ok()?;
+    let global = global_store_root()?;
+    let entry_dir = global.join(hex);
+    if !entry_dir.is_dir() {
+        return None;
+    }
+    let files = read_package_dir(&entry_dir).ok()?;
+    if hash_files(&files) == hash {
+        Some(files)
+    } else {
+        None
+    }
+}
+
+/// Verifies every entry in the shared global cache and removes any corrupt or non-matching
+/// directories, returning `(kept_count, removed_entries)`.
+pub fn gc_global() -> Result<(usize, Vec<String>), String> {
+    let Some(root) = global_store_root() else {
+        return Ok((0, Vec::new()));
+    };
+    if !root.exists() {
+        return Ok((0, Vec::new()));
+    }
+    let mut kept = 0usize;
+    let mut removed = Vec::new();
+    for entry in fs::read_dir(&root).map_err(|e| format!("cannot read global store: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let expected = format!("sha256:{name}");
+        let valid = hex_of_hash(&expected).is_ok()
+            && read_package_dir(&p).is_ok_and(|f| hash_files(&f) == expected);
+        if valid {
+            kept += 1;
+        } else {
+            fs::remove_dir_all(&p).map_err(|e| format!("cannot remove `{}`: {e}", p.display()))?;
+            removed.push(expected);
+        }
+    }
+    removed.sort();
+    Ok((kept, removed))
+}
+
+fn sig_message(hash: &str) -> Vec<u8> {
+    format!("rift-pkg-sig-v1:{hash}").into_bytes()
+}
+
+/// Resolves a CLI `--key` argument (either a 64-hex-char public key or a path to a `.pub`
+/// file containing one) into a canonical lowercase 64-char hex public key.
+pub fn resolve_public_key(arg: &str) -> Result<String, String> {
+    let trimmed = arg.trim();
+    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let bytes: [u8; 32] = ed25519::from_hex(trimmed)?;
+        return Ok(ed25519::to_hex(&bytes));
+    }
+    let path = Path::new(trimmed);
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("cannot read public key `{trimmed}`: {e}"))?;
+    let bytes: [u8; 32] = ed25519::from_hex(raw.trim())
+        .map_err(|e| format!("invalid public key in `{trimmed}`: {e}"))?;
+    Ok(ed25519::to_hex(&bytes))
+}
+
+/// Generates a fresh Ed25519 signing keypair (`rift-signing.key` and `rift-signing.pub`)
+/// inside `out_dir`, returning `(key_path, pub_path, public_key_hex)`.
+pub fn keygen(out_dir: &Path) -> Result<(PathBuf, PathBuf, String), String> {
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("cannot create `{}`: {e}", out_dir.display()))?;
+    let key_path = out_dir.join(KEY_FILE);
+    let pub_path = out_dir.join(PUB_FILE);
+    if key_path.exists() || pub_path.exists() {
+        return Err(format!(
+            "signing key files already exist in `{}`",
+            out_dir.display()
+        ));
+    }
+    let seed = ed25519::generate_seed()?;
+    let pk = ed25519::public_key(&seed);
+    let seed_hex = format!("{}\n", ed25519::to_hex(&seed));
+    let pk_hex = ed25519::to_hex(&pk);
+    fs::write(&key_path, seed_hex)
+        .map_err(|e| format!("cannot write `{}`: {e}", key_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+    }
+    fs::write(&pub_path, format!("{pk_hex}\n"))
+        .map_err(|e| format!("cannot write `{}`: {e}", pub_path.display()))?;
+    Ok((key_path, pub_path, pk_hex))
+}
+
+fn parse_sig_json(raw: &str, label: &str) -> Result<PackageSignature, String> {
+    let j = json::parse(raw).map_err(|e| format!("invalid `{label}`: {e}"))?;
+    let Json::Object(fields) = j else {
+        return Err(format!("`{label}` must be a JSON object"));
+    };
+    let mut hash = String::new();
+    let mut public_key = String::new();
+    let mut signature = String::new();
+    for (k, v) in fields {
+        let Json::Str(s) = v else {
+            return Err(format!("`{label}`: `{k}` must be a string"));
+        };
+        match k.as_str() {
+            "hash" => hash = s,
+            "public_key" => public_key = s,
+            "signature" => signature = s,
+            other => return Err(format!("`{label}`: unknown field `{other}`")),
+        }
+    }
+    hex_of_hash(&hash)?;
+    let pk: [u8; 32] =
+        ed25519::from_hex(&public_key).map_err(|e| format!("`{label}`: bad `public_key`: {e}"))?;
+    let sig: [u8; 64] =
+        ed25519::from_hex(&signature).map_err(|e| format!("`{label}`: bad `signature`: {e}"))?;
+    Ok(PackageSignature {
+        hash,
+        public_key: ed25519::to_hex(&pk),
+        signature: ed25519::to_hex(&sig),
+    })
+}
+
+fn read_sig_if_present(dir: &Path) -> Result<Option<PackageSignature>, String> {
+    let path = dir.join(SIG_FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let raw =
+        fs::read_to_string(&path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+    Ok(Some(parse_sig_json(&raw, &path.display().to_string())?))
+}
+
+/// Signs the canonical `.rift` content hash of `pkg_dir` using the Ed25519 seed in
+/// `key_file`, writing `<pkg_dir>/rift.sig`.
+pub fn sign_package(pkg_dir: &Path, key_file: &Path) -> Result<PackageSignature, String> {
+    let files = read_package_dir(pkg_dir)?;
+    let hash = hash_files(&files);
+    let raw_key = fs::read_to_string(key_file)
+        .map_err(|e| format!("cannot read signing key `{}`: {e}", key_file.display()))?;
+    let seed: [u8; 32] = ed25519::from_hex(raw_key.trim())
+        .map_err(|e| format!("invalid signing key `{}`: {e}", key_file.display()))?;
+    let pk = ed25519::public_key(&seed);
+    let sig = ed25519::sign(&seed, &sig_message(&hash));
+    let ps = PackageSignature {
+        hash,
+        public_key: ed25519::to_hex(&pk),
+        signature: ed25519::to_hex(&sig),
+    };
+    let obj = Json::Object(vec![
+        ("hash".into(), Json::Str(ps.hash.clone())),
+        ("public_key".into(), Json::Str(ps.public_key.clone())),
+        ("signature".into(), Json::Str(ps.signature.clone())),
+    ]);
+    let mut out = format_json(&obj, 0);
+    out.push('\n');
+    let sig_path = pkg_dir.join(SIG_FILE);
+    fs::write(&sig_path, out).map_err(|e| format!("cannot write `{}`: {e}", sig_path.display()))?;
+    Ok(ps)
+}
+
+fn verify_sig_against(
+    pkg_name: &str,
+    actual_hash: &str,
+    sig: Option<&PackageSignature>,
+    expected_pub_key: Option<&str>,
+) -> Result<Option<PackageSignature>, String> {
+    let Some(s) = sig else {
+        if let Some(want_pk) = expected_pub_key {
+            return Err(format!(
+                "package `{pkg_name}` is missing `{SIG_FILE}` required by pinned public key `{want_pk}`"
+            ));
+        }
+        return Ok(None);
+    };
+    if s.hash != actual_hash {
+        return Err(format!(
+            "signature hash mismatch for `{pkg_name}`: `{SIG_FILE}` signs {}, but package contents hash to {actual_hash}",
+            s.hash
+        ));
+    }
+    if let Some(want_pk) = expected_pub_key
+        && s.public_key != want_pk
+    {
+        return Err(format!(
+            "signature key mismatch for `{pkg_name}`: expected public key `{want_pk}`, found `{}`",
+            s.public_key
+        ));
+    }
+    let pk: [u8; 32] = ed25519::from_hex(&s.public_key)?;
+    let sig_bytes: [u8; 64] = ed25519::from_hex(&s.signature)?;
+    if !ed25519::verify(&pk, &sig_message(actual_hash), &sig_bytes) {
+        return Err(format!(
+            "Ed25519 signature verification failed for package `{pkg_name}`"
+        ));
+    }
+    Ok(Some(s.clone()))
+}
+
+/// Verifies `<pkg_dir>/rift.sig` against the current `.rift` files in `pkg_dir`, and
+/// optionally checks that the signer matches `expected_pub_key` (hex or `.pub` file).
+pub fn verify_package(
+    pkg_dir: &Path,
+    expected_pub_key: Option<&str>,
+) -> Result<PackageSignature, String> {
+    let files = read_package_dir(pkg_dir)?;
+    let actual_hash = hash_files(&files);
+    let sig = read_sig_if_present(pkg_dir)?
+        .ok_or_else(|| format!("no `{SIG_FILE}` found in `{}`", pkg_dir.display()))?;
+    let want = match expected_pub_key {
+        Some(k) => Some(resolve_public_key(k)?),
+        None => None,
+    };
+    verify_sig_against(
+        &pkg_dir.display().to_string(),
+        &actual_hash,
+        Some(&sig),
+        want.as_deref(),
+    )?
+    .ok_or_else(|| format!("missing signature in `{}`", pkg_dir.display()))
+}
+
 pub fn read_manifest(project_dir: &Path) -> Result<Manifest, String> {
     let path = project_dir.join(MANIFEST_FILE);
     let raw =
@@ -453,6 +721,7 @@ pub fn read_manifest(project_dir: &Path) -> Result<Manifest, String> {
     let mut name = String::new();
     let mut version = "0.1.0".to_string();
     let mut dependencies = BTreeMap::new();
+    let mut keys = BTreeMap::new();
     for (k, v) in fields {
         match k.as_str() {
             "name" => match v {
@@ -466,18 +735,27 @@ pub fn read_manifest(project_dir: &Path) -> Result<Manifest, String> {
             "dependencies" => match v {
                 Json::Object(deps) => {
                     for (dep_name, dep_val) in deps {
-                        let dep_src = match dep_val {
+                        let (dep_src, pub_key) = match dep_val {
                             Json::Object(df) => {
                                 let mut path = None;
                                 let mut git = None;
                                 let mut reference = None;
                                 let mut url = None;
+                                let mut pk = None;
                                 for (dk, dv) in df {
                                     match (dk.as_str(), dv) {
                                         ("path", Json::Str(s)) => path = Some(s),
                                         ("git", Json::Str(s)) => git = Some(s),
                                         ("ref" | "rev", Json::Str(s)) => reference = Some(s),
                                         ("url", Json::Str(s)) => url = Some(s),
+                                        ("public_key", Json::Str(s)) => {
+                                            let bytes: [u8; 32] = ed25519::from_hex(&s).map_err(|e| {
+                                                format!(
+                                                    "`{MANIFEST_FILE}`: invalid `public_key` for `{dep_name}`: {e}"
+                                                )
+                                            })?;
+                                            pk = Some(ed25519::to_hex(&bytes));
+                                        }
                                         _ => {
                                             return Err(format!(
                                                 "`{MANIFEST_FILE}`: invalid field `{dk}` for dependency `{dep_name}`"
@@ -485,7 +763,7 @@ pub fn read_manifest(project_dir: &Path) -> Result<Manifest, String> {
                                         }
                                     }
                                 }
-                                if let Some(p) = path {
+                                let src = if let Some(p) = path {
                                     DepSource::Path(p)
                                 } else if let Some(g) = git {
                                     DepSource::Git { url: g, reference }
@@ -495,15 +773,19 @@ pub fn read_manifest(project_dir: &Path) -> Result<Manifest, String> {
                                     return Err(format!(
                                         "`{MANIFEST_FILE}`: dependency `{dep_name}` must specify `path`, `git`, or `url`"
                                     ));
-                                }
+                                };
+                                (src, pk)
                             }
-                            Json::Str(s) => DepSource::parse_arg(&s, None),
+                            Json::Str(s) => (DepSource::parse_arg(&s, None), None),
                             _ => {
                                 return Err(format!(
                                     "`{MANIFEST_FILE}`: invalid dependency entry for `{dep_name}`"
                                 ));
                             }
                         };
+                        if let Some(pk) = pub_key {
+                            keys.insert(dep_name.clone(), pk);
+                        }
                         dependencies.insert(dep_name, dep_src);
                     }
                 }
@@ -525,6 +807,7 @@ pub fn read_manifest(project_dir: &Path) -> Result<Manifest, String> {
         name,
         version,
         dependencies,
+        keys,
     })
 }
 
@@ -533,18 +816,21 @@ pub fn write_manifest(project_dir: &Path, m: &Manifest) -> Result<(), String> {
         m.dependencies
             .iter()
             .map(|(k, src)| {
-                let val = match src {
-                    DepSource::Path(p) => Json::Object(vec![("path".into(), Json::Str(p.clone()))]),
+                let mut fields = match src {
+                    DepSource::Path(p) => vec![("path".into(), Json::Str(p.clone()))],
                     DepSource::Git { url, reference } => {
-                        let mut fields = vec![("git".into(), Json::Str(url.clone()))];
+                        let mut f = vec![("git".into(), Json::Str(url.clone()))];
                         if let Some(r) = reference {
-                            fields.push(("ref".into(), Json::Str(r.clone())));
+                            f.push(("ref".into(), Json::Str(r.clone())));
                         }
-                        Json::Object(fields)
+                        f
                     }
-                    DepSource::Url(u) => Json::Object(vec![("url".into(), Json::Str(u.clone()))]),
+                    DepSource::Url(u) => vec![("url".into(), Json::Str(u.clone()))],
                 };
-                (k.clone(), val)
+                if let Some(pk) = m.keys.get(k) {
+                    fields.push(("public_key".into(), Json::Str(pk.clone())));
+                }
+                (k.clone(), Json::Object(fields))
             })
             .collect(),
     );
@@ -602,6 +888,9 @@ fn parse_locked_pkg(j: Json) -> Result<LockedPackage, String> {
     let mut rev = None;
     let mut hash = String::new();
     let mut files = 0usize;
+    let mut direct = true;
+    let mut public_key = None;
+    let mut signature = None;
     let mut effects = Vec::new();
     let mut extern_c = Vec::new();
     for (k, v) in fields {
@@ -618,6 +907,12 @@ fn parse_locked_pkg(j: Json) -> Result<LockedPackage, String> {
                 }
                 _ => return Err(format!("`{LOCK_FILE}`: `files` must be a number")),
             },
+            "direct" => match v {
+                Json::Bool(b) => direct = b,
+                _ => return Err(format!("`{LOCK_FILE}`: `direct` must be a boolean")),
+            },
+            "public_key" => public_key = Some(expect_str(v, "public_key")?),
+            "signature" => signature = Some(expect_str(v, "signature")?),
             "effects" => effects = expect_str_list(v, "effects")?,
             "extern_c" => extern_c = expect_str_list(v, "extern_c")?,
             other => return Err(format!("`{LOCK_FILE}`: unknown package field `{other}`")),
@@ -633,6 +928,9 @@ fn parse_locked_pkg(j: Json) -> Result<LockedPackage, String> {
         rev,
         hash,
         files,
+        direct,
+        public_key,
+        signature,
         effects,
         extern_c,
     })
@@ -667,6 +965,15 @@ pub fn write_lockfile(project_dir: &Path, lock: &Lockfile) -> Result<(), String>
                 }
                 fields.push(("hash".into(), Json::Str(p.hash)));
                 fields.push(("files".into(), Json::Num(p.files.to_string())));
+                if !p.direct {
+                    fields.push(("direct".into(), Json::Bool(false)));
+                }
+                if let Some(pk) = p.public_key {
+                    fields.push(("public_key".into(), Json::Str(pk)));
+                }
+                if let Some(sig) = p.signature {
+                    fields.push(("signature".into(), Json::Str(sig)));
+                }
                 fields.push((
                     "effects".into(),
                     Json::Array(p.effects.into_iter().map(Json::Str).collect()),
@@ -768,6 +1075,7 @@ pub fn init(project_dir: &Path, name: Option<&str>) -> Result<Manifest, String> 
         name: pkg_name,
         version: "0.1.0".into(),
         dependencies: BTreeMap::new(),
+        keys: BTreeMap::new(),
     };
     write_manifest(project_dir, &m)?;
     Ok(m)
@@ -818,11 +1126,39 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+struct FetchedPkg {
+    files: Vec<(String, String)>,
+    rev: Option<String>,
+    sig: Option<PackageSignature>,
+    sub_deps: Vec<(String, DepSource, Option<String>)>,
+}
+
+fn read_sub_deps(pkg_dir: &Path) -> Result<Vec<(String, DepSource, Option<String>)>, String> {
+    if !pkg_dir.join(MANIFEST_FILE).is_file() {
+        return Ok(Vec::new());
+    }
+    let m = read_manifest(pkg_dir)?;
+    let mut out = Vec::with_capacity(m.dependencies.len());
+    for (dep_name, dep_src) in m.dependencies {
+        let resolved_src = match dep_src {
+            DepSource::Path(p) => {
+                let joined = resolve_dep_path(pkg_dir, &p);
+                let canon = fs::canonicalize(&joined).unwrap_or(joined);
+                DepSource::Path(canon.to_string_lossy().into_owned())
+            }
+            other => other,
+        };
+        let pk = m.keys.get(&dep_name).cloned();
+        out.push((dep_name, resolved_src, pk));
+    }
+    Ok(out)
+}
+
 fn fetch_git(
     url: &str,
     reference: Option<&str>,
     pinned_rev: Option<&str>,
-) -> Result<(Vec<(String, String)>, String), String> {
+) -> Result<FetchedPkg, String> {
     let tmp = TempDirGuard::new("rift-pkg-git")?;
     run_git(&tmp.0, &["init", "-q"])?;
     run_git(&tmp.0, &["remote", "add", "origin", url])?;
@@ -843,10 +1179,17 @@ fn fetch_git(
         ));
     }
     let files = read_package_dir(&tmp.0)?;
-    Ok((files, rev))
+    let sig = read_sig_if_present(&tmp.0)?;
+    let sub_deps = read_sub_deps(&tmp.0)?;
+    Ok(FetchedPkg {
+        files,
+        rev: Some(rev),
+        sig,
+        sub_deps,
+    })
 }
 
-fn fetch_url(url: &str) -> Result<Vec<(String, String)>, String> {
+fn fetch_url(url: &str) -> Result<FetchedPkg, String> {
     let tmp = TempDirGuard::new("rift-pkg-url")?;
     let clean = url.split('?').next().unwrap_or(url);
     let fname = clean.rsplit('/').next().unwrap_or("package");
@@ -867,7 +1210,12 @@ fn fetch_url(url: &str) -> Result<Vec<(String, String)>, String> {
     if fname.ends_with(".rift") {
         let text = fs::read_to_string(&downloaded)
             .map_err(|e| format!("downloaded `{url}` is not valid UTF-8: {e}"))?;
-        return Ok(vec![(fname.to_string(), text)]);
+        return Ok(FetchedPkg {
+            files: vec![(fname.to_string(), text)],
+            rev: None,
+            sig: None,
+            sub_deps: Vec::new(),
+        });
     }
     let is_tar = fname.ends_with(".tar.gz") || fname.ends_with(".tgz") || fname.ends_with(".tar");
     if !is_tar {
@@ -935,34 +1283,125 @@ fn fetch_url(url: &str) -> Result<Vec<(String, String)>, String> {
         let stderr = String::from_utf8_lossy(&extract.stderr);
         return Err(format!("cannot extract `{url}`: {}", stderr.trim()));
     }
-    read_package_dir(&extract_dir)
+    let files = read_package_dir(&extract_dir)?;
+    let sig = read_sig_if_present(&extract_dir)?;
+    let sub_deps = read_sub_deps(&extract_dir)?;
+    Ok(FetchedPkg {
+        files,
+        rev: None,
+        sig,
+        sub_deps,
+    })
 }
-
-type Fetched = (Vec<(String, String)>, Option<String>);
 
 fn fetch_source(
     project_dir: &Path,
     src: &DepSource,
     pinned_rev: Option<&str>,
-) -> Result<Fetched, String> {
+) -> Result<FetchedPkg, String> {
     match src {
         DepSource::Path(p) => {
             let abs = resolve_dep_path(project_dir, p);
-            Ok((read_package_dir(&abs)?, None))
+            let files = read_package_dir(&abs)?;
+            let sig = read_sig_if_present(&abs)?;
+            let sub_deps = read_sub_deps(&abs)?;
+            Ok(FetchedPkg {
+                files,
+                rev: None,
+                sig,
+                sub_deps,
+            })
         }
-        DepSource::Git { url, reference } => {
-            let (files, rev) = fetch_git(url, reference.as_deref(), pinned_rev)?;
-            Ok((files, Some(rev)))
-        }
-        DepSource::Url(u) => Ok((fetch_url(u)?, None)),
+        DepSource::Git { url, reference } => fetch_git(url, reference.as_deref(), pinned_rev),
+        DepSource::Url(u) => fetch_url(u),
     }
 }
 
+struct ResolvedPkg {
+    locked: LockedPackage,
+    files: Vec<(String, String)>,
+    auth: Authority,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_dep_recursive(
+    project_dir: &Path,
+    name: &str,
+    src: &DepSource,
+    expected_pub_key: Option<&str>,
+    direct: bool,
+    visiting: &mut BTreeSet<String>,
+    resolved: &mut BTreeMap<String, ResolvedPkg>,
+) -> Result<(), String> {
+    if !visiting.insert(name.to_string()) {
+        return Err(format!("dependency cycle involving `{name}`"));
+    }
+    let fetched = fetch_source(project_dir, src, None)?;
+    let hash = hash_files(&fetched.files);
+    let verified_sig = verify_sig_against(name, &hash, fetched.sig.as_ref(), expected_pub_key)?;
+
+    if let Some(existing) = resolved.get_mut(name) {
+        if existing.locked.hash != hash {
+            visiting.remove(name);
+            return Err(format!(
+                "dependency conflict for `{name}`: resolved to both {} and {hash}",
+                existing.locked.hash
+            ));
+        }
+        if direct {
+            existing.locked.direct = true;
+        }
+        if let Some(s) = verified_sig {
+            existing.locked.public_key = Some(s.public_key);
+            existing.locked.signature = Some(s.signature);
+        }
+        visiting.remove(name);
+        return Ok(());
+    }
+
+    let auth = derive_authority(&fetched.files);
+    let locked = LockedPackage {
+        name: name.to_string(),
+        source: src.canonical_source(),
+        rev: fetched.rev,
+        hash,
+        files: fetched.files.len(),
+        direct,
+        public_key: verified_sig.as_ref().map(|s| s.public_key.clone()),
+        signature: verified_sig.as_ref().map(|s| s.signature.clone()),
+        effects: auth.effects.clone(),
+        extern_c: auth.extern_c.clone(),
+    };
+    resolved.insert(
+        name.to_string(),
+        ResolvedPkg {
+            locked,
+            files: fetched.files,
+            auth,
+        },
+    );
+
+    for (sub_name, sub_src, sub_pk) in &fetched.sub_deps {
+        resolve_dep_recursive(
+            project_dir,
+            sub_name,
+            sub_src,
+            sub_pk.as_deref(),
+            false,
+            visiting,
+            resolved,
+        )?;
+    }
+
+    visiting.remove(name);
+    Ok(())
+}
+
 /// Adds or updates a dependency (`path`, `git+...`, or `https://...`) in `rift.json`,
-/// copies its `.rift` files into `.rift/store/<sha256>/`, derives its signature authority,
-/// and updates `rift.lock`.
+/// resolves any transitive dependencies, verifies Ed25519 signatures if present or pinned,
+/// copies `.rift` files into `.rift/store/<sha256>/` (and the global cache), and updates `rift.lock`.
 pub fn add(project_dir: &Path, name: &str, source_arg: &str) -> Result<LockedPackage, String> {
-    add_with_rev(project_dir, name, source_arg, None)
+    add_with_options(project_dir, name, source_arg, None, None)
 }
 
 /// Like `add`, with an optional `--rev <commit|tag|branch>` for git dependencies.
@@ -972,18 +1411,48 @@ pub fn add_with_rev(
     source_arg: &str,
     rev: Option<&str>,
 ) -> Result<LockedPackage, String> {
+    add_with_options(project_dir, name, source_arg, rev, None)
+}
+
+/// Like `add_with_rev`, with an optional `--key <hex|pub_file>` Ed25519 signer pin.
+pub fn add_with_options(
+    project_dir: &Path,
+    name: &str,
+    source_arg: &str,
+    rev: Option<&str>,
+    pub_key_arg: Option<&str>,
+) -> Result<LockedPackage, String> {
     let mut m = if project_dir.join(MANIFEST_FILE).exists() {
         read_manifest(project_dir)?
     } else {
         init(project_dir, None)?
     };
     let dep_src = DepSource::parse_arg(source_arg, rev);
-    let (files, resolved_rev) = fetch_source(project_dir, &dep_src, None)?;
-    let hash = hash_files(&files);
-    let auth = derive_authority(&files);
-    write_store_entry(project_dir, &hash, &files)?;
+    let pinned_pk = match pub_key_arg {
+        Some(arg) => Some(resolve_public_key(arg)?),
+        None => m.keys.get(name).cloned(),
+    };
 
-    m.dependencies.insert(name.to_string(), dep_src.clone());
+    let mut visiting = BTreeSet::new();
+    let mut resolved = BTreeMap::new();
+    resolve_dep_recursive(
+        project_dir,
+        name,
+        &dep_src,
+        pinned_pk.as_deref(),
+        true,
+        &mut visiting,
+        &mut resolved,
+    )?;
+
+    for rp in resolved.values() {
+        write_store_entry(project_dir, &rp.locked.hash, &rp.files)?;
+    }
+
+    m.dependencies.insert(name.to_string(), dep_src);
+    if let Some(pk) = pinned_pk {
+        m.keys.insert(name.to_string(), pk);
+    }
     write_manifest(project_dir, &m)?;
 
     let mut lock = if project_dir.join(LOCK_FILE).exists() {
@@ -994,28 +1463,53 @@ pub fn add_with_rev(
             packages: Vec::new(),
         }
     };
-    let entry = LockedPackage {
-        name: name.to_string(),
-        source: dep_src.canonical_source(),
-        rev: resolved_rev,
-        hash,
-        files: files.len(),
-        effects: auth.effects,
-        extern_c: auth.extern_c,
-    };
-    lock.packages.retain(|p| p.name != name);
-    lock.packages.push(entry.clone());
+    for (dep_name, rp) in &resolved {
+        let was_direct = lock
+            .packages
+            .iter()
+            .find(|p| p.name == *dep_name)
+            .is_some_and(|p| p.direct);
+        let mut entry = rp.locked.clone();
+        if was_direct {
+            entry.direct = true;
+        }
+        lock.packages.retain(|p| p.name != *dep_name);
+        lock.packages.push(entry);
+    }
     write_lockfile(project_dir, &lock)?;
-    Ok(entry)
+    Ok(resolved[name].locked.clone())
 }
 
 /// Synchronizes `.rift/store/` with `rift.lock` (or builds `rift.lock` from `rift.json`
-/// if no lockfile exists yet), verifying every pinned content hash.
+/// if no lockfile exists yet), verifying every pinned content hash and Ed25519 signature
+/// and restoring from the shared global cache (`~/.rift/store/`) before hitting network/git.
 pub fn sync(project_dir: &Path) -> Result<Lockfile, String> {
     let lock_path = project_dir.join(LOCK_FILE);
     if lock_path.exists() {
         let lock = read_lockfile(project_dir)?;
+        let manifest_keys = if project_dir.join(MANIFEST_FILE).exists() {
+            read_manifest(project_dir)?.keys
+        } else {
+            BTreeMap::new()
+        };
         for pkg in &lock.packages {
+            // Verify locked Ed25519 signature if recorded or pinned in rift.json.
+            let pinned_pk = manifest_keys
+                .get(&pkg.name)
+                .map(String::as_str)
+                .or(pkg.public_key.as_deref());
+            let locked_sig = match (&pkg.public_key, &pkg.signature) {
+                (Some(pk), Some(sig)) => Some(PackageSignature {
+                    hash: pkg.hash.clone(),
+                    public_key: pk.clone(),
+                    signature: sig.clone(),
+                }),
+                _ => None,
+            };
+            if pinned_pk.is_some() || locked_sig.is_some() {
+                verify_sig_against(&pkg.name, &pkg.hash, locked_sig.as_ref(), pinned_pk)?;
+            }
+
             let hex = hex_of_hash(&pkg.hash)?;
             let store_dir = store_root(project_dir).join(hex);
             if store_dir.exists() {
@@ -1030,38 +1524,44 @@ pub fn sync(project_dir: &Path) -> Result<Lockfile, String> {
                         actual
                     ));
                 }
+            } else if let Some(cached) = read_from_global_store(&pkg.hash) {
+                // Instant offline hit from shared global cache (`~/.rift/store/`).
+                write_store_at(&store_root(project_dir), &pkg.hash, &cached)?;
             } else {
                 let dep_src = DepSource::parse_arg(&pkg.source, None);
-                let (files, _) = fetch_source(project_dir, &dep_src, pkg.rev.as_deref())?;
-                let actual = hash_files(&files);
+                let fetched = fetch_source(project_dir, &dep_src, pkg.rev.as_deref())?;
+                let actual = hash_files(&fetched.files);
                 if actual != pkg.hash {
                     return Err(format!(
                         "source for `{}` at `{}` changed ({actual}) and does not match pinned hash {}; run `rift pkg upgrade {}` to review authority diff",
                         pkg.name, pkg.source, pkg.hash, pkg.name
                     ));
                 }
-                write_store_entry(project_dir, &pkg.hash, &files)?;
+                verify_sig_against(&pkg.name, &actual, fetched.sig.as_ref(), pinned_pk)?;
+                write_store_entry(project_dir, &pkg.hash, &fetched.files)?;
             }
         }
         return Ok(lock);
     }
 
     let manifest = read_manifest(project_dir)?;
-    let mut packages = Vec::new();
+    let mut visiting = BTreeSet::new();
+    let mut resolved = BTreeMap::new();
     for (name, dep_src) in &manifest.dependencies {
-        let (files, resolved_rev) = fetch_source(project_dir, dep_src, None)?;
-        let hash = hash_files(&files);
-        let auth = derive_authority(&files);
-        write_store_entry(project_dir, &hash, &files)?;
-        packages.push(LockedPackage {
-            name: name.clone(),
-            source: dep_src.canonical_source(),
-            rev: resolved_rev,
-            hash,
-            files: files.len(),
-            effects: auth.effects,
-            extern_c: auth.extern_c,
-        });
+        resolve_dep_recursive(
+            project_dir,
+            name,
+            dep_src,
+            manifest.keys.get(name).map(String::as_str),
+            true,
+            &mut visiting,
+            &mut resolved,
+        )?;
+    }
+    let mut packages = Vec::with_capacity(resolved.len());
+    for rp in resolved.into_values() {
+        write_store_entry(project_dir, &rp.locked.hash, &rp.files)?;
+        packages.push(rp.locked);
     }
     let lock = Lockfile {
         version: 1,
@@ -1114,18 +1614,35 @@ pub fn upgrade_with_options(
         }
     };
 
-    let mut entries = Vec::new();
-    let mut staged: Vec<(LockedPackage, Vec<(String, String)>)> = Vec::new();
-    let mut any_blocked = false;
+    if let Some(want) = only_name
+        && !manifest.dependencies.contains_key(want)
+    {
+        return Err(format!("no dependency named `{want}` in `{MANIFEST_FILE}`"));
+    }
 
+    let mut visiting = BTreeSet::new();
+    let mut resolved = BTreeMap::new();
     for (name, dep_src) in &manifest.dependencies {
         if only_name.is_some_and(|want| want != name) {
             continue;
         }
-        let (files, resolved_rev) = fetch_source(project_dir, dep_src, None)?;
-        let new_hash = hash_files(&files);
-        let new_auth = derive_authority(&files);
-        let old = lock.packages.iter().find(|p| p.name == *name);
+        resolve_dep_recursive(
+            project_dir,
+            name,
+            dep_src,
+            manifest.keys.get(name).map(String::as_str),
+            true,
+            &mut visiting,
+            &mut resolved,
+        )?;
+    }
+
+    let mut entries = Vec::new();
+    let mut staged: Vec<(LockedPackage, Vec<(String, String)>)> = Vec::new();
+    let mut any_blocked = false;
+
+    for (name, rp) in resolved {
+        let old = lock.packages.iter().find(|p| p.name == name);
         let (old_hash, old_rev, old_eff, old_ext) = match old {
             Some(o) => (
                 o.hash.clone(),
@@ -1135,8 +1652,8 @@ pub fn upgrade_with_options(
             ),
             None => (String::new(), None, &[][..], &[][..]),
         };
-        let changed = old_hash != new_hash || old_rev != resolved_rev.as_deref();
-        let diff = diff_authority(old_eff, old_ext, &new_auth);
+        let changed = old_hash != rp.locked.hash || old_rev != rp.locked.rev.as_deref();
+        let diff = diff_authority(old_eff, old_ext, &rp.auth);
         let blocked = changed && diff.escalates() && !allow_new_authority;
         if blocked {
             any_blocked = true;
@@ -1144,32 +1661,15 @@ pub fn upgrade_with_options(
         entries.push(UpgradeEntry {
             name: name.clone(),
             old_hash,
-            new_hash: new_hash.clone(),
+            new_hash: rp.locked.hash.clone(),
             changed,
             diff,
             blocked,
-            functions: new_auth.functions,
+            functions: rp.auth.functions,
         });
         if changed && !blocked {
-            staged.push((
-                LockedPackage {
-                    name: name.clone(),
-                    source: dep_src.canonical_source(),
-                    rev: resolved_rev,
-                    hash: new_hash,
-                    files: files.len(),
-                    effects: new_auth.effects,
-                    extern_c: new_auth.extern_c,
-                },
-                files,
-            ));
+            staged.push((rp.locked, rp.files));
         }
-    }
-
-    if let Some(want) = only_name
-        && entries.is_empty()
-    {
-        return Err(format!("no dependency named `{want}` in `{MANIFEST_FILE}`"));
     }
 
     if any_blocked || dry_run {
@@ -1229,17 +1729,21 @@ pub fn list(project_dir: &Path) -> Result<Vec<PackageListing>, String> {
                 rev: p.rev.clone(),
                 hash: Some(p.hash.clone()),
                 files: p.files,
+                direct: p.direct,
+                public_key: p.public_key.clone(),
                 stored,
                 effects: p.effects.clone(),
                 extern_c: p.extern_c.clone(),
             });
         } else if let Some(src) = manifest.as_ref().and_then(|m| m.dependencies.get(&name)) {
             out.push(PackageListing {
-                name,
+                name: name.clone(),
                 source: src.canonical_source(),
                 rev: None,
                 hash: None,
                 files: 0,
+                direct: true,
+                public_key: manifest.as_ref().and_then(|m| m.keys.get(&name).cloned()),
                 stored: false,
                 effects: Vec::new(),
                 extern_c: Vec::new(),
@@ -1249,19 +1753,23 @@ pub fn list(project_dir: &Path) -> Result<Vec<PackageListing>, String> {
     Ok(out)
 }
 
-/// Removes dependency `name` from `rift.json` and `rift.lock`, optionally running [`gc`]
-/// to prune unreferenced `.rift/store/` entries immediately.
+/// Removes dependency `name` from `rift.json` and `rift.lock` (also pruning orphaned
+/// transitive dependencies no longer needed by any remaining direct dependency),
+/// optionally running [`gc`] to prune unreferenced `.rift/store/` entries immediately.
 pub fn remove(project_dir: &Path, name: &str, run_gc: bool) -> Result<RemoveReport, String> {
     let manifest_path = project_dir.join(MANIFEST_FILE);
     let lock_path = project_dir.join(LOCK_FILE);
 
     let mut found = false;
+    let mut remaining_manifest: Option<Manifest> = None;
     if manifest_path.exists() {
         let mut m = read_manifest(project_dir)?;
         if m.dependencies.remove(name).is_some() {
+            m.keys.remove(name);
             found = true;
             write_manifest(project_dir, &m)?;
         }
+        remaining_manifest = Some(m);
     }
 
     let mut removed_hash = None;
@@ -1270,6 +1778,33 @@ pub fn remove(project_dir: &Path, name: &str, run_gc: bool) -> Result<RemoveRepo
         if let Some(pos) = lock.packages.iter().position(|p| p.name == name) {
             removed_hash = Some(lock.packages.remove(pos).hash);
             found = true;
+        }
+        // Re-resolve remaining direct dependencies to prune any orphaned transitive deps.
+        if let Some(m) = &remaining_manifest {
+            let mut visiting = BTreeSet::new();
+            let mut resolved = BTreeMap::new();
+            let mut resolved_ok = true;
+            for (dname, dsrc) in &m.dependencies {
+                if resolve_dep_recursive(
+                    project_dir,
+                    dname,
+                    dsrc,
+                    m.keys.get(dname).map(String::as_str),
+                    true,
+                    &mut visiting,
+                    &mut resolved,
+                )
+                .is_err()
+                {
+                    resolved_ok = false;
+                    break;
+                }
+            }
+            if resolved_ok {
+                lock.packages.retain(|p| resolved.contains_key(&p.name));
+            }
+        }
+        if found {
             write_lockfile(project_dir, &lock)?;
         }
     }
