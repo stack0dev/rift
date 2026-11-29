@@ -647,18 +647,27 @@ pub fn compile_c_freestanding(c_source: &str, out_obj: &Path) -> Result<(), Stri
     ));
     std::fs::write(&tmp_c, c_source)
         .map_err(|e| format!("cannot write {}: {e}", tmp_c.display()))?;
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-    let output = Command::new(&cc)
-        .arg("-std=c11")
-        .arg("-O3")
-        .arg("-ffreestanding")
-        .arg("-Wall")
-        .arg("-Wextra")
-        .arg("-c")
-        .arg(&tmp_c)
-        .arg("-o")
-        .arg(out_obj)
-        .output();
+    let cc = crate::aot_c::pick_c_compiler();
+    let mut cmd = Command::new(&cc);
+    if crate::aot_c::is_msvc_cl(&cc) {
+        cmd.arg("/nologo")
+            .arg("/O2")
+            .arg("/std:c11")
+            .arg("/c")
+            .arg(&tmp_c)
+            .arg(format!("/Fo:{}", out_obj.display()));
+    } else {
+        cmd.arg("-std=c11")
+            .arg("-O3")
+            .arg("-ffreestanding")
+            .arg("-Wall")
+            .arg("-Wextra")
+            .arg("-c")
+            .arg(&tmp_c)
+            .arg("-o")
+            .arg(out_obj);
+    }
+    let output = cmd.output();
     let _ = std::fs::remove_file(&tmp_c);
     let output = output.map_err(|e| format!("cannot run C compiler `{cc}`: {e}"))?;
     if !output.status.success() {

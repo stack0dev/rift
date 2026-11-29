@@ -4090,7 +4090,45 @@ fn emit_extern(
     Ok(())
 }
 
-/// Compiles generated C99 source to a native executable at `out_path` via `cc -O3`.
+/// Picks a C compiler binary: `$CC` if set, otherwise `cc` on Unix or the first available
+/// of `clang`, `gcc`, `cc`, `cl` on Windows.
+pub(crate) fn pick_c_compiler() -> String {
+    if let Ok(cc) = std::env::var("CC")
+        && !cc.trim().is_empty()
+    {
+        return cc;
+    }
+    #[cfg(windows)]
+    {
+        for cand in ["clang", "gcc", "cc", "cl"] {
+            if Command::new(cand)
+                .arg(if cand == "cl" { "/?" } else { "--version" })
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok()
+            {
+                return cand.to_string();
+            }
+        }
+        "clang".to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        "cc".to_string()
+    }
+}
+
+pub(crate) fn is_msvc_cl(cc: &str) -> bool {
+    let lower = Path::new(cc)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(cc)
+        .to_ascii_lowercase();
+    lower == "cl" || lower == "cl.exe"
+}
+
+/// Compiles generated C99 source to a native executable at `out_path` via the host C compiler.
 pub fn compile_c(c_source: &str, libs: &[String], out_path: &Path) -> Result<(), String> {
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
@@ -4105,35 +4143,54 @@ pub fn compile_c(c_source: &str, libs: &[String], out_path: &Path) -> Result<(),
     std::fs::write(&tmp_c, c_source)
         .map_err(|e| format!("cannot write temporary C source {}: {e}", tmp_c.display()))?;
 
-    let mut cmd = Command::new("cc");
-    cmd.arg("-O3")
-        .arg("-std=c99")
-        .arg("-Wno-unused-variable")
-        .arg("-Wno-unused-label")
-        .arg(&tmp_c)
-        .arg("-o")
-        .arg(out_path)
-        .arg("-lm");
-    for lib in libs {
-        if lib.contains('/')
-            || lib.ends_with(".dylib")
-            || lib.ends_with(".so")
-            || lib.ends_with(".a")
-        {
+    let cc = pick_c_compiler();
+    let mut cmd = Command::new(&cc);
+    if is_msvc_cl(&cc) {
+        cmd.arg("/nologo")
+            .arg("/O2")
+            .arg("/std:c11")
+            .arg(&tmp_c)
+            .arg(format!("/Fe:{}", out_path.display()));
+        for lib in libs {
             cmd.arg(lib);
-        } else {
-            let stripped = lib.strip_prefix("lib").unwrap_or(lib);
-            cmd.arg(format!("-l{stripped}"));
+        }
+    } else {
+        cmd.arg("-O3")
+            .arg("-std=c99")
+            .arg("-Wno-unused-variable")
+            .arg("-Wno-unused-label")
+            .arg(&tmp_c)
+            .arg("-o")
+            .arg(out_path);
+        #[cfg(not(windows))]
+        cmd.arg("-lm");
+        for lib in libs {
+            if lib.contains('/')
+                || lib.contains('\\')
+                || lib.ends_with(".dylib")
+                || lib.ends_with(".so")
+                || lib.ends_with(".a")
+                || lib.ends_with(".lib")
+                || lib.ends_with(".dll")
+            {
+                cmd.arg(lib);
+            } else {
+                let stripped = lib.strip_prefix("lib").unwrap_or(lib);
+                cmd.arg(format!("-l{stripped}"));
+            }
         }
     }
     let output = cmd.output().map_err(|e| {
         let _ = std::fs::remove_file(&tmp_c);
-        format!("cannot invoke `cc`: {e}")
+        format!("cannot invoke C compiler `{cc}`: {e}")
     })?;
     let _ = std::fs::remove_file(&tmp_c);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("`cc` failed to compile generated C:\n{stderr}"));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        return Err(format!(
+            "`{cc}` failed to compile generated C:\n{stderr}{stdout}"
+        ));
     }
     Ok(())
 }

@@ -3,19 +3,21 @@
 Compact reference for Rift (`rift guide` prints the full reference).
 
 ## Commands
-- `rift check [PATH]` / `rift check --json [PATH]` — check types, effects, examples, laws, and stops.
+- `rift check [PATH]` / `rift check --json [PATH]` / `rift check --policy [DIR]` — check types, effects, examples, laws, stops, and `.rift/policy.json` CI gates.
+- `rift policy init|show [DIR]` — create or inspect `.rift/policy.json` (`lock_laws`, `block_failed_laws`, `block_unproved_laws`, `block_open_stops`).
 - `rift stops [PATH]` / `rift stops --format json [PATH]` — list potential runtime trap sites (`proved`, `open` with missing condition, `fails`).
 - `rift run [PATH] [--entry module.fn] [--record FILE] [--replay FILE] [-- ARG...]` — check and run.
-- `rift build [PATH] -o FILE [--entry module.fn] [--deny-open] [--aot-c] [--emit-c FILE]` — build a standalone native binary (default: full runtime; `--aot-c`: TIR → C99 via `cc -O3`).
-- `rift pkg <init|add|sync|audit|upgrade|gc>` — content-addressed packages (`rift.json`/`rift.lock`, SHA-256 store, signature-derived authority diffs on upgrade).
+- `rift build [PATH] -o FILE [--entry module.fn] [--deny-open] [--aot-c] [--emit-c FILE] [--freestanding] [--wasm] [--js]` — build standalone native binary (default bundle or `--aot-c` C99), zero-libc freestanding C11 (`--freestanding` for `profile system`), or pure-Rust WebAssembly + WASI (`--wasm`, plus `--js` for typed `.mjs`/`.d.ts`).
+- `rift pkg <init|add|remove|list|sync|audit|upgrade|update|gc|keygen|sign|verify>` — content-addressed packages (`rift.json`/`rift.lock`/`rift.sig`, SHA-256 + shared `~/.rift/store`, transitive deps, Ed25519 signing, authority diffs on upgrade).
 - `rift trace [PATH] --replay FILE [--format json|text] [--task ID] [--fn NAME] [--effect NAME] [--limit N]` — inspect recorded events.
 - `rift fix [DIR] [--dry-run] [--json]` — apply unambiguous compiler repairs.
 - `rift fmt [PATH]` — format `.rift` files.
 - `rift guide` — print the full language reference.
 
-## Files, Modules, and Layout
-- File starts with `module <lower_snake>`, optional `proved` line, then `import <module>` lines.
-- Every top-level definition (`type`, `function`, `law`) MUST start at column 0. Indent everything inside.
+## Files, Modules, Profiles, and Layout
+- File starts with `module <lower_snake>`, optional `proved` and/or `profile system` (`profile app` default) lines in either order, then `import <module>` lines.
+- `profile system` has no GC/runtime heap (`SYS001` forbids `Text`/`List`/`Map`/`Task`/`Channel`/sockets/closures; `SYS002` enforces one-way `app` -> `system` calls; `SYS003` forbids `spawn`/`select`/effects other than `ffi`). `repr(C) record { ... }` enforces exact C99/LP64 struct layout (`SYS004`) and compiles via `--freestanding` with `_Static_assert` verification.
+- Every top-level definition (`type`, `function`, `law`, `extern "C"`) MUST start at column 0. Indent everything inside.
 - Qualified cross-module access: `other.item` (must `import other` first). `prelude` is always imported.
 - Multiline binary expressions: put the operator at the END of the line (`a +\n  b`), never at the start.
 
@@ -99,8 +101,12 @@ example add(2, 3) == 5
   Literals `b"abc"`, `b'a'`. `bytes_empty() -> Bytes`, `bytes_length(b: Bytes) -> I64`, `bytes_push(b: Bytes, byte: U8) -> Bytes`, `bytes_concat(a: Bytes, b: Bytes) -> Bytes`, `bytes_slice(b: Bytes, start: I64, end: I64) -> Bytes`, `bytes_set(b: Bytes, index: I64, byte: U8) -> Bytes`, `bytes_find(b: Bytes, part: Bytes, from: I64) -> Option<I64>`, `bytes_find_byte(b: Bytes, byte: U8, from: I64) -> Option<I64>`, `bytes_starts_with`/`bytes_ends_with`, `bytes_split(b: Bytes, sep: Bytes) -> List<Bytes>`, `bytes_trim`/`bytes_trim_set`, `bytes_lower_ascii`/`bytes_upper_ascii`/`bytes_equal_ignore_ascii_case`, `int_of_bytes(b: Bytes) -> Option<I64>`, `percent_decode`/`percent_encode`, `bytes_of_text(t: Text) -> Bytes`, `text_of_bytes(b: Bytes) -> Option<Text>`, `text_of_bytes_lossy(b: Bytes) -> Text`, `bytes_of_hex`/`hex_of_bytes`, `bytes_u16_le/be(b, at) -> I64`, `bytes_u32_le/be(b, at) -> U32`, `bytes_u64_le/be(b, at) -> U64`, `bytes_push_u16/u32/u64_le/be`.
 - **JSON:**
   `type Json = union { Null, Bool(Bool), Int(I64), Float(F64), Text(Text), Array(List<Json>), Object(Map<Text, Json>) }`. `json_parse(text: Text) -> Result<Json, Text>`, `json_text(value: Json) -> Text`.
-- **Network (`{net}` / `{net, clock}`):**
-  `net_listen`, `net_listener_address`, `net_accept`, `net_connect`, `net_read`, `net_write`, `net_peer_address`, `net_close`, `net_close_listener`, `net_close_write`, `net_read_within`, `net_accept_within`, `net_connect_within`, `net_write_within`.
+- **Network (`{net}` / `{net, clock}` / `{net, fs}`):**
+  TCP: `net_listen`, `net_listener_address`, `net_accept`, `net_connect`, `net_read`, `net_write`, `net_peer_address`, `net_close`, `net_close_listener`, `net_close_write`, `net_read_within`, `net_accept_within`, `net_connect_within`, `net_write_within`.
+  UDP: `udp_bind`, `udp_address`, `udp_send`, `udp_recv`, `udp_recv_within`, `udp_close` (`type Datagram = record { data: Bytes, from: Text }`).
+  TLS: `tls_connect`, `tls_connect_within`, `tls_connect_with_ca`, `tls_accept`, `tls_accept_within` (returns `Conn`, works with `net_*`).
+- **C FFI memory (`{ffi}`):**
+  `c_alloc`, `c_free`, `c_read_u64`, `c_write_u64`, `c_read_bytes`, `c_write_bytes`, `c_read_text`.
 
 ## Common Gotchas
 - Always write explicit type parameters on generic functions (`list_length<I64>(xs)`, NOT `list_length(xs)`).

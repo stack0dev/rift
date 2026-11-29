@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Format & Docs Parity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
+  macos:
+    name: macOS ARM64 (typed JIT, tir, off, audit, fault)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+      - name: Fast verification suite (typed JIT)
+        run: sh scripts/verify.sh --fast
+      - name: Secondary modes (tir, off, audit-proofs)
+        run: |
+          RIFT_NATIVE=tir cargo test --release --test system --test build --test net_udp_tls --test pkg --test policy --test run
+          RIFT_NATIVE=off cargo test --release --test system --test build --test net_udp_tls --test pkg --test policy --test run
+          RIFT_AUDIT_PROOFS=1 cargo test --release --test system --test run
+      - name: Fault-injection tests
+        run: sh tests/fault/run.sh
+
+  linux:
+    name: Linux (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64
+            runner: ubuntu-latest
+          - name: aarch64 (native JIT)
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --release --all-targets -- -D warnings
+      - name: Unit & core integration tests
+        run: |
+          cargo test --release --lib
+          cargo test --release --test guide --test check --test run --test build --test system --test pkg --test policy --test net_udp_tls --test ffi --test project --test versions --test wal --test trace
+
+  windows:
+    name: Windows x86_64 (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (lib & bin)
+        run: cargo clippy --release --bins --lib -- -D warnings
+      - name: Build release binary
+        run: cargo build --release
+      - name: Unit & core cross-platform tests
+        run: |
+          cargo test --release --lib
+          cargo test --release --test guide --test check --test run --test system --test policy --test pkg --test wal --test versions --test try_operator --test value_blocks
+        env:
+          CC: clang
