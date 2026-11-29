@@ -51,6 +51,7 @@ pub mod tasks;
 pub mod text;
 pub mod thin;
 pub mod tir;
+pub mod tls;
 pub mod tools;
 pub mod value;
 pub mod vm;

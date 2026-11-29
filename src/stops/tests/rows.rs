@@ -27,6 +27,14 @@ const NOT_CALLED: &[(&str, &str)] = &[
         "net_read_within",
         "it needs a connection; the replay test below runs its check",
     ),
+    (
+        "udp_recv",
+        "it needs a UDP socket; the replay test below runs its check",
+    ),
+    (
+        "udp_recv_within",
+        "it needs a UDP socket; the replay test below runs its check",
+    ),
 ];
 
 /// The arguments tried for a parameter of type `t`, as source.
@@ -607,6 +615,18 @@ fn a_replay_stops_on_a_bad_argument_of_every_function_with_effects_that_has_a_ch
             "match net_connect(\"x\") {\nOk(c) => {\nconst _ = net_read_within(c, k(0), k(5))\n}\nErr(e) => {\nprint(e)\n}\n}",
             "{\"effect\":\"net_connect\",\"args\":[\"x\"],\"result\":{\"tag\":0,\"values\":[{\"conn\":\"#1\"}]}}\n{\"effect\":\"net_read_within\",\"args\":[{\"conn\":\"#1\"},0,5],\"result\":{\"tag\":0,\"values\":[{\"bytes\":\"ab\"}]}}",
             "`net_read_within` needs a `max` of at least 1, but got 0",
+        ),
+        (
+            "udp_recv",
+            "match udp_bind(\"x\") {\nOk(s) => {\nconst _ = udp_recv(s, k(0))\n}\nErr(e) => {\nprint(e)\n}\n}",
+            "{\"effect\":\"udp_bind\",\"args\":[\"x\"],\"result\":{\"tag\":0,\"values\":[{\"udp\":\"#1\"}]}}\n{\"effect\":\"udp_recv\",\"args\":[{\"udp\":\"#1\"},0],\"result\":{\"tag\":0,\"values\":[{\"record\":[{\"bytes\":\"ab\"},\"127.0.0.1:9\"]}]}}",
+            "`udp_recv` needs a `max` of at least 1, but got 0",
+        ),
+        (
+            "udp_recv_within",
+            "match udp_bind(\"x\") {\nOk(s) => {\nconst _ = udp_recv_within(s, k(0), k(5))\n}\nErr(e) => {\nprint(e)\n}\n}",
+            "{\"effect\":\"udp_bind\",\"args\":[\"x\"],\"result\":{\"tag\":0,\"values\":[{\"udp\":\"#1\"}]}}\n{\"effect\":\"udp_recv_within\",\"args\":[{\"udp\":\"#1\"},0,5],\"result\":{\"tag\":0,\"values\":[{\"record\":[{\"bytes\":\"ab\"},\"127.0.0.1:9\"]}]}}",
+            "`udp_recv_within` needs a `max` of at least 1, but got 0",
         ),
     ];
     let base = Workspace::build(Vec::new(), 1).0;

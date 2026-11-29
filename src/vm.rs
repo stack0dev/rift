@@ -1143,6 +1143,17 @@ pub(crate) const BUILTINS: &[Row] = {
         host("net_accept_within", &[T, I], VALUE),
         host("net_connect_within", &[T, I], VALUE),
         host("net_write_within", &[T, T, I], VALUE),
+        host("udp_bind", &[T], VALUE),
+        host("udp_address", &[T], VALUE),
+        host("udp_send", &[T, T, T], VALUE),
+        host("udp_recv", &[T, I], VALUE),
+        host("udp_recv_within", &[T, I, I], VALUE),
+        host("udp_close", &[T], UNIT),
+        host("tls_connect", &[T, T], VALUE),
+        host("tls_connect_within", &[T, T, I], VALUE),
+        host("tls_connect_with_ca", &[T, T, T], VALUE),
+        host("tls_accept", &[T, T, T], VALUE),
+        host("tls_accept_within", &[T, T, T, I], VALUE),
         host("c_alloc", &[I], tir::Kind::Int(U64)),
         host("c_free", &[I], UNIT),
         host("c_read_u64", &[I, I], tir::Kind::Int(U64)),
@@ -2609,6 +2620,9 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
         (Ty::Conn, Value::Handle(h)) => h
             .get::<crate::net::Socket>()
             .is_some_and(|s| s.kind() == crate::net::Kind::Conn),
+        (Ty::UdpSocket, Value::Handle(h)) => h
+            .get::<crate::net::Socket>()
+            .is_some_and(|s| s.kind() == crate::net::Kind::Udp),
         (Ty::List(t), Value::List(items)) => items.iter().all(|v| has_type(ws, &v, t, depth + 1)),
         (Ty::Map(k, t), Value::Map(m)) => m
             .iter()

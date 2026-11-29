@@ -1,0 +1,404 @@
+//! UDP (`udp_*`) and TLS (`tls_*`) networking tests across `typed`, `tir`, and `off`,
+//! including deadlines, certificate/hostname verification, and deterministic record/replay.
+
+mod common;
+
+use common::TestDir;
+use rift::host::{LiveHost, ReplayHost, read_trace, write_trace};
+use rift::store::Workspace;
+use rift::vm::{self, Limits, Native};
+use std::process::Command;
+use std::sync::RwLock;
+
+/// Live socket tests hold a read lock; replay tests checking process-wide `net::opened()`
+/// hold a write lock so concurrent tests don't skew the counter.
+static SOCKET_COUNTER_LOCK: RwLock<()> = RwLock::new(());
+
+fn run_rift(src: &str, native: Native, record: bool) -> (String, Option<String>) {
+    let _guard = SOCKET_COUNTER_LOCK.read().unwrap();
+    let (ws, _) = Workspace::build(vec![("main.rift".into(), src.into())], 2);
+    let diags: Vec<_> = ws
+        .diagnostics()
+        .into_iter()
+        .filter(|d| d.at.file != rift::store::PRELUDE_PATH && rift::diag::is_error(d.code))
+        .collect();
+    assert!(diags.is_empty(), "unexpected diagnostics: {diags:#?}");
+    let entry = vm::find_entry(&ws, None).unwrap();
+    let limits = Limits {
+        max_steps: None,
+        native,
+        tasks: 4,
+    };
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, record);
+    let res = vm::run(&ws, entry, Vec::new(), &mut host, limits);
+    let recorded = host.recorded.take().map(|entries| {
+        let trace = rift::host::Trace {
+            entry: ws.qualified_name(entry),
+            program: rift::store::hash_program([("main.rift", src)]),
+            entries,
+            returned: res.as_ref().ok().map(rift::host::Returned::of_value),
+            waiting: false,
+        };
+        write_trace(&trace)
+    });
+    let val = res.unwrap_or_else(|t| panic!("trap in {native:?}: {}", t.message));
+    assert!(
+        !matches!(val, rift::value::Value::Variant(1, _)),
+        "entry returned Err in {native:?}: {val:?}\nstdout: {}",
+        String::from_utf8_lossy(&out)
+    );
+    (String::from_utf8(out).unwrap(), recorded)
+}
+
+fn replay_rift(src: &str, trace_text: &str, native: Native) -> String {
+    let (ws, _) = Workspace::build(vec![("main.rift".into(), src.into())], 2);
+    let entry = vm::find_entry(&ws, None).unwrap();
+    let trace = read_trace(trace_text).unwrap();
+    let limits = Limits {
+        max_steps: None,
+        native,
+        tasks: 1,
+    };
+    let mut out = Vec::new();
+    let mut host = ReplayHost::new(&mut out, trace);
+    let res = vm::run(&ws, entry, Vec::new(), &mut host, limits);
+    res.unwrap_or_else(|t| panic!("replay trap in {native:?}: {}", t.message));
+    String::from_utf8(out).unwrap()
+}
+
+const UDP_ECHO_PROGRAM: &str = r#"module app
+
+function server(addr_ch: Channel<Text>) -> Result<Unit, Text>
+effects { net, clock }
+{
+  const sock = udp_bind("127.0.0.1:0")?
+  const local = udp_address(sock)
+  send<Text>(addr_ch, local)
+  var i = 0
+  while i < 3 {
+    const pkt = udp_recv(sock, 1024)?
+    const payload = text_of_bytes_lossy(pkt.data)
+    const reply = bytes_of_text("echo:" + payload)
+    const _ = udp_send(sock, pkt.from, reply)?
+    i = i + 1
+  }
+  match udp_recv_within(sock, 1024, 20) {
+    Ok(_) => return Err("expected timeout")
+    Err(e) => {
+      if e != timed_out() {
+        return Err("unexpected error: " + e)
+      }
+    }
+  }
+  udp_close(sock)
+  if udp_address(sock) != "" {
+    return Err("expected empty address after close")
+  }
+  match udp_recv(sock, 64) {
+    Ok(_) => return Err("expected closed error")
+    Err(_) => {}
+  }
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { net, clock, io }
+{
+  const ch = channel<Text>(1)
+  const srv = spawn server(ch)
+  var addr = ""
+  match receive<Text>(ch) {
+    Some(a) => addr = a
+    None => return Err("addr channel closed")
+  }
+  const cli = udp_bind("127.0.0.1:0")?
+  const msgs = ["alpha", "beta", "gamma"]
+  for msg in msgs {
+    const sent = udp_send(cli, addr, bytes_of_text(msg))?
+    if sent != text_length(msg) {
+      return Err("short udp send")
+    }
+    const resp = udp_recv_within(cli, 1024, 2000)?
+    const text = text_of_bytes_lossy(resp.data)
+    print(text)
+  }
+  udp_close(cli)
+  const res = wait<Result<Unit, Text>>(srv)
+  return res
+}
+"#;
+
+#[test]
+fn udp_echo_timeout_and_close_across_all_modes() {
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let (out, _) = run_rift(UDP_ECHO_PROGRAM, mode, false);
+        assert_eq!(out, "echo:alpha\necho:beta\necho:gamma\n", "mode={mode:?}");
+    }
+}
+
+#[test]
+fn udp_record_and_replay_opens_no_sockets() {
+    let (live_out, trace) = run_rift(UDP_ECHO_PROGRAM, Native::Typed, true);
+    let trace = trace.expect("recorded trace");
+    assert_eq!(live_out, "echo:alpha\necho:beta\necho:gamma\n");
+
+    let _exclusive = SOCKET_COUNTER_LOCK.write().unwrap();
+    let before = rift::net::opened();
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let replay_out = replay_rift(UDP_ECHO_PROGRAM, &trace, mode);
+        assert_eq!(replay_out, live_out, "replay mode={mode:?}");
+    }
+    assert_eq!(
+        rift::net::opened(),
+        before,
+        "replaying UDP trace must not open OS sockets"
+    );
+}
+
+#[test]
+fn udp_recv_rejects_non_positive_max() {
+    let _guard = SOCKET_COUNTER_LOCK.read().unwrap();
+    let src = r#"module app
+
+function main() -> Result<Unit, Text>
+effects { net }
+{
+  const s = udp_bind("127.0.0.1:0")?
+  const _ = udp_recv(s, 0)?
+  return Ok(())
+}
+"#;
+    let (ws, _) = Workspace::build(vec![("main.rift".into(), src.into())], 2);
+    let entry = vm::find_entry(&ws, None).unwrap();
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, false);
+    let trap = vm::run(
+        &ws,
+        entry,
+        Vec::new(),
+        &mut host,
+        Limits {
+            max_steps: None,
+            native: Native::Typed,
+            tasks: 1,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        trap.message
+            .contains("`udp_recv` needs a `max` of at least 1, but got 0"),
+        "unexpected trap: {}",
+        trap.message
+    );
+}
+
+fn generate_test_cert(dir: &TestDir) -> Option<(String, String)> {
+    let cert = dir.join("cert.pem");
+    let key = dir.join("key.pem");
+    let status = Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            key.to_str().unwrap(),
+            "-out",
+            cert.to_str().unwrap(),
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        ])
+        .output();
+    match status {
+        Ok(out) if out.status.success() => Some((
+            cert.to_string_lossy().into_owned(),
+            key.to_string_lossy().into_owned(),
+        )),
+        Ok(out) => {
+            eprintln!(
+                "skipping TLS test: openssl req failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            None
+        }
+        Err(e) => {
+            eprintln!("skipping TLS test: openssl CLI not available: {e}");
+            None
+        }
+    }
+}
+
+fn escape_rift_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn tls_program(cert: &str, key: &str) -> String {
+    let cert = escape_rift_str(cert);
+    let key = escape_rift_str(key);
+    format!(
+        r#"module app
+
+function read_all(c: Conn) -> Result<Bytes, Text>
+effects {{ net }}
+{{
+  var acc = bytes_empty()
+  var going = true
+  while going {{
+    const chunk = net_read(c, 16384)?
+    if bytes_length(chunk) == 0 {{
+      going = false
+    }} else {{
+      acc = bytes_concat(acc, chunk)
+    }}
+  }}
+  return Ok(acc)
+}}
+
+function serve_one(l: Listener, cert: Text, key: Text) -> Result<Unit, Text>
+effects {{ net, fs }}
+{{
+  const c = tls_accept(l, cert, key)?
+  const data = read_all(c)?
+  net_write(c, bytes_of_text("TLS:"))?
+  net_write(c, data)?
+  net_close_write(c)
+  net_close(c)
+  return Ok(())
+}}
+
+function server_task(addr_ch: Channel<Text>, cert: Text, key: Text) -> Result<Unit, Text>
+effects {{ net, fs, clock }}
+{{
+  const l = net_listen("127.0.0.1:0")?
+  send<Text>(addr_ch, net_listener_address(l))
+  // 1. DNS SAN ("localhost") large multi-chunk round-trip
+  serve_one(l, cert, key)?
+  // 2. IP SAN ("127.0.0.1") round-trip
+  serve_one(l, cert, key)?
+  // 3. Rejected client (wrong hostname) - server handshake fails cleanly
+  match tls_accept_within(l, cert, key, 2000) {{
+    Ok(c) => net_close(c)
+    Err(_) => {{}}
+  }}
+  // 4. Timeout when no client connects
+  match tls_accept_within(l, cert, key, 20) {{
+    Ok(c) => {{
+      net_close(c)
+      return Err("expected tls_accept_within timeout")
+    }}
+    Err(e) => {{
+      if e != timed_out() {{
+        return Err("unexpected accept error: " + e)
+      }}
+    }}
+  }}
+  net_close_listener(l)
+  return Ok(())
+}}
+
+function repeat_chunk(unit_text: Text, n: I64) -> Text {{
+  var out = ""
+  var i = 0
+  while i < n {{
+    out = out + unit_text
+    i = i + 1
+  }}
+  return out
+}}
+
+function main() -> Result<Unit, Text>
+effects {{ net, fs, clock, io }}
+{{
+  const cert = "{cert}"
+  const key = "{key}"
+  const ch = channel<Text>(1)
+  const srv = spawn server_task(ch, cert, key)
+  var addr = ""
+  match receive<Text>(ch) {{
+    Some(a) => addr = a
+    None => return Err("addr channel closed")
+  }}
+
+  // 1. Connect via DNS hostname "localhost" and send > 80 KB payload.
+  const payload = repeat_chunk("0123456789abcdef", 5120)
+  const c1 = tls_connect_with_ca(addr, "localhost", cert)?
+  if net_peer_address(c1) == "" {{
+    return Err("expected peer address on TLS conn")
+  }}
+  net_write(c1, bytes_of_text(payload))?
+  net_close_write(c1)
+  const echo1 = text_of_bytes_lossy(read_all(c1)?)
+  net_close(c1)
+  if echo1 != "TLS:" + payload {{
+    return Err("large TLS echo mismatch: len=" + text_of_int(text_length(echo1)))
+  }}
+  print("large:" + text_of_int(text_length(echo1)))
+
+  // 2. Connect via IP SAN "127.0.0.1".
+  const c2 = tls_connect_with_ca(addr, "127.0.0.1", cert)?
+  net_write(c2, bytes_of_text("ping-ip"))?
+  net_close_write(c2)
+  const echo2 = text_of_bytes_lossy(read_all(c2)?)
+  net_close(c2)
+  print("ip:" + echo2)
+
+  // 3. Hostname mismatch must be rejected by certificate verification.
+  match tls_connect_with_ca(addr, "wrong.example", cert) {{
+    Ok(bad) => {{
+      net_close(bad)
+      return Err("expected hostname mismatch to fail")
+    }}
+    Err(_) => print("mismatch:rejected")
+  }}
+
+  const res = wait<Result<Unit, Text>>(srv)
+  return res
+}}
+"#
+    )
+}
+
+#[test]
+fn tls_loopback_echo_large_transfer_and_hostname_verification() {
+    let dir = TestDir::new("tls-loopback");
+    let Some((cert, key)) = generate_test_cert(&dir) else {
+        return;
+    };
+    let src = tls_program(&cert, &key);
+    let expected = "large:81924\nip:TLS:ping-ip\nmismatch:rejected\n";
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let (out, _) = run_rift(&src, mode, false);
+        assert_eq!(out, expected, "mode={mode:?}");
+    }
+}
+
+#[test]
+fn tls_record_and_replay_opens_no_sockets() {
+    let dir = TestDir::new("tls-replay");
+    let Some((cert, key)) = generate_test_cert(&dir) else {
+        return;
+    };
+    let src = tls_program(&cert, &key);
+    let expected = "large:81924\nip:TLS:ping-ip\nmismatch:rejected\n";
+    let (live_out, trace) = run_rift(&src, Native::Typed, true);
+    let trace = trace.expect("recorded trace");
+    assert_eq!(live_out, expected);
+
+    let _exclusive = SOCKET_COUNTER_LOCK.write().unwrap();
+    let before = rift::net::opened();
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let replay_out = replay_rift(&src, &trace, mode);
+        assert_eq!(replay_out, expected, "replay mode={mode:?}");
+    }
+    assert_eq!(
+        rift::net::opened(),
+        before,
+        "replaying TLS trace must not open OS sockets"
+    );
+}

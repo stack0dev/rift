@@ -2426,16 +2426,16 @@ impl Workspace {
                     _ => out.push('?'),
                 }
             }
-            Ty::Channel(_) | Ty::Listener | Ty::Conn => match v {
+            Ty::Channel(_) | Ty::Listener | Ty::Conn | Ty::UdpSocket => match v {
                 Value::Handle(h) => match h.view() {
                     crate::handle::View::Channel(c) => {
                         let _ = write!(out, "Channel {}", c.id());
                     }
                     crate::handle::View::Socket(s) => {
-                        let kind = if matches!(t, Ty::Listener) {
-                            "Listener"
-                        } else {
-                            "Conn"
+                        let kind = match t {
+                            Ty::Listener => "Listener",
+                            Ty::UdpSocket => "UdpSocket",
+                            _ => "Conn",
                         };
                         let _ = write!(out, "{kind} {}", s.id());
                     }
@@ -2469,6 +2469,7 @@ impl Workspace {
             Ty::Channel(x) => format!("Channel<{}>", list(&[x])),
             Ty::Listener => "Listener".into(),
             Ty::Conn => "Conn".into(),
+            Ty::UdpSocket => "UdpSocket".into(),
             Ty::Result(a, b) => format!("Result<{}>", list(&[a, b])),
             Ty::Map(k, v) => format!("Map<{}>", list(&[k, v])),
             Ty::Named(id, args) => {
@@ -3233,7 +3234,7 @@ fn rank_type(t: &mut Ty, ranks: &Ranks) {
             rank_type(&mut f.ret, ranks);
         }
         Ty::Unit | Ty::Bool | Ty::Text | Ty::Bytes | Ty::F64 | Ty::Int(_) => {}
-        Ty::Listener | Ty::Conn | Ty::Param(_) | Ty::Error => {}
+        Ty::Listener | Ty::Conn | Ty::UdpSocket | Ty::Param(_) | Ty::Error => {}
     }
 }
 

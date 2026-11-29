@@ -941,7 +941,7 @@ fn bad_limit(limit: i64) -> String {
 fn refused_arguments(name: &str, args: &[Value]) -> Option<String> {
     match name {
         "random_below" => Some(args[0].as_int()).filter(|&l| l <= 0).map(bad_limit),
-        "net_read" | "net_read_within" => Some(args[1].as_int())
+        "net_read" | "net_read_within" | "udp_recv" | "udp_recv_within" => Some(args[1].as_int())
             .filter(|&max| max < 1)
             .map(|max| net::bad_max(name, max)),
         _ => None,
@@ -1812,9 +1812,10 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
                 Value::F64(f.parse().map_err(|_| format!("bad F64 `{f}`"))?)
             }
             [(k, Json::Str(t))] if k == "bytes" => Value::Bytes(text_bytes(t)?),
-            [(k, Json::Str(id))] if k == "listener" || k == "conn" => {
+            [(k, Json::Str(id))] if k == "listener" || k == "conn" || k == "udp" => {
                 let kind = match k.as_str() {
                     "listener" => net::Kind::Listener,
+                    "udp" => net::Kind::Udp,
                     _ => net::Kind::Conn,
                 };
                 let id =

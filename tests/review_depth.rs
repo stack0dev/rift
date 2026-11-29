@@ -38,6 +38,7 @@ fn depth(t: &Ty) -> usize {
         | Ty::Int(_)
         | Ty::Listener
         | Ty::Conn
+        | Ty::UdpSocket
         | Ty::Param(_)
         | Ty::Error => 0,
     }

@@ -281,6 +281,8 @@ pub(crate) fn rows() -> Vec<Row> {
         // The time limit of a call (`ms`) has no check: 0 or less does not wait, and a
         // time too far for the clock is no limit.
         row("net_read_within", &[within(1, 1, i64::MAX)], Top),
+        row("udp_recv", &[within(1, 1, i64::MAX)], Top),
+        row("udp_recv_within", &[within(1, 1, i64::MAX)], Top),
         // Integers.
         row("int_min", &[], Gives::Min),
         row("int_max", &[], Gives::Max),
@@ -512,6 +514,15 @@ pub(crate) const NO_ROW: &[&str] = &[
     "net_accept_within",
     "net_connect_within",
     "net_write_within",
+    "udp_bind",
+    "udp_address",
+    "udp_send",
+    "udp_close",
+    "tls_connect",
+    "tls_connect_within",
+    "tls_connect_with_ca",
+    "tls_accept",
+    "tls_accept_within",
     "sleep_ms",
     // Its `Err` is a time that ended or a closed channel; any `ms` returns.
     "receive_within",

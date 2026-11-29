@@ -785,6 +785,63 @@ effects { net, clock }
 extern function net_write_within(conn: Conn, data: Bytes, ms: I64) -> Result<Unit, Text>
 effects { net, clock }
 
+/// A UDP datagram and the address of its sender, as `host:port`.
+type Datagram = record {
+  data: Bytes
+  from: Text
+}
+
+/// Bind a UDP socket on `address`, written `host:port`. Port 0 takes a free port.
+extern function udp_bind(address: Text) -> Result<UdpSocket, Text>
+effects { net }
+
+/// The local address a UDP socket is bound to, as `host:port`. The empty text when closed.
+extern function udp_address(socket: UdpSocket) -> Text
+effects { net }
+
+/// Send `data` as one UDP datagram to `address` (`host:port`), returning the bytes sent.
+extern function udp_send(socket: UdpSocket, address: Text, data: Bytes) -> Result<I64, Text>
+effects { net }
+
+/// Receive one UDP datagram of up to `max` bytes. A `max` below 1 stops the program.
+extern function udp_recv(socket: UdpSocket, max: I64) -> Result<Datagram, Text>
+effects { net }
+
+/// `udp_recv` that waits at most `ms` milliseconds: `Err(timed_out())` when no datagram
+/// arrived in that time. With `ms` of 0 or less it does not wait.
+extern function udp_recv_within(socket: UdpSocket, max: I64, ms: I64) -> Result<Datagram, Text>
+effects { net, clock }
+
+/// Close a UDP socket. A second close does nothing.
+extern function udp_close(socket: UdpSocket) -> Unit
+effects { net }
+
+/// Open a TLS connection to `address` (`host:port`), verifying the server certificate
+/// against system root CAs and `server_name`. The returned `Conn` works with `net_read`,
+/// `net_write`, `net_close`, and the other `net_*` functions.
+extern function tls_connect(address: Text, server_name: Text) -> Result<Conn, Text>
+effects { net }
+
+/// `tls_connect` that waits at most `ms` milliseconds for DNS, TCP connect, and the TLS
+/// handshake: `Err(timed_out())` when it did not finish in that time.
+extern function tls_connect_within(address: Text, server_name: Text, ms: I64) -> Result<Conn, Text>
+effects { net, clock }
+
+/// Open a TLS connection to `address` (`host:port`), verifying the server certificate
+/// against the PEM CA bundle at `ca_file` and `server_name`.
+extern function tls_connect_with_ca(address: Text, server_name: Text, ca_file: Text) -> Result<Conn, Text>
+effects { net, fs }
+
+/// Wait for the next TCP connection on `listener` and complete a server-side TLS handshake
+/// using the PEM certificate chain at `cert_file` and PEM private key at `key_file`.
+extern function tls_accept(listener: Listener, cert_file: Text, key_file: Text) -> Result<Conn, Text>
+effects { net, fs }
+
+/// `tls_accept` that waits at most `ms` milliseconds for both the incoming connection and
+/// the TLS handshake: `Err(timed_out())` when it did not finish in that time.
+extern function tls_accept_within(listener: Listener, cert_file: Text, key_file: Text, ms: I64) -> Result<Conn, Text>
+effects { net, fs, clock }
+
 /// Allocate `size` zero-initialized bytes in C heap memory and return the address.
 /// Requires `size > 0`. Free with `c_free`.
 extern function c_alloc(size: I64) -> U64

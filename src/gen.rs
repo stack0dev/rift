@@ -121,6 +121,7 @@ impl<'a, F: FnMut(SymbolId) -> Option<&'a Iface>> Smallest<'a, F> {
             | Ty::Channel(_)
             | Ty::Listener
             | Ty::Conn
+            | Ty::UdpSocket
             | Ty::Param(_)
             | Ty::Error => None,
         }
@@ -161,7 +162,7 @@ impl<'a, F: FnMut(SymbolId) -> Option<&'a Iface>> Walk<'a, F> {
             Ty::Fn(_) => Some(Problem::Function),
             Ty::Task(_) => Some(Problem::Task),
             Ty::Channel(_) => Some(Problem::Channel),
-            Ty::Listener | Ty::Conn => Some(Problem::Socket),
+            Ty::Listener | Ty::Conn | Ty::UdpSocket => Some(Problem::Socket),
             Ty::Param(_) | Ty::Error => {
                 self.error = true;
                 None
@@ -347,6 +348,7 @@ impl<'w> Generator<'w> {
             | Ty::Channel(_)
             | Ty::Listener
             | Ty::Conn
+            | Ty::UdpSocket
             | Ty::Param(_)
             | Ty::Error => {
                 panic!("{ty:?} cannot be generated; the checker should prevent this")

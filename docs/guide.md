@@ -1774,7 +1774,50 @@ extern function net_connect_within(address: Text, ms: I64) -> Result<Conn, Text>
 effects { net, clock }
 extern function net_write_within(conn: Conn, data: Bytes, ms: I64) -> Result<Unit, Text>
 effects { net, clock }
+
+type Datagram = record {
+  data: Bytes
+  from: Text
+}
+
+extern function udp_bind(address: Text) -> Result<UdpSocket, Text>
+effects { net }
+extern function udp_address(socket: UdpSocket) -> Text
+effects { net }
+extern function udp_send(socket: UdpSocket, address: Text, data: Bytes) -> Result<I64, Text>
+effects { net }
+extern function udp_recv(socket: UdpSocket, max: I64) -> Result<Datagram, Text>
+effects { net }
+extern function udp_recv_within(socket: UdpSocket, max: I64, ms: I64) -> Result<Datagram, Text>
+effects { net, clock }
+extern function udp_close(socket: UdpSocket) -> Unit
+effects { net }
+
+extern function tls_connect(address: Text, server_name: Text) -> Result<Conn, Text>
+effects { net }
+extern function tls_connect_within(address: Text, server_name: Text, ms: I64) -> Result<Conn, Text>
+effects { net, clock }
+extern function tls_connect_with_ca(address: Text, server_name: Text, ca_file: Text) -> Result<Conn, Text>
+effects { net, fs }
+extern function tls_accept(listener: Listener, cert_file: Text, key_file: Text) -> Result<Conn, Text>
+effects { net, fs }
+extern function tls_accept_within(listener: Listener, cert_file: Text, key_file: Text, ms: I64) -> Result<Conn, Text>
+effects { net, fs, clock }
 ```
+
+- **UDP**: `udp_bind` binds a non-blocking UDP socket (`host:port`, port `0` picks a free port)
+  and returns a `UdpSocket` handle. `udp_send` sends one datagram to `address` and returns the
+  bytes sent. `udp_recv` and `udp_recv_within` return a `Datagram { data, from }` (`max` must
+  be at least 1). `udp_address` returns the local `host:port` (or `""` when closed) and
+  `udp_close` closes the socket.
+- **TLS**: `tls_connect` and `tls_connect_within` open a TLS 1.2/1.3 client connection with
+  SNI and certificate/hostname verification against system root CAs (`tls_connect_with_ca`
+  verifies against a PEM CA file). `tls_accept` and `tls_accept_within` accept on a TCP
+  `Listener` and complete a server-side TLS handshake with PEM `cert_file` and `key_file`.
+  All `tls_*` functions return a regular `Conn`, so `net_read`, `net_write`, `net_read_within`,
+  `net_write_within`, `net_peer_address`, `net_close_write`, and `net_close` work unchanged.
+  TLS loads the system OpenSSL (`libssl`) dynamically on first use (`RIFT_LIBSSL` overrides
+  the library path) and supports full deterministic record/replay.
 
 An echo server: one task per connection.
 

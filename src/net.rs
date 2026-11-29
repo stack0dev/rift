@@ -46,7 +46,7 @@ use crate::value::Bytes;
 
 /// The prelude's functions of the `net` effect, which the run performs itself when its
 /// host takes live sockets (`host::Sockets::Live`).
-pub const FUNCTIONS: [&str; 14] = [
+pub const FUNCTIONS: [&str; 25] = [
     "net_listen",
     "net_listener_address",
     "net_accept",
@@ -61,6 +61,17 @@ pub const FUNCTIONS: [&str; 14] = [
     "net_connect_within",
     "net_write_within",
     "net_close_write",
+    "udp_bind",
+    "udp_address",
+    "udp_send",
+    "udp_recv",
+    "udp_recv_within",
+    "udp_close",
+    "tls_connect",
+    "tls_connect_within",
+    "tls_connect_with_ca",
+    "tls_accept",
+    "tls_accept_within",
 ];
 
 /// What a write returns in `Err` after `net_close_write` closed the writing side.
@@ -72,7 +83,8 @@ pub const TIMED_OUT: &str = "timed out";
 
 /// Whether `name` is a function of the `net` effect.
 pub fn is_net(name: &str) -> bool {
-    name.starts_with("net_") && FUNCTIONS.contains(&name)
+    (name.starts_with("net_") || name.starts_with("udp_") || name.starts_with("tls_"))
+        && FUNCTIONS.contains(&name)
 }
 
 /// What a task that waits in call `name` waits for, as an error that lists waiting tasks
@@ -122,11 +134,12 @@ impl SocketId {
     }
 }
 
-/// What a socket is: a `Listener` or a `Conn`.
+/// What a socket is: a `Listener`, a `Conn`, or a `UdpSocket`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Listener,
     Conn,
+    Udp,
 }
 
 impl Kind {
@@ -135,6 +148,7 @@ impl Kind {
         match self {
             Kind::Listener => "listener",
             Kind::Conn => "conn",
+            Kind::Udp => "udp",
         }
     }
 
@@ -143,6 +157,7 @@ impl Kind {
         match self {
             Kind::Listener => "the listener is closed",
             Kind::Conn => "the connection is closed",
+            Kind::Udp => "the UDP socket is closed",
         }
     }
 }
@@ -175,6 +190,9 @@ pub struct SocketData {
     kind: Kind,
     /// The descriptor, non-blocking, or -1 for a socket a replay made from its trace.
     fd: i32,
+    /// Optional TLS session wrapping `fd` (`None` for plain TCP / listeners / UDP / replay).
+    /// Locked only for a single non-blocking `SSL_*` call, never while parked.
+    tls: Mutex<Option<crate::tls::TlsSession>>,
     state: Mutex<State>,
     /// A direction became free, or the socket was closed: for a thread that waits its
     /// turn without a stack run (`Socket::wait_turn`).
@@ -435,6 +453,7 @@ impl Socket {
             id,
             kind,
             fd,
+            tls: Mutex::new(None),
             state: Mutex::new(State {
                 closed: false,
                 released: false,
@@ -447,6 +466,22 @@ impl Socket {
             }),
             turn: Condvar::new(),
         }))
+    }
+
+    /// Attaches a TLS session to this connection before it is exposed to the program.
+    pub fn attach_tls(&self, session: crate::tls::TlsSession) {
+        *lock(&self.0.tls) = Some(session);
+    }
+
+    /// Whether this connection carries an attached TLS session.
+    pub fn is_tls(&self) -> bool {
+        lock(&self.0.tls).is_some()
+    }
+
+    /// Runs `f` with the attached TLS session, if any. Never holds `state` while running `f`.
+    pub fn with_tls<R>(&self, f: impl FnOnce(&mut crate::tls::TlsSession) -> R) -> Option<R> {
+        let mut guard = lock(&self.0.tls);
+        guard.as_mut().map(f)
     }
 
     /// The socket that a trace names: an id and no descriptor.
@@ -674,6 +709,9 @@ impl Socket {
             unsafe { parked.wake() };
         }
         if self.0.fd >= 0 {
+            if let Some(session) = lock(&self.0.tls).as_mut() {
+                session.shutdown_best_effort();
+            }
             // SAFETY: `shutdown` has no memory precondition; the socket is not closed,
             // so its descriptor is open (`release_fd`), and this thread holds the lock.
             unsafe { libc::shutdown(self.0.fd, libc::SHUT_WR) };
@@ -1220,6 +1258,91 @@ pub fn write(fd: i32, data: &[u8]) -> Io<usize> {
         };
     }
     Io::Done(n as usize)
+}
+
+/// A new non-blocking UDP socket bound to `a`.
+pub fn udp_bind(a: &SocketAddr) -> Result<Fd, String> {
+    let family = match a {
+        SocketAddr::V4(_) => libc::AF_INET,
+        SocketAddr::V6(_) => libc::AF_INET6,
+    };
+    // SAFETY: `socket` has no memory precondition.
+    let fd = unsafe { libc::socket(family, libc::SOCK_DGRAM, 0) };
+    if fd < 0 {
+        return Err(last_error());
+    }
+    OPENED.fetch_add(1, Ordering::Relaxed);
+    let fd = Fd(fd);
+    prepare(fd.raw())?;
+    set_option(fd.raw(), libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
+    let (storage, len) = sockaddr(a);
+    // SAFETY: `storage` holds an address of `len` bytes.
+    if unsafe { libc::bind(fd.raw(), (&raw const storage).cast(), len) } < 0 {
+        return Err(last_error());
+    }
+    Ok(fd)
+}
+
+/// Sends a UDP datagram `data` to `a` on non-blocking `fd`, returning bytes sent.
+pub fn udp_send(fd: i32, a: &SocketAddr, data: &[u8]) -> Io<usize> {
+    let (storage, len) = sockaddr(a);
+    // SAFETY: `data` is valid for its length, and `storage` holds an address of `len` bytes.
+    let n = unsafe {
+        libc::sendto(
+            fd,
+            data.as_ptr().cast(),
+            data.len(),
+            SEND_FLAGS,
+            (&raw const storage).cast(),
+            len,
+        )
+    };
+    if n < 0 {
+        return match would_wait() {
+            None => Io::Again,
+            Some(e) => Io::Failed(e),
+        };
+    }
+    Io::Done(n as usize)
+}
+
+/// Receives one UDP datagram up to `max` bytes (capped at `MOST_READ`) from `fd`,
+/// returning `(data, sender_address)`.
+#[inline(never)]
+pub fn udp_recv(fd: i32, max: usize) -> Io<(Bytes, String)> {
+    thread_local! {
+        static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let want = max.min(MOST_READ);
+    BUFFER.with_borrow_mut(|buf| {
+        if buf.len() < want {
+            buf.resize(MOST_READ, 0);
+        }
+        // SAFETY: `sockaddr_storage` is a C struct of integers, for which all zeros is valid.
+        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        // SAFETY: `buf` has room for `want` bytes and `storage` has room for `len` bytes.
+        let n = unsafe {
+            libc::recvfrom(
+                fd,
+                buf.as_mut_ptr().cast(),
+                want,
+                0,
+                (&raw mut storage).cast(),
+                &mut len,
+            )
+        };
+        if n < 0 {
+            return match would_wait() {
+                None => Io::Again,
+                Some(e) => Io::Failed(e),
+            };
+        }
+        let from = from_sockaddr(&storage)
+            .map(|a| a.to_string())
+            .unwrap_or_default();
+        Io::Done((Bytes::from_slice(&buf[..n as usize]), from))
+    })
 }
 
 type NameFn = unsafe extern "C" fn(i32, *mut libc::sockaddr, *mut libc::socklen_t) -> i32;

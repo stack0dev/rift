@@ -563,6 +563,7 @@ pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
         | Ty::Channel(_)
         | Ty::Listener
         | Ty::Conn
+        | Ty::UdpSocket
         | Ty::Param(_) => true,
         Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
             Some(Iface::Record { .. } | Iface::Union { .. }) => true,

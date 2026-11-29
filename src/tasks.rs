@@ -4387,6 +4387,9 @@ impl Here<'_, '_> {
             "net_connect_within" => ("net_connect", within(&args[1])),
             "net_read_within" => ("net_read", within(&args[2])),
             "net_write_within" => ("net_write", within(&args[2])),
+            "udp_recv_within" => ("udp_recv", within(&args[2])),
+            "tls_connect_within" => ("tls_connect", within(&args[2])),
+            "tls_accept_within" => ("tls_accept", within(&args[3])),
             _ => (name, None),
         };
         let result = match call {
@@ -4409,8 +4412,15 @@ impl Here<'_, '_> {
                     return Err(net::bad_max(name, max));
                 }
                 let c = &*as_socket(&args[0]);
-                let read = |fd| net::read(fd, max as usize);
-                match self.socket_op(name, c, Dir::Read, deadline, unused, read)? {
+                let res = if c.is_tls() {
+                    self.tls_drive(name, c, Dir::Read, deadline, unused, |s| {
+                        s.read(max as usize)
+                    })?
+                } else {
+                    let read = |fd| net::read(fd, max as usize);
+                    self.socket_op(name, c, Dir::Read, deadline, unused, read)?
+                };
+                match res {
                     Ok(b) => Ok(ok(Value::Bytes(b))),
                     Err(e) => Ok(err(&e)),
                 }
@@ -4419,22 +4429,41 @@ impl Here<'_, '_> {
                 let c = &*as_socket(&args[0]);
                 let data = args[1].as_bytes().as_slice();
                 let mut at = 0;
-                let write = |fd| {
-                    while at < data.len() {
-                        match net::write(fd, &data[at..]) {
-                            Io::Done(n) => at += n,
-                            Io::Again => return Io::Again,
-                            Io::Failed(e) => return Io::Failed(e),
+                let res = if c.is_tls() {
+                    self.tls_drive(name, c, Dir::Write, deadline, unused, |s| {
+                        while at < data.len() {
+                            match s.write(&data[at..]) {
+                                crate::tls::TlsIo::Done(n) => at += n,
+                                crate::tls::TlsIo::WantRead => return crate::tls::TlsIo::WantRead,
+                                crate::tls::TlsIo::WantWrite => {
+                                    return crate::tls::TlsIo::WantWrite;
+                                }
+                                crate::tls::TlsIo::Failed(e) => {
+                                    return crate::tls::TlsIo::Failed(e);
+                                }
+                            }
                         }
-                    }
-                    Io::Done(())
+                        crate::tls::TlsIo::Done(())
+                    })?
+                } else {
+                    let write = |fd| {
+                        while at < data.len() {
+                            match net::write(fd, &data[at..]) {
+                                Io::Done(n) => at += n,
+                                Io::Again => return Io::Again,
+                                Io::Failed(e) => return Io::Failed(e),
+                            }
+                        }
+                        Io::Done(())
+                    };
+                    self.socket_op(name, c, Dir::Write, deadline, unused, write)?
                 };
-                match self.socket_op(name, c, Dir::Write, deadline, unused, write)? {
+                match res {
                     Ok(()) => Ok(ok(Value::Unit)),
                     Err(e) => Ok(err(&e)),
                 }
             }
-            "net_close" | "net_close_listener" => {
+            "net_close" | "net_close_listener" | "udp_close" => {
                 as_socket(&args[0]).close();
                 Ok(Value::Unit)
             }
@@ -4442,8 +4471,97 @@ impl Here<'_, '_> {
                 as_socket(&args[0]).close_write();
                 Ok(Value::Unit)
             }
-            "net_listener_address" => Ok(Value::text(&as_socket(&args[0]).address(false))),
+            "net_listener_address" | "udp_address" => {
+                Ok(Value::text(&as_socket(&args[0]).address(false)))
+            }
             "net_peer_address" => Ok(Value::text(&as_socket(&args[0]).address(true))),
+            "udp_bind" => self.udp_bind(args[0].as_text(), unused),
+            "udp_send" => {
+                let s = &*as_socket(&args[0]);
+                let target = args[1].as_text();
+                let data = args[2].as_bytes().as_slice();
+                match self.addresses(target, None, unused)? {
+                    Found::Addresses(addrs) => {
+                        let dest = addrs[0];
+                        let send = |fd| net::udp_send(fd, &dest, data);
+                        match self.socket_op(name, s, Dir::Write, None, unused, send)? {
+                            Ok(n) => Ok(ok(Value::Int(n as i64))),
+                            Err(e) => Ok(err(&e)),
+                        }
+                    }
+                    Found::Failed(e) => Ok(err(&e)),
+                    Found::TimedOut => unreachable!("a search without a time limit ends"),
+                }
+            }
+            "udp_recv" => {
+                let max = args[1].as_int();
+                if max < 1 {
+                    return Err(net::bad_max(name, max));
+                }
+                let s = &*as_socket(&args[0]);
+                let recv = |fd| net::udp_recv(fd, max as usize);
+                match self.socket_op(name, s, Dir::Read, deadline, unused, recv)? {
+                    Ok((data, from)) => Ok(ok(Value::Record(
+                        vec![Value::Bytes(data), Value::text(&from)].into(),
+                    ))),
+                    Err(e) => Ok(err(&e)),
+                }
+            }
+            "tls_connect" => self.tls_connect(
+                name,
+                args[0].as_text(),
+                args[1].as_text(),
+                None,
+                deadline,
+                unused,
+            ),
+            "tls_connect_with_ca" => self.tls_connect(
+                name,
+                args[0].as_text(),
+                args[1].as_text(),
+                Some(args[2].as_text()),
+                deadline,
+                unused,
+            ),
+            "tls_accept" => {
+                let l = &*as_socket(&args[0]);
+                let cert = args[1].as_text();
+                let key = args[2].as_text();
+                let id = self.next_socket();
+                match self.socket_op(name, l, Dir::Read, deadline, unused, net::accept)? {
+                    Ok(fd) => {
+                        let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
+                        match crate::tls::TlsSession::server(c.fd(), cert, key) {
+                            Err(e) => {
+                                c.close();
+                                Ok(err(&e))
+                            }
+                            Ok(session) => {
+                                c.attach_tls(session);
+                                match self.tls_drive(
+                                    name,
+                                    &c,
+                                    Dir::Read,
+                                    deadline,
+                                    unused,
+                                    |s| s.handshake_server(),
+                                )? {
+                                    Ok(()) => Ok(ok(Value::handle(c))),
+                                    Err(e) => {
+                                        c.close();
+                                        if deadline.is_some_and(|at| poller::now() >= at) {
+                                            Ok(err(net::TIMED_OUT))
+                                        } else {
+                                            Ok(err(&e))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => Ok(err(&e)),
+                }
+            }
             other => unreachable!("`{other}` is not a function of the network"),
         };
         if record {
@@ -4529,6 +4647,141 @@ impl Here<'_, '_> {
             }
         }
         Ok(err(&format!("cannot connect to `{address}`: {last}")))
+    }
+
+    /// `udp_bind(address)`: a UDP socket bound to the first address that `address` names.
+    fn udp_bind(
+        &mut self,
+        address: &str,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        let id = self.next_socket();
+        let addrs = match self.addresses(address, None, unused)? {
+            Found::Addresses(a) => a,
+            Found::Failed(e) => return Ok(err(&e)),
+            Found::TimedOut => unreachable!("a search without a time limit ends"),
+        };
+        let mut last = String::new();
+        for a in &addrs {
+            match net::udp_bind(a) {
+                Ok(fd) => {
+                    let s = self.adopt(Socket::new(id, net::Kind::Udp, fd));
+                    return Ok(ok(Value::handle(s)));
+                }
+                Err(e) => last = e,
+            }
+        }
+        Ok(err(&format!("cannot bind UDP `{address}`: {last}")))
+    }
+
+    /// `tls_connect` / `tls_connect_within` / `tls_connect_with_ca`: connects TCP to
+    /// `address`, attaches a verified TLS client session for `server_name`, and completes
+    /// the non-blocking TLS handshake within `deadline`.
+    fn tls_connect(
+        &mut self,
+        name: &str,
+        address: &str,
+        server_name: &str,
+        ca_file: Option<&str>,
+        deadline: Option<u64>,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        let id = self.next_socket();
+        let addrs = match self.addresses(address, deadline, unused)? {
+            Found::Addresses(a) => a,
+            Found::Failed(e) => return Ok(err(&e)),
+            Found::TimedOut => return Ok(err(net::TIMED_OUT)),
+        };
+        let mut last = String::new();
+        for a in &addrs {
+            let (fd, done) = match net::connect(a) {
+                Ok(made) => made,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            let c = self.adopt(Socket::new(id.clone(), net::Kind::Conn, fd));
+            let made = match done {
+                true => Ok(()),
+                false => self.socket_op(name, &c, Dir::Write, deadline, unused, net::connected)?,
+            };
+            match made {
+                Ok(()) => {
+                    let session = match crate::tls::TlsSession::client(c.fd(), server_name, ca_file)
+                    {
+                        Ok(s) => s,
+                        Err(e) => {
+                            c.close();
+                            return Ok(err(&e));
+                        }
+                    };
+                    c.attach_tls(session);
+                    match self.tls_drive(name, &c, Dir::Write, deadline, unused, |s| {
+                        s.handshake_client()
+                    })? {
+                        Ok(()) => return Ok(ok(Value::handle(c))),
+                        Err(e) => {
+                            c.close();
+                            if deadline.is_some_and(|at| poller::now() >= at) {
+                                return Ok(err(net::TIMED_OUT));
+                            }
+                            return Ok(err(&e));
+                        }
+                    }
+                }
+                Err(e) => {
+                    c.close();
+                    if deadline.is_some_and(|at| poller::now() >= at) {
+                        return Ok(err(net::TIMED_OUT));
+                    }
+                    last = e;
+                }
+            }
+        }
+        Ok(err(&format!("cannot connect to `{address}`: {last}")))
+    }
+
+    /// Drives a non-blocking TLS operation that may need either `Dir::Read` or `Dir::Write`
+    /// readiness from the poller (`SSL_ERROR_WANT_READ` / `SSL_ERROR_WANT_WRITE`).
+    fn tls_drive<T>(
+        &mut self,
+        name: &str,
+        socket: &Socket,
+        mut wait_dir: Dir,
+        deadline: Option<u64>,
+        unused: &mut dyn FnMut() -> u64,
+        mut step: impl FnMut(&mut crate::tls::TlsSession) -> crate::tls::TlsIo<T>,
+    ) -> Result<Result<T, String>, String> {
+        loop {
+            let outcome =
+                self.socket_op(name, socket, wait_dir, deadline, unused, |_fd| match socket
+                    .with_tls(&mut step)
+                {
+                    Some(crate::tls::TlsIo::Done(v)) => Io::Done(Ok(v)),
+                    Some(crate::tls::TlsIo::WantRead) => {
+                        if wait_dir == Dir::Read {
+                            Io::Again
+                        } else {
+                            Io::Done(Err(Dir::Read))
+                        }
+                    }
+                    Some(crate::tls::TlsIo::WantWrite) => {
+                        if wait_dir == Dir::Write {
+                            Io::Again
+                        } else {
+                            Io::Done(Err(Dir::Write))
+                        }
+                    }
+                    Some(crate::tls::TlsIo::Failed(e)) => Io::Failed(e),
+                    None => Io::Failed("missing TLS session".into()),
+                })?;
+            match outcome {
+                Ok(Ok(v)) => return Ok(Ok(v)),
+                Ok(Err(next_dir)) => wait_dir = next_dir,
+                Err(e) => return Ok(Err(e)),
+            }
+        }
     }
 
     /// The addresses that `address` names: a literal at once, or a name from the system's
@@ -5373,7 +5626,7 @@ impl Effects for Here<'_, '_> {
         // The calls the run performs itself, found by the first byte of the name, so that
         // any other effect (`print`, `file_read`) pays one compare of a byte for them.
         match name.as_bytes().first() {
-            Some(b'n') if net::is_net(name) => {
+            Some(b'n' | b'u' | b't') if net::is_net(name) => {
                 if let Sockets::Live { record } = self.run.sockets {
                     return self.net(name, args, record, unused);
                 }

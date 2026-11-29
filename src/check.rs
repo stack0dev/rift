@@ -88,8 +88,10 @@ pub enum Ty {
     Channel(Box<Ty>),
     /// A socket that accepts connections: `Listener`, made by `net_listen`.
     Listener,
-    /// A connection: `Conn`, made by `net_accept` and `net_connect`.
+    /// A connection: `Conn`, made by `net_accept`, `net_connect`, `tls_accept`, and `tls_connect`.
     Conn,
+    /// A UDP socket: `UdpSocket`, made by `udp_bind`.
+    UdpSocket,
     /// The n-th type parameter of the enclosing definition.
     Param(u32),
     /// A type that failed to resolve. It matches everything, so one mistake gives one error.
@@ -121,6 +123,7 @@ impl Ty {
             | Ty::Int(_)
             | Ty::Listener
             | Ty::Conn
+            | Ty::UdpSocket
             | Ty::Param(_)
             | Ty::Error => false,
         }
@@ -487,9 +490,26 @@ fn replace_repair(span: Span, with: &str) -> Repair {
     )
 }
 
-const BUILTIN_TYPES: [&str; 18] = [
-    "Unit", "Bool", "Text", "Bytes", "F64", "I32", "I64", "U8", "U32", "U64", "Option", "Result",
-    "List", "Map", "Task", "Channel", "Listener", "Conn",
+const BUILTIN_TYPES: [&str; 19] = [
+    "Unit",
+    "Bool",
+    "Text",
+    "Bytes",
+    "F64",
+    "I32",
+    "I64",
+    "U8",
+    "U32",
+    "U64",
+    "Option",
+    "Result",
+    "List",
+    "Map",
+    "Task",
+    "Channel",
+    "Listener",
+    "Conn",
+    "UdpSocket",
 ];
 
 /// Whether `t` can be a map key as far as the type alone shows. A nominal type is
@@ -849,7 +869,7 @@ impl<'a> Resolver<'a> {
             let n = &*te.name.text;
             // A definition of the module named `Task` hides the built-in type, as a name
             // of the module hides a name of the prelude.
-            let task = matches!(n, "Task" | "Channel" | "Listener" | "Conn") && {
+            let task = matches!(n, "Task" | "Channel" | "Listener" | "Conn" | "UdpSocket") && {
                 let defined = self.env.modules.lookup(self.scope.module, n).is_some();
                 if !defined {
                     self.deps.missing.push((self.scope.module, n.into()));
@@ -871,6 +891,7 @@ impl<'a> Resolver<'a> {
                 "Task" | "Channel" if task => Some((Ty::Error, 1)),
                 "Listener" if task => Some((Ty::Listener, 0)),
                 "Conn" if task => Some((Ty::Conn, 0)),
+                "UdpSocket" if task => Some((Ty::UdpSocket, 0)),
                 "Result" | "Map" => Some((Ty::Error, 2)),
                 _ => None,
             };
@@ -1898,6 +1919,7 @@ impl<'a> BodyCk<'a> {
             Ty::Task(x) => format!("Task<{}>", self.show(x)),
             Ty::Listener => "Listener".into(),
             Ty::Conn => "Conn".into(),
+            Ty::UdpSocket => "UdpSocket".into(),
             Ty::Channel(x) => format!("Channel<{}>", self.show(x)),
             Ty::Map(k, v) => format!("Map<{}, {}>", self.show(k), self.show(v)),
             Ty::Fn(f) => {
@@ -2242,6 +2264,7 @@ impl<'a> BodyCk<'a> {
             Ty::Channel(_) => Some(NoEquality::Handle("a channel")),
             Ty::Listener => Some(NoEquality::Handle("a listener")),
             Ty::Conn => Some(NoEquality::Handle("a connection")),
+            Ty::UdpSocket => Some(NoEquality::Handle("a UDP socket")),
             Ty::Param(_) => Some(NoEquality::Param),
             Ty::Named(id, args) => {
                 if seen.contains(t) {
