@@ -1,0 +1,74 @@
+module wasm_demo
+
+type Stats = record {
+  count: I64
+  sum: I64
+  min: I64
+  max: I64
+}
+
+/// Fibonacci number for small non-negative inputs.
+function fib(n: I64) -> I64
+example fib(10) == 55
+{
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+/// Sorts a list of integers and returns its summary statistics, or `None` if empty.
+function summarize(xs: List<I64>) -> Option<Stats>
+example summarize([]) == None
+{
+  const n = list_length<I64>(xs)
+  if n == 0 {
+    return None
+  }
+  const sorted = list_sort<I64>(xs)
+  var total = 0
+  for x in sorted {
+    total = total + x
+  }
+  return Some(Stats { count: n, sum: total, min: sorted[0], max: sorted[n - 1] })
+}
+
+/// Formats an uppercase greeting string.
+function format_greeting(name: Text) -> Text
+example format_greeting("Rift") == "Hello, RIFT!"
+{
+  return "Hello, " + text_upper(name) + "!"
+}
+
+/// Lowercase hexadecimal encoding of raw bytes.
+function bytes_hex(data: Bytes) -> Text
+{
+  return hex_of_bytes(data)
+}
+
+/// Parses a JSON array of objects and sums every integer `"amount"` field.
+function parse_total(raw_json: Text) -> Result<I64, Text>
+example parse_total("[{\"amount\":10},{\"amount\":32}]") == Ok(42)
+{
+  const parsed = json_parse(raw_json)?
+  match parsed {
+    Json.Array(items) => {
+      var total = 0
+      for item in items {
+        match item {
+          Json.Object(obj) => {
+            match map_get<Text, Json>(obj, "amount") {
+              Some(Json.Int(v)) => total = total + v
+              _ => {
+              }
+            }
+          }
+          _ => {
+          }
+        }
+      }
+      return Ok(total)
+    }
+    _ => return Err("expected a JSON array")
+  }
+}

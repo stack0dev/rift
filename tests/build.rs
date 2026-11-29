@@ -1096,3 +1096,67 @@ console.log("ALL_JS_BINDINGS_OK");
         );
     }
 }
+
+#[test]
+fn examples_wasm_demo_builds_and_runs_in_node() {
+    let dir = common::TestDir::new("examples-wasm");
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/wasm/demo.rift");
+    let wasm_out = dir.join("demo.wasm");
+    let js_out = dir.join("demo.mjs");
+    let dts_out = dir.join("demo.d.ts");
+
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--wasm",
+            "--js",
+            src.to_str().unwrap(),
+            "-o",
+            wasm_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "examples/wasm build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(dts_out.exists());
+
+    if Command::new("node")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let runner = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const {{ instantiate }} = await import(pathToFileURL({:?}).href);
+const mod = await instantiate();
+if (mod.fib(10n) !== 55n) throw new Error("fib");
+if (mod.format_greeting("Rift") !== "Hello, RIFT!") throw new Error("greet");
+const s = mod.summarize([9n, -2n, 4n, 1n]);
+if (!s || s.count !== 4n || s.sum !== 12n || s.min !== -2n || s.max !== 9n) throw new Error("summarize");
+if (mod.summarize([]) !== null) throw new Error("summarize empty");
+if (mod.bytes_hex(new Uint8Array([0xde, 0xad, 0xbe, 0xef])) !== "deadbeef") throw new Error("hex");
+const p = mod.parse_total('[{{"amount":10}},{{"amount":32}}]');
+if (!p.ok || p.value !== 42n) throw new Error("parse_total");
+console.log("EXAMPLES_WASM_OK");
+"#,
+            js_out.to_str().unwrap()
+        );
+        let run_node = Command::new("node")
+            .args(["--input-type=module", "-e", &runner])
+            .output()
+            .unwrap();
+        assert!(
+            run_node.status.success(),
+            "examples/wasm node run failed: {}",
+            String::from_utf8_lossy(&run_node.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_node.stdout).trim(),
+            "EXAMPLES_WASM_OK"
+        );
+    }
+}

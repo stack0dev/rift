@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stack0 Rift — Zero-Toolchain WebAssembly Demo</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    body { max-width: 720px; margin: 2.5rem auto; padding: 0 1.25rem; background: #0d1117; color: #e6edf3; }
+    h1 { font-size: 1.35rem; margin-bottom: 0.25rem; }
+    p { color: #8b949e; margin-top: 0; }
+    pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem; overflow-x: auto; line-height: 1.5; }
+    button { background: #238636; color: #fff; border: 0; border-radius: 6px; padding: 0.5rem 1rem; font: inherit; cursor: pointer; }
+    button:hover { background: #2ea043; }
+  </style>
+</head>
+<body>
+  <h1>Stack0 Rift &rarr; WebAssembly 1.0</h1>
+  <p>Built with <code>rift build --wasm --js examples/wasm/demo.rift -o examples/wasm/demo.wasm</code> (zero external toolchain).</p>
+  <button id="run">Run Rift Wasm Exports</button>
+  <pre id="out">Click "Run Rift Wasm Exports"...</pre>
+
+  <script type="module">
+    import { instantiate } from "./demo.mjs";
+
+    const out = document.getElementById("out");
+    async function runDemo() {
+      const t0 = performance.now();
+      const mod = await instantiate();
+      const lines = [
+        `format_greeting("Rift")  => ${mod.format_greeting("Rift")}`,
+        `fib(25n)                 => ${mod.fib(25n)}`,
+        `summarize([9n,-2n,4n,1n])=> ${JSON.stringify(mod.summarize([9n, -2n, 4n, 1n]), (_, v) => typeof v === "bigint" ? `${v}n` : v)}`,
+        `bytes_hex([0xde,0xad])   => ${mod.bytes_hex(new Uint8Array([0xde, 0xad, 0xbe, 0xef]))}`,
+        `parse_total(json)        => ${JSON.stringify(mod.parse_total('[{"amount":10},{"amount":32}]'), (_, v) => typeof v === "bigint" ? `${v}n` : v)}`,
+        `elapsed                  => ${(performance.now() - t0).toFixed(2)} ms`,
+      ];
+      out.textContent = lines.join("\n");
+    }
+
+    document.getElementById("run").addEventListener("click", () => {
+      runDemo().catch((err) => { out.textContent = String(err); });
+    });
+    runDemo().catch((err) => { out.textContent = String(err); });
+  </script>
+</body>
+</html>
