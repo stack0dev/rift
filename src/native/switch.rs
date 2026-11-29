@@ -115,6 +115,28 @@ pub unsafe fn prepare(top: *mut u8, entry: Entry, arg: *mut ()) -> u64 {
     sp as u64
 }
 
+/// Builds the initial `SAVED_BYTES` frame for a stack whose highest address is `top` in a
+/// heap buffer without touching the stack slot itself (`Plan 090 Step 3`). Returns the
+/// initial `sp` and the buffer to copy into `[sp .. top)` when the task first enters its
+/// slot.
+pub fn prepare_saved(top: *mut u8, entry: Entry, arg: *mut ()) -> (u64, Box<[u8]>) {
+    let code = code().expect("the routines are mapped");
+    debug_assert!((top as usize).is_multiple_of(16));
+    let mut words = [0u64; SAVED_BYTES / 8];
+    words[WORD_X19] = entry as usize as u64;
+    words[WORD_X20] = arg as u64;
+    words[WORD_FP] = 0;
+    words[WORD_LR] = code.mem.address(code.start) as u64;
+    let mut bytes = Vec::with_capacity(SAVED_BYTES);
+    for w in words {
+        bytes.extend_from_slice(&w.to_ne_bytes());
+    }
+    (
+        top.wrapping_sub(SAVED_BYTES) as u64,
+        bytes.into_boxed_slice(),
+    )
+}
+
 /// Saves this stack's registers on it, stores its `sp` at `save`, and continues on the
 /// stack whose `sp` is `to`, which gets `message`. Returns the message of the `switch`
 /// that later continues on this stack.

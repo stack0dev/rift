@@ -4376,34 +4376,66 @@ impl<'w, 'h> Machine<'w, 'h> {
         } else {
             *owned_entries += 1;
         }
-        let outcome = match machine_code(ws, *machine, stack, &start) {
-            Some((code, stack)) => {
-                if number_graph {
-                    *machine_entries += 1;
-                } else {
-                    *owned_machine_entries += 1;
-                }
-                // The calls inside the code that enter a graph of number functions.
+        let stack_low = self.host.stack_low();
+        let outcome = if *machine {
+            if let Some(code) = ws.machine_code(&start) {
                 let mut inner = 0;
-                let outside = native::Outside {
-                    ws,
-                    host: &mut *self.host,
-                    error_path: &mut self.error_path,
+                // Plan 090 Step 2: when running on a `StackRun`'s own stack, run
+                // machine code directly below this Rust frame so a waiting task touches
+                // one stack instead of two, falling back to `RunStack` only when the
+                // function's worst-case stack requirement exceeds the remaining room.
+                let direct = stack_low.and_then(|low| {
+                    let outside = native::Outside {
+                        ws,
+                        host: &mut *self.host,
+                        error_path: &mut self.error_path,
+                    };
+                    native::run_typed_below(
+                        &code,
+                        start.func,
+                        &mut args,
+                        low,
+                        &mut counters,
+                        &mut inner,
+                        outside,
+                    )
+                });
+                let ran = match direct {
+                    Some(r) => Some(r),
+                    None => stack.get(code.stack_size()).map(|stack| {
+                        let outside = native::Outside {
+                            ws,
+                            host: &mut *self.host,
+                            error_path: &mut self.error_path,
+                        };
+                        native::run_typed(
+                            &code,
+                            start.func,
+                            &mut args,
+                            stack,
+                            &mut counters,
+                            &mut inner,
+                            outside,
+                        )
+                    }),
                 };
-                let r = native::run_typed(
-                    &code,
-                    start.func,
-                    &mut args,
-                    stack,
-                    &mut counters,
-                    &mut inner,
-                    outside,
-                );
-                *entries += inner;
-                *machine_entries += inner;
-                Some(r.map_err(machine_stop))
+                if let Some(r) = ran {
+                    if number_graph {
+                        *machine_entries += 1;
+                    } else {
+                        *owned_machine_entries += 1;
+                    }
+                    *entries += inner;
+                    *machine_entries += inner;
+                    Some(r.map_err(machine_stop))
+                } else {
+                    None
+                }
+            } else {
+                None
             }
-            None => None,
+        } else {
+            None
         };
         let outcome = match outcome {
             Some(outcome) => outcome,

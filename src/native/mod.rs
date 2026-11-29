@@ -112,8 +112,6 @@ mod typed;
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 mod typed_rt;
 
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-pub use mem::Stack;
 #[cfg(all(
     test,
     target_arch = "aarch64",
@@ -121,14 +119,19 @@ pub use mem::Stack;
 ))]
 pub(crate) use mem::tests::limit_mappings;
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+pub use mem::{Stack, StackArena, restore_stack_bytes, save_stack_bytes};
+#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 pub use store::{CodeStore, EntryCode, Unit};
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 pub use typed::TypedCode;
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
-pub use typed_rt::{Outside, Stopped, run as run_typed};
+pub use typed_rt::{Outside, Stopped, run as run_typed, run_below as run_typed_below};
 
 #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
-pub use none::{CodeStore, EntryCode, Outside, Stack, Stopped, TypedCode, Unit, run_typed, switch};
+pub use none::{
+    CodeStore, EntryCode, Outside, Stack, StackArena, Stopped, TypedCode, Unit,
+    restore_stack_bytes, run_typed, run_typed_below, save_stack_bytes, switch,
+};
 
 /// No native code on this platform: the typed interpreter runs every typed function.
 #[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
@@ -184,6 +187,57 @@ mod none {
         pub fn top(&self) -> *mut u8 {
             match self.never {}
         }
+
+        pub fn low(&self) -> usize {
+            match self.never {}
+        }
+    }
+
+    pub struct StackArena {
+        never: std::convert::Infallible,
+    }
+
+    impl StackArena {
+        pub fn new(_slot_size: usize, _max_slots: usize) -> Option<StackArena> {
+            None
+        }
+
+        pub fn max_slots(&self) -> usize {
+            match self.never {}
+        }
+
+        pub fn committed(&self) -> usize {
+            match self.never {}
+        }
+
+        pub fn commit_next(&mut self) -> Option<(usize, *mut u8, usize)> {
+            match self.never {}
+        }
+
+        pub fn slot_bounds(&self, _index: usize) -> (*mut u8, usize) {
+            match self.never {}
+        }
+
+        /// # Safety
+        ///
+        /// Never called: `new` returns `None`.
+        pub unsafe fn release_pages(&self, _index: usize, _from_sp: usize) {
+            match self.never {}
+        }
+    }
+
+    /// # Safety
+    ///
+    /// Never called: `switch::available` is false.
+    pub unsafe fn save_stack_bytes(_sp: u64, _top: *mut u8) -> Box<[u8]> {
+        unreachable!("no stack switching on this platform")
+    }
+
+    /// # Safety
+    ///
+    /// Never called: `switch::available` is false.
+    pub unsafe fn restore_stack_bytes(_sp: u64, _top: *mut u8, _bytes: &[u8]) {
+        unreachable!("no stack switching on this platform")
     }
 
     /// No stack switching: a run never makes a stack run (`switch::available` is false).
@@ -198,6 +252,10 @@ mod none {
         ///
         /// Never called: `available` is false.
         pub unsafe fn prepare(_top: *mut u8, _entry: Entry, _arg: *mut ()) -> u64 {
+            unreachable!("no stack switching on this platform")
+        }
+
+        pub fn prepare_saved(_top: *mut u8, _entry: Entry, _arg: *mut ()) -> (u64, Box<[u8]>) {
             unreachable!("no stack switching on this platform")
         }
 
@@ -286,6 +344,18 @@ mod none {
         _entries: &mut u64,
         _outside: Outside,
     ) -> Result<Value, Stopped> {
+        match code.never {}
+    }
+
+    pub fn run_typed_below(
+        code: &EntryCode,
+        _func: &crate::tir::Func,
+        _args: &mut [Value],
+        _low: usize,
+        _counters: &mut crate::tir::run::Counters,
+        _entries: &mut u64,
+        _outside: Outside,
+    ) -> Option<Result<Value, Stopped>> {
         match code.never {}
     }
 }

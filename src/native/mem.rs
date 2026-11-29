@@ -316,6 +316,11 @@ impl Stack {
     pub fn top(&self) -> *mut u8 {
         self.ptr.wrapping_add(self.len)
     }
+
+    /// The lowest usable byte of the stack, immediately above the guard page.
+    pub fn low(&self) -> usize {
+        self.ptr.wrapping_add(page_size()) as usize
+    }
 }
 
 impl Drop for Stack {
@@ -325,6 +330,201 @@ impl Drop for Stack {
         // and callers hold the owner while they call.
         unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
         UNMAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A fixed-size contiguous virtual address reservation split into `max_slots` stack slots,
+/// each with a `PROT_NONE` guard page below `usable` bytes of read-write stack memory
+/// (`Plan 090 Step 3`).
+///
+/// The reservation starts completely `PROT_NONE` (1 VM region, 0 resident bytes). Each
+/// slot is committed lazily on first use with `mprotect(PROT_READ | PROT_WRITE)`, keeping
+/// the guard page below it `PROT_NONE` and capping total OS VM regions to at most
+/// `2 * max_slots` regardless of how many thousands of tasks live at once.
+pub struct StackArena {
+    base: *mut u8,
+    total_len: usize,
+    page: usize,
+    usable: usize,
+    stride: usize,
+    max_slots: usize,
+    committed: usize,
+}
+
+// SAFETY: `StackArena` owns its anonymous virtual reservation exclusively until `Drop`
+// unmaps it; per-slot synchronization is enforced by the caller (`tasks::StackSlots`).
+unsafe impl Send for StackArena {}
+// SAFETY: `StackArena` exposes only read-only geometry queries and explicit synchronized
+// slot operations; callers serialize mutable access to each slot's memory.
+unsafe impl Sync for StackArena {}
+
+impl StackArena {
+    /// Reserves virtual address space for `max_slots` stack slots of at least `slot_size`
+    /// usable bytes plus a guard page each. Costs zero resident memory and 1 VM region
+    /// until slots are committed.
+    pub fn new(slot_size: usize, max_slots: usize) -> Option<StackArena> {
+        if max_slots == 0 {
+            return None;
+        }
+        let page = page_size();
+        let usable = slot_size.checked_add(page - 1)? / page * page;
+        let stride = usable.checked_add(page)?;
+        let total_len = stride.checked_mul(max_slots)?;
+        #[cfg(target_os = "linux")]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
+        // SAFETY: an anonymous `PROT_NONE` reservation at a kernel-chosen address touches
+        // no existing memory and consumes no physical pages.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                total_len,
+                libc::PROT_NONE,
+                flags,
+                -1,
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return None;
+        }
+        Some(StackArena {
+            base: ptr as *mut u8,
+            total_len,
+            page,
+            usable,
+            stride,
+            max_slots,
+            committed: 0,
+        })
+    }
+
+    /// Maximum number of slots in this reservation.
+    pub fn max_slots(&self) -> usize {
+        self.max_slots
+    }
+
+    /// Number of slots currently committed with read-write permissions.
+    pub fn committed(&self) -> usize {
+        self.committed
+    }
+
+    /// Commits the next uncommitted slot (`index == self.committed`), leaving its guard
+    /// page `PROT_NONE`, and returns `(slot_id, top, low)`.
+    pub fn commit_next(&mut self) -> Option<(usize, *mut u8, usize)> {
+        if self.committed >= self.max_slots {
+            return None;
+        }
+        let index = self.committed;
+        let low_ptr = self.base.wrapping_add(index * self.stride + self.page);
+        // SAFETY: `[low_ptr, low_ptr + self.usable)` lies strictly inside this arena's
+        // reservation, above slot `index`'s guard page, and no code accesses it yet.
+        let r = unsafe {
+            libc::mprotect(
+                low_ptr as *mut libc::c_void,
+                self.usable,
+                libc::PROT_READ | libc::PROT_WRITE,
+            )
+        };
+        if r != 0 {
+            return None;
+        }
+        self.committed += 1;
+        let mapped = MAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let live = mapped.saturating_sub(UNMAPPED.load(std::sync::atomic::Ordering::Relaxed));
+        PEAK.fetch_max(live, std::sync::atomic::Ordering::Relaxed);
+        let top = low_ptr.wrapping_add(self.usable);
+        Some((index, top, low_ptr as usize))
+    }
+
+    /// `(top, low)` usable address bounds of committed slot `index`.
+    pub fn slot_bounds(&self, index: usize) -> (*mut u8, usize) {
+        debug_assert!(index < self.committed);
+        let low_ptr = self.base.wrapping_add(index * self.stride + self.page);
+        (low_ptr.wrapping_add(self.usable), low_ptr as usize)
+    }
+
+    /// Advises the OS that pages from `from_sp` (rounded down to a page boundary) up to
+    /// slot `index`'s `top` hold no live data and can be reclaimed.
+    ///
+    /// # Safety
+    ///
+    /// Slot `index` must be committed and have no running or resident parked task using
+    /// its memory while this call executes.
+    pub unsafe fn release_pages(&self, index: usize, from_sp: usize) {
+        debug_assert!(index < self.committed);
+        let (top_ptr, low) = self.slot_bounds(index);
+        let top = top_ptr as usize;
+        if from_sp >= top {
+            return;
+        }
+        let start = (from_sp & !(self.page - 1)).max(low);
+        let len = top.saturating_sub(start);
+        if len == 0 {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let advice = libc::MADV_FREE;
+        #[cfg(not(target_os = "macos"))]
+        let advice = libc::MADV_DONTNEED;
+        // SAFETY: `[start, start + len)` is page-aligned within slot `index`'s committed
+        // read-write range, and the caller guarantees no task holds live bytes in it.
+        unsafe {
+            let _ = libc::madvise(start as *mut libc::c_void, len, advice);
+        }
+    }
+}
+
+impl Drop for StackArena {
+    fn drop(&mut self) {
+        // SAFETY: `[self.base, self.base + self.total_len)` is the reservation `new`
+        // created, and every task bound to its slots finished before the arena dropped.
+        unsafe { libc::munmap(self.base as *mut libc::c_void, self.total_len) };
+        if self.committed > 0 {
+            UNMAPPED.fetch_add(self.committed, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Copies the live bytes `[sp .. top)` of a suspended stack into a compact heap buffer.
+///
+/// # Safety
+///
+/// `sp` and `top` must bound a valid, readable range `[sp .. top)` inside a suspended
+/// stack that no other thread is currently reading or writing.
+pub unsafe fn save_stack_bytes(sp: u64, top: *mut u8) -> Box<[u8]> {
+    let start = sp as usize;
+    let end = top as usize;
+    debug_assert!(start <= end);
+    let len = end - start;
+    let mut out = vec![0u8; len].into_boxed_slice();
+    if len > 0 {
+        // SAFETY: `[start .. end)` is valid readable stack memory exclusively held by
+        // the caller, and `out` is a freshly allocated non-overlapping buffer of `len`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(start as *const u8, out.as_mut_ptr(), len);
+        }
+    }
+    out
+}
+
+/// Restores previously saved stack bytes into `[sp .. top)` before resuming a task.
+///
+/// # Safety
+///
+/// `sp + bytes.len() == top as usize`, `[sp .. top)` must lie inside a committed writable
+/// stack slot owned exclusively by the caller, and no other thread may access it.
+pub unsafe fn restore_stack_bytes(sp: u64, top: *mut u8, bytes: &[u8]) {
+    let start = sp as usize;
+    let end = top as usize;
+    debug_assert_eq!(end - start, bytes.len());
+    if !bytes.is_empty() {
+        // SAFETY: `[start .. end)` is writable stack memory exclusively held by the
+        // caller, and `bytes` is a heap buffer that cannot overlap the stack slot.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), start as *mut u8, bytes.len());
+        }
     }
 }
 
@@ -537,5 +737,38 @@ pub(crate) mod tests {
         for t in threads {
             assert_eq!(t.join().unwrap(), 42);
         }
+    }
+
+    #[test]
+    fn stack_arena_commits_slots_saves_restores_and_balances_drop() {
+        let before_mapped = Stack::mapped();
+        let before_unmapped = Stack::unmapped();
+        let mut arena = StackArena::new(64 << 10, 4).expect("reserve 4 slots");
+        assert_eq!(arena.max_slots(), 4);
+        assert_eq!(arena.committed(), 0);
+        let (id0, top0, low0) = arena.commit_next().expect("commit slot 0");
+        let (id1, top1, low1) = arena.commit_next().expect("commit slot 1");
+        assert_eq!((id0, id1), (0, 1));
+        assert!(low1 >= top0 as usize + page_size());
+        assert_eq!(arena.slot_bounds(0), (top0, low0));
+        assert_eq!(arena.slot_bounds(1), (top1, low1));
+        // Write 256 bytes below `top0`, save them, overwrite slot 0, restore, and verify.
+        let sp0 = top0.wrapping_sub(256) as u64;
+        let pattern: Vec<u8> = (0..256).map(|i| (i * 7 + 3) as u8).collect();
+        // SAFETY: `[sp0 .. top0)` is inside committed writable slot 0, owned by this test.
+        unsafe {
+            restore_stack_bytes(sp0, top0, &pattern);
+            let saved = save_stack_bytes(sp0, top0);
+            assert_eq!(&*saved, &pattern[..]);
+            let zeroes = vec![0u8; 256];
+            restore_stack_bytes(sp0, top0, &zeroes);
+            restore_stack_bytes(sp0, top0, &saved);
+            let again = save_stack_bytes(sp0, top0);
+            assert_eq!(&*again, &pattern[..]);
+            arena.release_pages(0, sp0 as usize);
+        }
+        drop(arena);
+        assert_eq!(Stack::mapped() - before_mapped, 2);
+        assert_eq!(Stack::unmapped() - before_unmapped, 2);
     }
 }

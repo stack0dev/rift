@@ -103,7 +103,7 @@ use crate::host::{
     ArmOf, Begun, Cancel, Host, Perform, SelectTurn, Slow, Sockets, TimedReceive, Took,
 };
 use crate::lock::Lock;
-use crate::native::{Stack, switch};
+use crate::native::{Stack, StackArena, restore_stack_bytes, save_stack_bytes, switch};
 use crate::net::{self, Dir, Io, Socket, SocketId, SocketWait, WeakSocket};
 use crate::observe::Seen;
 use crate::poller::{self, Expires, TimerId};
@@ -321,6 +321,21 @@ pub trait Effects {
     /// the run is stopping. The error that stops a task then stops the run: a task does
     /// not hold it.
     fn ended(&self) -> bool;
+
+    /// The lowest usable byte (above the guard page) of the stack this task runs on, when
+    /// it runs on a `StackRun`'s own stack (`Plan 090 Step 2`). `None` on a thread's own
+    /// stack (`HomeRun` or no stack runs).
+    fn stack_low(&self) -> Option<usize> {
+        None
+    }
+
+    /// Records a conservative low stack pointer on this task's `StackRun` slot while
+    /// machine code executes on a separate fallback `RunStack` (`RunOn::Stack`), so slot
+    /// eviction knows which bytes `[foreign_sp .. top)` of the slot are live. Returns the
+    /// previous value to restore on exit.
+    fn swap_foreign_sp(&self, _sp: u64) -> u64 {
+        0
+    }
 
     /// Called when the entry returns: the host's `finish`.
     fn finish(&mut self) -> Result<(), String>;
@@ -641,11 +656,158 @@ pub enum Work {
     Resume(RunPtr),
 }
 
-/// The bytes of a stack run's stack: as much as a thread of the pool has, for the Rust
-/// frames of a job (`vm::run_job`) and of the runtime functions machine code calls.
-/// Machine code runs on stacks of its own (`RunStack`). Only the pages a run touches cost
-/// memory.
-pub const STACK_RUN_BYTES: usize = 16 << 20;
+/// The bytes of a stack run's stack: large enough for both the Rust frames of a job
+/// (`vm::run_job`) and machine code running directly below them (`RunOn::Below`,
+/// Plan 090 Step 2, fitting frames up to 560 bytes) so a waiting task touches one stack
+/// instead of two. Only the pages a run touches cost resident memory.
+pub const STACK_RUN_BYTES: usize = 64 << 20;
+
+/// Maximum number of stack slots in one `Run`'s contiguous `StackArena` reservation
+/// (`Plan 090 Step 3`). Capping the slot count bounds total OS VM regions to at most
+/// `2 * POOL_SLOTS` (512 regions) regardless of how many thousands of tasks live at once:
+/// up to 256 concurrent tasks each get a dedicated slot (zero copies); beyond that, tasks
+/// share slots and park their live stack bytes `[sp .. top)` into compact heap buffers.
+const POOL_SLOTS: usize = 256;
+
+/// Who currently owns the physical memory of a shared stack slot.
+///
+/// Stores the `NonNull<StackRun>` identity (not an owning `RunPtr`) so `RunPtr` keeps its
+/// single-owner move semantics everywhere.
+#[derive(Clone, Copy)]
+enum SlotHolder {
+    /// Actively executing on a worker thread (or finishing `Run::park`).
+    Running(NonNull<StackRun>),
+    /// Suspended with its live bytes `[sp .. top)` still resident in the slot.
+    Parked(NonNull<StackRun>),
+}
+
+// SAFETY: `SlotHolder` is guarded by its slot's `Mutex`, and every `StackRun` it names
+// lives until retired under that same mutex.
+unsafe impl Send for SlotHolder {}
+
+struct SlotState {
+    holder: Option<SlotHolder>,
+    /// Ready tasks bound to this slot waiting for the current `Running` holder to leave.
+    waiters: VecDeque<(RunPtr, usize)>,
+    /// Lowest `sp` observed while a task used this slot, for bounded `madvise` release.
+    min_sp: usize,
+}
+
+struct ArenaState {
+    arena: StackArena,
+    /// Number of live `StackRun`s bound to each committed slot.
+    bound: Vec<usize>,
+    /// Per-slot execution/eviction mutexes (`Arc` so `arena` lock is never nested with a
+    /// slot lock).
+    slots: Vec<Arc<Mutex<SlotState>>>,
+}
+
+/// Fixed-reservation stack slot pool owned by one `Run` (`Plan 090 Step 3`).
+struct StackSlots {
+    arena: Mutex<Option<ArenaState>>,
+}
+
+impl StackSlots {
+    fn new() -> StackSlots {
+        StackSlots {
+            arena: Mutex::new(None),
+        }
+    }
+
+    /// Binds a new `StackRun` to a slot: prefers an empty committed slot (`bound == 0`),
+    /// then lazily commits the next slot up to `POOL_SLOTS`, then shares the slot with the
+    /// fewest bound tasks. Returns `None` if the OS refuses the reservation.
+    fn acquire(&self) -> Option<(usize, Arc<Mutex<SlotState>>, usize, *mut u8)> {
+        let mut guard = lock(&self.arena);
+        let state = match guard.as_mut() {
+            Some(s) => s,
+            None => {
+                let arena = StackArena::new(STACK_RUN_BYTES, POOL_SLOTS)?;
+                guard.insert(ArenaState {
+                    arena,
+                    bound: Vec::new(),
+                    slots: Vec::new(),
+                })
+            }
+        };
+        if let Some(id) = state.bound.iter().position(|&b| b == 0) {
+            state.bound[id] = 1;
+            let (top, low) = state.arena.slot_bounds(id);
+            return Some((id, Arc::clone(&state.slots[id]), low, top));
+        }
+        if state.arena.committed() < state.arena.max_slots()
+            && let Some((id, top, low)) = state.arena.commit_next()
+        {
+            let slot = Arc::new(Mutex::new(SlotState {
+                holder: None,
+                waiters: VecDeque::new(),
+                min_sp: top as usize,
+            }));
+            state.bound.push(1);
+            state.slots.push(Arc::clone(&slot));
+            return Some((id, slot, low, top));
+        }
+        let id = (0..state.bound.len()).min_by_key(|&i| state.bound[i])?;
+        state.bound[id] += 1;
+        let (top, low) = state.arena.slot_bounds(id);
+        Some((id, Arc::clone(&state.slots[id]), low, top))
+    }
+
+    /// Whether slot `id` is currently unshared (`bound == 1`) AND the arena has not yet
+    /// entered slot-sharing mode (`committed < max_slots`), so a retiring `StackRun` can
+    /// safely stay in `Pool::spares` without racing with slot sharing.
+    fn can_keep_spare(&self, id: usize) -> bool {
+        let guard = lock(&self.arena);
+        let Some(state) = guard.as_ref() else {
+            return false;
+        };
+        state.arena.committed() < state.arena.max_slots() && state.bound.get(id) == Some(&1)
+    }
+
+    /// Decrements `bound` for slot `id` after a `StackRun` finishes. When the last task
+    /// bound to slot `id` exits (`bound == 0`), advises the OS that the pages touched
+    /// (`[min_sp .. top)`) can be reclaimed.
+    ///
+    /// # Safety
+    ///
+    /// Caller has already cleared `holder` (to `None`) on slot `id` while no task runs on
+    /// it.
+    unsafe fn release_binding(&self, id: usize, min_sp: usize) -> bool {
+        let mut guard = lock(&self.arena);
+        let Some(state) = guard.as_mut() else {
+            return false;
+        };
+        debug_assert!(state.bound[id] > 0);
+        state.bound[id] -= 1;
+        if state.bound[id] == 0 {
+            // SAFETY: `bound == 0` means no `StackRun` is bound to slot `id`, so no task
+            // is running or holding resident parked bytes in it.
+            unsafe { state.arena.release_pages(id, min_sp) };
+            return true;
+        }
+        false
+    }
+}
+
+/// Where a `StackRun`'s stack memory lives.
+enum StackBacking {
+    /// Home run on the calling OS thread's own stack (`StackRun::home`).
+    Home,
+    /// Dedicated standalone `Stack` (single-threaded scheduler stack, or fallback if
+    /// `StackArena` reservation fails).
+    Dedicated(Stack),
+    /// Bound permanently to slot `id` of `Run::slots` (`Plan 090 Step 3`).
+    Slot {
+        id: usize,
+        slot: Arc<Mutex<SlotState>>,
+        low: usize,
+        top: *mut u8,
+    },
+}
+
+// SAFETY: `top` is a fixed address inside `Run::slots`'s `StackArena`, which outlives
+// every `StackRun` of that `Run`.
+unsafe impl Send for StackBacking {}
 
 /// The messages of `switch` between a stack run and the thread that resumes it.
 const RESUME: u64 = 0;
@@ -709,8 +871,15 @@ pub struct StackRun {
     handoff: Option<RunPtr>,
     /// What it runs next, from its start or after it finished the last.
     body: Option<Body<'static>>,
-    /// Its stack; `None` for the home run (`StackRun::home`), whose stack is the thread's.
-    stack: Option<Stack>,
+    /// Its stack backing: `Home`, `Dedicated`, or a shared `Slot` in `Run::slots`.
+    backing: StackBacking,
+    /// Saved live stack bytes `(save_from, bytes)` covering `[save_from .. top)` while
+    /// evicted from a shared slot (or newly prepared via `switch::prepare_saved` before
+    /// first entry).
+    saved: Option<(u64, Box<[u8]>)>,
+    /// When machine code fell back to a separate `RunStack`, holds a conservative low
+    /// address on this `StackRun`'s slot below all live Rust + entry-stub frames.
+    foreign_sp: u64,
     /// ThreadSanitizer's fiber for the stack run, and the fiber of the thread that resumed
     /// it, in a build for ThreadSanitizer only (`tsan`).
     #[cfg(rift_tsan)]
@@ -1507,9 +1676,45 @@ unsafe extern "C" fn stack_run_main(arg: *mut (), _: u64) -> ! {
 }
 
 impl StackRun {
-    /// A stack run with a new stack, which starts at `stack_run_main` when it is first
-    /// resumed. `None` when the system refuses the stack.
-    fn make() -> Option<RunPtr> {
+    /// A stack run bound permanently to a slot of `Run::slots` (`Plan 090 Step 3`).
+    /// Its initial `SAVED_BYTES` frame is prepared into `saved` without touching the slot
+    /// memory yet, so sharing an occupied slot cannot race with another task's stack.
+    fn make_in_slot(id: usize, slot: Arc<Mutex<SlotState>>, low: usize, top: *mut u8) -> RunPtr {
+        let run = Box::into_raw(Box::new(StackRun {
+            node: WaitNode::default(),
+            sp: 0,
+            back: 0,
+            waits: None,
+            timed_out: false,
+            timer: None,
+            timed_run: std::ptr::null(),
+            live_at: None,
+            thread: 0,
+            handoff: None,
+            body: None,
+            backing: StackBacking::Slot { id, slot, low, top },
+            saved: None,
+            foreign_sp: 0,
+            // SAFETY: creating a fiber has no precondition.
+            #[cfg(rift_tsan)]
+            fiber: unsafe { tsan::__tsan_create_fiber(0) },
+            #[cfg(rift_tsan)]
+            back_fiber: std::ptr::null_mut(),
+        }));
+        let (sp, bytes) = switch::prepare_saved(top, stack_run_main, run as *mut ());
+        // SAFETY: `run` came from `Box::into_raw` above, and only this thread holds it.
+        unsafe {
+            (*run).sp = sp;
+            (*run).saved = Some((sp, bytes));
+        }
+        // SAFETY: `Box::into_raw` never returns null.
+        RunPtr(unsafe { NonNull::new_unchecked(run) })
+    }
+
+    /// A stack run with its own dedicated `Stack` (used for the single-threaded scheduler
+    /// stack, which resumes other stack runs while active, or as a fallback if the slot
+    /// arena cannot be reserved). `None` when the system refuses the stack.
+    fn make_dedicated() -> Option<RunPtr> {
         let stack = Stack::new(STACK_RUN_BYTES)?;
         let top = stack.top();
         let run = Box::into_raw(Box::new(StackRun {
@@ -1524,7 +1729,9 @@ impl StackRun {
             thread: 0,
             handoff: None,
             body: None,
-            stack: Some(stack),
+            backing: StackBacking::Dedicated(stack),
+            saved: None,
+            foreign_sp: 0,
             // SAFETY: creating a fiber has no precondition.
             #[cfg(rift_tsan)]
             fiber: unsafe { tsan::__tsan_create_fiber(0) },
@@ -1559,7 +1766,9 @@ impl StackRun {
             thread: 0,
             handoff: None,
             body: None,
-            stack: None,
+            backing: StackBacking::Home,
+            saved: None,
+            foreign_sp: 0,
             // SAFETY: reading this thread's fiber has no precondition.
             #[cfg(rift_tsan)]
             fiber: unsafe { tsan::__tsan_get_current_fiber() },
@@ -1613,7 +1822,26 @@ impl Leave {
     /// Whether this is the home run of a run on one thread (`StackRun::home`).
     fn is_home(self) -> bool {
         // SAFETY: the task that runs on the stack run holds it.
-        unsafe { (*self.0.as_ptr()).stack.is_none() }
+        unsafe { matches!((*self.0.as_ptr()).backing, StackBacking::Home) }
+    }
+
+    /// The lowest usable byte (above the guard page) of this stack run's stack, or `None`
+    /// for a home run on the OS thread stack.
+    fn stack_low(self) -> Option<usize> {
+        // SAFETY: the task that runs on the stack run holds it.
+        unsafe {
+            match &(*self.0.as_ptr()).backing {
+                StackBacking::Home => None,
+                StackBacking::Dedicated(s) => Some(s.low()),
+                StackBacking::Slot { low, .. } => Some(*low),
+            }
+        }
+    }
+
+    /// Swaps `StackRun::foreign_sp`, returning the previous value.
+    fn swap_foreign_sp(self, sp: u64) -> u64 {
+        // SAFETY: the task that runs on the stack run holds it exclusively.
+        unsafe { std::mem::replace(&mut (*self.0.as_ptr()).foreign_sp, sp) }
     }
 
     /// The thread of the pool that runs this stack run (`StackRun::thread`).
@@ -1874,6 +2102,9 @@ pub struct Run<'h> {
     carried: AtomicUsize,
     /// The nodes of the `wait` arms of the run's `select`s.
     watch_nodes: WatchNodes,
+    /// Fixed-reservation stack slot pool shared by all worker `StackRun`s of this run
+    /// (`Plan 090 Step 3`).
+    slots: StackSlots,
 }
 
 /// What judges each run-time error of a run that audits proofs.
@@ -1970,6 +2201,7 @@ impl<'h> Run<'h> {
             carriers: Mutex::new(Vec::new()),
             carried: AtomicUsize::new(0),
             watch_nodes: WatchNodes::new(),
+            slots: StackSlots::new(),
         }
     }
 
@@ -2758,7 +2990,12 @@ impl<'h> Run<'h> {
     /// only when no stack run is live, before any of it ends.
     pub unsafe fn start(&self, body: Body<'_>, me: usize) {
         let spare = lock(&self.pool).spares.pop();
-        let Some(run) = spare.or_else(StackRun::make) else {
+        let Some(run) = spare.or_else(|| {
+            self.slots
+                .acquire()
+                .map(|(id, slot, low, top)| StackRun::make_in_slot(id, slot, low, top))
+                .or_else(StackRun::make_dedicated)
+        }) else {
             return body(None);
         };
         // SAFETY: only the lifetime changes; the caller guarantees that `body` runs and
@@ -2777,6 +3014,131 @@ impl<'h> Run<'h> {
         p.live.push(RunPtr(run));
     }
 
+    /// Acquires exclusive ownership of `run`'s shared stack slot before switching onto it
+    /// (`Plan 090 Step 3`). Evicts any different parked task occupying the slot into its
+    /// compact heap buffer, and restores `run`'s saved bytes if `run` was previously
+    /// evicted or freshly prepared.
+    ///
+    /// Returns `None` if another thread is actively executing on the same slot: in that
+    /// case `(run, me)` is queued on `slot.waiters` with its `running` count preserved,
+    /// so the worker thread does not block and `on_park_slot` / `retire` will re-enqueue
+    /// `run` as soon as the slot is free.
+    fn try_enter_slot(&self, run: RunPtr, me: usize) -> Option<RunPtr> {
+        let ptr = run.0;
+        let r = ptr.as_ptr();
+        // SAFETY: `backing` never changes between construction and `StackRun::free`, and
+        // `run` stays alive until it runs again and retires.
+        let (slot, low, top) = match unsafe { &(*r).backing } {
+            StackBacking::Home | StackBacking::Dedicated(_) => return Some(run),
+            StackBacking::Slot { slot, low, top, .. } => (Arc::clone(slot), *low, *top),
+        };
+        let mut st = lock(&slot);
+        match st.holder {
+            None => {
+                st.holder = Some(SlotHolder::Running(ptr));
+            }
+            Some(SlotHolder::Parked(other)) if other == ptr => {
+                // Fast path: this task's live stack bytes are still resident in the slot.
+                st.holder = Some(SlotHolder::Running(ptr));
+                drop(st);
+                // SAFETY: this thread now holds the slot and `run` exclusively.
+                debug_assert!(unsafe { (*r).saved.is_none() });
+                return Some(run);
+            }
+            Some(SlotHolder::Parked(other)) => {
+                // Evict the parked slot-mate into its compact heap buffer under the slot
+                // lock before taking the slot for `run`.
+                let op = other.as_ptr();
+                // SAFETY: `other` is `Parked` in this slot and we hold `slot`'s lock, so
+                // no other thread can resume `other` or touch `[save_from .. top)`.
+                unsafe {
+                    let osp = (*op).sp;
+                    let save_from = if (low..=top as usize).contains(&(osp as usize)) {
+                        osp
+                    } else {
+                        debug_assert!(
+                            (low..=top as usize).contains(&((*op).foreign_sp as usize)),
+                            "foreign_sp must lie inside the slot when sp is on RunStack"
+                        );
+                        (*op).foreign_sp
+                    };
+                    st.min_sp = st.min_sp.min(save_from as usize);
+                    (*op).saved = Some((save_from, save_stack_bytes(save_from, top)));
+                }
+                st.holder = Some(SlotHolder::Running(ptr));
+            }
+            Some(SlotHolder::Running(_)) => {
+                // Keep `running` elevated while `(run, me)` waits in `slot.waiters`, so
+                // the run cannot settle prematurely; `on_park_slot` / `retire` transfers
+                // this count back to a ready queue via `push_ready_transfer`.
+                self.running.fetch_add(1, Ordering::AcqRel);
+                st.waiters.push_back((run, me));
+                return None;
+            }
+        }
+        drop(st);
+        // SAFETY: this thread now holds `run` and its slot exclusively; restore saved
+        // bytes (either from a prior eviction or initial `prepare_saved`).
+        unsafe {
+            if let Some((save_from, buf)) = (*r).saved.take() {
+                restore_stack_bytes(save_from, top, &buf);
+            }
+        }
+        Some(run)
+    }
+
+    /// Releases `ptr`'s shared stack slot after `self.park(run, me)` finishes. Keeps `ptr`
+    /// resident (zero copy) when no other task waits for the slot; otherwise saves `ptr`'s
+    /// live bytes `[save_from .. top)` and wakes the next slot-mate.
+    fn on_park_slot(&self, ptr: NonNull<StackRun>) {
+        let r = ptr.as_ptr();
+        // SAFETY: `backing` is immutable and `ptr` cannot be resumed or freed while this
+        // thread still holds `SlotHolder::Running(ptr)` on its slot.
+        let (slot, low, top) = match unsafe { &(*r).backing } {
+            StackBacking::Home | StackBacking::Dedicated(_) => return,
+            StackBacking::Slot { slot, low, top, .. } => (Arc::clone(slot), *low, *top),
+        };
+        let wake = {
+            let mut st = lock(&slot);
+            debug_assert!(matches!(st.holder, Some(SlotHolder::Running(h)) if h == ptr));
+            // SAFETY: this thread still holds `SlotHolder::Running(ptr)` on this slot.
+            let (sp, fsp) = unsafe { ((*r).sp, (*r).foreign_sp) };
+            let save_from = if (low..=top as usize).contains(&(sp as usize)) {
+                sp
+            } else {
+                debug_assert!(
+                    (low..=top as usize).contains(&(fsp as usize)),
+                    "foreign_sp must lie inside the slot when sp is on RunStack"
+                );
+                fsp
+            };
+            st.min_sp = st.min_sp.min(save_from as usize);
+            match st.waiters.pop_front() {
+                None => {
+                    st.holder = Some(SlotHolder::Parked(ptr));
+                    None
+                }
+                Some((w, w_me)) if w.0 == ptr => {
+                    // `ptr` was already woken while `self.park` ran; keep it resident.
+                    st.holder = Some(SlotHolder::Parked(ptr));
+                    Some((w, w_me))
+                }
+                Some((w, w_me)) => {
+                    // Evict `ptr` immediately so the waiting slot-mate can run next.
+                    // SAFETY: `ptr` is suspended and this thread holds its slot lock.
+                    unsafe {
+                        (*r).saved = Some((save_from, save_stack_bytes(save_from, top)));
+                    }
+                    st.holder = None;
+                    Some((w, w_me))
+                }
+            }
+        };
+        if let Some((w, w_me)) = wake {
+            self.push_ready_transfer(w_me, w);
+        }
+    }
+
     /// Resumes `run` on thread `me`, a stack run this thread took (`next_work` or
     /// `start`), until it finishes or is suspended again; then frees it for the next job,
     /// or puts it in the list of waiters of what it waits for (`park`).
@@ -2785,14 +3147,23 @@ impl<'h> Run<'h> {
     pub fn resume(&self, run: RunPtr, me: usize) {
         let mut run = run;
         loop {
-            // SAFETY: this thread took the stack run, so it holds it alone.
-            unsafe { (*run.0.as_ptr()).thread = me };
+            let Some(entered) = self.try_enter_slot(run, me) else {
+                return;
+            };
+            run = entered;
+            let ptr = run.0;
+            // SAFETY: `try_enter_slot` gave this thread exclusive ownership of `run` and
+            // its stack slot, with `run`'s bytes resident in `[sp .. top)`.
+            unsafe { (*ptr.as_ptr()).thread = me };
             let m = resume_switch(&run);
             // SAFETY: the stack run switched back, so this thread holds it until it is
             // parked or retired below.
-            let next = unsafe { (*run.0.as_ptr()).handoff.take() };
+            let next = unsafe { (*ptr.as_ptr()).handoff.take() };
             match m {
-                SUSPENDED => self.park(run, me),
+                SUSPENDED => {
+                    self.park(run, me);
+                    self.on_park_slot(ptr);
+                }
                 FINISHED => self.retire(run),
                 m => unreachable!("a stack run switched back with {m}"),
             }
@@ -3222,6 +3593,20 @@ impl<'h> Run<'h> {
         self.queues[at].push(run);
     }
 
+    /// Like `push_ready`, transferring a `running` count already held for `run` while it
+    /// waited for a shared stack slot (`try_enter_slot`).
+    fn push_ready_transfer(&self, at: usize, run: RunPtr) {
+        self.queues[at].push(run);
+        if self.tasks == 1 {
+            return;
+        }
+        fence(Ordering::SeqCst);
+        if self.spinning.load(Ordering::SeqCst) == 0 && self.idle.load(Ordering::SeqCst) > 0 {
+            let _p = lock(&self.pool);
+            self.work.notify_one();
+        }
+    }
+
     /// A stack run finished its body: out of `Pool::live`, and kept for the next job, or
     /// freed. The home run (`StackRun::home`), whose caller holds it, is neither.
     fn retire(&self, run: RunPtr) {
@@ -3235,17 +3620,48 @@ impl<'h> Run<'h> {
             // SAFETY: as above, for the stack run moved into place `i`.
             unsafe { (*moved.0.as_ptr()).live_at = Some(i) };
         }
-        // SAFETY: as above.
-        if unsafe { (*r).stack.is_none() } {
-            return;
+        // SAFETY: `backing` is immutable and this thread holds `run` alone.
+        match unsafe { &(*r).backing } {
+            StackBacking::Home => {}
+            StackBacking::Dedicated(_) => {
+                drop(p);
+                // SAFETY: the stack run finished and this thread holds it alone.
+                unsafe { StackRun::free(run) };
+            }
+            StackBacking::Slot { id, slot, top, .. } => {
+                let id = *id;
+                let slot = Arc::clone(slot);
+                let top = *top as usize;
+                if p.spares.len() < self.tasks && self.slots.can_keep_spare(id) {
+                    let mut st = lock(&slot);
+                    if st.waiters.is_empty() {
+                        // Unshared slot with no waiters: keep in `p.spares` with its
+                        // `stack_run_main` frame still resident (zero copies on reuse).
+                        st.holder = Some(SlotHolder::Parked(run.0));
+                        drop(st);
+                        p.spares.push(run);
+                        return;
+                    }
+                }
+                drop(p);
+                let (wake, min_sp) = {
+                    let mut st = lock(&slot);
+                    debug_assert!(matches!(st.holder, Some(SlotHolder::Running(h)) if h == run.0));
+                    st.holder = None;
+                    let min_sp = st.min_sp;
+                    st.min_sp = top;
+                    let wake = st.waiters.pop_front();
+                    (wake, min_sp)
+                };
+                // SAFETY: `holder` is `None` and `run` has finished executing.
+                unsafe { self.slots.release_binding(id, min_sp) };
+                // SAFETY: the stack run finished and this thread holds it alone.
+                unsafe { StackRun::free(run) };
+                if let Some((w, w_me)) = wake {
+                    self.push_ready_transfer(w_me, w);
+                }
+            }
         }
-        if p.spares.len() < self.tasks {
-            p.spares.push(run);
-            return;
-        }
-        drop(p);
-        // SAFETY: the stack run finished and this thread holds it alone.
-        unsafe { StackRun::free(run) };
     }
 
     /// Closes the pool: its threads leave.
@@ -3452,16 +3868,17 @@ impl<'h> Run<'h> {
         drop(dropped);
     }
 
-    /// On one thread, the stack run that will run the queue (`start_scheduler`): a spare
-    /// or a new one, or `None` when no stack could be mapped.
+    /// On one thread, the stack run that will run the queue (`start_scheduler`): always a
+    /// dedicated stack, since the scheduler stays active while resuming every other stack
+    /// run of the run. `None` when no stack could be mapped.
     fn scheduler_stack(&self) -> Option<RunPtr> {
-        let spare = lock(&self.pool).spares.pop();
-        spare.or_else(StackRun::make)
+        StackRun::make_dedicated()
     }
 
-    /// Gives back a stack `scheduler_stack` gave and nothing used.
+    /// Frees an unused dedicated scheduler stack.
     fn give_spare(&self, s: RunPtr) {
-        lock(&self.pool).spares.push(s);
+        // SAFETY: `s` came from `scheduler_stack` and never ran.
+        unsafe { StackRun::free(s) };
     }
 
     /// On one thread: the home run `home`, which runs on this thread's own stack, must
@@ -3534,9 +3951,8 @@ impl<'h> Run<'h> {
         debug_assert_eq!(m, FINISHED);
         // SAFETY: the scheduler finished its body, and this thread holds it.
         unsafe { (*me).back = 0 };
-        let mut p = lock(&self.pool);
-        // SAFETY: as above, `s` came from `make` or the spares.
-        p.spares.push(RunPtr(unsafe { NonNull::new_unchecked(s) }));
+        // SAFETY: `s` is the dedicated scheduler stack from `scheduler_stack`, now finished.
+        unsafe { StackRun::free(RunPtr(NonNull::new_unchecked(s))) };
     }
 
     fn limit_error(&self) -> String {
@@ -5698,6 +6114,14 @@ impl Effects for Here<'_, '_> {
 
     fn ended(&self) -> bool {
         self.run.stopping() || self.run.host(|h| h.ended())
+    }
+
+    fn stack_low(&self) -> Option<usize> {
+        self.leave.and_then(|l| l.stack_low())
+    }
+
+    fn swap_foreign_sp(&self, sp: u64) -> u64 {
+        self.leave.map_or(0, |l| l.swap_foreign_sp(sp))
     }
 
     fn finish(&mut self) -> Result<(), String> {

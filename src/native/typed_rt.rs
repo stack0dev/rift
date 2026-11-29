@@ -3029,6 +3029,22 @@ pub fn run<'c>(
     run_on(code, f, args, on, counters, entries, outside).expect("a stack of its own has room")
 }
 
+/// Like `run`, but runs directly below the current stack frame on a stack whose lowest
+/// usable byte (above its guard page) is `low` (`Plan 090 Step 2`). Returns `None` with
+/// nothing run when the stack has less than `code.stack_size()` bytes remaining below the
+/// entry stub's frame.
+pub fn run_below<'c>(
+    code: &'c EntryCode,
+    f: &Func,
+    args: &mut [Value],
+    low: usize,
+    counters: &mut Counters,
+    entries: &mut u64,
+    outside: Outside<'c>,
+) -> Option<Result<Value, Stopped>> {
+    run_on(code, f, args, RunOn::Below(low), counters, entries, outside)
+}
+
 /// `run` on `on`. `None`, with nothing run and `args` and `counters` as they were, when
 /// `on` is `Below` and the stack has no room for the code below the stub's frame.
 fn run_on<'c>(
@@ -3100,7 +3116,32 @@ fn run_on<'c>(
     // not use until the call returns, as `SlotPtr` requires: `result` is `Unit`, and each
     // argument is the caller's.
     let at = code.address as *const u8;
+    // When switching to a separate `RunStack` while executing on a `StackRun`'s shared
+    // slot, record a conservative low address below this frame and the entry stub's save
+    // area so slot eviction saves all live Rust frames on the slot while `RunStack` runs.
+    let prev_foreign_sp = if !top.is_null() {
+        cx.rust.host.stack_low().and_then(|slot_low| {
+            let approx = (&cx as *const Context as usize)
+                .saturating_sub(4096)
+                .max(slot_low);
+            let aligned = (approx & !15) as u64;
+            let prev = cx.rust.host.swap_foreign_sp(aligned);
+            if prev != 0 {
+                // Already on a foreign `RunStack` from an outer frame: keep the outer
+                // slot address untouched.
+                cx.rust.host.swap_foreign_sp(prev);
+                None
+            } else {
+                Some(prev)
+            }
+        })
+    } else {
+        None
+    };
     let stopped = unsafe { call(code.batch.enter(), at, &mut cx, top) };
+    if let Some(prev) = prev_foreign_sp {
+        cx.rust.host.swap_foreign_sp(prev);
+    }
     if stopped == NO_ROOM {
         return None;
     }
