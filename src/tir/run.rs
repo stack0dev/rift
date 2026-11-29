@@ -1202,7 +1202,9 @@ fn unit_forms(ws: &Workspace, unit: Unit) -> UnitForms<'_> {
 }
 
 /// The words and owned slots the interpreter's stacks have room for when a call starts.
-const STACK_ROOM: usize = 256;
+/// Initial room reserved for typed-interpreter stacks (32 slots = 256 B words + 512 B
+/// owned, well above one cache line to prevent false sharing while keeping idle tasks small).
+const STACK_ROOM: usize = 32;
 
 /// The interpreter's stacks, kept between calls so a run allocates them once.
 #[derive(Default)]

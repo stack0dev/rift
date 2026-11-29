@@ -3561,8 +3561,9 @@ impl<'w, 'h> Machine<'w, 'h> {
         if args.len() != params {
             return Err(wrong_count(params, args.len()));
         }
-        let mut stack: Vec<Value> = Vec::with_capacity(1024);
-        stack.extend(args);
+        // Typed and TIR runs never execute bytecode on `Machine::stack`, so keep only
+        // the entry arguments instead of reserving a 16 KB bytecode operand stack.
+        let stack = args;
         let top = stack.len();
         let typed = Typed {
             numbers,
@@ -3593,9 +3594,10 @@ impl<'w, 'h> Machine<'w, 'h> {
         if args.len() != chunk.nparams as usize {
             return Err(wrong_count(chunk.nparams as usize, args.len()));
         }
-        let mut stack: Vec<Value> = Vec::with_capacity(1024);
+        let needed = frame_size(chunk);
+        let mut stack: Vec<Value> = Vec::with_capacity(needed.max(16));
         stack.extend(args);
-        stack.resize(frame_size(chunk), Value::Unit);
+        stack.resize(needed, Value::Unit);
         let top = chunk.nlocals as usize;
         Ok(Machine::with_frame(ws, host, stack, chunk, top, None))
     }
@@ -3610,6 +3612,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         typed: Option<Box<Typed<'w>>>,
     ) -> Machine<'w, 'h> {
         let observes = host.observes();
+        let is_bytecode = typed.is_none();
         Machine {
             ws,
             host,
@@ -3623,9 +3626,17 @@ impl<'w, 'h> Machine<'w, 'h> {
             },
             steps: 0,
             limit: 0,
-            externs: vec![None; ws.headers.len()],
-            chunks: vec![None; ws.headers.len()],
-            scratch: Vec::with_capacity(8),
+            externs: if is_bytecode {
+                vec![None; ws.headers.len()]
+            } else {
+                Vec::new()
+            },
+            chunks: if is_bytecode {
+                vec![None; ws.headers.len()]
+            } else {
+                Vec::new()
+            },
+            scratch: Vec::new(),
             error_path: None,
             typed,
             base: 0,
