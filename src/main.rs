@@ -59,6 +59,7 @@ Commands:
       --json          Print diagnostics as JSON
       --timing        Print phase timings
       --deny-open     Report each site that is not proved as STP001
+      --policy        Enforce active gates from .rift/policy.json (fails closed)
   stops [PATH...]     Print each place where a run-time error can start, and
                       whether it is proved that the error cannot happen
       --fn NAME       Only the sites of this function (NAME or MODULE.NAME)
@@ -147,6 +148,10 @@ Commands:
                       Upgrade dependencies; blocks new authority unless
                       --allow-new-authority is passed (--dry-run and --json supported)
       gc [DIR]        Remove unreferenced entries from .rift/store/
+  policy <subcommand> Configure or inspect .rift/policy.json commit gates
+      init [DIR]      Write .rift/policy.json (--strict, --lock-laws, --block-failed-laws,
+                      --block-unproved-laws, --block-open-stops, --force)
+      show [DIR]      Print active .rift/policy.json gates (--json)
   guide               Print the agent guide for this version
       --brief         Print the compact quick-reference guide (~2.5k tokens)
   version             Print the version
@@ -781,16 +786,45 @@ fn cmd_trace(raw: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn policy_root_for(positional: &[String]) -> PathBuf {
+    if let Some(first) = positional.first() {
+        let p = Path::new(first);
+        if p.is_dir() {
+            return p.to_path_buf();
+        }
+        if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            return parent.to_path_buf();
+        }
+    }
+    PathBuf::from(".")
+}
+
 fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
-    let Some(args) = parse_args(raw, &["threads"], &["json", "timing", "deny-open"], false)? else {
+    let Some(args) = parse_args(
+        raw,
+        &["threads"],
+        &["json", "timing", "deny-open", "policy"],
+        false,
+    )?
+    else {
         return Ok(ExitCode::SUCCESS);
+    };
+    let use_policy = args.has("policy");
+    let active_policy = if use_policy {
+        let root = policy_root_for(&args.positional);
+        let (pol, _) = rift::project::Policy::load(&root)?;
+        Some(pol)
+    } else {
+        None
     };
     let threads = args.num("threads", default_threads())?;
     let inputs = named_texts(&read_sources(&args.positional)?);
     let file_count = inputs.len();
     let start = Instant::now();
     let (mut ws, t) = Workspace::build(inputs, threads);
-    ws.deny_open = args.has("deny-open");
+    ws.deny_open = args.has("deny-open") || active_policy.is_some_and(|pol| pol.block_open_stops);
     ws.stops_of_prelude = false;
     ws.run_examples();
     let before_stops = Instant::now();
@@ -808,7 +842,47 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     let stop_diags = diags.iter().filter(|d| rift::diag::is_stop(d.code)).count();
     let stops = rift::stops::report::counts(&ws);
     let law_verdicts = rift::stops::law::rows(&ws);
-    let ok = errors == 0 && examples_failed == 0 && laws_failed == 0 && stop_diags == 0;
+    let mut policy_violations: Vec<String> = Vec::new();
+    if let Some(pol) = active_policy {
+        if pol.block_failed_laws && laws_failed > 0 {
+            policy_violations.push(format!("{laws_failed} law(s) failed (`block_failed_laws`)"));
+        }
+        if pol.block_unproved_laws {
+            let unproved: Vec<_> = law_verdicts
+                .iter()
+                .filter(|r| r.verdict != rift::stops::law::LawVerdict::Proved)
+                .collect();
+            if let Some(first) = unproved.first() {
+                let why = match &first.verdict {
+                    rift::stops::law::LawVerdict::Tried(s) => s.as_str(),
+                    rift::stops::law::LawVerdict::Fails => "law fails",
+                    rift::stops::law::LawVerdict::Proved => unreachable!(),
+                };
+                policy_violations.push(format!(
+                    "{} law(s) are not proved (first: `{}`: {why}) (`block_unproved_laws`)",
+                    unproved.len(),
+                    first.law
+                ));
+            }
+        }
+        if pol.block_open_stops {
+            if errors > 0 {
+                policy_violations.push(format!(
+                    "cannot verify stop proofs while the project has {errors} error(s) (`block_open_stops`)"
+                ));
+            } else if stops.open > 0 || stops.fails > 0 {
+                policy_violations.push(format!(
+                    "{} stop site(s) are not proved (`block_open_stops`)",
+                    stops.open + stops.fails
+                ));
+            }
+        }
+    }
+    let ok = errors == 0
+        && examples_failed == 0
+        && laws_failed == 0
+        && stop_diags == 0
+        && policy_violations.is_empty();
     let defs = ws.definition_count();
     if args.has("json") {
         let mut out = String::from("{");
@@ -839,6 +913,16 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         out.push('}');
         json::key(&mut out, &mut first, "law_verdicts");
         out.push_str(&rift::stops::law::json(&law_verdicts).to_string());
+        if use_policy {
+            json::key(&mut out, &mut first, "policy_violations");
+            let arr = json::Json::Array(
+                policy_violations
+                    .iter()
+                    .map(|v| json::Json::Str(v.clone()))
+                    .collect(),
+            );
+            out.push_str(&arr.to_string());
+        }
         json::field_num(&mut out, &mut first, "definitions", defs);
         json::field_num(
             &mut out,
@@ -859,6 +943,9 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     } else {
         for d in &diags {
             say_raw!("{}", human(d));
+        }
+        for v in &policy_violations {
+            say!("policy: {v}");
         }
         let mut tests = String::new();
         if examples_run > 0 {
@@ -1872,6 +1959,119 @@ fn cmd_pkg(raw: &[String]) -> Result<ExitCode, String> {
     }
 }
 
+fn cmd_policy(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(sub) = raw.first().map(String::as_str) else {
+        return Err("policy needs a subcommand: init or show".into());
+    };
+    let rest = &raw[1..];
+    match sub {
+        "help" | "--help" | "-h" => print_text(USAGE),
+        "init" => {
+            let Some(args) = parse_args(
+                rest,
+                &[],
+                &[
+                    "strict",
+                    "lock-laws",
+                    "block-failed-laws",
+                    "block-unproved-laws",
+                    "block-open-stops",
+                    "force",
+                ],
+                false,
+            )?
+            else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            let dir = Path::new(args.positional.first().map(String::as_str).unwrap_or("."));
+            let policy_path = dir.join(".rift").join("policy.json");
+            if policy_path.exists() && !args.has("force") {
+                return Err(format!(
+                    "`{}` already exists (pass `--force` to overwrite)",
+                    policy_path.display()
+                ));
+            }
+            let explicit = args.has("strict")
+                || args.has("lock-laws")
+                || args.has("block-failed-laws")
+                || args.has("block-unproved-laws")
+                || args.has("block-open-stops");
+            let policy = if args.has("strict") {
+                rift::project::Policy {
+                    lock_laws: true,
+                    block_failed_laws: true,
+                    block_unproved_laws: true,
+                    block_open_stops: true,
+                }
+            } else if explicit {
+                rift::project::Policy {
+                    lock_laws: args.has("lock-laws"),
+                    block_failed_laws: args.has("block-failed-laws"),
+                    block_unproved_laws: args.has("block-unproved-laws"),
+                    block_open_stops: args.has("block-open-stops"),
+                }
+            } else {
+                rift::project::Policy {
+                    lock_laws: true,
+                    block_failed_laws: true,
+                    block_unproved_laws: false,
+                    block_open_stops: false,
+                }
+            };
+            let written = policy.save(dir)?;
+            say!("wrote {}", written.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        "show" => {
+            let Some(args) = parse_args(rest, &[], &["json"], false)? else {
+                return Ok(ExitCode::SUCCESS);
+            };
+            let dir = Path::new(args.positional.first().map(String::as_str).unwrap_or("."));
+            let (policy, present) = rift::project::Policy::load(dir)?;
+            if args.has("json") {
+                let mut out = String::from("{");
+                let mut first = true;
+                json::key(&mut out, &mut first, "present");
+                out.push_str(if present { "true" } else { "false" });
+                json::key(&mut out, &mut first, "lock_laws");
+                out.push_str(if policy.lock_laws { "true" } else { "false" });
+                json::key(&mut out, &mut first, "block_failed_laws");
+                out.push_str(if policy.block_failed_laws {
+                    "true"
+                } else {
+                    "false"
+                });
+                json::key(&mut out, &mut first, "block_unproved_laws");
+                out.push_str(if policy.block_unproved_laws {
+                    "true"
+                } else {
+                    "false"
+                });
+                json::key(&mut out, &mut first, "block_open_stops");
+                out.push_str(if policy.block_open_stops {
+                    "true"
+                } else {
+                    "false"
+                });
+                out.push('}');
+                say!("{out}");
+            } else {
+                if !present {
+                    say!("no .rift/policy.json found (all gates off by default)");
+                }
+                say!("lock_laws: {}", policy.lock_laws);
+                say!("block_failed_laws: {}", policy.block_failed_laws);
+                say!("block_unproved_laws: {}", policy.block_unproved_laws);
+                say!("block_open_stops: {}", policy.block_open_stops);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        other => Err(format!(
+            "unknown `policy` subcommand `{other}` (expected init or show)"
+        )),
+    }
+}
+
 fn cmd_guide(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(raw, &[], &["brief"], false)? else {
         return Ok(ExitCode::SUCCESS);
@@ -2193,6 +2393,7 @@ fn main() -> ExitCode {
         Some("fix") => cmd_fix(rest),
         Some("skill") => cmd_skill(rest),
         Some("pkg") => cmd_pkg(rest),
+        Some("policy") => cmd_policy(rest),
         Some("guide") => cmd_guide(rest),
         Some("version" | "--version") => print_text(&format!("rift {}\n", rift::VERSION)),
         Some("help" | "--help" | "-h") | None => print_text(USAGE),

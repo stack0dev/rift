@@ -10,6 +10,8 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift check --json` prints diagnostics as JSON. Use this form.
 - `rift check --deny-open` reports each site that is not proved as `STP001` (see
   "Proved sites").
+- `rift check --policy` loads `.rift/policy.json` (failing closed if malformed) and
+  enforces `block_failed_laws`, `block_unproved_laws`, and `block_open_stops` for CI.
 - `rift stops [PATH...]` prints each place where a run-time error can start and whether
   it is proved that the error cannot happen (see "Proved sites").
 - `rift run [PATH...]` checks, then runs `main`. `main` takes no parameters and returns
@@ -64,6 +66,11 @@ Print it with `rift guide`. It always matches the installed compiler.
   escalation unless `--allow-new-authority` is passed. The project daemon (`rift mcp`)
   automatically loads locked packages read-only, reloads when `rift.lock` changes, refuses
   `rift_edit` changes to locked packages, and reports them under `packages` in `rift_status`.
+- `rift policy <init|show> [DIR]` creates or inspects `.rift/policy.json` commit gates.
+  `rift policy init [DIR]` writes a starter policy (`lock_laws` + `block_failed_laws` by
+  default, or `--strict` for all four gates, or explicit `--lock-laws` /
+  `--block-failed-laws` / `--block-unproved-laws` / `--block-open-stops`; pass `--force`
+  to overwrite). `rift policy show [DIR] [--json]` prints the active gates.
 - `rift guide` prints this guide. Pass `--brief` for a compact quick-reference (~2.5k tokens).
 
 ## Agent tools

@@ -314,3 +314,117 @@ fn per_transaction_flags_and_invalid_policy_fail_closed() {
         .unwrap_err();
     assert!(tx_err.contains("unknown key `lock_law`"), "{tx_err}");
 }
+
+#[test]
+fn cli_policy_init_show_and_check_policy_enforce_gates() {
+    use std::process::Command;
+    let bin = env!("CARGO_BIN_EXE_rift");
+    let dir = TestDir::with_files("policy-cli", &[("bank.rift", PROVED_APP)]);
+
+    // 1. `policy show --json` before init reports present=false and all gates false.
+    let out = Command::new(bin)
+        .args(["policy", "show", "--json", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let shown = json::parse(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(shown.get("present"), Some(&Json::Bool(false)));
+    assert_eq!(shown.get("lock_laws"), Some(&Json::Bool(false)));
+
+    // 2. `policy init` writes starter gates (`lock_laws` + `block_failed_laws`).
+    let out = Command::new(bin)
+        .args(["policy", "init", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (pol, present) = Policy::load(&dir).unwrap();
+    assert!(present);
+    assert!(pol.lock_laws && pol.block_failed_laws);
+    assert!(!pol.block_unproved_laws && !pol.block_open_stops);
+
+    // Second init without --force refuses to overwrite.
+    let out = Command::new(bin)
+        .args(["policy", "init", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+
+    // 3. `policy init --strict --force` enables all four gates.
+    let out = Command::new(bin)
+        .args([
+            "policy",
+            "init",
+            "--strict",
+            "--force",
+            dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = Command::new(bin)
+        .args(["policy", "show", "--json", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let shown = json::parse(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(shown.get("present"), Some(&Json::Bool(true)));
+    assert_eq!(shown.get("block_open_stops"), Some(&Json::Bool(true)));
+    assert_eq!(shown.get("block_unproved_laws"), Some(&Json::Bool(true)));
+
+    // 4. `rift check --policy` passes on PROVED_APP under strict policy.
+    let out = Command::new(bin)
+        .args(["check", "--policy", "--json", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let checked = json::parse(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(checked.get("ok"), Some(&Json::Bool(true)));
+    assert_eq!(checked.get("policy_violations"), Some(&Json::Array(vec![])));
+
+    // 5. Adding an unproved law and an open stop fails `rift check --policy`.
+    let with_gaps = format!(
+        "{PROVED_APP}\nfunction open_sub(x: U32) -> U32 {{\n  return x - 1\n}}\n\nlaw trim_idem(t: Text) {{\n  return text_trim(text_trim(t)) == text_trim(t)\n}}\n"
+    );
+    std::fs::write(dir.join("bank.rift"), with_gaps).unwrap();
+    let out = Command::new(bin)
+        .args(["check", "--policy", "--json", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let checked = json::parse(&String::from_utf8_lossy(&out.stdout)).unwrap();
+    assert_eq!(checked.get("ok"), Some(&Json::Bool(false)));
+    let Json::Array(violations) = checked.get("policy_violations").unwrap() else {
+        panic!("expected policy_violations array");
+    };
+    assert_eq!(violations.len(), 2, "{violations:?}");
+
+    // 6. Malformed `.rift/policy.json` fails closed with exit status 2.
+    write_policy(&dir, r#"{"unknown_gate": true}"#);
+    let out = Command::new(bin)
+        .args(["check", "--policy", dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unknown key `unknown_gate`"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

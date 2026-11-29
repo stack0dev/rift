@@ -385,7 +385,7 @@ fn locked_law_violation(
 }
 
 /// Parses `.rift/policy.json`, failing closed on invalid JSON, unknown keys, or wrong types.
-fn parse_policy(text: &str) -> Result<Policy, String> {
+pub fn parse_policy(text: &str) -> Result<Policy, String> {
     let val = json::parse(text).map_err(|e| format!("invalid .rift/policy.json: {e}"))?;
     let Json::Object(fields) = val else {
         return Err("invalid .rift/policy.json: expected a JSON object".into());
@@ -406,6 +406,45 @@ fn parse_policy(text: &str) -> Result<Policy, String> {
         }
     }
     Ok(p)
+}
+
+impl Policy {
+    /// Reads `<dir>/.rift/policy.json` if present, or returns `(Policy::default(), false)`.
+    pub fn load(dir: &Path) -> Result<(Policy, bool), String> {
+        let path = dir.join(".rift").join("policy.json");
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok((parse_policy(&text)?, true)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Policy::default(), false)),
+            Err(e) => Err(format!("cannot read `{}`: {e}", path.display())),
+        }
+    }
+
+    /// Writes `<dir>/.rift/policy.json`, creating `<dir>/.rift/` if needed.
+    pub fn save(&self, dir: &Path) -> Result<PathBuf, String> {
+        let rift_dir = dir.join(".rift");
+        std::fs::create_dir_all(&rift_dir)
+            .map_err(|e| format!("cannot create `{}`: {e}", rift_dir.display()))?;
+        let path = rift_dir.join("policy.json");
+        std::fs::write(&path, self.to_json_pretty())
+            .map_err(|e| format!("cannot write `{}`: {e}", path.display()))?;
+        Ok(path)
+    }
+
+    /// Renders this policy as pretty-printed JSON with a trailing newline.
+    pub fn to_json_pretty(&self) -> String {
+        format!(
+            "{{\n  \"lock_laws\": {},\n  \"block_failed_laws\": {},\n  \"block_unproved_laws\": {},\n  \"block_open_stops\": {}\n}}\n",
+            self.lock_laws, self.block_failed_laws, self.block_unproved_laws, self.block_open_stops
+        )
+    }
+
+    /// Returns whether any gate is enabled.
+    pub fn any_enabled(&self) -> bool {
+        self.lock_laws
+            || self.block_failed_laws
+            || self.block_unproved_laws
+            || self.block_open_stops
+    }
 }
 
 /// Key for comparing errors before and after an edit. Lines are left out because
