@@ -33,7 +33,7 @@ use crate::value::Value;
 use crate::vm::Width;
 
 use encode::*;
-use runtime::{Features, Helpers, emit_helpers};
+use runtime::{Features, Helpers, WasiImports, emit_helpers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum BoxedTarget {
@@ -102,10 +102,34 @@ pub fn emit_wasm_with_js(
     start_entry: Option<SymbolId>,
     wasm_filename: &str,
 ) -> Result<WasmBundle, String> {
-    let (wasm, exported_fns, has_start, needs_wasi_io) =
-        emit_wasm_inner(ws, roots, start_entry, true)?;
-    let (js, dts) = js::emit_js_and_dts(ws, wasm_filename, &exported_fns, has_start, needs_wasi_io);
+    let (wasm, exported_fns, has_start, feat) = emit_wasm_inner(ws, roots, start_entry, true)?;
+    let (js, dts) = js::emit_js_and_dts(ws, wasm_filename, &exported_fns, has_start, feat);
     Ok(WasmBundle { wasm, js, dts })
+}
+
+fn ty_mentions_map(ws: &Workspace, ty: &crate::check::Ty, seen: &mut BTreeSet<SymbolId>) -> bool {
+    use crate::check::Ty;
+    match ty {
+        Ty::Map(..) => true,
+        Ty::Option(inner) | Ty::List(inner) => ty_mentions_map(ws, inner, seen),
+        Ty::Result(ok, err) => ty_mentions_map(ws, ok, seen) || ty_mentions_map(ws, err, seen),
+        Ty::Named(id, args) if args.is_empty() => {
+            if !seen.insert(*id) {
+                return false;
+            }
+            match &ws.ifaces[*id as usize] {
+                Some(Iface::Nominal { inner }) => ty_mentions_map(ws, inner, seen),
+                Some(Iface::Record { params, fields }) if params.is_empty() => {
+                    fields.iter().any(|(_, t)| ty_mentions_map(ws, t, seen))
+                }
+                Some(Iface::Union { params, variants }) if params.is_empty() => variants
+                    .iter()
+                    .any(|(_, ts)| ts.iter().any(|t| ty_mentions_map(ws, t, seen))),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 fn emit_wasm_inner<'a>(
@@ -113,7 +137,7 @@ fn emit_wasm_inner<'a>(
     roots: &[SymbolId],
     start_entry: Option<SymbolId>,
     export_abi: bool,
-) -> Result<(Vec<u8>, Vec<js::ExportedFn<'a>>, bool, bool), String> {
+) -> Result<(Vec<u8>, Vec<js::ExportedFn<'a>>, bool, Features), String> {
     if roots.is_empty() {
         return Err("`--wasm` found no functions to compile".into());
     }
@@ -163,29 +187,73 @@ fn emit_wasm_inner<'a>(
         funcs.insert(id, f);
     }
 
+    if export_abi {
+        let mut seen = BTreeSet::new();
+        for &root in roots {
+            if let Some(Iface::Function(sig)) = &ws.ifaces[root as usize]
+                && (sig
+                    .params
+                    .iter()
+                    .any(|(_, t)| ty_mentions_map(ws, t, &mut seen))
+                    || ty_mentions_map(ws, &sig.ret, &mut seen))
+            {
+                feat.map = true;
+                feat.val_eq = true;
+                break;
+            }
+        }
+    }
+
     let mut types = TypePool::new();
     let mut data = DataPool::new();
     let mut func_types: Vec<u32> = Vec::new();
     let mut func_bodies: Vec<Vec<u8>> = Vec::new();
 
-    // 1. Optional WASI import: `wasi_snapshot_preview1.fd_write: (i32, i32, i32, i32) -> i32`.
+    // 1. Optional WASI preview1 imports (emitted only when used; pure libs have zero imports).
     let mut next_fn_idx = 0u32;
-    let fd_write_ty = if feat.wasi_io {
-        Some(types.intern(vec![TY_I32, TY_I32, TY_I32, TY_I32], vec![TY_I32]))
-    } else {
-        None
-    };
-    let fd_write = if feat.wasi_io {
+    let mut wasi_imports: Vec<(&'static str, u32)> = Vec::new();
+    let mut wasi = WasiImports::default();
+
+    let mut add_wasi = |name: &'static str, params: Vec<u8>, results: Vec<u8>| -> u32 {
+        let ty_idx = types.intern(params, results);
+        wasi_imports.push((name, ty_idx));
         let idx = next_fn_idx;
         next_fn_idx += 1;
-        Some(idx)
-    } else {
-        None
+        idx
     };
+
+    if feat.wasi_io {
+        wasi.fd_write = Some(add_wasi(
+            "fd_write",
+            vec![TY_I32, TY_I32, TY_I32, TY_I32],
+            vec![TY_I32],
+        ));
+    }
+    if feat.wasi_clock {
+        wasi.clock_time_get = Some(add_wasi(
+            "clock_time_get",
+            vec![TY_I32, TY_I64, TY_I32],
+            vec![TY_I32],
+        ));
+    }
+    if feat.wasi_random {
+        wasi.random_get = Some(add_wasi("random_get", vec![TY_I32, TY_I32], vec![TY_I32]));
+    }
+    if feat.wasi_args {
+        wasi.args_sizes_get = Some(add_wasi(
+            "args_sizes_get",
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+        ));
+        wasi.args_get = Some(add_wasi("args_get", vec![TY_I32, TY_I32], vec![TY_I32]));
+    }
+    if feat.wasi_exit {
+        wasi.proc_exit = Some(add_wasi("proc_exit", vec![TY_I32], vec![]));
+    }
 
     let helpers = emit_helpers(
         feat,
-        fd_write,
+        wasi,
         &mut types,
         &mut data,
         &mut func_types,
@@ -374,6 +442,11 @@ fn emit_wasm_inner<'a>(
         func_bodies.push(c.finish_body(&[(1, TY_I32)]));
         exports.push(("__rift_alloc_list".into(), 0x00, next_fn_idx));
         next_fn_idx += 1;
+
+        if let (Some(me), Some(ms)) = (helpers.map_empty, helpers.map_set) {
+            exports.push(("__rift_map_empty".into(), 0x00, me));
+            exports.push(("__rift_map_set".into(), 0x00, ms));
+        }
     }
 
     if let Some(entry) = start_entry
@@ -383,6 +456,15 @@ fn emit_wasm_inner<'a>(
         c.i32_const(0);
         c.call(fn_indices[&entry]);
         c.op(OP_DROP);
+        if let Some(pe) = wasi.proc_exit {
+            c.i32_const(SCRATCH_EXIT_STATUS);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.if_(TY_VOID);
+            c.i32_const(SCRATCH_EXIT_STATUS);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.call(pe);
+            c.op(OP_END);
+        }
         let ty_idx = types.intern(vec![], vec![]);
         func_types.push(ty_idx);
         func_bodies.push(c.finish_body(&[]));
@@ -455,14 +537,16 @@ fn emit_wasm_inner<'a>(
         push_section(&mut wasm, 1, &sec);
     }
 
-    // Section 2: Import section (only if WASI io is used)
-    if let Some(ty_idx) = fd_write_ty {
+    // Section 2: Import section (only if any WASI function is used)
+    if !wasi_imports.is_empty() {
         let mut sec = Vec::new();
-        push_uleb(&mut sec, 1);
-        push_str(&mut sec, "wasi_snapshot_preview1");
-        push_str(&mut sec, "fd_write");
-        sec.push(0x00); // func import
-        push_uleb(&mut sec, ty_idx);
+        push_uleb(&mut sec, wasi_imports.len() as u32);
+        for &(name, ty_idx) in &wasi_imports {
+            push_str(&mut sec, "wasi_snapshot_preview1");
+            push_str(&mut sec, name);
+            sec.push(0x00); // func import
+            push_uleb(&mut sec, ty_idx);
+        }
         push_section(&mut wasm, 2, &sec);
     }
 
@@ -568,12 +652,16 @@ fn emit_wasm_inner<'a>(
         push_section(&mut wasm, 11, &sec);
     }
 
-    Ok((wasm, exported_fns, has_start, feat.wasi_io))
+    Ok((wasm, exported_fns, has_start, feat))
 }
 
 fn scan_extern_feature(name: &str, feat: &mut Features) {
     match name {
         "print" | "eprint" => feat.wasi_io = true,
+        "now_ms" => feat.wasi_clock = true,
+        "random_below" => feat.wasi_random = true,
+        "program_args" => feat.wasi_args = true,
+        "set_exit_status" => feat.wasi_exit = true,
         "text_of_int" | "text_of_f64_fixed" => feat.text_fmt = true,
         "text_length" | "text_slice" | "text_join" | "text_contains" | "text_starts_with"
         | "text_ends_with" | "text_upper" | "text_lower" | "text_upper_ascii"
@@ -2606,10 +2694,29 @@ fn emit_call_extern(
             }
         }
         "program_args" => {
-            c.i32_const(LK_VAL);
-            c.i32_const(0);
-            c.call(helpers.list_alloc);
+            c.call(helpers.program_args.expect("program_args helper emitted"));
             c.local_set(lay.loc(dst.unwrap()));
+        }
+        "now_ms" => {
+            c.call(helpers.now_ms.expect("now_ms helper emitted"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "random_below" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.random_below.expect("random_below helper emitted"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "set_exit_status" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(
+                helpers
+                    .set_exit_status
+                    .expect("set_exit_status helper emitted"),
+            );
+            if let Some(d) = dst {
+                c.i32_const(0);
+                c.local_set(lay.loc(d));
+            }
         }
         "file_write_bytes" | "file_write" | "file_append" | "file_append_bytes" | "file_read"
         | "file_read_bytes" | "file_remove" | "dir_list" | "dir_create" => {

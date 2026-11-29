@@ -10,6 +10,10 @@ use super::json::{JsonDeps, emit_json_helpers};
 #[derive(Default, Clone, Copy)]
 pub struct Features {
     pub wasi_io: bool,
+    pub wasi_clock: bool,
+    pub wasi_random: bool,
+    pub wasi_args: bool,
+    pub wasi_exit: bool,
     pub text_fmt: bool,
     pub text_ops: bool,
     pub list_sort: bool,
@@ -21,6 +25,23 @@ pub struct Features {
     pub json: bool,
 }
 
+impl Features {
+    pub fn needs_wasi(&self) -> bool {
+        self.wasi_io || self.wasi_clock || self.wasi_random || self.wasi_args || self.wasi_exit
+    }
+}
+
+/// Indices of imported `wasi_snapshot_preview1` functions, present only when used.
+#[derive(Default, Clone, Copy)]
+pub struct WasiImports {
+    pub fd_write: Option<u32>,
+    pub clock_time_get: Option<u32>,
+    pub random_get: Option<u32>,
+    pub args_sizes_get: Option<u32>,
+    pub args_get: Option<u32>,
+    pub proc_exit: Option<u32>,
+}
+
 /// Indices of internal runtime helper functions emitted in the `.wasm` module.
 pub struct Helpers {
     pub alloc: u32,
@@ -28,6 +49,10 @@ pub struct Helpers {
     pub box_i64: u32,
     pub print: Option<u32>,
     pub eprint: Option<u32>,
+    pub now_ms: Option<u32>,
+    pub random_below: Option<u32>,
+    pub program_args: Option<u32>,
+    pub set_exit_status: Option<u32>,
     pub concat: u32,
     pub cmp_text: u32,
     pub text_of_int: Option<u32>,
@@ -108,7 +133,7 @@ impl<'a> HelperEmitter<'a> {
 /// Emits helper functions for the enabled features and returns their function indices.
 pub fn emit_helpers(
     feat: Features,
-    fd_write: Option<u32>,
+    wasi: WasiImports,
     types: &mut TypePool,
     data: &mut DataPool,
     func_types: &mut Vec<u32>,
@@ -126,8 +151,23 @@ pub fn emit_helpers(
     let memcpy = e.add(vec![TY_I32, TY_I32, TY_I32], vec![], build_memcpy_body());
     let dup = e.add(vec![TY_I32], vec![TY_I32], build_dup_body());
     let box_i64 = e.add(vec![TY_I64], vec![TY_I32], build_box_i64_body(alloc));
-    let print = fd_write.map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(1, fdw)));
-    let eprint = fd_write.map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(2, fdw)));
+    let print = wasi
+        .fd_write
+        .map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(1, fdw)));
+    let eprint = wasi
+        .fd_write
+        .map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(2, fdw)));
+    let now_ms = wasi
+        .clock_time_get
+        .map(|ctg| e.add(vec![], vec![TY_I64], build_now_ms_body(ctg)));
+    let random_below = wasi
+        .random_get
+        .map(|rg| e.add(vec![TY_I64], vec![TY_I64], build_random_below_body(rg)));
+    let set_exit_status = if feat.wasi_exit {
+        Some(e.add(vec![TY_I64], vec![], build_set_exit_status_body()))
+    } else {
+        None
+    };
     let concat = e.add(
         vec![TY_I32, TY_I32],
         vec![TY_I32],
@@ -158,6 +198,14 @@ pub fn emit_helpers(
         vec![TY_I32],
         build_list_alloc_body(alloc, list_elem_size),
     );
+    let program_args = match (wasi.args_sizes_get, wasi.args_get) {
+        (Some(asg), Some(ag)) => Some(e.add(
+            vec![],
+            vec![TY_I32],
+            build_program_args_body(asg, ag, alloc, memcpy, list_alloc),
+        )),
+        _ => None,
+    };
     let list_unique = e.add(
         vec![TY_I32, TY_I32],
         vec![TY_I32],
@@ -460,6 +508,10 @@ pub fn emit_helpers(
         box_i64,
         print,
         eprint,
+        now_ms,
+        random_below,
+        program_args,
+        set_exit_status,
         concat,
         cmp_text,
         text_of_int,
@@ -676,6 +728,201 @@ fn build_print_body(fd: i32, fd_write_idx: u32) -> Vec<u8> {
     c.call(fd_write_idx);
     c.op(OP_DROP);
     c.finish_body(&[])
+}
+
+fn build_now_ms_body(clock_time_get_idx: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.i32_const(0); // CLOCKID_REALTIME
+    c.i64_const(1_000_000);
+    c.i32_const(SCRATCH_WASI);
+    c.call(clock_time_get_idx);
+    c.op(OP_DROP);
+    c.i32_const(SCRATCH_WASI);
+    c.load(OP_I64_LOAD, 3, 0);
+    c.i64_const(1_000_000);
+    c.op(OP_I64_DIV_U);
+    c.finish_body(&[])
+}
+
+fn build_random_below_body(random_get_idx: u32) -> Vec<u8> {
+    // param 0: limit (i64) -> i64
+    let mut c = Code::new();
+    c.local_get(0);
+    c.i64_const(0);
+    c.op(OP_I64_LE_S);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.i32_const(SCRATCH_WASI);
+    c.i32_const(8);
+    c.call(random_get_idx);
+    c.op(OP_DROP);
+    c.i32_const(SCRATCH_WASI);
+    c.load(OP_I64_LOAD, 3, 0);
+    c.local_get(0);
+    c.op(OP_I64_REM_U);
+    c.finish_body(&[])
+}
+
+fn build_set_exit_status_body() -> Vec<u8> {
+    // param 0: status (i64) -> void
+    let mut c = Code::new();
+    c.local_get(0);
+    c.i64_const(0);
+    c.op(OP_I64_LT_S);
+    c.local_get(0);
+    c.i64_const(255);
+    c.op(OP_I64_GT_S);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.i32_const(SCRATCH_EXIT_STATUS);
+    c.local_get(0);
+    c.op(OP_I32_WRAP_I64);
+    c.store(OP_I32_STORE, 2, 0);
+    c.finish_body(&[])
+}
+
+fn build_program_args_body(
+    args_sizes_get_idx: u32,
+    args_get_idx: u32,
+    alloc_idx: u32,
+    memcpy_idx: u32,
+    list_alloc_idx: u32,
+) -> Vec<u8> {
+    // locals: 0: argc, 1: buf_size, 2: argv_ptr, 3: argv_buf, 4: list,
+    //         5: data_ptr, 6: i, 7: s, 8: len, 9: txt
+    let mut c = Code::new();
+    c.i32_const(SCRATCH_WASI);
+    c.i32_const(SCRATCH_WASI + 4);
+    c.call(args_sizes_get_idx);
+    c.op(OP_DROP);
+    c.i32_const(SCRATCH_WASI);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.local_tee(0);
+    c.i32_const(1);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    c.i32_const(LK_VAL);
+    c.i32_const(0);
+    c.call(list_alloc_idx);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    c.i32_const(SCRATCH_WASI + 4);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.local_set(1);
+
+    c.local_get(0);
+    c.i32_const(4);
+    c.op(OP_I32_MUL);
+    c.call(alloc_idx);
+    c.local_set(2);
+
+    c.local_get(1);
+    c.call(alloc_idx);
+    c.local_set(3);
+
+    c.local_get(2);
+    c.local_get(3);
+    c.call(args_get_idx);
+    c.op(OP_DROP);
+
+    // Allocate list of `argc - 1` args (skipping argv[0], the program name).
+    c.i32_const(LK_VAL);
+    c.local_get(0);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.call(list_alloc_idx);
+    c.local_tee(4);
+    c.local_get(0);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(4);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(5);
+
+    c.i32_const(1);
+    c.local_set(6);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(6);
+    c.local_get(0);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+
+    // s = argv_ptr[i]
+    c.local_get(2);
+    c.local_get(6);
+    c.i32_const(4);
+    c.op(OP_I32_MUL);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.local_set(7);
+
+    // len = strlen(s)
+    c.i32_const(0);
+    c.local_set(8);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(7);
+    c.local_get(8);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.op(OP_I32_EQZ);
+    c.br_if(1);
+    c.local_get(8);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(8);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+
+    // txt = alloc(12 + len)
+    c.i32_const(12);
+    c.local_get(8);
+    c.op(OP_I32_ADD);
+    c.call(alloc_idx);
+    c.local_tee(9);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(9);
+    c.i32_const(TAG_TEXT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(9);
+    c.local_get(8);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(9);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(7);
+    c.local_get(8);
+    c.call(memcpy_idx);
+
+    // data_ptr[i - 1] = txt
+    c.local_get(5);
+    c.local_get(6);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.i32_const(4);
+    c.op(OP_I32_MUL);
+    c.op(OP_I32_ADD);
+    c.local_get(9);
+    c.store(OP_I32_STORE, 2, 0);
+
+    c.local_get(6);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(6);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+
+    c.local_get(4);
+    c.finish_body(&[(10, TY_I32)])
 }
 
 fn build_concat_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {

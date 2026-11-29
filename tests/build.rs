@@ -1160,3 +1160,226 @@ console.log("EXAMPLES_WASM_OK");
         );
     }
 }
+
+#[test]
+fn wasm_js_marshals_maps_tagged_unions_and_wasi_builtins_in_node() {
+    let dir = common::TestDir::new("build-wasm-maps-unions-wasi");
+    let src = dir.join("rich_sdk.rift");
+    std::fs::write(
+        &src,
+        r#"module rich_sdk
+
+type Shape = union {
+  Point
+  Circle(F64)
+  Rect(F64, F64)
+}
+
+type Expr = union {
+  Lit(I64)
+  Add(Expr, Expr)
+}
+
+function area(s: Shape) -> F64 {
+  match s {
+    Shape.Point => return 0.0
+    Shape.Circle(r) => return 3.0 * r * r
+    Shape.Rect(w, h) => return w * h
+  }
+}
+
+function make_shape(kind: I64) -> Shape {
+  if kind == 0 {
+    return Shape.Point
+  }
+  if kind == 1 {
+    return Shape.Circle(4.0)
+  }
+  return Shape.Rect(3.0, 5.0)
+}
+
+function eval_expr(e: Expr) -> I64 {
+  match e {
+    Expr.Lit(n) => return n
+    Expr.Add(a, b) => return eval_expr(a) + eval_expr(b)
+  }
+}
+
+function bump_scores(scores: Map<Text, I64>, delta: I64) -> Map<Text, I64> {
+  var out = map_empty<Text, I64>()
+  for k in map_keys<Text, I64>(scores) {
+    const v = map_get_or<Text, I64>(scores, k, 0)
+    out = map_set<Text, I64>(out, k, v + delta)
+  }
+  out = map_set<Text, I64>(out, "added", delta)
+  return out
+}
+
+function get_args_csv() -> Text
+effects { env }
+{
+  return text_join(program_args(), ",")
+}
+
+function clock_and_rand() -> Bool
+effects { clock, random }
+{
+  const t = now_ms()
+  const r = random_below(100)
+  return t > 0 && r >= 0 && r < 100
+}
+"#,
+    )
+    .unwrap();
+
+    let wasm_out = dir.join("rich_sdk.wasm");
+    let js_out = dir.join("rich_sdk.mjs");
+    let dts_out = dir.join("rich_sdk.d.ts");
+
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--wasm",
+            "--js",
+            src.to_str().unwrap(),
+            "-o",
+            wasm_out.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "wasm build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let dts = std::fs::read_to_string(&dts_out).unwrap();
+    assert!(dts.contains("export type Shape ="), "dts:\n{dts}");
+    assert!(dts.contains("| { tag: \"Point\" }"), "dts:\n{dts}");
+    assert!(
+        dts.contains("| { tag: \"Circle\"; value: number }"),
+        "dts:\n{dts}"
+    );
+    assert!(
+        dts.contains("| { tag: \"Rect\"; values: [number, number] }"),
+        "dts:\n{dts}"
+    );
+    assert!(dts.contains("export type Expr ="), "dts:\n{dts}");
+    assert!(
+        dts.contains(
+            "bump_scores\"(scores: Map<string, bigint>, delta: bigint): Map<string, bigint>"
+        ),
+        "dts:\n{dts}"
+    );
+
+    // Also build a WASI CLI binary with `main` using `set_exit_status`, `program_args`, `now_ms`, `random_below`.
+    let cli_src = dir.join("wasi_cli.rift");
+    std::fs::write(
+        &cli_src,
+        r#"module wasi_cli
+
+function main() -> Unit
+effects { io, clock, random, process, env }
+{
+  const args = program_args()
+  const t = now_ms()
+  const r = random_below(100)
+  if t <= 0 || r < 0 || r >= 100 {
+    set_exit_status(9)
+    return
+  }
+  print("args=" + text_join(args, ","))
+  set_exit_status(7)
+}
+"#,
+    )
+    .unwrap();
+    let cli_wasm = dir.join("wasi_cli.wasm");
+    let cli_js = dir.join("wasi_cli.mjs");
+    let build_cli = Command::new(rift_bin())
+        .args([
+            "build",
+            "--wasm",
+            "--js",
+            cli_src.to_str().unwrap(),
+            "-o",
+            cli_wasm.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build_cli.status.success(),
+        "wasm cli build failed: {}",
+        String::from_utf8_lossy(&build_cli.stderr)
+    );
+
+    if Command::new("node")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let runner = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const {{ instantiate }} = await import(pathToFileURL({:?}).href);
+const mod = await instantiate(undefined, {{
+  args: ["alpha", "beta"],
+}});
+
+if (mod.area({{ tag: "Point" }}) !== 0) throw new Error("Point area");
+if (mod.area({{ tag: "Circle", value: 2 }}) !== 12) throw new Error("Circle area");
+if (mod.area({{ tag: "Rect", values: [4, 5] }}) !== 20) throw new Error("Rect area");
+
+const s0 = mod.make_shape(0n);
+const s1 = mod.make_shape(1n);
+const s2 = mod.make_shape(2n);
+if (s0.tag !== "Point") throw new Error("make_shape 0");
+if (s1.tag !== "Circle" || s1.value !== 4) throw new Error("make_shape 1");
+if (s2.tag !== "Rect" || s2.values[0] !== 3 || s2.values[1] !== 5) throw new Error("make_shape 2");
+
+const expr = {{ tag: "Add", values: [{{ tag: "Lit", value: 19n }}, {{ tag: "Add", values: [{{ tag: "Lit", value: 20n }}, {{ tag: "Lit", value: 3n }}] }}] }};
+if (mod.eval_expr(expr) !== 42n) throw new Error("eval_expr");
+
+const input = new Map([["alice", 10n], ["bob", 25n]]);
+const bumped = mod.bump_scores(input, 5n);
+if (!(bumped instanceof Map)) throw new Error("expected Map");
+const keys = [...bumped.keys()];
+if (keys.join(",") !== "alice,bob,added") throw new Error("map order: " + keys.join(","));
+if (bumped.get("alice") !== 15n || bumped.get("bob") !== 30n || bumped.get("added") !== 5n) {{
+  throw new Error("map values");
+}}
+
+if (mod.get_args_csv() !== "alpha,beta") throw new Error("args csv: " + mod.get_args_csv());
+if (mod.clock_and_rand() !== true) throw new Error("clock_and_rand");
+
+const cliMod = await import(pathToFileURL({:?}).href);
+let stdout = "";
+let exitCode = -1;
+const cli = await cliMod.instantiate(undefined, {{
+  args: ["hello", "wasm"],
+  onStdout: (s) => {{ stdout += s; }},
+  onExit: (code) => {{ exitCode = code; }},
+}});
+cli._start();
+if (stdout !== "args=hello,wasm\n") throw new Error("stdout: " + JSON.stringify(stdout));
+if (exitCode !== 7) throw new Error("exitCode: " + exitCode);
+console.log("RICH_WASM_JS_OK");
+"#,
+            js_out.to_str().unwrap(),
+            cli_js.to_str().unwrap()
+        );
+        let run_node = Command::new("node")
+            .args(["--input-type=module", "-e", &runner])
+            .output()
+            .unwrap();
+        assert!(
+            run_node.status.success(),
+            "node rich wasm js run failed: {}",
+            String::from_utf8_lossy(&run_node.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_node.stdout).trim(),
+            "RICH_WASM_JS_OK"
+        );
+    }
+}

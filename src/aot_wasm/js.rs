@@ -15,6 +15,7 @@ use crate::check::{FnSig, Iface, IntKind, SymbolId, Ty};
 use crate::store::Workspace;
 
 use super::encode::*;
+use super::runtime::Features;
 
 pub struct ExportedFn<'a> {
     pub export_name: String,
@@ -36,23 +37,37 @@ fn unwrap_nominal<'a>(ws: &'a Workspace, ty: &'a Ty) -> &'a Ty {
     cur
 }
 
-fn collect_records(ws: &Workspace, ty: &Ty, out: &mut BTreeSet<SymbolId>) {
+fn collect_named(
+    ws: &Workspace,
+    ty: &Ty,
+    records: &mut BTreeSet<SymbolId>,
+    unions: &mut BTreeSet<SymbolId>,
+) {
     let ty = unwrap_nominal(ws, ty);
     match ty {
-        Ty::Named(id, args) if args.is_empty() => {
-            if let Some(Iface::Record { params, fields }) = &ws.ifaces[*id as usize]
-                && params.is_empty()
-                && out.insert(*id)
-            {
+        Ty::Named(id, args) if args.is_empty() => match &ws.ifaces[*id as usize] {
+            Some(Iface::Record { params, fields }) if params.is_empty() && records.insert(*id) => {
                 for (_, fty) in fields {
-                    collect_records(ws, fty, out);
+                    collect_named(ws, fty, records, unions);
                 }
             }
-        }
-        Ty::Option(inner) | Ty::List(inner) => collect_records(ws, inner, out),
+            Some(Iface::Union { params, variants }) if params.is_empty() && unions.insert(*id) => {
+                for (_, payload) in variants {
+                    for fty in payload {
+                        collect_named(ws, fty, records, unions);
+                    }
+                }
+            }
+            _ => {}
+        },
+        Ty::Option(inner) | Ty::List(inner) => collect_named(ws, inner, records, unions),
         Ty::Result(ok, err) => {
-            collect_records(ws, ok, out);
-            collect_records(ws, err, out);
+            collect_named(ws, ok, records, unions);
+            collect_named(ws, err, records, unions);
+        }
+        Ty::Map(k, v) => {
+            collect_named(ws, k, records, unions);
+            collect_named(ws, v, records, unions);
         }
         _ => {}
     }
@@ -68,6 +83,7 @@ fn ts_type(ws: &Workspace, ty: &Ty) -> String {
         Ty::F64 | Ty::Int(IntKind::I32 | IntKind::U32 | IntKind::U8) => "number".into(),
         Ty::Int(IntKind::I64 | IntKind::U64) => "bigint".into(),
         Ty::List(inner) => format!("Array<{}>", ts_type(ws, inner)),
+        Ty::Map(k, v) => format!("Map<{}, {}>", ts_type(ws, k), ts_type(ws, v)),
         Ty::Option(inner) => format!("{} | null", ts_type(ws, inner)),
         Ty::Result(ok, err) => format!(
             "{{ ok: true; value: {} }} | {{ ok: false; error: {} }}",
@@ -75,10 +91,11 @@ fn ts_type(ws: &Workspace, ty: &Ty) -> String {
             ts_type(ws, err)
         ),
         Ty::Named(id, args) if args.is_empty() => {
-            if let Some(Iface::Record { params, .. }) = &ws.ifaces[*id as usize]
-                && params.is_empty()
-                && let Some(h) = &ws.headers[*id as usize]
-            {
+            let is_mono_named = matches!(
+                &ws.ifaces[*id as usize],
+                Some(Iface::Record { params, .. } | Iface::Union { params, .. }) if params.is_empty()
+            );
+            if is_mono_named && let Some(h) = &ws.headers[*id as usize] {
                 return h.name.to_string();
             }
             "number".into()
@@ -115,6 +132,11 @@ fn js_to_wasm(ws: &Workspace, ty: &Ty, expr: &str, boxed: bool) -> String {
             Ty::Text => format!("writeText({expr})"),
             Ty::Bytes => format!("writeBytes({expr})"),
             Ty::List(inner) => js_write_list(ws, inner, expr),
+            Ty::Map(k, v) => {
+                let ke = js_to_wasm(ws, k, "_mk", true);
+                let ve = js_to_wasm(ws, v, "_mv", true);
+                format!("writeMap({expr}, (_mk) => {ke}, (_mv) => {ve})")
+            }
             Ty::Option(inner) => {
                 let inner_expr = js_to_wasm(ws, inner, "_ov", true);
                 format!("writeOption({expr}, (_ov) => {inner_expr})")
@@ -124,14 +146,15 @@ fn js_to_wasm(ws: &Workspace, ty: &Ty, expr: &str, boxed: bool) -> String {
                 let err_expr = js_to_wasm(ws, err, "_ev", true);
                 format!("writeResult({expr}, (_rv) => {ok_expr}, (_ev) => {err_expr})")
             }
-            Ty::Named(id, args) if args.is_empty() => {
-                if let Some(Iface::Record { params, .. }) = &ws.ifaces[*id as usize]
-                    && params.is_empty()
-                {
-                    return format!("writeRec_{id}({expr})");
+            Ty::Named(id, args) if args.is_empty() => match &ws.ifaces[*id as usize] {
+                Some(Iface::Record { params, .. }) if params.is_empty() => {
+                    format!("writeRec_{id}({expr})")
                 }
-                format!("(({expr}) | 0)")
-            }
+                Some(Iface::Union { params, .. }) if params.is_empty() => {
+                    format!("writeUnion_{id}({expr})")
+                }
+                _ => format!("(({expr}) | 0)"),
+            },
             _ => format!("(({expr}) | 0)"),
         }
     }
@@ -182,6 +205,11 @@ fn wasm_to_js(ws: &Workspace, ty: &Ty, expr: &str, boxed: bool) -> String {
             Ty::Text => format!("readText({expr})"),
             Ty::Bytes => format!("readBytes({expr})"),
             Ty::List(inner) => js_read_list(ws, inner, expr),
+            Ty::Map(k, v) => {
+                let ke = wasm_to_js(ws, k, "_mk", true);
+                let ve = wasm_to_js(ws, v, "_mv", true);
+                format!("readMap({expr}, (_mk) => {ke}, (_mv) => {ve})")
+            }
             Ty::Option(inner) => {
                 let inner_expr = wasm_to_js(ws, inner, "_op", true);
                 format!("readOption({expr}, (_op) => {inner_expr})")
@@ -191,14 +219,15 @@ fn wasm_to_js(ws: &Workspace, ty: &Ty, expr: &str, boxed: bool) -> String {
                 let err_expr = wasm_to_js(ws, err, "_ep", true);
                 format!("readResult({expr}, (_rp) => {ok_expr}, (_ep) => {err_expr})")
             }
-            Ty::Named(id, args) if args.is_empty() => {
-                if let Some(Iface::Record { params, .. }) = &ws.ifaces[*id as usize]
-                    && params.is_empty()
-                {
-                    return format!("readRec_{id}({expr})");
+            Ty::Named(id, args) if args.is_empty() => match &ws.ifaces[*id as usize] {
+                Some(Iface::Record { params, .. }) if params.is_empty() => {
+                    format!("readRec_{id}({expr})")
                 }
-                expr.to_string()
-            }
+                Some(Iface::Union { params, .. }) if params.is_empty() => {
+                    format!("readUnion_{id}({expr})")
+                }
+                _ => expr.to_string(),
+            },
             _ => expr.to_string(),
         }
     }
@@ -242,14 +271,15 @@ pub fn emit_js_and_dts(
     wasm_filename: &str,
     exports: &[ExportedFn<'_>],
     has_start: bool,
-    needs_wasi_io: bool,
+    feat: Features,
 ) -> (String, String) {
     let mut records: BTreeSet<SymbolId> = BTreeSet::new();
+    let mut unions: BTreeSet<SymbolId> = BTreeSet::new();
     for ef in exports {
         for (_, ty) in &ef.sig.params {
-            collect_records(ws, ty, &mut records);
+            collect_named(ws, ty, &mut records, &mut unions);
         }
-        collect_records(ws, &ef.sig.ret, &mut records);
+        collect_named(ws, &ef.sig.ret, &mut records, &mut unions);
     }
 
     // -----------------------------------------------------------------------
@@ -297,7 +327,7 @@ pub fn emit_js_and_dts(
     let _ = writeln!(js, "  const u8 = () => new Uint8Array(memory.buffer);");
     let _ = writeln!(js, "  const imports = {{ ...(options.imports || {{}}) }};");
 
-    if needs_wasi_io {
+    if feat.needs_wasi() {
         let _ = writeln!(
             js,
             r#"  if (!imports.wasi_snapshot_preview1) {{
@@ -309,6 +339,7 @@ pub fn emit_js_and_dts(
       if (typeof process !== "undefined" && process.stderr) process.stderr.write(s);
       else console.error(s.replace(/\n$/, ""));
     }});
+    const argv = ["rift", ...(options.args ?? [])].map((a) => _enc.encode(String(a)));
     imports.wasi_snapshot_preview1 = {{
       fd_write(fd, iovsPtr, iovsLen, nwrittenPtr) {{
         const view = dv();
@@ -326,6 +357,48 @@ pub fn emit_js_and_dts(
         view.setUint32(nwrittenPtr, written, true);
         return 0;
       }},
+      clock_time_get(_clockId, _precision, timePtr) {{
+        dv().setBigUint64(timePtr, BigInt(Date.now()) * 1000000n, true);
+        return 0;
+      }},
+      random_get(bufPtr, bufLen) {{
+        const slice = u8().subarray(bufPtr, bufPtr + bufLen);
+        if (globalThis.crypto && globalThis.crypto.getRandomValues) {{
+          globalThis.crypto.getRandomValues(slice);
+        }} else {{
+          for (let i = 0; i < bufLen; i++) slice[i] = (Math.random() * 256) | 0;
+        }}
+        return 0;
+      }},
+      args_sizes_get(argcPtr, bufSizePtr) {{
+        let total = 0;
+        for (const b of argv) total += b.length + 1;
+        const view = dv();
+        view.setUint32(argcPtr, argv.length, true);
+        view.setUint32(bufSizePtr, total, true);
+        return 0;
+      }},
+      args_get(argvPtr, argvBufPtr) {{
+        const view = dv();
+        const mem = u8();
+        let off = argvBufPtr;
+        for (let i = 0; i < argv.length; i++) {{
+          view.setUint32(argvPtr + i * 4, off, true);
+          mem.set(argv[i], off);
+          mem[off + argv[i].length] = 0;
+          off += argv[i].length + 1;
+        }}
+        return 0;
+      }},
+      proc_exit(code) {{
+        if (options.onExit) {{
+          options.onExit(code);
+          return;
+        }}
+        const err = new Error(`WASI proc_exit(${{code}})`);
+        err.code = code;
+        throw err;
+      }},
     }};
   }}"#
         );
@@ -339,7 +412,7 @@ pub fn emit_js_and_dts(
     : (await WebAssembly.instantiate(loaded, imports)).instance;
   const raw = inst.exports;
   memory = raw.memory;
-  const {{ __rift_alloc, __rift_box_i64, __rift_alloc_text, __rift_alloc_bytes, __rift_alloc_list }} = raw;
+  const {{ __rift_alloc, __rift_box_i64, __rift_alloc_text, __rift_alloc_bytes, __rift_alloc_list, __rift_map_empty, __rift_map_set }} = raw;
 
   const _f64Buf = new ArrayBuffer(8);
   const _f64View = new DataView(_f64Buf);
@@ -493,6 +566,33 @@ pub fn emit_js_and_dts(
     const tag = dv().getInt32(ptr + 8, true);
     const inner = dv().getInt32(ptr + 16, true);
     return tag === 0 ? {{ ok: true, value: readOk(inner) }} : {{ ok: false, error: readErr(inner) }};
+  }}
+
+  function writeMap(val, writeKey, writeVal) {{
+    let m = __rift_map_empty();
+    const entries = val instanceof Map ? val.entries() : Object.entries(val);
+    for (const [k, v] of entries) {{
+      const kp = writeKey(k);
+      const vp = writeVal(v);
+      m = __rift_map_set(m, kp, vp);
+    }}
+    return m;
+  }}
+
+  function readMap(ptr, readKey, readVal) {{
+    const view = dv();
+    const entriesLen = view.getInt32(ptr + 12, true);
+    const entriesPtr = view.getInt32(ptr + 24, true);
+    const out = new Map();
+    for (let i = 0; i < entriesLen; i++) {{
+      const off = entriesPtr + i * 16;
+      if (dv().getInt32(off + 12, true) !== 0) {{
+        const k = readKey(dv().getInt32(off, true));
+        const v = readVal(dv().getInt32(off + 4, true));
+        out.set(k, v);
+      }}
+    }}
+    return out;
   }}"#
     );
 
@@ -528,6 +628,84 @@ pub fn emit_js_and_dts(
             let _ = writeln!(js, "      {fname:?}: {conv},");
         }
         let _ = writeln!(js, "    }};");
+        let _ = writeln!(js, "  }}");
+    }
+
+    // Emit tagged union marshalers for all monomorphic unions in exported signatures.
+    for &uid in &unions {
+        let Some(Iface::Union { variants, .. }) = &ws.ifaces[uid as usize] else {
+            continue;
+        };
+        let _ = writeln!(js, "\n  function writeUnion_{uid}(obj) {{");
+        let _ = writeln!(js, "    switch (obj.tag) {{");
+        for (tag, (vname, payload)) in variants.iter().enumerate() {
+            let _ = writeln!(js, "      case {vname:?}: {{");
+            let n = payload.len();
+            if n == 1 {
+                let conv = js_to_wasm(ws, &payload[0], "obj.value", true);
+                let _ = writeln!(js, "        const _f0 = {conv};");
+            } else {
+                for (i, fty) in payload.iter().enumerate() {
+                    let access = format!("obj.values[{i}]");
+                    let conv = js_to_wasm(ws, fty, &access, true);
+                    let _ = writeln!(js, "        const _f{i} = {conv};");
+                }
+            }
+            let _ = writeln!(js, "        const p = __rift_alloc({});", 16 + n * 4);
+            let _ = writeln!(js, "        const view = dv();");
+            let _ = writeln!(js, "        view.setInt32(p, 1, true);");
+            let _ = writeln!(js, "        view.setInt32(p + 4, {TAG_VARIANT}, true);");
+            let _ = writeln!(js, "        view.setInt32(p + 8, {tag}, true);");
+            let _ = writeln!(js, "        view.setInt32(p + 12, {n}, true);");
+            for i in 0..n {
+                let _ = writeln!(
+                    js,
+                    "        view.setInt32(p + {}, _f{i}, true);",
+                    16 + i * 4
+                );
+            }
+            let _ = writeln!(js, "        return p;");
+            let _ = writeln!(js, "      }}");
+        }
+        let _ = writeln!(
+            js,
+            "      default: throw new Error(`Unknown union tag: ${{obj && obj.tag}}`);"
+        );
+        let _ = writeln!(js, "    }}");
+        let _ = writeln!(js, "  }}");
+
+        let _ = writeln!(js, "  function readUnion_{uid}(ptr) {{");
+        let _ = writeln!(js, "    const tag = dv().getInt32(ptr + 8, true);");
+        let _ = writeln!(js, "    switch (tag) {{");
+        for (tag, (vname, payload)) in variants.iter().enumerate() {
+            let n = payload.len();
+            if n == 0 {
+                let _ = writeln!(js, "      case {tag}: return {{ tag: {vname:?} }};");
+            } else if n == 1 {
+                let load = "dv().getInt32(ptr + 16, true)";
+                let conv = wasm_to_js(ws, &payload[0], load, true);
+                let _ = writeln!(
+                    js,
+                    "      case {tag}: return {{ tag: {vname:?}, value: {conv} }};"
+                );
+            } else {
+                let mut items = Vec::with_capacity(n);
+                for (i, fty) in payload.iter().enumerate() {
+                    let load = format!("dv().getInt32(ptr + {}, true)", 16 + i * 4);
+                    items.push(wasm_to_js(ws, fty, &load, true));
+                }
+                let _ = writeln!(
+                    js,
+                    "      case {tag}: return {{ tag: {vname:?}, values: [{}] }};",
+                    items.join(", ")
+                );
+            }
+        }
+        let _ = writeln!(
+            js,
+            "      default: throw new Error(`Invalid union tag: ${{tag}}`);"
+        );
+        let _ = writeln!(js, "    }}");
         let _ = writeln!(js, "  }}");
     }
 
@@ -596,12 +774,44 @@ pub fn emit_js_and_dts(
         let _ = writeln!(dts, "}}\n");
     }
 
+    for &uid in &unions {
+        let Some(Iface::Union { variants, .. }) = &ws.ifaces[uid as usize] else {
+            continue;
+        };
+        let Some(h) = &ws.headers[uid as usize] else {
+            continue;
+        };
+        let _ = writeln!(dts, "export type {} =", h.name);
+        for (i, (vname, payload)) in variants.iter().enumerate() {
+            let semi = if i + 1 == variants.len() { ";" } else { "" };
+            if payload.is_empty() {
+                let _ = writeln!(dts, "  | {{ tag: {vname:?} }}{semi}");
+            } else if payload.len() == 1 {
+                let _ = writeln!(
+                    dts,
+                    "  | {{ tag: {vname:?}; value: {} }}{semi}",
+                    ts_type(ws, &payload[0])
+                );
+            } else {
+                let elems: Vec<String> = payload.iter().map(|t| ts_type(ws, t)).collect();
+                let _ = writeln!(
+                    dts,
+                    "  | {{ tag: {vname:?}; values: [{}] }}{semi}",
+                    elems.join(", ")
+                );
+            }
+        }
+        let _ = writeln!(dts);
+    }
+
     let _ = writeln!(
         dts,
         r#"export interface InstantiateOptions {{
   imports?: WebAssembly.Imports;
+  args?: string[];
   onStdout?: (text: string) => void;
   onStderr?: (text: string) => void;
+  onExit?: (code: number) => void;
 }}
 
 export interface RiftWasmExports {{
