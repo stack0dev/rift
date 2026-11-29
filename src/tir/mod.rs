@@ -53,6 +53,7 @@ mod print;
 pub(crate) mod prove;
 mod qualify;
 pub mod run;
+pub mod specialize;
 mod verify;
 
 pub use lend::{Lending, ParamUse, Taken, To, Uses, param_uses};

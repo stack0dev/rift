@@ -18,7 +18,7 @@
 //!   structural equality (`CompareValue`), inlined `list_update`/`map_update` blocks
 //!   (`Enter`/`Leave`), and direct `extern "C"` calls.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -2628,27 +2628,14 @@ fn emit_boxed_trampoline(out: &mut String, box_name: &str, target_cname: &str, f
 
 /// Emits a self-contained C99 source file for `entry` and its reachable call graph.
 pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
-    let mut queue: VecDeque<SymbolId> = VecDeque::new();
-    let mut funcs: BTreeMap<SymbolId, &Func> = BTreeMap::new();
+    let specialized = tir::specialize::specialize(ws, &[entry])
+        .map_err(|e| format!("{e} (cannot compile with `--aot-c`; use default `rift build`)"))?;
+    let funcs: BTreeMap<SymbolId, &Func> =
+        specialized.funcs.iter().map(|(&id, f)| (id, f)).collect();
     let mut extern_c_syms: BTreeSet<SymbolId> = BTreeSet::new();
     let mut libs: BTreeSet<String> = BTreeSet::new();
 
-    queue.push_back(entry);
-    while let Some(id) = queue.pop_front() {
-        if funcs.contains_key(&id) {
-            continue;
-        }
-        let f = ws.typed(id).map_err(|why| {
-            format!(
-                "`{}` cannot be compiled by `--aot-c`: {why:?} (use default `rift build`)",
-                ws.qualified_name(id)
-            )
-        })?;
-        for c in &f.callees {
-            if !funcs.contains_key(&c.symbol) {
-                queue.push_back(c.symbol);
-            }
-        }
+    for f in funcs.values() {
         for e in &f.externs {
             if let Some(Iface::Function(sig)) = &ws.ifaces[e.symbol as usize]
                 && let Some(ext) = &sig.extern_c
@@ -2659,7 +2646,6 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
                 }
             }
         }
-        funcs.insert(id, f);
     }
 
     let mut func_refs: BTreeSet<SymbolId> = BTreeSet::new();

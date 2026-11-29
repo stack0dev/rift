@@ -23,7 +23,7 @@ mod js;
 mod json;
 mod runtime;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::{Iface, IntKind, SymbolId, Ty};
 use crate::compile::{Arith, BitOp, Rel};
@@ -141,29 +141,14 @@ fn emit_wasm_inner<'a>(
     if roots.is_empty() {
         return Err("`--wasm` found no functions to compile".into());
     }
-    let mut queue: VecDeque<SymbolId> = VecDeque::new();
-    let mut funcs: BTreeMap<SymbolId, &Func> = BTreeMap::new();
+    let specialized = tir::specialize::specialize(ws, roots)
+        .map_err(|e| format!("`--wasm` cannot compile: {e}"))?;
+    let funcs: BTreeMap<SymbolId, &Func> =
+        specialized.funcs.iter().map(|(&id, f)| (id, f)).collect();
     let mut feat = Features::default();
     let mut boxed_set: BTreeSet<BoxedTarget> = BTreeSet::new();
 
-    for &root in roots {
-        queue.push_back(root);
-    }
-    while let Some(id) = queue.pop_front() {
-        if funcs.contains_key(&id) {
-            continue;
-        }
-        let f = ws.typed(id).map_err(|why| {
-            format!(
-                "`{}` cannot be compiled by `--wasm`: {why:?}",
-                ws.qualified_name(id)
-            )
-        })?;
-        for c in &f.callees {
-            if !funcs.contains_key(&c.symbol) {
-                queue.push_back(c.symbol);
-            }
-        }
+    for (&id, &f) in &funcs {
         for e in &f.externs {
             if let Some(Iface::Function(sig)) = &ws.ifaces[e.symbol as usize]
                 && sig.extern_c.is_some()
@@ -184,7 +169,6 @@ fn emit_wasm_inner<'a>(
                 scan_func_features(ws, id, lam, &mut feat, &mut boxed_set);
             }
         }
-        funcs.insert(id, f);
     }
 
     if export_abi {
@@ -475,15 +459,13 @@ fn emit_wasm_inner<'a>(
     }
 
     for (&id, &f) in &funcs {
-        let is_prelude = ws.headers[id as usize]
-            .as_ref()
-            .is_some_and(|h| Some(h.module) == ws.prelude);
-        if is_prelude {
-            continue;
-        }
-        let Some(short_name) = ws.headers[id as usize].as_ref().map(|h| h.name.to_string()) else {
+        let Some(hdr) = ws.headers.get(id as usize).and_then(Option::as_ref) else {
             continue;
         };
+        if Some(hdr.module) == ws.prelude {
+            continue;
+        }
+        let short_name = hdr.name.to_string();
         let mut params = Vec::with_capacity(f.params.len());
         for &p in &f.params {
             params.push(wasm_ty(f.kind(p)));
