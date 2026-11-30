@@ -5508,9 +5508,22 @@ impl<'g> FnGen<'g> {
         }
         self.a.mov(X(0), CONTEXT);
         self.a.mov_imm(X(1), site);
-        self.call_status(entry.address);
-        if entry.ret != Kind::Value {
-            self.write_x(v, X(1));
+        if entry.charges_steps {
+            self.a.str_x(STEPS, CONTEXT, STEPS_LEFT);
+            self.call_runtime_status(entry.address);
+            self.a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
+            let stopped = self.stopped();
+            self.a.cbnz(X(0), stopped);
+        } else {
+            self.call_status(entry.address);
+        }
+        match entry.ret {
+            Kind::Value => {}
+            Kind::F64 => {
+                self.a.fmov_from_x(F0, X(1));
+                self.write_d(v, F0);
+            }
+            _ => self.write_x(v, X(1)),
         }
     }
 

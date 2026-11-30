@@ -350,6 +350,38 @@ impl Items {
         }
     }
 
+    /// The elements as `i64`s when the list is empty or stored flat as `Ints`.
+    pub fn int_slice(&self) -> Option<&[i64]> {
+        if self.is_empty() {
+            return Some(&[]);
+        }
+        self.as_ints()
+    }
+
+    /// The elements as `f64`s when the list is empty or stored flat as `F64s`.
+    pub fn f64_slice(&self) -> Option<&[f64]> {
+        if self.is_empty() {
+            return Some(&[]);
+        }
+        self.as_f64s()
+    }
+
+    /// The elements as mutable `f64`s when the list is empty or uniquely owned `F64s`.
+    /// Never clones a shared list.
+    pub fn try_f64s_mut(&mut self) -> Option<&mut [f64]> {
+        if self.is_empty() {
+            return Some(&mut []);
+        }
+        if self.kind() != Kind::F64s || !self.is_unique() {
+            return None;
+        }
+        // SAFETY: the handle is unique and holds `Kind::F64s`.
+        match unsafe { self.unique_view_mut() } {
+            ViewMut::F64s(s) => Some(s),
+            _ => unreachable!(),
+        }
+    }
+
     pub fn as_bools(&self) -> Option<&[bool]> {
         match self.view() {
             View::Bools(v) => Some(v),
@@ -762,6 +794,64 @@ impl Items {
             unsafe { data.add(i).write(n) };
         }
         // SAFETY: the handle is unique and every one of the `len` slots was written.
+        unsafe { fresh.set_len(len) };
+        Some(fresh)
+    }
+
+    /// A flat `I64` list copied from `words`, or `None` when allocation fails.
+    pub fn try_from_ints(words: &[i64]) -> Option<Items> {
+        if words.is_empty() {
+            return Some(Items::new());
+        }
+        let mut fresh = Items::try_allocate(Kind::Ints, words.len())?;
+        // SAFETY: `fresh` has capacity for `words.len()` `i64`s aligned to 8 and does
+        // not overlap `words`.
+        unsafe {
+            ptr::copy_nonoverlapping(words.as_ptr(), fresh.data().cast::<i64>(), words.len());
+            fresh.set_len(words.len());
+        }
+        Some(fresh)
+    }
+
+    /// A flat `F64` list of `len` zeros (`0.0`), or `None` when allocation fails.
+    pub fn try_f64s_zeroed(len: usize) -> Option<Items> {
+        if len == 0 {
+            return Some(Items::new());
+        }
+        let layout = layout(Kind::F64s, len)?;
+        // SAFETY: `layout` has non-zero size (header + `len` `f64`s).
+        let raw = unsafe { alloc::alloc_zeroed(layout) };
+        let ptr = NonNull::new(raw.cast::<Head>())?;
+        // SAFETY: the allocation starts with `DATA` bytes aligned to 8 for `Head`, and
+        // the `len` zeroed 8-byte words after it are valid `0.0f64` values.
+        unsafe {
+            ptr.as_ptr().write(Head {
+                count: AtomicUsize::new(1),
+                len,
+                cap: len,
+                kind: Kind::F64s,
+            });
+        }
+        Some(Items { ptr })
+    }
+
+    /// A flat `F64` list of `len` elements written by `fill`, or `None` when allocation
+    /// fails. `fill` must initialize every slot in the slice.
+    pub fn try_f64s_init(
+        len: usize,
+        fill: impl FnOnce(&mut [std::mem::MaybeUninit<f64>]),
+    ) -> Option<Items> {
+        if len == 0 {
+            return Some(Items::new());
+        }
+        let mut fresh = Items::try_allocate(Kind::F64s, len)?;
+        // SAFETY: `fresh` has room for `len` `f64`s aligned to 8, uniquely owned.
+        let uninit = unsafe {
+            std::slice::from_raw_parts_mut(fresh.data().cast::<std::mem::MaybeUninit<f64>>(), len)
+        };
+        fill(uninit);
+        // SAFETY: `fresh` is unique and `fill` initialized all `len` slots (and `f64`
+        // has no drop glue if `fill` panicked before this line).
         unsafe { fresh.set_len(len) };
         Some(fresh)
     }
@@ -2447,5 +2537,37 @@ pub(crate) mod tests {
         for h in handles {
             assert_eq!(h.join().unwrap(), 499500);
         }
+    }
+
+    #[test]
+    fn fallible_f64_and_int_builders_and_unique_mut_respect_sharing() {
+        assert_eq!(
+            Items::try_f64s_zeroed(0).unwrap().f64_slice(),
+            Some(&[][..])
+        );
+        assert!(Items::try_f64s_zeroed(usize::MAX).is_none());
+        let mut z = Items::try_f64s_zeroed(4).unwrap();
+        assert_eq!(z.f64_slice(), Some(&[0.0, 0.0, 0.0, 0.0][..]));
+        z.try_f64s_mut().unwrap()[2] = 3.5;
+        assert_eq!(z.f64_slice(), Some(&[0.0, 0.0, 3.5, 0.0][..]));
+        let shared = z.clone();
+        assert!(z.try_f64s_mut().is_none());
+        drop(shared);
+        assert!(z.try_f64s_mut().is_some());
+
+        let init = Items::try_f64s_init(3, |dst| {
+            for (i, slot) in dst.iter_mut().enumerate() {
+                slot.write((i + 1) as f64 * 2.0);
+            }
+        })
+        .unwrap();
+        assert_eq!(init.f64_slice(), Some(&[2.0, 4.0, 6.0][..]));
+
+        let ints = Items::try_from_ints(&[2, 3, 4]).unwrap();
+        assert_eq!(ints.int_slice(), Some(&[2, 3, 4][..]));
+        assert_eq!(
+            Items::try_from_ints(&[]).unwrap().int_slice(),
+            Some(&[][..])
+        );
     }
 }

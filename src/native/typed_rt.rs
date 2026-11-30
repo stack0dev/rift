@@ -228,6 +228,35 @@ impl<'c> Context<'c> {
         let s = self.rust.tables.site(site);
         self.rust.host.observe(Seen::At(s.func, s.span));
     }
+
+    /// Charges `extra` additional steps (beyond the 1 base step of a call) before a bulk
+    /// kernel runs, refilling from the host as needed.
+    fn charge_extra_steps(&mut self, extra: u64) -> Result<(), String> {
+        charge_steps_cx(
+            &mut self.steps_left,
+            &mut self.rust.limit,
+            &mut *self.rust.host,
+            extra,
+        )
+    }
+}
+
+fn charge_steps_cx(
+    steps_left: &mut u64,
+    limit: &mut u64,
+    host: &mut dyn Effects,
+    extra: u64,
+) -> Result<(), String> {
+    if extra == 0 {
+        return Ok(());
+    }
+    while *steps_left < extra {
+        let got = host.take_steps()?;
+        *steps_left += got;
+        *limit += got;
+    }
+    *steps_left -= extra;
+    Ok(())
 }
 
 /// A place in the code where the program can stop, or where a caller adds its frame
@@ -1300,8 +1329,23 @@ unsafe extern "C" fn rt_extern(
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
             let (left, limit) = (&mut cx.steps_left, &mut cx.rust.limit);
-            let unused = &mut || unused_steps(left, limit);
-            let r = vm::call_extern(ws, *func, kind, values, types, &mut *cx.rust.host, unused);
+            let r = if let Extern::Builtin(b) = kind {
+                vm::run_builtin_steps(ws, b, values.as_mut_slice(), types, &mut |extra| {
+                    charge_steps_cx(left, limit, &mut *cx.rust.host, extra)
+                })
+            } else {
+                let unused = &mut || unused_steps(left, limit);
+                vm::call_extern(
+                    ws,
+                    *func,
+                    kind,
+                    values,
+                    types,
+                    &mut *cx.rust.host,
+                    unused,
+                    &mut |_, _| Ok(()),
+                )
+            };
             values.clear();
             match r {
                 Ok(v) => {
@@ -1338,6 +1382,9 @@ pub struct Entry {
     pub address: u64,
     pub params: &'static [Param],
     pub ret: Kind,
+    /// Whether the entry charges extra steps from `Context::steps_left` (so machine code
+    /// saves and reloads `x20` around the call).
+    pub charges_steps: bool,
     /// Read only by the test that checks it against the table.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fails: bool,
@@ -1418,7 +1465,7 @@ macro_rules! entry_fails {
 macro_rules! entries {
     ($(
         $b:ident => $name:ident(|$cx:pat_param, $site:pat_param| $($arg:ident: $kind:ident),*)
-            -> $ret:ident $fails:ident = $body:expr;
+            -> $ret:ident $fails:ident $([$steps:ident])? = $body:expr;
     )*) => {
         $(entries!(@one $name(|$cx, $site| $($arg: $kind),*) -> $ret $fails = $body);)*
 
@@ -1430,6 +1477,7 @@ macro_rules! entries {
                     address: $name as *const () as u64,
                     params: &[$(entry_param!($kind)),*],
                     ret: entries!(@kind $ret),
+                    charges_steps: entries!(@steps $($steps)?),
                     fails: entry_fails!($fails),
                 },)*
                 _ => return None,
@@ -1440,7 +1488,12 @@ macro_rules! entries {
     (@kind int) => { Kind::Int(IntKind::I64) };
     (@kind u32) => { Kind::Int(IntKind::U32) };
     (@kind u64) => { Kind::Int(IntKind::U64) };
+    (@kind f64) => { Kind::F64 };
     (@kind bool) => { Kind::Bool };
+    (@steps) => { false };
+    (@steps steps) => { true };
+    (@out f64, $v:expr) => { ($v as f64).to_bits() };
+    (@out $other:ident, $v:expr) => { $v as u64 };
     (@one $name:ident(|$cx:pat_param, $site:pat_param| $($arg:ident: $kind:ident),*)
         -> value $fails:ident = $body:expr) => {
         unsafe extern "C" fn $name(
@@ -1490,7 +1543,7 @@ macro_rules! entries {
                     match entry_result!($fails, $body) {
                         Ok(v) => Out {
                             status: 0,
-                            value: v as u64,
+                            value: entries!(@out $ret, v),
                         },
                         Err(message) => {
                             cx.stop_at(site, message);
@@ -1674,6 +1727,120 @@ entries! {
         vm::bytes_push_word(b, x, vm::Width::U64, false);
     BytesPushU64Be => rt_bytes_push_u64_be(|_, _| b: take, x: int) -> value ok =
         vm::bytes_push_word(b, x, vm::Width::U64, true);
+    F64Exp => rt_f64_exp(|_, _| x: f64) -> f64 ok = x.exp();
+    F64Log => rt_f64_log(|_, _| x: f64) -> f64 ok = x.ln();
+    F64Sin => rt_f64_sin(|_, _| x: f64) -> f64 ok = x.sin();
+    F64Cos => rt_f64_cos(|_, _| x: f64) -> f64 ok = x.cos();
+    F64Tanh => rt_f64_tanh(|_, _| x: f64) -> f64 ok = x.tanh();
+    F64Pow => rt_f64_pow(|_, _| base: f64, exp: f64) -> f64 ok = base.powf(exp);
+    ArrayZeros => rt_array_zeros(|cx, _| shape: read) -> value fails [steps] =
+        crate::array::array_zeros(shape, &mut |n| cx.charge_extra_steps(n));
+    ArrayFull => rt_array_full(|cx, _| shape: read, value: f64) -> value fails [steps] =
+        crate::array::array_full(shape, value, &mut |n| cx.charge_extra_steps(n));
+    ArrayOfList => rt_array_of_list(|_, _| items: take) -> value fails =
+        crate::array::array_of_list(items);
+    ArrayOfRows => rt_array_of_rows(|cx, _| rows: read) -> value fails [steps] =
+        crate::array::array_of_rows(rows, &mut |n| cx.charge_extra_steps(n));
+    ArrayRange => rt_array_range(|cx, _| start: f64, end: f64, step: f64) -> value fails [steps] =
+        crate::array::array_range(start, end, step, &mut |n| cx.charge_extra_steps(n));
+    ArrayLinspace => rt_array_linspace(|cx, _| start: f64, end: f64, count: int) -> value fails [steps] =
+        crate::array::array_linspace(start, end, count, &mut |n| cx.charge_extra_steps(n));
+    ArrayIdentity => rt_array_identity(|cx, _| n: int) -> value fails [steps] =
+        crate::array::array_identity(n, &mut |k| cx.charge_extra_steps(k));
+    ArrayReshape => rt_array_reshape(|_, _| a: take, shape: read) -> value fails =
+        crate::array::array_reshape(a, shape);
+    ArrayTranspose => rt_array_transpose(|cx, _| a: read) -> value fails [steps] =
+        crate::array::array_transpose(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayRows => rt_array_rows(|cx, _| a: read) -> value fails [steps] =
+        crate::array::array_rows(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayAt1 => rt_array_at1(|_, _| a: read, i: int) -> f64 fails =
+        crate::array::array_at1(a, i);
+    ArrayAt2 => rt_array_at2(|_, _| a: read, i: int, j: int) -> f64 fails =
+        crate::array::array_at2(a, i, j);
+    ArrayGet => rt_array_get(|_, _| a: read, index: read) -> f64 fails =
+        crate::array::array_get(a, index);
+    ArrayPut1 => rt_array_put1(|_, _| a: take, i: int, value: f64) -> value fails =
+        crate::array::array_put1(a, i, value);
+    ArrayPut2 => rt_array_put2(|_, _| a: take, i: int, j: int, value: f64) -> value fails =
+        crate::array::array_put2(a, i, j, value);
+    ArrayPut => rt_array_put(|_, _| a: take, index: read, value: f64) -> value fails =
+        crate::array::array_put(a, index, value);
+    ArrayRow => rt_array_row(|cx, _| a: read, i: int) -> value fails [steps] =
+        crate::array::array_row(a, i, &mut |n| cx.charge_extra_steps(n));
+    ArrayColumn => rt_array_column(|cx, _| a: read, j: int) -> value fails [steps] =
+        crate::array::array_column(a, j, &mut |n| cx.charge_extra_steps(n));
+    ArraySlice => rt_array_slice(|cx, _| a: read, axis: int, start: int, end: int) -> value fails [steps] =
+        crate::array::array_slice(a, axis, start, end, &mut |n| cx.charge_extra_steps(n));
+    ArrayAdd => rt_array_add(|cx, _| a: take, b: read) -> value fails [steps] =
+        crate::array::array_add(a, b, &mut |n| cx.charge_extra_steps(n));
+    ArraySub => rt_array_sub(|cx, _| a: take, b: read) -> value fails [steps] =
+        crate::array::array_sub(a, b, &mut |n| cx.charge_extra_steps(n));
+    ArrayMul => rt_array_mul(|cx, _| a: take, b: read) -> value fails [steps] =
+        crate::array::array_mul(a, b, &mut |n| cx.charge_extra_steps(n));
+    ArrayDiv => rt_array_div(|cx, _| a: take, b: read) -> value fails [steps] =
+        crate::array::array_div(a, b, &mut |n| cx.charge_extra_steps(n));
+    ArrayMinOf => rt_array_min_of(|cx, _| a: take, b: read) -> value fails [steps] =
+        crate::array::array_min_of(a, b, &mut |n| cx.charge_extra_steps(n));
+    ArrayMaxOf => rt_array_max_of(|cx, _| a: take, b: read) -> value fails [steps] =
+        crate::array::array_max_of(a, b, &mut |n| cx.charge_extra_steps(n));
+    ArrayAddNumber => rt_array_add_number(|cx, _| a: take, value: f64) -> value fails [steps] =
+        crate::array::array_add_number(a, value, &mut |n| cx.charge_extra_steps(n));
+    ArrayScale => rt_array_scale(|cx, _| a: take, factor: f64) -> value fails [steps] =
+        crate::array::array_scale(a, factor, &mut |n| cx.charge_extra_steps(n));
+    ArrayDivNumber => rt_array_div_number(|cx, _| a: take, divisor: f64) -> value fails [steps] =
+        crate::array::array_div_number(a, divisor, &mut |n| cx.charge_extra_steps(n));
+    ArrayPower => rt_array_power(|cx, _| a: take, exponent: f64) -> value fails [steps] =
+        crate::array::array_power(a, exponent, &mut |n| cx.charge_extra_steps(n));
+    ArrayNeg => rt_array_neg(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_neg(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayAbs => rt_array_abs(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_abs(a, &mut |n| cx.charge_extra_steps(n));
+    ArraySqrt => rt_array_sqrt(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_sqrt(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayExp => rt_array_exp(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_exp(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayLog => rt_array_log(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_log(a, &mut |n| cx.charge_extra_steps(n));
+    ArraySin => rt_array_sin(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_sin(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayCos => rt_array_cos(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_cos(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayTanh => rt_array_tanh(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_tanh(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayFloor => rt_array_floor(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_floor(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayCeil => rt_array_ceil(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_ceil(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayRound => rt_array_round(|cx, _| a: take) -> value fails [steps] =
+        crate::array::array_round(a, &mut |n| cx.charge_extra_steps(n));
+    ArraySum => rt_array_sum(|cx, _| a: read) -> f64 fails [steps] =
+        crate::array::array_sum(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayProduct => rt_array_product(|cx, _| a: read) -> f64 fails [steps] =
+        crate::array::array_product(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayMin => rt_array_min(|cx, _| a: read) -> value fails [steps] =
+        crate::array::array_min(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayMax => rt_array_max(|cx, _| a: read) -> value fails [steps] =
+        crate::array::array_max(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayArgmin => rt_array_argmin(|cx, _| a: read) -> value fails [steps] =
+        crate::array::array_argmin(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayArgmax => rt_array_argmax(|cx, _| a: read) -> value fails [steps] =
+        crate::array::array_argmax(a, &mut |n| cx.charge_extra_steps(n));
+    ArrayDot => rt_array_dot(|cx, _| a: read, b: read) -> f64 fails [steps] =
+        crate::array::array_dot(a, b, &mut |n| cx.charge_extra_steps(n));
+    ArrayNorm => rt_array_norm(|cx, _| a: read) -> f64 fails [steps] =
+        crate::array::array_norm(a, &mut |n| cx.charge_extra_steps(n));
+    ArraySumAxis => rt_array_sum_axis(|cx, _| a: read, axis: int) -> value fails [steps] =
+        crate::array::array_sum_axis(a, axis, &mut |n| cx.charge_extra_steps(n));
+    ArrayMeanAxis => rt_array_mean_axis(|cx, _| a: read, axis: int) -> value fails [steps] =
+        crate::array::array_mean_axis(a, axis, &mut |n| cx.charge_extra_steps(n));
+    ArrayMatmul => rt_array_matmul(|cx, _| a: read, b: read) -> value fails [steps] =
+        crate::array::array_matmul(a, b, &mut |n| cx.charge_extra_steps(n));
+    ArrayEqual => rt_array_equal(|cx, _| a: read, b: read) -> bool fails [steps] =
+        crate::array::array_equal(a, b, &mut |n| cx.charge_extra_steps(n));
+    ArrayClose => rt_array_close(|cx, _| a: read, b: read, tolerance: f64) -> bool fails [steps] =
+        crate::array::array_close(a, b, tolerance, &mut |n| cx.charge_extra_steps(n));
+    TextOfArray => rt_text_of_array(|cx, _| a: read) -> value fails [steps] =
+        crate::array::text_of_array(a, &mut |n| cx.charge_extra_steps(n));
 }
 
 /// Takes the `count` values out of the slots from `items` and writes the list of them to
@@ -2626,8 +2793,23 @@ unsafe extern "C" fn rt_value_extern(
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
             let (left, limit) = (&mut cx.steps_left, &mut cx.rust.limit);
-            let unused = &mut || unused_steps(left, limit);
-            let r = vm::call_extern(ws, func, kind, values, &[], &mut *cx.rust.host, unused);
+            let r = if let Extern::Builtin(b) = kind {
+                vm::run_builtin_steps(ws, b, values.as_mut_slice(), &[], &mut |extra| {
+                    charge_steps_cx(left, limit, &mut *cx.rust.host, extra)
+                })
+            } else {
+                let unused = &mut || unused_steps(left, limit);
+                vm::call_extern(
+                    ws,
+                    func,
+                    kind,
+                    values,
+                    &[],
+                    &mut *cx.rust.host,
+                    unused,
+                    &mut |_, _| Ok(()),
+                )
+            };
             values.clear();
             drop(taken);
             match r {
@@ -3194,6 +3376,7 @@ mod tests {
             };
             assert_eq!(e.params, row.params, "{}", row.name);
             assert_eq!(e.ret, row.ret, "{}", row.name);
+            assert_eq!(e.charges_steps, b.charges_steps(), "{}", row.name);
             assert_eq!(e.fails, row.fails, "{}", row.name);
         }
         assert_eq!(

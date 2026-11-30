@@ -75,15 +75,22 @@ fn candidates(t: &Ty, ints: &[i64]) -> Vec<String> {
             "map_set<I64, I64>(map_empty<I64, I64>(), 1, 2)",
             "map_set<I64, I64>(map_set<I64, I64>(map_empty<I64, I64>(), 1, 2), 3, 4)",
         ]),
-        Ty::Fn(f) => match (f.params.len(), &f.ret) {
-            (1, Ty::Bool) => list(&[
+        Ty::Fn(f) => match (f.params.len(), f.params.first(), &f.ret) {
+            (1, _, Ty::Bool) => list(&[
                 "fn(x: I64) -> Bool { return x > 5 }",
                 "fn(x: I64) -> Bool { return x > 0 }",
             ]),
-            (2, Ty::Bool) => list(&["fn(a: I64, b: I64) -> Bool { return a < b }"]),
-            (2, _) => list(&["fn(a: I64, b: I64) -> I64 { return int_max(a, b) }"]),
+            (1, Some(Ty::F64), Ty::F64) => list(&["fn(x: F64) -> F64 { return x + 1.0 }"]),
+            (2, _, Ty::Bool) => list(&["fn(a: I64, b: I64) -> Bool { return a < b }"]),
+            (2, Some(Ty::F64), Ty::F64) => list(&["fn(a: F64, b: F64) -> F64 { return a + b }"]),
+            (2, _, _) => list(&["fn(a: I64, b: I64) -> I64 { return int_max(a, b) }"]),
             _ => list(&["fn(x: I64) -> I64 { return x + 1 }"]),
         },
+        Ty::Named(..) => list(&[
+            "array_zeros([0])",
+            "array_of_list([1.0, 2.0])",
+            "array_zeros([2, 3])",
+        ]),
         _ => Vec::new(),
     }
 }
@@ -580,7 +587,9 @@ fn every_open_site_inside_a_prelude_function_is_a_site_of_its_callers() {
             "list_sort_by",
             "list_index_by",
             "list_min_by",
-            "list_max_by"
+            "list_max_by",
+            "array_map",
+            "array_zip"
         ]
     );
 }

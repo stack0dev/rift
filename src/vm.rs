@@ -696,12 +696,128 @@ pub enum Builtin {
     TextEqualIgnoreAsciiCase,
     TextFindFrom,
     TextTrimSet,
+    /// Scalar math functions and `Array` kernels (plan 105), after the others so those
+    /// keep their numbers.
+    F64Exp,
+    F64Log,
+    F64Sin,
+    F64Cos,
+    F64Tanh,
+    F64Pow,
+    ArrayZeros,
+    ArrayFull,
+    ArrayOfList,
+    ArrayOfRows,
+    ArrayRange,
+    ArrayLinspace,
+    ArrayIdentity,
+    ArrayReshape,
+    ArrayTranspose,
+    ArrayRows,
+    ArrayAt1,
+    ArrayAt2,
+    ArrayGet,
+    ArrayPut1,
+    ArrayPut2,
+    ArrayPut,
+    ArrayRow,
+    ArrayColumn,
+    ArraySlice,
+    ArrayAdd,
+    ArraySub,
+    ArrayMul,
+    ArrayDiv,
+    ArrayMinOf,
+    ArrayMaxOf,
+    ArrayAddNumber,
+    ArrayScale,
+    ArrayDivNumber,
+    ArrayPower,
+    ArrayNeg,
+    ArrayAbs,
+    ArraySqrt,
+    ArrayExp,
+    ArrayLog,
+    ArraySin,
+    ArrayCos,
+    ArrayTanh,
+    ArrayFloor,
+    ArrayCeil,
+    ArrayRound,
+    ArraySum,
+    ArrayProduct,
+    ArrayMin,
+    ArrayMax,
+    ArrayArgmin,
+    ArrayArgmax,
+    ArrayDot,
+    ArrayNorm,
+    ArraySumAxis,
+    ArrayMeanAxis,
+    ArrayMatmul,
+    ArrayEqual,
+    ArrayClose,
+    TextOfArray,
     /// A function on integers that machine code runs as instructions: a conversion or a
     /// wrapping operation (`tir::Builtin::Convert` and `tir::Builtin::Wrapping`).
     Number(tir::Builtin),
 }
 
 impl Builtin {
+    /// Whether this built-in charges additional steps proportional to its input size
+    /// (`work / 1024`) before running.
+    pub(crate) fn charges_steps(self) -> bool {
+        matches!(
+            self,
+            Builtin::ArrayZeros
+                | Builtin::ArrayFull
+                | Builtin::ArrayOfRows
+                | Builtin::ArrayRange
+                | Builtin::ArrayLinspace
+                | Builtin::ArrayIdentity
+                | Builtin::ArrayTranspose
+                | Builtin::ArrayRows
+                | Builtin::ArrayRow
+                | Builtin::ArrayColumn
+                | Builtin::ArraySlice
+                | Builtin::ArrayAdd
+                | Builtin::ArraySub
+                | Builtin::ArrayMul
+                | Builtin::ArrayDiv
+                | Builtin::ArrayMinOf
+                | Builtin::ArrayMaxOf
+                | Builtin::ArrayAddNumber
+                | Builtin::ArrayScale
+                | Builtin::ArrayDivNumber
+                | Builtin::ArrayPower
+                | Builtin::ArrayNeg
+                | Builtin::ArrayAbs
+                | Builtin::ArraySqrt
+                | Builtin::ArrayExp
+                | Builtin::ArrayLog
+                | Builtin::ArraySin
+                | Builtin::ArrayCos
+                | Builtin::ArrayTanh
+                | Builtin::ArrayFloor
+                | Builtin::ArrayCeil
+                | Builtin::ArrayRound
+                | Builtin::ArraySum
+                | Builtin::ArrayProduct
+                | Builtin::ArrayMin
+                | Builtin::ArrayMax
+                | Builtin::ArrayArgmin
+                | Builtin::ArrayArgmax
+                | Builtin::ArrayDot
+                | Builtin::ArrayNorm
+                | Builtin::ArraySumAxis
+                | Builtin::ArrayMeanAxis
+                | Builtin::ArrayMatmul
+                | Builtin::ArrayEqual
+                | Builtin::ArrayClose
+                | Builtin::TextOfArray
+        )
+    }
+
     /// The built-in that the prelude function `name` is, by its row of `BUILTINS`.
     pub(crate) fn of(name: &str) -> Option<Builtin> {
         match row(name)?.runs {
@@ -993,6 +1109,12 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("f64_ceil", B::F64Ceil, &[F], F64, OK),
         rust("f64_abs", B::F64Abs, &[F], F64, OK),
         rust("f64_sqrt", B::F64Sqrt, &[F], F64, OK),
+        rust("f64_exp", B::F64Exp, &[F], F64, OK),
+        rust("f64_log", B::F64Log, &[F], F64, OK),
+        rust("f64_sin", B::F64Sin, &[F], F64, OK),
+        rust("f64_cos", B::F64Cos, &[F], F64, OK),
+        rust("f64_tanh", B::F64Tanh, &[F], F64, OK),
+        rust("f64_pow", B::F64Pow, &[F, F], F64, OK),
         rust(
             "text_of_f64_fixed",
             B::TextOfF64Fixed,
@@ -1161,6 +1283,60 @@ pub(crate) const BUILTINS: &[Row] = {
         host("c_read_bytes", &[I, I], VALUE),
         host("c_write_bytes", &[I, I, T], UNIT),
         host("c_read_text", &[I], VALUE),
+        rust("array_zeros", B::ArrayZeros, &[R], VALUE, FAILS),
+        rust("array_full", B::ArrayFull, &[R, F], VALUE, FAILS),
+        rust("array_of_list", B::ArrayOfList, &[T], VALUE, FAILS),
+        rust("array_of_rows", B::ArrayOfRows, &[R], VALUE, FAILS),
+        rust("array_range", B::ArrayRange, &[F, F, F], VALUE, FAILS),
+        rust("array_linspace", B::ArrayLinspace, &[F, F, I], VALUE, FAILS),
+        rust("array_identity", B::ArrayIdentity, &[I], VALUE, FAILS),
+        rust("array_reshape", B::ArrayReshape, &[T, R], VALUE, FAILS),
+        rust("array_transpose", B::ArrayTranspose, &[R], VALUE, FAILS),
+        rust("array_rows", B::ArrayRows, &[R], VALUE, FAILS),
+        rust("array_at1", B::ArrayAt1, &[R, I], F64, FAILS),
+        rust("array_at2", B::ArrayAt2, &[R, I, I], F64, FAILS),
+        rust("array_get", B::ArrayGet, &[R, R], F64, FAILS),
+        rust("array_put1", B::ArrayPut1, &[T, I, F], VALUE, FAILS),
+        rust("array_put2", B::ArrayPut2, &[T, I, I, F], VALUE, FAILS),
+        rust("array_put", B::ArrayPut, &[T, R, F], VALUE, FAILS),
+        rust("array_row", B::ArrayRow, &[R, I], VALUE, FAILS),
+        rust("array_column", B::ArrayColumn, &[R, I], VALUE, FAILS),
+        rust("array_slice", B::ArraySlice, &[R, I, I, I], VALUE, FAILS),
+        rust("array_add", B::ArrayAdd, &[T, R], VALUE, FAILS),
+        rust("array_sub", B::ArraySub, &[T, R], VALUE, FAILS),
+        rust("array_mul", B::ArrayMul, &[T, R], VALUE, FAILS),
+        rust("array_div", B::ArrayDiv, &[T, R], VALUE, FAILS),
+        rust("array_min_of", B::ArrayMinOf, &[T, R], VALUE, FAILS),
+        rust("array_max_of", B::ArrayMaxOf, &[T, R], VALUE, FAILS),
+        rust("array_add_number", B::ArrayAddNumber, &[T, F], VALUE, FAILS),
+        rust("array_scale", B::ArrayScale, &[T, F], VALUE, FAILS),
+        rust("array_div_number", B::ArrayDivNumber, &[T, F], VALUE, FAILS),
+        rust("array_power", B::ArrayPower, &[T, F], VALUE, FAILS),
+        rust("array_neg", B::ArrayNeg, &[T], VALUE, FAILS),
+        rust("array_abs", B::ArrayAbs, &[T], VALUE, FAILS),
+        rust("array_sqrt", B::ArraySqrt, &[T], VALUE, FAILS),
+        rust("array_exp", B::ArrayExp, &[T], VALUE, FAILS),
+        rust("array_log", B::ArrayLog, &[T], VALUE, FAILS),
+        rust("array_sin", B::ArraySin, &[T], VALUE, FAILS),
+        rust("array_cos", B::ArrayCos, &[T], VALUE, FAILS),
+        rust("array_tanh", B::ArrayTanh, &[T], VALUE, FAILS),
+        rust("array_floor", B::ArrayFloor, &[T], VALUE, FAILS),
+        rust("array_ceil", B::ArrayCeil, &[T], VALUE, FAILS),
+        rust("array_round", B::ArrayRound, &[T], VALUE, FAILS),
+        rust("array_sum", B::ArraySum, &[R], F64, FAILS),
+        rust("array_product", B::ArrayProduct, &[R], F64, FAILS),
+        rust("array_min", B::ArrayMin, &[R], VALUE, FAILS),
+        rust("array_max", B::ArrayMax, &[R], VALUE, FAILS),
+        rust("array_argmin", B::ArrayArgmin, &[R], VALUE, FAILS),
+        rust("array_argmax", B::ArrayArgmax, &[R], VALUE, FAILS),
+        rust("array_dot", B::ArrayDot, &[R, R], F64, FAILS),
+        rust("array_norm", B::ArrayNorm, &[R], F64, FAILS),
+        rust("array_sum_axis", B::ArraySumAxis, &[R, I], VALUE, FAILS),
+        rust("array_mean_axis", B::ArrayMeanAxis, &[R, I], VALUE, FAILS),
+        rust("array_matmul", B::ArrayMatmul, &[R, R], VALUE, FAILS),
+        rust("array_equal", B::ArrayEqual, &[R, R], BOOL, FAILS),
+        rust("array_close", B::ArrayClose, &[R, R, F], BOOL, FAILS),
+        rust("text_of_array", B::TextOfArray, &[R], VALUE, FAILS),
     ]
 };
 
@@ -1215,6 +1391,7 @@ pub(crate) fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
 /// a call of a function with effects in the typed interpreter and in machine code run
 /// here. `unused` gives back the steps the task took and did not count, for a slow
 /// effect that suspends the task (`Effects::effect`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn call_extern(
     ws: &Workspace,
     func: SymbolId,
@@ -1223,10 +1400,13 @@ pub(crate) fn call_extern(
     types: &[Ty],
     host: &mut dyn Effects,
     unused: &mut dyn FnMut() -> u64,
+    charge: &mut dyn FnMut(&mut dyn Effects, u64) -> Result<(), String>,
 ) -> Result<Value, String> {
     let name = || ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match kind {
-        Extern::Builtin(b) => run_builtin(ws, b, args, types),
+        Extern::Builtin(b) => {
+            run_builtin_steps(ws, b, args, types, &mut |extra| charge(host, extra))
+        }
         Extern::Missing => Err(format!("the runtime has no function `{}`", name())),
         Extern::Ffi => {
             let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
@@ -1355,6 +1535,142 @@ fn run_bytes_and_text<A: Args + ?Sized>(builtin: Builtin, args: &mut A) -> Resul
     })
 }
 
+/// `run_builtin` of the scalar math and `Array` functions of plan 105. Out of line so
+/// existing built-ins in `run_builtin` keep their code size and speed.
+#[inline(never)]
+fn run_array_builtin<A: Args + ?Sized>(
+    builtin: Builtin,
+    args: &mut A,
+    charge: crate::array::StepCharge<'_>,
+) -> Result<Value, String> {
+    use crate::array;
+    let int = |args: &A, i: usize| args.read(i).as_int();
+    let f64_arg = |args: &A, i: usize| args.read(i).as_f64();
+    Ok(match builtin {
+        Builtin::F64Exp => Value::F64(f64_arg(args, 0).exp()),
+        Builtin::F64Log => Value::F64(f64_arg(args, 0).ln()),
+        Builtin::F64Sin => Value::F64(f64_arg(args, 0).sin()),
+        Builtin::F64Cos => Value::F64(f64_arg(args, 0).cos()),
+        Builtin::F64Tanh => Value::F64(f64_arg(args, 0).tanh()),
+        Builtin::F64Pow => Value::F64(f64_arg(args, 0).powf(f64_arg(args, 1))),
+        Builtin::ArrayZeros => array::array_zeros(args.read(0), charge)?,
+        Builtin::ArrayFull => array::array_full(args.read(0), f64_arg(args, 1), charge)?,
+        Builtin::ArrayOfList => array::array_of_list(args.take(0))?,
+        Builtin::ArrayOfRows => array::array_of_rows(args.read(0), charge)?,
+        Builtin::ArrayRange => {
+            array::array_range(f64_arg(args, 0), f64_arg(args, 1), f64_arg(args, 2), charge)?
+        }
+        Builtin::ArrayLinspace => {
+            array::array_linspace(f64_arg(args, 0), f64_arg(args, 1), int(args, 2), charge)?
+        }
+        Builtin::ArrayIdentity => array::array_identity(int(args, 0), charge)?,
+        Builtin::ArrayReshape => {
+            let a = args.take(0);
+            array::array_reshape(a, args.read(1))?
+        }
+        Builtin::ArrayTranspose => array::array_transpose(args.read(0), charge)?,
+        Builtin::ArrayRows => array::array_rows(args.read(0), charge)?,
+        Builtin::ArrayAt1 => Value::F64(array::array_at1(args.read(0), int(args, 1))?),
+        Builtin::ArrayAt2 => {
+            Value::F64(array::array_at2(args.read(0), int(args, 1), int(args, 2))?)
+        }
+        Builtin::ArrayGet => Value::F64(array::array_get(args.read(0), args.read(1))?),
+        Builtin::ArrayPut1 => {
+            let (i, v) = (int(args, 1), f64_arg(args, 2));
+            array::array_put1(args.take(0), i, v)?
+        }
+        Builtin::ArrayPut2 => {
+            let (i, j, v) = (int(args, 1), int(args, 2), f64_arg(args, 3));
+            array::array_put2(args.take(0), i, j, v)?
+        }
+        Builtin::ArrayPut => {
+            let v = f64_arg(args, 2);
+            let a = args.take(0);
+            array::array_put(a, args.read(1), v)?
+        }
+        Builtin::ArrayRow => array::array_row(args.read(0), int(args, 1), charge)?,
+        Builtin::ArrayColumn => array::array_column(args.read(0), int(args, 1), charge)?,
+        Builtin::ArraySlice => array::array_slice(
+            args.read(0),
+            int(args, 1),
+            int(args, 2),
+            int(args, 3),
+            charge,
+        )?,
+        Builtin::ArrayAdd => {
+            let a = args.take(0);
+            array::array_add(a, args.read(1), charge)?
+        }
+        Builtin::ArraySub => {
+            let a = args.take(0);
+            array::array_sub(a, args.read(1), charge)?
+        }
+        Builtin::ArrayMul => {
+            let a = args.take(0);
+            array::array_mul(a, args.read(1), charge)?
+        }
+        Builtin::ArrayDiv => {
+            let a = args.take(0);
+            array::array_div(a, args.read(1), charge)?
+        }
+        Builtin::ArrayMinOf => {
+            let a = args.take(0);
+            array::array_min_of(a, args.read(1), charge)?
+        }
+        Builtin::ArrayMaxOf => {
+            let a = args.take(0);
+            array::array_max_of(a, args.read(1), charge)?
+        }
+        Builtin::ArrayAddNumber => {
+            let v = f64_arg(args, 1);
+            array::array_add_number(args.take(0), v, charge)?
+        }
+        Builtin::ArrayScale => {
+            let v = f64_arg(args, 1);
+            array::array_scale(args.take(0), v, charge)?
+        }
+        Builtin::ArrayDivNumber => {
+            let v = f64_arg(args, 1);
+            array::array_div_number(args.take(0), v, charge)?
+        }
+        Builtin::ArrayPower => {
+            let v = f64_arg(args, 1);
+            array::array_power(args.take(0), v, charge)?
+        }
+        Builtin::ArrayNeg => array::array_neg(args.take(0), charge)?,
+        Builtin::ArrayAbs => array::array_abs(args.take(0), charge)?,
+        Builtin::ArraySqrt => array::array_sqrt(args.take(0), charge)?,
+        Builtin::ArrayExp => array::array_exp(args.take(0), charge)?,
+        Builtin::ArrayLog => array::array_log(args.take(0), charge)?,
+        Builtin::ArraySin => array::array_sin(args.take(0), charge)?,
+        Builtin::ArrayCos => array::array_cos(args.take(0), charge)?,
+        Builtin::ArrayTanh => array::array_tanh(args.take(0), charge)?,
+        Builtin::ArrayFloor => array::array_floor(args.take(0), charge)?,
+        Builtin::ArrayCeil => array::array_ceil(args.take(0), charge)?,
+        Builtin::ArrayRound => array::array_round(args.take(0), charge)?,
+        Builtin::ArraySum => Value::F64(array::array_sum(args.read(0), charge)?),
+        Builtin::ArrayProduct => Value::F64(array::array_product(args.read(0), charge)?),
+        Builtin::ArrayMin => array::array_min(args.read(0), charge)?,
+        Builtin::ArrayMax => array::array_max(args.read(0), charge)?,
+        Builtin::ArrayArgmin => array::array_argmin(args.read(0), charge)?,
+        Builtin::ArrayArgmax => array::array_argmax(args.read(0), charge)?,
+        Builtin::ArrayDot => Value::F64(array::array_dot(args.read(0), args.read(1), charge)?),
+        Builtin::ArrayNorm => Value::F64(array::array_norm(args.read(0), charge)?),
+        Builtin::ArraySumAxis => array::array_sum_axis(args.read(0), int(args, 1), charge)?,
+        Builtin::ArrayMeanAxis => array::array_mean_axis(args.read(0), int(args, 1), charge)?,
+        Builtin::ArrayMatmul => array::array_matmul(args.read(0), args.read(1), charge)?,
+        Builtin::ArrayEqual => Value::Bool(array::array_equal(args.read(0), args.read(1), charge)?),
+        Builtin::ArrayClose => Value::Bool(array::array_close(
+            args.read(0),
+            args.read(1),
+            f64_arg(args, 2),
+            charge,
+        )?),
+        Builtin::TextOfArray => array::text_of_array(args.read(0), charge)?,
+        _ => unreachable!("`run_builtin` passes only plan 105 functions here"),
+    })
+}
+
 /// Runs `builtin` on `args`, with the call's type arguments `types`, through the function
 /// below that each built-in's entry in machine code calls too.
 pub(crate) fn run_builtin<A: Args + ?Sized>(
@@ -1362,6 +1678,17 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
     builtin: Builtin,
     args: &mut A,
     types: &[Ty],
+) -> Result<Value, String> {
+    run_builtin_steps(ws, builtin, args, types, &mut |_| Ok(()))
+}
+
+/// As `run_builtin`, passing `charge` for bulk kernels that count extra steps by size.
+pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
+    ws: &Workspace,
+    builtin: Builtin,
+    args: &mut A,
+    types: &[Ty],
+    charge: crate::array::StepCharge<'_>,
 ) -> Result<Value, String> {
     let int = |args: &A, i: usize| args.read(i).as_int();
     Ok(match builtin {
@@ -1534,6 +1861,66 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
             let x = int(args, 1);
             bytes_push_word(args.take(0), x, Width::U64, true)
         }
+        Builtin::F64Exp
+        | Builtin::F64Log
+        | Builtin::F64Sin
+        | Builtin::F64Cos
+        | Builtin::F64Tanh
+        | Builtin::F64Pow
+        | Builtin::ArrayZeros
+        | Builtin::ArrayFull
+        | Builtin::ArrayOfList
+        | Builtin::ArrayOfRows
+        | Builtin::ArrayRange
+        | Builtin::ArrayLinspace
+        | Builtin::ArrayIdentity
+        | Builtin::ArrayReshape
+        | Builtin::ArrayTranspose
+        | Builtin::ArrayRows
+        | Builtin::ArrayAt1
+        | Builtin::ArrayAt2
+        | Builtin::ArrayGet
+        | Builtin::ArrayPut1
+        | Builtin::ArrayPut2
+        | Builtin::ArrayPut
+        | Builtin::ArrayRow
+        | Builtin::ArrayColumn
+        | Builtin::ArraySlice
+        | Builtin::ArrayAdd
+        | Builtin::ArraySub
+        | Builtin::ArrayMul
+        | Builtin::ArrayDiv
+        | Builtin::ArrayMinOf
+        | Builtin::ArrayMaxOf
+        | Builtin::ArrayAddNumber
+        | Builtin::ArrayScale
+        | Builtin::ArrayDivNumber
+        | Builtin::ArrayPower
+        | Builtin::ArrayNeg
+        | Builtin::ArrayAbs
+        | Builtin::ArraySqrt
+        | Builtin::ArrayExp
+        | Builtin::ArrayLog
+        | Builtin::ArraySin
+        | Builtin::ArrayCos
+        | Builtin::ArrayTanh
+        | Builtin::ArrayFloor
+        | Builtin::ArrayCeil
+        | Builtin::ArrayRound
+        | Builtin::ArraySum
+        | Builtin::ArrayProduct
+        | Builtin::ArrayMin
+        | Builtin::ArrayMax
+        | Builtin::ArrayArgmin
+        | Builtin::ArrayArgmax
+        | Builtin::ArrayDot
+        | Builtin::ArrayNorm
+        | Builtin::ArraySumAxis
+        | Builtin::ArrayMeanAxis
+        | Builtin::ArrayMatmul
+        | Builtin::ArrayEqual
+        | Builtin::ArrayClose
+        | Builtin::TextOfArray => run_array_builtin(builtin, args, charge)?,
         Builtin::Number(b) => {
             let n = b.params().len();
             let read: Vec<&Value> = (0..n).map(|i| args.read(i)).collect();
@@ -2319,6 +2706,25 @@ pub(crate) fn more_steps(
         limit += host.take_steps()?;
     }
     Ok(limit)
+}
+
+/// Charges `extra` additional steps (beyond the 1 base step of a call) before a bulk
+/// kernel runs, refilling `limit` from `host` as needed. Leaves `*steps` unchanged if
+/// the step limit is exceeded so all three execution modes report the same step count.
+pub(crate) fn charge_steps(
+    steps: &mut u64,
+    limit: &mut u64,
+    host: &mut dyn Effects,
+    extra: u64,
+) -> Result<(), String> {
+    if extra == 0 {
+        return Ok(());
+    }
+    while limit.saturating_sub(*steps) < extra {
+        *limit += host.take_steps()?;
+    }
+    *steps += extra;
+    Ok(())
 }
 
 /// Whether a call may start while `live` frames are running.
@@ -4513,7 +4919,21 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let mut args = std::mem::take(&mut self.scratch);
                 let r = match kind {
                     Extern::Effect => self.call_effect(func, &mut args, &[], self.cur.pc),
-                    _ => call_extern(ws, func, kind, &mut args, &[], &mut *self.host, &mut || 0),
+                    _ => {
+                        let (steps, limit) = (&mut self.steps, &mut self.limit);
+                        let mut charge =
+                            |host: &mut dyn Effects, extra| charge_steps(steps, limit, host, extra);
+                        call_extern(
+                            ws,
+                            func,
+                            kind,
+                            &mut args,
+                            &[],
+                            &mut *self.host,
+                            &mut || 0,
+                            &mut charge,
+                        )
+                    }
                 };
                 self.scratch = args;
                 self.scratch.clear();
@@ -4669,7 +5089,21 @@ impl<'w, 'h> Machine<'w, 'h> {
         let mut args = std::mem::take(&mut self.scratch);
         let r = match kind {
             Extern::Effect => self.call_effect(func, &mut args, types, pc),
-            _ => call_extern(ws, func, kind, &mut args, types, &mut *self.host, &mut || 0),
+            _ => {
+                let (steps, limit) = (&mut self.steps, &mut self.limit);
+                let mut charge =
+                    |host: &mut dyn Effects, extra| charge_steps(steps, limit, host, extra);
+                call_extern(
+                    ws,
+                    func,
+                    kind,
+                    &mut args,
+                    types,
+                    &mut *self.host,
+                    &mut || 0,
+                    &mut charge,
+                )
+            }
         };
         self.scratch = args;
         self.scratch.clear();
@@ -4703,6 +5137,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             types,
             &mut *self.host,
             unused,
+            &mut |_, _| Ok(()),
         )
     }
 

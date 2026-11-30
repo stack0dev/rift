@@ -3576,7 +3576,18 @@ impl<'a> BodyCk<'a> {
                     }
                 }
                 Some(Iface::Nominal { inner }) => {
-                    if &*name.text == "value" {
+                    if self
+                        .r
+                        .header(*id)
+                        .is_some_and(|h| Some(h.module) == self.env.prelude && &*h.name == "Array")
+                        && Some(self.r.scope.module) != self.env.prelude
+                    {
+                        let msg = format!(
+                            "`{shown}` is opaque; use `array_shape`, `array_to_list`, `array_at1`, or another `array_*` function"
+                        );
+                        self.err(Diag::error("TYP005", msg, name.span));
+                        Ty::Error
+                    } else if &*name.text == "value" {
                         self.resolved(at, Res::NominalValue);
                         inner.clone()
                     } else {
@@ -4029,6 +4040,17 @@ impl<'a> BodyCk<'a> {
                 subst(&sig.ret, &tys)
             }
             Some(Iface::Nominal { inner }) => {
+                if self
+                    .r
+                    .header(id)
+                    .is_some_and(|h| Some(h.module) == self.env.prelude && &*h.name == "Array")
+                    && Some(self.r.scope.module) != self.env.prelude
+                {
+                    let msg = "`Array` cannot be constructed directly; use `array_zeros`, `array_of_list`, or another `array_*` function".to_string();
+                    self.err(Diag::error("TYP004", msg, span));
+                    self.args_unknown(args);
+                    return Ty::Error;
+                }
                 self.reject_inout_args(inout_args, args, &format!("`{}`", name.text));
                 self.no_type_args(targs, &name.text);
                 self.resolved(at, Res::Nominal);
@@ -4294,6 +4316,21 @@ impl<'a> BodyCk<'a> {
             }
             return Ty::Error;
         };
+        if self
+            .r
+            .header(id)
+            .is_some_and(|h| Some(h.module) == self.env.prelude && &*h.name == "ArrayParts")
+            && Some(self.r.scope.module) != self.env.prelude
+        {
+            let msg =
+                "`ArrayParts` is internal to the prelude; use `Array` and the `array_*` functions"
+                    .to_string();
+            self.err(Diag::error("TYP004", msg, ty.span));
+            for (_, v) in fields {
+                self.expr(*v, None);
+            }
+            return Ty::Error;
+        }
         let mut seen = vec![false; decl.len()];
         let mut order = Vec::with_capacity(fields.len());
         for (n, v) in fields {

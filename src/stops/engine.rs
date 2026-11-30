@@ -3138,6 +3138,9 @@ impl<'a> Engine<'a> {
             return self.call_user(id, span, sym, args, vals, s);
         };
         self.row_checks(span, &row, args, &vals, s);
+        if self.callee(sym).is_some_and(|c| !c.f.requires.is_empty()) {
+            let _ = self.call_user(id, span, sym, args, vals.clone(), s);
+        }
         match self.row_result(id, &row, args, &vals, s) {
             Some(v) => v,
             None => {

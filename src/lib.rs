@@ -8,6 +8,7 @@
 pub mod aot_c;
 pub mod aot_c_freestanding;
 pub mod aot_wasm;
+pub mod array;
 pub mod ast;
 pub mod bench;
 pub mod blocking;

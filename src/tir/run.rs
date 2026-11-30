@@ -357,7 +357,7 @@ struct ValueSite {
 }
 
 /// The most parameters a built-in has (`vm::BUILTINS`).
-const MAX_BUILTIN_ARGS: usize = 3;
+const MAX_BUILTIN_ARGS: usize = 4;
 
 /// A call of a prelude function: a built-in through `vm::run_builtin`, or a function with
 /// effects through `vm::call_extern`.
@@ -2113,8 +2113,27 @@ fn call_extern(
     types: &[Ty],
 ) -> Result<Value, String> {
     let counters = &mut env.counters;
+    if let Extern::Builtin(b) = kind {
+        return vm::run_builtin_steps(env.ws, b, args, types, &mut |extra| {
+            vm::charge_steps(
+                &mut counters.steps,
+                &mut counters.limit,
+                &mut *env.host,
+                extra,
+            )
+        });
+    }
     let unused = &mut || vm::unused_steps(&mut counters.limit, counters.steps);
-    vm::call_extern(env.ws, func, kind, args, types, &mut *env.host, unused)
+    vm::call_extern(
+        env.ws,
+        func,
+        kind,
+        args,
+        types,
+        &mut *env.host,
+        unused,
+        &mut |_, _| Ok(()),
+    )
 }
 
 /// Takes the owned value out of slot `i`.
@@ -2775,7 +2794,27 @@ fn run_until_error<'w>(
                             args[i] = read!(a);
                         }
                     }
-                    let r = vm::run_builtin(env.ws, b, &mut args[..site.args.len()], &site.types);
+                    let r = if b.charges_steps() {
+                        env.counters.limit = limit;
+                        let r = vm::run_builtin_steps(
+                            env.ws,
+                            b,
+                            &mut args[..site.args.len()],
+                            &site.types,
+                            &mut |extra| {
+                                vm::charge_steps(
+                                    &mut env.counters.steps,
+                                    &mut env.counters.limit,
+                                    &mut *env.host,
+                                    extra,
+                                )
+                            },
+                        );
+                        limit = env.counters.limit;
+                        r
+                    } else {
+                        vm::run_builtin(env.ws, b, &mut args[..site.args.len()], &site.types)
+                    };
                     debug_assert!(
                         r.is_ok() || b.row().fails,
                         "{b:?} failed, but its row of the table says it cannot"

@@ -1472,6 +1472,12 @@ extern function f64_floor(value: F64) -> F64
 extern function f64_ceil(value: F64) -> F64
 extern function f64_abs(value: F64) -> F64
 extern function f64_sqrt(value: F64) -> F64
+extern function f64_exp(value: F64) -> F64
+extern function f64_log(value: F64) -> F64
+extern function f64_sin(value: F64) -> F64
+extern function f64_cos(value: F64) -> F64
+extern function f64_tanh(value: F64) -> F64
+extern function f64_pow(base: F64, exp: F64) -> F64
 extern function text_of_f64_fixed(value: F64, decimals: I64) -> Text
 extern function int_of_f64(value: F64) -> I64
 ```
@@ -1688,6 +1694,98 @@ function header(size: U32) -> Bytes {
 - Where a value is shown as JSON (a trace, `rift_run`), a `Bytes` is `{"bytes":"..."}`: a
   string with one character for each byte, the character whose code is the byte (0 to
   255).
+
+### Arrays
+
+`Array` is an opaque dense row-major array of `F64` numbers with a shape of rank at least 1
+(axis length 0 is allowed). User code cannot construct `Array` directly or read its `.value`
+field; create and transform arrays with the `array_*` functions.
+
+```rift
+extern function array_zeros(shape: List<I64>) -> Array
+extern function array_full(shape: List<I64>, value: F64) -> Array
+extern function array_of_list(items: List<F64>) -> Array
+extern function array_of_rows(rows: List<List<F64>>) -> Array
+extern function array_range(start: F64, end: F64, step: F64) -> Array
+extern function array_linspace(start: F64, end: F64, count: I64) -> Array
+extern function array_identity(n: I64) -> Array
+function array_shape(a: Array) -> List<I64>
+function array_rank(a: Array) -> I64
+function array_size(a: Array) -> I64
+extern function array_reshape(a: Array, shape: List<I64>) -> Array
+extern function array_transpose(a: Array) -> Array
+function array_to_list(a: Array) -> List<F64>
+extern function array_rows(a: Array) -> List<List<F64>>
+extern function array_at1(a: Array, i: I64) -> F64
+extern function array_at2(a: Array, i: I64, j: I64) -> F64
+extern function array_get(a: Array, index: List<I64>) -> F64
+extern function array_put1(a: Array, i: I64, value: F64) -> Array
+extern function array_put2(a: Array, i: I64, j: I64, value: F64) -> Array
+extern function array_put(a: Array, index: List<I64>, value: F64) -> Array
+extern function array_row(a: Array, i: I64) -> Array
+extern function array_column(a: Array, j: I64) -> Array
+extern function array_slice(a: Array, axis: I64, start: I64, end: I64) -> Array
+extern function array_add(a: Array, b: Array) -> Array
+extern function array_sub(a: Array, b: Array) -> Array
+extern function array_mul(a: Array, b: Array) -> Array
+extern function array_div(a: Array, b: Array) -> Array
+extern function array_min_of(a: Array, b: Array) -> Array
+extern function array_max_of(a: Array, b: Array) -> Array
+extern function array_add_number(a: Array, value: F64) -> Array
+extern function array_scale(a: Array, factor: F64) -> Array
+extern function array_div_number(a: Array, divisor: F64) -> Array
+extern function array_power(a: Array, exponent: F64) -> Array
+extern function array_neg(a: Array) -> Array
+extern function array_abs(a: Array) -> Array
+extern function array_sqrt(a: Array) -> Array
+extern function array_exp(a: Array) -> Array
+extern function array_log(a: Array) -> Array
+extern function array_sin(a: Array) -> Array
+extern function array_cos(a: Array) -> Array
+extern function array_tanh(a: Array) -> Array
+extern function array_floor(a: Array) -> Array
+extern function array_ceil(a: Array) -> Array
+extern function array_round(a: Array) -> Array
+function array_map(a: Array, f: fn(F64) -> F64) -> Array
+function array_zip(a: Array, b: Array, f: fn(F64, F64) -> F64) -> Array
+extern function array_sum(a: Array) -> F64
+extern function array_product(a: Array) -> F64
+extern function array_min(a: Array) -> Option<F64>
+extern function array_max(a: Array) -> Option<F64>
+function array_mean(a: Array) -> Option<F64>
+extern function array_argmin(a: Array) -> Option<I64>
+extern function array_argmax(a: Array) -> Option<I64>
+extern function array_dot(a: Array, b: Array) -> F64
+extern function array_norm(a: Array) -> F64
+extern function array_sum_axis(a: Array, axis: I64) -> Array
+extern function array_mean_axis(a: Array, axis: I64) -> Array
+extern function array_matmul(a: Array, b: Array) -> Array
+extern function array_equal(a: Array, b: Array) -> Bool
+extern function array_close(a: Array, b: Array, tolerance: F64) -> Bool
+extern function text_of_array(a: Array) -> Text
+```
+
+- **No broadcasting between arrays:** elementwise binary functions (`array_add`, `array_sub`,
+  `array_mul`, `array_div`, `array_min_of`, `array_max_of`, `array_zip`) require identical
+  shapes and stop the run with both shapes when they differ. Combine an array with a single
+  `F64` via `array_add_number`, `array_scale`, `array_div_number`, and `array_power`.
+- **Copy-on-write:** mutating kernels (`array_put*`, elementwise binary/scalar/unary ops)
+  reuse the first array's backing `List<F64>` in place when its reference count is 1, and
+  allocate a fresh buffer when shared.
+- **Order of operations:** `array_sum`, `array_product`, `array_dot`, `array_norm`,
+  `array_sum_axis`, `array_mean_axis`, and `array_matmul` accumulate in exact index / `k`
+  order with one accumulator and no fused multiply-add, so results are bit-equal to a plain
+  Rift loop on every machine. `array_exp`, `array_log`, `array_sin`, `array_cos`,
+  `array_tanh`, and `array_power` agree bit-for-bit with `f64_exp`, `f64_log`, `f64_sin`,
+  `f64_cos`, `f64_tanh`, and `f64_pow`. `array_min_of`/`array_max_of` and
+  `array_min`/`array_max` propagate `NaN` and order `-0.0 < +0.0`.
+- **Steps and scheduling:** bulk kernels count `1 + n / 1024` steps (`1 + (n * k * m) / 1024`
+  for `array_matmul`) before running, so `--max-steps` stops at the same call in `typed`,
+  `tir`, and `off`. A kernel runs to completion on its worker thread without yielding to
+  other tasks (noticeable only above tens of millions of operations per call).
+- **Rank rules:** `array_sum_axis` and `array_mean_axis` remove `axis` for rank >= 2 and
+  return shape `[1]` for rank 1. `array_matmul` multiplies `[n, k]` by `[k, m]` (giving
+  `[n, m]`) or `[n, k]` by `[k]` (giving `[n]`).
 
 ### JSON
 

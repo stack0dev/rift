@@ -1,0 +1,18 @@
+module matmul
+
+/// Multiply two 200x200 matrices 10 times and print the checksum of the result.
+function main() -> Unit
+effects { io }
+{
+  const n = 200
+  const a = array_reshape(array_linspace(0.0, 1.0, n * n), [n, n])
+  const b = array_reshape(array_linspace(1.0, 0.0, n * n), [n, n])
+  var checksum = 0.0
+  var r = 0
+  while r < 10 {
+    const c = array_matmul(a, b)
+    checksum = checksum + array_sum(c)
+    r = r + 1
+  }
+  print(text_of_f64_fixed(checksum, 6))
+}

@@ -281,6 +281,24 @@ extern function f64_abs(value: F64) -> F64
 /// The square root; NaN for a value below zero.
 extern function f64_sqrt(value: F64) -> F64
 
+/// The exponential `e^value`.
+extern function f64_exp(value: F64) -> F64
+
+/// The natural logarithm `ln(value)`; NaN for a value below zero.
+extern function f64_log(value: F64) -> F64
+
+/// The sine of `value` in radians.
+extern function f64_sin(value: F64) -> F64
+
+/// The cosine of `value` in radians.
+extern function f64_cos(value: F64) -> F64
+
+/// The hyperbolic tangent of `value`.
+extern function f64_tanh(value: F64) -> F64
+
+/// `base` raised to the power `exp`.
+extern function f64_pow(base: F64, exp: F64) -> F64
+
 /// Decimal text with exactly `decimals` digits after the point, from 0 to 17,
 /// rounded to the nearest; `text_of_f64_fixed(2.0 / 3.0, 2)` is `0.67`. An exact
 /// halfway value rounds to the even digit.
@@ -874,3 +892,237 @@ effects { ffi }
 /// Read a NUL-terminated UTF-8 C string at `ptr`, or `None` when `ptr` is 0.
 extern function c_read_text(ptr: U64) -> Option<Text>
 effects { ffi }
+
+/// Internal storage of `Array`. User modules cannot construct `ArrayParts` directly.
+type ArrayParts = record {
+  shape: List<I64>
+  data: List<F64>
+}
+
+/// A dense row-major array of `F64` numbers with a shape of rank at least 1.
+/// Opaque outside the prelude: construct and inspect with the `array_*` functions.
+type Array = nominal ArrayParts
+
+/// An array of zeros with `shape`; e.g. `array_zeros([2, 3])`.
+/// Stops if `shape` is empty or contains a negative axis.
+extern function array_zeros(shape: List<I64>) -> Array
+
+/// An array with `shape` filled with `value`; e.g. `array_full([2, 2], 1.5)`.
+/// Stops if `shape` is empty or contains a negative axis.
+extern function array_full(shape: List<I64>, value: F64) -> Array
+
+/// A rank-1 array backed by `items`; e.g. `array_of_list([1.0, 2.0, 3.0])`.
+extern function array_of_list(items: List<F64>) -> Array
+
+/// A rank-2 array built from `rows`; e.g. `array_of_rows([[1.0, 2.0], [3.0, 4.0]])`.
+/// Stops if rows have unequal lengths.
+extern function array_of_rows(rows: List<List<F64>>) -> Array
+
+/// A rank-1 array of values `start + i * step` up to (excluding) `end`;
+/// e.g. `array_range(0.0, 4.0, 1.0)`. Stops if `step` is 0 or any argument is non-finite.
+extern function array_range(start: F64, end: F64, step: F64) -> Array
+
+/// A rank-1 array of `count` evenly spaced numbers from `start` to `end` (inclusive);
+/// e.g. `array_linspace(0.0, 1.0, 5)`. Stops if `count < 0` or endpoints are non-finite.
+extern function array_linspace(start: F64, end: F64, count: I64) -> Array
+
+/// An `n` by `n` identity matrix; e.g. `array_identity(3)`. Stops if `n < 0`.
+extern function array_identity(n: I64) -> Array
+
+/// The axis lengths of `a`; e.g. `array_shape(array_zeros([2, 3]))` is `[2, 3]`.
+function array_shape(a: Array) -> List<I64> {
+  return a.value.shape
+}
+
+/// The number of axes of `a`; e.g. `array_rank(array_zeros([2, 3]))` is `2`.
+function array_rank(a: Array) -> I64 {
+  return list_length<I64>(a.value.shape)
+}
+
+/// The total number of elements in `a`; e.g. `array_size(array_zeros([2, 3]))` is `6`.
+function array_size(a: Array) -> I64 {
+  return list_length<F64>(a.value.data)
+}
+
+/// View the elements of `a` with a new `shape` of the same total size;
+/// e.g. `array_reshape(array_range(0.0, 6.0, 1.0), [2, 3])`.
+extern function array_reshape(a: Array, shape: List<I64>) -> Array
+
+/// Swap the axes of a rank-2 array `a`; e.g. `array_transpose(array_zeros([2, 3]))` has shape `[3, 2]`.
+extern function array_transpose(a: Array) -> Array
+
+/// The flat row-major elements of `a` as a `List<F64>`.
+function array_to_list(a: Array) -> List<F64> {
+  return a.value.data
+}
+
+/// The rows of a rank-2 array `a` as a `List<List<F64>>`.
+extern function array_rows(a: Array) -> List<List<F64>>
+
+/// The element at index `i` of a rank-1 array `a`.
+extern function array_at1(a: Array, i: I64) -> F64
+
+/// The element at row `i`, column `j` of a rank-2 array `a`.
+extern function array_at2(a: Array, i: I64, j: I64) -> F64
+
+/// The element of `a` at multi-dimensional `index`; stops if rank or any index is out of bounds.
+extern function array_get(a: Array, index: List<I64>) -> F64
+
+/// Return `a` with element `i` of a rank-1 array replaced by `value` (in place when unique).
+extern function array_put1(a: Array, i: I64, value: F64) -> Array
+
+/// Return `a` with element `(i, j)` of a rank-2 array replaced by `value` (in place when unique).
+extern function array_put2(a: Array, i: I64, j: I64, value: F64) -> Array
+
+/// Return `a` with the element at multi-dimensional `index` replaced by `value` (in place when unique).
+extern function array_put(a: Array, index: List<I64>, value: F64) -> Array
+
+/// Row `i` of a rank-2 array `a` as a rank-1 array.
+extern function array_row(a: Array, i: I64) -> Array
+
+/// Column `j` of a rank-2 array `a` as a rank-1 array.
+extern function array_column(a: Array, j: I64) -> Array
+
+/// Slice `a` along `axis` from `start` up to (excluding) `end`.
+extern function array_slice(a: Array, axis: I64, start: I64, end: I64) -> Array
+
+/// Elementwise sum `a + b` for two arrays of identical shape.
+extern function array_add(a: Array, b: Array) -> Array
+
+/// Elementwise difference `a - b` for two arrays of identical shape.
+extern function array_sub(a: Array, b: Array) -> Array
+
+/// Elementwise product `a * b` for two arrays of identical shape.
+extern function array_mul(a: Array, b: Array) -> Array
+
+/// Elementwise quotient `a / b` for two arrays of identical shape.
+extern function array_div(a: Array, b: Array) -> Array
+
+/// Elementwise minimum of `a` and `b` (propagating NaN, `-0.0 < +0.0`).
+extern function array_min_of(a: Array, b: Array) -> Array
+
+/// Elementwise maximum of `a` and `b` (propagating NaN, `+0.0 > -0.0`).
+extern function array_max_of(a: Array, b: Array) -> Array
+
+/// Add `value` to every element of `a`.
+extern function array_add_number(a: Array, value: F64) -> Array
+
+/// Multiply every element of `a` by `factor`.
+extern function array_scale(a: Array, factor: F64) -> Array
+
+/// Divide every element of `a` by `divisor`.
+extern function array_div_number(a: Array, divisor: F64) -> Array
+
+/// Raise every element of `a` to the power `exponent`.
+extern function array_power(a: Array, exponent: F64) -> Array
+
+/// Negate every element of `a`.
+extern function array_neg(a: Array) -> Array
+
+/// Absolute value of every element of `a`.
+extern function array_abs(a: Array) -> Array
+
+/// Square root of every element of `a`.
+extern function array_sqrt(a: Array) -> Array
+
+/// Exponential `e^x` of every element of `a`.
+extern function array_exp(a: Array) -> Array
+
+/// Natural logarithm `ln(x)` of every element of `a`.
+extern function array_log(a: Array) -> Array
+
+/// Sine of every element of `a` (in radians).
+extern function array_sin(a: Array) -> Array
+
+/// Cosine of every element of `a` (in radians).
+extern function array_cos(a: Array) -> Array
+
+/// Hyperbolic tangent of every element of `a`.
+extern function array_tanh(a: Array) -> Array
+
+/// Floor of every element of `a`.
+extern function array_floor(a: Array) -> Array
+
+/// Ceiling of every element of `a`.
+extern function array_ceil(a: Array) -> Array
+
+/// Round every element of `a` to the nearest whole number (halfway away from zero).
+extern function array_round(a: Array) -> Array
+
+/// Apply `f` to every element of `a`, keeping its shape.
+function array_map(a: Array, f: fn(F64) -> F64) -> Array
+effects { ..f }
+{
+  const parts = a.value
+  const out = list_map<F64, F64>(parts.data, f)
+  return Array(ArrayParts { shape: parts.shape, data: out })
+}
+
+/// Apply `f` to matching elements of `a` and `b`, which must have the same shape.
+function array_zip(a: Array, b: Array, f: fn(F64, F64) -> F64) -> Array
+effects { ..f }
+requires a.value.shape == b.value.shape
+{
+  const da = a.value.data
+  const db = b.value.data
+  const n = int_min(list_length<F64>(da), list_length<F64>(db))
+  var out: List<F64> = []
+  var i = 0
+  while i < n {
+    out = list_push<F64>(out, f(da[i], db[i]))
+    i = i + 1
+  }
+  return Array(ArrayParts { shape: a.value.shape, data: out })
+}
+
+/// Sum of all elements of `a` in flat index order (`0.0` if empty).
+extern function array_sum(a: Array) -> F64
+
+/// Product of all elements of `a` in flat index order (`1.0` if empty).
+extern function array_product(a: Array) -> F64
+
+/// Minimum element of `a`, or `None` if `a` has 0 elements.
+extern function array_min(a: Array) -> Option<F64>
+
+/// Maximum element of `a`, or `None` if `a` has 0 elements.
+extern function array_max(a: Array) -> Option<F64>
+
+/// Arithmetic mean of `a`, or `None` if `a` has 0 elements.
+function array_mean(a: Array) -> Option<F64> {
+  const n = array_size(a)
+  if n == 0 {
+    return None
+  }
+  return Some(array_sum(a) / f64_of_int(n))
+}
+
+/// Flat index of the first minimum element of `a`, or `None` if `a` has 0 elements.
+extern function array_argmin(a: Array) -> Option<I64>
+
+/// Flat index of the first maximum element of `a`, or `None` if `a` has 0 elements.
+extern function array_argmax(a: Array) -> Option<I64>
+
+/// Dot product of two rank-1 arrays `a` and `b` of equal length, in index order.
+extern function array_dot(a: Array, b: Array) -> F64
+
+/// Euclidean L2 norm `sqrt(sum(x * x))` of `a`, in index order.
+extern function array_norm(a: Array) -> F64
+
+/// Sum elements of `a` along `axis` in index order (for rank 1, returns shape `[1]`).
+extern function array_sum_axis(a: Array, axis: I64) -> Array
+
+/// Mean of elements of `a` along `axis` (for rank 1, returns shape `[1]`).
+extern function array_mean_axis(a: Array, axis: I64) -> Array
+
+/// Matrix product of `[n, k]` with `[k, m]` (giving `[n, m]`) or `[n, k]` with `[k]`
+/// (giving `[n]`), adding terms in increasing `k` order without FMA.
+extern function array_matmul(a: Array, b: Array) -> Array
+
+/// Whether `a` and `b` have the same shape and equal elements (`==`).
+extern function array_equal(a: Array, b: Array) -> Bool
+
+/// Whether `a` and `b` have the same shape and every `|a[i] - b[i]| <= tolerance`.
+extern function array_close(a: Array, b: Array, tolerance: F64) -> Bool
+
+/// Format `a` with its shape and elements as text.
+extern function text_of_array(a: Array) -> Text
