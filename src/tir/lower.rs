@@ -456,7 +456,8 @@ impl Selects {
                 | Stmt::Continue { .. }
                 | Stmt::Return { .. }
                 | Stmt::Expr { .. }
-                | Stmt::Consume { .. } => {}
+                | Stmt::Consume { .. }
+                | Stmt::Lemma { .. } => {}
             }
         }
         let mut all = Vec::new();
@@ -1709,7 +1710,7 @@ impl<'a> Lowerer<'a> {
                     l.cur.is_some().then(Vec::new)
                 });
             }
-            Stmt::Consume { .. } => {}
+            Stmt::Consume { .. } | Stmt::Lemma { .. } => {}
         }
     }
 
@@ -2131,7 +2132,8 @@ impl<'a> Lowerer<'a> {
                 | Stmt::Continue { .. }
                 | Stmt::Return { .. }
                 | Stmt::Expr { .. }
-                | Stmt::Consume { .. } => {}
+                | Stmt::Consume { .. }
+                | Stmt::Lemma { .. } => {}
             }
         }
         let mut out = BTreeSet::new();

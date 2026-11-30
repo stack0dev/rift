@@ -563,6 +563,8 @@ pub struct Annotations {
     /// The value blocks (`ExprKind::Block`) whose every path returns, breaks out of a
     /// loop inside them, or continues one, by `ExprId`: they give no value.
     pub diverging: HashSet<u32>,
+    /// The resolved `law` symbol of each `lemma` statement, keyed by the statement's start offset.
+    pub lemmas: HashMap<u32, SymbolId>,
 }
 
 enum Found {
@@ -2024,6 +2026,7 @@ pub fn check_body<'a>(
             call_types: HashMap::new(),
             captures: HashMap::new(),
             diverging: HashSet::new(),
+            lemmas: HashMap::new(),
         },
         loops: 0,
         loops_outside: false,
@@ -5013,6 +5016,85 @@ impl<'a> BodyCk<'a> {
                     return Exit::Falls;
                 }
                 self.locals[index].consumed = Some(*span);
+                Exit::Falls
+            }
+            Stmt::Lemma {
+                module,
+                name,
+                args,
+                span,
+            } => {
+                let prev_contract = self.in_contract;
+                let prev_allowed = self.allowed;
+                self.in_contract = true;
+                self.allowed = Effects::default();
+                match self.r.lookup(module.as_ref(), name) {
+                    Found::Sym(sym) => {
+                        let is_law = self.r.header(sym).is_some_and(|h| h.shape == Shape::Law);
+                        if !is_law {
+                            self.err(Diag::error(
+                                "LAW007",
+                                format!(
+                                    "`{}` is not a law; `lemma` requires a `law` definition",
+                                    name.text
+                                ),
+                                name.span,
+                            ));
+                            for &a in args {
+                                self.expr(a, None);
+                            }
+                        } else if let Some(Iface::Law(sig)) = self.r.iface(sym) {
+                            self.ann.lemmas.insert(span.start, sym);
+                            if args.len() != sig.params.len() {
+                                self.err(Diag::error(
+                                    "TYP002",
+                                    format!(
+                                        "law `{}` takes {} argument(s), but {} were given",
+                                        name.text,
+                                        sig.params.len(),
+                                        args.len()
+                                    ),
+                                    *span,
+                                ));
+                            }
+                            for (i, &a) in args.iter().enumerate() {
+                                if let Some((_, pty)) = sig.params.get(i) {
+                                    self.expect_expr(a, pty);
+                                } else {
+                                    self.expr(a, None);
+                                }
+                            }
+                        } else {
+                            for &a in args {
+                                self.expr(a, None);
+                            }
+                        }
+                    }
+                    Found::Missing => {
+                        let mut d = Diag::error(
+                            "NAM001",
+                            format!("unknown law `{}`", name.text),
+                            name.span,
+                        );
+                        if let Some(s) = self
+                            .r
+                            .suggest_visible(&name.text, &[], |h| h.shape == Shape::Law)
+                        {
+                            d = d.repair(replace_repair(name.span, &s));
+                        }
+                        self.err(d);
+                        for &a in args {
+                            self.expr(a, None);
+                        }
+                    }
+                    Found::ModuleError => {
+                        for &a in args {
+                            self.expr(a, None);
+                        }
+                    }
+                }
+                self.in_contract = prev_contract;
+                self.allowed = prev_allowed;
                 Exit::Falls
             }
         }

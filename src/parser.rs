@@ -1236,6 +1236,31 @@ impl<'a> P<'a> {
                 let span = start.to(name.span);
                 Ok(Stmt::Consume { name, span })
             }
+            Tok::Ident if self.starts_lemma_stmt() => {
+                self.bump();
+                let first = self.ident("a law name")?;
+                let (module, name) = if self.eat(Tok::Dot) {
+                    (Some(first), self.ident("a law name")?)
+                } else {
+                    (None, first)
+                };
+                self.expect(Tok::LParen, "`(`")?;
+                let mut args = Vec::new();
+                while !self.at(Tok::RParen) {
+                    self.room_for(args.len())?;
+                    args.push(self.expr(false)?);
+                    if !self.eat(Tok::Comma) {
+                        break;
+                    }
+                }
+                let close = self.expect(Tok::RParen, "`,` or `)`")?;
+                Ok(Stmt::Lemma {
+                    module,
+                    name,
+                    args,
+                    span: start.to(close.span),
+                })
+            }
             Tok::Ident if self.peek_at(1) == Tok::Eq => {
                 let target = self.ident("a variable name")?;
                 self.bump();
@@ -1254,6 +1279,23 @@ impl<'a> P<'a> {
                 })
             }
         }
+    }
+
+    fn starts_lemma_stmt(&self) -> bool {
+        if self.src(self.tok()) != "lemma" || self.peek_at(1) != Tok::Ident {
+            return false;
+        }
+        let next = self.toks[(self.pos + 1).min(self.toks.len() - 1)];
+        if next.nl_before {
+            return false;
+        }
+        if self.peek_at(2) == Tok::LParen {
+            return !self.toks[(self.pos + 2).min(self.toks.len() - 1)].nl_before;
+        }
+        self.peek_at(2) == Tok::Dot
+            && self.peek_at(3) == Tok::Ident
+            && self.peek_at(4) == Tok::LParen
+            && !self.toks[(self.pos + 4).min(self.toks.len() - 1)].nl_before
     }
 
     fn if_stmt(&mut self) -> PResult<Stmt> {

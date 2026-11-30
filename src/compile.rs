@@ -1324,7 +1324,7 @@ impl<'a> Gen<'a> {
                 self.emit(Op::Pop, *span);
             }
             Stmt::Select { select, .. } => self.select(select, |g, b| g.block(b)),
-            Stmt::Consume { .. } => {}
+            Stmt::Consume { .. } | Stmt::Lemma { .. } => {}
         }
     }
 

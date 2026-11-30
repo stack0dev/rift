@@ -40,7 +40,7 @@
 //! decided is `open`. Past the second, a local gets no term: it is known by its range
 //! when it was last assigned.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
 use crate::check::{Annotations, Iface, IntKind, ModuleId, Res, SymbolId, Ty};
@@ -370,10 +370,69 @@ struct State {
     shapes: BTreeMap<u32, AVal>,
     /// `term != c`, which a zone cannot hold: the slot, its generation, and `c`.
     apart: BTreeSet<(u16, u32, i128)>,
+    /// Active proved-lemma postconditions for pure calls in this frame.
+    lemma_facts: Vec<LemmaFact>,
+    /// Locals known in this state to equal a pure call `target(args)`, by `Local::id`.
+    call_origins: BTreeMap<u32, CallOrigin>,
 }
 
 /// The most `term != c` facts a state keeps.
 const MAX_APART: usize = 32;
+/// The deepest chain of `lemma` proofs checked recursively.
+const MAX_LEMMA_DEPTH: usize = 8;
+/// The most proved-lemma facts and pure-call origins kept per state.
+const MAX_LEMMA_FACTS: usize = 16;
+
+/// One argument value paired with its caller-frame local identity `(local.id, version)`
+/// when the argument was a local name (so non-integer values such as lists and records
+/// can be matched identically while unchanged).
+#[derive(Clone, Debug, PartialEq)]
+struct LemmaArg {
+    val: AVal,
+    local: Option<(u32, u32)>,
+}
+
+/// How a single-callee proved `law` constrains its pure function call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LemmaCallForm {
+    /// `const r = target(...); return <pred>` where `let_stmt` is the index of the
+    /// `Stmt::Let` in `lemma_sym`'s body.
+    Bound { let_stmt: usize, pred: ExprId },
+    /// `return target(...) <op> <other>` or `return <other> <op> target(...)`.
+    Compare {
+        op: BinOp,
+        other: ExprId,
+        call_on_left: bool,
+    },
+}
+
+/// A proved postcondition of a pure function call `target(target_args)` imported into a
+/// state by a `lemma` statement.
+#[derive(Clone, Debug, PartialEq)]
+struct LemmaFact {
+    lemma_sym: SymbolId,
+    target: SymbolId,
+    lemma_args: Vec<LemmaArg>,
+    target_args: Vec<LemmaArg>,
+    form: LemmaCallForm,
+}
+
+/// A local known in the current state to equal the result of a pure call `target(args)`.
+#[derive(Clone, Debug, PartialEq)]
+struct CallOrigin {
+    target: SymbolId,
+    args: Vec<LemmaArg>,
+}
+
+/// The conclusion extracted from a proved `law` body.
+enum LemmaConclusion {
+    PurePred(ExprId),
+    Call {
+        target: SymbolId,
+        call_args: Vec<ExprId>,
+        form: LemmaCallForm,
+    },
+}
 
 impl State {
     fn new() -> State {
@@ -381,6 +440,8 @@ impl State {
             zone: Zone::new(),
             shapes: BTreeMap::new(),
             apart: BTreeSet::new(),
+            lemma_facts: Vec::new(),
+            call_origins: BTreeMap::new(),
         }
     }
 
@@ -408,6 +469,9 @@ impl State {
         }
         self.zone.join(&other.zone);
         self.apart.retain(|a| other.apart.contains(a));
+        self.lemma_facts.retain(|f| other.lemma_facts.contains(f));
+        self.call_origins
+            .retain(|id, o| other.call_origins.get(id) == Some(o));
         let mut shapes = BTreeMap::new();
         for (id, a) in &self.shapes {
             if let Some(b) = other.shapes.get(id) {
@@ -430,6 +494,9 @@ impl State {
         }
         self.zone.widen(&next.zone);
         self.apart.retain(|a| next.apart.contains(a));
+        self.lemma_facts.retain(|f| next.lemma_facts.contains(f));
+        self.call_origins
+            .retain(|id, o| next.call_origins.get(id) == Some(o));
         self.shapes
             .retain(|id, mine| next.shapes.get(id).is_some_and(|n| val_within(n, mine)));
     }
@@ -440,6 +507,14 @@ impl State {
         }
         self.zone.within(&other.zone)
             && other.apart.is_subset(&self.apart)
+            && other
+                .lemma_facts
+                .iter()
+                .all(|f| self.lemma_facts.contains(f))
+            && other
+                .call_origins
+                .iter()
+                .all(|(id, o)| self.call_origins.get(id) == Some(o))
             && other
                 .shapes
                 .iter()
@@ -569,9 +644,19 @@ struct Engine<'a> {
     inlined_returns: Option<Vec<(AVal, State)>>,
     /// Active well-founded induction hypothesis when unfolding a recursive callee in a `law`.
     induction: Option<Induction<'a>>,
+    /// Active stack of definitions being proved (for cycle-free `lemma` verification).
+    lemma_stack: Vec<SymbolId>,
+    /// Per-engine cache of whether a referenced `law` is proved (`Ok(())`) or why not.
+    verified_lemmas: HashMap<SymbolId, Result<(), String>>,
+    /// Pure direct call origin of the most recently evaluated `ExprKind::Call`.
+    last_call_origin: Option<CallOrigin>,
 }
 
 pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
+    run_inner(ws, id, &[id])
+}
+
+fn run_inner(ws: &Workspace, id: SymbolId, lemma_stack: &[SymbolId]) -> Option<super::Analysis> {
     let e = ws.defs.get(id as usize)?.as_ref()?;
     let def = e.parsed.as_ref()?;
     let (DefKind::Function(f) | DefKind::Law(f)) = &def.kind else {
@@ -611,6 +696,9 @@ pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
         inlined_mark: None,
         inlined_returns: None,
         induction: None,
+        lemma_stack: lemma_stack.to_vec(),
+        verified_lemmas: HashMap::new(),
+        last_call_origin: None,
     };
     let mut s = State::new();
     for (i, (name, _)) in f.params.iter().enumerate() {
@@ -707,7 +795,7 @@ fn walk_stmt<'a>(f: &'a FnDef, st: &'a Stmt, exprs: &mut Vec<ExprId>, assigned: 
                 walk_block(f, &arm.body, exprs, assigned);
             }
         }
-        Stmt::Consume { .. } => {}
+        Stmt::Consume { .. } | Stmt::Lemma { .. } => {}
     }
 }
 
@@ -1456,6 +1544,7 @@ impl<'a> Engine<'a> {
                 self.release(t, s);
             }
             s.shapes.remove(&l.id);
+            s.call_origins.remove(&l.id);
             self.bools.remove(&l.id);
         }
     }
@@ -1497,6 +1586,7 @@ impl<'a> Engine<'a> {
             (l.slot, l.id, l.ty.clone())
         };
         s.shapes.remove(&id);
+        s.call_origins.remove(&id);
         if let Some(t) = slot {
             s.zone.forget(t as usize);
             self.gens[t as usize] = self.fresh();
@@ -1517,6 +1607,7 @@ impl<'a> Engine<'a> {
             let l = &self.locals[i];
             (l.slot, l.id, l.ty.clone())
         };
+        s.call_origins.remove(&id);
         let Some(t) = slot else {
             let kept = match (&ty, v) {
                 (Ty::Int(_), v) => AVal::Int(self.int_of(&v, &ty)),
@@ -2214,17 +2305,32 @@ impl<'a> Engine<'a> {
         let fr = self.frame();
         match st {
             Stmt::Let { name, value, .. } => {
+                self.last_call_origin = None;
                 let v = self.value(*value, s);
+                let origin = matches!(fr.f.exprs[value.0 as usize].kind, ExprKind::Call { .. })
+                    .then(|| self.last_call_origin.take())
+                    .flatten();
                 let ty = &fr.ann.tys[value.0 as usize];
                 if *ty == Ty::Bool {
                     self.keep_bool(*value);
                 }
                 self.declare(&name.text, ty, v, s);
+                if let Some(origin) = origin {
+                    let idx = self.locals.len() - 1;
+                    self.record_call_origin(idx, origin, s);
+                }
             }
             Stmt::Assign { target, value, .. } => {
+                self.last_call_origin = None;
                 let v = self.value(*value, s);
+                let origin = matches!(fr.f.exprs[value.0 as usize].kind, ExprKind::Call { .. })
+                    .then(|| self.last_call_origin.take())
+                    .flatten();
                 if let Some(i) = self.lookup(&target.text) {
                     self.assign(i, v, s);
+                    if let Some(origin) = origin {
+                        self.record_call_origin(i, origin, s);
+                    }
                 }
             }
             Stmt::If {
@@ -2312,6 +2418,9 @@ impl<'a> Engine<'a> {
                 }
             }
             Stmt::Consume { .. } => {}
+            Stmt::Lemma { args, span, .. } => {
+                self.apply_lemma(*span, args, s);
+            }
         }
     }
 
@@ -3083,6 +3192,7 @@ impl<'a> Engine<'a> {
                 };
                 let vals: Vec<AVal> = args.iter().map(|a| self.value(*a, s)).collect();
                 self.true_when = None;
+                self.last_call_origin = None;
                 match target {
                     AVal::Func(sym) if mutant(80) => self.call_user(id, span, sym, args, vals, s),
                     AVal::Func(sym) => self.call_named(id, span, sym, args, vals, s),
@@ -3107,6 +3217,7 @@ impl<'a> Engine<'a> {
             Res::Call(sym) => {
                 let vals: Vec<AVal> = args.iter().map(|a| self.value(*a, s)).collect();
                 self.true_when = None;
+                self.last_call_origin = None;
                 self.call_named(id, span, *sym, args, vals, s)
             }
             _ => {
@@ -3676,7 +3787,12 @@ impl<'a> Engine<'a> {
         if !law.f.requires.iter().all(|&r| Self::is_pure_expr(law.f, r)) {
             return None;
         }
-        let form = match body.stmts.as_slice() {
+        let first_non_lemma = body
+            .stmts
+            .iter()
+            .position(|st| !matches!(st, Stmt::Lemma { .. }))
+            .unwrap_or(body.stmts.len());
+        let form = match &body.stmts[first_non_lemma..] {
             [
                 Stmt::Return {
                     value: Some(ret), ..
@@ -3838,9 +3954,28 @@ impl<'a> Engine<'a> {
         else {
             return top_of(&ty);
         };
+        let is_pure = sig.effects.0 == 0 && sig.inout.is_empty();
+        let call_lemma_args: Vec<LemmaArg> =
+            if is_pure && (!s.lemma_facts.is_empty() || self.frames.len() == 1) {
+                args.iter()
+                    .zip(&vals)
+                    .map(|(&a, v)| LemmaArg {
+                        val: v.clone(),
+                        local: self.expr_local(a),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
         if self.frames.len() > 1 {
             if let Some(ih_val) = self.apply_induction(sym, &sig.params, &vals, &ty, s) {
                 return ih_val;
+            }
+            if is_pure && !s.lemma_facts.is_empty() {
+                let mut out = top_of(&ty);
+                if self.apply_lemma_facts_to_call(sym, &call_lemma_args, &ty, &mut out, s) {
+                    return out;
+                }
             }
             let name = self.symbol_name(sym);
             for i in 0..callee.f.requires.len() {
@@ -3859,8 +3994,7 @@ impl<'a> Engine<'a> {
         }
         let can_unfold = self.law
             && !self.gave_up
-            && sig.effects.0 == 0
-            && sig.inout.is_empty()
+            && is_pure
             && callee.f.exprs.len() <= 128
             && callee.f.body.is_some()
             && !Self::has_loops(callee.f);
@@ -3874,7 +4008,17 @@ impl<'a> Engine<'a> {
             None
         };
         if callee.f.requires.is_empty() && callee.f.ensures.is_empty() && unfold_ind.is_none() {
-            return top_of(&ty);
+            let mut out = top_of(&ty);
+            if is_pure {
+                if !s.lemma_facts.is_empty() {
+                    self.apply_lemma_facts_to_call(sym, &call_lemma_args, &ty, &mut out, s);
+                }
+                self.last_call_origin = Some(CallOrigin {
+                    target: sym,
+                    args: call_lemma_args,
+                });
+            }
+            return out;
         }
         let name = self.symbol_name(sym);
         let mark = self.locals.len();
@@ -3965,8 +4109,682 @@ impl<'a> Engine<'a> {
             out = self.export(result, mark, s);
         }
         self.pop_locals(mark, s);
+        if is_pure {
+            if !s.lemma_facts.is_empty() {
+                self.apply_lemma_facts_to_call(sym, &call_lemma_args, &ty, &mut out, s);
+            }
+            self.last_call_origin = Some(CallOrigin {
+                target: sym,
+                args: call_lemma_args,
+            });
+        }
         self.true_when = None;
         out
+    }
+
+    // Proved-lemma statements (`lemma [module.]name(args)`).
+
+    fn law_frame(&self, sym: SymbolId) -> Option<Frame<'a>> {
+        let ws: &'a Workspace = self.ws;
+        let e = ws.defs.get(sym as usize)?.as_ref()?;
+        let DefKind::Law(f) = &e.parsed.as_ref()?.kind else {
+            return None;
+        };
+        Some(Frame {
+            f,
+            ann: e.ann.as_deref()?,
+            text: &e.text,
+            base: 0,
+        })
+    }
+
+    fn expr_local(&self, id: ExprId) -> Option<(u32, u32)> {
+        let fr = self.frame();
+        let ExprKind::Name(n) = &fr.f.exprs[id.0 as usize].kind else {
+            return None;
+        };
+        let i = self.lookup(&n.text)?;
+        let l = &self.locals[i];
+        Some((l.id, l.version))
+    }
+
+    fn is_lemma_pure_expr(&self, fr: Frame<'a>, id: ExprId) -> bool {
+        let mut exprs = Vec::new();
+        let mut assigned = Vec::new();
+        walk_expr(fr.f, id, &mut exprs, &mut assigned);
+        exprs
+            .into_iter()
+            .all(|x| match &fr.f.exprs[x.0 as usize].kind {
+                ExprKind::Block(..)
+                | ExprKind::Match(..)
+                | ExprKind::Lambda(_)
+                | ExprKind::Try(_)
+                | ExprKind::Select(_)
+                | ExprKind::Spawn(_) => false,
+                ExprKind::Call { .. } => {
+                    if let Res::Call(sym) = fr.ann.res[x.0 as usize]
+                        && self.in_prelude(sym)
+                        && let Some(Iface::Function(sig)) =
+                            self.ws.ifaces.get(sym as usize).and_then(Option::as_ref)
+                        && sig.effects.0 == 0
+                        && sig.inout.is_empty()
+                    {
+                        facts::find(self.symbol_name(sym)).is_some_and(|r| r.checks.is_empty())
+                    } else {
+                        false
+                    }
+                }
+                _ => true,
+            })
+    }
+
+    fn pure_user_call(&self, fr: Frame<'a>, id: ExprId) -> Option<(SymbolId, Vec<ExprId>)> {
+        let ExprKind::Call { args, .. } = &fr.f.exprs[id.0 as usize].kind else {
+            return None;
+        };
+        let Res::Call(sym) = fr.ann.res[id.0 as usize] else {
+            return None;
+        };
+        if self.in_prelude(sym) {
+            return None;
+        }
+        let Iface::Function(sig) = self.ws.ifaces.get(sym as usize)?.as_ref()? else {
+            return None;
+        };
+        if sig.effects.0 != 0 || !sig.inout.is_empty() {
+            return None;
+        }
+        if !args.iter().all(|&a| self.is_lemma_pure_expr(fr, a)) {
+            return None;
+        }
+        Some((sym, args.clone()))
+    }
+
+    fn extract_lemma_conclusion(&self, fr: Frame<'a>) -> Option<LemmaConclusion> {
+        let body = fr.f.body.as_ref()?;
+        let first_non_lemma = body
+            .stmts
+            .iter()
+            .position(|st| !matches!(st, Stmt::Lemma { .. }))
+            .unwrap_or(body.stmts.len());
+        match &body.stmts[first_non_lemma..] {
+            [
+                Stmt::Return {
+                    value: Some(ret), ..
+                },
+            ] => {
+                if let ExprKind::Binary(op, l, r) = &fr.f.exprs[ret.0 as usize].kind
+                    && matches!(
+                        op,
+                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                    )
+                {
+                    if let Some((target, call_args)) = self.pure_user_call(fr, *l)
+                        && self.is_lemma_pure_expr(fr, *r)
+                    {
+                        return Some(LemmaConclusion::Call {
+                            target,
+                            call_args,
+                            form: LemmaCallForm::Compare {
+                                op: *op,
+                                other: *r,
+                                call_on_left: true,
+                            },
+                        });
+                    }
+                    if let Some((target, call_args)) = self.pure_user_call(fr, *r)
+                        && self.is_lemma_pure_expr(fr, *l)
+                    {
+                        return Some(LemmaConclusion::Call {
+                            target,
+                            call_args,
+                            form: LemmaCallForm::Compare {
+                                op: *op,
+                                other: *l,
+                                call_on_left: false,
+                            },
+                        });
+                    }
+                }
+                if self.is_lemma_pure_expr(fr, *ret) {
+                    return Some(LemmaConclusion::PurePred(*ret));
+                }
+                None
+            }
+            [
+                Stmt::Let { value, .. },
+                Stmt::Return {
+                    value: Some(pred), ..
+                },
+            ] => {
+                let (target, call_args) = self.pure_user_call(fr, *value)?;
+                if !self.is_lemma_pure_expr(fr, *pred) {
+                    return None;
+                }
+                Some(LemmaConclusion::Call {
+                    target,
+                    call_args,
+                    form: LemmaCallForm::Bound {
+                        let_stmt: first_non_lemma,
+                        pred: *pred,
+                    },
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Verifies that `lemma_sym` is acyclic and proved (every site of `lemma_sym` and
+    /// every non-prelude definition reachable from it is `Verdict::Proved`, and
+    /// `lemma_sym` has at least one `Kind::Law` site).
+    fn verify_lemma(&mut self, lemma_sym: SymbolId) -> Result<(), String> {
+        let lname = self.symbol_name(lemma_sym).to_string();
+        if self.lemma_stack.contains(&lemma_sym) {
+            return Err(format!("cyclic lemma `{lname}`"));
+        }
+        if self.lemma_stack.len() >= MAX_LEMMA_DEPTH {
+            return Err(format!("lemma `{lname}` exceeded proof depth"));
+        }
+        if let Some(cached) = self.verified_lemmas.get(&lemma_sym) {
+            return cached.clone();
+        }
+        let res = self.verify_lemma_uncached(lemma_sym, &lname);
+        self.verified_lemmas.insert(lemma_sym, res.clone());
+        res
+    }
+
+    fn verify_lemma_uncached(&self, lemma_sym: SymbolId, lname: &str) -> Result<(), String> {
+        let ws = self.ws;
+        let mut next_stack = self.lemma_stack.clone();
+        next_stack.push(lemma_sym);
+        let mut seen: HashSet<SymbolId> = HashSet::from([lemma_sym]);
+        let mut todo: Vec<SymbolId> = vec![lemma_sym];
+        while let Some(at) = todo.pop() {
+            let Some(e) = ws.defs.get(at as usize).and_then(Option::as_ref) else {
+                return Err(format!("lemma `{lname}` must be proved"));
+            };
+            if crate::store::has_error(e) {
+                return Err(format!("lemma `{lname}` must be proved"));
+            }
+            if at != lemma_sym && next_stack.contains(&at) {
+                return Err(format!("cyclic lemma `{lname}`"));
+            }
+            match e.parsed.as_ref().map(|d| &d.kind) {
+                Some(DefKind::Law(f)) => {
+                    if f.body.is_none() {
+                        return Err(format!("lemma `{lname}` must be proved"));
+                    }
+                    let Some(analysis) = run_inner(ws, at, &next_stack) else {
+                        return Err(format!("lemma `{lname}` must be proved"));
+                    };
+                    if analysis.gave_up
+                        || analysis
+                            .sites
+                            .iter()
+                            .any(|s| s.gave_up || s.verdict != Verdict::Proved)
+                    {
+                        return Err(format!("lemma `{lname}` must be proved"));
+                    }
+                    if at == lemma_sym && !analysis.sites.iter().any(|s| s.kind == Kind::Law) {
+                        return Err(format!("lemma `{lname}` must be proved"));
+                    }
+                }
+                Some(DefKind::Function(f)) => {
+                    if f.body.is_none() {
+                        return Err(format!("lemma `{lname}` must be proved"));
+                    }
+                    let Some(analysis) = run_inner(ws, at, &next_stack) else {
+                        return Err(format!("lemma `{lname}` must be proved"));
+                    };
+                    if analysis.gave_up
+                        || analysis
+                            .sites
+                            .iter()
+                            .any(|s| s.gave_up || s.verdict != Verdict::Proved)
+                    {
+                        return Err(format!("lemma `{lname}` must be proved"));
+                    }
+                }
+                _ => {}
+            }
+            for &d in e.iface_deps.syms.iter().chain(&e.body_deps.syms) {
+                if !self.in_prelude(d) && seen.insert(d) {
+                    todo.push(d);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn lemma_arg_matches(&self, s: &State, fact_arg: &LemmaArg, call_arg: &LemmaArg) -> bool {
+        if fact_arg.local.is_some() && fact_arg.local == call_arg.local {
+            return true;
+        }
+        match (&fact_arg.val, &call_arg.val) {
+            (AVal::Int(a), AVal::Int(b)) => {
+                !s.is_dead()
+                    && !a.is_none()
+                    && !b.is_none()
+                    && self.implies_le(s, a, 0, b)
+                    && self.implies_le(s, b, 0, a)
+            }
+            _ => false,
+        }
+    }
+
+    fn lemma_args_match(&self, s: &State, fact_args: &[LemmaArg], call_args: &[LemmaArg]) -> bool {
+        fact_args.len() == call_args.len()
+            && fact_args
+                .iter()
+                .zip(call_args)
+                .all(|(fa, ca)| self.lemma_arg_matches(s, fa, ca))
+    }
+
+    fn copy_apart_from_temp(
+        &self,
+        s: &mut State,
+        src_slot: u16,
+        dst_slot: u16,
+        dst_gen: u32,
+        shift: i128,
+    ) {
+        let src_gen = self.gens[src_slot as usize];
+        let to_add: Vec<(u16, u32, i128)> = s
+            .apart
+            .iter()
+            .filter(|&&(slot, g, _)| slot == src_slot && g == src_gen)
+            .map(|&(_, _, c)| (dst_slot, dst_gen, c - shift))
+            .collect();
+        for item in to_add {
+            if s.apart.len() < MAX_APART {
+                s.apart.insert(item);
+            }
+        }
+    }
+
+    /// Evaluates `lemma [module.]name(args)`: verifies the lemma's `requires` and that
+    /// the named `law` is acyclic and proved; only when both hold does it import the
+    /// lemma's conclusion into `s`.
+    fn apply_lemma(&mut self, span: Span, args: &[ExprId], s: &mut State) {
+        let Some(lemma_sym) = self.frame().ann.lemmas.get(&span.start).copied() else {
+            for &a in args {
+                self.value(a, s);
+            }
+            return;
+        };
+        let mut arg_vals = Vec::with_capacity(args.len());
+        let mut arg_locals = Vec::with_capacity(args.len());
+        for &a in args {
+            arg_locals.push(self.expr_local(a));
+            arg_vals.push(self.value(a, s));
+        }
+        let Some(mut lemma) = self.law_frame(lemma_sym) else {
+            return;
+        };
+        let ws: &'a Workspace = self.ws;
+        let Some(Iface::Law(sig)) = ws.ifaces.get(lemma_sym as usize).and_then(Option::as_ref)
+        else {
+            return;
+        };
+        if lemma.f.params.len() != arg_vals.len() || sig.params.len() != arg_vals.len() {
+            return;
+        }
+        let lname = self.symbol_name(lemma_sym);
+        let mark = self.locals.len();
+        lemma.base = mark;
+        for ((p, _), (v, (_, pt))) in lemma.f.params.iter().zip(arg_vals.iter().zip(&sig.params)) {
+            self.declare(&p.text, pt, v.clone(), s);
+        }
+        let mut all_reqs_proved = true;
+        for (i, &line) in lemma.f.requires.iter().enumerate() {
+            self.frames.push(lemma);
+            self.quiet += 1;
+            let (t, f) = self.cond(line, s.clone());
+            self.quiet -= 1;
+            self.frames.pop();
+            let proved = f.is_dead();
+            let text = if self.quiet == 0 && !proved && !s.is_dead() {
+                self.requires_text(lemma, line, args)
+            } else {
+                String::new()
+            };
+            self.record(
+                s,
+                span,
+                Kind::Requires,
+                i as u16,
+                lname,
+                proved,
+                t.is_dead(),
+                &|_| text.clone(),
+            );
+            if proved {
+                *s = t;
+            } else if !s.is_dead() {
+                all_reqs_proved = false;
+            }
+        }
+        let proof_res = self.verify_lemma(lemma_sym);
+        let proof_ok = proof_res.is_ok();
+        let proof_err = proof_res.err().unwrap_or_default();
+        self.record(
+            s,
+            span,
+            Kind::Requires,
+            lemma.f.requires.len() as u16,
+            lname,
+            proof_ok,
+            false,
+            &|_| proof_err.clone(),
+        );
+        if !all_reqs_proved || !proof_ok || s.is_dead() {
+            self.pop_locals(mark, s);
+            return;
+        }
+        let Some(conclusion) = self.extract_lemma_conclusion(lemma) else {
+            self.pop_locals(mark, s);
+            return;
+        };
+        match conclusion {
+            LemmaConclusion::PurePred(pred) => {
+                self.frames.push(lemma);
+                self.quiet += 1;
+                let prev_law = self.law;
+                self.law = true;
+                let mut t = self.cond(pred, s.clone()).0;
+                self.law = prev_law;
+                self.quiet -= 1;
+                self.frames.pop();
+                // Propagate `apart` facts from the temporary param slots back to caller slots.
+                for (j, val) in arg_vals.iter().enumerate() {
+                    if let (Some(src_slot), AVal::Int(ai)) = (self.locals[mark + j].slot, val)
+                        && let Some((dst_slot, dst_gen, k)) = self.exact(ai)
+                    {
+                        self.copy_apart_from_temp(&mut t, src_slot, dst_slot, dst_gen, k);
+                    }
+                }
+                *s = t;
+                self.pop_locals(mark, s);
+            }
+            LemmaConclusion::Call {
+                target,
+                call_args,
+                form,
+            } => {
+                self.frames.push(lemma);
+                self.quiet += 1;
+                let mut target_args = Vec::with_capacity(call_args.len());
+                for &ca in &call_args {
+                    let local = if let ExprKind::Name(n) = &lemma.f.exprs[ca.0 as usize].kind {
+                        lemma
+                            .f
+                            .params
+                            .iter()
+                            .position(|(p, _)| p.text == n.text)
+                            .and_then(|j| arg_locals.get(j).copied().flatten())
+                    } else {
+                        None
+                    };
+                    let mut st = s.clone();
+                    let raw = self.value(ca, &mut st);
+                    let settled = self.settle(raw, mark, &st);
+                    target_args.push(LemmaArg {
+                        val: settled,
+                        local,
+                    });
+                }
+                self.quiet -= 1;
+                self.frames.pop();
+                self.pop_locals(mark, s);
+                let lemma_args: Vec<LemmaArg> = arg_vals
+                    .into_iter()
+                    .zip(arg_locals)
+                    .map(|(val, local)| LemmaArg { val, local })
+                    .collect();
+                let fact = LemmaFact {
+                    lemma_sym,
+                    target,
+                    lemma_args,
+                    target_args,
+                    form,
+                };
+                if !s.lemma_facts.contains(&fact) && s.lemma_facts.len() < MAX_LEMMA_FACTS {
+                    s.lemma_facts.push(fact.clone());
+                }
+                // Retroactively narrow any live local already known to equal `target(target_args)`.
+                let base = self.frame().base;
+                let matching_locals: Vec<usize> = (base..self.locals.len())
+                    .filter(|&i| {
+                        s.call_origins.get(&self.locals[i].id).is_some_and(|o| {
+                            o.target == fact.target
+                                && self.lemma_args_match(s, &fact.target_args, &o.args)
+                        })
+                    })
+                    .collect();
+                for i in matching_locals {
+                    self.narrow_local_with_lemma(i, &fact, s);
+                }
+            }
+        }
+    }
+
+    fn record_call_origin(&mut self, idx: usize, origin: CallOrigin, s: &mut State) {
+        if s.is_dead() {
+            return;
+        }
+        let id = self.locals[idx].id;
+        if s.call_origins.len() < MAX_LEMMA_FACTS {
+            s.call_origins.insert(id, origin.clone());
+        }
+        if !s.lemma_facts.is_empty() {
+            let matching: Vec<LemmaFact> = s
+                .lemma_facts
+                .iter()
+                .filter(|f| {
+                    f.target == origin.target
+                        && self.lemma_args_match(s, &f.target_args, &origin.args)
+                })
+                .cloned()
+                .collect();
+            for fact in matching {
+                self.narrow_local_with_lemma(idx, &fact, s);
+            }
+        }
+    }
+
+    fn apply_lemma_facts_to_call(
+        &mut self,
+        sym: SymbolId,
+        call_args: &[LemmaArg],
+        ty: &Ty,
+        out: &mut AVal,
+        s: &mut State,
+    ) -> bool {
+        if s.is_dead() || s.lemma_facts.is_empty() {
+            return false;
+        }
+        let matching: Vec<LemmaFact> = s
+            .lemma_facts
+            .iter()
+            .filter(|f| f.target == sym && self.lemma_args_match(s, &f.target_args, call_args))
+            .cloned()
+            .collect();
+        if matching.is_empty() {
+            return false;
+        }
+        for fact in matching {
+            let cur = std::mem::replace(out, AVal::Top);
+            *out = self.apply_lemma_fact_to_val(&fact, ty, cur, s);
+        }
+        true
+    }
+
+    fn apply_lemma_fact_to_val(
+        &mut self,
+        fact: &LemmaFact,
+        ty: &Ty,
+        cur: AVal,
+        s: &mut State,
+    ) -> AVal {
+        let Some(mut lemma) = self.law_frame(fact.lemma_sym) else {
+            return cur;
+        };
+        let ws: &'a Workspace = self.ws;
+        let Some(Iface::Law(sig)) = ws
+            .ifaces
+            .get(fact.lemma_sym as usize)
+            .and_then(Option::as_ref)
+        else {
+            return cur;
+        };
+        if lemma.f.params.len() != fact.lemma_args.len()
+            || sig.params.len() != fact.lemma_args.len()
+        {
+            return cur;
+        }
+        let mark = self.locals.len();
+        lemma.base = mark;
+        for ((p, _), (a, (_, pt))) in lemma
+            .f
+            .params
+            .iter()
+            .zip(fact.lemma_args.iter().zip(&sig.params))
+        {
+            self.declare(&p.text, pt, a.val.clone(), s);
+        }
+        self.frames.push(lemma);
+        self.quiet += 1;
+        let prev_law = self.law;
+        self.law = true;
+        let out = match fact.form {
+            LemmaCallForm::Bound { let_stmt, pred } => {
+                let res_name = lemma
+                    .f
+                    .body
+                    .as_ref()
+                    .and_then(|b| b.stmts.get(let_stmt))
+                    .and_then(|st| match st {
+                        Stmt::Let { name, .. } => Some(&*name.text),
+                        _ => None,
+                    });
+                if let Some(res_name) = res_name {
+                    self.declare(res_name, ty, cur, s);
+                    let res_idx = self.locals.len() - 1;
+                    *s = self.cond(pred, s.clone()).0;
+                    self.export(res_idx, mark, s)
+                } else {
+                    cur
+                }
+            }
+            LemmaCallForm::Compare {
+                op,
+                other,
+                call_on_left,
+            } => {
+                let other_val = self.value(other, s);
+                self.declare("$lemma_res", ty, cur, s);
+                let res_idx = self.locals.len() - 1;
+                let res_val = self.read_local(res_idx, s);
+                if let (AVal::Int(rv), AVal::Int(ov)) = (&res_val, &other_val) {
+                    if call_on_left {
+                        self.assume_rel(s, op, rv, ov);
+                    } else {
+                        self.assume_rel(s, op, ov, rv);
+                    }
+                }
+                self.export(res_idx, mark, s)
+            }
+        };
+        self.law = prev_law;
+        self.quiet -= 1;
+        self.frames.pop();
+        self.pop_locals(mark, s);
+        out
+    }
+
+    fn narrow_local_with_lemma(&mut self, local_idx: usize, fact: &LemmaFact, s: &mut State) {
+        if s.is_dead() {
+            return;
+        }
+        let Some(mut lemma) = self.law_frame(fact.lemma_sym) else {
+            return;
+        };
+        let ws: &'a Workspace = self.ws;
+        let Some(Iface::Law(sig)) = ws
+            .ifaces
+            .get(fact.lemma_sym as usize)
+            .and_then(Option::as_ref)
+        else {
+            return;
+        };
+        if lemma.f.params.len() != fact.lemma_args.len()
+            || sig.params.len() != fact.lemma_args.len()
+        {
+            return;
+        }
+        let (local_slot, local_id, ty) = {
+            let l = &self.locals[local_idx];
+            (l.slot, l.id, l.ty.clone())
+        };
+        let cur = self.read_local(local_idx, s);
+        let mark = self.locals.len();
+        lemma.base = mark;
+        for ((p, _), (a, (_, pt))) in lemma
+            .f
+            .params
+            .iter()
+            .zip(fact.lemma_args.iter().zip(&sig.params))
+        {
+            self.declare(&p.text, pt, a.val.clone(), s);
+        }
+        self.frames.push(lemma);
+        self.quiet += 1;
+        let prev_law = self.law;
+        self.law = true;
+        match fact.form {
+            LemmaCallForm::Bound { let_stmt, pred } => {
+                if let Some(Stmt::Let { name, .. }) =
+                    lemma.f.body.as_ref().and_then(|b| b.stmts.get(let_stmt))
+                {
+                    self.declare(&name.text, &ty, cur, s);
+                    let res_idx = self.locals.len() - 1;
+                    *s = self.cond(pred, s.clone()).0;
+                    if let (Some(dst_slot), Some(src_slot)) =
+                        (local_slot, self.locals[res_idx].slot)
+                    {
+                        self.copy_apart_from_temp(
+                            s,
+                            src_slot,
+                            dst_slot,
+                            self.gens[dst_slot as usize],
+                            0,
+                        );
+                    } else if local_slot.is_none()
+                        && let Some(shape) = s.shapes.get(&self.locals[res_idx].id).cloned()
+                    {
+                        s.shapes.insert(local_id, shape);
+                    }
+                }
+            }
+            LemmaCallForm::Compare {
+                op,
+                other,
+                call_on_left,
+            } => {
+                let other_val = self.value(other, s);
+                if let (AVal::Int(rv), AVal::Int(ov)) = (&cur, &other_val) {
+                    if call_on_left {
+                        self.assume_rel(s, op, rv, ov);
+                    } else {
+                        self.assume_rel(s, op, ov, rv);
+                    }
+                }
+            }
+        }
+        self.law = prev_law;
+        self.quiet -= 1;
+        self.frames.pop();
+        self.pop_locals(mark, s);
     }
 
     /// What is known about local `i` in terms of the locals below `mark`: the result

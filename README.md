@@ -143,6 +143,28 @@ For deployment, `rift build` produces standalone executables (default bundle or
 monomorphized `--aot-c`), WebAssembly (`--wasm --js`), or zero-runtime freestanding C11
 object files (`--freestanding`).
 
+## What runs where
+
+| Platform | Checker, tools, AOT | How code runs | Tasks | Channels, `select`, timers |
+|---|---|---|---|---|
+| arm64 macOS | Full | Machine code by default. | Work (`StackArena` stack switching). | Work (`kqueue`). |
+| arm64 Linux | Full | Machine code by default. | Work (`StackArena` stack switching). | Work (`epoll`). |
+| x86_64 macOS | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (OS threads). | Timers work (`kqueue`); `channel` and waiting `select` are run-time errors. |
+| x86_64 Linux | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (OS threads). | Timers work (`epoll`); `channel` and waiting `select` are run-time errors. |
+| FreeBSD | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (OS threads). | Timers work (`kqueue`); `channel` and waiting `select` are run-time errors. |
+| Windows | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (OS threads). | Timers work (`WSAPoll`); `channel` and waiting `select` are run-time errors. |
+
+On platforms without stack switching, the checker accepts a program that makes a channel
+or uses `select`, and running it stops with the explicit error message:
+- `channel`: `channels need stack switching, which this platform does not have yet`
+- waiting `select`: `select needs stack switching to wait, which this platform does not have yet`
+- stack allocation failure: `the system gave no stack for a task that waits`
+
+Values are reference-counted. Cycles that hold themselves alive—a message sent on a
+channel that holds that channel, or a task whose result holds that task—stay allocated
+until the process ends (any socket inside a cycle is still closed when the run ends);
+unstarted jobs left on a queue when a run stops are freed with their arguments.
+
 ## How it stays fast
 
 - Every top-level definition starts at column 0, so a file splits into definitions
@@ -160,13 +182,13 @@ object files (`--freestanding`).
 | Path | Contents |
 |---|---|
 | `src/lexer.rs`, `src/parser.rs`, `src/ast.rs` | Lexer, per-definition parser, syntax tree |
-| `src/check.rs`, `src/exhaust.rs` | Type/effect/profile checker (`SYS001`–`SYS004`), `repr(C)` layout, match exhaustiveness |
+| `src/check.rs`, `src/exhaust.rs` | Type/effect/profile checker (`SYS001`–`SYS006`), `repr(C)` layout, linear/inout, match exhaustiveness |
 | `src/store.rs`, `src/project.rs`, `src/wal.rs` | Incremental workspace, transactions, revisions, policy gates, WAL crash recovery |
 | `src/fsafe.rs` | Safe symlink-free directory/file access and locking (Unix `*at`/`fcntl`, Windows Win32) |
-| `src/stops/` | Static stop prover (zone analysis, proved-site reporting, proof auditing, law proving) |
+| `src/stops/` | Static stop prover (zone analysis, proved-site reporting, proof auditing, inductive law proving) |
 | `src/tir/` | Typed IR, ownership/borrowing passes, release monomorphization (`specialize.rs`), `tir` interpreter |
 | `src/native/` | Per-function arm64 JIT (macOS & Linux `aarch64`) and stack switching |
-| `src/compile.rs`, `src/vm.rs`, `src/value.rs`, `src/items.rs`, `src/map.rs` | Bytecode oracle, values, flat numeric lists, COW maps |
+| `src/compile.rs`, `src/vm.rs`, `src/value.rs`, `src/items.rs`, `src/map.rs`, `src/array.rs` | Bytecode oracle, values, flat numeric lists, COW maps, dense `F64` `Array` kernels |
 | `src/tasks.rs`, `src/channel.rs`, `src/poller.rs`, `src/net.rs`, `src/tls.rs` | Multi-threaded tasks, channels, `select`, `kqueue`/`epoll`/`WSAPoll`, TCP/UDP/TLS |
 | `src/host.rs`, `src/ffi.rs` | Effects, deterministic record/replay traces, dynamic `extern "C"` FFI |
 | `src/bundle.rs`, `src/aot_c.rs`, `src/aot_c_freestanding.rs`, `src/aot_wasm/` | Standalone bundles, C99 AOT, freestanding C11 AOT, pure-Rust WebAssembly + JS/TS codegen |

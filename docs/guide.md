@@ -26,7 +26,7 @@ Print it with `rift guide`. It always matches the installed compiler.
   default is the number of cores. With 1, the tasks run in one order that the program
   fixes (see "Tasks"). A replay uses 1 unless `--tasks` is given.
 - `rift run --native off|tir|typed` picks the code that runs the program. `typed` is
-  the default: every function runs as machine code (on arm64 macOS; elsewhere in the
+  the default: every function runs as machine code (on arm64 macOS and arm64 Linux; elsewhere in the
   typed interpreter). `tir` runs every function in the
   typed interpreter. `off` runs the program in the bytecode interpreter. The results
   are the same. The environment variable `RIFT_NATIVE` sets the default.
@@ -817,7 +817,7 @@ function timed_out() -> Text
   argument is freed: the call starts while the run goes on, and a run that stops first
   (the step limit, an ended host) frees the calls that did not start.
 - A type named `Channel` in a module hides the built-in type in that module.
-- On a platform without stack switching (machine code runs only on arm64 macOS),
+- On a platform without stack switching (machine code runs on arm64 macOS and arm64 Linux),
   `channel` is a run-time error that says so.
 
 A task that waits in `send`, `receive`, or `wait` leaves its thread, on any number of
@@ -1141,6 +1141,36 @@ A proved law still runs on its 200 inputs. If one of them is false, or stops wit
 error a site stands for, the checker was wrong: the diagnostic (`LAW001` or `LAW002`)
 then starts with `internal: a proved law failed` and gives the input. Report it; it is
 a defect of Rift, not of the program.
+
+### Lemmas
+
+A function or another law can invoke a proved `law` as a zero-runtime-cost proof step
+with a `lemma` statement:
+
+```rift
+function scale(x: I64, n: I64) -> I64
+requires n >= 0
+requires n <= 20
+{
+  lemma pow2_pos(n)
+  return x / pow2(n)
+}
+```
+
+- `lemma [module.]name(args)` executes nothing at runtime: it is erased during lowering
+  (including AOT C, WebAssembly, and freestanding `system` builds).
+- Arguments are pure contract expressions (`EFF001` on effects) and never consume linear
+  locals. Naming anything other than a `law` is `LAW007`.
+- The checker verifies every `requires` of the law at the `lemma` site and verifies that
+  the named `law` is acyclic and `proved` (every site in the law and every non-prelude
+  definition it reaches is `proved`). If any `requires` is open, or the law is not
+  proved or is cyclic (directly, mutually, or through a function), the `lemma` site is
+  open and no fact is assumed.
+- When both hold, the law's proved conclusion is imported into the checker's state: pure
+  predicate laws narrow the caller's facts directly, and single-callee laws over a pure
+  function `f(...)` narrow matching calls to `f(...)` both before and after the `lemma`
+  statement.
+- `lemma` is a contextual keyword: it remains usable as a variable or function name.
 
 ## Statements
 
@@ -2780,6 +2810,7 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | LAW004 | A law parameter has a function type, or a type with no finite value |
 | LAW005 | A law is called or used as a value |
 | LAW006 | Law: the `requires` of a law let fewer than 20 of its inputs through |
+| LAW007 | `lemma` names something that is not a `law` |
 | LNT001 | Lint: a variable is never used. Repair: replace its name with `_`. Names that start with `_` and parameters are not linted. |
 | LNT002 | Lint: a `var` never changes. Repair: declare it with `const`. |
 | LNT003 | Lint: a function declares effects it does not use. Repair: remove them. |

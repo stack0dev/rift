@@ -194,6 +194,14 @@ pub enum Stmt {
         name: Ident,
         span: Span,
     },
+    /// `lemma [module.]name(args)`: introduces a proved `law`'s proven postcondition into
+    /// the static prover at this point. Zero runtime cost (compile-time proof hint only).
+    Lemma {
+        module: Option<Ident>,
+        name: Ident,
+        args: Vec<ExprId>,
+        span: Span,
+    },
 }
 
 /// A `select`: its arms, each with a block in a statement and a value in a `select` used
@@ -268,7 +276,8 @@ impl Stmt {
             | Stmt::Return { span, .. }
             | Stmt::Expr { span, .. }
             | Stmt::Select { span, .. }
-            | Stmt::Consume { span, .. } => *span,
+            | Stmt::Consume { span, .. }
+            | Stmt::Lemma { span, .. } => *span,
         }
     }
 }

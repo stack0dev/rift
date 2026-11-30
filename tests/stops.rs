@@ -1279,3 +1279,457 @@ requires n <= 200
         );
     }
 }
+
+#[test]
+fn explicit_lemmas_prove_sites_in_functions_and_chain_in_laws() {
+    let src = r#"module lem_ok
+proved
+
+function step_up(n: I64) -> I64
+requires n >= 0
+requires n <= 20
+ensures result <= 100
+{
+  if n == 0 {
+    return 1
+  }
+  const prev = step_up(n - 1)
+  if prev < 100 {
+    return prev + 1
+  }
+  return 100
+}
+
+function double_step(n: I64) -> I64
+requires n >= 0
+requires n <= 20
+{
+  lemma step_up_pos(n)
+  return step_up(n) + step_up(n)
+}
+
+law step_up_pos(n: I64)
+requires n >= 0
+requires n <= 20
+{
+  return step_up(n) >= 1
+}
+
+law step_up_nonzero(n: I64)
+requires n >= 0
+requires n <= 20
+{
+  lemma step_up_pos(n)
+  const r = step_up(n)
+  return r != 0
+}
+
+law double_step_ge_2(n: I64)
+requires n >= 0
+requires n <= 20
+{
+  lemma step_up_pos(n)
+  return double_step(n) >= 2
+}
+
+law sum_ge_two(a: U8, b: U8)
+requires a >= 1
+requires b >= 1
+{
+  return int_of_u8(a) + int_of_u8(b) >= 2
+}
+
+function div_before(x: I64, n: I64) -> I64
+requires x >= 0
+requires x <= 100
+requires n >= 0
+requires n <= 20
+ensures result >= 0
+ensures result <= 100
+{
+  lemma step_up_pos(n)
+  return x / step_up(n)
+}
+
+function div_after(x: I64, n: I64) -> I64
+requires x >= 0
+requires x <= 100
+requires n >= 0
+requires n <= 20
+ensures result >= -100
+ensures result <= 100
+{
+  const d = step_up(n)
+  lemma step_up_nonzero(n)
+  return x / d
+}
+
+function div_chained(x: I64, n: I64) -> I64
+requires x >= 0
+requires x <= 100
+requires n >= 0
+requires n <= 20
+ensures result >= 0
+ensures result <= 100
+{
+  lemma double_step_ge_2(n)
+  return x / double_step(n)
+}
+
+function div_pure_pred(a: U8, b: U8) -> I64
+requires a >= 1
+requires b >= 1
+ensures result >= 0
+ensures result <= 100
+{
+  lemma sum_ge_two(a, b)
+  return 100 / (int_of_u8(a) + int_of_u8(b))
+}
+
+function lemma(lemma: I64) -> I64
+requires lemma >= 0
+requires lemma <= 100
+ensures result >= 1
+ensures result <= 101
+{
+  return lemma + 1
+}
+
+function run_all() -> I64 {
+  const a = div_before(100, 3)
+  const b = div_after(100, 3)
+  const c = div_chained(100, 3)
+  const d = div_pure_pred(2, 3)
+  const e = lemma(5)
+  return a + b + c + d + e
+}
+
+function main() -> Unit {
+  const _ = run_all()
+}
+"#;
+    let dir = TestDir::with_files("stops-lemma-ok", &[("lem_ok.rift", src)]);
+    let (ok, out, err) = rift(&["check"], &dir);
+    assert!(
+        ok,
+        "expected clean check for proved module with lemmas:\n{out}\n{err}"
+    );
+
+    // Formatter round-trip keeps `lemma` statements intact.
+    let fmt_out = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["fmt", "--check"])
+        .arg(dir.join("lem_ok.rift"))
+        .output()
+        .unwrap();
+    assert!(
+        fmt_out.status.success(),
+        "expected clean fmt:\n{}\n{}",
+        String::from_utf8_lossy(&fmt_out.stdout),
+        String::from_utf8_lossy(&fmt_out.stderr)
+    );
+
+    // Audit-proofs run verifies soundness and zero runtime cost.
+    let run_out = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["run", "--audit-proofs"])
+        .arg(dir.join("lem_ok.rift"))
+        .output()
+        .unwrap();
+    assert!(
+        run_out.status.success(),
+        "audit-proofs failed:\n{}\n{}",
+        String::from_utf8_lossy(&run_out.stdout),
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+
+    let p = Project::load(&dir, 1).unwrap();
+    let run_id = p.ws.lookup("lem_ok", "run_all").unwrap();
+    // step_up(3)=4, double_step(3)=8: 100/4=25, 100/4=25, 100/8=12, 100/5=20, 5+1=6 => 88
+    for native in [Native::Off, Native::Tir, Native::Typed] {
+        let mut buf = Vec::new();
+        let mut host = LiveHost::new(&mut buf, false);
+        let val = vm::run(
+            &p.ws,
+            run_id,
+            Vec::new(),
+            &mut host,
+            Limits {
+                max_steps: Some(50_000),
+                native,
+                tasks: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(val, Value::Int(88), "mode {native:?}");
+    }
+}
+
+#[test]
+fn unproved_cyclic_and_invalid_lemmas_are_rejected() {
+    let src = r#"module lem_bad
+
+function id(n: I64) -> I64 {
+  return n
+}
+
+function f_cyc(n: I64) -> I64 {
+  lemma ind_cyc(n)
+  return 100 / n
+}
+
+law bad_pos(n: I64) {
+  return id(n) >= 1
+}
+
+law self_cyc(n: I64) {
+  lemma self_cyc(n)
+  return id(n) >= 1
+}
+
+law mut_a(n: I64) {
+  lemma mut_b(n)
+  return id(n) >= 1
+}
+
+law mut_b(n: I64) {
+  lemma mut_a(n)
+  return id(n) >= 1
+}
+
+law ind_cyc(n: I64) {
+  return f_cyc(n) >= 0
+}
+
+law req_pos(n: I64)
+requires n >= 1
+{
+  return id(n) >= 1
+}
+
+function use_unproved(n: I64) -> I64 {
+  lemma bad_pos(n)
+  return 100 / id(n)
+}
+
+function use_self_cyc(n: I64) -> I64 {
+  lemma self_cyc(n)
+  return 100 / id(n)
+}
+
+function use_mut_cyc(n: I64) -> I64 {
+  lemma mut_a(n)
+  return 100 / id(n)
+}
+
+function use_bad_req(n: I64) -> I64 {
+  lemma req_pos(n)
+  return 100 / id(n)
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("lem_bad.rift".into(), src.into())], 1);
+    ws.prove_stops();
+    for fname in ["use_unproved", "use_self_cyc", "use_mut_cyc", "use_bad_req"] {
+        let id = ws.lookup("lem_bad", fname).unwrap();
+        let sites = ws.stop_sites(id).unwrap();
+        let div_site = sites
+            .iter()
+            .find(|s| s.kind == rift::stops::Kind::ZeroDivision)
+            .unwrap();
+        assert!(
+            matches!(div_site.verdict, Verdict::Open(_)),
+            "soundness failure: `{fname}` division must stay open, got: {sites:?}"
+        );
+        let req_open = sites.iter().any(|s| {
+            s.kind == rift::stops::Kind::Requires && matches!(s.verdict, Verdict::Open(_))
+        });
+        assert!(
+            req_open,
+            "expected open lemma site in `{fname}`, got: {sites:?}"
+        );
+    }
+    for lname in ["self_cyc", "mut_a", "mut_b", "ind_cyc"] {
+        let id = ws.lookup("lem_bad", lname).unwrap();
+        assert_ne!(
+            rift::stops::law::verdict(&ws, id),
+            Some(rift::stops::law::LawVerdict::Proved),
+            "soundness failure: cyclic law `{lname}` must not be proved"
+        );
+    }
+
+    // Checker diagnostics: LAW007 (non-law target), TYP002 (arity), EFF001 (effectful arg).
+    let bad_chk = r#"module lem_chk
+
+function helper(n: I64) -> I64 {
+  return n
+}
+
+function noisy() -> I64
+effects { io }
+{
+  print("hi")
+  return 1
+}
+
+law ok_law(n: I64) {
+  return n == n
+}
+
+function check_diags() -> I64
+effects { io }
+{
+  lemma helper(1)
+  lemma ok_law(1, 2)
+  lemma ok_law(noisy())
+  return 0
+}
+"#;
+    let (ws_chk, _) = Workspace::build(vec![("lem_chk.rift".into(), bad_chk.into())], 1);
+    let codes: Vec<&str> = ws_chk.diagnostics().iter().map(|d| d.code).collect();
+    assert!(codes.contains(&"LAW007"), "expected LAW007 in {codes:?}");
+    assert!(codes.contains(&"TYP002"), "expected TYP002 in {codes:?}");
+    assert!(codes.contains(&"EFF001"), "expected EFF001 in {codes:?}");
+}
+
+#[test]
+fn lemma_invalidation_tracks_deep_edits_transitively() {
+    let base = r#"module lem_deep
+
+function leaf() -> I64 {
+  return 1
+}
+
+function mid() -> I64 {
+  return leaf()
+}
+
+function top(n: I64) -> I64 {
+  return mid()
+}
+
+law l0(n: I64) {
+  return leaf() >= 1
+}
+
+law l1(n: I64) {
+  lemma l0(n)
+  return mid() >= 1
+}
+
+law l2(n: I64) {
+  lemma l1(n)
+  return top(n) >= 1
+}
+
+function run_div(n: I64) -> I64 {
+  lemma l2(n)
+  return 100 / top(n)
+}
+"#;
+    let dir = TestDir::with_files("stops-lemma-deep", &[("lem_deep.rift", base)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    let run_id = p.ws.lookup("lem_deep", "run_div").unwrap();
+    let div_proved = |ws: &Workspace| {
+        let sites = ws.stop_sites(run_id).unwrap();
+        sites
+            .iter()
+            .find(|s| s.kind == rift::stops::Kind::ZeroDivision)
+            .unwrap()
+            .verdict
+            == Verdict::Proved
+    };
+    assert!(
+        div_proved(&p.ws),
+        "expected initial deep lemma proof to pass"
+    );
+
+    // Mutate `leaf()` 4 hops away from `run_div` so `l1` and `l2` become false!
+    let broken = base.replace("return 1", "return 0");
+    let op = Op::WriteFile {
+        file: "lem_deep.rift".into(),
+        text: broken,
+        expected: p.file_revision("lem_deep.rift"),
+    };
+    let done = p.transact(vec![op], &TxOptions::default()).unwrap();
+    assert!(done.committed);
+    assert!(
+        !div_proved(&p.ws),
+        "soundness failure: editing `leaf()` 4 hops below `lemma l2` must invalidate `run_div`'s division proof"
+    );
+    for native in [Native::Off, Native::Tir, Native::Typed] {
+        let mut buf = Vec::new();
+        let mut host = LiveHost::new(&mut buf, false);
+        let err = vm::run(
+            &p.ws,
+            run_id,
+            vec![Value::Int(5)],
+            &mut host,
+            Limits {
+                max_steps: Some(10_000),
+                native,
+                tasks: 1,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("zero"),
+            "expected divide-by-zero in {native:?}, got: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn lemma_is_zero_cost_in_freestanding_and_aot_c() {
+    let src = r#"module lem_sys
+profile system
+proved
+
+function inc_pos(n: I64) -> I64
+requires n >= 0
+requires n <= 100
+{
+  return n + 1
+}
+
+law inc_pos_ge_1(n: I64)
+requires n >= 0
+requires n <= 100
+{
+  return inc_pos(n) >= 1
+}
+
+function compute(n: I64) -> I64
+requires n >= 0
+requires n <= 100
+{
+  lemma inc_pos_ge_1(n)
+  return 100 / inc_pos(n)
+}
+
+function main() -> Unit {
+  const _ = compute(3)
+}
+"#;
+    let dir = TestDir::with_files("stops-lemma-sys", &[("lem_sys.rift", src)]);
+    let c_path = dir.join("lem_sys.c");
+    let res = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["build", "--freestanding", "--emit-c"])
+        .arg(&c_path)
+        .arg(dir.join("lem_sys.rift"))
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&res.stdout);
+    let err = String::from_utf8_lossy(&res.stderr);
+    assert!(
+        res.status.success(),
+        "freestanding emit-c failed:\n{out}\n{err}"
+    );
+    let c_src = std::fs::read_to_string(&c_path).unwrap();
+    assert!(
+        c_src.contains("compute"),
+        "expected emitted compute function in freestanding C:\n{c_src}"
+    );
+    assert!(
+        !c_src.contains("inc_pos_ge_1"),
+        "lemma must be erased in freestanding C:\n{c_src}"
+    );
+}

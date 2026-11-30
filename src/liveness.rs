@@ -235,7 +235,7 @@ impl<'a> Analysis<'a> {
                 }
                 self.select_heads(select, live)
             }
-            Stmt::Consume { .. } => out,
+            Stmt::Consume { .. } | Stmt::Lemma { .. } => out,
         }
     }
 
@@ -561,7 +561,10 @@ impl<'a> TakeScan<'a> {
                     self.block(&arm.body);
                 }
             }
-            Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Consume { .. } => {}
+            Stmt::Break { .. }
+            | Stmt::Continue { .. }
+            | Stmt::Consume { .. }
+            | Stmt::Lemma { .. } => {}
         }
     }
 
@@ -788,7 +791,10 @@ impl<'a> TakeScan<'a> {
                     self.block_uses(&arm.body, out);
                 }
             }
-            Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Consume { .. } => {}
+            Stmt::Break { .. }
+            | Stmt::Continue { .. }
+            | Stmt::Consume { .. }
+            | Stmt::Lemma { .. } => {}
         }
     }
 

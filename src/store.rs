@@ -494,6 +494,10 @@ pub struct Workspace {
     /// `all_stops_dirty` when every definition is dirty (cold build).
     stops_dirty: BTreeSet<SymbolId>,
     all_stops_dirty: bool,
+    /// Definitions whose checked body contains at least one `lemma` statement.
+    /// Kept small (empty in most workspaces) so `prove_stops` can re-check their
+    /// transitive lemma hash keys on edits without scanning the workspace.
+    lemma_users: BTreeSet<SymbolId>,
     /// How many definitions `prove_stops` has decided the sites of.
     stops_decided: u64,
     /// Whether every open site is a diagnostic (`STP001`): `rift check --deny-open`.
@@ -823,6 +827,7 @@ impl Workspace {
             all_examples_dirty: true,
             stops_dirty: BTreeSet::new(),
             all_stops_dirty: true,
+            lemma_users: BTreeSet::new(),
             stops_decided: 0,
             deny_open: false,
             stops_of_prelude: true,
@@ -934,7 +939,7 @@ impl Workspace {
                 &mut ws.defs,
                 threads,
                 4_096,
-                |base, defs, with_diags: &mut Vec<SymbolId>| {
+                |base, defs, out: &mut (Vec<SymbolId>, Vec<SymbolId>)| {
                     for (j, slot) in defs.iter_mut().enumerate() {
                         let id = (base + j) as SymbolId;
                         let body = check_entry(id, slot.as_ref(), files, &env);
@@ -945,23 +950,28 @@ impl Workspace {
                                     DefKind::Law(_) => true,
                                     _ => false,
                                 });
+                                let uses_lemma = has_body && !body.ann.lemmas.is_empty();
                                 e.body_diags = body.diags;
                                 e.body_refs = body.refs;
                                 e.body_modules = body.modules;
                                 e.match_work = body.match_work;
                                 e.ann = has_body.then(|| Arc::new(body.ann));
                                 e.body_deps = body.deps;
+                                if uses_lemma {
+                                    out.1.push(id);
+                                }
                             }
                             if entry_diags(e).next().is_some() {
-                                with_diags.push(id);
+                                out.0.push(id);
                             }
                         }
                     }
                 },
             )
         };
-        for chunk in diag_chunks {
-            ws.with_diags.extend(chunk);
+        for (diags, lemmas) in diag_chunks {
+            ws.with_diags.extend(diags);
+            ws.lemma_users.extend(lemmas);
         }
         timings.bodies = t.elapsed();
 
@@ -1381,11 +1391,17 @@ impl Workspace {
             rec.body_refs.entry(id).or_insert(before);
         }
         if let Some(e) = self.defs[id as usize].as_mut() {
+            let uses_lemma = has_body && !body.ann.lemmas.is_empty();
             e.body_diags = body.diags;
             e.body_refs = body.refs;
             e.body_modules = body.modules;
             e.match_work = body.match_work;
             e.ann = has_body.then(|| Arc::new(body.ann));
+            if uses_lemma {
+                self.lemma_users.insert(id);
+            } else {
+                self.lemma_users.remove(&id);
+            }
         }
     }
 
@@ -1581,6 +1597,7 @@ impl Workspace {
             self.unclaim(id, h);
         }
         self.with_diags.remove(&id);
+        self.lemma_users.remove(&id);
         if let Some(e) = self.defs[id as usize].take() {
             self.files[e.file as usize].chunks.retain(|&c| c != id);
         }
@@ -3042,6 +3059,9 @@ impl Workspace {
                 }
                 affected.extend(more);
             }
+            if !self.lemma_users.is_empty() && !affected.is_empty() {
+                affected.extend(self.lemma_users.iter().copied());
+            }
             affected.into_iter().collect()
         };
         let mut hashes = StopParts::default();
@@ -3118,6 +3138,39 @@ impl Workspace {
             if d != id && self.defs.get(d as usize).is_some_and(Option::is_some) {
                 let (_, below) = self.stops_part(d, parts)?;
                 key = key.wrapping_add(below.wrapping_mul(7));
+            }
+        }
+        if let Some(ann) = e.ann.as_deref()
+            && !ann.lemmas.is_empty()
+        {
+            // A `lemma` depends on the proof of the named law and every non-prelude
+            // definition reachable from it, at arbitrary depth.
+            let in_prelude = |d: SymbolId| {
+                let module = self
+                    .headers
+                    .get(d as usize)
+                    .and_then(Option::as_ref)
+                    .map(|h| h.module);
+                module.is_some() && module == self.prelude
+            };
+            let mut seen: HashSet<SymbolId> = HashSet::from([id]);
+            let mut stack: Vec<SymbolId> = Vec::new();
+            for &lsym in ann.lemmas.values() {
+                if seen.insert(lsym) {
+                    stack.push(lsym);
+                }
+            }
+            while let Some(at) = stack.pop() {
+                let Some(dep) = self.defs.get(at as usize).and_then(Option::as_ref) else {
+                    continue;
+                };
+                let (h, _) = self.stops_part(at, parts)?;
+                key = key.wrapping_add(h.wrapping_mul(11));
+                for &next in dep.iface_deps.syms.iter().chain(&dep.body_deps.syms) {
+                    if !in_prelude(next) && seen.insert(next) {
+                        stack.push(next);
+                    }
+                }
             }
         }
         Some(key)
@@ -3612,7 +3665,7 @@ fn audit_from_env() -> bool {
 }
 
 /// Whether a definition has an error, wherever it comes from.
-fn has_error(e: &DefEntry) -> bool {
+pub(crate) fn has_error(e: &DefEntry) -> bool {
     entry_diags(e).any(|d| is_error(d.code))
 }
 

@@ -1065,7 +1065,7 @@ impl<'a> FnEmitter<'a> {
                 }
                 Ok(())
             }
-            Stmt::Consume { .. } => Ok(()),
+            Stmt::Consume { .. } | Stmt::Lemma { .. } => Ok(()),
             Stmt::For { .. } | Stmt::Select { .. } => {
                 Err("`for` and `select` are not supported in `--freestanding`".into())
             }

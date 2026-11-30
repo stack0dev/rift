@@ -192,6 +192,11 @@ pub fn verdict(ws: &Workspace, id: SymbolId) -> Option<LawVerdict> {
                         ws.qualified_name(at)
                     )));
                 }
+                Some(DefKind::Law(_)) => {
+                    if let Some(why) = unproved(ws, at) {
+                        return Some(LawVerdict::Tried(why));
+                    }
+                }
                 // A type, or a definition that does not parse (then the law has no
                 // sites either).
                 _ => {}

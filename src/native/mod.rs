@@ -1,4 +1,4 @@
-//! Native code on arm64 macOS: machine code built from the typed form (`src/tir/`) for
+//! Native code on arm64 macOS and arm64 Linux: machine code built from the typed form (`src/tir/`) for
 //! a call graph (`typed.rs`, `regs.rs`, `typed_rt.rs`), with values in registers and
 //! frame slots, real calls, and its own stack. Everywhere else the typed interpreter
 //! runs it.
