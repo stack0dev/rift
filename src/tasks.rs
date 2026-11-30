@@ -576,6 +576,9 @@ impl Holders {
 /// not (see `Run`).
 struct Pool {
     jobs: VecDeque<Task>,
+    /// The tasks a stop took off a queue, whose jobs will not run, until the run ends
+    /// (`Run::drop_jobs_left`).
+    left: Vec<Task>,
     /// Stack runs that started and have not finished: running, ready, or parked. A stack
     /// run keeps its place here (`StackRun::live_at`).
     live: Vec<RunPtr>,
@@ -2165,6 +2168,7 @@ impl<'h> Run<'h> {
             tasks,
             pool: Mutex::new(Pool {
                 jobs: VecDeque::new(),
+                left: Vec::new(),
                 live: Vec::new(),
                 spares: Vec::new(),
                 closed: false,
@@ -2686,12 +2690,12 @@ impl<'h> Run<'h> {
             let mut p = lock(&self.pool);
             if self.stopping() && !p.jobs.is_empty() {
                 let left = std::mem::take(&mut p.jobs);
+                p.left.extend(left);
                 self.jobs_len.store(0, Ordering::Relaxed);
                 // The queue's jobs kept the run from its end: the thread that stopped
                 // running last saw them and woke nobody (`end_work`). Under the lock.
                 self.work.notify_all();
                 drop(p);
-                drop(left);
                 if self.carried.load(Ordering::Acquire) != 0 {
                     self.drop_carriers();
                 }
@@ -3385,6 +3389,21 @@ impl<'h> Run<'h> {
         let made = std::mem::take(&mut lock(&self.sockets_made).0);
         for s in made.iter().filter_map(WeakSocket::upgrade) {
             s.close();
+        }
+    }
+
+    /// The run is over and no task runs: frees the jobs that a stop left on a queue,
+    /// with their arguments. A task whose job has not started can be in a channel that
+    /// the job takes as an argument, a cycle of counted values that nothing else frees
+    /// (plan 108). No task is left to wait for one of these tasks, and a task never
+    /// leaves its run, so no program sees a task without its job.
+    pub(crate) fn drop_jobs_left(&self) {
+        let (left, queued) = {
+            let mut p = lock(&self.pool);
+            (std::mem::take(&mut p.left), std::mem::take(&mut p.jobs))
+        };
+        for task in left.into_iter().chain(queued) {
+            drop(task.take_job());
         }
     }
 
@@ -4309,10 +4328,13 @@ impl Here<'_, '_> {
 
 impl Drop for Here<'_, '_> {
     /// The job kept in `next` goes on the queue: a job that nothing waits for still runs.
-    /// On one thread the queue is this one's, and the jobs left on it are dropped: the
-    /// run stopped.
+    /// On one thread the queue is this one's, and the jobs left on it go to the run,
+    /// which drops them when it ends (`Run::drop_jobs_left`): the run stopped.
     fn drop(&mut self) {
         self.publish();
+        if !self.queue.is_empty() {
+            lock(&self.run.pool).left.extend(self.queue.drain(..));
+        }
         if let Some(r) = self.ready_next.take() {
             match self.leave {
                 // SAFETY: this task runs on `leave`, so this thread holds it; it is about
@@ -6764,6 +6786,39 @@ mod tests {
         assert!(next_job(&run).is_none());
         // The queue held the other task once; its job is still in the task.
         assert!(left.take_job().is_some());
+        assert_eq!(run.take_cause().0, Some(7));
+        drop(root);
+    }
+
+    #[test]
+    fn the_end_of_a_stopped_run_frees_a_job_whose_task_is_in_a_channel_the_job_takes() {
+        use crate::channel::{Attempt, Channel, ChannelId, Op, Turn};
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 2);
+        let mut root = run.root();
+        let spawn = (0, Span::default());
+        let id = ChannelId {
+            maker: TaskId::root(),
+            k: 1,
+        };
+        let c = Channel::new(id, 1);
+        let task = root.spawn_job(0, vec![Value::handle(c.clone())], 1, spawn, None);
+        let (sent, woken) = c.attempt(Op::Send(Value::handle(task.clone())), Turn::Any, false);
+        assert!(matches!(sent, Attempt::Done(_)) && woken.0.is_null());
+        root.publish();
+        run.stop_by(7);
+        run.close();
+        // A thread finds the run stopping and takes the task off the queue.
+        assert!(next_job(&run).is_none());
+        // The channel holds the task, and the run holds it until it ends.
+        assert_eq!(task.count(), 3);
+        drop(task);
+        // The job holds the channel.
+        assert_eq!(c.count(), 2);
+        run.drop_jobs_left();
+        // The channel is freed with this handle, and the task with the channel: Miri
+        // reports memory that is left.
+        assert_eq!(c.count(), 1);
         assert_eq!(run.take_cause().0, Some(7));
         drop(root);
     }

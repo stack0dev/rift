@@ -809,12 +809,13 @@ function timed_out() -> Text
   `close` counts one step, and so does `channel`.
 - A channel that no value refers to is freed with the values in it. Values are counted,
   so values that refer to each other in a cycle are not freed: a value sent on a channel
-  that holds that same channel (`type Msg = record { back: Channel<Msg> }`), a task whose
-  result holds the task, and a channel that holds a task whose call has not started and
-  takes that channel as an argument, when the run stops (the step limit, an ended host)
-  before the call starts. Their memory stays allocated until the process ends. A
-  `Listener` or a `Conn` in such a cycle is closed when the run ends, however it ends.
-  Nothing else is affected.
+  that holds that same channel (`type Msg = record { back: Channel<Msg> }`), and a task
+  whose result holds the task. Their memory stays allocated until the process ends: for
+  each one, the channel or the task and the values in it. A `Listener` or a `Conn` in
+  such a cycle is closed when the run ends, however it ends. Nothing else is affected.
+  A channel that holds a task whose call has not started and takes that channel as an
+  argument is freed: the call starts while the run goes on, and a run that stops first
+  (the step limit, an ended host) frees the calls that did not start.
 - A type named `Channel` in a module hides the built-in type in that module.
 - On a platform without stack switching (machine code runs only on arm64 macOS),
   `channel` is a run-time error that says so.

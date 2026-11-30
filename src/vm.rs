@@ -3411,8 +3411,9 @@ fn end_run(
 ) -> Result<Value, Trap> {
     let (owner, trap, panic) = run.take_cause();
     // Every task ended. A socket a cycle of values still holds is closed: none outlives
-    // the run.
+    // the run. The jobs a stop left go with their arguments.
     run.close_sockets();
+    run.drop_jobs_left();
     if let Some(payload) = panic.or(lost) {
         resume_unwind(payload);
     }

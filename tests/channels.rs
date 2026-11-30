@@ -403,15 +403,15 @@ fn a_worker_pool_of_eight_does_a_thousand_jobs() {
 }
 
 #[test]
-fn a_channel_that_holds_a_task_whose_job_holds_the_channel_leaks_only_memory_when_the_run_stops() {
+fn a_channel_that_holds_a_task_whose_job_holds_the_channel_is_freed_when_the_run_stops() {
     let _s = serial();
-    // Values are counted, so a cycle is never freed. Here the cycle is through a task
-    // that has not started: the channel holds the task, and the task's job holds the
-    // channel. A run that ends runs every job, which gives up its arguments; a run that
-    // stops first drops the queue but not this cycle, so its two allocations stay. That
-    // is the known limit `no_leak` does not cover. Since plan 092 a record or a case can
-    // hold a channel too, so a value sent on a channel that holds that channel is a cycle
-    // of the same kind (`a_request_that_holds_its_own_channel_...`).
+    // Values are counted, so a cycle is never freed by its counts. Here the cycle is
+    // through a task that has not started: the channel holds the task, and the task's job
+    // holds the channel. A run that ends runs every job, which gives up its arguments; a
+    // run that stops first drops the jobs left on its queue when it ends
+    // (`Run::drop_jobs_left`, plan 108), which gives them up too. Until then such a run
+    // left five allocations. A value sent on a channel that holds that channel is a
+    // cycle that stays (`a_request_that_holds_its_own_channel_...`).
     let src = program(
         "function f(c: Channel<Task<I64>>) -> I64 {
   return 1
@@ -431,8 +431,7 @@ function main() -> Unit {
     let ws = workspace(&[("t.rift", &src)]);
     let main = vm::find_entry(&ws, None).unwrap();
     // On one thread the job waits in the queue until the entry returns, which it never
-    // does; on more threads another thread most often runs it first, so it leaks only
-    // when the run stops before then.
+    // does; on more threads another thread most often runs it first.
     for mode in MODES {
         {
             let tasks = 1;
@@ -443,16 +442,16 @@ function main() -> Unit {
             run();
             run();
             // The counts are the whole process's, and other threads free memory at any
-            // time; each run leaves two allocations, so ten runs leave at least ten more
-            // in one of five tries.
-            let grew = (0..5).any(|_| {
+            // time; a run that left the cycle would leave five allocations, so ten runs
+            // that leave fewer than ten in one of five tries freed it.
+            let freed = (0..5).any(|_| {
                 let before = all_live();
                 for _ in 0..10 {
                     run();
                 }
-                all_live() - before >= 10
+                all_live() - before < 10
             });
-            assert!(grew, "{mode:?} on {tasks}: the cycle was freed");
+            assert!(freed, "{mode:?} on {tasks}: the cycle was left");
         }
     }
     // The process goes on, and the next run that does not stop frees everything.

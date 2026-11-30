@@ -1,6 +1,6 @@
 //! An allocator that counts, per thread, the allocations not freed yet, the allocations
 //! made, the bytes allocated, and the allocations of `BIG` bytes or more, and in the
-//! whole process the allocations not freed yet and the bytes allocated. A test binary that uses it
+//! whole process the allocations not freed yet, their bytes, and the bytes allocated. A test binary that uses it
 //! declares it with `#[path = "common/counting.rs"] mod counting;`; it cannot be part of
 //! `common`, because a binary has one global allocator and some binaries declare their
 //! own.
@@ -33,6 +33,9 @@ thread_local! {
 static ALL_LIVE: AtomicI64 = AtomicI64::new(0);
 /// Bytes allocated in the process, as `BYTES` counts them.
 static ALL_BYTES: AtomicU64 = AtomicU64::new(0);
+/// The bytes of the allocations made in the process and not freed yet, at the sizes
+/// asked for.
+static ALL_LIVE_BYTES: AtomicI64 = AtomicI64::new(0);
 
 /// The size from which an allocation counts in `bigs`.
 pub const BIG: usize = 1 << 20;
@@ -46,7 +49,9 @@ fn count(change: i64) {
     }
 }
 
-fn count_size(size: usize) {
+/// An allocation of `size` bytes takes the place of one of `old` bytes: 0 for a new one.
+fn count_size(size: usize, old: usize) {
+    ALL_LIVE_BYTES.fetch_add(size as i64 - old as i64, Ordering::Relaxed);
     ALL_BYTES.fetch_add(size as u64, Ordering::Relaxed);
     let _ = BYTES.try_with(|bytes| bytes.set(bytes.get() + size as u64));
     if size >= BIG {
@@ -66,7 +71,7 @@ unsafe impl GlobalAlloc for Counting {
         let p = unsafe { System.alloc(layout) };
         if !p.is_null() {
             count(1);
-            count_size(layout.size());
+            count_size(layout.size(), 0);
         }
         p
     }
@@ -76,7 +81,7 @@ unsafe impl GlobalAlloc for Counting {
         let p = unsafe { System.alloc_zeroed(layout) };
         if !p.is_null() {
             count(1);
-            count_size(layout.size());
+            count_size(layout.size(), 0);
         }
         p
     }
@@ -85,13 +90,14 @@ unsafe impl GlobalAlloc for Counting {
         // SAFETY: the caller passes memory this allocator gave, which `System` gave.
         unsafe { System.dealloc(ptr, layout) };
         count(-1);
+        ALL_LIVE_BYTES.fetch_sub(layout.size() as i64, Ordering::Relaxed);
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         // SAFETY: as in `dealloc`; a reallocation keeps the count of live allocations.
         let p = unsafe { System.realloc(ptr, layout, new_size) };
         if !p.is_null() {
-            count_size(new_size);
+            count_size(new_size, layout.size());
         }
         p
     }
@@ -143,4 +149,9 @@ pub fn all_live() -> i64 {
 /// Bytes allocated in the process so far, on every thread.
 pub fn all_allocated() -> u64 {
     ALL_BYTES.load(Ordering::Relaxed)
+}
+
+/// The bytes of the allocations made in the process and not freed yet, on every thread.
+pub fn all_live_bytes() -> i64 {
+    ALL_LIVE_BYTES.load(Ordering::Relaxed)
 }
