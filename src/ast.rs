@@ -134,7 +134,7 @@ pub struct Block {
 pub enum Stmt {
     Let {
         name: Ident,
-        ty: Option<TypeExpr>,
+        ty: Option<Box<TypeExpr>>,
         value: ExprId,
         mutable: bool,
         span: Span,
@@ -349,15 +349,15 @@ pub enum ExprKind {
     Field(ExprId, Ident),
     Call {
         callee: ExprId,
-        targs: Vec<TypeExpr>,
+        targs: Box<[TypeExpr]>,
         args: Vec<ExprId>,
         /// Argument positions passed with `inout`.
-        inout_args: Vec<u16>,
+        inout_args: Box<[u16]>,
     },
     /// `Item { id: i, name: n }`, or `Item { ..item, name: n }`: a copy of `base` with
     /// the written fields changed.
     Record {
-        ty: TypeExpr,
+        ty: Box<TypeExpr>,
         base: Option<ExprId>,
         fields: Vec<(Ident, ExprId)>,
     },

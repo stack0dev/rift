@@ -2,7 +2,7 @@
 
 ## What this is
 
-Rift is a programming language for AI agents. It has a checker, a bytecode interpreter with record and replay, a per-project daemon, and an MCP server. `README.md` has the layout, `docs/plan.md` has the roadmap, and `docs/guide.md` is the language reference and is compiled into the binary.
+Rift is a programming language for AI agents. It has an incremental checker, a static prover (`rift stops` and `law`s), a typed IR with an arm64 native JIT (`typed`, default), a typed interpreter (`tir`), and a bytecode oracle (`off`) with deterministic record and replay, C/WASM/freestanding AOT backends (`rift build`), a content-addressed package manager (`rift pkg`), a per-project daemon, and an MCP server. `README.md` has the layout, `docs/plan.md` has the roadmap, and `docs/guide.md` is the language reference and is compiled into the binary.
 
 ## Verify a change
 

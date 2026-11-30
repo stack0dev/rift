@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use crate::ast::*;
 use crate::diag::Diag;
-use crate::lexer::{Kw, Tok, Token, hash_tokens, lex};
+use crate::lexer::{Kw, Tok, Token, hash_tokens, lex, lex_into};
 use crate::span::Span;
 
 pub struct FileSplit {
@@ -70,17 +70,37 @@ pub struct Preamble {
     pub insert_at: u32,
 }
 
+/// Reusable per-thread buffers for parsing many definitions without churning the allocator.
+#[derive(Default)]
+pub struct ParserScratch {
+    toks: Vec<Token>,
+    heights: Vec<u16>,
+    grouped: Vec<bool>,
+}
+
 pub fn parse_preamble(text: &str) -> (Preamble, Vec<Diag>) {
-    let (toks, diags) = lex(text);
+    let mut scratch = ParserScratch::default();
+    parse_preamble_with(text, &mut scratch)
+}
+
+pub fn parse_preamble_with(text: &str, scratch: &mut ParserScratch) -> (Preamble, Vec<Diag>) {
+    let diags = lex_into(text, &mut scratch.toks);
     if !diags.is_empty() {
         return (Preamble::default(), diags);
     }
-    let mut p = P::new(text, toks);
+    let toks = std::mem::take(&mut scratch.toks);
+    let heights = std::mem::take(&mut scratch.heights);
+    let grouped = std::mem::take(&mut scratch.grouped);
+    let mut p = P::with_scratch(text, toks, heights, grouped);
     let mut pre = Preamble::default();
-    match p.preamble(&mut pre) {
+    let res = match p.preamble(&mut pre) {
         Ok(()) => (pre, Vec::new()),
         Err(d) => (pre, vec![d]),
-    }
+    };
+    scratch.toks = p.toks;
+    scratch.heights = p.heights;
+    scratch.grouped = p.grouped;
+    res
 }
 
 pub struct ParsedDef {
@@ -93,46 +113,62 @@ pub struct ParsedDef {
 }
 
 pub fn parse_def(text: &str) -> ParsedDef {
-    let (toks, lex_diags) = lex(text);
-    let mut p = P::new(text, toks);
-    if !lex_diags.is_empty() {
+    let mut scratch = ParserScratch::default();
+    parse_def_with(text, &mut scratch)
+}
+
+pub fn parse_def_with(text: &str, scratch: &mut ParserScratch) -> ParsedDef {
+    let lex_diags = lex_into(text, &mut scratch.toks);
+    let toks = std::mem::take(&mut scratch.toks);
+    let mut heights = std::mem::take(&mut scratch.heights);
+    let mut grouped = std::mem::take(&mut scratch.grouped);
+    heights.clear();
+    grouped.clear();
+    let mut p = P::with_scratch(text, toks, heights, grouped);
+    let res = if !lex_diags.is_empty() {
         // Parse anyway to recover the name and shape, so callers do not report the
         // name as unknown. Report only the lexer errors: parse errors after a bad
         // character are usually caused by it.
         let _ = p.def();
-        return ParsedDef {
+        ParsedDef {
             def: None,
             name: p.name,
             shape: p.shape,
             diags: lex_diags,
-        };
-    }
-    match p.def() {
-        Ok(mut def) => {
-            let split = p.body_start.unwrap_or(p.toks.len());
-            def.iface_hash = hash_tokens(text, &p.toks[..split]);
-            def.body_hash = if p.body_start.is_some() {
-                hash_tokens(text, &p.toks[split..])
-            } else {
-                0
-            };
-            if let DefKind::Function(f) | DefKind::Law(f) = &mut def.kind {
-                f.exprs = std::mem::take(&mut p.exprs);
-            }
-            ParsedDef {
-                name: Some(def.name.clone()),
-                shape: p.shape,
-                def: Some(def),
-                diags: Vec::new(),
-            }
         }
-        Err(d) => ParsedDef {
-            def: None,
-            name: p.name,
-            shape: p.shape,
-            diags: vec![d],
-        },
-    }
+    } else {
+        match p.def() {
+            Ok(mut def) => {
+                let split = p.body_start.unwrap_or(p.toks.len());
+                def.iface_hash = hash_tokens(text, &p.toks[..split]);
+                def.body_hash = if p.body_start.is_some() {
+                    hash_tokens(text, &p.toks[split..])
+                } else {
+                    0
+                };
+                if let DefKind::Function(f) | DefKind::Law(f) = &mut def.kind {
+                    f.exprs = std::mem::take(&mut p.exprs);
+                }
+                let name = p.name.or_else(|| Some(def.name.clone()));
+                ParsedDef {
+                    name,
+                    shape: p.shape,
+                    def: Some(def),
+                    diags: Vec::new(),
+                }
+            }
+            Err(d) => ParsedDef {
+                def: None,
+                name: p.name,
+                shape: p.shape,
+                diags: vec![d],
+            },
+        }
+    };
+    scratch.toks = p.toks;
+    scratch.heights = p.heights;
+    scratch.grouped = p.grouped;
+    res
 }
 
 /// Where each time arm of a `select` starts in `text`, one definition: the offset of the
@@ -210,6 +246,15 @@ const SHIFT_PREC: u8 = 5;
 
 impl<'a> P<'a> {
     fn new(text: &'a str, toks: Vec<Token>) -> Self {
+        Self::with_scratch(text, toks, Vec::new(), Vec::new())
+    }
+
+    fn with_scratch(
+        text: &'a str,
+        toks: Vec<Token>,
+        heights: Vec<u16>,
+        grouped: Vec<bool>,
+    ) -> Self {
         P {
             text,
             toks,
@@ -219,8 +264,8 @@ impl<'a> P<'a> {
             shape: None,
             body_start: None,
             depth: 0,
-            heights: Vec::new(),
-            grouped: Vec::new(),
+            heights,
+            grouped,
             time_arms: Vec::new(),
         }
     }
@@ -718,6 +763,8 @@ impl<'a> P<'a> {
             if !self.at(Tok::LBrace) {
                 return Err(self.unexpected("`{` to start the function body"));
             }
+            let remaining = self.toks.len().saturating_sub(self.pos);
+            self.exprs.reserve(remaining / 4 + 4);
             self.body_start = Some(self.pos);
             Some(self.block()?)
         };
@@ -1068,7 +1115,7 @@ impl<'a> P<'a> {
                 self.bump();
                 let name = self.ident("a variable name")?;
                 let ty = if self.eat(Tok::Colon) {
-                    Some(self.type_expr()?)
+                    Some(Box::new(self.type_expr()?))
                 } else {
                     None
                 };
@@ -1569,9 +1616,9 @@ impl<'a> P<'a> {
         self.push(
             ExprKind::Call {
                 callee,
-                targs,
+                targs: targs.into_boxed_slice(),
                 args,
-                inout_args,
+                inout_args: inout_args.into_boxed_slice(),
             },
             span,
         )
@@ -1599,7 +1646,14 @@ impl<'a> P<'a> {
         }
         let close = self.bump();
         let span = ty.span.to(close.span);
-        self.push(ExprKind::Record { ty, base, fields }, span)
+        self.push(
+            ExprKind::Record {
+                ty: Box::new(ty),
+                base,
+                fields,
+            },
+            span,
+        )
     }
 
     /// `if c { a } else { b }`. `else` is required; `else if` continues the chain. Each

@@ -21,8 +21,11 @@ use crate::r#gen::Generator;
 use crate::host::Host;
 use crate::lexer::Fnv;
 use crate::native;
-use crate::par::par_map;
-use crate::parser::{Preamble, parse_def, parse_preamble, split_file};
+use crate::par::{par_chunks_mut, par_map, par_map_chunks, par_zip2_mut};
+use crate::parser::{
+    ParsedDef, ParserScratch, Preamble, parse_def, parse_def_with, parse_preamble,
+    parse_preamble_with, split_file,
+};
 use crate::span::{Span, count_newlines, line_col};
 use crate::synth::Rng;
 use crate::tasks::TaskId;
@@ -405,6 +408,8 @@ impl IdSet {
     }
 }
 
+type LazySlot<T> = OnceLock<Box<Result<T, String>>>;
+
 pub struct Workspace {
     pub files: Vec<FileEntry>,
     /// Indexed by `SymbolId`. `None` marks a removed definition; ids are never reused.
@@ -433,33 +438,34 @@ pub struct Workspace {
     /// Bodies whose suggestions searched the names of each module.
     name_sets_body: HashMap<ModuleId, BTreeSet<SymbolId>>,
     /// Bytecode per definition, compiled on first use and dropped when the body is
-    /// checked again.
-    code: Vec<OnceLock<Arc<Chunk>>>,
+    /// checked again. Allocated lazily on first run so cold checks pay nothing.
+    code: OnceLock<Vec<OnceLock<Arc<Chunk>>>>,
     /// The typed form per definition (`tir::finish`), built on first use and dropped with
     /// the bytecode, or when an answer of `lending` it follows is dropped. `Err` for a
     /// definition that is not a checked function with a body. Boxed so an empty cell is
-    /// small during cold builds.
-    typed: Vec<OnceLock<Box<Result<tir::Func, String>>>>,
+    /// small during cold builds. Allocated lazily on first run.
+    typed: OnceLock<Vec<LazySlot<tir::Func>>>,
     /// The sites the typed form of each definition was made from (`analysed`), decided
-    /// the first time the form is made and dropped with it.
-    analysed: Vec<OnceLock<Box<Analysed>>>,
+    /// the first time the form is made and dropped with it. Allocated lazily on first run.
+    analysed: OnceLock<Vec<OnceLock<Box<Analysed>>>>,
     /// Whether runs keep every check and report a stop at a proved site as a defect of
     /// Rift (`rift run --audit-proofs`, `audit_proofs`).
     audit: bool,
     /// How each definition's forms use their parameters (`tir::param_uses`), found the
     /// first time an answer of `lending` needs it, and dropped with the bytecode.
-    uses: Vec<OnceLock<Box<Result<tir::Uses, String>>>>,
+    /// Allocated lazily on first run.
+    uses: OnceLock<Vec<LazySlot<tir::Uses>>>,
     /// The form `tir::lower_body` built for `uses`, until `typed` takes it, so a
-    /// definition is lowered once.
-    bodies: Vec<Mutex<Option<Box<tir::Func>>>>,
+    /// definition is lowered once. Allocated lazily on first run.
+    bodies: OnceLock<Vec<Mutex<Option<Box<tir::Func>>>>>,
     /// Which parameters each definition's forms borrow, decided from `uses` (plan 068).
     /// `drop_code` drops what depended on the uses it drops, and the typed forms that
     /// followed those answers.
     lending: tir::Lending,
     /// The typed forms of each definition's `example` lines or law's `requires` lines
     /// (`tir::lower_tests`), built the first time its tests run in the `tir` or `typed`
-    /// mode and dropped with the typed form.
-    tests: Vec<OnceLock<Box<Result<tir::Tests, String>>>>,
+    /// mode and dropped with the typed form. Allocated lazily on first run.
+    tests: OnceLock<Vec<LazySlot<tir::Tests>>>,
     /// What runs decided from the typed forms about each function's call graph.
     /// `drop_code` drops what depended on a typed form it drops.
     answers: tir::Answers,
@@ -525,6 +531,92 @@ struct Split {
     defs: Vec<String>,
 }
 
+struct SplitParsed {
+    pre_text: String,
+    pre: Preamble,
+    pre_diags: Vec<Diag>,
+    defs: Vec<(String, ParsedDef)>,
+}
+
+fn index_body_extras(
+    defs: &[Option<DefEntry>],
+    missing: &mut HashMap<NameKey, BTreeSet<SymbolId>>,
+    anywhere: &mut HashMap<Box<str>, BTreeSet<SymbolId>>,
+    name_sets: &mut HashMap<ModuleId, BTreeSet<SymbolId>>,
+) {
+    for (idx, slot) in defs.iter().enumerate() {
+        let Some(e) = slot.as_ref() else { continue };
+        let id = idx as SymbolId;
+        let deps = &e.body_deps;
+        for k in &deps.missing {
+            if let Some(set) = missing.get_mut(k) {
+                set.insert(id);
+            } else {
+                let mut set = BTreeSet::new();
+                set.insert(id);
+                missing.insert(k.clone(), set);
+            }
+        }
+        for k in &deps.missing_anywhere {
+            if let Some(set) = anywhere.get_mut(k) {
+                set.insert(id);
+            } else {
+                let mut set = BTreeSet::new();
+                set.insert(id);
+                anywhere.insert(k.clone(), set);
+            }
+        }
+        for &m in &deps.name_sets {
+            name_sets.entry(m).or_default().insert(id);
+        }
+    }
+}
+
+fn index_phase_deps(
+    defs: &[Option<DefEntry>],
+    phase: Phase,
+    dependents: &mut [IdSet],
+    missing: &mut HashMap<NameKey, BTreeSet<SymbolId>>,
+    anywhere: Option<&mut HashMap<Box<str>, BTreeSet<SymbolId>>>,
+    name_sets: &mut HashMap<ModuleId, BTreeSet<SymbolId>>,
+) {
+    let mut anywhere = anywhere;
+    for (idx, slot) in defs.iter().enumerate() {
+        let Some(e) = slot.as_ref() else { continue };
+        let id = idx as SymbolId;
+        let deps = match phase {
+            Phase::Iface => &e.iface_deps,
+            Phase::Body => &e.body_deps,
+        };
+        for &s in &deps.syms {
+            dependents[s as usize].insert_ascending(id);
+        }
+        for k in &deps.missing {
+            if let Some(set) = missing.get_mut(k) {
+                set.insert(id);
+            } else {
+                let mut set = BTreeSet::new();
+                set.insert(id);
+                missing.insert(k.clone(), set);
+            }
+        }
+        if let Some(anywhere) = anywhere.as_deref_mut() {
+            for k in &deps.missing_anywhere {
+                if let Some(set) = anywhere.get_mut(k) {
+                    set.insert(id);
+                } else {
+                    let mut set = BTreeSet::new();
+                    set.insert(id);
+                    anywhere.insert(k.clone(), set);
+                }
+            }
+        }
+        for &m in &deps.name_sets {
+            name_sets.entry(m).or_default().insert(id);
+        }
+    }
+}
+
 fn scope_of(file: &FileEntry) -> Option<Scope<'_>> {
     Some(Scope {
         module: file.module?,
@@ -582,39 +674,118 @@ impl Workspace {
         let mut timings = BuildTimings::default();
 
         let t = Instant::now();
-        let splits: Vec<Split> = par_map(&inputs, threads, |_, (_, text)| {
-            let s = split_file(text);
-            let pre_text = text[s.preamble.clone()].to_string();
-            let (pre, pre_diags) = parse_preamble(&pre_text);
-            let defs = s.defs.iter().map(|r| text[r.clone()].to_string()).collect();
-            Split {
-                pre_text,
-                pre,
-                pre_diags,
-                defs,
+        let total_bytes: usize = inputs.iter().map(|(_, text)| text.len()).sum();
+        let max_bytes = inputs.iter().map(|(_, text)| text.len()).max().unwrap_or(0);
+        let fuse_files = threads <= 1
+            || (inputs.len() >= threads * 2
+                && max_bytes.saturating_mul(threads) <= total_bytes.saturating_mul(2));
+        let (files, def_items): (Vec<FileEntry>, Vec<(FileId, String, ParsedDef)>) = if fuse_files {
+            let chunks = par_map_chunks(
+                &inputs,
+                threads,
+                2,
+                4,
+                ParserScratch::default,
+                |scratch, _, (_, text)| {
+                    let s = split_file(text);
+                    let pre_text = text[s.preamble.clone()].to_string();
+                    let (pre, pre_diags) = parse_preamble_with(&pre_text, scratch);
+                    let mut defs = Vec::with_capacity(s.defs.len());
+                    for r in s.defs {
+                        let slice = &text[r];
+                        let parsed = parse_def_with(slice, scratch);
+                        defs.push((slice.to_string(), parsed));
+                    }
+                    SplitParsed {
+                        pre_text,
+                        pre,
+                        pre_diags,
+                        defs,
+                    }
+                },
+            );
+            let total_defs: usize = chunks
+                .iter()
+                .flat_map(|c| c.iter())
+                .map(|s| s.defs.len())
+                .sum();
+            let mut files = Vec::with_capacity(inputs.len());
+            let mut def_items = Vec::with_capacity(total_defs);
+            for (fi, ((path, _), s)) in inputs
+                .into_iter()
+                .zip(chunks.into_iter().flatten())
+                .enumerate()
+            {
+                let start = def_items.len() as SymbolId;
+                let count = s.defs.len();
+                let mut chunks_ids = Vec::with_capacity(count);
+                for (offset, (text, parsed)) in s.defs.into_iter().enumerate() {
+                    chunks_ids.push(start + offset as SymbolId);
+                    def_items.push((fi as FileId, text, parsed));
+                }
+                files.push(FileEntry {
+                    path,
+                    preamble_text: s.pre_text,
+                    preamble: s.pre,
+                    preamble_diags: s.pre_diags,
+                    module: None,
+                    imports: Vec::new(),
+                    chunks: chunks_ids,
+                });
             }
-        });
-        let mut files = Vec::with_capacity(inputs.len());
-        let mut def_texts = Vec::new();
-        let mut def_files = Vec::new();
-        for (fi, ((path, _), s)) in inputs.iter().zip(splits).enumerate() {
-            let mut chunks = Vec::with_capacity(s.defs.len());
-            for d in s.defs {
-                chunks.push(def_texts.len() as SymbolId);
-                def_files.push(fi as FileId);
-                def_texts.push(d);
-            }
-            files.push(FileEntry {
-                path: path.clone(),
-                preamble_text: s.pre_text,
-                preamble: s.pre,
-                preamble_diags: s.pre_diags,
-                module: None,
-                imports: Vec::new(),
-                chunks,
+            (files, def_items)
+        } else {
+            let splits: Vec<Split> = par_map(&inputs, threads, |_, (_, text)| {
+                let s = split_file(text);
+                let pre_text = text[s.preamble.clone()].to_string();
+                let (pre, pre_diags) = parse_preamble(&pre_text);
+                let defs = s.defs.iter().map(|r| text[r.clone()].to_string()).collect();
+                Split {
+                    pre_text,
+                    pre,
+                    pre_diags,
+                    defs,
+                }
             });
-        }
-        let parsed = par_map(&def_texts, threads, |_, text| parse_def(text));
+            let total_defs: usize = splits.iter().map(|s| s.defs.len()).sum();
+            let mut files = Vec::with_capacity(inputs.len());
+            let mut def_texts = Vec::with_capacity(total_defs);
+            let mut def_files = Vec::with_capacity(total_defs);
+            for (fi, ((path, _), s)) in inputs.into_iter().zip(splits).enumerate() {
+                let mut chunks_ids = Vec::with_capacity(s.defs.len());
+                for d in s.defs {
+                    chunks_ids.push(def_texts.len() as SymbolId);
+                    def_files.push(fi as FileId);
+                    def_texts.push(d);
+                }
+                files.push(FileEntry {
+                    path,
+                    preamble_text: s.pre_text,
+                    preamble: s.pre,
+                    preamble_diags: s.pre_diags,
+                    module: None,
+                    imports: Vec::new(),
+                    chunks: chunks_ids,
+                });
+            }
+            let parsed_chunks = par_map_chunks(
+                &def_texts,
+                threads,
+                256,
+                1024,
+                ParserScratch::default,
+                |scratch, _, text| parse_def_with(text, scratch),
+            );
+            let mut def_items = Vec::with_capacity(total_defs);
+            for ((file, text), parsed) in def_files
+                .into_iter()
+                .zip(def_texts)
+                .zip(parsed_chunks.into_iter().flatten())
+            {
+                def_items.push((file, text, parsed));
+            }
+            (files, def_items)
+        };
         timings.split_parse = t.elapsed();
 
         let t = Instant::now();
@@ -633,14 +804,14 @@ impl Workspace {
             anywhere_body: HashMap::new(),
             name_sets_iface: HashMap::new(),
             name_sets_body: HashMap::new(),
-            code: Vec::new(),
-            typed: Vec::new(),
-            analysed: Vec::new(),
+            code: OnceLock::new(),
+            typed: OnceLock::new(),
+            analysed: OnceLock::new(),
             audit: audit_from_env(),
-            uses: Vec::new(),
-            bodies: Vec::new(),
+            uses: OnceLock::new(),
+            bodies: OnceLock::new(),
             lending: tir::Lending::default(),
-            tests: Vec::new(),
+            tests: OnceLock::new(),
             answers: tir::Answers::default(),
             machine: native::CodeStore::default(),
             programs: tir::run::Programs::default(),
@@ -669,20 +840,17 @@ impl Workspace {
             }
         }
         ws.prelude = ws.modules.get("prelude");
-        let n = def_texts.len();
+        let n = def_items.len();
         ws.defs.reserve(n);
         ws.headers.reserve(n);
-        for ((text, p), file) in def_texts.into_iter().zip(parsed).zip(def_files) {
-            let header = ws.header_for(
-                file,
-                p.name.as_ref(),
-                p.shape,
-                p.def.as_ref().is_some_and(|d| d.linear),
-            );
+        for (file, text, p) in def_items {
+            let name_span = p.name.as_ref().map_or(Span::default(), |n| n.span);
+            let linear = p.def.as_ref().is_some_and(|d| d.linear);
+            let header = ws.header_for_owned(file, p.name, p.shape, linear);
             ws.defs.push(Some(DefEntry {
                 file,
                 text,
-                name_span: p.name.as_ref().map_or(Span::default(), |n| n.span),
+                name_span,
                 parsed: p.def,
                 parse_diags: p.diags,
                 ..DefEntry::default()
@@ -692,13 +860,7 @@ impl Workspace {
         ws.ifaces = vec![None; n];
         ws.iface_dependents = vec![IdSet::default(); n];
         ws.body_dependents = vec![IdSet::default(); n];
-        ws.code = (0..n).map(|_| OnceLock::new()).collect();
-        ws.typed = (0..n).map(|_| OnceLock::new()).collect();
-        ws.analysed = (0..n).map(|_| OnceLock::new()).collect();
-        ws.uses = (0..n).map(|_| OnceLock::new()).collect();
-        ws.bodies = (0..n).map(|_| Mutex::new(None)).collect();
         ws.lending = tir::Lending::new(n);
-        ws.tests = (0..n).map(|_| OnceLock::new()).collect();
         ws.answers = tir::Answers::new(n);
         // Pre-size each module's name map to avoid rehashing during cold registration.
         let mut per_mod = vec![0usize; ws.modules.names.len()];
@@ -730,7 +892,7 @@ impl Workspace {
         timings.register = t.elapsed();
 
         let t = Instant::now();
-        let resolved = {
+        {
             let env = Env {
                 modules: &ws.modules,
                 headers: &ws.headers,
@@ -738,24 +900,29 @@ impl Workspace {
                 prelude: ws.prelude,
             };
             let files = &ws.files;
-            par_map(&ws.defs, threads, |_, d| {
-                resolve_entry(d.as_ref(), files, &env)
-            })
-        };
-        let mut iface_deps = Vec::with_capacity(n);
-        for (id, out) in resolved.into_iter().enumerate() {
-            ws.ifaces[id] = out.iface;
-            if let Some(e) = ws.defs[id].as_mut() {
-                e.iface_diags = out.diags;
-                e.iface_refs = out.refs;
-                e.iface_modules = out.modules;
-            }
-            iface_deps.push(out.deps);
+            par_zip2_mut(
+                &mut ws.defs,
+                &mut ws.ifaces,
+                threads,
+                8_192,
+                |_, defs, ifaces| {
+                    for (slot, iface_slot) in defs.iter_mut().zip(ifaces.iter_mut()) {
+                        let out = resolve_entry(slot.as_ref(), files, &env);
+                        *iface_slot = out.iface;
+                        if let Some(e) = slot.as_mut() {
+                            e.iface_diags = out.diags;
+                            e.iface_refs = out.refs;
+                            e.iface_modules = out.modules;
+                            e.iface_deps = out.deps;
+                        }
+                    }
+                },
+            );
         }
         timings.ifaces = t.elapsed();
 
         let t = Instant::now();
-        let checked = {
+        let diag_chunks = {
             let env = Env {
                 modules: &ws.modules,
                 headers: &ws.headers,
@@ -763,38 +930,135 @@ impl Workspace {
                 prelude: ws.prelude,
             };
             let files = &ws.files;
-            par_map(&ws.defs, threads, |id, d| {
-                check_entry(id as SymbolId, d.as_ref(), files, &env)
-            })
+            par_chunks_mut(
+                &mut ws.defs,
+                threads,
+                4_096,
+                |base, defs, with_diags: &mut Vec<SymbolId>| {
+                    for (j, slot) in defs.iter_mut().enumerate() {
+                        let id = (base + j) as SymbolId;
+                        let body = check_entry(id, slot.as_ref(), files, &env);
+                        if let Some(e) = slot.as_mut() {
+                            if let Some(body) = body {
+                                let has_body = e.parsed.as_ref().is_some_and(|d| match &d.kind {
+                                    DefKind::Function(f) => !f.is_extern,
+                                    DefKind::Law(_) => true,
+                                    _ => false,
+                                });
+                                e.body_diags = body.diags;
+                                e.body_refs = body.refs;
+                                e.body_modules = body.modules;
+                                e.match_work = body.match_work;
+                                e.ann = has_body.then(|| Arc::new(body.ann));
+                                e.body_deps = body.deps;
+                            }
+                            if entry_diags(e).next().is_some() {
+                                with_diags.push(id);
+                            }
+                        }
+                    }
+                },
+            )
         };
+        for chunk in diag_chunks {
+            ws.with_diags.extend(chunk);
+        }
         timings.bodies = t.elapsed();
 
         let t = Instant::now();
-        for (id, (body, iface_deps)) in checked.into_iter().zip(iface_deps).enumerate() {
-            let id = id as SymbolId;
-            ws.init_deps(id, Phase::Iface, iface_deps);
-            let checked = body.is_some();
-            let body = body.unwrap_or_default();
-            ws.init_deps(id, Phase::Body, body.deps);
-            if let Some(e) = ws.defs[id as usize].as_mut() {
-                let has_body = checked
-                    && e.parsed.as_ref().is_some_and(|d| match &d.kind {
-                        DefKind::Function(f) => !f.is_extern,
-                        DefKind::Law(_) => true,
-                        _ => false,
+        if threads > 1 && n >= 256 {
+            let defs = &ws.defs;
+            let iface_dependents = &mut ws.iface_dependents;
+            let missing_iface = &mut ws.missing_iface;
+            let name_sets_iface = &mut ws.name_sets_iface;
+            let body_dependents = &mut ws.body_dependents;
+            let missing_body = &mut ws.missing_body;
+            let anywhere_body = &mut ws.anywhere_body;
+            let name_sets_body = &mut ws.name_sets_body;
+            let body_shards = threads.min(8).min(n.div_ceil(8_192)).max(1);
+            let shard_size = n.div_ceil(body_shards);
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    index_phase_deps(
+                        defs,
+                        Phase::Iface,
+                        iface_dependents,
+                        missing_iface,
+                        None,
+                        name_sets_iface,
+                    );
+                });
+                s.spawn(|| {
+                    index_body_extras(defs, missing_body, anywhere_body, name_sets_body);
+                });
+                let mut chunks = body_dependents.chunks_mut(shard_size);
+                let first = chunks.next();
+                for (si, slice) in chunks.enumerate() {
+                    let lo = ((si + 1) * shard_size) as SymbolId;
+                    let hi = lo + slice.len() as SymbolId;
+                    s.spawn(move || {
+                        for (idx, slot) in defs.iter().enumerate() {
+                            let Some(e) = slot.as_ref() else { continue };
+                            let id = idx as SymbolId;
+                            for &sym in &e.body_deps.syms {
+                                if sym >= lo && sym < hi {
+                                    slice[(sym - lo) as usize].insert_ascending(id);
+                                }
+                            }
+                        }
                     });
-                e.body_diags = body.diags;
-                e.body_refs = body.refs;
-                e.body_modules = body.modules;
-                e.match_work = body.match_work;
-                e.ann = has_body.then(|| Arc::new(body.ann));
-                if entry_diags(e).next().is_some() {
-                    ws.with_diags.insert(id);
                 }
-            }
+                if let Some(slice) = first {
+                    let hi = slice.len() as SymbolId;
+                    for (idx, slot) in defs.iter().enumerate() {
+                        let Some(e) = slot.as_ref() else { continue };
+                        let id = idx as SymbolId;
+                        for &sym in &e.body_deps.syms {
+                            if sym < hi {
+                                slice[sym as usize].insert_ascending(id);
+                            }
+                        }
+                    }
+                }
+            });
+        } else {
+            let defs = &ws.defs;
+            index_phase_deps(
+                defs,
+                Phase::Iface,
+                &mut ws.iface_dependents,
+                &mut ws.missing_iface,
+                None,
+                &mut ws.name_sets_iface,
+            );
+            index_phase_deps(
+                defs,
+                Phase::Body,
+                &mut ws.body_dependents,
+                &mut ws.missing_body,
+                Some(&mut ws.anywhere_body),
+                &mut ws.name_sets_body,
+            );
         }
         timings.index = t.elapsed();
         (ws, timings)
+    }
+
+    fn header_for_owned(
+        &self,
+        file: FileId,
+        name: Option<Ident>,
+        shape: Option<Shape>,
+        linear: bool,
+    ) -> Option<Header> {
+        let f = &self.files[file as usize];
+        Some(Header {
+            module: f.module?,
+            name: name?.text,
+            shape: shape?,
+            profile: f.preamble.profile,
+            linear,
+        })
     }
 
     fn header_for(
@@ -980,44 +1244,6 @@ impl Workspace {
                 }
                 seen.push(&i.text);
             }
-        }
-    }
-
-    /// Cold-build dependency installation: moves `new` into `id` without cloning or
-    /// diffing against an empty previous `Deps`, and appends `id` in ascending order.
-    fn init_deps(&mut self, id: SymbolId, phase: Phase, new: Deps) {
-        let Some(e) = self.defs[id as usize].as_mut() else {
-            return;
-        };
-        let dependents = match phase {
-            Phase::Iface => &mut self.iface_dependents,
-            Phase::Body => &mut self.body_dependents,
-        };
-        for &s in &new.syms {
-            dependents[s as usize].insert_ascending(id);
-        }
-        let missing = match phase {
-            Phase::Iface => &mut self.missing_iface,
-            Phase::Body => &mut self.missing_body,
-        };
-        for k in &new.missing {
-            missing.entry(k.clone()).or_default().insert(id);
-        }
-        if phase == Phase::Body {
-            for k in &new.missing_anywhere {
-                self.anywhere_body.entry(k.clone()).or_default().insert(id);
-            }
-        }
-        let name_sets = match phase {
-            Phase::Iface => &mut self.name_sets_iface,
-            Phase::Body => &mut self.name_sets_body,
-        };
-        for &m in &new.name_sets {
-            name_sets.entry(m).or_default().insert(id);
-        }
-        match phase {
-            Phase::Iface => e.iface_deps = new,
-            Phase::Body => e.body_deps = new,
         }
     }
 
@@ -1276,13 +1502,25 @@ impl Workspace {
         self.ifaces.push(None);
         self.iface_dependents.push(IdSet::default());
         self.body_dependents.push(IdSet::default());
-        self.code.push(OnceLock::new());
-        self.typed.push(OnceLock::new());
-        self.analysed.push(OnceLock::new());
-        self.uses.push(OnceLock::new());
-        self.bodies.push(Mutex::new(None));
+        if let Some(v) = self.code.get_mut() {
+            v.push(OnceLock::new());
+        }
+        if let Some(v) = self.typed.get_mut() {
+            v.push(OnceLock::new());
+        }
+        if let Some(v) = self.analysed.get_mut() {
+            v.push(OnceLock::new());
+        }
+        if let Some(v) = self.uses.get_mut() {
+            v.push(OnceLock::new());
+        }
+        if let Some(v) = self.bodies.get_mut() {
+            v.push(Mutex::new(None));
+        }
         self.lending.push();
-        self.tests.push(OnceLock::new());
+        if let Some(v) = self.tests.get_mut() {
+            v.push(OnceLock::new());
+        }
         self.answers.push();
         (id, self.place(id, file, at, text))
     }
@@ -1363,12 +1601,48 @@ impl Workspace {
     /// what calls it (`native::CodeStore::forget`). The typed forms that followed a
     /// dropped answer of `lending` are dropped too (`drop_typed`): their calls pass
     /// arguments as the callee's answer said.
+    fn code_slots(&self) -> &[OnceLock<Arc<Chunk>>] {
+        self.code
+            .get_or_init(|| (0..self.defs.len()).map(|_| OnceLock::new()).collect())
+    }
+
+    fn typed_slots(&self) -> &[LazySlot<tir::Func>] {
+        self.typed
+            .get_or_init(|| (0..self.defs.len()).map(|_| OnceLock::new()).collect())
+    }
+
+    fn analysed_slots(&self) -> &[OnceLock<Box<Analysed>>] {
+        self.analysed
+            .get_or_init(|| (0..self.defs.len()).map(|_| OnceLock::new()).collect())
+    }
+
+    fn uses_slots(&self) -> &[LazySlot<tir::Uses>] {
+        self.uses
+            .get_or_init(|| (0..self.defs.len()).map(|_| OnceLock::new()).collect())
+    }
+
+    fn bodies_slots(&self) -> &[Mutex<Option<Box<tir::Func>>>] {
+        self.bodies
+            .get_or_init(|| (0..self.defs.len()).map(|_| Mutex::new(None)).collect())
+    }
+
+    fn tests_slots(&self) -> &[LazySlot<tir::Tests>] {
+        self.tests
+            .get_or_init(|| (0..self.defs.len()).map(|_| OnceLock::new()).collect())
+    }
+
     fn drop_code(&mut self, id: SymbolId) {
-        self.code[id as usize] = OnceLock::new();
-        self.uses[id as usize] = OnceLock::new();
-        *self.bodies[id as usize]
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        if let Some(v) = self.code.get_mut() {
+            v[id as usize] = OnceLock::new();
+        }
+        if let Some(v) = self.uses.get_mut() {
+            v[id as usize] = OnceLock::new();
+        }
+        if let Some(v) = self.bodies.get_mut() {
+            *v[id as usize]
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+        }
         let readers = self.lending.forget(id);
         self.drop_typed(id);
         for r in readers {
@@ -1382,7 +1656,13 @@ impl Workspace {
         // changed is checked again, and so are its users, so one step of users is
         // every form whose sites can differ now.
         let made = |u: SymbolId| {
-            self.typed[u as usize].get().is_some() || self.analysed[u as usize].get().is_some()
+            self.typed
+                .get()
+                .is_some_and(|v| v[u as usize].get().is_some())
+                || self
+                    .analysed
+                    .get()
+                    .is_some_and(|v| v[u as usize].get().is_some())
         };
         let users: Vec<SymbolId> = [&self.iface_dependents, &self.body_dependents]
             .into_iter()
@@ -1401,9 +1681,15 @@ impl Workspace {
     /// what calls it. Its bytecode and the uses of its parameters stay: its source did
     /// not change.
     fn drop_typed(&mut self, id: SymbolId) {
-        self.typed[id as usize] = OnceLock::new();
-        self.analysed[id as usize] = OnceLock::new();
-        self.tests[id as usize] = OnceLock::new();
+        if let Some(v) = self.typed.get_mut() {
+            v[id as usize] = OnceLock::new();
+        }
+        if let Some(v) = self.analysed.get_mut() {
+            v[id as usize] = OnceLock::new();
+        }
+        if let Some(v) = self.tests.get_mut() {
+            v[id as usize] = OnceLock::new();
+        }
         self.answers.forget(id);
         self.machine.forget(id);
         self.programs.forget(id);
@@ -1415,20 +1701,22 @@ impl Workspace {
     /// typed form is decided separately (`typed_answer`). The workspace must have no
     /// errors.
     pub fn typed(&self, id: SymbolId) -> Result<&tir::Func, &str> {
-        let Some(cell) = self.typed.get(id as usize) else {
+        let Some(cell) = self.typed_slots().get(id as usize) else {
             return Err("it is not a definition");
         };
         cell.get_or_init(|| {
             Box::new((|| {
-                let kept = self.bodies[id as usize]
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
+                let kept = self.bodies.get().and_then(|v| {
+                    v[id as usize]
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take()
+                });
                 let body = match kept {
                     Some(f) => *f,
                     None => tir::lower_body(self, id)?,
                 };
-                self.uses[id as usize].get_or_init(|| Box::new(Ok(tir::param_uses(&body))));
+                self.uses_slots()[id as usize].get_or_init(|| Box::new(Ok(tir::param_uses(&body))));
                 Ok(tir::finish(self, id, body))
             })())
         })
@@ -1443,7 +1731,7 @@ impl Workspace {
     /// workspace must have no errors.
     pub fn analysed(&self, id: SymbolId) -> &Analysed {
         static NONE: OnceLock<Analysed> = OnceLock::new();
-        let Some(cell) = self.analysed.get(id as usize) else {
+        let Some(cell) = self.analysed_slots().get(id as usize) else {
             return NONE.get_or_init(Analysed::default);
         };
         cell.get_or_init(|| {
@@ -1498,7 +1786,11 @@ impl Workspace {
             return;
         }
         self.audit = audit;
-        for id in 0..self.typed.len() as SymbolId {
+        if self.typed.get().is_none() && self.analysed.get().is_none() && self.tests.get().is_none()
+        {
+            return;
+        }
+        for id in 0..self.defs.len() as SymbolId {
             self.drop_typed(id);
         }
     }
@@ -1507,15 +1799,19 @@ impl Workspace {
     /// on first use from the form `tir::lower_body` builds, which `typed` then takes.
     /// `Err` when `id` has no typed form. The workspace must have no errors.
     pub fn param_uses(&self, id: SymbolId) -> Result<&tir::Uses, &str> {
-        let Some(cell) = self.uses.get(id as usize) else {
+        let Some(cell) = self.uses_slots().get(id as usize) else {
             return Err("it is not a definition");
         };
         cell.get_or_init(|| {
             Box::new((|| {
                 let body = tir::lower_body(self, id)?;
                 let uses = tir::param_uses(&body);
-                if self.typed[id as usize].get().is_none() {
-                    *self.bodies[id as usize]
+                if self
+                    .typed
+                    .get()
+                    .is_none_or(|v| v[id as usize].get().is_none())
+                {
+                    *self.bodies_slots()[id as usize]
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(body));
                 }
@@ -1538,7 +1834,7 @@ impl Workspace {
     /// of law `id`, with the definition's own form (`tir::lower_tests`), built on first
     /// use. `Err` when `id` has no typed form. The workspace must have no errors.
     pub fn tests(&self, id: SymbolId) -> Result<&tir::Tests, &str> {
-        let Some(cell) = self.tests.get(id as usize) else {
+        let Some(cell) = self.tests_slots().get(id as usize) else {
             return Err("it is not a definition");
         };
         cell.get_or_init(|| Box::new(tir::lower_tests(self, id)))
@@ -1689,7 +1985,7 @@ impl Workspace {
         let ann = e.ann.as_ref()?;
         let call_kind = |s: SymbolId| self.call_kind(s);
         let options = self.compile_options;
-        Some(self.code[id as usize].get_or_init(|| {
+        Some(self.code_slots()[id as usize].get_or_init(|| {
             self.chunk_builds.fetch_add(1, Ordering::Relaxed);
             let chunk = if law {
                 compile_law(id, f, ann, &e.text, &call_kind, options)

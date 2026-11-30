@@ -965,6 +965,8 @@ effects { io, clock }
 - With `--tasks 1` the arm taken is fixed by the program, as the order of everything
   else is, but when the time of an `after` ends as another arm becomes able to go on:
   then the first of the two that happens decides.
+- On a platform without stack switching, a `select` that must wait is a run-time error
+  that says so.
 - A socket is no arm. A task that reads the connection and sends what it read on a
   channel makes it one:
 

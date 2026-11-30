@@ -641,7 +641,7 @@ fn take_due(due: &mut Vec<Taken>) {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod sys {
     use crate::net::Dir;
 
@@ -1338,7 +1338,7 @@ mod tests {
     /// | tell all, from the deadline to the last | 71   | 70           |
     ///
     /// The heap is kept.
-    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
     #[test]
     #[ignore = "a measurement, not a check"]
     fn the_cost_of_100_000_timers_in_a_heap_and_as_timer_events_of_the_system() {

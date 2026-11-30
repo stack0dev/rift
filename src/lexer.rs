@@ -137,20 +137,32 @@ pub struct Token {
 
 /// Lexes one chunk. The token list always ends with `Tok::Eof`.
 pub fn lex(text: &str) -> (Vec<Token>, Vec<Diag>) {
-    lex_inner(text, None)
+    let mut toks = Vec::with_capacity(text.len() / 4 + 1);
+    let diags = lex_inner(text, &mut toks, None);
+    (toks, diags)
+}
+
+/// Lexes one chunk into a caller-supplied buffer, clearing it first to reuse its allocation.
+pub fn lex_into(text: &str, toks: &mut Vec<Token>) -> Vec<Diag> {
+    toks.clear();
+    let needed = text.len() / 4 + 1;
+    if toks.capacity() < needed {
+        toks.reserve(needed - toks.len());
+    }
+    lex_inner(text, toks, None)
 }
 
 /// Lexes one chunk and also returns the span of every `//` comment.
 pub fn lex_with_comments(text: &str) -> (Vec<Token>, Vec<Span>, Vec<Diag>) {
+    let mut toks = Vec::with_capacity(text.len() / 4 + 1);
     let mut comments = Vec::new();
-    let (toks, diags) = lex_inner(text, Some(&mut comments));
+    let diags = lex_inner(text, &mut toks, Some(&mut comments));
     (toks, comments, diags)
 }
 
-fn lex_inner(text: &str, mut comments: Option<&mut Vec<Span>>) -> (Vec<Token>, Vec<Diag>) {
+fn lex_inner(text: &str, toks: &mut Vec<Token>, mut comments: Option<&mut Vec<Span>>) -> Vec<Diag> {
     let bytes = text.as_bytes();
     let len = bytes.len();
-    let mut toks = Vec::with_capacity(len / 4 + 1);
     let mut diags = Vec::new();
     let mut i = 0;
     let mut nl = true;
@@ -310,7 +322,7 @@ fn lex_inner(text: &str, mut comments: Option<&mut Vec<Span>>) -> (Vec<Token>, V
         span: Span::new(len, len),
         nl_before: true,
     });
-    (toks, diags)
+    diags
 }
 
 /// FNV-1a. Stable across runs, which `std`'s randomly keyed hashers are not.

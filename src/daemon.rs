@@ -150,7 +150,6 @@ pub fn socket_path(root: &Path) -> Result<PathBuf, String> {
 /// The user id of the process on the other end of a connected Unix socket.
 #[cfg(any(
     target_os = "macos",
-    target_os = "ios",
     target_os = "freebsd",
     target_os = "dragonfly",
     target_os = "openbsd",
@@ -203,7 +202,6 @@ fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     unix,
     not(any(
         target_os = "macos",
-        target_os = "ios",
         target_os = "freebsd",
         target_os = "dragonfly",
         target_os = "openbsd",

@@ -195,10 +195,11 @@ impl<'w> Start<'w> {
 /// function's graph, and one for each definition's tests.
 #[derive(Default)]
 pub struct Answers {
-    /// Boxed, so that a cell with no answer takes one word.
-    cells: Vec<OnceLock<Box<Answer>>>,
-    /// The answers for the tests of each definition.
-    tests: Vec<OnceLock<Box<Answer>>>,
+    len: usize,
+    /// Boxed, so that a cell with no answer takes one word. Allocated lazily on first run.
+    cells: OnceLock<Vec<OnceLock<Box<Answer>>>>,
+    /// The answers for the tests of each definition. Allocated lazily on first run.
+    tests: OnceLock<Vec<OnceLock<Box<Answer>>>>,
     /// What `forget` needs. Only `decide` locks it, once per decision.
     deps: Mutex<Deps>,
     /// How many times a run decided a graph (`decide`).
@@ -223,16 +224,25 @@ impl Answers {
     /// Room for the answers of `n` symbols, none decided.
     pub fn new(n: usize) -> Answers {
         Answers {
-            cells: (0..n).map(|_| OnceLock::new()).collect(),
-            tests: (0..n).map(|_| OnceLock::new()).collect(),
+            len: n,
             ..Answers::default()
         }
     }
 
+    fn cells(&self, tests: bool) -> &[OnceLock<Box<Answer>>] {
+        let slot = if tests { &self.tests } else { &self.cells };
+        slot.get_or_init(|| (0..self.len).map(|_| OnceLock::new()).collect())
+    }
+
     /// Room for the answer of one more symbol.
     pub fn push(&mut self) {
-        self.cells.push(OnceLock::new());
-        self.tests.push(OnceLock::new());
+        self.len += 1;
+        if let Some(v) = self.cells.get_mut() {
+            v.push(OnceLock::new());
+        }
+        if let Some(v) = self.tests.get_mut() {
+            v.push(OnceLock::new());
+        }
     }
 
     /// Drops every answer decided from the typed form of `id`, or from the typed forms
@@ -245,11 +255,13 @@ impl Answers {
         for user in users {
             for (s, tests) in deps.groups.remove(&user).unwrap_or_default() {
                 let cells = if tests {
-                    &mut self.tests
+                    self.tests.get_mut()
                 } else {
-                    &mut self.cells
+                    self.cells.get_mut()
                 };
-                cells[s as usize] = OnceLock::new();
+                if let Some(cells) = cells {
+                    cells[s as usize] = OnceLock::new();
+                }
             }
         }
     }
@@ -272,7 +284,7 @@ impl Answers {
     }
 
     fn get_cell<'w>(&'w self, ws: &'w Workspace, at: Cell) -> Option<&'w Answer> {
-        let cells = if at.1 { &self.tests } else { &self.cells };
+        let cells = self.cells(at.1);
         let cell = cells.get(at.0 as usize)?;
         if let Some(a) = cell.get() {
             return Some(a);
@@ -335,7 +347,7 @@ impl Answers {
         let mut set = Vec::new();
         for (a, tests) in answers {
             let s = a.symbol;
-            let cells = if tests { &self.tests } else { &self.cells };
+            let cells = self.cells(tests);
             // Every function of the graph has a cell: ids come from the workspace.
             if cells[s as usize].set(Box::new(a)).is_ok() {
                 set.push((s, tests));

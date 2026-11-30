@@ -10,12 +10,13 @@
 //! re-check after an edit.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasherDefault;
 
 use crate::ast::*;
 use crate::diag::{Diag, Edit, Repair};
 use crate::exhaust::{Case, Coverage, DefBudget, Lit, Pat, TextLit, TooComplex};
 use crate::r#gen::Problem;
-use crate::lexer::Tok;
+use crate::lexer::{Fnv, Tok};
 use crate::span::Span;
 
 pub type SymbolId = u32;
@@ -296,11 +297,13 @@ pub struct Header {
     pub linear: bool,
 }
 
+pub type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<Fnv>>;
+
 #[derive(Debug, Default)]
 pub struct Modules {
-    pub by_name: HashMap<Box<str>, ModuleId>,
+    pub by_name: FastMap<Box<str>, ModuleId>,
     pub names: Vec<Box<str>>,
-    pub items: Vec<HashMap<Box<str>, SymbolId>>,
+    pub items: Vec<FastMap<Box<str>, SymbolId>>,
 }
 
 impl Modules {
@@ -311,7 +314,7 @@ impl Modules {
         let id = self.names.len() as ModuleId;
         self.names.push(name.into());
         self.by_name.insert(name.into(), id);
-        self.items.push(HashMap::new());
+        self.items.push(FastMap::default());
         id
     }
 
@@ -1711,6 +1714,8 @@ struct Locals<'a> {
     /// `list.len() > SMALL_LOCALS`. A name has more than one only after `NAM006`.
     by_name: HashMap<&'a str, Vec<usize>>,
     indexed: bool,
+    /// Number of locals in `list` with `local.linear == true`.
+    linear_count: usize,
 }
 
 impl<'a> Locals<'a> {
@@ -1720,6 +1725,9 @@ impl<'a> Locals<'a> {
 
     fn push(&mut self, local: Local<'a>) {
         let pos = self.list.len();
+        if local.linear {
+            self.linear_count += 1;
+        }
         if self.indexed {
             self.by_name.entry(local.name).or_default().push(pos);
         }
@@ -1733,22 +1741,28 @@ impl<'a> Locals<'a> {
         }
     }
 
-    /// Removes every local after `mark`. Returns them, the most recent first.
-    fn truncate(&mut self, mark: usize) -> Vec<Local<'a>> {
-        let mut removed = Vec::with_capacity(self.list.len().saturating_sub(mark));
-        while self.list.len() > mark {
-            let local = self.list.pop().expect("longer than mark");
-            if self.indexed
-                && let Some(positions) = self.by_name.get_mut(local.name)
-            {
-                positions.pop();
-                if positions.is_empty() {
-                    self.by_name.remove(local.name);
-                }
-            }
-            removed.push(local);
+    /// Removes and returns the most recently pushed local, updating indices.
+    fn pop(&mut self) -> Option<Local<'a>> {
+        let local = self.list.pop()?;
+        if local.linear {
+            self.linear_count -= 1;
         }
-        removed
+        if self.indexed
+            && let Some(positions) = self.by_name.get_mut(local.name)
+        {
+            positions.pop();
+            if positions.is_empty() {
+                self.by_name.remove(local.name);
+            }
+        }
+        Some(local)
+    }
+
+    /// Drops every local after `mark`.
+    fn truncate(&mut self, mark: usize) {
+        while self.list.len() > mark {
+            self.pop();
+        }
     }
 
     /// The position of the most recent local with this name.
@@ -2146,8 +2160,13 @@ impl<'a> BodyCk<'a> {
     /// Whether `ty` is (or transitively contains) a `linear` resource type that must be
     /// consumed exactly once.
     fn is_linear_ty(&mut self, ty: &Ty) -> bool {
-        let mut seen = Vec::new();
-        self.is_linear_ty_inner(ty, &mut seen)
+        match ty {
+            Ty::Named(..) | Ty::Option(_) | Ty::List(_) | Ty::Result(..) | Ty::Map(..) => {
+                let mut seen = Vec::new();
+                self.is_linear_ty_inner(ty, &mut seen)
+            }
+            _ => false,
+        }
     }
 
     fn is_linear_ty_inner(&mut self, ty: &Ty, seen: &mut Vec<SymbolId>) -> bool {
@@ -2167,8 +2186,8 @@ impl<'a> BodyCk<'a> {
                     return false;
                 }
                 seen.push(*id);
-                let found = match self.r.iface(*id).cloned() {
-                    Some(Iface::Nominal { inner }) => self.is_linear_ty_inner(&inner, seen),
+                let found = match self.r.iface(*id) {
+                    Some(Iface::Nominal { inner }) => self.is_linear_ty_inner(inner, seen),
                     Some(Iface::Record { fields, .. }) => fields
                         .iter()
                         .any(|(_, ft)| self.is_linear_ty_inner(ft, seen)),
@@ -2185,10 +2204,16 @@ impl<'a> BodyCk<'a> {
     }
 
     fn snapshot_linear(&self) -> Vec<Option<Span>> {
+        if self.locals.linear_count == 0 {
+            return Vec::new();
+        }
         self.locals.iter().map(|l| l.consumed).collect()
     }
 
     fn restore_linear(&mut self, snap: &[Option<Span>]) {
+        if snap.is_empty() {
+            return;
+        }
         for (i, &c) in snap.iter().enumerate() {
             if i < self.locals.len() {
                 self.locals[i].consumed = c;
@@ -2199,7 +2224,7 @@ impl<'a> BodyCk<'a> {
     /// Reports `SYS005` for every unconsumed owned linear local from `from` upward,
     /// and `SYS006` for any `inout` linear parameter left consumed on exit.
     fn check_unconsumed_from(&mut self, from: usize, span: Span, where_msg: &str) {
-        if self.in_contract {
+        if self.in_contract || self.locals.linear_count == 0 {
             return;
         }
         let mut errs = Vec::new();
@@ -2242,6 +2267,9 @@ impl<'a> BodyCk<'a> {
     /// Verifies that two non-diverging control-flow branches consumed the exact same set
     /// of outer linear locals, reporting `SYS005` on any mismatch.
     fn reconcile_linear_branches(&mut self, a: &[Option<Span>], b: &[Option<Span>], span: Span) {
+        if self.locals.linear_count == 0 {
+            return;
+        }
         let len = a.len().min(b.len()).min(self.locals.len());
         let mut errs = Vec::new();
         for i in 0..len {
@@ -2274,7 +2302,8 @@ impl<'a> BodyCk<'a> {
     }
 
     fn drop_locals_with(&mut self, mark: usize, diverged: bool) {
-        for l in self.locals.truncate(mark) {
+        while self.locals.len() > mark {
+            let l = self.locals.pop().expect("longer than mark");
             if !diverged && !self.in_contract && l.linear && l.consumed.is_none() {
                 let at = l.decl.unwrap_or(Span::new(0, 0));
                 self.err(
@@ -3019,7 +3048,7 @@ impl<'a> BodyCk<'a> {
                 let bt = self.expr(*base, None);
                 self.borrowing_field = prev;
                 let ft = self.field_of(id, &bt, name);
-                if !self.in_contract && self.is_linear_ty(&bt) && self.is_linear_ty(&ft) {
+                if !self.in_contract && self.is_linear_ty(&ft) && self.is_linear_ty(&bt) {
                     self.err(
                         Diag::error(
                             "SYS005",
@@ -5380,23 +5409,66 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// Fast path for exhaustive, non-redundant 1-column flat matches: every arm (except an
+    /// optional final wildcard `_`) matches a distinct constructor of a finite type with
+    /// wildcard/binding payloads, covering every case with no duplicates.
+    fn flat_match_ok(&mut self, pats: &[Pat], pat_ty: &Ty) -> bool {
+        let n_cases = match pat_ty {
+            Ty::Bool | Ty::Option(_) | Ty::Result(..) => 2,
+            Ty::Named(id, _) => match self.r.iface(*id) {
+                Some(Iface::Union { variants, .. })
+                    if !variants.is_empty() && variants.len() <= 64 =>
+                {
+                    variants.len()
+                }
+                _ => return false,
+            },
+            _ => return false,
+        };
+        if pats.is_empty() || pats.len() > n_cases {
+            return false;
+        }
+        let full = if n_cases == 64 {
+            u64::MAX
+        } else {
+            (1u64 << n_cases) - 1
+        };
+        let mut seen: u64 = 0;
+        for (i, p) in pats.iter().enumerate() {
+            match p {
+                Pat::Ctor(c, args)
+                    if *c < n_cases && args.iter().all(|a| matches!(a, Pat::Any)) =>
+                {
+                    let bit = 1u64 << *c;
+                    if seen & bit != 0 {
+                        return false;
+                    }
+                    seen |= bit;
+                }
+                Pat::Any if i + 1 == pats.len() && seen != full => return true,
+                _ => return false,
+            }
+        }
+        seen == full
+    }
+
     fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], close: Span, span: Span) -> Exit {
         let pat_ty = self.match_scrutinee(scrut);
         let before_all = self.snapshot_linear();
         let mut falling_state: Option<Vec<Option<Span>>> = None;
-        let mut rows = Vec::with_capacity(arms.len());
+        let mut pats = Vec::with_capacity(arms.len());
         let mut pattern_errors = false;
         let mut exit: Option<Exit> = None;
         for arm in arms {
             self.restore_linear(&before_all);
             let mark = self.locals.len();
             let before = self.r.diags.len();
-            rows.push(vec![self.check_pattern(&arm.pat, &pat_ty)]);
+            pats.push(self.check_pattern(&arm.pat, &pat_ty));
             pattern_errors |= self.r.diags.len() != before;
             let e = self.block(&arm.body);
             exit = Some(exit.map_or(e, |x| x.either(e)));
             self.drop_locals_with(mark, e != Exit::Falls);
-            if e == Exit::Falls {
+            if e == Exit::Falls && self.locals.linear_count > 0 {
                 let after = self.snapshot_linear();
                 if let Some(prev) = &falling_state {
                     self.reconcile_linear_branches(prev, &after, arm.pat.span);
@@ -5409,6 +5481,10 @@ impl<'a> BodyCk<'a> {
         if let Some(final_state) = &falling_state {
             self.restore_linear(final_state);
         }
+        if !pattern_errors && !self.match_budget.spent() && self.flat_match_ok(&pats, &pat_ty) {
+            return exit.unwrap_or(Exit::Falls);
+        }
+        let rows: Vec<Vec<Pat>> = pats.into_iter().map(|p| vec![p]).collect();
         let spans: Vec<Span> = arms.iter().map(|a| a.pat.span).collect();
         if self.match_coverage(&rows, &spans, pat_ty, pattern_errors, Some(close), span) {
             return Exit::Falls;
@@ -5426,19 +5502,22 @@ impl<'a> BodyCk<'a> {
         expected: Option<&Ty>,
     ) -> Ty {
         let pat_ty = self.match_scrutinee(scrut);
-        let mut rows = Vec::with_capacity(arms.len());
+        let mut pats = Vec::with_capacity(arms.len());
         let mut pattern_errors = false;
         let mut types = Arms::new(expected);
         for (pat, value) in arms {
             let mark = self.locals.len();
             let before = self.r.diags.len();
-            rows.push(vec![self.check_pattern(pat, &pat_ty)]);
+            pats.push(self.check_pattern(pat, &pat_ty));
             pattern_errors |= self.r.diags.len() != before;
             self.arm(&mut types, *value);
             self.drop_locals(mark);
         }
-        let spans: Vec<Span> = arms.iter().map(|(p, _)| p.span).collect();
-        self.match_coverage(&rows, &spans, pat_ty, pattern_errors, None, span);
+        if pattern_errors || self.match_budget.spent() || !self.flat_match_ok(&pats, &pat_ty) {
+            let rows: Vec<Vec<Pat>> = pats.into_iter().map(|p| vec![p]).collect();
+            let spans: Vec<Span> = arms.iter().map(|(p, _)| p.span).collect();
+            self.match_coverage(&rows, &spans, pat_ty, pattern_errors, None, span);
+        }
         self.arms_type(types, "arm", span)
     }
 

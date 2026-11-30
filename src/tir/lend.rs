@@ -214,8 +214,10 @@ fn reason(op: &Op, how: Use, at: u32) -> Taken {
 /// borrows, decided the first time a form or a run asks, and what `forget` needs.
 #[derive(Default)]
 pub struct Lending {
+    len: usize,
     /// By symbol: one set per form, the function's first, then its function values'.
-    cells: Vec<OnceLock<Box<[Borrows]>>>,
+    /// Allocated lazily on first run so cold checks pay nothing.
+    cells: OnceLock<Vec<OnceLock<Box<[Borrows]>>>>,
     deps: Mutex<Deps>,
 }
 
@@ -236,14 +238,22 @@ impl Lending {
     /// Room for the answers of `n` symbols, none decided.
     pub fn new(n: usize) -> Lending {
         Lending {
-            cells: (0..n).map(|_| OnceLock::new()).collect(),
+            len: n,
             ..Lending::default()
         }
     }
 
+    fn cells(&self) -> &[OnceLock<Box<[Borrows]>>] {
+        self.cells
+            .get_or_init(|| (0..self.len).map(|_| OnceLock::new()).collect())
+    }
+
     /// Room for the answer of one more symbol.
     pub fn push(&mut self) {
-        self.cells.push(OnceLock::new());
+        self.len += 1;
+        if let Some(cells) = self.cells.get_mut() {
+            cells.push(OnceLock::new());
+        }
     }
 
     /// The parameters each form of definition `id` borrows, decided now if no form has
@@ -251,7 +261,7 @@ impl Lending {
     /// definition whose typed form follows the answer. Empty for an id with no typed
     /// form.
     pub fn get<'w>(&'w self, ws: &'w Workspace, id: SymbolId, reader: SymbolId) -> &'w [Borrows] {
-        let Some(cell) = self.cells.get(id as usize) else {
+        let Some(cell) = self.cells().get(id as usize) else {
             return &[];
         };
         let answer = match cell.get() {
@@ -275,9 +285,12 @@ impl Lending {
         let Some(users) = deps.users.remove(&id) else {
             return readers;
         };
+        let mut cells = self.cells.get_mut();
         for user in users {
             for s in deps.groups.remove(&user).unwrap_or_default() {
-                self.cells[s as usize] = OnceLock::new();
+                if let Some(cells) = cells.as_deref_mut() {
+                    cells[s as usize] = OnceLock::new();
+                }
                 readers.extend(deps.readers.remove(&s).unwrap_or_default());
             }
         }
@@ -402,7 +415,7 @@ impl Lending {
                     })
                     .collect(),
             };
-            if self.cells[*s as usize].set(answer).is_ok() {
+            if self.cells()[*s as usize].set(answer).is_ok() {
                 set.push(*s);
             }
             deps.users.entry(*s).or_default().insert(id);

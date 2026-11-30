@@ -490,6 +490,10 @@ pub struct Chosen {
 /// The error of a channel operation on a platform where a task cannot be suspended.
 pub const NO_SWITCH: &str = "channels need stack switching, which this platform does not have yet";
 
+/// The error of a `select` that must wait on a platform where a task cannot be suspended.
+pub const NO_SELECT_SWITCH: &str =
+    "select needs stack switching to wait, which this platform does not have yet";
+
 /// The error of a wait in a task that runs on no stack run of its own: the system gave
 /// no stack for it.
 pub const NO_STACK: &str = "the system gave no stack for a task that waits";
@@ -5671,7 +5675,12 @@ impl Here<'_, '_> {
                 // it polls run, as a loop of `wait` or `receive` does.
                 if !parked && self.gives_a_turn() {
                     let Some(leave) = self.leave else {
-                        break Err(NO_STACK.into());
+                        let msg = if switch::available() {
+                            NO_STACK
+                        } else {
+                            NO_SELECT_SWITCH
+                        };
+                        break Err(msg.into());
                     };
                     if !waited {
                         self.run.give_back(unused());
@@ -5715,7 +5724,12 @@ impl Here<'_, '_> {
                 continue;
             }
             let Some(leave) = self.leave else {
-                break Err(NO_STACK.into());
+                let msg = if switch::available() {
+                    NO_STACK
+                } else {
+                    NO_SELECT_SWITCH
+                };
+                break Err(msg.into());
             };
             if !waited {
                 // As `wait_running`: a task that waits holds no steps.

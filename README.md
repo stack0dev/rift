@@ -55,8 +55,8 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 
 ## Highlights
 
-- **Immediate incremental checks**: 100,000 definitions cold-check in ~100 ms; body edits
-  re-check in ~11 µs.
+- **Immediate incremental checks**: 100,000 definitions cold-check in ~85 ms; body edits
+  re-check in ~10 µs.
 - **Static stop prover & laws**: `rift stops` proves overflow, divide-by-zero, shift,
   index, range, and contract sites, eliminates proved checks at runtime and in AOT output,
   and enforces `proved` modules and `.rift/policy.json` commit gates.
@@ -101,12 +101,12 @@ stops the daemon; it also stops after an hour without a client.
 ## Latency
 
 `rift bench --defs 100000` on an M-series Mac with 28 threads. The generated program
-has 100,003 definitions in 500 modules, 1.19 million lines.
+has 100,268 definitions in 500 modules, 1.19 million lines.
 
 | Measurement | Target | Result |
 |---|---|---|
-| Cold check, all threads | under 1 s | 100 ms |
-| Cold check, 1 thread | | 293 ms |
+| Cold check, all threads | under 1 s | 85 ms |
+| Cold check, 1 thread | | 385 ms |
 | Body edit, p99 | under 10 ms | 0.011 ms |
 | Signature edit, p99 | | 0.016 ms |
 | Union variant added, p99 | | 0.032 ms |

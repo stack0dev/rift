@@ -597,6 +597,15 @@ struct Stamp {
 }
 
 impl Stamp {
+    /// Sentinel stamp that matches no real file on disk, forcing the next `sync` to read
+    /// the file while keeping `self.disk.contains_key(path)` true for in-place sync.
+    const STALE: Stamp = Stamp {
+        len: u64::MAX,
+        mtime: (i64::MIN, 0),
+        ctime: (i64::MIN, 0),
+        ino: 0,
+    };
+
     #[cfg(unix)]
     fn of(meta: &fs::Metadata) -> Stamp {
         Stamp {
@@ -617,6 +626,51 @@ impl Stamp {
             ino: meta.file_attributes() as u64,
         }
     }
+}
+
+/// Reads `name` in `dir` and returns its disk stamp only when the file's content hash
+/// still matches `expected_hash` and its metadata did not change during the read. If
+/// another writer replaced or modified the file between Rift's rename and this check,
+/// returns `Stamp::STALE` so the next `sync` reads the outside save (plan 114).
+fn verified_stamp(dir: &Dir, name: &str, expected_hash: u64) -> Stamp {
+    let Ok(mut file) = dir.open_regular(name, false, false) else {
+        return Stamp::STALE;
+    };
+    let Ok(before) = file.metadata().map(|m| Stamp::of(&m)) else {
+        return Stamp::STALE;
+    };
+    let mut buf = Vec::with_capacity(before.len.min(1 << 24) as usize);
+    if std::io::Read::read_to_end(&mut file, &mut buf).is_err() {
+        return Stamp::STALE;
+    }
+    let Ok(after) = file.metadata().map(|m| Stamp::of(&m)) else {
+        return Stamp::STALE;
+    };
+    if before == after && hash_bytes(&buf) == expected_hash {
+        before
+    } else {
+        Stamp::STALE
+    }
+}
+
+#[cfg(test)]
+type AfterPlaceHook = Box<dyn FnMut(&str)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Hook run immediately after Rift renames a file into place and before it reads the
+    /// file's stamp, to deterministically test outside-save races (plan 114).
+    static AFTER_PLACE_HOOK: std::cell::RefCell<Option<AfterPlaceHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_after_place_hook(path: &str) {
+    AFTER_PLACE_HOOK.with(|slot| {
+        if let Some(f) = slot.borrow_mut().as_mut() {
+            f(path);
+        }
+    });
 }
 
 #[cfg(unix)]
@@ -887,7 +941,7 @@ impl Project {
             .iter()
             .flat_map(|r| r.files.iter().map(|f| f.path.clone()))
             .collect();
-        let kept = self.place_from_log(&records, &all)?;
+        let (kept, _) = self.place_from_log(&records, &all)?;
         // Every file in the log is flushed before the log is emptied, also the ones
         // whose text already looks right: it may exist only in the system's cache.
         self.pending.extend(all);
@@ -906,12 +960,13 @@ impl Project {
     /// Writes each file in `only` with its last committed text from `records`, unless it
     /// has that text already. A file whose text matches no text in the log was changed
     /// outside Rift: it is first copied to `.rift/recovered/<tag>/`, and the copy is on
-    /// the disk before the file is replaced. Returns the files that were copied.
+    /// the disk before the file is replaced. Returns the files that were copied and each
+    /// placed file's verified disk stamp.
     fn place_from_log(
         &mut self,
         records: &[wal::Record],
         only: &BTreeSet<String>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(Vec<String>, HashMap<String, Stamp>), String> {
         let mut known: HashMap<&str, HashSet<u64>> = HashMap::new();
         let mut last: BTreeMap<&str, (&wal::WalFile, &str)> = BTreeMap::new();
         for r in records {
@@ -923,6 +978,7 @@ impl Project {
             }
         }
         let mut kept = Vec::new();
+        let mut stamps = HashMap::new();
         for (rel, (f, tag)) in last {
             if !only.contains(rel) {
                 continue;
@@ -936,6 +992,7 @@ impl Project {
             };
             let current_hash = current.as_deref().map(hash_bytes);
             if current_hash == Some(f.new) {
+                stamps.insert(rel.to_string(), verified_stamp(&dir, name, f.new));
                 continue;
             }
             if let (Some(text), Some(h)) = (&current, current_hash)
@@ -983,9 +1040,12 @@ impl Project {
                 let _ = dir.remove(&tmp);
                 return Err(fail(e));
             }
+            #[cfg(test)]
+            run_after_place_hook(rel);
             self.pending.insert(rel.to_string());
+            stamps.insert(rel.to_string(), verified_stamp(&dir, name, f.new));
         }
-        Ok(kept)
+        Ok((kept, stamps))
     }
 
     /// Notes in the journal which files `place_from_log` copied.
@@ -1169,16 +1229,13 @@ impl Project {
             let records = self.read_log()?;
             if !self.unplaced.is_empty() {
                 let only = self.unplaced.clone();
-                let kept = self.place_from_log(&records, &only)?;
-                // Rift wrote these files, so their stamps are known, as after a
-                // commit: a sync does not take them for a change made outside Rift.
+                let (kept, stamps) = self.place_from_log(&records, &only)?;
+                // Rift wrote these files, so record only verified stamps (plan 114): if
+                // another writer overwrote a file right after placement, leave it stale so
+                // the next `sync` picks up the outside save.
                 for rel in &only {
-                    let meta = (self.dir.parent_of(rel, false))
-                        .and_then(|(dir, name)| dir.open_regular(name, false, false))
-                        .and_then(|f| f.metadata());
-                    if let Ok(meta) = meta {
-                        self.disk.insert(rel.clone(), Stamp::of(&meta));
-                    }
+                    let stamp = stamps.get(rel).copied().unwrap_or(Stamp::STALE);
+                    self.disk.insert(rel.clone(), stamp);
                 }
                 self.unplaced.clear();
                 self.journal_kept(kept)?;
@@ -2152,7 +2209,8 @@ impl Project {
         self.wal_len += n;
         // 3. The commit stands. Put the files in place.
         let mut warnings = Vec::new();
-        for ((path, _), (dir, name)) in writes.iter().zip(&dirs) {
+        for (((path, _), (_, expected_hash)), (dir, name)) in writes.iter().zip(&hashes).zip(&dirs)
+        {
             let tmp = tmp_name(name, &tag);
             if let Err(e) = dir.rename(&tmp, name) {
                 let _ = dir.remove(&tmp);
@@ -2160,14 +2218,14 @@ impl Project {
                 warnings.push(format!(
                     "{path} is committed, but Rift cannot write it yet: {e}. Rift tries again at the next checkpoint and when the project opens."
                 ));
+                self.pending.insert(path.clone());
+                continue;
             }
+            #[cfg(test)]
+            run_after_place_hook(path);
             self.pending.insert(path.clone());
-            if let Ok(meta) = dir
-                .open_regular(name, false, false)
-                .and_then(|f| f.metadata())
-            {
-                self.disk.insert(path.clone(), Stamp::of(&meta));
-            }
+            self.disk
+                .insert(path.clone(), verified_stamp(dir, name, *expected_hash));
         }
         if self.append_journal(&entry).is_err() {
             self.journal_behind = true;
@@ -3869,5 +3927,57 @@ mod tests {
             run(&[2, 5, 3, 7, 11, 8, 10, 13, 6]),
             vec![2, 3, 7, 8, 10, 13]
         );
+    }
+
+    #[test]
+    fn outside_save_right_after_commit_rename_is_not_stamped_as_rifts_text() {
+        let dir =
+            std::env::temp_dir().join(format!("rift-p114-{}-{}", std::process::id(), now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("app.rift");
+        fs::write(
+            &file_path,
+            "module app\n\nfunction f() -> I64 {\n  return 1\n}\n",
+        )
+        .unwrap();
+
+        let mut p = Project::load(&dir, 1).unwrap();
+        let outside_path = file_path.clone();
+        // Overwrite with same-length text right between Rift's rename and stamp read.
+        AFTER_PLACE_HOOK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |rel: &str| {
+                if rel == "app.rift" {
+                    fs::write(
+                        &outside_path,
+                        "module app\n\nfunction f() -> I64 {\n  return 9\n}\n",
+                    )
+                    .unwrap();
+                }
+            }));
+        });
+        let rev = p.revision("app.f").unwrap();
+        let outcome = p
+            .transact(
+                vec![Op::Replace {
+                    symbol: "app.f".into(),
+                    expected: rev,
+                    text: "function f() -> I64 {\n  return 2\n}".into(),
+                }],
+                &TxOptions::default(),
+            )
+            .unwrap();
+        AFTER_PLACE_HOOK.with(|slot| *slot.borrow_mut() = None);
+        assert!(outcome.committed);
+
+        // Next sync MUST detect the outside edit instead of mistaking its stamp for Rift's.
+        assert!(p.sync().unwrap(), "sync missed the outside save");
+        let id = p.ws.lookup("app", "f").unwrap();
+        assert!(
+            p.ws.def_text(id).contains("return 9"),
+            "expected outside text `return 9`, got:\n{}",
+            p.ws.def_text(id)
+        );
+        drop(p);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

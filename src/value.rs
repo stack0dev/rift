@@ -1,10 +1,10 @@
 //! Run-time values.
 //!
-//! Memory is reference counted. That is complete for the current language: heap values
-//! never change after they are built (a list or map changes in place only when nothing
-//! else refers to it), and there are no closures or references, so a value can never
-//! point back to itself. Mutable heap objects or closures will need a tracing collector;
-//! see docs/plan.md.
+//! Memory is reference counted (copy-on-write: a list, bytes, map, or record changes in
+//! place only when nothing else refers to it). Plain data values are acyclic; cycles can
+//! only arise through handles (`Channel`, `Task`) and are not collected today — sockets in
+//! a cycle are still closed when a run ends (`Run::close_sockets`). Mutable heap objects
+//! will need a tracing collector; see `docs/plan.md`.
 
 use std::cell::UnsafeCell;
 use std::mem::{ManuallyDrop, MaybeUninit};
