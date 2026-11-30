@@ -508,6 +508,7 @@ fn run_files(mode: Native, dir: &str, record: bool) -> (String, Option<Trace>) {
         program: "p".into(),
         entries,
         waiting: false,
+        stopped: None,
         returned: None,
     });
     drop(host);

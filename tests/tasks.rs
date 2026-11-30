@@ -683,6 +683,7 @@ fn record(ws: &Workspace, mode: Native) -> (String, Vec<u8>) {
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
         waiting: false,
+        stopped: None,
         returned: None,
     };
     drop(host);
@@ -856,10 +857,12 @@ fn a_trace_whose_tasks_made_their_effects_in_another_order_replays_in_the_order_
 }
 
 #[test]
-fn a_trace_without_task_ids_replays_line_by_line_in_the_order_of_the_file() {
+fn a_trace_without_task_ids_has_no_line_for_a_spawned_task() {
     let ws = workspace(&[("t.rift", &program(IDS))]);
     let trace = recorded_trace(&ws, Native::Off);
-    // A trace written before tasks had ids has no `task` in any line.
+    // A trace with no `task` in any line: every line is the entry's (plan 110). Before,
+    // such a trace was matched line by line whichever task called, so a task could
+    // take a line of the entry.
     let text: String = write_trace(&trace)
         .lines()
         .map(|l| match l.find(",\"task\":") {
@@ -868,9 +871,25 @@ fn a_trace_without_task_ids_replays_line_by_line_in_the_order_of_the_file() {
         })
         .collect();
     assert!(!text.contains("task"), "{text}");
+    let main = rift::vm::find_entry(&ws, None).unwrap();
     for mode in MODES {
-        let out = String::from_utf8(replay(&ws, mode, &text)).unwrap();
-        assert_eq!(out, "start\nmiddle\none\ntwo-b\ntwo-a\n2\n", "{mode:?}");
+        let mut out = Vec::new();
+        let trace = rift::host::read_trace(&text).unwrap();
+        let mut host = rift::host::ReplayHost::new(&mut out, trace);
+        let limits = rift::vm::Limits {
+            max_steps: None,
+            native: mode,
+            tasks: 1,
+        };
+        let r = rift::vm::run(&ws, main, Vec::new(), &mut host, limits);
+        let said = r.expect_err("a task has no line").message;
+        assert!(
+            said.contains(
+                "the trace has no more effects of the task, but the program called print("
+            ),
+            "{mode:?}: {said}"
+        );
+        assert!(host.divergence.is_some(), "{mode:?}");
     }
 }
 
@@ -1015,6 +1034,7 @@ fn recorded_run(ws: &Workspace, mode: Native) -> (String, String, u64) {
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
         waiting: false,
+        stopped: None,
         returned: None,
     };
     drop(host);

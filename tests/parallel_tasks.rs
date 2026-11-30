@@ -605,6 +605,7 @@ fn record(ws: &Workspace, mode: Native, tasks: usize) -> (String, String) {
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
         waiting: false,
+        stopped: None,
         returned: None,
     };
     drop(host);

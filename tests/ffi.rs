@@ -211,6 +211,7 @@ effects {{ io, ffi }}
         entries,
         returned: Some(rift::host::Returned::Ok),
         waiting: false,
+        stopped: None,
     };
     // Verify JSONL trace round-trip.
     let trace_text = rift::host::write_trace(&trace);
@@ -416,6 +417,7 @@ effects { io, ffi }
         entries,
         returned: Some(rift::host::Returned::Ok),
         waiting: false,
+        stopped: None,
     };
     let trace = rift::host::read_trace(&rift::host::write_trace(&trace)).unwrap();
     for native in [Native::Off, Native::Tir, Native::Typed] {

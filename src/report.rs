@@ -1,9 +1,11 @@
 //! JSON forms of diagnostics, shared by `rift check --json` and the agent tools.
 
 use crate::check::SymbolId;
+use crate::host::{Stop, Stopped, TraceEntry};
 use crate::json::Json;
 use crate::span::Span;
 use crate::store::{Located, Location, Workspace};
+use crate::tasks::TaskId;
 use crate::vm::{ErrorPath, Trap};
 
 fn num(n: u32) -> Json {
@@ -78,6 +80,9 @@ pub fn place(ws: &Workspace, id: SymbolId, span: Span) -> Json {
 /// first. The line of a spawn, where a task whose frames come before it was spawned, has
 /// `"spawn":true`.
 pub fn trace(ws: &Workspace, trap: &Trap) -> Json {
+    if let Some(recorded) = trap.recorded() {
+        return recorded.clone();
+    }
     let frames = (trap.frames.iter().enumerate())
         .map(|(i, &(id, span))| {
             let mut place = place(ws, id, span);
@@ -119,7 +124,7 @@ pub fn waiting(ws: &Workspace, trap: &Trap) -> Json {
 /// waits for what, then its call stack, as the frames of an error are printed.
 pub fn waiting_lines(ws: &Workspace, trap: &Trap) -> Vec<String> {
     let mut lines = Vec::new();
-    for w in &trap.waiting {
+    for w in trap.waiting.iter() {
         let who = match w.task.is_root() {
             true => "the entry".to_string(),
             false => format!("task {}", w.task),
@@ -130,6 +135,10 @@ pub fn waiting_lines(ws: &Workspace, trap: &Trap) -> Vec<String> {
             crate::vm::Waits::Wait => "waits for a task".to_string(),
             crate::vm::Waits::Net(call) => format!("waits on the network in `{call}`"),
             crate::vm::Waits::Time(call) => format!("waits for a time in `{call}`"),
+            crate::vm::Waits::Effect(call) => format!("waits in `{call}`"),
+            crate::vm::Waits::Past => {
+                "is past the place where the recorded run stopped".to_string()
+            }
             crate::vm::Waits::Select(arms) => {
                 let mut names: Vec<String> = arms.names().map(str::to_string).collect();
                 if arms.more() > 0 {
@@ -151,6 +160,9 @@ pub fn waiting_lines(ws: &Workspace, trap: &Trap) -> Vec<String> {
 /// The lines of the call stack of `trap`, innermost first, as `rift run` prints them:
 /// `at` a frame, `task spawned at` the line of a spawn.
 pub fn frame_lines(ws: &Workspace, trap: &Trap) -> Vec<String> {
+    if let Some(recorded) = trap.recorded() {
+        return recorded_frame_lines(recorded, trap.omitted);
+    }
     let mut lines = Vec::new();
     for (i, &(id, span)) in trap.frames.iter().enumerate() {
         if trap.omitted > 0 && i == crate::vm::TRAP_INNER_FRAMES {
@@ -168,6 +180,62 @@ pub fn frame_lines(ws: &Workspace, trap: &Trap) -> Vec<String> {
         });
     }
     lines
+}
+
+/// `frame_lines` for the frames of a recorded error, which a trace keeps as `trace`
+/// gives them.
+fn recorded_frame_lines(frames: &Json, omitted: usize) -> Vec<String> {
+    let Json::Array(frames) = frames else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for (i, frame) in frames.iter().enumerate() {
+        if omitted > 0 && i == crate::vm::TRAP_INNER_FRAMES {
+            lines.push(format!("  ... {omitted} more calls ..."));
+        }
+        let what = match frame.get("spawn") {
+            Some(Json::Bool(true)) => "task spawned at",
+            _ => "at",
+        };
+        let text = |k: &str| match frame.get(k) {
+            Some(Json::Str(s)) | Some(Json::Num(s)) => Some(s.as_str()),
+            _ => None,
+        };
+        let name = text("function").unwrap_or("");
+        lines.push(match (text("file"), text("line"), text("column")) {
+            (Some(file), Some(line), Some(col)) => format!("  {what} {name} ({file}:{line}:{col})"),
+            _ => format!("  {what} {name}"),
+        });
+    }
+    lines
+}
+
+/// The last line of the trace of a run of `ws` whose
+/// recording host got `stop` (`Host::stopped`): how the run stopped, with `trap`, its
+/// error (`None` when the entry returned `Err`), as
+/// `rift run` prints it and, for each task that had not ended, how many of `entries`
+/// are its lines. `None` for a run that ended well.
+pub fn stopped(
+    ws: &Workspace,
+    trap: Option<&Trap>,
+    stop: Option<Stop>,
+    entries: &[TraceEntry],
+) -> Option<Stopped> {
+    let mut stop = stop?;
+    // One pass over the lines: an id is compared by walking its chain of parents.
+    let mut lines: std::collections::HashMap<&TaskId, u64> = Default::default();
+    for e in entries {
+        *lines.entry(&e.task).or_default() += 1;
+    }
+    for t in &mut stop.tasks {
+        t.lines = lines.get(&t.task).copied().unwrap_or(0);
+    }
+    Some(Stopped {
+        error: trap.map(|t| t.message.clone()),
+        frames: trap.map_or(Json::Array(Vec::new()), |t| trace(ws, t)),
+        frames_omitted: trap.map_or(0, |t| t.omitted),
+        stop,
+    })
 }
 
 /// The `last_error` field of a failed run: where the last `Err` was made (`null` when a

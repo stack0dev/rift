@@ -1097,6 +1097,7 @@ fn edited(entries: &[TraceEntry], rng: &mut Rng) -> Trace {
         entries,
         returned: None,
         waiting: false,
+        stopped: None,
     }
 }
 
@@ -1156,6 +1157,7 @@ fn play(ws: &Workspace, id: SymbolId, args: &[Value], native: Native, how: &Play
                 entries: entries.to_vec(),
                 returned: None,
                 waiting: false,
+                stopped: None,
             };
             let mut host = ReplayHost::new(Vec::new(), trace);
             let (result, stats) = vm::run_with_stats(ws, id, args.to_vec(), &mut host, limits);

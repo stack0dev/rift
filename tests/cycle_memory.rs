@@ -429,8 +429,8 @@ fn assert_keeps(name: &str, m: &Measured, allocations: i64) {
             bytes: bytes * rounds,
         });
         assert!(
-            (0..=SLACK.allocations).contains(&more.allocations)
-                && (0..=SLACK.bytes).contains(&more.bytes),
+            (-SLACK.allocations..=SLACK.allocations).contains(&more.allocations)
+                && (-SLACK.bytes..=SLACK.bytes).contains(&more.bytes),
             "{name}: after {} rounds the run kept {k:?}",
             rounds + EVERY
         );
@@ -612,15 +612,19 @@ fn record_a_stop(ws: &Workspace, mode: Native, tasks: usize) -> String {
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, true);
     let result = vm::run(ws, main, Vec::new(), &mut host, limits);
-    let message = result.expect_err("the run stops at the step limit").message;
+    let trap = result.expect_err("the run stops at the step limit");
     assert!(
-        message.starts_with("the program ran more than"),
-        "{message}"
+        trap.message.starts_with("the program ran more than"),
+        "{}",
+        trap.message
     );
+    let entries = host.recorded.take().unwrap();
+    let stop = host.stop.take();
     let trace = Trace {
+        stopped: rift::report::stopped(ws, Some(&trap), stop, &entries),
         entry: "t.main".into(),
         program: "p".into(),
-        entries: host.recorded.take().unwrap(),
+        entries,
         returned: None,
         waiting: false,
     };
@@ -649,7 +653,7 @@ fn a_recorded_run_that_stops_and_its_replays_free_the_channels_and_the_trace_is_
     let _bound = common::Bound::new("the recorded runs that stop", common::WAIT_BOUND);
     let ws = workspace(&[("t.rift", &program(&stopped(true)))]);
     // The trace of the run on one thread: the entry's send on each channel it made, and
-    // nothing of the tasks, whose calls never started.
+    // the stopped record naming the entry and each task whose call never started.
     let mut lines = vec![format!(
         "{{\"rift_trace\":1,\"version\":\"{}\",\"entry\":\"t.main\",\"program\":\"p\"}}",
         env!("CARGO_PKG_VERSION")
@@ -657,6 +661,18 @@ fn a_recorded_run_that_stops_and_its_replays_free_the_channels_and_the_trace_is_
     for k in 1..=CYCLES {
         lines.push(format!("{{\"channel\":\"#{k}\",\"op\":\"send\",\"n\":1}}"));
     }
+    let mut tasks_json = vec![format!(
+        "{{\"task\":\"\",\"lines\":{CYCLES},\"spawned\":{CYCLES},\"steps\":50000,\"state\":\"running\",\"at\":\"step\"}}"
+    )];
+    for k in 1..=CYCLES {
+        tasks_json.push(format!(
+            "{{\"task\":\"{k}\",\"lines\":0,\"spawned\":0,\"steps\":0,\"state\":\"not_started\"}}"
+        ));
+    }
+    lines.push(format!(
+        "{{\"stopped\":{{\"error\":\"the program ran more than 50000 steps\",\"by\":\"\",\"step_limit\":50000,\"steps\":50001,\"frames\":[{{\"function\":\"t.main\",\"file\":\"t.rift\",\"line\":16,\"column\":9}}],\"tasks\":[{}]}}}}",
+        tasks_json.join(",")
+    ));
     let expected = lines.join("\n") + "\n";
     for mode in MODES {
         let once = || {

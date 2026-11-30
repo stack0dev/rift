@@ -15,6 +15,7 @@ fn run_live(ws: &Workspace, record: bool) -> (String, Result<Value, Trap>, Optio
     let result = vm::run(ws, main, Vec::new(), &mut host, Limits::default());
     let trace = host.recorded.take().map(|entries| Trace {
         waiting: false,
+        stopped: None,
         returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),

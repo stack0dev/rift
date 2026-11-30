@@ -51,6 +51,7 @@ fn trace_text(
         entries,
         returned: r.as_ref().ok().map(Returned::of_value),
         waiting: r.as_ref().is_err_and(|t| !t.waiting.is_empty()),
+        stopped: None,
     })
 }
 
@@ -671,6 +672,7 @@ fn a_recording_ended_from_outside_gives_its_events_and_the_trace_ended_error() {
             entries: entries[..second].to_vec(),
             returned: None,
             waiting: false,
+            stopped: None,
         });
         for tasks in [1, 8] {
             let got = parsed(&events(&ws, &trace, mode, tasks, &query()));

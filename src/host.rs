@@ -123,8 +123,12 @@ pub trait Host: Send {
     }
 
     /// In a replay: the turn of the next operation of `task`, an operation `kind` on
-    /// `channel`, from the task's next line. `Err` with the message of a divergence when
-    /// the line is not such an operation; the host has then ended.
+    /// `channel`, from the task's next line. With no line left, an operation that waited
+    /// when the recorded run stopped (`ReplayHost::past`) gives `Turn::Never`, which
+    /// counts as a call that never ends in a trace of a run that did not stop because
+    /// every task waited (`ends_waits`). `Err` with the message of a divergence
+    /// when the line is not such an operation, or when no line is left and the recorded
+    /// run did not make the operation; the host has then ended.
     fn channel_turn(
         &mut self,
         _task: &TaskId,
@@ -164,8 +168,10 @@ pub trait Host: Send {
     /// `receive_within` on `channel`, goes on. A recording gives `Receive(Turn::Any)`:
     /// the call waits for a value or for its time. A replay reads the task's next line:
     /// a `receive` gives its turn, a line that says the time ended gives `TimedOut`, and
-    /// no line left in a trace of a run that did not end well gives `Never`. `Err` with
-    /// the message of a divergence for any other line; the host has then ended.
+    /// no line left gives `Never` when the call waited as the recorded run stopped
+    /// (`ReplayHost::past`). `Err` with the message of a divergence for any other line,
+    /// and for no line when the recorded run did not make the call; the host has then
+    /// ended.
     fn timed_receive(
         &mut self,
         _task: &TaskId,
@@ -184,8 +190,10 @@ pub trait Host: Send {
     /// the task's next line and gives the arm the recorded run took, which is the only
     /// one the replay performs: the line of a channel operation names the first arm with
     /// that operation on that channel, and a `select` line (`select_took`) names the
-    /// rest. No line left in a trace of a run that did not end well gives `Never`. `Err`
-    /// with the message of a divergence for any other line; the host has then ended.
+    /// rest. No line left gives `Never` when the select waited as the recorded run
+    /// stopped (`ReplayHost::past`). `Err` with the message of a divergence for any
+    /// other line, and for no line when the recorded run did not come to the select; the
+    /// host has then ended.
     fn select_turn(
         &mut self,
         _task: &TaskId,
@@ -204,6 +212,128 @@ pub trait Host: Send {
         Sockets::Host
     }
 
+    /// In a replay: whether a channel operation that has no line left and waits
+    /// (`Turn::Never`) waits as a call that never ends (`Begun::Never`): the recorded
+    /// run did not stop because every task waited, so when nothing else can go on the
+    /// replay stops as its trace ended, and reports no `every task is waiting`. Read
+    /// once.
+    fn ends_waits(&self) -> bool {
+        false
+    }
+
+    /// Whether the run counts each task's own steps (`tasks::Counted`), and for what:
+    /// a host that records gets how the tasks stood when the run stopped (`stopped`),
+    /// and a replay of a trace of a run that did not end well is asked what each task
+    /// that its record of the stop lists (`Trace::stopped`) may do (`followed`,
+    /// `early`, `at_count`, `spawns`, `arrived`, `ended_at_count`). The run reads it
+    /// once; a run that does neither keeps nothing and counts nothing by task.
+    fn counts(&self) -> Counting {
+        Counting::No
+    }
+
+    /// In a recording: the run did not end well, and this is how its tasks stood.
+    fn stopped(&mut self, _stop: Stop) {}
+
+    /// In a replay that follows a stop: the steps `task` had counted when the recorded
+    /// run stopped, when the record lists it. The task gets that many steps and no more.
+    fn followed(&mut self, _task: &TaskId) -> Option<u64> {
+        None
+    }
+
+    /// In a replay that follows a stop: `task`, which the record lists and which has
+    /// counted `counted` steps, does `what`. With fewer steps than the recorded task had
+    /// counted, that is a divergence when the trace has no line left of the task, and
+    /// for the end of the task whatever is left: the recorded task was in its own code
+    /// there. With more (the steps `AtCount::Goes` gave), it is a divergence: the
+    /// recorded task stopped by itself before. The message, or `None` when the task
+    /// goes on; the host has ended when it gives one.
+    fn early(&mut self, _task: &TaskId, _counted: u64, _what: Early<'_>) -> Option<String> {
+        None
+    }
+
+    /// In a replay that follows a stop: what `task` does, which has counted every step
+    /// the recorded task had counted and asks for one more.
+    fn at_count(&mut self, _task: &TaskId) -> AtCount {
+        AtCount::Waits
+    }
+
+    /// In a replay that follows a stop: `task`, which the record lists, got the last of
+    /// the steps the recorded task had counted.
+    fn arrived(&mut self, _task: &TaskId) {}
+
+    /// In a replay that follows a stop: `task`, which the record lists, counted every
+    /// step the recorded task had counted and then ended, with the run-time error
+    /// `failed` or by returning. The message of a divergence when the recorded task
+    /// stopped there another way: with its own error, when this one returned, or at
+    /// the step limit; the host has then ended.
+    fn ended_at_count(&mut self, _task: &TaskId, _failed: Option<&str>) -> Option<String> {
+        None
+    }
+
+    /// In a replay that follows a stop: what `task`, which the record lists with
+    /// `steps` steps, does when it is about to spawn a task after it spawned `spawned`
+    /// and counted `counted` steps.
+    fn spawns(&mut self, _task: &TaskId, _spawned: u32, _counted: u64, _steps: u64) -> Spawns {
+        Spawns::Goes
+    }
+
+    /// In a replay: the message of the call that diverged from the trace, when one did.
+    /// It is the run's error. On more than one thread another task can find the host
+    /// ended and stop the run before the task that diverged does, and the run would
+    /// end with that task's error.
+    fn diverged_at_a_call(&self) -> Option<String> {
+        None
+    }
+
+    /// The step limit of the run, given the limit it was started with. A replay of a
+    /// run that stopped at its step limit has that limit at most: each task counts in
+    /// it what it counted in the recorded run, so a program that needs more steps is
+    /// not the recorded one (`out_of_steps`), and one that would never end stops.
+    fn step_limit(&mut self, given: Option<u64>) -> Option<u64> {
+        given
+    }
+
+    /// At the end of a run that went over its step limit: the message of a divergence
+    /// when that limit is the recorded run's (`step_limit`); the host has then
+    /// diverged. `None` when the limit is the run's own.
+    fn out_of_steps(&mut self) -> Option<String> {
+        None
+    }
+
+    /// In a replay that follows a stop, at the end of the run, when every line of the
+    /// trace is matched: a task that did not come to where the record lists it, and
+    /// that place. The program no longer does what the recorded run did: the host has
+    /// diverged.
+    fn missed(&mut self) -> Option<(TaskId, Missed)> {
+        None
+    }
+
+    /// In a replay that follows a stop at the step limit: the recorded error, when the
+    /// replay came to the place where the recorded run stopped (every line is matched,
+    /// and every task the record lists came to its operation and counted its steps).
+    /// The run then ends with it, whatever its own end was. `counted` is every step
+    /// the replay counted, and `frames_of` gives the frames of a task the replay
+    /// stopped, as `report::trace` writes them. `Err` with the message of a divergence
+    /// when the recorded run had counted another number of steps there, which a task
+    /// that ended in both did with more steps or fewer, or when the task that found no
+    /// steps left is in another function after the same steps; the host has then
+    /// diverged.
+    fn recorded_stop(
+        &mut self,
+        _counted: u64,
+        _frames_of: &mut dyn FnMut(&TaskId) -> Option<Json>,
+    ) -> Option<Result<RecordedError, String>> {
+        None
+    }
+
+    /// In a replay that follows a stop, at the end of a run that did not end well and
+    /// did not go over its step limit: the start of the message of a divergence when
+    /// lines of the trace are not matched, which the run's own error follows; the host
+    /// has then diverged.
+    fn lines_unused(&mut self) -> Option<String> {
+        None
+    }
+
     /// Whether the run tells the host what each task does (`observe`): the host of
     /// `rift trace` (`crate::observe`). The run reads it once.
     fn observes(&self) -> bool {
@@ -212,6 +342,296 @@ pub trait Host: Send {
 
     /// In a run whose host observes: `task` did `seen`.
     fn observe(&mut self, _task: &TaskId, _seen: Seen<'_>) {}
+}
+
+/// What a run counts by task (`Host::counts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counting {
+    /// Nothing.
+    No,
+    /// Each task's own steps, for the record of how the run stopped.
+    Records,
+    /// Each task's own steps, held to the record of how the recorded run stopped,
+    /// when the trace has one.
+    Follows,
+}
+
+/// What a task does before it counted its recorded steps (`Host::early`).
+#[derive(Clone, Copy, Debug)]
+pub enum Early<'a> {
+    /// A call of the effect with these arguments.
+    Effect(&'a str, &'a [Value]),
+    /// An operation on the channel.
+    Channel(Kind, &'a ChannelId),
+    Select,
+    /// The task ended.
+    End,
+    /// The task stopped with this run-time error.
+    Error(&'a str),
+    /// The task asks for a step.
+    Step,
+}
+
+/// What a task does that counted its recorded steps and asks for one more
+/// (`Host::at_count`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AtCount {
+    /// It waits until the run stops: the recorded run stopped it at this step, or
+    /// somewhere after its last one.
+    Waits,
+    /// The message of a divergence: the trace has a line left of the task, which the
+    /// recorded task made within those steps. The host has ended.
+    Diverged(String),
+    /// The recorded task stopped by itself here, with its own error or in a `wait` for
+    /// a task that has not ended, and this one goes on: it gets some steps more, one at
+    /// a time, so that what it does with them names the divergence (`Host::early`).
+    Goes,
+}
+
+/// What a listed task that is about to spawn does (`Host::spawns`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spawns {
+    /// It spawns: the recorded task made this spawn, or the trace has lines left of it.
+    Goes,
+    /// It counted its recorded steps and the recorded task had not made this spawn: it
+    /// waits until the run stops.
+    Waits,
+    /// The recorded task had not made this spawn and was in its own code here: the host
+    /// has diverged.
+    Diverged,
+}
+
+/// Where a task did not come to in a replay (`Host::missed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Missed {
+    /// The call the record lists it in, as the record has it (`send on channel #1`,
+    /// `read_line`).
+    Call(String),
+    /// The count of steps the record lists it with.
+    Steps(u64),
+}
+
+/// The state of a task that was in its own code when the run stopped.
+pub const RUNNING: &str = "running";
+
+/// The state of a task that was spawned and had not started when the run stopped.
+pub const NOT_STARTED: &str = "not_started";
+
+/// The state of the task whose run-time error stopped the run: it came to its error,
+/// so in a replay a call of it that has no line left is a call the recorded run did
+/// not make. A task that found no steps left is `RUNNING`: the run stopped it.
+pub const ERRORED: &str = "error";
+
+/// The state of a task that waited for another task in a `wait`.
+pub const WAITS_FOR_A_TASK: &str = "wait";
+
+/// A task that had not ended when a recorded run stopped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TaskStop {
+    pub task: TaskId,
+    /// How many lines of the trace are the task's.
+    pub lines: u64,
+    /// How many tasks it had spawned.
+    pub spawned: u32,
+    /// The steps the task itself had counted: every step its own code ran, on whichever
+    /// thread and stack, and none of the tasks it waited for.
+    pub steps: u64,
+    /// `RUNNING`, `NOT_STARTED`, `ERRORED`, or the operation it waited in: `send`, `receive`,
+    /// `receive_within`, `select`, `wait`, or the name of an effect (`sleep_ms`,
+    /// `read_line`, `net_accept`).
+    pub state: String,
+    /// The channel of a `send`, a `receive`, or a `receive_within`, as its id is
+    /// written.
+    pub channel: Option<String>,
+    /// The task that a task in a `wait` waited for, when the run knew it. That task is
+    /// listed too, unless it ended while the run stopped.
+    pub waits_for: Option<TaskId>,
+    /// For a `RUNNING` task: where in its own code the stop found it, after the last
+    /// step it counted: `AT_STEP`, `AT_CALL`, or `AT_ERROR`. Only the task that found
+    /// no steps left may have none (`Stopped::from_json` refuses any other line).
+    pub at: Option<String>,
+}
+
+/// A task in its own code asked for a step, and the run, which was stopping or out of
+/// steps, gave none (`TaskStop::at`).
+pub const AT_STEP: &str = "step";
+
+/// A task in its own code came to an effect, a channel operation, or a `select`, and the
+/// run, which was stopping, did not start it (`TaskStop::at`). Only a stop that comes
+/// while the task holds steps finds it there. The step limit is not such a stop: a run
+/// is over its limit when every task that holds steps asks for more.
+pub const AT_CALL: &str = "call";
+
+/// A task in its own code stopped with a run-time error of its own while the run was
+/// stopping, so that no task holds the error (`TaskStop::at`).
+pub const AT_ERROR: &str = "error";
+
+impl TaskStop {
+    /// Whether the task was in no operation that a host sees when the run stopped: in
+    /// its own code, not started, or in a `wait` for a task. In a replay such a task
+    /// counts its recorded steps and then waits at whatever it does next: a step, a
+    /// call, or a spawn. A `wait` may go on first, when the task it waits for ended
+    /// while the recorded run stopped.
+    pub fn in_code(&self) -> bool {
+        [RUNNING, NOT_STARTED, WAITS_FOR_A_TASK].contains(&&*self.state)
+    }
+}
+
+/// How the tasks of a run stood when it stopped (`Host::stopped`).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Stop {
+    /// The step limit the run stopped at, or `None` when it stopped another way.
+    pub step_limit: Option<u64>,
+    /// The task whose error stopped the run: the entry, or the task that found no
+    /// steps left.
+    pub by: TaskId,
+    /// The steps the run counted.
+    pub steps: u64,
+    /// The tasks that had not ended, in the order of their ids.
+    pub tasks: Vec<TaskStop>,
+}
+
+/// The last line of the trace of a run that did not end well: how it stopped.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stopped {
+    /// The run-time error, or `None` when the entry returned `Err` (`Trace::returned`).
+    pub error: Option<String>,
+    /// The frames of the error, as `report::trace` gives them and `--json` prints them.
+    pub frames: Json,
+    /// The frames left out (`Trap::omitted`).
+    pub frames_omitted: usize,
+    pub stop: Stop,
+}
+
+/// The error of a recorded run, for a replay that came to the place where it stopped
+/// (`Host::recorded_stop`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordedError {
+    pub message: String,
+    pub frames: Json,
+    pub frames_omitted: usize,
+}
+
+impl Stopped {
+    fn to_json(&self) -> Json {
+        let num = |n: u64| Json::Num(n.to_string());
+        let mut fields = Vec::new();
+        if let Some(error) = &self.error {
+            fields.push(("error".to_string(), Json::Str(error.clone())));
+        }
+        fields.push(("by".into(), Json::Str(self.stop.by.to_string())));
+        if let Some(limit) = self.stop.step_limit {
+            fields.push(("step_limit".into(), num(limit)));
+        }
+        fields.push(("steps".into(), num(self.stop.steps)));
+        fields.push(("frames".into(), self.frames.clone()));
+        if self.frames_omitted > 0 {
+            fields.push(("frames_omitted".into(), num(self.frames_omitted as u64)));
+        }
+        let tasks = (self.stop.tasks.iter())
+            .map(|t| {
+                let mut f = vec![
+                    ("task".to_string(), Json::Str(t.task.to_string())),
+                    ("lines".into(), num(t.lines)),
+                    ("spawned".into(), num(t.spawned as u64)),
+                    ("steps".into(), num(t.steps)),
+                    ("state".into(), Json::Str(t.state.clone())),
+                ];
+                if let Some(c) = &t.channel {
+                    f.push(("channel".into(), Json::Str(c.clone())));
+                }
+                if let Some(awaited) = &t.waits_for {
+                    f.push(("for".into(), Json::Str(awaited.to_string())));
+                }
+                if let Some(at) = &t.at {
+                    f.push(("at".into(), Json::Str(at.clone())));
+                }
+                Json::Object(f)
+            })
+            .collect();
+        fields.push(("tasks".into(), Json::Array(tasks)));
+        Json::Object(vec![("stopped".into(), Json::Object(fields))])
+    }
+
+    fn from_json(j: &Json) -> Result<Stopped, String> {
+        let bad = |what: &str| format!("the `stopped` line has a bad `{what}`");
+        let number = |j: &Json, k: &str| -> Result<Option<u64>, String> {
+            match j.get(k) {
+                None => Ok(None),
+                Some(Json::Num(n)) => n.parse().map(Some).map_err(|_| bad(k)),
+                Some(_) => Err(bad(k)),
+            }
+        };
+        let text = |j: &Json, k: &str| -> Result<Option<String>, String> {
+            match j.get(k) {
+                None => Ok(None),
+                Some(Json::Str(s)) => Ok(Some(s.clone())),
+                Some(_) => Err(bad(k)),
+            }
+        };
+        let id = |j: &Json, k: &str| -> Result<TaskId, String> {
+            let t = text(j, k)?.ok_or_else(|| bad(k))?;
+            TaskId::parse(&t).ok_or_else(|| bad(k))
+        };
+        let Some(Json::Array(listed)) = j.get("tasks") else {
+            return Err(bad("tasks"));
+        };
+        // The error for a task with no field `k`. A line without the field cannot hold
+        // the task to its place in a replay, so the line is refused.
+        let lacks = |t: &Json, k: &str| {
+            let task = match t.get("task") {
+                Some(Json::Str(task)) => task.as_str(),
+                _ => "?",
+            };
+            format!("the `stopped` line has no `{k}` for the task \"{task}\"")
+        };
+        let by = id(j, "by")?;
+        let limited = number(j, "step_limit")?.is_some();
+        let mut tasks = Vec::new();
+        for t in listed {
+            tasks.push(TaskStop {
+                task: id(t, "task")?,
+                lines: number(t, "lines")?.ok_or_else(|| bad("lines"))?,
+                spawned: number(t, "spawned")?
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| bad("spawned"))?,
+                steps: number(t, "steps")?.ok_or_else(|| lacks(t, "steps"))?,
+                state: text(t, "state")?.ok_or_else(|| bad("state"))?,
+                channel: text(t, "channel")?,
+                waits_for: match t.get("for") {
+                    None => None,
+                    Some(_) => Some(id(t, "for")?),
+                },
+                at: text(t, "at")?,
+            });
+            // Where the stop found a task in its own code. Only the task that found no
+            // steps left needs none: the step limit says where it was.
+            let listed = tasks.last().expect("the task was pushed");
+            let known = match listed.at.as_deref() {
+                Some(AT_STEP | AT_CALL | AT_ERROR) => true,
+                Some(_) => return Err(bad("at")),
+                None => limited && listed.task == by,
+            };
+            if listed.state == RUNNING && !known {
+                return Err(lacks(t, "at"));
+            }
+        }
+        let frames = match j.get("frames") {
+            Some(frames @ Json::Array(_)) => frames.clone(),
+            _ => return Err(bad("frames")),
+        };
+        Ok(Stopped {
+            error: text(j, "error")?,
+            frames,
+            frames_omitted: number(j, "frames_omitted")?.unwrap_or(0) as usize,
+            stop: Stop {
+                step_limit: number(j, "step_limit")?,
+                by,
+                steps: number(j, "steps")?.ok_or_else(|| bad("steps"))?,
+                tasks,
+            },
+        })
+    }
 }
 
 /// How a `receive_within` goes on (`Host::timed_receive`).
@@ -329,6 +749,12 @@ pub const SLOW: &[(&str, Slow)] = &[
     ("dir_create", Slow::Fs),
 ];
 
+/// The row of `SLOW` for the effect `name`: its name there and its kind. `None` for an
+/// effect that is not slow.
+pub fn slow(name: &str) -> Option<(&'static str, Slow)> {
+    SLOW.iter().copied().find(|&(slow, _)| slow == name)
+}
+
 /// How long a slow effect may wait, which decides when its task leaves its thread
 /// (`tasks::Here::effect`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,9 +775,10 @@ pub enum Begun {
     /// The effect waits for the world: the run performs this without the host, then gives
     /// its result to `Host::end`.
     Perform(Perform),
-    /// The effect never ends: in a replay of a run that stopped while tasks waited on the
-    /// network, a call of the `net` effect that has no line left. Its task waits until the
-    /// run stops, as it did in the recorded run.
+    /// The effect never ends: in a replay of a run that did not end well, a call that
+    /// has no line left and that waited when the recorded run stopped, or that the
+    /// recorded run stopped its task before (`ReplayHost::past`). Its task waits until
+    /// the run stops.
     Never,
 }
 
@@ -485,6 +912,10 @@ impl TraceEntry {
     }
 }
 
+/// What a task that spawned a task did, in the message of a divergence
+/// (`ReplayHost::diverged_early`).
+const SPAWNED: &str = "spawned a task";
+
 /// What an entry returned: `Unit` or `Ok`, or `Err` with its text.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Returned {
@@ -541,6 +972,11 @@ pub struct Trace {
     /// such a run stops the same way; any other replay in which every task waits
     /// diverged.
     pub waiting: bool,
+    /// How the run stopped, when it did not end well and could write it: the last line
+    /// of the trace. `None` for a run that ended well, a run ended from outside, and a
+    /// trace from before this was kept: a replay of such a trace cannot tell a call that
+    /// waited when the run stopped from a call the recorded run never made.
+    pub stopped: Option<Stopped>,
 }
 
 /// Performs real effects. Optionally records each one.
@@ -553,6 +989,9 @@ pub struct LiveHost<W: Write> {
     input: Input,
     exit_status: u8,
     pub recorded: Option<Vec<TraceEntry>>,
+    /// How the tasks stood when the run stopped (`Host::stopped`), when it records and
+    /// did not end well.
+    pub stop: Option<Stop>,
 }
 
 impl<W: Write> LiveHost<W> {
@@ -568,6 +1007,7 @@ impl<W: Write> LiveHost<W> {
             input: Input::Stdin,
             exit_status: 0,
             recorded: record.then(Vec::new),
+            stop: None,
         }
     }
 
@@ -669,7 +1109,7 @@ impl<W: Write> LiveHost<W> {
     /// Begins effect `name` with `args`: a short effect, and `read_line` of a text in
     /// memory, is done at once; any other slow effect is a `Perform` of `perform_slow`.
     fn begin_live(&mut self, name: &str, args: &[Value]) -> Begun {
-        let Some(&(slow, kind)) = SLOW.iter().find(|&&(s, _)| s == name) else {
+        let Some((slow, kind)) = slow(name) else {
             return Begun::Done(self.perform(name, args));
         };
         if slow == "read_line" && matches!(self.input, Input::Text(_)) {
@@ -1171,6 +1611,17 @@ impl<W: Write + Send> Host for LiveHost<W> {
         self.recorded.is_some()
     }
 
+    fn counts(&self) -> Counting {
+        match self.recorded {
+            Some(_) => Counting::Records,
+            None => Counting::No,
+        }
+    }
+
+    fn stopped(&mut self, stop: Stop) {
+        self.stop = Some(stop);
+    }
+
     fn sockets(&self) -> Sockets {
         Sockets::Live {
             record: self.recorded.is_some(),
@@ -1258,8 +1709,9 @@ enum Written {
 /// happened. So each call is matched against the next line of the task that calls, not
 /// the next line of the file, and what a matched line writes waits until every line
 /// before it in the file has been matched, so the output comes out in the order of the
-/// file. A trace in which no line has a task, as before tasks had ids, is matched line by
-/// line in the order of the file.
+/// file. In a trace in which no line has a task, every line is the entry's: the entry's
+/// calls are matched line by line in the order of the file, and a spawned task has no
+/// line (`none_left`).
 pub struct ReplayHost<W: Write> {
     out: W,
     entries: Vec<TraceEntry>,
@@ -1286,12 +1738,137 @@ pub struct ReplayHost<W: Write> {
     /// The recorded run did not end well: it has no `returned` (it stopped with an
     /// error, or was ended from outside), or its entry returned `Err`.
     stopped: bool,
+    /// How the recorded run stopped (`Trace::stopped`), when the trace says.
+    stop: Option<Followed>,
+    /// The message of the call that diverged (`diverged`).
+    diverged_at_a_call: Option<String>,
+}
+
+/// The record of how a run stopped, as a replay follows it.
+struct Followed {
+    error: Option<String>,
+    frames: Json,
+    frames_omitted: usize,
+    step_limit: Option<u64>,
+    /// The steps the recorded run counted (`Stop::steps`).
+    steps: u64,
+    /// The task whose error stopped the run (`Stop::by`).
+    by: TaskId,
+    /// The replay runs with the step limit of the recorded run, not with a smaller one
+    /// of its own (`Host::step_limit`).
+    limited: bool,
+    /// The tasks that had not ended.
+    tasks: HashMap<TaskId, TaskStop>,
+    /// The tasks that came to where the record lists them: to the operation, for a
+    /// task listed in one that the host sees (all but a `wait` for a task), and else to
+    /// the count of steps.
+    arrived: std::collections::HashSet<TaskId>,
+    /// The listed tasks that ended in the replay after they counted their steps.
+    ended: std::collections::HashSet<TaskId>,
+}
+
+impl Followed {
+    /// Whether the record lists `t` in an operation that the host sees.
+    fn in_a_call(t: &TaskStop) -> bool {
+        !t.in_code() && t.state != ERRORED
+    }
+
+    /// Where `t` stood after the last step it counted, when the record says: at its
+    /// own run-time error, at the step limit, which it found, at a request for a step
+    /// or at a call that the stopping run refused (`TaskStop::at`), or in a `wait` for
+    /// a task that the record lists and that has not ended in this replay. In a
+    /// replay, a task that has counted its steps and then does anything else has
+    /// diverged. `None` for a task of which the record does not say: one that had not
+    /// started, and one in a `wait` for a task that the record does not list (it ended
+    /// as the recorded run stopped) or that ended in this replay: that `wait` ends here
+    /// too.
+    fn stopped_by(&self, t: &TaskStop) -> Option<StoppedBy> {
+        if t.state == ERRORED {
+            Some(StoppedBy::Error)
+        } else if self.step_limit.is_some() && t.task == self.by && t.state == RUNNING {
+            Some(StoppedBy::Limit)
+        } else if t.state == RUNNING {
+            // Where the stop of the run found a task in its own code.
+            match t.at.as_deref() {
+                Some(AT_STEP) => Some(StoppedBy::Step),
+                Some(AT_CALL) => Some(StoppedBy::Call),
+                Some(AT_ERROR) => Some(StoppedBy::Error),
+                _ => None,
+            }
+        } else if t.state == WAITS_FOR_A_TASK {
+            (t.waits_for.as_ref())
+                .filter(|a| self.tasks.contains_key(a) && !self.ended.contains(a))
+                .map(|a| StoppedBy::Wait(a.clone()))
+        } else {
+            None
+        }
+    }
+
+    /// Whether a replay must bring `t` to where the record lists it before it has come
+    /// to the place where the recorded run stopped at its step limit: to its operation,
+    /// or, for a task that had counted steps, to that count. A task that had counted
+    /// none need not start.
+    fn expected(t: &TaskStop) -> bool {
+        Followed::in_a_call(t) || t.steps > 0
+    }
+}
+
+/// What stopped a task itself (`Followed::stopped_by`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StoppedBy {
+    Error,
+    Limit,
+    /// A request for a step that the stopping run refused.
+    Step,
+    /// A call that the stopping run refused.
+    Call,
+    /// Its `wait` for this task.
+    Wait(TaskId),
+}
+
+impl std::fmt::Display for StoppedBy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StoppedBy::Error => write!(f, "its own error"),
+            StoppedBy::Limit => write!(f, "the step limit"),
+            StoppedBy::Step => write!(f, "its request for a step"),
+            StoppedBy::Call => write!(f, "its call"),
+            StoppedBy::Wait(task) => write!(f, "its wait for task {task}"),
+        }
+    }
+}
+
+/// What a call with no line left of its task does in a replay (`ReplayHost::past`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Past {
+    /// The recorded run stopped because every task waited, and this call waited there:
+    /// it waits as it did, and counts as waiting when every task waits.
+    Waits,
+    /// The recorded run ended another way before this call ended: it waits until the
+    /// run stops.
+    Ended,
+    /// The recorded run did not make this call.
+    Diverged,
 }
 
 impl<W: Write> ReplayHost<W> {
     pub fn new(out: W, trace: Trace) -> ReplayHost<W> {
         let waiting = trace.waiting;
         let stopped = trace.returned != Some(Returned::Ok);
+        let stop = trace.stopped.map(|s| Followed {
+            error: s.error,
+            frames: s.frames,
+            frames_omitted: s.frames_omitted,
+            step_limit: s.stop.step_limit,
+            steps: s.stop.steps,
+            by: s.stop.by,
+            limited: false,
+            tasks: (s.stop.tasks.into_iter())
+                .map(|t| (t.task.clone(), t))
+                .collect(),
+            arrived: Default::default(),
+            ended: Default::default(),
+        });
         let entries = trace.entries;
         let in_order = entries.iter().all(|e| e.task.is_root());
         let mut by_task: HashMap<TaskId, (VecDeque<usize>, usize)> = HashMap::new();
@@ -1314,6 +1891,8 @@ impl<W: Write> ReplayHost<W> {
             divergence: None,
             waiting,
             stopped,
+            stop,
+            diverged_at_a_call: None,
         }
     }
 
@@ -1350,6 +1929,167 @@ impl<W: Write> ReplayHost<W> {
         }
     }
 
+    /// Whether the trace has no line left of `task`. In a trace whose every line is the
+    /// entry's, a spawned task has no line.
+    fn none_left(&self, task: &TaskId) -> bool {
+        self.next_of(task).0.is_none() || (self.in_order && !task.is_root())
+    }
+
+    /// What the call `state` of `task` (the name of an operation or of an effect, as a
+    /// `TaskStop` has it, on `channel` for a channel operation) does when the trace has
+    /// no line left of the task. `waits` says the call can wait: a `close`, a `print`,
+    /// and every other call that ends at once cannot.
+    ///
+    /// A trace that says how its run stopped (`Followed`): the call waits when the
+    /// record lists the task as waiting in this call, or as in no operation
+    /// (`TaskStop::in_code`: the recorded run stopped the task before this call,
+    /// whatever the call is). The task has then counted its recorded steps: with fewer
+    /// the call was a divergence before it came here (`early`). Any other task ended in
+    /// the recorded run, or waited elsewhere: it did not make this call.
+    ///
+    /// A trace that does not say (a run ended from outside, or an older trace): a call
+    /// that can wait is taken to have waited when the run did not end well. In a trace
+    /// of a run in which every task waited, a slow effect is not: such a run had none
+    /// in flight.
+    fn past(
+        &mut self,
+        task: &TaskId,
+        state: &str,
+        channel: Option<&ChannelId>,
+        waits: bool,
+    ) -> Past {
+        let how = match self.waiting {
+            true => Past::Waits,
+            false => Past::Ended,
+        };
+        let Some(stop) = &mut self.stop else {
+            let settled = self.waiting && slow(state).is_some();
+            return match waits && (self.waiting || self.stopped) && !settled {
+                true => how,
+                false => Past::Diverged,
+            };
+        };
+        match stop.tasks.get(task) {
+            // A task that stopped by itself after its last step made no call there,
+            // but for the one that the stop found at a call.
+            Some(t) if (stop.stopped_by(t)).is_some_and(|by| by != StoppedBy::Call) => {
+                Past::Diverged
+            }
+            Some(t) if t.in_code() => {
+                stop.arrived.insert(task.clone());
+                how
+            }
+            Some(t) if t.state == state => {
+                let same = match (&t.channel, channel) {
+                    (Some(recorded), Some(c)) => *recorded == c.to_string(),
+                    _ => true,
+                };
+                if !same {
+                    return Past::Diverged;
+                }
+                stop.arrived.insert(task.clone());
+                how
+            }
+            _ => Past::Diverged,
+        }
+    }
+
+    /// Records that `task`, which had counted `counted` of the `steps` steps of the
+    /// recorded task, did `did` there, and returns the message of the divergence. A
+    /// task that spawns may hold steps it has not counted: `counted` is then the most
+    /// it can have counted.
+    fn diverged_early(
+        &mut self,
+        task: &TaskId,
+        counted: u64,
+        steps: u64,
+        did: String,
+        called: Option<String>,
+    ) -> String {
+        let who = who(task);
+        let place = match did == SPAWNED {
+            true => format!("within the first {}", steps_of(counted)),
+            false => format!("after {}", steps_of(counted)),
+        };
+        let message = format!(
+            "replay diverged {place} of {who}: the recorded task counted {} and then {}, \
+             but the program {did}",
+            steps_of(steps),
+            self.then(task)
+        );
+        self.diverged_in_code(task, None, called.unwrap_or(did), message)
+    }
+
+    /// What the record of the stop says `task` did after the last step it counted, as
+    /// the message of a divergence says it after `the recorded task counted N steps
+    /// and then`.
+    fn then(&self, task: &TaskId) -> String {
+        let Some((stop, t)) = (self.stop.as_ref()).and_then(|s| Some((s, s.tasks.get(task)?)))
+        else {
+            return "ended".to_string();
+        };
+        let limited = stop.step_limit.is_some() && t.task == stop.by;
+        match (&*t.state, t.at.as_deref(), &t.channel, &t.waits_for) {
+            (RUNNING, _, _, _) if limited => "found no steps left".to_string(),
+            (RUNNING, Some(AT_STEP), _, _) => "asked for one more when the run stopped".to_string(),
+            (RUNNING, Some(AT_CALL), _, _) => "came to a call when the run stopped".to_string(),
+            (RUNNING, Some(AT_ERROR), _, _) | (ERRORED, _, _, _) => {
+                "stopped with its own error".to_string()
+            }
+            // Without `at`: `Stopped::from_json` reads no such task but the one above.
+            (RUNNING, _, _, _) => "found no steps left".to_string(),
+            (NOT_STARTED, _, _, _) => "had not started".to_string(),
+            (WAITS_FOR_A_TASK, _, _, Some(awaited)) => format!("waited for task {awaited}"),
+            (WAITS_FOR_A_TASK, _, _, None) => "waited for a task".to_string(),
+            (call, _, Some(channel), _) => format!("waited in {call} on channel {channel}"),
+            (call, _, None, _) => format!("waited in {call}"),
+        }
+    }
+
+    /// Records that `task`, which counted the `steps` steps of the recorded task, then
+    /// did `did`, where `by` stopped the recorded task, and returns the message of the
+    /// divergence. `called` is the call when it did one.
+    fn diverged_at_count(
+        &mut self,
+        task: &TaskId,
+        steps: u64,
+        by: StoppedBy,
+        did: String,
+        called: Option<String>,
+    ) -> String {
+        let message = format!(
+            "replay diverged after {} of {}: the recorded task counted {} and then {}, but \
+             the program {did}",
+            steps_of(steps),
+            who(task),
+            steps_of(steps),
+            self.then(task)
+        );
+        self.diverged_in_code(task, Some(by.to_string()), called.unwrap_or(did), message)
+    }
+
+    /// Records a divergence of `task` that is no call matched against a line: the task
+    /// made the call `did`, or did `did`, where the recorded task was in its own code,
+    /// or was stopped by `recorded`.
+    fn diverged_in_code(
+        &mut self,
+        task: &TaskId,
+        recorded: Option<String>,
+        did: String,
+        message: String,
+    ) -> String {
+        self.divergence = Some(Divergence {
+            at: self.entries.len() + 1,
+            task: task.clone(),
+            task_at: self.next_of(task).1,
+            recorded,
+            called: Some(did),
+        });
+        self.diverged_at_a_call
+            .get_or_insert_with(|| message.clone());
+        message
+    }
+
     /// Marks line `at` of `task` matched, holds what it writes, and writes what every
     /// line up to the first line not matched holds.
     fn matched_line(
@@ -1382,15 +2122,21 @@ impl<W: Write> ReplayHost<W> {
     }
 
     /// Records the divergence `d` and returns its message.
-    fn diverged(&mut self, d: Divergence) -> String {
-        let place = if d.task.is_root() || self.in_order {
+    fn diverged(&mut self, mut d: Divergence) -> String {
+        // In a trace whose every line is the entry's, a spawned task has no line: its
+        // first call is past the lines of the task, whatever the entry has left.
+        let no_line = self.in_order && !d.task.is_root() && d.recorded.is_none();
+        if no_line {
+            (d.at, d.task_at) = (self.entries.len() + 1, 1);
+        }
+        let place = if d.task.is_root() || (self.in_order && !no_line) {
             format!("effect #{}", d.at)
         } else {
             format!("effect #{}, effect #{} of task {}", d.at, d.task_at, d.task)
         };
         let called = d.called.clone().unwrap_or_default();
         let message = match &d.recorded {
-            None if d.task.is_root() || self.in_order => {
+            None if d.task.is_root() || (self.in_order && !no_line) => {
                 format!(
                     "replay diverged at {place}: the trace ended, but the program called {called}"
                 )
@@ -1403,7 +2149,41 @@ impl<W: Write> ReplayHost<W> {
             ),
         };
         self.divergence = Some(d);
+        self.diverged_at_a_call
+            .get_or_insert_with(|| message.clone());
         message
+    }
+}
+
+/// The functions of the frames of the task an error started in, innermost first, of
+/// the frames `report::trace` wrote for the error: those before the line of the task's
+/// spawn.
+fn functions_of(frames: &Json) -> Vec<&str> {
+    let Json::Array(frames) = frames else {
+        return Vec::new();
+    };
+    (frames.iter())
+        .take_while(|f| !matches!(f.get("spawn"), Some(Json::Bool(true))))
+        .map(|f| match f.get("function") {
+            Some(Json::Str(name)) => name.as_str(),
+            _ => "?",
+        })
+        .collect()
+}
+
+/// A task in a message: `the entry`, or `task 2.1`.
+fn who(task: &TaskId) -> String {
+    match task.is_root() {
+        true => "the entry".to_string(),
+        false => format!("task {task}"),
+    }
+}
+
+/// A count of steps in a message.
+fn steps_of(n: u64) -> String {
+    match n {
+        1 => "1 step".to_string(),
+        _ => format!("{n} steps"),
     }
 }
 
@@ -1415,6 +2195,8 @@ fn show_call(effect: &str, args: &[Value]) -> String {
 impl<W: Write + Send> Host for ReplayHost<W> {
     fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String> {
         let (at, task_at) = self.next_of(task);
+        // In a trace whose every line is the entry's, a spawned task has no line.
+        let at = at.filter(|_| !self.none_left(task));
         let Some(at) = at else {
             let d = Divergence {
                 at: self.entries.len() + 1,
@@ -1458,24 +2240,27 @@ impl<W: Write + Send> Host for ReplayHost<W> {
         result
     }
 
-    /// A call of the `net` effect that has no line left, in a trace of a run that did not
-    /// end well (every task waited, it stopped with an error, its entry returned `Err`,
-    /// or it was ended from outside), waited on the network when the recorded run ended:
-    /// it never ends (`Begun::Never`). So does a `sleep_ms` with no line left: the task
-    /// slept when the recorded run ended, and the line of a sleep is written at its end.
-    /// Any other call is matched by `effect`; a `sleep_ms` with a line returns at once.
+    /// The lines of a call of the `net` effect, a `sleep_ms`, and a slow effect (`SLOW`)
+    /// are written when the call ends, and a run that stops does not wait for it. Such
+    /// a call with no line left waited when the recorded run ended, when the trace says
+    /// so or does not say how its run stopped (`past`): it never ends (`Begun::Never`).
+    /// So does any call of a task that the recorded run stopped in its own code. Any
+    /// other call is matched by `effect`; a `sleep_ms` or a slow effect with a line
+    /// returns at once.
     fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
         // A sleep too far for the clock never ended in any run, whatever the trace says
         // of how the run ended.
         if name == crate::tasks::SLEEP_MS
             && crate::poller::deadline(args[0].as_int()) == crate::poller::NEVER
         {
+            // The record of a stop lists the task in this sleep: it came to it.
+            if self.none_left(task) {
+                self.past(task, name, None, true);
+            }
             return Begun::Never;
         }
-        let waits = net::is_net(name) || name == crate::tasks::SLEEP_MS;
-        // In a trace whose every line is the entry's, a spawned task has no line.
-        let none_left = |h: &Self| h.next_of(task).0.is_none() || (h.in_order && !task.is_root());
-        if (self.waiting || self.stopped) && waits && none_left(self) {
+        let waits = net::is_net(name) || name == crate::tasks::SLEEP_MS || slow(name).is_some();
+        if self.none_left(task) && self.past(task, name, None, waits) != Past::Diverged {
             return Begun::Never;
         }
         Begun::Done(self.effect(task, name, args))
@@ -1501,12 +2286,19 @@ impl<W: Write + Send> Host for ReplayHost<W> {
     ) -> Result<Turn, String> {
         let called = format!("{} on channel {channel}", kind.name());
         let (at, task_at) = self.next_of(task);
+        // The line of a `send` or a `receive` is written when it is done, so one that
+        // waited when the recorded run stopped has none. A `close` never waits.
+        let (at, past) = match self.none_left(task) {
+            true => (
+                None,
+                self.past(task, kind.name(), Some(channel), kind != Kind::Close),
+            ),
+            false => (at, Past::Diverged),
+        };
+        if past != Past::Diverged {
+            return Ok(Turn::Never);
+        }
         let Some(at) = at else {
-            // The recorded run stopped with this operation waiting, when every task
-            // waited: it never goes on.
-            if self.waiting {
-                return Ok(Turn::Never);
-            }
             let d = Divergence {
                 at: self.entries.len() + 1,
                 task: task.clone(),
@@ -1540,15 +2332,20 @@ impl<W: Write + Send> Host for ReplayHost<W> {
         channel: &ChannelId,
     ) -> Result<TimedReceive, String> {
         let (at, task_at) = self.next_of(task);
-        let none_left = at.is_none() || (self.in_order && !task.is_root());
         // The recorded run stopped with this call waiting. When every task waited, it
         // waited without a limit that could end (a timer set keeps a run from that end):
         // it waits as a `receive` whose turn never comes, and is listed as one.
-        if none_left && self.waiting {
-            return Ok(TimedReceive::Receive(Turn::Never));
-        }
-        if none_left && self.stopped {
-            return Ok(TimedReceive::Never);
+        let (at, past) = match self.none_left(task) {
+            true => (
+                None,
+                self.past(task, crate::tasks::RECEIVE_WITHIN, Some(channel), true),
+            ),
+            false => (at, Past::Diverged),
+        };
+        match past {
+            Past::Waits => return Ok(TimedReceive::Receive(Turn::Never)),
+            Past::Ended => return Ok(TimedReceive::Never),
+            Past::Diverged => {}
         }
         let called = Some(format!("receive_within on channel {channel}"));
         let Some(at) = at else {
@@ -1591,15 +2388,17 @@ impl<W: Write + Send> Host for ReplayHost<W> {
     ) -> Result<SelectTurn, String> {
         use crate::tasks::Last;
         let (at, task_at) = self.next_of(task);
-        let none_left = at.is_none() || (self.in_order && !task.is_root());
         // The recorded run stopped with this select waiting. When every task waited, it
         // waited with no time that could end (a timer set keeps a run from that end),
         // and is listed among the tasks that wait.
-        if none_left && self.waiting {
-            return Ok(SelectTurn::Waits);
-        }
-        if none_left && self.stopped {
-            return Ok(SelectTurn::Never);
+        let (at, past) = match self.none_left(task) {
+            true => (None, self.past(task, SELECT, None, true)),
+            false => (at, Past::Diverged),
+        };
+        match past {
+            Past::Waits => return Ok(SelectTurn::Waits),
+            Past::Ended => return Ok(SelectTurn::Never),
+            Past::Diverged => {}
         }
         let called = Some("select".to_string());
         let Some(at) = at else {
@@ -1674,6 +2473,302 @@ impl<W: Write + Send> Host for ReplayHost<W> {
             "replay diverged: task `{task}` made {} #{n} on channel {channel}, but the trace has {place}",
             kind.name()
         )
+    }
+
+    fn ends_waits(&self) -> bool {
+        !self.waiting
+    }
+
+    fn counts(&self) -> Counting {
+        // Also for a trace of a run that did not end well and does not say how it
+        // stopped: `Counted` counts the channel operations that wait for the end of
+        // such a replay (`ends_waits`). No task has a recorded count then.
+        match self.stop.is_some() || self.stopped {
+            true => Counting::Follows,
+            false => Counting::No,
+        }
+    }
+
+    fn followed(&mut self, task: &TaskId) -> Option<u64> {
+        Some(self.stop.as_ref()?.tasks.get(task)?.steps)
+    }
+
+    fn early(&mut self, task: &TaskId, counted: u64, what: Early<'_>) -> Option<String> {
+        let steps = self.followed(task)?;
+        // What the task did, and the call when it is one.
+        let (did, called) = match what {
+            Early::End => ("ended the task".to_string(), None),
+            Early::Error(message) => (format!("stopped the task with an error: {message}"), None),
+            Early::Step => ("counted more steps".to_string(), None),
+            _ if counted < steps && !self.none_left(task) => return None,
+            Early::Effect(name, args) => {
+                let call = show_call(name, args);
+                (format!("called {call}"), Some(call))
+            }
+            Early::Channel(kind, channel) => {
+                let call = format!("{} on channel {channel}", kind.name());
+                (format!("called {call}"), Some(call))
+            }
+            Early::Select => ("called select".to_string(), Some("select".to_string())),
+        };
+        let by = (self.stop.as_ref()).and_then(|s| s.stopped_by(s.tasks.get(task)?));
+        Some(match (counted > steps, by) {
+            (true, Some(by)) => self.diverged_at_count(task, steps, by, did, called),
+            _ => self.diverged_early(task, counted, steps, did, called),
+        })
+    }
+
+    fn at_count(&mut self, task: &TaskId) -> AtCount {
+        let Some(steps) = self.followed(task) else {
+            return AtCount::Waits;
+        };
+        if !self.none_left(task) {
+            let (at, task_at) = self.next_of(task);
+            let recorded = at.map(|at| self.entries[at].shown());
+            let message = format!(
+                "replay diverged after {} of {}: the recorded task had made effect \
+                 #{task_at} of the task by then, {}, but the program counted one step more \
+                 before it",
+                steps_of(steps),
+                who(task),
+                recorded.clone().unwrap_or_default()
+            );
+            self.divergence = Some(Divergence {
+                at: at.unwrap_or(self.entries.len()) + 1,
+                task: task.clone(),
+                task_at,
+                recorded,
+                called: None,
+            });
+            self.diverged_at_a_call
+                .get_or_insert_with(|| message.clone());
+            return AtCount::Diverged(message);
+        }
+        self.arrived(task);
+        // At the step limit the recorded task asked for this step too.
+        match (self.stop.as_ref()).and_then(|s| s.stopped_by(s.tasks.get(task)?)) {
+            Some(StoppedBy::Error | StoppedBy::Call | StoppedBy::Wait(_)) => AtCount::Goes,
+            Some(StoppedBy::Limit | StoppedBy::Step) | None => AtCount::Waits,
+        }
+    }
+
+    fn ended_at_count(&mut self, task: &TaskId, failed: Option<&str>) -> Option<String> {
+        let stop = self.stop.as_ref()?;
+        let t = stop.tasks.get(task)?;
+        let by = stop.stopped_by(t);
+        let did = match (&by, failed) {
+            // The recorded task stopped with an error here, as this one did.
+            (Some(StoppedBy::Error), Some(_)) => None,
+            (Some(_), Some(message)) => Some(format!("stopped the task with an error: {message}")),
+            (Some(_), None) => Some("ended the task".to_string()),
+            (None, _) => None,
+        };
+        let steps = t.steps;
+        match (by, did) {
+            (Some(by), Some(did)) => Some(self.diverged_at_count(task, steps, by, did, None)),
+            _ => {
+                self.arrived(task);
+                if let Some(stop) = &mut self.stop {
+                    stop.ended.insert(task.clone());
+                }
+                None
+            }
+        }
+    }
+
+    fn arrived(&mut self, task: &TaskId) {
+        if let Some(stop) = &mut self.stop
+            && stop
+                .tasks
+                .get(task)
+                .is_some_and(|t| t.in_code() || t.state == ERRORED)
+        {
+            stop.arrived.insert(task.clone());
+        }
+    }
+
+    fn spawns(&mut self, task: &TaskId, spawned: u32, counted: u64, steps: u64) -> Spawns {
+        let made = (self.stop.as_ref())
+            .and_then(|s| s.tasks.get(task))
+            .is_none_or(|t| spawned < t.spawned);
+        if made || !self.none_left(task) {
+            return Spawns::Goes;
+        }
+        if counted < steps {
+            self.diverged_early(task, counted, steps, SPAWNED.to_string(), None);
+            return Spawns::Diverged;
+        }
+        let by = (self.stop.as_ref()).and_then(|s| s.stopped_by(s.tasks.get(task)?));
+        if let Some(by) = by {
+            self.diverged_at_count(task, steps, by, SPAWNED.to_string(), None);
+            return Spawns::Diverged;
+        }
+        self.arrived(task);
+        Spawns::Waits
+    }
+
+    fn diverged_at_a_call(&self) -> Option<String> {
+        self.diverged_at_a_call.clone()
+    }
+
+    fn step_limit(&mut self, given: Option<u64>) -> Option<u64> {
+        let Some(stop) = &mut self.stop else {
+            return given;
+        };
+        let Some(recorded) = stop.step_limit else {
+            return given;
+        };
+        stop.limited = given.is_none_or(|given| given >= recorded);
+        Some(given.map_or(recorded, |given| given.min(recorded)))
+    }
+
+    fn out_of_steps(&mut self) -> Option<String> {
+        let stop = self.stop.as_ref().filter(|s| s.limited)?;
+        if self.divergence.is_some() {
+            return None;
+        }
+        let limit = stop.step_limit?;
+        let message = format!(
+            "replay diverged: the program counted more steps than the recorded run, which \
+             stopped at its limit of {}",
+            steps_of(limit)
+        );
+        self.divergence = Some(Divergence {
+            at: self.entries.len() + 1,
+            task: stop.by.clone(),
+            task_at: self.next_of(&stop.by).1,
+            recorded: Some("the step limit".to_string()),
+            called: None,
+        });
+        Some(message)
+    }
+
+    fn missed(&mut self) -> Option<(TaskId, Missed)> {
+        let stop = self.stop.as_ref()?;
+        if self.divergence.is_some() || self.count != self.entries.len() {
+            return None;
+        }
+        // A replay of a run that stopped at its step limit runs until every task is at
+        // its place. One of a run that stopped another way stops where its lines say,
+        // and a task in its own code may then be anywhere before its count.
+        let limited = stop.step_limit.is_some();
+        let missed = (stop.tasks.values())
+            .filter(|t| match limited {
+                true => Followed::expected(t),
+                false => Followed::in_a_call(t),
+            })
+            .filter(|t| !stop.arrived.contains(&t.task))
+            .min_by_key(|t| t.task.parts())?;
+        let (place, recorded) = match (Followed::in_a_call(missed), &missed.channel) {
+            (true, Some(channel)) => {
+                let call = format!("{} on channel {channel}", missed.state);
+                (Missed::Call(call.clone()), call)
+            }
+            (true, None) => (Missed::Call(missed.state.clone()), missed.state.clone()),
+            (false, _) => (
+                Missed::Steps(missed.steps),
+                format!("{} steps", missed.steps),
+            ),
+        };
+        let task = missed.task.clone();
+        self.divergence = Some(Divergence {
+            at: self.entries.len() + 1,
+            task: task.clone(),
+            task_at: missed.lines as usize + 1,
+            recorded: Some(recorded),
+            called: None,
+        });
+        Some((task, place))
+    }
+
+    fn lines_unused(&mut self) -> Option<String> {
+        self.stop.as_ref()?;
+        let left = self.entries.len() - self.count;
+        if self.divergence.is_some() || left == 0 {
+            return None;
+        }
+        // As `finish` for a program that ended well with lines left.
+        let first = self.next;
+        let next = &self.entries[first];
+        let task_at = match self.by_task.get(&next.task) {
+            Some((_, done)) => done + 1,
+            None => first + 1,
+        };
+        self.divergence = Some(Divergence {
+            at: first + 1,
+            task: next.task.clone(),
+            task_at,
+            recorded: Some(next.shown()),
+            called: None,
+        });
+        Some(format!(
+            "replay diverged: the program stopped with {left} recorded effect(s) unused"
+        ))
+    }
+
+    fn recorded_stop(
+        &mut self,
+        counted: u64,
+        frames_of: &mut dyn FnMut(&TaskId) -> Option<Json>,
+    ) -> Option<Result<RecordedError, String>> {
+        let stop = self.stop.as_ref()?;
+        stop.step_limit?;
+        let came = self.divergence.is_none()
+            && self.count == self.entries.len()
+            && (stop.tasks.values())
+                .all(|t| !Followed::expected(t) || stop.arrived.contains(&t.task));
+        if !came {
+            return None;
+        }
+        // The recorded count has one step more, the step that found the run over.
+        let recorded = stop.steps.saturating_sub(1);
+        if counted != recorded {
+            let message = format!(
+                "replay diverged: the program counted {} to the place where the recorded \
+                 run stopped, and the recorded run counted {}",
+                steps_of(counted),
+                steps_of(recorded)
+            );
+            self.divergence = Some(Divergence {
+                at: self.entries.len() + 1,
+                task: stop.by.clone(),
+                task_at: self.next_of(&stop.by).1,
+                recorded: Some(steps_of(recorded)),
+                called: Some(steps_of(counted)),
+            });
+            return Some(Err(message));
+        }
+        // The task that found no steps left asked for the same step: in another
+        // function, when the program changed in a way that kept the count. The lines
+        // and columns of the frames are not compared: they move with any change of the
+        // text. So a change that keeps every count and moves the task to another place
+        // of the same functions is not found.
+        if stop.frames_omitted == 0
+            && let Some(now) = frames_of(&stop.by)
+            && functions_of(&now) != functions_of(&stop.frames)
+        {
+            let (was, is) = (functions_of(&stop.frames), functions_of(&now));
+            let message = format!(
+                "replay diverged: the recorded run found no steps left in {}, in {}, and the \
+                 program is in {} after the same steps",
+                who(&stop.by),
+                was.join(", called from "),
+                is.join(", called from ")
+            );
+            self.divergence = Some(Divergence {
+                at: self.entries.len() + 1,
+                task: stop.by.clone(),
+                task_at: self.next_of(&stop.by).1,
+                recorded: Some(was.join(" ")),
+                called: Some(is.join(" ")),
+            });
+            return Some(Err(message));
+        }
+        Some(Ok(RecordedError {
+            message: stop.error.clone().unwrap_or_default(),
+            frames: stop.frames.clone(),
+            frames_omitted: stop.frames_omitted,
+        }))
     }
 
     fn every_task_waits(&mut self) -> Option<String> {
@@ -1918,6 +3013,9 @@ pub fn write_trace(trace: &Trace) -> String {
         let line = Json::Object(fields);
         out.push_str(&format!("{line}\n"));
     }
+    if let Some(stopped) = &trace.stopped {
+        out.push_str(&format!("{}\n", stopped.to_json()));
+    }
     out
 }
 
@@ -1946,9 +3044,18 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
             Some(Json::Bool(b)) => *b,
             Some(other) => return Err(format!("the trace header has a bad `waiting`: {other}")),
         },
+        stopped: None,
     };
     for (i, line) in lines.enumerate() {
         let j = json::parse(line).map_err(|e| format!("trace line {}: {e}", i + 2))?;
+        if trace.stopped.is_some() {
+            return Err(format!("trace line {}: a line after `stopped`", i + 2));
+        }
+        if let Some(stopped) = j.get("stopped") {
+            let stopped = Stopped::from_json(stopped);
+            trace.stopped = Some(stopped.map_err(|e| format!("trace line {}: {e}", i + 2))?);
+            continue;
+        }
         let task = match j.get("task") {
             None => TaskId::root(),
             Some(Json::Str(t)) => TaskId::parse(t)

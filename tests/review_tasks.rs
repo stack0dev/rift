@@ -635,6 +635,7 @@ fn recorded(ws: &Workspace) -> rift::host::Trace {
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
         waiting: false,
+        stopped: None,
         returned: None,
     }
 }

@@ -199,6 +199,7 @@ fn trace_of(entries: Vec<rift::host::TraceEntry>, r: &Result<Value, Trap>) -> St
         entries,
         returned: r.as_ref().ok().map(rift::host::Returned::of_value),
         waiting: r.as_ref().is_err_and(|t| !t.waiting.is_empty()),
+        stopped: None,
     };
     write_trace(&trace)
 }
@@ -2300,6 +2301,7 @@ fn a_replay_of_a_recording_ended_from_outside_while_the_entry_accepts_says_the_t
                 entries: entries[..second].to_vec(),
                 returned: None,
                 waiting: false,
+                stopped: None,
             };
             let trace = write_trace(&trace);
             for on in TASKS {

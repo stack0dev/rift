@@ -57,6 +57,7 @@ fn trace_text_flags_match_the_decoded_contents() {
     let samples = ["", "abc", "éa", "日本語", "😀x", "a\0b"];
     let trace = Trace {
         waiting: false,
+        stopped: None,
         returned: None,
         entry: "t.main".into(),
         program: "review".into(),

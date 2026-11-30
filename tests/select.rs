@@ -778,6 +778,7 @@ fn trace_of(entries: Vec<rift::host::TraceEntry>, r: &Result<Value, Trap>) -> St
         entries,
         returned: r.as_ref().ok().map(rift::host::Returned::of_value),
         waiting: r.as_ref().is_err_and(|t| !t.waiting.is_empty()),
+        stopped: None,
     };
     write_trace(&trace)
 }

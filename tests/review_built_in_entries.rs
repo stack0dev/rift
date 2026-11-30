@@ -607,6 +607,7 @@ fn record_traced(src: &str, args: &[&str], mode: Native) -> (String, String) {
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
         waiting: false,
+        stopped: None,
         returned: None,
     };
     drop(host);
@@ -706,6 +707,7 @@ fn an_effect_the_host_refuses_stops_at_the_same_site_in_every_mode() {
             program: "p".into(),
             entries: Vec::new(),
             waiting: false,
+            stopped: None,
             returned: None,
         };
         let mut out = Vec::new();

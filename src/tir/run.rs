@@ -1227,6 +1227,12 @@ struct Stacks {
     lent: Vec<Lent>,
     /// The jobs a `wait` runs here, the innermost last.
     jobs: Vec<JobMark>,
+    /// In their place, in a run that counts each task's own steps (`tasks::Counted`):
+    /// the jobs that `Effects::nested_job` gave, each of which gives back the steps it
+    /// did not count before it leaves. Such a run has no job in `jobs`, and any other
+    /// run none here, so the return of a job asks only whether `jobs` has one, as it
+    /// did before a run could count.
+    counted: Vec<JobMark>,
     /// The view the run's code is in, which a job keeps (`JobCode`).
     view: Option<Arc<View>>,
     /// The sources of a parallel move, and the arguments of a built-in call.
@@ -1259,6 +1265,7 @@ impl Interpreter {
         stacks.owned.clear();
         stacks.lent.clear();
         stacks.jobs.clear();
+        stacks.counted.clear();
         stacks.view = Some(view.clone());
         // Room for many frames at once, so that the words of two runs on two threads,
         // which every step writes, are never on one cache line.
@@ -2755,7 +2762,10 @@ fn run_until_error<'w>(
                     // The call of a job a `wait` ran here returned: the task holds the
                     // result, and the `wait` gives it.
                     Ins::Wait { d, .. } => {
-                        let j = st.jobs.pop().expect("a job runs here");
+                        let j = match st.jobs.pop() {
+                            Some(j) => j,
+                            None => counted_job(st, env),
+                        };
                         env.counters.depth = j.depth;
                         *env.error_path = j.error_path;
                         env.host.leave_job();
@@ -3100,7 +3110,21 @@ fn run_until_error<'w>(
                         None => {
                             give_back!();
                             if let Err(m) = env.host.wait_running(&t) {
-                                stop!(m);
+                                // A run that counts each task's own steps gives the job
+                                // to run here, after this task gave back its steps.
+                                let waiter = (ci, wb, ob, lb, pc);
+                                match counted_wait(codes, st, env, waiter, t, m) {
+                                    CountedWait::Started(at) => {
+                                        (ci, wb, ob, lb, pc) = at;
+                                        code = &codes[ci as usize];
+                                        continue;
+                                    }
+                                    CountedWait::Ran => {}
+                                    CountedWait::Stopped(m) => stop!(m),
+                                    CountedWait::Failed(inner) => {
+                                        fail!(String::new(), Some(inner))
+                                    }
+                                }
                             }
                         }
                     }
@@ -3427,7 +3451,16 @@ fn fail(
 ) -> Stop {
     let (mut ci, mut pc, mut message, mut inner) = (ci, pc, message, inner);
     let mut ended = None;
-    while let Some(j) = st.jobs.pop() {
+    // In a run that counts each task's own steps (`tasks::Counted`), a job that a `wait`
+    // runs here leaves with no steps it did not count, so that the count is the
+    // task's, and the run is asked whether it is over before the job leaves, as
+    // `vm::run_job` asks. Any other run does here what it did before a run could count.
+    let counted = !st.counted.is_empty();
+    if counted && env.counters.limit > env.counters.steps {
+        env.host.give_back(env.counters.limit - env.counters.steps);
+        env.counters.limit = env.counters.steps;
+    }
+    while let Some(j) = st.jobs.pop().or_else(|| st.counted.pop()) {
         let mut failed = stop(codes, &st.frames[j.frame..], ci, pc, message, inner);
         failed.spawns.push(failed.count());
         failed.frames.push(j.spawn);
@@ -3438,6 +3471,9 @@ fn fail(
         let waiter = st.frames.pop().expect("the frame that waits");
         env.counters.depth = j.depth;
         *env.error_path = j.error_path;
+        if counted {
+            ended.get_or_insert_with(|| env.host.ended());
+        }
         env.host.leave_job();
         let trap = failed.trap();
         inner = Some(Stop::of_trap(&trap));
@@ -3481,6 +3517,21 @@ fn stop(
     out
 }
 
+/// The job that returned in a run that counts each task's own steps (`Stacks::counted`):
+/// it first gives back the steps it took and did not count.
+#[cold]
+#[inline(never)]
+fn counted_job(st: &mut Stacks, env: &mut Env<'_, '_>) -> JobMark {
+    // The steps it gives back go off as if it had counted them, not off the limit: the
+    // interpreter keeps the limit in a variable of its own, which this function cannot
+    // write, and only the difference of the two says how many steps the task holds.
+    if env.counters.limit > env.counters.steps {
+        env.host.give_back(env.counters.limit - env.counters.steps);
+        env.counters.steps = env.counters.limit;
+    }
+    st.counted.pop().expect("a job runs here")
+}
+
 /// Starts the call of `job`, the job of task `t`, in frames above the frame `waiter`,
 /// which waits at the `wait` before its `pc`, in the view the run's code is in: as a call
 /// starts, with the job's arguments, its depth, and a last `Err` of its
@@ -3489,9 +3540,73 @@ fn start_job(
     codes: &[Arc<Code>],
     st: &mut Stacks,
     env: &mut Env<'_, '_>,
+    waiter: (u32, usize, usize, usize, usize),
+    t: Task,
+    job: Job,
+) -> (u32, usize, usize, usize, usize) {
+    start_job_in(codes, st, env, waiter, t, job, false)
+}
+
+/// What `counted_wait` did.
+enum CountedWait {
+    /// The job runs in frames above the frame that waits: where its callee starts.
+    Started((u32, usize, usize, usize, usize)),
+    /// The job ran as a run of its own, and its task has its outcome.
+    Ran,
+    /// There was no job: the run stopped while the task waited, with this error.
+    Stopped(String),
+    /// The run stopped in the job, which ran as a run of its own.
+    Failed(Stop),
+}
+
+/// After `Effects::wait_running` gave `Err(m)` for the task `t` to the frame `waiter`,
+/// which gave back its steps: in a run that counts each task's own steps
+/// (`tasks::Counted`) the effects then give the job of the task (`Effects::nested_job`),
+/// and it runs here as the job of a `wait` runs in any run, kept in `Stacks::counted`.
+/// Out of line, so that the code of a `wait` in the interpreter is what it was before a
+/// run could count: with this written in place, the job's start was no longer inlined
+/// there, and a million spawns and waits ran 0.7% more instructions.
+#[cold]
+#[inline(never)]
+fn counted_wait(
+    codes: &[Arc<Code>],
+    st: &mut Stacks,
+    env: &mut Env<'_, '_>,
+    waiter: (u32, usize, usize, usize, usize),
+    t: Task,
+    m: String,
+) -> CountedWait {
+    let Some(job) = env.host.nested_job() else {
+        return CountedWait::Stopped(m);
+    };
+    let here = (st.view.as_ref(), job.code.as_ref());
+    if let (Some(view), Some(c)) = here
+        && Arc::ptr_eq(view, &c.view)
+    {
+        return CountedWait::Started(start_job_in(codes, st, env, waiter, t, job, true));
+    }
+    let native = match env.machine {
+        Some(_) => vm::Native::Typed,
+        None => vm::Native::Tir,
+    };
+    match vm::run_job(env.ws, native, &mut *env.host, job) {
+        vm::Ran::Done(v) => env.host.finished(&t, Outcome::Done(v)),
+        vm::Ran::Failed(trap) => env.host.finished(&t, Outcome::Failed(Box::new(trap))),
+        vm::Ran::Stopped(trap) => return CountedWait::Failed(Stop::of_trap(&trap)),
+    }
+    CountedWait::Ran
+}
+
+/// `start_job`; `counted` for a job `Effects::nested_job` gave (`Stacks::counted`).
+#[inline(always)]
+fn start_job_in(
+    codes: &[Arc<Code>],
+    st: &mut Stacks,
+    env: &mut Env<'_, '_>,
     (ci, wb, ob, lb, pc): (u32, usize, usize, usize, usize),
     t: Task,
     job: Job,
+    counted: bool,
 ) -> (u32, usize, usize, usize, usize) {
     let Job {
         args,
@@ -3524,7 +3639,11 @@ fn start_job(
             Place::Owned(i) => st.owned[nob + i as usize] = Some(v),
         }
     }
-    st.jobs.push(JobMark {
+    let jobs = match counted {
+        true => &mut st.counted,
+        false => &mut st.jobs,
+    };
+    jobs.push(JobMark {
         frame: st.frames.len() + 1,
         depth: env.counters.depth,
         words: nwb,

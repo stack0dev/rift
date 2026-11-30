@@ -13,7 +13,6 @@ use crate::observe;
 use crate::par::default_threads;
 use crate::project::{Op, Project, TxOptions, TxResult, safe_join};
 use crate::report;
-use crate::span::Span;
 use crate::store::{Location, PRELUDE_PATH, Workspace};
 use crate::vm::{self, Limits};
 
@@ -1474,7 +1473,9 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
             let (result, error_path) =
                 vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
             if let Some(entries) = host.recorded.take() {
+                let stop = host.stop.take();
                 let trace = Trace {
+                    stopped: crate::report::stopped(&ws, result.as_ref().err(), stop, &entries),
                     entry: ws.qualified_name(entry),
                     program: ws.program_hash(),
                     entries,
@@ -1553,10 +1554,6 @@ fn snapshot_workspace(req: &RunRequest, threads: usize) -> Result<(Workspace, Sy
         Ok(entry) => Ok((ws, entry)),
         Err(e) => Err(run_failure(e)),
     }
-}
-
-fn frame_json(ws: &Workspace, id: SymbolId, span: Span) -> Json {
-    report::place(ws, id, span)
 }
 
 /// How many stack frames a `behavior` error reports.
@@ -1696,12 +1693,12 @@ fn behavior_of_trace(ws: &Workspace, path: &str, text: &str, max_steps: u64) -> 
         (Err(trap), None) => {
             f.push(("outcome", s(Outcome::Error.name())));
             f.push(("error", s(trap.message.clone())));
-            let frames = trap
-                .frames
-                .iter()
-                .take(BEHAVIOR_FRAMES)
-                .map(|(id, span)| frame_json(ws, *id, *span))
-                .collect();
+            // The frames of a recorded error that the replay ended with are in the trap
+            // as the trace has them.
+            let frames = match report::trace(ws, trap) {
+                Json::Array(frames) => frames.into_iter().take(BEHAVIOR_FRAMES).collect(),
+                _ => Vec::new(),
+            };
             f.push(("trace_frames", Json::Array(frames)));
             Outcome::Error
         }

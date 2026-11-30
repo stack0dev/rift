@@ -2348,6 +2348,8 @@ trace has.
 Each effect of a task records the task's id as `task`. The `k`-th task that the task
 with id `p` spawns has id `p.k`: the first two tasks the entry spawns are `1` and `2`,
 and the first task that task 2 spawns is `2.1`. The entry's effects have no `task`.
+In a trace whose every line is the entry's, a spawned task has no line: a call of it is
+a divergence.
 Replay matches each effect call with the next recorded call of the same task, and
 writes the output in the order of the trace. When replay stops at a call of a task,
 the error names the task and the number of the call among the calls of the task.
@@ -2368,15 +2370,19 @@ operation that the trace does not have next for its task, or has with another ch
 operation, or number, is a divergence, as for an effect. A trace of a run that stopped
 because every task waited has `"waiting":true`; replay of any other trace in which every
 task waits diverges.
+The line of a `send` or a `receive` is written when the operation is done, so one that
+waited when the run stopped has no line (see "A run that did not end well"). In a trace
+of a run that ended well, an operation with no line left is a divergence.
 The line of a slow effect is written when the effect ends, so the lines of tasks whose
 effects overlapped are in the order the effects ended. A replay performs no effect, and
 each returns at once. Tasks pass values to each other only through channels and `wait`,
 whose order the trace fixes, so a replay on any number of threads writes the recorded
-output without the order in which the effects ended.
+output without the order in which the effects ended. A slow effect that had not ended
+when the run stopped has no line (see "A run that did not end well").
 A `sleep_ms` is a line of its task (`{"effect":"sleep_ms","args":[50],"result":null,"task":"1"}`),
-written when the sleep ended. A replay does not sleep: the call returns at once. In a
-trace of a run that did not end well, a `sleep_ms` with no line left had not ended when
-the run did: in the replay it waits until the run stops.
+written when the sleep ended. A replay does not sleep: the call returns at once. A
+`sleep_ms` that had not ended when the run stopped has no line (see "A run that did not
+end well").
 A call of the network with a time limit is a line as any call of the network, with its
 result, `Err("timed out")` included
 (`{"effect":"net_read_within","args":[{"conn":"#2"},4096,30000],"result":{"tag":1,"values":["timed out"]}}`).
@@ -2395,11 +2401,13 @@ among the `receive`, `send`, and `wait` arms of the `select`, from 1. A replay t
 arm the line names and performs no other: a channel line names the first arm with that
 operation on that channel, which is the one a run takes when two arms have it. It waits
 for no time: an `after` that was taken is taken at once. A line that names no arm of the
-`select` is a divergence. In a trace of a run that did not end well, a `select` with no
-line left had not taken an arm when the run ended: in the replay it waits until the run
-stops.
+`select` is a divergence. A `select` that had taken no arm when the run stopped has no
+line (see "A run that did not end well").
 A failed effect call is recorded too, and replay reproduces the failure. A trace
 result that does not have the effect's return type stops the program with an error.
+
+A `close` never waits: a `close` with no line left is a divergence, unless the trace
+says its task was stopped before it came there (see "A run that did not end well").
 
 A trace of a run that ended normally also records what the entry returned, as
 `returned` in the header line: `{"ok":true}` or `{"error":"text"}`. Replay returns the
@@ -2413,10 +2421,9 @@ the first socket that task 2 made. `net_listen`, `net_accept`, and `net_connect`
 take the next number of their task, also when they fail. A replay opens no socket and
 returns the recorded results, so a recording of a server replays with no network and
 no client, on any number of threads. Two tasks that use one connection each get their
-own recorded results: the trace needs no order between them. In a trace of a run that
-did not end well (it stopped, `main` returned `Err`, or it was ended from outside), a
-call of the network that has no line left waits until the replay stops, as it waited in
-the recorded run. When the trace ended while `main` had not returned, as for a server
+own recorded results: the trace needs no order between them. A call of the network
+that waited when the run stopped has no line, and waits in the replay (see "A run that
+did not end well"). When the trace ended while `main` had not returned, as for a server
 stopped with Ctrl-C, the replay ends with the run-time error `the trace ended while
 tasks waited on the network`, which lists the tasks that waited there. A recording
 keeps only the id of each socket, so a socket the program let go of is closed as in a
@@ -2430,6 +2437,172 @@ that read a secret.
 `docs/showcase.md` in the Rift repository shows a recording of an HTTP service with a
 concurrency bug (`examples/kv`) that replays with the same output on 1 and on 8 threads,
 and the events of `rift trace` that show the order of the two requests that caused it.
+
+### A run that did not end well
+
+A recorded run that does not end well writes one more line at the end of its trace,
+`stopped`: how it stopped, and where each of its tasks was. "Not well" is a run-time
+error (the step limit and `every task is waiting` are run-time errors), a `main` that
+returned `Err`, and `the entry returned while tasks waited on the network`.
+
+```
+{"stopped":{"error":"the program ran more than 9000 steps","by":"2","step_limit":9000,"steps":9001,"frames":[{"function":"t.work","file":"two.rift","line":14,"column":11},{"function":"t.main","file":"two.rift","line":36,"column":14,"spawn":true}],"tasks":[{"task":"","lines":2,"spawned":2,"steps":6,"state":"running"},{"task":"1","lines":2,"spawned":0,"steps":5605,"state":"send","channel":"#1"},{"task":"2","lines":1,"spawned":0,"steps":3389,"state":"running"}]}}
+```
+
+- `error` is the text of the run-time error, and `frames` its call stack, as `--json`
+  prints `trace`; `frames_omitted` is there when frames were left out. A `main` that
+  returned `Err` has no `error`: the header has `returned`.
+- `by` is the task whose error stopped the run: the entry (`""`), or the task that found
+  no steps left. `step_limit` is there when the run stopped at its step limit, and
+  `steps` is how many steps the run counted.
+- `tasks` lists every task that was spawned and had not ended, the entry too unless it
+  returned: its id, how many `lines` of the trace are its own, how many tasks it
+  `spawned`, its own `steps`, its `state`, and for a task in its own code `at`.
+- `rift run --replay` refuses a `stopped` line that has no `steps` for a task, or no
+  `at` for a `running` task other than `by`: it names the line and the field and exits
+  with 2. A trace with no `stopped` line at all is replayed by the rule at the end of
+  this section.
+- A task's `steps` are the steps its own code counted, on whichever thread it ran: the
+  loop passes and calls of the task itself, and none of a task it waited for, also when
+  the `wait` ran that task's job on the same thread. The counts of all tasks of a run,
+  ended ones too, add up to the steps the run counted. A task counts the same steps to
+  the same place on any number of threads and with any `--native`.
+- A run that stops with more than 4,096 such tasks, or with tasks whose ids have more
+  than 65,536 numbers in all (a chain of some 360 tasks that each spawned the next),
+  writes no `stopped` line: the line would be too long.
+
+| `state` | The task |
+|---|---|
+| `running` | was in its own code. `at` says where the stop found it after its last step: `step` (it asked for one more and got none), `call` (it came to a call that the stopping run did not start), or `error` (it stopped with a run-time error of its own while the run was stopping). |
+| `not_started` | was spawned and had not started. |
+| `error` | stopped the run with its own run-time error. |
+| `wait` | waited for another task in a `wait`; `for` is that task. |
+| `send`, `receive`, `receive_within` | waited in that operation on `channel`. |
+| `select` | waited in a `select`. |
+| the name of an effect | waited in that call: `sleep_ms`, a slow effect (`read_line`, `process_run`, a call of the file system), or a call of the network. |
+
+The lines of a `send`, a `receive`, a slow effect, a `sleep_ms`, a `select`, and a call
+of the network are written when the call is done, so a call that waited when the run
+stopped has no line. A `receive_within` whose limit is too far for the clock is a
+`receive`, and is listed as one.
+
+A replay of a trace with `stopped` holds each listed task to its record. The task gets
+the `steps` the record has for it and no more.
+
+Before the task has counted those steps, the recorded task was in its own code. A call
+with no line left, a `spawn` that the recorded task had not made, the end of the task,
+and a run-time error of the task are divergences there. The message says how many
+steps the recorded task counted and what the record lists it with after them:
+
+```
+replay diverged after 1 step of task 2: the recorded task counted 4992 steps and then found no steps left, but the program called print("extra")
+replay diverged after 0 steps of task 2: the recorded task counted 4992 steps and then found no steps left, but the program stopped the task with an error: index 5 is outside the list (length 1)
+replay diverged after 1 step of task 1: the recorded task counted 2 steps and then waited in send on channel #1, but the program ended the task
+```
+
+| The record lists the task as | The message says the recorded task |
+|---|---|
+| `running`, and it is `by` in a trace with `step_limit` | `found no steps left` |
+| `running` with `at` of `step` | `asked for one more when the run stopped` |
+| `running` with `at` of `call` | `came to a call when the run stopped` |
+| `running` with `at` of `error` | `stopped with its own error` |
+| `error` | `stopped with its own error` |
+| `wait` with `for` | `waited for task 1` |
+| `wait` | `waited for a task` |
+| `send`, `receive`, `receive_within` | `waited in send on channel #1` |
+| `select`, the name of an effect | `waited in select`, `waited in read_line` |
+
+A task listed as `not_started` had counted no step, so nothing comes before its count.
+
+The count in the message is exact, except for a `spawn`, where the message gives the
+most the task can have counted (`within the first 4096 steps of task 2`). A task that
+has counted its steps and still has a line left is a divergence too: the recorded task
+made that call within those steps.
+
+With all its steps counted, the task is where the recorded run stopped it:
+
+- A task listed in a call must come to that call (the same operation on the same
+  channel, the same effect). The call waits until the replay stops. Another call is a
+  divergence, with the message of a call the trace does not have.
+- A task listed as `running` must do what `at` says: ask for one more step (`step`; it
+  then waits until the replay stops), come to a call with no line left (`call`; the
+  call waits), or stop with a run-time error (`error`). Anything else is a divergence,
+  the end of the task right after its last counted step too. A step limit finds every
+  task in its own code at `step`: a run is over its limit when every task that holds
+  steps asks for more.
+- A task listed as `not_started` waits until the replay stops at whatever it does
+  first: a step, a call with no line left (a `print` or a `close` too), or a `spawn`.
+- A task that stopped by itself must stop the same way: the task with the state `error`,
+  the task that found no steps left (`by`, in a trace with `step_limit`), and a task in
+  a `wait` for a listed task that has not ended in the replay. A call, a `spawn`, and
+  the end of the task are divergences there: `replay diverged after 1 step of the
+  entry: the recorded task counted 1 step and then stopped with its own error, but the
+  program called file_read("/tmp/x")`. The task with the state `error` and the task in a `wait` get
+  up to 64 steps more, so that the message can name the call they make; after those
+  the divergence is that the program `counted more steps`.
+- A `wait` of a listed task may end in the replay: the task it waited for ended while
+  the recorded run stopped, and is not listed, or was in its own code and about to end.
+- A call of a task that the record does not list (it ended in the recorded run) with no
+  line left is a divergence.
+
+A replay of a run that stopped at its step limit runs with that limit at most, whatever
+`--max-steps` it is given, and with none. It ends with the recorded `error` and `frames`
+when it came to the recorded stop: every line of the trace is matched, every listed
+task came to its call and counted its steps, the replay counted as many steps in all as
+the recorded run, and the task that found no steps left is in the same functions. The
+output is the recorded output and the exit status the recorded one, on any number of
+threads. When the replay does not come there, it ends with a divergence:
+
+- `replay diverged: the recorded run stopped while task 1 waited in send on channel #1,
+  but in the replay it ended and did not come to that call`, and the same for a task
+  that did not count its steps (`stopped task 2 after 40 steps of its code`).
+- `replay diverged: the program counted more steps than the recorded run, which stopped
+  at its limit of 5000 steps`: a task needs steps that the recorded run did not have.
+- `replay diverged: the program counted 4990 steps to the place where the recorded run
+  stopped, and the recorded run counted 5000 steps`: a task that ended in both runs
+  counted fewer.
+- `replay diverged: the recorded run found no steps left in task 2, in t.spin, and the
+  program is in t.idle, called from t.spin after the same steps`.
+- `replay diverged: the program stopped with 2 recorded effect(s) unused: ` and the
+  error the replay stopped with.
+
+A replay with a `--max-steps` smaller than the recorded limit stops at its own limit
+with its own error, as any run.
+
+A replay does not find a change that comes after the place where the recorded run
+stopped a task. It does not find a change in a task's own code that keeps every call,
+every count, and every spawn, and only moves the task that found no steps left to
+another line of the same functions: the lines of the recorded frames are not compared,
+because they move with any change of the text.
+
+A run that stopped another way (a run-time error of `main`, a `main` that returned
+`Err`, every task waiting) stops the same way in the replay by itself. On more than one
+thread, a task that was in its own code when such a run stopped is held to its count as
+above.
+
+A trace without `stopped` and without `"returned":{"ok":true}` (a run ended from
+outside, which cannot write the line, and a trace from before the line or from before
+`returned` was kept) does not say which calls waited. Its replay takes every call that
+can wait and
+has no line left to have waited: a `send`, a `receive`, a `receive_within`, a `select`,
+a `sleep_ms`, a slow effect, and a call of the network wait until the replay stops. A
+call that cannot wait (a `print`, a `close`) is a divergence. So a changed program that
+makes a new call that can wait is not found by such a replay. In a trace with
+`"waiting":true` and no `stopped`, a slow effect with no line left is a divergence: a
+run in which every task waited had none in flight.
+
+When every task of such a replay waits in a call with no line left, the replay stops
+with a run-time error that lists what each task waits for (`task 1 waits to send`,
+`task 2 waits in `read_line``). When every listed task waits on the network, it is
+`the trace ended while tasks waited on the network`, as for a server stopped with
+Ctrl-C, or `the entry returned while tasks waited on the network` after `main`
+returned. Otherwise it is `the trace ended while tasks waited in calls that have no line
+in the trace`, or `the entry returned while tasks waited in calls that have no line in
+the trace` after `main` returned.
+
+With `--tasks 1`, a replay of a recording made with `--tasks 1` and the same
+`--max-steps` runs the tasks in the recorded order and stops at the recorded place, with
+or without `stopped`.
 
 ### Read a trace
 

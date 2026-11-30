@@ -129,6 +129,7 @@ fn replay_in(ws: &Workspace, name: &str, native: Native, entries: &[TraceEntry])
         entries: entries.to_vec(),
         returned: None,
         waiting: false,
+        stopped: None,
     };
     let mut out = Vec::new();
     let mut host = ReplayHost::new(&mut out, trace);

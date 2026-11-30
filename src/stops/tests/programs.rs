@@ -86,7 +86,7 @@ fn show(p: &mut Program, main_steps: Option<u64>, native: Native) -> Shown {
                 .collect(),
             omitted: 0,
             spawns: Vec::new(),
-            waiting: Vec::new(),
+            waiting: crate::vm::Waited::none(),
         };
         match e.results.as_ref().map(|r| &r.found) {
             Some(Found::Examples { failures, .. }) => {

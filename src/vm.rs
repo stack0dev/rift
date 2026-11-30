@@ -47,7 +47,60 @@ pub struct Trap {
     pub spawns: Vec<usize>,
     /// When every task waits and none can go on: each task that waits, by its id. Empty
     /// for every other error.
-    pub waiting: Vec<Waiting>,
+    pub waiting: Waited,
+}
+
+/// The tasks that waited when every task waited (`Trap::waiting`), which is read as a
+/// slice of them.
+///
+/// The error of a recorded run that a replay ends with (`Host::recorded_stop`) has no
+/// such tasks, and has in their place the frames as the trace has them (`Recorded`),
+/// which `report::trace` and `report::frame_lines` give in place of `Trap::frames`.
+/// They are here, and not in a field of their own, so that a `Trap` is as large as it
+/// was before a replay could end with a recorded error: with a field more, a ring of
+/// 100 tasks that pass a token ran 0.14% more instructions in a run that neither
+/// records nor replays (plan 113).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Waited {
+    Tasks(Vec<Waiting>),
+    Recorded(Box<crate::json::Json>),
+}
+
+const _: () = assert!(size_of::<Waited>() == size_of::<Vec<Waiting>>());
+
+impl Waited {
+    /// No task: what every error has but the two above.
+    pub const fn none() -> Waited {
+        Waited::Tasks(Vec::new())
+    }
+}
+
+impl From<Vec<Waiting>> for Waited {
+    fn from(tasks: Vec<Waiting>) -> Waited {
+        Waited::Tasks(tasks)
+    }
+}
+
+impl std::ops::Deref for Waited {
+    type Target = [Waiting];
+
+    fn deref(&self) -> &[Waiting] {
+        match self {
+            Waited::Tasks(tasks) => tasks,
+            Waited::Recorded(_) => &[],
+        }
+    }
+}
+
+impl Trap {
+    /// The frames of the error of a recorded run that a replay ended with, as the trace
+    /// has them.
+    pub fn recorded(&self) -> Option<&crate::json::Json> {
+        match &self.waiting {
+            Waited::Tasks(_) => None,
+            Waited::Recorded(frames) => Some(frames),
+        }
+    }
 }
 
 /// A task that waits when every task of the run waits: its id, what it waits for, and
@@ -75,6 +128,13 @@ pub enum Waits {
     /// A time, in the call it names (`sleep_ms`): in a replay of a run that stopped
     /// while the task waited there.
     Time(&'static str),
+    /// A slow effect, in the call it names (`host::SLOW`: `read_line`, `process_run`, a
+    /// call of the file system): in a replay of a run that stopped while the task
+    /// waited there.
+    Effect(&'static str),
+    /// Nothing: in a replay, the task ran past the place where the recorded run stopped
+    /// it (`tasks::Counted`), and waits for the replay to stop.
+    Past,
     /// The first of the arms of a `select` (plan 095).
     Select(SelectArms),
 }
@@ -87,6 +147,8 @@ impl Waits {
             Waits::Wait => "wait",
             Waits::Net(call) => call,
             Waits::Time(call) => call,
+            Waits::Effect(call) => call,
+            Waits::Past => "the recorded stop",
             Waits::Select(_) => "select",
         }
     }
@@ -2767,7 +2829,7 @@ pub(crate) fn shortened_trap(
         frames,
         omitted,
         spawns: spawns.into_iter().filter_map(kept).collect(),
-        waiting: Vec::new(),
+        waiting: Waited::none(),
     }
 }
 
@@ -3305,6 +3367,12 @@ fn run_all(
         run_alone(ws, entry, args, &run, limits)
     };
     stats.steps = run.counted();
+    // A host that records gets how the tasks stood when the run did not end well.
+    if !ended_well(ws, entry, &result)
+        && let Some(stop) = run.take_stop(result.is_err())
+    {
+        run.host(|h| h.stopped(stop));
+    }
     (result, stats, path)
 }
 
@@ -3333,18 +3401,13 @@ fn run_alone(
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
     let native = limits.native;
     let home = tasks::StackRun::home();
-    let serve_all = || serve(ws, native, run, true, 0);
+    let serve_all = || serve_run(ws, native, run, true, 0);
     let mut here = run.root_alone(&home, &serve_all);
     // A panic on this stack while other stack runs wait would end frames they borrow:
     // the run stops and its stack runs end first.
     let ran = catch_unwind(AssertUnwindSafe(|| {
-        let (mut result, stats, path) = match Machine::new(ws, entry, args, &mut here, limits) {
-            Ok(mut m) => {
-                m.finish = false;
-                let result = m.run();
-                run.entry_returned(ended_well(ws, entry, &result));
-                (result, stats_of(&m), m.error_path.take())
-            }
+        let (mut result, stats, path) = match run_entry(ws, entry, args, run, &mut here, limits) {
+            Ok(r) => r,
             Err(trap) => return (Err(trap), Stats::default(), None),
         };
         if let (Some(waited), Err(trap)) = (here.waited(), &result) {
@@ -3353,9 +3416,12 @@ fn run_alone(
         // The job the entry spawned last waits in the `Here`, which lives until after the
         // stack run that runs the queue ends (`hand_over`): it goes on the queue now.
         here.publish_next();
-        if !run.switched()
-            && let Err(trap) = run_queued_alone(ws, native, run, &mut here)
-        {
+        let queued = match run.switched() {
+            true => Ok(()),
+            false if run.counts() => run_queued_alone::<true>(ws, native, run, &mut here),
+            false => run_queued_alone::<false>(ws, native, run, &mut here),
+        };
+        if let Err(trap) = queued {
             result = Err(trap);
         }
         (result, stats, path)
@@ -3372,7 +3438,42 @@ fn run_alone(
     run.hand_over(&home);
     drop(here);
     drop(home);
-    (end_run(run, result, None), stats, path)
+    (end_run(ws, run, result, None), stats, path)
+}
+
+/// How a run of an entry ended: the result, what the machine counted, and the last `Err`
+/// of the entry's task.
+type EntryEnd = (Result<Value, Trap>, Stats, Option<ErrorPath>);
+
+/// Runs the entry's call in the task of `here` and tells the run how it ended
+/// (`Run::entry_returned`): the result, what the machine counted, and the last `Err` of
+/// the entry's task. `Err` when the call cannot start. In a run that counts each task's
+/// own steps the task runs with `tasks::Counted`, chosen here once.
+fn run_entry(
+    ws: &Workspace,
+    entry: SymbolId,
+    args: Vec<Value>,
+    run: &Run,
+    here: &mut Here,
+    limits: Limits,
+) -> Result<EntryEnd, Trap> {
+    let call = |fx: &mut dyn Effects| {
+        let mut m = Machine::new(ws, entry, args, fx, limits)?;
+        m.finish = false;
+        let result = m.run();
+        Ok((result, stats_of(&m), m.error_path.take()))
+    };
+    let r = match run.counts() {
+        false => call(here)?,
+        true => {
+            let mut counted = tasks::Counted::entry(here);
+            let r = call(&mut counted)?;
+            counted.entry_left(r.0.as_ref().err().map(|t| t.message.as_str()));
+            r
+        }
+    };
+    run.entry_returned(ended_well(ws, entry, &r.0));
+    Ok(r)
 }
 
 /// Keeps the task that waited when every task waited, `waited`, with `trap`, its call
@@ -3405,6 +3506,25 @@ fn add_waiting(run: &Run, waited: (tasks::TaskId, Waits), trap: Trap) {
 /// if any, replaces `result`, which is the entry's. The host finishes when the run ended
 /// normally.
 fn end_run(
+    ws: &Workspace,
+    run: &Run,
+    result: Result<Value, Trap>,
+    lost: Option<Box<dyn std::any::Any + Send>>,
+) -> Result<Value, Trap> {
+    let mut result = end_of(ws, run, result, lost);
+    // A replay that follows a stop and stopped with lines of its trace not matched.
+    if !run.over()
+        && let Err(t) = &mut result
+        && let Some(diverged) = run.host(|h| h.lines_unused())
+    {
+        t.message = format!("{diverged}: {}", t.message);
+    }
+    result
+}
+
+/// `end_run`, but for the lines of a trace that a replay did not match.
+fn end_of(
+    ws: &Workspace,
     run: &Run,
     mut result: Result<Value, Trap>,
     lost: Option<Box<dyn std::any::Any + Send>>,
@@ -3420,13 +3540,73 @@ fn end_run(
     if run.audits() {
         end_audit(run, result.as_ref().err().into_iter().chain(&trap));
     }
-    for (ended, message) in [
-        (run.stranded(), tasks::STRANDED),
-        (run.trace_ended(), tasks::TRACE_ENDED),
+    // A replay that came to the place where the recorded run stopped at its step limit
+    // ends with the recorded error, wherever its own tasks were then. Its own step
+    // limit, when it came first, stands.
+    let mut stopped = Vec::new();
+    let mut frames_of = |task: &tasks::TaskId| {
+        stopped = run.take_waiting();
+        let at = stopped.iter().find(|w| w.task == *task)?;
+        Some(crate::report::trace(ws, &at.trap))
+    };
+    if !run.over()
+        && let Some(recorded) = run.host(|h| h.recorded_stop(run.counted(), &mut frames_of))
+    {
+        run.take_waiting();
+        return Err(match recorded {
+            Ok(recorded) => Trap {
+                omitted: recorded.frames_omitted,
+                waiting: Waited::Recorded(Box::new(recorded.frames)),
+                ..no_frames(recorded.message)
+            },
+            Err(diverged) => no_frames(diverged),
+        });
+    }
+    // A task that the record of the stop lists did not come to its place and ended, or
+    // waits for good elsewhere: the program no longer does what the recorded run did.
+    if !run.over()
+        && let Some((task, place)) = run.host(|h| h.missed())
+    {
+        let waiting = run.take_waiting();
+        let who = match task.is_root() {
+            true => "the entry".to_string(),
+            false => format!("task {task}"),
+        };
+        let did = match waiting.iter().find(|w| w.task == task) {
+            Some(w) if matches!(w.waits, Waits::Past) => {
+                "counted the steps of the recorded task first".to_string()
+            }
+            Some(w) => format!("waits in {}", w.waits.name()),
+            None => "ended".to_string(),
+        };
+        return Err(no_frames(match place {
+            crate::host::Missed::Call(call) => format!(
+                "replay diverged: the recorded run stopped while {who} waited in {call}, but \
+                 in the replay it {did} and did not come to that call"
+            ),
+            crate::host::Missed::Steps(steps) => format!(
+                "replay diverged: the recorded run stopped {who} after {steps} steps of its \
+                 code, but in the replay it {did} and did not count that many"
+            ),
+        }));
+    }
+    for (ended, on_the_network, in_calls) in [
+        (run.stranded(), tasks::STRANDED, tasks::STRANDED_IN_CALLS),
+        (
+            run.trace_ended(),
+            tasks::TRACE_ENDED,
+            tasks::TRACE_ENDED_IN_CALLS,
+        ),
     ] {
         if ended {
+            let waiting = run.take_waiting();
+            // In a replay the tasks may wait in other calls that have no line left.
+            let message = match waiting.iter().all(|w| matches!(w.waits, Waits::Net(_))) {
+                true => on_the_network,
+                false => in_calls,
+            };
             return Err(Trap {
-                waiting: run.take_waiting(),
+                waiting: waiting.into(),
                 ..no_frames(message.into())
             });
         }
@@ -3436,7 +3616,7 @@ fn end_run(
         return Err(match run.host(|h| h.every_task_waits()) {
             Some(diverged) => no_frames(diverged),
             None => Trap {
-                waiting,
+                waiting: waiting.into(),
                 ..no_frames(tasks::EVERY_TASK_WAITS.into())
             },
         });
@@ -3451,11 +3631,22 @@ fn end_run(
     {
         result = Err(no_frames(message));
     }
+    // A call that diverged from the trace is the run's error, also when another task
+    // stopped the run first because it found the host ended.
+    if let Some(message) = run.host(|h| h.diverged_at_a_call())
+        && result.as_ref().err().is_none_or(|t| t.message != message)
+    {
+        result = Err(no_frames(message));
+    }
     if run.over()
-        && run.started()
         && let Err(t) = &mut result
     {
-        t.message.push_str(STEPS_ON_THREADS);
+        // A replay that needs more steps than its recorded run counted to its limit.
+        match run.host(|h| h.out_of_steps()) {
+            Some(message) => t.message = message,
+            None if run.started() => t.message.push_str(STEPS_ON_THREADS),
+            None => {}
+        }
     }
     result
 }
@@ -3476,8 +3667,9 @@ fn end_audit<'t>(run: &Run, traps: impl Iterator<Item = &'t Trap>) {
 /// Runs the jobs on the queue of `here`, the one `Here` of a run on one thread, the oldest
 /// first, until none is left or a task waited (`Run::switched`): from then on the stack
 /// run that runs the queue runs the rest (`Run::hand_over`). `Err` with the error of the
-/// job that made the run stop; the jobs left on the queue are dropped with `here`.
-fn run_queued_alone(
+/// job that made the run stop; the jobs left on the queue are dropped with `here`. With
+/// `COUNTS` the run counts each task's own steps (`Run::counts`).
+fn run_queued_alone<const COUNTS: bool>(
     ws: &Workspace,
     native: Native,
     run: &Run,
@@ -3491,7 +3683,16 @@ fn run_queued_alone(
             continue;
         };
         let task = run.finishes(task);
-        match run_job(ws, native, here, job) {
+        let ran = match COUNTS {
+            false => run_job(ws, native, here, job),
+            true => {
+                let mut counted = tasks::Counted::new(here);
+                let ran = run_job(ws, native, &mut counted, job);
+                counted.ran(&task, &ran);
+                ran
+            }
+        };
+        match ran {
             Ran::Done(v) => here.finished(&task, Outcome::Done(v)),
             Ran::Failed(trap) => here.finished(&task, Outcome::Failed(Box::new(trap))),
             Ran::Stopped(trap) => match here.waited() {
@@ -3539,7 +3740,7 @@ fn run_on_threads(
                 let thread = std::thread::Builder::new()
                     .name("rift-task".into())
                     .stack_size(POOL_STACK)
-                    .spawn_scoped(scope, move || serve(ws, native, run, false, me));
+                    .spawn_scoped(scope, move || serve_run(ws, native, run, false, me));
                 match thread {
                     Ok(t) => threads
                         .lock()
@@ -3555,15 +3756,10 @@ fn run_on_threads(
             let r = catch_unwind(AssertUnwindSafe(|| {
                 let mut here = run.root_with(Some(&start));
                 here.on_stack_run(leave);
-                let mut m = match Machine::new(ws, entry, args, &mut here, limits) {
-                    Ok(m) => m,
+                let r = match run_entry(ws, entry, args, run, &mut here, limits) {
+                    Ok(r) => r,
                     Err(trap) => return (Err(trap), Stats::default(), None),
                 };
-                m.finish = false;
-                let result = m.run();
-                run.entry_returned(ended_well(ws, entry, &result));
-                let r = (result, stats_of(&m), m.error_path.take());
-                drop(m);
                 if let (Some(waited), Err(trap)) = (here.waited(), &r.0) {
                     add_waiting(run, waited, trap.clone());
                 }
@@ -3590,7 +3786,7 @@ fn run_on_threads(
             } else {
                 entry_task(None);
             }
-            serve(ws, native, run, true, 0);
+            serve_run(ws, native, run, true, 0);
         }
         let root = (root.into_inner().unwrap_or_else(PoisonError::into_inner))
             .expect("the entry's task ended before every stack run did");
@@ -3609,21 +3805,34 @@ fn run_on_threads(
         Ok(r) => r,
         Err(payload) => resume_unwind(payload),
     };
-    (end_run(run, result, lost), stats, path)
+    (end_run(ws, run, result, lost), stats, path)
 }
 
 /// Runs the work this thread, thread `me` of the pool, takes from the queues
 /// (`Run::next_work`): jobs, each on a stack run of its own when the run has them
 /// (`Run::stack_runs`), and the stack runs that a finished task, a channel operation, or
 /// a stop woke. Until the pool closes, or, with `until_done` (the thread that called the
-/// run, thread 0), until no work and no stack run is left.
-fn serve(ws: &Workspace, native: Native, run: &Run, until_done: bool, me: usize) {
+/// run, thread 0), until no work and no stack run is left. With `COUNTS` the run counts
+/// each task's own steps (`Run::counts`).
+///
+/// Not inlined: the two forms would become one function in `serve_run`, and the loop of
+/// the form that does not count would no longer be the code it was before a run could
+/// count (the ring of the channels benchmark ran 0.15% more instructions).
+#[inline(never)]
+fn serve<const COUNTS: bool>(
+    ws: &Workspace,
+    native: Native,
+    run: &Run,
+    until_done: bool,
+    me: usize,
+) {
     let _abort = abort_on_panic();
     let mut next = run.next_work(me, until_done);
     while let Some(work) = next {
         match work {
             Work::Job(task) if run.stack_runs() => {
-                let body = Box::new(move |leave| run_queued(ws, native, run, task, leave));
+                let body =
+                    Box::new(move |leave| run_queued::<COUNTS>(ws, native, run, task, leave));
                 // SAFETY: the body borrows `ws` and `run`, which the caller of
                 // `run_on_threads` holds until it returns; it returns after this loop
                 // ended on its thread with `until_done`, which is when no stack run is
@@ -3631,10 +3840,18 @@ fn serve(ws: &Workspace, native: Native, run: &Run, until_done: bool, me: usize)
                 // sooner.
                 unsafe { run.start(body, me) };
             }
-            Work::Job(task) => run_queued(ws, native, run, task, None),
+            Work::Job(task) => run_queued::<COUNTS>(ws, native, run, task, None),
             Work::Resume(stack_run) => run.resume(stack_run, me),
         }
         next = run.end_and_next_work(me, until_done);
+    }
+}
+
+/// `serve` for `run`, which says once whether it counts each task's own steps.
+fn serve_run(ws: &Workspace, native: Native, run: &Run, until_done: bool, me: usize) {
+    match run.counts() {
+        true => serve::<true>(ws, native, run, until_done, me),
+        false => serve::<false>(ws, native, run, until_done, me),
     }
 }
 
@@ -3658,8 +3875,15 @@ fn abort_on_panic() -> impl Drop {
 /// Runs the job of `task`, which a thread took from the queue, unless a `wait` took it
 /// first, and sets the task's outcome, on the stack run `leave`, or on this thread's stack
 /// with `None`. When the run is over, keeps the error for the run if this task made it
-/// stop (`Run::set_trap`); a panic is kept for the run's caller.
-fn run_queued(ws: &Workspace, native: Native, run: &Run, task: Task, leave: Option<Leave>) {
+/// stop (`Run::set_trap`); a panic is kept for the run's caller. With `COUNTS` the run
+/// counts each task's own steps (`Run::counts`).
+fn run_queued<const COUNTS: bool>(
+    ws: &Workspace,
+    native: Native,
+    run: &Run,
+    task: Task,
+    leave: Option<Leave>,
+) {
     let Some(job) = task.take_job() else {
         return;
     };
@@ -3668,7 +3892,15 @@ fn run_queued(ws: &Workspace, native: Native, run: &Run, task: Task, leave: Opti
     let mut here = run.job_here();
     here.on_stack_run(leave);
     let token = here.token();
-    let ran = catch_unwind(AssertUnwindSafe(|| run_job(ws, native, &mut here, job)));
+    let ran = catch_unwind(AssertUnwindSafe(|| match COUNTS {
+        false => run_job(ws, native, &mut here, job),
+        true => {
+            let mut counted = tasks::Counted::new(&mut here);
+            let ran = run_job(ws, native, &mut counted, job);
+            counted.ran(&task, &ran);
+            ran
+        }
+    }));
     let waited = here.waited();
     drop(here);
     // The thread the stack run is on now, which may not be the one it started on.
@@ -3827,9 +4059,21 @@ struct InlineJob {
 /// (`Machine::start_job`): one `JobReturned`, which finds the result on top.
 fn job_return() -> &'static Chunk {
     static JOB_RETURN: OnceLock<Chunk> = OnceLock::new();
-    JOB_RETURN.get_or_init(|| Chunk {
+    JOB_RETURN.get_or_init(|| return_chunk(Op::JobReturned))
+}
+
+/// `job_return` for a job of a run that counts each task's own steps
+/// (`Machine::start_counted_job`): one `CountedJobReturned`.
+fn counted_job_return() -> &'static Chunk {
+    static JOB_RETURN: OnceLock<Chunk> = OnceLock::new();
+    JOB_RETURN.get_or_init(|| return_chunk(Op::CountedJobReturned))
+}
+
+/// A chunk of the one instruction `op`, which a job's call returns into.
+fn return_chunk(op: Op) -> Chunk {
+    Chunk {
         symbol: 0,
-        code: vec![Op::JobReturned],
+        code: vec![op],
         spans: vec![Span::default()],
         consts: Vec::new(),
         messages: Vec::new(),
@@ -3844,7 +4088,7 @@ fn job_return() -> &'static Chunk {
             before: [1].into(),
             max: 1,
         },
-    })
+    }
 }
 
 /// A run-time error of the bytecode interpreter, before its call stack is known: its
@@ -3906,7 +4150,7 @@ fn no_frames(message: String) -> Trap {
         frames: Vec::new(),
         omitted: 0,
         spawns: Vec::new(),
-        waiting: Vec::new(),
+        waiting: Waited::none(),
     }
 }
 
@@ -4295,6 +4539,14 @@ impl<'w, 'h> Machine<'w, 'h> {
                     pc = self.cur.pc;
                     code = &self.cur.chunk.code;
                 }
+                // `counted_job_return`'s: the job leaves with no steps it did not count.
+                Op::CountedJobReturned => {
+                    self.cur.pc = pc;
+                    self.give_back_steps();
+                    self.job_returned();
+                    pc = self.cur.pc;
+                    code = &self.cur.chunk.code;
+                }
                 Op::Wait => {
                     self.cur.pc = pc;
                     check!(self.count_step());
@@ -4347,6 +4599,17 @@ impl<'w, 'h> Machine<'w, 'h> {
     fn fail(&mut self, message: String, inner: Option<Box<Trap>>) -> Trap {
         let (mut message, mut inner) = (message, inner);
         let mut ended = None;
+        // In a run that counts each task's own steps (`tasks::Counted`), a job that a
+        // `wait` runs here leaves with no steps it did not count, so that the count is
+        // the task's (the frames below it hold none: a job starts there after its
+        // waiter gave back its steps), and the run is asked whether it is over before
+        // the job leaves, as `run_job` asks. Any other run does here what it did before
+        // a run could count. Such a job returns into `counted_job_return`.
+        let counted = (self.jobs.last())
+            .is_some_and(|j| std::ptr::eq(self.frames[j.frames - 1].chunk, counted_job_return()));
+        if counted {
+            self.give_back_steps();
+        }
         while let Some(j) = self.jobs.pop() {
             let frames = &self.frames[j.frames..];
             let failed = trap(message, inner.as_deref(), &self.cur, frames);
@@ -4357,6 +4620,9 @@ impl<'w, 'h> Machine<'w, 'h> {
             self.cur = self.frames.pop().expect("the frame that waits");
             self.base = j.base;
             self.error_path = j.error_path;
+            if counted {
+                ended.get_or_insert_with(|| self.host.ended());
+            }
             self.host.leave_job();
             if !*ended.get_or_insert_with(|| self.host.ended()) {
                 let outcome = Outcome::Failed(Box::new(failed.clone()));
@@ -4408,16 +4674,34 @@ impl<'w, 'h> Machine<'w, 'h> {
             unreachable!("the task is on top");
         };
         let task = Task::clone(&task);
-        if let Some(job) = self.host.take_job(&task) {
-            self.start_job(task, job);
-            return Ok(());
+        match self.host.take_job(&task) {
+            Some(job) => {
+                self.start_job(task, job);
+                Ok(())
+            }
+            None => self.wait_running(task),
         }
+    }
+
+    /// `wait_pending` for a task whose job the effects did not give: the task runs on
+    /// another thread, or the run counts each task's own steps. In a function of its own
+    /// so that `wait_pending`, which runs for every `wait` that starts a job here, keeps
+    /// the registers and the frame it had before a run could count: with this code in
+    /// it, each such `wait` ran 7 instructions more.
+    #[cold]
+    #[inline(never)]
+    fn wait_running(&mut self, task: Task) -> Result<(), Failure> {
         self.give_back_steps();
         if let Err(message) = self.host.wait_running(&task) {
-            return Err(Failure {
-                message,
-                inner: None,
-            });
+            // A run that counts each task's own steps gives the job to run here.
+            let Some(job) = self.host.nested_job() else {
+                return Err(Failure {
+                    message,
+                    inner: None,
+                });
+            };
+            self.start_counted_job(task, job);
+            return Ok(());
         }
         match self.wait() {
             Ok(pending) => {
@@ -4436,6 +4720,21 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// into, then the callee's, with the job's arguments as its first locals. The call
     /// counts its depth from the job's, and has a last `Err` of its own.
     fn start_job(&mut self, task: Task, job: Job) {
+        self.start_job_into(task, job, job_return())
+    }
+
+    /// `start_job` in a run that counts each task's own steps (`tasks::Counted`), for
+    /// the job `Effects::nested_job` gave: this task gave back its steps, and the job
+    /// gives back its own before it leaves (`Op::CountedJobReturned`, `fail`).
+    #[cold]
+    #[inline(never)]
+    fn start_counted_job(&mut self, task: Task, job: Job) {
+        self.start_job_into(task, job, counted_job_return())
+    }
+
+    /// `start_job`, with `back` as the code the call returns into.
+    #[inline(always)]
+    fn start_job_into(&mut self, task: Task, job: Job, back: &'static Chunk) {
         let Job {
             func,
             args,
@@ -4448,7 +4747,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             chunk_of(&mut self.chunks, self.ws, func).expect("a spawned function has a body");
         let at = self.cur.top;
         let back = Frame {
-            chunk: job_return(),
+            chunk: back,
             pc: 0,
             base: at,
             top: at,
@@ -4477,7 +4776,10 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// the task.
     #[inline(never)]
     fn job_returned(&mut self) {
-        debug_assert!(std::ptr::eq(self.cur.chunk, job_return()));
+        debug_assert!(
+            std::ptr::eq(self.cur.chunk, job_return())
+                || std::ptr::eq(self.cur.chunk, counted_job_return())
+        );
         {
             let result = self.pop();
             let j = self.jobs.pop().expect("a job runs here");
@@ -5436,6 +5738,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             | Op::CallValue(_)
             | Op::Spawn { .. }
             | Op::JobReturned
+            | Op::CountedJobReturned
             | Op::Wait
             | Op::Channel(_)
             | Op::Select(_)
@@ -5630,6 +5933,188 @@ mod tests {
             ("typed", Native::Typed),
         ] {
             assert_eq!(Native::from_value(Some(OsStr::new(name))), mode);
+        }
+    }
+
+    /// What a machine asked of its effects, for the calls `Watched` keeps.
+    #[derive(Debug, PartialEq)]
+    enum Asked {
+        GiveBack(u64),
+        Ended,
+        EnterJob,
+        LeaveJob,
+    }
+
+    /// The effects of a task, which keep when the machine gave back steps, asked whether
+    /// the run is over, and entered and left a job.
+    struct Watched<'a, 'r, 'h> {
+        here: &'a mut tasks::Here<'r, 'h>,
+        asked: std::cell::RefCell<Vec<Asked>>,
+    }
+
+    impl Effects for Watched<'_, '_, '_> {
+        fn effect(
+            &mut self,
+            name: &str,
+            args: &[Value],
+            unused: &mut dyn FnMut() -> u64,
+        ) -> Result<Value, String> {
+            self.here.effect(name, args, unused)
+        }
+
+        fn ended(&self) -> bool {
+            self.asked.borrow_mut().push(Asked::Ended);
+            self.here.ended()
+        }
+
+        fn finish(&mut self) -> Result<(), String> {
+            self.here.finish()
+        }
+
+        fn take_steps(&mut self) -> Result<u64, String> {
+            self.here.take_steps()
+        }
+
+        fn give_back(&mut self, steps: u64) {
+            self.asked.get_mut().push(Asked::GiveBack(steps));
+            self.here.give_back(steps)
+        }
+
+        fn spawn_job(
+            &mut self,
+            func: SymbolId,
+            args: Vec<Value>,
+            depth: usize,
+            spawn: (SymbolId, Span),
+            code: Option<tasks::JobCode>,
+        ) -> Task {
+            self.here.spawn_job(func, args, depth, spawn, code)
+        }
+
+        fn enter_job(&mut self, id: tasks::JobId) {
+            self.asked.get_mut().push(Asked::EnterJob);
+            self.here.enter_job(id)
+        }
+
+        fn leave_job(&mut self) {
+            self.asked.get_mut().push(Asked::LeaveJob);
+            self.here.leave_job()
+        }
+
+        fn take_job(&mut self, task: &Task) -> Option<tasks::Job> {
+            self.here.take_job(task)
+        }
+
+        fn wait_running(&mut self, task: &Task) -> Result<(), String> {
+            self.here.wait_running(task)
+        }
+
+        fn finished(&mut self, task: &Task, outcome: crate::value::Outcome) {
+            self.here.finished(task, outcome)
+        }
+
+        fn make_channel(&mut self, capacity: i64) -> Result<crate::channel::Channel, String> {
+            self.here.make_channel(capacity)
+        }
+
+        fn channel(&mut self, c: &crate::channel::Channel, op: crate::channel::Op) -> tasks::Tried {
+            self.here.channel(c, op)
+        }
+
+        fn channel_wait(
+            &mut self,
+            c: &crate::channel::Channel,
+            pending: tasks::Pending,
+        ) -> Result<Option<Value>, String> {
+            self.here.channel_wait(c, pending)
+        }
+
+        fn select(
+            &mut self,
+            arms: &mut [tasks::SelectArm<'_>],
+            last: tasks::Last,
+            at: (SymbolId, &[Span]),
+            unused: &mut dyn FnMut() -> u64,
+        ) -> Result<tasks::Chosen, String> {
+            self.here.select(arms, last, at, unused)
+        }
+    }
+
+    #[test]
+    fn a_run_that_does_not_count_gives_back_no_steps_and_does_not_ask_whether_it_is_over_before_a_job_leaves()
+     {
+        // The entry waits for a task that returns, then for a task that waits for a task
+        // that divides by zero. On one thread each `wait` runs the job in the waiter's
+        // machine, so the error stops a job inside a `wait` two deep. A run that counts
+        // each task's own steps (`tasks::Counted`) gives back the steps of a job before
+        // the job leaves, at its return and at its error, and asks there whether the run
+        // is over. A run that does not count must do neither: it asks once, after the
+        // first job has left, as it did before a run could count.
+        let src = "module t\n\n\
+                   function fine(k: I64) -> I64 {\n  return k + 1\n}\n\n\
+                   function inner(k: I64) -> I64 {\n  return 10 / k\n}\n\n\
+                   function outer(k: I64) -> I64 {\n  return wait<I64>(spawn inner(k)) + 1\n}\n\n\
+                   function main() -> I64 {\n  var a = wait<I64>(spawn fine(1))\n  \
+                   return a + wait<I64>(spawn outer(0))\n}\n";
+        let ws = Workspace::build(vec![("t.rift".to_string(), src.to_string())], 1).0;
+        let entry = ws.lookup("t", "main").expect("the program defines t.main");
+        for native in [Native::Off, Native::Tir] {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let limits = Limits {
+                max_steps: None,
+                native,
+                tasks: 1,
+            };
+            let run = Run::new(&mut host, limits.max_steps, 1);
+            let mut here = run.root();
+            let mut watched = Watched {
+                here: &mut here,
+                asked: Default::default(),
+            };
+            let mut m = Machine::new(&ws, entry, Vec::new(), &mut watched, limits).unwrap();
+            m.finish = false;
+            let failed = m.run().expect_err("the division by zero stops the run");
+            assert!(
+                failed.message.contains("division by zero"),
+                "{native:?}: {failed:?}"
+            );
+            drop(m);
+            let asked = watched.asked.into_inner();
+            let jobs = |a: &Asked| matches!(a, Asked::EnterJob | Asked::LeaveJob);
+            let entered_and_left: Vec<&Asked> = asked.iter().filter(|a| jobs(a)).collect();
+            assert_eq!(
+                entered_and_left,
+                [
+                    &Asked::EnterJob,
+                    &Asked::LeaveJob,
+                    &Asked::EnterJob,
+                    &Asked::EnterJob,
+                    &Asked::LeaveJob,
+                    &Asked::LeaveJob
+                ],
+                "{native:?}: {asked:?}"
+            );
+            // Up to the last job's leaving, no steps go back, at a return or at an error.
+            let last_left = asked.iter().rposition(|a| *a == Asked::LeaveJob).unwrap();
+            assert!(
+                !asked[..last_left]
+                    .iter()
+                    .any(|a| matches!(a, Asked::GiveBack(_))),
+                "{native:?}: {asked:?}"
+            );
+            // The error is in the third job. The machine asks whether the run is over
+            // only after that job left, and once for the two jobs the error stops.
+            let third = asked.iter().rposition(|a| *a == Asked::EnterJob).unwrap();
+            let after_the_error: Vec<&Asked> = asked[third + 1..]
+                .iter()
+                .filter(|a| !matches!(a, Asked::GiveBack(_)))
+                .collect();
+            assert_eq!(
+                after_the_error,
+                [&Asked::LeaveJob, &Asked::Ended, &Asked::LeaveJob],
+                "{native:?}: {asked:?}"
+            );
         }
     }
 

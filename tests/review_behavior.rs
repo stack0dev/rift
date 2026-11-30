@@ -31,6 +31,7 @@ fn record(src: &str) -> Trace {
     vm::run(&ws, entry(&ws), Vec::new(), &mut host, Limits::default()).unwrap();
     Trace {
         waiting: false,
+        stopped: None,
         returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),
@@ -220,6 +221,7 @@ fn a_recorded_effect_error_that_repeats_is_the_same() {
     assert!(vm::run(&ws, entry(&ws), Vec::new(), &mut host, Limits::default()).is_err());
     let trace = Trace {
         waiting: false,
+        stopped: None,
         returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),
@@ -579,6 +581,7 @@ fn two_file_trace(util: &str) -> (String, String) {
     vm::run(&ws, entry(&ws), Vec::new(), &mut host, Limits::default()).unwrap();
     let trace = Trace {
         waiting: false,
+        stopped: None,
         returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),
@@ -745,4 +748,111 @@ fn a_stale_trace_is_replayed_only_with_include_stale() {
     let run = only_run(field(&result, "behavior"));
     assert_eq!(field(run, "stale"), &Json::Bool(true));
     assert_eq!(text(run, "outcome"), "different");
+}
+
+/// A `main` that prints, and then stops with a run-time error or waits for ever.
+const STOPS: &str = "module t\n\nfunction before() -> I64\neffects { io }\n{\n  return 1\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  print(\"a\")\n  const n = before()\n  var xs: List<I64> = []\n  print(text_of_int(xs[3 + n]))\n}\n";
+const WAITS: &str = "module t\n\nfunction before() -> I64\neffects { io }\n{\n  return 1\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  print(\"a\")\n  const n = before()\n  const c = channel<I64>(1)\n  const got = receive<I64>(c)\n  print(text_of_int(n))\n}\n";
+
+/// A `rift_edit` that makes `before` call `call` first, as a dry run with `behavior`.
+fn calls_first(p: &Project, call: &str) -> String {
+    let text = format!("function before() -> I64\neffects {{ io }}\n{{\n  {call}\n  return 1\n}}");
+    let change = Json::Object(vec![
+        ("op".into(), Json::Str("replace".into())),
+        ("symbol".into(), Json::Str("t.before".into())),
+        ("text".into(), Json::Str(text)),
+        (
+            "expected_revision".into(),
+            Json::Num(p.revision("t.before").unwrap().to_string()),
+        ),
+    ]);
+    Json::Object(vec![
+        ("changes".into(), Json::Array(vec![change])),
+        ("dry_run".into(), Json::Bool(true)),
+        ("behavior".into(), Json::Bool(true)),
+    ])
+    .to_string()
+}
+
+#[test]
+fn a_call_that_a_trace_of_a_run_that_stopped_has_no_line_for_is_different_with_its_place() {
+    // A recorded run that stopped with an error, and one in which every task waited: a
+    // changed program that makes a call the trace has no line for is `different`, with
+    // the place and the call, and not an `error` of a replay that waits (plan 110).
+    let calls = [
+        ("print(\"new\")", "print(\"new\")"),
+        ("const line = read_line()", "read_line()"),
+        ("close<I64>(channel<I64>(1))", "close on channel #1"),
+        ("send<I64>(channel<I64>(1), 1)", "send on channel #1"),
+    ];
+    // `main` of `STOPS` has counted its steps where `before` makes the new call: the
+    // record says that its own error stopped it there. `main` of `WAITS` has counted
+    // fewer than it had when it waited in its `receive`.
+    for (src, recorded) in [
+        (STOPS, Json::Str("its own error".into())),
+        (WAITS, Json::Null),
+    ] {
+        let dir = project_dir(src);
+        let mut p = Project::load(&dir, 1).unwrap();
+        let ran = tool(&mut p, "rift_run", r#"{"record":true}"#);
+        assert_eq!(field(&ran, "ok"), &Json::Bool(false), "{ran}");
+        // The trace says how the run stopped.
+        let trace = fs::read_to_string(dir.join(text(&ran, "trace_file"))).unwrap();
+        assert!(
+            trace.lines().last().unwrap().starts_with("{\"stopped\""),
+            "{trace}"
+        );
+        for (call, called) in calls {
+            let edit = calls_first(&p, call);
+            let result = tool(&mut p, "rift_edit", &edit);
+            let run = only_run(field(&result, "behavior"));
+            assert_eq!(text(run, "outcome"), "different", "{call}: {run}");
+            assert_eq!(number(run, "at"), 2, "{call}: {run}");
+            assert_eq!(field(run, "recorded"), &recorded, "{call}: {run}");
+            assert_eq!(text(run, "called"), called, "{call}: {run}");
+        }
+    }
+}
+
+/// A `main` that prints and then works until the step limit.
+const WORKS: &str = "module t\n\nfunction unused() -> I64\n{\n  return 1\n}\n\nfunction spin(n: I64) -> I64\n{\n  var i = 0\n  while i < n {\n    i = i + 1\n  }\n  return i\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  print(\"a\")\n  print(text_of_int(spin(100000000)))\n}\n";
+
+#[test]
+fn the_error_of_a_replay_that_ends_with_the_recorded_error_has_the_recorded_frames() {
+    let dir = project_dir(WORKS);
+    let mut p = Project::load(&dir, 1).unwrap();
+    let ran = tool(&mut p, "rift_run", r#"{"record":true,"max_steps":5000}"#);
+    assert_eq!(field(&ran, "ok"), &Json::Bool(false), "{ran}");
+    // A change in a function the run never calls: the replay ends as the recorded run
+    // did, with the recorded error, whose frames the trace holds.
+    let change = Json::Object(vec![
+        ("op".into(), Json::Str("replace".into())),
+        ("symbol".into(), Json::Str("t.unused".into())),
+        (
+            "text".into(),
+            Json::Str("function unused() -> I64\n{\n  return 2\n}".into()),
+        ),
+        (
+            "expected_revision".into(),
+            Json::Num(p.revision("t.unused").unwrap().to_string()),
+        ),
+    ]);
+    let edit = Json::Object(vec![
+        ("changes".into(), Json::Array(vec![change])),
+        ("dry_run".into(), Json::Bool(true)),
+        ("behavior".into(), Json::Bool(true)),
+    ]);
+    let result = tool(&mut p, "rift_edit", &edit.to_string());
+    let run = only_run(field(&result, "behavior"));
+    assert_eq!(text(run, "outcome"), "error", "{run}");
+    assert_eq!(
+        text(run, "error"),
+        "the program ran more than 5000 steps",
+        "{run}"
+    );
+    let Json::Array(frames) = field(run, "trace_frames") else {
+        panic!("{run}")
+    };
+    assert_eq!(text(&frames[0], "function"), "t.spin", "{run}");
+    assert_eq!(text(&frames[1], "function"), "t.main", "{run}");
 }

@@ -910,6 +910,7 @@ fn record(ws: &Workspace, mode: Native, tasks: usize) -> (Vec<u8>, String, u64) 
         entries: host.recorded.take().unwrap(),
         returned: Some(rift::host::Returned::Ok),
         waiting: false,
+        stopped: None,
     };
     drop(host);
     (out, write_trace(&trace), stats.steps)
@@ -1800,6 +1801,93 @@ effects { io }
                 ["main returns", "the last task ran"],
                 "{mode:?} on {tasks}"
             );
+        }
+    }
+}
+
+/// A task that sends a list of 200 numbers twice on a channel of capacity 1 that nobody
+/// receives from, and a task that works until the step limit.
+const HELD: &str = "function sender(c: Channel<List<I64>>) -> I64 {
+  var xs: List<I64> = []
+  var i = 0
+  while i < 200 {
+    xs = list_push<I64>(xs, i)
+    i = i + 1
+  }
+  send<List<I64>>(c, xs)
+  send<List<I64>>(c, xs)
+  return list_length<I64>(xs)
+}
+
+function spin(n: I64) -> I64 {
+  var i = 0
+  while i < n {
+    i = i + 1
+  }
+  return i
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<List<I64>>(1)
+  const w = spawn spin(1000000)
+  const s = spawn sender(c)
+  print(text_of_int(wait<I64>(s) + wait<I64>(w)))
+}
+";
+
+#[test]
+fn a_send_that_waits_for_the_end_of_a_replay_frees_the_value_it_holds() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(HELD))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        // The run stops at its step limit while the second send waits with the list.
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, true);
+        let r = vm::run(
+            &ws,
+            main,
+            Vec::new(),
+            &mut host,
+            limits(mode, Some(5000), 1),
+        );
+        let trap = r.expect_err("the run stops at its step limit");
+        let entries = host.recorded.take().unwrap();
+        let stopped = rift::report::stopped(&ws, Some(&trap), host.stop.take(), &entries);
+        let listed = stopped.as_ref().expect("the run did not end well");
+        let sender = (listed.stop.tasks.iter()).find(|t| t.state == "send");
+        assert!(sender.is_some(), "{mode:?}: {listed:?}");
+        drop(host);
+        let with = |stopped| {
+            write_trace(&Trace {
+                entry: "t.main".into(),
+                program: "p".into(),
+                entries: entries.clone(),
+                returned: None,
+                waiting: false,
+                stopped,
+            })
+        };
+        // With the record of the stop, and as a trace that does not have it.
+        for trace in [with(stopped.clone()), with(None)] {
+            for tasks in TASKS {
+                let replay = || {
+                    let mut out = Vec::new();
+                    let mut host = ReplayHost::new(&mut out, read_trace(&trace).unwrap());
+                    let limits = limits(mode, Some(5000), tasks);
+                    let r = vm::run(&ws, main, Vec::new(), &mut host, limits);
+                    let said = r.expect_err("the replay stops").message;
+                    assert!(said.contains("more than 5000 steps"), "{mode:?}: {said}");
+                    assert!(host.divergence.is_none(), "{mode:?} on {tasks}");
+                };
+                no_growth(
+                    replay,
+                    &format!("{mode:?} on {tasks}: a replay with a send that waits"),
+                );
+                every_stack_unmapped(&format!("{mode:?} on {tasks}"));
+            }
         }
     }
 }

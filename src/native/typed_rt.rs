@@ -908,7 +908,7 @@ fn wait_then_outcome(cx: &mut Context, site: u64, t: &Task, out: SlotPtr) -> u64
 fn wait_pending(cx: &mut Context, t: &Task) -> Result<(), Stopped> {
     match cx.rust.host.take_job(t) {
         Some(job) => {
-            let ran = match nested_run(cx, job) {
+            let ran = match nested_run::<false>(cx, job) {
                 Ok(ran) => ran,
                 Err(job) => {
                     give_back_steps(cx);
@@ -924,9 +924,32 @@ fn wait_pending(cx: &mut Context, t: &Task) -> Result<(), Stopped> {
         None => {
             give_back_steps(cx);
             if let Err(message) = cx.rust.host.wait_running(t) {
-                return Err(Stopped::new(message, false));
+                return run_counted(cx, t, message);
             }
         }
+    }
+    Ok(())
+}
+
+/// `wait_pending` after `Effects::wait_running` gave `Err(message)` for `t`: in a run
+/// that counts each task's own steps (`tasks::Counted`) the effects then give the job of
+/// the task (`Effects::nested_job`), and it runs here as `wait_pending` runs a job, but
+/// with none of this code's steps, which the code gave back, and it gives back its own
+/// before it leaves. `Err` with the stop of the run.
+#[cold]
+#[inline(never)]
+fn run_counted(cx: &mut Context, t: &Task, message: String) -> Result<(), Stopped> {
+    let Some(job) = cx.rust.host.nested_job() else {
+        return Err(Stopped::new(message, false));
+    };
+    let ran = match nested_run::<true>(cx, job) {
+        Ok(ran) => ran,
+        Err(job) => vm::run_job(cx.rust.ws, vm::Native::Typed, &mut *cx.rust.host, job),
+    };
+    match ran {
+        vm::Ran::Done(v) => cx.rust.host.finished(t, Outcome::Done(v)),
+        vm::Ran::Failed(trap) => cx.rust.host.finished(t, Outcome::Failed(Box::new(trap))),
+        vm::Ran::Stopped(trap) => return Err(Stopped::of_trap(&trap)),
     }
     Ok(())
 }
@@ -959,12 +982,17 @@ const NESTED_STACKS: usize = 384 << 20;
 /// more jobs nested in it; with the steps the code took and did not count, which come
 /// back after;
 /// with a last `Err` of its own and its depth from the job's. `Err(job)` when the
-/// function has no machine code; the caller runs it another way.
+/// function has no machine code; the caller runs it another way. With `COUNTED` (a
+/// run that counts each task's own steps, `run_counted`) the job gives back the steps
+/// it did not count before it leaves, and none come back to the code.
 ///
 /// The code that called `rt_wait` waits at its call, so the bytes below this frame are
 /// free until the nested run returns: see `rt_wait` for why the rule of `RawContext`
 /// holds.
-fn nested_run(cx: &mut Context, job: crate::tasks::Job) -> Result<vm::Ran, crate::tasks::Job> {
+fn nested_run<const COUNTED: bool>(
+    cx: &mut Context,
+    job: crate::tasks::Job,
+) -> Result<vm::Ran, crate::tasks::Job> {
     let ws = cx.rust.ws;
     if !matches!(&cx.rust.job_code, Some((func, ..)) if *func == job.func) {
         let Some(start) = crate::tir::Qualified::new(ws).entry(job.func) else {
@@ -1037,6 +1065,10 @@ fn nested_run(cx: &mut Context, job: crate::tasks::Job) -> Result<vm::Ran, crate
     drop(args);
     // Whether the run is over matters, and costs a lock, only when the job failed.
     let ended = r.is_err() && host.ended();
+    if COUNTED && counters.limit > counters.steps {
+        host.give_back(counters.limit - counters.steps);
+        counters.limit = counters.steps;
+    }
     host.leave_job();
     // What the nested run did not count comes back to the code.
     if counters.limit > counters.steps {

@@ -90,7 +90,7 @@
 //! `receive`, and the end of a task pay one test for it at each waiter they wake.
 
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering, fence};
@@ -100,7 +100,8 @@ use crate::blocking;
 use crate::channel::{self, Attempt, Channel, ChannelId, Kind, Op, Turn, Woken};
 use crate::check::SymbolId;
 use crate::host::{
-    ArmOf, Begun, Cancel, Host, Perform, SelectTurn, Slow, Sockets, TimedReceive, Took,
+    ArmOf, AtCount, Begun, Cancel, Counting, Early, Host, Perform, SelectTurn, Slow, Sockets,
+    Spawns, Stop, TaskStop, TimedReceive, Took,
 };
 use crate::lock::Lock;
 use crate::native::{Stack, StackArena, restore_stack_bytes, save_stack_bytes, switch};
@@ -135,6 +136,11 @@ impl TaskId {
 
     pub fn is_root(&self) -> bool {
         self.0.is_none()
+    }
+
+    /// How many numbers the id has: 0 for the entry.
+    pub fn depth(&self) -> u32 {
+        self.0.as_ref().map_or(0, |n| n.depth)
     }
 
     /// The id of the `k`-th spawn of this task.
@@ -374,8 +380,18 @@ pub trait Effects {
     /// holds no steps meanwhile: it gave them back. A task on a stack run of its own
     /// (`StackRun`) is suspended, and its thread runs other work meanwhile; without stack
     /// runs (a platform without stack switching) the thread blocks. `Err` when the run
-    /// stopped first.
+    /// stopped first, or when the caller is to run the task's job itself (`nested_job`).
     fn wait_running(&mut self, task: &Task) -> Result<(), String>;
+
+    /// After `wait_running` gave `Err`: the job of its task, when the caller is to run it
+    /// here as it runs a job that `take_job` gave, but that the caller holds no steps
+    /// (it gave them back before `wait_running`) and that the job gives back what it did
+    /// not count before `leave_job`. `None` when the run stopped. Only a run that counts
+    /// each task's own steps gives a job (`Counted`): there `take_job` gives none, so
+    /// that no job runs on steps another task took.
+    fn nested_job(&mut self) -> Option<Job> {
+        None
+    }
 
     /// Sets how the call of `task`, whose job ran on this thread, ended, and wakes the
     /// tasks that wait for it.
@@ -508,6 +524,30 @@ pub const RECEIVE_WITHIN: &str = "receive_within";
 
 /// The error of the operation each waiting task is in when every task waits.
 pub const EVERY_TASK_WAITS: &str = "every task is waiting";
+
+/// The errors of a wait that the stop of the run ended: of a channel operation, a
+/// `wait`, a `select`, and a call of the network; of a slow effect; and of a `sleep_ms`.
+/// `Counted` tells by them that the stop ended the wait of a task, and not an error of
+/// the call itself.
+const STOPPED_WAITING: &str = "the run stopped while the task waited";
+const STOPPED_IN_AN_EFFECT: &str = "the run stopped while the task waited for an effect";
+const STOPPED_SLEEPING: &str = "the run stopped while the task slept";
+
+/// The errors of a call that a stopping run did not start: of an effect, and of a channel
+/// operation or a `select` in a run whose host orders channels.
+const STOPPED_BEFORE_AN_EFFECT: &str = "the run stopped before this effect";
+const STOPPED_BEFORE_AN_OPERATION: &str = "the run stopped before this operation";
+
+/// Whether `message` is the error of a wait that the stop of the run ended.
+fn stopped_a_wait(message: &str) -> bool {
+    [
+        EVERY_TASK_WAITS,
+        STOPPED_WAITING,
+        STOPPED_IN_AN_EFFECT,
+        STOPPED_SLEEPING,
+    ]
+    .contains(&message)
+}
 
 /// The steps a task takes from the budget at a time. Taking a chunk is one atomic
 /// operation on the budget, once per 4,096 steps.
@@ -1329,12 +1369,71 @@ unsafe fn claim_watch(node: *mut WaitNode) -> Option<RunPtr> {
 /// a time either, and "every task waits" stays exact: such a task can go on.
 pub const SOCKET: usize = 1 << 32;
 
+/// What a run keeps when each task's own steps are counted (`Host::counts`, `Counted`):
+/// its host records how the run stops, or replays a trace of a run that did not end
+/// well.
+struct Counts {
+    /// The host records: the run keeps the `Book`. A replay keeps nothing here; its host
+    /// has the record.
+    records: bool,
+    book: Mutex<Book>,
+}
+
+/// What a run whose host records keeps for the record of how it stopped
+/// (`Run::take_stop`). A recorded run pays for it: a lock and a place in a table for
+/// each task that is spawned and not waited for at once, and again at its end
+/// (`Counted::newest`).
+#[derive(Default)]
+struct Book {
+    /// The tasks spawned whose call has not ended, by the address of the task: a task
+    /// lives while its job is on a queue or runs. Not by id: an id is compared by
+    /// walking its chain of parents, so a table of ids would cost the depth of a chain
+    /// of tasks at every spawn.
+    spawned: HashMap<usize, JobId>,
+    /// The tasks whose call the stop ended (`Counted::leave_job`).
+    stopped: Vec<TaskStop>,
+    /// The task that found no steps left, when it is not the entry.
+    by: Option<TaskId>,
+    /// The tasks whose call the stopping run did not start (`Here::refuse`), by the
+    /// token of the task's `Here` and the number of its levels, until `Counted` takes
+    /// the note for the task (`Counted::refused_a_call`).
+    refused: HashSet<(u64, usize)>,
+}
+
+impl Counts {
+    fn of(counting: Counting) -> Option<Box<Counts>> {
+        let records = match counting {
+            Counting::No => return None,
+            Counting::Records => true,
+            Counting::Follows => false,
+        };
+        Some(Box::new(Counts {
+            records,
+            book: Mutex::default(),
+        }))
+    }
+}
+
+/// The most tasks the record of a stop lists, and the most numbers their ids have in
+/// all. A run that stops with more tasks that have not ended, or with deeper ones,
+/// writes no record: the line would be as long as the ids of all of them, and the id
+/// of a task at depth `d` has `d` numbers.
+const MOST_LISTED: usize = 4096;
+const MOST_ID_PARTS: u64 = 1 << 16;
+
 /// The low half of `Run::running`: what runs, as before sockets.
 const LOW: usize = SOCKET - 1;
 
 /// The error of a run whose entry returned while tasks waited on the network and nothing
 /// else could go on.
 pub const STRANDED: &str = "the entry returned while tasks waited on the network";
+
+/// The error of a replay whose entry returned while tasks waited in calls that have no
+/// line left in the trace, when not every one of them waits on the network (then it is
+/// `STRANDED`, as in the recorded run): the trace does not say how its run stopped, and
+/// the replay stops here.
+pub const STRANDED_IN_CALLS: &str =
+    "the entry returned while tasks waited in calls that have no line in the trace";
 
 /// How long, in milliseconds, a run whose entry returned and whose tasks all wait on
 /// sockets waits for a change the system holds and has not reported before it stops
@@ -1359,6 +1458,15 @@ pub fn pause_before_look(ms: u64) {
 /// The error of a replay whose trace ended while tasks waited on the network and the entry
 /// had not returned: the recorded run was ended from outside there, as by Ctrl-C.
 pub const TRACE_ENDED: &str = "the trace ended while tasks waited on the network";
+
+/// `TRACE_ENDED` when not every task that waits does so on the network: every task
+/// waits in a call that has no line left (`Run::never`: a `send`, a `receive`, a
+/// `sleep_ms`, a `select`, a slow effect, a task past the place where the recorded run
+/// stopped it), in a replay of a trace that does not say how its run stopped, or of one
+/// that the replay did not follow to that place. The list says what each task waits
+/// for.
+pub const TRACE_ENDED_IN_CALLS: &str =
+    "the trace ended while tasks waited in calls that have no line in the trace";
 
 /// A slow effect in flight (plan 085): its system call runs on a thread for blocking calls
 /// (`crate::blocking`) while its task is suspended, and the thread that ends it makes the
@@ -2049,6 +2157,14 @@ pub struct Run<'h> {
     /// The host records or replays the order of channel operations
     /// (`Host::orders_channels`): each operation goes to it.
     orders: bool,
+    /// For a host that records how a run stopped, or replays a trace of a run that did
+    /// not end well (`Host::counts`): what the run keeps for it. `None` in every other
+    /// run, whose tasks run without `Counted`. Behind a pointer: the fields of a `Run`
+    /// that every run reads stay where they were before a run could count.
+    counts: Option<Box<Counts>>,
+    /// In a replay: a channel operation with no line left waits as a call that never
+    /// ends (`Host::ends_waits`).
+    ends_waits: bool,
     /// How the calls of the `net` effect are made (`Host::sockets`), read once.
     sockets: Sockets,
     /// The host observes what each task does (`Host::observes`, `rift trace`), read once.
@@ -2074,7 +2190,12 @@ pub struct Run<'h> {
     flights: Mutex<Vec<Arc<Flight>>>,
     /// How many flights are in that list, for a thread that looks for work (`spin`).
     flying: AtomicUsize,
-    /// How many tasks wait in a call that never ends (`Begun::Never`), in a replay.
+    /// How many tasks wait in a call that never ends, in a replay of a run that did not
+    /// end well: an effect (`Begun::Never`), a `select` (`SelectTurn::Never`), a
+    /// `receive_within` (`TimedReceive::Never`), a channel operation (`Turn::Never` in
+    /// a run with `ends_waits`, counted in `Counted::try_channel` and never counted
+    /// down: the wait ends with the run),
+    /// or a task past the place where the recorded run stopped it (`Here::wait_past`).
     never: AtomicUsize,
     /// The sockets the run made (`Here::adopt`), which a stop closes, and how many of them
     /// lived when the list was last cut down.
@@ -2145,7 +2266,9 @@ impl<'h> Run<'h> {
     /// entry's task holds steps.
     pub fn new(host: &'h mut dyn Host, max_steps: Option<u64>, tasks: usize) -> Run<'h> {
         assert!(tasks >= 1, "a run uses at least one thread");
-        let max_steps = max_steps.unwrap_or(u64::MAX);
+        let max_steps = host.step_limit(max_steps).unwrap_or(u64::MAX);
+        let counts = Counts::of(host.counts());
+        let ends_waits = host.ends_waits();
         let orders = host.orders_channels();
         let sockets = host.sockets();
         let observes = host.observes();
@@ -2153,6 +2276,8 @@ impl<'h> Run<'h> {
             host: Mutex::new(host),
             budget: AtomicU64::new(max_steps),
             max_steps,
+            counts,
+            ends_waits,
             holders: Holders {
                 holding: AtomicU64::new(1),
                 waiting: AtomicUsize::new(0),
@@ -2368,6 +2493,67 @@ impl<'h> Run<'h> {
     pub fn counted(&self) -> u64 {
         let left = self.budget.load(Ordering::Acquire);
         self.max_steps - left + self.over.load(Ordering::Acquire) as u64
+    }
+
+    /// Whether each task's own steps are counted (`Host::counts`): the tasks then run
+    /// with `Counted`.
+    pub fn counts(&self) -> bool {
+        self.counts.is_some()
+    }
+
+    /// The book of a run whose host records.
+    fn book(&self) -> Option<&Mutex<Book>> {
+        let counts = self.counts.as_ref()?;
+        counts.records.then_some(&counts.book)
+    }
+
+    /// For a run whose host records: how its tasks stood when it stopped, once every
+    /// task left. `failed` says the run ended with a run-time error. `None` also for a
+    /// run that stopped with more tasks than a record lists (`MOST_LISTED`).
+    pub fn take_stop(&self, failed: bool) -> Option<Stop> {
+        let mut book = lock(self.book()?);
+        let by = book.by.take().unwrap_or_else(TaskId::root);
+        let mut tasks = std::mem::take(&mut book.stopped);
+        let spawned = std::mem::take(&mut book.spawned);
+        drop(book);
+        let parts: u64 = (tasks.iter().map(|t| t.task.depth() as u64))
+            .chain(spawned.values().map(|j| j.parent.depth() as u64 + 1))
+            .sum();
+        if tasks.len() + spawned.len() > MOST_LISTED || parts > MOST_ID_PARTS {
+            return None;
+        }
+        // A task that was spawned and neither ended nor was stopped in its call had not
+        // started.
+        let started: HashSet<TaskId> = tasks.iter().map(|t| t.task.clone()).collect();
+        for task in spawned.into_values().map(|j| j.id()) {
+            if !started.contains(&task) {
+                tasks.push(TaskStop {
+                    task,
+                    lines: 0,
+                    spawned: 0,
+                    steps: 0,
+                    state: crate::host::NOT_STARTED.to_string(),
+                    channel: None,
+                    waits_for: None,
+                    at: None,
+                });
+            }
+        }
+        // The task whose own error stopped the run came to that error.
+        if failed
+            && !self.over()
+            && let Some(t) = tasks.iter_mut().find(|t| t.task == by)
+            && t.state == crate::host::RUNNING
+        {
+            t.state = crate::host::ERRORED.to_string();
+        }
+        tasks.sort_by_cached_key(|t| t.task.parts());
+        Some(Stop {
+            step_limit: self.over().then_some(self.max_steps),
+            by,
+            steps: self.counted(),
+            tasks,
+        })
     }
 
     /// Whether the run is stopping.
@@ -2943,11 +3129,11 @@ impl<'h> Run<'h> {
             return false;
         }
         if !self.stopping() {
-            // In a replay, a task in a call that never ends (`Begun::Never`) waits on the
-            // network as it did in the recorded run: after the entry returned, the run
-            // stops as the recorded one did (`strand`). Before the entry returned, nothing
-            // in the run could have ended the wait: the recording ended there, as when it
-            // was stopped from outside (`trace_ended`).
+            // In a replay, a task in a call that never ends (`Run::never`) waits as it
+            // did when the recorded run ended: after the entry returned, the run stops as
+            // the recorded one did (`strand`). Before the entry returned, nothing in the
+            // run could have ended the wait: the trace ended there, as that of a run
+            // stopped from outside does (`trace_ended`).
             let never = self.never.load(Ordering::SeqCst) > 0;
             if never && self.returned.load(Ordering::SeqCst) {
                 self.stranded.store(true, Ordering::Release);
@@ -4184,12 +4370,28 @@ impl Here<'_, '_> {
         }
     }
 
+    /// The error `message` of a call that the run, which is stopping, does not start: of
+    /// an effect (`Effects::effect`), of a channel operation (`Effects::channel`), and of
+    /// a `select` (`select_turn`). These three are every place where a call is refused
+    /// for a stop; every other test of `Run::stopping` in a call ends a wait
+    /// (`stopped_waiting`). In a run whose host records, the refusal is noted for the
+    /// record of the stop (`Book::refused`), where `Counted` finds it: the text of the
+    /// error does not say it.
+    #[cold]
+    #[inline(never)]
+    fn refuse(&mut self, message: &str) -> String {
+        if let Some(book) = self.run.book() {
+            lock(book).refused.insert((self.token, self.levels.len()));
+        }
+        message.into()
+    }
+
     /// The error of a wait that ended because the run stopped.
     fn stopped_waiting(&mut self, waits: Waits) -> String {
         self.note_waiting(waits);
         match self.run.deadlocked() {
             true => EVERY_TASK_WAITS.into(),
-            false => "the run stopped while the task waited".into(),
+            false => STOPPED_WAITING.into(),
         }
     }
 
@@ -4445,7 +4647,7 @@ impl Here<'_, '_> {
             Some(leave) if leaves => match self.in_flight(leave, perform, unused) {
                 Ok(Some(result)) => result,
                 Ok(None) => {
-                    return Err("the run stopped while the task waited for an effect".into());
+                    return Err(STOPPED_IN_AN_EFFECT.into());
                 }
                 Err(perform) => perform.run(&Cancel::default()),
             },
@@ -4523,7 +4725,7 @@ impl Here<'_, '_> {
         deadline: u64,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<(), String> {
-        const STOPPED: &str = "the run stopped while the task slept";
+        const STOPPED: &str = STOPPED_SLEEPING;
         let stack = (self.leave).and_then(|leave| Some((leave, self.scheduler_for(leave).ok()?)));
         let Some((leave, scheduler)) = stack else {
             // As `wait_running`: a task that waits holds no steps.
@@ -4618,6 +4820,19 @@ impl Here<'_, '_> {
         let ms = args[1].as_int();
         let turn = match self.run.orders {
             false => Turn::Any,
+            // A limit too far for the clock is no limit: the call is a `receive`, for the
+            // host that records or replays too, so that the record of a stop and its
+            // replay name the call the same way.
+            true if poller::deadline(ms) == poller::NEVER => {
+                return match self.channel(c, Op::Receive) {
+                    Tried::Done(v) => Ok(received(v)),
+                    Tried::Failed(message) => Err(message),
+                    Tried::Waits(pending) => {
+                        self.run.give_back(unused());
+                        self.channel_wait(c, pending).map(received)
+                    }
+                };
+            }
             true => {
                 let id = self.kept_id();
                 let (how, ended) = self.run.host(|h| (h.timed_receive(&id, c.id()), h.ended()));
@@ -4745,13 +4960,28 @@ impl Here<'_, '_> {
     /// A call `name` that never ends (`Begun::Never`): the task waits until the run stops,
     /// and then leaves through its stop path.
     fn never(&mut self, name: &str, unused: &mut dyn FnMut() -> u64) -> Result<Value, String> {
-        let waits = match name {
-            SLEEP_MS => Waits::Time(SLEEP_MS),
-            RECEIVE_WITHIN => Waits::Time(RECEIVE_WITHIN),
-            _ => net::waits(name),
+        let waits = match (name, crate::host::slow(name)) {
+            (SLEEP_MS, _) => Waits::Time(SLEEP_MS),
+            (RECEIVE_WITHIN, _) => Waits::Time(RECEIVE_WITHIN),
+            (_, Some((slow, _))) => Waits::Effect(slow),
+            _ if net::is_net(name) => net::waits(name),
+            // An effect that cannot wait: the task ran past the place where the
+            // recorded run stopped it.
+            _ => Waits::Past,
         };
         self.run.never.fetch_add(1, Ordering::SeqCst);
         let r = self.wait_for_the_stop(waits, unused);
+        self.run.never.fetch_sub(1, Ordering::SeqCst);
+        r
+    }
+
+    /// In a replay that follows the record of a stop: this task is at the place where
+    /// the recorded run stopped it (`Counted`). It waits until the run stops, as a call
+    /// that never ends. It holds no steps it did not count.
+    #[cold]
+    fn wait_past(&mut self) -> Result<Value, String> {
+        self.run.never.fetch_add(1, Ordering::SeqCst);
+        let r = self.wait_for_the_stop(Waits::Past, &mut || 0);
         self.run.never.fetch_sub(1, Ordering::SeqCst);
         r
     }
@@ -5566,7 +5796,7 @@ impl Here<'_, '_> {
         at: (SymbolId, &[Span]),
     ) -> Result<SelectTurn, String> {
         if self.run.stopping() {
-            return Err("the run stopped before this operation".into());
+            return Err(self.refuse(STOPPED_BEFORE_AN_OPERATION));
         }
         let id = self.kept_id();
         let shapes: Vec<ArmOf<'_>> = arms
@@ -6071,7 +6301,7 @@ impl Effects for Here<'_, '_> {
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
         if self.run.stopping() {
-            return Err("the run stopped before this effect".into());
+            return Err(self.refuse(STOPPED_BEFORE_AN_EFFECT));
         }
         self.publish_ready();
         // The calls the run performs itself, found by the first byte of the name, so that
@@ -6134,7 +6364,7 @@ impl Effects for Here<'_, '_> {
         args: &[Value],
     ) -> Result<Value, String> {
         if self.run.stopping() {
-            return Err("the run stopped before this effect".into());
+            return Err(self.refuse(STOPPED_BEFORE_AN_EFFECT));
         }
         self.publish_ready();
         let id = self.kept_id();
@@ -6308,7 +6538,7 @@ impl Effects for Here<'_, '_> {
             false => Turn::Any,
             true => {
                 if self.run.stopping() {
-                    return Tried::Failed("the run stopped before this operation".into());
+                    return Tried::Failed(self.refuse(STOPPED_BEFORE_AN_OPERATION));
                 }
                 let id = self.kept_id();
                 let kind = op.kind();
@@ -6322,7 +6552,10 @@ impl Effects for Here<'_, '_> {
                     Ok(t) => t,
                     Err(message) => return Tried::Failed(message),
                 };
+                // Only for a send that has a line: the value of one that waits for the
+                // end of the run belongs to no event.
                 if self.run.observes
+                    && matches!(turn, Turn::Any | Turn::At(_))
                     && let Op::Send(v) = &op
                 {
                     self.observe(Seen::Sends(v));
@@ -6429,6 +6662,702 @@ impl Effects for Here<'_, '_> {
     }
 }
 
+/// The effects of a task in a run that counts each task's own steps (`Run::counts`):
+/// those of its `Here`, and for each task that runs on this stack the steps it took from
+/// the run's budget and did not give back.
+///
+/// That number is the task's own count of steps whenever the task holds no steps it has
+/// not counted: when it asks for more, right after it gave steps back, and when it
+/// leaves. So that it is exact for each task, no task runs on steps another took: a
+/// `wait` gets no job from `take_job`, gives back its steps, and runs the job
+/// `nested_job` gives, which gives back what it did not count before it leaves. The
+/// job runs where a job of a `wait` runs in any run: in the frames of the interpreter
+/// that waits (`Op::CountedJobReturned`, `tir::run::JobMark::counted`), or as machine
+/// code below the frame that waits (`typed_rt::run_counted`). A run that does not count
+/// takes none of these paths: its tasks run with `Here`, and a `wait` hands its steps to
+/// the job it runs.
+///
+/// A run whose host records keeps, for each task the stop ended, its count and what it
+/// waited in for the record of the stop (`Run::take_stop`). `Here` does not say that a
+/// stop ended a wait; `Counted` reads it from the error of the call (`stopped_a_wait`),
+/// so that the code of `Here` is the code of a run that does not count.
+///
+/// In a replay of a trace with that record, a task the record lists gets its recorded
+/// count of steps and no more (`Host::followed`). Its last step is handed out alone, so
+/// a task that has all of them has counted all of them, and one that has fewer has
+/// counted fewer: a call with no line left, a spawn the recorded task did not make, or
+/// the end of the task there is a divergence (`Host::early`), and with all of them the
+/// task waits until the replay stops, or goes on for some steps when the recorded task
+/// stopped by itself there, so that what it does names the divergence
+/// (`Host::at_count`). A replay of a trace of a run that did not end well and has no
+/// such record runs with `Counted` too, for the channel operations that wait for its
+/// end (`try_channel`); no task has a recorded count there.
+pub struct Counted<'a, 'r, 'h> {
+    here: &'a mut Here<'r, 'h>,
+    /// One for each level of `here`.
+    levels: Vec<Own>,
+    /// The job `wait_running` took for `nested_job`.
+    job: Option<Job>,
+    /// The level that left last, until its outcome is known (`ran`).
+    left: Option<Own>,
+    /// `channel` answered that the operation waits without trying it, so that the task
+    /// gives back its steps and `channel_wait` knows its count (`early`).
+    put_off: bool,
+    /// The stop ended a call on this stack (`ended` said so): each task that leaves
+    /// from now on was stopped in its call.
+    stopped: std::cell::Cell<bool>,
+    /// What the task on top waited in when the stop ended its wait, for the record of
+    /// the stop: the name of an operation or an effect, and the channel of a channel
+    /// operation. The first note of a task stands.
+    noted: Option<(String, Option<String>)>,
+    /// The task that the next level waited for when the stop ended that wait: the job a
+    /// `wait` ran on this stack, or a task that ran elsewhere.
+    awaited: Option<TaskId>,
+    /// In a run whose host records: the newest task that the task on top spawned, when
+    /// it is not in the book yet: its address and its number among the spawns. Its job
+    /// is in `Here::next`, which no other thread sees. A `wait` that follows the
+    /// `spawn` at once runs the job here, and the task never goes in the book
+    /// (`Own::unbooked`); before anything else that this task does, it goes in
+    /// (`book_newest`), since `Here` may then put the job on a queue.
+    newest: Option<(usize, u32)>,
+    /// The job that `wait_running` just took is of the task that was `newest`.
+    unbooked: bool,
+}
+
+/// How many steps a task of a replay gets past the count at which the recorded task
+/// stopped by itself (`AtCount::Goes`), one at a time: a call it then makes names the
+/// divergence, and after these steps the divergence is that it counts on.
+const MOST_PAST: u64 = 64;
+
+/// A task's own steps, in a `Counted`.
+#[derive(Default)]
+struct Own {
+    /// The steps the task took and did not give back.
+    taken: u64,
+    /// In a replay, for a task the record of the stop lists: its id and the steps it
+    /// had counted when the recorded run stopped.
+    cap: Option<(TaskId, u64)>,
+    /// In a run whose host records: the task never went in the book
+    /// (`Counted::newest`).
+    unbooked: bool,
+    /// In a run whose host records: the run, which was stopping, refused the task a
+    /// step (`host::AT_STEP`) or a call (`host::AT_CALL`), for the record of the stop
+    /// (`TaskStop::at`).
+    refused: Option<&'static str>,
+}
+
+impl Own {
+    /// For the record of a stop that ended the call of the task in `state`: where the
+    /// stop found a task that was in its own code (`TaskStop::at`). A task that the
+    /// run refused neither a step nor a call, and that waited in nothing, left with an
+    /// error of its own: every other way out of a call that the stop ends is one of
+    /// those.
+    fn at(&self, state: &str) -> Option<String> {
+        (state == crate::host::RUNNING)
+            .then(|| self.refused.unwrap_or(crate::host::AT_ERROR).to_string())
+    }
+}
+
+impl<'a, 'r, 'h> Counted<'a, 'r, 'h> {
+    /// In a run whose host records: the run refused the task on top a step or a call
+    /// (`Own::refused`). The first one stands: it is what stopped the task.
+    fn refused(&mut self, at: &'static str) {
+        if self.here.run.book().is_some()
+            && let Some(own) = self.levels.last_mut()
+        {
+            own.refused.get_or_insert(at);
+        }
+    }
+
+    /// In a run whose host records, after a call of the task on top failed: whether the
+    /// stopping run did not start the call (`Here::refuse`). The task is then at a call
+    /// for the record of the stop.
+    fn refused_a_call(&mut self) {
+        let Some(book) = self.here.run.book() else {
+            return;
+        };
+        let noted = (self.here.token, self.here.levels.len());
+        if lock(book).refused.remove(&noted) {
+            self.refused(crate::host::AT_CALL);
+        }
+    }
+
+    /// For a job that `here` runs from a queue.
+    pub fn new(here: &'a mut Here<'r, 'h>) -> Self {
+        let levels = here.levels.iter().map(|_| Own::default()).collect();
+        Counted {
+            here,
+            levels,
+            job: None,
+            left: None,
+            put_off: false,
+            stopped: std::cell::Cell::new(false),
+            noted: None,
+            awaited: None,
+            newest: None,
+            unbooked: false,
+        }
+    }
+
+    /// For the entry's call, which `here` runs.
+    pub fn entry(here: &'a mut Here<'r, 'h>) -> Self {
+        let mut counted = Counted::new(here);
+        let root = TaskId::root();
+        if let Some(own) = counted.levels.last_mut() {
+            own.cap = (counted.here.run.host(|h| h.followed(&root))).map(|steps| (root, steps));
+        }
+        counted
+    }
+
+    /// Puts `newest` in the book.
+    fn book_newest(&mut self) {
+        if let Some((task, k)) = self.newest.take()
+            && let Some(book) = self.here.run.book()
+            && let Some(level) = self.here.levels.last()
+            && let Name::Id(parent) = &level.name
+        {
+            let parent = parent.clone();
+            lock(book).spawned.insert(task, JobId { parent, k });
+        }
+    }
+
+    /// The entry's call ended, with a run-time error when `failed`.
+    pub fn entry_left(&mut self, failed: Option<&str>) {
+        self.book_newest();
+        let own = self.levels.pop().unwrap_or_default();
+        let run = self.here.run;
+        // An entry that returned ended. One that stopped with its own error is listed
+        // in the record of the stop as at that error, and one that the stop ended as
+        // where it was.
+        if failed.is_some()
+            && let Some(book) = run.book()
+        {
+            let state = match run.stopping() {
+                true => self.state(),
+                false => (crate::host::ERRORED.to_string(), None, None),
+            };
+            let spawned = self.here.levels.last().map_or(0, |l| l.spawned);
+            lock(book).stopped.push(TaskStop {
+                task: TaskId::root(),
+                lines: 0,
+                spawned,
+                steps: own.taken,
+                at: own.at(&state.0),
+                state: state.0,
+                channel: state.1,
+                waits_for: state.2,
+            });
+        }
+        if !(failed.is_some() && run.stopping()) {
+            self.task_ended(own, failed);
+        }
+        self.levels.push(Own::default());
+    }
+
+    /// The call of `task`, which ran on this stack and left, ended as `ran` says.
+    pub(crate) fn ran(&mut self, task: &Task, ran: &crate::vm::Ran) {
+        match ran {
+            crate::vm::Ran::Done(_) => self.finished_job(task, None),
+            crate::vm::Ran::Failed(trap) => self.finished_job(task, Some(&trap.message)),
+            crate::vm::Ran::Stopped(_) => {}
+        }
+    }
+
+    /// The call of `task`, the level that left last, ended, with a run-time error when
+    /// `failed`.
+    fn finished_job(&mut self, task: &Task, failed: Option<&str>) {
+        let own = self.left.take();
+        if !own.as_ref().is_some_and(|own| own.unbooked)
+            && let Some(book) = self.here.run.book()
+        {
+            lock(book).spawned.remove(&(task.as_ptr() as usize));
+        }
+        if let Some(own) = own {
+            self.task_ended(own, failed);
+        }
+    }
+
+    /// In a replay: the task of `own` ended, with a run-time error when `failed`.
+    /// Before its recorded count that is a divergence.
+    fn task_ended(&mut self, own: Own, failed: Option<&str>) {
+        let Some((task, steps)) = own.cap else {
+            return;
+        };
+        let early = match failed {
+            Some(message) => Early::Error(message),
+            None => Early::End,
+        };
+        let run = self.here.run;
+        let diverged = run.host(|h| match own.taken == steps {
+            false => h.early(&task, own.taken, early).is_some(),
+            true => h.ended_at_count(&task, failed).is_some(),
+        });
+        if diverged {
+            run.stop_by(self.here.token);
+        }
+    }
+
+    /// What the task on top waited in when the stop ended its call, for the record of
+    /// the stop: the state, the channel of a channel operation, and the task of a
+    /// `wait`.
+    fn state(&mut self) -> (String, Option<String>, Option<TaskId>) {
+        let noted = self.noted.take();
+        let awaited = self.awaited.take();
+        match noted {
+            Some((state, _)) if state == crate::host::WAITS_FOR_A_TASK => (state, None, awaited),
+            Some((state, channel)) => (state, channel, None),
+            None if awaited.is_some() => (crate::host::WAITS_FOR_A_TASK.to_string(), None, awaited),
+            None => (crate::host::RUNNING.to_string(), None, None),
+        }
+    }
+
+    /// In a run whose host records: the stop ended the call of the task on top, which
+    /// leaves with `own`.
+    #[cold]
+    fn note_stopped(&mut self, own: &Own) {
+        let run = self.here.run;
+        let Some(book) = run.book() else {
+            return;
+        };
+        let task = self.here.id();
+        let spawned = self.here.levels.last().map_or(0, |l| l.spawned);
+        let (state, channel, waits_for) = self.state();
+        // The first job to end on the stack of the task that stopped the run is the one
+        // that found no steps left.
+        let by = run.over() && lock(&run.cause).owner == Some(self.here.token);
+        let mut book = lock(book);
+        if by {
+            book.by.get_or_insert_with(|| task.clone());
+        }
+        book.stopped.push(TaskStop {
+            task: task.clone(),
+            lines: 0,
+            spawned,
+            steps: own.taken,
+            at: own.at(&state),
+            state,
+            channel,
+            waits_for,
+        });
+        // The level below waited for this task in a `wait` that ran its job here.
+        self.awaited = Some(task);
+    }
+
+    /// In a replay: whether the task on top has another number of steps than the
+    /// recorded task had counted when the run stopped it: fewer, or the steps more
+    /// that `AtCount::Goes` gave it. What it does then may be a divergence (`early`).
+    fn is_early(&self) -> bool {
+        (self.levels.last())
+            .and_then(|own| Some(own.taken != own.cap.as_ref()?.1))
+            .unwrap_or(false)
+    }
+
+    /// In a replay: the message of the divergence when the task on top, which is about
+    /// to do `what`, has not counted the steps the recorded task had counted when the
+    /// run stopped it, and the trace has no line left of it, or has counted more.
+    /// The run then stops. The task holds no steps it has not counted, so the count it
+    /// has is exact.
+    fn early(&mut self, what: Early<'_>) -> Option<String> {
+        let own = self.levels.last()?;
+        let (task, steps) = own.cap.as_ref()?;
+        if own.taken == *steps {
+            return None;
+        }
+        let run = self.here.run;
+        let message = run.host(|h| h.early(task, own.taken, what))?;
+        run.stop_by(self.here.token);
+        Some(message)
+    }
+
+    /// `early` for a call that has the task's `unused`: the task first gives back the
+    /// steps it took and did not count.
+    fn early_call(&mut self, what: Early<'_>, unused: &mut dyn FnMut() -> u64) -> Option<String> {
+        if !self.is_early() {
+            return None;
+        }
+        self.give_back(unused());
+        self.early(what)
+    }
+
+    /// In a run whose host records: `ended` is how a call of the task on top ended, in
+    /// which it may have waited in `state` (on `channel`, for a channel operation). When
+    /// the stop of the run ended that wait, the record of the stop lists the task there.
+    fn note<T>(&mut self, ended: &Result<T, String>, state: &str, channel: Option<&Channel>) {
+        if let Err(message) = ended
+            && stopped_a_wait(message)
+            && self.here.run.book().is_some()
+        {
+            let channel = channel.map(|c| c.id().to_string());
+            self.noted
+                .get_or_insert_with(|| (state.to_string(), channel));
+        }
+    }
+
+    /// `Here::channel`. In a replay, an operation that the recorded run never finished
+    /// because it ended another way than with every task waiting waits as a call that
+    /// never ends: when nothing else can go on, the run stops as the recorded one did,
+    /// and reports no `every task is waiting` (`settle_locked`). It is counted here, for
+    /// good: only the end of the run ends this wait. A task with no stack run does not
+    /// wait: `channel_wait` fails.
+    fn try_channel(&mut self, c: &Channel, op: Op) -> Tried {
+        let tried = self.here.channel(c, op);
+        if matches!(&tried, Tried::Failed(_)) {
+            self.refused_a_call();
+        }
+        let run = self.here.run;
+        if let Tried::Waits(pending) = &tried
+            && pending.turn == Turn::Never
+            && run.ends_waits
+            && self.here.leave.is_some()
+        {
+            run.never.fetch_add(1, Ordering::SeqCst);
+        }
+        tried
+    }
+
+    /// Takes off what `inner`, which gets the task's `unused`, made the task give back.
+    fn with_unused<R>(
+        &mut self,
+        unused: &mut dyn FnMut() -> u64,
+        inner: impl FnOnce(&mut Here<'r, 'h>, &mut dyn FnMut() -> u64) -> R,
+    ) -> R {
+        let mut given = 0;
+        let r = inner(self.here, &mut || {
+            let n = unused();
+            given += n;
+            n
+        });
+        self.gave_back(given);
+        r
+    }
+
+    /// The task on top gave back `steps` of the steps it took. It cannot give back more
+    /// than it took: that is a fault of the engine that runs the task, which gave back
+    /// steps of another task or the same steps twice, and every count after it would be
+    /// wrong. The run stops with a panic that names the task and both numbers.
+    fn gave_back(&mut self, steps: u64) {
+        let Some(own) = self.levels.last_mut() else {
+            return;
+        };
+        own.taken = own.taken.checked_sub(steps).unwrap_or_else(|| {
+            let id = self.here.id();
+            let who = match id.is_root() {
+                true => "the entry".to_string(),
+                false => format!("task {id}"),
+            };
+            panic!(
+                "{who} gave back {steps} steps and had taken {} that it had not given back",
+                own.taken
+            )
+        });
+    }
+}
+
+impl Drop for Counted<'_, '_, '_> {
+    /// The newest task goes in the book: its job goes on a queue when `Here` is dropped
+    /// or serves the queue.
+    fn drop(&mut self) {
+        self.book_newest();
+    }
+}
+
+impl Effects for Counted<'_, '_, '_> {
+    fn effect(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        self.book_newest();
+        if let Some(message) = self.early_call(Early::Effect(name, args), unused) {
+            return Err(message);
+        }
+        let ended = self.with_unused(unused, |here, unused| here.effect(name, args, unused));
+        if ended.is_err() {
+            self.refused_a_call();
+        }
+        match name {
+            // A limit too far for the clock is no limit: the call is a `receive`.
+            RECEIVE_WITHIN => {
+                let c = &*crate::vm::as_channel(&args[0]);
+                let state = match poller::deadline(args[1].as_int()) {
+                    poller::NEVER => Kind::Receive.name(),
+                    _ => RECEIVE_WITHIN,
+                };
+                self.note(&ended, state, Some(c));
+            }
+            _ => self.note(&ended, name, None),
+        }
+        ended
+    }
+
+    fn ffi_call(
+        &mut self,
+        effect_name: &str,
+        spec: &crate::ffi::CallSpec,
+        args: &[Value],
+    ) -> Result<Value, String> {
+        self.book_newest();
+        let ended = self.here.ffi_call(effect_name, spec, args);
+        if ended.is_err() {
+            self.refused_a_call();
+        }
+        self.note(&ended, effect_name, None);
+        ended
+    }
+
+    fn ended(&self) -> bool {
+        let ended = self.here.ended();
+        if ended {
+            self.stopped.set(true);
+        }
+        ended
+    }
+
+    fn stack_low(&self) -> Option<usize> {
+        self.here.stack_low()
+    }
+
+    fn swap_foreign_sp(&self, sp: u64) -> u64 {
+        self.here.swap_foreign_sp(sp)
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        self.here.finish()
+    }
+
+    fn take_steps(&mut self) -> Result<u64, String> {
+        self.book_newest();
+        let own = self.levels.last_mut().expect("a task runs");
+        let Some((task, steps)) = &own.cap else {
+            return match self.here.take_steps() {
+                Ok(n) => {
+                    own.taken += n;
+                    Ok(n)
+                }
+                // The run is over its limit or stopping.
+                Err(refused) => {
+                    self.refused(crate::host::AT_STEP);
+                    Err(refused)
+                }
+            };
+        };
+        let run = self.here.run;
+        if own.taken >= *steps {
+            // The task counted every step the recorded task had counted.
+            let at = match own.taken - steps {
+                0 => run.host(|h| h.at_count(task)),
+                // It goes on where the recorded task stopped by itself: some steps
+                // more, in which it may come to a call that names the divergence.
+                1..MOST_PAST => AtCount::Goes,
+                _ => match run.host(|h| h.early(task, own.taken, Early::Step)) {
+                    Some(message) => AtCount::Diverged(message),
+                    None => AtCount::Waits,
+                },
+            };
+            return match at {
+                AtCount::Waits => self.here.wait_past().map(|_| 0),
+                AtCount::Diverged(message) => {
+                    run.stop_by(self.here.token);
+                    Err(message)
+                }
+                AtCount::Goes => {
+                    let n = self.here.take_steps()?;
+                    self.here.give_back(n - 1);
+                    own.taken += 1;
+                    Ok(1)
+                }
+            };
+        }
+        let left = steps - own.taken;
+        // The last step alone, so that a task that has every step has counted them.
+        let most = (left - 1).max(1);
+        let n = self.here.take_steps()?;
+        if n > most {
+            self.here.give_back(n - most);
+        }
+        own.taken += n.min(most);
+        if left == 1 {
+            run.host(|h| h.arrived(task));
+        }
+        Ok(n.min(most))
+    }
+
+    fn give_back(&mut self, steps: u64) {
+        self.gave_back(steps);
+        self.here.give_back(steps)
+    }
+
+    fn spawn_job(
+        &mut self,
+        func: SymbolId,
+        args: Vec<Value>,
+        depth: usize,
+        spawn: (SymbolId, Span),
+        code: Option<JobCode>,
+    ) -> Task {
+        let run = self.here.run;
+        if let Some(own) = self.levels.last()
+            && let Some((task, steps)) = &own.cap
+        {
+            let spawned = self.here.levels.last().map_or(0, |l| l.spawned);
+            match run.host(|h| h.spawns(task, spawned, own.taken, *steps)) {
+                Spawns::Goes => {}
+                // The job the caller then makes never runs.
+                Spawns::Waits => drop(self.here.wait_past()),
+                Spawns::Diverged => run.stop_by(self.here.token),
+            }
+        }
+        self.book_newest();
+        let task = self.here.spawn_job(func, args, depth, spawn, code);
+        if run.book().is_some()
+            && let Some(level) = self.here.levels.last()
+        {
+            self.newest = Some((task.as_ptr() as usize, level.spawned));
+        }
+        task
+    }
+
+    fn enter_job(&mut self, id: JobId) {
+        self.book_newest();
+        let run = self.here.run;
+        let cap = match run.book() {
+            Some(_) => None,
+            None => {
+                let task = id.id();
+                (run.host(|h| h.followed(&task))).map(|steps| (task, steps))
+            }
+        };
+        self.here.enter_job(id);
+        let unbooked = std::mem::take(&mut self.unbooked);
+        self.levels.push(Own {
+            taken: 0,
+            cap,
+            unbooked,
+            refused: None,
+        });
+    }
+
+    fn leave_job(&mut self) {
+        self.book_newest();
+        let own = self.levels.pop().unwrap_or_default();
+        if self.stopped.get() {
+            self.note_stopped(&own);
+        }
+        self.here.leave_job();
+        self.left = Some(own);
+    }
+
+    fn take_job(&mut self, _: &Task) -> Option<Job> {
+        None
+    }
+
+    fn wait_running(&mut self, task: &Task) -> Result<(), String> {
+        // The job of the newest task runs here, and the task needs no place in the book.
+        let newest = (self.newest).is_some_and(|(newest, _)| newest == task.as_ptr() as usize);
+        match self.here.take_job(task) {
+            Some(job) => {
+                match newest {
+                    true => (self.newest, self.unbooked) = (None, true),
+                    false => self.book_newest(),
+                }
+                self.job = Some(job);
+                Err(String::new())
+            }
+            None => {
+                self.book_newest();
+                let waited = self.here.wait_running(task);
+                // For the record of a stop that ended the wait: the task waited for.
+                self.note(&waited, crate::host::WAITS_FOR_A_TASK, None);
+                if waited.is_err()
+                    && let Some(book) = self.here.run.book()
+                {
+                    let book = lock(book);
+                    self.awaited = (book.spawned.get(&(task.as_ptr() as usize))).map(JobId::id);
+                }
+                waited
+            }
+        }
+    }
+
+    fn nested_job(&mut self) -> Option<Job> {
+        self.job.take()
+    }
+
+    fn finished(&mut self, task: &Task, outcome: Outcome) {
+        let failed = match &outcome {
+            Outcome::Done(_) => None,
+            Outcome::Failed(trap) => Some(trap.message.as_str()),
+        };
+        self.finished_job(task, failed);
+        self.here.finished(task, outcome)
+    }
+
+    fn make_channel(&mut self, capacity: i64) -> Result<Channel, String> {
+        self.here.make_channel(capacity)
+    }
+
+    fn channel(&mut self, c: &Channel, op: Op) -> Tried {
+        self.book_newest();
+        // The caller gives back its steps for an operation that waits: then the task's
+        // count is exact, and `channel_wait` tries the operation.
+        if self.is_early() {
+            self.put_off = true;
+            let turn = Turn::Any;
+            return Tried::Waits(Pending { op, turn });
+        }
+        self.try_channel(c, op)
+    }
+
+    fn channel_wait(&mut self, c: &Channel, pending: Pending) -> Result<Option<Value>, String> {
+        self.book_newest();
+        let kind = pending.op.kind();
+        let pending = match std::mem::take(&mut self.put_off) {
+            false => pending,
+            true => {
+                if let Some(message) = self.early(Early::Channel(kind, c.id())) {
+                    return Err(message);
+                }
+                match self.try_channel(c, pending.op) {
+                    Tried::Done(v) => return Ok(v),
+                    Tried::Failed(message) => return Err(message),
+                    Tried::Waits(pending) => pending,
+                }
+            }
+        };
+        let ended = self.here.channel_wait(c, pending);
+        self.note(&ended, kind.name(), Some(c));
+        ended
+    }
+
+    fn select(
+        &mut self,
+        arms: &mut [SelectArm<'_>],
+        last: Last,
+        at: (SymbolId, &[Span]),
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Chosen, String> {
+        self.book_newest();
+        if let Some(message) = self.early_call(Early::Select, unused) {
+            return Err(message);
+        }
+        let ended = self.with_unused(unused, |here, unused| here.select(arms, last, at, unused));
+        if ended.is_err() {
+            self.refused_a_call();
+        }
+        self.note(&ended, crate::host::SELECT, None);
+        ended
+    }
+
+    fn observes(&self) -> bool {
+        self.here.observes()
+    }
+
+    fn observe(&mut self, seen: Seen<'_>) {
+        self.here.observe(seen)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6447,6 +7376,153 @@ mod tests {
         fn effect(&mut self, _: &TaskId, _: &str, _: &[Value]) -> Result<Value, String> {
             Ok(Value::Unit)
         }
+    }
+
+    /// A replay of a run that did not end well, whose trace has no line: every call and
+    /// every channel operation waits until the run stops.
+    struct NoLine;
+
+    impl Host for NoLine {
+        fn effect(&mut self, _: &TaskId, _: &str, _: &[Value]) -> Result<Value, String> {
+            Ok(Value::Unit)
+        }
+
+        fn begin(&mut self, _: &TaskId, _: &str, _: &[Value]) -> Begun {
+            Begun::Never
+        }
+
+        fn orders_channels(&self) -> bool {
+            true
+        }
+
+        fn channel_turn(&mut self, _: &TaskId, _: &ChannelId, _: Kind) -> Result<Turn, String> {
+            Ok(Turn::Never)
+        }
+
+        fn ends_waits(&self) -> bool {
+            true
+        }
+
+        fn counts(&self) -> Counting {
+            Counting::Follows
+        }
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the entry gave back 7 steps and had taken 5 that it had not given back"
+    )]
+    fn a_task_that_gives_back_more_steps_than_it_took_stops_the_run_with_both_numbers() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, Some(5), 1);
+        let mut here = run.root();
+        let mut counted = Counted::entry(&mut here);
+        assert_eq!(counted.take_steps(), Ok(5));
+        counted.give_back(7);
+    }
+
+    /// A host that records, so that the run keeps what the record of a stop needs.
+    struct Records;
+
+    impl Host for Records {
+        fn effect(&mut self, _: &TaskId, _: &str, _: &[Value]) -> Result<Value, String> {
+            Ok(Value::Unit)
+        }
+
+        fn orders_channels(&self) -> bool {
+            true
+        }
+
+        fn counts(&self) -> Counting {
+            Counting::Records
+        }
+    }
+
+    #[test]
+    fn each_call_that_a_stopping_run_does_not_start_marks_its_task_as_at_a_call() {
+        // An effect, a channel operation, and a `select` are the three calls that
+        // `Here` refuses for a stop (`Here::refuse`). A `receive_within` passes the
+        // test of the effect and can then be refused as a channel operation, when the
+        // stop comes between the two: the mark does not depend on which of them
+        // refused, or on the text of its error.
+        let refused = |call: &dyn Fn(&mut Counted<'_, '_, '_>, &Channel) -> bool| {
+            let mut host = Records;
+            let run = Run::new(&mut host, None, 1);
+            let mut here = run.root();
+            let mut counted = Counted::entry(&mut here);
+            let c = Channel::new(
+                crate::channel::ChannelId {
+                    maker: TaskId::root(),
+                    k: 1,
+                },
+                1,
+            );
+            assert_eq!(counted.levels[0].refused, None);
+            run.stop_by(ROOT);
+            assert!(call(&mut counted, &c), "the stopping run refuses the call");
+            let at = counted.levels[0].refused;
+            drop(counted);
+            drop(here);
+            at
+        };
+        let effect = refused(&|fx, _| fx.effect("print", &[Value::text("x")], &mut || 0).is_err());
+        assert_eq!(effect, Some(crate::host::AT_CALL));
+        let channel = refused(&|fx, c| matches!(fx.channel(c, Op::Receive), Tried::Failed(_)));
+        assert_eq!(channel, Some(crate::host::AT_CALL));
+        let select = refused(&|fx, _| {
+            let at = (0, &[][..]);
+            fx.select(&mut [], Last::Otherwise, at, &mut || 0).is_err()
+        });
+        assert_eq!(select, Some(crate::host::AT_CALL));
+        // A call that fails another way marks nothing: a run that is not stopping.
+        let mut host = Records;
+        let run = Run::new(&mut host, None, 1);
+        let mut here = run.root();
+        let mut counted = Counted::entry(&mut here);
+        let c = Channel::new(
+            crate::channel::ChannelId {
+                maker: TaskId::root(),
+                k: 1,
+            },
+            1,
+        );
+        assert!(matches!(counted.channel(&c, Op::Close), Tried::Done(_)));
+        assert!(matches!(counted.channel(&c, Op::Close), Tried::Failed(_)));
+        assert_eq!(counted.levels[0].refused, None);
+    }
+
+    #[test]
+    fn a_task_with_no_stack_run_fails_at_a_call_that_never_ends_and_does_not_count_as_waiting() {
+        // A task runs with no stack run when the system gave no stack for it, and the
+        // `Here` of a unit test has none. Such a task cannot wait: a call that never
+        // ends fails, and the run does not count it among the tasks that wait for its
+        // end (`Run::never`), or it would stop as a trace that ended with every task
+        // waiting while this task goes on with its error.
+        let mut host = NoLine;
+        let run = Run::new(&mut host, None, 1);
+        let mut here = run.root();
+        let mut counted = Counted::entry(&mut here);
+        let never = || run.never.load(Ordering::SeqCst);
+        let failed = counted.effect("read_line", &[], &mut || 0);
+        assert_eq!(failed, Err(NO_STACK.to_string()));
+        assert_eq!(never(), 0);
+        let c = Channel::new(
+            crate::channel::ChannelId {
+                maker: TaskId::root(),
+                k: 1,
+            },
+            1,
+        );
+        for op in [Op::Send(Value::Int(1)), Op::Receive, Op::Close] {
+            let Tried::Waits(pending) = counted.channel(&c, op) else {
+                panic!("an operation with no line waits");
+            };
+            assert_eq!(never(), 0);
+            assert_eq!(counted.channel_wait(&c, pending), Err(NO_STACK.to_string()));
+            assert_eq!(never(), 0);
+        }
+        drop(counted);
+        drop(here);
     }
 
     #[test]

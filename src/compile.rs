@@ -426,6 +426,10 @@ pub enum Op {
     /// (`vm::job_return`): the task holds the result on top, and the frame that waits gets
     /// it. The compiler never writes it.
     JobReturned,
+    /// `JobReturned` for a job of a run that counts each task's own steps
+    /// (`tasks::Counted`, `vm::counted_job_return`): the job first gives back the steps
+    /// it took and did not count. The compiler never writes it.
+    CountedJobReturned,
     /// `wait`: pops a task and pushes its result, or stops the program with its error.
     Wait,
     /// A channel built-in (`ChannelOp`): pops its operands and pushes its result, after

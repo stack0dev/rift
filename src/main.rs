@@ -585,13 +585,16 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             (
                 result.map(|value| (host.exit_status(), Returned::of_value(&value))),
                 error_path,
-                host.recorded.take(),
+                host.recorded
+                    .take()
+                    .map(|entries| (entries, host.stop.take())),
                 flushed,
             )
         }
     };
-    if let (Some(path), Some(entries)) = (args.value("record"), recorded) {
+    if let (Some(path), Some((entries, stop))) = (args.value("record"), recorded) {
         let trace = Trace {
+            stopped: rift::report::stopped(&ws, result.as_ref().err(), stop, &entries),
             entry: ws.qualified_name(entry),
             program: hash,
             entries,
@@ -2447,13 +2450,16 @@ fn run_embedded_bundle(
             (
                 result.map(|value| (host.exit_status(), Returned::of_value(&value))),
                 error_path,
-                host.recorded.take(),
+                host.recorded
+                    .take()
+                    .map(|entries| (entries, host.stop.take())),
                 flushed,
             )
         }
     };
-    if let (Some(path), Some(entries)) = (&record_path, recorded) {
+    if let (Some(path), Some((entries, stop))) = (&record_path, recorded) {
         let trace = Trace {
+            stopped: rift::report::stopped(&ws, result.as_ref().err(), stop, &entries),
             entry: ws.qualified_name(entry),
             program: hash,
             entries,

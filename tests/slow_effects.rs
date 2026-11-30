@@ -241,6 +241,7 @@ fn run_reading(
             entries: host.recorded.take().unwrap(),
             returned: r.is_ok().then_some(rift::host::Returned::Ok),
             waiting: false,
+            stopped: None,
         };
         (write_trace(&trace), r.map(|_| ()))
     });
@@ -349,6 +350,7 @@ fn record(ws: &Workspace, mode: Native, tasks: usize) -> (String, String, Durati
         entries: host.recorded.take().unwrap(),
         returned: Some(rift::host::Returned::Ok),
         waiting: false,
+        stopped: None,
     };
     drop(host);
     (String::from_utf8(out).unwrap(), write_trace(&trace), took)
@@ -920,6 +922,7 @@ fn a_server_whose_entry_waits_for_lines_lets_its_worker_print_each_before_the_ne
                     entries: host.recorded.take().unwrap(),
                     returned: Some(rift::host::Returned::Ok),
                     waiting: false,
+                    stopped: None,
                 };
                 (write_trace(&trace), r)
             });

@@ -236,6 +236,7 @@ effects { io, random }
     vm::run(&ws, id, Vec::new(), &mut host, Limits::default()).unwrap();
     let trace = Trace {
         waiting: false,
+        stopped: None,
         returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),

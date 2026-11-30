@@ -32,8 +32,10 @@ fn run_rift(src: &str, native: Native, record: bool) -> (String, Option<String>)
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, record);
     let res = vm::run(&ws, entry, Vec::new(), &mut host, limits);
+    let stop = host.stop.take();
     let recorded = host.recorded.take().map(|entries| {
         let trace = rift::host::Trace {
+            stopped: rift::report::stopped(&ws, res.as_ref().err(), stop, &entries),
             entry: ws.qualified_name(entry),
             program: rift::store::hash_program([("main.rift", src)]),
             entries,

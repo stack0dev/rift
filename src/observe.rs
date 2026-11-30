@@ -535,6 +535,77 @@ impl<W: Write + Send> Host for Observer<'_, W> {
         self.replay.every_task_waits()
     }
 
+    fn ends_waits(&self) -> bool {
+        self.replay.ends_waits()
+    }
+
+    fn counts(&self) -> crate::host::Counting {
+        self.replay.counts()
+    }
+
+    fn followed(&mut self, task: &TaskId) -> Option<u64> {
+        self.replay.followed(task)
+    }
+
+    fn early(
+        &mut self,
+        task: &TaskId,
+        counted: u64,
+        what: crate::host::Early<'_>,
+    ) -> Option<String> {
+        self.replay.early(task, counted, what)
+    }
+
+    fn at_count(&mut self, task: &TaskId) -> crate::host::AtCount {
+        self.replay.at_count(task)
+    }
+
+    fn arrived(&mut self, task: &TaskId) {
+        self.replay.arrived(task)
+    }
+
+    fn ended_at_count(&mut self, task: &TaskId, failed: Option<&str>) -> Option<String> {
+        self.replay.ended_at_count(task, failed)
+    }
+
+    fn spawns(
+        &mut self,
+        task: &TaskId,
+        spawned: u32,
+        counted: u64,
+        steps: u64,
+    ) -> crate::host::Spawns {
+        self.replay.spawns(task, spawned, counted, steps)
+    }
+
+    fn diverged_at_a_call(&self) -> Option<String> {
+        self.replay.diverged_at_a_call()
+    }
+
+    fn step_limit(&mut self, given: Option<u64>) -> Option<u64> {
+        self.replay.step_limit(given)
+    }
+
+    fn out_of_steps(&mut self) -> Option<String> {
+        self.replay.out_of_steps()
+    }
+
+    fn missed(&mut self) -> Option<(TaskId, crate::host::Missed)> {
+        self.replay.missed()
+    }
+
+    fn recorded_stop(
+        &mut self,
+        counted: u64,
+        frames_of: &mut dyn FnMut(&TaskId) -> Option<crate::json::Json>,
+    ) -> Option<Result<crate::host::RecordedError, String>> {
+        self.replay.recorded_stop(counted, frames_of)
+    }
+
+    fn lines_unused(&mut self) -> Option<String> {
+        self.replay.lines_unused()
+    }
+
     fn sockets(&self) -> Sockets {
         self.replay.sockets()
     }
@@ -654,6 +725,9 @@ pub struct Item {
     /// For an effect or a channel operation: its line among the trace's lines.
     line: Option<usize>,
     at: Option<(SymbolId, Span)>,
+    /// For the error of a recorded run that the replay ended with: its first frame, as
+    /// the trace has it, in place of `at`.
+    recorded_at: Option<Json>,
     channel: Option<(ChannelId, u64)>,
     /// For a send, the task that received the message; for a receive, the one that
     /// sent it.
@@ -700,6 +774,10 @@ pub fn replay(
             kind: EventKind::Error,
             line: None,
             at: trap.frames.first().copied(),
+            recorded_at: match trap.recorded() {
+                Some(Json::Array(frames)) => frames.first().cloned(),
+                _ => None,
+            },
             channel: None,
             peer: None,
             value: None,
@@ -794,6 +872,7 @@ fn order(ws: &Workspace, run: Run, value_bytes: usize) -> Listing<'_> {
                 kind: e.kind,
                 line: e.line,
                 at: e.at,
+                recorded_at: None,
                 channel: e.channel.clone(),
                 peer,
                 value: e.value.clone(),
@@ -1065,7 +1144,9 @@ impl<'w> Listing<'w> {
             f.push(("fn_args".into(), Json::Array(args)));
         }
         f.push(("kind".into(), s(it.kind.name())));
-        if let Some((func, span)) = it.at {
+        if let Some(place) = &it.recorded_at {
+            f.push(("at".into(), place.clone()));
+        } else if let Some((func, span)) = it.at {
             f.push(("at".into(), crate::report::place(self.ws, func, span)));
         }
         let mut cut = false;

@@ -118,7 +118,14 @@ impl Kind {
 /// When an operation may go on, in a replay: when the channel has accepted `n - 1`
 /// operations of its order (the sends and the close for `Kind::Send` and `Kind::Close`,
 /// the receives for `Kind::Receive`). `Never` for an operation the recorded run never
-/// finished: it waited when every task waited.
+/// finished: it waited when the run stopped. That is a `send` or a `receive` that
+/// waited there, or any operation, a `close` too, of a task that the recorded run
+/// stopped before it came to the operation. When the recorded run stopped because every
+/// task waited, the replay stops the same way; when it ended another way first (an
+/// error, the step limit, an entry that returned `Err`, an end from outside), the
+/// operation waits as a call that never ends does (`host::Begun::Never`,
+/// `Host::ends_waits`). The channel does not tell the two apart, so that an operation
+/// of a run that does not replay pays for no case more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Turn {
     Any,
@@ -817,7 +824,10 @@ mod tests {
         assert_eq!(done(a).received, Some(Value::Int(1)));
         let (a, _) = c.attempt(Op::Receive, Turn::At(1), true);
         assert!(matches!(a, Attempt::Diverged { n: 2 }), "{a:?}");
+        // A value is there and room is left: an operation whose turn never comes waits.
         let (a, _) = c.attempt(Op::Receive, Turn::Never, true);
+        assert!(matches!(a, Attempt::Waits(_)), "{a:?}");
+        let (a, _) = c.attempt(Op::Send(Value::Int(3)), Turn::Never, true);
         assert!(matches!(a, Attempt::Waits(_)), "{a:?}");
     }
 

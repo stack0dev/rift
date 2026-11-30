@@ -151,6 +151,7 @@ fn replay_read_line_flushes_the_prompt() {
         FlushFails,
         Trace {
             waiting: false,
+            stopped: None,
             returned: None,
             entry: "t.main".into(),
             program: String::new(),

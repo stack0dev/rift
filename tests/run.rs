@@ -27,6 +27,7 @@ fn run_with(src: &str, limits: Limits) -> (String, Result<Value, Trap>, Option<T
     let result = vm::run(&ws, entry(&ws), Vec::new(), &mut host, limits);
     let trace = host.recorded.take().map(|entries| Trace {
         waiting: false,
+        stopped: None,
         returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),

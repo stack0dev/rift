@@ -90,7 +90,7 @@ pub fn effect(op: Op, chunk: &Chunk) -> (u32, u32) {
         }
         // `Wait` takes a task and gives its result; `JobReturned` takes the result of a
         // job and gives it to the frame that waits.
-        Op::JobReturned | Op::Wait => (1, 1),
+        Op::JobReturned | Op::CountedJobReturned | Op::Wait => (1, 1),
         Op::Channel(op) => (op.args() as u32, 1),
         // The operands of every arm; what a `receive` arm got and the number of the arm.
         Op::Select(i) => (chunk.selects[i as usize].args() as u32, 2),
