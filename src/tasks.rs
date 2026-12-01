@@ -100,8 +100,8 @@ use crate::blocking;
 use crate::channel::{self, Attempt, Channel, ChannelId, Kind, Op, Turn, Woken};
 use crate::check::SymbolId;
 use crate::host::{
-    ArmOf, AtCount, Begun, Cancel, Counting, Early, Host, Perform, SelectTurn, Slow, Sockets,
-    Spawns, Stop, TaskStop, TimedReceive, Took,
+    ArmOf, AtCount, Begun, Cancel, Counting, Early, Host, Perform, ReplayCancel, SelectTurn, Slow,
+    Sockets, Spawns, Stop, TaskStop, TimedReceive, Took,
 };
 use crate::lock::Lock;
 use crate::native::{Stack, StackArena, restore_stack_bytes, save_stack_bytes, switch};
@@ -153,6 +153,113 @@ impl TaskId {
         })))
     }
 
+    /// Whether `self` is `other` or an ancestor of `other` (`2` contains `2`, `2.1`, `2.1.3`).
+    pub fn contains(&self, other: &TaskId) -> bool {
+        let d = self.depth();
+        if other.depth() < d {
+            return false;
+        }
+        let mut cur = other;
+        while cur.depth() > d {
+            let Some(n) = &cur.0 else {
+                return false;
+            };
+            cur = &n.parent;
+        }
+        cur == self
+    }
+}
+
+/// Runtime subtree handle for cancellation and liveness tracking (`cancel<T>`), backed
+/// directly by `Task` (`TaskData`) so `spawn` makes zero extra heap allocations and
+/// `TaskId` has no interior mutability as a `HashMap`/`BTreeMap`/`HashSet` key.
+#[derive(Clone, Default)]
+pub struct TaskTree(Option<Task>);
+
+impl PartialEq for TaskTree {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.ptr_eq(b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for TaskTree {}
+
+impl std::fmt::Debug for TaskTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TaskTree({})", self.id())
+    }
+}
+
+impl TaskTree {
+    /// The root entry's subtree handle.
+    pub fn root() -> TaskTree {
+        TaskTree(None)
+    }
+
+    /// The subtree handle of a spawned `Task`.
+    pub fn of(task: Task) -> TaskTree {
+        TaskTree(Some(task))
+    }
+
+    pub fn into_task(self) -> Option<Task> {
+        self.0
+    }
+
+    /// Reconstructs the `TaskId` lazily from the spawn-tree chain (used only in `cancel`
+    /// and replay, never on the hot `spawn`/`wait`/`finish` path).
+    pub fn id(&self) -> TaskId {
+        let mut parts = Vec::new();
+        let mut cur = self.0.as_ref();
+        while let Some(t) = cur {
+            parts.push(t.task_k());
+            cur = t.task_parent();
+        }
+        parts.reverse();
+        TaskId::from_parts(&parts)
+    }
+
+    /// Whether `self` is `other` or an ancestor of `other`.
+    pub(crate) fn contains(&self, other: &TaskTree) -> bool {
+        let Some(root) = &self.0 else {
+            return true;
+        };
+        other.0.as_ref().is_some_and(|t| root.contains(t))
+    }
+
+    /// Marks this task's subtree as cancelled.
+    pub(crate) fn mark_cancelled(&self) {
+        if let Some(t) = &self.0 {
+            t.mark_cancelled();
+        }
+    }
+
+    /// Whether this task or any ancestor has been marked cancelled.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.as_ref().is_some_and(Task::is_cancelled)
+    }
+
+    /// Active tasks remaining in this subtree (0 iff this task and every descendant have
+    /// finished and released their resources).
+    pub(crate) fn live(&self) -> usize {
+        self.0.as_ref().map_or(0, Task::live)
+    }
+
+    /// Decrements this task's `live` count upon finishing and propagates up to parents
+    /// whose subtree count reaches 0.
+    #[cfg(test)]
+    pub(crate) fn release_live(&self) -> Vec<TaskTree> {
+        self.0
+            .as_ref()
+            .map(|t| t.release_live().into_iter().map(TaskTree::of).collect())
+            .unwrap_or_default()
+    }
+}
+
+impl TaskId {
     /// The numbers of the id, the first spawn's first.
     pub fn parts(&self) -> Vec<u32> {
         let mut parts = Vec::with_capacity(self.0.as_ref().map_or(0, |n| n.depth as usize));
@@ -269,17 +376,27 @@ pub struct Job {
     pub code: Option<JobCode>,
 }
 
-/// The id of a job's task, made only when it is read: the `k`-th spawn of the task with
-/// id `parent`. A `spawn` then allocates nothing for the id of its task.
+/// The id of a job's task: the `k`-th spawn of `parent`, carrying a weak back-reference
+/// to its `TaskData` (`WeakTask`) so `spawn` makes zero extra allocations and a pending
+/// job creates no strong cycle with its own `Task`.
 #[derive(Clone, Debug)]
 pub struct JobId {
     pub parent: TaskId,
     pub k: u32,
+    pub tree: Option<crate::value::WeakTask>,
 }
 
 impl JobId {
     pub fn id(&self) -> TaskId {
         self.parent.child(self.k)
+    }
+
+    pub fn tree(&self) -> TaskTree {
+        self.tree
+            .as_ref()
+            .and_then(crate::value::WeakTask::upgrade)
+            .map(TaskTree::of)
+            .unwrap_or_else(TaskTree::root)
     }
 }
 
@@ -436,6 +553,37 @@ pub trait Effects {
         false
     }
 
+    /// Whether the currently running task (or an ancestor) was cancelled (`cancel<T>`).
+    fn task_cancelled(&self) -> bool {
+        false
+    }
+
+    /// Cold-path check when `wait` observes `Outcome::Cancelled` without suspending:
+    /// in replay (`Counted`), returns unexecuted steps via `unused` and synchronises
+    /// `cancel_ready` before checking `task_cancelled`.
+    fn is_cancelled_at(&mut self, _unused: &mut dyn FnMut() -> u64) -> bool {
+        self.task_cancelled()
+    }
+
+    /// Checked right after `enter_job` before running a job's body: returns `true` when
+    /// the job was cancelled before starting (or in replay with `BeforeStart`, after
+    /// waiting for `cancel` to mark it cancelled).
+    fn before_start_cancelled(&mut self) -> bool {
+        false
+    }
+
+    /// `cancel<T>(task)`: cancels `task` and every task spawned under it, waits until all
+    /// of them have ended and dropped their resources, and returns `task`'s `Outcome`.
+    /// `Err` if the run stopped or the caller itself was cancelled (including self/ancestor
+    /// cancellation).
+    fn cancel_task(
+        &mut self,
+        _task: &Task,
+        _unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Outcome, String> {
+        Err(NO_STACK.into())
+    }
+
     /// In a run whose host observes: the task that runs did `seen`.
     fn observe(&mut self, _seen: Seen<'_>) {}
 }
@@ -503,6 +651,13 @@ pub struct Chosen {
     pub closed: bool,
 }
 
+/// The internal sentinel error returned to unwind a task that was cancelled by `cancel`.
+/// User code cannot produce this string; `run_job` turns it into `Ran::Cancelled`.
+pub const TASK_CANCELLED: &str = "\0task cancelled";
+
+/// The error of `wait` (or a `select` `wait` arm) on a task that was stopped by `cancel`.
+pub const WAITED_CANCELLED: &str = "waited for a task that was cancelled";
+
 /// The error of a channel operation on a platform where a task cannot be suspended.
 pub const NO_SWITCH: &str = "channels need stack switching, which this platform does not have yet";
 
@@ -529,7 +684,7 @@ pub const EVERY_TASK_WAITS: &str = "every task is waiting";
 /// `wait`, a `select`, and a call of the network; of a slow effect; and of a `sleep_ms`.
 /// `Counted` tells by them that the stop ended the wait of a task, and not an error of
 /// the call itself.
-const STOPPED_WAITING: &str = "the run stopped while the task waited";
+pub(crate) const STOPPED_WAITING: &str = "the run stopped while the task waited";
 const STOPPED_IN_AN_EFFECT: &str = "the run stopped while the task waited for an effect";
 const STOPPED_SLEEPING: &str = "the run stopped while the task slept";
 
@@ -927,6 +1082,14 @@ pub struct StackRun {
     /// When machine code fell back to a separate `RunStack`, holds a conservative low
     /// address on this `StackRun`'s slot below all live Rust + entry-stub frames.
     foreign_sp: u64,
+    /// The `TaskTree` of the task currently suspending on this stack run (set by
+    /// `Here::suspend_with` before switching to `Run::park`), and whether cancellation
+    /// may wake it immediately (`false` in replay while `taken < cap` or `NotCancelled`).
+    task_tree: TaskTree,
+    cancel_ready: bool,
+    /// Whether this stack run has an entry in `Run::parked`. Written only by the thread
+    /// that holds the stack run exclusively during `park` / `resume`.
+    in_parked: bool,
     /// ThreadSanitizer's fiber for the stack run, and the fiber of the thread that resumed
     /// it, in a build for ThreadSanitizer only (`tsan`).
     #[cfg(rift_tsan)]
@@ -976,6 +1139,36 @@ enum Wait {
         sel: Arc<Selecting>,
         arms: *const [SelectArm<'static>],
     },
+    /// All tasks in the subtree rooted at `TaskTree` to finish (`cancel<T>(task)`): the
+    /// stack run is in `Run::cancel_waiters` until `target.live() == 0`, the run stops,
+    /// or the waiting task itself is cancelled.
+    Cancel(TaskTree),
+}
+
+/// An entry in `Run::parked` describing how to wake a parked stack run if its subtree is
+/// cancelled. Unlinked under `Run::parked` lock, woken after dropping `Run::parked`.
+struct ParkedEntry {
+    task_tree: TaskTree,
+    at: usize,
+    cancel_ready: bool,
+    kind: ParkedKind,
+}
+
+enum ParkedKind {
+    Task(Task),
+    Channel(Channel),
+    Select(Arc<Selecting>),
+    Socket(Socket, Dir),
+    Effect(Arc<Flight>),
+    Never(RunPtr),
+    Cancel,
+}
+
+enum WakeAction {
+    Ready(usize, RunPtr),
+    Flight(Arc<Flight>, usize, RunPtr),
+    Socket(net::Parked),
+    TaskNode(usize, *mut WaitNode),
 }
 
 /// The states of a `select` that waits (`Selecting::state`).
@@ -1517,6 +1710,11 @@ pub const TRACE_ENDED_IN_CALLS: &str =
 pub struct Flight {
     /// The flight of a `sleep_ms`: it counts as a task that waits for a time.
     sleeps: bool,
+    /// The task running this flight (for subtree cancellation in `cancel<T>`).
+    task_tree: TaskTree,
+    /// Whether cancellation may abandon this flight immediately (`false` in replay while
+    /// the task has not reached its recorded cancel point).
+    cancel_ready: bool,
     state: Mutex<FlightState>,
     /// A stop of the run kills the child process the call runs (`Run::abandon`).
     cancel: Cancel,
@@ -1698,6 +1896,12 @@ pub struct RunPtr(NonNull<StackRun>);
 unsafe impl Send for RunPtr {}
 
 impl RunPtr {
+    /// The raw address of this stack run, used as its identity key in `Run::parked` and
+    /// `Socket::cancel_waiter`.
+    pub(crate) fn addr(&self) -> usize {
+        self.0.as_ptr() as usize
+    }
+
     /// Notes that the time of the wait of this stack run ended (`StackRun::timed_out`).
     ///
     /// # Safety
@@ -1810,6 +2014,9 @@ impl StackRun {
             backing: StackBacking::Slot { id, slot, low, top },
             saved: None,
             foreign_sp: 0,
+            task_tree: TaskTree::root(),
+            cancel_ready: true,
+            in_parked: false,
             // SAFETY: creating a fiber has no precondition.
             #[cfg(rift_tsan)]
             fiber: unsafe { tsan::__tsan_create_fiber(0) },
@@ -1847,6 +2054,9 @@ impl StackRun {
             backing: StackBacking::Dedicated(stack),
             saved: None,
             foreign_sp: 0,
+            task_tree: TaskTree::root(),
+            cancel_ready: true,
+            in_parked: false,
             // SAFETY: creating a fiber has no precondition.
             #[cfg(rift_tsan)]
             fiber: unsafe { tsan::__tsan_create_fiber(0) },
@@ -1884,6 +2094,9 @@ impl StackRun {
             backing: StackBacking::Home,
             saved: None,
             foreign_sp: 0,
+            task_tree: TaskTree::root(),
+            cancel_ready: true,
+            in_parked: false,
             // SAFETY: reading this thread's fiber has no precondition.
             #[cfg(rift_tsan)]
             fiber: unsafe { tsan::__tsan_get_current_fiber() },
@@ -1970,6 +2183,15 @@ impl Leave {
     fn take_timed_out(self) -> bool {
         // SAFETY: the task that runs on the stack run holds it.
         unsafe { std::mem::take(&mut (*self.0.as_ptr()).timed_out) }
+    }
+
+    /// Records the suspending task's subtree and cancelability on its `StackRun` before switch.
+    fn set_task(self, tree: TaskTree, cancel_ready: bool) {
+        // SAFETY: the task that runs on the stack run holds it exclusively.
+        unsafe {
+            (*self.0.as_ptr()).task_tree = tree;
+            (*self.0.as_ptr()).cancel_ready = cancel_ready;
+        }
     }
 
     /// Sets the timer of the wait this stack run is about to be suspended in, or clears
@@ -2233,6 +2455,16 @@ pub struct Run<'h> {
     /// Fixed-reservation stack slot pool shared by all worker `StackRun`s of this run
     /// (`Plan 090 Step 3`).
     slots: StackSlots,
+    /// Fast path: `false` until the first `cancel<T>` in this run, so runs without
+    /// cancellation pay a single relaxed/acquire load.
+    any_cancelled: AtomicBool,
+    /// Whether the host is a `ReplayHost` (`host.replay_cancel(&root).is_some()`).
+    replaying: bool,
+    /// Parked stack runs keyed by `StackRun` address, so `cancel<T>` can atomically
+    /// unlink and wake any parked task in the cancelled subtree without ABA races.
+    parked: Mutex<HashMap<usize, ParkedEntry>>,
+    /// Stack runs currently parked in `Wait::Cancel(target)` waiting for `target.live() == 0`.
+    cancel_waiters: Mutex<Vec<(TaskTree, RunPtr, usize)>>,
 }
 
 /// What judges each run-time error of a run that audits proofs.
@@ -2272,6 +2504,7 @@ impl<'h> Run<'h> {
         let orders = host.orders_channels();
         let sockets = host.sockets();
         let observes = host.observes();
+        let replaying = host.replay_cancel(&TaskId::root()).is_some();
         Run {
             host: Mutex::new(host),
             budget: AtomicU64::new(max_steps),
@@ -2335,6 +2568,10 @@ impl<'h> Run<'h> {
             carried: AtomicUsize::new(0),
             watch_nodes: WatchNodes::new(),
             slots: StackSlots::new(),
+            any_cancelled: AtomicBool::new(false),
+            replaying,
+            parked: Mutex::new(HashMap::new()),
+            cancel_waiters: Mutex::new(Vec::new()),
         }
     }
 
@@ -2442,9 +2679,12 @@ impl<'h> Run<'h> {
             run: self,
             levels: vec![Level {
                 name: Name::Id(TaskId::root()),
+                tree: TaskTree::root(),
                 spawned: 0,
                 channels: 0,
                 sockets: 0,
+                replay_cancel: None,
+                cancel_ready: true,
             }],
             token: ROOT,
             start,
@@ -2786,6 +3026,13 @@ impl<'h> Run<'h> {
                     unreachable!("a stack run in a slow effect lives when the run settled")
                 }
                 Some(Wait::Never) => woken.push(run),
+                Some(Wait::Cancel(_)) => {
+                    let mut cw = lock(&self.cancel_waiters);
+                    if let Some(pos) = cw.iter().position(|(_, r, _)| r.0.as_ptr() == run) {
+                        cw.swap_remove(pos);
+                        woken.push(run);
+                    }
+                }
                 // A socket waiter counts in `running` until its stack run is on a queue.
                 Some(Wait::Socket { .. }) => {
                     unreachable!("a stack run that waits on a socket lives when the run settled")
@@ -3341,6 +3588,15 @@ impl<'h> Run<'h> {
     pub fn resume(&self, run: RunPtr, me: usize) {
         let mut run = run;
         loop {
+            // Clear any `Run::parked` registration before resuming or reusing this stack run,
+            // synchronizing with any concurrent `wake_parked_under` holding `self.parked`.
+            // SAFETY: this thread holds `run` exclusively after dequeuing it from `queues`.
+            if unsafe { (*run.0.as_ptr()).in_parked } {
+                let addr = run.addr();
+                lock(&self.parked).remove(&addr);
+                // SAFETY: exclusive ownership of `run` as above.
+                unsafe { (*run.0.as_ptr()).in_parked = false };
+            }
             let Some(entered) = self.try_enter_slot(run, me) else {
                 return;
             };
@@ -3376,37 +3632,23 @@ impl<'h> Run<'h> {
     /// stopping is woken when the run settles (`settle_locked`), as is any other.
     fn park(&self, run: RunPtr, me: usize) {
         let r = run.0.as_ptr();
-        // SAFETY: the stack run is suspended and this thread holds it until the push
-        // below; `waits` is what it waits for (`Leave::suspend`), which nothing changes
-        // while it is suspended.
-        let waits = unsafe { (*r).waits.as_ref() }.expect("a stack run waits");
-        let linked = match waits {
-            // SAFETY: the node of a suspended stack run that waits for `task` and is in
-            // no list. It stays alive until the list is taken: a stack run is freed only
-            // after it finished.
-            Wait::Task(task) => unsafe { task.push_waiter(r.cast()) },
-            // SAFETY: as for a task: the node is in no list, and the stack run lives
-            // until it is unlinked (by an operation of the channel or `remove`).
-            &Wait::Channel {
-                ref chan,
-                kind,
-                turn,
-            } => unsafe {
-                match (*r).timer {
-                    None => chan.park(r.cast(), kind, turn),
-                    Some(timer) => chan.park_timed(r.cast(), timer),
-                }
-            },
-            Wait::Effect(flight) => {
-                let flight = Arc::clone(flight);
-                if let Err(run) = flight.park(run, me) {
-                    // The flight's count goes to the queue.
-                    self.deliver_flight(&flight, me, run);
-                }
+        let addr = r as usize;
+        // SAFETY: the stack run is suspended and this thread holds it exclusively until
+        // it is linked into a wait list below; `waits`, `task_tree`, and `cancel_ready`
+        // were written by `Here::suspend_with` before switching.
+        let (waits, task_tree, cancel_ready) = unsafe {
+            (
+                (*r).waits.as_ref().expect("a stack run waits"),
+                (*r).task_tree.clone(),
+                (*r).cancel_ready,
+            )
+        };
+        match waits {
+            // It only gave up its thread: to the end of the queue.
+            Wait::Yield => {
+                self.push_ready(me, run);
                 return;
             }
-            // It only gave up its thread: to the end of the queue.
-            Wait::Yield => false,
             // Aside until this thread finds no stack run ready (`end_turn`), behind the
             // ones aside already, and counted as on a queue from now on, while this
             // thread still counts as running: the run does not settle meanwhile.
@@ -3417,15 +3659,93 @@ impl<'h> Run<'h> {
                 self.aside.store(aside, Ordering::Release);
                 return;
             }
-            // Woken only when the run settles while stopping (`wake_live`).
-            Wait::Never => true,
+            _ => {}
+        }
+        // Hold `self.parked` around linking so parking + registering is atomic with
+        // respect to both `Run::resume` (which removes `addr` under `self.parked` before
+        // reusing `run`) and `cancel_subtree` (which drains and unlinks under `self.parked`).
+        let mut p = lock(&self.parked);
+        if cancel_ready && self.any_cancelled.load(Ordering::Acquire) && task_tree.is_cancelled() {
+            match waits {
+                Wait::Effect(flight) => {
+                    let flight = Arc::clone(flight);
+                    let _ = flight.abandon();
+                    drop(p);
+                    self.deliver_flight(&flight, me, run);
+                }
+                Wait::Socket { .. } => {
+                    drop(p);
+                    self.deliver_socket(me, run);
+                }
+                _ => {
+                    drop(p);
+                    self.push_ready(me, run);
+                }
+            }
+            return;
+        }
+        // Set `in_parked = true` BEFORE linking (while this thread holds `run` exclusively),
+        // so any thread that wakes and resumes `run` synchronizes on `self.parked`.
+        // SAFETY: exclusive ownership of `run` before linking it into any wait list.
+        unsafe { (*r).in_parked = true };
+        let mut failed_wake: Option<WakeAction> = None;
+        let parked_kind: Option<ParkedKind> = match waits {
+            // SAFETY: the node of a suspended stack run that waits for `task` and is in
+            // no list. It stays alive until the list is taken: a stack run is freed only
+            // after it finished.
+            Wait::Task(task) => match unsafe { task.push_waiter(r.cast()) } {
+                true => Some(ParkedKind::Task(task.clone())),
+                false => {
+                    failed_wake = Some(WakeAction::Ready(me, run));
+                    None
+                }
+            },
+            // SAFETY: as for a task: the node is in no list, and the stack run lives
+            // until it is unlinked (by an operation of the channel or `remove`).
+            &Wait::Channel {
+                ref chan,
+                kind,
+                turn,
+            } => {
+                let ok = unsafe {
+                    match (*r).timer {
+                        None => chan.park(r.cast(), kind, turn),
+                        Some(timer) => chan.park_timed(r.cast(), timer),
+                    }
+                };
+                match ok {
+                    true => Some(ParkedKind::Channel(chan.clone())),
+                    false => {
+                        failed_wake = Some(WakeAction::Ready(me, run));
+                        None
+                    }
+                }
+            }
+            Wait::Effect(flight) => {
+                let flight = Arc::clone(flight);
+                match flight.park(run, me) {
+                    Ok(()) => Some(ParkedKind::Effect(flight)),
+                    Err(run) => {
+                        failed_wake = Some(WakeAction::Flight(flight, me, run));
+                        None
+                    }
+                }
+            }
+            // Woken when the run settles while stopping (`wake_live`) or on `cancel`.
+            Wait::Never => Some(ParkedKind::Never(run)),
             Wait::Select { sel, arms } => {
                 // SAFETY: the arms are in a frame of the suspended stack run, which this
                 // thread holds: nothing changes them until the stack run is resumed, and
                 // it is resumed only after this function put it on a queue or set
                 // `ARMED` (see `Selecting`).
                 let arms = unsafe { &**arms };
-                Selecting::link(sel, arms)
+                match Selecting::link(sel, arms) {
+                    true => Some(ParkedKind::Select(Arc::clone(sel))),
+                    false => {
+                        failed_wake = Some(WakeAction::Ready(me, run));
+                        None
+                    }
+                }
             }
             Wait::Socket {
                 socket,
@@ -3440,15 +3760,45 @@ impl<'h> Run<'h> {
                 // SAFETY: as for `waits` above: the suspended stack run's timer does not
                 // change while this thread holds it.
                 let timer = unsafe { (*r).timer };
-                if let Err(p) = socket.clone().park(*dir, *waiting, parked, timer) {
-                    // The socket waiter's count goes to the queue.
-                    self.deliver_socket(p.at, p.run);
+                match socket.clone().park(*dir, *waiting, parked, timer) {
+                    Ok(()) => Some(ParkedKind::Socket(socket.clone(), *dir)),
+                    Err(parked) => {
+                        failed_wake = Some(WakeAction::Socket(parked));
+                        None
+                    }
                 }
-                return;
             }
+            Wait::Cancel(target) => {
+                let mut cw = lock(&self.cancel_waiters);
+                if target.live() == 0 || self.stopping() {
+                    failed_wake = Some(WakeAction::Ready(me, run));
+                    None
+                } else {
+                    cw.push((target.clone(), run, me));
+                    Some(ParkedKind::Cancel)
+                }
+            }
+            Wait::Yield | Wait::Turn => unreachable!("handled above"),
         };
-        if !linked {
-            self.push_ready(me, run);
+        if let Some(kind) = parked_kind {
+            p.insert(
+                addr,
+                ParkedEntry {
+                    task_tree,
+                    at: me,
+                    cancel_ready,
+                    kind,
+                },
+            );
+            drop(p);
+        } else {
+            // Never linked, so we still hold `run` exclusively; clear `in_parked` before waking.
+            // SAFETY: linking failed so no other thread holds `run`.
+            unsafe { (*r).in_parked = false };
+            drop(p);
+            if let Some(action) = failed_wake {
+                self.apply_wakes(vec![action]);
+            }
         }
     }
 
@@ -3467,7 +3817,11 @@ impl<'h> Run<'h> {
         let mut all = lock(&self.flights);
         // Read under the list's lock, which `stop_by` takes after it set the flag: a
         // flight in the list is abandoned, one not put in it sees the flag.
-        if self.stopping() {
+        if self.stopping()
+            || (flight.cancel_ready
+                && self.any_cancelled.load(Ordering::Acquire)
+                && flight.task_tree.is_cancelled())
+        {
             return false;
         }
         flight.slot.store(all.len(), Ordering::Relaxed);
@@ -3883,11 +4237,14 @@ impl<'h> Run<'h> {
     /// Waits on this thread until the clock of the timers (`poller::now`) is at
     /// `deadline`, or the run is stopping (`Err`): for a `sleep_ms` of a task with no
     /// stack run to suspend. A stop tells `settled` under the pool's lock.
-    fn wait_until(&self, deadline: u64) -> Result<(), ()> {
+    fn wait_until(&self, deadline: u64, caller: &TaskTree, cancel_ready: bool) -> Result<(), bool> {
         let mut p = lock(&self.pool);
         loop {
             if self.stopping() {
-                return Err(());
+                return Err(false);
+            }
+            if cancel_ready && self.any_cancelled.load(Ordering::Acquire) && caller.is_cancelled() {
+                return Err(true);
             }
             let now = poller::now();
             if now >= deadline {
@@ -3900,15 +4257,19 @@ impl<'h> Run<'h> {
         }
     }
 
-    /// Waits until `task` finished, or the run is stopping (`Err`). A task's job is often
-    /// short, so this first checks for `SPINS` rounds before it blocks.
-    fn wait_for(&self, task: &Task) -> Result<(), ()> {
+    /// Waits until `task` finished, or the run is stopping (`Err(false)`), or `caller` is
+    /// cancelled (`Err(true)`). A task's job is often short, so this first checks for
+    /// `SPINS` rounds before it blocks.
+    fn wait_for(&self, task: &Task, caller: &TaskTree, cancel_ready: bool) -> Result<(), bool> {
         for _ in 0..SPINS {
             if task.outcome().is_some() {
                 return Ok(());
             }
             if self.stopping() {
-                return Err(());
+                return Err(false);
+            }
+            if cancel_ready && self.any_cancelled.load(Ordering::Acquire) && caller.is_cancelled() {
+                return Err(true);
             }
             std::hint::spin_loop();
         }
@@ -3922,7 +4283,10 @@ impl<'h> Run<'h> {
                 break Ok(());
             }
             if self.stopping() {
-                break Err(());
+                break Err(false);
+            }
+            if cancel_ready && self.any_cancelled.load(Ordering::Acquire) && caller.is_cancelled() {
+                break Err(true);
             }
             p = self.settled.wait(p).unwrap_or_else(PoisonError::into_inner);
         };
@@ -3963,15 +4327,289 @@ impl<'h> Run<'h> {
             // that made it (its entry returns `Unit` or `Result<Unit, Text>`, an example
             // or a law `Bool`: `vm::find_entry`), so no other thread reaches the task.
             unsafe { task.finish_alone(outcome) };
+            task.release_live_quiet();
             return;
         }
         let waiters = task.finish(outcome);
+        let ended_subtrees: Vec<TaskTree> =
+            task.release_live().into_iter().map(TaskTree::of).collect();
         fence(Ordering::SeqCst);
         if self.blocked.load(Ordering::SeqCst) > 0 {
             let _p = lock(&self.pool);
             self.settled.notify_all();
         }
         self.wake_waiters(at, waiters);
+        if !ended_subtrees.is_empty() {
+            self.wake_cancel_waiters(&ended_subtrees, at);
+        }
+    }
+
+    /// Peeks the real task carried by `task` without removing the carrier entry.
+    fn peek_carried(&self, task: &Task) -> Task {
+        if self.carried.load(Ordering::Acquire) == 0 {
+            return task.clone();
+        }
+        let all = lock(&self.carriers);
+        all.iter()
+            .find(|(c, _)| c.as_ptr() == task.as_ptr())
+            .map(|(_, real)| real.clone())
+            .unwrap_or_else(|| task.clone())
+    }
+
+    /// Wakes every stack run parked in `Wait::Cancel(target)` whose `target` is in `ended`.
+    fn wake_cancel_waiters(&self, ended: &[TaskTree], at: usize) {
+        let mut wakes: Vec<(RunPtr, usize)> = Vec::new();
+        {
+            let mut cw = lock(&self.cancel_waiters);
+            let mut i = 0;
+            while i < cw.len() {
+                if ended.iter().any(|e| e == &cw[i].0) {
+                    let (_, run, thread) = cw.swap_remove(i);
+                    wakes.push((run, thread));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        for (run, thread) in wakes {
+            let _ = thread;
+            self.push_ready(at, run);
+        }
+    }
+
+    /// Cancels `root` and every descendant under it: marks `root` cancelled, drops
+    /// pending jobs in the subtree (except non-`BeforeStart` jobs in replay), abandons
+    /// in-flight slow effects/sleeps under `root`, wakes every parked task under `root`,
+    /// and notifies any blocking waiters.
+    fn cancel_subtree(&self, root: &TaskTree, at: usize) {
+        root.mark_cancelled();
+        self.any_cancelled.store(true, Ordering::SeqCst);
+        // 1. Cancel pending jobs in `Pool::jobs` under `root`.
+        let mut pending: Vec<Task> = Vec::new();
+        {
+            let mut p = lock(&self.pool);
+            let mut keep = VecDeque::with_capacity(p.jobs.len());
+            while let Some(t) = p.jobs.pop_front() {
+                let candidate = !t.is_spawned() || root.contains(&TaskTree::of(t.clone()));
+                if candidate {
+                    pending.push(t);
+                } else {
+                    keep.push_back(t);
+                }
+            }
+            p.jobs = keep;
+            self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
+        }
+        for t in pending {
+            let real = if t.is_spawned() {
+                t.clone()
+            } else {
+                let peeked = self.peek_carried(&t);
+                if !peeked.is_spawned() || !root.contains(&TaskTree::of(peeked)) {
+                    self.push(t);
+                    continue;
+                }
+                self.finishes(t.clone())
+            };
+            let should_drop = match (self.replaying, real.task_id()) {
+                (true, Some(id)) => {
+                    self.host(|h| h.replay_cancel(&id)) == Some(ReplayCancel::BeforeStart)
+                }
+                _ => true,
+            };
+            if should_drop {
+                if let Some(job) = t.take_job() {
+                    let id = job.id.id();
+                    drop(job);
+                    if let Some(book) = self.book() {
+                        lock(book).spawned.remove(&(real.as_ptr() as usize));
+                    }
+                    self.host(|h| h.task_cancelled(&id, None));
+                    self.finish(&real, Outcome::Cancelled, at);
+                }
+            } else {
+                // In replay, this task actually ran in the recorded run; put it back so
+                // it runs its recorded steps (or to completion).
+                self.push(t);
+            }
+        }
+        // 2. Abandon slow effects & sleeps in flight under `root` (kills child processes).
+        let mut flight_wakes: Vec<(Arc<Flight>, usize, RunPtr)> = Vec::new();
+        {
+            let all = lock(&self.flights);
+            for flight in all.iter() {
+                if flight.cancel_ready
+                    && root.contains(&flight.task_tree)
+                    && let Some((run, thread)) = flight.abandon()
+                {
+                    flight_wakes.push((Arc::clone(flight), thread, run));
+                }
+            }
+        }
+        for (flight, thread, run) in flight_wakes {
+            self.deliver_flight(&flight, thread, run);
+        }
+        // 3. Unlink & wake parked tasks in `root`'s subtree under `self.parked` lock.
+        let mut wakes: Vec<WakeAction> = Vec::new();
+        {
+            let mut p = lock(&self.parked);
+            let addrs: Vec<usize> = p
+                .iter()
+                .filter(|(_, e)| e.cancel_ready && root.contains(&e.task_tree))
+                .map(|(&addr, _)| addr)
+                .collect();
+            for addr in addrs {
+                if let Some(entry) = p.remove(&addr) {
+                    self.unlink_parked_locked(addr, entry.at, entry.kind, &mut wakes);
+                }
+            }
+        }
+        self.apply_wakes(wakes);
+        // 4. Wake any blocking waits (`wait_for`, `wait_until`, `wait_for_live`) and threads
+        // waiting on `steps_lock`.
+        {
+            let _h = lock(&self.steps_lock);
+            self.changed.notify_all();
+        }
+        let _p = lock(&self.pool);
+        self.settled.notify_all();
+    }
+
+    fn unlink_parked_locked(
+        &self,
+        addr: usize,
+        at: usize,
+        kind: ParkedKind,
+        wakes: &mut Vec<WakeAction>,
+    ) {
+        let run_ptr = addr as *mut StackRun;
+        match kind {
+            ParkedKind::Task(task) => {
+                let target = run_ptr.cast::<WaitNode>();
+                for round in 0..64u32 {
+                    let mut node = task.take_waiters();
+                    let mut found = false;
+                    while !node.is_null() {
+                        // SAFETY: this thread took the waiter list and holds its nodes.
+                        let next = unsafe { WaitNode::next(node) };
+                        if node == target {
+                            found = true;
+                            // SAFETY: `run_ptr` is non-null (came from a live `StackRun`).
+                            wakes.push(WakeAction::Ready(
+                                at,
+                                RunPtr(unsafe { NonNull::new_unchecked(run_ptr) }),
+                            ));
+                        // SAFETY: `node` came from `task.take_waiters()` and is in no list.
+                        } else if !unsafe { task.push_waiter(node) } {
+                            wakes.push(WakeAction::TaskNode(at, node));
+                        }
+                        node = next;
+                    }
+                    if found || task.outcome().is_some() || self.stopping() {
+                        break;
+                    }
+                    if round < 32 {
+                        std::hint::spin_loop();
+                    } else {
+                        std::thread::yield_now();
+                    }
+                }
+            }
+            ParkedKind::Channel(chan) => {
+                if chan.remove(run_ptr.cast()) {
+                    // SAFETY: `run_ptr` is non-null (came from a live `StackRun`).
+                    wakes.push(WakeAction::Ready(
+                        at,
+                        RunPtr(unsafe { NonNull::new_unchecked(run_ptr) }),
+                    ));
+                }
+            }
+            ParkedKind::Select(sel) => {
+                if sel.fire() {
+                    // SAFETY: `run_ptr` is non-null (came from a live `StackRun`).
+                    wakes.push(WakeAction::Ready(
+                        at,
+                        RunPtr(unsafe { NonNull::new_unchecked(run_ptr) }),
+                    ));
+                }
+            }
+            ParkedKind::Socket(socket, dir) => {
+                if let Some(parked) = socket.cancel_waiter(dir, addr) {
+                    wakes.push(WakeAction::Socket(parked));
+                }
+            }
+            ParkedKind::Effect(flight) => {
+                if let Some((run, thread)) = flight.abandon() {
+                    wakes.push(WakeAction::Flight(flight, thread, run));
+                }
+            }
+            ParkedKind::Never(run) => {
+                wakes.push(WakeAction::Ready(at, run));
+            }
+            ParkedKind::Cancel => {
+                let mut cw = lock(&self.cancel_waiters);
+                if let Some(pos) = cw.iter().position(|(_, r, _)| r.addr() == addr) {
+                    let (_, run, thread) = cw.swap_remove(pos);
+                    wakes.push(WakeAction::Ready(thread, run));
+                }
+            }
+        }
+    }
+
+    fn apply_wakes(&self, wakes: Vec<WakeAction>) {
+        for action in wakes {
+            match action {
+                WakeAction::Ready(at, run) => self.push_ready(at, run),
+                WakeAction::Flight(flight, at, run) => self.deliver_flight(&flight, at, run),
+                WakeAction::Socket(parked) => {
+                    // SAFETY: `parked` was taken out of its socket under its lock.
+                    unsafe { parked.wake() };
+                }
+                WakeAction::TaskNode(at, node) => {
+                    // SAFETY: `node` was taken from a task's list whose push failed on finish.
+                    unsafe { self.wake_waiter(at, node) };
+                }
+            }
+        }
+    }
+
+    /// Blocking wait (for platforms without stack switching) until `target.live() == 0`,
+    /// the run stops, or `caller` itself is cancelled.
+    fn wait_for_live(
+        &self,
+        target: &TaskTree,
+        caller: &TaskTree,
+        cancel_ready: bool,
+    ) -> Result<(), bool> {
+        for _ in 0..SPINS {
+            if target.live() == 0 {
+                return Ok(());
+            }
+            if self.stopping() {
+                return Err(false);
+            }
+            if cancel_ready && caller.is_cancelled() {
+                return Err(true);
+            }
+            std::hint::spin_loop();
+        }
+        let mut p = lock(&self.pool);
+        self.blocked.fetch_add(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        let r = loop {
+            if target.live() == 0 {
+                break Ok(());
+            }
+            if self.stopping() {
+                break Err(false);
+            }
+            if cancel_ready && caller.is_cancelled() {
+                break Err(true);
+            }
+            p = self.settled.wait(p).unwrap_or_else(PoisonError::into_inner);
+        };
+        self.blocked.fetch_sub(1, Ordering::SeqCst);
+        r
     }
 
     /// Puts the stack runs of a list of waiters of a task, which this thread took, on the
@@ -4199,11 +4837,17 @@ impl Drop for Run<'_> {
 /// it by a `wait` that runs its job: its name, and how many spawns it has made.
 struct Level {
     name: Name,
+    tree: TaskTree,
     spawned: u32,
     /// How many channels it made.
     channels: u32,
     /// How many listeners and connections it made (`crate::net::SocketId`).
     sockets: u32,
+    /// In a replay: how this task fared with respect to `cancel` in the recorded run.
+    replay_cancel: Option<ReplayCancel>,
+    /// Whether cancellation may stop this task now (`true` in live runs; in replay,
+    /// `false` for `NotCancelled` or while `taken < cap` for `AtSteps(cap)`).
+    cancel_ready: bool,
 }
 
 /// Which task a `Level` is: one whose id is made (the entry, or a job whose id was read),
@@ -4263,15 +4907,20 @@ const _: () = {
 impl Here<'_, '_> {
     /// The id of the task that runs.
     pub fn id(&self) -> TaskId {
-        match &self.levels.last().expect("a task runs").name {
-            Name::Id(id) => id.clone(),
-            Name::Job(j) => j.id(),
+        match self.levels.last() {
+            Some(level) => match &level.name {
+                Name::Id(id) => id.clone(),
+                Name::Job(j) => j.id(),
+            },
+            None => TaskId::root(),
         }
     }
 
     /// `id`, which a job's task makes once and keeps.
     fn kept_id(&mut self) -> TaskId {
-        let level = self.levels.last_mut().expect("a task runs");
+        let Some(level) = self.levels.last_mut() else {
+            return TaskId::root();
+        };
         if let Name::Job(j) = &level.name {
             level.name = Name::Id(j.id());
         }
@@ -4331,12 +4980,89 @@ impl Here<'_, '_> {
         self.run.scheduler_stack().map(Some).ok_or(())
     }
 
+    /// The runtime subtree handle of the currently running task.
+    fn tree(&self) -> TaskTree {
+        self.levels
+            .last()
+            .map_or_else(TaskTree::root, |l| l.tree.clone())
+    }
+
+    /// Whether the currently running task (or an ancestor) is cancelled and ready to stop.
+    #[inline]
+    fn is_cancelled(&self) -> bool {
+        if !self.run.any_cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some(level) = self.levels.last() else {
+            return false;
+        };
+        if !level.cancel_ready {
+            return false;
+        }
+        level.tree.is_cancelled()
+    }
+
+    #[inline]
+    fn cancel_ready(&self) -> bool {
+        self.levels.last().is_none_or(|l| l.cancel_ready)
+    }
+
+    /// In a replay: suspends this task (`BeforeStart` or `AtSteps(cap)`) until `cancel`
+    /// marks it cancelled (or the run stops).
+    pub(crate) fn wait_for_cancel(&mut self) -> Result<(), String> {
+        if self.is_cancelled() {
+            return Err(TASK_CANCELLED.into());
+        }
+        if self.run.stopping() {
+            return Err(STOPPED_WAITING.into());
+        }
+        let Some(leave) = self.leave else {
+            // Blocking fallback when no stack switching is available.
+            let caller = self.tree();
+            let mut p = lock(&self.run.pool);
+            self.run.blocked.fetch_add(1, Ordering::SeqCst);
+            fence(Ordering::SeqCst);
+            let r = loop {
+                if caller.is_cancelled() {
+                    break Err(TASK_CANCELLED.into());
+                }
+                if self.run.stopping() {
+                    break Err(STOPPED_WAITING.into());
+                }
+                p = self
+                    .run
+                    .settled
+                    .wait(p)
+                    .unwrap_or_else(PoisonError::into_inner);
+            };
+            self.run.blocked.fetch_sub(1, Ordering::SeqCst);
+            return r;
+        };
+        self.publish();
+        self.run.release();
+        let r = loop {
+            if self.is_cancelled() {
+                break Err(TASK_CANCELLED.into());
+            }
+            if self.run.stopping() {
+                break Err(STOPPED_WAITING.into());
+            }
+            // SAFETY: this task runs on `leave`, and this frame is on its stack.
+            if unsafe { self.suspend(leave, Wait::Never) }.is_err() {
+                break Err(NO_STACK.into());
+            }
+        };
+        self.run.holders.hold();
+        r
+    }
+
     /// `suspend`, with the stack `scheduler_for` gave.
     ///
     /// # Safety
     ///
     /// As for `suspend`.
     unsafe fn suspend_with(&mut self, leave: Leave, waits: Wait, s: Option<RunPtr>) {
+        leave.set_task(self.tree(), self.cancel_ready());
         let Some(s) = s else {
             if let Some(r) = self.ready_next.take() {
                 // SAFETY: this task runs on `leave`, so this thread holds it.
@@ -4513,9 +5239,14 @@ impl Here<'_, '_> {
         }
         self.publish();
         self.run.release();
-        let r = self.run.wait_for(task);
+        let caller = self.tree();
+        let r = self.run.wait_for(task, &caller, self.cancel_ready());
         self.run.holders.hold();
-        r.map_err(|()| "the run stopped while the task waited".to_string())
+        match r {
+            Ok(()) => Ok(()),
+            Err(true) => Err(TASK_CANCELLED.into()),
+            Err(false) => Err("the run stopped while the task waited".to_string()),
+        }
     }
 
     /// On one thread, the oldest task on the queue, whose job the thread runs unless a
@@ -4591,6 +5322,8 @@ impl Here<'_, '_> {
         };
         let flight = Arc::new(Flight {
             sleeps: false,
+            task_tree: self.tree(),
+            cancel_ready: self.cancel_ready(),
             state: Mutex::new(FlightState::Running),
             cancel: Cancel::default(),
             run: NonNull::from(self.run).cast(),
@@ -4647,6 +5380,9 @@ impl Here<'_, '_> {
             Some(leave) if leaves => match self.in_flight(leave, perform, unused) {
                 Ok(Some(result)) => result,
                 Ok(None) => {
+                    if self.is_cancelled() {
+                        return Err(TASK_CANCELLED.into());
+                    }
                     return Err(STOPPED_IN_AN_EFFECT.into());
                 }
                 Err(perform) => perform.run(&Cancel::default()),
@@ -4733,12 +5469,19 @@ impl Here<'_, '_> {
             self.publish();
             self.run.release();
             let _ = self.run.host(|h| h.flush());
-            let slept = self.run.wait_until(deadline);
+            let caller = self.tree();
+            let slept = self.run.wait_until(deadline, &caller, self.cancel_ready());
             self.run.holders.hold();
-            return slept.map_err(|()| STOPPED.into());
+            return match slept {
+                Ok(()) => Ok(()),
+                Err(true) => Err(TASK_CANCELLED.into()),
+                Err(false) => Err(STOPPED.into()),
+            };
         };
         let flight = Arc::new(Flight {
             sleeps: true,
+            task_tree: self.tree(),
+            cancel_ready: self.cancel_ready(),
             state: Mutex::new(FlightState::Running),
             cancel: Cancel::default(),
             run: NonNull::from(self.run).cast(),
@@ -4747,6 +5490,9 @@ impl Here<'_, '_> {
         if !self.run.board(&flight) {
             if let Some(s) = scheduler {
                 self.run.give_spare(s);
+            }
+            if self.is_cancelled() {
+                return Err(TASK_CANCELLED.into());
             }
             return Err(STOPPED.into());
         }
@@ -4770,6 +5516,7 @@ impl Here<'_, '_> {
             poller::cancel(id);
         }
         match ended {
+            None if self.is_cancelled() => Err(TASK_CANCELLED.into()),
             None => Err(STOPPED.into()),
             Some(Ok(result)) => result.map(|_| ()),
             Some(Err(payload)) => resume_unwind(payload),
@@ -4893,6 +5640,9 @@ impl Here<'_, '_> {
         let Some(leave) = self.leave else {
             return Err(NO_STACK.into());
         };
+        if self.is_cancelled() {
+            return Err(TASK_CANCELLED.into());
+        }
         // As `wait_running`: a task that waits holds no steps.
         self.run.give_back(unused());
         self.publish();
@@ -4917,6 +5667,11 @@ impl Here<'_, '_> {
                 poller::cancel(timer);
                 self.run.timed_leave();
                 break Err(self.stopped_waiting(Waits::Receive));
+            }
+            if self.is_cancelled() {
+                poller::cancel(timer);
+                self.run.timed_leave();
+                break Err(TASK_CANCELLED.into());
             }
             // Counted while this thread still counts as running (see `SOCKET`).
             self.run.running.fetch_add(SOCKET, Ordering::AcqRel);
@@ -4949,6 +5704,9 @@ impl Here<'_, '_> {
                 Tried::Failed(message) => break Err(message),
                 Tried::Waits(_) if self.run.stopping() => {
                     break Err(self.stopped_waiting(Waits::Receive));
+                }
+                Tried::Waits(_) if self.is_cancelled() => {
+                    break Err(TASK_CANCELLED.into());
                 }
                 Tried::Waits(_) => {}
             }
@@ -5005,6 +5763,9 @@ impl Here<'_, '_> {
         let Some(leave) = self.leave else {
             return Err(NO_STACK.into());
         };
+        if self.is_cancelled() {
+            return Err(TASK_CANCELLED.into());
+        }
         // As `wait_running`: a task that waits holds no steps.
         self.run.give_back(unused());
         self.publish();
@@ -5012,6 +5773,9 @@ impl Here<'_, '_> {
         let r = loop {
             if self.run.stopping() {
                 break Err(self.stopped_waiting(waits));
+            }
+            if self.is_cancelled() {
+                break Err(TASK_CANCELLED.into());
             }
             // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
             // comment in `Leave::suspend` for what is live across the switch.
@@ -5637,6 +6401,12 @@ impl Here<'_, '_> {
                 false => Ok(Waited::Go),
             };
         };
+        if self.is_cancelled() {
+            if let Some(s) = scheduler {
+                self.run.give_spare(s);
+            }
+            return Err(TASK_CANCELLED.into());
+        }
         // As `wait_running`: a task that waits holds no steps.
         self.run.give_back(unused());
         self.publish();
@@ -5685,10 +6455,11 @@ impl Here<'_, '_> {
                 leave.take_timed_out()
             }
         };
-        match (self.run.stopping(), timed_out) {
-            (true, _) => Err(self.stopped_waiting(net::waits(name))),
-            (false, true) => Ok(Waited::TimedOut),
-            (false, false) => Ok(Waited::Go),
+        match (self.run.stopping(), self.is_cancelled(), timed_out) {
+            (true, _, _) => Err(self.stopped_waiting(net::waits(name))),
+            (false, true, _) => Err(TASK_CANCELLED.into()),
+            (false, false, true) => Ok(Waited::TimedOut),
+            (false, false, false) => Ok(Waited::Go),
         }
     }
 }
@@ -6003,6 +6774,9 @@ impl Here<'_, '_> {
             if self.run.stopping() {
                 break Err(self.stopped_waiting(select_waits(arms)));
             }
+            if self.is_cancelled() {
+                break Err(TASK_CANCELLED.into());
+            }
         };
         // The arm it performed used its wakeup; any other goes to the next waiter.
         let taken = r.as_ref().ok().map(|chosen: &Chosen| chosen.arm);
@@ -6303,6 +7077,9 @@ impl Effects for Here<'_, '_> {
         if self.run.stopping() {
             return Err(self.refuse(STOPPED_BEFORE_AN_EFFECT));
         }
+        if self.is_cancelled() {
+            return Err(TASK_CANCELLED.into());
+        }
         self.publish_ready();
         // The calls the run performs itself, found by the first byte of the name, so that
         // any other effect (`print`, `file_read`) pays one compare of a byte for them.
@@ -6366,6 +7143,9 @@ impl Effects for Here<'_, '_> {
         if self.run.stopping() {
             return Err(self.refuse(STOPPED_BEFORE_AN_EFFECT));
         }
+        if self.is_cancelled() {
+            return Err(TASK_CANCELLED.into());
+        }
         self.publish_ready();
         let id = self.kept_id();
         let (result, ended) = self.run.host(|h| {
@@ -6395,6 +7175,9 @@ impl Effects for Here<'_, '_> {
     }
 
     fn take_steps(&mut self) -> Result<u64, String> {
+        if self.is_cancelled() {
+            return Err(TASK_CANCELLED.into());
+        }
         // A task that keeps working after a `spawn` gets a thread for the job within a
         // chunk of steps, and the task it woke within two: at the first chunk after the
         // wake the task most often is about to wait, and the two go on on one thread.
@@ -6424,9 +7207,21 @@ impl Effects for Here<'_, '_> {
         let parent = self.levels.last_mut().expect("a task runs");
         parent.spawned += 1;
         let k = parent.spawned;
+        let parent_tree = parent.tree.clone();
+        let parent_id = self.kept_id();
+        // If this task is already cancelled in a live run, do not enqueue the child job:
+        // drop its arguments, record its cancellation, and return an already-cancelled
+        // Task handle (without ever incrementing `parent`'s live count).
+        if !self.run.replaying && self.is_cancelled() {
+            drop(args);
+            let id = parent_id.child(k);
+            self.run.host(|h| h.task_cancelled(&id, None));
+            return Task::cancelled();
+        }
         let id = JobId {
-            parent: self.kept_id(),
+            parent: parent_id,
             k,
+            tree: None,
         };
         // A spawn allocates three times: the `args` vector (the caller's), the task, and
         // the boxed job in it (`TaskData::job`). In typed mode, a `wait` that runs the job
@@ -6434,14 +7229,18 @@ impl Effects for Here<'_, '_> {
         // stack.
         // The host that observes gets a copy of the arguments, which the job takes.
         let observed = (self.run.observes).then(|| (id.parent.clone(), id.id(), args.clone()));
-        let task = Task::pending(Job {
-            func,
-            args,
-            id,
-            depth,
-            spawn,
-            code,
-        });
+        let task = Task::pending_in_tree(
+            Job {
+                func,
+                args,
+                id,
+                depth,
+                spawn,
+                code,
+            },
+            parent_tree.into_task(),
+            k,
+        );
         if let Some((parent, child, args)) = observed {
             let seen = Seen::Spawned {
                 task: &task,
@@ -6479,12 +7278,23 @@ impl Effects for Here<'_, '_> {
     }
 
     fn enter_job(&mut self, id: JobId) {
-        let name = Name::Job(id);
+        let (replay_cancel, cancel_ready) = if self.run.replaying {
+            let tid = id.id();
+            let rc = self.run.host(|h| h.replay_cancel(&tid));
+            let ready = matches!(rc, Some(ReplayCancel::BeforeStart) | None);
+            (rc, ready)
+        } else {
+            (None, true)
+        };
+        let tree = id.tree();
         self.levels.push(Level {
-            name,
+            name: Name::Job(id),
+            tree,
             spawned: 0,
             channels: 0,
             sockets: 0,
+            replay_cancel,
+            cancel_ready,
         });
     }
 
@@ -6505,6 +7315,9 @@ impl Effects for Here<'_, '_> {
             }
             if self.run.stopping() {
                 break Err(self.stopped_waiting(Waits::Wait));
+            }
+            if self.is_cancelled() {
+                break Err(TASK_CANCELLED.into());
             }
             // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
             // comment in `Leave::suspend` for what is live across the switch.
@@ -6534,6 +7347,9 @@ impl Effects for Here<'_, '_> {
     }
 
     fn channel(&mut self, c: &Channel, op: Op) -> Tried {
+        if self.is_cancelled() {
+            return Tried::Failed(TASK_CANCELLED.into());
+        }
         let turn = match self.run.orders {
             false => Turn::Any,
             true => {
@@ -6581,6 +7397,9 @@ impl Effects for Here<'_, '_> {
         let r = loop {
             if self.run.stopping() {
                 break Err(self.stopped_waiting(waits));
+            }
+            if self.is_cancelled() {
+                break Err(TASK_CANCELLED.into());
             }
             let wait = Wait::Channel {
                 chan: c.clone(),
@@ -6660,6 +7479,143 @@ impl Effects for Here<'_, '_> {
         let id = self.kept_id();
         self.run.host(|h| h.observe(&id, seen));
     }
+
+    fn task_cancelled(&self) -> bool {
+        self.is_cancelled()
+    }
+
+    fn before_start_cancelled(&mut self) -> bool {
+        if self.run.replaying {
+            let before = self
+                .levels
+                .last()
+                .is_some_and(|l| l.replay_cancel == Some(ReplayCancel::BeforeStart));
+            if before {
+                let _ = self.wait_for_cancel();
+                return true;
+            }
+            return false;
+        }
+        self.is_cancelled()
+    }
+
+    fn cancel_task(
+        &mut self,
+        task: &Task,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Outcome, String> {
+        if self.run.stopping() {
+            return Err(self.stopped_waiting(Waits::Wait));
+        }
+        if self.is_cancelled() {
+            return Err(TASK_CANCELLED.into());
+        }
+        if !task.is_spawned() {
+            // Synthetic finished task in tests or already-cancelled task: no subtree.
+            return Ok(task
+                .outcome()
+                .expect("synthetic task has an outcome")
+                .clone_for_cancel());
+        }
+        let target_tree = TaskTree::of(task.clone());
+        let caller_tree = self.tree();
+        // Fast path: if `task` is still pending on this thread or the pool AND we are
+        // allowed to cancel it before start (always in live runs; in replay only when
+        // recorded as `BeforeStart`), drop its job immediately with zero context switch.
+        let can_drop_pending = if self.run.replaying {
+            let target_id = target_tree.id();
+            self.run.host(|h| h.replay_cancel(&target_id)) == Some(ReplayCancel::BeforeStart)
+        } else {
+            true
+        };
+        if can_drop_pending && let Some(job) = self.take_job(task) {
+            let id = job.id.id();
+            drop(job);
+            if let Some(book) = self.run.book() {
+                lock(book).spawned.remove(&(task.as_ptr() as usize));
+            }
+            self.run.host(|h| h.task_cancelled(&id, None));
+            self.finished(task, Outcome::Cancelled);
+            return Ok(Outcome::Cancelled);
+        }
+        // Flush our local `next` (and on single-thread before switch, queue) so
+        // `cancel_subtree` sees pending jobs in `Pool::jobs` and other threads can run
+        // any non-cancelled tasks in replay.
+        self.publish();
+        if self.run.alone() && !self.queue.is_empty() {
+            // Cancel any pending jobs in our single-thread local queue under `target_tree`.
+            let mut keep = VecDeque::with_capacity(self.queue.len());
+            while let Some(t) = self.queue.pop_front() {
+                let under = t.is_spawned() && target_tree.contains(&TaskTree::of(t.clone()));
+                let drop_it = under
+                    && (!self.run.replaying
+                        || t.task_id().is_some_and(|id| {
+                            self.run.host(|h| h.replay_cancel(&id))
+                                == Some(ReplayCancel::BeforeStart)
+                        }));
+                if drop_it {
+                    if let Some(job) = t.take_job() {
+                        let id = job.id.id();
+                        drop(job);
+                        if let Some(book) = self.run.book() {
+                            lock(book).spawned.remove(&(t.as_ptr() as usize));
+                        }
+                        self.run.host(|h| h.task_cancelled(&id, None));
+                        self.finished(&t, Outcome::Cancelled);
+                    }
+                } else {
+                    keep.push_back(t);
+                }
+            }
+            self.queue = keep;
+        }
+        let thread = self.thread();
+        self.run.cancel_subtree(&target_tree, thread);
+        // Self-cancel or ancestor-cancel: the caller is inside the cancelled subtree and
+        // ends right here rather than deadlocking waiting on itself.
+        if target_tree.contains(&caller_tree) && self.cancel_ready() {
+            return Err(TASK_CANCELLED.into());
+        }
+        // Wait until `target_tree` AND every descendant under it have finished (`live == 0`).
+        if target_tree.live() > 0 {
+            self.run.give_back(unused());
+            self.publish();
+            self.run.release();
+            let wait_res = match self.leave {
+                Some(leave) => loop {
+                    if target_tree.live() == 0 {
+                        break Ok(());
+                    }
+                    if self.run.stopping() {
+                        break Err(self.stopped_waiting(Waits::Wait));
+                    }
+                    if self.is_cancelled() {
+                        break Err(TASK_CANCELLED.into());
+                    }
+                    // SAFETY: this task runs on `leave`, and this frame is on its stack.
+                    if unsafe { self.suspend(leave, Wait::Cancel(target_tree.clone())) }.is_err() {
+                        break Err(NO_STACK.into());
+                    }
+                },
+                None => {
+                    match self
+                        .run
+                        .wait_for_live(&target_tree, &caller_tree, self.cancel_ready())
+                    {
+                        Ok(()) => Ok(()),
+                        Err(true) => Err(TASK_CANCELLED.into()),
+                        Err(false) => Err(self.stopped_waiting(Waits::Wait)),
+                    }
+                }
+            };
+            self.run.holders.hold();
+            wait_res?;
+        }
+        Ok(task
+            .outcome()
+            .expect("target subtree finished (`live == 0`) so target has an outcome")
+            .clone_for_cancel())
+    }
 }
 
 /// The effects of a task in a run that counts each task's own steps (`Run::counts`):
@@ -6737,6 +7693,9 @@ struct Own {
     /// In a replay, for a task the record of the stop lists: its id and the steps it
     /// had counted when the recorded run stopped.
     cap: Option<(TaskId, u64)>,
+    /// In a replay, for a task stopped by `cancel`: its id and the exact steps it had
+    /// counted when cancelled.
+    cancel_cap: Option<(TaskId, u64)>,
     /// In a run whose host records: the task never went in the book
     /// (`Counted::newest`).
     unbooked: bool,
@@ -6817,7 +7776,14 @@ impl<'a, 'r, 'h> Counted<'a, 'r, 'h> {
             && let Name::Id(parent) = &level.name
         {
             let parent = parent.clone();
-            lock(book).spawned.insert(task, JobId { parent, k });
+            lock(book).spawned.insert(
+                task,
+                JobId {
+                    parent,
+                    k,
+                    tree: None,
+                },
+            );
         }
     }
 
@@ -6859,7 +7825,24 @@ impl<'a, 'r, 'h> Counted<'a, 'r, 'h> {
         match ran {
             crate::vm::Ran::Done(_) => self.finished_job(task, None),
             crate::vm::Ran::Failed(trap) => self.finished_job(task, Some(&trap.message)),
+            crate::vm::Ran::Cancelled => self.finished_cancelled(task),
             crate::vm::Ran::Stopped(_) => {}
+        }
+    }
+
+    fn finished_cancelled(&mut self, task: &Task) {
+        let own = self.left.take();
+        if !own.as_ref().is_some_and(|own| own.unbooked)
+            && let Some(book) = self.here.run.book()
+        {
+            lock(book).spawned.remove(&(task.as_ptr() as usize));
+        }
+        if let Some(own) = own
+            && let Some(id) = task.task_id()
+        {
+            self.here
+                .run
+                .host(|h| h.task_cancelled(&id, Some(own.taken)));
         }
     }
 
@@ -7015,6 +7998,28 @@ impl<'a, 'r, 'h> Counted<'a, 'r, 'h> {
         tried
     }
 
+    fn has_cancel_cap(&self) -> bool {
+        self.levels.last().is_some_and(|o| o.cancel_cap.is_some())
+    }
+
+    /// Updates `cancel_ready` on the top `Here` level for a replay task with `AtSteps(steps)`:
+    /// true only once the task has executed at least `steps` steps (with 0 unreturned steps)
+    /// AND consumed all of its recorded trace lines.
+    fn sync_cancel_ready(&mut self) {
+        let ready = match self.levels.last() {
+            Some(own) => match &own.cancel_cap {
+                Some((id, steps)) => {
+                    own.taken >= *steps && self.here.run.host(|h| h.replay_none_left(id))
+                }
+                None => return,
+            },
+            None => return,
+        };
+        if let Some(level) = self.here.levels.last_mut() {
+            level.cancel_ready = ready;
+        }
+    }
+
     /// Takes off what `inner`, which gets the task's `unused`, made the task give back.
     fn with_unused<R>(
         &mut self,
@@ -7072,6 +8077,10 @@ impl Effects for Counted<'_, '_, '_> {
         if let Some(message) = self.early_call(Early::Effect(name, args), unused) {
             return Err(message);
         }
+        if self.has_cancel_cap() {
+            self.give_back(unused());
+            self.sync_cancel_ready();
+        }
         let ended = self.with_unused(unused, |here, unused| here.effect(name, args, unused));
         if ended.is_err() {
             self.refused_a_call();
@@ -7128,6 +8137,30 @@ impl Effects for Counted<'_, '_, '_> {
 
     fn take_steps(&mut self) -> Result<u64, String> {
         self.book_newest();
+        let cancel_cap = self
+            .levels
+            .last()
+            .and_then(|o| o.cancel_cap.as_ref().map(|(_, s)| *s));
+        if let Some(steps) = cancel_cap {
+            let taken = self.levels.last().expect("a task runs").taken;
+            if taken >= steps {
+                if let Some(level) = self.here.levels.last_mut() {
+                    level.cancel_ready = true;
+                }
+                self.here.wait_for_cancel()?;
+                return Err(TASK_CANCELLED.into());
+            }
+            let left = steps - taken;
+            let n = self.here.take_steps()?;
+            let give = n.saturating_sub(left);
+            if give > 0 {
+                self.here.give_back(give);
+            }
+            let got = n.min(left);
+            let own = self.levels.last_mut().expect("a task runs");
+            own.taken += got;
+            return Ok(got);
+        }
         let own = self.levels.last_mut().expect("a task runs");
         let Some((task, steps)) = &own.cap else {
             return match self.here.take_steps() {
@@ -7221,11 +8254,16 @@ impl Effects for Counted<'_, '_, '_> {
     fn enter_job(&mut self, id: JobId) {
         self.book_newest();
         let run = self.here.run;
-        let cap = match run.book() {
-            Some(_) => None,
+        let (cap, cancel_cap) = match run.book() {
+            Some(_) => (None, None),
             None => {
                 let task = id.id();
-                (run.host(|h| h.followed(&task))).map(|steps| (task, steps))
+                let stop_cap = (run.host(|h| h.followed(&task))).map(|steps| (task.clone(), steps));
+                let c_cap = match run.host(|h| h.replay_cancel(&task)) {
+                    Some(ReplayCancel::AtSteps(steps)) => Some((task, steps)),
+                    _ => None,
+                };
+                (stop_cap, c_cap)
             }
         };
         self.here.enter_job(id);
@@ -7233,6 +8271,7 @@ impl Effects for Counted<'_, '_, '_> {
         self.levels.push(Own {
             taken: 0,
             cap,
+            cancel_cap,
             unbooked,
             refused: None,
         });
@@ -7246,6 +8285,7 @@ impl Effects for Counted<'_, '_, '_> {
         }
         self.here.leave_job();
         self.left = Some(own);
+        self.sync_cancel_ready();
     }
 
     fn take_job(&mut self, _: &Task) -> Option<Job> {
@@ -7253,6 +8293,7 @@ impl Effects for Counted<'_, '_, '_> {
     }
 
     fn wait_running(&mut self, task: &Task) -> Result<(), String> {
+        self.sync_cancel_ready();
         // The job of the newest task runs here, and the task needs no place in the book.
         let newest = (self.newest).is_some_and(|(newest, _)| newest == task.as_ptr() as usize);
         match self.here.take_job(task) {
@@ -7285,11 +8326,11 @@ impl Effects for Counted<'_, '_, '_> {
     }
 
     fn finished(&mut self, task: &Task, outcome: Outcome) {
-        let failed = match &outcome {
-            Outcome::Done(_) => None,
-            Outcome::Failed(trap) => Some(trap.message.as_str()),
-        };
-        self.finished_job(task, failed);
+        match &outcome {
+            Outcome::Done(_) => self.finished_job(task, None),
+            Outcome::Failed(trap) => self.finished_job(task, Some(&trap.message)),
+            Outcome::Cancelled => self.finished_cancelled(task),
+        }
         self.here.finished(task, outcome)
     }
 
@@ -7301,7 +8342,7 @@ impl Effects for Counted<'_, '_, '_> {
         self.book_newest();
         // The caller gives back its steps for an operation that waits: then the task's
         // count is exact, and `channel_wait` tries the operation.
-        if self.is_early() {
+        if self.is_early() || self.has_cancel_cap() {
             self.put_off = true;
             let turn = Turn::Any;
             return Tried::Waits(Pending { op, turn });
@@ -7311,6 +8352,7 @@ impl Effects for Counted<'_, '_, '_> {
 
     fn channel_wait(&mut self, c: &Channel, pending: Pending) -> Result<Option<Value>, String> {
         self.book_newest();
+        self.sync_cancel_ready();
         let kind = pending.op.kind();
         let pending = match std::mem::take(&mut self.put_off) {
             false => pending,
@@ -7325,7 +8367,12 @@ impl Effects for Counted<'_, '_, '_> {
                 }
             }
         };
+        let counted_never =
+            pending.turn == Turn::Never && self.here.run.ends_waits && self.here.leave.is_some();
         let ended = self.here.channel_wait(c, pending);
+        if counted_never && ended.as_ref().is_err_and(|m| m == TASK_CANCELLED) {
+            self.here.run.never.fetch_sub(1, Ordering::SeqCst);
+        }
         self.note(&ended, kind.name(), Some(c));
         ended
     }
@@ -7341,6 +8388,10 @@ impl Effects for Counted<'_, '_, '_> {
         if let Some(message) = self.early_call(Early::Select, unused) {
             return Err(message);
         }
+        if self.has_cancel_cap() {
+            self.give_back(unused());
+            self.sync_cancel_ready();
+        }
         let ended = self.with_unused(unused, |here, unused| here.select(arms, last, at, unused));
         if ended.is_err() {
             self.refused_a_call();
@@ -7355,6 +8406,38 @@ impl Effects for Counted<'_, '_, '_> {
 
     fn observe(&mut self, seen: Seen<'_>) {
         self.here.observe(seen)
+    }
+
+    fn task_cancelled(&self) -> bool {
+        self.here.task_cancelled()
+    }
+
+    fn is_cancelled_at(&mut self, unused: &mut dyn FnMut() -> u64) -> bool {
+        if self.has_cancel_cap() {
+            let n = unused();
+            if n > 0 {
+                self.give_back(n);
+            }
+            self.sync_cancel_ready();
+        }
+        self.here.task_cancelled()
+    }
+
+    fn before_start_cancelled(&mut self) -> bool {
+        self.here.before_start_cancelled()
+    }
+
+    fn cancel_task(
+        &mut self,
+        task: &Task,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Outcome, String> {
+        self.book_newest();
+        if self.has_cancel_cap() {
+            self.give_back(unused());
+            self.sync_cancel_ready();
+        }
+        self.with_unused(unused, |here, unused| here.cancel_task(task, unused))
     }
 }
 
@@ -8330,5 +9413,105 @@ mod tests {
             }
         }
         drop(here);
+    }
+
+    fn test_tree_child(parent: &TaskTree, k: u32) -> TaskTree {
+        let job = Job {
+            func: 0,
+            args: Vec::new(),
+            id: JobId {
+                parent: parent.id(),
+                k,
+                tree: None,
+            },
+            depth: 1,
+            spawn: (0, Span::default()),
+            code: None,
+        };
+        TaskTree::of(Task::pending_in_tree(job, parent.clone().into_task(), k))
+    }
+
+    #[test]
+    fn task_tree_subtree_liveness_and_cancellation_propagate() {
+        let root = TaskTree::root();
+        let a = test_tree_child(&root, 1);
+        let b = test_tree_child(&root, 2);
+        let a1 = test_tree_child(&a, 1);
+        let a1_1 = test_tree_child(&a1, 1);
+        let a2 = test_tree_child(&a, 2);
+
+        assert!(root.contains(&a));
+        assert!(a.contains(&a));
+        assert!(a.contains(&a1));
+        assert!(a.contains(&a1_1));
+        assert!(a.contains(&a2));
+        assert!(!a.contains(&b));
+        assert!(!a1.contains(&a));
+        assert!(!a1.contains(&a2));
+        assert_eq!(a1_1.id().to_string(), "1.1.1");
+
+        // Each node tracks live count for itself + live direct children.
+        assert_eq!(a.live(), 3); // a + a1 + a2
+        assert_eq!(a1.live(), 2); // a1 + a1_1
+        assert_eq!(a1_1.live(), 1);
+        assert_eq!(a2.live(), 1);
+        assert_eq!(b.live(), 1);
+
+        // Marking `a` cancelled marks all descendants, not `root` or `b`.
+        a.mark_cancelled();
+        assert!(!root.is_cancelled());
+        assert!(!b.is_cancelled());
+        assert!(a.is_cancelled());
+        assert!(a1.is_cancelled());
+        assert!(a1_1.is_cancelled());
+        assert!(a2.is_cancelled());
+
+        // Parent finishes first while children still run: `a.live()` stays > 0.
+        assert!(a.release_live().is_empty());
+        assert_eq!(a.live(), 2);
+        assert!(a1.release_live().is_empty());
+        assert_eq!(a1.live(), 1);
+
+        // Grandchild finishes: `a1` hits 0 and cascades to `a` (which still has `a2`).
+        let ended = a1_1.release_live();
+        assert_eq!(ended, vec![a1_1.clone(), a1.clone()]);
+        assert_eq!(a1.live(), 0);
+        assert_eq!(a.live(), 1);
+
+        // Last child finishes: `a2` and `a` both reach 0.
+        let ended = a2.release_live();
+        assert_eq!(ended, vec![a2.clone(), a.clone()]);
+        assert_eq!(a.live(), 0);
+
+        // Sibling `b` is unaffected.
+        assert_eq!(b.live(), 1);
+        assert_eq!(b.release_live(), vec![b.clone()]);
+        assert_eq!(b.live(), 0);
+    }
+
+    #[test]
+    fn concurrent_release_live_reaches_zero_exactly_once() {
+        let rounds = if cfg!(miri) { 10 } else { 200 };
+        for _ in 0..rounds {
+            let root = TaskTree::root();
+            let parent = test_tree_child(&root, 1);
+            let children: Vec<TaskTree> = (1..=4).map(|k| test_tree_child(&parent, k)).collect();
+            let p_ref = parent.clone();
+            let hits: usize = std::thread::scope(|s| {
+                let mut handles = Vec::new();
+                handles.push(
+                    s.spawn(move || p_ref.release_live().iter().filter(|x| *x == &p_ref).count()),
+                );
+                for c in children {
+                    let p_check = parent.clone();
+                    handles.push(
+                        s.spawn(move || c.release_live().iter().filter(|x| *x == &p_check).count()),
+                    );
+                }
+                handles.into_iter().map(|h| h.join().unwrap()).sum()
+            });
+            assert_eq!(parent.live(), 0);
+            assert_eq!(hits, 1);
+        }
     }
 }

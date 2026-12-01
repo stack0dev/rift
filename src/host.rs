@@ -342,7 +342,38 @@ pub trait Host: Send {
 
     /// In a run whose host observes: `task` did `seen`.
     fn observe(&mut self, _task: &TaskId, _seen: Seen<'_>) {}
+
+    /// Records that `task` was stopped by `cancel`: `steps` is `Some(n)` when the task
+    /// started and counted `n` steps before ending, or `None` when it was cancelled
+    /// before starting.
+    fn task_cancelled(&mut self, _task: &TaskId, _steps: Option<u64>) {}
+
+    /// In a replay: how `task` fared with respect to `cancel` in the recorded run.
+    /// `None` in a live run.
+    fn replay_cancel(&self, _task: &TaskId) -> Option<ReplayCancel> {
+        None
+    }
+
+    /// In a replay: whether the trace has no unconsumed lines left for `task`.
+    /// Always `true` in a live run.
+    fn replay_none_left(&self, _task: &TaskId) -> bool {
+        true
+    }
 }
+
+/// How a task fared with respect to `cancel` in a recorded run (`Host::replay_cancel`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayCancel {
+    /// The task was not cancelled in the recorded run: it ran to completion or run-stop.
+    NotCancelled,
+    /// The task was cancelled before it started.
+    BeforeStart,
+    /// The task started, counted exact `n` steps, and was then cancelled.
+    AtSteps(u64),
+}
+
+/// The `TraceEntry::effect` marker for a task stopped by `cancel` (plan 109).
+pub const CANCELLED_EFFECT: &str = "cancelled";
 
 /// What a run counts by task (`Host::counts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1622,6 +1653,21 @@ impl<W: Write + Send> Host for LiveHost<W> {
         self.stop = Some(stop);
     }
 
+    fn task_cancelled(&mut self, task: &TaskId, steps: Option<u64>) {
+        if let Some(rec) = &mut self.recorded {
+            rec.push(TraceEntry {
+                task: task.clone(),
+                effect: CANCELLED_EFFECT.to_string(),
+                args: match steps {
+                    Some(n) => vec![Value::Int(n as i64)],
+                    None => Vec::new(),
+                },
+                result: Ok(Value::Unit),
+                channel: None,
+            });
+        }
+    }
+
     fn sockets(&self) -> Sockets {
         Sockets::Live {
             record: self.recorded.is_some(),
@@ -1740,6 +1786,9 @@ pub struct ReplayHost<W: Write> {
     stopped: bool,
     /// How the recorded run stopped (`Trace::stopped`), when the trace says.
     stop: Option<Followed>,
+    /// Tasks stopped by `cancel` in the recorded run: `None` if cancelled before
+    /// starting, `Some(steps)` if stopped after counting `steps` steps.
+    cancelled_tasks: HashMap<TaskId, Option<u64>>,
     /// The message of the call that diverged (`diverged`).
     diverged_at_a_call: Option<String>,
 }
@@ -1869,7 +1918,16 @@ impl<W: Write> ReplayHost<W> {
             arrived: Default::default(),
             ended: Default::default(),
         });
-        let entries = trace.entries;
+        let mut entries = Vec::with_capacity(trace.entries.len());
+        let mut cancelled_tasks: HashMap<TaskId, Option<u64>> = HashMap::new();
+        for e in trace.entries {
+            if e.effect == CANCELLED_EFFECT && e.channel.is_none() {
+                let steps = e.args.first().map(|v| v.as_int() as u64);
+                cancelled_tasks.insert(e.task, steps);
+            } else {
+                entries.push(e);
+            }
+        }
         let in_order = entries.iter().all(|e| e.task.is_root());
         let mut by_task: HashMap<TaskId, (VecDeque<usize>, usize)> = HashMap::new();
         if !in_order {
@@ -1892,6 +1950,7 @@ impl<W: Write> ReplayHost<W> {
             waiting,
             stopped,
             stop,
+            cancelled_tasks,
             diverged_at_a_call: None,
         }
     }
@@ -1958,6 +2017,9 @@ impl<W: Write> ReplayHost<W> {
         channel: Option<&ChannelId>,
         waits: bool,
     ) -> Past {
+        if self.cancelled_tasks.contains_key(task) {
+            return Past::Ended;
+        }
         let how = match self.waiting {
             true => Past::Waits,
             false => Past::Ended,
@@ -2482,11 +2544,24 @@ impl<W: Write + Send> Host for ReplayHost<W> {
     fn counts(&self) -> Counting {
         // Also for a trace of a run that did not end well and does not say how it
         // stopped: `Counted` counts the channel operations that wait for the end of
-        // such a replay (`ends_waits`). No task has a recorded count then.
-        match self.stop.is_some() || self.stopped {
+        // such a replay (`ends_waits`). Also when any task was cancelled (plan 109), so
+        // cancelled tasks stop at their exact recorded step count.
+        match self.stop.is_some() || self.stopped || !self.cancelled_tasks.is_empty() {
             true => Counting::Follows,
             false => Counting::No,
         }
+    }
+
+    fn replay_cancel(&self, task: &TaskId) -> Option<ReplayCancel> {
+        Some(match self.cancelled_tasks.get(task) {
+            None => ReplayCancel::NotCancelled,
+            Some(None) => ReplayCancel::BeforeStart,
+            Some(Some(steps)) => ReplayCancel::AtSteps(*steps),
+        })
+    }
+
+    fn replay_none_left(&self, task: &TaskId) -> bool {
+        self.none_left(task)
     }
 
     fn followed(&mut self, task: &TaskId) -> Option<u64> {
@@ -2996,6 +3071,18 @@ pub fn write_trace(trace: &Trace) -> String {
             out.push_str(&format!("{}\n", Json::Object(fields)));
             continue;
         }
+        if e.effect == CANCELLED_EFFECT && e.channel.is_none() {
+            let mut fields = vec![
+                ("cancelled".into(), Json::Bool(true)),
+                ("task".into(), Json::Str(e.task.to_string())),
+            ];
+            match e.args.first() {
+                Some(Value::Int(n)) => fields.push(("steps".into(), Json::Num(n.to_string()))),
+                _ => fields.push(("started".into(), Json::Bool(false))),
+            }
+            out.push_str(&format!("{}\n", Json::Object(fields)));
+            continue;
+        }
         let mut fields = vec![
             ("effect".into(), Json::Str(e.effect.clone())),
             (
@@ -3063,6 +3150,25 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
                 .ok_or_else(|| format!("trace line {}: a bad `task`: {t:?}", i + 2))?,
             Some(other) => return Err(format!("trace line {}: a bad `task`: {other}", i + 2)),
         };
+        if j.get("cancelled") == Some(&Json::Bool(true)) {
+            let bad = |what: &str| format!("trace line {}: a bad `{what}`", i + 2);
+            let args = match j.get("steps") {
+                Some(Json::Num(s)) => match s.parse::<u64>() {
+                    Ok(n) => vec![Value::Int(n as i64)],
+                    Err(_) => return Err(bad("steps")),
+                },
+                None => Vec::new(),
+                _ => return Err(bad("steps")),
+            };
+            trace.entries.push(TraceEntry {
+                task,
+                effect: CANCELLED_EFFECT.to_string(),
+                args,
+                result: Ok(Value::Unit),
+                channel: None,
+            });
+            continue;
+        }
         if let Some(c) = j.get("channel") {
             let bad = |what: &str| format!("trace line {}: a bad `{what}`", i + 2);
             let id = match c {

@@ -875,6 +875,16 @@ fn outcome_to(cx: &mut Context, site: u64, t: &Task, outcome: &Outcome, out: Slo
             cx.rust.stop = Some(stop);
             1
         }
+        Outcome::Cancelled => {
+            let mut unused = || unused_steps(&mut cx.steps_left, &mut cx.rust.limit);
+            let msg = if cx.rust.host.is_cancelled_at(&mut unused) {
+                crate::tasks::TASK_CANCELLED.into()
+            } else {
+                crate::tasks::WAITED_CANCELLED.into()
+            };
+            cx.stop_at(site, msg);
+            1
+        }
     }
 }
 
@@ -918,6 +928,7 @@ fn wait_pending(cx: &mut Context, t: &Task) -> Result<(), Stopped> {
             match ran {
                 vm::Ran::Done(v) => cx.rust.host.finished(t, Outcome::Done(v)),
                 vm::Ran::Failed(trap) => cx.rust.host.finished(t, Outcome::Failed(Box::new(trap))),
+                vm::Ran::Cancelled => cx.rust.host.finished(t, Outcome::Cancelled),
                 vm::Ran::Stopped(trap) => return Err(Stopped::of_trap(&trap)),
             }
         }
@@ -949,6 +960,7 @@ fn run_counted(cx: &mut Context, t: &Task, message: String) -> Result<(), Stoppe
     match ran {
         vm::Ran::Done(v) => cx.rust.host.finished(t, Outcome::Done(v)),
         vm::Ran::Failed(trap) => cx.rust.host.finished(t, Outcome::Failed(Box::new(trap))),
+        vm::Ran::Cancelled => cx.rust.host.finished(t, Outcome::Cancelled),
         vm::Ran::Stopped(trap) => return Err(Stopped::of_trap(&trap)),
     }
     Ok(())
@@ -1028,6 +1040,15 @@ fn nested_run<const COUNTED: bool>(
     let kept = id.clone();
     let host = &mut *cx.rust.host;
     host.enter_job(id);
+    if host.before_start_cancelled() {
+        drop(args);
+        host.leave_job();
+        if counters.limit > counters.steps {
+            cx.steps_left = counters.limit - counters.steps;
+            cx.rust.limit += cx.steps_left;
+        }
+        return Ok(vm::Ran::Cancelled);
+    }
     let mut error_path = None;
     let mut run = |on: RunOn<'_>, args: &mut [Value], counters: &mut Counters| {
         let outside = Outside {
@@ -1065,6 +1086,9 @@ fn nested_run<const COUNTED: bool>(
     drop(args);
     // Whether the run is over matters, and costs a lock, only when the job failed.
     let ended = r.is_err() && host.ended();
+    let cancelled = r.as_ref().is_err_and(|s| {
+        !ended && s.message == crate::tasks::TASK_CANCELLED && host.task_cancelled()
+    });
     if COUNTED && counters.limit > counters.steps {
         host.give_back(counters.limit - counters.steps);
         counters.limit = counters.steps;
@@ -1078,11 +1102,15 @@ fn nested_run<const COUNTED: bool>(
     Ok(match r {
         Ok(v) => vm::Ran::Done(v),
         Err(stop) => {
-            let trap = vm::trap_of_machine(stop);
-            let trap = vm::with_spawn_line(trap, spawn);
-            match ended {
-                true => vm::Ran::Stopped(trap),
-                false => vm::Ran::Failed(trap),
+            if cancelled {
+                vm::Ran::Cancelled
+            } else {
+                let trap = vm::trap_of_machine(stop);
+                let trap = vm::with_spawn_line(trap, spawn);
+                match ended {
+                    true => vm::Ran::Stopped(trap),
+                    false => vm::Ran::Failed(trap),
+                }
             }
         }
     })
@@ -1365,6 +1393,7 @@ unsafe extern "C" fn rt_extern(
                 vm::run_builtin_steps(ws, b, values.as_mut_slice(), types, &mut |extra| {
                     charge_steps_cx(left, limit, &mut *cx.rust.host, extra)
                 })
+                .map_err(vm::CallErr::Message)
             } else {
                 let unused = &mut || unused_steps(left, limit);
                 vm::call_extern(
@@ -1384,8 +1413,14 @@ unsafe extern "C" fn rt_extern(
                     out.put(v);
                     0
                 }
-                Err(message) => {
+                Err(vm::CallErr::Message(message)) => {
                     cx.stop_at(site, message);
+                    1
+                }
+                Err(vm::CallErr::Trap(trap)) => {
+                    let mut stop = Stopped::of_trap(&trap);
+                    stop.push_site(cx.rust.tables.site(site));
+                    cx.rust.stop = Some(stop);
                     1
                 }
             }
@@ -2829,6 +2864,7 @@ unsafe extern "C" fn rt_value_extern(
                 vm::run_builtin_steps(ws, b, values.as_mut_slice(), &[], &mut |extra| {
                     charge_steps_cx(left, limit, &mut *cx.rust.host, extra)
                 })
+                .map_err(vm::CallErr::Message)
             } else {
                 let unused = &mut || unused_steps(left, limit);
                 vm::call_extern(
@@ -2849,8 +2885,14 @@ unsafe extern "C" fn rt_value_extern(
                     out.put(v);
                     0
                 }
-                Err(message) => {
+                Err(vm::CallErr::Message(message)) => {
                     cx.stop_at(site, message);
+                    1
+                }
+                Err(vm::CallErr::Trap(trap)) => {
+                    let mut stop = Stopped::of_trap(&trap);
+                    stop.push_site(cx.rust.tables.site(site));
+                    cx.rust.stop = Some(stop);
                     1
                 }
             }

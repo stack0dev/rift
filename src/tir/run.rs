@@ -2118,17 +2118,23 @@ fn call_extern(
     kind: Extern,
     args: &mut [Value],
     types: &[Ty],
-) -> Result<Value, String> {
+) -> Result<Value, vm::CallErr> {
     let counters = &mut env.counters;
     if let Extern::Builtin(b) = kind {
-        return vm::run_builtin_steps(env.ws, b, args, types, &mut |extra| {
-            vm::charge_steps(
-                &mut counters.steps,
-                &mut counters.limit,
-                &mut *env.host,
-                extra,
-            )
-        });
+        return Ok(vm::run_builtin_steps(
+            env.ws,
+            b,
+            args,
+            types,
+            &mut |extra| {
+                vm::charge_steps(
+                    &mut counters.steps,
+                    &mut counters.limit,
+                    &mut *env.host,
+                    extra,
+                )
+            },
+        )?);
     }
     let unused = &mut || vm::unused_steps(&mut counters.limit, counters.steps);
     vm::call_extern(
@@ -2830,7 +2836,7 @@ fn run_until_error<'w>(
                         "{b:?} failed, but its row of the table says it cannot"
                     );
                     debug_assert_eq!(site.dst_kind, b.row().ret, "{b:?}");
-                    r
+                    r.map_err(vm::CallErr::Message)
                 } else {
                     let args = &mut st.extern_args;
                     for &(p, kind) in &site.args {
@@ -2848,7 +2854,13 @@ fn run_until_error<'w>(
                     args.clear();
                     r
                 };
-                let r = check!(r);
+                let r = match r {
+                    Ok(v) => v,
+                    Err(vm::CallErr::Message(m)) => fail!(m, None),
+                    Err(vm::CallErr::Trap(trap)) => {
+                        fail!(String::new(), Some(Stop::of_trap(&trap)))
+                    }
+                };
                 match site.dst {
                     Place::Word(d) => {
                         debug_assert_ne!(site.dst_kind, Kind::Value);
@@ -3062,7 +3074,13 @@ fn run_until_error<'w>(
                 st.owned[ob + site.dst as usize] = Some(Value::handle(task));
             }
             Ins::Wait { d, task } => {
-                let mut result = finished(&read!(task));
+                let mut unused = || {
+                    let n = env.counters.limit - env.counters.steps;
+                    env.counters.limit = env.counters.steps;
+                    limit = env.counters.limit;
+                    n
+                };
+                let mut result = finished(&read!(task), &mut *env.host, &mut unused);
                 if result.is_none() {
                     let held = read!(task);
                     let Some(t) = held.opaque::<Task>() else {
@@ -3102,6 +3120,7 @@ fn run_until_error<'w>(
                                 vm::Ran::Failed(trap) => {
                                     env.host.finished(&t, Outcome::Failed(Box::new(trap)))
                                 }
+                                vm::Ran::Cancelled => env.host.finished(&t, Outcome::Cancelled),
                                 vm::Ran::Stopped(trap) => {
                                     fail!(String::new(), Some(Stop::of_trap(&trap)))
                                 }
@@ -3128,7 +3147,13 @@ fn run_until_error<'w>(
                             }
                         }
                     }
-                    result = finished(&read!(task));
+                    let mut unused = || {
+                        let n = env.counters.limit - env.counters.steps;
+                        env.counters.limit = env.counters.steps;
+                        limit = env.counters.limit;
+                        n
+                    };
+                    result = finished(&read!(task), &mut *env.host, &mut unused);
                 }
                 if result.as_ref().is_some_and(Result::is_ok) && env.host.observes() {
                     let held = read!(task);
@@ -3286,7 +3311,13 @@ fn run_until_error<'w>(
                         // As for a built-in call above.
                         limit = env.counters.limit;
                         args.clear();
-                        let r = check!(r);
+                        let r = match r {
+                            Ok(v) => v,
+                            Err(vm::CallErr::Message(m)) => fail!(m, None),
+                            Err(vm::CallErr::Trap(trap)) => {
+                                fail!(String::new(), Some(Stop::of_trap(&trap)))
+                            }
+                        };
                         st.owned[ob + site.dst as usize] = Some(r);
                         continue;
                     }
@@ -3474,13 +3505,27 @@ fn fail(
         if counted {
             ended.get_or_insert_with(|| env.host.ended());
         }
+        let job_cancelled = failed.message == crate::tasks::TASK_CANCELLED
+            && env.host.task_cancelled()
+            && !*ended.get_or_insert_with(|| env.host.ended());
         env.host.leave_job();
-        let trap = failed.trap();
-        inner = Some(Stop::of_trap(&trap));
-        if !*ended.get_or_insert_with(|| env.host.ended()) {
-            env.host.finished(&j.task, Outcome::Failed(Box::new(trap)));
+        if job_cancelled {
+            env.host.finished(&j.task, Outcome::Cancelled);
+            inner = None;
+            let next_msg = if env.host.task_cancelled() {
+                crate::tasks::TASK_CANCELLED.into()
+            } else {
+                crate::tasks::WAITED_CANCELLED.into()
+            };
+            (ci, pc, message) = (waiter.code, waiter.pc as usize, next_msg);
+        } else {
+            let trap = failed.trap();
+            inner = Some(Stop::of_trap(&trap));
+            if !*ended.get_or_insert_with(|| env.host.ended()) {
+                env.host.finished(&j.task, Outcome::Failed(Box::new(trap)));
+            }
+            (ci, pc, message) = (waiter.code, waiter.pc as usize, String::new());
         }
-        (ci, pc, message) = (waiter.code, waiter.pc as usize, String::new());
     }
     stop(codes, &st.frames, ci, pc, message, inner)
 }
@@ -3592,6 +3637,7 @@ fn counted_wait(
     match vm::run_job(env.ws, native, &mut *env.host, job) {
         vm::Ran::Done(v) => env.host.finished(&t, Outcome::Done(v)),
         vm::Ran::Failed(trap) => env.host.finished(&t, Outcome::Failed(Box::new(trap))),
+        vm::Ran::Cancelled => env.host.finished(&t, Outcome::Cancelled),
         vm::Ran::Stopped(trap) => return CountedWait::Failed(Stop::of_trap(&trap)),
     }
     CountedWait::Ran
@@ -3668,12 +3714,26 @@ fn start_job_in(
 
 /// How the call of the task `v` ended: its result, or its error as a stop to which the
 /// waiting frames are added; `None` when it has not finished.
-fn finished(v: &Value) -> Option<Result<Value, Stop>> {
+fn finished(
+    v: &Value,
+    host: &mut dyn Effects,
+    unused: &mut dyn FnMut() -> u64,
+) -> Option<Result<Value, Stop>> {
     let Some(t) = v.opaque::<Task>() else {
         panic!("waited for {v:?}, which is not a task; the checker should prevent this")
     };
     match t.outcome()? {
         Outcome::Done(v) => Some(Ok(v.clone())),
         Outcome::Failed(trap) => Some(Err(Stop::of_trap(trap))),
+        Outcome::Cancelled => Some(Err(Stop {
+            message: if host.is_cancelled_at(unused) {
+                crate::tasks::TASK_CANCELLED.into()
+            } else {
+                crate::tasks::WAITED_CANCELLED.into()
+            },
+            frames: Vec::new(),
+            spawns: Vec::new(),
+            hidden: 0,
+        })),
     }
 }

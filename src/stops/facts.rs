@@ -579,6 +579,7 @@ pub(crate) const NO_ROW: &[&str] = &[
     "json_text",
     // Tasks and channels: their errors are kinds this plan does not analyse.
     "wait",
+    "cancel",
     "send",
     "receive",
     "close",

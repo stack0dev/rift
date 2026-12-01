@@ -1308,6 +1308,7 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("json_parse", B::JsonParse, &[R], VALUE, OK),
         rust("json_text", B::JsonText, &[R], VALUE, OK),
         compiler("wait", &[R], VALUE),
+        host("cancel", &[T], VALUE),
         compiler("channel", &[I], VALUE),
         compiler("send", &[R, T], UNIT),
         compiler("receive", &[R], VALUE),
@@ -1431,6 +1432,8 @@ pub(crate) fn row(name: &str) -> Option<&'static Row> {
 pub(crate) enum Extern {
     /// It has effects: the host performs it.
     Effect,
+    /// `cancel<T>(task)`: cancels `task`'s subtree and waits for it to end.
+    Cancel,
     /// A C FFI function (`extern "C"`): the host invokes it via `ffi_call` (or replays it).
     Ffi,
     Builtin(Builtin),
@@ -1438,11 +1441,24 @@ pub(crate) enum Extern {
     Missing,
 }
 
+/// Error returned by `call_extern`: either a plain message or a task's `Trap` (from `cancel`).
+pub(crate) enum CallErr {
+    Message(String),
+    Trap(Box<Trap>),
+}
+
+impl From<String> for CallErr {
+    fn from(m: String) -> Self {
+        CallErr::Message(m)
+    }
+}
+
 pub(crate) fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
     let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match &ws.ifaces[func as usize] {
         Some(Iface::Function(sig)) if sig.extern_c.is_some() => Extern::Ffi,
         Some(Iface::Function(sig)) if sig.effects.0 != 0 => Extern::Effect,
+        Some(Iface::Function(_)) if name == "cancel" => Extern::Cancel,
         Some(Iface::Function(_)) => Builtin::of(name).map_or(Extern::Missing, Extern::Builtin),
         _ => Extern::Missing,
     }
@@ -1463,19 +1479,28 @@ pub(crate) fn call_extern(
     host: &mut dyn Effects,
     unused: &mut dyn FnMut() -> u64,
     charge: &mut dyn FnMut(&mut dyn Effects, u64) -> Result<(), String>,
-) -> Result<Value, String> {
+) -> Result<Value, CallErr> {
     let name = || ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match kind {
-        Extern::Builtin(b) => {
-            run_builtin_steps(ws, b, args, types, &mut |extra| charge(host, extra))
+        Extern::Builtin(b) => Ok(run_builtin_steps(ws, b, args, types, &mut |extra| {
+            charge(host, extra)
+        })?),
+        Extern::Missing => Err(format!("the runtime has no function `{}`", name()).into()),
+        Extern::Cancel => {
+            let task = as_task(&args[0]);
+            match host.cancel_task(&task, unused) {
+                Ok(Outcome::Done(v)) => Ok(Value::variant(0, [v])),
+                Ok(Outcome::Cancelled) => Ok(Value::variant(1, [])),
+                Ok(Outcome::Failed(trap)) => Err(CallErr::Trap(trap)),
+                Err(msg) => Err(CallErr::Message(msg)),
+            }
         }
-        Extern::Missing => Err(format!("the runtime has no function `{}`", name())),
         Extern::Ffi => {
             let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
-                return Err(format!("`{}` is not a function", name()));
+                return Err(format!("`{}` is not a function", name()).into());
             };
             let Some(ext) = &sig.extern_c else {
-                return Err(format!("`{}` is not an `extern \"C\"` function", name()));
+                return Err(format!("`{}` is not an `extern \"C\"` function", name()).into());
             };
             let mut params = Vec::with_capacity(sig.params.len());
             for (_, ty) in &sig.params {
@@ -1501,13 +1526,14 @@ pub(crate) fn call_extern(
             if !has_type(ws, &v, &sig.ret, 0) {
                 return Err(format!(
                     "effect `{eff_name}` returned a value that does not have its return type"
-                ));
+                )
+                .into());
             }
             Ok(v)
         }
         Extern::Effect => {
             let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
-                return Err(format!("`{}` is not a function", name()));
+                return Err(format!("`{}` is not a function", name()).into());
             };
             // A replay trace can hold anything, so check the value before the program
             // uses it.
@@ -1516,7 +1542,8 @@ pub(crate) fn call_extern(
                 return Err(format!(
                     "effect `{}` returned a value that does not have its return type",
                     name()
-                ));
+                )
+                .into());
             }
             Ok(v)
         }
@@ -3695,6 +3722,7 @@ fn run_queued_alone<const COUNTS: bool>(
         match ran {
             Ran::Done(v) => here.finished(&task, Outcome::Done(v)),
             Ran::Failed(trap) => here.finished(&task, Outcome::Failed(Box::new(trap))),
+            Ran::Cancelled => here.finished(&task, Outcome::Cancelled),
             Ran::Stopped(trap) => match here.waited() {
                 Some(waited) => add_waiting(run, waited, trap),
                 // The run stopped the tasks that waited on the network after the entry
@@ -3908,6 +3936,7 @@ fn run_queued<const COUNTS: bool>(
     match ran {
         Ok(Ran::Done(v)) => run.finish(&task, Outcome::Done(v), at),
         Ok(Ran::Failed(trap)) => run.finish(&task, Outcome::Failed(Box::new(trap)), at),
+        Ok(Ran::Cancelled) => run.finish(&task, Outcome::Cancelled, at),
         Ok(Ran::Stopped(trap)) => match waited {
             Some(waited) => add_waiting(run, waited, trap),
             None => run.set_trap(token, trap),
@@ -3921,6 +3950,8 @@ pub(crate) enum Ran {
     Done(Value),
     /// A run-time error the task holds, with its call stack to the line of its spawn.
     Failed(Trap),
+    /// Stopped by `cancel<T>` (plan 109): no error line printed, no exit status change.
+    Cancelled,
     /// The run is over (`Effects::ended`), so the task does not hold the error, with its
     /// call stack to the line of its spawn.
     Stopped(Trap),
@@ -3939,14 +3970,37 @@ pub(crate) fn run_job(ws: &Workspace, native: Native, fx: &mut dyn Effects, job:
         ..
     } = job;
     fx.enter_job(id);
+    if fx.before_start_cancelled() {
+        drop(args);
+        let ended = fx.ended();
+        fx.leave_job();
+        return if ended {
+            Ran::Stopped(with_spawn_line(
+                Trap {
+                    message: tasks::STOPPED_WAITING.into(),
+                    frames: Vec::new(),
+                    spawns: Vec::new(),
+                    omitted: 0,
+                    waiting: Waited::none(),
+                },
+                spawn,
+            ))
+        } else {
+            Ran::Cancelled
+        };
+    }
     let result =
         Machine::for_job(ws, func, args, &mut *fx, native, depth).and_then(|mut m| m.run());
     // Whether the run is over matters, and costs a lock, only when the job failed.
     let ended = result.is_err() && fx.ended();
+    let cancelled = result
+        .as_ref()
+        .is_err_and(|t| !ended && t.message == tasks::TASK_CANCELLED && fx.task_cancelled());
     fx.leave_job();
     match result {
         Ok(v) => Ran::Done(v),
         Err(trap) if ended => Ran::Stopped(with_spawn_line(trap, spawn)),
+        Err(_) if cancelled => Ran::Cancelled,
         Err(trap) => Ran::Failed(with_spawn_line(trap, spawn)),
     }
 }
@@ -4502,7 +4556,12 @@ impl<'w, 'h> Machine<'w, 'h> {
                 Op::Sub(Num::F64) => self.f64_top(Arith::Sub),
                 Op::Index => check!(self.index()),
                 Op::CallExtern { func, argc, types } => {
-                    check!(self.call_builtin(func, argc, types, pc))
+                    if let Err(err) = self.call_builtin(func, argc, types, pc) {
+                        match err {
+                            CallErr::Message(m) => fail!(m, None),
+                            CallErr::Trap(t) => fail!(String::new(), Some(t)),
+                        }
+                    }
                 }
                 // They record the position of the instruction, which is `pc - 1`, so
                 // `self.cur.pc` is brought up to date first.
@@ -4524,7 +4583,12 @@ impl<'w, 'h> Machine<'w, 'h> {
                 }
                 Op::CallValue(argc) => {
                     self.cur.pc = pc;
-                    check!(self.call_value(argc));
+                    if let Err(err) = self.call_value_inner(argc) {
+                        match err {
+                            CallErr::Message(m) => fail!(m, None),
+                            CallErr::Trap(t) => fail!(String::new(), Some(t)),
+                        }
+                    }
                     pc = self.cur.pc;
                     code = &self.cur.chunk.code;
                 }
@@ -4623,16 +4687,31 @@ impl<'w, 'h> Machine<'w, 'h> {
             if counted {
                 ended.get_or_insert_with(|| self.host.ended());
             }
+            let job_cancelled = failed.message == tasks::TASK_CANCELLED
+                && self.host.task_cancelled()
+                && !*ended.get_or_insert_with(|| self.host.ended());
             self.host.leave_job();
             if !*ended.get_or_insert_with(|| self.host.ended()) {
-                let outcome = Outcome::Failed(Box::new(failed.clone()));
+                let outcome = match job_cancelled {
+                    true => Outcome::Cancelled,
+                    false => Outcome::Failed(Box::new(failed.clone())),
+                };
                 self.host.finished(&j.task, outcome);
             }
             // The `wait` took the task, as when it finds a task that failed.
             self.cur.top -= 1;
             self.stack[self.cur.top] = Value::Unit;
-            message = String::new();
-            inner = Some(Box::new(failed));
+            if job_cancelled {
+                message = if self.host.task_cancelled() {
+                    tasks::TASK_CANCELLED.into()
+                } else {
+                    tasks::WAITED_CANCELLED.into()
+                };
+                inner = None;
+            } else {
+                message = String::new();
+                inner = Some(Box::new(failed));
+            }
         }
         trap(message, inner.as_deref(), &self.cur, &self.frames)
     }
@@ -4656,6 +4735,25 @@ impl<'w, 'h> Machine<'w, 'h> {
                 Ok(false)
             }
             Some(Outcome::Failed(trap)) => Err(trap.clone()),
+            Some(Outcome::Cancelled) => {
+                let mut unused = || {
+                    let n = self.limit - self.steps;
+                    self.limit = self.steps;
+                    n
+                };
+                let msg = if self.host.is_cancelled_at(&mut unused) {
+                    tasks::TASK_CANCELLED.into()
+                } else {
+                    tasks::WAITED_CANCELLED.into()
+                };
+                Err(Box::new(Trap {
+                    message: msg,
+                    frames: Vec::new(),
+                    spawns: Vec::new(),
+                    omitted: 0,
+                    waiting: Waited::none(),
+                }))
+            }
             None => {
                 self.push(v);
                 Ok(true)
@@ -5202,6 +5300,13 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// operands. A prelude function runs at once and its result is pushed. Any other
     /// function gets a frame, and the next instruction is its first.
     pub fn call_value(&mut self, argc: u16) -> Result<(), String> {
+        self.call_value_inner(argc).map_err(|e| match e {
+            CallErr::Message(m) => m,
+            CallErr::Trap(t) => t.message,
+        })
+    }
+
+    fn call_value_inner(&mut self, argc: u16) -> Result<(), CallErr> {
         self.count_step()?;
         check_nesting(self.frames.len().wrapping_add(self.base) + 1)?;
         // The function value is below the arguments. Its slot becomes the caller's next
@@ -5221,7 +5326,9 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let ws = self.ws;
                 let mut args = std::mem::take(&mut self.scratch);
                 let r = match kind {
-                    Extern::Effect => self.call_effect(func, &mut args, &[], self.cur.pc),
+                    Extern::Effect | Extern::Cancel => {
+                        self.call_effect(func, kind, &mut args, &[], self.cur.pc)
+                    }
                     _ => {
                         let (steps, limit) = (&mut self.steps, &mut self.limit);
                         let mut charge =
@@ -5248,11 +5355,15 @@ impl<'w, 'h> Machine<'w, 'h> {
         let chunk = match callee {
             Callee::Named(func) => match chunk_of(&mut self.chunks, self.ws, func) {
                 Some(chunk) => chunk,
-                None => return Err(format!("`{}` has no body", self.ws.qualified_name(func))),
+                None => {
+                    return Err(format!("`{}` has no body", self.ws.qualified_name(func)).into());
+                }
             },
             Callee::Lambda { owner, index } => match chunk_of(&mut self.chunks, self.ws, owner) {
                 Some(chunk) => &*chunk.lambdas[index as usize],
-                None => return Err(format!("`{}` has no body", self.ws.qualified_name(owner))),
+                None => {
+                    return Err(format!("`{}` has no body", self.ws.qualified_name(owner)).into());
+                }
             },
         };
         self.push_frame(chunk, base, at);
@@ -5374,7 +5485,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         argc: u16,
         types: u32,
         pc: usize,
-    ) -> Result<(), String> {
+    ) -> Result<(), CallErr> {
         self.count_step()?;
         let kind =
             *self.externs[func as usize].get_or_insert_with(|| resolve_extern(self.ws, func));
@@ -5391,7 +5502,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         let ws = self.ws;
         let mut args = std::mem::take(&mut self.scratch);
         let r = match kind {
-            Extern::Effect => self.call_effect(func, &mut args, types, pc),
+            Extern::Effect | Extern::Cancel => self.call_effect(func, kind, &mut args, types, pc),
             _ => {
                 let (steps, limit) = (&mut self.steps, &mut self.limit);
                 let mut charge =
@@ -5414,19 +5525,20 @@ impl<'w, 'h> Machine<'w, 'h> {
         Ok(())
     }
 
-    /// `call_extern` of `func`, a function with effects, called at the instruction before
-    /// `pc`: a slow effect that suspends the task takes the steps it did not count
-    /// (`unused_steps`). Out of the path of the built-ins, which keep `limit` where they
-    /// are.
+    /// `call_extern` of `func`, a function with effects or `cancel`, called at the
+    /// instruction before `pc`: a slow effect or `cancel` that suspends the task takes
+    /// the steps it did not count (`unused_steps`). Out of the path of the built-ins,
+    /// which keep `limit` where they are.
     #[inline(never)]
     fn call_effect(
         &mut self,
         func: SymbolId,
+        kind: Extern,
         args: &mut [Value],
         types: &[Ty],
         pc: usize,
-    ) -> Result<Value, String> {
-        if self.observes {
+    ) -> Result<Value, CallErr> {
+        if self.observes && matches!(kind, Extern::Effect) {
             let (symbol, span) = at_pc(self.cur.chunk, pc);
             self.host.observe(Seen::At(symbol, span));
         }
@@ -5435,7 +5547,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         call_extern(
             self.ws,
             func,
-            Extern::Effect,
+            kind,
             args,
             types,
             &mut *self.host,
@@ -5675,9 +5787,12 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let key = Key(self.pop());
                 map_put_at(self.last_mut(), key, value);
             }
-            Op::CallExtern { func, argc, types } => {
-                self.call_builtin(func, argc, types, self.cur.pc)?
-            }
+            Op::CallExtern { func, argc, types } => self
+                .call_builtin(func, argc, types, self.cur.pc)
+                .map_err(|e| match e {
+                    CallErr::Message(m) => m,
+                    CallErr::Trap(t) => t.message,
+                })?,
             Op::UpdateRecord { table, base_last } => {
                 let chunk = self.cur.chunk;
                 let positions = &chunk.updates[table as usize];
@@ -5864,7 +5979,11 @@ mod tests {
             }
             assert_eq!(row.ret, declared_kind(&sig.ret), "{}", h.name);
             match row.runs {
-                Runs::Host => assert_ne!(sig.effects.0, 0, "{}", h.name),
+                Runs::Host => assert!(
+                    sig.effects.0 != 0 || h.name.as_ref() == "cancel",
+                    "{}",
+                    h.name
+                ),
                 Runs::Rust(b) => {
                     assert_eq!(sig.effects.0, 0, "{}", h.name);
                     assert_eq!(Builtin::of(&h.name), Some(b));

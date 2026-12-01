@@ -556,6 +556,11 @@ extern function json_text(value: Json) -> Text
 /// with a run-time error, the program stops here with that error.
 extern function wait<T>(task: Task<T>) -> T
 
+/// Stops `task` and every task spawned under it, and waits until all of them have ended.
+/// Returns `Some(v)` if `task` finished before the stop reached it, `None` if it was
+/// cancelled, or stops here with `task`'s run-time error if it failed.
+extern function cancel<T>(task: Task<T>) -> Option<T>
+
 /// A new, empty channel with room for `capacity` values. A capacity below 1 stops the
 /// program.
 extern function channel<T>(capacity: I64) -> Channel<T>

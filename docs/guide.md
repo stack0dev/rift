@@ -528,6 +528,7 @@ effects { fs }
 
 ```rift
 extern function wait<T>(task: Task<T>) -> T
+extern function cancel<T>(task: Task<T>) -> Option<T>
 ```
 
 - `spawn f(args)` makes a task that runs the call `f(args)`. Its type is `Task<T>`, where
@@ -541,16 +542,38 @@ extern function wait<T>(task: Task<T>) -> T
 - `wait<T>(task)` returns the result of the task's function. When the task has not
   started, the `wait` runs it first, on the waiting thread. When the task runs on another
   thread, the `wait` waits until it finishes. Waiting for a task again returns the same
-  value.
+  value. Waiting for a task that was stopped by `cancel` stops with
+  `waited for a task that was cancelled`.
+- `cancel<T>(task)` stops `task` and every descendant task spawned under it at any depth,
+  and waits until `task` and every descendant have ended and dropped their values,
+  sockets, timers, and child processes. A cancelled task stops before starting if pending,
+  at any wait (`receive`, `send`, `receive_within`, `wait`, `cancel`, `select`,
+  `sleep_ms`, `net_*`, `udp_*`, `tls_*`, `process_run`, slow `fs`), or at its next
+  step-chunk check; it unwinds cleanly with no error printed. `cancel` returns `Some(v)`
+  if `task` finished before cancellation reached it, `None` if `task` was cancelled, or
+  propagates `task`'s run-time error if `task` failed first. Calling `cancel` twice on
+  the same task returns the same answer twice. Cancelling the current task or an ancestor
+  ends the caller immediately at `cancel`. Combine `select`, `after`, and `cancel` for
+  task timeouts:
+
+  ```rift
+  select {
+    wait<T>(job) as r => { return Some(r) }
+    after 100 => { return cancel<T>(job) }
+  }
+  ```
+
+  Traces record cancelled tasks (and the exact step count they reached), so recordings
+  with `cancel` replay identically on 1, 2, or more threads.
 - `spawn f(args)` needs the effects of `f`, as a call does. A function that spawns only
   pure functions is pure.
 - A task is a value like any other: a local, a parameter, a function's result, a record
   field, a case's value, a list element, a map value, a type argument, a message on a
   channel, and a value that a function value captures. Copying it gives the same task,
-  and every copy can be waited, as many times as you like, from any task.
+  and every copy can be waited or cancelled, as many times as you like, from any task.
 - Tasks cannot be compared, ordered, or used as map keys, and a law cannot take one.
-- A task that is never waited is `LNT006`. The repair adds the `wait`. A `spawn` that
-  stands alone as a statement is `TYP011`, with the same repair.
+- A task that is never waited or cancelled is `LNT006`. The repair adds the `wait`. A
+  `spawn` that stands alone as a statement is `TYP011`, with the same repair.
 - A type named `Task` in a module hides the built-in type in that module.
 
 A task that no `wait` runs is run by a thread that has no other work. Every task runs to
@@ -2816,7 +2839,7 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | LNT003 | Lint: a function declares effects it does not use. Repair: remove them. |
 | LNT004 | Lint: a comparison with `true` or `false`. Repair: the simpler expression. |
 | LNT005 | Lint: no definition in the file uses an imported module. Repair: remove the `import` line. Not reported while the file has an error. |
-| LNT006 | Lint: a task is never waited. Repair: add the `wait`. |
+| LNT006 | Lint: a task is never waited or cancelled. Repair: add the `wait`. |
 | TSK002 | `spawn` of a function value or a constructor; spawn a named function |
 | TSK003 | `spawn` of a prelude function of the runtime |
 | TSK004 | `spawn` of a function with `..name` in its effects |
@@ -2900,7 +2923,6 @@ These do not exist yet. Do not write them:
 
 - Channels without room (capacity 0), a random choice among the arms of a `select` that
   can go on, and a socket as an arm of a `select`
-- Cancelling a task
 - TLS, UDP, and Unix sockets
 - Methods, traits, interfaces
 - Exceptions; use `Result` and `?`

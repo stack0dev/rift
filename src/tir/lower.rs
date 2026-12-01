@@ -610,7 +610,9 @@ pub(super) fn kind_of(ws: &Workspace, t: &Ty) -> Option<Kind> {
 pub(super) fn extern_call(ws: &Workspace, func: SymbolId) -> (Option<vm::Builtin>, Borrows) {
     match vm::resolve_extern(ws, func) {
         vm::Extern::Builtin(b) => (Some(b), b.row().reads()),
-        vm::Extern::Effect | vm::Extern::Ffi | vm::Extern::Missing => (None, Borrows::NONE),
+        vm::Extern::Effect | vm::Extern::Cancel | vm::Extern::Ffi | vm::Extern::Missing => {
+            (None, Borrows::NONE)
+        }
     }
 }
 

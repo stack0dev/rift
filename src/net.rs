@@ -223,6 +223,11 @@ impl RunRef {
 }
 
 impl Parked {
+    /// The address of the parked task's `StackRun`, for matching in `Socket::cancel_waiter`.
+    pub(crate) fn run_addr(&self) -> usize {
+        self.run.addr()
+    }
+
     /// Notes in the task's stack run that the time of its wait ended, before `wake`.
     ///
     /// # Safety
@@ -238,10 +243,9 @@ impl Parked {
     ///
     /// # Safety
     ///
-    /// The caller holds the lock of the socket the task was parked in, and took it out of
-    /// the socket under that lock: the task waits there, so its run lives (see
-    /// `Socket::park`).
-    unsafe fn wake(self) {
+    /// The caller took the task out of the socket under its lock: the task waits there,
+    /// so its run lives (see `Socket::park`).
+    pub(crate) unsafe fn wake(self) {
         // SAFETY: as the caller guarantees.
         unsafe { self.owner.0.as_ref() }.deliver_socket(self.at, self.run);
     }
@@ -598,6 +602,25 @@ impl Socket {
         crate::poller::watch(self.0.fd, s.token, dir)?;
         s.sides[dir as usize].watched = true;
         Ok(())
+    }
+
+    /// Takes a task parked in direction `dir` whose `StackRun` address is `run_addr` out
+    /// of the socket, so cancellation can wake it without holding the socket lock.
+    pub fn cancel_waiter(&self, dir: Dir, run_addr: usize) -> Option<Parked> {
+        let mut s = lock(&self.0.state);
+        let side = &mut s.sides[dir as usize];
+        if side
+            .ready
+            .as_ref()
+            .is_some_and(|p| p.run_addr() == run_addr)
+        {
+            return side.ready.take();
+        }
+        let at = side
+            .turns
+            .iter()
+            .position(|(_, p)| p.run_addr() == run_addr);
+        at.and_then(|i| side.turns.remove(i)).map(|(_, p)| p)
     }
 
     /// How the task of operation `ticket`, which waited in direction `dir`, finds the

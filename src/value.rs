@@ -9,8 +9,8 @@
 use std::cell::UnsafeCell;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ops::Deref;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 
 use crate::handle::{Handle, Held};
 use crate::items::View as Elements;
@@ -408,6 +408,20 @@ impl Drop for Func {
 pub enum Outcome {
     Done(Value),
     Failed(Box<crate::vm::Trap>),
+    /// The task was stopped by `cancel`.
+    Cancelled,
+}
+
+impl Outcome {
+    /// Clones an outcome for `cancel<T>` without consuming it, so calling `cancel` twice
+    /// on the same task returns the same answer twice.
+    pub(crate) fn clone_for_cancel(&self) -> Outcome {
+        match self {
+            Outcome::Done(v) => Outcome::Done(v.clone()),
+            Outcome::Failed(trap) => Outcome::Failed(trap.clone()),
+            Outcome::Cancelled => Outcome::Cancelled,
+        }
+    }
 }
 
 /// What a task holds: its outcome, set once when its call ends. Until then the task is
@@ -438,6 +452,17 @@ pub struct TaskData {
     /// job's and the nodes' addresses keep their provenance. One atomic operation takes
     /// the job, pushes a waiter, or takes the list.
     slot: AtomicPtr<u8>,
+    /// Parent task in the spawn tree (`None` for direct children of `main`/root and
+    /// synthetic/carrier tasks). Stored inline here so `spawn` makes zero extra
+    /// allocations.
+    parent: Option<Task>,
+    /// 1-based spawn index under `parent` (0 for synthetic/carrier tasks).
+    k: u32,
+    /// Active tasks in this subtree: 1 while this task has not finished, plus 1 for each
+    /// direct child whose `live > 0`.
+    live: AtomicUsize,
+    /// Set when `cancel` is invoked on this task.
+    cancelled: AtomicBool,
 }
 
 /// The `slot` of a task that finished: an address no allocation has.
@@ -543,7 +568,13 @@ impl std::panic::UnwindSafe for TaskData {}
 
 impl TaskData {
     #[inline]
-    fn new(job: Option<crate::tasks::Job>, outcome: Option<Outcome>) -> TaskData {
+    fn new(
+        job: Option<crate::tasks::Job>,
+        outcome: Option<Outcome>,
+        parent: Option<Task>,
+        k: u32,
+        live: usize,
+    ) -> TaskData {
         let state = outcome.is_some() as u8 * (SETTING | SET);
         let slot = job.map_or(std::ptr::null_mut(), |j| {
             (Box::into_raw(Box::new(j)) as *mut u8).map_addr(|a| a | JOB)
@@ -552,6 +583,10 @@ impl TaskData {
             state: AtomicU8::new(state),
             outcome: UnsafeCell::new(outcome.map_or(MaybeUninit::uninit(), MaybeUninit::new)),
             slot: AtomicPtr::new(slot),
+            parent,
+            k,
+            live: AtomicUsize::new(live),
+            cancelled: AtomicBool::new(false),
         }
     }
 
@@ -783,6 +818,23 @@ impl std::fmt::Debug for Task {
     }
 }
 
+/// A weak reference to a task's `TaskData`, held inside `JobId` so a pending job never
+/// creates a strong reference cycle with its own `Task`.
+#[derive(Clone)]
+pub struct WeakTask(Weak<TaskData>);
+
+impl std::fmt::Debug for WeakTask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WeakTask({:p})", self.0.as_ptr())
+    }
+}
+
+impl WeakTask {
+    pub fn upgrade(&self) -> Option<Task> {
+        self.0.upgrade().map(|arc| Task(ManuallyDrop::new(arc)))
+    }
+}
+
 impl Task {
     /// A task whose call returned `v`.
     pub fn done(v: Value) -> Task {
@@ -799,13 +851,150 @@ impl Task {
         Task(ManuallyDrop::new(Arc::new(TaskData {
             state: AtomicU8::new(SETTING | SET),
             outcome: UnsafeCell::new(MaybeUninit::new(outcome)),
-            slot: AtomicPtr::new(std::ptr::null_mut()),
+            slot: AtomicPtr::new(closed()),
+            parent: None,
+            k: 0,
+            live: AtomicUsize::new(0),
+            cancelled: AtomicBool::new(false),
         })))
     }
 
-    /// A task whose call has not started: `job` runs it.
+    /// A task that was already cancelled before starting.
+    pub fn cancelled() -> Task {
+        Task(ManuallyDrop::new(Arc::new(TaskData {
+            state: AtomicU8::new(SETTING | SET),
+            outcome: UnsafeCell::new(MaybeUninit::new(Outcome::Cancelled)),
+            slot: AtomicPtr::new(closed()),
+            parent: None,
+            k: 0,
+            live: AtomicUsize::new(0),
+            cancelled: AtomicBool::new(true),
+        })))
+    }
+
+    /// A carrier or test task whose call has not started (not tracked in the spawn tree).
     pub fn pending(job: crate::tasks::Job) -> Task {
-        Task(ManuallyDrop::new(Arc::new(TaskData::new(Some(job), None))))
+        Task(ManuallyDrop::new(Arc::new(TaskData::new(
+            Some(job),
+            None,
+            None,
+            0,
+            0,
+        ))))
+    }
+
+    /// A spawned task tracked in the runtime subtree under `parent` at 1-based index `k`.
+    /// Increments `parent`'s `live` count and stores a `WeakTask` back-reference inside
+    /// `job.id.tree` with zero extra heap allocations.
+    pub fn pending_in_tree(mut job: crate::tasks::Job, parent: Option<Task>, k: u32) -> Task {
+        if let Some(p) = &parent {
+            p.inc_live();
+        }
+        let arc = Arc::new_cyclic(|weak| {
+            job.id.tree = Some(WeakTask(weak.clone()));
+            TaskData::new(Some(job), None, parent, k, 1)
+        });
+        Task(ManuallyDrop::new(arc))
+    }
+
+    #[inline]
+    pub fn ptr_eq(&self, other: &Task) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    #[inline]
+    pub fn is_spawned(&self) -> bool {
+        self.0.k != 0
+    }
+
+    #[inline]
+    pub fn task_parent(&self) -> Option<&Task> {
+        self.0.parent.as_ref()
+    }
+
+    #[inline]
+    pub fn task_k(&self) -> u32 {
+        self.0.k
+    }
+
+    #[inline]
+    pub fn inc_live(&self) {
+        self.0.live.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[inline]
+    pub fn mark_cancelled(&self) {
+        self.0.cancelled.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        let mut cur = Some(self);
+        while let Some(t) = cur {
+            if t.0.cancelled.load(Ordering::Acquire) {
+                return true;
+            }
+            cur = t.0.parent.as_ref();
+        }
+        false
+    }
+
+    #[inline]
+    pub fn live(&self) -> usize {
+        self.0.live.load(Ordering::Acquire)
+    }
+
+    pub fn contains(&self, other: &Task) -> bool {
+        let mut cur = Some(other);
+        while let Some(t) = cur {
+            if Arc::ptr_eq(&t.0, &self.0) {
+                return true;
+            }
+            cur = t.0.parent.as_ref();
+        }
+        false
+    }
+
+    /// Decrements `live` and cascades up to ancestors whose subtree count reaches 0.
+    pub fn release_live(&self) -> Vec<Task> {
+        let mut ended = Vec::new();
+        let mut cur = Some(self);
+        while let Some(t) = cur {
+            if t.0.k == 0 {
+                break;
+            }
+            let prev = t.0.live.fetch_sub(1, Ordering::AcqRel);
+            if prev == 1 {
+                ended.push(t.clone());
+                cur = t.0.parent.as_ref();
+            } else {
+                break;
+            }
+        }
+        ended
+    }
+
+    /// Like `release_live`, without allocating a list of ended subtrees (1-thread fast path).
+    pub fn release_live_quiet(&self) {
+        let mut cur = Some(self);
+        while let Some(t) = cur {
+            if t.0.k == 0 {
+                break;
+            }
+            let prev = t.0.live.fetch_sub(1, Ordering::AcqRel);
+            if prev == 1 {
+                cur = t.0.parent.as_ref();
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// The task's id reconstructed lazily from its spawn-tree chain, or `None` if synthetic.
+    pub fn task_id(&self) -> Option<crate::tasks::TaskId> {
+        if self.0.k == 0 {
+            return None;
+        }
+        Some(crate::tasks::TaskTree::of(self.clone()).id())
     }
 
     /// How the task's call ended, or `None` while it runs or has not started.
@@ -884,12 +1073,16 @@ impl Task {
         let Some(mut data) = Arc::into_inner(arc) else {
             return;
         };
+        let parent = data.parent.take();
         let (outcome, job) = data.take_all();
         if let Some(Outcome::Done(v)) = outcome {
             each(v);
         }
         if let Some(job) = job {
-            release_job(job, each);
+            release_job(job, &mut each);
+        }
+        if let Some(parent) = parent {
+            each(Value::handle(parent));
         }
     }
 }
@@ -2169,6 +2362,7 @@ mod tests {
             id: crate::tasks::JobId {
                 parent: crate::tasks::TaskId::root(),
                 k: 1,
+                tree: None,
             },
             depth: 1,
             spawn: (0, crate::span::Span::default()),

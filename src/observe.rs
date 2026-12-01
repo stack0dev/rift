@@ -694,6 +694,7 @@ impl<W: Write + Send> Host for Observer<'_, W> {
                         e.value = Some(self.shown(v, ret.as_ref(), func));
                     }
                     Outcome::Failed(trap) => e.failed = Some(trap.message.clone()),
+                    Outcome::Cancelled => e.failed = Some("cancelled".to_string()),
                 }
                 self.log(&id).events.push(e);
             }
