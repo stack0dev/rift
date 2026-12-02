@@ -36,7 +36,7 @@ use super::x64::{
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, BitOp, Rel};
 use crate::stops;
-use crate::tir::{Borrows, Builtin, Const, End, Func, Kind, Op, Part, Proved, Target, Val};
+use crate::tir::{Borrows, Builtin, Const, End, Func, Inst, Kind, Op, Part, Proved, Target, Val};
 use crate::value::{Value, layout};
 use crate::vm::{self, MAX_FRAMES};
 
@@ -195,6 +195,7 @@ struct Frame {
     cycle_owned_off: i32,
     /// Where each `Val` lives in this frame.
     locs: Vec<ValLoc>,
+    list_loops: Vec<ListLoop>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -444,8 +445,10 @@ impl Frame {
         for &p in &f.params {
             touch(p, 0, &mut start, &mut end);
         }
+        let mut block_starts = Vec::with_capacity(f.blocks.len());
         let mut pos = 1u32;
         for (bi, b) in f.blocks.iter().enumerate() {
+            block_starts.push(pos);
             let b_start = pos;
             for &p in &b.params {
                 touch(p, b_start, &mut start, &mut end);
@@ -775,6 +778,48 @@ impl Frame {
         } else {
             None
         };
+        let mut locs = Vec::with_capacity(raw_locs.len());
+        for (tag, idx) in raw_locs {
+            locs.push(match tag {
+                0 => ValLoc::Unit,
+                1 => ValLoc::Word((word_base + idx * 8) as i32),
+                2 => ValLoc::Owned((owned_base + idx * VALUE_SIZE) as i32),
+                3 => ValLoc::Borrowed((borrowed_base + idx * VALUE_SIZE) as i32),
+                4 => ValLoc::Reg(Reg(idx as u8)),
+                6 => ValLoc::BorrowedReg(
+                    Reg((idx & 0xff) as u8),
+                    (borrowed_base + (idx >> 8) * VALUE_SIZE) as i32,
+                ),
+                _ => ValLoc::Xmm(Xmm(idx as u8)),
+            });
+        }
+
+        // Each cache register must be free across the whole copy, including jump moves.
+        // Cold calls save it with the registers used by ordinary values.
+        let mut list_loops = list_loops(f, &locs, &live);
+        for lp in &mut list_loops {
+            let lo = block_starts[lp.header];
+            let hi = block_starts.get(lp.last + 1).copied().unwrap_or(pos);
+            let mut free = [R10, R11, RBX, R8, R9].into_iter().filter(|&r| {
+                !gpr_assigned
+                    .iter()
+                    .enumerate()
+                    .any(|(i, assigned)| *assigned == Some(r) && start[i] < hi && end[i] >= lo)
+            });
+            for list in &mut lp.lists {
+                list.base = free.next();
+                if !list.pushes {
+                    list.len = free.next();
+                }
+                for r in [list.base, list.len].into_iter().flatten() {
+                    if r == RBX {
+                        used_rbx = true;
+                    } else if !used_caller_gprs.contains(&r) {
+                        used_caller_gprs.push(r);
+                    }
+                }
+            }
+        }
         let rbx_save_idx = if used_rbx {
             let idx = word_idx;
             word_idx += 1;
@@ -797,22 +842,6 @@ impl Frame {
             return None;
         }
 
-        let mut locs = Vec::with_capacity(raw_locs.len());
-        for (tag, idx) in raw_locs {
-            locs.push(match tag {
-                0 => ValLoc::Unit,
-                1 => ValLoc::Word((word_base + idx * 8) as i32),
-                2 => ValLoc::Owned((owned_base + idx * VALUE_SIZE) as i32),
-                3 => ValLoc::Borrowed((borrowed_base + idx * VALUE_SIZE) as i32),
-                4 => ValLoc::Reg(Reg(idx as u8)),
-                6 => ValLoc::BorrowedReg(
-                    Reg((idx & 0xff) as u8),
-                    (borrowed_base + (idx >> 8) * VALUE_SIZE) as i32,
-                ),
-                _ => ValLoc::Xmm(Xmm(idx as u8)),
-            });
-        }
-
         Some(Frame {
             size: total_bytes,
             owned_base,
@@ -828,6 +857,7 @@ impl Frame {
             cycle_borrow_off: (borrowed_base + cycle_borrow_idx * VALUE_SIZE) as i32,
             cycle_owned_off: (owned_base + cycle_owned_idx * VALUE_SIZE) as i32,
             locs,
+            list_loops,
         })
     }
 
@@ -1586,6 +1616,9 @@ pub(super) fn generate(
                 use_counts: Vec::new(),
                 block_facts: Vec::new(),
                 cur_facts: HashMap::new(),
+                hot_loop: None,
+                list_slow: HashMap::new(),
+                at: (0, 0),
             };
             fg.emit(proved_lbl);
             let end_pos = a.position();
@@ -1676,6 +1709,197 @@ struct FnGen<'a, 'f> {
     use_counts: Vec<u32>,
     block_facts: Vec<HashMap<SlotKey, SlotFact>>,
     cur_facts: HashMap<SlotKey, SlotFact>,
+    hot_loop: Option<&'a ListLoop>,
+    list_slow: HashMap<(usize, usize), Label>,
+    at: (usize, usize),
+}
+
+/// A list checked on entry keeps its allocation on each inline path through the loop.
+#[derive(Clone, Copy)]
+struct LoopList {
+    slot: i32,
+    kind: u8,
+    writes: bool,
+    pushes: bool,
+    base: Option<Reg>,
+    len: Option<Reg>,
+}
+
+struct ListLoop {
+    header: usize,
+    last: usize,
+    lists: Vec<LoopList>,
+    accesses: HashMap<(usize, usize), (Val, usize)>,
+}
+
+/// The list operand and the storage kind required by its inline access.
+fn list_access(f: &Func, inst: &Inst) -> Option<(Val, u8)> {
+    let (list, value) = match inst.op {
+        Op::ListGet { list, .. } => (list, inst.dst?),
+        Op::ListSet { list, value, .. } | Op::ListPush { list, value } => (list, value),
+        Op::ListTakeAt { list, .. } | Op::ListPutAt { list, .. } | Op::Index { list, .. } => {
+            return Some((list, layout::KIND_VALUES));
+        }
+        Op::Borrow {
+            holder,
+            part: Part::Element(_),
+        } => return Some((holder, layout::KIND_VALUES)),
+        _ => return None,
+    };
+    Some((list, list_kind(f.kind(value))?))
+}
+
+fn list_kind(kind: Kind) -> Option<u8> {
+    match kind {
+        Kind::Int(_) => Some(layout::KIND_INTS),
+        Kind::Bool => Some(layout::KIND_BOOLS),
+        Kind::F64 => Some(layout::KIND_F64S),
+        Kind::Value => Some(layout::KIND_VALUES),
+        Kind::Unit => None,
+    }
+}
+
+/// Follow one owned list from the guarded body entry. Each block must receive
+/// the same value on all paths in the copy. An in-place write or a jump can
+/// move the list to a new slot. A copy or any other use ends the proof.
+fn loop_list(
+    f: &Func,
+    locs: &[ValLoc],
+    header: usize,
+    last: usize,
+    entry: Val,
+    kind: u8,
+) -> Option<(LoopList, Vec<ListAccessSite>)> {
+    let ValLoc::Owned(slot) = locs[entry.0 as usize] else {
+        return None;
+    };
+    let mut list = LoopList {
+        slot,
+        kind,
+        writes: false,
+        pushes: false,
+        base: None,
+        len: None,
+    };
+    let mut sites = Vec::new();
+    let mut incoming = vec![None; last - header + 1];
+    incoming[1] = Some(entry);
+    let mut pending = vec![header + 1];
+    while let Some(bi) = pending.pop() {
+        let block = &f.blocks[bi];
+        let mut current = incoming[bi - header]?;
+        for (ii, inst) in block.insts.iter().enumerate() {
+            if inst.dst == Some(current) {
+                return None;
+            }
+            let mut uses = 0;
+            inst.op
+                .each_operand(|v, _| uses += usize::from(v == current));
+            if uses == 0 {
+                continue;
+            }
+            if !matches!(inst.op, Op::ListLen { list } if list == current)
+                && (uses != 1 || list_access(f, inst) != Some((current, kind)))
+            {
+                return None;
+            }
+            sites.push(((bi, ii), current));
+            if in_place_container(&inst.op).is_some() {
+                current = inst.dst?;
+                list.writes = true;
+            }
+            list.writes |= matches!(inst.op, Op::ListTakeAt { .. });
+            list.pushes |= matches!(inst.op, Op::ListPush { .. });
+        }
+        for t in block.end.each_target() {
+            let to = t.block.0 as usize;
+            if !(header..=last).contains(&to) {
+                continue;
+            }
+            let mut passed = None;
+            for (&src, &dst) in t.args.iter().zip(&f.blocks[to].params) {
+                if src == current {
+                    if passed.is_some() || !matches!(locs[dst.0 as usize], ValLoc::Owned(_)) {
+                        return None;
+                    }
+                    passed = Some(dst);
+                } else if dst == current {
+                    return None;
+                }
+            }
+            let value = passed.unwrap_or(current);
+            let input = &mut incoming[to - header];
+            if let Some(previous) = *input {
+                if previous != value {
+                    return None;
+                }
+            } else {
+                *input = Some(value);
+                pending.push(to);
+            }
+        }
+    }
+    Some((list, sites))
+}
+
+type ListAccessSite = ((usize, usize), Val);
+
+/// Copy disjoint loop ranges, starting with inner loops. Only the checked body
+/// entry can reach a copy. All other incoming edges use the original blocks.
+fn list_loops(f: &Func, locs: &[ValLoc], live: &crate::tir::Liveness) -> Vec<ListLoop> {
+    let mut lasts = vec![0; f.blocks.len()];
+    for (i, block) in f.blocks.iter().enumerate() {
+        for t in block.end.each_target() {
+            let to = t.block.0 as usize;
+            if to < i {
+                lasts[to] = i;
+            }
+        }
+    }
+    let mut loops = Vec::new();
+    let mut next = f.blocks.len();
+    for (header, last) in lasts.into_iter().enumerate().rev() {
+        let body = header + 1;
+        if last < body || last >= next {
+            continue;
+        }
+        let End::Branch { then, els, .. } = &f.blocks[header].end else {
+            continue;
+        };
+        if !(then.block.0 as usize == body || els.block.0 as usize == body)
+            || f.blocks[header..=last]
+                .iter()
+                .flat_map(|b| &b.insts)
+                .any(|i| is_real_call(&i.op))
+        {
+            continue;
+        }
+        let mut lists = Vec::new();
+        let mut accesses = HashMap::new();
+        let mut seen = HashSet::new();
+        for inst in &f.blocks[body].insts {
+            if let Some((v, kind)) = list_access(f, inst)
+                && seen.insert(v)
+                && (live.live_in[body].contains(v) || f.blocks[body].params.contains(&v))
+                && let Some((list, sites)) = loop_list(f, locs, header, last, v, kind)
+            {
+                for (at, value) in sites {
+                    accesses.insert(at, (value, lists.len()));
+                }
+                lists.push(list);
+            }
+        }
+        if !lists.is_empty() {
+            loops.push(ListLoop {
+                header,
+                last,
+                lists,
+                accesses,
+            });
+            next = header;
+        }
+    }
+    loops
 }
 
 /// Identifies a list or record storage location for per-slot invariant tracking (Plan 102).
@@ -2203,10 +2427,47 @@ impl<'a, 'f> FnGen<'a, 'f> {
             self.emit_block(0, None);
         }
 
+        let mut copies = Vec::new();
+        for lp in &self.frame.list_loops {
+            let labels: Vec<_> = (lp.header..=lp.last).map(|_| self.a.label()).collect();
+            copies.push((lp, labels));
+        }
+        let mut entries = copies.iter().rev().peekable();
         for bi in 1..self.func.blocks.len() {
             self.a.bind(self.block_labels[bi]);
+            if let Some((lp, labels)) = entries.next_if(|(lp, _)| lp.header + 1 == bi) {
+                let fallback = self.a.label();
+                for list in &lp.lists {
+                    let base = list.base.unwrap_or(RDI);
+                    self.a.mov_rm(base, RSP, list.slot + PAYLOAD_OFF);
+                    self.a.movzx8_rm(RAX, base, LIST_KIND_OFF);
+                    self.a.cmp_ri(RAX, list.kind as i32);
+                    self.a.jcc(Cond::Ne, fallback);
+                    if list.writes {
+                        self.a.mov_rm(RAX, base, LIST_COUNT_OFF);
+                        self.a.cmp_ri(RAX, 1);
+                        self.a.jcc(Cond::Ne, fallback);
+                    }
+                    if let Some(len) = list.len {
+                        self.a.mov_rm(len, base, LIST_LEN_OFF);
+                    }
+                }
+                self.a.jmp(labels[1]);
+                self.a.bind(fallback);
+            }
             self.emit_block(bi, None);
         }
+        for (lp, mut labels) in copies {
+            let range = lp.header..=lp.last;
+            self.block_labels[range.clone()].swap_with_slice(&mut labels);
+            self.hot_loop = Some(lp);
+            for bi in range.clone() {
+                self.a.bind(self.block_labels[bi]);
+                self.emit_block(bi, None);
+            }
+            self.block_labels[range].swap_with_slice(&mut labels);
+        }
+        self.hot_loop = None;
 
         // Emit cold blocks.
         let colds = std::mem::take(&mut self.colds);
@@ -2363,6 +2624,9 @@ impl<'a, 'f> FnGen<'a, 'f> {
     }
 
     fn load_payload_ptr(&mut self, scratch: Reg, v: Val) -> Reg {
+        if let Some(base) = self.hot_list(v).and_then(|l| l.base) {
+            return base;
+        }
         match self.frame.loc(v) {
             ValLoc::BorrowedReg(r, _) => r,
             ValLoc::Owned(off) | ValLoc::Borrowed(off) => {
@@ -2374,6 +2638,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
     }
 
     fn load_payload_into(&mut self, dst: Reg, v: Val) {
+        if let Some(base) = self.hot_list(v).and_then(|l| l.base) {
+            self.a.mov_rr(dst, base);
+            return;
+        }
         match self.frame.loc(v) {
             ValLoc::BorrowedReg(r, _) => self.a.mov_rr(dst, r),
             ValLoc::Owned(off) | ValLoc::Borrowed(off) => {
@@ -2637,10 +2905,67 @@ impl<'a, 'f> FnGen<'a, 'f> {
         }
     }
 
+    fn hot_list(&self, list: Val) -> Option<LoopList> {
+        let lp = self.hot_loop?;
+        let &(value, index) = lp.accesses.get(&self.at)?;
+        (value == list).then(|| lp.lists[index])
+    }
+
+    /// A runtime write can move the allocation. Branch to the original slow
+    /// path so the next body entry checks the allocation again.
+    fn list_slow_label(&mut self) -> Label {
+        if self.hot_loop.is_some() {
+            self.list_slow[&self.at]
+        } else {
+            let slow = self.a.label();
+            if !self.frame.list_loops.is_empty() {
+                self.list_slow.insert(self.at, slow);
+            }
+            slow
+        }
+    }
+
+    /// On inline success the hot copy falls through. If the operation has
+    /// no inline case, it must enter the original slow path unconditionally.
+    fn emit_list_slow_path(&mut self, slow: Label, done: Label, inline: bool) -> bool {
+        if self.hot_loop.is_some() {
+            if !inline {
+                self.a.jmp(slow);
+            }
+            self.a.bind(done);
+            false
+        } else {
+            if inline {
+                self.a.jmp(done);
+            }
+            self.a.bind(slow);
+            true
+        }
+    }
+
+    fn list_kind_check(&mut self, list: Val, base: Reg, kind: u8, slow: Label) {
+        if let Some(known) = self.hot_list(list) {
+            debug_assert_eq!(known.kind, kind);
+        } else {
+            self.a.movzx8_rm(RAX, base, LIST_KIND_OFF);
+            self.a.cmp_ri(RAX, kind as i32);
+            self.a.jcc(Cond::Ne, slow);
+        }
+    }
+
+    fn list_length(&mut self, list: Val, dst: Reg, base: Reg) {
+        if let Some(len) = self.hot_list(list).and_then(|l| l.len) {
+            self.a.mov_rr(dst, len);
+        } else {
+            self.a.mov_rm(dst, base, LIST_LEN_OFF);
+        }
+    }
+
     fn fact_unique(&self, v: Val) -> bool {
-        slot_key(self.frame, v)
-            .and_then(|k| self.cur_facts.get(&k))
-            .is_some_and(|f| f.unique)
+        self.hot_list(v).is_some_and(|l| l.writes)
+            || slot_key(self.frame, v)
+                .and_then(|k| self.cur_facts.get(&k))
+                .is_some_and(|f| f.unique)
     }
 
     fn fact_inside(&self, v: Val, idx: Val) -> bool {
@@ -2680,7 +3005,8 @@ impl<'a, 'f> FnGen<'a, 'f> {
             b.insts.len()
         };
         self.around = self.func.calls_around(b.inlined);
-        for inst in &b.insts[..body_len] {
+        for (ii, inst) in b.insts[..body_len].iter().enumerate() {
+            self.at = (bi, ii);
             self.emit_inst(inst.dst, &inst.op, inst.span);
             step_slot_facts(&mut self.cur_facts, self.frame, inst.dst, &inst.op);
         }
@@ -3449,16 +3775,14 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let d = dst.unwrap();
                 let dst_off = self.frame.slot_off(d);
                 let known_inside = self.fact_inside(*list, *index);
-                let slow = self.a.label();
+                let slow = self.list_slow_label();
                 let done = self.a.label();
                 // Fast path: `KIND_VALUES` list and unsigned `index < len`.
                 self.load_payload_into(RDI, *list);
-                self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
-                self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
-                self.a.jcc(Cond::Ne, slow);
+                self.list_kind_check(*list, RDI, layout::KIND_VALUES, slow);
                 self.load_int(RSI, *index);
                 if !known_inside {
-                    self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                    self.list_length(*list, RDX, RDI);
                     self.a.cmp_rr(RSI, RDX);
                     self.a.jcc(Cond::Ae, slow);
                 }
@@ -3470,9 +3794,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.emit_count_up(slow);
                 self.a.mov_mr(RSP, dst_off + TAG_OFF, RDX);
                 self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RSI);
-                self.a.jmp(done);
 
-                self.a.bind(slow);
+                if !self.emit_list_slow_path(slow, done, true) {
+                    return;
+                }
                 let site = self.site(span, SiteKind::Index, 0);
                 self.emit_save_caller_regs();
                 let list_off = self.materialize_list_slot(*list);
@@ -3564,29 +3889,22 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let d = dst.unwrap();
                 self.debug_check_list(*list, typed_rt::ListAccess::Len, 0, false);
                 let base = self.load_payload_ptr(RAX, *list);
-                self.a.mov_rm(RAX, base, LIST_LEN_OFF);
+                self.list_length(*list, RAX, base);
                 self.store_int(d, RAX);
             }
             Op::ListGet { list, index } => {
                 let d = dst.unwrap();
                 let dk = self.func.kind(d);
                 let known_inside = self.fact_inside(*list, *index);
-                let slow = self.a.label();
+                let slow = self.list_slow_label();
                 let done = self.a.label();
-                let flat_kind = match dk {
-                    Kind::Int(_) => Some(layout::KIND_INTS),
-                    Kind::F64 => Some(layout::KIND_F64S),
-                    Kind::Bool => Some(layout::KIND_BOOLS),
-                    _ => None,
-                };
+                let flat_kind = list_kind(dk).filter(|&kind| kind != layout::KIND_VALUES);
                 if let Some(kind_byte) = flat_kind {
                     let base = self.load_payload_ptr(RDI, *list);
-                    self.a.movzx8_rm(RAX, base, LIST_KIND_OFF);
-                    self.a.cmp_ri(RAX, kind_byte as i32);
-                    self.a.jcc(Cond::Ne, slow);
+                    self.list_kind_check(*list, base, kind_byte, slow);
                     self.load_int(RSI, *index);
                     if !known_inside {
-                        self.a.mov_rm(RDX, base, LIST_LEN_OFF);
+                        self.list_length(*list, RDX, base);
                         self.a.cmp_rr(RSI, RDX);
                         self.a.jcc(Cond::Ae, slow);
                     }
@@ -3597,10 +3915,11 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         self.a.mov_rm_sib(RAX, base, RSI, 3, LIST_DATA_OFF);
                     }
                     self.store_word_bits(d, RAX);
-                    self.a.jmp(done);
                 }
 
-                self.a.bind(slow);
+                if !self.emit_list_slow_path(slow, done, flat_kind.is_some()) {
+                    return;
+                }
                 let site = self.site(span, SiteKind::Index, 0);
                 self.emit_save_caller_regs();
                 let list_off = self.materialize_list_slot(*list);
@@ -3622,24 +3941,16 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let vk = self.func.kind(*value);
                 let list_off = self.frame.slot_off(*list);
                 let dst_off = self.frame.slot_off(d);
-                let slow = self.a.label();
+                let slow = self.list_slow_label();
                 let done = self.a.label();
-                let inline_kind = match vk {
-                    Kind::Int(_) => Some(layout::KIND_INTS),
-                    Kind::F64 => Some(layout::KIND_F64S),
-                    Kind::Bool => Some(layout::KIND_BOOLS),
-                    Kind::Value if matches!(self.frame.loc(*value), ValLoc::Owned(_)) => {
-                        Some(layout::KIND_VALUES)
-                    }
-                    _ => None,
-                };
+                let inline_kind = list_kind(vk).filter(|_| {
+                    vk != Kind::Value || matches!(self.frame.loc(*value), ValLoc::Owned(_))
+                });
                 if let Some(kind_byte) = inline_kind {
                     let known_unique = self.fact_unique(*list);
                     let known_inside = self.fact_inside(*list, *index);
-                    self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
-                    self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
-                    self.a.cmp_ri(RAX, kind_byte as i32);
-                    self.a.jcc(Cond::Ne, slow);
+                    self.load_payload_into(RDI, *list);
+                    self.list_kind_check(*list, RDI, kind_byte, slow);
                     if !known_unique {
                         self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
                         self.a.cmp_ri(RAX, 1);
@@ -3647,7 +3958,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     }
                     self.load_int(RSI, *index);
                     if !known_inside {
-                        self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                        self.list_length(*list, RDX, RDI);
                         self.a.cmp_rr(RSI, RDX);
                         self.a.jcc(Cond::Ae, slow);
                     }
@@ -3684,10 +3995,11 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         }
                         _ => unreachable!(),
                     }
-                    self.a.jmp(done);
                 }
 
-                self.a.bind(slow);
+                if !self.emit_list_slow_path(slow, done, inline_kind.is_some()) {
+                    return;
+                }
                 let site = self.site(span, SiteKind::ListSet, 0);
                 let item_off = if vk == Kind::Value {
                     self.frame.slot_off(*value)
@@ -3715,23 +4027,15 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let vk = self.func.kind(*value);
                 let list_off = self.frame.slot_off(*list);
                 let dst_off = self.frame.slot_off(d);
-                let slow = self.a.label();
+                let slow = self.list_slow_label();
                 let done = self.a.label();
-                let inline_kind = match vk {
-                    Kind::Int(_) => Some(layout::KIND_INTS),
-                    Kind::F64 => Some(layout::KIND_F64S),
-                    Kind::Bool => Some(layout::KIND_BOOLS),
-                    Kind::Value if matches!(self.frame.loc(*value), ValLoc::Owned(_)) => {
-                        Some(layout::KIND_VALUES)
-                    }
-                    _ => None,
-                };
+                let inline_kind = list_kind(vk).filter(|_| {
+                    vk != Kind::Value || matches!(self.frame.loc(*value), ValLoc::Owned(_))
+                });
                 if let Some(kind_byte) = inline_kind {
                     let known_unique = self.fact_unique(*list);
-                    self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
-                    self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
-                    self.a.cmp_ri(RAX, kind_byte as i32);
-                    self.a.jcc(Cond::Ne, slow);
+                    self.load_payload_into(RDI, *list);
+                    self.list_kind_check(*list, RDI, kind_byte, slow);
                     if !known_unique {
                         self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
                         self.a.cmp_ri(RAX, 1);
@@ -3767,10 +4071,11 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     self.a.add_ri(RSI, 1);
                     self.a.mov_mr(RDI, LIST_LEN_OFF, RSI);
                     self.copy_slot(list_off, dst_off, true);
-                    self.a.jmp(done);
                 }
 
-                self.a.bind(slow);
+                if !self.emit_list_slow_path(slow, done, inline_kind.is_some()) {
+                    return;
+                }
                 let item_off = if vk == Kind::Value {
                     self.frame.slot_off(*value)
                 } else {
@@ -4202,7 +4507,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     }
                     Part::Element(index) => {
                         let known_inside = self.fact_inside(*holder, index);
-                        let slow = self.a.label();
+                        let slow = self.list_slow_label();
                         let done = self.a.label();
                         let dst_off = match dst_loc {
                             ValLoc::Borrowed(off) | ValLoc::BorrowedReg(_, off) => off,
@@ -4212,12 +4517,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         // Copies without touching refcount; `rt_borrow_index` handles
                         // flat lists and out-of-bounds indices.
                         self.load_payload_into(RDI, *holder);
-                        self.a.movzx8_rm(RAX, RDI, layout::LIST_KIND as i32);
-                        self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
-                        self.a.jcc(Cond::Ne, slow);
+                        self.list_kind_check(*holder, RDI, layout::KIND_VALUES, slow);
                         self.load_int(RSI, index);
                         if !known_inside {
-                            self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                            self.list_length(*holder, RDX, RDI);
                             self.a.cmp_rr(RSI, RDX);
                             self.a.jcc(Cond::Ae, slow);
                         }
@@ -4248,9 +4551,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
                             }
                             other => panic!("unexpected borrow dst loc {other:?}"),
                         }
-                        self.a.jmp(done);
 
-                        self.a.bind(slow);
+                        if !self.emit_list_slow_path(slow, done, true) {
+                            return;
+                        }
                         let site = self.site(span, SiteKind::Index, 0);
                         self.emit_save_caller_regs();
                         let holder_off = self.materialize_list_slot(*holder);
@@ -4574,12 +4878,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let dst_off = self.frame.slot_off(d);
                 let known_unique = self.fact_unique(*list);
                 let known_inside = self.fact_inside(*list, *index);
-                let slow = self.a.label();
+                let slow = self.list_slow_label();
                 let done = self.a.label();
-                self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
-                self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
-                self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
-                self.a.jcc(Cond::Ne, slow);
+                self.load_payload_into(RDI, *list);
+                self.list_kind_check(*list, RDI, layout::KIND_VALUES, slow);
                 if !known_unique {
                     self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
                     self.a.cmp_ri(RAX, 1);
@@ -4587,7 +4889,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 }
                 self.load_int(RSI, *index);
                 if !known_inside {
-                    self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                    self.list_length(*list, RDX, RDI);
                     self.a.cmp_rr(RSI, RDX);
                     self.a.jcc(Cond::Ae, slow);
                 }
@@ -4599,9 +4901,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
                 self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
                 self.a.mov_mi(RDI, LIST_DATA_OFF + TAG_OFF, 0);
-                self.a.jmp(done);
 
-                self.a.bind(slow);
+                if !self.emit_list_slow_path(slow, done, true) {
+                    return;
+                }
                 let site = self.site(span, SiteKind::ListTakeAt, 0);
                 self.emit_save_caller_regs();
                 self.load_int(RCX, *index);
@@ -4621,17 +4924,16 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let list_off = self.frame.slot_off(*list);
                 let val_off = self.frame.slot_off(*value);
                 let dst_off = self.frame.slot_off(d);
-                let slow = self.a.label();
+                let slow = self.list_slow_label();
                 let done = self.a.label();
-                if matches!(self.frame.loc(*value), ValLoc::Owned(_)) {
+                let inline = matches!(self.frame.loc(*value), ValLoc::Owned(_));
+                if inline {
                     let taken = self.fact_taken_values(*list);
                     let known_taken = taken == Some(*index);
                     let known_unique = self.fact_unique(*list) || taken.is_some();
                     let known_inside = self.fact_inside(*list, *index) || known_taken;
-                    self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
-                    self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
-                    self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
-                    self.a.jcc(Cond::Ne, slow);
+                    self.load_payload_into(RDI, *list);
+                    self.list_kind_check(*list, RDI, layout::KIND_VALUES, slow);
                     if !known_unique {
                         self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
                         self.a.cmp_ri(RAX, 1);
@@ -4639,7 +4941,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     }
                     self.load_int(RSI, *index);
                     if !known_inside {
-                        self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                        self.list_length(*list, RDX, RDI);
                         self.a.cmp_rr(RSI, RDX);
                         self.a.jcc(Cond::Ae, slow);
                     }
@@ -4667,10 +4969,11 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     if !known_taken {
                         self.emit_drop(self.frame.arg_off(0));
                     }
-                    self.a.jmp(done);
                 }
 
-                self.a.bind(slow);
+                if !self.emit_list_slow_path(slow, done, inline) {
+                    return;
+                }
                 self.emit_save_caller_regs();
                 self.load_int(RDX, *index);
                 self.a.mov_rr(RDI, CX);
@@ -5382,5 +5685,35 @@ impl<'a, 'f> FnGen<'a, 'f> {
             Kind::Value => unreachable!("Compare on Value"),
         }
         self.store_int(dst, RAX);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Workspace;
+
+    #[test]
+    fn sieve_hoists_the_kind_and_count_for_pushes_and_sets() {
+        let source = include_str!("../../bench/lang/rift/sieve.rift");
+        let (ws, _) = Workspace::build(vec![("sieve.rift".into(), source.into())], 1);
+        let id = ws.lookup("sieve", "main").unwrap();
+        let f = ws.typed(id).unwrap();
+        let frame = Frame::build(f).unwrap();
+        for push in [true, false] {
+            assert!(frame.list_loops.iter().any(|lp| lp.accesses.iter().any(
+                |(&(bi, ii), &(_, index))| {
+                    let op = &f.blocks[bi].insts[ii].op;
+                    let list = lp.lists[index];
+                    list.kind == layout::KIND_BOOLS
+                        && list.writes
+                        && if push {
+                            matches!(op, Op::ListPush { .. }) && list.len.is_none()
+                        } else {
+                            matches!(op, Op::ListSet { .. })
+                        }
+                }
+            )));
+        }
     }
 }
