@@ -6,18 +6,19 @@ Rift is a programming language for AI agents. It has an incremental checker, a s
 
 ## Verify a change
 
-`sh scripts/verify.sh` must pass before a change is done (use `sh scripts/verify.sh --fast` during iteration for a ~2–3 minute `fmt` + `clippy` + `typed` check, and `sh scripts/verify.sh --all` to force Miri unconditionally). The default run checks:
+`sh scripts/verify.sh` must pass before a change is done (takes ~10 min via parallel test binary execution in `scripts/run-tests.py`; use `sh scripts/verify.sh --fast` during iteration for a ~1 min `fmt` + `clippy` + `typed` check, and `sh scripts/verify.sh --all` to run all debug stress tests and all 9 Miri modules unconditionally). The default run checks:
 
 - `cargo fmt --check`
 - `cargo clippy --release --all-targets -- -D warnings`
-- `cargo test --release` (the default mode, `typed`: every function as machine code built from the typed form)
-- `RIFT_NATIVE=tir cargo test --release` (the typed interpreter, skipping the non-runtime sync fuzz and benchmark-harness tests already run in `typed`)
-- `RIFT_NATIVE=off cargo test --release` (the bytecode interpreter, with the same non-runtime skips)
-- `RIFT_AUDIT_PROOFS=1 cargo test --release` (every check kept and every proved site watched: a stop at one is a panic, plan 097, with the same non-runtime skips)
+- All four release execution modes built once and executed in parallel across binaries (with per-binary mode locking and a serial tail for CPU-timing tests):
+  - `typed` (default: every function as machine code built from the typed form, including sync fuzz and benchmark-harness tests)
+  - `RIFT_NATIVE=tir` (the typed interpreter, skipping the non-runtime sync fuzz and benchmark-harness tests already run in `typed`)
+  - `RIFT_NATIVE=off` (the bytecode interpreter, with the same non-runtime skips)
+  - `RIFT_AUDIT_PROOFS=1` (every check kept and every proved site watched: a stop at one is a panic, plan 097, with the same non-runtime skips)
 - `sh scripts/stress-end-of-entry.sh --short` (the end of an entry while tasks wait on the network, 300 runs under load, in under a minute)
-- `cargo test` without the benchmark and external-harness tests (a debug build, in the default mode: it runs `debug_assert!`, the checks that machine code calls, such as `rt_check_list` and `rt_check_borrow`, and the slot tag checks; run all three modes after a change to the runtime or to machine code)
+- Debug build tests in parallel (`typed` mode: runs `debug_assert!`, the checks that machine code calls such as `rt_check_list` and `rt_check_borrow`, and the slot tag checks, skipping benchmark/harness and multi-minute scale loops already covered in all four release modes; `--all` keeps the scale loops)
 - `sh tests/fault/run.sh` (fault-injection tests, macOS only)
-- `cargo +nightly miri test --lib -- items:: map:: thin:: value:: handle:: search:: tasks:: channel:: lock::` (runs automatically when any of those unsafe runtime files changed, or always with `--all`)
+- `cargo +nightly miri test --lib -- <modules>` (runs automatically on the reverse-dependency closure of whichever unsafe runtime files changed in `items.rs`, `map.rs`, `thin.rs`, `value.rs`, `handle.rs`, `search.rs`, `tasks.rs`, `channel.rs`, `lock.rs`, or all 9 modules with `--all`)
 
 The script skips the fault-injection tests and Miri with a message when the platform or the tools are missing.
 
