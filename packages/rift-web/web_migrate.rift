@@ -1,0 +1,159 @@
+module web_migrate
+import web_db
+import web_auth
+import web_sqlite
+import web_pg
+
+/// Supply SQL that can run inside one transaction. Let the runner control the transaction.
+type Migration = record { version: I64, name: Text, sql: Text }
+
+type AppliedMigration = record { version: I64, name: Text, checksum: Text }
+
+type MigrateReport = record { applied: List<I64>, skipped: List<I64> }
+
+function migration(version: I64, name: Text, sql: Text) -> Migration
+example migration(1, "users", "SELECT 1").name == "users"
+{
+  return Migration { version: version, name: name, sql: sql }
+}
+
+function checksum(sql: Text) -> Text
+example checksum("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+{
+  return hex_of_bytes(web_auth.sha256(bytes_of_text(sql)))
+}
+
+function validate_plan(migrations: List<Migration>) -> Result<Unit, web_db.DbError>
+example validate_plan([]) == Ok(())
+example validate_plan([migration(1, "first", ""), migration(3, "third", "")]) == Ok(())
+example validate_plan([migration(0, "zero", "")]) == Err(web_db.db_error("PLAN", "versions must be positive and strictly increasing"))
+example validate_plan([migration(2, "a", ""), migration(2, "b", "")]) == Err(web_db.db_error("PLAN", "versions must be positive and strictly increasing"))
+example validate_plan([migration(2, "a", ""), migration(1, "b", "")]) == Err(web_db.db_error("PLAN", "versions must be positive and strictly increasing"))
+example validate_plan([migration(1, "", "")]) == Err(web_db.db_error("PLAN", "migration name is empty"))
+{
+  var previous = 0
+  for item in migrations {
+    if item.version <= previous { return Err(web_db.db_error("PLAN", "versions must be positive and strictly increasing")) }
+    if item.name == "" { return Err(web_db.db_error("PLAN", "migration name is empty")) }
+    previous = item.version
+  }
+  return Ok(())
+}
+
+function history_schema() -> Text {
+  return "CREATE TABLE IF NOT EXISTS _rift_migrations(version BIGINT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)"
+}
+
+function history_query() -> Text {
+  return "SELECT version, name, checksum FROM _rift_migrations ORDER BY version"
+}
+
+function history_rows(result: web_db.QueryResult) -> Result<List<AppliedMigration>, web_db.DbError> {
+  var records: List<AppliedMigration> = []
+  for row in result.rows {
+    const version = web_db.row_int(row, "version")?
+    const name = web_db.row_text(row, "name")?
+    const digest = web_db.row_text(row, "checksum")?
+    records = list_push<AppliedMigration>(records, AppliedMigration { version: version, name: name, checksum: digest })
+  }
+  return Ok(records)
+}
+
+type CheckedPlan = record { pending: List<Migration>, skipped: List<I64> }
+
+/// Check every matching history row before the first write.
+function check_history(migrations: List<Migration>, history: List<AppliedMigration>) -> Result<CheckedPlan, web_db.DbError> {
+  var index = 0
+  var pending: List<Migration> = []
+  var skipped: List<I64> = []
+  for item in migrations {
+    while index < list_length<AppliedMigration>(history) && history[index].version < item.version {
+      index = index + 1
+    }
+    if index < list_length<AppliedMigration>(history) && history[index].version == item.version {
+      const stored = history[index]
+      if stored.name != item.name || stored.checksum != checksum(item.sql) {
+        return Err(web_db.db_error("CHECKSUM", "migration differs at version " + text_of_int(item.version)))
+      }
+      skipped = list_push<I64>(skipped, item.version)
+    } else {
+      pending = list_push<Migration>(pending, item)
+    }
+  }
+  return Ok(CheckedPlan { pending: pending, skipped: skipped })
+}
+
+function history_params(item: Migration) -> List<web_db.SqlValue> {
+  return [web_db.SqlValue.Int(item.version), web_db.SqlValue.Text(item.name), web_db.SqlValue.Text(checksum(item.sql))]
+}
+
+function applied_sqlite(conn: web_sqlite.SqliteConn) -> Result<List<AppliedMigration>, web_db.DbError>
+effects { ffi }
+{
+  web_sqlite.exec_script(conn, history_schema())?
+  const rows = web_sqlite.query(conn, history_query(), [])?
+  return history_rows(rows)
+}
+
+function write_sqlite(conn: web_sqlite.SqliteConn, item: Migration) -> Result<Unit, web_db.DbError>
+effects { ffi }
+{
+  web_sqlite.exec_script(conn, item.sql)?
+  const _ = web_sqlite.exec(conn, "INSERT INTO _rift_migrations(version, name, checksum) VALUES ($1, $2, $3)", history_params(item))?
+  return web_sqlite.commit(conn)
+}
+
+function migrate_sqlite(conn: web_sqlite.SqliteConn, migrations: List<Migration>) -> Result<MigrateReport, web_db.DbError>
+effects { ffi }
+{
+  validate_plan(migrations)?
+  const plan = check_history(migrations, applied_sqlite(conn)?)?
+  var applied: List<I64> = []
+  for item in plan.pending {
+    web_sqlite.begin(conn)?
+    match write_sqlite(conn, item) {
+      Err(e) => {
+        const _ = web_sqlite.rollback(conn)
+        return Err(e)
+      }
+      Ok(_) => { applied = list_push<I64>(applied, item.version) }
+    }
+  }
+  return Ok(MigrateReport { applied: applied, skipped: plan.skipped })
+}
+
+function applied_pg(conn: web_pg.PgConn) -> Result<List<AppliedMigration>, web_db.DbError>
+effects { net, clock }
+{
+  const _ = web_pg.exec_simple(conn, history_schema())?
+  const rows = web_pg.query(conn, history_query(), [])?
+  return history_rows(rows.result)
+}
+
+function write_pg(conn: web_pg.PgConn, item: Migration) -> Result<Unit, web_db.DbError>
+effects { net, clock }
+{
+  const _ = web_pg.exec_simple(conn, item.sql)?
+  const _ = web_pg.exec(conn, "INSERT INTO _rift_migrations(version, name, checksum) VALUES ($1, $2, $3)", history_params(item))?
+  const _ = web_pg.commit(conn)?
+  return Ok(())
+}
+
+function migrate_pg(conn: web_pg.PgConn, migrations: List<Migration>) -> Result<MigrateReport, web_db.DbError>
+effects { net, clock }
+{
+  validate_plan(migrations)?
+  const plan = check_history(migrations, applied_pg(conn)?)?
+  var applied: List<I64> = []
+  for item in plan.pending {
+    const _ = web_pg.begin(conn)?
+    match write_pg(conn, item) {
+      Err(e) => {
+        const _ = web_pg.rollback(conn)
+        return Err(e)
+      }
+      Ok(_) => { applied = list_push<I64>(applied, item.version) }
+    }
+  }
+  return Ok(MigrateReport { applied: applied, skipped: plan.skipped })
+}
