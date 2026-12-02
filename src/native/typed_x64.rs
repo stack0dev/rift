@@ -30,7 +30,8 @@ use super::typed_rt::{
 };
 use super::x64::{
     Asm, Cond, Label, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP,
-    Reg, XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, Xmm,
+    Reg, XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13,
+    XMM14, XMM15, Xmm,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, BitOp, Rel};
@@ -161,7 +162,9 @@ pub(super) fn tests_items<'f>(owner: &'f Func, first: usize, lines: &[&'f Func])
 ///   saved owned result pointer (when `ret == Kind::Value`), and jump-move scratch
 ///
 /// Allocatable caller-saved XMMs (preserved across cold slow paths via `save_area`).
-const CALLER_XMMS: [Xmm; 8] = [XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9];
+const CALLER_XMMS: [Xmm; 14] = [
+    XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14, XMM15,
+];
 
 struct Frame {
     /// Total bytes subtracted from `rsp` (`% 16 == 0`).
@@ -178,6 +181,8 @@ struct Frame {
     rbx_save_off: Option<i32>,
     /// Base offset of caller-saved register save area (used by cold slow paths).
     save_area_off: i32,
+    /// Base offset of 4-word scratch save area (`RAX, RDX, RSI, RDI`) used only by debug checks.
+    debug_save_off: i32,
     /// Subset of `CALLER_GPRS` allocated in this function.
     used_caller_gprs: Vec<Reg>,
     /// Subset of `CALLER_XMMS` allocated in this function.
@@ -200,6 +205,9 @@ enum ValLoc {
     Word(i32),
     Owned(i32),
     Borrowed(i32),
+    /// Borrowed value whose 64-bit payload pointer lives in a GPR, with a backing
+    /// 16-byte borrowed slot offset for cold slow paths and debug invariant checks.
+    BorrowedReg(Reg, i32),
 }
 
 /// Whether `op` makes a real call that does not preserve caller-saved allocatable regs
@@ -360,6 +368,61 @@ impl Frame {
             }
         }
 
+        // Plan 072: identify borrowed values whose every use only reads the 64-bit
+        // payload word (or is a list op whose cold slow path can materialize `TAG_LIST`).
+        let mut payload_only = is_borrowed.clone();
+        for b in &f.blocks {
+            for inst in &b.insts {
+                let allowed_operand = match &inst.op {
+                    Op::FieldNumber { record, .. } => Some(*record),
+                    Op::PayloadNumber { a, .. } => Some(*a),
+                    Op::ListLen { list } | Op::ListGet { list, .. } | Op::Index { list, .. } => {
+                        Some(*list)
+                    }
+                    Op::Borrow { holder, .. } => Some(*holder),
+                    Op::BytesGet { bytes, .. } | Op::BytesRead { bytes, .. } => Some(*bytes),
+                    _ => None,
+                };
+                inst.op.each_operand(|v, _| {
+                    if Some(v) != allowed_operand {
+                        payload_only[v.0 as usize] = false;
+                    }
+                });
+            }
+            if let End::Return(v) = &b.end {
+                payload_only[v.0 as usize] = false;
+            }
+        }
+        // Propagate `!payload_only` backwards across jump edges so a `BorrowedReg`
+        // never flows into a block param that needs the full 16-byte `Borrowed` slot.
+        let mut p_changed = true;
+        while p_changed {
+            p_changed = false;
+            for b in &f.blocks {
+                let mut check_t = |t: &Target| {
+                    let dst_params = &f.blocks[t.block.0 as usize].params;
+                    for (&a, &dp) in t.args.iter().zip(dst_params) {
+                        if payload_only[a.0 as usize] && !payload_only[dp.0 as usize] {
+                            payload_only[a.0 as usize] = false;
+                            p_changed = true;
+                        }
+                    }
+                };
+                match &b.end {
+                    End::Entry { checked, proved } => {
+                        check_t(checked);
+                        check_t(proved);
+                    }
+                    End::Jump(t) => check_t(t),
+                    End::Branch { then, els, .. } => {
+                        check_t(then);
+                        check_t(els);
+                    }
+                    End::Return(_) | End::Stop { .. } => {}
+                }
+            }
+        }
+
         // Compute conservative live intervals, call positions, and coalescing hints.
         let live = crate::tir::liveness(f);
         let mut start = vec![u32::MAX; n_vals];
@@ -469,10 +532,12 @@ impl Frame {
         let mut used_caller_xmms: Vec<Xmm> = Vec::new();
 
         // GPR linear scan (pool: caller-saved R8..R11 + callee-saved RBX).
+        // Allocates both `Int`/`Bool` values and `payload_only` borrowed pointers.
         {
             let mut order: Vec<usize> = (0..n_vals)
                 .filter(|&i| {
-                    start[i] != u32::MAX && matches!(f.kinds[i], Kind::Int(_) | Kind::Bool)
+                    start[i] != u32::MAX
+                        && (matches!(f.kinds[i], Kind::Int(_) | Kind::Bool) || payload_only[i])
                 })
                 .collect();
             order.sort_by_key(|&i| (start[i], end[i], i));
@@ -510,13 +575,13 @@ impl Frame {
             }
         }
 
-        // XMM linear scan (pool: caller-saved XMM2..XMM9, only for non-call-crossing F64s).
+        // XMM linear scan (pool: caller-saved XMM2..XMM15, only for non-call-crossing F64s).
         {
             let mut f_order: Vec<usize> = (0..n_vals)
                 .filter(|&i| start[i] != u32::MAX && f.kinds[i] == Kind::F64 && !crosses_call(i))
                 .collect();
             f_order.sort_by_key(|&i| (start[i], end[i], i));
-            let mut state: [(u32, u32); 8] = [(u32::MAX, 0); 8];
+            let mut state: [(u32, u32); CALLER_XMMS.len()] = [(u32::MAX, 0); CALLER_XMMS.len()];
             let free = |st: (u32, u32), s: u32| -> bool { st.0 != s && st.1 <= s };
             for i in f_order {
                 let (s, e) = (start[i], end[i]);
@@ -674,8 +739,15 @@ impl Frame {
                 }
                 Kind::Value => {
                     if is_borrowed[i] {
-                        raw_locs.push((3, borrowed_idx));
+                        let sl = borrowed_idx;
                         borrowed_idx += 1;
+                        if payload_only[i]
+                            && let Some(r) = gpr_assigned[i]
+                        {
+                            raw_locs.push((6, (sl << 8) | (r.0 as u32)));
+                        } else {
+                            raw_locs.push((3, sl));
+                        }
                     } else if let Some(sl) = owned_slot_of[i] {
                         raw_locs.push((2, sl));
                     } else {
@@ -715,6 +787,10 @@ impl Frame {
         let save_area_idx = word_idx;
         let save_words = (used_caller_gprs.len() + used_caller_xmms.len()) as u32;
         word_idx += save_words;
+        let debug_save_idx = word_idx;
+        if cfg!(debug_assertions) {
+            word_idx += 4;
+        }
 
         let total_bytes = align16(word_base + word_idx * 8);
         if total_bytes > MAX_FRAME_BYTES {
@@ -729,6 +805,10 @@ impl Frame {
                 2 => ValLoc::Owned((owned_base + idx * VALUE_SIZE) as i32),
                 3 => ValLoc::Borrowed((borrowed_base + idx * VALUE_SIZE) as i32),
                 4 => ValLoc::Reg(Reg(idx as u8)),
+                6 => ValLoc::BorrowedReg(
+                    Reg((idx & 0xff) as u8),
+                    (borrowed_base + (idx >> 8) * VALUE_SIZE) as i32,
+                ),
                 _ => ValLoc::Xmm(Xmm(idx as u8)),
             });
         }
@@ -741,6 +821,7 @@ impl Frame {
             result_ptr_off: result_ptr_idx.map(|i| (word_base + i * 8) as i32),
             rbx_save_off: rbx_save_idx.map(|i| (word_base + i * 8) as i32),
             save_area_off: (word_base + save_area_idx * 8) as i32,
+            debug_save_off: (word_base + debug_save_idx * 8) as i32,
             used_caller_gprs,
             used_caller_xmms,
             cycle_word_off: (word_base + cycle_word_idx * 8) as i32,
@@ -763,6 +844,13 @@ impl Frame {
         match self.loc(v) {
             ValLoc::Owned(off) | ValLoc::Borrowed(off) => off,
             other => panic!("expected owned/borrowed slot for {v:?}, got {other:?}"),
+        }
+    }
+
+    fn any_slot_off(&self, v: Val) -> i32 {
+        match self.loc(v) {
+            ValLoc::Owned(off) | ValLoc::Borrowed(off) | ValLoc::BorrowedReg(_, off) => off,
+            other => panic!("expected value slot for {v:?}, got {other:?}"),
         }
     }
 
@@ -958,10 +1046,42 @@ pub(super) struct Generated {
     pub positions: Vec<Box<[u16]>>,
     pub units: Vec<UnitWords>,
     pub named: Vec<(usize, usize)>,
-    pub dumped: Vec<()>,
+    /// The items `RIFT_DUMP_CODE` names: `(name, start_byte, end_byte)`.
+    pub dumped: Vec<(Box<str>, usize, usize)>,
 }
 
-pub(super) fn write_dump(_g: &Generated, _base: u64) {}
+/// The function whose machine code `RIFT_DUMP_CODE=module.function` asks for, read once.
+fn dump_name() -> Option<&'static str> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        std::env::var("RIFT_DUMP_CODE")
+            .ok()
+            .filter(|n| !n.is_empty())
+    })
+    .as_deref()
+}
+
+/// Writes the x86_64 machine code of each item in `g.dumped` to stderr as `.byte` lines
+/// (`cc -c code.s -o code.o && otool -tv code.o` or `objdump -d code.o`).
+pub(super) fn write_dump(g: &Generated, base: u64) {
+    use std::fmt::Write;
+    for (name, start, end) in &g.dumped {
+        let mut text = String::new();
+        let at = base + *start as u64;
+        let _ = writeln!(text, "// {name}: {} bytes at {at:#x}", end - start);
+        for chunk in g.words[*start..*end].chunks(8) {
+            text.push_str("  .byte ");
+            for (i, &b) in chunk.iter().enumerate() {
+                if i > 0 {
+                    text.push_str(", ");
+                }
+                let _ = write!(text, "{b:#04x}");
+            }
+            text.push('\n');
+        }
+        eprint!("{text}");
+    }
+}
 
 pub struct TypedCode {
     tables: Arc<Tables>,
@@ -1414,6 +1534,8 @@ pub(super) fn generate(
     let mut values = Vec::new();
     let mut positions = Vec::new();
     let mut unit_outs = Vec::with_capacity(units.len());
+    let dump = dump_name();
+    let mut dumped: Vec<(Box<str>, usize, usize)> = Vec::new();
 
     for u in units {
         let mut starts = HashMap::new();
@@ -1462,8 +1584,18 @@ pub(super) fn generate(
                 around: Vec::new(),
                 consts: Vec::new(),
                 use_counts: Vec::new(),
+                block_facts: Vec::new(),
+                cur_facts: HashMap::new(),
             };
             fg.emit(proved_lbl);
+            let end_pos = a.position();
+            if dump == Some(&*func.name) {
+                let label = match p.item.key.1 {
+                    Some(k) => format!("{}#{k}", func.name).into_boxed_str(),
+                    None => func.name.clone(),
+                };
+                dumped.push((label, start_pos, end_pos));
+            }
 
             if let Some(captures) = p.captures {
                 let ve_start = a.position();
@@ -1498,7 +1630,7 @@ pub(super) fn generate(
         positions,
         units: unit_outs,
         named: named_out,
-        dumped: Vec::new(),
+        dumped,
     })
 }
 
@@ -1542,16 +1674,431 @@ struct FnGen<'a, 'f> {
     around: Vec<crate::span::Span>,
     consts: Vec<Option<Const>>,
     use_counts: Vec<u32>,
+    block_facts: Vec<HashMap<SlotKey, SlotFact>>,
+    cur_facts: HashMap<SlotKey, SlotFact>,
+}
+
+/// Identifies a list or record storage location for per-slot invariant tracking (Plan 102).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SlotKey {
+    Owned(i32),
+    Borrowed(i32),
+    BorrowedReg(Reg),
+}
+
+/// Sound invariants known for a `SlotKey` at a program point, valid after BOTH fast and slow paths.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SlotFact {
+    /// For `SlotKey::Owned`: allocation reference count is unconditionally `1`.
+    unique: bool,
+    /// Integer `Val`s known to satisfy unsigned `index < list.len`.
+    inside: Vec<Val>,
+    /// Set by `ListTakeAt(list, idx)`: whenever `LIST_KIND == KIND_VALUES`, the list is
+    /// unique (`rc == 1`), `idx < len`, and element `idx` holds `Unit`.
+    taken_values: Option<Val>,
+}
+
+impl SlotFact {
+    fn is_empty(&self) -> bool {
+        !self.unique && self.inside.is_empty() && self.taken_values.is_none()
+    }
+
+    fn push_inside(&mut self, v: Val) {
+        if !self.inside.contains(&v) {
+            if self.inside.len() >= 4 {
+                // Keep the `taken_values` index if present, drop the oldest other entry.
+                if let Some(pos) = self
+                    .inside
+                    .iter()
+                    .position(|&x| Some(x) != self.taken_values)
+                {
+                    self.inside.remove(pos);
+                } else {
+                    self.inside.remove(0);
+                }
+            }
+            self.inside.push(v);
+        }
+    }
+
+    fn kill_val(&mut self, v: Val) {
+        self.inside.retain(|&x| x != v);
+        if self.taken_values == Some(v) {
+            self.taken_values = None;
+        }
+    }
+}
+
+fn slot_key(frame: &Frame, v: Val) -> Option<SlotKey> {
+    match frame.loc(v) {
+        ValLoc::Owned(off) => Some(SlotKey::Owned(off)),
+        ValLoc::Borrowed(off) => Some(SlotKey::Borrowed(off)),
+        ValLoc::BorrowedReg(r, _) => Some(SlotKey::BorrowedReg(r)),
+        _ => None,
+    }
+}
+
+fn step_slot_facts(
+    facts: &mut HashMap<SlotKey, SlotFact>,
+    frame: &Frame,
+    dst: Option<Val>,
+    op: &Op,
+) {
+    if let Some(d) = dst {
+        for f in facts.values_mut() {
+            f.kill_val(d);
+        }
+        if let ValLoc::Reg(r) = frame.loc(d) {
+            facts.remove(&SlotKey::BorrowedReg(r));
+        }
+    }
+    if is_real_call(op) {
+        facts.retain(|k, _| !matches!(k, SlotKey::BorrowedReg(r) if *r != RBX));
+    }
+    match op {
+        Op::Step
+        | Op::Enter
+        | Op::Leave
+        | Op::Check { .. }
+        | Op::IntArith { .. }
+        | Op::IntBit { .. }
+        | Op::F64Arith { .. }
+        | Op::F64Neg { .. }
+        | Op::Compare { .. }
+        | Op::Not { .. }
+        | Op::Const(_)
+        | Op::ListLen { .. }
+        | Op::FieldNumber { .. }
+        | Op::PayloadNumber { .. }
+        | Op::TagIs { .. }
+        | Op::BytesGet { .. }
+        | Op::BytesRead { .. } => {}
+        Op::ListGet { list, index } => {
+            if let Some(k) = slot_key(frame, *list) {
+                facts.entry(k).or_default().push_inside(*index);
+            }
+        }
+        Op::Index { list, index } => {
+            if let Some(d) = dst
+                && let Some(dk) = slot_key(frame, d)
+            {
+                facts.remove(&dk);
+            }
+            if let Some(k) = slot_key(frame, *list) {
+                facts.entry(k).or_default().push_inside(*index);
+            }
+        }
+        Op::Borrow { holder, part } => {
+            if let Some(d) = dst
+                && let Some(dk) = slot_key(frame, d)
+            {
+                facts.remove(&dk);
+            }
+            if let Part::Element(index) = *part
+                && let Some(k) = slot_key(frame, *holder)
+            {
+                facts.entry(k).or_default().push_inside(index);
+            }
+        }
+        Op::ListSet { list, index, value } => {
+            if let Some(vk) = slot_key(frame, *value) {
+                facts.remove(&vk);
+            }
+            let lk = slot_key(frame, *list);
+            let dk = dst.and_then(|d| slot_key(frame, d));
+            if lk == dk {
+                if let Some(k) = dk {
+                    let entry = facts.entry(k).or_default();
+                    entry.unique = matches!(k, SlotKey::Owned(_));
+                    entry.taken_values = None;
+                    entry.push_inside(*index);
+                }
+            } else {
+                if let Some(k) = lk {
+                    facts.remove(&k);
+                }
+                if let Some(k) = dk {
+                    let mut f = SlotFact {
+                        unique: matches!(k, SlotKey::Owned(_)),
+                        inside: Vec::new(),
+                        taken_values: None,
+                    };
+                    f.push_inside(*index);
+                    facts.insert(k, f);
+                }
+            }
+        }
+        Op::ListPush { list, value } => {
+            if let Some(vk) = slot_key(frame, *value) {
+                facts.remove(&vk);
+            }
+            if let Some(k) = slot_key(frame, *list) {
+                facts.remove(&k);
+            }
+            if let Some(d) = dst
+                && let Some(k) = slot_key(frame, d)
+            {
+                facts.insert(
+                    k,
+                    SlotFact {
+                        unique: matches!(k, SlotKey::Owned(_)),
+                        inside: Vec::new(),
+                        taken_values: None,
+                    },
+                );
+            }
+        }
+        Op::ListTakeAt { list, index } => {
+            if let Some(d) = dst
+                && let Some(dk) = slot_key(frame, d)
+            {
+                facts.remove(&dk);
+            }
+            if let Some(k) = slot_key(frame, *list) {
+                let entry = facts.entry(k).or_default();
+                entry.push_inside(*index);
+                entry.taken_values = Some(*index);
+            }
+        }
+        Op::ListPutAt { list, index, value } => {
+            if let Some(vk) = slot_key(frame, *value) {
+                facts.remove(&vk);
+            }
+            let lk = slot_key(frame, *list);
+            let dk = dst.and_then(|d| slot_key(frame, d));
+            if lk == dk {
+                if let Some(k) = dk {
+                    let entry = facts.entry(k).or_default();
+                    entry.unique = matches!(k, SlotKey::Owned(_));
+                    entry.taken_values = None;
+                    entry.push_inside(*index);
+                }
+            } else {
+                if let Some(k) = lk {
+                    facts.remove(&k);
+                }
+                if let Some(k) = dk {
+                    let mut f = SlotFact {
+                        unique: matches!(k, SlotKey::Owned(_)),
+                        inside: Vec::new(),
+                        taken_values: None,
+                    };
+                    f.push_inside(*index);
+                    facts.insert(k, f);
+                }
+            }
+        }
+        Op::MakeList { items } => {
+            for &v in items {
+                if let Some(k) = slot_key(frame, v) {
+                    facts.remove(&k);
+                }
+            }
+            if let Some(d) = dst
+                && let Some(k) = slot_key(frame, d)
+            {
+                if !items.is_empty() && matches!(k, SlotKey::Owned(_)) {
+                    facts.insert(
+                        k,
+                        SlotFact {
+                            unique: true,
+                            inside: Vec::new(),
+                            taken_values: None,
+                        },
+                    );
+                } else {
+                    facts.remove(&k);
+                }
+            }
+        }
+        Op::MakeRecord { fields } => {
+            for &v in fields {
+                if let Some(k) = slot_key(frame, v) {
+                    facts.remove(&k);
+                }
+            }
+            if let Some(d) = dst
+                && let Some(k) = slot_key(frame, d)
+                && matches!(k, SlotKey::Owned(_))
+            {
+                facts.insert(
+                    k,
+                    SlotFact {
+                        unique: true,
+                        inside: Vec::new(),
+                        taken_values: None,
+                    },
+                );
+            }
+        }
+        Op::TakeField { .. } => {
+            if let Some(d) = dst
+                && let Some(dk) = slot_key(frame, d)
+            {
+                facts.remove(&dk);
+            }
+        }
+        Op::UpdateRecord { base, values, .. } => {
+            for &v in values {
+                if let Some(k) = slot_key(frame, v) {
+                    facts.remove(&k);
+                }
+            }
+            let bk = slot_key(frame, *base);
+            let dk = dst.and_then(|d| slot_key(frame, d));
+            if bk != dk
+                && let Some(k) = bk
+            {
+                facts.remove(&k);
+            }
+            if let Some(k) = dk
+                && matches!(k, SlotKey::Owned(_))
+            {
+                facts.insert(
+                    k,
+                    SlotFact {
+                        unique: true,
+                        inside: Vec::new(),
+                        taken_values: None,
+                    },
+                );
+            }
+        }
+        _ => {
+            op.each_operand(|v, _| {
+                if let Some(k) = slot_key(frame, v) {
+                    facts.remove(&k);
+                }
+            });
+            if let Some(d) = dst
+                && let Some(dk) = slot_key(frame, d)
+            {
+                facts.remove(&dk);
+            }
+        }
+    }
+    facts.retain(|_, f| !f.is_empty());
+}
+
+fn apply_jump_facts(
+    out: &HashMap<SlotKey, SlotFact>,
+    func: &Func,
+    frame: &Frame,
+    t: &Target,
+) -> HashMap<SlotKey, SlotFact> {
+    let mut next = out.clone();
+    let dst_params = &func.blocks[t.block.0 as usize].params;
+    for (&src, &dst) in t.args.iter().zip(dst_params) {
+        for f in next.values_mut() {
+            f.kill_val(dst);
+        }
+        if frame.loc(src) != frame.loc(dst) {
+            if let Some(sk) = slot_key(frame, src)
+                && matches!(frame.loc(src), ValLoc::Owned(_))
+            {
+                next.remove(&sk);
+            }
+            if let Some(dk) = slot_key(frame, dst) {
+                next.remove(&dk);
+            }
+            if let ValLoc::Reg(r) = frame.loc(dst) {
+                next.remove(&SlotKey::BorrowedReg(r));
+            }
+        }
+    }
+    next.retain(|_, f| !f.is_empty());
+    next
+}
+
+fn meet_facts(
+    a: &HashMap<SlotKey, SlotFact>,
+    b: &HashMap<SlotKey, SlotFact>,
+) -> HashMap<SlotKey, SlotFact> {
+    let mut out = HashMap::new();
+    for (&k, fa) in a {
+        if let Some(fb) = b.get(&k) {
+            let unique = fa.unique && fb.unique;
+            let inside: Vec<Val> = fa
+                .inside
+                .iter()
+                .copied()
+                .filter(|v| fb.inside.contains(v))
+                .collect();
+            let taken_values = if fa.taken_values == fb.taken_values {
+                fa.taken_values
+            } else {
+                None
+            };
+            let f = SlotFact {
+                unique,
+                inside,
+                taken_values,
+            };
+            if !f.is_empty() {
+                out.insert(k, f);
+            }
+        }
+    }
+    out
+}
+
+fn compute_slot_facts(func: &Func, frame: &Frame) -> Vec<HashMap<SlotKey, SlotFact>> {
+    let n = func.blocks.len();
+    let mut in_facts: Vec<Option<HashMap<SlotKey, SlotFact>>> = vec![None; n];
+    if n > 0 {
+        in_facts[0] = Some(HashMap::new());
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for bi in 0..n {
+            let Some(mut cur) = in_facts[bi].clone() else {
+                continue;
+            };
+            let b = &func.blocks[bi];
+            for inst in &b.insts {
+                step_slot_facts(&mut cur, frame, inst.dst, &inst.op);
+            }
+            let mut push_edge = |t: &Target| {
+                let edge = apply_jump_facts(&cur, func, frame, t);
+                let ti = t.block.0 as usize;
+                match &mut in_facts[ti] {
+                    None => {
+                        in_facts[ti] = Some(edge);
+                        changed = true;
+                    }
+                    Some(existing) => {
+                        let met = meet_facts(existing, &edge);
+                        if met != *existing {
+                            *existing = met;
+                            changed = true;
+                        }
+                    }
+                }
+            };
+            match &b.end {
+                End::Entry { checked, proved } => {
+                    push_edge(checked);
+                    push_edge(proved);
+                }
+                End::Jump(t) => push_edge(t),
+                End::Branch { then, els, .. } => {
+                    push_edge(then);
+                    push_edge(els);
+                }
+                End::Return(_) | End::Stop { .. } => {}
+            }
+        }
+    }
+    in_facts
+        .into_iter()
+        .map(|o| o.unwrap_or_default())
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum GprLoc {
+enum ScalarLoc {
     Reg(Reg),
-    Word(i32),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum XmmLoc {
     Xmm(Xmm),
     Word(i32),
 }
@@ -1595,6 +2142,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
             .collect();
         self.consts = vec![None; self.func.kinds.len()];
         self.use_counts = vec![0; self.func.kinds.len()];
+        self.block_facts = compute_slot_facts(self.func, self.frame);
         for b in &self.func.blocks {
             for inst in &b.insts {
                 if let Op::Const(c) = inst.op
@@ -1814,6 +2362,41 @@ impl<'a, 'f> FnGen<'a, 'f> {
         }
     }
 
+    fn load_payload_ptr(&mut self, scratch: Reg, v: Val) -> Reg {
+        match self.frame.loc(v) {
+            ValLoc::BorrowedReg(r, _) => r,
+            ValLoc::Owned(off) | ValLoc::Borrowed(off) => {
+                self.a.mov_rm(scratch, RSP, off + PAYLOAD_OFF);
+                scratch
+            }
+            other => panic!("expected owned/borrowed payload for {v:?}, got {other:?}"),
+        }
+    }
+
+    fn load_payload_into(&mut self, dst: Reg, v: Val) {
+        match self.frame.loc(v) {
+            ValLoc::BorrowedReg(r, _) => self.a.mov_rr(dst, r),
+            ValLoc::Owned(off) | ValLoc::Borrowed(off) => {
+                self.a.mov_rm(dst, RSP, off + PAYLOAD_OFF);
+            }
+            other => panic!("expected owned/borrowed payload for {v:?}, got {other:?}"),
+        }
+    }
+
+    /// Returns a 16-byte stack slot offset holding `v` as a `Value::List`, materializing
+    /// `(TAG_LIST, r)` into the backing borrowed slot when `v` lives in `ValLoc::BorrowedReg`.
+    fn materialize_list_slot(&mut self, v: Val) -> i32 {
+        match self.frame.loc(v) {
+            ValLoc::Owned(off) | ValLoc::Borrowed(off) => off,
+            ValLoc::BorrowedReg(r, off) => {
+                self.a.mov_mi(RSP, off + TAG_OFF, layout::TAG_LIST as i32);
+                self.a.mov_mr(RSP, off + PAYLOAD_OFF, r);
+                off
+            }
+            other => panic!("expected list slot for {v:?}, got {other:?}"),
+        }
+    }
+
     fn emit_save_caller_regs(&mut self) {
         let mut off = self.frame.save_area_off;
         for &r in &self.frame.used_caller_gprs {
@@ -1838,6 +2421,96 @@ impl<'a, 'f> FnGen<'a, 'f> {
         }
     }
 
+    /// Debug-only register-preserving call to `rt_check_list`. Emits zero instructions in release.
+    fn debug_check_list(
+        &mut self,
+        list: Val,
+        access: typed_rt::ListAccess,
+        kind: u8,
+        index_in_rsi: bool,
+    ) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let d = self.frame.debug_save_off;
+        self.a.mov_mr(RSP, d, RAX);
+        self.a.mov_mr(RSP, d + 8, RDX);
+        self.a.mov_mr(RSP, d + 16, RSI);
+        self.a.mov_mr(RSP, d + 24, RDI);
+        self.emit_save_caller_regs();
+        let slot_off = self.frame.any_slot_off(list);
+        self.a.mov_rr(RDI, CX);
+        self.a.lea(RSI, RSP, slot_off);
+        self.a.mov_imm(RDX, access as u64);
+        self.a.mov_imm(RCX, kind as u64);
+        if index_in_rsi {
+            self.a.mov_rm(R8, RSP, d + 16);
+        } else {
+            self.a.xor32_rr(R8, R8);
+        }
+        self.a.mov_imm(RAX, typed_rt::check_list_address());
+        self.a.call_r(RAX);
+        self.a.test_rr(RAX, RAX);
+        self.a.jcc(Cond::Ne, self.stop_epilogue);
+        self.emit_restore_caller_regs();
+        self.a.mov_rm(RAX, RSP, d);
+        self.a.mov_rm(RDX, RSP, d + 8);
+        self.a.mov_rm(RSI, RSP, d + 16);
+        self.a.mov_rm(RDI, RSP, d + 24);
+    }
+
+    /// Debug-only register-preserving call to `rt_check_part`. Emits zero instructions in release.
+    fn debug_check_part(&mut self, slot: Val, access: typed_rt::PartAccess, index: u16, tag: u64) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let d = self.frame.debug_save_off;
+        self.a.mov_mr(RSP, d, RAX);
+        self.a.mov_mr(RSP, d + 8, RDX);
+        self.a.mov_mr(RSP, d + 16, RSI);
+        self.a.mov_mr(RSP, d + 24, RDI);
+        self.emit_save_caller_regs();
+        let slot_off = self.frame.any_slot_off(slot);
+        self.a.mov_rr(RDI, CX);
+        self.a.lea(RSI, RSP, slot_off);
+        self.a.mov_imm(RDX, access as u64);
+        self.a.mov_imm(RCX, index as u64);
+        self.a.mov_imm(R8, tag);
+        self.a.mov_imm(RAX, typed_rt::check_part_address());
+        self.a.call_r(RAX);
+        self.a.test_rr(RAX, RAX);
+        self.a.jcc(Cond::Ne, self.stop_epilogue);
+        self.emit_restore_caller_regs();
+        self.a.mov_rm(RAX, RSP, d);
+        self.a.mov_rm(RDX, RSP, d + 8);
+        self.a.mov_rm(RSI, RSP, d + 16);
+        self.a.mov_rm(RDI, RSP, d + 24);
+    }
+
+    /// Debug-only register-preserving call to `rt_check_count`. Emits zero instructions in release.
+    fn debug_check_count(&mut self, slot_off: i32) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let d = self.frame.debug_save_off;
+        self.a.mov_mr(RSP, d, RAX);
+        self.a.mov_mr(RSP, d + 8, RDX);
+        self.a.mov_mr(RSP, d + 16, RSI);
+        self.a.mov_mr(RSP, d + 24, RDI);
+        self.emit_save_caller_regs();
+        self.a.mov_rr(RDI, CX);
+        self.a.lea(RSI, RSP, slot_off);
+        self.a.mov_imm(RAX, typed_rt::check_count_address());
+        self.a.call_r(RAX);
+        self.a.test_rr(RAX, RAX);
+        self.a.jcc(Cond::Ne, self.stop_epilogue);
+        self.emit_restore_caller_regs();
+        self.a.mov_rm(RAX, RSP, d);
+        self.a.mov_rm(RDX, RSP, d + 8);
+        self.a.mov_rm(RSI, RSP, d + 16);
+        self.a.mov_rm(RDI, RSP, d + 24);
+    }
+
     /// Emits function prologue: saves `rbp`, allocates 16-byte aligned frame, saves `rbx`
     /// and owned result pointer, moves incoming parameters into their allocated registers
     /// or slots, and initializes every remaining owned slot to `Unit` (`0`).
@@ -1855,8 +2528,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
         }
         // Step 1: copy all `Kind::Value` params FIRST (reads `INT_ARGS`, clobbers only `RAX`).
         let mut written_owned = HashSet::new();
-        let mut gpr_moves: Vec<(GprLoc, GprLoc)> = Vec::new();
-        let mut xmm_moves: Vec<(XmmLoc, XmmLoc)> = Vec::new();
+        let mut scalar_moves: Vec<(ScalarLoc, ScalarLoc)> = Vec::new();
         let mut xi = 0usize;
         let mut fi = 0usize;
         for (i, &v) in self.func.params.iter().enumerate() {
@@ -1864,47 +2536,67 @@ impl<'a, 'f> FnGen<'a, 'f> {
             match k {
                 Kind::Unit => {}
                 Kind::Int(_) | Kind::Bool => {
-                    let src = GprLoc::Reg(INT_ARGS[xi]);
+                    let src = ScalarLoc::Reg(INT_ARGS[xi]);
                     xi += 1;
                     let dst = match self.frame.loc(v) {
-                        ValLoc::Reg(r) => GprLoc::Reg(r),
-                        ValLoc::Word(off) => GprLoc::Word(off),
+                        ValLoc::Reg(r) => ScalarLoc::Reg(r),
+                        ValLoc::Word(off) => ScalarLoc::Word(off),
                         other => panic!("unexpected int param loc {other:?}"),
                     };
                     if src != dst {
-                        gpr_moves.push((src, dst));
+                        scalar_moves.push((src, dst));
                     }
                 }
                 Kind::F64 => {
-                    let src = XmmLoc::Xmm(F64_ARGS[fi]);
+                    let src = ScalarLoc::Xmm(F64_ARGS[fi]);
                     fi += 1;
                     let dst = match self.frame.loc(v) {
-                        ValLoc::Xmm(x) => XmmLoc::Xmm(x),
-                        ValLoc::Word(off) => XmmLoc::Word(off),
+                        ValLoc::Xmm(x) => ScalarLoc::Xmm(x),
+                        ValLoc::Word(off) => ScalarLoc::Word(off),
                         other => panic!("unexpected f64 param loc {other:?}"),
                     };
                     if src != dst {
-                        xmm_moves.push((src, dst));
+                        scalar_moves.push((src, dst));
                     }
                 }
                 Kind::Value => {
                     let ptr_reg = INT_ARGS[xi];
                     xi += 1;
-                    let dst_off = self.frame.slot_off(v);
-                    self.a.mov_rm(RAX, ptr_reg, TAG_OFF);
-                    self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
-                    self.a.mov_rm(RAX, ptr_reg, PAYLOAD_OFF);
-                    self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
-                    if !self.func.borrows.has(i) {
-                        self.a.mov_mi(ptr_reg, TAG_OFF, 0);
-                        written_owned.insert(dst_off);
+                    match self.frame.loc(v) {
+                        ValLoc::BorrowedReg(dst_reg, dst_off) => {
+                            #[cfg(debug_assertions)]
+                            {
+                                self.a.mov_rm(RAX, ptr_reg, TAG_OFF);
+                                self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
+                                self.a.mov_rm(RAX, ptr_reg, PAYLOAD_OFF);
+                                self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                            }
+                            let _ = dst_off;
+                            // Dereference into `ptr_reg` itself (each `INT_ARGS[xi]` is used once),
+                            // then let parallel GPR moves place it into `dst_reg` safely.
+                            self.a.mov_rm(ptr_reg, ptr_reg, PAYLOAD_OFF);
+                            if ptr_reg != dst_reg {
+                                scalar_moves
+                                    .push((ScalarLoc::Reg(ptr_reg), ScalarLoc::Reg(dst_reg)));
+                            }
+                        }
+                        ValLoc::Owned(dst_off) | ValLoc::Borrowed(dst_off) => {
+                            self.a.mov_rm(RAX, ptr_reg, TAG_OFF);
+                            self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
+                            self.a.mov_rm(RAX, ptr_reg, PAYLOAD_OFF);
+                            self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                            if !self.func.borrows.has(i) {
+                                self.a.mov_mi(ptr_reg, TAG_OFF, 0);
+                                written_owned.insert(dst_off);
+                            }
+                        }
+                        other => panic!("unexpected value param loc {other:?}"),
                     }
                 }
             }
         }
         // Step 2: parallel-move incoming `INT_ARGS` / `F64_ARGS` into param regs/slots.
-        self.emit_parallel_gpr_moves(gpr_moves);
-        self.emit_parallel_xmm_moves(xmm_moves);
+        self.emit_parallel_scalar_moves(scalar_moves);
         // Step 3: zero all remaining owned slots (uses only scratch `RDI`, `RCX`).
         if self.frame.total_owned <= 12 {
             for i in 0..self.frame.total_owned {
@@ -1945,7 +2637,26 @@ impl<'a, 'f> FnGen<'a, 'f> {
         }
     }
 
+    fn fact_unique(&self, v: Val) -> bool {
+        slot_key(self.frame, v)
+            .and_then(|k| self.cur_facts.get(&k))
+            .is_some_and(|f| f.unique)
+    }
+
+    fn fact_inside(&self, v: Val, idx: Val) -> bool {
+        slot_key(self.frame, v)
+            .and_then(|k| self.cur_facts.get(&k))
+            .is_some_and(|f| f.inside.contains(&idx))
+    }
+
+    fn fact_taken_values(&self, v: Val) -> Option<Val> {
+        slot_key(self.frame, v)
+            .and_then(|k| self.cur_facts.get(&k))
+            .and_then(|f| f.taken_values)
+    }
+
     fn emit_block(&mut self, bi: usize, entry_override: Option<Target>) {
+        self.cur_facts = self.block_facts[bi].clone();
         let b = &self.func.blocks[bi];
         // Check for compare/not + branch fusion when the condition is single-use and last.
         let fused = if entry_override.is_none()
@@ -1971,6 +2682,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
         self.around = self.func.calls_around(b.inlined);
         for inst in &b.insts[..body_len] {
             self.emit_inst(inst.dst, &inst.op, inst.span);
+            step_slot_facts(&mut self.cur_facts, self.frame, inst.dst, &inst.op);
         }
         if let Some(t) = entry_override {
             self.emit_jump(&t);
@@ -2147,48 +2859,44 @@ impl<'a, 'f> FnGen<'a, 'f> {
     }
 
     fn emit_block_body(&mut self, bi: usize) {
+        self.cur_facts = self.block_facts[bi].clone();
         let b = &self.func.blocks[bi];
         self.around = self.func.calls_around(b.inlined);
         for inst in &b.insts {
             self.emit_inst(inst.dst, &inst.op, inst.span);
+            step_slot_facts(&mut self.cur_facts, self.frame, inst.dst, &inst.op);
         }
     }
 
     /// Parallel move of `target.args` to `target.block`'s parameters, handling cycles safely.
     fn emit_jump(&mut self, t: &Target) {
         let dst_params = &self.func.blocks[t.block.0 as usize].params;
-        let mut gpr_moves: Vec<(GprLoc, GprLoc)> = Vec::new();
-        let mut xmm_moves: Vec<(XmmLoc, XmmLoc)> = Vec::new();
+        let mut scalar_moves: Vec<(ScalarLoc, ScalarLoc)> = Vec::new();
         let mut owned_moves: Vec<(i32, i32)> = Vec::new();
         let mut borrow_moves: Vec<(i32, i32)> = Vec::new();
         for (&src, &dst) in t.args.iter().zip(dst_params) {
-            let k = self.func.kind(dst);
             match (self.frame.loc(src), self.frame.loc(dst)) {
                 (ValLoc::Unit, ValLoc::Unit) => {}
                 (ValLoc::Reg(s), ValLoc::Reg(d)) if s != d => {
-                    gpr_moves.push((GprLoc::Reg(s), GprLoc::Reg(d)));
+                    scalar_moves.push((ScalarLoc::Reg(s), ScalarLoc::Reg(d)));
                 }
                 (ValLoc::Reg(s), ValLoc::Word(d)) => {
-                    gpr_moves.push((GprLoc::Reg(s), GprLoc::Word(d)));
+                    scalar_moves.push((ScalarLoc::Reg(s), ScalarLoc::Word(d)));
                 }
                 (ValLoc::Word(s), ValLoc::Reg(d)) => {
-                    gpr_moves.push((GprLoc::Word(s), GprLoc::Reg(d)));
+                    scalar_moves.push((ScalarLoc::Word(s), ScalarLoc::Reg(d)));
                 }
                 (ValLoc::Xmm(s), ValLoc::Xmm(d)) if s != d => {
-                    xmm_moves.push((XmmLoc::Xmm(s), XmmLoc::Xmm(d)));
+                    scalar_moves.push((ScalarLoc::Xmm(s), ScalarLoc::Xmm(d)));
                 }
                 (ValLoc::Xmm(s), ValLoc::Word(d)) => {
-                    xmm_moves.push((XmmLoc::Xmm(s), XmmLoc::Word(d)));
+                    scalar_moves.push((ScalarLoc::Xmm(s), ScalarLoc::Word(d)));
                 }
                 (ValLoc::Word(s), ValLoc::Xmm(d)) => {
-                    xmm_moves.push((XmmLoc::Word(s), XmmLoc::Xmm(d)));
+                    scalar_moves.push((ScalarLoc::Word(s), ScalarLoc::Xmm(d)));
                 }
                 (ValLoc::Word(s), ValLoc::Word(d)) if s != d => {
-                    if k == Kind::F64 {
-                        xmm_moves.push((XmmLoc::Word(s), XmmLoc::Word(d)));
-                    } else {
-                        gpr_moves.push((GprLoc::Word(s), GprLoc::Word(d)));
-                    }
+                    scalar_moves.push((ScalarLoc::Word(s), ScalarLoc::Word(d)));
                 }
                 (ValLoc::Owned(s), ValLoc::Owned(d)) if s != d => {
                     owned_moves.push((s, d));
@@ -2199,74 +2907,65 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 {
                     borrow_moves.push((s, d));
                 }
+                (ValLoc::BorrowedReg(s, s_off), ValLoc::BorrowedReg(d, d_off)) => {
+                    if s != d {
+                        scalar_moves.push((ScalarLoc::Reg(s), ScalarLoc::Reg(d)));
+                    }
+                    #[cfg(debug_assertions)]
+                    if s_off != d_off {
+                        borrow_moves.push((s_off, d_off));
+                    }
+                    let _ = (s_off, d_off);
+                }
+                (ValLoc::Borrowed(s), ValLoc::BorrowedReg(d, d_off))
+                | (ValLoc::Owned(s), ValLoc::BorrowedReg(d, d_off)) => {
+                    scalar_moves.push((ScalarLoc::Word(s + PAYLOAD_OFF), ScalarLoc::Reg(d)));
+                    #[cfg(debug_assertions)]
+                    if s != d_off {
+                        borrow_moves.push((s, d_off));
+                    }
+                    let _ = d_off;
+                }
                 (a, b) if a == b => {}
                 (a, b) => panic!("incompatible jump move {a:?} -> {b:?}"),
             }
         }
-        self.emit_parallel_gpr_moves(gpr_moves);
-        self.emit_parallel_xmm_moves(xmm_moves);
+        self.emit_parallel_scalar_moves(scalar_moves);
         self.emit_parallel_slot_moves(owned_moves, true, self.frame.cycle_owned_off);
         self.emit_parallel_slot_moves(borrow_moves, false, self.frame.cycle_borrow_off);
         self.a.jmp(self.block_labels[t.block.0 as usize]);
     }
 
-    fn emit_gpr_move(&mut self, src: GprLoc, dst: GprLoc) {
+    fn emit_scalar_move(&mut self, src: ScalarLoc, dst: ScalarLoc) {
         match (src, dst) {
-            (GprLoc::Reg(s), GprLoc::Reg(d)) => self.a.mov_rr(d, s),
-            (GprLoc::Reg(s), GprLoc::Word(d)) => self.a.mov_mr(RSP, d, s),
-            (GprLoc::Word(s), GprLoc::Reg(d)) => self.a.mov_rm(d, RSP, s),
-            (GprLoc::Word(s), GprLoc::Word(d)) => {
+            (ScalarLoc::Reg(s), ScalarLoc::Reg(d)) => self.a.mov_rr(d, s),
+            (ScalarLoc::Reg(s), ScalarLoc::Word(d)) => self.a.mov_mr(RSP, d, s),
+            (ScalarLoc::Word(s), ScalarLoc::Reg(d)) => self.a.mov_rm(d, RSP, s),
+            (ScalarLoc::Xmm(s), ScalarLoc::Xmm(d)) => self.a.movsd_xx(d, s),
+            (ScalarLoc::Xmm(s), ScalarLoc::Word(d)) => self.a.movsd_mx(RSP, d, s),
+            (ScalarLoc::Word(s), ScalarLoc::Xmm(d)) => self.a.movsd_xm(d, RSP, s),
+            (ScalarLoc::Reg(s), ScalarLoc::Xmm(d)) => self.a.movq_xr(d, s),
+            (ScalarLoc::Xmm(s), ScalarLoc::Reg(d)) => self.a.movq_rx(d, s),
+            (ScalarLoc::Word(s), ScalarLoc::Word(d)) => {
                 self.a.mov_rm(RAX, RSP, s);
                 self.a.mov_mr(RSP, d, RAX);
             }
         }
     }
 
-    fn emit_parallel_gpr_moves(&mut self, mut moves: Vec<(GprLoc, GprLoc)>) {
-        let scratch = GprLoc::Word(self.frame.cycle_word_off);
+    // Integer and F64 values share spill slots. Order all scalar moves together.
+    fn emit_parallel_scalar_moves(&mut self, mut moves: Vec<(ScalarLoc, ScalarLoc)>) {
+        let scratch = ScalarLoc::Word(self.frame.cycle_word_off);
         while !moves.is_empty() {
             if let Some(pos) = moves
                 .iter()
                 .position(|&(_, d)| !moves.iter().any(|&(s, _)| s == d))
             {
                 let (s, d) = moves.swap_remove(pos);
-                self.emit_gpr_move(s, d);
+                self.emit_scalar_move(s, d);
             } else {
                 let (_, d) = moves[0];
-                self.emit_gpr_move(d, scratch);
-                for m in &mut moves {
-                    if m.0 == d {
-                        m.0 = scratch;
-                    }
-                }
-            }
-        }
-    }
-
-    fn emit_xmm_move(&mut self, src: XmmLoc, dst: XmmLoc) {
-        match (src, dst) {
-            (XmmLoc::Xmm(s), XmmLoc::Xmm(d)) => self.a.movsd_xx(d, s),
-            (XmmLoc::Xmm(s), XmmLoc::Word(d)) => self.a.movsd_mx(RSP, d, s),
-            (XmmLoc::Word(s), XmmLoc::Xmm(d)) => self.a.movsd_xm(d, RSP, s),
-            (XmmLoc::Word(s), XmmLoc::Word(d)) => {
-                self.a.mov_rm(RAX, RSP, s);
-                self.a.mov_mr(RSP, d, RAX);
-            }
-        }
-    }
-
-    fn emit_parallel_xmm_moves(&mut self, mut moves: Vec<(XmmLoc, XmmLoc)>) {
-        let scratch = XmmLoc::Word(self.frame.cycle_word_off);
-        while !moves.is_empty() {
-            if let Some(pos) = moves
-                .iter()
-                .position(|&(_, d)| !moves.iter().any(|&(s, _)| s == d))
-            {
-                let (s, d) = moves.swap_remove(pos);
-                self.emit_xmm_move(s, d);
-            } else {
-                let (_, d) = moves[0];
-                self.emit_xmm_move(d, scratch);
+                self.emit_scalar_move(d, scratch);
                 for m in &mut moves {
                     if m.0 == d {
                         m.0 = scratch;
@@ -2438,6 +3137,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
     /// Duplicates `Value` from `[rsp + src_off]` into `[rsp + dst_off]` (inline atomic
     /// refcount for plain/text/record/variant/list, `rt_dup` for map/func/handle/bytes).
     fn emit_dup(&mut self, src_off: i32, dst_off: i32) {
+        self.debug_check_count(src_off);
         let slow = self.a.label();
         let done = self.a.label();
         self.a.mov_rm(RDX, RSP, src_off + TAG_OFF);
@@ -2464,6 +3164,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
     /// Drops `Value` at `[rsp + slot_off]` (inline atomic refcount while count > 1,
     /// `rt_drop` for last reference or map/func/handle/bytes).
     fn emit_drop(&mut self, slot_off: i32) {
+        self.debug_check_count(slot_off);
         let slow = self.a.label();
         let done = self.a.label();
         self.emit_count_down(slot_off, slow);
@@ -2746,19 +3447,22 @@ impl<'a, 'f> FnGen<'a, 'f> {
             }
             Op::Index { list, index } => {
                 let d = dst.unwrap();
-                let list_off = self.frame.slot_off(*list);
                 let dst_off = self.frame.slot_off(d);
+                let known_inside = self.fact_inside(*list, *index);
                 let slow = self.a.label();
                 let done = self.a.label();
                 // Fast path: `KIND_VALUES` list and unsigned `index < len`.
-                self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
+                self.load_payload_into(RDI, *list);
                 self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
                 self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
                 self.a.jcc(Cond::Ne, slow);
                 self.load_int(RSI, *index);
-                self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
-                self.a.cmp_rr(RSI, RDX);
-                self.a.jcc(Cond::Ae, slow);
+                if !known_inside {
+                    self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                    self.a.cmp_rr(RSI, RDX);
+                    self.a.jcc(Cond::Ae, slow);
+                }
+                self.debug_check_list(*list, typed_rt::ListAccess::Get, layout::KIND_VALUES, true);
                 self.a.shl_imm(RSI, 4);
                 self.a.add_rr(RDI, RSI);
                 self.a.mov_rm(RDX, RDI, LIST_DATA_OFF + TAG_OFF);
@@ -2771,6 +3475,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.bind(slow);
                 let site = self.site(span, SiteKind::Index, 0);
                 self.emit_save_caller_regs();
+                let list_off = self.materialize_list_slot(*list);
                 self.load_int(RCX, *index);
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, site);
@@ -2785,15 +3490,14 @@ impl<'a, 'f> FnGen<'a, 'f> {
             }
             Op::BytesGet { bytes, index } => {
                 let d = dst.unwrap();
-                let bytes_off = self.frame.slot_off(*bytes);
-                self.a.mov_rm(RDI, RSP, bytes_off + PAYLOAD_OFF); // Items header ptr
-                self.a.mov_rm(RDX, RDI, LIST_LEN_OFF); // len
+                let base = self.load_payload_ptr(RDI, *bytes); // Items header ptr
+                self.a.mov_rm(RDX, base, LIST_LEN_OFF); // len
                 self.load_int(RSI, *index); // index
                 self.a.mov_mr(CX, cx_off(OPERANDS), RSI);
                 self.a.mov_mr(CX, cx_off(OPERANDS + 1), RDX);
                 self.a.cmp_rr(RSI, RDX);
                 self.emit_stop_branch(Cond::Ae, span, SiteKind::BytesIndex, 0);
-                self.a.movzx8_rm_sib(RAX, RDI, RSI, 0, LIST_DATA_OFF);
+                self.a.movzx8_rm_sib(RAX, base, RSI, 0, LIST_DATA_OFF);
                 self.store_int(d, RAX);
             }
             Op::BytesRead {
@@ -2804,9 +3508,8 @@ impl<'a, 'f> FnGen<'a, 'f> {
             } => {
                 let d = dst.unwrap();
                 let w = width.bytes() as i32;
-                let bytes_off = self.frame.slot_off(*bytes);
-                self.a.mov_rm(RDI, RSP, bytes_off + PAYLOAD_OFF);
-                self.a.mov_rm(RDX, RDI, LIST_LEN_OFF); // len
+                let base = self.load_payload_ptr(RDI, *bytes);
+                self.a.mov_rm(RDX, base, LIST_LEN_OFF); // len
                 self.load_int(RSI, *at); // at
                 self.a.mov_mr(CX, cx_off(OPERANDS), RSI);
                 self.a.mov_mr(CX, cx_off(OPERANDS + 1), RDX);
@@ -2823,19 +3526,19 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.jcc(Cond::A, stop_lbl);
                 match width.bytes() {
                     2 => {
-                        self.a.movzx16_rm_sib(RAX, RDI, RSI, 0, LIST_DATA_OFF);
+                        self.a.movzx16_rm_sib(RAX, base, RSI, 0, LIST_DATA_OFF);
                         if *big {
                             self.a.bswap16(RAX);
                         }
                     }
                     4 => {
-                        self.a.mov32_rm_sib(RAX, RDI, RSI, 0, LIST_DATA_OFF);
+                        self.a.mov32_rm_sib(RAX, base, RSI, 0, LIST_DATA_OFF);
                         if *big {
                             self.a.bswap32(RAX);
                         }
                     }
                     8 => {
-                        self.a.mov_rm_sib(RAX, RDI, RSI, 0, LIST_DATA_OFF);
+                        self.a.mov_rm_sib(RAX, base, RSI, 0, LIST_DATA_OFF);
                         if *big {
                             self.a.bswap64(RAX);
                         }
@@ -2859,15 +3562,15 @@ impl<'a, 'f> FnGen<'a, 'f> {
             }
             Op::ListLen { list } => {
                 let d = dst.unwrap();
-                let off = self.frame.slot_off(*list);
-                self.a.mov_rm(RAX, RSP, off + PAYLOAD_OFF);
-                self.a.mov_rm(RAX, RAX, LIST_LEN_OFF);
+                self.debug_check_list(*list, typed_rt::ListAccess::Len, 0, false);
+                let base = self.load_payload_ptr(RAX, *list);
+                self.a.mov_rm(RAX, base, LIST_LEN_OFF);
                 self.store_int(d, RAX);
             }
             Op::ListGet { list, index } => {
                 let d = dst.unwrap();
                 let dk = self.func.kind(d);
-                let list_off = self.frame.slot_off(*list);
+                let known_inside = self.fact_inside(*list, *index);
                 let slow = self.a.label();
                 let done = self.a.label();
                 let flat_kind = match dk {
@@ -2877,18 +3580,21 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     _ => None,
                 };
                 if let Some(kind_byte) = flat_kind {
-                    self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
-                    self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
+                    let base = self.load_payload_ptr(RDI, *list);
+                    self.a.movzx8_rm(RAX, base, LIST_KIND_OFF);
                     self.a.cmp_ri(RAX, kind_byte as i32);
                     self.a.jcc(Cond::Ne, slow);
                     self.load_int(RSI, *index);
-                    self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
-                    self.a.cmp_rr(RSI, RDX);
-                    self.a.jcc(Cond::Ae, slow);
+                    if !known_inside {
+                        self.a.mov_rm(RDX, base, LIST_LEN_OFF);
+                        self.a.cmp_rr(RSI, RDX);
+                        self.a.jcc(Cond::Ae, slow);
+                    }
+                    self.debug_check_list(*list, typed_rt::ListAccess::Get, kind_byte, true);
                     if kind_byte == layout::KIND_BOOLS {
-                        self.a.movzx8_rm_sib(RAX, RDI, RSI, 0, LIST_DATA_OFF);
+                        self.a.movzx8_rm_sib(RAX, base, RSI, 0, LIST_DATA_OFF);
                     } else {
-                        self.a.mov_rm_sib(RAX, RDI, RSI, 3, LIST_DATA_OFF);
+                        self.a.mov_rm_sib(RAX, base, RSI, 3, LIST_DATA_OFF);
                     }
                     self.store_word_bits(d, RAX);
                     self.a.jmp(done);
@@ -2897,6 +3603,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.bind(slow);
                 let site = self.site(span, SiteKind::Index, 0);
                 self.emit_save_caller_regs();
+                let list_off = self.materialize_list_slot(*list);
                 self.load_int(RCX, *index);
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, site);
@@ -2927,17 +3634,24 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     _ => None,
                 };
                 if let Some(kind_byte) = inline_kind {
+                    let known_unique = self.fact_unique(*list);
+                    let known_inside = self.fact_inside(*list, *index);
                     self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
                     self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
                     self.a.cmp_ri(RAX, kind_byte as i32);
                     self.a.jcc(Cond::Ne, slow);
-                    self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
-                    self.a.cmp_ri(RAX, 1);
-                    self.a.jcc(Cond::Ne, slow);
+                    if !known_unique {
+                        self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
+                        self.a.cmp_ri(RAX, 1);
+                        self.a.jcc(Cond::Ne, slow);
+                    }
                     self.load_int(RSI, *index);
-                    self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
-                    self.a.cmp_rr(RSI, RDX);
-                    self.a.jcc(Cond::Ae, slow);
+                    if !known_inside {
+                        self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                        self.a.cmp_rr(RSI, RDX);
+                        self.a.jcc(Cond::Ae, slow);
+                    }
+                    self.debug_check_list(*list, typed_rt::ListAccess::Set, kind_byte, true);
                     match kind_byte {
                         layout::KIND_INTS | layout::KIND_F64S => {
                             self.load_word_bits(RAX, *value);
@@ -3013,17 +3727,21 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     _ => None,
                 };
                 if let Some(kind_byte) = inline_kind {
+                    let known_unique = self.fact_unique(*list);
                     self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
                     self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
                     self.a.cmp_ri(RAX, kind_byte as i32);
                     self.a.jcc(Cond::Ne, slow);
-                    self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
-                    self.a.cmp_ri(RAX, 1);
-                    self.a.jcc(Cond::Ne, slow);
+                    if !known_unique {
+                        self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
+                        self.a.cmp_ri(RAX, 1);
+                        self.a.jcc(Cond::Ne, slow);
+                    }
                     self.a.mov_rm(RSI, RDI, LIST_LEN_OFF);
                     self.a.mov_rm(RDX, RDI, LIST_CAP_OFF);
                     self.a.cmp_rr(RSI, RDX);
                     self.a.jcc(Cond::Ae, slow);
+                    self.debug_check_list(*list, typed_rt::ListAccess::Push, kind_byte, false);
                     match kind_byte {
                         layout::KIND_INTS | layout::KIND_F64S => {
                             self.load_word_bits(RAX, *value);
@@ -3131,6 +3849,12 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let slow = self.a.label();
                 let done = self.a.label();
                 self.a.mov_rm(RDI, RSP, rec_off + PAYLOAD_OFF);
+                self.debug_check_part(
+                    *record,
+                    typed_rt::PartAccess::Field,
+                    *index,
+                    typed_rt::ANY_TAG,
+                );
                 self.a.mov_rm(RDX, RDI, elem_off + TAG_OFF);
                 self.a.mov_rm(RSI, RDI, elem_off + PAYLOAD_OFF);
                 self.emit_count_up(slow);
@@ -3155,23 +3879,34 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let d = dst.unwrap();
                 let dk = self.func.kinds[d.0 as usize];
                 if dk != Kind::Unit {
-                    let rec_off = self.frame.slot_off(*record);
                     let elem_off = THIN_DATA_OFF + (*index as i32) * (VALUE_SIZE as i32);
-                    self.a.mov_rm(RDI, RSP, rec_off + PAYLOAD_OFF);
+                    let expected_tag = match dk {
+                        Kind::Bool => layout::TAG_BOOL as u64,
+                        Kind::Int(_) => layout::TAG_INT as u64,
+                        Kind::F64 => layout::TAG_F64 as u64,
+                        _ => unreachable!(),
+                    };
+                    self.debug_check_part(
+                        *record,
+                        typed_rt::PartAccess::Field,
+                        *index,
+                        expected_tag,
+                    );
+                    let base = self.load_payload_ptr(RDI, *record);
                     match dk {
                         Kind::Bool => {
-                            self.a.movzx8_rm(RAX, RDI, elem_off + BOOL_OFF);
+                            self.a.movzx8_rm(RAX, base, elem_off + BOOL_OFF);
                             self.store_int(d, RAX);
                         }
                         Kind::Int(_) => {
-                            self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF);
+                            self.a.mov_rm(RAX, base, elem_off + PAYLOAD_OFF);
                             self.store_int(d, RAX);
                         }
                         Kind::F64 => {
                             if let ValLoc::Xmm(xd) = self.frame.loc(d) {
-                                self.a.movsd_xm(xd, RDI, elem_off + PAYLOAD_OFF);
+                                self.a.movsd_xm(xd, base, elem_off + PAYLOAD_OFF);
                             } else {
-                                self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF);
+                                self.a.mov_rm(RAX, base, elem_off + PAYLOAD_OFF);
                                 self.store_word_bits(d, RAX);
                             }
                         }
@@ -3184,31 +3919,42 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let rec_off = self.frame.slot_off(*record);
                 let dst_off = self.frame.slot_off(d);
                 let elem_off = THIN_DATA_OFF + (*index as i32) * (VALUE_SIZE as i32);
+                let known_unique = self.fact_unique(*record);
                 let slow = self.a.label();
                 let done = self.a.label();
                 self.a.mov_rm(RDI, RSP, rec_off + PAYLOAD_OFF);
-                self.a.mov_rm(RAX, RDI, THIN_COUNT_OFF);
-                self.a.cmp_ri(RAX, 1);
-                self.a.jcc(Cond::Ne, slow);
+                if !known_unique {
+                    self.a.mov_rm(RAX, RDI, THIN_COUNT_OFF);
+                    self.a.cmp_ri(RAX, 1);
+                    self.a.jcc(Cond::Ne, slow);
+                }
+                self.debug_check_part(
+                    *record,
+                    typed_rt::PartAccess::Write,
+                    *index,
+                    typed_rt::ANY_TAG,
+                );
                 self.a.mov_rm(RDX, RDI, elem_off + TAG_OFF);
                 self.a.mov_rm(RSI, RDI, elem_off + PAYLOAD_OFF);
                 self.a.mov_mr(RSP, dst_off + TAG_OFF, RDX);
                 self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RSI);
                 self.a.mov_mi(RDI, elem_off + TAG_OFF, 0);
-                self.a.jmp(done);
+                if !known_unique {
+                    self.a.jmp(done);
 
-                self.a.bind(slow);
-                self.emit_save_caller_regs();
-                self.a.mov_rr(RDI, CX);
-                self.a.lea(RSI, RSP, rec_off);
-                self.a.mov_imm(RDX, *index as u64);
-                self.a.lea(RCX, RSP, dst_off);
-                self.a.mov_imm(RAX, typed_rt::take_field_address());
-                self.a.call_r(RAX);
-                self.a.test_rr(RAX, RAX);
-                self.a.jcc(Cond::Ne, self.stop_epilogue);
-                self.emit_restore_caller_regs();
-                self.a.bind(done);
+                    self.a.bind(slow);
+                    self.emit_save_caller_regs();
+                    self.a.mov_rr(RDI, CX);
+                    self.a.lea(RSI, RSP, rec_off);
+                    self.a.mov_imm(RDX, *index as u64);
+                    self.a.lea(RCX, RSP, dst_off);
+                    self.a.mov_imm(RAX, typed_rt::take_field_address());
+                    self.a.call_r(RAX);
+                    self.a.test_rr(RAX, RAX);
+                    self.a.jcc(Cond::Ne, self.stop_epilogue);
+                    self.emit_restore_caller_regs();
+                    self.a.bind(done);
+                }
             }
             Op::UpdateRecord {
                 base,
@@ -3221,13 +3967,24 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let can_inline = values
                     .iter()
                     .all(|&v| !matches!(self.frame.loc(v), ValLoc::Borrowed(_)));
+                let known_unique = can_inline && self.fact_unique(*base);
                 let slow = self.a.label();
                 let done = self.a.label();
                 if can_inline {
                     self.a.mov_rm(RDI, RSP, base_off + PAYLOAD_OFF);
-                    self.a.mov_rm(RAX, RDI, THIN_COUNT_OFF);
-                    self.a.cmp_ri(RAX, 1);
-                    self.a.jcc(Cond::Ne, slow);
+                    if !known_unique {
+                        self.a.mov_rm(RAX, RDI, THIN_COUNT_OFF);
+                        self.a.cmp_ri(RAX, 1);
+                        self.a.jcc(Cond::Ne, slow);
+                    }
+                    if let Some(&pos0) = positions.first() {
+                        self.debug_check_part(
+                            *base,
+                            typed_rt::PartAccess::Write,
+                            pos0,
+                            typed_rt::ANY_TAG,
+                        );
+                    }
                     let mut replaced = 0u32;
                     for (&pos, &v) in positions.iter().zip(values) {
                         let elem_off = THIN_DATA_OFF + (pos as i32) * (VALUE_SIZE as i32);
@@ -3279,27 +4036,31 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     for i in 0..replaced {
                         self.emit_drop(self.frame.arg_off(i));
                     }
-                    self.a.jmp(done);
+                    if !known_unique {
+                        self.a.jmp(done);
+                    }
                 }
 
-                self.a.bind(slow);
-                for (i, &v) in values.iter().enumerate() {
-                    self.put_boxed(v, self.frame.arg_off(i as u32), true);
+                if !known_unique {
+                    self.a.bind(slow);
+                    for (i, &v) in values.iter().enumerate() {
+                        self.put_boxed(v, self.frame.arg_off(i as u32), true);
+                    }
+                    let pos_idx = self.positions_index(positions.clone());
+                    self.emit_save_caller_regs();
+                    self.a.mov_rr(RDI, CX);
+                    self.a.mov_imm(RSI, pos_idx);
+                    self.a.lea(RDX, RSP, base_off);
+                    self.a.lea(RCX, RSP, self.frame.arg_off(0));
+                    self.a.mov_imm(R8, values.len() as u64);
+                    self.a.lea(R9, RSP, dst_off);
+                    self.a.mov_imm(RAX, typed_rt::update_record_address());
+                    self.a.call_r(RAX);
+                    self.a.test_rr(RAX, RAX);
+                    self.a.jcc(Cond::Ne, self.stop_epilogue);
+                    self.emit_restore_caller_regs();
+                    self.a.bind(done);
                 }
-                let pos_idx = self.positions_index(positions.clone());
-                self.emit_save_caller_regs();
-                self.a.mov_rr(RDI, CX);
-                self.a.mov_imm(RSI, pos_idx);
-                self.a.lea(RDX, RSP, base_off);
-                self.a.lea(RCX, RSP, self.frame.arg_off(0));
-                self.a.mov_imm(R8, values.len() as u64);
-                self.a.lea(R9, RSP, dst_off);
-                self.a.mov_imm(RAX, typed_rt::update_record_address());
-                self.a.call_r(RAX);
-                self.a.test_rr(RAX, RAX);
-                self.a.jcc(Cond::Ne, self.stop_epilogue);
-                self.emit_restore_caller_regs();
-                self.a.bind(done);
             }
             Op::MakeVariant { tag, values } => {
                 let d = dst.unwrap();
@@ -3350,6 +4111,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let slow = self.a.label();
                 let done = self.a.label();
                 self.a.mov_rm(RDI, RSP, var_off + PAYLOAD_OFF);
+                self.debug_check_part(*a, typed_rt::PartAccess::Payload, *index, typed_rt::ANY_TAG);
                 self.a.mov_rm(RDX, RDI, elem_off + TAG_OFF);
                 self.a.mov_rm(RSI, RDI, elem_off + PAYLOAD_OFF);
                 self.emit_count_up(slow);
@@ -3374,23 +4136,29 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let d = dst.unwrap();
                 let dk = self.func.kinds[d.0 as usize];
                 if dk != Kind::Unit {
-                    let off = self.frame.slot_off(*a);
                     let elem_off = THIN_DATA_OFF + (*index as i32) * (VALUE_SIZE as i32);
-                    self.a.mov_rm(RDI, RSP, off + PAYLOAD_OFF);
+                    let expected_tag = match dk {
+                        Kind::Bool => layout::TAG_BOOL as u64,
+                        Kind::Int(_) => layout::TAG_INT as u64,
+                        Kind::F64 => layout::TAG_F64 as u64,
+                        _ => unreachable!(),
+                    };
+                    self.debug_check_part(*a, typed_rt::PartAccess::Payload, *index, expected_tag);
+                    let base = self.load_payload_ptr(RDI, *a);
                     match dk {
                         Kind::Bool => {
-                            self.a.movzx8_rm(RAX, RDI, elem_off + BOOL_OFF);
+                            self.a.movzx8_rm(RAX, base, elem_off + BOOL_OFF);
                             self.store_int(d, RAX);
                         }
                         Kind::Int(_) => {
-                            self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF);
+                            self.a.mov_rm(RAX, base, elem_off + PAYLOAD_OFF);
                             self.store_int(d, RAX);
                         }
                         Kind::F64 => {
                             if let ValLoc::Xmm(xd) = self.frame.loc(d) {
-                                self.a.movsd_xm(xd, RDI, elem_off + PAYLOAD_OFF);
+                                self.a.movsd_xm(xd, base, elem_off + PAYLOAD_OFF);
                             } else {
-                                self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF);
+                                self.a.mov_rm(RAX, base, elem_off + PAYLOAD_OFF);
                                 self.store_word_bits(d, RAX);
                             }
                         }
@@ -3400,42 +4168,92 @@ impl<'a, 'f> FnGen<'a, 'f> {
             }
             Op::Borrow { holder, part } => {
                 let d = dst.unwrap();
-                let dst_off = self.frame.slot_off(d);
-                let holder_off = self.frame.slot_off(*holder);
+                let dst_loc = self.frame.loc(d);
                 match *part {
                     Part::Field(idx) | Part::Payload(idx) => {
+                        let access = if matches!(*part, Part::Field(_)) {
+                            typed_rt::PartAccess::Field
+                        } else {
+                            typed_rt::PartAccess::Payload
+                        };
+                        self.debug_check_part(*holder, access, idx, typed_rt::ANY_TAG);
                         let elem_off = THIN_DATA_OFF + (idx as i32) * (VALUE_SIZE as i32);
-                        self.a.mov_rm(RDI, RSP, holder_off + PAYLOAD_OFF);
-                        self.a.mov_rm(RAX, RDI, elem_off + TAG_OFF);
-                        self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
-                        self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF);
-                        self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                        let base = self.load_payload_ptr(RDI, *holder);
+                        match dst_loc {
+                            ValLoc::BorrowedReg(rd, dst_off) => {
+                                #[cfg(debug_assertions)]
+                                {
+                                    self.a.mov_rm(RAX, base, elem_off + TAG_OFF);
+                                    self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
+                                    self.a.mov_rm(RAX, base, elem_off + PAYLOAD_OFF);
+                                    self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                                }
+                                let _ = dst_off;
+                                self.a.mov_rm(rd, base, elem_off + PAYLOAD_OFF);
+                            }
+                            ValLoc::Borrowed(dst_off) => {
+                                self.a.mov_rm(RAX, base, elem_off + TAG_OFF);
+                                self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
+                                self.a.mov_rm(RAX, base, elem_off + PAYLOAD_OFF);
+                                self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                            }
+                            other => panic!("unexpected borrow dst loc {other:?}"),
+                        }
                     }
                     Part::Element(index) => {
+                        let known_inside = self.fact_inside(*holder, index);
                         let slow = self.a.label();
                         let done = self.a.label();
+                        let dst_off = match dst_loc {
+                            ValLoc::Borrowed(off) | ValLoc::BorrowedReg(_, off) => off,
+                            other => panic!("unexpected borrow dst loc {other:?}"),
+                        };
                         // Fast path: `KIND_VALUES` list and unsigned `index < len`.
-                        // Copies the 16-byte `Value` without touching its refcount; `rt_borrow_index`
-                        // asserts that borrowed elements with pointers never reach the runtime.
-                        self.a.mov_rm(RDI, RSP, holder_off + PAYLOAD_OFF);
+                        // Copies without touching refcount; `rt_borrow_index` handles
+                        // flat lists and out-of-bounds indices.
+                        self.load_payload_into(RDI, *holder);
                         self.a.movzx8_rm(RAX, RDI, layout::LIST_KIND as i32);
                         self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
                         self.a.jcc(Cond::Ne, slow);
                         self.load_int(RSI, index);
-                        self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
-                        self.a.cmp_rr(RSI, RDX);
-                        self.a.jcc(Cond::Ae, slow);
+                        if !known_inside {
+                            self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                            self.a.cmp_rr(RSI, RDX);
+                            self.a.jcc(Cond::Ae, slow);
+                        }
+                        self.debug_check_list(
+                            *holder,
+                            typed_rt::ListAccess::Get,
+                            layout::KIND_VALUES,
+                            true,
+                        );
                         self.a.shl_imm(RSI, 4);
                         self.a.add_rr(RDI, RSI);
-                        self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + TAG_OFF);
-                        self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
-                        self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
-                        self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                        match dst_loc {
+                            ValLoc::BorrowedReg(rd, _) => {
+                                #[cfg(debug_assertions)]
+                                {
+                                    self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + TAG_OFF);
+                                    self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
+                                    self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
+                                    self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                                }
+                                self.a.mov_rm(rd, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
+                            }
+                            ValLoc::Borrowed(_) => {
+                                self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + TAG_OFF);
+                                self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
+                                self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
+                                self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                            }
+                            other => panic!("unexpected borrow dst loc {other:?}"),
+                        }
                         self.a.jmp(done);
 
                         self.a.bind(slow);
                         let site = self.site(span, SiteKind::Index, 0);
                         self.emit_save_caller_regs();
+                        let holder_off = self.materialize_list_slot(*holder);
                         self.load_int(RCX, index);
                         self.a.mov_rr(RDI, CX);
                         self.a.mov_imm(RSI, site);
@@ -3446,6 +4264,9 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         self.a.test_rr(RAX, RAX);
                         self.a.jcc(Cond::Ne, self.stop_epilogue);
                         self.emit_restore_caller_regs();
+                        if let ValLoc::BorrowedReg(rd, _) = dst_loc {
+                            self.a.mov_rm(rd, RSP, dst_off + PAYLOAD_OFF);
+                        }
                         self.a.bind(done);
                     }
                 }
@@ -3751,19 +4572,26 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let d = dst.unwrap();
                 let list_off = self.frame.slot_off(*list);
                 let dst_off = self.frame.slot_off(d);
+                let known_unique = self.fact_unique(*list);
+                let known_inside = self.fact_inside(*list, *index);
                 let slow = self.a.label();
                 let done = self.a.label();
                 self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
                 self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
                 self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
                 self.a.jcc(Cond::Ne, slow);
-                self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
-                self.a.cmp_ri(RAX, 1);
-                self.a.jcc(Cond::Ne, slow);
+                if !known_unique {
+                    self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
+                    self.a.cmp_ri(RAX, 1);
+                    self.a.jcc(Cond::Ne, slow);
+                }
                 self.load_int(RSI, *index);
-                self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
-                self.a.cmp_rr(RSI, RDX);
-                self.a.jcc(Cond::Ae, slow);
+                if !known_inside {
+                    self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                    self.a.cmp_rr(RSI, RDX);
+                    self.a.jcc(Cond::Ae, slow);
+                }
+                self.debug_check_list(*list, typed_rt::ListAccess::Take, layout::KIND_VALUES, true);
                 self.a.shl_imm(RSI, 4);
                 self.a.add_rr(RDI, RSI);
                 self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + TAG_OFF);
@@ -3796,31 +4624,49 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let slow = self.a.label();
                 let done = self.a.label();
                 if matches!(self.frame.loc(*value), ValLoc::Owned(_)) {
-                    let tmp_off = self.frame.arg_off(0);
+                    let taken = self.fact_taken_values(*list);
+                    let known_taken = taken == Some(*index);
+                    let known_unique = self.fact_unique(*list) || taken.is_some();
+                    let known_inside = self.fact_inside(*list, *index) || known_taken;
                     self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
                     self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
                     self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
                     self.a.jcc(Cond::Ne, slow);
-                    self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
-                    self.a.cmp_ri(RAX, 1);
-                    self.a.jcc(Cond::Ne, slow);
+                    if !known_unique {
+                        self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
+                        self.a.cmp_ri(RAX, 1);
+                        self.a.jcc(Cond::Ne, slow);
+                    }
                     self.load_int(RSI, *index);
-                    self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
-                    self.a.cmp_rr(RSI, RDX);
-                    self.a.jcc(Cond::Ae, slow);
+                    if !known_inside {
+                        self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                        self.a.cmp_rr(RSI, RDX);
+                        self.a.jcc(Cond::Ae, slow);
+                    }
+                    let access = if known_taken {
+                        typed_rt::ListAccess::PutTaken
+                    } else {
+                        typed_rt::ListAccess::Put
+                    };
+                    self.debug_check_list(*list, access, layout::KIND_VALUES, true);
                     self.a.shl_imm(RSI, 4);
                     self.a.add_rr(RDI, RSI);
-                    self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + TAG_OFF);
-                    self.a.mov_mr(RSP, tmp_off + TAG_OFF, RAX);
-                    self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
-                    self.a.mov_mr(RSP, tmp_off + PAYLOAD_OFF, RAX);
+                    if !known_taken {
+                        let tmp_off = self.frame.arg_off(0);
+                        self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + TAG_OFF);
+                        self.a.mov_mr(RSP, tmp_off + TAG_OFF, RAX);
+                        self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
+                        self.a.mov_mr(RSP, tmp_off + PAYLOAD_OFF, RAX);
+                    }
                     self.a.mov_rm(RAX, RSP, val_off + TAG_OFF);
                     self.a.mov_mr(RDI, LIST_DATA_OFF + TAG_OFF, RAX);
                     self.a.mov_rm(RAX, RSP, val_off + PAYLOAD_OFF);
                     self.a.mov_mr(RDI, LIST_DATA_OFF + PAYLOAD_OFF, RAX);
                     self.a.mov_mi(RSP, val_off + TAG_OFF, 0);
                     self.copy_slot(list_off, dst_off, true);
-                    self.emit_drop(tmp_off);
+                    if !known_taken {
+                        self.emit_drop(self.frame.arg_off(0));
+                    }
                     self.a.jmp(done);
                 }
 
@@ -3881,8 +4727,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
             self.a.add_ri(RAX, 1);
             self.a.mov_mr(CX, cx_off(ENTRIES), RAX);
         }
-        let mut gpr_moves: Vec<(GprLoc, GprLoc)> = Vec::new();
-        let mut xmm_moves: Vec<(XmmLoc, XmmLoc)> = Vec::new();
+        let mut scalar_moves: Vec<(ScalarLoc, ScalarLoc)> = Vec::new();
         let mut value_leas: Vec<(Reg, i32)> = Vec::new();
         let (mut xi, mut fi) = (0usize, 0usize);
         for &v in args {
@@ -3890,26 +4735,26 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 Kind::Unit => {}
                 Kind::Int(_) | Kind::Bool => {
                     let src = match self.frame.loc(v) {
-                        ValLoc::Reg(r) => GprLoc::Reg(r),
-                        ValLoc::Word(off) => GprLoc::Word(off),
+                        ValLoc::Reg(r) => ScalarLoc::Reg(r),
+                        ValLoc::Word(off) => ScalarLoc::Word(off),
                         other => panic!("unexpected int arg loc {other:?}"),
                     };
-                    let dst = GprLoc::Reg(INT_ARGS[xi]);
+                    let dst = ScalarLoc::Reg(INT_ARGS[xi]);
                     xi += 1;
                     if src != dst {
-                        gpr_moves.push((src, dst));
+                        scalar_moves.push((src, dst));
                     }
                 }
                 Kind::F64 => {
                     let src = match self.frame.loc(v) {
-                        ValLoc::Xmm(x) => XmmLoc::Xmm(x),
-                        ValLoc::Word(off) => XmmLoc::Word(off),
+                        ValLoc::Xmm(x) => ScalarLoc::Xmm(x),
+                        ValLoc::Word(off) => ScalarLoc::Word(off),
                         other => panic!("unexpected f64 arg loc {other:?}"),
                     };
-                    let dst = XmmLoc::Xmm(F64_ARGS[fi]);
+                    let dst = ScalarLoc::Xmm(F64_ARGS[fi]);
                     fi += 1;
                     if src != dst {
-                        xmm_moves.push((src, dst));
+                        scalar_moves.push((src, dst));
                     }
                 }
                 Kind::Value => {
@@ -3918,8 +4763,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 }
             }
         }
-        self.emit_parallel_gpr_moves(gpr_moves);
-        self.emit_parallel_xmm_moves(xmm_moves);
+        self.emit_parallel_scalar_moves(scalar_moves);
         for (reg, off) in value_leas {
             self.a.lea(reg, RSP, off);
         }
@@ -4061,8 +4905,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
             // Populate System V C ABI arguments safely (parallel moves prevent reg clobbering):
             // int/ptr args: [0]=cx, [1]=site, then non-F64 params, then out SlotPtr if ret==Value.
             // Any int/ptr arg index >= 6 goes to `[rsp + (idx - 6) * 8]`.
-            let mut gpr_moves: Vec<(GprLoc, GprLoc)> = Vec::new();
-            let mut xmm_moves: Vec<(XmmLoc, XmmLoc)> = Vec::new();
+            let mut scalar_moves: Vec<(ScalarLoc, ScalarLoc)> = Vec::new();
             let mut slot_leas: Vec<(usize, i32)> = Vec::new();
             let mut int_idx = 2usize;
             let mut f64_idx = 0usize;
@@ -4070,30 +4913,30 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 match param {
                     vm::Param::F64 => {
                         let src = match self.frame.loc(arg) {
-                            ValLoc::Xmm(x) => XmmLoc::Xmm(x),
-                            ValLoc::Word(off) => XmmLoc::Word(off),
+                            ValLoc::Xmm(x) => ScalarLoc::Xmm(x),
+                            ValLoc::Word(off) => ScalarLoc::Word(off),
                             other => panic!("unexpected extern f64 arg loc {other:?}"),
                         };
-                        let dst = XmmLoc::Xmm(F64_ARGS[f64_idx]);
+                        let dst = ScalarLoc::Xmm(F64_ARGS[f64_idx]);
                         f64_idx += 1;
                         if src != dst {
-                            xmm_moves.push((src, dst));
+                            scalar_moves.push((src, dst));
                         }
                     }
                     vm::Param::I64 => {
                         let src = match self.frame.loc(arg) {
-                            ValLoc::Reg(r) => GprLoc::Reg(r),
-                            ValLoc::Word(off) => GprLoc::Word(off),
+                            ValLoc::Reg(r) => ScalarLoc::Reg(r),
+                            ValLoc::Word(off) => ScalarLoc::Word(off),
                             other => panic!("unexpected extern int arg loc {other:?}"),
                         };
                         let dst = if int_idx < 6 {
-                            GprLoc::Reg(C_INT_ARGS[int_idx])
+                            ScalarLoc::Reg(C_INT_ARGS[int_idx])
                         } else {
-                            GprLoc::Word(((int_idx - 6) * 8) as i32)
+                            ScalarLoc::Word(((int_idx - 6) * 8) as i32)
                         };
                         int_idx += 1;
                         if src != dst {
-                            gpr_moves.push((src, dst));
+                            scalar_moves.push((src, dst));
                         }
                     }
                     vm::Param::Read | vm::Param::Take => {
@@ -4105,8 +4948,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
             if entry.ret == Kind::Value {
                 slot_leas.push((int_idx, self.frame.slot_off(dst.unwrap())));
             }
-            self.emit_parallel_gpr_moves(gpr_moves);
-            self.emit_parallel_xmm_moves(xmm_moves);
+            self.emit_parallel_scalar_moves(scalar_moves);
             for (idx, off) in slot_leas {
                 if idx < 6 {
                     self.a.lea(C_INT_ARGS[idx], RSP, off);

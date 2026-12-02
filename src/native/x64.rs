@@ -38,6 +38,12 @@ pub const XMM6: Xmm = Xmm(6);
 pub const XMM7: Xmm = Xmm(7);
 pub const XMM8: Xmm = Xmm(8);
 pub const XMM9: Xmm = Xmm(9);
+pub const XMM10: Xmm = Xmm(10);
+pub const XMM11: Xmm = Xmm(11);
+pub const XMM12: Xmm = Xmm(12);
+pub const XMM13: Xmm = Xmm(13);
+pub const XMM14: Xmm = Xmm(14);
+pub const XMM15: Xmm = Xmm(15);
 
 /// x86_64 condition codes (low nibble of `0F 8x` / `0F 9x`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

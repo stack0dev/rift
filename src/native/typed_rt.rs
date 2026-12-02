@@ -795,7 +795,6 @@ impl SlotPtr {
     ///
     /// As for `SlotPtr`, and the value is a `Text`, `Record`, `Variant`, `List`, `Map`, or
     /// `Func`, each of which sets that word (`layout`).
-    #[cfg(target_arch = "aarch64")]
     unsafe fn payload_word(self) -> u64 {
         // SAFETY: by the invariant on `SlotPtr` the slot holds an initialized `Value`, 16
         // bytes aligned to 8, and the caller passes one whose word at `PAYLOAD` is set.
@@ -2182,9 +2181,8 @@ unsafe extern "C" fn rt_list_ready(
     done.is_none() as u64
 }
 
-/// What the inline code of a list instruction (`typed.rs`) tested before it read or
-/// wrote the list, which `rt_check_list` tests again in a debug build.
-#[cfg(target_arch = "aarch64")]
+/// What the inline code of a list instruction (`typed.rs` / `typed_x64.rs`) tested before
+/// it read or wrote the list, which `rt_check_list` tests again in a debug build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum ListAccess {
@@ -2209,7 +2207,6 @@ pub enum ListAccess {
 /// Checks, in a debug build, through `Items`' own interface, what the inline code of a
 /// list instruction found in the list at `list`: `access` with element kind `kind`
 /// (`layout::KIND_*`) at `index`. Returns 0, or 1 after a panic, which a failed check is.
-#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_list(
     raw: *mut RawContext,
     list: SlotPtr,
@@ -2266,9 +2263,9 @@ unsafe extern "C" fn rt_check_list(
     done.is_none() as u64
 }
 
-/// What the inline code of a record or case instruction (`typed.rs`) relies on before it
-/// reads or writes the fields at the slot, which `rt_check_part` tests in a debug build.
-#[cfg(target_arch = "aarch64")]
+/// What the inline code of a record or case instruction (`typed.rs` / `typed_x64.rs`) relies
+/// on before it reads or writes the fields at the slot, which `rt_check_part` tests in a
+/// debug build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum PartAccess {
@@ -2281,11 +2278,9 @@ pub enum PartAccess {
 }
 
 /// The tag `rt_check_part` takes for a field or value of any tag.
-#[cfg(target_arch = "aarch64")]
 pub const ANY_TAG: u64 = u64::MAX;
 
 /// The tag byte of `v` (`layout::TAG_*`).
-#[cfg(target_arch = "aarch64")]
 fn tag_byte(v: &Value) -> u8 {
     match v {
         Value::Unit => layout::TAG_UNIT,
@@ -2308,7 +2303,6 @@ fn tag_byte(v: &Value) -> u8 {
 /// `index`, which has tag byte `tag` unless `tag` is `ANY_TAG`; and that the slot's
 /// payload word, which the code loads, is the address of the fields. Returns 0, or 1
 /// after a panic, which a failed check is.
-#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_part(
     raw: *mut RawContext,
     slot: SlotPtr,
@@ -2349,12 +2343,11 @@ unsafe extern "C" fn rt_check_part(
 }
 
 /// Checks, in a debug build, through `Value`'s own interface, what the inline code that
-/// adds or drops a reference (`count_up`, `count_down` in `typed.rs`) relies on for the
-/// value at `slot`: that its payload word is the address of its counted allocation, and
-/// for a list, that the kind byte there is the list's kind. Another thread can change a
-/// shared count at any time, so the count itself is not compared. Returns 0, or 1 after a
-/// panic, which a failed check is.
-#[cfg(target_arch = "aarch64")]
+/// adds or drops a reference (`count_up`, `count_down` in `typed.rs` / `typed_x64.rs`)
+/// relies on for the value at `slot`: that its payload word is the address of its counted
+/// allocation, and for a list, that the kind byte there is the list's kind. Another thread
+/// can change a shared count at any time, so the count itself is not compared. Returns 0,
+/// or 1 after a panic, which a failed check is.
 unsafe extern "C" fn rt_check_count(raw: *mut RawContext, slot: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`.
     let done = unsafe {
@@ -3168,17 +3161,14 @@ pub fn check_kept_address() -> u64 {
     rt_check_kept as *const () as u64
 }
 
-#[cfg(target_arch = "aarch64")]
 pub fn check_list_address() -> u64 {
     rt_check_list as *const () as u64
 }
 
-#[cfg(target_arch = "aarch64")]
 pub fn check_part_address() -> u64 {
     rt_check_part as *const () as u64
 }
 
-#[cfg(target_arch = "aarch64")]
 pub fn check_count_address() -> u64 {
     rt_check_count as *const () as u64
 }

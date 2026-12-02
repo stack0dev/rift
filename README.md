@@ -34,7 +34,7 @@ rift stops examples                                 # list proved / open / faili
 rift fmt examples                                   # format in place (--check lists files)
 rift fix .                                          # apply unambiguous compiler repairs
 
-rift run examples/dice                              # run main (arm64 JIT or typed IR)
+rift run examples/dice                              # run main (arm64/x86_64 JIT or typed IR)
 rift run examples/dice --record run.trace           # record all effects deterministically
 rift run examples/dice --replay run.trace           # replay with zero live I/O
 rift trace examples/dice --replay run.trace         # inspect recorded events
