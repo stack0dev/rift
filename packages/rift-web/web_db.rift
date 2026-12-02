@@ -1,0 +1,204 @@
+module web_db
+
+/// A typed SQL parameter or column value shared by `web_sqlite` and `web_pg`.
+type SqlValue = union {
+  Null,
+  Int(I64),
+  Float(F64),
+  Text(Text),
+  Bool(Bool),
+  Blob(Bytes),
+}
+
+/// A single database result row with parallel column names and values.
+type Row = record {
+  columns: List<Text>,
+  values: List<SqlValue>,
+}
+
+/// The result of executing a query: zero or more rows plus rows-affected count.
+type QueryResult = record {
+  rows: List<Row>,
+  rows_affected: I64,
+}
+
+/// A structured database error (SQLSTATE or SQLite error code plus message).
+type DbError = record {
+  code: Text,
+  message: Text,
+}
+
+/// Constructs a `DbError`.
+function db_error(code: Text, message: Text) -> DbError
+{
+  return DbError { code: code, message: message }
+}
+
+/// Constructs a `Row`.
+function make_row(columns: List<Text>, values: List<SqlValue>) -> Row
+{
+  return Row { columns: columns, values: values }
+}
+
+/// Constructs an empty `QueryResult` with a `rows_affected` count.
+function empty_result(rows_affected: I64) -> QueryResult
+{
+  const rows: List<Row> = []
+  return QueryResult { rows: rows, rows_affected: rows_affected }
+}
+
+/// Looks up a column's `SqlValue` by name.
+function row_get(row: Row, name: Text) -> Option<SqlValue>
+example row_get(
+  Row { columns: ["id", "title"], values: [SqlValue.Int(7), SqlValue.Text("hi")] },
+  "title"
+) == Some(SqlValue.Text("hi"))
+example row_get(
+  Row { columns: ["id"], values: [SqlValue.Int(7)] },
+  "missing"
+) == None
+{
+  var i = 0
+  const n = list_length<Text>(row.columns)
+  const vlen = list_length<SqlValue>(row.values)
+  while i < n && i < vlen {
+    if row.columns[i] == name {
+      return Some(row.values[i])
+    }
+    i = i + 1
+  }
+  return None
+}
+
+/// Reads a required `I64` column from a row.
+function row_int(row: Row, name: Text) -> Result<I64, DbError>
+example row_int(
+  Row { columns: ["id"], values: [SqlValue.Int(42)] },
+  "id"
+) == Ok(42)
+{
+  match row_get(row, name) {
+    Some(v) => {
+      match v {
+        SqlValue.Int(n) => return Ok(n)
+        _ => return Err(db_error("TYPE", "column '" + name + "' is not an integer"))
+      }
+    }
+    None => return Err(db_error("MISSING", "column '" + name + "' not found"))
+  }
+}
+
+/// Reads a nullable `I64` column from a row.
+function row_opt_int(row: Row, name: Text) -> Result<Option<I64>, DbError>
+example row_opt_int(
+  Row { columns: ["n"], values: [SqlValue.Null] },
+  "n"
+) == Ok(None)
+{
+  match row_get(row, name) {
+    Some(v) => {
+      match v {
+        SqlValue.Null => return Ok(None)
+        SqlValue.Int(n) => return Ok(Some(n))
+        _ => return Err(db_error("TYPE", "column '" + name + "' is not an integer or null"))
+      }
+    }
+    None => return Err(db_error("MISSING", "column '" + name + "' not found"))
+  }
+}
+
+/// Reads a required `Text` column from a row.
+function row_text(row: Row, name: Text) -> Result<Text, DbError>
+example row_text(
+  Row { columns: ["name"], values: [SqlValue.Text("alice")] },
+  "name"
+) == Ok("alice")
+{
+  match row_get(row, name) {
+    Some(v) => {
+      match v {
+        SqlValue.Text(s) => return Ok(s)
+        _ => return Err(db_error("TYPE", "column '" + name + "' is not text"))
+      }
+    }
+    None => return Err(db_error("MISSING", "column '" + name + "' not found"))
+  }
+}
+
+/// Reads a nullable `Text` column from a row.
+function row_opt_text(row: Row, name: Text) -> Result<Option<Text>, DbError>
+example row_opt_text(
+  Row { columns: ["note"], values: [SqlValue.Null] },
+  "note"
+) == Ok(None)
+{
+  match row_get(row, name) {
+    Some(v) => {
+      match v {
+        SqlValue.Null => return Ok(None)
+        SqlValue.Text(s) => return Ok(Some(s))
+        _ => return Err(db_error("TYPE", "column '" + name + "' is not text or null"))
+      }
+    }
+    None => return Err(db_error("MISSING", "column '" + name + "' not found"))
+  }
+}
+
+/// Reads a required `Bool` column from a row (also accepts SQLite integer 0/1).
+function row_bool(row: Row, name: Text) -> Result<Bool, DbError>
+example row_bool(
+  Row { columns: ["ok"], values: [SqlValue.Bool(true)] },
+  "ok"
+) == Ok(true)
+example row_bool(
+  Row { columns: ["ok"], values: [SqlValue.Int(0)] },
+  "ok"
+) == Ok(false)
+{
+  match row_get(row, name) {
+    Some(v) => {
+      match v {
+        SqlValue.Bool(b) => return Ok(b)
+        SqlValue.Int(n) => return Ok(n != 0)
+        _ => return Err(db_error("TYPE", "column '" + name + "' is not a bool"))
+      }
+    }
+    None => return Err(db_error("MISSING", "column '" + name + "' not found"))
+  }
+}
+
+/// Reads a required `F64` column from a row (also promotes `Int`).
+function row_float(row: Row, name: Text) -> Result<F64, DbError>
+{
+  match row_get(row, name) {
+    Some(v) => {
+      match v {
+        SqlValue.Float(x) => return Ok(x)
+        SqlValue.Int(n) => return Ok(f64_of_int(n))
+        _ => return Err(db_error("TYPE", "column '" + name + "' is not a float"))
+      }
+    }
+    None => return Err(db_error("MISSING", "column '" + name + "' not found"))
+  }
+}
+
+/// Reads a required `Bytes` column from a row.
+function row_blob(row: Row, name: Text) -> Result<Bytes, DbError>
+{
+  match row_get(row, name) {
+    Some(v) => {
+      match v {
+        SqlValue.Blob(b) => return Ok(b)
+        _ => return Err(db_error("TYPE", "column '" + name + "' is not bytes"))
+      }
+    }
+    None => return Err(db_error("MISSING", "column '" + name + "' not found"))
+  }
+}
+
+/// Formats a `DbError` as a human-readable message.
+function format_error(err: DbError) -> Text
+example format_error(DbError { code: "23505", message: "duplicate key" }) == "[23505] duplicate key"
+{
+  return "[" + err.code + "] " + err.message
+}
