@@ -154,11 +154,14 @@ function main() -> Result<Unit, Text> effects { net, fs, clock, io } {
     None => {}
   }
   net_close(peer)
-  const plain = net_connect(addr)?
-  match tls_accept_within(l, "server.crt", "server.key", 40) {
+  const plain_l = net_listen("127.0.0.1:0")?
+  const plain_addr = net_listener_address(plain_l)
+  const plain = net_connect(plain_addr)?
+  match tls_accept_within(plain_l, "server.crt", "server.key", 100) {
     Ok(_) => return Err("accepted plain peer")
     Err(e) => { if e != timed_out() { return Err(e) } }
   }
+  net_close_listener(plain_l)
   net_close_write(plain)
   match tls_upgrade(plain, "localhost") {
     Ok(_) => return Err("upgraded half-closed connection")
@@ -169,11 +172,13 @@ function main() -> Result<Unit, Text> effects { net, fs, clock, io } {
     Ok(_) => return Err("upgraded closed connection")
     Err(e) => { if e != "the connection is closed" { return Err(e) } }
   }
-  match tls_connect_within(addr, "localhost", 40) {
+  const quiet_l = net_listen("127.0.0.1:0")?
+  const quiet_addr = net_listener_address(quiet_l)
+  match tls_connect_within(quiet_addr, "localhost", 100) {
     Ok(_) => return Err("connected without server handshake")
     Err(e) => { if e != timed_out() { return Err(e) } }
   }
-  net_close(net_accept(l)?)
+  net_close_listener(quiet_l)
   for i in [0, 1, 2] {
     const task = spawn reject(l)
     const result = if i == 0 { tls_connect_with_ca(addr, "wrong.example", "ca.crt") }
@@ -207,6 +212,7 @@ function main() -> Result<Unit, Text> effects { net, fs, clock, io } {
         Err(e) => {
           if e == "the connection is in use" { break }
           if e != "the connection already uses TLS" { return Err(e) }
+          sleep_ms(1)
         }
       }
     }
