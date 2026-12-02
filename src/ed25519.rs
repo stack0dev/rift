@@ -459,12 +459,42 @@ fn is_canonical_scalar(s: &[u8; 32]) -> bool {
 
 /// Generates a 32-byte cryptographically random Ed25519 seed from OS entropy.
 pub fn generate_seed() -> Result<[u8; 32], String> {
-    use std::io::Read as _;
-    let mut f = std::fs::File::open("/dev/urandom")
-        .map_err(|e| format!("cannot read OS randomness from `/dev/urandom`: {e}"))?;
     let mut seed = [0u8; 32];
-    f.read_exact(&mut seed)
-        .map_err(|e| format!("failed to read 32 random bytes: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        let mut f = std::fs::File::open("/dev/urandom")
+            .map_err(|e| format!("cannot read OS randomness from `/dev/urandom`: {e}"))?;
+        f.read_exact(&mut seed)
+            .map_err(|e| format!("failed to read 32 random bytes: {e}"))?;
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut std::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        // SAFETY: `BCryptGenRandom` writes `seed.len()` bytes into `seed` using the
+        // system-preferred CSPRNG when `h_algorithm` is null and
+        // `BCRYPT_USE_SYSTEM_PREFERRED_RNG` is set.
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                seed.as_mut_ptr(),
+                seed.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status < 0 {
+            return Err(format!("BCryptGenRandom failed: NTSTATUS {status:#x}"));
+        }
+    }
     Ok(seed)
 }
 

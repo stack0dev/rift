@@ -127,7 +127,12 @@ effects { io }
     );
     let aot_run = Command::new(&aot_bin).output().unwrap();
     assert!(aot_run.status.success());
-    assert_eq!(String::from_utf8(aot_run.stdout).unwrap(), "42\n");
+    assert_eq!(
+        String::from_utf8(aot_run.stdout)
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "42\n"
+    );
 
     // 3. `rift pkg audit --json` reports pure authority.
     let audit1 = Command::new(rift_bin())
