@@ -75,6 +75,12 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
   transitive dependency resolution, shared `~/.rift/store/` cache, pure-Rust RFC 8032
   Ed25519 signing/verification, and signature-derived authority audits on upgrade.
 
+## Web packages and editor support
+
+- Build HTTP and HTTPS services with RFC 6455 WebSockets, signed sessions, and HTML rendering. Store data in SQLite or connect to PostgreSQL over TLS. Apply SQL migrations with either driver. [Rift web package](packages/rift-web/)
+- Use Rift validation functions in React through WebAssembly (WASM). Use typed hooks for HTTP requests and WebSocket messages. Generate TypeScript declarations with `rift ts-types`. [Rift React package](packages/rift-react/)
+- Install the extension for VS Code and Grok Build for syntax highlighting. The extension runs `rift lsp` for diagnostics, formatting, and navigation to definitions. [Editor extension](editors/vscode/)
+
 ## Showcases & Examples
 
 - **`docs/showcase.md` / `examples/kv`**: an HTTP key-value service in Rift with a

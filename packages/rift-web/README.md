@@ -22,12 +22,53 @@ Import each module by name, for example `import web_http`. Keep the project mani
 
 | Module | Use |
 | --- | --- |
-| `web_http` | Read an HTTP request with body and time limits. Use `match_route` to extract path parameters. Use `body_json` to parse a request. Use `json_response` or `html_response` to build a response. Use `serve_on` for a worker pool with a stop channel. |
+| `web_http` | Read an HTTP request with body and time limits. Use `match_route` to extract path parameters. Use `body_json` to parse a request. Use `json_response` or `html_response` to build a response. Use `serve_on` for HTTP or `serve_tls_on` for HTTPS. Both use a worker pool with a stop channel. |
 | `web_auth` | Sign a session with `sign_session`. Check its signature and expiry with `verify_session`. Use `scope_for` to check the tenant. Use `require_role` for a role check. |
 | `web_db` | Bind query parameters as `SqlValue`. Read a `Row` with typed accessors such as `row_int` and `row_text`. Both drivers report a `DbError` with a code and message. |
 | `web_html` | Use `t` for user text. Compose nodes with `el` or helpers such as `li`. Use `doc` to render a page. The renderer escapes text and attribute values. Use `raw` only for trusted markup. |
 | `web_sqlite` | Use `open` for a file or `open_memory` for a temporary database. Use `exec`, `query`, or `query_one` with bound parameters. Call `close` after the last operation. The driver uses the system SQLite library through C FFI. |
-| `web_pg` | Pass a `PgConfig` to `connect`. The driver speaks the PostgreSQL wire protocol and supports SCRAM-SHA-256 password authentication. Read `.result` from `query` or `.row` from `query_one`. Use `close` to release a connection. |
+| `web_pg` | Pass a `PgConfig` to `connect`. Use `connect_with_ssl` for PostgreSQL TLS negotiation. The driver speaks the PostgreSQL wire protocol and supports SCRAM-SHA-256 password authentication. Read `.result` from `query` or `.row` from `query_one`. Use `close` to release a connection. |
+| `web_ws` | Upgrade an HTTP connection to an RFC 6455 WebSocket. Send and receive text, binary data, and control frames. |
+| `web_migrate` | Apply transactional SQL migrations to SQLite or PostgreSQL. Verify the checksum of each applied migration. |
+
+## Serve HTTPS
+
+Open a listener with `net_listen`. Pass the certificate and private key as PEM file paths. Use the same request handler and stop channel as for `serve_on`.
+
+```rift
+const listener = net_listen(cfg.host + ":" + text_of_int(cfg.port))?
+web_http.serve_tls_on(listener, "cert.pem", "key.pem", cfg, stop, handler)
+```
+
+## Connect to PostgreSQL over TLS
+
+Pass a `PgConfig`, a TLS mode, and a certificate authority file path. Use an empty path for the system trust store. The `"require"` mode returns an error if the server refuses TLS. The `"prefer"` mode permits a plain connection if the server refuses TLS. The `"disable"` mode opens a plain connection.
+
+```rift
+const conn = web_pg.connect_with_ssl(cfg, "require", "ca.pem")?
+```
+
+## Accept a WebSocket
+
+Read the HTTP request with `web_http.read_buffered`. Pass the unread bytes to `accept` because the input buffer can already contain the first frame. This example sends a text message and waits up to five seconds for a reply.
+
+```rift
+const trailing = bytes_slice(buf.data, buf.pos, bytes_length(buf.data))
+const ws = web_ws.accept(conn, req, trailing)?
+web_ws.send_text(ws, "ready")?
+const reply = web_ws.recv(ws, 5000)?
+```
+
+## Apply SQL migrations
+
+Give each migration a positive version and a name. List the versions in increasing order. Each pending migration runs in its own transaction. On the next run, the driver checks the saved name and SHA-256 checksum before it skips an applied version.
+
+```rift
+const changes = [web_migrate.migration(1, "create_tags", "CREATE TABLE tags (name TEXT PRIMARY KEY)")]
+const report = web_migrate.migrate_sqlite(conn, changes)?
+```
+
+For a PostgreSQL connection, use `web_migrate.migrate_pg(conn, changes)?`. Both functions return a report with version numbers in `applied` and `skipped`.
 
 ## Write a Transaction Script
 

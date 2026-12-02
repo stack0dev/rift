@@ -13,7 +13,7 @@ jobs:
     name: Format & Docs Parity
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -23,13 +23,15 @@ jobs:
     name: macOS ARM64 (typed JIT, tir, off, audit, fault)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
+      - name: Install Bun for the web tests
+        run: npm install --global bun@1.4.5
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
         run: cargo clippy --release --all-targets -- -D warnings
@@ -55,11 +57,11 @@ jobs:
           - name: aarch64 (native JIT)
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - uses: Swatinem/rust-cache@v2
@@ -69,16 +71,18 @@ jobs:
         run: |
           cargo test --release --lib
           cargo test --release --test guide --test readme --test check --test run --test build --test system --test pkg --test policy --test net_udp_tls --test ffi --test project --test versions --test wal --test trace --test channels --test select --test arrays --test bit_operations --test text_search --test review_typed_code --test review_owned_code --test review_code_store
+          # The web and editor targets still import Mach APIs through tests/common.
+          cargo test --release --test build_net
 
   windows:
     name: Windows x86_64 (MSVC)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - uses: Swatinem/rust-cache@v2
