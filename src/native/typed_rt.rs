@@ -345,6 +345,9 @@ pub enum SelectAt {
     Receive { chan: u32 },
     Send { chan: u32, value: u32 },
     Wait { task: u32 },
+    NetAccept { sock: u32 },
+    NetRead { sock: u32, max: u32 },
+    UdpRecv { sock: u32, max: u32 },
 }
 
 /// The arm of a `Select` that is no operation. The milliseconds of `After` come in a
@@ -1309,6 +1312,20 @@ unsafe extern "C" fn rt_select(
                         Some(slot(value).take()),
                     ),
                     SelectAt::Wait { task } => SelectArm::Wait(vm::as_task(slot(task).borrow())),
+                    SelectAt::NetAccept { sock } => SelectArm::NetAccept {
+                        sock: vm::as_socket(slot(sock).borrow()),
+                        waited: None,
+                    },
+                    SelectAt::NetRead { sock, max } => SelectArm::NetRead {
+                        sock: vm::as_socket(slot(sock).borrow()),
+                        max: slot(max).borrow().as_int(),
+                        waited: None,
+                    },
+                    SelectAt::UdpRecv { sock, max } => SelectArm::UdpRecv {
+                        sock: vm::as_socket(slot(sock).borrow()),
+                        max: slot(max).borrow().as_int(),
+                        waited: None,
+                    },
                 })
                 .collect();
             let last = match last {

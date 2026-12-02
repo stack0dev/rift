@@ -187,6 +187,9 @@ impl Func {
                         SelectArm::Receive { chan } => format!("receive {chan}"),
                         SelectArm::Send { chan, value } => format!("send {chan}, {value}"),
                         SelectArm::Wait { task } => format!("wait {task}"),
+                        SelectArm::NetAccept { sock } => format!("net_accept {sock}"),
+                        SelectArm::NetRead { sock, max } => format!("net_read {sock}, {max}"),
+                        SelectArm::UdpRecv { sock, max } => format!("udp_recv {sock}, {max}"),
                     })
                     .collect();
                 match last {

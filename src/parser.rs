@@ -1986,7 +1986,7 @@ impl<'a> P<'a> {
 pub fn select_arm_error(span: Span) -> Diag {
     Diag::error(
         "SEL001",
-        "an arm of `select` is `receive<T>(channel)`, `send<T>(channel, value)`, `wait<T>(task)`, `after MS`, or `otherwise`",
+        "an arm of `select` is `receive<T>(channel)`, `send<T>(channel, value)`, `wait<T>(task)`, `net_accept(listener)`, `net_read(conn, max)`, `udp_recv(socket, max)`, `after MS`, or `otherwise`",
         span,
     )
 }

@@ -607,21 +607,53 @@ pub struct Pending {
 }
 
 /// An arm of a `select`, as the task that runs it holds it for `Effects::select`: the
-/// channel or the task, read in place where the task keeps it, and the value of a `send`.
+/// channel, task, or socket read in place where the task keeps it, plus any `send` value
+/// or socket read limit.
 pub enum SelectArm<'a> {
     Receive(crate::handle::Ref<'a, Channel>),
     /// The value stays here unless the arm's send goes on.
     Send(crate::handle::Ref<'a, Channel>, Option<Value>),
     Wait(crate::handle::Ref<'a, Task>),
+    /// `net_accept(listener)`: polls non-blocking accept on `Dir::Read`.
+    /// `waited` holds the poller ticks snapshot from the last `Again` (`None` if busy).
+    NetAccept {
+        sock: crate::handle::Ref<'a, Socket>,
+        waited: Option<u64>,
+    },
+    /// `net_read(conn, max)`: polls non-blocking TCP/Unix/TLS read.
+    /// `waited` holds `(dir, ticks)` from the last `Again` / TLS `WantRead`/`WantWrite` (`None` if busy).
+    NetRead {
+        sock: crate::handle::Ref<'a, Socket>,
+        max: i64,
+        waited: Option<(Dir, u64)>,
+    },
+    /// `udp_recv(sock, max)`: polls non-blocking UDP receive on `Dir::Read`.
+    /// `waited` holds the poller ticks snapshot from the last `Again` (`None` if busy).
+    UdpRecv {
+        sock: crate::handle::Ref<'a, Socket>,
+        max: i64,
+        waited: Option<u64>,
+    },
 }
 
 impl SelectArm<'_> {
+    /// Whether this arm waits on a socket descriptor.
+    fn is_socket(&self) -> bool {
+        matches!(
+            self,
+            SelectArm::NetAccept { .. } | SelectArm::NetRead { .. } | SelectArm::UdpRecv { .. }
+        )
+    }
+
     /// What a task that waits in the arm waits for.
     fn waits(&self) -> Waits {
         match self {
             SelectArm::Receive(_) => Waits::Receive,
             SelectArm::Send(..) => Waits::Send,
             SelectArm::Wait(_) => Waits::Wait,
+            SelectArm::NetAccept { .. } => Waits::Net("net_accept"),
+            SelectArm::NetRead { .. } => Waits::Net("net_read"),
+            SelectArm::UdpRecv { .. } => Waits::Net("udp_recv"),
         }
     }
 }
@@ -1456,6 +1488,32 @@ impl Selecting {
     fn link(sel: &Arc<Selecting>, arms: &[SelectArm<'_>]) -> (bool, channel::Woken) {
         let mut woken = channel::Woken(std::ptr::null_mut());
         for (i, (arm, at)) in arms.iter().zip(sel.arms.iter()).enumerate() {
+            if arm.is_socket() {
+                let id = Arc::as_ptr(sel) as usize;
+                let wake: Arc<dyn net::SelectWake> = sel.clone();
+                let linked = match arm {
+                    SelectArm::NetAccept { sock, waited } => {
+                        sock.park_select(Dir::Read, *waited, id, wake)
+                    }
+                    SelectArm::NetRead { sock, waited, .. } => {
+                        let (dir, ticks) = match *waited {
+                            Some((d, t)) => (d, Some(t)),
+                            None => (Dir::Read, None),
+                        };
+                        sock.park_select(dir, ticks, id, wake)
+                    }
+                    SelectArm::UdpRecv { sock, waited, .. } => {
+                        sock.park_select(Dir::Read, *waited, id, wake)
+                    }
+                    _ => unreachable!(),
+                };
+                if !linked {
+                    sel.fire();
+                    return (false, woken);
+                }
+                sel.linked.store(i + 1, Ordering::Release);
+                continue;
+            }
             // The list's reference to the select, which the thread that takes the node
             // out gives up (`claim_arm`, `claim_watch`, `Here::unregister`).
             let held = held_by_a_list(sel);
@@ -1485,6 +1543,9 @@ impl Selecting {
                         }
                         pushed
                     }
+                    SelectArm::NetAccept { .. }
+                    | SelectArm::NetRead { .. }
+                    | SelectArm::UdpRecv { .. } => unreachable!(),
                 }
             };
             if !linked {
@@ -1499,6 +1560,25 @@ impl Selecting {
             .compare_exchange(PARKING, ARMED, Ordering::AcqRel, Ordering::Acquire)
             .is_ok();
         (armed, woken)
+    }
+}
+
+impl net::SelectWake for Selecting {
+    /// A socket arm became ready, free, or closed: claims the select and puts its task
+    /// on the queue of the thread that ran it last, converting its `SOCKET` count in
+    /// `Run::running` to the queue's (`deliver_socket`), just as `Expires::expired` does.
+    fn wake_select(&self) {
+        let _gate = lock(&self.gate);
+        if !self.fire() {
+            return;
+        }
+        self.timed_out.store(true, Ordering::Release);
+        // SAFETY: this thread claimed the select, so it holds the stack run, which is
+        // parked; the run lives while this thread holds `gate` (see `Selecting::run`).
+        unsafe {
+            let at = (*self.owner.as_ptr()).thread;
+            self.run.as_ref().deliver_socket(at, self.owner());
+        }
     }
 }
 
@@ -6607,12 +6687,31 @@ fn select_waits(arms: &[SelectArm<'_>]) -> Waits {
     Waits::Select(SelectArms::of(arms.iter().map(SelectArm::waits)))
 }
 
-/// Whether arm `arm` of `arms` has the operation and the channel of an arm before it: it
-/// is never taken then (`Here::poll`).
+/// Effect name and arguments of a socket `select` arm, for trace recording and replay.
+fn select_net_call(arm: &SelectArm<'_>) -> (&'static str, Vec<Value>) {
+    match arm {
+        SelectArm::NetAccept { sock, .. } => ("net_accept", vec![Value::handle((**sock).clone())]),
+        SelectArm::NetRead { sock, max, .. } => (
+            "net_read",
+            vec![Value::handle((**sock).clone()), Value::Int(*max)],
+        ),
+        SelectArm::UdpRecv { sock, max, .. } => (
+            "udp_recv",
+            vec![Value::handle((**sock).clone()), Value::Int(*max)],
+        ),
+        _ => unreachable!("`select_net_call` expects a socket arm"),
+    }
+}
+
+/// Whether arm `arm` of `arms` has the operation and the channel or socket of an arm
+/// before it: it is never taken then (`Here::poll`).
 fn repeats(arms: &[SelectArm<'_>], arm: usize) -> bool {
     let of = |a: &SelectArm<'_>| match a {
-        SelectArm::Receive(c) => Some((Kind::Receive, c.as_ptr())),
-        SelectArm::Send(c, _) => Some((Kind::Send, c.as_ptr())),
+        SelectArm::Receive(c) => Some((0u8, c.as_ptr())),
+        SelectArm::Send(c, _) => Some((1u8, c.as_ptr())),
+        SelectArm::NetAccept { sock, .. } => Some((2u8, sock.as_ptr())),
+        SelectArm::NetRead { sock, .. } => Some((3u8, sock.as_ptr())),
+        SelectArm::UdpRecv { sock, .. } => Some((4u8, sock.as_ptr())),
         SelectArm::Wait(_) => None,
     };
     let Some(this) = of(&arms[arm]) else {
@@ -6641,6 +6740,9 @@ impl Here<'_, '_> {
                 SelectArm::Receive(c) => ArmOf::Channel(c.id(), Kind::Receive),
                 SelectArm::Send(c, _) => ArmOf::Channel(c.id(), Kind::Send),
                 SelectArm::Wait(_) => ArmOf::Wait,
+                SelectArm::NetAccept { sock, .. } => ArmOf::Net(sock.id(), "net_accept"),
+                SelectArm::NetRead { sock, .. } => ArmOf::Net(sock.id(), "net_read"),
+                SelectArm::UdpRecv { sock, .. } => ArmOf::Net(sock.id(), "udp_recv"),
             })
             .collect();
         let (turn, ended) = self
@@ -6652,7 +6754,9 @@ impl Here<'_, '_> {
         let turn = turn?;
         if self.run.observes {
             let arm = match turn {
-                SelectTurn::Channel { arm, .. } | SelectTurn::Wait(arm) => Some(arm),
+                SelectTurn::Channel { arm, .. } | SelectTurn::Wait(arm) | SelectTurn::Net(arm) => {
+                    Some(arm)
+                }
                 SelectTurn::Last => Some(arms.len()),
                 SelectTurn::Any | SelectTurn::Waits | SelectTurn::Never => None,
             };
@@ -6694,7 +6798,10 @@ impl Here<'_, '_> {
                 let v = v.take().expect("a `send` arm has its value");
                 (&**c, Op::Send(v))
             }
-            SelectArm::Wait(_) => unreachable!("the host names an arm of a channel"),
+            SelectArm::Wait(_)
+            | SelectArm::NetAccept { .. }
+            | SelectArm::NetRead { .. }
+            | SelectArm::UdpRecv { .. } => unreachable!("the host names an arm of a channel"),
         };
         let r = match self.attempt(c, op, turn) {
             Tried::Done(v) => Ok(v),
@@ -6746,7 +6853,7 @@ impl Here<'_, '_> {
         // wakeups this select got and has not used or passed on (`pass_on`).
         let mut owed: Vec<usize> = Vec::new();
         let r = loop {
-            match self.poll(arms) {
+            match self.poll(arms, unused) {
                 Ok(Some(chosen)) => break Ok(chosen),
                 Ok(None) => {}
                 Err(message) => break Err(message),
@@ -6849,17 +6956,38 @@ impl Here<'_, '_> {
         if waited {
             self.run.holders.hold();
         }
-        if self.run.orders
-            && let Ok(chosen) = &r
-        {
-            let took = match (arms.get(chosen.arm), last) {
-                (Some(SelectArm::Wait(_)), _) => Some(Took::Wait(chosen.arm)),
-                (Some(_), _) => None,
-                (None, Last::Otherwise) => Some(Took::Otherwise),
-                (None, _) => Some(Took::After),
-            };
-            if let Some(took) = took {
-                self.select_took(took);
+        if let Ok(chosen) = &r {
+            // In a recording on live sockets, write the winning socket arm's normal
+            // network effect line (`net_accept` / `net_read` / `udp_recv`) so replay
+            // reproduces the exact chosen arm and returned `Result`.
+            if matches!(self.run.sockets, Sockets::Live { record: true })
+                && let Some(arm) = arms.get(chosen.arm)
+                && arm.is_socket()
+            {
+                let (name, op_args) = select_net_call(arm);
+                let res = Ok(chosen
+                    .received
+                    .clone()
+                    .expect("a socket select arm returns a Result"));
+                let id = self.kept_id();
+                let ended = self.run.host(|h| {
+                    h.end(&id, name, &op_args, &res);
+                    h.ended()
+                });
+                if ended {
+                    self.run.stop_by(self.token);
+                }
+            }
+            if self.run.orders {
+                let took = match (arms.get(chosen.arm), last) {
+                    (Some(SelectArm::Wait(_)), _) => Some(Took::Wait(chosen.arm)),
+                    (Some(_), _) => None,
+                    (None, Last::Otherwise) => Some(Took::Otherwise),
+                    (None, _) => Some(Took::After),
+                };
+                if let Some(took) = took {
+                    self.select_took(took);
+                }
             }
         }
         r
@@ -6888,15 +7016,15 @@ impl Here<'_, '_> {
 
     /// Tries each arm once, in order, and stops at the first that goes on: a `receive`
     /// that gets a value or finds the channel closed, a `send` that finds room or the
-    /// channel closed, a `wait` whose task finished. A `send` that does not go on keeps
-    /// its value.
-    ///
-    /// An arm with the operation and the channel of an earlier arm is not tried
-    /// (`repeats`): the arms are tried one after another, and another thread could let
-    /// the operation go on between the two, so the later arm would be taken though the
-    /// earlier one is first. A trace names the channel and not the arm, and a replay
-    /// takes the first arm with that operation on that channel (`Host::select_turn`).
-    fn poll(&mut self, arms: &mut [SelectArm<'_>]) -> Result<Option<Chosen>, String> {
+    /// channel closed, a `wait` whose task finished, or a socket arm (`net_accept`,
+    /// `net_read`, `udp_recv`) whose non-blocking syscall completes or sees closed/error.
+    /// A `send` that does not go on keeps its value.
+    fn poll(
+        &mut self,
+        arms: &mut [SelectArm<'_>],
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Option<Chosen>, String> {
+        let live_sockets = matches!(self.run.sockets, Sockets::Live { .. });
         for arm in 0..arms.len() {
             #[cfg(test)]
             tests::before_arm(arm);
@@ -6935,6 +7063,149 @@ impl Here<'_, '_> {
                         return Ok(Some(chosen(None, false)));
                     }
                 }
+                SelectArm::NetAccept { sock, waited } => {
+                    if !live_sockets {
+                        let args = [Value::handle((**sock).clone())];
+                        let val = self.effect("net_accept", &args, unused)?;
+                        return Ok(Some(chosen(Some(val), false)));
+                    }
+                    match sock.try_acquire(Dir::Read) {
+                        net::TryAcquired::Closed => {
+                            let msg = sock.kind().closed().to_string();
+                            return Ok(Some(chosen(Some(err(&msg)), false)));
+                        }
+                        net::TryAcquired::Broken(e) => {
+                            return Ok(Some(chosen(Some(err(&e)), false)));
+                        }
+                        net::TryAcquired::Busy => *waited = None,
+                        net::TryAcquired::Owner { ticket, ticks } => {
+                            let attempt = net::accept(sock.fd());
+                            let released = sock.release(Dir::Read, ticket);
+                            match (released, attempt) {
+                                (net::Released::Closed, Io::Done(fd)) => {
+                                    drop(fd);
+                                    let msg = sock.kind().closed().to_string();
+                                    return Ok(Some(chosen(Some(err(&msg)), false)));
+                                }
+                                (net::Released::Closed, Io::Again) => {
+                                    let msg = sock.kind().closed().to_string();
+                                    return Ok(Some(chosen(Some(err(&msg)), false)));
+                                }
+                                (_, Io::Done(fd)) => {
+                                    let id = self.next_socket();
+                                    let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
+                                    return Ok(Some(chosen(Some(ok(Value::handle(c))), false)));
+                                }
+                                (_, Io::Failed(e)) => {
+                                    return Ok(Some(chosen(Some(err(&e)), false)));
+                                }
+                                (_, Io::Again) => *waited = Some(ticks),
+                            }
+                        }
+                    }
+                }
+                SelectArm::NetRead { sock, max, waited } => {
+                    let max = *max;
+                    if !live_sockets {
+                        let args = [Value::handle((**sock).clone()), Value::Int(max)];
+                        let val = self.effect("net_read", &args, unused)?;
+                        return Ok(Some(chosen(Some(val), false)));
+                    }
+                    match sock.try_acquire(Dir::Read) {
+                        net::TryAcquired::Closed => {
+                            let msg = sock.kind().closed().to_string();
+                            return Ok(Some(chosen(Some(err(&msg)), false)));
+                        }
+                        net::TryAcquired::Broken(e) => {
+                            return Ok(Some(chosen(Some(err(&e)), false)));
+                        }
+                        net::TryAcquired::Busy => *waited = None,
+                        net::TryAcquired::Owner { ticket, ticks } => {
+                            if sock.is_tls() {
+                                let step = sock.with_tls(|s| s.read(max as usize));
+                                let write_ticks = match step {
+                                    Some(crate::tls::TlsIo::WantWrite) => {
+                                        Some(sock.ticks(Dir::Write))
+                                    }
+                                    _ => None,
+                                };
+                                let released = sock.release(Dir::Read, ticket);
+                                match (released, step) {
+                                    (net::Released::Closed, _) | (_, None) => {
+                                        let msg = sock.kind().closed().to_string();
+                                        return Ok(Some(chosen(Some(err(&msg)), false)));
+                                    }
+                                    (_, Some(crate::tls::TlsIo::Done(b))) => {
+                                        return Ok(Some(chosen(Some(ok(Value::Bytes(b))), false)));
+                                    }
+                                    (_, Some(crate::tls::TlsIo::Failed(e))) => {
+                                        return Ok(Some(chosen(Some(err(&e)), false)));
+                                    }
+                                    (_, Some(crate::tls::TlsIo::WantRead)) => {
+                                        *waited = Some((Dir::Read, ticks));
+                                    }
+                                    (_, Some(crate::tls::TlsIo::WantWrite)) => {
+                                        *waited = Some((Dir::Write, write_ticks.unwrap_or(0)));
+                                    }
+                                }
+                            } else {
+                                let attempt = net::read(sock.fd(), max as usize);
+                                let released = sock.release(Dir::Read, ticket);
+                                match (released, attempt) {
+                                    (net::Released::Closed, Io::Done(_) | Io::Again) => {
+                                        let msg = sock.kind().closed().to_string();
+                                        return Ok(Some(chosen(Some(err(&msg)), false)));
+                                    }
+                                    (_, Io::Done(b)) => {
+                                        return Ok(Some(chosen(Some(ok(Value::Bytes(b))), false)));
+                                    }
+                                    (_, Io::Failed(e)) => {
+                                        return Ok(Some(chosen(Some(err(&e)), false)));
+                                    }
+                                    (_, Io::Again) => *waited = Some((Dir::Read, ticks)),
+                                }
+                            }
+                        }
+                    }
+                }
+                SelectArm::UdpRecv { sock, max, waited } => {
+                    let max = *max;
+                    if !live_sockets {
+                        let args = [Value::handle((**sock).clone()), Value::Int(max)];
+                        let val = self.effect("udp_recv", &args, unused)?;
+                        return Ok(Some(chosen(Some(val), false)));
+                    }
+                    match sock.try_acquire(Dir::Read) {
+                        net::TryAcquired::Closed => {
+                            let msg = sock.kind().closed().to_string();
+                            return Ok(Some(chosen(Some(err(&msg)), false)));
+                        }
+                        net::TryAcquired::Broken(e) => {
+                            return Ok(Some(chosen(Some(err(&e)), false)));
+                        }
+                        net::TryAcquired::Busy => *waited = None,
+                        net::TryAcquired::Owner { ticket, ticks } => {
+                            let attempt = net::udp_recv(sock.fd(), max as usize);
+                            let released = sock.release(Dir::Read, ticket);
+                            match (released, attempt) {
+                                (net::Released::Closed, Io::Done(_) | Io::Again) => {
+                                    let msg = sock.kind().closed().to_string();
+                                    return Ok(Some(chosen(Some(err(&msg)), false)));
+                                }
+                                (_, Io::Done((data, from))) => {
+                                    let pkt = Value::Record(
+                                        vec![Value::Bytes(data), Value::text(&from)].into(),
+                                    );
+                                    return Ok(Some(chosen(Some(ok(pkt)), false)));
+                                }
+                                (_, Io::Failed(e)) => {
+                                    return Ok(Some(chosen(Some(err(&e)), false)));
+                                }
+                                (_, Io::Again) => *waited = Some(ticks),
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(None)
@@ -6951,7 +7222,10 @@ impl Here<'_, '_> {
             let woken = match &arms[arm] {
                 SelectArm::Receive(c) => c.pass_on(Kind::Receive),
                 SelectArm::Send(c, _) => c.pass_on(Kind::Send),
-                SelectArm::Wait(_) => continue,
+                SelectArm::Wait(_)
+                | SelectArm::NetAccept { .. }
+                | SelectArm::NetRead { .. }
+                | SelectArm::UdpRecv { .. } => continue,
             };
             self.wake(woken);
         }
@@ -6993,6 +7267,8 @@ impl Here<'_, '_> {
                 self.carry(t);
             }
         }
+        let has_socket = arms.iter().any(SelectArm::is_socket);
+        let has_external = deadline.is_some() || has_socket;
         let sel = Selecting::new(leave, self.run, arms.len());
         let timer = match deadline {
             None => None,
@@ -7008,12 +7284,14 @@ impl Here<'_, '_> {
                 }
             }
         };
-        if let Some(timer) = timer {
-            // After the timer is set: a stop that came before tells no timer set after
+        if has_external {
+            // After any timer is set: a stop that came before tells no timer set after
             // it (`Run::stop_by`).
             if self.run.stopping() {
-                poller::cancel(timer);
-                self.run.timed_leave();
+                if let Some(timer) = timer {
+                    poller::cancel(timer);
+                    self.run.timed_leave();
+                }
                 return Err(self.stopped_waiting(select_waits(arms)));
             }
             // Counted while this thread still counts as running (see `SOCKET`).
@@ -7031,15 +7309,17 @@ impl Here<'_, '_> {
         // the thread that parks the stack run reads (`Run::park`), are in the frame of
         // the caller, below this one.
         let suspended = unsafe { self.suspend(leave, wait) };
-        if let Some(timer) = timer {
+        if has_external {
             if suspended.is_ok() {
-                // The thread that claimed the select for the time holds the gate until
-                // it is done with the run.
+                // The thread that claimed the select for the time or a socket holds the
+                // gate until it is done with the run.
                 drop(lock(&sel.gate));
             }
             if suspended.is_err() || !sel.timed_out.load(Ordering::Acquire) {
                 self.run.running.fetch_sub(SOCKET, Ordering::AcqRel);
             }
+        }
+        if let Some(timer) = timer {
             self.run.timed_leave();
             poller::cancel(timer);
         }
@@ -7057,12 +7337,32 @@ impl Here<'_, '_> {
     fn unregister(&mut self, sel: &Arc<Selecting>, arms: &[SelectArm<'_>]) -> Vec<usize> {
         let mut woken_by = Vec::new();
         let linked = sel.linked.load(Ordering::Acquire);
+        let sel_id = Arc::as_ptr(sel) as usize;
         for (i, (arm, at)) in arms.iter().zip(sel.arms.iter()).enumerate() {
             let (c, kind) = match arm {
                 SelectArm::Receive(c) => (c, Kind::Receive),
                 SelectArm::Send(c, _) => (c, Kind::Send),
                 SelectArm::Wait(t) => {
                     self.unwatch(t, sel, i);
+                    continue;
+                }
+                SelectArm::NetAccept { sock, .. } => {
+                    if i < linked {
+                        sock.remove_select(Dir::Read, sel_id);
+                    }
+                    continue;
+                }
+                SelectArm::NetRead { sock, waited, .. } => {
+                    if i < linked {
+                        let dir = waited.map_or(Dir::Read, |(d, _)| d);
+                        sock.remove_select(dir, sel_id);
+                    }
+                    continue;
+                }
+                SelectArm::UdpRecv { sock, .. } => {
+                    if i < linked {
+                        sock.remove_select(Dir::Read, sel_id);
+                    }
                     continue;
                 }
             };
@@ -7493,6 +7793,19 @@ impl Effects for Here<'_, '_> {
         at: (SymbolId, &[Span]),
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Chosen, String> {
+        // Validate `max >= 1` up front for every socket read arm so invalid limits stop
+        // deterministically regardless of which arm is ready or whether replaying.
+        for arm in arms.iter() {
+            match arm {
+                SelectArm::NetRead { max, .. } if *max < 1 => {
+                    return Err(net::bad_max("net_read", *max));
+                }
+                SelectArm::UdpRecv { max, .. } if *max < 1 => {
+                    return Err(net::bad_max("udp_recv", *max));
+                }
+                _ => {}
+            }
+        }
         let turn = match self.run.orders {
             false => SelectTurn::Any,
             true => self.select_turn(arms, last, at)?,
@@ -7515,6 +7828,15 @@ impl Effects for Here<'_, '_> {
                     self.wait_running(t)?;
                 }
                 Ok(none(arm))
+            }
+            SelectTurn::Net(arm) => {
+                let (name, op_args) = select_net_call(&arms[arm]);
+                let val = self.effect(name, &op_args, unused)?;
+                Ok(Chosen {
+                    arm,
+                    received: Some(val),
+                    closed: false,
+                })
             }
             SelectTurn::Last => Ok(none(arms.len())),
             SelectTurn::Waits | SelectTurn::Never => {
@@ -9087,10 +9409,13 @@ mod tests {
                 }
             }))
         });
-        let first = here.poll(&mut arms).unwrap();
+        let first = here.poll(&mut arms, &mut || 0).unwrap();
         BEFORE_ARM.with(|h| *h.borrow_mut() = None);
         assert!(first.is_none(), "the second arm took the value");
-        let again = here.poll(&mut arms).unwrap().expect("the value is there");
+        let again = here
+            .poll(&mut arms, &mut || 0)
+            .unwrap()
+            .expect("the value is there");
         assert_eq!((again.arm, again.received), (0, Some(Value::Int(5))));
         drop(arms);
         // Two `send` arms with different values on a full channel, which gets room
@@ -9111,10 +9436,13 @@ mod tests {
                 }
             }))
         });
-        let first = here.poll(&mut arms).unwrap();
+        let first = here.poll(&mut arms, &mut || 0).unwrap();
         BEFORE_ARM.with(|h| *h.borrow_mut() = None);
         assert!(first.is_none(), "the second arm sent its value");
-        let again = here.poll(&mut arms).unwrap().expect("there is room");
+        let again = here
+            .poll(&mut arms, &mut || 0)
+            .unwrap()
+            .expect("there is room");
         assert_eq!(again.arm, 0);
         let (got, _) = crate::vm::as_channel(&d).attempt(Op::Receive, Turn::Any, false);
         let Attempt::Done(done) = got else {

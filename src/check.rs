@@ -5154,13 +5154,13 @@ impl<'a> BodyCk<'a> {
             if let (Some(name), None) = (&arm.bind, &result) {
                 let msg = match arm.on {
                     SelectOn::Call(_) => {
-                        "`as` names the result of a `receive` or a `wait`; a `send` has none"
+                        "`as` names the result of a `receive`, `wait`, `net_accept`, `net_read`, or `udp_recv`; a `send` has none"
                     }
                     SelectOn::After(_) => {
-                        "`as` names the result of a `receive` or a `wait`; `after` has none"
+                        "`as` names the result of a `receive`, `wait`, `net_accept`, `net_read`, or `udp_recv`; `after` has none"
                     }
                     SelectOn::Otherwise => {
-                        "`as` names the result of a `receive` or a `wait`; `otherwise` has none"
+                        "`as` names the result of a `receive`, `wait`, `net_accept`, `net_read`, or `udp_recv`; `otherwise` has none"
                     }
                 };
                 // A call the checker already refused has no result either.
@@ -5199,8 +5199,8 @@ impl<'a> BodyCk<'a> {
         }
     }
 
-    /// Which of `receive`, `send`, and `wait` of the prelude the call `call` of an arm of
-    /// a `select` calls, once the call is checked.
+    /// Which of `receive`, `send`, `wait`, `net_accept`, `net_read`, and `udp_recv` of the
+    /// prelude the call `call` of an arm of a `select` calls, once the call is checked.
     fn select_op(&self, call: ExprId) -> Option<&'static str> {
         let Res::Call(id) = self.ann.res[call.0 as usize] else {
             return None;
@@ -5209,9 +5209,16 @@ impl<'a> BodyCk<'a> {
         if Some(h.module) != self.env.prelude {
             return None;
         }
-        ["receive", "send", "wait"]
-            .into_iter()
-            .find(|name| **name == *h.name)
+        [
+            "receive",
+            "send",
+            "wait",
+            "net_accept",
+            "net_read",
+            "udp_recv",
+        ]
+        .into_iter()
+        .find(|name| **name == *h.name)
     }
 
     /// Checks the call of an arm of a `select`, and returns the type of its result when it

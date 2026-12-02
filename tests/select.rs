@@ -1915,7 +1915,7 @@ effects {{ {effects} }}
 #[test]
 fn a_select_the_checker_refuses_says_why() {
     let _s = serial();
-    let arm = "an arm of `select` is `receive<T>(channel)`, `send<T>(channel, value)`, `wait<T>(task)`, `after MS`, or `otherwise`";
+    let arm = "an arm of `select` is `receive<T>(channel)`, `send<T>(channel, value)`, `wait<T>(task)`, `net_accept(listener)`, `net_read(conn, max)`, `udp_recv(socket, max)`, `after MS`, or `otherwise`";
     let cases: Vec<(String, &str, String)> = vec![
         (
             selecting(
@@ -1964,17 +1964,17 @@ fn a_select_the_checker_refuses_says_why() {
         (
             selecting("io", "    send<I64>(c, 1) as sent => print(\"sent\")"),
             "SEL003",
-            "`as` names the result of a `receive` or a `wait`; a `send` has none".into(),
+            "`as` names the result of a `receive`, `wait`, `net_accept`, `net_read`, or `udp_recv`; a `send` has none".into(),
         ),
         (
             selecting("io, clock", "    after 5 as time => print(\"late\")"),
             "SEL003",
-            "`as` names the result of a `receive` or a `wait`; `after` has none".into(),
+            "`as` names the result of a `receive`, `wait`, `net_accept`, `net_read`, or `udp_recv`; `after` has none".into(),
         ),
         (
             selecting("io", "    otherwise as nothing => print(\"none\")"),
             "SEL003",
-            "`as` names the result of a `receive` or a `wait`; `otherwise` has none".into(),
+            "`as` names the result of a `receive`, `wait`, `net_accept`, `net_read`, or `udp_recv`; `otherwise` has none".into(),
         ),
         (
             selecting("io", ""),
@@ -3285,4 +3285,274 @@ fn a_second_arm_with_the_operation_and_the_channel_name_of_an_earlier_arm_is_ref
         "    send<I64>(c, 1) => {}\n    receive<I64>(c) as _ => {}\n    receive<I64>(d) as _ => {}\n    send<I64>(d, 1) => {}",
     );
     assert_eq!(common::codes(&apart), [] as [&str; 0]);
+}
+
+#[test]
+fn select_multiplexes_tcp_accept_read_shutdown_channel_and_after_with_replay() {
+    let _s = serial();
+    let src = program(
+        r#"function client(addr: Text, msg: Text) -> Text
+effects { net }
+{
+  match net_connect(addr) {
+    Err(e) => return "connect:" + e
+    Ok(c) => {
+      const _ = net_write(c, bytes_of_text(msg))
+      const reply = match net_read(c, 1024) {
+        Ok(b) => text_of_bytes_lossy(b)
+        Err(e) => "read:" + e
+      }
+      net_close(c)
+      return reply
+    }
+  }
+}
+
+function serve_conn(c: Conn, stop: Channel<I64>) -> Text
+effects { net, clock }
+{
+  var out = ""
+  var going = true
+  while going {
+    select {
+      receive<I64>(stop) as _ => {
+        out = out + "|stop"
+        going = false
+      }
+      net_read(c, 1024) as res => {
+        match res {
+          Ok(b) => {
+            if bytes_length(b) == 0 {
+              going = false
+            } else {
+              const s = text_of_bytes_lossy(b)
+              out = out + s
+              const _ = net_write(c, bytes_of_text("echo:" + s))
+              going = false
+            }
+          }
+          Err(e) => {
+            out = out + "|err:" + e
+            going = false
+          }
+        }
+      }
+      after 2000 => {
+        out = out + "|timeout"
+        going = false
+      }
+    }
+  }
+  net_close(c)
+  return out
+}
+
+function server(l: Listener, stop: Channel<I64>) -> Text
+effects { net, clock }
+{
+  var seen = ""
+  var running = true
+  while running {
+    select {
+      receive<I64>(stop) as _ => {
+        seen = seen + "|shutdown"
+        running = false
+      }
+      net_accept(l) as res => {
+        match res {
+          Ok(c) => {
+            const handled = serve_conn(c, stop)
+            seen = seen + handled
+          }
+          Err(_) => {
+            running = false
+          }
+        }
+      }
+      after 2000 => {
+        seen = seen + "|idle"
+        running = false
+      }
+    }
+  }
+  net_close_listener(l)
+  return seen
+}
+
+function main() -> Unit
+effects { io, net, clock }
+{
+  const l = match net_listen("127.0.0.1:0") {
+    Ok(l) => l
+    Err(e) => {
+      print("listen:" + e)
+      return ()
+    }
+  }
+  const addr = net_listener_address(l)
+  const stop = channel<I64>(1)
+  const srv = spawn server(l, stop)
+  const r1 = wait<Text>(spawn client(addr, "hello"))
+  const r2 = wait<Text>(spawn client(addr, "world"))
+  send<I64>(stop, 1)
+  const summary = wait<Text>(srv)
+  print(r1 + "," + r2 + "," + summary)
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for mode in MODES {
+        let (out, error, trace, _) = common::bounded("tcp select record", || record(&ws, mode, 4));
+        assert_eq!(error, None, "{mode:?}: {out}");
+        assert_eq!(
+            out, "echo:hello,echo:world,helloworld|shutdown\n",
+            "{mode:?}"
+        );
+        for tasks in [1, 4] {
+            let got = common::bounded("tcp select replay", || replay_on(&ws, mode, tasks, &trace));
+            assert_eq!(
+                got,
+                Ok((out.clone(), None)),
+                "{mode:?}, replayed on {tasks}"
+            );
+        }
+    }
+}
+
+#[test]
+fn select_multiplexes_udp_recv_timeout_and_cancel_with_replay() {
+    let _s = serial();
+    let src = program(
+        r#"function wait_forever_on_udp(u: UdpSocket) -> Text
+effects { net }
+{
+  select {
+    udp_recv(u, 1024) as res => {
+      return match res {
+        Ok(p) => text_of_bytes_lossy(p.data)
+        Err(e) => "err:" + e
+      }
+    }
+  }
+}
+
+function sender(addr: Text) -> Unit
+effects { net, clock }
+{
+  sleep_ms(15)
+  match udp_bind("127.0.0.1:0") {
+    Ok(s) => {
+      const _ = udp_send(s, addr, bytes_of_text("ping"))
+      udp_close(s)
+    }
+    Err(_) => {}
+  }
+}
+
+function main() -> Unit
+effects { io, net, clock }
+{
+  const u = match udp_bind("127.0.0.1:0") {
+    Ok(u) => u
+    Err(e) => {
+      print("bind:" + e)
+      return ()
+    }
+  }
+  const addr = udp_address(u)
+  // First verify `after` wins before any packet arrives.
+  const first = select {
+    udp_recv(u, 1024) as _ => "unexpected"
+    after 15 => "timed"
+  }
+  // Now spawn a sender and receive the datagram via `select`.
+  const s = spawn sender(addr)
+  const second = select {
+    udp_recv(u, 1024) as res => match res {
+      Ok(p) => text_of_bytes_lossy(p.data)
+      Err(e) => "err:" + e
+    }
+    after 2000 => "late"
+  }
+  wait<Unit>(s)
+  // Verify cancelling a task parked on a socket `select` wakes and cleans up cleanly.
+  const hung = spawn wait_forever_on_udp(u)
+  sleep_ms(10)
+  const _ = cancel<Text>(hung)
+  // Verify `otherwise` does not block when no datagram is queued.
+  const third = select {
+    udp_recv(u, 1024) as _ => "got"
+    otherwise => "empty"
+  }
+  udp_close(u)
+  // Verify reading a closed socket in `select` immediately yields Err.
+  const fourth = select {
+    udp_recv(u, 1024) as res => match res {
+      Ok(_) => "ok"
+      Err(_) => "closed"
+    }
+    after 1000 => "timeout"
+  }
+  print(first + "," + second + "," + third + "," + fourth)
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for mode in MODES {
+        let (out, error, trace, _) = common::bounded("udp select record", || record(&ws, mode, 4));
+        assert_eq!(error, None, "{mode:?}: {out}");
+        assert_eq!(out, "timed,ping,empty,closed\n", "{mode:?}");
+        for tasks in [1, 4] {
+            let got = common::bounded("udp select replay", || replay_on(&ws, mode, tasks, &trace));
+            assert_eq!(
+                got,
+                Ok((out.clone(), None)),
+                "{mode:?}, replayed on {tasks}"
+            );
+        }
+    }
+}
+
+#[test]
+fn select_socket_arms_check_duplicate_and_bad_max() {
+    let _s = serial();
+    let dup = program(
+        r#"function f(l: Listener) -> Unit
+effects { net }
+{
+  select {
+    net_accept(l) as _ => {}
+    net_accept(l) as _ => {}
+  }
+}
+"#,
+    );
+    assert_eq!(common::codes(&dup), ["SEL005"]);
+    let bad_max = program(
+        r#"function main() -> Unit
+effects { net }
+{
+  match udp_bind("127.0.0.1:0") {
+    Ok(u) => {
+      select {
+        udp_recv(u, 0) as _ => {}
+        otherwise => {}
+      }
+      udp_close(u)
+    }
+    Err(_) => {}
+  }
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &bad_max)]);
+    let main = vm::find_entry(&ws, None).expect("main");
+    for mode in MODES {
+        let (outcome, _) = run_entry(&ws, main, Vec::new(), mode, None);
+        let msg = match outcome.result {
+            Err(m) => m,
+            Ok(_) => panic!("{mode:?}: max=0 must stop"),
+        };
+        assert!(msg.message.contains("udp_recv"), "{mode:?}: {msg:?}");
+    }
 }

@@ -152,6 +152,17 @@ pub enum CallKind {
     Wait,
     /// `channel`, `send`, `receive`, and `close`: `Op::Channel`.
     Channel(ChannelOp),
+    /// A network prelude function that may also stand as a `select` arm (`net_accept`,
+    /// `net_read`, `udp_recv`); outside `select` it compiles as `CallKind::Extern`.
+    NetSelect(NetSelectOp),
+}
+
+/// A socket-reading built-in that may stand as an arm of a `select`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetSelectOp {
+    Accept,
+    Read,
+    UdpRecv,
 }
 
 /// A channel built-in, as an instruction runs it.
@@ -186,6 +197,12 @@ pub enum SelectKind {
     Send,
     /// `wait<T>(t)`: the task.
     Wait,
+    /// `net_accept(l)`: the listener.
+    NetAccept,
+    /// `net_read(c, max)`: the connection, then the maximum bytes.
+    NetRead,
+    /// `udp_recv(s, max)`: the UDP socket, then the maximum bytes.
+    UdpRecv,
     /// `after ms`: the milliseconds.
     After,
     /// `otherwise`: no operand.
@@ -196,17 +213,23 @@ impl SelectKind {
     /// How many operands the arm has.
     pub fn args(self) -> usize {
         match self {
-            SelectKind::Receive | SelectKind::Wait | SelectKind::After => 1,
-            SelectKind::Send => 2,
+            SelectKind::Receive | SelectKind::Wait | SelectKind::NetAccept | SelectKind::After => 1,
+            SelectKind::Send | SelectKind::NetRead | SelectKind::UdpRecv => 2,
             SelectKind::Otherwise => 0,
         }
     }
 
-    /// Whether the arm is an operation: a `receive`, a `send`, or a `wait`.
+    /// Whether the arm is an operation: a `receive`, `send`, `wait`, `net_accept`,
+    /// `net_read`, or `udp_recv`.
     pub fn is_operation(self) -> bool {
         matches!(
             self,
-            SelectKind::Receive | SelectKind::Send | SelectKind::Wait
+            SelectKind::Receive
+                | SelectKind::Send
+                | SelectKind::Wait
+                | SelectKind::NetAccept
+                | SelectKind::NetRead
+                | SelectKind::UdpRecv
         )
     }
 }
@@ -1480,7 +1503,10 @@ impl<'a> Gen<'a> {
     fn emit_call(&mut self, id: ExprId, argc: u16, span: Span) {
         match self.res(id) {
             Res::Call(func) => {
-                let op = if matches!((self.call_kind)(*func), CallKind::Extern) {
+                let op = if matches!(
+                    (self.call_kind)(*func),
+                    CallKind::Extern | CallKind::NetSelect(_)
+                ) {
                     let types = match self.ann.call_types.get(&id.0) {
                         Some(t) => {
                             self.types.push(t.clone());
@@ -1723,6 +1749,9 @@ impl<'a> Gen<'a> {
                         CallKind::Channel(ChannelOp::Receive) => SelectKind::Receive,
                         CallKind::Channel(ChannelOp::Send) => SelectKind::Send,
                         CallKind::Wait => SelectKind::Wait,
+                        CallKind::NetSelect(NetSelectOp::Accept) => SelectKind::NetAccept,
+                        CallKind::NetSelect(NetSelectOp::Read) => SelectKind::NetRead,
+                        CallKind::NetSelect(NetSelectOp::UdpRecv) => SelectKind::UdpRecv,
                         other => panic!("an arm of a `select` is {other:?}; `SEL001`"),
                     };
                     assert_eq!(args.len(), kind.args(), "`{kind:?}` with another arity");
@@ -1788,7 +1817,10 @@ impl<'a> Gen<'a> {
                 g.emit(Op::Store(slot), n.span);
             };
             match kind {
-                SelectKind::Receive => match name {
+                SelectKind::Receive
+                | SelectKind::NetAccept
+                | SelectKind::NetRead
+                | SelectKind::UdpRecv => match name {
                     Some(n) => {
                         self.emit(Op::Take(value), n.span);
                         declare(self, n);
@@ -1946,7 +1978,7 @@ impl<'a> Gen<'a> {
                         self.emit(Op::Channel(op), span);
                         return;
                     }
-                    CallKind::Body | CallKind::Extern => {}
+                    CallKind::Body | CallKind::Extern | CallKind::NetSelect(_) => {}
                 }
                 let value = matches!(self.res(id), Res::CallValue);
                 if value {

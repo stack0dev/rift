@@ -686,6 +686,8 @@ pub enum ArmOf<'a> {
     Channel(&'a ChannelId, Kind),
     /// A `wait`.
     Wait,
+    /// A socket read/accept operation (`"net_accept"`, `"net_read"`, `"udp_recv"`) on this socket.
+    Net(&'a crate::net::SocketId, &'static str),
 }
 
 /// How a `select` goes on (`Host::select_turn`).
@@ -697,6 +699,8 @@ pub enum SelectTurn {
     Channel { arm: usize, turn: Turn },
     /// Only the `wait` of this arm.
     Wait(usize),
+    /// Only the socket operation of this arm (replayed through `Host::effect`).
+    Net(usize),
     /// The `after` or `otherwise` arm, at once.
     Last,
     /// The recorded run stopped because every task waited, this select among them: it
@@ -2496,6 +2500,18 @@ impl<W: Write + Send> Host for ReplayHost<W> {
                 }
                 _ => None,
             },
+            None if matches!(e.effect.as_str(), "net_accept" | "net_read" | "udp_recv") => {
+                let recorded_sock = e
+                    .args
+                    .first()
+                    .and_then(|v| v.opaque::<crate::net::Socket>())
+                    .map(|s| s.id().clone());
+                let arm = recorded_sock.and_then(|sid| {
+                    arms.iter()
+                        .position(|a| matches!(a, ArmOf::Net(id, op) if *op == e.effect.as_str() && **id == sid))
+                });
+                arm.map(SelectTurn::Net)
+            }
             None => None,
         };
         let Some(turn) = turn else {
@@ -2508,9 +2524,13 @@ impl<W: Write + Send> Host for ReplayHost<W> {
             };
             return Err(self.diverged(d));
         };
-        // The line of a channel operation is matched here, as `channel_turn` matches it:
-        // the select performs the operation at its turn without asking again.
-        self.matched_line(at, task, None)?;
+        // A socket arm's trace line is matched by `Here::effect` when the arm runs,
+        // which also returns the recorded Result<...> value (and handles Begun::Never).
+        if !matches!(turn, SelectTurn::Net(_)) {
+            // The line of a channel operation is matched here, as `channel_turn` matches it:
+            // the select performs the operation at its turn without asking again.
+            self.matched_line(at, task, None)?;
+        }
         Ok(turn)
     }
 

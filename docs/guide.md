@@ -915,10 +915,14 @@ effects { io, clock }
 }
 ```
 
-- An arm is `receive<T>(channel)`, `send<T>(channel, value)`, or `wait<T>(task)`, then
-  `=>` and a block or one statement. Any other call is `SEL001`. `as name` after a
-  `receive` or a `wait` names the arm's result in the arm: the `Option<T>` the `receive`
-  got, or the result of the task. A `send` has no result (`SEL003`).
+- An arm is `receive<T>(channel)`, `send<T>(channel, value)`, `wait<T>(task)`,
+  `net_accept(listener)`, `net_read(conn, max)`, or `udp_recv(socket, max)`, then `=>`
+  and a block or one statement. Any other call is `SEL001`. `as name` after a `receive`,
+  `wait`, `net_accept`, `net_read`, or `udp_recv` names the arm's result in the arm: the
+  `Option<T>` the `receive` got, the result of the task, or the `Result` (`Result<Conn, Text>`,
+  `Result<Bytes, Text>`, or `Result<UdpPacket, Text>`) of the socket operation. A `send`
+  has no result (`SEL003`). Socket arms need the `net` effect and record/replay
+  deterministically.
 - `after MS` is taken when no other arm could go on in `MS` milliseconds, an `I64`. It
   needs the `clock` effect. With 0 or less it is taken at once when no other arm can go
   on. `otherwise` is taken at once when no other arm can go on, so a `select` with it
@@ -2859,11 +2863,11 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | TSK003 | `spawn` of a prelude function of the runtime |
 | TSK004 | `spawn` of a function with `..name` in its effects |
 | CHN002 | `channel` with a negative literal capacity |
-| SEL001 | An arm of a `select` that is not `receive<T>(channel)`, `send<T>(channel, value)`, `wait<T>(task)`, `after MS`, or `otherwise` |
+| SEL001 | An arm of a `select` that is not `receive<T>(channel)`, `send<T>(channel, value)`, `wait<T>(task)`, `net_accept(listener)`, `net_read(conn, max)`, `udp_recv(socket, max)`, `after MS`, or `otherwise` |
 | SEL002 | A `select` with two `after` arms, two `otherwise` arms, or one of each |
 | SEL003 | `as name` on an arm with no result: a `send`, `after`, or `otherwise` |
 | SEL004 | A `select` with no arm |
-| SEL005 | An arm that is a `receive` or a `send` on a channel name that an earlier arm has with the same operation: it is never taken |
+| SEL005 | An arm that is the same operation on a channel or socket name that an earlier arm already has: it is never taken |
 | STP001 | Stop: a site is not proved, with `rift check --deny-open` or in a file with a `proved` line. The note has the condition that would prove it. |
 | STP002 | Stop: a site stops every run that reaches it |
 | SYS001 | `profile system` forbids GC/runtime-managed types (`Text`, `List`, `Map`, `Task`, `Channel`, sockets, function values) and `app`-profile types |
@@ -2936,8 +2940,7 @@ effects { ffi }
 
 These do not exist yet. Do not write them:
 
-- A random choice among the arms of a `select` that can go on, and a socket as an arm of
-  a `select`
+- A random choice among the arms of a `select` that can go on
 - Methods, traits, interfaces
 - Exceptions; use `Result` and `?`
 - Mutable records or fields, references, pointers

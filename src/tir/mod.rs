@@ -668,6 +668,12 @@ pub enum SelectArm {
     Send { chan: Val, value: Val },
     /// The task `task`, which it borrows, has finished.
     Wait { task: Val },
+    /// `net_accept` on the listener `sock`, which it borrows.
+    NetAccept { sock: Val },
+    /// `net_read` on the connection `sock` with boxed `max`, both borrowed.
+    NetRead { sock: Val, max: Val },
+    /// `udp_recv` on the UDP socket `sock` with boxed `max`, both borrowed.
+    UdpRecv { sock: Val, max: Val },
 }
 
 /// The arm of `Op::Select` that is no operation.
@@ -996,6 +1002,11 @@ impl Op {
                             f(value, Take);
                         }
                         SelectArm::Wait { task } => f(task, Borrow),
+                        SelectArm::NetAccept { sock } => f(sock, Borrow),
+                        SelectArm::NetRead { sock, max } | SelectArm::UdpRecv { sock, max } => {
+                            f(sock, Borrow);
+                            f(max, Borrow);
+                        }
                     }
                 }
                 if let SelectLast::After(ms) = last {
@@ -1146,6 +1157,11 @@ impl Op {
                             f(value);
                         }
                         SelectArm::Wait { task } => f(task),
+                        SelectArm::NetAccept { sock } => f(sock),
+                        SelectArm::NetRead { sock, max } | SelectArm::UdpRecv { sock, max } => {
+                            f(sock);
+                            f(max);
+                        }
                     }
                 }
                 if let SelectLast::After(ms) = last {

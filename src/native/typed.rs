@@ -6251,6 +6251,17 @@ impl<'g> FnGen<'g> {
                 SelectArm::Wait { task } => SelectAt::Wait {
                     task: self.owned(task),
                 },
+                SelectArm::NetAccept { sock } => SelectAt::NetAccept {
+                    sock: self.owned(sock),
+                },
+                SelectArm::NetRead { sock, max } => SelectAt::NetRead {
+                    sock: self.owned(sock),
+                    max: self.owned(max),
+                },
+                SelectArm::UdpRecv { sock, max } => SelectAt::UdpRecv {
+                    sock: self.owned(sock),
+                    max: self.owned(max),
+                },
             })
             .collect();
         let end = match last {

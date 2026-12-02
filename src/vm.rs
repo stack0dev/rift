@@ -155,12 +155,12 @@ impl Waits {
 }
 
 /// What each arm of a `select` waits for, in the order of the arms: `receive`, `send`,
-/// or `wait`. It keeps the first `SelectArms::KEPT` arms and counts the rest, so that
-/// `Waits` stays a small value that is copied.
+/// `wait`, `net_accept`, `net_read`, or `udp_recv`. It keeps the first `SelectArms::KEPT`
+/// arms and counts the rest, so that `Waits` stays a small value that is copied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelectArms {
-    /// Two bits for each arm kept, the first arm lowest.
-    kinds: u64,
+    /// Three bits for each arm kept, the first arm lowest.
+    kinds: u128,
     /// How many arms the `select` has.
     count: u32,
 }
@@ -169,19 +169,21 @@ impl SelectArms {
     /// How many arms are kept by kind.
     pub const KEPT: usize = 32;
 
-    /// The arms that wait for `arms`, in order. Each is `Waits::Receive`, `Waits::Send`,
-    /// or `Waits::Wait`.
+    /// The arms that wait for `arms`, in order.
     pub fn of(arms: impl Iterator<Item = Waits>) -> SelectArms {
         let mut out = SelectArms { kinds: 0, count: 0 };
         for (i, w) in arms.enumerate() {
-            let bits = match w {
+            let bits: u128 = match w {
                 Waits::Receive => 0,
                 Waits::Send => 1,
                 Waits::Wait => 2,
+                Waits::Net("net_accept") => 3,
+                Waits::Net("net_read") => 4,
+                Waits::Net("udp_recv") => 5,
                 other => unreachable!("an arm of a `select` waits in `{other}`"),
             };
             if i < SelectArms::KEPT {
-                out.kinds |= bits << (2 * i);
+                out.kinds |= bits << (3 * i);
             }
             out.count += 1;
         }
@@ -191,9 +193,13 @@ impl SelectArms {
     /// What each arm kept waits for, in order.
     pub fn names(self) -> impl Iterator<Item = &'static str> {
         (0..(self.count as usize).min(SelectArms::KEPT)).map(move |i| {
-            match (self.kinds >> (2 * i)) & 3 {
+            match (self.kinds >> (3 * i)) & 7 {
                 0 => "receive",
                 1 => "send",
+                2 => "wait",
+                3 => "net_accept",
+                4 => "net_read",
+                5 => "udp_recv",
                 _ => "wait",
             }
         })
@@ -4021,10 +4027,17 @@ pub(crate) fn as_task(v: &Value) -> crate::handle::Ref<'_, Task> {
         .unwrap_or_else(|| panic!("expected a task, found {v:?}; the checker should prevent this"))
 }
 
+pub(crate) fn as_socket(v: &Value) -> crate::handle::Ref<'_, crate::net::Socket> {
+    v.opaque::<crate::net::Socket>().unwrap_or_else(|| {
+        panic!("expected a socket, found {v:?}; the checker should prevent this")
+    })
+}
+
 /// Runs a `select` of the task of `host` over `arms` and `last` (`Effects::select`), and
-/// gives what each way of running leaves for it: the `Option` a `receive` arm got, or
-/// `()` for any other arm, and the number of the arm taken (`compile::select_closed`).
-/// `Err` when the run stopped while the task waited, or a replay diverged.
+/// gives what each way of running leaves for it: the `Option` a `receive` arm got, the
+/// `Result` a socket arm got, or `()` for any other arm, and the number of the arm taken
+/// (`compile::select_closed`). `Err` when the run stopped while the task waited, or a
+/// replay diverged.
 pub(crate) fn select(
     host: &mut dyn Effects,
     arms: &mut [tasks::SelectArm<'_>],
@@ -4040,6 +4053,13 @@ pub(crate) fn select(
     }
     let value = match arms.get(chosen.arm) {
         Some(tasks::SelectArm::Receive(_)) => option_of(chosen.received),
+        Some(
+            tasks::SelectArm::NetAccept { .. }
+            | tasks::SelectArm::NetRead { .. }
+            | tasks::SelectArm::UdpRecv { .. },
+        ) => chosen
+            .received
+            .expect("a socket select arm returns a Result"),
         _ => Value::Unit,
     };
     Ok((value, chosen.arm as i64))
@@ -4973,7 +4993,11 @@ impl<'w, 'h> Machine<'w, 'h> {
                 SelectKind::Send => sends.push(Some(take_unit(&mut operands[at + 1]))),
                 SelectKind::After => last = tasks::Last::After(operands[at].as_int()),
                 SelectKind::Otherwise => last = tasks::Last::Otherwise,
-                SelectKind::Receive | SelectKind::Wait => {}
+                SelectKind::Receive
+                | SelectKind::Wait
+                | SelectKind::NetAccept
+                | SelectKind::NetRead
+                | SelectKind::UdpRecv => {}
             }
             at += k.args();
         }
@@ -4995,6 +5019,20 @@ impl<'w, 'h> Machine<'w, 'h> {
                 SelectKind::Wait => arms.push(tasks::SelectArm::Wait(as_task(
                     v.expect("a `wait` arm has its task"),
                 ))),
+                SelectKind::NetAccept => arms.push(tasks::SelectArm::NetAccept {
+                    sock: as_socket(v.expect("a `net_accept` arm has its listener")),
+                    waited: None,
+                }),
+                SelectKind::NetRead => arms.push(tasks::SelectArm::NetRead {
+                    sock: as_socket(v.expect("a `net_read` arm has its connection")),
+                    max: operands[at + 1].as_int(),
+                    waited: None,
+                }),
+                SelectKind::UdpRecv => arms.push(tasks::SelectArm::UdpRecv {
+                    sock: as_socket(v.expect("a `udp_recv` arm has its socket")),
+                    max: operands[at + 1].as_int(),
+                    waited: None,
+                }),
                 SelectKind::After | SelectKind::Otherwise => {}
             }
             at += k.args();

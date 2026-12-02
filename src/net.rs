@@ -278,6 +278,18 @@ struct State {
     sides: [Side; 2],
 }
 
+/// What a socket tells a `select` waiting on it when the descriptor may go on,
+/// when another reader gives up its turn, or when the socket closes.
+pub trait SelectWake: Send + Sync {
+    /// Claims the `select` (if still armed) and schedules its task.
+    fn wake_select(&self);
+}
+
+struct SelectWatcher {
+    id: usize,
+    wake: Arc<dyn SelectWake>,
+}
+
 /// One direction of a socket (`Dir`).
 #[derive(Default)]
 struct Side {
@@ -291,6 +303,20 @@ struct Side {
     ready: Option<Parked>,
     /// The tasks that wait their turn, first in first out, each with its ticket.
     turns: VecDeque<(u64, Parked)>,
+    /// `select` arms waiting for this direction to become ready, free, or closed.
+    selects: Vec<SelectWatcher>,
+}
+
+/// Result of a non-blocking `Socket::try_acquire` for a `select` arm.
+pub enum TryAcquired {
+    /// The `select` arm holds `dir` exclusively with `ticket` for a single non-blocking try.
+    Owner { ticket: u64, ticks: u64 },
+    /// Another operation currently holds `dir`; wait for its `release`.
+    Busy,
+    /// The socket is closed.
+    Closed,
+    /// The poller failed to watch the descriptor.
+    Broken(String),
 }
 
 impl State {
@@ -527,6 +553,82 @@ impl Socket {
         WeakSocket(Arc::downgrade(&self.0))
     }
 
+    /// Non-blocking acquire for a `select` arm: takes `dir` only when it is immediately free.
+    pub fn try_acquire(&self, dir: Dir) -> TryAcquired {
+        let mut s = lock(&self.0.state);
+        if s.closed {
+            return TryAcquired::Closed;
+        }
+        if let Some(e) = &s.broken {
+            return TryAcquired::Broken(e.clone());
+        }
+        let side = &mut s.sides[dir as usize];
+        if side.owner.is_some() {
+            return TryAcquired::Busy;
+        }
+        let ticket = s.next_ticket;
+        s.next_ticket += 1;
+        let side = &mut s.sides[dir as usize];
+        side.owner = Some(ticket);
+        TryAcquired::Owner {
+            ticket,
+            ticks: side.ticks,
+        }
+    }
+
+    /// Current readiness tick count for `dir` (used when TLS `net_read` wants write readiness).
+    pub fn ticks(&self, dir: Dir) -> u64 {
+        lock(&self.0.state).sides[dir as usize].ticks
+    }
+
+    /// Registers a `select` arm watcher on `dir`. Returns `false` if the arm should wake
+    /// immediately (socket closed/broken, a readiness event already arrived since
+    /// `waited_ticks`, or a busy direction is now free).
+    pub fn park_select(
+        &self,
+        dir: Dir,
+        waited_ticks: Option<u64>,
+        id: usize,
+        wake: Arc<dyn SelectWake>,
+    ) -> bool {
+        let mut s = lock(&self.0.state);
+        if s.closed || s.broken.is_some() {
+            return false;
+        }
+        match waited_ticks {
+            None => {
+                // Was busy when polled; if it became free in the meantime, retry now.
+                if s.sides[dir as usize].owner.is_none() {
+                    return false;
+                }
+            }
+            Some(ticks) => {
+                if s.sides[dir as usize].ticks != ticks {
+                    return false;
+                }
+                if !s.sides[dir as usize].watched
+                    && let Err(e) = self.watch(&mut s, dir)
+                {
+                    s.broken = Some(e);
+                    return false;
+                }
+            }
+        }
+        s.sides[dir as usize]
+            .selects
+            .push(SelectWatcher { id, wake });
+        true
+    }
+
+    /// Removes the `select` watcher with `id` from `dir` when the `select` wakes.
+    pub fn remove_select(&self, dir: Dir, id: usize) {
+        let mut s = lock(&self.0.state);
+        let selects = &mut s.sides[dir as usize].selects;
+        if let Some(pos) = selects.iter().position(|w| w.id == id) {
+            selects.swap_remove(pos);
+        }
+    }
+
     /// Takes direction `dir` for a new operation, or a ticket to wait its turn.
     pub fn acquire(&self, dir: Dir) -> Acquired {
         let mut s = lock(&self.0.state);
@@ -703,18 +805,24 @@ impl Socket {
         let side = &mut s.sides[dir as usize];
         debug_assert_eq!(side.owner, Some(ticket), "only the holder gives up a turn");
         side.owner = None;
+        let mut wake_selects = Vec::new();
         if found == Released::Open
             && let Some((next, parked)) = side.turns.pop_front()
         {
             side.owner = Some(next);
             // SAFETY: this thread holds the lock and took the task out of the socket.
             unsafe { parked.wake() };
+        } else if found == Released::Open && !side.selects.is_empty() {
+            wake_selects = std::mem::take(&mut side.selects);
         }
         let blocked = s.blocked > 0;
         self.release_fd(&mut s);
         drop(s);
         if blocked {
             self.0.turn.notify_all();
+        }
+        for w in wake_selects {
+            w.wake.wake_select();
         }
         found
     }
@@ -760,7 +868,10 @@ impl Socket {
         }
         [Dir::Read, Dir::Write]
             .into_iter()
-            .filter(|&d| s.sides[d as usize].ready.is_some())
+            .filter(|&d| {
+                let side = &s.sides[d as usize];
+                side.ready.is_some() || !side.selects.is_empty()
+            })
             .map(|d| (d, self.0.fd))
             .collect()
     }
@@ -785,6 +896,7 @@ impl Socket {
             return;
         }
         s.closed = true;
+        let mut wake_selects = Vec::new();
         for side in &mut s.sides {
             let woken = side.ready.take().into_iter();
             let turns = std::mem::take(&mut side.turns).into_iter().map(|(_, p)| p);
@@ -792,6 +904,7 @@ impl Socket {
                 // SAFETY: this thread holds the lock and took the task out of the socket.
                 unsafe { parked.wake() };
             }
+            wake_selects.append(&mut side.selects);
         }
         if is_valid_sock(self.0.fd) && s.busy() {
             shutdown_both(self.0.fd);
@@ -801,6 +914,9 @@ impl Socket {
         drop(s);
         if blocked {
             self.0.turn.notify_all();
+        }
+        for w in wake_selects {
+            w.wake.wake_select();
         }
     }
 
@@ -839,6 +955,11 @@ impl crate::poller::Watched for SocketData {
         if let Some(parked) = side.ready.take() {
             // SAFETY: this thread holds the lock and took the task out of the socket.
             unsafe { parked.wake() };
+        }
+        let wake_selects = std::mem::take(&mut side.selects);
+        drop(s);
+        for w in wake_selects {
+            w.wake.wake_select();
         }
     }
 }

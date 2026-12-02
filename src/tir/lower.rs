@@ -1763,10 +1763,26 @@ impl<'a> Lowerer<'a> {
                             value: self.boxed(v, cspan),
                         },
                         (CallKind::Wait, &[task]) => SelectArm::Wait { task },
-                        // `SEL001`.
-                        _ => {
-                            self.bug("an arm of a `select` that is no `receive`, `send`, or `wait`")
+                        (CallKind::NetSelect(crate::compile::NetSelectOp::Accept), &[sock]) => {
+                            SelectArm::NetAccept { sock }
                         }
+                        (CallKind::NetSelect(crate::compile::NetSelectOp::Read), &[sock, max]) => {
+                            SelectArm::NetRead {
+                                sock,
+                                max: self.boxed(max, cspan),
+                            }
+                        }
+                        (
+                            CallKind::NetSelect(crate::compile::NetSelectOp::UdpRecv),
+                            &[sock, max],
+                        ) => SelectArm::UdpRecv {
+                            sock,
+                            max: self.boxed(max, cspan),
+                        },
+                        // `SEL001`.
+                        _ => self.bug(
+                            "an arm of a `select` that is no `receive`, `send`, `wait`, `net_accept`, `net_read`, or `udp_recv`",
+                        ),
                     };
                     heads.push((Some(arms.len()), cspan));
                     arms.push(arm);
@@ -1818,7 +1834,13 @@ impl<'a> Lowerer<'a> {
             let els = test(self, operation.unwrap_or(operations) as i64, at);
             let name = arm.bind.as_ref().filter(|n| &*n.text != "_");
             let bound = match operation.map(|k| (arms[k], results[k])) {
-                Some((SelectArm::Receive { .. }, kind)) => Some((kind, got)),
+                Some((
+                    SelectArm::Receive { .. }
+                    | SelectArm::NetAccept { .. }
+                    | SelectArm::NetRead { .. }
+                    | SelectArm::UdpRecv { .. },
+                    kind,
+                )) => Some((kind, got)),
                 Some((SelectArm::Wait { task }, kind)) => {
                     self.emit(Op::Step, None, at);
                     Some((kind, self.value(Op::Wait { task }, kind, at)))
@@ -2754,7 +2776,7 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Step, None, span);
                 return self.value(op, kind, span);
             }
-            CallKind::Body | CallKind::Extern => {}
+            CallKind::Body | CallKind::Extern | CallKind::NetSelect(_) => {}
         }
         if !sig.is_extern {
             // A generic function has one typed form, which holds a value of a type

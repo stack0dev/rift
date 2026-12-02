@@ -1049,6 +1049,11 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
                         expect(value, Kind::Value)?;
                     }
                     SelectArm::Wait { task } => expect(task, Kind::Value)?,
+                    SelectArm::NetAccept { sock } => expect(sock, Kind::Value)?,
+                    SelectArm::NetRead { sock, max } | SelectArm::UdpRecv { sock, max } => {
+                        expect(sock, Kind::Value)?;
+                        expect(max, Kind::Value)?;
+                    }
                 }
             }
             if let SelectLast::After(ms) = last {

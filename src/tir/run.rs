@@ -323,6 +323,9 @@ enum SelectSlots {
     Receive { chan: u32 },
     Send { chan: u32, value: u32 },
     Wait { task: u32 },
+    NetAccept { sock: u32 },
+    NetRead { sock: u32, max: u32 },
+    UdpRecv { sock: u32, max: u32 },
 }
 
 #[derive(Clone, Copy)]
@@ -1924,6 +1927,17 @@ fn translate<'f>(
                             SelectArm::Wait { task } => SelectSlots::Wait {
                                 task: owned_of(task),
                             },
+                            SelectArm::NetAccept { sock } => SelectSlots::NetAccept {
+                                sock: owned_of(sock),
+                            },
+                            SelectArm::NetRead { sock, max } => SelectSlots::NetRead {
+                                sock: owned_of(sock),
+                                max: owned_of(max),
+                            },
+                            SelectArm::UdpRecv { sock, max } => SelectSlots::UdpRecv {
+                                sock: owned_of(sock),
+                                max: owned_of(max),
+                            },
                         })
                         .collect();
                     let last = match last {
@@ -3236,6 +3250,9 @@ fn run_until_error<'w>(
                             read!(chan).into_owned()
                         }
                         SelectSlots::Wait { task } => read!(task).into_owned(),
+                        SelectSlots::NetAccept { sock }
+                        | SelectSlots::NetRead { sock, .. }
+                        | SelectSlots::UdpRecv { sock, .. } => read!(sock).into_owned(),
                     })
                     .collect();
                 let mut arms: Vec<SelectArm<'_>> = (site.arms.iter().zip(&held))
@@ -3246,6 +3263,20 @@ fn run_until_error<'w>(
                             SelectArm::Send(vm::as_channel(v), Some(value))
                         }
                         SelectSlots::Wait { .. } => SelectArm::Wait(vm::as_task(v)),
+                        SelectSlots::NetAccept { .. } => SelectArm::NetAccept {
+                            sock: vm::as_socket(v),
+                            waited: None,
+                        },
+                        SelectSlots::NetRead { max, .. } => SelectArm::NetRead {
+                            sock: vm::as_socket(v),
+                            max: read!(max).as_int(),
+                            waited: None,
+                        },
+                        SelectSlots::UdpRecv { max, .. } => SelectArm::UdpRecv {
+                            sock: vm::as_socket(v),
+                            max: read!(max).as_int(),
+                            waited: None,
+                        },
                     })
                     .collect();
                 let last = match site.last {
