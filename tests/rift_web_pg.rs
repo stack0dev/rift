@@ -1,5 +1,7 @@
 //! Exercise the PostgreSQL client through the Rift CLI.
 
+mod common;
+
 use std::env;
 use std::fs;
 use std::net::{TcpListener, TcpStream};
@@ -8,29 +10,23 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-struct Project(PathBuf);
+use common::TestDir;
+
+struct Project(TestDir);
 
 impl Project {
     fn new(label: &str) -> Self {
-        let dir = env::temp_dir().join(format!("rift-pg-{label}-{}", std::process::id()));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        builder.create(&dir).unwrap();
-        let project = Self(dir);
+        let dir = TestDir::new(&format!("rift-pg-{label}"));
         for name in ["web_db.rift", "web_pg.rift"] {
             fs::copy(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("packages/rift-web")
                     .join(name),
-                project.0.join(name),
+                dir.join(name),
             )
             .unwrap();
         }
-        project
+        Self(dir)
     }
 
     fn program(&self, source: &str) {
@@ -39,14 +35,8 @@ impl Project {
 
     fn rift(&self, action: &str) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_rift"));
-        cmd.arg(action).arg(&self.0);
+        cmd.arg(action).arg(&*self.0);
         cmd
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
@@ -382,13 +372,14 @@ fn postgres_16_crud_pool_aot_and_offline_replay() {
         return;
     };
     let project = Project::new("live");
-    let cluster = Cluster::start(bin, &project.0);
+    let cluster_dir = TestDir::new("rift-pg-cluster");
+    let cluster = Cluster::start(bin, &cluster_dir);
     project.program(&LIVE.replace("PORT", &cluster.port.to_string()));
-    let trace = project.0.join("session.trace");
+    let trace = cluster_dir.join("session.trace");
     let output = checked(project.rift("run").arg("--record").arg(&trace));
     assert!(output.contains("CRUD 23505"), "{output}");
     checked(project.rift("run").args(["--entry", "test.pool_main"]));
-    let client = project.0.join("client");
+    let client = cluster_dir.join("client");
     checked(project.rift("build").args(["--aot-c", "-o"]).arg(&client));
     assert_eq!(checked(&mut Command::new(client)), output);
     let port = cluster.port;
