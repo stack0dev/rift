@@ -118,6 +118,7 @@ Commands:
       --limit N       Print at most N events
       --value-bytes N Cut each value to N bytes (default 200)
       --format F      json (the default when stdout is not a terminal) or text
+  lsp [DIR]           Serve editor requests over LSP on stdin and stdout
   mcp [DIR]           Serve the agent tools over MCP on stdin and stdout
                       (starts the project's daemon if needed)
   daemon [DIR]        Run the project's daemon in the foreground
@@ -1070,6 +1071,41 @@ fn cmd_stops(raw: &[String]) -> Result<ExitCode, String> {
 
 fn project_dir(args: &Args) -> &Path {
     Path::new(args.positional.first().map_or(".", String::as_str))
+}
+
+fn cmd_lsp(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(args) = parse_args(raw, &[], &[], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let root = project_dir(&args);
+    if args.positional.len() > 1 || !root.is_dir() {
+        return Err("expected one project directory".into());
+    }
+    let sources = read_sources(&args.positional)?
+        .into_iter()
+        .map(|input| {
+            let path = Path::new(&input.name);
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            (
+                relative
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/"),
+                input.text,
+            )
+        })
+        .collect();
+    let clean = rift::lsp::serve_io(
+        root,
+        sources,
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(if clean {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn cmd_mcp(raw: &[String]) -> Result<ExitCode, String> {
@@ -2520,6 +2556,7 @@ fn main() -> ExitCode {
         Some("run") => cmd_run(rest),
         Some("build") => cmd_build(rest),
         Some("trace") => cmd_trace(rest),
+        Some("lsp") => cmd_lsp(rest),
         Some("mcp") => cmd_mcp(rest),
         Some("daemon") => cmd_daemon(rest),
         // Not in USAGE: the daemon starts this command to run a program, and people do not.

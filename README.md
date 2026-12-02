@@ -31,6 +31,7 @@ rift check --json examples                          # diagnostics with structure
 rift check --policy .                               # enforce .rift/policy.json CI gates
 rift policy init --block-open-stops .               # initialize .rift/policy.json
 rift stops examples                                 # list proved / open / failing trap sites
+rift lsp [DIR]                                      # serve editor requests over standard input and output
 rift fmt examples                                   # format in place (--check lists files)
 rift fix .                                          # apply unambiguous compiler repairs
 

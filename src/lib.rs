@@ -34,6 +34,7 @@ pub mod json_value;
 pub mod lexer;
 pub mod liveness;
 pub mod lock;
+pub mod lsp;
 pub mod map;
 pub mod mcp;
 pub mod native;

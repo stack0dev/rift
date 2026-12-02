@@ -5,6 +5,13 @@ Print it with `rift guide`. It always matches the installed compiler.
 
 ## Commands
 
+- `rift lsp [DIR]` starts a Language Server Protocol server on standard input and output.
+  Set the editor command to `rift` with `lsp` as its first argument.
+  The directory defaults to the current directory.
+  The server checks full document text after each edit and reports diagnostics.
+  It supports hover, go to definition, quick fixes, formatting, and document symbols.
+  Unsaved text stays in memory. Closing a document restores its disk contents.
+
 - `rift check [PATH...]` checks every `.rift` file under the paths and runs the examples
   and laws.
 - `rift check --json` prints diagnostics as JSON. Use this form.
