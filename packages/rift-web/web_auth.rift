@@ -1,0 +1,330 @@
+module web_auth
+proved
+
+type AuthSession = record {
+  user_id: Text
+  tenant_id: Text
+  role: Text
+  expires_at_ms: I64
+}
+
+type TenantScope = record {
+  tenant_id: Text
+  actor_id: Text
+  role: Text
+}
+
+/// Return the candidate scope only when its authorization check succeeds.
+function checked_scope(candidate: TenantScope, check: Result<Unit, Text>) -> Result<TenantScope, Text> {
+  match check {
+    Err(reason) => return Err(reason)
+    Ok(_) => return Ok(candidate)
+  }
+}
+
+function scope_for(session: AuthSession, requested_tenant: Text) -> Result<TenantScope, Text>
+example scope_for(AuthSession { user_id: "u", tenant_id: "a", role: "r", expires_at_ms: 1 }, "b") == Err("tenant mismatch")
+{
+  const candidate = TenantScope { tenant_id: session.tenant_id, actor_id: session.user_id, role: session.role }
+  const check: Result<Unit, Text> = if session.tenant_id == requested_tenant { Ok(()) } else { Err("tenant mismatch") }
+  return checked_scope(candidate, check)
+}
+
+law cross_tenant_access_fails(candidate: TenantScope) {
+  match checked_scope(candidate, Err("tenant mismatch")) {
+    Ok(_) => return false
+    Err(_) => return true
+  }
+}
+
+function require_role(scope: TenantScope, required: Text) -> Result<TenantScope, Text>
+example require_role(TenantScope { tenant_id: "t", actor_id: "u", role: "reader" }, "admin") == Err("role mismatch")
+{
+  const check: Result<Unit, Text> = if scope.role == required { Ok(()) } else { Err("role mismatch") }
+  return checked_scope(scope, check)
+}
+
+function bounded_limit(requested: I64, max_limit: I64) -> I64
+ensures result >= 0
+ensures max_limit < 0 || result <= max_limit
+example bounded_limit(8, 3) == 3
+{
+  if requested < 0 || max_limit < 0 { return 0 }
+  if requested > max_limit { return max_limit }
+  return requested
+}
+
+law limit_stays_in_range(requested: I64, maximum: I64)
+requires maximum >= 0
+{
+  const limit = bounded_limit(requested, maximum)
+  return limit >= 0 && limit <= maximum
+}
+
+function remaining_balance(balance: I64, amount: I64) -> I64
+requires amount >= 0 && amount <= balance
+ensures result >= 0 && result <= balance
+{
+  return balance - amount
+}
+
+function debit_balance(balance: I64, amount: I64) -> Result<I64, Text>
+example debit_balance(5, 5) == Ok(0)
+example debit_balance(5, 6) == Err("invalid debit")
+{
+  if amount < 0 || amount > balance { return Err("invalid debit") }
+  return Ok(remaining_balance(balance, amount))
+}
+
+law debit_preserves_bounds(balance: I64, amount: I64)
+requires amount >= 0 && amount <= balance
+{
+  const left = remaining_balance(balance, amount)
+  return left >= 0 && left <= balance
+}
+
+function rotate_right(word: U32, count: I64) -> U32
+requires count > 0 && count < 32
+{
+  return (word >> count) | (word << (32 - count))
+}
+
+/// FIPS 180-4, sections 5.1.1 and 6.2.2.
+function sha256(data: Bytes) -> Bytes {
+  const rounds: List<U32> = [
+    1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+    3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+    3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+    2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+    666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+    2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+    430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+    1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298,
+  ]
+  var state_a: U32 = 1779033703
+  var state_b: U32 = 3144134277
+  var state_c: U32 = 1013904242
+  var state_d: U32 = 2773480762
+  var state_e: U32 = 1359893119
+  var state_f: U32 = 2600822924
+  var state_g: U32 = 528734635
+  var state_h: U32 = 1541459225
+  var padded = bytes_push(data, 128)
+  while bytes_length(padded) % 64 != 56 { padded = bytes_push(padded, 0) }
+  padded = bytes_push_u64_be(padded, u64_bits(bytes_length(data)) << 3)
+  var offset = 0
+  while offset <= bytes_length(padded) - 64 {
+    var words: List<U32> = []
+    var pos = offset
+    while pos < offset + 64 && pos <= bytes_length(padded) - 4 {
+      words = list_push<U32>(words, bytes_u32_be(padded, pos))
+      pos = pos + 4
+    }
+    var i = 16
+    while i < 64 && i <= list_length<U32>(words) {
+      const x = words[i - 15]
+      const y = words[i - 2]
+      const small0 = rotate_right(x, 7) ^ rotate_right(x, 18) ^ (x >> 3)
+      const small1 = rotate_right(y, 17) ^ rotate_right(y, 19) ^ (y >> 10)
+      words = list_push<U32>(words, u32_add_wrapping(u32_add_wrapping(words[i - 16], small0), u32_add_wrapping(words[i - 7], small1)))
+      i = i + 1
+    }
+    var a = state_a
+    var b = state_b
+    var c = state_c
+    var d = state_d
+    var e = state_e
+    var f = state_f
+    var g = state_g
+    var h = state_h
+    var r = 0
+    while r < list_length<U32>(rounds) && r < list_length<U32>(words) {
+      const big1 = rotate_right(e, 6) ^ rotate_right(e, 11) ^ rotate_right(e, 25)
+      const choose = (e & f) ^ ((~e) & g)
+      const t1 = u32_add_wrapping(u32_add_wrapping(h, big1), u32_add_wrapping(choose, u32_add_wrapping(rounds[r], words[r])))
+      const big0 = rotate_right(a, 2) ^ rotate_right(a, 13) ^ rotate_right(a, 22)
+      const majority = (a & b) ^ (a & c) ^ (b & c)
+      const t2 = u32_add_wrapping(big0, majority)
+      h = g
+      g = f
+      f = e
+      e = u32_add_wrapping(d, t1)
+      d = c
+      c = b
+      b = a
+      a = u32_add_wrapping(t1, t2)
+      r = r + 1
+    }
+    state_a = u32_add_wrapping(state_a, a)
+    state_b = u32_add_wrapping(state_b, b)
+    state_c = u32_add_wrapping(state_c, c)
+    state_d = u32_add_wrapping(state_d, d)
+    state_e = u32_add_wrapping(state_e, e)
+    state_f = u32_add_wrapping(state_f, f)
+    state_g = u32_add_wrapping(state_g, g)
+    state_h = u32_add_wrapping(state_h, h)
+    offset = offset + 64
+  }
+  var digest = bytes_empty()
+  digest = bytes_push_u32_be(digest, state_a)
+  digest = bytes_push_u32_be(digest, state_b)
+  digest = bytes_push_u32_be(digest, state_c)
+  digest = bytes_push_u32_be(digest, state_d)
+  digest = bytes_push_u32_be(digest, state_e)
+  digest = bytes_push_u32_be(digest, state_f)
+  digest = bytes_push_u32_be(digest, state_g)
+  digest = bytes_push_u32_be(digest, state_h)
+  return digest
+}
+
+/// RFC 2104 uses a 64-byte key block for SHA-256.
+function hmac_sha256(key: Bytes, msg: Bytes) -> Bytes {
+  var block = if bytes_length(key) > 64 { sha256(key) } else { key }
+  while bytes_length(block) < 64 { block = bytes_push(block, 0) }
+  var inner = bytes_empty()
+  var outer = bytes_empty()
+  for byte in list_of_bytes(block) {
+    inner = bytes_push(inner, byte ^ 54)
+    outer = bytes_push(outer, byte ^ 92)
+  }
+  return sha256(bytes_concat(outer, sha256(bytes_concat(inner, msg))))
+}
+
+/// Length is public. Read every byte of equal-length inputs.
+function ct_eq(a: Bytes, b: Bytes) -> Bool {
+  if bytes_length(a) != bytes_length(b) { return false }
+  var diff: U8 = 0
+  var i = 0
+  while i < bytes_length(a) && i < bytes_length(b) {
+    diff = diff | (a[i] ^ b[i])
+    i = i + 1
+  }
+  return diff == 0
+}
+
+function base64_digit(value: I64) -> U8 {
+  const n = value & 63
+  if n < 26 { return u8_wrap(n + 65) }
+  if n < 52 { return u8_wrap(n + 71) }
+  if n < 62 { return u8_wrap(n - 4) }
+  if n == 62 { return 45 }
+  return 95
+}
+
+/// Keep at most two input bytes in the low bits of the accumulator.
+function base64url_encode(data: Bytes) -> Text {
+  var out = bytes_empty()
+  var bits = 0
+  var acc = 0
+  for byte in list_of_bytes(data) {
+    acc = (acc << 8) | int_of_u8(byte)
+    bits = bits + 8
+    while bits >= 6 {
+      bits = bits - 6
+      out = bytes_push(out, base64_digit(acc >> bits))
+    }
+  }
+  if bits > 0 { out = bytes_push(out, base64_digit(acc << (6 - bits))) }
+  return text_of_bytes_lossy(out)
+}
+
+function base64_value(byte: U8) -> I64 {
+  const c = int_of_u8(byte)
+  if c >= 65 && c <= 90 { return c - 65 }
+  if c >= 97 && c <= 122 { return c - 71 }
+  if c >= 48 && c <= 57 { return c + 4 }
+  if c == 45 { return 62 }
+  if c == 95 { return 63 }
+  return -1
+}
+
+function base64url_decode(s: Text) -> Result<Bytes, Text> {
+  var out = bytes_empty()
+  var acc = 0
+  var bits = 0
+  for byte in list_of_bytes(bytes_of_text(s)) {
+    const n = base64_value(byte)
+    if n < 0 { return Err("invalid base64url digit") }
+    acc = (acc << 6) | n
+    const available = (bits & 7) + 6
+    bits = available & 7
+    if available >= 8 {
+      out = bytes_push(out, u8_wrap(acc >> bits))
+    }
+  }
+  if bits == 6 || (bits == 2 && (acc & 3) != 0) || (bits == 4 && (acc & 15) != 0) {
+    return Err("invalid base64url tail")
+  }
+  return Ok(out)
+}
+
+function sign_session(secret: Bytes, session: AuthSession) -> Text {
+  const fields = [Json.Text(session.user_id), Json.Text(session.tenant_id), Json.Text(session.role), Json.Int(session.expires_at_ms)]
+  const payload = bytes_of_text(json_text(Json.Array(fields)))
+  return base64url_encode(payload) + "." + base64url_encode(hmac_sha256(secret, payload))
+}
+
+function session_text(field: Json) -> Result<Text, Text> {
+  return match field {
+    Json.Text(s) => Ok(s)
+    _ => Err("invalid session field")
+  }
+}
+
+function verify_session(secret: Bytes, token: Text, now_ms: I64) -> Result<AuthSession, Text> {
+  const parts = text_split(token, ".")
+  if list_length<Text>(parts) != 2 { return Err("invalid token") }
+  const payload = base64url_decode(parts[0])?
+  const mac = base64url_decode(parts[1])?
+  if !ct_eq(mac, hmac_sha256(secret, payload)) { return Err("invalid signature") }
+  match text_of_bytes(payload) {
+    None => return Err("invalid session encoding")
+    Some(s) => {
+      match json_parse(s)? {
+        Json.Array(fields) => {
+          if list_length<Json>(fields) != 4 { return Err("invalid session fields") }
+          const user = session_text(fields[0])?
+          const tenant = session_text(fields[1])?
+          const role = session_text(fields[2])?
+          match fields[3] {
+            Json.Int(expiry) => {
+              if now_ms >= expiry { return Err("session expired") }
+              return Ok(AuthSession { user_id: user, tenant_id: tenant, role: role, expires_at_ms: expiry })
+            }
+            _ => return Err("invalid expiry")
+          }
+        }
+        _ => return Err("invalid session")
+      }
+    }
+  }
+}
+
+function bearer_token(auth_header: Text) -> Option<Text>
+example bearer_token("Bearer abc.def") == Some("abc.def")
+{
+  const parts = text_split(auth_header, " ")
+  if list_length<Text>(parts) < 2 || text_lower_ascii(parts[0]) != "bearer" { return None }
+  const last = list_length<Text>(parts) - 1
+  const token = parts[last]
+  if token == "" { return None }
+  var i = 1
+  while i < last {
+    if parts[i] != "" { return None }
+    i = i + 1
+  }
+  var padding = false
+  var has_digit = false
+  for c in text_codes(token) {
+    if c == 61 {
+      padding = true
+    } else {
+      const letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+      const digit = c >= 48 && c <= 57
+      if padding || !(letter || digit || list_contains<I64>([45, 46, 95, 126, 43, 47], c)) { return None }
+      has_digit = true
+    }
+  }
+  if !has_digit { return None }
+  return Some(token)
+}

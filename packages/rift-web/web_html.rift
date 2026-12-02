@@ -1,0 +1,172 @@
+module web_html
+
+type Attr = record { name: Text, value: Text }
+
+type Node = union {
+  Text(Text)
+  Raw(Text)
+  Elem(Text, List<Attr>, List<Node>)
+  Frag(List<Node>)
+}
+
+function escape_html(s: Text) -> Text {
+  const amp = text_replace(s, "&", "&amp;")
+  const lt = text_replace(amp, "<", "&lt;")
+  const gt = text_replace(lt, ">", "&gt;")
+  const quote = text_replace(gt, "\"", "&quot;")
+  return text_replace(quote, "'", "&#39;")
+}
+
+function escape_attr(s: Text) -> Text { return escape_html(s) }
+
+function attr(name: Text, value: Text) -> Attr { return Attr { name: name, value: value } }
+
+function t(s: Text) -> Node { return Node.Text(s) }
+
+/// Only pass trusted markup to this function.
+function raw(s: Text) -> Node { return Node.Raw(s) }
+
+function frag(children: List<Node>) -> Node { return Node.Frag(children) }
+
+function el(tag: Text, attrs: List<Attr>, children: List<Node>) -> Node { return Node.Elem(tag, attrs, children) }
+
+function void_tag(tag: Text) -> Bool {
+  return list_contains<Text>(["meta", "input", "br", "hr", "img", "link"], tag)
+}
+
+/// Accept HTTP URLs and relative references. Reject controls before checking the scheme.
+function safe_url(value: Text) -> Bool {
+  if value != text_trim(value) { return false }
+  for c in text_codes(value) {
+    if c < 32 || c == 127 || c == 92 { return false }
+  }
+  const lower = text_lower_ascii(value)
+  return !text_contains(value, ":") || text_starts_with(lower, "https://") || text_starts_with(lower, "http://") || text_starts_with(value, "/") || text_starts_with(value, "#") || text_starts_with(value, "?")
+}
+
+function safe_attribute(name: Text, value: Text) -> Bool {
+  if name == "href" || name == "src" || name == "action" { return safe_url(value) }
+  if name == "charset" { return text_lower_ascii(value) == "utf-8" }
+  if name == "rel" { return list_contains<Text>(["stylesheet", "icon", "canonical", "noopener", "noreferrer"], text_lower_ascii(value)) }
+  if text_starts_with(name, "data-") || text_starts_with(name, "aria-") {
+    for c in text_codes(name) {
+      if !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) && c != 45 { return false }
+    }
+    return true
+  }
+  return list_contains<Text>(["id", "class", "title", "lang", "role", "name", "value", "type", "method", "alt", "width", "height", "content", "placeholder", "disabled", "checked", "required", "for", "colspan", "rowspan"], name)
+}
+
+function render_children(children: List<Node>) -> Text {
+  var parts: List<Text> = []
+  for child in children { parts = list_push<Text>(parts, render(child)) }
+  return text_join(parts, "")
+}
+
+function render(node: Node) -> Text {
+  match node {
+    Node.Text(s) => return escape_html(s)
+    Node.Raw(s) => return s
+    Node.Frag(children) => return render_children(children)
+    Node.Elem(tag, attrs, children) => {
+      const name = text_lower_ascii(tag)
+      const void = void_tag(name)
+      if !void && !list_contains<Text>(["html", "head", "title", "body", "div", "main", "section", "header", "footer", "nav", "article", "h1", "h2", "h3", "p", "span", "a", "ul", "ol", "li", "form", "label", "button", "table", "thead", "tbody", "tr", "th", "td", "strong", "em", "pre", "code"], name) {
+        return render_children(children)
+      }
+      var parts = ["<", name]
+      for item in attrs {
+        const key = text_lower_ascii(item.name)
+        if safe_attribute(key, item.value) {
+          parts = list_push<Text>(parts, " " + key + "=\"" + escape_attr(item.value) + "\"")
+        }
+      }
+      const opening = text_join(parts, "") + ">"
+      if void { return opening }
+      return opening + render_children(children) + "</" + name + ">"
+    }
+  }
+}
+
+function doc(title: Text, head_extra: List<Node>, body: List<Node>) -> Text {
+  const head = list_concat<Node>([el("meta", [attr("charset", "utf-8")], []), el("title", [], [t(title)])], head_extra)
+  return "<!DOCTYPE html>" + render(el("html", [], [el("head", [], head), el("body", [], body)]))
+}
+
+/// Load a trusted module from a path at the root of this origin.
+function script_module(src: Text) -> Node {
+  if !safe_url(src) || !text_starts_with(src, "/") || text_starts_with(src, "//") { return frag([]) }
+  return raw("<script type=\"module\" src=\"" + escape_attr(src) + "\"></script>")
+}
+
+function div(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("div", attrs, children)
+}
+
+function main_el(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("main", attrs, children)
+}
+
+function section(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("section", attrs, children)
+}
+
+function header(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("header", attrs, children)
+}
+
+function h1(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("h1", attrs, children)
+}
+
+function h2(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("h2", attrs, children)
+}
+
+function p(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("p", attrs, children)
+}
+
+function span(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("span", attrs, children)
+}
+
+function a(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("a", attrs, children)
+}
+
+function ul(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("ul", attrs, children)
+}
+
+function li(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("li", attrs, children)
+}
+
+function form(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("form", attrs, children)
+}
+
+function input(attrs: List<Attr>) -> Node {
+  return el("input", attrs, [])
+}
+
+function button(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("button", attrs, children)
+}
+
+function table(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("table", attrs, children)
+}
+
+function tr(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("tr", attrs, children)
+}
+
+function th(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("th", attrs, children)
+}
+
+function td(attrs: List<Attr>, children: List<Node>) -> Node {
+  return el("td", attrs, children)
+}
