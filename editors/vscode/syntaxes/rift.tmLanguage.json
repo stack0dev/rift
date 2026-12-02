@@ -1,0 +1,43 @@
+{
+  "name": "Rift",
+  "scopeName": "source.rift",
+  "patterns": [
+    { "include": "#comments" },
+    { "name": "string.quoted.double.bytes.rift", "begin": "\\bb\"", "end": "\"|$", "patterns": [{ "include": "#byteEscapes" }] },
+    { "name": "string.quoted.single.byte.rift", "begin": "\\bb'", "end": "'|$", "patterns": [{ "include": "#byteEscapes" }] },
+    { "name": "string.quoted.double.rift", "begin": "\"", "end": "\"|$", "patterns": [{ "include": "#textEscapes" }] },
+    {
+      "begin": "\\b(effects)\\b",
+      "beginCaptures": { "1": { "name": "keyword.declaration.rift" } },
+      "end": "\\}",
+      "patterns": [
+        { "include": "#comments" },
+        { "name": "support.constant.effect.rift", "match": "\\b(io|net|fs|clock|random|env|process|ffi)\\b" },
+        { "name": "keyword.operator.spread.rift", "match": "\\.\\." }
+      ]
+    },
+    { "name": "keyword.declaration.rift", "match": "\\b(module|import|type|record|union|nominal|function|fn|extern|law|example|requires|ensures|replaced_by|const|var)\\b" },
+    { "name": "keyword.control.rift", "match": "\\b(return|if|else|while|for|in|match|break|continue|spawn|select)\\b" },
+    { "name": "keyword.other.contextual.rift", "match": "\\b(proved|profile|linear|repr|lemma|otherwise|after|as|consume|inout|try|borrow)\\b" },
+    { "name": "support.function.rift", "match": "\\bwait\\b" },
+    { "name": "storage.type.rift", "match": "\\b(I64|I32|U64|U32|U8|F64|Bool|Text|Bytes|Unit|List|Map|Option|Result|Array|Task|Channel|Json|Listener|Conn|UdpSocket|ArrayParts|Datagram|ProcessOutput)\\b" },
+    { "name": "constant.language.boolean.rift", "match": "\\b(true|false)\\b" },
+    { "name": "invalid.illegal.numeric.hex.rift", "match": "\\b0[xX][0-9a-fA-F_]+\\b" },
+    { "name": "constant.numeric.rift", "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?" },
+    { "name": "keyword.operator.rift", "match": "->|=>|==|!=|<=|>=|<<|>>|&&|\\|\\||[-+*/%=<>!&|^~?]" }
+  ],
+  "repository": {
+    "comments": { "patterns": [
+      { "name": "comment.line.documentation.rift", "match": "///.*$" },
+      { "name": "comment.line.double-slash.rift", "match": "//.*$" }
+    ] },
+    "textEscapes": { "patterns": [
+      { "name": "constant.character.escape.rift", "match": "\\\\[ntr0\\\\\"]" },
+      { "name": "invalid.illegal.escape.rift", "match": "\\\\." }
+    ] },
+    "byteEscapes": { "patterns": [
+      { "name": "constant.character.escape.rift", "match": "\\\\(?:x[0-9A-Fa-f]{2}|')" },
+      { "include": "#textEscapes" }
+    ] }
+  }
+}

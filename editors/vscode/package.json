@@ -1,0 +1,38 @@
+{
+  "name": "rift-lang",
+  "displayName": "Rift",
+  "description": "Rift syntax highlighting and language tools for VS Code and Grok Build.",
+  "version": "0.1.0",
+  "publisher": "stack0dev",
+  "license": "UNLICENSED",
+  "repository": "https://github.com/stack0dev/rift",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:rift"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "contributes": {
+    "languages": [{
+      "id": "rift",
+      "aliases": ["Rift", "rift"],
+      "extensions": [".rift"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "rift",
+      "scopeName": "source.rift",
+      "path": "./syntaxes/rift.tmLanguage.json"
+    }],
+    "configuration": {
+      "title": "Rift",
+      "properties": {
+        "rift.serverPath": {
+          "type": "string",
+          "default": "rift",
+          "scope": "machine-overridable",
+          "description": "Path to the Rift executable. Reload the window after a change."
+        }
+      }
+    }
+  }
+}
