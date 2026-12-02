@@ -1,0 +1,82 @@
+module main
+import db
+import scripts
+import web_db
+import web_http
+import web_pg
+import web_sqlite
+
+function setting(name: Text, fallback: Text) -> Text
+effects { env }
+{
+  return match env_get(name) { Some(v) => v None => fallback }
+}
+
+function number(name: Text, fallback: Text, maximum: I64) -> Result<I64, Text>
+effects { env }
+{
+  match int_of_text(setting(name, fallback)) {
+    Some(n) => { if n >= 0 && n <= maximum { return Ok(n) } }
+    None => {}
+  }
+  return Err("invalid " + name)
+}
+
+function open_backend() -> Result<db.DbBackend, Text>
+effects { env, ffi, net, clock, random }
+{
+  const kind = setting("NOTES_DB", "sqlite")
+  if kind == "sqlite" {
+    return match web_sqlite.open(setting("NOTES_SQLITE_PATH", "notes.db")) {
+      Ok(c) => Ok(db.DbBackend.Sqlite(c))
+      Err(e) => Err(web_db.format_error(e))
+    }
+  }
+  if kind != "postgres" { return Err("NOTES_DB must be sqlite or postgres") }
+  const cfg = web_pg.default_config(setting("NOTES_PG_HOST", "127.0.0.1"), number("NOTES_PG_PORT", "5432", 65535)?, setting("NOTES_PG_USER", "postgres"), setting("NOTES_PG_PASS", ""), setting("NOTES_PG_DB", "postgres"))
+  return match web_pg.connect(cfg) {
+    Ok(c) => Ok(db.DbBackend.Postgres(c))
+    Err(e) => Err(web_db.format_error(e))
+  }
+}
+
+function serve(backend: db.DbBackend, secret: Bytes, port: I64, maximum: I64) -> Result<Unit, Text>
+effects { ffi, net, clock, io }
+{
+  const cfg = web_http.ServeConfig { host: "127.0.0.1", port: port, read_timeout_ms: 5000, max_body_bytes: 65536, max_keep_alive: 1 }
+  const listener = net_listen(cfg.host + ":" + text_of_int(port))?
+  print(net_listener_address(listener))
+  var ready = false
+  var remaining = maximum
+  while maximum == 0 || remaining > 0 {
+    const conn = match net_accept(listener) { Ok(c) => c Err(e) => { net_close_listener(listener) return Err(e) } }
+    var input = web_http.Input { data: b"", pos: 0 }
+    const response = match web_http.read_buffered(conn, cfg, inout input, 4096) {
+      Ok(req) => match scripts.dispatch(req, backend, secret, inout ready) { Ok(r) => r Err(r) => r }
+      Err(status) => web_http.text_response(status, web_http.reason(status))
+    }
+    const _ = net_write_within(conn, web_http.serialize_response(response, false), cfg.read_timeout_ms)
+    net_close(conn)
+    if maximum > 0 { remaining = remaining - 1 }
+  }
+  net_close_listener(listener)
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { env, ffi, net, clock, random, io }
+{
+  const secret = setting("NOTES_SECRET", "")
+  if secret == "" { return Err("set NOTES_SECRET") }
+  const port = number("NOTES_PORT", "8080", 65535)?
+  const maximum = number("NOTES_MAX_REQUESTS", "0", 9223372036854775807)?
+  const backend = open_backend()?
+  const result = serve(backend, bytes_of_text(secret), port, maximum)
+  match backend {
+    db.DbBackend.Postgres(c) => { web_pg.close(c) }
+    db.DbBackend.Sqlite(c) => {
+      match web_sqlite.close(c) { Ok(_) => {} Err(e) => return Err(web_db.format_error(e)) }
+    }
+  }
+  return result
+}

@@ -1,0 +1,65 @@
+module db
+import web_auth
+import web_db
+import web_pg
+import web_sqlite
+
+type DbBackend = union { Sqlite(web_sqlite.SqliteConn), Postgres(web_pg.PgConn) }
+
+type Note = record { id: I64, title: Text, body: Text }
+
+function init_schema(db: DbBackend, _scope: web_auth.TenantScope) -> Result<Unit, web_db.DbError>
+effects { ffi, net, clock }
+{
+  const start = "CREATE TABLE IF NOT EXISTS notes (id "
+  const end = " PRIMARY KEY, tenant TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL); CREATE INDEX IF NOT EXISTS notes_by_tenant ON notes(tenant, id)"
+  match db {
+    DbBackend.Sqlite(c) => return web_sqlite.exec_script(c, start + "INTEGER" + end)
+    DbBackend.Postgres(c) => {
+      const _ = web_pg.exec_simple(c, start + "BIGSERIAL" + end)?
+      return Ok(())
+    }
+  }
+}
+
+function note(row: web_db.Row) -> Result<Note, web_db.DbError> {
+  return Ok(Note { id: web_db.row_int(row, "id")?, title: web_db.row_text(row, "title")?, body: web_db.row_text(row, "body")? })
+}
+
+function insert_note(db: DbBackend, scope: web_auth.TenantScope, title: Text, body: Text) -> Result<Note, web_db.DbError>
+effects { ffi, net, clock }
+{
+  const sql = "INSERT INTO notes(tenant,title,body) VALUES($1,$2,$3) RETURNING id,title,body"
+  const params = [web_db.SqlValue.Text(scope.tenant_id), web_db.SqlValue.Text(title), web_db.SqlValue.Text(body)]
+  const row = match db {
+    DbBackend.Sqlite(c) => web_sqlite.query_one(c, sql, params)?
+    DbBackend.Postgres(c) => web_pg.query_one(c, sql, params)?.row
+  }
+  return match row { Some(r) => note(r) None => Err(web_db.db_error("INSERT", "missing inserted note")) }
+}
+
+function list_notes(db: DbBackend, scope: web_auth.TenantScope, limit: I64) -> Result<List<Note>, web_db.DbError>
+effects { ffi, net, clock }
+{
+  const sql = "SELECT id,title,body FROM notes WHERE tenant=$1 ORDER BY id DESC LIMIT $2"
+  const params = [web_db.SqlValue.Text(scope.tenant_id), web_db.SqlValue.Int(web_auth.bounded_limit(limit, 100))]
+  const rows = match db {
+    DbBackend.Sqlite(c) => web_sqlite.query(c, sql, params)?.rows
+    DbBackend.Postgres(c) => web_pg.query(c, sql, params)?.result.rows
+  }
+  var notes: List<Note> = []
+  for r in rows { notes = list_push<Note>(notes, note(r)?) }
+  return Ok(notes)
+}
+
+function get_note(db: DbBackend, scope: web_auth.TenantScope, id: I64) -> Result<Option<Note>, web_db.DbError>
+effects { ffi, net, clock }
+{
+  const sql = "SELECT id,title,body FROM notes WHERE tenant=$1 AND id=$2"
+  const params = [web_db.SqlValue.Text(scope.tenant_id), web_db.SqlValue.Int(id)]
+  const row = match db {
+    DbBackend.Sqlite(c) => web_sqlite.query_one(c, sql, params)?
+    DbBackend.Postgres(c) => web_pg.query_one(c, sql, params)?.row
+  }
+  return match row { Some(r) => Ok(Some(note(r)?)) None => Ok(None) }
+}

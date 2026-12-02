@@ -1,0 +1,117 @@
+module scripts
+import db
+import web_auth
+import web_db
+import web_http
+import web_html
+
+function authorize(req: web_http.Request, secret: Bytes) -> Result<web_auth.TenantScope, web_http.Response>
+effects { clock }
+{
+  const token = match map_get<Text, Text>(req.headers, "authorization") {
+    Some(header) => web_auth.bearer_token(header)
+    None => map_get<Text, Text>(req.cookies, "session")
+  }
+  const credentials = match token { Some(value) => value None => { return Err(web_http.unauthorized("session required")) } }
+  const session = match web_auth.verify_session(secret, credentials, now_ms()) {
+    Ok(s) => s
+    Err(_) => { return Err(web_http.unauthorized("invalid session")) }
+  }
+  const tenant = map_get_or<Text, Text>(req.params, "tenant", "")
+  return match web_auth.scope_for(session, tenant) {
+    Ok(scope) => Ok(scope)
+    Err(_) => Err(web_http.forbidden("tenant mismatch"))
+  }
+}
+
+function database_result<T>(result: Result<T, web_db.DbError>) -> Result<T, web_http.Response> {
+  return match result { Ok(v) => Ok(v) Err(_) => Err(web_http.internal_error("database error")) }
+}
+
+function note_json(n: db.Note) -> Json {
+  var fields = map_set<Text, Json>(map_empty<Text, Json>(), "id", Json.Int(n.id))
+  fields = map_set<Text, Json>(fields, "title", Json.Text(n.title))
+  return Json.Object(map_set<Text, Json>(fields, "body", Json.Text(n.body)))
+}
+
+function field(fields: Map<Text, Json>, name: Text) -> Result<Text, web_http.Response> {
+  return match map_get<Text, Json>(fields, name) {
+    Some(Json.Text(s)) => Ok(s)
+    _ => Err(web_http.bad_request("expected text field " + name))
+  }
+}
+
+function create_note(req: web_http.Request, backend: db.DbBackend, scope: web_auth.TenantScope) -> Result<web_http.Response, web_http.Response>
+effects { ffi, net, clock }
+{
+  const fields = match web_http.body_json(req) {
+    Ok(Json.Object(m)) => m
+    _ => { return Err(web_http.bad_request("expected a JSON object")) }
+  }
+  const title = field(fields, "title")?
+  const body = field(fields, "body")?
+  const saved = database_result<db.Note>(db.insert_note(backend, scope, title, body))?
+  return Ok(web_http.json_response(201, note_json(saved)))
+}
+
+function list_notes(req: web_http.Request, backend: db.DbBackend, scope: web_auth.TenantScope, html: Bool) -> Result<web_http.Response, web_http.Response>
+effects { ffi, net, clock }
+{
+  const limit = match int_of_text(map_get_or<Text, Text>(req.query, "limit", "50")) {
+    Some(n) => n
+    None => { return Err(web_http.bad_request("invalid limit")) }
+  }
+  const notes = database_result<List<db.Note>>(db.list_notes(backend, scope, limit))?
+  if html {
+    var items: List<web_html.Node> = []
+    for n in notes {
+      items = list_push<web_html.Node>(items, web_html.li([], [web_html.h2([], [web_html.t(n.title)]), web_html.p([], [web_html.t(n.body)])]))
+    }
+    return Ok(web_http.html_response(200, web_html.doc("Notes", [], [web_html.h1([], [web_html.t("Notes")]), web_html.ul([], items)])))
+  }
+  var items: List<Json> = []
+  for n in notes { items = list_push<Json>(items, note_json(n)) }
+  return Ok(web_http.json_response(200, Json.Array(items)))
+}
+
+function get_note(req: web_http.Request, backend: db.DbBackend, scope: web_auth.TenantScope) -> Result<web_http.Response, web_http.Response>
+effects { ffi, net, clock }
+{
+  const id = match int_of_text(map_get_or<Text, Text>(req.params, "id", "")) {
+    Some(n) => n
+    None => { return Err(web_http.not_found("note not found")) }
+  }
+  const found = database_result<Option<db.Note>>(db.get_note(backend, scope, id))?
+  return match found {
+    Some(n) => Ok(web_http.json_response(200, note_json(n)))
+    None => Err(web_http.not_found("note not found"))
+  }
+}
+
+function dispatch(req: web_http.Request, backend: db.DbBackend, secret: Bytes, inout ready: Bool) -> Result<web_http.Response, web_http.Response>
+effects { ffi, net, clock }
+{
+  if req.method == "GET" && req.path == "/health" {
+    return Ok(web_http.json_response(200, Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), "ok", Json.Bool(true)))))
+  }
+  const collection = "/tenants/:tenant/notes"
+  const page = collection + ".html"
+  const detail = collection + "/:id"
+  const patterns = if req.method == "POST" { [collection] } else if req.method == "GET" { [collection, page, detail] } else { [] }
+  for pattern in patterns {
+    match web_http.match_route(req, req.method, pattern) {
+      Some(route) => {
+        const scope = authorize(route, secret)?
+        if !ready {
+          database_result<Unit>(db.init_schema(backend, scope))?
+          ready = true
+        }
+        if req.method == "POST" { return create_note(route, backend, scope) }
+        if pattern == detail { return get_note(route, backend, scope) }
+        return list_notes(route, backend, scope, pattern == page)
+      }
+      None => {}
+    }
+  }
+  return Err(web_http.not_found("route not found"))
+}
