@@ -1,0 +1,561 @@
+module web_http
+
+type Request = record {
+  method: Text
+  path: Text
+  raw_query: Text
+  query: Map<Text, Text>
+  headers: Map<Text, Text>
+  cookies: Map<Text, Text>
+  body: Bytes
+  params: Map<Text, Text>
+}
+
+type Response = record {
+  status: I64
+  headers: Map<Text, Text>
+  set_cookies: List<Text>
+  body: Bytes
+}
+
+type ServeConfig = record {
+  host: Text
+  port: I64
+  read_timeout_ms: I64
+  max_body_bytes: I64
+  max_keep_alive: I64
+}
+
+/// Decode one URL component. A plus sign stays literal in a path.
+function url_decode(value: Text) -> Option<Text>
+example url_decode("%C3%A9%2B") == Some("é+")
+example url_decode("%FF") == None
+{
+  return text_of_bytes(percent_decode(bytes_of_text(value))?)
+}
+
+/// Decode form fields. The last value for a repeated key wins.
+function parse_query(raw: Text) -> Option<Map<Text, Text>>
+example parse_query("a+b=%2B") == Some(map_set<Text, Text>(map_empty<Text, Text>(), "a b", "+"))
+{
+  var fields = map_empty<Text, Text>()
+  for pair in text_split(text_replace(raw, "+", " "), "&") {
+    if pair != "" {
+      const at = match text_find(pair, "=") { Some(n) => n None => text_length(pair) }
+      const key = url_decode(text_slice(pair, 0, at))?
+      const value = url_decode(text_slice(pair, int_min(at + 1, text_length(pair)), text_length(pair)))?
+      fields = map_set<Text, Text>(fields, key, value)
+    }
+  }
+  return Some(fields)
+}
+
+function parse_cookies(raw: Text) -> Map<Text, Text>
+example map_get<Text, Text>(parse_cookies("a=1; token=a=b"), "token") == Some("a=b")
+{
+  var fields = map_empty<Text, Text>()
+  for pair in text_split(raw, ";") {
+    match text_find(pair, "=") {
+      Some(at) => {
+        const key = text_trim_set(text_slice(pair, 0, at), " \t")
+        if key != "" {
+          fields = map_set<Text, Text>(fields, key, text_trim_set(text_slice(pair, at + 1, text_length(pair)), " \t"))
+        }
+      }
+      None => {}
+    }
+  }
+  return fields
+}
+
+function cookie_header(name: Text, value: Text, path: Text, http_only: Bool, same_site: Text, max_age: Option<I64>, secure: Bool) -> Text
+example cookie_header("sid", "abc", "/", true, "Lax", Some(0), true) == "sid=abc; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure"
+{
+  var line = name + "=" + value
+  if path != "" { line = line + "; Path=" + path }
+  if http_only { line = line + "; HttpOnly" }
+  if same_site != "" { line = line + "; SameSite=" + same_site }
+  match max_age { Some(n) => { line = line + "; Max-Age=" + text_of_int(n) } None => {} }
+  if secure { line = line + "; Secure" }
+  return line
+}
+
+function match_route(req: Request, method: Text, pattern: Text) -> Option<Request>
+example match parse_request(b"GET /notes/a%2Fb HTTP/1.1\r\nHost: h\r\n\r\n", 0) {
+  Ok(r) => match match_route(r, "GET", "/notes/:id") {
+    Some(found) => map_get<Text, Text>(found.params, "id") == Some("a/b")
+    None => false
+  }
+  Err(_) => false
+}
+{
+  if req.method != method { return None }
+  const parts = text_split(req.path, "/")
+  const wanted = text_split(pattern, "/")
+  if list_length<Text>(parts) != list_length<Text>(wanted) { return None }
+  var params = map_empty<Text, Text>()
+  for i in list_range(0, list_length<Text>(parts)) {
+    const part = wanted[i]
+    if text_starts_with(part, ":") {
+      if part == ":" || parts[i] == "" { return None }
+      params = map_set<Text, Text>(params, text_slice(part, 1, text_length(part)), url_decode(parts[i])?)
+    } else if part != parts[i] { return None }
+  }
+  return Some(Request { ..req, params: params })
+}
+
+function body_text(req: Request) -> Result<Text, Text>
+example match parse_request(b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n\r\n\xff", 1) {
+  Ok(req) => body_text(req) == Err("body is not UTF-8")
+  Err(_) => false
+}
+{
+  return match text_of_bytes(req.body) { Some(s) => Ok(s) None => Err("body is not UTF-8") }
+}
+
+function body_json(req: Request) -> Result<Json, Text>
+example match parse_request(b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\n\r\n7", 1) {
+  Ok(req) => body_json(req) == Ok(Json.Int(7))
+  Err(_) => false
+}
+{
+  return json_parse(body_text(req)?)
+}
+
+function token(s: Text) -> Bool {
+  for c in text_codes(text_lower_ascii(s)) {
+    if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || text_contains("!#$%&'*+-.^_`|~", text_of_codes([c]))) { return false }
+  }
+  return s != ""
+}
+
+function field_value(s: Text) -> Bool {
+  for c in text_codes(s) { if c != 9 && (c < 32 || c == 127) { return false } }
+  return true
+}
+
+function parse_head(head: Bytes) -> Result<Request, I64> {
+  const raw = match text_of_bytes(head) { Some(s) => s None => { return Err(400) } }
+  const lines = text_split(raw, "\r\n")
+  const words = text_split(lines[0], " ")
+  if list_length<Text>(words) != 3 { return Err(400) }
+  const target = words[1]
+  if !token(words[0]) || words[2] != "HTTP/1.1" || !text_starts_with(target, "/") || text_contains(target, "#") { return Err(400) }
+  for c in text_codes(target) { if c < 33 || c > 126 { return Err(400) } }
+  var headers = map_empty<Text, Text>()
+  for i in list_range(1, list_length<Text>(lines)) {
+    const line = lines[i]
+    const at = match text_find(line, ":") { Some(n) => n None => { return Err(400) } }
+    const name = text_lower_ascii(text_slice(line, 0, at))
+    const value = text_trim_set(text_slice(line, at + 1, text_length(line)), " \t")
+    if !token(name) || !field_value(value) || map_has<Text, Text>(headers, name) { return Err(400) }
+    headers = map_set<Text, Text>(headers, name, value)
+  }
+  if map_get_or<Text, Text>(headers, "host", "") == "" { return Err(400) }
+  const split = match text_find(target, "?") { Some(n) => n None => text_length(target) }
+  const raw_query = text_slice(target, int_min(split + 1, text_length(target)), text_length(target))
+  const fields = match parse_query(raw_query) { Some(m) => m None => { return Err(400) } }
+  return Ok(Request {
+    method: words[0],
+    path: text_slice(target, 0, split),
+    raw_query: raw_query,
+    query: fields,
+    headers: headers,
+    cookies: parse_cookies(map_get_or<Text, Text>(headers, "cookie", "")),
+    body: b"",
+    params: map_empty<Text, Text>()
+  })
+}
+
+/// Check each digit before multiplication to keep the size in range.
+function body_size(digits: Bytes, radix: I64, limit: I64) -> Result<I64, I64> {
+  if digits == b"" { return Err(400) }
+  var size = 0
+  for c in list_of_bytes(bytes_lower_ascii(digits)) {
+    const digit = if c >= b'0' && c <= b'9' { int_of_u8(c) - 48 } else if c >= b'a' && c <= b'f' { int_of_u8(c) - 87 } else { return Err(400) }
+    if digit >= radix { return Err(400) }
+    if digit > limit || size > (limit - digit) / radix { return Err(413) }
+    size = size * radix + digit
+  }
+  return Ok(size)
+}
+
+/// Keep the read position so each chunk costs one copy of its data.
+type Input = record {
+  data: Bytes
+  pos: I64
+}
+
+function take_prefix(inout buf: Input, n: I64) -> Bytes {
+  const end = buf.pos + n
+  const prefix = bytes_slice(buf.data, buf.pos, end)
+  buf = Input { ..buf, pos: end }
+  return prefix
+}
+
+function delimited(inout buf: Input, end: Bytes, limit: I64, read_size: I64, read: fn(I64) -> Result<Bytes, I64>) -> Result<Bytes, I64>
+effects { ..read }
+{
+  var offset = buf.pos
+  while true {
+    match bytes_find(buf.data, end, offset) {
+      Some(n) => {
+        const size = n - buf.pos + bytes_length(end)
+        if size > limit { return Err(431) }
+        const part = bytes_slice(buf.data, buf.pos, n)
+        buf = Input { ..buf, pos: n + bytes_length(end) }
+        return Ok(part)
+      }
+      None => {}
+    }
+    const available = bytes_length(buf.data) - buf.pos
+    if available >= limit { return Err(431) }
+    offset = int_max(0, available - bytes_length(end) + 1)
+    const part = read(int_min(read_size, limit - available))?
+    if part == b"" { return Err(400) }
+    const tail = if buf.pos == 0 { buf.data } else { take_prefix(inout buf, available) }
+    buf = Input { data: bytes_concat(tail, part), pos: 0 }
+  }
+  return Err(400)
+}
+
+function exact(inout buf: Input, size: I64, read: fn(I64) -> Result<Bytes, I64>) -> Result<Bytes, I64>
+effects { ..read }
+{
+  const available = bytes_length(buf.data) - buf.pos
+  var data = take_prefix(inout buf, int_min(size, available))
+  while bytes_length(data) < size {
+    const part = read(int_min(65536, size - bytes_length(data)))?
+    if part == b"" { return Err(400) }
+    data = bytes_concat(data, part)
+  }
+  return Ok(data)
+}
+
+function framed(inout buf: Input, limit: I64, read_size: I64, read: fn(I64) -> Result<Bytes, I64>) -> Result<Request, I64>
+effects { ..read }
+{
+  const req = parse_head(delimited(inout buf, b"\r\n\r\n", 16384, read_size, read)?)?
+  if !map_has<Text, Text>(req.headers, "transfer-encoding") {
+    const n = body_size(bytes_of_text(map_get_or<Text, Text>(req.headers, "content-length", "0")), 10, limit)?
+    return Ok(Request { ..req, body: exact(inout buf, n, read)? })
+  }
+  if map_has<Text, Text>(req.headers, "content-length") { return Err(400) }
+  if !text_equal_ignore_ascii_case(map_get_or<Text, Text>(req.headers, "transfer-encoding", ""), "chunked") { return Err(501) }
+  var body = b""
+  while true {
+    const line = delimited(inout buf, b"\r\n", 8192, read_size, read)?
+    const digits = bytes_split(line, b";")[0]
+    const n = body_size(digits, 16, limit - bytes_length(body))?
+    if n == 0 { break }
+    body = bytes_concat(body, exact(inout buf, n, read)?)
+    if exact(inout buf, 2, read)? != b"\r\n" { return Err(400) }
+  }
+  var remaining = 8192
+  while true {
+    const trailer = delimited(inout buf, b"\r\n", remaining, read_size, read)?
+    if trailer == b"" { break }
+    const line = match text_of_bytes(trailer) { Some(s) => s None => { return Err(400) } }
+    const at = match text_find(line, ":") { Some(i) => i None => { return Err(400) } }
+    if !token(text_slice(line, 0, at)) || !field_value(text_slice(line, at + 1, text_length(line))) { return Err(400) }
+    remaining = remaining - bytes_length(trailer) - 2
+  }
+  return Ok(Request { ..req, body: body })
+}
+
+/// Parse one complete request. Reject extra bytes after its body.
+function parse_request(data: Bytes, max_body_bytes: I64) -> Result<Request, I64>
+example parse_request(b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 9\r\n\r\n", 8) == Err(413)
+{
+  var buf = Input { data: data, pos: 0 }
+  const req = framed(inout buf, max_body_bytes, 4096, fn(n: I64) -> Result<Bytes, I64> { return Err(400) })?
+  if buf.pos != bytes_length(buf.data) { return Err(400) }
+  return Ok(req)
+}
+
+function read_buffered(conn: Conn, cfg: ServeConfig, inout buf: Input, read_size: I64) -> Result<Request, I64>
+effects { net, clock }
+{
+  const start = now_ms()
+  const read = fn(n: I64) -> Result<Bytes, I64> effects { net, clock } {
+    const elapsed = int_max(0, now_ms() - start)
+    if elapsed >= cfg.read_timeout_ms { return Err(408) }
+    return match net_read_within(conn, n, cfg.read_timeout_ms - elapsed) {
+      Ok(bytes) => Ok(bytes)
+      Err(e) => if e == timed_out() { Err(408) } else { Err(400) }
+    }
+  }
+  return framed(inout buf, cfg.max_body_bytes, read_size, read)
+}
+
+/// Read exactly one request. Leave the next request on the socket.
+function read_request(conn: Conn, cfg: ServeConfig) -> Result<Request, I64>
+effects { net, clock }
+{
+  var buf = Input { data: b"", pos: 0 }
+  return read_buffered(conn, cfg, inout buf, 1)
+}
+
+function with_header(res: Response, name: Text, value: Text) -> Response
+example map_get<Text, Text>(with_header(no_content(), "X-App", "notes").headers, "x-app") == Some("notes")
+{
+  return Response { ..res, headers: map_set<Text, Text>(res.headers, text_lower_ascii(name), value) }
+}
+
+function with_cookie(res: Response, cookie: Text) -> Response
+example with_cookie(with_cookie(no_content(), "a=1"), "b=2").set_cookies == ["a=1", "b=2"]
+{
+  return Response { ..res, set_cookies: list_push<Text>(res.set_cookies, cookie) }
+}
+
+function bytes_response(status: I64, content_type: Text, body: Bytes) -> Response
+example bytes_response(201, "application/octet-stream", b"abc").body == b"abc"
+{
+  return Response { status: status, headers: map_set<Text, Text>(map_empty<Text, Text>(), "content-type", content_type), set_cookies: [], body: body }
+}
+
+function text_response(status: I64, body: Text) -> Response
+example text_response(200, "é").body == bytes_of_text("é")
+{
+  return bytes_response(status, "text/plain; charset=utf-8", bytes_of_text(body))
+}
+
+function html_response(status: I64, body: Text) -> Response
+example map_get<Text, Text>(html_response(200, "<p>Hi</p>").headers, "content-type") == Some("text/html; charset=utf-8")
+{
+  return bytes_response(status, "text/html; charset=utf-8", bytes_of_text(body))
+}
+
+function json_response(status: I64, value: Json) -> Response
+example json_response(200, Json.Int(7)).body == b"7"
+{
+  return bytes_response(status, "application/json", bytes_of_text(json_text(value)))
+}
+
+function sse_event(name: Text, data: Text) -> Text
+example sse_event("note", "one\ntwo") == "event: note\ndata: one\ndata: two\n\n"
+{
+  var event = ""
+  if name != "" && !text_contains(name, "\n") && !text_contains(name, "\r") { event = "event: " + name + "\n" }
+  const lines = text_split(text_replace(text_replace(data, "\r\n", "\n"), "\r", "\n"), "\n")
+  return event + "data: " + text_join(lines, "\ndata: ") + "\n\n"
+}
+
+function sse_response(events: Text) -> Response
+example sse_response(sse_event("", "hello")).body == b"data: hello\n\n"
+{
+  return with_header(bytes_response(200, "text/event-stream", bytes_of_text(events)), "cache-control", "no-cache")
+}
+
+function redirect(location: Text) -> Response
+example map_get<Text, Text>(redirect("/notes").headers, "location") == Some("/notes")
+{
+  return with_header(text_response(303, ""), "location", location)
+}
+
+function no_content() -> Response
+example no_content().status == 204
+{
+  return Response { status: 204, headers: map_empty<Text, Text>(), set_cookies: [], body: b"" }
+}
+
+function bad_request(message: Text) -> Response
+example bad_request("error").status == 400
+{
+  return text_response(400, message)
+}
+
+function unauthorized(message: Text) -> Response
+example unauthorized("error").status == 401
+{
+  return text_response(401, message)
+}
+
+function forbidden(message: Text) -> Response
+example forbidden("error").status == 403
+{
+  return text_response(403, message)
+}
+
+function not_found(message: Text) -> Response
+example not_found("error").status == 404
+{
+  return text_response(404, message)
+}
+
+function unprocessable(message: Text) -> Response
+example unprocessable("error").status == 422
+{
+  return text_response(422, message)
+}
+
+function payload_too_large(message: Text) -> Response
+example payload_too_large("error").status == 413
+{
+  return text_response(413, message)
+}
+
+function internal_error(message: Text) -> Response
+example internal_error("error").status == 500
+{
+  return text_response(500, message)
+}
+
+function reason(status: I64) -> Text {
+  return match status {
+    200 => "OK"
+    201 => "Created"
+    202 => "Accepted"
+    204 => "No Content"
+    301 => "Moved Permanently"
+    302 => "Found"
+    303 => "See Other"
+    304 => "Not Modified"
+    307 => "Temporary Redirect"
+    308 => "Permanent Redirect"
+    400 => "Bad Request"
+    401 => "Unauthorized"
+    403 => "Forbidden"
+    404 => "Not Found"
+    405 => "Method Not Allowed"
+    408 => "Request Timeout"
+    409 => "Conflict"
+    413 => "Payload Too Large"
+    422 => "Unprocessable Content"
+    431 => "Request Header Fields Too Large"
+    500 => "Internal Server Error"
+    501 => "Not Implemented"
+    _ => ""
+  }
+}
+
+function response_head(res: Response, keep_alive: Bool) -> Bytes {
+  var lines = ["HTTP/1.1 " + text_of_int(res.status) + " " + reason(res.status)]
+  for key in list_sort<Text>(map_keys<Text, Text>(res.headers)) {
+    const name = text_lower_ascii(key)
+    const value = map_get_or<Text, Text>(res.headers, key, "")
+    if token(name) && field_value(value) && name != "connection" && name != "transfer-encoding" && name != "content-length" {
+      lines = list_push<Text>(lines, key + ": " + value)
+    }
+  }
+  for cookie in res.set_cookies {
+    if field_value(cookie) { lines = list_push<Text>(lines, "Set-Cookie: " + cookie) }
+  }
+  if allows_body(res.status) { lines = list_push<Text>(lines, "Content-Length: " + text_of_int(bytes_length(res.body))) }
+  const connection = if keep_alive { "keep-alive" } else { "close" }
+  return bytes_of_text(text_join(lines, "\r\n") + "\r\nConnection: " + connection + "\r\n\r\n")
+}
+
+function allows_body(status: I64) -> Bool {
+  return status >= 200 && status != 204 && status != 304
+}
+
+function serialize_response(res: Response, keep_alive: Bool) -> Bytes
+example serialize_response(no_content(), false) == b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+{
+  const head = response_head(res, keep_alive)
+  return if allows_body(res.status) { bytes_concat(head, res.body) } else { head }
+}
+
+function write_response(conn: Conn, res: Response, keep_alive: Bool) -> Result<Unit, Text>
+effects { net }
+{
+  return net_write(conn, serialize_response(res, keep_alive))
+}
+
+function wants_close(headers: Map<Text, Text>) -> Bool {
+  for part in text_split(map_get_or<Text, Text>(headers, "connection", ""), ",") {
+    if text_equal_ignore_ascii_case(text_trim(part), "close") { return true }
+  }
+  return false
+}
+
+function handle_connection(conn: Conn, cfg: ServeConfig, draining: Channel<Unit>, handler: fn(Request) -> Response) -> Unit
+effects { clock, net, ..handler }
+{
+  var buf = Input { data: b"", pos: 0 }
+  var count = 0
+  while true {
+    if buf.pos == bytes_length(buf.data) {
+      select {
+        receive<Unit>(draining) as _ => { break }
+        net_read(conn, 4096) as first => {
+          match first {
+            Ok(data) => {
+              if data == b"" { break }
+              buf = Input { data: data, pos: 0 }
+            }
+            Err(_) => { break }
+          }
+        }
+        after int_max(0, cfg.read_timeout_ms) => { break }
+      }
+    }
+    const req = match read_buffered(conn, cfg, inout buf, 4096) {
+      Ok(r) => r
+      Err(status) => {
+        const _ = net_write_within(conn, serialize_response(text_response(status, reason(status)), false), cfg.read_timeout_ms)
+        net_close(conn)
+        return ()
+      }
+    }
+    count = count + 1
+    const res = handler(req)
+    const stopping = select {
+      receive<Unit>(draining) as _ => true
+      otherwise => false
+    }
+    const keep = !stopping && count < cfg.max_keep_alive && !wants_close(req.headers) && !wants_close(res.headers)
+    const wire = if req.method == "HEAD" { response_head(res, keep) } else { serialize_response(res, keep) }
+    match net_write_within(conn, wire, cfg.read_timeout_ms) { Ok(_) => {} Err(_) => { break } }
+    if !keep { break }
+  }
+  net_close(conn)
+}
+
+function worker(queue: Channel<Conn>, cfg: ServeConfig, draining: Channel<Unit>, handler: fn(Request) -> Response effects { net, clock, io, fs, ffi, random, env }) -> Unit
+effects { net, clock, io, fs, ffi, random, env }
+{
+  while true {
+    match receive<Conn>(queue) {
+      Some(conn) => { handle_connection(conn, cfg, draining, handler) }
+      None => { return () }
+    }
+  }
+}
+
+/// Stop accepting on a stop signal. Wait for each worker to close its connection.
+function serve_on(listener: Listener, cfg: ServeConfig, stop: Channel<Unit>, handler: fn(Request) -> Response effects { net, clock, io, fs, ffi, random, env }) -> Unit
+effects { net, clock, io, fs, ffi, random, env }
+{
+  const draining = channel<Unit>(0)
+  const queue = channel<Conn>(0)
+  var workers: List<Task<Unit>> = []
+  for _ in list_range(0, 4) {
+    workers = list_push<Task<Unit>>(workers, spawn worker(queue, cfg, draining, handler))
+  }
+  var running = true
+  while running {
+    select {
+      receive<Unit>(stop) as _ => { running = false }
+      net_accept(listener) as accepted => {
+        match accepted {
+          Ok(conn) => {
+            select {
+              receive<Unit>(stop) as _ => {
+                net_close(conn)
+                running = false
+              }
+              send<Conn>(queue, conn) => {}
+            }
+          }
+          Err(_) => { running = false }
+        }
+      }
+    }
+  }
+  net_close_listener(listener)
+  close<Unit>(draining)
+  close<Conn>(queue)
+  for task in workers { wait<Unit>(task) }
+}
