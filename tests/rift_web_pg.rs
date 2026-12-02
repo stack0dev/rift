@@ -162,7 +162,10 @@ effects {net,clock}
 
 fn pg_bin() -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .chain([PathBuf::from("/opt/homebrew/opt/postgresql@16/bin")])
+        .chain([
+            PathBuf::from("/opt/homebrew/opt/postgresql@16/bin"),
+            PathBuf::from("/usr/lib/postgresql/16/bin"),
+        ])
         .find(|dir| {
             let postgres = dir.join(format!("postgres{}", env::consts::EXE_SUFFIX));
             let initdb = dir.join(format!("initdb{}", env::consts::EXE_SUFFIX));
@@ -180,7 +183,7 @@ struct Cluster {
 }
 
 impl Cluster {
-    fn start(bin: PathBuf, dir: &Path) -> Self {
+    fn start(bin: PathBuf, dir: &Path, tls: bool) -> Self {
         let data = dir.join("data");
         let pw = dir.join("password");
         fs::write(&pw, "pencil\n").unwrap();
@@ -198,14 +201,17 @@ impl Cluster {
                 ])
                 .arg(&pw),
         );
-        // Select each authentication method by database or role.
         let hba = data.join("pg_hba.conf");
-        let rules = fs::read_to_string(&hba).unwrap();
-        fs::write(
-            hba,
-            format!("host template1 reader 127.0.0.1/32 trust\nhost postgres pgtest_md5 127.0.0.1/32 md5\nhost postgres pgtest_plain 127.0.0.1/32 password\n{rules}"),
-        )
-        .unwrap();
+        if tls {
+            fs::write(hba, "hostssl all all 127.0.0.1/32 scram-sha-256\n").unwrap();
+            make_certificates(&data);
+        } else {
+            let defaults = fs::read_to_string(&hba).unwrap();
+            let rules = "host template1 reader 127.0.0.1/32 trust\n\
+                host postgres pgtest_md5 127.0.0.1/32 md5\n\
+                host postgres pgtest_plain 127.0.0.1/32 password\n";
+            fs::write(hba, format!("{rules}{defaults}")).unwrap();
+        }
         let port = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
@@ -223,6 +229,8 @@ impl Cluster {
                 "127.0.0.1",
                 "-c",
                 "unix_socket_directories=",
+                "-c",
+                if tls { "ssl=on" } else { "ssl=off" },
             ])
             .stdout(Stdio::from(log.try_clone().unwrap()))
             .stderr(log)
@@ -352,6 +360,20 @@ effects {net, clock, random}
   return Ok(())
 }
 
+function tls_refused() -> Result<Unit, Text>
+effects { net, clock, random, fs }
+{
+  const cfg = config("template1")
+  match web_pg.connect_with_ssl(cfg, "require", "") {
+    Ok(c) => { web_pg.close(c) return Err("connected without required TLS") }
+    Err(e) => { if e.code != "08000" { return Err(web_db.format_error(e)) } }
+  }
+  return match web_pg.connect_with_ssl(cfg, "prefer", "") {
+    Ok(c) => { web_pg.close(c) return Ok(()) }
+    Err(e) => Err(web_db.format_error(e))
+  }
+}
+
 function pool_main() -> Result<Unit,Text>
 effects {net, clock, random}
 {
@@ -373,11 +395,12 @@ fn postgres_16_crud_pool_aot_and_offline_replay() {
     };
     let project = Project::new("live");
     let cluster_dir = TestDir::new("rift-pg-cluster");
-    let cluster = Cluster::start(bin, &cluster_dir);
+    let cluster = Cluster::start(bin, &cluster_dir, false);
     project.program(&LIVE.replace("PORT", &cluster.port.to_string()));
     let trace = cluster_dir.join("session.trace");
     let output = checked(project.rift("run").arg("--record").arg(&trace));
     assert!(output.contains("CRUD 23505"), "{output}");
+    checked(project.rift("run").args(["--entry", "test.tls_refused"]));
     checked(project.rift("run").args(["--entry", "test.pool_main"]));
     let client = cluster_dir.join("client");
     checked(project.rift("build").args(["--aot-c", "-o"]).arg(&client));
@@ -389,4 +412,119 @@ fn postgres_16_crud_pool_aot_and_offline_replay() {
         checked(project.rift("run").arg("--replay").arg(trace)),
         output
     );
+}
+
+fn make_certificates(dir: &Path) {
+    let openssl = |args: &[&str]| {
+        checked(Command::new("openssl").current_dir(dir).args(args));
+    };
+    openssl(&[
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=Rift test CA",
+        "-keyout",
+        "ca.key",
+        "-out",
+        "ca.crt",
+    ]);
+    openssl(&[
+        "req",
+        "-new",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-subj",
+        "/CN=localhost",
+        "-keyout",
+        "server.key",
+        "-out",
+        "server.csr",
+    ]);
+    fs::write(
+        dir.join("server.ext"),
+        "subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n",
+    )
+    .unwrap();
+    openssl(&[
+        "x509",
+        "-req",
+        "-in",
+        "server.csr",
+        "-CA",
+        "ca.crt",
+        "-CAkey",
+        "ca.key",
+        "-CAcreateserial",
+        "-days",
+        "1",
+        "-extfile",
+        "server.ext",
+        "-out",
+        "server.crt",
+    ]);
+}
+
+#[test]
+fn postgres_16_requires_tls_and_replays_offline() {
+    let Some(bin) = pg_bin() else {
+        eprintln!("Skipping TLS test. PostgreSQL 16 is missing.");
+        return;
+    };
+    let project = Project::new("tls");
+    let dir = TestDir::new("rift-pg-tls-cluster");
+    let cluster = Cluster::start(bin, &dir, true);
+    let ca = cluster.data.join("ca.crt");
+    fs::copy(&ca, project.0.join("ca.crt")).unwrap();
+    project.program(&r#"module test
+import web_db
+import web_pg
+
+function main() -> Result<Unit, Text>
+effects { net, fs, random, clock, io }
+{
+  const cfg = web_pg.default_config("127.0.0.1", PORT, "reader", "pencil", "postgres")
+  match web_pg.connect_with_ssl(cfg, "disable", "") {
+    Ok(c) => { web_pg.close(c) return Err("plaintext connection succeeded") }
+    Err(e) => { if e.code != "28000" { return Err(web_db.format_error(e)) } }
+  }
+  match web_pg.connect_with_ssl(cfg, "prefer", "") {
+    Ok(c) => { web_pg.close(c) return Err("accepted an untrusted certificate") }
+    Err(e) => { if e.code != "08000" { return Err(web_db.format_error(e)) } }
+  }
+  const conn = match web_pg.connect_with_ssl(cfg, "require", "ca.crt") {
+    Ok(c) => c
+    Err(e) => { return Err(web_db.format_error(e)) }
+  }
+  const param = web_db.SqlValue.Int(42)
+  const sql = "SELECT $1::bigint AS n FROM pg_stat_ssl WHERE pid=pg_backend_pid() AND ssl"
+  match web_pg.query_one(conn, sql, [param]) {
+    Ok(result) => { if result.row != Some(web_db.make_row(["n"], [param])) { return Err("TLS query mismatch") } }
+    Err(e) => { return Err(web_db.format_error(e)) }
+  }
+  web_pg.close(conn)
+  print("TLS query passed")
+  return Ok(())
+}
+"#.replace("PORT", &cluster.port.to_string()));
+    let trace = dir.join("tls.trace");
+    let run = |flag: &str| {
+        checked(
+            project
+                .rift("run")
+                .current_dir(&*project.0)
+                .arg(flag)
+                .arg(&trace),
+        )
+    };
+    let output = run("--record");
+    assert!(output.contains("TLS query passed"), "{output}");
+    drop(cluster);
+    fs::remove_file(project.0.join("ca.crt")).unwrap();
+    assert_eq!(run("--replay"), output);
 }

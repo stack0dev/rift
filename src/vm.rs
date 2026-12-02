@@ -1343,6 +1343,8 @@ pub(crate) const BUILTINS: &[Row] = {
         host("tls_connect", &[T, T], VALUE),
         host("tls_connect_within", &[T, T, I], VALUE),
         host("tls_connect_with_ca", &[T, T, T], VALUE),
+        host("tls_upgrade", &[T, T], VALUE),
+        host("tls_upgrade_with_ca", &[T, T, T], VALUE),
         host("tls_accept", &[T, T, T], VALUE),
         host("tls_accept_within", &[T, T, T, I], VALUE),
         host("unix_listen", &[T], VALUE),

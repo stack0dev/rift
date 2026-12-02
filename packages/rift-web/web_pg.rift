@@ -570,14 +570,61 @@ effects { net, clock, random }
 function connect(cfg: PgConfig) -> Result<PgConn, web_db.DbError>
 effects { net, clock, random }
 {
+  return start_session(open_socket(cfg)?, cfg)
+}
+
+/// Use disable for plain TCP, prefer to allow a server to refuse TLS, or require for TLS only.
+/// An empty CA file selects the system root certificates.
+function connect_with_ssl(cfg: PgConfig, ssl_mode: Text, ca_file: Text) -> Result<PgConn, web_db.DbError>
+effects { net, fs, clock, random }
+{
+  if ssl_mode == "disable" { return connect(cfg) }
+  if ssl_mode != "prefer" && ssl_mode != "require" {
+    return Err(web_db.db_error("08000", "invalid ssl_mode: " + ssl_mode))
+  }
+  const plain = open_socket(cfg)?
+  match negotiate_tls(plain, cfg, ssl_mode, ca_file) {
+    Ok(socket) => return start_session(socket, cfg)
+    Err(e) => {
+      net_close(plain)
+      return Err(web_db.db_error("08000", e))
+    }
+  }
+}
+
+function negotiate_tls(plain: Conn, cfg: PgConfig, ssl_mode: Text, ca_file: Text) -> Result<Conn, Text>
+effects { net, fs, clock }
+{
+  net_write_within(plain, sized(bytes_push_u32_be(b"", 80877103)), cfg.timeout_ms)?
+  const response = net_read_within(plain, 1, cfg.timeout_ms)?
+  if response == b"N" {
+    if ssl_mode == "prefer" { return Ok(plain) }
+    return Err("the server refused TLS")
+  }
+  if response != b"S" { return Err("invalid SSLRequest response") }
+  const name = if text_starts_with(cfg.host, "[") && text_ends_with(cfg.host, "]") {
+    text_slice(cfg.host, 1, text_length(cfg.host) - 1)
+  } else { cfg.host }
+  if ca_file == "" { return tls_upgrade(plain, name) }
+  return tls_upgrade_with_ca(plain, name, ca_file)
+}
+
+function open_socket(cfg: PgConfig) -> Result<Conn, web_db.DbError>
+effects { net, clock }
+{
   if has_zero(cfg.user) || has_zero(cfg.database) || has_zero(cfg.password) {
     return Err(protocol("zero byte in connection settings"))
   }
   const host = if text_contains(cfg.host, ":") && !text_starts_with(cfg.host, "[") { "[" + cfg.host + "]" } else { cfg.host }
-  const socket = match net_connect_within(host + ":" + text_of_int(cfg.port), cfg.timeout_ms) {
-    Ok(s) => s
-    Err(e) => { return Err(web_db.db_error("IO", e)) }
+  return match net_connect_within(host + ":" + text_of_int(cfg.port), cfg.timeout_ms) {
+    Ok(s) => Ok(s)
+    Err(e) => Err(web_db.db_error("IO", e))
   }
+}
+
+function start_session(socket: Conn, cfg: PgConfig) -> Result<PgConn, web_db.DbError>
+effects { net, clock, random }
+{
   const conn = PgConn { socket: socket, unread: channel<Bytes>(1), timeout_ms: cfg.timeout_ms }
   match authenticate(conn, cfg) {
     Ok(rest) => {

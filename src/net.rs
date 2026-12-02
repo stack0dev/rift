@@ -47,7 +47,7 @@ use crate::value::Bytes;
 
 /// The prelude's functions of the `net` effect, which the run performs itself when its
 /// host takes live sockets (`host::Sockets::Live`).
-pub const FUNCTIONS: [&str; 28] = [
+pub const FUNCTIONS: [&str; 30] = [
     "net_listen",
     "net_listener_address",
     "net_accept",
@@ -71,6 +71,8 @@ pub const FUNCTIONS: [&str; 28] = [
     "tls_connect",
     "tls_connect_within",
     "tls_connect_with_ca",
+    "tls_upgrade",
+    "tls_upgrade_with_ca",
     "tls_accept",
     "tls_accept_within",
     "unix_listen",
@@ -482,6 +484,45 @@ impl Socket {
     /// The socket of descriptor `fd`, which it takes and closes.
     pub fn new(id: SocketId, kind: Kind, fd: Fd) -> Socket {
         Socket::with_fd(id, kind, fd.into_raw())
+    }
+
+    /// Take an idle stream for a TLS handshake. Close all plain handles before TLS starts.
+    pub(crate) fn take_for_tls(&self) -> Result<Fd, String> {
+        let mut state = lock(&self.0.state);
+        if state.closed || !is_valid_sock(self.fd()) {
+            return Err(self.kind().closed().into());
+        }
+        if state.write_closed {
+            return Err(WRITE_CLOSED.into());
+        }
+        if state.busy() || state.blocked != 0 || state.sides.iter().any(|s| !s.selects.is_empty()) {
+            return Err("the connection is in use".into());
+        }
+        if self.is_tls() {
+            return Err("the connection already uses TLS".into());
+        }
+        // Use a new descriptor so the TLS socket has its own poller registration.
+        #[cfg(unix)]
+        let fd = {
+            use std::os::fd::{BorrowedFd, IntoRawFd};
+            // SAFETY: the state lock keeps the open descriptor alive during the copy.
+            unsafe { BorrowedFd::borrow_raw(self.fd()) }
+                .try_clone_to_owned()
+                .map_err(|e| e.to_string())?
+                .into_raw_fd()
+        };
+        #[cfg(windows)]
+        let fd = {
+            use std::os::windows::io::{BorrowedSocket, IntoRawSocket};
+            // SAFETY: the state lock keeps the open socket alive during the copy.
+            unsafe { BorrowedSocket::borrow_raw(self.fd() as _) }
+                .try_clone_to_owned()
+                .map_err(|e| e.to_string())?
+                .into_raw_socket() as RawSock
+        };
+        state.closed = true;
+        self.release_fd(&mut state);
+        Ok(Fd(fd))
     }
 
     /// The socket of the descriptor `fd`, or of none for `INVALID_SOCK`.

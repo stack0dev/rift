@@ -533,6 +533,8 @@ pub(crate) const NO_ROW: &[&str] = &[
     "tls_connect",
     "tls_connect_within",
     "tls_connect_with_ca",
+    "tls_upgrade",
+    "tls_upgrade_with_ca",
     "tls_accept",
     "tls_accept_within",
     "unix_listen",

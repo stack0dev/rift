@@ -856,6 +856,14 @@ effects { net, clock }
 extern function tls_connect_with_ca(address: Text, server_name: Text, ca_file: Text) -> Result<Conn, Text>
 effects { net, fs }
 
+/// Upgrade an idle TCP connection. Verify the server with the system root certificates.
+extern function tls_upgrade(conn: Conn, server_name: Text) -> Result<Conn, Text>
+effects { net }
+
+/// Upgrade an idle TCP connection. Verify the server with the PEM CA file.
+extern function tls_upgrade_with_ca(conn: Conn, server_name: Text, ca_file: Text) -> Result<Conn, Text>
+effects { net, fs }
+
 /// Wait for the next TCP connection on `listener` and complete a server-side TLS handshake
 /// using the PEM certificate chain at `cert_file` and PEM private key at `key_file`.
 extern function tls_accept(listener: Listener, cert_file: Text, key_file: Text) -> Result<Conn, Text>

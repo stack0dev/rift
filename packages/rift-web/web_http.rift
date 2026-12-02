@@ -559,3 +559,33 @@ effects { net, clock, io, fs, ffi, random, env }
   close<Conn>(queue)
   for task in workers { wait<Unit>(task) }
 }
+
+/// Accept HTTPS requests until stop receives a signal.
+function serve_tls_on(listener: Listener, cert_file: Text, key_file: Text, cfg: ServeConfig, stop: Channel<Unit>, handler: fn(Request) -> Response effects { net, clock, io, fs, ffi, random, env }) -> Unit
+effects { net, clock, io, fs, ffi, random, env }
+{
+  const draining = channel<Unit>(0)
+  var workers: List<Task<Unit>> = []
+  for _ in list_range(0, 4) {
+    workers = list_push<Task<Unit>>(workers, spawn tls_worker(listener, cert_file, key_file, cfg, draining, handler))
+  }
+  const _ = receive<Unit>(stop)
+  close<Unit>(draining)
+  net_close_listener(listener)
+  for task in workers { wait<Unit>(task) }
+}
+
+function tls_worker(listener: Listener, cert_file: Text, key_file: Text, cfg: ServeConfig, draining: Channel<Unit>, handler: fn(Request) -> Response effects { net, clock, io, fs, ffi, random, env }) -> Unit
+effects { net, clock, io, fs, ffi, random, env }
+{
+  while true {
+    select {
+      receive<Unit>(draining) as _ => { return () }
+      otherwise => {}
+    }
+    match tls_accept_within(listener, cert_file, key_file, int_max(1, cfg.read_timeout_ms)) {
+      Ok(conn) => handle_connection(conn, cfg, draining, handler)
+      Err(_) => { if net_listener_address(listener) == "" { return () } }
+    }
+  }
+}

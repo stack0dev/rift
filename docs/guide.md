@@ -2010,6 +2010,10 @@ extern function tls_connect_within(address: Text, server_name: Text, ms: I64) ->
 effects { net, clock }
 extern function tls_connect_with_ca(address: Text, server_name: Text, ca_file: Text) -> Result<Conn, Text>
 effects { net, fs }
+extern function tls_upgrade(conn: Conn, server_name: Text) -> Result<Conn, Text>
+effects { net }
+extern function tls_upgrade_with_ca(conn: Conn, server_name: Text, ca_file: Text) -> Result<Conn, Text>
+effects { net, fs }
 extern function tls_accept(listener: Listener, cert_file: Text, key_file: Text) -> Result<Conn, Text>
 effects { net, fs }
 extern function tls_accept_within(listener: Listener, cert_file: Text, key_file: Text, ms: I64) -> Result<Conn, Text>
@@ -2030,8 +2034,11 @@ effects { net, fs, clock }
   `udp_close` closes the socket.
 - **TLS**: `tls_connect` and `tls_connect_within` open a TLS 1.2/1.3 client connection with
   SNI and certificate/hostname verification against system root CAs (`tls_connect_with_ca`
-  verifies against a PEM CA file). `tls_accept` and `tls_accept_within` accept on a TCP
-  `Listener` and complete a server-side TLS handshake with PEM `cert_file` and `key_file`.
+  verifies against a PEM CA file). `tls_upgrade` and `tls_upgrade_with_ca` use the same
+  checks on an existing idle connection. Once the upgrade starts, all copies of the old
+  handle are closed. Use the returned connection after a successful handshake.
+  `tls_accept` and `tls_accept_within` accept on a TCP `Listener` and complete a
+  server-side TLS handshake with PEM `cert_file` and `key_file`.
   All `tls_*` functions return a regular `Conn`, so `net_read`, `net_write`, `net_read_within`,
   `net_write_within`, `net_peer_address`, `net_close_write`, and `net_close` work unchanged.
   TLS loads the system OpenSSL (`libssl`) dynamically on first use (`RIFT_LIBSSL` overrides

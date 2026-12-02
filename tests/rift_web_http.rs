@@ -272,3 +272,99 @@ fn custom_loop_reads_one_message_at_a_time() {
     server.finish();
     assert_eq!(output.join().unwrap(), format!("{addr}\n"));
 }
+
+#[test]
+fn https_client_and_server_replay_without_certificates() {
+    let app = APP.replace(
+        "web_http.serve_on(listener, cfg",
+        r#"web_http.serve_tls_on(listener, "cert.pem", "key.pem", cfg"#,
+    );
+    let dir = TestDir::with_files(
+        "https-server",
+        &[("app.rift", &app), ("web_http.rift", HTTP)],
+    );
+    let cert = Command::new("openssl")
+        .current_dir(&*dir)
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+            "-keyout",
+            "key.pem",
+            "-out",
+            "cert.pem",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cert.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cert.stderr)
+    );
+    let command = || {
+        let mut cmd = rift();
+        cmd.current_dir(&*dir).arg("run").arg(&*dir);
+        cmd
+    };
+    let trace = dir.join("server.trace");
+    let (mut server, addr, output) = launch(command().arg("--record").arg(&trace));
+    let client = TestDir::with_files("https-client", &[("client.rift", &r#"module client
+
+function main() -> Result<Unit, Text>
+effects { net, fs, clock, io }
+{
+  const conn = tls_connect_with_ca("ADDRESS", "localhost", "cert.pem")?
+  net_write(conn, b"GET /stop HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?
+  var data = b""
+  while true {
+    const part = net_read_within(conn, 4096, 3000)?
+    if part == b"" { break }
+    data = bytes_concat(data, part)
+    if bytes_find(data, b"\r\n\r\n", 0) != None { break }
+  }
+  net_close(conn)
+  const response = text_of_bytes_lossy(data)
+  if !text_starts_with(response, "HTTP/1.1 204 ") || !text_ends_with(response, "\r\n\r\n") { return Err(response) }
+  print("HTTPS 204")
+  return Ok(())
+}
+"#.replace("ADDRESS", &addr))]);
+    let call = |flag: &str| {
+        let out = rift()
+            .current_dir(&*dir)
+            .arg("run")
+            .arg(&*client)
+            .arg(flag)
+            .arg(client.join("client.trace"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let response = call("--record");
+    assert!(response.contains("HTTPS 204"), "{response}");
+    server.finish();
+    let live = output.join().unwrap();
+    assert_eq!(live, format!("{addr}\nstop\ndrained\n"));
+    for file in ["cert.pem", "key.pem"] {
+        std::fs::remove_file(dir.join(file)).unwrap();
+    }
+    assert_eq!(call("--replay"), response);
+    let (mut replay, replay_addr, recorded) = launch(command().arg("--replay").arg(&trace));
+    assert_eq!(replay_addr, addr);
+    replay.finish();
+    assert_eq!(recorded.join().unwrap(), live);
+}

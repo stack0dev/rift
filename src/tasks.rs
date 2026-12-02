@@ -6059,6 +6059,23 @@ impl Here<'_, '_> {
                 deadline,
                 unused,
             ),
+            "tls_upgrade" | "tls_upgrade_with_ca" => {
+                let id = self.next_socket();
+                match as_socket(&args[0]).take_for_tls() {
+                    Ok(fd) => {
+                        let conn = self.adopt(Socket::new(id, net::Kind::Conn, fd));
+                        self.tls_client(
+                            name,
+                            conn,
+                            args[1].as_text(),
+                            args.get(2).map(Value::as_text),
+                            None,
+                            unused,
+                        )
+                    }
+                    Err(e) => Ok(err(&e)),
+                }
+            }
             "tls_accept" => {
                 let l = &*as_socket(&args[0]);
                 let cert = args[1].as_text();
@@ -6287,29 +6304,7 @@ impl Here<'_, '_> {
                 false => self.socket_op(name, &c, Dir::Write, deadline, unused, net::connected)?,
             };
             match made {
-                Ok(()) => {
-                    let session = match crate::tls::TlsSession::client(c.fd(), server_name, ca_file)
-                    {
-                        Ok(s) => s,
-                        Err(e) => {
-                            c.close();
-                            return Ok(err(&e));
-                        }
-                    };
-                    c.attach_tls(session);
-                    match self.tls_drive(name, &c, Dir::Write, deadline, unused, |s| {
-                        s.handshake_client()
-                    })? {
-                        Ok(()) => return Ok(ok(Value::handle(c))),
-                        Err(e) => {
-                            c.close();
-                            if deadline.is_some_and(|at| poller::now() >= at) {
-                                return Ok(err(net::TIMED_OUT));
-                            }
-                            return Ok(err(&e));
-                        }
-                    }
-                }
+                Ok(()) => return self.tls_client(name, c, server_name, ca_file, deadline, unused),
                 Err(e) => {
                     c.close();
                     if deadline.is_some_and(|at| poller::now() >= at) {
@@ -6320,6 +6315,44 @@ impl Here<'_, '_> {
             }
         }
         Ok(err(&format!("cannot connect to `{address}`: {last}")))
+    }
+
+    fn tls_client(
+        &mut self,
+        name: &str,
+        conn: Socket,
+        server_name: &str,
+        ca_file: Option<&str>,
+        deadline: Option<u64>,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        let session = self.socket_op(name, &conn, Dir::Write, deadline, unused, |fd| {
+            match crate::tls::TlsSession::client(fd, server_name, ca_file) {
+                Ok(session) => Io::Done(session),
+                Err(e) => Io::Failed(e),
+            }
+        })?;
+        let session = match session {
+            Ok(session) => session,
+            Err(e) => {
+                conn.close();
+                return Ok(err(&e));
+            }
+        };
+        conn.attach_tls(session);
+        match self.tls_drive(name, &conn, Dir::Write, deadline, unused, |s| {
+            s.handshake_client()
+        })? {
+            Ok(()) => Ok(ok(Value::handle(conn))),
+            Err(e) => {
+                conn.close();
+                if deadline.is_some_and(|at| poller::now() >= at) {
+                    Ok(err(net::TIMED_OUT))
+                } else {
+                    Ok(err(&e))
+                }
+            }
+        }
     }
 
     /// Drives a non-blocking TLS operation that may need either `Dir::Read` or `Dir::Write`
