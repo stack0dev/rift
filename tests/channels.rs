@@ -205,7 +205,7 @@ effects {{ io }}
 
 fn one_producer_and_one_consumer_pass_ten_thousand_values_in_order() {
     let _s = serial();
-    for capacity in [1, 16] {
+    for capacity in [0, 1, 16] {
         let src = one_to_one(capacity, 10_000);
         assert_eq!(
             output(&src),
@@ -722,8 +722,8 @@ function main() -> Unit {
         )
     );
     for (n, written) in [
-        (0, "list_length<I64>([])"),
         (-1, "list_length<I64>([]) - 1"),
+        (-5, "list_length<I64>([]) - 5"),
     ] {
         let src = program(&format!(
             "function main() -> Unit {{
@@ -735,7 +735,7 @@ function main() -> Unit {
         assert_eq!(
             error_at(&src),
             (
-                format!("a channel needs a capacity of at least 1, not {n}"),
+                format!("a channel needs a capacity of at least 0, not {n}"),
                 Some(position(&src, "channel<I64>(", 0))
             )
         );
@@ -1403,15 +1403,15 @@ fn a_channel_type_is_allowed_wherever_a_value_may_be() {
 
 #[test]
 
-fn a_channel_with_a_literal_capacity_below_one_is_refused() {
+fn a_channel_with_a_negative_literal_capacity_is_refused() {
     let _s = serial();
-    for capacity in ["0", "-1", "-20"] {
+    for capacity in ["-1", "-20"] {
         let body = format!(
             "function f() -> I64 {{\n  const c = channel<I64>({capacity})\n  close<I64>(c)\n  return 0\n}}\n"
         );
         assert_eq!(all_codes(&body), ["CHN002"], "{capacity}");
     }
-    let body = "function f(n: I64) -> I64 {\n  const c = channel<I64>(1)\n  const d = channel<I64>(n)\n  close<I64>(c)\n  close<I64>(d)\n  return 0\n}\n";
+    let body = "function f(n: I64) -> I64 {\n  const z = channel<I64>(0)\n  const c = channel<I64>(1)\n  const d = channel<I64>(n)\n  close<I64>(z)\n  close<I64>(c)\n  close<I64>(d)\n  return 0\n}\n";
     assert_eq!(all_codes(body), Vec::<&str>::new());
 }
 
@@ -1888,6 +1888,166 @@ fn a_send_that_waits_for_the_end_of_a_replay_frees_the_value_it_holds() {
                 );
                 every_stack_unmapped(&format!("{mode:?} on {tasks}"));
             }
+        }
+    }
+}
+
+#[test]
+fn unbuffered_channel_blocks_send_without_receiver_and_detects_deadlock() {
+    let _s = serial();
+    let src = program(
+        r#"function main() -> Unit {
+  const c = channel<I64>(0)
+  send<I64>(c, 1)
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let trap = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
+                .expect_err("send on channel(0) without receiver must deadlock");
+            assert!(
+                trap.message.contains("every task is waiting"),
+                "{mode:?} on {tasks}: {}",
+                trap.message
+            );
+            assert!(
+                waiting(&ws, &trap).iter().any(|w| w.contains("send")),
+                "{mode:?} on {tasks}: {:?}",
+                waiting(&ws, &trap)
+            );
+        }
+    }
+}
+
+#[test]
+fn unbuffered_channel_many_to_many_select_timeout_cancel_and_replay() {
+    let _s = serial();
+    let src = program(
+        r#"function producer(c: Channel<I64>, base: I64, count: I64) -> Unit {
+  var i = 0
+  while i < count {
+    send<I64>(c, base + i)
+    i = i + 1
+  }
+}
+
+function select_sender(c: Channel<I64>, v: I64) -> Unit {
+  select {
+    send<I64>(c, v) => {}
+  }
+}
+
+function select_receiver(c: Channel<I64>) -> I64 {
+  var got = -1
+  select {
+    receive<I64>(c) as x => {
+      match x {
+        Some(v) => got = v
+        None => got = -2
+      }
+    }
+  }
+  return got
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  // 1. Many-to-many rendezvous across 4 producers and 2 consumers.
+  const c = channel<I64>(0)
+  const p1 = spawn producer(c, 0, 50)
+  const p2 = spawn producer(c, 50, 50)
+  const p3 = spawn producer(c, 100, 50)
+  const p4 = spawn producer(c, 150, 50)
+  var total = 0
+  var seen = 0
+  while seen < 200 {
+    match receive<I64>(c) {
+      Some(v) => {
+        total = total + v
+        seen = seen + 1
+      }
+      None => break
+    }
+  }
+  wait<Unit>(p1)
+  wait<Unit>(p2)
+  wait<Unit>(p3)
+  wait<Unit>(p4)
+  close<I64>(c)
+
+  // 2. select send <-> select receive on channel(0).
+  const s = channel<I64>(0)
+  const sr = spawn select_receiver(s)
+  const ss = spawn select_sender(s, 777)
+  wait<Unit>(ss)
+  const got = wait<I64>(sr)
+  close<I64>(s)
+
+  // 3. receive_within timeout on empty channel(0) and handoff when sender arrives.
+  const t = channel<I64>(0)
+  const timed = match receive_within<I64>(t, 10) {
+    Ok(_) => -100
+    Err(e) => if e == timed_out() { 1 } else { -200 }
+  }
+  const ts = spawn select_sender(t, 42)
+  const got_timed = match receive_within<I64>(t, 2000) {
+    Ok(Some(v)) => v
+    _ => -300
+  }
+  wait<Unit>(ts)
+
+  // 4. cancel wakes a task blocked in send on channel(0).
+  const stuck = spawn select_sender(t, 99)
+  sleep_ms(10)
+  const cancelled = match cancel<Unit>(stuck) {
+    None => 1
+    Some(_) => -400
+  }
+  close<I64>(t)
+
+  print(text_of_int(total + got + timed + got_timed + cancelled))
+}
+"#,
+    );
+    let expected = format!("{}\n", (0..200i64).sum::<i64>() + 777 + 1 + 42 + 1);
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        // Record on 8 threads, replay on 1 and 8 threads!
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, true);
+        let val = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, 8))
+            .unwrap_or_else(|t| panic!("{mode:?} live failed: {}", t.message));
+        let entries = host.recorded.take().unwrap();
+        drop(host);
+        let live_out = String::from_utf8(out).unwrap();
+        assert_eq!(live_out, expected, "{mode:?} live");
+        let trace = write_trace(&Trace {
+            entry: "t.main".into(),
+            program: "p".into(),
+            entries,
+            returned: Some(rift::host::Returned::of_value(&val)),
+            waiting: false,
+            stopped: None,
+        });
+        for tasks in TASKS {
+            let mut rout = Vec::new();
+            let mut rhost = ReplayHost::new(&mut rout, read_trace(&trace).unwrap());
+            vm::run(&ws, main, Vec::new(), &mut rhost, limits(mode, None, tasks))
+                .unwrap_or_else(|t| panic!("{mode:?} replay on {tasks} failed: {}", t.message));
+            assert!(rhost.divergence.is_none(), "{mode:?} replay on {tasks}");
+            drop(rhost);
+            assert_eq!(
+                String::from_utf8(rout).unwrap(),
+                expected,
+                "{mode:?} replay on {tasks}"
+            );
         }
     }
 }

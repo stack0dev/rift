@@ -561,7 +561,8 @@ extern function wait<T>(task: Task<T>) -> T
 /// cancelled, or stops here with `task`'s run-time error if it failed.
 extern function cancel<T>(task: Task<T>) -> Option<T>
 
-/// A new, empty channel with room for `capacity` values. A capacity below 1 stops the
+/// A new, empty channel with room for `capacity` values (0 makes an unbuffered
+/// rendezvous channel whose sends wait for a receiver). A negative capacity stops the
 /// program.
 extern function channel<T>(capacity: I64) -> Channel<T>
 

@@ -18,6 +18,7 @@
 //!   hash `Map<K, V>`, records, tagged unions (`Option`/`Result`), closures & first-class
 //!   functions (`Table` + `call_indirect`), `CompareValue`, `Borrow`, and `Box`/`Unbox`.
 
+mod array;
 mod encode;
 mod js;
 mod json;
@@ -659,6 +660,27 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
             feat.val_eq = true;
         }
         "json_text" | "json_parse" | "text_of_f64" => {
+            feat.json = true;
+            feat.bytes = true;
+            feat.map = true;
+            feat.val_eq = true;
+        }
+        "f64_exp" | "f64_log" | "f64_sin" | "f64_cos" | "f64_tanh" | "f64_pow" | "f64_of_text" => {
+            feat.math = true;
+        }
+        "text_of_array" => {
+            feat.array = true;
+            feat.math = true;
+            feat.text_fmt = true;
+            feat.json = true;
+            feat.bytes = true;
+            feat.map = true;
+            feat.val_eq = true;
+        }
+        s if s.starts_with("array_") => {
+            feat.array = true;
+            feat.math = true;
+            feat.text_fmt = true;
             feat.json = true;
             feat.bytes = true;
             feat.map = true;
@@ -2940,6 +2962,286 @@ fn emit_call_extern(
         "map_values" => {
             c.local_get(lay.loc(args[0]));
             c.call(helpers.map_values.expect("map_values"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_exp" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.math.expect("math").f64_exp);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_log" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.math.expect("math").f64_log);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_sin" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.math.expect("math").f64_sin);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_cos" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.math.expect("math").f64_cos);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_tanh" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.math.expect("math").f64_tanh);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_pow" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.math.expect("math").f64_pow);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_of_text" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.math.expect("math").f64_of_text);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_zeros" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").zeros);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_full" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.array.expect("array").full);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_of_list" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").of_list);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_of_rows" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").of_rows);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_range" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.call(helpers.array.expect("array").range);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_linspace" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.call(helpers.array.expect("array").linspace);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_identity" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").identity);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_reshape" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.array.expect("array").reshape);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_transpose" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").transpose);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_rows" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").rows);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_at1" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.array.expect("array").at1);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_at2" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.call(helpers.array.expect("array").at2);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_get" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.array.expect("array").get);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_put1" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.call(helpers.array.expect("array").put1);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_put2" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.local_get(lay.loc(args[3]));
+            c.call(helpers.array.expect("array").put2);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_put" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.call(helpers.array.expect("array").put);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_row" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.array.expect("array").row);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_column" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.array.expect("array").column);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_slice" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.local_get(lay.loc(args[3]));
+            c.call(helpers.array.expect("array").slice);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_add" | "array_sub" | "array_mul" | "array_div" | "array_min_of" | "array_max_of" => {
+            let op = match name {
+                "array_add" => array::WAB_ADD,
+                "array_sub" => array::WAB_SUB,
+                "array_mul" => array::WAB_MUL,
+                "array_div" => array::WAB_DIV,
+                "array_min_of" => array::WAB_MIN,
+                _ => array::WAB_MAX,
+            };
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.i32_const(op);
+            c.call(helpers.array.expect("array").binop);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_add_number" | "array_scale" | "array_div_number" | "array_power" => {
+            let op = match name {
+                "array_add_number" => array::WAS_ADD,
+                "array_scale" => array::WAS_MUL,
+                "array_div_number" => array::WAS_DIV,
+                _ => array::WAS_POW,
+            };
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.i32_const(op);
+            c.call(helpers.array.expect("array").scalar_op);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_neg" | "array_abs" | "array_sqrt" | "array_exp" | "array_log" | "array_sin"
+        | "array_cos" | "array_tanh" | "array_floor" | "array_ceil" | "array_round" => {
+            let op = match name {
+                "array_neg" => array::WAU_NEG,
+                "array_abs" => array::WAU_ABS,
+                "array_sqrt" => array::WAU_SQRT,
+                "array_exp" => array::WAU_EXP,
+                "array_log" => array::WAU_LOG,
+                "array_sin" => array::WAU_SIN,
+                "array_cos" => array::WAU_COS,
+                "array_tanh" => array::WAU_TANH,
+                "array_floor" => array::WAU_FLOOR,
+                "array_ceil" => array::WAU_CEIL,
+                _ => array::WAU_ROUND,
+            };
+            c.local_get(lay.loc(args[0]));
+            c.i32_const(op);
+            c.call(helpers.array.expect("array").unary_op);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_sum" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").sum);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_product" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").product);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_min" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").min);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_max" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").max);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_argmin" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").argmin);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_argmax" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").argmax);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_dot" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.array.expect("array").dot);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_norm" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").norm);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_sum_axis" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.i32_const(0);
+            c.call(helpers.array.expect("array").sum_or_mean_axis);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_mean_axis" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.i32_const(1);
+            c.call(helpers.array.expect("array").sum_or_mean_axis);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_matmul" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.array.expect("array").matmul);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_equal" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.array.expect("array").equal);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "array_close" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.call(helpers.array.expect("array").close);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_of_array" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.array.expect("array").text_of_array);
             c.local_set(lay.loc(dst.unwrap()));
         }
         other => {

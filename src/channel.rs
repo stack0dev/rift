@@ -306,6 +306,11 @@ fn join(a: *mut WaitNode, b: *mut WaitNode) -> *mut WaitNode {
     a
 }
 
+/// Joins two `Woken` lists taken from channels (`Selecting::link`).
+pub(crate) fn join_woken(a: Woken, b: Woken) -> Woken {
+    Woken(join(a.0, b.0))
+}
+
 /// What the lock guards.
 struct State {
     values: VecDeque<Value>,
@@ -342,7 +347,14 @@ impl State {
         };
         turn_came
             && match kind {
-                Kind::Send => self.closed || self.values.len() < capacity,
+                Kind::Send => {
+                    self.closed
+                        || if capacity == 0 {
+                            self.values.is_empty() && !self.receivers.is_empty()
+                        } else {
+                            self.values.len() < capacity
+                        }
+                }
                 Kind::Receive => self.closed || !self.values.is_empty(),
                 Kind::Close => true,
             }
@@ -393,21 +405,21 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The error of `channel` with a capacity below 1.
+/// The error of `channel` with a negative capacity.
 pub fn bad_capacity(capacity: i64) -> String {
-    format!("a channel needs a capacity of at least 1, not {capacity}")
+    format!("a channel needs a capacity of at least 0, not {capacity}")
 }
 
 impl Channel {
-    /// A new, empty, open channel with room for `capacity` values, at least 1.
+    /// A new, empty, open channel with room for `capacity` values (0 makes an unbuffered
+    /// rendezvous channel whose sends wait until a receiver is waiting).
     pub fn new(id: ChannelId, capacity: usize) -> Channel {
-        assert!(capacity >= 1, "a channel has room for a value");
         Channel(ManuallyDrop::new(Arc::new(ChannelData {
             id,
             capacity,
             state: Lock::new(State {
                 // A small channel gets its room at once; a large one grows as it fills.
-                values: VecDeque::with_capacity(capacity.min(64)),
+                values: VecDeque::with_capacity(capacity.clamp(1, 64)),
                 closed: false,
                 sends: 0,
                 receives: 0,
@@ -474,10 +486,12 @@ impl Channel {
             Op::Receive => {
                 let v = s.values.pop_front();
                 s.receives = n;
-                // A value taken makes a place; `None` makes none.
+                // A value taken makes a place; `None` makes none. On an unbuffered channel
+                // (`capacity == 0`), wake the next sender only if another receiver is already
+                // waiting to take the handoff.
                 let woken = match v {
-                    Some(_) => s.senders.pop(),
-                    None => std::ptr::null_mut(),
+                    Some(_) if capacity > 0 || !s.receivers.is_empty() => s.senders.pop(),
+                    _ => std::ptr::null_mut(),
                 };
                 (v, woken)
             }
@@ -497,56 +511,82 @@ impl Channel {
     }
 
     /// Links `node`, the node of a stack run suspended in an operation of `kind` at
-    /// `turn`, in the list of its kind, unless the operation can go on now. False when
-    /// it can: the caller puts the stack run back on the queue.
+    /// `turn`, in the list of its kind, unless the operation can go on now. Returns
+    /// `(linked, woken)`: `linked` is false when it can go on at once (the caller puts
+    /// the stack run back on the queue), and on an unbuffered channel (`capacity == 0`),
+    /// parking a receiver wakes a waiting sender (or all waiting senders in a replay) so
+    /// the rendezvous handoff proceeds.
     ///
     /// # Safety
     ///
     /// `node` is the node of a suspended stack run in no list, which stays alive until it
     /// is unlinked (`attempt` or `remove`).
-    pub unsafe fn park(&self, node: *mut WaitNode, kind: Kind, turn: Turn) -> bool {
+    pub unsafe fn park(&self, node: *mut WaitNode, kind: Kind, turn: Turn) -> (bool, Woken) {
         let mut s = self.lock();
         if s.can_go(kind, turn, self.0.capacity) {
-            return false;
+            return (false, Woken(std::ptr::null_mut()));
         }
         // SAFETY: as the caller guarantees; the lock is held.
-        unsafe {
+        let woken = unsafe {
             match kind {
-                Kind::Send | Kind::Close => s.senders.push(node),
-                Kind::Receive => s.receivers.push(node),
+                Kind::Send | Kind::Close => {
+                    s.senders.push(node);
+                    std::ptr::null_mut()
+                }
+                Kind::Receive => {
+                    s.receivers.push(node);
+                    if self.0.capacity == 0 && s.values.is_empty() {
+                        if turn == Turn::Any {
+                            s.senders.pop()
+                        } else {
+                            s.senders.take()
+                        }
+                    } else {
+                        std::ptr::null_mut()
+                    }
+                }
             }
-        }
-        true
+        };
+        (true, Woken(woken))
     }
 
     /// `park` for a `receive_within` (plan 094), whose timer of the poller is `timer`:
     /// links `node` in the list of receivers, unless a value is there, the channel is
     /// closed, or the timer is gone (its time came, or a stop ended it, before this
-    /// park: nothing would wake the task for it). False when it does not link it.
+    /// park: nothing would wake the task for it). Returns `(linked, woken)`.
     ///
     /// # Safety
     ///
     /// As for `park`.
-    pub unsafe fn park_timed(&self, node: *mut WaitNode, timer: crate::poller::TimerId) -> bool {
+    pub unsafe fn park_timed(
+        &self,
+        node: *mut WaitNode,
+        timer: crate::poller::TimerId,
+    ) -> (bool, Woken) {
         let mut s = self.lock();
         if s.can_go(Kind::Receive, Turn::Any, self.0.capacity) || !crate::poller::is_set(timer) {
-            return false;
+            return (false, Woken(std::ptr::null_mut()));
         }
         // SAFETY: as the caller guarantees; the lock is held.
         unsafe { s.receivers.push(node) };
-        true
+        let woken = if self.0.capacity == 0 && s.values.is_empty() {
+            s.senders.pop()
+        } else {
+            std::ptr::null_mut()
+        };
+        (true, Woken(woken))
     }
 
     /// Links `node`, the node of an arm of a `select` that waits for an operation of
     /// `kind` (`tasks::ArmNode`), in the list of its kind, unless the operation can go on
-    /// now. False when it can: the node is in no list, and the select goes on.
+    /// now. Returns `(linked, woken)`.
     ///
     /// # Safety
     ///
     /// `node` is an arm's node in no list, which stays alive until the thread that
     /// unlinks it is done with it: the caller of an operation of the channel, which
     /// claims its select, or of `remove_arm`.
-    pub unsafe fn park_arm(&self, node: *mut WaitNode, kind: Kind) -> bool {
+    pub unsafe fn park_arm(&self, node: *mut WaitNode, kind: Kind) -> (bool, Woken) {
         // SAFETY: as the caller guarantees.
         unsafe { self.park(node, kind, Turn::Any) }
     }
@@ -772,8 +812,8 @@ mod tests {
         // Two receivers wait on the empty channel; a third finds it can go on later.
         // SAFETY: the nodes live in `own` until the end of the test, each in one list.
         unsafe {
-            assert!(c.park(p[0], Kind::Receive, Turn::Any));
-            assert!(c.park(p[1], Kind::Receive, Turn::Any));
+            assert!(c.park(p[0], Kind::Receive, Turn::Any).0);
+            assert!(c.park(p[1], Kind::Receive, Turn::Any).0);
         }
         let (a, w) = c.attempt(Op::Send(Value::Int(1)), Turn::Any, false);
         let _ = done(a);
@@ -781,9 +821,12 @@ mod tests {
         // The channel is full: a sender can park, and one that would find room cannot.
         // SAFETY: as above.
         unsafe {
-            assert!(!c.park(p[0], Kind::Receive, Turn::Any), "a value is there");
-            assert!(c.park(p[2], Kind::Send, Turn::Any));
-            assert!(c.park(p[3], Kind::Send, Turn::Any));
+            assert!(
+                !c.park(p[0], Kind::Receive, Turn::Any).0,
+                "a value is there"
+            );
+            assert!(c.park(p[2], Kind::Send, Turn::Any).0);
+            assert!(c.park(p[3], Kind::Send, Turn::Any).0);
         }
         let (a, w) = c.attempt(Op::Receive, Turn::Any, false);
         assert_eq!(done(a).received, Some(Value::Int(1)));
@@ -792,7 +835,7 @@ mod tests {
         assert!(!c.remove(p[3]));
         // SAFETY: as above.
         unsafe {
-            assert!(c.park(p[3], Kind::Receive, Turn::Any));
+            assert!(c.park(p[3], Kind::Receive, Turn::Any).0);
         }
         // The close wakes the senders first, then the receivers.
         let (a, w) = c.attempt(Op::Close, Turn::Any, false);
@@ -812,7 +855,7 @@ mod tests {
         let mut node = WaitNode::default();
         let p = &mut node as *mut WaitNode;
         // SAFETY: the node lives until the end of the test.
-        unsafe { assert!(c.park(p, Kind::Send, Turn::At(2))) };
+        unsafe { assert!(c.park(p, Kind::Send, Turn::At(2)).0) };
         let (a, w) = c.attempt(Op::Send(Value::Int(1)), Turn::At(1), true);
         assert_eq!(done(a).n, 1);
         assert_eq!(nodes(w), [p.addr()], "a replay wakes every waiter");
@@ -898,5 +941,54 @@ mod tests {
                 .sum::<i64>()
         });
         assert_eq!(total, (0..2 * n).sum::<i64>());
+    }
+
+    #[test]
+    fn unbuffered_channel_rendezvous_blocks_without_receiver_and_wakes_sender_on_receive_park() {
+        let c = Channel::new(id(1), 0);
+        let mut own: Vec<Box<WaitNode>> = (0..4).map(|_| Box::default()).collect();
+        let p: Vec<*mut WaitNode> = own.iter_mut().map(|b| &mut **b as *mut WaitNode).collect();
+
+        // Send waits when no receiver is parked.
+        let (a, w) = c.attempt(Op::Send(Value::Int(7)), Turn::Any, false);
+        assert!(matches!(a, Attempt::Waits(Op::Send(Value::Int(7)))));
+        assert!(nodes(w).is_empty());
+
+        // Sender parks; then receiver parks and wakes the waiting sender.
+        // SAFETY: the nodes live in `own` until the end of the test.
+        unsafe {
+            let (linked, w) = c.park(p[0], Kind::Send, Turn::Any);
+            assert!(linked);
+            assert!(nodes(w).is_empty());
+            let (linked, w) = c.park(p[1], Kind::Receive, Turn::Any);
+            assert!(linked);
+            assert_eq!(nodes(w), [p[0].addr()]);
+        }
+
+        // Now the woken sender succeeds and wakes the parked receiver.
+        let (a, w) = c.attempt(Op::Send(Value::Int(7)), Turn::Any, false);
+        assert_eq!(done(a).n, 1);
+        assert_eq!(nodes(w), [p[1].addr()]);
+
+        // A second send while the handoff slot is full must wait.
+        let (a, _) = c.attempt(Op::Send(Value::Int(8)), Turn::Any, false);
+        assert!(matches!(a, Attempt::Waits(Op::Send(Value::Int(8)))));
+
+        // Receiver drains the handoff value; with no second receiver parked, no sender is woken.
+        let (a, w) = c.attempt(Op::Receive, Turn::Any, false);
+        assert_eq!(done(a).received, Some(Value::Int(7)));
+        assert!(nodes(w).is_empty());
+
+        // Replay: parking a receiver wakes all waiting senders so the one with Turn::At(n) proceeds.
+        // SAFETY: as above.
+        unsafe {
+            assert!(c.park(p[2], Kind::Send, Turn::At(3)).0);
+            assert!(c.park(p[3], Kind::Send, Turn::At(2)).0);
+            let (linked, w) = c.park(p[1], Kind::Receive, Turn::At(2));
+            assert!(linked);
+            assert_eq!(nodes(w), [p[2].addr(), p[3].addr()]);
+        }
+        assert!(c.remove(p[1]));
+        drop(own);
     }
 }

@@ -788,8 +788,9 @@ effects { clock }
 function timed_out() -> Text
 ```
 
-- `channel<T>(capacity)` makes an empty channel that holds up to `capacity` values. A
-  capacity below 1 is a run-time error, and `CHN002` when it is a literal.
+- `channel<T>(capacity)` makes an empty channel that holds up to `capacity` values
+  (`capacity` 0 makes an unbuffered rendezvous channel whose sends wait until a receiver
+  is waiting). A negative capacity is a run-time error, and `CHN002` when it is a literal.
 - `send<T>(c, v)` puts `v` at the end. It waits while the channel holds `capacity`
   values. A `send` to a closed channel is a run-time error, also a `send` that waits
   when the channel closes.
@@ -2857,7 +2858,7 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | TSK002 | `spawn` of a function value or a constructor; spawn a named function |
 | TSK003 | `spawn` of a prelude function of the runtime |
 | TSK004 | `spawn` of a function with `..name` in its effects |
-| CHN002 | `channel` with a literal capacity below 1 |
+| CHN002 | `channel` with a negative literal capacity |
 | SEL001 | An arm of a `select` that is not `receive<T>(channel)`, `send<T>(channel, value)`, `wait<T>(task)`, `after MS`, or `otherwise` |
 | SEL002 | A `select` with two `after` arms, two `otherwise` arms, or one of each |
 | SEL003 | `as name` on an arm with no result: a `send`, `after`, or `otherwise` |
@@ -2935,8 +2936,8 @@ effects { ffi }
 
 These do not exist yet. Do not write them:
 
-- Channels without room (capacity 0), a random choice among the arms of a `select` that
-  can go on, and a socket as an arm of a `select`
+- A random choice among the arms of a `select` that can go on, and a socket as an arm of
+  a `select`
 - Methods, traits, interfaces
 - Exceptions; use `Result` and `?`
 - Mutable records or fields, references, pointers

@@ -1449,10 +1449,12 @@ impl Selecting {
     }
 
     /// Links the node of each of `arms` in the list of its channel or task, for the
-    /// thread that suspended the task of `sel` (`Run::park`), and sets `ARMED`. False
-    /// when the task goes on at once: an arm could go on as its node was linked (the
-    /// nodes after it are not linked), or an event came meanwhile.
-    fn link(sel: &Arc<Selecting>, arms: &[SelectArm<'_>]) -> bool {
+    /// thread that suspended the task of `sel` (`Run::park`), and sets `ARMED`. Returns
+    /// `(linked, woken)`: `linked` is false when the task goes on at once (an arm could
+    /// go on as its node was linked, or an event came meanwhile), and `woken` collects
+    /// any waiting senders woken by parking a receive arm on an unbuffered channel.
+    fn link(sel: &Arc<Selecting>, arms: &[SelectArm<'_>]) -> (bool, channel::Woken) {
+        let mut woken = channel::Woken(std::ptr::null_mut());
         for (i, (arm, at)) in arms.iter().zip(sel.arms.iter()).enumerate() {
             // The list's reference to the select, which the thread that takes the node
             // out gives up (`claim_arm`, `claim_watch`, `Here::unregister`).
@@ -1461,8 +1463,16 @@ impl Selecting {
             // select, which the list's reference keeps alive until the node is out.
             let linked = unsafe {
                 match arm {
-                    SelectArm::Receive(c) => c.park_arm(at.node(), Kind::Receive),
-                    SelectArm::Send(c, _) => c.park_arm(at.node(), Kind::Send),
+                    SelectArm::Receive(c) => {
+                        let (ok, w) = c.park_arm(at.node(), Kind::Receive);
+                        woken = channel::join_woken(woken, w);
+                        ok
+                    }
+                    SelectArm::Send(c, _) => {
+                        let (ok, w) = c.park_arm(at.node(), Kind::Send);
+                        woken = channel::join_woken(woken, w);
+                        ok
+                    }
                     // With a node of the run, not `at` (`WatchNodes`). The run lives:
                     // a thread of it parks the select.
                     SelectArm::Wait(t) => {
@@ -1481,13 +1491,14 @@ impl Selecting {
                 // SAFETY: the reference made above, for a node that was not linked.
                 drop(unsafe { given_up_by_a_list(held) });
                 sel.fire();
-                return false;
+                return (false, woken);
             }
             sel.linked.store(i + 1, Ordering::Release);
         }
-        (sel.state)
+        let armed = (sel.state)
             .compare_exchange(PARKING, ARMED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+            .is_ok();
+        (armed, woken)
     }
 }
 
@@ -3689,6 +3700,7 @@ impl<'h> Run<'h> {
         // SAFETY: exclusive ownership of `run` before linking it into any wait list.
         unsafe { (*r).in_parked = true };
         let mut failed_wake: Option<WakeAction> = None;
+        let mut extra_wake = channel::Woken(std::ptr::null_mut());
         let parked_kind: Option<ParkedKind> = match waits {
             // SAFETY: the node of a suspended stack run that waits for `task` and is in
             // no list. It stays alive until the list is taken: a stack run is freed only
@@ -3707,12 +3719,13 @@ impl<'h> Run<'h> {
                 kind,
                 turn,
             } => {
-                let ok = unsafe {
+                let (ok, woken) = unsafe {
                     match (*r).timer {
                         None => chan.park(r.cast(), kind, turn),
                         Some(timer) => chan.park_timed(r.cast(), timer),
                     }
                 };
+                extra_wake = woken;
                 match ok {
                     true => Some(ParkedKind::Channel(chan.clone())),
                     false => {
@@ -3739,7 +3752,9 @@ impl<'h> Run<'h> {
                 // it is resumed only after this function put it on a queue or set
                 // `ARMED` (see `Selecting`).
                 let arms = unsafe { &**arms };
-                match Selecting::link(sel, arms) {
+                let (ok, woken) = Selecting::link(sel, arms);
+                extra_wake = woken;
+                match ok {
                     true => Some(ParkedKind::Select(Arc::clone(sel))),
                     false => {
                         failed_wake = Some(WakeAction::Ready(me, run));
@@ -3799,6 +3814,9 @@ impl<'h> Run<'h> {
             if let Some(action) = failed_wake {
                 self.apply_wakes(vec![action]);
             }
+        }
+        if !extra_wake.0.is_null() {
+            self.wake_list(me, extra_wake.0);
         }
     }
 
@@ -7377,7 +7395,7 @@ impl Effects for Here<'_, '_> {
     }
 
     fn make_channel(&mut self, capacity: i64) -> Result<Channel, String> {
-        if capacity < 1 {
+        if capacity < 0 {
             return Err(channel::bad_capacity(capacity));
         }
         if !switch::available() {
@@ -9168,7 +9186,7 @@ mod tests {
         assert!(matches!(send(&b, 1).0, Attempt::Done(_)));
         let arms = three_arms(&a, &b, &t);
         let sel = Selecting::new(home.leave(), &run, arms.len());
-        assert!(Selecting::link(&sel, &arms), "no arm can go on: it waits");
+        assert!(Selecting::link(&sel, &arms).0, "no arm can go on: it waits");
         assert_eq!(select_arms_linked(), 3);
         let (ca, cb) = (crate::vm::as_channel(&a), crate::vm::as_channel(&b));
         assert_eq!((ca.waiters(), cb.waiters()), (1, 1));
@@ -9220,10 +9238,10 @@ mod tests {
         unsafe { assert!(task.push_waiter(waiter)) };
         let arms = three_arms(&a, &b, &t);
         let sel = Selecting::new(home.leave(), &run, arms.len());
-        assert!(Selecting::link(&sel, &arms));
+        assert!(Selecting::link(&sel, &arms).0);
         let cb = crate::vm::as_channel(&b);
         // SAFETY: as above.
-        unsafe { assert!(cb.park(behind, Kind::Send, Turn::Any)) };
+        unsafe { assert!(cb.park(behind, Kind::Send, Turn::Any).0) };
         // A task that runs takes the value out of `b`: the place wakes the select, whose
         // node was first, and the sender behind it stays.
         let owner: *mut WaitNode = home.leave().0.as_ptr().cast();
@@ -9262,7 +9280,7 @@ mod tests {
         // As a task that waits in a `receive_within` counts (`SOCKET`).
         run.running.fetch_add(SOCKET, Ordering::AcqRel);
         // SAFETY: the node of the home run, in no list, which lives to the end.
-        unsafe { assert!(ca.park(node, Kind::Receive, Turn::Any)) };
+        unsafe { assert!(ca.park(node, Kind::Receive, Turn::Any).0) };
         // The timer has the node's address only. Another timer's end leaves the node.
         ca.expires().expired(other, node.addr(), 0);
         assert_eq!(ca.waiters(), 1);
@@ -9294,7 +9312,7 @@ mod tests {
         assert!(matches!(send(&b, 1).0, Attempt::Done(_)));
         let arms = three_arms(&a, &b, &t);
         let sel = Selecting::new(home.leave(), &run, arms.len());
-        assert!(Selecting::link(&sel, &arms));
+        assert!(Selecting::link(&sel, &arms).0);
         let ca = crate::vm::as_channel(&a);
         assert_eq!(ca.waiters(), 1);
         // The timer of a `receive_within` on `a` that ended long ago, whose stack run's
@@ -9338,7 +9356,7 @@ mod tests {
         for round in 0..rounds {
             // A select waits for the task: its node is the head of the task's list.
             let first = Selecting::new(home.leave(), &run, 1);
-            assert!(Selecting::link(&first, &arms), "round {round}");
+            assert!(Selecting::link(&first, &arms).0, "round {round}");
             let was = watch_node(&first, 0).addr();
             // Another waiter starts its push and reads the head. Before its exchange,
             // the select leaves the list and is freed, and a new select waits for the
@@ -9354,7 +9372,7 @@ mod tests {
                     assert_eq!(Arc::strong_count(&first), 1);
                     drop(first);
                     let next = Selecting::new(leave, run, 1);
-                    assert!(Selecting::link(&next, arms));
+                    assert!(Selecting::link(&next, arms).0);
                     *second.borrow_mut() = Some(next);
                 })
             };
@@ -9410,14 +9428,17 @@ mod tests {
         // that parks the select finds it claimed.
         let sel = Selecting::new(home.leave(), &run, arms.len());
         assert!(!sel.fire(), "a select that is being parked is not claimed");
-        assert!(!Selecting::link(&sel, &arms), "it goes on a queue at once");
+        assert!(
+            !Selecting::link(&sel, &arms).0,
+            "it goes on a queue at once"
+        );
         assert_eq!(select_arms_linked(), 3);
         here.unregister(&sel, &arms);
         assert_eq!(select_arms_linked(), 0);
         // An arm that can go on as its node is linked: the nodes after it are not linked.
         assert!(matches!(send(&a, 5).0, Attempt::Done(_)));
         let sel = Selecting::new(home.leave(), &run, arms.len());
-        assert!(!Selecting::link(&sel, &arms));
+        assert!(!Selecting::link(&sel, &arms).0);
         assert_eq!(select_arms_linked(), 0);
         here.unregister(&sel, &arms);
         assert_eq!(Arc::strong_count(&sel), 1);
@@ -9442,7 +9463,7 @@ mod tests {
                 SelectArm::Receive(crate::vm::as_channel(&b)),
             ];
             let sel = Selecting::new(home.leave(), &run, arms.len());
-            assert!(Selecting::link(&sel, &arms));
+            assert!(Selecting::link(&sel, &arms).0);
             let claims: usize = std::thread::scope(|s| {
                 let threads: Vec<_> = [&a, &b]
                     .into_iter()

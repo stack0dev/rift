@@ -105,12 +105,14 @@ pub const OP_F64_ABS: u8 = 0x99;
 pub const OP_F64_NEG: u8 = 0x9a;
 pub const OP_F64_CEIL: u8 = 0x9b;
 pub const OP_F64_FLOOR: u8 = 0x9c;
+pub const OP_F64_TRUNC: u8 = 0x9d;
 pub const OP_F64_NEAREST: u8 = 0x9e;
 pub const OP_F64_SQRT: u8 = 0x9f;
 pub const OP_F64_ADD: u8 = 0xa0;
 pub const OP_F64_SUB: u8 = 0xa1;
 pub const OP_F64_MUL: u8 = 0xa2;
 pub const OP_F64_DIV: u8 = 0xa3;
+pub const OP_F64_COPYSIGN: u8 = 0xa6;
 
 pub const OP_I32_WRAP_I64: u8 = 0xa7;
 pub const OP_I64_EXTEND_I32_S: u8 = 0xac;

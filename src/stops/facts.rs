@@ -276,7 +276,7 @@ pub(crate) fn rows() -> Vec<Row> {
         // Functions with effects: checks only.
         row("random_below", &[within(0, 1, i64::MAX)], Top),
         row("set_exit_status", &[within(0, 0, 255)], Top),
-        row("channel", &[within(0, 1, i64::MAX)], Top),
+        row("channel", &[within(0, 0, i64::MAX)], Top),
         row("net_read", &[within(1, 1, i64::MAX)], Top),
         // The time limit of a call (`ms`) has no check: 0 or less does not wait, and a
         // time too far for the clock is no limit.

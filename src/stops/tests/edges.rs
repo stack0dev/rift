@@ -1167,7 +1167,7 @@ effects { net }
   return net_read(c, n)
 }
 function make(n: I64) -> Channel<I64> {
-  if n < 1 {
+  if n < 0 {
     return channel<I64>(n)
   }
   return channel<I64>(n)

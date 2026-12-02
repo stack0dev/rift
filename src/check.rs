@@ -3893,11 +3893,11 @@ impl<'a> BodyCk<'a> {
                 if prelude.is_some_and(|h| &*h.name == "channel")
                     && let [capacity] = args
                     && let Some(n) = self.int_literal(*capacity)
-                    && n < 1
+                    && n < 0
                 {
-                    let msg = format!("a channel needs a capacity of at least 1, not {n}");
+                    let msg = format!("a channel needs a capacity of at least 0, not {n}");
                     let d = Diag::error("CHN002", msg, self.ex(*capacity).span)
-                        .note("a channel holds up to its capacity of values; `send` waits while it is full");
+                        .note("a channel holds up to its capacity of values (0 makes an unbuffered rendezvous channel); `send` waits while it is full");
                     self.err(d);
                 }
                 if args.len() != sig.params.len() {

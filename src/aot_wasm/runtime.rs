@@ -2,6 +2,9 @@
 //! LSD radix `list_sort`, Boyer-Moore-Horspool text ops, `Bytes`, COW hash `Map`,
 //! structural value equality/hashing, and WASI I/O).
 
+use super::array::{
+    ArrayDeps, ArrayHelpers, MathDeps, MathHelpers, emit_array_helpers, emit_math_helpers,
+};
 use super::encode::*;
 use super::json::{JsonDeps, emit_json_helpers};
 
@@ -23,6 +26,8 @@ pub struct Features {
     pub val_eq: bool,
     pub closures: bool,
     pub json: bool,
+    pub math: bool,
+    pub array: bool,
 }
 
 impl Features {
@@ -99,6 +104,8 @@ pub struct Helpers {
     pub json_text: Option<u32>,
     pub json_parse: Option<u32>,
     pub text_of_f64: Option<u32>,
+    pub math: Option<MathHelpers>,
+    pub array: Option<ArrayHelpers>,
 }
 
 struct HelperEmitter<'a> {
@@ -502,6 +509,41 @@ pub fn emit_helpers(
         (None, None, None)
     };
 
+    let math = if feat.math || feat.array {
+        Some(emit_math_helpers(
+            MathDeps { alloc, box_i64 },
+            e.types,
+            e.func_types,
+            e.func_bodies,
+            e.next_fn_idx,
+        ))
+    } else {
+        None
+    };
+
+    let array = if feat.array {
+        Some(emit_array_helpers(
+            ArrayDeps {
+                alloc,
+                dup,
+                memcpy,
+                box_i64,
+                list_alloc,
+                concat,
+                text_of_int: text_of_int.expect("text_of_int for array"),
+                text_of_f64: text_of_f64.expect("text_of_f64 for array"),
+                math: math.expect("math for array"),
+            },
+            e.types,
+            data,
+            e.func_types,
+            e.func_bodies,
+            e.next_fn_idx,
+        ))
+    } else {
+        None
+    };
+
     Helpers {
         alloc,
         dup,
@@ -558,6 +600,8 @@ pub fn emit_helpers(
         json_text,
         json_parse,
         text_of_f64,
+        math,
+        array,
     }
 }
 
