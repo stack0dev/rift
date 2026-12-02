@@ -13,8 +13,11 @@
 
 use std::sync::OnceLock;
 
+#[cfg(target_arch = "aarch64")]
 use super::arm64::{Asm, D, X};
 use super::mem::ExecMem;
+#[cfg(target_arch = "x86_64")]
+use super::x64::{Asm, R12, R13, R14, R15, RAX, RBP, RBX, RDI, RDX, RSI, RSP};
 
 /// What `prepare` starts on a new stack: `arg`, and the `message` of the first `switch`
 /// to it. It never returns; it ends by switching to another stack for good.
@@ -22,32 +25,22 @@ pub type Entry = unsafe extern "C" fn(arg: *mut (), message: u64) -> !;
 
 type SwitchFn = unsafe extern "C" fn(save: *mut u64, to: u64, message: u64) -> u64;
 
-/// The pairs of registers `switch` pushes, in order. The last pair pushed is at the
-/// lowest address, the `sp` it stores.
-const SAVED_X: [(u8, u8); 6] = [(29, 30), (19, 20), (21, 22), (23, 24), (25, 26), (27, 28)];
-const SAVED_D: [(u8, u8); 4] = [(8, 9), (10, 11), (12, 13), (14, 15)];
-/// The bytes `switch` pushes.
-const SAVED_BYTES: usize = 16 * (SAVED_X.len() + SAVED_D.len());
-/// Where, in words from the stored `sp`, `switch` keeps `x19`, `x20`, `fp`, and `lr`:
-/// pair `i` of the order above is at word `2 * (pairs - 1 - i)`.
-const PAIRS: usize = SAVED_X.len() + SAVED_D.len();
-const WORD_X19: usize = 2 * (PAIRS - 2);
-const WORD_X20: usize = WORD_X19 + 1;
-const WORD_FP: usize = 2 * (PAIRS - 1);
-const WORD_LR: usize = WORD_FP + 1;
+#[cfg(target_arch = "aarch64")]
+mod arch {
+    use super::*;
+    /// The pairs of registers `switch` pushes, in order. The last pair pushed is at the
+    /// lowest address, the `sp` it stores.
+    const SAVED_X: [(u8, u8); 6] = [(29, 30), (19, 20), (21, 22), (23, 24), (25, 26), (27, 28)];
+    const SAVED_D: [(u8, u8); 4] = [(8, 9), (10, 11), (12, 13), (14, 15)];
+    pub const SAVED_BYTES: usize = 16 * (SAVED_X.len() + SAVED_D.len());
+    const PAIRS: usize = SAVED_X.len() + SAVED_D.len();
+    const WORD_X19: usize = 2 * (PAIRS - 2);
+    const WORD_X20: usize = WORD_X19 + 1;
+    const WORD_FP: usize = 2 * (PAIRS - 1);
+    const WORD_LR: usize = WORD_FP + 1;
 
-/// The mapping of the two routines, and the word where the second starts.
-struct Code {
-    mem: ExecMem,
-    start: usize,
-}
-
-fn code() -> Option<&'static Code> {
-    static CODE: OnceLock<Option<Code>> = OnceLock::new();
-    CODE.get_or_init(|| {
+    pub fn build() -> Option<(ExecMem, usize)> {
         let mut a = Asm::with_capacity(48);
-        // `switch`: `x0` is where to store this stack's `sp`, `x1` the `sp` to load, `x2`
-        // the message.
         for &(r1, r2) in &SAVED_X {
             a.push_x(X(r1), X(r2));
         }
@@ -65,20 +58,85 @@ fn code() -> Option<&'static Code> {
         }
         a.mov(X(0), X(2));
         a.ret();
-        // The start of a stack `prepare` made: the first `switch` to it restored `x19`
-        // (the entry), `x20` (its argument), `fp` (0, so a walk of the frames ends here),
-        // and `lr` (this address), and returned here with the message in `x0`.
         let start = a.position();
         a.mov(X(1), X(0));
         a.mov(X(0), X(20));
         a.blr(X(19));
-        // The entry never returns.
         a.brk(1);
         let words = a.finish()?;
-        Some(Code {
-            mem: ExecMem::linked(&words, &[])?,
-            start,
-        })
+        Some((ExecMem::linked(&words, &[])?, start))
+    }
+
+    pub fn fill_initial(words: &mut [u64; SAVED_BYTES / 8], entry: u64, arg: u64, start_addr: u64) {
+        words[WORD_X19] = entry;
+        words[WORD_X20] = arg;
+        words[WORD_FP] = 0;
+        words[WORD_LR] = start_addr;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod arch {
+    use super::*;
+    /// System V AMD64 callee-saved GPRs pushed by `switch` plus the return address:
+    /// `[sp + 0]=r15, [8]=r14, [16]=r13, [24]=r12, [32]=rbx, [40]=rbp, [48]=rip`.
+    /// When `switch` pops those 6 regs and `ret`s into `start`, `rsp == top` (16-byte aligned),
+    /// matching the ABI precondition right before `call r12`.
+    pub const SAVED_BYTES: usize = 56;
+    const WORD_R13: usize = 2; // arg
+    const WORD_R12: usize = 3; // entry
+    const WORD_RBP: usize = 5; // 0 (ends backtrace)
+    const WORD_RIP: usize = 6; // start trampoline
+
+    pub fn build() -> Option<(ExecMem, usize)> {
+        let mut a = Asm::with_capacity(64);
+        // `switch(rdi=save, rsi=to, rdx=message) -> rax`:
+        a.push(RBP);
+        a.push(RBX);
+        a.push(R12);
+        a.push(R13);
+        a.push(R14);
+        a.push(R15);
+        a.mov_mr(RDI, 0, RSP);
+        a.mov_rr(RSP, RSI);
+        a.pop(R15);
+        a.pop(R14);
+        a.pop(R13);
+        a.pop(R12);
+        a.pop(RBX);
+        a.pop(RBP);
+        a.mov_rr(RAX, RDX);
+        a.ret();
+        // Start trampoline: entered via `ret` with `rsp == top` (16-byte aligned),
+        // `r12 = entry`, `r13 = arg`, `rax = message`.
+        let start = a.position();
+        a.mov_rr(RDI, R13);
+        a.mov_rr(RSI, RAX);
+        a.call_r(R12);
+        a.ud2();
+        let bytes = a.finish()?;
+        Some((ExecMem::linked(&bytes, &[])?, start))
+    }
+
+    pub fn fill_initial(words: &mut [u64; SAVED_BYTES / 8], entry: u64, arg: u64, start_addr: u64) {
+        words[WORD_R12] = entry;
+        words[WORD_R13] = arg;
+        words[WORD_RBP] = 0;
+        words[WORD_RIP] = start_addr;
+    }
+}
+
+/// The mapping of the two routines, and the unit offset where the second starts.
+struct Code {
+    mem: ExecMem,
+    start: usize,
+}
+
+fn code() -> Option<&'static Code> {
+    static CODE: OnceLock<Option<Code>> = OnceLock::new();
+    CODE.get_or_init(|| {
+        let (mem, start) = arch::build()?;
+        Some(Code { mem, start })
     })
     .as_ref()
 }
@@ -99,18 +157,20 @@ pub fn available() -> bool {
 pub unsafe fn prepare(top: *mut u8, entry: Entry, arg: *mut ()) -> u64 {
     let code = code().expect("the routines are mapped");
     debug_assert!((top as usize).is_multiple_of(16));
-    let sp = top.wrapping_sub(SAVED_BYTES) as *mut u64;
-    let words = SAVED_BYTES / 8;
+    let mut words = [0u64; arch::SAVED_BYTES / 8];
+    arch::fill_initial(
+        &mut words,
+        entry as usize as u64,
+        arg as u64,
+        code.mem.address(code.start) as u64,
+    );
+    let sp = top.wrapping_sub(arch::SAVED_BYTES) as *mut u64;
     // SAFETY: the caller gives the `SAVED_BYTES` below `top`, which are 8-byte aligned
-    // since `top` is 16-byte aligned. `switch` loads exactly these words.
+    // since `top` is 16-byte aligned and `SAVED_BYTES` is a multiple of 8.
     unsafe {
-        for i in 0..words {
-            sp.add(i).write(0);
+        for (i, w) in words.into_iter().enumerate() {
+            sp.add(i).write(w);
         }
-        sp.add(WORD_X19).write(entry as usize as u64);
-        sp.add(WORD_X20).write(arg as u64);
-        sp.add(WORD_FP).write(0);
-        sp.add(WORD_LR).write(code.mem.address(code.start) as u64);
     }
     sp as u64
 }
@@ -122,17 +182,19 @@ pub unsafe fn prepare(top: *mut u8, entry: Entry, arg: *mut ()) -> u64 {
 pub fn prepare_saved(top: *mut u8, entry: Entry, arg: *mut ()) -> (u64, Box<[u8]>) {
     let code = code().expect("the routines are mapped");
     debug_assert!((top as usize).is_multiple_of(16));
-    let mut words = [0u64; SAVED_BYTES / 8];
-    words[WORD_X19] = entry as usize as u64;
-    words[WORD_X20] = arg as u64;
-    words[WORD_FP] = 0;
-    words[WORD_LR] = code.mem.address(code.start) as u64;
-    let mut bytes = Vec::with_capacity(SAVED_BYTES);
+    let mut words = [0u64; arch::SAVED_BYTES / 8];
+    arch::fill_initial(
+        &mut words,
+        entry as usize as u64,
+        arg as u64,
+        code.mem.address(code.start) as u64,
+    );
+    let mut bytes = Vec::with_capacity(arch::SAVED_BYTES);
     for w in words {
         bytes.extend_from_slice(&w.to_ne_bytes());
     }
     (
-        top.wrapping_sub(SAVED_BYTES) as u64,
+        top.wrapping_sub(arch::SAVED_BYTES) as u64,
         bytes.into_boxed_slice(),
     )
 }

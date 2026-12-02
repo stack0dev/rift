@@ -44,7 +44,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
-use super::mem::{ExecMem, TypedEnter};
+use super::mem::{CODE_UNIT_BYTES, ExecMem, TypedEnter};
 use super::typed::{self, Item, Prepared};
 use super::typed_rt::Site;
 use crate::check::SymbolId;
@@ -661,10 +661,10 @@ impl CodeStore {
                 s,
                 Named {
                     batch: id,
-                    bytes: 4 * words,
+                    bytes: CODE_UNIT_BYTES * words,
                 },
             );
-            hold(&mut st.slots, id, 4 * words);
+            hold(&mut st.slots, id, CODE_UNIT_BYTES * words);
         }
         let mut good_index = 0;
         let mut fresh: Vec<(Unit, Option<UnitCode>, Vec<SymbolId>)> = Vec::new();
@@ -691,7 +691,7 @@ impl CodeStore {
                         frame: p.frame(),
                         closure: closure[i],
                         numbers: numbers[i],
-                        bytes: 4 * out.words,
+                        bytes: CODE_UNIT_BYTES * out.words,
                     }
                 }
                 Unit::Tests(s) => {
@@ -711,7 +711,7 @@ impl CodeStore {
                         frame: 0,
                         closure: closure[i],
                         numbers: numbers[i],
-                        bytes: 4 * out.words,
+                        bytes: CODE_UNIT_BYTES * out.words,
                     }
                 }
             };

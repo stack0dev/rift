@@ -5,8 +5,8 @@ agent gets feedback after every edit, proves away runtime traps statically, reco
 replays every effect deterministically, and compiles to native code, WebAssembly, or
 freestanding C11.
 
-Status: v0.0.1. One crate dependency (`libc`). Runs on **macOS** (`aarch64` native JIT,
-`x86_64`), **Linux** (`aarch64` native JIT, `x86_64`), and **Windows** (`x86_64`). See
+Status: v0.0.1. One crate dependency (`libc`). Runs on **macOS** (`aarch64` and `x86_64`
+native JIT), **Linux** (`aarch64` and `x86_64` native JIT), and **Windows** (`x86_64`). See
 `docs/plan.md` for the roadmap and `docs/guide.md` (`rift guide`) for the full language
 reference embedded in the binary.
 
@@ -131,10 +131,10 @@ and the journal entry.
 
 Three execution modes (`--native` / `RIFT_NATIVE`), all tested for identical semantics:
 
-- **`typed` (default)**: native arm64 machine code built per function from typed IR (`src/tir/`,
-  `src/native/`) on macOS and Linux `aarch64`, with unboxed numbers, inline refcounting,
-  flat numeric lists, borrowed reads, and proved check elimination; falls back to `tir` on
-  `x86_64` and Windows.
+- **`typed` (default)**: native arm64 and x86_64 machine code built per function from typed IR
+  (`src/tir/`, `src/native/`) on macOS and Linux (`aarch64` and `x86_64`), with unboxed numbers,
+  inline refcounting, flat numeric lists, borrowed reads, and proved check elimination; falls
+  back to `tir` on FreeBSD and Windows.
 - **`tir`**: typed IR interpreter, the reference for native codegen.
 - **`off`**: stack bytecode interpreter (`src/compile.rs`, `src/vm.rs`), the oracle for
   differential tests.
@@ -149,8 +149,8 @@ object files (`--freestanding`).
 |---|---|---|---|---|
 | arm64 macOS | Full | Machine code by default. | Work (`StackArena` stack switching). | Work (`kqueue`). |
 | arm64 Linux | Full | Machine code by default. | Work (`StackArena` stack switching). | Work (`epoll`). |
-| x86_64 macOS | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (OS threads). | Timers work (`kqueue`); `channel` and waiting `select` are run-time errors. |
-| x86_64 Linux | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (OS threads). | Timers work (`epoll`); `channel` and waiting `select` are run-time errors. |
+| x86_64 macOS | Full | Machine code by default. | Work (`StackArena` stack switching). | Work (`kqueue`). |
+| x86_64 Linux | Full | Machine code by default. | Work (`StackArena` stack switching). | Work (`epoll`). |
 | FreeBSD | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (OS threads). | Timers work (`kqueue`); `channel` and waiting `select` are run-time errors. |
 | Windows | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (OS threads). | Timers work (`WSAPoll`); `channel` and waiting `select` are run-time errors. |
 
@@ -187,7 +187,7 @@ unstarted jobs left on a queue when a run stops are freed with their arguments.
 | `src/fsafe.rs` | Safe symlink-free directory/file access and locking (Unix `*at`/`fcntl`, Windows Win32) |
 | `src/stops/` | Static stop prover (zone analysis, proved-site reporting, proof auditing, inductive law proving) |
 | `src/tir/` | Typed IR, ownership/borrowing passes, release monomorphization (`specialize.rs`), `tir` interpreter |
-| `src/native/` | Per-function arm64 JIT (macOS & Linux `aarch64`) and stack switching |
+| `src/native/` | Per-function arm64 & x86_64 JIT (macOS & Linux) and stack switching |
 | `src/compile.rs`, `src/vm.rs`, `src/value.rs`, `src/items.rs`, `src/map.rs`, `src/array.rs` | Bytecode oracle, values, flat numeric lists, COW maps, dense `F64` `Array` kernels |
 | `src/tasks.rs`, `src/channel.rs`, `src/poller.rs`, `src/net.rs`, `src/tls.rs` | Multi-threaded tasks, channels, `select`, `kqueue`/`epoll`/`WSAPoll`, TCP/UDP/TLS |
 | `src/host.rs`, `src/ffi.rs` | Effects, deterministic record/replay traces, dynamic `extern "C"` FFI |

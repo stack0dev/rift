@@ -6416,7 +6416,10 @@ effects { io }
     /// With no executable memory on this thread, a run in the default mode builds no
     /// machine code and runs in the typed interpreter. With one mapping, the graph has
     /// machine code. Both end as the bytecode interpreter's run does.
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    #[cfg(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
     #[test]
     fn a_run_without_executable_memory_runs_in_the_typed_interpreter() {
         let interpreted = run_mode(THREE_DEEP, Native::Off);
@@ -6433,7 +6436,10 @@ effects { io }
     }
 
     /// The same, for a function value inside a prelude function.
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    #[cfg(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ))]
     #[test]
     fn a_function_value_without_executable_memory_runs_in_the_typed_interpreter() {
         let src = "module t

@@ -72,7 +72,10 @@ fn live() -> i64 {
 
 /// Whether this platform has machine code: elsewhere every typed function runs in the
 /// typed interpreter, and nothing is compiled.
-const MACHINE: bool = cfg!(all(target_arch = "aarch64", target_os = "macos"));
+const MACHINE: bool = cfg!(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+));
 
 const TYPED: Modes = Modes {
     base: Native::Off,

@@ -35,7 +35,10 @@ fn agree(ws: &Workspace, name: &str, args: &[Value], max_steps: Option<u64>) -> 
     let (typed, stats) = modes::run_entry(ws, entry, args.to_vec(), Native::Typed, max_steps);
     assert_eq!(off, typed, "`off` and `typed` differ: {what}");
     assert_eq!(tir, typed, "`tir` and `typed` differ: {what}");
-    if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+    if cfg!(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    )) {
         let ran = stats.machine_entries + stats.owned_machine_entries;
         assert!(ran > 0, "no machine code ran: {what}");
     }

@@ -1,7 +1,8 @@
-//! Native code on arm64 macOS and arm64 Linux: machine code built from the typed form (`src/tir/`) for
-//! a call graph (`typed.rs`, `regs.rs`, `typed_rt.rs`), with values in registers and
-//! frame slots, real calls, and its own stack. Everywhere else the typed interpreter
-//! runs it.
+//! Native code on arm64 and x86_64 (macOS and Linux): machine code built from the
+//! typed form (`src/tir/`) for a call graph (`typed.rs` on arm64, `typed_x64.rs` on
+//! x86_64, sharing `store.rs`, `mem.rs`, `switch.rs`, and `typed_rt.rs`), with values in
+//! registers and frame slots, real calls, and its own stack. Elsewhere (e.g. Windows)
+//! the typed interpreter runs it.
 
 /// The stack one run's typed code runs on. Each thread keeps up to `SPARES` spare
 /// stacks: a run takes one the first time it needs a stack, and gives it back when the
@@ -97,44 +98,79 @@ mod code_tests;
 mod consts;
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 mod facts;
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 mod mem;
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 mod num;
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 mod regs;
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 mod store;
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 pub mod switch;
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 mod typed;
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(target_arch = "x86_64", any(target_os = "macos", target_os = "linux")))]
+#[path = "typed_x64.rs"]
+mod typed;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 mod typed_rt;
+#[cfg(all(target_arch = "x86_64", any(target_os = "macos", target_os = "linux")))]
+mod x64;
 
 #[cfg(all(
     test,
-    target_arch = "aarch64",
+    any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
 ))]
 pub(crate) use mem::tests::limit_mappings;
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 pub use mem::{Stack, StackArena, restore_stack_bytes, save_stack_bytes};
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 pub use store::{CodeStore, EntryCode, Unit};
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 pub use typed::TypedCode;
-#[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 pub use typed_rt::{Outside, Stopped, run as run_typed, run_below as run_typed_below};
 
-#[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
+#[cfg(not(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+)))]
 pub use none::{
     CodeStore, EntryCode, Outside, Stack, StackArena, Stopped, TypedCode, Unit,
     restore_stack_bytes, run_typed, run_typed_below, save_stack_bytes, switch,
 };
 
 /// No native code on this platform: the typed interpreter runs every typed function.
-#[cfg(not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))))]
+#[cfg(not(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+)))]
 mod none {
     use crate::value::Value;
 

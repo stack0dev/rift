@@ -9,13 +9,20 @@ const README: &str = include_str!("../README.md");
 /// code and stack switching; the second has neither.
 const CONDITIONS: [(&str, &[&str]); 2] = [
     (
-        r#"all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))"#,
-        &["arm64 macOS", "arm64 Linux"],
+        r#"all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "linux"))"#,
+        &["arm64 macOS", "arm64 Linux", "x86_64 macOS", "x86_64 Linux"],
     ),
     (
-        r#"not(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))"#,
-        &["x86_64 macOS", "x86_64 Linux", "FreeBSD", "Windows"],
+        r#"not(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "linux")))"#,
+        &["FreeBSD", "Windows"],
     ),
+];
+
+/// Architecture-specific backend conditions inside `src/native/mod.rs` that partition
+/// the first condition in `CONDITIONS` (`aarch64` vs `x86_64`).
+const BACKEND_CONDITIONS: [&str; 2] = [
+    r#"all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))"#,
+    r#"all(target_arch = "x86_64", any(target_os = "macos", target_os = "linux"))"#,
 ];
 
 /// The name the README uses for each system that both `src/poller.rs` and
@@ -122,7 +129,11 @@ fn systems_of(path: &str) -> BTreeSet<String> {
 #[test]
 fn the_platform_table_has_a_row_for_each_condition_of_the_source() {
     let in_source = native_conditions();
-    let known: BTreeSet<String> = CONDITIONS.iter().map(|(c, _)| c.to_string()).collect();
+    let known: BTreeSet<String> = CONDITIONS
+        .iter()
+        .map(|(c, _)| c.to_string())
+        .chain(BACKEND_CONDITIONS.iter().map(|c| c.to_string()))
+        .collect();
     assert_eq!(
         in_source, known,
         "the platform conditions of src/native/mod.rs changed: update `What runs where` \

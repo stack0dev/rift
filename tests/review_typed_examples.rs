@@ -434,8 +434,11 @@ fn a_check_of_each_example_program_in_typed_mode_builds_no_bytecode_and_one_batc
         for native in [Native::Tir, Native::Typed] {
             let ws = checked_in(&files, native);
             assert_eq!(ws.chunk_builds(), 0, "{name} in {native:?}");
-            let machine =
-                native == Native::Typed && cfg!(all(target_arch = "aarch64", target_os = "macos"));
+            let machine = native == Native::Typed
+                && cfg!(all(
+                    any(target_arch = "aarch64", target_arch = "x86_64"),
+                    any(target_os = "macos", target_os = "linux")
+                ));
             // The check generates the code of every test it runs in one batch.
             let builds = u64::from(machine && tested(&ws) > 0);
             assert_eq!(ws.code_batches(), builds, "{name} in {native:?}");

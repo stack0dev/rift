@@ -13,29 +13,39 @@ use super::typed_rt::RawContext;
 /// context, and returns the stop flag. See `typed_rt`.
 pub type TypedEnter = unsafe extern "C" fn(cx: *mut RawContext, at: *const u8, top: *mut u8) -> u64;
 
-#[cfg(target_os = "macos")]
+/// One unit of generated machine code: a 32-bit instruction word on arm64, a byte on x86_64.
+#[cfg(target_arch = "aarch64")]
+pub type CodeUnit = u32;
+#[cfg(target_arch = "x86_64")]
+pub type CodeUnit = u8;
+
+/// Byte width of one `CodeUnit` (4 on arm64, 1 on x86_64).
+pub const CODE_UNIT_BYTES: usize = std::mem::size_of::<CodeUnit>();
+
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 unsafe extern "C" {
     /// Makes the instruction cache see new code (libSystem).
     fn sys_icache_invalidate(start: *mut libc::c_void, len: libc::size_t);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_arch = "aarch64", target_os = "linux"))]
 unsafe extern "C" {
     /// Makes the instruction cache see new code (libgcc / compiler-rt).
     fn __clear_cache(start: *mut libc::c_void, end: *mut libc::c_void);
 }
 
-unsafe fn flush_icache(start: *mut libc::c_void, len: usize) {
-    #[cfg(target_os = "macos")]
-    // SAFETY: Caller guarantees `[start, start + len)` is a mapped code range.
+unsafe fn flush_icache(_start: *mut libc::c_void, _len: usize) {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    // SAFETY: Caller guarantees `[_start, _start + _len)` is a mapped code range.
     unsafe {
-        sys_icache_invalidate(start, len);
+        sys_icache_invalidate(_start, _len);
     }
-    #[cfg(target_os = "linux")]
-    // SAFETY: Caller guarantees `[start, start + len)` is a mapped code range.
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    // SAFETY: Caller guarantees `[_start, _start + _len)` is a mapped code range.
     unsafe {
-        __clear_cache(start, start.cast::<u8>().add(len).cast());
+        __clear_cache(_start, _start.cast::<u8>().add(_len).cast());
     }
+    // x86_64 hardware maintains coherent instruction caches across mprotect.
 }
 
 /// How a mapping became executable.
@@ -73,15 +83,14 @@ impl ExecMem {
     /// Copies `words` into new executable memory. `None` when there is no code or the
     /// system gives no executable memory.
     #[cfg(test)]
-    pub fn new(words: &[u32]) -> Option<ExecMem> {
+    pub fn new(words: &[CodeUnit]) -> Option<ExecMem> {
         ExecMem::linked(words, &[])
     }
 
-    /// Copies `words` into new executable memory, then writes a `bl` to the target at
-    /// each word of `far` that holds a `bl` to a veneer, when the target is within the
-    /// reach of `bl` (128 MB) from that word. Each target is the address of code in
-    /// another mapping. A call left to its veneer reaches the same code.
-    pub fn linked(words: &[u32], far: &[(usize, u64)]) -> Option<ExecMem> {
+    /// Copies `words` into new executable memory, patching each far-call site in `far`
+    /// to a direct relative call when the target is in reach (`bl` ±128 MB on arm64,
+    /// `call rel32` ±2 GB on x86_64). A call left to its veneer reaches the same code.
+    pub fn linked(words: &[CodeUnit], far: &[(usize, u64)]) -> Option<ExecMem> {
         #[cfg(test)]
         if tests::refuse_mapping() {
             return None;
@@ -92,6 +101,7 @@ impl ExecMem {
 
     /// The direct `bl` from word `at` of code mapped at `base` to `target`, when it is in
     /// reach.
+    #[cfg(target_arch = "aarch64")]
     fn direct_bl(base: usize, at: usize, target: u64) -> Option<u32> {
         #[cfg(test)]
         if tests::keeps_veneers() {
@@ -105,24 +115,44 @@ impl ExecMem {
             .then_some(0x9400_0000 | (words as u32 & 0x03FF_FFFF))
     }
 
-    /// The words to copy into a mapping at `base`: `words`, with the calls of `far` in
-    /// reach written as direct calls.
-    fn patched(words: &[u32], far: &[(usize, u64)], base: usize) -> Vec<u32> {
+    /// The direct `rel32` displacement for `call rel32` (`E8`) at byte `at` of code
+    /// mapped at `base` to `target`, when it fits in `i32`.
+    #[cfg(target_arch = "x86_64")]
+    fn direct_call_rel32(base: usize, at: usize, target: u64) -> Option<i32> {
+        #[cfg(test)]
+        if tests::keeps_veneers() {
+            return None;
+        }
+        let next = (base + at + 5) as i64;
+        let delta = (target as i64).checked_sub(next)?;
+        i32::try_from(delta).ok()
+    }
+
+    /// The code units to copy into a mapping at `base`, with in-reach `far` calls patched.
+    fn patched(words: &[CodeUnit], far: &[(usize, u64)], base: usize) -> Vec<CodeUnit> {
         let mut out = words.to_vec();
+        #[cfg(target_arch = "aarch64")]
         for &(at, target) in far {
             debug_assert_eq!(out[at] & 0xFC00_0000, 0x9400_0000, "word {at} is a `bl`");
             if let Some(w) = ExecMem::direct_bl(base, at, target) {
                 out[at] = w;
             }
         }
+        #[cfg(target_arch = "x86_64")]
+        for &(at, target) in far {
+            debug_assert_eq!(out[at], 0xE8, "byte {at} is a near `call`");
+            if let Some(disp) = ExecMem::direct_call_rel32(base, at, target) {
+                out[at + 1..at + 5].copy_from_slice(&disp.to_le_bytes());
+            }
+        }
         out
     }
 
-    fn with_method(words: &[u32], far: &[(usize, u64)], method: Method) -> Option<ExecMem> {
+    fn with_method(words: &[CodeUnit], far: &[(usize, u64)], method: Method) -> Option<ExecMem> {
         if words.is_empty() {
             return None;
         }
-        let bytes = words.len().checked_mul(4)?;
+        let bytes = words.len().checked_mul(CODE_UNIT_BYTES)?;
         let page = page_size();
         let len = bytes.checked_add(page - 1)? / page * page;
         let (prot, flags) = match method {
@@ -132,12 +162,12 @@ impl ExecMem {
             ),
             // The hardware keeps `MAP_JIT` memory writable or executable for each
             // thread, never both; `pthread_jit_write_protect_np` picks which.
-            #[cfg(target_os = "macos")]
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
             Method::MapJit => (
                 libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
                 libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_JIT,
             ),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
             Method::MapJit => return None,
         };
         // SAFETY: an anonymous mapping at an address the system picks touches no
@@ -164,7 +194,7 @@ impl ExecMem {
                 // SAFETY: the mapping is `len >= bytes` bytes, read-write, and owned by
                 // `mem` alone; `words` is `bytes` bytes and cannot overlap a new mapping.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, mem.ptr, bytes)
+                    std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), mem.ptr, bytes)
                 };
                 // SAFETY: `ptr` and `len` are exactly the mapping made above.
                 let r = unsafe { libc::mprotect(ptr, len, libc::PROT_READ | libc::PROT_EXEC) };
@@ -172,7 +202,7 @@ impl ExecMem {
                     return None;
                 }
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
             Method::MapJit => {
                 // SAFETY: turning writes on for this thread changes only this thread's
                 // view of `MAP_JIT` memory, and no code in this mapping runs yet.
@@ -180,12 +210,12 @@ impl ExecMem {
                 // SAFETY: as in the `Protect` case; this thread can write the mapping
                 // until writes are turned off below.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, mem.ptr, bytes)
+                    std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), mem.ptr, bytes)
                 };
                 // SAFETY: turns this thread's view back to execute-only, its default.
                 unsafe { libc::pthread_jit_write_protect_np(1) };
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
             Method::MapJit => return None,
         }
         // SAFETY: the range is inside the mapping, which holds the new code.
@@ -198,18 +228,17 @@ impl ExecMem {
         self.len
     }
 
-    /// The address of word `word` of the code.
+    /// The address of code unit `word` (word offset on arm64, byte offset on x86_64).
     pub fn address(&self, word: usize) -> *const u8 {
         assert!(word < self.words, "the address is inside the code");
-        self.ptr.wrapping_add(4 * word)
+        self.ptr.wrapping_add(CODE_UNIT_BYTES * word)
     }
 
-    /// The entry stub of typed code whose first instruction is word `word` of the code.
+    /// The entry stub of typed code whose first instruction is at `word`.
     pub fn typed_enter(&self, word: usize) -> TypedEnter {
         let at = self.address(word);
-        // SAFETY: `at` is inside the mapping and 4-byte aligned, which is all a function
-        // pointer to arm64 code needs. Calling it is `unsafe`: the caller must know that
-        // the code there follows the `TypedEnter` contract.
+        // SAFETY: `at` is inside the executable mapping. Calling it is `unsafe`: the
+        // caller must know that the code there follows the `TypedEnter` contract.
         unsafe { std::mem::transmute::<*const u8, TypedEnter>(at) }
     }
 }
@@ -531,6 +560,7 @@ pub unsafe fn restore_stack_bytes(sp: u64, top: *mut u8, bytes: &[u8]) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[cfg(target_arch = "aarch64")]
     use crate::native::arm64::{Asm, Cond, X, XZR};
     use std::cell::Cell;
 
@@ -588,6 +618,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(target_arch = "aarch64")]
     fn code(f: impl FnOnce(&mut Asm)) -> Vec<u32> {
         let mut a = Asm::new();
         f(&mut a);
@@ -595,6 +626,7 @@ pub(crate) mod tests {
     }
 
     /// `x0 = 42`, then return; `x1`, the budget, comes back as `steps`.
+    #[cfg(target_arch = "aarch64")]
     fn forty_two() -> Vec<u32> {
         code(|a| {
             a.movz(X(0), 42, 0);
@@ -602,7 +634,18 @@ pub(crate) mod tests {
         })
     }
 
-    /// What a test function returns in `x0` and `x1`.
+    /// `rax = 42, rdx = rsi` (budget -> steps), then `ret`.
+    #[cfg(target_arch = "x86_64")]
+    fn forty_two() -> Vec<u8> {
+        use crate::native::x64::{Asm, RAX, RDX, RSI};
+        let mut a = Asm::with_capacity(16);
+        a.mov_imm(RAX, 42);
+        a.mov_rr(RDX, RSI);
+        a.ret();
+        a.finish().unwrap()
+    }
+
+    /// What a test function returns in `x0`/`x1` (arm64) or `rax`/`rdx` (x86_64).
     #[repr(C)]
     #[derive(Debug, PartialEq, Eq)]
     struct Exit {
@@ -615,8 +658,7 @@ pub(crate) mod tests {
 
     fn call(mem: &ExecMem, word: usize, slots: &mut [u64], budget: u64) -> Exit {
         let at = mem.address(word);
-        // SAFETY: `at` is inside the mapping and 4-byte aligned, which is all a function
-        // pointer to arm64 code needs.
+        // SAFETY: `at` is inside the executable mapping.
         let f = unsafe { std::mem::transmute::<*const u8, TestFn>(at) };
         // SAFETY: each test function reads and writes at most `slots[0..2]`, saves no
         // register it does not restore, and returns.
@@ -625,7 +667,11 @@ pub(crate) mod tests {
 
     #[test]
     fn a_function_that_returns_a_constant_runs_with_each_method() {
-        for method in [Method::Protect, Method::MapJit] {
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        let methods: &[Method] = &[Method::Protect, Method::MapJit];
+        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+        let methods: &[Method] = &[Method::Protect];
+        for &method in methods {
             let mem = ExecMem::with_method(&forty_two(), &[], method)
                 .unwrap_or_else(|| panic!("no executable memory with {method:?}"));
             let exit = call(&mem, 0, &mut [], 7);
@@ -640,6 +686,7 @@ pub(crate) mod tests {
     }
 
     // `bl .+8`, `bl .-0x8000000`, and `bl .+0x7fffffc` from `clang -c` and `otool -t`.
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_call_in_reach_becomes_a_direct_bl_and_one_out_of_reach_stays() {
         let base = 0x1_0000_0000;
@@ -668,6 +715,7 @@ pub(crate) mod tests {
     }
 
     /// Counts the budget down to zero in a loop and returns the passes as `pc`.
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_function_with_a_loop_runs() {
         let words = code(|a| {
@@ -690,6 +738,7 @@ pub(crate) mod tests {
 
     /// Reads `slots[0]`, writes twice it to `slots[1]`, and returns 1 unless the sum
     /// overflowed.
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn a_function_reads_and_writes_through_its_pointer() {
         let words = code(|a| {
@@ -713,6 +762,7 @@ pub(crate) mod tests {
         assert_eq!(slots, [i64::MAX as u64, 5]);
     }
 
+    #[cfg(target_arch = "aarch64")]
     #[test]
     fn an_entry_after_the_first_word_runs() {
         let mut words = forty_two();

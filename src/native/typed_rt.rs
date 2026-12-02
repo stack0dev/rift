@@ -643,6 +643,21 @@ extern "C" fn rt_f64_rem(a: f64, b: f64) -> f64 {
     vm::f64_arith(Arith::Rem, a, b)
 }
 
+#[cfg(target_arch = "x86_64")]
+extern "C" fn rt_f64_round(a: f64) -> f64 {
+    a.round()
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn rt_f64_floor(a: f64) -> f64 {
+    a.floor()
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn rt_f64_ceil(a: f64) -> f64 {
+    a.ceil()
+}
+
 /// The address of a 16-byte slot that holds a `Value`, as machine code passes it to a
 /// runtime function.
 ///
@@ -780,6 +795,7 @@ impl SlotPtr {
     ///
     /// As for `SlotPtr`, and the value is a `Text`, `Record`, `Variant`, `List`, `Map`, or
     /// `Func`, each of which sets that word (`layout`).
+    #[cfg(target_arch = "aarch64")]
     unsafe fn payload_word(self) -> u64 {
         // SAFETY: by the invariant on `SlotPtr` the slot holds an initialized `Value`, 16
         // bytes aligned to 8, and the caller passes one whose word at `PAYLOAD` is set.
@@ -2145,6 +2161,7 @@ unsafe extern "C" fn rt_list_push(
 ///
 /// What does differ is when the copy is made: a few instructions earlier, none of which
 /// reads the list or its count.
+#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_list_ready(
     raw: *mut RawContext,
     list: SlotPtr,
@@ -2167,6 +2184,7 @@ unsafe extern "C" fn rt_list_ready(
 
 /// What the inline code of a list instruction (`typed.rs`) tested before it read or
 /// wrote the list, which `rt_check_list` tests again in a debug build.
+#[cfg(target_arch = "aarch64")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum ListAccess {
@@ -2191,6 +2209,7 @@ pub enum ListAccess {
 /// Checks, in a debug build, through `Items`' own interface, what the inline code of a
 /// list instruction found in the list at `list`: `access` with element kind `kind`
 /// (`layout::KIND_*`) at `index`. Returns 0, or 1 after a panic, which a failed check is.
+#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_list(
     raw: *mut RawContext,
     list: SlotPtr,
@@ -2249,6 +2268,7 @@ unsafe extern "C" fn rt_check_list(
 
 /// What the inline code of a record or case instruction (`typed.rs`) relies on before it
 /// reads or writes the fields at the slot, which `rt_check_part` tests in a debug build.
+#[cfg(target_arch = "aarch64")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub enum PartAccess {
@@ -2261,9 +2281,11 @@ pub enum PartAccess {
 }
 
 /// The tag `rt_check_part` takes for a field or value of any tag.
+#[cfg(target_arch = "aarch64")]
 pub const ANY_TAG: u64 = u64::MAX;
 
 /// The tag byte of `v` (`layout::TAG_*`).
+#[cfg(target_arch = "aarch64")]
 fn tag_byte(v: &Value) -> u8 {
     match v {
         Value::Unit => layout::TAG_UNIT,
@@ -2286,6 +2308,7 @@ fn tag_byte(v: &Value) -> u8 {
 /// `index`, which has tag byte `tag` unless `tag` is `ANY_TAG`; and that the slot's
 /// payload word, which the code loads, is the address of the fields. Returns 0, or 1
 /// after a panic, which a failed check is.
+#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_part(
     raw: *mut RawContext,
     slot: SlotPtr,
@@ -2331,6 +2354,7 @@ unsafe extern "C" fn rt_check_part(
 /// for a list, that the kind byte there is the list's kind. Another thread can change a
 /// shared count at any time, so the count itself is not compared. Returns 0, or 1 after a
 /// panic, which a failed check is.
+#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_count(raw: *mut RawContext, slot: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`.
     let done = unsafe {
@@ -2359,8 +2383,11 @@ unsafe extern "C" fn rt_check_count(raw: *mut RawContext, slot: SlotPtr) -> u64 
 
 /// What `rt_check_borrow` checks that a holder holds: an element of a list, field `index`
 /// of a record, or value `index` of a case.
+#[cfg(target_arch = "aarch64")]
 pub const BORROW_ELEMENT: u64 = 0;
+#[cfg(target_arch = "aarch64")]
 pub const BORROW_FIELD: u64 = 1;
+#[cfg(target_arch = "aarch64")]
 pub const BORROW_PAYLOAD: u64 = 2;
 
 /// The address of the allocation `v` holds, or `None` for a value without a pointer.
@@ -2381,6 +2408,7 @@ fn allocation(v: &Value) -> Option<*const u8> {
 
 /// Whether `a` and `b` are the same value: the same allocation, or equal values without a
 /// pointer. The pointers are compared, not read.
+#[cfg(target_arch = "aarch64")]
 fn same_value(a: &Value, b: &Value) -> bool {
     match (allocation(a), allocation(b)) {
         (Some(x), Some(y)) => x == y && tag_byte(a) == tag_byte(b),
@@ -2395,6 +2423,7 @@ fn same_value(a: &Value, b: &Value) -> bool {
 /// value `index` of its case (`BORROW_PAYLOAD`), at the same allocation; and its count is
 /// at least 1. The holder is checked first, so the value is read only while its holder
 /// keeps it. Returns 0, or 1 after a panic, which a failed check is.
+#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_borrow(
     raw: *mut RawContext,
     value: SlotPtr,
@@ -2429,6 +2458,7 @@ unsafe extern "C" fn rt_check_borrow(
 /// which holds the 16 bytes of its caller's value with no reference of its own: that the
 /// caller's value is still alive, its count at least 1. Returns 0, or 1 after a panic,
 /// which a failed check is.
+#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_lent(raw: *mut RawContext, value: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`; `value` is a borrowed slot (see `SlotPtr`).
     let done = unsafe {
@@ -2450,6 +2480,7 @@ unsafe extern "C" fn rt_check_lent(raw: *mut RawContext, value: SlotPtr) -> u64 
 /// next value of its group only because the one before was given up, which leaves `Unit`:
 /// a value there would be lost without a drop. Returns 0, or 1 after a panic, which a
 /// failed check is.
+#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_empty(raw: *mut RawContext, slot: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`; `slot` is an owned slot of the frame of the code that
     // calls, which holds an initialized `Value` (see `SlotPtr`), and only its tag byte is
@@ -2472,6 +2503,7 @@ unsafe extern "C" fn rt_check_empty(raw: *mut RawContext, slot: SlotPtr) -> u64 
 /// (plan 103, `regs::KeptList`): `base`, the address of its first element, unless it is
 /// 0, and `len`, its length, unless it is `u64::MAX`, through `Items`' own interface.
 /// Returns 0, or 1 after a panic, which a failed check is.
+#[cfg(target_arch = "aarch64")]
 unsafe extern "C" fn rt_check_kept(
     raw: *mut RawContext,
     list: SlotPtr,
@@ -2505,6 +2537,7 @@ unsafe extern "C" fn rt_check_kept(
 
 /// Stops the process: inline code added a reference to a count above `isize::MAX`, which
 /// `Thin::clone` and `Items::clone` stop the process for too.
+#[cfg(target_arch = "aarch64")]
 extern "C" fn rt_count_overflow() -> ! {
     std::process::abort()
 }
@@ -3079,6 +3112,21 @@ pub fn f64_rem_address() -> u64 {
     rt_f64_rem as *const () as u64
 }
 
+#[cfg(target_arch = "x86_64")]
+pub fn f64_round_address() -> u64 {
+    rt_f64_round as *const () as u64
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn f64_floor_address() -> u64 {
+    rt_f64_floor as *const () as u64
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn f64_ceil_address() -> u64 {
+    rt_f64_ceil as *const () as u64
+}
+
 pub fn const_address() -> u64 {
     rt_const as *const () as u64
 }
@@ -3111,34 +3159,42 @@ pub fn bytes_push_address() -> u64 {
     rt_bytes_push as *const () as u64
 }
 
+#[cfg(target_arch = "aarch64")]
 pub fn list_ready_address() -> u64 {
     rt_list_ready as *const () as u64
 }
 
+#[cfg(target_arch = "aarch64")]
 pub fn check_kept_address() -> u64 {
     rt_check_kept as *const () as u64
 }
 
+#[cfg(target_arch = "aarch64")]
 pub fn check_list_address() -> u64 {
     rt_check_list as *const () as u64
 }
 
+#[cfg(target_arch = "aarch64")]
 pub fn check_part_address() -> u64 {
     rt_check_part as *const () as u64
 }
 
+#[cfg(target_arch = "aarch64")]
 pub fn check_count_address() -> u64 {
     rt_check_count as *const () as u64
 }
 
+#[cfg(target_arch = "aarch64")]
 pub fn check_borrow_address() -> u64 {
     rt_check_borrow as *const () as u64
 }
 
+#[cfg(target_arch = "aarch64")]
 pub fn check_lent_address() -> u64 {
     rt_check_lent as *const () as u64
 }
 
+#[cfg(target_arch = "aarch64")]
 pub fn check_empty_address() -> u64 {
     rt_check_empty as *const () as u64
 }
@@ -3147,6 +3203,7 @@ pub fn borrow_index_address() -> u64 {
     rt_borrow_index as *const () as u64
 }
 
+#[cfg(target_arch = "aarch64")]
 pub fn count_overflow_address() -> u64 {
     rt_count_overflow as *const () as u64
 }
@@ -3443,9 +3500,13 @@ fn run_on<'c>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_arch = "aarch64")]
     use crate::native::arm64::{Asm, Cond, D, SP, X, XZR};
+    #[cfg(target_arch = "aarch64")]
     use crate::native::mem::ExecMem;
+    #[cfg(target_arch = "aarch64")]
     use crate::native::typed::stub;
+    #[cfg(target_arch = "aarch64")]
     use crate::store::Workspace;
 
     /// Each entry takes and gives what the built-in's row of `vm::BUILTINS` says, and
@@ -3506,276 +3567,306 @@ mod tests {
         );
     }
 
-    /// Effects that the code of a test never asks for.
-    struct Quiet;
+    #[cfg(target_arch = "aarch64")]
+    mod aarch64_tests {
+        use super::*;
 
-    impl Effects for Quiet {
-        fn effect(
-            &mut self,
-            name: &str,
-            _: &[Value],
-            _: &mut dyn FnMut() -> u64,
-        ) -> Result<Value, String> {
-            Err(format!(
-                "this test performs no effect, but `{name}` was called"
-            ))
-        }
+        /// Effects that the code of a test never asks for.
+        struct Quiet;
 
-        fn ended(&self) -> bool {
-            false
-        }
-
-        fn finish(&mut self) -> Result<(), String> {
-            Ok(())
-        }
-
-        fn take_steps(&mut self) -> Result<u64, String> {
-            Err("the program ran more than 0 steps".into())
-        }
-
-        fn give_back(&mut self, _: u64) {}
-
-        fn spawn_job(
-            &mut self,
-            _: SymbolId,
-            _: Vec<Value>,
-            _: usize,
-            _: (SymbolId, Span),
-            _: Option<crate::tasks::JobCode>,
-        ) -> Task {
-            unreachable!("this test spawns nothing")
-        }
-
-        fn enter_job(&mut self, _: crate::tasks::JobId) {
-            unreachable!("this test runs no job")
-        }
-
-        fn leave_job(&mut self) {
-            unreachable!("this test runs no job")
-        }
-
-        fn take_job(&mut self, _: &Task) -> Option<crate::tasks::Job> {
-            unreachable!("this test waits for no task")
-        }
-
-        fn wait_running(&mut self, _: &Task) -> Result<(), String> {
-            unreachable!("this test waits for no task")
-        }
-
-        fn finished(&mut self, _: &Task, _: Outcome) {
-            unreachable!("this test runs no job")
-        }
-
-        fn make_channel(&mut self, _: i64) -> Result<crate::channel::Channel, String> {
-            unreachable!("this test makes no channel")
-        }
-
-        fn channel(&mut self, _: &crate::channel::Channel, _: crate::channel::Op) -> Tried {
-            unreachable!("this test makes no channel")
-        }
-
-        fn channel_wait(
-            &mut self,
-            _: &crate::channel::Channel,
-            _: crate::tasks::Pending,
-        ) -> Result<Option<Value>, String> {
-            unreachable!("this test makes no channel")
-        }
-
-        fn select(
-            &mut self,
-            _: &mut [crate::tasks::SelectArm<'_>],
-            _: crate::tasks::Last,
-            _: (SymbolId, &[Span]),
-            _: &mut dyn FnMut() -> u64,
-        ) -> Result<crate::tasks::Chosen, String> {
-            unreachable!("this test makes no channel")
-        }
-    }
-
-    /// An empty workspace and effects that are never asked for, for code that calls no
-    /// built-in.
-    fn nowhere() -> (Workspace, Quiet, Option<ErrorPath>) {
-        let (ws, _) = Workspace::build(Vec::new(), 1);
-        (ws, Quiet, None)
-    }
-
-    /// A context with no sites, no constants, no record updates, and no value entries.
-    fn context<'c>(
-        args: [u64; 16],
-        steps_left: u64,
-        calls_left: u64,
-        ws: &'c Workspace,
-        host: &'c mut dyn Effects,
-        error_path: &'c mut Option<ErrorPath>,
-    ) -> Context<'c> {
-        static NO_TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
-        Context::new(
-            args,
-            steps_left,
-            calls_left,
-            NO_TABLES.get_or_init(Tables::default),
-            0,
-            Outside {
-                ws,
-                host,
-                error_path,
-            },
-        )
-    }
-
-    /// The stub at word 0, then the code `f` writes, which starts at the returned word.
-    fn with_stub(f: impl FnOnce(&mut Asm)) -> (ExecMem, usize) {
-        let mut a = Asm::new();
-        stub(&mut a);
-        let start = a.position();
-        f(&mut a);
-        let mem = ExecMem::new(&a.finish().unwrap()).unwrap();
-        (mem, start)
-    }
-
-    fn run(mem: &ExecMem, start: usize, cx: &mut Context, stack: &mut Stack) -> u64 {
-        // SAFETY: each test function follows the calling convention, uses less than the
-        // stack it gets, and returns.
-        unsafe { call(mem.typed_enter(0), mem.address(start), cx, stack.top()) }
-    }
-
-    #[test]
-    fn the_stub_passes_eight_integers_and_eight_floats_and_gets_both_results_back() {
-        let args: [u64; 16] = std::array::from_fn(|i| {
-            if i < 8 {
-                100 + i as u64
-            } else {
-                (0.5 + i as f64).to_bits()
+        impl Effects for Quiet {
+            fn effect(
+                &mut self,
+                name: &str,
+                _: &[Value],
+                _: &mut dyn FnMut() -> u64,
+            ) -> Result<Value, String> {
+                Err(format!(
+                    "this test performs no effect, but `{name}` was called"
+                ))
             }
-        });
-        let mut stack = Stack::new(1 << 16).unwrap();
-        for k in 0..8u8 {
-            // Returns argument `k` of each kind.
+
+            fn ended(&self) -> bool {
+                false
+            }
+
+            fn finish(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn take_steps(&mut self) -> Result<u64, String> {
+                Err("the program ran more than 0 steps".into())
+            }
+
+            fn give_back(&mut self, _: u64) {}
+
+            fn spawn_job(
+                &mut self,
+                _: SymbolId,
+                _: Vec<Value>,
+                _: usize,
+                _: (SymbolId, Span),
+                _: Option<crate::tasks::JobCode>,
+            ) -> Task {
+                unreachable!("this test spawns nothing")
+            }
+
+            fn enter_job(&mut self, _: crate::tasks::JobId) {
+                unreachable!("this test runs no job")
+            }
+
+            fn leave_job(&mut self) {
+                unreachable!("this test runs no job")
+            }
+
+            fn take_job(&mut self, _: &Task) -> Option<crate::tasks::Job> {
+                unreachable!("this test waits for no task")
+            }
+
+            fn wait_running(&mut self, _: &Task) -> Result<(), String> {
+                unreachable!("this test waits for no task")
+            }
+
+            fn finished(&mut self, _: &Task, _: Outcome) {
+                unreachable!("this test runs no job")
+            }
+
+            fn make_channel(&mut self, _: i64) -> Result<crate::channel::Channel, String> {
+                unreachable!("this test makes no channel")
+            }
+
+            fn channel(&mut self, _: &crate::channel::Channel, _: crate::channel::Op) -> Tried {
+                unreachable!("this test makes no channel")
+            }
+
+            fn channel_wait(
+                &mut self,
+                _: &crate::channel::Channel,
+                _: crate::tasks::Pending,
+            ) -> Result<Option<Value>, String> {
+                unreachable!("this test makes no channel")
+            }
+
+            fn select(
+                &mut self,
+                _: &mut [crate::tasks::SelectArm<'_>],
+                _: crate::tasks::Last,
+                _: (SymbolId, &[Span]),
+                _: &mut dyn FnMut() -> u64,
+            ) -> Result<crate::tasks::Chosen, String> {
+                unreachable!("this test makes no channel")
+            }
+        }
+
+        /// An empty workspace and effects that are never asked for, for code that calls no
+        /// built-in.
+        fn nowhere() -> (Workspace, Quiet, Option<ErrorPath>) {
+            let (ws, _) = Workspace::build(Vec::new(), 1);
+            (ws, Quiet, None)
+        }
+
+        /// A context with no sites, no constants, no record updates, and no value entries.
+        fn context<'c>(
+            args: [u64; 16],
+            steps_left: u64,
+            calls_left: u64,
+            ws: &'c Workspace,
+            host: &'c mut dyn Effects,
+            error_path: &'c mut Option<ErrorPath>,
+        ) -> Context<'c> {
+            static NO_TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
+            Context::new(
+                args,
+                steps_left,
+                calls_left,
+                NO_TABLES.get_or_init(Tables::default),
+                0,
+                Outside {
+                    ws,
+                    host,
+                    error_path,
+                },
+            )
+        }
+
+        /// The stub at word 0, then the code `f` writes, which starts at the returned word.
+        fn with_stub(f: impl FnOnce(&mut Asm)) -> (ExecMem, usize) {
+            let mut a = Asm::new();
+            stub(&mut a);
+            let start = a.position();
+            f(&mut a);
+            let mem = ExecMem::new(&a.finish().unwrap()).unwrap();
+            (mem, start)
+        }
+
+        fn run(mem: &ExecMem, start: usize, cx: &mut Context, stack: &mut Stack) -> u64 {
+            // SAFETY: each test function follows the calling convention, uses less than the
+            // stack it gets, and returns.
+            unsafe { call(mem.typed_enter(0), mem.address(start), cx, stack.top()) }
+        }
+
+        #[test]
+        fn the_stub_passes_eight_integers_and_eight_floats_and_gets_both_results_back() {
+            let args: [u64; 16] = std::array::from_fn(|i| {
+                if i < 8 {
+                    100 + i as u64
+                } else {
+                    (0.5 + i as f64).to_bits()
+                }
+            });
+            let mut stack = Stack::new(1 << 16).unwrap();
+            for k in 0..8u8 {
+                // Returns argument `k` of each kind.
+                let (mem, start) = with_stub(|a| {
+                    a.mov(X(0), X(k));
+                    a.fmov(D(0), D(k));
+                    a.ret();
+                });
+                let (ws, mut host, mut path) = nowhere();
+                let mut cx = context(args, 7, 9, &ws, &mut host, &mut path);
+                assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
+                assert_eq!(cx.result_x, 100 + k as u64, "{k}");
+                assert_eq!(f64::from_bits(cx.result_d), 8.5 + k as f64, "{k}");
+                assert_eq!((cx.steps_left, cx.calls_left), (7, 9));
+            }
+        }
+
+        #[test]
+        fn the_stub_keeps_the_counters_in_their_registers_and_returns_the_stop_flag() {
+            // steps_left -= 3, calls_left += 1, result = the context pointer, stop flag 1.
             let (mem, start) = with_stub(|a| {
-                a.mov(X(0), X(k));
-                a.fmov(D(0), D(k));
+                a.sub_imm(X(20), X(20), 3);
+                a.add_imm(X(21), X(21), 1);
+                a.mov(X(0), X(19));
+                a.movz(X(22), 1, 0);
+                a.ret();
+            });
+            let mut stack = Stack::new(1 << 16).unwrap();
+            let (ws, mut host, mut path) = nowhere();
+            let mut cx = context([0; 16], 10, 20, &ws, &mut host, &mut path);
+            let address = &cx as *const Context as u64;
+            assert_eq!(run(&mem, start, &mut cx, &mut stack), 1);
+            assert_eq!((cx.steps_left, cx.calls_left), (7, 21));
+            assert_eq!(cx.result_x, address);
+        }
+
+        #[test]
+        fn code_runs_on_the_stack_it_is_given_and_returns_after_using_1_mb_of_it() {
+            let mut stack = Stack::new(2 << 20).unwrap();
+            assert!(stack.size() >= 2 << 20);
+            let (low, high) = (stack.top() as u64 - stack.size() as u64, stack.top() as u64);
+            // Returns `sp` at its start, then writes a word in each of 256 pages below it,
+            // and puts `sp` back.
+            let (mem, start) = with_stub(|a| {
+                let top = a.label();
+                a.add_imm(X(0), SP, 0);
+                a.movz(X(9), 256, 0);
+                a.bind(top);
+                a.sub_imm_lsl12(SP, SP, 1);
+                a.str_x(XZR, SP, 0);
+                a.subs_imm(X(9), X(9), 1);
+                a.b_cond(Cond::Ne, top);
+                a.add_imm_lsl12(SP, SP, 256);
                 a.ret();
             });
             let (ws, mut host, mut path) = nowhere();
-            let mut cx = context(args, 7, 9, &ws, &mut host, &mut path);
-            assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
-            assert_eq!(cx.result_x, 100 + k as u64, "{k}");
-            assert_eq!(f64::from_bits(cx.result_d), 8.5 + k as f64, "{k}");
-            assert_eq!((cx.steps_left, cx.calls_left), (7, 9));
-        }
-    }
-
-    #[test]
-    fn the_stub_keeps_the_counters_in_their_registers_and_returns_the_stop_flag() {
-        // steps_left -= 3, calls_left += 1, result = the context pointer, stop flag 1.
-        let (mem, start) = with_stub(|a| {
-            a.sub_imm(X(20), X(20), 3);
-            a.add_imm(X(21), X(21), 1);
-            a.mov(X(0), X(19));
-            a.movz(X(22), 1, 0);
-            a.ret();
-        });
-        let mut stack = Stack::new(1 << 16).unwrap();
-        let (ws, mut host, mut path) = nowhere();
-        let mut cx = context([0; 16], 10, 20, &ws, &mut host, &mut path);
-        let address = &cx as *const Context as u64;
-        assert_eq!(run(&mem, start, &mut cx, &mut stack), 1);
-        assert_eq!((cx.steps_left, cx.calls_left), (7, 21));
-        assert_eq!(cx.result_x, address);
-    }
-
-    #[test]
-    fn code_runs_on_the_stack_it_is_given_and_returns_after_using_1_mb_of_it() {
-        let mut stack = Stack::new(2 << 20).unwrap();
-        assert!(stack.size() >= 2 << 20);
-        let (low, high) = (stack.top() as u64 - stack.size() as u64, stack.top() as u64);
-        // Returns `sp` at its start, then writes a word in each of 256 pages below it,
-        // and puts `sp` back.
-        let (mem, start) = with_stub(|a| {
-            let top = a.label();
-            a.add_imm(X(0), SP, 0);
-            a.movz(X(9), 256, 0);
-            a.bind(top);
-            a.sub_imm_lsl12(SP, SP, 1);
-            a.str_x(XZR, SP, 0);
-            a.subs_imm(X(9), X(9), 1);
-            a.b_cond(Cond::Ne, top);
-            a.add_imm_lsl12(SP, SP, 256);
-            a.ret();
-        });
-        let (ws, mut host, mut path) = nowhere();
-        let mut cx = context([0; 16], 0, 0, &ws, &mut host, &mut path);
-        assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
-        let sp = cx.result_x;
-        assert!(
-            sp > low + (1 << 20) && sp <= high,
-            "{sp:x} in {low:x}..{high:x}"
-        );
-        // The thread's own stack is far from the mapping.
-        let here = &stack as *const Stack as u64;
-        assert!(!(low..high).contains(&here));
-    }
-
-    /// `f(n, s)`: boxes `n`, copies it and the text `s`, and holds four owned values over
-    /// a `Step`, then returns `n`.
-    fn holds_four_over_a_step() -> crate::tir::Func {
-        use crate::check::IntKind;
-        use crate::native::typed::tests::{block, hand, inst};
-        use crate::tir::{End, Op, Val};
-        let i = Kind::Int(IntKind::I64);
-        let v = Kind::Value;
-        // v0 n, v1 s, v2 box n, v3 its copy, v4 the copy of s, v5 the result.
-        hand(
-            &[i, v, v, v, v, i],
-            2,
-            i,
-            vec![block(
-                &[],
-                vec![
-                    inst(Some(2), Op::Box { a: Val(0) }),
-                    inst(Some(3), Op::Dup { a: Val(2) }),
-                    inst(Some(4), Op::Dup { a: Val(1) }),
-                    inst(None, Op::Step),
-                    inst(None, Op::Drop { a: Val(2) }),
-                    inst(None, Op::Drop { a: Val(4) }),
-                    inst(None, Op::Drop { a: Val(1) }),
-                    inst(Some(5), Op::Unbox { a: Val(3), kind: i }),
-                ],
-                End::Return(Val(5)),
-            )],
-        )
-    }
-
-    #[test]
-    fn a_stop_drops_the_owned_slots_of_a_frame_on_a_stack_full_of_old_bytes() {
-        let f = holds_four_over_a_step();
-        let code = super::super::typed::TypedCode::build(&[&f], &[], false).unwrap();
-        let entry = code.entry(0, None);
-        let mut stack = Stack::new(code.stack_size()).unwrap();
-        // Writes all ones over the 64 KB below `sp`, as old frames leave bytes behind.
-        let (mem, start) = with_stub(|a| {
-            let top = a.label();
-            a.mov_imm(X(9), u64::MAX);
-            a.add_imm(X(10), SP, 0);
-            a.movz(X(11), 8192, 0);
-            a.bind(top);
-            a.sub_imm(X(10), X(10), 8);
-            a.str_x(X(9), X(10), 0);
-            a.subs_imm(X(11), X(11), 1);
-            a.b_cond(Cond::Ne, top);
-            a.ret();
-        });
-        let (ws, mut host, mut path) = nowhere();
-        let mut counters = Counters {
-            steps: 0,
-            limit: 0,
-            depth: 1,
-        };
-        let text = Value::text("held");
-        for _ in 0..3 {
             let mut cx = context([0; 16], 0, 0, &ws, &mut host, &mut path);
             assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
+            let sp = cx.result_x;
+            assert!(
+                sp > low + (1 << 20) && sp <= high,
+                "{sp:x} in {low:x}..{high:x}"
+            );
+            // The thread's own stack is far from the mapping.
+            let here = &stack as *const Stack as u64;
+            assert!(!(low..high).contains(&here));
+        }
+
+        /// `f(n, s)`: boxes `n`, copies it and the text `s`, and holds four owned values over
+        /// a `Step`, then returns `n`.
+        fn holds_four_over_a_step() -> crate::tir::Func {
+            use crate::check::IntKind;
+            use crate::native::typed::tests::{block, hand, inst};
+            use crate::tir::{End, Op, Val};
+            let i = Kind::Int(IntKind::I64);
+            let v = Kind::Value;
+            // v0 n, v1 s, v2 box n, v3 its copy, v4 the copy of s, v5 the result.
+            hand(
+                &[i, v, v, v, v, i],
+                2,
+                i,
+                vec![block(
+                    &[],
+                    vec![
+                        inst(Some(2), Op::Box { a: Val(0) }),
+                        inst(Some(3), Op::Dup { a: Val(2) }),
+                        inst(Some(4), Op::Dup { a: Val(1) }),
+                        inst(None, Op::Step),
+                        inst(None, Op::Drop { a: Val(2) }),
+                        inst(None, Op::Drop { a: Val(4) }),
+                        inst(None, Op::Drop { a: Val(1) }),
+                        inst(Some(5), Op::Unbox { a: Val(3), kind: i }),
+                    ],
+                    End::Return(Val(5)),
+                )],
+            )
+        }
+
+        #[test]
+        fn a_stop_drops_the_owned_slots_of_a_frame_on_a_stack_full_of_old_bytes() {
+            let f = holds_four_over_a_step();
+            let code = crate::native::TypedCode::build(&[&f], &[], false).unwrap();
+            let entry = code.entry(0, None);
+            let mut stack = Stack::new(code.stack_size()).unwrap();
+            // Writes all ones over the 64 KB below `sp`, as old frames leave bytes behind.
+            let (mem, start) = with_stub(|a| {
+                let top = a.label();
+                a.mov_imm(X(9), u64::MAX);
+                a.add_imm(X(10), SP, 0);
+                a.movz(X(11), 8192, 0);
+                a.bind(top);
+                a.sub_imm(X(10), X(10), 8);
+                a.str_x(X(9), X(10), 0);
+                a.subs_imm(X(11), X(11), 1);
+                a.b_cond(Cond::Ne, top);
+                a.ret();
+            });
+            let (ws, mut host, mut path) = nowhere();
+            let mut counters = Counters {
+                steps: 0,
+                limit: 0,
+                depth: 1,
+            };
+            let text = Value::text("held");
+            for _ in 0..3 {
+                let mut cx = context([0; 16], 0, 0, &ws, &mut host, &mut path);
+                assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
+                counters.steps = 0;
+                let mut args = [Value::Int(7), text.clone()];
+                let outside = Outside {
+                    ws: &ws,
+                    host: &mut host,
+                    error_path: &mut path,
+                };
+                let r = super::run(
+                    &entry,
+                    &f,
+                    &mut args,
+                    &mut stack,
+                    &mut counters,
+                    &mut 0,
+                    outside,
+                );
+                let stop = r.unwrap_err();
+                assert!(
+                    stop.message.starts_with("the program ran more than"),
+                    "{}",
+                    stop.message
+                );
+                assert_eq!(counters.steps, 1);
+                assert!(matches!(args[1], Value::Unit), "the code took the text");
+            }
+            counters.limit = 1;
             counters.steps = 0;
             let mut args = [Value::Int(7), text.clone()];
             let outside = Outside {
@@ -3792,34 +3883,9 @@ mod tests {
                 &mut 0,
                 outside,
             );
-            let stop = r.unwrap_err();
-            assert!(
-                stop.message.starts_with("the program ran more than"),
-                "{}",
-                stop.message
-            );
-            assert_eq!(counters.steps, 1);
-            assert!(matches!(args[1], Value::Unit), "the code took the text");
+            assert_eq!(r.unwrap(), Value::Int(7));
+            assert_eq!(text, Value::text("held"));
         }
-        counters.limit = 1;
-        counters.steps = 0;
-        let mut args = [Value::Int(7), text.clone()];
-        let outside = Outside {
-            ws: &ws,
-            host: &mut host,
-            error_path: &mut path,
-        };
-        let r = super::run(
-            &entry,
-            &f,
-            &mut args,
-            &mut stack,
-            &mut counters,
-            &mut 0,
-            outside,
-        );
-        assert_eq!(r.unwrap(), Value::Int(7));
-        assert_eq!(text, Value::text("held"));
     }
 
     #[test]

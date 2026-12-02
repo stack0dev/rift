@@ -26,7 +26,7 @@ Print it with `rift guide`. It always matches the installed compiler.
   default is the number of cores. With 1, the tasks run in one order that the program
   fixes (see "Tasks"). A replay uses 1 unless `--tasks` is given.
 - `rift run --native off|tir|typed` picks the code that runs the program. `typed` is
-  the default: every function runs as machine code (on arm64 macOS and arm64 Linux; elsewhere in the
+  the default: every function runs as machine code (on arm64 and x86_64 macOS and Linux; elsewhere in the
   typed interpreter). `tir` runs every function in the
   typed interpreter. `off` runs the program in the bytecode interpreter. The results
   are the same. The environment variable `RIFT_NATIVE` sets the default.
@@ -841,7 +841,7 @@ function timed_out() -> Text
   argument is freed: the call starts while the run goes on, and a run that stops first
   (the step limit, an ended host) frees the calls that did not start.
 - A type named `Channel` in a module hides the built-in type in that module.
-- On a platform without stack switching (machine code runs on arm64 macOS and arm64 Linux),
+- On a platform without stack switching (machine code runs on arm64 and x86_64 macOS and Linux),
   `channel` is a run-time error that says so.
 
 A task that waits in `send`, `receive`, or `wait` leaves its thread, on any number of
