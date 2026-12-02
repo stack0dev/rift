@@ -1,0 +1,27 @@
+--- scripts.rift
++++ scripts.rift
+@@ -1,4 +1,5 @@
+ module scripts
+ import db
++import validate
+ import web_auth
+ import web_db
+@@ -51,4 +52,8 @@
+   const title = field(fields, "title")?
+   const body = field(fields, "body")?
++  match validate.validate_note(title, body) {
++    Ok(_) => {}
++    Err(message) => { return Err(web_http.bad_request(message)) }
++  }
+   const saved = database_result<db.Note>(db.insert_note(backend, scope, title, body))?
+   return Ok(web_http.json_response(201, note_json(saved)))
+@@ -68,5 +73,8 @@
+       items = list_push<web_html.Node>(items, web_html.li([], [web_html.h2([], [web_html.t(n.title)]), web_html.p([], [web_html.t(n.body)])]))
+     }
+-    return Ok(web_http.html_response(200, web_html.doc("Notes", [], [web_html.h1([], [web_html.t("Notes")]), web_html.ul([], items)])))
++    const props = Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), "tenant", Json.Text(scope.tenant_id)))
++    const island = web_html.div([web_html.attr("data-rift-island", "Notes"), web_html.attr("data-rift-props", json_text(props))], [])
++    const fallback = web_html.frag([web_html.raw("<noscript>"), web_html.ul([], items), web_html.raw("</noscript>")])
++    return Ok(web_http.html_response(200, web_html.doc("Notes", [web_html.script_module("/notes.js")], [web_html.h1([], [web_html.t("Notes")]), island, fallback])))
+   }
+   var items: List<Json> = []

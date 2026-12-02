@@ -1,0 +1,24 @@
+module validate
+proved
+
+/// Count Unicode scalar values after trimming Unicode whitespace from the title.
+function validate_note(title: Text, body: Text) -> Result<Unit, Text>
+example validate_note("  Notes  ", "") == Ok(())
+example validate_note("\t ", "body") == Err("Title is required.")
+{
+  const spaces = " \t\n\r                 　"
+  var start = 0
+  var end = text_length(title)
+  while start < end {
+    if !text_contains(spaces, text_slice(title, start, start + 1)) { break }
+    start = start + 1
+  }
+  if start == end { return Err("Title is required.") }
+  while end > start {
+    if !text_contains(spaces, text_slice(title, end - 1, end)) { break }
+    end = end - 1
+  }
+  if end - start > 120 { return Err("Title exceeds 120 characters.") }
+  if text_length(body) > 4000 { return Err("Body exceeds 4000 characters.") }
+  return Ok(())
+}
