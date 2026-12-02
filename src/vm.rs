@@ -4726,17 +4726,16 @@ impl<'w, 'h> Machine<'w, 'h> {
             // The `wait` took the task, as when it finds a task that failed.
             self.cur.top -= 1;
             self.stack[self.cur.top] = Value::Unit;
-            if job_cancelled {
-                message = if self.host.task_cancelled() {
-                    tasks::TASK_CANCELLED.into()
+            (message, inner) = if job_cancelled {
+                let text = if self.host.task_cancelled() {
+                    tasks::TASK_CANCELLED
                 } else {
-                    tasks::WAITED_CANCELLED.into()
+                    tasks::WAITED_CANCELLED
                 };
-                inner = None;
+                (text.into(), None)
             } else {
-                message = String::new();
-                inner = Some(Box::new(failed));
-            }
+                (String::new(), Some(Box::new(failed)))
+            };
         }
         trap(message, inner.as_deref(), &self.cur, &self.frames)
     }
