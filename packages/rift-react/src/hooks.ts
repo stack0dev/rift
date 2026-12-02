@@ -5,6 +5,8 @@ import {
 import { transportError, type RiftClient, type SseEvent } from "./client.js";
 import { err, type RiftHttpError, type RiftResult } from "./result.js";
 
+import { createRiftSocket, type RiftSocket, type RiftSocketOptions, type SocketStatus } from "./socket.js";
+
 const Context = createContext<RiftClient | null>(null);
 
 export function RiftProvider({ client, children }: { client: RiftClient; children?: ReactNode }) {
@@ -203,4 +205,40 @@ export function useRiftWasm<TExports>(loader: () => Promise<TExports>) {
     return () => { active = false; };
   }, [loader]);
   return { exports: state?.loader === loader ? state.exports : undefined, error: state?.loader === loader ? state.error : undefined };
+}
+
+export function useRiftSocket<TIn = unknown, TOut = unknown>(url: string, opts: RiftSocketOptions<TIn> = {}) {
+  const socket = useRef<RiftSocket<TOut> | null>(null);
+  const latest = useRef(opts);
+  useEffect(() => { latest.current = opts; }, [opts]);
+  const { reconnect, reconnectDelayMs } = opts;
+  const [state, setState] = useState<{ status: SocketStatus; lastMessage?: TIn; error?: Error }>({ status: "connecting" });
+  useEffect(() => {
+    let active = true;
+    const client = createRiftSocket<TIn, TOut>(url, {
+      reconnect, reconnectDelayMs,
+      onStatus(status, error) {
+        if (!active) return;
+        setState(previous => status === "connecting" ? { status } : { ...previous, status, error });
+        latest.current.onStatus?.(status, error);
+      },
+      onMessage(lastMessage) {
+        if (!active) return;
+        setState(previous => ({ ...previous, lastMessage }));
+        latest.current.onMessage?.(lastMessage);
+      },
+    });
+    socket.current = client;
+    return () => {
+      active = false;
+      socket.current = null;
+      client.close();
+    };
+  }, [url, reconnect, reconnectDelayMs]);
+  const send = useCallback((value: TOut) => {
+    if (!socket.current) throw new Error("WebSocket is not open.");
+    socket.current.send(value);
+  }, []);
+  const close = useCallback(() => socket.current?.close(), []);
+  return { ...state, send, close };
 }

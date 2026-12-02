@@ -1,0 +1,274 @@
+module web_ws
+import web_http
+import prelude
+
+type WsMessage = union { Text(Text), Binary(Bytes), Ping(Bytes), Pong(Bytes), Close(I64, Text) }
+
+type Reader = record { unread: Bytes, opcode: U8, fragments: Bytes }
+
+/// One reader keeps partial messages across control frames. Writers share a separate lock.
+type WsConn = record { socket: Conn, reader: Channel<Reader>, closing: Channel<Bool>, max_frame_bytes: I64 }
+
+function sha1(data: Bytes) -> Bytes {
+  var padded = bytes_push(data, 128)
+  while bytes_length(padded) % 64 != 56 { padded = bytes_push(padded, 0) }
+  padded = bytes_push_u64_be(padded, u64_bits(bytes_length(data) * 8))
+  var state: List<U32> = [1732584193, 4023233417, 2562383102, 271733878, 3285377520]
+  var at = 0
+  while at < bytes_length(padded) {
+    var words: List<U32> = []
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    var e = state[4]
+    for i in list_range(0, 80) {
+      const word = if i < 16 { bytes_u32_be(padded, at + 4 * i) } else {
+        const x = words[i - 3] ^ words[i - 8] ^ words[i - 14] ^ words[i - 16]
+        (x << 1) | (x >> 31)
+      }
+      words = list_push<U32>(words, word)
+      const f = if i < 20 { (b & c) | (~b & d) } else if i >= 40 && i < 60 { (b & c) | (b & d) | (c & d) } else { b ^ c ^ d }
+      const k: U32 = if i < 20 { 1518500249 } else if i < 40 { 1859775393 } else if i < 60 { 2400959708 } else { 3395469782 }
+      const sum = u32_add_wrapping(u32_add_wrapping((a << 5) | (a >> 27), f), u32_add_wrapping(u32_add_wrapping(e, k), word))
+      e = d
+      d = c
+      c = (b << 30) | (b >> 2)
+      b = a
+      a = sum
+    }
+    const work = [a, b, c, d, e]
+    for i in list_range(0, 5) { state = list_set<U32>(state, i, u32_add_wrapping(state[i], work[i])) }
+    at = at + 64
+  }
+  var digest = b""
+  for word in state { digest = bytes_push_u32_be(digest, word) }
+  return digest
+}
+
+function alphabet() -> Bytes {
+  return b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+}
+
+function base64(data: Bytes) -> Text {
+  const chars = alphabet()
+  var encoded = b""
+  var at = 0
+  while at < bytes_length(data) {
+    var word = int_of_u8(data[at]) << 16
+    if at + 1 < bytes_length(data) { word = word | (int_of_u8(data[at + 1]) << 8) }
+    if at + 2 < bytes_length(data) { word = word | int_of_u8(data[at + 2]) }
+    encoded = bytes_push(encoded, chars[word >> 18])
+    encoded = bytes_push(encoded, chars[(word >> 12) & 63])
+    encoded = bytes_push(encoded, if at + 1 < bytes_length(data) { chars[(word >> 6) & 63] } else { b'=' })
+    encoded = bytes_push(encoded, if at + 2 < bytes_length(data) { chars[word & 63] } else { b'=' })
+    at = at + 3
+  }
+  return text_of_bytes_lossy(encoded)
+}
+
+function accept_key(key: Text) -> Text
+example accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+{
+  return base64(sha1(bytes_of_text(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")))
+}
+
+function has_token(value: Text, token: Text) -> Bool {
+  for part in text_split(value, ",") {
+    if text_equal_ignore_ascii_case(text_trim_set(part, " \t"), token) { return true }
+  }
+  return false
+}
+
+function is_upgrade(req: web_http.Request) -> Bool {
+  const h = req.headers
+  const key = bytes_of_text(map_get_or<Text, Text>(h, "sec-websocket-key", ""))
+  if bytes_length(key) != 24 || bytes_slice(key, 22, 24) != b"==" { return false }
+  for i in list_range(0, 22) {
+    match bytes_find_byte(alphabet(), key[i], 0) {
+      None => return false
+      Some(n) => { if i == 21 && n % 16 != 0 { return false } }
+    }
+  }
+  return req.method == "GET" && map_get_or<Text, Text>(h, "host", "") != "" &&
+  has_token(map_get_or<Text, Text>(h, "connection", ""), "upgrade") &&
+  has_token(map_get_or<Text, Text>(h, "upgrade", ""), "websocket") &&
+  map_get_or<Text, Text>(h, "sec-websocket-version", "") == "13"
+}
+
+function upgrade_response_bytes(req: web_http.Request) -> Result<Bytes, Text> {
+  if !is_upgrade(req) { return Err("invalid WebSocket handshake") }
+  const key = map_get_or<Text, Text>(req.headers, "sec-websocket-key", "")
+  return Ok(bytes_of_text("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept_key(key) + "\r\n\r\n"))
+}
+
+/// The default limit for a data frame or a complete message is 1 MiB.
+function accept(conn: Conn, req: web_http.Request, trailing: Bytes) -> Result<WsConn, Text>
+effects { net }
+{
+  net_write(conn, upgrade_response_bytes(req)?)?
+  const reader = channel<Reader>(1)
+  send<Reader>(reader, Reader { unread: trailing, opcode: 0, fragments: b"" })
+  const closing = channel<Bool>(1)
+  send<Bool>(closing, false)
+  return Ok(WsConn { socket: conn, reader: reader, closing: closing, max_frame_bytes: 1048576 })
+}
+
+/// Encode one server frame. A fragmented message ends with a final continuation.
+function frame(fin: Bool, opcode: U8, data: Bytes) -> Bytes
+example frame(true, 1, b"Hello") == b"\x81\x05Hello"
+example bytes_concat(frame(false, 1, b"Hel"), frame(true, 0, b"lo")) == b"\x01\x03Hel\x80\x02lo"
+{
+  var head = bytes_push(b"", if fin { 128 | opcode } else { opcode })
+  const n = bytes_length(data)
+  if n < 126 { head = bytes_push(head, u8_wrap(n)) }
+  else if n <= 65535 { head = bytes_push_u16_be(bytes_push(head, 126), n) }
+  else { head = bytes_push_u64_be(bytes_push(head, 127), u64_bits(n)) }
+  return bytes_concat(head, data)
+}
+
+function write_frame(ws: WsConn, opcode: U8, data: Bytes) -> Result<Unit, Text>
+effects { net }
+{
+  if opcode >= 8 && bytes_length(data) > 125 { return Err("control frame too large") }
+  if opcode < 8 && bytes_length(data) > ws.max_frame_bytes { return Err("message too large") }
+  const closing = match receive<Bool>(ws.closing) { Some(v) => v None => { return Err("socket closed") } }
+  if closing && opcode != 10 {
+    send<Bool>(ws.closing, true)
+    return if opcode == 8 { Ok(()) } else { Err("socket closing") }
+  }
+  const result = net_write(ws.socket, frame(true, opcode, data))
+  match result {
+    Ok(_) => send<Bool>(ws.closing, closing || opcode == 8)
+    Err(_) => { net_close(ws.socket) prelude.close<Bool>(ws.closing) }
+  }
+  return result
+}
+
+function send_text(ws: WsConn, text: Text) -> Result<Unit, Text> effects { net } {
+  return write_frame(ws, 1, bytes_of_text(text))
+}
+
+function send_binary(ws: WsConn, data: Bytes) -> Result<Unit, Text> effects { net } {
+  return write_frame(ws, 2, data)
+}
+
+function send_ping(ws: WsConn, data: Bytes) -> Result<Unit, Text> effects { net } {
+  return write_frame(ws, 9, data)
+}
+
+function send_pong(ws: WsConn, data: Bytes) -> Result<Unit, Text> effects { net } {
+  return write_frame(ws, 10, data)
+}
+
+function valid_code(code: I64) -> Bool {
+  return code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006 || code >= 3000 && code <= 4999
+}
+
+/// Start the close handshake. Call recv until the peer replies or the read times out.
+function close(ws: WsConn, code: I64, reason: Text) -> Result<Unit, Text> effects { net } {
+  if !valid_code(code) { return Err("invalid close code") }
+  return write_frame(ws, 8, bytes_concat(bytes_push_u16_be(b"", code), bytes_of_text(reason)))
+}
+
+function fill(ws: WsConn, unread: Bytes, needed: I64, started: I64, timeout_ms: I64) -> Result<Bytes, Text> effects { net, clock } {
+  var data = unread
+  while bytes_length(data) < needed {
+    const elapsed = int_max(0, now_ms() - started)
+    if elapsed >= timeout_ms { return Err(timed_out()) }
+    const part = net_read_within(ws.socket, int_min(65536, int_max(4096, needed - bytes_length(data))), timeout_ms - elapsed)?
+    if part == b"" { return Err("unexpected end of WebSocket stream") }
+    data = bytes_concat(data, part)
+  }
+  return Ok(data)
+}
+
+function reject(ws: WsConn, code: I64, reason: Text) -> Result<WsMessage, Text> effects { net } {
+  const _ = close(ws, code, reason)
+  return Err(reason)
+}
+
+/// Append the unmasked bytes directly to the message across continuation frames.
+function unmask(prefix: Bytes, data: Bytes, mask: I64, end: I64) -> Bytes {
+  var out = prefix
+  var at = mask + 4
+  while at < end {
+    out = bytes_push(out, data[at] ^ data[mask + (at - mask) % 4])
+    at = at + 1
+  }
+  return out
+}
+
+function read_message(ws: WsConn, inout reader: Reader, started: I64, timeout_ms: I64) -> Result<WsMessage, Text> effects { net, clock } {
+  var kind = reader.opcode
+  var message = reader.fragments
+  reader = Reader { ..reader, opcode: 0, fragments: b"" }
+  while true {
+    var data = fill(ws, reader.unread, 2, started, timeout_ms)?
+    const fin = data[0] >= 128
+    const op = data[0] & 15
+    var n = int_of_u8(data[1] & 127)
+    if (data[0] & 112) != 0 || data[1] < 128 || op > 10 || op > 2 && op < 8 || op >= 8 && (!fin || n > 125) {
+      return reject(ws, 1002, "invalid frame header")
+    }
+    if op < 8 && (op == 0) != (kind != 0) { return reject(ws, 1002, "invalid continuation") }
+    var mask = 2
+    if n == 126 {
+      data = fill(ws, data, 4, started, timeout_ms)?
+      n = bytes_u16_be(data, 2)
+      if n < 126 { return reject(ws, 1002, "invalid extended length") }
+      mask = 4
+    } else if n == 127 {
+      data = fill(ws, data, 10, started, timeout_ms)?
+      n = match int_of_u64(bytes_u64_be(data, 2)) { Some(v) => v None => { return reject(ws, 1002, "invalid extended length") } }
+      if n <= 65535 { return reject(ws, 1002, "invalid extended length") }
+      mask = 10
+    }
+    if n > 9223372036854775807 - (mask + 4) || op < 8 && (n > ws.max_frame_bytes || bytes_length(message) > ws.max_frame_bytes - n) {
+      return reject(ws, 1009, "message too large")
+    }
+    const start = mask + 4
+    const end = start + n
+    data = fill(ws, data, end, started, timeout_ms)?
+    reader = Reader { ..reader, unread: bytes_slice(data, end, bytes_length(data)) }
+    if op < 8 {
+      if op != 0 { kind = op }
+      message = unmask(message, data, mask, end)
+      if !fin { continue }
+      if kind == 2 { return Ok(WsMessage.Binary(message)) }
+      return match text_of_bytes(message) { Some(s) => Ok(WsMessage.Text(s)) None => reject(ws, 1007, "invalid UTF-8") }
+    }
+    reader = Reader { ..reader, opcode: kind, fragments: message }
+    const payload = unmask(b"", data, mask, end)
+    if op == 9 { send_pong(ws, payload)? return Ok(WsMessage.Ping(payload)) }
+    if op == 10 { return Ok(WsMessage.Pong(payload)) }
+    if n == 1 { return reject(ws, 1002, "invalid close payload") }
+    const code = if n == 0 { 1005 } else { bytes_u16_be(payload, 0) }
+    if n > 0 && !valid_code(code) { return reject(ws, 1002, "invalid close code") }
+    const reason = match text_of_bytes(bytes_slice(payload, int_min(2, n), n)) {
+      Some(s) => s None => { return reject(ws, 1007, "invalid close reason") }
+    }
+    write_frame(ws, 8, payload)?
+    return Ok(WsMessage.Close(code, reason))
+  }
+  return Err("socket closed")
+}
+
+/// The timeout covers the wait for the reader and all reads for one message.
+/// A network read error ends the connection.
+function recv(ws: WsConn, timeout_ms: I64) -> Result<WsMessage, Text> effects { net, clock } {
+  const started = now_ms()
+  var reader = select {
+    receive<Reader>(ws.reader) as item => match item { Some(r) => r None => { return Err("socket closed") } }
+    after int_max(0, timeout_ms) => { return Err(timed_out()) }
+  }
+  const result = read_message(ws, inout reader, started, timeout_ms)
+  const done = match result { Err(_) => true Ok(msg) => match msg { WsMessage.Close(_, _) => true _ => false } }
+  if done {
+    net_close(ws.socket)
+    prelude.close<Reader>(ws.reader)
+    // Wait for a writer before closing its channel.
+    match receive<Bool>(ws.closing) { Some(_) => prelude.close<Bool>(ws.closing) None => {} }
+  } else { send<Reader>(ws.reader, reader) }
+  return result
+}

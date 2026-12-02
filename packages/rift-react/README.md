@@ -32,3 +32,22 @@ Wrap components in `<RiftProvider client={client}>`. Use one client per user ses
 Import `hydrateRiftIslands` from `@rift/react/islands`. Pass a registry such as `{ Notes: NotesIsland }`. The adapter parses JSON from the DOM attribute `data-rift-props` and finds the component by `data-rift-island`. Use `web_html.attr` for both attributes. The browser decodes HTML entities before the adapter reads them.
 
 The adapter calls `createRoot` for empty elements and `hydrateRoot` for elements that contain server-rendered React content. Supply a root and a custom `mount(element, component, props)` as the second and third arguments to use another renderer. Await the returned promise before inspecting the mounted elements.
+
+## WebSockets
+
+Use an absolute `ws://` or `wss://` URL. Both APIs use the native WebSocket in browsers, Node 22, and Bun. Messages use JSON text. The first type parameter describes incoming messages. The second describes outgoing messages. Check incoming data in your application if its shape can vary.
+
+```tsx
+type Note = { title: string };
+
+function Room({ url }: { url: string }) {
+  const { status, lastMessage, send } = useRiftSocket<Note, Note>(url, { reconnect: true });
+  return <button disabled={status !== "open"} onClick={() => send({ title: "Hello" })}>
+    {lastMessage?.title ?? "Send note"}
+  </button>;
+}
+```
+
+The hook opens the socket after mount and closes it on unmount or URL change. It works without a provider. It returns `status`, `lastMessage`, `error`, `send(value)`, and `close()`. Send only when the status is `open`.
+
+Outside React, call `createRiftSocket<Note, Note>(url, { onMessage, onStatus })`. Read `socket.status` or use `onStatus(status, error?)` to track changes. Both APIs accept `reconnect: true` to retry after a disconnect. Set `reconnectDelayMs` to change the default delay of 1000 ms. Call `close()` to cancel retries.
