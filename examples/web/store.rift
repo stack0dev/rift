@@ -1,0 +1,90 @@
+module store
+import auth
+
+type Op = union {
+  Create(Text, I64)
+  Get(Text)
+  ListAccounts
+  Transfer(Text, Text, I64)
+  PutItem(Text, Json)
+  GetItem(Text)
+}
+
+type Ask = record {
+  op: Op
+  reply: Channel<Result<Json, I64>>
+}
+
+function ask(scope: auth.TenantScope<Ask>, op: Op) -> Result<Json, I64> {
+  const reply = channel<Result<Json, I64>>(1)
+  send<Ask>(scope.value, Ask { op: op, reply: reply })
+  return match receive<Result<Json, I64>>(reply) {
+    Some(answer) => answer
+    None => Err(500)
+  }
+}
+
+function account(id: Text, balance: I64) -> Json {
+  var fields = map_empty<Text, Json>()
+  fields = map_set<Text, Json>(fields, "id", Json.Text(id))
+  return Json.Object(map_set<Text, Json>(fields, "balance", Json.Int(balance)))
+}
+
+/// Each task owns the accounts and items of one tenant.
+function serve(requests: Channel<Ask>) -> Unit {
+  var balances = map_empty<Text, I64>()
+  var items = map_empty<Text, Json>()
+  while true {
+    const req = match receive<Ask>(requests) {
+      None => { return () }
+      Some(r) => r
+    }
+    const answer: Result<Json, I64> = match req.op {
+      Op.Create(id, n) => {
+        if !auth.balance_ok(n) { Err(400) }
+        else if map_has<Text, I64>(balances, id) { Err(409) }
+        else {
+          balances = map_set<Text, I64>(balances, id, n)
+          Ok(account(id, n))
+        }
+      }
+      Op.Get(id) => match map_get<Text, I64>(balances, id) {
+        Some(n) => Ok(account(id, n))
+        None => Err(404)
+      }
+      Op.ListAccounts => {
+        var rows: List<Json> = []
+        for id in map_keys<Text, I64>(balances) {
+          rows = list_push<Json>(rows, account(id, map_get_or<Text, I64>(balances, id, 0)))
+        }
+        Ok(Json.Array(rows))
+      }
+      Op.Transfer(src, dst, n) => {
+        const a = map_get_or<Text, I64>(balances, src, -1)
+        const b = map_get_or<Text, I64>(balances, dst, -1)
+        if !auth.amount_ok(n) || src == dst { Err(400) }
+        else if a < 0 || b < 0 { Err(404) }
+        else if n > a || !auth.balance_ok(b + n) { Err(422) }
+        else {
+          const remaining = auth.debit(a, n)
+          const credited = b + n
+          if remaining + credited != a + b { Err(500) }
+          else {
+            balances = map_set<Text, I64>(balances, src, remaining)
+            balances = map_set<Text, I64>(balances, dst, credited)
+            Ok(account(dst, credited))
+          }
+        }
+      }
+      Op.PutItem(id, value) => {
+        items = map_set<Text, Json>(items, id, value)
+        Ok(value)
+      }
+      Op.GetItem(id) => match map_get<Text, Json>(items, id) {
+        Some(value) => Ok(value)
+        None => Err(404)
+      }
+    }
+    send<Result<Json, I64>>(req.reply, answer)
+  }
+}

@@ -1,0 +1,73 @@
+module auth
+proved
+
+/// The channel identifies one live tenant store.
+type TenantScope<T> = record { value: Channel<T> }
+
+type AuthSession<T> = record {
+  tenant: Text
+  scope: TenantScope<T>
+}
+
+function authenticate<T>(sessions: Map<Text, AuthSession<T>>, bearer: Text) -> Result<AuthSession<T>, I64> {
+  return match map_get<Text, AuthSession<T>>(sessions, bearer) {
+    Some(session) => Ok(session)
+    None => Err(401)
+  }
+}
+
+function scope<T>(session: AuthSession<T>, tenant: Text) -> Result<TenantScope<T>, I64> {
+  if tenant != "" && tenant != session.tenant {
+    return Err(403)
+  }
+  return Ok(session.scope)
+}
+
+/// The caller can check credentials through this function.
+type Login<T> = record {
+  verify: fn(Text, Text) -> Result<TenantScope<T>, I64>
+}
+
+function login<T>(sessions: Map<Text, AuthSession<T>>) -> Login<T> {
+  const verify = fn(bearer: Text, tenant: Text) -> Result<TenantScope<T>, I64> {
+    const session = authenticate<T>(sessions, bearer)?
+    return scope<T>(session, tenant)
+  }
+  return Login<T> { verify: verify }
+}
+
+function balance_ok(n: I64) -> Bool
+example balance_ok(0)
+example !balance_ok(1000000001)
+{
+  return n >= 0 && n <= 1000000000
+}
+
+function amount_ok(n: I64) -> Bool
+example !amount_ok(0)
+{
+  return n > 0 && n <= 1000000000
+}
+
+/// The caller checks the available balance before a debit.
+function debit(balance: I64, amount: I64) -> I64
+requires amount >= 0 && balance >= amount
+ensures result >= 0
+ensures result <= balance
+{
+  return balance - amount
+}
+
+law debit_keeps_balance_nonnegative(balance: I64, amount: I64) {
+  if amount >= 0 && balance >= amount {
+    return debit(balance, amount) >= 0
+  }
+  return true
+}
+
+law debit_never_increases_balance(balance: I64, amount: I64) {
+  if amount >= 0 && balance >= amount {
+    return debit(balance, amount) <= balance
+  }
+  return true
+}

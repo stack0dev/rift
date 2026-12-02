@@ -1,0 +1,69 @@
+module main
+import auth
+import handlers
+import http
+import store
+
+function credential(name: Text) -> Result<Text, Text>
+effects { env }
+{
+  return match env_get(name) {
+    Some(key) => if text_length(key) > 0 { Ok("Bearer " + key) } else { Err("empty " + name) }
+    None => Err("set " + name)
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { env, io, net, clock }
+{
+  const args = program_args()
+  const address = if list_length<Text>(args) > 0 { args[0] } else { "127.0.0.1:8080" }
+  const timeout = if list_length<Text>(args) > 1 {
+    match int_of_text(args[1]) {
+      Some(n) => n
+      None => 0
+    }
+  } else { 5000 }
+  if timeout < 1 || timeout > 60000 { return Err("timeout must be 1 to 60000 ms") }
+  const alpha = credential("WEB_ALPHA_TOKEN")?
+  const beta = credential("WEB_BETA_TOKEN")?
+  const admin = env_get("WEB_SHUTDOWN_TOKEN")
+  const shutdown = match admin {
+    Some(key) => if key == "" { "" } else { "Bearer " + key }
+    None => ""
+  }
+  if alpha == beta || alpha == shutdown || beta == shutdown { return Err("use distinct tokens") }
+  const listener = net_listen(address)?
+  const a = channel<store.Ask>(16)
+  const b = channel<store.Ask>(16)
+  var sessions = map_empty<Text, auth.AuthSession<store.Ask>>()
+  sessions = map_set<Text, auth.AuthSession<store.Ask>>(sessions, alpha, auth.AuthSession<store.Ask> {
+    tenant: "alpha", scope: auth.TenantScope<store.Ask> { value: a }
+  })
+  sessions = map_set<Text, auth.AuthSession<store.Ask>>(sessions, beta, auth.AuthSession<store.Ask> {
+    tenant: "beta", scope: auth.TenantScope<store.Ask> { value: b }
+  })
+  const first = spawn store.serve(a)
+  const second = spawn store.serve(b)
+  const login = auth.login<store.Ask>(sessions)
+  const stop = channel<Unit>(1)
+  const dispatch = fn(req: http.Request) -> Result<http.Reply, I64> {
+    if shutdown != "" && http.matches_route(req, "POST", "/shutdown") {
+      if http.header(req, "authorization") != shutdown { return Err(401) }
+      select {
+        send<Unit>(stop, ()) => {}
+        otherwise => {}
+      }
+      return Ok(http.json(200, Json.Text("stopping")))
+    }
+    return handlers.route(req, login)
+  }
+  print(net_listener_address(listener))
+  http.serve(listener, dispatch, stop, timeout)
+  close<store.Ask>(a)
+  close<store.Ask>(b)
+  wait<Unit>(first)
+  wait<Unit>(second)
+  print("stopped")
+  return Ok(())
+}

@@ -1,0 +1,111 @@
+module handlers
+import auth
+import http
+import store
+
+function authorize(req: http.Request, login: auth.Login<store.Ask>) -> Result<auth.TenantScope<store.Ask>, I64> {
+  const verify = login.verify
+  return verify(http.header(req, "authorization"), http.header(req, "x-tenant"))
+}
+
+function object(body: Bytes) -> Result<Map<Text, Json>, I64> {
+  const text = match text_of_bytes(body) {
+    Some(s) => s
+    None => { return Err(400) }
+  }
+  return match json_parse(text) {
+    Ok(Json.Object(fields)) => Ok(fields)
+    _ => Err(400)
+  }
+}
+
+function identifier(value: Text) -> Result<Text, I64>
+example identifier("account-1") == Ok("account-1")
+example identifier("a/b") == Err(400)
+{
+  if text_length(value) == 0 || text_length(value) > 64 { return Err(400) }
+  for c in text_codes(value) {
+    if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 95) {
+      return Err(400)
+    }
+  }
+  return Ok(value)
+}
+
+function id_field(fields: Map<Text, Json>, key: Text) -> Result<Text, I64> {
+  return match map_get<Text, Json>(fields, key) {
+    Some(Json.Text(id)) => identifier(id)
+    _ => Err(400)
+  }
+}
+
+function integer(fields: Map<Text, Json>, key: Text) -> Result<I64, I64> {
+  return match map_get<Text, Json>(fields, key) {
+    Some(Json.Int(n)) => Ok(n)
+    _ => Err(400)
+  }
+}
+
+function health() -> Result<http.Reply, I64>
+effects {}
+{
+  return Ok(http.json(200, Json.Text("ok")))
+}
+
+function create_account(req: http.Request, login: auth.Login<store.Ask>) -> Result<http.Reply, I64>
+effects {}
+{
+  const scope = authorize(req, login)?
+  const fields = object(req.body)?
+  const id = id_field(fields, "id")?
+  const balance = integer(fields, "balance")?
+  const account = store.ask(scope, store.Op.Create(id, balance))?
+  return Ok(http.json(201, account))
+}
+
+function get_account(req: http.Request, login: auth.Login<store.Ask>, name: Text) -> Result<http.Reply, I64>
+effects {}
+{
+  const scope = authorize(req, login)?
+  const id = identifier(name)?
+  return Ok(http.json(200, store.ask(scope, store.Op.Get(id))?))
+}
+
+function list_accounts(req: http.Request, login: auth.Login<store.Ask>) -> Result<http.Reply, I64>
+effects {}
+{
+  const scope = authorize(req, login)?
+  return Ok(http.json(200, store.ask(scope, store.Op.ListAccounts)?))
+}
+
+function transfer(req: http.Request, login: auth.Login<store.Ask>) -> Result<http.Reply, I64>
+effects {}
+{
+  const scope = authorize(req, login)?
+  const fields = object(req.body)?
+  const src = id_field(fields, "from")?
+  const dst = id_field(fields, "to")?
+  const amount = integer(fields, "amount")?
+  const result = store.ask(scope, store.Op.Transfer(src, dst, amount))?
+  return Ok(http.json(200, result))
+}
+
+function route(req: http.Request, login: auth.Login<store.Ask>) -> Result<http.Reply, I64> {
+  if http.matches_route(req, "GET", "/health") { return health() }
+  if http.matches_route(req, "POST", "/accounts") { return create_account(req, login) }
+  if http.matches_route(req, "GET", "/accounts") { return list_accounts(req, login) }
+  if req.method == "GET" && text_starts_with(req.path, "/accounts/") {
+    const name = text_slice(req.path, 10, text_length(req.path))
+    if text_contains(name, "/") { return Err(404) }
+    return get_account(req, login, name)
+  }
+  if http.matches_route(req, "POST", "/transfers") { return transfer(req, login) }
+  if (req.method == "GET" || req.method == "PUT") && text_starts_with(req.path, "/items/") {
+    const scope = authorize(req, login)?
+    const id = identifier(text_slice(req.path, 7, text_length(req.path)))?
+    if req.method == "GET" { return Ok(http.json(200, store.ask(scope, store.Op.GetItem(id))?)) }
+    const fields = object(req.body)?
+    return Ok(http.json(200, store.ask(scope, store.Op.PutItem(id, Json.Object(fields)))?))
+  }
+  return Err(404)
+}

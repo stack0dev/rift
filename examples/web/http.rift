@@ -1,0 +1,199 @@
+module http
+
+type Request = record {
+  method: Text
+  path: Text
+  headers: Map<Text, Text>
+  body: Bytes
+}
+
+type Reply = record {
+  status: I64
+  body: Json
+}
+
+function json(status: I64, value: Json) -> Reply {
+  return Reply { status: status, body: value }
+}
+
+function reason(status: I64) -> Text {
+  return match status {
+    200 => "OK"
+    201 => "Created"
+    400 => "Bad Request"
+    401 => "Unauthorized"
+    403 => "Forbidden"
+    404 => "Not Found"
+    408 => "Request Timeout"
+    409 => "Conflict"
+    413 => "Content Too Large"
+    422 => "Unprocessable Content"
+    431 => "Request Header Fields Too Large"
+    501 => "Not Implemented"
+    _ => "Internal Server Error"
+  }
+}
+
+function wire(r: Reply) -> Bytes {
+  const body = bytes_of_text(json_text(r.body))
+  const challenge = if r.status == 401 { "WWW-Authenticate: Bearer\r\n" } else { "" }
+  const head = "HTTP/1.1 " + text_of_int(r.status) + " " + reason(r.status) +
+  "\r\nContent-Type: application/json\r\nConnection: close\r\n" + challenge +
+  "Content-Length: " + text_of_int(bytes_length(body)) + "\r\n\r\n"
+  return bytes_concat(bytes_of_text(head), body)
+}
+
+function header(r: Request, name: Text) -> Text {
+  return map_get_or<Text, Text>(r.headers, text_lower_ascii(name), "")
+}
+
+function matches_route(r: Request, method: Text, path: Text) -> Bool {
+  return r.method == method && r.path == path
+}
+
+/// Parse the bytes before the first empty line.
+function parse(head: Text) -> Result<Request, I64> {
+  const lines = text_split(head, "\r\n")
+  if list_length<Text>(lines) == 0 { return Err(400) }
+  const words = text_split(lines[0], " ")
+  if list_length<Text>(words) != 3 { return Err(400) }
+  if words[2] != "HTTP/1.1" || !text_starts_with(words[1], "/") || words[0] == "" {
+    return Err(400)
+  }
+  for c in text_codes(lines[0]) {
+    if c < 32 || c > 126 { return Err(400) }
+  }
+  var headers = map_empty<Text, Text>()
+  for i in list_range(1, list_length<Text>(lines)) {
+    const line = lines[i]
+    const at = match text_find(line, ":") {
+      Some(n) => n
+      None => { return Err(400) }
+    }
+    const name = text_lower_ascii(text_slice(line, 0, at))
+    if name == "" || map_has<Text, Text>(headers, name) { return Err(400) }
+    for c in text_codes(name) {
+      if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || text_contains("!#$%&'*+-.^_`|~", text_of_codes([c]))) {
+        return Err(400)
+      }
+    }
+    const value = text_slice(line, at + 1, text_length(line))
+    for c in text_codes(value) {
+      if c != 9 && (c < 32 || c == 127) { return Err(400) }
+    }
+    headers = map_set<Text, Text>(headers, name, text_trim_set(value, " \t"))
+  }
+  if map_get_or<Text, Text>(headers, "host", "") == "" { return Err(400) }
+  if map_has<Text, Text>(headers, "transfer-encoding") { return Err(501) }
+  return Ok(Request { method: words[0], path: words[1], headers: headers, body: b"" })
+}
+
+function content_length(r: Request) -> Result<I64, I64> {
+  const digits = map_get_or<Text, Text>(r.headers, "content-length", "0")
+  if digits == "" { return Err(400) }
+  var size = 0
+  for c in text_codes(digits) {
+    if c < 48 || c > 57 { return Err(400) }
+    size = size * 10 + (c - 48)
+    if size > 65536 { return Err(413) }
+  }
+  return Ok(size)
+}
+
+function read_part(c: Conn, max: I64, deadline: I64) -> Result<Bytes, I64>
+effects { net, clock }
+{
+  const remaining = deadline - now_ms()
+  if remaining <= 0 { return Err(408) }
+  return match net_read_within(c, max, remaining) {
+    Ok(b) => if bytes_length(b) > 0 { Ok(b) } else { Err(400) }
+    Err(e) => if e == timed_out() { Err(408) } else { Err(400) }
+  }
+}
+
+function read_request(c: Conn, timeout: I64) -> Result<Request, I64>
+effects { net, clock }
+{
+  const deadline = now_ms() + timeout
+  var buf = b""
+  var start = 0
+  while true {
+    match bytes_find(buf, b"\r\n\r\n", start) {
+      Some(end) => {
+        if end + 4 > 8192 { return Err(431) }
+        const head = match text_of_bytes(bytes_slice(buf, 0, end)) {
+          Some(s) => s
+          None => { return Err(400) }
+        }
+        const req = parse(head)?
+        const size = content_length(req)?
+        var body = bytes_slice(buf, end + 4, int_min(bytes_length(buf), end + 4 + size))
+        while bytes_length(body) < size {
+          body = bytes_concat(body, read_part(c, size - bytes_length(body), deadline)?)
+        }
+        return Ok(Request { ..req, body: body })
+      }
+      None => {
+        if bytes_length(buf) >= 8192 { return Err(431) }
+        start = int_max(0, bytes_length(buf) - 3)
+        buf = bytes_concat(buf, read_part(c, 4096, deadline)?)
+      }
+    }
+  }
+  return Err(400)
+}
+
+function worker(conns: Channel<Conn>, route: fn(Request) -> Result<Reply, I64>, timeout: I64) -> Unit
+effects { net, clock }
+{
+  while true {
+    const c = match receive<Conn>(conns) {
+      Some(conn) => conn
+      None => { return () }
+    }
+    const answer = match read_request(c, timeout) {
+      Ok(req) => route(req)
+      Err(code) => Err(code)
+    }
+    const reply = match answer {
+      Ok(r) => r
+      Err(code) => json(code, Json.Text(reason(code)))
+    }
+    const _ = net_write_within(c, wire(reply), timeout)
+    net_close(c)
+  }
+}
+
+function accept_all(listener: Listener, conns: Channel<Conn>, done: Channel<Unit>) -> Unit
+effects { net }
+{
+  while true {
+    match net_accept(listener) {
+      Ok(c) => { send<Conn>(conns, c) }
+      Err(_) => {
+        close<Conn>(conns)
+        close<Unit>(done)
+        return ()
+      }
+    }
+  }
+}
+
+function serve(listener: Listener, route: fn(Request) -> Result<Reply, I64>, stop: Channel<Unit>, timeout: I64) -> Unit
+effects { net, clock }
+{
+  const conns = channel<Conn>(4)
+  const done = channel<Unit>(1)
+  var workers: List<Task<Unit>> = []
+  for _ in list_range(0, 4) {
+    workers = list_push<Task<Unit>>(workers, spawn worker(conns, route, timeout))
+  }
+  const accepting = spawn accept_all(listener, conns, done)
+  select {
+    receive<Unit>(stop) as _ => {}
+    receive<Unit>(done) as _ => {}
+  }
+  net_close_listener(listener)
+  wait<Unit>(accepting)
+  for task in workers { wait<Unit>(task) }
+}
