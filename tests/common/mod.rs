@@ -43,6 +43,7 @@ pub fn connect(address: &str) -> std::net::TcpStream {
     }
 }
 
+#[cfg(target_os = "macos")]
 unsafe extern "C" {
     /// This task's port.
     static mach_task_self_: libc::mach_port_t;
@@ -52,6 +53,7 @@ unsafe extern "C" {
 
 /// How many threads the process has, and how many of them are named `name` (all of them
 /// for `None`).
+#[cfg(target_os = "macos")]
 pub fn threads(name: Option<&str>) -> i32 {
     // SAFETY: the system sets this task's port before `main` and never changes it.
     let task = unsafe { mach_task_self_ };
@@ -90,6 +92,33 @@ pub fn threads(name: Option<&str>) -> i32 {
     // SAFETY: `list` is the memory `task_threads` allocated, of `bytes` bytes.
     unsafe { libc::vm_deallocate(task, list as libc::vm_address_t, bytes) };
     named
+}
+
+/// How many threads the process has, and how many of them are named `name` (all of them
+/// for `None`).
+#[cfg(target_os = "linux")]
+pub fn threads(name: Option<&str>) -> i32 {
+    let Ok(entries) = std::fs::read_dir("/proc/self/task") else {
+        return 0;
+    };
+    let mut named = 0;
+    for entry in entries.flatten() {
+        let matches = match name {
+            None => true,
+            Some(want) => std::fs::read_to_string(entry.path().join("comm"))
+                .is_ok_and(|comm| comm.trim_end_matches('\n') == want),
+        };
+        if matches {
+            named += 1;
+        }
+    }
+    named
+}
+
+/// Fallback for platforms without Mach or `/proc/self/task`.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn threads(_name: Option<&str>) -> i32 {
+    0
 }
 
 /// How long a wait of a test for a helper thread, a child process, or the other side of

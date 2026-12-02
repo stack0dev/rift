@@ -88,52 +88,10 @@ fn pipe() -> (File, File) {
     unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) }
 }
 
-unsafe extern "C" {
-    /// This task's port.
-    static mach_task_self_: libc::mach_port_t;
-    /// Gives up a right to a Mach port: here, to a thread `task_threads` named.
-    fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::c_int;
-}
-
 /// How many threads named `name` the process has: `rift-task` for a run's pool,
 /// `rift::blocking::NAME` for blocking calls.
 fn threads(name: &str) -> i32 {
-    // SAFETY: the system sets this task's port before `main` and never changes it.
-    let task = unsafe { mach_task_self_ };
-    let mut list: libc::thread_act_array_t = std::ptr::null_mut();
-    let mut count: libc::mach_msg_type_number_t = 0;
-    // SAFETY: `task_threads` fills `list` with `count` thread ports of this task, in
-    // memory it allocated, which is given back below.
-    let kr = unsafe { libc::task_threads(task, &mut list, &mut count) };
-    assert_eq!(kr, libc::KERN_SUCCESS, "task_threads failed");
-    let mut named = 0;
-    for i in 0..count as usize {
-        // SAFETY: `list` holds `count` ports.
-        let thread = unsafe { *list.add(i) };
-        // SAFETY: `thread_extended_info` is a C struct of integers and bytes, for which all
-        // zeros is a value; `thread_info` fills at most `n` of its words.
-        let mut info: libc::thread_extended_info = unsafe { std::mem::zeroed() };
-        let mut n = libc::THREAD_EXTENDED_INFO_COUNT;
-        let kr = unsafe {
-            libc::thread_info(
-                thread,
-                libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
-                (&mut info as *mut libc::thread_extended_info).cast(),
-                &mut n,
-            )
-        };
-        // SAFETY: the name is a C string within its array, which `zeroed` ends with 0.
-        let shown = unsafe { std::ffi::CStr::from_ptr(info.pth_name.as_ptr()) };
-        if kr == libc::KERN_SUCCESS && shown.to_bytes() == name.as_bytes() {
-            named += 1;
-        }
-        // SAFETY: the port is one `task_threads` gave this task a right to.
-        unsafe { mach_port_deallocate(task, thread) };
-    }
-    let bytes = count as usize * std::mem::size_of::<libc::thread_act_t>();
-    // SAFETY: `list` is the memory `task_threads` allocated, of `bytes` bytes.
-    unsafe { libc::vm_deallocate(task, list as libc::vm_address_t, bytes) };
-    named
+    common::threads(Some(name))
 }
 
 /// Checks that the process has no more threads named `name` than `before`, waiting up to
