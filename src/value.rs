@@ -1177,8 +1177,14 @@ pub const DROP_DEPTH: u32 = if cfg!(debug_assertions) { 20 } else { 64 };
 /// Measured in test builds on arm64 on 2026-11-11 at 4cb10d7: in a release build a
 /// level of records and cases takes 256 bytes, and of maps, the largest, 480; in a debug
 /// build a level of records and cases, the largest, takes 2,528, of lists 976, and of
-/// maps 816.
-pub const DROP_FRAME: usize = if cfg!(debug_assertions) { 3072 } else { 640 };
+/// maps 816. Windows MSVC x64 reserves shadow space and extra saves (up to 704 bytes).
+pub const DROP_FRAME: usize = if cfg!(debug_assertions) {
+    3072
+} else if cfg!(windows) {
+    768
+} else {
+    640
+};
 
 /// The values of a container a drop frees, at `depth` (`DROP_DEPTH`), go to `drop`.
 /// Containers past the limit `L` go on `work`. `L` is `DROP_DEPTH` except in a unit test

@@ -21,7 +21,10 @@ pub fn connect_patiently(address: &str) -> std::io::Result<std::net::TcpStream> 
             Ok(c) => return Ok(c),
             Err(e) => e,
         };
+        #[cfg(unix)]
         let refused = matches!(e.raw_os_error(), Some(libc::EADDRNOTAVAIL | libc::EMFILE));
+        #[cfg(windows)]
+        let refused = matches!(e.raw_os_error(), Some(10049 | 10024));
         if !refused || start.elapsed() > std::time::Duration::from_secs(120) {
             return Err(e);
         }
@@ -295,6 +298,7 @@ pub fn assert_linear(what: &str, n: u64, mut work: impl FnMut(u64) -> u64) {
 
 /// The CPU time this thread has used. Time the thread waits for a CPU does not count,
 /// so other programs that keep the machine busy change it little.
+#[cfg(unix)]
 pub fn thread_cpu_time() -> std::time::Duration {
     let mut ts = libc::timespec {
         tv_sec: 0,
@@ -305,6 +309,13 @@ pub fn thread_cpu_time() -> std::time::Duration {
     let r = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
     assert_eq!(r, 0, "clock_gettime failed");
     std::time::Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+/// Fallback elapsed time for non-Unix platforms without `clock_gettime`.
+#[cfg(not(unix))]
+pub fn thread_cpu_time() -> std::time::Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
 }
 
 /// The least CPU time of this thread that `f` takes over three runs.

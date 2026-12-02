@@ -535,6 +535,15 @@ impl Asm {
         self.modrm_rr(4, dst.0);
     }
 
+    /// 32-bit shift left by `cl & 31` (zero-extends result into 64-bit register).
+    pub fn shl32_cl(&mut self, dst: Reg) {
+        if dst.0 >= 8 {
+            self.rex(false, 0, 0, dst.0);
+        }
+        self.emit(0xD3);
+        self.modrm_rr(4, dst.0);
+    }
+
     pub fn shr_cl(&mut self, dst: Reg) {
         self.rex(true, 0, 0, dst.0);
         self.emit(0xD3);

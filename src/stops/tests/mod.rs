@@ -269,6 +269,9 @@ fn not_analysed(message: &str) -> bool {
         || message.starts_with("replay diverged")
         // A replay of a trace that has no line left for a call that waits.
         || message.starts_with("the trace ended while")
+        // Platforms without stack switching (such as Windows) cannot run channel/task waits.
+        || message.contains("channels need stack switching")
+        || message == "the system gave no stack for a task that waits"
 }
 
 /// Runs `f` with rule `n` of the engine made wrong.

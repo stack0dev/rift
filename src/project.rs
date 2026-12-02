@@ -1248,7 +1248,7 @@ impl Project {
         let mut dirs: BTreeSet<&str> = BTreeSet::new();
         for rel in &self.pending {
             match self.dir.parent_of(rel, false) {
-                Ok((dir, name)) => match dir.open_regular(name, false, false) {
+                Ok((dir, name)) => match dir.open_regular(name, cfg!(windows), false) {
                     Ok(f) => wal::flush(&f).map_err(|e| flush_err(rel, e))?,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(flush_err(rel, e)),
@@ -1276,7 +1276,7 @@ impl Project {
         if self.rift.kind("journal.jsonl").map_err(|e| e.to_string())? == Some(Kind::File) {
             let journal = self
                 .rift
-                .open_regular("journal.jsonl", false, false)
+                .open_regular("journal.jsonl", cfg!(windows), false)
                 .map_err(|e| flush_err("the journal", e))?;
             wal::flush(&journal).map_err(|e| flush_err("the journal", e))?;
         }

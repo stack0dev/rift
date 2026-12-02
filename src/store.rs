@@ -3809,8 +3809,9 @@ mod tests {
 
     #[test]
     fn the_example_host_refuses_every_effect_and_performs_none() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/target/no-effects-test.txt");
-        let _ = std::fs::remove_file(path);
+        let path =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/target/no-effects-test.txt").replace('\\', "/");
+        let _ = std::fs::remove_file(&path);
         let src = format!(
             "module m\n\nfunction say() -> Unit\neffects {{ io }}\n{{\n  print(\"hello\")\n}}\n\nfunction write() -> Unit\neffects {{ io, fs }}\n{{\n  match file_write(\"{path}\", \"x\") {{\n    Ok(_) => print(\"written\")\n    Err(_) => print(\"failed\")\n  }}\n}}\n\nfunction clock() -> I64\neffects {{ clock }}\n{{\n  return now_ms()\n}}\n"
         );
@@ -3835,6 +3836,6 @@ mod tests {
                 );
             }
         }
-        assert!(!std::path::Path::new(path).exists());
+        assert!(!std::path::Path::new(&path).exists());
     }
 }

@@ -3598,6 +3598,8 @@ impl<'a, 'f> FnGen<'a, 'f> {
                             self.a.movsxd(RDX, RDX);
                             self.a.cmp_rr(RAX, RDX);
                             self.emit_stop_branch(Cond::Ne, span, SiteKind::Neg(*kind), flagged);
+                        } else {
+                            self.a.movsxd(RAX, RAX);
                         }
                     }
                     _ => unreachable!("IntNeg on unsigned kind"),
@@ -5370,6 +5372,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     Arith::Sub => self.a.sub_ri(rd, imm),
                     _ => unreachable!(),
                 }
+                self.mask_int(kind, rd);
                 return;
             }
             if self.frame.loc(b) != ValLoc::Reg(rd) {
@@ -5381,6 +5384,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     Arith::Mul => self.a.imul_rr(rd, rb),
                     _ => unreachable!(),
                 }
+                self.mask_int(kind, rd);
                 return;
             }
         }
@@ -5459,6 +5463,8 @@ impl<'a, 'f> FnGen<'a, 'f> {
                             SiteKind::Arith(kind, op),
                             flagged_ov,
                         );
+                    } else {
+                        self.mask_int(kind, RAX);
                     }
                 }
                 IntKind::U8 | IntKind::U32 => {
@@ -5480,13 +5486,27 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         self.a.cmp_rr(RAX, RDX);
                         // Unsigned `>` catches both `> MAX` and negative underflow (huge u64)!
                         self.emit_stop_branch(Cond::A, span, SiteKind::Arith(kind, op), flagged_ov);
+                    } else {
+                        self.mask_int(kind, RAX);
                     }
                 }
             },
             Arith::Div | Arith::Rem => {
+                let done_div = self.a.label();
                 if check_zero {
                     self.a.test_rr(RCX, RCX);
                     self.emit_stop_branch(Cond::E, span, SiteKind::Arith(kind, op), flagged_zero);
+                } else {
+                    // Hardware `idiv`/`div` raises SIGFPE on zero even if a proof was forced wrong;
+                    // match ARM64 and the typed interpreter (`0` for `/`, dividend for `%`).
+                    let nonzero = self.a.label();
+                    self.a.test_rr(RCX, RCX);
+                    self.a.jcc(Cond::Ne, nonzero);
+                    if op == Arith::Div {
+                        self.a.xor32_rr(RAX, RAX);
+                    }
+                    self.a.jmp(done_div);
+                    self.a.bind(nonzero);
                 }
                 if kind.signed() {
                     if check_ov {
@@ -5502,11 +5522,26 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         self.a.cmp_ri(RCX, -1);
                         self.emit_stop_branch(Cond::E, span, SiteKind::Arith(kind, op), flagged_ov);
                         self.a.bind(not_min);
+                    } else if kind == IntKind::I64 {
+                        // Hardware 64-bit `idiv` raises SIGFPE on `i64::MIN / -1`; match ARM64/TIR.
+                        let do_idiv = self.a.label();
+                        self.a.mov_imm(RDX, i64::MIN as u64);
+                        self.a.cmp_rr(RAX, RDX);
+                        self.a.jcc(Cond::Ne, do_idiv);
+                        self.a.cmp_ri(RCX, -1);
+                        self.a.jcc(Cond::Ne, do_idiv);
+                        if op == Arith::Rem {
+                            self.a.xor32_rr(RAX, RAX);
+                        }
+                        self.a.jmp(done_div);
+                        self.a.bind(do_idiv);
                     }
                     self.a.cqo();
                     self.a.idiv_r(RCX);
                     if op == Arith::Rem {
                         self.a.mov_rr(RAX, RDX);
+                    } else if !check_ov && kind == IntKind::I32 {
+                        self.mask_int(IntKind::I32, RAX);
                     }
                 } else {
                     self.a.xor32_rr(RDX, RDX);
@@ -5515,6 +5550,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         self.a.mov_rr(RAX, RDX);
                     }
                 }
+                self.a.bind(done_div);
             }
         }
         self.store_int(dst, RAX);
@@ -5585,8 +5621,12 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 }
                 match op {
                     BitOp::Shl => {
-                        self.a.shl_cl(RAX);
-                        self.mask_int(kind, RAX);
+                        if kind == IntKind::U32 {
+                            self.a.shl32_cl(RAX);
+                        } else {
+                            self.a.shl_cl(RAX);
+                            self.mask_int(kind, RAX);
+                        }
                     }
                     BitOp::Shr => {
                         if kind.signed() {
