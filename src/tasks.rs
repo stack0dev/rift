@@ -5825,11 +5825,14 @@ impl Here<'_, '_> {
             "udp_recv_within" => ("udp_recv", within(&args[2])),
             "tls_connect_within" => ("tls_connect", within(&args[2])),
             "tls_accept_within" => ("tls_accept", within(&args[3])),
+            "unix_connect_within" => ("unix_connect", within(&args[1])),
             _ => (name, None),
         };
         let result = match call {
             "net_listen" => self.net_listen(args[0].as_text(), unused),
             "net_connect" => self.net_connect(name, args[0].as_text(), deadline, unused),
+            "unix_listen" => self.unix_listen(args[0].as_text()),
+            "unix_connect" => self.unix_connect(name, args[0].as_text(), deadline, unused),
             "net_accept" => {
                 let l = &*as_socket(&args[0]);
                 let id = self.next_socket();
@@ -6082,6 +6085,50 @@ impl Here<'_, '_> {
             }
         }
         Ok(err(&format!("cannot connect to `{address}`: {last}")))
+    }
+
+    /// `unix_listen(path)`: a non-blocking `AF_UNIX` stream listener bound to `path`.
+    fn unix_listen(&mut self, path: &str) -> Result<Value, String> {
+        let id = self.next_socket();
+        match net::unix_listen(path) {
+            Ok(fd) => {
+                let l = self.adopt(Socket::new(id, net::Kind::Listener, fd));
+                Ok(ok(Value::handle(l)))
+            }
+            Err(e) => Ok(err(&format!("cannot listen on `{path}`: {e}"))),
+        }
+    }
+
+    /// `unix_connect(path)`, or `unix_connect_within` with `deadline`: a non-blocking
+    /// `AF_UNIX` stream connection to `path`.
+    fn unix_connect(
+        &mut self,
+        name: &str,
+        path: &str,
+        deadline: Option<u64>,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        let id = self.next_socket();
+        let (fd, done) = match net::unix_connect(path) {
+            Ok(made) => made,
+            Err(e) => return Ok(err(&format!("cannot connect to `{path}`: {e}"))),
+        };
+        let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
+        let made = match done {
+            true => Ok(()),
+            false => self.socket_op(name, &c, Dir::Write, deadline, unused, net::connected)?,
+        };
+        match made {
+            Ok(()) => Ok(ok(Value::handle(c))),
+            Err(e) => {
+                c.close();
+                if deadline.is_some_and(|at| poller::now() >= at) {
+                    Ok(err(net::TIMED_OUT))
+                } else {
+                    Ok(err(&format!("cannot connect to `{path}`: {e}")))
+                }
+            }
+        }
     }
 
     /// `udp_bind(address)`: a UDP socket bound to the first address that `address` names.

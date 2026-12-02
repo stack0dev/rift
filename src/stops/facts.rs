@@ -535,6 +535,9 @@ pub(crate) const NO_ROW: &[&str] = &[
     "tls_connect_with_ca",
     "tls_accept",
     "tls_accept_within",
+    "unix_listen",
+    "unix_connect",
+    "unix_connect_within",
     "sleep_ms",
     // Its `Err` is a time that ended or a closed channel; any `ms` returns.
     "receive_within",

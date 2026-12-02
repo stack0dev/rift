@@ -1567,9 +1567,18 @@ static RiftVal rift_text_of_int(int64_t x) {
 }
 
 static RiftVal rift_text_of_f64(double x) {
+  if (isnan(x)) return rift_text_new("NaN", 3);
+  if (isinf(x)) return signbit(x) ? rift_text_new("-inf", 4) : rift_text_new("inf", 3);
   char buf[64];
   int n = snprintf(buf, sizeof(buf), "%.15g", x);
-  return rift_text_new(buf, n > 0 ? (size_t)n : 0);
+  if (n <= 0) return rift_text_new("", 0);
+  size_t len = (size_t)n;
+  if (!memchr(buf, '.', len) && !memchr(buf, 'e', len) && !memchr(buf, 'E', len) && len + 2 < sizeof(buf)) {
+    buf[len++] = '.';
+    buf[len++] = '0';
+    buf[len] = '\0';
+  }
+  return rift_text_new(buf, len);
 }
 
 static RiftVal rift_text_of_f64_fixed(double x, int64_t decimals) {
@@ -2341,6 +2350,1016 @@ static inline int64_t rift_int_of_f64(double d) {
     rift_trap("float does not fit in I64");
   }
   return (int64_t)d;
+}
+
+static RiftVal rift_f64_of_text(RiftVal v) {
+  const char *s = rift_text_str(v);
+  size_t len = rift_text_byte_len(v);
+  if (len == 0 || memchr(s, '\0', len) != NULL) return rift_val_variant_unit(1);
+  char c0 = s[0];
+  if (c0 == ' ' || c0 == '\t' || c0 == '\n' || c0 == '\r' || c0 == '\v' || c0 == '\f') {
+    return rift_val_variant_unit(1);
+  }
+  const char *p = (c0 == '+' || c0 == '-') ? s + 1 : s;
+  if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) return rift_val_variant_unit(1);
+  if (memchr(s, '(', len) != NULL) return rift_val_variant_unit(1);
+  char *end = NULL;
+  double x = strtod(s, &end);
+  if (end != s + len) return rift_val_variant_unit(1);
+  return rift_val_some(rift_val_f64(x));
+}
+
+/* --- Dense F64 Array kernels (Plan 105) ------------------------------------------------ */
+
+static inline int64_t rift_arr_i64_at(const RiftList *l, int64_t i) {
+  if (l->kind == LK_INT) return ((const int64_t *)l->data)[i];
+  if (l->kind == LK_VAL) return ((const RiftVal *)l->data)[i].data.i;
+  if (l->kind == LK_BOOL || l->kind == LK_U8) return (int64_t)((const uint8_t *)l->data)[i];
+  return 0;
+}
+
+static inline double rift_arr_f64_at(const RiftList *l, int64_t i) {
+  if (l->kind == LK_F64) return ((const double *)l->data)[i];
+  if (l->kind == LK_VAL) return ((const RiftVal *)l->data)[i].data.f;
+  return 0.0;
+}
+
+static const double *rift_arr_f64_slice(const RiftList *l, double **tmp_out) {
+  *tmp_out = NULL;
+  if (!l || l->len == 0) return NULL;
+  if (l->kind == LK_F64) return (const double *)l->data;
+  double *buf = (double *)malloc((size_t)l->len * sizeof(double));
+  if (!buf) rift_trap("out of memory");
+  for (int64_t i = 0; i < l->len; i++) buf[i] = rift_arr_f64_at(l, i);
+  *tmp_out = buf;
+  return buf;
+}
+
+static inline RiftVal rift_arr_rec(RiftVal shape_v, RiftVal data_v) {
+  RiftRecord *r = (RiftRecord *)malloc(sizeof(RiftRecord) + 2 * sizeof(RiftVal));
+  if (!r) rift_trap("out of memory");
+  r->rc = 1;
+  r->len = 2;
+  r->fields[0] = shape_v;
+  r->fields[1] = data_v;
+  RiftVal v;
+  v.tag = RK_RECORD;
+  v.vtag = 0;
+  v.data.p = r;
+  return v;
+}
+
+static RiftList *rift_arr_make_shape_list(const int64_t *dims, int64_t rank) {
+  RiftList *s = rift_list_alloc(LK_INT, rank);
+  s->len = rank;
+  if (rank > 0) memcpy(s->data, dims, (size_t)rank * sizeof(int64_t));
+  return s;
+}
+
+static inline RiftVal rift_arr_make(const int64_t *dims, int64_t rank, RiftList *data) {
+  return rift_arr_rec(rift_val_list(rift_arr_make_shape_list(dims, rank)), rift_val_list(data));
+}
+
+static inline RiftRecord *rift_arr_record(RiftVal a) {
+  if (a.tag != RK_RECORD || !a.data.p) rift_trap("expected Array");
+  RiftRecord *r = (RiftRecord *)a.data.p;
+  if (r->len != 2) rift_trap("expected Array");
+  return r;
+}
+
+static inline void rift_arr_parts(RiftVal a, const RiftList **shape_out, const RiftList **data_out) {
+  RiftRecord *r = rift_arr_record(a);
+  *shape_out = (r->fields[0].tag == RK_LIST) ? (const RiftList *)r->fields[0].data.p : NULL;
+  *data_out = (r->fields[1].tag == RK_LIST) ? (const RiftList *)r->fields[1].data.p : NULL;
+}
+
+static int64_t rift_arr_validate_shape(const char *op, RiftVal shape_v, int64_t *stack_buf, int64_t **heap_out, int64_t *rank_out) {
+  const RiftList *l = (shape_v.tag == RK_LIST) ? (const RiftList *)shape_v.data.p : NULL;
+  int64_t rank = l ? l->len : 0;
+  if (rank == 0) {
+    char msg[128];
+    snprintf(msg, sizeof(msg), "%s: shape must have at least one axis", op);
+    rift_trap(msg);
+  }
+  int64_t *dims = stack_buf;
+  *heap_out = NULL;
+  if (rank > 16) {
+    dims = (int64_t *)malloc((size_t)rank * sizeof(int64_t));
+    if (!dims) rift_trap("out of memory");
+    *heap_out = dims;
+  }
+  bool has_zero = false;
+  for (int64_t i = 0; i < rank; i++) {
+    int64_t d = rift_arr_i64_at(l, i);
+    if (d < 0) {
+      free(*heap_out);
+      char msg[128];
+      snprintf(msg, sizeof(msg), "%s: negative axis length %" PRId64, op, d);
+      rift_trap(msg);
+    }
+    if (d == 0) has_zero = true;
+    dims[i] = d;
+  }
+  *rank_out = rank;
+  if (has_zero) return 0;
+  int64_t total = 1;
+  for (int64_t i = 0; i < rank; i++) {
+    int64_t d = dims[i];
+    if (d > (int64_t)(INT64_MAX / 8) / total) {
+      free(*heap_out);
+      char msg[128];
+      snprintf(msg, sizeof(msg), "%s needs more memory than there is", op);
+      rift_trap(msg);
+    }
+    total *= d;
+  }
+  return total;
+}
+
+static bool rift_arr_shapes_equal(const RiftList *sa, const RiftList *sb) {
+  int64_t ra = sa ? sa->len : 0;
+  int64_t rb = sb ? sb->len : 0;
+  if (ra != rb) return false;
+  for (int64_t i = 0; i < ra; i++) {
+    if (rift_arr_i64_at(sa, i) != rift_arr_i64_at(sb, i)) return false;
+  }
+  return true;
+}
+
+static inline double rift_arr_min_f64(double x, double y) {
+  if (isnan(x)) return x;
+  if (isnan(y)) return y;
+  if (x < y) return x;
+  if (y < x) return y;
+  return signbit(x) ? x : y;
+}
+
+static inline double rift_arr_max_f64(double x, double y) {
+  if (isnan(x)) return x;
+  if (isnan(y)) return y;
+  if (x > y) return x;
+  if (y > x) return y;
+  return !signbit(x) ? x : y;
+}
+
+static RiftVal rift_array_zeros(RiftVal shape_v) {
+  int64_t sbuf[16];
+  int64_t *heap = NULL;
+  int64_t rank = 0;
+  int64_t len = rift_arr_validate_shape("array_zeros", shape_v, sbuf, &heap, &rank);
+  const int64_t *dims = heap ? heap : sbuf;
+  RiftList *data = rift_list_alloc(LK_F64, len);
+  data->len = len;
+  if (len > 0) memset(data->data, 0, (size_t)len * sizeof(double));
+  RiftVal out = rift_arr_make(dims, rank, data);
+  free(heap);
+  return out;
+}
+
+static RiftVal rift_array_full(RiftVal shape_v, double value) {
+  int64_t sbuf[16];
+  int64_t *heap = NULL;
+  int64_t rank = 0;
+  int64_t len = rift_arr_validate_shape("array_full", shape_v, sbuf, &heap, &rank);
+  const int64_t *dims = heap ? heap : sbuf;
+  RiftList *data = rift_list_alloc(LK_F64, len);
+  data->len = len;
+  if (len > 0) {
+    if (rift_f64_to_bits(value) == 0) {
+      memset(data->data, 0, (size_t)len * sizeof(double));
+    } else {
+      double *d = (double *)data->data;
+      for (int64_t i = 0; i < len; i++) d[i] = value;
+    }
+  }
+  RiftVal out = rift_arr_make(dims, rank, data);
+  free(heap);
+  return out;
+}
+
+static RiftVal rift_array_of_list(RiftVal items) {
+  RiftList *l = (items.tag == RK_LIST) ? (RiftList *)items.data.p : NULL;
+  int64_t len = l ? l->len : 0;
+  if (l && l->kind == LK_F64) {
+    return rift_arr_rec(rift_val_list(rift_arr_make_shape_list(&len, 1)), items);
+  }
+  RiftList *data = rift_list_alloc(LK_F64, len);
+  data->len = len;
+  if (len > 0) {
+    double *dst = (double *)data->data;
+    for (int64_t i = 0; i < len; i++) dst[i] = rift_arr_f64_at(l, i);
+  }
+  rift_drop(items);
+  return rift_arr_make(&len, 1, data);
+}
+
+static RiftVal rift_array_of_rows(RiftVal rows_v) {
+  const RiftList *rows = (rows_v.tag == RK_LIST) ? (const RiftList *)rows_v.data.p : NULL;
+  int64_t n_rows = rows ? rows->len : 0;
+  if (n_rows == 0) {
+    int64_t dims[2] = { 0, 0 };
+    return rift_arr_make(dims, 2, rift_list_alloc(LK_F64, 0));
+  }
+  const RiftVal *rvals = (const RiftVal *)rows->data;
+  int64_t n_cols = rift_list_len(rvals[0]);
+  for (int64_t r = 1; r < n_rows; r++) {
+    int64_t len = rift_list_len(rvals[r]);
+    if (len != n_cols) {
+      char msg[128];
+      snprintf(msg, sizeof(msg), "array_of_rows: row %" PRId64 " has length %" PRId64 ", expected %" PRId64, r, len, n_cols);
+      rift_trap(msg);
+    }
+  }
+  if (n_cols > 0 && n_rows > (INT64_MAX / 8) / n_cols) {
+    rift_trap("array_of_rows needs more memory than there is");
+  }
+  int64_t total = n_rows * n_cols;
+  RiftList *data = rift_list_alloc(LK_F64, total);
+  data->len = total;
+  double *dst = (double *)data->data;
+  for (int64_t r = 0; r < n_rows; r++) {
+    if (n_cols == 0) continue;
+    const RiftList *row = (const RiftList *)rvals[r].data.p;
+    if (row->kind == LK_F64) {
+      memcpy(dst + r * n_cols, row->data, (size_t)n_cols * sizeof(double));
+    } else {
+      for (int64_t c = 0; c < n_cols; c++) dst[r * n_cols + c] = rift_arr_f64_at(row, c);
+    }
+  }
+  int64_t dims[2] = { n_rows, n_cols };
+  return rift_arr_make(dims, 2, data);
+}
+
+static RiftVal rift_array_range(double start, double end, double step) {
+  if (!isfinite(start) || !isfinite(end) || !isfinite(step) || step == 0.0) {
+    rift_trap("array_range: start, end, and step must be finite and step must be nonzero");
+  }
+  if ((step > 0.0 && start >= end) || (step < 0.0 && start <= end)) {
+    int64_t zero = 0;
+    return rift_arr_make(&zero, 1, rift_list_alloc(LK_F64, 0));
+  }
+  double est = ceil((end - start) / step);
+  if (!isfinite(est) || est < 0.0 || est > (double)(INT64_MAX / 8)) {
+    rift_trap("array_range needs more memory than there is");
+  }
+  int64_t count = (int64_t)est;
+  while (count > 0) {
+    double v = start + (double)(count - 1) * step;
+    if ((step > 0.0) ? (v < end) : (v > end)) break;
+    count--;
+  }
+  for (;;) {
+    double v = start + (double)count * step;
+    if (!((step > 0.0) ? (v < end) : (v > end))) break;
+    if (count >= INT64_MAX / 8) rift_trap("array_range needs more memory than there is");
+    count++;
+  }
+  RiftList *data = rift_list_alloc(LK_F64, count);
+  data->len = count;
+  double *dst = (double *)data->data;
+  for (int64_t i = 0; i < count; i++) dst[i] = start + (double)i * step;
+  return rift_arr_make(&count, 1, data);
+}
+
+static RiftVal rift_array_linspace(double start, double end, int64_t count) {
+  if (!isfinite(start) || !isfinite(end)) {
+    rift_trap("array_linspace: start and end must be finite");
+  }
+  if (count < 0) {
+    rift_trap("array_linspace: count must be non-negative");
+  }
+  if (count > INT64_MAX / 8) {
+    rift_trap("array_linspace needs more memory than there is");
+  }
+  RiftList *data = rift_list_alloc(LK_F64, count);
+  data->len = count;
+  double *dst = (double *)data->data;
+  if (count == 1) {
+    dst[0] = start;
+  } else if (count >= 2) {
+    double denom = (double)(count - 1);
+    double span = end - start;
+    for (int64_t i = 0; i < count; i++) {
+      dst[i] = (i + 1 == count) ? end : (start + span * (double)i / denom);
+    }
+  }
+  return rift_arr_make(&count, 1, data);
+}
+
+static RiftVal rift_array_identity(int64_t n) {
+  if (n < 0) rift_trap("array_identity: size must be non-negative");
+  if (n > 0 && n > (INT64_MAX / 8) / n) rift_trap("array_identity needs more memory than there is");
+  int64_t total = n * n;
+  RiftList *data = rift_list_alloc(LK_F64, total);
+  data->len = total;
+  if (total > 0) {
+    memset(data->data, 0, (size_t)total * sizeof(double));
+    double *dst = (double *)data->data;
+    for (int64_t i = 0; i < n; i++) dst[i * n + i] = 1.0;
+  }
+  int64_t dims[2] = { n, n };
+  return rift_arr_make(dims, 2, data);
+}
+
+static RiftVal rift_array_reshape(RiftVal a, RiftVal shape_v) {
+  int64_t sbuf[16];
+  int64_t *heap = NULL;
+  int64_t rank = 0;
+  int64_t new_len = rift_arr_validate_shape("array_reshape", shape_v, sbuf, &heap, &rank);
+  const int64_t *dims = heap ? heap : sbuf;
+  const RiftList *old_shape = NULL, *old_data = NULL;
+  rift_arr_parts(a, &old_shape, &old_data);
+  int64_t old_len = old_data ? old_data->len : 0;
+  if (old_len != new_len) {
+    free(heap);
+    rift_trap("array_reshape: element count does not match");
+  }
+  RiftList *ns = rift_arr_make_shape_list(dims, rank);
+  free(heap);
+  RiftRecord *rec = rift_arr_record(a);
+  if (rec->rc == 1) {
+    rift_drop(rec->fields[0]);
+    rec->fields[0] = rift_val_list(ns);
+    return a;
+  }
+  RiftVal data_dup = rift_dup(rec->fields[1]);
+  rift_drop(a);
+  return rift_arr_rec(rift_val_list(ns), data_dup);
+}
+
+static RiftVal rift_array_transpose(RiftVal a) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  if (!shape || shape->len != 2) rift_trap("array_transpose: expected rank 2");
+  int64_t rows = rift_arr_i64_at(shape, 0);
+  int64_t cols = rift_arr_i64_at(shape, 1);
+  int64_t total = data ? data->len : 0;
+  double *tmp = NULL;
+  const double *src = rift_arr_f64_slice(data, &tmp);
+  RiftList *out = rift_list_alloc(LK_F64, total);
+  out->len = total;
+  if (total > 0) {
+    double *dst = (double *)out->data;
+    const int64_t BLOCK = 32;
+    for (int64_t r0 = 0; r0 < rows; r0 += BLOCK) {
+      int64_t r_end = (r0 + BLOCK < rows) ? (r0 + BLOCK) : rows;
+      for (int64_t c0 = 0; c0 < cols; c0 += BLOCK) {
+        int64_t c_end = (c0 + BLOCK < cols) ? (c0 + BLOCK) : cols;
+        for (int64_t r = r0; r < r_end; r++) {
+          for (int64_t c = c0; c < c_end; c++) {
+            dst[c * rows + r] = src[r * cols + c];
+          }
+        }
+      }
+    }
+  }
+  free(tmp);
+  int64_t dims[2] = { cols, rows };
+  return rift_arr_make(dims, 2, out);
+}
+
+static RiftVal rift_array_rows(RiftVal a) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  if (!shape || shape->len != 2) rift_trap("array_rows: expected rank 2");
+  int64_t rows = rift_arr_i64_at(shape, 0);
+  int64_t cols = rift_arr_i64_at(shape, 1);
+  double *tmp = NULL;
+  const double *src = rift_arr_f64_slice(data, &tmp);
+  RiftList *out = rift_list_alloc(LK_VAL, rows);
+  out->len = rows;
+  RiftVal *ov = (RiftVal *)out->data;
+  for (int64_t r = 0; r < rows; r++) {
+    RiftList *row = rift_list_alloc(LK_F64, cols);
+    row->len = cols;
+    if (cols > 0) memcpy(row->data, src + r * cols, (size_t)cols * sizeof(double));
+    ov[r] = rift_val_list(row);
+  }
+  free(tmp);
+  return rift_val_list(out);
+}
+
+static int64_t rift_arr_flat_index(const char *op, const RiftList *shape, RiftVal index_v) {
+  const RiftList *idx_l = (index_v.tag == RK_LIST) ? (const RiftList *)index_v.data.p : NULL;
+  int64_t rank = shape ? shape->len : 0;
+  int64_t irank = idx_l ? idx_l->len : 0;
+  if (irank != rank) {
+    char msg[128];
+    snprintf(msg, sizeof(msg), "%s: index rank %" PRId64 " does not match array rank %" PRId64, op, irank, rank);
+    rift_trap(msg);
+  }
+  int64_t offset = 0;
+  for (int64_t axis = 0; axis < rank; axis++) {
+    int64_t idx = rift_arr_i64_at(idx_l, axis);
+    int64_t dim = rift_arr_i64_at(shape, axis);
+    if (idx < 0 || idx >= dim) {
+      char msg[128];
+      snprintf(msg, sizeof(msg), "%s: index %" PRId64 " out of bounds for axis %" PRId64 " of length %" PRId64, op, idx, axis, dim);
+      rift_trap(msg);
+    }
+    offset = offset * dim + idx;
+  }
+  return offset;
+}
+
+static double rift_array_at1(RiftVal a, int64_t i) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  if (!shape || shape->len != 1) rift_trap("array_at1: expected rank 1");
+  int64_t dim = rift_arr_i64_at(shape, 0);
+  if (i < 0 || i >= dim) rift_trap("array_at1: index out of bounds");
+  return rift_arr_f64_at(data, i);
+}
+
+static double rift_array_at2(RiftVal a, int64_t i, int64_t j) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  if (!shape || shape->len != 2) rift_trap("array_at2: expected rank 2");
+  int64_t rows = rift_arr_i64_at(shape, 0);
+  int64_t cols = rift_arr_i64_at(shape, 1);
+  if (i < 0 || i >= rows || j < 0 || j >= cols) rift_trap("array_at2: index out of bounds");
+  return rift_arr_f64_at(data, i * cols + j);
+}
+
+static double rift_array_get(RiftVal a, RiftVal index_v) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  int64_t offset = rift_arr_flat_index("array_get", shape, index_v);
+  return rift_arr_f64_at(data, offset);
+}
+
+static RiftVal rift_arr_put_offset(RiftVal a, int64_t offset, double value) {
+  RiftRecord *rec = rift_arr_record(a);
+  RiftList *data = (rec->fields[1].tag == RK_LIST) ? (RiftList *)rec->fields[1].data.p : NULL;
+  if (rec->rc == 1 && data && data->rc == 1 && data->kind == LK_F64) {
+    ((double *)data->data)[offset] = value;
+    return a;
+  }
+  int64_t len = data ? data->len : 0;
+  RiftList *fresh = rift_list_alloc(LK_F64, len);
+  fresh->len = len;
+  double *dst = (double *)fresh->data;
+  if (data && data->kind == LK_F64) {
+    memcpy(dst, data->data, (size_t)len * sizeof(double));
+  } else {
+    for (int64_t k = 0; k < len; k++) dst[k] = rift_arr_f64_at(data, k);
+  }
+  dst[offset] = value;
+  RiftVal shape_dup = rift_dup(rec->fields[0]);
+  rift_drop(a);
+  return rift_arr_rec(shape_dup, rift_val_list(fresh));
+}
+
+static RiftVal rift_array_put1(RiftVal a, int64_t i, double value) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  if (!shape || shape->len != 1) rift_trap("array_put1: expected rank 1");
+  int64_t dim = rift_arr_i64_at(shape, 0);
+  if (i < 0 || i >= dim) rift_trap("array_put1: index out of bounds");
+  return rift_arr_put_offset(a, i, value);
+}
+
+static RiftVal rift_array_put2(RiftVal a, int64_t i, int64_t j, double value) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  if (!shape || shape->len != 2) rift_trap("array_put2: expected rank 2");
+  int64_t rows = rift_arr_i64_at(shape, 0);
+  int64_t cols = rift_arr_i64_at(shape, 1);
+  if (i < 0 || i >= rows || j < 0 || j >= cols) rift_trap("array_put2: index out of bounds");
+  return rift_arr_put_offset(a, i * cols + j, value);
+}
+
+static RiftVal rift_array_put(RiftVal a, RiftVal index_v, double value) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  int64_t offset = rift_arr_flat_index("array_put", shape, index_v);
+  return rift_arr_put_offset(a, offset, value);
+}
+
+static RiftVal rift_array_row(RiftVal a, int64_t i) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  if (!shape || shape->len != 2) rift_trap("array_row: expected rank 2");
+  int64_t rows = rift_arr_i64_at(shape, 0);
+  int64_t cols = rift_arr_i64_at(shape, 1);
+  if (i < 0 || i >= rows) rift_trap("array_row: index out of bounds");
+  double *tmp = NULL;
+  const double *src = rift_arr_f64_slice(data, &tmp);
+  RiftList *out = rift_list_alloc(LK_F64, cols);
+  out->len = cols;
+  if (cols > 0) memcpy(out->data, src + i * cols, (size_t)cols * sizeof(double));
+  free(tmp);
+  return rift_arr_make(&cols, 1, out);
+}
+
+static RiftVal rift_array_column(RiftVal a, int64_t j) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  if (!shape || shape->len != 2) rift_trap("array_column: expected rank 2");
+  int64_t rows = rift_arr_i64_at(shape, 0);
+  int64_t cols = rift_arr_i64_at(shape, 1);
+  if (j < 0 || j >= cols) rift_trap("array_column: index out of bounds");
+  double *tmp = NULL;
+  const double *src = rift_arr_f64_slice(data, &tmp);
+  RiftList *out = rift_list_alloc(LK_F64, rows);
+  out->len = rows;
+  double *dst = (double *)out->data;
+  for (int64_t r = 0; r < rows; r++) dst[r] = src[r * cols + j];
+  free(tmp);
+  return rift_arr_make(&rows, 1, out);
+}
+
+static RiftVal rift_array_slice(RiftVal a, int64_t axis, int64_t start, int64_t end) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  int64_t rank = shape ? shape->len : 0;
+  if (axis < 0 || axis >= rank) rift_trap("array_slice: axis out of bounds");
+  int64_t dim = rift_arr_i64_at(shape, axis);
+  if (start < 0 || end < start || end > dim) rift_trap("array_slice: range out of bounds");
+  int64_t sbuf[16];
+  int64_t *heap = (rank > 16) ? (int64_t *)malloc((size_t)rank * sizeof(int64_t)) : NULL;
+  if (rank > 16 && !heap) rift_trap("out of memory");
+  int64_t *new_shape = heap ? heap : sbuf;
+  int64_t outer = 1, inner = 1;
+  for (int64_t k = 0; k < rank; k++) {
+    int64_t d = rift_arr_i64_at(shape, k);
+    new_shape[k] = d;
+    if (k < axis) outer *= d;
+    else if (k > axis) inner *= d;
+  }
+  int64_t span = end - start;
+  new_shape[axis] = span;
+  int64_t out_len = outer * span * inner;
+  double *tmp = NULL;
+  const double *src = rift_arr_f64_slice(data, &tmp);
+  RiftList *out = rift_list_alloc(LK_F64, out_len);
+  out->len = out_len;
+  if (out_len > 0) {
+    double *dst = (double *)out->data;
+    int64_t strip = span * inner;
+    for (int64_t o = 0; o < outer; o++) {
+      memcpy(dst + o * strip, src + (o * dim + start) * inner, (size_t)strip * sizeof(double));
+    }
+  }
+  free(tmp);
+  RiftVal res = rift_arr_make(new_shape, rank, out);
+  free(heap);
+  return res;
+}
+
+enum {
+  RAB_ADD = 0, RAB_SUB = 1, RAB_MUL = 2, RAB_DIV = 3, RAB_MIN = 4, RAB_MAX = 5
+};
+
+static RiftVal rift_array_binop(RiftVal a, RiftVal b, int op) {
+  const RiftList *sa = NULL, *da = NULL, *sb = NULL, *db = NULL;
+  rift_arr_parts(a, &sa, &da);
+  rift_arr_parts(b, &sb, &db);
+  if (!rift_arr_shapes_equal(sa, sb)) rift_trap("array binary op: shapes do not match");
+  int64_t len = da ? da->len : 0;
+  double *tmp_b = NULL;
+  const double *bp = rift_arr_f64_slice(db, &tmp_b);
+  RiftRecord *rec = rift_arr_record(a);
+  RiftList *da_mut = (rec->fields[1].tag == RK_LIST) ? (RiftList *)rec->fields[1].data.p : NULL;
+  bool inplace = (rec->rc == 1 && da_mut && da_mut->rc == 1 && (da_mut->kind == LK_F64 || len == 0));
+  double *dst = NULL;
+  RiftList *fresh = NULL;
+  double *tmp_a = NULL;
+  const double *ap = NULL;
+  if (inplace) {
+    dst = len > 0 ? (double *)da_mut->data : NULL;
+    ap = dst;
+  } else {
+    ap = rift_arr_f64_slice(da, &tmp_a);
+    fresh = rift_list_alloc(LK_F64, len);
+    fresh->len = len;
+    dst = len > 0 ? (double *)fresh->data : NULL;
+  }
+  switch (op) {
+    case RAB_ADD: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] + bp[i]; break;
+    case RAB_SUB: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] - bp[i]; break;
+    case RAB_MUL: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] * bp[i]; break;
+    case RAB_DIV: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] / bp[i]; break;
+    case RAB_MIN: for (int64_t i = 0; i < len; i++) dst[i] = rift_arr_min_f64(ap[i], bp[i]); break;
+    case RAB_MAX: for (int64_t i = 0; i < len; i++) dst[i] = rift_arr_max_f64(ap[i], bp[i]); break;
+    default: break;
+  }
+  free(tmp_b);
+  free(tmp_a);
+  if (inplace) return a;
+  RiftVal shape_dup = rift_dup(rec->fields[0]);
+  rift_drop(a);
+  return rift_arr_rec(shape_dup, rift_val_list(fresh));
+}
+
+enum {
+  RAS_ADD = 0, RAS_MUL = 1, RAS_DIV = 2, RAS_POW = 3
+};
+
+static RiftVal rift_array_scalar_op(RiftVal a, double s, int op) {
+  const RiftList *sa = NULL, *da = NULL;
+  rift_arr_parts(a, &sa, &da);
+  int64_t len = da ? da->len : 0;
+  RiftRecord *rec = rift_arr_record(a);
+  RiftList *da_mut = (rec->fields[1].tag == RK_LIST) ? (RiftList *)rec->fields[1].data.p : NULL;
+  bool inplace = (rec->rc == 1 && da_mut && da_mut->rc == 1 && (da_mut->kind == LK_F64 || len == 0));
+  double *dst = NULL;
+  RiftList *fresh = NULL;
+  double *tmp_a = NULL;
+  const double *ap = NULL;
+  if (inplace) {
+    dst = len > 0 ? (double *)da_mut->data : NULL;
+    ap = dst;
+  } else {
+    ap = rift_arr_f64_slice(da, &tmp_a);
+    fresh = rift_list_alloc(LK_F64, len);
+    fresh->len = len;
+    dst = len > 0 ? (double *)fresh->data : NULL;
+  }
+  switch (op) {
+    case RAS_ADD: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] + s; break;
+    case RAS_MUL: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] * s; break;
+    case RAS_DIV: for (int64_t i = 0; i < len; i++) dst[i] = ap[i] / s; break;
+    case RAS_POW: for (int64_t i = 0; i < len; i++) dst[i] = pow(ap[i], s); break;
+    default: break;
+  }
+  free(tmp_a);
+  if (inplace) return a;
+  RiftVal shape_dup = rift_dup(rec->fields[0]);
+  rift_drop(a);
+  return rift_arr_rec(shape_dup, rift_val_list(fresh));
+}
+
+enum {
+  RAU_NEG = 0, RAU_ABS = 1, RAU_SQRT = 2, RAU_EXP = 3, RAU_LOG = 4,
+  RAU_SIN = 5, RAU_COS = 6, RAU_TANH = 7, RAU_FLOOR = 8, RAU_CEIL = 9, RAU_ROUND = 10
+};
+
+static RiftVal rift_array_unary_op(RiftVal a, int op) {
+  const RiftList *sa = NULL, *da = NULL;
+  rift_arr_parts(a, &sa, &da);
+  int64_t len = da ? da->len : 0;
+  RiftRecord *rec = rift_arr_record(a);
+  RiftList *da_mut = (rec->fields[1].tag == RK_LIST) ? (RiftList *)rec->fields[1].data.p : NULL;
+  bool inplace = (rec->rc == 1 && da_mut && da_mut->rc == 1 && (da_mut->kind == LK_F64 || len == 0));
+  double *dst = NULL;
+  RiftList *fresh = NULL;
+  double *tmp_a = NULL;
+  const double *ap = NULL;
+  if (inplace) {
+    dst = len > 0 ? (double *)da_mut->data : NULL;
+    ap = dst;
+  } else {
+    ap = rift_arr_f64_slice(da, &tmp_a);
+    fresh = rift_list_alloc(LK_F64, len);
+    fresh->len = len;
+    dst = len > 0 ? (double *)fresh->data : NULL;
+  }
+  switch (op) {
+    case RAU_NEG:   for (int64_t i = 0; i < len; i++) dst[i] = -ap[i]; break;
+    case RAU_ABS:   for (int64_t i = 0; i < len; i++) dst[i] = fabs(ap[i]); break;
+    case RAU_SQRT:  for (int64_t i = 0; i < len; i++) dst[i] = sqrt(ap[i]); break;
+    case RAU_EXP:   for (int64_t i = 0; i < len; i++) dst[i] = exp(ap[i]); break;
+    case RAU_LOG:   for (int64_t i = 0; i < len; i++) dst[i] = log(ap[i]); break;
+    case RAU_SIN:   for (int64_t i = 0; i < len; i++) dst[i] = sin(ap[i]); break;
+    case RAU_COS:   for (int64_t i = 0; i < len; i++) dst[i] = cos(ap[i]); break;
+    case RAU_TANH:  for (int64_t i = 0; i < len; i++) dst[i] = tanh(ap[i]); break;
+    case RAU_FLOOR: for (int64_t i = 0; i < len; i++) dst[i] = floor(ap[i]); break;
+    case RAU_CEIL:  for (int64_t i = 0; i < len; i++) dst[i] = ceil(ap[i]); break;
+    case RAU_ROUND: for (int64_t i = 0; i < len; i++) dst[i] = round(ap[i]); break;
+    default: break;
+  }
+  free(tmp_a);
+  if (inplace) return a;
+  RiftVal shape_dup = rift_dup(rec->fields[0]);
+  rift_drop(a);
+  return rift_arr_rec(shape_dup, rift_val_list(fresh));
+}
+
+#if defined(_MSC_VER)
+#pragma fp_contract(off)
+#else
+#pragma STDC FP_CONTRACT OFF
+#endif
+
+static double rift_array_sum(RiftVal a) {
+  const RiftList *sa = NULL, *da = NULL;
+  rift_arr_parts(a, &sa, &da);
+  int64_t len = da ? da->len : 0;
+  double *tmp = NULL;
+  const double *p = rift_arr_f64_slice(da, &tmp);
+  double acc = 0.0;
+  for (int64_t i = 0; i < len; i++) acc += p[i];
+  free(tmp);
+  return acc;
+}
+
+static double rift_array_product(RiftVal a) {
+  const RiftList *sa = NULL, *da = NULL;
+  rift_arr_parts(a, &sa, &da);
+  int64_t len = da ? da->len : 0;
+  double *tmp = NULL;
+  const double *p = rift_arr_f64_slice(da, &tmp);
+  double acc = 1.0;
+  for (int64_t i = 0; i < len; i++) acc *= p[i];
+  free(tmp);
+  return acc;
+}
+
+static RiftVal rift_array_min(RiftVal a) {
+  const RiftList *sa = NULL, *da = NULL;
+  rift_arr_parts(a, &sa, &da);
+  int64_t len = da ? da->len : 0;
+  if (len == 0) return rift_val_variant_unit(1);
+  double *tmp = NULL;
+  const double *p = rift_arr_f64_slice(da, &tmp);
+  double best = p[0];
+  for (int64_t i = 1; i < len; i++) best = rift_arr_min_f64(best, p[i]);
+  free(tmp);
+  return rift_val_some(rift_val_f64(best));
+}
+
+static RiftVal rift_array_max(RiftVal a) {
+  const RiftList *sa = NULL, *da = NULL;
+  rift_arr_parts(a, &sa, &da);
+  int64_t len = da ? da->len : 0;
+  if (len == 0) return rift_val_variant_unit(1);
+  double *tmp = NULL;
+  const double *p = rift_arr_f64_slice(da, &tmp);
+  double best = p[0];
+  for (int64_t i = 1; i < len; i++) best = rift_arr_max_f64(best, p[i]);
+  free(tmp);
+  return rift_val_some(rift_val_f64(best));
+}
+
+static RiftVal rift_array_argmin(RiftVal a) {
+  const RiftList *sa = NULL, *da = NULL;
+  rift_arr_parts(a, &sa, &da);
+  int64_t len = da ? da->len : 0;
+  if (len == 0) return rift_val_variant_unit(1);
+  double *tmp = NULL;
+  const double *p = rift_arr_f64_slice(da, &tmp);
+  if (isnan(p[0])) { free(tmp); return rift_val_some(rift_val_int(0)); }
+  int64_t best_idx = 0;
+  double best_val = p[0];
+  for (int64_t i = 1; i < len; i++) {
+    double x = p[i];
+    if (isnan(x)) { free(tmp); return rift_val_some(rift_val_int(i)); }
+    if (x < best_val) { best_val = x; best_idx = i; }
+  }
+  free(tmp);
+  return rift_val_some(rift_val_int(best_idx));
+}
+
+static RiftVal rift_array_argmax(RiftVal a) {
+  const RiftList *sa = NULL, *da = NULL;
+  rift_arr_parts(a, &sa, &da);
+  int64_t len = da ? da->len : 0;
+  if (len == 0) return rift_val_variant_unit(1);
+  double *tmp = NULL;
+  const double *p = rift_arr_f64_slice(da, &tmp);
+  if (isnan(p[0])) { free(tmp); return rift_val_some(rift_val_int(0)); }
+  int64_t best_idx = 0;
+  double best_val = p[0];
+  for (int64_t i = 1; i < len; i++) {
+    double x = p[i];
+    if (isnan(x)) { free(tmp); return rift_val_some(rift_val_int(i)); }
+    if (x > best_val) { best_val = x; best_idx = i; }
+  }
+  free(tmp);
+  return rift_val_some(rift_val_int(best_idx));
+}
+
+static double rift_array_dot(RiftVal a, RiftVal b) {
+  const RiftList *sa = NULL, *da = NULL, *sb = NULL, *db = NULL;
+  rift_arr_parts(a, &sa, &da);
+  rift_arr_parts(b, &sb, &db);
+  if (!sa || !sb || sa->len != 1 || sb->len != 1) rift_trap("array_dot: expected two rank-1 arrays");
+  int64_t len = rift_arr_i64_at(sa, 0);
+  if (len != rift_arr_i64_at(sb, 0)) rift_trap("array_dot: shapes do not match");
+  double *ta = NULL, *tb = NULL;
+  const double *ap = rift_arr_f64_slice(da, &ta);
+  const double *bp = rift_arr_f64_slice(db, &tb);
+  double acc = 0.0;
+  for (int64_t i = 0; i < len; i++) acc += ap[i] * bp[i];
+  free(ta);
+  free(tb);
+  return acc;
+}
+
+static double rift_array_norm(RiftVal a) {
+  const RiftList *sa = NULL, *da = NULL;
+  rift_arr_parts(a, &sa, &da);
+  int64_t len = da ? da->len : 0;
+  double *tmp = NULL;
+  const double *p = rift_arr_f64_slice(da, &tmp);
+  double acc = 0.0;
+  for (int64_t i = 0; i < len; i++) acc += p[i] * p[i];
+  free(tmp);
+  return sqrt(acc);
+}
+
+static RiftVal rift_array_sum_or_mean_axis(RiftVal a, int64_t axis, bool is_mean) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  int64_t rank = shape ? shape->len : 0;
+  if (axis < 0 || axis >= rank) {
+    rift_trap(is_mean ? "array_mean_axis: axis out of bounds" : "array_sum_axis: axis out of bounds");
+  }
+  int64_t axis_len = rift_arr_i64_at(shape, axis);
+  int64_t outer = 1, inner = 1;
+  int64_t out_rank = (rank == 1) ? 1 : (rank - 1);
+  int64_t sbuf[16];
+  int64_t *heap = (out_rank > 16) ? (int64_t *)malloc((size_t)out_rank * sizeof(int64_t)) : NULL;
+  if (out_rank > 16 && !heap) rift_trap("out of memory");
+  int64_t *out_shape = heap ? heap : sbuf;
+  if (rank == 1) {
+    out_shape[0] = 1;
+  } else {
+    int64_t pos = 0;
+    for (int64_t k = 0; k < rank; k++) {
+      int64_t d = rift_arr_i64_at(shape, k);
+      if (k < axis) { outer *= d; out_shape[pos++] = d; }
+      else if (k > axis) { inner *= d; out_shape[pos++] = d; }
+    }
+  }
+  int64_t out_len = outer * inner;
+  double *tmp = NULL;
+  const double *src = rift_arr_f64_slice(data, &tmp);
+  RiftList *out = rift_list_alloc(LK_F64, out_len);
+  out->len = out_len;
+  if (out_len > 0) {
+    memset(out->data, 0, (size_t)out_len * sizeof(double));
+    double *dst = (double *)out->data;
+    for (int64_t o = 0; o < outer; o++) {
+      double *drow = dst + o * inner;
+      for (int64_t k = 0; k < axis_len; k++) {
+        const double *srow = src + (o * axis_len + k) * inner;
+        for (int64_t j = 0; j < inner; j++) drow[j] += srow[j];
+      }
+    }
+    if (is_mean) {
+      double denom = (double)axis_len;
+      for (int64_t i = 0; i < out_len; i++) dst[i] /= denom;
+    }
+  }
+  free(tmp);
+  RiftVal res = rift_arr_make(out_shape, out_rank, out);
+  free(heap);
+  return res;
+}
+
+static RiftVal rift_array_matmul(RiftVal a, RiftVal b) {
+  const RiftList *sa = NULL, *da = NULL, *sb = NULL, *db = NULL;
+  rift_arr_parts(a, &sa, &da);
+  rift_arr_parts(b, &sb, &db);
+  if (!sa || !sb || sa->len != 2 || (sb->len != 1 && sb->len != 2)) {
+    rift_trap("array_matmul: expected shapes [n, k] and [k, m] or [k]");
+  }
+  int64_t n = rift_arr_i64_at(sa, 0);
+  int64_t k = rift_arr_i64_at(sa, 1);
+  int64_t k2 = rift_arr_i64_at(sb, 0);
+  if (k != k2) rift_trap("array_matmul: inner dimensions do not match");
+  bool is_vec = (sb->len == 1);
+  int64_t m = is_vec ? 1 : rift_arr_i64_at(sb, 1);
+  if (m > 0 && n > (INT64_MAX / 8) / m) rift_trap("array_matmul needs more memory than there is");
+  int64_t out_len = n * m;
+  double *ta = NULL, *tb = NULL;
+  const double *ad = rift_arr_f64_slice(da, &ta);
+  const double *bd = rift_arr_f64_slice(db, &tb);
+  RiftList *out = rift_list_alloc(LK_F64, out_len);
+  out->len = out_len;
+  if (out_len > 0) {
+    memset(out->data, 0, (size_t)out_len * sizeof(double));
+    double *cd = (double *)out->data;
+    if (is_vec) {
+      for (int64_t i = 0; i < n; i++) {
+        const double *arow = ad + i * k;
+        double s = 0.0;
+        for (int64_t p = 0; p < k; p++) s += arow[p] * bd[p];
+        cd[i] = s;
+      }
+    } else {
+      const int64_t BI = 32, BP = 64, BJ = 128;
+      for (int64_t i0 = 0; i0 < n; i0 += BI) {
+        int64_t i_end = (i0 + BI < n) ? (i0 + BI) : n;
+        for (int64_t j0 = 0; j0 < m; j0 += BJ) {
+          int64_t j_end = (j0 + BJ < m) ? (j0 + BJ) : m;
+          for (int64_t p0 = 0; p0 < k; p0 += BP) {
+            int64_t p_end = (p0 + BP < k) ? (p0 + BP) : k;
+            for (int64_t i = i0; i < i_end; i++) {
+              const double *arow = ad + i * k;
+              double *crow = cd + i * m;
+              for (int64_t p = p0; p < p_end; p++) {
+                double a_ip = arow[p];
+                const double *brow = bd + p * m;
+                for (int64_t j = j0; j < j_end; j++) {
+                  crow[j] += a_ip * brow[j];
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  free(ta);
+  free(tb);
+  if (is_vec) return rift_arr_make(&n, 1, out);
+  int64_t dims[2] = { n, m };
+  return rift_arr_make(dims, 2, out);
+}
+
+#if defined(_MSC_VER)
+#pragma fp_contract(on)
+#endif
+
+static bool rift_array_equal(RiftVal a, RiftVal b) {
+  const RiftList *sa = NULL, *da = NULL, *sb = NULL, *db = NULL;
+  rift_arr_parts(a, &sa, &da);
+  rift_arr_parts(b, &sb, &db);
+  if (!rift_arr_shapes_equal(sa, sb)) return false;
+  int64_t len = da ? da->len : 0;
+  double *ta = NULL, *tb = NULL;
+  const double *ap = rift_arr_f64_slice(da, &ta);
+  const double *bp = rift_arr_f64_slice(db, &tb);
+  bool eq = true;
+  for (int64_t i = 0; i < len; i++) {
+    if (!(ap[i] == bp[i])) { eq = false; break; }
+  }
+  free(ta);
+  free(tb);
+  return eq;
+}
+
+static bool rift_array_close(RiftVal a, RiftVal b, double tol) {
+  if (isnan(tol) || tol < 0.0) rift_trap("array_close: tolerance must be non-negative");
+  const RiftList *sa = NULL, *da = NULL, *sb = NULL, *db = NULL;
+  rift_arr_parts(a, &sa, &da);
+  rift_arr_parts(b, &sb, &db);
+  if (!rift_arr_shapes_equal(sa, sb)) return false;
+  int64_t len = da ? da->len : 0;
+  double *ta = NULL, *tb = NULL;
+  const double *ap = rift_arr_f64_slice(da, &ta);
+  const double *bp = rift_arr_f64_slice(db, &tb);
+  bool ok = true;
+  for (int64_t i = 0; i < len; i++) {
+    if (!(fabs(ap[i] - bp[i]) <= tol)) { ok = false; break; }
+  }
+  free(ta);
+  free(tb);
+  return ok;
+}
+
+static void rift_strbuf_append(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
+  if (*len + n + 1 > *cap) {
+    size_t ncap = *cap ? *cap : 64;
+    while (ncap < *len + n + 1) ncap *= 2;
+    char *nb = (char *)realloc(*buf, ncap);
+    if (!nb) rift_trap("out of memory");
+    *buf = nb;
+    *cap = ncap;
+  }
+  if (n > 0) memcpy(*buf + *len, s, n);
+  *len += n;
+  (*buf)[*len] = '\0';
+}
+
+static RiftVal rift_text_of_array(RiftVal a) {
+  const RiftList *shape = NULL, *data = NULL;
+  rift_arr_parts(a, &shape, &data);
+  int64_t rank = shape ? shape->len : 0;
+  int64_t len = data ? data->len : 0;
+  double *tmp = NULL;
+  const double *p = rift_arr_f64_slice(data, &tmp);
+  char *buf = NULL;
+  size_t blen = 0, bcap = 0;
+  char num[64];
+  rift_strbuf_append(&buf, &blen, &bcap, "Array([", 7);
+  for (int64_t i = 0; i < rank; i++) {
+    if (i > 0) rift_strbuf_append(&buf, &blen, &bcap, ", ", 2);
+    int n = snprintf(num, sizeof(num), "%" PRId64, rift_arr_i64_at(shape, i));
+    rift_strbuf_append(&buf, &blen, &bcap, num, n > 0 ? (size_t)n : 0);
+  }
+  rift_strbuf_append(&buf, &blen, &bcap, "], [", 4);
+  for (int64_t i = 0; i < len; i++) {
+    if (i > 0) rift_strbuf_append(&buf, &blen, &bcap, ", ", 2);
+    double x = p[i];
+    if (isnan(x)) {
+      rift_strbuf_append(&buf, &blen, &bcap, "NaN", 3);
+    } else if (isinf(x)) {
+      if (signbit(x)) rift_strbuf_append(&buf, &blen, &bcap, "-inf", 4);
+      else rift_strbuf_append(&buf, &blen, &bcap, "inf", 3);
+    } else {
+      int n = snprintf(num, sizeof(num), "%.15g", x);
+      rift_strbuf_append(&buf, &blen, &bcap, num, n > 0 ? (size_t)n : 0);
+    }
+  }
+  rift_strbuf_append(&buf, &blen, &bcap, "])", 2);
+  free(tmp);
+  RiftVal out = rift_text_new(buf ? buf : "", blen);
+  free(buf);
+  return out;
 }
 "#;
 
@@ -4075,6 +5094,509 @@ fn emit_extern(
             let _ = writeln!(
                 out,
                 "  {} = rift_json_parse({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "f64_exp" => {
+            let _ = writeln!(out, "  {} = exp({});", vname(dst.unwrap()), vname(args[0]));
+        }
+        "f64_log" => {
+            let _ = writeln!(out, "  {} = log({});", vname(dst.unwrap()), vname(args[0]));
+        }
+        "f64_sin" => {
+            let _ = writeln!(out, "  {} = sin({});", vname(dst.unwrap()), vname(args[0]));
+        }
+        "f64_cos" => {
+            let _ = writeln!(out, "  {} = cos({});", vname(dst.unwrap()), vname(args[0]));
+        }
+        "f64_tanh" => {
+            let _ = writeln!(out, "  {} = tanh({});", vname(dst.unwrap()), vname(args[0]));
+        }
+        "f64_pow" => {
+            let _ = writeln!(
+                out,
+                "  {} = pow({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "f64_of_text" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_f64_of_text({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_zeros" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_zeros({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_full" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_full({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_of_list" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_of_list({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_of_rows" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_of_rows({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_range" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_range({}, {}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1]),
+                vname(args[2])
+            );
+        }
+        "array_linspace" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_linspace({}, {}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1]),
+                vname(args[2])
+            );
+        }
+        "array_identity" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_identity({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_reshape" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_reshape({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_transpose" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_transpose({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_rows" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_rows({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_at1" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_at1({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_at2" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_at2({}, {}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1]),
+                vname(args[2])
+            );
+        }
+        "array_get" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_get({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_put1" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_put1({}, {}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1]),
+                vname(args[2])
+            );
+        }
+        "array_put2" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_put2({}, {}, {}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1]),
+                vname(args[2]),
+                vname(args[3])
+            );
+        }
+        "array_put" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_put({}, {}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1]),
+                vname(args[2])
+            );
+        }
+        "array_row" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_row({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_column" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_column({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_slice" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_slice({}, {}, {}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1]),
+                vname(args[2]),
+                vname(args[3])
+            );
+        }
+        "array_add" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_binop({}, {}, RAB_ADD);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_sub" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_binop({}, {}, RAB_SUB);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_mul" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_binop({}, {}, RAB_MUL);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_div" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_binop({}, {}, RAB_DIV);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_min_of" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_binop({}, {}, RAB_MIN);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_max_of" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_binop({}, {}, RAB_MAX);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_add_number" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_scalar_op({}, {}, RAS_ADD);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_scale" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_scalar_op({}, {}, RAS_MUL);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_div_number" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_scalar_op({}, {}, RAS_DIV);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_power" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_scalar_op({}, {}, RAS_POW);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_neg" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_NEG);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_abs" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_ABS);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_sqrt" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_SQRT);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_exp" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_EXP);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_log" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_LOG);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_sin" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_SIN);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_cos" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_COS);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_tanh" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_TANH);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_floor" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_FLOOR);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_ceil" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_CEIL);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_round" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_unary_op({}, RAU_ROUND);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_sum" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_sum({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_product" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_product({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_min" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_min({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_max" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_max({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_argmin" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_argmin({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_argmax" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_argmax({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_dot" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_dot({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_norm" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_norm({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "array_sum_axis" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_sum_or_mean_axis({}, {}, false);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_mean_axis" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_sum_or_mean_axis({}, {}, true);",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_matmul" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_matmul({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_equal" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_equal({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "array_close" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_array_close({}, {}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1]),
+                vname(args[2])
+            );
+        }
+        "text_of_array" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_text_of_array({});",
                 vname(dst.unwrap()),
                 vname(args[0])
             );

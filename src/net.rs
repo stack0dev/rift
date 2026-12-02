@@ -47,7 +47,7 @@ use crate::value::Bytes;
 
 /// The prelude's functions of the `net` effect, which the run performs itself when its
 /// host takes live sockets (`host::Sockets::Live`).
-pub const FUNCTIONS: [&str; 25] = [
+pub const FUNCTIONS: [&str; 28] = [
     "net_listen",
     "net_listener_address",
     "net_accept",
@@ -73,6 +73,9 @@ pub const FUNCTIONS: [&str; 25] = [
     "tls_connect_with_ca",
     "tls_accept",
     "tls_accept_within",
+    "unix_listen",
+    "unix_connect",
+    "unix_connect_within",
 ];
 
 /// What a write returns in `Err` after `net_close_write` closed the writing side.
@@ -84,7 +87,10 @@ pub const TIMED_OUT: &str = "timed out";
 
 /// Whether `name` is a function of the `net` effect.
 pub fn is_net(name: &str) -> bool {
-    (name.starts_with("net_") || name.starts_with("udp_") || name.starts_with("tls_"))
+    (name.starts_with("net_")
+        || name.starts_with("udp_")
+        || name.starts_with("tls_")
+        || name.starts_with("unix_"))
         && FUNCTIONS.contains(&name)
 }
 
@@ -979,7 +985,10 @@ pub fn pause_after_accept(ms: u64) {
     PAUSE_AFTER_ACCEPT_MS.store(ms, Ordering::Relaxed);
 }
 
-pub use os_net::{accept, connect, connected, listen, read, udp_bind, udp_recv, udp_send, write};
+pub use os_net::{
+    accept, connect, connected, listen, read, udp_bind, udp_recv, udp_send, unix_connect,
+    unix_listen, write,
+};
 use os_net::{close_fd, shutdown_both, shutdown_write, sock_address};
 
 #[cfg(unix)]
@@ -1359,6 +1368,102 @@ mod os_net {
         })
     }
 
+    /// Builds a `sockaddr_un` for `path`, validating that it is non-empty, NUL-free,
+    /// and fits inside `sun_path` with a trailing NUL.
+    fn unix_sockaddr(path: &str) -> Result<(libc::sockaddr_un, libc::socklen_t), String> {
+        if path.is_empty() {
+            return Err("Unix socket path must not be empty".to_string());
+        }
+        let bytes = path.as_bytes();
+        if bytes.contains(&0) {
+            return Err("Unix socket path must not contain a NUL byte".to_string());
+        }
+        // SAFETY: `sockaddr_un` is a C struct of integers and bytes, for which all zeros is valid.
+        let mut sun: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+        if bytes.len() >= sun.sun_path.len() {
+            return Err(format!(
+                "Unix socket path is too long ({} bytes, max {})",
+                bytes.len(),
+                sun.sun_path.len() - 1
+            ));
+        }
+        sun.sun_family = libc::AF_UNIX as libc::sa_family_t;
+        // SAFETY: `bytes.len() < sun.sun_path.len()`, and the two buffers do not overlap.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                sun.sun_path.as_mut_ptr().cast::<u8>(),
+                bytes.len(),
+            );
+        }
+        let path_offset = std::mem::offset_of!(libc::sockaddr_un, sun_path);
+        let len = path_offset + bytes.len() + 1;
+        #[cfg(target_os = "macos")]
+        {
+            sun.sun_len = len as u8;
+        }
+        Ok((sun, len as libc::socklen_t))
+    }
+
+    /// Extracts the UTF-8 path from an `AF_UNIX` `sockaddr_storage` written by the system.
+    fn unix_path_from_storage(storage: &libc::sockaddr_storage, len: usize) -> String {
+        let path_offset = std::mem::offset_of!(libc::sockaddr_un, sun_path);
+        if len <= path_offset {
+            return String::new();
+        }
+        let max_path =
+            (len - path_offset).min(std::mem::size_of::<libc::sockaddr_un>() - path_offset);
+        let base = (storage as *const libc::sockaddr_storage).cast::<u8>();
+        // SAFETY: `ss_family == AF_UNIX`, and `path_offset + max_path <= size_of::<sockaddr_un>() <= size_of::<sockaddr_storage>()`.
+        let slice = unsafe { std::slice::from_raw_parts(base.add(path_offset), max_path) };
+        let nul = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+        String::from_utf8_lossy(&slice[..nul]).into_owned()
+    }
+
+    /// A non-blocking `AF_UNIX` stream listener bound to `path`.
+    pub fn unix_listen(path: &str) -> Result<Fd, String> {
+        let (sun, len) = unix_sockaddr(path)?;
+        // SAFETY: `socket` has no memory precondition.
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+        if fd < 0 {
+            return Err(last_error());
+        }
+        OPENED.fetch_add(1, Ordering::Relaxed);
+        let fd = Fd(fd);
+        prepare(fd.raw())?;
+        // SAFETY: `sun` holds a valid `sockaddr_un` of `len` bytes.
+        if unsafe { libc::bind(fd.raw(), (&raw const sun).cast(), len) } < 0 {
+            return Err(last_error());
+        }
+        // SAFETY: `listen` has no memory precondition.
+        if unsafe { libc::listen(fd.raw(), libc::SOMAXCONN) } < 0 {
+            return Err(last_error());
+        }
+        Ok(fd)
+    }
+
+    /// Starts a non-blocking `AF_UNIX` stream connection to `path`.
+    pub fn unix_connect(path: &str) -> Result<(Fd, bool), String> {
+        let (sun, len) = unix_sockaddr(path)?;
+        // SAFETY: `socket` has no memory precondition.
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+        if fd < 0 {
+            return Err(last_error());
+        }
+        OPENED.fetch_add(1, Ordering::Relaxed);
+        let fd = Fd(fd);
+        prepare(fd.raw())?;
+        // SAFETY: `sun` holds a valid `sockaddr_un` of `len` bytes.
+        if unsafe { libc::connect(fd.raw(), (&raw const sun).cast(), len) } == 0 {
+            return Ok((fd, true));
+        }
+        let e = std::io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(libc::EINPROGRESS | libc::EINTR) => Ok((fd, false)),
+            _ => Err(message(&e)),
+        }
+    }
+
     type NameFn = unsafe extern "C" fn(i32, *mut libc::sockaddr, *mut libc::socklen_t) -> i32;
 
     fn name_of(fd: i32, f: NameFn) -> Result<String, String> {
@@ -1368,6 +1473,9 @@ mod os_net {
         // SAFETY: `storage` has room for `len` bytes.
         if unsafe { f(fd, (&raw mut storage).cast(), &mut len) } < 0 {
             return Err(last_error());
+        }
+        if storage.ss_family as i32 == libc::AF_UNIX {
+            return Ok(unix_path_from_storage(&storage, len as usize));
         }
         from_sockaddr(&storage)
             .map(|a| a.to_string())
@@ -1826,5 +1934,13 @@ mod os_net {
                 .unwrap_or_default();
             Io::Done((Bytes::from_slice(&buf[..n as usize]), from))
         })
+    }
+
+    pub fn unix_listen(_path: &str) -> Result<Fd, String> {
+        Err("Unix domain sockets are not supported on Windows".to_string())
+    }
+
+    pub fn unix_connect(_path: &str) -> Result<(Fd, bool), String> {
+        Err("Unix domain sockets are not supported on Windows".to_string())
     }
 }

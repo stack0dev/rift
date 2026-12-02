@@ -1383,3 +1383,239 @@ console.log("RICH_WASM_JS_OK");
         );
     }
 }
+
+#[test]
+fn aot_c_matches_vm_on_all_array_kernels_and_f64_math() {
+    let dir = common::TestDir::new("build-aot-c-arrays");
+    let src = dir.join("arrays_aot.rift");
+    std::fs::write(
+        &src,
+        r#"module arrays_aot
+
+function fmt_opt_f64(v: Option<F64>) -> Text {
+  match v {
+    Some(x) => return "Some(" + text_of_f64_fixed(x, 6) + ")"
+    None => return "None"
+  }
+}
+
+function fmt_opt_i64(v: Option<I64>) -> Text {
+  match v {
+    Some(x) => return "Some(" + text_of_int(x) + ")"
+    None => return "None"
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  // Scalar f64 transcendentals & f64_of_text
+  print("exp=" + text_of_f64_fixed(f64_exp(1.0), 6))
+  print("log=" + text_of_f64_fixed(f64_log(f64_exp(2.5)), 6))
+  print("sin=" + text_of_f64_fixed(f64_sin(0.5), 6))
+  print("cos=" + text_of_f64_fixed(f64_cos(0.5), 6))
+  print("tanh=" + text_of_f64_fixed(f64_tanh(0.5), 6))
+  print("pow=" + text_of_f64_fixed(f64_pow(2.0, 10.0), 1))
+  print("parse=" + fmt_opt_f64(f64_of_text("-3.25e1")) + "," +
+    fmt_opt_f64(f64_of_text(" 1.0")) + "," +
+    fmt_opt_f64(f64_of_text("1.0 ")) + "," +
+    fmt_opt_f64(f64_of_text("0x1p4")) + "," +
+    fmt_opt_f64(f64_of_text("")))
+
+  // Constructors & metadata
+  const z = array_zeros([2, 3])
+  const full = array_full([2, 3], 2.5)
+  const from_map = array_of_list(list_map<I64, F64>([1, 2, 3, 4], fn(i: I64) -> F64 {
+    return f64_of_int(i) * 1.5
+  }))
+  const empty_arr = array_of_list([])
+  const mat = array_of_rows([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+  const empty_mat = array_of_rows([])
+  const rng = array_range(0.0, 2.0, 0.5)
+  const rng_neg = array_range(5.0, 1.0, -1.5)
+  const rng_empty = array_range(5.0, 1.0, 1.0)
+  const lin = array_linspace(0.0, 1.0, 5)
+  const lin1 = array_linspace(7.0, 9.0, 1)
+  const lin0 = array_linspace(0.0, 1.0, 0)
+  const eye = array_identity(3)
+
+  print("meta=" + text_of_int(array_rank(mat)) + "," + text_of_int(array_size(mat)) + "," +
+    text_of_int(array_size(empty_arr)) + "," + text_of_int(list_length<I64>(array_shape(empty_mat))))
+  print("rng=" + text_of_array(rng) + "|" + text_of_array(rng_neg) + "|" + text_of_array(rng_empty))
+  print("lin=" + text_of_array(lin) + "|" + text_of_array(lin1) + "|" + text_of_array(lin0))
+  print("eye=" + text_of_array(eye))
+
+  // Reshape (shared + unique), transpose, rows, indexing, COW puts, row/column/slice
+  const mat_keep = mat
+  const flat = array_reshape(mat, [6])
+  const reshaped = array_reshape(array_of_list([1.0, 2.0, 3.0, 4.0]), [2, 2])
+  const tr = array_transpose(mat_keep)
+  const rs = array_rows(mat_keep)
+  print("idx=" + text_of_f64_fixed(array_at1(flat, 4), 1) + "," +
+    text_of_f64_fixed(array_at2(tr, 2, 1), 1) + "," +
+    text_of_f64_fixed(array_get(reshaped, [1, 0]), 1) + "," +
+    text_of_int(list_length<List<F64>>(rs)))
+
+  const base1 = array_of_list([10.0, 20.0, 30.0])
+  const shared1 = base1
+  const updated1 = array_put1(base1, 1, 99.0)
+  const unique1 = array_put1(array_of_list([1.0, 2.0]), 0, 8.0)
+  const updated2 = array_put2(mat_keep, 0, 2, 77.0)
+  const updatedn = array_put(reshaped, [0, 1], 42.0)
+  print("cow=" + text_of_f64_fixed(array_at1(shared1, 1), 1) + "," +
+    text_of_f64_fixed(array_at1(updated1, 1), 1) + "," +
+    text_of_f64_fixed(array_at1(unique1, 0), 1) + "," +
+    text_of_f64_fixed(array_at2(mat_keep, 0, 2), 1) + "," +
+    text_of_f64_fixed(array_at2(updated2, 0, 2), 1) + "," +
+    text_of_f64_fixed(array_at2(updatedn, 0, 1), 1))
+
+  print("rc=" + text_of_array(array_row(mat_keep, 1)) + "|" +
+    text_of_array(array_column(mat_keep, 1)) + "|" +
+    text_of_array(array_slice(mat_keep, 1, 1, 3)))
+
+  // Binary (including COW + NaN/-0.0 min/max), scalar, unary, map/zip/mean
+  const add_res = array_add(full, mat_keep)
+  const sub_res = array_sub(add_res, z)
+  const mul_res = array_mul(sub_res, full)
+  const div_res = array_div(mul_res, full)
+  const zeros_a = array_of_list([0.0, -0.0, 2.0, 0.0 / 0.0])
+  const zeros_b = array_of_list([-0.0, 0.0, 1.0, 5.0])
+  const min_ab = array_min_of(zeros_a, zeros_b)
+  const max_ab = array_max_of(zeros_a, zeros_b)
+  print("minmax=" + text_of_array(min_ab) + "|" + text_of_array(max_ab))
+
+  const sc = array_power(array_div_number(array_scale(array_add_number(from_map, 0.5), 2.0), 4.0), 2.0)
+  const un = array_round(array_ceil(array_floor(array_abs(array_neg(array_of_list([-1.2, 2.7]))))))
+  const trigs = array_tanh(array_cos(array_sin(array_log(array_exp(array_sqrt(array_of_list([1.0, 4.0])))))))
+  const mapped = array_map(array_of_list([1.0, 2.0, 3.0]), fn(x: F64) -> F64 { return x * 10.0 })
+  const zipped = array_zip(array_of_list([1.0, 2.0]), array_of_list([10.0, 20.0]), fn(x: F64, y: F64) -> F64 { return x + y })
+  print("ops=" + text_of_array(div_res) + "|" + text_of_array(sc) + "|" + text_of_array(un) + "|" +
+    text_of_f64_fixed(array_sum(trigs), 6) + "|" + text_of_array(mapped) + "|" + text_of_array(zipped) + "|" +
+    fmt_opt_f64(array_mean(mapped)))
+
+  // Reductions, argmin/argmax with NaN & empty, dot, norm, axis reductions
+  const nan_arr = array_of_list([3.0, 1.0, 0.0 / 0.0, -5.0])
+  print("red=" + text_of_f64_fixed(array_sum(mat_keep), 1) + "," +
+    text_of_f64_fixed(array_product(mat_keep), 1) + "," +
+    fmt_opt_f64(array_min(mat_keep)) + "," +
+    fmt_opt_f64(array_max(mat_keep)) + "," +
+    fmt_opt_f64(array_min(empty_arr)) + "," +
+    fmt_opt_i64(array_argmin(mat_keep)) + "," +
+    fmt_opt_i64(array_argmax(mat_keep)) + "," +
+    fmt_opt_i64(array_argmin(nan_arr)) + "," +
+    fmt_opt_i64(array_argmax(nan_arr)) + "," +
+    fmt_opt_i64(array_argmin(empty_arr)))
+
+  print("axis=" + text_of_array(array_sum_axis(mat_keep, 0)) + "|" +
+    text_of_array(array_mean_axis(mat_keep, 1)) + "|" +
+    text_of_array(array_sum_axis(array_of_list([2.0, 4.0, 6.0]), 0)))
+
+  // Bit-exact non-FMA dot, norm, matmul (2D x 2D and 2D x 1D)
+  // Using values where FMA (fmadd) differs from separate mul + add by 1 ULP.
+  const fma_a = array_of_list([1.0000000000000002, -1.0000000000000004])
+  const fma_b = array_of_list([1.0000000000000002, 1.0])
+  const dot_val = array_dot(fma_a, fma_b)
+  const norm_val = array_norm(array_of_list([3.0, 4.0]))
+  const mm2 = array_matmul(mat_keep, tr)
+  const mm1 = array_matmul(mat_keep, array_of_list([1.0, 2.0, 3.0]))
+  const fma_m1 = array_of_rows([[1.0000000000000002, -1.0000000000000004]])
+  const fma_m2 = array_of_rows([[1.0000000000000002], [1.0]])
+  const fma_mm = array_matmul(fma_m1, fma_m2)
+  print("la=" + text_of_f64(dot_val) + "|" + text_of_f64_fixed(norm_val, 4) + "|" +
+    text_of_array(mm2) + "|" + text_of_array(mm1) + "|" + text_of_f64(array_at2(fma_mm, 0, 0)))
+
+  // Equal, close, to_list
+  const eq1 = array_equal(mm1, array_of_list([14.0, 32.0]))
+  const eq2 = array_equal(nan_arr, nan_arr)
+  const cl1 = array_close(array_of_list([1.0, 2.0]), array_of_list([1.0001, 1.9999]), 0.001)
+  const cl2 = array_close(array_of_list([1.0, 2.0]), array_of_list([1.1, 2.0]), 0.001)
+  print("cmp=" + (if eq1 { "T" } else { "F" }) +
+    (if eq2 { "T" } else { "F" }) +
+    (if cl1 { "T" } else { "F" }) +
+    (if cl2 { "T" } else { "F" }) + "," +
+    text_of_int(list_length<F64>(array_to_list(mm2))))
+}
+"#,
+    )
+    .unwrap();
+
+    let out_bin = dir.join("arrays_aot_bin");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--aot-c",
+            src.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "aot-c arrays build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let run_aot = Command::new(&out_bin).output().unwrap();
+    assert!(
+        run_aot.status.success(),
+        "aot-c arrays binary failed: {}",
+        String::from_utf8_lossy(&run_aot.stderr)
+    );
+    let aot_out = String::from_utf8(run_aot.stdout).unwrap();
+
+    let run_vm = Command::new(rift_bin())
+        .args(["run", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        run_vm.status.success(),
+        "vm arrays run failed: {}",
+        String::from_utf8_lossy(&run_vm.stderr)
+    );
+    let vm_out = String::from_utf8(run_vm.stdout).unwrap();
+
+    assert_eq!(aot_out, vm_out);
+}
+
+#[test]
+fn aot_c_array_error_traps_exit_nonzero() {
+    let dir = common::TestDir::new("build-aot-c-arrays-trap");
+    let src = dir.join("trap.rift");
+    std::fs::write(
+        &src,
+        r#"module trap
+
+function main() -> Unit
+effects { io }
+{
+  const a = array_zeros([2, 3])
+  const b = array_zeros([3, 2])
+  const c = array_add(a, b)
+  print(text_of_array(c))
+}
+"#,
+    )
+    .unwrap();
+
+    let out_bin = dir.join("trap_bin");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--aot-c",
+            src.to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "aot-c build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run_aot = Command::new(&out_bin).output().unwrap();
+    assert!(!run_aot.status.success(), "expected shape mismatch trap");
+    let stderr = String::from_utf8_lossy(&run_aot.stderr);
+    assert!(stderr.contains("shapes do not match"), "stderr: {stderr}");
+}

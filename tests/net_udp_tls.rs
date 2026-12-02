@@ -404,3 +404,235 @@ fn tls_record_and_replay_opens_no_sockets() {
         "replaying TLS trace must not open OS sockets"
     );
 }
+
+#[cfg(unix)]
+struct TempSock(std::path::PathBuf);
+
+#[cfg(unix)]
+impl TempSock {
+    fn new(tag: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("ru-{}-{tag}-{id}.s", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        TempSock(path)
+    }
+
+    fn as_str(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TempSock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(unix)]
+fn unix_echo_program(sock_path: &str) -> String {
+    let escaped = sock_path.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        r#"module app
+
+function read_all(c: Conn) -> Result<Bytes, Text>
+effects {{ net }}
+{{
+  var out = bytes_empty()
+  var going = true
+  while going {{
+    const chunk = net_read(c, 4096)?
+    if bytes_length(chunk) == 0 {{
+      going = false
+    }} else {{
+      out = bytes_concat(out, chunk)
+    }}
+  }}
+  return Ok(out)
+}}
+
+function server(path: Text, ready: Channel<Text>) -> Result<Unit, Text>
+effects {{ net, fs, clock }}
+{{
+  const l = unix_listen(path)?
+  const bound = net_listener_address(l)
+  if bound != path {{
+    net_close_listener(l)
+    return Err("bound path mismatch: " + bound)
+  }}
+  send<Text>(ready, bound)
+
+  // First connection: echo after client half-closes.
+  const c1 = net_accept(l)?
+  const got1 = read_all(c1)?
+  const _ = net_write(c1, bytes_concat(bytes_of_text("u1:"), got1))?
+  net_close(c1)
+
+  // Second connection: echo with deadline accept.
+  const c2 = net_accept_within(l, 2000)?
+  const got2 = read_all(c2)?
+  const _ = net_write(c2, bytes_concat(bytes_of_text("u2:"), got2))?
+  net_close(c2)
+
+  // Third accept times out cleanly.
+  match net_accept_within(l, 20) {{
+    Ok(_) => return Err("expected unix accept timeout")
+    Err(e) => {{
+      if e != timed_out() {{
+        return Err("unexpected accept error: " + e)
+      }}
+    }}
+  }}
+
+  net_close_listener(l)
+  if net_listener_address(l) != "" {{
+    return Err("expected empty address after close")
+  }}
+  return Ok(())
+}}
+
+function main() -> Result<Unit, Text>
+effects {{ net, fs, clock, io }}
+{{
+  const path = "{escaped}"
+
+  // Path validation & missing path return Err cleanly.
+  match unix_listen("") {{
+    Ok(_) => return Err("expected empty path error")
+    Err(_) => {{}}
+  }}
+  match unix_connect(path + ".missing") {{
+    Ok(_) => return Err("expected missing socket error")
+    Err(_) => {{}}
+  }}
+
+  const ready = channel<Text>(1)
+  const srv = spawn server(path, ready)
+  var addr = ""
+  match receive<Text>(ready) {{
+    Some(a) => addr = a
+    None => return Err("ready channel closed")
+  }}
+
+  const c1 = unix_connect(addr)?
+  const peer1 = net_peer_address(c1)
+  if peer1 != addr {{
+    net_close(c1)
+    return Err("peer path mismatch: " + peer1)
+  }}
+  const _ = net_write(c1, bytes_of_text("hello-unix"))?
+  net_close_write(c1)
+  const r1 = read_all(c1)?
+  net_close(c1)
+  print(text_of_bytes_lossy(r1))
+
+  const c2 = unix_connect_within(addr, 2000)?
+  const _ = net_write_within(c2, bytes_of_text("second-msg"), 2000)?
+  net_close_write(c2)
+  const r2 = read_all(c2)?
+  net_close(c2)
+  print(text_of_bytes_lossy(r2))
+
+  const res = wait<Result<Unit, Text>>(srv)
+  return res
+}}
+"#
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_socket_echo_half_close_deadlines_and_addresses_across_all_modes() {
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let sock = TempSock::new("echo");
+        let src = unix_echo_program(sock.as_str());
+        let (out, _) = run_rift(&src, mode, false);
+        assert_eq!(out, "u1:hello-unix\nu2:second-msg\n", "mode={mode:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_socket_record_and_replay_opens_no_sockets() {
+    let sock = TempSock::new("replay");
+    let src = unix_echo_program(sock.as_str());
+    let (live_out, trace) = run_rift(&src, Native::Typed, true);
+    let trace = trace.expect("recorded trace");
+    assert_eq!(live_out, "u1:hello-unix\nu2:second-msg\n");
+
+    let _exclusive = SOCKET_COUNTER_LOCK.write().unwrap();
+    let before = rift::net::opened();
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let replay_out = replay_rift(&src, &trace, mode);
+        assert_eq!(replay_out, live_out, "replay mode={mode:?}");
+    }
+    assert_eq!(
+        rift::net::opened(),
+        before,
+        "replaying Unix socket trace must not open OS sockets"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_socket_cancel_wakes_blocked_accept_and_read() {
+    let sock = TempSock::new("cancel");
+    let escaped = sock.as_str().replace('\\', "\\\\").replace('"', "\\\"");
+    let src = format!(
+        r#"module app
+
+function wait_accept(l: Listener) -> Result<Unit, Text>
+effects {{ net }}
+{{
+  const c = net_accept(l)?
+  net_close(c)
+  return Ok(())
+}}
+
+function wait_read(c: Conn) -> Result<Unit, Text>
+effects {{ net }}
+{{
+  const _ = net_read(c, 64)?
+  return Ok(())
+}}
+
+function main() -> Result<Unit, Text>
+effects {{ net, fs, clock, io }}
+{{
+  const path = "{escaped}"
+  const l = unix_listen(path)?
+
+  const t1 = spawn wait_accept(l)
+  sleep_ms(15)
+  match cancel<Result<Unit, Text>>(t1) {{
+    None => print("accept-cancelled")
+    Some(_) => return Err("expected accept task to be cancelled")
+  }}
+
+  const cli = unix_connect(path)?
+  const srv = net_accept(l)?
+  const t2 = spawn wait_read(srv)
+  sleep_ms(15)
+  match cancel<Result<Unit, Text>>(t2) {{
+    None => print("read-cancelled")
+    Some(_) => return Err("expected read task to be cancelled")
+  }}
+
+  net_close(srv)
+  net_close(cli)
+  net_close_listener(l)
+  return Ok(())
+}}
+"#
+    );
+
+    let (live_out, trace) = run_rift(&src, Native::Typed, true);
+    let trace = trace.expect("recorded trace");
+    assert_eq!(live_out, "accept-cancelled\nread-cancelled\n");
+
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let replay_out = replay_rift(&src, &trace, mode);
+        assert_eq!(replay_out, live_out, "cancel replay mode={mode:?}");
+    }
+}

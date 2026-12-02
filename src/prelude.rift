@@ -865,6 +865,23 @@ effects { net, fs }
 extern function tls_accept_within(listener: Listener, cert_file: Text, key_file: Text, ms: I64) -> Result<Conn, Text>
 effects { net, fs, clock }
 
+/// Listen for stream connections on the Unix domain socket at `path`. The returned
+/// `Listener` works with `net_accept`, `net_accept_within`, `net_listener_address`, and
+/// `net_close_listener`.
+extern function unix_listen(path: Text) -> Result<Listener, Text>
+effects { net, fs }
+
+/// Connect to the Unix domain socket at `path`. The returned `Conn` works with `net_read`,
+/// `net_write`, `net_close`, `net_close_write`, `net_peer_address`, and the `*_within`
+/// functions.
+extern function unix_connect(path: Text) -> Result<Conn, Text>
+effects { net, fs }
+
+/// `unix_connect` that waits at most `ms` milliseconds: `Err(timed_out())` when it was not
+/// made in that time.
+extern function unix_connect_within(path: Text, ms: I64) -> Result<Conn, Text>
+effects { net, fs, clock }
+
 /// Allocate `size` zero-initialized bytes in C heap memory and return the address.
 /// Requires `size > 0`. Free with `c_free`.
 extern function c_alloc(size: I64) -> U64
