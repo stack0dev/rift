@@ -1118,8 +1118,8 @@ impl<'a> Engine<'a> {
     /// Drops the facts about terms no local holds from a state kept from inside a
     /// scope that has ended (the state of a `break` or a `continue`).
     fn scrub(&self, s: &mut State) {
-        for i in 1..self.live.len() {
-            if !self.live[i] {
+        for (i, &live) in self.live.iter().enumerate().skip(1) {
+            if !live {
                 s.zone.forget(i);
             }
         }

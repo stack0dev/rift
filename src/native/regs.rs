@@ -1516,8 +1516,8 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
         assert!(base != len && CALLER_X.contains(&base) && CALLER_X.contains(&len));
         // The parameters `n`, `a`, `b`, and `c` are live through the loop: none has
         // either register.
-        for p in 1..5 {
-            assert!(a.locs[p] != Some(Loc::X(base)) && a.locs[p] != Some(Loc::X(len)));
+        for loc in &a.locs[1..5] {
+            assert!(*loc != Some(Loc::X(base)) && *loc != Some(Loc::X(len)));
         }
         // A loop of pushes: no length, since each pass changes it, and a callee-saved
         // register, since a push that grows the list calls the runtime and comes back.

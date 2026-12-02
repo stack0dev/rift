@@ -549,11 +549,12 @@ pub fn set(
     b: u64,
 ) -> Result<TimerId, String> {
     let p = poller()?;
-    if FAIL_SETS.load(Ordering::Relaxed) > 0
-        && (FAIL_SETS.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)))
-            .is_ok()
-    {
-        return Err("cannot set a timer: a test made this call fail".into());
+    let mut fail = FAIL_SETS.load(Ordering::SeqCst);
+    while fail > 0 {
+        match FAIL_SETS.compare_exchange_weak(fail, fail - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return Err("cannot set a timer: a test made this call fail".into()),
+            Err(next) => fail = next,
+        }
     }
     let mut t = timers();
     let id = t.insert(at, owner, target, a, b);

@@ -5176,7 +5176,7 @@ impl Here<'_, '_> {
         self.publish();
         {
             let mut p = lock(&self.run.pool);
-            p.jobs.extend(self.queue.drain(..));
+            p.jobs.append(&mut self.queue);
             self.run.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
         }
         self.run.switched.store(true, Ordering::Relaxed);

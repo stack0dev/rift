@@ -2965,9 +2965,9 @@ impl<'g> FnGen<'g> {
                 let with_facts = std::mem::replace(&mut self.with_facts, with_facts);
                 let writing = std::mem::replace(&mut self.writing, writing);
                 let f = self.f;
-                for k in first..=last {
-                    self.at = (block, k);
-                    self.inst_code(&f.blocks[block].insts[k]);
+                for (k, inst) in f.blocks[block].insts[first..=last].iter().enumerate() {
+                    self.at = (block, first + k);
+                    self.inst_code(inst);
                     self.writing.1 += 1;
                 }
                 self.a.b(done);
