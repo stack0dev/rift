@@ -1,0 +1,333 @@
+module web_sqlite
+import web_db
+
+extern "C" "libsqlite3" function sqlite3_open(path: Text, slot: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_close(db: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_busy_timeout(db: U64, ms: I32) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_exec(db: U64, sql: Text, callback: U64, arg: U64, message: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_prepare_v2(db: U64, sql: Text, length: I32, slot: U64, tail: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_step(stmt: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_finalize(stmt: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_changes(db: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_last_insert_rowid(db: U64) -> I64
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_errmsg(db: U64) -> Text
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_bind_parameter_count(stmt: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_bind_null(stmt: U64, index: I32) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_bind_int64(stmt: U64, index: I32, value: I64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_bind_double(stmt: U64, index: I32, value: F64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_bind_text(stmt: U64, index: I32, data: Bytes, length: I32, destructor: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_bind_blob(stmt: U64, index: I32, data: Bytes, length: I32, destructor: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_count(stmt: U64) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_name(stmt: U64, col: I32) -> Option<Text>
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_type(stmt: U64, col: I32) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_int64(stmt: U64, col: I32) -> I64
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_double(stmt: U64, col: I32) -> F64
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_text(stmt: U64, col: I32) -> U64
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_blob(stmt: U64, col: I32) -> U64
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_column_bytes(stmt: U64, col: I32) -> I32
+effects { ffi }
+
+extern "C" "libsqlite3" function sqlite3_total_changes64(db: U64) -> I64
+effects { ffi }
+
+/// Close the connection once, after its last use.
+type SqliteConn = record { handle: U64 }
+
+function db_failure(db: U64, rc: I32) -> web_db.DbError
+effects { ffi }
+{
+  return web_db.db_error(text_of_int(int_of_i32(rc)), sqlite3_errmsg(db))
+}
+
+function check_c_string(value: Text) -> Result<Unit, web_db.DbError>
+{
+  if bytes_find_byte(bytes_of_text(value), u8_wrap(0), 0) != None {
+    return Err(web_db.db_error("21", "unexpected NUL in C string"))
+  }
+  return Ok(())
+}
+
+function open(path: Text) -> Result<SqliteConn, web_db.DbError>
+effects { ffi }
+{
+  check_c_string(path)?
+  const slot = c_alloc(8)
+  const rc = sqlite3_open(path, slot)
+  const db = c_read_u64(slot, 0)
+  c_free(slot)
+  if int_of_i32(rc) != 0 {
+    const err = db_failure(db, rc)
+    const _closed = sqlite3_close(db)
+    return Err(err)
+  }
+  const conn = SqliteConn { handle: db }
+  const timeout = sqlite3_busy_timeout(db, i32_wrap(5000))
+  const setup = if int_of_i32(timeout) == 0 {
+    exec_script(conn, "PRAGMA foreign_keys = ON;")
+  } else {
+    Err(db_failure(db, timeout))
+  }
+  match setup {
+    Ok(_) => return Ok(conn)
+    Err(err) => {
+      const _closed = sqlite3_close(db)
+      return Err(err)
+    }
+  }
+}
+
+function open_memory() -> Result<SqliteConn, web_db.DbError>
+effects { ffi }
+{
+  return open(":memory:")
+}
+
+function close(conn: SqliteConn) -> Result<Unit, web_db.DbError>
+effects { ffi }
+{
+  const rc = sqlite3_close(conn.handle)
+  if int_of_i32(rc) != 0 { return Err(db_failure(conn.handle, rc)) }
+  return Ok(())
+}
+
+function exec_script(conn: SqliteConn, sql: Text) -> Result<Unit, web_db.DbError>
+effects { ffi }
+{
+  check_c_string(sql)?
+  const rc = sqlite3_exec(conn.handle, sql, 0, 0, 0)
+  if int_of_i32(rc) != 0 { return Err(db_failure(conn.handle, rc)) }
+  return Ok(())
+}
+
+function bind(stmt: U64, index: I32, value: web_db.SqlValue) -> I32
+effects { ffi }
+{
+  // Both byte buffers have a non-null data pointer, even at length zero.
+  // SQLITE_TRANSIENT tells SQLite to copy the buffer before this call returns.
+  const transient = u64_bits(-1)
+  match value {
+    web_db.SqlValue.Null => return sqlite3_bind_null(stmt, index)
+    web_db.SqlValue.Int(n) => return sqlite3_bind_int64(stmt, index, n)
+    web_db.SqlValue.Bool(b) => return sqlite3_bind_int64(stmt, index, if b { 1 } else { 0 })
+    web_db.SqlValue.Float(x) => return sqlite3_bind_double(stmt, index, x)
+    web_db.SqlValue.Text(s) => {
+      const data = bytes_of_text(s)
+      if bytes_length(data) > 2147483647 { return i32_wrap(18) }
+      return sqlite3_bind_text(stmt, index, data, i32_wrap(bytes_length(data)), transient)
+    }
+    web_db.SqlValue.Blob(data) => {
+      if bytes_length(data) > 2147483647 { return i32_wrap(18) }
+      return sqlite3_bind_blob(stmt, index, data, i32_wrap(bytes_length(data)), transient)
+    }
+  }
+}
+
+function bind_all(db: U64, stmt: U64, params: List<web_db.SqlValue>) -> Result<Unit, web_db.DbError>
+effects { ffi }
+{
+  if list_length<web_db.SqlValue>(params) != int_of_i32(sqlite3_bind_parameter_count(stmt)) {
+    return Err(web_db.db_error("25", "incorrect SQL parameter count"))
+  }
+  var i = 1
+  for value in params {
+    const rc = bind(stmt, i32_wrap(i), value)
+    if int_of_i32(rc) == 18 { return Err(web_db.db_error("18", "SQL parameter is too large")) }
+    if int_of_i32(rc) != 0 { return Err(db_failure(db, rc)) }
+    i = i + 1
+  }
+  return Ok(())
+}
+
+function prepare(conn: SqliteConn, sql: Text, params: List<web_db.SqlValue>) -> Result<U64, web_db.DbError>
+effects { ffi }
+{
+  check_c_string(sql)?
+  const slot = c_alloc(8)
+  const rc = sqlite3_prepare_v2(conn.handle, sql, i32_wrap(-1), slot, 0)
+  const stmt = c_read_u64(slot, 0)
+  c_free(slot)
+  if int_of_i32(rc) != 0 { return Err(db_failure(conn.handle, rc)) }
+  if stmt == 0 { return Err(web_db.db_error("21", "expected a SQL statement")) }
+  match bind_all(conn.handle, stmt, params) {
+    Ok(_) => return Ok(stmt)
+    Err(err) => {
+      const _done = sqlite3_finalize(stmt)
+      return Err(err)
+    }
+  }
+}
+
+function finish<T>(db: U64, stmt: U64, result: Result<T, web_db.DbError>) -> Result<T, web_db.DbError>
+effects { ffi }
+{
+  const rc = sqlite3_finalize(stmt)
+  match result {
+    Err(err) => return Err(err)
+    Ok(value) => {
+      if int_of_i32(rc) != 0 { return Err(db_failure(db, rc)) }
+      return Ok(value)
+    }
+  }
+}
+
+function exec(conn: SqliteConn, sql: Text, params: List<web_db.SqlValue>) -> Result<I64, web_db.DbError>
+effects { ffi }
+{
+  const stmt = prepare(conn, sql, params)?
+  var rc = sqlite3_step(stmt)
+  while int_of_i32(rc) == 100 { rc = sqlite3_step(stmt) }
+  const result: Result<I64, web_db.DbError> = if int_of_i32(rc) == 101 {
+    Ok(int_of_i32(sqlite3_changes(conn.handle)))
+  } else {
+    Err(db_failure(conn.handle, rc))
+  }
+  return finish<I64>(conn.handle, stmt, result)
+}
+
+function column(stmt: U64, col: I32) -> Result<web_db.SqlValue, web_db.DbError>
+effects { ffi }
+{
+  const kind = int_of_i32(sqlite3_column_type(stmt, col))
+  if kind == 1 { return Ok(web_db.SqlValue.Int(sqlite3_column_int64(stmt, col))) }
+  if kind == 2 { return Ok(web_db.SqlValue.Float(sqlite3_column_double(stmt, col))) }
+  if kind == 5 { return Ok(web_db.SqlValue.Null) }
+  if kind == 3 {
+    const ptr = sqlite3_column_text(stmt, col)
+    if ptr == 0 { return Err(web_db.db_error("7", "cannot read SQLite text")) }
+    const data = c_read_bytes(ptr, int_of_i32(sqlite3_column_bytes(stmt, col)))
+    match text_of_bytes(data) {
+      Some(s) => return Ok(web_db.SqlValue.Text(s))
+      None => return Err(web_db.db_error("20", "column contains invalid UTF-8"))
+    }
+  }
+  const ptr = sqlite3_column_blob(stmt, col)
+  const n = int_of_i32(sqlite3_column_bytes(stmt, col))
+  if n == 0 { return Ok(web_db.SqlValue.Blob(bytes_empty())) }
+  return Ok(web_db.SqlValue.Blob(c_read_bytes(ptr, n)))
+}
+
+function read_rows(db: U64, stmt: U64, first_only: Bool) -> Result<web_db.QueryResult, web_db.DbError>
+effects { ffi }
+{
+  var names: List<Text> = []
+  const n = int_of_i32(sqlite3_column_count(stmt))
+  var rows: List<web_db.Row> = []
+  const before = sqlite3_total_changes64(db)
+  var rc = sqlite3_step(stmt)
+  if int_of_i32(rc) == 100 {
+    var i = 0
+    while i < n {
+      match sqlite3_column_name(stmt, i32_wrap(i)) {
+        Some(name) => { names = list_push<Text>(names, name) }
+        None => return Err(web_db.db_error("7", "cannot read SQLite column name"))
+      }
+      i = i + 1
+    }
+  }
+  while int_of_i32(rc) == 100 {
+    var values: List<web_db.SqlValue> = []
+    var i = 0
+    while i < n {
+      values = list_push<web_db.SqlValue>(values, column(stmt, i32_wrap(i))?)
+      i = i + 1
+    }
+    rows = list_push<web_db.Row>(rows, web_db.make_row(names, values))
+    if first_only { return Ok(web_db.QueryResult { rows: rows, rows_affected: 0 }) }
+    rc = sqlite3_step(stmt)
+  }
+  if int_of_i32(rc) != 101 { return Err(db_failure(db, rc)) }
+  const changes = if sqlite3_total_changes64(db) != before { int_of_i32(sqlite3_changes(db)) } else { 0 }
+  return Ok(web_db.QueryResult { rows: rows, rows_affected: changes })
+}
+
+function query(conn: SqliteConn, sql: Text, params: List<web_db.SqlValue>) -> Result<web_db.QueryResult, web_db.DbError>
+effects { ffi }
+{
+  const stmt = prepare(conn, sql, params)?
+  return finish<web_db.QueryResult>(conn.handle, stmt, read_rows(conn.handle, stmt, false))
+}
+
+function query_one(conn: SqliteConn, sql: Text, params: List<web_db.SqlValue>) -> Result<Option<web_db.Row>, web_db.DbError>
+effects { ffi }
+{
+  const stmt = prepare(conn, sql, params)?
+  const result = finish<web_db.QueryResult>(conn.handle, stmt, read_rows(conn.handle, stmt, true))?
+  if list_length<web_db.Row>(result.rows) == 0 { return Ok(None) }
+  return Ok(Some(result.rows[0]))
+}
+
+function last_insert_rowid(conn: SqliteConn) -> I64
+effects { ffi }
+{
+  return sqlite3_last_insert_rowid(conn.handle)
+}
+
+function begin(conn: SqliteConn) -> Result<Unit, web_db.DbError>
+effects { ffi }
+{
+  return exec_script(conn, "BEGIN")
+}
+
+function begin_immediate(conn: SqliteConn) -> Result<Unit, web_db.DbError>
+effects { ffi }
+{
+  return exec_script(conn, "BEGIN IMMEDIATE")
+}
+
+function commit(conn: SqliteConn) -> Result<Unit, web_db.DbError>
+effects { ffi }
+{
+  return exec_script(conn, "COMMIT")
+}
+
+function rollback(conn: SqliteConn) -> Result<Unit, web_db.DbError>
+effects { ffi }
+{
+  return exec_script(conn, "ROLLBACK")
+}
