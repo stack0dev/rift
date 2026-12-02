@@ -18,14 +18,23 @@ import time
 from collections import deque
 
 # Binaries that assert wall/thread CPU-time ratios (assert_cpu_linear /
-# least_cpu_time); run these serially after the parallel pool finishes.
+# least_cpu_time) or sensitive multi-thread step timings; run these serially
+# after the parallel pool finishes.
 CPU_TIMING_BINS = {
     "list_functions",
+    "replay_of_stopped_channel_waits",
     "review_map_table",
     "review_or3",
     "review_scale",
     "review_wal2",
     "text",
+}
+
+# Binaries that assert exact process-wide live allocation bytes via a global
+# allocator hook (`all_live_bytes`); concurrent libtest worker threads add
+# harness allocation noise under load, so run their tests single-threaded.
+SINGLE_THREAD_BINS = {
+    "cycle_memory",
 }
 
 # Longest-job-first priority so heavy suites start at t=0 rather than forming a
@@ -277,7 +286,7 @@ def main():
                 label,
                 exe,
                 mode_skips[mode],
-                args.test_threads,
+                1 if name in SINGLE_THREAD_BINS else args.test_threads,
             )
             with cond:
                 active_bins.discard(name)
