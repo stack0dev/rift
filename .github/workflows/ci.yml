@@ -50,7 +50,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: x86_64
+          - name: x86_64 (native JIT)
             runner: ubuntu-latest
           - name: aarch64 (native JIT)
             runner: ubuntu-24.04-arm
@@ -68,7 +68,7 @@ jobs:
       - name: Unit & core integration tests
         run: |
           cargo test --release --lib
-          cargo test --release --test guide --test check --test run --test build --test system --test pkg --test policy --test net_udp_tls --test ffi --test project --test versions --test wal --test trace
+          cargo test --release --test guide --test readme --test check --test run --test build --test system --test pkg --test policy --test net_udp_tls --test ffi --test project --test versions --test wal --test trace --test channels --test select --test arrays --test bit_operations --test text_search --test review_typed_code --test review_owned_code --test review_code_store
 
   windows:
     name: Windows x86_64 (MSVC)

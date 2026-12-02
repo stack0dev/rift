@@ -36,6 +36,8 @@ pub const XMM4: Xmm = Xmm(4);
 pub const XMM5: Xmm = Xmm(5);
 pub const XMM6: Xmm = Xmm(6);
 pub const XMM7: Xmm = Xmm(7);
+pub const XMM8: Xmm = Xmm(8);
+pub const XMM9: Xmm = Xmm(9);
 
 /// x86_64 condition codes (low nibble of `0F 8x` / `0F 9x`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -354,6 +356,22 @@ impl Asm {
         self.modrm_sib(dst.0, base, index, scale, disp);
     }
 
+    /// 64-bit indexed store `mov [base + index*(1<<scale) + disp], src`.
+    pub fn mov_mr_sib(&mut self, base: Reg, index: Reg, scale: u8, disp: i32, src: Reg) {
+        self.rex(true, src.0, index.0, base.0);
+        self.emit(0x89);
+        self.modrm_sib(src.0, base, index, scale, disp);
+    }
+
+    /// 8-bit indexed store `mov byte ptr [base + index*(1<<scale) + disp], src8`.
+    pub fn mov8_mr_sib(&mut self, base: Reg, index: Reg, scale: u8, disp: i32, src: Reg) {
+        if src.0 >= 4 || index.0 >= 8 || base.0 >= 8 {
+            self.rex_force(false, src.0, index.0, base.0);
+        }
+        self.emit(0x88);
+        self.modrm_sib(src.0, base, index, scale, disp);
+    }
+
     /// `mov qword ptr [base + disp], imm32` (sign-extended).
     pub fn mov_mi(&mut self, base: Reg, disp: i32, imm: i32) {
         self.rex(true, 0, 0, base.0);
@@ -530,6 +548,20 @@ impl Asm {
         self.emit(count);
     }
 
+    pub fn shr_imm(&mut self, dst: Reg, count: u8) {
+        self.rex(true, 0, 0, dst.0);
+        self.emit(0xC1);
+        self.modrm_rr(5, dst.0);
+        self.emit(count);
+    }
+
+    pub fn sar_imm(&mut self, dst: Reg, count: u8) {
+        self.rex(true, 0, 0, dst.0);
+        self.emit(0xC1);
+        self.modrm_rr(7, dst.0);
+        self.emit(count);
+    }
+
     /// Sets `dst` to 1 if `cond` holds, else 0 (preserves flags until `movzx`—actually
     /// `setcc` and `movzx` do not modify flags).
     pub fn setcc(&mut self, cond: Cond, dst: Reg) {
@@ -542,7 +574,44 @@ impl Asm {
         self.movzx8_rr(dst, dst);
     }
 
+    /// Atomic `lock xadd [base + disp], reg` (64-bit). Exchanges old value into `reg`.
+    pub fn lock_xadd_mr(&mut self, base: Reg, disp: i32, reg: Reg) {
+        self.emit(0xF0);
+        self.rex(true, reg.0, 0, base.0);
+        self.emit(0x0F);
+        self.emit(0xC1);
+        self.modrm_disp(reg.0, base, disp);
+    }
+
+    /// Atomic `lock cmpxchg [base + disp], src` (64-bit). Compares `rax` with `[base + disp]`;
+    /// if equal stores `src` and sets ZF=1, else loads `[base + disp]` into `rax` and sets ZF=0.
+    pub fn lock_cmpxchg_mr(&mut self, base: Reg, disp: i32, src: Reg) {
+        self.emit(0xF0);
+        self.rex(true, src.0, 0, base.0);
+        self.emit(0x0F);
+        self.emit(0xB1);
+        self.modrm_disp(src.0, base, disp);
+    }
+
     // ---- SSE2 floating point (`f64`) ----
+
+    /// `movq xmm, reg` (64-bit raw bit transfer).
+    pub fn movq_xr(&mut self, dst: Xmm, src: Reg) {
+        self.emit(0x66);
+        self.rex(true, dst.0, 0, src.0);
+        self.emit(0x0F);
+        self.emit(0x6E);
+        self.modrm_rr(dst.0, src.0);
+    }
+
+    /// `movq reg, xmm` (64-bit raw bit transfer).
+    pub fn movq_rx(&mut self, dst: Reg, src: Xmm) {
+        self.emit(0x66);
+        self.rex(true, src.0, 0, dst.0);
+        self.emit(0x0F);
+        self.emit(0x7E);
+        self.modrm_rr(src.0, dst.0);
+    }
 
     /// `movsd xmm, [base + disp]`.
     pub fn movsd_xm(&mut self, dst: Xmm, base: Reg, disp: i32) {
@@ -560,6 +629,17 @@ impl Asm {
         self.emit(0x0F);
         self.emit(0x11);
         self.modrm_disp(src.0, base, disp);
+    }
+
+    pub fn movsd_xx(&mut self, dst: Xmm, src: Xmm) {
+        if dst == src {
+            return;
+        }
+        self.emit(0xF2);
+        self.rex(false, dst.0, 0, src.0);
+        self.emit(0x0F);
+        self.emit(0x10);
+        self.modrm_rr(dst.0, src.0);
     }
 
     fn sse_sd(&mut self, op: u8, dst: Xmm, src: Xmm) {

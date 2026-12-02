@@ -2537,7 +2537,6 @@ unsafe extern "C" fn rt_check_kept(
 
 /// Stops the process: inline code added a reference to a count above `isize::MAX`, which
 /// `Thin::clone` and `Items::clone` stop the process for too.
-#[cfg(target_arch = "aarch64")]
 extern "C" fn rt_count_overflow() -> ! {
     std::process::abort()
 }
@@ -3203,7 +3202,6 @@ pub fn borrow_index_address() -> u64 {
     rt_borrow_index as *const () as u64
 }
 
-#[cfg(target_arch = "aarch64")]
 pub fn count_overflow_address() -> u64 {
     rt_count_overflow as *const () as u64
 }

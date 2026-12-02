@@ -30,7 +30,7 @@ use super::typed_rt::{
 };
 use super::x64::{
     Asm, Cond, Label, R8, R9, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDI, RDX, RSI, RSP,
-    Reg, XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, Xmm,
+    Reg, XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, Xmm,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, BitOp, Rel};
@@ -47,8 +47,12 @@ const BOOL_SHIFT: u8 = (8 * (layout::BOOL % 8)) as u8;
 const VARIANT_TAG_OFF: i32 = layout::VARIANT_TAG as i32;
 const PLAIN_TAG: u8 = layout::TAG_F64;
 
+const LIST_COUNT_OFF: i32 = layout::LIST_COUNT as i32;
 const LIST_LEN_OFF: i32 = layout::LIST_LEN as i32;
+const LIST_CAP_OFF: i32 = layout::LIST_CAP as i32;
+const LIST_KIND_OFF: i32 = layout::LIST_KIND as i32;
 const LIST_DATA_OFF: i32 = layout::LIST_DATA as i32;
+const THIN_COUNT_OFF: i32 = layout::THIN_COUNT as i32;
 const THIN_DATA_OFF: i32 = layout::THIN_DATA as i32;
 
 const CX: Reg = R12;
@@ -155,6 +159,10 @@ pub(super) fn tests_items<'f>(owner: &'f Func, first: usize, lines: &[&'f Func])
 /// - `[rsp + borrowed_base .. borrowed_base + borrowed_count * 16)`: borrowed 16-byte `Value` slots
 /// - `[rsp + word_base .. word_base + word_count * 8)`: 8-byte slots for numbers/`Bool`,
 ///   saved owned result pointer (when `ret == Kind::Value`), and jump-move scratch
+///
+/// Allocatable caller-saved XMMs (preserved across cold slow paths via `save_area`).
+const CALLER_XMMS: [Xmm; 8] = [XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9];
+
 struct Frame {
     /// Total bytes subtracted from `rsp` (`% 16 == 0`).
     size: u32,
@@ -166,6 +174,14 @@ struct Frame {
     arg_area_base: u32,
     /// Offset of saved owned result pointer (`rax` on entry) if `ret == Kind::Value`.
     result_ptr_off: Option<i32>,
+    /// Offset of saved callee-saved `rbx` if this function allocates `rbx`.
+    rbx_save_off: Option<i32>,
+    /// Base offset of caller-saved register save area (used by cold slow paths).
+    save_area_off: i32,
+    /// Subset of `CALLER_GPRS` allocated in this function.
+    used_caller_gprs: Vec<Reg>,
+    /// Subset of `CALLER_XMMS` allocated in this function.
+    used_caller_xmms: Vec<Xmm>,
     /// Offset of 8-byte scratch word used to break cycles in jump argument moves.
     cycle_word_off: i32,
     /// Offset of 16-byte scratch slot used to break cycles in borrowed jump moves.
@@ -176,12 +192,67 @@ struct Frame {
     locs: Vec<ValLoc>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ValLoc {
     Unit,
+    Reg(Reg),
+    Xmm(Xmm),
     Word(i32),
     Owned(i32),
     Borrowed(i32),
+}
+
+/// Whether `op` makes a real call that does not preserve caller-saved allocatable regs
+/// (`R8..R11` and `XMM2..XMM9`). `Op::Step` and the inline fast-path ops preserve them
+/// in their cold slow paths instead.
+fn is_real_call(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Call { .. }
+            | Op::CallLambda { .. }
+            | Op::CallValue { .. }
+            | Op::CallExtern { .. }
+            | Op::Spawn { .. }
+            | Op::Wait { .. }
+            | Op::MakeChannel { .. }
+            | Op::Channel { .. }
+            | Op::Receive { .. }
+            | Op::Select { .. }
+            | Op::ConstValue(_)
+            | Op::MakeList { .. }
+            | Op::MakeRecord { .. }
+            | Op::MakeVariant { .. }
+            | Op::MakeClosure { .. }
+            | Op::FuncRef(_)
+            | Op::Concat { .. }
+            | Op::CompareText { .. }
+            | Op::CompareValue { .. }
+            | Op::BytesPush { .. }
+            | Op::ErrMade { .. }
+            | Op::ErrPassed { .. }
+            | Op::MapTakeAt { .. }
+            | Op::MapPutAt { .. }
+            | Op::F64Arith { op: Arith::Rem, .. }
+            | Op::CallBuiltin {
+                builtin: Builtin::F64Round
+                    | Builtin::F64Floor
+                    | Builtin::F64Ceil
+                    | Builtin::IntOfF64,
+                ..
+            }
+    )
+}
+
+/// The owned container operand changed in place by `op` (may share its slot with `dst`).
+fn in_place_container(op: &Op) -> Option<Val> {
+    match op {
+        Op::ListSet { list, .. } | Op::ListPush { list, .. } | Op::ListPutAt { list, .. } => {
+            Some(*list)
+        }
+        Op::UpdateRecord { base, .. } => Some(*base),
+        Op::MapPutAt { map, .. } => Some(*map),
+        _ => None,
+    }
 }
 
 impl Frame {
@@ -198,8 +269,9 @@ impl Frame {
         if ints > 8 || f64s > 8 {
             return None;
         }
+        let n_vals = f.kinds.len();
         // Check which Val ids are borrowed (Op::Borrow or borrowed parameters).
-        let mut is_borrowed = vec![false; f.kinds.len()];
+        let mut is_borrowed = vec![false; n_vals];
         for (i, &p) in f.params.iter().enumerate() {
             if f.kind(p) == Kind::Value && f.borrows.has(i) {
                 is_borrowed[p.0 as usize] = true;
@@ -253,14 +325,13 @@ impl Frame {
                         }
                     }
                     Op::Call { args, .. } | Op::CallLambda { args, .. } => {
-                        // A Call with owned args only passes pointers; if any arg is boxed? No.
                         let _ = args;
                     }
                     _ => {}
                 }
             }
         }
-        // Check if any block param is borrowed (propagated from Jump/Branch passing a borrowed Val).
+        // Propagate borrowed status across block params.
         let mut changed = true;
         while changed {
             changed = false;
@@ -289,22 +360,324 @@ impl Frame {
             }
         }
 
-        // Assign slot indices.
-        let mut owned_idx = 0u32;
+        // Compute conservative live intervals, call positions, and coalescing hints.
+        let live = crate::tir::liveness(f);
+        let mut start = vec![u32::MAX; n_vals];
+        let mut end = vec![0u32; n_vals];
+        let mut call_positions: Vec<u32> = Vec::new();
+        let mut hints: Vec<Vec<Val>> = vec![Vec::new(); n_vals];
+        let mut in_place_pairs: HashSet<(u32, u32)> = HashSet::new();
+
+        let touch = |v: Val, p: u32, start: &mut [u32], end: &mut [u32]| {
+            let i = v.0 as usize;
+            if p < start[i] {
+                start[i] = p;
+            }
+            if p > end[i] {
+                end[i] = p;
+            }
+        };
+
+        for &p in &f.params {
+            touch(p, 0, &mut start, &mut end);
+        }
+        let mut pos = 1u32;
+        for (bi, b) in f.blocks.iter().enumerate() {
+            let b_start = pos;
+            for &p in &b.params {
+                touch(p, b_start, &mut start, &mut end);
+            }
+            for v in live.live_in[bi].iter() {
+                touch(v, b_start, &mut start, &mut end);
+            }
+            pos += 1;
+            for inst in &b.insts {
+                let p = pos;
+                if let Some(d) = inst.dst {
+                    touch(d, p, &mut start, &mut end);
+                    if let Some(container) = in_place_container(&inst.op)
+                        && !is_borrowed[container.0 as usize]
+                        && !is_borrowed[d.0 as usize]
+                    {
+                        in_place_pairs.insert((container.0, d.0));
+                        in_place_pairs.insert((d.0, container.0));
+                        hints[container.0 as usize].push(d);
+                        hints[d.0 as usize].push(container);
+                    }
+                }
+                inst.op.each_operand(|v, _| {
+                    touch(v, p, &mut start, &mut end);
+                });
+                if is_real_call(&inst.op) {
+                    call_positions.push(p);
+                }
+                pos += 1;
+            }
+            let b_end = pos;
+            for v in live.live_out[bi].iter() {
+                touch(v, b_end, &mut start, &mut end);
+            }
+            let mut add_target = |t: &Target, start: &mut [u32], end: &mut [u32]| {
+                let dst_params = &f.blocks[t.block.0 as usize].params;
+                for (&a, &dp) in t.args.iter().zip(dst_params) {
+                    touch(a, b_end, start, end);
+                    if a != dp {
+                        hints[a.0 as usize].push(dp);
+                        hints[dp.0 as usize].push(a);
+                    }
+                }
+            };
+            match &b.end {
+                End::Entry { checked, proved } => {
+                    add_target(checked, &mut start, &mut end);
+                    add_target(proved, &mut start, &mut end);
+                }
+                End::Jump(t) => add_target(t, &mut start, &mut end),
+                End::Branch { cond, then, els } => {
+                    touch(*cond, b_end, &mut start, &mut end);
+                    add_target(then, &mut start, &mut end);
+                    add_target(els, &mut start, &mut end);
+                }
+                End::Return(v) => touch(*v, b_end, &mut start, &mut end),
+                End::Stop { .. } => {}
+            }
+            pos += 1;
+        }
+
+        // Helper: does `v`'s interval cross any real call strictly (`start < c < end`)?
+        let crosses_call = |i: usize| -> bool {
+            let (s, e) = (start[i], end[i]);
+            if s >= e || call_positions.is_empty() {
+                return false;
+            }
+            // Binary search first call > s.
+            let idx = call_positions.partition_point(|&c| c <= s);
+            idx < call_positions.len() && call_positions[idx] < e
+        };
+
+        // O(1)-per-slot linear-scan allocation for GPRs (`Int`/`Bool`), XMMs (`F64`),
+        // spilled `Word` slots, and coalesced `Owned` slots. Because values are visited in
+        // non-decreasing `start` order, tracking `(last_start, max_end, last_val)` per
+        // register/slot is exact and stays fast even on functions with thousands of values.
+        let mut gpr_assigned: Vec<Option<Reg>> = vec![None; n_vals];
+        let mut xmm_assigned: Vec<Option<Xmm>> = vec![None; n_vals];
+        let mut word_slot_of: Vec<Option<u32>> = vec![None; n_vals];
+        let mut owned_slot_of: Vec<Option<u32>> = vec![None; n_vals];
+
+        let mut used_rbx = false;
+        let mut used_caller_gprs: Vec<Reg> = Vec::new();
+        let mut used_caller_xmms: Vec<Xmm> = Vec::new();
+
+        // GPR linear scan (pool: caller-saved R8..R11 + callee-saved RBX).
+        {
+            let mut order: Vec<usize> = (0..n_vals)
+                .filter(|&i| {
+                    start[i] != u32::MAX && matches!(f.kinds[i], Kind::Int(_) | Kind::Bool)
+                })
+                .collect();
+            order.sort_by_key(|&i| (start[i], end[i], i));
+            let pool: [Reg; 5] = [R8, R9, R10, R11, RBX];
+            // `(last_start, max_end)` per register; `(u32::MAX, 0)` means unused.
+            let mut state: [(u32, u32); 5] = [(u32::MAX, 0); 5];
+            let free = |st: (u32, u32), s: u32| -> bool { st.0 != s && st.1 <= s };
+            for i in order {
+                let (s, e) = (start[i], end[i]);
+                let xcall = crosses_call(i);
+                let allowed: &[usize] = if xcall { &[4] } else { &[0, 1, 2, 3, 4] };
+                let mut picked: Option<usize> = None;
+                for &h in &hints[i] {
+                    if let Some(r) = gpr_assigned[h.0 as usize]
+                        && let Some(&pi) = allowed.iter().find(|&&pi| pool[pi] == r)
+                        && free(state[pi], s)
+                    {
+                        picked = Some(pi);
+                        break;
+                    }
+                }
+                if picked.is_none() {
+                    picked = allowed.iter().copied().find(|&pi| free(state[pi], s));
+                }
+                if let Some(pi) = picked {
+                    let r = pool[pi];
+                    gpr_assigned[i] = Some(r);
+                    state[pi] = (s, state[pi].1.max(e));
+                    if r == RBX {
+                        used_rbx = true;
+                    } else if !used_caller_gprs.contains(&r) {
+                        used_caller_gprs.push(r);
+                    }
+                }
+            }
+        }
+
+        // XMM linear scan (pool: caller-saved XMM2..XMM9, only for non-call-crossing F64s).
+        {
+            let mut f_order: Vec<usize> = (0..n_vals)
+                .filter(|&i| start[i] != u32::MAX && f.kinds[i] == Kind::F64 && !crosses_call(i))
+                .collect();
+            f_order.sort_by_key(|&i| (start[i], end[i], i));
+            let mut state: [(u32, u32); 8] = [(u32::MAX, 0); 8];
+            let free = |st: (u32, u32), s: u32| -> bool { st.0 != s && st.1 <= s };
+            for i in f_order {
+                let (s, e) = (start[i], end[i]);
+                let mut picked: Option<usize> = None;
+                for &h in &hints[i] {
+                    if let Some(x) = xmm_assigned[h.0 as usize]
+                        && let Some(pi) = CALLER_XMMS.iter().position(|&cx| cx == x)
+                        && free(state[pi], s)
+                    {
+                        picked = Some(pi);
+                        break;
+                    }
+                }
+                if picked.is_none() {
+                    picked = (0..CALLER_XMMS.len()).find(|&pi| free(state[pi], s));
+                }
+                if let Some(pi) = picked {
+                    let x = CALLER_XMMS[pi];
+                    xmm_assigned[i] = Some(x);
+                    state[pi] = (s, state[pi].1.max(e));
+                    if !used_caller_xmms.contains(&x) {
+                        used_caller_xmms.push(x);
+                    }
+                }
+            }
+        }
+
+        // Spilled `Word` slot reuse (keeps frame sizes tiny for functions with thousands of values).
+        {
+            let mut w_order: Vec<usize> = (0..n_vals)
+                .filter(|&i| {
+                    start[i] != u32::MAX
+                        && matches!(f.kinds[i], Kind::Int(_) | Kind::Bool | Kind::F64)
+                        && gpr_assigned[i].is_none()
+                        && xmm_assigned[i].is_none()
+                })
+                .collect();
+            w_order.sort_by_key(|&i| (start[i], end[i], i));
+            let mut w_state: Vec<(u32, u32)> = Vec::new();
+            let free = |st: (u32, u32), s: u32| -> bool { st.0 != s && st.1 <= s };
+            for i in w_order {
+                let (s, e) = (start[i], end[i]);
+                let mut picked: Option<usize> = None;
+                for &h in &hints[i] {
+                    if let Some(sl) = word_slot_of[h.0 as usize]
+                        && free(w_state[sl as usize], s)
+                    {
+                        picked = Some(sl as usize);
+                        break;
+                    }
+                }
+                if picked.is_none() {
+                    picked = w_state.iter().position(|&st| free(st, s));
+                }
+                let slot = match picked {
+                    Some(sl) => sl,
+                    None => {
+                        w_state.push((u32::MAX, 0));
+                        w_state.len() - 1
+                    }
+                };
+                word_slot_of[i] = Some(slot as u32);
+                w_state[slot] = (s, w_state[slot].1.max(e));
+            }
+        }
+
+        // Owned-slot coalescing for in-place loops and sequential owned temporaries.
+        {
+            let mut o_order: Vec<usize> = (0..n_vals)
+                .filter(|&i| start[i] != u32::MAX && f.kinds[i] == Kind::Value && !is_borrowed[i])
+                .collect();
+            o_order.sort_by_key(|&i| (start[i], end[i], i));
+            // Per owned slot: `(last_start, max_end, last_val_at_max_end)`.
+            let mut o_state: Vec<(u32, u32, Option<u32>)> = Vec::new();
+            let owned_free = |st: (u32, u32, Option<u32>), v: u32, s: u32| -> bool {
+                if st.0 == s || st.1 > s {
+                    return false;
+                }
+                if st.1 < s {
+                    return true;
+                }
+                // `st.1 == s`: allowed ONLY for an explicit in-place container handoff.
+                st.2.is_some_and(|u| in_place_pairs.contains(&(u, v)))
+            };
+            for i in o_order {
+                let (s, e) = (start[i], end[i]);
+                let v = i as u32;
+                let mut picked: Option<usize> = None;
+                for &h in &hints[i] {
+                    if let Some(sl) = owned_slot_of[h.0 as usize]
+                        && owned_free(o_state[sl as usize], v, s)
+                    {
+                        picked = Some(sl as usize);
+                        break;
+                    }
+                }
+                if picked.is_none() {
+                    picked = o_state.iter().position(|&st| owned_free(st, v, s));
+                }
+                let slot = match picked {
+                    Some(sl) => sl,
+                    None => {
+                        o_state.push((u32::MAX, 0, None));
+                        o_state.len() - 1
+                    }
+                };
+                owned_slot_of[i] = Some(slot as u32);
+                let prev = o_state[slot];
+                let (new_end, new_last) = if e > prev.1 {
+                    (e, Some(v))
+                } else if e == prev.1 {
+                    (e, None)
+                } else {
+                    (prev.1, prev.2)
+                };
+                o_state[slot] = (s, new_end, new_last);
+            }
+        }
+
+        // Assign final slot indices for everything not placed in a register or coalesced slot.
+        let mut owned_idx = owned_slot_of
+            .iter()
+            .filter_map(|&s| s)
+            .max()
+            .map_or(0, |m| m + 1);
         let mut borrowed_idx = 0u32;
-        let mut word_idx = 0u32;
-        let mut raw_locs = Vec::with_capacity(f.kinds.len());
+        let mut word_idx = word_slot_of
+            .iter()
+            .filter_map(|&s| s)
+            .max()
+            .map_or(0, |m| m + 1);
+        let mut raw_locs = Vec::with_capacity(n_vals);
         for (i, &k) in f.kinds.iter().enumerate() {
             match k {
                 Kind::Unit => raw_locs.push((0u8, 0u32)),
-                Kind::Int(_) | Kind::Bool | Kind::F64 => {
-                    raw_locs.push((1, word_idx));
-                    word_idx += 1;
+                Kind::Int(_) | Kind::Bool => {
+                    if let Some(r) = gpr_assigned[i] {
+                        raw_locs.push((4, r.0 as u32));
+                    } else if let Some(sl) = word_slot_of[i] {
+                        raw_locs.push((1, sl));
+                    } else {
+                        raw_locs.push((1, word_idx));
+                        word_idx += 1;
+                    }
+                }
+                Kind::F64 => {
+                    if let Some(x) = xmm_assigned[i] {
+                        raw_locs.push((5, x.0 as u32));
+                    } else if let Some(sl) = word_slot_of[i] {
+                        raw_locs.push((1, sl));
+                    } else {
+                        raw_locs.push((1, word_idx));
+                        word_idx += 1;
+                    }
                 }
                 Kind::Value => {
                     if is_borrowed[i] {
                         raw_locs.push((3, borrowed_idx));
                         borrowed_idx += 1;
+                    } else if let Some(sl) = owned_slot_of[i] {
+                        raw_locs.push((2, sl));
                     } else {
                         raw_locs.push((2, owned_idx));
                         owned_idx += 1;
@@ -330,8 +703,18 @@ impl Frame {
         } else {
             None
         };
+        let rbx_save_idx = if used_rbx {
+            let idx = word_idx;
+            word_idx += 1;
+            Some(idx)
+        } else {
+            None
+        };
         let cycle_word_idx = word_idx;
         word_idx += 1;
+        let save_area_idx = word_idx;
+        let save_words = (used_caller_gprs.len() + used_caller_xmms.len()) as u32;
+        word_idx += save_words;
 
         let total_bytes = align16(word_base + word_idx * 8);
         if total_bytes > MAX_FRAME_BYTES {
@@ -344,7 +727,9 @@ impl Frame {
                 0 => ValLoc::Unit,
                 1 => ValLoc::Word((word_base + idx * 8) as i32),
                 2 => ValLoc::Owned((owned_base + idx * VALUE_SIZE) as i32),
-                _ => ValLoc::Borrowed((borrowed_base + idx * VALUE_SIZE) as i32),
+                3 => ValLoc::Borrowed((borrowed_base + idx * VALUE_SIZE) as i32),
+                4 => ValLoc::Reg(Reg(idx as u8)),
+                _ => ValLoc::Xmm(Xmm(idx as u8)),
             });
         }
 
@@ -354,6 +739,10 @@ impl Frame {
             total_owned,
             arg_area_base,
             result_ptr_off: result_ptr_idx.map(|i| (word_base + i * 8) as i32),
+            rbx_save_off: rbx_save_idx.map(|i| (word_base + i * 8) as i32),
+            save_area_off: (word_base + save_area_idx * 8) as i32,
+            used_caller_gprs,
+            used_caller_xmms,
             cycle_word_off: (word_base + cycle_word_idx * 8) as i32,
             cycle_borrow_off: (borrowed_base + cycle_borrow_idx * VALUE_SIZE) as i32,
             cycle_owned_off: (owned_base + cycle_owned_idx * VALUE_SIZE) as i32,
@@ -374,13 +763,6 @@ impl Frame {
         match self.loc(v) {
             ValLoc::Owned(off) | ValLoc::Borrowed(off) => off,
             other => panic!("expected owned/borrowed slot for {v:?}, got {other:?}"),
-        }
-    }
-
-    fn word_off(&self, v: Val) -> i32 {
-        match self.loc(v) {
-            ValLoc::Word(off) => off,
-            other => panic!("expected word slot for {v:?}, got {other:?}"),
         }
     }
 
@@ -1075,8 +1457,11 @@ pub(super) fn generate(
                 block_labels: Vec::new(),
                 epilogue: Label(0),
                 stop_epilogue: Label(0),
+                overflow: None,
                 colds: Vec::new(),
                 around: Vec::new(),
+                consts: Vec::new(),
+                use_counts: Vec::new(),
             };
             fg.emit(proved_lbl);
 
@@ -1152,8 +1537,29 @@ struct FnGen<'a, 'f> {
     block_labels: Vec<Label>,
     epilogue: Label,
     stop_epilogue: Label,
+    overflow: Option<Label>,
     colds: Vec<Cold>,
     around: Vec<crate::span::Span>,
+    consts: Vec<Option<Const>>,
+    use_counts: Vec<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GprLoc {
+    Reg(Reg),
+    Word(i32),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XmmLoc {
+    Xmm(Xmm),
+    Word(i32),
+}
+
+#[derive(Clone, Copy)]
+enum FusedCond {
+    Compare(Kind, Rel, Val, Val),
+    Not(Val),
 }
 
 impl<'a, 'f> FnGen<'a, 'f> {
@@ -1187,6 +1593,42 @@ impl<'a, 'f> FnGen<'a, 'f> {
         self.block_labels = (0..self.func.blocks.len())
             .map(|_| self.a.label())
             .collect();
+        self.consts = vec![None; self.func.kinds.len()];
+        self.use_counts = vec![0; self.func.kinds.len()];
+        for b in &self.func.blocks {
+            for inst in &b.insts {
+                if let Op::Const(c) = inst.op
+                    && let Some(d) = inst.dst
+                {
+                    self.consts[d.0 as usize] = Some(c);
+                }
+                inst.op.each_operand(|v, _| {
+                    self.use_counts[v.0 as usize] = self.use_counts[v.0 as usize].saturating_add(1);
+                });
+            }
+            let count_target = |t: &Target, counts: &mut [u32]| {
+                for &a in &t.args {
+                    counts[a.0 as usize] = counts[a.0 as usize].saturating_add(1);
+                }
+            };
+            match &b.end {
+                End::Entry { checked, proved } => {
+                    count_target(checked, &mut self.use_counts);
+                    count_target(proved, &mut self.use_counts);
+                }
+                End::Jump(t) => count_target(t, &mut self.use_counts),
+                End::Branch { cond, then, els } => {
+                    self.use_counts[cond.0 as usize] =
+                        self.use_counts[cond.0 as usize].saturating_add(1);
+                    count_target(then, &mut self.use_counts);
+                    count_target(els, &mut self.use_counts);
+                }
+                End::Return(v) => {
+                    self.use_counts[v.0 as usize] = self.use_counts[v.0 as usize].saturating_add(1);
+                }
+                End::Stop { .. } => {}
+            }
+        }
 
         // Prologue for normal entry.
         self.emit_prologue();
@@ -1228,6 +1670,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     resume,
                 } => {
                     self.a.bind(label);
+                    self.emit_save_caller_regs();
                     self.a.mov_rr(RDI, CX);
                     self.a.mov_imm(RSI, site);
                     self.a.mov_imm(RAX, typed_rt::steps_address());
@@ -1235,6 +1678,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     self.a.mov_rm(STEPS, CX, cx_off(STEPS_LEFT));
                     self.a.test_rr(RAX, RAX);
                     self.a.jcc(Cond::Ne, self.stop_epilogue);
+                    self.emit_restore_caller_regs();
                     self.a.sub_ri(STEPS, 1);
                     self.a.jmp(resume);
                 }
@@ -1257,6 +1701,13 @@ impl<'a, 'f> FnGen<'a, 'f> {
             }
         }
 
+        if let Some(ov) = self.overflow {
+            self.a.bind(ov);
+            self.a.mov_imm(RAX, typed_rt::count_overflow_address());
+            self.a.call_r(RAX);
+            self.a.ud2();
+        }
+
         // Stop epilogue: set stop flag, drop all owned slots, restore rsp/rbp, return.
         self.a.bind(self.stop_epilogue);
         self.a.mov_imm(STOP, 1);
@@ -1268,27 +1719,144 @@ impl<'a, 'f> FnGen<'a, 'f> {
             self.a.call_r(RAX);
         }
 
-        // Normal epilogue.
+        // Normal epilogue (stop epilogue also falls through here to restore callee-saved `rbx`).
         self.a.bind(self.epilogue);
+        if let Some(off) = self.frame.rbx_save_off {
+            self.a.mov_rm(RBX, RSP, off);
+        }
         self.a.mov_rr(RSP, RBP);
         self.a.pop(RBP);
         self.a.ret();
     }
 
-    /// Emits function prologue: saves `rbp`, allocates 16-byte aligned frame, saves owned
-    /// result pointer, stores incoming parameters into frame slots, and initializes every
-    /// remaining owned slot (and `arg_area`) to `Unit` (`0`).
+    fn load_int(&mut self, dst: Reg, v: Val) {
+        match self.frame.loc(v) {
+            ValLoc::Reg(r) => self.a.mov_rr(dst, r),
+            ValLoc::Word(off) => self.a.mov_rm(dst, RSP, off),
+            other => panic!("expected int/bool location for {v:?}, got {other:?}"),
+        }
+    }
+
+    fn read_int(&mut self, v: Val, scratch: Reg) -> Reg {
+        match self.frame.loc(v) {
+            ValLoc::Reg(r) => r,
+            ValLoc::Word(off) => {
+                self.a.mov_rm(scratch, RSP, off);
+                scratch
+            }
+            other => panic!("expected int/bool location for {v:?}, got {other:?}"),
+        }
+    }
+
+    fn store_int(&mut self, v: Val, src: Reg) {
+        match self.frame.loc(v) {
+            ValLoc::Reg(r) => self.a.mov_rr(r, src),
+            ValLoc::Word(off) => self.a.mov_mr(RSP, off, src),
+            other => panic!("expected int/bool location for {v:?}, got {other:?}"),
+        }
+    }
+
+    fn load_f64(&mut self, dst: Xmm, v: Val) {
+        match self.frame.loc(v) {
+            ValLoc::Xmm(x) => self.a.movsd_xx(dst, x),
+            ValLoc::Word(off) => self.a.movsd_xm(dst, RSP, off),
+            other => panic!("expected f64 location for {v:?}, got {other:?}"),
+        }
+    }
+
+    fn read_f64(&mut self, v: Val, scratch: Xmm) -> Xmm {
+        match self.frame.loc(v) {
+            ValLoc::Xmm(x) => x,
+            ValLoc::Word(off) => {
+                self.a.movsd_xm(scratch, RSP, off);
+                scratch
+            }
+            other => panic!("expected f64 location for {v:?}, got {other:?}"),
+        }
+    }
+
+    fn store_f64(&mut self, v: Val, src: Xmm) {
+        match self.frame.loc(v) {
+            ValLoc::Xmm(x) => self.a.movsd_xx(x, src),
+            ValLoc::Word(off) => self.a.movsd_mx(RSP, off, src),
+            other => panic!("expected f64 location for {v:?}, got {other:?}"),
+        }
+    }
+
+    fn load_word_bits(&mut self, dst: Reg, v: Val) {
+        match self.frame.loc(v) {
+            ValLoc::Reg(r) => self.a.mov_rr(dst, r),
+            ValLoc::Xmm(x) => self.a.movq_rx(dst, x),
+            ValLoc::Word(off) => self.a.mov_rm(dst, RSP, off),
+            other => panic!("expected word location for {v:?}, got {other:?}"),
+        }
+    }
+
+    fn store_word_bits(&mut self, v: Val, src: Reg) {
+        match self.frame.loc(v) {
+            ValLoc::Reg(r) => self.a.mov_rr(r, src),
+            ValLoc::Xmm(x) => self.a.movq_xr(x, src),
+            ValLoc::Word(off) => self.a.mov_mr(RSP, off, src),
+            other => panic!("expected word location for {v:?}, got {other:?}"),
+        }
+    }
+
+    fn const_int_i32(&self, v: Val, signed: bool) -> Option<i32> {
+        let Some(Const::Int(c)) = self.consts.get(v.0 as usize).copied().flatten() else {
+            return None;
+        };
+        if signed {
+            i32::try_from(c).ok()
+        } else if (0..=i32::MAX as i64).contains(&c) {
+            Some(c as i32)
+        } else {
+            None
+        }
+    }
+
+    fn emit_save_caller_regs(&mut self) {
+        let mut off = self.frame.save_area_off;
+        for &r in &self.frame.used_caller_gprs {
+            self.a.mov_mr(RSP, off, r);
+            off += 8;
+        }
+        for &x in &self.frame.used_caller_xmms {
+            self.a.movsd_mx(RSP, off, x);
+            off += 8;
+        }
+    }
+
+    fn emit_restore_caller_regs(&mut self) {
+        let mut off = self.frame.save_area_off;
+        for &r in &self.frame.used_caller_gprs {
+            self.a.mov_rm(r, RSP, off);
+            off += 8;
+        }
+        for &x in &self.frame.used_caller_xmms {
+            self.a.movsd_xm(x, RSP, off);
+            off += 8;
+        }
+    }
+
+    /// Emits function prologue: saves `rbp`, allocates 16-byte aligned frame, saves `rbx`
+    /// and owned result pointer, moves incoming parameters into their allocated registers
+    /// or slots, and initializes every remaining owned slot to `Unit` (`0`).
     fn emit_prologue(&mut self) {
         self.a.push(RBP);
         self.a.mov_rr(RBP, RSP);
         if self.frame.size > 0 {
             self.a.sub_ri(RSP, self.frame.size as i32);
         }
+        if let Some(off) = self.frame.rbx_save_off {
+            self.a.mov_mr(RSP, off, RBX);
+        }
         if let Some(off) = self.frame.result_ptr_off {
             self.a.mov_mr(RSP, off, RAX);
         }
-        // Store incoming params into their frame slots FIRST while `INT_ARGS` & `F64_ARGS` are live.
+        // Step 1: copy all `Kind::Value` params FIRST (reads `INT_ARGS`, clobbers only `RAX`).
         let mut written_owned = HashSet::new();
+        let mut gpr_moves: Vec<(GprLoc, GprLoc)> = Vec::new();
+        let mut xmm_moves: Vec<(XmmLoc, XmmLoc)> = Vec::new();
         let mut xi = 0usize;
         let mut fi = 0usize;
         for (i, &v) in self.func.params.iter().enumerate() {
@@ -1296,35 +1864,48 @@ impl<'a, 'f> FnGen<'a, 'f> {
             match k {
                 Kind::Unit => {}
                 Kind::Int(_) | Kind::Bool => {
-                    let r = INT_ARGS[xi];
+                    let src = GprLoc::Reg(INT_ARGS[xi]);
                     xi += 1;
-                    self.a.mov_mr(RSP, self.frame.word_off(v), r);
+                    let dst = match self.frame.loc(v) {
+                        ValLoc::Reg(r) => GprLoc::Reg(r),
+                        ValLoc::Word(off) => GprLoc::Word(off),
+                        other => panic!("unexpected int param loc {other:?}"),
+                    };
+                    if src != dst {
+                        gpr_moves.push((src, dst));
+                    }
                 }
                 Kind::F64 => {
-                    let x = F64_ARGS[fi];
+                    let src = XmmLoc::Xmm(F64_ARGS[fi]);
                     fi += 1;
-                    self.a.movsd_mx(RSP, self.frame.word_off(v), x);
+                    let dst = match self.frame.loc(v) {
+                        ValLoc::Xmm(x) => XmmLoc::Xmm(x),
+                        ValLoc::Word(off) => XmmLoc::Word(off),
+                        other => panic!("unexpected f64 param loc {other:?}"),
+                    };
+                    if src != dst {
+                        xmm_moves.push((src, dst));
+                    }
                 }
                 Kind::Value => {
                     let ptr_reg = INT_ARGS[xi];
                     xi += 1;
                     let dst_off = self.frame.slot_off(v);
-                    // Copy 16 bytes from caller's slot (`ptr_reg`) to our slot (`[rsp + dst_off]`).
-                    // `rax` is free (already saved `result_ptr_off`).
                     self.a.mov_rm(RAX, ptr_reg, TAG_OFF);
                     self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
                     self.a.mov_rm(RAX, ptr_reg, PAYLOAD_OFF);
                     self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
                     if !self.func.borrows.has(i) {
-                        // Owned parameter: caller gave it up, leave `Unit` in caller's slot.
                         self.a.mov_mi(ptr_reg, TAG_OFF, 0);
                         written_owned.insert(dst_off);
                     }
                 }
             }
         }
-        // Now all caller-saved regs (`rax, rdi, rsi, rdx, rcx`) are completely free.
-        // Zero all owned slots (and `arg_area`) that were not already populated by owned params.
+        // Step 2: parallel-move incoming `INT_ARGS` / `F64_ARGS` into param regs/slots.
+        self.emit_parallel_gpr_moves(gpr_moves);
+        self.emit_parallel_xmm_moves(xmm_moves);
+        // Step 3: zero all remaining owned slots (uses only scratch `RDI`, `RCX`).
         if self.frame.total_owned <= 12 {
             for i in 0..self.frame.total_owned {
                 let off = (self.frame.owned_base + i * VALUE_SIZE) as i32;
@@ -1365,7 +1946,32 @@ impl<'a, 'f> FnGen<'a, 'f> {
     }
 
     fn emit_block(&mut self, bi: usize, entry_override: Option<Target>) {
-        self.emit_block_body(bi);
+        let b = &self.func.blocks[bi];
+        // Check for compare/not + branch fusion when the condition is single-use and last.
+        let fused = if entry_override.is_none()
+            && let End::Branch { cond, .. } = &b.end
+            && self.use_counts[cond.0 as usize] == 1
+            && let Some(last) = b.insts.last()
+            && last.dst == Some(*cond)
+        {
+            match &last.op {
+                Op::Compare { kind, rel, a, b } => Some(FusedCond::Compare(*kind, *rel, *a, *b)),
+                Op::Not { a } => Some(FusedCond::Not(*a)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        let body_len = if fused.is_some() {
+            b.insts.len() - 1
+        } else {
+            b.insts.len()
+        };
+        self.around = self.func.calls_around(b.inlined);
+        for inst in &b.insts[..body_len] {
+            self.emit_inst(inst.dst, &inst.op, inst.span);
+        }
         if let Some(t) = entry_override {
             self.emit_jump(&t);
             return;
@@ -1376,22 +1982,40 @@ impl<'a, 'f> FnGen<'a, 'f> {
             End::Entry { checked, .. } => self.emit_jump(checked),
             End::Jump(t) => self.emit_jump(t),
             End::Branch { cond, then, els } => {
-                let els_lbl = self.a.label();
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(*cond));
-                self.a.test_rr(RAX, RAX);
-                self.a.jcc(Cond::E, els_lbl);
-                self.emit_jump(then);
-                self.a.bind(els_lbl);
-                self.emit_jump(els);
+                if !self.jump_needs_moves(els) {
+                    let els_lbl = self.block_labels[els.block.0 as usize];
+                    match fused {
+                        Some(fc) => self.emit_fused_branch_if_false(fc, els_lbl),
+                        None => {
+                            let rc = self.read_int(*cond, RAX);
+                            self.a.test_rr(rc, rc);
+                            self.a.jcc(Cond::E, els_lbl);
+                        }
+                    }
+                    self.emit_jump(then);
+                } else {
+                    let els_lbl = self.a.label();
+                    match fused {
+                        Some(fc) => self.emit_fused_branch_if_false(fc, els_lbl),
+                        None => {
+                            let rc = self.read_int(*cond, RAX);
+                            self.a.test_rr(rc, rc);
+                            self.a.jcc(Cond::E, els_lbl);
+                        }
+                    }
+                    self.emit_jump(then);
+                    self.a.bind(els_lbl);
+                    self.emit_jump(els);
+                }
             }
             End::Return(v) => {
                 match self.func.ret {
                     Kind::Unit => {}
                     Kind::Int(_) | Kind::Bool => {
-                        self.a.mov_rm(RAX, RSP, self.frame.word_off(*v));
+                        self.load_int(RAX, *v);
                     }
                     Kind::F64 => {
-                        self.a.movsd_xm(XMM0, RSP, self.frame.word_off(*v));
+                        self.load_f64(XMM0, *v);
                     }
                     Kind::Value => {
                         let dst_ptr_off = self.frame.result_ptr_off.unwrap();
@@ -1420,6 +2044,108 @@ impl<'a, 'f> FnGen<'a, 'f> {
         }
     }
 
+    fn emit_fused_branch_if_false(&mut self, fc: FusedCond, target: Label) {
+        match fc {
+            FusedCond::Not(a) => {
+                let ra = self.read_int(a, RAX);
+                self.a.test_rr(ra, ra);
+                self.a.jcc(Cond::Ne, target);
+            }
+            FusedCond::Compare(kind, rel, a, b) => match kind {
+                Kind::Unit => {
+                    if !matches!(rel, Rel::Eq) {
+                        self.a.jmp(target);
+                    }
+                }
+                Kind::Bool => {
+                    let ra = self.read_int(a, RAX);
+                    let rb = self.read_int(b, RDX);
+                    self.a.cmp_rr(ra, rb);
+                    let inv = match rel {
+                        Rel::Eq => Cond::Ne,
+                        Rel::Ne => Cond::E,
+                        _ => unreachable!(),
+                    };
+                    self.a.jcc(inv, target);
+                }
+                Kind::Int(ik) => {
+                    let ra = self.read_int(a, RAX);
+                    if let Some(imm) = self.const_int_i32(b, ik.signed()) {
+                        self.a.cmp_ri(ra, imm);
+                    } else {
+                        let rb = self.read_int(b, RDX);
+                        self.a.cmp_rr(ra, rb);
+                    }
+                    let inv = if ik.signed() {
+                        match rel {
+                            Rel::Eq => Cond::Ne,
+                            Rel::Ne => Cond::E,
+                            Rel::Lt => Cond::Ge,
+                            Rel::Le => Cond::G,
+                            Rel::Gt => Cond::Le,
+                            Rel::Ge => Cond::L,
+                        }
+                    } else {
+                        match rel {
+                            Rel::Eq => Cond::Ne,
+                            Rel::Ne => Cond::E,
+                            Rel::Lt => Cond::Ae,
+                            Rel::Le => Cond::A,
+                            Rel::Gt => Cond::Be,
+                            Rel::Ge => Cond::B,
+                        }
+                    };
+                    self.a.jcc(inv, target);
+                }
+                Kind::F64 => {
+                    let xa = self.read_f64(a, XMM0);
+                    let xb = self.read_f64(b, XMM1);
+                    match rel {
+                        Rel::Gt => {
+                            self.a.ucomisd(xa, xb);
+                            self.a.jcc(Cond::Be, target);
+                        }
+                        Rel::Ge => {
+                            self.a.ucomisd(xa, xb);
+                            self.a.jcc(Cond::B, target);
+                        }
+                        Rel::Lt => {
+                            self.a.ucomisd(xb, xa);
+                            self.a.jcc(Cond::Be, target);
+                        }
+                        Rel::Le => {
+                            self.a.ucomisd(xb, xa);
+                            self.a.jcc(Cond::B, target);
+                        }
+                        Rel::Eq => {
+                            self.a.ucomisd(xa, xb);
+                            self.a.jcc(Cond::P, target);
+                            self.a.jcc(Cond::Ne, target);
+                        }
+                        Rel::Ne => {
+                            let is_ne = self.a.label();
+                            self.a.ucomisd(xa, xb);
+                            self.a.jcc(Cond::P, is_ne);
+                            self.a.jcc(Cond::E, target);
+                            self.a.bind(is_ne);
+                        }
+                    }
+                }
+                Kind::Value => unreachable!("Compare on Value"),
+            },
+        }
+    }
+
+    fn jump_needs_moves(&self, t: &Target) -> bool {
+        let dst_params = &self.func.blocks[t.block.0 as usize].params;
+        for (&src, &dst) in t.args.iter().zip(dst_params) {
+            if self.frame.loc(src) != self.frame.loc(dst) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn emit_block_body(&mut self, bi: usize) {
         let b = &self.func.blocks[bi];
         self.around = self.func.calls_around(b.inlined);
@@ -1431,59 +2157,121 @@ impl<'a, 'f> FnGen<'a, 'f> {
     /// Parallel move of `target.args` to `target.block`'s parameters, handling cycles safely.
     fn emit_jump(&mut self, t: &Target) {
         let dst_params = &self.func.blocks[t.block.0 as usize].params;
-        // Partition moves by category (word, owned, borrowed); they live in disjoint frame regions.
-        let mut word_moves: Vec<(i32, i32)> = Vec::new();
+        let mut gpr_moves: Vec<(GprLoc, GprLoc)> = Vec::new();
+        let mut xmm_moves: Vec<(XmmLoc, XmmLoc)> = Vec::new();
         let mut owned_moves: Vec<(i32, i32)> = Vec::new();
         let mut borrow_moves: Vec<(i32, i32)> = Vec::new();
         for (&src, &dst) in t.args.iter().zip(dst_params) {
+            let k = self.func.kind(dst);
             match (self.frame.loc(src), self.frame.loc(dst)) {
                 (ValLoc::Unit, ValLoc::Unit) => {}
-                (ValLoc::Word(s), ValLoc::Word(d)) => {
-                    if s != d {
-                        word_moves.push((s, d));
+                (ValLoc::Reg(s), ValLoc::Reg(d)) if s != d => {
+                    gpr_moves.push((GprLoc::Reg(s), GprLoc::Reg(d)));
+                }
+                (ValLoc::Reg(s), ValLoc::Word(d)) => {
+                    gpr_moves.push((GprLoc::Reg(s), GprLoc::Word(d)));
+                }
+                (ValLoc::Word(s), ValLoc::Reg(d)) => {
+                    gpr_moves.push((GprLoc::Word(s), GprLoc::Reg(d)));
+                }
+                (ValLoc::Xmm(s), ValLoc::Xmm(d)) if s != d => {
+                    xmm_moves.push((XmmLoc::Xmm(s), XmmLoc::Xmm(d)));
+                }
+                (ValLoc::Xmm(s), ValLoc::Word(d)) => {
+                    xmm_moves.push((XmmLoc::Xmm(s), XmmLoc::Word(d)));
+                }
+                (ValLoc::Word(s), ValLoc::Xmm(d)) => {
+                    xmm_moves.push((XmmLoc::Word(s), XmmLoc::Xmm(d)));
+                }
+                (ValLoc::Word(s), ValLoc::Word(d)) if s != d => {
+                    if k == Kind::F64 {
+                        xmm_moves.push((XmmLoc::Word(s), XmmLoc::Word(d)));
+                    } else {
+                        gpr_moves.push((GprLoc::Word(s), GprLoc::Word(d)));
                     }
                 }
-                (ValLoc::Owned(s), ValLoc::Owned(d)) => {
-                    if s != d {
-                        owned_moves.push((s, d));
-                    }
+                (ValLoc::Owned(s), ValLoc::Owned(d)) if s != d => {
+                    owned_moves.push((s, d));
                 }
                 (ValLoc::Borrowed(s), ValLoc::Borrowed(d))
-                | (ValLoc::Owned(s), ValLoc::Borrowed(d)) => {
-                    if s != d {
-                        borrow_moves.push((s, d));
-                    }
+                | (ValLoc::Owned(s), ValLoc::Borrowed(d))
+                    if s != d =>
+                {
+                    borrow_moves.push((s, d));
                 }
+                (a, b) if a == b => {}
                 (a, b) => panic!("incompatible jump move {a:?} -> {b:?}"),
             }
         }
-        self.emit_parallel_word_moves(word_moves);
+        self.emit_parallel_gpr_moves(gpr_moves);
+        self.emit_parallel_xmm_moves(xmm_moves);
         self.emit_parallel_slot_moves(owned_moves, true, self.frame.cycle_owned_off);
         self.emit_parallel_slot_moves(borrow_moves, false, self.frame.cycle_borrow_off);
         self.a.jmp(self.block_labels[t.block.0 as usize]);
     }
 
-    fn emit_parallel_word_moves(&mut self, mut moves: Vec<(i32, i32)>) {
-        let scratch = self.frame.cycle_word_off;
+    fn emit_gpr_move(&mut self, src: GprLoc, dst: GprLoc) {
+        match (src, dst) {
+            (GprLoc::Reg(s), GprLoc::Reg(d)) => self.a.mov_rr(d, s),
+            (GprLoc::Reg(s), GprLoc::Word(d)) => self.a.mov_mr(RSP, d, s),
+            (GprLoc::Word(s), GprLoc::Reg(d)) => self.a.mov_rm(d, RSP, s),
+            (GprLoc::Word(s), GprLoc::Word(d)) => {
+                self.a.mov_rm(RAX, RSP, s);
+                self.a.mov_mr(RSP, d, RAX);
+            }
+        }
+    }
+
+    fn emit_parallel_gpr_moves(&mut self, mut moves: Vec<(GprLoc, GprLoc)>) {
+        let scratch = GprLoc::Word(self.frame.cycle_word_off);
         while !moves.is_empty() {
             if let Some(pos) = moves
                 .iter()
                 .position(|&(_, d)| !moves.iter().any(|&(s, _)| s == d))
             {
                 let (s, d) = moves.swap_remove(pos);
-                self.a.mov_rm(RAX, RSP, s);
-                self.a.mov_mr(RSP, d, RAX);
+                self.emit_gpr_move(s, d);
             } else {
-                // Break cycle using `scratch`.
-                let (s, d) = moves[0];
-                self.a.mov_rm(RAX, RSP, d);
-                self.a.mov_mr(RSP, scratch, RAX);
+                let (_, d) = moves[0];
+                self.emit_gpr_move(d, scratch);
                 for m in &mut moves {
                     if m.0 == d {
                         m.0 = scratch;
                     }
                 }
-                let _ = s;
+            }
+        }
+    }
+
+    fn emit_xmm_move(&mut self, src: XmmLoc, dst: XmmLoc) {
+        match (src, dst) {
+            (XmmLoc::Xmm(s), XmmLoc::Xmm(d)) => self.a.movsd_xx(d, s),
+            (XmmLoc::Xmm(s), XmmLoc::Word(d)) => self.a.movsd_mx(RSP, d, s),
+            (XmmLoc::Word(s), XmmLoc::Xmm(d)) => self.a.movsd_xm(d, RSP, s),
+            (XmmLoc::Word(s), XmmLoc::Word(d)) => {
+                self.a.mov_rm(RAX, RSP, s);
+                self.a.mov_mr(RSP, d, RAX);
+            }
+        }
+    }
+
+    fn emit_parallel_xmm_moves(&mut self, mut moves: Vec<(XmmLoc, XmmLoc)>) {
+        let scratch = XmmLoc::Word(self.frame.cycle_word_off);
+        while !moves.is_empty() {
+            if let Some(pos) = moves
+                .iter()
+                .position(|&(_, d)| !moves.iter().any(|&(s, _)| s == d))
+            {
+                let (s, d) = moves.swap_remove(pos);
+                self.emit_xmm_move(s, d);
+            } else {
+                let (_, d) = moves[0];
+                self.emit_xmm_move(d, scratch);
+                for m in &mut moves {
+                    if m.0 == d {
+                        m.0 = scratch;
+                    }
+                }
             }
         }
     }
@@ -1514,6 +2302,9 @@ impl<'a, 'f> FnGen<'a, 'f> {
     }
 
     fn copy_slot(&mut self, src_off: i32, dst_off: i32, clear_src: bool) {
+        if src_off == dst_off {
+            return;
+        }
         self.a.mov_rm(RAX, RSP, src_off + TAG_OFF);
         self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
         self.a.mov_rm(RAX, RSP, src_off + PAYLOAD_OFF);
@@ -1524,14 +2315,14 @@ impl<'a, 'f> FnGen<'a, 'f> {
     }
 
     /// Boxes `v` (any kind) into `[rsp + dst_off]`; if `v` is `Kind::Value`, moves it when
-    /// `take_owned` is true or copies it (via `rt_dup`) when `take_owned` is false.
+    /// `take_owned` is true or copies it (via inline/runtime dup) when `take_owned` is false.
     fn put_boxed(&mut self, v: Val, dst_off: i32, take_owned: bool) {
         match self.func.kinds[v.0 as usize] {
             Kind::Unit => {
                 self.a.mov_mi(RSP, dst_off + TAG_OFF, 0);
             }
             Kind::Bool => {
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(v));
+                self.load_int(RAX, v);
                 self.a.shl_imm(RAX, BOOL_SHIFT);
                 self.a.add_ri(RAX, layout::TAG_BOOL as i32);
                 self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
@@ -1539,13 +2330,13 @@ impl<'a, 'f> FnGen<'a, 'f> {
             Kind::Int(_) => {
                 self.a
                     .mov_mi(RSP, dst_off + TAG_OFF, layout::TAG_INT as i32);
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(v));
+                self.load_int(RAX, v);
                 self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
             }
             Kind::F64 => {
                 self.a
                     .mov_mi(RSP, dst_off + TAG_OFF, layout::TAG_F64 as i32);
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(v));
+                self.load_word_bits(RAX, v);
                 self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
             }
             Kind::Value => {
@@ -1559,18 +2350,105 @@ impl<'a, 'f> FnGen<'a, 'f> {
         }
     }
 
-    /// Duplicates `Value` from `[rsp + src_off]` into `[rsp + dst_off]` (inline for plain
-    /// values, `rt_dup` for heap values).
+    fn overflow_label(&mut self) -> Label {
+        match self.overflow {
+            Some(l) => l,
+            None => {
+                let l = self.a.label();
+                self.overflow = Some(l);
+                l
+            }
+        }
+    }
+
+    /// Inline atomic refcount increment for a `Value` whose tag word is in `RDX` and
+    /// payload word is in `RSI`. Preserves `RDX` and `RSI`; clobbers `RAX` and `RCX`.
+    /// Branches to `slow` untouched for `Map`, `Func`, `Handle`, and `Bytes`.
+    fn emit_count_up(&mut self, slow: Label) {
+        let done = self.a.label();
+        let add = self.a.label();
+        let check_list = self.a.label();
+        self.a.movzx8_rr(RAX, RDX);
+        self.a.cmp_ri(RAX, PLAIN_TAG as i32);
+        self.a.jcc(Cond::Be, done);
+        self.a.cmp_ri(RAX, layout::TAG_VARIANT as i32);
+        self.a.jcc(Cond::B, add);
+        self.a.jcc(Cond::A, check_list);
+        // TAG_VARIANT: payload == 0 means no fields allocation.
+        self.a.test_rr(RSI, RSI);
+        self.a.jcc(Cond::E, done);
+        self.a.jmp(add);
+
+        self.a.bind(check_list);
+        self.a.cmp_ri(RAX, layout::TAG_LIST as i32);
+        self.a.jcc(Cond::Ne, slow);
+        self.a.movzx8_rm(RAX, RSI, LIST_KIND_OFF);
+        self.a.cmp_ri(RAX, layout::KIND_EMPTY as i32);
+        self.a.jcc(Cond::E, done);
+
+        self.a.bind(add);
+        self.a.mov_imm(RCX, 1);
+        self.a.lock_xadd_mr(RSI, 0, RCX);
+        self.a.test_rr(RCX, RCX);
+        let ov = self.overflow_label();
+        self.a.jcc(Cond::L, ov);
+        self.a.bind(done);
+    }
+
+    /// Inline atomic refcount decrement for `[rsp + slot_off]`. On inline success writes
+    /// `Unit` (`0`) to the slot. Branches to `slow` with the slot unchanged for count == 1,
+    /// `Map`, `Func`, `Handle`, and `Bytes`. Clobbers `RAX`, `RCX`, `RDI`.
+    fn emit_count_down(&mut self, slot_off: i32, slow: Label) {
+        let unit = self.a.label();
+        let sub = self.a.label();
+        let check_list = self.a.label();
+        let retry = self.a.label();
+        self.a.movzx8_rm(RAX, RSP, slot_off + TAG_OFF);
+        self.a.cmp_ri(RAX, PLAIN_TAG as i32);
+        self.a.jcc(Cond::Be, unit);
+        self.a.mov_rm(RDI, RSP, slot_off + PAYLOAD_OFF);
+        self.a.cmp_ri(RAX, layout::TAG_VARIANT as i32);
+        self.a.jcc(Cond::B, sub);
+        self.a.jcc(Cond::A, check_list);
+        // TAG_VARIANT: payload == 0 has no allocation.
+        self.a.test_rr(RDI, RDI);
+        self.a.jcc(Cond::E, unit);
+        self.a.jmp(sub);
+
+        self.a.bind(check_list);
+        self.a.cmp_ri(RAX, layout::TAG_LIST as i32);
+        self.a.jcc(Cond::Ne, slow);
+        self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
+        self.a.cmp_ri(RAX, layout::KIND_EMPTY as i32);
+        self.a.jcc(Cond::E, unit);
+
+        self.a.bind(sub);
+        self.a.mov_rm(RAX, RDI, 0);
+        self.a.bind(retry);
+        self.a.cmp_ri(RAX, 1);
+        self.a.jcc(Cond::E, slow);
+        self.a.lea(RCX, RAX, -1);
+        self.a.lock_cmpxchg_mr(RDI, 0, RCX);
+        self.a.jcc(Cond::Ne, retry);
+
+        self.a.bind(unit);
+        self.a.mov_mi(RSP, slot_off + TAG_OFF, 0);
+    }
+
+    /// Duplicates `Value` from `[rsp + src_off]` into `[rsp + dst_off]` (inline atomic
+    /// refcount for plain/text/record/variant/list, `rt_dup` for map/func/handle/bytes).
     fn emit_dup(&mut self, src_off: i32, dst_off: i32) {
         let slow = self.a.label();
         let done = self.a.label();
-        self.a.movzx8_rm(RAX, RSP, src_off + TAG_OFF);
-        self.a.cmp_ri(RAX, PLAIN_TAG as i32);
-        self.a.jcc(Cond::A, slow);
-        self.copy_slot(src_off, dst_off, false);
+        self.a.mov_rm(RDX, RSP, src_off + TAG_OFF);
+        self.a.mov_rm(RSI, RSP, src_off + PAYLOAD_OFF);
+        self.emit_count_up(slow);
+        self.a.mov_mr(RSP, dst_off + TAG_OFF, RDX);
+        self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RSI);
         self.a.jmp(done);
 
         self.a.bind(slow);
+        self.emit_save_caller_regs();
         self.a.mov_rr(RDI, CX);
         self.a.lea(RSI, RSP, src_off);
         self.a.lea(RDX, RSP, dst_off);
@@ -1578,27 +2456,28 @@ impl<'a, 'f> FnGen<'a, 'f> {
         self.a.call_r(RAX);
         self.a.test_rr(RAX, RAX);
         self.a.jcc(Cond::Ne, self.stop_epilogue);
+        self.emit_restore_caller_regs();
 
         self.a.bind(done);
     }
 
-    /// Drops `Value` at `[rsp + slot_off]` (inline for plain values, `rt_drop` for heap).
+    /// Drops `Value` at `[rsp + slot_off]` (inline atomic refcount while count > 1,
+    /// `rt_drop` for last reference or map/func/handle/bytes).
     fn emit_drop(&mut self, slot_off: i32) {
         let slow = self.a.label();
         let done = self.a.label();
-        self.a.movzx8_rm(RAX, RSP, slot_off + TAG_OFF);
-        self.a.cmp_ri(RAX, PLAIN_TAG as i32);
-        self.a.jcc(Cond::A, slow);
-        self.a.mov_mi(RSP, slot_off + TAG_OFF, 0);
+        self.emit_count_down(slot_off, slow);
         self.a.jmp(done);
 
         self.a.bind(slow);
+        self.emit_save_caller_regs();
         self.a.mov_rr(RDI, CX);
         self.a.lea(RSI, RSP, slot_off);
         self.a.mov_imm(RAX, typed_rt::drop_address());
         self.a.call_r(RAX);
         self.a.test_rr(RAX, RAX);
         self.a.jcc(Cond::Ne, self.stop_epilogue);
+        self.emit_restore_caller_regs();
 
         self.a.bind(done);
     }
@@ -1620,19 +2499,31 @@ impl<'a, 'f> FnGen<'a, 'f> {
         match op {
             Op::Const(c) => {
                 let d = dst.unwrap();
+                if self.use_counts[d.0 as usize] == 0 {
+                    return;
+                }
                 match *c {
                     Const::Unit => {}
-                    Const::Bool(b) => {
-                        self.a.mov_imm(RAX, b as u64);
-                        self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
-                    }
-                    Const::Int(n) => {
-                        self.a.mov_imm(RAX, n as u64);
-                        self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
-                    }
+                    Const::Bool(b) => match self.frame.loc(d) {
+                        ValLoc::Reg(r) => self.a.mov_imm(r, b as u64),
+                        ValLoc::Word(off) => self.a.mov_mi(RSP, off, b as i32),
+                        other => panic!("unexpected bool loc {other:?}"),
+                    },
+                    Const::Int(n) => match self.frame.loc(d) {
+                        ValLoc::Reg(r) => self.a.mov_imm(r, n as u64),
+                        ValLoc::Word(off) => {
+                            if let Ok(imm) = i32::try_from(n) {
+                                self.a.mov_mi(RSP, off, imm);
+                            } else {
+                                self.a.mov_imm(RAX, n as u64);
+                                self.a.mov_mr(RSP, off, RAX);
+                            }
+                        }
+                        other => panic!("unexpected int loc {other:?}"),
+                    },
                     Const::F64(x) => {
                         self.a.mov_imm(RAX, x.to_bits());
-                        self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                        self.store_word_bits(d, RAX);
                     }
                 }
             }
@@ -1652,16 +2543,16 @@ impl<'a, 'f> FnGen<'a, 'f> {
             } => self.emit_int_bit(dst.unwrap(), *kind, *op, *a, *b, *proved, span),
             Op::IntNot { kind, a } => {
                 let d = dst.unwrap();
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(*a));
+                self.load_int(RAX, *a);
                 self.a.not(RAX);
                 self.mask_int(*kind, RAX);
-                self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                self.store_int(d, RAX);
             }
             Op::IntNeg { kind, a, proved } => {
                 let d = dst.unwrap();
                 let check = self.audit || !*proved;
                 let flagged = stops::audit::flags(op);
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(*a));
+                self.load_int(RAX, *a);
                 if check {
                     self.a.mov_mr(CX, cx_off(OPERANDS), RAX);
                 }
@@ -1684,39 +2575,51 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     }
                     _ => unreachable!("IntNeg on unsigned kind"),
                 }
-                self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                self.store_int(d, RAX);
             }
             Op::F64Arith { op, a, b } => {
                 let d = dst.unwrap();
-                self.a.movsd_xm(XMM0, RSP, self.frame.word_off(*a));
-                self.a.movsd_xm(XMM1, RSP, self.frame.word_off(*b));
-                match *op {
-                    Arith::Add => self.a.addsd(XMM0, XMM1),
-                    Arith::Sub => self.a.subsd(XMM0, XMM1),
-                    Arith::Mul => self.a.mulsd(XMM0, XMM1),
-                    Arith::Div => self.a.divsd(XMM0, XMM1),
-                    Arith::Rem => {
-                        self.a.mov_imm(RAX, typed_rt::f64_rem_address());
-                        self.a.call_r(RAX);
+                if *op == Arith::Rem {
+                    self.load_f64(XMM0, *a);
+                    self.load_f64(XMM1, *b);
+                    self.a.mov_imm(RAX, typed_rt::f64_rem_address());
+                    self.a.call_r(RAX);
+                    self.store_f64(d, XMM0);
+                } else {
+                    let dst_xmm = match self.frame.loc(d) {
+                        ValLoc::Xmm(xd) if self.frame.loc(*b) != ValLoc::Xmm(xd) => Some(xd),
+                        _ => None,
+                    };
+                    let target = dst_xmm.unwrap_or(XMM0);
+                    self.load_f64(target, *a);
+                    let rb = self.read_f64(*b, XMM1);
+                    match *op {
+                        Arith::Add => self.a.addsd(target, rb),
+                        Arith::Sub => self.a.subsd(target, rb),
+                        Arith::Mul => self.a.mulsd(target, rb),
+                        Arith::Div => self.a.divsd(target, rb),
+                        Arith::Rem => unreachable!(),
+                    }
+                    if dst_xmm.is_none() {
+                        self.store_f64(d, target);
                     }
                 }
-                self.a.movsd_mx(RSP, self.frame.word_off(d), XMM0);
             }
             Op::F64Neg { a } => {
                 let d = dst.unwrap();
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(*a));
+                self.load_word_bits(RAX, *a);
                 self.a.mov_imm(RDX, 0x8000_0000_0000_0000);
                 self.a.xor_rr(RAX, RDX);
-                self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                self.store_word_bits(d, RAX);
             }
             Op::Compare { kind, rel, a, b } => {
                 self.emit_compare(dst.unwrap(), *kind, *rel, *a, *b);
             }
             Op::Not { a } => {
                 let d = dst.unwrap();
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(*a));
+                self.load_int(RAX, *a);
                 self.a.xor_ri(RAX, 1);
-                self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                self.store_int(d, RAX);
             }
             Op::Step => {
                 let site = self.site(span, SiteKind::Steps, 0);
@@ -1739,8 +2642,8 @@ impl<'a, 'f> FnGen<'a, 'f> {
             } => {
                 if !*proved || self.audit {
                     let flagged = stops::audit::flags(op);
-                    self.a.mov_rm(RAX, RSP, self.frame.word_off(*cond));
-                    self.a.test_rr(RAX, RAX);
+                    let rc = self.read_int(*cond, RAX);
+                    self.a.test_rr(rc, rc);
                     self.emit_stop_branch(Cond::E, span, SiteKind::Check(message.clone()), flagged);
                 }
             }
@@ -1815,11 +2718,11 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     Kind::Unit => {}
                     Kind::Bool => {
                         self.a.movzx8_rm(RAX, RSP, src_off + BOOL_OFF);
-                        self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                        self.store_int(d, RAX);
                     }
                     Kind::Int(_) | Kind::F64 => {
                         self.a.mov_rm(RAX, RSP, src_off + PAYLOAD_OFF);
-                        self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                        self.store_word_bits(d, RAX);
                     }
                     Kind::Value => unreachable!("Unbox to Value"),
                 }
@@ -1843,29 +2746,55 @@ impl<'a, 'f> FnGen<'a, 'f> {
             }
             Op::Index { list, index } => {
                 let d = dst.unwrap();
+                let list_off = self.frame.slot_off(*list);
+                let dst_off = self.frame.slot_off(d);
+                let slow = self.a.label();
+                let done = self.a.label();
+                // Fast path: `KIND_VALUES` list and unsigned `index < len`.
+                self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
+                self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
+                self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
+                self.a.jcc(Cond::Ne, slow);
+                self.load_int(RSI, *index);
+                self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                self.a.cmp_rr(RSI, RDX);
+                self.a.jcc(Cond::Ae, slow);
+                self.a.shl_imm(RSI, 4);
+                self.a.add_rr(RDI, RSI);
+                self.a.mov_rm(RDX, RDI, LIST_DATA_OFF + TAG_OFF);
+                self.a.mov_rm(RSI, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
+                self.emit_count_up(slow);
+                self.a.mov_mr(RSP, dst_off + TAG_OFF, RDX);
+                self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RSI);
+                self.a.jmp(done);
+
+                self.a.bind(slow);
                 let site = self.site(span, SiteKind::Index, 0);
+                self.emit_save_caller_regs();
+                self.load_int(RCX, *index);
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, site);
-                self.a.lea(RDX, RSP, self.frame.slot_off(*list));
-                self.a.mov_rm(RCX, RSP, self.frame.word_off(*index));
-                self.a.lea(R8, RSP, self.frame.slot_off(d));
+                self.a.lea(RDX, RSP, list_off);
+                self.a.lea(R8, RSP, dst_off);
                 self.a.mov_imm(RAX, typed_rt::index_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
+                self.a.bind(done);
             }
             Op::BytesGet { bytes, index } => {
                 let d = dst.unwrap();
                 let bytes_off = self.frame.slot_off(*bytes);
                 self.a.mov_rm(RDI, RSP, bytes_off + PAYLOAD_OFF); // Items header ptr
                 self.a.mov_rm(RDX, RDI, LIST_LEN_OFF); // len
-                self.a.mov_rm(RSI, RSP, self.frame.word_off(*index)); // index
+                self.load_int(RSI, *index); // index
                 self.a.mov_mr(CX, cx_off(OPERANDS), RSI);
                 self.a.mov_mr(CX, cx_off(OPERANDS + 1), RDX);
                 self.a.cmp_rr(RSI, RDX);
                 self.emit_stop_branch(Cond::Ae, span, SiteKind::BytesIndex, 0);
                 self.a.movzx8_rm_sib(RAX, RDI, RSI, 0, LIST_DATA_OFF);
-                self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                self.store_int(d, RAX);
             }
             Op::BytesRead {
                 bytes,
@@ -1878,7 +2807,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let bytes_off = self.frame.slot_off(*bytes);
                 self.a.mov_rm(RDI, RSP, bytes_off + PAYLOAD_OFF);
                 self.a.mov_rm(RDX, RDI, LIST_LEN_OFF); // len
-                self.a.mov_rm(RSI, RSP, self.frame.word_off(*at)); // at
+                self.load_int(RSI, *at); // at
                 self.a.mov_mr(CX, cx_off(OPERANDS), RSI);
                 self.a.mov_mr(CX, cx_off(OPERANDS + 1), RDX);
                 let stop_lbl = self.a.label();
@@ -1913,15 +2842,15 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     }
                     _ => unreachable!(),
                 }
-                self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                self.store_int(d, RAX);
             }
             Op::BytesPush { bytes, byte } => {
                 let d = dst.unwrap();
                 let site = self.site(span, SiteKind::Frame, 0);
+                self.load_int(RCX, *byte);
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, site);
                 self.a.lea(RDX, RSP, self.frame.slot_off(*bytes));
-                self.a.mov_rm(RCX, RSP, self.frame.word_off(*byte));
                 self.a.lea(R8, RSP, self.frame.slot_off(d));
                 self.a.mov_imm(RAX, typed_rt::bytes_push_address());
                 self.a.call_r(RAX);
@@ -1933,60 +2862,215 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 let off = self.frame.slot_off(*list);
                 self.a.mov_rm(RAX, RSP, off + PAYLOAD_OFF);
                 self.a.mov_rm(RAX, RAX, LIST_LEN_OFF);
-                self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                self.store_int(d, RAX);
             }
             Op::ListGet { list, index } => {
                 let d = dst.unwrap();
+                let dk = self.func.kind(d);
+                let list_off = self.frame.slot_off(*list);
+                let slow = self.a.label();
+                let done = self.a.label();
+                let flat_kind = match dk {
+                    Kind::Int(_) => Some(layout::KIND_INTS),
+                    Kind::F64 => Some(layout::KIND_F64S),
+                    Kind::Bool => Some(layout::KIND_BOOLS),
+                    _ => None,
+                };
+                if let Some(kind_byte) = flat_kind {
+                    self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
+                    self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
+                    self.a.cmp_ri(RAX, kind_byte as i32);
+                    self.a.jcc(Cond::Ne, slow);
+                    self.load_int(RSI, *index);
+                    self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                    self.a.cmp_rr(RSI, RDX);
+                    self.a.jcc(Cond::Ae, slow);
+                    if kind_byte == layout::KIND_BOOLS {
+                        self.a.movzx8_rm_sib(RAX, RDI, RSI, 0, LIST_DATA_OFF);
+                    } else {
+                        self.a.mov_rm_sib(RAX, RDI, RSI, 3, LIST_DATA_OFF);
+                    }
+                    self.store_word_bits(d, RAX);
+                    self.a.jmp(done);
+                }
+
+                self.a.bind(slow);
                 let site = self.site(span, SiteKind::Index, 0);
+                self.emit_save_caller_regs();
+                self.load_int(RCX, *index);
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, site);
-                self.a.lea(RDX, RSP, self.frame.slot_off(*list));
-                self.a.mov_rm(RCX, RSP, self.frame.word_off(*index));
+                self.a.lea(RDX, RSP, list_off);
                 self.a.mov_imm(RAX, typed_rt::list_get_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
                 // `Out { status: rax, value: rdx }`.
-                self.a.mov_mr(RSP, self.frame.word_off(d), RDX);
+                self.store_word_bits(d, RDX);
+                self.a.bind(done);
             }
             Op::ListSet { list, index, value } => {
                 let d = dst.unwrap();
+                let vk = self.func.kind(*value);
+                let list_off = self.frame.slot_off(*list);
+                let dst_off = self.frame.slot_off(d);
+                let slow = self.a.label();
+                let done = self.a.label();
+                let inline_kind = match vk {
+                    Kind::Int(_) => Some(layout::KIND_INTS),
+                    Kind::F64 => Some(layout::KIND_F64S),
+                    Kind::Bool => Some(layout::KIND_BOOLS),
+                    Kind::Value if matches!(self.frame.loc(*value), ValLoc::Owned(_)) => {
+                        Some(layout::KIND_VALUES)
+                    }
+                    _ => None,
+                };
+                if let Some(kind_byte) = inline_kind {
+                    self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
+                    self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
+                    self.a.cmp_ri(RAX, kind_byte as i32);
+                    self.a.jcc(Cond::Ne, slow);
+                    self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
+                    self.a.cmp_ri(RAX, 1);
+                    self.a.jcc(Cond::Ne, slow);
+                    self.load_int(RSI, *index);
+                    self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                    self.a.cmp_rr(RSI, RDX);
+                    self.a.jcc(Cond::Ae, slow);
+                    match kind_byte {
+                        layout::KIND_INTS | layout::KIND_F64S => {
+                            self.load_word_bits(RAX, *value);
+                            self.a.mov_mr_sib(RDI, RSI, 3, LIST_DATA_OFF, RAX);
+                            self.copy_slot(list_off, dst_off, true);
+                        }
+                        layout::KIND_BOOLS => {
+                            self.load_int(RAX, *value);
+                            self.a.mov8_mr_sib(RDI, RSI, 0, LIST_DATA_OFF, RAX);
+                            self.copy_slot(list_off, dst_off, true);
+                        }
+                        layout::KIND_VALUES => {
+                            let val_off = self.frame.slot_off(*value);
+                            let tmp_off = self.frame.arg_off(0);
+                            self.a.shl_imm(RSI, 4);
+                            self.a.add_rr(RDI, RSI);
+                            // Save old element into `arg_off(0)` for drop after write.
+                            self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + TAG_OFF);
+                            self.a.mov_mr(RSP, tmp_off + TAG_OFF, RAX);
+                            self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
+                            self.a.mov_mr(RSP, tmp_off + PAYLOAD_OFF, RAX);
+                            // Move new owned value into list element.
+                            self.a.mov_rm(RAX, RSP, val_off + TAG_OFF);
+                            self.a.mov_mr(RDI, LIST_DATA_OFF + TAG_OFF, RAX);
+                            self.a.mov_rm(RAX, RSP, val_off + PAYLOAD_OFF);
+                            self.a.mov_mr(RDI, LIST_DATA_OFF + PAYLOAD_OFF, RAX);
+                            self.a.mov_mi(RSP, val_off + TAG_OFF, 0);
+                            self.copy_slot(list_off, dst_off, true);
+                            self.emit_drop(tmp_off);
+                        }
+                        _ => unreachable!(),
+                    }
+                    self.a.jmp(done);
+                }
+
+                self.a.bind(slow);
                 let site = self.site(span, SiteKind::ListSet, 0);
-                let item_off = if self.func.kinds[value.0 as usize] == Kind::Value {
+                let item_off = if vk == Kind::Value {
                     self.frame.slot_off(*value)
                 } else {
                     let off = self.frame.arg_off(0);
                     self.put_boxed(*value, off, true);
                     off
                 };
+                self.emit_save_caller_regs();
+                self.load_int(RCX, *index);
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, site);
-                self.a.lea(RDX, RSP, self.frame.slot_off(*list));
-                self.a.mov_rm(RCX, RSP, self.frame.word_off(*index));
+                self.a.lea(RDX, RSP, list_off);
                 self.a.lea(R8, RSP, item_off);
-                self.a.lea(R9, RSP, self.frame.slot_off(d));
+                self.a.lea(R9, RSP, dst_off);
                 self.a.mov_imm(RAX, typed_rt::list_set_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
+                self.a.bind(done);
             }
             Op::ListPush { list, value } => {
                 let d = dst.unwrap();
-                let item_off = if self.func.kinds[value.0 as usize] == Kind::Value {
+                let vk = self.func.kind(*value);
+                let list_off = self.frame.slot_off(*list);
+                let dst_off = self.frame.slot_off(d);
+                let slow = self.a.label();
+                let done = self.a.label();
+                let inline_kind = match vk {
+                    Kind::Int(_) => Some(layout::KIND_INTS),
+                    Kind::F64 => Some(layout::KIND_F64S),
+                    Kind::Bool => Some(layout::KIND_BOOLS),
+                    Kind::Value if matches!(self.frame.loc(*value), ValLoc::Owned(_)) => {
+                        Some(layout::KIND_VALUES)
+                    }
+                    _ => None,
+                };
+                if let Some(kind_byte) = inline_kind {
+                    self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
+                    self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
+                    self.a.cmp_ri(RAX, kind_byte as i32);
+                    self.a.jcc(Cond::Ne, slow);
+                    self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
+                    self.a.cmp_ri(RAX, 1);
+                    self.a.jcc(Cond::Ne, slow);
+                    self.a.mov_rm(RSI, RDI, LIST_LEN_OFF);
+                    self.a.mov_rm(RDX, RDI, LIST_CAP_OFF);
+                    self.a.cmp_rr(RSI, RDX);
+                    self.a.jcc(Cond::Ae, slow);
+                    match kind_byte {
+                        layout::KIND_INTS | layout::KIND_F64S => {
+                            self.load_word_bits(RAX, *value);
+                            self.a.mov_mr_sib(RDI, RSI, 3, LIST_DATA_OFF, RAX);
+                        }
+                        layout::KIND_BOOLS => {
+                            self.load_int(RAX, *value);
+                            self.a.mov8_mr_sib(RDI, RSI, 0, LIST_DATA_OFF, RAX);
+                        }
+                        layout::KIND_VALUES => {
+                            let val_off = self.frame.slot_off(*value);
+                            self.a.mov_rr(RCX, RSI);
+                            self.a.shl_imm(RCX, 4);
+                            self.a.add_rr(RCX, RDI);
+                            self.a.mov_rm(RAX, RSP, val_off + TAG_OFF);
+                            self.a.mov_mr(RCX, LIST_DATA_OFF + TAG_OFF, RAX);
+                            self.a.mov_rm(RAX, RSP, val_off + PAYLOAD_OFF);
+                            self.a.mov_mr(RCX, LIST_DATA_OFF + PAYLOAD_OFF, RAX);
+                            self.a.mov_mi(RSP, val_off + TAG_OFF, 0);
+                        }
+                        _ => unreachable!(),
+                    }
+                    self.a.add_ri(RSI, 1);
+                    self.a.mov_mr(RDI, LIST_LEN_OFF, RSI);
+                    self.copy_slot(list_off, dst_off, true);
+                    self.a.jmp(done);
+                }
+
+                self.a.bind(slow);
+                let item_off = if vk == Kind::Value {
                     self.frame.slot_off(*value)
                 } else {
                     let off = self.frame.arg_off(0);
                     self.put_boxed(*value, off, true);
                     off
                 };
+                self.emit_save_caller_regs();
                 self.a.mov_rr(RDI, CX);
-                self.a.lea(RSI, RSP, self.frame.slot_off(*list));
+                self.a.lea(RSI, RSP, list_off);
                 self.a.lea(RDX, RSP, item_off);
-                self.a.lea(RCX, RSP, self.frame.slot_off(d));
+                self.a.lea(RCX, RSP, dst_off);
                 self.a.mov_imm(RAX, typed_rt::list_push_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
+                self.a.bind(done);
             }
             Op::Concat { a, b } => {
                 let d = dst.unwrap();
@@ -2010,7 +3094,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
-                self.a.mov_mr(RSP, self.frame.word_off(d), RDX);
+                self.store_int(d, RDX);
             }
             Op::CompareValue { rel, a, b } => {
                 let d = dst.unwrap();
@@ -2023,7 +3107,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
-                self.a.mov_mr(RSP, self.frame.word_off(d), RDX);
+                self.store_int(d, RDX);
             }
             Op::MakeRecord { fields } => {
                 let d = dst.unwrap();
@@ -2041,14 +3125,31 @@ impl<'a, 'f> FnGen<'a, 'f> {
             }
             Op::Field { record, index } => {
                 let d = dst.unwrap();
+                let rec_off = self.frame.slot_off(*record);
+                let dst_off = self.frame.slot_off(d);
+                let elem_off = THIN_DATA_OFF + (*index as i32) * (VALUE_SIZE as i32);
+                let slow = self.a.label();
+                let done = self.a.label();
+                self.a.mov_rm(RDI, RSP, rec_off + PAYLOAD_OFF);
+                self.a.mov_rm(RDX, RDI, elem_off + TAG_OFF);
+                self.a.mov_rm(RSI, RDI, elem_off + PAYLOAD_OFF);
+                self.emit_count_up(slow);
+                self.a.mov_mr(RSP, dst_off + TAG_OFF, RDX);
+                self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RSI);
+                self.a.jmp(done);
+
+                self.a.bind(slow);
+                self.emit_save_caller_regs();
                 self.a.mov_rr(RDI, CX);
-                self.a.lea(RSI, RSP, self.frame.slot_off(*record));
+                self.a.lea(RSI, RSP, rec_off);
                 self.a.mov_imm(RDX, *index as u64);
-                self.a.lea(RCX, RSP, self.frame.slot_off(d));
+                self.a.lea(RCX, RSP, dst_off);
                 self.a.mov_imm(RAX, typed_rt::field_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
+                self.a.bind(done);
             }
             Op::FieldNumber { record, index } => {
                 let d = dst.unwrap();
@@ -2058,23 +3159,56 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     let elem_off = THIN_DATA_OFF + (*index as i32) * (VALUE_SIZE as i32);
                     self.a.mov_rm(RDI, RSP, rec_off + PAYLOAD_OFF);
                     match dk {
-                        Kind::Bool => self.a.movzx8_rm(RAX, RDI, elem_off + BOOL_OFF),
-                        Kind::Int(_) | Kind::F64 => self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF),
+                        Kind::Bool => {
+                            self.a.movzx8_rm(RAX, RDI, elem_off + BOOL_OFF);
+                            self.store_int(d, RAX);
+                        }
+                        Kind::Int(_) => {
+                            self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF);
+                            self.store_int(d, RAX);
+                        }
+                        Kind::F64 => {
+                            if let ValLoc::Xmm(xd) = self.frame.loc(d) {
+                                self.a.movsd_xm(xd, RDI, elem_off + PAYLOAD_OFF);
+                            } else {
+                                self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF);
+                                self.store_word_bits(d, RAX);
+                            }
+                        }
                         _ => unreachable!(),
                     }
-                    self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
                 }
             }
             Op::TakeField { record, index } => {
                 let d = dst.unwrap();
+                let rec_off = self.frame.slot_off(*record);
+                let dst_off = self.frame.slot_off(d);
+                let elem_off = THIN_DATA_OFF + (*index as i32) * (VALUE_SIZE as i32);
+                let slow = self.a.label();
+                let done = self.a.label();
+                self.a.mov_rm(RDI, RSP, rec_off + PAYLOAD_OFF);
+                self.a.mov_rm(RAX, RDI, THIN_COUNT_OFF);
+                self.a.cmp_ri(RAX, 1);
+                self.a.jcc(Cond::Ne, slow);
+                self.a.mov_rm(RDX, RDI, elem_off + TAG_OFF);
+                self.a.mov_rm(RSI, RDI, elem_off + PAYLOAD_OFF);
+                self.a.mov_mr(RSP, dst_off + TAG_OFF, RDX);
+                self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RSI);
+                self.a.mov_mi(RDI, elem_off + TAG_OFF, 0);
+                self.a.jmp(done);
+
+                self.a.bind(slow);
+                self.emit_save_caller_regs();
                 self.a.mov_rr(RDI, CX);
-                self.a.lea(RSI, RSP, self.frame.slot_off(*record));
+                self.a.lea(RSI, RSP, rec_off);
                 self.a.mov_imm(RDX, *index as u64);
-                self.a.lea(RCX, RSP, self.frame.slot_off(d));
+                self.a.lea(RCX, RSP, dst_off);
                 self.a.mov_imm(RAX, typed_rt::take_field_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
+                self.a.bind(done);
             }
             Op::UpdateRecord {
                 base,
@@ -2082,20 +3216,90 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 positions,
             } => {
                 let d = dst.unwrap();
+                let base_off = self.frame.slot_off(*base);
+                let dst_off = self.frame.slot_off(d);
+                let can_inline = values
+                    .iter()
+                    .all(|&v| !matches!(self.frame.loc(v), ValLoc::Borrowed(_)));
+                let slow = self.a.label();
+                let done = self.a.label();
+                if can_inline {
+                    self.a.mov_rm(RDI, RSP, base_off + PAYLOAD_OFF);
+                    self.a.mov_rm(RAX, RDI, THIN_COUNT_OFF);
+                    self.a.cmp_ri(RAX, 1);
+                    self.a.jcc(Cond::Ne, slow);
+                    let mut replaced = 0u32;
+                    for (&pos, &v) in positions.iter().zip(values) {
+                        let elem_off = THIN_DATA_OFF + (pos as i32) * (VALUE_SIZE as i32);
+                        match self.func.kind(v) {
+                            Kind::Unit => {
+                                self.a.mov_mi(RDI, elem_off + TAG_OFF, 0);
+                            }
+                            Kind::Bool => {
+                                self.load_int(RAX, v);
+                                self.a.shl_imm(RAX, BOOL_SHIFT);
+                                self.a.add_ri(RAX, layout::TAG_BOOL as i32);
+                                self.a.mov_mr(RDI, elem_off + TAG_OFF, RAX);
+                            }
+                            Kind::Int(_) => {
+                                self.a
+                                    .mov_mi(RDI, elem_off + TAG_OFF, layout::TAG_INT as i32);
+                                let rv = self.read_int(v, RAX);
+                                self.a.mov_mr(RDI, elem_off + PAYLOAD_OFF, rv);
+                            }
+                            Kind::F64 => {
+                                self.a
+                                    .mov_mi(RDI, elem_off + TAG_OFF, layout::TAG_F64 as i32);
+                                if let ValLoc::Xmm(xv) = self.frame.loc(v) {
+                                    self.a.movsd_mx(RDI, elem_off + PAYLOAD_OFF, xv);
+                                } else {
+                                    self.load_word_bits(RAX, v);
+                                    self.a.mov_mr(RDI, elem_off + PAYLOAD_OFF, RAX);
+                                }
+                            }
+                            Kind::Value => {
+                                let val_off = self.frame.slot_off(v);
+                                let tmp_off = self.frame.arg_off(replaced);
+                                // Save old field for drop after all fields are written.
+                                self.a.mov_rm(RAX, RDI, elem_off + TAG_OFF);
+                                self.a.mov_mr(RSP, tmp_off + TAG_OFF, RAX);
+                                self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF);
+                                self.a.mov_mr(RSP, tmp_off + PAYLOAD_OFF, RAX);
+                                // Move new owned value into field.
+                                self.a.mov_rm(RAX, RSP, val_off + TAG_OFF);
+                                self.a.mov_mr(RDI, elem_off + TAG_OFF, RAX);
+                                self.a.mov_rm(RAX, RSP, val_off + PAYLOAD_OFF);
+                                self.a.mov_mr(RDI, elem_off + PAYLOAD_OFF, RAX);
+                                self.a.mov_mi(RSP, val_off + TAG_OFF, 0);
+                                replaced += 1;
+                            }
+                        }
+                    }
+                    self.copy_slot(base_off, dst_off, true);
+                    for i in 0..replaced {
+                        self.emit_drop(self.frame.arg_off(i));
+                    }
+                    self.a.jmp(done);
+                }
+
+                self.a.bind(slow);
                 for (i, &v) in values.iter().enumerate() {
                     self.put_boxed(v, self.frame.arg_off(i as u32), true);
                 }
                 let pos_idx = self.positions_index(positions.clone());
+                self.emit_save_caller_regs();
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, pos_idx);
-                self.a.lea(RDX, RSP, self.frame.slot_off(*base));
+                self.a.lea(RDX, RSP, base_off);
                 self.a.lea(RCX, RSP, self.frame.arg_off(0));
                 self.a.mov_imm(R8, values.len() as u64);
-                self.a.lea(R9, RSP, self.frame.slot_off(d));
+                self.a.lea(R9, RSP, dst_off);
                 self.a.mov_imm(RAX, typed_rt::update_record_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
+                self.a.bind(done);
             }
             Op::MakeVariant { tag, values } => {
                 let d = dst.unwrap();
@@ -2136,18 +3340,35 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.bind(not_var);
                 self.a.xor32_rr(RAX, RAX);
                 self.a.bind(done);
-                self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                self.store_int(d, RAX);
             }
             Op::Payload { a, index } => {
                 let d = dst.unwrap();
+                let var_off = self.frame.slot_off(*a);
+                let dst_off = self.frame.slot_off(d);
+                let elem_off = THIN_DATA_OFF + (*index as i32) * (VALUE_SIZE as i32);
+                let slow = self.a.label();
+                let done = self.a.label();
+                self.a.mov_rm(RDI, RSP, var_off + PAYLOAD_OFF);
+                self.a.mov_rm(RDX, RDI, elem_off + TAG_OFF);
+                self.a.mov_rm(RSI, RDI, elem_off + PAYLOAD_OFF);
+                self.emit_count_up(slow);
+                self.a.mov_mr(RSP, dst_off + TAG_OFF, RDX);
+                self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RSI);
+                self.a.jmp(done);
+
+                self.a.bind(slow);
+                self.emit_save_caller_regs();
                 self.a.mov_rr(RDI, CX);
-                self.a.lea(RSI, RSP, self.frame.slot_off(*a));
+                self.a.lea(RSI, RSP, var_off);
                 self.a.mov_imm(RDX, *index as u64);
-                self.a.lea(RCX, RSP, self.frame.slot_off(d));
+                self.a.lea(RCX, RSP, dst_off);
                 self.a.mov_imm(RAX, typed_rt::payload_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
+                self.a.bind(done);
             }
             Op::PayloadNumber { a, index } => {
                 let d = dst.unwrap();
@@ -2157,11 +3378,24 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     let elem_off = THIN_DATA_OFF + (*index as i32) * (VALUE_SIZE as i32);
                     self.a.mov_rm(RDI, RSP, off + PAYLOAD_OFF);
                     match dk {
-                        Kind::Bool => self.a.movzx8_rm(RAX, RDI, elem_off + BOOL_OFF),
-                        Kind::Int(_) | Kind::F64 => self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF),
+                        Kind::Bool => {
+                            self.a.movzx8_rm(RAX, RDI, elem_off + BOOL_OFF);
+                            self.store_int(d, RAX);
+                        }
+                        Kind::Int(_) => {
+                            self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF);
+                            self.store_int(d, RAX);
+                        }
+                        Kind::F64 => {
+                            if let ValLoc::Xmm(xd) = self.frame.loc(d) {
+                                self.a.movsd_xm(xd, RDI, elem_off + PAYLOAD_OFF);
+                            } else {
+                                self.a.mov_rm(RAX, RDI, elem_off + PAYLOAD_OFF);
+                                self.store_word_bits(d, RAX);
+                            }
+                        }
                         _ => unreachable!(),
                     }
-                    self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
                 }
             }
             Op::Borrow { holder, part } => {
@@ -2187,7 +3421,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                         self.a.movzx8_rm(RAX, RDI, layout::LIST_KIND as i32);
                         self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
                         self.a.jcc(Cond::Ne, slow);
-                        self.a.mov_rm(RSI, RSP, self.frame.word_off(index));
+                        self.load_int(RSI, index);
                         self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
                         self.a.cmp_rr(RSI, RDX);
                         self.a.jcc(Cond::Ae, slow);
@@ -2201,15 +3435,17 @@ impl<'a, 'f> FnGen<'a, 'f> {
 
                         self.a.bind(slow);
                         let site = self.site(span, SiteKind::Index, 0);
+                        self.emit_save_caller_regs();
+                        self.load_int(RCX, index);
                         self.a.mov_rr(RDI, CX);
                         self.a.mov_imm(RSI, site);
                         self.a.lea(RDX, RSP, holder_off);
-                        self.a.mov_rm(RCX, RSP, self.frame.word_off(index));
                         self.a.lea(R8, RSP, dst_off);
                         self.a.mov_imm(RAX, typed_rt::borrow_index_address());
                         self.a.call_r(RAX);
                         self.a.test_rr(RAX, RAX);
                         self.a.jcc(Cond::Ne, self.stop_epilogue);
+                        self.emit_restore_caller_regs();
                         self.a.bind(done);
                     }
                 }
@@ -2331,12 +3567,12 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     match k {
                         Kind::Unit => {}
                         Kind::Int(_) | Kind::Bool => {
-                            self.a.mov_rm(RAX, RSP, self.frame.word_off(v));
+                            self.load_int(RAX, v);
                             self.a.mov_mr(CX, cx_off(ARGS + xi), RAX);
                             xi += 1;
                         }
                         Kind::F64 => {
-                            self.a.mov_rm(RAX, RSP, self.frame.word_off(v));
+                            self.load_word_bits(RAX, v);
                             self.a.mov_mr(CX, cx_off(ARGS + 8 + fi), RAX);
                             fi += 1;
                         }
@@ -2381,12 +3617,12 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     Kind::Unit | Kind::Value => {}
                     Kind::Bool => {
                         self.a.movzx8_rm(RAX, RSP, out_off + BOOL_OFF);
-                        self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                        self.store_int(d, RAX);
                         self.a.mov_mi(RSP, out_off + TAG_OFF, 0);
                     }
                     Kind::Int(_) | Kind::F64 => {
                         self.a.mov_rm(RAX, RSP, out_off + PAYLOAD_OFF);
-                        self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                        self.store_word_bits(d, RAX);
                         self.a.mov_mi(RSP, out_off + TAG_OFF, 0);
                     }
                 }
@@ -2394,9 +3630,9 @@ impl<'a, 'f> FnGen<'a, 'f> {
             Op::MakeChannel { capacity } => {
                 let d = dst.unwrap();
                 let site = self.site(span, SiteKind::Channel, 0);
+                self.load_int(RDX, *capacity);
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, site);
-                self.a.mov_rm(RDX, RSP, self.frame.word_off(*capacity));
                 self.a.lea(RCX, RSP, self.frame.slot_off(d));
                 self.a.mov_imm(RAX, typed_rt::make_channel_address());
                 self.a.call_r(RAX);
@@ -2443,7 +3679,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
             Op::Received => {
                 let d = dst.unwrap();
                 self.a.mov_rm(RAX, CX, cx_off(typed_rt::RECEIVED));
-                self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                self.store_int(d, RAX);
             }
             Op::Select { arms, last, at } => {
                 use crate::tir::{SelectArm, SelectLast};
@@ -2490,15 +3726,15 @@ impl<'a, 'f> FnGen<'a, 'f> {
                     0,
                 );
                 self.a.mov_mr(CX, cx_off(STEPS_LEFT), STEPS);
-                self.a.mov_rr(RDI, CX);
-                self.a.mov_imm(RSI, site);
-                self.a.mov_rr(RDX, RSP);
                 match last {
                     SelectLast::After(ms) => {
-                        self.a.mov_rm(RCX, RSP, self.frame.word_off(*ms));
+                        self.load_int(RCX, *ms);
                     }
                     SelectLast::None | SelectLast::Otherwise => self.a.xor32_rr(RCX, RCX),
                 }
+                self.a.mov_rr(RDI, CX);
+                self.a.mov_imm(RSI, site);
+                self.a.mov_rr(RDX, RSP);
                 self.a.lea(R8, RSP, self.frame.slot_off(d));
                 self.a.mov_imm(RAX, typed_rt::select_address());
                 self.a.call_r(RAX);
@@ -2509,32 +3745,98 @@ impl<'a, 'f> FnGen<'a, 'f> {
             Op::Selected => {
                 let d = dst.unwrap();
                 self.a.mov_rm(RAX, CX, cx_off(typed_rt::SELECTED));
-                self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                self.store_int(d, RAX);
             }
             Op::ListTakeAt { list, index } => {
                 let d = dst.unwrap();
+                let list_off = self.frame.slot_off(*list);
+                let dst_off = self.frame.slot_off(d);
+                let slow = self.a.label();
+                let done = self.a.label();
+                self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
+                self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
+                self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
+                self.a.jcc(Cond::Ne, slow);
+                self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
+                self.a.cmp_ri(RAX, 1);
+                self.a.jcc(Cond::Ne, slow);
+                self.load_int(RSI, *index);
+                self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                self.a.cmp_rr(RSI, RDX);
+                self.a.jcc(Cond::Ae, slow);
+                self.a.shl_imm(RSI, 4);
+                self.a.add_rr(RDI, RSI);
+                self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + TAG_OFF);
+                self.a.mov_mr(RSP, dst_off + TAG_OFF, RAX);
+                self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
+                self.a.mov_mr(RSP, dst_off + PAYLOAD_OFF, RAX);
+                self.a.mov_mi(RDI, LIST_DATA_OFF + TAG_OFF, 0);
+                self.a.jmp(done);
+
+                self.a.bind(slow);
                 let site = self.site(span, SiteKind::ListTakeAt, 0);
+                self.emit_save_caller_regs();
+                self.load_int(RCX, *index);
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, site);
-                self.a.lea(RDX, RSP, self.frame.slot_off(*list));
-                self.a.mov_rm(RCX, RSP, self.frame.word_off(*index));
-                self.a.lea(R8, RSP, self.frame.slot_off(d));
+                self.a.lea(RDX, RSP, list_off);
+                self.a.lea(R8, RSP, dst_off);
                 self.a.mov_imm(RAX, typed_rt::list_take_at_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
+                self.a.bind(done);
             }
             Op::ListPutAt { list, index, value } => {
                 let d = dst.unwrap();
+                let list_off = self.frame.slot_off(*list);
+                let val_off = self.frame.slot_off(*value);
+                let dst_off = self.frame.slot_off(d);
+                let slow = self.a.label();
+                let done = self.a.label();
+                if matches!(self.frame.loc(*value), ValLoc::Owned(_)) {
+                    let tmp_off = self.frame.arg_off(0);
+                    self.a.mov_rm(RDI, RSP, list_off + PAYLOAD_OFF);
+                    self.a.movzx8_rm(RAX, RDI, LIST_KIND_OFF);
+                    self.a.cmp_ri(RAX, layout::KIND_VALUES as i32);
+                    self.a.jcc(Cond::Ne, slow);
+                    self.a.mov_rm(RAX, RDI, LIST_COUNT_OFF);
+                    self.a.cmp_ri(RAX, 1);
+                    self.a.jcc(Cond::Ne, slow);
+                    self.load_int(RSI, *index);
+                    self.a.mov_rm(RDX, RDI, LIST_LEN_OFF);
+                    self.a.cmp_rr(RSI, RDX);
+                    self.a.jcc(Cond::Ae, slow);
+                    self.a.shl_imm(RSI, 4);
+                    self.a.add_rr(RDI, RSI);
+                    self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + TAG_OFF);
+                    self.a.mov_mr(RSP, tmp_off + TAG_OFF, RAX);
+                    self.a.mov_rm(RAX, RDI, LIST_DATA_OFF + PAYLOAD_OFF);
+                    self.a.mov_mr(RSP, tmp_off + PAYLOAD_OFF, RAX);
+                    self.a.mov_rm(RAX, RSP, val_off + TAG_OFF);
+                    self.a.mov_mr(RDI, LIST_DATA_OFF + TAG_OFF, RAX);
+                    self.a.mov_rm(RAX, RSP, val_off + PAYLOAD_OFF);
+                    self.a.mov_mr(RDI, LIST_DATA_OFF + PAYLOAD_OFF, RAX);
+                    self.a.mov_mi(RSP, val_off + TAG_OFF, 0);
+                    self.copy_slot(list_off, dst_off, true);
+                    self.emit_drop(tmp_off);
+                    self.a.jmp(done);
+                }
+
+                self.a.bind(slow);
+                self.emit_save_caller_regs();
+                self.load_int(RDX, *index);
                 self.a.mov_rr(RDI, CX);
-                self.a.lea(RSI, RSP, self.frame.slot_off(*list));
-                self.a.mov_rm(RDX, RSP, self.frame.word_off(*index));
-                self.a.lea(RCX, RSP, self.frame.slot_off(*value));
-                self.a.lea(R8, RSP, self.frame.slot_off(d));
+                self.a.lea(RSI, RSP, list_off);
+                self.a.lea(RCX, RSP, val_off);
+                self.a.lea(R8, RSP, dst_off);
                 self.a.mov_imm(RAX, typed_rt::list_put_at_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
+                self.emit_restore_caller_regs();
+                self.a.bind(done);
             }
             Op::MapTakeAt { map, key, default } => {
                 let d = dst.unwrap();
@@ -2579,23 +3881,47 @@ impl<'a, 'f> FnGen<'a, 'f> {
             self.a.add_ri(RAX, 1);
             self.a.mov_mr(CX, cx_off(ENTRIES), RAX);
         }
+        let mut gpr_moves: Vec<(GprLoc, GprLoc)> = Vec::new();
+        let mut xmm_moves: Vec<(XmmLoc, XmmLoc)> = Vec::new();
+        let mut value_leas: Vec<(Reg, i32)> = Vec::new();
         let (mut xi, mut fi) = (0usize, 0usize);
         for &v in args {
             match self.func.kinds[v.0 as usize] {
                 Kind::Unit => {}
                 Kind::Int(_) | Kind::Bool => {
-                    self.a.mov_rm(INT_ARGS[xi], RSP, self.frame.word_off(v));
+                    let src = match self.frame.loc(v) {
+                        ValLoc::Reg(r) => GprLoc::Reg(r),
+                        ValLoc::Word(off) => GprLoc::Word(off),
+                        other => panic!("unexpected int arg loc {other:?}"),
+                    };
+                    let dst = GprLoc::Reg(INT_ARGS[xi]);
                     xi += 1;
+                    if src != dst {
+                        gpr_moves.push((src, dst));
+                    }
                 }
                 Kind::F64 => {
-                    self.a.movsd_xm(F64_ARGS[fi], RSP, self.frame.word_off(v));
+                    let src = match self.frame.loc(v) {
+                        ValLoc::Xmm(x) => XmmLoc::Xmm(x),
+                        ValLoc::Word(off) => XmmLoc::Word(off),
+                        other => panic!("unexpected f64 arg loc {other:?}"),
+                    };
+                    let dst = XmmLoc::Xmm(F64_ARGS[fi]);
                     fi += 1;
+                    if src != dst {
+                        xmm_moves.push((src, dst));
+                    }
                 }
                 Kind::Value => {
-                    self.a.lea(INT_ARGS[xi], RSP, self.frame.slot_off(v));
+                    value_leas.push((INT_ARGS[xi], self.frame.slot_off(v)));
                     xi += 1;
                 }
             }
+        }
+        self.emit_parallel_gpr_moves(gpr_moves);
+        self.emit_parallel_xmm_moves(xmm_moves);
+        for (reg, off) in value_leas {
+            self.a.lea(reg, RSP, off);
         }
         if let Some(d) = dst
             && self.func.kinds[d.0 as usize] == Kind::Value
@@ -2619,10 +3945,10 @@ impl<'a, 'f> FnGen<'a, 'f> {
             match self.func.kinds[d.0 as usize] {
                 Kind::Unit | Kind::Value => {}
                 Kind::Int(_) | Kind::Bool => {
-                    self.a.mov_mr(RSP, self.frame.word_off(d), RAX);
+                    self.store_int(d, RAX);
                 }
                 Kind::F64 => {
-                    self.a.movsd_mx(RSP, self.frame.word_off(d), XMM0);
+                    self.store_f64(d, XMM0);
                 }
             }
         }
@@ -2631,66 +3957,78 @@ impl<'a, 'f> FnGen<'a, 'f> {
     fn emit_builtin(&mut self, dst: Val, builtin: Builtin, args: &[Val], span: crate::span::Span) {
         match builtin {
             Builtin::F64Round => {
-                self.a.movsd_xm(XMM0, RSP, self.frame.word_off(args[0]));
+                self.load_f64(XMM0, args[0]);
                 self.a.mov_imm(RAX, typed_rt::f64_round_address());
                 self.a.call_r(RAX);
-                self.a.movsd_mx(RSP, self.frame.word_off(dst), XMM0);
+                self.store_f64(dst, XMM0);
             }
             Builtin::F64Floor => {
-                self.a.movsd_xm(XMM0, RSP, self.frame.word_off(args[0]));
+                self.load_f64(XMM0, args[0]);
                 self.a.mov_imm(RAX, typed_rt::f64_floor_address());
                 self.a.call_r(RAX);
-                self.a.movsd_mx(RSP, self.frame.word_off(dst), XMM0);
+                self.store_f64(dst, XMM0);
             }
             Builtin::F64Ceil => {
-                self.a.movsd_xm(XMM0, RSP, self.frame.word_off(args[0]));
+                self.load_f64(XMM0, args[0]);
                 self.a.mov_imm(RAX, typed_rt::f64_ceil_address());
                 self.a.call_r(RAX);
-                self.a.movsd_mx(RSP, self.frame.word_off(dst), XMM0);
+                self.store_f64(dst, XMM0);
             }
             Builtin::F64Abs => {
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(args[0]));
+                self.load_word_bits(RAX, args[0]);
                 self.a.mov_imm(RDX, 0x7FFF_FFFF_FFFF_FFFF);
                 self.a.and_rr(RAX, RDX);
-                self.a.mov_mr(RSP, self.frame.word_off(dst), RAX);
+                self.store_word_bits(dst, RAX);
             }
             Builtin::F64Sqrt => {
-                self.a.movsd_xm(XMM0, RSP, self.frame.word_off(args[0]));
-                self.a.sqrtsd(XMM0, XMM0);
-                self.a.movsd_mx(RSP, self.frame.word_off(dst), XMM0);
+                let target = match self.frame.loc(dst) {
+                    ValLoc::Xmm(xd) => xd,
+                    _ => XMM0,
+                };
+                let src = self.read_f64(args[0], XMM0);
+                self.a.sqrtsd(target, src);
+                if !matches!(self.frame.loc(dst), ValLoc::Xmm(_)) {
+                    self.store_f64(dst, target);
+                }
             }
             Builtin::F64OfInt => {
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(args[0]));
-                self.a.cvtsi2sd(XMM0, RAX);
-                self.a.movsd_mx(RSP, self.frame.word_off(dst), XMM0);
+                let target = match self.frame.loc(dst) {
+                    ValLoc::Xmm(xd) => xd,
+                    _ => XMM0,
+                };
+                let src = self.read_int(args[0], RAX);
+                self.a.cvtsi2sd(target, src);
+                if !matches!(self.frame.loc(dst), ValLoc::Xmm(_)) {
+                    self.store_f64(dst, target);
+                }
             }
             Builtin::IntOfF64 => {
                 let site = self.site(span, SiteKind::IntOfF64, 0);
+                self.load_f64(XMM0, args[0]);
                 self.a.mov_rr(RDI, CX);
                 self.a.mov_imm(RSI, site);
-                self.a.movsd_xm(XMM0, RSP, self.frame.word_off(args[0]));
                 self.a.mov_imm(RAX, typed_rt::int_of_f64_address());
                 self.a.call_r(RAX);
                 self.a.test_rr(RAX, RAX);
                 self.a.jcc(Cond::Ne, self.stop_epilogue);
-                self.a.mov_mr(RSP, self.frame.word_off(dst), RDX);
+                self.store_int(dst, RDX);
             }
             Builtin::Convert { to, .. } => {
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(args[0]));
+                self.load_int(RAX, args[0]);
                 self.mask_int(to, RAX);
-                self.a.mov_mr(RSP, self.frame.word_off(dst), RAX);
+                self.store_int(dst, RAX);
             }
             Builtin::Wrapping { kind, op } => {
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(args[0]));
-                self.a.mov_rm(RDX, RSP, self.frame.word_off(args[1]));
+                self.load_int(RAX, args[0]);
+                let rb = self.read_int(args[1], RDX);
                 match op {
-                    Arith::Add => self.a.add_rr(RAX, RDX),
-                    Arith::Sub => self.a.sub_rr(RAX, RDX),
-                    Arith::Mul => self.a.imul_rr(RAX, RDX),
+                    Arith::Add => self.a.add_rr(RAX, rb),
+                    Arith::Sub => self.a.sub_rr(RAX, rb),
+                    Arith::Mul => self.a.imul_rr(RAX, rb),
                     _ => unreachable!(),
                 }
                 self.mask_int(kind, RAX);
-                self.a.mov_mr(RSP, self.frame.word_off(dst), RAX);
+                self.store_int(dst, RAX);
             }
         }
     }
@@ -2720,51 +4058,65 @@ impl<'a, 'f> FnGen<'a, 'f> {
             if entry.charges_steps {
                 self.a.mov_mr(CX, cx_off(STEPS_LEFT), STEPS);
             }
-            // Populate System V C ABI arguments:
+            // Populate System V C ABI arguments safely (parallel moves prevent reg clobbering):
             // int/ptr args: [0]=cx, [1]=site, then non-F64 params, then out SlotPtr if ret==Value.
             // Any int/ptr arg index >= 6 goes to `[rsp + (idx - 6) * 8]`.
+            let mut gpr_moves: Vec<(GprLoc, GprLoc)> = Vec::new();
+            let mut xmm_moves: Vec<(XmmLoc, XmmLoc)> = Vec::new();
+            let mut slot_leas: Vec<(usize, i32)> = Vec::new();
             let mut int_idx = 2usize;
             let mut f64_idx = 0usize;
-            self.a.mov_rr(RDI, CX);
-            self.a.mov_imm(RSI, site);
             for (&arg, &param) in args.iter().zip(entry.params) {
                 match param {
                     vm::Param::F64 => {
-                        self.a
-                            .movsd_xm(F64_ARGS[f64_idx], RSP, self.frame.word_off(arg));
+                        let src = match self.frame.loc(arg) {
+                            ValLoc::Xmm(x) => XmmLoc::Xmm(x),
+                            ValLoc::Word(off) => XmmLoc::Word(off),
+                            other => panic!("unexpected extern f64 arg loc {other:?}"),
+                        };
+                        let dst = XmmLoc::Xmm(F64_ARGS[f64_idx]);
                         f64_idx += 1;
+                        if src != dst {
+                            xmm_moves.push((src, dst));
+                        }
                     }
                     vm::Param::I64 => {
-                        let off = self.frame.word_off(arg);
-                        if int_idx < 6 {
-                            self.a.mov_rm(C_INT_ARGS[int_idx], RSP, off);
+                        let src = match self.frame.loc(arg) {
+                            ValLoc::Reg(r) => GprLoc::Reg(r),
+                            ValLoc::Word(off) => GprLoc::Word(off),
+                            other => panic!("unexpected extern int arg loc {other:?}"),
+                        };
+                        let dst = if int_idx < 6 {
+                            GprLoc::Reg(C_INT_ARGS[int_idx])
                         } else {
-                            self.a.mov_rm(RAX, RSP, off);
-                            self.a.mov_mr(RSP, ((int_idx - 6) * 8) as i32, RAX);
-                        }
+                            GprLoc::Word(((int_idx - 6) * 8) as i32)
+                        };
                         int_idx += 1;
+                        if src != dst {
+                            gpr_moves.push((src, dst));
+                        }
                     }
                     vm::Param::Read | vm::Param::Take => {
-                        let off = self.frame.slot_off(arg);
-                        if int_idx < 6 {
-                            self.a.lea(C_INT_ARGS[int_idx], RSP, off);
-                        } else {
-                            self.a.lea(RAX, RSP, off);
-                            self.a.mov_mr(RSP, ((int_idx - 6) * 8) as i32, RAX);
-                        }
+                        slot_leas.push((int_idx, self.frame.slot_off(arg)));
                         int_idx += 1;
                     }
                 }
             }
             if entry.ret == Kind::Value {
-                let out_off = self.frame.slot_off(dst.unwrap());
-                if int_idx < 6 {
-                    self.a.lea(C_INT_ARGS[int_idx], RSP, out_off);
+                slot_leas.push((int_idx, self.frame.slot_off(dst.unwrap())));
+            }
+            self.emit_parallel_gpr_moves(gpr_moves);
+            self.emit_parallel_xmm_moves(xmm_moves);
+            for (idx, off) in slot_leas {
+                if idx < 6 {
+                    self.a.lea(C_INT_ARGS[idx], RSP, off);
                 } else {
-                    self.a.lea(RAX, RSP, out_off);
-                    self.a.mov_mr(RSP, ((int_idx - 6) * 8) as i32, RAX);
+                    self.a.lea(RAX, RSP, off);
+                    self.a.mov_mr(RSP, ((idx - 6) * 8) as i32, RAX);
                 }
             }
+            self.a.mov_rr(RDI, CX);
+            self.a.mov_imm(RSI, site);
             self.a.mov_imm(RAX, entry.address);
             self.a.call_r(RAX);
             if entry.charges_steps {
@@ -2774,7 +4126,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
             self.a.jcc(Cond::Ne, self.stop_epilogue);
             if entry.ret != Kind::Value && entry.ret != Kind::Unit {
                 // `Out { status: rax, value: rdx }`.
-                self.a.mov_mr(RSP, self.frame.word_off(dst.unwrap()), RDX);
+                self.store_word_bits(dst.unwrap(), RDX);
             }
             return;
         }
@@ -2811,18 +4163,16 @@ impl<'a, 'f> FnGen<'a, 'f> {
         self.a.test_rr(RAX, RAX);
         self.a.jcc(Cond::Ne, self.stop_epilogue);
         match dk {
-            Kind::Unit => {
-                // `rt_extern` wrote `Unit` to `out_off` (no-op).
-            }
+            Kind::Unit => {}
             Kind::Value => {}
             Kind::Bool => {
                 self.a.movzx8_rm(RAX, RSP, out_off + BOOL_OFF);
-                self.a.mov_mr(RSP, self.frame.word_off(dst.unwrap()), RAX);
+                self.store_int(dst.unwrap(), RAX);
                 self.a.mov_mi(RSP, out_off + TAG_OFF, 0);
             }
             Kind::Int(_) | Kind::F64 => {
                 self.a.mov_rm(RAX, RSP, out_off + PAYLOAD_OFF);
-                self.a.mov_mr(RSP, self.frame.word_off(dst.unwrap()), RAX);
+                self.store_word_bits(dst.unwrap(), RAX);
                 self.a.mov_mi(RSP, out_off + TAG_OFF, 0);
             }
         }
@@ -2861,8 +4211,37 @@ impl<'a, 'f> FnGen<'a, 'f> {
             0
         };
 
-        self.a.mov_rm(RAX, RSP, self.frame.word_off(a));
-        self.a.mov_rm(RCX, RSP, self.frame.word_off(b));
+        // Fast path: proved `Add`/`Sub`/`Mul` directly into destination register (zero spills!).
+        if !check_ov
+            && matches!(op, Arith::Add | Arith::Sub | Arith::Mul)
+            && let ValLoc::Reg(rd) = self.frame.loc(dst)
+        {
+            if matches!(op, Arith::Add | Arith::Sub)
+                && let Some(imm) = self.const_int_i32(b, kind.signed())
+            {
+                self.load_int(rd, a);
+                match op {
+                    Arith::Add => self.a.add_ri(rd, imm),
+                    Arith::Sub => self.a.sub_ri(rd, imm),
+                    _ => unreachable!(),
+                }
+                return;
+            }
+            if self.frame.loc(b) != ValLoc::Reg(rd) {
+                self.load_int(rd, a);
+                let rb = self.read_int(b, RCX);
+                match op {
+                    Arith::Add => self.a.add_rr(rd, rb),
+                    Arith::Sub => self.a.sub_rr(rd, rb),
+                    Arith::Mul => self.a.imul_rr(rd, rb),
+                    _ => unreachable!(),
+                }
+                return;
+            }
+        }
+
+        self.load_int(RAX, a);
+        self.load_int(RCX, b);
         if check_ov || check_zero {
             self.a.mov_mr(CX, cx_off(OPERANDS), RAX);
             self.a.mov_mr(CX, cx_off(OPERANDS + 1), RCX);
@@ -2993,7 +4372,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 }
             }
         }
-        self.a.mov_mr(RSP, self.frame.word_off(dst), RAX);
+        self.store_int(dst, RAX);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3007,20 +4386,51 @@ impl<'a, 'f> FnGen<'a, 'f> {
         proved: bool,
         span: crate::span::Span,
     ) {
-        self.a.mov_rm(RAX, RSP, self.frame.word_off(a));
-        self.a.mov_rm(RCX, RSP, self.frame.word_off(b));
+        self.load_int(RAX, a);
         match op {
-            BitOp::And => self.a.and_rr(RAX, RCX),
-            BitOp::Or => self.a.or_rr(RAX, RCX),
-            BitOp::Xor => self.a.xor_rr(RAX, RCX),
+            BitOp::And => {
+                let rb = self.read_int(b, RCX);
+                self.a.and_rr(RAX, rb);
+            }
+            BitOp::Or => {
+                let rb = self.read_int(b, RCX);
+                self.a.or_rr(RAX, rb);
+            }
+            BitOp::Xor => {
+                let rb = self.read_int(b, RCX);
+                self.a.xor_rr(RAX, rb);
+            }
             BitOp::Shl | BitOp::Shr => {
                 let check = self.audit || !proved;
+                let width = kind.bits() as i32;
+                if !check
+                    && let Some(c) = self.const_int_i32(b, true)
+                    && (0..width).contains(&c)
+                {
+                    let count = c as u8;
+                    match op {
+                        BitOp::Shl => {
+                            self.a.shl_imm(RAX, count);
+                            self.mask_int(kind, RAX);
+                        }
+                        BitOp::Shr => {
+                            if kind.signed() {
+                                self.a.sar_imm(RAX, count);
+                            } else {
+                                self.a.shr_imm(RAX, count);
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                    self.store_int(dst, RAX);
+                    return;
+                }
+                self.load_int(RCX, b);
                 let flagged = if proved {
                     stops::audit::mask(stops::Kind::Shift)
                 } else {
                     0
                 };
-                let width = kind.bits() as i32;
                 if check {
                     self.a.mov_mr(CX, cx_off(OPERANDS), RAX);
                     self.a.mov_mr(CX, cx_off(OPERANDS + 1), RCX);
@@ -3044,7 +4454,7 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 }
             }
         }
-        self.a.mov_mr(RSP, self.frame.word_off(dst), RAX);
+        self.store_int(dst, RAX);
     }
 
     fn emit_compare(&mut self, dst: Val, kind: Kind, rel: Rel, a: Val, b: Val) {
@@ -3054,9 +4464,9 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.mov_imm(RAX, res);
             }
             Kind::Bool => {
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(a));
-                self.a.mov_rm(RDX, RSP, self.frame.word_off(b));
-                self.a.cmp_rr(RAX, RDX);
+                let ra = self.read_int(a, RAX);
+                let rb = self.read_int(b, RDX);
+                self.a.cmp_rr(ra, rb);
                 let cond = match rel {
                     Rel::Eq => Cond::E,
                     Rel::Ne => Cond::Ne,
@@ -3065,9 +4475,13 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.setcc(cond, RAX);
             }
             Kind::Int(ik) => {
-                self.a.mov_rm(RAX, RSP, self.frame.word_off(a));
-                self.a.mov_rm(RDX, RSP, self.frame.word_off(b));
-                self.a.cmp_rr(RAX, RDX);
+                let ra = self.read_int(a, RAX);
+                if let Some(imm) = self.const_int_i32(b, ik.signed()) {
+                    self.a.cmp_ri(ra, imm);
+                } else {
+                    let rb = self.read_int(b, RDX);
+                    self.a.cmp_rr(ra, rb);
+                }
                 let cond = if ik.signed() {
                     match rel {
                         Rel::Eq => Cond::E,
@@ -3090,41 +4504,33 @@ impl<'a, 'f> FnGen<'a, 'f> {
                 self.a.setcc(cond, RAX);
             }
             Kind::F64 => {
-                // IEEE-754 comparisons with exact NaN handling:
-                // `ucomisd` sets ZF=1, PF=1, CF=1 on NaN.
-                // - `Gt` (a > b): `a` > `b` iff CF=0 && ZF=0 (`Cond::A`) -> false on NaN!
-                // - `Ge` (a >= b): `a` >= `b` iff CF=0 (`Cond::Ae`) -> false on NaN!
-                // - `Lt` (a < b): swap operands (`ucomisd b, a`) + `Cond::A` -> false on NaN!
-                // - `Le` (a <= b): swap operands (`ucomisd b, a`) + `Cond::Ae` -> false on NaN!
-                // - `Eq` (a == b): ZF=1 && PF=0 (`setnp` & `sete`) -> false on NaN!
-                // - `Ne` (a != b): ZF=0 || PF=1 (`setp` | `setne`) -> true on NaN!
-                self.a.movsd_xm(XMM0, RSP, self.frame.word_off(a));
-                self.a.movsd_xm(XMM1, RSP, self.frame.word_off(b));
+                let xa = self.read_f64(a, XMM0);
+                let xb = self.read_f64(b, XMM1);
                 match rel {
                     Rel::Gt => {
-                        self.a.ucomisd(XMM0, XMM1);
+                        self.a.ucomisd(xa, xb);
                         self.a.setcc(Cond::A, RAX);
                     }
                     Rel::Ge => {
-                        self.a.ucomisd(XMM0, XMM1);
+                        self.a.ucomisd(xa, xb);
                         self.a.setcc(Cond::Ae, RAX);
                     }
                     Rel::Lt => {
-                        self.a.ucomisd(XMM1, XMM0);
+                        self.a.ucomisd(xb, xa);
                         self.a.setcc(Cond::A, RAX);
                     }
                     Rel::Le => {
-                        self.a.ucomisd(XMM1, XMM0);
+                        self.a.ucomisd(xb, xa);
                         self.a.setcc(Cond::Ae, RAX);
                     }
                     Rel::Eq => {
-                        self.a.ucomisd(XMM0, XMM1);
+                        self.a.ucomisd(xa, xb);
                         self.a.setcc(Cond::E, RAX);
                         self.a.setcc(Cond::Np, RDX);
                         self.a.and_rr(RAX, RDX);
                     }
                     Rel::Ne => {
-                        self.a.ucomisd(XMM0, XMM1);
+                        self.a.ucomisd(xa, xb);
                         self.a.setcc(Cond::Ne, RAX);
                         self.a.setcc(Cond::P, RDX);
                         self.a.or_rr(RAX, RDX);
@@ -3133,6 +4539,6 @@ impl<'a, 'f> FnGen<'a, 'f> {
             }
             Kind::Value => unreachable!("Compare on Value"),
         }
-        self.a.mov_mr(RSP, self.frame.word_off(dst), RAX);
+        self.store_int(dst, RAX);
     }
 }

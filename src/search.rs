@@ -288,11 +288,11 @@ impl<'n> Finder<'n> {
         if let Some(found) = without_scan(haystack, self.needle, start) {
             return found;
         }
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         {
             self.scan(haystack, start, work)
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             let _ = work;
             haystack[start..].find(self.needle).map(|at| start + at)
@@ -301,7 +301,7 @@ impl<'n> Finder<'n> {
 
     /// `find_from` for a pattern of one byte or more that is shorter than the text
     /// after `start`.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     fn scan(&self, haystack: &str, start: usize, work: &mut Work) -> Option<usize> {
         let h = haystack.as_bytes();
         let n = self.needle.as_bytes();
@@ -334,7 +334,7 @@ impl<'n> Finder<'n> {
             // `last`, and clear the lanes of those before `i`, which are done.
             let j = last + 1 - 16;
             let lanes = equal_lanes::<1>(blocks(h, j + first), blocks(h, j + second), x, y);
-            let left = lanes & (u64::MAX << (4 * (i - j)));
+            let left = lanes & (u64::MAX << (LANE_BITS * (i - j)));
             return self.lanes(haystack, start, j, left, work).flatten();
         }
         // The text has fewer than 16 positions from `start`.
@@ -353,7 +353,7 @@ impl<'n> Finder<'n> {
     /// `lanes` for each of the four blocks of 16 positions from `i`, where a step of 64
     /// found a position whose two bytes are equal. Out of line, so that the loop of
     /// `scan` keeps its values in registers.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     #[inline(never)]
     fn hits_in_64(
         &self,
@@ -379,9 +379,9 @@ impl<'n> Finder<'n> {
         None
     }
 
-    /// `check` at each of the 16 positions from `i` whose four bits in `lanes` (as
+    /// `check` at each of the 16 positions from `i` whose bits in `lanes` (as
     /// `equal_lanes` gives them) are set, in order.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     #[inline(always)]
     fn lanes(
         &self,
@@ -391,10 +391,10 @@ impl<'n> Finder<'n> {
         lanes: u64,
         work: &mut Work,
     ) -> Option<Option<usize>> {
-        // One bit per position: bit 3 of each lane's four.
-        let mut lanes = lanes & 0x8888_8888_8888_8888;
+        // One bit per position: bit 3 of each 4-bit lane on arm64, bit 0 of each 1-bit lane on x86_64.
+        let mut lanes = lanes & LANE_MASK;
         while lanes != 0 {
-            let at = i + (lanes.trailing_zeros() / 4) as usize;
+            let at = i + (lanes.trailing_zeros() as usize / LANE_BITS);
             if let Some(found) = self.check(haystack, start, at, work) {
                 return Some(found);
             }
@@ -407,7 +407,7 @@ impl<'n> Finder<'n> {
     /// every earlier position from `start` failed. `Some` is the result of the search:
     /// `at` when the pattern is there, or the result of `str::find` from `at` when the
     /// charge passes the limit. `None` when the pattern is not at `at`.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     #[inline]
     fn check(
         &self,
@@ -435,7 +435,7 @@ impl<'n> Finder<'n> {
 
     /// The first match at or after `at` by `str::find`, after every earlier position
     /// failed.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     #[cold]
     fn finish(&self, haystack: &str, at: usize, work: &mut Work) -> Option<usize> {
         work.changed = true;
@@ -448,11 +448,21 @@ impl<'n> Finder<'n> {
 }
 
 /// The `B` blocks of 16 bytes of `h` from `at`. Panics when they are not all in `h`.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[inline(always)]
 fn blocks<const B: usize>(h: &[u8], at: usize) -> &[[u8; 16]; B] {
     h[at..at + 16 * B].as_chunks::<16>().0.try_into().unwrap()
 }
+
+#[cfg(target_arch = "aarch64")]
+const LANE_BITS: usize = 4;
+#[cfg(target_arch = "aarch64")]
+const LANE_MASK: u64 = 0x8888_8888_8888_8888;
+
+#[cfg(target_arch = "x86_64")]
+const LANE_BITS: usize = 1;
+#[cfg(target_arch = "x86_64")]
+const LANE_MASK: u64 = 0xFFFF;
 
 /// A mask with the four bits of lane `k` (bits `4 k` to `4 k + 3`) set when
 /// `a[j][k] == x` and `b[j][k] == y` for some block `j` of the `B`, and clear
@@ -485,6 +495,33 @@ fn equal_lanes<const B: usize>(a: &[[u8; 16]; B], b: &[[u8; 16]; B], x: u8, y: u
         vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(vreinterpretq_u16_u8(
             any,
         ))))
+    }
+}
+
+/// A 16-bit mask with bit `k` (`0..16`) set when `a[j][k] == x` and `b[j][k] == y`
+/// for some block `j` of the `B`, and clear otherwise. Uses baseline SSE2 (`sse2` is
+/// mandatory on every `x86_64` target, so no runtime feature check is needed).
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn equal_lanes<const B: usize>(a: &[[u8; 16]; B], b: &[[u8; 16]; B], x: u8, y: u8) -> u64 {
+    use std::arch::x86_64::{
+        __m128i, _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128,
+        _mm_set1_epi8, _mm_setzero_si128,
+    };
+    // SAFETY: `_mm_loadu_si128` performs an unaligned 16-byte load from each borrowed
+    // `[u8; 16]` element of `a` and `b`, which is valid for 16 bytes. All other
+    // intrinsics operate purely on SSE2 registers, which are part of the x86_64 baseline
+    // on every x86_64 target (Linux, macOS, Windows, FreeBSD).
+    unsafe {
+        let vx = _mm_set1_epi8(x as i8);
+        let vy = _mm_set1_epi8(y as i8);
+        let mut any = _mm_setzero_si128();
+        for j in 0..B {
+            let ea = _mm_cmpeq_epi8(_mm_loadu_si128(a[j].as_ptr().cast::<__m128i>()), vx);
+            let eb = _mm_cmpeq_epi8(_mm_loadu_si128(b[j].as_ptr().cast::<__m128i>()), vy);
+            any = _mm_or_si128(any, _mm_and_si128(ea, eb));
+        }
+        (_mm_movemask_epi8(any) as u32) as u64
     }
 }
 
