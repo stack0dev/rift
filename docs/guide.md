@@ -43,6 +43,17 @@ Print it with `rift guide`. It always matches the installed compiler.
   them. The exit status is the one set with `set_exit_status`, 0 by default. It is 1
   after a run-time error, and when the entry returns `Err` and the program set no
   status other than 0.
+- `rift ts-types DIR [-o FILE] [--json]` checks the project and its locked packages.
+  It writes TypeScript declarations for records, unions, and nominal types.
+  Output goes to stdout unless you give `-o FILE`. The default types match the WASM
+  JavaScript bindings. Use `--json` for HTTP/JSON data. In this mode, 64-bit integers
+  use `number`, bytes use `string`, and maps with text keys use `Record<string, V>`.
+  Other maps use arrays of key-value pairs. A generic map key adds an optional
+  boolean type parameter. Use `true` for a text key and `false` for a byte key
+  when you supply `string` as the key type. A union has a `tag` field. A variant
+  with one payload has a `value` field. A variant with more payloads has a `values`
+  tuple. Functions and runtime handles use `unknown`. When modules declare types
+  with the same name, each exported name starts with the module name and an underscore.
 - `rift build [PATH...] -o FILE [--entry module.function] [--deny-open] [--aot-c] [--emit-c FILE] [--freestanding] [--wasm] [--js]`
   checks the program and builds a standalone executable or WebAssembly module. Default mode
   embeds the checked program into a self-contained binary supporting every Rift feature

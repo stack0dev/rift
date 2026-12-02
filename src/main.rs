@@ -95,6 +95,9 @@ Commands:
       --freestanding  Emit/compile zero-libc, zero-heap freestanding C11 from `profile system` modules
       --wasm          Compile reachable TIR directly to a standalone `.wasm` binary (no external toolchain)
       --js            With `--wasm`, also emit typed ESM (`.mjs`) and TypeScript (`.d.ts`) bindings
+  ts-types DIR [-o FILE] [--json]
+                      Write TypeScript declarations to stdout or FILE.
+      --json          Use HTTP/JSON wire types.
   trace [PATH...] --replay FILE
                       Replay a trace and print what each task did, one event
                       per line: effects, channel operations with their values,
@@ -811,6 +814,37 @@ fn policy_root_for(positional: &[String]) -> PathBuf {
         }
     }
     PathBuf::from(".")
+}
+
+fn cmd_ts_types(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(args) = parse_args(raw, &["out"], &["json"], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let [dir] = args.positional.as_slice() else {
+        return Err("ts-types needs one project directory".into());
+    };
+    if !Path::new(dir).is_dir() {
+        return Err(format!("expected a project directory at `{dir}`"));
+    }
+    let inputs = named_texts(&read_sources(&args.positional)?);
+    let (ws, _) = Workspace::build(inputs, default_threads());
+    let errors: Vec<_> = user_diagnostics(&ws)
+        .into_iter()
+        .filter(|d| rift::diag::is_error(d.code))
+        .collect();
+    if !errors.is_empty() {
+        for d in errors {
+            report_raw!("{}", human(&d));
+        }
+        return Ok(ExitCode::FAILURE);
+    }
+    let text = rift::ts_types::generate(&ws, args.has("json"));
+    if let Some(path) = args.value("out") {
+        std::fs::write(path, text).map_err(|e| format!("cannot write `{path}`: {e}"))?;
+        Ok(ExitCode::SUCCESS)
+    } else {
+        print_text(&text)
+    }
 }
 
 fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
@@ -2552,6 +2586,7 @@ fn main() -> ExitCode {
     let rest = raw.get(1..).unwrap_or(&[]);
     let result = match raw.first().map(String::as_str) {
         Some("check") => cmd_check(rest),
+        Some("ts-types") => cmd_ts_types(rest),
         Some("stops") => cmd_stops(rest),
         Some("run") => cmd_run(rest),
         Some("build") => cmd_build(rest),

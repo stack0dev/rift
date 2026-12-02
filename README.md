@@ -40,6 +40,7 @@ rift run examples/dice --record run.trace           # record all effects determi
 rift run examples/dice --replay run.trace           # replay with zero live I/O
 rift trace examples/dice --replay run.trace         # inspect recorded events
 
+rift ts-types packages/rift-web --json -o web.d.ts  # generate HTTP/JSON TypeScript declarations
 rift build examples/calc -o calc                    # standalone native bundle (full runtime)
 rift build examples/calc --aot-c -o calc            # monomorphized TIR -> C99 native binary
 rift build examples/wasm --wasm --js -o app.wasm    # pure-Rust WebAssembly + WASI + .mjs/.d.ts

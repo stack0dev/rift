@@ -57,6 +57,7 @@ pub mod thin;
 pub mod tir;
 pub mod tls;
 pub mod tools;
+pub mod ts_types;
 pub mod value;
 pub mod vm;
 pub mod wal;
