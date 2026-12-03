@@ -91,6 +91,9 @@ pub struct Helpers {
     pub bytes_concat: Option<u32>,
     pub hex_of_bytes: Option<u32>,
     pub bytes_eq_const: Option<u32>,
+    pub bytes_of_text: Option<u32>,
+    pub bytes_of_list: Option<u32>,
+    pub list_of_bytes: Option<u32>,
     pub val_eq: Option<u32>,
     pub map_empty: Option<u32>,
     pub map_set: Option<u32>,
@@ -373,6 +376,9 @@ pub fn emit_helpers(
         bytes_concat,
         hex_of_bytes,
         bytes_eq_const,
+        bytes_of_text,
+        bytes_of_list,
+        list_of_bytes,
     ) = if feat.bytes {
         let ba = e.add(vec![TY_I32], vec![TY_I32], build_bytes_alloc_body(alloc));
         let bu = e.add(
@@ -401,6 +407,21 @@ pub fn emit_helpers(
             vec![TY_I32],
             build_bytes_eq_const_body(),
         );
+        let bot = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_bytes_of_text_body(ba, memcpy),
+        );
+        let bol = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_bytes_of_list_body(ba, memcpy),
+        );
+        let lob = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_list_of_bytes_body(list_alloc, memcpy),
+        );
         (
             Some(ba),
             Some(bu),
@@ -409,9 +430,12 @@ pub fn emit_helpers(
             Some(bc),
             Some(hx),
             Some(eqc),
+            Some(bot),
+            Some(bol),
+            Some(lob),
         )
     } else {
-        (None, None, None, None, None, None, None)
+        (None, None, None, None, None, None, None, None, None, None)
     };
 
     let (
@@ -608,6 +632,9 @@ pub fn emit_helpers(
         bytes_concat,
         hex_of_bytes,
         bytes_eq_const,
+        bytes_of_text,
+        bytes_of_list,
+        list_of_bytes,
         val_eq,
         map_empty,
         map_set,
@@ -4004,6 +4031,133 @@ fn build_bytes_eq_const_body() -> Vec<u8> {
     c.local_get(6);
     c.op(OP_I32_EQZ);
     c.finish_body(&[(5, TY_I32)])
+}
+
+fn build_bytes_of_text_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // param 0: text (i32) -> i32 (Bytes)
+    // locals: 1: len, 2: out
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(1);
+    c.call(bytes_alloc_idx);
+    c.local_tee(2);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(1);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(2);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(0);
+        c.i32_const(12);
+        c.op(OP_I32_ADD);
+        c.local_get(1);
+        c.call(memcpy_idx);
+    }
+    c.op(OP_END);
+    c.local_get(2);
+    c.finish_body(&[(2, TY_I32)])
+}
+
+fn build_bytes_of_list_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // param 0: list (i32, List<U8>) -> i32 (Bytes)
+    // locals: 1: len, 2: out, 3: dst, 4: src, 5: i
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(1);
+    c.call(bytes_alloc_idx);
+    c.local_tee(2);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(1);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(2);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_set(3);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_set(4);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 16);
+        c.i32_const(LK_U8);
+        c.op(OP_I32_EQ);
+        c.if_(TY_VOID);
+        {
+            c.local_get(3);
+            c.local_get(4);
+            c.local_get(1);
+            c.call(memcpy_idx);
+        }
+        c.op(OP_ELSE);
+        {
+            // Boxed LK_VAL fallback (generic list of U8): each slot holds a TAG_BOX ptr
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(5);
+            c.local_get(1);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+            c.local_get(3);
+            c.local_get(5);
+            c.op(OP_I32_ADD);
+            c.local_get(4);
+            c.local_get(5);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.load(OP_I32_LOAD8_U, 0, 8);
+            c.store(OP_I32_STORE8, 0, 0);
+            c.local_get(5);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(5);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+        }
+        c.op(OP_END);
+    }
+    c.op(OP_END);
+    c.local_get(2);
+    c.finish_body(&[(5, TY_I32)])
+}
+
+fn build_list_of_bytes_body(list_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+    // param 0: bytes (i32) -> i32 (List<U8>)
+    // locals: 1: len, 2: out
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(1);
+    c.i32_const(LK_U8);
+    c.local_get(1);
+    c.call(list_alloc_idx);
+    c.local_tee(2);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(1);
+    c.i32_const(0);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    {
+        c.local_get(2);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(1);
+        c.call(memcpy_idx);
+    }
+    c.op(OP_END);
+    c.local_get(2);
+    c.finish_body(&[(2, TY_I32)])
 }
 
 fn build_hex_of_bytes_body(alloc_idx: u32) -> Vec<u8> {

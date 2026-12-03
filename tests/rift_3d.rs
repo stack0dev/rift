@@ -174,3 +174,65 @@ effects {{ fs, io }}
     assert_eq!(read_u32_le(&glb, bin_hdr + 4), 0x004E_4942); // "BIN\0"
     assert_eq!(bin_hdr + 8 + bin_len, glb.len());
 }
+
+#[test]
+fn rift_3d_compiles_to_standalone_wasm() {
+    let out_dir = TestDir::new("rift-3d-wasm");
+    let entry_path = out_dir.join("wasm_entry.rift");
+    std::fs::write(
+        &entry_path,
+        r#"module wasm_entry
+
+import mesh
+import png
+import sdf
+import vec3
+
+function make_flange_glb(resolution: I64) -> Bytes {
+  const disc = sdf.bevel(sdf.cylinder(1.0, 0.22), 0.03)
+  const hole = sdf.move_by(sdf.cylinder(0.09, 0.5), 0.65, 0.0, 0.0)
+  const part = sdf.cut(disc, sdf.polar_array(hole, 6))
+  const m = mesh.extract_mesh(part, resolution)
+  return mesh.to_glb(m, vec3.mat_aluminum())
+}
+
+function make_tiny_png() -> Bytes {
+  return png.encode_rgb(2, 2, bytes_of_text("RGBRGBRGBRGB"))
+}
+
+function main() -> I64 {
+  return bytes_length(make_flange_glb(8)) + bytes_length(make_tiny_png())
+}
+"#,
+    )
+    .unwrap();
+
+    let out_wasm = out_dir.join("rift3d.wasm");
+    let root = Path::new(PACKAGE);
+    let build = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args([
+            "build",
+            "--wasm",
+            "--js",
+            "--entry",
+            "wasm_entry.main",
+            "-o",
+            out_wasm.to_str().unwrap(),
+        ])
+        .arg(root.join("vec3.rift"))
+        .arg(root.join("sdf.rift"))
+        .arg(root.join("png.rift"))
+        .arg(root.join("mesh.rift"))
+        .arg(&entry_path)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "rift-3d wasm build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let wasm_bytes = std::fs::read(&out_wasm).unwrap();
+    assert!(wasm_bytes.starts_with(b"\0asm"));
+    assert!(out_dir.join("rift3d.mjs").exists());
+    assert!(out_dir.join("rift3d.d.ts").exists());
+}

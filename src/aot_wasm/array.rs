@@ -17,6 +17,7 @@ pub struct MathHelpers {
     pub f64_cos: u32,
     pub f64_tanh: u32,
     pub f64_pow: u32,
+    pub f64_atan2: u32,
     pub f64_of_text: u32,
 }
 
@@ -178,6 +179,7 @@ pub fn emit_math_helpers(
         vec![TY_F64],
         build_f64_pow(f64_exp, f64_log),
     );
+    let f64_atan2 = e.add(vec![TY_F64, TY_F64], vec![TY_F64], build_f64_atan2());
     let f64_of_text = e.add(
         vec![TY_I32],
         vec![TY_I32],
@@ -190,6 +192,7 @@ pub fn emit_math_helpers(
         f64_cos,
         f64_tanh,
         f64_pow,
+        f64_atan2,
         f64_of_text,
     }
 }
@@ -613,6 +616,235 @@ fn build_f64_tanh(exp_idx: u32) -> Vec<u8> {
     c.local_get(0);
     c.op(OP_F64_COPYSIGN);
     c.finish_body(&[(2, TY_F64)])
+}
+
+fn build_f64_atan2() -> Vec<u8> {
+    // params: 0: y (f64), 1: x (f64) -> f64
+    // locals: 2: ay (f64), 3: ax (f64), 4: r (f64), 5: u (f64), 6: u2 (f64), 7: res (f64)
+    let mut c = Code::new();
+    // NaN check: y != y || x != x -> NaN
+    c.local_get(0);
+    c.local_get(0);
+    c.op(OP_F64_NE);
+    c.local_get(1);
+    c.local_get(1);
+    c.op(OP_F64_NE);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.f64_const(f64::NAN);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    // ay = |y|, ax = |x|
+    c.local_get(0);
+    c.op(OP_F64_ABS);
+    c.local_set(2);
+    c.local_get(1);
+    c.op(OP_F64_ABS);
+    c.local_set(3);
+
+    // Handle x == 0
+    c.local_get(3);
+    c.f64_const(0.0);
+    c.op(OP_F64_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(2);
+        c.f64_const(0.0);
+        c.op(OP_F64_GT);
+        c.if_(TY_VOID);
+        {
+            c.f64_const(std::f64::consts::FRAC_PI_2);
+            c.local_get(0);
+            c.op(OP_F64_COPYSIGN);
+            c.op(OP_RETURN);
+        }
+        c.op(OP_END);
+        // y == 0 and x == 0: check sign bit of x
+        c.local_get(1);
+        c.op(OP_I64_REINTERPRET_F64);
+        c.i64_const(0);
+        c.op(OP_I64_LT_S);
+        c.if_(TY_VOID);
+        {
+            c.f64_const(std::f64::consts::PI);
+            c.local_get(0);
+            c.op(OP_F64_COPYSIGN);
+            c.op(OP_RETURN);
+        }
+        c.op(OP_END);
+        c.local_get(0);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // Handle infinities
+    c.local_get(2);
+    c.f64_const(f64::INFINITY);
+    c.op(OP_F64_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(3);
+        c.f64_const(f64::INFINITY);
+        c.op(OP_F64_EQ);
+        c.if_(TY_VOID);
+        {
+            c.local_get(1);
+            c.f64_const(0.0);
+            c.op(OP_F64_LT);
+            c.if_(TY_VOID);
+            {
+                c.f64_const(3.0 * std::f64::consts::FRAC_PI_4);
+                c.local_get(0);
+                c.op(OP_F64_COPYSIGN);
+                c.op(OP_RETURN);
+            }
+            c.op(OP_END);
+            c.f64_const(std::f64::consts::FRAC_PI_4);
+            c.local_get(0);
+            c.op(OP_F64_COPYSIGN);
+            c.op(OP_RETURN);
+        }
+        c.op(OP_END);
+        c.f64_const(std::f64::consts::FRAC_PI_2);
+        c.local_get(0);
+        c.op(OP_F64_COPYSIGN);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+    c.local_get(3);
+    c.f64_const(f64::INFINITY);
+    c.op(OP_F64_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(1);
+        c.f64_const(0.0);
+        c.op(OP_F64_LT);
+        c.if_(TY_VOID);
+        {
+            c.f64_const(std::f64::consts::PI);
+            c.local_get(0);
+            c.op(OP_F64_COPYSIGN);
+            c.op(OP_RETURN);
+        }
+        c.op(OP_END);
+        c.f64_const(0.0);
+        c.local_get(0);
+        c.op(OP_F64_COPYSIGN);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // r = min(ay, ax) / max(ay, ax) in [0, 1]
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_F64_LE);
+    c.if_(TY_VOID);
+    {
+        c.local_get(2);
+        c.local_get(3);
+        c.op(OP_F64_DIV);
+        c.local_set(4);
+    }
+    c.op(OP_ELSE);
+    {
+        c.local_get(3);
+        c.local_get(2);
+        c.op(OP_F64_DIV);
+        c.local_set(4);
+    }
+    c.op(OP_END);
+
+    // Range reduce r in [0, 1] into |u| <= tan(pi/12) = 0.2679491924311227
+    // If r > tan(pi/12): u = (sqrt(3)*r - 1) / (sqrt(3) + r), offset = pi/6
+    c.local_get(4);
+    c.f64_const(0.267_949_192_431_122_7);
+    c.op(OP_F64_GT);
+    c.if_(TY_VOID);
+    {
+        c.local_get(4);
+        c.f64_const(1.732_050_807_568_877_2);
+        c.op(OP_F64_MUL);
+        c.f64_const(1.0);
+        c.op(OP_F64_SUB);
+        c.local_get(4);
+        c.f64_const(1.732_050_807_568_877_2);
+        c.op(OP_F64_ADD);
+        c.op(OP_F64_DIV);
+        c.local_set(5);
+        c.f64_const(std::f64::consts::FRAC_PI_6);
+        c.local_set(7);
+    }
+    c.op(OP_ELSE);
+    {
+        c.local_get(4);
+        c.local_set(5);
+        c.f64_const(0.0);
+        c.local_set(7);
+    }
+    c.op(OP_END);
+
+    // u2 = u * u; res += u * (1 - u2/3 + u2^2/5 - ... + u2^12/25)
+    c.local_get(5);
+    c.local_get(5);
+    c.op(OP_F64_MUL);
+    c.local_set(6);
+    c.local_get(7);
+    c.local_get(5);
+    emit_horner(
+        &mut c,
+        6,
+        &[
+            1.0 / 25.0,
+            -1.0 / 23.0,
+            1.0 / 21.0,
+            -1.0 / 19.0,
+            1.0 / 17.0,
+            -1.0 / 15.0,
+            1.0 / 13.0,
+            -1.0 / 11.0,
+            1.0 / 9.0,
+            -1.0 / 7.0,
+            1.0 / 5.0,
+            -1.0 / 3.0,
+            1.0,
+        ],
+    );
+    c.op(OP_F64_MUL);
+    c.op(OP_F64_ADD);
+    c.local_set(7);
+
+    // If ay > ax: res = pi/2 - res
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_F64_GT);
+    c.if_(TY_VOID);
+    {
+        c.f64_const(std::f64::consts::FRAC_PI_2);
+        c.local_get(7);
+        c.op(OP_F64_SUB);
+        c.local_set(7);
+    }
+    c.op(OP_END);
+
+    // If x < 0: res = pi - res
+    c.local_get(1);
+    c.f64_const(0.0);
+    c.op(OP_F64_LT);
+    c.if_(TY_VOID);
+    {
+        c.f64_const(std::f64::consts::PI);
+        c.local_get(7);
+        c.op(OP_F64_SUB);
+        c.local_set(7);
+    }
+    c.op(OP_END);
+
+    // Restore sign of y
+    c.local_get(7);
+    c.local_get(0);
+    c.op(OP_F64_COPYSIGN);
+    c.finish_body(&[(6, TY_F64)])
 }
 
 fn build_f64_pow(exp_idx: u32, log_idx: u32) -> Vec<u8> {
