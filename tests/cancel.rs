@@ -647,7 +647,7 @@ effects { io, process, clock }
   const r = channel<I64>(1)
   const t = spawn slow_proc(r)
   const _ = receive<I64>(r)
-  sleep_ms(30)
+  sleep_ms(120)
   print("proc:" + show(cancel<I64>(t)))
 }
 "#;

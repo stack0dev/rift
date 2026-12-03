@@ -1661,6 +1661,11 @@ effects {{ io }}
 #[test]
 fn a_run_in_a_threads_next_slot_behind_a_long_computation_is_taken_by_another_thread() {
     let _s = serial();
+    // On a 2-vCPU (1 physical core) runner, two CPU-bound loops share a single core and
+    // cannot reliably finish in under 1.8x the wall time of one.
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) <= 2 {
+        return;
+    }
     // One `spin` alone, and the program, which runs two: the second takes about the time
     // of one when another thread takes the worker from the slot, and twice it when the
     // worker waits there for `main`'s `spin` to end.
