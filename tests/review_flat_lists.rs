@@ -383,9 +383,13 @@ fn record_traced(mode: Native) -> (String, String) {
 #[test]
 fn a_trace_with_lists_of_each_kind_replays_and_records_the_same_bytes() {
     let ws = workspace(&[("t.rift", TRACED)]);
+    let expected = TRACE_AT_BASE.replace(
+        "\"version\":\"0.0.1\"",
+        &format!("\"version\":\"{}\"", rift::VERSION),
+    );
     for mode in [Native::Off, Native::Tir, Native::Typed] {
         let (trace, out) = record_traced(mode);
-        assert_eq!(trace, TRACE_AT_BASE, "{mode:?}");
+        assert_eq!(trace, expected, "{mode:?}");
         assert_eq!(out, "-8 3 7 10 3.5 5.0 -4.0 1.5 odd even even odd x y\n");
         let base = read_trace(TRACE_AT_BASE).unwrap();
         let n = base.entries.len();
