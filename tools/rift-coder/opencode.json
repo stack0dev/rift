@@ -15,7 +15,7 @@
         "inkling-2-mini:latest": {
           "name": "Inkling 2 Mini (Local MLX)",
           "limit": {
-            "context": 131072,
+            "context": 262144,
             "output": 8192
           }
         }
