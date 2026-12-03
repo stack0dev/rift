@@ -917,6 +917,16 @@ effects { net, fs }
 extern function tls_accept_within(listener: Listener, cert_file: Text, key_file: Text, ms: I64) -> Result<Conn, Text>
 effects { net, fs, clock }
 
+/// Negotiated TLS protocol version on `conn` (for example `"TLSv1.3"` or `"TLSv1.2"`),
+/// or `""` for a plain TCP or closed connection.
+extern function tls_protocol(conn: Conn) -> Text
+effects { net }
+
+/// Negotiated TLS key-exchange group on `conn` (for example `"X25519MLKEM768"` or `"X25519"`),
+/// or `""` for a plain TCP, closed, or older TLS connection where no group name is reported.
+extern function tls_group(conn: Conn) -> Text
+effects { net }
+
 /// Listen for stream connections on the Unix domain socket at `path`. The returned
 /// `Listener` works with `net_accept`, `net_accept_within`, `net_listener_address`, and
 /// `net_close_listener`.

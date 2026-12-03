@@ -115,6 +115,9 @@ function echo(l: Listener) -> Result<Unit, Text>
 effects { net, fs, clock }
 {
   const c = tls_accept_within(l, "server.crt", "server.key", 5000)?
+  const proto = tls_protocol(c)
+  if proto != "TLSv1.3" && proto != "TLSv1.2" { return Err("unexpected TLS protocol: " + proto) }
+  if proto == "TLSv1.3" && text_length(tls_group(c)) == 0 { return Err("missing TLS 1.3 group") }
   var data = b""
   while true {
     const part = net_read_within(c, 8191, 5000)?

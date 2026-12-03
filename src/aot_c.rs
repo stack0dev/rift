@@ -5322,6 +5322,8 @@ typedef struct x509_store_ctx_st X509_STORE_CTX;
 enum {
   RIFT_SSL_VERIFY_PEER = 1, RIFT_SSL_FILETYPE_PEM = 1,
   RIFT_SSL_CTRL_MODE = 33, RIFT_SSL_CTRL_SET_TLSEXT_HOSTNAME = 55,
+  RIFT_SSL_CTRL_SET_GROUPS_LIST = 92, RIFT_SSL_CTRL_SET_MIN_PROTO_VERSION = 123,
+  RIFT_SSL_CTRL_GET_NEGOTIATED_GROUP = 134, RIFT_TLS1_2_VERSION = 0x0303,
   RIFT_SSL_PARTIAL_WRITE = 1, RIFT_SSL_MOVING_WRITE_BUFFER = 2,
   RIFT_SSL_WANT_READ = 2, RIFT_SSL_WANT_WRITE = 3, RIFT_SSL_SYSCALL = 5, RIFT_SSL_ZERO_RETURN = 6
 };
@@ -5353,12 +5355,17 @@ enum {
   F(int, SSL_write, (SSL *, const void *, int)) \
   F(int, SSL_shutdown, (SSL *)) \
   F(int, SSL_get_error, (const SSL *, int)) \
+  F(const char *, SSL_get_version, (const SSL *)) \
   F(void, ERR_clear_error, (void)) \
   F(unsigned long, ERR_get_error, (void)) \
   F(void, ERR_error_string_n, (unsigned long, char *, size_t))
 
 #define RIFT_SSL_FIELD(type, name, args) type (*name) args;
-static struct { RIFT_SSL_FUNCTIONS(RIFT_SSL_FIELD) } tls;
+static struct {
+  RIFT_SSL_FUNCTIONS(RIFT_SSL_FIELD)
+  const char *(*SSL_group_to_name)(SSL *, int);
+  const char *(*OBJ_nid2sn)(int);
+} tls;
 #undef RIFT_SSL_FIELD
 static pthread_once_t rift_ssl_once = PTHREAD_ONCE_INIT;
 static const char *rift_ssl_load_error;
@@ -5371,13 +5378,15 @@ static void *rift_library(const char *override, const char **names) {
 
 static void rift_load_ssl(void) {
 #ifdef __APPLE__
-#define RIFT_LIBS(n) "/opt/homebrew/opt/openssl@3/lib/" n ".3.dylib", \
+#define RIFT_LIBS(n) "/opt/homebrew/opt/openssl@4/lib/" n ".4.dylib", \
+  "/opt/homebrew/lib/" n ".4.dylib", "/opt/homebrew/opt/openssl@3/lib/" n ".3.dylib", \
   "/opt/homebrew/opt/openssl/lib/" n ".dylib", "/opt/homebrew/lib/" n ".3.dylib", \
-  "/opt/homebrew/lib/" n ".4.dylib", "/opt/homebrew/lib/" n ".dylib", \
-  "/usr/local/opt/openssl@3/lib/" n ".3.dylib", "/usr/local/opt/openssl/lib/" n ".dylib", \
-  "/usr/local/lib/" n ".dylib", n ".3.dylib", n ".4.dylib", n ".dylib", NULL
+  "/opt/homebrew/lib/" n ".dylib", "/usr/local/opt/openssl@4/lib/" n ".4.dylib", \
+  "/usr/local/lib/" n ".4.dylib", "/usr/local/opt/openssl@3/lib/" n ".3.dylib", \
+  "/usr/local/opt/openssl/lib/" n ".dylib", "/usr/local/lib/" n ".dylib", \
+  n ".4.dylib", n ".3.dylib", n ".dylib", NULL
 #else
-#define RIFT_LIBS(n) n ".so.3", n ".so.1.1", n ".so", NULL
+#define RIFT_LIBS(n) n ".so.4", n ".so.3", n ".so.1.1", n ".so", NULL
 #endif
   const char *ssl_names[] = {RIFT_LIBS("libssl")}, *crypto_names[] = {RIFT_LIBS("libcrypto")};
 #undef RIFT_LIBS
@@ -5391,6 +5400,9 @@ static void rift_load_ssl(void) {
   RIFT_SSL_FUNCTIONS(RIFT_SSL_LOAD)
 #undef RIFT_SSL_LOAD
 #undef RIFT_SSL_FUNCTIONS
+  tls.SSL_group_to_name = (const char *(*)(SSL *, int))dlsym(ssl, "SSL_group_to_name");
+  tls.OBJ_nid2sn = (const char *(*)(int))dlsym(ssl, "OBJ_nid2sn");
+  if (!tls.OBJ_nid2sn && crypto) tls.OBJ_nid2sn = (const char *(*)(int))dlsym(crypto, "OBJ_nid2sn");
 }
 
 /* OpenSSL writes through a socket BIO. Linux has no SO_NOSIGPIPE. Block the
@@ -5935,6 +5947,9 @@ static RiftVal rift_tls_setup(RiftSocket *s, bool server, RiftVal name, RiftVal 
   s->ctx = tls.SSL_CTX_new(server ? tls.TLS_server_method() : tls.TLS_client_method());
   if (!s->ctx) return rift_tls_error(NULL, "failed to create TLS context");
   tls.SSL_CTX_ctrl(s->ctx, RIFT_SSL_CTRL_MODE, RIFT_SSL_PARTIAL_WRITE | RIFT_SSL_MOVING_WRITE_BUFFER, NULL);
+  tls.SSL_CTX_ctrl(s->ctx, RIFT_SSL_CTRL_SET_MIN_PROTO_VERSION, RIFT_TLS1_2_VERSION, NULL);
+  if (tls.SSL_CTX_ctrl(s->ctx, RIFT_SSL_CTRL_SET_GROUPS_LIST, 0, (void *)"X25519MLKEM768:X25519:P-256:P-384") != 1)
+    tls.ERR_clear_error();
   if (server) {
     if (tls.SSL_CTX_use_certificate_chain_file(s->ctx, first) != 1)
       return rift_tls_error(NULL, "cannot load TLS certificate");
@@ -5963,6 +5978,26 @@ static RiftVal rift_tls_setup(RiftSocket *s, bool server, RiftVal name, RiftVal 
     }
   }
   return rift_val_unit();
+}
+
+static RiftVal rift_tls_info(RiftVal sock, bool want_group) {
+  RiftSocket *s = sock.data.p;
+  pthread_mutex_lock(&rift_task_lock);
+  const char *out = NULL;
+  if (!s->closed && s->ssl) {
+    if (!want_group) {
+      out = tls.SSL_get_version(s->ssl);
+    } else {
+      int id = (int)tls.SSL_ctrl(s->ssl, RIFT_SSL_CTRL_GET_NEGOTIATED_GROUP, 0, NULL);
+      if (id > 0) {
+        if (tls.SSL_group_to_name) out = tls.SSL_group_to_name(s->ssl, id);
+        else if (tls.OBJ_nid2sn) out = tls.OBJ_nid2sn(id);
+      }
+    }
+  }
+  RiftVal v = out ? rift_text_new(out, strlen(out)) : rift_val_text_lit("");
+  pthread_mutex_unlock(&rift_task_lock);
+  return v;
 }
 
 static RiftVal rift_tls_open(int op, RiftVal source, RiftVal name, RiftVal file, int64_t end) {
@@ -8841,6 +8876,9 @@ fn emit_extern(
                 }
                 "net_listener_address" | "net_peer_address" | "udp_address" => {
                     format!("rift_socket_name({a}, {})", base == "net_peer_address")
+                }
+                "tls_protocol" | "tls_group" => {
+                    format!("rift_tls_info({a}, {})", base == "tls_group")
                 }
                 "net_close" | "net_close_listener" | "net_close_write" | "udp_close" => {
                     format!("rift_socket_close({a}, {})", base == "net_close_write")

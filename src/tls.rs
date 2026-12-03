@@ -18,9 +18,18 @@ const SSL_VERIFY_PEER: c_int = 1;
 const SSL_FILETYPE_PEM: c_int = 1;
 const SSL_CTRL_MODE: c_int = 33;
 const SSL_CTRL_SET_TLSEXT_HOSTNAME: c_int = 55;
+const SSL_CTRL_SET_GROUPS_LIST: c_int = 92;
+const SSL_CTRL_SET_MIN_PROTO_VERSION: c_int = 123;
+const SSL_CTRL_GET_NEGOTIATED_GROUP: c_int = 134;
+const TLS1_2_VERSION: c_long = 0x0303;
 const TLSEXT_NAMETYPE_HOST_NAME: c_long = 0;
 const SSL_MODE_ENABLE_PARTIAL_WRITE: c_long = 0x1;
 const SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER: c_long = 0x2;
+
+/// Preferred TLS 1.3 key-exchange groups: hybrid post-quantum ML-KEM-768 + X25519 first,
+/// followed by classical ECDHE groups. Applied best-effort so OpenSSL < 3.5 falls back
+/// cleanly to its default classical groups.
+const PQ_GROUPS_LIST: &CStr = c"X25519MLKEM768:X25519:P-256:P-384";
 
 const SSL_ERROR_WANT_READ: c_int = 2;
 const SSL_ERROR_WANT_WRITE: c_int = 3;
@@ -69,6 +78,9 @@ struct OpenSsl {
     ssl_shutdown: unsafe extern "C" fn(*mut c_void) -> c_int,
     ssl_get_error: unsafe extern "C" fn(*const c_void, c_int) -> c_int,
     ssl_pending: unsafe extern "C" fn(*const c_void) -> c_int,
+    ssl_get_version: unsafe extern "C" fn(*const c_void) -> *const c_char,
+    ssl_group_to_name: Option<unsafe extern "C" fn(*mut c_void, c_int) -> *const c_char>,
+    obj_nid2sn: Option<unsafe extern "C" fn(c_int) -> *const c_char>,
     err_get_error: unsafe extern "C" fn() -> c_ulong,
     err_clear_error: unsafe extern "C" fn(),
     err_error_string_n: unsafe extern "C" fn(c_ulong, *mut c_char, libc::size_t),
@@ -185,16 +197,19 @@ fn load_openssl() -> Result<OpenSsl, String> {
     {
         ssl_candidates.extend(
             [
+                "/opt/homebrew/opt/openssl@4/lib/libssl.4.dylib",
+                "/opt/homebrew/lib/libssl.4.dylib",
                 "/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib",
                 "/opt/homebrew/opt/openssl/lib/libssl.dylib",
                 "/opt/homebrew/lib/libssl.3.dylib",
-                "/opt/homebrew/lib/libssl.4.dylib",
                 "/opt/homebrew/lib/libssl.dylib",
+                "/usr/local/opt/openssl@4/lib/libssl.4.dylib",
+                "/usr/local/lib/libssl.4.dylib",
                 "/usr/local/opt/openssl@3/lib/libssl.3.dylib",
                 "/usr/local/opt/openssl/lib/libssl.dylib",
                 "/usr/local/lib/libssl.dylib",
-                "libssl.3.dylib",
                 "libssl.4.dylib",
+                "libssl.3.dylib",
                 "libssl.dylib",
             ]
             .into_iter()
@@ -202,16 +217,19 @@ fn load_openssl() -> Result<OpenSsl, String> {
         );
         crypto_candidates.extend(
             [
+                "/opt/homebrew/opt/openssl@4/lib/libcrypto.4.dylib",
+                "/opt/homebrew/lib/libcrypto.4.dylib",
                 "/opt/homebrew/opt/openssl@3/lib/libcrypto.3.dylib",
                 "/opt/homebrew/opt/openssl/lib/libcrypto.dylib",
                 "/opt/homebrew/lib/libcrypto.3.dylib",
-                "/opt/homebrew/lib/libcrypto.4.dylib",
                 "/opt/homebrew/lib/libcrypto.dylib",
+                "/usr/local/opt/openssl@4/lib/libcrypto.4.dylib",
+                "/usr/local/lib/libcrypto.4.dylib",
                 "/usr/local/opt/openssl@3/lib/libcrypto.3.dylib",
                 "/usr/local/opt/openssl/lib/libcrypto.dylib",
                 "/usr/local/lib/libcrypto.dylib",
-                "libcrypto.3.dylib",
                 "libcrypto.4.dylib",
+                "libcrypto.3.dylib",
                 "libcrypto.dylib",
             ]
             .into_iter()
@@ -222,14 +240,19 @@ fn load_openssl() -> Result<OpenSsl, String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         ssl_candidates.extend(
-            ["libssl.so.3", "libssl.so.1.1", "libssl.so"]
+            ["libssl.so.4", "libssl.so.3", "libssl.so.1.1", "libssl.so"]
                 .into_iter()
                 .map(String::from),
         );
         crypto_candidates.extend(
-            ["libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so"]
-                .into_iter()
-                .map(String::from),
+            [
+                "libcrypto.so.4",
+                "libcrypto.so.3",
+                "libcrypto.so.1.1",
+                "libcrypto.so",
+            ]
+            .into_iter()
+            .map(String::from),
         );
     }
 
@@ -237,6 +260,7 @@ fn load_openssl() -> Result<OpenSsl, String> {
     {
         ssl_candidates.extend(
             [
+                "libssl-4-x64.dll",
                 "libssl-3-x64.dll",
                 "libssl-3.dll",
                 "libssl-1_1-x64.dll",
@@ -247,6 +271,7 @@ fn load_openssl() -> Result<OpenSsl, String> {
         );
         crypto_candidates.extend(
             [
+                "libcrypto-4-x64.dll",
                 "libcrypto-3-x64.dll",
                 "libcrypto-3.dll",
                 "libcrypto-1_1-x64.dll",
@@ -296,6 +321,9 @@ fn load_openssl() -> Result<OpenSsl, String> {
             ssl_shutdown: sym(ssl_h, None, "SSL_shutdown")?,
             ssl_get_error: sym(ssl_h, None, "SSL_get_error")?,
             ssl_pending: sym(ssl_h, None, "SSL_pending")?,
+            ssl_get_version: sym(ssl_h, None, "SSL_get_version")?,
+            ssl_group_to_name: sym(ssl_h, None, "SSL_group_to_name").ok(),
+            obj_nid2sn: sym(ssl_h, crypto_h, "OBJ_nid2sn").ok(),
             err_get_error: sym(ssl_h, crypto_h, "ERR_get_error")?,
             err_clear_error: sym(ssl_h, crypto_h, "ERR_clear_error")?,
             err_error_string_n: sym(ssl_h, crypto_h, "ERR_error_string_n")?,
@@ -328,6 +356,36 @@ fn openssl_error(api: &OpenSsl, fallback: &str) -> String {
 fn clear_errors(api: &OpenSsl) {
     // SAFETY: Clears the thread-local OpenSSL error queue.
     unsafe { (api.err_clear_error)() };
+}
+
+/// Applies common TLS hardening to a newly created `SSL_CTX*`:
+/// partial/moving writes, TLS 1.2 minimum protocol version, and best-effort
+/// hybrid post-quantum (`X25519MLKEM768`) key-exchange group preference.
+fn configure_ctx(api: &OpenSsl, ctx: *mut c_void) {
+    // SAFETY: `ctx` is a valid non-null `SSL_CTX*`, and `PQ_GROUPS_LIST` is a static NUL-terminated string.
+    unsafe {
+        (api.ssl_ctx_ctrl)(
+            ctx,
+            SSL_CTRL_MODE,
+            SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
+            std::ptr::null_mut(),
+        );
+        (api.ssl_ctx_ctrl)(
+            ctx,
+            SSL_CTRL_SET_MIN_PROTO_VERSION,
+            TLS1_2_VERSION,
+            std::ptr::null_mut(),
+        );
+        if (api.ssl_ctx_ctrl)(
+            ctx,
+            SSL_CTRL_SET_GROUPS_LIST,
+            0,
+            PQ_GROUPS_LIST.as_ptr().cast_mut().cast(),
+        ) != 1
+        {
+            clear_errors(api);
+        }
+    }
 }
 
 /// An active OpenSSL session attached to a non-blocking socket descriptor.
@@ -377,14 +435,9 @@ impl TlsSession {
             ctx,
             ssl: std::ptr::null_mut(),
         };
+        configure_ctx(api, ctx);
         // SAFETY: `ctx` is a valid non-null `SSL_CTX*`.
         unsafe {
-            (api.ssl_ctx_ctrl)(
-                ctx,
-                SSL_CTRL_MODE,
-                SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
-                std::ptr::null_mut(),
-            );
             (api.ssl_ctx_set_verify)(ctx, SSL_VERIFY_PEER, std::ptr::null());
         }
         match ca_file {
@@ -494,15 +547,7 @@ impl TlsSession {
             ctx,
             ssl: std::ptr::null_mut(),
         };
-        // SAFETY: `ctx` is valid.
-        unsafe {
-            (api.ssl_ctx_ctrl)(
-                ctx,
-                SSL_CTRL_MODE,
-                SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER,
-                std::ptr::null_mut(),
-            );
-        }
+        configure_ctx(api, ctx);
         let c_cert = CString::new(cert_file)
             .map_err(|_| format!("certificate path `{cert_file}` contains a NUL byte"))?;
         // SAFETY: `ctx` is valid and `c_cert` is NUL-terminated.
@@ -568,6 +613,51 @@ impl TlsSession {
     pub fn has_pending(&self) -> bool {
         // SAFETY: `self.ssl` is valid.
         unsafe { (self.api.ssl_pending)(self.ssl) > 0 }
+    }
+
+    /// Negotiated TLS protocol version (e.g. `"TLSv1.3"`, `"TLSv1.2"`), or `""` if unknown.
+    pub fn protocol(&self) -> String {
+        // SAFETY: `self.ssl` is valid; `SSL_get_version` returns a static NUL-terminated string.
+        let ptr = unsafe { (self.api.ssl_get_version)(self.ssl) };
+        if ptr.is_null() {
+            return String::new();
+        }
+        // SAFETY: `ptr` is a static C string owned by OpenSSL.
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// Negotiated key-exchange group (e.g. `"X25519MLKEM768"`, `"X25519"`), or `""` if unavailable.
+    pub fn group(&self) -> String {
+        // SAFETY: `self.ssl` is valid; `SSL_CTRL_GET_NEGOTIATED_GROUP` returns the group NID or 0.
+        let id = unsafe {
+            (self.api.ssl_ctrl)(
+                self.ssl,
+                SSL_CTRL_GET_NEGOTIATED_GROUP,
+                0,
+                std::ptr::null_mut(),
+            )
+        } as c_int;
+        if id <= 0 {
+            return String::new();
+        }
+        let ptr = if let Some(group_to_name) = self.api.ssl_group_to_name {
+            // SAFETY: `self.ssl` is valid and `id` came from `SSL_get_negotiated_group`.
+            unsafe { group_to_name(self.ssl, id) }
+        } else if let Some(nid2sn) = self.api.obj_nid2sn {
+            // SAFETY: `id` is a valid OpenSSL NID.
+            unsafe { nid2sn(id) }
+        } else {
+            std::ptr::null()
+        };
+        if ptr.is_null() {
+            return String::new();
+        }
+        // SAFETY: OpenSSL returns a NUL-terminated name pointer valid while `self.ssl` is alive.
+        unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
     }
 
     /// Reads up to `want` decrypted bytes (at most `i32::MAX`) without blocking.

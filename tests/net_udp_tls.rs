@@ -636,3 +636,102 @@ effects {{ net, fs, clock, io }}
         assert_eq!(replay_out, live_out, "cancel replay mode={mode:?}");
     }
 }
+
+#[test]
+fn tls_protocol_and_group_report_negotiated_parameters_and_replay() {
+    let dir = TestDir::new("tls-pq-info");
+    let Some((cert, key)) = generate_test_cert(&dir) else {
+        return;
+    };
+    let cert_esc = escape_rift_str(&cert);
+    let key_esc = escape_rift_str(&key);
+    let src = format!(
+        r#"module app
+
+function srv_tls(l: Listener, cert: Text, key: Text) -> Result<Text, Text>
+effects {{ net, fs }}
+{{
+  const c = tls_accept(l, cert, key)?
+  const info = tls_protocol(c) + "|" + tls_group(c)
+  const _ = net_write(c, bytes_of_text("ok"))?
+  net_close(c)
+  if tls_protocol(c) != "" || tls_group(c) != "" {{
+    return Err("closed TLS socket should return empty protocol/group")
+  }}
+  return Ok(info)
+}}
+
+function srv_plain(l: Listener) -> Result<Unit, Text>
+effects {{ net }}
+{{
+  const c = net_accept(l)?
+  if tls_protocol(c) != "" || tls_group(c) != "" {{
+    net_close(c)
+    return Err("plain TCP socket should return empty protocol/group")
+  }}
+  net_close(c)
+  return Ok(())
+}}
+
+function main() -> Result<Unit, Text>
+effects {{ net, fs, io }}
+{{
+  // 1. Plain TCP connection reports empty protocol and group.
+  const pl = net_listen("127.0.0.1:0")?
+  const paddr = net_listener_address(pl)
+  const pt = spawn srv_plain(pl)
+  const pc = net_connect(paddr)?
+  if tls_protocol(pc) != "" || tls_group(pc) != "" {{
+    return Err("plain client should return empty protocol/group")
+  }}
+  net_close(pc)
+  const _ = wait<Result<Unit, Text>>(pt)?
+  net_close_listener(pl)
+
+  // 2. TLS connection reports protocol >= TLSv1.2 and negotiated key-exchange group.
+  const tl = net_listen("127.0.0.1:0")?
+  const taddr = net_listener_address(tl)
+  const tt = spawn srv_tls(tl, "{cert_esc}", "{key_esc}")
+  const tc = tls_connect_with_ca(taddr, "localhost", "{cert_esc}")?
+  const cproto = tls_protocol(tc)
+  const cgroup = tls_group(tc)
+  const _ = net_read(tc, 64)?
+  net_close(tc)
+  const sinfo = wait<Result<Text, Text>>(tt)?
+  net_close_listener(tl)
+
+  print("client:" + cproto + "|" + cgroup)
+  print("server:" + sinfo)
+  return Ok(())
+}}
+"#
+    );
+
+    let (live_out, trace) = run_rift(&src, Native::Typed, true);
+    let trace = trace.expect("recorded trace");
+    let lines: Vec<&str> = live_out.lines().collect();
+    assert_eq!(lines.len(), 2, "output={live_out:?}");
+    assert!(
+        lines[0].starts_with("client:TLSv1.3|") || lines[0].starts_with("client:TLSv1.2|"),
+        "expected TLSv1.2 or TLSv1.3, got {:?}",
+        lines[0]
+    );
+    assert_eq!(
+        lines[0].trim_start_matches("client:"),
+        lines[1].trim_start_matches("server:"),
+        "client and server should agree on negotiated TLS protocol and group"
+    );
+    if lines[0].starts_with("client:TLSv1.3|") {
+        let group = lines[0].trim_start_matches("client:TLSv1.3|");
+        assert!(
+            !group.is_empty(),
+            "expected non-empty TLS 1.3 negotiated group, got {:?}",
+            lines[0]
+        );
+    }
+
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        let replay_out = replay_rift(&src, &trace, mode);
+        assert_eq!(replay_out, live_out, "replay mode={mode:?}");
+    }
+}
