@@ -1,0 +1,39 @@
+import type { LlmsTxt } from "@pylonsync/react";
+
+// app/llms.ts is served at /llms.txt, in llmstxt.org format.
+const SITE = "https://rift.stack0.app";
+const REPO = "https://github.com/stack0dev/rift";
+const RAW = "https://raw.githubusercontent.com/stack0dev/rift/main";
+
+export default function llms(): LlmsTxt {
+  return {
+    title: "Rift",
+    summary:
+      "Rift is a programming language for AI agents. The compiler checks a program after every edit, proves where a program can stop with an error, records every effect so a run replays exactly, and compiles to native code, WebAssembly, or C.",
+    details: [
+      `Install on macOS or Linux with \`curl -fsSL ${RAW}/scripts/install.sh | sh\`. On Windows, use \`irm ${RAW}/scripts/install.ps1 | iex\` in PowerShell.`,
+      "The reference is in the binary. Run `rift guide --brief` for the short reference, or `rift guide` for the full language reference. The full guide lists every prelude function, effect, diagnostic code, and MCP tool, and a test keeps it in sync with the compiler.",
+      "To edit a Rift project from an agent, attach the MCP server: `claude mcp add rift -- rift mcp /path/to/project`. All sessions on one project share one daemon. Each edit names the revision it read, and an edit against an old revision changes nothing.",
+      "Use `rift check --json .` for diagnostics with structured fixes, `rift fix .` to apply each fix that has one answer, `rift stops .` to list each place a program can stop as proved, open, or fails, and `rift run DIR --record FILE` / `--replay FILE` to record and replay a run.",
+      "Rift syntax differs from other languages in ways that cause errors. Every generic call needs explicit type arguments (`list_length<I64>(xs)`). Bindings are `const` and `var`, not `let`. Functions declare their effects (`effects { io }`). Every top-level definition starts at column 0. Read the brief guide before writing code.",
+    ],
+    sections: [
+      {
+        title: "Docs",
+        links: [
+          { title: "Website", url: `${SITE}/index.md`, notes: "This site as markdown" },
+          { title: "Brief guide", url: `${REPO}/blob/main/docs/guide-brief.md`, notes: "Same text as `rift guide --brief`" },
+          { title: "Full guide", url: `${REPO}/blob/main/docs/guide.md`, notes: "Same text as `rift guide`" },
+          { title: "README", url: `${REPO}/blob/main/README.md`, notes: "Commands, platforms, latency numbers" },
+        ],
+      },
+      {
+        title: "Optional",
+        links: [
+          { title: "Showcase", url: `${REPO}/blob/main/docs/showcase.md`, notes: "An HTTP service with a race, found and replayed" },
+          { title: "Scorecard", url: `${REPO}/blob/main/docs/scorecard.md`, notes: "Measured comparisons with Python, Node, Go, Rust, and TypeScript" },
+        ],
+      },
+    ],
+  };
+}
