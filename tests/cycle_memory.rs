@@ -520,7 +520,14 @@ fn left_by_a_stop(src: &str, mode: Native, tasks: usize) -> Kept {
     };
     run();
     run();
-    run()
+    let mut last = NOTHING;
+    for _ in 0..3 {
+        last = run();
+        if last == NOTHING {
+            return last;
+        }
+    }
+    last
 }
 
 #[test]

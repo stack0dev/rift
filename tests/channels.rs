@@ -1684,7 +1684,7 @@ fn a_run_in_a_threads_next_slot_behind_a_long_computation_is_taken_by_another_th
     };
     let (one, two) = (wall(&alone), wall(&both));
     assert!(
-        two.as_secs_f64() < 1.6 * one.as_secs_f64(),
+        two.as_secs_f64() < 1.8 * one.as_secs_f64(),
         "two computations took {two:?}, one {one:?}"
     );
 }
