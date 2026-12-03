@@ -624,6 +624,98 @@ effects { io }
 }
 
 #[test]
+fn wasm_emits_and_runs_atan2_and_bytes_conversions() {
+    let dir = TestDir::new("std-builtins-wasm-geom");
+    let src = dir.join("geom.rift");
+    std::fs::write(
+        &src,
+        r#"module geom
+
+function atan2_check(y: F64, x: F64) -> F64 {
+  return f64_atan2(y, x)
+}
+
+function text_roundtrip_len(s: Text) -> I64 {
+  const b = bytes_of_text(s)
+  const xs = list_of_bytes(b)
+  const b2 = bytes_of_list(xs)
+  return if bytes_eq_const(b, b2) { bytes_length(b2) } else { -1 }
+}
+
+function main() -> I64 {
+  const _a = atan2_check(1.0, 1.0)
+  return text_roundtrip_len("rift-3d")
+}
+"#,
+    )
+    .unwrap();
+    let out_wasm = dir.join("geom.wasm");
+    let build = Command::new(rift_bin())
+        .args([
+            "build",
+            "--wasm",
+            "--js",
+            src.to_str().unwrap(),
+            "-o",
+            out_wasm.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "wasm build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let wasm_bytes = std::fs::read(&out_wasm).unwrap();
+    assert!(wasm_bytes.starts_with(b"\0asm"));
+    let out_mjs = dir.join("geom.mjs");
+    assert!(out_mjs.exists());
+
+    // Execute the compiled WASM module in node (when available) to verify IEEE-754 parity.
+    if let Ok(node_ok) = Command::new("node").arg("--version").output()
+        && node_ok.status.success()
+    {
+        let runner = dir.join("run.mjs");
+        std::fs::write(
+            &runner,
+            r#"import { readFile } from "node:fs/promises";
+import { instantiate } from "./geom.mjs";
+const w = await instantiate(await readFile("./geom.wasm"));
+const cases = [
+  [0, 1], [1, 1], [1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1],
+  [0.3, -0.4], [-3.7, 2.1], [1e-9, -1.0], [Infinity, 1], [Infinity, Infinity],
+  [-Infinity, -Infinity], [1, -Infinity], [-0.0, -0.0],
+];
+for (const [y, x] of cases) {
+  const got = w.atan2_check(y, x);
+  const exp = Math.atan2(y, x);
+  if (Math.abs(got - exp) > 1e-12) {
+    throw new Error(`atan2(${y}, ${x}): got ${got}, expected ${exp}`);
+  }
+}
+if (!Number.isNaN(w.atan2_check(NaN, 1))) throw new Error("expected NaN");
+if (w.text_roundtrip_len("hello, rift!") !== 12n) throw new Error("roundtrip failed");
+if (w.text_roundtrip_len("") !== 0n) throw new Error("empty roundtrip failed");
+console.log("WASM_GEOM_OK");
+"#,
+        )
+        .unwrap();
+        let run = Command::new("node")
+            .arg(&runner)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "node wasm execution failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "WASM_GEOM_OK");
+    }
+}
+
+#[test]
 fn cli_respects_env_mode_and_audit_proofs() {
     let dir = TestDir::new("std-builtins-cli");
     let src = dir.join("pure.rift");

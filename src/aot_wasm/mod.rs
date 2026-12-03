@@ -653,9 +653,8 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         "list_slice" | "list_concat" | "list_reverse" | "list_contains" => feat.list_extra = true,
         "bytes_empty" | "bytes_length" | "bytes_push" | "bytes_slice" | "bytes_concat"
         | "bytes_push_u16_le" | "bytes_push_u16_be" | "bytes_push_u32_le" | "bytes_push_u32_be"
-        | "bytes_push_u64_le" | "bytes_push_u64_be" | "hex_of_bytes" | "bytes_eq_const" => {
-            feat.bytes = true
-        }
+        | "bytes_push_u64_le" | "bytes_push_u64_be" | "hex_of_bytes" | "bytes_eq_const"
+        | "bytes_of_text" | "bytes_of_list" | "list_of_bytes" => feat.bytes = true,
         "map_empty" | "map_size" | "map_get" | "map_get_or" | "map_has" | "map_set"
         | "map_remove" | "map_keys" | "map_values" => {
             feat.map = true;
@@ -667,7 +666,8 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
             feat.map = true;
             feat.val_eq = true;
         }
-        "f64_exp" | "f64_log" | "f64_sin" | "f64_cos" | "f64_tanh" | "f64_pow" | "f64_of_text" => {
+        "f64_exp" | "f64_log" | "f64_sin" | "f64_cos" | "f64_tanh" | "f64_pow" | "f64_atan2"
+        | "f64_of_text" => {
             feat.math = true;
         }
         "text_of_array" => {
@@ -2900,6 +2900,21 @@ fn emit_call_extern(
             c.call(helpers.bytes_eq_const.expect("bytes_eq_const"));
             c.local_set(lay.loc(dst.unwrap()));
         }
+        "bytes_of_text" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.bytes_of_text.expect("bytes_of_text"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "bytes_of_list" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.bytes_of_list.expect("bytes_of_list"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "list_of_bytes" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.list_of_bytes.expect("list_of_bytes"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
         "bytes_push_u16_le" | "bytes_push_u16_be" => {
             let be = name.ends_with("_be");
             emit_bytes_push_int(c, lay, helpers, args[0], args[1], 2, be, true);
@@ -3001,6 +3016,12 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[0]));
             c.local_get(lay.loc(args[1]));
             c.call(helpers.math.expect("math").f64_pow);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_atan2" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.math.expect("math").f64_atan2);
             c.local_set(lay.loc(dst.unwrap()));
         }
         "f64_is_nan" => {
