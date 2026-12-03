@@ -1,0 +1,211 @@
+module studio
+
+import demo
+import mesh
+import render
+import sdf
+import vec3
+
+/// Parametric spur gear with `teeth` radial teeth, central bore, and beveled faces.
+function spur_gear(teeth: I64) -> sdf.Shape
+requires teeth >= 3
+{
+  const body = sdf.bevel(sdf.cylinder(0.86, 0.24), 0.025)
+  const tooth = sdf.move_by(sdf.bevel(sdf.box(0.24, 0.22, 0.14), 0.02), 0.90, 0.0, 0.0)
+  const teeth_ring = sdf.polar_array(tooth, teeth)
+  const hub = sdf.bevel(sdf.cylinder(0.36, 0.36), 0.025)
+  const bore = sdf.cylinder(0.18, 0.60)
+  const keyway = sdf.move_by(sdf.box(0.08, 0.60, 0.10), 0.18, 0.0, 0.0)
+  return sdf.paint(
+    sdf.cut(sdf.cut(sdf.union_of(sdf.union_of(body, teeth_ring), hub), bore), keyway),
+    vec3.mat_aluminum()
+  )
+}
+
+/// Hollow vented shell enclosure demonstrating `shell` + `cut` + `mirror_x`.
+function vented_shell(slots: I64) -> sdf.Shape
+requires slots >= 3
+{
+  const outer = sdf.rounded_box(2.0, 0.90, 1.4, 0.14)
+  const hollow = sdf.shell(outer, 0.12)
+  // Open the top lid slightly and cut side ventilation slots
+  const top_cut = sdf.move_by(sdf.box(1.5, 0.30, 0.96), 0.0, 0.45, 0.0)
+  const vent = sdf.move_by(sdf.rot_z(sdf.capsule(0.05, 0.35), 90.0), 0.72, 0.0, 0.0)
+  const vents = sdf.polar_array(vent, slots)
+  return sdf.paint(sdf.cut(sdf.cut(hollow, top_cut), vents), vec3.mat_cobalt())
+}
+
+function build_part(part: Text, count: I64) -> sdf.Shape {
+  const n = int_min(16, int_max(3, count))
+  if part == "housing" {
+    return demo.controller_housing()
+  }
+  if part == "gear" {
+    return spur_gear(n)
+  }
+  if part == "enclosure" {
+    return vented_shell(n)
+  }
+  return demo.mounting_flange(1.0, 0.32, 0.22, n)
+}
+
+function part_material(part: Text) -> vec3.Material {
+  if part == "enclosure" {
+    return vec3.mat_cobalt()
+  }
+  return vec3.mat_aluminum()
+}
+
+function query_param(query: Text, key: Text) -> Option<Text> {
+  if text_length(query) == 0 {
+    return None
+  }
+  const pairs = text_split(query, "&")
+  for pair in pairs {
+    const kv = text_split(pair, "=")
+    if list_length<Text>(kv) == 2 && kv[0] == key {
+      return Some(kv[1])
+    }
+  }
+  return None
+}
+
+function query_int(query: Text, key: Text, fallback: I64) -> I64 {
+  match query_param(query, key) {
+    Some(raw) => {
+      match int_of_text(raw) {
+        Some(v) => return v
+        None => return fallback
+      }
+    }
+    None => return fallback
+  }
+}
+
+function query_text(query: Text, key: Text, fallback: Text) -> Text {
+  match query_param(query, key) {
+    Some(raw) => return raw
+    None => return fallback
+  }
+}
+
+function http_response(status: Text, content_type: Text, body: Bytes) -> Bytes {
+  const hdr = "HTTP/1.1 " + status + "\r\n" +
+  "Content-Type: " + content_type + "\r\n" +
+  "Content-Length: " + text_of_int(bytes_length(body)) + "\r\n" +
+  "Cache-Control: no-store\r\n" +
+  "Connection: close\r\n\r\n"
+  return bytes_concat(bytes_of_text(hdr), body)
+}
+
+function parse_target(req_bytes: Bytes) -> Text {
+  match text_of_bytes(req_bytes) {
+    Some(raw) => {
+      const lines = text_split(raw, "\r\n")
+      if list_length<Text>(lines) == 0 {
+        return "/"
+      }
+      const parts = text_split(lines[0], " ")
+      if list_length<Text>(parts) >= 2 {
+        return parts[1]
+      }
+      return "/"
+    }
+    None => return "/"
+  }
+}
+
+function handle_request(target: Text, html_page: Bytes) -> Bytes {
+  const split = text_split(target, "?")
+  const path = if list_length<Text>(split) > 0 { split[0] } else { "/" }
+  const query = if list_length<Text>(split) > 1 { split[1] } else { "" }
+
+  if path == "/" || path == "/index.html" {
+    return http_response("200 OK", "text/html; charset=utf-8", html_page)
+  }
+  if path == "/api/health" {
+    return http_response("200 OK", "application/json", bytes_of_text("{\"ok\":true,\"engine\":\"rift-3d\"}"))
+  }
+
+  const part = query_text(query, "part", "flange")
+  const count = int_min(16, int_max(3, query_int(query, "count", 6)))
+  const res = int_min(48, int_max(12, query_int(query, "res", 32)))
+  const shape = build_part(part, count)
+
+  if path == "/api/model.glb" {
+    const m = mesh.extract_mesh(shape, res)
+    return http_response("200 OK", "model/gltf-binary", mesh.to_glb(m, part_material(part)))
+  }
+  if path == "/api/model.stl" {
+    const m = mesh.extract_mesh(shape, res)
+    return http_response("200 OK", "model/stl", mesh.to_stl_binary(m))
+  }
+  if path == "/api/model.obj" {
+    const m = mesh.extract_mesh(shape, res)
+    return http_response("200 OK", "text/plain; charset=utf-8", bytes_of_text(mesh.to_obj(m)))
+  }
+  if path == "/api/hero.png" {
+    return http_response("200 OK", "image/png", render.render_hero_png(shape, 360, 270))
+  }
+  if path == "/api/sheet.png" {
+    return http_response("200 OK", "image/png", render.render_sheet_png(shape, 200, 160))
+  }
+  return http_response("404 Not Found", "text/plain", bytes_of_text("not found"))
+}
+
+function serve_conn(conn: Conn, html_page: Bytes) -> Unit
+effects { clock, net }
+{
+  match net_read_within(conn, 4096, 5000) {
+    Ok(req) => {
+      if bytes_length(req) > 0 {
+        const target = parse_target(req)
+        const resp = handle_request(target, html_page)
+        const _w = net_write_within(conn, resp, 15000)
+      }
+    }
+    Err(_) => {}
+  }
+  net_close(conn)
+}
+
+function load_html() -> Bytes
+effects { fs }
+{
+  match file_read("packages/rift-3d-examples/studio/index.html") {
+    Ok(txt) => return bytes_of_text(txt)
+    Err(_) => {
+      match file_read("index.html") {
+        Ok(txt) => return bytes_of_text(txt)
+        Err(_) => return bytes_of_text("<h1>rift-3d Studio</h1><p>Run from repo root or packages/rift-3d-examples/studio to load index.html.</p>")
+      }
+    }
+  }
+}
+
+function main() -> Unit
+effects { clock, env, fs, io, net }
+{
+  const args = program_args()
+  const addr = if list_length<Text>(args) >= 1 { args[0] } else { "127.0.0.1:8787" }
+  const html_page = load_html()
+  match net_listen(addr) {
+    Err(e) => print("failed to listen on " + addr + ": " + e)
+    Ok(listener) => {
+      const bound = net_listener_address(listener)
+      print("rift-3d Studio listening on http://" + bound)
+      while true {
+        match net_accept(listener) {
+          Ok(conn) => {
+            const _t = spawn serve_conn(conn, html_page)
+          }
+          Err(e) => {
+            print("accept error: " + e)
+            break
+          }
+        }
+      }
+      net_close_listener(listener)
+    }
+  }
+}

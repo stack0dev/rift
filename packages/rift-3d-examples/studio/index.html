@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>rift-3d Studio — Pure-Rift Parametric CAD</title>
+  <style>
+    :root {
+      --bg: #0f131a;
+      --panel: #161c26;
+      --border: #252f3f;
+      --text: #e6edf7;
+      --muted: #8a99b0;
+      --accent: #f25c1f;
+      --accent2: #2b7bf0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: grid;
+      grid-template-columns: 300px 1fr;
+      height: 100vh;
+      overflow: hidden;
+    }
+    aside {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      overflow-y: auto;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .badge {
+      background: rgba(242, 92, 31, 0.16);
+      color: #ff8652;
+      border: 1px solid rgba(242, 92, 31, 0.35);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    h1 { font-size: 17px; margin: 0; letter-spacing: -0.02em; }
+    .sub { font-size: 12px; color: var(--muted); margin: 4px 0 0; line-height: 1.45; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; font-weight: 500; }
+    select, input[type="range"] { width: 100%; }
+    select {
+      background: #0d1117;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 13px;
+    }
+    .row { display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+    .val { font-variant-numeric: tabular-nums; color: var(--text); font-weight: 600; }
+    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    button {
+      background: #1f2836;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 120ms, border-color 120ms;
+    }
+    button:hover { background: #283447; }
+    button.active { background: var(--accent2); border-color: var(--accent2); color: #fff; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover { background: #ff6d30; }
+    .exports { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .stats {
+      background: #0d1117;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12px;
+      line-height: 1.6;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+    }
+    .stats strong { color: var(--text); }
+    main {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 50% 35%, #242d3b 0%, #10151d 75%);
+    }
+    #viewport { width: 100%; height: 100%; display: block; }
+    #imgView {
+      display: none;
+      max-width: 90%;
+      max-height: 90%;
+      border-radius: 12px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+      border: 1px solid var(--border);
+    }
+    .hud {
+      position: absolute;
+      top: 16px;
+      right: 16px;
+      background: rgba(15, 19, 26, 0.78);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body>
+  <aside>
+    <div>
+      <div class="brand">
+        <h1>rift-3d Studio</h1>
+        <span class="badge">Pure Rift</span>
+      </div>
+      <p class="sub">Zero-GPU parametric SDF/CSG CAD server written in Stack0 Rift. Live glTF 2.0, binary STL, OBJ, and studio PNGs.</p>
+    </div>
+
+    <div>
+      <label for="part">Parametric Model</label>
+      <select id="part">
+        <option value="flange">6-Bolt Mounting Flange</option>
+        <option value="housing">Controller Housing</option>
+        <option value="gear">Spur Gear</option>
+        <option value="enclosure">Vented Hollow Shell</option>
+      </select>
+    </div>
+
+    <div>
+      <div class="row"><label for="count">Radial Features (bolts / teeth)</label><span class="val" id="countVal">6</span></div>
+      <input id="count" type="range" min="3" max="12" value="6" />
+    </div>
+
+    <div>
+      <div class="row"><label for="res">Mesh Grid Resolution</label><span class="val" id="resVal">32</span></div>
+      <input id="res" type="range" min="16" max="48" step="4" value="32" />
+    </div>
+
+    <div>
+      <label>Viewport Mode</label>
+      <div class="tabs">
+        <button id="tab3d" class="active">3D Orbit (.glb)</button>
+        <button id="tabSheet">Studio Sheet (.png)</button>
+      </div>
+    </div>
+
+    <button id="rebuild" class="primary">Rebuild in Rift</button>
+
+    <div>
+      <label>Export CAD Asset</label>
+      <div class="exports">
+        <button data-fmt="glb">Download .glb</button>
+        <button data-fmt="stl">Download .stl</button>
+        <button data-fmt="obj">Download .obj</button>
+        <button data-fmt="png">Studio .png</button>
+      </div>
+    </div>
+
+    <div class="stats" id="stats">
+      Status: <strong>Loading...</strong>
+    </div>
+  </aside>
+
+  <main>
+    <div id="viewport"></div>
+    <img id="imgView" alt="Pure-Rift studio render" />
+    <div class="hud" id="hud">Drag to orbit · Scroll to zoom</div>
+  </main>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+    const vp = document.getElementById("viewport");
+    const imgView = document.getElementById("imgView");
+    const hud = document.getElementById("hud");
+    const stats = document.getElementById("stats");
+    const partEl = document.getElementById("part");
+    const countEl = document.getElementById("count");
+    const countVal = document.getElementById("countVal");
+    const resEl = document.getElementById("res");
+    const resVal = document.getElementById("resVal");
+    const tab3d = document.getElementById("tab3d");
+    const tabSheet = document.getElementById("tabSheet");
+
+    let mode = "3d";
+    countEl.oninput = () => (countVal.textContent = countEl.value);
+    resEl.oninput = () => (resVal.textContent = resEl.value);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(36, vp.clientWidth / vp.clientHeight, 0.05, 100);
+    camera.position.set(2.4, 1.8, 2.7);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(vp.clientWidth, vp.clientHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    vp.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    const key = new THREE.DirectionalLight(0xfff4e6, 2.2);
+    key.position.set(4, 6, 4);
+    scene.add(key);
+    const fill = new THREE.DirectionalLight(0xc2d8ff, 0.9);
+    fill.position.set(-5, 3, 3);
+    scene.add(fill);
+    const rim = new THREE.DirectionalLight(0xffffff, 0.7);
+    rim.position.set(-2, 4, -6);
+    scene.add(rim);
+    scene.add(new THREE.HemisphereLight(0xdbe8ff, 0x202733, 0.65));
+    scene.add(new THREE.GridHelper(6, 12, 0x3b485e, 0x252f3f));
+
+    const loader = new GLTFLoader();
+    let currentObj = null;
+
+    function queryStr() {
+      return `part=${encodeURIComponent(partEl.value)}&count=${countEl.value}&res=${resEl.value}`;
+    }
+
+    async function refresh() {
+      const q = queryStr();
+      const t0 = performance.now();
+      stats.innerHTML = "Status: <strong>Generating in Rift...</strong>";
+      if (mode === "3d") {
+        vp.style.display = "block";
+        imgView.style.display = "none";
+        hud.textContent = "Drag to orbit · Scroll to zoom";
+        const resp = await fetch(`/api/model.glb?${q}`);
+        const buf = await resp.arrayBuffer();
+        const ms = Math.round(performance.now() - t0);
+        loader.parse(buf, "", (gltf) => {
+          if (currentObj) scene.remove(currentObj);
+          currentObj = gltf.scene;
+          const box = new THREE.Box3().setFromObject(currentObj);
+          const center = box.getCenter(new THREE.Vector3());
+          currentObj.position.sub(center);
+          currentObj.position.y += (box.max.y - box.min.y) * 0.5;
+          scene.add(currentObj);
+          let verts = 0, tris = 0;
+          currentObj.traverse((n) => {
+            if (n.isMesh) {
+              verts += n.geometry.attributes.position.count;
+              tris += n.geometry.index ? n.geometry.index.count / 3 : 0;
+            }
+          });
+          stats.innerHTML =
+            `Format: <strong>glTF 2.0 (.glb)</strong><br>` +
+            `Mesh: <strong>${verts.toLocaleString()}</strong> verts · <strong>${tris.toLocaleString()}</strong> tris<br>` +
+            `Size: <strong>${(buf.byteLength / 1024).toFixed(1)} KB</strong> · Built in <strong>${ms} ms</strong>`;
+        });
+      } else {
+        vp.style.display = "none";
+        imgView.style.display = "block";
+        hud.textContent = "Zero-GPU 2x2 studio raymarcher (Iso / Front / Side / Top)";
+        const resp = await fetch(`/api/sheet.png?${q}`);
+        const blob = await resp.blob();
+        const ms = Math.round(performance.now() - t0);
+        imgView.src = URL.createObjectURL(blob);
+        stats.innerHTML =
+          `Format: <strong>Pure-Rift PNG (2x2 sheet)</strong><br>` +
+          `Size: <strong>${(blob.size / 1024).toFixed(1)} KB</strong> · Rendered in <strong>${ms} ms</strong>`;
+      }
+    }
+
+    tab3d.onclick = () => {
+      mode = "3d";
+      tab3d.classList.add("active");
+      tabSheet.classList.remove("active");
+      refresh();
+    };
+    tabSheet.onclick = () => {
+      mode = "sheet";
+      tabSheet.classList.add("active");
+      tab3d.classList.remove("active");
+      refresh();
+    };
+    document.getElementById("rebuild").onclick = refresh;
+    partEl.onchange = refresh;
+
+    document.querySelectorAll("[data-fmt]").forEach((btn) => {
+      btn.onclick = () => {
+        const fmt = btn.getAttribute("data-fmt");
+        const q = queryStr();
+        const url = fmt === "png" ? `/api/hero.png?${q}` : `/api/model.${fmt}?${q}`;
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${partEl.value}.${fmt}`;
+        a.click();
+      };
+    });
+
+    window.addEventListener("resize", () => {
+      camera.aspect = vp.clientWidth / vp.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(vp.clientWidth, vp.clientHeight);
+    });
+
+    (function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      renderer.render(scene, camera);
+    })();
+
+    refresh();
+  </script>
+</body>
+</html>
