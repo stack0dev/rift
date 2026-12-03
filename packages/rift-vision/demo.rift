@@ -1,0 +1,105 @@
+module demo
+
+import image
+import filters
+import features
+
+/// Synthesizes a 240x180 aerial-style grayscale scene with a building rotated by `angle_deg`
+/// (L-shaped bright roof + darker ground + crisp chimney/skylight cutout) for testing CV pipelines.
+function make_synthetic_scene(w: I64, h: I64, angle_deg: F64) -> image.GrayImage {
+  const pi = 3.141592653589793
+  const rad = angle_deg * (pi / 180.0)
+  const ca = f64_cos(rad)
+  const sa = f64_sin(rad)
+  const cx = f64_of_int(w) * 0.5
+  const cy = f64_of_int(h) * 0.5
+
+  var px: List<F64> = []
+  var y = 0
+  while y < h {
+    var x = 0
+    while x < w {
+      const dx = f64_of_int(x) - cx
+      const dy = f64_of_int(y) - cy
+      // Rotate into building-local frame
+      const lx = dx * ca + dy * sa
+      const ly = -dx * sa + dy * ca
+
+      // L-shaped main structure: main wing [-70, 65] x [-38, 12] + south wing [-10, 65] x [12, 54]
+      const in_main = lx >= -70.0 && lx <= 65.0 && ly >= -38.0 && ly <= 12.0
+      const in_wing = lx >= -10.0 && lx <= 65.0 && ly >= 12.0 && ly <= 54.0
+      // Separate detached garage rectangle on lower-left
+      const in_garage = lx >= -72.0 && lx <= -30.0 && ly >= 26.0 && ly <= 56.0
+      // Small bright chimney/vent box inside main wing
+      const in_chimney = lx >= 22.0 && lx <= 36.0 && ly >= -22.0 && ly <= -10.0
+
+      var val = 0.14
+      if in_main || in_wing {
+        // Subtle pitch shading across ridge at ly = -13
+        val = if ly < -13.0 { 0.78 } else { 0.64 }
+      }
+      if in_garage {
+        val = 0.70
+      }
+      if in_chimney {
+        val = 0.96
+      }
+      px = list_push<F64>(px, val)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  return image.GrayImage { width: w, height: h, pixels: px }
+}
+
+function write_png_checked(path: Text, data: Bytes) -> Unit
+effects { fs, io }
+{
+  match file_write_bytes(path, data) {
+    Ok(_) => print("  wrote " + path + " (" + text_of_int(bytes_length(data)) + " bytes)")
+    Err(e) => print("  error writing " + path + ": " + e)
+  }
+}
+
+function main() -> Unit effects { fs, io } {
+  const true_angle = 22.0
+  const scene = make_synthetic_scene(240, 180, true_angle)
+  const edges = filters.canny_edges(scene, 0.08, 0.18)
+  const est_angle = features.dominant_manhattan_angle(scene)
+  const lines = features.hough_lines(edges, 32, 6)
+
+  const thresh = filters.otsu_threshold(scene)
+  const mask = filters.erode_3x3(filters.dilate_3x3(filters.threshold_binary(scene, thresh)))
+  const blobs = features.connected_components(mask, 50)
+
+  // Draw annotated RGB visualization: cyan Hough lines + emerald bounding boxes + amber centroids
+  var ann = image.gray_to_rgb(scene)
+  var li = 0
+  while li < list_length<features.HoughLine>(lines) {
+    ann = features.draw_hough_line(ann, lines[li], 34, 211, 238)
+    li = li + 1
+  }
+  var bi = 0
+  while bi < list_length<features.Blob>(blobs) {
+    const b = blobs[bi]
+    ann = image.draw_rect(ann, b.x0, b.y0, b.x1, b.y1, 52, 211, 153)
+    const cx = int_of_f64(f64_round(b.cx))
+    const cy = int_of_f64(f64_round(b.cy))
+    ann = image.draw_rect(ann, cx - 2, cy - 2, cx + 2, cy + 2, 251, 191, 36)
+    bi = bi + 1
+  }
+
+  const input_png = image.encode_png(image.gray_to_rgb(scene))
+  const edges_png = image.encode_png(image.gray_to_rgb(edges))
+  const ann_png = image.encode_png(ann)
+
+  print("rift-vision demo complete:")
+  write_png_checked("/tmp/rift-vision-demo/input.png", input_png)
+  write_png_checked("/tmp/rift-vision-demo/edges.png", edges_png)
+  write_png_checked("/tmp/rift-vision-demo/annotated.png", ann_png)
+  print("  true Manhattan angle:      " + text_of_f64(true_angle) + " deg")
+  print("  estimated Manhattan angle: " + text_of_f64(est_angle) + " deg")
+  print("  Otsu threshold:            " + text_of_f64(thresh))
+  print("  Hough lines detected:      " + text_of_int(list_length<features.HoughLine>(lines)))
+  print("  Connected blobs detected:  " + text_of_int(list_length<features.Blob>(blobs)))
+}
