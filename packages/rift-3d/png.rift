@@ -1,0 +1,122 @@
+module png
+
+/// Pure-Rift zero-dependency PNG encoder (8-bit RGB, standard IHDR + uncompressed zlib IDAT + IEND).
+/// Produces valid `.png` files viewable in macOS Preview, browsers, and GitHub.
+
+function crc32_step(crc: I64, byte_val: I64) -> I64 {
+  var c = crc ^ byte_val
+  var bit = 0
+  while bit < 8 {
+    if (c & 1) != 0 {
+      c = ((c >> 1) & 2147483647) ^ 3988292384
+    } else {
+      c = (c >> 1) & 2147483647
+    }
+    bit = bit + 1
+  }
+  return c
+}
+
+/// Standard ISO 3309 / PNG CRC-32 checksum.
+function crc32(data: Bytes) -> U32
+example int_of_u32(crc32(bytes_of_text("123456789"))) == 3421780262
+{
+  var c = 4294967295
+  const n = bytes_length(data)
+  var i = 0
+  while i < n {
+    c = crc32_step(c, int_of_u8(data[i]))
+    i = i + 1
+  }
+  return u32_wrap(c ^ 4294967295)
+}
+
+/// Builds a PNG chunk: 4-byte length (BE) + 4-byte type + payload + 4-byte CRC-32 (BE).
+function make_chunk(kind: Text, payload: Bytes) -> Bytes {
+  const kind_bytes = bytes_of_text(kind)
+  const crc_input = bytes_concat(kind_bytes, payload)
+  const checksum = crc32(crc_input)
+  var out = bytes_empty()
+  out = bytes_push_u32_be(out, u32_wrap(bytes_length(payload)))
+  out = bytes_concat(out, crc_input)
+  out = bytes_push_u32_be(out, checksum)
+  return out
+}
+
+/// Encodes an RGB image (`rgb` has length `width * height * 3`, row-major top-to-bottom)
+/// into a valid PNG byte stream using stored DEFLATE blocks (zlib stream + Adler-32).
+function encode_rgb(width: I64, height: I64, rgb: Bytes) -> Bytes
+requires width > 0
+requires height > 0
+example bytes_length(encode_rgb(2, 2, bytes_of_text("RGBRGBRGBRGB"))) > 50
+{
+  // PNG 8-byte file signature: 89 50 4E 47 0D 0A 1A 0A
+  const sig: List<U8> = [137, 80, 78, 71, 13, 10, 26, 10]
+  var out = bytes_of_list(sig)
+
+  // IHDR chunk: width, height, bit_depth=8, color_type=2 (RGB), compression=0, filter=0, interlace=0
+  var ihdr = bytes_empty()
+  ihdr = bytes_push_u32_be(ihdr, u32_wrap(width))
+  ihdr = bytes_push_u32_be(ihdr, u32_wrap(height))
+  ihdr = bytes_push(ihdr, u8_wrap(8))
+  ihdr = bytes_push(ihdr, u8_wrap(2))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  out = bytes_concat(out, make_chunk("IHDR", ihdr))
+
+  // Build filtered scanlines (filter byte 0 + row RGB) and stream into stored DEFLATE blocks
+  // Each stored DEFLATE block holds up to 65535 bytes; we emit one block per N scanlines.
+  const row_bytes = width * 3
+  const scanline_len = row_bytes + 1
+  const max_block_rows = int_max(1, 65000 / scanline_len)
+
+  // Zlib header: CMF=0x78 (deflate, 32K window), FLG=0x01 (no dict, FCHECK valid: 0x7801 % 31 == 0)
+  const z_hdr: List<U8> = [120, 1]
+  var zlib = bytes_of_list(z_hdr)
+  var s1 = 1
+  var s2 = 0
+  var row = 0
+  while row < height {
+    const end_row = int_min(height, row + max_block_rows)
+    const is_final = end_row == height
+    const block_len = (end_row - row) * scanline_len
+    const nlen = 65535 - block_len
+
+    // DEFLATE stored block header: BFINAL(1) + BTYPE=00(2) + padding -> 0x01 or 0x00
+    if is_final {
+      zlib = bytes_push(zlib, u8_wrap(1))
+    } else {
+      zlib = bytes_push(zlib, u8_wrap(0))
+    }
+    zlib = bytes_push_u16_le(zlib, block_len)
+    zlib = bytes_push_u16_le(zlib, nlen)
+
+    var r = row
+    while r < end_row {
+      // Filter type 0 (None)
+      zlib = bytes_push(zlib, u8_wrap(0))
+      s2 = (s2 + s1) % 65521
+
+      const base = r * row_bytes
+      const slice = bytes_slice(rgb, base, base + row_bytes)
+      zlib = bytes_concat(zlib, slice)
+      var k = 0
+      while k < row_bytes {
+        s1 = (s1 + int_of_u8(slice[k])) % 65521
+        s2 = (s2 + s1) % 65521
+        k = k + 1
+      }
+      r = r + 1
+    }
+    row = end_row
+  }
+
+  // Zlib Adler-32 trailer (big-endian)
+  const adler = (s2 << 16) | s1
+  zlib = bytes_push_u32_be(zlib, u32_wrap(adler))
+
+  out = bytes_concat(out, make_chunk("IDAT", zlib))
+  out = bytes_concat(out, make_chunk("IEND", bytes_empty()))
+  return out
+}

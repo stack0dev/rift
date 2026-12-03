@@ -1,0 +1,524 @@
+module mesh
+
+import sdf
+import vec3
+
+/// Indexed triangle mesh extracted from a watertight SDF via Surface Nets.
+/// `positions` and `normals` have equal length; `indices` has length `3 * tri_count`.
+type Mesh = record {
+  positions: List<vec3.Vec3>
+  normals: List<vec3.Vec3>
+  indices: List<I64>
+  bounds: vec3.BBox
+}
+
+/// Encodes a finite `F64` into IEEE-754 single-precision (`F32`) bits as a `U32`.
+function f32_bits(x: F64) -> U32
+example int_of_u32(f32_bits(0.0)) == 0
+example int_of_u32(f32_bits(1.0)) == 1065353216
+example int_of_u32(f32_bits(-2.5)) == 3223322624
+example int_of_u32(f32_bits(0.5)) == 1056964608
+{
+  if x == 0.0 || !f64_is_finite(x) {
+    return u32_wrap(0)
+  }
+  const sign_bit = if x < 0.0 { 2147483648 } else { 0 }
+  const ax = f64_abs(x)
+  if ax < 0.00000000000000000000000000000000000001 {
+    return u32_wrap(sign_bit)
+  }
+  const log2 = f64_log(ax) / f64_log(2.0)
+  var exp = int_of_f64(f64_floor(log2))
+  var mant = ax / f64_pow(2.0, f64_of_int(exp))
+  // Guard against floating-point rounding at powers of two
+  if mant >= 2.0 {
+    mant = mant * 0.5
+    exp = exp + 1
+  }
+  if mant < 1.0 {
+    mant = mant * 2.0
+    exp = exp - 1
+  }
+  var biased = exp + 127
+  if biased <= 0 {
+    return u32_wrap(sign_bit)
+  }
+  if biased >= 255 {
+    return u32_wrap(sign_bit | (255 << 23))
+  }
+  var frac = int_of_f64(f64_round((mant - 1.0) * 8388608.0))
+  if frac >= 8388608 {
+    frac = 0
+    biased = biased + 1
+  }
+  return u32_wrap(sign_bit | (biased << 23) | (frac & 8388607))
+}
+
+function push_f32_le(buf: Bytes, x: F64) -> Bytes {
+  return bytes_push_u32_le(buf, f32_bits(x))
+}
+
+function grid_idx(x: I64, y: I64, z: I64, n: I64) -> I64 {
+  return (z * n + y) * n + x
+}
+
+function cell_idx(x: I64, y: I64, z: I64, res: I64) -> I64 {
+  return (z * res + y) * res + x
+}
+
+/// Computes the dual Surface Nets vertex inside cell `(cx, cy, cz)` by averaging
+/// zero-crossing points along all 12 cell edges that change sign.
+function cell_surface_point(
+  grid: List<F64>,
+  n: I64,
+  cx: I64,
+  cy: I64,
+  cz: I64,
+  origin: vec3.Vec3,
+  step: F64
+) -> vec3.Vec3 {
+  const c000 = grid[grid_idx(cx, cy, cz, n)]
+  const c100 = grid[grid_idx(cx + 1, cy, cz, n)]
+  const c010 = grid[grid_idx(cx, cy + 1, cz, n)]
+  const c110 = grid[grid_idx(cx + 1, cy + 1, cz, n)]
+  const c001 = grid[grid_idx(cx, cy, cz + 1, n)]
+  const c101 = grid[grid_idx(cx + 1, cy, cz + 1, n)]
+  const c011 = grid[grid_idx(cx, cy + 1, cz + 1, n)]
+  const c111 = grid[grid_idx(cx + 1, cy + 1, cz + 1, n)]
+
+  var sx = 0.0
+  var sy = 0.0
+  var sz = 0.0
+  var count = 0
+
+  // 4 edges along X
+  if (c000 < 0.0) != (c100 < 0.0) {
+    const t = c000 / (c000 - c100)
+    sx = sx + t
+    count = count + 1
+  }
+  if (c010 < 0.0) != (c110 < 0.0) {
+    const t = c010 / (c010 - c110)
+    sx = sx + t
+    sy = sy + 1.0
+    count = count + 1
+  }
+  if (c001 < 0.0) != (c101 < 0.0) {
+    const t = c001 / (c001 - c101)
+    sx = sx + t
+    sz = sz + 1.0
+    count = count + 1
+  }
+  if (c011 < 0.0) != (c111 < 0.0) {
+    const t = c011 / (c011 - c111)
+    sx = sx + t
+    sy = sy + 1.0
+    sz = sz + 1.0
+    count = count + 1
+  }
+
+  // 4 edges along Y
+  if (c000 < 0.0) != (c010 < 0.0) {
+    const t = c000 / (c000 - c010)
+    sy = sy + t
+    count = count + 1
+  }
+  if (c100 < 0.0) != (c110 < 0.0) {
+    const t = c100 / (c100 - c110)
+    sx = sx + 1.0
+    sy = sy + t
+    count = count + 1
+  }
+  if (c001 < 0.0) != (c011 < 0.0) {
+    const t = c001 / (c001 - c011)
+    sy = sy + t
+    sz = sz + 1.0
+    count = count + 1
+  }
+  if (c101 < 0.0) != (c111 < 0.0) {
+    const t = c101 / (c101 - c111)
+    sx = sx + 1.0
+    sy = sy + t
+    sz = sz + 1.0
+    count = count + 1
+  }
+
+  // 4 edges along Z
+  if (c000 < 0.0) != (c001 < 0.0) {
+    const t = c000 / (c000 - c001)
+    sz = sz + t
+    count = count + 1
+  }
+  if (c100 < 0.0) != (c101 < 0.0) {
+    const t = c100 / (c100 - c101)
+    sx = sx + 1.0
+    sz = sz + t
+    count = count + 1
+  }
+  if (c010 < 0.0) != (c011 < 0.0) {
+    const t = c010 / (c010 - c011)
+    sy = sy + 1.0
+    sz = sz + t
+    count = count + 1
+  }
+  if (c110 < 0.0) != (c111 < 0.0) {
+    const t = c110 / (c110 - c111)
+    sx = sx + 1.0
+    sy = sy + 1.0
+    sz = sz + t
+    count = count + 1
+  }
+
+  const inv = if count > 0 { 1.0 / f64_of_int(count) } else { 0.5 }
+  const lx = if count > 0 { sx * inv } else { 0.5 }
+  const ly = if count > 0 { sy * inv } else { 0.5 }
+  const lz = if count > 0 { sz * inv } else { 0.5 }
+  return vec3.v3(
+    origin.x + (f64_of_int(cx) + lx) * step,
+    origin.y + (f64_of_int(cy) + ly) * step,
+    origin.z + (f64_of_int(cz) + lz) * step
+  )
+}
+
+function push_quad(
+  indices: List<I64>,
+  v0: I64,
+  v1: I64,
+  v2: I64,
+  v3: I64,
+  flip: Bool
+) -> List<I64> {
+  var out = indices
+  if flip {
+    out = list_push<I64>(out, v0)
+    out = list_push<I64>(out, v2)
+    out = list_push<I64>(out, v1)
+    out = list_push<I64>(out, v0)
+    out = list_push<I64>(out, v3)
+    out = list_push<I64>(out, v2)
+  } else {
+    out = list_push<I64>(out, v0)
+    out = list_push<I64>(out, v1)
+    out = list_push<I64>(out, v2)
+    out = list_push<I64>(out, v0)
+    out = list_push<I64>(out, v2)
+    out = list_push<I64>(out, v3)
+  }
+  return out
+}
+
+/// Extracts a watertight triangle mesh from `shape` using dual Surface Nets on a
+/// `resolution x resolution x resolution` cubic grid padded around `bounds_of(shape)`.
+function extract_mesh(shape: sdf.Shape, resolution: I64) -> Mesh
+requires resolution >= 8
+example list_length<I64>(extract_mesh(sdf.sphere(1.0), 10).indices) > 100
+{
+  const raw_bb = sdf.bounds_of(shape)
+  const center = vec3.bbox_center(raw_bb)
+  const sz = vec3.bbox_size(raw_bb)
+  const max_dim = f64_max(sz.x, f64_max(sz.y, sz.z))
+  const span = f64_max(0.1, max_dim) * 1.24
+  const step = span / f64_of_int(resolution)
+  const half = span * 0.5
+  const origin = vec3.v3(center.x - half, center.y - half, center.z - half)
+
+  const n = resolution + 1
+  // 1. Sample SDF on (resolution + 1)^3 grid
+  var grid: List<F64> = []
+  var gz = 0
+  while gz < n {
+    const pz = origin.z + f64_of_int(gz) * step
+    var gy = 0
+    while gy < n {
+      const py = origin.y + f64_of_int(gy) * step
+      var gx = 0
+      while gx < n {
+        const px = origin.x + f64_of_int(gx) * step
+        grid = list_push<F64>(grid, sdf.eval_sdf(shape, vec3.v3(px, py, pz)))
+        gx = gx + 1
+      }
+      gy = gy + 1
+    }
+    gz = gz + 1
+  }
+
+  // 2. Place one dual vertex per sign-changing cell
+  var cell_vert: List<I64> = []
+  var positions: List<vec3.Vec3> = []
+  var normals: List<vec3.Vec3> = []
+  var min_p = vec3.v3(1000000.0, 1000000.0, 1000000.0)
+  var max_p = vec3.v3(-1000000.0, -1000000.0, -1000000.0)
+
+  var cz = 0
+  while cz < resolution {
+    var cy = 0
+    while cy < resolution {
+      var cx = 0
+      while cx < resolution {
+        const b0 = grid[grid_idx(cx, cy, cz, n)] < 0.0
+        const b1 = grid[grid_idx(cx + 1, cy, cz, n)] < 0.0
+        const b2 = grid[grid_idx(cx, cy + 1, cz, n)] < 0.0
+        const b3 = grid[grid_idx(cx + 1, cy + 1, cz, n)] < 0.0
+        const b4 = grid[grid_idx(cx, cy, cz + 1, n)] < 0.0
+        const b5 = grid[grid_idx(cx + 1, cy, cz + 1, n)] < 0.0
+        const b6 = grid[grid_idx(cx, cy + 1, cz + 1, n)] < 0.0
+        const b7 = grid[grid_idx(cx + 1, cy + 1, cz + 1, n)] < 0.0
+        const all_in = b0 && b1 && b2 && b3 && b4 && b5 && b6 && b7
+        const all_out = !b0 && !b1 && !b2 && !b3 && !b4 && !b5 && !b6 && !b7
+        if !all_in && !all_out {
+          const vid = list_length<vec3.Vec3>(positions)
+          const pt = cell_surface_point(grid, n, cx, cy, cz, origin, step)
+          const nm = sdf.normal_at(shape, pt)
+          positions = list_push<vec3.Vec3>(positions, pt)
+          normals = list_push<vec3.Vec3>(normals, nm)
+          min_p = vec3.v_min(min_p, pt)
+          max_p = vec3.v_max(max_p, pt)
+          cell_vert = list_push<I64>(cell_vert, vid)
+        } else {
+          cell_vert = list_push<I64>(cell_vert, -1)
+        }
+        cx = cx + 1
+      }
+      cy = cy + 1
+    }
+    cz = cz + 1
+  }
+
+  // 3. Emit one outward-wound quad (2 triangles) per interior sign-changing grid edge
+  var indices: List<I64> = []
+  var ez = 1
+  while ez < resolution {
+    var ey = 1
+    while ey < resolution {
+      var ex = 1
+      while ex < resolution {
+        const d0 = grid[grid_idx(ex, ey, ez, n)]
+        const in0 = d0 < 0.0
+
+        // Edge +X: (ex, ey, ez) -> (ex + 1, ey, ez)
+        if ex < resolution {
+          const in_x = grid[grid_idx(ex + 1, ey, ez, n)] < 0.0
+          if in0 != in_x {
+            const v0 = cell_vert[cell_idx(ex, ey - 1, ez - 1, resolution)]
+            const v1 = cell_vert[cell_idx(ex, ey, ez - 1, resolution)]
+            const v2 = cell_vert[cell_idx(ex, ey, ez, resolution)]
+            const v3 = cell_vert[cell_idx(ex, ey - 1, ez, resolution)]
+            if v0 >= 0 && v1 >= 0 && v2 >= 0 && v3 >= 0 {
+              indices = push_quad(indices, v0, v1, v2, v3, !in0)
+            }
+          }
+        }
+
+        // Edge +Y: (ex, ey, ez) -> (ex, ey + 1, ez)
+        if ey < resolution {
+          const in_y = grid[grid_idx(ex, ey + 1, ez, n)] < 0.0
+          if in0 != in_y {
+            const v0 = cell_vert[cell_idx(ex - 1, ey, ez - 1, resolution)]
+            const v1 = cell_vert[cell_idx(ex - 1, ey, ez, resolution)]
+            const v2 = cell_vert[cell_idx(ex, ey, ez, resolution)]
+            const v3 = cell_vert[cell_idx(ex, ey, ez - 1, resolution)]
+            if v0 >= 0 && v1 >= 0 && v2 >= 0 && v3 >= 0 {
+              indices = push_quad(indices, v0, v1, v2, v3, !in0)
+            }
+          }
+        }
+
+        // Edge +Z: (ex, ey, ez) -> (ex, ey, ez + 1)
+        if ez < resolution {
+          const in_z = grid[grid_idx(ex, ey, ez + 1, n)] < 0.0
+          if in0 != in_z {
+            const v0 = cell_vert[cell_idx(ex - 1, ey - 1, ez, resolution)]
+            const v1 = cell_vert[cell_idx(ex, ey - 1, ez, resolution)]
+            const v2 = cell_vert[cell_idx(ex, ey, ez, resolution)]
+            const v3 = cell_vert[cell_idx(ex - 1, ey, ez, resolution)]
+            if v0 >= 0 && v1 >= 0 && v2 >= 0 && v3 >= 0 {
+              indices = push_quad(indices, v0, v1, v2, v3, !in0)
+            }
+          }
+        }
+
+        ex = ex + 1
+      }
+      ey = ey + 1
+    }
+    ez = ez + 1
+  }
+
+  const final_bounds = if list_length<vec3.Vec3>(positions) > 0 {
+    vec3.bbox(min_p, max_p)
+  } else {
+    vec3.bbox(vec3.v_zero(), vec3.v_zero())
+  }
+  return Mesh {
+    positions: positions
+    normals: normals
+    indices: indices
+    bounds: final_bounds
+  }
+}
+
+/// Exports `m` as Wavefront `.obj` text with vertices, normals, and 1-based faces.
+function to_obj(m: Mesh) -> Text {
+  var lines: List<Text> = ["# Exported by rift-3d (Stack0 Rift)"]
+  const nv = list_length<vec3.Vec3>(m.positions)
+  var i = 0
+  while i < nv {
+    const p = m.positions[i]
+    lines = list_push<Text>(
+      lines,
+      "v " + text_of_f64_fixed(p.x, 5) + " " + text_of_f64_fixed(p.y, 5) + " " + text_of_f64_fixed(p.z, 5)
+    )
+    i = i + 1
+  }
+  var j = 0
+  while j < nv {
+    const n = m.normals[j]
+    lines = list_push<Text>(
+      lines,
+      "vn " + text_of_f64_fixed(n.x, 5) + " " + text_of_f64_fixed(n.y, 5) + " " + text_of_f64_fixed(n.z, 5)
+    )
+    j = j + 1
+  }
+  const ni = list_length<I64>(m.indices)
+  var k = 0
+  while k + 2 < ni {
+    const a = text_of_int(m.indices[k] + 1)
+    const b = text_of_int(m.indices[k + 1] + 1)
+    const c = text_of_int(m.indices[k + 2] + 1)
+    lines = list_push<Text>(lines, "f " + a + "//" + a + " " + b + "//" + b + " " + c + "//" + c)
+    k = k + 3
+  }
+  return text_join(lines, "\n") + "\n"
+}
+
+/// Exports `m` as a standard binary `.stl` file (80-byte header + triangle count + 50 B/tri).
+function to_stl_binary(m: Mesh) -> Bytes {
+  const hdr_text = bytes_of_text("rift-3d watertight binary STL")
+  var out = hdr_text
+  while bytes_length(out) < 80 {
+    out = bytes_push(out, u8_wrap(0))
+  }
+  const tri_count = list_length<I64>(m.indices) / 3
+  out = bytes_push_u32_le(out, u32_wrap(tri_count))
+
+  var t = 0
+  while t < tri_count {
+    const i0 = m.indices[t * 3]
+    const i1 = m.indices[t * 3 + 1]
+    const i2 = m.indices[t * 3 + 2]
+    const p0 = m.positions[i0]
+    const p1 = m.positions[i1]
+    const p2 = m.positions[i2]
+    const fn_v = vec3.v_norm(vec3.v_cross(vec3.v_sub(p1, p0), vec3.v_sub(p2, p0)))
+
+    out = push_f32_le(out, fn_v.x)
+    out = push_f32_le(out, fn_v.y)
+    out = push_f32_le(out, fn_v.z)
+
+    out = push_f32_le(out, p0.x)
+    out = push_f32_le(out, p0.y)
+    out = push_f32_le(out, p0.z)
+
+    out = push_f32_le(out, p1.x)
+    out = push_f32_le(out, p1.y)
+    out = push_f32_le(out, p1.z)
+
+    out = push_f32_le(out, p2.x)
+    out = push_f32_le(out, p2.y)
+    out = push_f32_le(out, p2.z)
+
+    out = bytes_push_u16_le(out, 0)
+    t = t + 1
+  }
+  return out
+}
+
+/// Exports `m` with PBR material `mat` as a standard glTF 2.0 binary `.glb` file.
+function to_glb(m: Mesh, mat: vec3.Material) -> Bytes {
+  const nv = list_length<vec3.Vec3>(m.positions)
+  const ni = list_length<I64>(m.indices)
+  const pos_bytes = nv * 12
+  const norm_bytes = nv * 12
+  const idx_bytes = ni * 4
+  const bin_len = pos_bytes + norm_bytes + idx_bytes
+
+  // Build BIN buffer: positions (f32x3), normals (f32x3), indices (u32)
+  var bin = bytes_empty()
+  var i = 0
+  while i < nv {
+    const p = m.positions[i]
+    bin = push_f32_le(bin, p.x)
+    bin = push_f32_le(bin, p.y)
+    bin = push_f32_le(bin, p.z)
+    i = i + 1
+  }
+  var j = 0
+  while j < nv {
+    const nm = m.normals[j]
+    bin = push_f32_le(bin, nm.x)
+    bin = push_f32_le(bin, nm.y)
+    bin = push_f32_le(bin, nm.z)
+    j = j + 1
+  }
+  var k = 0
+  while k < ni {
+    bin = bytes_push_u32_le(bin, u32_wrap(m.indices[k]))
+    k = k + 1
+  }
+  while (bytes_length(bin) % 4) != 0 {
+    bin = bytes_push(bin, u8_wrap(0))
+  }
+
+  const mn = m.bounds.min
+  const mx = m.bounds.max
+  const json_parts: List<Text> = [
+    "{\"asset\":{\"version\":\"2.0\",\"generator\":\"rift-3d\"},",
+    "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],",
+    "\"nodes\":[{\"mesh\":0}],",
+    "\"materials\":[{\"name\":\"rift_pbr\",\"pbrMetallicRoughness\":{",
+    "\"baseColorFactor\":[",
+    text_of_f64_fixed(mat.color.r, 4), ",",
+    text_of_f64_fixed(mat.color.g, 4), ",",
+    text_of_f64_fixed(mat.color.b, 4), ",1.0],",
+    "\"metallicFactor\":", text_of_f64_fixed(mat.metallic, 4), ",",
+    "\"roughnessFactor\":", text_of_f64_fixed(mat.roughness, 4),
+    "}}],",
+    "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"indices\":2,\"material\":0}]}],",
+    "\"buffers\":[{\"byteLength\":", text_of_int(bin_len), "}],",
+    "\"bufferViews\":[",
+    "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":", text_of_int(pos_bytes), ",\"target\":34962},",
+    "{\"buffer\":0,\"byteOffset\":", text_of_int(pos_bytes), ",\"byteLength\":", text_of_int(norm_bytes), ",\"target\":34962},",
+    "{\"buffer\":0,\"byteOffset\":", text_of_int(pos_bytes + norm_bytes), ",\"byteLength\":", text_of_int(idx_bytes), ",\"target\":34963}",
+    "],",
+    "\"accessors\":[",
+    "{\"bufferView\":0,\"componentType\":5126,\"count\":", text_of_int(nv), ",\"type\":\"VEC3\",",
+    "\"min\":[", text_of_f64_fixed(mn.x, 5), ",", text_of_f64_fixed(mn.y, 5), ",", text_of_f64_fixed(mn.z, 5), "],",
+    "\"max\":[", text_of_f64_fixed(mx.x, 5), ",", text_of_f64_fixed(mx.y, 5), ",", text_of_f64_fixed(mx.z, 5), "]},",
+    "{\"bufferView\":1,\"componentType\":5126,\"count\":", text_of_int(nv), ",\"type\":\"VEC3\"},",
+    "{\"bufferView\":2,\"componentType\":5125,\"count\":", text_of_int(ni), ",\"type\":\"SCALAR\"}",
+    "]}"
+  ]
+  const json_str = text_join(json_parts, "")
+
+  var json_bytes = bytes_of_text(json_str)
+  // glTF 2.0 requires JSON chunk padded with ASCII spaces (0x20) to 4-byte boundary
+  while (bytes_length(json_bytes) % 4) != 0 {
+    json_bytes = bytes_push(json_bytes, u8_wrap(32))
+  }
+
+  const total_len = 12 + 8 + bytes_length(json_bytes) + 8 + bytes_length(bin)
+  var glb = bytes_empty()
+  // GLB Header: magic="glTF" (0x46546C67), version=2, length=total_len
+  glb = bytes_push_u32_le(glb, u32_wrap(1179937895))
+  glb = bytes_push_u32_le(glb, u32_wrap(2))
+  glb = bytes_push_u32_le(glb, u32_wrap(total_len))
+  // Chunk 0: JSON (0x4E4F534A)
+  glb = bytes_push_u32_le(glb, u32_wrap(bytes_length(json_bytes)))
+  glb = bytes_push_u32_le(glb, u32_wrap(1313821514))
+  glb = bytes_concat(glb, json_bytes)
+  // Chunk 1: BIN (0x004E4942)
+  glb = bytes_push_u32_le(glb, u32_wrap(bytes_length(bin)))
+  glb = bytes_push_u32_le(glb, u32_wrap(5130562))
+  glb = bytes_concat(glb, bin)
+  return glb
+}
