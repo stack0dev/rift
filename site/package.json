@@ -1,0 +1,28 @@
+{
+  "name": "rift-site",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pylon dev",
+    "deploy": "pylon deploy",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@pylonsync/client": "^0.22.80",
+    "@pylonsync/functions": "^0.22.80",
+    "@pylonsync/react": "^0.22.80",
+    "@pylonsync/sdk": "^0.22.80",
+    "@tailwindcss/cli": "^4.3.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwindcss": "^4.3.0"
+  },
+  "devDependencies": {
+    "@pylonsync/cli": "^0.22.80",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.2.10",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.6.0"
+  }
+}
