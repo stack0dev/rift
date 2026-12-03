@@ -2057,6 +2057,10 @@ extern function tls_accept(listener: Listener, cert_file: Text, key_file: Text) 
 effects { net, fs }
 extern function tls_accept_within(listener: Listener, cert_file: Text, key_file: Text, ms: I64) -> Result<Conn, Text>
 effects { net, fs, clock }
+extern function tls_protocol(conn: Conn) -> Text
+effects { net }
+extern function tls_group(conn: Conn) -> Text
+effects { net }
 
 extern function unix_listen(path: Text) -> Result<Listener, Text>
 effects { net, fs }
@@ -2080,8 +2084,11 @@ effects { net, fs, clock }
   server-side TLS handshake with PEM `cert_file` and `key_file`.
   All `tls_*` functions return a regular `Conn`, so `net_read`, `net_write`, `net_read_within`,
   `net_write_within`, `net_peer_address`, `net_close_write`, and `net_close` work unchanged.
-  TLS loads the system OpenSSL (`libssl`) dynamically on first use (`RIFT_LIBSSL` overrides
-  the library path) and supports full deterministic record/replay.
+  TLS enforces a minimum version of TLS 1.2, prefers hybrid post-quantum key exchange
+  (`X25519MLKEM768`, falling back to classical ECDHE groups on OpenSSL < 3.5), and exposes
+  `tls_protocol(conn)` and `tls_group(conn)` (returning `""` on plain TCP or closed sockets).
+  TLS loads the system OpenSSL (`libssl`, preferring OpenSSL 4 / 3.x) dynamically on first use
+  (`RIFT_LIBSSL` overrides the library path) and supports full deterministic record/replay.
 - **Unix domain sockets**: on Unix platforms (macOS and Linux), `unix_listen` binds a
   non-blocking `AF_UNIX` stream `Listener` at `path`, and `unix_connect` / `unix_connect_within`
   connect to `path` and return a regular `Conn`. All existing `net_accept`, `net_accept_within`,

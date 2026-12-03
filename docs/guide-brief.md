@@ -104,7 +104,7 @@ example add(2, 3) == 5
 - **Network (`{net}` / `{net, clock}` / `{net, fs}`):**
   TCP: `net_listen`, `net_listener_address`, `net_accept`, `net_connect`, `net_read`, `net_write`, `net_peer_address`, `net_close`, `net_close_listener`, `net_close_write`, `net_read_within`, `net_accept_within`, `net_connect_within`, `net_write_within`.
   UDP: `udp_bind`, `udp_address`, `udp_send`, `udp_recv`, `udp_recv_within`, `udp_close` (`type Datagram = record { data: Bytes, from: Text }`).
-  TLS: `tls_connect`, `tls_connect_within`, `tls_connect_with_ca`, `tls_accept`, `tls_accept_within` (returns `Conn`, works with `net_*`).
+  TLS: `tls_connect`, `tls_connect_within`, `tls_connect_with_ca`, `tls_accept`, `tls_accept_within`, `tls_protocol`, `tls_group` (TLS 1.2+, prefers hybrid post-quantum `X25519MLKEM768`, returns `Conn` compatible with `net_*`).
 - **C FFI memory (`{ffi}`):**
   `c_alloc`, `c_free`, `c_read_u64`, `c_write_u64`, `c_read_bytes`, `c_write_bytes`, `c_read_text`.
 

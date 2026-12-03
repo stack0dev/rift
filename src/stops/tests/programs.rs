@@ -26,7 +26,9 @@ impl Host for NoWorld {
             "program_args" => Value::List(crate::items::Items::new()),
             "file_exists" => Value::Bool(false),
             "now_ms" | "random_below" => Value::Int(0),
-            "net_listener_address" | "net_peer_address" => Value::text(""),
+            "net_listener_address" | "net_peer_address" | "tls_protocol" | "tls_group" => {
+                Value::text("")
+            }
             _ => refused(),
         })
     }

@@ -47,7 +47,7 @@ use crate::value::Bytes;
 
 /// The prelude's functions of the `net` effect, which the run performs itself when its
 /// host takes live sockets (`host::Sockets::Live`).
-pub const FUNCTIONS: [&str; 30] = [
+pub const FUNCTIONS: [&str; 32] = [
     "net_listen",
     "net_listener_address",
     "net_accept",
@@ -75,6 +75,8 @@ pub const FUNCTIONS: [&str; 30] = [
     "tls_upgrade_with_ca",
     "tls_accept",
     "tls_accept_within",
+    "tls_protocol",
+    "tls_group",
     "unix_listen",
     "unix_connect",
     "unix_connect_within",
@@ -971,6 +973,22 @@ impl Socket {
         let shown = sock_address(self.0.fd, peer).unwrap_or_default();
         drop(s);
         shown
+    }
+
+    /// Negotiated TLS protocol version (e.g. `"TLSv1.3"`), or `""` for plain TCP / closed sockets.
+    pub fn tls_protocol(&self) -> String {
+        if lock(&self.0.state).closed {
+            return String::new();
+        }
+        self.with_tls(|tls| tls.protocol()).unwrap_or_default()
+    }
+
+    /// Negotiated TLS key-exchange group (e.g. `"X25519MLKEM768"`), or `""` for plain TCP / closed sockets.
+    pub fn tls_group(&self) -> String {
+        if lock(&self.0.state).closed {
+            return String::new();
+        }
+        self.with_tls(|tls| tls.group()).unwrap_or_default()
     }
 
     /// Closes the descriptor when the socket is closed, no direction is used, and it was

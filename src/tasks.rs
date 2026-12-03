@@ -6011,6 +6011,8 @@ impl Here<'_, '_> {
                 Ok(Value::text(&as_socket(&args[0]).address(false)))
             }
             "net_peer_address" => Ok(Value::text(&as_socket(&args[0]).address(true))),
+            "tls_protocol" => Ok(Value::text(&as_socket(&args[0]).tls_protocol())),
+            "tls_group" => Ok(Value::text(&as_socket(&args[0]).tls_group())),
             "udp_bind" => self.udp_bind(args[0].as_text(), unused),
             "udp_send" => {
                 let s = &*as_socket(&args[0]);
