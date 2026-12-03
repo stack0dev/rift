@@ -5,24 +5,44 @@ use std::collections::BTreeSet;
 const README: &str = include_str!("../README.md");
 
 /// Each platform condition of `src/native/mod.rs` with the rows of the README's table
-/// "What runs where" that it covers, in the order of the table. The first has machine
-/// code and stack switching; the second has neither.
-const CONDITIONS: [(&str, &[&str]); 2] = [
+/// "What runs where" that it covers.
+///
+/// The first pair partitions platforms by native JIT machine code; the second pair
+/// partitions platforms by native stack switching (`Stack`, `StackArena`, `switch`).
+const JIT_CONDITIONS: [(&str, &[&str]); 2] = [
     (
         r#"all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "linux"))"#,
         &["arm64 macOS", "arm64 Linux", "x86_64 macOS", "x86_64 Linux"],
     ),
     (
         r#"not(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "linux")))"#,
-        &["FreeBSD", "Windows"],
+        &["x86_64 Windows", "FreeBSD"],
     ),
 ];
 
-/// Architecture-specific backend conditions inside `src/native/mod.rs` that partition
-/// the first condition in `CONDITIONS` (`aarch64` vs `x86_64`).
-const BACKEND_CONDITIONS: [&str; 2] = [
+const SWITCH_CONDITIONS: [(&str, &[&str]); 2] = [
+    (
+        r#"any(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "linux")), all(target_arch = "x86_64", target_os = "windows"))"#,
+        &[
+            "arm64 macOS",
+            "arm64 Linux",
+            "x86_64 macOS",
+            "x86_64 Linux",
+            "x86_64 Windows",
+        ],
+    ),
+    (
+        r#"not(any(all(any(target_arch = "aarch64", target_arch = "x86_64"), any(target_os = "macos", target_os = "linux")), all(target_arch = "x86_64", target_os = "windows")))"#,
+        &["FreeBSD"],
+    ),
+];
+
+/// Architecture-specific backend conditions inside `src/native/mod.rs` (`aarch64` JIT,
+/// `x86_64` JIT, and `x86_64` assembler shared with Windows stack switching).
+const BACKEND_CONDITIONS: [&str; 3] = [
     r#"all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux"))"#,
     r#"all(target_arch = "x86_64", any(target_os = "macos", target_os = "linux"))"#,
+    r#"all(target_arch = "x86_64", any(target_os = "macos", target_os = "linux", target_os = "windows"))"#,
 ];
 
 /// The name the README uses for each system that both `src/poller.rs` and
@@ -129,35 +149,41 @@ fn systems_of(path: &str) -> BTreeSet<String> {
 #[test]
 fn the_platform_table_has_a_row_for_each_condition_of_the_source() {
     let in_source = native_conditions();
-    let known: BTreeSet<String> = CONDITIONS
+    let known: BTreeSet<String> = JIT_CONDITIONS
         .iter()
+        .chain(SWITCH_CONDITIONS.iter())
         .map(|(c, _)| c.to_string())
         .chain(BACKEND_CONDITIONS.iter().map(|c| c.to_string()))
         .collect();
     assert_eq!(
         in_source, known,
         "the platform conditions of src/native/mod.rs changed: update `What runs where` \
-         in README.md and `CONDITIONS` in tests/readme.rs"
+         in README.md and `JIT_CONDITIONS`/`SWITCH_CONDITIONS` in tests/readme.rs"
     );
 
     let rows = rows();
     let labels: Vec<&str> = rows.iter().map(|row| row[0]).collect();
-    let expected: Vec<&str> = CONDITIONS
+    let expected: Vec<&str> = JIT_CONDITIONS
         .iter()
         .flat_map(|(_, labels)| labels.iter().copied())
         .collect();
     assert_eq!(labels, expected, "the rows of the table");
 
-    let (_, with_machine_code) = CONDITIONS[0];
+    let (_, with_machine_code) = JIT_CONDITIONS[0];
+    let (_, with_switch) = SWITCH_CONDITIONS[0];
     for row in &rows {
         assert_eq!(row.len(), 5, "{row:?}");
-        let (runs, channels) = (row[2], row[4]);
+        let (runs, tasks, channels) = (row[2], row[3], row[4]);
         if with_machine_code.contains(&row[0]) {
             assert!(runs.starts_with("Machine code by default."), "{row:?}");
-            assert!(channels.starts_with("Work"), "{row:?}");
         } else {
             assert!(!runs.to_lowercase().contains("machine code"), "{row:?}");
             assert!(runs.contains("Typed interpreter"), "{row:?}");
+        }
+        if with_switch.contains(&row[0]) {
+            assert!(tasks.contains("StackArena"), "{row:?}");
+            assert!(channels.starts_with("Work"), "{row:?}");
+        } else {
             assert!(
                 channels.contains("`channel` and waiting `select` are run-time errors"),
                 "{row:?}"

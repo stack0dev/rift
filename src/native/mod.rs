@@ -1,8 +1,10 @@
 //! Native code on arm64 and x86_64 (macOS and Linux): machine code built from the
 //! typed form (`src/tir/`) for a call graph (`typed.rs` on arm64, `typed_x64.rs` on
 //! x86_64, sharing `store.rs`, `mem.rs`, `switch.rs`, and `typed_rt.rs`), with values in
-//! registers and frame slots, real calls, and its own stack. Elsewhere (e.g. Windows)
-//! the typed interpreter runs it.
+//! registers and frame slots, real calls, and its own stack. On x86_64 Windows, `mem.rs`,
+//! `switch.rs`, and `x64.rs` provide Win64 stack switching (`Stack`, `StackArena`,
+//! `switch`) while the typed interpreter runs typed code. Elsewhere (e.g. FreeBSD)
+//! the typed interpreter runs without stack switching.
 
 /// The stack one run's typed code runs on. Each thread keeps up to `SPARES` spare
 /// stacks: a run takes one the first time it needs a stack, and gives it back when the
@@ -98,9 +100,12 @@ mod code_tests;
 mod consts;
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
 mod facts;
-#[cfg(all(
-    any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "macos", target_os = "linux")
+#[cfg(any(
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ),
+    all(target_arch = "x86_64", target_os = "windows")
 ))]
 mod mem;
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
@@ -112,9 +117,12 @@ mod regs;
     any(target_os = "macos", target_os = "linux")
 ))]
 mod store;
-#[cfg(all(
-    any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "macos", target_os = "linux")
+#[cfg(any(
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ),
+    all(target_arch = "x86_64", target_os = "windows")
 ))]
 pub mod switch;
 #[cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))]
@@ -127,7 +135,10 @@ mod typed;
     any(target_os = "macos", target_os = "linux")
 ))]
 mod typed_rt;
-#[cfg(all(target_arch = "x86_64", any(target_os = "macos", target_os = "linux")))]
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "macos", target_os = "linux", target_os = "windows")
+))]
 mod x64;
 
 #[cfg(all(
@@ -136,9 +147,12 @@ mod x64;
     any(target_os = "macos", target_os = "linux")
 ))]
 pub(crate) use mem::tests::limit_mappings;
-#[cfg(all(
-    any(target_arch = "aarch64", target_arch = "x86_64"),
-    any(target_os = "macos", target_os = "linux")
+#[cfg(any(
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ),
+    all(target_arch = "x86_64", target_os = "windows")
 ))]
 pub use mem::{Stack, StackArena, restore_stack_bytes, save_stack_bytes};
 #[cfg(all(
@@ -162,9 +176,17 @@ pub use typed_rt::{Outside, Stopped, run as run_typed, run_below as run_typed_be
     any(target_os = "macos", target_os = "linux")
 )))]
 pub use none::{
-    CodeStore, EntryCode, Outside, Stack, StackArena, Stopped, TypedCode, Unit,
-    restore_stack_bytes, run_typed, run_typed_below, save_stack_bytes, switch,
+    CodeStore, EntryCode, Outside, Stopped, TypedCode, Unit, run_typed, run_typed_below,
 };
+
+#[cfg(not(any(
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ),
+    all(target_arch = "x86_64", target_os = "windows")
+)))]
+pub use no_switch::{Stack, StackArena, restore_stack_bytes, save_stack_bytes, switch};
 
 /// No native code on this platform: the typed interpreter runs every typed function.
 #[cfg(not(all(
@@ -193,6 +215,109 @@ mod none {
         }
     }
 
+    /// The run's workspace, host, and last `Err` path, as machine code would use them.
+    pub struct Outside<'c> {
+        pub ws: &'c crate::store::Workspace,
+        pub host: &'c mut dyn crate::tasks::Effects,
+        pub error_path: &'c mut Option<crate::vm::ErrorPath>,
+    }
+
+    pub struct Stopped {
+        pub message: String,
+        pub count: usize,
+        pub spawns: Vec<usize>,
+        never: std::convert::Infallible,
+    }
+
+    impl Stopped {
+        pub fn frame(&self, _i: usize) -> (crate::check::SymbolId, crate::span::Span) {
+            match self.never {}
+        }
+    }
+
+    pub use crate::tir::Unit;
+
+    /// Never built.
+    pub struct EntryCode {
+        never: std::convert::Infallible,
+    }
+
+    impl EntryCode {
+        pub fn stack_size(&self) -> usize {
+            match self.never {}
+        }
+    }
+
+    /// The machine code of a workspace, which is always empty here.
+    #[derive(Default)]
+    pub struct CodeStore(());
+
+    impl CodeStore {
+        pub fn functions_compiled(&self) -> u64 {
+            0
+        }
+
+        pub fn code_batches(&self) -> u64 {
+            0
+        }
+
+        pub fn code_drops(&self) -> u64 {
+            0
+        }
+
+        pub fn code_bytes(&self) -> (usize, usize) {
+            (0, 0)
+        }
+
+        pub fn entry(
+            &self,
+            _ws: &crate::store::Workspace,
+            _unit: Unit,
+            _line: Option<u32>,
+        ) -> Option<EntryCode> {
+            None
+        }
+
+        pub fn prepare(&self, _ws: &crate::store::Workspace, _units: &[Unit]) {}
+
+        pub fn forget(&mut self, _id: crate::check::SymbolId) {}
+    }
+
+    pub fn run_typed(
+        code: &EntryCode,
+        _func: &crate::tir::Func,
+        _args: &mut [Value],
+        _stack: &mut super::Stack,
+        _counters: &mut crate::tir::run::Counters,
+        _entries: &mut u64,
+        _outside: Outside,
+    ) -> Result<Value, Stopped> {
+        match code.never {}
+    }
+
+    pub fn run_typed_below(
+        code: &EntryCode,
+        _func: &crate::tir::Func,
+        _args: &mut [Value],
+        _low: usize,
+        _counters: &mut crate::tir::run::Counters,
+        _entries: &mut u64,
+        _outside: Outside,
+    ) -> Option<Result<Value, Stopped>> {
+        match code.never {}
+    }
+}
+
+/// No stack switching on this platform: a run never makes a stack run (`switch::available`
+/// is false).
+#[cfg(not(any(
+    all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ),
+    all(target_arch = "x86_64", target_os = "windows")
+)))]
+mod no_switch {
     pub struct Stack {
         never: std::convert::Infallible,
     }
@@ -301,97 +426,5 @@ mod none {
         pub unsafe fn switch(_save: *mut u64, _to: u64, _message: u64) -> u64 {
             unreachable!("no stack switching on this platform")
         }
-    }
-
-    /// The run's workspace, host, and last `Err` path, as machine code would use them.
-    pub struct Outside<'c> {
-        pub ws: &'c crate::store::Workspace,
-        pub host: &'c mut dyn crate::tasks::Effects,
-        pub error_path: &'c mut Option<crate::vm::ErrorPath>,
-    }
-
-    pub struct Stopped {
-        pub message: String,
-        pub count: usize,
-        pub spawns: Vec<usize>,
-        never: std::convert::Infallible,
-    }
-
-    impl Stopped {
-        pub fn frame(&self, _i: usize) -> (crate::check::SymbolId, crate::span::Span) {
-            match self.never {}
-        }
-    }
-
-    pub use crate::tir::Unit;
-
-    /// Never built.
-    pub struct EntryCode {
-        never: std::convert::Infallible,
-    }
-
-    impl EntryCode {
-        pub fn stack_size(&self) -> usize {
-            match self.never {}
-        }
-    }
-
-    /// The machine code of a workspace, which is always empty here.
-    #[derive(Default)]
-    pub struct CodeStore(());
-
-    impl CodeStore {
-        pub fn functions_compiled(&self) -> u64 {
-            0
-        }
-
-        pub fn code_batches(&self) -> u64 {
-            0
-        }
-
-        pub fn code_drops(&self) -> u64 {
-            0
-        }
-
-        pub fn code_bytes(&self) -> (usize, usize) {
-            (0, 0)
-        }
-
-        pub fn entry(
-            &self,
-            _ws: &crate::store::Workspace,
-            _unit: Unit,
-            _line: Option<u32>,
-        ) -> Option<EntryCode> {
-            None
-        }
-
-        pub fn prepare(&self, _ws: &crate::store::Workspace, _units: &[Unit]) {}
-
-        pub fn forget(&mut self, _id: crate::check::SymbolId) {}
-    }
-
-    pub fn run_typed(
-        code: &EntryCode,
-        _func: &crate::tir::Func,
-        _args: &mut [Value],
-        _stack: &mut Stack,
-        _counters: &mut crate::tir::run::Counters,
-        _entries: &mut u64,
-        _outside: Outside,
-    ) -> Result<Value, Stopped> {
-        match code.never {}
-    }
-
-    pub fn run_typed_below(
-        code: &EntryCode,
-        _func: &crate::tir::Func,
-        _args: &mut [Value],
-        _low: usize,
-        _counters: &mut crate::tir::run::Counters,
-        _entries: &mut u64,
-        _outside: Outside,
-    ) -> Option<Result<Value, Stopped>> {
-        match code.never {}
     }
 }

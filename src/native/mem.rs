@@ -6,11 +6,13 @@
 //! Also the stack that machine code built from the typed form runs on (`Stack`), which
 //! is read-write and never executable.
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use super::typed_rt::RawContext;
 
 /// The entry stub of machine code built from the typed form: switches to the stack
 /// whose highest address is `top`, calls the function at `at` with the arguments in the
 /// context, and returns the stop flag. See `typed_rt`.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub type TypedEnter = unsafe extern "C" fn(cx: *mut RawContext, at: *const u8, top: *mut u8) -> u64;
 
 /// One unit of generated machine code: a 32-bit instruction word on arm64, a byte on x86_64.
@@ -21,6 +23,138 @@ pub type CodeUnit = u8;
 
 /// Byte width of one `CodeUnit` (4 on arm64, 1 on x86_64).
 pub const CODE_UNIT_BYTES: usize = std::mem::size_of::<CodeUnit>();
+
+#[cfg(target_os = "windows")]
+mod win32 {
+    pub const MEM_COMMIT: u32 = 0x0000_1000;
+    pub const MEM_RESERVE: u32 = 0x0000_2000;
+    pub const MEM_RESET: u32 = 0x0008_0000;
+    pub const MEM_RELEASE: u32 = 0x0000_8000;
+    pub const PAGE_NOACCESS: u32 = 0x01;
+    pub const PAGE_READWRITE: u32 = 0x04;
+    pub const PAGE_EXECUTE_READ: u32 = 0x20;
+
+    #[repr(C)]
+    pub struct SystemInfo {
+        pub oem_id: u32,
+        pub page_size: u32,
+        pub min_app_addr: *mut libc::c_void,
+        pub max_app_addr: *mut libc::c_void,
+        pub active_processor_mask: usize,
+        pub number_of_processors: u32,
+        pub processor_type: u32,
+        pub allocation_granularity: u32,
+        pub processor_level: u16,
+        pub processor_revision: u16,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn VirtualAlloc(
+            addr: *mut libc::c_void,
+            size: usize,
+            alloc_type: u32,
+            protect: u32,
+        ) -> *mut libc::c_void;
+        pub fn VirtualProtect(
+            addr: *mut libc::c_void,
+            size: usize,
+            new_protect: u32,
+            old_protect: *mut u32,
+        ) -> i32;
+        pub fn VirtualFree(addr: *mut libc::c_void, size: usize, free_type: u32) -> i32;
+        pub fn GetSystemInfo(info: *mut SystemInfo);
+        pub fn GetCurrentProcess() -> *mut libc::c_void;
+        pub fn FlushInstructionCache(
+            process: *mut libc::c_void,
+            base: *const libc::c_void,
+            size: usize,
+        ) -> i32;
+    }
+}
+
+/// Tracks active `Stack` and `StackArena` virtual ranges on Windows so `switch::prepare`
+/// and `switch::prepare_saved` can populate the Win64 TIB `StackLimit` and
+/// `DeallocationStack` fields directly from a stack's `top` pointer.
+#[cfg(target_os = "windows")]
+mod regions {
+    use std::sync::{Mutex, OnceLock};
+
+    enum Entry {
+        Single {
+            top: usize,
+            low: usize,
+        },
+        Arena {
+            base: usize,
+            end: usize,
+            usable: usize,
+        },
+    }
+
+    fn table() -> &'static Mutex<Vec<Entry>> {
+        static TABLE: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
+        TABLE.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    pub(super) fn register_stack(top: *mut u8, low: usize) {
+        let mut g = table().lock().unwrap_or_else(|e| e.into_inner());
+        g.push(Entry::Single {
+            top: top as usize,
+            low,
+        });
+    }
+
+    pub(super) fn unregister_stack(top: *mut u8) {
+        let addr = top as usize;
+        let mut g = table().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = g
+            .iter()
+            .position(|e| matches!(e, Entry::Single { top, .. } if *top == addr))
+        {
+            g.swap_remove(i);
+        }
+    }
+
+    pub(super) fn register_arena(base: *mut u8, total_len: usize, usable: usize) {
+        let base = base as usize;
+        let mut g = table().lock().unwrap_or_else(|e| e.into_inner());
+        g.push(Entry::Arena {
+            base,
+            end: base + total_len,
+            usable,
+        });
+    }
+
+    pub(super) fn unregister_arena(base: *mut u8) {
+        let addr = base as usize;
+        let mut g = table().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = g
+            .iter()
+            .position(|e| matches!(e, Entry::Arena { base, .. } if *base == addr))
+        {
+            g.swap_remove(i);
+        }
+    }
+
+    pub(crate) fn stack_low(top: *mut u8) -> usize {
+        let addr = top as usize;
+        let g = table().lock().unwrap_or_else(|e| e.into_inner());
+        for entry in g.iter() {
+            match *entry {
+                Entry::Single { top, low } if top == addr => return low,
+                Entry::Arena { base, end, usable } if addr > base && addr <= end => {
+                    return addr - usable;
+                }
+                _ => {}
+            }
+        }
+        addr.saturating_sub(64 * 1024)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) use regions::stack_low;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 unsafe extern "C" {
@@ -45,13 +179,18 @@ unsafe fn flush_icache(_start: *mut libc::c_void, _len: usize) {
     unsafe {
         __clear_cache(_start, _start.cast::<u8>().add(_len).cast());
     }
-    // x86_64 hardware maintains coherent instruction caches across mprotect.
+    #[cfg(target_os = "windows")]
+    // SAFETY: Caller guarantees `[_start, _start + _len)` is a mapped code range.
+    unsafe {
+        let _ = win32::FlushInstructionCache(win32::GetCurrentProcess(), _start.cast(), _len);
+    }
+    // Unix x86_64 hardware maintains coherent instruction caches across mprotect.
 }
 
 /// How a mapping became executable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
-    /// Read-write, then read-execute with `mprotect`.
+    /// Read-write, then read-execute with `mprotect` (or `VirtualProtect` on Windows).
     Protect,
     /// `MAP_JIT`, with writes turned on for this thread while copying.
     MapJit,
@@ -61,6 +200,7 @@ pub enum Method {
 /// never changes again.
 pub struct ExecMem {
     ptr: *mut u8,
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     len: usize,
     words: usize,
 }
@@ -73,10 +213,23 @@ unsafe impl Send for ExecMem {}
 // memory that never changes.
 unsafe impl Sync for ExecMem {}
 
+#[cfg(not(target_os = "windows"))]
 fn page_size() -> usize {
     // SAFETY: `sysconf` reads a system constant and has no preconditions.
     let n = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if n > 0 { n as usize } else { 16384 }
+}
+
+#[cfg(target_os = "windows")]
+fn page_size() -> usize {
+    let mut info = std::mem::MaybeUninit::<win32::SystemInfo>::zeroed();
+    // SAFETY: `info` points to valid writable storage for `SYSTEM_INFO`, which
+    // `GetSystemInfo` initializes before returning.
+    let n = unsafe {
+        win32::GetSystemInfo(info.as_mut_ptr());
+        info.assume_init().page_size as usize
+    };
+    if n > 0 { n } else { 4096 }
 }
 
 impl ExecMem {
@@ -148,6 +301,7 @@ impl ExecMem {
         out
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn with_method(words: &[CodeUnit], far: &[(usize, u64)], method: Method) -> Option<ExecMem> {
         if words.is_empty() {
             return None;
@@ -223,7 +377,57 @@ impl ExecMem {
         Some(mem)
     }
 
+    #[cfg(target_os = "windows")]
+    fn with_method(words: &[CodeUnit], far: &[(usize, u64)], method: Method) -> Option<ExecMem> {
+        if words.is_empty() || method != Method::Protect {
+            return None;
+        }
+        let bytes = words.len().checked_mul(CODE_UNIT_BYTES)?;
+        let page = page_size();
+        let len = bytes.checked_add(page - 1)? / page * page;
+        // SAFETY: allocating anonymous read-write memory at a system-chosen address
+        // touches no existing memory.
+        let ptr = unsafe {
+            win32::VirtualAlloc(
+                std::ptr::null_mut(),
+                len,
+                win32::MEM_COMMIT | win32::MEM_RESERVE,
+                win32::PAGE_READWRITE,
+            )
+        };
+        if ptr.is_null() {
+            return None;
+        }
+        // From here `Drop` releases the allocation on every path.
+        let mem = ExecMem {
+            ptr: ptr as *mut u8,
+            len,
+            words: words.len(),
+        };
+        let patched;
+        let words = if far.is_empty() {
+            words
+        } else {
+            patched = ExecMem::patched(words, far, ptr as usize);
+            &patched[..]
+        };
+        // SAFETY: the allocation is `len >= bytes` bytes, read-write, and owned by `mem`
+        // alone; `words` is `bytes` bytes and cannot overlap a fresh `VirtualAlloc`.
+        unsafe { std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), mem.ptr, bytes) };
+        let mut old = 0u32;
+        // SAFETY: `[ptr, ptr + len)` is the allocation made above; transitioning to
+        // `PAGE_EXECUTE_READ` ensures the mapping is never writable and executable at once.
+        let ok = unsafe { win32::VirtualProtect(ptr, len, win32::PAGE_EXECUTE_READ, &mut old) };
+        if ok == 0 {
+            return None;
+        }
+        // SAFETY: the range is inside the allocation, which holds the new code.
+        unsafe { flush_icache(ptr, bytes) };
+        Some(mem)
+    }
+
     /// The bytes the mapping takes.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn len(&self) -> usize {
         self.len
     }
@@ -235,6 +439,7 @@ impl ExecMem {
     }
 
     /// The entry stub of typed code whose first instruction is at `word`.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn typed_enter(&self, word: usize) -> TypedEnter {
         let at = self.address(word);
         // SAFETY: `at` is inside the executable mapping. Calling it is `unsafe`: the
@@ -245,9 +450,18 @@ impl ExecMem {
 
 impl Drop for ExecMem {
     fn drop(&mut self) {
+        #[cfg(not(target_os = "windows"))]
         // SAFETY: `ptr` and `len` are the mapping `new` made, and no code in it
         // runs after its owner is dropped: callers hold the owner while they call.
-        unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
+        unsafe {
+            libc::munmap(self.ptr as *mut libc::c_void, self.len);
+        }
+        #[cfg(target_os = "windows")]
+        // SAFETY: `ptr` is the base address returned by `VirtualAlloc`, `size` is 0 as
+        // required for `MEM_RELEASE`, and no code in it runs after its owner is dropped.
+        unsafe {
+            win32::VirtualFree(self.ptr as *mut libc::c_void, 0, win32::MEM_RELEASE);
+        }
     }
 }
 
@@ -278,21 +492,42 @@ impl Stack {
         let page = page_size();
         let usable = size.checked_add(page - 1)? / page * page;
         let len = usable.checked_add(page)?;
-        // SAFETY: an anonymous mapping at an address the system picks touches no
-        // existing memory.
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANON,
-                -1,
-                0,
-            )
+        #[cfg(not(target_os = "windows"))]
+        let ptr = {
+            // SAFETY: an anonymous mapping at an address the system picks touches no
+            // existing memory.
+            let p = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANON,
+                    -1,
+                    0,
+                )
+            };
+            if p == libc::MAP_FAILED {
+                return None;
+            }
+            p
         };
-        if ptr == libc::MAP_FAILED {
-            return None;
-        }
+        #[cfg(target_os = "windows")]
+        let ptr = {
+            // SAFETY: an anonymous read-write allocation at an address the system picks
+            // touches no existing memory and is never executable.
+            let p = unsafe {
+                win32::VirtualAlloc(
+                    std::ptr::null_mut(),
+                    len,
+                    win32::MEM_COMMIT | win32::MEM_RESERVE,
+                    win32::PAGE_READWRITE,
+                )
+            };
+            if p.is_null() {
+                return None;
+            }
+            p
+        };
         // From here `Drop` unmaps the memory on every path.
         let stack = Stack {
             ptr: ptr as *mut u8,
@@ -304,12 +539,27 @@ impl Stack {
         let mapped = MAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let live = mapped.saturating_sub(UNMAPPED.load(std::sync::atomic::Ordering::Relaxed));
         PEAK.fetch_max(live, std::sync::atomic::Ordering::Relaxed);
-        // SAFETY: the first page is inside the mapping made above, which nothing else
-        // uses. Code that runs past the stack's end faults on it instead of writing
-        // other memory.
-        let r = unsafe { libc::mprotect(ptr, page, libc::PROT_NONE) };
-        if r != 0 {
-            return None;
+        #[cfg(not(target_os = "windows"))]
+        {
+            // SAFETY: the first page is inside the mapping made above, which nothing else
+            // uses. Code that runs past the stack's end faults on it instead of writing
+            // other memory.
+            let r = unsafe { libc::mprotect(ptr, page, libc::PROT_NONE) };
+            if r != 0 {
+                return None;
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let mut old = 0u32;
+            // SAFETY: the first page is inside the allocation made above, which nothing
+            // else uses. Marking it `PAGE_NOACCESS` faults on stack overflow instead of
+            // writing other memory.
+            let ok = unsafe { win32::VirtualProtect(ptr, page, win32::PAGE_NOACCESS, &mut old) };
+            if ok == 0 {
+                return None;
+            }
+            regions::register_stack(stack.top(), stack.low());
         }
         Some(stack)
     }
@@ -354,24 +604,37 @@ impl Stack {
 
 impl Drop for Stack {
     fn drop(&mut self) {
+        #[cfg(not(target_os = "windows"))]
         // SAFETY: `ptr` and `len` are the mapping `new` made. No code runs on the stack
         // after its owner is dropped: the entry stub switches back before it returns,
         // and callers hold the owner while they call.
-        unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
+        unsafe {
+            libc::munmap(self.ptr as *mut libc::c_void, self.len);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            regions::unregister_stack(self.top());
+            // SAFETY: `ptr` is the base address returned by `VirtualAlloc`, `size` is 0
+            // for `MEM_RELEASE`, and no code runs on the stack after its owner is dropped.
+            unsafe {
+                win32::VirtualFree(self.ptr as *mut libc::c_void, 0, win32::MEM_RELEASE);
+            }
+        }
         UNMAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
 /// A fixed-size contiguous virtual address reservation split into `max_slots` stack slots,
-/// each with a `PROT_NONE` guard page below `usable` bytes of read-write stack memory
+/// each with an inaccessible guard page below `usable` bytes of read-write stack memory
 /// (`Plan 090 Step 3`).
 ///
-/// The reservation starts completely `PROT_NONE` (1 VM region, 0 resident bytes). Each
-/// slot is committed lazily on first use with `mprotect(PROT_READ | PROT_WRITE)`, keeping
-/// the guard page below it `PROT_NONE` and capping total OS VM regions to at most
-/// `2 * max_slots` regardless of how many thousands of tasks live at once.
+/// The reservation starts completely inaccessible (1 VM region, 0 resident bytes). Each
+/// slot is committed lazily on first use with read-write permissions (`mprotect` on Unix,
+/// `VirtualAlloc(MEM_COMMIT)` on Windows), keeping the guard page below it inaccessible
+/// and capping total OS VM regions regardless of how many thousands of tasks live at once.
 pub struct StackArena {
     base: *mut u8,
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     total_len: usize,
     page: usize,
     usable: usize,
@@ -399,25 +662,48 @@ impl StackArena {
         let usable = slot_size.checked_add(page - 1)? / page * page;
         let stride = usable.checked_add(page)?;
         let total_len = stride.checked_mul(max_slots)?;
-        #[cfg(target_os = "linux")]
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
-        #[cfg(not(target_os = "linux"))]
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
-        // SAFETY: an anonymous `PROT_NONE` reservation at a kernel-chosen address touches
-        // no existing memory and consumes no physical pages.
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                total_len,
-                libc::PROT_NONE,
-                flags,
-                -1,
-                0,
-            )
+        #[cfg(not(target_os = "windows"))]
+        let ptr = {
+            #[cfg(target_os = "linux")]
+            let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
+            #[cfg(not(target_os = "linux"))]
+            let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
+            // SAFETY: an anonymous `PROT_NONE` reservation at a kernel-chosen address
+            // touches no existing memory and consumes no physical pages.
+            let p = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    total_len,
+                    libc::PROT_NONE,
+                    flags,
+                    -1,
+                    0,
+                )
+            };
+            if p == libc::MAP_FAILED {
+                return None;
+            }
+            p
         };
-        if ptr == libc::MAP_FAILED {
-            return None;
-        }
+        #[cfg(target_os = "windows")]
+        let ptr = {
+            // SAFETY: `MEM_RESERVE` with `PAGE_NOACCESS` reserves virtual address space
+            // at an OS-chosen address without committing physical pages or touching
+            // existing memory.
+            let p = unsafe {
+                win32::VirtualAlloc(
+                    std::ptr::null_mut(),
+                    total_len,
+                    win32::MEM_RESERVE,
+                    win32::PAGE_NOACCESS,
+                )
+            };
+            if p.is_null() {
+                return None;
+            }
+            regions::register_arena(p as *mut u8, total_len, usable);
+            p
+        };
         Some(StackArena {
             base: ptr as *mut u8,
             total_len,
@@ -440,24 +726,44 @@ impl StackArena {
     }
 
     /// Commits the next uncommitted slot (`index == self.committed`), leaving its guard
-    /// page `PROT_NONE`, and returns `(slot_id, top, low)`.
+    /// page inaccessible, and returns `(slot_id, top, low)`.
     pub fn commit_next(&mut self) -> Option<(usize, *mut u8, usize)> {
         if self.committed >= self.max_slots {
             return None;
         }
         let index = self.committed;
         let low_ptr = self.base.wrapping_add(index * self.stride + self.page);
-        // SAFETY: `[low_ptr, low_ptr + self.usable)` lies strictly inside this arena's
-        // reservation, above slot `index`'s guard page, and no code accesses it yet.
-        let r = unsafe {
-            libc::mprotect(
-                low_ptr as *mut libc::c_void,
-                self.usable,
-                libc::PROT_READ | libc::PROT_WRITE,
-            )
-        };
-        if r != 0 {
-            return None;
+        #[cfg(not(target_os = "windows"))]
+        {
+            // SAFETY: `[low_ptr, low_ptr + self.usable)` lies strictly inside this arena's
+            // reservation, above slot `index`'s guard page, and no code accesses it yet.
+            let r = unsafe {
+                libc::mprotect(
+                    low_ptr as *mut libc::c_void,
+                    self.usable,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                )
+            };
+            if r != 0 {
+                return None;
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // SAFETY: `[low_ptr, low_ptr + self.usable)` lies strictly inside this arena's
+            // `MEM_RESERVE` reservation, above slot `index`'s uncommitted guard page, and
+            // no code accesses it yet.
+            let p = unsafe {
+                win32::VirtualAlloc(
+                    low_ptr as *mut libc::c_void,
+                    self.usable,
+                    win32::MEM_COMMIT,
+                    win32::PAGE_READWRITE,
+                )
+            };
+            if p.is_null() {
+                return None;
+            }
         }
         self.committed += 1;
         let mapped = MAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -493,23 +799,53 @@ impl StackArena {
         if len == 0 {
             return;
         }
-        #[cfg(target_os = "macos")]
-        let advice = libc::MADV_FREE;
-        #[cfg(not(target_os = "macos"))]
-        let advice = libc::MADV_DONTNEED;
+        #[cfg(not(target_os = "windows"))]
+        {
+            #[cfg(target_os = "macos")]
+            let advice = libc::MADV_FREE;
+            #[cfg(not(target_os = "macos"))]
+            let advice = libc::MADV_DONTNEED;
+            // SAFETY: `[start, start + len)` is page-aligned within slot `index`'s
+            // committed read-write range, and the caller guarantees no task holds live
+            // bytes in it.
+            unsafe {
+                let _ = libc::madvise(start as *mut libc::c_void, len, advice);
+            }
+        }
+        #[cfg(target_os = "windows")]
         // SAFETY: `[start, start + len)` is page-aligned within slot `index`'s committed
         // read-write range, and the caller guarantees no task holds live bytes in it.
+        // `MEM_RESET` lets Windows reclaim backing storage while keeping the pages
+        // committed and writable for subsequent reuse.
         unsafe {
-            let _ = libc::madvise(start as *mut libc::c_void, len, advice);
+            let _ = win32::VirtualAlloc(
+                start as *mut libc::c_void,
+                len,
+                win32::MEM_RESET,
+                win32::PAGE_READWRITE,
+            );
         }
     }
 }
 
 impl Drop for StackArena {
     fn drop(&mut self) {
+        #[cfg(not(target_os = "windows"))]
         // SAFETY: `[self.base, self.base + self.total_len)` is the reservation `new`
         // created, and every task bound to its slots finished before the arena dropped.
-        unsafe { libc::munmap(self.base as *mut libc::c_void, self.total_len) };
+        unsafe {
+            libc::munmap(self.base as *mut libc::c_void, self.total_len);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            regions::unregister_arena(self.base);
+            // SAFETY: `self.base` is the reservation base returned by `VirtualAlloc`,
+            // `size` is 0 for `MEM_RELEASE`, and every task bound to its slots finished
+            // before the arena dropped.
+            unsafe {
+                win32::VirtualFree(self.base as *mut libc::c_void, 0, win32::MEM_RELEASE);
+            }
+        }
         if self.committed > 0 {
             UNMAPPED.fetch_add(self.committed, std::sync::atomic::Ordering::Relaxed);
         }
@@ -572,6 +908,7 @@ pub(crate) mod tests {
 
     /// Lets `ExecMem::new` make `n` more mappings on this thread, then refuse, until
     /// the returned value is dropped.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn limit_mappings(n: usize) -> impl Drop {
         struct Reset;
         impl Drop for Reset {
@@ -591,6 +928,7 @@ pub(crate) mod tests {
     /// Makes `ExecMem::linked` leave every call between mappings to its veneer on this
     /// thread, as for a target out of the reach of `bl`, until the returned value is
     /// dropped.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn keep_veneers() -> impl Drop {
         struct Reset;
         impl Drop for Reset {
@@ -634,13 +972,27 @@ pub(crate) mod tests {
         })
     }
 
-    /// `rax = 42, rdx = rsi` (budget -> steps), then `ret`.
-    #[cfg(target_arch = "x86_64")]
+    /// System V AMD64: `rax = 42, rdx = rsi` (budget -> steps), then `ret`.
+    #[cfg(all(target_arch = "x86_64", not(target_os = "windows")))]
     fn forty_two() -> Vec<u8> {
         use crate::native::x64::{Asm, RAX, RDX, RSI};
         let mut a = Asm::with_capacity(16);
         a.mov_imm(RAX, 42);
         a.mov_rr(RDX, RSI);
+        a.ret();
+        a.finish().unwrap()
+    }
+
+    /// Win64 ABI: 16-byte `Exit` is returned via hidden sret pointer in `rcx` (`rdx = slots`,
+    /// `r8 = budget`); store `{ pc: 42, steps: r8 }` at `[rcx]` and return `rcx` in `rax`.
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    fn forty_two() -> Vec<u8> {
+        use crate::native::x64::{Asm, R8, RAX, RCX};
+        let mut a = Asm::with_capacity(32);
+        a.mov_imm(RAX, 42);
+        a.mov_mr(RCX, 0, RAX);
+        a.mov_mr(RCX, 8, R8);
+        a.mov_rr(RAX, RCX);
         a.ret();
         a.finish().unwrap()
     }

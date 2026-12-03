@@ -26,6 +26,7 @@ cargo build --release
 ## Commands
 
 ```sh
+rift new my-app [--template basic|web|fullstack]    # scaffold a new Rift project
 rift check examples                                 # check types, effects, examples, laws, stops
 rift check --json examples                          # diagnostics with structured repairs
 rift check --policy .                               # enforce .rift/policy.json CI gates
@@ -159,8 +160,8 @@ object files (`--freestanding`).
 | arm64 Linux | Full | Machine code by default. | Work (`StackArena` stack switching). | Work (`epoll`). |
 | x86_64 macOS | Full | Machine code by default. | Work (`StackArena` stack switching). | Work (`kqueue`). |
 | x86_64 Linux | Full | Machine code by default. | Work (`StackArena` stack switching). | Work (`epoll`). |
+| x86_64 Windows | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (`StackArena` stack switching). | Work (`WSAPoll`). |
 | FreeBSD | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (OS threads). | Timers work (`kqueue`); `channel` and waiting `select` are run-time errors. |
-| Windows | Full | Typed interpreter (`tir`) by default; bytecode (`off`) available. | Work (OS threads). | Timers work (`WSAPoll`); `channel` and waiting `select` are run-time errors. |
 
 On platforms without stack switching, the checker accepts a program that makes a channel
 or uses `select`, and running it stops with the explicit error message:
@@ -195,7 +196,7 @@ unstarted jobs left on a queue when a run stops are freed with their arguments.
 | `src/fsafe.rs` | Safe symlink-free directory/file access and locking (Unix `*at`/`fcntl`, Windows Win32) |
 | `src/stops/` | Static stop prover (zone analysis, proved-site reporting, proof auditing, inductive law proving) |
 | `src/tir/` | Typed IR, ownership/borrowing passes, release monomorphization (`specialize.rs`), `tir` interpreter |
-| `src/native/` | Per-function arm64 & x86_64 JIT (macOS & Linux) and stack switching |
+| `src/native/` | Per-function arm64 & x86_64 JIT (macOS & Linux) and stack switching (macOS, Linux, Windows x86_64) |
 | `src/compile.rs`, `src/vm.rs`, `src/value.rs`, `src/items.rs`, `src/map.rs`, `src/array.rs` | Bytecode oracle, values, flat numeric lists, COW maps, dense `F64` `Array` kernels |
 | `src/tasks.rs`, `src/channel.rs`, `src/poller.rs`, `src/net.rs`, `src/tls.rs` | Multi-threaded tasks, channels, `select`, `kqueue`/`epoll`/`WSAPoll`, TCP/UDP/TLS |
 | `src/host.rs`, `src/ffi.rs` | Effects, deterministic record/replay traces, dynamic `extern "C"` FFI |

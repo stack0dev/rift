@@ -178,10 +178,6 @@ fn the_worker_pool_of_the_channels_section_prints_what_the_guide_says_on_one_and
     let main = rift::vm::find_entry(&ws, None).unwrap();
     let said = "This prints `100 jobs, 100 done, sum 338350` on any number of threads.";
     assert!(rift::GUIDE.contains(said));
-    // Channels require stack switching, which Windows does not implement yet.
-    if cfg!(windows) {
-        return;
-    }
     for native in [
         rift::vm::Native::Off,
         rift::vm::Native::Tir,

@@ -1,7 +1,11 @@
-//! Minimal, zero-dependency x86_64 (System V AMD64) machine-code assembler.
+//! Minimal, zero-dependency x86_64 machine-code assembler.
 //!
 //! Emits baseline x86_64 + SSE2 bytes (no AVX/SSE4.1 assumptions) so generated code runs
-//! on every x86_64 Linux/macOS CPU and under Rosetta 2. No `unsafe` lives here.
+//! on every x86_64 Linux/macOS/Windows CPU and under Rosetta 2. No `unsafe` lives here.
+
+// On Windows x86_64, only stack switching (`switch.rs`) uses this assembler; the JIT
+// backend (`typed_x64.rs`) is macOS/Linux only.
+#![cfg_attr(target_os = "windows", allow(dead_code))]
 
 /// General-purpose 64-bit register (hardware encoding 0..15).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -314,6 +318,28 @@ impl Asm {
         self.rex(true, src.0, 0, base.0);
         self.emit(0x89);
         self.modrm_disp(src.0, base, disp);
+    }
+
+    /// 64-bit `gs:`-relative load `mov dst, qword ptr gs:[disp32]` (Windows TEB/TIB).
+    #[allow(dead_code)]
+    pub fn mov_gs_rm(&mut self, dst: Reg, disp: i32) {
+        self.emit(0x65);
+        self.rex(true, dst.0, 0, 0);
+        self.emit(0x8B);
+        self.emit(((dst.0 & 7) << 3) | 0x04);
+        self.emit(0x25);
+        self.emit_i32(disp);
+    }
+
+    /// 64-bit `gs:`-relative store `mov qword ptr gs:[disp32], src` (Windows TEB/TIB).
+    #[allow(dead_code)]
+    pub fn mov_gs_mr(&mut self, disp: i32, src: Reg) {
+        self.emit(0x65);
+        self.rex(true, src.0, 0, 0);
+        self.emit(0x89);
+        self.emit(((src.0 & 7) << 3) | 0x04);
+        self.emit(0x25);
+        self.emit_i32(disp);
     }
 
     /// 16-bit zero-extending load `movzx dst, word ptr [base + disp]`.
@@ -646,6 +672,24 @@ impl Asm {
         self.modrm_disp(src.0, base, disp);
     }
 
+    /// 128-bit unaligned load `movups dst, [base + disp]`.
+    #[allow(dead_code)]
+    pub fn movups_xm(&mut self, dst: Xmm, base: Reg, disp: i32) {
+        self.rex(false, dst.0, 0, base.0);
+        self.emit(0x0F);
+        self.emit(0x10);
+        self.modrm_disp(dst.0, base, disp);
+    }
+
+    /// 128-bit unaligned store `movups [base + disp], src`.
+    #[allow(dead_code)]
+    pub fn movups_mx(&mut self, base: Reg, disp: i32, src: Xmm) {
+        self.rex(false, src.0, 0, base.0);
+        self.emit(0x0F);
+        self.emit(0x11);
+        self.modrm_disp(src.0, base, disp);
+    }
+
     pub fn movsd_xx(&mut self, dst: Xmm, src: Xmm) {
         if dst == src {
             return;
@@ -786,5 +830,38 @@ mod tests {
         let bytes = a.finish().unwrap();
         // Forward jcc lands on `ret` (last byte), backward jmp lands on offset 0.
         assert_eq!(*bytes.last().unwrap(), 0xC3);
+    }
+
+    #[test]
+    fn encodes_win64_tib_and_movups_sequences() {
+        let mut a = Asm::with_capacity(96);
+        a.mov_gs_rm(RAX, 0x08);
+        a.mov_gs_rm(R9, 0x1478);
+        a.mov_gs_mr(0x10, RAX);
+        a.mov_gs_mr(0x1478, R9);
+        a.movups_mx(RSP, 0, XMM6);
+        a.movups_mx(RSP, 0x10, XMM7);
+        a.movups_mx(RSP, 0x20, XMM8);
+        a.movups_mx(RSP, 0x90, XMM15);
+        a.movups_xm(XMM6, RSP, 0);
+        a.movups_xm(XMM15, RSP, 0x90);
+        let bytes = a.finish().unwrap();
+        assert_eq!(
+            bytes,
+            &[
+                0x65, 0x48, 0x8B, 0x04, 0x25, 0x08, 0x00, 0x00, 0x00, // mov rax, gs:[0x08]
+                0x65, 0x4C, 0x8B, 0x0C, 0x25, 0x78, 0x14, 0x00, 0x00, // mov r9, gs:[0x1478]
+                0x65, 0x48, 0x89, 0x04, 0x25, 0x10, 0x00, 0x00, 0x00, // mov gs:[0x10], rax
+                0x65, 0x4C, 0x89, 0x0C, 0x25, 0x78, 0x14, 0x00, 0x00, // mov gs:[0x1478], r9
+                0x0F, 0x11, 0x34, 0x24, // movups [rsp], xmm6
+                0x0F, 0x11, 0x7C, 0x24, 0x10, // movups [rsp + 0x10], xmm7
+                0x44, 0x0F, 0x11, 0x44, 0x24, 0x20, // movups [rsp + 0x20], xmm8
+                0x44, 0x0F, 0x11, 0xBC, 0x24, 0x90, 0x00, 0x00,
+                0x00, // movups [rsp + 0x90], xmm15
+                0x0F, 0x10, 0x34, 0x24, // movups xmm6, [rsp]
+                0x44, 0x0F, 0x10, 0xBC, 0x24, 0x90, 0x00, 0x00,
+                0x00, // movups xmm15, [rsp + 0x90]
+            ]
+        );
     }
 }
