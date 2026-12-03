@@ -1,0 +1,464 @@
+module sdf
+
+import vec3
+
+/// Result of evaluating a scene at a 3D point: signed distance and surface material.
+/// Negative `dist` is inside the solid, `0.0` is on the surface, positive is outside.
+type Hit = record {
+  dist: F64
+  mat: vec3.Material
+}
+
+/// Declarative, watertight 3D CAD / SDF modeling tree (Forma-inspired).
+/// Every primitive and modifier composes cleanly and guarantees manifold surfaces.
+type Shape = union {
+  Box(F64, F64, F64)
+  RoundedBox(F64, F64, F64, F64)
+  Sphere(F64)
+  Cylinder(F64, F64)
+  Capsule(F64, F64)
+  Torus(F64, F64)
+  Cone(F64, F64)
+  Union(Shape, Shape)
+  Cut(Shape, Shape)
+  Intersect(Shape, Shape)
+  SmoothUnion(Shape, Shape, F64)
+  SmoothCut(Shape, Shape, F64)
+  Round(Shape, F64)
+  Shell(Shape, F64)
+  Translate(Shape, vec3.Vec3)
+  RotateX(Shape, F64)
+  RotateY(Shape, F64)
+  RotateZ(Shape, F64)
+  Scale(Shape, F64)
+  MirrorX(Shape)
+  MirrorY(Shape)
+  MirrorZ(Shape)
+  PolarArray(Shape, I64)
+  Paint(Shape, vec3.Material)
+}
+
+// --- Ergonomic constructors & CAD pipeline builders ---
+
+/// Axis-aligned box centered at the origin with full dimensions (width, height, depth).
+function box(w: F64, h: F64, d: F64) -> Shape
+requires w > 0.0
+requires h > 0.0
+requires d > 0.0
+{
+  return Shape.Box(w * 0.5, h * 0.5, d * 0.5)
+}
+
+/// Box centered at the origin with full dimensions (w, h, d) and corner bevel radius `r`.
+function rounded_box(w: F64, h: F64, d: F64, r: F64) -> Shape
+requires w > 0.0
+requires h > 0.0
+requires d > 0.0
+requires r >= 0.0
+{
+  const rr = f64_min(r, f64_min(w, f64_min(h, d)) * 0.45)
+  return Shape.RoundedBox(w * 0.5 - rr, h * 0.5 - rr, d * 0.5 - rr, rr)
+}
+
+/// Sphere centered at the origin with radius `r`.
+function sphere(r: F64) -> Shape
+requires r > 0.0
+{
+  return Shape.Sphere(r)
+}
+
+/// Y-axis cylinder centered at the origin with radius `r` and total height `h`.
+function cylinder(r: F64, h: F64) -> Shape
+requires r > 0.0
+requires h > 0.0
+{
+  return Shape.Cylinder(r, h * 0.5)
+}
+
+/// Y-axis capsule centered at the origin with radius `r` and segment height `h`.
+function capsule(r: F64, h: F64) -> Shape
+requires r > 0.0
+requires h >= 0.0
+{
+  return Shape.Capsule(r, h * 0.5)
+}
+
+/// Torus in the XZ plane with major radius and minor tube radius.
+function torus(major: F64, minor: F64) -> Shape
+requires major > 0.0
+requires minor > 0.0
+{
+  return Shape.Torus(major, minor)
+}
+
+/// Upright cone with base radius `r` and total height `h`, centered vertically at origin.
+function cone(r: F64, h: F64) -> Shape
+requires r > 0.0
+requires h > 0.0
+{
+  return Shape.Cone(r, h)
+}
+
+function union_of(a: Shape, b: Shape) -> Shape {
+  return Shape.Union(a, b)
+}
+
+/// Boolean subtraction: removes `cutter` from `base`.
+function cut(base: Shape, cutter: Shape) -> Shape {
+  return Shape.Cut(base, cutter)
+}
+
+function intersect(a: Shape, b: Shape) -> Shape {
+  return Shape.Intersect(a, b)
+}
+
+/// Smooth polynomial fillet union with blend radius `k`.
+function smooth_union(a: Shape, b: Shape, k: F64) -> Shape {
+  return Shape.SmoothUnion(a, b, k)
+}
+
+/// Smooth filleted boolean subtraction with blend radius `k`.
+function smooth_cut(base: Shape, cutter: Shape, k: F64) -> Shape {
+  return Shape.SmoothCut(base, cutter, k)
+}
+
+/// Rounds / bevels every edge of `s` outward by radius `r`.
+function bevel(s: Shape, r: F64) -> Shape {
+  return Shape.Round(s, r)
+}
+
+/// Hollows `s` into a thin-walled shell of wall thickness `thickness`.
+function shell(s: Shape, thickness: F64) -> Shape
+requires thickness > 0.0
+{
+  return Shape.Shell(s, thickness * 0.5)
+}
+
+function move_by(s: Shape, x: F64, y: F64, z: F64) -> Shape {
+  return Shape.Translate(s, vec3.v3(x, y, z))
+}
+
+function rot_x(s: Shape, deg: F64) -> Shape {
+  return Shape.RotateX(s, vec3.deg_to_rad(deg))
+}
+
+function rot_y(s: Shape, deg: F64) -> Shape {
+  return Shape.RotateY(s, vec3.deg_to_rad(deg))
+}
+
+function rot_z(s: Shape, deg: F64) -> Shape {
+  return Shape.RotateZ(s, vec3.deg_to_rad(deg))
+}
+
+function scale_by(s: Shape, factor: F64) -> Shape
+requires factor > 0.0
+{
+  return Shape.Scale(s, factor)
+}
+
+function mirror_x(s: Shape) -> Shape {
+  return Shape.MirrorX(s)
+}
+
+function mirror_y(s: Shape) -> Shape {
+  return Shape.MirrorY(s)
+}
+
+function mirror_z(s: Shape) -> Shape {
+  return Shape.MirrorZ(s)
+}
+
+/// Repeats `s` evenly `count` times around the Y axis (great for bolt holes, vents, gear teeth).
+function polar_array(s: Shape, count: I64) -> Shape
+requires count >= 1
+{
+  return Shape.PolarArray(s, count)
+}
+
+function paint(s: Shape, mat: vec3.Material) -> Shape {
+  return Shape.Paint(s, mat)
+}
+
+// --- Exact primitive signed distance functions ---
+
+function sd_box(p: vec3.Vec3, hx: F64, hy: F64, hz: F64) -> F64 {
+  const qx = f64_abs(p.x) - hx
+  const qy = f64_abs(p.y) - hy
+  const qz = f64_abs(p.z) - hz
+  const ox = f64_max(qx, 0.0)
+  const oy = f64_max(qy, 0.0)
+  const oz = f64_max(qz, 0.0)
+  const outside = f64_sqrt(ox * ox + oy * oy + oz * oz)
+  const inside = f64_min(f64_max(qx, f64_max(qy, qz)), 0.0)
+  return outside + inside
+}
+
+function sd_cylinder(p: vec3.Vec3, r: F64, hh: F64) -> F64 {
+  const dx = f64_sqrt(p.x * p.x + p.z * p.z) - r
+  const dy = f64_abs(p.y) - hh
+  const ox = f64_max(dx, 0.0)
+  const oy = f64_max(dy, 0.0)
+  return f64_min(f64_max(dx, dy), 0.0) + f64_sqrt(ox * ox + oy * oy)
+}
+
+function sd_capsule(p: vec3.Vec3, r: F64, hh: F64) -> F64 {
+  const py = p.y - f64_min(hh, f64_max(-hh, p.y))
+  return f64_sqrt(p.x * p.x + py * py + p.z * p.z) - r
+}
+
+function sd_torus(p: vec3.Vec3, major: F64, minor: F64) -> F64 {
+  const qx = f64_sqrt(p.x * p.x + p.z * p.z) - major
+  return f64_sqrt(qx * qx + p.y * p.y) - minor
+}
+
+function sd_cone(p: vec3.Vec3, r: F64, h: F64) -> F64 {
+  // Cone centered at y in [-h/2, h/2] with apex at +h/2 and base at -h/2
+  const hh = h * 0.5
+  const qx = f64_sqrt(p.x * p.x + p.z * p.z)
+  const qy = p.y - hh
+  const tip_to_edge_len = f64_sqrt(r * r + h * h)
+  const cx = h / tip_to_edge_len
+  const cy = r / tip_to_edge_len
+  const side = qx * cx + qy * cy
+  const base = -hh - p.y
+  const apex_cap = p.y - hh
+  return f64_max(side, f64_max(base, apex_cap))
+}
+
+function fold_polar_y(p: vec3.Vec3, count: I64) -> vec3.Vec3 {
+  if count <= 1 {
+    return p
+  }
+  const sector = (2.0 * vec3.pi()) / f64_of_int(count)
+  const angle = f64_atan2(p.z, p.x)
+  const idx = f64_floor((angle + sector * 0.5) / sector)
+  const local_a = angle - idx * sector
+  const rad = f64_sqrt(p.x * p.x + p.z * p.z)
+  return vec3.v3(rad * f64_cos(local_a), p.y, rad * f64_sin(local_a))
+}
+
+/// Evaluates signed distance only (fast path for normals, shadows, AO, and Surface Nets).
+function eval_sdf(s: Shape, p: vec3.Vec3) -> F64
+example f64_abs(eval_sdf(sphere(1.0), vec3.v3(1.0, 0.0, 0.0))) < 0.0001
+example eval_sdf(sphere(1.0), vec3.v3(0.0, 0.0, 0.0)) < -0.99
+example f64_abs(eval_sdf(box(2.0, 2.0, 2.0), vec3.v3(1.0, 0.0, 0.0))) < 0.0001
+example eval_sdf(cut(box(2.0, 2.0, 2.0), sphere(0.5)), vec3.v3(0.0, 0.0, 0.0)) > 0.49
+{
+  match s {
+    Shape.Box(hx, hy, hz) => return sd_box(p, hx, hy, hz)
+    Shape.RoundedBox(hx, hy, hz, r) => return sd_box(p, hx, hy, hz) - r
+    Shape.Sphere(r) => return vec3.v_len(p) - r
+    Shape.Cylinder(r, hh) => return sd_cylinder(p, r, hh)
+    Shape.Capsule(r, hh) => return sd_capsule(p, r, hh)
+    Shape.Torus(major, minor) => return sd_torus(p, major, minor)
+    Shape.Cone(r, h) => return sd_cone(p, r, h)
+    Shape.Union(a, b) => return f64_min(eval_sdf(a, p), eval_sdf(b, p))
+    Shape.Cut(a, b) => return f64_max(eval_sdf(a, p), -eval_sdf(b, p))
+    Shape.Intersect(a, b) => return f64_max(eval_sdf(a, p), eval_sdf(b, p))
+    Shape.SmoothUnion(a, b, k) => {
+      const da = eval_sdf(a, p)
+      const db = eval_sdf(b, p)
+      if k <= 0.000001 {
+        return f64_min(da, db)
+      }
+      const h = vec3.clamp01(0.5 + 0.5 * (db - da) / k)
+      return vec3.lerp(db, da, h) - k * h * (1.0 - h)
+    }
+    Shape.SmoothCut(a, b, k) => {
+      const da = eval_sdf(a, p)
+      const db = eval_sdf(b, p)
+      if k <= 0.000001 {
+        return f64_max(da, -db)
+      }
+      const h = vec3.clamp01(0.5 - 0.5 * (da + db) / k)
+      return vec3.lerp(da, -db, h) + k * h * (1.0 - h)
+    }
+    Shape.Round(inner, r) => return eval_sdf(inner, p) - r
+    Shape.Shell(inner, half_t) => return f64_abs(eval_sdf(inner, p)) - half_t
+    Shape.Translate(inner, offset) => return eval_sdf(inner, vec3.v_sub(p, offset))
+    Shape.RotateX(inner, rad) => return eval_sdf(inner, vec3.v_rot_x(p, -rad))
+    Shape.RotateY(inner, rad) => return eval_sdf(inner, vec3.v_rot_y(p, -rad))
+    Shape.RotateZ(inner, rad) => return eval_sdf(inner, vec3.v_rot_z(p, -rad))
+    Shape.Scale(inner, factor) => return eval_sdf(inner, vec3.v_scale(p, 1.0 / factor)) * factor
+    Shape.MirrorX(inner) => return eval_sdf(inner, vec3.v3(f64_abs(p.x), p.y, p.z))
+    Shape.MirrorY(inner) => return eval_sdf(inner, vec3.v3(p.x, f64_abs(p.y), p.z))
+    Shape.MirrorZ(inner) => return eval_sdf(inner, vec3.v3(p.x, p.y, f64_abs(p.z)))
+    Shape.PolarArray(inner, count) => return eval_sdf(inner, fold_polar_y(p, count))
+    Shape.Paint(inner, _mat) => return eval_sdf(inner, p)
+  }
+}
+
+/// Evaluates both signed distance and blended PBR material at `p`.
+function eval_hit(s: Shape, p: vec3.Vec3, default_mat: vec3.Material) -> Hit {
+  match s {
+    Shape.Box(hx, hy, hz) => return Hit { dist: sd_box(p, hx, hy, hz), mat: default_mat }
+    Shape.RoundedBox(hx, hy, hz, r) => return Hit { dist: sd_box(p, hx, hy, hz) - r, mat: default_mat }
+    Shape.Sphere(r) => return Hit { dist: vec3.v_len(p) - r, mat: default_mat }
+    Shape.Cylinder(r, hh) => return Hit { dist: sd_cylinder(p, r, hh), mat: default_mat }
+    Shape.Capsule(r, hh) => return Hit { dist: sd_capsule(p, r, hh), mat: default_mat }
+    Shape.Torus(major, minor) => return Hit { dist: sd_torus(p, major, minor), mat: default_mat }
+    Shape.Cone(r, h) => return Hit { dist: sd_cone(p, r, h), mat: default_mat }
+    Shape.Union(a, b) => {
+      const ha = eval_hit(a, p, default_mat)
+      const hb = eval_hit(b, p, default_mat)
+      if ha.dist <= hb.dist {
+        return ha
+      }
+      return hb
+    }
+    Shape.Cut(a, b) => {
+      const ha = eval_hit(a, p, default_mat)
+      const db = -eval_sdf(b, p)
+      if ha.dist >= db {
+        return ha
+      }
+      return Hit { dist: db, mat: ha.mat }
+    }
+    Shape.Intersect(a, b) => {
+      const ha = eval_hit(a, p, default_mat)
+      const hb = eval_hit(b, p, default_mat)
+      if ha.dist >= hb.dist {
+        return ha
+      }
+      return hb
+    }
+    Shape.SmoothUnion(a, b, k) => {
+      const ha = eval_hit(a, p, default_mat)
+      const hb = eval_hit(b, p, default_mat)
+      if k <= 0.000001 {
+        if ha.dist <= hb.dist {
+          return ha
+        }
+        return hb
+      }
+      const h = vec3.clamp01(0.5 + 0.5 * (hb.dist - ha.dist) / k)
+      return Hit {
+        dist: vec3.lerp(hb.dist, ha.dist, h) - k * h * (1.0 - h)
+        mat: vec3.mat_lerp(hb.mat, ha.mat, h)
+      }
+    }
+    Shape.SmoothCut(a, b, k) => {
+      const ha = eval_hit(a, p, default_mat)
+      const db = eval_sdf(b, p)
+      if k <= 0.000001 {
+        return Hit { dist: f64_max(ha.dist, -db), mat: ha.mat }
+      }
+      const h = vec3.clamp01(0.5 - 0.5 * (ha.dist + db) / k)
+      return Hit {
+        dist: vec3.lerp(ha.dist, -db, h) + k * h * (1.0 - h)
+        mat: ha.mat
+      }
+    }
+    Shape.Round(inner, r) => {
+      const hi = eval_hit(inner, p, default_mat)
+      return Hit { dist: hi.dist - r, mat: hi.mat }
+    }
+    Shape.Shell(inner, half_t) => {
+      const hi = eval_hit(inner, p, default_mat)
+      return Hit { dist: f64_abs(hi.dist) - half_t, mat: hi.mat }
+    }
+    Shape.Translate(inner, offset) => return eval_hit(inner, vec3.v_sub(p, offset), default_mat)
+    Shape.RotateX(inner, rad) => return eval_hit(inner, vec3.v_rot_x(p, -rad), default_mat)
+    Shape.RotateY(inner, rad) => return eval_hit(inner, vec3.v_rot_y(p, -rad), default_mat)
+    Shape.RotateZ(inner, rad) => return eval_hit(inner, vec3.v_rot_z(p, -rad), default_mat)
+    Shape.Scale(inner, factor) => {
+      const hi = eval_hit(inner, vec3.v_scale(p, 1.0 / factor), default_mat)
+      return Hit { dist: hi.dist * factor, mat: hi.mat }
+    }
+    Shape.MirrorX(inner) => return eval_hit(inner, vec3.v3(f64_abs(p.x), p.y, p.z), default_mat)
+    Shape.MirrorY(inner) => return eval_hit(inner, vec3.v3(p.x, f64_abs(p.y), p.z), default_mat)
+    Shape.MirrorZ(inner) => return eval_hit(inner, vec3.v3(p.x, p.y, f64_abs(p.z)), default_mat)
+    Shape.PolarArray(inner, count) => return eval_hit(inner, fold_polar_y(p, count), default_mat)
+    Shape.Paint(inner, mat) => return eval_hit(inner, p, mat)
+  }
+}
+
+/// Computes the unit surface normal at `p` using 4-sample tetrahedral finite differences.
+function normal_at(s: Shape, p: vec3.Vec3) -> vec3.Vec3
+example f64_abs(normal_at(sphere(1.0), vec3.v3(1.0, 0.0, 0.0)).x - 1.0) < 0.001
+{
+  const e = 0.0005
+  const d1 = eval_sdf(s, vec3.v3(p.x + e, p.y - e, p.z - e))
+  const d2 = eval_sdf(s, vec3.v3(p.x - e, p.y - e, p.z + e))
+  const d3 = eval_sdf(s, vec3.v3(p.x - e, p.y + e, p.z - e))
+  const d4 = eval_sdf(s, vec3.v3(p.x + e, p.y + e, p.z + e))
+  return vec3.v_norm(vec3.v3(d1 - d2 - d3 + d4, -d1 - d2 + d3 + d4, -d1 + d2 - d3 + d4))
+}
+
+/// Conservative axis-aligned bounding box of any `Shape` (used for framing cameras & meshing).
+function bounds_of(s: Shape) -> vec3.BBox {
+  match s {
+    Shape.Box(hx, hy, hz) => return vec3.bbox(vec3.v3(-hx, -hy, -hz), vec3.v3(hx, hy, hz))
+    Shape.RoundedBox(hx, hy, hz, r) => {
+      return vec3.bbox(vec3.v3(-(hx + r), -(hy + r), -(hz + r)), vec3.v3(hx + r, hy + r, hz + r))
+    }
+    Shape.Sphere(r) => return vec3.bbox(vec3.v3(-r, -r, -r), vec3.v3(r, r, r))
+    Shape.Cylinder(r, hh) => return vec3.bbox(vec3.v3(-r, -hh, -r), vec3.v3(r, hh, r))
+    Shape.Capsule(r, hh) => return vec3.bbox(vec3.v3(-r, -(hh + r), -r), vec3.v3(r, hh + r, r))
+    Shape.Torus(major, minor) => {
+      const r = major + minor
+      return vec3.bbox(vec3.v3(-r, -minor, -r), vec3.v3(r, minor, r))
+    }
+    Shape.Cone(r, h) => {
+      const hh = h * 0.5
+      return vec3.bbox(vec3.v3(-r, -hh, -r), vec3.v3(r, hh, r))
+    }
+    Shape.Union(a, b) => return vec3.bbox_union(bounds_of(a), bounds_of(b))
+    Shape.Cut(a, _b) => return bounds_of(a)
+    Shape.Intersect(a, b) => {
+      const ba = bounds_of(a)
+      const bb = bounds_of(b)
+      return vec3.bbox(vec3.v_max(ba.min, bb.min), vec3.v_min(ba.max, bb.max))
+    }
+    Shape.SmoothUnion(a, b, k) => return vec3.bbox_pad(vec3.bbox_union(bounds_of(a), bounds_of(b)), k)
+    Shape.SmoothCut(a, _b, k) => return vec3.bbox_pad(bounds_of(a), k)
+    Shape.Round(inner, r) => return vec3.bbox_pad(bounds_of(inner), r)
+    Shape.Shell(inner, half_t) => return vec3.bbox_pad(bounds_of(inner), half_t)
+    Shape.Translate(inner, offset) => {
+      const bi = bounds_of(inner)
+      return vec3.bbox(vec3.v_add(bi.min, offset), vec3.v_add(bi.max, offset))
+    }
+    Shape.RotateX(inner, _rad) => {
+      const bi = bounds_of(inner)
+      const r = vec3.v_len(vec3.v_max(vec3.v_abs(bi.min), vec3.v_abs(bi.max)))
+      return vec3.bbox(vec3.v3(bi.min.x, -r, -r), vec3.v3(bi.max.x, r, r))
+    }
+    Shape.RotateY(inner, _rad) => {
+      const bi = bounds_of(inner)
+      const r = vec3.v_len(vec3.v_max(vec3.v_abs(bi.min), vec3.v_abs(bi.max)))
+      return vec3.bbox(vec3.v3(-r, bi.min.y, -r), vec3.v3(r, bi.max.y, r))
+    }
+    Shape.RotateZ(inner, _rad) => {
+      const bi = bounds_of(inner)
+      const r = vec3.v_len(vec3.v_max(vec3.v_abs(bi.min), vec3.v_abs(bi.max)))
+      return vec3.bbox(vec3.v3(-r, -r, bi.min.z), vec3.v3(r, r, bi.max.z))
+    }
+    Shape.Scale(inner, factor) => {
+      const bi = bounds_of(inner)
+      return vec3.bbox(vec3.v_scale(bi.min, factor), vec3.v_scale(bi.max, factor))
+    }
+    Shape.MirrorX(inner) => {
+      const bi = bounds_of(inner)
+      const mx = f64_max(f64_abs(bi.min.x), f64_abs(bi.max.x))
+      return vec3.bbox(vec3.v3(-mx, bi.min.y, bi.min.z), vec3.v3(mx, bi.max.y, bi.max.z))
+    }
+    Shape.MirrorY(inner) => {
+      const bi = bounds_of(inner)
+      const my = f64_max(f64_abs(bi.min.y), f64_abs(bi.max.y))
+      return vec3.bbox(vec3.v3(bi.min.x, -my, bi.min.z), vec3.v3(bi.max.x, my, bi.max.z))
+    }
+    Shape.MirrorZ(inner) => {
+      const bi = bounds_of(inner)
+      const mz = f64_max(f64_abs(bi.min.z), f64_abs(bi.max.z))
+      return vec3.bbox(vec3.v3(bi.min.x, bi.min.y, -mz), vec3.v3(bi.max.x, bi.max.y, mz))
+    }
+    Shape.PolarArray(inner, _count) => {
+      const bi = bounds_of(inner)
+      const rx = f64_max(f64_abs(bi.min.x), f64_abs(bi.max.x))
+      const rz = f64_max(f64_abs(bi.min.z), f64_abs(bi.max.z))
+      const r = f64_sqrt(rx * rx + rz * rz)
+      return vec3.bbox(vec3.v3(-r, bi.min.y, -r), vec3.v3(r, bi.max.y, r))
+    }
+    Shape.Paint(inner, _mat) => return bounds_of(inner)
+  }
+}

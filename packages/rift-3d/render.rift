@@ -1,0 +1,346 @@
+module render
+
+import png
+import sdf
+import vec3
+
+/// Camera configuration for headless studio rendering.
+type Camera = record {
+  pos: vec3.Vec3
+  target: vec3.Vec3
+  up: vec3.Vec3
+  fov_deg: F64
+}
+
+/// Raymarching intersection result against shape + optional studio floor.
+type MarchHit = record {
+  hit_kind: I64
+  t: F64
+  pos: vec3.Vec3
+  mat: vec3.Material
+}
+
+function make_camera(pos: vec3.Vec3, target: vec3.Vec3, fov_deg: F64) -> Camera {
+  return Camera {
+    pos: pos
+    target: target
+    up: vec3.v3(0.0, 1.0, 0.0)
+    fov_deg: fov_deg
+  }
+}
+
+/// Evaluates soft penumbra shadow factor in [0.0, 1.0] along light direction `l_dir`.
+function soft_shadow(shape: sdf.Shape, ro: vec3.Vec3, l_dir: vec3.Vec3, max_t: F64, k: F64) -> F64 {
+  var res = 1.0
+  var t = 0.02
+  var step = 0
+  while step < 36 && t < max_t {
+    const h = sdf.eval_sdf(shape, vec3.v_add(ro, vec3.v_scale(l_dir, t)))
+    if h < 0.0004 {
+      return 0.0
+    }
+    res = f64_min(res, k * h / t)
+    t = t + f64_max(0.008, h)
+    step = step + 1
+  }
+  return vec3.clamp01(res)
+}
+
+/// Evaluates 5-tap studio ambient occlusion factor in [0.0, 1.0].
+function calc_ao(shape: sdf.Shape, p: vec3.Vec3, n: vec3.Vec3) -> F64 {
+  var occ = 0.0
+  var sca = 1.0
+  var i = 0
+  while i < 5 {
+    const h = 0.015 + 0.085 * f64_of_int(i)
+    const d = sdf.eval_sdf(shape, vec3.v_add(p, vec3.v_scale(n, h)))
+    occ = occ + (h - d) * sca
+    sca = sca * 0.72
+    i = i + 1
+  }
+  return vec3.clamp01(1.0 - 2.6 * occ)
+}
+
+/// Raymarches `shape` plus a matte studio floor at `y = floor_y`.
+/// `hit_kind`: 0 = background, 1 = shape, 2 = studio floor.
+function march_ray(
+  shape: sdf.Shape,
+  ro: vec3.Vec3,
+  rd: vec3.Vec3,
+  floor_y: F64,
+  max_dist: F64
+) -> MarchHit {
+  const default_mat = vec3.mat_aluminum()
+  var t = 0.0
+  var step = 0
+  while step < 96 && t < max_dist {
+    const p = vec3.v_add(ro, vec3.v_scale(rd, t))
+    const d = sdf.eval_sdf(shape, p)
+    if d < 0.0005 {
+      const h = sdf.eval_hit(shape, p, default_mat)
+      return MarchHit { hit_kind: 1, t: t, pos: p, mat: h.mat }
+    }
+    t = t + d * 0.95
+    step = step + 1
+  }
+
+  // Intersect studio ground plane y = floor_y if ray points downward
+  if rd.y < -0.0001 {
+    const tf = (floor_y - ro.y) / rd.y
+    if tf > 0.0 && tf < max_dist {
+      const pf = vec3.v_add(ro, vec3.v_scale(rd, tf))
+      const floor_mat = vec3.material(0.22, 0.25, 0.30, 0.0, 0.85)
+      return MarchHit { hit_kind: 2, t: tf, pos: pf, mat: floor_mat }
+    }
+  }
+
+  return MarchHit { hit_kind: 0, t: max_dist, pos: ro, mat: default_mat }
+}
+
+/// Studio background gradient (sleek industrial-design dark-slate cyclorama).
+function background_color(rd: vec3.Vec3) -> vec3.Color {
+  const t = vec3.clamp01(rd.y * 0.55 + 0.45)
+  const low = vec3.color(0.11, 0.13, 0.17)
+  const high = vec3.color(0.24, 0.28, 0.34)
+  return vec3.c_lerp(low, high, t)
+}
+
+/// Shades a ray hit with 3-point studio lighting (warm key, cool fill, crisp rim) + AO + soft shadows.
+function shade_hit(
+  shape: sdf.Shape,
+  hit: MarchHit,
+  rd: vec3.Vec3,
+  floor_y: F64,
+  max_dist: F64
+) -> vec3.Color {
+  if hit.hit_kind == 0 {
+    return background_color(rd)
+  }
+
+  const bg = background_color(rd)
+  const view_dir = vec3.v_neg(rd)
+  const key_dir = vec3.v_norm(vec3.v3(0.65, 0.85, 0.55))
+  const fill_dir = vec3.v_norm(vec3.v3(-0.75, 0.35, 0.45))
+  const rim_dir = vec3.v_norm(vec3.v3(-0.20, 0.50, -0.85))
+
+  if hit.hit_kind == 2 {
+    // Matte studio floor with soft cast shadow + subtle radial fade into cyclorama
+    const sh = soft_shadow(shape, vec3.v_add(hit.pos, vec3.v3(0.0, 0.004, 0.0)), key_dir, max_dist * 0.6, 8.0)
+    const ao = calc_ao(shape, hit.pos, vec3.v3(0.0, 1.0, 0.0))
+    const shade = (0.38 + 0.62 * sh) * (0.45 + 0.55 * ao)
+    // Subtle studio grid lines every 0.5 units for scale cues
+    const gx = f64_abs(hit.pos.x * 2.0 - f64_round(hit.pos.x * 2.0))
+    const gz = f64_abs(hit.pos.z * 2.0 - f64_round(hit.pos.z * 2.0))
+    const grid = if gx < 0.025 || gz < 0.025 { 1.16 } else { 1.0 }
+    const base_r = hit.mat.color.r * shade * grid
+    const base_g = hit.mat.color.g * shade * grid
+    const base_b = hit.mat.color.b * shade * grid
+    const dist_fade = vec3.clamp01(f64_exp(-0.018 * hit.t * hit.t))
+    return vec3.c_lerp(bg, vec3.color(base_r, base_g, base_b), dist_fade)
+  }
+
+  const n = sdf.normal_at(shape, hit.pos)
+  const ao = calc_ao(shape, hit.pos, n)
+  const sh = soft_shadow(shape, vec3.v_add(hit.pos, vec3.v_scale(n, 0.004)), key_dir, max_dist * 0.6, 12.0)
+
+  const diff_key = f64_max(0.0, vec3.v_dot(n, key_dir)) * sh
+  const diff_fill = f64_max(0.0, vec3.v_dot(n, fill_dir))
+  const diff_sky = vec3.clamp01(0.5 + 0.5 * n.y)
+
+  // Blinn-Phong specular scaled by roughness & metallic
+  const half_key = vec3.v_norm(vec3.v_add(key_dir, view_dir))
+  const half_rim = vec3.v_norm(vec3.v_add(rim_dir, view_dir))
+  const shininess = 8.0 + (1.0 - vec3.clamp01(hit.mat.roughness)) * 120.0
+  const spec_key = f64_pow(f64_max(0.0, vec3.v_dot(n, half_key)), shininess) * sh
+  const spec_rim = f64_pow(f64_max(0.0, vec3.v_dot(n, half_rim)), 24.0)
+  const fresnel = f64_pow(1.0 - f64_max(0.0, vec3.v_dot(n, view_dir)), 3.0)
+
+  const metal = vec3.clamp01(hit.mat.metallic)
+  const diff_weight = 1.0 - metal * 0.55
+  const spec_strength = 0.25 + metal * 0.75
+
+  // Subtle studio reflections on metallic surfaces
+  const refl = vec3.v_sub(rd, vec3.v_scale(n, 2.0 * vec3.v_dot(rd, n)))
+  const env_c = background_color(refl)
+  const env_w = (0.12 + 0.35 * metal) * (1.0 - hit.mat.roughness * 0.7) * ao
+
+  const lr = (1.15 * diff_key + 0.32 * diff_fill + 0.28 * diff_sky * ao) * diff_weight
+  const lg = (1.10 * diff_key + 0.36 * diff_fill + 0.30 * diff_sky * ao) * diff_weight
+  const lb = (1.04 * diff_key + 0.44 * diff_fill + 0.34 * diff_sky * ao) * diff_weight
+
+  const sr = (0.95 * spec_key + 0.35 * spec_rim * ao + 0.22 * fresnel * ao) * spec_strength
+  const sg = (0.93 * spec_key + 0.38 * spec_rim * ao + 0.24 * fresnel * ao) * spec_strength
+  const sb = (0.90 * spec_key + 0.44 * spec_rim * ao + 0.28 * fresnel * ao) * spec_strength
+
+  // Tint metallic speculars with surface albedo
+  const spec_tint_r = vec3.lerp(1.0, hit.mat.color.r, metal)
+  const spec_tint_g = vec3.lerp(1.0, hit.mat.color.g, metal)
+  const spec_tint_b = vec3.lerp(1.0, hit.mat.color.b, metal)
+
+  const out_r = hit.mat.color.r * lr + sr * spec_tint_r + env_c.r * hit.mat.color.r * env_w
+  const out_g = hit.mat.color.g * lg + sg * spec_tint_g + env_c.g * hit.mat.color.g * env_w
+  const out_b = hit.mat.color.b * lb + sb * spec_tint_b + env_c.b * hit.mat.color.b * env_w
+
+  // Subtle aerial fog into floor horizon
+  const fog = vec3.clamp01(f64_exp(-0.004 * hit.t * hit.t))
+  const final_c = vec3.c_lerp(bg, vec3.color(out_r, out_g, out_b), fog)
+  // Keep floor_y referenced cleanly
+  const _fy = floor_y
+  return final_c
+}
+
+/// Filmic tone mapping + sRGB gamma encoding to an 8-bit channel.
+function tonemap_u8(x: F64) -> U8
+example int_of_u8(tonemap_u8(0.0)) == 0
+example int_of_u8(tonemap_u8(10.0)) > 235
+{
+  const v = f64_max(0.0, x)
+  const mapped = (v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)
+  const gamma = f64_pow(vec3.clamp01(mapped), 1.0 / 2.2)
+  return u8_wrap(int_of_f64(f64_round(gamma * 255.0)))
+}
+
+/// Renders a horizontal band of rows `[y_start, y_end)` into packed RGB bytes.
+function render_band(
+  shape: sdf.Shape,
+  width: I64,
+  height: I64,
+  y_start: I64,
+  y_end: I64,
+  cam: Camera,
+  floor_y: F64,
+  max_dist: F64
+) -> Bytes {
+  const fwd = vec3.v_norm(vec3.v_sub(cam.target, cam.pos))
+  // Guard against degenerate top-down camera parallel to world Y up
+  const up_ref = if f64_abs(vec3.v_dot(fwd, cam.up)) > 0.99 {
+    vec3.v3(0.0, 0.0, -1.0)
+  } else {
+    cam.up
+  }
+  const right = vec3.v_norm(vec3.v_cross(fwd, up_ref))
+  const cam_up = vec3.v_cross(right, fwd)
+
+  const aspect = f64_of_int(width) / f64_of_int(height)
+  const half_h = f64_sin(vec3.deg_to_rad(cam.fov_deg * 0.5)) / f64_cos(vec3.deg_to_rad(cam.fov_deg * 0.5))
+  const half_w = half_h * aspect
+  const inv_w = 1.0 / f64_of_int(width)
+  const inv_h = 1.0 / f64_of_int(height)
+
+  var pixels: List<U8> = []
+  var y = y_start
+  while y < y_end {
+    const ndc_y = 1.0 - 2.0 * ((f64_of_int(y) + 0.5) * inv_h)
+    var x = 0
+    while x < width {
+      const ndc_x = 2.0 * ((f64_of_int(x) + 0.5) * inv_w) - 1.0
+      const dir = vec3.v_norm(
+        vec3.v_add(
+          fwd,
+          vec3.v_add(
+            vec3.v_scale(right, ndc_x * half_w),
+            vec3.v_scale(cam_up, ndc_y * half_h)
+          )
+        )
+      )
+      const hit = march_ray(shape, cam.pos, dir, floor_y, max_dist)
+      const col = shade_hit(shape, hit, dir, floor_y, max_dist)
+      pixels = list_push<U8>(pixels, tonemap_u8(col.r))
+      pixels = list_push<U8>(pixels, tonemap_u8(col.g))
+      pixels = list_push<U8>(pixels, tonemap_u8(col.b))
+      x = x + 1
+    }
+    y = y + 1
+  }
+  return bytes_of_list(pixels)
+}
+
+/// Renders a single studio view in parallel across 4 worker tasks into RGB bytes.
+function render_view_rgb(shape: sdf.Shape, width: I64, height: I64, cam: Camera) -> Bytes
+requires width > 0
+requires height > 0
+{
+  const bb = sdf.bounds_of(shape)
+  const floor_y = bb.min.y - 0.002
+  const max_dist = f64_max(20.0, vec3.v_len(vec3.v_sub(cam.pos, cam.target)) * 4.0)
+
+  const q1 = height / 4
+  const q2 = height / 2
+  const q3 = (height * 3) / 4
+
+  const t0 = spawn render_band(shape, width, height, 0, q1, cam, floor_y, max_dist)
+  const t1 = spawn render_band(shape, width, height, q1, q2, cam, floor_y, max_dist)
+  const t2 = spawn render_band(shape, width, height, q2, q3, cam, floor_y, max_dist)
+  const t3 = spawn render_band(shape, width, height, q3, height, cam, floor_y, max_dist)
+
+  const b0 = wait<Bytes>(t0)
+  const b1 = wait<Bytes>(t1)
+  const b2 = wait<Bytes>(t2)
+  const b3 = wait<Bytes>(t3)
+  return bytes_concat(bytes_concat(b0, b1), bytes_concat(b2, b3))
+}
+
+/// Auto-frames a hero isometric camera around `shape`'s bounding box and encodes a PNG.
+function render_hero_png(shape: sdf.Shape, width: I64, height: I64) -> Bytes
+requires width > 0
+requires height > 0
+{
+  const bb = sdf.bounds_of(shape)
+  const center = vec3.bbox_center(bb)
+  const dist = f64_max(1.2, vec3.bbox_radius(bb) * 2.9)
+  const cam_pos = vec3.v_add(center, vec3.v3(dist * 0.72, dist * 0.52, dist * 0.82))
+  const cam = make_camera(cam_pos, center, 36.0)
+  const rgb = render_view_rgb(shape, width, height, cam)
+  return png.encode_rgb(width, height, rgb)
+}
+
+/// Combines 4 equal-sized RGB tiles (`tl`, `tr`, `bl`, `br`) into a 2x2 contact sheet RGB buffer.
+function stitch_2x2(tile_w: I64, tile_h: I64, tl: Bytes, tr: Bytes, bl: Bytes, br: Bytes) -> Bytes {
+  const row_len = tile_w * 3
+  var out = bytes_empty()
+  var y = 0
+  while y < tile_h {
+    const off = y * row_len
+    out = bytes_concat(out, bytes_slice(tl, off, off + row_len))
+    out = bytes_concat(out, bytes_slice(tr, off, off + row_len))
+    y = y + 1
+  }
+  var y2 = 0
+  while y2 < tile_h {
+    const off2 = y2 * row_len
+    out = bytes_concat(out, bytes_slice(bl, off2, off2 + row_len))
+    out = bytes_concat(out, bytes_slice(br, off2, off2 + row_len))
+    y2 = y2 + 1
+  }
+  return out
+}
+
+/// Renders a Forma-style 2x2 multi-angle studio preview sheet (Iso, Front, Side, Top) as PNG.
+function render_sheet_png(shape: sdf.Shape, tile_w: I64, tile_h: I64) -> Bytes
+requires tile_w > 0
+requires tile_h > 0
+{
+  const bb = sdf.bounds_of(shape)
+  const c = vec3.bbox_center(bb)
+  const dist = f64_max(1.2, vec3.bbox_radius(bb) * 3.0)
+
+  const cam_iso = make_camera(vec3.v_add(c, vec3.v3(dist * 0.72, dist * 0.50, dist * 0.80)), c, 36.0)
+  const cam_front = make_camera(vec3.v_add(c, vec3.v3(0.0, dist * 0.12, dist * 1.15)), c, 36.0)
+  const cam_side = make_camera(vec3.v_add(c, vec3.v3(dist * 1.15, dist * 0.12, 0.0)), c, 36.0)
+  const cam_top = make_camera(vec3.v_add(c, vec3.v3(0.0, dist * 1.25, 0.05)), c, 36.0)
+
+  const t_iso = spawn render_view_rgb(shape, tile_w, tile_h, cam_iso)
+  const t_front = spawn render_view_rgb(shape, tile_w, tile_h, cam_front)
+  const t_side = spawn render_view_rgb(shape, tile_w, tile_h, cam_side)
+  const t_top = spawn render_view_rgb(shape, tile_w, tile_h, cam_top)
+
+  const sheet_rgb = stitch_2x2(
+    tile_w,
+    tile_h,
+    wait<Bytes>(t_iso),
+    wait<Bytes>(t_front),
+    wait<Bytes>(t_side),
+    wait<Bytes>(t_top)
+  )
+  return png.encode_rgb(tile_w * 2, tile_h * 2, sheet_rgb)
+}

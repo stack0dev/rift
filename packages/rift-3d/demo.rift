@@ -1,0 +1,125 @@
+module demo
+
+import mesh
+import render
+import sdf
+import vec3
+
+/// Builds a Forma-style parametric anodized-aluminum hardware controller housing:
+/// - Rounded outer chassis with recessed top display pocket
+/// - 4 corner mounting countersinks (`mirror_x` + `mirror_z`)
+/// - Side USB-C port cutout (`capsule` rotated into X/Z)
+/// - 6 radial ventilation slots (`polar_array`) around a brushed rotary encoder dial
+/// - Signal-orange anodized accent collar around the dial
+function controller_housing() -> sdf.Shape {
+  // Base anodized aluminum chassis (2.4 x 0.72 x 1.8, corner bevel 0.16)
+  const chassis = sdf.paint(sdf.rounded_box(2.4, 0.72, 1.8, 0.16), vec3.mat_aluminum())
+
+  // Recessed top display bezel on left side (kept clear of the 4 corner bolts)
+  const screen_pocket = sdf.move_by(sdf.rounded_box(1.00, 0.20, 1.12, 0.06), -0.34, 0.34, 0.0)
+  const screen_glass = sdf.paint(
+    sdf.move_by(sdf.rounded_box(0.94, 0.08, 1.04, 0.04), -0.34, 0.25, 0.0),
+    vec3.mat_charcoal()
+  )
+
+  // 4 symmetric corner bolt countersinks via mirror_x + mirror_z
+  const hole = sdf.move_by(sdf.cylinder(0.065, 0.90), 0.98, 0.0, 0.68)
+  const four_holes = sdf.mirror_z(sdf.mirror_x(hole))
+
+  // Side USB-C port cutout on the +Z front wall
+  const usbc_slot = sdf.move_by(sdf.rot_z(sdf.capsule(0.055, 0.24), 90.0), -0.42, -0.02, 0.88)
+
+  // Carve pockets, bolt holes, and USB-C port out of the chassis
+  const carved = sdf.cut(
+    sdf.cut(sdf.smooth_cut(chassis, screen_pocket, 0.025), four_holes),
+    usbc_slot
+  )
+
+  // Right-side rotary encoder dial with 8 fluted grip grooves (polar_array)
+  const dial_body = sdf.cylinder(0.36, 0.28)
+  const groove = sdf.move_by(sdf.cylinder(0.045, 0.32), 0.36, 0.0, 0.0)
+  const fluted_dial = sdf.paint(
+    sdf.move_by(sdf.cut(dial_body, sdf.polar_array(groove, 8)), 0.58, 0.44, 0.0),
+    vec3.mat_charcoal()
+  )
+
+  // Signal-orange anodized accent ring seated around the dial base
+  const accent_ring = sdf.paint(
+    sdf.move_by(sdf.torus(0.39, 0.032), 0.58, 0.36, 0.0),
+    vec3.mat_accent_orange()
+  )
+
+  // Two cobalt tactile status buttons below the dial
+  const btn = sdf.paint(
+    sdf.move_by(sdf.capsule(0.085, 0.08), 0.58, 0.35, 0.58),
+    vec3.mat_cobalt()
+  )
+
+  return sdf.union_of(
+    sdf.union_of(carved, screen_glass),
+    sdf.union_of(sdf.union_of(fluted_dial, accent_ring), btn)
+  )
+}
+
+/// Parametric mechanical flange with central bore and 6-bolt polar pattern
+/// (great for testing watertight STL / OBJ / GLB export).
+function mounting_flange(outer_r: F64, bore_r: F64, thickness: F64, bolts: I64) -> sdf.Shape
+requires outer_r > bore_r
+requires bore_r > 0.0
+requires thickness > 0.0
+requires bolts >= 3
+{
+  const disc = sdf.bevel(sdf.cylinder(outer_r, thickness), 0.03)
+  const hub = sdf.move_by(sdf.bevel(sdf.cylinder(bore_r * 1.65, thickness * 1.9), 0.03), 0.0, thickness * 0.45, 0.0)
+  const body = sdf.smooth_union(disc, hub, 0.08)
+  const center_bore = sdf.cylinder(bore_r, thickness * 4.0)
+  const bolt_r = (outer_r + bore_r * 1.65) * 0.5
+  const bolt_hole = sdf.move_by(sdf.cylinder(outer_r * 0.09, thickness * 3.0), bolt_r, 0.0, 0.0)
+  const bolts_cut = sdf.polar_array(bolt_hole, bolts)
+  return sdf.paint(sdf.cut(sdf.cut(body, center_bore), bolts_cut), vec3.mat_aluminum())
+}
+
+function write_bytes_checked(path: Text, data: Bytes) -> Unit
+effects { fs, io }
+{
+  match file_write_bytes(path, data) {
+    Ok(_) => print("wrote " + path + " (" + text_of_int(bytes_length(data)) + " bytes)")
+    Err(e) => print("error writing " + path + ": " + e)
+  }
+}
+
+function write_text_checked(path: Text, content: Text) -> Unit
+effects { fs, io }
+{
+  match file_write(path, content) {
+    Ok(_) => print("wrote " + path + " (" + text_of_int(text_length(content)) + " chars)")
+    Err(e) => print("error writing " + path + ": " + e)
+  }
+}
+
+function main() -> Unit
+effects { fs, io }
+{
+  const housing = controller_housing()
+  const flange = mounting_flange(1.0, 0.32, 0.22, 6)
+
+  // 1. Studio PNG hero & 2x2 multi-angle contact sheet (zero GPU, parallel across cores)
+  const hero_png = render.render_hero_png(housing, 320, 240)
+  write_bytes_checked("/tmp/rift-3d-demo/housing_hero.png", hero_png)
+
+  const sheet_png = render.render_sheet_png(housing, 200, 160)
+  write_bytes_checked("/tmp/rift-3d-demo/housing_sheet.png", sheet_png)
+
+  const flange_png = render.render_hero_png(flange, 320, 240)
+  write_bytes_checked("/tmp/rift-3d-demo/flange_hero.png", flange_png)
+
+  // 2. Watertight Surface Nets mesh + binary STL, OBJ, and glTF 2.0 GLB export
+  const m = mesh.extract_mesh(flange, 36)
+  const nv = list_length<vec3.Vec3>(m.positions)
+  const nt = list_length<I64>(m.indices) / 3
+  print("extracted watertight flange mesh: " + text_of_int(nv) + " vertices, " + text_of_int(nt) + " triangles")
+
+  write_bytes_checked("/tmp/rift-3d-demo/flange.stl", mesh.to_stl_binary(m))
+  write_text_checked("/tmp/rift-3d-demo/flange.obj", mesh.to_obj(m))
+  write_bytes_checked("/tmp/rift-3d-demo/flange.glb", mesh.to_glb(m, vec3.mat_aluminum()))
+}

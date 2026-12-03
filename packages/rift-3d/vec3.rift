@@ -1,0 +1,244 @@
+module vec3
+
+/// A 3D vector or point in right-handed coordinates (+X right, +Y up, +Z toward viewer).
+type Vec3 = record {
+  x: F64
+  y: F64
+  z: F64
+}
+
+/// Linear RGB color with channels typically in [0.0, 1.0].
+type Color = record {
+  r: F64
+  g: F64
+  b: F64
+}
+
+/// Simple physically-based material parameters used for both studio rendering and GLB export.
+type Material = record {
+  color: Color
+  metallic: F64
+  roughness: F64
+}
+
+/// Axis-aligned bounding box.
+type BBox = record {
+  min: Vec3
+  max: Vec3
+}
+
+function pi() -> F64 {
+  return 3.141592653589793
+}
+
+function v3(x: F64, y: F64, z: F64) -> Vec3 {
+  return Vec3 { x: x, y: y, z: z }
+}
+
+function v_zero() -> Vec3 {
+  return Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+function color(r: F64, g: F64, b: F64) -> Color {
+  return Color { r: r, g: g, b: b }
+}
+
+function material(r: F64, g: F64, b: F64, metallic: F64, roughness: F64) -> Material {
+  return Material {
+    color: Color { r: r, g: g, b: b }
+    metallic: metallic
+    roughness: roughness
+  }
+}
+
+/// Default anodized brushed aluminum studio material.
+function mat_aluminum() -> Material {
+  return material(0.76, 0.79, 0.83, 0.85, 0.28)
+}
+
+/// Matte charcoal engineering polymer material.
+function mat_charcoal() -> Material {
+  return material(0.16, 0.17, 0.19, 0.05, 0.55)
+}
+
+/// Signal orange accent material.
+function mat_accent_orange() -> Material {
+  return material(0.95, 0.36, 0.12, 0.15, 0.35)
+}
+
+/// Cobalt anodized accent material.
+function mat_cobalt() -> Material {
+  return material(0.15, 0.45, 0.88, 0.65, 0.30)
+}
+
+function v_add(a: Vec3, b: Vec3) -> Vec3
+example v_add(v3(1.0, 2.0, 3.0), v3(4.0, -1.0, 0.5)) == v3(5.0, 1.0, 3.5)
+{
+  return Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+function v_sub(a: Vec3, b: Vec3) -> Vec3
+example v_sub(v3(5.0, 2.0, 1.0), v3(1.0, 3.0, 1.0)) == v3(4.0, -1.0, 0.0)
+{
+  return Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+function v_scale(a: Vec3, s: F64) -> Vec3
+example v_scale(v3(1.0, -2.0, 3.0), 2.0) == v3(2.0, -4.0, 6.0)
+{
+  return Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+function v_neg(a: Vec3) -> Vec3 {
+  return Vec3 { x: -a.x, y: -a.y, z: -a.z }
+}
+
+function v_dot(a: Vec3, b: Vec3) -> F64
+example v_dot(v3(1.0, 2.0, 3.0), v3(4.0, -5.0, 6.0)) == 12.0
+{
+  return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+function v_cross(a: Vec3, b: Vec3) -> Vec3
+example v_cross(v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0)) == v3(0.0, 0.0, 1.0)
+{
+  return Vec3 {
+    x: a.y * b.z - a.z * b.y
+    y: a.z * b.x - a.x * b.z
+    z: a.x * b.y - a.y * b.x
+  }
+}
+
+function v_len_sq(a: Vec3) -> F64 {
+  return a.x * a.x + a.y * a.y + a.z * a.z
+}
+
+function v_len(a: Vec3) -> F64
+example f64_abs(v_len(v3(3.0, 4.0, 0.0)) - 5.0) < 0.0001
+{
+  return f64_sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+}
+
+function v_norm(a: Vec3) -> Vec3
+example f64_abs(v_len(v_norm(v3(0.0, 3.0, 4.0))) - 1.0) < 0.0001
+{
+  const len = v_len(a)
+  if len < 0.000000000001 {
+    return Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+  }
+  const inv = 1.0 / len
+  return Vec3 { x: a.x * inv, y: a.y * inv, z: a.z * inv }
+}
+
+function v_abs(a: Vec3) -> Vec3 {
+  return Vec3 { x: f64_abs(a.x), y: f64_abs(a.y), z: f64_abs(a.z) }
+}
+
+function v_max(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 { x: f64_max(a.x, b.x), y: f64_max(a.y, b.y), z: f64_max(a.z, b.z) }
+}
+
+function v_min(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 { x: f64_min(a.x, b.x), y: f64_min(a.y, b.y), z: f64_min(a.z, b.z) }
+}
+
+function v_max_scalar(a: Vec3, s: F64) -> Vec3 {
+  return Vec3 { x: f64_max(a.x, s), y: f64_max(a.y, s), z: f64_max(a.z, s) }
+}
+
+function clamp01(x: F64) -> F64
+example clamp01(-0.5) == 0.0
+example clamp01(0.4) == 0.4
+example clamp01(1.8) == 1.0
+{
+  return f64_min(1.0, f64_max(0.0, x))
+}
+
+function lerp(a: F64, b: F64, t: F64) -> F64
+example f64_abs(lerp(10.0, 20.0, 0.25) - 12.5) < 0.0001
+{
+  return a + (b - a) * t
+}
+
+function c_lerp(a: Color, b: Color, t: F64) -> Color {
+  return Color {
+    r: lerp(a.r, b.r, t)
+    g: lerp(a.g, b.g, t)
+    b: lerp(a.b, b.b, t)
+  }
+}
+
+function mat_lerp(a: Material, b: Material, t: F64) -> Material {
+  return Material {
+    color: c_lerp(a.color, b.color, t)
+    metallic: lerp(a.metallic, b.metallic, t)
+    roughness: lerp(a.roughness, b.roughness, t)
+  }
+}
+
+function v_rot_x(p: Vec3, rad: F64) -> Vec3 {
+  const c = f64_cos(rad)
+  const s = f64_sin(rad)
+  return Vec3 {
+    x: p.x
+    y: p.y * c - p.z * s
+    z: p.y * s + p.z * c
+  }
+}
+
+function v_rot_y(p: Vec3, rad: F64) -> Vec3 {
+  const c = f64_cos(rad)
+  const s = f64_sin(rad)
+  return Vec3 {
+    x: p.x * c + p.z * s
+    y: p.y
+    z: -p.x * s + p.z * c
+  }
+}
+
+function v_rot_z(p: Vec3, rad: F64) -> Vec3 {
+  const c = f64_cos(rad)
+  const s = f64_sin(rad)
+  return Vec3 {
+    x: p.x * c - p.y * s
+    y: p.x * s + p.y * c
+    z: p.z
+  }
+}
+
+function deg_to_rad(deg: F64) -> F64
+example f64_abs(deg_to_rad(180.0) - pi()) < 0.0001
+{
+  return deg * (pi() / 180.0)
+}
+
+function bbox(min_pt: Vec3, max_pt: Vec3) -> BBox {
+  return BBox { min: min_pt, max: max_pt }
+}
+
+function bbox_union(a: BBox, b: BBox) -> BBox {
+  return BBox {
+    min: v_min(a.min, b.min)
+    max: v_max(a.max, b.max)
+  }
+}
+
+function bbox_pad(b: BBox, pad: F64) -> BBox {
+  const d = v3(pad, pad, pad)
+  return BBox {
+    min: v_sub(b.min, d)
+    max: v_add(b.max, d)
+  }
+}
+
+function bbox_center(b: BBox) -> Vec3 {
+  return v_scale(v_add(b.min, b.max), 0.5)
+}
+
+function bbox_size(b: BBox) -> Vec3 {
+  return v_sub(b.max, b.min)
+}
+
+function bbox_radius(b: BBox) -> F64 {
+  return v_len(bbox_size(b)) * 0.5
+}
