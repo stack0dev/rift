@@ -71,7 +71,7 @@ jobs:
         run: |
           cargo test --release --lib
           cargo test --release --test guide --test readme --test check --test run --test build --test system --test pkg --test policy --test net_udp_tls --test ffi --test project --test versions --test wal --test trace --test channels --test select --test arrays --test bit_operations --test text_search --test review_typed_code --test review_owned_code --test review_code_store
-          cargo test --release --test build_net --test build_tls --test lsp --test ts_types --test editor_ext --test rift_web_auth_html --test rift_web_http
+          cargo test --release --test build_net --test build_tls --test lsp --test ts_types --test editor_ext --test rift_web_auth_html --test rift_web_http --test rift_web_client_mw --test scaffold --test install_script
 
   windows:
     name: Windows x86_64 (MSVC)
@@ -92,6 +92,6 @@ jobs:
       - name: Unit & core cross-platform tests
         run: |
           cargo test --release --lib
-          cargo test --release --test guide --test check --test run --test system --test policy --test pkg --test wal --test versions --test try_operator --test value_blocks
+          cargo test --release --test guide --test check --test run --test system --test policy --test pkg --test wal --test versions --test try_operator --test value_blocks --test scaffold --test ts_types --test lsp --test channels --test select
         env:
           CC: clang

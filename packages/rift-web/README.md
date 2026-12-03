@@ -1,10 +1,17 @@
 # rift-web
 
-Build an HTTP/1.1 app with tenant-scoped data access. The [Notes example](../rift-web-examples/notes/) uses the same request handlers and parameterized SQL with SQLite and PostgreSQL.
+Build an HTTP/1.1 app with tenant-scoped data access. The [Notes example](../rift-web-examples/notes/) uses the same request handlers and parameterized SQL with SQLite and PostgreSQL. The [Live Board example](../rift-web-examples/live-board/) combines HTTP, tenant-scoped WebSocket broadcast rooms, shared proved validation compiled to browser WASM, generated `rift ts-types` declarations, and `@rift/react`.
 
-## Install the package
+## Scaffold or install the package
 
-Run these commands from the Rift repository root. They copy the example to a new project. For an existing project, run the package commands in its directory.
+Create a starter project with `rift new` (`--template web` for an API server or `--template fullstack` for a Rift server plus React/TypeScript frontend):
+
+```sh
+rift new my-app --template web
+# or: rift new my-app --template fullstack
+```
+
+Or copy the Notes example from the Rift repository root and install `rift-web` locally. For an existing project, run the package commands in its directory.
 
 ```sh
 repo=$(pwd)
@@ -22,14 +29,16 @@ Import each module by name, for example `import web_http`. Keep the project mani
 
 | Module | Use |
 | --- | --- |
+| `web_db` | Bind query parameters as `SqlValue`. Read a `Row` with typed accessors such as `row_int` and `row_text`. Both drivers report a `DbError` with a code and message. |
 | `web_http` | Read an HTTP request with body and time limits. Use `match_route` to extract path parameters. Use `body_json` to parse a request. Use `json_response` or `html_response` to build a response. Use `serve_on` for HTTP or `serve_tls_on` for HTTPS. Both use a worker pool with a stop channel. |
 | `web_auth` | Sign a session with `sign_session`. Check its signature and expiry with `verify_session`. Use `scope_for` to check the tenant. Use `require_role` for a role check. |
-| `web_db` | Bind query parameters as `SqlValue`. Read a `Row` with typed accessors such as `row_int` and `row_text`. Both drivers report a `DbError` with a code and message. |
 | `web_html` | Use `t` for user text. Compose nodes with `el` or helpers such as `li`. Use `doc` to render a page. The renderer escapes text and attribute values. Use `raw` only for trusted markup. |
 | `web_sqlite` | Use `open` for a file or `open_memory` for a temporary database. Use `exec`, `query`, or `query_one` with bound parameters. Call `close` after the last operation. The driver uses the system SQLite library through C FFI. |
-| `web_pg` | Pass a `PgConfig` to `connect`. Use `connect_with_ssl` for PostgreSQL TLS negotiation. The driver speaks the PostgreSQL wire protocol and supports SCRAM-SHA-256 password authentication. Read `.result` from `query` or `.row` from `query_one`. Use `close` to release a connection. |
+| `web_pg` | Pass a `PgConfig` to `connect` or `connect_with_ssl` for PostgreSQL TLS negotiation with SCRAM-SHA-256 authentication. Use actor-backed `PgPool` (`pool_open`, `pool_acquire_within`, `pool_release`, `pool_discard`, `pool_close`) for pooled connections, and `listen`/`unlisten`/`notify`/`wait_notification` for asynchronous `LISTEN`/`NOTIFY`. |
 | `web_ws` | Upgrade an HTTP connection to an RFC 6455 WebSocket. Send and receive text, binary data, and control frames. |
 | `web_migrate` | Apply transactional SQL migrations to SQLite or PostgreSQL. Verify the checksum of each applied migration. |
+| `web_client` | Send HTTP and HTTPS requests (`get`, `post_json`, `request`) with configurable timeouts, body limits, custom CA bundles, chunked transfer decoding, EOF fallback, and redirect following that strips sensitive headers cross-origin. |
+| `web_mw` | Compose web middleware: allowlist CORS (`default_cors`, `cors_preflight`, `with_cors`), HMAC-SHA256 CSRF tokens (`csrf_token`, `verify_csrf`), channel-backed fixed-window rate limiting (`new_rate_limiter`, `allow`), structured single-line JSON access logs (`format_access_log`), and traversal-safe static file serving (`serve_static`). |
 
 ## Serve HTTPS
 
@@ -46,6 +55,68 @@ Pass a `PgConfig`, a TLS mode, and a certificate authority file path. Use an emp
 
 ```rift
 const conn = web_pg.connect_with_ssl(cfg, "require", "ca.pem")?
+```
+
+## Pool PostgreSQL connections and use LISTEN/NOTIFY
+
+`pool_open` starts a lazy actor-backed `PgPool` that opens connections up to `max_conns` on demand, checks connection health on checkout and release, and supports TLS. Discard broken connections with `pool_discard` so waiters can open replacements.
+
+```rift
+const pool = web_pg.pool_open(cfg, "require", "ca.pem", 8)?
+const conn = web_pg.pool_acquire_within(pool, 5000)?
+match web_pg.query(conn, "SELECT 1", []) {
+  Ok(out) => web_pg.pool_release(pool, out.conn)
+  Err(_) => web_pg.pool_discard(pool, conn)
+}
+web_pg.pool_close(pool)
+```
+
+For asynchronous notifications, subscribe with `listen`, publish with parameterized `notify`, and await frames with `wait_notification` (which returns `Ok(None)` on timeout and drains any notifications buffered during earlier queries):
+
+```rift
+web_pg.listen(listener_conn, "board_events")?
+web_pg.notify(writer_conn, "board_events", "task:1")?
+const note = web_pg.wait_notification(listener_conn, 5000)?
+```
+
+## Make HTTP and HTTPS requests
+
+`web_client` handles `http://` and `https://`, chunked transfer decoding, EOF bodies, and redirects (stripping `Authorization`, `Proxy-Authorization`, and `Cookie` across origins). Set `ca_file` on `ClientConfig` to trust a custom CA bundle, or leave it empty for the system trust store.
+
+```rift
+const cfg = web_client.ClientConfig { ..web_client.default_config(), ca_file: "ca.pem" }
+const resp = web_client.get("https://api.example/items", cfg)?
+const data = web_client.response_json(resp)?
+
+const created = web_client.post_json("https://api.example/items", data, cfg)?
+const etag = web_client.header(created, "ETag")
+```
+
+## Add CORS, CSRF, rate limiting, logs, and static files
+
+`web_mw` provides composable helpers for `web_http` handlers:
+
+```rift
+const cors = web_mw.default_cors(["https://app.example"])
+const limiter = web_mw.new_rate_limiter(60, 60000, 1024)
+
+match web_mw.cors_preflight(req, cors) {
+  Some(pre) => return pre
+  None => {}
+}
+if !web_mw.allow(limiter, client_key, now_ms()) {
+  return web_http.text_response(429, "too many requests")
+}
+if req.method == "POST" && !web_mw.verify_csrf(secret, session_id, req, "X-CSRF-Token") {
+  return web_http.forbidden("invalid csrf token")
+}
+const resp = if text_starts_with(req.path, "/static/") {
+  web_mw.serve_static("public", text_slice(req.path, 7, text_length(req.path)), 1048576)
+} else {
+  web_http.text_response(200, "ok")
+}
+const out = web_mw.with_cors(req, resp, cors)
+print(web_mw.format_access_log(req, out, elapsed_ms, request_id))
 ```
 
 ## Accept a WebSocket
