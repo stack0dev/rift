@@ -204,6 +204,7 @@ unstarted jobs left on a queue when a run stops are freed with their arguments.
 | `src/pkg.rs`, `src/ed25519.rs` | Content-addressed package manager, transitive resolution, pure-Rust RFC 8032 Ed25519 signing |
 | `src/daemon.rs`, `src/mcp.rs`, `src/tools.rs` | Per-project daemon (Unix sockets / authenticated Windows loopback) and MCP server |
 | `src/format.rs`, `src/report.rs`, `src/prelude.rift` | Formatter, JSON diagnostics, built-in prelude |
+| `packages/rift-std/`, `packages/rift-web/`, `packages/rift-react/` | Pure-Rift standard library (`std_regex`, `std_time`, `std_url`, `std_path`, `std_cli`, `std_csv`, `std_toml`), web stack, and React/WASM bridge |
 | `docs/guide.md`, `docs/guide-brief.md`, `docs/plan.md` | Embedded agent guides and roadmap |
 | `tests/` | Checker, runtime, multi-mode parity, daemon, WAL, sync, networking, FFI, WASM, packages, `system` profile, and fault-injection suites |
 

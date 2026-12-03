@@ -1,0 +1,1028 @@
+module std_regex
+
+/// Inclusive Unicode code point range `[lo, hi]`.
+type CharRange = record {
+  lo: I64
+  hi: I64
+}
+
+/// One instruction in a compiled Thompson NFA / PikeVM program.
+type Inst = union {
+  Char(I64)
+  Any
+  Class(Bool, List<CharRange>)
+  Shorthand(I64)
+  Start
+  End
+  Jump(I64)
+  Split(I64, I64)
+  Save(I64)
+  Match
+}
+
+/// A compiled linear-time Thompson NFA / PikeVM regular expression.
+type Regex = record {
+  insts: List<Inst>
+  num_groups: I64
+}
+
+/// A single match with character indices matching `text_slice`.
+type Match = record {
+  text: Text
+  start: I64
+  end: I64
+}
+
+/// A full match together with its numbered capturing groups (`groups[0]` is `$1`).
+type Captures = record {
+  full: Match
+  groups: List<Option<Match>>
+}
+
+type Ast = union {
+  Empty
+  Char(I64)
+  Any
+  Class(Bool, List<CharRange>)
+  Shorthand(I64)
+  Start
+  End
+  Concat(List<Ast>)
+  Alt(List<Ast>)
+  Group(I64, Ast)
+  Repeat(Ast, I64, Option<I64>, Bool)
+}
+
+type ParseState = record {
+  codes: List<I64>
+  len: I64
+  pos: I64
+  num_groups: I64
+}
+
+type ClassItem = union {
+  Single(I64)
+  Ranges(List<CharRange>)
+}
+
+type Thread = record {
+  pc: I64
+  saved: List<I64>
+}
+
+function shorthand_ranges(kind: I64) -> List<CharRange> {
+  if kind == 0 {
+    return [CharRange { lo: 48, hi: 57 }]
+  }
+  if kind == 1 {
+    return [CharRange { lo: 0, hi: 47 }, CharRange { lo: 58, hi: 1114111 }]
+  }
+  if kind == 2 {
+    return [
+      CharRange { lo: 48, hi: 57 },
+      CharRange { lo: 65, hi: 90 },
+      CharRange { lo: 95, hi: 95 },
+      CharRange { lo: 97, hi: 122 }
+    ]
+  }
+  if kind == 3 {
+    return [
+      CharRange { lo: 0, hi: 47 },
+      CharRange { lo: 58, hi: 64 },
+      CharRange { lo: 91, hi: 94 },
+      CharRange { lo: 96, hi: 96 },
+      CharRange { lo: 123, hi: 1114111 }
+    ]
+  }
+  if kind == 4 {
+    return [CharRange { lo: 9, hi: 13 }, CharRange { lo: 32, hi: 32 }]
+  }
+  return [
+    CharRange { lo: 0, hi: 8 },
+    CharRange { lo: 14, hi: 31 },
+    CharRange { lo: 33, hi: 1114111 }
+  ]
+}
+
+function parse_class_escape(inout p: ParseState) -> Result<ClassItem, Text> {
+  if p.pos >= p.len {
+    return Err("trailing backslash in character class")
+  }
+  const c = p.codes[p.pos]
+  p = ParseState { ..p, pos: p.pos + 1 }
+  if c == 100 {
+    return Ok(ClassItem.Ranges(shorthand_ranges(0)))
+  }
+  if c == 68 {
+    return Ok(ClassItem.Ranges(shorthand_ranges(1)))
+  }
+  if c == 119 {
+    return Ok(ClassItem.Ranges(shorthand_ranges(2)))
+  }
+  if c == 87 {
+    return Ok(ClassItem.Ranges(shorthand_ranges(3)))
+  }
+  if c == 115 {
+    return Ok(ClassItem.Ranges(shorthand_ranges(4)))
+  }
+  if c == 83 {
+    return Ok(ClassItem.Ranges(shorthand_ranges(5)))
+  }
+  if c == 110 {
+    return Ok(ClassItem.Single(10))
+  }
+  if c == 114 {
+    return Ok(ClassItem.Single(13))
+  }
+  if c == 116 {
+    return Ok(ClassItem.Single(9))
+  }
+  return Ok(ClassItem.Single(c))
+}
+
+function parse_class_atom(inout p: ParseState) -> Result<ClassItem, Text> {
+  if p.pos >= p.len {
+    return Err("unclosed character class")
+  }
+  const c = p.codes[p.pos]
+  p = ParseState { ..p, pos: p.pos + 1 }
+  if c == 92 {
+    return parse_class_escape(inout p)
+  }
+  return Ok(ClassItem.Single(c))
+}
+
+function parse_char_class(inout p: ParseState) -> Result<Ast, Text> {
+  p = ParseState { ..p, pos: p.pos + 1 }
+  if p.pos >= p.len {
+    return Err("unclosed character class")
+  }
+  var negated = false
+  if p.codes[p.pos] == 94 {
+    negated = true
+    p = ParseState { ..p, pos: p.pos + 1 }
+  }
+  var ranges: List<CharRange> = []
+  var first = true
+  while p.pos < p.len {
+    if !first && p.codes[p.pos] == 93 {
+      p = ParseState { ..p, pos: p.pos + 1 }
+      return Ok(Ast.Class(negated, ranges))
+    }
+    first = false
+    const item = parse_class_atom(inout p)?
+    match item {
+      ClassItem.Ranges(rs) => {
+        ranges = list_concat<CharRange>(ranges, rs)
+      }
+      ClassItem.Single(lo) => {
+        if p.pos + 1 < p.len && p.codes[p.pos] == 45 && p.codes[p.pos + 1] != 93 {
+          p = ParseState { ..p, pos: p.pos + 1 }
+          const end_item = parse_class_atom(inout p)?
+          match end_item {
+            ClassItem.Single(hi) => {
+              if lo > hi {
+                return Err("invalid character class range: start exceeds end")
+              }
+              ranges = list_push<CharRange>(ranges, CharRange { lo: lo, hi: hi })
+            }
+            ClassItem.Ranges(_) => {
+              return Err("cannot use shorthand class as range endpoint")
+            }
+          }
+        } else {
+          ranges = list_push<CharRange>(ranges, CharRange { lo: lo, hi: lo })
+        }
+      }
+    }
+  }
+  return Err("unclosed character class")
+}
+
+function parse_escape(inout p: ParseState) -> Result<Ast, Text> {
+  p = ParseState { ..p, pos: p.pos + 1 }
+  if p.pos >= p.len {
+    return Err("trailing backslash in pattern")
+  }
+  const c = p.codes[p.pos]
+  p = ParseState { ..p, pos: p.pos + 1 }
+  if c == 100 {
+    return Ok(Ast.Shorthand(0))
+  }
+  if c == 68 {
+    return Ok(Ast.Shorthand(1))
+  }
+  if c == 119 {
+    return Ok(Ast.Shorthand(2))
+  }
+  if c == 87 {
+    return Ok(Ast.Shorthand(3))
+  }
+  if c == 115 {
+    return Ok(Ast.Shorthand(4))
+  }
+  if c == 83 {
+    return Ok(Ast.Shorthand(5))
+  }
+  if c == 110 {
+    return Ok(Ast.Char(10))
+  }
+  if c == 114 {
+    return Ok(Ast.Char(13))
+  }
+  if c == 116 {
+    return Ok(Ast.Char(9))
+  }
+  return Ok(Ast.Char(c))
+}
+
+function parse_bound_number(inout p: ParseState) -> Result<I64, Text> {
+  const start = p.pos
+  var val = 0
+  while p.pos < p.len && p.codes[p.pos] >= 48 && p.codes[p.pos] <= 57 {
+    const d = p.codes[p.pos] - 48
+    val = val * 10 + d
+    if val > 1000 {
+      return Err("quantifier repeat count exceeds maximum of 1000")
+    }
+    p = ParseState { ..p, pos: p.pos + 1 }
+  }
+  if p.pos == start {
+    return Err("expected number in bounded quantifier")
+  }
+  return Ok(val)
+}
+
+function parse_atom(inout p: ParseState, depth: I64) -> Result<Ast, Text> {
+  if depth > 64 {
+    return Err("pattern nesting too deep")
+  }
+  const c = p.codes[p.pos]
+  if c == 40 {
+    p = ParseState { ..p, pos: p.pos + 1 }
+    if p.pos + 1 < p.len && p.codes[p.pos] == 63 && p.codes[p.pos + 1] == 58 {
+      p = ParseState { ..p, pos: p.pos + 2 }
+      const inner = parse_alt(inout p, depth + 1)?
+      if p.pos >= p.len || p.codes[p.pos] != 41 {
+        return Err("unclosed non-capturing group '(?:'")
+      }
+      p = ParseState { ..p, pos: p.pos + 1 }
+      return Ok(inner)
+    }
+    const gid = p.num_groups + 1
+    p = ParseState { ..p, num_groups: gid }
+    const inner = parse_alt(inout p, depth + 1)?
+    if p.pos >= p.len || p.codes[p.pos] != 41 {
+      return Err("unclosed capturing group '('")
+    }
+    p = ParseState { ..p, pos: p.pos + 1 }
+    return Ok(Ast.Group(gid, inner))
+  }
+  if c == 91 {
+    return parse_char_class(inout p)
+  }
+  if c == 92 {
+    return parse_escape(inout p)
+  }
+  if c == 46 {
+    p = ParseState { ..p, pos: p.pos + 1 }
+    return Ok(Ast.Any)
+  }
+  if c == 94 {
+    p = ParseState { ..p, pos: p.pos + 1 }
+    return Ok(Ast.Start)
+  }
+  if c == 36 {
+    p = ParseState { ..p, pos: p.pos + 1 }
+    return Ok(Ast.End)
+  }
+  if c == 42 || c == 43 || c == 63 || c == 123 {
+    return Err("nothing to repeat")
+  }
+  p = ParseState { ..p, pos: p.pos + 1 }
+  return Ok(Ast.Char(c))
+}
+
+function parse_repeat(inout p: ParseState, depth: I64) -> Result<Ast, Text> {
+  const atom = parse_atom(inout p, depth)?
+  if p.pos >= p.len {
+    return Ok(atom)
+  }
+  const c = p.codes[p.pos]
+  var has_q = false
+  var min_r = 0
+  var max_r: Option<I64> = None
+  if c == 42 {
+    p = ParseState { ..p, pos: p.pos + 1 }
+    has_q = true
+    min_r = 0
+    max_r = None
+  } else if c == 43 {
+    p = ParseState { ..p, pos: p.pos + 1 }
+    has_q = true
+    min_r = 1
+    max_r = None
+  } else if c == 63 {
+    p = ParseState { ..p, pos: p.pos + 1 }
+    has_q = true
+    min_r = 0
+    max_r = Some(1)
+  } else if c == 123 {
+    p = ParseState { ..p, pos: p.pos + 1 }
+    const lo = parse_bound_number(inout p)?
+    if p.pos >= p.len {
+      return Err("unclosed bounded quantifier '{'")
+    }
+    if p.codes[p.pos] == 125 {
+      p = ParseState { ..p, pos: p.pos + 1 }
+      has_q = true
+      min_r = lo
+      max_r = Some(lo)
+    } else if p.codes[p.pos] == 44 {
+      p = ParseState { ..p, pos: p.pos + 1 }
+      if p.pos >= p.len {
+        return Err("unclosed bounded quantifier '{'")
+      }
+      if p.codes[p.pos] == 125 {
+        p = ParseState { ..p, pos: p.pos + 1 }
+        has_q = true
+        min_r = lo
+        max_r = None
+      } else {
+        const hi = parse_bound_number(inout p)?
+        if p.pos >= p.len || p.codes[p.pos] != 125 {
+          return Err("expected '}' in bounded quantifier")
+        }
+        if hi < lo {
+          return Err("invalid quantifier range: max is less than min")
+        }
+        p = ParseState { ..p, pos: p.pos + 1 }
+        has_q = true
+        min_r = lo
+        max_r = Some(hi)
+      }
+    } else {
+      return Err("invalid bounded quantifier")
+    }
+  }
+  if !has_q {
+    return Ok(atom)
+  }
+  var lazy = false
+  if p.pos < p.len && p.codes[p.pos] == 63 {
+    lazy = true
+    p = ParseState { ..p, pos: p.pos + 1 }
+  }
+  if p.pos < p.len {
+    const next = p.codes[p.pos]
+    if next == 42 || next == 43 || next == 63 || next == 123 {
+      return Err("cannot apply multiple quantifiers to the same atom")
+    }
+  }
+  return Ok(Ast.Repeat(atom, min_r, max_r, lazy))
+}
+
+function parse_concat(inout p: ParseState, depth: I64) -> Result<Ast, Text> {
+  var items: List<Ast> = []
+  while p.pos < p.len {
+    const c = p.codes[p.pos]
+    if c == 124 || c == 41 {
+      break
+    }
+    const item = parse_repeat(inout p, depth)?
+    items = list_push<Ast>(items, item)
+  }
+  const n = list_length<Ast>(items)
+  if n == 0 {
+    return Ok(Ast.Empty)
+  }
+  if n == 1 {
+    return Ok(items[0])
+  }
+  return Ok(Ast.Concat(items))
+}
+
+function parse_alt(inout p: ParseState, depth: I64) -> Result<Ast, Text> {
+  var branches: List<Ast> = []
+  const first = parse_concat(inout p, depth)?
+  branches = list_push<Ast>(branches, first)
+  while p.pos < p.len && p.codes[p.pos] == 124 {
+    p = ParseState { ..p, pos: p.pos + 1 }
+    const next = parse_concat(inout p, depth)?
+    branches = list_push<Ast>(branches, next)
+  }
+  if list_length<Ast>(branches) == 1 {
+    return Ok(branches[0])
+  }
+  return Ok(Ast.Alt(branches))
+}
+
+function emit(inout insts: List<Inst>, inst: Inst) -> Result<I64, Text> {
+  const pc = list_length<Inst>(insts)
+  if pc >= 10000 {
+    return Err("compiled regex exceeds maximum NFA instruction limit")
+  }
+  insts = list_push<Inst>(insts, inst)
+  return Ok(pc)
+}
+
+function compile_optional(inner: Ast, lazy: Bool, inout insts: List<Inst>) -> Result<Unit, Text> {
+  const split_pc = emit(inout insts, Inst.Split(0, 0))?
+  const body_pc = list_length<Inst>(insts)
+  compile_ast(inner, inout insts)?
+  const after_pc = list_length<Inst>(insts)
+  const patched = if lazy { Inst.Split(after_pc, body_pc) } else { Inst.Split(body_pc, after_pc) }
+  insts = list_set<Inst>(insts, split_pc, patched)
+  return Ok(())
+}
+
+function compile_star(inner: Ast, lazy: Bool, inout insts: List<Inst>) -> Result<Unit, Text> {
+  const split_pc = emit(inout insts, Inst.Split(0, 0))?
+  const body_pc = list_length<Inst>(insts)
+  compile_ast(inner, inout insts)?
+  const _ = emit(inout insts, Inst.Jump(split_pc))?
+  const after_pc = list_length<Inst>(insts)
+  const patched = if lazy { Inst.Split(after_pc, body_pc) } else { Inst.Split(body_pc, after_pc) }
+  insts = list_set<Inst>(insts, split_pc, patched)
+  return Ok(())
+}
+
+function compile_plus(inner: Ast, lazy: Bool, inout insts: List<Inst>) -> Result<Unit, Text> {
+  const body_pc = list_length<Inst>(insts)
+  compile_ast(inner, inout insts)?
+  const split_pc = emit(inout insts, Inst.Split(0, 0))?
+  const after_pc = list_length<Inst>(insts)
+  const patched = if lazy { Inst.Split(after_pc, body_pc) } else { Inst.Split(body_pc, after_pc) }
+  insts = list_set<Inst>(insts, split_pc, patched)
+  return Ok(())
+}
+
+function compile_ast(node: Ast, inout insts: List<Inst>) -> Result<Unit, Text> {
+  match node {
+    Ast.Empty => {
+      return Ok(())
+    }
+    Ast.Char(c) => {
+      const _ = emit(inout insts, Inst.Char(c))?
+      return Ok(())
+    }
+    Ast.Any => {
+      const _ = emit(inout insts, Inst.Any)?
+      return Ok(())
+    }
+    Ast.Class(neg, ranges) => {
+      const _ = emit(inout insts, Inst.Class(neg, ranges))?
+      return Ok(())
+    }
+    Ast.Shorthand(kind) => {
+      const _ = emit(inout insts, Inst.Shorthand(kind))?
+      return Ok(())
+    }
+    Ast.Start => {
+      const _ = emit(inout insts, Inst.Start)?
+      return Ok(())
+    }
+    Ast.End => {
+      const _ = emit(inout insts, Inst.End)?
+      return Ok(())
+    }
+    Ast.Concat(parts) => {
+      for part in parts {
+        compile_ast(part, inout insts)?
+      }
+      return Ok(())
+    }
+    Ast.Group(gid, inner) => {
+      const _ = emit(inout insts, Inst.Save(gid * 2))?
+      compile_ast(inner, inout insts)?
+      const _ = emit(inout insts, Inst.Save(gid * 2 + 1))?
+      return Ok(())
+    }
+    Ast.Alt(branches) => {
+      const k = list_length<Ast>(branches)
+      if k == 0 {
+        return Ok(())
+      }
+      if k == 1 {
+        return compile_ast(branches[0], inout insts)
+      }
+      var end_jumps: List<I64> = []
+      var i = 0
+      while i < k - 1 {
+        const split_pc = emit(inout insts, Inst.Split(0, 0))?
+        const left_pc = list_length<Inst>(insts)
+        compile_ast(branches[i], inout insts)?
+        const jump_pc = emit(inout insts, Inst.Jump(0))?
+        end_jumps = list_push<I64>(end_jumps, jump_pc)
+        const right_pc = list_length<Inst>(insts)
+        insts = list_set<Inst>(insts, split_pc, Inst.Split(left_pc, right_pc))
+        i = i + 1
+      }
+      compile_ast(branches[k - 1], inout insts)?
+      const end_pc = list_length<Inst>(insts)
+      for jp in end_jumps {
+        insts = list_set<Inst>(insts, jp, Inst.Jump(end_pc))
+      }
+      return Ok(())
+    }
+    Ast.Repeat(inner, min_r, max_opt, lazy) => {
+      match max_opt {
+        None => {
+          if min_r == 0 {
+            return compile_star(inner, lazy, inout insts)
+          }
+          var i = 0
+          while i < min_r - 1 {
+            compile_ast(inner, inout insts)?
+            i = i + 1
+          }
+          return compile_plus(inner, lazy, inout insts)
+        }
+        Some(max_r) => {
+          var i = 0
+          while i < min_r {
+            compile_ast(inner, inout insts)?
+            i = i + 1
+          }
+          var j = min_r
+          while j < max_r {
+            compile_optional(inner, lazy, inout insts)?
+            j = j + 1
+          }
+          return Ok(())
+        }
+      }
+    }
+  }
+}
+
+/// Compile a regular expression pattern into a linear-time Thompson NFA / PikeVM `Regex`.
+/// Returns `Err` for invalid syntax or excessive repetition counts.
+function compile(pattern: Text) -> Result<Regex, Text>
+example match compile("^([a-z]+)-(\\d+)$") { Ok(re) => re.num_groups == 2 Err(_) => false }
+example match compile("(unclosed") { Err(_) => true Ok(_) => false }
+example match compile("a{999999}") { Err(_) => true Ok(_) => false }
+example match compile("*invalid") { Err(_) => true Ok(_) => false }
+{
+  const codes = text_codes(pattern)
+  var p = ParseState {
+    codes: codes,
+    len: list_length<I64>(codes),
+    pos: 0,
+    num_groups: 0
+  }
+  const ast = parse_alt(inout p, 0)?
+  if p.pos < p.len {
+    return Err("unexpected ')' in pattern")
+  }
+  var insts: List<Inst> = []
+  const _ = emit(inout insts, Inst.Save(0))?
+  compile_ast(ast, inout insts)?
+  const _ = emit(inout insts, Inst.Save(1))?
+  const _ = emit(inout insts, Inst.Match)?
+  return Ok(Regex { insts: insts, num_groups: p.num_groups })
+}
+
+function char_matches_shorthand(c: I64, kind: I64) -> Bool {
+  if kind == 0 {
+    return c >= 48 && c <= 57
+  }
+  if kind == 1 {
+    return !(c >= 48 && c <= 57)
+  }
+  if kind == 2 {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+  }
+  if kind == 3 {
+    return !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95)
+  }
+  if kind == 4 {
+    return c == 32 || (c >= 9 && c <= 13)
+  }
+  return !(c == 32 || (c >= 9 && c <= 13))
+}
+
+function char_matches_class(c: I64, negated: Bool, ranges: List<CharRange>) -> Bool {
+  var found = false
+  for r in ranges {
+    if c >= r.lo && c <= r.hi {
+      found = true
+      break
+    }
+  }
+  if negated {
+    return !found
+  }
+  return found
+}
+
+function inst_matches_char(inst: Inst, c: I64) -> Bool {
+  return match inst {
+    Inst.Char(expected) => c == expected
+    Inst.Any => c != 10
+    Inst.Class(neg, ranges) => char_matches_class(c, neg, ranges)
+    Inst.Shorthand(kind) => char_matches_shorthand(c, kind)
+    _ => false
+  }
+}
+
+function add_pc_fast(insts: List<Inst>, text_len: I64, pos: I64, start_pc: I64, inout out: List<I64>, inout gen: List<I64>, cur_gen: I64) -> Unit {
+  var stack: List<I64> = [start_pc]
+  while list_length<I64>(stack) > 0 {
+    const top_idx = list_length<I64>(stack) - 1
+    const pc = stack[top_idx]
+    stack = list_remove<I64>(stack, top_idx)
+    if gen[pc] == cur_gen {
+      continue
+    }
+    gen = list_set<I64>(gen, pc, cur_gen)
+    match insts[pc] {
+      Inst.Jump(target) => {
+        stack = list_push<I64>(stack, target)
+      }
+      Inst.Split(a, b) => {
+        stack = list_push<I64>(stack, b)
+        stack = list_push<I64>(stack, a)
+      }
+      Inst.Save(_) => {
+        stack = list_push<I64>(stack, pc + 1)
+      }
+      Inst.Start => {
+        if pos == 0 {
+          stack = list_push<I64>(stack, pc + 1)
+        }
+      }
+      Inst.End => {
+        if pos == text_len {
+          stack = list_push<I64>(stack, pc + 1)
+        }
+      }
+      _ => {
+        out = list_push<I64>(out, pc)
+      }
+    }
+  }
+}
+
+function add_thread(insts: List<Inst>, text_len: I64, pos: I64, start_pc: I64, start_saved: List<I64>, num_slots: I64, inout out: List<Thread>, inout gen: List<I64>, cur_gen: I64) -> Unit {
+  var stack: List<Thread> = [Thread { pc: start_pc, saved: start_saved }]
+  while list_length<Thread>(stack) > 0 {
+    const top_idx = list_length<Thread>(stack) - 1
+    const t = stack[top_idx]
+    stack = list_remove<Thread>(stack, top_idx)
+    if gen[t.pc] == cur_gen {
+      continue
+    }
+    gen = list_set<I64>(gen, t.pc, cur_gen)
+    match insts[t.pc] {
+      Inst.Jump(target) => {
+        stack = list_push<Thread>(stack, Thread { pc: target, saved: t.saved })
+      }
+      Inst.Split(a, b) => {
+        stack = list_push<Thread>(stack, Thread { pc: b, saved: t.saved })
+        stack = list_push<Thread>(stack, Thread { pc: a, saved: t.saved })
+      }
+      Inst.Save(slot) => {
+        const next_saved = if slot < num_slots {
+          list_set<I64>(t.saved, slot, pos)
+        } else {
+          t.saved
+        }
+        stack = list_push<Thread>(stack, Thread { pc: t.pc + 1, saved: next_saved })
+      }
+      Inst.Start => {
+        if pos == 0 {
+          stack = list_push<Thread>(stack, Thread { pc: t.pc + 1, saved: t.saved })
+        }
+      }
+      Inst.End => {
+        if pos == text_len {
+          stack = list_push<Thread>(stack, Thread { pc: t.pc + 1, saved: t.saved })
+        }
+      }
+      _ => {
+        out = list_push<Thread>(out, t)
+      }
+    }
+  }
+}
+
+function make_zeros(count: I64) -> List<I64> {
+  var out: List<I64> = []
+  var i = 0
+  while i < count {
+    out = list_push<I64>(out, 0)
+    i = i + 1
+  }
+  return out
+}
+
+function make_empty_slots(count: I64) -> List<I64> {
+  var out: List<I64> = []
+  var i = 0
+  while i < count {
+    out = list_push<I64>(out, -1)
+    i = i + 1
+  }
+  return out
+}
+
+function run_pikevm(re: Regex, codes: List<I64>, start_pos: I64, num_slots: I64) -> Option<List<I64>> {
+  const insts = re.insts
+  const n = list_length<I64>(codes)
+  const m = list_length<Inst>(insts)
+  var gen = make_zeros(m)
+  const empty_saved = make_empty_slots(num_slots)
+  var clist: List<Thread> = []
+  var cur_gen = 1
+  var matched: Option<List<I64>> = None
+  var i = start_pos
+  while i <= n {
+    match matched {
+      None => {
+        add_thread(insts, n, i, 0, empty_saved, num_slots, inout clist, inout gen, cur_gen)
+      }
+      Some(_) => {
+        if list_length<Thread>(clist) == 0 {
+          break
+        }
+      }
+    }
+    const next_gen = cur_gen + 1
+    var nlist: List<Thread> = []
+    for t in clist {
+      const inst = insts[t.pc]
+      match inst {
+        Inst.Match => {
+          matched = Some(t.saved)
+          break
+        }
+        _ => {
+          if i < n && inst_matches_char(inst, codes[i]) {
+            add_thread(insts, n, i + 1, t.pc + 1, t.saved, num_slots, inout nlist, inout gen, next_gen)
+          }
+        }
+      }
+    }
+    clist = nlist
+    cur_gen = next_gen
+    i = i + 1
+  }
+  return matched
+}
+
+function match_from_codes(codes: List<I64>, start: I64, end: I64) -> Match {
+  return Match {
+    text: text_of_codes(list_slice<I64>(codes, start, end)),
+    start: start,
+    end: end
+  }
+}
+
+function captures_from_pos(re: Regex, codes: List<I64>, start_pos: I64) -> Option<Captures> {
+  const num_slots = (re.num_groups + 1) * 2
+  const saved = run_pikevm(re, codes, start_pos, num_slots)?
+  const full = match_from_codes(codes, saved[0], saved[1])
+  var groups: List<Option<Match>> = []
+  var g = 1
+  while g <= re.num_groups {
+    const gs = saved[g * 2]
+    const ge = saved[g * 2 + 1]
+    if gs >= 0 && ge >= gs {
+      groups = list_push<Option<Match>>(groups, Some(match_from_codes(codes, gs, ge)))
+    } else {
+      groups = list_push<Option<Match>>(groups, None)
+    }
+    g = g + 1
+  }
+  return Some(Captures { full: full, groups: groups })
+}
+
+/// Return whether `re` matches anywhere in `text` in guaranteed O(n * m) worst-case time.
+function is_match(re: Regex, text: Text) -> Bool
+example match compile("\\d+") { Ok(re) => is_match(re, "abc123") && !is_match(re, "abc") Err(_) => false }
+example match compile("^(a+)+b$") { Ok(re) => is_match(re, "aaab") && !is_match(re, "aaaaaaaaaaaa") Err(_) => false }
+{
+  const insts = re.insts
+  const codes = text_codes(text)
+  const n = list_length<I64>(codes)
+  const m = list_length<Inst>(insts)
+  var gen = make_zeros(m)
+  var clist: List<I64> = []
+  var cur_gen = 1
+  var i = 0
+  while i <= n {
+    add_pc_fast(insts, n, i, 0, inout clist, inout gen, cur_gen)
+    const next_gen = cur_gen + 1
+    var nlist: List<I64> = []
+    for pc in clist {
+      const inst = insts[pc]
+      match inst {
+        Inst.Match => {
+          return true
+        }
+        _ => {
+          if i < n && inst_matches_char(inst, codes[i]) {
+            add_pc_fast(insts, n, i + 1, pc + 1, inout nlist, inout gen, next_gen)
+          }
+        }
+      }
+    }
+    clist = nlist
+    cur_gen = next_gen
+    i = i + 1
+  }
+  return false
+}
+
+/// Find the leftmost-first match of `re` in `text`, or `None`.
+function find(re: Regex, text: Text) -> Option<Match>
+example match compile("[a-z]+") { Ok(re) => find(re, "123abc456") == Some(Match { text: "abc", start: 3, end: 6 }) Err(_) => false }
+example match compile("a+?") { Ok(re) => find(re, "baaa") == Some(Match { text: "a", start: 1, end: 2 }) Err(_) => false }
+{
+  const codes = text_codes(text)
+  const saved = run_pikevm(re, codes, 0, 2)?
+  return Some(match_from_codes(codes, saved[0], saved[1]))
+}
+
+/// Find all non-overlapping matches of `re` in `text`, advancing safely past zero-width matches.
+function find_all(re: Regex, text: Text) -> List<Match>
+example match compile("\\d+") { Ok(re) => list_length<Match>(find_all(re, "a1b22c333")) == 3 Err(_) => false }
+example match compile("a*") { Ok(re) => list_length<Match>(find_all(re, "bab")) == 4 Err(_) => false }
+{
+  const codes = text_codes(text)
+  const n = list_length<I64>(codes)
+  var out: List<Match> = []
+  var pos = 0
+  while pos <= n {
+    match run_pikevm(re, codes, pos, 2) {
+      None => {
+        break
+      }
+      Some(saved) => {
+        const s = saved[0]
+        const e = saved[1]
+        out = list_push<Match>(out, match_from_codes(codes, s, e))
+        if s == e {
+          if e >= n {
+            break
+          }
+          pos = e + 1
+        } else {
+          pos = e
+        }
+      }
+    }
+  }
+  return out
+}
+
+/// Find the leftmost-first match of `re` in `text` together with all capturing groups.
+function captures(re: Regex, text: Text) -> Option<Captures>
+example match compile("(\\w+)=(\\d+)") {
+  Ok(re) => match captures(re, "k=42") {
+    Some(cap) => cap.full.text == "k=42" && cap.groups[0] == Some(Match { text: "k", start: 0, end: 1 }) && cap.groups[1] == Some(Match { text: "42", start: 2, end: 4 })
+    None => false
+  }
+  Err(_) => false
+}
+{
+  const codes = text_codes(text)
+  return captures_from_pos(re, codes, 0)
+}
+
+function expand_replacement(replacement: Text, cap: Captures) -> Text {
+  const rcodes = text_codes(replacement)
+  const rlen = list_length<I64>(rcodes)
+  const num_groups = list_length<Option<Match>>(cap.groups)
+  var parts: List<Text> = []
+  var lit: List<I64> = []
+  var i = 0
+  while i < rlen {
+    if rcodes[i] == 36 && i + 1 < rlen {
+      const next = rcodes[i + 1]
+      if next == 36 {
+        lit = list_push<I64>(lit, 36)
+        i = i + 2
+      } else if next == 48 {
+        if list_length<I64>(lit) > 0 {
+          parts = list_push<Text>(parts, text_of_codes(lit))
+          lit = []
+        }
+        parts = list_push<Text>(parts, cap.full.text)
+        i = i + 2
+      } else if next >= 49 && next <= 57 {
+        if list_length<I64>(lit) > 0 {
+          parts = list_push<Text>(parts, text_of_codes(lit))
+          lit = []
+        }
+        const gidx = next - 49
+        if gidx < num_groups {
+          match cap.groups[gidx] {
+            Some(m) => {
+              parts = list_push<Text>(parts, m.text)
+            }
+            None => {}
+          }
+        }
+        i = i + 2
+      } else {
+        lit = list_push<I64>(lit, 36)
+        i = i + 1
+      }
+    } else {
+      lit = list_push<I64>(lit, rcodes[i])
+      i = i + 1
+    }
+  }
+  if list_length<I64>(lit) > 0 {
+    parts = list_push<Text>(parts, text_of_codes(lit))
+  }
+  return text_join(parts, "")
+}
+
+/// Replace the first match of `re` in `text` using `replacement` (supports `$0`, `$1`..`$9`, `$$`).
+function replace(re: Regex, text: Text, replacement: Text) -> Text
+example match compile("(\\w+) (\\w+)") { Ok(re) => replace(re, "hello world!", "$2 $1 ($0) $$") == "world hello (hello world) $!" Err(_) => false }
+{
+  const codes = text_codes(text)
+  const n = list_length<I64>(codes)
+  return match captures_from_pos(re, codes, 0) {
+    None => text
+    Some(cap) => {
+      const before = text_of_codes(list_slice<I64>(codes, 0, cap.full.start))
+      const middle = expand_replacement(replacement, cap)
+      const after = text_of_codes(list_slice<I64>(codes, cap.full.end, n))
+      before + middle + after
+    }
+  }
+}
+
+/// Replace all non-overlapping matches of `re` in `text` using `replacement` (supports `$0`, `$1`..`$9`, `$$`).
+function replace_all(re: Regex, text: Text, replacement: Text) -> Text
+example match compile("(\\d+)") { Ok(re) => replace_all(re, "a1b22c", "[$1]") == "a[1]b[22]c" Err(_) => false }
+example match compile("a*") { Ok(re) => replace_all(re, "bab", "X") == "XbXXbX" Err(_) => false }
+{
+  const codes = text_codes(text)
+  const n = list_length<I64>(codes)
+  var parts: List<Text> = []
+  var pos = 0
+  var last_end = 0
+  while pos <= n {
+    match captures_from_pos(re, codes, pos) {
+      None => {
+        break
+      }
+      Some(cap) => {
+        parts = list_push<Text>(parts, text_of_codes(list_slice<I64>(codes, last_end, cap.full.start)))
+        parts = list_push<Text>(parts, expand_replacement(replacement, cap))
+        last_end = cap.full.end
+        if cap.full.start == cap.full.end {
+          if cap.full.end >= n {
+            break
+          }
+          pos = cap.full.end + 1
+        } else {
+          pos = cap.full.end
+        }
+      }
+    }
+  }
+  parts = list_push<Text>(parts, text_of_codes(list_slice<I64>(codes, last_end, n)))
+  return text_join(parts, "")
+}
+
+/// Split `text` at every non-overlapping match of `re`, advancing safely past zero-width matches.
+function split(re: Regex, text: Text) -> List<Text>
+example match compile(",\\s*") { Ok(re) => split(re, "a, b,  c") == ["a", "b", "c"] Err(_) => false }
+example match compile("") { Ok(re) => split(re, "ab") == ["", "a", "b", ""] Err(_) => false }
+{
+  const codes = text_codes(text)
+  const n = list_length<I64>(codes)
+  var parts: List<Text> = []
+  var pos = 0
+  var last_end = 0
+  while pos <= n {
+    match run_pikevm(re, codes, pos, 2) {
+      None => {
+        break
+      }
+      Some(saved) => {
+        const s = saved[0]
+        const e = saved[1]
+        parts = list_push<Text>(parts, text_of_codes(list_slice<I64>(codes, last_end, s)))
+        last_end = e
+        if s == e {
+          if e >= n {
+            break
+          }
+          pos = e + 1
+        } else {
+          pos = e
+        }
+      }
+    }
+  }
+  parts = list_push<Text>(parts, text_of_codes(list_slice<I64>(codes, last_end, n)))
+  return parts
+}

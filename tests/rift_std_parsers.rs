@@ -1,0 +1,598 @@
+//! End-to-end tests for pure-Rift `std_regex`, `std_csv`, and `std_toml` modules.
+
+mod common;
+
+use common::TestDir;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+const STD_REGEX: &str = include_str!("../packages/rift-std/std_regex.rift");
+const STD_CSV: &str = include_str!("../packages/rift-std/std_csv.rift");
+const STD_TOML: &str = include_str!("../packages/rift-std/std_toml.rift");
+
+fn rift() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_rift"))
+}
+
+fn run_rift_project(name: &str, files: &[(&str, &str)]) -> String {
+    let dir = TestDir::with_files(name, files);
+    let output = rift().arg("run").arg(&*dir).output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "rift run failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    stdout
+}
+
+#[test]
+fn parser_modules_check_cleanly() {
+    let dir = TestDir::with_files(
+        "std-parsers-check",
+        &[
+            ("std_regex.rift", STD_REGEX),
+            ("std_csv.rift", STD_CSV),
+            ("std_toml.rift", STD_TOML),
+        ],
+    );
+    let output = rift().arg("check").arg(&*dir).output().unwrap();
+    let report = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{report}\n{stderr}");
+    assert!(report.contains("0 error(s), 0 lint(s), 0 of "), "{report}");
+    assert!(report.contains("example(s) failed"), "{report}");
+}
+
+#[test]
+fn regex_core_syntax_captures_replace_and_split() {
+    let main_src = r#"module test_regex_core
+import std_regex
+
+function must_compile(pat: Text) -> Result<std_regex.Regex, Text> {
+  return std_regex.compile(pat)
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  // Literals, dot (not matching newline), and anchors.
+  const r_dot = must_compile("a.c")?
+  if !std_regex.is_match(r_dot, "abc") { return Err("dot should match abc") }
+  if std_regex.is_match(r_dot, "a\nc") { return Err("dot must not match newline") }
+
+  const r_anchor = must_compile("^hello$")?
+  if !std_regex.is_match(r_anchor, "hello") { return Err("anchor exact match failed") }
+  if std_regex.is_match(r_anchor, "say hello") { return Err("start anchor failed") }
+  if std_regex.is_match(r_anchor, "hello!") { return Err("end anchor failed") }
+
+  const r_end = must_compile("$")?
+  if std_regex.find(r_end, "abc") != Some(std_regex.Match { text: "", start: 3, end: 3 }) {
+    return Err("standalone $ anchor find failed")
+  }
+  const r_empty_anchored = must_compile("^$")?
+  if !std_regex.is_match(r_empty_anchored, "") { return Err("^$ should match empty") }
+  if std_regex.is_match(r_empty_anchored, "a") { return Err("^$ should not match non-empty") }
+
+  // Character classes: ranges, negation, leading ']', leading/trailing '-', shorthands inside classes.
+  const r_cls = must_compile("[a-z0-9_]+")?
+  if std_regex.find(r_cls, "!!!foo_42!!!") != Some(std_regex.Match { text: "foo_42", start: 3, end: 9 }) {
+    return Err("char class match failed")
+  }
+  const r_neg = must_compile("[^abc]+")?
+  if std_regex.find(r_neg, "abXYZc") != Some(std_regex.Match { text: "XYZ", start: 2, end: 5 }) {
+    return Err("negated char class failed")
+  }
+  const r_bracket = must_compile("[]a-]+")?
+  if std_regex.find(r_bracket, "x]a-y") != Some(std_regex.Match { text: "]a-", start: 1, end: 4 }) {
+    return Err("bracket/dash char class failed")
+  }
+  const r_cls_short = must_compile("[\\d_]+")?
+  if std_regex.find(r_cls_short, "ab_12_cd") != Some(std_regex.Match { text: "_12_", start: 2, end: 6 }) {
+    return Err("shorthand in char class failed")
+  }
+
+  // Shorthands & escaped metacharacters.
+  const r_sh = must_compile("^\\s*\\w+\\s+\\d+\\D\\S\\.$")?
+  if !std_regex.is_match(r_sh, " \titem_1\n42x!.") { return Err("shorthands failed") }
+  if std_regex.is_match(r_sh, "item 42x!a") { return Err("escaped dot failed") }
+  const r_ws = must_compile("\\t\\r\\n")?
+  if !std_regex.is_match(r_ws, "a\t\r\nb") { return Err("tab/cr/lf escapes failed") }
+
+  // Alternation (leftmost-first) and non-capturing vs capturing groups.
+  const r_alt1 = must_compile("a|ab")?
+  if std_regex.find(r_alt1, "ab") != Some(std_regex.Match { text: "a", start: 0, end: 1 }) {
+    return Err("alternation leftmost-first a|ab failed")
+  }
+  const r_alt2 = must_compile("ab|a")?
+  if std_regex.find(r_alt2, "ab") != Some(std_regex.Match { text: "ab", start: 0, end: 2 }) {
+    return Err("alternation ab|a failed")
+  }
+  const r_groups = must_compile("(?:https?://)([^/:]+)(?::(\\d+))?(/.*)?")?
+  match std_regex.captures(r_groups, "https://example.com:8080/api/v1") {
+    Some(cap) => {
+      if cap.full.text != "https://example.com:8080/api/v1" { return Err("url full match wrong") }
+      if list_length<Option<std_regex.Match>>(cap.groups) != 3 { return Err("url group count wrong") }
+      if cap.groups[0] != Some(std_regex.Match { text: "example.com", start: 8, end: 19 }) { return Err("url host wrong") }
+      if cap.groups[1] != Some(std_regex.Match { text: "8080", start: 20, end: 24 }) { return Err("url port wrong") }
+      if cap.groups[2] != Some(std_regex.Match { text: "/api/v1", start: 24, end: 31 }) { return Err("url path wrong") }
+    }
+    None => { return Err("url captures failed") }
+  }
+  match std_regex.captures(r_groups, "http://rift.dev") {
+    Some(cap) => {
+      if cap.groups[0] != Some(std_regex.Match { text: "rift.dev", start: 7, end: 15 }) { return Err("url2 host wrong") }
+      if cap.groups[1] != None { return Err("url2 port should be None") }
+      if cap.groups[2] != None { return Err("url2 path should be None") }
+    }
+    None => { return Err("url2 captures failed") }
+  }
+
+  // Greedy vs lazy quantifiers.
+  const r_greedy = must_compile("<.*>")?
+  if std_regex.find(r_greedy, "<b>hi</b>") != Some(std_regex.Match { text: "<b>hi</b>", start: 0, end: 9 }) {
+    return Err("greedy .* failed")
+  }
+  const r_lazy = must_compile("<.*?>")?
+  if std_regex.find(r_lazy, "<b>hi</b>") != Some(std_regex.Match { text: "<b>", start: 0, end: 3 }) {
+    return Err("lazy .*? failed")
+  }
+  const r_lazy_q = must_compile("a??")?
+  if std_regex.find(r_lazy_q, "aaa") != Some(std_regex.Match { text: "", start: 0, end: 0 }) {
+    return Err("lazy ?? failed")
+  }
+
+  // Bounded quantifiers {m}, {m,}, {m,n} and lazy {m,n}?.
+  const r_b1 = must_compile("^a{3}$")?
+  if std_regex.is_match(r_b1, "aa") || !std_regex.is_match(r_b1, "aaa") || std_regex.is_match(r_b1, "aaaa") {
+    return Err("{3} failed")
+  }
+  const r_b2 = must_compile("^a{2,}$")?
+  if std_regex.is_match(r_b2, "a") || !std_regex.is_match(r_b2, "aa") || !std_regex.is_match(r_b2, "aaaaa") {
+    return Err("{2,} failed")
+  }
+  const r_b3 = must_compile("a{2,4}")?
+  if std_regex.find(r_b3, "baaaaa") != Some(std_regex.Match { text: "aaaa", start: 1, end: 5 }) {
+    return Err("{2,4} greedy failed")
+  }
+  const r_b4 = must_compile("a{2,4}?")?
+  if std_regex.find(r_b4, "baaaaa") != Some(std_regex.Match { text: "aa", start: 1, end: 3 }) {
+    return Err("{2,4}? lazy failed")
+  }
+
+  // Unicode character offsets match text_slice.
+  const utext = "café 123 世界"
+  const r_num = must_compile("\\d+")?
+  match std_regex.find(r_num, utext) {
+    Some(m) => {
+      if m.start != 5 || m.end != 8 || text_slice(utext, m.start, m.end) != "123" {
+        return Err("unicode char indices did not match text_slice")
+      }
+    }
+    None => { return Err("unicode find failed") }
+  }
+
+  // find_all, replace, replace_all, split.
+  const ms = std_regex.find_all(r_num, "x=10, y=200, z=3")
+  if list_length<std_regex.Match>(ms) != 3 || ms[0].text != "10" || ms[1].text != "200" || ms[2].text != "3" {
+    return Err("find_all failed")
+  }
+  const r_kv = must_compile("(\\w+)=(\\d+)")?
+  if std_regex.replace(r_kv, "a=1 b=2", "$2:$1 ($0) $$ $9") != "1:a (a=1) $  b=2" {
+    return Err("replace failed")
+  }
+  if std_regex.replace_all(r_kv, "a=1 b=2", "$2:$1") != "1:a 2:b" {
+    return Err("replace_all failed")
+  }
+  const r_sep = must_compile("[,;]\\s*")?
+  if std_regex.split(r_sep, "one, two;  three,four") != ["one", "two", "three", "four"] {
+    return Err("split failed")
+  }
+
+  print("REGEX_CORE_OK")
+  return Ok(())
+}
+"#;
+
+    let out = run_rift_project(
+        "std-regex-core",
+        &[("main.rift", main_src), ("std_regex.rift", STD_REGEX)],
+    );
+    assert_eq!(out.trim(), "REGEX_CORE_OK");
+}
+
+#[test]
+fn regex_zero_width_errors_and_redos_linear_time() {
+    let main_src = r#"module test_regex_edge
+import std_regex
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  // Zero-width match safety: find_all, replace_all, split must terminate cleanly.
+  const r_empty = std_regex.compile("")?
+  if list_length<std_regex.Match>(std_regex.find_all(r_empty, "ab")) != 3 {
+    return Err("empty find_all count wrong")
+  }
+  if std_regex.replace_all(r_empty, "ab", "-") != "-a-b-" {
+    return Err("empty replace_all wrong")
+  }
+  if std_regex.split(r_empty, "ab") != ["", "a", "b", ""] {
+    return Err("empty split wrong")
+  }
+
+  const r_astar = std_regex.compile("a*")?
+  const astar_matches = std_regex.find_all(r_astar, "bab")
+  if list_length<std_regex.Match>(astar_matches) != 4 {
+    return Err("a* find_all count wrong")
+  }
+  if std_regex.replace_all(r_astar, "bab", "X") != "XbXXbX" {
+    return Err("a* replace_all wrong")
+  }
+  if std_regex.split(r_astar, "bab") != ["", "b", "", "b", ""] {
+    return Err("a* split wrong")
+  }
+
+  const r_start = std_regex.compile("^")?
+  if list_length<std_regex.Match>(std_regex.find_all(r_start, "abc")) != 1 {
+    return Err("^ find_all count wrong")
+  }
+  const r_nested_empty = std_regex.compile("(a*)*b")?
+  if !std_regex.is_match(r_nested_empty, "aaab") || std_regex.is_match(r_nested_empty, "aaa") {
+    return Err("(a*)*b failed")
+  }
+
+  // Invalid patterns must return Err.
+  const bad_patterns = [
+    "(unclosed",
+    "unmatched)",
+    "[unclosed",
+    "[z-a]",
+    "*bad",
+    "+bad",
+    "?bad",
+    "a**",
+    "a{5,2}",
+    "a{999999}",
+    "a{",
+    "trailing\\",
+    "((a{30}){30}){30}"
+  ]
+  for pat in bad_patterns {
+    match std_regex.compile(pat) {
+      Ok(_) => { return Err("expected compile error for: " + pat) }
+      Err(_) => {}
+    }
+  }
+
+  // ReDoS immunity test: ^(a+)+b$ on 80 'a's must run in linear time!
+  var eighty_a = ""
+  var i = 0
+  while i < 80 {
+    eighty_a = eighty_a + "a"
+    i = i + 1
+  }
+  const r_redos = std_regex.compile("^(a+)+b$")?
+  if std_regex.is_match(r_redos, eighty_a) {
+    return Err("ReDoS pattern should not match 80 a's")
+  }
+  if std_regex.find(r_redos, eighty_a) != None {
+    return Err("ReDoS find should be None")
+  }
+  if !std_regex.is_match(r_redos, eighty_a + "b") {
+    return Err("ReDoS pattern should match 80 a's + b")
+  }
+  const r_redos2 = std_regex.compile("(a|a)+b")?
+  if std_regex.is_match(r_redos2, eighty_a) {
+    return Err("ReDoS alt pattern should not match")
+  }
+
+  print("REGEX_EDGE_OK")
+  return Ok(())
+}
+"#;
+
+    let start = Instant::now();
+    let out = run_rift_project(
+        "std-regex-edge",
+        &[("main.rift", main_src), ("std_regex.rift", STD_REGEX)],
+    );
+    let elapsed = start.elapsed();
+    assert_eq!(out.trim(), "REGEX_EDGE_OK");
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "ReDoS test took too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn csv_parsing_serialization_records_and_errors() {
+    let main_src = r#"module test_csv
+import std_csv
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  // Empty and basic rows with LF and CRLF.
+  if std_csv.parse("")? != [] { return Err("empty csv failed") }
+  if std_csv.parse("a,b,c\n1,2,3\n")? != [["a", "b", "c"], ["1", "2", "3"]] {
+    return Err("basic LF csv failed")
+  }
+  if std_csv.parse("a,b\r\n1,2\r\n")? != [["a", "b"], ["1", "2"]] {
+    return Err("basic CRLF csv failed")
+  }
+
+  // Empty fields and trailing comma.
+  if std_csv.parse("a,,b\n,x,\n")? != [["a", "", "b"], ["", "x", ""]] {
+    return Err("empty fields failed")
+  }
+  if std_csv.parse(",")? != [["", ""]] {
+    return Err("single comma failed")
+  }
+
+  // Quoted commas, doubled quotes, and embedded LF/CRLF.
+  const complex = "\"a,b\",\"say \"\"hi\"\"\",\"line1\nline2\",\"cr\r\nlf\"\n\"\",plain"
+  const parsed = std_csv.parse(complex)?
+  if parsed != [["a,b", "say \"hi\"", "line1\nline2", "cr\r\nlf"], ["", "plain"]] {
+    return Err("quoted complex csv failed")
+  }
+
+  // parse_records with header row.
+  const recs = std_csv.parse_records("id,name,note\n1,Alice,\"hello, world\"\n2,Bob\n")?
+  if list_length<Map<Text, Text>>(recs) != 2 { return Err("records length wrong") }
+  if map_get<Text, Text>(recs[0], "name") != Some("Alice") { return Err("rec0 name wrong") }
+  if map_get<Text, Text>(recs[0], "note") != Some("hello, world") { return Err("rec0 note wrong") }
+  if map_get<Text, Text>(recs[1], "name") != Some("Bob") { return Err("rec1 name wrong") }
+  if map_get<Text, Text>(recs[1], "note") != Some("") { return Err("rec1 missing col wrong") }
+  if std_csv.parse_records("only,header\n")? != [] { return Err("header-only records wrong") }
+
+  // Custom delimiter (TSV) and delimiter validation.
+  const tsv = "k\tv\n\"a\tb\"\t\"c\"\"d\"\n"
+  if std_csv.parse_with(tsv, "\t")? != [["k", "v"], ["a\tb", "c\"d"]] {
+    return Err("tsv parse_with failed")
+  }
+  const bad_delims = ["", ",,", "\"", "\n", "\r"]
+  for d in bad_delims {
+    match std_csv.parse_with("a,b", d) {
+      Ok(_) => { return Err("expected error for delimiter: " + d) }
+      Err(_) => {}
+    }
+  }
+
+  // Round-trip stringify -> parse (CSV and TSV).
+  const rows = [
+    ["name", "bio", "score"],
+    ["Ada, \"Lovelace\"", "line1\nline2", "100"],
+    ["Bob\tTab", "cr\r\nlf", ""]
+  ]
+  const csv_text = std_csv.stringify(rows)
+  if std_csv.parse(csv_text)? != rows {
+    return Err("csv round-trip failed")
+  }
+  const tsv_text = std_csv.stringify_with(rows, "\t")
+  if std_csv.parse_with(tsv_text, "\t")? != rows {
+    return Err("tsv round-trip failed")
+  }
+
+  // Malformed CSV inputs must return Err.
+  const bad_csvs = [
+    "\"unclosed",
+    "a,\"unclosed\nstill open",
+    "a\"b,c",
+    "\"abc\"def,g",
+    "\"abc\" ,g"
+  ]
+  for bad in bad_csvs {
+    match std_csv.parse(bad) {
+      Ok(_) => { return Err("expected csv error for: " + bad) }
+      Err(_) => {}
+    }
+    match std_csv.parse_records(bad) {
+      Ok(_) => { return Err("expected parse_records error for: " + bad) }
+      Err(_) => {}
+    }
+  }
+
+  print("CSV_OK")
+  return Ok(())
+}
+"#;
+
+    let out = run_rift_project(
+        "std-csv-test",
+        &[("main.rift", main_src), ("std_csv.rift", STD_CSV)],
+    );
+    assert_eq!(out.trim(), "CSV_OK");
+}
+
+#[test]
+fn toml_cargo_document_features_and_errors() {
+    let main_src = r##"module test_toml
+import std_toml
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  const doc = "# Sample Cargo-style manifest\n" +
+    "[package]\n" +
+    "name = \"rift-demo\"\n" +
+    "version = \"0.2.0\" # inline comment\n" +
+    "edition = '2024'\n" +
+    "publish = false\n" +
+    "authors = [\n" +
+    "  \"Ada <ada@example.com>\",\n" +
+    "  # comment inside array\n" +
+    "  \"Grace <grace@example.com>\",\n" +
+    "]\n" +
+    "metadata.docs.rs = \"enabled\"\n" +
+    "\"quoted.key\" = \"escaped\\n\\t\\\"\\\\\\u00E9\"\n" +
+    "literal_path = 'C:\\Users\\rift'\n" +
+    "desc = \"\"\"\n" +
+    "Line 1\n" +
+    "Line 2 with \"\"quotes\"\" and \\\n" +
+    "   continuation\"\"\"\n" +
+    "raw_block = '''\n" +
+    "no \\n escapes here 'ok'''\n" +
+    "\n" +
+    "[numbers]\n" +
+    "dec = 1_000_000\n" +
+    "neg = -42\n" +
+    "pos = +7\n" +
+    "hex = 0xdead_beef\n" +
+    "oct = 0o755\n" +
+    "bin = 0b1101_0110\n" +
+    "pi = 3.14_15\n" +
+    "sci = 2.5e-2\n" +
+    "flag = true\n" +
+    "\n" +
+    "[dependencies]\n" +
+    "serde = { version = \"1.0\", features = [\"derive\", \"std\"], optional = true }\n" +
+    "\n" +
+    "[[bin]]\n" +
+    "name = \"cli\"\n" +
+    "path = \"src/main.rs\"\n" +
+    "[bin.meta]\n" +
+    "priority = 1\n" +
+    "\n" +
+    "[[bin]]\n" +
+    "name = \"worker\"\n" +
+    "path = \"src/worker.rs\"\n" +
+    "\n" +
+    "[deep.child]\n" +
+    "x = 10\n" +
+    "[deep]\n" +
+    "y = 20\n"
+
+  const root = std_toml.parse(doc)?
+
+  // get_path lookups.
+  if std_toml.get_path(root, "package.name") != Some(std_toml.TomlValue.Str("rift-demo")) {
+    return Err("package.name mismatch")
+  }
+  if std_toml.get_path(root, "package.metadata.docs.rs") != Some(std_toml.TomlValue.Str("enabled")) {
+    return Err("dotted key lookup failed")
+  }
+  if std_toml.get_path(root, "dependencies.serde.version") != Some(std_toml.TomlValue.Str("1.0")) {
+    return Err("inline table path lookup failed")
+  }
+  if std_toml.get_path(root, "dependencies.serde.optional") != Some(std_toml.TomlValue.Bool(true)) {
+    return Err("inline table bool failed")
+  }
+  if std_toml.get_path(root, "deep.child.x") != Some(std_toml.TomlValue.Int(10)) {
+    return Err("deep.child.x failed")
+  }
+  if std_toml.get_path(root, "deep.y") != Some(std_toml.TomlValue.Int(20)) {
+    return Err("implicit super-table reopening failed")
+  }
+  if std_toml.get_path(root, "package.nonexistent") != None {
+    return Err("missing path should be None")
+  }
+
+  // Typed getters on [package].
+  const pkg = match std_toml.get_table(root, "package") {
+    Some(t) => t
+    None => { return Err("missing [package]") }
+  }
+  if std_toml.get_text(pkg, "edition") != Some("2024") { return Err("edition wrong") }
+  if std_toml.get_bool(pkg, "publish") != Some(false) { return Err("publish wrong") }
+  if std_toml.get_text(pkg, "quoted.key") != Some("escaped\n\t\"\\é") {
+    return Err("quoted key escapes wrong")
+  }
+  if std_toml.get_text(pkg, "literal_path") != Some("C:\\Users\\rift") {
+    return Err("literal string wrong")
+  }
+  if std_toml.get_text(pkg, "desc") != Some("Line 1\nLine 2 with \"\"quotes\"\" and continuation") {
+    return Err("multiline basic string wrong")
+  }
+  if std_toml.get_text(pkg, "raw_block") != Some("no \\n escapes here 'ok") {
+    return Err("multiline literal string wrong")
+  }
+  match std_toml.get_array(pkg, "authors") {
+    Some(arr) => {
+      if list_length<std_toml.TomlValue>(arr) != 2 { return Err("authors count wrong") }
+    }
+    None => { return Err("missing authors") }
+  }
+  if std_toml.get_int(pkg, "name") != None { return Err("type mismatch get_int should be None") }
+
+  // Numbers.
+  const nums = match std_toml.get_table(root, "numbers") {
+    Some(t) => t
+    None => { return Err("missing [numbers]") }
+  }
+  if std_toml.get_int(nums, "dec") != Some(1000000) { return Err("dec int wrong") }
+  if std_toml.get_int(nums, "neg") != Some(-42) { return Err("neg int wrong") }
+  if std_toml.get_int(nums, "pos") != Some(7) { return Err("pos int wrong") }
+  if std_toml.get_int(nums, "hex") != Some(3735928559) { return Err("hex int wrong") }
+  if std_toml.get_int(nums, "oct") != Some(493) { return Err("oct int wrong") }
+  if std_toml.get_int(nums, "bin") != Some(214) { return Err("bin int wrong") }
+  if std_toml.get_float(nums, "pi") != Some(3.1415) { return Err("pi float wrong") }
+  if std_toml.get_float(nums, "sci") != Some(0.025) { return Err("sci float wrong") }
+  if std_toml.get_bool(nums, "flag") != Some(true) { return Err("flag bool wrong") }
+
+  // [[bin]] array of tables + [bin.meta] subtable on first entry.
+  const bins = match std_toml.get_array(root, "bin") {
+    Some(xs) => xs
+    None => { return Err("missing [[bin]]") }
+  }
+  if list_length<std_toml.TomlValue>(bins) != 2 { return Err("bin count wrong") }
+  match bins[0] {
+    std_toml.TomlValue.Table(b0) => {
+      if std_toml.get_text(b0, "name") != Some("cli") { return Err("bin[0].name wrong") }
+      if std_toml.get_path(b0, "meta.priority") != Some(std_toml.TomlValue.Int(1)) {
+        return Err("bin[0].meta.priority wrong")
+      }
+    }
+    _ => { return Err("bin[0] not table") }
+  }
+  match bins[1] {
+    std_toml.TomlValue.Table(b1) => {
+      if std_toml.get_text(b1, "name") != Some("worker") { return Err("bin[1].name wrong") }
+    }
+    _ => { return Err("bin[1] not table") }
+  }
+
+  // Error cases: duplicate keys, bad headers, unclosed strings, invalid numbers, inline extensions.
+  const bad_tomls = [
+    "a = 1\na = 2\n",
+    "a = { x = 1, x = 2 }\n",
+    "[a]\nx = 1\n[a]\ny = 2\n",
+    "a = { x = 1 }\n[a.b]\ny = 2\n",
+    "a = { x = 1 }\na.y = 2\n",
+    "a.b = 1\n[a]\nc = 2\n",
+    "a = [1, 2]\n[[a]]\nx = 1\n",
+    "s = \"unclosed\n",
+    "s = 'unclosed\n",
+    "s = \"\"\"unclosed",
+    "s = \"bad \\q escape\"\n",
+    "s = \"\\uD800\"\n",
+    "[unclosed\n",
+    "[[unclosed]\n",
+    "[]\n",
+    "[a] trailing\n",
+    "n = 01\n",
+    "n = 1__0\n",
+    "n = 1_\n",
+    "n = 999999999999999999999999999\n",
+    "f = 1.\n",
+    "f = .5\n",
+    "t = { a = 1, }\n"
+  ]
+  for bad in bad_tomls {
+    match std_toml.parse(bad) {
+      Ok(_) => { return Err("expected TOML error for: " + bad) }
+      Err(_) => {}
+    }
+  }
+
+  print("TOML_OK")
+  return Ok(())
+}
+"##;
+
+    let out = run_rift_project(
+        "std-toml-test",
+        &[("main.rift", main_src), ("std_toml.rift", STD_TOML)],
+    );
+    assert_eq!(out.trim(), "TOML_OK");
+}

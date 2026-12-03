@@ -1,0 +1,187 @@
+module std_csv
+
+/// Parse RFC 4180 CSV text using `,` as the delimiter.
+/// Returns `Err` on unclosed quotes or stray quotes inside unquoted fields.
+function parse(text: Text) -> Result<List<List<Text>>, Text>
+example parse("") == Ok([])
+example parse("a,b,c\n1,2,3\n") == Ok([["a", "b", "c"], ["1", "2", "3"]])
+example parse("\"a,b\",\"c\"\"d\"\r\n1,2") == Ok([["a,b", "c\"d"], ["1", "2"]])
+example match parse("\"unclosed") { Err(_) => true Ok(_) => false }
+{
+  return parse_with(text, ",")
+}
+
+/// Parse delimited text using a single-character `delimiter` (not `"`, `\r`, or `\n`).
+/// Handles quoted fields, `""` escapes, embedded delimiters/newlines, and CRLF or LF line endings.
+function parse_with(text: Text, delimiter: Text) -> Result<List<List<Text>>, Text>
+example parse_with("a\tb\n1\t2", "\t") == Ok([["a", "b"], ["1", "2"]])
+example match parse_with("a,b", "") { Err(_) => true Ok(_) => false }
+example match parse_with("a,b", "\"") { Err(_) => true Ok(_) => false }
+example match parse_with("a,b", "\n") { Err(_) => true Ok(_) => false }
+{
+  const delim_codes = text_codes(delimiter)
+  if list_length<I64>(delim_codes) != 1 {
+    return Err("delimiter must be a single character")
+  }
+  const delim = delim_codes[0]
+  if delim == 34 || delim == 10 || delim == 13 {
+    return Err("delimiter cannot be quote, CR, or LF")
+  }
+  const codes = text_codes(text)
+  const n = list_length<I64>(codes)
+  if n == 0 {
+    return Ok([])
+  }
+  var rows: List<List<Text>> = []
+  var pos = 0
+  var row_num = 1
+  while pos < n {
+    var row: List<Text> = []
+    var in_row = true
+    while in_row {
+      if pos < n && codes[pos] == 34 {
+        pos = pos + 1
+        var field_codes: List<I64> = []
+        var closed = false
+        while pos < n {
+          const c = codes[pos]
+          if c == 34 {
+            if pos + 1 < n && codes[pos + 1] == 34 {
+              field_codes = list_push<I64>(field_codes, 34)
+              pos = pos + 2
+            } else {
+              pos = pos + 1
+              closed = true
+              break
+            }
+          } else {
+            field_codes = list_push<I64>(field_codes, c)
+            pos = pos + 1
+          }
+        }
+        if !closed {
+          return Err("unclosed quoted field on row " + text_of_int(row_num))
+        }
+        row = list_push<Text>(row, text_of_codes(field_codes))
+        if pos >= n {
+          in_row = false
+        } else if codes[pos] == delim {
+          pos = pos + 1
+        } else if codes[pos] == 10 {
+          pos = pos + 1
+          in_row = false
+        } else if codes[pos] == 13 {
+          pos = pos + 1
+          if pos < n && codes[pos] == 10 {
+            pos = pos + 1
+          }
+          in_row = false
+        } else {
+          return Err("unexpected character after closing quote on row " + text_of_int(row_num))
+        }
+      } else {
+        const start = pos
+        while pos < n {
+          const c = codes[pos]
+          if c == delim || c == 10 || c == 13 {
+            break
+          }
+          if c == 34 {
+            return Err("unexpected quote in unquoted field on row " + text_of_int(row_num))
+          }
+          pos = pos + 1
+        }
+        row = list_push<Text>(row, text_of_codes(list_slice<I64>(codes, start, pos)))
+        if pos >= n {
+          in_row = false
+        } else if codes[pos] == delim {
+          pos = pos + 1
+        } else if codes[pos] == 10 {
+          pos = pos + 1
+          in_row = false
+        } else {
+          pos = pos + 1
+          if pos < n && codes[pos] == 10 {
+            pos = pos + 1
+          }
+          in_row = false
+        }
+      }
+    }
+    rows = list_push<List<Text>>(rows, row)
+    row_num = row_num + 1
+  }
+  return Ok(rows)
+}
+
+/// Parse CSV text into a list of maps using the first row as header keys.
+/// Returns `Ok([])` for empty input or a header-only CSV, and `Err` on malformed CSV.
+function parse_records(text: Text) -> Result<List<Map<Text, Text>>, Text>
+example parse_records("") == Ok([])
+example match parse_records("name,age\nAlice,30\nBob,25\n") {
+  Ok(recs) => list_length<Map<Text, Text>>(recs) == 2 && map_get<Text, Text>(recs[0], "name") == Some("Alice") && map_get<Text, Text>(recs[1], "age") == Some("25")
+  Err(_) => false
+}
+{
+  const rows = parse(text)?
+  const num_rows = list_length<List<Text>>(rows)
+  if num_rows <= 1 {
+    return Ok([])
+  }
+  const headers = rows[0]
+  const num_headers = list_length<Text>(headers)
+  var records: List<Map<Text, Text>> = []
+  var r = 1
+  while r < num_rows {
+    const row = rows[r]
+    const row_len = list_length<Text>(row)
+    var rec = map_empty<Text, Text>()
+    var c = 0
+    while c < num_headers {
+      const val = if c < row_len { row[c] } else { "" }
+      rec = map_set<Text, Text>(rec, headers[c], val)
+      c = c + 1
+    }
+    records = list_push<Map<Text, Text>>(records, rec)
+    r = r + 1
+  }
+  return Ok(records)
+}
+
+/// Quote and escape a single CSV field when it contains `delimiter`, `"`, `\n`, or `\r`.
+function escape_field(field: Text, delimiter: Text) -> Text
+example escape_field("plain", ",") == "plain"
+example escape_field("a,b", ",") == "\"a,b\""
+example escape_field("say \"hi\"", ",") == "\"say \"\"hi\"\"\""
+example escape_field("line1\nline2", ",") == "\"line1\nline2\""
+{
+  const needs_delim = delimiter != "" && text_contains(field, delimiter)
+  const needs_quote = needs_delim || text_contains(field, "\"") || text_contains(field, "\n") || text_contains(field, "\r")
+  if !needs_quote {
+    return field
+  }
+  return "\"" + text_replace(field, "\"", "\"\"") + "\""
+}
+
+/// Serialize rows into RFC 4180 CSV text using `,` as the delimiter.
+function stringify(rows: List<List<Text>>) -> Text
+example stringify([]) == ""
+example stringify([["a", "b"], ["1,2", "x\"y"]]) == "a,b\n\"1,2\",\"x\"\"y\""
+{
+  return stringify_with(rows, ",")
+}
+
+/// Serialize rows into delimited text using `delimiter`.
+function stringify_with(rows: List<List<Text>>, delimiter: Text) -> Text
+example stringify_with([["a", "b"], ["1", "2"]], "\t") == "a\tb\n1\t2"
+{
+  var lines: List<Text> = []
+  for row in rows {
+    var escaped: List<Text> = []
+    for field in row {
+      escaped = list_push<Text>(escaped, escape_field(field, delimiter))
+    }
+    lines = list_push<Text>(lines, text_join(escaped, delimiter))
+  }
+  return text_join(lines, "\n")
+}

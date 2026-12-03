@@ -1,0 +1,312 @@
+module std_path
+
+/// Whether `path` is an absolute POSIX path (starts with `/`).
+function is_abs(path: Text) -> Bool
+example is_abs("/usr/bin")
+example !is_abs("usr/bin")
+example !is_abs("")
+{
+  return text_starts_with(path, "/")
+}
+
+function find_last_char(text: Text, needle: Text) -> Option<I64> {
+  const n = text_length(text)
+  if n == 0 {
+    return None
+  }
+  var found: Option<I64> = None
+  var pos = 0
+  while pos < n {
+    match text_find_from(text, needle, pos) {
+      Some(idx) => {
+        found = Some(idx)
+        pos = idx + 1
+      }
+      None => {
+        return found
+      }
+    }
+  }
+  return found
+}
+
+function trim_trailing_slashes(path: Text) -> Text {
+  var end = text_length(path)
+  while end > 0 && text_slice(path, end - 1, end) == "/" {
+    end = end - 1
+  }
+  return text_slice(path, 0, end)
+}
+
+/// Normalize a POSIX path by collapsing repeated `/`, resolving `.` and `..`,
+/// and preserving a leading `/`.
+function normalize(path: Text) -> Text
+example normalize("/a//b/./c/..") == "/a/b"
+example normalize("/../../etc/passwd") == "/etc/passwd"
+example normalize("a/b/../c") == "a/c"
+example normalize("a/..") == "."
+example normalize("///") == "/"
+example normalize("") == "."
+{
+  const abs = is_abs(path)
+  var stack: List<Text> = []
+  for seg in text_split(path, "/") {
+    if seg == "" || seg == "." {
+      // Skip empty segments and current-directory markers.
+    } else if seg == ".." {
+      const n = list_length<Text>(stack)
+      if n > 0 && stack[n - 1] != ".." {
+        stack = list_slice<Text>(stack, 0, n - 1)
+      } else if !abs {
+        stack = list_push<Text>(stack, "..")
+      }
+    } else {
+      stack = list_push<Text>(stack, seg)
+    }
+  }
+  if list_length<Text>(stack) == 0 {
+    if abs {
+      return "/"
+    }
+    return "."
+  }
+  const joined = text_join(stack, "/")
+  if abs {
+    return "/" + joined
+  }
+  return joined
+}
+
+/// Join `base` and `child` and normalize the result.
+/// If `child` is absolute, returns `normalize(child)`.
+function join(base: Text, child: Text) -> Text
+example join("/var/log", "app/out.log") == "/var/log/app/out.log"
+example join("/var/log", "/etc/hosts") == "/etc/hosts"
+example join("a/b", "../c") == "a/c"
+{
+  if is_abs(child) {
+    return normalize(child)
+  }
+  if base == "" {
+    return normalize(child)
+  }
+  if child == "" {
+    return normalize(base)
+  }
+  return normalize(base + "/" + child)
+}
+
+/// The final component of `path` (ignoring trailing slashes).
+function basename(path: Text) -> Text
+example basename("/a/b/file.txt") == "file.txt"
+example basename("/a/b/") == "b"
+example basename("/") == "/"
+example basename("file.txt") == "file.txt"
+example basename("") == ""
+{
+  if path == "" {
+    return ""
+  }
+  const trimmed = trim_trailing_slashes(path)
+  if trimmed == "" {
+    return "/"
+  }
+  return match find_last_char(trimmed, "/") {
+    Some(slash) => text_slice(trimmed, slash + 1, text_length(trimmed))
+    None => trimmed
+  }
+}
+
+/// The parent directory of `path`.
+function dirname(path: Text) -> Text
+example dirname("/a/b/file.txt") == "/a/b"
+example dirname("/file.txt") == "/"
+example dirname("/") == "/"
+example dirname("file.txt") == "."
+example dirname("") == "."
+{
+  if path == "" {
+    return "."
+  }
+  const trimmed = trim_trailing_slashes(path)
+  if trimmed == "" {
+    return "/"
+  }
+  return match find_last_char(trimmed, "/") {
+    None => "."
+    Some(slash) => {
+      if slash == 0 {
+        return "/"
+      }
+      const parent = trim_trailing_slashes(text_slice(trimmed, 0, slash))
+      if parent == "" {
+        return "/"
+      }
+      return parent
+    }
+  }
+}
+
+/// The file extension without the leading `.`, or `None` for dotfiles or extensionless names.
+function extension(path: Text) -> Option<Text>
+example extension("archive.tar.gz") == Some("gz")
+example extension("/a/b/.gitignore") == None
+example extension("README") == None
+example extension("/a/b/.env.local") == Some("local")
+{
+  const name = basename(path)
+  if name == "" || name == "/" || name == "." || name == ".." {
+    return None
+  }
+  const len = text_length(name)
+  return match find_last_char(name, ".") {
+    Some(dot) => {
+      if dot > 0 && dot < len - 1 {
+        Some(text_slice(name, dot + 1, len))
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+/// The file name without its final extension. Dotfiles like `.gitignore` keep their full name.
+function stem(path: Text) -> Text
+example stem("archive.tar.gz") == "archive.tar"
+example stem(".gitignore") == ".gitignore"
+example stem("/a/b/README") == "README"
+{
+  const name = basename(path)
+  if name == "" || name == "/" || name == "." || name == ".." {
+    return name
+  }
+  const len = text_length(name)
+  return match find_last_char(name, ".") {
+    Some(dot) => {
+      if dot > 0 && dot < len - 1 {
+        text_slice(name, 0, dot)
+      } else {
+        name
+      }
+    }
+    None => name
+  }
+}
+
+/// Replace (or add, or strip when `ext == ""`) the extension of `path`, preserving its directory.
+function with_extension(path: Text, ext: Text) -> Text
+example with_extension("/a/b/file.txt", "md") == "/a/b/file.md"
+example with_extension("archive.tar.gz", "xz") == "archive.tar.xz"
+example with_extension("file.txt", "") == "file"
+example with_extension("/a/b/.gitignore", "bak") == "/a/b/.gitignore.bak"
+{
+  if path == "" || path == "/" {
+    return path
+  }
+  var prefix = ""
+  var name = path
+  match find_last_char(path, "/") {
+    Some(slash) => {
+      prefix = text_slice(path, 0, slash + 1)
+      name = text_slice(path, slash + 1, text_length(path))
+    }
+    None => {}
+  }
+  if name == "" || name == "." || name == ".." {
+    return path
+  }
+  const base = stem(name)
+  const clean_ext = if text_starts_with(ext, ".") {
+    text_slice(ext, 1, text_length(ext))
+  } else {
+    ext
+  }
+  if clean_ext == "" {
+    return prefix + base
+  }
+  return prefix + base + "." + clean_ext
+}
+
+/// Split `path` into its components, preserving `"/"` as the first component for absolute paths.
+function split_components(path: Text) -> List<Text>
+example split_components("/a/b/c") == ["/", "a", "b", "c"]
+example split_components("a//b/") == ["a", "b"]
+example split_components("/") == ["/"]
+example split_components("") == []
+{
+  if path == "" {
+    return []
+  }
+  var out: List<Text> = []
+  if is_abs(path) {
+    out = list_push<Text>(out, "/")
+  }
+  for seg in text_split(path, "/") {
+    if seg != "" {
+      out = list_push<Text>(out, seg)
+    }
+  }
+  return out
+}
+
+function has_nul(s: Text) -> Bool {
+  for c in text_codes(s) {
+    if c == 0 {
+      return true
+    }
+  }
+  return false
+}
+
+/// Join `rel` beneath `root`, rejecting empty inputs, NUL bytes, backslashes,
+/// absolute `rel` paths, and any `..` traversal that would escape `root`.
+function safe_join(root: Text, rel: Text) -> Result<Text, Text>
+example safe_join("/srv/static", "css/app.css") == Ok("/srv/static/css/app.css")
+example safe_join("/srv/static", "a/../b.txt") == Ok("/srv/static/b.txt")
+example safe_join("/srv/static", "../../etc/passwd") == Err("path escapes root")
+example safe_join("/srv/static", "/etc/passwd") == Err("relative path must not be absolute")
+example safe_join("/srv/static", "a\\b") == Err("relative path contains backslash")
+{
+  if root == "" {
+    return Err("empty root path")
+  }
+  if rel == "" {
+    return Err("empty relative path")
+  }
+  if has_nul(root) || has_nul(rel) {
+    return Err("path contains NUL byte")
+  }
+  if text_contains(rel, "\\") {
+    return Err("relative path contains backslash")
+  }
+  if is_abs(rel) {
+    return Err("relative path must not be absolute")
+  }
+  var kept: List<Text> = []
+  for seg in text_split(rel, "/") {
+    if seg == "" || seg == "." {
+      // No-op segment inside root.
+    } else if seg == ".." {
+      const n = list_length<Text>(kept)
+      if n == 0 {
+        return Err("path escapes root")
+      }
+      kept = list_slice<Text>(kept, 0, n - 1)
+    } else {
+      kept = list_push<Text>(kept, seg)
+    }
+  }
+  const norm_root = normalize(root)
+  if list_length<Text>(kept) == 0 {
+    return Ok(norm_root)
+  }
+  const rel_clean = text_join(kept, "/")
+  if norm_root == "/" {
+    return Ok("/" + rel_clean)
+  }
+  if norm_root == "." {
+    return Ok(rel_clean)
+  }
+  return Ok(norm_root + "/" + rel_clean)
+}

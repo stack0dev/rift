@@ -1,0 +1,398 @@
+module std_time
+
+/// A UTC calendar date and time with millisecond precision.
+type DateTime = record {
+  year: I64
+  month: I64
+  day: I64
+  hour: I64
+  minute: I64
+  second: I64
+  ms: I64
+}
+
+/// Floor division of `a` by positive `b`.
+function div_floor(a: I64, b: I64) -> I64 {
+  const q = a / b
+  const r = a % b
+  if r < 0 {
+    return q - 1
+  }
+  return q
+}
+
+/// Euclidean remainder of `a` modulo positive `b`, always in `0..b`.
+function mod_floor(a: I64, b: I64) -> I64 {
+  const r = a % b
+  if r < 0 {
+    return r + b
+  }
+  return r
+}
+
+/// Whether `year` is a leap year in the proleptic Gregorian calendar.
+function is_leap_year(year: I64) -> Bool
+example is_leap_year(2000)
+example !is_leap_year(1900)
+example is_leap_year(2024)
+example !is_leap_year(2025)
+example is_leap_year(0)
+{
+  return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+/// The number of days in `month` (1..=12) of `year`, or 0 for an invalid month.
+function days_in_month(year: I64, month: I64) -> I64
+example days_in_month(2024, 2) == 29
+example days_in_month(2025, 2) == 28
+example days_in_month(2000, 2) == 29
+example days_in_month(1900, 2) == 28
+example days_in_month(2026, 4) == 30
+example days_in_month(2026, 12) == 31
+example days_in_month(2026, 13) == 0
+{
+  if month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10 || month == 12 {
+    return 31
+  }
+  if month == 4 || month == 6 || month == 9 || month == 11 {
+    return 30
+  }
+  if month == 2 {
+    if is_leap_year(year) {
+      return 29
+    }
+    return 28
+  }
+  return 0
+}
+
+/// Days since 1970-01-01 using Howard Hinnant's O(1) civil calendar algorithm.
+function days_from_civil(year: I64, month: I64, day: I64) -> I64 {
+  const y = if month <= 2 { year - 1 } else { year }
+  const era = div_floor(y, 400)
+  const yoe = y - era * 400
+  const mp = if month > 2 { month - 3 } else { month + 9 }
+  const doy = (153 * mp + 2) / 5 + day - 1
+  const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+  return era * 146097 + doe - 719468
+}
+
+/// Day of the week for Unix timestamp `ms` (0 = Sunday, 1 = Monday, ..., 6 = Saturday).
+function weekday(ms: I64) -> I64
+example weekday(0) == 4
+example weekday(-86400000) == 3
+example weekday(1796265000000) == 4
+{
+  const days = div_floor(ms, 86400000)
+  return mod_floor(days + 4, 7)
+}
+
+/// Convert Unix timestamp `ms` (milliseconds since 1970-01-01T00:00:00Z) to UTC `DateTime`.
+/// Supports dates before and after 1970 using Howard Hinnant's O(1) civil calendar algorithm.
+function from_unix_ms(ms: I64) -> DateTime
+example from_unix_ms(0) == (DateTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 })
+example from_unix_ms(-1) == (DateTime { year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59, ms: 999 })
+example from_unix_ms(951782400000) == (DateTime { year: 2000, month: 2, day: 29, hour: 0, minute: 0, second: 0, ms: 0 })
+{
+  const days = div_floor(ms, 86400000)
+  const rem_ms = mod_floor(ms, 86400000)
+  const z = days + 719468
+  const era = div_floor(z, 146097)
+  const doe = z - era * 146097
+  const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  const y = yoe + era * 400
+  const doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  const mp = (5 * doy + 2) / 153
+  const day = doy - (153 * mp + 2) / 5 + 1
+  const month = if mp < 10 { mp + 3 } else { mp - 9 }
+  const year = if month <= 2 { y + 1 } else { y }
+  const total_sec = rem_ms / 1000
+  const millis = rem_ms % 1000
+  const hour = total_sec / 3600
+  const minute = (total_sec % 3600) / 60
+  const second = total_sec % 60
+  return DateTime {
+    year: year,
+    month: month,
+    day: day,
+    hour: hour,
+    minute: minute,
+    second: second,
+    ms: millis
+  }
+}
+
+/// Convert a UTC `DateTime` to Unix milliseconds, validating all calendar and clock ranges.
+function to_unix_ms(dt: DateTime) -> Result<I64, Text>
+example to_unix_ms(DateTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }) == Ok(0)
+example to_unix_ms(DateTime { year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59, ms: 999 }) == Ok(-1)
+example to_unix_ms(DateTime { year: 1900, month: 2, day: 29, hour: 0, minute: 0, second: 0, ms: 0 }) == Err("day out of range")
+{
+  if dt.year < -292275055 || dt.year > 292278994 {
+    return Err("year out of I64 millisecond range")
+  }
+  if dt.month < 1 || dt.month > 12 {
+    return Err("month out of range")
+  }
+  const max_day = days_in_month(dt.year, dt.month)
+  if dt.day < 1 || dt.day > max_day {
+    return Err("day out of range")
+  }
+  if dt.hour < 0 || dt.hour > 23 {
+    return Err("hour out of range")
+  }
+  if dt.minute < 0 || dt.minute > 59 {
+    return Err("minute out of range")
+  }
+  if dt.second < 0 || dt.second > 59 {
+    return Err("second out of range")
+  }
+  if dt.ms < 0 || dt.ms > 999 {
+    return Err("millisecond out of range")
+  }
+  const days = days_from_civil(dt.year, dt.month, dt.day)
+  const day_ms = match int_mul_checked(days, 86400000) {
+    Some(v) => v
+    None => { return Err("timestamp out of I64 range") }
+  }
+  const time_ms = ((dt.hour * 3600 + dt.minute * 60 + dt.second) * 1000) + dt.ms
+  return match int_add_checked(day_ms, time_ms) {
+    Some(v) => Ok(v)
+    None => Err("timestamp out of I64 range")
+  }
+}
+
+function pad_zero(value: I64, width: I64) -> Text {
+  const negative = value < 0
+  const digits = if negative {
+    const s = text_of_int(value)
+    text_slice(s, 1, text_length(s))
+  } else {
+    text_of_int(value)
+  }
+  var out = digits
+  while text_length(out) < width {
+    out = "0" + out
+  }
+  if negative {
+    return "-" + out
+  }
+  return out
+}
+
+/// Format a UTC `DateTime` as RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`, or `.sssZ` when `ms != 0`).
+function format_rfc3339(dt: DateTime) -> Text
+example format_rfc3339(DateTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }) == "1970-01-01T00:00:00Z"
+example format_rfc3339(DateTime { year: 2024, month: 2, day: 29, hour: 12, minute: 34, second: 56, ms: 78 }) == "2024-02-29T12:34:56.078Z"
+{
+  const base = pad_zero(dt.year, 4) + "-" + pad_zero(dt.month, 2) + "-" + pad_zero(dt.day, 2) + "T" + pad_zero(dt.hour, 2) + ":" + pad_zero(dt.minute, 2) + ":" + pad_zero(dt.second, 2)
+  if dt.ms != 0 {
+    return base + "." + pad_zero(dt.ms, 3) + "Z"
+  }
+  return base + "Z"
+}
+
+/// Format a Unix millisecond timestamp as RFC 3339 UTC text.
+function format_rfc3339_ms(ms: I64) -> Text
+example format_rfc3339_ms(0) == "1970-01-01T00:00:00Z"
+example format_rfc3339_ms(-1) == "1969-12-31T23:59:59.999Z"
+{
+  return format_rfc3339(from_unix_ms(ms))
+}
+
+function parse_fixed_digits(codes: List<I64>, start: I64, count: I64) -> Result<I64, Text> {
+  if start < 0 || start + count > list_length<I64>(codes) {
+    return Err("unexpected end of timestamp")
+  }
+  var acc = 0
+  var i = 0
+  while i < count {
+    const c = codes[start + i]
+    if c < 48 || c > 57 {
+      return Err("expected digit in timestamp")
+    }
+    acc = acc * 10 + (c - 48)
+    i = i + 1
+  }
+  return Ok(acc)
+}
+
+/// Parse an RFC 3339 timestamp (`YYYY-MM-DD[T|t| ]HH:MM:SS[.fff...][Z|z|+HH:MM|-HH:MM]`)
+/// into UTC Unix milliseconds. Validates calendar dates and timezone offset bounds.
+function parse_rfc3339(text: Text) -> Result<I64, Text>
+example parse_rfc3339("1970-01-01T00:00:00Z") == Ok(0)
+example parse_rfc3339("1969-12-31T23:59:59.999Z") == Ok(-1)
+example parse_rfc3339("2024-02-29t12:34:56.5+05:30") == Ok(1709190296500)
+example parse_rfc3339("1900-02-29T00:00:00Z") == Err("day out of range")
+{
+  const codes = text_codes(text)
+  const n = list_length<I64>(codes)
+  if n < 20 {
+    return Err("timestamp too short")
+  }
+  if codes[4] != 45 || codes[7] != 45 {
+    return Err("expected '-' in date")
+  }
+  const sep = codes[10]
+  if sep != 84 && sep != 116 && sep != 32 {
+    return Err("expected 'T', 't', or ' ' between date and time")
+  }
+  if codes[13] != 58 || codes[16] != 58 {
+    return Err("expected ':' in time")
+  }
+  const year = parse_fixed_digits(codes, 0, 4)?
+  const month = parse_fixed_digits(codes, 5, 2)?
+  const day = parse_fixed_digits(codes, 8, 2)?
+  const hour = parse_fixed_digits(codes, 11, 2)?
+  const minute = parse_fixed_digits(codes, 14, 2)?
+  const second = parse_fixed_digits(codes, 17, 2)?
+
+  var pos = 19
+  var millis = 0
+  if pos < n && codes[pos] == 46 {
+    pos = pos + 1
+    const frac_start = pos
+    var scale = 100
+    while pos < n && codes[pos] >= 48 && codes[pos] <= 57 {
+      if scale >= 1 {
+        millis = millis + (codes[pos] - 48) * scale
+        scale = scale / 10
+      }
+      pos = pos + 1
+    }
+    if pos == frac_start {
+      return Err("expected digits after '.'")
+    }
+  }
+
+  if pos >= n {
+    return Err("missing timezone offset")
+  }
+
+  var offset_ms = 0
+  const tz = codes[pos]
+  if tz == 90 || tz == 122 {
+    if pos + 1 != n {
+      return Err("unexpected trailing characters after timezone")
+    }
+  } else if tz == 43 || tz == 45 {
+    if pos + 6 != n || codes[pos + 3] != 58 {
+      return Err("invalid timezone offset format")
+    }
+    const off_h = parse_fixed_digits(codes, pos + 1, 2)?
+    const off_m = parse_fixed_digits(codes, pos + 4, 2)?
+    if off_h > 23 || off_m > 59 {
+      return Err("timezone offset out of range")
+    }
+    const mag = (off_h * 3600 + off_m * 60) * 1000
+    offset_ms = if tz == 43 { mag } else { -mag }
+  } else {
+    return Err("invalid timezone indicator")
+  }
+
+  const local_ms = to_unix_ms(DateTime {
+    year: year,
+    month: month,
+    day: day,
+    hour: hour,
+    minute: minute,
+    second: second,
+    ms: millis
+  })?
+
+  return match int_sub_checked(local_ms, offset_ms) {
+    Some(v) => Ok(v)
+    None => Err("timestamp out of I64 range")
+  }
+}
+
+/// Format a Unix millisecond timestamp as an RFC 9110 IMF-fixdate (e.g. `Thu, 01 Jan 1970 00:00:00 GMT`).
+function format_http_date(ms: I64) -> Text
+example format_http_date(0) == "Thu, 01 Jan 1970 00:00:00 GMT"
+example format_http_date(1796265000000) == "Thu, 03 Dec 2026 02:30:00 GMT"
+{
+  const dt = from_unix_ms(ms)
+  const wdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+  const wday_name = wdays[weekday(ms)]
+  const mon_name = months[dt.month - 1]
+  return wday_name + ", " + pad_zero(dt.day, 2) + " " + mon_name + " " + pad_zero(dt.year, 4) + " " + pad_zero(dt.hour, 2) + ":" + pad_zero(dt.minute, 2) + ":" + pad_zero(dt.second, 2) + " GMT"
+}
+
+/// Convert seconds to milliseconds.
+function ms_of_seconds(n: I64) -> I64
+example ms_of_seconds(5) == 5000
+{
+  return n * 1000
+}
+
+/// Convert minutes to milliseconds.
+function ms_of_minutes(n: I64) -> I64
+example ms_of_minutes(2) == 120000
+{
+  return n * 60000
+}
+
+/// Convert hours to milliseconds.
+function ms_of_hours(n: I64) -> I64
+example ms_of_hours(3) == 10800000
+{
+  return n * 3600000
+}
+
+/// Convert days to milliseconds.
+function ms_of_days(n: I64) -> I64
+example ms_of_days(1) == 86400000
+{
+  return n * 86400000
+}
+
+/// Format a duration in milliseconds into human-readable units (e.g. `"1d 2h 3m 4s"`, `"250ms"`, `"0ms"`).
+function format_duration(ms: I64) -> Text
+example format_duration(0) == "0ms"
+example format_duration(250) == "250ms"
+example format_duration(93784000) == "1d 2h 3m 4s"
+example format_duration(-1500) == "-1s 500ms"
+{
+  if ms == 0 {
+    return "0ms"
+  }
+  const negative = ms < 0
+  const days = if negative { -(ms / 86400000) } else { ms / 86400000 }
+  const rem_day = if negative { -(ms % 86400000) } else { ms % 86400000 }
+  const hours = rem_day / 3600000
+  const rem_hour = rem_day % 3600000
+  const minutes = rem_hour / 60000
+  const rem_min = rem_hour % 60000
+  const seconds = rem_min / 1000
+  const millis = rem_min % 1000
+
+  var parts: List<Text> = []
+  if days > 0 {
+    parts = list_push<Text>(parts, text_of_int(days) + "d")
+  }
+  if hours > 0 {
+    parts = list_push<Text>(parts, text_of_int(hours) + "h")
+  }
+  if minutes > 0 {
+    parts = list_push<Text>(parts, text_of_int(minutes) + "m")
+  }
+  if seconds > 0 {
+    parts = list_push<Text>(parts, text_of_int(seconds) + "s")
+  }
+  if millis > 0 {
+    parts = list_push<Text>(parts, text_of_int(millis) + "ms")
+  }
+  const joined = text_join(parts, " ")
+  if negative {
+    return "-" + joined
+  }
+  return joined
+}
+
+/// The current UTC time formatted as RFC 3339 text.
+function now_rfc3339() -> Text
+effects { clock }
+{
+  return format_rfc3339_ms(now_ms())
+}

@@ -1,0 +1,1086 @@
+module std_toml
+
+/// A parsed TOML v1.0 value.
+type TomlValue = union {
+  Str(Text)
+  Int(I64)
+  Float(F64)
+  Bool(Bool)
+  Array(List<TomlValue>)
+  Table(Map<Text, TomlValue>)
+}
+
+type Parser = record {
+  codes: List<I64>
+  len: I64
+  pos: I64
+  line: I64
+}
+
+type PathStep = union {
+  Key(Text)
+  At(I64)
+}
+
+type ParsedVal = record {
+  value: TomlValue
+  is_inline_table: Bool
+}
+
+type DocState = record {
+  root: Map<Text, TomlValue>
+  kinds: Map<Text, Text>
+  current: List<PathStep>
+}
+
+function err_at(p: Parser, msg: Text) -> Text {
+  return "line " + text_of_int(p.line) + ": " + msg
+}
+
+function is_bare_key_char(c: I64) -> Bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 45
+}
+
+function hex_val(c: I64) -> I64 {
+  if c >= 48 && c <= 57 {
+    return c - 48
+  }
+  if c >= 65 && c <= 70 {
+    return c - 55
+  }
+  if c >= 97 && c <= 102 {
+    return c - 87
+  }
+  return -1
+}
+
+function is_valid_scalar(cp: I64) -> Bool {
+  if cp < 0 || cp > 1114111 {
+    return false
+  }
+  if cp >= 55296 && cp <= 57343 {
+    return false
+  }
+  return true
+}
+
+function skip_ws(inout p: Parser) -> Unit {
+  while p.pos < p.len {
+    const c = p.codes[p.pos]
+    if c == 32 || c == 9 {
+      p = Parser { ..p, pos: p.pos + 1 }
+    } else {
+      break
+    }
+  }
+}
+
+function skip_comment(inout p: Parser) -> Unit {
+  if p.pos < p.len && p.codes[p.pos] == 35 {
+    while p.pos < p.len {
+      const c = p.codes[p.pos]
+      if c == 10 || c == 13 {
+        break
+      }
+      p = Parser { ..p, pos: p.pos + 1 }
+    }
+  }
+}
+
+function skip_ws_comments_newlines(inout p: Parser) -> Unit {
+  while p.pos < p.len {
+    const c = p.codes[p.pos]
+    if c == 32 || c == 9 {
+      p = Parser { ..p, pos: p.pos + 1 }
+    } else if c == 35 {
+      skip_comment(inout p)
+    } else if c == 10 {
+      p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
+    } else if c == 13 {
+      if p.pos + 1 < p.len && p.codes[p.pos + 1] == 10 {
+        p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
+      } else {
+        p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
+      }
+    } else {
+      break
+    }
+  }
+}
+
+function expect_eol(inout p: Parser) -> Result<Unit, Text> {
+  skip_ws(inout p)
+  skip_comment(inout p)
+  if p.pos >= p.len {
+    return Ok(())
+  }
+  const c = p.codes[p.pos]
+  if c == 10 {
+    p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
+    return Ok(())
+  }
+  if c == 13 {
+    if p.pos + 1 < p.len && p.codes[p.pos + 1] == 10 {
+      p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
+      return Ok(())
+    }
+    return Err(err_at(p, "bare carriage return is not allowed"))
+  }
+  return Err(err_at(p, "expected end of line"))
+}
+
+function parse_hex_escape(inout p: Parser, count: I64) -> Result<I64, Text> {
+  if p.pos + count > p.len {
+    return Err(err_at(p, "incomplete unicode escape"))
+  }
+  var val = 0
+  var i = 0
+  while i < count {
+    const d = hex_val(p.codes[p.pos + i])
+    if d < 0 {
+      return Err(err_at(p, "invalid hex digit in unicode escape"))
+    }
+    val = val * 16 + d
+    i = i + 1
+  }
+  p = Parser { ..p, pos: p.pos + count }
+  if !is_valid_scalar(val) {
+    return Err(err_at(p, "unicode escape is not a valid scalar value"))
+  }
+  return Ok(val)
+}
+
+function parse_escape(inout p: Parser) -> Result<I64, Text> {
+  if p.pos >= p.len {
+    return Err(err_at(p, "unexpected end of input in escape sequence"))
+  }
+  const esc = p.codes[p.pos]
+  p = Parser { ..p, pos: p.pos + 1 }
+  if esc == 98 {
+    return Ok(8)
+  }
+  if esc == 116 {
+    return Ok(9)
+  }
+  if esc == 110 {
+    return Ok(10)
+  }
+  if esc == 102 {
+    return Ok(12)
+  }
+  if esc == 114 {
+    return Ok(13)
+  }
+  if esc == 34 {
+    return Ok(34)
+  }
+  if esc == 92 {
+    return Ok(92)
+  }
+  if esc == 117 {
+    return parse_hex_escape(inout p, 4)
+  }
+  if esc == 85 {
+    return parse_hex_escape(inout p, 8)
+  }
+  return Err(err_at(p, "invalid escape sequence"))
+}
+
+function parse_basic_string(inout p: Parser) -> Result<Text, Text> {
+  p = Parser { ..p, pos: p.pos + 1 }
+  var out: List<I64> = []
+  while p.pos < p.len {
+    const c = p.codes[p.pos]
+    if c == 34 {
+      p = Parser { ..p, pos: p.pos + 1 }
+      return Ok(text_of_codes(out))
+    }
+    if c == 92 {
+      p = Parser { ..p, pos: p.pos + 1 }
+      const escaped = parse_escape(inout p)?
+      out = list_push<I64>(out, escaped)
+    } else if c == 10 || c == 13 {
+      return Err(err_at(p, "unclosed basic string"))
+    } else if (c >= 0 && c <= 8) || (c >= 11 && c <= 31) || c == 127 {
+      return Err(err_at(p, "control character not allowed in string"))
+    } else {
+      out = list_push<I64>(out, c)
+      p = Parser { ..p, pos: p.pos + 1 }
+    }
+  }
+  return Err(err_at(p, "unclosed basic string"))
+}
+
+function parse_ml_basic_string(inout p: Parser) -> Result<Text, Text> {
+  p = Parser { ..p, pos: p.pos + 3 }
+  if p.pos < p.len && p.codes[p.pos] == 10 {
+    p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
+  } else if p.pos + 1 < p.len && p.codes[p.pos] == 13 && p.codes[p.pos + 1] == 10 {
+    p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
+  }
+  var out: List<I64> = []
+  while p.pos < p.len {
+    const c = p.codes[p.pos]
+    if c == 34 {
+      var q = 0
+      while p.pos + q < p.len && p.codes[p.pos + q] == 34 {
+        q = q + 1
+      }
+      if q < 3 {
+        var k = 0
+        while k < q {
+          out = list_push<I64>(out, 34)
+          k = k + 1
+        }
+        p = Parser { ..p, pos: p.pos + q }
+      } else if q <= 5 {
+        var k = 0
+        while k < q - 3 {
+          out = list_push<I64>(out, 34)
+          k = k + 1
+        }
+        p = Parser { ..p, pos: p.pos + q }
+        return Ok(text_of_codes(out))
+      } else {
+        return Err(err_at(p, "too many consecutive quotes in multiline basic string"))
+      }
+    } else if c == 92 {
+      p = Parser { ..p, pos: p.pos + 1 }
+      var scan = p.pos
+      while scan < p.len && (p.codes[scan] == 32 || p.codes[scan] == 9) {
+        scan = scan + 1
+      }
+      if scan < p.len && (p.codes[scan] == 10 || (p.codes[scan] == 13 && scan + 1 < p.len && p.codes[scan + 1] == 10)) {
+        p = Parser { ..p, pos: scan }
+        while p.pos < p.len {
+          const w = p.codes[p.pos]
+          if w == 32 || w == 9 {
+            p = Parser { ..p, pos: p.pos + 1 }
+          } else if w == 10 {
+            p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
+          } else if w == 13 && p.pos + 1 < p.len && p.codes[p.pos + 1] == 10 {
+            p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
+          } else {
+            break
+          }
+        }
+      } else {
+        const escaped = parse_escape(inout p)?
+        out = list_push<I64>(out, escaped)
+      }
+    } else if c == 10 {
+      out = list_push<I64>(out, 10)
+      p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
+    } else if c == 13 && p.pos + 1 < p.len && p.codes[p.pos + 1] == 10 {
+      out = list_push<I64>(out, 10)
+      p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
+    } else if (c >= 0 && c <= 8) || (c >= 11 && c <= 31) || c == 127 {
+      return Err(err_at(p, "control character not allowed in multiline string"))
+    } else {
+      out = list_push<I64>(out, c)
+      p = Parser { ..p, pos: p.pos + 1 }
+    }
+  }
+  return Err(err_at(p, "unclosed multiline basic string"))
+}
+
+function parse_literal_string(inout p: Parser) -> Result<Text, Text> {
+  p = Parser { ..p, pos: p.pos + 1 }
+  const start = p.pos
+  while p.pos < p.len {
+    const c = p.codes[p.pos]
+    if c == 39 {
+      const s = text_of_codes(list_slice<I64>(p.codes, start, p.pos))
+      p = Parser { ..p, pos: p.pos + 1 }
+      return Ok(s)
+    }
+    if c == 10 || c == 13 {
+      return Err(err_at(p, "unclosed literal string"))
+    }
+    if (c >= 0 && c <= 8) || (c >= 11 && c <= 31) || c == 127 {
+      return Err(err_at(p, "control character not allowed in literal string"))
+    }
+    p = Parser { ..p, pos: p.pos + 1 }
+  }
+  return Err(err_at(p, "unclosed literal string"))
+}
+
+function parse_ml_literal_string(inout p: Parser) -> Result<Text, Text> {
+  p = Parser { ..p, pos: p.pos + 3 }
+  if p.pos < p.len && p.codes[p.pos] == 10 {
+    p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
+  } else if p.pos + 1 < p.len && p.codes[p.pos] == 13 && p.codes[p.pos + 1] == 10 {
+    p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
+  }
+  var out: List<I64> = []
+  while p.pos < p.len {
+    const c = p.codes[p.pos]
+    if c == 39 {
+      var q = 0
+      while p.pos + q < p.len && p.codes[p.pos + q] == 39 {
+        q = q + 1
+      }
+      if q < 3 {
+        var k = 0
+        while k < q {
+          out = list_push<I64>(out, 39)
+          k = k + 1
+        }
+        p = Parser { ..p, pos: p.pos + q }
+      } else if q <= 5 {
+        var k = 0
+        while k < q - 3 {
+          out = list_push<I64>(out, 39)
+          k = k + 1
+        }
+        p = Parser { ..p, pos: p.pos + q }
+        return Ok(text_of_codes(out))
+      } else {
+        return Err(err_at(p, "too many consecutive quotes in multiline literal string"))
+      }
+    } else if c == 10 {
+      out = list_push<I64>(out, 10)
+      p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
+    } else if c == 13 && p.pos + 1 < p.len && p.codes[p.pos + 1] == 10 {
+      out = list_push<I64>(out, 10)
+      p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
+    } else if (c >= 0 && c <= 8) || (c >= 11 && c <= 31) || c == 127 {
+      return Err(err_at(p, "control character not allowed in multiline literal string"))
+    } else {
+      out = list_push<I64>(out, c)
+      p = Parser { ..p, pos: p.pos + 1 }
+    }
+  }
+  return Err(err_at(p, "unclosed multiline literal string"))
+}
+
+function parse_key_segment(inout p: Parser) -> Result<Text, Text> {
+  if p.pos >= p.len {
+    return Err(err_at(p, "expected key"))
+  }
+  const c = p.codes[p.pos]
+  if c == 34 {
+    if p.pos + 2 < p.len && p.codes[p.pos + 1] == 34 && p.codes[p.pos + 2] == 34 {
+      return Err(err_at(p, "multiline strings cannot be used as keys"))
+    }
+    return parse_basic_string(inout p)
+  }
+  if c == 39 {
+    if p.pos + 2 < p.len && p.codes[p.pos + 1] == 39 && p.codes[p.pos + 2] == 39 {
+      return Err(err_at(p, "multiline strings cannot be used as keys"))
+    }
+    return parse_literal_string(inout p)
+  }
+  const start = p.pos
+  while p.pos < p.len && is_bare_key_char(p.codes[p.pos]) {
+    p = Parser { ..p, pos: p.pos + 1 }
+  }
+  if p.pos == start {
+    return Err(err_at(p, "invalid key"))
+  }
+  return Ok(text_of_codes(list_slice<I64>(p.codes, start, p.pos)))
+}
+
+function parse_dotted_key(inout p: Parser) -> Result<List<Text>, Text> {
+  var segs: List<Text> = []
+  const first = parse_key_segment(inout p)?
+  segs = list_push<Text>(segs, first)
+  while true {
+    skip_ws(inout p)
+    if p.pos < p.len && p.codes[p.pos] == 46 {
+      p = Parser { ..p, pos: p.pos + 1 }
+      skip_ws(inout p)
+      const next = parse_key_segment(inout p)?
+      segs = list_push<Text>(segs, next)
+    } else {
+      break
+    }
+  }
+  return Ok(segs)
+}
+
+function digit_val(c: I64, radix: I64) -> I64 {
+  const d = hex_val(c)
+  if d >= 0 && d < radix {
+    return d
+  }
+  return -1
+}
+
+function parse_radix_int(codes: List<I64>, radix: I64, line: I64) -> Result<I64, Text> {
+  const n = list_length<I64>(codes)
+  if n <= 2 {
+    return Err("line " + text_of_int(line) + ": empty prefixed integer")
+  }
+  var val = 0
+  var prev_under = false
+  var i = 2
+  while i < n {
+    const c = codes[i]
+    if c == 95 {
+      if i == 2 || i == n - 1 || prev_under {
+        return Err("line " + text_of_int(line) + ": invalid underscore in integer")
+      }
+      prev_under = true
+    } else {
+      const d = digit_val(c, radix)
+      if d < 0 {
+        return Err("line " + text_of_int(line) + ": invalid digit in integer")
+      }
+      const shifted = match int_mul_checked(val, radix) {
+        Some(v) => v
+        None => { return Err("line " + text_of_int(line) + ": integer overflow") }
+      }
+      val = match int_add_checked(shifted, d) {
+        Some(v) => v
+        None => { return Err("line " + text_of_int(line) + ": integer overflow") }
+      }
+      prev_under = false
+    }
+    i = i + 1
+  }
+  return Ok(val)
+}
+
+function strip_and_check_digits(codes: List<I64>, start: I64, end: I64, allow_leading_zero: Bool, line: I64) -> Result<List<I64>, Text> {
+  if start >= end {
+    return Err("line " + text_of_int(line) + ": expected digits")
+  }
+  if !allow_leading_zero && end - start > 1 && codes[start] == 48 {
+    return Err("line " + text_of_int(line) + ": leading zeros are not allowed")
+  }
+  var out: List<I64> = []
+  var prev_under = false
+  var i = start
+  while i < end {
+    const c = codes[i]
+    if c == 95 {
+      if i == start || i == end - 1 || prev_under {
+        return Err("line " + text_of_int(line) + ": invalid underscore in number")
+      }
+      prev_under = true
+    } else if c >= 48 && c <= 57 {
+      out = list_push<I64>(out, c)
+      prev_under = false
+    } else {
+      return Err("line " + text_of_int(line) + ": invalid digit in number")
+    }
+    i = i + 1
+  }
+  return Ok(out)
+}
+
+function parse_toml_dec_int(codes: List<I64>, line: I64) -> Result<I64, Text> {
+  const n = list_length<I64>(codes)
+  if n == 0 {
+    return Err("line " + text_of_int(line) + ": empty number")
+  }
+  var start = 0
+  var prefix: List<I64> = []
+  if codes[0] == 43 || codes[0] == 45 {
+    prefix = list_push<I64>(prefix, codes[0])
+    start = 1
+  }
+  const digits = strip_and_check_digits(codes, start, n, false, line)?
+  const cleaned = text_of_codes(list_concat<I64>(prefix, digits))
+  return match int_of_text(cleaned) {
+    Some(v) => Ok(v)
+    None => Err("line " + text_of_int(line) + ": invalid or overflowing integer")
+  }
+}
+
+function parse_toml_float(codes: List<I64>, line: I64) -> Result<F64, Text> {
+  const n = list_length<I64>(codes)
+  var pos = 0
+  var out: List<I64> = []
+  if pos < n && (codes[pos] == 43 || codes[pos] == 45) {
+    out = list_push<I64>(out, codes[pos])
+    pos = pos + 1
+  }
+  var dot_idx = -1
+  var exp_idx = -1
+  var i = pos
+  while i < n {
+    const c = codes[i]
+    if c == 46 {
+      if dot_idx >= 0 || exp_idx >= 0 {
+        return Err("line " + text_of_int(line) + ": invalid float")
+      }
+      dot_idx = i
+    } else if c == 101 || c == 69 {
+      if exp_idx >= 0 {
+        return Err("line " + text_of_int(line) + ": invalid float")
+      }
+      exp_idx = i
+    }
+    i = i + 1
+  }
+  const int_end = if dot_idx >= 0 { dot_idx } else if exp_idx >= 0 { exp_idx } else { n }
+  const int_digits = strip_and_check_digits(codes, pos, int_end, false, line)?
+  out = list_concat<I64>(out, int_digits)
+  if dot_idx >= 0 {
+    const frac_end = if exp_idx >= 0 { exp_idx } else { n }
+    const frac_digits = strip_and_check_digits(codes, dot_idx + 1, frac_end, true, line)?
+    out = list_push<I64>(out, 46)
+    out = list_concat<I64>(out, frac_digits)
+  }
+  if exp_idx >= 0 {
+    out = list_push<I64>(out, 101)
+    var exp_start = exp_idx + 1
+    if exp_start < n && (codes[exp_start] == 43 || codes[exp_start] == 45) {
+      out = list_push<I64>(out, codes[exp_start])
+      exp_start = exp_start + 1
+    }
+    const exp_digits = strip_and_check_digits(codes, exp_start, n, true, line)?
+    out = list_concat<I64>(out, exp_digits)
+  }
+  return match f64_of_text(text_of_codes(out)) {
+    Some(v) => Ok(v)
+    None => Err("line " + text_of_int(line) + ": invalid float")
+  }
+}
+
+function parse_bare_value(inout p: Parser) -> Result<TomlValue, Text> {
+  const start = p.pos
+  while p.pos < p.len {
+    const c = p.codes[p.pos]
+    if c == 32 || c == 9 || c == 10 || c == 13 || c == 35 || c == 44 || c == 93 || c == 125 {
+      break
+    }
+    p = Parser { ..p, pos: p.pos + 1 }
+  }
+  if p.pos == start {
+    return Err(err_at(p, "expected value"))
+  }
+  const tok_codes = list_slice<I64>(p.codes, start, p.pos)
+  const tok = text_of_codes(tok_codes)
+  if tok == "true" {
+    return Ok(TomlValue.Bool(true))
+  }
+  if tok == "false" {
+    return Ok(TomlValue.Bool(false))
+  }
+  if tok == "inf" || tok == "+inf" || tok == "-inf" || tok == "nan" || tok == "+nan" || tok == "-nan" {
+    return match f64_of_text(tok) {
+      Some(v) => Ok(TomlValue.Float(v))
+      None => Err(err_at(p, "invalid float literal"))
+    }
+  }
+  const tlen = list_length<I64>(tok_codes)
+  if tlen >= 2 && tok_codes[0] == 48 {
+    if tok_codes[1] == 120 {
+      return Ok(TomlValue.Int(parse_radix_int(tok_codes, 16, p.line)?))
+    }
+    if tok_codes[1] == 111 {
+      return Ok(TomlValue.Int(parse_radix_int(tok_codes, 8, p.line)?))
+    }
+    if tok_codes[1] == 98 {
+      return Ok(TomlValue.Int(parse_radix_int(tok_codes, 2, p.line)?))
+    }
+  }
+  var has_float_char = false
+  for c in tok_codes {
+    if c == 46 || c == 101 || c == 69 {
+      has_float_char = true
+      break
+    }
+  }
+  if has_float_char {
+    return Ok(TomlValue.Float(parse_toml_float(tok_codes, p.line)?))
+  }
+  return Ok(TomlValue.Int(parse_toml_dec_int(tok_codes, p.line)?))
+}
+
+function path_key(steps: List<PathStep>) -> Text {
+  var parts: List<Text> = []
+  for step in steps {
+    match step {
+      PathStep.Key(k) => {
+        parts = list_push<Text>(parts, "K" + text_of_int(text_length(k)) + ":" + k)
+      }
+      PathStep.At(idx) => {
+        parts = list_push<Text>(parts, "A" + text_of_int(idx))
+      }
+    }
+  }
+  return text_join(parts, "/")
+}
+
+function lookup_path(root: Map<Text, TomlValue>, steps: List<PathStep>) -> Option<TomlValue> {
+  var cur = TomlValue.Table(root)
+  for step in steps {
+    match step {
+      PathStep.Key(k) => {
+        match cur {
+          TomlValue.Table(m) => {
+            match map_get<Text, TomlValue>(m, k) {
+              Some(v) => { cur = v }
+              None => { return None }
+            }
+          }
+          _ => { return None }
+        }
+      }
+      PathStep.At(idx) => {
+        match cur {
+          TomlValue.Array(items) => {
+            if idx < 0 || idx >= list_length<TomlValue>(items) {
+              return None
+            }
+            cur = items[idx]
+          }
+          _ => { return None }
+        }
+      }
+    }
+  }
+  return Some(cur)
+}
+
+function put_at_path(root: Map<Text, TomlValue>, steps: List<PathStep>, idx: I64, key: Text, val: TomlValue) -> Result<Map<Text, TomlValue>, Text> {
+  const n = list_length<PathStep>(steps)
+  if idx >= n {
+    return Ok(map_set<Text, TomlValue>(root, key, val))
+  }
+  return match steps[idx] {
+    PathStep.Key(k) => match map_get<Text, TomlValue>(root, k) {
+      Some(TomlValue.Table(sub)) => {
+        const updated = put_at_path(sub, steps, idx + 1, key, val)?
+        Ok(map_set<Text, TomlValue>(root, k, TomlValue.Table(updated)))
+      }
+      Some(TomlValue.Array(items)) => {
+        if idx + 1 >= n {
+          return Err("internal path error: missing array index")
+        }
+        match steps[idx + 1] {
+          PathStep.At(ai) => {
+            if ai < 0 || ai >= list_length<TomlValue>(items) {
+              return Err("internal path error: array index out of bounds")
+            }
+            match items[ai] {
+              TomlValue.Table(sub) => {
+                const updated = put_at_path(sub, steps, idx + 2, key, val)?
+                const new_items = list_set<TomlValue>(items, ai, TomlValue.Table(updated))
+                Ok(map_set<Text, TomlValue>(root, k, TomlValue.Array(new_items)))
+              }
+              _ => Err("internal path error: array element is not a table")
+            }
+          }
+          PathStep.Key(_) => Err("internal path error: expected array index")
+        }
+      }
+      _ => Err("internal path error: expected table or array")
+    }
+    PathStep.At(_) => Err("internal path error: unexpected array index")
+  }
+}
+
+function insert_dotted_kv(inout st: DocState, base: List<PathStep>, segs: List<Text>, val: ParsedVal, line: I64) -> Result<Unit, Text> {
+  const num_segs = list_length<Text>(segs)
+  var target = base
+  var i = 0
+  while i < num_segs - 1 {
+    const seg = segs[i]
+    const next_steps = list_push<PathStep>(target, PathStep.Key(seg))
+    const pk = path_key(next_steps)
+    match lookup_path(st.root, next_steps) {
+      None => {
+        const updated = put_at_path(st.root, target, 0, seg, TomlValue.Table(map_empty<Text, TomlValue>()))?
+        st = DocState { ..st, root: updated, kinds: map_set<Text, Text>(st.kinds, pk, "dotted") }
+        target = next_steps
+      }
+      Some(TomlValue.Table(_)) => {
+        const kind = map_get_or<Text, Text>(st.kinds, pk, "")
+        if kind == "inline" {
+          return Err("line " + text_of_int(line) + ": cannot extend inline table '" + seg + "'")
+        }
+        if kind == "explicit" {
+          return Err("line " + text_of_int(line) + ": cannot extend explicitly defined table '" + seg + "' via dotted key")
+        }
+        target = next_steps
+      }
+      Some(_) => {
+        return Err("line " + text_of_int(line) + ": key '" + seg + "' is already defined as a non-table")
+      }
+    }
+    i = i + 1
+  }
+  const last_key = segs[num_segs - 1]
+  const final_steps = list_push<PathStep>(target, PathStep.Key(last_key))
+  match lookup_path(st.root, final_steps) {
+    Some(_) => {
+      return Err("line " + text_of_int(line) + ": duplicate key '" + last_key + "'")
+    }
+    None => {}
+  }
+  const updated = put_at_path(st.root, target, 0, last_key, val.value)?
+  const kind = if val.is_inline_table { "inline" } else { "value" }
+  st = DocState { ..st, root: updated, kinds: map_set<Text, Text>(st.kinds, path_key(final_steps), kind) }
+  return Ok(())
+}
+
+function parse_array(inout p: Parser, depth: I64) -> Result<TomlValue, Text> {
+  if depth > 64 {
+    return Err(err_at(p, "nesting too deep"))
+  }
+  p = Parser { ..p, pos: p.pos + 1 }
+  var items: List<TomlValue> = []
+  skip_ws_comments_newlines(inout p)
+  if p.pos < p.len && p.codes[p.pos] == 93 {
+    p = Parser { ..p, pos: p.pos + 1 }
+    return Ok(TomlValue.Array(items))
+  }
+  while p.pos < p.len {
+    const pv = parse_value(inout p, depth + 1)?
+    items = list_push<TomlValue>(items, pv.value)
+    skip_ws_comments_newlines(inout p)
+    if p.pos >= p.len {
+      return Err(err_at(p, "unclosed array"))
+    }
+    if p.codes[p.pos] == 44 {
+      p = Parser { ..p, pos: p.pos + 1 }
+      skip_ws_comments_newlines(inout p)
+      if p.pos < p.len && p.codes[p.pos] == 93 {
+        p = Parser { ..p, pos: p.pos + 1 }
+        return Ok(TomlValue.Array(items))
+      }
+    } else if p.codes[p.pos] == 93 {
+      p = Parser { ..p, pos: p.pos + 1 }
+      return Ok(TomlValue.Array(items))
+    } else {
+      return Err(err_at(p, "expected ',' or ']' in array"))
+    }
+  }
+  return Err(err_at(p, "unclosed array"))
+}
+
+function parse_inline_table(inout p: Parser, depth: I64) -> Result<TomlValue, Text> {
+  if depth > 64 {
+    return Err(err_at(p, "nesting too deep"))
+  }
+  p = Parser { ..p, pos: p.pos + 1 }
+  var local_st = DocState {
+    root: map_empty<Text, TomlValue>(),
+    kinds: map_empty<Text, Text>(),
+    current: []
+  }
+  skip_ws(inout p)
+  if p.pos < p.len && p.codes[p.pos] == 125 {
+    p = Parser { ..p, pos: p.pos + 1 }
+    return Ok(TomlValue.Table(local_st.root))
+  }
+  while p.pos < p.len {
+    skip_ws(inout p)
+    const segs = parse_dotted_key(inout p)?
+    skip_ws(inout p)
+    if p.pos >= p.len || p.codes[p.pos] != 61 {
+      return Err(err_at(p, "expected '=' in inline table"))
+    }
+    p = Parser { ..p, pos: p.pos + 1 }
+    skip_ws(inout p)
+    const pv = parse_value(inout p, depth + 1)?
+    insert_dotted_kv(inout local_st, [], segs, pv, p.line)?
+    skip_ws(inout p)
+    if p.pos >= p.len {
+      return Err(err_at(p, "unclosed inline table"))
+    }
+    if p.codes[p.pos] == 44 {
+      p = Parser { ..p, pos: p.pos + 1 }
+      skip_ws(inout p)
+      if p.pos < p.len && p.codes[p.pos] == 125 {
+        return Err(err_at(p, "trailing comma is not allowed in inline table"))
+      }
+    } else if p.codes[p.pos] == 125 {
+      p = Parser { ..p, pos: p.pos + 1 }
+      return Ok(TomlValue.Table(local_st.root))
+    } else {
+      return Err(err_at(p, "expected ',' or '}' in inline table"))
+    }
+  }
+  return Err(err_at(p, "unclosed inline table"))
+}
+
+function parse_value(inout p: Parser, depth: I64) -> Result<ParsedVal, Text> {
+  if p.pos >= p.len {
+    return Err(err_at(p, "expected value"))
+  }
+  const c = p.codes[p.pos]
+  if c == 34 {
+    if p.pos + 2 < p.len && p.codes[p.pos + 1] == 34 && p.codes[p.pos + 2] == 34 {
+      const s = parse_ml_basic_string(inout p)?
+      return Ok(ParsedVal { value: TomlValue.Str(s), is_inline_table: false })
+    }
+    const s = parse_basic_string(inout p)?
+    return Ok(ParsedVal { value: TomlValue.Str(s), is_inline_table: false })
+  }
+  if c == 39 {
+    if p.pos + 2 < p.len && p.codes[p.pos + 1] == 39 && p.codes[p.pos + 2] == 39 {
+      const s = parse_ml_literal_string(inout p)?
+      return Ok(ParsedVal { value: TomlValue.Str(s), is_inline_table: false })
+    }
+    const s = parse_literal_string(inout p)?
+    return Ok(ParsedVal { value: TomlValue.Str(s), is_inline_table: false })
+  }
+  if c == 91 {
+    const arr = parse_array(inout p, depth)?
+    return Ok(ParsedVal { value: arr, is_inline_table: false })
+  }
+  if c == 123 {
+    const tbl = parse_inline_table(inout p, depth)?
+    return Ok(ParsedVal { value: tbl, is_inline_table: true })
+  }
+  const v = parse_bare_value(inout p)?
+  return Ok(ParsedVal { value: v, is_inline_table: false })
+}
+
+function resolve_header_parents(inout st: DocState, segs: List<Text>, line: I64) -> Result<List<PathStep>, Text> {
+  const num_segs = list_length<Text>(segs)
+  var target: List<PathStep> = []
+  var i = 0
+  while i < num_segs - 1 {
+    const seg = segs[i]
+    const next_steps = list_push<PathStep>(target, PathStep.Key(seg))
+    const pk = path_key(next_steps)
+    match lookup_path(st.root, next_steps) {
+      None => {
+        const updated = put_at_path(st.root, target, 0, seg, TomlValue.Table(map_empty<Text, TomlValue>()))?
+        st = DocState { ..st, root: updated, kinds: map_set<Text, Text>(st.kinds, pk, "implicit") }
+        target = next_steps
+      }
+      Some(TomlValue.Table(_)) => {
+        const kind = map_get_or<Text, Text>(st.kinds, pk, "")
+        if kind == "inline" {
+          return Err("line " + text_of_int(line) + ": cannot extend inline table '" + seg + "'")
+        }
+        target = next_steps
+      }
+      Some(TomlValue.Array(items)) => {
+        const kind = map_get_or<Text, Text>(st.kinds, pk, "")
+        if kind != "aot" || list_length<TomlValue>(items) == 0 {
+          return Err("line " + text_of_int(line) + ": cannot traverse static array '" + seg + "'")
+        }
+        target = list_push<PathStep>(next_steps, PathStep.At(list_length<TomlValue>(items) - 1))
+      }
+      Some(_) => {
+        return Err("line " + text_of_int(line) + ": key '" + seg + "' is already defined as a non-table")
+      }
+    }
+    i = i + 1
+  }
+  return Ok(target)
+}
+
+function open_table_header(inout st: DocState, segs: List<Text>, is_aot: Bool, line: I64) -> Result<Unit, Text> {
+  const parent = resolve_header_parents(inout st, segs, line)?
+  const last_key = segs[list_length<Text>(segs) - 1]
+  const final_steps = list_push<PathStep>(parent, PathStep.Key(last_key))
+  const pk = path_key(final_steps)
+  if !is_aot {
+    match lookup_path(st.root, final_steps) {
+      None => {
+        const updated = put_at_path(st.root, parent, 0, last_key, TomlValue.Table(map_empty<Text, TomlValue>()))?
+        st = DocState {
+          root: updated,
+          kinds: map_set<Text, Text>(st.kinds, pk, "explicit"),
+          current: final_steps
+        }
+        return Ok(())
+      }
+      Some(TomlValue.Table(_)) => {
+        const kind = map_get_or<Text, Text>(st.kinds, pk, "")
+        if kind == "implicit" {
+          st = DocState {
+            ..st,
+            kinds: map_set<Text, Text>(st.kinds, pk, "explicit"),
+            current: final_steps
+          }
+          return Ok(())
+        }
+        return Err("line " + text_of_int(line) + ": duplicate table '" + last_key + "'")
+      }
+      Some(_) => {
+        return Err("line " + text_of_int(line) + ": key '" + last_key + "' is already defined")
+      }
+    }
+  }
+  match lookup_path(st.root, final_steps) {
+    None => {
+      const arr = TomlValue.Array([TomlValue.Table(map_empty<Text, TomlValue>())])
+      const updated = put_at_path(st.root, parent, 0, last_key, arr)?
+      const elem_steps = list_push<PathStep>(final_steps, PathStep.At(0))
+      var kinds = map_set<Text, Text>(st.kinds, pk, "aot")
+      kinds = map_set<Text, Text>(kinds, path_key(elem_steps), "explicit")
+      st = DocState { root: updated, kinds: kinds, current: elem_steps }
+      return Ok(())
+    }
+    Some(TomlValue.Array(items)) => {
+      const kind = map_get_or<Text, Text>(st.kinds, pk, "")
+      if kind != "aot" {
+        return Err("line " + text_of_int(line) + ": cannot append to static array '" + last_key + "'")
+      }
+      const new_idx = list_length<TomlValue>(items)
+      const new_arr = TomlValue.Array(list_push<TomlValue>(items, TomlValue.Table(map_empty<Text, TomlValue>())))
+      const updated = put_at_path(st.root, parent, 0, last_key, new_arr)?
+      const elem_steps = list_push<PathStep>(final_steps, PathStep.At(new_idx))
+      st = DocState {
+        root: updated,
+        kinds: map_set<Text, Text>(st.kinds, path_key(elem_steps), "explicit"),
+        current: elem_steps
+      }
+      return Ok(())
+    }
+    Some(_) => {
+      return Err("line " + text_of_int(line) + ": key '" + last_key + "' is already defined as a non-array")
+    }
+  }
+}
+
+/// Parse a TOML v1.0 document into a root table map.
+/// Supports comments, bare/quoted/dotted keys, `[table]`, `[[array_of_tables]]`,
+/// inline tables, multiline arrays, basic/literal/multiline strings, integers, floats, and booleans.
+function parse(text: Text) -> Result<Map<Text, TomlValue>, Text>
+example parse("") == Ok(map_empty<Text, TomlValue>())
+example match parse("name = \"rift\"\nport = 8080\nenabled = true\n") {
+  Ok(root) => get_text(root, "name") == Some("rift") && get_int(root, "port") == Some(8080) && get_bool(root, "enabled") == Some(true)
+  Err(_) => false
+}
+example match parse("a = 1\na = 2\n") { Err(_) => true Ok(_) => false }
+{
+  const codes = text_codes(text)
+  var p = Parser { codes: codes, len: list_length<I64>(codes), pos: 0, line: 1 }
+  var st = DocState {
+    root: map_empty<Text, TomlValue>(),
+    kinds: map_empty<Text, Text>(),
+    current: []
+  }
+  while true {
+    skip_ws_comments_newlines(inout p)
+    if p.pos >= p.len {
+      break
+    }
+    const c = p.codes[p.pos]
+    if c == 91 {
+      const header_line = p.line
+      const is_aot = p.pos + 1 < p.len && p.codes[p.pos + 1] == 91
+      p = Parser { ..p, pos: p.pos + (if is_aot { 2 } else { 1 }) }
+      skip_ws(inout p)
+      const segs = parse_dotted_key(inout p)?
+      skip_ws(inout p)
+      if is_aot {
+        if p.pos + 1 >= p.len || p.codes[p.pos] != 93 || p.codes[p.pos + 1] != 93 {
+          return Err(err_at(p, "expected ']]' to close array of tables header"))
+        }
+        p = Parser { ..p, pos: p.pos + 2 }
+      } else {
+        if p.pos >= p.len || p.codes[p.pos] != 93 {
+          return Err(err_at(p, "expected ']' to close table header"))
+        }
+        p = Parser { ..p, pos: p.pos + 1 }
+      }
+      expect_eol(inout p)?
+      open_table_header(inout st, segs, is_aot, header_line)?
+    } else {
+      const kv_line = p.line
+      const segs = parse_dotted_key(inout p)?
+      skip_ws(inout p)
+      if p.pos >= p.len || p.codes[p.pos] != 61 {
+        return Err(err_at(p, "expected '=' after key"))
+      }
+      p = Parser { ..p, pos: p.pos + 1 }
+      skip_ws(inout p)
+      const pv = parse_value(inout p, 0)?
+      expect_eol(inout p)?
+      insert_dotted_kv(inout st, st.current, segs, pv, kv_line)?
+    }
+  }
+  return Ok(st.root)
+}
+
+/// Look up a value by dot-separated key path (e.g. `"package.name"`).
+function get_path(root: Map<Text, TomlValue>, path: Text) -> Option<TomlValue>
+example match parse("[package]\nname = \"demo\"\n") {
+  Ok(root) => get_path(root, "package.name") == Some(TomlValue.Str("demo")) && get_path(root, "package.missing") == None
+  Err(_) => false
+}
+{
+  const segs = text_split(path, ".")
+  var cur = TomlValue.Table(root)
+  for seg in segs {
+    match cur {
+      TomlValue.Table(m) => {
+        match map_get<Text, TomlValue>(m, seg) {
+          Some(v) => { cur = v }
+          None => { return None }
+        }
+      }
+      _ => { return None }
+    }
+  }
+  return Some(cur)
+}
+
+/// Read a `Text` value from `table` at `key`, or `None` if absent or another type.
+function get_text(table: Map<Text, TomlValue>, key: Text) -> Option<Text>
+example get_text(map_set<Text, TomlValue>(map_empty<Text, TomlValue>(), "k", TomlValue.Str("v")), "k") == Some("v")
+example get_text(map_set<Text, TomlValue>(map_empty<Text, TomlValue>(), "k", TomlValue.Int(1)), "k") == None
+{
+  return match map_get<Text, TomlValue>(table, key) {
+    Some(TomlValue.Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+/// Read an `I64` value from `table` at `key`, or `None` if absent or another type.
+function get_int(table: Map<Text, TomlValue>, key: Text) -> Option<I64>
+example get_int(map_set<Text, TomlValue>(map_empty<Text, TomlValue>(), "n", TomlValue.Int(42)), "n") == Some(42)
+example get_int(map_empty<Text, TomlValue>(), "n") == None
+{
+  return match map_get<Text, TomlValue>(table, key) {
+    Some(TomlValue.Int(n)) => Some(n)
+    _ => None
+  }
+}
+
+/// Read an `F64` value from `table` at `key`, or `None` if absent or another type.
+function get_float(table: Map<Text, TomlValue>, key: Text) -> Option<F64>
+example get_float(map_set<Text, TomlValue>(map_empty<Text, TomlValue>(), "pi", TomlValue.Float(3.14)), "pi") == Some(3.14)
+example get_float(map_empty<Text, TomlValue>(), "pi") == None
+{
+  return match map_get<Text, TomlValue>(table, key) {
+    Some(TomlValue.Float(f)) => Some(f)
+    _ => None
+  }
+}
+
+/// Read a `Bool` value from `table` at `key`, or `None` if absent or another type.
+function get_bool(table: Map<Text, TomlValue>, key: Text) -> Option<Bool>
+example get_bool(map_set<Text, TomlValue>(map_empty<Text, TomlValue>(), "ok", TomlValue.Bool(true)), "ok") == Some(true)
+example get_bool(map_empty<Text, TomlValue>(), "ok") == None
+{
+  return match map_get<Text, TomlValue>(table, key) {
+    Some(TomlValue.Bool(b)) => Some(b)
+    _ => None
+  }
+}
+
+/// Read a `List<TomlValue>` array from `table` at `key`, or `None` if absent or another type.
+function get_array(table: Map<Text, TomlValue>, key: Text) -> Option<List<TomlValue>>
+example get_array(map_set<Text, TomlValue>(map_empty<Text, TomlValue>(), "xs", TomlValue.Array([TomlValue.Int(1)])), "xs") == Some([TomlValue.Int(1)])
+example get_array(map_empty<Text, TomlValue>(), "xs") == None
+{
+  return match map_get<Text, TomlValue>(table, key) {
+    Some(TomlValue.Array(items)) => Some(items)
+    _ => None
+  }
+}
+
+/// Read a nested table `Map<Text, TomlValue>` from `table` at `key`, or `None` if absent or another type.
+function get_table(table: Map<Text, TomlValue>, key: Text) -> Option<Map<Text, TomlValue>>
+example get_table(map_set<Text, TomlValue>(map_empty<Text, TomlValue>(), "t", TomlValue.Table(map_empty<Text, TomlValue>())), "t") == Some(map_empty<Text, TomlValue>())
+example get_table(map_empty<Text, TomlValue>(), "t") == None
+{
+  return match map_get<Text, TomlValue>(table, key) {
+    Some(TomlValue.Table(m)) => Some(m)
+    _ => None
+  }
+}
