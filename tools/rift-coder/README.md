@@ -32,7 +32,7 @@ Requires [Ollama](https://ollama.com) with `inkling-2-mini:latest` and [OpenCode
 cargo build --release
 
 # 2. Launch OpenCode pre-wired to local Ollama Inkling 2 Mini and `rift mcp`
-OPENCODE_CONFIG=tools/rift-coder/opencode.json opencode
+OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_CONFIG=tools/rift-coder/opencode.json opencode
 ```
 
 Verify the MCP connection anytime with:
@@ -40,7 +40,10 @@ Verify the MCP connection anytime with:
 OPENCODE_CONFIG=tools/rift-coder/opencode.json opencode mcp list
 ```
 
-> **Tip:** Ollama's OpenAI-compatible `/v1` endpoint defaults to `16K` context unless configured otherwise. `opencode.json` lets OpenCode query `rift mcp` (`guide`, `check`, `run`, `stops`) on demand so it stays snappy within 16K; for huge multi-file sessions, increase Ollama's context length in Ollama settings or via `OLLAMA_CONTEXT_LENGTH=131072`.
+> **Performance tips:**
+> - Set Ollama's **Context length** slider to **`128k`** in Ollama Settings so the `~60K`-token `rift mcp` guide prefix (`src/mcp.rs` injects `docs/guide.md` automatically) is KV-cached once on turn 1 instead of truncated/re-prefilled.
+> - `opencode.json` sets `"permission": { "skill": "deny" }` and the launch command sets `OPENCODE_DISABLE_CLAUDE_CODE=1` so global non-Rift skills don't add another `~70K` tokens to every turn.
+> - For writing Rift apps (outside the compiler repo itself), run OpenCode inside your app folder so it doesn't also load this repo's `160 KB` compiler-internals `AGENTS.md`.
 
 ## Quick Start 2: Standalone `rift-coder` CLI
 
