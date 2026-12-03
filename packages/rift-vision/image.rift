@@ -1,0 +1,382 @@
+module image
+
+/// Grayscale floating-point image with pixels in [0.0, 1.0], row-major (`y * width + x`).
+type GrayImage = record {
+  width: I64
+  height: I64
+  pixels: List<F64>
+}
+
+/// Packed 8-bit RGB image (`rgb` has length `width * height * 3`, row-major).
+type RgbImage = record {
+  width: I64
+  height: I64
+  rgb: Bytes
+}
+
+function clamp01(v: F64) -> F64 {
+  return f64_min(1.0, f64_max(0.0, v))
+}
+
+function gray_zeros(width: I64, height: I64) -> GrayImage
+requires width > 0
+requires height > 0
+{
+  const total = width * height
+  var px: List<F64> = []
+  var i = 0
+  while i < total {
+    px = list_push<F64>(px, 0.0)
+    i = i + 1
+  }
+  return GrayImage { width: width, height: height, pixels: px }
+}
+
+function gray_get(img: GrayImage, x: I64, y: I64) -> F64 {
+  const cx = int_min(img.width - 1, int_max(0, x))
+  const cy = int_min(img.height - 1, int_max(0, y))
+  return img.pixels[cy * img.width + cx]
+}
+
+function gray_set(img: GrayImage, x: I64, y: I64, val: F64) -> GrayImage {
+  if x < 0 || x >= img.width || y < 0 || y >= img.height {
+    return img
+  }
+  const idx = y * img.width + x
+  return GrayImage { ..img, pixels: list_set<F64>(img.pixels, idx, val) }
+}
+
+/// Converts packed 8-bit RGB to perceptual luminance grayscale (ITU-R BT.709).
+function rgb_to_gray(img: RgbImage) -> GrayImage
+example list_length<F64>(rgb_to_gray(RgbImage { width: 2, height: 1, rgb: bytes_of_list([255, 255, 255, 0, 0, 0]) }).pixels) == 2
+{
+  const total = img.width * img.height
+  var px: List<F64> = []
+  var i = 0
+  while i < total {
+    const off = i * 3
+    const r = f64_of_int(int_of_u8(img.rgb[off])) / 255.0
+    const g = f64_of_int(int_of_u8(img.rgb[off + 1])) / 255.0
+    const b = f64_of_int(int_of_u8(img.rgb[off + 2])) / 255.0
+    px = list_push<F64>(px, 0.2126 * r + 0.7152 * g + 0.0722 * b)
+    i = i + 1
+  }
+  return GrayImage { width: img.width, height: img.height, pixels: px }
+}
+
+function gray_to_rgb(img: GrayImage) -> RgbImage {
+  const total = img.width * img.height
+  var out: List<U8> = []
+  var i = 0
+  while i < total {
+    const v = u8_wrap(int_of_f64(f64_round(clamp01(img.pixels[i]) * 255.0)))
+    out = list_push<U8>(out, v)
+    out = list_push<U8>(out, v)
+    out = list_push<U8>(out, v)
+    i = i + 1
+  }
+  return RgbImage { width: img.width, height: img.height, rgb: bytes_of_list(out) }
+}
+
+function rgb_set_pixel(img: RgbImage, x: I64, y: I64, r: I64, g: I64, b: I64) -> RgbImage {
+  if x < 0 || x >= img.width || y < 0 || y >= img.height {
+    return img
+  }
+  const off = (y * img.width + x) * 3
+  var buf = img.rgb
+  buf = bytes_set(buf, off, u8_wrap(r))
+  buf = bytes_set(buf, off + 1, u8_wrap(g))
+  buf = bytes_set(buf, off + 2, u8_wrap(b))
+  return RgbImage { ..img, rgb: buf }
+}
+
+/// Draws a crisp axis-aligned rectangle outline on `img`.
+function draw_rect(img: RgbImage, x0: I64, y0: I64, x1: I64, y1: I64, r: I64, g: I64, b: I64) -> RgbImage {
+  var out = img
+  var x = x0
+  while x <= x1 {
+    out = rgb_set_pixel(out, x, y0, r, g, b)
+    out = rgb_set_pixel(out, x, y1, r, g, b)
+    x = x + 1
+  }
+  var y = y0
+  while y <= y1 {
+    out = rgb_set_pixel(out, x0, y, r, g, b)
+    out = rgb_set_pixel(out, x1, y, r, g, b)
+    y = y + 1
+  }
+  return out
+}
+
+/// Draws a line segment from `(x0, y0)` to `(x1, y1)` using Bresenham's algorithm.
+function draw_line(img: RgbImage, x0: I64, y0: I64, x1: I64, y1: I64, r: I64, g: I64, b: I64) -> RgbImage {
+  var out = img
+  var x = x0
+  var y = y0
+  const dx = int_abs(x1 - x0)
+  const dy = -int_abs(y1 - y0)
+  const sx = if x0 < x1 { 1 } else { -1 }
+  const sy = if y0 < y1 { 1 } else { -1 }
+  var err = dx + dy
+  var steps = 0
+  const max_steps = dx + int_abs(dy) + 2
+  while steps < max_steps {
+    out = rgb_set_pixel(out, x, y, r, g, b)
+    if x == x1 && y == y1 {
+      return out
+    }
+    const e2 = 2 * err
+    if e2 >= dy {
+      err = err + dy
+      x = x + sx
+    }
+    if e2 <= dx {
+      err = err + dx
+      y = y + sy
+    }
+    steps = steps + 1
+  }
+  return out
+}
+
+/// Bilinear resize of a grayscale image to `(new_w, new_h)`.
+function resize_gray(img: GrayImage, new_w: I64, new_h: I64) -> GrayImage
+requires new_w > 0
+requires new_h > 0
+example resize_gray(gray_zeros(8, 8), 4, 4).width == 4
+{
+  var out: List<F64> = []
+  const sx = f64_of_int(img.width) / f64_of_int(new_w)
+  const sy = f64_of_int(img.height) / f64_of_int(new_h)
+  var y = 0
+  while y < new_h {
+    const fy = (f64_of_int(y) + 0.5) * sy - 0.5
+    const y0 = int_of_f64(f64_floor(fy))
+    const ty = fy - f64_of_int(y0)
+    var x = 0
+    while x < new_w {
+      const fx = (f64_of_int(x) + 0.5) * sx - 0.5
+      const x0 = int_of_f64(f64_floor(fx))
+      const tx = fx - f64_of_int(x0)
+      const v00 = gray_get(img, x0, y0)
+      const v10 = gray_get(img, x0 + 1, y0)
+      const v01 = gray_get(img, x0, y0 + 1)
+      const v11 = gray_get(img, x0 + 1, y0 + 1)
+      const top = v00 + (v10 - v00) * tx
+      const bot = v01 + (v11 - v01) * tx
+      out = list_push<F64>(out, top + (bot - top) * ty)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  return GrayImage { width: new_w, height: new_h, pixels: out }
+}
+
+/// Crops a `[x0, x0 + w) x [y0, y0 + h)` region from a grayscale image.
+function crop_gray(img: GrayImage, x0: I64, y0: I64, w: I64, h: I64) -> GrayImage
+requires w > 0
+requires h > 0
+{
+  var out: List<F64> = []
+  var y = 0
+  while y < h {
+    var x = 0
+    while x < w {
+      out = list_push<F64>(out, gray_get(img, x0 + x, y0 + y))
+      x = x + 1
+    }
+    y = y + 1
+  }
+  return GrayImage { width: w, height: h, pixels: out }
+}
+
+// --- Pure-Rift PNG (8-bit RGB) encoder + stored-PNG decoder ---
+
+function crc32_step(crc: I64, byte_val: I64) -> I64 {
+  var c = crc ^ byte_val
+  var bit = 0
+  while bit < 8 {
+    if (c & 1) != 0 {
+      c = ((c >> 1) & 2147483647) ^ 3988292384
+    } else {
+      c = (c >> 1) & 2147483647
+    }
+    bit = bit + 1
+  }
+  return c
+}
+
+function crc32(data: Bytes) -> U32
+example int_of_u32(crc32(bytes_of_text("123456789"))) == 3421780262
+{
+  var c = 4294967295
+  const n = bytes_length(data)
+  var i = 0
+  while i < n {
+    c = crc32_step(c, int_of_u8(data[i]))
+    i = i + 1
+  }
+  return u32_wrap(c ^ 4294967295)
+}
+
+function make_chunk(kind: Text, payload: Bytes) -> Bytes {
+  const kind_bytes = bytes_of_text(kind)
+  const crc_input = bytes_concat(kind_bytes, payload)
+  var out = bytes_empty()
+  out = bytes_push_u32_be(out, u32_wrap(bytes_length(payload)))
+  out = bytes_concat(out, crc_input)
+  out = bytes_push_u32_be(out, crc32(crc_input))
+  return out
+}
+
+/// Encodes an `RgbImage` as a standard 8-bit RGB PNG byte stream.
+function encode_png(img: RgbImage) -> Bytes
+requires img.width > 0
+requires img.height > 0
+{
+  const sig: List<U8> = [137, 80, 78, 71, 13, 10, 26, 10]
+  var out = bytes_of_list(sig)
+
+  var ihdr = bytes_empty()
+  ihdr = bytes_push_u32_be(ihdr, u32_wrap(img.width))
+  ihdr = bytes_push_u32_be(ihdr, u32_wrap(img.height))
+  ihdr = bytes_push(ihdr, u8_wrap(8))
+  ihdr = bytes_push(ihdr, u8_wrap(2))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  out = bytes_concat(out, make_chunk("IHDR", ihdr))
+
+  const row_bytes = img.width * 3
+  const scanline_len = row_bytes + 1
+  const max_block_rows = int_max(1, 65000 / scanline_len)
+  const z_hdr: List<U8> = [120, 1]
+  var zlib = bytes_of_list(z_hdr)
+  var s1 = 1
+  var s2 = 0
+  var row = 0
+  while row < img.height {
+    const end_row = int_min(img.height, row + max_block_rows)
+    const block_len = (end_row - row) * scanline_len
+    const nlen = 65535 - block_len
+    zlib = bytes_push(zlib, if end_row == img.height { u8_wrap(1) } else { u8_wrap(0) })
+    zlib = bytes_push_u16_le(zlib, block_len)
+    zlib = bytes_push_u16_le(zlib, nlen)
+
+    var r = row
+    while r < end_row {
+      zlib = bytes_push(zlib, u8_wrap(0))
+      s2 = (s2 + s1) % 65521
+      const base = r * row_bytes
+      const slice = bytes_slice(img.rgb, base, base + row_bytes)
+      zlib = bytes_concat(zlib, slice)
+      var k = 0
+      while k < row_bytes {
+        s1 = (s1 + int_of_u8(slice[k])) % 65521
+        s2 = (s2 + s1) % 65521
+        k = k + 1
+      }
+      r = r + 1
+    }
+    row = end_row
+  }
+
+  zlib = bytes_push_u32_be(zlib, u32_wrap((s2 << 16) | s1))
+  out = bytes_concat(out, make_chunk("IDAT", zlib))
+  out = bytes_concat(out, make_chunk("IEND", bytes_empty()))
+  return out
+}
+
+/// Decodes a stored-DEFLATE 8-bit RGB PNG (e.g. produced by `rift-3d` or `rift-vision`).
+function decode_stored_png(data: Bytes) -> Result<RgbImage, Text> {
+  const n = bytes_length(data)
+  if n < 33 {
+    return Err("PNG too short")
+  }
+  const sig: List<U8> = [137, 80, 78, 71, 13, 10, 26, 10]
+  if !bytes_starts_with(data, bytes_of_list(sig)) {
+    return Err("invalid PNG signature")
+  }
+  var pos = 8
+  var width = 0
+  var height = 0
+  var zlib = bytes_empty()
+
+  while pos + 12 <= n {
+    const chunk_len = int_of_u32(bytes_u32_be(data, pos))
+    const kind_b = bytes_slice(data, pos + 4, pos + 8)
+    const pay_start = pos + 8
+    const pay_end = pay_start + chunk_len
+    if pay_end + 4 > n {
+      return Err("truncated PNG chunk")
+    }
+    const kind = match text_of_bytes(kind_b) {
+      Some(k) => k
+      None => ""
+    }
+    if kind == "IHDR" {
+      if chunk_len < 13 {
+        return Err("invalid IHDR length")
+      }
+      width = int_of_u32(bytes_u32_be(data, pay_start))
+      height = int_of_u32(bytes_u32_be(data, pay_start + 4))
+      const depth = int_of_u8(data[pay_start + 8])
+      const ctype = int_of_u8(data[pay_start + 9])
+      if depth != 8 || ctype != 2 {
+        return Err("only 8-bit RGB PNG is supported")
+      }
+    } else if kind == "IDAT" {
+      zlib = bytes_concat(zlib, bytes_slice(data, pay_start, pay_end))
+    } else if kind == "IEND" {
+      break
+    }
+    pos = pay_end + 4
+  }
+
+  if width <= 0 || height <= 0 {
+    return Err("missing IHDR dimensions")
+  }
+  const zn = bytes_length(zlib)
+  if zn < 7 {
+    return Err("empty IDAT stream")
+  }
+
+  // Inflate stored DEFLATE blocks (BTYPE == 00) after 2-byte zlib header
+  var raw = bytes_empty()
+  var zp = 2
+  while zp < zn - 4 {
+    const hdr = int_of_u8(zlib[zp])
+    const bfinal = hdr & 1
+    const btype = (hdr >> 1) & 3
+    if btype != 0 {
+      return Err("compressed DEFLATE blocks are not supported by decode_stored_png")
+    }
+    if zp + 5 > zn {
+      return Err("truncated stored DEFLATE header")
+    }
+    const blen = bytes_u16_le(zlib, zp + 1)
+    if zp + 5 + blen > zn {
+      return Err("truncated stored DEFLATE payload")
+    }
+    raw = bytes_concat(raw, bytes_slice(zlib, zp + 5, zp + 5 + blen))
+    zp = zp + 5 + blen
+    if bfinal == 1 {
+      break
+    }
+  }
+
+  // Strip 1-byte filter prefix from each scanline (supports filter type 0 = None)
+  const row_bytes = width * 3
+  const scanline = row_bytes + 1
+  if bytes_length(raw) < height * scanline {
+    return Err("insufficient scanline bytes")
+  }
+  var rgb = bytes_empty()
+  var r = 0
+  while r < height {
+    const start = r * scanline
+    rgb = bytes_concat(rgb, bytes_slice(raw, start + 1, start + scanline))
+    r = r + 1
+  }
+  return Ok(RgbImage { width: width, height: height, rgb: rgb })
+}

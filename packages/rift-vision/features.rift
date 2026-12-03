@@ -1,0 +1,368 @@
+module features
+
+import image
+import filters
+
+/// A line detected in polar coordinates: `x * cos(theta) + y * sin(theta) = rho`.
+type HoughLine = record {
+  rho: F64
+  theta_deg: F64
+  votes: I64
+}
+
+/// A connected foreground region in a binary mask.
+type Blob = record {
+  x0: I64
+  y0: I64
+  x1: I64
+  y1: I64
+  area: I64
+  cx: F64
+  cy: F64
+}
+
+/// Standard Hough Transform line detector over a binary edge map (`pixel >= 0.5`).
+/// Scans `theta` in `[0, 180)` at 1-degree resolution with non-maximum suppression
+/// (`angle_sep` degrees, `rho_sep` pixels), returning up to `max_lines` strongest lines.
+function hough_lines(edges: image.GrayImage, min_votes: I64, max_lines: I64) -> List<HoughLine>
+requires min_votes > 0
+requires max_lines > 0
+{
+  const w = edges.width
+  const h = edges.height
+  const pi = 3.141592653589793
+  const max_rho = int_of_f64(f64_ceil(f64_sqrt(f64_of_int(w * w + h * h)))) + 1
+  const rho_bins = max_rho * 2 + 1
+  const num_theta = 180
+
+  var cos_t: List<F64> = []
+  var sin_t: List<F64> = []
+  var t = 0
+  while t < num_theta {
+    const rad = f64_of_int(t) * (pi / 180.0)
+    cos_t = list_push<F64>(cos_t, f64_cos(rad))
+    sin_t = list_push<F64>(sin_t, f64_sin(rad))
+    t = t + 1
+  }
+
+  // Collect edge pixel coordinates first so we only vote on active edge pixels.
+  var ex: List<I64> = []
+  var ey: List<I64> = []
+  var y = 0
+  while y < h {
+    var x = 0
+    while x < w {
+      if edges.pixels[y * w + x] >= 0.5 {
+        ex = list_push<I64>(ex, x)
+        ey = list_push<I64>(ey, y)
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  const num_edges = list_length<I64>(ex)
+  if num_edges == 0 {
+    return []
+  }
+
+  const acc_len = num_theta * rho_bins
+  var acc: List<I64> = []
+  var ai = 0
+  while ai < acc_len {
+    acc = list_push<I64>(acc, 0)
+    ai = ai + 1
+  }
+
+  var ei = 0
+  while ei < num_edges {
+    const fx = f64_of_int(ex[ei])
+    const fy = f64_of_int(ey[ei])
+    var ti = 0
+    while ti < num_theta {
+      const r = int_of_f64(f64_round(fx * cos_t[ti] + fy * sin_t[ti])) + max_rho
+      if r >= 0 && r < rho_bins {
+        const idx = ti * rho_bins + r
+        acc = list_set<I64>(acc, idx, acc[idx] + 1)
+      }
+      ti = ti + 1
+    }
+    ei = ei + 1
+  }
+
+  // Collect candidate peaks above min_votes (local max in 5x5 neighborhood)
+  var cands: List<HoughLine> = []
+  var ti2 = 0
+  while ti2 < num_theta {
+    var ri = 0
+    while ri < rho_bins {
+      const v = acc[ti2 * rho_bins + ri]
+      if v >= min_votes {
+        var is_peak = true
+        var dt = -2
+        while dt <= 2 && is_peak {
+          const nt = (ti2 + dt + num_theta) % num_theta
+          var dr = -2
+          while dr <= 2 && is_peak {
+            const nr = ri + dr
+            if nr >= 0 && nr < rho_bins {
+              const nv = acc[nt * rho_bins + nr]
+              if nv > v {
+                is_peak = false
+              }
+            }
+            dr = dr + 1
+          }
+          dt = dt + 1
+        }
+        if is_peak {
+          cands = list_push<HoughLine>(
+            cands,
+            HoughLine {
+              rho: f64_of_int(ri - max_rho),
+              theta_deg: f64_of_int(ti2),
+              votes: v,
+            },
+          )
+        }
+      }
+      ri = ri + 1
+    }
+    ti2 = ti2 + 1
+  }
+
+  // Greedy selection by highest votes with angular/rho separation
+  var selected: List<HoughLine> = []
+  const nc = list_length<HoughLine>(cands)
+  var used: List<I64> = []
+  var ui = 0
+  while ui < nc {
+    used = list_push<I64>(used, 0)
+    ui = ui + 1
+  }
+
+  while list_length<HoughLine>(selected) < max_lines {
+    var best_idx = -1
+    var best_votes = -1
+    var ci = 0
+    while ci < nc {
+      if used[ci] == 0 && cands[ci].votes > best_votes {
+        best_votes = cands[ci].votes
+        best_idx = ci
+      }
+      ci = ci + 1
+    }
+    if best_idx < 0 {
+      break
+    }
+    used = list_set<I64>(used, best_idx, 1)
+    const cand = cands[best_idx]
+    var too_close = false
+    var si = 0
+    const sn = list_length<HoughLine>(selected)
+    while si < sn && !too_close {
+      const prev = selected[si]
+      var dtheta = f64_abs(cand.theta_deg - prev.theta_deg)
+      if dtheta > 90.0 {
+        dtheta = 180.0 - dtheta
+      }
+      const drho = f64_abs(cand.rho - prev.rho)
+      if dtheta < 6.0 && drho < 10.0 {
+        too_close = true
+      }
+      si = si + 1
+    }
+    if !too_close {
+      selected = list_push<HoughLine>(selected, cand)
+    }
+  }
+  return selected
+}
+
+/// Estimates the dominant Manhattan orientation in `[0.0, 90.0)` degrees from image gradients.
+/// Uses gradient-magnitude-weighted circular statistics at 4x angle (`cos(4a), sin(4a)`),
+/// which naturally folds perpendicular edges (0, 90, 180, 270 deg) into one sharp peak.
+function dominant_manhattan_angle(img: image.GrayImage) -> F64 {
+  const g = filters.sobel_gradients(img)
+  const n = list_length<F64>(g.mag)
+  const pi = 3.141592653589793
+  var sum_cos = 0.0
+  var sum_sin = 0.0
+  var i = 0
+  while i < n {
+    const m = g.mag[i]
+    if m > 0.05 {
+      const a4 = g.angle[i] * 4.0
+      const w = m * m
+      sum_cos = sum_cos + w * f64_cos(a4)
+      sum_sin = sum_sin + w * f64_sin(a4)
+    }
+    i = i + 1
+  }
+  if f64_abs(sum_cos) < 0.000001 && f64_abs(sum_sin) < 0.000001 {
+    return 0.0
+  }
+  var deg = (f64_atan2(sum_sin, sum_cos) * 0.25) * (180.0 / pi)
+  while deg < 0.0 {
+    deg = deg + 90.0
+  }
+  while deg >= 90.0 {
+    deg = deg - 90.0
+  }
+  return deg
+}
+
+/// Renders a polar `HoughLine` across the bounds of `img`.
+function draw_hough_line(img: image.RgbImage, line: HoughLine, r: I64, g: I64, b: I64) -> image.RgbImage {
+  const pi = 3.141592653589793
+  const rad = line.theta_deg * (pi / 180.0)
+  const ca = f64_cos(rad)
+  const sa = f64_sin(rad)
+  const x0 = ca * line.rho
+  const y0 = sa * line.rho
+  const span = f64_of_int(img.width + img.height)
+  const px1 = int_of_f64(f64_round(x0 + span * (-sa)))
+  const py1 = int_of_f64(f64_round(y0 + span * ca))
+  const px2 = int_of_f64(f64_round(x0 - span * (-sa)))
+  const py2 = int_of_f64(f64_round(y0 - span * ca))
+  return image.draw_line(img, px1, py1, px2, py2, r, g, b)
+}
+
+/// 4-connected component labeling on a binary mask (`pixel >= 0.5`).
+/// Returns all blobs with pixel count `>= min_area`, sorted largest-first.
+function connected_components(mask: image.GrayImage, min_area: I64) -> List<Blob>
+requires min_area >= 1
+example list_length<Blob>(connected_components(image.gray_zeros(6, 6), 1)) == 0
+{
+  const w = mask.width
+  const h = mask.height
+  const total = w * h
+  var visited: List<I64> = []
+  var vi = 0
+  while vi < total {
+    visited = list_push<I64>(visited, 0)
+    vi = vi + 1
+  }
+
+  var blobs: List<Blob> = []
+  var y = 0
+  while y < h {
+    var x = 0
+    while x < w {
+      const start = y * w + x
+      if mask.pixels[start] >= 0.5 && visited[start] == 0 {
+        visited = list_set<I64>(visited, start, 1)
+        var qx: List<I64> = [x]
+        var qy: List<I64> = [y]
+        var head = 0
+        var min_x = x
+        var max_x = x
+        var min_y = y
+        var max_y = y
+        var sum_x = 0
+        var sum_y = 0
+        var area = 0
+
+        while head < list_length<I64>(qx) {
+          const cx = qx[head]
+          const cy = qy[head]
+          head = head + 1
+          area = area + 1
+          sum_x = sum_x + cx
+          sum_y = sum_y + cy
+          if cx < min_x {
+            min_x = cx
+          }
+          if cx > max_x {
+            max_x = cx
+          }
+          if cy < min_y {
+            min_y = cy
+          }
+          if cy > max_y {
+            max_y = cy
+          }
+
+          if cx > 0 {
+            const ni = cy * w + (cx - 1)
+            if mask.pixels[ni] >= 0.5 && visited[ni] == 0 {
+              visited = list_set<I64>(visited, ni, 1)
+              qx = list_push<I64>(qx, cx - 1)
+              qy = list_push<I64>(qy, cy)
+            }
+          }
+          if cx + 1 < w {
+            const ni = cy * w + (cx + 1)
+            if mask.pixels[ni] >= 0.5 && visited[ni] == 0 {
+              visited = list_set<I64>(visited, ni, 1)
+              qx = list_push<I64>(qx, cx + 1)
+              qy = list_push<I64>(qy, cy)
+            }
+          }
+          if cy > 0 {
+            const ni = (cy - 1) * w + cx
+            if mask.pixels[ni] >= 0.5 && visited[ni] == 0 {
+              visited = list_set<I64>(visited, ni, 1)
+              qx = list_push<I64>(qx, cx)
+              qy = list_push<I64>(qy, cy - 1)
+            }
+          }
+          if cy + 1 < h {
+            const ni = (cy + 1) * w + cx
+            if mask.pixels[ni] >= 0.5 && visited[ni] == 0 {
+              visited = list_set<I64>(visited, ni, 1)
+              qx = list_push<I64>(qx, cx)
+              qy = list_push<I64>(qy, cy + 1)
+            }
+          }
+        }
+
+        if area >= min_area {
+          blobs = list_push<Blob>(
+            blobs,
+            Blob {
+              x0: min_x,
+              y0: min_y,
+              x1: max_x,
+              y1: max_y,
+              area: area,
+              cx: f64_of_int(sum_x) / f64_of_int(area),
+              cy: f64_of_int(sum_y) / f64_of_int(area),
+            },
+          )
+        }
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+
+  // Sort blobs descending by area
+  var sorted: List<Blob> = []
+  const nb = list_length<Blob>(blobs)
+  var used: List<I64> = []
+  var ui = 0
+  while ui < nb {
+    used = list_push<I64>(used, 0)
+    ui = ui + 1
+  }
+  var k = 0
+  while k < nb {
+    var best_i = -1
+    var best_area = -1
+    var bi = 0
+    while bi < nb {
+      if used[bi] == 0 && blobs[bi].area > best_area {
+        best_area = blobs[bi].area
+        best_i = bi
+      }
+      bi = bi + 1
+    }
+    if best_i >= 0 {
+      used = list_set<I64>(used, best_i, 1)
+      sorted = list_push<Blob>(sorted, blobs[best_i])
+    }
+    k = k + 1
+  }
+  return sorted
+}
