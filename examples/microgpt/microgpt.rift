@@ -1,0 +1,1265 @@
+module microgpt
+
+// Karpathy's microgpt in pure Rift — zero dependencies.
+//
+// A complete character-level GPT trained from scratch with exact analytical
+// backpropagation, RMSNorm, multi-head causal self-attention with KV cache,
+// ReLU MLP, Adam with linear LR decay, and temperature-controlled sampling.
+//
+// Run (built-in 200-name dataset):
+//   rift run examples/microgpt/microgpt.rift
+//
+// Run on Karpathy's full names.txt (or any newline-separated text file):
+//   rift run examples/microgpt/microgpt.rift -- names.txt 1000
+//
+// Compile to a standalone C99 binary:
+//   rift build --aot-c examples/microgpt/microgpt.rift -o microgpt && ./microgpt
+
+// Hyperparameters (matching Karpathy's microgpt defaults)
+
+function n_embd() -> I64 { return 16 }
+
+function n_head() -> I64 { return 4 }
+
+function head_dim() -> I64 { return 4 }
+
+function mlp_dim() -> I64 { return 64 }
+
+function block_size() -> I64 { return 16 }
+
+function pi_val() -> F64 { return 3.141592653589793 }
+
+// Deterministic SplitMix64 PRNG so runs are reproducible and comparable across languages.
+
+type Rng = record {
+  state: U64
+}
+
+function rng_new(seed: I64) -> Rng {
+  return Rng { state: u64_bits(seed) }
+}
+
+type RngU64 = record {
+  rng: Rng
+  value: U64
+}
+
+function rng_next_u64(rng: Rng) -> RngU64 {
+  const s = u64_add_wrapping(rng.state, u64_bits(7046029254386353131))
+  var z = s
+  z = u64_mul_wrapping(z ^ (z >> 30), u64_bits(-4658895280553007687))
+  z = u64_mul_wrapping(z ^ (z >> 27), u64_bits(-7723592293110705685))
+  z = z ^ (z >> 31)
+  return RngU64 { rng: Rng { state: s }, value: z }
+}
+
+type RngF64 = record {
+  rng: Rng
+  value: F64
+}
+
+// Uniform F64 in (0, 1)
+
+function rng_uniform(rng: Rng) -> RngF64 {
+  const r = rng_next_u64(rng)
+  const top53 = int_bits(r.value >> 11)
+  const u = (f64_of_int(top53) + 0.5) / 9007199254740992.0
+  return RngF64 { rng: r.rng, value: u }
+}
+
+// Standard Gaussian via Box-Muller transform
+
+function rng_gauss(rng: Rng, std: F64) -> RngF64 {
+  const r1 = rng_uniform(rng)
+  const r2 = rng_uniform(r1.rng)
+  const z = f64_sqrt(-2.0 * f64_log(r1.value)) * f64_cos(2.0 * pi_val() * r2.value)
+  return RngF64 { rng: r2.rng, value: z * std }
+}
+
+type RngInt = record {
+  rng: Rng
+  value: I64
+}
+
+function rng_below(rng: Rng, limit: I64) -> RngInt
+requires limit > 0
+{
+  const r = rng_next_u64(rng)
+  const positive = int_bits(r.value >> 1)
+  return RngInt { rng: r.rng, value: positive % limit }
+}
+
+// Flat parameter layout inside a single List<F64> for cache locality and fast Adam updates.
+//   wte     : [vocab * n_embd]
+//   wpe     : [block_size * n_embd]
+//   wq      : [n_embd * n_embd]
+//   wk      : [n_embd * n_embd]
+//   wv      : [n_embd * n_embd]
+//   wo      : [n_embd * n_embd]
+//   fc1     : [mlp_dim * n_embd]
+//   fc2     : [n_embd * mlp_dim]
+//   lm_head : [vocab * n_embd]
+
+type Layout = record {
+  vocab: I64
+  wte: I64
+  wpe: I64
+  wq: I64
+  wk: I64
+  wv: I64
+  wo: I64
+  fc1: I64
+  fc2: I64
+  lm_head: I64
+  total: I64
+}
+
+function make_layout(vocab: I64) -> Layout {
+  const d_embd = n_embd()
+  const d_mlp = mlp_dim()
+  const blk = block_size()
+  const wte = 0
+  const wpe = wte + vocab * d_embd
+  const wq = wpe + blk * d_embd
+  const wk = wq + d_embd * d_embd
+  const wv = wk + d_embd * d_embd
+  const wo = wv + d_embd * d_embd
+  const fc1 = wo + d_embd * d_embd
+  const fc2 = fc1 + d_mlp * d_embd
+  const lm_head = fc2 + d_embd * d_mlp
+  const total = lm_head + vocab * d_embd
+  return Layout {
+    vocab: vocab
+    wte: wte
+    wpe: wpe
+    wq: wq
+    wk: wk
+    wv: wv
+    wo: wo
+    fc1: fc1
+    fc2: fc2
+    lm_head: lm_head
+    total: total
+  }
+}
+
+function zeros(n: I64) -> List<F64> {
+  var out: List<F64> = []
+  var i = 0
+  while i < n {
+    out = list_push<F64>(out, 0.0)
+    i = i + 1
+  }
+  return out
+}
+
+// Reusable activation and gradient scratch buffers (allocated once, mutated in place via COW).
+
+type Scratch = record {
+  x0: List<F64>
+  x0_inv: List<F64>
+  x1: List<F64>
+  x1_inv: List<F64>
+  xn1: List<F64>
+  q_all: List<F64>
+  k_all: List<F64>
+  v_all: List<F64>
+  att_w: List<F64>
+  att_out: List<F64>
+  x2: List<F64>
+  x2_inv: List<F64>
+  xn2: List<F64>
+  h_pre: List<F64>
+  h_act: List<F64>
+  x3: List<F64>
+  probs_all: List<F64>
+  dk_all: List<F64>
+  dv_all: List<F64>
+  dx1_all: List<F64>
+  dx3_buf: List<F64>
+  dx2_buf: List<F64>
+  dxn2_buf: List<F64>
+  dh_buf: List<F64>
+  datt_buf: List<F64>
+  dq_buf: List<F64>
+  dscore_buf: List<F64>
+  dxn1_buf: List<F64>
+}
+
+function make_scratch(vocab: I64) -> Scratch {
+  const d_embd = n_embd()
+  const n_h = n_head()
+  const d_mlp = mlp_dim()
+  const blk = block_size()
+  return Scratch {
+    x0: zeros(blk * d_embd)
+    x0_inv: zeros(blk)
+    x1: zeros(blk * d_embd)
+    x1_inv: zeros(blk)
+    xn1: zeros(blk * d_embd)
+    q_all: zeros(blk * d_embd)
+    k_all: zeros(blk * d_embd)
+    v_all: zeros(blk * d_embd)
+    att_w: zeros(blk * n_h * blk)
+    att_out: zeros(blk * d_embd)
+    x2: zeros(blk * d_embd)
+    x2_inv: zeros(blk)
+    xn2: zeros(blk * d_embd)
+    h_pre: zeros(blk * d_mlp)
+    h_act: zeros(blk * d_mlp)
+    x3: zeros(blk * d_embd)
+    probs_all: zeros(blk * vocab)
+    dk_all: zeros(blk * d_embd)
+    dv_all: zeros(blk * d_embd)
+    dx1_all: zeros(blk * d_embd)
+    dx3_buf: zeros(d_embd)
+    dx2_buf: zeros(d_embd)
+    dxn2_buf: zeros(d_embd)
+    dh_buf: zeros(d_mlp)
+    datt_buf: zeros(d_embd)
+    dq_buf: zeros(d_embd)
+    dscore_buf: zeros(blk)
+    dxn1_buf: zeros(d_embd)
+  }
+}
+
+type Model = record {
+  layout: Layout
+  params: List<F64>
+  grads: List<F64>
+  m: List<F64>
+  v: List<F64>
+}
+
+type InitResult = record {
+  model: Model
+  rng: Rng
+}
+
+function init_model(vocab: I64, rng: Rng) -> InitResult {
+  const lay = make_layout(vocab)
+  var params: List<F64> = []
+  var cur = rng
+  var i = 0
+  while i < lay.total {
+    const g = rng_gauss(cur, 0.08)
+    cur = g.rng
+    params = list_push<F64>(params, g.value)
+    i = i + 1
+  }
+  return InitResult {
+    model: Model {
+      layout: lay
+      params: params
+      grads: zeros(lay.total)
+      m: zeros(lay.total)
+      v: zeros(lay.total)
+    }
+    rng: cur
+  }
+}
+
+type StepResult = record {
+  loss: F64
+  grads: List<F64>
+  scratch: Scratch
+}
+
+// Forward pass + analytical backpropagation for one token sequence `tokens`.
+// Reuses `grads` (assumed zeroed) and `scratch` in place with zero per-step heap allocations.
+
+function forward_and_backward(
+  lay: Layout,
+  params: List<F64>,
+  grads_in: List<F64>,
+  sc: Scratch,
+  tokens: List<I64>
+) -> StepResult {
+  const d_embd = n_embd()
+  const n_h = n_head()
+  const d_head = head_dim()
+  const d_mlp = mlp_dim()
+  const blk = block_size()
+  const raw_len = list_length<I64>(tokens) - 1
+  const n = int_min(blk, raw_len)
+  if n <= 0 {
+    return StepResult { loss: 0.0, grads: grads_in, scratch: sc }
+  }
+  const vocab = lay.vocab
+
+  var x0 = sc.x0
+  var x0_inv = sc.x0_inv
+  var x1 = sc.x1
+  var x1_inv = sc.x1_inv
+  var xn1 = sc.xn1
+  var q_all = sc.q_all
+  var k_all = sc.k_all
+  var v_all = sc.v_all
+  var att_w = sc.att_w
+  var att_out = sc.att_out
+  var x2 = sc.x2
+  var x2_inv = sc.x2_inv
+  var xn2 = sc.xn2
+  var h_pre = sc.h_pre
+  var h_act = sc.h_act
+  var x3 = sc.x3
+  var probs_all = sc.probs_all
+  var dk_all = sc.dk_all
+  var dv_all = sc.dv_all
+  var dx1_all = sc.dx1_all
+  var dx3 = sc.dx3_buf
+  var dx2_buf = sc.dx2_buf
+  var dxn2_buf = sc.dxn2_buf
+  var dh_buf = sc.dh_buf
+  var datt_buf = sc.datt_buf
+  var dq_buf = sc.dq_buf
+  var dscore_buf = sc.dscore_buf
+  var dxn1_buf = sc.dxn1_buf
+  var grads = grads_in
+
+  const scale = 1.0 / f64_sqrt(f64_of_int(d_head))
+  const inv_embd = 1.0 / f64_of_int(d_embd)
+  var total_loss = 0.0
+
+  // ---- Forward pass ----
+  var t = 0
+  while t < n {
+    const tok = tokens[t]
+    const target = tokens[t + 1]
+    const base_e = t * d_embd
+
+    // 1. Token + position embedding
+    var sum_sq0 = 0.0
+    var d = 0
+    while d < d_embd {
+      const val = params[lay.wte + tok * d_embd + d] + params[lay.wpe + t * d_embd + d]
+      x0 = list_set<F64>(x0, base_e + d, val)
+      sum_sq0 = sum_sq0 + val * val
+      d = d + 1
+    }
+
+    // 2. RMSNorm 0 (after embedding, matching Karpathy microgpt)
+    const inv0 = 1.0 / f64_sqrt(sum_sq0 * inv_embd + 0.00001)
+    x0_inv = list_set<F64>(x0_inv, t, inv0)
+    var sum_sq1 = 0.0
+    d = 0
+    while d < d_embd {
+      const v1 = x0[base_e + d] * inv0
+      x1 = list_set<F64>(x1, base_e + d, v1)
+      sum_sq1 = sum_sq1 + v1 * v1
+      d = d + 1
+    }
+
+    // 3. RMSNorm 1 (pre-attention)
+    const inv1 = 1.0 / f64_sqrt(sum_sq1 * inv_embd + 0.00001)
+    x1_inv = list_set<F64>(x1_inv, t, inv1)
+    d = 0
+    while d < d_embd {
+      xn1 = list_set<F64>(xn1, base_e + d, x1[base_e + d] * inv1)
+      d = d + 1
+    }
+
+    // 4. Q, K, V projections
+    var o = 0
+    while o < d_embd {
+      var sq = 0.0
+      var sk = 0.0
+      var sv = 0.0
+      const row = o * d_embd
+      var j = 0
+      while j < d_embd {
+        const xv = xn1[base_e + j]
+        sq = sq + params[lay.wq + row + j] * xv
+        sk = sk + params[lay.wk + row + j] * xv
+        sv = sv + params[lay.wv + row + j] * xv
+        j = j + 1
+      }
+      q_all = list_set<F64>(q_all, base_e + o, sq)
+      k_all = list_set<F64>(k_all, base_e + o, sk)
+      v_all = list_set<F64>(v_all, base_e + o, sv)
+      o = o + 1
+    }
+
+    // 5. Multi-head causal self-attention over positions 0..=t
+    var h = 0
+    while h < n_h {
+      const h_off = h * d_head
+      const aw_base = (t * n_h + h) * blk
+      const q_base = base_e + h_off
+
+      var max_score = -1000000000000000000.0
+      var s = 0
+      while s <= t {
+        const k_base = s * d_embd + h_off
+        var dot = 0.0
+        var k = 0
+        while k < d_head {
+          dot = dot + q_all[q_base + k] * k_all[k_base + k]
+          k = k + 1
+        }
+        const sc_val = dot * scale
+        att_w = list_set<F64>(att_w, aw_base + s, sc_val)
+        if sc_val > max_score {
+          max_score = sc_val
+        }
+        s = s + 1
+      }
+
+      var exp_sum = 0.0
+      s = 0
+      while s <= t {
+        const e = f64_exp(att_w[aw_base + s] - max_score)
+        att_w = list_set<F64>(att_w, aw_base + s, e)
+        exp_sum = exp_sum + e
+        s = s + 1
+      }
+      const inv_exp = 1.0 / exp_sum
+      s = 0
+      while s <= t {
+        att_w = list_set<F64>(att_w, aw_base + s, att_w[aw_base + s] * inv_exp)
+        s = s + 1
+      }
+
+      var k = 0
+      while k < d_head {
+        var acc = 0.0
+        s = 0
+        while s <= t {
+          acc = acc + att_w[aw_base + s] * v_all[s * d_embd + h_off + k]
+          s = s + 1
+        }
+        att_out = list_set<F64>(att_out, base_e + h_off + k, acc)
+        k = k + 1
+      }
+
+      h = h + 1
+    }
+
+    // 6. Output projection + residual -> x2, plus RMSNorm 2
+    var sum_sq2 = 0.0
+    o = 0
+    while o < d_embd {
+      var acc = x1[base_e + o]
+      const row = o * d_embd
+      var j = 0
+      while j < d_embd {
+        acc = acc + params[lay.wo + row + j] * att_out[base_e + j]
+        j = j + 1
+      }
+      x2 = list_set<F64>(x2, base_e + o, acc)
+      sum_sq2 = sum_sq2 + acc * acc
+      o = o + 1
+    }
+
+    const inv2 = 1.0 / f64_sqrt(sum_sq2 * inv_embd + 0.00001)
+    x2_inv = list_set<F64>(x2_inv, t, inv2)
+    d = 0
+    while d < d_embd {
+      xn2 = list_set<F64>(xn2, base_e + d, x2[base_e + d] * inv2)
+      d = d + 1
+    }
+
+    // 7. MLP: fc1 -> ReLU -> fc2 + residual
+    const base_m = t * d_mlp
+    var m = 0
+    while m < d_mlp {
+      var acc = 0.0
+      const row = m * d_embd
+      var j = 0
+      while j < d_embd {
+        acc = acc + params[lay.fc1 + row + j] * xn2[base_e + j]
+        j = j + 1
+      }
+      h_pre = list_set<F64>(h_pre, base_m + m, acc)
+      h_act = list_set<F64>(h_act, base_m + m, if acc > 0.0 { acc } else { 0.0 })
+      m = m + 1
+    }
+
+    o = 0
+    while o < d_embd {
+      var acc = x2[base_e + o]
+      const row = o * d_mlp
+      m = 0
+      while m < d_mlp {
+        acc = acc + params[lay.fc2 + row + m] * h_act[base_m + m]
+        m = m + 1
+      }
+      x3 = list_set<F64>(x3, base_e + o, acc)
+      o = o + 1
+    }
+
+    // 8. LM head logits -> softmax -> cross-entropy loss
+    const p_base = t * vocab
+    var max_logit = -1000000000000000000.0
+    var c = 0
+    while c < vocab {
+      var acc = 0.0
+      const row = c * d_embd
+      d = 0
+      while d < d_embd {
+        acc = acc + params[lay.lm_head + row + d] * x3[base_e + d]
+        d = d + 1
+      }
+      probs_all = list_set<F64>(probs_all, p_base + c, acc)
+      if acc > max_logit {
+        max_logit = acc
+      }
+      c = c + 1
+    }
+
+    var sum_p = 0.0
+    c = 0
+    while c < vocab {
+      const e = f64_exp(probs_all[p_base + c] - max_logit)
+      probs_all = list_set<F64>(probs_all, p_base + c, e)
+      sum_p = sum_p + e
+      c = c + 1
+    }
+    const inv_p = 1.0 / sum_p
+    c = 0
+    while c < vocab {
+      probs_all = list_set<F64>(probs_all, p_base + c, probs_all[p_base + c] * inv_p)
+      c = c + 1
+    }
+
+    total_loss = total_loss - f64_log(probs_all[p_base + target])
+    t = t + 1
+  }
+
+  const mean_loss = total_loss / f64_of_int(n)
+
+  // Clear time-accumulated backward buffers for positions 0..n
+  var z = 0
+  const n_e = n * d_embd
+  while z < n_e {
+    dk_all = list_set<F64>(dk_all, z, 0.0)
+    dv_all = list_set<F64>(dv_all, z, 0.0)
+    dx1_all = list_set<F64>(dx1_all, z, 0.0)
+    z = z + 1
+  }
+
+  // ---- Backward pass ----
+  const inv_n = 1.0 / f64_of_int(n)
+  t = n - 1
+  while t >= 0 {
+    const target = tokens[t + 1]
+    const base_e = t * d_embd
+    const base_m = t * d_mlp
+    const p_base = t * vocab
+
+    // 8b. Softmax + cross-entropy + lm_head
+    var d = 0
+    while d < d_embd {
+      dx3 = list_set<F64>(dx3, d, 0.0)
+      d = d + 1
+    }
+    var c = 0
+    while c < vocab {
+      const p = probs_all[p_base + c]
+      const dl = (if c == target { p - 1.0 } else { p }) * inv_n
+      const row = c * d_embd
+      d = 0
+      while d < d_embd {
+        const idx = lay.lm_head + row + d
+        grads = list_set<F64>(grads, idx, grads[idx] + dl * x3[base_e + d])
+        dx3 = list_set<F64>(dx3, d, dx3[d] + dl * params[idx])
+        d = d + 1
+      }
+      c = c + 1
+    }
+
+    // 7b. MLP residual + fc2 + ReLU + fc1
+    d = 0
+    while d < d_embd {
+      dx2_buf = list_set<F64>(dx2_buf, d, dx3[d])
+      dxn2_buf = list_set<F64>(dxn2_buf, d, 0.0)
+      d = d + 1
+    }
+
+    var m = 0
+    while m < d_mlp {
+      var dh = 0.0
+      var o = 0
+      while o < d_embd {
+        const idx = lay.fc2 + o * d_mlp + m
+        const g_out = dx3[o]
+        grads = list_set<F64>(grads, idx, grads[idx] + g_out * h_act[base_m + m])
+        dh = dh + g_out * params[idx]
+        o = o + 1
+      }
+      dh_buf = list_set<F64>(dh_buf, m, if h_pre[base_m + m] > 0.0 { dh } else { 0.0 })
+      m = m + 1
+    }
+
+    m = 0
+    while m < d_mlp {
+      const dpre = dh_buf[m]
+      if dpre != 0.0 {
+        const row = m * d_embd
+        d = 0
+        while d < d_embd {
+          const idx = lay.fc1 + row + d
+          grads = list_set<F64>(grads, idx, grads[idx] + dpre * xn2[base_e + d])
+          dxn2_buf = list_set<F64>(dxn2_buf, d, dxn2_buf[d] + dpre * params[idx])
+          d = d + 1
+        }
+      }
+      m = m + 1
+    }
+
+    // RMSNorm 2 backward
+    const inv2 = x2_inv[t]
+    var dot2 = 0.0
+    d = 0
+    while d < d_embd {
+      dot2 = dot2 + dxn2_buf[d] * xn2[base_e + d]
+      d = d + 1
+    }
+    const coeff2 = dot2 * inv_embd
+    d = 0
+    while d < d_embd {
+      const v2 = dx2_buf[d] + inv2 * (dxn2_buf[d] - xn2[base_e + d] * coeff2)
+      dx2_buf = list_set<F64>(dx2_buf, d, v2)
+      dx1_all = list_set<F64>(dx1_all, base_e + d, dx1_all[base_e + d] + v2)
+      datt_buf = list_set<F64>(datt_buf, d, 0.0)
+      dq_buf = list_set<F64>(dq_buf, d, 0.0)
+      d = d + 1
+    }
+
+    // 6b. Output projection wo backward
+    var o = 0
+    while o < d_embd {
+      const g_out = dx2_buf[o]
+      const row = o * d_embd
+      var j = 0
+      while j < d_embd {
+        const idx = lay.wo + row + j
+        grads = list_set<F64>(grads, idx, grads[idx] + g_out * att_out[base_e + j])
+        datt_buf = list_set<F64>(datt_buf, j, datt_buf[j] + g_out * params[idx])
+        j = j + 1
+      }
+      o = o + 1
+    }
+
+    // 5b. Multi-head causal attention backward
+    var h = 0
+    while h < n_h {
+      const h_off = h * d_head
+      const aw_base = (t * n_h + h) * blk
+      const q_base = base_e + h_off
+
+      var sum_wd = 0.0
+      var s = 0
+      while s <= t {
+        const w = att_w[aw_base + s]
+        const v_base = s * d_embd + h_off
+        var dw = 0.0
+        var k = 0
+        while k < d_head {
+          const da = datt_buf[h_off + k]
+          dw = dw + da * v_all[v_base + k]
+          dv_all = list_set<F64>(dv_all, v_base + k, dv_all[v_base + k] + w * da)
+          k = k + 1
+        }
+        dscore_buf = list_set<F64>(dscore_buf, s, dw)
+        sum_wd = sum_wd + w * dw
+        s = s + 1
+      }
+
+      s = 0
+      while s <= t {
+        const w = att_w[aw_base + s]
+        const dsc = w * (dscore_buf[s] - sum_wd) * scale
+        const k_base = s * d_embd + h_off
+        var k = 0
+        while k < d_head {
+          dq_buf = list_set<F64>(dq_buf, h_off + k, dq_buf[h_off + k] + dsc * k_all[k_base + k])
+          dk_all = list_set<F64>(dk_all, k_base + k, dk_all[k_base + k] + dsc * q_all[q_base + k])
+          k = k + 1
+        }
+        s = s + 1
+      }
+
+      h = h + 1
+    }
+
+    // 4b. Q, K, V projections backward
+    d = 0
+    while d < d_embd {
+      dxn1_buf = list_set<F64>(dxn1_buf, d, 0.0)
+      d = d + 1
+    }
+    o = 0
+    while o < d_embd {
+      const dq = dq_buf[o]
+      const dk = dk_all[base_e + o]
+      const dv = dv_all[base_e + o]
+      const row = o * d_embd
+      var j = 0
+      while j < d_embd {
+        const xv = xn1[base_e + j]
+        const iq = lay.wq + row + j
+        const ik = lay.wk + row + j
+        const iv = lay.wv + row + j
+        grads = list_set<F64>(grads, iq, grads[iq] + dq * xv)
+        grads = list_set<F64>(grads, ik, grads[ik] + dk * xv)
+        grads = list_set<F64>(grads, iv, grads[iv] + dv * xv)
+        dxn1_buf = list_set<F64>(
+          dxn1_buf,
+          j,
+          dxn1_buf[j] + dq * params[iq] + dk * params[ik] + dv * params[iv]
+        )
+        j = j + 1
+      }
+      o = o + 1
+    }
+
+    // 3b. RMSNorm 1 backward
+    const inv1 = x1_inv[t]
+    var dot1 = 0.0
+    d = 0
+    while d < d_embd {
+      dot1 = dot1 + dxn1_buf[d] * xn1[base_e + d]
+      d = d + 1
+    }
+    const coeff1 = dot1 * inv_embd
+    d = 0
+    while d < d_embd {
+      dx1_all = list_set<F64>(
+        dx1_all,
+        base_e + d,
+        dx1_all[base_e + d] + inv1 * (dxn1_buf[d] - xn1[base_e + d] * coeff1)
+      )
+      d = d + 1
+    }
+
+    // 2b. RMSNorm 0 backward -> wte[tok] and wpe[t]
+    const inv0 = x0_inv[t]
+    var dot0 = 0.0
+    d = 0
+    while d < d_embd {
+      dot0 = dot0 + dx1_all[base_e + d] * x1[base_e + d]
+      d = d + 1
+    }
+    const coeff0 = dot0 * inv_embd
+    const tok = tokens[t]
+    d = 0
+    while d < d_embd {
+      const dx0 = inv0 * (dx1_all[base_e + d] - x1[base_e + d] * coeff0)
+      const iwte = lay.wte + tok * d_embd + d
+      const iwpe = lay.wpe + t * d_embd + d
+      grads = list_set<F64>(grads, iwte, grads[iwte] + dx0)
+      grads = list_set<F64>(grads, iwpe, grads[iwpe] + dx0)
+      d = d + 1
+    }
+
+    t = t - 1
+  }
+
+  return StepResult {
+    loss: mean_loss
+    grads: grads
+    scratch: Scratch {
+      x0: x0
+      x0_inv: x0_inv
+      x1: x1
+      x1_inv: x1_inv
+      xn1: xn1
+      q_all: q_all
+      k_all: k_all
+      v_all: v_all
+      att_w: att_w
+      att_out: att_out
+      x2: x2
+      x2_inv: x2_inv
+      xn2: xn2
+      h_pre: h_pre
+      h_act: h_act
+      x3: x3
+      probs_all: probs_all
+      dk_all: dk_all
+      dv_all: dv_all
+      dx1_all: dx1_all
+      dx3_buf: dx3
+      dx2_buf: dx2_buf
+      dxn2_buf: dxn2_buf
+      dh_buf: dh_buf
+      datt_buf: datt_buf
+      dq_buf: dq_buf
+      dscore_buf: dscore_buf
+      dxn1_buf: dxn1_buf
+    }
+  }
+}
+
+// Autoregressive generation with temperature sampling and incremental KV cache
+
+type SampleResult = record {
+  text: Text
+  rng: Rng
+}
+
+function sample_name(
+  model: Model,
+  uchars: List<Text>,
+  bos: I64,
+  temperature: F64,
+  rng: Rng
+) -> SampleResult {
+  const d_embd = n_embd()
+  const n_h = n_head()
+  const d_head = head_dim()
+  const d_mlp = mlp_dim()
+  const blk = block_size()
+  const lay = model.layout
+  const params = model.params
+  const vocab = lay.vocab
+  const scale = 1.0 / f64_sqrt(f64_of_int(d_head))
+  const inv_embd = 1.0 / f64_of_int(d_embd)
+
+  var k_cache = zeros(blk * d_embd)
+  var v_cache = zeros(blk * d_embd)
+  var x0 = zeros(d_embd)
+  var x1 = zeros(d_embd)
+  var xn1 = zeros(d_embd)
+  var q = zeros(d_embd)
+  var att_scores = zeros(blk)
+  var att_out = zeros(d_embd)
+  var x2 = zeros(d_embd)
+  var xn2 = zeros(d_embd)
+  var h_act = zeros(d_mlp)
+  var x3 = zeros(d_embd)
+  var probs = zeros(vocab)
+
+  var tok = bos
+  var cur = rng
+  var out = ""
+  var pos = 0
+  while pos < blk {
+    var sum_sq0 = 0.0
+    var d = 0
+    while d < d_embd {
+      const val = params[lay.wte + tok * d_embd + d] + params[lay.wpe + pos * d_embd + d]
+      x0 = list_set<F64>(x0, d, val)
+      sum_sq0 = sum_sq0 + val * val
+      d = d + 1
+    }
+    const inv0 = 1.0 / f64_sqrt(sum_sq0 * inv_embd + 0.00001)
+    var sum_sq1 = 0.0
+    d = 0
+    while d < d_embd {
+      const v1 = x0[d] * inv0
+      x1 = list_set<F64>(x1, d, v1)
+      sum_sq1 = sum_sq1 + v1 * v1
+      d = d + 1
+    }
+    const inv1 = 1.0 / f64_sqrt(sum_sq1 * inv_embd + 0.00001)
+    d = 0
+    while d < d_embd {
+      xn1 = list_set<F64>(xn1, d, x1[d] * inv1)
+      d = d + 1
+    }
+
+    var o = 0
+    while o < d_embd {
+      var sq = 0.0
+      var sk = 0.0
+      var sv = 0.0
+      const row = o * d_embd
+      var j = 0
+      while j < d_embd {
+        const xv = xn1[j]
+        sq = sq + params[lay.wq + row + j] * xv
+        sk = sk + params[lay.wk + row + j] * xv
+        sv = sv + params[lay.wv + row + j] * xv
+        j = j + 1
+      }
+      q = list_set<F64>(q, o, sq)
+      k_cache = list_set<F64>(k_cache, pos * d_embd + o, sk)
+      v_cache = list_set<F64>(v_cache, pos * d_embd + o, sv)
+      o = o + 1
+    }
+
+    var h = 0
+    while h < n_h {
+      const h_off = h * d_head
+      var max_sc = -1000000000000000000.0
+      var s = 0
+      while s <= pos {
+        var dot = 0.0
+        var k = 0
+        while k < d_head {
+          dot = dot + q[h_off + k] * k_cache[s * d_embd + h_off + k]
+          k = k + 1
+        }
+        const sc_val = dot * scale
+        att_scores = list_set<F64>(att_scores, s, sc_val)
+        if sc_val > max_sc {
+          max_sc = sc_val
+        }
+        s = s + 1
+      }
+      var exp_sum = 0.0
+      s = 0
+      while s <= pos {
+        const e = f64_exp(att_scores[s] - max_sc)
+        att_scores = list_set<F64>(att_scores, s, e)
+        exp_sum = exp_sum + e
+        s = s + 1
+      }
+      const inv_exp = 1.0 / exp_sum
+      var k = 0
+      while k < d_head {
+        var acc = 0.0
+        s = 0
+        while s <= pos {
+          acc = acc + att_scores[s] * inv_exp * v_cache[s * d_embd + h_off + k]
+          s = s + 1
+        }
+        att_out = list_set<F64>(att_out, h_off + k, acc)
+        k = k + 1
+      }
+      h = h + 1
+    }
+
+    var sum_sq2 = 0.0
+    o = 0
+    while o < d_embd {
+      var acc = x1[o]
+      const row = o * d_embd
+      var j = 0
+      while j < d_embd {
+        acc = acc + params[lay.wo + row + j] * att_out[j]
+        j = j + 1
+      }
+      x2 = list_set<F64>(x2, o, acc)
+      sum_sq2 = sum_sq2 + acc * acc
+      o = o + 1
+    }
+    const inv2 = 1.0 / f64_sqrt(sum_sq2 * inv_embd + 0.00001)
+    d = 0
+    while d < d_embd {
+      xn2 = list_set<F64>(xn2, d, x2[d] * inv2)
+      d = d + 1
+    }
+
+    var m = 0
+    while m < d_mlp {
+      var acc = 0.0
+      const row = m * d_embd
+      var j = 0
+      while j < d_embd {
+        acc = acc + params[lay.fc1 + row + j] * xn2[j]
+        j = j + 1
+      }
+      h_act = list_set<F64>(h_act, m, if acc > 0.0 { acc } else { 0.0 })
+      m = m + 1
+    }
+    o = 0
+    while o < d_embd {
+      var acc = x2[o]
+      const row = o * d_mlp
+      m = 0
+      while m < d_mlp {
+        acc = acc + params[lay.fc2 + row + m] * h_act[m]
+        m = m + 1
+      }
+      x3 = list_set<F64>(x3, o, acc)
+      o = o + 1
+    }
+
+    var max_l = -1000000000000000000.0
+    var c = 0
+    while c < vocab {
+      var acc = 0.0
+      const row = c * d_embd
+      d = 0
+      while d < d_embd {
+        acc = acc + params[lay.lm_head + row + d] * x3[d]
+        d = d + 1
+      }
+      const scaled = acc / temperature
+      probs = list_set<F64>(probs, c, scaled)
+      if scaled > max_l {
+        max_l = scaled
+      }
+      c = c + 1
+    }
+    var sum_p = 0.0
+    c = 0
+    while c < vocab {
+      const e = f64_exp(probs[c] - max_l)
+      probs = list_set<F64>(probs, c, e)
+      sum_p = sum_p + e
+      c = c + 1
+    }
+
+    const u = rng_uniform(cur)
+    cur = u.rng
+    const threshold = u.value * sum_p
+    var cdf = 0.0
+    var next_tok = vocab - 1
+    c = 0
+    while c < vocab {
+      cdf = cdf + probs[c]
+      if cdf >= threshold {
+        next_tok = c
+        break
+      }
+      c = c + 1
+    }
+    if next_tok == bos {
+      break
+    }
+    out = out + uchars[next_tok]
+    tok = next_tok
+    pos = pos + 1
+  }
+  return SampleResult { text: out, rng: cur }
+}
+
+// Inline unit test checked by `rift check`: verifies analytical backpropagation
+// matches central finite differences across embeddings, attention, MLP, and LM head.
+
+function gradient_check_passes() -> Bool
+example gradient_check_passes()
+{
+  const d_embd = n_embd()
+  const d_mlp = mlp_dim()
+  const init = init_model(6, rng_new(42))
+  const lay = init.model.layout
+  const params = init.model.params
+  const tokens = [5, 0, 2, 5]
+  var sc = make_scratch(6)
+  const sg = forward_and_backward(lay, params, zeros(lay.total), sc, tokens)
+  sc = sg.scratch
+  const analytic = sg.grads
+  const eps = 0.00001
+  const probes = [
+    lay.wte + 2 * d_embd + 3,
+    lay.wq + 7 * d_embd + 2,
+    lay.wk + 3 * d_embd + 9,
+    lay.wo + 6 * d_embd + 1,
+    lay.fc1 + 19 * d_embd + 8,
+    lay.fc2 + 5 * d_mlp + 17,
+    lay.lm_head + 4 * d_embd + 10
+  ]
+  var max_err = 0.0
+  var scratch_g = zeros(lay.total)
+  for idx in probes {
+    const p_plus = list_set<F64>(params, idx, params[idx] + eps)
+    const r1 = forward_and_backward(lay, p_plus, scratch_g, sc, tokens)
+    sc = r1.scratch
+    scratch_g = r1.grads
+    const p_minus = list_set<F64>(params, idx, params[idx] - eps)
+    const r2 = forward_and_backward(lay, p_minus, scratch_g, sc, tokens)
+    sc = r2.scratch
+    scratch_g = r2.grads
+    const numeric = (r1.loss - r2.loss) / (2.0 * eps)
+    const err = f64_abs(numeric - analytic[idx])
+    if err > max_err {
+      max_err = err
+    }
+  }
+  return max_err < 0.00001
+}
+
+function builtin_names() -> List<Text> {
+  return [
+    "emma", "olivia", "ava", "isabella", "sophia", "charlotte", "mia", "amelia",
+    "harper", "evelyn", "abigail", "emily", "elizabeth", "mila", "ella", "avery",
+    "sofia", "camila", "aria", "scarlett", "victoria", "madison", "luna", "grace",
+    "chloe", "penelope", "layla", "riley", "zoey", "nora", "lily", "eleanor",
+    "hannah", "lillian", "addison", "aubrey", "ellie", "stella", "natalie", "zoe",
+    "leah", "hazel", "violet", "aurora", "savannah", "audrey", "brooklyn", "bella",
+    "claire", "skylar", "lucy", "paisley", "everly", "anna", "caroline", "nova",
+    "genesis", "emilia", "kennedy", "samantha", "maya", "willow", "kinsley", "naomi",
+    "aaliyah", "elena", "sarah", "ariana", "allison", "gabriella", "alice", "madelyn",
+    "cora", "ruby", "eva", "serenity", "autumn", "adeline", "hailey", "gianna",
+    "valentina", "isla", "eliana", "quinn", "nevaeh", "ivy", "sadie", "piper",
+    "lydia", "alexa", "josephine", "emery", "julia", "delilah", "arianna", "vivian",
+    "kaylee", "sophie", "brielle", "madeline", "liam", "noah", "oliver", "elijah",
+    "william", "james", "benjamin", "lucas", "henry", "alexander", "mason", "michael",
+    "ethan", "daniel", "jacob", "logan", "jackson", "levi", "sebastian", "mateo",
+    "jack", "owen", "theodore", "aiden", "samuel", "joseph", "john", "david",
+    "wyatt", "matthew", "luke", "asher", "carter", "julian", "grayson", "leo",
+    "jayden", "gabriel", "isaac", "lincoln", "anthony", "hudson", "dylan", "ezra",
+    "thomas", "charles", "christopher", "jaxon", "maverick", "josiah", "isaiah", "andrew",
+    "elias", "joshua", "nathan", "caleb", "ryan", "adrian", "miles", "eli",
+    "nolan", "christian", "aaron", "cameron", "ezekiel", "colton", "luca", "landon",
+    "hunter", "jonathan", "santiago", "axel", "easton", "cooper", "jeremiah", "angel",
+    "roman", "connor", "jameson", "robert", "greyson", "jordan", "ian", "carson",
+    "jaxson", "leonardo", "nicholas", "dominic", "austin", "everett", "brooks", "xavier",
+    "kai", "jose", "parker", "adam", "jace", "wesley", "kayden", "silas"
+  ]
+}
+
+function load_docs(args: List<Text>) -> List<Text>
+effects { fs, io }
+{
+  if list_length<Text>(args) == 0 || args[0] == "-" {
+    return builtin_names()
+  }
+  match file_read(args[0]) {
+    Ok(content) => {
+      var out: List<Text> = []
+      for line in text_split(content, "\n") {
+        const clean = text_trim(line)
+        if text_length(clean) > 0 {
+          out = list_push<Text>(out, clean)
+        }
+      }
+      return out
+    }
+    Err(msg) => {
+      eprint("could not read " + args[0] + ": " + msg)
+      return builtin_names()
+    }
+  }
+}
+
+type Shuffled = record {
+  docs: List<Text>
+  rng: Rng
+}
+
+function shuffle_docs(docs: List<Text>, rng: Rng) -> Shuffled {
+  var items = docs
+  var cur = rng
+  var i = list_length<Text>(items) - 1
+  while i > 0 {
+    const pick = rng_below(cur, i + 1)
+    cur = pick.rng
+    const j = pick.value
+    const tmp = items[i]
+    items = list_set<Text>(items, i, items[j])
+    items = list_set<Text>(items, j, tmp)
+    i = i - 1
+  }
+  return Shuffled { docs: items, rng: cur }
+}
+
+function build_vocab(docs: List<Text>) -> List<Text> {
+  var seen: Map<Text, Bool> = map_empty<Text, Bool>()
+  for doc in docs {
+    for ch in text_chars(doc) {
+      if !map_has<Text, Bool>(seen, ch) {
+        seen = map_set<Text, Bool>(seen, ch, true)
+      }
+    }
+  }
+  return list_sort<Text>(map_keys<Text, Bool>(seen))
+}
+
+function encode_doc(doc: Text, char_to_id: Map<Text, I64>, bos: I64) -> List<I64> {
+  var tokens: List<I64> = [bos]
+  for ch in text_chars(doc) {
+    match map_get<Text, I64>(char_to_id, ch) {
+      Some(id) => { tokens = list_push<I64>(tokens, id) }
+      None => {}
+    }
+  }
+  tokens = list_push<I64>(tokens, bos)
+  return tokens
+}
+
+function main() -> Unit
+effects { io, fs, env, clock }
+{
+  const args = program_args()
+  const raw_docs = load_docs(args)
+  var num_steps = 1000
+  if list_length<Text>(args) >= 2 {
+    match int_of_text(args[1]) {
+      Some(n) => {
+        if n > 0 {
+          num_steps = n
+        }
+      }
+      None => {}
+    }
+  }
+
+  const sh = shuffle_docs(raw_docs, rng_new(42))
+  const docs = sh.docs
+  const num_docs = list_length<Text>(docs)
+  const uchars = build_vocab(docs)
+  const bos = list_length<Text>(uchars)
+  const vocab_size = bos + 1
+
+  var char_to_id: Map<Text, I64> = map_empty<Text, I64>()
+  var ci = 0
+  while ci < bos {
+    char_to_id = map_set<Text, I64>(char_to_id, uchars[ci], ci)
+    ci = ci + 1
+  }
+
+  const init = init_model(vocab_size, sh.rng)
+  const lay = init.model.layout
+  var params = init.model.params
+  var grads = init.model.grads
+  var m_opt = init.model.m
+  var v_opt = init.model.v
+  var rng = init.rng
+  var sc = make_scratch(vocab_size)
+
+  print("num docs: " + text_of_int(num_docs))
+  print("vocab size: " + text_of_int(vocab_size))
+  print("num params: " + text_of_int(lay.total))
+
+  var encoded: List<List<I64>> = []
+  for doc in docs {
+    encoded = list_push<List<I64>>(encoded, encode_doc(doc, char_to_id, bos))
+  }
+
+  const start_ms = now_ms()
+  const beta1 = 0.85
+  const beta2 = 0.99
+  const eps = 0.00000001
+  const total = lay.total
+  var step = 0
+  while step < num_steps {
+    const tokens = encoded[step % num_docs]
+    const sg = forward_and_backward(lay, params, grads, sc, tokens)
+    sc = sg.scratch
+    grads = sg.grads
+
+    const lr_t = 0.01 * (1.0 - f64_of_int(step) / f64_of_int(num_steps))
+    const t_f = f64_of_int(step + 1)
+    const b1_corr = 1.0 - f64_pow(beta1, t_f)
+    const b2_corr = 1.0 - f64_pow(beta2, t_f)
+    var i = 0
+    while i < total {
+      const g = grads[i]
+      const mi = beta1 * m_opt[i] + (1.0 - beta1) * g
+      const vi = beta2 * v_opt[i] + (1.0 - beta2) * g * g
+      const m_hat = mi / b1_corr
+      const v_hat = vi / b2_corr
+      m_opt = list_set<F64>(m_opt, i, mi)
+      v_opt = list_set<F64>(v_opt, i, vi)
+      params = list_set<F64>(params, i, params[i] - lr_t * m_hat / (f64_sqrt(v_hat) + eps))
+      grads = list_set<F64>(grads, i, 0.0)
+      i = i + 1
+    }
+
+    if step == 0 || (step + 1) % 100 == 0 || step + 1 == num_steps {
+      print(
+        "step " + text_of_int(step + 1) + "/" + text_of_int(num_steps) +
+        " | loss " + text_of_f64_fixed(sg.loss, 4)
+      )
+    }
+    step = step + 1
+  }
+  const elapsed_ms = now_ms() - start_ms
+  print("trained " + text_of_int(num_steps) + " steps in " + text_of_int(elapsed_ms) + " ms")
+
+  const trained = Model { layout: lay, params: params, grads: grads, m: m_opt, v: v_opt }
+  print("--- inference (new, hallucinated names) ---")
+  var s = 0
+  while s < 20 {
+    const res = sample_name(trained, uchars, bos, 0.5, rng)
+    rng = res.rng
+    print("sample " + text_of_int(s + 1) + ": " + res.text)
+    s = s + 1
+  }
+}
