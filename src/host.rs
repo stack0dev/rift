@@ -1095,6 +1095,15 @@ impl<W: Write> LiveHost<W> {
                 }
                 Value::Int((self.next_random() % limit as u64) as i64)
             }
+            "random_bytes" => {
+                let count = args[0].as_int();
+                if !(0..=MAX_RANDOM_BYTES).contains(&count) {
+                    return Err(bad_random_bytes_count(count));
+                }
+                let mut buf = vec![0u8; count as usize];
+                crate::ed25519::fill_random_bytes(&mut buf)?;
+                Value::Bytes(crate::value::Bytes::from_slice(&buf))
+            }
             "eprint" => {
                 write_stderr(&mut self.out, args[0].as_text())?;
                 Value::Unit
@@ -1403,9 +1412,17 @@ fn io_message(e: &std::io::Error) -> String {
     }
 }
 
+/// Maximum byte count permitted per `random_bytes` call (1 MiB).
+const MAX_RANDOM_BYTES: i64 = 1_048_576;
+
 /// The error of `random_below` with a limit of 0 or less.
 fn bad_limit(limit: i64) -> String {
     format!("`random_below` needs a limit above 0, but got {limit}")
+}
+
+/// The error of `random_bytes` with a count outside `0..=1_048_576`.
+fn bad_random_bytes_count(count: i64) -> String {
+    format!("`random_bytes` needs a count from 0 to {MAX_RANDOM_BYTES}, but got {count}")
 }
 
 /// The error a live run gives for these arguments before it performs the effect, if it
@@ -1416,6 +1433,9 @@ fn bad_limit(limit: i64) -> String {
 fn refused_arguments(name: &str, args: &[Value]) -> Option<String> {
     match name {
         "random_below" => Some(args[0].as_int()).filter(|&l| l <= 0).map(bad_limit),
+        "random_bytes" => Some(args[0].as_int())
+            .filter(|&c| !(0..=MAX_RANDOM_BYTES).contains(&c))
+            .map(bad_random_bytes_count),
         "net_read" | "net_read_within" | "udp_recv" | "udp_recv_within" => Some(args[1].as_int())
             .filter(|&max| max < 1)
             .map(|max| net::bad_max(name, max)),

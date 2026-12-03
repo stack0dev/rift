@@ -457,16 +457,18 @@ fn is_canonical_scalar(s: &[u8; 32]) -> bool {
     false
 }
 
-/// Generates a 32-byte cryptographically random Ed25519 seed from OS entropy.
-pub fn generate_seed() -> Result<[u8; 32], String> {
-    let mut seed = [0u8; 32];
+/// Fills `buf` with cryptographically random bytes from the OS CSPRNG.
+pub fn fill_random_bytes(buf: &mut [u8]) -> Result<(), String> {
+    if buf.is_empty() {
+        return Ok(());
+    }
     #[cfg(unix)]
     {
         use std::io::Read as _;
         let mut f = std::fs::File::open("/dev/urandom")
             .map_err(|e| format!("cannot read OS randomness from `/dev/urandom`: {e}"))?;
-        f.read_exact(&mut seed)
-            .map_err(|e| format!("failed to read 32 random bytes: {e}"))?;
+        f.read_exact(buf)
+            .map_err(|e| format!("failed to read {} random bytes: {e}", buf.len()))?;
     }
     #[cfg(windows)]
     {
@@ -480,21 +482,30 @@ pub fn generate_seed() -> Result<[u8; 32], String> {
             ) -> i32;
         }
         const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
-        // SAFETY: `BCryptGenRandom` writes `seed.len()` bytes into `seed` using the
-        // system-preferred CSPRNG when `h_algorithm` is null and
-        // `BCRYPT_USE_SYSTEM_PREFERRED_RNG` is set.
-        let status = unsafe {
-            BCryptGenRandom(
-                std::ptr::null_mut(),
-                seed.as_mut_ptr(),
-                seed.len() as u32,
-                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-            )
-        };
-        if status < 0 {
-            return Err(format!("BCryptGenRandom failed: NTSTATUS {status:#x}"));
+        for chunk in buf.chunks_mut(u32::MAX as usize) {
+            // SAFETY: `BCryptGenRandom` writes `chunk.len()` bytes into `chunk` using the
+            // system-preferred CSPRNG when `h_algorithm` is null and
+            // `BCRYPT_USE_SYSTEM_PREFERRED_RNG` is set.
+            let status = unsafe {
+                BCryptGenRandom(
+                    std::ptr::null_mut(),
+                    chunk.as_mut_ptr(),
+                    chunk.len() as u32,
+                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+                )
+            };
+            if status < 0 {
+                return Err(format!("BCryptGenRandom failed: NTSTATUS {status:#x}"));
+            }
         }
     }
+    Ok(())
+}
+
+/// Generates a 32-byte cryptographically random Ed25519 seed from OS entropy.
+pub fn generate_seed() -> Result<[u8; 32], String> {
+    let mut seed = [0u8; 32];
+    fill_random_bytes(&mut seed)?;
     Ok(seed)
 }
 

@@ -826,6 +826,19 @@ pub enum Builtin {
     ArrayEqual,
     ArrayClose,
     TextOfArray,
+    /// Base64, crypto, and scalar F64 helpers, after the others so those keep their numbers.
+    Base64Encode,
+    Base64Decode,
+    Base64UrlEncode,
+    Base64UrlDecode,
+    Sha256,
+    HmacSha256,
+    BytesEqConst,
+    F64IsNan,
+    F64IsFinite,
+    F64Min,
+    F64Max,
+    F64Atan2,
     /// A function on integers that machine code runs as instructions: a conversion or a
     /// wrapping operation (`tir::Builtin::Convert` and `tir::Builtin::Wrapping`).
     Number(tir::Builtin),
@@ -1183,6 +1196,11 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("f64_cos", B::F64Cos, &[F], F64, OK),
         rust("f64_tanh", B::F64Tanh, &[F], F64, OK),
         rust("f64_pow", B::F64Pow, &[F, F], F64, OK),
+        rust("f64_is_nan", B::F64IsNan, &[F], BOOL, OK),
+        rust("f64_is_finite", B::F64IsFinite, &[F], BOOL, OK),
+        rust("f64_min", B::F64Min, &[F, F], F64, OK),
+        rust("f64_max", B::F64Max, &[F, F], F64, OK),
+        rust("f64_atan2", B::F64Atan2, &[F, F], F64, OK),
         rust(
             "text_of_f64_fixed",
             B::TextOfF64Fixed,
@@ -1195,6 +1213,7 @@ pub(crate) const BUILTINS: &[Row] = {
         host("now_ms", &[], INT),
         host("sleep_ms", &[I], UNIT),
         host("random_below", &[I], INT),
+        host("random_bytes", &[I], VALUE),
         rust("list_length", B::ListLength, &[R], INT, OK),
         rust("list_push", B::ListPush, &[T, T], VALUE, OK),
         rust("list_set", B::ListSet, &[T, I, T], VALUE, FAILS),
@@ -1263,6 +1282,13 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("list_of_bytes", B::ListOfBytes, &[R], VALUE, OK),
         rust("bytes_of_hex", B::BytesOfHex, &[R], VALUE, OK),
         rust("hex_of_bytes", B::HexOfBytes, &[R], VALUE, OK),
+        rust("base64_encode", B::Base64Encode, &[R], VALUE, OK),
+        rust("base64_decode", B::Base64Decode, &[R], VALUE, OK),
+        rust("base64url_encode", B::Base64UrlEncode, &[R], VALUE, OK),
+        rust("base64url_decode", B::Base64UrlDecode, &[R], VALUE, OK),
+        rust("sha256", B::Sha256, &[R], VALUE, OK),
+        rust("hmac_sha256", B::HmacSha256, &[R, R], VALUE, OK),
+        rust("bytes_eq_const", B::BytesEqConst, &[R, R], BOOL, OK),
         rust("bytes_u16_le", B::BytesU16Le, &[R, I], INT, FAILS),
         rust("bytes_u16_be", B::BytesU16Be, &[R, I], INT, FAILS),
         rust(
@@ -1653,6 +1679,11 @@ fn run_array_builtin<A: Args + ?Sized>(
         Builtin::F64Cos => Value::F64(f64_arg(args, 0).cos()),
         Builtin::F64Tanh => Value::F64(f64_arg(args, 0).tanh()),
         Builtin::F64Pow => Value::F64(f64_arg(args, 0).powf(f64_arg(args, 1))),
+        Builtin::F64IsNan => Value::Bool(f64_arg(args, 0).is_nan()),
+        Builtin::F64IsFinite => Value::Bool(f64_arg(args, 0).is_finite()),
+        Builtin::F64Min => Value::F64(array::min_f64(f64_arg(args, 0), f64_arg(args, 1))),
+        Builtin::F64Max => Value::F64(array::max_f64(f64_arg(args, 0), f64_arg(args, 1))),
+        Builtin::F64Atan2 => Value::F64(f64_arg(args, 0).atan2(f64_arg(args, 1))),
         Builtin::ArrayZeros => array::array_zeros(args.read(0), charge)?,
         Builtin::ArrayFull => array::array_full(args.read(0), f64_arg(args, 1), charge)?,
         Builtin::ArrayOfList => array::array_of_list(args.take(0))?,
@@ -1919,6 +1950,13 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         Builtin::ListOfBytes => list_of_bytes(args.read(0)),
         Builtin::BytesOfHex => bytes_of_hex(args.read(0)),
         Builtin::HexOfBytes => hex_of_bytes(args.read(0)),
+        Builtin::Base64Encode => base64_encode(args.read(0)),
+        Builtin::Base64Decode => base64_decode(args.read(0)),
+        Builtin::Base64UrlEncode => base64url_encode(args.read(0)),
+        Builtin::Base64UrlDecode => base64url_decode(args.read(0)),
+        Builtin::Sha256 => sha256(args.read(0)),
+        Builtin::HmacSha256 => hmac_sha256(args.read(0), args.read(1)),
+        Builtin::BytesEqConst => Value::Bool(bytes_eq_const(args.read(0), args.read(1))),
         Builtin::BytesU16Le => {
             Value::Int(bytes_read(args.read(0), int(args, 1), Width::U16, false)?)
         }
@@ -1967,6 +2005,11 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         | Builtin::F64Cos
         | Builtin::F64Tanh
         | Builtin::F64Pow
+        | Builtin::F64IsNan
+        | Builtin::F64IsFinite
+        | Builtin::F64Min
+        | Builtin::F64Max
+        | Builtin::F64Atan2
         | Builtin::ArrayZeros
         | Builtin::ArrayFull
         | Builtin::ArrayOfList
@@ -2370,6 +2413,194 @@ pub(crate) fn hex_of_bytes(b: &Value) -> Value {
         grow.push(std::str::from_utf8(&pair).expect("hexadecimal digits are ASCII"));
     }
     Value::Text(grow.finish(true))
+}
+
+const B64_STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64_URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn base64_encode_impl(bytes: &[u8], alphabet: &[u8; 64], pad: bool) -> Value {
+    let (chunks, rem) = bytes.as_chunks::<3>();
+    let tail_len = match rem.len() {
+        0 => 0,
+        1 => {
+            if pad {
+                4
+            } else {
+                2
+            }
+        }
+        2 => {
+            if pad {
+                4
+            } else {
+                3
+            }
+        }
+        _ => unreachable!(),
+    };
+    let mut grow = TextGrow::new(chunks.len() * 4 + tail_len);
+    for &[b0, b1, b2] in chunks {
+        let quad = [
+            alphabet[(b0 >> 2) as usize],
+            alphabet[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize],
+            alphabet[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize],
+            alphabet[(b2 & 0x3f) as usize],
+        ];
+        grow.push(std::str::from_utf8(&quad).expect("base64 characters are ASCII"));
+    }
+    match *rem {
+        [b0] => {
+            let quad = [
+                alphabet[(b0 >> 2) as usize],
+                alphabet[((b0 & 0x03) << 4) as usize],
+                b'=',
+                b'=',
+            ];
+            let slice = if pad { &quad[..] } else { &quad[..2] };
+            grow.push(std::str::from_utf8(slice).expect("base64 characters are ASCII"));
+        }
+        [b0, b1] => {
+            let quad = [
+                alphabet[(b0 >> 2) as usize],
+                alphabet[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize],
+                alphabet[((b1 & 0x0f) << 2) as usize],
+                b'=',
+            ];
+            let slice = if pad { &quad[..] } else { &quad[..3] };
+            grow.push(std::str::from_utf8(slice).expect("base64 characters are ASCII"));
+        }
+        _ => {}
+    }
+    Value::Text(grow.finish(true))
+}
+
+fn base64_decode_val(c: u8, url: bool) -> Option<u8> {
+    match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' if !url => Some(62),
+        b'/' if !url => Some(63),
+        b'-' if url => Some(62),
+        b'_' if url => Some(63),
+        _ => None,
+    }
+}
+
+fn base64_decode_impl(text: &str, url: bool) -> Value {
+    let src = text.as_bytes();
+    if src.is_empty() {
+        return Value::variant(0, [Value::Bytes(Bytes::new())]);
+    }
+    let body = if !url {
+        if !src.len().is_multiple_of(4) {
+            return Value::variant(1, []);
+        }
+        if let Some(rest) = src.strip_suffix(b"==") {
+            rest
+        } else if let Some(rest) = src.strip_suffix(b"=") {
+            rest
+        } else {
+            src
+        }
+    } else if src.ends_with(b"=") {
+        if !src.len().is_multiple_of(4) {
+            return Value::variant(1, []);
+        }
+        if let Some(rest) = src.strip_suffix(b"==") {
+            rest
+        } else {
+            &src[..src.len() - 1]
+        }
+    } else {
+        src
+    };
+    if body.len() % 4 == 1 {
+        return Value::variant(1, []);
+    }
+    let (chunks, rem) = body.as_chunks::<4>();
+    let mut out = Vec::with_capacity(chunks.len() * 3 + rem.len().saturating_sub(1));
+    for &[c0, c1, c2, c3] in chunks {
+        let (Some(v0), Some(v1), Some(v2), Some(v3)) = (
+            base64_decode_val(c0, url),
+            base64_decode_val(c1, url),
+            base64_decode_val(c2, url),
+            base64_decode_val(c3, url),
+        ) else {
+            return Value::variant(1, []);
+        };
+        out.push((v0 << 2) | (v1 >> 4));
+        out.push((v1 << 4) | (v2 >> 2));
+        out.push((v2 << 6) | v3);
+    }
+    match *rem {
+        [] => {}
+        [c0, c1] => {
+            let (Some(v0), Some(v1)) = (base64_decode_val(c0, url), base64_decode_val(c1, url))
+            else {
+                return Value::variant(1, []);
+            };
+            if (v1 & 0x0f) != 0 {
+                return Value::variant(1, []);
+            }
+            out.push((v0 << 2) | (v1 >> 4));
+        }
+        [c0, c1, c2] => {
+            let (Some(v0), Some(v1), Some(v2)) = (
+                base64_decode_val(c0, url),
+                base64_decode_val(c1, url),
+                base64_decode_val(c2, url),
+            ) else {
+                return Value::variant(1, []);
+            };
+            if (v2 & 0x03) != 0 {
+                return Value::variant(1, []);
+            }
+            out.push((v0 << 2) | (v1 >> 4));
+            out.push((v1 << 4) | (v2 >> 2));
+        }
+        _ => return Value::variant(1, []),
+    }
+    Value::variant(0, [Value::Bytes(Bytes::from_slice(&out))])
+}
+
+pub(crate) fn base64_encode(b: &Value) -> Value {
+    base64_encode_impl(b.as_bytes().as_slice(), B64_STD, true)
+}
+
+pub(crate) fn base64_decode(t: &Value) -> Value {
+    base64_decode_impl(t.as_text(), false)
+}
+
+pub(crate) fn base64url_encode(b: &Value) -> Value {
+    base64_encode_impl(b.as_bytes().as_slice(), B64_URL, false)
+}
+
+pub(crate) fn base64url_decode(t: &Value) -> Value {
+    base64_decode_impl(t.as_text(), true)
+}
+
+pub(crate) fn sha256(b: &Value) -> Value {
+    let digest = crate::pkg::sha256(b.as_bytes().as_slice());
+    Value::Bytes(Bytes::from_slice(&digest))
+}
+
+pub(crate) fn hmac_sha256(key: &Value, data: &Value) -> Value {
+    let mac = crate::pkg::hmac_sha256(key.as_bytes().as_slice(), data.as_bytes().as_slice());
+    Value::Bytes(Bytes::from_slice(&mac))
+}
+
+pub(crate) fn bytes_eq_const(a: &Value, b: &Value) -> bool {
+    let a = a.as_bytes().as_slice();
+    let b = b.as_bytes().as_slice();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
 }
 
 /// The width of a number that `bytes_u16_le` and the others read and write.

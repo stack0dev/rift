@@ -1452,10 +1452,14 @@ effects { clock }
 
 extern function random_below(limit: I64) -> I64
 effects { random }
+
+extern function random_bytes(count: I64) -> Bytes
+effects { random }
 ```
 
 `text_length` counts characters. `random_below(limit)` returns 0 up to `limit - 1`,
-and `limit` must be above 0.
+and `limit` must be above 0. `random_bytes(count)` returns `count` cryptographically
+random bytes from the operating system CSPRNG; `count` must be from 0 to 1048576 (1 MiB).
 
 ```rift
 extern function text_slice(value: Text, start: I64, end: I64) -> Text
@@ -1566,6 +1570,11 @@ extern function f64_sin(value: F64) -> F64
 extern function f64_cos(value: F64) -> F64
 extern function f64_tanh(value: F64) -> F64
 extern function f64_pow(base: F64, exp: F64) -> F64
+extern function f64_is_nan(value: F64) -> Bool
+extern function f64_is_finite(value: F64) -> Bool
+extern function f64_min(a: F64, b: F64) -> F64
+extern function f64_max(a: F64, b: F64) -> F64
+extern function f64_atan2(y: F64, x: F64) -> F64
 extern function text_of_f64_fixed(value: F64, decimals: I64) -> Text
 extern function int_of_f64(value: F64) -> I64
 ```
@@ -1580,6 +1589,10 @@ extern function int_of_f64(value: F64) -> I64
 - `text_of_f64` returns the fewest digits that `f64_of_text` reads back as the same
   number. It uses exponent notation below `1e-4` and from `1e16`, and decimal notation
   between: `1.0`, `1000000.0`, `0.1`, `1e16`, `1e-5`, `NaN`, `-inf`.
+- `f64_is_nan` is true for NaN; `f64_is_finite` is true when a value is neither NaN nor
+  infinite. `f64_min` and `f64_max` propagate NaN and order `-0.0` below `0.0` (matching
+  `array_min_of` and `array_max_of`). `f64_atan2(y, x)` returns the four-quadrant
+  arctangent in radians.
 - `f64_round` rounds halfway cases away from zero. `text_of_f64_fixed(x, 2)` writes
   exactly two digits after the point, for reports; `decimals` is 0 to 17. It rounds
   the stored binary value, and an exact halfway value to the even digit: 0.125 gives
@@ -1724,6 +1737,13 @@ extern function bytes_of_list(items: List<U8>) -> Bytes
 extern function list_of_bytes(bytes: Bytes) -> List<U8>
 extern function bytes_of_hex(text: Text) -> Option<Bytes>
 extern function hex_of_bytes(bytes: Bytes) -> Text
+extern function base64_encode(bytes: Bytes) -> Text
+extern function base64_decode(text: Text) -> Option<Bytes>
+extern function base64url_encode(bytes: Bytes) -> Text
+extern function base64url_decode(text: Text) -> Option<Bytes>
+extern function sha256(bytes: Bytes) -> Bytes
+extern function hmac_sha256(key: Bytes, data: Bytes) -> Bytes
+extern function bytes_eq_const(a: Bytes, b: Bytes) -> Bool
 extern function bytes_u16_le(bytes: Bytes, at: I64) -> I64
 extern function bytes_u16_be(bytes: Bytes, at: I64) -> I64
 extern function bytes_u32_le(bytes: Bytes, at: I64) -> U32
@@ -1776,6 +1796,14 @@ function header(size: U32) -> Bytes {
   writes U+FFFD for each part that is not.
 - `hex_of_bytes` writes two lower-case digits for each byte. `bytes_of_hex` reads upper
   or lower case, and returns `None` for an odd number of digits or any other character.
+- `base64_encode` writes standard RFC 4648 base64 (`+`, `/`) with `=` padding;
+  `base64_decode` rejects invalid characters, bad padding, non-zero trailing bits, or a
+  length not divisible by 4. `base64url_encode` writes RFC 4648 URL-safe base64 (`-`, `_`)
+  without padding; `base64url_decode` accepts unpadded or properly `=`-padded input and
+  rejects invalid characters, length `mod 4 == 1`, or non-zero trailing bits.
+- `sha256` computes the 32-byte FIPS 180-4 SHA-256 digest. `hmac_sha256` computes the
+  32-byte RFC 2104 HMAC-SHA256 authentication code. `bytes_eq_const` compares equal-length
+  byte sequences in constant time without exiting early on the first differing byte.
 - `_le` reads or writes the least significant byte first, `_be` the most significant
   byte first. `bytes_u16_le` and `bytes_u16_be` return an `I64` from 0 to 65535, and the
   `bytes_push_u16_` functions take one.
@@ -2200,7 +2228,7 @@ These stop the program and print the call stack, innermost call first:
 - Division by zero for integers. `F64` follows IEEE rules instead.
 - A false `requires` or `ensures` condition.
 - More than 100,000 nested calls.
-- `random_below` with a limit of 0 or less, and `set_exit_status` outside 0 to 255.
+- `random_below` with a limit of 0 or less, `random_bytes` with a count outside 0 to 1048576, and `set_exit_status` outside 0 to 255.
 - A list index outside the list, in `items[i]`, `list_set`, or `list_update`, and a `list_slice` range
   outside the list, and a `list_insert` or `list_remove` position outside the list.
 - A byte index outside the bytes, in `b[i]` or `bytes_set`, a `bytes_slice` range or a
@@ -2261,7 +2289,7 @@ a function with a `requires`, or an `ensures` line. The checker decides each sit
 The rule the verdicts keep: a program with no `open` site and no site that `fails`
 does not stop with an error of one of the kinds below, wherever the error is raised, in
 its own code or in the prelude's, in a run or in a replay of a trace. A replay makes
-the checks of a run: `random_below`, `net_read`, `net_read_within`, and
+the checks of a run: `random_below`, `random_bytes`, `net_read`, `net_read_within`, and
 `set_exit_status` stop on a bad argument also when the trace has a result for the call.
 The time limit of a call (`ms`) is no site: no value of it stops a run.
 
@@ -2291,7 +2319,7 @@ The kinds:
 | `separator` | An empty separator of `text_split` or `text_replace` |
 | `requires` | A false `requires` of the function called, of a function used as a value, or of the function behind a function value |
 | `ensures` | A false `ensures` at a `return` |
-| `argument` | Another argument a prelude function stops on: `random_below`, `set_exit_status`, `channel`, `net_read` and `net_read_within` (their `max`), `text_of_f64_fixed`, `int_of_f64`, `text_of_codes`, `list_sort_by_keys`, `bytes_push_u16_le`, `bytes_push_u16_be`, `int_abs` of the smallest `I64`; and every call of `list_sort_by` and `list_index_by`, whose own code has sites that are not proved |
+| `argument` | Another argument a prelude function stops on: `random_below`, `random_bytes`, `set_exit_status`, `channel`, `net_read` and `net_read_within` (their `max`), `text_of_f64_fixed`, `int_of_f64`, `text_of_codes`, `list_sort_by_keys`, `bytes_push_u16_le`, `bytes_push_u16_be`, `int_abs` of the smallest `I64`; and every call of `list_sort_by` and `list_index_by`, whose own code has sites that are not proved |
 | `law` | A `return` of a law that gives `false`. It stops no run: the law is false for the input (see "Proved laws") |
 
 A site of kind `law` is in the report and in the counts, and is never `STP001` or

@@ -134,7 +134,7 @@ fn charge_matmul(charge: StepCharge<'_>, n: usize, k: usize, m: usize) -> Result
 
 /// IEEE-754 `minimum` with NaN propagation and `-0.0 < +0.0`.
 #[inline(always)]
-fn min_f64(x: f64, y: f64) -> f64 {
+pub(crate) fn min_f64(x: f64, y: f64) -> f64 {
     if x.is_nan() {
         x
     } else if y.is_nan() {
@@ -152,7 +152,7 @@ fn min_f64(x: f64, y: f64) -> f64 {
 
 /// IEEE-754 `maximum` with NaN propagation and `+0.0 > -0.0`.
 #[inline(always)]
-fn max_f64(x: f64, y: f64) -> f64 {
+pub(crate) fn max_f64(x: f64, y: f64) -> f64 {
     if x.is_nan() {
         x
     } else if y.is_nan() {

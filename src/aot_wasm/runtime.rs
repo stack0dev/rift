@@ -90,6 +90,7 @@ pub struct Helpers {
     pub bytes_slice: Option<u32>,
     pub bytes_concat: Option<u32>,
     pub hex_of_bytes: Option<u32>,
+    pub bytes_eq_const: Option<u32>,
     pub val_eq: Option<u32>,
     pub map_empty: Option<u32>,
     pub map_set: Option<u32>,
@@ -364,34 +365,54 @@ pub fn emit_helpers(
         (None, None, None, None)
     };
 
-    let (bytes_alloc, bytes_unique, bytes_reserve, bytes_slice, bytes_concat, hex_of_bytes) =
-        if feat.bytes {
-            let ba = e.add(vec![TY_I32], vec![TY_I32], build_bytes_alloc_body(alloc));
-            let bu = e.add(
-                vec![TY_I32],
-                vec![TY_I32],
-                build_bytes_unique_body(ba, memcpy),
-            );
-            let br = e.add(
-                vec![TY_I32, TY_I32],
-                vec![],
-                build_bytes_reserve_body(alloc, memcpy),
-            );
-            let bs = e.add(
-                vec![TY_I32, TY_I64, TY_I64],
-                vec![TY_I32],
-                build_bytes_slice_body(ba, memcpy),
-            );
-            let bc = e.add(
-                vec![TY_I32, TY_I32],
-                vec![TY_I32],
-                build_bytes_concat_body(bu, br, memcpy),
-            );
-            let hx = e.add(vec![TY_I32], vec![TY_I32], build_hex_of_bytes_body(alloc));
-            (Some(ba), Some(bu), Some(br), Some(bs), Some(bc), Some(hx))
-        } else {
-            (None, None, None, None, None, None)
-        };
+    let (
+        bytes_alloc,
+        bytes_unique,
+        bytes_reserve,
+        bytes_slice,
+        bytes_concat,
+        hex_of_bytes,
+        bytes_eq_const,
+    ) = if feat.bytes {
+        let ba = e.add(vec![TY_I32], vec![TY_I32], build_bytes_alloc_body(alloc));
+        let bu = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_bytes_unique_body(ba, memcpy),
+        );
+        let br = e.add(
+            vec![TY_I32, TY_I32],
+            vec![],
+            build_bytes_reserve_body(alloc, memcpy),
+        );
+        let bs = e.add(
+            vec![TY_I32, TY_I64, TY_I64],
+            vec![TY_I32],
+            build_bytes_slice_body(ba, memcpy),
+        );
+        let bc = e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+            build_bytes_concat_body(bu, br, memcpy),
+        );
+        let hx = e.add(vec![TY_I32], vec![TY_I32], build_hex_of_bytes_body(alloc));
+        let eqc = e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_I32],
+            build_bytes_eq_const_body(),
+        );
+        (
+            Some(ba),
+            Some(bu),
+            Some(br),
+            Some(bs),
+            Some(bc),
+            Some(hx),
+            Some(eqc),
+        )
+    } else {
+        (None, None, None, None, None, None, None)
+    };
 
     let (
         map_empty,
@@ -586,6 +607,7 @@ pub fn emit_helpers(
         bytes_slice,
         bytes_concat,
         hex_of_bytes,
+        bytes_eq_const,
         val_eq,
         map_empty,
         map_set,
@@ -3932,6 +3954,56 @@ fn build_bytes_concat_body(
     c.op(OP_END);
     c.local_get(2);
     c.finish_body(&[(3, TY_I32)])
+}
+
+fn build_bytes_eq_const_body() -> Vec<u8> {
+    // params: 0: a (i32), 1: b (i32) -> i32 (bool)
+    // locals: 2: len, 3: pa, 4: pb, 5: i, 6: diff
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(2);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.op(OP_I32_NE);
+    c.if_(TY_VOID);
+    c.i32_const(0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(3);
+    c.local_get(1);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(4);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(5);
+    c.local_get(2);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
+    c.local_get(6);
+    c.local_get(3);
+    c.local_get(5);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.local_get(4);
+    c.local_get(5);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.op(OP_I32_XOR);
+    c.op(OP_I32_OR);
+    c.local_set(6);
+    c.local_get(5);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(5);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(6);
+    c.op(OP_I32_EQZ);
+    c.finish_body(&[(5, TY_I32)])
 }
 
 fn build_hex_of_bytes_body(alloc_idx: u32) -> Vec<u8> {

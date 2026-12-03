@@ -608,6 +608,12 @@ fn a_replay_stops_on_a_bad_argument_of_every_function_with_effects_that_has_a_ch
             "`random_below` needs a limit above 0, but got 0",
         ),
         (
+            "random_bytes",
+            "const _ = random_bytes(k(-1))",
+            r#"{"effect":"random_bytes","args":[-1],"result":{"bytes":""}}"#,
+            "`random_bytes` needs a count from 0 to 1048576, but got -1",
+        ),
+        (
             "set_exit_status",
             "set_exit_status(k(256))",
             r#"{"effect":"set_exit_status","args":[256],"result":null}"#,

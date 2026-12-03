@@ -1802,6 +1802,15 @@ entries! {
     ListOfBytes => rt_list_of_bytes(|_, _| b: read) -> value ok = vm::list_of_bytes(b);
     BytesOfHex => rt_bytes_of_hex(|_, _| t: read) -> value ok = vm::bytes_of_hex(t);
     HexOfBytes => rt_hex_of_bytes(|_, _| b: read) -> value ok = vm::hex_of_bytes(b);
+    Base64Encode => rt_base64_encode(|_, _| b: read) -> value ok = vm::base64_encode(b);
+    Base64Decode => rt_base64_decode(|_, _| t: read) -> value ok = vm::base64_decode(t);
+    Base64UrlEncode => rt_base64url_encode(|_, _| b: read) -> value ok = vm::base64url_encode(b);
+    Base64UrlDecode => rt_base64url_decode(|_, _| t: read) -> value ok = vm::base64url_decode(t);
+    Sha256 => rt_sha256(|_, _| b: read) -> value ok = vm::sha256(b);
+    HmacSha256 => rt_hmac_sha256(|_, _| key: read, data: read) -> value ok =
+        vm::hmac_sha256(key, data);
+    BytesEqConst => rt_bytes_eq_const(|_, _| a: read, b: read) -> bool ok =
+        vm::bytes_eq_const(a, b);
     BytesU16Le => rt_bytes_u16_le(|_, _| b: read, at: int) -> int fails =
         vm::bytes_read(b, at, vm::Width::U16, false);
     BytesU16Be => rt_bytes_u16_be(|_, _| b: read, at: int) -> int fails =
@@ -1832,6 +1841,11 @@ entries! {
     F64Cos => rt_f64_cos(|_, _| x: f64) -> f64 ok = x.cos();
     F64Tanh => rt_f64_tanh(|_, _| x: f64) -> f64 ok = x.tanh();
     F64Pow => rt_f64_pow(|_, _| base: f64, exp: f64) -> f64 ok = base.powf(exp);
+    F64IsNan => rt_f64_is_nan(|_, _| x: f64) -> bool ok = x.is_nan();
+    F64IsFinite => rt_f64_is_finite(|_, _| x: f64) -> bool ok = x.is_finite();
+    F64Min => rt_f64_min(|_, _| a: f64, b: f64) -> f64 ok = crate::array::min_f64(a, b);
+    F64Max => rt_f64_max(|_, _| a: f64, b: f64) -> f64 ok = crate::array::max_f64(a, b);
+    F64Atan2 => rt_f64_atan2(|_, _| y: f64, x: f64) -> f64 ok = y.atan2(x);
     ArrayZeros => rt_array_zeros(|cx, _| shape: read) -> value fails [steps] =
         crate::array::array_zeros(shape, &mut |n| cx.charge_extra_steps(n));
     ArrayFull => rt_array_full(|cx, _| shape: read, value: f64) -> value fails [steps] =

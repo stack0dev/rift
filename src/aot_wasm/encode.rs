@@ -112,6 +112,8 @@ pub const OP_F64_ADD: u8 = 0xa0;
 pub const OP_F64_SUB: u8 = 0xa1;
 pub const OP_F64_MUL: u8 = 0xa2;
 pub const OP_F64_DIV: u8 = 0xa3;
+pub const OP_F64_MIN: u8 = 0xa4;
+pub const OP_F64_MAX: u8 = 0xa5;
 pub const OP_F64_COPYSIGN: u8 = 0xa6;
 
 pub const OP_I32_WRAP_I64: u8 = 0xa7;

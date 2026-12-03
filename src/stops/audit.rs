@@ -91,6 +91,7 @@ pub fn kind_of(message: &str) -> Option<Kind> {
         || has("is not a Unicode character code")
         || has("which is outside 0 to 65535")
         || has("needs a limit above 0")
+        || has("needs a count from 0 to 1048576")
         || has("needs a status from 0 to 255")
         || has("a channel needs a capacity")
         || message.starts_with("text_of_f64_fixed")

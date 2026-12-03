@@ -4052,6 +4052,286 @@ static RiftVal rift_bytes_of_hex(RiftVal s_v) {
   return rift_val_some(rift_val_bytes(out));
 }
 
+static RiftVal rift_base64_encode_impl(RiftVal b_v, const char *alpha, bool pad) {
+  const uint8_t *src = rift_bytes_ptr(b_v);
+  int64_t len = rift_bytes_len(b_v);
+  int64_t full = len / 3;
+  int64_t rem = len % 3;
+  size_t tail = (rem == 0) ? 0 : (pad ? 4 : (size_t)(rem + 1));
+  size_t out_len = (size_t)full * 4 + tail;
+  RiftText *t = (RiftText *)malloc(sizeof(RiftText) + out_len + 1);
+  if (!t) rift_trap("out of memory");
+  t->rc = 1;
+  t->len = out_len;
+  char *dst = t->data;
+  size_t pos = 0;
+  for (int64_t i = 0; i < full; i++) {
+    uint8_t b0 = src[i * 3], b1 = src[i * 3 + 1], b2 = src[i * 3 + 2];
+    dst[pos++] = alpha[b0 >> 2];
+    dst[pos++] = alpha[((b0 & 0x03) << 4) | (b1 >> 4)];
+    dst[pos++] = alpha[((b1 & 0x0f) << 2) | (b2 >> 6)];
+    dst[pos++] = alpha[b2 & 0x3f];
+  }
+  if (rem == 1) {
+    uint8_t b0 = src[full * 3];
+    dst[pos++] = alpha[b0 >> 2];
+    dst[pos++] = alpha[(b0 & 0x03) << 4];
+    if (pad) { dst[pos++] = '='; dst[pos++] = '='; }
+  } else if (rem == 2) {
+    uint8_t b0 = src[full * 3], b1 = src[full * 3 + 1];
+    dst[pos++] = alpha[b0 >> 2];
+    dst[pos++] = alpha[((b0 & 0x03) << 4) | (b1 >> 4)];
+    dst[pos++] = alpha[(b1 & 0x0f) << 2];
+    if (pad) { dst[pos++] = '='; }
+  }
+  dst[pos] = '\0';
+  RiftVal v;
+  v.tag = RK_TEXT;
+  v.vtag = 1;
+  v.data.p = t;
+  return v;
+}
+
+static RiftVal rift_base64_encode(RiftVal b_v) {
+  static const char ALPHA[65] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  return rift_base64_encode_impl(b_v, ALPHA, true);
+}
+
+static RiftVal rift_base64url_encode(RiftVal b_v) {
+  static const char ALPHA[65] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  return rift_base64_encode_impl(b_v, ALPHA, false);
+}
+
+static inline int rift_b64_val(uint8_t c, bool url) {
+  if (c >= 'A' && c <= 'Z') return (int)(c - 'A');
+  if (c >= 'a' && c <= 'z') return (int)(c - 'a' + 26);
+  if (c >= '0' && c <= '9') return (int)(c - '0' + 52);
+  if (!url && c == '+') return 62;
+  if (!url && c == '/') return 63;
+  if (url && c == '-') return 62;
+  if (url && c == '_') return 63;
+  return -1;
+}
+
+static RiftVal rift_base64_decode_impl(RiftVal s_v, bool url) {
+  const uint8_t *src = (const uint8_t *)rift_text_str(s_v);
+  size_t len = rift_text_byte_len(s_v);
+  if (len == 0) return rift_val_some(rift_bytes_from_slice(NULL, 0));
+  size_t body_len = len;
+  if (!url) {
+    if (len % 4 != 0) return rift_val_variant_unit(1);
+    if (len >= 2 && src[len - 1] == '=' && src[len - 2] == '=') body_len = len - 2;
+    else if (src[len - 1] == '=') body_len = len - 1;
+  } else if (src[len - 1] == '=') {
+    if (len % 4 != 0) return rift_val_variant_unit(1);
+    if (len >= 2 && src[len - 2] == '=') body_len = len - 2;
+    else body_len = len - 1;
+  }
+  size_t rem = body_len % 4;
+  if (rem == 1) return rift_val_variant_unit(1);
+  size_t full = body_len / 4;
+  int64_t cap = (int64_t)(full * 3 + (rem > 0 ? rem - 1 : 0));
+  RiftBytes *out = rift_bytes_alloc(cap);
+  for (size_t i = 0; i < full; i++) {
+    int v0 = rift_b64_val(src[i * 4], url);
+    int v1 = rift_b64_val(src[i * 4 + 1], url);
+    int v2 = rift_b64_val(src[i * 4 + 2], url);
+    int v3 = rift_b64_val(src[i * 4 + 3], url);
+    if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) {
+      rift_drop(rift_val_bytes(out));
+      return rift_val_variant_unit(1);
+    }
+    out->data[out->len++] = (uint8_t)((v0 << 2) | (v1 >> 4));
+    out->data[out->len++] = (uint8_t)(((v1 & 0x0f) << 4) | (v2 >> 2));
+    out->data[out->len++] = (uint8_t)(((v2 & 0x03) << 6) | v3);
+  }
+  if (rem == 2) {
+    int v0 = rift_b64_val(src[full * 4], url);
+    int v1 = rift_b64_val(src[full * 4 + 1], url);
+    if (v0 < 0 || v1 < 0 || (v1 & 0x0f) != 0) {
+      rift_drop(rift_val_bytes(out));
+      return rift_val_variant_unit(1);
+    }
+    out->data[out->len++] = (uint8_t)((v0 << 2) | (v1 >> 4));
+  } else if (rem == 3) {
+    int v0 = rift_b64_val(src[full * 4], url);
+    int v1 = rift_b64_val(src[full * 4 + 1], url);
+    int v2 = rift_b64_val(src[full * 4 + 2], url);
+    if (v0 < 0 || v1 < 0 || v2 < 0 || (v2 & 0x03) != 0) {
+      rift_drop(rift_val_bytes(out));
+      return rift_val_variant_unit(1);
+    }
+    out->data[out->len++] = (uint8_t)((v0 << 2) | (v1 >> 4));
+    out->data[out->len++] = (uint8_t)(((v1 & 0x0f) << 4) | (v2 >> 2));
+  }
+  return rift_val_some(rift_val_bytes(out));
+}
+
+static RiftVal rift_base64_decode(RiftVal s_v) {
+  return rift_base64_decode_impl(s_v, false);
+}
+
+static RiftVal rift_base64url_decode(RiftVal s_v) {
+  return rift_base64_decode_impl(s_v, true);
+}
+
+typedef struct {
+  uint32_t h[8];
+  uint8_t buf[64];
+  size_t buf_len;
+  uint64_t total_len;
+} RiftSha256;
+
+static inline uint32_t rift_rotr32(uint32_t x, unsigned n) {
+  return (x >> n) | (x << (32u - n));
+}
+
+static void rift_sha256_init(RiftSha256 *s) {
+  s->h[0] = 0x6a09e667u; s->h[1] = 0xbb67ae85u; s->h[2] = 0x3c6ef372u; s->h[3] = 0xa54ff53au;
+  s->h[4] = 0x510e527fu; s->h[5] = 0x9b05688cu; s->h[6] = 0x1f83d9abu; s->h[7] = 0x5be0cd19u;
+  s->buf_len = 0;
+  s->total_len = 0;
+}
+
+static void rift_sha256_compress(uint32_t h[8], const uint8_t block[64]) {
+  static const uint32_t K[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+  };
+  uint32_t w[64];
+  for (int i = 0; i < 16; i++) {
+    w[i] = ((uint32_t)block[i * 4] << 24) | ((uint32_t)block[i * 4 + 1] << 16)
+         | ((uint32_t)block[i * 4 + 2] << 8) | (uint32_t)block[i * 4 + 3];
+  }
+  for (int i = 16; i < 64; i++) {
+    uint32_t s0 = rift_rotr32(w[i - 15], 7) ^ rift_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+    uint32_t s1 = rift_rotr32(w[i - 2], 17) ^ rift_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+  }
+  uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+  for (int i = 0; i < 64; i++) {
+    uint32_t s1 = rift_rotr32(e, 6) ^ rift_rotr32(e, 11) ^ rift_rotr32(e, 25);
+    uint32_t ch = (e & f) ^ ((~e) & g);
+    uint32_t t1 = hh + s1 + ch + K[i] + w[i];
+    uint32_t s0 = rift_rotr32(a, 2) ^ rift_rotr32(a, 13) ^ rift_rotr32(a, 22);
+    uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+    uint32_t t2 = s0 + maj;
+    hh = g; g = f; f = e; e = d + t1;
+    d = c; c = b; b = a; a = t1 + t2;
+  }
+  h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+  h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+
+static void rift_sha256_update(RiftSha256 *s, const uint8_t *data, size_t len) {
+  s->total_len += (uint64_t)len;
+  size_t off = 0;
+  if (s->buf_len > 0) {
+    size_t take = 64 - s->buf_len;
+    if (take > len) take = len;
+    if (take > 0) memcpy(s->buf + s->buf_len, data, take);
+    s->buf_len += take;
+    off += take;
+    if (s->buf_len == 64) {
+      rift_sha256_compress(s->h, s->buf);
+      s->buf_len = 0;
+    }
+  }
+  while (off + 64 <= len) {
+    rift_sha256_compress(s->h, data + off);
+    off += 64;
+  }
+  if (off < len) {
+    memcpy(s->buf, data + off, len - off);
+    s->buf_len = len - off;
+  }
+}
+
+static void rift_sha256_final(RiftSha256 *s, uint8_t out[32]) {
+  uint64_t bit_len = s->total_len * 8ULL;
+  s->buf[s->buf_len++] = 0x80;
+  if (s->buf_len > 56) {
+    memset(s->buf + s->buf_len, 0, 64 - s->buf_len);
+    rift_sha256_compress(s->h, s->buf);
+    s->buf_len = 0;
+  }
+  memset(s->buf + s->buf_len, 0, 56 - s->buf_len);
+  for (int i = 0; i < 8; i++) {
+    s->buf[56 + i] = (uint8_t)(bit_len >> (56 - i * 8));
+  }
+  rift_sha256_compress(s->h, s->buf);
+  for (int i = 0; i < 8; i++) {
+    out[i * 4] = (uint8_t)(s->h[i] >> 24);
+    out[i * 4 + 1] = (uint8_t)(s->h[i] >> 16);
+    out[i * 4 + 2] = (uint8_t)(s->h[i] >> 8);
+    out[i * 4 + 3] = (uint8_t)(s->h[i]);
+  }
+}
+
+static RiftVal rift_sha256(RiftVal b_v) {
+  const uint8_t *p = rift_bytes_ptr(b_v);
+  int64_t len = rift_bytes_len(b_v);
+  RiftSha256 st;
+  uint8_t out[32];
+  rift_sha256_init(&st);
+  if (len > 0) rift_sha256_update(&st, p, (size_t)len);
+  rift_sha256_final(&st, out);
+  return rift_bytes_from_slice(out, 32);
+}
+
+static RiftVal rift_hmac_sha256(RiftVal key_v, RiftVal data_v) {
+  const uint8_t *kp = rift_bytes_ptr(key_v);
+  int64_t klen = rift_bytes_len(key_v);
+  const uint8_t *dp = rift_bytes_ptr(data_v);
+  int64_t dlen = rift_bytes_len(data_v);
+  uint8_t k_block[64];
+  memset(k_block, 0, sizeof(k_block));
+  if (klen > 64) {
+    RiftSha256 ks;
+    rift_sha256_init(&ks);
+    rift_sha256_update(&ks, kp, (size_t)klen);
+    rift_sha256_final(&ks, k_block);
+  } else if (klen > 0) {
+    memcpy(k_block, kp, (size_t)klen);
+  }
+  uint8_t ipad[64], opad[64];
+  for (int i = 0; i < 64; i++) {
+    ipad[i] = (uint8_t)(k_block[i] ^ 0x36);
+    opad[i] = (uint8_t)(k_block[i] ^ 0x5c);
+  }
+  RiftSha256 inner;
+  uint8_t inner_digest[32];
+  rift_sha256_init(&inner);
+  rift_sha256_update(&inner, ipad, 64);
+  if (dlen > 0) rift_sha256_update(&inner, dp, (size_t)dlen);
+  rift_sha256_final(&inner, inner_digest);
+
+  RiftSha256 outer;
+  uint8_t mac[32];
+  rift_sha256_init(&outer);
+  rift_sha256_update(&outer, opad, 64);
+  rift_sha256_update(&outer, inner_digest, 32);
+  rift_sha256_final(&outer, mac);
+  return rift_bytes_from_slice(mac, 32);
+}
+
+static bool rift_bytes_eq_const(RiftVal a_v, RiftVal b_v) {
+  int64_t la = rift_bytes_len(a_v), lb = rift_bytes_len(b_v);
+  if (la != lb) return false;
+  const uint8_t *pa = rift_bytes_ptr(a_v), *pb = rift_bytes_ptr(b_v);
+  volatile uint8_t diff = 0;
+  for (int64_t i = 0; i < la; i++) {
+    diff = (uint8_t)(diff | (uint8_t)(pa[i] ^ pb[i]));
+  }
+  return diff == 0;
+}
+
 /* --- Extended List helpers -------------------------------------------------------------- */
 
 static RiftVal rift_list_index_of(RiftVal lv, RiftVal needle) {
@@ -4270,6 +4550,53 @@ static int64_t rift_random_below(int64_t limit) {
     uint64_t r = rift_rand_u64();
     if (r < zone) return (int64_t)(r % ulim);
   }
+}
+
+static RiftVal rift_random_bytes(int64_t count) {
+  if (count < 0 || count > 1048576) {
+    char msg[128];
+    snprintf(msg, sizeof(msg), "`random_bytes` needs a count from 0 to 1048576, but got %" PRId64, count);
+    rift_trap(msg);
+  }
+  RiftBytes *out = rift_bytes_alloc(count);
+  out->len = count;
+  if (count == 0) return rift_val_bytes(out);
+#ifndef _WIN32
+  int fd = open("/dev/urandom", O_RDONLY);
+  if (fd < 0) {
+    rift_drop(rift_val_bytes(out));
+    rift_trap("random_bytes: cannot open /dev/urandom");
+  }
+  int64_t got = 0;
+  while (got < count) {
+    ssize_t n = read(fd, out->data + got, (size_t)(count - got));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      close(fd);
+      rift_drop(rift_val_bytes(out));
+      rift_trap("random_bytes: failed to read from /dev/urandom");
+    }
+    if (n == 0) {
+      close(fd);
+      rift_drop(rift_val_bytes(out));
+      rift_trap("random_bytes: unexpected EOF on /dev/urandom");
+    }
+    got += (int64_t)n;
+  }
+  close(fd);
+#else
+  typedef long (__stdcall *rift_bcrypt_gen_random_fn)(void *, unsigned char *, unsigned long, unsigned long);
+  static rift_bcrypt_gen_random_fn p_gen = NULL;
+  if (!p_gen) {
+    HMODULE h = LoadLibraryA("bcrypt.dll");
+    if (h) p_gen = (rift_bcrypt_gen_random_fn)(void *)GetProcAddress(h, "BCryptGenRandom");
+  }
+  if (!p_gen || p_gen(NULL, out->data, (unsigned long)count, 0x00000002UL) < 0) {
+    rift_drop(rift_val_bytes(out));
+    rift_trap("random_bytes: BCryptGenRandom failed");
+  }
+#endif
+  return rift_val_bytes(out);
 }
 
 static RiftVal rift_file_read_raw(const char *path, bool as_text) {
@@ -7475,6 +7802,49 @@ fn emit_extern(
                 vname(args[1])
             );
         }
+        "f64_is_nan" => {
+            let _ = writeln!(
+                out,
+                "  {} = (isnan({}) != 0);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "f64_is_finite" => {
+            let _ = writeln!(
+                out,
+                "  {} = (isfinite({}) != 0);",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "f64_min" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_arr_min_f64({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "f64_max" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_arr_max_f64({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "f64_atan2" => {
+            let _ = writeln!(
+                out,
+                "  {} = atan2({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
         "f64_of_text" => {
             let _ = writeln!(
                 out,
@@ -8290,6 +8660,64 @@ fn emit_extern(
                 vname(args[0])
             );
         }
+        "base64_encode" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_base64_encode({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "base64_decode" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_base64_decode({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "base64url_encode" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_base64url_encode({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "base64url_decode" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_base64url_decode({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "sha256" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_sha256({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "hmac_sha256" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_hmac_sha256({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "bytes_eq_const" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_bytes_eq_const({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
         "list_index_of" => {
             let _ = writeln!(
                 out,
@@ -8455,6 +8883,14 @@ fn emit_extern(
             let _ = writeln!(
                 out,
                 "  {} = rift_random_below({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "random_bytes" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_random_bytes({});",
                 vname(dst.unwrap()),
                 vname(args[0])
             );

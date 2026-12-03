@@ -299,6 +299,21 @@ extern function f64_tanh(value: F64) -> F64
 /// `base` raised to the power `exp`.
 extern function f64_pow(base: F64, exp: F64) -> F64
 
+/// True when `value` is NaN.
+extern function f64_is_nan(value: F64) -> Bool
+
+/// True when `value` is neither NaN nor infinite.
+extern function f64_is_finite(value: F64) -> Bool
+
+/// The smaller of `a` and `b`, propagating NaN and ordering `-0.0` below `0.0`.
+extern function f64_min(a: F64, b: F64) -> F64
+
+/// The larger of `a` and `b`, propagating NaN and ordering `0.0` above `-0.0`.
+extern function f64_max(a: F64, b: F64) -> F64
+
+/// The four-quadrant arctangent of `y` and `x` in radians, from `-pi` to `pi`.
+extern function f64_atan2(y: F64, x: F64) -> F64
+
 /// Decimal text with exactly `decimals` digits after the point, from 0 to 17,
 /// rounded to the nearest; `text_of_f64_fixed(2.0 / 3.0, 2)` is `0.67`. An exact
 /// halfway value rounds to the even digit.
@@ -322,6 +337,11 @@ effects { clock }
 
 /// A random integer from 0 up to, but not including, `limit`. `limit` must be above 0.
 extern function random_below(limit: I64) -> I64
+effects { random }
+
+/// `count` cryptographically random bytes from the operating system CSPRNG.
+/// `count` must be from 0 to 1048576 (1 MiB).
+extern function random_bytes(count: I64) -> Bytes
 effects { random }
 
 /// The number of elements in a list.
@@ -495,6 +515,29 @@ extern function bytes_of_hex(text: Text) -> Option<Bytes>
 
 /// Two lower-case hexadecimal digits for each byte.
 extern function hex_of_bytes(bytes: Bytes) -> Text
+
+/// Standard RFC 4648 base64 encoding with `=` padding.
+extern function base64_encode(bytes: Bytes) -> Text
+
+/// Standard RFC 4648 base64 decoding; `None` for invalid characters, bad padding,
+/// non-zero trailing bits, or a length not divisible by 4.
+extern function base64_decode(text: Text) -> Option<Bytes>
+
+/// RFC 4648 URL-safe base64 encoding (`-`, `_`) without `=` padding.
+extern function base64url_encode(bytes: Bytes) -> Text
+
+/// RFC 4648 URL-safe base64 decoding; accepts unpadded or properly `=`-padded input,
+/// and returns `None` for invalid characters, bad length, or non-zero trailing bits.
+extern function base64url_decode(text: Text) -> Option<Bytes>
+
+/// The 32-byte FIPS 180-4 SHA-256 digest of `bytes`.
+extern function sha256(bytes: Bytes) -> Bytes
+
+/// The 32-byte RFC 2104 HMAC-SHA256 authentication code of `data` under `key`.
+extern function hmac_sha256(key: Bytes, data: Bytes) -> Bytes
+
+/// Constant-time equality over equal-length byte sequences.
+extern function bytes_eq_const(a: Bytes, b: Bytes) -> Bool
 
 /// The 2 bytes from `at`, least significant first, as an integer from 0 to 65535.
 extern function bytes_u16_le(bytes: Bytes, at: I64) -> I64

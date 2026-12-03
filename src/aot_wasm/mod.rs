@@ -653,7 +653,9 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         "list_slice" | "list_concat" | "list_reverse" | "list_contains" => feat.list_extra = true,
         "bytes_empty" | "bytes_length" | "bytes_push" | "bytes_slice" | "bytes_concat"
         | "bytes_push_u16_le" | "bytes_push_u16_be" | "bytes_push_u32_le" | "bytes_push_u32_be"
-        | "bytes_push_u64_le" | "bytes_push_u64_be" | "hex_of_bytes" => feat.bytes = true,
+        | "bytes_push_u64_le" | "bytes_push_u64_be" | "hex_of_bytes" | "bytes_eq_const" => {
+            feat.bytes = true
+        }
         "map_empty" | "map_size" | "map_get" | "map_get_or" | "map_has" | "map_set"
         | "map_remove" | "map_keys" | "map_values" => {
             feat.map = true;
@@ -2892,6 +2894,12 @@ fn emit_call_extern(
             c.call(helpers.hex_of_bytes.expect("hex_of_bytes"));
             c.local_set(lay.loc(dst.unwrap()));
         }
+        "bytes_eq_const" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.bytes_eq_const.expect("bytes_eq_const"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
         "bytes_push_u16_le" | "bytes_push_u16_be" => {
             let be = name.ends_with("_be");
             emit_bytes_push_int(c, lay, helpers, args[0], args[1], 2, be, true);
@@ -2993,6 +3001,32 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[0]));
             c.local_get(lay.loc(args[1]));
             c.call(helpers.math.expect("math").f64_pow);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_is_nan" => {
+            let x = lay.loc(args[0]);
+            c.local_get(x);
+            c.local_get(x);
+            c.op(OP_F64_NE);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_is_finite" => {
+            c.local_get(lay.loc(args[0]));
+            c.op(OP_F64_ABS);
+            c.f64_const(f64::INFINITY);
+            c.op(OP_F64_LT);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_min" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.op(OP_F64_MIN);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "f64_max" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.op(OP_F64_MAX);
             c.local_set(lay.loc(dst.unwrap()));
         }
         "f64_of_text" => {
