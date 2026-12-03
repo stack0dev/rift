@@ -1,13 +1,13 @@
 # Install Stack0 Rift on Windows (x86_64).
 # Usage:
-#   irm https://raw.githubusercontent.com/stack0/rift/main/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/stack0dev/rift/main/scripts/install.ps1 | iex
 # Environment overrides:
-#   $env:RIFT_REPO        GitHub owner/repo (default: stack0/rift)
+#   $env:RIFT_REPO        GitHub owner/repo (default: stack0dev/rift)
 #   $env:RIFT_VERSION     Release tag (default: latest)
 #   $env:RIFT_INSTALL_DIR Install directory (default: $env:LOCALAPPDATA\rift\bin)
 $ErrorActionPreference = "Stop"
 
-$Repo = if ($env:RIFT_REPO) { $env:RIFT_REPO } else { "stack0/rift" }
+$Repo = if ($env:RIFT_REPO) { $env:RIFT_REPO } else { "stack0dev/rift" }
 $InstallDir = if ($env:RIFT_INSTALL_DIR) { $env:RIFT_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "rift\bin" }
 $Version = if ($env:RIFT_VERSION) { $env:RIFT_VERSION } else { "latest" }
 $Target = "x86_64-pc-windows-msvc"

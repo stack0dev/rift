@@ -14,10 +14,10 @@ reference embedded in the binary.
 
 ```sh
 # macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/stack0/rift/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/stack0dev/rift/main/scripts/install.sh | sh
 
 # Windows (PowerShell)
-irm https://raw.githubusercontent.com/stack0/rift/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/stack0dev/rift/main/scripts/install.ps1 | iex
 
 # Or build from source (requires Rust stable)
 cargo build --release
