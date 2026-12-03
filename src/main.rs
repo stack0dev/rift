@@ -128,6 +128,8 @@ Commands:
   lsp [DIR]           Serve editor requests over LSP on stdin and stdout
   mcp [DIR]           Serve the agent tools over MCP on stdin and stdout
                       (starts the project's daemon if needed)
+      --compact       Send the ~2.5k-token brief guide instead of the full guide
+                      in MCP initialize instructions (for local/small-context models)
   daemon [DIR]        Run the project's daemon in the foreground
       --stop          Stop the running daemon
       --idle-minutes N
@@ -1147,10 +1149,10 @@ fn cmd_lsp(raw: &[String]) -> Result<ExitCode, String> {
 }
 
 fn cmd_mcp(raw: &[String]) -> Result<ExitCode, String> {
-    let Some(args) = parse_args(raw, &[], &[], false)? else {
+    let Some(args) = parse_args(raw, &[], &["compact"], false)? else {
         return Ok(ExitCode::SUCCESS);
     };
-    rift::mcp::serve_stdio(project_dir(&args))?;
+    rift::mcp::serve_stdio_with_options(project_dir(&args), args.has("compact"))?;
     Ok(ExitCode::SUCCESS)
 }
 
