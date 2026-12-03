@@ -138,11 +138,12 @@ export default function Home() {
           </svg>
           Rift
         </a>
-        <nav className="text-muted flex flex-wrap gap-[16px] text-sm sm:gap-6">
-          <a className="hover:text-fg no-underline" href="#features">Features</a>
-          <a className="hover:text-fg no-underline" href="#speed">Speed</a>
-          <a className="hover:text-fg no-underline" href="#targets">Targets</a>
-          <a className="hover:text-fg no-underline" href="#ecosystem">Ecosystem</a>
+        <nav className="text-muted flex gap-5 text-sm sm:gap-6">
+          {/* Section links stay off small screens; the page scrolls to them. */}
+          <a className="hover:text-fg hidden no-underline sm:inline" href="#features">Features</a>
+          <a className="hover:text-fg hidden no-underline sm:inline" href="#speed">Speed</a>
+          <a className="hover:text-fg hidden no-underline sm:inline" href="#targets">Targets</a>
+          <a className="hover:text-fg hidden no-underline sm:inline" href="#ecosystem">Ecosystem</a>
           <a className="hover:text-fg no-underline" href={`${REPO}/blob/main/docs/guide.md`}>Guide</a>
           <a className="hover:text-fg no-underline" href={REPO}>Source</a>
         </nav>
