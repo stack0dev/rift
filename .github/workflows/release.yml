@@ -9,6 +9,7 @@ on:
       tag:
         description: "Release tag (e.g. v0.1.0)"
         required: true
+        type: string
 
 permissions:
   contents: write
@@ -42,7 +43,7 @@ jobs:
             ext: zip
             bin: rift.exe
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -52,26 +53,34 @@ jobs:
       - name: Package Unix archive
         if: matrix.ext == 'tar.gz'
         shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_BIN: ${{ matrix.bin }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if [ -n "${{ github.event.inputs.tag }}" ]; then TAG="${{ github.event.inputs.tag }}"; fi
-          ARCHIVE="rift-${TAG}-${{ matrix.target }}.tar.gz"
+          if [ -n "${INPUT_TAG}" ]; then TAG="${INPUT_TAG}"; fi
+          ARCHIVE="rift-${TAG}-${MATRIX_TARGET}.tar.gz"
           mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${{ matrix.bin }}"
-          chmod +x "dist/${{ matrix.bin }}"
-          tar -czf "${ARCHIVE}" -C dist "${{ matrix.bin }}"
+          cp "target/${MATRIX_TARGET}/release/${MATRIX_BIN}" "dist/${MATRIX_BIN}"
+          chmod +x "dist/${MATRIX_BIN}"
+          tar -czf "${ARCHIVE}" -C dist "${MATRIX_BIN}"
           echo "ARCHIVE=${ARCHIVE}" >> "$GITHUB_ENV"
       - name: Package Windows archive
         if: matrix.ext == 'zip'
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          MATRIX_TARGET: ${{ matrix.target }}
+          MATRIX_BIN: ${{ matrix.bin }}
         run: |
-          $tag = if ("${{ github.event.inputs.tag }}" -ne "") { "${{ github.event.inputs.tag }}" } else { $env:GITHUB_REF_NAME }
-          $archive = "rift-$tag-${{ matrix.target }}.zip"
+          $tag = if ($env:INPUT_TAG) { $env:INPUT_TAG } else { $env:GITHUB_REF_NAME }
+          $archive = "rift-$tag-$env:MATRIX_TARGET.zip"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin }}" "dist\${{ matrix.bin }}"
-          Compress-Archive -Path "dist\${{ matrix.bin }}" -DestinationPath $archive -Force
+          Copy-Item "target\$env:MATRIX_TARGET\release\$env:MATRIX_BIN" "dist\$env:MATRIX_BIN"
+          Compress-Archive -Path "dist\$env:MATRIX_BIN" -DestinationPath $archive -Force
           "ARCHIVE=$archive" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.target }}
           path: ${{ env.ARCHIVE }}
@@ -81,19 +90,35 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate SHA256SUMS.txt
-        working-directory: artifacts
-        run: sha256sum rift-* > SHA256SUMS.txt
-      - name: Create GitHub Release
+      - name: Package VS Code and Grok Build extension and installer
+        shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if [ -n "${{ github.event.inputs.tag }}" ]; then TAG="${{ github.event.inputs.tag }}"; fi
+          if [ -n "${INPUT_TAG}" ]; then TAG="${INPUT_TAG}"; fi
+          mkdir -p stage/rift-lang
+          cp -R editors/vscode/. stage/rift-lang/
+          tar -czf "artifacts/rift-editor-vscode-grok-build-${TAG}.tar.gz" -C stage rift-lang
+          cp scripts/install.sh artifacts/install.sh
+          chmod +x artifacts/install.sh
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        shell: bash
+        run: LC_ALL=C sha256sum rift-* install.sh > SHA256SUMS.txt
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${INPUT_TAG}" ]; then TAG="${INPUT_TAG}"; fi
           gh release create "${TAG}" artifacts/* \
             --title "Stack0 Rift ${TAG}" \
             --generate-notes
