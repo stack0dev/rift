@@ -1,37 +1,73 @@
-# `rift-coder` — Specialist Coding Model for Stack0 Rift (MLX SFT + Live-Verifier GRPO)
+# `rift-coder` — Local Coding Agent & RLVR Benchmark for Stack0 Rift
 
-End-to-end training, evaluation, and local inference pipeline for fine-tuning **Qwen2.5-Coder-7B-Instruct-4bit** into a Stack0 Rift specialist on Apple Silicon (`mlx-lm`), combining:
+End-to-end training, evaluation, OpenCode harness integration, and local CLI for Stack0 Rift on Apple Silicon, supporting:
 
-1. **Stage 1 — Verified SFT (`build_dataset.py` + `mlx_lm.lora`):** Extracts verified Rift code, `docs/guide.md` & `src/prelude.rift` specs, real `bench/tasks/` bug-fix pairs, canonical Rift idioms, and compiler-verified error-repair trajectories graded by the live `rift check` binary (`579` examples: `515` train / `64` valid, filtered to `<= 1450` tokens).
-2. **Stage 2 — Live-Verifier GRPO / RLVR (`train_grpo.py`):** Samples `G=6` rollouts per coding task from a strictly disjoint 48-task RLVR bank, grades all rollouts in parallel in milliseconds via `rift check --json` + `rift run --max-steps` + `rift stops` with a hack-proof staged verifiable reward (`0.0` on any failed compile, `0.40–1.00` for clean check, zero lints, passing tests, and clean static prover), and updates LoRA weights using positive-gated clipped GRPO with Dr. GRPO stabilized advantages and Schulman k3 KL regularization against the frozen SFT policy.
-3. **Held-Out Evaluation (`eval.py`):** Evaluates 24 strictly held-out Rift tasks (`tasks_bank.py`, zero overlap with SFT or GRPO) on `rift check` pass rate, zero-lint rate, functional Pass@1, mean verifier reward, and 1-turn compiler-guided self-repair.
-4. **Interactive CLI (`rift_coder.py`):** Local coding assistant with automatic `rift check`, `rift fmt`, and compiler-guided self-repair.
+1. **Local Inkling 2 Mini (Ollama MLX) + OpenCode + `rift mcp` (Recommended, `95.8%` Pass@1+repair):** Pairs Thinking Machines Lab's 26.4B looped MoE (`inkling-2-mini:latest`, 1M context, Apache 2.0) with Rift's full language guide (`docs/guide.md` + `src/prelude.rift`) and live `rift mcp` compiler/prover tools.
+2. **Custom Specialist Fine-Tuning (MLX LoRA SFT + Live-Verifier GRPO):** Fine-tunes **Qwen2.5-Coder-7B-Instruct-4bit** from `0.0%` baseline to `45.8%` Pass@1 on 24 strictly held-out Rift tasks using live `rift check` + `rift run` + `rift stops` rewards.
+3. **Held-Out 24-Task Benchmark (`eval.py`):** Reproducible evaluation across MLX and Ollama models on `tasks_bank.py` (zero overlap with SFT or GRPO training tasks).
+4. **Interactive CLI (`rift_coder.py`):** Local coding REPL and one-shot generator with automatic `rift check`, `rift fmt`, and adaptive compiler-guided self-repair.
 
 ## Measured Held-Out Benchmark (Apple M3 Ultra, 24 Strictly Held-Out Tasks)
 
-Base model: `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` (`11.53M` trainable LoRA params, 0.151% of weights, peak training RAM ~`7.05 GB`). All stages evaluated identically at `temp=0.0` with the same system prompt and pure staged verifier reward (`R in [0.0, 1.0]`).
+All runs evaluated identically at `temp=0.0` on the same 24 strictly held-out `EVAL_TASKS` with a hack-proof pure staged verifier reward (`0.0` on any failed `rift check`; `0.40–1.00` for clean check, zero lints, functional test pass, and clean static prover).
 
-| Stage | `rift check` Pass | Zero-Lint Rate | Pass@1 (Tests) | Pass@1 + 1-Turn Repair | Mean Reward |
+| Model / Stage | `rift check` Pass | Zero-Lint Rate | **Pass@1 (Tests)** | **Pass@1 + 1-Turn Repair** | **Mean Reward** |
 |---|---:|---:|---:|---:|---:|
-| **Baseline** (prompted Qwen2.5-Coder-7B-4bit) | `0 / 24` (`0.0%`) | `0 / 24` (`0.0%`) | `0 / 24` (`0.0%`) | `0 / 24` (`0.0%`) | `0.000` |
-| **Stage 1: Verified SFT** (160 iters, 579 ex.) | `7 / 24` (`29.2%`) | `7 / 24` (`29.2%`) | `5 / 24` (`20.8%`) | `6 / 24` (`25.0%`) | `0.250` |
-| **Stage 2: SFT + Live-Verifier GRPO** (288 rollouts, 22 updates) | **`12 / 24` (`50.0%`)** | **`12 / 24` (`50.0%`)** | **`11 / 24` (`45.8%`)** | **`11 / 24` (`45.8%`)** | **`0.475`** |
+| **Qwen2.5-Coder-7B-4bit** (prompted baseline) | `0 / 24` (`0.0%`) | `0 / 24` (`0.0%`) | `0 / 24` (`0.0%`) | `0 / 24` (`0.0%`) | `0.000` |
+| **Qwen2.5-Coder-7B-4bit + Verified SFT** (`160` iters, `579` ex.) | `7 / 24` (`29.2%`) | `7 / 24` (`29.2%`) | `5 / 24` (`20.8%`) | `6 / 24` (`25.0%`) | `0.250` |
+| **Qwen2.5-Coder-7B-4bit + SFT + Live GRPO** (`288` rollouts, `22` updates) | `12 / 24` (`50.0%`) | `12 / 24` (`50.0%`) | `11 / 24` (`45.8%`) | `11 / 24` (`45.8%`) | `0.475` |
+| **Inkling 2 Mini** (Ollama MLX, short prompt) | `12 / 24` (`50.0%`) | `8 / 24` (`33.3%`) | `12 / 24` (`50.0%`) | `17 / 24` (`70.8%`) | `0.479` |
+| **Inkling 2 Mini + Full Rift Guide & Prelude** (Ollama MLX, 131K ctx) | **`18 / 24` (`75.0%`)** | **`18 / 24` (`75.0%`)** | **`18 / 24` (`75.0%`)** | **`23 / 24` (`95.8%`)** | **`0.746`** |
 
 Key takeaways:
-- Prompting alone gets `0/24` on an unseen programming language; verified SFT jumps to `29.2%` clean compile / `20.8%` Pass@1.
-- Live-verifier GRPO more than doubles Pass@1 (`20.8% -> 45.8%`) and nearly doubles mean reward (`0.250 -> 0.475`) with **zero regressions** on any SFT-passing task, unlocking 6 new held-out tasks including concurrent `spawn`/`wait` (`eval_fanout_spawn`), `Array` linear algebra (`eval_array_cosine`), maps (`eval_word_freq`, `eval_group_by_first_char`, `eval_dedup_preserve`), and two-pointer merging (`eval_merge_sorted`).
-- **Reward-hacking note:** Partial credit for `1..4` compiler errors causes GRPO to reward-hack early `SYN001` parser aborts (which report `num_errors == 1`). Assigning `0.0` to all non-compiling rollouts and gating updates on `max(rewards) >= 0.40` completely eliminates reward hacking (KL stayed within `0.004–0.016`).
+- **Live-verifier GRPO more than doubled 7B Pass@1 (`20.8% -> 45.8%`)** with zero regressions on any SFT-passing task. Removing partial credit for `1..4` compiler errors and gating updates on `max(rewards) >= 0.40` completely eliminated `SYN001` reward hacking (KL stayed within `0.004–0.016`).
+- **Rift's self-contained spec + live compiler feedback shines on long-context local models:** Loading `docs/guide.md` + `src/prelude.rift` (`~55K` tokens) into local `inkling-2-mini:latest` jumped zero-lint Pass@1 from `33.3% -> 75.0%` and Pass@1+repair from `70.8% -> 95.8%` (`23/24`) completely locally on a Mac Studio.
+
+## Quick Start 1: OpenCode + Inkling 2 Mini + `rift mcp` (Recommended)
+
+Requires [Ollama](https://ollama.com) with `inkling-2-mini:latest` and [OpenCode](https://opencode.ai):
+
+```sh
+# 1. Build the release Rift compiler (provides `rift mcp`)
+cargo build --release
+
+# 2. Launch OpenCode pre-wired to local Ollama Inkling 2 Mini and `rift mcp`
+OPENCODE_CONFIG=tools/rift-coder/opencode.json opencode
+```
+
+Verify the MCP connection anytime with:
+```sh
+OPENCODE_CONFIG=tools/rift-coder/opencode.json opencode mcp list
+```
+
+> **Tip:** Ollama's OpenAI-compatible `/v1` endpoint defaults to `16K` context unless configured otherwise. `opencode.json` lets OpenCode query `rift mcp` (`guide`, `check`, `run`, `stops`) on demand so it stays snappy within 16K; for huge multi-file sessions, increase Ollama's context length in Ollama settings or via `OLLAMA_CONTEXT_LENGTH=131072`.
+
+## Quick Start 2: Standalone `rift-coder` CLI
+
+```sh
+# Using local Inkling 2 Mini via Ollama MLX + full Rift guide in context (recommended)
+python3 tools/rift-coder/rift_coder.py \
+  --ollama-model inkling-2-mini:latest \
+  --with-guide
+
+# Or one-shot generation with automatic `rift check` + `rift fmt` + adaptive self-repair
+python3 tools/rift-coder/rift_coder.py \
+  --ollama-model inkling-2-mini:latest \
+  --with-guide \
+  --prompt 'Write a Rift module with binary search on a sorted List<I64> and inline example tests.'
+```
 
 ## Files
 
+- `opencode.json` — Drop-in OpenCode config wiring `ollama/inkling-2-mini:latest`, local `rift mcp .`, and `docs/guide.md` + `src/prelude.rift`.
 - `verifier.py` — Live `rift check --json` + `rift run` + `rift stops` verifier and pure staged reward (`R in [0, 1]`).
 - `tasks_bank.py` — 24 strictly held-out `EVAL_TASKS` + 48 disjoint `RLVR_TRAIN_TASKS`, each with typed Rift test harnesses.
 - `build_dataset.py` — Builds ChatML SFT JSONL (`/tmp/rift-coder/data/{train,valid}.jsonl`) filtered by exact token count.
 - `train_grpo.py` — Pure MLX positive-gated GRPO / RLVR trainer using the live `rift` binary as reward oracle.
-- `eval.py` — Reproducible Pass@1 & Pass@1+repair evaluator on `EVAL_TASKS`.
-- `rift_coder.py` — Interactive & one-shot local `rift-coder` CLI.
+- `eval.py` — Reproducible Pass@1 & Pass@1+repair evaluator for both MLX and Ollama models.
+- `rift_coder.py` — Interactive & one-shot local `rift-coder` CLI (supports both Ollama and MLX adapters).
 
-## Reproduce on Apple Silicon
+## Reproduce 7B MLX SFT + Live-Verifier GRPO
 
 ```sh
 # 1. Build the release Rift compiler (used as live verifier)
@@ -59,11 +95,13 @@ python tools/rift-coder/train_grpo.py \
   --steps 48 --group-size 6 --max-tokens 448 --temp 0.8 \
   --lr 4e-6 --kl-beta 0.06 --min-pass-reward 0.40
 
-# 6. Held-out 24-task evaluation
+# 6. Held-out 24-task evaluation (MLX or Ollama)
 python tools/rift-coder/eval.py \
   --adapter-path /tmp/rift-coder/adapters-grpo \
   --label grpo --repair 1 --out /tmp/rift-coder/eval_grpo.json
 
-# 7. Run the local rift-coder CLI (auto `rift check` + `rift fmt` + self-repair)
-python tools/rift-coder/rift_coder.py --adapter /tmp/rift-coder/adapters-grpo
+python3 tools/rift-coder/eval.py \
+  --ollama-model inkling-2-mini:latest --with-guide --num-ctx 131072 \
+  --label inkling2-mini-guide --repair 1 --max-tokens 1536 \
+  --out /tmp/rift-coder/eval_inkling2_mini_guide.json
 ```

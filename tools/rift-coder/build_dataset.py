@@ -366,6 +366,18 @@ def _corrupt_variants(code: str) -> list[tuple[str, str]]:
         c9 = code[: m9.start()] + code[m9.start() : m9.end()].replace("var ", "const ", 1) + code[m9.end() :]
         variants.append(("const_reassigned", c9))
 
+    # 10. Move `example ...` after closing `}` (common LLM slip -> SYN001)
+    ex_lines = re.findall(r"^example [^\n]+$", code, re.MULTILINE)
+    if ex_lines:
+        c10 = re.sub(r"\nexample [^\n]+", "", code).rstrip() + "\n" + "\n".join(ex_lines)
+        if c10 != code:
+            variants.append(("example_after_brace", c10))
+
+    # 11. Confuse `Some(...)` with `Ok(...)` inside an Option-returning function
+    if "-> Option<" in code and "return Some(" in code:
+        c11 = code.replace("return Some(", "return Ok(", 1)
+        variants.append(("ok_for_option", c11))
+
     return variants
 
 
@@ -815,6 +827,16 @@ example reverse_tokens(["a", "b", "c"]) == ["c", "b", "a"]
     st = list_slice<Text>(st, 0, n - 1)
   }
   return out
+}""",
+        ),
+        (
+            "Write a Rift module `greet` with `main() -> Unit` declaring `effects { io }` that prints a greeting.",
+            """module greet
+
+function main() -> Unit
+effects { io }
+{
+  print("Hello, Rift!")
 }""",
         ),
     ]

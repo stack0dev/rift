@@ -1,7 +1,9 @@
 """Held-out 24-task Rift coding benchmark evaluator for rift-coder.
 
 Measures Pass@1 (check pass, zero-lint rate, functional test pass, mean reward)
-and optional 1-turn compiler-guided self-repair (`--repair 1`) on `EVAL_TASKS`.
+and optional compiler-guided self-repair (`--repair N`) on `EVAL_TASKS`.
+Supports both local MLX (`mlx-lm`) checkpoints/adapters and local Ollama models
+(e.g. `inkling-2-mini:latest`).
 """
 
 from __future__ import annotations
@@ -10,28 +12,91 @@ import argparse
 import json
 import sys
 import time
+import urllib.request
 from pathlib import Path
-
-from mlx_lm import generate, load
-from mlx_lm.sample_utils import make_sampler
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from tasks_bank import EVAL_TASKS
-from verifier import SYSTEM_PROMPT, verify_rift
+from verifier import REPO_ROOT, SYSTEM_PROMPT, verify_rift
 
 
-def chat_generate(model, tokenizer, messages: list[dict], max_tokens: int = 768) -> str:
-    prompt = tokenizer.apply_chat_template(
-        messages, tokenize=False, add_generation_prompt=True
-    )
+def make_mlx_generator(model_name: str, adapter_path: str | None, max_tokens: int):
+    from mlx_lm import generate, load
+    from mlx_lm.sample_utils import make_sampler
+
+    t0 = time.monotonic()
+    print(f"Loading MLX {model_name} (adapter={adapter_path})...")
+    model, tokenizer = load(model_name, adapter_path=adapter_path)
+    tokenizer.add_eos_token("<|im_end|>")
+    print(f"Loaded in {time.monotonic() - t0:.1f}s")
     sampler = make_sampler(temp=0.0)
-    return generate(
-        model,
-        tokenizer,
-        prompt=prompt,
-        max_tokens=max_tokens,
-        sampler=sampler,
-        verbose=False,
+
+    def _gen(messages: list[dict]) -> str:
+        prompt = tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True
+        )
+        return generate(
+            model,
+            tokenizer,
+            prompt=prompt,
+            max_tokens=max_tokens,
+            sampler=sampler,
+            verbose=False,
+        )
+
+    return _gen
+
+
+def make_ollama_generator(
+    ollama_model: str,
+    *,
+    base_url: str = "http://127.0.0.1:11434",
+    max_tokens: int = 2048,
+    num_ctx: int = 32768,
+    think: bool = False,
+):
+    print(
+        f"Using Ollama model {ollama_model} at {base_url} "
+        f"(num_ctx={num_ctx}, max_tokens={max_tokens}, think={think})..."
+    )
+
+    def _gen(messages: list[dict]) -> str:
+        payload = {
+            "model": ollama_model,
+            "messages": messages,
+            "stream": False,
+            "think": think,
+            "options": {
+                "temperature": 0.0,
+                "num_predict": max_tokens,
+                "num_ctx": num_ctx,
+            },
+        }
+        req = urllib.request.Request(
+            f"{base_url.rstrip('/')}/api/chat",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return str((data.get("message") or {}).get("content", ""))
+
+    return _gen
+
+
+def build_system_prompt(with_guide: bool) -> str:
+    if not with_guide:
+        return SYSTEM_PROMPT
+    guide = (REPO_ROOT / "docs" / "guide.md").read_text(encoding="utf-8")
+    prelude = (REPO_ROOT / "src" / "prelude.rift").read_text(encoding="utf-8")
+    return (
+        SYSTEM_PROMPT
+        + "\n\n---\n# Complete Stack0 Rift Language Reference (`docs/guide.md`)\n\n"
+        + guide
+        + "\n\n---\n# Complete Stack0 Rift Prelude (`src/prelude.rift`)\n\n```rift\n"
+        + prelude
+        + "\n```\n"
     )
 
 
@@ -42,17 +107,34 @@ def main() -> None:
         default="mlx-community/Qwen2.5-Coder-7B-Instruct-4bit",
     )
     parser.add_argument("--adapter-path", default=None)
+    parser.add_argument("--ollama-model", default=None, help="Evaluate an Ollama model instead of MLX")
+    parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
+    parser.add_argument("--num-ctx", type=int, default=65536, help="Context length for Ollama")
+    parser.add_argument("--think", action="store_true", help="Enable thinking mode in Ollama")
+    parser.add_argument(
+        "--with-guide",
+        action="store_true",
+        help="Include full docs/guide.md and src/prelude.rift in system prompt",
+    )
     parser.add_argument("--label", default="model")
     parser.add_argument("--repair", type=int, default=0, help="Max compiler self-repair turns")
     parser.add_argument("--max-tokens", type=int, default=768)
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
 
-    t0 = time.monotonic()
-    print(f"Loading {args.model} (adapter={args.adapter_path})...")
-    model, tokenizer = load(args.model, adapter_path=args.adapter_path)
-    tokenizer.add_eos_token("<|im_end|>")
-    print(f"Loaded in {time.monotonic() - t0:.1f}s")
+    sys_prompt = build_system_prompt(args.with_guide)
+    if args.ollama_model:
+        chat_generate = make_ollama_generator(
+            args.ollama_model,
+            base_url=args.ollama_url,
+            max_tokens=args.max_tokens,
+            num_ctx=args.num_ctx,
+            think=args.think,
+        )
+        model_id = f"ollama:{args.ollama_model}"
+    else:
+        chat_generate = make_mlx_generator(args.model, args.adapter_path, args.max_tokens)
+        model_id = args.model
 
     results = []
     n_check = 0
@@ -65,10 +147,10 @@ def main() -> None:
     t_eval = time.monotonic()
     for idx, task in enumerate(EVAL_TASKS, 1):
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": task.prompt},
         ]
-        raw = chat_generate(model, tokenizer, messages, max_tokens=args.max_tokens)
+        raw = chat_generate(messages)
         vr = verify_rift(raw, module_name=task.module_name, harness_code=task.harness)
 
         if vr.check_ok:
@@ -99,7 +181,7 @@ def main() -> None:
                         ),
                     }
                 )
-                fixed_raw = chat_generate(model, tokenizer, conv, max_tokens=args.max_tokens)
+                fixed_raw = chat_generate(conv)
                 conv.append({"role": "assistant", "content": fixed_raw})
                 cur = verify_rift(fixed_raw, module_name=task.module_name, harness_code=task.harness)
                 vr_final = cur
@@ -114,7 +196,8 @@ def main() -> None:
         rep_note = f" -> {'PASS' if vr_final.run_ok else 'FAIL'} (r={repair_turns})" if repair_turns else ""
         print(
             f"[{idx:02d}/{len(EVAL_TASKS)}] {status} {task.id:<26} "
-            f"err={vr.num_errors} lint={vr.num_lints} R={vr.reward:.2f}{rep_note}"
+            f"err={vr.num_errors} lint={vr.num_lints} R={vr.reward:.2f}{rep_note}",
+            flush=True,
         )
         results.append(
             {
@@ -134,8 +217,9 @@ def main() -> None:
     n = len(EVAL_TASKS)
     summary = {
         "label": args.label,
-        "model": args.model,
+        "model": model_id,
         "adapter_path": args.adapter_path,
+        "with_guide": args.with_guide,
         "tasks": n,
         "check_pass": n_check,
         "check_pass_pct": round(100.0 * n_check / n, 1),

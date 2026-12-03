@@ -1,0 +1,29 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "ollama/inkling-2-mini:latest",
+  "provider": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ollama (Local MLX)",
+      "options": {
+        "baseURL": "http://127.0.0.1:11434/v1"
+      },
+      "models": {
+        "inkling-2-mini:latest": {
+          "name": "Inkling 2 Mini (Local MLX)",
+          "limit": {
+            "context": 131072,
+            "output": 8192
+          }
+        }
+      }
+    }
+  },
+  "mcp": {
+    "rift": {
+      "type": "local",
+      "command": ["./target/release/rift", "mcp", "."],
+      "enabled": true
+    }
+  }
+}
