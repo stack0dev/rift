@@ -41,7 +41,8 @@ OPENCODE_CONFIG=tools/rift-coder/opencode.json opencode mcp list
 ```
 
 > **Performance tips:**
-> - Set Ollama's **Context length** slider to **`128k`** in Ollama Settings so the `~60K`-token `rift mcp` guide prefix (`src/mcp.rs` injects `docs/guide.md` automatically) is KV-cached once on turn 1 instead of truncated/re-prefilled.
+> - `opencode.json` runs `rift mcp --compact .`, which sends Rift's `~2.5K`-token brief quick-reference at startup (instead of all `159 KB` of `docs/guide.md`) while keeping `rift_guide(section=...)` available on demand — keeping base context small and cold starts fast.
+> - Set Ollama's **Context length** slider to **`128k`** in Ollama Settings so the prefix stays KV-cached across long multi-turn sessions.
 > - `opencode.json` sets `"permission": { "skill": "deny" }` and the launch command sets `OPENCODE_DISABLE_CLAUDE_CODE=1` so global non-Rift skills don't add another `~70K` tokens to every turn.
 > - For writing Rift apps (outside the compiler repo itself), run OpenCode inside your app folder so it doesn't also load this repo's `160 KB` compiler-internals `AGENTS.md`.
 

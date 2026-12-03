@@ -113,8 +113,10 @@ Print it with `rift guide`. It always matches the installed compiler.
 
 ## Agent tools
 
-`rift mcp DIR` serves these MCP tools for the project in DIR. All sessions on one
-project share one daemon, so they see the same state.
+`rift mcp [--compact] [DIR]` serves these MCP tools for the project in DIR. All sessions on one
+project share one daemon, so they see the same state. Pass `--compact` to send the ~2.5k-token
+brief quick reference instead of the full guide in MCP `initialize` instructions (ideal for local
+models; agents can still query full sections on demand via `rift_guide`).
 
 The daemon socket is in `$XDG_RUNTIME_DIR/rift-<uid>` when that variable names a
 directory, and otherwise in `rift-<uid>` in the temporary directory. That directory must

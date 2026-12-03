@@ -25,7 +25,7 @@
   "mcp": {
     "rift": {
       "type": "local",
-      "command": ["./target/release/rift", "mcp", "."],
+      "command": ["./target/release/rift", "mcp", "--compact", "."],
       "enabled": true
     }
   }

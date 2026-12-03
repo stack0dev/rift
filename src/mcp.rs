@@ -19,18 +19,23 @@ const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Rift is a programming language for AI agents. The guide below describes the whole language. Read definitions with rift_read or rift_context. Pass the revisions you read to rift_edit. Use dry_run to see the errors a change causes before you commit it.";
 
-/// The server's instructions: the usage notes, then the whole guide. Clients put
-/// instructions in the system prompt, where the guide is the same for every session
-/// of this version and so can be prompt-cached, instead of arriving later as a tool
-/// result.
-fn instructions() -> String {
-    format!("{INSTRUCTIONS}\n\n{}", crate::GUIDE)
+const COMPACT_INSTRUCTIONS: &str = "Rift is a programming language for AI agents. The quick reference below covers core syntax; call rift_guide with section (e.g. channels, laws, prelude, diagnostics) for full details. Read definitions with rift_read or rift_context. Pass the revisions you read to rift_edit. Use dry_run to see the errors a change causes before you commit it.";
+
+/// The server's instructions: the usage notes, then either the whole guide (default, for
+/// cloud prompt caching) or the ~2.5k-token brief guide (`--compact`, for local models).
+fn instructions(compact: bool) -> String {
+    if compact {
+        format!("{COMPACT_INSTRUCTIONS}\n\n{}", crate::GUIDE_BRIEF)
+    } else {
+        format!("{INSTRUCTIONS}\n\n{}", crate::GUIDE)
+    }
 }
 
 struct Session {
     root: PathBuf,
     client_name: String,
     daemon: Option<Client>,
+    compact: bool,
 }
 
 impl Session {
@@ -156,7 +161,10 @@ fn handle(session: &mut Session, msg: &Json) -> Option<Json> {
                         ("version".into(), Json::Str(crate::VERSION.into())),
                     ]),
                 ),
-                ("instructions".into(), Json::Str(instructions())),
+                (
+                    "instructions".into(),
+                    Json::Str(instructions(session.compact)),
+                ),
             ]))
         }
         "ping" => Ok(Json::Object(Vec::new())),
@@ -181,8 +189,16 @@ fn handle(session: &mut Session, msg: &Json) -> Option<Json> {
     Some(response(id, result))
 }
 
-/// Serves MCP on stdin and stdout for the project at `root`.
+/// Serves MCP on stdin and stdout for the project at `root` with the full guide in
+/// `initialize` instructions.
 pub fn serve_stdio(root: &Path) -> Result<(), String> {
+    serve_stdio_with_options(root, false)
+}
+
+/// Serves MCP on stdin and stdout for the project at `root`. When `compact` is true,
+/// `initialize` sends the ~2.5k-token brief quick reference instead of the full guide;
+/// clients can read full sections on demand via `rift_guide`.
+pub fn serve_stdio_with_options(root: &Path, compact: bool) -> Result<(), String> {
     let root = root
         .canonicalize()
         .map_err(|e| format!("cannot open {}: {e}", root.display()))?;
@@ -190,6 +206,7 @@ pub fn serve_stdio(root: &Path) -> Result<(), String> {
         root,
         client_name: "unknown".into(),
         daemon: None,
+        compact,
     };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
@@ -224,4 +241,37 @@ pub fn serve_stdio(root: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn init_instructions(compact: bool) -> String {
+        let mut session = Session {
+            root: PathBuf::from("."),
+            client_name: "test".into(),
+            daemon: None,
+            compact,
+        };
+        let req = json::parse(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"test"}}}"#,
+        )
+        .unwrap();
+        let reply = handle(&mut session, &req).expect("initialize replies");
+        match reply.get("result").and_then(|r| r.get("instructions")) {
+            Some(Json::Str(s)) => s.clone(),
+            other => panic!("expected string instructions, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn compact_mcp_instructions_use_brief_guide() {
+        let full = init_instructions(false);
+        let compact = init_instructions(true);
+        assert!(full.contains(crate::GUIDE));
+        assert!(compact.contains(crate::GUIDE_BRIEF));
+        assert!(compact.contains("rift_guide"));
+        assert!(compact.len() < full.len() / 5);
+    }
 }
