@@ -55,6 +55,10 @@ const USAGE: &str = "\
 Usage: rift <command> [options]
 
 Commands:
+  new DIR             Scaffold a new Rift project in an empty or new directory
+      --template T    Starter template: basic (default), web, or fullstack
+      --name PKG      Package name for rift.json (default: DIR name)
+      --json          Print scaffold result as JSON
   check [PATH...]     Check .rift files (default: the current directory)
       --json          Print diagnostics as JSON
       --timing        Print phase timings
@@ -2227,6 +2231,38 @@ fn cmd_policy(raw: &[String]) -> Result<ExitCode, String> {
     }
 }
 
+fn cmd_new(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(args) = parse_args(raw, &["template", "name"], &["json"], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    if args.positional.len() != 1 {
+        return Err(
+            "`new` requires a target directory: `rift new <dir> [--template basic|web|fullstack] [--name <pkg>] [--json]`"
+                .into(),
+        );
+    }
+    let dir = Path::new(&args.positional[0]);
+    let template = match args.value("template") {
+        Some(t) => rift::scaffold::Template::parse(t)?,
+        None => rift::scaffold::Template::Basic,
+    };
+    let report = rift::scaffold::create(dir, template, args.value("name"))?;
+    if args.has("json") {
+        say!("{}", report.to_json());
+    } else {
+        say!(
+            "created {} project `{}` in {}:",
+            report.template.as_str(),
+            report.name,
+            report.dir.display()
+        );
+        for file in &report.files {
+            say!("  {file}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn cmd_guide(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(raw, &[], &["brief"], false)? else {
         return Ok(ExitCode::SUCCESS);
@@ -2585,6 +2621,7 @@ fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let rest = raw.get(1..).unwrap_or(&[]);
     let result = match raw.first().map(String::as_str) {
+        Some("new") => cmd_new(rest),
         Some("check") => cmd_check(rest),
         Some("ts-types") => cmd_ts_types(rest),
         Some("stops") => cmd_stops(rest),

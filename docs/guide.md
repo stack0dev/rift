@@ -5,6 +5,15 @@ Print it with `rift guide`. It always matches the installed compiler.
 
 ## Commands
 
+- `rift new DIR [--template basic|web|fullstack] [--name PKG] [--json]` scaffolds a new
+  Rift project in a new or empty directory (refusing an existing non-empty directory).
+  `basic` (the default) creates `rift.json`, `.rift/policy.json`, and `main.rift` with a
+  typed record, `example`s, a `law`, and `main()`. `web` creates a `rift-web` HTTP/SQLite
+  starter (`rift.json`, `.rift/policy.json`, `app.rift`, `README.md`). `fullstack` creates
+  a `server/` (`rift-web` HTTP + WebSocket + migrations + proved `validate.rift`) and
+  `web/` (`@rift/react` + TypeScript + WASM validator) workspace. Pass `--name PKG` to set
+  the package name in `rift.json`, or `--json` for structured JSON output.
+
 - `rift lsp [DIR]` starts a Language Server Protocol server on standard input and output.
   Set the editor command to `rift` with `lsp` as its first argument.
   The directory defaults to the current directory.

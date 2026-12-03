@@ -1,0 +1,63 @@
+module validate
+proved
+
+function is_valid_length(len: I64, max_len: I64) -> Bool
+example !is_valid_length(0, 120)
+example is_valid_length(14, 120)
+example !is_valid_length(121, 120)
+{
+  return len > 0 && len <= max_len
+}
+
+function clamp_length(len: I64, max_len: I64) -> I64
+ensures result >= 0
+ensures max_len < 0 || result <= max_len
+example clamp_length(14, 120) == 14
+example clamp_length(200, 120) == 120
+{
+  if len < 0 || max_len < 0 { return 0 }
+  if len > max_len { return max_len }
+  return len
+}
+
+law clamp_length_in_bounds(len: I64, max_len: I64)
+requires max_len >= 0
+{
+  const bounded = clamp_length(len, max_len)
+  return bounded >= 0 && bounded <= max_len
+}
+
+/// Trim leading and trailing ASCII whitespace without allocation traps.
+function trim_whitespace(text: Text) -> Text
+example trim_whitespace("  Ship release  ") == "Ship release"
+example trim_whitespace("\t \n ") == ""
+{
+  const spaces = " \t\n\r"
+  var start = 0
+  var end = text_length(text)
+  while start < end {
+    if !text_contains(spaces, text_slice(text, start, start + 1)) { break }
+    start = start + 1
+  }
+  while end > start {
+    if !text_contains(spaces, text_slice(text, end - 1, end)) { break }
+    end = end - 1
+  }
+  return text_slice(text, start, end)
+}
+
+/// Validate a board task title and column. Shared by the Rift server and browser WASM UI.
+function validate_task(title: Text, column: Text) -> Result<Text, Text>
+example validate_task("  Wire live sync  ", "todo") == Ok("Wire live sync")
+example validate_task("   ", "todo") == Err("Title is required.")
+example validate_task("Ship", "archived") == Err("Column must be todo, doing, or done.")
+{
+  const trimmed = trim_whitespace(title)
+  const len = text_length(trimmed)
+  if len == 0 { return Err("Title is required.") }
+  if !is_valid_length(len, 120) { return Err("Title exceeds 120 characters.") }
+  if column != "todo" && column != "doing" && column != "done" {
+    return Err("Column must be todo, doing, or done.")
+  }
+  return Ok(trimmed)
+}

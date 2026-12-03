@@ -1,0 +1,445 @@
+module server
+import db
+import prelude
+import validate
+import web_auth
+import web_db
+import web_http
+import web_pg
+import web_sqlite
+import web_ws
+
+type Subscriber = record {
+  id: I64
+  tenant: Text
+  out: Channel<Text>
+}
+
+type HubMsg = union {
+  Join(Text, Channel<Text>, Channel<I64>),
+  Leave(I64),
+  Broadcast(Text, Text),
+  Shutdown
+}
+
+function setting(name: Text, fallback: Text) -> Text
+effects { env }
+{
+  return match env_get(name) { Some(v) => v None => fallback }
+}
+
+function number_setting(name: Text, fallback: Text, maximum: I64) -> Result<I64, Text>
+effects { env }
+{
+  match int_of_text(setting(name, fallback)) {
+    Some(n) => { if n >= 0 && n <= maximum { return Ok(n) } }
+    None => {}
+  }
+  return Err("invalid " + name)
+}
+
+function open_backend() -> Result<db.DbBackend, Text>
+effects { env, ffi, net, clock, random }
+{
+  const kind = setting("BOARD_DB", "sqlite")
+  if kind == "sqlite" {
+    return match web_sqlite.open(setting("BOARD_SQLITE_PATH", "board.db")) {
+      Ok(c) => Ok(db.DbBackend.Sqlite(c))
+      Err(e) => Err(web_db.format_error(e))
+    }
+  }
+  if kind != "postgres" { return Err("BOARD_DB must be sqlite or postgres") }
+  const cfg = web_pg.default_config(
+    setting("BOARD_PG_HOST", "127.0.0.1"),
+    number_setting("BOARD_PG_PORT", "5432", 65535)?,
+    setting("BOARD_PG_USER", "postgres"),
+    setting("BOARD_PG_PASS", ""),
+    setting("BOARD_PG_DB", "postgres")
+  )
+  return match web_pg.connect(cfg) {
+    Ok(c) => Ok(db.DbBackend.Postgres(c))
+    Err(e) => Err(web_db.format_error(e))
+  }
+}
+
+function task_json(task: db.Task) -> Json {
+  var fields = map_set<Text, Json>(map_empty<Text, Json>(), "id", Json.Int(task.id))
+  fields = map_set<Text, Json>(fields, "title", Json.Text(task.title))
+  fields = map_set<Text, Json>(fields, "column", Json.Text(task.column))
+  fields = map_set<Text, Json>(fields, "done", Json.Bool(task.done))
+  return Json.Object(fields)
+}
+
+function event_json(event: db.BoardEvent) -> Text {
+  return match event {
+    db.BoardEvent.TaskCreated(task) => {
+      var obj = map_set<Text, Json>(map_empty<Text, Json>(), "tag", Json.Text("TaskCreated"))
+      obj = map_set<Text, Json>(obj, "value", task_json(task))
+      json_text(Json.Object(obj))
+    }
+    db.BoardEvent.TaskToggled(task) => {
+      var obj = map_set<Text, Json>(map_empty<Text, Json>(), "tag", Json.Text("TaskToggled"))
+      obj = map_set<Text, Json>(obj, "value", task_json(task))
+      json_text(Json.Object(obj))
+    }
+  }
+}
+
+function authorize(req: web_http.Request, secret: Bytes) -> Result<web_auth.TenantScope, web_http.Response>
+effects { clock }
+{
+  const token = match map_get<Text, Text>(req.headers, "authorization") {
+    Some(header) => web_auth.bearer_token(header)
+    None => match map_get<Text, Text>(req.cookies, "session") {
+      Some(cookie) => Some(cookie)
+      None => map_get<Text, Text>(req.query, "token")
+    }
+  }
+  const credentials = match token {
+    Some(v) => v
+    None => { return Err(web_http.unauthorized("session required")) }
+  }
+  const session = match web_auth.verify_session(secret, credentials, now_ms()) {
+    Ok(s) => s
+    Err(_) => { return Err(web_http.unauthorized("invalid session")) }
+  }
+  const tenant = map_get_or<Text, Text>(req.params, "tenant", "")
+  return match web_auth.scope_for(session, tenant) {
+    Ok(scope) => Ok(scope)
+    Err(_) => Err(web_http.forbidden("tenant mismatch"))
+  }
+}
+
+function run_hub(inbox: Channel<HubMsg>) -> Unit {
+  var next_id = 1
+  var subs: List<Subscriber> = []
+  while true {
+    match receive<HubMsg>(inbox) {
+      None => return ()
+      Some(msg) => {
+        match msg {
+          HubMsg.Join(tenant, out, ack) => {
+            const id = next_id
+            next_id = next_id + 1
+            subs = list_push<Subscriber>(subs, Subscriber { id: id, tenant: tenant, out: out })
+            send<I64>(ack, id)
+          }
+          HubMsg.Leave(id) => {
+            var kept: List<Subscriber> = []
+            for sub in subs {
+              if sub.id == id { prelude.close<Text>(sub.out) }
+              else { kept = list_push<Subscriber>(kept, sub) }
+            }
+            subs = kept
+          }
+          HubMsg.Broadcast(tenant, payload) => {
+            for sub in subs {
+              if sub.tenant == tenant { send<Text>(sub.out, payload) }
+            }
+          }
+          HubMsg.Shutdown => {
+            for sub in subs { prelude.close<Text>(sub.out) }
+            return ()
+          }
+        }
+      }
+    }
+  }
+  return ()
+}
+
+function ws_writer(ws: web_ws.WsConn, out: Channel<Text>) -> Unit
+effects { net }
+{
+  while true {
+    match receive<Text>(out) {
+      None => {
+        const _ = web_ws.close(ws, 1000, "closed")
+        return ()
+      }
+      Some(payload) => {
+        match web_ws.send_text(ws, payload) {
+          Ok(_) => {}
+          Err(_) => return ()
+        }
+      }
+    }
+  }
+  return ()
+}
+
+function handle_list_tasks(
+  req: web_http.Request,
+  db_lock: Channel<db.DbBackend>,
+  scope: web_auth.TenantScope
+) -> web_http.Response
+effects { ffi, net, clock }
+{
+  const limit = match int_of_text(map_get_or<Text, Text>(req.query, "limit", "50")) {
+    Some(n) => n
+    None => { return web_http.bad_request("invalid limit") }
+  }
+  const backend = match receive<db.DbBackend>(db_lock) {
+    Some(b) => b
+    None => { return web_http.internal_error("database unavailable") }
+  }
+  const result = db.list_tasks(backend, scope, limit)
+  send<db.DbBackend>(db_lock, backend)
+  const tasks = match result {
+    Ok(v) => v
+    Err(_) => { return web_http.internal_error("database error") }
+  }
+  var items: List<Json> = []
+  for task in tasks {
+    items = list_push<Json>(items, task_json(task))
+  }
+  return web_http.json_response(200, Json.Array(items))
+}
+
+function handle_create_task(
+  req: web_http.Request,
+  db_lock: Channel<db.DbBackend>,
+  hub: Channel<HubMsg>,
+  scope: web_auth.TenantScope
+) -> web_http.Response
+effects { ffi, net, clock }
+{
+  const fields = match web_http.body_json(req) {
+    Ok(Json.Object(m)) => m
+    _ => { return web_http.bad_request("expected JSON object") }
+  }
+  const title = match map_get<Text, Json>(fields, "title") {
+    Some(Json.Text(s)) => s
+    _ => { return web_http.bad_request("expected text field title") }
+  }
+  const column = match map_get<Text, Json>(fields, "column") {
+    Some(Json.Text(s)) => s
+    None => "todo"
+    _ => { return web_http.bad_request("expected text field column") }
+  }
+  const trimmed = match validate.validate_task(title, column) {
+    Ok(v) => v
+    Err(reason) => { return web_http.bad_request(reason) }
+  }
+  const backend = match receive<db.DbBackend>(db_lock) {
+    Some(b) => b
+    None => { return web_http.internal_error("database unavailable") }
+  }
+  const result = db.create_task(backend, scope, trimmed, column)
+  send<db.DbBackend>(db_lock, backend)
+  const task = match result {
+    Ok(t) => t
+    Err(_) => { return web_http.internal_error("database error") }
+  }
+  send<HubMsg>(hub, HubMsg.Broadcast(scope.tenant_id, event_json(db.BoardEvent.TaskCreated(task))))
+  return web_http.json_response(201, task_json(task))
+}
+
+function handle_toggle_task(
+  req: web_http.Request,
+  db_lock: Channel<db.DbBackend>,
+  hub: Channel<HubMsg>,
+  scope: web_auth.TenantScope
+) -> web_http.Response
+effects { ffi, net, clock }
+{
+  const id = match int_of_text(map_get_or<Text, Text>(req.params, "id", "")) {
+    Some(n) => n
+    None => { return web_http.not_found("task not found") }
+  }
+  const backend = match receive<db.DbBackend>(db_lock) {
+    Some(b) => b
+    None => { return web_http.internal_error("database unavailable") }
+  }
+  const result = db.toggle_task(backend, scope, id)
+  send<db.DbBackend>(db_lock, backend)
+  const found = match result {
+    Ok(v) => v
+    Err(_) => { return web_http.internal_error("database error") }
+  }
+  return match found {
+    Some(task) => {
+      send<HubMsg>(hub, HubMsg.Broadcast(scope.tenant_id, event_json(db.BoardEvent.TaskToggled(task))))
+      web_http.json_response(200, task_json(task))
+    }
+    None => web_http.not_found("task not found")
+  }
+}
+
+function dispatch_http(
+  req: web_http.Request,
+  db_lock: Channel<db.DbBackend>,
+  hub: Channel<HubMsg>,
+  secret: Bytes
+) -> web_http.Response
+effects { ffi, net, clock }
+{
+  if req.method == "GET" && req.path == "/health" {
+    return web_http.json_response(200, Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), "ok", Json.Bool(true))))
+  }
+  match web_http.match_route(req, "GET", "/boards/:tenant/tasks") {
+    Some(route) => {
+      return match authorize(route, secret) {
+        Ok(scope) => handle_list_tasks(route, db_lock, scope)
+        Err(resp) => resp
+      }
+    }
+    None => {}
+  }
+  match web_http.match_route(req, "POST", "/boards/:tenant/tasks") {
+    Some(route) => {
+      return match authorize(route, secret) {
+        Ok(scope) => handle_create_task(route, db_lock, hub, scope)
+        Err(resp) => resp
+      }
+    }
+    None => {}
+  }
+  match web_http.match_route(req, "POST", "/boards/:tenant/tasks/:id/toggle") {
+    Some(route) => {
+      return match authorize(route, secret) {
+        Ok(scope) => handle_toggle_task(route, db_lock, hub, scope)
+        Err(resp) => resp
+      }
+    }
+    None => {}
+  }
+  return web_http.not_found("route not found")
+}
+
+function handle_conn(
+  client: Conn,
+  cfg: web_http.ServeConfig,
+  db_lock: Channel<db.DbBackend>,
+  hub: Channel<HubMsg>,
+  secret: Bytes
+) -> Unit
+effects { ffi, net, clock }
+{
+  var input = web_http.Input { data: b"", pos: 0 }
+  const req = match web_http.read_buffered(client, cfg, inout input, 4096) {
+    Ok(r) => r
+    Err(status) => {
+      const resp = web_http.text_response(status, web_http.reason(status))
+      const _ = net_write_within(client, web_http.serialize_response(resp, false), cfg.read_timeout_ms)
+      net_close(client)
+      return ()
+    }
+  }
+  match web_http.match_route(req, "GET", "/ws/:tenant") {
+    Some(route) => {
+      if web_ws.is_upgrade(route) {
+        const scope = match authorize(route, secret) {
+          Ok(s) => s
+          Err(resp) => {
+            const _ = net_write_within(client, web_http.serialize_response(resp, false), cfg.read_timeout_ms)
+            net_close(client)
+            return ()
+          }
+        }
+        const out = channel<Text>(32)
+        const ack = channel<I64>(1)
+        send<HubMsg>(hub, HubMsg.Join(scope.tenant_id, out, ack))
+        const sub_id = match receive<I64>(ack) {
+          Some(id) => id
+          None => {
+            net_close(client)
+            return ()
+          }
+        }
+        const trailing = bytes_slice(input.data, input.pos, bytes_length(input.data))
+        const ws = match web_ws.accept(client, route, trailing) {
+          Ok(w) => w
+          Err(_) => {
+            send<HubMsg>(hub, HubMsg.Leave(sub_id))
+            net_close(client)
+            return ()
+          }
+        }
+        const writer = spawn ws_writer(ws, out)
+        while true {
+          match web_ws.recv(ws, 15000) {
+            Ok(web_ws.WsMessage.Close(_, _)) => break
+            Ok(_) => {}
+            Err(_) => break
+          }
+        }
+        send<HubMsg>(hub, HubMsg.Leave(sub_id))
+        const _ = wait<Unit>(writer)
+        return ()
+      }
+    }
+    None => {}
+  }
+  const resp = dispatch_http(req, db_lock, hub, secret)
+  const _ = net_write_within(client, web_http.serialize_response(resp, false), cfg.read_timeout_ms)
+  net_close(client)
+  return ()
+}
+
+function main() -> Result<Unit, Text>
+effects { env, ffi, net, clock, random, io }
+{
+  const secret = setting("BOARD_SECRET", "")
+  if secret == "" { return Err("set BOARD_SECRET") }
+  const port = number_setting("BOARD_PORT", "8080", 65535)?
+  const maximum = number_setting("BOARD_MAX_CONNECTIONS", "0", 9223372036854775807)?
+  const backend = open_backend()?
+  match db.migrate(backend) {
+    Ok(_) => {}
+    Err(e) => {
+      const _ = db.close_backend(backend)
+      return Err(web_db.format_error(e))
+    }
+  }
+  const db_lock = channel<db.DbBackend>(1)
+  send<db.DbBackend>(db_lock, backend)
+  const hub = channel<HubMsg>(64)
+  const hub_task = spawn run_hub(hub)
+  const cfg = web_http.ServeConfig {
+    host: "127.0.0.1",
+    port: port,
+    read_timeout_ms: 5000,
+    max_body_bytes: 65536,
+    max_keep_alive: 1
+  }
+  const listener = net_listen(cfg.host + ":" + text_of_int(port))?
+  print(net_listener_address(listener))
+  var workers: List<Task<Unit>> = []
+  var remaining = maximum
+  var accept_err: Option<Text> = None
+  while maximum == 0 || remaining > 0 {
+    match net_accept(listener) {
+      Ok(client) => {
+        const worker = spawn handle_conn(client, cfg, db_lock, hub, bytes_of_text(secret))
+        if maximum > 0 {
+          workers = list_push<Task<Unit>>(workers, worker)
+          remaining = remaining - 1
+        }
+      }
+      Err(e) => {
+        accept_err = Some(e)
+        break
+      }
+    }
+  }
+  net_close_listener(listener)
+  for worker in workers {
+    const _ = wait<Unit>(worker)
+  }
+  send<HubMsg>(hub, HubMsg.Shutdown)
+  const _ = wait<Unit>(hub_task)
+  match receive<db.DbBackend>(db_lock) {
+    Some(b) => {
+      match db.close_backend(b) {
+        Ok(_) => {}
+        Err(e) => return Err(web_db.format_error(e))
+      }
+    }
+    None => {}
+  }
+  return match accept_err {
+    Some(e) => Err(e)
+    None => Ok(())
+  }
+}

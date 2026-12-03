@@ -1,0 +1,136 @@
+module db
+import web_auth
+import web_db
+import web_migrate
+import web_pg
+import web_sqlite
+
+type DbBackend = union { Sqlite(web_sqlite.SqliteConn), Postgres(web_pg.PgConn) }
+
+type Task = record {
+  id: I64
+  title: Text
+  column: Text
+  done: Bool
+}
+
+type BoardEvent = union {
+  TaskCreated(Task),
+  TaskToggled(Task)
+}
+
+function sqlite_migrations() -> List<web_migrate.Migration> {
+  return [
+    web_migrate.migration(
+      1,
+      "create_tasks",
+      "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, tenant TEXT NOT NULL, title TEXT NOT NULL, column_name TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0)"
+    ),
+    web_migrate.migration(
+      2,
+      "index_tasks_by_tenant",
+      "CREATE INDEX IF NOT EXISTS tasks_by_tenant ON tasks(tenant, id)"
+    )
+  ]
+}
+
+function pg_migrations() -> List<web_migrate.Migration> {
+  return [
+    web_migrate.migration(
+      1,
+      "create_tasks",
+      "CREATE TABLE IF NOT EXISTS tasks (id BIGSERIAL PRIMARY KEY, tenant TEXT NOT NULL, title TEXT NOT NULL, column_name TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0)"
+    ),
+    web_migrate.migration(
+      2,
+      "index_tasks_by_tenant",
+      "CREATE INDEX IF NOT EXISTS tasks_by_tenant ON tasks(tenant, id)"
+    )
+  ]
+}
+
+function migrate(backend: DbBackend) -> Result<web_migrate.MigrateReport, web_db.DbError>
+effects { ffi, net, clock }
+{
+  return match backend {
+    DbBackend.Sqlite(c) => web_migrate.migrate_sqlite(c, sqlite_migrations())
+    DbBackend.Postgres(c) => web_migrate.migrate_pg(c, pg_migrations())
+  }
+}
+
+function task_of_row(row: web_db.Row) -> Result<Task, web_db.DbError> {
+  return Ok(Task {
+    id: web_db.row_int(row, "id")?,
+    title: web_db.row_text(row, "title")?,
+    column: web_db.row_text(row, "column_name")?,
+    done: web_db.row_int(row, "done")? != 0
+  })
+}
+
+function create_task(backend: DbBackend, scope: web_auth.TenantScope, title: Text, column: Text) -> Result<Task, web_db.DbError>
+effects { ffi, net, clock }
+{
+  const sql = "INSERT INTO tasks(tenant, title, column_name, done) VALUES($1, $2, $3, 0) RETURNING id, title, column_name, done"
+  const params = [
+    web_db.SqlValue.Text(scope.tenant_id),
+    web_db.SqlValue.Text(title),
+    web_db.SqlValue.Text(column)
+  ]
+  const row = match backend {
+    DbBackend.Sqlite(c) => web_sqlite.query_one(c, sql, params)?
+    DbBackend.Postgres(c) => web_pg.query_one(c, sql, params)?.row
+  }
+  return match row {
+    Some(r) => task_of_row(r)
+    None => Err(web_db.db_error("INSERT", "missing inserted task"))
+  }
+}
+
+function list_tasks(backend: DbBackend, scope: web_auth.TenantScope, limit: I64) -> Result<List<Task>, web_db.DbError>
+effects { ffi, net, clock }
+{
+  const sql = "SELECT id, title, column_name, done FROM tasks WHERE tenant = $1 ORDER BY id DESC LIMIT $2"
+  const params = [
+    web_db.SqlValue.Text(scope.tenant_id),
+    web_db.SqlValue.Int(web_auth.bounded_limit(limit, 100))
+  ]
+  const rows = match backend {
+    DbBackend.Sqlite(c) => web_sqlite.query(c, sql, params)?.rows
+    DbBackend.Postgres(c) => web_pg.query(c, sql, params)?.result.rows
+  }
+  var tasks: List<Task> = []
+  for row in rows {
+    tasks = list_push<Task>(tasks, task_of_row(row)?)
+  }
+  return Ok(tasks)
+}
+
+function toggle_task(backend: DbBackend, scope: web_auth.TenantScope, id: I64) -> Result<Option<Task>, web_db.DbError>
+effects { ffi, net, clock }
+{
+  const sql = "UPDATE tasks SET done = CASE WHEN done = 0 THEN 1 ELSE 0 END WHERE tenant = $1 AND id = $2 RETURNING id, title, column_name, done"
+  const params = [
+    web_db.SqlValue.Text(scope.tenant_id),
+    web_db.SqlValue.Int(id)
+  ]
+  const row = match backend {
+    DbBackend.Sqlite(c) => web_sqlite.query_one(c, sql, params)?
+    DbBackend.Postgres(c) => web_pg.query_one(c, sql, params)?.row
+  }
+  return match row {
+    Some(r) => Ok(Some(task_of_row(r)?))
+    None => Ok(None)
+  }
+}
+
+function close_backend(backend: DbBackend) -> Result<Unit, web_db.DbError>
+effects { ffi, net, clock }
+{
+  match backend {
+    DbBackend.Postgres(c) => {
+      web_pg.close(c)
+      return Ok(())
+    }
+    DbBackend.Sqlite(c) => return web_sqlite.close(c)
+  }
+}
