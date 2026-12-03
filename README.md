@@ -217,3 +217,16 @@ unstarted jobs left on a queue when a run stops are freed with their arguments.
   rebuilds across 2,000 generated save sequences.
 - `tests/guide.rs` verifies exact 1:1 parity between `docs/guide.md` and every prelude
   signature, effect, MCP tool, and diagnostic code in the compiler.
+
+## License
+
+Dual-licensed under either of:
+
+- [MIT License](LICENSE-MIT)
+- [Apache License, Version 2.0](LICENSE-APACHE)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this repository by you, as defined in the Apache-2.0 license, shall be
+dual-licensed as above, without any additional terms or conditions.

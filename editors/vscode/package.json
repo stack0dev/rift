@@ -4,7 +4,7 @@
   "description": "Rift syntax highlighting and language tools for VS Code and Grok Build.",
   "version": "0.1.0",
   "publisher": "stack0dev",
-  "license": "UNLICENSED",
+  "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/stack0dev/rift",
   "engines": { "vscode": "^1.80.0" },
   "categories": ["Programming Languages"],
