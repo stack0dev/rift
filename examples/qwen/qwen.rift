@@ -1,0 +1,1095 @@
+module qwen
+
+import bpe
+import safetensors
+
+// Modern Qwen2.5-0.5B-Instruct (RMSNorm + RoPE + GQA + SwiGLU + ChatML) in Rift.
+// Loads official HuggingFace model.safetensors (BF16/F16/F32), config.json,
+// vocab.json, and merges.txt directly.
+//
+// Two execution backends share the exact same tokenizer, ChatML prompts, and sampler:
+//   1. Pure Rift (default): zero FFI, zero C libraries, runs on Rift's built-in Array kernels.
+//   2. BLAS/Accelerate (--accel): calls Apple Accelerate AMX (or OpenBLAS) via Rift's extern "C" FFI.
+
+extern "C" "libqwen_accel" function qwen_load_f32(
+  raw: Bytes,
+  byte_offset: I64,
+  count: I64,
+  dtype_code: I64
+) -> U64
+effects { ffi }
+
+extern "C" "libqwen_accel" function qwen_copy_row(
+  table_ptr: U64,
+  row_idx: I64,
+  dst_ptr: U64,
+  cols: I64
+) -> Unit
+effects { ffi }
+
+extern "C" "libqwen_accel" function qwen_rmsnorm(
+  x_ptr: U64,
+  w_ptr: U64,
+  out_ptr: U64,
+  n: I64,
+  eps: F64
+) -> Unit
+effects { ffi }
+
+extern "C" "libqwen_accel" function qwen_gemv(
+  w_ptr: U64,
+  x_ptr: U64,
+  y_ptr: U64,
+  rows: I64,
+  cols: I64,
+  bias_ptr: U64
+) -> Unit
+effects { ffi }
+
+extern "C" "libqwen_accel" function qwen_add_inplace(
+  dst_ptr: U64,
+  add_ptr: U64,
+  n: I64
+) -> Unit
+effects { ffi }
+
+extern "C" "libqwen_accel" function qwen_silu_mul(
+  gate_ptr: U64,
+  up_ptr: U64,
+  n: I64
+) -> Unit
+effects { ffi }
+
+extern "C" "libqwen_accel" function qwen_rope_inplace(
+  vec_ptr: U64,
+  n_heads: I64,
+  head_dim: I64,
+  pos: I64,
+  theta: F64
+) -> Unit
+effects { ffi }
+
+extern "C" "libqwen_accel" function qwen_gqa_step(
+  q_ptr: U64,
+  k_cache_ptr: U64,
+  v_cache_ptr: U64,
+  out_ptr: U64,
+  pos: I64,
+  packed_dims: I64
+) -> Unit
+effects { ffi }
+
+extern "C" "libqwen_accel" function qwen_argmax_f32(ptr: U64, n: I64) -> I64
+effects { ffi }
+
+extern "C" "libqwen_accel" function qwen_topk_f32(
+  logits_ptr: U64,
+  n: I64,
+  k: I64,
+  out_ids_ptr: U64,
+  out_vals_ptr: U64
+) -> Unit
+effects { ffi }
+
+extern "C" "libqwen_accel" function qwen_get_f32(ptr: U64, idx: I64) -> F64
+effects { ffi }
+
+type Config = record {
+  vocab_size: I64
+  hidden_size: I64
+  intermediate_size: I64
+  n_layers: I64
+  n_heads: I64
+  n_kv_heads: I64
+  max_pos: I64
+  rms_eps: F64
+  rope_theta: F64
+  tie_embeddings: Bool
+}
+
+function cfg_int(obj: Map<Text, Json>, key: Text, fallback: I64) -> I64 {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Int(n)) => return n
+    _ => return fallback
+  }
+}
+
+function cfg_float(obj: Map<Text, Json>, key: Text, fallback: F64) -> F64 {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Float(x)) => return x
+    Some(Json.Int(n)) => return f64_of_int(n)
+    _ => return fallback
+  }
+}
+
+function cfg_bool(obj: Map<Text, Json>, key: Text, fallback: Bool) -> Bool {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Bool(b)) => return b
+    _ => return fallback
+  }
+}
+
+function load_config(path: Text) -> Result<Config, Text>
+effects { fs }
+{
+  const text = file_read(path)?
+  const parsed = json_parse(text)?
+  match parsed {
+    Json.Object(obj) => {
+      return Ok(Config {
+        vocab_size: cfg_int(obj, "vocab_size", 151936)
+        hidden_size: cfg_int(obj, "hidden_size", 896)
+        intermediate_size: cfg_int(obj, "intermediate_size", 4864)
+        n_layers: cfg_int(obj, "num_hidden_layers", 24)
+        n_heads: cfg_int(obj, "num_attention_heads", 14)
+        n_kv_heads: cfg_int(obj, "num_key_value_heads", 2)
+        max_pos: int_min(cfg_int(obj, "max_position_embeddings", 4096), 4096)
+        rms_eps: cfg_float(obj, "rms_norm_eps", 0.000001)
+        rope_theta: cfg_float(obj, "rope_theta", 1000000.0)
+        tie_embeddings: cfg_bool(obj, "tie_word_embeddings", true)
+      })
+    }
+    _ => return Err("config.json must be a JSON object")
+  }
+}
+
+// ============================================================================
+// Pure-Rift Transformer (RMSNorm, RoPE, GQA, SwiGLU) — zero FFI
+// ============================================================================
+
+type PureLayer = record {
+  in_norm: Array
+  q_w: Array
+  q_b: Array
+  k_w: Array
+  k_b: Array
+  v_w: Array
+  v_b: Array
+  o_w: Array
+  post_norm: Array
+  gate_w: Array
+  up_w: Array
+  down_w: Array
+}
+
+type PureModel = record {
+  cfg: Config
+  embed: Array
+  layers: List<PureLayer>
+  final_norm: Array
+  lm_head: Array
+}
+
+type PureLayerCache = record {
+  k_rows: List<List<F64>>
+  v_rows: List<List<F64>>
+}
+
+type PureCache = record {
+  layers: List<PureLayerCache>
+  len: I64
+}
+
+function empty_pure_cache(n_layers: I64) -> PureCache {
+  var layers: List<PureLayerCache> = []
+  var i = 0
+  while i < n_layers {
+    layers = list_push<PureLayerCache>(layers, PureLayerCache { k_rows: [], v_rows: [] })
+    i = i + 1
+  }
+  return PureCache { layers: layers, len: 0 }
+}
+
+function load_pure_model(dir: Text, cfg: Config) -> Result<PureModel, Text>
+effects { fs, io, clock }
+{
+  const t0 = now_ms()
+  const sf = safetensors.load_file(dir + "/model.safetensors")?
+  const embed = safetensors.load_2d(sf, "model.embed_tokens.weight")?
+  const final_norm = safetensors.load_1d(sf, "model.norm.weight")?
+  var layers: List<PureLayer> = []
+  var i = 0
+  while i < cfg.n_layers {
+    const p = "model.layers." + text_of_int(i) + "."
+    const lw = PureLayer {
+      in_norm: safetensors.load_1d(sf, p + "input_layernorm.weight")?
+      q_w: safetensors.load_2d(sf, p + "self_attn.q_proj.weight")?
+      q_b: safetensors.load_1d(sf, p + "self_attn.q_proj.bias")?
+      k_w: safetensors.load_2d(sf, p + "self_attn.k_proj.weight")?
+      k_b: safetensors.load_1d(sf, p + "self_attn.k_proj.bias")?
+      v_w: safetensors.load_2d(sf, p + "self_attn.v_proj.weight")?
+      v_b: safetensors.load_1d(sf, p + "self_attn.v_proj.bias")?
+      o_w: safetensors.load_2d(sf, p + "self_attn.o_proj.weight")?
+      post_norm: safetensors.load_1d(sf, p + "post_attention_layernorm.weight")?
+      gate_w: safetensors.load_2d(sf, p + "mlp.gate_proj.weight")?
+      up_w: safetensors.load_2d(sf, p + "mlp.up_proj.weight")?
+      down_w: safetensors.load_2d(sf, p + "mlp.down_proj.weight")?
+    }
+    layers = list_push<PureLayer>(layers, lw)
+    i = i + 1
+  }
+  var lm_head = embed
+  if !cfg.tie_embeddings && safetensors.has_tensor(sf, "lm_head.weight") {
+    lm_head = safetensors.load_2d(sf, "lm_head.weight")?
+  }
+  print("loaded pure-Rift weights in " + text_of_int(now_ms() - t0) + " ms")
+  return Ok(PureModel {
+    cfg: cfg
+    embed: embed
+    layers: layers
+    final_norm: final_norm
+    lm_head: lm_head
+  })
+}
+
+function rms_norm(x: Array, w: Array, eps: F64) -> Array {
+  const n = f64_of_int(array_size(x))
+  const ss = array_dot(x, x) / n
+  return array_mul(array_scale(x, 1.0 / f64_sqrt(ss + eps)), w)
+}
+
+function silu(x: Array) -> Array {
+  // x / (1 + exp(-x))
+  const denom = array_add_number(array_exp(array_neg(x)), 1.0)
+  return array_div(x, denom)
+}
+
+// Half-split RoPE matching HuggingFace Qwen2 (pairs (i, i + head_dim/2)).
+
+function apply_rope(vec: List<F64>, n_heads: I64, head_dim: I64, pos: I64, theta: F64) -> List<F64> {
+  var out = vec
+  const half = head_dim / 2
+  const hd_f = f64_of_int(head_dim)
+  const pos_f = f64_of_int(pos)
+  var i = 0
+  while i < half {
+    const freq = 1.0 / f64_pow(theta, f64_of_int(2 * i) / hd_f)
+    const angle = pos_f * freq
+    const c = f64_cos(angle)
+    const s = f64_sin(angle)
+    var h = 0
+    while h < n_heads {
+      const base = h * head_dim
+      const x0 = out[base + i]
+      const x1 = out[base + i + half]
+      out = list_set<F64>(out, base + i, x0 * c - x1 * s)
+      out = list_set<F64>(out, base + i + half, x1 * c + x0 * s)
+      h = h + 1
+    }
+    i = i + 1
+  }
+  return out
+}
+
+function test_rmsnorm_rope_silu() -> Bool
+example test_rmsnorm_rope_silu()
+{
+  const r = rms_norm(array_of_list([3.0, 4.0]), array_of_list([1.0, 1.0]), 0.0)
+  const s0 = array_at1(silu(array_of_list([0.0])), 0)
+  const s1 = array_at1(silu(array_of_list([1.0])), 0)
+  const v = apply_rope([1.0, 0.0, 0.0, 1.0], 1, 4, 0, 1000000.0)
+  return f64_abs(array_dot(r, r) - 2.0) < 0.00001 &&
+  f64_abs(s0) < 0.00001 &&
+  f64_abs(s1 - 0.7310585) < 0.0001 &&
+  f64_abs(v[0] - 1.0) < 0.00001 &&
+  f64_abs(v[3] - 1.0) < 0.00001
+}
+
+type PureStepOut = record {
+  logits: Option<Array>
+  cache: PureCache
+}
+
+function pure_forward_token(
+  model: PureModel,
+  cache: PureCache,
+  tok_id: I64,
+  compute_logits: Bool
+) -> PureStepOut {
+  const cfg = model.cfg
+  const pos = cache.len
+  const head_dim = cfg.hidden_size / cfg.n_heads
+  const group = cfg.n_heads / cfg.n_kv_heads
+  const scale = 1.0 / f64_sqrt(f64_of_int(head_dim))
+
+  var x = array_row(model.embed, tok_id)
+  var next_layers: List<PureLayerCache> = []
+  var li = 0
+  while li < cfg.n_layers {
+    const lw = model.layers[li]
+    const lc = cache.layers[li]
+
+    const xn1 = rms_norm(x, lw.in_norm, cfg.rms_eps)
+    const q_raw = array_to_list(array_add(array_matmul(lw.q_w, xn1), lw.q_b))
+    const k_raw = array_to_list(array_add(array_matmul(lw.k_w, xn1), lw.k_b))
+    const v_vec = array_to_list(array_add(array_matmul(lw.v_w, xn1), lw.v_b))
+
+    const q = apply_rope(q_raw, cfg.n_heads, head_dim, pos, cfg.rope_theta)
+    const k = apply_rope(k_raw, cfg.n_kv_heads, head_dim, pos, cfg.rope_theta)
+
+    const k_rows = list_push<List<F64>>(lc.k_rows, k)
+    const v_rows = list_push<List<F64>>(lc.v_rows, v_vec)
+    const seq_len = pos + 1
+
+    var att_out: List<F64> = []
+    var zi = 0
+    while zi < cfg.hidden_size {
+      att_out = list_push<F64>(att_out, 0.0)
+      zi = zi + 1
+    }
+
+    // Grouped-Query Attention (GQA): n_heads Q heads share n_kv_heads KV heads
+    var h = 0
+    while h < cfg.n_heads {
+      const q_off = h * head_dim
+      const kv_off = (h / group) * head_dim
+      var scores: List<F64> = []
+      var max_sc = -1000000000000000000.0
+      var t = 0
+      while t < seq_len {
+        const kt = k_rows[t]
+        var dot = 0.0
+        var d = 0
+        while d < head_dim {
+          dot = dot + q[q_off + d] * kt[kv_off + d]
+          d = d + 1
+        }
+        const sc = dot * scale
+        scores = list_push<F64>(scores, sc)
+        if sc > max_sc {
+          max_sc = sc
+        }
+        t = t + 1
+      }
+      var probs: List<F64> = []
+      var exp_sum = 0.0
+      t = 0
+      while t < seq_len {
+        const e = f64_exp(scores[t] - max_sc)
+        probs = list_push<F64>(probs, e)
+        exp_sum = exp_sum + e
+        t = t + 1
+      }
+      const inv_sum = 1.0 / exp_sum
+      var d = 0
+      while d < head_dim {
+        var acc = 0.0
+        t = 0
+        while t < seq_len {
+          const vt = v_rows[t]
+          acc = acc + probs[t] * inv_sum * vt[kv_off + d]
+          t = t + 1
+        }
+        att_out = list_set<F64>(att_out, q_off + d, acc)
+        d = d + 1
+      }
+      h = h + 1
+    }
+
+    x = array_add(x, array_matmul(lw.o_w, array_of_list(att_out)))
+
+    // SwiGLU MLP: down_proj(silu(gate_proj(xn2)) * up_proj(xn2))
+    const xn2 = rms_norm(x, lw.post_norm, cfg.rms_eps)
+    const gate = silu(array_matmul(lw.gate_w, xn2))
+    const up = array_matmul(lw.up_w, xn2)
+    x = array_add(x, array_matmul(lw.down_w, array_mul(gate, up)))
+
+    next_layers = list_push<PureLayerCache>(next_layers, PureLayerCache { k_rows: k_rows, v_rows: v_rows })
+    li = li + 1
+  }
+
+  const next_cache = PureCache { layers: next_layers, len: pos + 1 }
+  if !compute_logits {
+    return PureStepOut { logits: None, cache: next_cache }
+  }
+  const xf = rms_norm(x, model.final_norm, cfg.rms_eps)
+  return PureStepOut { logits: Some(array_matmul(model.lm_head, xf)), cache: next_cache }
+}
+
+// ============================================================================
+// BLAS / Apple Accelerate AMX FFI Backend (--accel)
+// ============================================================================
+
+type AccelLayer = record {
+  in_norm: U64
+  q_w: U64
+  q_b: U64
+  k_w: U64
+  k_b: U64
+  v_w: U64
+  v_b: U64
+  o_w: U64
+  post_norm: U64
+  gate_w: U64
+  up_w: U64
+  down_w: U64
+  k_cache: U64
+  v_cache: U64
+}
+
+type AccelModel = record {
+  cfg: Config
+  embed: U64
+  final_norm: U64
+  lm_head: U64
+  layers: List<AccelLayer>
+  x_buf: U64
+  xn_buf: U64
+  q_buf: U64
+  att_buf: U64
+  proj_buf: U64
+  gate_buf: U64
+  up_buf: U64
+  logits_buf: U64
+  topk_ids: U64
+  topk_vals: U64
+}
+
+function dtype_code(dtype: Text) -> Result<I64, Text> {
+  if dtype == "BF16" {
+    return Ok(0)
+  }
+  if dtype == "F16" {
+    return Ok(1)
+  }
+  if dtype == "F32" {
+    return Ok(2)
+  }
+  return Err("unsupported dtype: " + dtype)
+}
+
+function accel_load_tensor(sf: safetensors.Safetensors, name: Text) -> Result<U64, Text>
+effects { ffi }
+{
+  const meta = safetensors.get_meta(sf, name)?
+  const code = dtype_code(meta.dtype)?
+  var count = 1
+  for d in meta.shape {
+    count = count * d
+  }
+  const ptr = qwen_load_f32(sf.raw, sf.data_base + meta.start, count, code)
+  if ptr == 0 {
+    return Err("out of memory loading " + name)
+  }
+  return Ok(ptr)
+}
+
+function load_accel_model(dir: Text, cfg: Config) -> Result<AccelModel, Text>
+effects { fs, io, clock, ffi }
+{
+  const t0 = now_ms()
+  const sf = safetensors.load_file(dir + "/model.safetensors")?
+  const embed = accel_load_tensor(sf, "model.embed_tokens.weight")?
+  const final_norm = accel_load_tensor(sf, "model.norm.weight")?
+  var lm_head = embed
+  if !cfg.tie_embeddings && safetensors.has_tensor(sf, "lm_head.weight") {
+    lm_head = accel_load_tensor(sf, "lm_head.weight")?
+  }
+
+  const head_dim = cfg.hidden_size / cfg.n_heads
+  const kv_dim = cfg.n_kv_heads * head_dim
+  const kv_bytes = cfg.max_pos * kv_dim * 4
+
+  var layers: List<AccelLayer> = []
+  var i = 0
+  while i < cfg.n_layers {
+    const p = "model.layers." + text_of_int(i) + "."
+    const lw = AccelLayer {
+      in_norm: accel_load_tensor(sf, p + "input_layernorm.weight")?
+      q_w: accel_load_tensor(sf, p + "self_attn.q_proj.weight")?
+      q_b: accel_load_tensor(sf, p + "self_attn.q_proj.bias")?
+      k_w: accel_load_tensor(sf, p + "self_attn.k_proj.weight")?
+      k_b: accel_load_tensor(sf, p + "self_attn.k_proj.bias")?
+      v_w: accel_load_tensor(sf, p + "self_attn.v_proj.weight")?
+      v_b: accel_load_tensor(sf, p + "self_attn.v_proj.bias")?
+      o_w: accel_load_tensor(sf, p + "self_attn.o_proj.weight")?
+      post_norm: accel_load_tensor(sf, p + "post_attention_layernorm.weight")?
+      gate_w: accel_load_tensor(sf, p + "mlp.gate_proj.weight")?
+      up_w: accel_load_tensor(sf, p + "mlp.up_proj.weight")?
+      down_w: accel_load_tensor(sf, p + "mlp.down_proj.weight")?
+      k_cache: c_alloc(kv_bytes)
+      v_cache: c_alloc(kv_bytes)
+    }
+    layers = list_push<AccelLayer>(layers, lw)
+    i = i + 1
+  }
+
+  print("loaded Accelerate F32 weights in " + text_of_int(now_ms() - t0) + " ms")
+  return Ok(AccelModel {
+    cfg: cfg
+    embed: embed
+    final_norm: final_norm
+    lm_head: lm_head
+    layers: layers
+    x_buf: c_alloc(cfg.hidden_size * 4)
+    xn_buf: c_alloc(cfg.hidden_size * 4)
+    q_buf: c_alloc(cfg.hidden_size * 4)
+    att_buf: c_alloc(cfg.hidden_size * 4)
+    proj_buf: c_alloc(cfg.hidden_size * 4)
+    gate_buf: c_alloc(cfg.intermediate_size * 4)
+    up_buf: c_alloc(cfg.intermediate_size * 4)
+    logits_buf: c_alloc(cfg.vocab_size * 4)
+    topk_ids: c_alloc(256 * 8)
+    topk_vals: c_alloc(256 * 4)
+  })
+}
+
+function accel_forward_token(
+  m: AccelModel,
+  pos: I64,
+  tok_id: I64,
+  compute_logits: Bool
+) -> Unit
+effects { ffi }
+{
+  const cfg = m.cfg
+  const h_dim = cfg.hidden_size
+  const head_dim = h_dim / cfg.n_heads
+  const kv_dim = cfg.n_kv_heads * head_dim
+  const kv_row_bytes = kv_dim * 4
+  const packed_dims = (cfg.n_heads << 32) | (cfg.n_kv_heads << 16) | head_dim
+
+  qwen_copy_row(m.embed, tok_id, m.x_buf, h_dim)
+
+  var li = 0
+  while li < cfg.n_layers {
+    const lw = m.layers[li]
+    const k_slot = u64_add_wrapping(lw.k_cache, u64_bits(pos * kv_row_bytes))
+    const v_slot = u64_add_wrapping(lw.v_cache, u64_bits(pos * kv_row_bytes))
+
+    qwen_rmsnorm(m.x_buf, lw.in_norm, m.xn_buf, h_dim, cfg.rms_eps)
+    qwen_gemv(lw.q_w, m.xn_buf, m.q_buf, h_dim, h_dim, lw.q_b)
+    qwen_gemv(lw.k_w, m.xn_buf, k_slot, kv_dim, h_dim, lw.k_b)
+    qwen_gemv(lw.v_w, m.xn_buf, v_slot, kv_dim, h_dim, lw.v_b)
+
+    qwen_rope_inplace(m.q_buf, cfg.n_heads, head_dim, pos, cfg.rope_theta)
+    qwen_rope_inplace(k_slot, cfg.n_kv_heads, head_dim, pos, cfg.rope_theta)
+    qwen_gqa_step(m.q_buf, lw.k_cache, lw.v_cache, m.att_buf, pos, packed_dims)
+
+    qwen_gemv(lw.o_w, m.att_buf, m.proj_buf, h_dim, h_dim, 0)
+    qwen_add_inplace(m.x_buf, m.proj_buf, h_dim)
+
+    qwen_rmsnorm(m.x_buf, lw.post_norm, m.xn_buf, h_dim, cfg.rms_eps)
+    qwen_gemv(lw.gate_w, m.xn_buf, m.gate_buf, cfg.intermediate_size, h_dim, 0)
+    qwen_gemv(lw.up_w, m.xn_buf, m.up_buf, cfg.intermediate_size, h_dim, 0)
+    qwen_silu_mul(m.gate_buf, m.up_buf, cfg.intermediate_size)
+    qwen_gemv(lw.down_w, m.gate_buf, m.proj_buf, h_dim, cfg.intermediate_size, 0)
+    qwen_add_inplace(m.x_buf, m.proj_buf, h_dim)
+    li = li + 1
+  }
+
+  if compute_logits {
+    qwen_rmsnorm(m.x_buf, m.final_norm, m.xn_buf, h_dim, cfg.rms_eps)
+    qwen_gemv(m.lm_head, m.xn_buf, m.logits_buf, cfg.vocab_size, h_dim, 0)
+  }
+}
+
+// ============================================================================
+// Sampling (shared RNG + top-k temperature sampler for both backends)
+// ============================================================================
+
+type Rng = record {
+  state: U64
+}
+
+type RngDraw = record {
+  rng: Rng
+  value: F64
+}
+
+function rng_uniform(rng: Rng) -> RngDraw {
+  const s = u64_add_wrapping(rng.state, u64_bits(7046029254386353131))
+  var z = s
+  z = u64_mul_wrapping(z ^ (z >> 30), u64_bits(-4658895280553007687))
+  z = u64_mul_wrapping(z ^ (z >> 27), u64_bits(-7723592293110705685))
+  z = z ^ (z >> 31)
+  const top53 = int_bits(z >> 11)
+  return RngDraw {
+    rng: Rng { state: s }
+    value: (f64_of_int(top53) + 0.5) / 9007199254740992.0
+  }
+}
+
+type SampleOut = record {
+  token: I64
+  rng: Rng
+}
+
+function sample_topk_lists(
+  top_ids: List<I64>,
+  top_vals: List<F64>,
+  temperature: F64,
+  rng: Rng
+) -> SampleOut {
+  const k = list_length<I64>(top_ids)
+  const max_v = top_vals[0] / temperature
+  var probs: List<F64> = []
+  var sum_p = 0.0
+  var i = 0
+  while i < k {
+    const e = f64_exp(top_vals[i] / temperature - max_v)
+    probs = list_push<F64>(probs, e)
+    sum_p = sum_p + e
+    i = i + 1
+  }
+  const draw = rng_uniform(rng)
+  const threshold = draw.value * sum_p
+  var cdf = 0.0
+  var picked = top_ids[0]
+  i = 0
+  while i < k {
+    cdf = cdf + probs[i]
+    if cdf >= threshold {
+      picked = top_ids[i]
+      break
+    }
+    i = i + 1
+  }
+  return SampleOut { token: picked, rng: draw.rng }
+}
+
+function sample_pure(logits_arr: Array, temperature: F64, top_k: I64, rng: Rng) -> SampleOut {
+  if temperature <= 0.0 || top_k <= 1 {
+    const best = match array_argmax(logits_arr) {
+      Some(i) => i
+      None => 0
+    }
+    return SampleOut { token: best, rng: rng }
+  }
+  const logits = array_to_list(logits_arr)
+  const n = list_length<F64>(logits)
+  const k = int_min(top_k, n)
+  var top_ids: List<I64> = []
+  var top_vals: List<F64> = []
+  var i = 0
+  while i < k {
+    top_ids = list_push<I64>(top_ids, -1)
+    top_vals = list_push<F64>(top_vals, -1000000000000000000.0)
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    const v = logits[i]
+    if v > top_vals[k - 1] {
+      var pos = k - 1
+      while pos > 0 && v > top_vals[pos - 1] {
+        top_vals = list_set<F64>(top_vals, pos, top_vals[pos - 1])
+        top_ids = list_set<I64>(top_ids, pos, top_ids[pos - 1])
+        pos = pos - 1
+      }
+      top_vals = list_set<F64>(top_vals, pos, v)
+      top_ids = list_set<I64>(top_ids, pos, i)
+    }
+    i = i + 1
+  }
+  return sample_topk_lists(top_ids, top_vals, temperature, rng)
+}
+
+function sample_accel(m: AccelModel, temperature: F64, top_k: I64, rng: Rng) -> SampleOut
+effects { ffi }
+{
+  if temperature <= 0.0 || top_k <= 1 {
+    const best = qwen_argmax_f32(m.logits_buf, m.cfg.vocab_size)
+    return SampleOut { token: best, rng: rng }
+  }
+  const k = int_min(int_min(top_k, 256), m.cfg.vocab_size)
+  qwen_topk_f32(m.logits_buf, m.cfg.vocab_size, k, m.topk_ids, m.topk_vals)
+  var top_ids: List<I64> = []
+  var top_vals: List<F64> = []
+  var i = 0
+  while i < k {
+    top_ids = list_push<I64>(top_ids, int_bits(c_read_u64(m.topk_ids, i * 8)))
+    top_vals = list_push<F64>(top_vals, qwen_get_f32(m.topk_vals, i))
+    i = i + 1
+  }
+  return sample_topk_lists(top_ids, top_vals, temperature, rng)
+}
+
+// ============================================================================
+// CLI & Chat Loop
+// ============================================================================
+
+type CliOpts = record {
+  model_dir: Text
+  prompt: Option<Text>
+  system_prompt: Text
+  max_tokens: I64
+  temperature: F64
+  top_k: I64
+  seed: I64
+  accel: Bool
+}
+
+function parse_cli(args: List<Text>) -> Result<CliOpts, Text> {
+  const n = list_length<Text>(args)
+  if n == 0 {
+    return Err("usage: rift run examples/qwen -- <model_dir> [--accel] [--prompt TEXT] [--system TEXT] [--tokens N] [--temp F] [--top-k K] [--greedy] [--seed N]")
+  }
+  var model_dir = ""
+  var prompt: Option<Text> = None
+  var system_prompt = "You are a helpful, concise assistant."
+  var max_tokens = 128
+  var temperature = 0.7
+  var top_k = 40
+  var seed = 42
+  var accel = false
+
+  var i = 0
+  while i < n {
+    const a = args[i]
+    if a == "--prompt" && i + 1 < n {
+      prompt = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--system" && i + 1 < n {
+      system_prompt = args[i + 1]
+      i = i + 2
+    } else if a == "--tokens" && i + 1 < n {
+      match int_of_text(args[i + 1]) {
+        Some(v) => { max_tokens = v }
+        None => return Err("invalid --tokens value: " + args[i + 1])
+      }
+      i = i + 2
+    } else if a == "--temp" && i + 1 < n {
+      match f64_of_text(args[i + 1]) {
+        Some(v) => { temperature = v }
+        None => return Err("invalid --temp value: " + args[i + 1])
+      }
+      i = i + 2
+    } else if a == "--top-k" && i + 1 < n {
+      match int_of_text(args[i + 1]) {
+        Some(v) => { top_k = v }
+        None => return Err("invalid --top-k value: " + args[i + 1])
+      }
+      i = i + 2
+    } else if a == "--seed" && i + 1 < n {
+      match int_of_text(args[i + 1]) {
+        Some(v) => { seed = v }
+        None => return Err("invalid --seed value: " + args[i + 1])
+      }
+      i = i + 2
+    } else if a == "--greedy" {
+      temperature = 0.0
+      top_k = 1
+      i = i + 1
+    } else if a == "--accel" {
+      accel = true
+      i = i + 1
+    } else if text_starts_with(a, "-") {
+      return Err("unknown option: " + a)
+    } else if model_dir == "" {
+      model_dir = a
+      i = i + 1
+    } else {
+      return Err("unexpected argument: " + a)
+    }
+  }
+  if model_dir == "" {
+    return Err("missing <model_dir>")
+  }
+  return Ok(CliOpts {
+    model_dir: model_dir
+    prompt: prompt
+    system_prompt: system_prompt
+    max_tokens: max_tokens
+    temperature: temperature
+    top_k: top_k
+    seed: seed
+    accel: accel
+  })
+}
+
+type AccelGenOut = record {
+  tokens: List<I64>
+  pos: I64
+  rng: Rng
+  prefill_ms: I64
+  decode_ms: I64
+}
+
+function generate_accel(
+  m: AccelModel,
+  tok: bpe.Tokenizer,
+  start_pos: I64,
+  prompt_ids: List<I64>,
+  max_new: I64,
+  temperature: F64,
+  top_k: I64,
+  rng_in: Rng
+) -> AccelGenOut
+effects { clock, ffi }
+{
+  const t_pre = now_ms()
+  var pos = start_pos
+  var rng = rng_in
+  const n_p = list_length<I64>(prompt_ids)
+  var i = 0
+  while i < n_p && pos < m.cfg.max_pos {
+    accel_forward_token(m, pos, prompt_ids[i], i + 1 == n_p)
+    pos = pos + 1
+    i = i + 1
+  }
+  const prefill_ms = now_ms() - t_pre
+
+  const t_dec = now_ms()
+  var out: List<I64> = []
+  var step = 0
+  while step < max_new && pos < m.cfg.max_pos {
+    const s = sample_accel(m, temperature, top_k, rng)
+    rng = s.rng
+    const next_id = s.token
+    if next_id == tok.im_end_id || next_id == tok.endoftext_id {
+      break
+    }
+    out = list_push<I64>(out, next_id)
+    if step + 1 < max_new && pos < m.cfg.max_pos {
+      accel_forward_token(m, pos, next_id, true)
+      pos = pos + 1
+    }
+    step = step + 1
+  }
+  const decode_ms = now_ms() - t_dec
+  return AccelGenOut {
+    tokens: out
+    pos: pos
+    rng: rng
+    prefill_ms: prefill_ms
+    decode_ms: decode_ms
+  }
+}
+
+type PureGenOut = record {
+  tokens: List<I64>
+  cache: PureCache
+  rng: Rng
+  prefill_ms: I64
+  decode_ms: I64
+}
+
+function generate_pure(
+  m: PureModel,
+  tok: bpe.Tokenizer,
+  cache_in: PureCache,
+  prompt_ids: List<I64>,
+  max_new: I64,
+  temperature: F64,
+  top_k: I64,
+  rng_in: Rng
+) -> PureGenOut
+effects { clock }
+{
+  const t_pre = now_ms()
+  var cache = cache_in
+  var rng = rng_in
+  var last_logits: Option<Array> = None
+  const n_p = list_length<I64>(prompt_ids)
+  var i = 0
+  while i < n_p && cache.len < m.cfg.max_pos {
+    const fo = pure_forward_token(m, cache, prompt_ids[i], i + 1 == n_p)
+    cache = fo.cache
+    last_logits = fo.logits
+    i = i + 1
+  }
+  const prefill_ms = now_ms() - t_pre
+
+  const t_dec = now_ms()
+  var out: List<I64> = []
+  var step = 0
+  while step < max_new && cache.len < m.cfg.max_pos {
+    match last_logits {
+      Some(logits) => {
+        const s = sample_pure(logits, temperature, top_k, rng)
+        rng = s.rng
+        const next_id = s.token
+        if next_id == tok.im_end_id || next_id == tok.endoftext_id {
+          break
+        }
+        out = list_push<I64>(out, next_id)
+        if step + 1 < max_new && cache.len < m.cfg.max_pos {
+          const fo = pure_forward_token(m, cache, next_id, true)
+          cache = fo.cache
+          last_logits = fo.logits
+        }
+      }
+      None => break
+    }
+    step = step + 1
+  }
+  const decode_ms = now_ms() - t_dec
+  return PureGenOut {
+    tokens: out
+    cache: cache
+    rng: rng
+    prefill_ms: prefill_ms
+    decode_ms: decode_ms
+  }
+}
+
+function print_stats(n_prompt: I64, prefill_ms: I64, n_gen: I64, decode_ms: I64, ctx_len: I64) -> Unit
+effects { io }
+{
+  const tok_s = if decode_ms > 0 {
+    f64_of_int(n_gen) * 1000.0 / f64_of_int(decode_ms)
+  } else {
+    0.0
+  }
+  eprint(
+    "[prefill=" + text_of_int(n_prompt) + " tok (" + text_of_int(prefill_ms) +
+    " ms), decode=" + text_of_int(n_gen) + " tok (" + text_of_int(decode_ms) +
+    " ms, " + text_of_f64_fixed(tok_s, 1) + " tok/s), ctx=" + text_of_int(ctx_len) + "]"
+  )
+}
+
+function run_accel_mode(opts: CliOpts, cfg: Config, tok: bpe.Tokenizer) -> Result<Unit, Text>
+effects { io, fs, clock, ffi }
+{
+  const model = load_accel_model(opts.model_dir, cfg)?
+  var rng = Rng { state: u64_bits(opts.seed) }
+  const sys_ids = bpe.encode_chat_turn(tok, "system", opts.system_prompt)
+  const end_turn = list_concat<I64>([tok.im_end_id], bpe.encode(tok, "\n"))
+
+  match opts.prompt {
+    Some(q) => {
+      var ids = list_concat<I64>(sys_ids, bpe.encode_chat_turn(tok, "user", q))
+      ids = list_concat<I64>(ids, bpe.encode_assistant_prefix(tok))
+      const res = generate_accel(model, tok, 0, ids, opts.max_tokens, opts.temperature, opts.top_k, rng)
+      print(text_trim(bpe.decode(tok, res.tokens)))
+      print_stats(list_length<I64>(ids), res.prefill_ms, list_length<I64>(res.tokens), res.decode_ms, res.pos)
+      return Ok(())
+    }
+    None => {
+      print("Qwen2.5 chatbot ready (Rift + BLAS/Accelerate FFI). Type a message or /quit (or /reset).")
+      var pos = 0
+      var initialized = false
+      while true {
+        print("You:")
+        match read_line() {
+          None => break
+          Some(raw_line) => {
+            const line = text_trim(raw_line)
+            if line == "/quit" || line == "/exit" {
+              break
+            }
+            if line == "/reset" {
+              pos = 0
+              initialized = false
+              print("[conversation reset]")
+            } else if text_length(line) > 0 {
+              var turn_ids: List<I64> = []
+              if !initialized {
+                turn_ids = list_concat<I64>(sys_ids, bpe.encode_chat_turn(tok, "user", line))
+                initialized = true
+              } else {
+                turn_ids = list_concat<I64>(end_turn, bpe.encode_chat_turn(tok, "user", line))
+              }
+              turn_ids = list_concat<I64>(turn_ids, bpe.encode_assistant_prefix(tok))
+              if pos + list_length<I64>(turn_ids) + opts.max_tokens >= cfg.max_pos {
+                pos = 0
+                turn_ids = list_concat<I64>(sys_ids, bpe.encode_chat_turn(tok, "user", line))
+                turn_ids = list_concat<I64>(turn_ids, bpe.encode_assistant_prefix(tok))
+              }
+              const res = generate_accel(model, tok, pos, turn_ids, opts.max_tokens, opts.temperature, opts.top_k, rng)
+              pos = res.pos
+              rng = res.rng
+              print("AI: " + text_trim(bpe.decode(tok, res.tokens)))
+              print_stats(list_length<I64>(turn_ids), res.prefill_ms, list_length<I64>(res.tokens), res.decode_ms, pos)
+            }
+          }
+        }
+      }
+      return Ok(())
+    }
+  }
+}
+
+function run_pure_mode(opts: CliOpts, cfg: Config, tok: bpe.Tokenizer) -> Result<Unit, Text>
+effects { io, fs, clock }
+{
+  const model = load_pure_model(opts.model_dir, cfg)?
+  var rng = Rng { state: u64_bits(opts.seed) }
+  const sys_ids = bpe.encode_chat_turn(tok, "system", opts.system_prompt)
+  const end_turn = list_concat<I64>([tok.im_end_id], bpe.encode(tok, "\n"))
+
+  match opts.prompt {
+    Some(q) => {
+      var ids = list_concat<I64>(sys_ids, bpe.encode_chat_turn(tok, "user", q))
+      ids = list_concat<I64>(ids, bpe.encode_assistant_prefix(tok))
+      const res = generate_pure(model, tok, empty_pure_cache(cfg.n_layers), ids, opts.max_tokens, opts.temperature, opts.top_k, rng)
+      print(text_trim(bpe.decode(tok, res.tokens)))
+      print_stats(list_length<I64>(ids), res.prefill_ms, list_length<I64>(res.tokens), res.decode_ms, res.cache.len)
+      return Ok(())
+    }
+    None => {
+      print("Qwen2.5 chatbot ready (100% pure Rift, zero FFI). Type a message or /quit (or /reset).")
+      var cache = empty_pure_cache(cfg.n_layers)
+      var initialized = false
+      while true {
+        print("You:")
+        match read_line() {
+          None => break
+          Some(raw_line) => {
+            const line = text_trim(raw_line)
+            if line == "/quit" || line == "/exit" {
+              break
+            }
+            if line == "/reset" {
+              cache = empty_pure_cache(cfg.n_layers)
+              initialized = false
+              print("[conversation reset]")
+            } else if text_length(line) > 0 {
+              var turn_ids: List<I64> = []
+              if !initialized {
+                turn_ids = list_concat<I64>(sys_ids, bpe.encode_chat_turn(tok, "user", line))
+                initialized = true
+              } else {
+                turn_ids = list_concat<I64>(end_turn, bpe.encode_chat_turn(tok, "user", line))
+              }
+              turn_ids = list_concat<I64>(turn_ids, bpe.encode_assistant_prefix(tok))
+              if cache.len + list_length<I64>(turn_ids) + opts.max_tokens >= cfg.max_pos {
+                cache = empty_pure_cache(cfg.n_layers)
+                turn_ids = list_concat<I64>(sys_ids, bpe.encode_chat_turn(tok, "user", line))
+                turn_ids = list_concat<I64>(turn_ids, bpe.encode_assistant_prefix(tok))
+              }
+              const res = generate_pure(model, tok, cache, turn_ids, opts.max_tokens, opts.temperature, opts.top_k, rng)
+              cache = res.cache
+              rng = res.rng
+              print("AI: " + text_trim(bpe.decode(tok, res.tokens)))
+              print_stats(list_length<I64>(turn_ids), res.prefill_ms, list_length<I64>(res.tokens), res.decode_ms, cache.len)
+            }
+          }
+        }
+      }
+      return Ok(())
+    }
+  }
+}
+
+function run_app() -> Result<Unit, Text>
+effects { io, fs, env, clock, ffi }
+{
+  const opts = parse_cli(program_args())?
+  const cfg = load_config(opts.model_dir + "/config.json")?
+  print(
+    "loading Qwen2.5 from " + opts.model_dir +
+    " (layers=" + text_of_int(cfg.n_layers) +
+    ", hidden=" + text_of_int(cfg.hidden_size) +
+    ", heads=" + text_of_int(cfg.n_heads) + "/" + text_of_int(cfg.n_kv_heads) +
+    ", vocab=" + text_of_int(cfg.vocab_size) + ")..."
+  )
+  const tok = bpe.load(opts.model_dir + "/vocab.json", opts.model_dir + "/merges.txt")?
+  if opts.accel {
+    return run_accel_mode(opts, cfg, tok)
+  }
+  return run_pure_mode(opts, cfg, tok)
+}
+
+function main() -> Unit
+effects { io, fs, env, clock, ffi }
+{
+  match run_app() {
+    Ok(_) => {}
+    Err(msg) => {
+      eprint("error: " + msg)
+      set_exit_status(1)
+    }
+  }
+}
