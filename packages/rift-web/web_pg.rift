@@ -14,7 +14,15 @@ type PgConfig = record {
 /// The channel holds unread bytes between requests. Each request takes it until ReadyForQuery.
 type PgConn = record { socket: Conn, unread: Channel<Bytes>, timeout_ms: I64 }
 
-type PgPool = record { idle: Channel<PgConn>, size: I64 }
+type PgNotification = record { pid: I64, channel: Text, payload: Text }
+
+type PoolWaiter = record { reply: Channel<Result<PgConn, web_db.DbError>>, cancelled: Channel<Unit> }
+
+type PoolCmd = union { Acquire(PoolWaiter), Release(PgConn), Discarded, Prune(Channel<Unit>), Close }
+
+type SendOutcome = union { Sent, Closed, TimedOut }
+
+type PgPool = record { commands: Channel<PoolCmd>, closed: Channel<Unit>, actor: Task<Unit> }
 
 type PgExecOut = record { conn: PgConn, rows_affected: I64 }
 
@@ -23,6 +31,10 @@ type PgQueryOut = record { conn: PgConn, result: web_db.QueryResult }
 type PgOneOut = record { conn: PgConn, row: Option<web_db.Row> }
 
 type Frame = record { tag: U8, body: Bytes, rest: Bytes }
+
+type FillWait = union { Got(Bytes), TimedOut(Bytes) }
+
+type FrameWait = union { Got(Frame), TimedOut(Bytes) }
 
 type Columns = record { names: List<Text>, oids: List<U32> }
 
@@ -87,6 +99,56 @@ effects { net, clock }
   return Ok(Frame { tag: data[0], body: bytes_slice(data, 5, end), rest: bytes_slice(data, end, bytes_length(data)) })
 }
 
+/// Read until the buffer contains at least `needed` bytes or the deadline expires,
+/// preserving any partial bytes already buffered.
+function fill_within(conn: PgConn, unread: Bytes, needed: I64, started: I64, timeout_ms: I64) -> Result<FillWait, web_db.DbError>
+effects { net, clock }
+{
+  var data = unread
+  var tried_zero = false
+  while bytes_length(data) < needed {
+    const elapsed = int_max(0, now_ms() - started)
+    var remaining = timeout_ms - elapsed
+    if remaining <= 0 {
+      if timeout_ms <= 0 && !tried_zero {
+        tried_zero = true
+        remaining = 0
+      } else {
+        return Ok(FillWait.TimedOut(data))
+      }
+    }
+    const limit = int_min(65536, int_max(8192, needed - bytes_length(data)))
+    match net_read_within(conn.socket, limit, remaining) {
+      Ok(chunk) => {
+        if bytes_length(chunk) == 0 { return Err(web_db.db_error("IO", "unexpected end of stream")) }
+        data = bytes_concat(data, chunk)
+      }
+      Err(e) => {
+        if e == timed_out() { return Ok(FillWait.TimedOut(data)) }
+        return Err(web_db.db_error("IO", e))
+      }
+    }
+  }
+  return Ok(FillWait.Got(data))
+}
+
+function read_frame_within(conn: PgConn, unread: Bytes, started: I64, timeout_ms: I64) -> Result<FrameWait, web_db.DbError>
+effects { net, clock }
+{
+  const head = match fill_within(conn, unread, 5, started, timeout_ms)? {
+    FillWait.Got(b) => b
+    FillWait.TimedOut(partial) => { return Ok(FrameWait.TimedOut(partial)) }
+  }
+  const size = int_of_u32(bytes_u32_be(head, 1))
+  if size < 4 || size > 1073741823 { return Err(protocol("invalid message length")) }
+  const end = size + 1
+  const data = match fill_within(conn, head, end, started, timeout_ms)? {
+    FillWait.Got(b) => b
+    FillWait.TimedOut(partial) => { return Ok(FrameWait.TimedOut(partial)) }
+  }
+  return Ok(FrameWait.Got(Frame { tag: data[0], body: bytes_slice(data, 5, end), rest: bytes_slice(data, end, bytes_length(data)) }))
+}
+
 function write_packet(conn: PgConn, data: Bytes) -> Result<Unit, web_db.DbError>
 effects { net, clock }
 {
@@ -117,6 +179,60 @@ function parse_error(data: Bytes) -> web_db.DbError {
     }
   }
   return protocol("invalid ErrorResponse")
+}
+
+/// Decode a PostgreSQL v3 NotificationResponse ('A') body: 4-byte BE int32 PID,
+/// NUL-terminated channel, and NUL-terminated payload.
+function parse_notification(data: Bytes) -> Result<PgNotification, web_db.DbError>
+example parse_notification(b"\0\0\x04\xd2events\0hello world\0") == Ok(PgNotification { pid: 1234, channel: "events", payload: "hello world" })
+example parse_notification(b"\0\0\0\x01ch\0\0") == Ok(PgNotification { pid: 1, channel: "ch", payload: "" })
+example parse_notification(b"\0\0\0") == Err(web_db.db_error("PROTOCOL", "invalid NotificationResponse"))
+example parse_notification(b"\0\0\0\x01ch\0no_nul") == Err(web_db.db_error("PROTOCOL", "invalid NotificationResponse"))
+example parse_notification(b"\0\0\0\x01ch\0ok\0extra") == Err(web_db.db_error("PROTOCOL", "invalid NotificationResponse"))
+{
+  const length = bytes_length(data)
+  if length < 6 { return Err(protocol("invalid NotificationResponse")) }
+  const ch_end = match bytes_find_byte(data, 0, 4) {
+    Some(pos) => pos
+    None => { return Err(protocol("invalid NotificationResponse")) }
+  }
+  const pay_end = match bytes_find_byte(data, 0, ch_end + 1) {
+    Some(pos) => pos
+    None => { return Err(protocol("invalid NotificationResponse")) }
+  }
+  if pay_end + 1 != length { return Err(protocol("invalid NotificationResponse")) }
+  const pid = int_of_i32(i32_wrap(int_of_u32(bytes_u32_be(data, 0))))
+  const ch = utf8(bytes_slice(data, 4, ch_end))?
+  const payload = utf8(bytes_slice(data, ch_end + 1, pay_end))?
+  return Ok(PgNotification { pid: pid, channel: ch, payload: payload })
+}
+
+/// Validate a safe SQL identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`.
+function valid_identifier(name: Text) -> Bool
+example valid_identifier("events")
+example valid_identifier("_ch_123")
+example valid_identifier("Events_A9")
+example !valid_identifier("")
+example !valid_identifier("1abc")
+example !valid_identifier("a; DROP TABLE x")
+example !valid_identifier("a-b")
+{
+  const data = bytes_of_text(name)
+  const n = bytes_length(data)
+  if n == 0 { return false }
+  const first = data[0]
+  if !(first >= b'a' && first <= b'z') && !(first >= b'A' && first <= b'Z') && first != b'_' {
+    return false
+  }
+  var i = 1
+  while i < n {
+    const b = data[i]
+    if !(b >= b'a' && b <= b'z') && !(b >= b'A' && b <= b'Z') && !(b >= b'0' && b <= b'9') && b != b'_' {
+      return false
+    }
+    i = i + 1
+  }
+  return true
 }
 
 /// The SHA-256 round constants.
@@ -775,6 +891,7 @@ effects { net, clock }
 {
   write_packet(conn, request)?
   var rest = unread
+  var queued = b""
   var error: Option<web_db.DbError> = None
   var cols = Columns { names: [], oids: [] }
   var rows: List<web_db.Row> = []
@@ -784,10 +901,14 @@ effects { net, clock }
     rest = frame.rest
     if frame.tag == b'Z' {
       if !ready(frame.body) { return Err(protocol("invalid ReadyForQuery")) }
-      send<Bytes>(conn.unread, rest)
+      send<Bytes>(conn.unread, bytes_concat(queued, rest))
       return Ok(match error { Some(e) => Err(e) None => Ok(web_db.QueryResult { rows: rows, rows_affected: count }) })
     }
-    if frame.tag == b'E' { error = Some(parse_error(frame.body)) }
+    if frame.tag == b'A' {
+      const _ = parse_notification(frame.body)?
+      queued = bytes_concat(queued, packet(b'A', frame.body))
+    }
+    else if frame.tag == b'E' { error = Some(parse_error(frame.body)) }
     else if frame.tag == b'T' && mode != RowMode.Discard { cols = description(frame.body)? }
     else if frame.tag == b'D' && (mode == RowMode.All || (mode == RowMode.First && list_length<web_db.Row>(rows) == 0)) {
       rows = list_push<web_db.Row>(rows, data_row(cols, frame.body)?)
@@ -867,48 +988,382 @@ effects { net, clock }
   return exec_simple(conn, "ROLLBACK")
 }
 
+/// Subscribe the connection to asynchronous PostgreSQL notifications on `channel`.
+/// `channel` must be a safe SQL identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`.
+function listen(conn: PgConn, channel: Text) -> Result<Unit, web_db.DbError>
+effects { net, clock }
+{
+  if !valid_identifier(channel) { return Err(protocol("invalid channel identifier: " + channel)) }
+  const _ = exec_simple(conn, "LISTEN " + channel)?
+  return Ok(())
+}
+
+/// Unsubscribe the connection from asynchronous PostgreSQL notifications on `channel`.
+/// `channel` must be a safe SQL identifier matching `[a-zA-Z_][a-zA-Z0-9_]*`.
+function unlisten(conn: PgConn, channel: Text) -> Result<Unit, web_db.DbError>
+effects { net, clock }
+{
+  if !valid_identifier(channel) { return Err(protocol("invalid channel identifier: " + channel)) }
+  const _ = exec_simple(conn, "UNLISTEN " + channel)?
+  return Ok(())
+}
+
+/// Send an asynchronous notification on `channel` with `payload` via parameterized `pg_notify($1, $2)`.
+function notify(conn: PgConn, channel: Text, payload: Text) -> Result<Unit, web_db.DbError>
+effects { net, clock }
+{
+  const _ = exec(conn, "SELECT pg_notify($1, $2)", [web_db.SqlValue.Text(channel), web_db.SqlValue.Text(payload)])?
+  return Ok(())
+}
+
+/// Wait up to `timeout_ms` milliseconds for the next PostgreSQL notification on `conn`.
+/// Drains any notifications already buffered during earlier queries first, returning
+/// `Ok(None)` on timeout and `Ok(Some(note))` when a notification arrives.
+function wait_notification(conn: PgConn, timeout_ms: I64) -> Result<Option<PgNotification>, web_db.DbError>
+effects { net, clock }
+{
+  const started = now_ms()
+  const unread = match receive_within<Bytes>(conn.unread, int_max(0, timeout_ms)) {
+    Ok(Some(b)) => b
+    Ok(None) => { return Err(web_db.db_error("IO", "connection closed")) }
+    Err(_) => { return Ok(None) }
+  }
+  var rest = unread
+  while true {
+    match read_frame_within(conn, rest, started, timeout_ms) {
+      Ok(FrameWait.TimedOut(partial)) => {
+        send<Bytes>(conn.unread, partial)
+        return Ok(None)
+      }
+      Ok(FrameWait.Got(frame)) => {
+        rest = frame.rest
+        if frame.tag == b'A' {
+          match parse_notification(frame.body) {
+            Ok(note) => {
+              send<Bytes>(conn.unread, rest)
+              return Ok(Some(note))
+            }
+            Err(e) => {
+              net_close(conn.socket)
+              prelude.close<Bytes>(conn.unread)
+              return Err(e)
+            }
+          }
+        }
+        if frame.tag == b'N' || frame.tag == b'S' { continue }
+        if frame.tag == b'E' {
+          net_close(conn.socket)
+          prelude.close<Bytes>(conn.unread)
+          return Err(parse_error(frame.body))
+        }
+        net_close(conn.socket)
+        prelude.close<Bytes>(conn.unread)
+        return Err(protocol("unexpected asynchronous frame"))
+      }
+      Err(e) => {
+        net_close(conn.socket)
+        prelude.close<Bytes>(conn.unread)
+        return Err(e)
+      }
+    }
+  }
+  return Ok(None)
+}
+
+function is_cancelled(w: PoolWaiter) -> Bool {
+  return select {
+    receive<Unit>(w.cancelled) as _ => true
+    otherwise => false
+  }
+}
+
+function is_healthy(conn: PgConn) -> Bool {
+  return select {
+    receive<Bytes>(conn.unread) as item => match item {
+      Some(b) => {
+        send<Bytes>(conn.unread, b)
+        true
+      }
+      None => false
+    }
+    otherwise => false
+  }
+}
+
+function pop_waiter(inout waiters: List<PoolWaiter>) -> Option<PoolWaiter> {
+  while list_length<PoolWaiter>(waiters) > 0 {
+    const first = waiters[0]
+    waiters = list_slice<PoolWaiter>(waiters, 1, list_length<PoolWaiter>(waiters))
+    if !is_cancelled(first) { return Some(first) }
+  }
+  return None
+}
+
+function hand_or_park(conn: PgConn, max_conns: I64, inout idle: List<PgConn>, inout waiters: List<PoolWaiter>) -> Unit
+effects { net, clock }
+{
+  match pop_waiter(inout waiters) {
+    Some(w) => send<Result<PgConn, web_db.DbError>>(w.reply, Ok(conn))
+    None => {
+      if list_length<PgConn>(idle) < max_conns {
+        idle = list_push<PgConn>(idle, conn)
+      } else {
+        close(conn)
+      }
+    }
+  }
+}
+
+function wake_waiters(max_conns: I64, inout active: I64, inout idle: List<PgConn>, inout waiters: List<PoolWaiter>, opener: fn() -> Result<PgConn, web_db.DbError>) -> Unit
+effects { net, clock, ..opener }
+{
+  while active < max_conns {
+    match pop_waiter(inout waiters) {
+      None => break
+      Some(w) => {
+        match opener() {
+          Ok(conn) => {
+            active = active + 1
+            if !is_cancelled(w) {
+              send<Result<PgConn, web_db.DbError>>(w.reply, Ok(conn))
+            } else {
+              hand_or_park(conn, max_conns, inout idle, inout waiters)
+            }
+          }
+          Err(e) => {
+            if !is_cancelled(w) { send<Result<PgConn, web_db.DbError>>(w.reply, Err(e)) }
+          }
+        }
+      }
+    }
+  }
+}
+
+function run_pool_actor(max_conns: I64, initial: List<PgConn>, commands: Channel<PoolCmd>, closed: Channel<Unit>, opener: fn() -> Result<PgConn, web_db.DbError>) -> Unit
+effects { net, clock, ..opener }
+{
+  var idle = initial
+  var active = list_length<PgConn>(initial)
+  var waiters: List<PoolWaiter> = []
+  while true {
+    match receive<PoolCmd>(commands) {
+      None => break
+      Some(cmd) => {
+        match cmd {
+          PoolCmd.Acquire(w) => {
+            if is_cancelled(w) { continue }
+            var served = false
+            while list_length<PgConn>(idle) > 0 {
+              const last = list_length<PgConn>(idle) - 1
+              const conn = idle[last]
+              idle = list_slice<PgConn>(idle, 0, last)
+              if is_healthy(conn) {
+                send<Result<PgConn, web_db.DbError>>(w.reply, Ok(conn))
+                served = true
+                break
+              } else {
+                close(conn)
+                active = int_max(0, active - 1)
+              }
+            }
+            if served { continue }
+            if active < max_conns {
+              match opener() {
+                Ok(conn) => {
+                  active = active + 1
+                  if !is_cancelled(w) {
+                    send<Result<PgConn, web_db.DbError>>(w.reply, Ok(conn))
+                  } else {
+                    hand_or_park(conn, max_conns, inout idle, inout waiters)
+                  }
+                }
+                Err(e) => {
+                  if !is_cancelled(w) { send<Result<PgConn, web_db.DbError>>(w.reply, Err(e)) }
+                }
+              }
+            } else {
+              waiters = list_push<PoolWaiter>(waiters, w)
+            }
+          }
+          PoolCmd.Release(conn) => {
+            if is_healthy(conn) {
+              hand_or_park(conn, max_conns, inout idle, inout waiters)
+            } else {
+              close(conn)
+              active = int_max(0, active - 1)
+              wake_waiters(max_conns, inout active, inout idle, inout waiters, opener)
+            }
+          }
+          PoolCmd.Discarded => {
+            active = int_max(0, active - 1)
+            wake_waiters(max_conns, inout active, inout idle, inout waiters, opener)
+          }
+          PoolCmd.Prune(ack) => {
+            var live: List<PoolWaiter> = []
+            for w in waiters {
+              if !is_cancelled(w) { live = list_push<PoolWaiter>(live, w) }
+            }
+            waiters = live
+            send<Unit>(ack, ())
+          }
+          PoolCmd.Close => {
+            for conn in idle { close(conn) }
+            idle = []
+            for w in waiters {
+              if !is_cancelled(w) {
+                send<Result<PgConn, web_db.DbError>>(w.reply, Err(web_db.db_error("POOL", "pool closed")))
+              }
+            }
+            waiters = []
+            prelude.close<Unit>(closed)
+            return
+          }
+        }
+      }
+    }
+  }
+  prelude.close<Unit>(closed)
+}
+
+function pool_actor_plain(cfg: PgConfig, max_conns: I64, initial: List<PgConn>, commands: Channel<PoolCmd>, closed: Channel<Unit>) -> Unit
+effects { net, clock, random }
+{
+  run_pool_actor(max_conns, initial, commands, closed, fn() -> Result<PgConn, web_db.DbError> effects { net, clock, random } { return connect(cfg) })
+}
+
+function pool_actor_ssl(cfg: PgConfig, ssl_mode: Text, ca_file: Text, max_conns: I64, commands: Channel<PoolCmd>, closed: Channel<Unit>) -> Unit
+effects { net, fs, clock, random }
+{
+  const initial: List<PgConn> = []
+  run_pool_actor(max_conns, initial, commands, closed, fn() -> Result<PgConn, web_db.DbError> effects { net, fs, clock, random } { return connect_with_ssl(cfg, ssl_mode, ca_file) })
+}
+
 /// Open all connections before returning the pool.
 function pool_new(cfg: PgConfig, size: I64) -> Result<PgPool, web_db.DbError>
 effects { net, clock, random }
 {
   if size < 1 { return Err(protocol("pool size must be positive")) }
-  const idle = channel<PgConn>(size)
+  var initial: List<PgConn> = []
   for _ in list_range(0, size) {
     match connect(cfg) {
-      Ok(conn) => send<PgConn>(idle, conn)
+      Ok(conn) => { initial = list_push<PgConn>(initial, conn) }
       Err(e) => {
-        prelude.close<PgConn>(idle)
-        while true {
-          match receive<PgConn>(idle) { Some(conn) => close(conn) None => break }
-        }
+        for opened in initial { close(opened) }
         return Err(e)
       }
     }
   }
-  return Ok(PgPool { idle: idle, size: size })
+  const commands = channel<PoolCmd>(0)
+  const closed = channel<Unit>(0)
+  const actor = spawn pool_actor_plain(cfg, size, initial, commands, closed)
+  return Ok(PgPool { commands: commands, closed: closed, actor: actor })
 }
 
-/// Wait for an idle connection. The borrower owns it until release.
+/// Create a lazy actor-backed connection pool supporting TLS and up to `max_conns` connections.
+function pool_open(cfg: PgConfig, ssl_mode: Text, ca_file: Text, max_conns: I64) -> Result<PgPool, web_db.DbError>
+effects { net, fs, clock, random }
+{
+  if max_conns < 1 { return Err(protocol("pool size must be positive")) }
+  if ssl_mode != "disable" && ssl_mode != "prefer" && ssl_mode != "require" {
+    return Err(web_db.db_error("08000", "invalid ssl_mode: " + ssl_mode))
+  }
+  if has_zero(cfg.user) || has_zero(cfg.database) || has_zero(cfg.password) {
+    return Err(protocol("zero byte in connection settings"))
+  }
+  const commands = channel<PoolCmd>(0)
+  const closed = channel<Unit>(0)
+  const actor = spawn pool_actor_ssl(cfg, ssl_mode, ca_file, max_conns, commands, closed)
+  return Ok(PgPool { commands: commands, closed: closed, actor: actor })
+}
+
+/// Wait for a pooled connection. The borrower owns it until release or discard.
 function pool_acquire(pool: PgPool) -> Result<PgConn, web_db.DbError> {
-  return match receive<PgConn>(pool.idle) {
-    Some(conn) => Ok(conn)
+  const reply = channel<Result<PgConn, web_db.DbError>>(1)
+  const cancelled = channel<Unit>(0)
+  const sent = select {
+    receive<Unit>(pool.closed) as _ => false
+    send<PoolCmd>(pool.commands, PoolCmd.Acquire(PoolWaiter { reply: reply, cancelled: cancelled })) => true
+  }
+  if !sent { return Err(web_db.db_error("POOL", "pool closed")) }
+  return match receive<Result<PgConn, web_db.DbError>>(reply) {
+    Some(res) => res
     None => Err(web_db.db_error("POOL", "pool closed"))
+  }
+}
+
+/// Wait up to `timeout_ms` milliseconds for a pooled connection.
+function pool_acquire_within(pool: PgPool, timeout_ms: I64) -> Result<PgConn, web_db.DbError>
+effects { net, clock }
+{
+  const started = now_ms()
+  const limit = int_max(0, timeout_ms)
+  const reply = channel<Result<PgConn, web_db.DbError>>(1)
+  const cancelled = channel<Unit>(0)
+  const sent = select {
+    receive<Unit>(pool.closed) as _ => SendOutcome.Closed
+    send<PoolCmd>(pool.commands, PoolCmd.Acquire(PoolWaiter { reply: reply, cancelled: cancelled })) => SendOutcome.Sent
+    after limit => SendOutcome.TimedOut
+  }
+  match sent {
+    SendOutcome.Closed => return Err(web_db.db_error("POOL", "pool closed"))
+    SendOutcome.TimedOut => return Err(web_db.db_error("POOL", timed_out()))
+    SendOutcome.Sent => {}
+  }
+  const remaining = int_max(0, limit - int_max(0, now_ms() - started))
+  match receive_within<Result<PgConn, web_db.DbError>>(reply, remaining) {
+    Ok(Some(res)) => return res
+    Ok(None) => return Err(web_db.db_error("POOL", "pool closed"))
+    Err(_) => {
+      prelude.close<Unit>(cancelled)
+      const ack = channel<Unit>(1)
+      const pruned = select {
+        receive<Unit>(pool.closed) as _ => false
+        send<PoolCmd>(pool.commands, PoolCmd.Prune(ack)) => true
+      }
+      if pruned {
+        const _ = receive<Unit>(ack)
+      }
+      match receive_within<Result<PgConn, web_db.DbError>>(reply, 0) {
+        Ok(Some(Ok(conn))) => {
+          const returned = select {
+            receive<Unit>(pool.closed) as _ => false
+            send<PoolCmd>(pool.commands, PoolCmd.Release(conn)) => true
+          }
+          if !returned { close(conn) }
+        }
+        _ => {}
+      }
+      return Err(web_db.db_error("POOL", timed_out()))
+    }
   }
 }
 
 /// Return a borrowed connection after its transaction ends.
 function pool_release(pool: PgPool, conn: PgConn) -> Unit {
-  send<PgConn>(pool.idle, conn)
+  const _ = select {
+    receive<Unit>(pool.closed) as _ => false
+    send<PoolCmd>(pool.commands, PoolCmd.Release(conn)) => true
+  }
 }
 
-/// Return each borrowed connection before shutdown. Close each pool once.
-function pool_close(pool: PgPool) -> Unit
+/// Close a broken connection and decrement the active count so waiters can open a replacement.
+function pool_discard(pool: PgPool, conn: PgConn) -> Unit
 effects { net, clock }
 {
-  for _ in list_range(0, pool.size) {
-    match receive<PgConn>(pool.idle) { Some(conn) => close(conn) None => return }
+  close(conn)
+  const _ = select {
+    receive<Unit>(pool.closed) as _ => false
+    send<PoolCmd>(pool.commands, PoolCmd.Discarded) => true
   }
-  prelude.close<PgConn>(pool.idle)
+}
+
+/// Close all idle connections and stop the pool actor cleanly.
+function pool_close(pool: PgPool) -> Unit {
+  const _ = select {
+    receive<Unit>(pool.closed) as _ => false
+    send<PoolCmd>(pool.commands, PoolCmd.Close) => true
+  }
+  wait<Unit>(pool.actor)
 }
 
 // UNICODE LICENSE V3
