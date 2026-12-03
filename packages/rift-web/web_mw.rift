@@ -1,0 +1,445 @@
+module web_mw
+import web_http
+import web_auth
+
+type CorsConfig = record {
+  allowed_origins: List<Text>
+  allowed_methods: List<Text>
+  allowed_headers: List<Text>
+  expose_headers: List<Text>
+  allow_credentials: Bool
+  max_age_secs: I64
+}
+
+type RateWindow = record {
+  window_start_ms: I64
+  count: I64
+}
+
+type RateState = record {
+  entries: Map<Text, RateWindow>
+}
+
+type RateLimiter = record {
+  max_requests: I64
+  window_ms: I64
+  max_keys: I64
+  state: Channel<RateState>
+}
+
+/// Construct a conservative CORS configuration for an explicit origin allowlist.
+function default_cors(allowed_origins: List<Text>) -> CorsConfig
+example !default_cors(["https://app.example"]).allow_credentials
+{
+  return CorsConfig {
+    allowed_origins: allowed_origins,
+    allowed_methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowed_headers: ["Content-Type", "Authorization", "X-CSRF-Token"],
+    expose_headers: [],
+    allow_credentials: false,
+    max_age_secs: 600
+  }
+}
+
+function matched_origin(origin: Text, cfg: CorsConfig) -> Option<Text> {
+  if origin == "" { return None }
+  if origin != "*" && list_contains<Text>(cfg.allowed_origins, origin) {
+    return Some(origin)
+  }
+  if !cfg.allow_credentials && list_contains<Text>(cfg.allowed_origins, "*") {
+    return Some("*")
+  }
+  return None
+}
+
+function append_vary(resp: web_http.Response, token: Text) -> web_http.Response {
+  const existing = map_get_or<Text, Text>(resp.headers, "vary", "")
+  if existing == "" {
+    return web_http.with_header(resp, "vary", token)
+  }
+  for part in text_split(existing, ",") {
+    if text_equal_ignore_ascii_case(text_trim_set(part, " \t"), token) {
+      return resp
+    }
+  }
+  return web_http.with_header(resp, "vary", existing + ", " + token)
+}
+
+function list_has_ignore_ascii_case(items: List<Text>, wanted: Text) -> Bool {
+  for item in items {
+    if text_equal_ignore_ascii_case(item, wanted) { return true }
+  }
+  return false
+}
+
+function requested_headers_allowed(req_headers: Text, allowed: List<Text>) -> Bool {
+  if req_headers == "" || list_length<Text>(allowed) == 0 { return true }
+  for part in text_split(req_headers, ",") {
+    const h = text_trim_set(part, " \t")
+    if h != "" && !list_has_ignore_ascii_case(allowed, h) {
+      return false
+    }
+  }
+  return true
+}
+
+/// Handle a CORS preflight (`OPTIONS`) request, returning `None` for non-preflight requests.
+function cors_preflight(req: web_http.Request, cfg: CorsConfig) -> Option<web_http.Response>
+example match web_http.parse_request(b"OPTIONS /api HTTP/1.1\r\nHost: api.test\r\nOrigin: https://app.test\r\nAccess-Control-Request-Method: POST\r\n\r\n", 0) {
+  Ok(r) => match cors_preflight(r, default_cors(["https://app.test"])) {
+    Some(resp) => resp.status == 204 && map_get<Text, Text>(resp.headers, "access-control-allow-origin") == Some("https://app.test")
+    None => false
+  }
+  Err(_) => false
+}
+example match web_http.parse_request(b"OPTIONS /api HTTP/1.1\r\nHost: api.test\r\nOrigin: https://evil.test\r\nAccess-Control-Request-Method: POST\r\n\r\n", 0) {
+  Ok(r) => match cors_preflight(r, default_cors(["https://app.test"])) {
+    Some(resp) => resp.status == 403 && !map_has<Text, Text>(resp.headers, "access-control-allow-origin")
+    None => false
+  }
+  Err(_) => false
+}
+example match web_http.parse_request(b"GET /api HTTP/1.1\r\nHost: api.test\r\nOrigin: https://app.test\r\n\r\n", 0) {
+  Ok(r) => cors_preflight(r, default_cors(["https://app.test"])) == None
+  Err(_) => false
+}
+{
+  if req.method != "OPTIONS" { return None }
+  const origin = map_get_or<Text, Text>(req.headers, "origin", "")
+  const req_method = map_get_or<Text, Text>(req.headers, "access-control-request-method", "")
+  if origin == "" || req_method == "" { return None }
+  const allow_origin = match matched_origin(origin, cfg) {
+    Some(o) => o
+    None => { return Some(append_vary(web_http.forbidden("cors origin not allowed"), "Origin")) }
+  }
+  if list_length<Text>(cfg.allowed_methods) > 0 && !list_has_ignore_ascii_case(cfg.allowed_methods, req_method) {
+    return Some(append_vary(web_http.forbidden("cors method not allowed"), "Origin"))
+  }
+  const req_headers = map_get_or<Text, Text>(req.headers, "access-control-request-headers", "")
+  if !requested_headers_allowed(req_headers, cfg.allowed_headers) {
+    return Some(append_vary(web_http.forbidden("cors header not allowed"), "Origin"))
+  }
+  var resp = web_http.no_content()
+  resp = web_http.with_header(resp, "access-control-allow-origin", allow_origin)
+  resp = append_vary(resp, "Origin")
+  resp = append_vary(resp, "Access-Control-Request-Method")
+  resp = append_vary(resp, "Access-Control-Request-Headers")
+  if list_length<Text>(cfg.allowed_methods) > 0 {
+    resp = web_http.with_header(resp, "access-control-allow-methods", text_join(cfg.allowed_methods, ", "))
+  }
+  if list_length<Text>(cfg.allowed_headers) > 0 {
+    resp = web_http.with_header(resp, "access-control-allow-headers", text_join(cfg.allowed_headers, ", "))
+  }
+  if cfg.allow_credentials {
+    resp = web_http.with_header(resp, "access-control-allow-credentials", "true")
+  }
+  if cfg.max_age_secs > 0 {
+    resp = web_http.with_header(resp, "access-control-max-age", text_of_int(cfg.max_age_secs))
+  }
+  return Some(resp)
+}
+
+/// Attach CORS response headers when the request `Origin` matches the allowlist.
+function with_cors(req: web_http.Request, resp: web_http.Response, cfg: CorsConfig) -> web_http.Response
+example match web_http.parse_request(b"GET /api HTTP/1.1\r\nHost: api.test\r\nOrigin: https://app.test\r\n\r\n", 0) {
+  Ok(r) => {
+    const out = with_cors(r, web_http.text_response(200, "ok"), default_cors(["https://app.test"]))
+    map_get<Text, Text>(out.headers, "access-control-allow-origin") == Some("https://app.test") &&
+    map_get<Text, Text>(out.headers, "vary") == Some("Origin")
+  }
+  Err(_) => false
+}
+example match web_http.parse_request(b"GET /api HTTP/1.1\r\nHost: api.test\r\nOrigin: https://evil.test\r\n\r\n", 0) {
+  Ok(r) => {
+    const out = with_cors(r, web_http.text_response(200, "ok"), default_cors(["https://app.test"]))
+    !map_has<Text, Text>(out.headers, "access-control-allow-origin") &&
+    map_get<Text, Text>(out.headers, "vary") == Some("Origin")
+  }
+  Err(_) => false
+}
+{
+  var out = append_vary(resp, "Origin")
+  const origin = map_get_or<Text, Text>(req.headers, "origin", "")
+  match matched_origin(origin, cfg) {
+    None => return out
+    Some(allow_origin) => {
+      out = web_http.with_header(out, "access-control-allow-origin", allow_origin)
+      if cfg.allow_credentials {
+        out = web_http.with_header(out, "access-control-allow-credentials", "true")
+      }
+      if list_length<Text>(cfg.expose_headers) > 0 {
+        out = web_http.with_header(out, "access-control-expose-headers", text_join(cfg.expose_headers, ", "))
+      }
+      return out
+    }
+  }
+}
+
+/// Derive a deterministic HMAC-SHA256 CSRF token bound to `session_id`.
+function csrf_token(secret: Bytes, session_id: Text) -> Text
+example csrf_token(b"secret", "sess-1") == csrf_token(b"secret", "sess-1")
+example csrf_token(b"secret", "sess-1") != csrf_token(b"secret", "sess-2")
+{
+  return web_auth.base64url_encode(web_auth.hmac_sha256(secret, bytes_of_text("csrf:" + session_id)))
+}
+
+/// Verify the CSRF token in `header_name` using constant-time byte comparison.
+function verify_csrf(secret: Bytes, session_id: Text, req: web_http.Request, header_name: Text) -> Bool
+example match web_http.parse_request(bytes_of_text("POST /submit HTTP/1.1\r\nHost: h\r\nX-CSRF-Token: " + csrf_token(b"secret", "sess-1") + "\r\n\r\n"), 0) {
+  Ok(r) => verify_csrf(b"secret", "sess-1", r, "X-CSRF-Token") && !verify_csrf(b"secret", "sess-2", r, "X-CSRF-Token")
+  Err(_) => false
+}
+{
+  if bytes_length(secret) == 0 || session_id == "" || header_name == "" { return false }
+  const submitted = map_get_or<Text, Text>(req.headers, text_lower_ascii(header_name), "")
+  if submitted == "" { return false }
+  const expected = csrf_token(secret, session_id)
+  return web_auth.ct_eq(bytes_of_text(submitted), bytes_of_text(expected))
+}
+
+/// Create a channel-backed fixed-window rate limiter with a bounded key table.
+function new_rate_limiter(max_requests: I64, window_ms: I64, max_keys: I64) -> RateLimiter {
+  const ch = channel<RateState>(1)
+  send<RateState>(ch, RateState { entries: map_empty<Text, RateWindow>() })
+  return RateLimiter {
+    max_requests: int_max(0, max_requests),
+    window_ms: int_max(1, window_ms),
+    max_keys: int_max(0, max_keys),
+    state: ch
+  }
+}
+
+function is_expired(entry: RateWindow, now_ms: I64, window_ms: I64) -> Bool {
+  return now_ms < entry.window_start_ms || now_ms - entry.window_start_ms >= window_ms
+}
+
+function evict_for_capacity(entries: Map<Text, RateWindow>, now_ms: I64, window_ms: I64, max_keys: I64) -> Map<Text, RateWindow> {
+  var next = entries
+  for k in map_keys<Text, RateWindow>(entries) {
+    match map_get<Text, RateWindow>(next, k) {
+      Some(w) => {
+        if is_expired(w, now_ms, window_ms) {
+          next = map_remove<Text, RateWindow>(next, k)
+        }
+      }
+      None => {}
+    }
+  }
+  while map_size<Text, RateWindow>(next) >= max_keys {
+    const keys = map_keys<Text, RateWindow>(next)
+    if list_length<Text>(keys) == 0 { break }
+    var oldest_key = keys[0]
+    var oldest_start = match map_get<Text, RateWindow>(next, oldest_key) {
+      Some(w) => w.window_start_ms
+      None => now_ms
+    }
+    for k in keys {
+      match map_get<Text, RateWindow>(next, k) {
+        Some(w) => {
+          if w.window_start_ms < oldest_start {
+            oldest_start = w.window_start_ms
+            oldest_key = k
+          }
+        }
+        None => {}
+      }
+    }
+    next = map_remove<Text, RateWindow>(next, oldest_key)
+  }
+  return next
+}
+
+function rate_limiter_window_check() -> Bool
+example rate_limiter_window_check()
+{
+  const rl = new_rate_limiter(2, 1000, 2)
+  const ok = allow(rl, "a", 100) && allow(rl, "a", 200) && !allow(rl, "a", 300) && allow(rl, "a", 1100)
+  close_rate_limiter(rl)
+  return ok && !allow(rl, "a", 1200)
+}
+
+/// Record one request for `key` at `now_ms`, returning `true` when within the limit.
+function allow(limiter: RateLimiter, key: Text, now_ms: I64) -> Bool
+{
+  const st = match receive<RateState>(limiter.state) {
+    Some(s) => s
+    None => { return false }
+  }
+  if limiter.max_requests <= 0 || limiter.max_keys <= 0 {
+    send<RateState>(limiter.state, st)
+    return false
+  }
+  var entries = st.entries
+  match map_get<Text, RateWindow>(entries, key) {
+    Some(existing) => {
+      if !is_expired(existing, now_ms, limiter.window_ms) {
+        if existing.count >= limiter.max_requests {
+          send<RateState>(limiter.state, RateState { entries: entries })
+          return false
+        }
+        entries = map_set<Text, RateWindow>(entries, key, RateWindow { window_start_ms: existing.window_start_ms, count: existing.count + 1 })
+        send<RateState>(limiter.state, RateState { entries: entries })
+        return true
+      }
+      entries = map_remove<Text, RateWindow>(entries, key)
+    }
+    None => {}
+  }
+  if map_size<Text, RateWindow>(entries) >= limiter.max_keys {
+    entries = evict_for_capacity(entries, now_ms, limiter.window_ms, limiter.max_keys)
+  }
+  entries = map_set<Text, RateWindow>(entries, key, RateWindow { window_start_ms: now_ms, count: 1 })
+  send<RateState>(limiter.state, RateState { entries: entries })
+  return true
+}
+
+/// Release the rate limiter channel. Subsequent `allow` calls return `false`.
+function close_rate_limiter(limiter: RateLimiter) -> Unit {
+  match receive<RateState>(limiter.state) {
+    Some(_) => close<RateState>(limiter.state)
+    None => {}
+  }
+}
+
+/// Format a structured single-line JSON access log entry.
+function format_access_log(req: web_http.Request, resp: web_http.Response, duration_ms: I64, request_id: Text) -> Text
+example match web_http.parse_request(b"GET /items?p=1 HTTP/1.1\r\nHost: h\r\nUser-Agent: rift-test\r\n\r\n", 0) {
+  Ok(r) => {
+    const line = format_access_log(r, web_http.text_response(200, "hello"), 12, "req-1")
+    !text_contains(line, "\n") && match json_parse(line) {
+      Ok(Json.Object(obj)) => map_get<Text, Json>(obj, "status") == Some(Json.Int(200)) &&
+      map_get<Text, Json>(obj, "request_id") == Some(Json.Text("req-1")) &&
+      map_get<Text, Json>(obj, "duration_ms") == Some(Json.Int(12))
+      _ => false
+    }
+  }
+  Err(_) => false
+}
+{
+  var fields = map_empty<Text, Json>()
+  fields = map_set<Text, Json>(fields, "request_id", Json.Text(request_id))
+  fields = map_set<Text, Json>(fields, "method", Json.Text(req.method))
+  fields = map_set<Text, Json>(fields, "path", Json.Text(req.path))
+  fields = map_set<Text, Json>(fields, "query", Json.Text(req.raw_query))
+  fields = map_set<Text, Json>(fields, "status", Json.Int(resp.status))
+  fields = map_set<Text, Json>(fields, "duration_ms", Json.Int(duration_ms))
+  fields = map_set<Text, Json>(fields, "response_bytes", Json.Int(bytes_length(resp.body)))
+  fields = map_set<Text, Json>(fields, "user_agent", Json.Text(map_get_or<Text, Text>(req.headers, "user-agent", "")))
+  return json_text(Json.Object(fields))
+}
+
+function has_bad_path_chars(s: Text) -> Bool {
+  for c in text_codes(s) {
+    if c < 32 || c == 127 || c == 92 { return true }
+  }
+  return false
+}
+
+/// Validate and normalize a URL path to a safe relative file path under a static root.
+function safe_static_relpath(url_path: Text) -> Option<Text>
+example safe_static_relpath("/index.html") == Some("index.html")
+example safe_static_relpath("/") == Some("index.html")
+example safe_static_relpath("/assets/app.js") == Some("assets/app.js")
+example safe_static_relpath("/../etc/passwd") == None
+example safe_static_relpath("/a/../b.txt") == None
+example safe_static_relpath("/%2e%2e/etc/passwd") == None
+example safe_static_relpath("/%2E%2E/secret") == None
+example safe_static_relpath("/%252e%252e/secret") == None
+example safe_static_relpath("/a\\b.txt") == None
+example safe_static_relpath("/a%5cb.txt") == None
+example safe_static_relpath("/a\0b.txt") == None
+example safe_static_relpath("/a%00b.txt") == None
+example safe_static_relpath("//etc/passwd") == None
+example safe_static_relpath("/a//b.txt") == None
+example safe_static_relpath("/./index.html") == None
+example safe_static_relpath("") == None
+{
+  if url_path == "" || has_bad_path_chars(url_path) { return None }
+  const lower_raw = text_lower_ascii(url_path)
+  if text_contains(lower_raw, "..") ||
+  text_contains(lower_raw, "%2e") ||
+  text_contains(lower_raw, "%2f") ||
+  text_contains(lower_raw, "%5c") ||
+  text_contains(lower_raw, "%00") {
+    return None
+  }
+  const decoded = web_http.url_decode(url_path)?
+  if decoded == "" || has_bad_path_chars(decoded) { return None }
+  const lower_decoded = text_lower_ascii(decoded)
+  if text_contains(lower_decoded, "..") || text_contains(lower_decoded, "%2e") {
+    return None
+  }
+  const trimmed = if text_starts_with(decoded, "/") {
+    text_slice(decoded, 1, text_length(decoded))
+  } else {
+    decoded
+  }
+  if text_starts_with(trimmed, "/") { return None }
+  const rel = if trimmed == "" { "index.html" } else { trimmed }
+  const segments = text_split(rel, "/")
+  for seg in segments {
+    if seg == "" || seg == "." || seg == ".." { return None }
+  }
+  return Some(rel)
+}
+
+/// Map a static file path extension to its MIME `Content-Type`.
+function content_type_for_path(path: Text) -> Text
+example content_type_for_path("index.html") == "text/html; charset=utf-8"
+example content_type_for_path("assets/style.CSS") == "text/css; charset=utf-8"
+example content_type_for_path("app.js") == "text/javascript; charset=utf-8"
+example content_type_for_path("mod.mjs") == "text/javascript; charset=utf-8"
+example content_type_for_path("data.json") == "application/json; charset=utf-8"
+example content_type_for_path("logo.svg") == "image/svg+xml"
+example content_type_for_path("pic.png") == "image/png"
+example content_type_for_path("core.wasm") == "application/wasm"
+example content_type_for_path("notes.txt") == "text/plain; charset=utf-8"
+example content_type_for_path("archive.bin") == "application/octet-stream"
+{
+  const lower = text_lower_ascii(path)
+  if text_ends_with(lower, ".html") { return "text/html; charset=utf-8" }
+  if text_ends_with(lower, ".css") { return "text/css; charset=utf-8" }
+  if text_ends_with(lower, ".js") || text_ends_with(lower, ".mjs") { return "text/javascript; charset=utf-8" }
+  if text_ends_with(lower, ".json") { return "application/json; charset=utf-8" }
+  if text_ends_with(lower, ".svg") { return "image/svg+xml" }
+  if text_ends_with(lower, ".png") { return "image/png" }
+  if text_ends_with(lower, ".wasm") { return "application/wasm" }
+  if text_ends_with(lower, ".txt") { return "text/plain; charset=utf-8" }
+  return "application/octet-stream"
+}
+
+function join_root(root_dir: Text, rel: Text) -> Text {
+  var root = root_dir
+  while text_length(root) > 1 && text_ends_with(root, "/") {
+    root = text_slice(root, 0, text_length(root) - 1)
+  }
+  return if root == "/" { "/" + rel } else { root + "/" + rel }
+}
+
+/// Serve a static file from `root_dir` with strict path traversal protection and security headers.
+function serve_static(root_dir: Text, url_path: Text, max_bytes: I64) -> web_http.Response
+effects { fs }
+{
+  if root_dir == "" || max_bytes < 0 {
+    return web_http.bad_request("invalid static config")
+  }
+  const rel = match safe_static_relpath(url_path) {
+    Some(p) => p
+    None => { return web_http.bad_request("invalid static path") }
+  }
+  const full = join_root(root_dir, rel)
+  if !file_exists(full) {
+    return web_http.not_found("not found")
+  }
+  const data = match file_read_bytes(full) {
+    Ok(b) => b
+    Err(_) => { return web_http.not_found("not found") }
+  }
+  if bytes_length(data) > max_bytes {
+    return web_http.payload_too_large("file too large")
+  }
+  var resp = web_http.bytes_response(200, content_type_for_path(rel), data)
+  resp = web_http.with_header(resp, "x-content-type-options", "nosniff")
+  resp = web_http.with_header(resp, "cache-control", "public, max-age=3600")
+  return resp
+}

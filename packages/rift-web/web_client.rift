@@ -1,0 +1,722 @@
+module web_client
+
+type ParsedUrl = record {
+  scheme: Text
+  host: Text
+  port: I64
+  path: Text
+  query: Text
+}
+
+type ClientConfig = record {
+  timeout_ms: I64
+  max_body_bytes: I64
+  max_redirects: I64
+  ca_file: Text
+}
+
+type ClientRequest = record {
+  method: Text
+  url: Text
+  headers: Map<Text, Text>
+  body: Bytes
+}
+
+type ClientResponse = record {
+  status: I64
+  headers: Map<Text, Text>
+  set_cookies: List<Text>
+  body: Bytes
+  final_url: Text
+}
+
+type Buf = record {
+  data: Bytes
+  pos: I64
+}
+
+type ResponseHead = record {
+  status: I64
+  headers: Map<Text, Text>
+  set_cookies: List<Text>
+}
+
+/// Default client configuration: 10s timeout, 10 MiB max body, 5 redirects, system CA store.
+function default_config() -> ClientConfig
+example default_config().timeout_ms == 10000
+example default_config().max_redirects == 5
+example default_config().ca_file == ""
+{
+  return ClientConfig {
+    timeout_ms: 10000,
+    max_body_bytes: 10485760,
+    max_redirects: 5,
+    ca_file: ""
+  }
+}
+
+function has_control_or_space(s: Text) -> Bool {
+  for c in text_codes(s) {
+    if c <= 32 || c == 127 { return true }
+  }
+  return false
+}
+
+function is_token(s: Text) -> Bool {
+  if s == "" { return false }
+  for c in text_codes(text_lower_ascii(s)) {
+    if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || text_contains("!#$%&'*+-.^_`|~", text_of_codes([c]))) {
+      return false
+    }
+  }
+  return true
+}
+
+function is_field_value(s: Text) -> Bool {
+  for c in text_codes(s) {
+    if c != 9 && (c < 32 || c == 127) { return false }
+  }
+  return true
+}
+
+function parse_port(s: Text) -> Result<I64, Text> {
+  const n = text_length(s)
+  if n == 0 || n > 5 { return Err("invalid port") }
+  var port = 0
+  for c in text_codes(s) {
+    if c < 48 || c > 57 { return Err("invalid port") }
+    port = port * 10 + (c - 48)
+  }
+  if port < 1 || port > 65535 { return Err("port out of range") }
+  return Ok(port)
+}
+
+function valid_ipv6_host(host: Text) -> Bool {
+  if host == "" || !text_contains(host, ":") { return false }
+  for c in text_codes(text_lower_ascii(host)) {
+    const is_hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !is_hex && c != 58 && c != 46 { return false }
+  }
+  return true
+}
+
+function split_path_query(tail: Text) -> List<Text> {
+  if tail == "" { return ["/", ""] }
+  if text_starts_with(tail, "?") {
+    return ["/", text_slice(tail, 1, text_length(tail))]
+  }
+  return match text_find(tail, "?") {
+    Some(q) => [text_slice(tail, 0, q), text_slice(tail, q + 1, text_length(tail))]
+    None => [tail, ""]
+  }
+}
+
+/// Parse an HTTP or HTTPS URL with optional explicit port, IPv6 host, path, and query string.
+function parse_url(url: Text) -> Result<ParsedUrl, Text>
+example parse_url("http://example.com") == Ok(ParsedUrl { scheme: "http", host: "example.com", port: 80, path: "/", query: "" })
+example parse_url("HTTPS://api.example.com/v1/items?limit=10&sort=asc#top") == Ok(ParsedUrl { scheme: "https", host: "api.example.com", port: 443, path: "/v1/items", query: "limit=10&sort=asc" })
+example parse_url("http://127.0.0.1:8080/health?ok=1") == Ok(ParsedUrl { scheme: "http", host: "127.0.0.1", port: 8080, path: "/health", query: "ok=1" })
+example parse_url("http://[::1]:9090/metrics?raw=true") == Ok(ParsedUrl { scheme: "http", host: "::1", port: 9090, path: "/metrics", query: "raw=true" })
+example parse_url("https://[::1]/status") == Ok(ParsedUrl { scheme: "https", host: "::1", port: 443, path: "/status", query: "" })
+example parse_url("http://example.com?a=1") == Ok(ParsedUrl { scheme: "http", host: "example.com", port: 80, path: "/", query: "a=1" })
+example parse_url("ftp://example.com/file") == Err("unsupported scheme")
+example parse_url("http://example.com:0/") == Err("port out of range")
+example parse_url("http://[::1/") == Err("unterminated IPv6 host")
+example parse_url("http://example.com/\r\n") == Err("invalid characters in URL")
+{
+  if url == "" || has_control_or_space(url) { return Err("invalid characters in URL") }
+  const sep = match text_find(url, "://") {
+    Some(i) => i
+    None => { return Err("missing scheme") }
+  }
+  const scheme = text_lower_ascii(text_slice(url, 0, sep))
+  if scheme != "http" && scheme != "https" { return Err("unsupported scheme") }
+  const default_port = if scheme == "https" { 443 } else { 80 }
+  const after_scheme = text_slice(url, sep + 3, text_length(url))
+  const no_frag = match text_find(after_scheme, "#") {
+    Some(f) => text_slice(after_scheme, 0, f)
+    None => after_scheme
+  }
+  const slash_pos = match text_find(no_frag, "/") { Some(i) => i None => text_length(no_frag) }
+  const qmark_pos = match text_find(no_frag, "?") { Some(i) => i None => text_length(no_frag) }
+  const auth_end = int_min(slash_pos, qmark_pos)
+  const authority = text_slice(no_frag, 0, auth_end)
+  const tail = text_slice(no_frag, auth_end, text_length(no_frag))
+  if authority == "" { return Err("empty host") }
+  if text_contains(authority, "@") { return Err("userinfo in URL is not supported") }
+  var host = ""
+  var port = default_port
+  if text_starts_with(authority, "[") {
+    const close = match text_find(authority, "]") {
+      Some(i) => i
+      None => { return Err("unterminated IPv6 host") }
+    }
+    host = text_slice(authority, 1, close)
+    if !valid_ipv6_host(host) { return Err("invalid IPv6 host") }
+    const after_bracket = text_slice(authority, close + 1, text_length(authority))
+    if after_bracket != "" {
+      if !text_starts_with(after_bracket, ":") { return Err("invalid authority") }
+      port = parse_port(text_slice(after_bracket, 1, text_length(after_bracket)))?
+    }
+  } else {
+    if text_contains(authority, "]") { return Err("invalid host") }
+    match text_find(authority, ":") {
+      Some(colon) => {
+        host = text_slice(authority, 0, colon)
+        const port_part = text_slice(authority, colon + 1, text_length(authority))
+        if text_contains(port_part, ":") { return Err("unbracketed IPv6 host") }
+        port = parse_port(port_part)?
+      }
+      None => { host = authority }
+    }
+    if host == "" { return Err("empty host") }
+  }
+  const pq = split_path_query(tail)
+  return Ok(ParsedUrl {
+    scheme: scheme,
+    host: host,
+    port: port,
+    path: pq[0],
+    query: pq[1]
+  })
+}
+
+function dial_address(u: ParsedUrl) -> Text
+example dial_address(ParsedUrl { scheme: "http", host: "::1", port: 8080, path: "/", query: "" }) == "[::1]:8080"
+example dial_address(ParsedUrl { scheme: "https", host: "example.com", port: 443, path: "/", query: "" }) == "example.com:443"
+{
+  const h = if text_contains(u.host, ":") { "[" + u.host + "]" } else { u.host }
+  return h + ":" + text_of_int(u.port)
+}
+
+function host_header(u: ParsedUrl) -> Text
+example host_header(ParsedUrl { scheme: "http", host: "example.com", port: 80, path: "/", query: "" }) == "example.com"
+example host_header(ParsedUrl { scheme: "http", host: "example.com", port: 8080, path: "/", query: "" }) == "example.com:8080"
+example host_header(ParsedUrl { scheme: "https", host: "::1", port: 443, path: "/", query: "" }) == "[::1]"
+example host_header(ParsedUrl { scheme: "https", host: "::1", port: 8443, path: "/", query: "" }) == "[::1]:8443"
+{
+  const h = if text_contains(u.host, ":") { "[" + u.host + "]" } else { u.host }
+  const is_default = (u.scheme == "http" && u.port == 80) || (u.scheme == "https" && u.port == 443)
+  return if is_default { h } else { h + ":" + text_of_int(u.port) }
+}
+
+function request_target(u: ParsedUrl) -> Text {
+  return if u.query == "" { u.path } else { u.path + "?" + u.query }
+}
+
+function format_url(u: ParsedUrl) -> Text
+example format_url(ParsedUrl { scheme: "http", host: "127.0.0.1", port: 8080, path: "/a", query: "b=1" }) == "http://127.0.0.1:8080/a?b=1"
+{
+  return u.scheme + "://" + host_header(u) + request_target(u)
+}
+
+function same_origin(a: ParsedUrl, b: ParsedUrl) -> Bool
+example same_origin(ParsedUrl { scheme: "https", host: "Example.COM", port: 443, path: "/a", query: "" }, ParsedUrl { scheme: "https", host: "example.com", port: 443, path: "/b", query: "" })
+example !same_origin(ParsedUrl { scheme: "http", host: "127.0.0.1", port: 8080, path: "/", query: "" }, ParsedUrl { scheme: "http", host: "127.0.0.1", port: 8081, path: "/", query: "" })
+{
+  return a.scheme == b.scheme && text_lower_ascii(a.host) == text_lower_ascii(b.host) && a.port == b.port
+}
+
+function normalize_path(path: Text) -> Text {
+  const parts = text_split(path, "/")
+  var out: List<Text> = []
+  for seg in parts {
+    if seg == "" || seg == "." {
+    } else if seg == ".." {
+      const n = list_length<Text>(out)
+      if n > 0 { out = list_slice<Text>(out, 0, n - 1) }
+    } else {
+      out = list_push<Text>(out, seg)
+    }
+  }
+  const trailing = text_ends_with(path, "/") && list_length<Text>(out) > 0
+  return "/" + text_join(out, "/") + if trailing { "/" } else { "" }
+}
+
+function base_directory(path: Text) -> Text {
+  const parts = text_split(path, "/")
+  const n = list_length<Text>(parts)
+  if n <= 1 { return "/" }
+  return text_join(list_slice<Text>(parts, 0, n - 1), "/") + "/"
+}
+
+/// Resolve a redirect `Location` header value against the current URL.
+function resolve_location(base: ParsedUrl, location: Text) -> Result<ParsedUrl, Text>
+example resolve_location(ParsedUrl { scheme: "http", host: "a.test", port: 80, path: "/v1/old", query: "" }, "/v2/new?x=1") == Ok(ParsedUrl { scheme: "http", host: "a.test", port: 80, path: "/v2/new", query: "x=1" })
+example resolve_location(ParsedUrl { scheme: "http", host: "a.test", port: 80, path: "/v1/old", query: "" }, "next") == Ok(ParsedUrl { scheme: "http", host: "a.test", port: 80, path: "/v1/next", query: "" })
+example resolve_location(ParsedUrl { scheme: "https", host: "a.test", port: 443, path: "/a/b", query: "" }, "//b.test:8443/c") == Ok(ParsedUrl { scheme: "https", host: "b.test", port: 8443, path: "/c", query: "" })
+example resolve_location(ParsedUrl { scheme: "http", host: "a.test", port: 80, path: "/a", query: "" }, "https://other.test/z") == Ok(ParsedUrl { scheme: "https", host: "other.test", port: 443, path: "/z", query: "" })
+{
+  if location == "" || has_control_or_space(location) { return Err("invalid redirect location") }
+  const lower = text_lower_ascii(location)
+  if text_starts_with(lower, "http://") || text_starts_with(lower, "https://") {
+    return parse_url(location)
+  }
+  if text_starts_with(location, "//") {
+    return parse_url(base.scheme + ":" + location)
+  }
+  const clean = match text_find(location, "#") {
+    Some(i) => text_slice(location, 0, i)
+    None => location
+  }
+  if clean == "" { return Ok(base) }
+  if text_starts_with(clean, "/") {
+    const pq = split_path_query(clean)
+    return Ok(ParsedUrl { ..base, path: normalize_path(pq[0]), query: pq[1] })
+  }
+  if text_starts_with(clean, "?") {
+    return Ok(ParsedUrl { ..base, query: text_slice(clean, 1, text_length(clean)) })
+  }
+  const combined = base_directory(base.path) + clean
+  const pq = split_path_query(combined)
+  return Ok(ParsedUrl { ..base, path: normalize_path(pq[0]), query: pq[1] })
+}
+
+/// Parse a hexadecimal chunk size with overflow and limit checks.
+function parse_hex_size(digits: Bytes, limit: I64) -> Result<I64, Text>
+example parse_hex_size(b"0", 1024) == Ok(0)
+example parse_hex_size(b"1a", 1024) == Ok(26)
+example parse_hex_size(b"FF", 1024) == Ok(255)
+example parse_hex_size(b" 10 ", 1024) == Ok(16)
+example parse_hex_size(b"", 1024) == Err("invalid chunk size")
+example parse_hex_size(b"1g", 1024) == Err("invalid chunk size")
+example parse_hex_size(b"100", 255) == Err("response body exceeds limit")
+{
+  const trimmed = bytes_trim(digits)
+  if trimmed == b"" { return Err("invalid chunk size") }
+  var size = 0
+  for c in list_of_bytes(bytes_lower_ascii(trimmed)) {
+    const digit = if c >= b'0' && c <= b'9' {
+      int_of_u8(c) - 48
+    } else if c >= b'a' && c <= b'f' {
+      int_of_u8(c) - 87
+    } else {
+      return Err("invalid chunk size")
+    }
+    if digit > limit || size > (limit - digit) / 16 {
+      return Err("response body exceeds limit")
+    }
+    size = size * 16 + digit
+  }
+  return Ok(size)
+}
+
+function parse_dec_size(digits: Bytes, limit: I64) -> Result<I64, Text>
+example parse_dec_size(b"0", 1024) == Ok(0)
+example parse_dec_size(b"42", 1024) == Ok(42)
+example parse_dec_size(b"1025", 1024) == Err("response body exceeds limit")
+example parse_dec_size(b"-1", 1024) == Err("invalid content-length")
+{
+  const trimmed = bytes_trim(digits)
+  if trimmed == b"" { return Err("invalid content-length") }
+  var size = 0
+  for c in list_of_bytes(trimmed) {
+    if c < b'0' || c > b'9' { return Err("invalid content-length") }
+    const digit = int_of_u8(c) - 48
+    if digit > limit || size > (limit - digit) / 10 {
+      return Err("response body exceeds limit")
+    }
+    size = size * 10 + digit
+  }
+  return Ok(size)
+}
+
+function buf_take(inout buf: Buf, n: I64) -> Bytes {
+  const end = buf.pos + n
+  const prefix = bytes_slice(buf.data, buf.pos, end)
+  buf = Buf { ..buf, pos: end }
+  return prefix
+}
+
+function read_delimited(inout buf: Buf, delim: Bytes, limit: I64, read: fn(I64) -> Result<Bytes, Text>) -> Result<Bytes, Text>
+effects { ..read }
+{
+  var offset = buf.pos
+  while true {
+    match bytes_find(buf.data, delim, offset) {
+      Some(n) => {
+        const size = n - buf.pos + bytes_length(delim)
+        if size > limit { return Err("response header exceeds limit") }
+        const part = bytes_slice(buf.data, buf.pos, n)
+        buf = Buf { ..buf, pos: n + bytes_length(delim) }
+        return Ok(part)
+      }
+      None => {}
+    }
+    const available = bytes_length(buf.data) - buf.pos
+    if available >= limit { return Err("response header exceeds limit") }
+    offset = int_max(0, available - bytes_length(delim) + 1)
+    const part = read(int_min(8192, limit - available))?
+    if part == b"" { return Err("unexpected end of response") }
+    const tail = if buf.pos == 0 { buf.data } else { buf_take(inout buf, available) }
+    buf = Buf { data: bytes_concat(tail, part), pos: 0 }
+  }
+  return Err("unexpected end of response")
+}
+
+function read_exact(inout buf: Buf, size: I64, read: fn(I64) -> Result<Bytes, Text>) -> Result<Bytes, Text>
+effects { ..read }
+{
+  const available = bytes_length(buf.data) - buf.pos
+  var data = buf_take(inout buf, int_min(size, available))
+  while bytes_length(data) < size {
+    const part = read(int_min(65536, size - bytes_length(data)))?
+    if part == b"" { return Err("unexpected end of response body") }
+    data = bytes_concat(data, part)
+  }
+  return Ok(data)
+}
+
+function read_to_eof(inout buf: Buf, limit: I64, read: fn(I64) -> Result<Bytes, Text>) -> Result<Bytes, Text>
+effects { ..read }
+{
+  const available = bytes_length(buf.data) - buf.pos
+  if available > limit { return Err("response body exceeds limit") }
+  var data = buf_take(inout buf, available)
+  while true {
+    const remaining = limit - bytes_length(data)
+    const part = read(int_min(65536, remaining + 1))?
+    if part == b"" { return Ok(data) }
+    if bytes_length(part) > remaining { return Err("response body exceeds limit") }
+    data = bytes_concat(data, part)
+  }
+  return Ok(data)
+}
+
+function decode_chunked_stream(inout buf: Buf, limit: I64, read: fn(I64) -> Result<Bytes, Text>) -> Result<Bytes, Text>
+effects { ..read }
+{
+  var body = b""
+  while true {
+    const line = read_delimited(inout buf, b"\r\n", 8192, read)?
+    const size_part = bytes_split(line, b";")[0]
+    const n = parse_hex_size(size_part, limit - bytes_length(body))?
+    if n == 0 { break }
+    body = bytes_concat(body, read_exact(inout buf, n, read)?)
+    if read_exact(inout buf, 2, read)? != b"\r\n" { return Err("invalid chunk terminator") }
+  }
+  var trailer_budget = 16384
+  while true {
+    const trailer = read_delimited(inout buf, b"\r\n", trailer_budget, read)?
+    if trailer == b"" { break }
+    trailer_budget = trailer_budget - bytes_length(trailer) - 2
+    if trailer_budget <= 0 { return Err("response trailer exceeds limit") }
+  }
+  return Ok(body)
+}
+
+/// Decode a complete chunked transfer-encoded payload.
+function decode_chunked(data: Bytes, max_body_bytes: I64) -> Result<Bytes, Text>
+example decode_chunked(b"5\r\nHello\r\n7;ext=1\r\n, world\r\n0\r\n\r\n", 64) == Ok(b"Hello, world")
+example decode_chunked(b"4\r\nWiki\r\n5\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\nX-Trailer: ok\r\n\r\n", 64) == Ok(b"Wikipedia in\r\n\r\nchunks.")
+example decode_chunked(b"0\r\n\r\n", 64) == Ok(b"")
+example decode_chunked(b"5\r\n12345\r\n0\r\n\r\n", 4) == Err("response body exceeds limit")
+example decode_chunked(b"z\r\n\r\n", 64) == Err("invalid chunk size")
+{
+  var buf = Buf { data: data, pos: 0 }
+  const eof = fn(_n: I64) -> Result<Bytes, Text> { return Ok(b"") }
+  return decode_chunked_stream(inout buf, max_body_bytes, eof)
+}
+
+function parse_status_code(s: Text) -> Result<I64, Text> {
+  if text_length(s) != 3 { return Err("invalid status code") }
+  var code = 0
+  for c in text_codes(s) {
+    if c < 48 || c > 57 { return Err("invalid status code") }
+    code = code * 10 + (c - 48)
+  }
+  if code < 100 || code > 599 { return Err("invalid status code") }
+  return Ok(code)
+}
+
+function parse_response_head(head: Bytes) -> Result<ResponseHead, Text> {
+  const raw = match text_of_bytes(head) {
+    Some(s) => s
+    None => { return Err("response headers are not UTF-8") }
+  }
+  const lines = text_split(raw, "\r\n")
+  if list_length<Text>(lines) == 0 { return Err("empty response") }
+  const status_line = lines[0]
+  const sp1 = match text_find(status_line, " ") {
+    Some(i) => i
+    None => { return Err("invalid status line") }
+  }
+  const version = text_slice(status_line, 0, sp1)
+  if version != "HTTP/1.1" && version != "HTTP/1.0" { return Err("unsupported HTTP version") }
+  const after_version = text_slice(status_line, sp1 + 1, text_length(status_line))
+  const sp2 = match text_find(after_version, " ") {
+    Some(i) => i
+    None => text_length(after_version)
+  }
+  const status = parse_status_code(text_slice(after_version, 0, sp2))?
+  var headers = map_empty<Text, Text>()
+  var set_cookies: List<Text> = []
+  for i in list_range(1, list_length<Text>(lines)) {
+    const line = lines[i]
+    const at = match text_find(line, ":") {
+      Some(pos) => pos
+      None => { return Err("invalid response header") }
+    }
+    const name = text_lower_ascii(text_slice(line, 0, at))
+    const value = text_trim_set(text_slice(line, at + 1, text_length(line)), " \t")
+    if !is_token(name) { return Err("invalid response header name") }
+    if name == "set-cookie" {
+      set_cookies = list_push<Text>(set_cookies, value)
+    }
+    if map_has<Text, Text>(headers, name) {
+      const prev = map_get_or<Text, Text>(headers, name, "")
+      if name == "content-length" && prev != value {
+        return Err("conflicting content-length")
+      }
+      if name != "content-length" {
+        headers = map_set<Text, Text>(headers, name, prev + ", " + value)
+      }
+    } else {
+      headers = map_set<Text, Text>(headers, name, value)
+    }
+  }
+  return Ok(ResponseHead { status: status, headers: headers, set_cookies: set_cookies })
+}
+
+function is_chunked(headers: Map<Text, Text>) -> Bool {
+  const te = map_get_or<Text, Text>(headers, "transfer-encoding", "")
+  if te == "" { return false }
+  for part in text_split(te, ",") {
+    if text_equal_ignore_ascii_case(text_trim_set(part, " \t"), "chunked") { return true }
+  }
+  return false
+}
+
+function read_response_stream(inout buf: Buf, method: Text, final_url: Text, max_body_bytes: I64, read: fn(I64) -> Result<Bytes, Text>) -> Result<ClientResponse, Text>
+effects { ..read }
+{
+  const head_bytes = read_delimited(inout buf, b"\r\n\r\n", 65536, read)?
+  const head = parse_response_head(head_bytes)?
+  const no_body = method == "HEAD" || (head.status >= 100 && head.status < 200) || head.status == 204 || head.status == 304
+  var body = b""
+  if !no_body {
+    if is_chunked(head.headers) {
+      body = decode_chunked_stream(inout buf, max_body_bytes, read)?
+    } else if map_has<Text, Text>(head.headers, "content-length") {
+      const cl = map_get_or<Text, Text>(head.headers, "content-length", "0")
+      const n = parse_dec_size(bytes_of_text(cl), max_body_bytes)?
+      body = read_exact(inout buf, n, read)?
+    } else {
+      body = read_to_eof(inout buf, max_body_bytes, read)?
+    }
+  }
+  return Ok(ClientResponse {
+    status: head.status,
+    headers: head.headers,
+    set_cookies: head.set_cookies,
+    body: body,
+    final_url: final_url
+  })
+}
+
+/// Parse a complete HTTP response from bytes (supports Content-Length, chunked, and EOF bodies).
+function parse_response(data: Bytes, method: Text, max_body_bytes: I64) -> Result<ClientResponse, Text>
+example match parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Test: a\r\n\r\nhello", "GET", 64) {
+  Ok(r) => r.status == 200 && r.body == b"hello" && header(r, "X-Test") == Some("a")
+  Err(_) => false
+}
+example match parse_response(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n", "GET", 64) {
+  Ok(r) => r.status == 200 && r.body == b"abcde"
+  Err(_) => false
+}
+example match parse_response(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nuntil-eof", "GET", 64) {
+  Ok(r) => r.status == 200 && r.body == b"until-eof"
+  Err(_) => false
+}
+example match parse_response(b"HTTP/1.1 204 No Content\r\n\r\n", "GET", 64) {
+  Ok(r) => r.status == 204 && r.body == b""
+  Err(_) => false
+}
+{
+  var buf = Buf { data: data, pos: 0 }
+  const eof = fn(_n: I64) -> Result<Bytes, Text> { return Ok(b"") }
+  return read_response_stream(inout buf, method, "", max_body_bytes, eof)
+}
+
+function serialize_request(u: ParsedUrl, method: Text, headers: Map<Text, Text>, body: Bytes) -> Result<Bytes, Text>
+example serialize_request(ParsedUrl { scheme: "http", host: "example.com", port: 80, path: "/hi", query: "a=1" }, "GET", map_empty<Text, Text>(), b"") == Ok(b"GET /hi?a=1 HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+example serialize_request(ParsedUrl { scheme: "http", host: "example.com", port: 8080, path: "/p", query: "" }, "POST", map_set<Text, Text>(map_empty<Text, Text>(), "Content-Type", "text/plain"), b"abc") == Ok(b"POST /p HTTP/1.1\r\nHost: example.com:8080\r\nConnection: close\r\nContent-Length: 3\r\nContent-Type: text/plain\r\n\r\nabc")
+{
+  if !is_token(method) { return Err("invalid HTTP method") }
+  var explicit_host = ""
+  var extra: List<Text> = []
+  for key in list_sort<Text>(map_keys<Text, Text>(headers)) {
+    const lower = text_lower_ascii(key)
+    const value = map_get_or<Text, Text>(headers, key, "")
+    if !is_token(lower) || !is_field_value(value) { return Err("invalid request header") }
+    if lower == "host" {
+      explicit_host = value
+    } else if lower != "connection" && lower != "content-length" {
+      extra = list_push<Text>(extra, key + ": " + value)
+    }
+  }
+  const host_val = if explicit_host != "" { explicit_host } else { host_header(u) }
+  var lines = [
+    method + " " + request_target(u) + " HTTP/1.1",
+    "Host: " + host_val,
+    "Connection: close"
+  ]
+  if bytes_length(body) > 0 {
+    lines = list_push<Text>(lines, "Content-Length: " + text_of_int(bytes_length(body)))
+  }
+  for line in extra {
+    lines = list_push<Text>(lines, line)
+  }
+  const head = bytes_of_text(text_join(lines, "\r\n") + "\r\n\r\n")
+  return Ok(if bytes_length(body) > 0 { bytes_concat(head, body) } else { head })
+}
+
+function strip_headers(headers: Map<Text, Text>, blocked: List<Text>) -> Map<Text, Text> {
+  var out = map_empty<Text, Text>()
+  for key in map_keys<Text, Text>(headers) {
+    if !list_contains<Text>(blocked, text_lower_ascii(key)) {
+      out = map_set<Text, Text>(out, key, map_get_or<Text, Text>(headers, key, ""))
+    }
+  }
+  return out
+}
+
+/// Remove sensitive headers when following a cross-origin redirect.
+function strip_cross_origin_headers(headers: Map<Text, Text>) -> Map<Text, Text>
+example !map_has<Text, Text>(strip_cross_origin_headers(map_set<Text, Text>(map_set<Text, Text>(map_empty<Text, Text>(), "Authorization", "Bearer x"), "X-Trace", "1")), "Authorization")
+example map_get<Text, Text>(strip_cross_origin_headers(map_set<Text, Text>(map_set<Text, Text>(map_empty<Text, Text>(), "Cookie", "sid=1"), "X-Trace", "1")), "X-Trace") == Some("1")
+{
+  return strip_headers(headers, ["authorization", "proxy-authorization", "cookie", "host"])
+}
+
+function is_redirect_status(status: I64) -> Bool {
+  return status == 301 || status == 302 || status == 303 || status == 307 || status == 308
+}
+
+function send_once(u: ParsedUrl, method: Text, headers: Map<Text, Text>, body: Bytes, started: I64, timeout_ms: I64, max_body_bytes: I64, ca_file: Text) -> Result<ClientResponse, Text>
+effects { net, clock, fs }
+{
+  const elapsed0 = int_max(0, now_ms() - started)
+  if elapsed0 >= timeout_ms { return Err(timed_out()) }
+  const wire = serialize_request(u, method, headers, body)?
+  const addr = dial_address(u)
+  const conn = if u.scheme == "http" {
+    net_connect_within(addr, timeout_ms - elapsed0)?
+  } else if ca_file == "" {
+    tls_connect_within(addr, u.host, timeout_ms - elapsed0)?
+  } else {
+    tls_connect_with_ca(addr, u.host, ca_file)?
+  }
+  const elapsed1 = int_max(0, now_ms() - started)
+  if elapsed1 >= timeout_ms {
+    net_close(conn)
+    return Err(timed_out())
+  }
+  match net_write_within(conn, wire, timeout_ms - elapsed1) {
+    Ok(_) => {}
+    Err(e) => {
+      net_close(conn)
+      return Err(e)
+    }
+  }
+  const read = fn(n: I64) -> Result<Bytes, Text> effects { net, clock } {
+    const elapsed = int_max(0, now_ms() - started)
+    if elapsed >= timeout_ms { return Err(timed_out()) }
+    return net_read_within(conn, n, timeout_ms - elapsed)
+  }
+  var buf = Buf { data: b"", pos: 0 }
+  const result = read_response_stream(inout buf, method, format_url(u), max_body_bytes, read)
+  net_close(conn)
+  return result
+}
+
+/// Send an HTTP or HTTPS request, following redirects up to `cfg.max_redirects`.
+function request(req: ClientRequest, cfg: ClientConfig) -> Result<ClientResponse, Text>
+effects { net, clock, fs }
+{
+  var current = parse_url(req.url)?
+  var method = req.method
+  var headers = req.headers
+  var body = req.body
+  const max_redirects = int_max(0, cfg.max_redirects)
+  const timeout_ms = int_max(1, cfg.timeout_ms)
+  const max_body = int_max(0, cfg.max_body_bytes)
+  const started = now_ms()
+  var redirects = 0
+  while true {
+    const resp = send_once(current, method, headers, body, started, timeout_ms, max_body, cfg.ca_file)?
+    if !is_redirect_status(resp.status) { return Ok(resp) }
+    const loc = match header(resp, "location") {
+      Some(v) => v
+      None => { return Ok(resp) }
+    }
+    if loc == "" || max_redirects == 0 { return Ok(resp) }
+    if redirects >= max_redirects { return Err("too many redirects") }
+    const next_url = resolve_location(current, loc)?
+    if !same_origin(current, next_url) {
+      headers = strip_cross_origin_headers(headers)
+    } else {
+      headers = strip_headers(headers, ["host"])
+    }
+    if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && method == "POST") {
+      method = "GET"
+      body = b""
+      headers = strip_headers(headers, ["content-type", "content-length", "transfer-encoding"])
+    }
+    current = next_url
+    redirects = redirects + 1
+  }
+  return Err("too many redirects")
+}
+
+/// Send an HTTP or HTTPS GET request.
+function get(url: Text, cfg: ClientConfig) -> Result<ClientResponse, Text>
+effects { net, clock, fs }
+{
+  return request(ClientRequest {
+    method: "GET",
+    url: url,
+    headers: map_empty<Text, Text>(),
+    body: b""
+  }, cfg)
+}
+
+/// Send an HTTP or HTTPS POST request with a JSON body.
+function post_json(url: Text, json_val: Json, cfg: ClientConfig) -> Result<ClientResponse, Text>
+effects { net, clock, fs }
+{
+  var headers = map_empty<Text, Text>()
+  headers = map_set<Text, Text>(headers, "Content-Type", "application/json")
+  headers = map_set<Text, Text>(headers, "Accept", "application/json")
+  return request(ClientRequest {
+    method: "POST",
+    url: url,
+    headers: headers,
+    body: bytes_of_text(json_text(json_val))
+  }, cfg)
+}
+
+/// Look up a response header by name (case-insensitive).
+function header(resp: ClientResponse, name: Text) -> Option<Text>
+example header(ClientResponse { status: 200, headers: map_set<Text, Text>(map_empty<Text, Text>(), "content-type", "application/json"), set_cookies: [], body: b"", final_url: "" }, "Content-Type") == Some("application/json")
+{
+  return map_get<Text, Text>(resp.headers, text_lower_ascii(name))
+}
+
+/// Decode the response body as UTF-8 text.
+function response_text(resp: ClientResponse) -> Result<Text, Text>
+example response_text(ClientResponse { status: 200, headers: map_empty<Text, Text>(), set_cookies: [], body: b"ok", final_url: "" }) == Ok("ok")
+example response_text(ClientResponse { status: 200, headers: map_empty<Text, Text>(), set_cookies: [], body: b"\xff", final_url: "" }) == Err("response body is not UTF-8")
+{
+  return match text_of_bytes(resp.body) {
+    Some(s) => Ok(s)
+    None => Err("response body is not UTF-8")
+  }
+}
+
+/// Decode the response body as JSON.
+function response_json(resp: ClientResponse) -> Result<Json, Text>
+example response_json(ClientResponse { status: 200, headers: map_empty<Text, Text>(), set_cookies: [], body: b"{\"ok\":true}", final_url: "" }) == Ok(Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), "ok", Json.Bool(true))))
+{
+  return json_parse(response_text(resp)?)
+}
