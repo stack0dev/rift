@@ -5,10 +5,39 @@ import { RiftCode } from "@/components/rift-code";
 import { Cmd, Terminal, Tone } from "@/components/terminal";
 import type { Metadata } from "@pylonsync/react";
 
+const SITE = "https://rift.stack0.app";
+const TITLE = "Rift";
+const DESCRIPTION =
+  "Rift checks types, effects, contracts, and laws in milliseconds, proves where a program can stop, replays every effect deterministically, and compiles to native code, WebAssembly, or freestanding C11.";
+const OG_IMAGE_ALT = "Rift. A programming language for AI agents.";
+
 export const metadata: Metadata = {
-  title: "Rift",
-  description:
-    "Rift checks types, effects, contracts, and laws in milliseconds, proves where a program can stop, replays every effect deterministically, and compiles to native code, WebAssembly, or freestanding C11.",
+  title: TITLE,
+  description: DESCRIPTION,
+  canonical: `${SITE}/`,
+  openGraph: {
+    type: "website",
+    url: `${SITE}/`,
+    siteName: "Rift",
+    title: TITLE,
+    description: DESCRIPTION,
+    image: `${SITE}/og.png`,
+    imageType: "image/png",
+    imageWidth: 1200,
+    imageHeight: 630,
+    imageAlt: OG_IMAGE_ALT,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: TITLE,
+    description: DESCRIPTION,
+    image: `${SITE}/og.png`,
+    imageAlt: OG_IMAGE_ALT,
+  },
+  icons: {
+    icon: { url: "/favicon.svg", type: "image/svg+xml" },
+    apple: { url: "/apple-touch-icon.png", sizes: "180x180" },
+  },
 };
 
 // The page reads no request data, so every visitor gets the same cached render until the next deploy.
@@ -125,16 +154,9 @@ export default function Home() {
     <div className="mx-auto max-w-[960px] px-4 sm:px-6">
       <header className="flex items-center justify-between py-7">
         <a href="#" className="flex items-center gap-2.5 font-semibold tracking-[-0.01em] no-underline">
-          <svg viewBox="0 0 32 32" aria-hidden="true" className="size-[22px]">
-            <rect width="32" height="32" rx="7" fill="currentColor" />
-            <path
-              d="M11 8v16M11 8h6a4.5 4.5 0 0 1 0 9h-6M16 17l6 7"
-              stroke="var(--color-bg)"
-              strokeWidth="2.6"
-              fill="none"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+          <svg viewBox="0 0 32 32" aria-hidden="true" className="size-[22px]" fill="currentColor">
+            <path d="M6 1H20L7 31H6A5 5 0 0 1 1 26V6A5 5 0 0 1 6 1Z" />
+            <path d="M26 31H12L25 1H26A5 5 0 0 1 31 6V26A5 5 0 0 1 26 31Z" />
           </svg>
           Rift
         </a>
