@@ -1,0 +1,321 @@
+module safetensors
+
+// Pure-Rift .safetensors binary parser and IEEE-754 F32 / F16 / BF16 decoder.
+// Loads official HuggingFace GPT-2 / DialoGPT checkpoints directly into Rift Arrays
+// with zero external tools or conversion scripts.
+
+type TensorMeta = record {
+  dtype: Text
+  shape: List<I64>
+  start: I64
+  end: I64
+}
+
+type Safetensors = record {
+  raw: Bytes
+  data_base: I64
+  tensors: Map<Text, TensorMeta>
+  pow2: List<F64>
+}
+
+// Precomputes 2^(e - 127) for IEEE-754 F32 exponent bytes 1..254.
+// Index 0 holds 2^-149 (the F32 subnormal unit) for branch-minimal decoding.
+
+function make_pow2_table() -> List<F64> {
+  var table: List<F64> = [f64_pow(2.0, -149.0)]
+  var e = 1
+  while e < 255 {
+    table = list_push<F64>(table, f64_pow(2.0, f64_of_int(e - 127)))
+    e = e + 1
+  }
+  table = list_push<F64>(table, 0.0)
+  return table
+}
+
+function decode_f32(bits: U32, pow2: List<F64>) -> F64 {
+  const sign = (bits >> 31) != 0
+  const exp = int_of_u32((bits >> 23) & 255)
+  const frac = int_of_u32(bits & 8388607)
+  var mag = 0.0
+  if exp == 0 {
+    mag = f64_of_int(frac) * pow2[0]
+  } else if exp == 255 {
+    mag = if frac == 0 { 1.0 / 0.0 } else { 0.0 / 0.0 }
+  } else {
+    mag = (1.0 + f64_of_int(frac) / 8388608.0) * pow2[exp]
+  }
+  return if sign { -mag } else { mag }
+}
+
+function decode_f16(bits: I64, pow2: List<F64>) -> F64 {
+  const sign = (bits >> 15) != 0
+  const exp = (bits >> 10) & 31
+  const frac = bits & 1023
+  var mag = 0.0
+  if exp == 0 {
+    // 2^-24 is pow2[103] since 103 - 127 = -24
+    mag = f64_of_int(frac) * pow2[103]
+  } else if exp == 31 {
+    mag = if frac == 0 { 1.0 / 0.0 } else { 0.0 / 0.0 }
+  } else {
+    // 2^(exp - 15) is pow2[exp + 112] since (exp + 112) - 127 = exp - 15
+    mag = (1.0 + f64_of_int(frac) / 1024.0) * pow2[exp + 112]
+  }
+  return if sign { -mag } else { mag }
+}
+
+function decode_bf16(bits: I64, pow2: List<F64>) -> F64 {
+  return decode_f32(u32_wrap(bits << 16), pow2)
+}
+
+function test_ieee_decoders() -> Bool
+example test_ieee_decoders()
+{
+  const pow2 = make_pow2_table()
+  const f32_one = decode_f32(u32_wrap(1065353216), pow2)
+  const f32_neg_two = decode_f32(u32_wrap(3221225472), pow2)
+  const f32_pi = decode_f32(u32_wrap(1078530011), pow2)
+  const f32_zero = decode_f32(u32_wrap(0), pow2)
+  const f16_one = decode_f16(15360, pow2)
+  const f16_neg_half = decode_f16(47104, pow2)
+  const bf16_one = decode_bf16(16256, pow2)
+  return f32_one == 1.0 &&
+  f32_neg_two == -2.0 &&
+  f64_abs(f32_pi - 3.1415927410125732) < 0.0000001 &&
+  f32_zero == 0.0 &&
+  f16_one == 1.0 &&
+  f16_neg_half == -0.5 &&
+  bf16_one == 1.0
+}
+
+function json_int(v: Json) -> Option<I64> {
+  match v {
+    Json.Int(n) => return Some(n)
+    _ => return None
+  }
+}
+
+function json_text_val(v: Json) -> Option<Text> {
+  match v {
+    Json.Text(s) => return Some(s)
+    _ => return None
+  }
+}
+
+function json_int_list(v: Json) -> Option<List<I64>> {
+  match v {
+    Json.Array(items) => {
+      var out: List<I64> = []
+      for item in items {
+        match json_int(item) {
+          Some(n) => { out = list_push<I64>(out, n) }
+          None => return None
+        }
+      }
+      return Some(out)
+    }
+    _ => return None
+  }
+}
+
+function parse_meta(v: Json) -> Option<TensorMeta> {
+  match v {
+    Json.Object(obj) => {
+      const dtype_opt = map_get<Text, Json>(obj, "dtype")
+      const shape_opt = map_get<Text, Json>(obj, "shape")
+      const offs_opt = map_get<Text, Json>(obj, "data_offsets")
+      match dtype_opt {
+        Some(dj) => {
+          match json_text_val(dj) {
+            Some(dtype) => {
+              match shape_opt {
+                Some(sj) => {
+                  match json_int_list(sj) {
+                    Some(shape) => {
+                      match offs_opt {
+                        Some(oj) => {
+                          match json_int_list(oj) {
+                            Some(offs) => {
+                              if list_length<I64>(offs) != 2 {
+                                return None
+                              }
+                              return Some(TensorMeta {
+                                dtype: dtype
+                                shape: shape
+                                start: offs[0]
+                                end: offs[1]
+                              })
+                            }
+                            None => return None
+                          }
+                        }
+                        None => return None
+                      }
+                    }
+                    None => return None
+                  }
+                }
+                None => return None
+              }
+            }
+            None => return None
+          }
+        }
+        None => return None
+      }
+    }
+    _ => return None
+  }
+}
+
+function load_file(path: Text) -> Result<Safetensors, Text>
+effects { fs }
+{
+  const raw = file_read_bytes(path)?
+  return parse_bytes(raw)
+}
+
+function parse_bytes(raw: Bytes) -> Result<Safetensors, Text> {
+  const total_len = bytes_length(raw)
+  if total_len < 8 {
+    return Err("safetensors file too short (< 8 bytes)")
+  }
+  var hlen = 0
+  match int_of_u64(bytes_u64_le(raw, 0)) {
+    Some(n) => { hlen = n }
+    None => return Err("safetensors header length overflow")
+  }
+  if hlen < 2 || 8 + hlen > total_len {
+    return Err("safetensors header length out of bounds")
+  }
+  const header_bytes = bytes_slice(raw, 8, 8 + hlen)
+  var header_text = ""
+  match text_of_bytes(header_bytes) {
+    Some(t) => { header_text = t }
+    None => return Err("safetensors header is not valid UTF-8")
+  }
+  const parsed = json_parse(header_text)?
+  var tensors: Map<Text, TensorMeta> = map_empty<Text, TensorMeta>()
+  match parsed {
+    Json.Object(obj) => {
+      for k in map_keys<Text, Json>(obj) {
+        if k != "__metadata__" {
+          match map_get<Text, Json>(obj, k) {
+            Some(entry) => {
+              match parse_meta(entry) {
+                Some(meta) => {
+                  tensors = map_set<Text, TensorMeta>(tensors, k, meta)
+                }
+                None => return Err("invalid tensor metadata for " + k)
+              }
+            }
+            None => {}
+          }
+        }
+      }
+    }
+    _ => return Err("safetensors header must be a JSON object")
+  }
+  return Ok(Safetensors {
+    raw: raw
+    data_base: 8 + hlen
+    tensors: tensors
+    pow2: make_pow2_table()
+  })
+}
+
+function find_meta(sf: Safetensors, name: Text) -> Result<TensorMeta, Text> {
+  match map_get<Text, TensorMeta>(sf.tensors, name) {
+    Some(m) => return Ok(m)
+    None => {
+      match map_get<Text, TensorMeta>(sf.tensors, "transformer." + name) {
+        Some(m) => return Ok(m)
+        None => return Err("missing tensor: " + name)
+      }
+    }
+  }
+}
+
+function has_tensor(sf: Safetensors, name: Text) -> Bool {
+  return map_has<Text, TensorMeta>(sf.tensors, name) ||
+  map_has<Text, TensorMeta>(sf.tensors, "transformer." + name)
+}
+
+function decode_flat(sf: Safetensors, meta: TensorMeta) -> Result<List<F64>, Text> {
+  const byte_start = sf.data_base + meta.start
+  const byte_end = sf.data_base + meta.end
+  const byte_len = byte_end - byte_start
+  if byte_start < 0 || byte_end > bytes_length(sf.raw) || byte_len < 0 {
+    return Err("tensor byte range out of bounds")
+  }
+  var count = 1
+  for dim in meta.shape {
+    count = count * dim
+  }
+  const raw = sf.raw
+  const pow2 = sf.pow2
+  var out: List<F64> = []
+  if meta.dtype == "F32" {
+    if byte_len != count * 4 {
+      return Err("F32 tensor byte length mismatch")
+    }
+    var i = 0
+    while i < count {
+      const bits = bytes_u32_le(raw, byte_start + i * 4)
+      out = list_push<F64>(out, decode_f32(bits, pow2))
+      i = i + 1
+    }
+    return Ok(out)
+  }
+  if meta.dtype == "F16" {
+    if byte_len != count * 2 {
+      return Err("F16 tensor byte length mismatch")
+    }
+    var i = 0
+    while i < count {
+      const bits = bytes_u16_le(raw, byte_start + i * 2)
+      out = list_push<F64>(out, decode_f16(bits, pow2))
+      i = i + 1
+    }
+    return Ok(out)
+  }
+  if meta.dtype == "BF16" {
+    if byte_len != count * 2 {
+      return Err("BF16 tensor byte length mismatch")
+    }
+    var i = 0
+    while i < count {
+      const bits = bytes_u16_le(raw, byte_start + i * 2)
+      out = list_push<F64>(out, decode_bf16(bits, pow2))
+      i = i + 1
+    }
+    return Ok(out)
+  }
+  return Err("unsupported tensor dtype: " + meta.dtype)
+}
+
+function load_1d(sf: Safetensors, name: Text) -> Result<Array, Text> {
+  const meta = find_meta(sf, name)?
+  if list_length<I64>(meta.shape) != 1 {
+    return Err("expected 1D tensor for " + name)
+  }
+  const vals = decode_flat(sf, meta)?
+  return Ok(array_of_list(vals))
+}
+
+function load_2d(sf: Safetensors, name: Text) -> Result<Array, Text> {
+  const meta = find_meta(sf, name)?
+  if list_length<I64>(meta.shape) != 2 {
+    return Err("expected 2D tensor for " + name)
+  }
+  const vals = decode_flat(sf, meta)?
+  return Ok(array_reshape(array_of_list(vals), meta.shape))
+}
+
+// Loads a 2D [in, out] Conv1D weight and transposes it to [out, in] so row-major
+// array_matmul(W, x) reads sequentially through memory.
+
+function load_2d_transposed(sf: Safetensors, name: Text) -> Result<Array, Text> {
+  const arr = load_2d(sf, name)?
+  return Ok(array_transpose(arr))
+}

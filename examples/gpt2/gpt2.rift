@@ -1,0 +1,704 @@
+module gpt2
+
+import bpe
+import safetensors
+
+// Real OpenAI GPT-2 / DialoGPT inference engine & interactive chatbot in pure Rift.
+// Loads official HuggingFace model.safetensors (F32/F16/BF16), config.json,
+// vocab.json, and merges.txt directly — zero Python, PyTorch, or C dependencies.
+//
+// Download weights once (GPT-2 124M):
+//   mkdir -p gpt2-weights && cd gpt2-weights
+//   curl -LO https://huggingface.co/openai-community/gpt2/resolve/main/model.safetensors
+//   curl -LO https://huggingface.co/openai-community/gpt2/resolve/main/config.json
+//   curl -LO https://huggingface.co/openai-community/gpt2/resolve/main/vocab.json
+//   curl -LO https://huggingface.co/openai-community/gpt2/resolve/main/merges.txt
+//
+// Run one-shot completion:
+//   rift run examples/gpt2 -- gpt2-weights --prompt "The future of programming languages is" --tokens 50
+//
+// Run interactive chatbot REPL:
+//   rift run examples/gpt2 -- gpt2-weights
+
+type Config = record {
+  vocab_size: I64
+  n_positions: I64
+  n_embd: I64
+  n_layer: I64
+  n_head: I64
+  ln_eps: F64
+}
+
+type LayerWeights = record {
+  ln_1_w: Array
+  ln_1_b: Array
+  c_attn_w: Array
+  c_attn_b: Array
+  c_proj_w: Array
+  c_proj_b: Array
+  ln_2_w: Array
+  ln_2_b: Array
+  mlp_fc_w: Array
+  mlp_fc_b: Array
+  mlp_proj_w: Array
+  mlp_proj_b: Array
+}
+
+type Model = record {
+  cfg: Config
+  wte: Array
+  wpe: Array
+  layers: List<LayerWeights>
+  ln_f_w: Array
+  ln_f_b: Array
+  lm_head: Array
+}
+
+type LayerCache = record {
+  k_rows: List<List<F64>>
+  v_rows: List<List<F64>>
+}
+
+type KvCache = record {
+  layers: List<LayerCache>
+  len: I64
+}
+
+function empty_cache(n_layer: I64) -> KvCache {
+  var layers: List<LayerCache> = []
+  var i = 0
+  while i < n_layer {
+    layers = list_push<LayerCache>(layers, LayerCache { k_rows: [], v_rows: [] })
+    i = i + 1
+  }
+  return KvCache { layers: layers, len: 0 }
+}
+
+function cfg_int(obj: Map<Text, Json>, key: Text, fallback: I64) -> I64 {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Int(n)) => return n
+    _ => return fallback
+  }
+}
+
+function cfg_float(obj: Map<Text, Json>, key: Text, fallback: F64) -> F64 {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Float(x)) => return x
+    Some(Json.Int(n)) => return f64_of_int(n)
+    _ => return fallback
+  }
+}
+
+function load_config(path: Text) -> Result<Config, Text>
+effects { fs }
+{
+  const text = file_read(path)?
+  const parsed = json_parse(text)?
+  match parsed {
+    Json.Object(obj) => {
+      return Ok(Config {
+        vocab_size: cfg_int(obj, "vocab_size", 50257)
+        n_positions: cfg_int(obj, "n_positions", 1024)
+        n_embd: cfg_int(obj, "n_embd", 768)
+        n_layer: cfg_int(obj, "n_layer", 12)
+        n_head: cfg_int(obj, "n_head", 12)
+        ln_eps: cfg_float(obj, "layer_norm_epsilon", 0.00001)
+      })
+    }
+    _ => return Err("config.json must be a JSON object")
+  }
+}
+
+function load_model(dir: Text) -> Result<Model, Text>
+effects { fs, io, clock }
+{
+  const t0 = now_ms()
+  const cfg = load_config(dir + "/config.json")?
+  print(
+    "loading model from " + dir +
+    " (layers=" + text_of_int(cfg.n_layer) +
+    ", embd=" + text_of_int(cfg.n_embd) +
+    ", heads=" + text_of_int(cfg.n_head) +
+    ", vocab=" + text_of_int(cfg.vocab_size) + ")..."
+  )
+  const sf = safetensors.load_file(dir + "/model.safetensors")?
+  const wte = safetensors.load_2d(sf, "wte.weight")?
+  const wpe = safetensors.load_2d(sf, "wpe.weight")?
+  const ln_f_w = safetensors.load_1d(sf, "ln_f.weight")?
+  const ln_f_b = safetensors.load_1d(sf, "ln_f.bias")?
+
+  var layers: List<LayerWeights> = []
+  var i = 0
+  while i < cfg.n_layer {
+    const p = "h." + text_of_int(i) + "."
+    const lw = LayerWeights {
+      ln_1_w: safetensors.load_1d(sf, p + "ln_1.weight")?
+      ln_1_b: safetensors.load_1d(sf, p + "ln_1.bias")?
+      c_attn_w: safetensors.load_2d_transposed(sf, p + "attn.c_attn.weight")?
+      c_attn_b: safetensors.load_1d(sf, p + "attn.c_attn.bias")?
+      c_proj_w: safetensors.load_2d_transposed(sf, p + "attn.c_proj.weight")?
+      c_proj_b: safetensors.load_1d(sf, p + "attn.c_proj.bias")?
+      ln_2_w: safetensors.load_1d(sf, p + "ln_2.weight")?
+      ln_2_b: safetensors.load_1d(sf, p + "ln_2.bias")?
+      mlp_fc_w: safetensors.load_2d_transposed(sf, p + "mlp.c_fc.weight")?
+      mlp_fc_b: safetensors.load_1d(sf, p + "mlp.c_fc.bias")?
+      mlp_proj_w: safetensors.load_2d_transposed(sf, p + "mlp.c_proj.weight")?
+      mlp_proj_b: safetensors.load_1d(sf, p + "mlp.c_proj.bias")?
+    }
+    layers = list_push<LayerWeights>(layers, lw)
+    i = i + 1
+  }
+
+  // Tied embeddings for base GPT-2, or explicit lm_head.weight when present (e.g. DialoGPT)
+  var lm_head = wte
+  if safetensors.has_tensor(sf, "lm_head.weight") {
+    lm_head = safetensors.load_2d(sf, "lm_head.weight")?
+  }
+
+  print("loaded weights in " + text_of_int(now_ms() - t0) + " ms")
+  return Ok(Model {
+    cfg: cfg
+    wte: wte
+    wpe: wpe
+    layers: layers
+    ln_f_w: ln_f_w
+    ln_f_b: ln_f_b
+    lm_head: lm_head
+  })
+}
+
+// LayerNorm: (x - mean) / sqrt(var + eps) * weight + bias
+
+function layer_norm(x: Array, w: Array, b: Array, eps: F64) -> Array {
+  const n = f64_of_int(array_size(x))
+  const mean = array_sum(x) / n
+  const centered = array_add_number(x, -mean)
+  const variance = array_dot(centered, centered) / n
+  const normed = array_scale(centered, 1.0 / f64_sqrt(variance + eps))
+  return array_add(array_mul(normed, w), b)
+}
+
+// GPT-2 gelu_new: 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))
+
+function gelu_new(x: Array) -> Array {
+  const x3 = array_mul(array_mul(x, x), x)
+  const inner = array_scale(array_add(x, array_scale(x3, 0.044715)), 0.7978845608028654)
+  return array_scale(array_mul(x, array_add_number(array_tanh(inner), 1.0)), 0.5)
+}
+
+type ForwardOut = record {
+  logits: Option<Array>
+  cache: KvCache
+}
+
+// Advances the transformer by one token at position `cache.len`.
+// Set `compute_logits = false` during prompt prefill to skip the 50,257-way LM head.
+
+function forward_token(
+  model: Model,
+  cache: KvCache,
+  tok_id: I64,
+  compute_logits: Bool
+) -> ForwardOut {
+  const cfg = model.cfg
+  const pos = cache.len
+  const n_embd = cfg.n_embd
+  const n_head = cfg.n_head
+  const head_dim = n_embd / n_head
+  const scale = 1.0 / f64_sqrt(f64_of_int(head_dim))
+
+  var x = array_add(array_row(model.wte, tok_id), array_row(model.wpe, pos))
+  var new_layers: List<LayerCache> = []
+
+  var li = 0
+  while li < cfg.n_layer {
+    const lw = model.layers[li]
+    const lc = cache.layers[li]
+
+    // 1. Pre-attention LayerNorm + QKV projection
+    const xn1 = layer_norm(x, lw.ln_1_w, lw.ln_1_b, cfg.ln_eps)
+    const qkv = array_add(array_matmul(lw.c_attn_w, xn1), lw.c_attn_b)
+    const q = array_to_list(array_slice(qkv, 0, 0, n_embd))
+    const k = array_to_list(array_slice(qkv, 0, n_embd, 2 * n_embd))
+    const v = array_to_list(array_slice(qkv, 0, 2 * n_embd, 3 * n_embd))
+
+    const k_rows = list_push<List<F64>>(lc.k_rows, k)
+    const v_rows = list_push<List<F64>>(lc.v_rows, v)
+    const seq_len = pos + 1
+
+    // 2. Multi-head causal self-attention over cached positions 0..=pos
+    var att_out: List<F64> = []
+    var init_i = 0
+    while init_i < n_embd {
+      att_out = list_push<F64>(att_out, 0.0)
+      init_i = init_i + 1
+    }
+
+    var h = 0
+    while h < n_head {
+      const h_off = h * head_dim
+      var scores: List<F64> = []
+      var max_sc = -1000000000000000000.0
+      var t = 0
+      while t < seq_len {
+        const kt = k_rows[t]
+        var dot = 0.0
+        var d = 0
+        while d < head_dim {
+          dot = dot + q[h_off + d] * kt[h_off + d]
+          d = d + 1
+        }
+        const sc = dot * scale
+        scores = list_push<F64>(scores, sc)
+        if sc > max_sc {
+          max_sc = sc
+        }
+        t = t + 1
+      }
+
+      var probs: List<F64> = []
+      var exp_sum = 0.0
+      t = 0
+      while t < seq_len {
+        const e = f64_exp(scores[t] - max_sc)
+        probs = list_push<F64>(probs, e)
+        exp_sum = exp_sum + e
+        t = t + 1
+      }
+      const inv_sum = 1.0 / exp_sum
+
+      var d = 0
+      while d < head_dim {
+        var acc = 0.0
+        t = 0
+        while t < seq_len {
+          const vt = v_rows[t]
+          acc = acc + probs[t] * inv_sum * vt[h_off + d]
+          t = t + 1
+        }
+        att_out = list_set<F64>(att_out, h_off + d, acc)
+        d = d + 1
+      }
+      h = h + 1
+    }
+
+    // 3. Attention output projection + residual
+    const attn_proj = array_add(array_matmul(lw.c_proj_w, array_of_list(att_out)), lw.c_proj_b)
+    x = array_add(x, attn_proj)
+
+    // 4. MLP block + residual
+    const xn2 = layer_norm(x, lw.ln_2_w, lw.ln_2_b, cfg.ln_eps)
+    const h_mlp = gelu_new(array_add(array_matmul(lw.mlp_fc_w, xn2), lw.mlp_fc_b))
+    const mlp_out = array_add(array_matmul(lw.mlp_proj_w, h_mlp), lw.mlp_proj_b)
+    x = array_add(x, mlp_out)
+
+    new_layers = list_push<LayerCache>(new_layers, LayerCache { k_rows: k_rows, v_rows: v_rows })
+    li = li + 1
+  }
+
+  const next_cache = KvCache { layers: new_layers, len: pos + 1 }
+  if !compute_logits {
+    return ForwardOut { logits: None, cache: next_cache }
+  }
+  const xf = layer_norm(x, model.ln_f_w, model.ln_f_b, cfg.ln_eps)
+  const logits = array_matmul(model.lm_head, xf)
+  return ForwardOut { logits: Some(logits), cache: next_cache }
+}
+
+type Rng = record {
+  state: U64
+}
+
+type RngDraw = record {
+  rng: Rng
+  value: F64
+}
+
+function rng_uniform(rng: Rng) -> RngDraw {
+  const s = u64_add_wrapping(rng.state, u64_bits(7046029254386353131))
+  var z = s
+  z = u64_mul_wrapping(z ^ (z >> 30), u64_bits(-4658895280553007687))
+  z = u64_mul_wrapping(z ^ (z >> 27), u64_bits(-7723592293110705685))
+  z = z ^ (z >> 31)
+  const top53 = int_bits(z >> 11)
+  return RngDraw {
+    rng: Rng { state: s }
+    value: (f64_of_int(top53) + 0.5) / 9007199254740992.0
+  }
+}
+
+type SampleOut = record {
+  token: I64
+  rng: Rng
+}
+
+// Top-k temperature sampler (falls back to exact argmax when greedy or temperature <= 0).
+
+function sample_logits(
+  logits_arr: Array,
+  temperature: F64,
+  top_k: I64,
+  rng: Rng
+) -> SampleOut {
+  if temperature <= 0.0 || top_k <= 1 {
+    const best = match array_argmax(logits_arr) {
+      Some(i) => i
+      None => 0
+    }
+    return SampleOut { token: best, rng: rng }
+  }
+
+  const logits = array_to_list(logits_arr)
+  const n = list_length<F64>(logits)
+  const k = int_min(top_k, n)
+
+  // Maintain top-k (id, score) pairs in descending score order
+  var top_ids: List<I64> = []
+  var top_vals: List<F64> = []
+  var i = 0
+  while i < k {
+    top_ids = list_push<I64>(top_ids, -1)
+    top_vals = list_push<F64>(top_vals, -1000000000000000000.0)
+    i = i + 1
+  }
+
+  i = 0
+  while i < n {
+    const v = logits[i]
+    if v > top_vals[k - 1] {
+      var pos = k - 1
+      while pos > 0 && v > top_vals[pos - 1] {
+        top_vals = list_set<F64>(top_vals, pos, top_vals[pos - 1])
+        top_ids = list_set<I64>(top_ids, pos, top_ids[pos - 1])
+        pos = pos - 1
+      }
+      top_vals = list_set<F64>(top_vals, pos, v)
+      top_ids = list_set<I64>(top_ids, pos, i)
+    }
+    i = i + 1
+  }
+
+  const max_v = top_vals[0] / temperature
+  var probs: List<F64> = []
+  var sum_p = 0.0
+  i = 0
+  while i < k {
+    const e = f64_exp(top_vals[i] / temperature - max_v)
+    probs = list_push<F64>(probs, e)
+    sum_p = sum_p + e
+    i = i + 1
+  }
+
+  const draw = rng_uniform(rng)
+  const threshold = draw.value * sum_p
+  var cdf = 0.0
+  var picked = top_ids[0]
+  i = 0
+  while i < k {
+    cdf = cdf + probs[i]
+    if cdf >= threshold {
+      picked = top_ids[i]
+      break
+    }
+    i = i + 1
+  }
+  return SampleOut { token: picked, rng: draw.rng }
+}
+
+type GenResult = record {
+  tokens: List<I64>
+  cache: KvCache
+  rng: Rng
+  prefill_ms: I64
+  decode_ms: I64
+}
+
+// Prefills `prompt_tokens` into `cache`, then autoregressively generates up to `max_new` tokens.
+
+function generate(
+  model: Model,
+  tok: bpe.Tokenizer,
+  cache_in: KvCache,
+  prompt_tokens: List<I64>,
+  max_new: I64,
+  temperature: F64,
+  top_k: I64,
+  stop_on_newline: Bool,
+  rng_in: Rng
+) -> GenResult
+effects { clock }
+{
+  const t_pre = now_ms()
+  var cache = cache_in
+  var rng = rng_in
+  const n_prompt = list_length<I64>(prompt_tokens)
+  var last_logits: Option<Array> = None
+
+  var i = 0
+  while i < n_prompt {
+    if cache.len >= model.cfg.n_positions {
+      break
+    }
+    const is_last = i + 1 == n_prompt
+    const fo = forward_token(model, cache, prompt_tokens[i], is_last)
+    cache = fo.cache
+    last_logits = fo.logits
+    i = i + 1
+  }
+  const prefill_ms = now_ms() - t_pre
+
+  const t_dec = now_ms()
+  var generated: List<I64> = []
+  var step = 0
+  while step < max_new {
+    if cache.len >= model.cfg.n_positions {
+      break
+    }
+    match last_logits {
+      Some(logits) => {
+        const s = sample_logits(logits, temperature, top_k, rng)
+        rng = s.rng
+        const next_id = s.token
+        if next_id == tok.eos_id {
+          break
+        }
+        generated = list_push<I64>(generated, next_id)
+        if stop_on_newline && text_contains(bpe.decode(tok, [next_id]), "\n") {
+          break
+        }
+        if step + 1 < max_new && cache.len < model.cfg.n_positions {
+          const fo = forward_token(model, cache, next_id, true)
+          cache = fo.cache
+          last_logits = fo.logits
+        }
+      }
+      None => break
+    }
+    step = step + 1
+  }
+  const decode_ms = now_ms() - t_dec
+  return GenResult {
+    tokens: generated
+    cache: cache
+    rng: rng
+    prefill_ms: prefill_ms
+    decode_ms: decode_ms
+  }
+}
+
+function test_layer_norm_and_gelu() -> Bool
+example test_layer_norm_and_gelu()
+{
+  const x = array_of_list([1.0, 2.0, 3.0, 4.0])
+  const w = array_of_list([1.0, 1.0, 1.0, 1.0])
+  const b = array_of_list([0.0, 0.0, 0.0, 0.0])
+  const y = layer_norm(x, w, b, 0.00001)
+  const g0 = array_at1(gelu_new(array_of_list([0.0])), 0)
+  const g1 = array_at1(gelu_new(array_of_list([1.0])), 0)
+  return f64_abs(array_sum(y)) < 0.000001 &&
+  f64_abs(g0) < 0.000001 &&
+  f64_abs(g1 - 0.841192) < 0.001
+}
+
+type CliOpts = record {
+  model_dir: Text
+  prompt: Option<Text>
+  max_tokens: I64
+  temperature: F64
+  top_k: I64
+  seed: I64
+  dialogpt: Bool
+}
+
+function parse_cli(args: List<Text>) -> Result<CliOpts, Text> {
+  const n = list_length<Text>(args)
+  if n == 0 {
+    return Err("usage: rift run examples/gpt2 -- <model_dir> [--prompt TEXT] [--tokens N] [--temp F] [--top-k K] [--greedy] [--seed N] [--dialogpt]")
+  }
+  var model_dir = ""
+  var prompt: Option<Text> = None
+  var max_tokens = 48
+  var temperature = 0.7
+  var top_k = 40
+  var seed = 42
+  var dialogpt = false
+
+  var i = 0
+  while i < n {
+    const a = args[i]
+    if a == "--prompt" && i + 1 < n {
+      prompt = Some(args[i + 1])
+      i = i + 2
+    } else if a == "--tokens" && i + 1 < n {
+      match int_of_text(args[i + 1]) {
+        Some(v) => { max_tokens = v }
+        None => return Err("invalid --tokens value: " + args[i + 1])
+      }
+      i = i + 2
+    } else if a == "--temp" && i + 1 < n {
+      match f64_of_text(args[i + 1]) {
+        Some(v) => { temperature = v }
+        None => return Err("invalid --temp value: " + args[i + 1])
+      }
+      i = i + 2
+    } else if a == "--top-k" && i + 1 < n {
+      match int_of_text(args[i + 1]) {
+        Some(v) => { top_k = v }
+        None => return Err("invalid --top-k value: " + args[i + 1])
+      }
+      i = i + 2
+    } else if a == "--seed" && i + 1 < n {
+      match int_of_text(args[i + 1]) {
+        Some(v) => { seed = v }
+        None => return Err("invalid --seed value: " + args[i + 1])
+      }
+      i = i + 2
+    } else if a == "--greedy" {
+      temperature = 0.0
+      top_k = 1
+      i = i + 1
+    } else if a == "--dialogpt" {
+      dialogpt = true
+      i = i + 1
+    } else if text_starts_with(a, "-") {
+      return Err("unknown option: " + a)
+    } else if model_dir == "" {
+      model_dir = a
+      i = i + 1
+    } else {
+      return Err("unexpected argument: " + a)
+    }
+  }
+  if model_dir == "" {
+    return Err("missing <model_dir>")
+  }
+  return Ok(CliOpts {
+    model_dir: model_dir
+    prompt: prompt
+    max_tokens: max_tokens
+    temperature: temperature
+    top_k: top_k
+    seed: seed
+    dialogpt: dialogpt
+  })
+}
+
+function run_app() -> Result<Unit, Text>
+effects { io, fs, env, clock }
+{
+  const opts = parse_cli(program_args())?
+  const tok = bpe.load(opts.model_dir + "/vocab.json", opts.model_dir + "/merges.txt")?
+  const model = load_model(opts.model_dir)?
+  var rng = Rng { state: u64_bits(opts.seed) }
+
+  match opts.prompt {
+    Some(prompt_text) => {
+      const prompt_ids = bpe.encode(tok, prompt_text)
+      if list_length<I64>(prompt_ids) == 0 {
+        return Err("prompt encoded to 0 tokens")
+      }
+      const res = generate(
+        model,
+        tok,
+        empty_cache(model.cfg.n_layer),
+        prompt_ids,
+        opts.max_tokens,
+        opts.temperature,
+        opts.top_k,
+        false,
+        rng
+      )
+      const generated_text = bpe.decode(tok, res.tokens)
+      const n_gen = list_length<I64>(res.tokens)
+      print(prompt_text + generated_text)
+      const tok_s = if res.decode_ms > 0 {
+        f64_of_int(n_gen) * 1000.0 / f64_of_int(res.decode_ms)
+      } else {
+        0.0
+      }
+      eprint(
+        "[prompt=" + text_of_int(list_length<I64>(prompt_ids)) +
+        " tok (" + text_of_int(res.prefill_ms) + " ms), generated=" +
+        text_of_int(n_gen) + " tok (" + text_of_int(res.decode_ms) + " ms, " +
+        text_of_f64_fixed(tok_s, 1) + " tok/s)]"
+      )
+      return Ok(())
+    }
+    None => {
+      print("GPT-2 chatbot ready (pure Rift, zero dependencies). Type a message or /quit (or /reset).")
+      var cache = empty_cache(model.cfg.n_layer)
+      var seeded_chat = false
+      while true {
+        print("You:")
+        match read_line() {
+          None => break
+          Some(raw_line) => {
+            const line = text_trim(raw_line)
+            if line == "/quit" || line == "/exit" {
+              break
+            }
+            if line == "/reset" {
+              cache = empty_cache(model.cfg.n_layer)
+              seeded_chat = false
+              print("[conversation reset]")
+            } else if text_length(line) > 0 {
+              var turn_text = ""
+              if opts.dialogpt {
+                turn_text = line + "<|endoftext|>"
+              } else if !seeded_chat {
+                turn_text = "The following is a friendly conversation between a Human and an AI assistant.\nHuman: " + line + "\nAI:"
+                seeded_chat = true
+              } else {
+                turn_text = "\nHuman: " + line + "\nAI:"
+              }
+              const turn_ids = bpe.encode(tok, turn_text)
+              // Reset KV cache cleanly if conversation approaches n_positions
+              if cache.len + list_length<I64>(turn_ids) + opts.max_tokens >= model.cfg.n_positions {
+                cache = empty_cache(model.cfg.n_layer)
+              }
+              const res = generate(
+                model,
+                tok,
+                cache,
+                turn_ids,
+                opts.max_tokens,
+                opts.temperature,
+                opts.top_k,
+                !opts.dialogpt,
+                rng
+              )
+              cache = res.cache
+              rng = res.rng
+              // Feed EOS separator after DialoGPT replies so multi-turn KV cache stays aligned
+              if opts.dialogpt && cache.len < model.cfg.n_positions {
+                cache = forward_token(model, cache, tok.eos_id, false).cache
+              }
+              const reply = text_trim(bpe.decode(tok, res.tokens))
+              const n_gen = list_length<I64>(res.tokens)
+              const tok_s = if res.decode_ms > 0 {
+                f64_of_int(n_gen) * 1000.0 / f64_of_int(res.decode_ms)
+              } else {
+                0.0
+              }
+              print("AI: " + reply)
+              eprint("[" + text_of_int(n_gen) + " tok, " + text_of_f64_fixed(tok_s, 1) + " tok/s, ctx=" + text_of_int(cache.len) + "]")
+            }
+          }
+        }
+      }
+      return Ok(())
+    }
+  }
+}
+
+function main() -> Unit
+effects { io, fs, env, clock }
+{
+  match run_app() {
+    Ok(_) => {}
+    Err(msg) => {
+      eprint("error: " + msg)
+      set_exit_status(1)
+    }
+  }
+}
