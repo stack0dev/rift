@@ -103,6 +103,8 @@ fn unplaced_project(dir: &Path, names: &[(&str, &str)]) -> Project {
 #[test]
 fn a_parent_swapped_for_a_link_during_a_commit_cannot_send_the_write_outside() {
     use std::os::unix::fs::symlink;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     let base = project_dir(&[]);
     let root = base.join("project");
     let outside = base.join("outside");
@@ -112,30 +114,49 @@ fn a_parent_swapped_for_a_link_during_a_commit_cannot_send_the_write_outside() {
     fs::write(outside.join("a.rift"), "outside original").unwrap();
     let mut p = load(&root);
     let (swap_root, swap_outside) = (root.clone(), outside.clone());
+    let ready = Arc::new(AtomicBool::new(false));
+    let swapped = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    let (r_flag, s_flag, d_flag) = (Arc::clone(&ready), Arc::clone(&swapped), Arc::clone(&done));
     let attacker = std::thread::spawn(move || {
+        r_flag.store(true, Ordering::Release);
         let start = std::time::Instant::now();
-        loop {
+        while !d_flag.load(Ordering::Acquire) {
             for ent in fs::read_dir(swap_root.join("sub")).unwrap() {
                 let name = ent.unwrap().file_name();
                 if name.to_string_lossy().contains(".tmp-") {
                     fs::write(swap_outside.join(&name), "outside replacement").unwrap();
                     fs::rename(swap_root.join("sub"), swap_root.join(".moved")).unwrap();
                     symlink(&swap_outside, swap_root.join("sub")).unwrap();
+                    s_flag.store(true, Ordering::Release);
                     return;
                 }
             }
-            assert!(start.elapsed().as_secs() < 10);
+            assert!(start.elapsed().as_secs() < 30);
             std::thread::yield_now();
         }
     });
-    let text = format!("{A2}{}", "\n".repeat(8 * 1024 * 1024));
-    let op = Op::WriteFile {
-        file: "sub/a.rift".into(),
-        text,
-        expected: p.file_revision("sub/a.rift"),
-    };
-    let _ = p.transact(vec![op], &opts());
+    while !ready.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+    for attempt in 0..16 {
+        if swapped.load(Ordering::Acquire) {
+            break;
+        }
+        let text = format!("{A2}{}", "\n".repeat(8 * 1024 * 1024 + attempt));
+        let op = Op::WriteFile {
+            file: "sub/a.rift".into(),
+            text,
+            expected: p.file_revision("sub/a.rift"),
+        };
+        let _ = p.transact(vec![op], &opts());
+    }
+    done.store(true, Ordering::Release);
     attacker.join().unwrap();
+    assert!(
+        swapped.load(Ordering::Acquire),
+        "attacker did not observe a temporary file during commit"
+    );
     assert_eq!(read(&outside, "a.rift"), "outside original");
     for e in fs::read_dir(&outside).unwrap() {
         let name = e.unwrap().file_name().to_string_lossy().into_owned();
