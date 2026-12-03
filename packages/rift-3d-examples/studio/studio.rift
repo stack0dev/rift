@@ -172,9 +172,14 @@ effects { clock, net }
 function load_html() -> Bytes
 effects { fs }
 {
-  match file_read("examples/rift-3d-studio/index.html") {
+  match file_read("packages/rift-3d-examples/studio/index.html") {
     Ok(txt) => return bytes_of_text(txt)
-    Err(_) => return bytes_of_text("<h1>rift-3d Studio</h1><p>Run from repo root to load index.html.</p>")
+    Err(_) => {
+      match file_read("index.html") {
+        Ok(txt) => return bytes_of_text(txt)
+        Err(_) => return bytes_of_text("<h1>rift-3d Studio</h1><p>Run from repo root or packages/rift-3d-examples/studio to load index.html.</p>")
+      }
+    }
   }
 }
 

@@ -20,7 +20,7 @@ target/release/rift run --max-steps 50000000000 --entry studio.main \
   packages/rift-3d/render.rift \
   packages/rift-3d/mesh.rift \
   packages/rift-3d/demo.rift \
-  examples/rift-3d-studio/studio.rift
+  packages/rift-3d-examples/studio/studio.rift
 ```
 
 Then open **http://127.0.0.1:8787** in your browser (or pass a custom `host:port` after `--`).
