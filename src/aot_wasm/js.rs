@@ -437,15 +437,15 @@ pub fn emit_js_and_dts(
     return _dec.decode(u8().subarray(ptr + 12, ptr + 12 + len));
   }}
 
-  function snapshotBytes(arr) {{
+  function $snapshotBytes(arr) {{
     if (arr instanceof Uint8Array) {{
-      return arr.buffer === memory.buffer ? arr.slice() : arr;
+      return arr.buffer === memory.buffer ? new Uint8Array(arr) : arr;
     }}
     return new Uint8Array(arr);
   }}
 
   function writeBytes(arr) {{
-    const bytes = snapshotBytes(arr);
+    const bytes = $snapshotBytes(arr);
     const ptr = __rift_alloc_bytes(bytes.length);
     const dataPtr = dv().getInt32(ptr + 20, true);
     if (bytes.length > 0) u8().set(bytes, dataPtr);
@@ -618,7 +618,7 @@ pub fn emit_js_and_dts(
         for (i, (fname, fty)) in fields.iter().enumerate() {
             let access = format!("obj[{fname:?}]");
             if *unwrap_nominal(ws, fty) == Ty::Bytes {
-                let _ = writeln!(js, "    const _b{i} = snapshotBytes({access});");
+                let _ = writeln!(js, "    const _b{i} = $snapshotBytes({access});");
                 snap_fields.push(format!("_b{i}"));
             } else {
                 snap_fields.push(access);
@@ -669,7 +669,7 @@ pub fn emit_js_and_dts(
                 for (i, fty) in payload.iter().enumerate() {
                     let access = format!("obj.values[{i}]");
                     if *unwrap_nominal(ws, fty) == Ty::Bytes {
-                        let _ = writeln!(js, "        const _b{i} = snapshotBytes({access});");
+                        let _ = writeln!(js, "        const _b{i} = $snapshotBytes({access});");
                         snap_vals.push(format!("_b{i}"));
                     } else {
                         snap_vals.push(access);
@@ -753,8 +753,8 @@ pub fn emit_js_and_dts(
             .enumerate()
             .map(|(i, (n, _))| {
                 let id = js_ident(n);
-                if id == "raw" || id == "memory" {
-                    format!("{id}_{i}")
+                if id == "raw" || id == "memory" || id.starts_with('$') {
+                    format!("_{id}_{i}")
                 } else {
                     id
                 }
@@ -765,8 +765,12 @@ pub fn emit_js_and_dts(
         if ef.sig.params.len() > 1 {
             for (i, ((_, ty), pname)) in ef.sig.params.iter().zip(&pnames).enumerate() {
                 if *unwrap_nominal(ws, ty) == Ty::Bytes {
-                    let _ = writeln!(js, "      const _b{i} = snapshotBytes({pname});");
-                    snap_params.push(format!("_b{i}"));
+                    let mut tmp = format!("$b{i}");
+                    while pnames.contains(&tmp) {
+                        tmp.insert(0, '$');
+                    }
+                    let _ = writeln!(js, "      const {tmp} = $snapshotBytes({pname});");
+                    snap_params.push(tmp);
                 } else {
                     snap_params.push(pname.clone());
                 }

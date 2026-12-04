@@ -2342,9 +2342,13 @@ function sum_rec(r: BufRec) -> I64 {
   return r.w + r.h + bytes_length(r.data) + int_of_u8(r.data[0])
 }
 
+function collide(_b0: Bytes, raw: I64) -> I64 {
+  return bytes_length(_b0) + raw
+}
+
 function main() -> I64 {
   const b = bytes_of_text("abc")
-  return bytes_length(echo_bytes(b)) + sum_rec(BufRec { w: 1, h: 2, data: b })
+  return bytes_length(echo_bytes(b)) + sum_rec(BufRec { w: 1, h: 2, data: b }) + collide(b, 5)
 }
 "#,
     )
@@ -2394,6 +2398,13 @@ const expected = 3n + 4n + BigInt(origLen2) + 42n;
 const got = sdk.sum_rec({{ w: 3n, h: 4n, data: view2 }});
 if (got !== expected) {{
   throw new Error("record same-memory Bytes corrupted: expected " + expected + ", got " + got);
+}}
+// Also verify Node Buffer over Wasm memory (whose .slice() shares memory) and colliding param names.
+const nodeBuf = Buffer.from(sdk.memory.buffer);
+const origLen3 = nodeBuf.length;
+const gotCollide = sdk.collide(nodeBuf, 7n);
+if (gotCollide !== BigInt(origLen3) + 7n) {{
+  throw new Error("Buffer/collision check failed: got " + gotCollide);
 }}
 console.log("SNAPSHOT_OK");
 "#,
