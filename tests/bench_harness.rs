@@ -898,3 +898,132 @@ fn openai_agent_solves_a_task_with_tools_and_supports_rift_mcp() {
             .contains("\"mcp_servers\":[\"rift\"]")
     );
 }
+
+#[test]
+fn openai_agent_retries_stalled_request_within_request_timeout() {
+    if !have("python3") {
+        return;
+    }
+    let tmp = OutsideDir::new("openai_retry");
+    let solution = std::fs::read_to_string(
+        root().join("bench/tasks/fix-room-free-slots/solution/rift/availability.rift"),
+    )
+    .unwrap();
+    let write_args = rift::json::Json::Object(vec![
+        (
+            "path".into(),
+            rift::json::Json::Str("availability.rift".into()),
+        ),
+        ("content".into(), rift::json::Json::Str(solution)),
+    ])
+    .to_string();
+    let write_args_str = rift::json::Json::Str(write_args).to_string();
+
+    let replies = vec![
+        None, // First request stalls past `--request-timeout 1` and must be retried.
+        Some(format!(
+            r#"{{"id":"m1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"write_file","arguments":{write_args_str}}}}}]}}}}],"usage":{{"prompt_tokens":100,"completion_tokens":40}}}}"#
+        )),
+        Some(
+            r#"{"id":"m2","choices":[{"message":{"role":"assistant","content":"Fixed after retry."}}],"usage":{"prompt_tokens":60,"completion_tokens":10}}"#
+                .to_string(),
+        ),
+    ];
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let mut held = Vec::new();
+        let mut count = 0usize;
+        for reply in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            count += 1;
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let mut content_len = None;
+            let mut head_end = None;
+            loop {
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if head_end.is_none()
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    head_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&buf[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse::<usize>().ok();
+                        }
+                    }
+                }
+                if let (Some(end), Some(len)) = (head_end, content_len)
+                    && buf.len() >= end + len
+                {
+                    break;
+                }
+            }
+            match reply {
+                None => {
+                    // Hold socket open without replying so the client hits `--request-timeout`.
+                    held.push(stream);
+                }
+                Some(body) => {
+                    let http = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(http.as_bytes()).unwrap();
+                }
+            }
+        }
+        drop(held);
+        count
+    });
+
+    let out_file = tmp.join("retry.jsonl");
+    let transcripts = tmp.join("transcripts");
+    let out = harness(
+        &tmp.0,
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--task",
+            "fix-room-free-slots",
+            "--langs",
+            "rift",
+            "--agent",
+            "openai",
+            "--model",
+            "mock-retry-7b",
+            "--api-base",
+            &format!("http://{addr}/v1"),
+            "--timeout",
+            "30",
+            "--request-timeout",
+            "1",
+            "--out",
+            out_file.to_str().unwrap(),
+            "--transcripts",
+            transcripts.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    assert_eq!(server.join().unwrap(), 3);
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(flag(&rows[0], "pass"));
+    assert!(flag(&rows[0], "counted"));
+    assert!(!flag(&rows[0], "timed_out"));
+}

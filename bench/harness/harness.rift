@@ -17,6 +17,7 @@ type Settings = record {
   model: Text
   runs: I64
   timeout_seconds: I64
+  request_timeout_seconds: I64
   out: Text
   rift_bin: Text
   config_dir: Text
@@ -95,11 +96,11 @@ effects { io, fs, env, process, clock }
 }
 
 function usage() -> Text {
-  return "usage: harness --tasks DIR --rift-bin DIR [--list FILE] [--langs rift,ts] [--task NAME] [--agent claude|openai|solution|none] [--config-dir DIR] [--model sonnet] [--runs N] [--timeout SECONDS] [--out FILE] [--transcripts DIR] [--mode run|check-env|probe] [--claude PROGRAM] [--api-base URL] [--api-key-env VAR] [--openai-runner FILE] [--max-turns N] [--rift-mcp true|false] [--brief-guide true|false] [--think MODE] [--price-in USD] [--price-out USD]"
+  return "usage: harness --tasks DIR --rift-bin DIR [--list FILE] [--langs rift,ts] [--task NAME] [--agent claude|openai|solution|none] [--config-dir DIR] [--model sonnet] [--runs N] [--timeout SECONDS] [--request-timeout SECONDS] [--out FILE] [--transcripts DIR] [--mode run|check-env|probe] [--claude PROGRAM] [--api-base URL] [--api-key-env VAR] [--openai-runner FILE] [--max-turns N] [--rift-mcp true|false] [--brief-guide true|false] [--think MODE] [--price-in USD] [--price-out USD]"
 }
 
 function settings(args: List<Text>) -> Result<Settings, Text> {
-  var s = Settings { mode: "run", tasks: "", list: None, langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, out: "results.jsonl", rift_bin: "", config_dir: "", claude: "claude", transcripts: "target/bench/transcripts", api_base: "http://127.0.0.1:11434/v1", api_key_env: "OPENAI_API_KEY", openai_runner: "bench/harness/openai_agent.py", max_turns: 40, rift_mcp: false, brief_guide: false, think: "", price_in: "0", price_out: "0" }
+  var s = Settings { mode: "run", tasks: "", list: None, langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, request_timeout_seconds: 120, out: "results.jsonl", rift_bin: "", config_dir: "", claude: "claude", transcripts: "target/bench/transcripts", api_base: "http://127.0.0.1:11434/v1", api_key_env: "OPENAI_API_KEY", openai_runner: "bench/harness/openai_agent.py", max_turns: 40, rift_mcp: false, brief_guide: false, think: "", price_in: "0", price_out: "0" }
   var i = 0
   while i < list_length<Text>(args) {
     if i + 1 >= list_length<Text>(args) {
@@ -116,6 +117,7 @@ function settings(args: List<Text>) -> Result<Settings, Text> {
       "--model" => s = Settings { ..s, model: value }
       "--runs" => s = Settings { ..s, runs: whole(value)? }
       "--timeout" => s = Settings { ..s, timeout_seconds: whole(value)? }
+      "--request-timeout" => s = Settings { ..s, request_timeout_seconds: whole(value)? }
       "--out" => s = Settings { ..s, out: value }
       "--rift-bin" => s = Settings { ..s, rift_bin: value }
       "--config-dir" => s = Settings { ..s, config_dir: without_slash(value) }
@@ -445,7 +447,7 @@ effects { fs, env, process }
       }
     }
   }
-  var argv = ["python3", s.openai_runner, "--work", work, "--lang", lang, "--model", s.model, "--api-base", s.api_base, "--api-key-env", s.api_key_env, "--prompt-file", prompt_file, "--max-turns", text_of_int(s.max_turns), "--timeout", text_of_int(s.timeout_seconds), "--rift-bin", s.rift_bin + "/rift", "--price-in", s.price_in, "--price-out", s.price_out]
+  var argv = ["python3", s.openai_runner, "--work", work, "--lang", lang, "--model", s.model, "--api-base", s.api_base, "--api-key-env", s.api_key_env, "--prompt-file", prompt_file, "--max-turns", text_of_int(s.max_turns), "--timeout", text_of_int(s.timeout_seconds), "--request-timeout", text_of_int(s.request_timeout_seconds), "--rift-bin", s.rift_bin + "/rift", "--price-in", s.price_in, "--price-out", s.price_out]
   if s.rift_mcp && lang == "rift" {
     argv = list_push<Text>(argv, "--rift-mcp")
   }

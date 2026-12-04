@@ -11,10 +11,12 @@ Supports both:
 """
 
 import argparse
+import http.client
 import json
 import os
 import pathlib
 import shlex
+import socket
 import subprocess
 import sys
 import time
@@ -409,7 +411,7 @@ def chat_completion(
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=max(5.0, timeout_s)) as resp:
+        with urllib.request.urlopen(req, timeout=max(0.5, timeout_s)) as resp:
             raw = json.loads(resp.read().decode("utf-8"))
         m = raw.get("message") or {}
         norm_tcs = []
@@ -452,13 +454,13 @@ def chat_completion(
     }
     lower = model.lower()
     if not any(lower.startswith(p) for p in ("gpt-5", "o1", "o3", "o4")):
-        payload["temperature"] = 0.0
+        payload["temperature"] = max(0.0, round(temperature - 0.2, 2))
     data = json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=max(5.0, timeout_s)) as resp:
+    with urllib.request.urlopen(req, timeout=max(0.5, timeout_s)) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -472,6 +474,7 @@ def main() -> int:
     ap.add_argument("--prompt-file", required=True)
     ap.add_argument("--max-turns", type=int, default=40)
     ap.add_argument("--timeout", type=int, default=900)
+    ap.add_argument("--request-timeout", type=float, default=120.0)
     ap.add_argument("--rift-bin", default="rift")
     ap.add_argument("--rift-mcp", action="store_true")
     ap.add_argument("--price-in", type=float, default=0.0)
@@ -582,7 +585,12 @@ def main() -> int:
             try:
                 resp = None
                 last_exc = None
+                req_limit = max(0.5, args.request_timeout)
+                retry_sleep = 0.2 if req_limit < 5.0 else 2.0
                 for attempt in range(4):
+                    req_remaining = deadline - time.monotonic()
+                    if req_remaining <= 0.5:
+                        raise TimeoutError("task deadline reached")
                     try:
                         resp = chat_completion(
                             args.api_base,
@@ -590,7 +598,7 @@ def main() -> int:
                             args.model,
                             messages,
                             tools,
-                            deadline - time.monotonic(),
+                            min(req_limit, req_remaining),
                             args.num_ctx,
                             args.think,
                             temperature=0.2 + attempt * 0.2,
@@ -603,10 +611,36 @@ def main() -> int:
                         except Exception:
                             pass
                         last_exc = f"{exc}: {body}" if body else str(exc)
-                        if exc.code >= 500 and attempt < 3 and deadline - time.monotonic() > 5.0:
-                            time.sleep(2.0)
+                        retryable = exc.code >= 500 or exc.code == 429
+                        if retryable and attempt < 3 and deadline - time.monotonic() > retry_sleep + 1.0:
+                            sys.stderr.write(
+                                f"[openai_agent] turn {turns} attempt {attempt + 1} HTTP {exc.code}; retrying...\n"
+                            )
+                            sys.stderr.flush()
+                            time.sleep(retry_sleep)
                             continue
                         raise RuntimeError(last_exc)
+                    except (
+                        TimeoutError,
+                        socket.timeout,
+                        urllib.error.URLError,
+                        http.client.HTTPException,
+                        ConnectionResetError,
+                        BrokenPipeError,
+                    ) as exc:
+                        last_exc = str(exc)
+                        if deadline - time.monotonic() <= 1.0:
+                            raise TimeoutError("task deadline reached") from exc
+                        if attempt < 3 and deadline - time.monotonic() > retry_sleep + 1.0:
+                            sys.stderr.write(
+                                f"[openai_agent] turn {turns} attempt {attempt + 1} failed ({exc}); retrying...\n"
+                            )
+                            sys.stderr.flush()
+                            time.sleep(retry_sleep)
+                            continue
+                        raise RuntimeError(
+                            f"request failed after {attempt + 1} attempts: {last_exc}"
+                        ) from exc
                 assert resp is not None
             except TimeoutError:
                 is_error = False
@@ -615,7 +649,7 @@ def main() -> int:
                 return_code = 124
                 break
             except (urllib.error.URLError, OSError, json.JSONDecodeError, RuntimeError) as exc:
-                if time.monotonic() >= deadline - 1.0 or "timed out" in str(exc):
+                if time.monotonic() >= deadline - 1.0:
                     is_error = False
                     subtype = "timeout"
                     final_text = "timed out"
