@@ -24,10 +24,10 @@ gives its own date.
 | Memory use | Python, Node, Go, Rust | Against Python, Node, and Go: lowest on 5 of 10 programs, highest on none; above Rust on 9 of 10 |
 | Program size | Python, Node, Go | Behind: about twice the bytes of Python |
 | Expressiveness | TypeScript, Rust, Go | Behind |
-| Concurrency | Go, Rust | Tasks (`spawn`, `wait`) run on worker threads. Against Go: a spawn then a wait costs less; independent tasks spread over threads the same within 10%; tasks that wait for tasks spread the same within 10%. Channels work and replay exactly, at 0.8 to 2.3 times Go's wall time (worst with 8 producers and 8 consumers on one channel on 8 or more threads). A task that waits for input, a child process, or a file leaves its thread, so other tasks run meanwhile, also on one thread (plan 085). TCP works (plan 087): a waiting connection costs no thread, a server on 8 threads answers 102,000 requests per second against Go's 104,000 with the same p99, and a recording of a server replays with no network. Behind Go: 10,000 idle connections hold 526 MB against 45 MB. `sleep_ms` and a time limit on a network call or a `receive` exist (plan 094); timers cost no thread. `select` over receive, send, wait, and time arms exists and replays (plan 095), at 1.7 to 2.4 times Go's wall time. No TLS or UDP yet |
+| Concurrency | Go, Rust | Tasks (`spawn`, `wait`) run on worker threads (and lower deterministically to single-threaded WASM in `--wasm`). Against Go: a spawn then a wait costs less; independent tasks spread over threads the same within 10%; tasks that wait for tasks spread the same within 10%. Channels work and replay exactly, at 0.8 to 2.3 times Go's wall time (worst with 8 producers and 8 consumers on one channel on 8 or more threads). A task that waits for input, a child process, or a file leaves its thread, so other tasks run meanwhile, also on one thread (plan 085). TCP, UDP, and TLS (`net_*`, `udp_*`, `tls_*` with OpenSSL 4/3 TLS 1.2+ and `X25519MLKEM768` post-quantum preference) work: a waiting connection costs no thread, a TCP server on 8 threads answers 102,000 requests per second against Go's 104,000 with the same p99, and recordings replay with no network. Behind Go: 10,000 idle connections hold 526 MB against 45 MB. `sleep_ms` and a time limit on a network call or a `receive` exist (plan 094); timers cost no thread. `select` over receive, send, wait, and time arms exists and replays (plan 095), at 1.7 to 2.4 times Go's wall time |
 | Mutable data | All | Not built |
-| Libraries and packages | All | Behind |
-| Systems programming | Rust, C | Not built. `Bytes` and bit operations exist (plan 086) |
+| Libraries and packages | All | Behind. Content-addressed signed packages (`rift pkg`, Ed25519 verification, authority diffs) and first-party packages (`rift-web`, `rift-react`, `rift-3d`, `rift-vision`) exist, but the ecosystem is early |
+| Systems programming | Rust, C | `profile system` shipped (`repr(C)`, `linear` resources, exclusive `inout`, zero-libc `--freestanding` C11 AOT backend, `Bytes` and bit ops); not yet benchmarked head-to-head against Rust/C systems code |
 | Model familiarity | TypeScript, Python | Behind |
 
 ## Agent success
@@ -462,7 +462,10 @@ timer costs no thread, and a recording replays the time-outs with no clock.
 A sleeping task holds 54 KB; a sleeping goroutine holds 3.8 KB (plan 090).
 
 `select` exists (plan 095): 1.7 to 2.4 times slower than Go on the select
-benchmarks. There is no channel of capacity 0, no TLS, and no UDP.
+benchmarks. UDP (`udp_*`) and TLS (`tls_*`, preferring OpenSSL 4/3 with TLS 1.2+
+and `X25519MLKEM768` post-quantum key exchange, plus `tls_protocol`/`tls_group`)
+are implemented for both the VM and `--aot-c`. Pure `spawn`/`wait` also lowers
+deterministically in `--wasm`. There is still no channel of capacity 0.
 
 Channels against Go 1.25.4, measured on 2026-11-13 at `912bcd6` (after plan
 084) by the reviewer, load average 7.6 to 9, best wall time of five runs,
@@ -536,13 +539,19 @@ Rift's CPU time grows from 2.96 s on 1 thread to 3.68 s on 28; Go's from
 
 ## Mutable data, systems programming
 
-Not built. Mutable heap values with a tracing collector and the `system`
-profile are phases 2 and 7 in `docs/plan.md`.
+Mutable heap values with a tracing collector in the `app` profile are not built
+yet (phase 2 in `docs/plan.md`). The `system` profile (phase 7) is shipped:
+`profile system`, `repr(C)` records, static `linear` resources, second-class
+exclusive `inout` references, and the zero-libc `--freestanding` C11 AOT
+backend (`examples/system/`, `tests/system.rs`).
 
 ## Libraries and packages
 
-Behind. The prelude has 155 extern functions. There are no packages
-(`docs/plan.md`, phases 2 and 5), and the network is TCP only (plan 087).
+Behind mature ecosystems. Content-addressed signed packages (`rift pkg` with
+SHA-256 lockfiles, Ed25519 signatures, and authority-diff gating) and
+first-party packages (`packages/rift-web`, `packages/rift-react`,
+`packages/rift-3d`, `packages/rift-vision`) are shipped, alongside TCP, UDP,
+TLS, and `extern "C"` C FFI.
 
 ## Model familiarity
 

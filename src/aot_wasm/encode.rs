@@ -145,6 +145,7 @@ pub const TAG_BOX: i32 = 5;
 pub const TAG_BYTES: i32 = 6;
 pub const TAG_CLOSURE: i32 = 7;
 pub const TAG_MAP: i32 = 8;
+pub const TAG_TASK: i32 = 9;
 
 // List element kinds (stored at offset +16 of TAG_LIST header).
 pub const LK_EMPTY: i32 = 0;

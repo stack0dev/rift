@@ -1512,7 +1512,7 @@ fn find_reachable(funcs: &BTreeMap<SymbolId, Func>, roots: &[SymbolId]) -> BTree
         for blk in &f.blocks {
             for inst in &blk.insts {
                 match &inst.op {
-                    Op::Call { func, .. } | Op::FuncRef(func)
+                    Op::Call { func, .. } | Op::Spawn { func, .. } | Op::FuncRef(func)
                         if funcs.contains_key(func) && seen.insert(*func) =>
                     {
                         queue.push_back(*func);

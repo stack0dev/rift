@@ -45,6 +45,7 @@ enum BoxedTarget {
 struct EmitCtx<'a> {
     ws: &'a Workspace,
     owner: SymbolId,
+    funcs: &'a BTreeMap<SymbolId, &'a Func>,
     fn_indices: &'a BTreeMap<SymbolId, u32>,
     lam_indices: &'a BTreeMap<(SymbolId, u32), u32>,
     boxed_targets: &'a BTreeMap<BoxedTarget, i32>,
@@ -299,6 +300,7 @@ fn emit_wasm_inner<'a>(
         let ctx = EmitCtx {
             ws,
             owner: *owner,
+            funcs: &funcs,
             fn_indices: &fn_indices,
             lam_indices: &lam_indices,
             boxed_targets: &boxed_targets,
@@ -651,10 +653,12 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         | "text_lower_ascii" | "text_split" => feat.text_ops = true,
         "list_sort" => feat.list_sort = true,
         "list_slice" | "list_concat" | "list_reverse" | "list_contains" => feat.list_extra = true,
-        "bytes_empty" | "bytes_length" | "bytes_push" | "bytes_slice" | "bytes_concat"
-        | "bytes_push_u16_le" | "bytes_push_u16_be" | "bytes_push_u32_le" | "bytes_push_u32_be"
-        | "bytes_push_u64_le" | "bytes_push_u64_be" | "hex_of_bytes" | "bytes_eq_const"
-        | "bytes_of_text" | "bytes_of_list" | "list_of_bytes" => feat.bytes = true,
+        "bytes_empty" | "bytes_length" | "bytes_push" | "bytes_set" | "bytes_slice"
+        | "bytes_concat" | "bytes_push_u16_le" | "bytes_push_u16_be" | "bytes_push_u32_le"
+        | "bytes_push_u32_be" | "bytes_push_u64_le" | "bytes_push_u64_be" | "hex_of_bytes"
+        | "bytes_eq_const" | "bytes_of_text" | "bytes_of_list" | "list_of_bytes" => {
+            feat.bytes = true
+        }
         "map_empty" | "map_size" | "map_get" | "map_get_or" | "map_has" | "map_set"
         | "map_remove" | "map_keys" | "map_values" => {
             feat.map = true;
@@ -1664,6 +1668,83 @@ fn emit_inst(
                 c.local_set(lay.loc(d));
             } else {
                 c.op(OP_DROP);
+            }
+        }
+        Op::Spawn { func, args, ret } => {
+            // Single-threaded deterministic task execution for Wasm 1.0:
+            // run the spawned callee eagerly, box its result into a `TAG_TASK` cell,
+            // and drop any owned `Kind::Value` arguments that the callee only borrowed.
+            c.i32_const(0); // _proved = false
+            for &a in args {
+                c.local_get(lay.loc(a));
+            }
+            c.call(ctx.fn_indices[func]);
+            // Box the callee's return value into `tmp_i32_b` (a `Kind::Value` ptr) so both
+            // concrete `wait<T>` and generic `wait<U>` read a uniform boxed representation.
+            match *ret {
+                Kind::Value => {
+                    c.local_set(lay.tmp_i32_b);
+                }
+                Kind::Int(IntKind::I64 | IntKind::U64) => {
+                    c.call(helpers.box_i64);
+                    c.local_set(lay.tmp_i32_b);
+                }
+                Kind::F64 => {
+                    c.op(OP_I64_REINTERPRET_F64);
+                    c.call(helpers.box_i64);
+                    c.local_set(lay.tmp_i32_b);
+                }
+                Kind::Int(IntKind::I32) => {
+                    c.op(OP_I64_EXTEND_I32_S);
+                    c.call(helpers.box_i64);
+                    c.local_set(lay.tmp_i32_b);
+                }
+                Kind::Int(IntKind::U32 | IntKind::U8) | Kind::Bool | Kind::Unit => {
+                    c.op(OP_I64_EXTEND_I32_U);
+                    c.call(helpers.box_i64);
+                    c.local_set(lay.tmp_i32_b);
+                }
+            }
+            // `Op::Spawn` takes every argument; drop owned arguments the callee borrowed.
+            if let Some(callee) = ctx.funcs.get(func) {
+                for (i, &a) in args.iter().enumerate() {
+                    if f.kind(a) == Kind::Value && (callee.borrows.0 & (1u64 << i)) != 0 {
+                        emit_inline_drop(c, lay, lay.loc(a));
+                    }
+                }
+            }
+            if let Some(d) = dst {
+                // TAG_TASK layout: [0: rc=1][4: tag=TAG_TASK][8: boxed_result_ptr: i32]
+                c.i32_const(16);
+                c.call(helpers.alloc);
+                c.local_tee(lay.tmp_i32_a);
+                c.i32_const(1);
+                c.store(OP_I32_STORE, 2, 0);
+                c.local_get(lay.tmp_i32_a);
+                c.i32_const(TAG_TASK);
+                c.store(OP_I32_STORE, 2, 4);
+                c.local_get(lay.tmp_i32_a);
+                c.local_get(lay.tmp_i32_b);
+                c.store(OP_I32_STORE, 2, 8);
+                c.local_get(lay.tmp_i32_a);
+                c.local_set(lay.loc(d));
+            } else {
+                emit_inline_drop(c, lay, lay.tmp_i32_b);
+            }
+        }
+        Op::Wait { task } => {
+            if let Some(d) = dst {
+                let dk = f.kind(d);
+                c.local_get(lay.loc(*task));
+                c.load(OP_I32_LOAD, 2, 8);
+                if dk == Kind::Value {
+                    c.local_set(lay.loc(d));
+                    emit_inline_dup(c, lay, lay.loc(d));
+                } else {
+                    c.load(OP_I64_LOAD, 3, 8);
+                    pop_i64_as_kind(c, dk);
+                    c.local_set(lay.loc(d));
+                }
             }
         }
         Op::CallLambda { index, args, .. } => {
@@ -2874,6 +2955,29 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[0]));
             c.load(OP_I32_LOAD, 2, 8);
             c.op(OP_I64_EXTEND_I32_S);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "bytes_set" => {
+            // bytes_set(bytes: Bytes, index: I64, byte: U8) -> Bytes
+            // Bounds-check index against len (unsigned compare catches index < 0 too).
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[0]));
+            c.load(OP_I32_LOAD, 2, 8);
+            c.op(OP_I64_EXTEND_I32_U);
+            c.op(OP_I64_GE_U);
+            c.if_(TY_VOID);
+            c.op(OP_UNREACHABLE);
+            c.op(OP_END);
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.bytes_unique.expect("bytes_unique"));
+            c.local_tee(lay.tmp_i32_a);
+            c.load(OP_I32_LOAD, 2, 20); // data_ptr
+            c.local_get(lay.loc(args[1]));
+            c.op(OP_I32_WRAP_I64);
+            c.op(OP_I32_ADD);
+            c.local_get(lay.loc(args[2]));
+            c.store(OP_I32_STORE8, 0, 0);
+            c.local_get(lay.tmp_i32_a);
             c.local_set(lay.loc(dst.unwrap()));
         }
         "bytes_slice" => {

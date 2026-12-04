@@ -2010,3 +2010,235 @@ process.stdout.write(stdout);
         assert_eq!(wasm_out, vm_out);
     }
 }
+
+#[test]
+fn wasm_supports_spawn_wait_and_bytes_set_in_node() {
+    let dir = common::TestDir::new("wasm-spawn-wait");
+    let src = dir.join("spawn_wait.rift");
+    std::fs::write(
+        &src,
+        r#"module spawn_wait
+
+function fib(n: I64) -> I64 {
+  if n <= 1 { return n }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function scale_f64(x: F64, k: F64) -> F64 {
+  return x * k + 0.5
+}
+
+function make_banner(prefix: Text, n: I64) -> Bytes {
+  var b = bytes_of_text(prefix)
+  b = bytes_push(b, u8_wrap(65 + n))
+  return b
+}
+
+function is_even(n: I64) -> Bool {
+  return n % 2 == 0
+}
+
+function noop(x: I64) -> Unit {
+  const _y = x + 1
+  return
+}
+
+function await_generic<T>(t: Task<T>) -> T {
+  return wait<T>(t)
+}
+
+function main() -> Unit effects { io } {
+  const t_i = spawn fib(10)
+  const t_f = spawn scale_f64(3.0, 2.5)
+  const t_b = spawn make_banner("hi:", 2)
+  const t_bool = spawn is_even(42)
+  const t_unit = spawn noop(7)
+
+  const v_i1 = wait<I64>(t_i)
+  const v_i2 = await_generic<I64>(t_i)
+  const v_f = wait<F64>(t_f)
+  const v_b1 = wait<Bytes>(t_b)
+  const v_b2 = wait<Bytes>(t_b)
+  const v_b3 = bytes_set(v_b2, 0, u8_wrap(72))
+  const v_bool = wait<Bool>(t_bool)
+  wait<Unit>(t_unit)
+
+  print("i=" + text_of_int(v_i1) + "," + text_of_int(v_i2))
+  print("f=" + text_of_f64_fixed(v_f, 1))
+  print("b=" + hex_of_bytes(v_b1) + "|" + hex_of_bytes(v_b3))
+  print("bool=" + (if v_bool { "true" } else { "false" }))
+}
+"#,
+    )
+    .unwrap();
+
+    let out_wasm = dir.join("spawn_wait.wasm");
+    let build = common::bounded("rift build --wasm spawn_wait", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                "--wasm",
+                "--js",
+                src.to_str().unwrap(),
+                "-o",
+                out_wasm.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "wasm spawn/wait build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let run_vm = common::bounded("rift run spawn_wait", || {
+        Command::new(rift_bin())
+            .args(["run", src.to_str().unwrap()])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        run_vm.status.success(),
+        "vm spawn/wait run failed: {}",
+        String::from_utf8_lossy(&run_vm.stderr)
+    );
+    let vm_out = String::from_utf8(run_vm.stdout).unwrap();
+
+    if common::bounded("node --version", || {
+        Command::new("node").arg("--version").output()
+    })
+    .is_ok_and(|o| o.status.success())
+    {
+        let js_out = out_wasm.with_extension("mjs");
+        let runner = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const {{ instantiate }} = await import(pathToFileURL({:?}).href);
+let stdout = "";
+const mod = await instantiate(undefined, {{
+  onStdout: (s) => {{ stdout += s; }},
+}});
+mod._start();
+process.stdout.write(stdout);
+"#,
+            js_out.to_str().unwrap()
+        );
+        let run_node = common::bounded("node wasm spawn_wait", || {
+            Command::new("node")
+                .args(["--input-type=module", "-e", &runner])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            run_node.status.success(),
+            "node wasm spawn/wait run failed: {}",
+            String::from_utf8_lossy(&run_node.stderr)
+        );
+        let wasm_out = String::from_utf8(run_node.stdout).unwrap();
+        assert_eq!(wasm_out, vm_out);
+    }
+}
+
+#[test]
+fn wasm_compiles_and_runs_rift_3d_and_rift_vision_in_node() {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = common::TestDir::new("wasm-3d-vision");
+
+    let cad_wasm = dir.join("rift3d.wasm");
+    let build_cad = common::bounded("rift build --wasm rift-3d", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                manifest_dir.join("packages/rift-3d").to_str().unwrap(),
+                "--entry",
+                "demo.main",
+                "--wasm",
+                "--js",
+                "-o",
+                cad_wasm.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build_cad.status.success(),
+        "rift-3d wasm build failed: {}",
+        String::from_utf8_lossy(&build_cad.stderr)
+    );
+
+    let vis_wasm = dir.join("rift_vision.wasm");
+    let build_vis = common::bounded("rift build --wasm rift-vision", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                manifest_dir.join("packages/rift-vision").to_str().unwrap(),
+                "--entry",
+                "demo.main",
+                "--wasm",
+                "--js",
+                "-o",
+                vis_wasm.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build_vis.status.success(),
+        "rift-vision wasm build failed: {}",
+        String::from_utf8_lossy(&build_vis.stderr)
+    );
+
+    if common::bounded("node --version", || {
+        Command::new("node").arg("--version").output()
+    })
+    .is_ok_and(|o| o.status.success())
+    {
+        let cad_js = cad_wasm.with_extension("mjs");
+        let vis_js = vis_wasm.with_extension("mjs");
+        let runner = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const cad = await (await import(pathToFileURL({:?}).href)).instantiate();
+const flange = cad.mounting_flange(1.0, 0.32, 0.22, 6n);
+const png = cad.render_hero_png(flange, 64n, 48n);
+if (!(png instanceof Uint8Array) || png.length < 100 || png[0] !== 137 || png[1] !== 80 || png[2] !== 78 || png[3] !== 71) {{
+  throw new Error("bad rift-3d PNG output: " + png?.length);
+}}
+
+const vis = await (await import(pathToFileURL({:?}).href)).instantiate();
+const scene = vis.make_synthetic_scene(120n, 90n, 22.0);
+const edges = vis.canny_edges(scene, 0.08, 0.18);
+const ang = vis.dominant_manhattan_angle(scene);
+if (Math.abs(ang - 22.0) > 2.5) {{
+  throw new Error("bad rift-vision angle: " + ang);
+}}
+const thresh = vis.otsu_threshold(scene);
+const mask = vis.erode_3x3(vis.dilate_3x3(vis.threshold_binary(scene, thresh)));
+const blobs = vis.connected_components(mask, 20n);
+if (blobs.length < 2) {{
+  throw new Error("expected >=2 blobs, got " + blobs.length);
+}}
+const ann = vis.draw_rect(vis.gray_to_rgb(scene), 2n, 2n, 20n, 20n, 52n, 211n, 153n);
+const vpng = vis.encode_png(ann);
+if (!(vpng instanceof Uint8Array) || vpng.length < 100 || vpng[0] !== 137 || vpng[1] !== 80) {{
+  throw new Error("bad rift-vision PNG output");
+}}
+console.log("OK", png.length, ang.toFixed(2), blobs.length, vpng.length);
+"#,
+            cad_js.to_str().unwrap(),
+            vis_js.to_str().unwrap()
+        );
+        let run_node = common::bounded("node rift-3d/rift-vision wasm", || {
+            Command::new("node")
+                .args(["--input-type=module", "-e", &runner])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            run_node.status.success(),
+            "node rift-3d/rift-vision wasm check failed: {}",
+            String::from_utf8_lossy(&run_node.stderr)
+        );
+    }
+}
