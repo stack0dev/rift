@@ -184,7 +184,7 @@ export default function Home() {
 
           <InstallBar />
           <p className="text-faint mt-3 text-[13.5px]">
-            Version 0.1.0. Runs on macOS, Linux, and Windows. One Rust dependency (<code>libc</code>).
+            Version 0.2.0. Runs on macOS, Linux, and Windows. One Rust dependency (<code>libc</code>).
           </p>
 
           <div className="mt-9 grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.12fr_0.88fr]">
@@ -333,12 +333,44 @@ export default function Home() {
 
             <div className="border-rule border-t pt-4">
               <h3 className="mb-2 text-[16px] font-semibold">
+                <a href={`${REPO}/tree/main/packages/rift-3d`}>rift-3d</a> and{" "}
+                <a href={`${REPO}/tree/main/packages/rift-vision`}>rift-vision</a>
+              </h3>
+              <p className="text-muted text-[14.5px] leading-[1.6]">
+                Zero-dependency pure-Rift 3D SDF/CSG CAD, multi-core studio PNG raymarching, watertight binary STL,
+                OBJ, and glTF 2.0 (<code>.glb</code>) export, plus an interactive{" "}
+                <a href={`${REPO}/tree/main/packages/rift-3d-examples/studio`}>live web CAD studio</a>.{" "}
+                <code>rift-vision</code> adds pure-Rift PNG encode/decode, Gaussian, Sobel, Canny, Otsu, Hough line
+                detection, Manhattan orientation, and connected components — native JIT or standalone{" "}
+                <code>--wasm --js</code>.
+              </p>
+            </div>
+
+            <div className="border-rule border-t pt-4">
+              <h3 className="mb-2 text-[16px] font-semibold">
+                <a href={`${REPO}/tree/main/packages/rift-std`}>rift-std</a>, native LLMs, and{" "}
+                <a href={`${REPO}/tree/main/tools/rift-coder`}>rift-coder</a>
+              </h3>
+              <p className="text-muted text-[14.5px] leading-[1.6]">
+                Pure-Rift standard modules (<code>std_path</code>, <code>std_url</code>, <code>std_csv</code>,{" "}
+                <code>std_toml</code>, <code>std_regex</code>, <code>std_time</code>, <code>std_cli</code>), pure-Rift{" "}
+                <a href={`${REPO}/tree/main/examples/microgpt`}>microgpt</a>,{" "}
+                <a href={`${REPO}/tree/main/examples/gpt2`}>GPT-2</a>, and{" "}
+                <a href={`${REPO}/tree/main/examples/qwen`}>Qwen2.5</a> inference demos, and{" "}
+                <code>tools/rift-coder</code> for MLX SFT/GRPO training and local-model evaluation with Rift&apos;s
+                live verifier.
+              </p>
+            </div>
+
+            <div className="border-rule border-t pt-4">
+              <h3 className="mb-2 text-[16px] font-semibold">
                 <a href={`${REPO}/tree/main/editors/vscode`}>VS Code and Grok Build</a> + <code>rift mcp</code>
               </h3>
               <p className="text-muted text-[14.5px] leading-[1.6]">
                 The editor extension runs <code>rift lsp</code> for diagnostics, hover, go-to-definition, quick fixes,
-                formatting, and document outline. For coding agents, <code>rift mcp</code> shares one daemon per project
-                with optimistic revision transactions, dry-run replay diffs, and <code>rift guide --brief</code> (~2,500
+                formatting, and document outline. For coding agents, <code>rift mcp</code> (with{" "}
+                <code>--compact</code> for 78% smaller tool context on local models) shares one daemon per project with
+                optimistic revision transactions, dry-run replay diffs, and <code>rift guide --brief</code> (~2,500
                 tokens).
               </p>
             </div>
@@ -400,7 +432,7 @@ export default function Home() {
       </main>
 
       <footer className="border-rule text-faint flex flex-wrap justify-between gap-4 border-t pt-8 pb-14 text-[13.5px]">
-        <span>Rift 0.1.0</span>
+        <span>Rift 0.2.0</span>
         <nav className="flex flex-wrap gap-[18px] sm:gap-6">
           <a className="hover:text-fg no-underline" href={`${REPO}/blob/main/docs/guide.md`}>Guide</a>
           <a className="hover:text-fg no-underline" href={`${REPO}/blob/main/docs/scorecard.md`}>Scorecard</a>
