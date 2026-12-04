@@ -2350,9 +2350,17 @@ function collide_renamed(raw: I64, _raw_0: I64) -> I64 {
   return raw * 10 + _raw_0
 }
 
+function total_bytes_len(xs: List<Bytes>) -> I64 {
+  var total = 0
+  for b in xs {
+    total = total + bytes_length(b)
+  }
+  return total
+}
+
 function main() -> I64 {
   const b = bytes_of_text("abc")
-  return bytes_length(echo_bytes(b)) + sum_rec(BufRec { w: 1, h: 2, data: b }) + collide(b, 5) + collide_renamed(3, 4)
+  return bytes_length(echo_bytes(b)) + sum_rec(BufRec { w: 1, h: 2, data: b }) + collide(b, 5) + collide_renamed(3, 4) + total_bytes_len([b])
 }
 "#,
     )
@@ -2412,6 +2420,14 @@ if (gotCollide !== BigInt(origLen3) + 7n) {{
 }}
 if (sdk.collide_renamed(3n, 4n) !== 34n) {{
   throw new Error("renamed parameter collision check failed");
+}}
+// Verify List<Bytes> snapshots same-memory views before allocating the list or earlier elements.
+const listView1 = new Uint8Array(sdk.memory.buffer);
+const listView2 = new Uint8Array(sdk.memory.buffer);
+const expectedListTotal = BigInt(listView1.length + listView2.length);
+const gotListTotal = sdk.total_bytes_len([listView1, listView2]);
+if (gotListTotal !== expectedListTotal) {{
+  throw new Error("List<Bytes> same-memory snapshot failed: expected " + expectedListTotal + ", got " + gotListTotal);
 }}
 console.log("SNAPSHOT_OK");
 "#,

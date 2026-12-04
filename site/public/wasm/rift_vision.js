@@ -62,6 +62,46 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
     return new Uint8Array(arr);
   }
 
+  function $snapshotValue(v) {
+    if (v === null || v === undefined || typeof v !== "object") return v;
+    if (v instanceof Uint8Array) return v.buffer === memory.buffer ? new Uint8Array(v) : v;
+    if (Array.isArray(v)) {
+      let copy = null;
+      for (let i = 0; i < v.length; i++) {
+        const s = $snapshotValue(v[i]);
+        if (s !== v[i]) {
+          if (!copy) copy = v.slice();
+          copy[i] = s;
+        }
+      }
+      return copy || v;
+    }
+    if (v instanceof Map) {
+      const entries = [];
+      let changed = false;
+      for (const [k, val] of v.entries()) {
+        const sk = $snapshotValue(k);
+        const sv = $snapshotValue(val);
+        if (sk !== k || sv !== val) changed = true;
+        entries.push([sk, sv]);
+      }
+      return changed ? new Map(entries) : v;
+    }
+    const proto = Object.getPrototypeOf(v);
+    if (proto === Object.prototype || proto === null) {
+      let copy = null;
+      for (const k of Object.keys(v)) {
+        const s = $snapshotValue(v[k]);
+        if (s !== v[k]) {
+          if (!copy) copy = { ...v };
+          copy[k] = s;
+        }
+      }
+      return copy || v;
+    }
+    return v;
+  }
+
   function writeBytes(arr) {
     const bytes = $snapshotBytes(arr);
     const ptr = __rift_alloc_bytes(bytes.length);
@@ -332,10 +372,9 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
   }
 
   function writeRec_307(obj) {
-    const _b2 = $snapshotBytes(obj["rgb"]);
     const _f0 = __rift_box_i64(BigInt(obj["width"]));
     const _f1 = __rift_box_i64(BigInt(obj["height"]));
-    const _f2 = writeBytes(_b2);
+    const _f2 = writeBytes(obj["rgb"]);
     const p = __rift_alloc(28);
     const view = dv();
     view.setInt32(p, 1, true);
@@ -356,10 +395,9 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
   }
 
   function writeRec_324(obj) {
-    const _b2 = $snapshotBytes(obj["rgb"]);
     const _f0 = __rift_box_i64(BigInt(obj["width"]));
     const _f1 = __rift_box_i64(BigInt(obj["height"]));
-    const _f2 = writeBytes(_b2);
+    const _f2 = writeBytes(obj["rgb"]);
     const _f3 = __rift_box_f64(Number(obj["est_angle"]));
     const _f4 = __rift_box_f64(Number(obj["otsu"]));
     const _f5 = __rift_box_i64(BigInt(obj["line_count"]));
@@ -415,7 +453,8 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       return _res;
     },
     "draw_hough_line"(img, line, r, g, b) {
-      const _a0 = writeRec_307(img);
+      const $b0 = $snapshotValue(img);
+      const _a0 = writeRec_307($b0);
       const _a1 = writeRec_292(line);
       const _a2 = BigInt(r);
       const _a3 = BigInt(g);
@@ -485,7 +524,8 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       return readRec_307(_res);
     },
     "rgb_set_pixel"(img, x, y, r, g, b) {
-      const _a0 = writeRec_307(img);
+      const $b0 = $snapshotValue(img);
+      const _a0 = writeRec_307($b0);
       const _a1 = BigInt(x);
       const _a2 = BigInt(y);
       const _a3 = BigInt(r);
@@ -495,7 +535,8 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       return readRec_307(_res);
     },
     "draw_rect"(img, x0, y0, x1, y1, r, g, b) {
-      const _a0 = writeRec_307(img);
+      const $b0 = $snapshotValue(img);
+      const _a0 = writeRec_307($b0);
       const _a1 = BigInt(x0);
       const _a2 = BigInt(y0);
       const _a3 = BigInt(x1);
@@ -507,7 +548,8 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       return readRec_307(_res);
     },
     "draw_line"(img, x0, y0, x1, y1, r, g, b) {
-      const _a0 = writeRec_307(img);
+      const $b0 = $snapshotValue(img);
+      const _a0 = writeRec_307($b0);
       const _a1 = BigInt(x0);
       const _a2 = BigInt(y0);
       const _a3 = BigInt(x1);

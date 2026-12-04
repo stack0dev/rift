@@ -75,6 +75,37 @@ fn collect_named(
     }
 }
 
+fn contains_bytes_rec(ws: &Workspace, ty: &Ty, seen: &mut BTreeSet<SymbolId>) -> bool {
+    let ty = unwrap_nominal(ws, ty);
+    match ty {
+        Ty::Bytes => true,
+        Ty::Option(inner) | Ty::List(inner) => contains_bytes_rec(ws, inner, seen),
+        Ty::Result(ok, err) => {
+            contains_bytes_rec(ws, ok, seen) || contains_bytes_rec(ws, err, seen)
+        }
+        Ty::Map(k, v) => contains_bytes_rec(ws, k, seen) || contains_bytes_rec(ws, v, seen),
+        Ty::Named(id, args) if args.is_empty() && seen.insert(*id) => {
+            match &ws.ifaces[*id as usize] {
+                Some(Iface::Record { params, fields, .. }) if params.is_empty() => fields
+                    .iter()
+                    .any(|(_, fty)| contains_bytes_rec(ws, fty, seen)),
+                Some(Iface::Union { params, variants }) if params.is_empty() => {
+                    variants.iter().any(|(_, payload)| {
+                        payload.iter().any(|fty| contains_bytes_rec(ws, fty, seen))
+                    })
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn contains_bytes(ws: &Workspace, ty: &Ty) -> bool {
+    let mut seen = BTreeSet::new();
+    contains_bytes_rec(ws, ty, &mut seen)
+}
+
 fn ts_type(ws: &Workspace, ty: &Ty) -> String {
     let ty = unwrap_nominal(ws, ty);
     match ty {
@@ -444,6 +475,46 @@ pub fn emit_js_and_dts(
     return new Uint8Array(arr);
   }}
 
+  function $snapshotValue(v) {{
+    if (v === null || v === undefined || typeof v !== "object") return v;
+    if (v instanceof Uint8Array) return v.buffer === memory.buffer ? new Uint8Array(v) : v;
+    if (Array.isArray(v)) {{
+      let copy = null;
+      for (let i = 0; i < v.length; i++) {{
+        const s = $snapshotValue(v[i]);
+        if (s !== v[i]) {{
+          if (!copy) copy = v.slice();
+          copy[i] = s;
+        }}
+      }}
+      return copy || v;
+    }}
+    if (v instanceof Map) {{
+      const entries = [];
+      let changed = false;
+      for (const [k, val] of v.entries()) {{
+        const sk = $snapshotValue(k);
+        const sv = $snapshotValue(val);
+        if (sk !== k || sv !== val) changed = true;
+        entries.push([sk, sv]);
+      }}
+      return changed ? new Map(entries) : v;
+    }}
+    const proto = Object.getPrototypeOf(v);
+    if (proto === Object.prototype || proto === null) {{
+      let copy = null;
+      for (const k of Object.keys(v)) {{
+        const s = $snapshotValue(v[k]);
+        if (s !== v[k]) {{
+          if (!copy) copy = {{ ...v }};
+          copy[k] = s;
+        }}
+      }}
+      return copy || v;
+    }}
+    return v;
+  }}
+
   function writeBytes(arr) {{
     const bytes = $snapshotBytes(arr);
     const ptr = __rift_alloc_bytes(bytes.length);
@@ -614,18 +685,9 @@ pub fn emit_js_and_dts(
         };
         let n = fields.len();
         let _ = writeln!(js, "\n  function writeRec_{rid}(obj) {{");
-        let mut snap_fields = Vec::with_capacity(n);
         for (i, (fname, fty)) in fields.iter().enumerate() {
             let access = format!("obj[{fname:?}]");
-            if *unwrap_nominal(ws, fty) == Ty::Bytes {
-                let _ = writeln!(js, "    const _b{i} = $snapshotBytes({access});");
-                snap_fields.push(format!("_b{i}"));
-            } else {
-                snap_fields.push(access);
-            }
-        }
-        for (i, ((_, fty), expr)) in fields.iter().zip(&snap_fields).enumerate() {
-            let conv = js_to_wasm(ws, fty, expr, true);
+            let conv = js_to_wasm(ws, fty, &access, true);
             let _ = writeln!(js, "    const _f{i} = {conv};");
         }
         let _ = writeln!(js, "    const p = __rift_alloc({});", 16 + n * 4);
@@ -665,18 +727,9 @@ pub fn emit_js_and_dts(
                 let conv = js_to_wasm(ws, &payload[0], "obj.value", true);
                 let _ = writeln!(js, "        const _f0 = {conv};");
             } else {
-                let mut snap_vals = Vec::with_capacity(n);
                 for (i, fty) in payload.iter().enumerate() {
                     let access = format!("obj.values[{i}]");
-                    if *unwrap_nominal(ws, fty) == Ty::Bytes {
-                        let _ = writeln!(js, "        const _b{i} = $snapshotBytes({access});");
-                        snap_vals.push(format!("_b{i}"));
-                    } else {
-                        snap_vals.push(access);
-                    }
-                }
-                for (i, (fty, expr)) in payload.iter().zip(&snap_vals).enumerate() {
-                    let conv = js_to_wasm(ws, fty, expr, true);
+                    let conv = js_to_wasm(ws, fty, &access, true);
                     let _ = writeln!(js, "        const _f{i} = {conv};");
                 }
             }
@@ -767,21 +820,22 @@ pub fn emit_js_and_dts(
         }
         let _ = writeln!(js, "    {:?}({}) {{", ef.export_name, pnames.join(", "));
         let mut snap_params = Vec::with_capacity(ef.sig.params.len());
-        if ef.sig.params.len() > 1 {
-            for (i, ((_, ty), pname)) in ef.sig.params.iter().zip(&pnames).enumerate() {
-                if *unwrap_nominal(ws, ty) == Ty::Bytes {
-                    let mut tmp = format!("$b{i}");
-                    while pnames.contains(&tmp) {
-                        tmp.insert(0, '$');
-                    }
-                    let _ = writeln!(js, "      const {tmp} = $snapshotBytes({pname});");
-                    snap_params.push(tmp);
-                } else {
-                    snap_params.push(pname.clone());
+        for (i, ((_, ty), pname)) in ef.sig.params.iter().zip(&pnames).enumerate() {
+            if contains_bytes(ws, ty) {
+                let mut tmp = format!("$b{i}");
+                while pnames.contains(&tmp) {
+                    tmp.insert(0, '$');
                 }
+                let snap_fn = if *unwrap_nominal(ws, ty) == Ty::Bytes {
+                    "$snapshotBytes"
+                } else {
+                    "$snapshotValue"
+                };
+                let _ = writeln!(js, "      const {tmp} = {snap_fn}({pname});");
+                snap_params.push(tmp);
+            } else {
+                snap_params.push(pname.clone());
             }
-        } else {
-            snap_params.extend(pnames.iter().cloned());
         }
         let mut arg_vars = Vec::with_capacity(ef.sig.params.len());
         for (i, ((_, ty), expr)) in ef.sig.params.iter().zip(&snap_params).enumerate() {

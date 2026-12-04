@@ -62,6 +62,46 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
     return new Uint8Array(arr);
   }
 
+  function $snapshotValue(v) {
+    if (v === null || v === undefined || typeof v !== "object") return v;
+    if (v instanceof Uint8Array) return v.buffer === memory.buffer ? new Uint8Array(v) : v;
+    if (Array.isArray(v)) {
+      let copy = null;
+      for (let i = 0; i < v.length; i++) {
+        const s = $snapshotValue(v[i]);
+        if (s !== v[i]) {
+          if (!copy) copy = v.slice();
+          copy[i] = s;
+        }
+      }
+      return copy || v;
+    }
+    if (v instanceof Map) {
+      const entries = [];
+      let changed = false;
+      for (const [k, val] of v.entries()) {
+        const sk = $snapshotValue(k);
+        const sv = $snapshotValue(val);
+        if (sk !== k || sv !== val) changed = true;
+        entries.push([sk, sv]);
+      }
+      return changed ? new Map(entries) : v;
+    }
+    const proto = Object.getPrototypeOf(v);
+    if (proto === Object.prototype || proto === null) {
+      let copy = null;
+      for (const k of Object.keys(v)) {
+        const s = $snapshotValue(v[k]);
+        if (s !== v[k]) {
+          if (!copy) copy = { ...v };
+          copy[k] = s;
+        }
+      }
+      return copy || v;
+    }
+    return v;
+  }
+
   function writeBytes(arr) {
     const bytes = $snapshotBytes(arr);
     const ptr = __rift_alloc_bytes(bytes.length);
