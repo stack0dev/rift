@@ -190,7 +190,7 @@ pub(super) fn fully_decoded(ws: &Workspace, ty: &Ty) -> bool {
                 if !seen.insert(*id) {
                     return true;
                 }
-                let ok = match &ws.ifaces[*id as usize] {
+                match &ws.ifaces[*id as usize] {
                     Some(Iface::Record { params, fields, .. }) if params.is_empty() => {
                         fields.iter().all(|(_, fty)| go(ws, fty, seen))
                     }
@@ -198,9 +198,7 @@ pub(super) fn fully_decoded(ws: &Workspace, ty: &Ty) -> bool {
                         .iter()
                         .all(|(_, payload)| payload.iter().all(|fty| go(ws, fty, seen))),
                     _ => false,
-                };
-                seen.remove(id);
-                ok
+                }
             }
             _ => false,
         }
