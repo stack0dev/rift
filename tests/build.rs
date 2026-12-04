@@ -2319,3 +2319,100 @@ console.log("OK", png.length, ang.toFixed(2), blobs.length, vpng.length);
         );
     }
 }
+
+#[test]
+fn wasm_js_snapshots_same_memory_bytes_before_growth() {
+    let dir = common::TestDir::new("build-wasm-snapshot-bytes");
+    let src = dir.join("snap.rift");
+    std::fs::write(
+        &src,
+        r#"module snap
+
+type BufRec = record {
+  w: I64
+  h: I64
+  data: Bytes
+}
+
+function echo_bytes(b: Bytes) -> Bytes {
+  return b
+}
+
+function sum_rec(r: BufRec) -> I64 {
+  return r.w + r.h + bytes_length(r.data) + int_of_u8(r.data[0])
+}
+
+function main() -> I64 {
+  const b = bytes_of_text("abc")
+  return bytes_length(echo_bytes(b)) + sum_rec(BufRec { w: 1, h: 2, data: b })
+}
+"#,
+    )
+    .unwrap();
+    let wasm_out = dir.join("snap.wasm");
+    let js_out = dir.join("snap.mjs");
+    let build = common::bounded("rift build --wasm --js snap", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                "--wasm",
+                "--js",
+                src.to_str().unwrap(),
+                "-o",
+                wasm_out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "snap wasm build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    if common::bounded("node --version", || {
+        Command::new("node").arg("--version").output()
+    })
+    .is_ok_and(|o| o.status.success())
+    {
+        let runner = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const sdk = await (await import(pathToFileURL({:?}).href)).instantiate();
+// Create a view spanning the entire Wasm memory buffer so allocating a copy forces memory.grow.
+const fullView = new Uint8Array(sdk.memory.buffer);
+const origLen = fullView.length;
+fullView[origLen - 1] = 0x5a;
+const echoed = sdk.echo_bytes(fullView);
+if (echoed.length !== origLen || echoed[origLen - 1] !== 0x5a) {{
+  throw new Error("direct same-memory Bytes corrupted across memory.grow: got len=" + echoed.length);
+}}
+// Pass a same-memory view inside a record whose earlier fields allocate (__rift_box_i64).
+const view2 = new Uint8Array(sdk.memory.buffer);
+const origLen2 = view2.length;
+view2[0] = 42;
+const expected = 3n + 4n + BigInt(origLen2) + 42n;
+const got = sdk.sum_rec({{ w: 3n, h: 4n, data: view2 }});
+if (got !== expected) {{
+  throw new Error("record same-memory Bytes corrupted: expected " + expected + ", got " + got);
+}}
+console.log("SNAPSHOT_OK");
+"#,
+            js_out.to_str().unwrap()
+        );
+        let run_node = common::bounded("node wasm snapshot bytes", || {
+            Command::new("node")
+                .args(["--input-type=module", "-e", &runner])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            run_node.status.success(),
+            "node wasm snapshot check failed: {}",
+            String::from_utf8_lossy(&run_node.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_node.stdout).trim(),
+            "SNAPSHOT_OK"
+        );
+    }
+}

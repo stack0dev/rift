@@ -55,8 +55,15 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
     return _dec.decode(u8().subarray(ptr + 12, ptr + 12 + len));
   }
 
+  function snapshotBytes(arr) {
+    if (arr instanceof Uint8Array) {
+      return arr.buffer === memory.buffer ? arr.slice() : arr;
+    }
+    return new Uint8Array(arr);
+  }
+
   function writeBytes(arr) {
-    const bytes = arr instanceof Uint8Array ? arr : new Uint8Array(arr);
+    const bytes = snapshotBytes(arr);
     const ptr = __rift_alloc_bytes(bytes.length);
     const dataPtr = dv().getInt32(ptr + 20, true);
     if (bytes.length > 0) u8().set(bytes, dataPtr);
@@ -776,7 +783,8 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       return ((_res) >>> 0);
     },
     "push_f32_le"(buf, x) {
-      const _a0 = writeBytes(buf);
+      const _b0 = snapshotBytes(buf);
+      const _a0 = writeBytes(_b0);
       const _a1 = Number(x);
       const _res = raw["push_f32_le"](_a0, _a1);
       return readBytes(_res);

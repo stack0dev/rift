@@ -55,8 +55,15 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
     return _dec.decode(u8().subarray(ptr + 12, ptr + 12 + len));
   }
 
+  function snapshotBytes(arr) {
+    if (arr instanceof Uint8Array) {
+      return arr.buffer === memory.buffer ? arr.slice() : arr;
+    }
+    return new Uint8Array(arr);
+  }
+
   function writeBytes(arr) {
-    const bytes = arr instanceof Uint8Array ? arr : new Uint8Array(arr);
+    const bytes = snapshotBytes(arr);
     const ptr = __rift_alloc_bytes(bytes.length);
     const dataPtr = dv().getInt32(ptr + 20, true);
     if (bytes.length > 0) u8().set(bytes, dataPtr);
@@ -325,9 +332,10 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
   }
 
   function writeRec_307(obj) {
+    const _b2 = snapshotBytes(obj["rgb"]);
     const _f0 = __rift_box_i64(BigInt(obj["width"]));
     const _f1 = __rift_box_i64(BigInt(obj["height"]));
-    const _f2 = writeBytes(obj["rgb"]);
+    const _f2 = writeBytes(_b2);
     const p = __rift_alloc(28);
     const view = dv();
     view.setInt32(p, 1, true);
@@ -348,9 +356,10 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
   }
 
   function writeRec_324(obj) {
+    const _b2 = snapshotBytes(obj["rgb"]);
     const _f0 = __rift_box_i64(BigInt(obj["width"]));
     const _f1 = __rift_box_i64(BigInt(obj["height"]));
-    const _f2 = writeBytes(obj["rgb"]);
+    const _f2 = writeBytes(_b2);
     const _f3 = __rift_box_f64(Number(obj["est_angle"]));
     const _f4 = __rift_box_f64(Number(obj["otsu"]));
     const _f5 = __rift_box_i64(BigInt(obj["line_count"]));
