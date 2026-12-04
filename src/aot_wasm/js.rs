@@ -307,10 +307,12 @@ pub fn emit_js_and_dts(
   if (typeof Response !== "undefined" && source instanceof Response) {{
     return await source.arrayBuffer();
   }}
+  const isNode = typeof process !== "undefined" && Boolean(process.versions && process.versions.node);
   const isFileUrl = source instanceof URL && source.protocol === "file:";
   const isLocalPath = typeof source === "string" && !/^https?:\/\//.test(source);
-  if (isFileUrl || isLocalPath) {{
-    const fs = await import("node:fs/promises");
+  if (isNode && (isFileUrl || isLocalPath)) {{
+    const fsMod = "node:" + "fs/promises";
+    const fs = await import(fsMod);
     return await fs.readFile(source);
   }}
   const res = await fetch(source);

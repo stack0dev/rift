@@ -133,6 +133,8 @@ pub const SCRATCH_BMH: i32 = 256; // 256 bytes Boyer-Moore-Horspool skip table
 pub const SCRATCH_JSON_POS: i32 = 512; // 4-byte cursor for recursive JSON parser
 pub const SCRATCH_EXIT_STATUS: i32 = 520; // 4-byte exit status set by `set_exit_status`
 pub const SCRATCH_WASI: i32 = 528; // 16-byte scratch for WASI clock/random/args
+pub const SCRATCH_TASK_HEAD: i32 = 544; // 4-byte head of pending FIFO task queue
+pub const SCRATCH_TASK_TAIL: i32 = 548; // 4-byte tail of pending FIFO task queue
 pub const CALL_STACK_BASE: i32 = 1024; // 7 KiB call-value argument stack (1024..8192)
 pub const DATA_START: u32 = 8192;
 
@@ -145,6 +147,7 @@ pub const TAG_BOX: i32 = 5;
 pub const TAG_BYTES: i32 = 6;
 pub const TAG_CLOSURE: i32 = 7;
 pub const TAG_MAP: i32 = 8;
+pub const TAG_TASK: i32 = 9;
 
 // List element kinds (stored at offset +16 of TAG_LIST header).
 pub const LK_EMPTY: i32 = 0;

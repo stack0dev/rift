@@ -28,6 +28,7 @@ pub struct Features {
     pub json: bool,
     pub math: bool,
     pub array: bool,
+    pub tasks: bool,
 }
 
 impl Features {

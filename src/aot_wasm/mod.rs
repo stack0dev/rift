@@ -45,9 +45,11 @@ enum BoxedTarget {
 struct EmitCtx<'a> {
     ws: &'a Workspace,
     owner: SymbolId,
+    funcs: &'a BTreeMap<SymbolId, &'a Func>,
     fn_indices: &'a BTreeMap<SymbolId, u32>,
     lam_indices: &'a BTreeMap<(SymbolId, u32), u32>,
     boxed_targets: &'a BTreeMap<BoxedTarget, i32>,
+    task_run: Option<u32>,
     boxed_fn_ty: Option<u32>,
     helpers: &'a Helpers,
 }
@@ -294,19 +296,154 @@ fn emit_wasm_inner<'a>(
         None
     };
 
+    // 3b. Reserve indices for `task_run(task)` and `task_drain()` when tasks are used.
+    let (task_run, task_drain) = if feat.tasks {
+        let run_ty = types.intern(vec![TY_I32], vec![]);
+        func_types.push(run_ty);
+        let run_idx = next_fn_idx;
+        next_fn_idx += 1;
+
+        let drain_ty = types.intern(vec![], vec![]);
+        func_types.push(drain_ty);
+        let drain_idx = next_fn_idx;
+        next_fn_idx += 1;
+
+        (Some(run_idx), Some(drain_idx))
+    } else {
+        (None, None)
+    };
+
     // 4. Compile each TIR function body.
     for (owner, _lam, f) in &ordered_fns {
         let ctx = EmitCtx {
             ws,
             owner: *owner,
+            funcs: &funcs,
             fn_indices: &fn_indices,
             lam_indices: &lam_indices,
             boxed_targets: &boxed_targets,
+            task_run,
             boxed_fn_ty,
             helpers: &helpers,
         };
         let body = compile_func(&ctx, f, &mut data)?;
         func_bodies.push(body);
+    }
+
+    // 4b. Emit `task_run` and `task_drain` bodies (matching the types reserved in 3b).
+    if let Some(run_idx) = task_run {
+        let bty = boxed_fn_ty.expect("boxed fn type for tasks");
+        // task_run(param 0: task_ptr):
+        //   TAG_TASK layout:
+        //     [+0: rc][+4: tag][+8: state (0=pending, 1=done)][+12: result_ptr]
+        //     [+16: table_idx][+20: n_args][+24: next_task][+28: pad]
+        //     [+32: borrow_mask: i64][+40..: boxed args (i32 each)]
+        //   locals: 1: i (i32), 2: n (i32), 3: ptr (i32), 4: rc (i32), 5: mask (i64)
+        let mut c = Code::new();
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.op(OP_I32_EQZ);
+        c.if_(TY_VOID);
+        // Execute the deferred task via its boxed trampoline and cache its result.
+        c.local_get(0);
+        c.i32_const(0); // caps_ptr (unused for Func trampolines)
+        c.local_get(0);
+        c.i32_const(40);
+        c.op(OP_I32_ADD); // args_ptr = task + 40
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 16); // table_idx
+        c.call_indirect(bty);
+        c.store(OP_I32_STORE, 2, 12);
+        c.local_get(0);
+        c.i32_const(1);
+        c.store(OP_I32_STORE, 2, 8);
+        // Release owned `Kind::Value` arguments that the callee only borrowed so COW stays unique.
+        c.local_get(0);
+        c.load(OP_I64_LOAD, 3, 32);
+        c.local_set(5); // mask
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_set(2); // n
+        c.i32_const(0);
+        c.local_set(1); // i = 0
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(1);
+        c.local_get(2);
+        c.op(OP_I32_GE_S);
+        c.br_if(1);
+        c.local_get(5);
+        c.local_get(1);
+        c.op(OP_I64_EXTEND_I32_U);
+        c.op(OP_I64_SHR_U);
+        c.i64_const(1);
+        c.op(OP_I64_AND);
+        c.i64_const(0);
+        c.op(OP_I64_NE);
+        c.if_(TY_VOID);
+        c.local_get(0);
+        c.local_get(1);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 40);
+        c.local_tee(3);
+        c.if_(TY_VOID);
+        c.local_get(3);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.local_tee(4);
+        c.i32_const(0);
+        c.op(OP_I32_GT_S);
+        c.if_(TY_VOID);
+        c.local_get(3);
+        c.local_get(4);
+        c.i32_const(1);
+        c.op(OP_I32_SUB);
+        c.store(OP_I32_STORE, 2, 0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.local_get(1);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(1);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.op(OP_END);
+        func_bodies.push(c.finish_body(&[(4, TY_I32), (1, TY_I64)]));
+
+        // task_drain(): run every pending task in FIFO spawn order before entry returns.
+        // locals: 0: cur (i32), 1: next (i32)
+        let mut d = Code::new();
+        d.block(TY_VOID);
+        d.loop_(TY_VOID);
+        d.i32_const(SCRATCH_TASK_HEAD);
+        d.load(OP_I32_LOAD, 2, 0);
+        d.local_tee(0);
+        d.op(OP_I32_EQZ);
+        d.br_if(1);
+        d.local_get(0);
+        d.load(OP_I32_LOAD, 2, 24);
+        d.local_tee(1);
+        d.i32_const(SCRATCH_TASK_HEAD);
+        d.local_get(1);
+        d.store(OP_I32_STORE, 2, 0);
+        d.op(OP_I32_EQZ);
+        d.if_(TY_VOID);
+        d.i32_const(SCRATCH_TASK_TAIL);
+        d.i32_const(0);
+        d.store(OP_I32_STORE, 2, 0);
+        d.op(OP_END);
+        d.local_get(0);
+        d.i32_const(0);
+        d.store(OP_I32_STORE, 2, 24);
+        d.local_get(0);
+        d.call(run_idx);
+        d.br(0);
+        d.op(OP_END);
+        d.op(OP_END);
+        func_bodies.push(d.finish_body(&[(2, TY_I32)]));
     }
 
     // 5. Emit boxed closure/FuncRef trampolines for the Wasm function table.
@@ -441,6 +578,9 @@ fn emit_wasm_inner<'a>(
         c.i32_const(0);
         c.call(fn_indices[&entry]);
         c.op(OP_DROP);
+        if let Some(drain_idx) = task_drain {
+            c.call(drain_idx);
+        }
         if let Some(pe) = wasi.proc_exit {
             c.i32_const(SCRATCH_EXIT_STATUS);
             c.load(OP_I32_LOAD, 2, 0);
@@ -482,12 +622,22 @@ fn emit_wasm_inner<'a>(
             c.local_get(i as u32);
         }
         c.call(fn_indices[&id]);
+        let mut wrap_locals: Vec<(u32, u8)> = Vec::new();
         if f.ret == Kind::Unit {
             c.op(OP_DROP);
+            if let Some(drain_idx) = task_drain {
+                c.call(drain_idx);
+            }
+        } else if let Some(drain_idx) = task_drain {
+            let ret_local = f.params.len() as u32;
+            wrap_locals.push((1, wasm_ty(f.ret)));
+            c.local_set(ret_local);
+            c.call(drain_idx);
+            c.local_get(ret_local);
         }
         let ty_idx = types.intern(params, results);
         func_types.push(ty_idx);
-        func_bodies.push(c.finish_body(&[]));
+        func_bodies.push(c.finish_body(&wrap_locals));
         let wrap_idx = next_fn_idx;
         next_fn_idx += 1;
 
@@ -651,10 +801,12 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         | "text_lower_ascii" | "text_split" => feat.text_ops = true,
         "list_sort" => feat.list_sort = true,
         "list_slice" | "list_concat" | "list_reverse" | "list_contains" => feat.list_extra = true,
-        "bytes_empty" | "bytes_length" | "bytes_push" | "bytes_slice" | "bytes_concat"
-        | "bytes_push_u16_le" | "bytes_push_u16_be" | "bytes_push_u32_le" | "bytes_push_u32_be"
-        | "bytes_push_u64_le" | "bytes_push_u64_be" | "hex_of_bytes" | "bytes_eq_const"
-        | "bytes_of_text" | "bytes_of_list" | "list_of_bytes" => feat.bytes = true,
+        "bytes_empty" | "bytes_length" | "bytes_push" | "bytes_set" | "bytes_slice"
+        | "bytes_concat" | "bytes_push_u16_le" | "bytes_push_u16_be" | "bytes_push_u32_le"
+        | "bytes_push_u32_be" | "bytes_push_u64_le" | "bytes_push_u64_be" | "hex_of_bytes"
+        | "bytes_eq_const" | "bytes_of_text" | "bytes_of_list" | "list_of_bytes" => {
+            feat.bytes = true
+        }
         "map_empty" | "map_size" | "map_get" | "map_get_or" | "map_has" | "map_set"
         | "map_remove" | "map_keys" | "map_values" => {
             feat.map = true;
@@ -720,6 +872,15 @@ fn scan_func_features(
                 }
                 Op::CallValue { .. } => {
                     feat.closures = true;
+                }
+                Op::Wait { .. } => {
+                    feat.closures = true;
+                    feat.tasks = true;
+                }
+                Op::Spawn { func, .. } => {
+                    feat.closures = true;
+                    feat.tasks = true;
+                    boxed.insert(BoxedTarget::Func(*func));
                 }
                 Op::CallExtern { func, .. } => {
                     if let Some(h) = &ws.headers[*func as usize] {
@@ -1664,6 +1825,96 @@ fn emit_inst(
                 c.local_set(lay.loc(d));
             } else {
                 c.op(OP_DROP);
+            }
+        }
+        Op::Spawn { func, args, .. } => {
+            // Single-threaded deterministic task lowering for Wasm 1.0:
+            // Defer execution until first `wait` (or FIFO drain when the entry returns),
+            // so a failing task never traps the spawning caller before `wait`, while
+            // unawaited tasks still run before program exit.
+            // TAG_TASK layout:
+            //   [+0: rc=1][+4: tag=TAG_TASK][+8: state (0=pending, 1=done)]
+            //   [+12: boxed_result_ptr][+16: table_idx][+20: n_args]
+            //   [+24: next_task][+28: pad][+32: borrow_mask: i64][+40..: boxed args]
+            let tidx = ctx.boxed_targets[&BoxedTarget::Func(*func)];
+            let n = args.len() as i32;
+            let mut borrow_mask: u64 = 0;
+            if let Some(callee) = ctx.funcs.get(func) {
+                for (i, &av) in args.iter().enumerate() {
+                    if i < 64 && f.kind(av) == Kind::Value && (callee.borrows.0 & (1u64 << i)) != 0
+                    {
+                        borrow_mask |= 1u64 << i;
+                    }
+                }
+            }
+            c.i32_const(40 + n * 4);
+            c.call(helpers.alloc);
+            c.local_tee(lay.tmp_i32_a);
+            c.i32_const(1);
+            c.store(OP_I32_STORE, 2, 0);
+            c.local_get(lay.tmp_i32_a);
+            c.i32_const(TAG_TASK);
+            c.store(OP_I32_STORE, 2, 4);
+            c.local_get(lay.tmp_i32_a);
+            c.i32_const(0);
+            c.store(OP_I32_STORE, 2, 8);
+            c.local_get(lay.tmp_i32_a);
+            c.i32_const(0);
+            c.store(OP_I32_STORE, 2, 12);
+            c.local_get(lay.tmp_i32_a);
+            c.i32_const(tidx);
+            c.store(OP_I32_STORE, 2, 16);
+            c.local_get(lay.tmp_i32_a);
+            c.i32_const(n);
+            c.store(OP_I32_STORE, 2, 20);
+            c.local_get(lay.tmp_i32_a);
+            c.i32_const(0);
+            c.store(OP_I32_STORE, 2, 24);
+            c.local_get(lay.tmp_i32_a);
+            c.i64_const(borrow_mask as i64);
+            c.store(OP_I64_STORE, 3, 32);
+            for (i, &av) in args.iter().enumerate() {
+                c.local_get(lay.tmp_i32_a);
+                push_val_boxed(c, f, lay, helpers, av);
+                c.store(OP_I32_STORE, 2, 40 + (i as u32) * 4);
+            }
+            // Append to FIFO pending queue (`SCRATCH_TASK_HEAD` / `SCRATCH_TASK_TAIL`).
+            c.i32_const(SCRATCH_TASK_TAIL);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.local_tee(lay.tmp_i32_b);
+            c.if_(TY_VOID);
+            c.local_get(lay.tmp_i32_b);
+            c.local_get(lay.tmp_i32_a);
+            c.store(OP_I32_STORE, 2, 24);
+            c.op(OP_ELSE);
+            c.i32_const(SCRATCH_TASK_HEAD);
+            c.local_get(lay.tmp_i32_a);
+            c.store(OP_I32_STORE, 2, 0);
+            c.op(OP_END);
+            c.i32_const(SCRATCH_TASK_TAIL);
+            c.local_get(lay.tmp_i32_a);
+            c.store(OP_I32_STORE, 2, 0);
+
+            if let Some(d) = dst {
+                c.local_get(lay.tmp_i32_a);
+                c.local_set(lay.loc(d));
+            }
+        }
+        Op::Wait { task } => {
+            c.local_get(lay.loc(*task));
+            c.call(ctx.task_run.expect("task_run helper"));
+            if let Some(d) = dst {
+                let dk = f.kind(d);
+                c.local_get(lay.loc(*task));
+                c.load(OP_I32_LOAD, 2, 12);
+                if dk == Kind::Value {
+                    c.local_set(lay.loc(d));
+                    emit_inline_dup(c, lay, lay.loc(d));
+                } else {
+                    c.load(OP_I64_LOAD, 3, 8);
+                    pop_i64_as_kind(c, dk);
+                    c.local_set(lay.loc(d));
+                }
             }
         }
         Op::CallLambda { index, args, .. } => {
@@ -2874,6 +3125,29 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[0]));
             c.load(OP_I32_LOAD, 2, 8);
             c.op(OP_I64_EXTEND_I32_S);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "bytes_set" => {
+            // bytes_set(bytes: Bytes, index: I64, byte: U8) -> Bytes
+            // Bounds-check index against len (unsigned compare catches index < 0 too).
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[0]));
+            c.load(OP_I32_LOAD, 2, 8);
+            c.op(OP_I64_EXTEND_I32_U);
+            c.op(OP_I64_GE_U);
+            c.if_(TY_VOID);
+            c.op(OP_UNREACHABLE);
+            c.op(OP_END);
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.bytes_unique.expect("bytes_unique"));
+            c.local_tee(lay.tmp_i32_a);
+            c.load(OP_I32_LOAD, 2, 20); // data_ptr
+            c.local_get(lay.loc(args[1]));
+            c.op(OP_I32_WRAP_I64);
+            c.op(OP_I32_ADD);
+            c.local_get(lay.loc(args[2]));
+            c.store(OP_I32_STORE8, 0, 0);
+            c.local_get(lay.tmp_i32_a);
             c.local_set(lay.loc(dst.unwrap()));
         }
         "bytes_slice" => {
