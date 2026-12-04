@@ -71,7 +71,9 @@ function triggerDownload(bytes: Uint8Array, filename: string, mime: string): voi
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  document.body.appendChild(a);
   a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -130,6 +132,7 @@ export function WasmPlayground() {
   const [visionMs, setVisionMs] = useState<number | null>(null);
   const [visionError, setVisionError] = useState<string | null>(null);
   const [visionStats, setVisionStats] = useState<{
+    trueAngle: number;
     estAngle: number;
     otsu: number;
     lines: number;
@@ -140,7 +143,15 @@ export function WasmPlayground() {
   const visionCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cadGenRef = useRef<number>(0);
   const visionGenRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
   const dragRef = useRef<{ x: number; y: number; az: number; el: number } | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // Render rift-3d in browser WebAssembly
   useEffect(() => {
@@ -208,6 +219,7 @@ export function WasmPlayground() {
         paintRgbToCanvas(visionCanvasRef.current, out.rgb, Number(out.width), Number(out.height));
         setVisionMs(dt);
         setVisionStats({
+          trueAngle: rotDeg,
           estAngle: out.est_angle,
           otsu: out.otsu,
           lines: Number(out.line_count),
@@ -227,6 +239,7 @@ export function WasmPlayground() {
   }, [tab, viewMode, rotDeg, cannyHigh, minVotes]);
 
   const handleExport = async (fmt: "stl" | "glb") => {
+    if (exporting) return;
     setExporting(true);
     setExportMsg(`Meshing ${fmt.toUpperCase()} in WASM...`);
     try {
@@ -238,14 +251,18 @@ export function WasmPlayground() {
         fmt === "stl"
           ? cad.export_stl(BigInt(modelId), BigInt(bolts), boreR, res)
           : cad.export_glb(BigInt(modelId), BigInt(bolts), boreR, res);
+      if (!mountedRef.current) return;
       const dt = Math.round(performance.now() - t0);
       const name = CAD_MODELS.find((m) => m.id === modelId)?.label.toLowerCase().replace(/\s+/g, "-") ?? "model";
       triggerDownload(bytes, `${name}.${fmt}`, fmt === "stl" ? "model/stl" : "model/gltf-binary");
       setExportMsg(`Exported ${(bytes.byteLength / 1024).toFixed(1)} KB .${fmt} in ${dt} ms`);
     } catch (err) {
+      if (!mountedRef.current) return;
       setExportMsg(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
-      setExporting(false);
+      if (mountedRef.current) {
+        setExporting(false);
+      }
     }
   };
 
@@ -266,7 +283,9 @@ export function WasmPlayground() {
 
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (dragRef.current) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
       dragRef.current = null;
     }
   };
@@ -452,7 +471,7 @@ export function WasmPlayground() {
 
             <div className="bg-rule border-rule mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-[8px] border sm:grid-cols-4">
               {[
-                ["True / Est. Angle", visionStats ? `${rotDeg}° / ${visionStats.estAngle.toFixed(1)}°` : "—"],
+                ["True / Est. Angle", visionStats ? `${visionStats.trueAngle}° / ${visionStats.estAngle.toFixed(1)}°` : "—"],
                 ["Otsu Threshold", visionStats ? visionStats.otsu.toFixed(3) : "—"],
                 ["Hough Lines", visionStats ? String(visionStats.lines) : "—"],
                 ["Connected Blobs", visionStats ? String(visionStats.blobs) : "—"],
