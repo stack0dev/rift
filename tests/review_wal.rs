@@ -121,6 +121,7 @@ fn a_parent_swapped_for_a_link_during_a_commit_cannot_send_the_write_outside() {
     let attacker = std::thread::spawn(move || {
         r_flag.store(true, Ordering::Release);
         let start = std::time::Instant::now();
+        let mut polls = 0u32;
         while !d_flag.load(Ordering::Acquire) {
             for ent in fs::read_dir(swap_root.join("sub")).unwrap() {
                 let name = ent.unwrap().file_name();
@@ -133,18 +134,24 @@ fn a_parent_swapped_for_a_link_during_a_commit_cannot_send_the_write_outside() {
                 }
             }
             assert!(start.elapsed().as_secs() < 30);
-            std::thread::yield_now();
+            polls = polls.wrapping_add(1);
+            if polls.is_multiple_of(32) {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
         }
     });
     while !ready.load(Ordering::Acquire) {
         std::thread::yield_now();
     }
-    for attempt in 0..128 {
-        if swapped.load(Ordering::Acquire) {
+    let commit_start = std::time::Instant::now();
+    for attempt in 0..256 {
+        if swapped.load(Ordering::Acquire) || commit_start.elapsed().as_secs() >= 20 {
             break;
         }
         std::thread::yield_now();
-        let text = format!("{A2}{}", "\n".repeat(8 * 1024 * 1024 + attempt));
+        let text = format!("{A2}{}", "\n".repeat(12 * 1024 * 1024 + attempt));
         let op = Op::WriteFile {
             file: "sub/a.rift".into(),
             text,
