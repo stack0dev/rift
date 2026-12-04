@@ -22,10 +22,12 @@ fn read_u32_be(bytes: &[u8], off: usize) -> u32 {
 
 #[test]
 fn rift_vision_checks_cleanly_and_installs_as_package() {
-    let output = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["check", PACKAGE])
-        .output()
-        .unwrap();
+    let output = common::bounded("rift check rift-vision", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["check", PACKAGE])
+            .output()
+            .unwrap()
+    });
     let report = String::from_utf8(output.stdout).unwrap();
     assert!(
         output.status.success(),
@@ -38,24 +40,28 @@ fn rift_vision_checks_cleanly_and_installs_as_package() {
     // Verify rift.json installs cleanly via `rift pkg add`.
     let project = TestDir::new("rift-vision-pkg");
     let store = TestDir::new("rift-vision-store");
-    let init = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["pkg", "init"])
-        .env("RIFT_STORE_DIR", &store)
-        .current_dir(&project)
-        .output()
-        .unwrap();
+    let init = common::bounded("rift pkg init", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["pkg", "init"])
+            .env("RIFT_STORE_DIR", &store)
+            .current_dir(&project)
+            .output()
+            .unwrap()
+    });
     assert!(
         init.status.success(),
         "{}\n{}",
         String::from_utf8_lossy(&init.stdout),
         String::from_utf8_lossy(&init.stderr)
     );
-    let add = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["pkg", "add", "rift-vision", PACKAGE])
-        .env("RIFT_STORE_DIR", &store)
-        .current_dir(&project)
-        .output()
-        .unwrap();
+    let add = common::bounded("rift pkg add rift-vision", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["pkg", "add", "rift-vision", PACKAGE])
+            .env("RIFT_STORE_DIR", &store)
+            .current_dir(&project)
+            .output()
+            .unwrap()
+    });
     assert!(
         add.status.success(),
         "{}\n{}",
@@ -143,11 +149,13 @@ effects {{ fs, io }}
     let mut paths = package_modules();
     paths.push(harness_path);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["run", "--max-steps", "50000000", "--entry", "harness.main"])
-        .args(&paths)
-        .output()
-        .unwrap();
+    let output = common::bounded("rift run rift-vision harness", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["run", "--max-steps", "50000000", "--entry", "harness.main"])
+            .args(&paths)
+            .output()
+            .unwrap()
+    });
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stdout={stdout}\nstderr={stderr}");
@@ -162,4 +170,107 @@ effects {{ fs, io }}
     assert_eq!(png[24], 8);
     assert_eq!(png[25], 2);
     assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
+}
+
+#[test]
+fn rift_vision_regressions_otsu_hysteresis_hough_seam_and_png_checks() {
+    let out_dir = TestDir::new("rift-vision-reg");
+    let harness = r#"module harness
+
+import image
+import filters
+import features
+
+function main() -> Unit
+effects { io }
+{
+  // 1. Otsu preserves both classes on pure black-and-white [0.0, 1.0] input
+  const bw = image.GrayImage { width: 2, height: 1, pixels: [0.0, 1.0] }
+  const t_bw = filters.otsu_threshold(bw)
+  const bin_bw = filters.threshold_binary(bw, t_bw)
+  const otsu_ok = bin_bw.pixels[0] < 0.5 && bin_bw.pixels[1] > 0.5
+
+  // 2. Canny hysteresis propagates through a long chain of connected weak edges
+  var px: List<F64> = []
+  var y = 0
+  while y < 32 {
+    var x = 0
+    while x < 32 {
+      if x < 16 {
+        px = list_push<F64>(px, 0.0)
+      } else if y < 8 {
+        px = list_push<F64>(px, 1.0)
+      } else if y < 15 {
+        px = list_push<F64>(px, 1.0 - f64_of_int(y - 7) * 0.1)
+      } else {
+        px = list_push<F64>(px, 0.3)
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  const step_img = image.GrayImage { width: 32, height: 32, pixels: px }
+  const edges = filters.canny_edges(step_img, 0.08, 0.40)
+  // Row 28 is >15 pixels below the strong section (rows 0..10) and must stay connected via hysteresis.
+  var lower_hits = 0
+  var xx = 14
+  while xx <= 18 {
+    if edges.pixels[28 * 32 + xx] >= 0.5 {
+      lower_hits = lower_hits + 1
+    }
+    xx = xx + 1
+  }
+  const hyst_ok = lower_hits >= 1
+
+  // 3. Hough deduplicates across the 0/180 angular seam for vertical line x = 20
+  var hpx: List<F64> = []
+  var hy = 0
+  while hy < 80 {
+    var hx = 0
+    while hx < 80 {
+      hpx = list_push<F64>(hpx, if hx == 20 { 1.0 } else { 0.0 })
+      hx = hx + 1
+    }
+    hy = hy + 1
+  }
+  const vline = image.GrayImage { width: 80, height: 80, pixels: hpx }
+  const hlines = features.hough_lines(vline, 40, 2)
+  const hough_ok = list_length<features.HoughLine>(hlines) == 1
+
+  // 4. Corrupt Adler-32 checksum is rejected by decode_stored_png
+  const tiny_rgb = image.gray_to_rgb(bw)
+  const valid_png = image.encode_png(tiny_rgb)
+  const corrupt_idx = bytes_length(valid_png) - 20
+  const corrupt_png = bytes_set(valid_png, corrupt_idx, u8_wrap(int_of_u8(valid_png[corrupt_idx]) ^ 1))
+  const adler_ok = match image.decode_stored_png(corrupt_png) {
+    Ok(_) => false
+    Err(_) => true
+  }
+
+  if otsu_ok && hyst_ok && hough_ok && adler_ok {
+    print("OK")
+  } else {
+    print("FAIL otsu=" + (if otsu_ok { "1" } else { "0" }) + " hyst=" + (if hyst_ok { "1" } else { "0" }) + " hough=" + text_of_int(list_length<features.HoughLine>(hlines)) + " adler=" + (if adler_ok { "1" } else { "0" }))
+  }
+}
+"#;
+    let harness_path = out_dir.join("harness.rift");
+    std::fs::write(&harness_path, harness).unwrap();
+    let mut paths = package_modules();
+    paths.push(harness_path);
+
+    let output = common::bounded("rift run rift-vision regressions", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["run", "--max-steps", "50000000", "--entry", "harness.main"])
+            .args(&paths)
+            .output()
+            .unwrap()
+    });
+    assert!(
+        output.status.success(),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
 }

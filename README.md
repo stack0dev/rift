@@ -84,7 +84,7 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 - **React & TypeScript bridge** ([packages/rift-react](packages/rift-react/)): run compiled Rift modules in React through WebAssembly (`useRiftWasm`), call HTTP/WebSocket endpoints with typed hooks, and generate declarations with `rift ts-types`.
 - **Standard library** ([packages/rift-std](packages/rift-std/)): pure-Rift `std_path`, `std_url`, `std_csv`, `std_toml`, `std_regex`, `std_time`, and `std_cli`.
 - **3D CAD & rendering** ([packages/rift-3d](packages/rift-3d/)): zero-dependency pure-Rift SDF/CSG CAD engine, multi-core studio PNG raymarcher, and watertight binary STL, OBJ, and glTF 2.0 (`.glb`) exporters — compiles natively or to standalone zero-import WebAssembly (`rift build --wasm --js`). Includes a live browser studio server ([packages/rift-3d-examples/studio](packages/rift-3d-examples/studio/)).
-- **Computer vision** ([packages/rift-vision](packages/rift-vision/)): zero-dependency pure-Rift PNG encode/decode, Gaussian blur, Sobel gradients, Canny edge detection, Otsu thresholding, morphological ops, Standard Hough line detection, Manhattan orientation estimation, and connected-component labeling.
+- **Computer vision** ([packages/rift-vision](packages/rift-vision/)): zero-dependency pure-Rift PNG encoding and stored-DEFLATE 8-bit RGB PNG decoding, Gaussian blur, Sobel gradients, Canny edge detection, Otsu thresholding, morphological ops, Standard Hough line detection, Manhattan orientation estimation, and connected-component labeling.
 - **Editor extension** ([editors/vscode](editors/vscode/)): syntax highlighting and `rift lsp` integration for VS Code and Grok Build (diagnostics, hover, quick fixes, formatting, go-to-definition).
 
 ## Showcases & Examples
@@ -109,7 +109,8 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 ## Use it from an agent
 
 `rift mcp DIR` is an MCP server over stdio for the project in `DIR` (pass `--compact` to
-expose the 6 core tools and reduce initial tool-schema overhead by ~78% for local models).
+send the brief guide instead of the full guide in `initialize.instructions` for smaller
+local-model contexts; `tools/list` still returns all 13 tools).
 It starts one daemon per project; every agent session on that project shares it.
 
 ```sh

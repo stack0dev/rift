@@ -340,9 +340,9 @@ export default function Home() {
                 Zero-dependency pure-Rift 3D SDF/CSG CAD, multi-core studio PNG raymarching, watertight binary STL,
                 OBJ, and glTF 2.0 (<code>.glb</code>) export, plus an interactive{" "}
                 <a href={`${REPO}/tree/main/packages/rift-3d-examples/studio`}>live web CAD studio</a>.{" "}
-                <code>rift-vision</code> adds pure-Rift PNG encode/decode, Gaussian, Sobel, Canny, Otsu, Hough line
-                detection, Manhattan orientation, and connected components — native JIT or standalone{" "}
-                <code>--wasm --js</code>.
+                <code>rift-vision</code> adds pure-Rift PNG encoding and stored-DEFLATE 8-bit RGB PNG decoding,
+                Gaussian, Sobel, Canny, Otsu, Hough line detection, Manhattan orientation, and connected components —
+                native JIT or standalone <code>--wasm --js</code>.
               </p>
             </div>
 
@@ -369,9 +369,10 @@ export default function Home() {
               <p className="text-muted text-[14.5px] leading-[1.6]">
                 The editor extension runs <code>rift lsp</code> for diagnostics, hover, go-to-definition, quick fixes,
                 formatting, and document outline. For coding agents, <code>rift mcp</code> (with{" "}
-                <code>--compact</code> for 78% smaller tool context on local models) shares one daemon per project with
-                optimistic revision transactions, dry-run replay diffs, and <code>rift guide --brief</code> (~2,500
-                tokens).
+                <code>--compact</code> to send the brief guide instead of the full guide in{" "}
+                <code>initialize.instructions</code>; <code>tools/list</code> still exposes all 13 tools) shares one
+                daemon per project with optimistic revision transactions, dry-run replay diffs, and{" "}
+                <code>rift guide --brief</code> (~2,500 tokens).
               </p>
             </div>
           </div>

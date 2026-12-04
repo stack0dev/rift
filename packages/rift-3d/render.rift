@@ -287,7 +287,9 @@ requires height > 0
 {
   const bb = sdf.bounds_of(shape)
   const center = vec3.bbox_center(bb)
-  const dist = f64_max(1.2, vec3.bbox_radius(bb) * 2.9)
+  const aspect = f64_of_int(width) / f64_of_int(height)
+  const fit = if aspect < 1.0 { 1.0 / aspect } else { 1.0 }
+  const dist = f64_max(1.2, vec3.bbox_radius(bb) * 2.9) * fit
   const cam_pos = vec3.v_add(center, vec3.v3(dist * 0.72, dist * 0.52, dist * 0.82))
   const cam = make_camera(cam_pos, center, 36.0)
   const rgb = render_view_rgb(shape, width, height, cam)
@@ -322,7 +324,9 @@ requires tile_h > 0
 {
   const bb = sdf.bounds_of(shape)
   const c = vec3.bbox_center(bb)
-  const dist = f64_max(1.2, vec3.bbox_radius(bb) * 3.0)
+  const aspect = f64_of_int(tile_w) / f64_of_int(tile_h)
+  const fit = if aspect < 1.0 { 1.0 / aspect } else { 1.0 }
+  const dist = f64_max(1.2, vec3.bbox_radius(bb) * 3.0) * fit
 
   const cam_iso = make_camera(vec3.v_add(c, vec3.v3(dist * 0.72, dist * 0.50, dist * 0.80)), c, 36.0)
   const cam_front = make_camera(vec3.v_add(c, vec3.v3(0.0, dist * 0.12, dist * 1.15)), c, 36.0)

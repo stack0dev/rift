@@ -28,10 +28,12 @@ fn read_u32_be(bytes: &[u8], off: usize) -> u32 {
 
 #[test]
 fn rift_3d_checks_cleanly_and_installs_as_package() {
-    let output = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["check", PACKAGE])
-        .output()
-        .unwrap();
+    let output = common::bounded("rift check rift-3d", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["check", PACKAGE])
+            .output()
+            .unwrap()
+    });
     let report = String::from_utf8(output.stdout).unwrap();
     assert!(
         output.status.success(),
@@ -44,24 +46,28 @@ fn rift_3d_checks_cleanly_and_installs_as_package() {
     // Verify rift.json installs cleanly via `rift pkg add`.
     let project = TestDir::new("rift-3d-pkg");
     let store = TestDir::new("rift-3d-store");
-    let init = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["pkg", "init"])
-        .env("RIFT_STORE_DIR", &store)
-        .current_dir(&project)
-        .output()
-        .unwrap();
+    let init = common::bounded("rift pkg init", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["pkg", "init"])
+            .env("RIFT_STORE_DIR", &store)
+            .current_dir(&project)
+            .output()
+            .unwrap()
+    });
     assert!(
         init.status.success(),
         "{}\n{}",
         String::from_utf8_lossy(&init.stdout),
         String::from_utf8_lossy(&init.stderr)
     );
-    let add = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["pkg", "add", "rift-3d", PACKAGE])
-        .env("RIFT_STORE_DIR", &store)
-        .current_dir(&project)
-        .output()
-        .unwrap();
+    let add = common::bounded("rift pkg add rift-3d", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["pkg", "add", "rift-3d", PACKAGE])
+            .env("RIFT_STORE_DIR", &store)
+            .current_dir(&project)
+            .output()
+            .unwrap()
+    });
     assert!(
         add.status.success(),
         "{}\n{}",
@@ -123,11 +129,13 @@ effects {{ fs, io }}
     let mut paths = package_modules();
     paths.push(harness_path);
 
-    let output = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["run", "--max-steps", "50000000", "--entry", "harness.main"])
-        .args(&paths)
-        .output()
-        .unwrap();
+    let output = common::bounded("rift run rift-3d harness", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["run", "--max-steps", "50000000", "--entry", "harness.main"])
+            .args(&paths)
+            .output()
+            .unwrap()
+    });
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stdout={stdout}\nstderr={stderr}");
@@ -209,23 +217,25 @@ function main() -> I64 {
 
     let out_wasm = out_dir.join("rift3d.wasm");
     let root = Path::new(PACKAGE);
-    let build = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args([
-            "build",
-            "--wasm",
-            "--js",
-            "--entry",
-            "wasm_entry.main",
-            "-o",
-            out_wasm.to_str().unwrap(),
-        ])
-        .arg(root.join("vec3.rift"))
-        .arg(root.join("sdf.rift"))
-        .arg(root.join("png.rift"))
-        .arg(root.join("mesh.rift"))
-        .arg(&entry_path)
-        .output()
-        .unwrap();
+    let build = common::bounded("rift-3d wasm build", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "build",
+                "--wasm",
+                "--js",
+                "--entry",
+                "wasm_entry.main",
+                "-o",
+                out_wasm.to_str().unwrap(),
+            ])
+            .arg(root.join("vec3.rift"))
+            .arg(root.join("sdf.rift"))
+            .arg(root.join("png.rift"))
+            .arg(root.join("mesh.rift"))
+            .arg(&entry_path)
+            .output()
+            .unwrap()
+    });
     assert!(
         build.status.success(),
         "rift-3d wasm build failed:\n{}",
@@ -235,4 +245,116 @@ function main() -> I64 {
     assert!(wasm_bytes.starts_with(b"\0asm"));
     assert!(out_dir.join("rift3d.mjs").exists());
     assert!(out_dir.join("rift3d.d.ts").exists());
+}
+
+#[test]
+fn rift_3d_regression_watertight_cone_polar_and_empty_glb() {
+    let out_dir = TestDir::new("rift-3d-reg");
+    let obj_path = out_dir.join("sphere.obj");
+    let empty_glb_path = out_dir.join("empty.glb");
+    let esc = |p: &Path| p.to_string_lossy().replace('\\', "/");
+
+    let harness = format!(
+        r#"module harness
+
+import mesh
+import sdf
+import vec3
+
+function must(res: Result<Unit, Text>) -> Unit {{
+  match res {{
+    Ok(_) => return ()
+    Err(_) => return ()
+  }}
+}}
+
+function main() -> Unit
+effects {{ fs, io }}
+{{
+  // 1. Exact capped-cone distance at rim outside corner (1.1, -1.1, 0) -> sqrt(0.02) ~= 0.141421
+  const d_cone = sdf.eval_sdf(sdf.cone(1.0, 2.0), vec3.v3(1.1, -1.1, 0.0))
+  const cone_ok = f64_abs(d_cone - f64_sqrt(0.02)) < 0.0001
+
+  // 2. polar_array preserves the original instance at (0, 0, 2)
+  const pa = sdf.polar_array(sdf.move_by(sdf.sphere(0.25), 0.0, 0.0, 2.0), 4)
+  const polar_ok = sdf.eval_sdf(pa, vec3.v3(0.0, 0.0, 2.0)) < -0.24 && sdf.eval_sdf(pa, vec3.v3(2.0, 0.0, 0.0)) < -0.24
+
+  // 3. Negative smooth blend radius does not shrink bounds
+  const su_bb = sdf.bounds_of(sdf.smooth_union(sdf.sphere(1.0), sdf.sphere(1.0), -1.0))
+  const bounds_ok = su_bb.min.x <= -0.99 && su_bb.max.x >= 0.99
+
+  // 4. Watertight sphere mesh (including x=0, y=0, z=0 boundary edge intervals)
+  const sm = mesh.extract_mesh(sdf.sphere(1.0), 10)
+  must(file_write("{}", mesh.to_obj(sm)))
+
+  // 5. Empty mesh produces a valid glTF 2.0 empty scene without zero-length BIN chunk
+  const em = mesh.extract_mesh(sdf.cut(sdf.sphere(1.0), sdf.sphere(1.0)), 8)
+  must(file_write_bytes("{}", mesh.to_glb(em, vec3.mat_aluminum())))
+
+  if cone_ok && polar_ok && bounds_ok {{
+    print("OK")
+  }} else {{
+    print("FAIL cone=" + text_of_f64(d_cone))
+  }}
+}}
+"#,
+        esc(&obj_path),
+        esc(&empty_glb_path)
+    );
+    let harness_path = out_dir.join("harness.rift");
+    std::fs::write(&harness_path, harness).unwrap();
+    let mut paths = package_modules();
+    paths.push(harness_path);
+
+    let output = common::bounded("rift run rift-3d regressions", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["run", "--max-steps", "50000000", "--entry", "harness.main"])
+            .args(&paths)
+            .output()
+            .unwrap()
+    });
+    assert!(
+        output.status.success(),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "OK");
+
+    // Verify sphere mesh is closed (every undirected edge has incidence 2).
+    let obj = std::fs::read_to_string(&obj_path).unwrap();
+    let mut edge_counts: std::collections::HashMap<(usize, usize), usize> =
+        std::collections::HashMap::new();
+    for line in obj.lines() {
+        if let Some(rest) = line.strip_prefix("f ") {
+            let verts: Vec<usize> = rest
+                .split_whitespace()
+                .map(|tok| tok.split('/').next().unwrap().parse::<usize>().unwrap())
+                .collect();
+            assert_eq!(verts.len(), 3);
+            for (a, b) in [
+                (verts[0], verts[1]),
+                (verts[1], verts[2]),
+                (verts[2], verts[0]),
+            ] {
+                let key = if a < b { (a, b) } else { (b, a) };
+                *edge_counts.entry(key).or_insert(0) += 1;
+            }
+        }
+    }
+    assert!(edge_counts.len() > 50, "expected nonempty closed mesh");
+    let open_edges = edge_counts.values().filter(|&&c| c != 2).count();
+    assert_eq!(
+        open_edges, 0,
+        "sphere mesh has {open_edges} non-manifold/open edges"
+    );
+
+    // Verify empty GLB has JSON chunk only and no zero-count accessors.
+    let glb = std::fs::read(&empty_glb_path).unwrap();
+    assert_eq!(read_u32_le(&glb, 0), 0x4654_6C67);
+    assert_eq!(read_u32_le(&glb, 8) as usize, glb.len());
+    let json_len = read_u32_le(&glb, 12) as usize;
+    assert_eq!(20 + json_len, glb.len(), "empty GLB should omit BIN chunk");
+    let json_text = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+    assert!(!json_text.contains("\"accessors\""));
 }

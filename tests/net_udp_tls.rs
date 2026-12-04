@@ -198,25 +198,27 @@ effects { net }
 fn generate_test_cert(dir: &TestDir) -> Option<(String, String)> {
     let cert = dir.join("cert.pem");
     let key = dir.join("key.pem");
-    let status = Command::new("openssl")
-        .args([
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-keyout",
-            key.to_str().unwrap(),
-            "-out",
-            cert.to_str().unwrap(),
-            "-days",
-            "1",
-            "-nodes",
-            "-subj",
-            "/CN=localhost",
-            "-addext",
-            "subjectAltName=DNS:localhost,IP:127.0.0.1",
-        ])
-        .output();
+    let status = common::bounded("openssl cert generation", || {
+        Command::new("openssl")
+            .args([
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-keyout",
+                key.to_str().unwrap(),
+                "-out",
+                cert.to_str().unwrap(),
+                "-days",
+                "1",
+                "-nodes",
+                "-subj",
+                "/CN=localhost",
+                "-addext",
+                "subjectAltName=DNS:localhost,IP:127.0.0.1",
+            ])
+            .output()
+    });
     match status {
         Ok(out) if out.status.success() => Some((
             cert.to_string_lossy().into_owned(),
@@ -388,7 +390,9 @@ fn tls_record_and_replay_opens_no_sockets() {
     };
     let src = tls_program(&cert, &key);
     let expected = "large:81924\nip:TLS:ping-ip\nmismatch:rejected\n";
-    let (live_out, trace) = run_rift(&src, Native::Typed, true);
+    let (live_out, trace) = common::bounded("tls protocol and group live run", || {
+        run_rift(&src, Native::Typed, true)
+    });
     let trace = trace.expect("recorded trace");
     assert_eq!(live_out, expected);
 
@@ -557,7 +561,9 @@ fn unix_socket_echo_half_close_deadlines_and_addresses_across_all_modes() {
 fn unix_socket_record_and_replay_opens_no_sockets() {
     let sock = TempSock::new("replay");
     let src = unix_echo_program(sock.as_str());
-    let (live_out, trace) = run_rift(&src, Native::Typed, true);
+    let (live_out, trace) = common::bounded("tls protocol and group live run", || {
+        run_rift(&src, Native::Typed, true)
+    });
     let trace = trace.expect("recorded trace");
     assert_eq!(live_out, "u1:hello-unix\nu2:second-msg\n");
 
@@ -627,7 +633,9 @@ effects {{ net, fs, clock, io }}
 "#
     );
 
-    let (live_out, trace) = run_rift(&src, Native::Typed, true);
+    let (live_out, trace) = common::bounded("tls protocol and group live run", || {
+        run_rift(&src, Native::Typed, true)
+    });
     let trace = trace.expect("recorded trace");
     assert_eq!(live_out, "accept-cancelled\nread-cancelled\n");
 
@@ -707,7 +715,9 @@ effects {{ net, fs, io }}
 "#
     );
 
-    let (live_out, trace) = run_rift(&src, Native::Typed, true);
+    let (live_out, trace) = common::bounded("tls protocol and group live run", || {
+        run_rift(&src, Native::Typed, true)
+    });
     let trace = trace.expect("recorded trace");
     let lines: Vec<&str> = live_out.lines().collect();
     assert_eq!(lines.len(), 2, "output={live_out:?}");
