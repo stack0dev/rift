@@ -101,10 +101,13 @@ requires max_lines > 0
         var is_peak = true
         var dt = -2
         while dt <= 2 && is_peak {
-          const nt = (ti2 + dt + num_theta) % num_theta
+          const raw_t = ti2 + dt
+          const wrapped = raw_t < 0 || raw_t >= num_theta
+          const nt = (raw_t + num_theta) % num_theta
+          const base_r = if wrapped { 2 * max_rho - ri } else { ri }
           var dr = -2
           while dr <= 2 && is_peak {
-            const nr = ri + dr
+            const nr = base_r + dr
             if nr >= 0 && nr < rho_bins {
               const nv = acc[nt * rho_bins + nr]
               if nv > v {
@@ -163,10 +166,11 @@ requires max_lines > 0
     while si < sn && !too_close {
       const prev = selected[si]
       var dtheta = f64_abs(cand.theta_deg - prev.theta_deg)
+      var drho = f64_abs(cand.rho - prev.rho)
       if dtheta > 90.0 {
         dtheta = 180.0 - dtheta
+        drho = f64_abs(cand.rho + prev.rho)
       }
-      const drho = f64_abs(cand.rho - prev.rho)
       if dtheta < 6.0 && drho < 10.0 {
         too_close = true
       }
@@ -337,32 +341,8 @@ example list_length<Blob>(connected_components(image.gray_zeros(6, 6), 1)) == 0
     y = y + 1
   }
 
-  // Sort blobs descending by area
-  var sorted: List<Blob> = []
-  const nb = list_length<Blob>(blobs)
-  var used: List<I64> = []
-  var ui = 0
-  while ui < nb {
-    used = list_push<I64>(used, 0)
-    ui = ui + 1
-  }
-  var k = 0
-  while k < nb {
-    var best_i = -1
-    var best_area = -1
-    var bi = 0
-    while bi < nb {
-      if used[bi] == 0 && blobs[bi].area > best_area {
-        best_area = blobs[bi].area
-        best_i = bi
-      }
-      bi = bi + 1
-    }
-    if best_i >= 0 {
-      used = list_set<I64>(used, best_i, 1)
-      sorted = list_push<Blob>(sorted, blobs[best_i])
-    }
-    k = k + 1
-  }
-  return sorted
+  // Sort blobs descending by area in O(B log B)
+  return list_sort_by<Blob>(blobs, fn(a: Blob, b: Blob) -> Bool {
+    return a.area > b.area
+  })
 }

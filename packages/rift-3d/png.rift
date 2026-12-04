@@ -66,24 +66,36 @@ example bytes_length(encode_rgb(2, 2, bytes_of_text("RGBRGBRGBRGB"))) > 50
   out = bytes_concat(out, make_chunk("IHDR", ihdr))
 
   // Build filtered scanlines (filter byte 0 + row RGB) and stream into stored DEFLATE blocks
-  // Each stored DEFLATE block holds up to 65535 bytes; we emit one block per N scanlines.
+  // capped at 65535 bytes each (RFC 1951), splitting even across wide single scanlines.
   const row_bytes = width * 3
-  const scanline_len = row_bytes + 1
-  const max_block_rows = int_max(1, 65000 / scanline_len)
+  var raw = bytes_empty()
+  var s1 = 1
+  var s2 = 0
+  var r = 0
+  while r < height {
+    raw = bytes_push(raw, u8_wrap(0))
+    s2 = (s2 + s1) % 65521
+    const base = r * row_bytes
+    const slice = bytes_slice(rgb, base, base + row_bytes)
+    raw = bytes_concat(raw, slice)
+    var k = 0
+    while k < row_bytes {
+      s1 = (s1 + int_of_u8(slice[k])) % 65521
+      s2 = (s2 + s1) % 65521
+      k = k + 1
+    }
+    r = r + 1
+  }
 
   // Zlib header: CMF=0x78 (deflate, 32K window), FLG=0x01 (no dict, FCHECK valid: 0x7801 % 31 == 0)
   const z_hdr: List<U8> = [120, 1]
   var zlib = bytes_of_list(z_hdr)
-  var s1 = 1
-  var s2 = 0
-  var row = 0
-  while row < height {
-    const end_row = int_min(height, row + max_block_rows)
-    const is_final = end_row == height
-    const block_len = (end_row - row) * scanline_len
+  const total_raw = bytes_length(raw)
+  var off = 0
+  while off < total_raw {
+    const block_len = int_min(65535, total_raw - off)
+    const is_final = (off + block_len) >= total_raw
     const nlen = 65535 - block_len
-
-    // DEFLATE stored block header: BFINAL(1) + BTYPE=00(2) + padding -> 0x01 or 0x00
     if is_final {
       zlib = bytes_push(zlib, u8_wrap(1))
     } else {
@@ -91,25 +103,8 @@ example bytes_length(encode_rgb(2, 2, bytes_of_text("RGBRGBRGBRGB"))) > 50
     }
     zlib = bytes_push_u16_le(zlib, block_len)
     zlib = bytes_push_u16_le(zlib, nlen)
-
-    var r = row
-    while r < end_row {
-      // Filter type 0 (None)
-      zlib = bytes_push(zlib, u8_wrap(0))
-      s2 = (s2 + s1) % 65521
-
-      const base = r * row_bytes
-      const slice = bytes_slice(rgb, base, base + row_bytes)
-      zlib = bytes_concat(zlib, slice)
-      var k = 0
-      while k < row_bytes {
-        s1 = (s1 + int_of_u8(slice[k])) % 65521
-        s2 = (s2 + s1) % 65521
-        k = k + 1
-      }
-      r = r + 1
-    }
-    row = end_row
+    zlib = bytes_concat(zlib, bytes_slice(raw, off, off + block_len))
+    off = off + block_len
   }
 
   // Zlib Adler-32 trailer (big-endian)

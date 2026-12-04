@@ -284,64 +284,80 @@ example list_length<I64>(extract_mesh(sdf.sphere(1.0), 10).indices) > 100
     cz = cz + 1
   }
 
-  // 3. Emit one outward-wound quad (2 triangles) per interior sign-changing grid edge
+  // 3. Emit one outward-wound quad (2 triangles) per sign-changing grid edge.
+  // Each axis includes index 0 along its own edge direction while keeping the two
+  // transverse indices >= 1 so all four incident cells are in bounds.
   var indices: List<I64> = []
   var ez = 1
   while ez < resolution {
     var ey = 1
     while ey < resolution {
-      var ex = 1
+      var ex = 0
       while ex < resolution {
-        const d0 = grid[grid_idx(ex, ey, ez, n)]
-        const in0 = d0 < 0.0
-
-        // Edge +X: (ex, ey, ez) -> (ex + 1, ey, ez)
-        if ex < resolution {
-          const in_x = grid[grid_idx(ex + 1, ey, ez, n)] < 0.0
-          if in0 != in_x {
-            const v0 = cell_vert[cell_idx(ex, ey - 1, ez - 1, resolution)]
-            const v1 = cell_vert[cell_idx(ex, ey, ez - 1, resolution)]
-            const v2 = cell_vert[cell_idx(ex, ey, ez, resolution)]
-            const v3 = cell_vert[cell_idx(ex, ey - 1, ez, resolution)]
-            if v0 >= 0 && v1 >= 0 && v2 >= 0 && v3 >= 0 {
-              indices = push_quad(indices, v0, v1, v2, v3, !in0)
-            }
+        const in0 = grid[grid_idx(ex, ey, ez, n)] < 0.0
+        const in_x = grid[grid_idx(ex + 1, ey, ez, n)] < 0.0
+        if in0 != in_x {
+          const v0 = cell_vert[cell_idx(ex, ey - 1, ez - 1, resolution)]
+          const v1 = cell_vert[cell_idx(ex, ey, ez - 1, resolution)]
+          const v2 = cell_vert[cell_idx(ex, ey, ez, resolution)]
+          const v3 = cell_vert[cell_idx(ex, ey - 1, ez, resolution)]
+          if v0 >= 0 && v1 >= 0 && v2 >= 0 && v3 >= 0 {
+            indices = push_quad(indices, v0, v1, v2, v3, !in0)
           }
         }
-
-        // Edge +Y: (ex, ey, ez) -> (ex, ey + 1, ez)
-        if ey < resolution {
-          const in_y = grid[grid_idx(ex, ey + 1, ez, n)] < 0.0
-          if in0 != in_y {
-            const v0 = cell_vert[cell_idx(ex - 1, ey, ez - 1, resolution)]
-            const v1 = cell_vert[cell_idx(ex - 1, ey, ez, resolution)]
-            const v2 = cell_vert[cell_idx(ex, ey, ez, resolution)]
-            const v3 = cell_vert[cell_idx(ex, ey, ez - 1, resolution)]
-            if v0 >= 0 && v1 >= 0 && v2 >= 0 && v3 >= 0 {
-              indices = push_quad(indices, v0, v1, v2, v3, !in0)
-            }
-          }
-        }
-
-        // Edge +Z: (ex, ey, ez) -> (ex, ey, ez + 1)
-        if ez < resolution {
-          const in_z = grid[grid_idx(ex, ey, ez + 1, n)] < 0.0
-          if in0 != in_z {
-            const v0 = cell_vert[cell_idx(ex - 1, ey - 1, ez, resolution)]
-            const v1 = cell_vert[cell_idx(ex, ey - 1, ez, resolution)]
-            const v2 = cell_vert[cell_idx(ex, ey, ez, resolution)]
-            const v3 = cell_vert[cell_idx(ex - 1, ey, ez, resolution)]
-            if v0 >= 0 && v1 >= 0 && v2 >= 0 && v3 >= 0 {
-              indices = push_quad(indices, v0, v1, v2, v3, !in0)
-            }
-          }
-        }
-
         ex = ex + 1
       }
       ey = ey + 1
     }
     ez = ez + 1
+  }
+
+  var ez2 = 1
+  while ez2 < resolution {
+    var ey2 = 0
+    while ey2 < resolution {
+      var ex2 = 1
+      while ex2 < resolution {
+        const in0 = grid[grid_idx(ex2, ey2, ez2, n)] < 0.0
+        const in_y = grid[grid_idx(ex2, ey2 + 1, ez2, n)] < 0.0
+        if in0 != in_y {
+          const v0 = cell_vert[cell_idx(ex2 - 1, ey2, ez2 - 1, resolution)]
+          const v1 = cell_vert[cell_idx(ex2 - 1, ey2, ez2, resolution)]
+          const v2 = cell_vert[cell_idx(ex2, ey2, ez2, resolution)]
+          const v3 = cell_vert[cell_idx(ex2, ey2, ez2 - 1, resolution)]
+          if v0 >= 0 && v1 >= 0 && v2 >= 0 && v3 >= 0 {
+            indices = push_quad(indices, v0, v1, v2, v3, !in0)
+          }
+        }
+        ex2 = ex2 + 1
+      }
+      ey2 = ey2 + 1
+    }
+    ez2 = ez2 + 1
+  }
+
+  var ez3 = 0
+  while ez3 < resolution {
+    var ey3 = 1
+    while ey3 < resolution {
+      var ex3 = 1
+      while ex3 < resolution {
+        const in0 = grid[grid_idx(ex3, ey3, ez3, n)] < 0.0
+        const in_z = grid[grid_idx(ex3, ey3, ez3 + 1, n)] < 0.0
+        if in0 != in_z {
+          const v0 = cell_vert[cell_idx(ex3 - 1, ey3 - 1, ez3, resolution)]
+          const v1 = cell_vert[cell_idx(ex3, ey3 - 1, ez3, resolution)]
+          const v2 = cell_vert[cell_idx(ex3, ey3, ez3, resolution)]
+          const v3 = cell_vert[cell_idx(ex3 - 1, ey3, ez3, resolution)]
+          if v0 >= 0 && v1 >= 0 && v2 >= 0 && v3 >= 0 {
+            indices = push_quad(indices, v0, v1, v2, v3, !in0)
+          }
+        }
+        ex3 = ex3 + 1
+      }
+      ey3 = ey3 + 1
+    }
+    ez3 = ez3 + 1
   }
 
   const final_bounds = if list_length<vec3.Vec3>(positions) > 0 {
@@ -366,7 +382,7 @@ function to_obj(m: Mesh) -> Text {
     const p = m.positions[i]
     lines = list_push<Text>(
       lines,
-      "v " + text_of_f64_fixed(p.x, 5) + " " + text_of_f64_fixed(p.y, 5) + " " + text_of_f64_fixed(p.z, 5)
+      "v " + text_of_f64(p.x) + " " + text_of_f64(p.y) + " " + text_of_f64(p.z)
     )
     i = i + 1
   }
@@ -437,6 +453,21 @@ function to_stl_binary(m: Mesh) -> Bytes {
 function to_glb(m: Mesh, mat: vec3.Material) -> Bytes {
   const nv = list_length<vec3.Vec3>(m.positions)
   const ni = list_length<I64>(m.indices)
+  if nv == 0 || ni == 0 {
+    var empty_json = bytes_of_text("{\"asset\":{\"version\":\"2.0\",\"generator\":\"rift-3d\"},\"scene\":0,\"scenes\":[{}]}")
+    while (bytes_length(empty_json) % 4) != 0 {
+      empty_json = bytes_push(empty_json, u8_wrap(32))
+    }
+    const empty_total = 12 + 8 + bytes_length(empty_json)
+    var empty_glb = bytes_empty()
+    empty_glb = bytes_push_u32_le(empty_glb, u32_wrap(1179937895))
+    empty_glb = bytes_push_u32_le(empty_glb, u32_wrap(2))
+    empty_glb = bytes_push_u32_le(empty_glb, u32_wrap(empty_total))
+    empty_glb = bytes_push_u32_le(empty_glb, u32_wrap(bytes_length(empty_json)))
+    empty_glb = bytes_push_u32_le(empty_glb, u32_wrap(1313821514))
+    empty_glb = bytes_concat(empty_glb, empty_json)
+    return empty_glb
+  }
   const pos_bytes = nv * 12
   const norm_bytes = nv * 12
   const idx_bytes = ni * 4
@@ -492,8 +523,8 @@ function to_glb(m: Mesh, mat: vec3.Material) -> Bytes {
     "],",
     "\"accessors\":[",
     "{\"bufferView\":0,\"componentType\":5126,\"count\":", text_of_int(nv), ",\"type\":\"VEC3\",",
-    "\"min\":[", text_of_f64_fixed(mn.x, 5), ",", text_of_f64_fixed(mn.y, 5), ",", text_of_f64_fixed(mn.z, 5), "],",
-    "\"max\":[", text_of_f64_fixed(mx.x, 5), ",", text_of_f64_fixed(mx.y, 5), ",", text_of_f64_fixed(mx.z, 5), "]},",
+    "\"min\":[", text_of_f64(mn.x), ",", text_of_f64(mn.y), ",", text_of_f64(mn.z), "],",
+    "\"max\":[", text_of_f64(mx.x), ",", text_of_f64(mx.y), ",", text_of_f64(mx.z), "]},",
     "{\"bufferView\":1,\"componentType\":5126,\"count\":", text_of_int(nv), ",\"type\":\"VEC3\"},",
     "{\"bufferView\":2,\"componentType\":5125,\"count\":", text_of_int(ni), ",\"type\":\"SCALAR\"}",
     "]}"

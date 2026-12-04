@@ -26,10 +26,12 @@ const TLSEXT_NAMETYPE_HOST_NAME: c_long = 0;
 const SSL_MODE_ENABLE_PARTIAL_WRITE: c_long = 0x1;
 const SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER: c_long = 0x2;
 
-/// Preferred TLS 1.3 key-exchange groups: hybrid post-quantum ML-KEM-768 + X25519 first,
-/// followed by classical ECDHE groups. Applied best-effort so OpenSSL < 3.5 falls back
-/// cleanly to its default classical groups.
-const PQ_GROUPS_LIST: &CStr = c"X25519MLKEM768:X25519:P-256:P-384";
+/// Preferred TLS 1.3 key-exchange groups: send both a hybrid post-quantum
+/// ML-KEM-768 + X25519 key share and a classical X25519 key share (avoiding a
+/// HelloRetryRequest against classical-only servers), followed by P-256/P-384.
+/// Applied best-effort so OpenSSL < 3.5 falls back cleanly to its defaults.
+const PQ_GROUPS_LIST: &CStr = c"*X25519MLKEM768:*X25519:P-256:P-384";
+const PQ_GROUPS_LIST_FALLBACK: &CStr = c"X25519MLKEM768:X25519:P-256:P-384";
 
 const SSL_ERROR_WANT_READ: c_int = 2;
 const SSL_ERROR_WANT_WRITE: c_int = 3;
@@ -384,6 +386,15 @@ fn configure_ctx(api: &OpenSsl, ctx: *mut c_void) {
         ) != 1
         {
             clear_errors(api);
+            if (api.ssl_ctx_ctrl)(
+                ctx,
+                SSL_CTRL_SET_GROUPS_LIST,
+                0,
+                PQ_GROUPS_LIST_FALLBACK.as_ptr().cast_mut().cast(),
+            ) != 1
+            {
+                clear_errors(api);
+            }
         }
     }
 }

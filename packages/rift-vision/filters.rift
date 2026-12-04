@@ -105,14 +105,14 @@ function canny_edges(img: image.GrayImage, low_thresh: F64, high_thresh: F64) ->
           n1 = g.mag[y * w + (x - 1)]
           n2 = g.mag[y * w + (x + 1)]
         } else if deg < 67.5 {
-          n1 = g.mag[(y - 1) * w + (x + 1)]
-          n2 = g.mag[(y + 1) * w + (x - 1)]
+          n1 = g.mag[(y - 1) * w + (x - 1)]
+          n2 = g.mag[(y + 1) * w + (x + 1)]
         } else if deg < 112.5 {
           n1 = g.mag[(y - 1) * w + x]
           n2 = g.mag[(y + 1) * w + x]
         } else {
-          n1 = g.mag[(y - 1) * w + (x - 1)]
-          n2 = g.mag[(y + 1) * w + (x + 1)]
+          n1 = g.mag[(y - 1) * w + (x + 1)]
+          n2 = g.mag[(y + 1) * w + (x - 1)]
         }
         if m >= n1 && m >= n2 {
           nms = list_push<F64>(nms, m)
@@ -125,35 +125,45 @@ function canny_edges(img: image.GrayImage, low_thresh: F64, high_thresh: F64) ->
     y = y + 1
   }
 
-  // 2. Hysteresis: keep strong edges (>= high_thresh) and weak edges adjacent to a strong edge
+  // 2. Hysteresis: BFS propagation from strong edges (>= high_thresh) through connected weak edges (>= low_thresh)
+  const total = w * h
   var out: List<F64> = []
-  var y2 = 0
-  while y2 < h {
-    var x2 = 0
-    while x2 < w {
-      const v = nms[y2 * w + x2]
-      if v >= high_thresh {
-        out = list_push<F64>(out, 1.0)
-      } else if v >= low_thresh && x2 > 0 && x2 < w - 1 && y2 > 0 && y2 < h - 1 {
-        var linked = false
-        var dy = -1
-        while dy <= 1 && !linked {
-          var dx = -1
-          while dx <= 1 && !linked {
-            if nms[(y2 + dy) * w + (x2 + dx)] >= high_thresh {
-              linked = true
-            }
-            dx = dx + 1
-          }
-          dy = dy + 1
-        }
-        out = list_push<F64>(out, if linked { 1.0 } else { 0.0 })
-      } else {
-        out = list_push<F64>(out, 0.0)
-      }
-      x2 = x2 + 1
+  var queue: List<I64> = []
+  var idx = 0
+  while idx < total {
+    if nms[idx] >= high_thresh {
+      out = list_push<F64>(out, 1.0)
+      queue = list_push<I64>(queue, idx)
+    } else {
+      out = list_push<F64>(out, 0.0)
     }
-    y2 = y2 + 1
+    idx = idx + 1
+  }
+  var qhead = 0
+  while qhead < list_length<I64>(queue) {
+    const cur = queue[qhead]
+    qhead = qhead + 1
+    const cy = cur / w
+    const cx = cur % w
+    var dy = -1
+    while dy <= 1 {
+      const ny = cy + dy
+      if ny >= 0 && ny < h {
+        var dx = -1
+        while dx <= 1 {
+          const nx = cx + dx
+          if nx >= 0 && nx < w {
+            const ni = ny * w + nx
+            if out[ni] < 0.5 && nms[ni] > 0.0 && nms[ni] >= low_thresh {
+              out = list_set<F64>(out, ni, 1.0)
+              queue = list_push<I64>(queue, ni)
+            }
+          }
+          dx = dx + 1
+        }
+      }
+      dy = dy + 1
+    }
   }
   return image.GrayImage { width: w, height: h, pixels: out }
 }
@@ -208,7 +218,7 @@ function otsu_threshold(img: image.GrayImage) -> F64 {
     }
     t = t + 1
   }
-  return f64_of_int(best_t) / 255.0
+  return (f64_of_int(best_t) + 0.5) / 255.0
 }
 
 function threshold_binary(img: image.GrayImage, thresh: F64) -> image.GrayImage {

@@ -212,29 +212,78 @@ function sd_torus(p: vec3.Vec3, major: F64, minor: F64) -> F64 {
 }
 
 function sd_cone(p: vec3.Vec3, r: F64, h: F64) -> F64 {
-  // Cone centered at y in [-h/2, h/2] with apex at +h/2 and base at -h/2
+  // Exact Euclidean SDF to a capped cone centered at y in [-h/2, +h/2]
+  // with apex at (0, +h/2) and base disk of radius r at y = -h/2.
   const hh = h * 0.5
   const qx = f64_sqrt(p.x * p.x + p.z * p.z)
   const qy = p.y - hh
-  const tip_to_edge_len = f64_sqrt(r * r + h * h)
-  const cx = h / tip_to_edge_len
-  const cy = r / tip_to_edge_len
-  const side = qx * cx + qy * cy
-  const base = -hh - p.y
-  const apex_cap = p.y - hh
-  return f64_max(side, f64_max(base, apex_cap))
+  // Slant segment from apex (0, 0) to rim (r, -h)
+  const ex = r
+  const ey = -h
+  const t1 = vec3.clamp01((qx * ex + qy * ey) / (ex * ex + ey * ey))
+  const ax = qx - ex * t1
+  const ay = qy - ey * t1
+  // Base disk segment from (0, -h) to (r, -h)
+  const t2 = vec3.clamp01(qx / r)
+  const bx = qx - r * t2
+  const by = qy + h
+  const d2 = f64_min(ax * ax + ay * ay, bx * bx + by * by)
+  const inside = qy <= 0.0 && qy >= -h && (qx * h + qy * r) <= 0.0
+  const dist = f64_sqrt(d2)
+  if inside {
+    return -dist
+  }
+  return dist
 }
 
-function fold_polar_y(p: vec3.Vec3, count: I64) -> vec3.Vec3 {
+function eval_polar_sdf(inner: Shape, p: vec3.Vec3, count: I64) -> F64 {
   if count <= 1 {
-    return p
+    return eval_sdf(inner, p)
   }
-  const sector = (2.0 * vec3.pi()) / f64_of_int(count)
-  const angle = f64_atan2(p.z, p.x)
-  const idx = f64_floor((angle + sector * 0.5) / sector)
-  const local_a = angle - idx * sector
-  const rad = f64_sqrt(p.x * p.x + p.z * p.z)
-  return vec3.v3(rad * f64_cos(local_a), p.y, rad * f64_sin(local_a))
+  const step = (2.0 * vec3.pi()) / f64_of_int(count)
+  const cs = f64_cos(-step)
+  const sn = f64_sin(-step)
+  var rx = p.x
+  var rz = p.z
+  var best = eval_sdf(inner, p)
+  var i = 1
+  while i < count {
+    const nx = rx * cs + rz * sn
+    const nz = -rx * sn + rz * cs
+    rx = nx
+    rz = nz
+    const d = eval_sdf(inner, vec3.v3(rx, p.y, rz))
+    if d < best {
+      best = d
+    }
+    i = i + 1
+  }
+  return best
+}
+
+function eval_polar_hit(inner: Shape, p: vec3.Vec3, count: I64, default_mat: vec3.Material) -> Hit {
+  if count <= 1 {
+    return eval_hit(inner, p, default_mat)
+  }
+  const step = (2.0 * vec3.pi()) / f64_of_int(count)
+  const cs = f64_cos(-step)
+  const sn = f64_sin(-step)
+  var rx = p.x
+  var rz = p.z
+  var best = eval_hit(inner, p, default_mat)
+  var i = 1
+  while i < count {
+    const nx = rx * cs + rz * sn
+    const nz = -rx * sn + rz * cs
+    rx = nx
+    rz = nz
+    const h = eval_hit(inner, vec3.v3(rx, p.y, rz), default_mat)
+    if h.dist < best.dist {
+      best = h
+    }
+    i = i + 1
+  }
+  return best
 }
 
 /// Evaluates signed distance only (fast path for normals, shadows, AO, and Surface Nets).
@@ -283,7 +332,7 @@ example eval_sdf(cut(box(2.0, 2.0, 2.0), sphere(0.5)), vec3.v3(0.0, 0.0, 0.0)) >
     Shape.MirrorX(inner) => return eval_sdf(inner, vec3.v3(f64_abs(p.x), p.y, p.z))
     Shape.MirrorY(inner) => return eval_sdf(inner, vec3.v3(p.x, f64_abs(p.y), p.z))
     Shape.MirrorZ(inner) => return eval_sdf(inner, vec3.v3(p.x, p.y, f64_abs(p.z)))
-    Shape.PolarArray(inner, count) => return eval_sdf(inner, fold_polar_y(p, count))
+    Shape.PolarArray(inner, count) => return eval_polar_sdf(inner, p, count)
     Shape.Paint(inner, _mat) => return eval_sdf(inner, p)
   }
 }
@@ -368,7 +417,7 @@ function eval_hit(s: Shape, p: vec3.Vec3, default_mat: vec3.Material) -> Hit {
     Shape.MirrorX(inner) => return eval_hit(inner, vec3.v3(f64_abs(p.x), p.y, p.z), default_mat)
     Shape.MirrorY(inner) => return eval_hit(inner, vec3.v3(p.x, f64_abs(p.y), p.z), default_mat)
     Shape.MirrorZ(inner) => return eval_hit(inner, vec3.v3(p.x, p.y, f64_abs(p.z)), default_mat)
-    Shape.PolarArray(inner, count) => return eval_hit(inner, fold_polar_y(p, count), default_mat)
+    Shape.PolarArray(inner, count) => return eval_polar_hit(inner, p, count, default_mat)
     Shape.Paint(inner, mat) => return eval_hit(inner, p, mat)
   }
 }
@@ -410,8 +459,8 @@ function bounds_of(s: Shape) -> vec3.BBox {
       const bb = bounds_of(b)
       return vec3.bbox(vec3.v_max(ba.min, bb.min), vec3.v_min(ba.max, bb.max))
     }
-    Shape.SmoothUnion(a, b, k) => return vec3.bbox_pad(vec3.bbox_union(bounds_of(a), bounds_of(b)), k)
-    Shape.SmoothCut(a, _b, k) => return vec3.bbox_pad(bounds_of(a), k)
+    Shape.SmoothUnion(a, b, k) => return vec3.bbox_pad(vec3.bbox_union(bounds_of(a), bounds_of(b)), f64_max(0.0, k))
+    Shape.SmoothCut(a, _b, k) => return vec3.bbox_pad(bounds_of(a), f64_max(0.0, k))
     Shape.Round(inner, r) => return vec3.bbox_pad(bounds_of(inner), r)
     Shape.Shell(inner, half_t) => return vec3.bbox_pad(bounds_of(inner), half_t)
     Shape.Translate(inner, offset) => {

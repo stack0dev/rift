@@ -117,7 +117,8 @@ effects { net, fs, clock }
   const c = tls_accept_within(l, "server.crt", "server.key", 5000)?
   const proto = tls_protocol(c)
   if proto != "TLSv1.3" && proto != "TLSv1.2" { return Err("unexpected TLS protocol: " + proto) }
-  if proto == "TLSv1.3" && text_length(tls_group(c)) == 0 { return Err("missing TLS 1.3 group") }
+  // OpenSSL 3.0+ reports the negotiated TLS 1.3 group; OpenSSL 1.1.1 returns "".
+  const _group = tls_group(c)
   var data = b""
   while true {
     const part = net_read_within(c, 8191, 5000)?

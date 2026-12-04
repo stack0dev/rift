@@ -650,17 +650,19 @@ function main() -> I64 {
     )
     .unwrap();
     let out_wasm = dir.join("geom.wasm");
-    let build = Command::new(rift_bin())
-        .args([
-            "build",
-            "--wasm",
-            "--js",
-            src.to_str().unwrap(),
-            "-o",
-            out_wasm.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
+    let build = common::bounded("rift build --wasm geom", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                "--wasm",
+                "--js",
+                src.to_str().unwrap(),
+                "-o",
+                out_wasm.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
     assert!(
         build.status.success(),
         "wasm build failed:\n{}",
@@ -672,8 +674,9 @@ function main() -> I64 {
     assert!(out_mjs.exists());
 
     // Execute the compiled WASM module in node (when available) to verify IEEE-754 parity.
-    if let Ok(node_ok) = Command::new("node").arg("--version").output()
-        && node_ok.status.success()
+    if let Ok(node_ok) = common::bounded("node --version", || {
+        Command::new("node").arg("--version").output()
+    }) && node_ok.status.success()
     {
         let runner = dir.join("run.mjs");
         std::fs::write(
@@ -682,15 +685,18 @@ function main() -> I64 {
 import { instantiate } from "./geom.mjs";
 const w = await instantiate(await readFile("./geom.wasm"));
 const cases = [
-  [0, 1], [1, 1], [1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1],
+  [0, 1], [-0.0, 1], [1, 1], [1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1],
   [0.3, -0.4], [-3.7, 2.1], [1e-9, -1.0], [Infinity, 1], [Infinity, Infinity],
   [-Infinity, -Infinity], [1, -Infinity], [-0.0, -0.0],
 ];
 for (const [y, x] of cases) {
   const got = w.atan2_check(y, x);
   const exp = Math.atan2(y, x);
-  if (Math.abs(got - exp) > 1e-12) {
+  if (!Number.isFinite(got) || Math.abs(got - exp) > 1e-12) {
     throw new Error(`atan2(${y}, ${x}): got ${got}, expected ${exp}`);
+  }
+  if (exp === 0 && !Object.is(got, exp)) {
+    throw new Error(`atan2(${y}, ${x}): sign of zero mismatch, got ${got}`);
   }
 }
 if (!Number.isNaN(w.atan2_check(NaN, 1))) throw new Error("expected NaN");
@@ -700,11 +706,13 @@ console.log("WASM_GEOM_OK");
 "#,
         )
         .unwrap();
-        let run = Command::new("node")
-            .arg(&runner)
-            .current_dir(&dir)
-            .output()
-            .unwrap();
+        let run = common::bounded("node wasm geom execution", || {
+            Command::new("node")
+                .arg(&runner)
+                .current_dir(&dir)
+                .output()
+                .unwrap()
+        });
         assert!(
             run.status.success(),
             "node wasm execution failed:\nstdout={}\nstderr={}",

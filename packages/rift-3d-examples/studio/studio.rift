@@ -153,18 +153,48 @@ function handle_request(target: Text, html_page: Bytes) -> Bytes {
   return http_response("404 Not Found", "text/plain", bytes_of_text("not found"))
 }
 
+function has_header_end(buf: Bytes) -> Bool {
+  const n = bytes_length(buf)
+  var i = 0
+  while i + 3 < n {
+    if int_of_u8(buf[i]) == 13 && int_of_u8(buf[i + 1]) == 10 && int_of_u8(buf[i + 2]) == 13 && int_of_u8(buf[i + 3]) == 10 {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
 function serve_conn(conn: Conn, html_page: Bytes) -> Unit
 effects { clock, net }
 {
-  match net_read_within(conn, 4096, 5000) {
-    Ok(req) => {
-      if bytes_length(req) > 0 {
-        const target = parse_target(req)
-        const resp = handle_request(target, html_page)
-        const _w = net_write_within(conn, resp, 15000)
-      }
+  const deadline = now_ms() + 5000
+  var req = bytes_empty()
+  var complete = false
+  while bytes_length(req) < 4096 {
+    const rem = deadline - now_ms()
+    if rem <= 0 {
+      break
     }
-    Err(_) => {}
+    const want = 4096 - bytes_length(req)
+    match net_read_within(conn, want, int_min(rem, 2000)) {
+      Ok(chunk) => {
+        if bytes_length(chunk) == 0 {
+          break
+        }
+        req = bytes_concat(req, chunk)
+        if has_header_end(req) {
+          complete = true
+          break
+        }
+      }
+      Err(_) => break
+    }
+  }
+  if complete {
+    const target = parse_target(req)
+    const resp = handle_request(target, html_page)
+    const _w = net_write_within(conn, resp, 15000)
   }
   net_close(conn)
 }

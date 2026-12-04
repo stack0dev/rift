@@ -235,53 +235,100 @@
 
     const loader = new GLTFLoader();
     let currentObj = null;
+    let refreshGen = 0;
+    let lastSheetUrl = null;
+
+    function disposeObject(obj) {
+      obj.traverse((n) => {
+        if (n.geometry) n.geometry.dispose();
+        if (n.material) {
+          if (Array.isArray(n.material)) n.material.forEach((m) => m.dispose());
+          else n.material.dispose();
+        }
+      });
+    }
+
+    function resizeViewport() {
+      if (vp.style.display === "none" || vp.clientWidth <= 0 || vp.clientHeight <= 0) return;
+      camera.aspect = vp.clientWidth / vp.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(vp.clientWidth, vp.clientHeight);
+    }
 
     function queryStr() {
       return `part=${encodeURIComponent(partEl.value)}&count=${countEl.value}&res=${resEl.value}`;
     }
 
     async function refresh() {
+      const gen = ++refreshGen;
       const q = queryStr();
       const t0 = performance.now();
       stats.innerHTML = "Status: <strong>Generating in Rift...</strong>";
-      if (mode === "3d") {
-        vp.style.display = "block";
-        imgView.style.display = "none";
-        hud.textContent = "Drag to orbit · Scroll to zoom";
-        const resp = await fetch(`/api/model.glb?${q}`);
-        const buf = await resp.arrayBuffer();
-        const ms = Math.round(performance.now() - t0);
-        loader.parse(buf, "", (gltf) => {
-          if (currentObj) scene.remove(currentObj);
-          currentObj = gltf.scene;
-          const box = new THREE.Box3().setFromObject(currentObj);
-          const center = box.getCenter(new THREE.Vector3());
-          currentObj.position.sub(center);
-          currentObj.position.y += (box.max.y - box.min.y) * 0.5;
-          scene.add(currentObj);
-          let verts = 0, tris = 0;
-          currentObj.traverse((n) => {
-            if (n.isMesh) {
-              verts += n.geometry.attributes.position.count;
-              tris += n.geometry.index ? n.geometry.index.count / 3 : 0;
+      try {
+        if (mode === "3d") {
+          vp.style.display = "block";
+          imgView.style.display = "none";
+          resizeViewport();
+          hud.textContent = "Drag to orbit · Scroll to zoom";
+          const resp = await fetch(`/api/model.glb?${q}`);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const buf = await resp.arrayBuffer();
+          if (gen !== refreshGen) return;
+          const ms = Math.round(performance.now() - t0);
+          loader.parse(
+            buf,
+            "",
+            (gltf) => {
+              if (gen !== refreshGen) {
+                disposeObject(gltf.scene);
+                return;
+              }
+              if (currentObj) {
+                scene.remove(currentObj);
+                disposeObject(currentObj);
+              }
+              currentObj = gltf.scene;
+              const box = new THREE.Box3().setFromObject(currentObj);
+              const center = box.getCenter(new THREE.Vector3());
+              currentObj.position.sub(center);
+              currentObj.position.y += (box.max.y - box.min.y) * 0.5;
+              scene.add(currentObj);
+              let verts = 0, tris = 0;
+              currentObj.traverse((n) => {
+                if (n.isMesh) {
+                  verts += n.geometry.attributes.position.count;
+                  tris += n.geometry.index ? n.geometry.index.count / 3 : 0;
+                }
+              });
+              stats.innerHTML =
+                `Format: <strong>glTF 2.0 (.glb)</strong><br>` +
+                `Mesh: <strong>${verts.toLocaleString()}</strong> verts · <strong>${tris.toLocaleString()}</strong> tris<br>` +
+                `Size: <strong>${(buf.byteLength / 1024).toFixed(1)} KB</strong> · Built in <strong>${ms} ms</strong>`;
+            },
+            (err) => {
+              if (gen !== refreshGen) return;
+              stats.innerHTML = `Error: <strong>GLB parse failed (${String(err)})</strong>`;
             }
-          });
+          );
+        } else {
+          vp.style.display = "none";
+          imgView.style.display = "block";
+          hud.textContent = "Zero-GPU 2x2 studio raymarcher (Iso / Front / Side / Top)";
+          const resp = await fetch(`/api/sheet.png?${q}`);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          if (gen !== refreshGen) return;
+          const ms = Math.round(performance.now() - t0);
+          if (lastSheetUrl) URL.revokeObjectURL(lastSheetUrl);
+          lastSheetUrl = URL.createObjectURL(blob);
+          imgView.src = lastSheetUrl;
           stats.innerHTML =
-            `Format: <strong>glTF 2.0 (.glb)</strong><br>` +
-            `Mesh: <strong>${verts.toLocaleString()}</strong> verts · <strong>${tris.toLocaleString()}</strong> tris<br>` +
-            `Size: <strong>${(buf.byteLength / 1024).toFixed(1)} KB</strong> · Built in <strong>${ms} ms</strong>`;
-        });
-      } else {
-        vp.style.display = "none";
-        imgView.style.display = "block";
-        hud.textContent = "Zero-GPU 2x2 studio raymarcher (Iso / Front / Side / Top)";
-        const resp = await fetch(`/api/sheet.png?${q}`);
-        const blob = await resp.blob();
-        const ms = Math.round(performance.now() - t0);
-        imgView.src = URL.createObjectURL(blob);
-        stats.innerHTML =
-          `Format: <strong>Pure-Rift PNG (2x2 sheet)</strong><br>` +
-          `Size: <strong>${(blob.size / 1024).toFixed(1)} KB</strong> · Rendered in <strong>${ms} ms</strong>`;
+            `Format: <strong>Pure-Rift PNG (2x2 sheet)</strong><br>` +
+            `Size: <strong>${(blob.size / 1024).toFixed(1)} KB</strong> · Rendered in <strong>${ms} ms</strong>`;
+        }
+      } catch (err) {
+        if (gen !== refreshGen) return;
+        stats.innerHTML = `Error: <strong>${String(err)}</strong>`;
       }
     }
 
@@ -312,11 +359,7 @@
       };
     });
 
-    window.addEventListener("resize", () => {
-      camera.aspect = vp.clientWidth / vp.clientHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(vp.clientWidth, vp.clientHeight);
-    });
+    window.addEventListener("resize", resizeViewport);
 
     (function animate() {
       requestAnimationFrame(animate);

@@ -248,37 +248,38 @@ requires img.height > 0
   out = bytes_concat(out, make_chunk("IHDR", ihdr))
 
   const row_bytes = img.width * 3
-  const scanline_len = row_bytes + 1
-  const max_block_rows = int_max(1, 65000 / scanline_len)
-  const z_hdr: List<U8> = [120, 1]
-  var zlib = bytes_of_list(z_hdr)
+  var raw = bytes_empty()
   var s1 = 1
   var s2 = 0
-  var row = 0
-  while row < img.height {
-    const end_row = int_min(img.height, row + max_block_rows)
-    const block_len = (end_row - row) * scanline_len
+  var r = 0
+  while r < img.height {
+    raw = bytes_push(raw, u8_wrap(0))
+    s2 = (s2 + s1) % 65521
+    const base = r * row_bytes
+    const slice = bytes_slice(img.rgb, base, base + row_bytes)
+    raw = bytes_concat(raw, slice)
+    var k = 0
+    while k < row_bytes {
+      s1 = (s1 + int_of_u8(slice[k])) % 65521
+      s2 = (s2 + s1) % 65521
+      k = k + 1
+    }
+    r = r + 1
+  }
+
+  const z_hdr: List<U8> = [120, 1]
+  var zlib = bytes_of_list(z_hdr)
+  const total_raw = bytes_length(raw)
+  var off = 0
+  while off < total_raw {
+    const block_len = int_min(65535, total_raw - off)
+    const is_final = (off + block_len) >= total_raw
     const nlen = 65535 - block_len
-    zlib = bytes_push(zlib, if end_row == img.height { u8_wrap(1) } else { u8_wrap(0) })
+    zlib = bytes_push(zlib, if is_final { u8_wrap(1) } else { u8_wrap(0) })
     zlib = bytes_push_u16_le(zlib, block_len)
     zlib = bytes_push_u16_le(zlib, nlen)
-
-    var r = row
-    while r < end_row {
-      zlib = bytes_push(zlib, u8_wrap(0))
-      s2 = (s2 + s1) % 65521
-      const base = r * row_bytes
-      const slice = bytes_slice(img.rgb, base, base + row_bytes)
-      zlib = bytes_concat(zlib, slice)
-      var k = 0
-      while k < row_bytes {
-        s1 = (s1 + int_of_u8(slice[k])) % 65521
-        s2 = (s2 + s1) % 65521
-        k = k + 1
-      }
-      r = r + 1
-    }
-    row = end_row
+    zlib = bytes_concat(zlib, bytes_slice(raw, off, off + block_len))
+    off = off + block_len
   }
 
   zlib = bytes_push_u32_be(zlib, u32_wrap((s2 << 16) | s1))
@@ -322,8 +323,12 @@ function decode_stored_png(data: Bytes) -> Result<RgbImage, Text> {
       height = int_of_u32(bytes_u32_be(data, pay_start + 4))
       const depth = int_of_u8(data[pay_start + 8])
       const ctype = int_of_u8(data[pay_start + 9])
+      const interlace = int_of_u8(data[pay_start + 12])
       if depth != 8 || ctype != 2 {
         return Err("only 8-bit RGB PNG is supported")
+      }
+      if interlace != 0 {
+        return Err("interlaced PNG is not supported")
       }
     } else if kind == "IDAT" {
       zlib = bytes_concat(zlib, bytes_slice(data, pay_start, pay_end))
@@ -365,16 +370,35 @@ function decode_stored_png(data: Bytes) -> Result<RgbImage, Text> {
     }
   }
 
+  // Validate zlib Adler-32 trailer over the inflated scanlines (RFC 1950)
+  const expected_adler = int_of_u32(bytes_u32_be(zlib, zn - 4))
+  var a1 = 1
+  var a2 = 0
+  const raw_len = bytes_length(raw)
+  var ai = 0
+  while ai < raw_len {
+    a1 = (a1 + int_of_u8(raw[ai])) % 65521
+    a2 = (a2 + a1) % 65521
+    ai = ai + 1
+  }
+  const actual_adler = (a2 << 16) | a1
+  if actual_adler != expected_adler {
+    return Err("invalid zlib Adler-32 checksum")
+  }
+
   // Strip 1-byte filter prefix from each scanline (supports filter type 0 = None)
   const row_bytes = width * 3
   const scanline = row_bytes + 1
-  if bytes_length(raw) < height * scanline {
+  if height > raw_len / scanline {
     return Err("insufficient scanline bytes")
   }
   var rgb = bytes_empty()
   var r = 0
   while r < height {
     const start = r * scanline
+    if int_of_u8(raw[start]) != 0 {
+      return Err("unsupported PNG scanline filter")
+    }
     rgb = bytes_concat(rgb, bytes_slice(raw, start + 1, start + scanline))
     r = r + 1
   }
