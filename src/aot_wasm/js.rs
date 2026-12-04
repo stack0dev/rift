@@ -485,7 +485,7 @@ pub fn emit_js_and_dts(
     : (await WebAssembly.instantiate(loaded, imports)).instance;
   const raw = inst.exports;
   memory = raw.memory;
-  const {{ __rift_alloc, __rift_box_i64, __rift_alloc_text, __rift_alloc_bytes, __rift_alloc_list, __rift_map_empty, __rift_map_set }} = raw;
+  const {{ __rift_alloc, __rift_drop, __rift_box_i64, __rift_alloc_text, __rift_alloc_bytes, __rift_alloc_list, __rift_map_empty, __rift_map_set }} = raw;
 
   const _f64Buf = new ArrayBuffer(8);
   const _f64View = new DataView(_f64Buf);
@@ -903,11 +903,20 @@ pub fn emit_js_and_dts(
             arg_vars.push(format!("_a{i}"));
         }
         let call = format!("raw[{:?}]({})", ef.export_name, arg_vars.join(", "));
-        if *unwrap_nominal(ws, &ef.sig.ret) == Ty::Unit {
+        let unwrapped_ret = unwrap_nominal(ws, &ef.sig.ret);
+        if *unwrapped_ret == Ty::Unit {
             let _ = writeln!(js, "      {call};");
+        } else if !matches!(unwrapped_ret, Ty::Int(_) | Ty::F64 | Ty::Bool | Ty::Unit) {
+            let _ = writeln!(js, "      const $res = {call};");
+            let ret_conv = wasm_to_js(ws, &ef.sig.ret, "$res", false);
+            let _ = writeln!(js, "      try {{");
+            let _ = writeln!(js, "        return {ret_conv};");
+            let _ = writeln!(js, "      }} finally {{");
+            let _ = writeln!(js, "        __rift_drop($res);");
+            let _ = writeln!(js, "      }}");
         } else {
-            let _ = writeln!(js, "      const _res = {call};");
-            let ret_conv = wasm_to_js(ws, &ef.sig.ret, "_res", false);
+            let _ = writeln!(js, "      const $res = {call};");
+            let ret_conv = wasm_to_js(ws, &ef.sig.ret, "$res", false);
             let _ = writeln!(js, "      return {ret_conv};");
         }
         let _ = writeln!(js, "    }},");

@@ -14,6 +14,7 @@ use super::encode::*;
 
 pub struct JsonDeps {
     pub alloc: u32,
+    pub drop: u32,
     pub memcpy: u32,
     pub box_i64: u32,
     pub list_alloc: u32,
@@ -98,7 +99,13 @@ pub fn emit_json_helpers(
     let text_of_f64 = e.add(
         vec![TY_F64],
         vec![TY_I32],
-        build_text_of_f64(deps.alloc, deps.memcpy, deps.bytes_alloc, write_f64),
+        build_text_of_f64(
+            deps.alloc,
+            deps.drop,
+            deps.memcpy,
+            deps.bytes_alloc,
+            write_f64,
+        ),
     );
 
     let json_write_idx = e.add_self(vec![TY_I32, TY_I32], vec![], |idx| {
@@ -108,14 +115,26 @@ pub fn emit_json_helpers(
     let json_text = e.add(
         vec![TY_I32],
         vec![TY_I32],
-        build_json_text(deps.alloc, deps.memcpy, deps.bytes_alloc, json_write_idx),
+        build_json_text(
+            deps.alloc,
+            deps.drop,
+            deps.memcpy,
+            deps.bytes_alloc,
+            json_write_idx,
+        ),
     );
 
     let skip_ws = e.add(vec![TY_I32, TY_I32], vec![], build_json_skip_ws());
     let parse_str = e.add(
         vec![TY_I32, TY_I32],
         vec![TY_I32],
-        build_json_parse_str(deps.alloc, deps.memcpy, deps.bytes_alloc, push_byte),
+        build_json_parse_str(
+            deps.alloc,
+            deps.drop,
+            deps.memcpy,
+            deps.bytes_alloc,
+            push_byte,
+        ),
     );
     let parse_num = e.add(
         vec![TY_I32, TY_I32],
@@ -524,7 +543,13 @@ fn build_buf_write_f64(push_byte: u32, push_mem: u32, write_i64: u32) -> Vec<u8>
     c.finish_body(&[(5, TY_I32), (4, TY_I64), (2, TY_F64)])
 }
 
-fn build_text_of_f64(alloc: u32, memcpy: u32, bytes_alloc: u32, write_f64: u32) -> Vec<u8> {
+fn build_text_of_f64(
+    alloc: u32,
+    drop: u32,
+    memcpy: u32,
+    bytes_alloc: u32,
+    write_f64: u32,
+) -> Vec<u8> {
     // param 0: x (f64) -> i32 (Text)
     // locals: 1: buf, 2: len, 3: out
     let mut c = Code::new();
@@ -556,6 +581,8 @@ fn build_text_of_f64(alloc: u32, memcpy: u32, bytes_alloc: u32, write_f64: u32) 
     c.load(OP_I32_LOAD, 2, 20);
     c.local_get(2);
     c.call(memcpy);
+    c.local_get(1);
+    c.call(drop);
     c.local_get(3);
     c.finish_body(&[(3, TY_I32)])
 }
@@ -970,7 +997,13 @@ fn build_json_write(
     c.finish_body(&[(7, TY_I32)])
 }
 
-fn build_json_text(alloc: u32, memcpy: u32, bytes_alloc: u32, json_write: u32) -> Vec<u8> {
+fn build_json_text(
+    alloc: u32,
+    drop: u32,
+    memcpy: u32,
+    bytes_alloc: u32,
+    json_write: u32,
+) -> Vec<u8> {
     // param 0: json_variant -> i32 (Text)
     // locals: 1: buf, 2: len, 3: out
     let mut c = Code::new();
@@ -1002,6 +1035,8 @@ fn build_json_text(alloc: u32, memcpy: u32, bytes_alloc: u32, json_write: u32) -
     c.load(OP_I32_LOAD, 2, 20);
     c.local_get(2);
     c.call(memcpy);
+    c.local_get(1);
+    c.call(drop);
     c.local_get(3);
     c.finish_body(&[(3, TY_I32)])
 }
@@ -1057,7 +1092,13 @@ fn build_json_skip_ws() -> Vec<u8> {
     c.finish_body(&[(2, TY_I32)])
 }
 
-fn build_json_parse_str(alloc: u32, memcpy: u32, bytes_alloc: u32, push_byte: u32) -> Vec<u8> {
+fn build_json_parse_str(
+    alloc: u32,
+    drop: u32,
+    memcpy: u32,
+    bytes_alloc: u32,
+    push_byte: u32,
+) -> Vec<u8> {
     // params: 0: base, 1: len -> i32 (TAG_TEXT ptr or 0 on error)
     // locals: 2: p, 3: start, 4: ch, 5: slen, 6: out, 7: buf, 8: cp, 9: k, 10: d
     let mut c = Code::new();
@@ -1493,6 +1534,8 @@ fn build_json_parse_str(alloc: u32, memcpy: u32, bytes_alloc: u32, push_byte: u3
     c.load(OP_I32_LOAD, 2, 20);
     c.local_get(5);
     c.call(memcpy);
+    c.local_get(7);
+    c.call(drop);
     c.local_get(6);
     c.finish_body(&[(9, TY_I32)])
 }

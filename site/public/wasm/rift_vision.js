@@ -34,7 +34,7 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
     : (await WebAssembly.instantiate(loaded, imports)).instance;
   const raw = inst.exports;
   memory = raw.memory;
-  const { __rift_alloc, __rift_box_i64, __rift_alloc_text, __rift_alloc_bytes, __rift_alloc_list, __rift_map_empty, __rift_map_set } = raw;
+  const { __rift_alloc, __rift_drop, __rift_box_i64, __rift_alloc_text, __rift_alloc_bytes, __rift_alloc_list, __rift_map_empty, __rift_map_set } = raw;
 
   const _f64Buf = new ArrayBuffer(8);
   const _f64View = new DataView(_f64Buf);
@@ -436,20 +436,28 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       const _a0 = BigInt(w);
       const _a1 = BigInt(h);
       const _a2 = Number(angle_deg);
-      const _res = raw["make_synthetic_scene"](_a0, _a1, _a2);
-      return readRec_306(_res);
+      const $res = raw["make_synthetic_scene"](_a0, _a1, _a2);
+      try {
+        return readRec_306($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "hough_lines"(edges, min_votes, max_lines) {
       const _a0 = writeRec_306(edges);
       const _a1 = BigInt(min_votes);
       const _a2 = BigInt(max_lines);
-      const _res = raw["hough_lines"](_a0, _a1, _a2);
-      return readList(_res, 6, false, (_ep) => readRec_292(_ep));
+      const $res = raw["hough_lines"](_a0, _a1, _a2);
+      try {
+        return readList($res, 6, false, (_ep) => readRec_292(_ep));
+      } finally {
+        __rift_drop($res);
+      }
     },
     "dominant_manhattan_angle"(img) {
       const _a0 = writeRec_306(img);
-      const _res = raw["dominant_manhattan_angle"](_a0);
-      return _res;
+      const $res = raw["dominant_manhattan_angle"](_a0);
+      return $res;
     },
     "draw_hough_line"(img, line, r, g, b) {
       const $b0 = $snapRec_307(img);
@@ -458,69 +466,105 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       const _a2 = BigInt(r);
       const _a3 = BigInt(g);
       const _a4 = BigInt(b);
-      const _res = raw["draw_hough_line"](_a0, _a1, _a2, _a3, _a4);
-      return readRec_307(_res);
+      const $res = raw["draw_hough_line"](_a0, _a1, _a2, _a3, _a4);
+      try {
+        return readRec_307($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "connected_components"(mask, min_area) {
       const _a0 = writeRec_306(mask);
       const _a1 = BigInt(min_area);
-      const _res = raw["connected_components"](_a0, _a1);
-      return readList(_res, 6, false, (_ep) => readRec_293(_ep));
+      const $res = raw["connected_components"](_a0, _a1);
+      try {
+        return readList($res, 6, false, (_ep) => readRec_293(_ep));
+      } finally {
+        __rift_drop($res);
+      }
     },
     "gaussian_blur_3x3"(img) {
       const _a0 = writeRec_306(img);
-      const _res = raw["gaussian_blur_3x3"](_a0);
-      return readRec_306(_res);
+      const $res = raw["gaussian_blur_3x3"](_a0);
+      try {
+        return readRec_306($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "sobel_gradients"(img) {
       const _a0 = writeRec_306(img);
-      const _res = raw["sobel_gradients"](_a0);
-      return readRec_298(_res);
+      const $res = raw["sobel_gradients"](_a0);
+      try {
+        return readRec_298($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "canny_edges"(img, low_thresh, high_thresh) {
       const _a0 = writeRec_306(img);
       const _a1 = Number(low_thresh);
       const _a2 = Number(high_thresh);
-      const _res = raw["canny_edges"](_a0, _a1, _a2);
-      return readRec_306(_res);
+      const $res = raw["canny_edges"](_a0, _a1, _a2);
+      try {
+        return readRec_306($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "otsu_threshold"(img) {
       const _a0 = writeRec_306(img);
-      const _res = raw["otsu_threshold"](_a0);
-      return _res;
+      const $res = raw["otsu_threshold"](_a0);
+      return $res;
     },
     "threshold_binary"(img, thresh) {
       const _a0 = writeRec_306(img);
       const _a1 = Number(thresh);
-      const _res = raw["threshold_binary"](_a0, _a1);
-      return readRec_306(_res);
+      const $res = raw["threshold_binary"](_a0, _a1);
+      try {
+        return readRec_306($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "dilate_3x3"(img) {
       const _a0 = writeRec_306(img);
-      const _res = raw["dilate_3x3"](_a0);
-      return readRec_306(_res);
+      const $res = raw["dilate_3x3"](_a0);
+      try {
+        return readRec_306($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "erode_3x3"(img) {
       const _a0 = writeRec_306(img);
-      const _res = raw["erode_3x3"](_a0);
-      return readRec_306(_res);
+      const $res = raw["erode_3x3"](_a0);
+      try {
+        return readRec_306($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "clamp01"(v) {
       const _a0 = Number(v);
-      const _res = raw["clamp01"](_a0);
-      return _res;
+      const $res = raw["clamp01"](_a0);
+      return $res;
     },
     "gray_get"(img, x, y) {
       const _a0 = writeRec_306(img);
       const _a1 = BigInt(x);
       const _a2 = BigInt(y);
-      const _res = raw["gray_get"](_a0, _a1, _a2);
-      return _res;
+      const $res = raw["gray_get"](_a0, _a1, _a2);
+      return $res;
     },
     "gray_to_rgb"(img) {
       const _a0 = writeRec_306(img);
-      const _res = raw["gray_to_rgb"](_a0);
-      return readRec_307(_res);
+      const $res = raw["gray_to_rgb"](_a0);
+      try {
+        return readRec_307($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "rgb_set_pixel"(img, x, y, r, g, b) {
       const $b0 = $snapRec_307(img);
@@ -530,8 +574,12 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       const _a3 = BigInt(r);
       const _a4 = BigInt(g);
       const _a5 = BigInt(b);
-      const _res = raw["rgb_set_pixel"](_a0, _a1, _a2, _a3, _a4, _a5);
-      return readRec_307(_res);
+      const $res = raw["rgb_set_pixel"](_a0, _a1, _a2, _a3, _a4, _a5);
+      try {
+        return readRec_307($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "draw_rect"(img, x0, y0, x1, y1, r, g, b) {
       const $b0 = $snapRec_307(img);
@@ -543,8 +591,12 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       const _a5 = BigInt(r);
       const _a6 = BigInt(g);
       const _a7 = BigInt(b);
-      const _res = raw["draw_rect"](_a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
-      return readRec_307(_res);
+      const $res = raw["draw_rect"](_a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
+      try {
+        return readRec_307($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "draw_line"(img, x0, y0, x1, y1, r, g, b) {
       const $b0 = $snapRec_307(img);
@@ -556,8 +608,12 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       const _a5 = BigInt(r);
       const _a6 = BigInt(g);
       const _a7 = BigInt(b);
-      const _res = raw["draw_line"](_a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
-      return readRec_307(_res);
+      const $res = raw["draw_line"](_a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
+      try {
+        return readRec_307($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "analyze_scene"(width, height, angle_deg, low_thresh, high_thresh, min_votes, view_mode) {
       const _a0 = BigInt(width);
@@ -567,12 +623,16 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       const _a4 = Number(high_thresh);
       const _a5 = BigInt(min_votes);
       const _a6 = BigInt(view_mode);
-      const _res = raw["analyze_scene"](_a0, _a1, _a2, _a3, _a4, _a5, _a6);
-      return readRec_324(_res);
+      const $res = raw["analyze_scene"](_a0, _a1, _a2, _a3, _a4, _a5, _a6);
+      try {
+        return readRec_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "wasm_entry"() {
-      const _res = raw["wasm_entry"]();
-      return _res;
+      const $res = raw["wasm_entry"]();
+      return $res;
     },
   };
 }

@@ -2466,3 +2466,193 @@ console.log("SNAPSHOT_OK");
         );
     }
 }
+
+#[test]
+fn wasm_rc_freelist_reclaims_memory_in_constant_space() {
+    let dir = common::TestDir::new("wasm-rc-freelist");
+    let src = dir.join("mem.rift");
+    std::fs::write(
+        &src,
+        r#"module mem
+
+type Boxed = record {
+  label: Text
+  nums: List<I64>
+  meta: Map<Text, I64>
+}
+
+type Msg = union {
+  Empty
+  Payload(Text, Bytes)
+}
+
+function worker(x: I64, tag: Text) -> I64 {
+  return x + text_length(tag)
+}
+
+function churn_once(n: I64, seed: Text) -> I64 {
+  // Exercise Text, flat List, LK_VAL List, Record COW, Map COW/update/remove,
+  // Bytes growth/set, Variant, Closure, JSON roundtrip, and spawn/wait.
+  var xs: List<I64> = []
+  var i = 0
+  while i < 64 {
+    xs = list_push<I64>(xs, (i * 17 + n) % 97)
+    i = i + 1
+  }
+  const sorted = list_sort<I64>(xs)
+  var words: List<Text> = []
+  var j = 0
+  while j < 16 {
+    words = list_push<Text>(words, seed + "-" + text_of_int(j))
+    j = j + 1
+  }
+  const rev = list_reverse<Text>(words)
+  var m = map_empty<Text, I64>()
+  m = map_set<Text, I64>(m, "a", n)
+  m = map_set<Text, I64>(m, "b", n + 1)
+  m = map_set<Text, I64>(m, "a", n + 2)
+  const m2 = map_remove<Text, I64>(m, "b")
+  const rec = Boxed { label: rev[0], nums: sorted, meta: m2 }
+  const rec2 = Boxed { ..rec, label: "updated-" + seed }
+
+  var buf = bytes_empty()
+  var k = 0
+  while k < 128 {
+    buf = bytes_push(buf, u8_wrap((k + n) % 256))
+    k = k + 1
+  }
+  buf = bytes_set(buf, 0, u8_wrap(42))
+  const msg = Msg.Payload(rec2.label, buf)
+  const blen = match msg {
+    Msg.Empty => 0
+    Msg.Payload(lbl, b) => text_length(lbl) + bytes_length(b)
+  }
+
+  const add = fn(v: I64) -> I64 { return v + text_length(seed) }
+  const t = spawn worker(n, seed)
+  const wres = wait<I64>(t)
+
+  const jt = json_text(Json.Array([Json.Int(n), Json.Text(seed), Json.Bool(true)]))
+  const jlen = match json_parse(jt) {
+    Ok(v) => text_length(json_text(v))
+    Err(_) => 0
+  }
+
+  return rec2.nums[0] + map_get_or<Text, I64>(rec2.meta, "a", 0) + blen + add(wres) + jlen
+}
+
+function echo_frame(w: I64, h: I64, seed: I64) -> Bytes {
+  var out = bytes_empty()
+  var i = 0
+  const total = w * h * 3
+  while i < total {
+    out = bytes_push(out, u8_wrap((i + seed) % 256))
+    i = i + 1
+  }
+  return out
+}
+"#,
+    )
+    .unwrap();
+
+    let wasm_out = dir.join("mem.wasm");
+    let js_out = dir.join("mem.mjs");
+    let build = common::bounded("rift build --wasm --js mem", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                "--wasm",
+                "--js",
+                src.to_str().unwrap(),
+                "-o",
+                wasm_out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "freelist wasm build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    if common::bounded("node --version", || {
+        Command::new("node").arg("--version").output()
+    })
+    .is_ok_and(|o| o.status.success())
+    {
+        let runner = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const sdk = await (await import(pathToFileURL({:?}).href)).instantiate();
+// Warm up size classes across 20 rounds.
+const expected = sdk.churn_once(7n, "rift");
+for (let i = 0; i < 20; i++) {{
+  if (sdk.churn_once(7n, "rift") !== expected) {{
+    throw new Error("warmup mismatch at " + i);
+  }}
+}}
+const memAfterWarmup = sdk.memory.buffer.byteLength;
+// Run 1,000 full allocating rounds (~200K+ heap allocations total).
+for (let i = 0; i < 1000; i++) {{
+  const got = sdk.churn_once(7n, "rift");
+  if (got !== expected) {{
+    throw new Error("churn mismatch at " + i + ": got " + got + " expected " + expected);
+  }}
+}}
+const memAfterChurn = sdk.memory.buffer.byteLength;
+if (memAfterChurn !== memAfterWarmup) {{
+  throw new Error(
+    "Wasm memory grew during 1,000 allocating rounds: warmup=" +
+      memAfterWarmup +
+      " after=" +
+      memAfterChurn
+  );
+}}
+// Also verify persistent multi-frame Bytes exports reclaim across 30 frames.
+const f0 = sdk.echo_frame(64n, 64n, 1n);
+if (f0.length !== 64 * 64 * 3 || f0[0] !== 1) {{
+  throw new Error("unexpected initial frame");
+}}
+const memAfterFrameWarmup = sdk.memory.buffer.byteLength;
+for (let f = 0; f < 30; f++) {{
+  const frame = sdk.echo_frame(64n, 64n, BigInt(f));
+  if (frame.length !== 64 * 64 * 3 || frame[0] !== f % 256) {{
+    throw new Error("frame corrupted at " + f);
+  }}
+}}
+const memAfterFrames = sdk.memory.buffer.byteLength;
+if (memAfterFrames !== memAfterFrameWarmup) {{
+  throw new Error(
+    "Wasm memory grew across 30 frames: warmup=" +
+      memAfterFrameWarmup +
+      " after=" +
+      memAfterFrames
+  );
+}}
+if (memAfterFrames > 1024 * 1024) {{
+  throw new Error("Wasm heap exceeded initial 1 MiB page budget: " + memAfterFrames);
+}}
+console.log("FREELIST_OK:" + memAfterFrames);
+"#,
+            js_out.to_str().unwrap()
+        );
+        let run_node = common::bounded("node wasm rc freelist", || {
+            Command::new("node")
+                .args(["--input-type=module", "-e", &runner])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            run_node.status.success(),
+            "node wasm rc freelist failed: {}\nstdout: {}",
+            String::from_utf8_lossy(&run_node.stderr),
+            String::from_utf8_lossy(&run_node.stdout)
+        );
+        let stdout = String::from_utf8_lossy(&run_node.stdout);
+        assert!(
+            stdout.trim().starts_with("FREELIST_OK:"),
+            "unexpected stdout: {stdout}"
+        );
+    }
+}
