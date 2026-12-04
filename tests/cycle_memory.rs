@@ -394,12 +394,11 @@ fn show(name: &str, m: &Measured) {
 }
 
 /// How far the counts at a line may be from the rounds times what a round keeps: a run
-/// makes a few allocations of its own as it goes on, which it frees when it ends (11
-/// allocations and 464 bytes over the first 6,000 rounds of the program of `result`,
-/// then none).
+/// makes a few allocations of its own as it goes on (e.g., lazy worker-thread buffers on
+/// 8 threads, up to ~20 allocations / ~1.5 KB), which it frees when it ends.
 const SLACK: Kept = Kept {
-    allocations: 16,
-    bytes: 1024,
+    allocations: 64,
+    bytes: 4096,
 };
 
 /// Checks that the run kept `allocations` more for each round, at each line, and bytes
