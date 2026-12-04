@@ -75,6 +75,75 @@ fn collect_named(
     }
 }
 
+fn contains_bytes_rec(ws: &Workspace, ty: &Ty, seen: &mut BTreeSet<SymbolId>) -> bool {
+    let ty = unwrap_nominal(ws, ty);
+    match ty {
+        Ty::Bytes => true,
+        Ty::Option(inner) | Ty::List(inner) => contains_bytes_rec(ws, inner, seen),
+        Ty::Result(ok, err) => {
+            contains_bytes_rec(ws, ok, seen) || contains_bytes_rec(ws, err, seen)
+        }
+        Ty::Map(k, v) => contains_bytes_rec(ws, k, seen) || contains_bytes_rec(ws, v, seen),
+        Ty::Named(id, args) if args.is_empty() && seen.insert(*id) => {
+            match &ws.ifaces[*id as usize] {
+                Some(Iface::Record { params, fields, .. }) if params.is_empty() => fields
+                    .iter()
+                    .any(|(_, fty)| contains_bytes_rec(ws, fty, seen)),
+                Some(Iface::Union { params, variants }) if params.is_empty() => {
+                    variants.iter().any(|(_, payload)| {
+                        payload.iter().any(|fty| contains_bytes_rec(ws, fty, seen))
+                    })
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn contains_bytes(ws: &Workspace, ty: &Ty) -> bool {
+    let mut seen = BTreeSet::new();
+    contains_bytes_rec(ws, ty, &mut seen)
+}
+
+fn js_snapshot(ws: &Workspace, ty: &Ty, expr: &str) -> String {
+    let ty = unwrap_nominal(ws, ty);
+    if !contains_bytes(ws, ty) {
+        return expr.to_string();
+    }
+    match ty {
+        Ty::Bytes => format!("$snapshotBytes({expr})"),
+        Ty::List(inner) => {
+            let inner_s = js_snapshot(ws, inner, "_el");
+            format!("$snapList({expr}, (_el) => {inner_s})")
+        }
+        Ty::Option(inner) => {
+            let inner_s = js_snapshot(ws, inner, "_ov");
+            format!("$snapOption({expr}, (_ov) => {inner_s})")
+        }
+        Ty::Result(ok, err) => {
+            let ok_s = js_snapshot(ws, ok, "_rv");
+            let err_s = js_snapshot(ws, err, "_ev");
+            format!("$snapResult({expr}, (_rv) => {ok_s}, (_ev) => {err_s})")
+        }
+        Ty::Map(k, v) => {
+            let ks = js_snapshot(ws, k, "_mk");
+            let vs = js_snapshot(ws, v, "_mv");
+            format!("$snapMap({expr}, (_mk) => {ks}, (_mv) => {vs})")
+        }
+        Ty::Named(id, args) if args.is_empty() => match &ws.ifaces[*id as usize] {
+            Some(Iface::Record { params, .. }) if params.is_empty() => {
+                format!("$snapRec_{id}({expr})")
+            }
+            Some(Iface::Union { params, .. }) if params.is_empty() => {
+                format!("$snapUnion_{id}({expr})")
+            }
+            _ => expr.to_string(),
+        },
+        _ => expr.to_string(),
+    }
+}
+
 fn ts_type(ws: &Workspace, ty: &Ty) -> String {
     let ty = unwrap_nominal(ws, ty);
     match ty {
@@ -437,8 +506,36 @@ pub fn emit_js_and_dts(
     return _dec.decode(u8().subarray(ptr + 12, ptr + 12 + len));
   }}
 
+  function $snapshotBytes(arr) {{
+    if (arr instanceof Uint8Array) {{
+      return arr.buffer === memory.buffer ? new Uint8Array(arr) : arr;
+    }}
+    return new Uint8Array(arr);
+  }}
+
+  function $snapList(arr, snapElem) {{
+    return Array.from(arr, snapElem);
+  }}
+
+  function $snapOption(val, snapInner) {{
+    return val === null || val === undefined ? val : snapInner(val);
+  }}
+
+  function $snapResult(val, snapOk, snapErr) {{
+    return val && val.ok
+      ? {{ ok: true, value: snapOk(val.value) }}
+      : {{ ok: false, error: snapErr(val.error) }};
+  }}
+
+  function $snapMap(val, snapKey, snapVal) {{
+    const entries = val instanceof Map ? val.entries() : Object.entries(val);
+    const out = new Map();
+    for (const [k, v] of entries) out.set(snapKey(k), snapVal(v));
+    return out;
+  }}
+
   function writeBytes(arr) {{
-    const bytes = arr instanceof Uint8Array ? arr : new Uint8Array(arr);
+    const bytes = $snapshotBytes(arr);
     const ptr = __rift_alloc_bytes(bytes.length);
     const dataPtr = dv().getInt32(ptr + 20, true);
     if (bytes.length > 0) u8().set(bytes, dataPtr);
@@ -633,6 +730,17 @@ pub fn emit_js_and_dts(
         }
         let _ = writeln!(js, "    }};");
         let _ = writeln!(js, "  }}");
+        if fields.iter().any(|(_, fty)| contains_bytes(ws, fty)) {
+            let _ = writeln!(js, "  function $snapRec_{rid}(obj) {{");
+            let _ = writeln!(js, "    return {{");
+            for (fname, fty) in fields {
+                let access = format!("obj[{fname:?}]");
+                let snap = js_snapshot(ws, fty, &access);
+                let _ = writeln!(js, "      [{fname:?}]: {snap},");
+            }
+            let _ = writeln!(js, "    }};");
+            let _ = writeln!(js, "  }}");
+        }
     }
 
     // Emit tagged union marshalers for all monomorphic unions in exported signatures.
@@ -711,6 +819,39 @@ pub fn emit_js_and_dts(
         );
         let _ = writeln!(js, "    }}");
         let _ = writeln!(js, "  }}");
+        if variants
+            .iter()
+            .any(|(_, payload)| payload.iter().any(|fty| contains_bytes(ws, fty)))
+        {
+            let _ = writeln!(js, "  function $snapUnion_{uid}(obj) {{");
+            let _ = writeln!(js, "    switch (obj && obj.tag) {{");
+            for (vname, payload) in variants {
+                if !payload.iter().any(|fty| contains_bytes(ws, fty)) {
+                    continue;
+                }
+                if payload.len() == 1 {
+                    let snap = js_snapshot(ws, &payload[0], "obj.value");
+                    let _ = writeln!(
+                        js,
+                        "      case {vname:?}: return {{ tag: {vname:?}, value: {snap} }};"
+                    );
+                } else {
+                    let items: Vec<String> = payload
+                        .iter()
+                        .enumerate()
+                        .map(|(i, fty)| js_snapshot(ws, fty, &format!("obj.values[{i}]")))
+                        .collect();
+                    let _ = writeln!(
+                        js,
+                        "      case {vname:?}: return {{ tag: {vname:?}, values: [{}] }};",
+                        items.join(", ")
+                    );
+                }
+            }
+            let _ = writeln!(js, "      default: return obj;");
+            let _ = writeln!(js, "    }}");
+            let _ = writeln!(js, "  }}");
+        }
     }
 
     // Exported API object
@@ -721,24 +862,43 @@ pub fn emit_js_and_dts(
         let _ = writeln!(js, "    _start() {{ raw._start(); }},");
     }
     for ef in exports {
-        let pnames: Vec<String> = ef
-            .sig
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, (n, _))| {
-                let id = js_ident(n);
-                if id == "raw" || id == "memory" {
-                    format!("{id}_{i}")
-                } else {
-                    id
+        let raw_ids: Vec<String> = ef.sig.params.iter().map(|(n, _)| js_ident(n)).collect();
+        let mut reserved: BTreeSet<String> = raw_ids.iter().cloned().collect();
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        let mut pnames: Vec<String> = Vec::with_capacity(raw_ids.len());
+        for (i, id) in raw_ids.into_iter().enumerate() {
+            let name = if id == "raw" || id == "memory" || id.starts_with('$') || used.contains(&id)
+            {
+                let mut cand = format!("_{id}_{i}");
+                while reserved.contains(&cand) || used.contains(&cand) {
+                    cand.insert(0, '_');
                 }
-            })
-            .collect();
+                cand
+            } else {
+                id
+            };
+            reserved.insert(name.clone());
+            used.insert(name.clone());
+            pnames.push(name);
+        }
         let _ = writeln!(js, "    {:?}({}) {{", ef.export_name, pnames.join(", "));
-        let mut arg_vars = Vec::with_capacity(ef.sig.params.len());
+        let mut snap_params = Vec::with_capacity(ef.sig.params.len());
         for (i, ((_, ty), pname)) in ef.sig.params.iter().zip(&pnames).enumerate() {
-            let conv = js_to_wasm(ws, ty, pname, false);
+            if contains_bytes(ws, ty) {
+                let mut tmp = format!("$b{i}");
+                while pnames.contains(&tmp) {
+                    tmp.insert(0, '$');
+                }
+                let snap_expr = js_snapshot(ws, ty, pname);
+                let _ = writeln!(js, "      const {tmp} = {snap_expr};");
+                snap_params.push(tmp);
+            } else {
+                snap_params.push(pname.clone());
+            }
+        }
+        let mut arg_vars = Vec::with_capacity(ef.sig.params.len());
+        for (i, ((_, ty), expr)) in ef.sig.params.iter().zip(&snap_params).enumerate() {
+            let conv = js_to_wasm(ws, ty, expr, false);
             let _ = writeln!(js, "      const _a{i} = {conv};");
             arg_vars.push(format!("_a{i}"));
         }

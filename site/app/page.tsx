@@ -3,6 +3,7 @@ import { FeatureShowcase } from "@/components/feature-showcase";
 import { InstallBar } from "@/components/install-bar";
 import { RiftCode } from "@/components/rift-code";
 import { Cmd, Terminal, Tone } from "@/components/terminal";
+import { WasmPlayground } from "@/components/wasm-playground";
 import type { Metadata } from "@pylonsync/react";
 
 const SITE = "https://rift.stack0.app";
@@ -163,6 +164,7 @@ export default function Home() {
         <nav className="text-muted flex gap-5 text-sm sm:gap-6">
           {/* Section links stay off small screens; the page scrolls to them. */}
           <a className="hover:text-fg hidden no-underline sm:inline" href="#features">Features</a>
+          <a className="hover:text-fg hidden no-underline sm:inline" href="#playground">Live WASM</a>
           <a className="hover:text-fg hidden no-underline sm:inline" href="#speed">Speed</a>
           <a className="hover:text-fg hidden no-underline sm:inline" href="#targets">Targets</a>
           <a className="hover:text-fg hidden no-underline sm:inline" href="#ecosystem">Ecosystem</a>
@@ -209,6 +211,15 @@ export default function Home() {
 
         <Section id="features" title="Inside the language">
           <FeatureShowcase />
+        </Section>
+
+        <Section id="playground" title="Try Rift live in WebAssembly">
+          <P tone="muted">
+            Both demos below are pure Rift packages compiled directly to standalone WebAssembly 1.0 by{" "}
+            <code>rift build --wasm --js</code> and executed locally in your browser with no server or external
+            JavaScript libraries.
+          </P>
+          <WasmPlayground />
         </Section>
 
         <Section id="speed" title="Check speed and run speed">

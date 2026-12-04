@@ -1,0 +1,91 @@
+module wasm_demo
+
+import demo
+import features
+import filters
+import image
+
+/// Output of the pure-Rift WebAssembly computer vision pipeline.
+type VisionOutput = record {
+  width: I64
+  height: I64
+  rgb: Bytes
+  est_angle: F64
+  otsu: F64
+  line_count: I64
+  blob_count: I64
+}
+
+/// Runs the full pure-Rift vision pipeline (Gaussian -> Sobel -> Canny -> Manhattan orientation ->
+/// Hough lines -> Otsu -> Morphology -> Connected Components) and returns raw RGB pixels + metrics.
+/// `view_mode`: 0 = annotated RGB, 1 = Canny edges, 2 = Otsu binary mask, 3 = input grayscale.
+function analyze_scene(
+  width: I64,
+  height: I64,
+  angle_deg: F64,
+  low_thresh: F64,
+  high_thresh: F64,
+  min_votes: I64,
+  view_mode: I64
+) -> VisionOutput
+example analyze_scene(48, 36, 22.0, 0.08, 0.18, 8, 0).width == 48
+{
+  const w = int_max(32, int_min(360, width))
+  const h = int_max(24, int_min(270, height))
+  const lo = f64_max(0.01, f64_min(0.45, low_thresh))
+  const hi = f64_max(lo + 0.01, f64_min(0.9, high_thresh))
+  const votes = int_max(4, int_min(120, min_votes))
+
+  const scene = demo.make_synthetic_scene(w, h, angle_deg)
+  const edges = filters.canny_edges(scene, lo, hi)
+  const est_angle = features.dominant_manhattan_angle(scene)
+  const lines = features.hough_lines(edges, votes, 8)
+  const thresh = filters.otsu_threshold(scene)
+  const mask = filters.erode_3x3(filters.dilate_3x3(filters.threshold_binary(scene, thresh)))
+  const min_area = int_max(8, (w * h) / 600)
+  const blobs = features.connected_components(mask, min_area)
+
+  var rgb = bytes_empty()
+  if view_mode == 1 {
+    rgb = image.gray_to_rgb(edges).rgb
+  } else if view_mode == 2 {
+    rgb = image.gray_to_rgb(mask).rgb
+  } else if view_mode == 3 {
+    rgb = image.gray_to_rgb(scene).rgb
+  } else {
+    var ann = image.gray_to_rgb(scene)
+    var li = 0
+    const nl = list_length<features.HoughLine>(lines)
+    while li < nl {
+      ann = features.draw_hough_line(ann, lines[li], 34, 211, 238)
+      li = li + 1
+    }
+    var bi = 0
+    const nb = list_length<features.Blob>(blobs)
+    while bi < nb {
+      const b = blobs[bi]
+      ann = image.draw_rect(ann, b.x0, b.y0, b.x1, b.y1, 52, 211, 153)
+      const cx = int_of_f64(f64_round(b.cx))
+      const cy = int_of_f64(f64_round(b.cy))
+      ann = image.draw_rect(ann, cx - 2, cy - 2, cx + 2, cy + 2, 251, 191, 36)
+      bi = bi + 1
+    }
+    rgb = ann.rgb
+  }
+
+  return VisionOutput {
+    width: w
+    height: h
+    rgb: rgb
+    est_angle: est_angle
+    otsu: thresh
+    line_count: list_length<features.HoughLine>(lines)
+    blob_count: list_length<features.Blob>(blobs)
+  }
+}
+
+/// Entry root for `rift build packages/rift-vision --entry wasm_demo.wasm_entry --wasm --js`.
+function wasm_entry() -> I64 {
+  const res = analyze_scene(48, 36, 22.0, 0.08, 0.18, 8, 0)
+  return bytes_length(res.rgb)
+}

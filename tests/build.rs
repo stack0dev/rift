@@ -2319,3 +2319,150 @@ console.log("OK", png.length, ang.toFixed(2), blobs.length, vpng.length);
         );
     }
 }
+
+#[test]
+fn wasm_js_snapshots_same_memory_bytes_before_growth() {
+    let dir = common::TestDir::new("build-wasm-snapshot-bytes");
+    let src = dir.join("snap.rift");
+    std::fs::write(
+        &src,
+        r#"module snap
+
+type BufRec = record {
+  w: I64
+  h: I64
+  data: Bytes
+}
+
+function echo_bytes(b: Bytes) -> Bytes {
+  return b
+}
+
+function sum_rec(r: BufRec) -> I64 {
+  return r.w + r.h + bytes_length(r.data) + int_of_u8(r.data[0])
+}
+
+function collide(_b0: Bytes, raw: I64) -> I64 {
+  return bytes_length(_b0) + raw
+}
+
+function collide_renamed(raw: I64, _raw_0: I64) -> I64 {
+  return raw * 10 + _raw_0
+}
+
+function total_bytes_len(xs: List<Bytes>) -> I64 {
+  var total = 0
+  for b in xs {
+    total = total + bytes_length(b)
+  }
+  return total
+}
+
+function main() -> I64 {
+  const b = bytes_of_text("abc")
+  return bytes_length(echo_bytes(b)) + sum_rec(BufRec { w: 1, h: 2, data: b }) + collide(b, 5) + collide_renamed(3, 4) + total_bytes_len([b])
+}
+"#,
+    )
+    .unwrap();
+    let wasm_out = dir.join("snap.wasm");
+    let js_out = dir.join("snap.mjs");
+    let build = common::bounded("rift build --wasm --js snap", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                "--wasm",
+                "--js",
+                src.to_str().unwrap(),
+                "-o",
+                wasm_out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "snap wasm build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    if common::bounded("node --version", || {
+        Command::new("node").arg("--version").output()
+    })
+    .is_ok_and(|o| o.status.success())
+    {
+        let runner = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const sdk = await (await import(pathToFileURL({:?}).href)).instantiate();
+// Create a view spanning the entire Wasm memory buffer so allocating a copy forces memory.grow.
+const fullView = new Uint8Array(sdk.memory.buffer);
+const origLen = fullView.length;
+fullView[origLen - 1] = 0x5a;
+const echoed = sdk.echo_bytes(fullView);
+if (echoed.length !== origLen || echoed[origLen - 1] !== 0x5a) {{
+  throw new Error("direct same-memory Bytes corrupted across memory.grow: got len=" + echoed.length);
+}}
+// Pass a same-memory view inside a record whose earlier fields allocate (__rift_box_i64).
+const view2 = new Uint8Array(sdk.memory.buffer);
+const origLen2 = view2.length;
+view2[0] = 42;
+const expected = 3n + 4n + BigInt(origLen2) + 42n;
+const got = sdk.sum_rec({{ w: 3n, h: 4n, data: view2 }});
+if (got !== expected) {{
+  throw new Error("record same-memory Bytes corrupted: expected " + expected + ", got " + got);
+}}
+// Also verify Node Buffer over Wasm memory (whose .slice() shares memory) and colliding param names.
+const nodeBuf = Buffer.from(sdk.memory.buffer);
+const origLen3 = nodeBuf.length;
+const gotCollide = sdk.collide(nodeBuf, 7n);
+if (gotCollide !== BigInt(origLen3) + 7n) {{
+  throw new Error("Buffer/collision check failed: got " + gotCollide);
+}}
+if (sdk.collide_renamed(3n, 4n) !== 34n) {{
+  throw new Error("renamed parameter collision check failed");
+}}
+// Verify List<Bytes> snapshots same-memory views before allocating the list or earlier elements.
+const listView1 = new Uint8Array(sdk.memory.buffer);
+const listView2 = new Uint8Array(sdk.memory.buffer);
+const expectedListTotal = BigInt(listView1.length + listView2.length);
+const gotListTotal = sdk.total_bytes_len([listView1, listView2]);
+if (gotListTotal !== expectedListTotal) {{
+  throw new Error("List<Bytes> same-memory snapshot failed: expected " + expectedListTotal + ", got " + gotListTotal);
+}}
+// Verify class instance with non-enumerable declared field and cyclic extra property.
+class BufHolder {{
+  constructor(w, h, data) {{
+    this.w = w;
+    Object.defineProperty(this, "h", {{ value: h, enumerable: false }});
+    this.data = data;
+    this.owner = this;
+  }}
+}}
+const view3 = new Uint8Array(sdk.memory.buffer);
+const origLen4 = view3.length;
+view3[0] = 9;
+const gotClass = sdk.sum_rec(new BufHolder(5n, 6n, view3));
+if (gotClass !== 5n + 6n + BigInt(origLen4) + 9n) {{
+  throw new Error("class/cyclic/non-enumerable record snapshot failed: got " + gotClass);
+}}
+console.log("SNAPSHOT_OK");
+"#,
+            js_out.to_str().unwrap()
+        );
+        let run_node = common::bounded("node wasm snapshot bytes", || {
+            Command::new("node")
+                .args(["--input-type=module", "-e", &runner])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            run_node.status.success(),
+            "node wasm snapshot check failed: {}",
+            String::from_utf8_lossy(&run_node.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_node.stdout).trim(),
+            "SNAPSHOT_OK"
+        );
+    }
+}
