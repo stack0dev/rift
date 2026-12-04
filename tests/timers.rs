@@ -646,15 +646,36 @@ fn the_largest_and_the_smallest_number_of_milliseconds_have_a_defined_result() {
             assert_eq!(rift::poller::timers_set(), 0, "{what}: a timer is left set");
         }
     }
-    // The smallest: the task gives up its thread once and goes on.
-    let ws = workspace(&[("t.rift", &sleeps_for("-9223372036854775807 - 1"))]);
+    // The smallest: the task gives up its thread once and goes on without hanging or overflowing.
+    let smallest_src = program(
+        "function sibling() -> I64
+effects { clock }
+{
+  sleep_ms(-9223372036854775807 - 1)
+  return 1
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const t = spawn sibling()
+  sleep_ms(-9223372036854775807 - 1)
+  const _ = wait<I64>(t)
+  print(\"woke\")
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &smallest_src)]);
     let main = vm::find_entry(&ws, None).unwrap();
     for mode in MODES {
         for tasks in TASKS {
             let what = format!("{mode:?} on {tasks}");
+            let start = Instant::now();
             let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(300_000), tasks);
-            assert!(by_step_limit(&o), "{what}: {:?}", o.result);
-            assert!(o.output.contains("woke\n"), "{what}: {}", o.output);
+            assert!(o.result.is_ok(), "{what}: {:?}", o.result);
+            assert_eq!(o.output, "woke\n", "{what}: {}", o.output);
+            assert!(start.elapsed() < GUARD, "{what}");
+            assert_eq!(rift::poller::timers_set(), 0, "{what}: a timer is left set");
         }
     }
 }

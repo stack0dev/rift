@@ -139,10 +139,11 @@ fn a_parent_swapped_for_a_link_during_a_commit_cannot_send_the_write_outside() {
     while !ready.load(Ordering::Acquire) {
         std::thread::yield_now();
     }
-    for attempt in 0..16 {
+    for attempt in 0..128 {
         if swapped.load(Ordering::Acquire) {
             break;
         }
+        std::thread::yield_now();
         let text = format!("{A2}{}", "\n".repeat(8 * 1024 * 1024 + attempt));
         let op = Op::WriteFile {
             file: "sub/a.rift".into(),
