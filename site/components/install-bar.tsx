@@ -40,7 +40,7 @@ export function InstallBar() {
               aria-selected={active}
               onClick={() => setSelected(m.id)}
               className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                active ? "bg-code text-fg" : "text-faint hover:text-muted"
+                active ? "bg-panel text-fg shadow-[0_0_0_1px_var(--color-rule)]" : "text-faint hover:text-muted"
               }`}
             >
               {m.label}
@@ -48,9 +48,9 @@ export function InstallBar() {
           );
         })}
       </div>
-      <div className="bg-code flex items-center gap-3 rounded-[10px] py-1.5 pr-1.5 pl-4">
+      <div className="panel flex items-center gap-3 rounded-[12px] py-1.5 pr-1.5 pl-4">
         <code className="min-w-0 flex-1 overflow-x-auto py-2 font-mono text-[13.5px] whitespace-nowrap [scrollbar-width:none]">
-          <span className="text-faint select-none">{selected === "windows" ? "> " : "$ "}</span>
+          <span className="text-signal select-none">{selected === "windows" ? "> " : "$ "}</span>
           {current.command}
         </code>
         <CopyButton text={current.command} />
