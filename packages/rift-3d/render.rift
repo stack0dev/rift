@@ -118,6 +118,8 @@ function shade_hit(
   }
 
   const bg = background_color(rd)
+  const fog_scale = 20.0 / f64_max(20.0, max_dist)
+  const eff_t = hit.t * fog_scale
   const view_dir = vec3.v_neg(rd)
   const key_dir = vec3.v_norm(vec3.v3(0.65, 0.85, 0.55))
   const fill_dir = vec3.v_norm(vec3.v3(-0.75, 0.35, 0.45))
@@ -135,7 +137,7 @@ function shade_hit(
     const base_r = hit.mat.color.r * shade * grid
     const base_g = hit.mat.color.g * shade * grid
     const base_b = hit.mat.color.b * shade * grid
-    const dist_fade = vec3.clamp01(f64_exp(-0.018 * hit.t * hit.t))
+    const dist_fade = vec3.clamp01(f64_exp(-0.018 * eff_t * eff_t))
     return vec3.c_lerp(bg, vec3.color(base_r, base_g, base_b), dist_fade)
   }
 
@@ -182,8 +184,6 @@ function shade_hit(
   const out_b = hit.mat.color.b * lb + sb * spec_tint_b + env_c.b * hit.mat.color.b * env_w
 
   // Subtle aerial fog into floor horizon, normalized by max_dist so retreating portrait cameras keep full contrast
-  const fog_scale = 20.0 / f64_max(20.0, max_dist)
-  const eff_t = hit.t * fog_scale
   const fog = vec3.clamp01(f64_exp(-0.004 * eff_t * eff_t))
   const final_c = vec3.c_lerp(bg, vec3.color(out_r, out_g, out_b), fog)
   // Keep floor_y referenced cleanly
