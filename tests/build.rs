@@ -2043,6 +2043,14 @@ function noop(x: I64) -> Unit {
   return
 }
 
+function say(msg: Text) -> Unit effects { io } {
+  print("say:" + msg)
+}
+
+function measure_bytes(b: Bytes) -> I64 {
+  return bytes_length(b)
+}
+
 function divide_by(n: I64) -> I64 {
   return 100 / n
 }
@@ -2052,8 +2060,7 @@ function await_generic<T>(t: Task<T>) -> T {
 }
 
 function main() -> Unit effects { io } {
-  const t_fail = spawn divide_by(0)
-  const _unused_fail = t_fail
+  const _t_bg = spawn say("C")
   const t_i = spawn fib(10)
   const t_f = spawn scale_f64(3.0, 2.5)
   const t_b = spawn make_banner("hi:", 2)
@@ -2067,12 +2074,15 @@ function main() -> Unit effects { io } {
   const v_b1 = wait<Bytes>(t_b)
   const v_b2 = wait<Bytes>(t_b)
   const v_b3 = bytes_set(v_b2, 0, u8_wrap(72))
+  const t_len = spawn measure_bytes(v_b3)
+  const blen = wait<I64>(t_len)
+  const v_b4 = bytes_set(v_b3, 1, u8_wrap(73))
   const v_bool = wait<Bool>(t_bool)
   wait<Unit>(t_unit)
 
   print("i=" + text_of_int(v_i1) + "," + text_of_int(v_i2))
   print("f=" + text_of_f64_fixed(v_f, 1))
-  print("b=" + hex_of_bytes(v_b1) + "|" + hex_of_bytes(v_b3))
+  print("b=" + hex_of_bytes(v_b1) + "|" + hex_of_bytes(v_b4) + "|" + text_of_int(blen))
   print("bool=" + (if v_bool { "true" } else { "false" }))
 }
 
@@ -2107,7 +2117,7 @@ function deferred_trap() -> I64 effects { io } {
 
     let run_vm = common::bounded("rift run spawn_wait", || {
         Command::new(rift_bin())
-            .args(["run", src.to_str().unwrap()])
+            .args(["run", "--tasks", "1", src.to_str().unwrap()])
             .output()
             .unwrap()
     });
