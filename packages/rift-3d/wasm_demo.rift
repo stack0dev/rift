@@ -1,0 +1,94 @@
+module wasm_demo
+
+import demo
+import mesh
+import render
+import sdf
+import vec3
+
+/// Parametric hollow chamfered gyro block with cross-bores and an anodized orange core ring.
+function gyro_block(bolts: I64, bore_r: F64) -> sdf.Shape {
+  const outer = sdf.paint(sdf.rounded_box(1.36, 1.36, 1.36, 0.14), vec3.mat_aluminum())
+  const r = f64_max(0.24, f64_min(0.48, bore_r * 1.15))
+  const bore_y = sdf.cylinder(r, 1.8)
+  const bore_x = sdf.rot_z(sdf.cylinder(r, 1.8), 90.0)
+  const bore_z = sdf.rot_x(sdf.cylinder(r, 1.8), 90.0)
+  const carved = sdf.cut(sdf.cut(sdf.cut(outer, bore_y), bore_x), bore_z)
+
+  const n_slots = int_max(4, int_min(12, bolts))
+  const slot = sdf.move_by(sdf.cylinder(0.055, 1.6), 0.54, 0.0, 0.0)
+  const vented = sdf.cut(carved, sdf.polar_array(slot, n_slots))
+
+  const core = sdf.paint(sdf.torus(0.36, 0.085), vec3.mat_accent_orange())
+  const hub = sdf.paint(sdf.sphere(0.18), vec3.mat_cobalt())
+  return sdf.union_of(vented, sdf.union_of(core, hub))
+}
+
+/// Builds one of the three parametric showcase models (`0 = housing`, `1 = flange`, `2 = gyro`).
+function build_model(model_id: I64, bolts: I64, bore_r: F64) -> sdf.Shape {
+  const safe_bolts = int_max(3, int_min(12, bolts))
+  const safe_bore = f64_max(0.18, f64_min(0.46, bore_r))
+  if model_id == 0 {
+    return demo.controller_housing()
+  }
+  if model_id == 2 {
+    return gyro_block(safe_bolts, safe_bore)
+  }
+  return demo.mounting_flange(1.0, safe_bore, 0.22, safe_bolts)
+}
+
+/// Renders `model_id` from spherical orbit angles `(az_deg, el_deg)` directly into raw RGB bytes.
+function render_orbit_rgb(
+  model_id: I64,
+  width: I64,
+  height: I64,
+  az_deg: F64,
+  el_deg: F64,
+  bolts: I64,
+  bore_r: F64
+) -> Bytes
+example bytes_length(render_orbit_rgb(1, 8, 6, 40.0, 28.0, 6, 0.32)) == 144
+{
+  const w = int_max(1, int_min(640, width))
+  const h = int_max(1, int_min(480, height))
+  const shape = build_model(model_id, bolts, bore_r)
+  const bb = sdf.bounds_of(shape)
+  const center = vec3.bbox_center(bb)
+  const aspect = f64_of_int(w) / f64_of_int(h)
+  const fit = if aspect < 1.0 { 1.0 / aspect } else { 1.0 }
+  const dist = f64_max(1.2, vec3.bbox_radius(bb) * 2.85) * fit
+
+  const az = vec3.deg_to_rad(az_deg)
+  const el = vec3.deg_to_rad(f64_max(6.0, f64_min(82.0, el_deg)))
+  const cos_el = f64_cos(el)
+  const cam_pos = vec3.v_add(
+    center,
+    vec3.v3(dist * cos_el * f64_sin(az), dist * f64_sin(el), dist * cos_el * f64_cos(az))
+  )
+  const cam = render.make_camera(cam_pos, center, 36.0)
+  return render.render_view_rgb(shape, w, h, cam)
+}
+
+/// Extracts a watertight Surface Nets mesh and encodes a binary `.stl` file in WebAssembly.
+function export_stl(model_id: I64, bolts: I64, bore_r: F64, res: I64) -> Bytes {
+  const shape = build_model(model_id, bolts, bore_r)
+  const safe_res = int_max(8, int_min(48, res))
+  const m = mesh.extract_mesh(shape, safe_res)
+  return mesh.to_stl_binary(m)
+}
+
+/// Extracts a watertight Surface Nets mesh and encodes a glTF 2.0 `.glb` file in WebAssembly.
+function export_glb(model_id: I64, bolts: I64, bore_r: F64, res: I64) -> Bytes {
+  const shape = build_model(model_id, bolts, bore_r)
+  const safe_res = int_max(8, int_min(48, res))
+  const m = mesh.extract_mesh(shape, safe_res)
+  return mesh.to_glb(m, vec3.mat_aluminum())
+}
+
+/// Entry root ensuring `render_orbit_rgb`, `export_stl`, and `export_glb` are all exported in `--wasm --js`.
+function wasm_entry() -> I64 {
+  const rgb = render_orbit_rgb(1, 4, 4, 42.0, 28.0, 6, 0.32)
+  const stl = export_stl(1, 6, 0.32, 8)
+  const glb = export_glb(1, 6, 0.32, 8)
+  return bytes_length(rgb) + bytes_length(stl) + bytes_length(glb)
+}
