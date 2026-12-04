@@ -1,0 +1,312 @@
+module agent_session
+
+import agent_types
+
+/// Discovers project instruction files (`AGENTS.md`, `CLAUDE.md`, `.rift-agent.md`) from `cwd`.
+function discover_project_instructions(cwd: Text) -> Text
+effects { fs }
+{
+  var chunks: List<Text> = []
+  for fname in ["AGENTS.md", "CLAUDE.md", ".rift-agent.md"] {
+    const path = cwd + "/" + fname
+    if file_exists(path) {
+      match file_read(path) {
+        Ok(content) => {
+          const cap = 12000
+          const body = if text_length(content) > cap {
+            text_slice(content, 0, cap) + "\n...[truncated]"
+          } else {
+            content
+          }
+          chunks = list_push<Text>(chunks, "# Project instructions (" + fname + ")\n" + body)
+        }
+        Err(_) => {
+        }
+      }
+    }
+  }
+  return text_join(chunks, "\n\n")
+}
+
+/// Builds the default general-purpose coding agent system prompt.
+function build_system_prompt(cfg: agent_types.AgentConfig, project_docs: Text) -> Text {
+  var parts: List<Text> = [
+    "You are Rift Agent, a general-purpose software engineering agent operating inside `" + cfg.cwd + "`.",
+    "Approval mode: " + agent_types.mode_name(cfg.mode) + ".",
+    "Guidelines:\n- Read files before editing; prefer targeted `edit_file` over full rewrites.\n- Use `grep` and `glob` to explore unfamiliar codebases.\n- Run tests/checks with `bash` (or `mcp_call` when MCP servers like `rift mcp` are available) to verify changes before reporting completion.\n- Stay strictly inside the workspace root and keep answers concise and grounded in observed tool output."
+  ]
+  if project_docs != "" {
+    parts = list_push<Text>(parts, project_docs)
+  }
+  if text_trim(cfg.system_extra) != "" {
+    parts = list_push<Text>(parts, cfg.system_extra)
+  }
+  return text_join(parts, "\n\n")
+}
+
+/// Rough token estimate (~4 chars/token) for automatic context compaction.
+function estimate_tokens(messages: List<agent_types.Message>) -> I64
+example estimate_tokens([agent_types.Message.User("hello world!")]) == 3
+{
+  var chars = 0
+  for m in messages {
+    match m {
+      agent_types.Message.System(s) => chars = chars + text_length(s)
+      agent_types.Message.User(s) => chars = chars + text_length(s)
+      agent_types.Message.Assistant(s, calls) => {
+        chars = chars + text_length(s)
+        for tc in calls {
+          chars = chars + text_length(tc.name) + text_length(tc.arguments_json)
+        }
+      }
+      agent_types.Message.ToolResult(_id, name, out, _err) => {
+        chars = chars + text_length(name) + text_length(out)
+      }
+    }
+  }
+  return (chars + 3) / 4
+}
+
+/// Compacts older turns when estimated tokens exceed `max_context_tokens`, preserving the system prompt and the most recent `keep_tail` messages.
+function compact_messages(messages: List<agent_types.Message>, max_context_tokens: I64, keep_tail: I64) -> List<agent_types.Message>
+example list_length<agent_types.Message>(compact_messages([agent_types.Message.System("sys"), agent_types.Message.User("u1"), agent_types.Message.ToolResult("c1", "read_file", "0123456789012345678901234567890123456789", false), agent_types.Message.User("latest")], 12, 1)) == 3
+{
+  if max_context_tokens <= 0 || estimate_tokens(messages) <= max_context_tokens {
+    return messages
+  }
+  const n = list_length<agent_types.Message>(messages)
+  const tail_n = if keep_tail < 1 { 1 } else { keep_tail }
+  if n <= tail_n + 2 {
+    return messages
+  }
+  var sys_msgs: List<agent_types.Message> = []
+  var start_idx = 0
+  while start_idx < n {
+    match messages[start_idx] {
+      agent_types.Message.System(_) => {
+        sys_msgs = list_push<agent_types.Message>(sys_msgs, messages[start_idx])
+        start_idx = start_idx + 1
+      }
+      _ => break
+    }
+  }
+  const cut = n - tail_n
+  if cut <= start_idx {
+    return messages
+  }
+  var summary_lines: List<Text> = ["[Context compacted — earlier conversation summary:]"]
+  var i = start_idx
+  while i < cut {
+    match messages[i] {
+      agent_types.Message.User(s) => {
+        const snip = if text_length(s) > 160 { text_slice(s, 0, 160) + "..." } else { s }
+        summary_lines = list_push<Text>(summary_lines, "- User: " + snip)
+      }
+      agent_types.Message.Assistant(s, calls) => {
+        if s != "" {
+          const snip = if text_length(s) > 140 { text_slice(s, 0, 140) + "..." } else { s }
+          summary_lines = list_push<Text>(summary_lines, "- Assistant: " + snip)
+        }
+        for tc in calls {
+          summary_lines = list_push<Text>(summary_lines, "- Called tool `" + tc.name + "`")
+        }
+      }
+      agent_types.Message.ToolResult(_id, name, out, is_err) => {
+        const status = if is_err { "error" } else { "ok" }
+        summary_lines = list_push<Text>(summary_lines, "- Tool `" + name + "` (" + status + ", " + text_of_int(text_length(out)) + " chars)")
+      }
+      agent_types.Message.System(_) => {
+      }
+    }
+    i = i + 1
+  }
+  var out = sys_msgs
+  out = list_push<agent_types.Message>(out, agent_types.Message.User(text_join(summary_lines, "\n")))
+  var j = cut
+  while j < n {
+    out = list_push<agent_types.Message>(out, messages[j])
+    j = j + 1
+  }
+  return out
+}
+
+// --- Persistent JSONL session codec ---
+
+function message_to_json(m: agent_types.Message) -> Json {
+  var obj = map_empty<Text, Json>()
+  match m {
+    agent_types.Message.System(s) => {
+      obj = map_set<Text, Json>(obj, "kind", Json.Text("system"))
+      obj = map_set<Text, Json>(obj, "text", Json.Text(s))
+    }
+    agent_types.Message.User(s) => {
+      obj = map_set<Text, Json>(obj, "kind", Json.Text("user"))
+      obj = map_set<Text, Json>(obj, "text", Json.Text(s))
+    }
+    agent_types.Message.Assistant(s, calls) => {
+      obj = map_set<Text, Json>(obj, "kind", Json.Text("assistant"))
+      obj = map_set<Text, Json>(obj, "text", Json.Text(s))
+      var arr: List<Json> = []
+      for tc in calls {
+        var co = map_empty<Text, Json>()
+        co = map_set<Text, Json>(co, "id", Json.Text(tc.id))
+        co = map_set<Text, Json>(co, "name", Json.Text(tc.name))
+        co = map_set<Text, Json>(co, "arguments_json", Json.Text(tc.arguments_json))
+        arr = list_push<Json>(arr, Json.Object(co))
+      }
+      obj = map_set<Text, Json>(obj, "tool_calls", Json.Array(arr))
+    }
+    agent_types.Message.ToolResult(id, name, out, is_err) => {
+      obj = map_set<Text, Json>(obj, "kind", Json.Text("tool_result"))
+      obj = map_set<Text, Json>(obj, "id", Json.Text(id))
+      obj = map_set<Text, Json>(obj, "name", Json.Text(name))
+      obj = map_set<Text, Json>(obj, "output", Json.Text(out))
+      obj = map_set<Text, Json>(obj, "is_error", Json.Bool(is_err))
+    }
+  }
+  return Json.Object(obj)
+}
+
+function jtext(obj: Map<Text, Json>, key: Text) -> Text {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Text(s)) => return s
+    _ => return ""
+  }
+}
+
+function jbool(obj: Map<Text, Json>, key: Text) -> Bool {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Bool(b)) => return b
+    _ => return false
+  }
+}
+
+function message_of_json(v: Json) -> Result<agent_types.Message, Text> {
+  match v {
+    Json.Object(obj) => {
+      const kind = jtext(obj, "kind")
+      if kind == "system" {
+        return Ok(agent_types.Message.System(jtext(obj, "text")))
+      }
+      if kind == "user" {
+        return Ok(agent_types.Message.User(jtext(obj, "text")))
+      }
+      if kind == "assistant" {
+        var calls: List<agent_types.ToolCall> = []
+        match map_get<Text, Json>(obj, "tool_calls") {
+          Some(Json.Array(arr)) => {
+            for item in arr {
+              match item {
+                Json.Object(co) => {
+                  calls = list_push<agent_types.ToolCall>(calls, agent_types.ToolCall {
+                    id: jtext(co, "id"),
+                    name: jtext(co, "name"),
+                    arguments_json: jtext(co, "arguments_json"),
+                  })
+                }
+                _ => {
+                }
+              }
+            }
+          }
+          _ => {
+          }
+        }
+        return Ok(agent_types.Message.Assistant(jtext(obj, "text"), calls))
+      }
+      if kind == "tool_result" {
+        return Ok(agent_types.Message.ToolResult(jtext(obj, "id"), jtext(obj, "name"), jtext(obj, "output"), jbool(obj, "is_error")))
+      }
+      return Err("unknown session message kind: " + kind)
+    }
+    _ => return Err("session line is not a JSON object")
+  }
+}
+
+function valid_session_id(id: Text) -> Bool
+example valid_session_id("sess_1700000_abcd")
+example !valid_session_id("../evil")
+{
+  const codes = text_codes(id)
+  const n = list_length<I64>(codes)
+  if n == 0 || n > 64 {
+    return false
+  }
+  var i = 0
+  while i < n {
+    const c = codes[i]
+    const ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45
+    if !ok {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+function new_session_id() -> Text
+effects { clock, random }
+{
+  const suffix = hex_of_bytes(random_bytes(4))
+  return "sess_" + text_of_int(now_ms()) + "_" + suffix
+}
+
+function sessions_dir(cwd: Text) -> Text {
+  return cwd + "/.rift-agent/sessions"
+}
+
+function session_path(cwd: Text, session_id: Text) -> Result<Text, Text> {
+  if !valid_session_id(session_id) {
+    return Err("invalid session id: " + session_id)
+  }
+  return Ok(sessions_dir(cwd) + "/" + session_id + ".jsonl")
+}
+
+/// Persists all conversation messages for `session_id` as JSONL under `<cwd>/.rift-agent/sessions/`.
+function save_session(cwd: Text, session_id: Text, messages: List<agent_types.Message>) -> Result<Unit, Text>
+effects { fs }
+{
+  const path = session_path(cwd, session_id)?
+  dir_create(sessions_dir(cwd))?
+  var lines: List<Text> = []
+  for m in messages {
+    lines = list_push<Text>(lines, json_text(message_to_json(m)))
+  }
+  file_write(path, text_join(lines, "\n") + "\n")?
+  return Ok(())
+}
+
+/// Loads a saved JSONL session transcript for `--resume`.
+function load_session(cwd: Text, session_id: Text) -> Result<List<agent_types.Message>, Text>
+effects { fs }
+{
+  const path = session_path(cwd, session_id)?
+  const raw = file_read(path)?
+  var out: List<agent_types.Message> = []
+  for line in text_split(raw, "\n") {
+    const t = text_trim(line)
+    if t != "" {
+      const parsed = json_parse(t)?
+      out = list_push<agent_types.Message>(out, message_of_json(parsed)?)
+    }
+  }
+  return Ok(out)
+}
+
+/// Lists saved session IDs in `<cwd>/.rift-agent/sessions`.
+function list_sessions(cwd: Text) -> Result<List<Text>, Text>
+effects { fs }
+{
+  const dir = sessions_dir(cwd)
+  if !file_exists(dir) {
+    return Ok([])
+  }
+  const entries = dir_list(dir)?
+  var ids: List<Text> = []
+  for name in entries {
+    if text_ends_with(name, ".jsonl") {
+      ids = list_push<Text>(ids, text_slice(name, 0, text_length(name) - 6))
+    }
+  }
+  return Ok(ids)
+}
