@@ -338,13 +338,13 @@ fn emit_wasm_inner<'a>(
         //     [+0: rc][+4: tag][+8: state (0=pending, 1=done)][+12: result_ptr]
         //     [+16: table_idx][+20: n_args][+24: next_task][+28: pad]
         //     [+32: borrow_mask: i64][+40..: boxed args (i32 each)]
-        //   locals: 1: i (i32), 2: n (i32), 3: ptr (i32), 4: rc (i32), 5: mask (i64)
         let mut c = Code::new();
         c.local_get(0);
         c.load(OP_I32_LOAD, 2, 8);
         c.op(OP_I32_EQZ);
         c.if_(TY_VOID);
-        // Execute the deferred task via its boxed trampoline and cache its result.
+        // Execute the deferred task via its boxed trampoline (which also releases borrowed
+        // and boxed-primitive arguments) and cache its result.
         c.local_get(0);
         c.i32_const(0); // caps_ptr (unused for Func trampolines)
         c.local_get(0);
@@ -357,63 +357,11 @@ fn emit_wasm_inner<'a>(
         c.local_get(0);
         c.i32_const(1);
         c.store(OP_I32_STORE, 2, 8);
-        // Release owned `Kind::Value` arguments that the callee only borrowed so COW stays unique.
-        c.local_get(0);
-        c.load(OP_I64_LOAD, 3, 32);
-        c.local_set(5); // mask
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 20);
-        c.local_set(2); // n
-        c.i32_const(0);
-        c.local_set(1); // i = 0
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(1);
-        c.local_get(2);
-        c.op(OP_I32_GE_S);
-        c.br_if(1);
-        c.local_get(5);
-        c.local_get(1);
-        c.op(OP_I64_EXTEND_I32_U);
-        c.op(OP_I64_SHR_U);
-        c.i64_const(1);
-        c.op(OP_I64_AND);
-        c.i64_const(0);
-        c.op(OP_I64_NE);
-        c.if_(TY_VOID);
-        c.local_get(0);
-        c.local_get(1);
-        c.i32_const(2);
-        c.op(OP_I32_SHL);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD, 2, 40);
-        c.local_tee(3);
-        c.if_(TY_VOID);
-        c.local_get(3);
-        c.load(OP_I32_LOAD, 2, 0);
-        c.local_tee(4);
-        c.i32_const(0);
-        c.op(OP_I32_GT_S);
-        c.if_(TY_VOID);
-        c.local_get(3);
-        c.local_get(4);
-        c.i32_const(1);
-        c.op(OP_I32_SUB);
-        c.store(OP_I32_STORE, 2, 0);
         c.op(OP_END);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.local_get(1);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(1);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.op(OP_END);
-        func_bodies.push(c.finish_body(&[(4, TY_I32), (1, TY_I64)]));
+        func_bodies.push(c.finish_body(&[]));
 
-        // task_drain(): run every pending task in FIFO spawn order before entry returns.
+        // task_drain(): run every pending task in FIFO spawn order before entry returns,
+        // then release the FIFO queue's reference on each task.
         // locals: 0: cur (i32), 1: next (i32)
         let mut d = Code::new();
         d.block(TY_VOID);
@@ -440,6 +388,8 @@ fn emit_wasm_inner<'a>(
         d.store(OP_I32_STORE, 2, 24);
         d.local_get(0);
         d.call(run_idx);
+        d.local_get(0);
+        d.call(helpers.drop);
         d.br(0);
         d.op(OP_END);
         d.op(OP_END);
@@ -487,6 +437,7 @@ fn emit_wasm_inner<'a>(
 
     if export_abi {
         exports.push(("__rift_alloc".into(), 0x00, helpers.alloc));
+        exports.push(("__rift_drop".into(), 0x00, helpers.drop));
         exports.push(("__rift_box_i64".into(), 0x00, helpers.box_i64));
 
         // `__rift_alloc_text(len: i32) -> i32`
@@ -577,7 +528,11 @@ fn emit_wasm_inner<'a>(
         let mut c = Code::new();
         c.i32_const(0);
         c.call(fn_indices[&entry]);
-        c.op(OP_DROP);
+        if funcs[&entry].ret == Kind::Value {
+            c.call(helpers.drop);
+        } else {
+            c.op(OP_DROP);
+        }
         if let Some(drain_idx) = task_drain {
             c.call(drain_idx);
         }
@@ -622,17 +577,49 @@ fn emit_wasm_inner<'a>(
             c.local_get(i as u32);
         }
         c.call(fn_indices[&id]);
+        let fn_sig = match &ws.ifaces[id as usize] {
+            Some(Iface::Function(sig)) => Some(sig),
+            _ => None,
+        };
+        let drop_borrowed = |i: usize, p: Val| -> bool {
+            f.kind(p) == Kind::Value
+                && f.borrows.has(i)
+                && fn_sig.is_some_and(|sig| {
+                    sig.params
+                        .get(i)
+                        .is_some_and(|(_, ty)| js::fully_decoded(ws, ty))
+                })
+        };
+        let has_borrowed_val = f
+            .params
+            .iter()
+            .enumerate()
+            .any(|(i, &p)| drop_borrowed(i, p));
         let mut wrap_locals: Vec<(u32, u8)> = Vec::new();
         if f.ret == Kind::Unit {
             c.op(OP_DROP);
+            for (i, &p) in f.params.iter().enumerate() {
+                if drop_borrowed(i, p) {
+                    c.local_get(i as u32);
+                    c.call(helpers.drop);
+                }
+            }
             if let Some(drain_idx) = task_drain {
                 c.call(drain_idx);
             }
-        } else if let Some(drain_idx) = task_drain {
+        } else if task_drain.is_some() || has_borrowed_val {
             let ret_local = f.params.len() as u32;
             wrap_locals.push((1, wasm_ty(f.ret)));
             c.local_set(ret_local);
-            c.call(drain_idx);
+            for (i, &p) in f.params.iter().enumerate() {
+                if drop_borrowed(i, p) {
+                    c.local_get(i as u32);
+                    c.call(helpers.drop);
+                }
+            }
+            if let Some(drain_idx) = task_drain {
+                c.call(drain_idx);
+            }
             c.local_get(ret_local);
         }
         let ty_idx = types.intern(params, results);
@@ -925,6 +912,7 @@ fn build_boxed_trampoline(
     helpers: &Helpers,
 ) -> Vec<u8> {
     // params: 0: caps_ptr, 1: args_ptr -> i32 (boxed Value ptr)
+    // local 2 (when needed): res (i32)
     let mut c = Code::new();
     let n_declared = cal_f.params.len() - n_caps;
     c.i32_const(0); // _proved = false
@@ -937,7 +925,7 @@ fn build_boxed_trampoline(
             let ci = i - n_declared;
             c.local_get(0); // caps_ptr
             c.load(OP_I32_LOAD, 2, (ci as u32) * 4);
-            if pk == Kind::Value && (cal_f.borrows.0 & (1u64 << i)) == 0 {
+            if pk == Kind::Value && !cal_f.borrows.has(i) {
                 c.call(helpers.dup);
             }
         }
@@ -966,7 +954,23 @@ fn build_boxed_trampoline(
             c.call(helpers.box_i64);
         }
     }
-    c.finish_body(&[])
+    // Release boxed primitive args (created by CallValue/Spawn) and borrowed Kind::Value args.
+    let needs_arg_drop =
+        (0..n_declared).any(|i| cal_f.kind(cal_f.params[i]) != Kind::Value || cal_f.borrows.has(i));
+    if needs_arg_drop {
+        c.local_set(2);
+        for i in 0..n_declared {
+            if cal_f.kind(cal_f.params[i]) != Kind::Value || cal_f.borrows.has(i) {
+                c.local_get(1);
+                c.load(OP_I32_LOAD, 2, (i as u32) * 4);
+                c.call(helpers.drop);
+            }
+        }
+        c.local_get(2);
+        c.finish_body(&[(1, TY_I32)])
+    } else {
+        c.finish_body(&[])
+    }
 }
 
 /// Maps every TIR `Val` to a Wasm local index, plus scratch locals for jumps and overflow checks.
@@ -1441,13 +1445,13 @@ fn emit_inline_dup(c: &mut Code, lay: &LocalLayout, src_local: u32) {
     c.op(OP_END);
 }
 
-fn emit_inline_drop(c: &mut Code, lay: &LocalLayout, src_local: u32) {
+fn emit_inline_drop(c: &mut Code, lay: &LocalLayout, src_local: u32, drop_idx: u32) {
     c.local_get(src_local);
     c.if_(TY_VOID);
     c.local_get(src_local);
     c.load(OP_I32_LOAD, 2, 0);
     c.local_tee(lay.tmp_i32_c);
-    c.i32_const(0);
+    c.i32_const(1);
     c.op(OP_I32_GT_S);
     c.if_(TY_VOID);
     c.local_get(src_local);
@@ -1455,6 +1459,14 @@ fn emit_inline_drop(c: &mut Code, lay: &LocalLayout, src_local: u32) {
     c.i32_const(1);
     c.op(OP_I32_SUB);
     c.store(OP_I32_STORE, 2, 0);
+    c.op(OP_ELSE);
+    c.local_get(lay.tmp_i32_c);
+    c.i32_const(1);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    c.local_get(src_local);
+    c.call(drop_idx);
+    c.op(OP_END);
     c.op(OP_END);
     c.op(OP_END);
 }
@@ -1808,10 +1820,12 @@ fn emit_inst(
             c.local_set(lay.loc(dst.unwrap()));
         }
         Op::Unbox { a, kind } => {
-            c.local_get(lay.loc(*a));
+            let la = lay.loc(*a);
+            c.local_get(la);
             c.load(OP_I64_LOAD, 3, 8);
             pop_i64_as_kind(c, *kind);
             c.local_set(lay.loc(dst.unwrap()));
+            emit_inline_drop(c, lay, la, helpers.drop);
         }
         Op::Call {
             func, args, proved, ..
@@ -1850,7 +1864,7 @@ fn emit_inst(
             c.i32_const(40 + n * 4);
             c.call(helpers.alloc);
             c.local_tee(lay.tmp_i32_a);
-            c.i32_const(1);
+            c.i32_const(if dst.is_some() { 2 } else { 1 });
             c.store(OP_I32_STORE, 2, 0);
             c.local_get(lay.tmp_i32_a);
             c.i32_const(TAG_TASK);
@@ -2004,8 +2018,9 @@ fn emit_inst(
             if let Some(d) = dst {
                 c.local_set(lay.loc(d));
             } else {
-                c.op(OP_DROP);
+                c.call(helpers.drop);
             }
+            emit_inline_drop(c, lay, lay.loc(*fv), helpers.drop);
         }
         Op::CallBuiltin { builtin, args } => {
             let d = lay.loc(dst.unwrap());
@@ -2283,6 +2298,12 @@ fn emit_inst(
                     _ => unreachable!(),
                 }
                 c.op(OP_I32_ADD);
+                if ek == LK_VAL {
+                    c.local_tee(lay.tmp_i32_a);
+                    c.load(OP_I32_LOAD, 2, 0);
+                    c.call(helpers.drop);
+                    c.local_get(lay.tmp_i32_a);
+                }
                 c.local_get(lay.loc(*value));
                 match es {
                     1 => c.store(OP_I32_STORE8, 0, 0),
@@ -2491,6 +2512,10 @@ fn emit_inst(
                 c.i32_const(2);
                 c.op(OP_I32_SHL);
                 c.op(OP_I32_ADD);
+                c.local_tee(lay.tmp_i32_a);
+                c.load(OP_I32_LOAD, 2, 0);
+                c.call(helpers.drop);
+                c.local_get(lay.tmp_i32_a);
                 c.local_get(lay.loc(*value));
                 c.store(OP_I32_STORE, 2, 0);
                 c.local_get(ll);
@@ -2670,14 +2695,26 @@ fn emit_inst(
         Op::MapTakeAt { map, key, default } => {
             c.local_get(lay.loc(*map));
             push_val_boxed(c, f, lay, helpers, *key);
+            if f.kind(*key) != Kind::Value {
+                c.local_tee(lay.tmp_i32_a);
+            }
             push_val_boxed(c, f, lay, helpers, *default);
             c.call(helpers.map_take_at.expect("map_take_at"));
             let d = dst.unwrap();
             if f.kind(d) != Kind::Value {
+                c.local_tee(lay.tmp_i32_b);
                 c.load(OP_I64_LOAD, 3, 8);
                 pop_i64_as_kind(c, f.kind(d));
+                c.local_set(lay.loc(d));
+                c.local_get(lay.tmp_i32_b);
+                c.call(helpers.drop);
+            } else {
+                c.local_set(lay.loc(d));
             }
-            c.local_set(lay.loc(d));
+            if f.kind(*key) != Kind::Value {
+                c.local_get(lay.tmp_i32_a);
+                c.call(helpers.drop);
+            }
         }
         Op::MapPutAt { map, key, value } => {
             c.local_get(lay.loc(*map));
@@ -2764,6 +2801,9 @@ fn emit_inst(
                 let off = 16 + u32::from(pos) * 4;
                 if f.kind(val) == Kind::Value {
                     c.local_get(lay.tmp_i32_a);
+                    c.load(OP_I32_LOAD, 2, off);
+                    c.call(helpers.drop);
+                    c.local_get(lay.tmp_i32_a);
                     c.local_get(lay.loc(val));
                     c.store(OP_I32_STORE, 2, off);
                 } else {
@@ -2786,6 +2826,8 @@ fn emit_inst(
                         }
                         c.op(OP_ELSE);
                         {
+                            c.local_get(lay.tmp_i32_b);
+                            c.call(helpers.drop);
                             c.local_get(lay.tmp_i32_a);
                             push_val_as_i64(c, f, lay, val);
                             c.call(helpers.box_i64);
@@ -2896,7 +2938,7 @@ fn emit_inst(
             c.local_set(lay.loc(dst.unwrap()));
         }
         Op::Drop { a } => {
-            emit_inline_drop(c, lay, lay.loc(*a));
+            emit_inline_drop(c, lay, lay.loc(*a), helpers.drop);
         }
         Op::Check { cond, proved, .. } => {
             if !*proved {
@@ -2937,6 +2979,7 @@ fn emit_call_extern(
         "print" => {
             c.local_get(lay.loc(args[0]));
             c.call(helpers.print.expect("print helper emitted"));
+            emit_inline_drop(c, lay, lay.loc(args[0]), helpers.drop);
             if let Some(d) = dst {
                 c.i32_const(0);
                 c.local_set(lay.loc(d));
@@ -2945,6 +2988,7 @@ fn emit_call_extern(
         "eprint" => {
             c.local_get(lay.loc(args[0]));
             c.call(helpers.eprint.expect("eprint helper emitted"));
+            emit_inline_drop(c, lay, lay.loc(args[0]), helpers.drop);
             if let Some(d) = dst {
                 c.i32_const(0);
                 c.local_set(lay.loc(d));
@@ -2977,6 +3021,11 @@ fn emit_call_extern(
         }
         "file_write_bytes" | "file_write" | "file_append" | "file_append_bytes" | "file_read"
         | "file_read_bytes" | "file_remove" | "dir_list" | "dir_create" => {
+            for &a in args {
+                if f.kind(a) == Kind::Value {
+                    emit_inline_drop(c, lay, lay.loc(a), helpers.drop);
+                }
+            }
             // Return Result.Err("fs unsupported in wasm") (tag 1, 1 field).
             let msg = data.intern_text("fs unsupported in wasm");
             c.i32_const(20);
@@ -3113,8 +3162,15 @@ fn emit_call_extern(
         "list_contains" => {
             c.local_get(lay.loc(args[0]));
             push_val_boxed(c, f, lay, helpers, args[1]);
+            if f.kind(args[1]) != Kind::Value {
+                c.local_tee(lay.tmp_i32_a);
+            }
             c.call(helpers.list_contains.expect("list_contains"));
             c.local_set(lay.loc(dst.unwrap()));
+            if f.kind(args[1]) != Kind::Value {
+                c.local_get(lay.tmp_i32_a);
+                c.call(helpers.drop);
+            }
         }
         "bytes_empty" => {
             c.i32_const(0);
@@ -3217,26 +3273,52 @@ fn emit_call_extern(
         "map_has" => {
             c.local_get(lay.loc(args[0]));
             push_val_boxed(c, f, lay, helpers, args[1]);
+            if f.kind(args[1]) != Kind::Value {
+                c.local_tee(lay.tmp_i32_a);
+            }
             c.call(helpers.map_has.expect("map_has"));
             c.local_set(lay.loc(dst.unwrap()));
+            if f.kind(args[1]) != Kind::Value {
+                c.local_get(lay.tmp_i32_a);
+                c.call(helpers.drop);
+            }
         }
         "map_get" => {
             c.local_get(lay.loc(args[0]));
             push_val_boxed(c, f, lay, helpers, args[1]);
+            if f.kind(args[1]) != Kind::Value {
+                c.local_tee(lay.tmp_i32_a);
+            }
             c.call(helpers.map_get.expect("map_get"));
             c.local_set(lay.loc(dst.unwrap()));
+            if f.kind(args[1]) != Kind::Value {
+                c.local_get(lay.tmp_i32_a);
+                c.call(helpers.drop);
+            }
         }
         "map_get_or" => {
             let d = dst.unwrap();
             c.local_get(lay.loc(args[0]));
             push_val_boxed(c, f, lay, helpers, args[1]);
+            if f.kind(args[1]) != Kind::Value {
+                c.local_tee(lay.tmp_i32_a);
+            }
             push_val_boxed(c, f, lay, helpers, args[2]);
             c.call(helpers.map_get_or.expect("map_get_or"));
             if f.kind(d) != Kind::Value {
+                c.local_tee(lay.tmp_i32_b);
                 c.load(OP_I64_LOAD, 3, 8);
                 pop_i64_as_kind(c, f.kind(d));
+                c.local_set(lay.loc(d));
+                c.local_get(lay.tmp_i32_b);
+                c.call(helpers.drop);
+            } else {
+                c.local_set(lay.loc(d));
             }
-            c.local_set(lay.loc(d));
+            if f.kind(args[1]) != Kind::Value {
+                c.local_get(lay.tmp_i32_a);
+                c.call(helpers.drop);
+            }
         }
         "map_set" => {
             c.local_get(lay.loc(args[0]));
@@ -3409,7 +3491,14 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[1]));
             c.local_get(lay.loc(args[2]));
             c.call(helpers.array.expect("array").put1);
+            c.local_tee(lay.tmp_i32_a);
             c.local_set(lay.loc(dst.unwrap()));
+            c.local_get(lay.tmp_i32_a);
+            c.local_get(lay.loc(args[0]));
+            c.op(OP_I32_NE);
+            c.if_(TY_VOID);
+            emit_inline_drop(c, lay, lay.loc(args[0]), helpers.drop);
+            c.op(OP_END);
         }
         "array_put2" => {
             c.local_get(lay.loc(args[0]));
@@ -3417,14 +3506,28 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[2]));
             c.local_get(lay.loc(args[3]));
             c.call(helpers.array.expect("array").put2);
+            c.local_tee(lay.tmp_i32_a);
             c.local_set(lay.loc(dst.unwrap()));
+            c.local_get(lay.tmp_i32_a);
+            c.local_get(lay.loc(args[0]));
+            c.op(OP_I32_NE);
+            c.if_(TY_VOID);
+            emit_inline_drop(c, lay, lay.loc(args[0]), helpers.drop);
+            c.op(OP_END);
         }
         "array_put" => {
             c.local_get(lay.loc(args[0]));
             c.local_get(lay.loc(args[1]));
             c.local_get(lay.loc(args[2]));
             c.call(helpers.array.expect("array").put);
+            c.local_tee(lay.tmp_i32_a);
             c.local_set(lay.loc(dst.unwrap()));
+            c.local_get(lay.tmp_i32_a);
+            c.local_get(lay.loc(args[0]));
+            c.op(OP_I32_NE);
+            c.if_(TY_VOID);
+            emit_inline_drop(c, lay, lay.loc(args[0]), helpers.drop);
+            c.op(OP_END);
         }
         "array_row" => {
             c.local_get(lay.loc(args[0]));
@@ -3459,7 +3562,14 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[1]));
             c.i32_const(op);
             c.call(helpers.array.expect("array").binop);
+            c.local_tee(lay.tmp_i32_a);
             c.local_set(lay.loc(dst.unwrap()));
+            c.local_get(lay.tmp_i32_a);
+            c.local_get(lay.loc(args[0]));
+            c.op(OP_I32_NE);
+            c.if_(TY_VOID);
+            emit_inline_drop(c, lay, lay.loc(args[0]), helpers.drop);
+            c.op(OP_END);
         }
         "array_add_number" | "array_scale" | "array_div_number" | "array_power" => {
             let op = match name {
@@ -3472,7 +3582,14 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[1]));
             c.i32_const(op);
             c.call(helpers.array.expect("array").scalar_op);
+            c.local_tee(lay.tmp_i32_a);
             c.local_set(lay.loc(dst.unwrap()));
+            c.local_get(lay.tmp_i32_a);
+            c.local_get(lay.loc(args[0]));
+            c.op(OP_I32_NE);
+            c.if_(TY_VOID);
+            emit_inline_drop(c, lay, lay.loc(args[0]), helpers.drop);
+            c.op(OP_END);
         }
         "array_neg" | "array_abs" | "array_sqrt" | "array_exp" | "array_log" | "array_sin"
         | "array_cos" | "array_tanh" | "array_floor" | "array_ceil" | "array_round" => {
@@ -3492,7 +3609,14 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[0]));
             c.i32_const(op);
             c.call(helpers.array.expect("array").unary_op);
+            c.local_tee(lay.tmp_i32_a);
             c.local_set(lay.loc(dst.unwrap()));
+            c.local_get(lay.tmp_i32_a);
+            c.local_get(lay.loc(args[0]));
+            c.op(OP_I32_NE);
+            c.if_(TY_VOID);
+            emit_inline_drop(c, lay, lay.loc(args[0]), helpers.drop);
+            c.op(OP_END);
         }
         "array_sum" => {
             c.local_get(lay.loc(args[0]));

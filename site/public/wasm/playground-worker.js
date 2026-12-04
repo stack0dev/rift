@@ -1,11 +1,12 @@
 // Web Worker executing pure-Rift WebAssembly modules off the main thread.
-// Caches compiled WebAssembly.Module instances and instantiates fresh per call
-// so linear bump memory never grows across interactive slider/drag updates.
+// Keeps one persistent instance per module thanks to Rift's WASM RC free-list
+// allocator so interactive slider/drag updates run in bounded constant memory.
 
 import { instantiate as instantiate3d } from "./rift3d.js";
 import { instantiate as instantiateVision } from "./rift_vision.js";
 
 const moduleCache = new Map();
+const instanceCache = new Map();
 const latestGen = { cad: 0, vision: 0 };
 
 function loadCompiledModule(url) {
@@ -27,6 +28,21 @@ function loadCompiledModule(url) {
   return cached;
 }
 
+function getPersistentInstance(url, instantiateFn) {
+  let cached = instanceCache.get(url);
+  if (!cached) {
+    cached = (async () => {
+      const wasmMod = await loadCompiledModule(url);
+      return await instantiateFn(wasmMod);
+    })().catch((err) => {
+      instanceCache.delete(url);
+      throw err;
+    });
+    instanceCache.set(url, cached);
+  }
+  return cached;
+}
+
 function ownedBytes(arr) {
   return arr.byteOffset === 0 && arr.byteLength === arr.buffer.byteLength
     ? arr
@@ -40,17 +56,12 @@ self.onmessage = async (event) => {
   if (msg.type === "cad-render") {
     latestGen.cad = Math.max(latestGen.cad, msg.gen);
     try {
-      const wasmMod = await loadCompiledModule("/wasm/rift3d.wasm");
+      const cad = await getPersistentInstance("/wasm/rift3d.wasm", instantiate3d);
       if (msg.gen < latestGen.cad) {
         self.postMessage({ type: "cad-skipped", gen: msg.gen });
         return;
       }
       const t0 = performance.now();
-      const cad = await instantiate3d(wasmMod);
-      if (msg.gen < latestGen.cad) {
-        self.postMessage({ type: "cad-skipped", gen: msg.gen });
-        return;
-      }
       const rgb = ownedBytes(
         cad.render_orbit_rgb(
           BigInt(msg.modelId),
@@ -79,6 +90,7 @@ self.onmessage = async (event) => {
         [rgb.buffer]
       );
     } catch (err) {
+      instanceCache.delete("/wasm/rift3d.wasm");
       self.postMessage({
         type: "cad-error",
         gen: msg.gen,
@@ -90,9 +102,8 @@ self.onmessage = async (event) => {
 
   if (msg.type === "cad-export") {
     try {
-      const wasmMod = await loadCompiledModule("/wasm/rift3d.wasm");
+      const cad = await getPersistentInstance("/wasm/rift3d.wasm", instantiate3d);
       const t0 = performance.now();
-      const cad = await instantiate3d(wasmMod);
       const raw =
         msg.fmt === "stl"
           ? cad.export_stl(BigInt(msg.modelId), BigInt(msg.bolts), msg.boreR, BigInt(msg.res))
@@ -111,6 +122,7 @@ self.onmessage = async (event) => {
         [bytes.buffer]
       );
     } catch (err) {
+      instanceCache.delete("/wasm/rift3d.wasm");
       self.postMessage({
         type: "cad-export-error",
         id: msg.id,
@@ -123,17 +135,12 @@ self.onmessage = async (event) => {
   if (msg.type === "vision-render") {
     latestGen.vision = Math.max(latestGen.vision, msg.gen);
     try {
-      const wasmMod = await loadCompiledModule("/wasm/rift_vision.wasm");
+      const vis = await getPersistentInstance("/wasm/rift_vision.wasm", instantiateVision);
       if (msg.gen < latestGen.vision) {
         self.postMessage({ type: "vision-skipped", gen: msg.gen });
         return;
       }
       const t0 = performance.now();
-      const vis = await instantiateVision(wasmMod);
-      if (msg.gen < latestGen.vision) {
-        self.postMessage({ type: "vision-skipped", gen: msg.gen });
-        return;
-      }
       const out = vis.analyze_scene(
         BigInt(msg.width),
         BigInt(msg.height),
@@ -166,6 +173,7 @@ self.onmessage = async (event) => {
         [rgb.buffer]
       );
     } catch (err) {
+      instanceCache.delete("/wasm/rift_vision.wasm");
       self.postMessage({
         type: "vision-error",
         gen: msg.gen,

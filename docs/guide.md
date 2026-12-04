@@ -76,7 +76,9 @@ Print it with `rift guide`. It always matches the installed compiler.
   toolchain) to a WebAssembly 1.0 `.wasm` binary with direct function exports and WASI
   preview1 support (`_start`, `fd_write`, `clock_time_get` for `now_ms`, `random_get` for
   `random_below`, `args_sizes_get`/`args_get` for `program_args`, and `proc_exit` for
-  `set_exit_status`), plus deterministic single-threaded `spawn`/`wait` lowering; adding `--js` also writes a zero-dependency ES module (`.mjs`) and
+  `set_exit_status`), deterministic single-threaded `spawn`/`wait` lowering, and an
+  RC-driven power-of-2 free-list allocator (`__rift_drop`) so persistent browser and WASI
+  instances run in bounded constant memory; adding `--js` also writes a zero-dependency ES module (`.mjs`) and
   TypeScript declarations (`.d.ts`) that marshal strings, bytes, lists, maps, options,
   results, records, and tagged unions automatically across browsers, Node.js, Deno, and Bun.
 - `rift trace PATH --replay FILE` replays a trace and prints what each task did, one

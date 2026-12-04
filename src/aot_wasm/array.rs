@@ -24,6 +24,7 @@ pub struct MathHelpers {
 pub struct ArrayDeps {
     pub alloc: u32,
     pub dup: u32,
+    pub drop: u32,
     pub memcpy: u32,
     pub box_i64: u32,
     pub list_alloc: u32,
@@ -1340,7 +1341,7 @@ pub fn emit_array_helpers(
     let of_list = e.add(
         vec![TY_I32],
         vec![TY_I32],
-        build_array_of_list(deps.list_alloc, arr_shape1, arr_make, arr_f64_at),
+        build_array_of_list(deps.list_alloc, deps.drop, arr_shape1, arr_make, arr_f64_at),
     );
     let of_rows = e.add(
         vec![TY_I32],
@@ -1365,7 +1366,7 @@ pub fn emit_array_helpers(
     let reshape = e.add(
         vec![TY_I32, TY_I32],
         vec![TY_I32],
-        build_array_reshape(deps.dup, arr_validate, arr_copy_shape, arr_make),
+        build_array_reshape(deps.dup, deps.drop, arr_validate, arr_copy_shape, arr_make),
     );
     let transpose = e.add(
         vec![TY_I32],
@@ -2255,7 +2256,13 @@ fn build_array_full(list_alloc: u32, validate: u32, copy_shape: u32, arr_make: u
     c.finish_body(&[(4, TY_I32)])
 }
 
-fn build_array_of_list(list_alloc: u32, shape1: u32, arr_make: u32, f64_at: u32) -> Vec<u8> {
+fn build_array_of_list(
+    list_alloc: u32,
+    drop: u32,
+    shape1: u32,
+    arr_make: u32,
+    f64_at: u32,
+) -> Vec<u8> {
     // param 0: items -> i32
     // locals: 1: len, 2: dl, 3: buf, 4: i
     let mut c = Code::new();
@@ -2309,6 +2316,8 @@ fn build_array_of_list(list_alloc: u32, shape1: u32, arr_make: u32, f64_at: u32)
     c.br(0);
     c.op(OP_END);
     c.op(OP_END);
+    c.local_get(0);
+    c.call(drop);
     c.local_get(1);
     c.op(OP_I64_EXTEND_I32_S);
     c.call(shape1);
@@ -2822,7 +2831,13 @@ fn build_array_identity(list_alloc: u32, shape2: u32, arr_make: u32) -> Vec<u8> 
     c.finish_body(&[(5, TY_I32)])
 }
 
-fn build_array_reshape(dup: u32, validate: u32, copy_shape: u32, arr_make: u32) -> Vec<u8> {
+fn build_array_reshape(
+    dup: u32,
+    drop: u32,
+    validate: u32,
+    copy_shape: u32,
+    arr_make: u32,
+) -> Vec<u8> {
     // params: 0: a, 1: new_shape -> i32
     // locals: 2: new_len, 3: ns, 4: dl
     let mut c = Code::new();
@@ -2847,6 +2862,9 @@ fn build_array_reshape(dup: u32, validate: u32, copy_shape: u32, arr_make: u32) 
     c.op(OP_I32_LE_S);
     c.if_(TY_VOID);
     c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.call(drop);
+    c.local_get(0);
     c.local_get(3);
     c.store(OP_I32_STORE, 2, 16);
     c.local_get(0);
@@ -2856,6 +2874,10 @@ fn build_array_reshape(dup: u32, validate: u32, copy_shape: u32, arr_make: u32) 
     c.local_get(4);
     c.call(dup);
     c.call(arr_make);
+    c.local_set(3);
+    c.local_get(0);
+    c.call(drop);
+    c.local_get(3);
     c.finish_body(&[(3, TY_I32)])
 }
 

@@ -52,6 +52,7 @@ pub struct WasiImports {
 pub struct Helpers {
     pub alloc: u32,
     pub dup: u32,
+    pub drop: u32,
     pub box_i64: u32,
     pub print: Option<u32>,
     pub eprint: Option<u32>,
@@ -160,8 +161,10 @@ pub fn emit_helpers(
     };
 
     let alloc = e.add(vec![TY_I32], vec![TY_I32], build_alloc_body());
+    let free = e.add(vec![TY_I32], vec![], build_free_body());
     let memcpy = e.add(vec![TY_I32, TY_I32, TY_I32], vec![], build_memcpy_body());
     let dup = e.add(vec![TY_I32], vec![TY_I32], build_dup_body());
+    let drop = e.add_self(vec![TY_I32], vec![], |idx| build_drop_body(idx, free));
     let box_i64 = e.add(vec![TY_I64], vec![TY_I32], build_box_i64_body(alloc));
     let print = wasi
         .fd_write
@@ -221,12 +224,12 @@ pub fn emit_helpers(
     let list_unique = e.add(
         vec![TY_I32, TY_I32],
         vec![TY_I32],
-        build_list_unique_body(list_alloc, list_elem_size, memcpy),
+        build_list_unique_body(list_alloc, list_elem_size, memcpy, dup),
     );
     let list_grow = e.add(
         vec![TY_I32],
         vec![],
-        build_list_grow_body(alloc, list_elem_size, memcpy),
+        build_list_grow_body(alloc, free, list_elem_size, memcpy),
     );
     let list_range = e.add(
         vec![TY_I64, TY_I64],
@@ -241,17 +244,17 @@ pub fn emit_helpers(
     let list_set_boxed = e.add(
         vec![TY_I32, TY_I32, TY_I32],
         vec![TY_I32],
-        build_list_set_boxed_body(list_unique),
+        build_list_set_boxed_body(list_unique, drop),
     );
     let list_push_boxed = e.add(
         vec![TY_I32, TY_I32],
         vec![TY_I32],
-        build_list_push_boxed_body(list_unique, list_grow),
+        build_list_push_boxed_body(list_unique, list_grow, drop),
     );
     let record_unique = e.add(
         vec![TY_I32],
         vec![TY_I32],
-        build_record_unique_body(alloc, memcpy),
+        build_record_unique_body(alloc, memcpy, dup),
     );
 
     let (
@@ -316,7 +319,7 @@ pub fn emit_helpers(
         let sort_i64 = e.add(
             vec![TY_I32, TY_I32],
             vec![TY_I32],
-            build_list_sort_i64_body(alloc, list_unique),
+            build_list_sort_i64_body(alloc, free, list_unique),
         );
         let sort_shell = e.add(
             vec![TY_I32, TY_I32],
@@ -334,7 +337,7 @@ pub fn emit_helpers(
 
     let (val_eq, val_hash) = if feat.val_eq || feat.map || feat.list_extra {
         let eq_idx = e.add_self(vec![TY_I32, TY_I32], vec![TY_I32], |idx| {
-            build_val_eq_body(idx, cmp_text, list_get_boxed)
+            build_val_eq_body(idx, cmp_text, list_get_boxed, drop)
         });
         let hash_idx = e.add(vec![TY_I32], vec![TY_I32], build_val_hash_body());
         (Some(eq_idx), Some(hash_idx))
@@ -347,22 +350,29 @@ pub fn emit_helpers(
             Some(e.add(
                 vec![TY_I32, TY_I64, TY_I64],
                 vec![TY_I32],
-                build_list_slice_body(list_alloc, list_elem_size, memcpy),
+                build_list_slice_body(list_alloc, list_elem_size, memcpy, dup),
             )),
             Some(e.add(
                 vec![TY_I32, TY_I32],
                 vec![TY_I32],
-                build_list_concat_body(list_alloc, list_elem_size, memcpy, list_get_boxed),
+                build_list_concat_body(
+                    list_alloc,
+                    list_elem_size,
+                    memcpy,
+                    list_get_boxed,
+                    dup,
+                    drop,
+                ),
             )),
             Some(e.add(
                 vec![TY_I32],
                 vec![TY_I32],
-                build_list_reverse_body(list_alloc, list_elem_size, memcpy),
+                build_list_reverse_body(list_alloc, list_elem_size, memcpy, dup, drop),
             )),
             Some(e.add(
                 vec![TY_I32, TY_I32],
                 vec![TY_I32],
-                build_list_contains_body(list_get_boxed, val_eq.unwrap()),
+                build_list_contains_body(list_get_boxed, val_eq.unwrap(), drop),
             )),
         )
     } else {
@@ -390,7 +400,7 @@ pub fn emit_helpers(
         let br = e.add(
             vec![TY_I32, TY_I32],
             vec![],
-            build_bytes_reserve_body(alloc, memcpy),
+            build_bytes_reserve_body(alloc, free, memcpy),
         );
         let bs = e.add(
             vec![TY_I32, TY_I64, TY_I64],
@@ -459,16 +469,20 @@ pub fn emit_helpers(
             vec![TY_I32],
             build_map_find_body(eq),
         );
-        let mrehash = e.add(vec![TY_I32, TY_I32], vec![], build_map_rehash_body(alloc));
+        let mrehash = e.add(
+            vec![TY_I32, TY_I32],
+            vec![],
+            build_map_rehash_body(alloc, free),
+        );
         let muniq = e.add(
             vec![TY_I32],
             vec![TY_I32],
-            build_map_unique_body(alloc, memcpy),
+            build_map_unique_body(alloc, memcpy, dup),
         );
         let mset = e.add(
             vec![TY_I32, TY_I32, TY_I32],
             vec![TY_I32],
-            build_map_set_body(alloc, memcpy, muniq, mrehash, mf, vh),
+            build_map_set_body(alloc, free, drop, memcpy, muniq, mrehash, mf, vh),
         );
         let mget = e.add(
             vec![TY_I32, TY_I32],
@@ -478,7 +492,7 @@ pub fn emit_helpers(
         let mgetor = e.add(
             vec![TY_I32, TY_I32, TY_I32],
             vec![TY_I32],
-            build_map_get_or_body(mf, vh, dup),
+            build_map_get_or_body(mf, vh, dup, drop),
         );
         let mhas = e.add(
             vec![TY_I32, TY_I32],
@@ -488,7 +502,7 @@ pub fn emit_helpers(
         let mrem = e.add(
             vec![TY_I32, TY_I32],
             vec![TY_I32],
-            build_map_remove_body(muniq, eq, vh),
+            build_map_remove_body(muniq, eq, vh, drop),
         );
         let mkeys = e.add(
             vec![TY_I32],
@@ -503,7 +517,7 @@ pub fn emit_helpers(
         let mtake = e.add(
             vec![TY_I32, TY_I32, TY_I32],
             vec![TY_I32],
-            build_map_take_at_body(mf, vh, dup),
+            build_map_take_at_body(mf, vh, dup, drop),
         );
         let mput = e.add(
             vec![TY_I32, TY_I32, TY_I32],
@@ -531,6 +545,7 @@ pub fn emit_helpers(
         let jh = emit_json_helpers(
             JsonDeps {
                 alloc,
+                drop,
                 memcpy,
                 box_i64,
                 list_alloc,
@@ -572,6 +587,7 @@ pub fn emit_helpers(
             ArrayDeps {
                 alloc,
                 dup,
+                drop,
                 memcpy,
                 box_i64,
                 list_alloc,
@@ -593,6 +609,7 @@ pub fn emit_helpers(
     Helpers {
         alloc,
         dup,
+        drop,
         box_i64,
         print,
         eprint,
@@ -656,29 +673,91 @@ pub fn emit_helpers(
 }
 
 fn build_alloc_body() -> Vec<u8> {
-    // param 0: size (i32) -> i32 (8-byte aligned ptr)
-    // locals: 1: ptr, 2: next, 3: cur_bytes
+    // param 0: size (i32) -> i32 (8-byte aligned ptr; [ptr - 8] holds size class 0..22 or -1)
+    // locals: 1: cls, 2: bsize, 3: slot_addr, 4: ptr, 5: raw, 6: next, 7: cur_bytes
     let mut c = Code::new();
-    c.global_get(0);
+    c.i32_const(0);
     c.local_set(1);
-    c.local_get(1);
+    c.i32_const(16);
+    c.local_set(2);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(2);
     c.local_get(0);
-    c.i32_const(7);
+    c.op(OP_I32_GE_S);
+    c.local_get(1);
+    c.i32_const(FREELIST_CLASSES);
+    c.op(OP_I32_GE_S);
+    c.op(OP_I32_OR);
+    c.br_if(1);
+    c.local_get(2);
+    c.i32_const(1);
+    c.op(OP_I32_SHL);
+    c.local_set(2);
+    c.local_get(1);
+    c.i32_const(1);
     c.op(OP_I32_ADD);
-    c.i32_const(-8);
-    c.op(OP_I32_AND);
+    c.local_set(1);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+
+    // Try popping from size-class free list when size <= 32 MiB
+    c.local_get(1);
+    c.i32_const(FREELIST_CLASSES);
+    c.op(OP_I32_LT_S);
+    c.if_(TY_VOID);
+    {
+        c.i32_const(SCRATCH_FREELIST);
+        c.local_get(1);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_tee(3);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.local_tee(4);
+        c.if_(TY_VOID);
+        {
+            c.local_get(3);
+            c.local_get(4);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.store(OP_I32_STORE, 2, 0);
+            c.local_get(4);
+            c.op(OP_RETURN);
+        }
+        c.op(OP_END);
+    }
+    c.op(OP_ELSE);
+    {
+        c.local_get(0);
+        c.i32_const(7);
+        c.op(OP_I32_ADD);
+        c.i32_const(-8);
+        c.op(OP_I32_AND);
+        c.local_set(2);
+        c.i32_const(-1);
+        c.local_set(1);
+    }
+    c.op(OP_END);
+
+    // Bump-allocate 8-byte header + bsize payload
+    c.global_get(0);
+    c.local_tee(5);
+    c.i32_const(8);
     c.op(OP_I32_ADD);
-    c.local_tee(2);
+    c.local_get(2);
+    c.op(OP_I32_ADD);
+    c.local_tee(6);
     c.op(OP_MEMORY_SIZE);
     c.buf.push(0x00);
     c.i32_const(16);
     c.op(OP_I32_SHL);
-    c.local_tee(3);
+    c.local_tee(7);
     c.op(OP_I32_GT_U);
     c.if_(TY_VOID);
     {
-        c.local_get(2);
-        c.local_get(3);
+        c.local_get(6);
+        c.local_get(7);
         c.op(OP_I32_SUB);
         c.i32_const(65535);
         c.op(OP_I32_ADD);
@@ -693,10 +772,377 @@ fn build_alloc_body() -> Vec<u8> {
         c.op(OP_END);
     }
     c.op(OP_END);
-    c.local_get(2);
+    c.local_get(6);
     c.global_set(0);
+    c.local_get(5);
     c.local_get(1);
-    c.finish_body(&[(3, TY_I32)])
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(5);
+    c.i32_const(0);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(5);
+    c.i32_const(8);
+    c.op(OP_I32_ADD);
+    c.finish_body(&[(7, TY_I32)])
+}
+
+fn build_free_body() -> Vec<u8> {
+    // param 0: ptr (i32) -> ()
+    // locals: 1: cls, 2: slot_addr
+    let mut c = Code::new();
+    c.local_get(0);
+    c.i32_const(DATA_START as i32);
+    c.op(OP_I32_LT_U);
+    c.if_(TY_VOID);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    c.local_get(0);
+    c.i32_const(8);
+    c.op(OP_I32_SUB);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.local_tee(1);
+    c.i32_const(FREELIST_CLASSES);
+    c.op(OP_I32_LT_U);
+    c.if_(TY_VOID);
+    {
+        c.i32_const(SCRATCH_FREELIST);
+        c.local_get(1);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_tee(2);
+        c.local_get(0);
+        c.local_get(2);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.store(OP_I32_STORE, 2, 0);
+        c.local_get(0);
+        c.store(OP_I32_STORE, 2, 0);
+    }
+    c.op(OP_END);
+    c.finish_body(&[(2, TY_I32)])
+}
+
+fn build_drop_body(self_idx: u32, free_idx: u32) -> Vec<u8> {
+    // param 0: ptr (i32) -> ()
+    // locals: 1: rc, 2: tag, 3: n, 4: i, 5: dp, 6: off
+    let mut c = Code::new();
+    c.local_get(0);
+    c.i32_const(DATA_START as i32);
+    c.op(OP_I32_LT_U);
+    c.if_(TY_VOID);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.local_tee(1);
+    c.i32_const(0);
+    c.op(OP_I32_LE_S);
+    c.if_(TY_VOID);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    c.local_get(1);
+    c.i32_const(1);
+    c.op(OP_I32_GT_S);
+    c.if_(TY_VOID);
+    c.local_get(0);
+    c.local_get(1);
+    c.i32_const(1);
+    c.op(OP_I32_SUB);
+    c.store(OP_I32_STORE, 2, 0);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    // rc == 1 -> mark as freeing (-1) to prevent double-free / cycles from re-entering
+    c.local_get(0);
+    c.i32_const(-1);
+    c.store(OP_I32_STORE, 2, 0);
+
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 4);
+    c.local_set(2);
+
+    // TAG_TEXT | TAG_BOX: single allocation, no children
+    c.local_get(2);
+    c.i32_const(TAG_TEXT);
+    c.op(OP_I32_EQ);
+    c.local_get(2);
+    c.i32_const(TAG_BOX);
+    c.op(OP_I32_EQ);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    c.local_get(0);
+    c.call(free_idx);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+
+    // TAG_BYTES: free backing buffer if non-zero, then header
+    c.local_get(2);
+    c.i32_const(TAG_BYTES);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_tee(5);
+        c.if_(TY_VOID);
+        c.local_get(5);
+        c.call(free_idx);
+        c.op(OP_END);
+        c.local_get(0);
+        c.call(free_idx);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // TAG_LIST: drop LK_VAL elements, free backing buffer, then header
+    c.local_get(2);
+    c.i32_const(TAG_LIST);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_tee(5);
+        c.if_(TY_VOID);
+        {
+            c.local_get(0);
+            c.load(OP_I32_LOAD, 2, 16);
+            c.i32_const(LK_VAL);
+            c.op(OP_I32_EQ);
+            c.if_(TY_VOID);
+            {
+                c.local_get(0);
+                c.load(OP_I32_LOAD, 2, 8);
+                c.local_set(3);
+                c.i32_const(0);
+                c.local_set(4);
+                c.block(TY_VOID);
+                c.loop_(TY_VOID);
+                c.local_get(4);
+                c.local_get(3);
+                c.op(OP_I32_GE_S);
+                c.br_if(1);
+                c.local_get(5);
+                c.local_get(4);
+                c.i32_const(2);
+                c.op(OP_I32_SHL);
+                c.op(OP_I32_ADD);
+                c.load(OP_I32_LOAD, 2, 0);
+                c.call(self_idx);
+                c.local_get(4);
+                c.i32_const(1);
+                c.op(OP_I32_ADD);
+                c.local_set(4);
+                c.br(0);
+                c.op(OP_END);
+                c.op(OP_END);
+            }
+            c.op(OP_END);
+            c.local_get(5);
+            c.call(free_idx);
+        }
+        c.op(OP_END);
+        c.local_get(0);
+        c.call(free_idx);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // TAG_RECORD: nfields at +8, ptrs at +16..
+    c.local_get(2);
+    c.i32_const(TAG_RECORD);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.local_set(3);
+        c.i32_const(0);
+        c.local_set(4);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(4);
+        c.local_get(3);
+        c.op(OP_I32_GE_S);
+        c.br_if(1);
+        c.local_get(0);
+        c.local_get(4);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 16);
+        c.call(self_idx);
+        c.local_get(4);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(4);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.local_get(0);
+        c.call(free_idx);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // TAG_VARIANT | TAG_CLOSURE: n at +12, ptrs at +16..
+    c.local_get(2);
+    c.i32_const(TAG_VARIANT);
+    c.op(OP_I32_EQ);
+    c.local_get(2);
+    c.i32_const(TAG_CLOSURE);
+    c.op(OP_I32_EQ);
+    c.op(OP_I32_OR);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 12);
+        c.local_set(3);
+        c.i32_const(0);
+        c.local_set(4);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(4);
+        c.local_get(3);
+        c.op(OP_I32_GE_S);
+        c.br_if(1);
+        c.local_get(0);
+        c.local_get(4);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_I32_LOAD, 2, 16);
+        c.call(self_idx);
+        c.local_get(4);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(4);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
+        c.local_get(0);
+        c.call(free_idx);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // TAG_MAP: drop live (key, val) entries, free entries_ptr and buckets_ptr, then header
+    c.local_get(2);
+    c.i32_const(TAG_MAP);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 24);
+        c.local_tee(5);
+        c.if_(TY_VOID);
+        {
+            c.local_get(0);
+            c.load(OP_I32_LOAD, 2, 12);
+            c.local_set(3);
+            c.i32_const(0);
+            c.local_set(4);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(4);
+            c.local_get(3);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+            c.local_get(5);
+            c.local_get(4);
+            c.i32_const(4);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.local_tee(6);
+            c.load(OP_I32_LOAD, 2, 12);
+            c.if_(TY_VOID);
+            {
+                c.local_get(6);
+                c.load(OP_I32_LOAD, 2, 0);
+                c.call(self_idx);
+                c.local_get(6);
+                c.load(OP_I32_LOAD, 2, 4);
+                c.call(self_idx);
+            }
+            c.op(OP_END);
+            c.local_get(4);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(4);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+            c.local_get(5);
+            c.call(free_idx);
+        }
+        c.op(OP_END);
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 28);
+        c.local_tee(5);
+        c.if_(TY_VOID);
+        c.local_get(5);
+        c.call(free_idx);
+        c.op(OP_END);
+        c.local_get(0);
+        c.call(free_idx);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    // TAG_TASK: if done, drop result_ptr (+12); if pending, drop n_args (+20) at +40..
+    c.local_get(2);
+    c.i32_const(TAG_TASK);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    {
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 8);
+        c.if_(TY_VOID);
+        {
+            c.local_get(0);
+            c.load(OP_I32_LOAD, 2, 12);
+            c.call(self_idx);
+        }
+        c.op(OP_ELSE);
+        {
+            c.local_get(0);
+            c.load(OP_I32_LOAD, 2, 20);
+            c.local_set(3);
+            c.i32_const(0);
+            c.local_set(4);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(4);
+            c.local_get(3);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+            c.local_get(0);
+            c.local_get(4);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.load(OP_I32_LOAD, 2, 40);
+            c.call(self_idx);
+            c.local_get(4);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(4);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+        }
+        c.op(OP_END);
+        c.local_get(0);
+        c.call(free_idx);
+        c.op(OP_RETURN);
+    }
+    c.op(OP_END);
+
+    c.local_get(0);
+    c.call(free_idx);
+    c.finish_body(&[(6, TY_I32)])
 }
 
 fn build_memcpy_body() -> Vec<u8> {
@@ -2317,9 +2763,14 @@ fn build_list_alloc_body(alloc_idx: u32, elem_size_idx: u32) -> Vec<u8> {
     c.finish_body(&[(2, TY_I32)])
 }
 
-fn build_list_unique_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+fn build_list_unique_body(
+    list_alloc_idx: u32,
+    elem_size_idx: u32,
+    memcpy_idx: u32,
+    dup_idx: u32,
+) -> Vec<u8> {
     // params: 0: list_ptr, 1: want_ek -> i32
-    // locals: 2: len, 3: cap, 4: ek, 5: nl, 6: es
+    // locals: 2: len, 3: cap, 4: ek, 5: nl, 6: es, 7: i, 8: ndata
     let mut c = Code::new();
     c.local_get(0);
     c.op(OP_I32_EQZ);
@@ -2389,21 +2840,57 @@ fn build_list_unique_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u
         c.local_set(6);
         c.local_get(5);
         c.load(OP_I32_LOAD, 2, 20);
+        c.local_tee(8);
         c.local_get(0);
         c.load(OP_I32_LOAD, 2, 20);
         c.local_get(2);
         c.local_get(6);
         c.op(OP_I32_MUL);
         c.call(memcpy_idx);
+        c.local_get(4);
+        c.i32_const(LK_VAL);
+        c.op(OP_I32_EQ);
+        c.if_(TY_VOID);
+        {
+            c.i32_const(0);
+            c.local_set(7);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(7);
+            c.local_get(2);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+            c.local_get(8);
+            c.local_get(7);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.call(dup_idx);
+            c.op(OP_DROP);
+            c.local_get(7);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(7);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+        }
+        c.op(OP_END);
     }
     c.op(OP_END);
     c.local_get(5);
-    c.finish_body(&[(5, TY_I32)])
+    c.finish_body(&[(7, TY_I32)])
 }
 
-fn build_list_grow_body(alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+fn build_list_grow_body(
+    alloc_idx: u32,
+    free_idx: u32,
+    elem_size_idx: u32,
+    memcpy_idx: u32,
+) -> Vec<u8> {
     // param 0: list_ptr -> ()
-    // locals: 1: len, 2: cap, 3: es, 4: ncap, 5: ndata
+    // locals: 1: len, 2: cap, 3: es, 4: ncap, 5: ndata, 6: old_data
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
@@ -2435,19 +2922,26 @@ fn build_list_grow_body(alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u32) -> 
     c.op(OP_I32_MUL);
     c.call(alloc_idx);
     c.local_set(5);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(6);
     c.local_get(1);
     c.i32_const(0);
     c.op(OP_I32_GT_S);
     c.if_(TY_VOID);
     {
         c.local_get(5);
-        c.local_get(0);
-        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(6);
         c.local_get(1);
         c.local_get(3);
         c.op(OP_I32_MUL);
         c.call(memcpy_idx);
     }
+    c.op(OP_END);
+    c.local_get(6);
+    c.if_(TY_VOID);
+    c.local_get(6);
+    c.call(free_idx);
     c.op(OP_END);
     c.local_get(0);
     c.local_get(4);
@@ -2455,7 +2949,7 @@ fn build_list_grow_body(alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u32) -> 
     c.local_get(0);
     c.local_get(5);
     c.store(OP_I32_STORE, 2, 20);
-    c.finish_body(&[(5, TY_I32)])
+    c.finish_body(&[(6, TY_I32)])
 }
 
 fn build_list_range_body(list_alloc_idx: u32) -> Vec<u8> {
@@ -2580,9 +3074,9 @@ fn build_list_get_boxed_body(box_i64_idx: u32, dup_idx: u32) -> Vec<u8> {
 }
 
 /// Sets element `idx` in any list from a boxed `Value` ptr, unboxing if the list is flat.
-fn build_list_set_boxed_body(list_unique_idx: u32) -> Vec<u8> {
+fn build_list_set_boxed_body(list_unique_idx: u32, drop_idx: u32) -> Vec<u8> {
     // params: 0: list, 1: idx (i32), 2: val (Value ptr) -> i32 (List)
-    // locals: 3: l, 4: ek, 5: data
+    // locals: 3: l, 4: ek, 5: data, 6: slot
     let mut c = Code::new();
     c.local_get(0);
     c.i32_const(LK_VAL);
@@ -2603,6 +3097,10 @@ fn build_list_set_boxed_body(list_unique_idx: u32) -> Vec<u8> {
         c.i32_const(2);
         c.op(OP_I32_SHL);
         c.op(OP_I32_ADD);
+        c.local_tee(6);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.call(drop_idx);
+        c.local_get(6);
         c.local_get(2);
         c.store(OP_I32_STORE, 2, 0);
         c.local_get(3);
@@ -2626,6 +3124,8 @@ fn build_list_set_boxed_body(list_unique_idx: u32) -> Vec<u8> {
         c.local_get(2);
         c.load(OP_I64_LOAD, 3, 8);
         c.store(OP_I64_STORE, 3, 0);
+        c.local_get(2);
+        c.call(drop_idx);
         c.local_get(3);
         c.op(OP_RETURN);
     }
@@ -2644,6 +3144,8 @@ fn build_list_set_boxed_body(list_unique_idx: u32) -> Vec<u8> {
         c.load(OP_I64_LOAD, 3, 8);
         c.op(OP_I32_WRAP_I64);
         c.store(OP_I32_STORE, 2, 0);
+        c.local_get(2);
+        c.call(drop_idx);
         c.local_get(3);
         c.op(OP_RETURN);
     }
@@ -2656,12 +3158,14 @@ fn build_list_set_boxed_body(list_unique_idx: u32) -> Vec<u8> {
     c.load(OP_I64_LOAD, 3, 8);
     c.op(OP_I32_WRAP_I64);
     c.store(OP_I32_STORE8, 0, 0);
+    c.local_get(2);
+    c.call(drop_idx);
     c.local_get(3);
-    c.finish_body(&[(3, TY_I32)])
+    c.finish_body(&[(4, TY_I32)])
 }
 
 /// Pushes a boxed `Value` ptr onto any list (flat or `LK_VAL`).
-fn build_list_push_boxed_body(list_unique_idx: u32, list_grow_idx: u32) -> Vec<u8> {
+fn build_list_push_boxed_body(list_unique_idx: u32, list_grow_idx: u32, drop_idx: u32) -> Vec<u8> {
     // params: 0: list, 1: val (Value ptr) -> i32 (List)
     // locals: 2: l, 3: len, 4: ek, 5: data
     let mut c = Code::new();
@@ -2742,6 +3246,8 @@ fn build_list_push_boxed_body(list_unique_idx: u32, list_grow_idx: u32) -> Vec<u
             c.op(OP_END);
         }
         c.op(OP_END);
+        c.local_get(1);
+        c.call(drop_idx);
     }
     c.op(OP_END);
     c.local_get(2);
@@ -2754,7 +3260,7 @@ fn build_list_push_boxed_body(list_unique_idx: u32, list_grow_idx: u32) -> Vec<u
 }
 
 /// 8-bit LSD radix sort for flat `LK_I64` lists, skipping zero-variance byte passes.
-fn build_list_sort_i64_body(alloc_idx: u32, list_unique_idx: u32) -> Vec<u8> {
+fn build_list_sort_i64_body(alloc_idx: u32, free_idx: u32, list_unique_idx: u32) -> Vec<u8> {
     // params: 0: list, 1: unsigned (0/1) -> i32 (List)
     // locals i32: 2: l, 3: n, 4: src, 5: dst, 6: counts, 7: pass, 8: i, 9: b, 10: acc, 11: cnt, 12: tmp_ptr
     // locals i64: 13: first, 14: diff, 15: val
@@ -3036,6 +3542,12 @@ fn build_list_sort_i64_body(alloc_idx: u32, list_unique_idx: u32) -> Vec<u8> {
     c.local_get(3);
     c.store(OP_I32_STORE, 2, 12);
     c.op(OP_END);
+
+    // Free the unused ping-pong buffer (`dst`) and the 1024-byte `counts` buffer.
+    c.local_get(5);
+    c.call(free_idx);
+    c.local_get(6);
+    c.call(free_idx);
 
     c.local_get(2);
     c.finish_body(&[(11, TY_I32), (3, TY_I64)])
@@ -3390,9 +3902,14 @@ fn build_list_sort_dispatch_body(sort_i64_idx: u32, sort_shell_idx: u32) -> Vec<
     c.finish_body(&[])
 }
 
-fn build_list_slice_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+fn build_list_slice_body(
+    list_alloc_idx: u32,
+    elem_size_idx: u32,
+    memcpy_idx: u32,
+    dup_idx: u32,
+) -> Vec<u8> {
     // params: 0: list, 1: start (i64), 2: end (i64) -> i32 (List)
-    // locals: 3: len, 4: s, 5: e, 6: nlen, 7: ek, 8: es, 9: out
+    // locals: 3: len, 4: s, 5: e, 6: nlen, 7: ek, 8: es, 9: out, 10: i, 11: odata
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
@@ -3441,6 +3958,7 @@ fn build_list_slice_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u3
         c.local_set(8);
         c.local_get(9);
         c.load(OP_I32_LOAD, 2, 20);
+        c.local_tee(11);
         c.local_get(0);
         c.load(OP_I32_LOAD, 2, 20);
         c.local_get(4);
@@ -3451,10 +3969,40 @@ fn build_list_slice_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u3
         c.local_get(8);
         c.op(OP_I32_MUL);
         c.call(memcpy_idx);
+        c.local_get(7);
+        c.i32_const(LK_VAL);
+        c.op(OP_I32_EQ);
+        c.if_(TY_VOID);
+        {
+            c.i32_const(0);
+            c.local_set(10);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(10);
+            c.local_get(6);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+            c.local_get(11);
+            c.local_get(10);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.call(dup_idx);
+            c.op(OP_DROP);
+            c.local_get(10);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(10);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+        }
+        c.op(OP_END);
     }
     c.op(OP_END);
     c.local_get(9);
-    c.finish_body(&[(7, TY_I32)])
+    c.finish_body(&[(9, TY_I32)])
 }
 
 fn build_list_concat_body(
@@ -3462,9 +4010,11 @@ fn build_list_concat_body(
     elem_size_idx: u32,
     memcpy_idx: u32,
     list_get_boxed_idx: u32,
+    dup_idx: u32,
+    drop_idx: u32,
 ) -> Vec<u8> {
-    // params: 0: a, 1: b -> i32 (List)
-    // locals: 2: la, 3: lb, 4: eka, 5: ekb, 6: es, 7: out, 8: i
+    // params: 0: a (Take), 1: b (Read) -> i32 (List)
+    // locals: 2: la, 3: lb, 4: eka, 5: ekb, 6: es, 7: out, 8: i, 9: odata, 10: tot
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
@@ -3501,21 +4051,22 @@ fn build_list_concat_body(
         c.local_get(2);
         c.local_get(3);
         c.op(OP_I32_ADD);
+        c.local_tee(10);
         c.call(list_alloc_idx);
         c.local_tee(7);
-        c.local_get(2);
-        c.local_get(3);
-        c.op(OP_I32_ADD);
+        c.local_get(10);
         c.store(OP_I32_STORE, 2, 8);
         c.local_get(4);
         c.call(elem_size_idx);
         c.local_set(6);
+        c.local_get(7);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_set(9);
         c.local_get(2);
         c.i32_const(0);
         c.op(OP_I32_GT_S);
         c.if_(TY_VOID);
-        c.local_get(7);
-        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(9);
         c.local_get(0);
         c.load(OP_I32_LOAD, 2, 20);
         c.local_get(2);
@@ -3527,8 +4078,7 @@ fn build_list_concat_body(
         c.i32_const(0);
         c.op(OP_I32_GT_S);
         c.if_(TY_VOID);
-        c.local_get(7);
-        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(9);
         c.local_get(2);
         c.local_get(6);
         c.op(OP_I32_MUL);
@@ -3540,6 +4090,38 @@ fn build_list_concat_body(
         c.op(OP_I32_MUL);
         c.call(memcpy_idx);
         c.op(OP_END);
+        c.local_get(4);
+        c.i32_const(LK_VAL);
+        c.op(OP_I32_EQ);
+        c.if_(TY_VOID);
+        {
+            c.i32_const(0);
+            c.local_set(8);
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(8);
+            c.local_get(10);
+            c.op(OP_I32_GE_S);
+            c.br_if(1);
+            c.local_get(9);
+            c.local_get(8);
+            c.i32_const(2);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.call(dup_idx);
+            c.op(OP_DROP);
+            c.local_get(8);
+            c.i32_const(1);
+            c.op(OP_I32_ADD);
+            c.local_set(8);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+        }
+        c.op(OP_END);
+        c.local_get(0);
+        c.call(drop_idx);
         c.local_get(7);
         c.op(OP_RETURN);
     }
@@ -3606,13 +4188,21 @@ fn build_list_concat_body(
     c.br(0);
     c.op(OP_END);
     c.op(OP_END);
+    c.local_get(0);
+    c.call(drop_idx);
     c.local_get(7);
-    c.finish_body(&[(7, TY_I32)])
+    c.finish_body(&[(9, TY_I32)])
 }
 
-fn build_list_reverse_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: u32) -> Vec<u8> {
-    // param 0: list -> i32
-    // locals: 1: n, 2: ek, 3: es, 4: out, 5: i
+fn build_list_reverse_body(
+    list_alloc_idx: u32,
+    elem_size_idx: u32,
+    memcpy_idx: u32,
+    dup_idx: u32,
+    drop_idx: u32,
+) -> Vec<u8> {
+    // param 0: list (Take) -> i32
+    // locals: 1: n, 2: ek, 3: es, 4: out, 5: i, 6: odata
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
@@ -3626,6 +4216,9 @@ fn build_list_reverse_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: 
     c.local_tee(4);
     c.local_get(1);
     c.store(OP_I32_STORE, 2, 8);
+    c.local_get(4);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(6);
     c.local_get(2);
     c.call(elem_size_idx);
     c.local_set(3);
@@ -3635,8 +4228,7 @@ fn build_list_reverse_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: 
     c.local_get(1);
     c.op(OP_I32_GE_S);
     c.br_if(1);
-    c.local_get(4);
-    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(6);
     c.local_get(5);
     c.local_get(3);
     c.op(OP_I32_MUL);
@@ -3653,6 +4245,19 @@ fn build_list_reverse_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: 
     c.op(OP_I32_ADD);
     c.local_get(3);
     c.call(memcpy_idx);
+    c.local_get(2);
+    c.i32_const(LK_VAL);
+    c.op(OP_I32_EQ);
+    c.if_(TY_VOID);
+    c.local_get(6);
+    c.local_get(5);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD, 2, 0);
+    c.call(dup_idx);
+    c.op(OP_DROP);
+    c.op(OP_END);
     c.local_get(5);
     c.i32_const(1);
     c.op(OP_I32_ADD);
@@ -3660,13 +4265,15 @@ fn build_list_reverse_body(list_alloc_idx: u32, elem_size_idx: u32, memcpy_idx: 
     c.br(0);
     c.op(OP_END);
     c.op(OP_END);
+    c.local_get(0);
+    c.call(drop_idx);
     c.local_get(4);
-    c.finish_body(&[(5, TY_I32)])
+    c.finish_body(&[(6, TY_I32)])
 }
 
-fn build_list_contains_body(list_get_boxed_idx: u32, val_eq_idx: u32) -> Vec<u8> {
+fn build_list_contains_body(list_get_boxed_idx: u32, val_eq_idx: u32, drop_idx: u32) -> Vec<u8> {
     // params: 0: list, 1: item (boxed Value ptr) -> i32 (0/1)
-    // locals: 2: n, 3: i
+    // locals: 2: n, 3: i, 4: elem, 5: eq
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
@@ -3680,8 +4287,13 @@ fn build_list_contains_body(list_get_boxed_idx: u32, val_eq_idx: u32) -> Vec<u8>
     c.local_get(0);
     c.local_get(3);
     c.call(list_get_boxed_idx);
+    c.local_tee(4);
     c.local_get(1);
     c.call(val_eq_idx);
+    c.local_set(5);
+    c.local_get(4);
+    c.call(drop_idx);
+    c.local_get(5);
     c.if_(TY_VOID);
     c.i32_const(1);
     c.op(OP_RETURN);
@@ -3694,10 +4306,12 @@ fn build_list_contains_body(list_get_boxed_idx: u32, val_eq_idx: u32) -> Vec<u8>
     c.op(OP_END);
     c.op(OP_END);
     c.i32_const(0);
-    c.finish_body(&[(2, TY_I32)])
+    c.finish_body(&[(4, TY_I32)])
 }
 
-fn build_record_unique_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+fn build_record_unique_body(alloc_idx: u32, memcpy_idx: u32, dup_idx: u32) -> Vec<u8> {
+    // param 0: rec -> i32
+    // locals: 1: nfields, 2: bytes, 3: nr, 4: i
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 0);
@@ -3731,8 +4345,31 @@ fn build_record_unique_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.local_get(3);
     c.i32_const(1);
     c.store(OP_I32_STORE, 2, 0);
+    c.i32_const(0);
+    c.local_set(4);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(4);
+    c.local_get(1);
+    c.op(OP_I32_GE_S);
+    c.br_if(1);
     c.local_get(3);
-    c.finish_body(&[(3, TY_I32)])
+    c.local_get(4);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.call(dup_idx);
+    c.op(OP_DROP);
+    c.local_get(4);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(4);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    c.local_get(3);
+    c.finish_body(&[(4, TY_I32)])
 }
 
 // ---------------------------------------------------------------------------
@@ -3827,9 +4464,9 @@ fn build_bytes_unique_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.finish_body(&[(3, TY_I32)])
 }
 
-fn build_bytes_reserve_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+fn build_bytes_reserve_body(alloc_idx: u32, free_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     // params: 0: b, 1: extra -> ()
-    // locals: 2: len, 3: need, 4: cap, 5: ndata
+    // locals: 2: len, 3: need, 4: cap, 5: ndata, 6: old_data
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
@@ -3867,15 +4504,22 @@ fn build_bytes_reserve_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.local_get(4);
     c.call(alloc_idx);
     c.local_set(5);
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_set(6);
     c.local_get(2);
     c.i32_const(0);
     c.op(OP_I32_GT_S);
     c.if_(TY_VOID);
     c.local_get(5);
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(6);
     c.local_get(2);
     c.call(memcpy_idx);
+    c.op(OP_END);
+    c.local_get(6);
+    c.if_(TY_VOID);
+    c.local_get(6);
+    c.call(free_idx);
     c.op(OP_END);
     c.local_get(0);
     c.local_get(4);
@@ -3883,7 +4527,7 @@ fn build_bytes_reserve_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.local_get(0);
     c.local_get(5);
     c.store(OP_I32_STORE, 2, 20);
-    c.finish_body(&[(4, TY_I32)])
+    c.finish_body(&[(5, TY_I32)])
 }
 
 fn build_bytes_slice_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
@@ -4263,9 +4907,14 @@ fn build_hex_of_bytes_body(alloc_idx: u32) -> Vec<u8> {
 // Value equality & hashing
 // ---------------------------------------------------------------------------
 
-fn build_val_eq_body(self_idx: u32, cmp_text_idx: u32, list_get_boxed_idx: u32) -> Vec<u8> {
+fn build_val_eq_body(
+    self_idx: u32,
+    cmp_text_idx: u32,
+    list_get_boxed_idx: u32,
+    drop_idx: u32,
+) -> Vec<u8> {
     // params: 0: a, 1: b -> i32 (0 or 1)
-    // locals: 2: ta, 3: tb, 4: n, 5: i
+    // locals: 2: ta, 3: tb, 4: n, 5: i, 6: ea, 7: eb, 8: eq
     let mut c = Code::new();
     c.local_get(0);
     c.local_get(1);
@@ -4345,10 +4994,18 @@ fn build_val_eq_body(self_idx: u32, cmp_text_idx: u32, list_get_boxed_idx: u32) 
         c.local_get(0);
         c.local_get(5);
         c.call(list_get_boxed_idx);
+        c.local_tee(6);
         c.local_get(1);
         c.local_get(5);
         c.call(list_get_boxed_idx);
+        c.local_tee(7);
         c.call(self_idx);
+        c.local_set(8);
+        c.local_get(6);
+        c.call(drop_idx);
+        c.local_get(7);
+        c.call(drop_idx);
+        c.local_get(8);
         c.op(OP_I32_EQZ);
         c.if_(TY_VOID);
         c.i32_const(0);
@@ -4529,7 +5186,7 @@ fn build_val_eq_body(self_idx: u32, cmp_text_idx: u32, list_get_boxed_idx: u32) 
     c.op(OP_END);
 
     c.i32_const(0);
-    c.finish_body(&[(4, TY_I32)])
+    c.finish_body(&[(7, TY_I32)])
 }
 
 fn build_val_hash_body() -> Vec<u8> {
@@ -4723,9 +5380,9 @@ fn build_map_find_body(val_eq_idx: u32) -> Vec<u8> {
     c.finish_body(&[(7, TY_I32)])
 }
 
-fn build_map_rehash_body(alloc_idx: u32) -> Vec<u8> {
+fn build_map_rehash_body(alloc_idx: u32, free_idx: u32) -> Vec<u8> {
     // params: 0: m, 1: new_bcap -> ()
-    // locals: 2: nb, 3: i, 4: mask, 5: elen, 6: eptr, 7: eoff, 8: slot
+    // locals: 2: nb, 3: i, 4: mask, 5: elen, 6: eptr, 7: eoff, 8: slot, 9: old_bptr
     let mut c = Code::new();
     c.local_get(1);
     c.i32_const(2);
@@ -4824,17 +5481,24 @@ fn build_map_rehash_body(alloc_idx: u32) -> Vec<u8> {
     c.op(OP_END);
 
     c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 28);
+    c.local_tee(9);
+    c.if_(TY_VOID);
+    c.local_get(9);
+    c.call(free_idx);
+    c.op(OP_END);
+    c.local_get(0);
     c.local_get(1);
     c.store(OP_I32_STORE, 2, 20);
     c.local_get(0);
     c.local_get(2);
     c.store(OP_I32_STORE, 2, 28);
-    c.finish_body(&[(7, TY_I32)])
+    c.finish_body(&[(8, TY_I32)])
 }
 
-fn build_map_unique_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
+fn build_map_unique_body(alloc_idx: u32, memcpy_idx: u32, dup_idx: u32) -> Vec<u8> {
     // param 0: m -> i32
-    // locals: 1: nm, 2: ecap, 3: bcap, 4: nep, 5: nbp
+    // locals: 1: nm, 2: ecap, 3: bcap, 4: nep, 5: nbp, 6: i, 7: elen, 8: eoff
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 0);
@@ -4884,6 +5548,42 @@ fn build_map_unique_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
         c.local_get(1);
         c.local_get(4);
         c.store(OP_I32_STORE, 2, 24);
+        // Dup live (key, val) entries so dropping the original and clone stays balanced
+        c.local_get(0);
+        c.load(OP_I32_LOAD, 2, 12);
+        c.local_set(7);
+        c.i32_const(0);
+        c.local_set(6);
+        c.block(TY_VOID);
+        c.loop_(TY_VOID);
+        c.local_get(6);
+        c.local_get(7);
+        c.op(OP_I32_GE_S);
+        c.br_if(1);
+        c.local_get(4);
+        c.local_get(6);
+        c.i32_const(4);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_tee(8);
+        c.load(OP_I32_LOAD, 2, 12);
+        c.if_(TY_VOID);
+        c.local_get(8);
+        c.load(OP_I32_LOAD, 2, 0);
+        c.call(dup_idx);
+        c.op(OP_DROP);
+        c.local_get(8);
+        c.load(OP_I32_LOAD, 2, 4);
+        c.call(dup_idx);
+        c.op(OP_DROP);
+        c.op(OP_END);
+        c.local_get(6);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_set(6);
+        c.br(0);
+        c.op(OP_END);
+        c.op(OP_END);
     }
     c.op(OP_END);
 
@@ -4913,11 +5613,14 @@ fn build_map_unique_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.op(OP_END);
 
     c.local_get(1);
-    c.finish_body(&[(5, TY_I32)])
+    c.finish_body(&[(8, TY_I32)])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_map_set_body(
     alloc_idx: u32,
+    free_idx: u32,
+    drop_idx: u32,
     memcpy_idx: u32,
     map_unique_idx: u32,
     map_rehash_idx: u32,
@@ -4925,7 +5628,7 @@ fn build_map_set_body(
     val_hash_idx: u32,
 ) -> Vec<u8> {
     // params: 0: m, 1: key, 2: val -> i32 (Map)
-    // locals: 3: nm, 4: h, 5: idx, 6: elen, 7: ecap, 8: bcap, 9: nep, 10: mask, 11: slot, 12: bptr
+    // locals: 3: nm, 4: h, 5: idx, 6: elen, 7: ecap, 8: bcap, 9: nep, 10: mask, 11: slot, 12: bptr, 13: old_ptr
     let mut c = Code::new();
     c.local_get(0);
     c.call(map_unique_idx);
@@ -4950,6 +5653,12 @@ fn build_map_set_body(
         c.i32_const(4);
         c.op(OP_I32_SHL);
         c.op(OP_I32_ADD);
+        c.local_tee(9);
+        c.load(OP_I32_LOAD, 2, 4);
+        c.call(drop_idx);
+        c.local_get(1);
+        c.call(drop_idx);
+        c.local_get(9);
         c.local_get(2);
         c.store(OP_I32_STORE, 2, 4);
         c.local_get(3);
@@ -5018,17 +5727,24 @@ fn build_map_set_body(
         c.op(OP_I32_SHL);
         c.call(alloc_idx);
         c.local_set(9);
+        c.local_get(3);
+        c.load(OP_I32_LOAD, 2, 24);
+        c.local_set(13);
         c.local_get(6);
         c.i32_const(0);
         c.op(OP_I32_GT_S);
         c.if_(TY_VOID);
         c.local_get(9);
-        c.local_get(3);
-        c.load(OP_I32_LOAD, 2, 24);
+        c.local_get(13);
         c.local_get(6);
         c.i32_const(4);
         c.op(OP_I32_SHL);
         c.call(memcpy_idx);
+        c.op(OP_END);
+        c.local_get(13);
+        c.if_(TY_VOID);
+        c.local_get(13);
+        c.call(free_idx);
         c.op(OP_END);
         c.local_get(3);
         c.local_get(7);
@@ -5113,7 +5829,7 @@ fn build_map_set_body(
     c.store(OP_I32_STORE, 2, 12);
 
     c.local_get(3);
-    c.finish_body(&[(10, TY_I32)])
+    c.finish_body(&[(11, TY_I32)])
 }
 
 fn build_map_get_body(
@@ -5183,8 +5899,13 @@ fn build_map_get_body(
     c.finish_body(&[(2, TY_I32)])
 }
 
-fn build_map_get_or_body(map_find_idx: u32, val_hash_idx: u32, dup_idx: u32) -> Vec<u8> {
-    // params: 0: m, 1: key, 2: def -> i32 (Value)
+fn build_map_get_or_body(
+    map_find_idx: u32,
+    val_hash_idx: u32,
+    dup_idx: u32,
+    drop_idx: u32,
+) -> Vec<u8> {
+    // params: 0: m, 1: key, 2: def (Take) -> i32 (Value)
     // local: 3: idx
     let mut c = Code::new();
     c.local_get(0);
@@ -5198,6 +5919,8 @@ fn build_map_get_or_body(map_find_idx: u32, val_hash_idx: u32, dup_idx: u32) -> 
     c.if_(TY_I32);
     c.local_get(2);
     c.op(OP_ELSE);
+    c.local_get(2);
+    c.call(drop_idx);
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 24);
     c.local_get(3);
@@ -5222,8 +5945,13 @@ fn build_map_has_body(map_find_idx: u32, val_hash_idx: u32) -> Vec<u8> {
     c.finish_body(&[])
 }
 
-fn build_map_remove_body(map_unique_idx: u32, val_eq_idx: u32, val_hash_idx: u32) -> Vec<u8> {
-    // params: 0: m, 1: key -> i32 (Map)
+fn build_map_remove_body(
+    map_unique_idx: u32,
+    val_eq_idx: u32,
+    val_hash_idx: u32,
+    drop_idx: u32,
+) -> Vec<u8> {
+    // params: 0: m (Take), 1: key (Take) -> i32 (Map)
     // locals: 2: nm, 3: bcap, 4: mask, 5: h, 6: slot, 7: bptr, 8: eptr, 9: eidx, 10: eoff
     let mut c = Code::new();
     c.local_get(0);
@@ -5233,6 +5961,8 @@ fn build_map_remove_body(map_unique_idx: u32, val_eq_idx: u32, val_hash_idx: u32
     c.local_tee(3);
     c.op(OP_I32_EQZ);
     c.if_(TY_VOID);
+    c.local_get(1);
+    c.call(drop_idx);
     c.local_get(2);
     c.op(OP_RETURN);
     c.op(OP_END);
@@ -5291,6 +6021,14 @@ fn build_map_remove_body(map_unique_idx: u32, val_eq_idx: u32, val_hash_idx: u32
                     c.local_get(10);
                     c.i32_const(0);
                     c.store(OP_I32_STORE, 2, 12); // used = 0
+                    c.local_get(10);
+                    c.load(OP_I32_LOAD, 2, 0);
+                    c.call(drop_idx);
+                    c.local_get(10);
+                    c.load(OP_I32_LOAD, 2, 4);
+                    c.call(drop_idx);
+                    c.local_get(1);
+                    c.call(drop_idx);
                     c.local_get(7);
                     c.local_get(6);
                     c.i32_const(2);
@@ -5322,6 +6060,8 @@ fn build_map_remove_body(map_unique_idx: u32, val_eq_idx: u32, val_hash_idx: u32
     }
     c.op(OP_END);
     c.op(OP_END);
+    c.local_get(1);
+    c.call(drop_idx);
     c.local_get(2);
     c.finish_body(&[(9, TY_I32)])
 }
@@ -5389,8 +6129,13 @@ fn build_map_collect_body(list_alloc_idx: u32, dup_idx: u32, field_off: u32) -> 
     c.finish_body(&[(8, TY_I32)])
 }
 
-fn build_map_take_at_body(map_find_idx: u32, val_hash_idx: u32, dup_idx: u32) -> Vec<u8> {
-    // params: 0: m (already unique or shared), 1: key, 2: def -> i32 (Value)
+fn build_map_take_at_body(
+    map_find_idx: u32,
+    val_hash_idx: u32,
+    dup_idx: u32,
+    drop_idx: u32,
+) -> Vec<u8> {
+    // params: 0: m (already unique or shared), 1: key, 2: def (Take) -> i32 (Value)
     // locals: 3: idx, 4: eoff, 5: val
     let mut c = Code::new();
     c.local_get(0);
@@ -5405,6 +6150,8 @@ fn build_map_take_at_body(map_find_idx: u32, val_hash_idx: u32, dup_idx: u32) ->
     c.local_get(2);
     c.op(OP_RETURN);
     c.op(OP_END);
+    c.local_get(2);
+    c.call(drop_idx);
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 24);
     c.local_get(3);

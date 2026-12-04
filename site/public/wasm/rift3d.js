@@ -34,7 +34,7 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
     : (await WebAssembly.instantiate(loaded, imports)).instance;
   const raw = inst.exports;
   memory = raw.memory;
-  const { __rift_alloc, __rift_box_i64, __rift_alloc_text, __rift_alloc_bytes, __rift_alloc_list, __rift_map_empty, __rift_map_set } = raw;
+  const { __rift_alloc, __rift_drop, __rift_box_i64, __rift_alloc_text, __rift_alloc_bytes, __rift_alloc_list, __rift_map_empty, __rift_map_set } = raw;
 
   const _f64Buf = new ArrayBuffer(8);
   const _f64View = new DataView(_f64Buf);
@@ -787,44 +787,56 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
     raw,
     _start() { raw._start(); },
     "controller_housing"() {
-      const _res = raw["controller_housing"]();
-      return readUnion_324(_res);
+      const $res = raw["controller_housing"]();
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "mounting_flange"(outer_r, bore_r, thickness, bolts) {
       const _a0 = Number(outer_r);
       const _a1 = Number(bore_r);
       const _a2 = Number(thickness);
       const _a3 = BigInt(bolts);
-      const _res = raw["mounting_flange"](_a0, _a1, _a2, _a3);
-      return readUnion_324(_res);
+      const $res = raw["mounting_flange"](_a0, _a1, _a2, _a3);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "f32_bits"(x) {
       const _a0 = Number(x);
-      const _res = raw["f32_bits"](_a0);
-      return ((_res) >>> 0);
+      const $res = raw["f32_bits"](_a0);
+      return (($res) >>> 0);
     },
     "push_f32_le"(buf, x) {
       const $b0 = $snapshotBytes(buf);
       const _a0 = writeBytes($b0);
       const _a1 = Number(x);
-      const _res = raw["push_f32_le"](_a0, _a1);
-      return readBytes(_res);
+      const $res = raw["push_f32_le"](_a0, _a1);
+      try {
+        return readBytes($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "grid_idx"(x, y, z, n) {
       const _a0 = BigInt(x);
       const _a1 = BigInt(y);
       const _a2 = BigInt(z);
       const _a3 = BigInt(n);
-      const _res = raw["grid_idx"](_a0, _a1, _a2, _a3);
-      return _res;
+      const $res = raw["grid_idx"](_a0, _a1, _a2, _a3);
+      return $res;
     },
     "cell_idx"(x, y, z, res) {
       const _a0 = BigInt(x);
       const _a1 = BigInt(y);
       const _a2 = BigInt(z);
       const _a3 = BigInt(res);
-      const _res = raw["cell_idx"](_a0, _a1, _a2, _a3);
-      return _res;
+      const $res = raw["cell_idx"](_a0, _a1, _a2, _a3);
+      return $res;
     },
     "cell_surface_point"(grid, n, cx, cy, cz, origin, step) {
       const _a0 = writeListF64(grid);
@@ -834,8 +846,12 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a4 = BigInt(cz);
       const _a5 = writeRec_368(origin);
       const _a6 = Number(step);
-      const _res = raw["cell_surface_point"](_a0, _a1, _a2, _a3, _a4, _a5, _a6);
-      return readRec_368(_res);
+      const $res = raw["cell_surface_point"](_a0, _a1, _a2, _a3, _a4, _a5, _a6);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "push_quad"(indices, v0, v1, v2, v3, flip) {
       const _a0 = writeListI64(indices, false);
@@ -844,32 +860,52 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a3 = BigInt(v2);
       const _a4 = BigInt(v3);
       const _a5 = (flip ? 1 : 0);
-      const _res = raw["push_quad"](_a0, _a1, _a2, _a3, _a4, _a5);
-      return readList(_res, 1, false, (_ep) => dv().getBigInt64((_ep) + 8, true));
+      const $res = raw["push_quad"](_a0, _a1, _a2, _a3, _a4, _a5);
+      try {
+        return readList($res, 1, false, (_ep) => dv().getBigInt64((_ep) + 8, true));
+      } finally {
+        __rift_drop($res);
+      }
     },
     "extract_mesh"(shape, resolution) {
       const _a0 = writeUnion_324(shape);
       const _a1 = BigInt(resolution);
-      const _res = raw["extract_mesh"](_a0, _a1);
-      return readRec_294(_res);
+      const $res = raw["extract_mesh"](_a0, _a1);
+      try {
+        return readRec_294($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "to_stl_binary"(m) {
       const _a0 = writeRec_294(m);
-      const _res = raw["to_stl_binary"](_a0);
-      return readBytes(_res);
+      const $res = raw["to_stl_binary"](_a0);
+      try {
+        return readBytes($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "to_glb"(m, mat) {
       const _a0 = writeRec_294(m);
       const _a1 = writeRec_370(mat);
-      const _res = raw["to_glb"](_a0, _a1);
-      return readBytes(_res);
+      const $res = raw["to_glb"](_a0, _a1);
+      try {
+        return readBytes($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "make_camera"(pos, target, fov_deg) {
       const _a0 = writeRec_368(pos);
       const _a1 = writeRec_368(target);
       const _a2 = Number(fov_deg);
-      const _res = raw["make_camera"](_a0, _a1, _a2);
-      return readRec_309(_res);
+      const $res = raw["make_camera"](_a0, _a1, _a2);
+      try {
+        return readRec_309($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "soft_shadow"(shape, ro, l_dir, max_t, k) {
       const _a0 = writeUnion_324(shape);
@@ -877,15 +913,15 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a2 = writeRec_368(l_dir);
       const _a3 = Number(max_t);
       const _a4 = Number(k);
-      const _res = raw["soft_shadow"](_a0, _a1, _a2, _a3, _a4);
-      return _res;
+      const $res = raw["soft_shadow"](_a0, _a1, _a2, _a3, _a4);
+      return $res;
     },
     "calc_ao"(shape, p, n) {
       const _a0 = writeUnion_324(shape);
       const _a1 = writeRec_368(p);
       const _a2 = writeRec_368(n);
-      const _res = raw["calc_ao"](_a0, _a1, _a2);
-      return _res;
+      const $res = raw["calc_ao"](_a0, _a1, _a2);
+      return $res;
     },
     "march_ray"(shape, ro, rd, floor_y, max_dist) {
       const _a0 = writeUnion_324(shape);
@@ -893,13 +929,21 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a2 = writeRec_368(rd);
       const _a3 = Number(floor_y);
       const _a4 = Number(max_dist);
-      const _res = raw["march_ray"](_a0, _a1, _a2, _a3, _a4);
-      return readRec_310(_res);
+      const $res = raw["march_ray"](_a0, _a1, _a2, _a3, _a4);
+      try {
+        return readRec_310($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "background_color"(rd) {
       const _a0 = writeRec_368(rd);
-      const _res = raw["background_color"](_a0);
-      return readRec_369(_res);
+      const $res = raw["background_color"](_a0);
+      try {
+        return readRec_369($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "shade_hit"(shape, hit, rd, floor_y, max_dist) {
       const _a0 = writeUnion_324(shape);
@@ -907,13 +951,17 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a2 = writeRec_368(rd);
       const _a3 = Number(floor_y);
       const _a4 = Number(max_dist);
-      const _res = raw["shade_hit"](_a0, _a1, _a2, _a3, _a4);
-      return readRec_369(_res);
+      const $res = raw["shade_hit"](_a0, _a1, _a2, _a3, _a4);
+      try {
+        return readRec_369($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "tonemap_u8"(x) {
       const _a0 = Number(x);
-      const _res = raw["tonemap_u8"](_a0);
-      return ((_res) & 0xff);
+      const $res = raw["tonemap_u8"](_a0);
+      return (($res) & 0xff);
     },
     "render_band"(shape, width, height, y_start, y_end, cam, floor_y, max_dist) {
       const _a0 = writeUnion_324(shape);
@@ -924,121 +972,197 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a5 = writeRec_309(cam);
       const _a6 = Number(floor_y);
       const _a7 = Number(max_dist);
-      const _res = raw["render_band"](_a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
-      return readBytes(_res);
+      const $res = raw["render_band"](_a0, _a1, _a2, _a3, _a4, _a5, _a6, _a7);
+      try {
+        return readBytes($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "render_view_rgb"(shape, width, height, cam) {
       const _a0 = writeUnion_324(shape);
       const _a1 = BigInt(width);
       const _a2 = BigInt(height);
       const _a3 = writeRec_309(cam);
-      const _res = raw["render_view_rgb"](_a0, _a1, _a2, _a3);
-      return readBytes(_res);
+      const $res = raw["render_view_rgb"](_a0, _a1, _a2, _a3);
+      try {
+        return readBytes($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "rounded_box"(w, h, d, r) {
       const _a0 = Number(w);
       const _a1 = Number(h);
       const _a2 = Number(d);
       const _a3 = Number(r);
-      const _res = raw["rounded_box"](_a0, _a1, _a2, _a3);
-      return readUnion_324(_res);
+      const $res = raw["rounded_box"](_a0, _a1, _a2, _a3);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "sphere"(r) {
       const _a0 = Number(r);
-      const _res = raw["sphere"](_a0);
-      return readUnion_324(_res);
+      const $res = raw["sphere"](_a0);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "cylinder"(r, h) {
       const _a0 = Number(r);
       const _a1 = Number(h);
-      const _res = raw["cylinder"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["cylinder"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "capsule"(r, h) {
       const _a0 = Number(r);
       const _a1 = Number(h);
-      const _res = raw["capsule"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["capsule"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "torus"(major, minor) {
       const _a0 = Number(major);
       const _a1 = Number(minor);
-      const _res = raw["torus"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["torus"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "union_of"(a, b) {
       const _a0 = writeUnion_324(a);
       const _a1 = writeUnion_324(b);
-      const _res = raw["union_of"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["union_of"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "cut"(base, cutter) {
       const _a0 = writeUnion_324(base);
       const _a1 = writeUnion_324(cutter);
-      const _res = raw["cut"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["cut"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "smooth_union"(a, b, k) {
       const _a0 = writeUnion_324(a);
       const _a1 = writeUnion_324(b);
       const _a2 = Number(k);
-      const _res = raw["smooth_union"](_a0, _a1, _a2);
-      return readUnion_324(_res);
+      const $res = raw["smooth_union"](_a0, _a1, _a2);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "smooth_cut"(base, cutter, k) {
       const _a0 = writeUnion_324(base);
       const _a1 = writeUnion_324(cutter);
       const _a2 = Number(k);
-      const _res = raw["smooth_cut"](_a0, _a1, _a2);
-      return readUnion_324(_res);
+      const $res = raw["smooth_cut"](_a0, _a1, _a2);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "bevel"(s, r) {
       const _a0 = writeUnion_324(s);
       const _a1 = Number(r);
-      const _res = raw["bevel"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["bevel"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "move_by"(s, x, y, z) {
       const _a0 = writeUnion_324(s);
       const _a1 = Number(x);
       const _a2 = Number(y);
       const _a3 = Number(z);
-      const _res = raw["move_by"](_a0, _a1, _a2, _a3);
-      return readUnion_324(_res);
+      const $res = raw["move_by"](_a0, _a1, _a2, _a3);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "rot_x"(s, deg) {
       const _a0 = writeUnion_324(s);
       const _a1 = Number(deg);
-      const _res = raw["rot_x"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["rot_x"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "rot_z"(s, deg) {
       const _a0 = writeUnion_324(s);
       const _a1 = Number(deg);
-      const _res = raw["rot_z"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["rot_z"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "mirror_x"(s) {
       const _a0 = writeUnion_324(s);
-      const _res = raw["mirror_x"](_a0);
-      return readUnion_324(_res);
+      const $res = raw["mirror_x"](_a0);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "mirror_z"(s) {
       const _a0 = writeUnion_324(s);
-      const _res = raw["mirror_z"](_a0);
-      return readUnion_324(_res);
+      const $res = raw["mirror_z"](_a0);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "polar_array"(s, count) {
       const _a0 = writeUnion_324(s);
       const _a1 = BigInt(count);
-      const _res = raw["polar_array"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["polar_array"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "paint"(s, mat) {
       const _a0 = writeUnion_324(s);
       const _a1 = writeRec_370(mat);
-      const _res = raw["paint"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["paint"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "sd_box_xyz"(px, py, pz, hx, hy, hz) {
       const _a0 = Number(px);
@@ -1047,16 +1171,16 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a3 = Number(hx);
       const _a4 = Number(hy);
       const _a5 = Number(hz);
-      const _res = raw["sd_box_xyz"](_a0, _a1, _a2, _a3, _a4, _a5);
-      return _res;
+      const $res = raw["sd_box_xyz"](_a0, _a1, _a2, _a3, _a4, _a5);
+      return $res;
     },
     "sd_box"(p, hx, hy, hz) {
       const _a0 = writeRec_368(p);
       const _a1 = Number(hx);
       const _a2 = Number(hy);
       const _a3 = Number(hz);
-      const _res = raw["sd_box"](_a0, _a1, _a2, _a3);
-      return _res;
+      const $res = raw["sd_box"](_a0, _a1, _a2, _a3);
+      return $res;
     },
     "sd_cylinder_xyz"(px, py, pz, r, hh) {
       const _a0 = Number(px);
@@ -1064,15 +1188,15 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a2 = Number(pz);
       const _a3 = Number(r);
       const _a4 = Number(hh);
-      const _res = raw["sd_cylinder_xyz"](_a0, _a1, _a2, _a3, _a4);
-      return _res;
+      const $res = raw["sd_cylinder_xyz"](_a0, _a1, _a2, _a3, _a4);
+      return $res;
     },
     "sd_cylinder"(p, r, hh) {
       const _a0 = writeRec_368(p);
       const _a1 = Number(r);
       const _a2 = Number(hh);
-      const _res = raw["sd_cylinder"](_a0, _a1, _a2);
-      return _res;
+      const $res = raw["sd_cylinder"](_a0, _a1, _a2);
+      return $res;
     },
     "sd_capsule_xyz"(px, py, pz, r, hh) {
       const _a0 = Number(px);
@@ -1080,15 +1204,15 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a2 = Number(pz);
       const _a3 = Number(r);
       const _a4 = Number(hh);
-      const _res = raw["sd_capsule_xyz"](_a0, _a1, _a2, _a3, _a4);
-      return _res;
+      const $res = raw["sd_capsule_xyz"](_a0, _a1, _a2, _a3, _a4);
+      return $res;
     },
     "sd_capsule"(p, r, hh) {
       const _a0 = writeRec_368(p);
       const _a1 = Number(r);
       const _a2 = Number(hh);
-      const _res = raw["sd_capsule"](_a0, _a1, _a2);
-      return _res;
+      const $res = raw["sd_capsule"](_a0, _a1, _a2);
+      return $res;
     },
     "sd_torus_xyz"(px, py, pz, major, minor) {
       const _a0 = Number(px);
@@ -1096,15 +1220,15 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a2 = Number(pz);
       const _a3 = Number(major);
       const _a4 = Number(minor);
-      const _res = raw["sd_torus_xyz"](_a0, _a1, _a2, _a3, _a4);
-      return _res;
+      const $res = raw["sd_torus_xyz"](_a0, _a1, _a2, _a3, _a4);
+      return $res;
     },
     "sd_torus"(p, major, minor) {
       const _a0 = writeRec_368(p);
       const _a1 = Number(major);
       const _a2 = Number(minor);
-      const _res = raw["sd_torus"](_a0, _a1, _a2);
-      return _res;
+      const $res = raw["sd_torus"](_a0, _a1, _a2);
+      return $res;
     },
     "sd_cone_xyz"(px, py, pz, r, h) {
       const _a0 = Number(px);
@@ -1112,25 +1236,25 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a2 = Number(pz);
       const _a3 = Number(r);
       const _a4 = Number(h);
-      const _res = raw["sd_cone_xyz"](_a0, _a1, _a2, _a3, _a4);
-      return _res;
+      const $res = raw["sd_cone_xyz"](_a0, _a1, _a2, _a3, _a4);
+      return $res;
     },
     "sd_cone"(p, r, h) {
       const _a0 = writeRec_368(p);
       const _a1 = Number(r);
       const _a2 = Number(h);
-      const _res = raw["sd_cone"](_a0, _a1, _a2);
-      return _res;
+      const $res = raw["sd_cone"](_a0, _a1, _a2);
+      return $res;
     },
     "polar_step_cos"(count) {
       const _a0 = BigInt(count);
-      const _res = raw["polar_step_cos"](_a0);
-      return _res;
+      const $res = raw["polar_step_cos"](_a0);
+      return $res;
     },
     "polar_step_sin"(count) {
       const _a0 = BigInt(count);
-      const _res = raw["polar_step_sin"](_a0);
-      return _res;
+      const $res = raw["polar_step_sin"](_a0);
+      return $res;
     },
     "eval_polar_sdf_xyz"(inner, px, py, pz, count) {
       const _a0 = writeUnion_324(inner);
@@ -1138,70 +1262,98 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a2 = Number(py);
       const _a3 = Number(pz);
       const _a4 = BigInt(count);
-      const _res = raw["eval_polar_sdf_xyz"](_a0, _a1, _a2, _a3, _a4);
-      return _res;
+      const $res = raw["eval_polar_sdf_xyz"](_a0, _a1, _a2, _a3, _a4);
+      return $res;
     },
     "eval_polar_hit"(inner, p, count, default_mat) {
       const _a0 = writeUnion_324(inner);
       const _a1 = writeRec_368(p);
       const _a2 = BigInt(count);
       const _a3 = writeRec_370(default_mat);
-      const _res = raw["eval_polar_hit"](_a0, _a1, _a2, _a3);
-      return readRec_323(_res);
+      const $res = raw["eval_polar_hit"](_a0, _a1, _a2, _a3);
+      try {
+        return readRec_323($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "eval_sdf_xyz"(s, px, py, pz) {
       const _a0 = writeUnion_324(s);
       const _a1 = Number(px);
       const _a2 = Number(py);
       const _a3 = Number(pz);
-      const _res = raw["eval_sdf_xyz"](_a0, _a1, _a2, _a3);
-      return _res;
+      const $res = raw["eval_sdf_xyz"](_a0, _a1, _a2, _a3);
+      return $res;
     },
     "eval_sdf"(s, p) {
       const _a0 = writeUnion_324(s);
       const _a1 = writeRec_368(p);
-      const _res = raw["eval_sdf"](_a0, _a1);
-      return _res;
+      const $res = raw["eval_sdf"](_a0, _a1);
+      return $res;
     },
     "eval_hit"(s, p, default_mat) {
       const _a0 = writeUnion_324(s);
       const _a1 = writeRec_368(p);
       const _a2 = writeRec_370(default_mat);
-      const _res = raw["eval_hit"](_a0, _a1, _a2);
-      return readRec_323(_res);
+      const $res = raw["eval_hit"](_a0, _a1, _a2);
+      try {
+        return readRec_323($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "normal_at"(s, p) {
       const _a0 = writeUnion_324(s);
       const _a1 = writeRec_368(p);
-      const _res = raw["normal_at"](_a0, _a1);
-      return readRec_368(_res);
+      const $res = raw["normal_at"](_a0, _a1);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "bounds_of"(s) {
       const _a0 = writeUnion_324(s);
-      const _res = raw["bounds_of"](_a0);
-      return readRec_371(_res);
+      const $res = raw["bounds_of"](_a0);
+      try {
+        return readRec_371($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "pi"() {
-      const _res = raw["pi"]();
-      return _res;
+      const $res = raw["pi"]();
+      return $res;
     },
     "v3"(x, y, z) {
       const _a0 = Number(x);
       const _a1 = Number(y);
       const _a2 = Number(z);
-      const _res = raw["v3"](_a0, _a1, _a2);
-      return readRec_368(_res);
+      const $res = raw["v3"](_a0, _a1, _a2);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_zero"() {
-      const _res = raw["v_zero"]();
-      return readRec_368(_res);
+      const $res = raw["v_zero"]();
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "color"(r, g, b) {
       const _a0 = Number(r);
       const _a1 = Number(g);
       const _a2 = Number(b);
-      const _res = raw["color"](_a0, _a1, _a2);
-      return readRec_369(_res);
+      const $res = raw["color"](_a0, _a1, _a2);
+      try {
+        return readRec_369($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "material"(r, g, b, metallic, roughness) {
       const _a0 = Number(r);
@@ -1209,181 +1361,285 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a2 = Number(b);
       const _a3 = Number(metallic);
       const _a4 = Number(roughness);
-      const _res = raw["material"](_a0, _a1, _a2, _a3, _a4);
-      return readRec_370(_res);
+      const $res = raw["material"](_a0, _a1, _a2, _a3, _a4);
+      try {
+        return readRec_370($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "mat_aluminum"() {
-      const _res = raw["mat_aluminum"]();
-      return readRec_370(_res);
+      const $res = raw["mat_aluminum"]();
+      try {
+        return readRec_370($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "mat_charcoal"() {
-      const _res = raw["mat_charcoal"]();
-      return readRec_370(_res);
+      const $res = raw["mat_charcoal"]();
+      try {
+        return readRec_370($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "mat_accent_orange"() {
-      const _res = raw["mat_accent_orange"]();
-      return readRec_370(_res);
+      const $res = raw["mat_accent_orange"]();
+      try {
+        return readRec_370($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "mat_cobalt"() {
-      const _res = raw["mat_cobalt"]();
-      return readRec_370(_res);
+      const $res = raw["mat_cobalt"]();
+      try {
+        return readRec_370($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_add"(a, b) {
       const _a0 = writeRec_368(a);
       const _a1 = writeRec_368(b);
-      const _res = raw["v_add"](_a0, _a1);
-      return readRec_368(_res);
+      const $res = raw["v_add"](_a0, _a1);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_sub"(a, b) {
       const _a0 = writeRec_368(a);
       const _a1 = writeRec_368(b);
-      const _res = raw["v_sub"](_a0, _a1);
-      return readRec_368(_res);
+      const $res = raw["v_sub"](_a0, _a1);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_scale"(a, s) {
       const _a0 = writeRec_368(a);
       const _a1 = Number(s);
-      const _res = raw["v_scale"](_a0, _a1);
-      return readRec_368(_res);
+      const $res = raw["v_scale"](_a0, _a1);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_neg"(a) {
       const _a0 = writeRec_368(a);
-      const _res = raw["v_neg"](_a0);
-      return readRec_368(_res);
+      const $res = raw["v_neg"](_a0);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_dot"(a, b) {
       const _a0 = writeRec_368(a);
       const _a1 = writeRec_368(b);
-      const _res = raw["v_dot"](_a0, _a1);
-      return _res;
+      const $res = raw["v_dot"](_a0, _a1);
+      return $res;
     },
     "v_cross"(a, b) {
       const _a0 = writeRec_368(a);
       const _a1 = writeRec_368(b);
-      const _res = raw["v_cross"](_a0, _a1);
-      return readRec_368(_res);
+      const $res = raw["v_cross"](_a0, _a1);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_len"(a) {
       const _a0 = writeRec_368(a);
-      const _res = raw["v_len"](_a0);
-      return _res;
+      const $res = raw["v_len"](_a0);
+      return $res;
     },
     "v_norm"(a) {
       const _a0 = writeRec_368(a);
-      const _res = raw["v_norm"](_a0);
-      return readRec_368(_res);
+      const $res = raw["v_norm"](_a0);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_abs"(a) {
       const _a0 = writeRec_368(a);
-      const _res = raw["v_abs"](_a0);
-      return readRec_368(_res);
+      const $res = raw["v_abs"](_a0);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_max"(a, b) {
       const _a0 = writeRec_368(a);
       const _a1 = writeRec_368(b);
-      const _res = raw["v_max"](_a0, _a1);
-      return readRec_368(_res);
+      const $res = raw["v_max"](_a0, _a1);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_min"(a, b) {
       const _a0 = writeRec_368(a);
       const _a1 = writeRec_368(b);
-      const _res = raw["v_min"](_a0, _a1);
-      return readRec_368(_res);
+      const $res = raw["v_min"](_a0, _a1);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "clamp01"(x) {
       const _a0 = Number(x);
-      const _res = raw["clamp01"](_a0);
-      return _res;
+      const $res = raw["clamp01"](_a0);
+      return $res;
     },
     "lerp"(a, b, t) {
       const _a0 = Number(a);
       const _a1 = Number(b);
       const _a2 = Number(t);
-      const _res = raw["lerp"](_a0, _a1, _a2);
-      return _res;
+      const $res = raw["lerp"](_a0, _a1, _a2);
+      return $res;
     },
     "c_lerp"(a, b, t) {
       const _a0 = writeRec_369(a);
       const _a1 = writeRec_369(b);
       const _a2 = Number(t);
-      const _res = raw["c_lerp"](_a0, _a1, _a2);
-      return readRec_369(_res);
+      const $res = raw["c_lerp"](_a0, _a1, _a2);
+      try {
+        return readRec_369($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "mat_lerp"(a, b, t) {
       const _a0 = writeRec_370(a);
       const _a1 = writeRec_370(b);
       const _a2 = Number(t);
-      const _res = raw["mat_lerp"](_a0, _a1, _a2);
-      return readRec_370(_res);
+      const $res = raw["mat_lerp"](_a0, _a1, _a2);
+      try {
+        return readRec_370($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_rot_x"(p, rad) {
       const _a0 = writeRec_368(p);
       const _a1 = Number(rad);
-      const _res = raw["v_rot_x"](_a0, _a1);
-      return readRec_368(_res);
+      const $res = raw["v_rot_x"](_a0, _a1);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_rot_y"(p, rad) {
       const _a0 = writeRec_368(p);
       const _a1 = Number(rad);
-      const _res = raw["v_rot_y"](_a0, _a1);
-      return readRec_368(_res);
+      const $res = raw["v_rot_y"](_a0, _a1);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "v_rot_z"(p, rad) {
       const _a0 = writeRec_368(p);
       const _a1 = Number(rad);
-      const _res = raw["v_rot_z"](_a0, _a1);
-      return readRec_368(_res);
+      const $res = raw["v_rot_z"](_a0, _a1);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "deg_to_rad"(deg) {
       const _a0 = Number(deg);
-      const _res = raw["deg_to_rad"](_a0);
-      return _res;
+      const $res = raw["deg_to_rad"](_a0);
+      return $res;
     },
     "bbox"(min_pt, max_pt) {
       const _a0 = writeRec_368(min_pt);
       const _a1 = writeRec_368(max_pt);
-      const _res = raw["bbox"](_a0, _a1);
-      return readRec_371(_res);
+      const $res = raw["bbox"](_a0, _a1);
+      try {
+        return readRec_371($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "bbox_union"(a, b) {
       const _a0 = writeRec_371(a);
       const _a1 = writeRec_371(b);
-      const _res = raw["bbox_union"](_a0, _a1);
-      return readRec_371(_res);
+      const $res = raw["bbox_union"](_a0, _a1);
+      try {
+        return readRec_371($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "bbox_pad"(b, pad) {
       const _a0 = writeRec_371(b);
       const _a1 = Number(pad);
-      const _res = raw["bbox_pad"](_a0, _a1);
-      return readRec_371(_res);
+      const $res = raw["bbox_pad"](_a0, _a1);
+      try {
+        return readRec_371($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "bbox_center"(b) {
       const _a0 = writeRec_371(b);
-      const _res = raw["bbox_center"](_a0);
-      return readRec_368(_res);
+      const $res = raw["bbox_center"](_a0);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "bbox_size"(b) {
       const _a0 = writeRec_371(b);
-      const _res = raw["bbox_size"](_a0);
-      return readRec_368(_res);
+      const $res = raw["bbox_size"](_a0);
+      try {
+        return readRec_368($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "bbox_radius"(b) {
       const _a0 = writeRec_371(b);
-      const _res = raw["bbox_radius"](_a0);
-      return _res;
+      const $res = raw["bbox_radius"](_a0);
+      return $res;
     },
     "gyro_block"(bolts, bore_r) {
       const _a0 = BigInt(bolts);
       const _a1 = Number(bore_r);
-      const _res = raw["gyro_block"](_a0, _a1);
-      return readUnion_324(_res);
+      const $res = raw["gyro_block"](_a0, _a1);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "build_model"(model_id, bolts, bore_r) {
       const _a0 = BigInt(model_id);
       const _a1 = BigInt(bolts);
       const _a2 = Number(bore_r);
-      const _res = raw["build_model"](_a0, _a1, _a2);
-      return readUnion_324(_res);
+      const $res = raw["build_model"](_a0, _a1, _a2);
+      try {
+        return readUnion_324($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "render_orbit_rgb"(model_id, width, height, az_deg, el_deg, bolts, bore_r) {
       const _a0 = BigInt(model_id);
@@ -1393,28 +1649,40 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
       const _a4 = Number(el_deg);
       const _a5 = BigInt(bolts);
       const _a6 = Number(bore_r);
-      const _res = raw["render_orbit_rgb"](_a0, _a1, _a2, _a3, _a4, _a5, _a6);
-      return readBytes(_res);
+      const $res = raw["render_orbit_rgb"](_a0, _a1, _a2, _a3, _a4, _a5, _a6);
+      try {
+        return readBytes($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "export_stl"(model_id, bolts, bore_r, res) {
       const _a0 = BigInt(model_id);
       const _a1 = BigInt(bolts);
       const _a2 = Number(bore_r);
       const _a3 = BigInt(res);
-      const _res = raw["export_stl"](_a0, _a1, _a2, _a3);
-      return readBytes(_res);
+      const $res = raw["export_stl"](_a0, _a1, _a2, _a3);
+      try {
+        return readBytes($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "export_glb"(model_id, bolts, bore_r, res) {
       const _a0 = BigInt(model_id);
       const _a1 = BigInt(bolts);
       const _a2 = Number(bore_r);
       const _a3 = BigInt(res);
-      const _res = raw["export_glb"](_a0, _a1, _a2, _a3);
-      return readBytes(_res);
+      const $res = raw["export_glb"](_a0, _a1, _a2, _a3);
+      try {
+        return readBytes($res);
+      } finally {
+        __rift_drop($res);
+      }
     },
     "wasm_entry"() {
-      const _res = raw["wasm_entry"]();
-      return _res;
+      const $res = raw["wasm_entry"]();
+      return $res;
     },
   };
 }
