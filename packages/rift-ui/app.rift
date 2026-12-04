@@ -1,0 +1,158 @@
+module app
+
+import diff
+import node
+import style
+
+/// Typed user interaction events sent from the host DOM (or a deterministic replay log).
+type UiEvent = union {
+  Click(Text)
+  Input(Text, Text)
+  Toggle(Text, Bool)
+  Submit(Text)
+  KeyDown(Text, Text)
+}
+
+/// Declarative side-effect commands returned by `update` (executed outside pure UI code).
+type Command = union {
+  NoOp
+  Focus(Text)
+  Emit(Text, Text)
+  Navigate(Text)
+  Batch(List<Command>)
+}
+
+/// Result of one pure state transition.
+type Step<S> = record {
+  state: S
+  cmd: Command
+}
+
+/// Recorded transition snapshot for deterministic time-travel replay & agent inspection.
+type Frame<S> = record {
+  step_index: I64
+  event: UiEvent
+  state: S
+  tree: node.Node
+  patches: List<diff.Patch>
+  cmd: Command
+  audit_issues: List<node.AuditIssue>
+}
+
+/// Stateful deterministic UI session keeping current state, rendered tree, and event log.
+type Session<S> = record {
+  state: S
+  tree: node.Node
+  history: List<UiEvent>
+  last_patches: List<diff.Patch>
+  last_cmd: Command
+}
+
+function pure_step<S>(state: S) -> Step<S> {
+  return Step<S> { state: state, cmd: Command.NoOp }
+}
+
+function step_with<S>(state: S, cmd: Command) -> Step<S> {
+  return Step<S> { state: state, cmd: cmd }
+}
+
+/// Starts a new deterministic UI session from initial state and pure `view`.
+function start_session<S>(initial: S, view: fn(S) -> node.Node) -> Session<S> {
+  const empty_history: List<UiEvent> = []
+  const empty_patches: List<diff.Patch> = []
+  return Session<S> {
+    state: initial,
+    tree: view(initial),
+    history: empty_history,
+    last_patches: empty_patches,
+    last_cmd: Command.NoOp,
+  }
+}
+
+/// Applies one event, diffs the old and new virtual trees, and appends to the replay log.
+function dispatch<S>(
+  session: Session<S>,
+  ev: UiEvent,
+  update: fn(S, UiEvent) -> Step<S>,
+  view: fn(S) -> node.Node
+) -> Session<S> {
+  const next = update(session.state, ev)
+  const next_tree = view(next.state)
+  const patches = diff.diff_nodes(session.tree, next_tree)
+  return Session<S> {
+    state: next.state,
+    tree: next_tree,
+    history: list_push<UiEvent>(session.history, ev),
+    last_patches: patches,
+    last_cmd: next.cmd,
+  }
+}
+
+/// Deterministically replays a sequence of `UiEvent`s from `initial`, recording every
+/// intermediate state, rendered tree, minimal DOM patch list, and accessibility audit.
+function replay_events<S>(
+  initial: S,
+  events: List<UiEvent>,
+  update: fn(S, UiEvent) -> Step<S>,
+  view: fn(S) -> node.Node
+) -> List<Frame<S>> {
+  var frames: List<Frame<S>> = []
+  var cur_state = initial
+  var cur_tree = view(initial)
+  var idx = 0
+  for ev in events {
+    const next = update(cur_state, ev)
+    const next_tree = view(next.state)
+    const patches = diff.diff_nodes(cur_tree, next_tree)
+    const issues = node.audit_tree(next_tree)
+    frames = list_push<Frame<S>>(
+      frames,
+      Frame<S> {
+        step_index: idx,
+        event: ev,
+        state: next.state,
+        tree: next_tree,
+        patches: patches,
+        cmd: next.cmd,
+        audit_issues: issues,
+      }
+    )
+    cur_state = next.state
+    cur_tree = next_tree
+    idx = idx + 1
+  }
+  return frames
+}
+
+function verify_counter_session() -> Bool
+example verify_counter_session()
+{
+  const upd = fn(count: I64, ev: UiEvent) -> Step<I64> {
+    match ev {
+      UiEvent.Click(id) => {
+        if id == "inc" {
+          return pure_step<I64>(count + 1)
+        }
+        return pure_step<I64>(count)
+      }
+      _ => return pure_step<I64>(count)
+    }
+  }
+  const render = fn(count: I64) -> node.Node {
+    return node.stack("counter", style.Space.Sm, style.Space.None, [
+      node.heading("val", 1, "Count: " + text_of_int(count)),
+      node.button("btn", "inc", style.Tone.Primary, "Add", false),
+    ])
+  }
+  const s0 = start_session<I64>(0, render)
+  const s1 = dispatch<I64>(s0, UiEvent.Click("inc"), upd, render)
+  const s2 = dispatch<I64>(s1, UiEvent.Click("inc"), upd, render)
+  if s2.state != 2 {
+    return false
+  }
+  if !diff.nodes_equal(diff.apply_patches(s1.tree, s2.last_patches), s2.tree) {
+    return false
+  }
+  const frames = replay_events<I64>(0, [UiEvent.Click("inc"), UiEvent.Click("inc")], upd, render)
+  return list_length<Frame<I64>>(frames) == 2 && frames[1].state == 2 && list_length<node.AuditIssue>(frames[1].audit_issues) == 0
+}

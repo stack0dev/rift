@@ -1,0 +1,202 @@
+module ssr
+
+import diff
+import node
+import style
+
+/// Wasm- and native-safe HTML escaper using only `text_split` + `text_join`.
+function replace_all(s: Text, needle: Text, rep: Text) -> Text {
+  return text_join(text_split(s, needle), rep)
+}
+
+function escape_html(s: Text) -> Text {
+  const a = replace_all(s, "&", "&amp;")
+  const b = replace_all(a, "<", "&lt;")
+  const c = replace_all(b, ">", "&gt;")
+  const d = replace_all(c, "\"", "&quot;")
+  return replace_all(d, "'", "&#39;")
+}
+
+function is_void_tag(tag: Text) -> Bool {
+  return tag == "input" || tag == "hr" || tag == "br" || tag == "img"
+}
+
+/// Renders a `Node` tree to HTML with all text and attribute values escaped.
+function render_html(n: node.Node) -> Text
+example !text_contains(render_html(node.button("b1", "save", style.Tone.Primary, "<script>x</script>", false)), "<script>")
+example text_contains(render_html(node.button("b1", "save", style.Tone.Primary, "<script>x</script>", false)), "&lt;script&gt;")
+{
+  match n {
+    node.Node.Empty => return ""
+    node.Node.Text(s) => return escape_html(s)
+    node.Node.Elem(tag, key, attrs, children) => {
+      var open = "<" + tag
+      if text_length(key) > 0 {
+        open = open + " data-key=\"" + escape_html(key) + "\""
+      }
+      for a in attrs {
+        open = open + " " + a.name + "=\"" + escape_html(a.value) + "\""
+      }
+      if is_void_tag(tag) {
+        return open + " />"
+      }
+      var inner_parts: List<Text> = []
+      for c in children {
+        inner_parts = list_push<Text>(inner_parts, render_html(c))
+      }
+      return open + ">" + text_join(inner_parts, "") + "</" + tag + ">"
+    }
+  }
+}
+
+function repeat_indent(depth: I64) -> Text {
+  var out = ""
+  var i = 0
+  while i < depth {
+    out = out + "  "
+    i = i + 1
+  }
+  return out
+}
+
+function render_a11y_lines(n: node.Node, depth: I64, acc: List<Text>) -> List<Text> {
+  var out = acc
+  const pad = repeat_indent(depth)
+  match n {
+    node.Node.Empty => return out
+    node.Node.Text(s) => {
+      if text_length(s) > 0 {
+        out = list_push<Text>(out, pad + "\"" + s + "\"")
+      }
+      return out
+    }
+    node.Node.Elem(tag, key, attrs, children) => {
+      var desc = pad + tag
+      if text_length(key) > 0 {
+        desc = desc + "#" + key
+      }
+      match node.get_attr(attrs, "data-action") {
+        Some(act) => desc = desc + " [action=" + act + "]"
+        None => {
+        }
+      }
+      match node.get_attr(attrs, "data-input") {
+        Some(inp) => desc = desc + " [input=" + inp + "]"
+        None => {
+        }
+      }
+      match node.get_attr(attrs, "data-toggle") {
+        Some(tog) => desc = desc + " [toggle=" + tog + "]"
+        None => {
+        }
+      }
+      match node.get_attr(attrs, "value") {
+        Some(v) => desc = desc + " value=\"" + v + "\""
+        None => {
+        }
+      }
+      match node.get_attr(attrs, "checked") {
+        Some(_) => desc = desc + " checked"
+        None => {
+        }
+      }
+      match node.get_attr(attrs, "disabled") {
+        Some(_) => desc = desc + " disabled"
+        None => {
+        }
+      }
+      out = list_push<Text>(out, desc)
+      for c in children {
+        out = render_a11y_lines(c, depth + 1, out)
+      }
+      return out
+    }
+  }
+}
+
+/// Renders a compact semantic accessibility tree for AI agents inspecting UI state.
+function render_a11y(n: node.Node) -> Text
+example text_contains(render_a11y(node.stack("app", style.Space.Sm, style.Space.None, [node.heading("h", 1, "Inbox"), node.button("b", "refresh", style.Tone.Primary, "Refresh", false)])), "button#b [action=refresh]")
+{
+  return text_join(render_a11y_lines(n, 0, []), "\n")
+}
+
+/// Serializes a `Node` tree into a `Json` value for `--wasm --js` DOM reconciliation.
+function node_to_json(n: node.Node) -> Json {
+  match n {
+    node.Node.Empty => {
+      var m = map_empty<Text, Json>()
+      m = map_set<Text, Json>(m, "t", Json.Text("empty"))
+      return Json.Object(m)
+    }
+    node.Node.Text(s) => {
+      var m = map_empty<Text, Json>()
+      m = map_set<Text, Json>(m, "t", Json.Text("text"))
+      m = map_set<Text, Json>(m, "v", Json.Text(s))
+      return Json.Object(m)
+    }
+    node.Node.Elem(tag, key, attrs, children) => {
+      var am = map_empty<Text, Json>()
+      for a in attrs {
+        am = map_set<Text, Json>(am, a.name, Json.Text(a.value))
+      }
+      var kids: List<Json> = []
+      for c in children {
+        kids = list_push<Json>(kids, node_to_json(c))
+      }
+      var m = map_empty<Text, Json>()
+      m = map_set<Text, Json>(m, "t", Json.Text("el"))
+      m = map_set<Text, Json>(m, "tag", Json.Text(tag))
+      m = map_set<Text, Json>(m, "key", Json.Text(key))
+      m = map_set<Text, Json>(m, "attrs", Json.Object(am))
+      m = map_set<Text, Json>(m, "children", Json.Array(kids))
+      return Json.Object(m)
+    }
+  }
+}
+
+/// Serializes a single `Patch` operation into a `Json` value for `runtime/dom.mjs`.
+function patch_to_json(p: diff.Patch) -> Json {
+  var m = map_empty<Text, Json>()
+  match p {
+    diff.Patch.Replace(next) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("replace"))
+      m = map_set<Text, Json>(m, "node", node_to_json(next))
+    }
+    diff.Patch.SetText(s) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("set_text"))
+      m = map_set<Text, Json>(m, "value", Json.Text(s))
+    }
+    diff.Patch.SetAttr(name, value) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("set_attr"))
+      m = map_set<Text, Json>(m, "name", Json.Text(name))
+      m = map_set<Text, Json>(m, "value", Json.Text(value))
+    }
+    diff.Patch.RemoveAttr(name) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("remove_attr"))
+      m = map_set<Text, Json>(m, "name", Json.Text(name))
+    }
+    diff.Patch.AppendChild(ch) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("append_child"))
+      m = map_set<Text, Json>(m, "node", node_to_json(ch))
+    }
+    diff.Patch.TruncateChildren(new_len) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("truncate"))
+      m = map_set<Text, Json>(m, "len", Json.Int(new_len))
+    }
+    diff.Patch.PatchChild(idx, sub) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("patch_child"))
+      m = map_set<Text, Json>(m, "index", Json.Int(idx))
+      m = map_set<Text, Json>(m, "patches", patches_to_json(sub))
+    }
+  }
+  return Json.Object(m)
+}
+
+function patches_to_json(patches: List<diff.Patch>) -> Json {
+  var arr: List<Json> = []
+  for p in patches {
+    arr = list_push<Json>(arr, patch_to_json(p))
+  }
+  return Json.Array(arr)
+}

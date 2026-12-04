@@ -1,0 +1,421 @@
+module demo
+
+import app
+import diff
+import node
+import ssr
+import style
+
+type Filter = union {
+  All
+  Active
+  Done
+}
+
+type TaskItem = record {
+  id: I64
+  title: Text
+  done: Bool
+}
+
+type State = record {
+  next_id: I64
+  draft: Text
+  filter: Filter
+  tasks: List<TaskItem>
+}
+
+function init_state() -> State {
+  return State {
+    next_id: 3,
+    draft: "",
+    filter: Filter.All,
+    tasks: [
+      TaskItem { id: 1, title: "Prove stop sites with rift stops", done: true },
+      TaskItem { id: 2, title: "Ship constant-memory Wasm UI", done: false },
+    ],
+  }
+}
+
+function filter_name(f: Filter) -> Text {
+  match f {
+    Filter.All => return "all"
+    Filter.Active => return "active"
+    Filter.Done => return "done"
+  }
+}
+
+function filter_of_text(s: Text) -> Filter {
+  if s == "active" {
+    return Filter.Active
+  }
+  if s == "done" {
+    return Filter.Done
+  }
+  return Filter.All
+}
+
+function count_done(tasks: List<TaskItem>) -> I64 {
+  var n = 0
+  for t in tasks {
+    if t.done {
+      n = n + 1
+    }
+  }
+  return n
+}
+
+function matches_filter(t: TaskItem, f: Filter) -> Bool {
+  match f {
+    Filter.All => return true
+    Filter.Active => return !t.done
+    Filter.Done => return t.done
+  }
+}
+
+function parse_id_suffix(id: Text, prefix: Text) -> Option<I64> {
+  if !text_starts_with(id, prefix) {
+    return None
+  }
+  const rest = text_slice(id, text_length(prefix), text_length(id))
+  var acc = 0
+  const n = text_length(rest)
+  if n == 0 {
+    return None
+  }
+  var i = 0
+  while i < n {
+    const ch = text_slice(rest, i, i + 1)
+    const d = if ch == "0" {
+      0
+    } else if ch == "1" {
+      1
+    } else if ch == "2" {
+      2
+    } else if ch == "3" {
+      3
+    } else if ch == "4" {
+      4
+    } else if ch == "5" {
+      5
+    } else if ch == "6" {
+      6
+    } else if ch == "7" {
+      7
+    } else if ch == "8" {
+      8
+    } else if ch == "9" {
+      9
+    } else {
+      -1
+    }
+    if d < 0 {
+      return None
+    }
+    acc = acc * 10 + d
+    i = i + 1
+  }
+  return Some(acc)
+}
+
+function toggle_task(tasks: List<TaskItem>, id: I64) -> List<TaskItem> {
+  var out: List<TaskItem> = []
+  for t in tasks {
+    if t.id == id {
+      out = list_push<TaskItem>(out, TaskItem { ..t, done: !t.done })
+    } else {
+      out = list_push<TaskItem>(out, t)
+    }
+  }
+  return out
+}
+
+function delete_task(tasks: List<TaskItem>, id: I64) -> List<TaskItem> {
+  var out: List<TaskItem> = []
+  for t in tasks {
+    if t.id != id {
+      out = list_push<TaskItem>(out, t)
+    }
+  }
+  return out
+}
+
+function add_draft_task(state: State) -> app.Step<State> {
+  if text_length(state.draft) == 0 {
+    return app.pure_step<State>(state)
+  }
+  const item = TaskItem { id: state.next_id, title: state.draft, done: false }
+  const next = State {
+    ..state,
+    next_id: state.next_id + 1,
+    draft: "",
+    tasks: list_push<TaskItem>(state.tasks, item),
+  }
+  return app.step_with<State>(next, app.Command.Focus("task:draft"))
+}
+
+function update(state: State, ev: app.UiEvent) -> app.Step<State> {
+  match ev {
+    app.UiEvent.Input(id, value) => {
+      if id == "task:draft" {
+        return app.pure_step<State>(State { ..state, draft: value })
+      }
+      return app.pure_step<State>(state)
+    }
+    app.UiEvent.KeyDown(id, key) => {
+      if id == "task:draft" && key == "Enter" {
+        return add_draft_task(state)
+      }
+      return app.pure_step<State>(state)
+    }
+    app.UiEvent.Submit(id) => {
+      if id == "task:form" {
+        return add_draft_task(state)
+      }
+      return app.pure_step<State>(state)
+    }
+    app.UiEvent.Toggle(id, _) => {
+      match parse_id_suffix(id, "toggle:") {
+        Some(tid) => return app.pure_step<State>(State { ..state, tasks: toggle_task(state.tasks, tid) })
+        None => return app.pure_step<State>(state)
+      }
+    }
+    app.UiEvent.Click(id) => {
+      if id == "task:add" {
+        return add_draft_task(state)
+      }
+      if id == "filter:all" {
+        return app.pure_step<State>(State { ..state, filter: Filter.All })
+      }
+      if id == "filter:active" {
+        return app.pure_step<State>(State { ..state, filter: Filter.Active })
+      }
+      if id == "filter:done" {
+        return app.pure_step<State>(State { ..state, filter: Filter.Done })
+      }
+      match parse_id_suffix(id, "delete:") {
+        Some(tid) => return app.pure_step<State>(State { ..state, tasks: delete_task(state.tasks, tid) })
+        None => return app.pure_step<State>(state)
+      }
+    }
+  }
+}
+
+function filter_button(active_filter: Filter, target: Filter, id: Text, title: Text) -> node.Node {
+  const tone = if filter_name(active_filter) == filter_name(target) {
+    style.Tone.Primary
+  } else {
+    style.Tone.Muted
+  }
+  return node.button(id, id, tone, title, false)
+}
+
+function view(state: State) -> node.Node {
+  const total = list_length<TaskItem>(state.tasks)
+  const done_count = count_done(state.tasks)
+  const remaining = total - done_count
+
+  var rows: List<node.Node> = []
+  for t in state.tasks {
+    if matches_filter(t, state.filter) {
+      const id_txt = text_of_int(t.id)
+      const tone = if t.done { style.Tone.Muted } else { style.Tone.Neutral }
+      rows = list_push<node.Node>(
+        rows,
+        node.row("row-" + id_txt, style.Space.Sm, style.Align.Center, style.Justify.Between, [
+          node.row("left-" + id_txt, style.Space.Sm, style.Align.Center, style.Justify.Start, [
+            node.checkbox("chk-" + id_txt, "toggle:" + id_txt, t.done, "Toggle " + t.title),
+            node.label("lbl-" + id_txt, tone, t.title),
+          ]),
+          node.button("del-" + id_txt, "delete:" + id_txt, style.Tone.Danger, "Delete", false),
+        ])
+      )
+    }
+  }
+  if list_length<node.Node>(rows) == 0 {
+    rows = [node.label("empty-msg", style.Tone.Muted, "No matching tasks")]
+  }
+
+  return node.card("workspace", style.Space.Lg, [
+    node.row("header", style.Space.Sm, style.Align.Center, style.Justify.Between, [
+      node.heading("title", 2, "Rift UI Tasks"),
+      node.badge("summary", style.Tone.Primary, text_of_int(remaining) + " open / " + text_of_int(total) + " total"),
+    ]),
+    node.row("composer", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+      node.text_input("draft", "task:draft", state.draft, "Add a task...", "New task title"),
+      node.button("add-btn", "task:add", style.Tone.Primary, "Add", text_length(state.draft) == 0),
+    ]),
+    node.row("filters", style.Space.Xs, style.Align.Center, style.Justify.Start, [
+      filter_button(state.filter, Filter.All, "filter:all", "All"),
+      filter_button(state.filter, Filter.Active, "filter:active", "Active"),
+      filter_button(state.filter, Filter.Done, "filter:done", "Done"),
+    ]),
+    node.divider("sep"),
+    node.stack("list", style.Space.Sm, style.Space.None, rows),
+  ])
+}
+
+// --- JSON state codecs for stateless --wasm --js DOM reconciliation ---
+
+function state_to_json(state: State) -> Json {
+  var items: List<Json> = []
+  for t in state.tasks {
+    var tm = map_empty<Text, Json>()
+    tm = map_set<Text, Json>(tm, "id", Json.Int(t.id))
+    tm = map_set<Text, Json>(tm, "title", Json.Text(t.title))
+    tm = map_set<Text, Json>(tm, "done", Json.Bool(t.done))
+    items = list_push<Json>(items, Json.Object(tm))
+  }
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "next_id", Json.Int(state.next_id))
+  m = map_set<Text, Json>(m, "draft", Json.Text(state.draft))
+  m = map_set<Text, Json>(m, "filter", Json.Text(filter_name(state.filter)))
+  m = map_set<Text, Json>(m, "tasks", Json.Array(items))
+  return Json.Object(m)
+}
+
+function json_int_or(m: Map<Text, Json>, key: Text, fallback: I64) -> I64 {
+  match map_get<Text, Json>(m, key) {
+    Some(Json.Int(n)) => return n
+    _ => return fallback
+  }
+}
+
+function json_text_or(m: Map<Text, Json>, key: Text, fallback: Text) -> Text {
+  match map_get<Text, Json>(m, key) {
+    Some(Json.Text(s)) => return s
+    _ => return fallback
+  }
+}
+
+function json_bool_or(m: Map<Text, Json>, key: Text, fallback: Bool) -> Bool {
+  match map_get<Text, Json>(m, key) {
+    Some(Json.Bool(b)) => return b
+    _ => return fallback
+  }
+}
+
+function state_of_json(raw: Text) -> State {
+  match json_parse(raw) {
+    Ok(Json.Object(m)) => {
+      var tasks: List<TaskItem> = []
+      match map_get<Text, Json>(m, "tasks") {
+        Some(Json.Array(arr)) => {
+          for el in arr {
+            match el {
+              Json.Object(tm) => {
+                tasks = list_push<TaskItem>(
+                  tasks,
+                  TaskItem {
+                    id: json_int_or(tm, "id", 0),
+                    title: json_text_or(tm, "title", ""),
+                    done: json_bool_or(tm, "done", false),
+                  }
+                )
+              }
+              _ => {
+              }
+            }
+          }
+        }
+        _ => {
+        }
+      }
+      return State {
+        next_id: json_int_or(m, "next_id", 1),
+        draft: json_text_or(m, "draft", ""),
+        filter: filter_of_text(json_text_or(m, "filter", "all")),
+        tasks: tasks,
+      }
+    }
+    _ => return init_state()
+  }
+}
+
+/// Initializes the app and returns JSON `{ state, tree, html, a11y, audit_count }`.
+function wasm_init() -> Text {
+  const s = init_state()
+  const tree = view(s)
+  const issues = node.audit_tree(tree)
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "state", state_to_json(s))
+  m = map_set<Text, Json>(m, "tree", ssr.node_to_json(tree))
+  m = map_set<Text, Json>(m, "html", Json.Text(ssr.render_html(tree)))
+  m = map_set<Text, Json>(m, "a11y", Json.Text(ssr.render_a11y(tree)))
+  m = map_set<Text, Json>(m, "audit_count", Json.Int(list_length<node.AuditIssue>(issues)))
+  return json_text(Json.Object(m))
+}
+
+function event_from_parts(kind: Text, target_id: Text, payload: Text) -> app.UiEvent {
+  if kind == "input" {
+    return app.UiEvent.Input(target_id, payload)
+  }
+  if kind == "toggle" {
+    return app.UiEvent.Toggle(target_id, payload == "true")
+  }
+  if kind == "keydown" {
+    return app.UiEvent.KeyDown(target_id, payload)
+  }
+  if kind == "submit" {
+    return app.UiEvent.Submit(target_id)
+  }
+  return app.UiEvent.Click(target_id)
+}
+
+/// Applies one UI event to `state_json` and returns JSON `{ state, patches, html, a11y, audit_count }`.
+function wasm_step(state_json: Text, ev_kind: Text, target_id: Text, payload: Text) -> Text {
+  const prev = state_of_json(state_json)
+  const prev_tree = view(prev)
+  const ev = event_from_parts(ev_kind, target_id, payload)
+  const next = update(prev, ev)
+  const next_tree = view(next.state)
+  const patches = diff.diff_nodes(prev_tree, next_tree)
+  const issues = node.audit_tree(next_tree)
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "state", state_to_json(next.state))
+  m = map_set<Text, Json>(m, "patches", ssr.patches_to_json(patches))
+  m = map_set<Text, Json>(m, "html", Json.Text(ssr.render_html(next_tree)))
+  m = map_set<Text, Json>(m, "a11y", Json.Text(ssr.render_a11y(next_tree)))
+  m = map_set<Text, Json>(m, "audit_count", Json.Int(list_length<node.AuditIssue>(issues)))
+  return json_text(Json.Object(m))
+}
+
+/// Wasm build entry point keeping `wasm_init` and `wasm_step` reachable.
+function wasm_entry() -> I64
+example wasm_entry() > 100
+{
+  const init_raw = wasm_init()
+  const step_raw = wasm_step(json_text(state_to_json(init_state())), "click", "filter:active", "")
+  return text_length(init_raw) + text_length(step_raw)
+}
+
+/// Self-verifying end-to-end replay check: zero a11y issues and exact patch round-trips on every step.
+function verify_demo_workflow() -> Bool
+example verify_demo_workflow()
+{
+  const events: List<app.UiEvent> = [
+    app.UiEvent.Input("task:draft", "Write rift-ui docs"),
+    app.UiEvent.Click("task:add"),
+    app.UiEvent.Toggle("toggle:2", true),
+    app.UiEvent.Click("filter:done"),
+    app.UiEvent.Click("filter:all"),
+    app.UiEvent.Click("delete:1"),
+  ]
+  const frames = app.replay_events<State>(init_state(), events, update, view)
+  if list_length<app.Frame<State>>(frames) != 6 {
+    return false
+  }
+  var prev_tree = view(init_state())
+  for fr in frames {
+    if list_length<node.AuditIssue>(fr.audit_issues) != 0 {
+      return false
+    }
+    if !diff.nodes_equal(diff.apply_patches(prev_tree, fr.patches), fr.tree) {
+      return false
+    }
+    prev_tree = fr.tree
+  }
+  const final_state = frames[5].state
+  const round = state_of_json(json_text(state_to_json(final_state)))
+  return list_length<TaskItem>(round.tasks) == 2 && count_done(round.tasks) == 1 && text_contains(wasm_init(), "Rift UI Tasks")
+}

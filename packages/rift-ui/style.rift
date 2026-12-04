@@ -1,0 +1,169 @@
+module style
+
+/// Constrained semantic color/intent tokens so agents never invent arbitrary hex values.
+type Tone = union {
+  Neutral
+  Primary
+  Success
+  Warning
+  Danger
+  Muted
+}
+
+/// Constrained spacing scale (in pixels: 0, 4, 8, 12, 16, 24, 32).
+type Space = union {
+  None
+  Xs
+  Sm
+  Md
+  Lg
+  Xl
+  Xxl
+}
+
+/// Flex cross-axis alignment.
+type Align = union {
+  Start
+  Center
+  End
+  Stretch
+}
+
+/// Flex main-axis justification.
+type Justify = union {
+  Start
+  Center
+  End
+  Between
+}
+
+/// Flex layout direction.
+type Direction = union {
+  Column
+  Row
+}
+
+/// Typed, bounded layout & visual style descriptor.
+type BoxStyle = record {
+  direction: Direction
+  gap: Space
+  pad: Space
+  align: Align
+  justify: Justify
+  tone: Tone
+  radius: Space
+  bordered: Bool
+  full_width: Bool
+}
+
+function default_box() -> BoxStyle {
+  return BoxStyle {
+    direction: Direction.Column,
+    gap: Space.Sm,
+    pad: Space.None,
+    align: Align.Stretch,
+    justify: Justify.Start,
+    tone: Tone.Neutral,
+    radius: Space.None,
+    bordered: false,
+    full_width: false,
+  }
+}
+
+function stack_box(gap: Space, pad: Space) -> BoxStyle {
+  return BoxStyle { ..default_box(), direction: Direction.Column, gap: gap, pad: pad }
+}
+
+function row_box(gap: Space, align: Align, justify: Justify) -> BoxStyle {
+  return BoxStyle { ..default_box(), direction: Direction.Row, gap: gap, align: align, justify: justify }
+}
+
+function card_box(pad: Space) -> BoxStyle {
+  return BoxStyle { ..default_box(), pad: pad, gap: Space.Md, radius: Space.Md, bordered: true }
+}
+
+function space_px(s: Space) -> I64
+example space_px(Space.None) == 0
+example space_px(Space.Sm) == 8
+example space_px(Space.Lg) == 16
+example space_px(Space.Xxl) == 32
+{
+  match s {
+    Space.None => return 0
+    Space.Xs => return 4
+    Space.Sm => return 8
+    Space.Md => return 12
+    Space.Lg => return 16
+    Space.Xl => return 24
+    Space.Xxl => return 32
+  }
+}
+
+function tone_name(t: Tone) -> Text {
+  match t {
+    Tone.Neutral => return "neutral"
+    Tone.Primary => return "primary"
+    Tone.Success => return "success"
+    Tone.Warning => return "warning"
+    Tone.Danger => return "danger"
+    Tone.Muted => return "muted"
+  }
+}
+
+function align_css(a: Align) -> Text {
+  match a {
+    Align.Start => return "flex-start"
+    Align.Center => return "center"
+    Align.End => return "flex-end"
+    Align.Stretch => return "stretch"
+  }
+}
+
+function justify_css(j: Justify) -> Text {
+  match j {
+    Justify.Start => return "flex-start"
+    Justify.Center => return "center"
+    Justify.End => return "flex-end"
+    Justify.Between => return "space-between"
+  }
+}
+
+function direction_css(d: Direction) -> Text {
+  match d {
+    Direction.Column => return "column"
+    Direction.Row => return "row"
+  }
+}
+
+/// Deterministic inline CSS string derived strictly from typed design tokens.
+function box_to_css(b: BoxStyle) -> Text
+example text_contains(box_to_css(row_box(Space.Sm, Align.Center, Justify.Between)), "flex-direction:row")
+example text_contains(box_to_css(row_box(Space.Sm, Align.Center, Justify.Between)), "gap:8px")
+example text_contains(box_to_css(card_box(Space.Md)), "border-radius:12px")
+{
+  var parts: List<Text> = [
+    "display:flex",
+    "flex-direction:" + direction_css(b.direction),
+    "align-items:" + align_css(b.align),
+    "justify-content:" + justify_css(b.justify),
+  ]
+  const gap_v = space_px(b.gap)
+  if gap_v > 0 {
+    parts = list_push<Text>(parts, "gap:" + text_of_int(gap_v) + "px")
+  }
+  const pad_v = space_px(b.pad)
+  if pad_v > 0 {
+    parts = list_push<Text>(parts, "padding:" + text_of_int(pad_v) + "px")
+  }
+  const rad_v = space_px(b.radius)
+  if rad_v > 0 {
+    parts = list_push<Text>(parts, "border-radius:" + text_of_int(rad_v) + "px")
+  }
+  if b.bordered {
+    parts = list_push<Text>(parts, "border:1px solid var(--rift-border,#d4d4d8)")
+  }
+  if b.full_width {
+    parts = list_push<Text>(parts, "width:100%")
+  }
+  return text_join(parts, ";")
+}
