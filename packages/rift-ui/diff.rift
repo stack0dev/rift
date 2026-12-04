@@ -1,0 +1,258 @@
+module diff
+
+import node
+import style
+
+/// Minimal structural patch operations produced by `diff_nodes` and consumed by
+/// both pure-Rift `apply_patches` and the JS DOM reconciler (`runtime/dom.mjs`).
+type Patch = union {
+  Replace(node.Node)
+  SetText(Text)
+  SetAttr(Text, Text)
+  RemoveAttr(Text)
+  AppendChild(node.Node)
+  TruncateChildren(I64)
+  PatchChild(I64, List<Patch>)
+}
+
+function attrs_equal(raw_a: List<node.Attr>, raw_b: List<node.Attr>) -> Bool {
+  const a = node.normalize_attrs(raw_a)
+  const b = node.normalize_attrs(raw_b)
+  if list_length<node.Attr>(a) != list_length<node.Attr>(b) {
+    return false
+  }
+  for item in a {
+    match node.get_attr(b, item.name) {
+      Some(v) => {
+        if v != item.value {
+          return false
+        }
+      }
+      None => return false
+    }
+  }
+  return true
+}
+
+/// Structural equality on two `Node` trees (modulo attribute order).
+function nodes_equal(a: node.Node, b: node.Node) -> Bool {
+  match a {
+    node.Node.Empty => {
+      match b {
+        node.Node.Empty => return true
+        _ => return false
+      }
+    }
+    node.Node.Text(sa) => {
+      match b {
+        node.Node.Text(sb) => return sa == sb
+        _ => return false
+      }
+    }
+    node.Node.Elem(ta, ka, aa, ca) => {
+      match b {
+        node.Node.Elem(tb, kb, ab, cb) => {
+          if ta != tb || ka != kb || !attrs_equal(aa, ab) {
+            return false
+          }
+          const n = list_length<node.Node>(ca)
+          if n != list_length<node.Node>(cb) {
+            return false
+          }
+          var i = 0
+          while i < n {
+            if !nodes_equal(ca[i], cb[i]) {
+              return false
+            }
+            i = i + 1
+          }
+          return true
+        }
+        _ => return false
+      }
+    }
+  }
+}
+
+/// Computes a minimal list of `Patch` operations transforming `old` into `next`.
+function diff_nodes(old: node.Node, next: node.Node) -> List<Patch>
+example list_length<Patch>(diff_nodes(node.heading("h", 1, "Same"), node.heading("h", 1, "Same"))) == 0
+{
+  match old {
+    node.Node.Empty => {
+      match next {
+        node.Node.Empty => return []
+        _ => return [Patch.Replace(next)]
+      }
+    }
+    node.Node.Text(sa) => {
+      match next {
+        node.Node.Text(sb) => {
+          if sa == sb {
+            return []
+          }
+          return [Patch.SetText(sb)]
+        }
+        _ => return [Patch.Replace(next)]
+      }
+    }
+    node.Node.Elem(ta, ka, aa, ca) => {
+      match next {
+        node.Node.Elem(tb, kb, ab, cb) => {
+          if ta != tb || ka != kb {
+            return [Patch.Replace(next)]
+          }
+          const na_old = node.normalize_attrs(aa)
+          const na_new = node.normalize_attrs(ab)
+          var patches: List<Patch> = []
+          // Remove attributes no longer present.
+          for oa in na_old {
+            match node.get_attr(na_new, oa.name) {
+              Some(_) => {
+              }
+              None => patches = list_push<Patch>(patches, Patch.RemoveAttr(oa.name))
+            }
+          }
+          // Add or update changed attributes.
+          for na in na_new {
+            match node.get_attr(na_old, na.name) {
+              Some(ov) => {
+                if ov != na.value {
+                  patches = list_push<Patch>(patches, Patch.SetAttr(na.name, na.value))
+                }
+              }
+              None => patches = list_push<Patch>(patches, Patch.SetAttr(na.name, na.value))
+            }
+          }
+          // Diff overlapping children.
+          const old_len = list_length<node.Node>(ca)
+          const new_len = list_length<node.Node>(cb)
+          const common = if old_len < new_len { old_len } else { new_len }
+          var i = 0
+          while i < common {
+            const sub = diff_nodes(ca[i], cb[i])
+            if list_length<Patch>(sub) > 0 {
+              patches = list_push<Patch>(patches, Patch.PatchChild(i, sub))
+            }
+            i = i + 1
+          }
+          if new_len > old_len {
+            var j = old_len
+            while j < new_len {
+              patches = list_push<Patch>(patches, Patch.AppendChild(cb[j]))
+              j = j + 1
+            }
+          } else if new_len < old_len {
+            patches = list_push<Patch>(patches, Patch.TruncateChildren(new_len))
+          }
+          return patches
+        }
+        _ => return [Patch.Replace(next)]
+      }
+    }
+  }
+}
+
+function set_attr_in_list(attrs: List<node.Attr>, name: Text, value: Text) -> List<node.Attr> {
+  const norm = node.normalize_attrs(attrs)
+  var out: List<node.Attr> = []
+  var found = false
+  for a in norm {
+    if a.name == name {
+      out = list_push<node.Attr>(out, node.Attr { name: name, value: value })
+      found = true
+    } else {
+      out = list_push<node.Attr>(out, a)
+    }
+  }
+  if !found {
+    out = list_push<node.Attr>(out, node.Attr { name: name, value: value })
+  }
+  return out
+}
+
+function remove_attr_in_list(attrs: List<node.Attr>, name: Text) -> List<node.Attr> {
+  var out: List<node.Attr> = []
+  for a in attrs {
+    if a.name != name {
+      out = list_push<node.Attr>(out, a)
+    }
+  }
+  return out
+}
+
+function apply_one(cur: node.Node, p: Patch) -> node.Node {
+  match p {
+    Patch.Replace(next) => return next
+    Patch.SetText(s) => return node.Node.Text(s)
+    Patch.SetAttr(name, value) => {
+      match cur {
+        node.Node.Elem(tag, key, attrs, children) => return node.Node.Elem(tag, key, set_attr_in_list(attrs, name, value), children)
+        _ => return cur
+      }
+    }
+    Patch.RemoveAttr(name) => {
+      match cur {
+        node.Node.Elem(tag, key, attrs, children) => return node.Node.Elem(tag, key, remove_attr_in_list(attrs, name), children)
+        _ => return cur
+      }
+    }
+    Patch.AppendChild(ch) => {
+      match cur {
+        node.Node.Elem(tag, key, attrs, children) => return node.Node.Elem(tag, key, attrs, list_push<node.Node>(children, ch))
+        _ => return cur
+      }
+    }
+    Patch.TruncateChildren(new_len) => {
+      match cur {
+        node.Node.Elem(tag, key, attrs, children) => {
+          const clamped = if new_len < 0 { 0 } else if new_len > list_length<node.Node>(children) { list_length<node.Node>(children) } else { new_len }
+          return node.Node.Elem(tag, key, attrs, list_slice<node.Node>(children, 0, clamped))
+        }
+        _ => return cur
+      }
+    }
+    Patch.PatchChild(idx, sub) => {
+      match cur {
+        node.Node.Elem(tag, key, attrs, children) => {
+          if idx < 0 || idx >= list_length<node.Node>(children) {
+            return cur
+          }
+          const updated = apply_patches(children[idx], sub)
+          return node.Node.Elem(tag, key, attrs, list_set<node.Node>(children, idx, updated))
+        }
+        _ => return cur
+      }
+    }
+  }
+}
+
+/// Pure in-memory patch applier used to verify diff round-trips without a browser.
+function apply_patches(old: node.Node, patches: List<Patch>) -> node.Node {
+  var cur = old
+  for p in patches {
+    cur = apply_one(cur, p)
+  }
+  return cur
+}
+
+/// Counts leaf edit operations inside a patch list.
+function patch_op_count(patches: List<Patch>) -> I64 {
+  var n = 0
+  for p in patches {
+    match p {
+      Patch.PatchChild(_, sub) => n = n + patch_op_count(sub)
+      _ => n = n + 1
+    }
+  }
+  return n
+}
+
+/// Verifies that diffing and patching `before` produces a tree structurally equal to `after`.
+function verify_roundtrip(before: node.Node, after: node.Node) -> Bool
+example verify_roundtrip(node.label("k1", style.Tone.Neutral, "One"), node.label("k2", style.Tone.Neutral, "One"))
+example verify_roundtrip(node.stack("app", style.Space.Sm, style.Space.Md, [node.heading("t", 1, "Count: 0"), node.button("inc", "inc", style.Tone.Primary, "Add", false), node.badge("s", style.Tone.Muted, "idle")]), node.stack("app", style.Space.Sm, style.Space.Md, [node.heading("t", 1, "Count: 1"), node.button("inc", "inc", style.Tone.Success, "Add", true)]))
+{
+  const patches = diff_nodes(before, after)
+  return nodes_equal(apply_patches(before, patches), after)
+}

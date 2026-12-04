@@ -1,0 +1,302 @@
+module node
+
+import style
+
+/// A single DOM attribute on an element node.
+type Attr = record {
+  name: Text
+  value: Text
+}
+
+/// Declarative, immutable UI tree node (pure data — zero closures or hidden hooks).
+/// Interactive elements bind string action IDs (`data-action`, `data-input`, `data-toggle`)
+/// so the entire UI is inspectable, diffable, serializable, and deterministically replayable.
+type Node = union {
+  Empty
+  Text(Text)
+  Elem(Text, Text, List<Attr>, List<Node>)
+}
+
+/// Accessibility / structural audit issue caught statically or in tests.
+type AuditIssue = record {
+  code: Text
+  path: Text
+  message: Text
+}
+
+function attr(name: Text, value: Text) -> Attr {
+  return Attr { name: name, value: value }
+}
+
+function empty() -> Node {
+  return Node.Empty
+}
+
+function text(s: Text) -> Node {
+  return Node.Text(s)
+}
+
+/// Normalizes an attribute list so every attribute name is unique (last value wins).
+function normalize_attrs(attrs: List<Attr>) -> List<Attr> {
+  var out: List<Attr> = []
+  for a in attrs {
+    var replaced = false
+    var i = 0
+    while i < list_length<Attr>(out) {
+      if out[i].name == a.name {
+        out = list_set<Attr>(out, i, a)
+        replaced = true
+        break
+      }
+      i = i + 1
+    }
+    if !replaced {
+      out = list_push<Attr>(out, a)
+    }
+  }
+  return out
+}
+
+function elem(tag: Text, key: Text, attrs: List<Attr>, children: List<Node>) -> Node {
+  return Node.Elem(tag, key, normalize_attrs(attrs), children)
+}
+
+/// Vertical layout container with typed spacing tokens.
+function stack(key: Text, gap: style.Space, pad: style.Space, children: List<Node>) -> Node {
+  const b = style.stack_box(gap, pad)
+  return Node.Elem("div", key, [attr("style", style.box_to_css(b)), attr("data-role", "stack")], children)
+}
+
+/// Horizontal layout container with typed alignment & spacing tokens.
+function row(
+  key: Text,
+  gap: style.Space,
+  align: style.Align,
+  justify: style.Justify,
+  children: List<Node>
+) -> Node {
+  const b = style.row_box(gap, align, justify)
+  return Node.Elem("div", key, [attr("style", style.box_to_css(b)), attr("data-role", "row")], children)
+}
+
+/// Bordered surface card.
+function card(key: Text, pad: style.Space, children: List<Node>) -> Node {
+  const b = style.card_box(pad)
+  return Node.Elem("section", key, [attr("style", style.box_to_css(b)), attr("data-role", "card")], children)
+}
+
+/// Semantic heading (`level` clamped to 1..6).
+function heading(key: Text, level: I64, content: Text) -> Node {
+  const lv = if level < 1 { 1 } else if level > 6 { 6 } else { level }
+  const tag = "h" + text_of_int(lv)
+  return Node.Elem(tag, key, [], [Node.Text(content)])
+}
+
+/// Paragraph / body copy with semantic tone.
+function label(key: Text, tone: style.Tone, content: Text) -> Node {
+  return Node.Elem("span", key, [attr("data-tone", style.tone_name(tone))], [Node.Text(content)])
+}
+
+/// Status badge pill.
+function badge(key: Text, tone: style.Tone, content: Text) -> Node {
+  return Node.Elem(
+    "span",
+    key,
+    [attr("data-role", "badge"), attr("data-tone", style.tone_name(tone))],
+    [Node.Text(content)]
+  )
+}
+
+/// Interactive button with explicit action ID and accessible label.
+function button(key: Text, action_id: Text, tone: style.Tone, title: Text, disabled: Bool) -> Node {
+  var attrs: List<Attr> = [
+    attr("type", "button"),
+    attr("data-action", action_id),
+    attr("data-tone", style.tone_name(tone)),
+    attr("aria-label", title),
+  ]
+  if disabled {
+    attrs = list_push<Attr>(attrs, attr("disabled", "true"))
+  }
+  return Node.Elem("button", key, attrs, [Node.Text(title)])
+}
+
+/// Controlled text input bound to an input action ID.
+function text_input(
+  key: Text,
+  input_id: Text,
+  value: Text,
+  placeholder: Text,
+  aria_label: Text
+) -> Node {
+  return Node.Elem(
+    "input",
+    key,
+    [
+      attr("type", "text"),
+      attr("data-input", input_id),
+      attr("value", value),
+      attr("placeholder", placeholder),
+      attr("aria-label", aria_label),
+    ],
+    []
+  )
+}
+
+/// Controlled checkbox bound to a toggle action ID.
+function checkbox(key: Text, toggle_id: Text, checked: Bool, aria_label: Text) -> Node {
+  var attrs: List<Attr> = [
+    attr("type", "checkbox"),
+    attr("data-toggle", toggle_id),
+    attr("aria-label", aria_label),
+  ]
+  if checked {
+    attrs = list_push<Attr>(attrs, attr("checked", "true"))
+  }
+  return Node.Elem("input", key, attrs, [])
+}
+
+function divider(key: Text) -> Node {
+  return Node.Elem("hr", key, [attr("data-role", "divider")], [])
+}
+
+/// Looks up an attribute by name.
+function get_attr(attrs: List<Attr>, name: Text) -> Option<Text> {
+  for a in attrs {
+    if a.name == name {
+      return Some(a.value)
+    }
+  }
+  return None
+}
+
+/// Collects all visible text inside a subtree (useful for accessibility checks and tests).
+function visible_text(n: Node) -> Text {
+  match n {
+    Node.Empty => return ""
+    Node.Text(s) => return s
+    Node.Elem(_, _, _, children) => {
+      var parts: List<Text> = []
+      for c in children {
+        const sub = visible_text(c)
+        if text_length(sub) > 0 {
+          parts = list_push<Text>(parts, sub)
+        }
+      }
+      return text_join(parts, " ")
+    }
+  }
+}
+
+/// Counts total nodes in a UI tree.
+function node_count(n: Node) -> I64 {
+  match n {
+    Node.Empty => return 1
+    Node.Text(_) => return 1
+    Node.Elem(_, _, _, children) => {
+      var total = 1
+      for c in children {
+        total = total + node_count(c)
+      }
+      return total
+    }
+  }
+}
+
+/// Returns true if `s` is empty or contains only ASCII whitespace (Wasm- and native-safe).
+function is_blank(s: Text) -> Bool {
+  const n = text_length(s)
+  var i = 0
+  while i < n {
+    const ch = text_slice(s, i, i + 1)
+    if ch != " " && ch != "\t" && ch != "\n" && ch != "\r" {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+function has_non_empty_attr(attrs: List<Attr>, name: Text) -> Bool {
+  match get_attr(attrs, name) {
+    Some(v) => return !is_blank(v)
+    None => return false
+  }
+}
+
+function is_heading_tag(tag: Text) -> Bool {
+  return tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
+}
+
+function audit_walk(n: Node, path: Text, acc: List<AuditIssue>) -> List<AuditIssue> {
+  var issues = acc
+  match n {
+    Node.Empty => return issues
+    Node.Text(_) => return issues
+    Node.Elem(tag, key, attrs, children) => {
+      const cur = if text_length(key) > 0 { path + "/" + tag + "#" + key } else { path + "/" + tag }
+      if tag == "button" {
+        if !has_non_empty_attr(attrs, "data-action") {
+          issues = list_push<AuditIssue>(
+            issues,
+            AuditIssue { code: "UI001", path: cur, message: "button is missing non-empty data-action" }
+          )
+        }
+        if !has_non_empty_attr(attrs, "aria-label") && is_blank(visible_text(n)) {
+          issues = list_push<AuditIssue>(
+            issues,
+            AuditIssue { code: "UI002", path: cur, message: "button has no visible text or aria-label" }
+          )
+        }
+      }
+      if tag == "input" {
+        if !has_non_empty_attr(attrs, "aria-label") {
+          issues = list_push<AuditIssue>(
+            issues,
+            AuditIssue { code: "UI003", path: cur, message: "input is missing non-empty aria-label" }
+          )
+        }
+      }
+      if is_heading_tag(tag) && is_blank(visible_text(n)) {
+        issues = list_push<AuditIssue>(
+          issues,
+          AuditIssue { code: "UI004", path: cur, message: "heading has empty text" }
+        )
+      }
+      // Check for duplicate non-empty sibling keys.
+      var seen = map_empty<Text, Bool>()
+      var idx = 0
+      while idx < list_length<Node>(children) {
+        const ch = children[idx]
+        match ch {
+          Node.Elem(_, ck, _, _) => {
+            if text_length(ck) > 0 {
+              if map_has<Text, Bool>(seen, ck) {
+                issues = list_push<AuditIssue>(
+                  issues,
+                  AuditIssue { code: "UI005", path: cur, message: "duplicate sibling key `" + ck + "`" }
+                )
+              } else {
+                seen = map_set<Text, Bool>(seen, ck, true)
+              }
+            }
+          }
+          _ => {
+          }
+        }
+        issues = audit_walk(ch, cur + "[" + text_of_int(idx) + "]", issues)
+        idx = idx + 1
+      }
+      return issues
+    }
+  }
+}
+
+/// Runs built-in accessibility & structural checks over a UI tree (`0` issues = clean).
+function audit_tree(root: Node) -> List<AuditIssue>
+example list_length<AuditIssue>(audit_tree(card("root", style.Space.Md, [heading("t", 1, "Tasks"), button("add", "task:add", style.Tone.Primary, "Add", false), text_input("d", "task:draft", "", "New...", "New task")]))) == 0
+example list_length<AuditIssue>(audit_tree(stack("root", style.Space.Sm, style.Space.None, [elem("button", "dup", [], []), elem("button", "dup", [attr("data-action", "ok")], [text("OK")])]))) == 3
+example list_length<AuditIssue>(audit_tree(button("b", "save", style.Tone.Primary, "   ", false))) == 1
+{
+  return audit_walk(root, "", [])
+}
