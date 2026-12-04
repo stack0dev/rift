@@ -2551,6 +2551,14 @@ function echo_frame(w: I64, h: I64, seed: I64) -> Bytes {
   }
   return out
 }
+
+function make_adder(k: I64) -> fn(I64) -> I64 {
+  return fn(x: I64) -> I64 { return x + k }
+}
+
+function apply_adder(f: fn(I64) -> I64, x: I64) -> I64 {
+  return f(x)
+}
 "#,
     )
     .unwrap();
@@ -2632,6 +2640,14 @@ if (memAfterFrames !== memAfterFrameWarmup) {{
 }}
 if (memAfterFrames > 1024 * 1024) {{
   throw new Error("Wasm heap exceeded initial 1 MiB page budget: " + memAfterFrames);
+}}
+// Verify opaque closure handles returned to JS are NOT prematurely freed by finally.
+const adder = sdk.make_adder(42n);
+for (let i = 0; i < 50; i++) {{
+  sdk.churn_once(7n, "rift");
+}}
+if (sdk.apply_adder(adder, 8n) !== 50n) {{
+  throw new Error("opaque closure handle was corrupted/freed prematurely");
 }}
 console.log("FREELIST_OK:" + memAfterFrames);
 "#,

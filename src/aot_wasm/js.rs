@@ -175,6 +175,39 @@ fn ts_type(ws: &Workspace, ty: &Ty) -> String {
     }
 }
 
+/// Returns true when every Wasm heap pointer reachable from `ty` is copied into standalone
+/// JS values by `wasm_to_js` (and allocated fresh by `js_to_wasm`), so dropping `$res` after
+/// decoding—or dropping borrowed inputs after an export call—cannot invalidate an opaque handle
+/// (`Fn`, `Task`, `Channel`, generic `Named`, or any record/union containing one).
+pub(super) fn fully_decoded(ws: &Workspace, ty: &Ty) -> bool {
+    fn go(ws: &Workspace, ty: &Ty, seen: &mut BTreeSet<SymbolId>) -> bool {
+        let ty = unwrap_nominal(ws, ty);
+        match ty {
+            Ty::Unit | Ty::Bool | Ty::Int(_) | Ty::F64 | Ty::Text | Ty::Bytes => true,
+            Ty::List(inner) | Ty::Option(inner) => go(ws, inner, seen),
+            Ty::Map(k, v) | Ty::Result(k, v) => go(ws, k, seen) && go(ws, v, seen),
+            Ty::Named(id, args) if args.is_empty() => {
+                if !seen.insert(*id) {
+                    return true;
+                }
+                let ok = match &ws.ifaces[*id as usize] {
+                    Some(Iface::Record { params, fields, .. }) if params.is_empty() => {
+                        fields.iter().all(|(_, fty)| go(ws, fty, seen))
+                    }
+                    Some(Iface::Union { params, variants }) if params.is_empty() => variants
+                        .iter()
+                        .all(|(_, payload)| payload.iter().all(|fty| go(ws, fty, seen))),
+                    _ => false,
+                };
+                seen.remove(id);
+                ok
+            }
+            _ => false,
+        }
+    }
+    go(ws, ty, &mut BTreeSet::new())
+}
+
 /// Emits a JS expression converting a JS value `expr` into the raw Wasm argument type.
 fn js_to_wasm(ws: &Workspace, ty: &Ty, expr: &str, boxed: bool) -> String {
     let ty = unwrap_nominal(ws, ty);
@@ -906,7 +939,9 @@ pub fn emit_js_and_dts(
         let unwrapped_ret = unwrap_nominal(ws, &ef.sig.ret);
         if *unwrapped_ret == Ty::Unit {
             let _ = writeln!(js, "      {call};");
-        } else if !matches!(unwrapped_ret, Ty::Int(_) | Ty::F64 | Ty::Bool | Ty::Unit) {
+        } else if !matches!(unwrapped_ret, Ty::Int(_) | Ty::F64 | Ty::Bool | Ty::Unit)
+            && fully_decoded(ws, unwrapped_ret)
+        {
             let _ = writeln!(js, "      const $res = {call};");
             let ret_conv = wasm_to_js(ws, &ef.sig.ret, "$res", false);
             let _ = writeln!(js, "      try {{");

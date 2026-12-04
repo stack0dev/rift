@@ -577,16 +577,29 @@ fn emit_wasm_inner<'a>(
             c.local_get(i as u32);
         }
         c.call(fn_indices[&id]);
+        let fn_sig = match &ws.ifaces[id as usize] {
+            Some(Iface::Function(sig)) => Some(sig),
+            _ => None,
+        };
+        let drop_borrowed = |i: usize, p: Val| -> bool {
+            f.kind(p) == Kind::Value
+                && f.borrows.has(i)
+                && fn_sig.is_some_and(|sig| {
+                    sig.params
+                        .get(i)
+                        .is_some_and(|(_, ty)| js::fully_decoded(ws, ty))
+                })
+        };
         let has_borrowed_val = f
             .params
             .iter()
             .enumerate()
-            .any(|(i, &p)| f.kind(p) == Kind::Value && f.borrows.has(i));
+            .any(|(i, &p)| drop_borrowed(i, p));
         let mut wrap_locals: Vec<(u32, u8)> = Vec::new();
         if f.ret == Kind::Unit {
             c.op(OP_DROP);
             for (i, &p) in f.params.iter().enumerate() {
-                if f.kind(p) == Kind::Value && f.borrows.has(i) {
+                if drop_borrowed(i, p) {
                     c.local_get(i as u32);
                     c.call(helpers.drop);
                 }
@@ -599,7 +612,7 @@ fn emit_wasm_inner<'a>(
             wrap_locals.push((1, wasm_ty(f.ret)));
             c.local_set(ret_local);
             for (i, &p) in f.params.iter().enumerate() {
-                if f.kind(p) == Kind::Value && f.borrows.has(i) {
+                if drop_borrowed(i, p) {
                     c.local_get(i as u32);
                     c.call(helpers.drop);
                 }
