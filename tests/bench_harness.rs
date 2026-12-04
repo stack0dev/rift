@@ -936,14 +936,15 @@ fn openai_agent_retries_stalled_request_within_request_timeout() {
         let mut held = Vec::new();
         let mut count = 0usize;
         for reply in replies {
-            let (mut stream, _) = listener.accept().unwrap();
+            let (mut stream, _) =
+                common::bounded("mock openai accept", || listener.accept().unwrap());
             count += 1;
             let mut buf = Vec::new();
             let mut chunk = [0u8; 4096];
             let mut content_len = None;
             let mut head_end = None;
             loop {
-                let n = stream.read(&mut chunk).unwrap();
+                let n = common::bounded("mock openai read", || stream.read(&mut chunk).unwrap());
                 if n == 0 {
                     break;
                 }
@@ -987,40 +988,45 @@ fn openai_agent_retries_stalled_request_within_request_timeout() {
 
     let out_file = tmp.join("retry.jsonl");
     let transcripts = tmp.join("transcripts");
-    let out = harness(
-        &tmp.0,
-        &[
-            "--tasks",
-            "bench/tasks",
-            "--rift-bin",
-            rift_bin().to_str().unwrap(),
-            "--task",
-            "fix-room-free-slots",
-            "--langs",
-            "rift",
-            "--agent",
-            "openai",
-            "--model",
-            "mock-retry-7b",
-            "--api-base",
-            &format!("http://{addr}/v1"),
-            "--timeout",
-            "30",
-            "--request-timeout",
-            "1",
-            "--out",
-            out_file.to_str().unwrap(),
-            "--transcripts",
-            transcripts.to_str().unwrap(),
-        ],
-    );
+    let out = common::bounded("openai retry harness run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-room-free-slots",
+                "--langs",
+                "rift",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-retry-7b",
+                "--api-base",
+                &format!("http://{addr}/v1"),
+                "--timeout",
+                "30",
+                "--request-timeout",
+                "1",
+                "--out",
+                out_file.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
     assert!(
         out.status.success(),
         "stdout:\n{}\nstderr:\n{}",
         text(&out.stdout),
         text(&out.stderr)
     );
-    assert_eq!(server.join().unwrap(), 3);
+    assert_eq!(
+        common::bounded("mock openai server join", || server.join().unwrap()),
+        3
+    );
     let rows = results(&out_file);
     assert_eq!(rows.len(), 1);
     assert!(flag(&rows[0], "pass"));
