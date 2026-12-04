@@ -73,7 +73,10 @@ function matches_filter(t: TaskItem, f: Filter) -> Bool {
   }
 }
 
-function parse_id_suffix(id: Text, prefix: Text) -> Option<I64> {
+function parse_id_suffix(id: Text, prefix: Text) -> Option<I64>
+example parse_id_suffix("delete:42", "delete:") == Some(42)
+example parse_id_suffix("delete:9223372036854775808", "delete:") == None
+{
   if !text_starts_with(id, prefix) {
     return None
   }
@@ -112,17 +115,20 @@ function parse_id_suffix(id: Text, prefix: Text) -> Option<I64> {
     if d < 0 {
       return None
     }
+    if acc > 922337203685477580 || (acc == 922337203685477580 && d > 7) {
+      return None
+    }
     acc = acc * 10 + d
     i = i + 1
   }
   return Some(acc)
 }
 
-function toggle_task(tasks: List<TaskItem>, id: I64) -> List<TaskItem> {
+function set_task_done(tasks: List<TaskItem>, id: I64, done: Bool) -> List<TaskItem> {
   var out: List<TaskItem> = []
   for t in tasks {
     if t.id == id {
-      out = list_push<TaskItem>(out, TaskItem { ..t, done: !t.done })
+      out = list_push<TaskItem>(out, TaskItem { ..t, done: done })
     } else {
       out = list_push<TaskItem>(out, t)
     }
@@ -174,9 +180,9 @@ function update(state: State, ev: app.UiEvent) -> app.Step<State> {
       }
       return app.pure_step<State>(state)
     }
-    app.UiEvent.Toggle(id, _) => {
+    app.UiEvent.Toggle(id, checked) => {
       match parse_id_suffix(id, "toggle:") {
-        Some(tid) => return app.pure_step<State>(State { ..state, tasks: toggle_task(state.tasks, tid) })
+        Some(tid) => return app.pure_step<State>(State { ..state, tasks: set_task_done(state.tasks, tid, checked) })
         None => return app.pure_step<State>(state)
       }
     }
@@ -202,12 +208,25 @@ function update(state: State, ev: app.UiEvent) -> app.Step<State> {
 }
 
 function filter_button(active_filter: Filter, target: Filter, id: Text, title: Text) -> node.Node {
-  const tone = if filter_name(active_filter) == filter_name(target) {
+  const is_active = filter_name(active_filter) == filter_name(target)
+  const tone = if is_active {
     style.Tone.Primary
   } else {
     style.Tone.Muted
   }
-  return node.button(id, id, tone, title, false)
+  const pressed = if is_active { "true" } else { "false" }
+  return node.elem(
+    "button",
+    id,
+    [
+      node.attr("type", "button"),
+      node.attr("data-action", id),
+      node.attr("data-tone", style.tone_name(tone)),
+      node.attr("aria-label", title),
+      node.attr("aria-pressed", pressed),
+    ],
+    [node.text(title)]
+  )
 }
 
 function view(state: State) -> node.Node {

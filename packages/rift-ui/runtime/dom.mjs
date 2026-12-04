@@ -28,10 +28,10 @@ function applyAttr(el, name, value) {
     el.value = value;
   }
   if (name === "checked" && "checked" in el) {
-    el.checked = value === "true" || value === "";
+    el.checked = true;
   }
   if (name === "disabled" && "disabled" in el) {
-    el.disabled = value === "true" || value === "";
+    el.disabled = true;
   }
   el.setAttribute(name, value);
 }
@@ -176,21 +176,22 @@ export function mountRiftUi(sdk, container, options = {}) {
 
   function onInput(ev) {
     const el = ev.target;
-    if (el && el.getAttribute && el.getAttribute("data-input")) {
+    if (el && isInside(rootNode, el) && el.getAttribute && el.getAttribute("data-input")) {
       dispatch("input", el.getAttribute("data-input"), el.value ?? "");
     }
   }
 
   function onChange(ev) {
     const el = ev.target;
-    if (el && el.getAttribute && el.getAttribute("data-toggle")) {
+    if (el && isInside(rootNode, el) && el.getAttribute && el.getAttribute("data-toggle")) {
       dispatch("toggle", el.getAttribute("data-toggle"), el.checked ? "true" : "false");
     }
   }
 
   function onKeyDown(ev) {
+    if (ev.isComposing) return;
     const el = ev.target;
-    if (el && el.getAttribute && el.getAttribute("data-input")) {
+    if (el && isInside(rootNode, el) && el.getAttribute && el.getAttribute("data-input")) {
       dispatch("keydown", el.getAttribute("data-input"), ev.key || "");
     }
   }

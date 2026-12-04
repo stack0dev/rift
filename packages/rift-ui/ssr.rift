@@ -59,6 +59,13 @@ function repeat_indent(depth: I64) -> Text {
   return out
 }
 
+function quote_a11y(s: Text) -> Text {
+  const a = replace_all(s, "\\", "\\\\")
+  const b = replace_all(a, "\"", "\\\"")
+  const c = replace_all(b, "\n", "\\n")
+  return replace_all(c, "\r", "\\r")
+}
+
 function render_a11y_lines(n: node.Node, depth: I64, acc: List<Text>) -> List<Text> {
   var out = acc
   const pad = repeat_indent(depth)
@@ -66,7 +73,7 @@ function render_a11y_lines(n: node.Node, depth: I64, acc: List<Text>) -> List<Te
     node.Node.Empty => return out
     node.Node.Text(s) => {
       if text_length(s) > 0 {
-        out = list_push<Text>(out, pad + "\"" + s + "\"")
+        out = list_push<Text>(out, pad + "\"" + quote_a11y(s) + "\"")
       }
       return out
     }
@@ -91,12 +98,12 @@ function render_a11y_lines(n: node.Node, depth: I64, acc: List<Text>) -> List<Te
         }
       }
       match node.get_attr(attrs, "aria-label") {
-        Some(lbl) => desc = desc + " label=\"" + lbl + "\""
+        Some(lbl) => desc = desc + " label=\"" + quote_a11y(lbl) + "\""
         None => {
         }
       }
       match node.get_attr(attrs, "value") {
-        Some(v) => desc = desc + " value=\"" + v + "\""
+        Some(v) => desc = desc + " value=\"" + quote_a11y(v) + "\""
         None => {
         }
       }
@@ -123,6 +130,7 @@ function render_a11y_lines(n: node.Node, depth: I64, acc: List<Text>) -> List<Te
 function render_a11y(n: node.Node) -> Text
 example text_contains(render_a11y(node.stack("app", style.Space.Sm, style.Space.None, [node.heading("h", 1, "Inbox"), node.button("b", "refresh", style.Tone.Primary, "Refresh", false)])), "button#b [action=refresh]")
 example render_a11y(node.checkbox("c", "toggle", false, "Archive")) != render_a11y(node.checkbox("c", "toggle", false, "Delete"))
+example !text_contains(render_a11y(node.text("a\nb")), "\n")
 {
   return text_join(render_a11y_lines(n, 0, []), "\n")
 }

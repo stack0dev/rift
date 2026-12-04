@@ -224,17 +224,24 @@ if (!app.getRoot().toText().includes("Ship v0.3.0")) {{
   throw new Error("patched DOM missing newly added task text");
 }}
 const s3 = app.dispatch("toggle", "toggle:2", "true");
-if (s3.audit_count !== 0) throw new Error("toggle audit failed");
+const s3b = app.dispatch("toggle", "toggle:2", "true");
+if (s3.audit_count !== 0 || s3b.audit_count !== 0 || !s3b.state.tasks.find((t) => t.id === 2).done) {{
+  throw new Error("repeated toggle should preserve checked value");
+}}
 const s4 = app.dispatch("click", "filter:done", "");
 if (s4.audit_count !== 0 || !app.getRoot().toText().includes("Ship constant-memory Wasm UI")) {{
   throw new Error("filter:done failed");
+}}
+if (!s4.html.includes('data-action="filter:done"') || !s4.html.includes('aria-pressed="true"')) {{
+  throw new Error("active filter missing aria-pressed=true");
 }}
 if (app.getRoot().toText().includes("Ship v0.3.0")) {{
   throw new Error("filter:done leaked active task into DOM");
 }}
 const s5 = app.dispatch("click", "filter:all", "");
+const sOverflow = app.dispatch("click", "delete:9223372036854775808", "");
 const s6 = app.dispatch("click", "delete:1", "");
-if (s5.audit_count !== 0 || s6.audit_count !== 0 || s6.state.tasks.length !== 2) {{
+if (s5.audit_count !== 0 || sOverflow.state.tasks.length !== 3 || s6.audit_count !== 0 || s6.state.tasks.length !== 2) {{
   throw new Error("delete step failed");
 }}
 
