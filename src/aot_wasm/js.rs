@@ -106,6 +106,44 @@ fn contains_bytes(ws: &Workspace, ty: &Ty) -> bool {
     contains_bytes_rec(ws, ty, &mut seen)
 }
 
+fn js_snapshot(ws: &Workspace, ty: &Ty, expr: &str) -> String {
+    let ty = unwrap_nominal(ws, ty);
+    if !contains_bytes(ws, ty) {
+        return expr.to_string();
+    }
+    match ty {
+        Ty::Bytes => format!("$snapshotBytes({expr})"),
+        Ty::List(inner) => {
+            let inner_s = js_snapshot(ws, inner, "_el");
+            format!("Array.from({expr}, (_el) => {inner_s})")
+        }
+        Ty::Option(inner) => {
+            let inner_s = js_snapshot(ws, inner, "_ov");
+            format!("$snapOption({expr}, (_ov) => {inner_s})")
+        }
+        Ty::Result(ok, err) => {
+            let ok_s = js_snapshot(ws, ok, "_rv");
+            let err_s = js_snapshot(ws, err, "_ev");
+            format!("$snapResult({expr}, (_rv) => {ok_s}, (_ev) => {err_s})")
+        }
+        Ty::Map(k, v) => {
+            let ks = js_snapshot(ws, k, "_mk");
+            let vs = js_snapshot(ws, v, "_mv");
+            format!("$snapMap({expr}, (_mk) => {ks}, (_mv) => {vs})")
+        }
+        Ty::Named(id, args) if args.is_empty() => match &ws.ifaces[*id as usize] {
+            Some(Iface::Record { params, .. }) if params.is_empty() => {
+                format!("$snapRec_{id}({expr})")
+            }
+            Some(Iface::Union { params, .. }) if params.is_empty() => {
+                format!("$snapUnion_{id}({expr})")
+            }
+            _ => expr.to_string(),
+        },
+        _ => expr.to_string(),
+    }
+}
+
 fn ts_type(ws: &Workspace, ty: &Ty) -> String {
     let ty = unwrap_nominal(ws, ty);
     match ty {
@@ -475,44 +513,21 @@ pub fn emit_js_and_dts(
     return new Uint8Array(arr);
   }}
 
-  function $snapshotValue(v) {{
-    if (v === null || v === undefined || typeof v !== "object") return v;
-    if (v instanceof Uint8Array) return v.buffer === memory.buffer ? new Uint8Array(v) : v;
-    if (Array.isArray(v)) {{
-      let copy = null;
-      for (let i = 0; i < v.length; i++) {{
-        const s = $snapshotValue(v[i]);
-        if (s !== v[i]) {{
-          if (!copy) copy = v.slice();
-          copy[i] = s;
-        }}
-      }}
-      return copy || v;
-    }}
-    if (v instanceof Map) {{
-      const entries = [];
-      let changed = false;
-      for (const [k, val] of v.entries()) {{
-        const sk = $snapshotValue(k);
-        const sv = $snapshotValue(val);
-        if (sk !== k || sv !== val) changed = true;
-        entries.push([sk, sv]);
-      }}
-      return changed ? new Map(entries) : v;
-    }}
-    const proto = Object.getPrototypeOf(v);
-    if (proto === Object.prototype || proto === null) {{
-      let copy = null;
-      for (const k of Object.keys(v)) {{
-        const s = $snapshotValue(v[k]);
-        if (s !== v[k]) {{
-          if (!copy) copy = {{ ...v }};
-          copy[k] = s;
-        }}
-      }}
-      return copy || v;
-    }}
-    return v;
+  function $snapOption(val, snapInner) {{
+    return val === null || val === undefined ? val : snapInner(val);
+  }}
+
+  function $snapResult(val, snapOk, snapErr) {{
+    return val && val.ok
+      ? {{ ok: true, value: snapOk(val.value) }}
+      : {{ ok: false, error: snapErr(val.error) }};
+  }}
+
+  function $snapMap(val, snapKey, snapVal) {{
+    const entries = val instanceof Map ? val.entries() : Object.entries(val);
+    const out = new Map();
+    for (const [k, v] of entries) out.set(snapKey(k), snapVal(v));
+    return out;
   }}
 
   function writeBytes(arr) {{
@@ -711,6 +726,17 @@ pub fn emit_js_and_dts(
         }
         let _ = writeln!(js, "    }};");
         let _ = writeln!(js, "  }}");
+        if fields.iter().any(|(_, fty)| contains_bytes(ws, fty)) {
+            let _ = writeln!(js, "  function $snapRec_{rid}(obj) {{");
+            let _ = writeln!(js, "    return {{");
+            for (fname, fty) in fields {
+                let access = format!("obj[{fname:?}]");
+                let snap = js_snapshot(ws, fty, &access);
+                let _ = writeln!(js, "      {fname:?}: {snap},");
+            }
+            let _ = writeln!(js, "    }};");
+            let _ = writeln!(js, "  }}");
+        }
     }
 
     // Emit tagged union marshalers for all monomorphic unions in exported signatures.
@@ -789,6 +815,39 @@ pub fn emit_js_and_dts(
         );
         let _ = writeln!(js, "    }}");
         let _ = writeln!(js, "  }}");
+        if variants
+            .iter()
+            .any(|(_, payload)| payload.iter().any(|fty| contains_bytes(ws, fty)))
+        {
+            let _ = writeln!(js, "  function $snapUnion_{uid}(obj) {{");
+            let _ = writeln!(js, "    switch (obj && obj.tag) {{");
+            for (vname, payload) in variants {
+                if !payload.iter().any(|fty| contains_bytes(ws, fty)) {
+                    continue;
+                }
+                if payload.len() == 1 {
+                    let snap = js_snapshot(ws, &payload[0], "obj.value");
+                    let _ = writeln!(
+                        js,
+                        "      case {vname:?}: return {{ tag: {vname:?}, value: {snap} }};"
+                    );
+                } else {
+                    let items: Vec<String> = payload
+                        .iter()
+                        .enumerate()
+                        .map(|(i, fty)| js_snapshot(ws, fty, &format!("obj.values[{i}]")))
+                        .collect();
+                    let _ = writeln!(
+                        js,
+                        "      case {vname:?}: return {{ tag: {vname:?}, values: [{}] }};",
+                        items.join(", ")
+                    );
+                }
+            }
+            let _ = writeln!(js, "      default: return obj;");
+            let _ = writeln!(js, "    }}");
+            let _ = writeln!(js, "  }}");
+        }
     }
 
     // Exported API object
@@ -826,12 +885,8 @@ pub fn emit_js_and_dts(
                 while pnames.contains(&tmp) {
                     tmp.insert(0, '$');
                 }
-                let snap_fn = if *unwrap_nominal(ws, ty) == Ty::Bytes {
-                    "$snapshotBytes"
-                } else {
-                    "$snapshotValue"
-                };
-                let _ = writeln!(js, "      const {tmp} = {snap_fn}({pname});");
+                let snap_expr = js_snapshot(ws, ty, pname);
+                let _ = writeln!(js, "      const {tmp} = {snap_expr};");
                 snap_params.push(tmp);
             } else {
                 snap_params.push(pname.clone());

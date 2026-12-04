@@ -2429,6 +2429,22 @@ const gotListTotal = sdk.total_bytes_len([listView1, listView2]);
 if (gotListTotal !== expectedListTotal) {{
   throw new Error("List<Bytes> same-memory snapshot failed: expected " + expectedListTotal + ", got " + gotListTotal);
 }}
+// Verify class instance with non-enumerable declared field and cyclic extra property.
+class BufHolder {{
+  constructor(w, h, data) {{
+    this.w = w;
+    Object.defineProperty(this, "h", {{ value: h, enumerable: false }});
+    this.data = data;
+    this.owner = this;
+  }}
+}}
+const view3 = new Uint8Array(sdk.memory.buffer);
+const origLen4 = view3.length;
+view3[0] = 9;
+const gotClass = sdk.sum_rec(new BufHolder(5n, 6n, view3));
+if (gotClass !== 5n + 6n + BigInt(origLen4) + 9n) {{
+  throw new Error("class/cyclic/non-enumerable record snapshot failed: got " + gotClass);
+}}
 console.log("SNAPSHOT_OK");
 "#,
             js_out.to_str().unwrap()

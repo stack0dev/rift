@@ -62,44 +62,21 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
     return new Uint8Array(arr);
   }
 
-  function $snapshotValue(v) {
-    if (v === null || v === undefined || typeof v !== "object") return v;
-    if (v instanceof Uint8Array) return v.buffer === memory.buffer ? new Uint8Array(v) : v;
-    if (Array.isArray(v)) {
-      let copy = null;
-      for (let i = 0; i < v.length; i++) {
-        const s = $snapshotValue(v[i]);
-        if (s !== v[i]) {
-          if (!copy) copy = v.slice();
-          copy[i] = s;
-        }
-      }
-      return copy || v;
-    }
-    if (v instanceof Map) {
-      const entries = [];
-      let changed = false;
-      for (const [k, val] of v.entries()) {
-        const sk = $snapshotValue(k);
-        const sv = $snapshotValue(val);
-        if (sk !== k || sv !== val) changed = true;
-        entries.push([sk, sv]);
-      }
-      return changed ? new Map(entries) : v;
-    }
-    const proto = Object.getPrototypeOf(v);
-    if (proto === Object.prototype || proto === null) {
-      let copy = null;
-      for (const k of Object.keys(v)) {
-        const s = $snapshotValue(v[k]);
-        if (s !== v[k]) {
-          if (!copy) copy = { ...v };
-          copy[k] = s;
-        }
-      }
-      return copy || v;
-    }
-    return v;
+  function $snapOption(val, snapInner) {
+    return val === null || val === undefined ? val : snapInner(val);
+  }
+
+  function $snapResult(val, snapOk, snapErr) {
+    return val && val.ok
+      ? { ok: true, value: snapOk(val.value) }
+      : { ok: false, error: snapErr(val.error) };
+  }
+
+  function $snapMap(val, snapKey, snapVal) {
+    const entries = val instanceof Map ? val.entries() : Object.entries(val);
+    const out = new Map();
+    for (const [k, v] of entries) out.set(snapKey(k), snapVal(v));
+    return out;
   }
 
   function writeBytes(arr) {
@@ -393,6 +370,13 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       "rgb": readBytes(dv().getInt32(ptr + 24, true)),
     };
   }
+  function $snapRec_307(obj) {
+    return {
+      "width": obj["width"],
+      "height": obj["height"],
+      "rgb": $snapshotBytes(obj["rgb"]),
+    };
+  }
 
   function writeRec_324(obj) {
     const _f0 = __rift_box_i64(BigInt(obj["width"]));
@@ -428,6 +412,17 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       "blob_count": dv().getBigInt64((dv().getInt32(ptr + 40, true)) + 8, true),
     };
   }
+  function $snapRec_324(obj) {
+    return {
+      "width": obj["width"],
+      "height": obj["height"],
+      "rgb": $snapshotBytes(obj["rgb"]),
+      "est_angle": obj["est_angle"],
+      "otsu": obj["otsu"],
+      "line_count": obj["line_count"],
+      "blob_count": obj["blob_count"],
+    };
+  }
 
   return {
     memory,
@@ -453,7 +448,7 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       return _res;
     },
     "draw_hough_line"(img, line, r, g, b) {
-      const $b0 = $snapshotValue(img);
+      const $b0 = $snapRec_307(img);
       const _a0 = writeRec_307($b0);
       const _a1 = writeRec_292(line);
       const _a2 = BigInt(r);
@@ -524,7 +519,7 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       return readRec_307(_res);
     },
     "rgb_set_pixel"(img, x, y, r, g, b) {
-      const $b0 = $snapshotValue(img);
+      const $b0 = $snapRec_307(img);
       const _a0 = writeRec_307($b0);
       const _a1 = BigInt(x);
       const _a2 = BigInt(y);
@@ -535,7 +530,7 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       return readRec_307(_res);
     },
     "draw_rect"(img, x0, y0, x1, y1, r, g, b) {
-      const $b0 = $snapshotValue(img);
+      const $b0 = $snapRec_307(img);
       const _a0 = writeRec_307($b0);
       const _a1 = BigInt(x0);
       const _a2 = BigInt(y0);
@@ -548,7 +543,7 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
       return readRec_307(_res);
     },
     "draw_line"(img, x0, y0, x1, y1, r, g, b) {
-      const $b0 = $snapshotValue(img);
+      const $b0 = $snapRec_307(img);
       const _a0 = writeRec_307($b0);
       const _a1 = BigInt(x0);
       const _a2 = BigInt(y0);
