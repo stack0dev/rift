@@ -39,6 +39,11 @@ Import each module by name, for example `import web_http`. Keep the project mani
 | `web_migrate` | Apply transactional SQL migrations to SQLite or PostgreSQL. Verify the checksum of each applied migration. |
 | `web_client` | Send HTTP and HTTPS requests (`get`, `post_json`, `request`) with configurable timeouts, body limits, custom CA bundles, chunked transfer decoding, EOF fallback, and redirect following that strips sensitive headers cross-origin. |
 | `web_mw` | Compose web middleware: allowlist CORS (`default_cors`, `cors_preflight`, `with_cors`), HMAC-SHA256 CSRF tokens (`csrf_token`, `verify_csrf`), channel-backed fixed-window rate limiting (`new_rate_limiter`, `allow`), structured single-line JSON access logs (`format_access_log`), and traversal-safe static file serving (`serve_static`). |
+| `web_query` | SQL-injection-safe query builder and portable DDL generator (`create_table_sql`, `create_index_sql`, `from`, `columns`, `where_eq`, `where_op`, `where_in`, `for_tenant`, `order_by`, `paginate`, `page_meta`, `compile_select`, `compile_insert`, `compile_update`, `compile_delete`, and SQLite runners). Rejects unsafe full-table `UPDATE`/`DELETE` without `WHERE`. |
+| `web_cache` | Concurrent channel-backed bounded TTL + LRU cache (`new_cache`, `get`, `set`, `remember`, `get_json`, `set_json`, `prune`, `stats`) with explicit timestamps for deterministic testing. |
+| `web_jobs` | Persistent SQLite-backed background job queue (`init_sqlite`, `enqueue_sqlite`, `claim_next_sqlite`, `run_once_sqlite`, exponential backoff retries, dead-letter inspection & `retry_dead_sqlite`, `queue_stats_sqlite`) plus 5-field cron expression parsing and matching (`parse_cron`, `cron_matches`). |
+| `web_mail` | Typed email builder (`email`, `with_html`, `with_cc`, `with_reply_to`, `validate_email` with CRLF injection rejection) and pluggable `Mailer` transports (`new_inbox_mailer` for tests, `new_file_mailer` local `.json` outbox, and `new_http_mailer` Resend-compatible JSON HTTP API). |
+| `web_storage` | Unified object storage (`put`, `get`, `exists`, `delete`) with strict key validation (`clean_key` rejecting `..`, leading `/`, backslashes, and NUL bytes) across `Memory`, traversal-safe `Local`, and S3/R2/MinIO `S3` with native AWS Signature Version 4 signing (`sigv4_headers`). |
 
 ## Serve HTTPS
 

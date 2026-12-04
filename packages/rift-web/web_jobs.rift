@@ -1,0 +1,493 @@
+module web_jobs
+
+import web_db
+import web_sqlite
+
+/// Persistent background job stored in `_rift_jobs`.
+type Job = record {
+  id: I64
+  queue: Text
+  kind: Text
+  payload: Json
+  status: Text
+  attempts: I64
+  max_attempts: I64
+  run_at_ms: I64
+  last_error: Text
+  created_at_ms: I64
+}
+
+/// Summary counts for a queue (`pending`, `running`, `completed`, `dead`).
+type QueueStats = record {
+  pending: I64
+  running: I64
+  completed: I64
+  dead: I64
+}
+
+/// Parsed 5-field cron schedule (`minute hour day_of_month month day_of_week`).
+type CronSpec = record {
+  minute: Text
+  hour: Text
+  dom: Text
+  month: Text
+  dow: Text
+}
+
+/// SQL DDL for `_rift_jobs` (portable across SQLite and PostgreSQL).
+function jobs_schema_sql() -> Text {
+  return "CREATE TABLE IF NOT EXISTS _rift_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, run_at_ms INTEGER NOT NULL, last_error TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS _rift_jobs_due_idx ON _rift_jobs (queue, status, run_at_ms, id);"
+}
+
+/// Computes capped exponential backoff in milliseconds (`base_ms * 2^(attempt - 1)`, capped at `max_ms`).
+function compute_backoff_ms(attempt: I64, base_ms: I64, max_ms: I64) -> I64
+example compute_backoff_ms(1, 1000, 60000) == 1000
+example compute_backoff_ms(3, 1000, 60000) == 4000
+example compute_backoff_ms(10, 1000, 60000) == 60000
+{
+  const safe_base = if base_ms < 0 { 0 } else { base_ms }
+  const safe_max = if max_ms < safe_base { safe_base } else { max_ms }
+  var delay = safe_base
+  var step = 1
+  while step < attempt && delay < safe_max {
+    if delay > safe_max / 2 {
+      delay = safe_max
+    } else {
+      delay = delay * 2
+    }
+    step = step + 1
+  }
+  return delay
+}
+
+/// Ensures the `_rift_jobs` table and index exist on SQLite.
+function init_sqlite(conn: web_sqlite.SqliteConn) -> Result<Unit, web_db.DbError>
+effects { ffi }
+{
+  return web_sqlite.exec_script(conn, jobs_schema_sql())
+}
+
+/// Enqueues a job for immediate or delayed execution (`run_at_ms`) and returns its job ID.
+function enqueue_sqlite(
+  conn: web_sqlite.SqliteConn,
+  queue: Text,
+  kind: Text,
+  payload: Json,
+  run_at_ms: I64,
+  max_attempts: I64,
+  now_ms: I64
+) -> Result<I64, web_db.DbError>
+effects { ffi }
+{
+  if text_trim(queue) == "" || text_trim(kind) == "" {
+    return Err(web_db.db_error("JOB", "queue and kind must be non-empty"))
+  }
+  const safe_max = if max_attempts < 1 { 1 } else { max_attempts }
+  const res = web_sqlite.query(
+    conn,
+    "INSERT INTO _rift_jobs (queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, created_at_ms, updated_at_ms) VALUES ($1, $2, $3, 'pending', 0, $4, $5, '', $6, $6) RETURNING id",
+    [
+      web_db.SqlValue.Text(queue),
+      web_db.SqlValue.Text(kind),
+      web_db.SqlValue.Text(json_text(payload)),
+      web_db.SqlValue.Int(safe_max),
+      web_db.SqlValue.Int(run_at_ms),
+      web_db.SqlValue.Int(now_ms),
+    ]
+  )?
+  if list_length<web_db.Row>(res.rows) == 0 {
+    return Err(web_db.db_error("JOB", "insert did not return job id"))
+  }
+  return web_db.row_int(res.rows[0], "id")
+}
+
+function decode_job_row(row: web_db.Row) -> Result<Job, web_db.DbError> {
+  const id = web_db.row_int(row, "id")?
+  const queue = web_db.row_text(row, "queue")?
+  const kind = web_db.row_text(row, "kind")?
+  const payload_txt = web_db.row_text(row, "payload")?
+  var payload = Json.Null
+  match json_parse(payload_txt) {
+    Ok(v) => payload = v
+    Err(e) => return Err(web_db.db_error("JSON", "invalid job payload: " + e))
+  }
+  const status = web_db.row_text(row, "status")?
+  const attempts = web_db.row_int(row, "attempts")?
+  const max_attempts = web_db.row_int(row, "max_attempts")?
+  const run_at_ms = web_db.row_int(row, "run_at_ms")?
+  const last_error = web_db.row_text(row, "last_error")?
+  const created_at_ms = web_db.row_int(row, "created_at_ms")?
+  return Ok(Job {
+    id: id,
+    queue: queue,
+    kind: kind,
+    payload: payload,
+    status: status,
+    attempts: attempts,
+    max_attempts: max_attempts,
+    run_at_ms: run_at_ms,
+    last_error: last_error,
+    created_at_ms: created_at_ms,
+  })
+}
+
+/// Atomically claims the earliest due pending job in `queue`, transitioning it to `running` and incrementing `attempts`.
+function claim_next_sqlite(conn: web_sqlite.SqliteConn, queue: Text, now_ms: I64) -> Result<Option<Job>, web_db.DbError>
+effects { ffi }
+{
+  web_sqlite.begin(conn)?
+  const pick = web_sqlite.query_one(
+    conn,
+    "SELECT id FROM _rift_jobs WHERE queue = $1 AND status = 'pending' AND run_at_ms <= $2 ORDER BY run_at_ms ASC, id ASC LIMIT 1",
+    [web_db.SqlValue.Text(queue), web_db.SqlValue.Int(now_ms)]
+  )
+  match pick {
+    Err(e) => {
+      const _ = web_sqlite.rollback(conn)
+      return Err(e)
+    }
+    Ok(None) => {
+      web_sqlite.commit(conn)?
+      return Ok(None)
+    }
+    Ok(Some(row)) => {
+      const job_id = match web_db.row_int(row, "id") {
+        Ok(id) => id
+        Err(e) => {
+          const _ = web_sqlite.rollback(conn)
+          return Err(e)
+        }
+      }
+      const updated = web_sqlite.query_one(
+        conn,
+        "UPDATE _rift_jobs SET status = 'running', attempts = attempts + 1, updated_at_ms = $1 WHERE id = $2 AND status = 'pending' RETURNING id, queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, created_at_ms",
+        [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(job_id)]
+      )
+      match updated {
+        Err(e) => {
+          const _ = web_sqlite.rollback(conn)
+          return Err(e)
+        }
+        Ok(None) => {
+          web_sqlite.commit(conn)?
+          return Ok(None)
+        }
+        Ok(Some(jrow)) => {
+          web_sqlite.commit(conn)?
+          const job = decode_job_row(jrow)?
+          return Ok(Some(job))
+        }
+      }
+    }
+  }
+}
+
+/// Marks a running job as completed.
+function complete_sqlite(conn: web_sqlite.SqliteConn, job_id: I64, now_ms: I64) -> Result<Unit, web_db.DbError>
+effects { ffi }
+{
+  const _ = web_sqlite.exec(
+    conn,
+    "UPDATE _rift_jobs SET status = 'completed', last_error = '', updated_at_ms = $1 WHERE id = $2",
+    [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(job_id)]
+  )?
+  return Ok(())
+}
+
+/// Records a failure for `job`: schedules a retry with exponential backoff if attempts remain, or moves it to `dead`.
+function fail_sqlite(
+  conn: web_sqlite.SqliteConn,
+  job: Job,
+  err_msg: Text,
+  base_backoff_ms: I64,
+  max_backoff_ms: I64,
+  now_ms: I64
+) -> Result<Text, web_db.DbError>
+effects { ffi }
+{
+  if job.attempts < job.max_attempts {
+    const delay = compute_backoff_ms(job.attempts, base_backoff_ms, max_backoff_ms)
+    const next_run = now_ms + delay
+    const _ = web_sqlite.exec(
+      conn,
+      "UPDATE _rift_jobs SET status = 'pending', run_at_ms = $1, last_error = $2, updated_at_ms = $3 WHERE id = $4",
+      [
+        web_db.SqlValue.Int(next_run),
+        web_db.SqlValue.Text(err_msg),
+        web_db.SqlValue.Int(now_ms),
+        web_db.SqlValue.Int(job.id),
+      ]
+    )?
+    return Ok("pending")
+  }
+  const _ = web_sqlite.exec(
+    conn,
+    "UPDATE _rift_jobs SET status = 'dead', last_error = $1, updated_at_ms = $2 WHERE id = $3",
+    [
+      web_db.SqlValue.Text(err_msg),
+      web_db.SqlValue.Int(now_ms),
+      web_db.SqlValue.Int(job.id),
+    ]
+  )?
+  return Ok("dead")
+}
+
+/// Lists dead-letter jobs in `queue`, newest failures first.
+function dead_letters_sqlite(conn: web_sqlite.SqliteConn, queue: Text, limit_n: I64) -> Result<List<Job>, web_db.DbError>
+effects { ffi }
+{
+  const lim = if limit_n < 1 { 1 } else { limit_n }
+  const res = web_sqlite.query(
+    conn,
+    "SELECT id, queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, created_at_ms FROM _rift_jobs WHERE queue = $1 AND status = 'dead' ORDER BY updated_at_ms DESC, id DESC LIMIT $2",
+    [web_db.SqlValue.Text(queue), web_db.SqlValue.Int(lim)]
+  )?
+  var out: List<Job> = []
+  for row in res.rows {
+    out = list_push<Job>(out, decode_job_row(row)?)
+  }
+  return Ok(out)
+}
+
+/// Re-queues a dead-letter job back to `pending` with `attempts = 0`.
+function retry_dead_sqlite(conn: web_sqlite.SqliteConn, job_id: I64, now_ms: I64) -> Result<Bool, web_db.DbError>
+effects { ffi }
+{
+  const n = web_sqlite.exec(
+    conn,
+    "UPDATE _rift_jobs SET status = 'pending', attempts = 0, run_at_ms = $1, last_error = '', updated_at_ms = $1 WHERE id = $2 AND status = 'dead'",
+    [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(job_id)]
+  )?
+  return Ok(n > 0)
+}
+
+/// Returns pending/running/completed/dead counts for `queue`.
+function queue_stats_sqlite(conn: web_sqlite.SqliteConn, queue: Text) -> Result<QueueStats, web_db.DbError>
+effects { ffi }
+{
+  const res = web_sqlite.query(
+    conn,
+    "SELECT status, COUNT(*) AS cnt FROM _rift_jobs WHERE queue = $1 GROUP BY status",
+    [web_db.SqlValue.Text(queue)]
+  )?
+  var pending = 0
+  var running = 0
+  var completed = 0
+  var dead = 0
+  for row in res.rows {
+    const st = web_db.row_text(row, "status")?
+    const cnt = web_db.row_int(row, "cnt")?
+    if st == "pending" {
+      pending = cnt
+    } else if st == "running" {
+      running = cnt
+    } else if st == "completed" {
+      completed = cnt
+    } else if st == "dead" {
+      dead = cnt
+    }
+  }
+  return Ok(QueueStats { pending: pending, running: running, completed: completed, dead: dead })
+}
+
+/// Claims and executes at most one due job from `queue`. Returns `Ok(true)` if a job was processed.
+function run_once_sqlite(
+  conn: web_sqlite.SqliteConn,
+  queue: Text,
+  now_ms: I64,
+  base_backoff_ms: I64,
+  max_backoff_ms: I64,
+  handler: fn(Job) -> Result<Unit, Text>
+) -> Result<Bool, web_db.DbError>
+effects { ffi }
+{
+  match claim_next_sqlite(conn, queue, now_ms)? {
+    None => return Ok(false)
+    Some(job) => {
+      match handler(job) {
+        Ok(_) => complete_sqlite(conn, job.id, now_ms)?
+        Err(msg) => {
+          const _ = fail_sqlite(conn, job, msg, base_backoff_ms, max_backoff_ms, now_ms)?
+        }
+      }
+      return Ok(true)
+    }
+  }
+}
+
+// --- Cron schedule parser & matcher (`minute hour dom month dow`) ---
+
+function parse_uint(s: Text) -> Option<I64> {
+  const codes = text_codes(s)
+  const n = list_length<I64>(codes)
+  if n == 0 || n > 9 {
+    return None
+  }
+  var acc = 0
+  var i = 0
+  while i < n {
+    const c = codes[i]
+    if c < 48 || c > 57 {
+      return None
+    }
+    acc = acc * 10 + (c - 48)
+    i = i + 1
+  }
+  return Some(acc)
+}
+
+function validate_cron_atom(atom: Text, min_v: I64, max_v: I64) -> Bool {
+  if atom == "*" {
+    return true
+  }
+  const slash = text_split(atom, "/")
+  const base = slash[0]
+  if list_length<Text>(slash) > 2 {
+    return false
+  }
+  if list_length<Text>(slash) == 2 {
+    match parse_uint(slash[1]) {
+      Some(step) => {
+        if step <= 0 {
+          return false
+        }
+      }
+      None => return false
+    }
+  }
+  if base == "*" {
+    return true
+  }
+  const dash = text_split(base, "-")
+  if list_length<Text>(dash) == 1 {
+    match parse_uint(base) {
+      Some(v) => return v >= min_v && v <= max_v
+      None => return false
+    }
+  }
+  if list_length<Text>(dash) == 2 {
+    match parse_uint(dash[0]) {
+      Some(lo) => match parse_uint(dash[1]) {
+        Some(hi) => return lo >= min_v && hi <= max_v && lo <= hi
+        None => return false
+      }
+      None => return false
+    }
+  }
+  return false
+}
+
+function validate_cron_field(field: Text, min_v: I64, max_v: I64) -> Bool {
+  if field == "" {
+    return false
+  }
+  for atom in text_split(field, ",") {
+    if !validate_cron_atom(atom, min_v, max_v) {
+      return false
+    }
+  }
+  return true
+}
+
+function atom_matches(atom: Text, value: I64, min_v: I64) -> Bool {
+  const slash = text_split(atom, "/")
+  const base = slash[0]
+  const step = if list_length<Text>(slash) == 2 {
+    match parse_uint(slash[1]) {
+      Some(s) => s
+      None => return false
+    }
+  } else {
+    1
+  }
+  if step <= 0 {
+    return false
+  }
+  if base == "*" {
+    return (value - min_v) % step == 0
+  }
+  const dash = text_split(base, "-")
+  if list_length<Text>(dash) == 1 {
+    match parse_uint(base) {
+      Some(v) => return value == v
+      None => return false
+    }
+  }
+  if list_length<Text>(dash) == 2 {
+    match parse_uint(dash[0]) {
+      Some(lo) => match parse_uint(dash[1]) {
+        Some(hi) => return value >= lo && value <= hi && (value - lo) % step == 0
+        None => return false
+      }
+      None => return false
+    }
+  }
+  return false
+}
+
+function field_matches(field: Text, value: I64, min_v: I64) -> Bool {
+  for atom in text_split(field, ",") {
+    if atom_matches(atom, value, min_v) {
+      return true
+    }
+  }
+  return false
+}
+
+/// Parses and validates a standard 5-field cron expression (`minute hour dom month dow`).
+function parse_cron(expr: Text) -> Result<CronSpec, Text>
+example match parse_cron("*/15 9-17 * * 1-5") {
+  Ok(s) => s.minute == "*/15" && s.dow == "1-5"
+  Err(_) => false
+}
+example match parse_cron("60 * * * *") {
+  Ok(_) => false
+  Err(_) => true
+}
+{
+  var fields: List<Text> = []
+  for part in text_split(text_trim(expr), " ") {
+    if part != "" {
+      fields = list_push<Text>(fields, part)
+    }
+  }
+  if list_length<Text>(fields) != 5 {
+    return Err("cron expression must have exactly 5 fields")
+  }
+  if !validate_cron_field(fields[0], 0, 59) {
+    return Err("invalid cron minute field: " + fields[0])
+  }
+  if !validate_cron_field(fields[1], 0, 23) {
+    return Err("invalid cron hour field: " + fields[1])
+  }
+  if !validate_cron_field(fields[2], 1, 31) {
+    return Err("invalid cron day-of-month field: " + fields[2])
+  }
+  if !validate_cron_field(fields[3], 1, 12) {
+    return Err("invalid cron month field: " + fields[3])
+  }
+  if !validate_cron_field(fields[4], 0, 6) {
+    return Err("invalid cron day-of-week field: " + fields[4])
+  }
+  return Ok(CronSpec {
+    minute: fields[0],
+    hour: fields[1],
+    dom: fields[2],
+    month: fields[3],
+    dow: fields[4],
+  })
+}
+
+/// Checks whether a parsed `CronSpec` fires at the given UTC calendar fields (`dow`: 0 = Sunday .. 6 = Saturday).
+function cron_matches(spec: CronSpec, minute: I64, hour: I64, dom: I64, month: I64, dow: I64) -> Bool
+example match parse_cron("*/15 9-17 * * 1-5") {
+  Ok(s) => cron_matches(s, 30, 14, 4, 12, 5) && !cron_matches(s, 31, 14, 4, 12, 5) && !cron_matches(s, 30, 14, 4, 12, 0)
+  Err(_) => false
+}
+{
+  return field_matches(spec.minute, minute, 0) &&
+    field_matches(spec.hour, hour, 0) &&
+    field_matches(spec.dom, dom, 1) &&
+    field_matches(spec.month, month, 1) &&
+    field_matches(spec.dow, dow, 0)
+}

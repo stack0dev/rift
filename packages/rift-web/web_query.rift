@@ -1,0 +1,579 @@
+module web_query
+
+import web_auth
+import web_db
+import web_sqlite
+
+/// SQL column data type for portable SQLite and PostgreSQL DDL generation.
+type ColType = union {
+  Int
+  Text
+  Bool
+  Float
+  Blob
+  Timestamp
+}
+
+/// Column definition for `create_table_sql`.
+type ColDef = record {
+  name: Text
+  col_type: ColType
+  primary_key: Bool
+  nullable: Bool
+  unique: Bool
+  default_sql: Option<Text>
+}
+
+/// Table schema declaration.
+type TableSchema = record {
+  name: Text
+  columns: List<ColDef>
+}
+
+/// A parameterized SQL statement (`$1`, `$2`, ...) usable in both `web_sqlite` and `web_pg`.
+type CompiledSql = record {
+  sql: Text
+  params: List<web_db.SqlValue>
+}
+
+type WhereClause = union {
+  Cmp(Text, Text, web_db.SqlValue)
+  IsNull(Text)
+  IsNotNull(Text)
+  InList(Text, List<web_db.SqlValue>)
+}
+
+type OrderClause = record {
+  column: Text
+  desc: Bool
+}
+
+type FieldVal = record {
+  column: Text
+  value: web_db.SqlValue
+}
+
+/// Immutable, SQL-injection-safe SELECT query builder.
+type Query = record {
+  table: Text
+  columns: List<Text>
+  wheres: List<WhereClause>
+  orders: List<OrderClause>
+  limit_n: Option<I64>
+  offset_n: Option<I64>
+}
+
+/// Pagination metadata computed from `page`, `per_page`, and `total` row count.
+type PageMeta = record {
+  page: I64
+  per_page: I64
+  total: I64
+  total_pages: I64
+  has_prev: Bool
+  has_next: Bool
+}
+
+function is_ident_start(code: I64) -> Bool {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
+}
+
+function is_ident_char(code: I64) -> Bool {
+  return is_ident_start(code) || (code >= 48 && code <= 57)
+}
+
+/// Returns `true` when `ident` is a safe ASCII SQL identifier (`[A-Za-z_][A-Za-z0-9_]*`, max 64 chars).
+function valid_ident(ident: Text) -> Bool
+example valid_ident("users")
+example valid_ident("tenant_id_2")
+example !valid_ident("")
+example !valid_ident("1bad")
+example !valid_ident("users; DROP TABLE users")
+{
+  const codes = text_codes(ident)
+  const n = list_length<I64>(codes)
+  if n == 0 || n > 64 {
+    return false
+  }
+  if !is_ident_start(codes[0]) {
+    return false
+  }
+  var i = 1
+  while i < n {
+    if !is_ident_char(codes[i]) {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+function quote_ident(ident: Text) -> Result<Text, web_db.DbError> {
+  if !valid_ident(ident) {
+    return Err(web_db.db_error("IDENT", "invalid SQL identifier: " + ident))
+  }
+  return Ok("\"" + ident + "\"")
+}
+
+function valid_op(op: Text) -> Bool {
+  return op == "=" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "LIKE"
+}
+
+/// Constructs a required column definition.
+function col(name: Text, col_type: ColType) -> ColDef {
+  return ColDef {
+    name: name,
+    col_type: col_type,
+    primary_key: false,
+    nullable: false,
+    unique: false,
+    default_sql: None,
+  }
+}
+
+/// Constructs a primary-key column definition.
+function pk_col(name: Text, col_type: ColType) -> ColDef {
+  return ColDef {
+    name: name,
+    col_type: col_type,
+    primary_key: true,
+    nullable: false,
+    unique: false,
+    default_sql: None,
+  }
+}
+
+function nullable_col(c: ColDef) -> ColDef {
+  return ColDef { ..c, nullable: true }
+}
+
+function unique_col(c: ColDef) -> ColDef {
+  return ColDef { ..c, unique: true }
+}
+
+function default_col(c: ColDef, expr: Text) -> ColDef {
+  return ColDef { ..c, default_sql: Some(expr) }
+}
+
+function col_type_sql(ct: ColType, postgres: Bool) -> Text {
+  match ct {
+    ColType.Int => return if postgres { "BIGINT" } else { "INTEGER" }
+    ColType.Text => return "TEXT"
+    ColType.Bool => return if postgres { "BOOLEAN" } else { "INTEGER" }
+    ColType.Float => return if postgres { "DOUBLE PRECISION" } else { "REAL" }
+    ColType.Blob => return if postgres { "BYTEA" } else { "BLOB" }
+    ColType.Timestamp => return if postgres { "BIGINT" } else { "INTEGER" }
+  }
+}
+
+/// Generates a `CREATE TABLE IF NOT EXISTS` DDL statement from a typed `TableSchema`.
+function create_table_sql(schema: TableSchema, postgres: Bool) -> Result<Text, web_db.DbError>
+example match create_table_sql(TableSchema { name: "notes", columns: [pk_col("id", ColType.Int), col("title", ColType.Text)] }, false) {
+  Ok(sql) => text_contains(sql, "CREATE TABLE IF NOT EXISTS \"notes\"") && text_contains(sql, "\"id\" INTEGER PRIMARY KEY")
+  Err(_) => false
+}
+{
+  const tbl = quote_ident(schema.name)?
+  if list_length<ColDef>(schema.columns) == 0 {
+    return Err(web_db.db_error("SCHEMA", "table must have at least one column"))
+  }
+  var parts: List<Text> = []
+  for c in schema.columns {
+    const cname = quote_ident(c.name)?
+    var def = cname + " " + col_type_sql(c.col_type, postgres)
+    if c.primary_key {
+      def = def + " PRIMARY KEY"
+    } else {
+      if !c.nullable {
+        def = def + " NOT NULL"
+      }
+      if c.unique {
+        def = def + " UNIQUE"
+      }
+    }
+    match c.default_sql {
+      Some(expr) => def = def + " DEFAULT " + expr
+      None => {
+      }
+    }
+    parts = list_push<Text>(parts, def)
+  }
+  return Ok("CREATE TABLE IF NOT EXISTS " + tbl + " (" + text_join(parts, ", ") + ")")
+}
+
+/// Generates a `CREATE [UNIQUE] INDEX IF NOT EXISTS` DDL statement.
+function create_index_sql(index_name: Text, table: Text, columns: List<Text>, unique: Bool) -> Result<Text, web_db.DbError>
+example match create_index_sql("idx_notes_tenant", "notes", ["tenant_id", "created_at"], false) {
+  Ok(sql) => sql == "CREATE INDEX IF NOT EXISTS \"idx_notes_tenant\" ON \"notes\" (\"tenant_id\", \"created_at\")"
+  Err(_) => false
+}
+{
+  const iname = quote_ident(index_name)?
+  const tbl = quote_ident(table)?
+  if list_length<Text>(columns) == 0 {
+    return Err(web_db.db_error("SCHEMA", "index must specify at least one column"))
+  }
+  var cols: List<Text> = []
+  for c in columns {
+    cols = list_push<Text>(cols, quote_ident(c)?)
+  }
+  const kind = if unique { "CREATE UNIQUE INDEX IF NOT EXISTS " } else { "CREATE INDEX IF NOT EXISTS " }
+  return Ok(kind + iname + " ON " + tbl + " (" + text_join(cols, ", ") + ")")
+}
+
+/// Starts a query against `table` selecting all columns by default.
+function from(table: Text) -> Query {
+  return Query {
+    table: table,
+    columns: [],
+    wheres: [],
+    orders: [],
+    limit_n: None,
+    offset_n: None,
+  }
+}
+
+/// Restricts the projected column list.
+function columns(q: Query, cols: List<Text>) -> Query {
+  return Query { ..q, columns: cols }
+}
+
+/// Adds `column = $N` to the WHERE clause.
+function where_eq(q: Query, column: Text, value: web_db.SqlValue) -> Query {
+  return Query { ..q, wheres: list_push<WhereClause>(q.wheres, WhereClause.Cmp(column, "=", value)) }
+}
+
+/// Adds `column <op> $N` to the WHERE clause (`=`, `!=`, `<`, `<=`, `>`, `>=`, `LIKE`).
+function where_op(q: Query, column: Text, op: Text, value: web_db.SqlValue) -> Query {
+  return Query { ..q, wheres: list_push<WhereClause>(q.wheres, WhereClause.Cmp(column, op, value)) }
+}
+
+/// Adds `column IS NULL` to the WHERE clause.
+function where_null(q: Query, column: Text) -> Query {
+  return Query { ..q, wheres: list_push<WhereClause>(q.wheres, WhereClause.IsNull(column)) }
+}
+
+/// Adds `column IS NOT NULL` to the WHERE clause.
+function where_not_null(q: Query, column: Text) -> Query {
+  return Query { ..q, wheres: list_push<WhereClause>(q.wheres, WhereClause.IsNotNull(column)) }
+}
+
+/// Adds `column IN ($a, $b, ...)` to the WHERE clause (empty list evaluates to `1 = 0`).
+function where_in(q: Query, column: Text, values: List<web_db.SqlValue>) -> Query {
+  return Query { ..q, wheres: list_push<WhereClause>(q.wheres, WhereClause.InList(column, values)) }
+}
+
+/// Binds a `web_auth.TenantScope` onto `tenant_id` automatically for tenant-isolated queries.
+function for_tenant(q: Query, scope: web_auth.TenantScope) -> Query {
+  return where_eq(q, "tenant_id", web_db.SqlValue.Text(scope.tenant_id))
+}
+
+/// Appends an `ORDER BY` clause.
+function order_by(q: Query, column: Text, desc: Bool) -> Query {
+  return Query { ..q, orders: list_push<OrderClause>(q.orders, OrderClause { column: column, desc: desc }) }
+}
+
+/// Sets a positive row limit (clamped to `>= 0`).
+function limit(q: Query, n: I64) -> Query {
+  const safe = if n < 0 { 0 } else { n }
+  return Query { ..q, limit_n: Some(safe) }
+}
+
+/// Sets a row offset (clamped to `>= 0`).
+function offset(q: Query, n: I64) -> Query {
+  const safe = if n < 0 { 0 } else { n }
+  return Query { ..q, offset_n: Some(safe) }
+}
+
+/// Applies 1-based pagination (`page >= 1`, `per_page >= 1`).
+function paginate(q: Query, page: I64, per_page: I64) -> Query {
+  const p = if page < 1 { 1 } else { page }
+  const sz = if per_page < 1 { 1 } else { per_page }
+  return offset(limit(q, sz), (p - 1) * sz)
+}
+
+/// Computes pagination metadata for a page result.
+function page_meta(page: I64, per_page: I64, total: I64) -> PageMeta
+example page_meta(2, 10, 25).total_pages == 3 && page_meta(2, 10, 25).has_prev && page_meta(2, 10, 25).has_next
+example page_meta(1, 10, 0).total_pages == 0 && !page_meta(1, 10, 0).has_next
+{
+  const p = if page < 1 { 1 } else { page }
+  const sz = if per_page < 1 { 1 } else { per_page }
+  const t = if total < 0 { 0 } else { total }
+  const pages = if t == 0 { 0 } else { (t + sz - 1) / sz }
+  return PageMeta {
+    page: p,
+    per_page: sz,
+    total: t,
+    total_pages: pages,
+    has_prev: p > 1,
+    has_next: p < pages,
+  }
+}
+
+/// Constructs a column-value binding for INSERT or UPDATE.
+function field(column: Text, value: web_db.SqlValue) -> FieldVal {
+  return FieldVal { column: column, value: value }
+}
+
+type WhereCompiled = record {
+  clause: Text
+  params: List<web_db.SqlValue>
+}
+
+function compile_wheres(wheres: List<WhereClause>, start_params: List<web_db.SqlValue>) -> Result<WhereCompiled, web_db.DbError> {
+  var params = start_params
+  if list_length<WhereClause>(wheres) == 0 {
+    return Ok(WhereCompiled { clause: "", params: params })
+  }
+  var parts: List<Text> = []
+  for w in wheres {
+    match w {
+      WhereClause.Cmp(col_name, op, val) => {
+        const c = quote_ident(col_name)?
+        if !valid_op(op) {
+          return Err(web_db.db_error("OP", "unsupported SQL operator: " + op))
+        }
+        params = list_push<web_db.SqlValue>(params, val)
+        const idx = list_length<web_db.SqlValue>(params)
+        parts = list_push<Text>(parts, c + " " + op + " $" + text_of_int(idx))
+      }
+      WhereClause.IsNull(col_name) => {
+        const c = quote_ident(col_name)?
+        parts = list_push<Text>(parts, c + " IS NULL")
+      }
+      WhereClause.IsNotNull(col_name) => {
+        const c = quote_ident(col_name)?
+        parts = list_push<Text>(parts, c + " IS NOT NULL")
+      }
+      WhereClause.InList(col_name, vals) => {
+        const c = quote_ident(col_name)?
+        if list_length<web_db.SqlValue>(vals) == 0 {
+          parts = list_push<Text>(parts, "1 = 0")
+        } else {
+          var phs: List<Text> = []
+          for v in vals {
+            params = list_push<web_db.SqlValue>(params, v)
+            const idx = list_length<web_db.SqlValue>(params)
+            phs = list_push<Text>(phs, "$" + text_of_int(idx))
+          }
+          parts = list_push<Text>(parts, c + " IN (" + text_join(phs, ", ") + ")")
+        }
+      }
+    }
+  }
+  return Ok(WhereCompiled { clause: " WHERE " + text_join(parts, " AND "), params: params })
+}
+
+/// Compiles a `Query` into parameterized `SELECT` SQL.
+function compile_select(q: Query) -> Result<CompiledSql, web_db.DbError>
+example match compile_select(paginate(order_by(where_eq(columns(from("notes"), ["id", "title"]), "tenant_id", web_db.SqlValue.Text("t1")), "id", true), 2, 10)) {
+  Ok(c) => c.sql == "SELECT \"id\", \"title\" FROM \"notes\" WHERE \"tenant_id\" = $1 ORDER BY \"id\" DESC LIMIT $2 OFFSET $3" && list_length<web_db.SqlValue>(c.params) == 3
+  Err(_) => false
+}
+example match compile_select(from("notes; DROP TABLE notes")) {
+  Ok(_) => false
+  Err(e) => e.code == "IDENT"
+}
+{
+  const tbl = quote_ident(q.table)?
+  const proj = if list_length<Text>(q.columns) == 0 {
+    "*"
+  } else {
+    var quoted: List<Text> = []
+    for c in q.columns {
+      quoted = list_push<Text>(quoted, quote_ident(c)?)
+    }
+    text_join(quoted, ", ")
+  }
+  const wc = compile_wheres(q.wheres, [])?
+  var params = wc.params
+  var sql = "SELECT " + proj + " FROM " + tbl + wc.clause
+  if list_length<OrderClause>(q.orders) > 0 {
+    var oparts: List<Text> = []
+    for o in q.orders {
+      const oc = quote_ident(o.column)?
+      oparts = list_push<Text>(oparts, oc + (if o.desc { " DESC" } else { " ASC" }))
+    }
+    sql = sql + " ORDER BY " + text_join(oparts, ", ")
+  }
+  match q.limit_n {
+    Some(n) => {
+      params = list_push<web_db.SqlValue>(params, web_db.SqlValue.Int(n))
+      sql = sql + " LIMIT $" + text_of_int(list_length<web_db.SqlValue>(params))
+    }
+    None => {
+    }
+  }
+  match q.offset_n {
+    Some(n) => {
+      params = list_push<web_db.SqlValue>(params, web_db.SqlValue.Int(n))
+      sql = sql + " OFFSET $" + text_of_int(list_length<web_db.SqlValue>(params))
+    }
+    None => {
+    }
+  }
+  return Ok(CompiledSql { sql: sql, params: params })
+}
+
+/// Compiles a `SELECT COUNT(*) AS count` query ignoring ORDER/LIMIT/OFFSET.
+function compile_count(q: Query) -> Result<CompiledSql, web_db.DbError>
+example match compile_count(where_eq(from("notes"), "tenant_id", web_db.SqlValue.Text("t1"))) {
+  Ok(c) => c.sql == "SELECT COUNT(*) AS count FROM \"notes\" WHERE \"tenant_id\" = $1"
+  Err(_) => false
+}
+{
+  const tbl = quote_ident(q.table)?
+  const wc = compile_wheres(q.wheres, [])?
+  return Ok(CompiledSql {
+    sql: "SELECT COUNT(*) AS count FROM " + tbl + wc.clause,
+    params: wc.params,
+  })
+}
+
+/// Compiles a parameterized `INSERT INTO` statement with optional `RETURNING` columns.
+function compile_insert(table: Text, fields: List<FieldVal>, returning: List<Text>) -> Result<CompiledSql, web_db.DbError>
+example match compile_insert("notes", [field("tenant_id", web_db.SqlValue.Text("t1")), field("title", web_db.SqlValue.Text("Hello"))], ["id"]) {
+  Ok(c) => c.sql == "INSERT INTO \"notes\" (\"tenant_id\", \"title\") VALUES ($1, $2) RETURNING \"id\"" && list_length<web_db.SqlValue>(c.params) == 2
+  Err(_) => false
+}
+{
+  const tbl = quote_ident(table)?
+  if list_length<FieldVal>(fields) == 0 {
+    return Err(web_db.db_error("QUERY", "insert requires at least one field"))
+  }
+  var cols: List<Text> = []
+  var phs: List<Text> = []
+  var params: List<web_db.SqlValue> = []
+  for f in fields {
+    cols = list_push<Text>(cols, quote_ident(f.column)?)
+    params = list_push<web_db.SqlValue>(params, f.value)
+    phs = list_push<Text>(phs, "$" + text_of_int(list_length<web_db.SqlValue>(params)))
+  }
+  var sql = "INSERT INTO " + tbl + " (" + text_join(cols, ", ") + ") VALUES (" + text_join(phs, ", ") + ")"
+  if list_length<Text>(returning) > 0 {
+    var rcols: List<Text> = []
+    for r in returning {
+      rcols = list_push<Text>(rcols, quote_ident(r)?)
+    }
+    sql = sql + " RETURNING " + text_join(rcols, ", ")
+  }
+  return Ok(CompiledSql { sql: sql, params: params })
+}
+
+/// Compiles a parameterized `UPDATE` statement; requires at least one WHERE clause to prevent accidental full-table updates.
+function compile_update(q: Query, sets: List<FieldVal>, returning: List<Text>) -> Result<CompiledSql, web_db.DbError>
+example match compile_update(where_eq(from("notes"), "id", web_db.SqlValue.Int(1)), [field("title", web_db.SqlValue.Text("Updated"))], []) {
+  Ok(c) => c.sql == "UPDATE \"notes\" SET \"title\" = $1 WHERE \"id\" = $2" && list_length<web_db.SqlValue>(c.params) == 2
+  Err(_) => false
+}
+example match compile_update(from("notes"), [field("title", web_db.SqlValue.Text("Oops"))], []) {
+  Ok(_) => false
+  Err(e) => e.code == "UNSAFE"
+}
+{
+  const tbl = quote_ident(q.table)?
+  if list_length<FieldVal>(sets) == 0 {
+    return Err(web_db.db_error("QUERY", "update requires at least one field"))
+  }
+  if list_length<WhereClause>(q.wheres) == 0 {
+    return Err(web_db.db_error("UNSAFE", "update requires at least one where clause"))
+  }
+  var sparts: List<Text> = []
+  var params: List<web_db.SqlValue> = []
+  for f in sets {
+    const c = quote_ident(f.column)?
+    params = list_push<web_db.SqlValue>(params, f.value)
+    sparts = list_push<Text>(sparts, c + " = $" + text_of_int(list_length<web_db.SqlValue>(params)))
+  }
+  const wc = compile_wheres(q.wheres, params)?
+  var sql = "UPDATE " + tbl + " SET " + text_join(sparts, ", ") + wc.clause
+  if list_length<Text>(returning) > 0 {
+    var rcols: List<Text> = []
+    for r in returning {
+      rcols = list_push<Text>(rcols, quote_ident(r)?)
+    }
+    sql = sql + " RETURNING " + text_join(rcols, ", ")
+  }
+  return Ok(CompiledSql { sql: sql, params: wc.params })
+}
+
+/// Compiles a parameterized `DELETE FROM` statement; requires at least one WHERE clause.
+function compile_delete(q: Query) -> Result<CompiledSql, web_db.DbError>
+example match compile_delete(where_eq(from("notes"), "id", web_db.SqlValue.Int(9))) {
+  Ok(c) => c.sql == "DELETE FROM \"notes\" WHERE \"id\" = $1"
+  Err(_) => false
+}
+example match compile_delete(from("notes")) {
+  Ok(_) => false
+  Err(e) => e.code == "UNSAFE"
+}
+{
+  const tbl = quote_ident(q.table)?
+  if list_length<WhereClause>(q.wheres) == 0 {
+    return Err(web_db.db_error("UNSAFE", "delete requires at least one where clause"))
+  }
+  const wc = compile_wheres(q.wheres, [])?
+  return Ok(CompiledSql { sql: "DELETE FROM " + tbl + wc.clause, params: wc.params })
+}
+
+/// Executes a compiled SELECT query on SQLite.
+function run_select_sqlite(conn: web_sqlite.SqliteConn, q: Query) -> Result<List<web_db.Row>, web_db.DbError>
+effects { ffi }
+{
+  const c = compile_select(q)?
+  const res = web_sqlite.query(conn, c.sql, c.params)?
+  return Ok(res.rows)
+}
+
+/// Executes a COUNT(*) query on SQLite.
+function run_count_sqlite(conn: web_sqlite.SqliteConn, q: Query) -> Result<I64, web_db.DbError>
+effects { ffi }
+{
+  const c = compile_count(q)?
+  match web_sqlite.query_one(conn, c.sql, c.params)? {
+    Some(row) => return web_db.row_int(row, "count")
+    None => return Ok(0)
+  }
+}
+
+/// Executes an INSERT on SQLite, returning rows when `returning` is non-empty.
+function run_insert_sqlite(
+  conn: web_sqlite.SqliteConn,
+  table: Text,
+  fields: List<FieldVal>,
+  returning: List<Text>
+) -> Result<web_db.QueryResult, web_db.DbError>
+effects { ffi }
+{
+  const c = compile_insert(table, fields, returning)?
+  if list_length<Text>(returning) > 0 {
+    return web_sqlite.query(conn, c.sql, c.params)
+  }
+  const n = web_sqlite.exec(conn, c.sql, c.params)?
+  return Ok(web_db.empty_result(n))
+}
+
+/// Executes an UPDATE on SQLite.
+function run_update_sqlite(
+  conn: web_sqlite.SqliteConn,
+  q: Query,
+  sets: List<FieldVal>,
+  returning: List<Text>
+) -> Result<web_db.QueryResult, web_db.DbError>
+effects { ffi }
+{
+  const c = compile_update(q, sets, returning)?
+  if list_length<Text>(returning) > 0 {
+    return web_sqlite.query(conn, c.sql, c.params)
+  }
+  const n = web_sqlite.exec(conn, c.sql, c.params)?
+  return Ok(web_db.empty_result(n))
+}
+
+/// Executes a DELETE on SQLite, returning the affected row count.
+function run_delete_sqlite(conn: web_sqlite.SqliteConn, q: Query) -> Result<I64, web_db.DbError>
+effects { ffi }
+{
+  const c = compile_delete(q)?
+  return web_sqlite.exec(conn, c.sql, c.params)
+}

@@ -1,0 +1,275 @@
+module web_cache
+
+/// Configuration for a bounded, concurrent in-memory TTL cache.
+type CacheConfig = record {
+  max_entries: I64
+  default_ttl_ms: I64
+}
+
+type CacheEntry = record {
+  value: Text
+  expires_at_ms: I64
+  touched_at_ms: I64
+}
+
+type CacheStats = record {
+  hits: I64
+  misses: I64
+  evictions: I64
+  entries: I64
+}
+
+type CacheState = record {
+  entries: Map<Text, CacheEntry>
+  hits: I64
+  misses: I64
+  evictions: I64
+}
+
+/// Thread-safe, channel-backed TTL cache (pass `now_ms` explicitly for deterministic testing).
+type Cache = record {
+  max_entries: I64
+  default_ttl_ms: I64
+  state: Channel<CacheState>
+}
+
+/// Default cache configuration: 4,096 entries, 60-second default TTL.
+function default_config() -> CacheConfig
+example default_config().max_entries == 4096 && default_config().default_ttl_ms == 60000
+{
+  return CacheConfig { max_entries: 4096, default_ttl_ms: 60000 }
+}
+
+/// Creates a new concurrent cache handle.
+function new_cache(cfg: CacheConfig) -> Cache {
+  const max_e = if cfg.max_entries < 1 { 1 } else { cfg.max_entries }
+  const def_ttl = if cfg.default_ttl_ms < 0 { 0 } else { cfg.default_ttl_ms }
+  const ch = channel<CacheState>(1)
+  const _ = send<CacheState>(ch, CacheState {
+    entries: map_empty<Text, CacheEntry>(),
+    hits: 0,
+    misses: 0,
+    evictions: 0,
+  })
+  return Cache { max_entries: max_e, default_ttl_ms: def_ttl, state: ch }
+}
+
+function is_expired(e: CacheEntry, now: I64) -> Bool {
+  return e.expires_at_ms > 0 && now >= e.expires_at_ms
+}
+
+function prune_expired_map(m: Map<Text, CacheEntry>, now: I64) -> Map<Text, CacheEntry> {
+  var next = m
+  for k in map_keys<Text, CacheEntry>(m) {
+    match map_get<Text, CacheEntry>(m, k) {
+      Some(e) => {
+        if is_expired(e, now) {
+          next = map_remove<Text, CacheEntry>(next, k)
+        }
+      }
+      None => {
+      }
+    }
+  }
+  return next
+}
+
+function oldest_key(m: Map<Text, CacheEntry>) -> Option<Text> {
+  var best_key = ""
+  var best_ts = 0
+  var found = false
+  for k in map_keys<Text, CacheEntry>(m) {
+    match map_get<Text, CacheEntry>(m, k) {
+      Some(e) => {
+        if !found || e.touched_at_ms < best_ts {
+          best_key = k
+          best_ts = e.touched_at_ms
+          found = true
+        }
+      }
+      None => {
+      }
+    }
+  }
+  if found {
+    return Some(best_key)
+  }
+  return None
+}
+
+/// Stores `value` under `key` with an optional per-key TTL (`ttl_ms <= 0` uses `default_ttl_ms`; `0` means no expiry).
+function set(c: Cache, key: Text, value: Text, ttl_ms: I64, now: I64) -> Unit {
+  match receive<CacheState>(c.state) {
+    Some(st) => {
+      var entries = st.entries
+      var evictions = st.evictions
+      if !map_has<Text, CacheEntry>(entries, key) && map_size<Text, CacheEntry>(entries) >= c.max_entries {
+        entries = prune_expired_map(entries, now)
+        if map_size<Text, CacheEntry>(entries) >= c.max_entries {
+          match oldest_key(entries) {
+            Some(victim) => {
+              entries = map_remove<Text, CacheEntry>(entries, victim)
+              evictions = evictions + 1
+            }
+            None => {
+            }
+          }
+        }
+      }
+      const eff_ttl = if ttl_ms < 0 { c.default_ttl_ms } else { ttl_ms }
+      const exp = if eff_ttl > 0 { now + eff_ttl } else { 0 }
+      entries = map_set<Text, CacheEntry>(entries, key, CacheEntry {
+        value: value,
+        expires_at_ms: exp,
+        touched_at_ms: now,
+      })
+      const _ = send<CacheState>(c.state, CacheState { ..st, entries: entries, evictions: evictions })
+    }
+    None => {
+    }
+  }
+}
+
+/// Retrieves a live cached value for `key` at `now`, updating its LRU touch timestamp and hit/miss counters.
+function get(c: Cache, key: Text, now: I64) -> Option<Text> {
+  match receive<CacheState>(c.state) {
+    Some(st) => {
+      match map_get<Text, CacheEntry>(st.entries, key) {
+        Some(e) => {
+          if is_expired(e, now) {
+            const entries = map_remove<Text, CacheEntry>(st.entries, key)
+            const _ = send<CacheState>(c.state, CacheState { ..st, entries: entries, misses: st.misses + 1 })
+            return None
+          }
+          const updated = map_set<Text, CacheEntry>(st.entries, key, CacheEntry { ..e, touched_at_ms: now })
+          const _ = send<CacheState>(c.state, CacheState { ..st, entries: updated, hits: st.hits + 1 })
+          return Some(e.value)
+        }
+        None => {
+          const _ = send<CacheState>(c.state, CacheState { ..st, misses: st.misses + 1 })
+          return None
+        }
+      }
+    }
+    None => return None
+  }
+}
+
+/// Checks whether a non-expired entry exists without modifying hit/miss counters.
+function has(c: Cache, key: Text, now: I64) -> Bool {
+  match receive<CacheState>(c.state) {
+    Some(st) => {
+      const ok = match map_get<Text, CacheEntry>(st.entries, key) {
+        Some(e) => !is_expired(e, now)
+        None => false
+      }
+      const _ = send<CacheState>(c.state, st)
+      return ok
+    }
+    None => return false
+  }
+}
+
+/// Removes `key` from the cache.
+function delete(c: Cache, key: Text) -> Unit {
+  match receive<CacheState>(c.state) {
+    Some(st) => {
+      const _ = send<CacheState>(c.state, CacheState { ..st, entries: map_remove<Text, CacheEntry>(st.entries, key) })
+    }
+    None => {
+    }
+  }
+}
+
+/// Removes all expired entries and returns how many were pruned.
+function prune(c: Cache, now: I64) -> I64 {
+  match receive<CacheState>(c.state) {
+    Some(st) => {
+      const before = map_size<Text, CacheEntry>(st.entries)
+      const cleaned = prune_expired_map(st.entries, now)
+      const removed = before - map_size<Text, CacheEntry>(cleaned)
+      const _ = send<CacheState>(c.state, CacheState { ..st, entries: cleaned })
+      return removed
+    }
+    None => return 0
+  }
+}
+
+/// Clears all entries while preserving cumulative hit/miss/eviction metrics.
+function clear(c: Cache) -> Unit {
+  match receive<CacheState>(c.state) {
+    Some(st) => {
+      const _ = send<CacheState>(c.state, CacheState { ..st, entries: map_empty<Text, CacheEntry>() })
+    }
+    None => {
+    }
+  }
+}
+
+/// Returns cache statistics (`hits`, `misses`, `evictions`, live `entries`).
+function stats(c: Cache) -> CacheStats {
+  match receive<CacheState>(c.state) {
+    Some(st) => {
+      const out = CacheStats {
+        hits: st.hits,
+        misses: st.misses,
+        evictions: st.evictions,
+        entries: map_size<Text, CacheEntry>(st.entries),
+      }
+      const _ = send<CacheState>(c.state, st)
+      return out
+    }
+    None => return CacheStats { hits: 0, misses: 0, evictions: 0, entries: 0 }
+  }
+}
+
+/// Laravel-style `remember`: returns cached value on hit, or calls `loader`, stores on `Ok`, and returns the result.
+function remember(
+  c: Cache,
+  key: Text,
+  ttl_ms: I64,
+  now: I64,
+  loader: fn() -> Result<Text, Text>
+) -> Result<Text, Text> {
+  match get(c, key, now) {
+    Some(v) => return Ok(v)
+    None => {
+      const fresh = loader()?
+      set(c, key, fresh, ttl_ms, now)
+      return Ok(fresh)
+    }
+  }
+}
+
+/// Serializes `value` as JSON and stores it in the cache.
+function set_json(c: Cache, key: Text, value: Json, ttl_ms: I64, now: I64) -> Unit {
+  set(c, key, json_text(value), ttl_ms, now)
+}
+
+/// Retrieves and parses a JSON cache entry.
+function get_json(c: Cache, key: Text, now: I64) -> Result<Option<Json>, Text> {
+  match get(c, key, now) {
+    Some(raw) => {
+      const parsed = json_parse(raw)?
+      return Ok(Some(parsed))
+    }
+    None => return Ok(None)
+  }
+}
+
+/// End-to-end deterministic cache self-check (TTL expiry + LRU eviction + stats).
+function verify_cache_behavior() -> Bool
+example verify_cache_behavior()
+{
+  const c = new_cache(CacheConfig { max_entries: 2, default_ttl_ms: 1000 })
+  set(c, "a", "1", 500, 100)
+  set(c, "b", "2", 1000, 110)
+  const hit_a = get(c, "a", 200) == Some("1")
+  // "a" was touched at 200 so "b" (touched at 110) is LRU and gets evicted by "c".
+  set(c, "c", "3", 1000, 250)
+  const evicted_b = get(c, "b", 260) == None
+  const kept_a = get(c, "a", 260) == Some("1")
+  const expired_a = get(c, "a", 600) == None
+  const st = stats(c)
+  return hit_a && evicted_b && kept_a && expired_a && st.hits == 2 && st.evictions == 1
+}

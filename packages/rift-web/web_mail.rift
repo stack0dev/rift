@@ -1,0 +1,328 @@
+module web_mail
+
+import web_client
+
+/// A typed outbound email message.
+type Email = record {
+  from: Text
+  to: List<Text>
+  cc: List<Text>
+  reply_to: Option<Text>
+  subject: Text
+  text_body: Text
+  html_body: Option<Text>
+  headers: Map<Text, Text>
+}
+
+/// A recorded email captured by the in-memory development/test inbox.
+type SentMail = record {
+  id: Text
+  sent_at_ms: I64
+  email: Email
+}
+
+/// Configuration for JSON HTTP mail APIs (such as Resend `https://api.resend.com/emails` or a custom webhook).
+type HttpMailConfig = record {
+  endpoint: Text
+  api_key: Text
+  client: web_client.ClientConfig
+}
+
+/// Pluggable mail delivery backend: in-memory test inbox, local `.json` outbox directory, or HTTP API.
+type Mailer = union {
+  Inbox(Channel<List<SentMail>>)
+  FileDir(Text)
+  HttpApi(HttpMailConfig)
+}
+
+/// Constructs a plain-text `Email` to a single recipient.
+function email(from: Text, to: Text, subject: Text, text_body: Text) -> Email {
+  return Email {
+    from: from,
+    to: [to],
+    cc: [],
+    reply_to: None,
+    subject: subject,
+    text_body: text_body,
+    html_body: None,
+    headers: map_empty<Text, Text>(),
+  }
+}
+
+function with_to(m: Email, recipients: List<Text>) -> Email {
+  return Email { ..m, to: recipients }
+}
+
+function with_cc(m: Email, recipients: List<Text>) -> Email {
+  return Email { ..m, cc: recipients }
+}
+
+function with_reply_to(m: Email, addr: Text) -> Email {
+  return Email { ..m, reply_to: Some(addr) }
+}
+
+function with_html(m: Email, html: Text) -> Email {
+  return Email { ..m, html_body: Some(html) }
+}
+
+function with_header(m: Email, name: Text, value: Text) -> Email {
+  return Email { ..m, headers: map_set<Text, Text>(m.headers, name, value) }
+}
+
+function has_crlf(s: Text) -> Bool {
+  return text_contains(s, "\r") || text_contains(s, "\n")
+}
+
+function valid_address(addr: Text) -> Bool {
+  const trimmed = text_trim(addr)
+  if trimmed == "" || has_crlf(trimmed) || text_contains(trimmed, " ") {
+    return false
+  }
+  const parts = text_split(trimmed, "@")
+  if list_length<Text>(parts) != 2 {
+    return false
+  }
+  return text_length(parts[0]) > 0 && text_contains(parts[1], ".") && text_length(parts[1]) >= 3
+}
+
+/// Validates sender, recipients, subject, and headers against empty fields and CRLF header injection.
+function validate_email(m: Email) -> Result<Unit, Text>
+example validate_email(email("noreply@rift.dev", "dev@example.com", "Welcome", "Hello!")) == Ok(())
+example match validate_email(email("bad-addr", "dev@example.com", "Hi", "Body")) {
+  Ok(_) => false
+  Err(_) => true
+}
+example match validate_email(email("noreply@rift.dev", "dev@example.com", "Hi\r\nBcc: evil@x.com", "Body")) {
+  Ok(_) => false
+  Err(_) => true
+}
+{
+  if !valid_address(m.from) {
+    return Err("invalid from address: " + m.from)
+  }
+  if list_length<Text>(m.to) == 0 {
+    return Err("email must have at least one recipient")
+  }
+  for r in m.to {
+    if !valid_address(r) {
+      return Err("invalid to address: " + r)
+    }
+  }
+  for c in m.cc {
+    if !valid_address(c) {
+      return Err("invalid cc address: " + c)
+    }
+  }
+  match m.reply_to {
+    Some(rt) => {
+      if !valid_address(rt) {
+        return Err("invalid reply_to address: " + rt)
+      }
+    }
+    None => {
+    }
+  }
+  if text_trim(m.subject) == "" || has_crlf(m.subject) {
+    return Err("invalid subject")
+  }
+  for k in map_keys<Text, Text>(m.headers) {
+    if text_trim(k) == "" || has_crlf(k) {
+      return Err("invalid header name: " + k)
+    }
+    match map_get<Text, Text>(m.headers, k) {
+      Some(v) => {
+        if has_crlf(v) {
+          return Err("invalid header value for " + k)
+        }
+      }
+      None => {
+      }
+    }
+  }
+  return Ok(())
+}
+
+/// Serializes an `Email` to a Resend-compatible JSON payload.
+function email_to_json(m: Email) -> Json {
+  var to_arr: List<Json> = []
+  for r in m.to {
+    to_arr = list_push<Json>(to_arr, Json.Text(r))
+  }
+  var obj = map_empty<Text, Json>()
+  obj = map_set<Text, Json>(obj, "from", Json.Text(m.from))
+  obj = map_set<Text, Json>(obj, "to", Json.Array(to_arr))
+  obj = map_set<Text, Json>(obj, "subject", Json.Text(m.subject))
+  obj = map_set<Text, Json>(obj, "text", Json.Text(m.text_body))
+  if list_length<Text>(m.cc) > 0 {
+    var cc_arr: List<Json> = []
+    for c in m.cc {
+      cc_arr = list_push<Json>(cc_arr, Json.Text(c))
+    }
+    obj = map_set<Text, Json>(obj, "cc", Json.Array(cc_arr))
+  }
+  match m.reply_to {
+    Some(rt) => obj = map_set<Text, Json>(obj, "reply_to", Json.Text(rt))
+    None => {
+    }
+  }
+  match m.html_body {
+    Some(h) => obj = map_set<Text, Json>(obj, "html", Json.Text(h))
+    None => {
+    }
+  }
+  if map_size<Text, Text>(m.headers) > 0 {
+    var hm = map_empty<Text, Json>()
+    for k in map_keys<Text, Text>(m.headers) {
+      match map_get<Text, Text>(m.headers, k) {
+        Some(v) => hm = map_set<Text, Json>(hm, k, Json.Text(v))
+        None => {
+        }
+      }
+    }
+    obj = map_set<Text, Json>(obj, "headers", Json.Object(hm))
+  }
+  return Json.Object(obj)
+}
+
+/// Creates an in-memory development/test mailer.
+function new_inbox_mailer() -> Mailer {
+  const ch = channel<List<SentMail>>(1)
+  const empty: List<SentMail> = []
+  const _ = send<List<SentMail>>(ch, empty)
+  return Mailer.Inbox(ch)
+}
+
+/// Creates a local directory outbox mailer (writes one JSON file per sent email).
+function new_file_mailer(dir_path: Text) -> Mailer {
+  return Mailer.FileDir(dir_path)
+}
+
+/// Creates an HTTP API mailer (Resend-compatible JSON POST with Bearer token).
+function new_http_mailer(endpoint: Text, api_key: Text) -> Mailer {
+  return Mailer.HttpApi(HttpMailConfig {
+    endpoint: endpoint,
+    api_key: api_key,
+    client: web_client.default_config(),
+  })
+}
+
+/// Returns all captured emails from an `Inbox` mailer.
+function inbox_messages(mailer: Mailer) -> List<SentMail> {
+  match mailer {
+    Mailer.Inbox(ch) => {
+      match receive<List<SentMail>>(ch) {
+        Some(items) => {
+          const _ = send<List<SentMail>>(ch, items)
+          return items
+        }
+        None => return []
+      }
+    }
+    _ => return []
+  }
+}
+
+/// Clears all captured emails from an `Inbox` mailer.
+function inbox_clear(mailer: Mailer) -> Unit {
+  match mailer {
+    Mailer.Inbox(ch) => {
+      match receive<List<SentMail>>(ch) {
+        Some(_) => {
+          const empty: List<SentMail> = []
+          const _ = send<List<SentMail>>(ch, empty)
+        }
+        None => {
+        }
+      }
+    }
+    _ => {
+    }
+  }
+}
+
+function make_message_id(now_ms: I64, m: Email) -> Text {
+  const sig = hex_of_bytes(sha256(bytes_of_text(text_of_int(now_ms) + "|" + m.from + "|" + m.subject + "|" + text_join(m.to, ","))))
+  return "msg_" + text_of_int(now_ms) + "_" + text_slice(sig, 0, 12)
+}
+
+/// Validates and delivers an email using the configured `Mailer` backend, returning the message ID.
+function send_mail(mailer: Mailer, m: Email, now_ms: I64) -> Result<Text, Text>
+effects { fs, net, clock }
+{
+  validate_email(m)?
+  const msg_id = make_message_id(now_ms, m)
+  match mailer {
+    Mailer.Inbox(ch) => {
+      match receive<List<SentMail>>(ch) {
+        Some(items) => {
+          const next = list_push<SentMail>(items, SentMail { id: msg_id, sent_at_ms: now_ms, email: m })
+          const _ = send<List<SentMail>>(ch, next)
+          return Ok(msg_id)
+        }
+        None => return Err("inbox channel closed")
+      }
+    }
+    Mailer.FileDir(dir) => {
+      dir_create(dir)?
+      const path = dir + "/" + msg_id + ".json"
+      file_write(path, json_text(email_to_json(m)))?
+      return Ok(msg_id)
+    }
+    Mailer.HttpApi(cfg) => {
+      var headers = map_empty<Text, Text>()
+      headers = map_set<Text, Text>(headers, "Content-Type", "application/json")
+      if cfg.api_key != "" {
+        headers = map_set<Text, Text>(headers, "Authorization", "Bearer " + cfg.api_key)
+      }
+      const req = web_client.ClientRequest {
+        method: "POST",
+        url: cfg.endpoint,
+        headers: headers,
+        body: bytes_of_text(json_text(email_to_json(m))),
+      }
+      const resp = web_client.request(req, cfg.client)?
+      if resp.status < 200 || resp.status >= 300 {
+        return Err("mail API returned HTTP " + text_of_int(resp.status))
+      }
+      match web_client.response_json(resp) {
+        Ok(Json.Object(obj)) => {
+          match map_get<Text, Json>(obj, "id") {
+            Some(Json.Text(remote_id)) => return Ok(remote_id)
+            _ => return Ok(msg_id)
+          }
+        }
+        _ => return Ok(msg_id)
+      }
+    }
+  }
+}
+
+/// Pure in-memory mail capture helper (no `fs`/`net`/`clock` effects required for unit tests).
+function send_to_inbox(mailer: Mailer, m: Email, now_ms: I64) -> Result<Text, Text>
+{
+  validate_email(m)?
+  const msg_id = make_message_id(now_ms, m)
+  match mailer {
+    Mailer.Inbox(ch) => {
+      match receive<List<SentMail>>(ch) {
+        Some(items) => {
+          const next = list_push<SentMail>(items, SentMail { id: msg_id, sent_at_ms: now_ms, email: m })
+          const _ = send<List<SentMail>>(ch, next)
+          return Ok(msg_id)
+        }
+        None => return Err("inbox channel closed")
+      }
+    }
+    _ => return Err("send_to_inbox requires Mailer.Inbox")
+  }
+}
+
+function verify_inbox_mail() -> Bool
+example verify_inbox_mail()
+{
+  const box = new_inbox_mailer()
+  match send_to_inbox(box, with_html(email("no-reply@rift.dev", "user@example.com", "Hello", "Hi"), "<p>Hi</p>"), 1700000000) {
+    Ok(_) => return list_length<SentMail>(inbox_messages(box)) == 1
+    Err(_) => return false
+  }
+}
