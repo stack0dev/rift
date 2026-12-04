@@ -35,7 +35,7 @@ function soft_shadow(shape: sdf.Shape, ro: vec3.Vec3, l_dir: vec3.Vec3, max_t: F
   var t = 0.02
   var step = 0
   while step < 36 && t < max_t {
-    const h = sdf.eval_sdf(shape, vec3.v_add(ro, vec3.v_scale(l_dir, t)))
+    const h = sdf.eval_sdf_xyz(shape, ro.x + l_dir.x * t, ro.y + l_dir.y * t, ro.z + l_dir.z * t)
     if h < 0.0004 {
       return 0.0
     }
@@ -53,7 +53,7 @@ function calc_ao(shape: sdf.Shape, p: vec3.Vec3, n: vec3.Vec3) -> F64 {
   var i = 0
   while i < 5 {
     const h = 0.015 + 0.085 * f64_of_int(i)
-    const d = sdf.eval_sdf(shape, vec3.v_add(p, vec3.v_scale(n, h)))
+    const d = sdf.eval_sdf_xyz(shape, p.x + n.x * h, p.y + n.y * h, p.z + n.z * h)
     occ = occ + (h - d) * sca
     sca = sca * 0.72
     i = i + 1
@@ -74,9 +74,12 @@ function march_ray(
   var t = 0.0
   var step = 0
   while step < 96 && t < max_dist {
-    const p = vec3.v_add(ro, vec3.v_scale(rd, t))
-    const d = sdf.eval_sdf(shape, p)
+    const px = ro.x + rd.x * t
+    const py = ro.y + rd.y * t
+    const pz = ro.z + rd.z * t
+    const d = sdf.eval_sdf_xyz(shape, px, py, pz)
     if d < 0.0005 {
+      const p = vec3.v3(px, py, pz)
       const h = sdf.eval_hit(shape, p, default_mat)
       return MarchHit { hit_kind: 1, t: t, pos: p, mat: h.mat }
     }

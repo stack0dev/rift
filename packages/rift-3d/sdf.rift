@@ -181,10 +181,10 @@ function paint(s: Shape, mat: vec3.Material) -> Shape {
 
 // --- Exact primitive signed distance functions ---
 
-function sd_box(p: vec3.Vec3, hx: F64, hy: F64, hz: F64) -> F64 {
-  const qx = f64_abs(p.x) - hx
-  const qy = f64_abs(p.y) - hy
-  const qz = f64_abs(p.z) - hz
+function sd_box_xyz(px: F64, py: F64, pz: F64, hx: F64, hy: F64, hz: F64) -> F64 {
+  const qx = f64_abs(px) - hx
+  const qy = f64_abs(py) - hy
+  const qz = f64_abs(pz) - hz
   const ox = f64_max(qx, 0.0)
   const oy = f64_max(qy, 0.0)
   const oz = f64_max(qz, 0.0)
@@ -193,37 +193,51 @@ function sd_box(p: vec3.Vec3, hx: F64, hy: F64, hz: F64) -> F64 {
   return outside + inside
 }
 
-function sd_cylinder(p: vec3.Vec3, r: F64, hh: F64) -> F64 {
-  const dx = f64_sqrt(p.x * p.x + p.z * p.z) - r
-  const dy = f64_abs(p.y) - hh
+function sd_box(p: vec3.Vec3, hx: F64, hy: F64, hz: F64) -> F64 {
+  return sd_box_xyz(p.x, p.y, p.z, hx, hy, hz)
+}
+
+function sd_cylinder_xyz(px: F64, py: F64, pz: F64, r: F64, hh: F64) -> F64 {
+  const dx = f64_sqrt(px * px + pz * pz) - r
+  const dy = f64_abs(py) - hh
   const ox = f64_max(dx, 0.0)
   const oy = f64_max(dy, 0.0)
   return f64_min(f64_max(dx, dy), 0.0) + f64_sqrt(ox * ox + oy * oy)
 }
 
+function sd_cylinder(p: vec3.Vec3, r: F64, hh: F64) -> F64 {
+  return sd_cylinder_xyz(p.x, p.y, p.z, r, hh)
+}
+
+function sd_capsule_xyz(px: F64, py: F64, pz: F64, r: F64, hh: F64) -> F64 {
+  const cy = py - f64_min(hh, f64_max(-hh, py))
+  return f64_sqrt(px * px + cy * cy + pz * pz) - r
+}
+
 function sd_capsule(p: vec3.Vec3, r: F64, hh: F64) -> F64 {
-  const py = p.y - f64_min(hh, f64_max(-hh, p.y))
-  return f64_sqrt(p.x * p.x + py * py + p.z * p.z) - r
+  return sd_capsule_xyz(p.x, p.y, p.z, r, hh)
+}
+
+function sd_torus_xyz(px: F64, py: F64, pz: F64, major: F64, minor: F64) -> F64 {
+  const qx = f64_sqrt(px * px + pz * pz) - major
+  return f64_sqrt(qx * qx + py * py) - minor
 }
 
 function sd_torus(p: vec3.Vec3, major: F64, minor: F64) -> F64 {
-  const qx = f64_sqrt(p.x * p.x + p.z * p.z) - major
-  return f64_sqrt(qx * qx + p.y * p.y) - minor
+  return sd_torus_xyz(p.x, p.y, p.z, major, minor)
 }
 
-function sd_cone(p: vec3.Vec3, r: F64, h: F64) -> F64 {
+function sd_cone_xyz(px: F64, py: F64, pz: F64, r: F64, h: F64) -> F64 {
   // Exact Euclidean SDF to a capped cone centered at y in [-h/2, +h/2]
   // with apex at (0, +h/2) and base disk of radius r at y = -h/2.
   const hh = h * 0.5
-  const qx = f64_sqrt(p.x * p.x + p.z * p.z)
-  const qy = p.y - hh
-  // Slant segment from apex (0, 0) to rim (r, -h)
+  const qx = f64_sqrt(px * px + pz * pz)
+  const qy = py - hh
   const ex = r
   const ey = -h
   const t1 = vec3.clamp01((qx * ex + qy * ey) / (ex * ex + ey * ey))
   const ax = qx - ex * t1
   const ay = qy - ey * t1
-  // Base disk segment from (0, -h) to (r, -h)
   const t2 = vec3.clamp01(qx / r)
   const bx = qx - r * t2
   const by = qy + h
@@ -236,23 +250,46 @@ function sd_cone(p: vec3.Vec3, r: F64, h: F64) -> F64 {
   return dist
 }
 
-function eval_polar_sdf(inner: Shape, p: vec3.Vec3, count: I64) -> F64 {
+function sd_cone(p: vec3.Vec3, r: F64, h: F64) -> F64 {
+  return sd_cone_xyz(p.x, p.y, p.z, r, h)
+}
+
+function polar_step_cos(count: I64) -> F64 {
+  if count == 2 { return -1.0 }
+  if count == 3 { return -0.5 }
+  if count == 4 { return 0.0 }
+  if count == 6 { return 0.5 }
+  if count == 8 { return 0.7071067811865476 }
+  if count == 12 { return 0.8660254037844386 }
+  return f64_cos(-(2.0 * vec3.pi()) / f64_of_int(count))
+}
+
+function polar_step_sin(count: I64) -> F64 {
+  if count == 2 { return 0.0 }
+  if count == 3 { return -0.8660254037844386 }
+  if count == 4 { return -1.0 }
+  if count == 6 { return -0.8660254037844386 }
+  if count == 8 { return -0.7071067811865476 }
+  if count == 12 { return -0.5 }
+  return f64_sin(-(2.0 * vec3.pi()) / f64_of_int(count))
+}
+
+function eval_polar_sdf_xyz(inner: Shape, px: F64, py: F64, pz: F64, count: I64) -> F64 {
   if count <= 1 {
-    return eval_sdf(inner, p)
+    return eval_sdf_xyz(inner, px, py, pz)
   }
-  const step = (2.0 * vec3.pi()) / f64_of_int(count)
-  const cs = f64_cos(-step)
-  const sn = f64_sin(-step)
-  var rx = p.x
-  var rz = p.z
-  var best = eval_sdf(inner, p)
+  const cs = polar_step_cos(count)
+  const sn = polar_step_sin(count)
+  var rx = px
+  var rz = pz
+  var best = eval_sdf_xyz(inner, rx, py, rz)
   var i = 1
   while i < count {
     const nx = rx * cs + rz * sn
     const nz = -rx * sn + rz * cs
     rx = nx
     rz = nz
-    const d = eval_sdf(inner, vec3.v3(rx, p.y, rz))
+    const d = eval_sdf_xyz(inner, rx, py, rz)
     if d < best {
       best = d
     }
@@ -265,9 +302,8 @@ function eval_polar_hit(inner: Shape, p: vec3.Vec3, count: I64, default_mat: vec
   if count <= 1 {
     return eval_hit(inner, p, default_mat)
   }
-  const step = (2.0 * vec3.pi()) / f64_of_int(count)
-  const cs = f64_cos(-step)
-  const sn = f64_sin(-step)
+  const cs = polar_step_cos(count)
+  const sn = polar_step_sin(count)
   var rx = p.x
   var rz = p.z
   var best = eval_hit(inner, p, default_mat)
@@ -286,27 +322,22 @@ function eval_polar_hit(inner: Shape, p: vec3.Vec3, count: I64, default_mat: vec
   return best
 }
 
-/// Evaluates signed distance only (fast path for normals, shadows, AO, and Surface Nets).
-function eval_sdf(s: Shape, p: vec3.Vec3) -> F64
-example f64_abs(eval_sdf(sphere(1.0), vec3.v3(1.0, 0.0, 0.0))) < 0.0001
-example eval_sdf(sphere(1.0), vec3.v3(0.0, 0.0, 0.0)) < -0.99
-example f64_abs(eval_sdf(box(2.0, 2.0, 2.0), vec3.v3(1.0, 0.0, 0.0))) < 0.0001
-example eval_sdf(cut(box(2.0, 2.0, 2.0), sphere(0.5)), vec3.v3(0.0, 0.0, 0.0)) > 0.49
-{
+/// Zero-allocation scalar SDF evaluator (unboxed F64 coordinates throughout the raymarch inner loop).
+function eval_sdf_xyz(s: Shape, px: F64, py: F64, pz: F64) -> F64 {
   match s {
-    Shape.Box(hx, hy, hz) => return sd_box(p, hx, hy, hz)
-    Shape.RoundedBox(hx, hy, hz, r) => return sd_box(p, hx, hy, hz) - r
-    Shape.Sphere(r) => return vec3.v_len(p) - r
-    Shape.Cylinder(r, hh) => return sd_cylinder(p, r, hh)
-    Shape.Capsule(r, hh) => return sd_capsule(p, r, hh)
-    Shape.Torus(major, minor) => return sd_torus(p, major, minor)
-    Shape.Cone(r, h) => return sd_cone(p, r, h)
-    Shape.Union(a, b) => return f64_min(eval_sdf(a, p), eval_sdf(b, p))
-    Shape.Cut(a, b) => return f64_max(eval_sdf(a, p), -eval_sdf(b, p))
-    Shape.Intersect(a, b) => return f64_max(eval_sdf(a, p), eval_sdf(b, p))
+    Shape.Box(hx, hy, hz) => return sd_box_xyz(px, py, pz, hx, hy, hz)
+    Shape.RoundedBox(hx, hy, hz, r) => return sd_box_xyz(px, py, pz, hx, hy, hz) - r
+    Shape.Sphere(r) => return f64_sqrt(px * px + py * py + pz * pz) - r
+    Shape.Cylinder(r, hh) => return sd_cylinder_xyz(px, py, pz, r, hh)
+    Shape.Capsule(r, hh) => return sd_capsule_xyz(px, py, pz, r, hh)
+    Shape.Torus(major, minor) => return sd_torus_xyz(px, py, pz, major, minor)
+    Shape.Cone(r, h) => return sd_cone_xyz(px, py, pz, r, h)
+    Shape.Union(a, b) => return f64_min(eval_sdf_xyz(a, px, py, pz), eval_sdf_xyz(b, px, py, pz))
+    Shape.Cut(a, b) => return f64_max(eval_sdf_xyz(a, px, py, pz), -eval_sdf_xyz(b, px, py, pz))
+    Shape.Intersect(a, b) => return f64_max(eval_sdf_xyz(a, px, py, pz), eval_sdf_xyz(b, px, py, pz))
     Shape.SmoothUnion(a, b, k) => {
-      const da = eval_sdf(a, p)
-      const db = eval_sdf(b, p)
+      const da = eval_sdf_xyz(a, px, py, pz)
+      const db = eval_sdf_xyz(b, px, py, pz)
       if k <= 0.000001 {
         return f64_min(da, db)
       }
@@ -314,27 +345,52 @@ example eval_sdf(cut(box(2.0, 2.0, 2.0), sphere(0.5)), vec3.v3(0.0, 0.0, 0.0)) >
       return vec3.lerp(db, da, h) - k * h * (1.0 - h)
     }
     Shape.SmoothCut(a, b, k) => {
-      const da = eval_sdf(a, p)
-      const db = eval_sdf(b, p)
+      const da = eval_sdf_xyz(a, px, py, pz)
+      const db = eval_sdf_xyz(b, px, py, pz)
       if k <= 0.000001 {
         return f64_max(da, -db)
       }
       const h = vec3.clamp01(0.5 - 0.5 * (da + db) / k)
       return vec3.lerp(da, -db, h) + k * h * (1.0 - h)
     }
-    Shape.Round(inner, r) => return eval_sdf(inner, p) - r
-    Shape.Shell(inner, half_t) => return f64_abs(eval_sdf(inner, p)) - half_t
-    Shape.Translate(inner, offset) => return eval_sdf(inner, vec3.v_sub(p, offset))
-    Shape.RotateX(inner, rad) => return eval_sdf(inner, vec3.v_rot_x(p, -rad))
-    Shape.RotateY(inner, rad) => return eval_sdf(inner, vec3.v_rot_y(p, -rad))
-    Shape.RotateZ(inner, rad) => return eval_sdf(inner, vec3.v_rot_z(p, -rad))
-    Shape.Scale(inner, factor) => return eval_sdf(inner, vec3.v_scale(p, 1.0 / factor)) * factor
-    Shape.MirrorX(inner) => return eval_sdf(inner, vec3.v3(f64_abs(p.x), p.y, p.z))
-    Shape.MirrorY(inner) => return eval_sdf(inner, vec3.v3(p.x, f64_abs(p.y), p.z))
-    Shape.MirrorZ(inner) => return eval_sdf(inner, vec3.v3(p.x, p.y, f64_abs(p.z)))
-    Shape.PolarArray(inner, count) => return eval_polar_sdf(inner, p, count)
-    Shape.Paint(inner, _mat) => return eval_sdf(inner, p)
+    Shape.Round(inner, r) => return eval_sdf_xyz(inner, px, py, pz) - r
+    Shape.Shell(inner, half_t) => return f64_abs(eval_sdf_xyz(inner, px, py, pz)) - half_t
+    Shape.Translate(inner, offset) => return eval_sdf_xyz(inner, px - offset.x, py - offset.y, pz - offset.z)
+    Shape.RotateX(inner, rad) => {
+      const c = f64_cos(-rad)
+      const sn = f64_sin(-rad)
+      return eval_sdf_xyz(inner, px, py * c - pz * sn, py * sn + pz * c)
+    }
+    Shape.RotateY(inner, rad) => {
+      const c = f64_cos(-rad)
+      const sn = f64_sin(-rad)
+      return eval_sdf_xyz(inner, px * c + pz * sn, py, -px * sn + pz * c)
+    }
+    Shape.RotateZ(inner, rad) => {
+      const c = f64_cos(-rad)
+      const sn = f64_sin(-rad)
+      return eval_sdf_xyz(inner, px * c - py * sn, px * sn + py * c, pz)
+    }
+    Shape.Scale(inner, factor) => {
+      const inv = 1.0 / factor
+      return eval_sdf_xyz(inner, px * inv, py * inv, pz * inv) * factor
+    }
+    Shape.MirrorX(inner) => return eval_sdf_xyz(inner, f64_abs(px), py, pz)
+    Shape.MirrorY(inner) => return eval_sdf_xyz(inner, px, f64_abs(py), pz)
+    Shape.MirrorZ(inner) => return eval_sdf_xyz(inner, px, py, f64_abs(pz))
+    Shape.PolarArray(inner, count) => return eval_polar_sdf_xyz(inner, px, py, pz, count)
+    Shape.Paint(inner, _mat) => return eval_sdf_xyz(inner, px, py, pz)
   }
+}
+
+/// Evaluates signed distance only (fast path for normals, shadows, AO, and Surface Nets).
+function eval_sdf(s: Shape, p: vec3.Vec3) -> F64
+example f64_abs(eval_sdf(sphere(1.0), vec3.v3(1.0, 0.0, 0.0))) < 0.0001
+example eval_sdf(sphere(1.0), vec3.v3(0.0, 0.0, 0.0)) < -0.99
+example f64_abs(eval_sdf(box(2.0, 2.0, 2.0), vec3.v3(1.0, 0.0, 0.0))) < 0.0001
+example eval_sdf(cut(box(2.0, 2.0, 2.0), sphere(0.5)), vec3.v3(0.0, 0.0, 0.0)) > 0.49
+{
+  return eval_sdf_xyz(s, p.x, p.y, p.z)
 }
 
 /// Evaluates both signed distance and blended PBR material at `p`.
@@ -427,10 +483,10 @@ function normal_at(s: Shape, p: vec3.Vec3) -> vec3.Vec3
 example f64_abs(normal_at(sphere(1.0), vec3.v3(1.0, 0.0, 0.0)).x - 1.0) < 0.001
 {
   const e = 0.0005
-  const d1 = eval_sdf(s, vec3.v3(p.x + e, p.y - e, p.z - e))
-  const d2 = eval_sdf(s, vec3.v3(p.x - e, p.y - e, p.z + e))
-  const d3 = eval_sdf(s, vec3.v3(p.x - e, p.y + e, p.z - e))
-  const d4 = eval_sdf(s, vec3.v3(p.x + e, p.y + e, p.z + e))
+  const d1 = eval_sdf_xyz(s, p.x + e, p.y - e, p.z - e)
+  const d2 = eval_sdf_xyz(s, p.x - e, p.y - e, p.z + e)
+  const d3 = eval_sdf_xyz(s, p.x - e, p.y + e, p.z - e)
+  const d4 = eval_sdf_xyz(s, p.x + e, p.y + e, p.z + e)
   return vec3.v_norm(vec3.v3(d1 - d2 - d3 + d4, -d1 - d2 + d3 + d4, -d1 + d2 - d3 + d4))
 }
 
