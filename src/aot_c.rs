@@ -5948,8 +5948,11 @@ static RiftVal rift_tls_setup(RiftSocket *s, bool server, RiftVal name, RiftVal 
   if (!s->ctx) return rift_tls_error(NULL, "failed to create TLS context");
   tls.SSL_CTX_ctrl(s->ctx, RIFT_SSL_CTRL_MODE, RIFT_SSL_PARTIAL_WRITE | RIFT_SSL_MOVING_WRITE_BUFFER, NULL);
   tls.SSL_CTX_ctrl(s->ctx, RIFT_SSL_CTRL_SET_MIN_PROTO_VERSION, RIFT_TLS1_2_VERSION, NULL);
-  if (tls.SSL_CTX_ctrl(s->ctx, RIFT_SSL_CTRL_SET_GROUPS_LIST, 0, (void *)"*X25519MLKEM768:*X25519:P-256:P-384") != 1)
+  if (tls.SSL_CTX_ctrl(s->ctx, RIFT_SSL_CTRL_SET_GROUPS_LIST, 0, (void *)"*X25519MLKEM768:*X25519:P-256:P-384") != 1) {
     tls.ERR_clear_error();
+    if (tls.SSL_CTX_ctrl(s->ctx, RIFT_SSL_CTRL_SET_GROUPS_LIST, 0, (void *)"X25519MLKEM768:X25519:P-256:P-384") != 1)
+      tls.ERR_clear_error();
+  }
   if (server) {
     if (tls.SSL_CTX_use_certificate_chain_file(s->ctx, first) != 1)
       return rift_tls_error(NULL, "cannot load TLS certificate");

@@ -222,6 +222,10 @@ effects { io }
   }
   const hyst_ok = lower_hits >= 1
 
+  // 2b. low_thresh = 0.0 must not flood suppressed 0.0 pixels across the image
+  const edges_zero = filters.canny_edges(step_img, 0.0, 0.40)
+  const zero_flood_ok = edges_zero.pixels[0] < 0.5 && edges_zero.pixels[16 * 32 + 2] < 0.5 && edges_zero.pixels[16 * 32 + 29] < 0.5
+
   // 3. Hough deduplicates across the 0/180 angular seam for vertical line x = 20
   var hpx: List<F64> = []
   var hy = 0
@@ -247,7 +251,7 @@ effects { io }
     Err(_) => true
   }
 
-  if otsu_ok && hyst_ok && hough_ok && adler_ok {
+  if otsu_ok && hyst_ok && zero_flood_ok && hough_ok && adler_ok {
     print("OK")
   } else {
     print("FAIL otsu=" + (if otsu_ok { "1" } else { "0" }) + " hyst=" + (if hyst_ok { "1" } else { "0" }) + " hough=" + text_of_int(list_length<features.HoughLine>(hlines)) + " adler=" + (if adler_ok { "1" } else { "0" }))

@@ -454,7 +454,7 @@ function to_glb(m: Mesh, mat: vec3.Material) -> Bytes {
   const nv = list_length<vec3.Vec3>(m.positions)
   const ni = list_length<I64>(m.indices)
   if nv == 0 || ni == 0 {
-    var empty_json = bytes_of_text("{\"asset\":{\"version\":\"2.0\",\"generator\":\"rift-3d\"},\"scene\":0,\"scenes\":[{\"nodes\":[]}]}")
+    var empty_json = bytes_of_text("{\"asset\":{\"version\":\"2.0\",\"generator\":\"rift-3d\"},\"scene\":0,\"scenes\":[{}]}")
     while (bytes_length(empty_json) % 4) != 0 {
       empty_json = bytes_push(empty_json, u8_wrap(32))
     }

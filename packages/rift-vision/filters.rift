@@ -154,7 +154,7 @@ function canny_edges(img: image.GrayImage, low_thresh: F64, high_thresh: F64) ->
           const nx = cx + dx
           if nx >= 0 && nx < w {
             const ni = ny * w + nx
-            if out[ni] < 0.5 && nms[ni] >= low_thresh {
+            if out[ni] < 0.5 && nms[ni] > 0.0 && nms[ni] >= low_thresh {
               out = list_set<F64>(out, ni, 1.0)
               queue = list_push<I64>(queue, ni)
             }

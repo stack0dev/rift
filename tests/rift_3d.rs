@@ -357,4 +357,5 @@ effects {{ fs, io }}
     assert_eq!(20 + json_len, glb.len(), "empty GLB should omit BIN chunk");
     let json_text = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
     assert!(!json_text.contains("\"accessors\""));
+    assert!(!json_text.contains("\"nodes\""));
 }

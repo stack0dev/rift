@@ -241,11 +241,18 @@ function eval_polar_sdf(inner: Shape, p: vec3.Vec3, count: I64) -> F64 {
     return eval_sdf(inner, p)
   }
   const step = (2.0 * vec3.pi()) / f64_of_int(count)
+  const cs = f64_cos(-step)
+  const sn = f64_sin(-step)
+  var rx = p.x
+  var rz = p.z
   var best = eval_sdf(inner, p)
   var i = 1
   while i < count {
-    const ang = -step * f64_of_int(i)
-    const d = eval_sdf(inner, vec3.v_rot_y(p, ang))
+    const nx = rx * cs + rz * sn
+    const nz = -rx * sn + rz * cs
+    rx = nx
+    rz = nz
+    const d = eval_sdf(inner, vec3.v3(rx, p.y, rz))
     if d < best {
       best = d
     }
@@ -259,11 +266,18 @@ function eval_polar_hit(inner: Shape, p: vec3.Vec3, count: I64, default_mat: vec
     return eval_hit(inner, p, default_mat)
   }
   const step = (2.0 * vec3.pi()) / f64_of_int(count)
+  const cs = f64_cos(-step)
+  const sn = f64_sin(-step)
+  var rx = p.x
+  var rz = p.z
   var best = eval_hit(inner, p, default_mat)
   var i = 1
   while i < count {
-    const ang = -step * f64_of_int(i)
-    const h = eval_hit(inner, vec3.v_rot_y(p, ang), default_mat)
+    const nx = rx * cs + rz * sn
+    const nz = -rx * sn + rz * cs
+    rx = nx
+    rz = nz
+    const h = eval_hit(inner, vec3.v3(rx, p.y, rz), default_mat)
     if h.dist < best.dist {
       best = h
     }

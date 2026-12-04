@@ -181,8 +181,10 @@ function shade_hit(
   const out_g = hit.mat.color.g * lg + sg * spec_tint_g + env_c.g * hit.mat.color.g * env_w
   const out_b = hit.mat.color.b * lb + sb * spec_tint_b + env_c.b * hit.mat.color.b * env_w
 
-  // Subtle aerial fog into floor horizon
-  const fog = vec3.clamp01(f64_exp(-0.004 * hit.t * hit.t))
+  // Subtle aerial fog into floor horizon, normalized by max_dist so retreating portrait cameras keep full contrast
+  const fog_scale = 20.0 / f64_max(20.0, max_dist)
+  const eff_t = hit.t * fog_scale
+  const fog = vec3.clamp01(f64_exp(-0.004 * eff_t * eff_t))
   const final_c = vec3.c_lerp(bg, vec3.color(out_r, out_g, out_b), fog)
   // Keep floor_y referenced cleanly
   const _fy = floor_y
