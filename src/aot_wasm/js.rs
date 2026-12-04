@@ -746,20 +746,25 @@ pub fn emit_js_and_dts(
         let _ = writeln!(js, "    _start() {{ raw._start(); }},");
     }
     for ef in exports {
-        let pnames: Vec<String> = ef
-            .sig
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, (n, _))| {
-                let id = js_ident(n);
-                if id == "raw" || id == "memory" || id.starts_with('$') {
-                    format!("_{id}_{i}")
-                } else {
-                    id
+        let raw_ids: Vec<String> = ef.sig.params.iter().map(|(n, _)| js_ident(n)).collect();
+        let mut reserved: BTreeSet<String> = raw_ids.iter().cloned().collect();
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        let mut pnames: Vec<String> = Vec::with_capacity(raw_ids.len());
+        for (i, id) in raw_ids.into_iter().enumerate() {
+            let name = if id == "raw" || id == "memory" || id.starts_with('$') || used.contains(&id)
+            {
+                let mut cand = format!("_{id}_{i}");
+                while reserved.contains(&cand) || used.contains(&cand) {
+                    cand.insert(0, '_');
                 }
-            })
-            .collect();
+                cand
+            } else {
+                id
+            };
+            reserved.insert(name.clone());
+            used.insert(name.clone());
+            pnames.push(name);
+        }
         let _ = writeln!(js, "    {:?}({}) {{", ef.export_name, pnames.join(", "));
         let mut snap_params = Vec::with_capacity(ef.sig.params.len());
         if ef.sig.params.len() > 1 {

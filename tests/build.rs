@@ -2346,9 +2346,13 @@ function collide(_b0: Bytes, raw: I64) -> I64 {
   return bytes_length(_b0) + raw
 }
 
+function collide_renamed(raw: I64, _raw_0: I64) -> I64 {
+  return raw * 10 + _raw_0
+}
+
 function main() -> I64 {
   const b = bytes_of_text("abc")
-  return bytes_length(echo_bytes(b)) + sum_rec(BufRec { w: 1, h: 2, data: b }) + collide(b, 5)
+  return bytes_length(echo_bytes(b)) + sum_rec(BufRec { w: 1, h: 2, data: b }) + collide(b, 5) + collide_renamed(3, 4)
 }
 "#,
     )
@@ -2405,6 +2409,9 @@ const origLen3 = nodeBuf.length;
 const gotCollide = sdk.collide(nodeBuf, 7n);
 if (gotCollide !== BigInt(origLen3) + 7n) {{
   throw new Error("Buffer/collision check failed: got " + gotCollide);
+}}
+if (sdk.collide_renamed(3n, 4n) !== 34n) {{
+  throw new Error("renamed parameter collision check failed");
 }}
 console.log("SNAPSHOT_OK");
 "#,
