@@ -115,7 +115,7 @@ fn js_snapshot(ws: &Workspace, ty: &Ty, expr: &str) -> String {
         Ty::Bytes => format!("$snapshotBytes({expr})"),
         Ty::List(inner) => {
             let inner_s = js_snapshot(ws, inner, "_el");
-            format!("Array.from({expr}, (_el) => {inner_s})")
+            format!("$snapList({expr}, (_el) => {inner_s})")
         }
         Ty::Option(inner) => {
             let inner_s = js_snapshot(ws, inner, "_ov");
@@ -513,6 +513,10 @@ pub fn emit_js_and_dts(
     return new Uint8Array(arr);
   }}
 
+  function $snapList(arr, snapElem) {{
+    return Array.from(arr, snapElem);
+  }}
+
   function $snapOption(val, snapInner) {{
     return val === null || val === undefined ? val : snapInner(val);
   }}
@@ -732,7 +736,7 @@ pub fn emit_js_and_dts(
             for (fname, fty) in fields {
                 let access = format!("obj[{fname:?}]");
                 let snap = js_snapshot(ws, fty, &access);
-                let _ = writeln!(js, "      {fname:?}: {snap},");
+                let _ = writeln!(js, "      [{fname:?}]: {snap},");
             }
             let _ = writeln!(js, "    }};");
             let _ = writeln!(js, "  }}");

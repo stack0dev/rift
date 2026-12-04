@@ -62,6 +62,10 @@ export async function instantiate(source = new URL("rift3d.wasm", import.meta.ur
     return new Uint8Array(arr);
   }
 
+  function $snapList(arr, snapElem) {
+    return Array.from(arr, snapElem);
+  }
+
   function $snapOption(val, snapInner) {
     return val === null || val === undefined ? val : snapInner(val);
   }

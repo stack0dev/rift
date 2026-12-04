@@ -62,6 +62,10 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
     return new Uint8Array(arr);
   }
 
+  function $snapList(arr, snapElem) {
+    return Array.from(arr, snapElem);
+  }
+
   function $snapOption(val, snapInner) {
     return val === null || val === undefined ? val : snapInner(val);
   }
@@ -372,9 +376,9 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
   }
   function $snapRec_307(obj) {
     return {
-      "width": obj["width"],
-      "height": obj["height"],
-      "rgb": $snapshotBytes(obj["rgb"]),
+      ["width"]: obj["width"],
+      ["height"]: obj["height"],
+      ["rgb"]: $snapshotBytes(obj["rgb"]),
     };
   }
 
@@ -414,13 +418,13 @@ export async function instantiate(source = new URL("rift_vision.wasm", import.me
   }
   function $snapRec_324(obj) {
     return {
-      "width": obj["width"],
-      "height": obj["height"],
-      "rgb": $snapshotBytes(obj["rgb"]),
-      "est_angle": obj["est_angle"],
-      "otsu": obj["otsu"],
-      "line_count": obj["line_count"],
-      "blob_count": obj["blob_count"],
+      ["width"]: obj["width"],
+      ["height"]: obj["height"],
+      ["rgb"]: $snapshotBytes(obj["rgb"]),
+      ["est_angle"]: obj["est_angle"],
+      ["otsu"]: obj["otsu"],
+      ["line_count"]: obj["line_count"],
+      ["blob_count"]: obj["blob_count"],
     };
   }
 
