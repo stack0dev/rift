@@ -232,8 +232,11 @@ const s4 = app.dispatch("click", "filter:done", "");
 if (s4.audit_count !== 0 || !app.getRoot().toText().includes("Ship constant-memory Wasm UI")) {{
   throw new Error("filter:done failed");
 }}
-if (!s4.html.includes('data-action="filter:done"') || !s4.html.includes('aria-pressed="true"')) {{
-  throw new Error("active filter missing aria-pressed=true");
+if (!/<button[^>]*data-action="filter:done"[^>]*aria-pressed="true"/.test(s4.html)) {{
+  throw new Error("active filter:done button missing aria-pressed=true: " + s4.html);
+}}
+if (!/<button[^>]*data-action="filter:all"[^>]*aria-pressed="false"/.test(s4.html)) {{
+  throw new Error("inactive filter:all button missing aria-pressed=false: " + s4.html);
 }}
 if (app.getRoot().toText().includes("Ship v0.3.0")) {{
   throw new Error("filter:done leaked active task into DOM");

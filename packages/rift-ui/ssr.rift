@@ -78,22 +78,22 @@ function render_a11y_lines(n: node.Node, depth: I64, acc: List<Text>) -> List<Te
       return out
     }
     node.Node.Elem(tag, key, attrs, children) => {
-      var desc = pad + tag
+      var desc = pad + quote_a11y(tag)
       if text_length(key) > 0 {
-        desc = desc + "#" + key
+        desc = desc + "#" + quote_a11y(key)
       }
       match node.get_attr(attrs, "data-action") {
-        Some(act) => desc = desc + " [action=" + act + "]"
+        Some(act) => desc = desc + " [action=" + quote_a11y(act) + "]"
         None => {
         }
       }
       match node.get_attr(attrs, "data-input") {
-        Some(inp) => desc = desc + " [input=" + inp + "]"
+        Some(inp) => desc = desc + " [input=" + quote_a11y(inp) + "]"
         None => {
         }
       }
       match node.get_attr(attrs, "data-toggle") {
-        Some(tog) => desc = desc + " [toggle=" + tog + "]"
+        Some(tog) => desc = desc + " [toggle=" + quote_a11y(tog) + "]"
         None => {
         }
       }
