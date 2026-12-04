@@ -258,8 +258,10 @@ const FEATURES: FeatureTab[] = [
     ),
     note: (
       <>
-        TCP (<code>net_*</code>), UDP (<code>udp_*</code>), and TLS 1.2/1.3 (<code>tls_*</code>) use non-blocking
-        sockets over <code>kqueue</code> on macOS, <code>epoll</code> on Linux, and <code>WSAPoll</code> on Windows.
+        TCP (<code>net_*</code>), UDP (<code>udp_*</code>), Unix sockets (<code>unix_*</code>), and TLS 1.2/1.3 (
+        <code>tls_*</code>, preferring hybrid post-quantum <code>X25519MLKEM768</code> with <code>tls_protocol</code>{" "}
+        and <code>tls_group</code> inspection) use non-blocking sockets over <code>kqueue</code> on macOS,{" "}
+        <code>epoll</code> on Linux, and <code>WSAPoll</code> on Windows.
       </>
     ),
   },

@@ -2,7 +2,7 @@
   "name": "rift-lang",
   "displayName": "Rift",
   "description": "Rift syntax highlighting and language tools for VS Code and Grok Build.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "stack0dev",
   "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/stack0dev/rift",

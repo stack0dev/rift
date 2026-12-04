@@ -5,7 +5,7 @@ agent gets feedback after every edit, proves away runtime traps statically, reco
 replays every effect deterministically, and compiles to native code, WebAssembly, or
 freestanding C11.
 
-Status: v0.0.1. One crate dependency (`libc`). Runs on **macOS** (`aarch64` and `x86_64`
+Status: v0.2.0. One crate dependency (`libc`). Runs on **macOS** (`aarch64` and `x86_64`
 native JIT), **Linux** (`aarch64` and `x86_64` native JIT), and **Windows** (`x86_64`). See
 `docs/plan.md` for the roadmap and `docs/guide.md` (`rift guide`) for the full language
 reference embedded in the binary.
@@ -66,8 +66,10 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 - **Deterministic record & replay**: every effect (`io`, `fs`, `net`, `clock`, `random`,
   `env`, `process`, `ffi`), task spawn, channel op, and `select` records to a trace that
   replays identically across thread counts with no live I/O.
-- **Structured concurrency & networking**: multi-threaded `spawn`/`wait`, typed channels,
-  `select`, TCP (`net_*`), UDP (`udp_*`), and TLS 1.2/1.3 (`tls_*` via dynamic OpenSSL).
+- **Structured concurrency & post-quantum TLS**: multi-threaded `spawn`/`wait`, typed
+  channels, `select`, TCP (`net_*`), UDP (`udp_*`), Unix domain sockets (`unix_*`), and
+  TLS 1.2/1.3 (`tls_*` via dynamic OpenSSL 4/3.x) with automatic hybrid post-quantum key
+  exchange (`X25519MLKEM768`) and `tls_protocol` / `tls_group` inspection.
 - **Standalone AOT & WebAssembly**: full-runtime bundles, specialized TIR → C99 (`--aot-c`),
   pure-Rust WebAssembly 1.0 + WASI preview1 + zero-dependency ESM/TypeScript bindings
   (`--wasm --js`), and zero-libc / zero-heap freestanding C11 (`--freestanding`) for
@@ -76,17 +78,27 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
   transitive dependency resolution, shared `~/.rift/store/` cache, pure-Rust RFC 8032
   Ed25519 signing/verification, and signature-derived authority audits on upgrade.
 
-## Web packages and editor support
+## Packages and editor support
 
-- Build HTTP and HTTPS services with RFC 6455 WebSockets, signed sessions, and HTML rendering. Store data in SQLite or connect to PostgreSQL over TLS. Apply SQL migrations with either driver. [Rift web package](packages/rift-web/)
-- Use Rift validation functions in React through WebAssembly (WASM). Use typed hooks for HTTP requests and WebSocket messages. Generate TypeScript declarations with `rift ts-types`. [Rift React package](packages/rift-react/)
-- Install the extension for VS Code and Grok Build for syntax highlighting. The extension runs `rift lsp` for diagnostics, formatting, and navigation to definitions. [Editor extension](editors/vscode/)
+- **Web & database stack** ([packages/rift-web](packages/rift-web/)): HTTP/1.1 and HTTPS servers, RFC 6455 WebSockets, signed sessions, auto-escaping HTML, SQLite, PostgreSQL over TLS with SCRAM-SHA-256 and `LISTEN`/`NOTIFY`, and checksum-verified migrations.
+- **React & TypeScript bridge** ([packages/rift-react](packages/rift-react/)): run compiled Rift modules in React through WebAssembly (`useRiftWasm`), call HTTP/WebSocket endpoints with typed hooks, and generate declarations with `rift ts-types`.
+- **Standard library** ([packages/rift-std](packages/rift-std/)): pure-Rift `std_path`, `std_url`, `std_csv`, `std_toml`, `std_regex`, `std_time`, and `std_cli`.
+- **3D CAD & rendering** ([packages/rift-3d](packages/rift-3d/)): zero-dependency pure-Rift SDF/CSG CAD engine, multi-core studio PNG raymarcher, and watertight binary STL, OBJ, and glTF 2.0 (`.glb`) exporters — compiles natively or to standalone zero-import WebAssembly (`rift build --wasm --js`). Includes a live browser studio server ([packages/rift-3d-examples/studio](packages/rift-3d-examples/studio/)).
+- **Computer vision** ([packages/rift-vision](packages/rift-vision/)): zero-dependency pure-Rift PNG encode/decode, Gaussian blur, Sobel gradients, Canny edge detection, Otsu thresholding, morphological ops, Standard Hough line detection, Manhattan orientation estimation, and connected-component labeling.
+- **Editor extension** ([editors/vscode](editors/vscode/)): syntax highlighting and `rift lsp` integration for VS Code and Grok Build (diagnostics, hover, quick fixes, formatting, go-to-definition).
 
 ## Showcases & Examples
 
 - **`docs/showcase.md` / `examples/kv`**: an HTTP key-value service in Rift with a
   concurrency bug, a load client that triggers it, and a recorded trace that replays
   identically on 1 and 8 threads with no network (`sh examples/kv/demo.sh`).
+- **`examples/microgpt`**, **`examples/gpt2`**, **`examples/qwen`**: pure-Rift ML/LLM
+  engines — Karpathy's `microgpt` with gradient check, GPT-2 124M / DialoGPT inference,
+  and a Qwen2.5-0.5B-Instruct chatbot with optional Apple Accelerate AMX FFI.
+- **`packages/rift-3d-examples/studio`**: interactive pure-Rift live 3D CAD studio server
+  serving live `.glb`/`.stl`/`.obj` meshes and multi-core raymarched studio `.png` sheets.
+- **`tools/rift-coder`**: MLX SFT + live-verifier GRPO training, evaluation, OpenCode +
+  `rift mcp --compact` harness, and adaptive CLI self-repair for local coding models.
 - **`examples/wasm`**: pure-Rust `rift build --wasm --js` demo running in Node.js and
   browsers with typed JS/TS marshaling.
 - **`examples/system`**: `profile system` + `proved` zero-copy binary packet parser
@@ -96,8 +108,9 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 
 ## Use it from an agent
 
-`rift mcp DIR` is an MCP server over stdio for the project in `DIR`. It starts one daemon
-per project; every agent session on that project shares it.
+`rift mcp DIR` is an MCP server over stdio for the project in `DIR` (pass `--compact` to
+expose the 6 core tools and reduce initial tool-schema overhead by ~78% for local models).
+It starts one daemon per project; every agent session on that project shares it.
 
 ```sh
 claude mcp add rift -- /path/to/rift mcp /path/to/project
@@ -204,7 +217,9 @@ unstarted jobs left on a queue when a run stops are freed with their arguments.
 | `src/pkg.rs`, `src/ed25519.rs` | Content-addressed package manager, transitive resolution, pure-Rust RFC 8032 Ed25519 signing |
 | `src/daemon.rs`, `src/mcp.rs`, `src/tools.rs` | Per-project daemon (Unix sockets / authenticated Windows loopback) and MCP server |
 | `src/format.rs`, `src/report.rs`, `src/prelude.rift` | Formatter, JSON diagnostics, built-in prelude |
-| `packages/rift-std/`, `packages/rift-web/`, `packages/rift-react/` | Pure-Rift standard library (`std_regex`, `std_time`, `std_url`, `std_path`, `std_cli`, `std_csv`, `std_toml`), web stack, and React/WASM bridge |
+| `packages/rift-std/`, `packages/rift-web/`, `packages/rift-react/` | Pure-Rift standard library, web/DB stack, and React/WASM bridge |
+| `packages/rift-3d/`, `packages/rift-vision/` | Pure-Rift 3D SDF/CAD/PNG/STL/OBJ/GLB engine (+ live studio) and computer vision package |
+| `tools/rift-coder/`, `site/` | Local model training/eval/MCP harness (`rift-coder`) and Pylon website (`rift.stack0.app`) |
 | `docs/guide.md`, `docs/guide-brief.md`, `docs/plan.md` | Embedded agent guides and roadmap |
 | `tests/` | Checker, runtime, multi-mode parity, daemon, WAL, sync, networking, FFI, WASM, packages, `system` profile, and fault-injection suites |
 
