@@ -34,7 +34,7 @@ example text_contains(render_html(node.button("b1", "save", style.Tone.Primary, 
       if text_length(key) > 0 {
         open = open + " data-key=\"" + escape_html(key) + "\""
       }
-      for a in attrs {
+      for a in node.normalize_attrs(attrs) {
         open = open + " " + a.name + "=\"" + escape_html(a.value) + "\""
       }
       if is_void_tag(tag) {
@@ -90,6 +90,11 @@ function render_a11y_lines(n: node.Node, depth: I64, acc: List<Text>) -> List<Te
         None => {
         }
       }
+      match node.get_attr(attrs, "aria-label") {
+        Some(lbl) => desc = desc + " label=\"" + lbl + "\""
+        None => {
+        }
+      }
       match node.get_attr(attrs, "value") {
         Some(v) => desc = desc + " value=\"" + v + "\""
         None => {
@@ -117,6 +122,7 @@ function render_a11y_lines(n: node.Node, depth: I64, acc: List<Text>) -> List<Te
 /// Renders a compact semantic accessibility tree for AI agents inspecting UI state.
 function render_a11y(n: node.Node) -> Text
 example text_contains(render_a11y(node.stack("app", style.Space.Sm, style.Space.None, [node.heading("h", 1, "Inbox"), node.button("b", "refresh", style.Tone.Primary, "Refresh", false)])), "button#b [action=refresh]")
+example render_a11y(node.checkbox("c", "toggle", false, "Archive")) != render_a11y(node.checkbox("c", "toggle", false, "Delete"))
 {
   return text_join(render_a11y_lines(n, 0, []), "\n")
 }

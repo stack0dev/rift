@@ -362,7 +362,38 @@ function event_from_parts(kind: Text, target_id: Text, payload: Text) -> app.UiE
   return app.UiEvent.Click(target_id)
 }
 
-/// Applies one UI event to `state_json` and returns JSON `{ state, patches, html, a11y, audit_count }`.
+function cmd_to_json(cmd: app.Command) -> Json {
+  var m = map_empty<Text, Json>()
+  match cmd {
+    app.Command.NoOp => {
+      m = map_set<Text, Json>(m, "op", Json.Text("noop"))
+    }
+    app.Command.Focus(target) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("focus"))
+      m = map_set<Text, Json>(m, "target", Json.Text(target))
+    }
+    app.Command.Emit(name, payload) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("emit"))
+      m = map_set<Text, Json>(m, "name", Json.Text(name))
+      m = map_set<Text, Json>(m, "payload", Json.Text(payload))
+    }
+    app.Command.Navigate(url) => {
+      m = map_set<Text, Json>(m, "op", Json.Text("navigate"))
+      m = map_set<Text, Json>(m, "url", Json.Text(url))
+    }
+    app.Command.Batch(cmds) => {
+      var arr: List<Json> = []
+      for c in cmds {
+        arr = list_push<Json>(arr, cmd_to_json(c))
+      }
+      m = map_set<Text, Json>(m, "op", Json.Text("batch"))
+      m = map_set<Text, Json>(m, "commands", Json.Array(arr))
+    }
+  }
+  return Json.Object(m)
+}
+
+/// Applies one UI event to `state_json` and returns JSON `{ state, patches, cmd, html, a11y, audit_count }`.
 function wasm_step(state_json: Text, ev_kind: Text, target_id: Text, payload: Text) -> Text {
   const prev = state_of_json(state_json)
   const prev_tree = view(prev)
@@ -374,6 +405,7 @@ function wasm_step(state_json: Text, ev_kind: Text, target_id: Text, payload: Te
   var m = map_empty<Text, Json>()
   m = map_set<Text, Json>(m, "state", state_to_json(next.state))
   m = map_set<Text, Json>(m, "patches", ssr.patches_to_json(patches))
+  m = map_set<Text, Json>(m, "cmd", cmd_to_json(next.cmd))
   m = map_set<Text, Json>(m, "html", Json.Text(ssr.render_html(next_tree)))
   m = map_set<Text, Json>(m, "a11y", Json.Text(ssr.render_a11y(next_tree)))
   m = map_set<Text, Json>(m, "audit_count", Json.Int(list_length<node.AuditIssue>(issues)))

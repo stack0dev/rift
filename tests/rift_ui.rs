@@ -150,6 +150,11 @@ class MockNode {{
     this.value = "";
     this.checked = false;
     this.disabled = false;
+    this.focusCount = 0;
+  }}
+  focus() {{
+    this.focusCount += 1;
+    doc.activeElement = this;
   }}
   setAttribute(k, v) {{ this.attrs.set(k, String(v)); }}
   getAttribute(k) {{ return this.attrs.has(k) ? this.attrs.get(k) : null; }}
@@ -184,6 +189,7 @@ class MockNode {{
 }}
 
 const doc = {{
+  activeElement: null,
   createElement: (tag) => new MockNode("el", tag),
   createTextNode: (t) => new MockNode("text", t),
   createComment: (t) => new MockNode("comment", t),
@@ -205,6 +211,10 @@ if (s1.audit_count !== 0 || s1.state.draft !== "Ship v0.3.0") {{
 const s2 = app.dispatch("click", "task:add", "");
 if (s2.audit_count !== 0 || s2.state.tasks.length !== 3 || s2.state.draft !== "") {{
   throw new Error("add step failed: " + JSON.stringify(s2));
+}}
+// Activating Add must serialize and execute Focus("task:draft") against the draft input.
+if (!doc.activeElement || doc.activeElement.getAttribute("data-input") !== "task:draft") {{
+  throw new Error("Add did not return focus to data-input=task:draft");
 }}
 // Root DOM element must be preserved in-place via incremental patching (no full replace).
 if (app.getRoot() !== initialRoot) {{

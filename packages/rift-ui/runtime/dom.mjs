@@ -43,7 +43,57 @@ function removeAttr(el, name) {
   if (name === "disabled" && "disabled" in el) {
     el.disabled = false;
   }
+  if (name === "value" && "value" in el) {
+    el.value = "";
+  }
   el.removeAttribute(name);
+}
+
+function isInside(root, el) {
+  if (!root || !el) return false;
+  if (typeof root.contains === "function") {
+    return root.contains(el);
+  }
+  let cur = el;
+  while (cur) {
+    if (cur === root) return true;
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
+function findFocusTarget(node, targetId) {
+  if (!node || !node.getAttribute) return null;
+  if (
+    node.getAttribute("data-input") === targetId ||
+    node.getAttribute("data-action") === targetId ||
+    node.getAttribute("data-toggle") === targetId ||
+    node.getAttribute("data-key") === targetId
+  ) {
+    return node;
+  }
+  const kids = node.childNodes || [];
+  for (let i = 0; i < kids.length; i++) {
+    const found = findFocusTarget(kids[i], targetId);
+    if (found) return found;
+  }
+  return null;
+}
+
+function runCommand(rootNode, cmd) {
+  if (!cmd || cmd.op === "noop") return;
+  if (cmd.op === "focus" && cmd.target) {
+    const targetEl = findFocusTarget(rootNode, cmd.target);
+    if (targetEl && typeof targetEl.focus === "function") {
+      targetEl.focus();
+    }
+    return;
+  }
+  if (cmd.op === "batch" && Array.isArray(cmd.commands)) {
+    for (const sub of cmd.commands) {
+      runCommand(rootNode, sub);
+    }
+  }
 }
 
 /**
@@ -113,12 +163,13 @@ export function mountRiftUi(sdk, container, options = {}) {
     const res = JSON.parse(sdk.wasm_step(stateJson, kind, targetId, String(payload)));
     stateJson = JSON.stringify(res.state);
     rootNode = applyDomPatches(doc, rootNode, res.patches || []);
+    runCommand(rootNode, res.cmd);
     return res;
   }
 
   function onClick(ev) {
     const el = ev.target && ev.target.closest ? ev.target.closest("[data-action]") : null;
-    if (el && !el.disabled) {
+    if (el && isInside(rootNode, el) && !el.disabled) {
       dispatch("click", el.getAttribute("data-action"), "");
     }
   }

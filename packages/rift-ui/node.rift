@@ -36,8 +36,29 @@ function text(s: Text) -> Node {
   return Node.Text(s)
 }
 
+/// Normalizes an attribute list so every attribute name is unique (last value wins).
+function normalize_attrs(attrs: List<Attr>) -> List<Attr> {
+  var out: List<Attr> = []
+  for a in attrs {
+    var replaced = false
+    var i = 0
+    while i < list_length<Attr>(out) {
+      if out[i].name == a.name {
+        out = list_set<Attr>(out, i, a)
+        replaced = true
+        break
+      }
+      i = i + 1
+    }
+    if !replaced {
+      out = list_push<Attr>(out, a)
+    }
+  }
+  return out
+}
+
 function elem(tag: Text, key: Text, attrs: List<Attr>, children: List<Node>) -> Node {
-  return Node.Elem(tag, key, attrs, children)
+  return Node.Elem(tag, key, normalize_attrs(attrs), children)
 }
 
 /// Vertical layout container with typed spacing tokens.
@@ -182,9 +203,23 @@ function node_count(n: Node) -> I64 {
   }
 }
 
+/// Returns true if `s` is empty or contains only ASCII whitespace (Wasm- and native-safe).
+function is_blank(s: Text) -> Bool {
+  const n = text_length(s)
+  var i = 0
+  while i < n {
+    const ch = text_slice(s, i, i + 1)
+    if ch != " " && ch != "\t" && ch != "\n" && ch != "\r" {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
 function has_non_empty_attr(attrs: List<Attr>, name: Text) -> Bool {
   match get_attr(attrs, name) {
-    Some(v) => return text_length(v) > 0
+    Some(v) => return !is_blank(v)
     None => return false
   }
 }
@@ -207,7 +242,7 @@ function audit_walk(n: Node, path: Text, acc: List<AuditIssue>) -> List<AuditIss
             AuditIssue { code: "UI001", path: cur, message: "button is missing non-empty data-action" }
           )
         }
-        if !has_non_empty_attr(attrs, "aria-label") && text_length(visible_text(n)) == 0 {
+        if !has_non_empty_attr(attrs, "aria-label") && is_blank(visible_text(n)) {
           issues = list_push<AuditIssue>(
             issues,
             AuditIssue { code: "UI002", path: cur, message: "button has no visible text or aria-label" }
@@ -222,7 +257,7 @@ function audit_walk(n: Node, path: Text, acc: List<AuditIssue>) -> List<AuditIss
           )
         }
       }
-      if is_heading_tag(tag) && text_length(visible_text(n)) == 0 {
+      if is_heading_tag(tag) && is_blank(visible_text(n)) {
         issues = list_push<AuditIssue>(
           issues,
           AuditIssue { code: "UI004", path: cur, message: "heading has empty text" }
@@ -261,6 +296,7 @@ function audit_walk(n: Node, path: Text, acc: List<AuditIssue>) -> List<AuditIss
 function audit_tree(root: Node) -> List<AuditIssue>
 example list_length<AuditIssue>(audit_tree(card("root", style.Space.Md, [heading("t", 1, "Tasks"), button("add", "task:add", style.Tone.Primary, "Add", false), text_input("d", "task:draft", "", "New...", "New task")]))) == 0
 example list_length<AuditIssue>(audit_tree(stack("root", style.Space.Sm, style.Space.None, [elem("button", "dup", [], []), elem("button", "dup", [attr("data-action", "ok")], [text("OK")])]))) == 3
+example list_length<AuditIssue>(audit_tree(button("b", "save", style.Tone.Primary, "   ", false))) == 1
 {
   return audit_walk(root, "", [])
 }

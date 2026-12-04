@@ -15,7 +15,9 @@ type Patch = union {
   PatchChild(I64, List<Patch>)
 }
 
-function attrs_equal(a: List<node.Attr>, b: List<node.Attr>) -> Bool {
+function attrs_equal(raw_a: List<node.Attr>, raw_b: List<node.Attr>) -> Bool {
+  const a = node.normalize_attrs(raw_a)
+  const b = node.normalize_attrs(raw_b)
   if list_length<node.Attr>(a) != list_length<node.Attr>(b) {
     return false
   }
@@ -100,18 +102,20 @@ example list_length<Patch>(diff_nodes(node.heading("h", 1, "Same"), node.heading
           if ta != tb || ka != kb {
             return [Patch.Replace(next)]
           }
+          const na_old = node.normalize_attrs(aa)
+          const na_new = node.normalize_attrs(ab)
           var patches: List<Patch> = []
           // Remove attributes no longer present.
-          for oa in aa {
-            match node.get_attr(ab, oa.name) {
+          for oa in na_old {
+            match node.get_attr(na_new, oa.name) {
               Some(_) => {
               }
               None => patches = list_push<Patch>(patches, Patch.RemoveAttr(oa.name))
             }
           }
           // Add or update changed attributes.
-          for na in ab {
-            match node.get_attr(aa, na.name) {
+          for na in na_new {
+            match node.get_attr(na_old, na.name) {
               Some(ov) => {
                 if ov != na.value {
                   patches = list_push<Patch>(patches, Patch.SetAttr(na.name, na.value))
@@ -150,9 +154,10 @@ example list_length<Patch>(diff_nodes(node.heading("h", 1, "Same"), node.heading
 }
 
 function set_attr_in_list(attrs: List<node.Attr>, name: Text, value: Text) -> List<node.Attr> {
+  const norm = node.normalize_attrs(attrs)
   var out: List<node.Attr> = []
   var found = false
-  for a in attrs {
+  for a in norm {
     if a.name == name {
       out = list_push<node.Attr>(out, node.Attr { name: name, value: value })
       found = true
