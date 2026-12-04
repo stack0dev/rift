@@ -2043,17 +2043,24 @@ function noop(x: I64) -> Unit {
   return
 }
 
+function divide_by(n: I64) -> I64 {
+  return 100 / n
+}
+
 function await_generic<T>(t: Task<T>) -> T {
   return wait<T>(t)
 }
 
 function main() -> Unit effects { io } {
+  const t_fail = spawn divide_by(0)
+  const _unused_fail = t_fail
   const t_i = spawn fib(10)
   const t_f = spawn scale_f64(3.0, 2.5)
   const t_b = spawn make_banner("hi:", 2)
   const t_bool = spawn is_even(42)
   const t_unit = spawn noop(7)
 
+  print("before-wait")
   const v_i1 = wait<I64>(t_i)
   const v_i2 = await_generic<I64>(t_i)
   const v_f = wait<F64>(t_f)
@@ -2067,6 +2074,12 @@ function main() -> Unit effects { io } {
   print("f=" + text_of_f64_fixed(v_f, 1))
   print("b=" + hex_of_bytes(v_b1) + "|" + hex_of_bytes(v_b3))
   print("bool=" + (if v_bool { "true" } else { "false" }))
+}
+
+function deferred_trap() -> I64 effects { io } {
+  const t = spawn divide_by(0)
+  print("before-trap")
+  return wait<I64>(t)
 }
 "#,
     )
@@ -2137,6 +2150,60 @@ process.stdout.write(stdout);
         );
         let wasm_out = String::from_utf8(run_node.stdout).unwrap();
         assert_eq!(wasm_out, vm_out);
+
+        // Verify a failing spawned task does not trap until `wait` is called.
+        let trap_wasm = dir.join("deferred_trap.wasm");
+        let build_trap = common::bounded("rift build --wasm deferred_trap", || {
+            Command::new(rift_bin())
+                .args([
+                    "build",
+                    "--wasm",
+                    "--js",
+                    "--entry",
+                    "spawn_wait.deferred_trap",
+                    src.to_str().unwrap(),
+                    "-o",
+                    trap_wasm.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            build_trap.status.success(),
+            "wasm deferred_trap build failed: {}",
+            String::from_utf8_lossy(&build_trap.stderr)
+        );
+        let trap_js = trap_wasm.with_extension("mjs");
+        let trap_runner = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const {{ instantiate }} = await import(pathToFileURL({:?}).href);
+let stdout = "";
+const mod = await instantiate(undefined, {{
+  onStdout: (s) => {{ stdout += s; }},
+}});
+let trapped = false;
+try {{
+  mod.deferred_trap();
+}} catch (_) {{
+  trapped = true;
+}}
+if (!trapped) throw new Error("expected wait on failing task to trap");
+if (stdout !== "before-trap\n") throw new Error("expected print before wait trap, got: " + JSON.stringify(stdout));
+"#,
+            trap_js.to_str().unwrap()
+        );
+        let run_trap = common::bounded("node wasm deferred task trap", || {
+            Command::new("node")
+                .args(["--input-type=module", "-e", &trap_runner])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            run_trap.status.success(),
+            "deferred task trap check failed: {}",
+            String::from_utf8_lossy(&run_trap.stderr)
+        );
     }
 }
 
@@ -2210,7 +2277,7 @@ const vis = await (await import(pathToFileURL({:?}).href)).instantiate();
 const scene = vis.make_synthetic_scene(120n, 90n, 22.0);
 const edges = vis.canny_edges(scene, 0.08, 0.18);
 const ang = vis.dominant_manhattan_angle(scene);
-if (Math.abs(ang - 22.0) > 2.5) {{
+if (!Number.isFinite(ang) || Math.abs(ang - 22.0) > 2.5) {{
   throw new Error("bad rift-vision angle: " + ang);
 }}
 const thresh = vis.otsu_threshold(scene);

@@ -45,7 +45,6 @@ enum BoxedTarget {
 struct EmitCtx<'a> {
     ws: &'a Workspace,
     owner: SymbolId,
-    funcs: &'a BTreeMap<SymbolId, &'a Func>,
     fn_indices: &'a BTreeMap<SymbolId, u32>,
     lam_indices: &'a BTreeMap<(SymbolId, u32), u32>,
     boxed_targets: &'a BTreeMap<BoxedTarget, i32>,
@@ -300,7 +299,6 @@ fn emit_wasm_inner<'a>(
         let ctx = EmitCtx {
             ws,
             owner: *owner,
-            funcs: &funcs,
             fn_indices: &fn_indices,
             lam_indices: &lam_indices,
             boxed_targets: &boxed_targets,
@@ -722,8 +720,12 @@ fn scan_func_features(
                     feat.closures = true;
                     boxed.insert(BoxedTarget::Func(*sym));
                 }
-                Op::CallValue { .. } => {
+                Op::CallValue { .. } | Op::Wait { .. } => {
                     feat.closures = true;
+                }
+                Op::Spawn { func, .. } => {
+                    feat.closures = true;
+                    boxed.insert(BoxedTarget::Func(*func));
                 }
                 Op::CallExtern { func, .. } => {
                     if let Some(h) = &ws.headers[*func as usize] {
@@ -1670,52 +1672,17 @@ fn emit_inst(
                 c.op(OP_DROP);
             }
         }
-        Op::Spawn { func, args, ret } => {
-            // Single-threaded deterministic task execution for Wasm 1.0:
-            // run the spawned callee eagerly, box its result into a `TAG_TASK` cell,
-            // and drop any owned `Kind::Value` arguments that the callee only borrowed.
-            c.i32_const(0); // _proved = false
-            for &a in args {
-                c.local_get(lay.loc(a));
-            }
-            c.call(ctx.fn_indices[func]);
-            // Box the callee's return value into `tmp_i32_b` (a `Kind::Value` ptr) so both
-            // concrete `wait<T>` and generic `wait<U>` read a uniform boxed representation.
-            match *ret {
-                Kind::Value => {
-                    c.local_set(lay.tmp_i32_b);
-                }
-                Kind::Int(IntKind::I64 | IntKind::U64) => {
-                    c.call(helpers.box_i64);
-                    c.local_set(lay.tmp_i32_b);
-                }
-                Kind::F64 => {
-                    c.op(OP_I64_REINTERPRET_F64);
-                    c.call(helpers.box_i64);
-                    c.local_set(lay.tmp_i32_b);
-                }
-                Kind::Int(IntKind::I32) => {
-                    c.op(OP_I64_EXTEND_I32_S);
-                    c.call(helpers.box_i64);
-                    c.local_set(lay.tmp_i32_b);
-                }
-                Kind::Int(IntKind::U32 | IntKind::U8) | Kind::Bool | Kind::Unit => {
-                    c.op(OP_I64_EXTEND_I32_U);
-                    c.call(helpers.box_i64);
-                    c.local_set(lay.tmp_i32_b);
-                }
-            }
-            // `Op::Spawn` takes every argument; drop owned arguments the callee borrowed.
-            if let Some(callee) = ctx.funcs.get(func) {
-                for (i, &a) in args.iter().enumerate() {
-                    if f.kind(a) == Kind::Value && (callee.borrows.0 & (1u64 << i)) != 0 {
-                        emit_inline_drop(c, lay, lay.loc(a));
-                    }
-                }
-            }
+        Op::Spawn { func, args, .. } => {
+            // Single-threaded deterministic task lowering for Wasm 1.0:
+            // Defer execution until the first `wait` so a failing task never traps the
+            // spawning caller before `wait` (matching single-threaded Rift semantics).
+            // TAG_TASK layout:
+            //   [+0: rc=1][+4: tag=TAG_TASK][+8: state (0=pending, 1=done)]
+            //   [+12: boxed_result_ptr][+16: table_idx][+20: n_args][+24..: boxed args]
             if let Some(d) = dst {
-                // TAG_TASK layout: [0: rc=1][4: tag=TAG_TASK][8: boxed_result_ptr: i32]
-                c.i32_const(16);
+                let tidx = ctx.boxed_targets[&BoxedTarget::Func(*func)];
+                let n = args.len() as i32;
+                c.i32_const(24 + n * 4);
                 c.call(helpers.alloc);
                 c.local_tee(lay.tmp_i32_a);
                 c.i32_const(1);
@@ -1724,19 +1691,55 @@ fn emit_inst(
                 c.i32_const(TAG_TASK);
                 c.store(OP_I32_STORE, 2, 4);
                 c.local_get(lay.tmp_i32_a);
-                c.local_get(lay.tmp_i32_b);
+                c.i32_const(0);
                 c.store(OP_I32_STORE, 2, 8);
+                c.local_get(lay.tmp_i32_a);
+                c.i32_const(0);
+                c.store(OP_I32_STORE, 2, 12);
+                c.local_get(lay.tmp_i32_a);
+                c.i32_const(tidx);
+                c.store(OP_I32_STORE, 2, 16);
+                c.local_get(lay.tmp_i32_a);
+                c.i32_const(n);
+                c.store(OP_I32_STORE, 2, 20);
+                for (i, &av) in args.iter().enumerate() {
+                    c.local_get(lay.tmp_i32_a);
+                    push_val_boxed(c, f, lay, helpers, av);
+                    c.store(OP_I32_STORE, 2, 24 + (i as u32) * 4);
+                }
                 c.local_get(lay.tmp_i32_a);
                 c.local_set(lay.loc(d));
             } else {
-                emit_inline_drop(c, lay, lay.tmp_i32_b);
+                for &av in args {
+                    if f.kind(av) == Kind::Value {
+                        emit_inline_drop(c, lay, lay.loc(av));
+                    }
+                }
             }
         }
         Op::Wait { task } => {
+            // Run the task on first `wait` and cache its boxed result in the task cell.
+            c.local_get(lay.loc(*task));
+            c.load(OP_I32_LOAD, 2, 8);
+            c.op(OP_I32_EQZ);
+            c.if_(TY_VOID);
+            c.local_get(lay.loc(*task));
+            c.i32_const(0); // caps_ptr (unused for top-level Func trampolines)
+            c.local_get(lay.loc(*task));
+            c.i32_const(24);
+            c.op(OP_I32_ADD); // args_ptr = task + 24
+            c.local_get(lay.loc(*task));
+            c.load(OP_I32_LOAD, 2, 16); // table_idx
+            c.call_indirect(ctx.boxed_fn_ty.expect("boxed fn type"));
+            c.store(OP_I32_STORE, 2, 12);
+            c.local_get(lay.loc(*task));
+            c.i32_const(1);
+            c.store(OP_I32_STORE, 2, 8);
+            c.op(OP_END);
             if let Some(d) = dst {
                 let dk = f.kind(d);
                 c.local_get(lay.loc(*task));
-                c.load(OP_I32_LOAD, 2, 8);
+                c.load(OP_I32_LOAD, 2, 12);
                 if dk == Kind::Value {
                     c.local_set(lay.loc(d));
                     emit_inline_dup(c, lay, lay.loc(d));
