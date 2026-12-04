@@ -43,7 +43,7 @@ fn wal_len(dir: &Path) -> u64 {
 
 const A1: &str = "module a\n\nfunction x() -> I64\n{\n  return 1\n}\n";
 const A2: &str = "module a\n\nfunction x() -> I64\n{\n  return 2\n}\n";
-const A3: &str = "module a\n\nfunction x() -> I64\n{\n  return 3\n}\n";
+const A3: &str = "module a\n\nfunction x() -> I64\n{\n  return 300\n}\n";
 const B1: &str = "module b\n\nfunction y() -> I64\n{\n  return 1\n}\n";
 const B2: &str = "module b\n\nfunction y() -> I64\n{\n  return 2\n}\n";
 
@@ -230,7 +230,12 @@ fn a_snapshot_found_on_disk_is_not_handed_out_again_after_losing_the_journal() {
     let dir = project_dir(&[("a.rift", A1)]);
     let mut p = load(&dir);
     let journal_at_start = read(&dir, ".rift/journal.jsonl");
-    fs::write(dir.join("a.rift"), A2).unwrap();
+    // Distinct byte length from A1 so NTFS 15.6 ms mtime granularity still trips sync.
+    fs::write(
+        dir.join("a.rift"),
+        "module a\n\nfunction x() -> I64\n{\n  return 20\n}\n",
+    )
+    .unwrap();
     assert!(p.sync().unwrap());
     let seen = p.revision("a.x").unwrap();
     p.abandon();

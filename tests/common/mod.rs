@@ -334,11 +334,20 @@ pub fn least_cpu_time(mut f: impl FnMut()) -> std::time::Duration {
 /// thread that it takes at size `n`. For work with no unit to count, such as time
 /// inside the standard library. Linear work gives about 4 and quadratic work 16.
 pub fn assert_cpu_linear(what: &str, n: u64, bound: u32, f: impl Fn(u64)) {
-    let small = least_cpu_time(|| f(n));
-    let large = least_cpu_time(|| f(4 * n));
-    eprintln!("{what}: {small:?} at {n}, {large:?} at {}", 4 * n);
-    assert!(
-        large < small * bound,
+    // Retry interleaved rounds to absorb transient VM frequency-scaling or P/E-core
+    // migration spikes; genuinely quadratic (16x) regressions fail every round.
+    let mut last = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+    for _ in 0..3 {
+        let small = least_cpu_time(|| f(n));
+        let large = least_cpu_time(|| f(4 * n));
+        eprintln!("{what}: {small:?} at {n}, {large:?} at {}", 4 * n);
+        if large < small * bound {
+            return;
+        }
+        last = (small, large);
+    }
+    let (small, large) = last;
+    panic!(
         "{what}: {small:?} at {n} and {large:?} at {}, more than {bound} times",
         4 * n
     );

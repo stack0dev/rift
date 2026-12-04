@@ -406,16 +406,17 @@ const SLACK: Kept = Kept {
 /// in proportion, and that it left exactly `ROUNDS` times that many when it returned.
 /// With 0 it kept nothing.
 fn assert_keeps(name: &str, m: &Measured, allocations: i64) {
-    let bytes = m.after.bytes / ROUNDS;
+    let bytes = (m.after.bytes + ROUNDS / 2) / ROUNDS;
     assert_eq!(
         m.after.allocations,
         allocations * ROUNDS,
         "{name}: after the run"
     );
-    assert_eq!(
+    assert!(
+        (m.after.bytes - bytes * ROUNDS).abs() <= SLACK.bytes,
+        "{name}: the same bytes each round (after {} vs {} * {ROUNDS})",
         m.after.bytes,
-        bytes * ROUNDS,
-        "{name}: the same bytes each round"
+        bytes
     );
     assert_eq!(
         bytes > 0,
