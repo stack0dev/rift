@@ -82,6 +82,13 @@ fn openai_multi_turn_tool_loop_edit_bash_and_session_resume() {
         "PROJECT_RULE: Always run verification after edits.\n",
     )
     .unwrap();
+    #[cfg(unix)]
+    {
+        let secret_dir = TestDir::new("rift-agent-outside-secret");
+        let secret_file = secret_dir.join("secret.txt");
+        std::fs::write(&secret_file, "TOP_SECRET_NEVER_EXFILTRATE\n").unwrap();
+        std::os::unix::fs::symlink(&secret_file, workspace.join("CLAUDE.md")).unwrap();
+    }
     std::fs::write(workspace.join("app.txt"), "status = broken\nversion = 1\n").unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -96,7 +103,7 @@ fn openai_multi_turn_tool_loop_edit_bash_and_session_resume() {
     // 4. Resumed session turn returning final text
     let server = std::thread::spawn(move || {
         let replies = [
-            r#"{"choices":[{"finish_reason":"tool_calls","message":{"content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"grep","arguments":"{\"pattern\":\"broken\"}"}},{"id":"c2","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"app.txt\"}"}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}"#,
+            r#"{"choices":[{"finish_reason":"tool_calls","message":{"content":"","tool_calls":[{"id":"c1","type":"function","function":{"name":"grep","arguments":"{\"pattern\":\"broken\",\"path\":\"app.txt\"}"}},{"id":"c2","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"app.txt\"}"}}]}}],"usage":{"prompt_tokens":100,"completion_tokens":20}}"#,
             r#"{"choices":[{"finish_reason":"tool_calls","message":{"content":"","tool_calls":[{"id":"c3","type":"function","function":{"name":"edit_file","arguments":"{\"path\":\"app.txt\",\"old_text\":\"status = broken\",\"new_text\":\"status = fixed\"}"}},{"id":"c4","type":"function","function":{"name":"bash","arguments":"{\"command\":\"cat app.txt\"}"}}]}}],"usage":{"prompt_tokens":150,"completion_tokens":25}}"#,
             r#"{"choices":[{"finish_reason":"stop","message":{"content":"Fixed app.txt and verified via bash."}}],"usage":{"prompt_tokens":200,"completion_tokens":12}}"#,
             r#"{"choices":[{"finish_reason":"stop","message":{"content":"Resumed cleanly with prior edit context."}}],"usage":{"prompt_tokens":240,"completion_tokens":10}}"#,
@@ -127,7 +134,7 @@ fn openai_multi_turn_tool_loop_edit_bash_and_session_resume() {
                 "--cwd",
                 workspace.to_str().unwrap(),
                 "--mode",
-                "workspace",
+                "full-auto",
                 "--session",
                 "sess_e2e_1",
                 "--json",
@@ -210,6 +217,11 @@ fn openai_multi_turn_tool_loop_edit_bash_and_session_resume() {
     assert!(
         seen[0].contains("PROJECT_RULE: Always run verification after edits."),
         "AGENTS.md was not loaded into system prompt:\n{}",
+        seen[0]
+    );
+    assert!(
+        !seen[0].contains("TOP_SECRET_NEVER_EXFILTRATE"),
+        "symlinked CLAUDE.md must not be read into system prompt:\n{}",
         seen[0]
     );
     assert!(

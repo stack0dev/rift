@@ -32,7 +32,7 @@ rift run packages/rift-agent -- --resume <session_id> --json --prompt "Now add a
 | `agent_types` | Provider-neutral `Message`, `ToolDef`, `ToolCall`, `Usage`, `ApprovalMode` (`ReadOnly`, `WorkspaceWrite`, `FullAuto`), `AgentConfig`, and JSON result serialization. |
 | `agent_http` | Self-contained HTTP/1.1 + HTTPS/TLS client with `Content-Length` & chunked decoding, timeouts, and bounded retry on HTTP 429/5xx. |
 | `agent_provider` | Native wire adapters for **OpenAI** (`/v1/chat/completions`), **Anthropic** (`/v1/messages` with `tool_use`/`tool_result` & cache token accounting), and **Ollama** (`/api/chat`). |
-| `agent_tools` | Workspace-bounded coding tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `bash`, `web_fetch`, and `mcp_call` for any stdio MCP server such as `rift mcp`). |
+| `agent_tools` | Workspace-bounded coding tools (`read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `web_fetch`) plus `full-auto`-only `bash` and interactive `mcp_call` for any stdio MCP server such as `rift mcp`. |
 | `agent_session` | Auto-discovery of `AGENTS.md` / `CLAUDE.md` / `.rift-agent.md`, token estimation & automatic context compaction, and `.rift-agent/sessions/<id>.jsonl` persistence/resume. |
 | `agent_loop` | Multi-turn tool-calling loop with loop-guard detection, wall-clock deadline, incremental session persistence, and scoped recursive `subagent` delegation. |
 | `main` | CLI & interactive REPL (`/help`, `/compact`, `/clear`, `/session`, `/exit`). |

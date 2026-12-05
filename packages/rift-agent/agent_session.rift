@@ -2,26 +2,46 @@ module agent_session
 
 import agent_types
 
-/// Discovers project instruction files (`AGENTS.md`, `CLAUDE.md`, `.rift-agent.md`) from `cwd`.
+function read_regular_instruction_file(cwd: Text, fname: Text) -> Option<Text>
+effects { fs, process }
+{
+  const path = cwd + "/" + fname
+  if !file_exists(path) {
+    return None
+  }
+  // Refuse symlinks (CWE-59) so a repository cannot point AGENTS.md/CLAUDE.md at secrets outside cwd.
+  match process_run_in(cwd, "sh", ["-c", "test -f \"$1\" && test ! -L \"$1\"", "sh", fname]) {
+    Ok(out) => {
+      if out.status != 0 {
+        return None
+      }
+    }
+    Err(_) => return None
+  }
+  match file_read(path) {
+    Ok(content) => return Some(content)
+    Err(_) => return None
+  }
+}
+
+/// Discovers project instruction files (`AGENTS.md`, `CLAUDE.md`, `.rift-agent.md`) from `cwd`,
+/// rejecting symlinks so untrusted repositories cannot exfiltrate files outside the workspace.
 function discover_project_instructions(cwd: Text) -> Text
-effects { fs }
+effects { fs, process }
 {
   var chunks: List<Text> = []
   for fname in ["AGENTS.md", "CLAUDE.md", ".rift-agent.md"] {
-    const path = cwd + "/" + fname
-    if file_exists(path) {
-      match file_read(path) {
-        Ok(content) => {
-          const cap = 12000
-          const body = if text_length(content) > cap {
-            text_slice(content, 0, cap) + "\n...[truncated]"
-          } else {
-            content
-          }
-          chunks = list_push<Text>(chunks, "# Project instructions (" + fname + ")\n" + body)
+    match read_regular_instruction_file(cwd, fname) {
+      Some(content) => {
+        const cap = 12000
+        const body = if text_length(content) > cap {
+          text_slice(content, 0, cap) + "\n...[truncated]"
+        } else {
+          content
         }
-        Err(_) => {
-        }
+        chunks = list_push<Text>(chunks, "# Project instructions (" + fname + ")\n" + body)
+      }
+      None => {
       }
     }
   }
