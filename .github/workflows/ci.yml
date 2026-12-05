@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -33,9 +37,7 @@ jobs:
       - name: Install Bun for the web tests
         run: npm install --global bun@1.4.5
       - uses: Swatinem/rust-cache@v2
-      - name: Clippy
-        run: cargo clippy --release --all-targets -- -D warnings
-      - name: Fast verification suite (typed JIT)
+      - name: Fast verification suite (fmt, clippy, typed JIT)
         run: sh scripts/verify.sh --fast
       - name: Secondary modes (tir, off, audit-proofs)
         run: |

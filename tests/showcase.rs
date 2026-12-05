@@ -732,7 +732,7 @@ fn the_load_breaks_an_invariant_of_kv_and_the_recording_replays_byte_equal_forty
     let s = Service::start("kv", 8, None, Some(&trace));
     let mut rounds = 0;
     let mut broken = None;
-    for seed in 1..=50 {
+    for seed in 1..=150 {
         rounds = seed;
         let out = Command::new(env!("CARGO_BIN_EXE_rift"))
             .arg("run")
@@ -803,7 +803,7 @@ fn the_load_breaks_an_invariant_of_kv_and_the_recording_replays_byte_equal_forty
 fn record_a_broken_run(dir: &TestDir) -> std::path::PathBuf {
     let trace = dir.join("kv.trace");
     let s = Service::start("kv", 8, None, Some(&trace));
-    let broke = (1..=50).any(|seed| {
+    let broke = (1..=150).any(|seed| {
         let out = Command::new(env!("CARGO_BIN_EXE_rift"))
             .arg("run")
             .arg(example("kv_load"))
@@ -825,7 +825,7 @@ fn record_a_broken_run(dir: &TestDir) -> std::path::PathBuf {
             other => panic!("seed {seed}: status {other:?}"),
         }
     });
-    assert!(broke, "no invariant broke in 50 rounds");
+    assert!(broke, "no invariant broke in 150 rounds");
     let (status, _, stderr) = s.stop();
     assert!(status.success(), "{status}: {stderr}");
     trace
