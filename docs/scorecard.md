@@ -90,11 +90,16 @@ Primary comparison — `group neutral` (24 tasks, 48 runs):
   TypeScript 10 / 11 (90.9%, 19.08/hr; 1.46×, `p = 1.0000`). `group
   rift-hindered` (1 task, `trace-calc-definitions`): both 1 / 1 (29.99 vs.
   20.83/hr; 1.44×).
-- Progression from the earlier 2026-11-28 baseline (`neutral` 20 / 24 = 83.3%
-  at 16.13/hr; all 36: 29 / 36 = 80.6% at 13.51/hr): adding `match`/`?` unwrap
-  hints to `TYP005`, `list_set`/map-key gotchas to `docs/guide-brief.md`, and
-  per-request timeouts/retries raised `change` from 5 / 12 (41.7%) to 10 / 12
-  (83.3%) and nearly doubled overall Rift throughput (13.51 → 26.69/hr).
+- Observed progression from the earlier 2026-11-28 baseline (`neutral` 20 / 24
+  = 83.3% at 16.13/hr; all 36: Rift 29 / 36 = 80.6% at 13.51/hr, TypeScript
+  27 / 36 = 75.0% at 10.97/hr): between the two runs, `match`/`?` unwrap hints
+  were added to `TYP005`, `list_set`/map-key gotchas were added to
+  `docs/guide-brief.md`, and per-request timeouts/retries were added to the
+  harness; in the 2026-12-04 run, Rift `change` pass rate rose from 5 / 12
+  (41.7%) to 10 / 12 (83.3%) and overall throughput rose for both Rift
+  (13.51 → 26.69/hr) and TypeScript (10.97 → 17.86/hr). Because these runs did
+  not isolate individual changes, the figures are reported as an observed
+  progression rather than a controlled attribution.
 - Caveats: `n = 1` run per task lacks statistical power for small pass-rate
   differences (5 runs per task are needed to reach ~25-point resolution on
   `neutral`); Rift had MCP tools attached while TypeScript used plain file and
