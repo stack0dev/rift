@@ -1,0 +1,505 @@
+module scene
+
+import mesh
+import vec3
+
+/// 2D texture coordinate in glTF UV space (`u` left-to-right `[0, 1]`, `v` top-to-bottom `[0, 1]`).
+type Uv = record {
+  u: F64
+  v: F64
+}
+
+/// Named PBR material for a `Scene`, optionally referencing an embedded PNG texture (`texture_index >= 0`).
+type SceneMaterial = record {
+  name: Text
+  mat: vec3.Material
+  double_sided: Bool
+  texture_index: I64
+}
+
+/// A single triangle or line primitive group within a `Scene`.
+type ScenePart = record {
+  name: Text
+  positions: List<vec3.Vec3>
+  normals: List<vec3.Vec3>
+  uvs: List<Uv>
+  indices: List<I64>
+  material_index: I64
+  is_lines: Bool
+  bounds: vec3.BBox
+}
+
+/// Multi-part, multi-material 3D scene with optional embedded PNG textures for `.glb`, `.obj`, and CPU raytracing.
+type Scene = record {
+  parts: List<ScenePart>
+  materials: List<SceneMaterial>
+  textures_png: List<Bytes>
+  bounds: vec3.BBox
+}
+
+function uv(u: F64, v: F64) -> Uv {
+  return Uv { u: u, v: v }
+}
+
+function solid_material(name: Text, mat: vec3.Material, double_sided: Bool) -> SceneMaterial {
+  return SceneMaterial {
+    name: name,
+    mat: mat,
+    double_sided: double_sided,
+    texture_index: -1,
+  }
+}
+
+function textured_material(name: Text, texture_index: I64, roughness: F64, double_sided: Bool) -> SceneMaterial {
+  return SceneMaterial {
+    name: name,
+    mat: vec3.material(1.0, 1.0, 1.0, 0.0, roughness),
+    double_sided: double_sided,
+    texture_index: texture_index,
+  }
+}
+
+function compute_bounds(positions: List<vec3.Vec3>) -> vec3.BBox {
+  const n = list_length<vec3.Vec3>(positions)
+  if n == 0 {
+    return vec3.bbox(vec3.v_zero(), vec3.v_zero())
+  }
+  var mn = positions[0]
+  var mx = positions[0]
+  var i = 1
+  while i < n {
+    mn = vec3.v_min(mn, positions[i])
+    mx = vec3.v_max(mx, positions[i])
+    i = i + 1
+  }
+  return vec3.bbox(mn, mx)
+}
+
+function empty_part(name: Text, material_index: I64, is_lines: Bool) -> ScenePart {
+  return ScenePart {
+    name: name,
+    positions: [],
+    normals: [],
+    uvs: [],
+    indices: [],
+    material_index: material_index,
+    is_lines: is_lines,
+    bounds: vec3.bbox(vec3.v_zero(), vec3.v_zero()),
+  }
+}
+
+function finalize_part(p: ScenePart) -> ScenePart {
+  return ScenePart { ..p, bounds: compute_bounds(p.positions) }
+}
+
+function make_scene(parts: List<ScenePart>, materials: List<SceneMaterial>, textures_png: List<Bytes>) -> Scene {
+  var non_empty: List<ScenePart> = []
+  var has_bounds = false
+  var mn = vec3.v_zero()
+  var mx = vec3.v_zero()
+  for raw in parts {
+    if list_length<vec3.Vec3>(raw.positions) > 0 && list_length<I64>(raw.indices) > 0 {
+      const p = finalize_part(raw)
+      if !has_bounds {
+        mn = p.bounds.min
+        mx = p.bounds.max
+        has_bounds = true
+      } else {
+        mn = vec3.v_min(mn, p.bounds.min)
+        mx = vec3.v_max(mx, p.bounds.max)
+      }
+      non_empty = list_push<ScenePart>(non_empty, p)
+    }
+  }
+  return Scene {
+    parts: non_empty,
+    materials: materials,
+    textures_png: textures_png,
+    bounds: vec3.bbox(mn, mx),
+  }
+}
+
+/// Appends one flat-shaded triangle `(a, b, c)` with normal `n` and optional UVs to `part`.
+function push_tri(
+  part: ScenePart,
+  a: vec3.Vec3,
+  b: vec3.Vec3,
+  c: vec3.Vec3,
+  n: vec3.Vec3,
+  ua: Option<Uv>,
+  ub: Option<Uv>,
+  uc: Option<Uv>
+) -> ScenePart {
+  const base = list_length<vec3.Vec3>(part.positions)
+  var pos = part.positions
+  pos = list_push<vec3.Vec3>(pos, a)
+  pos = list_push<vec3.Vec3>(pos, b)
+  pos = list_push<vec3.Vec3>(pos, c)
+  var nrm = part.normals
+  nrm = list_push<vec3.Vec3>(nrm, n)
+  nrm = list_push<vec3.Vec3>(nrm, n)
+  nrm = list_push<vec3.Vec3>(nrm, n)
+  var uvs = part.uvs
+  match ua {
+    Some(ta) => match ub {
+      Some(tb) => match uc {
+        Some(tc) => {
+          uvs = list_push<Uv>(uvs, ta)
+          uvs = list_push<Uv>(uvs, tb)
+          uvs = list_push<Uv>(uvs, tc)
+        }
+        None => {
+        }
+      }
+      None => {
+      }
+    }
+    None => {
+    }
+  }
+  var idx = part.indices
+  idx = list_push<I64>(idx, base)
+  idx = list_push<I64>(idx, base + 1)
+  idx = list_push<I64>(idx, base + 2)
+  return ScenePart { ..part, positions: pos, normals: nrm, uvs: uvs, indices: idx }
+}
+
+/// Appends a quad `(a, b, c, d)` split into two CCW triangles `(a, b, c)` and `(a, c, d)`.
+function push_quad(
+  part: ScenePart,
+  a: vec3.Vec3,
+  b: vec3.Vec3,
+  c: vec3.Vec3,
+  d: vec3.Vec3,
+  n: vec3.Vec3
+) -> ScenePart {
+  const p1 = push_tri(part, a, b, c, n, None, None, None)
+  return push_tri(p1, a, c, d, n, None, None, None)
+}
+
+/// Appends a crisp 4-sided 3D prism tube along segment `p0 -> p1` with half-width `radius`,
+/// guaranteeing visible edge thickness in every glTF viewer and CPU render.
+function push_edge_tube(part: ScenePart, p0: vec3.Vec3, p1: vec3.Vec3, radius: F64) -> ScenePart {
+  const d = vec3.v_sub(p1, p0)
+  const len = vec3.v_len(d)
+  if len < 0.0001 || radius <= 0.0 {
+    return part
+  }
+  const dir = vec3.v_scale(d, 1.0 / len)
+  const up_ref = if f64_abs(dir.y) > 0.9 { vec3.v3(1.0, 0.0, 0.0) } else { vec3.v3(0.0, 1.0, 0.0) }
+  const side = vec3.v_norm(vec3.v_cross(dir, up_ref))
+  const ortho = vec3.v_norm(vec3.v_cross(side, dir))
+  const sr = vec3.v_scale(side, radius)
+  const or_v = vec3.v_scale(ortho, radius)
+
+  // 4 cross-section corners around p0 and p1.
+  const a0 = vec3.v_add(p0, vec3.v_add(sr, or_v))
+  const b0 = vec3.v_add(p0, vec3.v_sub(or_v, sr))
+  const c0 = vec3.v_sub(p0, vec3.v_add(sr, or_v))
+  const d0 = vec3.v_add(p0, vec3.v_sub(sr, or_v))
+
+  const a1 = vec3.v_add(p1, vec3.v_add(sr, or_v))
+  const b1 = vec3.v_add(p1, vec3.v_sub(or_v, sr))
+  const c1 = vec3.v_sub(p1, vec3.v_add(sr, or_v))
+  const d1 = vec3.v_add(p1, vec3.v_sub(sr, or_v))
+
+  var out = push_quad(part, a0, a1, b1, b0, ortho)
+  out = push_quad(out, b0, b1, c1, c0, vec3.v_neg(side))
+  out = push_quad(out, c0, c1, d1, d0, vec3.v_neg(ortho))
+  out = push_quad(out, d0, d1, a1, a0, side)
+  // End caps
+  out = push_quad(out, a0, b0, c0, d0, vec3.v_neg(dir))
+  out = push_quad(out, d1, c1, b1, a1, dir)
+  return out
+}
+
+function pad4_zero(buf: Bytes) -> Bytes {
+  var b = buf
+  while (bytes_length(b) % 4) != 0 {
+    b = bytes_push(b, u8_wrap(0))
+  }
+  return b
+}
+
+function json_escape_str(s: Text) -> Text {
+  return json_text(Json.Text(s))
+}
+
+/// Exports a multi-material, optionally PNG-textured `Scene` to a standard glTF 2.0 binary `.glb`.
+function to_glb(s: Scene) -> Bytes {
+  const n_parts = list_length<ScenePart>(s.parts)
+  if n_parts == 0 {
+    var empty_json = bytes_of_text("{\"asset\":{\"version\":\"2.0\",\"generator\":\"rift-3d\"},\"scene\":0,\"scenes\":[{}]}")
+    while (bytes_length(empty_json) % 4) != 0 {
+      empty_json = bytes_push(empty_json, u8_wrap(32))
+    }
+    const empty_total = 12 + 8 + bytes_length(empty_json)
+    var empty_glb = bytes_empty()
+    empty_glb = bytes_push_u32_le(empty_glb, u32_wrap(1179937895))
+    empty_glb = bytes_push_u32_le(empty_glb, u32_wrap(2))
+    empty_glb = bytes_push_u32_le(empty_glb, u32_wrap(empty_total))
+    empty_glb = bytes_push_u32_le(empty_glb, u32_wrap(bytes_length(empty_json)))
+    empty_glb = bytes_push_u32_le(empty_glb, u32_wrap(1313821514))
+    empty_glb = bytes_concat(empty_glb, empty_json)
+    return empty_glb
+  }
+
+  var bin = bytes_empty()
+  var buffer_views: List<Text> = []
+  var accessors: List<Text> = []
+  var meshes_json: List<Text> = []
+  var nodes_json: List<Text> = []
+  var node_indices: List<Text> = []
+
+  var pi = 0
+  while pi < n_parts {
+    const part = s.parts[pi]
+    const nv = list_length<vec3.Vec3>(part.positions)
+    const ni = list_length<I64>(part.indices)
+    const has_norm = !part.is_lines && list_length<vec3.Vec3>(part.normals) == nv
+    const has_uv = !part.is_lines && list_length<Uv>(part.uvs) == nv
+
+    // Positions bufferView + accessor
+    bin = pad4_zero(bin)
+    const pos_off = bytes_length(bin)
+    var i = 0
+    while i < nv {
+      const p = part.positions[i]
+      bin = mesh.push_f32_le(bin, p.x)
+      bin = mesh.push_f32_le(bin, p.y)
+      bin = mesh.push_f32_le(bin, p.z)
+      i = i + 1
+    }
+    const pos_len = nv * 12
+    const pos_bv = list_length<Text>(buffer_views)
+    buffer_views = list_push<Text>(
+      buffer_views,
+      "{\"buffer\":0,\"byteOffset\":" + text_of_int(pos_off) + ",\"byteLength\":" + text_of_int(pos_len) + ",\"target\":34962}"
+    )
+    const mn = part.bounds.min
+    const mx = part.bounds.max
+    const pos_acc = list_length<Text>(accessors)
+    accessors = list_push<Text>(
+      accessors,
+      "{\"bufferView\":" + text_of_int(pos_bv) +
+        ",\"componentType\":5126,\"count\":" + text_of_int(nv) +
+        ",\"type\":\"VEC3\",\"min\":[" +
+        text_of_f64(mn.x) + "," + text_of_f64(mn.y) + "," + text_of_f64(mn.z) +
+        "],\"max\":[" +
+        text_of_f64(mx.x) + "," + text_of_f64(mx.y) + "," + text_of_f64(mx.z) + "]}"
+    )
+
+    var attrs: List<Text> = ["\"POSITION\":" + text_of_int(pos_acc)]
+
+    if has_norm {
+      bin = pad4_zero(bin)
+      const nrm_off = bytes_length(bin)
+      var j = 0
+      while j < nv {
+        const nm = part.normals[j]
+        bin = mesh.push_f32_le(bin, nm.x)
+        bin = mesh.push_f32_le(bin, nm.y)
+        bin = mesh.push_f32_le(bin, nm.z)
+        j = j + 1
+      }
+      const nrm_len = nv * 12
+      const nrm_bv = list_length<Text>(buffer_views)
+      buffer_views = list_push<Text>(
+        buffer_views,
+        "{\"buffer\":0,\"byteOffset\":" + text_of_int(nrm_off) + ",\"byteLength\":" + text_of_int(nrm_len) + ",\"target\":34962}"
+      )
+      const nrm_acc = list_length<Text>(accessors)
+      accessors = list_push<Text>(
+        accessors,
+        "{\"bufferView\":" + text_of_int(nrm_bv) + ",\"componentType\":5126,\"count\":" + text_of_int(nv) + ",\"type\":\"VEC3\"}"
+      )
+      attrs = list_push<Text>(attrs, "\"NORMAL\":" + text_of_int(nrm_acc))
+    }
+
+    if has_uv {
+      bin = pad4_zero(bin)
+      const uv_off = bytes_length(bin)
+      var u_i = 0
+      while u_i < nv {
+        const tc = part.uvs[u_i]
+        bin = mesh.push_f32_le(bin, tc.u)
+        bin = mesh.push_f32_le(bin, tc.v)
+        u_i = u_i + 1
+      }
+      const uv_len = nv * 8
+      const uv_bv = list_length<Text>(buffer_views)
+      buffer_views = list_push<Text>(
+        buffer_views,
+        "{\"buffer\":0,\"byteOffset\":" + text_of_int(uv_off) + ",\"byteLength\":" + text_of_int(uv_len) + ",\"target\":34962}"
+      )
+      const uv_acc = list_length<Text>(accessors)
+      accessors = list_push<Text>(
+        accessors,
+        "{\"bufferView\":" + text_of_int(uv_bv) + ",\"componentType\":5126,\"count\":" + text_of_int(nv) + ",\"type\":\"VEC2\"}"
+      )
+      attrs = list_push<Text>(attrs, "\"TEXCOORD_0\":" + text_of_int(uv_acc))
+    }
+
+    // Indices bufferView + accessor
+    bin = pad4_zero(bin)
+    const idx_off = bytes_length(bin)
+    var k = 0
+    while k < ni {
+      bin = bytes_push_u32_le(bin, u32_wrap(part.indices[k]))
+      k = k + 1
+    }
+    const idx_len = ni * 4
+    const idx_bv = list_length<Text>(buffer_views)
+    buffer_views = list_push<Text>(
+      buffer_views,
+      "{\"buffer\":0,\"byteOffset\":" + text_of_int(idx_off) + ",\"byteLength\":" + text_of_int(idx_len) + ",\"target\":34963}"
+    )
+    const idx_acc = list_length<Text>(accessors)
+    accessors = list_push<Text>(
+      accessors,
+      "{\"bufferView\":" + text_of_int(idx_bv) + ",\"componentType\":5125,\"count\":" + text_of_int(ni) + ",\"type\":\"SCALAR\"}"
+    )
+
+    const mode_code = if part.is_lines { 1 } else { 4 }
+    const mat_ref = if part.material_index >= 0 && part.material_index < list_length<SceneMaterial>(s.materials) {
+      ",\"material\":" + text_of_int(part.material_index)
+    } else {
+      ""
+    }
+    const prim = "{\"attributes\":{" + text_join(attrs, ",") + "},\"indices\":" + text_of_int(idx_acc) + ",\"mode\":" + text_of_int(mode_code) + mat_ref + "}"
+    meshes_json = list_push<Text>(meshes_json, "{\"name\":" + json_escape_str(part.name) + ",\"primitives\":[" + prim + "]}")
+    nodes_json = list_push<Text>(nodes_json, "{\"name\":" + json_escape_str(part.name) + ",\"mesh\":" + text_of_int(pi) + "}")
+    node_indices = list_push<Text>(node_indices, text_of_int(pi))
+    pi = pi + 1
+  }
+
+  // Embed any PNG textures as glTF images + textures + sampler.
+  var images_json: List<Text> = []
+  var textures_json: List<Text> = []
+  var ti = 0
+  while ti < list_length<Bytes>(s.textures_png) {
+    const png_bytes = s.textures_png[ti]
+    bin = pad4_zero(bin)
+    const img_off = bytes_length(bin)
+    const img_len = bytes_length(png_bytes)
+    bin = bytes_concat(bin, png_bytes)
+    const img_bv = list_length<Text>(buffer_views)
+    buffer_views = list_push<Text>(
+      buffer_views,
+      "{\"buffer\":0,\"byteOffset\":" + text_of_int(img_off) + ",\"byteLength\":" + text_of_int(img_len) + "}"
+    )
+    images_json = list_push<Text>(images_json, "{\"bufferView\":" + text_of_int(img_bv) + ",\"mimeType\":\"image/png\"}")
+    textures_json = list_push<Text>(textures_json, "{\"sampler\":0,\"source\":" + text_of_int(ti) + "}")
+    ti = ti + 1
+  }
+
+  // Pad final BIN length to 4-byte boundary.
+  bin = pad4_zero(bin)
+  const bin_len = bytes_length(bin)
+
+  // Materials JSON
+  var mats_json: List<Text> = []
+  for sm in s.materials {
+    const m = sm.mat
+    const tex_field = if sm.texture_index >= 0 && sm.texture_index < list_length<Bytes>(s.textures_png) {
+      "\"baseColorTexture\":{\"index\":" + text_of_int(sm.texture_index) + "},"
+    } else {
+      ""
+    }
+    const ds_field = if sm.double_sided { ",\"doubleSided\":true" } else { "" }
+    mats_json = list_push<Text>(
+      mats_json,
+      "{\"name\":" + json_escape_str(sm.name) +
+        ",\"pbrMetallicRoughness\":{" + tex_field +
+        "\"baseColorFactor\":[" +
+        text_of_f64_fixed(m.color.r, 4) + "," +
+        text_of_f64_fixed(m.color.g, 4) + "," +
+        text_of_f64_fixed(m.color.b, 4) + ",1.0]," +
+        "\"metallicFactor\":" + text_of_f64_fixed(m.metallic, 4) + "," +
+        "\"roughnessFactor\":" + text_of_f64_fixed(m.roughness, 4) + "}" +
+        ds_field + "}"
+    )
+  }
+
+  var top_fields: List<Text> = [
+    "\"asset\":{\"version\":\"2.0\",\"generator\":\"rift-3d\"}",
+    "\"scene\":0",
+    "\"scenes\":[{\"nodes\":[" + text_join(node_indices, ",") + "]}]",
+    "\"nodes\":[" + text_join(nodes_json, ",") + "]",
+    "\"meshes\":[" + text_join(meshes_json, ",") + "]",
+    "\"buffers\":[{\"byteLength\":" + text_of_int(bin_len) + "}]",
+    "\"bufferViews\":[" + text_join(buffer_views, ",") + "]",
+    "\"accessors\":[" + text_join(accessors, ",") + "]",
+  ]
+  if list_length<Text>(mats_json) > 0 {
+    top_fields = list_push<Text>(top_fields, "\"materials\":[" + text_join(mats_json, ",") + "]")
+  }
+  if list_length<Text>(images_json) > 0 {
+    top_fields = list_push<Text>(top_fields, "\"samplers\":[{\"magFilter\":9729,\"minFilter\":9987,\"wrapS\":33071,\"wrapT\":33071}]")
+    top_fields = list_push<Text>(top_fields, "\"images\":[" + text_join(images_json, ",") + "]")
+    top_fields = list_push<Text>(top_fields, "\"textures\":[" + text_join(textures_json, ",") + "]")
+  }
+
+  var json_bytes = bytes_of_text("{" + text_join(top_fields, ",") + "}")
+  while (bytes_length(json_bytes) % 4) != 0 {
+    json_bytes = bytes_push(json_bytes, u8_wrap(32))
+  }
+
+  const total_len = 12 + 8 + bytes_length(json_bytes) + 8 + bin_len
+  var glb = bytes_empty()
+  glb = bytes_push_u32_le(glb, u32_wrap(1179937895))
+  glb = bytes_push_u32_le(glb, u32_wrap(2))
+  glb = bytes_push_u32_le(glb, u32_wrap(total_len))
+  glb = bytes_push_u32_le(glb, u32_wrap(bytes_length(json_bytes)))
+  glb = bytes_push_u32_le(glb, u32_wrap(1313821514))
+  glb = bytes_concat(glb, json_bytes)
+  glb = bytes_push_u32_le(glb, u32_wrap(bin_len))
+  glb = bytes_push_u32_le(glb, u32_wrap(5130562))
+  glb = bytes_concat(glb, bin)
+  return glb
+}
+
+/// Exports all triangle parts in `s` as a named-object Wavefront `.obj` string.
+function to_obj(s: Scene) -> Text {
+  var lines: List<Text> = ["# Exported by rift-3d scene"]
+  var v_offset = 1
+  for part in s.parts {
+    if part.is_lines {
+      continue
+    }
+    lines = list_push<Text>(lines, "o " + part.name)
+    for p in part.positions {
+      lines = list_push<Text>(
+        lines,
+        "v " + text_of_f64_fixed(p.x, 5) + " " + text_of_f64_fixed(p.y, 5) + " " + text_of_f64_fixed(p.z, 5)
+      )
+    }
+    for n in part.normals {
+      lines = list_push<Text>(
+        lines,
+        "vn " + text_of_f64_fixed(n.x, 5) + " " + text_of_f64_fixed(n.y, 5) + " " + text_of_f64_fixed(n.z, 5)
+      )
+    }
+    var i = 0
+    const ni = list_length<I64>(part.indices)
+    while i + 2 < ni {
+      const a = text_of_int(part.indices[i] + v_offset)
+      const b = text_of_int(part.indices[i + 1] + v_offset)
+      const c = text_of_int(part.indices[i + 2] + v_offset)
+      lines = list_push<Text>(lines, "f " + a + "//" + a + " " + b + "//" + b + " " + c + "//" + c)
+      i = i + 3
+    }
+    v_offset = v_offset + list_length<vec3.Vec3>(part.positions)
+  }
+  return text_join(lines, "\n") + "\n"
+}
+
+function verify_scene_glb_header() -> Bool
+example verify_scene_glb_header()
+{
+  var p = empty_part("quad", 0, false)
+  p = push_quad(p, vec3.v3(0.0, 0.0, 0.0), vec3.v3(1.0, 0.0, 0.0), vec3.v3(1.0, 0.0, -1.0), vec3.v3(0.0, 0.0, -1.0), vec3.v3(0.0, 1.0, 0.0))
+  const s = make_scene([p], [solid_material("roof", vec3.mat_aluminum(), true)], [])
+  const glb = to_glb(s)
+  return bytes_length(glb) > 100 && bytes_slice(glb, 0, 4) == b"glTF"
+}

@@ -1,0 +1,385 @@
+module mesh_render
+
+import png
+import render
+import scene
+import vec3
+
+/// Closest ray-scene intersection against triangle meshes and optional ground plane.
+type TriHit = record {
+  hit_kind: I64
+  t: F64
+  pos: vec3.Vec3
+  normal: vec3.Vec3
+  mat: vec3.Material
+}
+
+function tonemap_u8(x: F64) -> U8 {
+  const mapped = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
+  const gamma = f64_pow(vec3.clamp01(mapped), 1.0 / 2.2)
+  const iv = int_of_f64(f64_round(gamma * 255.0))
+  const clamped = if iv < 0 { 0 } else if iv > 255 { 255 } else { iv }
+  return u8_wrap(clamped)
+}
+
+/// Fast slab test against an axis-aligned bounding box for interval `(0.001, t_max)`.
+function ray_hits_bbox(ro: vec3.Vec3, rd: vec3.Vec3, b: vec3.BBox, t_max: F64) -> Bool {
+  var tmin = 0.001
+  var tmax = t_max
+
+  if f64_abs(rd.x) < 0.000000001 {
+    if ro.x < b.min.x || ro.x > b.max.x {
+      return false
+    }
+  } else {
+    const inv_x = 1.0 / rd.x
+    const tx1 = (b.min.x - ro.x) * inv_x
+    const tx2 = (b.max.x - ro.x) * inv_x
+    tmin = f64_max(tmin, f64_min(tx1, tx2))
+    tmax = f64_min(tmax, f64_max(tx1, tx2))
+    if tmax < tmin {
+      return false
+    }
+  }
+
+  if f64_abs(rd.y) < 0.000000001 {
+    if ro.y < b.min.y || ro.y > b.max.y {
+      return false
+    }
+  } else {
+    const inv_y = 1.0 / rd.y
+    const ty1 = (b.min.y - ro.y) * inv_y
+    const ty2 = (b.max.y - ro.y) * inv_y
+    tmin = f64_max(tmin, f64_min(ty1, ty2))
+    tmax = f64_min(tmax, f64_max(ty1, ty2))
+    if tmax < tmin {
+      return false
+    }
+  }
+
+  if f64_abs(rd.z) < 0.000000001 {
+    if ro.z < b.min.z || ro.z > b.max.z {
+      return false
+    }
+  } else {
+    const inv_z = 1.0 / rd.z
+    const tz1 = (b.min.z - ro.z) * inv_z
+    const tz2 = (b.max.z - ro.z) * inv_z
+    tmin = f64_max(tmin, f64_min(tz1, tz2))
+    tmax = f64_min(tmax, f64_max(tz1, tz2))
+    if tmax < tmin {
+      return false
+    }
+  }
+  return true
+}
+
+/// Möller–Trumbore ray-triangle intersection returning `t` (`< 0.0` on miss).
+function intersect_tri(
+  ro: vec3.Vec3,
+  rd: vec3.Vec3,
+  v0: vec3.Vec3,
+  v1: vec3.Vec3,
+  v2: vec3.Vec3,
+  t_max: F64
+) -> F64 {
+  const e1 = vec3.v_sub(v1, v0)
+  const e2 = vec3.v_sub(v2, v0)
+  const h = vec3.v_cross(rd, e2)
+  const a = vec3.v_dot(e1, h)
+  if f64_abs(a) < 0.000000001 {
+    return -1.0
+  }
+  const f = 1.0 / a
+  const s = vec3.v_sub(ro, v0)
+  const u = f * vec3.v_dot(s, h)
+  if u < -0.000001 || u > 1.000001 {
+    return -1.0
+  }
+  const q = vec3.v_cross(s, e1)
+  const v = f * vec3.v_dot(rd, q)
+  if v < -0.000001 || u + v > 1.000001 {
+    return -1.0
+  }
+  const t = f * vec3.v_dot(e2, q)
+  if t > 0.001 && t < t_max {
+    return t
+  }
+  return -1.0
+}
+
+function scene_material_at(s: scene.Scene, mat_idx: I64) -> vec3.Material {
+  if mat_idx >= 0 && mat_idx < list_length<scene.SceneMaterial>(s.materials) {
+    const sm = s.materials[mat_idx]
+    if sm.texture_index >= 0 {
+      return vec3.material(0.42, 0.45, 0.50, sm.mat.metallic, sm.mat.roughness)
+    }
+    return sm.mat
+  }
+  return vec3.mat_aluminum()
+}
+
+/// Returns `true` if shadow ray `(ro, rd)` hits any scene triangle before `max_t`.
+function is_occluded(s: scene.Scene, ro: vec3.Vec3, rd: vec3.Vec3, max_t: F64) -> Bool {
+  if !ray_hits_bbox(ro, rd, s.bounds, max_t) {
+    return false
+  }
+  for part in s.parts {
+    if part.is_lines {
+      continue
+    }
+    if !ray_hits_bbox(ro, rd, part.bounds, max_t) {
+      continue
+    }
+    const ni = list_length<I64>(part.indices)
+    var i = 0
+    while i + 2 < ni {
+      const a = part.positions[part.indices[i]]
+      const b = part.positions[part.indices[i + 1]]
+      const c = part.positions[part.indices[i + 2]]
+      const t = intersect_tri(ro, rd, a, b, c, max_t)
+      if t > 0.0 {
+        return true
+      }
+      i = i + 3
+    }
+  }
+  return false
+}
+
+/// Traces primary ray `(ro, rd)` against all triangle parts of `s` and an optional architectural floor at `floor_y`.
+function trace_scene(s: scene.Scene, ro: vec3.Vec3, rd: vec3.Vec3, floor_y: F64, max_t: F64) -> TriHit {
+  var best_t = max_t
+  var hit_kind = 0
+  var hit_n = vec3.v3(0.0, 1.0, 0.0)
+  var hit_mat = vec3.mat_aluminum()
+
+  if ray_hits_bbox(ro, rd, s.bounds, best_t) {
+    for part in s.parts {
+      if part.is_lines {
+        continue
+      }
+      if !ray_hits_bbox(ro, rd, part.bounds, best_t) {
+        continue
+      }
+      const ni = list_length<I64>(part.indices)
+      const has_nrm = list_length<vec3.Vec3>(part.normals) == list_length<vec3.Vec3>(part.positions)
+      var i = 0
+      while i + 2 < ni {
+        const ia = part.indices[i]
+        const ib = part.indices[i + 1]
+        const ic = part.indices[i + 2]
+        const a = part.positions[ia]
+        const b = part.positions[ib]
+        const c = part.positions[ic]
+        const t = intersect_tri(ro, rd, a, b, c, best_t)
+        if t > 0.0 && t < best_t {
+          best_t = t
+          hit_kind = 1
+          const raw_n = if has_nrm {
+            part.normals[ia]
+          } else {
+            vec3.v_norm(vec3.v_cross(vec3.v_sub(b, a), vec3.v_sub(c, a)))
+          }
+          hit_n = if vec3.v_dot(raw_n, rd) > 0.0 { vec3.v_neg(raw_n) } else { raw_n }
+          hit_mat = scene_material_at(s, part.material_index)
+        }
+        i = i + 3
+      }
+    }
+  }
+
+  // Intersect infinite studio ground plane at floor_y
+  if rd.y < -0.0001 {
+    const tf = (floor_y - ro.y) / rd.y
+    if tf > 0.001 && tf < best_t {
+      best_t = tf
+      hit_kind = 2
+      hit_n = vec3.v3(0.0, 1.0, 0.0)
+      hit_mat = vec3.material(0.84, 0.85, 0.87, 0.0, 0.92)
+    }
+  }
+
+  const pos = vec3.v_add(ro, vec3.v_scale(rd, best_t))
+  return TriHit {
+    hit_kind: hit_kind,
+    t: best_t,
+    pos: pos,
+    normal: hit_n,
+    mat: hit_mat,
+  }
+}
+
+function sky_color(rd: vec3.Vec3) -> vec3.Color {
+  const t = vec3.clamp01(rd.y * 0.6 + 0.4)
+  return vec3.c_lerp(vec3.color(0.86, 0.89, 0.93), vec3.color(0.56, 0.72, 0.90), t)
+}
+
+function shade_tri_hit(s: scene.Scene, hit: TriHit, rd: vec3.Vec3, radius: F64) -> vec3.Color {
+  if hit.hit_kind == 0 {
+    return sky_color(rd)
+  }
+  const n = hit.normal
+  const p = hit.pos
+  const v = vec3.v_neg(rd)
+  const sun_dir = vec3.v_norm(vec3.v3(0.58, 0.72, 0.38))
+  const fill_dir = vec3.v_norm(vec3.v3(-0.62, 0.38, -0.52))
+  const shadow_origin = vec3.v_add(p, vec3.v_scale(n, 0.004))
+  const in_shadow = is_occluded(s, shadow_origin, sun_dir, radius * 6.0)
+  const sun_vis = if in_shadow { 0.25 } else { 1.0 }
+
+  if hit.hit_kind == 2 {
+    // Architectural ground plane with subtle 1-meter metric grid lines
+    const gx = f64_abs(p.x - f64_round(p.x))
+    const gz = f64_abs(p.z - f64_round(p.z))
+    const on_grid = gx < 0.025 || gz < 0.025
+    const dist_fade = vec3.clamp01(1.0 - f64_sqrt(p.x * p.x + p.z * p.z) / (radius * 4.5 + 1.0))
+    const base_c = if on_grid {
+      vec3.c_lerp(vec3.color(0.84, 0.86, 0.88), vec3.color(0.72, 0.75, 0.79), dist_fade)
+    } else {
+      vec3.color(0.86, 0.87, 0.89)
+    }
+    const lit = 0.45 + 0.55 * sun_vis
+    return vec3.color(base_c.r * lit, base_c.g * lit, base_c.b * lit)
+  }
+
+  const base = hit.mat.color
+  const rough = vec3.clamp01(hit.mat.roughness)
+  const ndl_sun = f64_max(0.0, vec3.v_dot(n, sun_dir))
+  const ndl_fill = f64_max(0.0, vec3.v_dot(n, fill_dir))
+  const hemi = 0.5 + 0.5 * n.y
+
+  // Subtle Blinn-Phong specular highlight
+  const h_vec = vec3.v_norm(vec3.v_add(sun_dir, v))
+  const spec_pow = vec3.lerp(48.0, 6.0, rough)
+  const spec = f64_pow(f64_max(0.0, vec3.v_dot(n, h_vec)), spec_pow) * (1.0 - rough) * 0.25 * sun_vis
+
+  const r = base.r * (0.28 * hemi + 0.78 * ndl_sun * sun_vis + 0.24 * ndl_fill) + spec
+  const g = base.g * (0.30 * hemi + 0.76 * ndl_sun * sun_vis + 0.25 * ndl_fill) + spec
+  const b = base.b * (0.34 * hemi + 0.72 * ndl_sun * sun_vis + 0.28 * ndl_fill) + spec
+  return vec3.color(r, g, b)
+}
+
+function render_scene_band(
+  s: scene.Scene,
+  width: I64,
+  height: I64,
+  y_start: I64,
+  y_end: I64,
+  cam: render.Camera,
+  floor_y: F64,
+  radius: F64
+) -> Bytes {
+  const fwd = vec3.v_norm(vec3.v_sub(cam.target, cam.pos))
+  const right = vec3.v_norm(vec3.v_cross(fwd, cam.up))
+  const up = vec3.v_cross(right, fwd)
+  const aspect = f64_of_int(width) / f64_of_int(height)
+  const half_h = f64_sin(vec3.deg_to_rad(cam.fov_deg * 0.5)) / f64_cos(vec3.deg_to_rad(cam.fov_deg * 0.5))
+  const half_w = half_h * aspect
+  const max_t = radius * 18.0 + 20.0
+
+  var buf = bytes_empty()
+  var y = y_start
+  while y < y_end {
+    const ny = 1.0 - 2.0 * (f64_of_int(y) + 0.5) / f64_of_int(height)
+    var x = 0
+    while x < width {
+      const nx = 2.0 * (f64_of_int(x) + 0.5) / f64_of_int(width) - 1.0
+      const rd = vec3.v_norm(
+        vec3.v_add(
+          fwd,
+          vec3.v_add(vec3.v_scale(right, nx * half_w), vec3.v_scale(up, ny * half_h))
+        )
+      )
+      const hit = trace_scene(s, cam.pos, rd, floor_y, max_t)
+      const c = shade_tri_hit(s, hit, rd, radius)
+      buf = bytes_push(buf, tonemap_u8(c.r))
+      buf = bytes_push(buf, tonemap_u8(c.g))
+      buf = bytes_push(buf, tonemap_u8(c.b))
+      x = x + 1
+    }
+    y = y + 1
+  }
+  return buf
+}
+
+/// Renders `s` from `cam` into a raw RGB byte buffer (`width * height * 3`) across up to 8 worker tasks.
+function render_scene_rgb(s: scene.Scene, width: I64, height: I64, cam: render.Camera) -> Bytes {
+  const w = if width < 1 { 1 } else { width }
+  const h = if height < 1 { 1 } else { height }
+  const floor_y = s.bounds.min.y - 0.02
+  const radius = f64_max(1.0, vec3.bbox_radius(s.bounds))
+  const bands = if h < 8 { h } else { 8 }
+  const rows_per = (h + bands - 1) / bands
+  var tasks: List<Task<Bytes>> = []
+  var b = 0
+  while b < bands {
+    const ys = b * rows_per
+    const ye_raw = ys + rows_per
+    const ye = if ye_raw > h { h } else { ye_raw }
+    if ys < ye {
+      tasks = list_push<Task<Bytes>>(tasks, spawn render_scene_band(s, w, h, ys, ye, cam, floor_y, radius))
+    }
+    b = b + 1
+  }
+  var rgb = bytes_empty()
+  for t in tasks {
+    rgb = bytes_concat(rgb, wait<Bytes>(t))
+  }
+  return rgb
+}
+
+/// Renders an auto-framed isometric hero PNG of `s` (`width x height`).
+function render_scene_hero_png(s: scene.Scene, width: I64, height: I64) -> Bytes {
+  const w = if width < 1 { 1 } else { width }
+  const h = if height < 1 { 1 } else { height }
+  const center = vec3.bbox_center(s.bounds)
+  const r = f64_max(1.0, vec3.bbox_radius(s.bounds))
+  const cam = render.make_camera(
+    vec3.v_add(center, vec3.v3(r * 1.95, r * 1.45, r * 2.15)),
+    center,
+    34.0
+  )
+  const rgb = render_scene_rgb(s, w, h, cam)
+  return png.encode_rgb(w, h, rgb)
+}
+
+/// Renders a 2x2 architectural contact sheet PNG (SW Iso, NE Iso, Front Elevation, Top Plan).
+function render_scene_sheet_png(s: scene.Scene, tile_w: I64, tile_h: I64) -> Bytes {
+  const tw = if tile_w < 1 { 1 } else { tile_w }
+  const th = if tile_h < 1 { 1 } else { tile_h }
+  const center = vec3.bbox_center(s.bounds)
+  const r = f64_max(1.0, vec3.bbox_radius(s.bounds))
+  const cam_sw = render.make_camera(vec3.v_add(center, vec3.v3(r * 2.0, r * 1.45, r * 2.15)), center, 34.0)
+  const cam_ne = render.make_camera(vec3.v_add(center, vec3.v3(-r * 2.0, r * 1.45, -r * 2.15)), center, 34.0)
+  const cam_front = render.make_camera(vec3.v_add(center, vec3.v3(0.0, r * 0.45, r * 2.8)), center, 34.0)
+  const cam_top = render.Camera {
+    pos: vec3.v_add(center, vec3.v3(0.0, r * 3.1, 0.01)),
+    target: center,
+    up: vec3.v3(0.0, 0.0, -1.0),
+    fov_deg: 34.0,
+  }
+  const tl = render_scene_rgb(s, tw, th, cam_sw)
+  const tr = render_scene_rgb(s, tw, th, cam_ne)
+  const bl = render_scene_rgb(s, tw, th, cam_front)
+  const br = render_scene_rgb(s, tw, th, cam_top)
+  const stitched = render.stitch_2x2(tw, th, tl, tr, bl, br)
+  return png.encode_rgb(tw * 2, th * 2, stitched)
+}
+
+function verify_mesh_render_png() -> Bool
+example verify_mesh_render_png()
+{
+  var p = scene.empty_part("roof", 0, false)
+  p = scene.push_quad(
+    p,
+    vec3.v3(-1.0, 1.0, 1.0),
+    vec3.v3(1.0, 1.0, 1.0),
+    vec3.v3(1.0, 2.0, -1.0),
+    vec3.v3(-1.0, 2.0, -1.0),
+    vec3.v_norm(vec3.v3(0.0, 2.0, 1.0))
+  )
+  const s = scene.make_scene([p], [scene.solid_material("slate", vec3.mat_cobalt(), true)], [])
+  const out = render_scene_hero_png(s, 8, 6)
+  return bytes_length(out) > 64 && bytes_slice(out, 0, 4) == b"\x89PNG"
+}
