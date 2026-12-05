@@ -7,7 +7,8 @@
 //     -o api/rift_app.wasm
 //
 // Routing:
-// - Next.js App Router: mount at `app/[[...rift]]/route.ts` (optional catch-all handles `/` and `/api/*`).
+// - Next.js App Router: copy `adapter.mjs` beside `rift_app.wasm` / `rift_app.mjs` in `app/[[...rift]]/` and save this file as
+//   `app/[[...rift]]/route.js` (optional catch-all handles `/` and `/api/*`; if using `route.ts`, enable `"allowJs": true` in `tsconfig.json`).
 // - Standalone Vercel Functions: export from `api/index.mjs` and add a `vercel.json` rewrite so `/` and `/api/*`
 //   forward to `/api/index` while preserving the original request pathname:
 //     { "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }] }
