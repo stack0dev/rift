@@ -429,10 +429,14 @@ fn rift_3d_exact_polygon_roof_builder_exports_glb_obj_png_and_textured_ortho() {
     assert_eq!(read_u32_le(&glb, bin_hdr + 4), 0x004E_4942);
     assert_eq!(bin_hdr + 8 + bin_len, glb.len());
 
-    // Validate named OBJ groups.
+    // Validate named OBJ groups and companion MTL library.
     let obj = std::fs::read_to_string(&obj_path).unwrap();
-    assert!(obj.contains("o house_walls"));
-    assert!(obj.contains("o edges_ridge"));
+    assert!(obj.contains("mtllib demo_house.mtl"), "{obj}");
+    assert!(obj.contains("o house_walls"), "{obj}");
+    assert!(obj.contains("usemtl house_walls"), "{obj}");
+    assert!(obj.contains("o edges_ridge"), "{obj}");
+    let mtl = std::fs::read_to_string(out_dir.join("demo_house.mtl")).unwrap();
+    assert!(mtl.contains("newmtl house_walls"), "{mtl}");
 
     // Validate hero PNG (48x36) and 2x2 contact sheet PNG (96x72).
     let hero = std::fs::read(&png_path).unwrap();
@@ -447,6 +451,7 @@ fn rift_3d_exact_polygon_roof_builder_exports_glb_obj_png_and_textured_ortho() {
     // 2. Run `roof.main --in roof.json --ortho <png>` and verify embedded PNG texture + TEXCOORD_0 in GLB.
     let json_in = out_dir.join("rafter_roof.json");
     let textured_glb = out_dir.join("textured_house.glb");
+    let textured_obj = out_dir.join("textured_house.obj");
     std::fs::write(
         &json_in,
         r#"{
@@ -492,6 +497,8 @@ fn rift_3d_exact_polygon_roof_builder_exports_glb_obj_png_and_textured_ortho() {
                 png_path.to_str().unwrap(),
                 "--glb",
                 textured_glb.to_str().unwrap(),
+                "--obj",
+                textured_obj.to_str().unwrap(),
             ])
             .output()
             .unwrap()
@@ -515,6 +522,14 @@ fn rift_3d_exact_polygon_roof_builder_exports_glb_obj_png_and_textured_ortho() {
     let tbin_len = read_u32_le(&tglb, tbin_hdr) as usize;
     assert_eq!(read_u32_le(&tglb, tbin_hdr + 4), 0x004E_4942);
     assert_eq!(tbin_hdr + 8 + tbin_len, tglb.len());
+    // Verify textured OBJ writes vt UVs, mtllib/usemtl, MTL map_Kd, and companion PNG texture.
+    let tobj = std::fs::read_to_string(&textured_obj).unwrap();
+    assert!(tobj.contains("mtllib textured_house.mtl"), "{tobj}");
+    assert!(tobj.contains("vt "), "{tobj}");
+    assert!(tobj.contains("usemtl roof_orthophoto"), "{tobj}");
+    let tmtl = std::fs::read_to_string(out_dir.join("textured_house.mtl")).unwrap();
+    assert!(tmtl.contains("map_Kd textured_house_tex_0.png"), "{tmtl}");
+    assert!(out_dir.join("textured_house_tex_0.png").exists());
 
     // 3. Broken roof JSON triggers seam_gap, plan_gap, facet_overlap, dangling_edge, fails --strict,
     //    and writes bright-magenta `defects_highlight` overlays into the GLB.

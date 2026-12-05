@@ -370,15 +370,16 @@ function render_scene_sheet_png(s: scene.Scene, tile_w: I64, tile_h: I64) -> Byt
 function verify_mesh_render_png() -> Bool
 example verify_mesh_render_png()
 {
-  var p = scene.empty_part("roof", 0, false)
-  p = scene.push_quad(
-    p,
+  var tris: List<scene.Tri> = []
+  tris = scene.append_quad(
+    tris,
     vec3.v3(-1.0, 1.0, 1.0),
     vec3.v3(1.0, 1.0, 1.0),
     vec3.v3(1.0, 2.0, -1.0),
     vec3.v3(-1.0, 2.0, -1.0),
     vec3.v_norm(vec3.v3(0.0, 2.0, 1.0))
   )
+  const p = scene.part_from_tris("roof", 0, tris)
   const s = scene.make_scene([p], [scene.solid_material("slate", vec3.mat_cobalt(), true)], [])
   const out = render_scene_hero_png(s, 8, 6)
   return bytes_length(out) > 64 && bytes_slice(out, 0, 4) == b"\x89PNG"

@@ -3,7 +3,7 @@ module scene
 import mesh
 import vec3
 
-/// 2D texture coordinate in glTF UV space (`u` left-to-right `[0, 1]`, `v` top-to-bottom `[0, 1]`).
+/// 2D texture coordinate in glTF UV space (`u` left-to-right, `v` top-to-bottom).
 type Uv = record {
   u: F64
   v: F64
@@ -15,6 +15,18 @@ type SceneMaterial = record {
   mat: vec3.Material
   double_sided: Bool
   texture_index: I64
+}
+
+/// One flat-shaded triangle accumulated before finalizing into a `ScenePart` in linear O(N) time.
+type Tri = record {
+  a: vec3.Vec3
+  b: vec3.Vec3
+  c: vec3.Vec3
+  n: vec3.Vec3
+  has_uv: Bool
+  ua: Uv
+  ub: Uv
+  uc: Uv
 }
 
 /// A single triangle or line primitive group within a `Scene`.
@@ -35,6 +47,20 @@ type Scene = record {
   materials: List<SceneMaterial>
   textures_png: List<Bytes>
   bounds: vec3.BBox
+}
+
+/// Companion PNG texture emitted alongside an OBJ + MTL bundle.
+type ObjTexture = record {
+  filename: Text
+  png: Bytes
+}
+
+/// Complete Wavefront OBJ export including optional MTL material library and PNG texture assets.
+type ObjBundle = record {
+  obj: Text
+  mtl_filename: Text
+  mtl: Text
+  textures: List<ObjTexture>
 }
 
 function uv(u: F64, v: F64) -> Uv {
@@ -92,6 +118,115 @@ function finalize_part(p: ScenePart) -> ScenePart {
   return ScenePart { ..p, bounds: compute_bounds(p.positions) }
 }
 
+/// Builds a `ScenePart` from accumulated `Tri` records in a single linear O(N) pass
+/// with sole ownership of the output lists (avoiding quadratic COW list copying).
+/// Only emits `uvs` when every triangle in `tris` carries valid UVs.
+function part_from_tris(name: Text, material_index: I64, tris: List<Tri>) -> ScenePart {
+  const nt = list_length<Tri>(tris)
+  if nt == 0 {
+    return empty_part(name, material_index, false)
+  }
+  var all_have_uv = true
+  for t in tris {
+    if !t.has_uv {
+      all_have_uv = false
+      break
+    }
+  }
+  var pos: List<vec3.Vec3> = []
+  var nrm: List<vec3.Vec3> = []
+  var uvs: List<Uv> = []
+  var idx: List<I64> = []
+  var base = 0
+  for t in tris {
+    pos = list_push<vec3.Vec3>(pos, t.a)
+    pos = list_push<vec3.Vec3>(pos, t.b)
+    pos = list_push<vec3.Vec3>(pos, t.c)
+    nrm = list_push<vec3.Vec3>(nrm, t.n)
+    nrm = list_push<vec3.Vec3>(nrm, t.n)
+    nrm = list_push<vec3.Vec3>(nrm, t.n)
+    if all_have_uv {
+      uvs = list_push<Uv>(uvs, t.ua)
+      uvs = list_push<Uv>(uvs, t.ub)
+      uvs = list_push<Uv>(uvs, t.uc)
+    }
+    idx = list_push<I64>(idx, base)
+    idx = list_push<I64>(idx, base + 1)
+    idx = list_push<I64>(idx, base + 2)
+    base = base + 3
+  }
+  const b = compute_bounds(pos)
+  return ScenePart {
+    name: name,
+    positions: pos,
+    normals: nrm,
+    uvs: uvs,
+    indices: idx,
+    material_index: material_index,
+    is_lines: false,
+    bounds: b,
+  }
+}
+
+/// Appends one untextured flat-shaded triangle to `tris` in O(1) amortized time.
+function append_tri(tris: List<Tri>, a: vec3.Vec3, b: vec3.Vec3, c: vec3.Vec3, n: vec3.Vec3) -> List<Tri> {
+  const z = uv(0.0, 0.0)
+  return list_push<Tri>(tris, Tri { a: a, b: b, c: c, n: n, has_uv: false, ua: z, ub: z, uc: z })
+}
+
+/// Appends one textured flat-shaded triangle to `tris` in O(1) amortized time.
+function append_tri_uv(
+  tris: List<Tri>,
+  a: vec3.Vec3,
+  b: vec3.Vec3,
+  c: vec3.Vec3,
+  n: vec3.Vec3,
+  ua: Uv,
+  ub: Uv,
+  uc: Uv
+) -> List<Tri> {
+  return list_push<Tri>(tris, Tri { a: a, b: b, c: c, n: n, has_uv: true, ua: ua, ub: ub, uc: uc })
+}
+
+/// Appends an untextured quad `(a, b, c, d)` split into two CCW triangles `(a, b, c)` and `(a, c, d)`.
+function append_quad(tris: List<Tri>, a: vec3.Vec3, b: vec3.Vec3, c: vec3.Vec3, d: vec3.Vec3, n: vec3.Vec3) -> List<Tri> {
+  const t1 = append_tri(tris, a, b, c, n)
+  return append_tri(t1, a, c, d, n)
+}
+
+/// Appends a crisp 4-sided 3D prism tube along segment `p0 -> p1` with half-width `radius`.
+function append_edge_tube(tris: List<Tri>, p0: vec3.Vec3, p1: vec3.Vec3, radius: F64) -> List<Tri> {
+  const d = vec3.v_sub(p1, p0)
+  const len = vec3.v_len(d)
+  if len < 0.0001 || radius <= 0.0 {
+    return tris
+  }
+  const dir = vec3.v_scale(d, 1.0 / len)
+  const up_ref = if f64_abs(dir.y) > 0.9 { vec3.v3(1.0, 0.0, 0.0) } else { vec3.v3(0.0, 1.0, 0.0) }
+  const side = vec3.v_norm(vec3.v_cross(dir, up_ref))
+  const ortho = vec3.v_norm(vec3.v_cross(side, dir))
+  const sr = vec3.v_scale(side, radius)
+  const or_v = vec3.v_scale(ortho, radius)
+
+  const a0 = vec3.v_add(p0, vec3.v_add(sr, or_v))
+  const b0 = vec3.v_add(p0, vec3.v_sub(or_v, sr))
+  const c0 = vec3.v_sub(p0, vec3.v_add(sr, or_v))
+  const d0 = vec3.v_add(p0, vec3.v_sub(sr, or_v))
+
+  const a1 = vec3.v_add(p1, vec3.v_add(sr, or_v))
+  const b1 = vec3.v_add(p1, vec3.v_sub(or_v, sr))
+  const c1 = vec3.v_sub(p1, vec3.v_add(sr, or_v))
+  const d1 = vec3.v_add(p1, vec3.v_sub(sr, or_v))
+
+  var out = append_quad(tris, a0, a1, b1, b0, ortho)
+  out = append_quad(out, b0, b1, c1, c0, vec3.v_neg(side))
+  out = append_quad(out, c0, c1, d1, d0, vec3.v_neg(ortho))
+  out = append_quad(out, d0, d1, a1, a0, side)
+  out = append_quad(out, a0, b0, c0, d0, vec3.v_neg(dir))
+  out = append_quad(out, d1, c1, b1, a1, dir)
+  return out
+}
+
 function make_scene(parts: List<ScenePart>, materials: List<SceneMaterial>, textures_png: List<Bytes>) -> Scene {
   var non_empty: List<ScenePart> = []
   var has_bounds = false
@@ -119,100 +254,6 @@ function make_scene(parts: List<ScenePart>, materials: List<SceneMaterial>, text
   }
 }
 
-/// Appends one flat-shaded triangle `(a, b, c)` with normal `n` and optional UVs to `part`.
-function push_tri(
-  part: ScenePart,
-  a: vec3.Vec3,
-  b: vec3.Vec3,
-  c: vec3.Vec3,
-  n: vec3.Vec3,
-  ua: Option<Uv>,
-  ub: Option<Uv>,
-  uc: Option<Uv>
-) -> ScenePart {
-  const base = list_length<vec3.Vec3>(part.positions)
-  var pos = part.positions
-  pos = list_push<vec3.Vec3>(pos, a)
-  pos = list_push<vec3.Vec3>(pos, b)
-  pos = list_push<vec3.Vec3>(pos, c)
-  var nrm = part.normals
-  nrm = list_push<vec3.Vec3>(nrm, n)
-  nrm = list_push<vec3.Vec3>(nrm, n)
-  nrm = list_push<vec3.Vec3>(nrm, n)
-  var uvs = part.uvs
-  match ua {
-    Some(ta) => match ub {
-      Some(tb) => match uc {
-        Some(tc) => {
-          uvs = list_push<Uv>(uvs, ta)
-          uvs = list_push<Uv>(uvs, tb)
-          uvs = list_push<Uv>(uvs, tc)
-        }
-        None => {
-        }
-      }
-      None => {
-      }
-    }
-    None => {
-    }
-  }
-  var idx = part.indices
-  idx = list_push<I64>(idx, base)
-  idx = list_push<I64>(idx, base + 1)
-  idx = list_push<I64>(idx, base + 2)
-  return ScenePart { ..part, positions: pos, normals: nrm, uvs: uvs, indices: idx }
-}
-
-/// Appends a quad `(a, b, c, d)` split into two CCW triangles `(a, b, c)` and `(a, c, d)`.
-function push_quad(
-  part: ScenePart,
-  a: vec3.Vec3,
-  b: vec3.Vec3,
-  c: vec3.Vec3,
-  d: vec3.Vec3,
-  n: vec3.Vec3
-) -> ScenePart {
-  const p1 = push_tri(part, a, b, c, n, None, None, None)
-  return push_tri(p1, a, c, d, n, None, None, None)
-}
-
-/// Appends a crisp 4-sided 3D prism tube along segment `p0 -> p1` with half-width `radius`,
-/// guaranteeing visible edge thickness in every glTF viewer and CPU render.
-function push_edge_tube(part: ScenePart, p0: vec3.Vec3, p1: vec3.Vec3, radius: F64) -> ScenePart {
-  const d = vec3.v_sub(p1, p0)
-  const len = vec3.v_len(d)
-  if len < 0.0001 || radius <= 0.0 {
-    return part
-  }
-  const dir = vec3.v_scale(d, 1.0 / len)
-  const up_ref = if f64_abs(dir.y) > 0.9 { vec3.v3(1.0, 0.0, 0.0) } else { vec3.v3(0.0, 1.0, 0.0) }
-  const side = vec3.v_norm(vec3.v_cross(dir, up_ref))
-  const ortho = vec3.v_norm(vec3.v_cross(side, dir))
-  const sr = vec3.v_scale(side, radius)
-  const or_v = vec3.v_scale(ortho, radius)
-
-  // 4 cross-section corners around p0 and p1.
-  const a0 = vec3.v_add(p0, vec3.v_add(sr, or_v))
-  const b0 = vec3.v_add(p0, vec3.v_sub(or_v, sr))
-  const c0 = vec3.v_sub(p0, vec3.v_add(sr, or_v))
-  const d0 = vec3.v_add(p0, vec3.v_sub(sr, or_v))
-
-  const a1 = vec3.v_add(p1, vec3.v_add(sr, or_v))
-  const b1 = vec3.v_add(p1, vec3.v_sub(or_v, sr))
-  const c1 = vec3.v_sub(p1, vec3.v_add(sr, or_v))
-  const d1 = vec3.v_add(p1, vec3.v_sub(sr, or_v))
-
-  var out = push_quad(part, a0, a1, b1, b0, ortho)
-  out = push_quad(out, b0, b1, c1, c0, vec3.v_neg(side))
-  out = push_quad(out, c0, c1, d1, d0, vec3.v_neg(ortho))
-  out = push_quad(out, d0, d1, a1, a0, side)
-  // End caps
-  out = push_quad(out, a0, b0, c0, d0, vec3.v_neg(dir))
-  out = push_quad(out, d1, c1, b1, a1, dir)
-  return out
-}
-
 function pad4_zero(buf: Bytes) -> Bytes {
   var b = buf
   while (bytes_length(b) % 4) != 0 {
@@ -225,7 +266,27 @@ function json_escape_str(s: Text) -> Text {
   return json_text(Json.Text(s))
 }
 
+function encode_material_json(sm: SceneMaterial, tex_count: I64) -> Text {
+  const m = sm.mat
+  const tex_field = if sm.texture_index >= 0 && sm.texture_index < tex_count {
+    "\"baseColorTexture\":{\"index\":" + text_of_int(sm.texture_index) + "},"
+  } else {
+    ""
+  }
+  const ds_field = if sm.double_sided { ",\"doubleSided\":true" } else { "" }
+  return "{\"name\":" + json_escape_str(sm.name) +
+    ",\"pbrMetallicRoughness\":{" + tex_field +
+    "\"baseColorFactor\":[" +
+    text_of_f64_fixed(m.color.r, 4) + "," +
+    text_of_f64_fixed(m.color.g, 4) + "," +
+    text_of_f64_fixed(m.color.b, 4) + ",1.0]," +
+    "\"metallicFactor\":" + text_of_f64_fixed(m.metallic, 4) + "," +
+    "\"roughnessFactor\":" + text_of_f64_fixed(m.roughness, 4) + "}" +
+    ds_field + "}"
+}
+
 /// Exports a multi-material, optionally PNG-textured `Scene` to a standard glTF 2.0 binary `.glb`.
+/// Never binds a textured material to a primitive lacking full `TEXCOORD_0` coverage.
 function to_glb(s: Scene) -> Bytes {
   const n_parts = list_length<ScenePart>(s.parts)
   if n_parts == 0 {
@@ -250,6 +311,8 @@ function to_glb(s: Scene) -> Bytes {
   var meshes_json: List<Text> = []
   var nodes_json: List<Text> = []
   var node_indices: List<Text> = []
+  var out_materials = s.materials
+  const n_tex = list_length<Bytes>(s.textures_png)
 
   var pi = 0
   while pi < n_parts {
@@ -259,7 +322,6 @@ function to_glb(s: Scene) -> Bytes {
     const has_norm = !part.is_lines && list_length<vec3.Vec3>(part.normals) == nv
     const has_uv = !part.is_lines && list_length<Uv>(part.uvs) == nv
 
-    // Positions bufferView + accessor
     bin = pad4_zero(bin)
     const pos_off = bytes_length(bin)
     var i = 0
@@ -340,7 +402,6 @@ function to_glb(s: Scene) -> Bytes {
       attrs = list_push<Text>(attrs, "\"TEXCOORD_0\":" + text_of_int(uv_acc))
     }
 
-    // Indices bufferView + accessor
     bin = pad4_zero(bin)
     const idx_off = bytes_length(bin)
     var k = 0
@@ -360,9 +421,23 @@ function to_glb(s: Scene) -> Bytes {
       "{\"bufferView\":" + text_of_int(idx_bv) + ",\"componentType\":5125,\"count\":" + text_of_int(ni) + ",\"type\":\"SCALAR\"}"
     )
 
+    // Guard: never bind a textured material to a primitive without TEXCOORD_0.
+    var resolved_mat = part.material_index
+    if resolved_mat >= 0 && resolved_mat < list_length<SceneMaterial>(out_materials) {
+      const sm = out_materials[resolved_mat]
+      if sm.texture_index >= 0 && !has_uv {
+        const fallback_idx = list_length<SceneMaterial>(out_materials)
+        out_materials = list_push<SceneMaterial>(
+          out_materials,
+          SceneMaterial { ..sm, name: sm.name + "_untextured", texture_index: -1 }
+        )
+        resolved_mat = fallback_idx
+      }
+    }
+
     const mode_code = if part.is_lines { 1 } else { 4 }
-    const mat_ref = if part.material_index >= 0 && part.material_index < list_length<SceneMaterial>(s.materials) {
-      ",\"material\":" + text_of_int(part.material_index)
+    const mat_ref = if resolved_mat >= 0 && resolved_mat < list_length<SceneMaterial>(out_materials) {
+      ",\"material\":" + text_of_int(resolved_mat)
     } else {
       ""
     }
@@ -373,11 +448,10 @@ function to_glb(s: Scene) -> Bytes {
     pi = pi + 1
   }
 
-  // Embed any PNG textures as glTF images + textures + sampler.
   var images_json: List<Text> = []
   var textures_json: List<Text> = []
   var ti = 0
-  while ti < list_length<Bytes>(s.textures_png) {
+  while ti < n_tex {
     const png_bytes = s.textures_png[ti]
     bin = pad4_zero(bin)
     const img_off = bytes_length(bin)
@@ -393,32 +467,12 @@ function to_glb(s: Scene) -> Bytes {
     ti = ti + 1
   }
 
-  // Pad final BIN length to 4-byte boundary.
   bin = pad4_zero(bin)
   const bin_len = bytes_length(bin)
 
-  // Materials JSON
   var mats_json: List<Text> = []
-  for sm in s.materials {
-    const m = sm.mat
-    const tex_field = if sm.texture_index >= 0 && sm.texture_index < list_length<Bytes>(s.textures_png) {
-      "\"baseColorTexture\":{\"index\":" + text_of_int(sm.texture_index) + "},"
-    } else {
-      ""
-    }
-    const ds_field = if sm.double_sided { ",\"doubleSided\":true" } else { "" }
-    mats_json = list_push<Text>(
-      mats_json,
-      "{\"name\":" + json_escape_str(sm.name) +
-        ",\"pbrMetallicRoughness\":{" + tex_field +
-        "\"baseColorFactor\":[" +
-        text_of_f64_fixed(m.color.r, 4) + "," +
-        text_of_f64_fixed(m.color.g, 4) + "," +
-        text_of_f64_fixed(m.color.b, 4) + ",1.0]," +
-        "\"metallicFactor\":" + text_of_f64_fixed(m.metallic, 4) + "," +
-        "\"roughnessFactor\":" + text_of_f64_fixed(m.roughness, 4) + "}" +
-        ds_field + "}"
-    )
+  for sm in out_materials {
+    mats_json = list_push<Text>(mats_json, encode_material_json(sm, n_tex))
   }
 
   var top_fields: List<Text> = [
@@ -459,46 +513,138 @@ function to_glb(s: Scene) -> Bytes {
   return glb
 }
 
-/// Exports all triangle parts in `s` as a named-object Wavefront `.obj` string.
-function to_obj(s: Scene) -> Text {
-  var lines: List<Text> = ["# Exported by rift-3d scene"]
+function sanitize_obj_token(name: Text) -> Text {
+  const t = text_replace(text_replace(text_trim(name), " ", "_"), "\t", "_")
+  if t == "" {
+    return "part"
+  }
+  return t
+}
+
+/// Exports `s` as a complete Wavefront OBJ + MTL + companion PNG texture bundle (`base_name` without extension).
+function to_obj_bundle(s: Scene, base_name: Text) -> ObjBundle {
+  const safe_base = sanitize_obj_token(base_name)
+  const has_mats = list_length<SceneMaterial>(s.materials) > 0
+  const mtl_file = if has_mats { safe_base + ".mtl" } else { "" }
+
+  var obj_lines: List<Text> = ["# Exported by rift-3d scene"]
+  if has_mats {
+    obj_lines = list_push<Text>(obj_lines, "mtllib " + mtl_file)
+  }
+
   var v_offset = 1
+  var vt_offset = 1
   for part in s.parts {
     if part.is_lines {
       continue
     }
-    lines = list_push<Text>(lines, "o " + part.name)
+    const nv = list_length<vec3.Vec3>(part.positions)
+    const has_uv = list_length<Uv>(part.uvs) == nv && nv > 0
+    obj_lines = list_push<Text>(obj_lines, "o " + sanitize_obj_token(part.name))
+    if part.material_index >= 0 && part.material_index < list_length<SceneMaterial>(s.materials) {
+      obj_lines = list_push<Text>(obj_lines, "usemtl " + sanitize_obj_token(s.materials[part.material_index].name))
+    }
     for p in part.positions {
-      lines = list_push<Text>(
-        lines,
+      obj_lines = list_push<Text>(
+        obj_lines,
         "v " + text_of_f64_fixed(p.x, 5) + " " + text_of_f64_fixed(p.y, 5) + " " + text_of_f64_fixed(p.z, 5)
       )
     }
+    if has_uv {
+      for tc in part.uvs {
+        // Wavefront OBJ V=0 is bottom while glTF V=0 is top.
+        obj_lines = list_push<Text>(
+          obj_lines,
+          "vt " + text_of_f64_fixed(tc.u, 6) + " " + text_of_f64_fixed(1.0 - tc.v, 6)
+        )
+      }
+    }
     for n in part.normals {
-      lines = list_push<Text>(
-        lines,
+      obj_lines = list_push<Text>(
+        obj_lines,
         "vn " + text_of_f64_fixed(n.x, 5) + " " + text_of_f64_fixed(n.y, 5) + " " + text_of_f64_fixed(n.z, 5)
       )
     }
     var i = 0
     const ni = list_length<I64>(part.indices)
     while i + 2 < ni {
-      const a = text_of_int(part.indices[i] + v_offset)
-      const b = text_of_int(part.indices[i + 1] + v_offset)
-      const c = text_of_int(part.indices[i + 2] + v_offset)
-      lines = list_push<Text>(lines, "f " + a + "//" + a + " " + b + "//" + b + " " + c + "//" + c)
+      const ia = part.indices[i]
+      const ib = part.indices[i + 1]
+      const ic = part.indices[i + 2]
+      const va = text_of_int(ia + v_offset)
+      const vb = text_of_int(ib + v_offset)
+      const vc = text_of_int(ic + v_offset)
+      if has_uv {
+        const ta = text_of_int(ia + vt_offset)
+        const tb = text_of_int(ib + vt_offset)
+        const tc_i = text_of_int(ic + vt_offset)
+        obj_lines = list_push<Text>(
+          obj_lines,
+          "f " + va + "/" + ta + "/" + va + " " + vb + "/" + tb + "/" + vb + " " + vc + "/" + tc_i + "/" + vc
+        )
+      } else {
+        obj_lines = list_push<Text>(obj_lines, "f " + va + "//" + va + " " + vb + "//" + vb + " " + vc + "//" + vc)
+      }
       i = i + 3
     }
-    v_offset = v_offset + list_length<vec3.Vec3>(part.positions)
+    v_offset = v_offset + nv
+    if has_uv {
+      vt_offset = vt_offset + nv
+    }
   }
-  return text_join(lines, "\n") + "\n"
+
+  var mtl_lines: List<Text> = []
+  var textures: List<ObjTexture> = []
+  var ti = 0
+  while ti < list_length<Bytes>(s.textures_png) {
+    textures = list_push<ObjTexture>(textures, ObjTexture {
+      filename: safe_base + "_tex_" + text_of_int(ti) + ".png",
+      png: s.textures_png[ti],
+    })
+    ti = ti + 1
+  }
+  if has_mats {
+    mtl_lines = list_push<Text>(mtl_lines, "# Exported by rift-3d scene")
+    for sm in s.materials {
+      mtl_lines = list_push<Text>(mtl_lines, "newmtl " + sanitize_obj_token(sm.name))
+      mtl_lines = list_push<Text>(
+        mtl_lines,
+        "Kd " + text_of_f64_fixed(sm.mat.color.r, 4) + " " + text_of_f64_fixed(sm.mat.color.g, 4) + " " + text_of_f64_fixed(sm.mat.color.b, 4)
+      )
+      mtl_lines = list_push<Text>(mtl_lines, "d 1.0")
+      if sm.texture_index >= 0 && sm.texture_index < list_length<ObjTexture>(textures) {
+        mtl_lines = list_push<Text>(mtl_lines, "map_Kd " + textures[sm.texture_index].filename)
+      }
+    }
+  }
+
+  return ObjBundle {
+    obj: text_join(obj_lines, "\n") + "\n",
+    mtl_filename: mtl_file,
+    mtl: if has_mats { text_join(mtl_lines, "\n") + "\n" } else { "" },
+    textures: textures,
+  }
+}
+
+/// Geometry-only Wavefront `.obj` export (omits `mtllib` / `usemtl` for lightweight geometry consumers).
+function to_obj(s: Scene) -> Text {
+  const geom_only = Scene { ..s, materials: [], textures_png: [] }
+  return to_obj_bundle(geom_only, "scene").obj
 }
 
 function verify_scene_glb_header() -> Bool
 example verify_scene_glb_header()
 {
-  var p = empty_part("quad", 0, false)
-  p = push_quad(p, vec3.v3(0.0, 0.0, 0.0), vec3.v3(1.0, 0.0, 0.0), vec3.v3(1.0, 0.0, -1.0), vec3.v3(0.0, 0.0, -1.0), vec3.v3(0.0, 1.0, 0.0))
+  var tris: List<Tri> = []
+  tris = append_quad(
+    tris,
+    vec3.v3(0.0, 0.0, 0.0),
+    vec3.v3(1.0, 0.0, 0.0),
+    vec3.v3(1.0, 0.0, -1.0),
+    vec3.v3(0.0, 0.0, -1.0),
+    vec3.v3(0.0, 1.0, 0.0)
+  )
+  const p = part_from_tris("quad", 0, tris)
   const s = make_scene([p], [solid_material("roof", vec3.mat_aluminum(), true)], [])
   const glb = to_glb(s)
   return bytes_length(glb) > 100 && bytes_slice(glb, 0, 4) == b"glTF"

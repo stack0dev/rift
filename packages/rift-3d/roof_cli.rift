@@ -112,7 +112,34 @@ example match parse_cli(["--demo", "--validate", "--strict", "--highlight-errors
   return Ok(opts)
 }
 
-/// CLI entrypoint for converting and validating Rafter Stage-4 roof JSON into exact 3D `.glb`, `.obj`, and studio PNGs.
+function obj_dir_and_stem(path: Text) -> List<Text> {
+  const norm = text_replace(path, "\\", "/")
+  const parts = text_split(norm, "/")
+  const n = list_length<Text>(parts)
+  const filename = parts[n - 1]
+  var dir_parts: List<Text> = []
+  var i = 0
+  while i < n - 1 {
+    dir_parts = list_push<Text>(dir_parts, parts[i])
+    i = i + 1
+  }
+  const dir = text_join(dir_parts, "/")
+  const stem = if text_ends_with(text_lower_ascii(filename), ".obj") && text_length(filename) > 4 {
+    text_slice(filename, 0, text_length(filename) - 4)
+  } else {
+    filename
+  }
+  return [dir, stem]
+}
+
+function join_dir(dir: Text, name: Text) -> Text {
+  if dir == "" {
+    return name
+  }
+  return dir + "/" + name
+}
+
+/// CLI entrypoint for converting and validating Rafter Stage-4 roof JSON into exact 3D `.glb`, `.obj` (+ `.mtl`/textures), and studio PNGs.
 function main() -> Result<Unit, Text>
 effects { fs, io, env }
 {
@@ -150,7 +177,17 @@ effects { fs, io, env }
     file_write_bytes(opts.out_glb, scene.to_glb(s))?
   }
   if opts.out_obj != "" {
-    file_write(opts.out_obj, scene.to_obj(s))?
+    const ds = obj_dir_and_stem(opts.out_obj)
+    const dir = ds[0]
+    const stem = ds[1]
+    const bundle = scene.to_obj_bundle(s, stem)
+    file_write(opts.out_obj, bundle.obj)?
+    if bundle.mtl_filename != "" && bundle.mtl != "" {
+      file_write(join_dir(dir, bundle.mtl_filename), bundle.mtl)?
+    }
+    for tex in bundle.textures {
+      file_write_bytes(join_dir(dir, tex.filename), tex.png)?
+    }
   }
   if opts.out_png != "" {
     file_write_bytes(opts.out_png, mesh_render.render_scene_hero_png(s, opts.width, opts.height))?

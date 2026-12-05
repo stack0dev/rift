@@ -349,14 +349,38 @@ function point_near_ring_vertex_or_edge(p: poly.Pt2, ring: List<poly.Pt2>, tol: 
   return false
 }
 
-/// Evaluates the roofline elevation `z` at plan point `p` using the highest matching roof facet plane.
+function point_strictly_in_hole(p: poly.Pt2, hole: List<poly.Pt2>) -> Bool {
+  const hc = poly.clean_ring(hole)
+  if list_length<poly.Pt2>(hc) < 3 {
+    return false
+  }
+  if !point_in_ring_2d(p, hc) {
+    return false
+  }
+  return !point_near_ring_vertex_or_edge(p, hc, 0.02)
+}
+
+function point_on_facet_effective(p: poly.Pt2, f: RoofFacet) -> Bool {
+  const outer = poly.clean_ring(f.outer)
+  const in_outer = point_near_ring_vertex_or_edge(p, outer, 0.25) || point_in_ring_2d(p, outer)
+  if !in_outer {
+    return false
+  }
+  for h in f.holes {
+    if point_strictly_in_hole(p, h) {
+      return false
+    }
+  }
+  return true
+}
+
+/// Evaluates the roofline elevation `z` at plan point `p` using the highest matching roof facet plane,
+/// excluding facets where `p` lies strictly inside a cutout hole.
 function eval_roof_z(facets: List<RoofFacet>, p: poly.Pt2, fallback_z: F64) -> F64 {
   var found = false
   var best_z = fallback_z
   for f in facets {
-    const outer = poly.clean_ring(f.outer)
-    const on_facet = point_near_ring_vertex_or_edge(p, outer, 0.25) || point_in_ring_2d(p, outer)
-    if on_facet {
+    if point_on_facet_effective(p, f) {
       const z = poly.eval_plane(f.plane, p.x, p.y)
       if !found || z > best_z {
         found = true
@@ -384,63 +408,201 @@ function eval_roof_z(facets: List<RoofFacet>, p: poly.Pt2, fallback_z: F64) -> F
   return near_z
 }
 
-function point_on_segment_collinear(a: poly.Pt2, b: poly.Pt2, s0: poly.Pt2, s1: poly.Pt2) -> Bool {
-  const mx = (a.x + b.x) * 0.5
-  const my = (a.y + b.y) * 0.5
-  const sx = s1.x - s0.x
-  const sy = s1.y - s0.y
-  const slen2 = sx * sx + sy * sy
-  if slen2 < 0.00000001 {
-    return false
-  }
+type CollinearOverlap = record {
+  found: Bool
+  t0: F64
+  t1: F64
+}
+
+/// Computes the parameter interval `[t0, t1]` in `[0, 1]` along `a -> b` that overlaps collinearly with segment `s0 -> s1`.
+function collinear_overlap_t(a: poly.Pt2, b: poly.Pt2, s0: poly.Pt2, s1: poly.Pt2) -> CollinearOverlap {
+  const none_ov = CollinearOverlap { found: false, t0: 0.0, t1: 0.0 }
   const ax = b.x - a.x
   const ay = b.y - a.y
   const alen2 = ax * ax + ay * ay
-  if alen2 < 0.00000001 {
-    return false
+  const sx = s1.x - s0.x
+  const sy = s1.y - s0.y
+  const slen2 = sx * sx + sy * sy
+  if alen2 < 0.00000001 || slen2 < 0.00000001 {
+    return none_ov
   }
-  // Collinearity check: |sin(angle)| < 0.05
   const cross = f64_abs(ax * sy - ay * sx)
   if cross * cross > 0.0025 * alen2 * slen2 {
-    return false
+    return none_ov
   }
-  const t = ((mx - s0.x) * sx + (my - s0.y) * sy) / slen2
-  if t < -0.02 || t > 1.02 {
-    return false
+  // Perpendicular distance from s0 to infinite line a -> b must be <= 2 cm.
+  const perp = f64_abs((s0.x - a.x) * ay - (s0.y - a.y) * ax) / f64_sqrt(alen2)
+  if perp > 0.02 {
+    return none_ov
   }
-  const cx = s0.x + sx * vec3.clamp01(t)
-  const cy = s0.y + sy * vec3.clamp01(t)
-  const dx = mx - cx
-  const dy = my - cy
-  return dx * dx + dy * dy <= 0.0004
+  const ts0 = ((s0.x - a.x) * ax + (s0.y - a.y) * ay) / alen2
+  const ts1 = ((s1.x - a.x) * ax + (s1.y - a.y) * ay) / alen2
+  const lo = f64_max(0.0, f64_min(ts0, ts1))
+  const hi = f64_min(1.0, f64_max(ts0, ts1))
+  if hi - lo <= 0.0001 {
+    return none_ov
+  }
+  return CollinearOverlap { found: true, t0: lo, t1: hi }
 }
 
-/// Returns `true` when edge `a -> b` on `facets[facet_idx]` should extrude a vertical exterior/step wall
-/// (i.e., no other facet shares this collinear edge segment at the same elevation within 15 cm).
-function edge_needs_wall(facets: List<RoofFacet>, facet_idx: I64, a: poly.Pt2, b: poly.Pt2) -> Bool {
+function facet_all_rings(f: RoofFacet) -> List<List<poly.Pt2>> {
+  var rings: List<List<poly.Pt2>> = [poly.ensure_ccw(f.outer)]
+  for h in f.holes {
+    const hc = poly.clean_ring(h)
+    if list_length<poly.Pt2>(hc) >= 3 {
+      rings = list_push<List<poly.Pt2>>(rings, hc)
+    }
+  }
+  return rings
+}
+
+function insert_sorted_unique_f64(xs: List<F64>, v: F64) -> List<F64> {
+  const n = list_length<F64>(xs)
+  var out: List<F64> = []
+  var inserted = false
+  var i = 0
+  while i < n {
+    const cur = xs[i]
+    if f64_abs(cur - v) <= 0.0001 {
+      return xs
+    }
+    if !inserted && v < cur {
+      out = list_push<F64>(out, v)
+      inserted = true
+    }
+    out = list_push<F64>(out, cur)
+    i = i + 1
+  }
+  if !inserted {
+    out = list_push<F64>(out, v)
+  }
+  return out
+}
+
+type SharedSpan = record {
+  t0: F64
+  t1: F64
+  plane: poly.Plane
+}
+
+/// Emits exact exterior walls (down to `ground_z`) for uncovered intervals of edge `a -> b`,
+/// and a single step wall (down to the adjoining roof plane) ONLY from the higher facet on shared
+/// outer or hole intervals — splitting at partial overlaps and plane-crossing points.
+function append_edge_walls(
+  tris_in: List<scene.Tri>,
+  facets: List<RoofFacet>,
+  facet_idx: I64,
+  a: poly.Pt2,
+  b: poly.Pt2,
+  cx: F64,
+  cy: F64,
+  ground_z: F64
+) -> List<scene.Tri> {
   const own = facets[facet_idx]
-  const mx = (a.x + b.x) * 0.5
-  const my = (a.y + b.y) * 0.5
-  const z_own = poly.eval_plane(own.plane, mx, my)
+  const za_full = poly.eval_plane(own.plane, a.x, a.y)
+  const zb_full = poly.eval_plane(own.plane, b.x, b.y)
+  var splits: List<F64> = [0.0, 1.0]
+  var spans: List<SharedSpan> = []
+
   var fi = 0
-  for f in facets {
+  for other in facets {
     if fi != facet_idx {
-      const ring = poly.clean_ring(f.outer)
-      const n = list_length<poly.Pt2>(ring)
-      var i = 0
-      while i < n {
-        if point_on_segment_collinear(a, b, ring[i], ring[(i + 1) % n]) {
-          const z_other = poly.eval_plane(f.plane, mx, my)
-          if f64_abs(z_own - z_other) < 0.15 {
-            return false
+      for ring in facet_all_rings(other) {
+        const nr = list_length<poly.Pt2>(ring)
+        var ri = 0
+        while ri < nr {
+          const ov = collinear_overlap_t(a, b, ring[ri], ring[(ri + 1) % nr])
+          if ov.found {
+            splits = insert_sorted_unique_f64(splits, ov.t0)
+            splits = insert_sorted_unique_f64(splits, ov.t1)
+            spans = list_push<SharedSpan>(spans, SharedSpan { t0: ov.t0, t1: ov.t1, plane: other.plane })
+            // If the two planes cross inside (ov.t0, ov.t1), split at the exact crossing parameter.
+            const p0x = a.x + (b.x - a.x) * ov.t0
+            const p0y = a.y + (b.y - a.y) * ov.t0
+            const p1x = a.x + (b.x - a.x) * ov.t1
+            const p1y = a.y + (b.y - a.y) * ov.t1
+            const d0 = poly.eval_plane(own.plane, p0x, p0y) - poly.eval_plane(other.plane, p0x, p0y)
+            const d1 = poly.eval_plane(own.plane, p1x, p1y) - poly.eval_plane(other.plane, p1x, p1y)
+            if (d0 > 0.0001 && d1 < -0.0001) || (d0 < -0.0001 && d1 > 0.0001) {
+              const frac = d0 / (d0 - d1)
+              const t_cross = ov.t0 + (ov.t1 - ov.t0) * frac
+              splits = insert_sorted_unique_f64(splits, t_cross)
+            }
           }
+          ri = ri + 1
         }
-        i = i + 1
       }
     }
     fi = fi + 1
   }
-  return true
+
+  const wn = vec3.v_norm(vec3.v3(b.y - a.y, 0.0, b.x - a.x))
+  var tris = tris_in
+  const ns = list_length<F64>(splits)
+  var si = 0
+  while si + 1 < ns {
+    const s0 = splits[si]
+    const s1 = splits[si + 1]
+    if s1 - s0 > 0.0001 {
+      const sm = (s0 + s1) * 0.5
+      const p0x = a.x + (b.x - a.x) * s0
+      const p0y = a.y + (b.y - a.y) * s0
+      const p1x = a.x + (b.x - a.x) * s1
+      const p1y = a.y + (b.y - a.y) * s1
+      const pmx = a.x + (b.x - a.x) * sm
+      const pmy = a.y + (b.y - a.y) * sm
+      const z_top0 = za_full + (zb_full - za_full) * s0
+      const z_top1 = za_full + (zb_full - za_full) * s1
+      const z_topm = (z_top0 + z_top1) * 0.5
+
+      var has_neighbor = false
+      var any_flush = false
+      var has_lower = false
+      var best_lower_z = -1000000000.0
+      var best_lower_plane = own.plane
+      for sp in spans {
+        if sp.t0 <= sm + 0.0001 && sp.t1 >= sm - 0.0001 {
+          has_neighbor = true
+          const zn0 = poly.eval_plane(sp.plane, p0x, p0y)
+          const zn1 = poly.eval_plane(sp.plane, p1x, p1y)
+          const znm = poly.eval_plane(sp.plane, pmx, pmy)
+          if f64_abs(z_top0 - zn0) <= 0.02 && f64_abs(z_top1 - zn1) <= 0.02 {
+            any_flush = true
+          } else if z_topm > znm + 0.001 && (!has_lower || znm > best_lower_z) {
+            has_lower = true
+            best_lower_z = znm
+            best_lower_plane = sp.plane
+          }
+        }
+      }
+
+      if !has_neighbor {
+        // Exterior boundary: extrude down to ground_z.
+        const h0 = z_top0 - ground_z
+        const h1 = z_top1 - ground_z
+        if h0 > 0.01 || h1 > 0.01 {
+          const bot_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, 0.0)
+          const bot_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, 0.0)
+          const top_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, f64_max(0.0, h1))
+          const top_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, f64_max(0.0, h0))
+          tris = scene.append_quad(tris, bot_a, bot_b, top_b, top_a, wn)
+        }
+      } else if !any_flush && has_lower {
+        // Shared step edge: higher facet emits one step wall down to the lower roof plane.
+        const zb0 = f64_max(ground_z, poly.eval_plane(best_lower_plane, p0x, p0y))
+        const zb1 = f64_max(ground_z, poly.eval_plane(best_lower_plane, p1x, p1y))
+        if z_top0 - zb0 > 0.01 || z_top1 - zb1 > 0.01 {
+          const bot_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, zb0 - ground_z)
+          const bot_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, zb1 - ground_z)
+          const top_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, f64_max(zb1, z_top1) - ground_z)
+          const top_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, f64_max(zb0, z_top0) - ground_z)
+          tris = scene.append_quad(tris, bot_a, bot_b, top_b, top_a, wn)
+        }
+      }
+    }
+    si = si + 1
+  }
+  return tris
 }
 
 function pitch_material_index(pitch_12: F64) -> I64 {
@@ -551,20 +713,18 @@ function build_house_scene(model: RoofModel) -> scene.Scene {
     materials = list_push<scene.SceneMaterial>(materials, scene.textured_material("roof_orthophoto", 0, 0.75, true))
   }
 
-  var roof_parts: List<scene.ScenePart> = [
-    scene.empty_part("roof_low_slope", 0, false),
-    scene.empty_part("roof_standard_pitch", 1, false),
-    scene.empty_part("roof_steep_pitch", 2, false),
-    scene.empty_part("roof_very_steep", 3, false),
-  ]
-  var ortho_part = scene.empty_part("roof_textured", 12, false)
-  var walls_part = scene.empty_part("house_walls", 4, false)
-  var pad_part = scene.empty_part("ground_pad", 5, false)
+  var roof_t0: List<scene.Tri> = []
+  var roof_t1: List<scene.Tri> = []
+  var roof_t2: List<scene.Tri> = []
+  var roof_t3: List<scene.Tri> = []
+  var ortho_tris: List<scene.Tri> = []
+  var wall_tris: List<scene.Tri> = []
+  var pad_tris: List<scene.Tri> = []
 
   const uv_dx = f64_max(0.0001, ortho_bounds.max_x - ortho_bounds.min_x)
   const uv_dy = f64_max(0.0001, ortho_bounds.max_y - ortho_bounds.min_y)
 
-  // 3. Triangulate every exact roof facet (with holes) & extrude exterior perimeter walls.
+  // 3. Triangulate every exact roof facet (with holes) & extrude interval-split exterior/step walls.
   var fi = 0
   for f in model.facets {
     const tri = poly.triangulate_polygon(f.outer, f.holes)
@@ -580,36 +740,28 @@ function build_house_scene(model: RoofModel) -> scene.Scene {
       const vb = poly.to_gltf_vec3(pb.x - cx, pb.y - cy, poly.eval_plane(f.plane, pb.x, pb.y) - ground_z)
       const vc = poly.to_gltf_vec3(pc.x - cx, pc.y - cy, poly.eval_plane(f.plane, pc.x, pc.y) - ground_z)
       if use_ortho {
-        const ua = scene.uv(vec3.clamp01((pa.x - ortho_bounds.min_x) / uv_dx), vec3.clamp01((ortho_bounds.max_y - pa.y) / uv_dy))
-        const ub = scene.uv(vec3.clamp01((pb.x - ortho_bounds.min_x) / uv_dx), vec3.clamp01((ortho_bounds.max_y - pb.y) / uv_dy))
-        const uc = scene.uv(vec3.clamp01((pc.x - ortho_bounds.min_x) / uv_dx), vec3.clamp01((ortho_bounds.max_y - pc.y) / uv_dy))
-        ortho_part = scene.push_tri(ortho_part, va, vb, vc, nrm, Some(ua), Some(ub), Some(uc))
+        // Keep affine UVs unclamped so interpolation stays exact inside ortho bounds; sampler uses CLAMP_TO_EDGE.
+        const ua = scene.uv((pa.x - ortho_bounds.min_x) / uv_dx, (ortho_bounds.max_y - pa.y) / uv_dy)
+        const ub = scene.uv((pb.x - ortho_bounds.min_x) / uv_dx, (ortho_bounds.max_y - pb.y) / uv_dy)
+        const uc = scene.uv((pc.x - ortho_bounds.min_x) / uv_dx, (ortho_bounds.max_y - pc.y) / uv_dy)
+        ortho_tris = scene.append_tri_uv(ortho_tris, va, vb, vc, nrm, ua, ub, uc)
+      } else if mat_i == 0 {
+        roof_t0 = scene.append_tri(roof_t0, va, vb, vc, nrm)
+      } else if mat_i == 1 {
+        roof_t1 = scene.append_tri(roof_t1, va, vb, vc, nrm)
+      } else if mat_i == 2 {
+        roof_t2 = scene.append_tri(roof_t2, va, vb, vc, nrm)
       } else {
-        const updated_rp = scene.push_tri(roof_parts[mat_i], va, vb, vc, nrm, None, None, None)
-        roof_parts = list_set<scene.ScenePart>(roof_parts, mat_i, updated_rp)
+        roof_t3 = scene.append_tri(roof_t3, va, vb, vc, nrm)
       }
       i = i + 3
     }
 
-    // Extrude perimeter outer edges of this facet straight down to ground_z (`y = 0.0`).
     const ring = poly.ensure_ccw(f.outer)
     const nr = list_length<poly.Pt2>(ring)
     var ei = 0
     while ei < nr {
-      const a = ring[ei]
-      const b = ring[(ei + 1) % nr]
-      if edge_needs_wall(model.facets, fi, a, b) {
-        const za = poly.eval_plane(f.plane, a.x, a.y) - ground_z
-        const zb = poly.eval_plane(f.plane, b.x, b.y) - ground_z
-        if za > 0.01 || zb > 0.01 {
-          const bot_a = poly.to_gltf_vec3(a.x - cx, a.y - cy, 0.0)
-          const bot_b = poly.to_gltf_vec3(b.x - cx, b.y - cy, 0.0)
-          const top_b = poly.to_gltf_vec3(b.x - cx, b.y - cy, f64_max(0.0, zb))
-          const top_a = poly.to_gltf_vec3(a.x - cx, a.y - cy, f64_max(0.0, za))
-          const wn = vec3.v_norm(vec3.v3(b.y - a.y, 0.0, b.x - a.x))
-          walls_part = scene.push_quad(walls_part, bot_a, bot_b, top_b, top_a, wn)
-        }
-      }
+      wall_tris = append_edge_walls(wall_tris, model.facets, fi, ring[ei], ring[(ei + 1) % nr], cx, cy, ground_z)
       ei = ei + 1
     }
     fi = fi + 1
@@ -623,8 +775,8 @@ function build_house_scene(model: RoofModel) -> scene.Scene {
     const z0 = -(max_y - cy) - pad_margin
     const z1 = -(min_y - cy) + pad_margin
     const py = -0.02
-    pad_part = scene.push_quad(
-      pad_part,
+    pad_tris = scene.append_quad(
+      pad_tris,
       vec3.v3(x0, py, z1),
       vec3.v3(x1, py, z1),
       vec3.v3(x1, py, z0),
@@ -634,14 +786,12 @@ function build_house_scene(model: RoofModel) -> scene.Scene {
   }
 
   // 5. Color-coded 3D edge overlays (ridges, hips, valleys, eaves, rakes, flashing).
-  var edge_parts: List<scene.ScenePart> = [
-    scene.empty_part("edges_ridge", 6, false),
-    scene.empty_part("edges_hip", 7, false),
-    scene.empty_part("edges_valley", 8, false),
-    scene.empty_part("edges_eave", 9, false),
-    scene.empty_part("edges_rake", 10, false),
-    scene.empty_part("edges_flashing", 11, false),
-  ]
+  var e_ridge: List<scene.Tri> = []
+  var e_hip: List<scene.Tri> = []
+  var e_valley: List<scene.Tri> = []
+  var e_eave: List<scene.Tri> = []
+  var e_rake: List<scene.Tri> = []
+  var e_flash: List<scene.Tri> = []
   if model.edge_radius > 0.0 {
     const lift = model.edge_radius * 0.55
     for e in model.edges {
@@ -656,24 +806,39 @@ function build_house_scene(model: RoofModel) -> scene.Scene {
       const q0 = poly.to_gltf_vec3(e.p0.x - cx, e.p0.y - cy, (z0 - ground_z) + lift)
       const q1 = poly.to_gltf_vec3(e.p1.x - cx, e.p1.y - cy, (z1 - ground_z) + lift)
       const slot = edge_material_index(e.kind) - 6
-      const updated_ep = scene.push_edge_tube(edge_parts[slot], q0, q1, model.edge_radius)
-      edge_parts = list_set<scene.ScenePart>(edge_parts, slot, updated_ep)
+      if slot == 0 {
+        e_ridge = scene.append_edge_tube(e_ridge, q0, q1, model.edge_radius)
+      } else if slot == 1 {
+        e_hip = scene.append_edge_tube(e_hip, q0, q1, model.edge_radius)
+      } else if slot == 2 {
+        e_valley = scene.append_edge_tube(e_valley, q0, q1, model.edge_radius)
+      } else if slot == 3 {
+        e_eave = scene.append_edge_tube(e_eave, q0, q1, model.edge_radius)
+      } else if slot == 4 {
+        e_rake = scene.append_edge_tube(e_rake, q0, q1, model.edge_radius)
+      } else {
+        e_flash = scene.append_edge_tube(e_flash, q0, q1, model.edge_radius)
+      }
     }
   }
 
   var all_parts: List<scene.ScenePart> = []
   if use_ortho {
-    all_parts = list_push<scene.ScenePart>(all_parts, ortho_part)
+    all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("roof_textured", 12, ortho_tris))
   } else {
-    for rp in roof_parts {
-      all_parts = list_push<scene.ScenePart>(all_parts, rp)
-    }
+    all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("roof_low_slope", 0, roof_t0))
+    all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("roof_standard_pitch", 1, roof_t1))
+    all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("roof_steep_pitch", 2, roof_t2))
+    all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("roof_very_steep", 3, roof_t3))
   }
-  all_parts = list_push<scene.ScenePart>(all_parts, walls_part)
-  all_parts = list_push<scene.ScenePart>(all_parts, pad_part)
-  for ep in edge_parts {
-    all_parts = list_push<scene.ScenePart>(all_parts, ep)
-  }
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("house_walls", 4, wall_tris))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("ground_pad", 5, pad_tris))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_ridge", 6, e_ridge))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_hip", 7, e_hip))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_valley", 8, e_valley))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_eave", 9, e_eave))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_rake", 10, e_rake))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_flashing", 11, e_flash))
   return scene.make_scene(all_parts, materials, textures)
 }
 
@@ -759,6 +924,8 @@ function demo_house_model() -> RoofModel {
     RoofEdge { p0: poly.pt2(8.0, 11.0), p1: poly.pt2(12.0, 11.0), z0: Some(5.0), z1: Some(3.0), kind: "rake" },
     RoofEdge { p0: poly.pt2(2.5, 1.2), p1: poly.pt2(2.5, 2.7), z0: Some(4.55), z1: Some(5.05), kind: "step_flashing" },
     RoofEdge { p0: poly.pt2(4.5, 1.2), p1: poly.pt2(4.5, 2.7), z0: Some(4.55), z1: Some(5.05), kind: "step_flashing" },
+    RoofEdge { p0: poly.pt2(2.5, 1.2), p1: poly.pt2(4.5, 1.2), z0: Some(4.55), z1: Some(4.55), kind: "wall_flashing" },
+    RoofEdge { p0: poly.pt2(2.5, 2.7), p1: poly.pt2(4.5, 2.7), z0: Some(5.05), z1: Some(5.05), kind: "wall_flashing" },
   ]
   return RoofModel {
     facets: [south_main, north_main, north_east_tri, wing_west, wing_east, dormer],
