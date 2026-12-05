@@ -491,7 +491,7 @@ function is_ear(verts: List<Pt2>, active: List<I64>, pos: I64, allow_zero: Bool,
   const area2 = cross2(a, b, c)
   const area_eps = scale_sq * 0.000000000001
   if allow_zero {
-    if area2 < -area_eps {
+    if area2 < 0.0 {
       return false
     }
   } else {
@@ -507,7 +507,8 @@ function is_ear(verts: List<Pt2>, active: List<I64>, pos: I64, allow_zero: Bool,
       // Skip only exact duplicate bridge vertices coinciding with triangle corners.
       const is_bridge_dup = (p.x == a.x && p.y == a.y) || (p.x == b.x && p.y == b.y) || (p.x == c.x && p.y == c.y)
       if !is_bridge_dup {
-        if point_in_tri_eps(p, a, b, c, area_eps) {
+        // Exact half-plane test (0.0 tolerance) so narrow valid ears are never falsely blocked by exterior notch vertices.
+        if point_in_tri_eps(p, a, b, c, 0.0) {
           return false
         }
       }
@@ -519,13 +520,21 @@ function is_ear(verts: List<Pt2>, active: List<I64>, pos: I64, allow_zero: Bool,
 
 /// Ear-clipping triangulation of a simple CCW polygon (including bridge-merged holes) using scale-relative tolerances.
 /// Returns `Err` if no valid ear remains rather than emitting unchecked crossing triangles.
-function try_triangulate_ring(verts: List<Pt2>) -> Result<List<I64>, Text> {
+function try_triangulate_ring(verts: List<Pt2>) -> Result<List<I64>, Text>
+example match try_triangulate_ring([
+  pt2(0.0, 0.0), pt2(1.0, 0.0), pt2(1.0, 1.0), pt2(0.500001, 1.0),
+  pt2(0.500001, 0.0000000000001), pt2(0.5000005, 0.0000000000001),
+  pt2(0.5, 0.0000000000001), pt2(0.5, 1.0), pt2(0.0, 1.0)
+]) {
+  Ok(idx) => list_length<I64>(idx) >= 12
+  Err(_) => false
+}
+{
   const n = list_length<Pt2>(verts)
   if n < 3 {
     return Ok([])
   }
   const scale_sq = ring_scale_sq(verts)
-  const area_eps = scale_sq * 0.000000000001
   var active: List<I64> = []
   var i = 0
   while i < n {
@@ -562,7 +571,7 @@ function try_triangulate_ring(verts: List<Pt2>) -> Result<List<I64>, Text> {
           const i_prev = active[(q + m - 1) % m]
           const i_curr = active[q]
           const i_next = active[(q + 1) % m]
-          if cross2(verts[i_prev], verts[i_curr], verts[i_next]) > area_eps {
+          if cross2(verts[i_prev], verts[i_curr], verts[i_next]) > 0.0 {
             tris = list_push<I64>(tris, i_prev)
             tris = list_push<I64>(tris, i_curr)
             tris = list_push<I64>(tris, i_next)
@@ -582,7 +591,7 @@ function try_triangulate_ring(verts: List<Pt2>) -> Result<List<I64>, Text> {
     const a = active[0]
     const b = active[1]
     const c = active[2]
-    if cross2(verts[a], verts[b], verts[c]) > area_eps {
+    if cross2(verts[a], verts[b], verts[c]) > 0.0 {
       tris = list_push<I64>(tris, a)
       tris = list_push<I64>(tris, b)
       tris = list_push<I64>(tris, c)
@@ -602,11 +611,19 @@ example list_length<I64>(triangulate_ring([pt2(0.0, 0.0), pt2(4.0, 0.0), pt2(4.0
   }
 }
 
+/// Triangulates an arbitrary 2D polygon with optional interior holes, returning `Err` if triangulation fails.
+function try_triangulate_polygon(outer: List<Pt2>, holes: List<List<Pt2>>) -> Result<Triangulated2D, Text> {
+  const merged = merge_holes(outer, holes)
+  const idx = try_triangulate_ring(merged)?
+  return Ok(Triangulated2D { vertices: merged, indices: idx })
+}
+
 /// Triangulates an arbitrary 2D polygon with optional interior holes (e.g., roof facet with dormer cutout).
 function triangulate_polygon(outer: List<Pt2>, holes: List<List<Pt2>>) -> Triangulated2D {
-  const merged = merge_holes(outer, holes)
-  const idx = triangulate_ring(merged)
-  return Triangulated2D { vertices: merged, indices: idx }
+  match try_triangulate_polygon(outer, holes) {
+    Ok(t) => return t
+    Err(_) => return Triangulated2D { vertices: [], indices: [] }
+  }
 }
 
 function triangulated_area(tri: Triangulated2D) -> F64 {

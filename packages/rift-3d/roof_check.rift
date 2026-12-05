@@ -633,9 +633,10 @@ function validate_roof(model: roof.RoofModel) -> RoofReport {
       }
 
       // Exact positive-area triangle-triangle overlap check summed across the facet pair (respects punched holes).
+      // Keep the marker at the centroid of the largest positive triangle intersection so it always lies inside actual overlap.
       var total_overlap_area = 0.0
-      var weighted_cx = 0.0
-      var weighted_cy = 0.0
+      var best_tri_area = 0.0
+      var marker_center = poly.pt2(0.0, 0.0)
       var ta = 0
       while ta + 2 < list_length<I64>(tri_a.indices) {
         const a0 = tri_a.vertices[tri_a.indices[ta]]
@@ -649,15 +650,17 @@ function validate_roof(model: roof.RoofModel) -> RoofReport {
           const tov = tri_tri_overlap(a0, a1, a2, b0, b1, b2)
           if tov.found {
             total_overlap_area = total_overlap_area + tov.area
-            weighted_cx = weighted_cx + tov.center.x * tov.area
-            weighted_cy = weighted_cy + tov.center.y * tov.area
+            if tov.area > best_tri_area {
+              best_tri_area = tov.area
+              marker_center = tov.center
+            }
           }
           tb = tb + 3
         }
         ta = ta + 3
       }
       if total_overlap_area > 0.005 {
-        const c = poly.pt2(weighted_cx / total_overlap_area, weighted_cy / total_overlap_area)
+        const c = marker_center
         const zc = f64_max(poly.eval_plane(fa.plane, c.x, c.y), poly.eval_plane(fb.plane, c.x, c.y))
         defects = list_push<RoofDefect>(defects, make_defect(
           "facet_overlap",

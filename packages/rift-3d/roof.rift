@@ -667,7 +667,8 @@ function edge_material_index(kind: Text) -> I64 {
 /// Converts an exact planar `RoofModel` into a centered, meter-accurate multi-material 3D `scene.Scene`
 /// with exact triangulated roof planes (including holes), extruded house walls, ground plinth,
 /// optional orthophoto UV texture draping, and color-coded 3D roofline edge overlays.
-function build_house_scene(model: RoofModel) -> scene.Scene {
+/// Returns `Err` if any facet polygon fails triangulation rather than silently omitting the surface.
+function try_build_house_scene(model: RoofModel) -> Result<scene.Scene, Text> {
   // 1. Compute global XY center and lowest roof elevation for clean world framing.
   var has_pt = false
   var min_x = 0.0
@@ -753,7 +754,13 @@ function build_house_scene(model: RoofModel) -> scene.Scene {
   // 3. Triangulate every exact roof facet (with holes) & extrude interval-split exterior/step walls.
   var fi = 0
   for f in model.facets {
-    const tri = poly.triangulate_polygon(f.outer, f.holes)
+    const empty_v: List<poly.Pt2> = []
+    const empty_i: List<I64> = []
+    var tri = poly.Triangulated2D { vertices: empty_v, indices: empty_i }
+    match poly.try_triangulate_polygon(f.outer, f.holes) {
+      Ok(t) => tri = t
+      Err(e) => return Err("facet `" + f.id + "` triangulation failed: " + e)
+    }
     const nrm = poly.plane_normal_gltf(f.plane)
     const ni = list_length<I64>(tri.indices)
     const mat_i = pitch_material_index(f.pitch_12)
@@ -876,7 +883,15 @@ function build_house_scene(model: RoofModel) -> scene.Scene {
   all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_eave", 9, e_eave))
   all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_rake", 10, e_rake))
   all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_flashing", 11, e_flash))
-  return scene.make_scene(all_parts, materials, textures)
+  return Ok(scene.make_scene(all_parts, materials, textures))
+}
+
+/// Convenience wrapper over `try_build_house_scene` for callers with pre-validated models.
+function build_house_scene(model: RoofModel) -> scene.Scene {
+  return match try_build_house_scene(model) {
+    Ok(s) => s
+    Err(_) => scene.make_scene([], [], [])
+  }
 }
 
 /// A realistic 12 m x 10 m L-shaped cross-gable house with an embedded dormer cutout,

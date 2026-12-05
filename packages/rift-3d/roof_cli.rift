@@ -185,7 +185,7 @@ effects { fs, io, env }
     report_opt = Some(rep)
   }
 
-  var s = roof.build_house_scene(model)
+  var s = roof.try_build_house_scene(model)?
   if opts.highlight_errors {
     match report_opt {
       Some(rep) => s = roof_check.highlight_defects(s, model, rep)

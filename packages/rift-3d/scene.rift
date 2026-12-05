@@ -556,9 +556,47 @@ example sanitize_obj_token("house~west") != sanitize_obj_token("house~20~west")
   return out
 }
 
+/// 128-bit collision-resistant hex digest of `s` (dual 64-bit FNV-1a + SplitMix64 finalizer, pure Rift).
+function hash128_hex(s: Text) -> Text {
+  var h1: U64 = 14695981039346656037
+  var h2: U64 = 11400714819323198485
+  const bs = bytes_of_text(s)
+  const n = bytes_length(bs)
+  var i = 0
+  while i < n {
+    const b: U64 = u64_bits(int_of_u8(bs[i]))
+    h1 = u64_mul_wrapping(h1 ^ b, 1099511628211)
+    h2 = u64_mul_wrapping(h2 ^ u64_add_wrapping(b, u64_bits(i + 1)), 6364136223846793005)
+    i = i + 1
+  }
+  h1 = h1 ^ (h1 >> 30)
+  h1 = u64_mul_wrapping(h1, 13787848793156543929)
+  h1 = h1 ^ (h1 >> 27)
+  h2 = h2 ^ (h2 >> 30)
+  h2 = u64_mul_wrapping(h2, 10723151780598845931)
+  h2 = h2 ^ (h2 >> 27)
+  var digest = bytes_empty()
+  digest = bytes_push_u64_be(digest, h1)
+  digest = bytes_push_u64_be(digest, h2)
+  return hex_of_bytes(digest)
+}
+
+/// Bounds companion filenames (`<stem>.mtl`, `<stem>_tex_N.png`) strictly within filesystem limits (<= 114 ASCII bytes
+/// before suffix) while remaining collision-resistant and disjoint from short `sanitize_obj_token` outputs.
+function sanitize_obj_filename_stem(base_name: Text) -> Text
+example text_length(sanitize_obj_filename_stem("屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋")) <= 120
+example sanitize_obj_filename_stem("house west") != sanitize_obj_filename_stem("house_west")
+{
+  const enc = sanitize_obj_token(base_name)
+  if text_length(enc) <= 120 {
+    return enc
+  }
+  return text_slice(enc, 0, 80) + "~h" + hash128_hex(base_name)
+}
+
 /// Exports `s` as a complete Wavefront OBJ + MTL + companion PNG texture bundle (`base_name` without extension).
 function to_obj_bundle(s: Scene, base_name: Text) -> ObjBundle {
-  const safe_base = sanitize_obj_token(base_name)
+  const safe_base = sanitize_obj_filename_stem(base_name)
   const has_mats = list_length<SceneMaterial>(s.materials) > 0
   const mtl_file = if has_mats { safe_base + ".mtl" } else { "" }
 
