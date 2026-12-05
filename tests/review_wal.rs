@@ -151,7 +151,7 @@ fn a_parent_swapped_for_a_link_during_a_commit_cannot_send_the_write_outside() {
             break;
         }
         std::thread::yield_now();
-        let text = format!("{A2}{}", "\n".repeat(12 * 1024 * 1024 + attempt));
+        let text = format!("{A2}// {}\n", "x".repeat(16 * 1024 * 1024 + attempt));
         let op = Op::WriteFile {
             file: "sub/a.rift".into(),
             text,
