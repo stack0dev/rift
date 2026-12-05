@@ -561,7 +561,7 @@ example serialize_request(ParsedUrl { scheme: "http", host: "example.com", port:
     "Host: " + host_val,
     "Connection: close"
   ]
-  if bytes_length(body) > 0 {
+  if bytes_length(body) > 0 || method == "PUT" || method == "POST" || method == "PATCH" {
     lines = list_push<Text>(lines, "Content-Length: " + text_of_int(bytes_length(body)))
   }
   for line in extra {

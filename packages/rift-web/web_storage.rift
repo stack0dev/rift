@@ -1,0 +1,459 @@
+module web_storage
+
+import web_client
+
+/// Stored object payload and metadata.
+type StoredObject = record {
+  key: Text
+  data: Bytes
+  content_type: Text
+}
+
+/// S3 / Cloudflare R2 / MinIO configuration with AWS Signature Version 4 signing.
+type S3Config = record {
+  endpoint: Text
+  bucket: Text
+  region: Text
+  access_key_id: Text
+  secret_access_key: Text
+  client: web_client.ClientConfig
+}
+
+/// Unified object storage backend: in-memory test disk, traversal-safe local directory, or S3-compatible HTTP API.
+type Storage = union {
+  Memory(Channel<Map<Text, StoredObject>>)
+  Local(Text)
+  S3(S3Config)
+}
+
+/// Validates and normalizes an object key, rejecting empty keys, leading slashes, backslashes, NUL bytes, and `..` segments.
+function clean_key(key: Text) -> Result<Text, Text>
+example clean_key("uploads/avatar.png") == Ok("uploads/avatar.png")
+example match clean_key("../etc/passwd") {
+  Ok(_) => false
+  Err(_) => true
+}
+example match clean_key("/abs/path") {
+  Ok(_) => false
+  Err(_) => true
+}
+example match clean_key("a\\b") {
+  Ok(_) => false
+  Err(_) => true
+}
+{
+  if key == "" || text_starts_with(key, "/") || text_contains(key, "\\") {
+    return Err("invalid storage key: " + key)
+  }
+  if bytes_find_byte(bytes_of_text(key), u8_wrap(0), 0) != None {
+    return Err("storage key contains NUL byte")
+  }
+  var clean_parts: List<Text> = []
+  for part in text_split(key, "/") {
+    if part == "" || part == "." || part == ".." {
+      return Err("invalid storage key segment: " + key)
+    }
+    clean_parts = list_push<Text>(clean_parts, part)
+  }
+  if list_length<Text>(clean_parts) == 0 {
+    return Err("empty storage key")
+  }
+  return Ok(text_join(clean_parts, "/"))
+}
+
+function parent_dir(path: Text) -> Option<Text> {
+  const parts = text_split(path, "/")
+  const n = list_length<Text>(parts)
+  if n <= 1 {
+    return None
+  }
+  var prefix: List<Text> = []
+  var i = 0
+  while i < n - 1 {
+    prefix = list_push<Text>(prefix, parts[i])
+    i = i + 1
+  }
+  return Some(text_join(prefix, "/"))
+}
+
+/// Creates an in-memory object store for deterministic testing.
+function new_memory_storage() -> Storage {
+  const ch = channel<Map<Text, StoredObject>>(1)
+  const _ = send<Map<Text, StoredObject>>(ch, map_empty<Text, StoredObject>())
+  return Storage.Memory(ch)
+}
+
+/// Creates a traversal-safe local directory object store rooted at `root_dir`.
+function new_local_storage(root_dir: Text) -> Storage {
+  return Storage.Local(root_dir)
+}
+
+/// Creates an S3-compatible object store (AWS S3, Cloudflare R2, MinIO).
+function new_s3_storage(endpoint: Text, bucket: Text, region: Text, access_key_id: Text, secret_access_key: Text) -> Storage {
+  return Storage.S3(S3Config {
+    endpoint: endpoint,
+    bucket: bucket,
+    region: region,
+    access_key_id: access_key_id,
+    secret_access_key: secret_access_key,
+    client: web_client.default_config(),
+  })
+}
+
+/// Derives an AWS Signature Version 4 signing key (`HMAC(HMAC(HMAC(HMAC("AWS4"+secret, date), region), service), "aws4_request")`).
+function sigv4_signing_key(secret: Text, date_stamp: Text, region: Text, service: Text) -> Bytes {
+  const k_date = hmac_sha256(bytes_of_text("AWS4" + secret), bytes_of_text(date_stamp))
+  const k_region = hmac_sha256(k_date, bytes_of_text(region))
+  const k_service = hmac_sha256(k_region, bytes_of_text(service))
+  return hmac_sha256(k_service, bytes_of_text("aws4_request"))
+}
+
+/// Builds AWS Signature Version 4 authorization headers (`Host`, `x-amz-content-sha256`, `x-amz-date`, `Authorization`).
+function sigv4_headers(
+  cfg: S3Config,
+  method: Text,
+  canonical_uri: Text,
+  host: Text,
+  amz_date: Text,
+  payload: Bytes,
+  content_type: Text
+) -> Map<Text, Text>
+{
+  const date_stamp = if text_length(amz_date) >= 8 { text_slice(amz_date, 0, 8) } else { "19700101" }
+  const payload_hash = hex_of_bytes(sha256(payload))
+  const canonical_headers = "host:" + host + "\nx-amz-content-sha256:" + payload_hash + "\nx-amz-date:" + amz_date + "\n"
+  const signed_headers = "host;x-amz-content-sha256;x-amz-date"
+  const canonical_request = method + "\n" + canonical_uri + "\n\n" + canonical_headers + "\n" + signed_headers + "\n" + payload_hash
+  const scope = date_stamp + "/" + cfg.region + "/s3/aws4_request"
+  const string_to_sign = "AWS4-HMAC-SHA256\n" + amz_date + "\n" + scope + "\n" + hex_of_bytes(sha256(bytes_of_text(canonical_request)))
+  const signing_key = sigv4_signing_key(cfg.secret_access_key, date_stamp, cfg.region, "s3")
+  const signature = hex_of_bytes(hmac_sha256(signing_key, bytes_of_text(string_to_sign)))
+  const auth = "AWS4-HMAC-SHA256 Credential=" + cfg.access_key_id + "/" + scope + ", SignedHeaders=" + signed_headers + ", Signature=" + signature
+  var headers = map_empty<Text, Text>()
+  headers = map_set<Text, Text>(headers, "x-amz-content-sha256", payload_hash)
+  headers = map_set<Text, Text>(headers, "x-amz-date", amz_date)
+  headers = map_set<Text, Text>(headers, "Authorization", auth)
+  if content_type != "" {
+    headers = map_set<Text, Text>(headers, "Content-Type", content_type)
+  }
+  return headers
+}
+
+function is_unreserved_uri_byte(b: I64) -> Bool {
+  return (b >= 65 && b <= 90) ||
+    (b >= 97 && b <= 122) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 ||
+    b == 95 ||
+    b == 46 ||
+    b == 126
+}
+
+function hex_digit_upper(n: I64) -> Text {
+  const digits = "0123456789ABCDEF"
+  return text_slice(digits, n, n + 1)
+}
+
+/// Percent-encodes each path segment for AWS SigV4 canonical URIs while preserving `/` separators.
+function encode_s3_path(key: Text) -> Text
+example encode_s3_path("reports/q4 #1 100%.txt") == "reports/q4%20%231%20100%25.txt"
+{
+  const raw = bytes_of_text(key)
+  const n = bytes_length(raw)
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    const b = int_of_u8(bytes_slice(raw, i, i + 1)[0])
+    if b == 47 || is_unreserved_uri_byte(b) {
+      parts = list_push<Text>(parts, text_of_bytes_lossy(bytes_slice(raw, i, i + 1)))
+    } else {
+      parts = list_push<Text>(parts, "%" + hex_digit_upper(b / 16) + hex_digit_upper(b % 16))
+    }
+    i = i + 1
+  }
+  return text_join(parts, "")
+}
+
+function is_loopback_host(host: Text) -> Bool {
+  const h = text_lower_ascii(host)
+  return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+}
+
+function validate_s3_url(url: Text) -> Result<web_client.ParsedUrl, Text> {
+  const parsed = web_client.parse_url(url)?
+  if parsed.scheme != "https" && !is_loopback_host(parsed.host) {
+    return Err("S3 storage requires https:// for non-loopback endpoints: " + url)
+  }
+  return Ok(parsed)
+}
+
+function s3_object_url(cfg: S3Config, key: Text) -> Text {
+  const base = if text_ends_with(cfg.endpoint, "/") {
+    text_slice(cfg.endpoint, 0, text_length(cfg.endpoint) - 1)
+  } else {
+    cfg.endpoint
+  }
+  return base + "/" + encode_s3_path(cfg.bucket) + "/" + encode_s3_path(key)
+}
+
+/// Formats UTC epoch milliseconds as an ISO-8601 basic AWS `x-amz-date` stamp (`YYYYMMDDTHHMMSSZ`).
+function format_amz_date(epoch_ms: I64) -> Text
+example format_amz_date(0) == "19700101T000000Z"
+example format_amz_date(1700000000000) == "20231114T221320Z"
+{
+  const secs = if epoch_ms < 0 { 0 } else { epoch_ms / 1000 }
+  const days = secs / 86400
+  const rem = secs % 86400
+  const hour = rem / 3600
+  const minute = (rem % 3600) / 60
+  const second = rem % 60
+  // Howard Hinnant civil-from-days algorithm.
+  const z = days + 719468
+  const era = z / 146097
+  const doe = z - era * 146097
+  const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  const y0 = yoe + era * 400
+  const doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  const mp = (5 * doy + 2) / 153
+  const day = doy - (153 * mp + 2) / 5 + 1
+  const month = mp + (if mp < 10 { 3 } else { -9 })
+  const year = y0 + (if month <= 2 { 1 } else { 0 })
+  return pad4(year) + pad2(month) + pad2(day) + "T" + pad2(hour) + pad2(minute) + pad2(second) + "Z"
+}
+
+function pad2(n: I64) -> Text {
+  const s = text_of_int(n)
+  return if text_length(s) < 2 { "0" + s } else { s }
+}
+
+function pad4(n: I64) -> Text {
+  var s = text_of_int(n)
+  while text_length(s) < 4 {
+    s = "0" + s
+  }
+  return s
+}
+
+/// Stores bytes under `key` on `Memory`, `Local`, or `S3` storage.
+function put(disk: Storage, key: Text, data: Bytes, content_type: Text) -> Result<Unit, Text>
+effects { fs, net, clock }
+{
+  const k = clean_key(key)?
+  match disk {
+    Storage.Memory(ch) => {
+      match receive<Map<Text, StoredObject>>(ch) {
+        Some(m) => {
+          const next = map_set<Text, StoredObject>(m, k, StoredObject { key: k, data: data, content_type: content_type })
+          const _ = send<Map<Text, StoredObject>>(ch, next)
+          return Ok(())
+        }
+        None => return Err("memory storage channel closed")
+      }
+    }
+    Storage.Local(root) => {
+      const full = root + "/" + k
+      match parent_dir(full) {
+        Some(pdir) => dir_create(pdir)?
+        None => {
+        }
+      }
+      file_write_bytes(full, data)?
+      return Ok(())
+    }
+    Storage.S3(cfg) => {
+      const url = s3_object_url(cfg, k)
+      const parsed = validate_s3_url(url)?
+      const headers = sigv4_headers(cfg, "PUT", parsed.path, web_client.host_header(parsed), format_amz_date(now_ms()), data, content_type)
+      const no_redir = web_client.ClientConfig { ..cfg.client, max_redirects: 0 }
+      const resp = web_client.request(web_client.ClientRequest {
+        method: "PUT",
+        url: url,
+        headers: headers,
+        body: data,
+      }, no_redir)?
+      if resp.status < 200 || resp.status >= 300 {
+        return Err("S3 PUT failed with HTTP " + text_of_int(resp.status))
+      }
+      return Ok(())
+    }
+  }
+}
+
+/// Retrieves bytes for `key`, returning `Ok(None)` when the object does not exist.
+function get(disk: Storage, key: Text) -> Result<Option<Bytes>, Text>
+effects { fs, net, clock }
+{
+  const k = clean_key(key)?
+  match disk {
+    Storage.Memory(ch) => {
+      match receive<Map<Text, StoredObject>>(ch) {
+        Some(m) => {
+          const found = match map_get<Text, StoredObject>(m, k) {
+            Some(obj) => Some(obj.data)
+            None => None
+          }
+          const _ = send<Map<Text, StoredObject>>(ch, m)
+          return Ok(found)
+        }
+        None => return Err("memory storage channel closed")
+      }
+    }
+    Storage.Local(root) => {
+      const full = root + "/" + k
+      if !file_exists(full) {
+        return Ok(None)
+      }
+      const data = file_read_bytes(full)?
+      return Ok(Some(data))
+    }
+    Storage.S3(cfg) => {
+      const url = s3_object_url(cfg, k)
+      const parsed = validate_s3_url(url)?
+      const headers = sigv4_headers(cfg, "GET", parsed.path, web_client.host_header(parsed), format_amz_date(now_ms()), b"", "")
+      const no_redir = web_client.ClientConfig { ..cfg.client, max_redirects: 0 }
+      const resp = web_client.request(web_client.ClientRequest {
+        method: "GET",
+        url: url,
+        headers: headers,
+        body: b"",
+      }, no_redir)?
+      if resp.status == 404 {
+        return Ok(None)
+      }
+      if resp.status < 200 || resp.status >= 300 {
+        return Err("S3 GET failed with HTTP " + text_of_int(resp.status))
+      }
+      return Ok(Some(resp.body))
+    }
+  }
+}
+
+/// Checks whether `key` exists in storage.
+function exists(disk: Storage, key: Text) -> Result<Bool, Text>
+effects { fs, net, clock }
+{
+  const k = clean_key(key)?
+  match disk {
+    Storage.Memory(ch) => {
+      match receive<Map<Text, StoredObject>>(ch) {
+        Some(m) => {
+          const ok = map_has<Text, StoredObject>(m, k)
+          const _ = send<Map<Text, StoredObject>>(ch, m)
+          return Ok(ok)
+        }
+        None => return Err("memory storage channel closed")
+      }
+    }
+    Storage.Local(root) => {
+      return Ok(file_exists(root + "/" + k))
+    }
+    Storage.S3(cfg) => {
+      const url = s3_object_url(cfg, k)
+      const parsed = validate_s3_url(url)?
+      const headers = sigv4_headers(cfg, "HEAD", parsed.path, web_client.host_header(parsed), format_amz_date(now_ms()), b"", "")
+      const no_redir = web_client.ClientConfig { ..cfg.client, max_redirects: 0 }
+      const resp = web_client.request(web_client.ClientRequest {
+        method: "HEAD",
+        url: url,
+        headers: headers,
+        body: b"",
+      }, no_redir)?
+      if resp.status == 404 {
+        return Ok(false)
+      }
+      if resp.status >= 200 && resp.status < 300 {
+        return Ok(true)
+      }
+      return Err("S3 HEAD failed with HTTP " + text_of_int(resp.status))
+    }
+  }
+}
+
+/// Deletes `key` if present.
+function delete(disk: Storage, key: Text) -> Result<Unit, Text>
+effects { fs, net, clock }
+{
+  const k = clean_key(key)?
+  match disk {
+    Storage.Memory(ch) => {
+      match receive<Map<Text, StoredObject>>(ch) {
+        Some(m) => {
+          const _ = send<Map<Text, StoredObject>>(ch, map_remove<Text, StoredObject>(m, k))
+          return Ok(())
+        }
+        None => return Err("memory storage channel closed")
+      }
+    }
+    Storage.Local(root) => {
+      const full = root + "/" + k
+      if file_exists(full) {
+        file_remove(full)?
+      }
+      return Ok(())
+    }
+    Storage.S3(cfg) => {
+      const url = s3_object_url(cfg, k)
+      const parsed = validate_s3_url(url)?
+      const headers = sigv4_headers(cfg, "DELETE", parsed.path, web_client.host_header(parsed), format_amz_date(now_ms()), b"", "")
+      const no_redir = web_client.ClientConfig { ..cfg.client, max_redirects: 0 }
+      const resp = web_client.request(web_client.ClientRequest {
+        method: "DELETE",
+        url: url,
+        headers: headers,
+        body: b"",
+      }, no_redir)?
+      if resp.status == 404 || (resp.status >= 200 && resp.status < 300) {
+        return Ok(())
+      }
+      return Err("S3 DELETE failed with HTTP " + text_of_int(resp.status))
+    }
+  }
+}
+
+function verify_sigv4_headers() -> Bool
+example verify_sigv4_headers()
+{
+  const cfg = S3Config {
+    endpoint: "https://s3.us-east-1.amazonaws.com",
+    bucket: "demo",
+    region: "us-east-1",
+    access_key_id: "AKIAEXAMPLE",
+    secret_access_key: "secret",
+    client: web_client.default_config(),
+  }
+  const h = sigv4_headers(cfg, "PUT", "/demo/hello.txt", "s3.us-east-1.amazonaws.com", "20261204T120000Z", b"hello", "text/plain")
+  match map_get<Text, Text>(h, "Authorization") {
+    Some(auth) => return text_starts_with(auth, "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261204/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=")
+    None => return false
+  }
+}
+
+/// Pure in-memory put/get/delete helper (for effect-free unit tests).
+function memory_roundtrip_check() -> Bool
+example memory_roundtrip_check()
+{
+  const disk = new_memory_storage()
+  match disk {
+    Storage.Memory(ch) => {
+      match receive<Map<Text, StoredObject>>(ch) {
+        Some(m) => {
+          const m2 = map_set<Text, StoredObject>(m, "a/b.txt", StoredObject { key: "a/b.txt", data: b"ok", content_type: "text/plain" })
+          const _ = send<Map<Text, StoredObject>>(ch, m2)
+          match receive<Map<Text, StoredObject>>(ch) {
+            Some(m3) => {
+              const ok = match map_get<Text, StoredObject>(m3, "a/b.txt") {
+                Some(obj) => obj.data == b"ok"
+                None => false
+              }
+              const _ = send<Map<Text, StoredObject>>(ch, m3)
+              return ok
+            }
+            None => return false
+          }
+        }
+        None => return false
+      }
+    }
+    _ => return false
+  }
+}

@@ -1,0 +1,355 @@
+module web_cache
+
+/// Configuration for a bounded, concurrent in-memory TTL cache.
+type CacheConfig = record {
+  max_entries: I64
+  default_ttl_ms: I64
+}
+
+type CacheEntry = record {
+  value: Text
+  expires_at_ms: Option<I64>
+  touched_seq: I64
+}
+
+type CacheStats = record {
+  hits: I64
+  misses: I64
+  evictions: I64
+  entries: I64
+}
+
+type CacheCmd = union {
+  Set(Text, Text, I64, I64, Channel<Unit>)
+  Get(Text, I64, Channel<Option<Text>>)
+  Has(Text, I64, Channel<Bool>)
+  Delete(Text, Channel<Unit>)
+  Prune(I64, Channel<I64>)
+  Clear(Channel<Unit>)
+  Stats(I64, Channel<CacheStats>)
+}
+
+/// Thread-safe, actor-owned TTL + LRU cache (a cancelled caller cannot strand cache state).
+/// Call `close_cache(c)` when finished to stop the background owner task cleanly.
+type Cache = record {
+  inbox: Channel<CacheCmd>
+  worker: Task<Unit>
+}
+
+/// Default cache configuration: 4,096 entries, 60-second default TTL.
+function default_config() -> CacheConfig
+example default_config().max_entries == 4096 && default_config().default_ttl_ms == 60000
+{
+  return CacheConfig { max_entries: 4096, default_ttl_ms: 60000 }
+}
+
+function saturating_add_nonneg(base: I64, delta: I64) -> I64
+example saturating_add_nonneg(1000, 9223372036854775807) == 9223372036854775807
+example saturating_add_nonneg(-20, 10) == -10
+{
+  if delta <= 0 {
+    return base
+  }
+  const max_i64 = 9223372036854775807
+  if base > 0 && delta > max_i64 - base {
+    return max_i64
+  }
+  return base + delta
+}
+
+function is_expired(e: CacheEntry, now: I64) -> Bool {
+  match e.expires_at_ms {
+    Some(exp) => return now >= exp
+    None => return false
+  }
+}
+
+function prune_expired_map(m: Map<Text, CacheEntry>, now: I64) -> Map<Text, CacheEntry> {
+  var next = m
+  for k in map_keys<Text, CacheEntry>(m) {
+    match map_get<Text, CacheEntry>(m, k) {
+      Some(e) => {
+        if is_expired(e, now) {
+          next = map_remove<Text, CacheEntry>(next, k)
+        }
+      }
+      None => {
+      }
+    }
+  }
+  return next
+}
+
+function oldest_key(m: Map<Text, CacheEntry>) -> Option<Text> {
+  var best_key = ""
+  var best_seq = 0
+  var found = false
+  for k in map_keys<Text, CacheEntry>(m) {
+    match map_get<Text, CacheEntry>(m, k) {
+      Some(e) => {
+        if !found || e.touched_seq < best_seq {
+          best_key = k
+          best_seq = e.touched_seq
+          found = true
+        }
+      }
+      None => {
+      }
+    }
+  }
+  if found {
+    return Some(best_key)
+  }
+  return None
+}
+
+function count_live(m: Map<Text, CacheEntry>, now: I64) -> I64 {
+  var n = 0
+  for k in map_keys<Text, CacheEntry>(m) {
+    match map_get<Text, CacheEntry>(m, k) {
+      Some(e) => {
+        if !is_expired(e, now) {
+          n = n + 1
+        }
+      }
+      None => {
+      }
+    }
+  }
+  return n
+}
+
+function cache_actor(inbox: Channel<CacheCmd>, max_entries: I64, default_ttl_ms: I64) -> Unit {
+  // Keep `entries` as its own local binding (not inside a record) so every `map_set` /
+  // `map_remove` consumes the sole reference and mutates the map in place in O(1).
+  var entries = map_empty<Text, CacheEntry>()
+  var hits = 0
+  var misses = 0
+  var evictions = 0
+  var seq = 0
+  while true {
+    match receive<CacheCmd>(inbox) {
+      None => break
+      Some(cmd) => {
+        match cmd {
+          CacheCmd.Set(key, value, ttl_ms, now, reply) => {
+            if !map_has<Text, CacheEntry>(entries, key) && map_size<Text, CacheEntry>(entries) >= max_entries {
+              entries = prune_expired_map(entries, now)
+              if map_size<Text, CacheEntry>(entries) >= max_entries {
+                match oldest_key(entries) {
+                  Some(victim) => {
+                    entries = map_remove<Text, CacheEntry>(entries, victim)
+                    evictions = evictions + 1
+                  }
+                  None => {
+                  }
+                }
+              }
+            }
+            seq = seq + 1
+            const eff_ttl = if ttl_ms < 0 { default_ttl_ms } else { ttl_ms }
+            const exp: Option<I64> = if eff_ttl > 0 {
+              Some(saturating_add_nonneg(now, eff_ttl))
+            } else {
+              None
+            }
+            entries = map_set<Text, CacheEntry>(entries, key, CacheEntry {
+              value: value,
+              expires_at_ms: exp,
+              touched_seq: seq,
+            })
+            const _ = send<Unit>(reply, ())
+          }
+          CacheCmd.Get(key, now, reply) => {
+            match map_get<Text, CacheEntry>(entries, key) {
+              Some(e) => {
+                if is_expired(e, now) {
+                  entries = map_remove<Text, CacheEntry>(entries, key)
+                  misses = misses + 1
+                  const _ = send<Option<Text>>(reply, None)
+                } else {
+                  seq = seq + 1
+                  const out_val = e.value
+                  entries = map_set<Text, CacheEntry>(entries, key, CacheEntry { ..e, touched_seq: seq })
+                  hits = hits + 1
+                  const _ = send<Option<Text>>(reply, Some(out_val))
+                }
+              }
+              None => {
+                misses = misses + 1
+                const _ = send<Option<Text>>(reply, None)
+              }
+            }
+          }
+          CacheCmd.Has(key, now, reply) => {
+            const ok = match map_get<Text, CacheEntry>(entries, key) {
+              Some(e) => !is_expired(e, now)
+              None => false
+            }
+            const _ = send<Bool>(reply, ok)
+          }
+          CacheCmd.Delete(key, reply) => {
+            entries = map_remove<Text, CacheEntry>(entries, key)
+            const _ = send<Unit>(reply, ())
+          }
+          CacheCmd.Prune(now, reply) => {
+            const before = map_size<Text, CacheEntry>(entries)
+            entries = prune_expired_map(entries, now)
+            const removed = before - map_size<Text, CacheEntry>(entries)
+            const _ = send<I64>(reply, removed)
+          }
+          CacheCmd.Clear(reply) => {
+            entries = map_empty<Text, CacheEntry>()
+            const _ = send<Unit>(reply, ())
+          }
+          CacheCmd.Stats(now, reply) => {
+            const out = CacheStats {
+              hits: hits,
+              misses: misses,
+              evictions: evictions,
+              entries: count_live(entries, now),
+            }
+            const _ = send<CacheStats>(reply, out)
+          }
+        }
+      }
+    }
+  }
+}
+
+/// Creates a new actor-backed concurrent cache handle.
+function new_cache(cfg: CacheConfig) -> Cache {
+  const max_e = if cfg.max_entries < 1 { 1 } else { cfg.max_entries }
+  const def_ttl = if cfg.default_ttl_ms < 0 { 0 } else { cfg.default_ttl_ms }
+  const inbox = channel<CacheCmd>(64)
+  const worker = spawn cache_actor(inbox, max_e, def_ttl)
+  return Cache { inbox: inbox, worker: worker }
+}
+
+/// Closes the cache inbox so no new commands are accepted, drains any already-queued
+/// commands so every accepted caller receives its reply, and waits for the actor to exit.
+function close_cache(c: Cache) -> Unit {
+  close<CacheCmd>(c.inbox)
+  const _ = wait<Unit>(c.worker)
+}
+
+/// Stores `value` under `key` with an optional per-key TTL (`ttl_ms < 0` uses `default_ttl_ms`; `0` means no expiry).
+function set(c: Cache, key: Text, value: Text, ttl_ms: I64, now: I64) -> Unit {
+  const reply = channel<Unit>(1)
+  send<CacheCmd>(c.inbox, CacheCmd.Set(key, value, ttl_ms, now, reply))
+  const _ = receive<Unit>(reply)
+}
+
+/// Retrieves a live cached value for `key` at `now`, advancing its LRU sequence and hit/miss counters.
+function get(c: Cache, key: Text, now: I64) -> Option<Text> {
+  const reply = channel<Option<Text>>(1)
+  send<CacheCmd>(c.inbox, CacheCmd.Get(key, now, reply))
+  match receive<Option<Text>>(reply) {
+    Some(v) => return v
+    None => return None
+  }
+}
+
+/// Checks whether a non-expired entry exists without modifying hit/miss counters.
+function has(c: Cache, key: Text, now: I64) -> Bool {
+  const reply = channel<Bool>(1)
+  send<CacheCmd>(c.inbox, CacheCmd.Has(key, now, reply))
+  match receive<Bool>(reply) {
+    Some(ok) => return ok
+    None => return false
+  }
+}
+
+/// Removes `key` from the cache.
+function delete(c: Cache, key: Text) -> Unit {
+  const reply = channel<Unit>(1)
+  send<CacheCmd>(c.inbox, CacheCmd.Delete(key, reply))
+  const _ = receive<Unit>(reply)
+}
+
+/// Removes all expired entries and returns how many were pruned.
+function prune(c: Cache, now: I64) -> I64 {
+  const reply = channel<I64>(1)
+  send<CacheCmd>(c.inbox, CacheCmd.Prune(now, reply))
+  match receive<I64>(reply) {
+    Some(n) => return n
+    None => return 0
+  }
+}
+
+/// Clears all entries while preserving cumulative hit/miss/eviction metrics.
+function clear(c: Cache) -> Unit {
+  const reply = channel<Unit>(1)
+  send<CacheCmd>(c.inbox, CacheCmd.Clear(reply))
+  const _ = receive<Unit>(reply)
+}
+
+/// Returns cache statistics (`hits`, `misses`, `evictions`, and live unexpired `entries` at `now`).
+function stats(c: Cache, now: I64) -> CacheStats {
+  const reply = channel<CacheStats>(1)
+  send<CacheCmd>(c.inbox, CacheCmd.Stats(now, reply))
+  match receive<CacheStats>(reply) {
+    Some(st) => return st
+    None => return CacheStats { hits: 0, misses: 0, evictions: 0, entries: 0 }
+  }
+}
+
+/// Laravel-style `remember`: returns cached value on hit, or calls `loader`, stores on `Ok`, and returns the result.
+function remember(
+  c: Cache,
+  key: Text,
+  ttl_ms: I64,
+  now: I64,
+  loader: fn() -> Result<Text, Text>
+) -> Result<Text, Text> {
+  match get(c, key, now) {
+    Some(v) => return Ok(v)
+    None => {
+      const fresh = loader()?
+      set(c, key, fresh, ttl_ms, now)
+      return Ok(fresh)
+    }
+  }
+}
+
+/// Serializes `value` as JSON and stores it in the cache.
+function set_json(c: Cache, key: Text, value: Json, ttl_ms: I64, now: I64) -> Unit {
+  set(c, key, json_text(value), ttl_ms, now)
+}
+
+/// Retrieves and parses a JSON cache entry.
+function get_json(c: Cache, key: Text, now: I64) -> Result<Option<Json>, Text> {
+  match get(c, key, now) {
+    Some(raw) => {
+      const parsed = json_parse(raw)?
+      return Ok(Some(parsed))
+    }
+    None => return Ok(None)
+  }
+}
+
+/// End-to-end deterministic cache self-check (same-ms LRU eviction + TTL expiry + live entry count).
+function verify_cache_behavior() -> Bool
+example verify_cache_behavior()
+{
+  const c = new_cache(CacheConfig { max_entries: 2, default_ttl_ms: 1000 })
+  // Both set at now=100, then "a" accessed at same now=100 -> sequence proves "b" is LRU.
+  set(c, "a", "1", 500, 100)
+  set(c, "b", "2", 0, 100)
+  const hit_a = get(c, "a", 100) == Some("1")
+  set(c, "c", "3", 1000, 101)
+  const evicted_b = get(c, "b", 102) == None
+  const kept_a = get(c, "a", 102) == Some("1")
+  // At now=600, "a" is expired (100+500) so live count drops to 1 without calling prune().
+  const st_after_exp = stats(c, 600)
+  const expired_a = get(c, "a", 600) == None
+  const st = stats(c, 600)
+  // Negative timestamps expire cleanly and extreme TTLs saturate without overflowing.
+  set(c, "neg", "v", 10, -20)
+  const neg_live = get(c, "neg", -11) == Some("v")
+  const neg_exp = get(c, "neg", -10) == None
+  set(c, "huge", "h", 9223372036854775807, 1000)
+  const huge_ok = get(c, "huge", 2000) == Some("h")
+  close_cache(c)
+  return hit_a && evicted_b && kept_a && st_after_exp.entries == 1 && expired_a && st.hits == 2 && st.evictions == 1 && neg_live && neg_exp && huge_ok
+}
