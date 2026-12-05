@@ -44,6 +44,7 @@ Import each module by name, for example `import web_http`. Keep the project mani
 | `web_jobs` | Persistent SQLite-backed background job queue (`init_sqlite`, `enqueue_sqlite`, `claim_next_sqlite`, `run_once_sqlite`, exponential backoff retries, dead-letter inspection & `retry_dead_sqlite`, `queue_stats_sqlite`) plus 5-field cron expression parsing and matching (`parse_cron`, `cron_matches`). |
 | `web_mail` | Typed email builder (`email`, `with_html`, `with_cc`, `with_reply_to`, `validate_email` with CRLF injection rejection) and pluggable `Mailer` transports (`new_inbox_mailer` for tests, `new_file_mailer` local `.json` outbox, and `new_http_mailer` Resend-compatible JSON HTTP API). |
 | `web_storage` | Unified object storage (`put`, `get`, `exists`, `delete`) with strict key validation (`clean_key` rejecting `..`, leading `/`, backslashes, and NUL bytes) across `Memory`, traversal-safe `Local`, and S3/R2/MinIO `S3` with native AWS Signature Version 4 signing (`sigv4_headers`). |
+| `web_edge` | Stateless Web Fetch adapter (`parse_edge_url`, `decode_edge_envelope`, `encode_edge_response`, `dispatch_edge`, `dispatch_edge_clock`) and drop-in JavaScript templates (`edge/adapter.mjs`, `edge/vercel-route.mjs`, `edge/cloudflare-worker.mjs`) for deploying compiled `rift-web` WASM handlers to Stack0, Vercel Functions, Cloudflare Workers, Deno Deploy, Bun, and Node 20+. |
 
 ## Serve HTTPS
 
@@ -202,6 +203,32 @@ NOTES_DB=postgres NOTES_PG_HOST=127.0.0.1 NOTES_PG_PORT=5432 \
 ```
 
 Set `NOTES_PORT` to change the HTTP port. Use 0 to let the system select a port. The example handles one request per connection. Set `NOTES_MAX_REQUESTS` to a positive count for a finite run. The default of 0 keeps the server running.
+
+## Deploy to Serverless (Stack0, Vercel & Cloudflare Workers)
+
+Compile any stateless `rift-web` handler to a standalone WebAssembly module plus zero-dependency ESM bindings (run from the Rift repository root, or prefix the relative `.rift` paths with `$repo/`):
+
+```sh
+rift build --wasm --js --entry web_edge.demo_fetch \
+  packages/rift-web/web_http.rift \
+  packages/rift-web/web_html.rift \
+  packages/rift-web/web_auth.rift \
+  packages/rift-web/web_edge.rift \
+  -o api/rift_app.wasm
+```
+
+> **Demo-only auth warning:** `web_edge.demo_fetch` is a self-contained reference handler with a hardcoded demo signing key and an unauthenticated `/api/login` route — do not deploy it as-is for production authentication. Production handlers should verify real credentials and read a private signing key from the platform's runtime environment (`process.env` / Worker `env`).
+
+Then wrap the generated `rift_app.mjs` with `edge/adapter.mjs` (standard Web Fetch `(Request) => Promise<Response>` interface — portable across Stack0, Vercel, Cloudflare Workers, Deno Deploy, Bun, and Node 20+):
+
+- **Next.js App Router (Vercel)**: copy `edge/adapter.mjs` alongside `rift_app.wasm` / `rift_app.mjs` inside `app/[[...rift]]/`, and copy `edge/vercel-route.mjs` to `app/[[...rift]]/route.js` (optional catch-all matches both `/` and `/api/*`; if you rename it to `route.ts`, enable `"allowJs": true` in `tsconfig.json` so TypeScript accepts the `.mjs` module imports).
+- **Standalone Vercel Functions**: copy `edge/adapter.mjs` to `api/adapter.mjs` and `edge/vercel-route.mjs` to `api/index.mjs` beside `api/rift_app.wasm` / `api/rift_app.mjs`, and add a `vercel.json` catch-all rewrite so `/` and `/api/*` route to the function while preserving the pathname Rift matches:
+  ```json
+  { "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }] }
+  ```
+- **Cloudflare Workers**: copy `edge/adapter.mjs` and `edge/cloudflare-worker.mjs` next to `rift_app.wasm` / `rift_app.mjs` (imports the `.wasm` module directly as a precompiled `WebAssembly.Module`).
+
+Because `adapter.mjs` passes the host clock (`Date.now()`) as a top-level envelope field (`now_ms`) rather than reading HTTP headers, client requests cannot spoof timestamps used for session expiry checks in `web_auth.verify_session`.
 
 ## Build a standalone server
 

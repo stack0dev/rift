@@ -7,6 +7,7 @@ use super::array::{
 };
 use super::encode::*;
 use super::json::{JsonDeps, emit_json_helpers};
+use super::text_ext::{TextExtDeps, TextExtHelpers, emit_text_ext_helpers};
 
 /// Feature flags determined by scanning the reachable call graph so small programs
 /// (like `fib`) emit tiny `.wasm` binaries without unused runtime helpers.
@@ -19,6 +20,7 @@ pub struct Features {
     pub wasi_exit: bool,
     pub text_fmt: bool,
     pub text_ops: bool,
+    pub text_ext: bool,
     pub list_sort: bool,
     pub list_extra: bool,
     pub bytes: bool,
@@ -112,6 +114,7 @@ pub struct Helpers {
     pub text_of_f64: Option<u32>,
     pub math: Option<MathHelpers>,
     pub array: Option<ArrayHelpers>,
+    pub text_ext: Option<TextExtHelpers>,
 }
 
 struct HelperEmitter<'a> {
@@ -606,6 +609,25 @@ pub fn emit_helpers(
         None
     };
 
+    let text_ext = if feat.text_ext {
+        Some(emit_text_ext_helpers(
+            TextExtDeps {
+                alloc,
+                drop,
+                memcpy,
+                box_i64,
+                list_alloc,
+                bytes_alloc: bytes_alloc.expect("bytes_alloc for text_ext"),
+            },
+            e.types,
+            e.func_types,
+            e.func_bodies,
+            e.next_fn_idx,
+        ))
+    } else {
+        None
+    };
+
     Helpers {
         alloc,
         dup,
@@ -669,6 +691,7 @@ pub fn emit_helpers(
         text_of_f64,
         math,
         array,
+        text_ext,
     }
 }
 
