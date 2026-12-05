@@ -225,7 +225,7 @@
   .rui-code .t-text { color: var(--color-screen-fg); }
   .rui-code .t-id { color: var(--color-screen-dim); }
   .rui-code .t-flag { color: var(--color-syn-num); }
-  .rui-code .t-comment { color: var(--color-screen-faint); font-style: italic; }
+  .rui-code .t-comment { color: var(--color-screen-dim); font-style: italic; }
 
   .rui-chip {
     font-family: var(--font-mono);
@@ -423,13 +423,13 @@
     width: 20px;
     height: 20px;
     border-radius: 6px;
-    border: 1.5px solid var(--color-rule-strong);
+    border: 1.5px solid var(--color-muted);
     background: var(--color-bg) center / 12px 12px no-repeat;
     cursor: pointer;
     transition: background-color 0.15s ease, border-color 0.15s ease;
   }
   .rui-mount input[type="checkbox"]:hover {
-    border-color: var(--color-muted);
+    border-color: var(--color-fg);
   }
   .rui-mount input[type="checkbox"]:checked {
     background-color: var(--color-fg);

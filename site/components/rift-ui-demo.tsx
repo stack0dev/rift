@@ -145,7 +145,7 @@ export function RiftUiDemo() {
   const sdkRef = useRef<Sdk | null>(null);
   const burstRef = useRef(false);
   const lastRef = useRef<Omit<Snapshot, "initial"> | null>(null);
-  const statsRef = useRef({ steps: 0, totalMs: 0, baseline: 0 });
+  const statsRef = useRef({ steps: 0, totalMs: 0, baseline: 0, lastStepMs: null as number | null, lastStepLabel: "" });
 
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState("");
@@ -192,8 +192,8 @@ export function RiftUiDemo() {
           setTele({
             steps: 0,
             totalMs: 0,
-            lastMs: dt,
-            lastLabel: "wasm_init()",
+            lastMs: null,
+            lastLabel: "waiting for first step",
             ...memNow(),
             event: "event: wasm_init()",
             patches: "initial mount",
@@ -208,6 +208,8 @@ export function RiftUiDemo() {
           const s = statsRef.current;
           s.steps += 1;
           s.totalMs += dt;
+          s.lastStepMs = dt;
+          s.lastStepLabel = `${kind}(${targetId})`;
           const parsed = JSON.parse(raw);
           lastRef.current = parsed;
           // During the stress test the readouts update once, at the end.
@@ -272,8 +274,8 @@ export function RiftUiDemo() {
     setTele({
       steps: s.steps,
       totalMs: s.totalMs,
-      lastMs: ms / ran,
-      lastLabel: `average of ${ran} steps, with DOM patching`,
+      lastMs: s.lastStepMs,
+      lastLabel: s.lastStepLabel || "wasm_step()",
       memBytes: bytes,
       memDelta: bytes - s.baseline,
       event: `${ran} steps in ${ms.toFixed(1)} ms (Δmem = ${delta} B)`,
@@ -343,9 +345,15 @@ export function RiftUiDemo() {
           <Readout ref={stepsRef} label="Steps" foot={tele && tele.steps > 0 ? `avg ${fmtMs(tele.totalMs / tele.steps)} ms per step` : "wasm_step() calls"}>
             {nf.format(tele?.steps ?? 0)}
           </Readout>
-          <Readout ref={msRef} label="Last step" foot={tele?.lastLabel ?? "wasm_init()"} border>
-            {tele?.lastMs != null ? fmtMs(tele.lastMs) : "—"}
-            <small>ms</small>
+          <Readout ref={msRef} label="Last step" foot={tele?.lastLabel ?? "waiting for first step"} border>
+            {tele?.lastMs != null ? (
+              <>
+                {fmtMs(tele.lastMs)}
+                <small>ms</small>
+              </>
+            ) : (
+              "—"
+            )}
           </Readout>
           <Readout
             ref={memRef}
@@ -462,9 +470,11 @@ export function RiftUiDemo() {
                 return (
                   <button
                     key={t.id}
+                    id={`rui-tab-${t.id}`}
                     type="button"
                     role="tab"
                     aria-selected={on}
+                    aria-controls="rui-inspector-panel"
                     tabIndex={on ? 0 : -1}
                     onClick={() => selectTab(t.id)}
                     onKeyDown={(ev) => onTabKey(ev, i)}
@@ -481,8 +491,10 @@ export function RiftUiDemo() {
             </div>
           </div>
           <pre
+            id="rui-inspector-panel"
             ref={codeRef}
             role="tabpanel"
+            aria-labelledby={`rui-tab-${tab}`}
             tabIndex={0}
             className="rui-code text-screen-fg h-[380px] min-w-0 flex-1 overflow-auto py-3.5 font-mono text-[12.5px] leading-[1.65] lg:h-[440px]"
           >
