@@ -290,8 +290,14 @@ effects { fs }
   if file_exists(path) {
     match file_read(path) {
       Ok(prev) => {
-        if text_trim(prev) != "" {
-          file_write(bak_path, prev)?
+        match parse_session_lines(prev) {
+          Ok(prev_msgs) => {
+            if list_length<agent_types.Message>(prev_msgs) > 0 {
+              file_write(bak_path, prev)?
+            }
+          }
+          Err(_) => {
+          }
         }
       }
       Err(_) => {

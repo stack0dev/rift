@@ -213,7 +213,30 @@ example !chunked_complete(b"7\r\n0\r\n\r\nab")
   return false
 }
 
-function read_response_bytes(conn: Conn, timeout_ms: I64, max_bytes: I64) -> Result<Bytes, Text>
+type ReadRespResult = union {
+  Complete(Bytes)
+  Error(Option<I64>, Text)
+}
+
+function parse_status_code(head_txt: Text) -> Option<I64>
+example parse_status_code("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 10") == Some(429)
+example parse_status_code("not-http") == None
+{
+  const lines = text_split(head_txt, "\r\n")
+  if list_length<Text>(lines) == 0 {
+    return None
+  }
+  const status_parts = text_split(lines[0], " ")
+  if list_length<Text>(status_parts) < 2 {
+    return None
+  }
+  match parse_int_digits(status_parts[1]) {
+    Ok(code) => return Some(code)
+    Err(_) => return None
+  }
+}
+
+function read_response_bytes(conn: Conn, timeout_ms: I64, max_bytes: I64) -> ReadRespResult
 effects { net, clock }
 {
   var buf = b""
@@ -221,37 +244,43 @@ effects { net, clock }
   var header_end = -1
   var content_length = -1
   var chunked = false
+  var status_code: Option<I64> = None
 
   while true {
     if header_end >= 0 && content_length >= 0 {
       const body_have = bytes_length(buf) - header_end
       if body_have >= content_length {
-        return Ok(buf)
+        return ReadRespResult.Complete(buf)
       }
     }
     if header_end >= 0 && chunked {
       const tail = bytes_slice(buf, header_end, bytes_length(buf))
       if chunked_complete(tail) {
-        return Ok(buf)
+        return ReadRespResult.Complete(buf)
       }
     }
     const left = deadline - now_ms()
     if left <= 0 {
-      return Err("HTTP read timed out")
+      return ReadRespResult.Error(status_code, "HTTP read timed out")
     }
-    const chunk = net_read_within(conn, 65536, left)?
+    var chunk = b""
+    match net_read_within(conn, 65536, left) {
+      Ok(c) => chunk = c
+      Err(e) => return ReadRespResult.Error(status_code, e)
+    }
     if bytes_length(chunk) == 0 {
-      return Ok(buf)
+      return ReadRespResult.Complete(buf)
     }
     buf = bytes_concat(buf, chunk)
     if bytes_length(buf) > max_bytes {
-      return Err("HTTP response exceeded max byte limit")
+      return ReadRespResult.Error(status_code, "HTTP response exceeded max byte limit")
     }
     if header_end < 0 {
       match find_crlf2(buf) {
         Some(pos) => {
           header_end = pos + 4
           const head_txt = text_of_bytes_lossy(bytes_slice(buf, 0, pos))
+          status_code = parse_status_code(head_txt)
           for line in text_split(head_txt, "\r\n") {
             const low = text_lower_ascii(line)
             if text_starts_with(low, "content-length:") {
@@ -271,7 +300,7 @@ effects { net, clock }
       }
     }
   }
-  return Ok(buf)
+  return ReadRespResult.Complete(buf)
 }
 
 function parse_http_response(raw: Bytes) -> Result<HttpResponse, Text>
@@ -371,7 +400,7 @@ example !is_private_or_loopback_host("example.com")
 type HttpAttempt = union {
   Response(HttpResponse)
   PreSendError(Text)
-  PostSendError(Text)
+  PostSendError(Option<I64>, Text)
 }
 
 function http_request_detailed(
@@ -414,7 +443,7 @@ effects { net, clock }
       match write_all_within(conn, wire, timeout_ms) {
         Err(e) => {
           net_close(conn)
-          return HttpAttempt.PostSendError(e)
+          return HttpAttempt.PostSendError(None, e)
         }
         Ok(_) => {
         }
@@ -422,10 +451,10 @@ effects { net, clock }
       const rd = read_response_bytes(conn, timeout_ms, max_response_bytes)
       net_close(conn)
       match rd {
-        Err(e) => return HttpAttempt.PostSendError(e)
-        Ok(raw) => match parse_http_response(raw) {
+        ReadRespResult.Error(st, e) => return HttpAttempt.PostSendError(st, e)
+        ReadRespResult.Complete(raw) => match parse_http_response(raw) {
           Ok(resp) => return HttpAttempt.Response(resp)
-          Err(e) => return HttpAttempt.PostSendError(e)
+          Err(e) => return HttpAttempt.PostSendError(None, e)
         }
       }
     }
@@ -446,7 +475,7 @@ effects { net, clock }
   match http_request_detailed(method, url, headers, body, timeout_ms, max_response_bytes) {
     HttpAttempt.Response(r) => return Ok(r)
     HttpAttempt.PreSendError(e) => return Err(e)
-    HttpAttempt.PostSendError(e) => return Err(e)
+    HttpAttempt.PostSendError(_, e) => return Err(e)
   }
 }
 
@@ -485,7 +514,16 @@ effects { net, clock }
         }
         last_err = e
       }
-      HttpAttempt.PostSendError(e) => return Err(e)
+      HttpAttempt.PostSendError(opt_status, e) => {
+        const retryable = match opt_status {
+          Some(st) => is_retryable_status(st)
+          None => false
+        }
+        if !retryable || attempt == tries {
+          return Err(e)
+        }
+        last_err = e
+      }
     }
     const backoff = 500 * (attempt + 1)
     sleep_ms(backoff)

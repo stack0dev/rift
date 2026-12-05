@@ -607,7 +607,7 @@ function run_sh_bounded(cwd: Text, cmd: Text, timeout_secs: I64) -> Result<Proce
 effects { process }
 {
   const t = text_of_int(timeout_secs)
-  const wrapped = "if command -v timeout >/dev/null 2>&1; then timeout " + t + " sh -c \"$1\"; else sh -c \"$1\" & pid=$!; (sleep " + t + "; kill -TERM $pid 2>/dev/null; sleep 1; kill -KILL $pid 2>/dev/null) & wpid=$!; wait $pid; rc=$?; kill $wpid 2>/dev/null; wait $wpid 2>/dev/null; exit $rc; fi"
+  const wrapped = "if command -v timeout >/dev/null 2>&1; then timeout " + t + " sh -c \"$1\"; else sh -c \"$1\" & pid=$!; (spid=\"\"; trap '[ -n \"$spid\" ] && kill $spid 2>/dev/null; wait 2>/dev/null; exit 0' TERM; sleep " + t + " & spid=$!; wait $spid; kill -TERM $pid 2>/dev/null; sleep 1 & spid=$!; wait $spid; kill -KILL $pid 2>/dev/null) >/dev/null 2>&1 & wpid=$!; wait $pid; rc=$?; kill -TERM $wpid 2>/dev/null; wait $wpid 2>/dev/null; exit $rc; fi"
   return process_run_in(cwd, "sh", ["-c", wrapped, "sh", cmd])
 }
 
