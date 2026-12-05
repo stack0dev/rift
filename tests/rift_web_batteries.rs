@@ -86,7 +86,7 @@ function db_ok<T>(r: Result<T, web_db.DbError>) -> Result<T, Text> {
 }
 
 function main() -> Result<Unit, Text>
-effects { ffi, io }
+effects { ffi, io, clock }
 {
   // 1. web_query: DDL, tenant-scoped CRUD, pagination, injection & unsafe guards
   const conn = db_ok<web_sqlite.SqliteConn>(web_sqlite.open_memory())?
@@ -235,6 +235,16 @@ effects { ffi, io }
   const fstats = db_ok<web_jobs.QueueStats>(web_jobs.queue_stats_sqlite(conn, "fenced"))?
   if fstats.completed != 1 || fstats.pending != 0 || fstats.running != 0 {
     return Err("stale worker overwrote completed job")
+  }
+
+  // Verify effectful clock (`now_ms`) and effectful handler (`io`) compile and run through `run_once_with_clock_sqlite`.
+  const _ = db_ok<I64>(web_jobs.enqueue_sqlite(conn, "live_clock", "ping", Json.Null, 0, 2, 0))?
+  const ran_live = db_ok<Bool>(web_jobs.run_once_with_clock_sqlite(conn, "live_clock", 60000, 100, 1000, now_ms, fn(_j: web_jobs.Job) -> Result<Unit, Text> effects { io } {
+    print("LIVE_CLOCK_JOB_OK")
+    return Ok(())
+  }))?
+  if !ran_live {
+    return Err("expected live_clock job to run")
   }
 
   const _closed = web_sqlite.close(conn)

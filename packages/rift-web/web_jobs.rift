@@ -184,6 +184,10 @@ effects { ffi, ..clock }
   web_sqlite.begin_immediate(conn)?
   const now_ms = clock()
   const lease_until = saturating_add_nonneg(now_ms, safe_lease)
+  if lease_until <= now_ms {
+    const _ = web_sqlite.rollback(conn)
+    return Err(web_db.db_error("JOB", "lease deadline cannot exceed I64 max"))
+  }
   // Move expired running jobs that have exhausted max_attempts into dead-letter state.
   match web_sqlite.exec(
     conn,
