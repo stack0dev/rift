@@ -191,12 +191,18 @@ effects { ffi, io }
     return Err("unexpected queue stats")
   }
 
-  // Expired claim fencing: Worker A's stale fail/complete must be rejected after Worker B reclaims & completes.
+  // Expired claim fencing: Worker A's stale fail/complete must be rejected WHILE Worker B's replacement claim is still running.
+  // Also verify a shorter-lease caller cannot prematurely steal Worker A's live 1000ms lease at t=3500.
   const _ = db_ok<I64>(web_jobs.enqueue_sqlite(conn, "fenced", "sync", Json.Null, 3000, 3, 3000))?
   const opt_a = db_ok<Option<web_jobs.Job>>(web_jobs.claim_next_with_lease_sqlite(conn, "fenced", 3000, 1000))?
   match opt_a {
     None => return Err("worker A failed to claim")
     Some(claim_a) => {
+      const early_steal = db_ok<Option<web_jobs.Job>>(web_jobs.claim_next_with_lease_sqlite(conn, "fenced", 3500, 100))?
+      match early_steal {
+        Some(_) => return Err("short-lease worker stole live 1000ms lease early")
+        None => {}
+      }
       const opt_b = db_ok<Option<web_jobs.Job>>(web_jobs.claim_next_with_lease_sqlite(conn, "fenced", 4500, 1000))?
       match opt_b {
         None => return Err("worker B failed to reclaim expired lease")
@@ -204,23 +210,24 @@ effects { ffi, io }
           if claim_b.claim_token <= claim_a.claim_token {
             return Err("claim_token did not advance")
           }
-          const _ = db_ok<Unit>(web_jobs.complete_sqlite(conn, claim_b, 4600))?
-          match web_jobs.fail_sqlite(conn, claim_a, "stale worker A failure", 500, 5000, 4700) {
-            Ok(_) => return Err("stale worker A fail_sqlite was not rejected")
+          // Try stale Worker A outcomes BEFORE Worker B completes (status is still 'running').
+          match web_jobs.fail_sqlite(conn, claim_a, "stale worker A failure", 500, 5000, 4600) {
+            Ok(_) => return Err("stale worker A fail_sqlite was not rejected while B running")
             Err(e) => {
               if e.code != "LOST_CLAIM" {
                 return Err("expected LOST_CLAIM from stale fail, got " + e.code)
               }
             }
           }
-          match web_jobs.complete_sqlite(conn, claim_a, 4700) {
-            Ok(_) => return Err("stale worker A complete_sqlite was not rejected")
+          match web_jobs.complete_sqlite(conn, claim_a, 4600) {
+            Ok(_) => return Err("stale worker A complete_sqlite was not rejected while B running")
             Err(e) => {
               if e.code != "LOST_CLAIM" {
                 return Err("expected LOST_CLAIM from stale complete, got " + e.code)
               }
             }
           }
+          const _ = db_ok<Unit>(web_jobs.complete_sqlite(conn, claim_b, 4700))?
         }
       }
     }

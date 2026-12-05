@@ -8,7 +8,7 @@ type CacheConfig = record {
 
 type CacheEntry = record {
   value: Text
-  expires_at_ms: I64
+  expires_at_ms: Option<I64>
   touched_seq: I64
 }
 
@@ -17,14 +17,6 @@ type CacheStats = record {
   misses: I64
   evictions: I64
   entries: I64
-}
-
-type CacheState = record {
-  entries: Map<Text, CacheEntry>
-  hits: I64
-  misses: I64
-  evictions: I64
-  seq: I64
 }
 
 type CacheCmd = union {
@@ -51,8 +43,25 @@ example default_config().max_entries == 4096 && default_config().default_ttl_ms 
   return CacheConfig { max_entries: 4096, default_ttl_ms: 60000 }
 }
 
+function saturating_add_nonneg(base: I64, delta: I64) -> I64
+example saturating_add_nonneg(1000, 9223372036854775807) == 9223372036854775807
+example saturating_add_nonneg(-20, 10) == -10
+{
+  if delta <= 0 {
+    return base
+  }
+  const max_i64 = 9223372036854775807
+  if base > 0 && delta > max_i64 - base {
+    return max_i64
+  }
+  return base + delta
+}
+
 function is_expired(e: CacheEntry, now: I64) -> Bool {
-  return e.expires_at_ms > 0 && now >= e.expires_at_ms
+  match e.expires_at_ms {
+    Some(exp) => return now >= exp
+    None => return false
+  }
 }
 
 function prune_expired_map(m: Map<Text, CacheEntry>, now: I64) -> Map<Text, CacheEntry> {
@@ -111,21 +120,19 @@ function count_live(m: Map<Text, CacheEntry>, now: I64) -> I64 {
 }
 
 function cache_actor(inbox: Channel<CacheCmd>, max_entries: I64, default_ttl_ms: I64) -> Unit {
-  var st = CacheState {
-    entries: map_empty<Text, CacheEntry>(),
-    hits: 0,
-    misses: 0,
-    evictions: 0,
-    seq: 0,
-  }
+  // Keep `entries` as its own local binding (not inside a record) so every `map_set` /
+  // `map_remove` consumes the sole reference and mutates the map in place in O(1).
+  var entries = map_empty<Text, CacheEntry>()
+  var hits = 0
+  var misses = 0
+  var evictions = 0
+  var seq = 0
   while true {
     match receive<CacheCmd>(inbox) {
       None => break
       Some(cmd) => {
         match cmd {
           CacheCmd.Set(key, value, ttl_ms, now, reply) => {
-            var entries = st.entries
-            var evictions = st.evictions
             if !map_has<Text, CacheEntry>(entries, key) && map_size<Text, CacheEntry>(entries) >= max_entries {
               entries = prune_expired_map(entries, now)
               if map_size<Text, CacheEntry>(entries) >= max_entries {
@@ -139,65 +146,68 @@ function cache_actor(inbox: Channel<CacheCmd>, max_entries: I64, default_ttl_ms:
                 }
               }
             }
-            const next_seq = st.seq + 1
+            seq = seq + 1
             const eff_ttl = if ttl_ms < 0 { default_ttl_ms } else { ttl_ms }
-            const exp = if eff_ttl > 0 { now + eff_ttl } else { 0 }
+            const exp: Option<I64> = if eff_ttl > 0 {
+              Some(saturating_add_nonneg(now, eff_ttl))
+            } else {
+              None
+            }
             entries = map_set<Text, CacheEntry>(entries, key, CacheEntry {
               value: value,
               expires_at_ms: exp,
-              touched_seq: next_seq,
+              touched_seq: seq,
             })
-            st = CacheState { ..st, entries: entries, evictions: evictions, seq: next_seq }
             const _ = send<Unit>(reply, ())
           }
           CacheCmd.Get(key, now, reply) => {
-            match map_get<Text, CacheEntry>(st.entries, key) {
+            match map_get<Text, CacheEntry>(entries, key) {
               Some(e) => {
                 if is_expired(e, now) {
-                  const entries = map_remove<Text, CacheEntry>(st.entries, key)
-                  st = CacheState { ..st, entries: entries, misses: st.misses + 1 }
+                  entries = map_remove<Text, CacheEntry>(entries, key)
+                  misses = misses + 1
                   const _ = send<Option<Text>>(reply, None)
                 } else {
-                  const next_seq = st.seq + 1
-                  const updated = map_set<Text, CacheEntry>(st.entries, key, CacheEntry { ..e, touched_seq: next_seq })
-                  st = CacheState { ..st, entries: updated, hits: st.hits + 1, seq: next_seq }
-                  const _ = send<Option<Text>>(reply, Some(e.value))
+                  seq = seq + 1
+                  const out_val = e.value
+                  entries = map_set<Text, CacheEntry>(entries, key, CacheEntry { ..e, touched_seq: seq })
+                  hits = hits + 1
+                  const _ = send<Option<Text>>(reply, Some(out_val))
                 }
               }
               None => {
-                st = CacheState { ..st, misses: st.misses + 1 }
+                misses = misses + 1
                 const _ = send<Option<Text>>(reply, None)
               }
             }
           }
           CacheCmd.Has(key, now, reply) => {
-            const ok = match map_get<Text, CacheEntry>(st.entries, key) {
+            const ok = match map_get<Text, CacheEntry>(entries, key) {
               Some(e) => !is_expired(e, now)
               None => false
             }
             const _ = send<Bool>(reply, ok)
           }
           CacheCmd.Delete(key, reply) => {
-            st = CacheState { ..st, entries: map_remove<Text, CacheEntry>(st.entries, key) }
+            entries = map_remove<Text, CacheEntry>(entries, key)
             const _ = send<Unit>(reply, ())
           }
           CacheCmd.Prune(now, reply) => {
-            const before = map_size<Text, CacheEntry>(st.entries)
-            const cleaned = prune_expired_map(st.entries, now)
-            const removed = before - map_size<Text, CacheEntry>(cleaned)
-            st = CacheState { ..st, entries: cleaned }
+            const before = map_size<Text, CacheEntry>(entries)
+            entries = prune_expired_map(entries, now)
+            const removed = before - map_size<Text, CacheEntry>(entries)
             const _ = send<I64>(reply, removed)
           }
           CacheCmd.Clear(reply) => {
-            st = CacheState { ..st, entries: map_empty<Text, CacheEntry>() }
+            entries = map_empty<Text, CacheEntry>()
             const _ = send<Unit>(reply, ())
           }
           CacheCmd.Stats(now, reply) => {
             const out = CacheStats {
-              hits: st.hits,
-              misses: st.misses,
-              evictions: st.evictions,
-              entries: count_live(st.entries, now),
+              hits: hits,
+              misses: misses,
+              evictions: evictions,
+              entries: count_live(entries, now),
             }
             const _ = send<CacheStats>(reply, out)
           }
@@ -334,6 +344,12 @@ example verify_cache_behavior()
   const st_after_exp = stats(c, 600)
   const expired_a = get(c, "a", 600) == None
   const st = stats(c, 600)
+  // Negative timestamps expire cleanly and extreme TTLs saturate without overflowing.
+  set(c, "neg", "v", 10, -20)
+  const neg_live = get(c, "neg", -11) == Some("v")
+  const neg_exp = get(c, "neg", -10) == None
+  set(c, "huge", "h", 9223372036854775807, 1000)
+  const huge_ok = get(c, "huge", 2000) == Some("h")
   close_cache(c)
-  return hit_a && evicted_b && kept_a && st_after_exp.entries == 1 && expired_a && st.hits == 2 && st.evictions == 1
+  return hit_a && evicted_b && kept_a && st_after_exp.entries == 1 && expired_a && st.hits == 2 && st.evictions == 1 && neg_live && neg_exp && huge_ok
 }

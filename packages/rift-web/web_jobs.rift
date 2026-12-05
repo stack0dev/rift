@@ -13,6 +13,7 @@ type Job = record {
   attempts: I64
   max_attempts: I64
   claim_token: I64
+  lease_until_ms: I64
   run_at_ms: I64
   last_error: Text
   created_at_ms: I64
@@ -35,9 +36,22 @@ type CronSpec = record {
   dow: Text
 }
 
-/// SQL DDL for `_rift_jobs` (portable across SQLite and PostgreSQL).
+/// SQLite DDL for `_rift_jobs`.
 function jobs_schema_sql() -> Text {
-  return "CREATE TABLE IF NOT EXISTS _rift_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, claim_token INTEGER NOT NULL DEFAULT 0, run_at_ms INTEGER NOT NULL, last_error TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS _rift_jobs_due_idx ON _rift_jobs (queue, status, run_at_ms, id);"
+  return "CREATE TABLE IF NOT EXISTS _rift_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, claim_token INTEGER NOT NULL DEFAULT 0, lease_until_ms INTEGER NOT NULL DEFAULT 0, run_at_ms INTEGER NOT NULL, last_error TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS _rift_jobs_due_idx ON _rift_jobs (queue, status, run_at_ms, id);"
+}
+
+function saturating_add_nonneg(base: I64, delta: I64) -> I64
+example saturating_add_nonneg(1000, 9223372036854775807) == 9223372036854775807
+{
+  if delta <= 0 {
+    return base
+  }
+  const max_i64 = 9223372036854775807
+  if base > 0 && delta > max_i64 - base {
+    return max_i64
+  }
+  return base + delta
 }
 
 /// Computes capped exponential backoff in milliseconds (`base_ms * 2^(attempt - 1)`, capped at `max_ms`).
@@ -85,13 +99,19 @@ effects { ffi }
     return Err(web_db.db_error("JOB", "queue and kind must be non-empty"))
   }
   const safe_max = if max_attempts < 1 { 1 } else { max_attempts }
+  const payload_txt = json_text(payload)
+  match json_parse(payload_txt) {
+    Ok(_) => {
+    }
+    Err(e) => return Err(web_db.db_error("JSON", "job payload cannot be decoded by worker: " + e))
+  }
   const res = web_sqlite.query(
     conn,
-    "INSERT INTO _rift_jobs (queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, created_at_ms, updated_at_ms) VALUES ($1, $2, $3, 'pending', 0, $4, $5, '', $6, $6) RETURNING id",
+    "INSERT INTO _rift_jobs (queue, kind, payload, status, attempts, max_attempts, lease_until_ms, run_at_ms, last_error, created_at_ms, updated_at_ms) VALUES ($1, $2, $3, 'pending', 0, $4, 0, $5, '', $6, $6) RETURNING id",
     [
       web_db.SqlValue.Text(queue),
       web_db.SqlValue.Text(kind),
-      web_db.SqlValue.Text(json_text(payload)),
+      web_db.SqlValue.Text(payload_txt),
       web_db.SqlValue.Int(safe_max),
       web_db.SqlValue.Int(run_at_ms),
       web_db.SqlValue.Int(now_ms),
@@ -117,6 +137,7 @@ function decode_job_row(row: web_db.Row) -> Result<Job, web_db.DbError> {
   const attempts = web_db.row_int(row, "attempts")?
   const max_attempts = web_db.row_int(row, "max_attempts")?
   const claim_token = web_db.row_int(row, "claim_token")?
+  const lease_until_ms = web_db.row_int(row, "lease_until_ms")?
   const run_at_ms = web_db.row_int(row, "run_at_ms")?
   const last_error = web_db.row_text(row, "last_error")?
   const created_at_ms = web_db.row_int(row, "created_at_ms")?
@@ -129,6 +150,7 @@ function decode_job_row(row: web_db.Row) -> Result<Job, web_db.DbError> {
     attempts: attempts,
     max_attempts: max_attempts,
     claim_token: claim_token,
+    lease_until_ms: lease_until_ms,
     run_at_ms: run_at_ms,
     last_error: last_error,
     created_at_ms: created_at_ms,
@@ -147,23 +169,26 @@ effects { ffi }
   }
 }
 
-/// Atomically claims the earliest due pending job in `queue`, or reclaims a `running` job whose lease (`lease_ms`) expired.
-function claim_next_with_lease_sqlite(
+/// Atomically claims the earliest due pending job in `queue`, or reclaims a `running` job whose stored
+/// `lease_until_ms` has expired. Acquires the SQLite write lock (`BEGIN IMMEDIATE`) before sampling `clock()`
+/// so lock wait time never shortens the claimed worker's lease.
+function claim_next_with_clock_sqlite(
   conn: web_sqlite.SqliteConn,
   queue: Text,
-  now_ms: I64,
-  lease_ms: I64
+  lease_ms: I64,
+  clock: fn() -> I64
 ) -> Result<Option<Job>, web_db.DbError>
-effects { ffi }
+effects { ffi, ..clock }
 {
   const safe_lease = if lease_ms < 1 { 300000 } else { lease_ms }
-  const stale_before = now_ms - safe_lease
-  web_sqlite.begin(conn)?
+  web_sqlite.begin_immediate(conn)?
+  const now_ms = clock()
+  const lease_until = saturating_add_nonneg(now_ms, safe_lease)
   // Move expired running jobs that have exhausted max_attempts into dead-letter state.
   match web_sqlite.exec(
     conn,
-    "UPDATE _rift_jobs SET status = 'dead', last_error = 'worker lease expired', updated_at_ms = $1 WHERE queue = $2 AND status = 'running' AND updated_at_ms <= $3 AND attempts >= max_attempts",
-    [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Text(queue), web_db.SqlValue.Int(stale_before)]
+    "UPDATE _rift_jobs SET status = 'dead', last_error = 'worker lease expired', updated_at_ms = $1 WHERE queue = $2 AND status = 'running' AND lease_until_ms <= $1 AND attempts >= max_attempts",
+    [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Text(queue)]
   ) {
     Ok(_) => {
     }
@@ -174,8 +199,8 @@ effects { ffi }
   }
   const pick = web_sqlite.query_one(
     conn,
-    "SELECT id FROM _rift_jobs WHERE queue = $1 AND ((status = 'pending' AND run_at_ms <= $2) OR (status = 'running' AND updated_at_ms <= $3 AND attempts < max_attempts)) ORDER BY run_at_ms ASC, id ASC LIMIT 1",
-    [web_db.SqlValue.Text(queue), web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(stale_before)]
+    "SELECT id FROM _rift_jobs WHERE queue = $1 AND ((status = 'pending' AND run_at_ms <= $2) OR (status = 'running' AND lease_until_ms <= $2 AND attempts < max_attempts)) ORDER BY run_at_ms ASC, id ASC LIMIT 1",
+    [web_db.SqlValue.Text(queue), web_db.SqlValue.Int(now_ms)]
   )
   match pick {
     Err(e) => {
@@ -196,8 +221,8 @@ effects { ffi }
       }
       const updated = web_sqlite.query_one(
         conn,
-        "UPDATE _rift_jobs SET status = 'running', attempts = attempts + 1, claim_token = claim_token + 1, updated_at_ms = $1 WHERE id = $2 AND ((status = 'pending' AND run_at_ms <= $1) OR (status = 'running' AND updated_at_ms <= $3 AND attempts < max_attempts)) RETURNING id, queue, kind, payload, status, attempts, max_attempts, claim_token, run_at_ms, last_error, created_at_ms",
-        [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(job_id), web_db.SqlValue.Int(stale_before)]
+        "UPDATE _rift_jobs SET status = 'running', attempts = attempts + 1, claim_token = claim_token + 1, updated_at_ms = $1, lease_until_ms = $2 WHERE id = $3 AND ((status = 'pending' AND run_at_ms <= $1) OR (status = 'running' AND lease_until_ms <= $1 AND attempts < max_attempts)) RETURNING id, queue, kind, payload, status, attempts, max_attempts, claim_token, lease_until_ms, run_at_ms, last_error, created_at_ms",
+        [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(lease_until), web_db.SqlValue.Int(job_id)]
       )
       match updated {
         Err(e) => {
@@ -216,6 +241,18 @@ effects { ffi }
       }
     }
   }
+}
+
+/// Atomically claims the earliest due pending job in `queue` at `now_ms` with a stored lease of `lease_ms`.
+function claim_next_with_lease_sqlite(
+  conn: web_sqlite.SqliteConn,
+  queue: Text,
+  now_ms: I64,
+  lease_ms: I64
+) -> Result<Option<Job>, web_db.DbError>
+effects { ffi }
+{
+  return claim_next_with_clock_sqlite(conn, queue, lease_ms, fn() -> I64 { return now_ms })
 }
 
 /// Atomically claims the earliest due pending job in `queue` using a 5-minute default worker lease.
@@ -256,7 +293,7 @@ effects { ffi }
 {
   if job.attempts < job.max_attempts {
     const delay = compute_backoff_ms(job.attempts, base_backoff_ms, max_backoff_ms)
-    const next_run = now_ms + delay
+    const next_run = saturating_add_nonneg(now_ms, delay)
     const n = web_sqlite.exec(
       conn,
       "UPDATE _rift_jobs SET status = 'pending', run_at_ms = $1, last_error = $2, updated_at_ms = $3 WHERE id = $4 AND status = 'running' AND claim_token = $5",
@@ -296,7 +333,7 @@ effects { ffi }
   const lim = if limit_n < 1 { 1 } else { limit_n }
   const res = web_sqlite.query(
     conn,
-    "SELECT id, queue, kind, payload, status, attempts, max_attempts, claim_token, run_at_ms, last_error, created_at_ms FROM _rift_jobs WHERE queue = $1 AND status = 'dead' ORDER BY updated_at_ms DESC, id DESC LIMIT $2",
+    "SELECT id, queue, kind, payload, status, attempts, max_attempts, claim_token, lease_until_ms, run_at_ms, last_error, created_at_ms FROM _rift_jobs WHERE queue = $1 AND status = 'dead' ORDER BY updated_at_ms DESC, id DESC LIMIT $2",
     [web_db.SqlValue.Text(queue), web_db.SqlValue.Int(lim)]
   )?
   var out: List<Job> = []
@@ -347,7 +384,9 @@ effects { ffi }
   return Ok(QueueStats { pending: pending, running: running, completed: completed, dead: dead })
 }
 
-/// Claims and executes at most one due job from `queue`, measuring completion/backoff from `clock()` after the handler finishes.
+/// Claims and executes at most one due job from `queue`, sampling `clock()` after acquiring the
+/// write lock (for lease start) and again after `handler` finishes (for completion/backoff).
+/// Propagates both `clock` and `handler` effects so callers may pass `now_ms` and effectful handlers.
 function run_once_with_clock_sqlite(
   conn: web_sqlite.SqliteConn,
   queue: Text,
@@ -357,10 +396,9 @@ function run_once_with_clock_sqlite(
   clock: fn() -> I64,
   handler: fn(Job) -> Result<Unit, Text>
 ) -> Result<Bool, web_db.DbError>
-effects { ffi }
+effects { ffi, ..clock, ..handler }
 {
-  const started_ms = clock()
-  match claim_next_with_lease_sqlite(conn, queue, started_ms, lease_ms)? {
+  match claim_next_with_clock_sqlite(conn, queue, lease_ms, clock)? {
     None => return Ok(false)
     Some(job) => {
       const res = handler(job)
@@ -385,7 +423,7 @@ function run_once_sqlite(
   max_backoff_ms: I64,
   handler: fn(Job) -> Result<Unit, Text>
 ) -> Result<Bool, web_db.DbError>
-effects { ffi }
+effects { ffi, ..handler }
 {
   return run_once_with_clock_sqlite(conn, queue, 300000, base_backoff_ms, max_backoff_ms, fn() -> I64 { return now_ms }, handler)
 }
@@ -484,7 +522,12 @@ function atom_matches(atom: Text, value: I64, min_v: I64) -> Bool {
   const dash = text_split(base, "-")
   if list_length<Text>(dash) == 1 {
     match parse_uint(base) {
-      Some(v) => return value == v
+      Some(v) => {
+        if list_length<Text>(slash) == 2 {
+          return value >= v && (value - v) % step == 0
+        }
+        return value == v
+      }
       None => return false
     }
   }
@@ -510,9 +553,14 @@ function field_matches(field: Text, value: I64, min_v: I64) -> Bool {
 }
 
 /// Parses and validates a standard 5-field cron expression (`minute hour dom month dow`).
+/// Accepts spaces or tabs between fields, and allows `0` or `7` for Sunday in `dow`.
 function parse_cron(expr: Text) -> Result<CronSpec, Text>
 example match parse_cron("*/15 9-17 * * 1-5") {
   Ok(s) => s.minute == "*/15" && s.dow == "1-5"
+  Err(_) => false
+}
+example match parse_cron("0\t0\t*\t*\t7") {
+  Ok(s) => s.dow == "7"
   Err(_) => false
 }
 example match parse_cron("60 * * * *") {
@@ -521,7 +569,8 @@ example match parse_cron("60 * * * *") {
 }
 {
   var fields: List<Text> = []
-  for part in text_split(text_trim(expr), " ") {
+  const normalized = text_replace(text_trim(expr), "\t", " ")
+  for part in text_split(normalized, " ") {
     if part != "" {
       fields = list_push<Text>(fields, part)
     }
@@ -541,7 +590,7 @@ example match parse_cron("60 * * * *") {
   if !validate_cron_field(fields[3], 1, 12) {
     return Err("invalid cron month field: " + fields[3])
   }
-  if !validate_cron_field(fields[4], 0, 6) {
+  if !validate_cron_field(fields[4], 0, 7) {
     return Err("invalid cron day-of-week field: " + fields[4])
   }
   return Ok(CronSpec {
@@ -558,8 +607,8 @@ function is_wildcard_day_field(field: Text) -> Bool {
 }
 
 /// Checks whether a parsed `CronSpec` fires at the given UTC calendar fields (`dow`: 0 = Sunday .. 6 = Saturday).
-/// Follows standard Vixie/OpenBSD cron semantics: when both `dom` and `dow` are explicitly restricted
-/// (neither starts with `*`, so `*` and `*/step` count as wildcards), either matching satisfies the day condition.
+/// Follows standard Vixie/OpenBSD cron semantics: `7` aliases Sunday, `value/step` runs from `value` in increments of `step`,
+/// and when both `dom` and `dow` are explicitly restricted (neither starts with `*`), either matching satisfies the day condition.
 function cron_matches(spec: CronSpec, minute: I64, hour: I64, dom: I64, month: I64, dow: I64) -> Bool
 example match parse_cron("*/15 9-17 * * 1-5") {
   Ok(s) => cron_matches(s, 30, 14, 4, 12, 5) && !cron_matches(s, 31, 14, 4, 12, 5) && !cron_matches(s, 30, 14, 4, 12, 0)
@@ -573,9 +622,21 @@ example match parse_cron("0 0 */2 * 1") {
   Ok(s) => !cron_matches(s, 0, 0, 9, 12, 3) && cron_matches(s, 0, 0, 7, 12, 1)
   Err(_) => false
 }
+example match parse_cron("5/15 * * * *") {
+  Ok(s) => cron_matches(s, 5, 0, 1, 1, 1) && cron_matches(s, 20, 0, 1, 1, 1) && !cron_matches(s, 10, 0, 1, 1, 1)
+  Err(_) => false
+}
+example match parse_cron("0 0 * * 5-7") {
+  Ok(s) => cron_matches(s, 0, 0, 6, 12, 0) && cron_matches(s, 0, 0, 5, 12, 6) && !cron_matches(s, 0, 0, 3, 12, 4)
+  Err(_) => false
+}
 {
   const dom_ok = field_matches(spec.dom, dom, 1)
-  const dow_ok = field_matches(spec.dow, dow, 0)
+  const dow_ok = if dow == 0 {
+    field_matches(spec.dow, 0, 0) || field_matches(spec.dow, 7, 0)
+  } else {
+    field_matches(spec.dow, dow, 0)
+  }
   const day_ok = if !is_wildcard_day_field(spec.dom) && !is_wildcard_day_field(spec.dow) {
     dom_ok || dow_ok
   } else {
