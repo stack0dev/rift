@@ -5,7 +5,7 @@ agent gets feedback after every edit, proves away runtime traps statically, reco
 replays every effect deterministically, and compiles to native code, WebAssembly, or
 freestanding C11.
 
-Status: v0.2.0. One crate dependency (`libc`). Runs on **macOS** (`aarch64` and `x86_64`
+Status: v0.3.0. One crate dependency (`libc`). Runs on **macOS** (`aarch64` and `x86_64`
 native JIT), **Linux** (`aarch64` and `x86_64` native JIT), and **Windows** (`x86_64`). See
 `docs/plan.md` for the roadmap and `docs/guide.md` (`rift guide`) for the full language
 reference embedded in the binary.
@@ -71,19 +71,22 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
   TLS 1.2/1.3 (`tls_*` via dynamic OpenSSL 4/3.x) with automatic hybrid post-quantum key
   exchange (`X25519MLKEM768`) and `tls_protocol` / `tls_group` inspection.
 - **Standalone AOT & WebAssembly**: full-runtime bundles, specialized TIR → C99 (`--aot-c`),
-  pure-Rust WebAssembly 1.0 + WASI preview1 + zero-dependency ESM/TypeScript bindings
-  (`--wasm --js`), and zero-libc / zero-heap freestanding C11 (`--freestanding`) for
-  `profile system` modules with `repr(C)` layout verification (`_Static_assert`).
+  pure-Rust WebAssembly 1.0 + WASI preview1 + RC-driven power-of-2 free-list allocator +
+  zero-dependency ESM/TypeScript bindings (`--wasm --js`), and zero-libc / zero-heap
+  freestanding C11 (`--freestanding`) for `profile system` modules with `repr(C)` layout
+  verification (`_Static_assert`).
 - **Content-addressed packages**: zero install-time code execution, SHA-256 pinning,
   transitive dependency resolution, shared `~/.rift/store/` cache, pure-Rust RFC 8032
   Ed25519 signing/verification, and signature-derived authority audits on upgrade.
 
 ## Packages and editor support
 
-- **Web & database stack** ([packages/rift-web](packages/rift-web/)): HTTP/1.1 and HTTPS servers, RFC 6455 WebSockets, signed sessions, auto-escaping HTML, SQLite, PostgreSQL over TLS with SCRAM-SHA-256 and `LISTEN`/`NOTIFY`, and checksum-verified migrations.
+- **Web & database stack** ([packages/rift-web](packages/rift-web/)): HTTP/1.1 and HTTPS servers, RFC 6455 WebSockets, signed sessions, auto-escaping HTML, SQLite, PostgreSQL over TLS with SCRAM-SHA-256 and `LISTEN`/`NOTIFY`, checksum-verified migrations, HTTP client & middleware (`web_client`, `web_mw`), batteries (`web_query`, `web_cache`, `web_jobs`, `web_mail`, `web_storage`), and stateless serverless Web Fetch WASM deployment (`web_edge` + `edge/` for Stack0, Vercel, Cloudflare Workers, Deno, Bun, and Node).
+- **Agent-native UI** ([packages/rift-ui](packages/rift-ui/)): deterministic Elm-style state/view UI framework compiling to a ~66 KB constant-memory WebAssembly bundle with a minimal browser DOM reconciler (live interactive demo on `rift.stack0.app`).
+- **Coding agent** ([packages/rift-agent](packages/rift-agent/)): general-purpose multi-provider coding agent written in Rift with provider adapters, structured tool execution, and session orchestration.
 - **React & TypeScript bridge** ([packages/rift-react](packages/rift-react/)): run compiled Rift modules in React through WebAssembly (`useRiftWasm`), call HTTP/WebSocket endpoints with typed hooks, and generate declarations with `rift ts-types`.
 - **Standard library** ([packages/rift-std](packages/rift-std/)): pure-Rift `std_path`, `std_url`, `std_csv`, `std_toml`, `std_regex`, `std_time`, and `std_cli`.
-- **3D CAD & rendering** ([packages/rift-3d](packages/rift-3d/)): zero-dependency pure-Rift SDF/CSG CAD engine, multi-core studio PNG raymarcher, and watertight binary STL, OBJ, and glTF 2.0 (`.glb`) exporters — compiles natively or to standalone zero-import WebAssembly (`rift build --wasm --js`). Includes a live browser studio server ([packages/rift-3d-examples/studio](packages/rift-3d-examples/studio/)).
+- **3D CAD, roof meshes & rendering** ([packages/rift-3d](packages/rift-3d/)): zero-dependency pure-Rift SDF/CSG CAD engine, exact-polygon 3D roof/house builder with textured multi-material `.glb` + OBJ/MTL/PNG export, 3D roof geometry defect validator (`roof_check`), multi-core studio PNG raymarcher & triangle raytracer, and watertight binary STL/OBJ/GLB exporters — compiles natively or to standalone zero-import WebAssembly (`rift build --wasm --js`). Includes a live browser studio server ([packages/rift-3d-examples/studio](packages/rift-3d-examples/studio/)).
 - **Computer vision** ([packages/rift-vision](packages/rift-vision/)): zero-dependency pure-Rift PNG encoding and stored-DEFLATE 8-bit RGB PNG decoding, Gaussian blur, Sobel gradients, Canny edge detection, Otsu thresholding, morphological ops, Standard Hough line detection, Manhattan orientation estimation, and connected-component labeling.
 - **Editor extension** ([editors/vscode](editors/vscode/)): syntax highlighting and `rift lsp` integration for VS Code and Grok Build (diagnostics, hover, quick fixes, formatting, go-to-definition).
 
@@ -218,8 +221,8 @@ unstarted jobs left on a queue when a run stops are freed with their arguments.
 | `src/pkg.rs`, `src/ed25519.rs` | Content-addressed package manager, transitive resolution, pure-Rust RFC 8032 Ed25519 signing |
 | `src/daemon.rs`, `src/mcp.rs`, `src/tools.rs` | Per-project daemon (Unix sockets / authenticated Windows loopback) and MCP server |
 | `src/format.rs`, `src/report.rs`, `src/prelude.rift` | Formatter, JSON diagnostics, built-in prelude |
-| `packages/rift-std/`, `packages/rift-web/`, `packages/rift-react/` | Pure-Rift standard library, web/DB stack, and React/WASM bridge |
-| `packages/rift-3d/`, `packages/rift-vision/` | Pure-Rift 3D SDF/CAD/PNG/STL/OBJ/GLB engine (+ live studio) and computer vision package |
+| `packages/rift-std/`, `packages/rift-web/`, `packages/rift-ui/`, `packages/rift-react/` | Pure-Rift standard library, web/DB/serverless stack, deterministic WASM UI framework, and React bridge |
+| `packages/rift-agent/`, `packages/rift-3d/`, `packages/rift-vision/` | Pure-Rift coding agent, 3D SDF/CAD/roof-mesh/PNG/STL/OBJ/GLB engine (+ validator & live studio), and computer vision package |
 | `tools/rift-coder/`, `site/` | Local model training/eval/MCP harness (`rift-coder`) and Pylon website (`rift.stack0.app`) |
 | `docs/guide.md`, `docs/guide-brief.md`, `docs/plan.md` | Embedded agent guides and roadmap |
 | `tests/` | Checker, runtime, multi-mode parity, daemon, WAL, sync, networking, FFI, WASM, packages, `system` profile, and fault-injection suites |

@@ -30,8 +30,10 @@ export default function llms(): LlmsTxt {
       {
         title: "Packages & Examples",
         links: [
-          { title: "rift-web", url: `${REPO}/tree/main/packages/rift-web`, notes: "HTTP/HTTPS, WebSockets, SQLite, PostgreSQL over TLS, migrations, sessions" },
-          { title: "rift-3d", url: `${REPO}/tree/main/packages/rift-3d`, notes: "Pure-Rift 3D SDF/CSG CAD engine, studio PNG raymarcher, STL/OBJ/GLB export, and live web studio" },
+          { title: "rift-web", url: `${REPO}/tree/main/packages/rift-web`, notes: "HTTP/HTTPS, WebSockets, SQLite, PostgreSQL over TLS, migrations, sessions, batteries (query/cache/jobs/mail/storage), and serverless Web Fetch WASM adapter" },
+          { title: "rift-ui", url: `${REPO}/tree/main/packages/rift-ui`, notes: "Agent-native deterministic UI framework compiling to a compact constant-memory WASM bundle with DOM reconciler" },
+          { title: "rift-agent", url: `${REPO}/tree/main/packages/rift-agent`, notes: "General-purpose multi-provider coding agent written in Rift" },
+          { title: "rift-3d", url: `${REPO}/tree/main/packages/rift-3d`, notes: "Pure-Rift 3D SDF/CSG CAD engine, exact-polygon roof mesh builder & validator, studio PNG raymarcher/raytracer, STL/OBJ/GLB export, and live web studio" },
           { title: "rift-vision", url: `${REPO}/tree/main/packages/rift-vision`, notes: "Pure-Rift PNG encode and stored-DEFLATE 8-bit RGB PNG decode, Gaussian, Sobel, Canny, Otsu, Hough lines, Manhattan orientation, connected components" },
           { title: "rift-std", url: `${REPO}/tree/main/packages/rift-std`, notes: "Pure-Rift std_path, std_url, std_csv, std_toml, std_regex, std_time, std_cli" },
         ],

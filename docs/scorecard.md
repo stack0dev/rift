@@ -14,7 +14,7 @@ gives its own date.
 | Respect | Languages to beat | Status |
 |---|---|---|
 | Agent success | TypeScript, Python | Not measured on frontier models (see Cheap-model success for local open-model baseline) |
-| Cheap-model success | TypeScript, Python | Ahead of strict TypeScript on local `inkling-2-mini:latest` (36 tasks, `n = 1`): `neutral` 83.3% vs 66.7%, 16.13 vs 10.18 correct/agent-hour (1.58×, `p = 0.2891`); all 36 tasks 80.6% vs 75.0% (1.23×, `p = 0.7744`). Python not measured |
+| Cheap-model success | TypeScript, Python | Ahead of strict TypeScript on local `inkling-2-mini:latest` (36 tasks, `n = 1`, 2026-12-04): `neutral` 91.7% (22/24) vs 75.0% (18/24), 26.03 vs 17.12 correct/agent-hour (1.52×, 4–0 head-to-head, `p = 0.1250`); all 36 tasks 91.7% (33/36) vs 80.6% (29/36), 26.69 vs 17.86/hr (1.49×, 5–1, `p = 0.2188`). Python not measured |
 | Check latency | TypeScript, Go, Python with a type checker | Rift meets its own targets except one; not compared |
 | Diagnostics an agent can act on | TypeScript, Rust | Not compared. `rift stops` gives each place a function can stop a verdict: proved, open, or fails (plan 096) |
 | Safe edits by several agents | Any language with git | Not compared |
@@ -26,7 +26,7 @@ gives its own date.
 | Expressiveness | TypeScript, Rust, Go | Behind |
 | Concurrency | Go, Rust | Tasks (`spawn`, `wait`) run on worker threads (and lower deterministically to single-threaded WASM in `--wasm`). Against Go: a spawn then a wait costs less; independent tasks spread over threads the same within 10%; tasks that wait for tasks spread the same within 10%. Channels work and replay exactly, at 0.8 to 2.3 times Go's wall time (worst with 8 producers and 8 consumers on one channel on 8 or more threads). A task that waits for input, a child process, or a file leaves its thread, so other tasks run meanwhile, also on one thread (plan 085). TCP, UDP, and TLS (`net_*`, `udp_*`, `tls_*` with OpenSSL 4/3 TLS 1.2+ and `X25519MLKEM768` post-quantum preference) work: a waiting connection costs no thread, a TCP server on 8 threads answers 102,000 requests per second against Go's 104,000 with the same p99, and recordings replay with no network. Behind Go: 10,000 idle connections hold 526 MB against 45 MB. `sleep_ms` and a time limit on a network call or a `receive` exist (plan 094); timers cost no thread. `select` over receive, send, wait, and time arms exists and replays (plan 095), at 1.7 to 2.4 times Go's wall time |
 | Mutable data | All | Not built |
-| Libraries and packages | All | Behind. Content-addressed signed packages (`rift pkg`, Ed25519 verification, authority diffs) and first-party packages (`rift-web`, `rift-react`, `rift-3d`, `rift-vision`) exist, but the ecosystem is early |
+| Libraries and packages | All | Behind. Content-addressed signed packages (`rift pkg`, Ed25519 verification, authority diffs) and first-party packages (`rift-std`, `rift-web` with batteries & serverless WASM adapter, `rift-ui`, `rift-react`, `rift-agent`, `rift-3d`, `rift-vision`) exist, but the ecosystem is early |
 | Systems programming | Rust, C | `profile system` shipped (`repr(C)`, `linear` resources, exclusive `inout`, zero-libc `--freestanding` C11 AOT backend, `Bytes` and bit ops); not yet benchmarked head-to-head against Rust/C systems code |
 | Model familiarity | TypeScript, Python | Behind |
 
@@ -50,50 +50,51 @@ same daemon, transactions, and repairs over an existing language.
 The measure is how close a small open model in Rift gets to a frontier model in
 TypeScript on the same tasks, and correct tasks per dollar.
 
-Measured on 2026-11-28 on an Apple M3 Ultra running local Ollama
+Measured on 2026-12-04 on an Apple M3 Ultra running local Ollama
 (`inkling-2-mini:latest`, `--think low`, `--max-turns 25`, `--timeout 480`,
 `$0.00` API cost) across all 36 tasks in `bench/measured.txt` (`n = 1` counted
-run per task per language; 72 counted runs, 4 uncounted HTTP 500 tool-call
-retries). Rift ran with `--brief-guide true` (11 KB brief guide, ~2.8k tokens)
-and `--rift-mcp true` (`rift mcp` tools attached alongside the 6 base tools);
-strict TypeScript ran with the 6 base tools (`tsc -p .`, `node`).
+run per task per language; 72 counted runs, 4 uncounted runs left out due to
+transient runner/environment errors). Rift ran with `--brief-guide true`
+(14.5 KB brief guide, ~3.6k tokens) and `--rift-mcp true` (`rift mcp` tools
+attached alongside the 6 base tools); strict TypeScript ran with the 6 base
+tools (`tsc -p .`, `node`).
 
 Primary comparison — `group neutral` (24 tasks, 48 runs):
 
 | Language | Kind | Passed | Rate (95% CI) | Correct / agent-hour | Output tok / correct | Timed out |
 |---|---|---:|---:|---:|---:|---:|
-| Rift MCP | `fix` | 8 / 8 | 100.0% (67.6%–100.0%) | 31.70 | 4,240 | 0 |
-| Rift MCP | `change` | 2 / 6 | 33.3% (9.7%–70.0%) | 4.30 | 34,706 | 0 |
-| Rift MCP | `trace` | 10 / 10 | 100.0% (72.2%–100.0%) | 19.14 | 6,034 | 0 |
-| **Rift MCP** | **all** | **20 / 24** | **83.3% (64.1%–93.3%)** | **16.13** | **8,184** | **0** |
-| TypeScript | `fix` | 5 / 8 | 62.5% (30.6%–86.3%) | 10.02 | 13,102 | 1 |
-| TypeScript | `change` | 4 / 6 | 66.7% (30.0%–90.3%) | 14.72 | 10,883 | 0 |
-| TypeScript | `trace` | 7 / 10 | 70.0% (39.7%–89.2%) | 8.74 | 14,181 | 1 |
-| **TypeScript** | **all** | **16 / 24** | **66.7% (46.7%–82.0%)** | **10.18** | **13,019** | **2** |
+| Rift MCP | `fix` | 8 / 8 | 100.0% (67.6%–100.0%) | 54.82 | 3,854 | 0 |
+| Rift MCP | `change` | 5 / 6 | 83.3% (43.6%–97.0%) | 25.06 | 9,998 | 0 |
+| Rift MCP | `trace` | 9 / 10 | 90.0% (59.6%–98.2%) | 18.01 | 8,828 | 1 |
+| **Rift MCP** | **all** | **22 / 24** | **91.7% (74.2%–97.7%)** | **26.03** | **7,285** | **1** |
+| TypeScript | `fix` | 6 / 8 | 75.0% (40.9%–92.9%) | 15.61 | 14,164 | 0 |
+| TypeScript | `change` | 4 / 6 | 66.7% (30.0%–90.3%) | 27.71 | 9,960 | 0 |
+| TypeScript | `trace` | 8 / 10 | 80.0% (49.0%–94.3%) | 15.31 | 13,467 | 0 |
+| **TypeScript** | **all** | **18 / 24** | **75.0% (55.1%–88.0%)** | **17.12** | **12,920** | **0** |
 
-- `neutral` throughput ratio (Rift over TypeScript): **1.58×** (target 1.25×);
-  Rift higher on 6 tasks, TypeScript higher on 2, equal on 16 (`+16.7` points,
-  two-sided sign test `p = 0.2891`).
-- All 36 tasks (72 runs): Rift **29 / 36 (80.6%, 13.51/hr, 8,861 out
-  tok/correct)** vs. TypeScript **27 / 36 (75.0%, 10.97/hr, 12,312 out
-  tok/correct)** — **1.23×** throughput, Rift higher on 7, TypeScript higher on
-  5, equal on 24 (`+5.6` points, `p = 0.7744`). By kind across all 36 tasks:
-  Rift went **12 / 12 (100%, 32.52/hr = 2.65× TS)** on `fix` and **12 / 12
-  (100%, 16.99/hr = 1.75× TS)** on `trace`, while lagging on `change` (**5 / 12
-  = 41.7%, 4.67/hr** vs. TS **9 / 12 = 75.0%, 11.23/hr**).
-- `group rift-favored` (11 tasks): Rift 8 / 11 (72.7%, 9.34/hr) vs. TypeScript
-  10 / 11 (90.9%, 11.93/hr; 0.78×, `p = 0.6250`). `group rift-hindered` (1 task,
-  `trace-calc-definitions`): both 1 / 1 (19.91 vs. 19.41/hr; 1.03×).
-- Targeted follow-up after commit `caa750b` (adding `match`/`?` unwrap hints to
-  `TYP005` on `Option`/`Result`, `list_set`/`Map`-key gotchas to
-  `docs/guide-brief.md`, and an MCP-tool reminder in `openai_agent.py`):
-  re-running the 7 previously failed `change-*` Rift tasks alone flipped **6 / 7
-  to pass** (85.7%), including **4 / 4 (100%)** of the failed `neutral`
-  `change-*` tasks (`change-cost-breakdown`, `change-fx-rate-by-day`,
-  `change-library-fine-cap`, `change-vote-ranking`), plus `change-config-result`
-  and `change-ticket-status`; only `change-seat-id` timed out. (Reported
-  separately from the single-pass 36-task run above; a fresh paired 36-task
-  re-run is needed before combining pass rates.)
+- `neutral` throughput ratio (Rift over TypeScript): **1.52×** (target 1.25×);
+  Rift higher on 4 tasks, TypeScript higher on 0, equal on 20 (`+16.7` points,
+  two-sided sign test `p = 0.1250`), using 44% fewer output tokens per correct
+  task (7,285 vs. 12,920).
+- All 36 tasks (72 runs): Rift **33 / 36 (91.7%, 95% CI 78.2%–97.1%,
+  26.69/hr, 7,638 out tok/correct)** vs. TypeScript **29 / 36 (80.6%, 95% CI
+  65.0%–90.2%, 17.86/hr, 12,968 out tok/correct)** — **1.49×** throughput,
+  Rift higher on 5 tasks, TypeScript higher on 1, equal on 30 (`+11.1` points,
+  `p = 0.2188`). By kind across all 36 tasks: Rift went **12 / 12 (100.0%,
+  63.13/hr = 2.78× TS)** on `fix`, **10 / 12 (83.3%, 20.47/hr)** on `change`
+  (matching TS **10 / 12 = 83.3%, 20.86/hr**), and **11 / 12 (91.7%,
+  19.71/hr = 1.54× TS)** on `trace` (vs. TS **9 / 12 = 75.0%, 12.78/hr**).
+  The 3 Rift failures were `change-config-result`, `trace-rate-limit` (timed
+  out), and `change-vote-ranking`.
+- `group rift-favored` (11 tasks): Rift 10 / 11 (90.9%, 27.92/hr) vs.
+  TypeScript 10 / 11 (90.9%, 19.08/hr; 1.46×, `p = 1.0000`). `group
+  rift-hindered` (1 task, `trace-calc-definitions`): both 1 / 1 (29.99 vs.
+  20.83/hr; 1.44×).
+- Progression from the earlier 2026-11-28 baseline (`neutral` 20 / 24 = 83.3%
+  at 16.13/hr; all 36: 29 / 36 = 80.6% at 13.51/hr): adding `match`/`?` unwrap
+  hints to `TYP005`, `list_set`/map-key gotchas to `docs/guide-brief.md`, and
+  per-request timeouts/retries raised `change` from 5 / 12 (41.7%) to 10 / 12
+  (83.3%) and nearly doubled overall Rift throughput (13.51 → 26.69/hr).
 - Caveats: `n = 1` run per task lacks statistical power for small pass-rate
   differences (5 runs per task are needed to reach ~25-point resolution on
   `neutral`); Rift had MCP tools attached while TypeScript used plain file and
