@@ -1,0 +1,764 @@
+module poly
+
+import vec3
+
+/// A 2D plan coordinate `(x_east, y_north)` in meters.
+type Pt2 = record {
+  x: F64
+  y: F64
+}
+
+/// An exact roof plane `z = a * x + b * y + c` in plan coordinates (`+Z` up).
+type Plane = record {
+  a: F64
+  b: F64
+  c: F64
+}
+
+/// Optional orthophoto bounding box mapping `(x, y)` plan meters to glTF UV `[0, 1]`.
+type UvBounds = record {
+  min_x: F64
+  min_y: F64
+  max_x: F64
+  max_y: F64
+}
+
+/// Exact triangulated polygon geometry with 2D vertices and flat triangle index triples.
+type Triangulated2D = record {
+  vertices: List<Pt2>
+  indices: List<I64>
+}
+
+function pt2(x: F64, y: F64) -> Pt2 {
+  return Pt2 { x: x, y: y }
+}
+
+function plane(a: F64, b: F64, c: F64) -> Plane {
+  return Plane { a: a, b: b, c: c }
+}
+
+/// Evaluates elevation `z = a * x + b * y + c` on `p`.
+function eval_plane(p: Plane, x: F64, y: F64) -> F64
+example f64_abs(eval_plane(plane(0.5, -0.25, 3.0), 2.0, 4.0) - 3.0) < 0.000001
+{
+  return p.a * x + p.b * y + p.c
+}
+
+/// Converts plan coordinates `(x_east, y_north, z_up)` into right-handed Y-up glTF coordinates `(x, z, -y)`.
+function to_gltf_vec3(x: F64, y_north: F64, z_up: F64) -> vec3.Vec3 {
+  return vec3.v3(x, z_up, -y_north)
+}
+
+/// Unit upward surface normal in glTF Y-up space for plane `z = a*x + b*y + c`.
+function plane_normal_gltf(p: Plane) -> vec3.Vec3
+example f64_abs(vec3.v_dot(plane_normal_gltf(plane(0.5, 0.25, 1.0)), vec3.v3(1.0, 0.5, 0.0))) < 0.000001
+example f64_abs(vec3.v_dot(plane_normal_gltf(plane(0.5, 0.25, 1.0)), vec3.v3(0.0, 0.25, -1.0))) < 0.000001
+example plane_normal_gltf(plane(0.5, 0.25, 1.0)).y > 0.0
+{
+  return vec3.v_norm(vec3.v3(-p.a, 1.0, p.b))
+}
+
+function cross2(a: Pt2, b: Pt2, c: Pt2) -> F64 {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+type TwoF64 = record {
+  hi: F64
+  lo: F64
+}
+
+/// Exact error-free product `a * b = hi + lo` via Veltkamp splitting (Shewchuk Theorem 18).
+function two_prod(a: F64, b: F64) -> TwoF64 {
+  const p = a * b
+  const splitter = 134217729.0
+  const ca = splitter * a
+  const a_hi = ca - (ca - a)
+  const a_lo = a - a_hi
+  const cb = splitter * b
+  const b_hi = cb - (cb - b)
+  const b_lo = b - b_hi
+  const err = ((a_hi * b_hi - p) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo
+  return TwoF64 { hi: p, lo: err }
+}
+
+/// Exact non-overlapping floating-point expansion growth `e + b` (Shewchuk Theorem 12).
+function grow_expansion(e: List<F64>, b: F64) -> List<F64> {
+  var q = b
+  var out: List<F64> = []
+  for enow in e {
+    const q_new = q + enow
+    const bv = q_new - q
+    const hh = (q - (q_new - bv)) + (enow - bv)
+    q = q_new
+    if hh != 0.0 {
+      out = list_push<F64>(out, hh)
+    }
+  }
+  if q != 0.0 {
+    out = list_push<F64>(out, q)
+  }
+  return out
+}
+
+function add_two_prod(e: List<F64>, x: F64, y: F64, sign: F64) -> List<F64> {
+  const p = two_prod(x, y)
+  var out = e
+  if p.hi != 0.0 {
+    out = grow_expansion(out, sign * p.hi)
+  }
+  if p.lo != 0.0 {
+    out = grow_expansion(out, sign * p.lo)
+  }
+  return out
+}
+
+/// Exact orientation sign (`-1`, `0`, `+1`) of `(b - a) x (c - a)` for representable IEEE-754 F64 inputs.
+/// Uses a conservative fast filter, falling back to an exact Shewchuk expansion of the 6 raw products.
+function orient2d_sign(a: Pt2, b: Pt2, c: Pt2) -> I64
+example orient2d_sign(pt2(0.0, 0.0), pt2(1.0, 0.0), pt2(0.0, 1.0)) == 1
+example orient2d_sign(pt2(0.0, 0.0), pt2(1.0, 1.0), pt2(0.5, 0.5)) == 0
+example orient2d_sign(pt2(0.0, 0.0), pt2(1.0, 1.0), pt2(0.5, 0.5 + 0.00000000000000011102230246251565)) == 1
+example orient2d_sign(pt2(0.0, 0.0), pt2(1.0, 1.0), pt2(0.5, 0.5 - 0.00000000000000011102230246251565)) == -1
+{
+  const det_l = (b.x - a.x) * (c.y - a.y)
+  const det_r = (b.y - a.y) * (c.x - a.x)
+  const det = det_l - det_r
+  const detsum = f64_abs(det_l) + f64_abs(det_r)
+  if f64_abs(det) > detsum * 0.0000000000001 {
+    if det > 0.0 {
+      return 1
+    }
+    return -1
+  }
+  // Exact determinant: (bx*cy - by*cx) + (cx*ay - cy*ax) + (ax*by - ay*bx)
+  var exp: List<F64> = []
+  exp = add_two_prod(exp, b.x, c.y, 1.0)
+  exp = add_two_prod(exp, b.y, c.x, -1.0)
+  exp = add_two_prod(exp, c.x, a.y, 1.0)
+  exp = add_two_prod(exp, c.y, a.x, -1.0)
+  exp = add_two_prod(exp, a.x, b.y, 1.0)
+  exp = add_two_prod(exp, a.y, b.x, -1.0)
+  const n = list_length<F64>(exp)
+  if n == 0 {
+    return 0
+  }
+  const top = exp[n - 1]
+  if top > 0.0 {
+    return 1
+  }
+  if top < 0.0 {
+    return -1
+  }
+  return 0
+}
+
+function dist2_sq(a: Pt2, b: Pt2) -> F64 {
+  const dx = a.x - b.x
+  const dy = a.y - b.y
+  return dx * dx + dy * dy
+}
+
+/// Signed shoelace area of a 2D polygon ring (`> 0` is CCW, `< 0` is CW), computed relative to `ring[0]`
+/// so small rings at large projected (e.g. UTM) coordinates preserve full floating-point precision.
+function signed_area(ring: List<Pt2>) -> F64
+example f64_abs(signed_area([pt2(0.0, 0.0), pt2(4.0, 0.0), pt2(4.0, 3.0), pt2(0.0, 3.0)]) - 12.0) < 0.000001
+example f64_abs(signed_area([pt2(500001.0, 5000001.0), pt2(500001.01, 5000001.0), pt2(500001.01, 5000001.01), pt2(500001.0, 5000001.01)]) - 0.0001) < 0.000000001
+{
+  const n = list_length<Pt2>(ring)
+  if n < 3 {
+    return 0.0
+  }
+  const ox = ring[0].x
+  const oy = ring[0].y
+  var sum = 0.0
+  var i = 0
+  while i < n {
+    const a = ring[i]
+    const b = ring[(i + 1) % n]
+    const ax = a.x - ox
+    const ay = a.y - oy
+    const bx = b.x - ox
+    const by = b.y - oy
+    sum = sum + (ax * by - bx * ay)
+    i = i + 1
+  }
+  return sum * 0.5
+}
+
+function reverse_ring(ring: List<Pt2>) -> List<Pt2> {
+  var out: List<Pt2> = []
+  var i = list_length<Pt2>(ring) - 1
+  while i >= 0 {
+    out = list_push<Pt2>(out, ring[i])
+    i = i - 1
+  }
+  return out
+}
+
+/// Removes consecutive duplicate vertices and a redundant closing vertex if `last == first` using scale-relative tolerance.
+function clean_ring(ring: List<Pt2>) -> List<Pt2>
+example list_length<Pt2>(clean_ring([pt2(0.0, 0.0), pt2(1.0, 0.0), pt2(1.0, 1.0), pt2(0.0, 0.0)])) == 3
+{
+  var finite: List<Pt2> = []
+  for p in ring {
+    if f64_is_finite(p.x) && f64_is_finite(p.y) {
+      finite = list_push<Pt2>(finite, p)
+    }
+  }
+  const nf = list_length<Pt2>(finite)
+  if nf == 0 {
+    return []
+  }
+  var min_x = finite[0].x
+  var max_x = finite[0].x
+  var min_y = finite[0].y
+  var max_y = finite[0].y
+  var fi = 1
+  while fi < nf {
+    min_x = f64_min(min_x, finite[fi].x)
+    max_x = f64_max(max_x, finite[fi].x)
+    min_y = f64_min(min_y, finite[fi].y)
+    max_y = f64_max(max_y, finite[fi].y)
+    fi = fi + 1
+  }
+  const dx = max_x - min_x
+  const dy = max_y - min_y
+  const eps = f64_max((dx * dx + dy * dy) * 0.000000000000000001, 0.000000000000000000000000000001)
+  var out: List<Pt2> = []
+  for p in finite {
+    const n = list_length<Pt2>(out)
+    if n == 0 || dist2_sq(out[n - 1], p) > eps {
+      out = list_push<Pt2>(out, p)
+    }
+  }
+  const m = list_length<Pt2>(out)
+  if m > 1 && dist2_sq(out[0], out[m - 1]) <= eps {
+    var trimmed: List<Pt2> = []
+    var i = 0
+    while i < m - 1 {
+      trimmed = list_push<Pt2>(trimmed, out[i])
+      i = i + 1
+    }
+    out = trimmed
+  }
+  return out
+}
+
+/// Ensures a ring is oriented counter-clockwise (`signed_area > 0`).
+function ensure_ccw(ring: List<Pt2>) -> List<Pt2> {
+  const c = clean_ring(ring)
+  if signed_area(c) < 0.0 {
+    return reverse_ring(c)
+  }
+  return c
+}
+
+/// Ensures a ring is oriented clockwise (`signed_area < 0`, standard for interior holes).
+function ensure_cw(ring: List<Pt2>) -> List<Pt2> {
+  const c = clean_ring(ring)
+  if signed_area(c) > 0.0 {
+    return reverse_ring(c)
+  }
+  return c
+}
+
+function point_in_tri_eps(p: Pt2, a: Pt2, b: Pt2, c: Pt2, eps: F64) -> Bool {
+  const c1 = cross2(a, b, p)
+  const c2 = cross2(b, c, p)
+  const c3 = cross2(c, a, p)
+  return c1 >= -eps && c2 >= -eps && c3 >= -eps
+}
+
+function point_in_tri(p: Pt2, a: Pt2, b: Pt2, c: Pt2) -> Bool {
+  const area_scale = f64_max(f64_abs(cross2(a, b, c)), 0.00000000000000000001)
+  return point_in_tri_eps(p, a, b, c, area_scale * 0.000000001)
+}
+
+function segments_intersect_open(a: Pt2, b: Pt2, c: Pt2, d: Pt2, eps: F64) -> Bool {
+  const o1 = cross2(a, b, c)
+  const o2 = cross2(a, b, d)
+  const o3 = cross2(c, d, a)
+  const o4 = cross2(c, d, b)
+  if ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
+    ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps)) {
+    return true
+  }
+  // Reject if a non-incident vertex c or d lies strictly on segment (a, b).
+  const abx = b.x - a.x
+  const aby = b.y - a.y
+  const len2 = abx * abx + aby * aby
+  if len2 <= 0.00000000000000000001 {
+    return false
+  }
+  if f64_abs(o1) <= eps {
+    const tc = ((c.x - a.x) * abx + (c.y - a.y) * aby) / len2
+    if tc > 0.000001 && tc < 0.999999 {
+      return true
+    }
+  }
+  if f64_abs(o2) <= eps {
+    const td = ((d.x - a.x) * abx + (d.y - a.y) * aby) / len2
+    if td > 0.000001 && td < 0.999999 {
+      return true
+    }
+  }
+  return false
+}
+
+/// Checks whether open bridge segment `(m, outer[target_idx])` is visible without crossing any non-incident edge of `outer`.
+function bridge_vertex_visible(outer: List<Pt2>, m: Pt2, target_idx: I64, scale_sq: F64) -> Bool {
+  const n = list_length<Pt2>(outer)
+  const target = outer[target_idx]
+  const eps = scale_sq * 0.000000000001
+  var i = 0
+  while i < n {
+    const j = (i + 1) % n
+    if i != target_idx && j != target_idx {
+      if segments_intersect_open(m, target, outer[i], outer[j], eps) {
+        return false
+      }
+    }
+    i = i + 1
+  }
+  return true
+}
+
+function ring_scale_sq(ring: List<Pt2>) -> F64 {
+  const n = list_length<Pt2>(ring)
+  if n == 0 {
+    return 1.0
+  }
+  var min_x = ring[0].x
+  var max_x = ring[0].x
+  var min_y = ring[0].y
+  var max_y = ring[0].y
+  var i = 1
+  while i < n {
+    min_x = f64_min(min_x, ring[i].x)
+    max_x = f64_max(max_x, ring[i].x)
+    min_y = f64_min(min_y, ring[i].y)
+    max_y = f64_max(max_y, ring[i].y)
+    i = i + 1
+  }
+  const dx = max_x - min_x
+  const dy = max_y - min_y
+  return f64_max(dx * dx + dy * dy, 0.00000000000000000001)
+}
+
+type BridgeTarget = record {
+  use_vertex: Bool
+  vertex_idx: I64
+  split_edge: I64
+  split_pt: Pt2
+}
+
+function rightmost_vertex_idx(ring: List<Pt2>) -> I64 {
+  const n = list_length<Pt2>(ring)
+  var best = 0
+  var i = 1
+  while i < n {
+    if ring[i].x > ring[best].x || (ring[i].x == ring[best].x && ring[i].y > ring[best].y) {
+      best = i
+    }
+    i = i + 1
+  }
+  return best
+}
+
+/// Finds a mutually visible bridge target on `outer` for a hole's rightmost vertex `m`.
+/// Checks visibility against all outer edges and falls back to another visible vertex or the exact closest ray hit.
+function find_bridge_target(outer: List<Pt2>, m: Pt2) -> BridgeTarget {
+  const n = list_length<Pt2>(outer)
+  const scale_sq = ring_scale_sq(outer)
+  const eps_len = f64_sqrt(scale_sq) * 0.000000001
+  var best_x = 1000000000000000.0
+  var has_hit = false
+  var hit_edge = 0
+  var i = 0
+  while i < n {
+    const a = outer[i]
+    const b = outer[(i + 1) % n]
+    const spans_y = (a.y <= m.y && b.y > m.y) || (b.y <= m.y && a.y > m.y)
+    if spans_y {
+      const denom = b.y - a.y
+      if f64_abs(denom) > 0.00000000000001 {
+        const ix = a.x + ((m.y - a.y) / denom) * (b.x - a.x)
+        if ix >= m.x - eps_len && (!has_hit || ix < best_x) {
+          best_x = ix
+          has_hit = true
+          hit_edge = i
+        }
+      }
+    }
+    i = i + 1
+  }
+
+  if has_hit {
+    const ea = outer[hit_edge]
+    const eb = outer[(hit_edge + 1) % n]
+    const p_idx = if ea.x >= eb.x { hit_edge } else { (hit_edge + 1) % n }
+    const p_pt = outer[p_idx]
+    const i_pt = pt2(best_x, m.y)
+
+    // Pick minimum-angle visible reflex vertex inside triangle (m, i_pt, p_pt).
+    var chosen = p_idx
+    var best_cos = -2.0
+    var best_dist = dist2_sq(m, p_pt)
+    var has_reflex = false
+    var r = 0
+    while r < n {
+      if r != p_idx {
+        const prev = outer[(r + n - 1) % n]
+        const curr = outer[r]
+        const next = outer[(r + 1) % n]
+        if cross2(prev, curr, next) < 0.0 {
+          const inside = if cross2(m, i_pt, p_pt) >= 0.0 {
+            point_in_tri(curr, m, i_pt, p_pt)
+          } else {
+            point_in_tri(curr, m, p_pt, i_pt)
+          }
+          if inside && bridge_vertex_visible(outer, m, r, scale_sq) {
+            const dx = curr.x - m.x
+            const dy = curr.y - m.y
+            const d2 = dx * dx + dy * dy
+            const len = f64_sqrt(d2)
+            const cos_a = if len > 0.000000000001 { dx / len } else { 1.0 }
+            if !has_reflex || cos_a > best_cos + 0.000000001 || (f64_abs(cos_a - best_cos) <= 0.000000001 && d2 < best_dist) {
+              has_reflex = true
+              best_cos = cos_a
+              best_dist = d2
+              chosen = r
+            }
+          }
+        }
+      }
+      r = r + 1
+    }
+    if bridge_vertex_visible(outer, m, chosen, scale_sq) {
+      return BridgeTarget { use_vertex: true, vertex_idx: chosen, split_edge: 0, split_pt: outer[chosen] }
+    }
+    // Check if the exact ray hit coincides with an outer endpoint, else split hit_edge at i_pt (guaranteed visible).
+    if dist2_sq(i_pt, ea) <= scale_sq * 0.000000000001 {
+      return BridgeTarget { use_vertex: true, vertex_idx: hit_edge, split_edge: 0, split_pt: ea }
+    }
+    if dist2_sq(i_pt, eb) <= scale_sq * 0.000000000001 {
+      return BridgeTarget { use_vertex: true, vertex_idx: (hit_edge + 1) % n, split_edge: 0, split_pt: eb }
+    }
+    return BridgeTarget { use_vertex: false, vertex_idx: 0, split_edge: hit_edge, split_pt: i_pt }
+  }
+
+  // Fallback when horizontal ray hits no edge: pick closest visible vertex.
+  var best_idx = 0
+  var best_d = 1000000000000000000000.0
+  var found_vis = false
+  var k = 0
+  while k < n {
+    const d = dist2_sq(outer[k], m)
+    if bridge_vertex_visible(outer, m, k, scale_sq) && (!found_vis || d < best_d) {
+      best_d = d
+      best_idx = k
+      found_vis = true
+    }
+    k = k + 1
+  }
+  return BridgeTarget { use_vertex: true, vertex_idx: best_idx, split_edge: 0, split_pt: outer[best_idx] }
+}
+
+/// Splices a single CW hole into a CCW outer ring at a verified visible bridge.
+function splice_hole(outer: List<Pt2>, hole_cw: List<Pt2>) -> List<Pt2> {
+  const no = list_length<Pt2>(outer)
+  const nh = list_length<Pt2>(hole_cw)
+  if no < 3 || nh < 3 {
+    return outer
+  }
+  const hi = rightmost_vertex_idx(hole_cw)
+  const bt = find_bridge_target(outer, hole_cw[hi])
+  var merged: List<Pt2> = []
+  if bt.use_vertex {
+    var i = 0
+    while i <= bt.vertex_idx {
+      merged = list_push<Pt2>(merged, outer[i])
+      i = i + 1
+    }
+    var k = 0
+    while k < nh {
+      merged = list_push<Pt2>(merged, hole_cw[(hi + k) % nh])
+      k = k + 1
+    }
+    merged = list_push<Pt2>(merged, hole_cw[hi])
+    var j = bt.vertex_idx
+    while j < no {
+      merged = list_push<Pt2>(merged, outer[j])
+      j = j + 1
+    }
+    return merged
+  }
+  // Splice directly at the visible ray-intersection point on `bt.split_edge`.
+  var i = 0
+  while i <= bt.split_edge {
+    merged = list_push<Pt2>(merged, outer[i])
+    i = i + 1
+  }
+  merged = list_push<Pt2>(merged, bt.split_pt)
+  var k = 0
+  while k < nh {
+    merged = list_push<Pt2>(merged, hole_cw[(hi + k) % nh])
+    k = k + 1
+  }
+  merged = list_push<Pt2>(merged, hole_cw[hi])
+  merged = list_push<Pt2>(merged, bt.split_pt)
+  var j = bt.split_edge + 1
+  while j < no {
+    merged = list_push<Pt2>(merged, outer[j])
+    j = j + 1
+  }
+  return merged
+}
+
+/// Merges arbitrary interior holes into a CCW outer boundary sorted by rightmost X (right-to-left).
+function merge_holes(outer_raw: List<Pt2>, holes_raw: List<List<Pt2>>) -> List<Pt2> {
+  var outer = ensure_ccw(outer_raw)
+  const outer_area = f64_abs(signed_area(outer))
+  const min_hole_area = f64_min(0.00000001, outer_area * 0.0000000001)
+  var holes: List<List<Pt2>> = []
+  for h in holes_raw {
+    const cw = ensure_cw(h)
+    if list_length<Pt2>(cw) >= 3 && f64_abs(signed_area(cw)) > min_hole_area {
+      holes = list_push<List<Pt2>>(holes, cw)
+    }
+  }
+  // Simple selection sort descending by rightmost vertex x so nested/adjacent bridges never cross.
+  var remaining = holes
+  while list_length<List<Pt2>>(remaining) > 0 {
+    var best_idx = 0
+    const first_h = remaining[0]
+    var best_x = first_h[rightmost_vertex_idx(first_h)].x
+    var i = 1
+    while i < list_length<List<Pt2>>(remaining) {
+      const ch = remaining[i]
+      const cx = ch[rightmost_vertex_idx(ch)].x
+      if cx > best_x {
+        best_x = cx
+        best_idx = i
+      }
+      i = i + 1
+    }
+    outer = splice_hole(outer, remaining[best_idx])
+    var next_rem: List<List<Pt2>> = []
+    var j = 0
+    while j < list_length<List<Pt2>>(remaining) {
+      if j != best_idx {
+        next_rem = list_push<List<Pt2>>(next_rem, remaining[j])
+      }
+      j = j + 1
+    }
+    remaining = next_rem
+  }
+  return outer
+}
+
+function remove_at_i64(xs: List<I64>, idx: I64) -> List<I64> {
+  var out: List<I64> = []
+  var i = 0
+  const n = list_length<I64>(xs)
+  while i < n {
+    if i != idx {
+      out = list_push<I64>(out, xs[i])
+    }
+    i = i + 1
+  }
+  return out
+}
+
+function is_ear(verts: List<Pt2>, active: List<I64>, pos: I64, allow_zero: Bool, scale_sq: F64) -> Bool {
+  const m = list_length<I64>(active)
+  const i_prev = active[(pos + m - 1) % m]
+  const i_curr = active[pos]
+  const i_next = active[(pos + 1) % m]
+  const a = verts[i_prev]
+  const b = verts[i_curr]
+  const c = verts[i_next]
+  const ori = orient2d_sign(a, b, c)
+  const area2 = cross2(a, b, c)
+  const area_eps = scale_sq * 0.000000000001
+  if allow_zero {
+    if ori < 0 {
+      return false
+    }
+  } else {
+    if ori <= 0 || area2 <= area_eps {
+      return false
+    }
+  }
+  var k = 0
+  while k < m {
+    const idx = active[k]
+    if idx != i_prev && idx != i_curr && idx != i_next {
+      const p = verts[idx]
+      // Skip only exact duplicate bridge vertices coinciding with triangle corners.
+      const is_bridge_dup = (p.x == a.x && p.y == a.y) || (p.x == b.x && p.y == b.y) || (p.x == c.x && p.y == c.y)
+      if !is_bridge_dup {
+        // Exact Shewchuk orientation test: rejects any vertex inside or on the ear (down to 1 ULP)
+        // while keeping valid narrow ears whose exterior notch vertices lie strictly outside.
+        if orient2d_sign(a, b, p) >= 0 && orient2d_sign(b, c, p) >= 0 && orient2d_sign(c, a, p) >= 0 {
+          return false
+        }
+      }
+    }
+    k = k + 1
+  }
+  return true
+}
+
+/// Ear-clipping triangulation of a simple CCW polygon (including bridge-merged holes) using scale-relative tolerances.
+/// Returns `Err` if no valid ear remains rather than emitting unchecked crossing triangles.
+function try_triangulate_ring(verts: List<Pt2>) -> Result<List<I64>, Text>
+example match try_triangulate_ring([
+  pt2(0.0, 0.0), pt2(1.0, 0.0), pt2(1.0, 1.0), pt2(0.500001, 1.0),
+  pt2(0.500001, 0.0000000000001), pt2(0.5000005, 0.0000000000001),
+  pt2(0.5, 0.0000000000001), pt2(0.5, 1.0), pt2(0.0, 1.0)
+]) {
+  Ok(idx) => list_length<I64>(idx) >= 12
+  Err(_) => false
+}
+{
+  const n = list_length<Pt2>(verts)
+  if n < 3 {
+    return Ok([])
+  }
+  const scale_sq = ring_scale_sq(verts)
+  var active: List<I64> = []
+  var i = 0
+  while i < n {
+    active = list_push<I64>(active, i)
+    i = i + 1
+  }
+  var tris: List<I64> = []
+  var guard = 0
+  const max_iters = n * 4 + 16
+  while list_length<I64>(active) > 3 && guard < max_iters {
+    guard = guard + 1
+    const m = list_length<I64>(active)
+    var clipped = false
+    var p = 0
+    while p < m {
+      if is_ear(verts, active, p, false, scale_sq) {
+        const i_prev = active[(p + m - 1) % m]
+        const i_curr = active[p]
+        const i_next = active[(p + 1) % m]
+        tris = list_push<I64>(tris, i_prev)
+        tris = list_push<I64>(tris, i_curr)
+        tris = list_push<I64>(tris, i_next)
+        active = remove_at_i64(active, p)
+        clipped = true
+        break
+      }
+      p = p + 1
+    }
+    if !clipped {
+      // Second pass: allow zero-area collinear ears (e.g. bridge cuts or collinear vertices).
+      var q = 0
+      while q < m {
+        if is_ear(verts, active, q, true, scale_sq) {
+          const i_prev = active[(q + m - 1) % m]
+          const i_curr = active[q]
+          const i_next = active[(q + 1) % m]
+          if orient2d_sign(verts[i_prev], verts[i_curr], verts[i_next]) > 0 {
+            tris = list_push<I64>(tris, i_prev)
+            tris = list_push<I64>(tris, i_curr)
+            tris = list_push<I64>(tris, i_next)
+          }
+          active = remove_at_i64(active, q)
+          clipped = true
+          break
+        }
+        q = q + 1
+      }
+    }
+    if !clipped {
+      return Err("triangulation failed: polygon has no valid ear (likely self-intersecting)")
+    }
+  }
+  if list_length<I64>(active) == 3 {
+    const a = active[0]
+    const b = active[1]
+    const c = active[2]
+    if orient2d_sign(verts[a], verts[b], verts[c]) > 0 {
+      tris = list_push<I64>(tris, a)
+      tris = list_push<I64>(tris, b)
+      tris = list_push<I64>(tris, c)
+    }
+  }
+  return Ok(tris)
+}
+
+/// Ear-clipping triangulation returning flat triangle index triples (or empty list if the ring is invalid).
+function triangulate_ring(verts: List<Pt2>) -> List<I64>
+example list_length<I64>(triangulate_ring([pt2(0.0, 0.0), pt2(4.0, 0.0), pt2(4.0, 3.0), pt2(0.0, 3.0)])) == 6
+example list_length<I64>(triangulate_ring([pt2(0.0, 0.0), pt2(4.0, 0.0), pt2(4.0, 2.0), pt2(2.0, 2.0), pt2(2.0, 4.0), pt2(0.0, 4.0)])) == 12
+{
+  match try_triangulate_ring(verts) {
+    Ok(tris) => return tris
+    Err(_) => return []
+  }
+}
+
+/// Triangulates an arbitrary 2D polygon with optional interior holes, returning `Err` if triangulation fails.
+function try_triangulate_polygon(outer: List<Pt2>, holes: List<List<Pt2>>) -> Result<Triangulated2D, Text> {
+  const merged = merge_holes(outer, holes)
+  const idx = try_triangulate_ring(merged)?
+  return Ok(Triangulated2D { vertices: merged, indices: idx })
+}
+
+/// Triangulates an arbitrary 2D polygon with optional interior holes (e.g., roof facet with dormer cutout).
+function triangulate_polygon(outer: List<Pt2>, holes: List<List<Pt2>>) -> Triangulated2D {
+  match try_triangulate_polygon(outer, holes) {
+    Ok(t) => return t
+    Err(_) => return Triangulated2D { vertices: [], indices: [] }
+  }
+}
+
+function triangulated_area(tri: Triangulated2D) -> F64 {
+  var area = 0.0
+  var i = 0
+  const ni = list_length<I64>(tri.indices)
+  while i + 2 < ni {
+    const a = tri.vertices[tri.indices[i]]
+    const b = tri.vertices[tri.indices[i + 1]]
+    const c = tri.vertices[tri.indices[i + 2]]
+    area = area + cross2(a, b, c) * 0.5
+    i = i + 3
+  }
+  return area
+}
+
+function verify_utm_hole() -> Bool
+example verify_utm_hole()
+{
+  const outer_loc = [pt2(0.0, 0.0), pt2(10.0, 0.0), pt2(10.0, 10.0), pt2(0.0, 10.0)]
+  const hole_loc = [pt2(1.0, 1.0), pt2(1.01, 1.0), pt2(1.01, 1.01), pt2(1.0, 1.01)]
+  const outer_utm = [pt2(500000.0, 5000000.0), pt2(500010.0, 5000000.0), pt2(500010.0, 5000010.0), pt2(500000.0, 5000010.0)]
+  const hole_utm = [pt2(500001.0, 5000001.0), pt2(500001.01, 5000001.0), pt2(500001.01, 5000001.01), pt2(500001.0, 5000001.01)]
+  const a_loc = triangulated_area(triangulate_polygon(outer_loc, [hole_loc]))
+  const a_utm = triangulated_area(triangulate_polygon(outer_utm, [hole_utm]))
+  return f64_abs(a_loc - 99.9999) < 0.00001 && f64_abs(a_loc - a_utm) < 0.00001
+}
+
+function verify_concave_bridge() -> Bool
+example verify_concave_bridge()
+{
+  const concave = [pt2(-5.0, -5.0), pt2(5.0, -5.0), pt2(5.0, 4.0), pt2(2.0, 4.0), pt2(2.0, -2.0), pt2(1.5, -2.0), pt2(1.5, 1.0), pt2(1.0, 1.0), pt2(1.0, 4.0), pt2(-5.0, 4.0)]
+  const sq_hole = [pt2(-2.0, -1.0), pt2(0.0, -1.0), pt2(0.0, 0.0), pt2(-2.0, 0.0)]
+  const expected_c = f64_abs(signed_area(concave)) - 2.0
+  const actual_c = triangulated_area(triangulate_polygon(concave, [sq_hole]))
+  return f64_abs(actual_c - expected_c) < 0.001
+}
+
+function verify_tiny_notch() -> Bool
+example verify_tiny_notch()
+{
+  const s = 0.000005
+  const tiny = [pt2(0.0, 0.0), pt2(4.0 * s, 0.0), pt2(4.0 * s, 4.0 * s), pt2(2.0 * s, 1.0 * s), pt2(0.0, 4.0 * s)]
+  const tiny_tri = triangulate_polygon(tiny, [])
+  return list_length<I64>(tiny_tri.indices) == 9 && f64_abs(triangulated_area(tiny_tri) - 10.0 * s * s) < 0.0000000000001
+}

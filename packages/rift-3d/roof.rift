@@ -1,0 +1,1031 @@
+module roof
+
+import poly
+import scene
+import vec3
+
+/// A single planar roof facet with exact 2D plan polygon, optional holes (e.g., dormer cutouts), and exact plane `z = a*x + b*y + c`.
+type RoofFacet = record {
+  id: Text
+  outer: List<poly.Pt2>
+  holes: List<List<poly.Pt2>>
+  plane: poly.Plane
+  pitch_12: F64
+  facet_type: Text
+}
+
+/// A typed roof line segment (`ridge`, `hip`, `valley`, `eave`, `rake`, `step_flashing`, `wall_flashing`).
+type RoofEdge = record {
+  p0: poly.Pt2
+  p1: poly.Pt2
+  z0: Option<F64>
+  z1: Option<F64>
+  kind: Text
+}
+
+/// Complete exact-polygon roof and house model suitable for glTF 2.0 `.glb` export and CPU studio rendering.
+type RoofModel = record {
+  facets: List<RoofFacet>
+  edges: List<RoofEdge>
+  ground_z: Option<F64>
+  wall_height: F64
+  edge_radius: F64
+  uv_bounds: Option<poly.UvBounds>
+  ortho_png: Option<Bytes>
+}
+
+function json_f64(v: Json) -> Result<F64, Text> {
+  match v {
+    Json.Float(f) => {
+      if !f64_is_finite(f) {
+        return Err("non-finite floating-point value")
+      }
+      return Ok(f)
+    }
+    Json.Int(n) => return Ok(f64_of_int(n))
+    _ => return Err("expected number")
+  }
+}
+
+function obj_req(obj: Map<Text, Json>, key: Text, ctx: Text) -> Result<Json, Text> {
+  match map_get<Text, Json>(obj, key) {
+    Some(v) => return Ok(v)
+    None => return Err(ctx + " missing `" + key + "`")
+  }
+}
+
+function json_pt2(v: Json) -> Result<poly.Pt2, Text> {
+  match v {
+    Json.Array(arr) => {
+      if list_length<Json>(arr) < 2 {
+        return Err("point array requires at least [x, y]")
+      }
+      const x = json_f64(arr[0])?
+      const y = json_f64(arr[1])?
+      return Ok(poly.pt2(x, y))
+    }
+    Json.Object(obj) => {
+      const xv = json_f64(obj_req(obj, "x", "point object")?)?
+      const yv = json_f64(obj_req(obj, "y", "point object")?)?
+      return Ok(poly.pt2(xv, yv))
+    }
+    _ => return Err("expected [x, y] or {x, y} point")
+  }
+}
+
+function json_opt_z(v: Json) -> Result<Option<F64>, Text> {
+  match v {
+    Json.Array(arr) => {
+      if list_length<Json>(arr) >= 3 {
+        return Ok(Some(json_f64(arr[2])?))
+      }
+      return Ok(None)
+    }
+    Json.Object(obj) => {
+      match map_get<Text, Json>(obj, "z") {
+        Some(Json.Null) => return Ok(None)
+        Some(zv) => return Ok(Some(json_f64(zv)?))
+        None => return Ok(None)
+      }
+    }
+    _ => return Ok(None)
+  }
+}
+
+function json_ring(v: Json) -> Result<List<poly.Pt2>, Text> {
+  match v {
+    Json.Array(arr) => {
+      var pts: List<poly.Pt2> = []
+      for item in arr {
+        pts = list_push<poly.Pt2>(pts, json_pt2(item)?)
+      }
+      return Ok(pts)
+    }
+    _ => return Err("expected polygon ring array")
+  }
+}
+
+function json_plane(v: Json) -> Result<poly.Plane, Text> {
+  match v {
+    Json.Array(arr) => {
+      if list_length<Json>(arr) != 3 {
+        return Err("plane array must be [a, b, c]")
+      }
+      return Ok(poly.plane(json_f64(arr[0])?, json_f64(arr[1])?, json_f64(arr[2])?))
+    }
+    Json.Object(obj) => {
+      const a = json_f64(obj_req(obj, "a", "plane object")?)?
+      const b = json_f64(obj_req(obj, "b", "plane object")?)?
+      const c = json_f64(obj_req(obj, "c", "plane object")?)?
+      return Ok(poly.plane(a, b, c))
+    }
+    _ => return Err("expected plane [a, b, c] or {a, b, c}")
+  }
+}
+
+function json_uv_bounds(v: Json) -> Result<poly.UvBounds, Text> {
+  match v {
+    Json.Array(arr) => {
+      if list_length<Json>(arr) != 4 {
+        return Err("uv_bounds array must be [min_x, min_y, max_x, max_y]")
+      }
+      const min_x = json_f64(arr[0])?
+      const min_y = json_f64(arr[1])?
+      const max_x = json_f64(arr[2])?
+      const max_y = json_f64(arr[3])?
+      if max_x <= min_x || max_y <= min_y {
+        return Err("uv_bounds requires max_x > min_x and max_y > min_y")
+      }
+      return Ok(poly.UvBounds { min_x: min_x, min_y: min_y, max_x: max_x, max_y: max_y })
+    }
+    Json.Object(obj) => {
+      const min_x = json_f64(obj_req(obj, "min_x", "uv_bounds")?)?
+      const min_y = json_f64(obj_req(obj, "min_y", "uv_bounds")?)?
+      const max_x = json_f64(obj_req(obj, "max_x", "uv_bounds")?)?
+      const max_y = json_f64(obj_req(obj, "max_y", "uv_bounds")?)?
+      if max_x <= min_x || max_y <= min_y {
+        return Err("uv_bounds requires max_x > min_x and max_y > min_y")
+      }
+      return Ok(poly.UvBounds { min_x: min_x, min_y: min_y, max_x: max_x, max_y: max_y })
+    }
+    _ => return Err("invalid uv_bounds")
+  }
+}
+
+/// Parses a Rafter-compatible JSON roof description into a validated `RoofModel`.
+function parse_roof_json(raw: Text) -> Result<RoofModel, Text> {
+  const parsed = json_parse(raw)?
+  match parsed {
+    Json.Object(root) => {
+      var facets: List<RoofFacet> = []
+      match map_get<Text, Json>(root, "facets") {
+        Some(Json.Array(farr)) => {
+          var fi = 0
+          for fitem in farr {
+            match fitem {
+              Json.Object(fobj) => {
+                const fid = match map_get<Text, Json>(fobj, "id") {
+                  Some(Json.Text(s)) => s
+                  _ => "facet_" + text_of_int(fi)
+                }
+                const outer = json_ring(obj_req(fobj, "outer", "facet " + fid)?)?
+                if list_length<poly.Pt2>(poly.clean_ring(outer)) < 3 {
+                  return Err("facet " + fid + " outer ring requires at least 3 distinct points")
+                }
+                var holes: List<List<poly.Pt2>> = []
+                match map_get<Text, Json>(fobj, "holes") {
+                  Some(Json.Array(harr)) => {
+                    for hitem in harr {
+                      holes = list_push<List<poly.Pt2>>(holes, json_ring(hitem)?)
+                    }
+                  }
+                  _ => {
+                  }
+                }
+                const pl = json_plane(obj_req(fobj, "plane", "facet " + fid)?)?
+                const derived_pitch = f64_sqrt(pl.a * pl.a + pl.b * pl.b) * 12.0
+                var pitch_12 = derived_pitch
+                match map_get<Text, Json>(fobj, "pitch_12") {
+                  Some(pv) => pitch_12 = json_f64(pv)?
+                  None => {
+                  }
+                }
+                const ftype = match map_get<Text, Json>(fobj, "type") {
+                  Some(Json.Text(s)) => s
+                  _ => "roof"
+                }
+                facets = list_push<RoofFacet>(facets, RoofFacet {
+                  id: fid,
+                  outer: outer,
+                  holes: holes,
+                  plane: pl,
+                  pitch_12: pitch_12,
+                  facet_type: ftype,
+                })
+              }
+              _ => return Err("each facet must be a JSON object")
+            }
+            fi = fi + 1
+          }
+        }
+        _ => return Err("roof JSON missing `facets` array")
+      }
+      if list_length<RoofFacet>(facets) == 0 {
+        return Err("roof JSON must contain at least one facet")
+      }
+
+      var edges: List<RoofEdge> = []
+      match map_get<Text, Json>(root, "edges") {
+        Some(Json.Array(earr)) => {
+          for eitem in earr {
+            match eitem {
+              Json.Object(eobj) => {
+                const p0v = obj_req(eobj, "p0", "edge")?
+                const p1v = obj_req(eobj, "p1", "edge")?
+                const p0 = json_pt2(p0v)?
+                const p1 = json_pt2(p1v)?
+                const z0 = json_opt_z(p0v)?
+                const z1 = json_opt_z(p1v)?
+                const kind = match map_get<Text, Json>(eobj, "kind") {
+                  Some(Json.Text(s)) => text_lower_ascii(text_trim(s))
+                  _ => "ridge"
+                }
+                edges = list_push<RoofEdge>(edges, RoofEdge {
+                  p0: p0,
+                  p1: p1,
+                  z0: z0,
+                  z1: z1,
+                  kind: kind,
+                })
+              }
+              _ => return Err("each edge must be a JSON object")
+            }
+          }
+        }
+        _ => {
+        }
+      }
+
+      var ground_z: Option<F64> = None
+      match map_get<Text, Json>(root, "ground_z") {
+        Some(Json.Null) => {
+        }
+        Some(gv) => ground_z = Some(json_f64(gv)?)
+        None => {
+        }
+      }
+      var wall_height = 3.0
+      match map_get<Text, Json>(root, "wall_height") {
+        Some(wv) => {
+          const wh = json_f64(wv)?
+          if wh < 0.0 {
+            return Err("wall_height must be non-negative")
+          }
+          wall_height = wh
+        }
+        None => {
+        }
+      }
+      var edge_radius = 0.055
+      match map_get<Text, Json>(root, "edge_radius") {
+        Some(rv) => {
+          const er = json_f64(rv)?
+          if er < 0.0 {
+            return Err("edge_radius must be non-negative")
+          }
+          edge_radius = er
+        }
+        None => {
+        }
+      }
+      var uv_bounds: Option<poly.UvBounds> = None
+      match map_get<Text, Json>(root, "uv_bounds") {
+        Some(Json.Null) => {
+        }
+        Some(uvv) => uv_bounds = Some(json_uv_bounds(uvv)?)
+        None => {
+        }
+      }
+      return Ok(RoofModel {
+        facets: facets,
+        edges: edges,
+        ground_z: ground_z,
+        wall_height: wall_height,
+        edge_radius: edge_radius,
+        uv_bounds: uv_bounds,
+        ortho_png: None,
+      })
+    }
+    _ => return Err("roof JSON root must be an object")
+  }
+}
+
+function point_in_ring_2d(p: poly.Pt2, ring: List<poly.Pt2>) -> Bool {
+  const n = list_length<poly.Pt2>(ring)
+  if n < 3 {
+    return false
+  }
+  var inside = false
+  var i = 0
+  while i < n {
+    const a = ring[i]
+    const b = ring[(i + 1) % n]
+    const cond = (a.y > p.y) != (b.y > p.y)
+    if cond {
+      const x_int = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)
+      if p.x < x_int {
+        inside = !inside
+      }
+    }
+    i = i + 1
+  }
+  return inside
+}
+
+function point_near_ring_vertex_or_edge(p: poly.Pt2, ring: List<poly.Pt2>, tol: F64) -> Bool {
+  const tol2 = tol * tol
+  const n = list_length<poly.Pt2>(ring)
+  var i = 0
+  while i < n {
+    const a = ring[i]
+    const b = ring[(i + 1) % n]
+    const abx = b.x - a.x
+    const aby = b.y - a.y
+    const len2 = abx * abx + aby * aby
+    const t = if len2 > 0.0000000001 {
+      vec3.clamp01(((p.x - a.x) * abx + (p.y - a.y) * aby) / len2)
+    } else {
+      0.0
+    }
+    const cx = a.x + abx * t
+    const cy = a.y + aby * t
+    const dx = p.x - cx
+    const dy = p.y - cy
+    if dx * dx + dy * dy <= tol2 {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
+function point_strictly_in_hole(p: poly.Pt2, hole: List<poly.Pt2>) -> Bool {
+  const hc = poly.clean_ring(hole)
+  if list_length<poly.Pt2>(hc) < 3 {
+    return false
+  }
+  if !point_in_ring_2d(p, hc) {
+    return false
+  }
+  return !point_near_ring_vertex_or_edge(p, hc, 0.02)
+}
+
+function point_on_facet_effective(p: poly.Pt2, f: RoofFacet) -> Bool {
+  const outer = poly.clean_ring(f.outer)
+  const in_outer = point_near_ring_vertex_or_edge(p, outer, 0.25) || point_in_ring_2d(p, outer)
+  if !in_outer {
+    return false
+  }
+  for h in f.holes {
+    if point_strictly_in_hole(p, h) {
+      return false
+    }
+  }
+  return true
+}
+
+/// Evaluates the roofline elevation `z` at plan point `p` using the highest matching roof facet plane,
+/// excluding facets where `p` lies strictly inside a cutout hole.
+function eval_roof_z(facets: List<RoofFacet>, p: poly.Pt2, fallback_z: F64) -> F64 {
+  var found = false
+  var best_z = fallback_z
+  for f in facets {
+    if point_on_facet_effective(p, f) {
+      const z = poly.eval_plane(f.plane, p.x, p.y)
+      if !found || z > best_z {
+        found = true
+        best_z = z
+      }
+    }
+  }
+  if found {
+    return best_z
+  }
+  // Nearest facet fallback if point sits slightly outside every facet ring.
+  var best_d = 1000000000000.0
+  var near_z = fallback_z
+  for f in facets {
+    for v in f.outer {
+      const dx = p.x - v.x
+      const dy = p.y - v.y
+      const d2 = dx * dx + dy * dy
+      if d2 < best_d {
+        best_d = d2
+        near_z = poly.eval_plane(f.plane, p.x, p.y)
+      }
+    }
+  }
+  return near_z
+}
+
+type CollinearOverlap = record {
+  found: Bool
+  t0: F64
+  t1: F64
+}
+
+/// Computes the exact parameter interval `[t0, t1]` in `[0, 1]` along `a -> b` where segment
+/// `s0 -> s1` overlaps nearly parallel AND stays within 2 cm perpendicular distance across the whole span.
+function collinear_overlap_t(a: poly.Pt2, b: poly.Pt2, s0: poly.Pt2, s1: poly.Pt2) -> CollinearOverlap {
+  const none_ov = CollinearOverlap { found: false, t0: 0.0, t1: 0.0 }
+  const ax = b.x - a.x
+  const ay = b.y - a.y
+  const alen2 = ax * ax + ay * ay
+  const sx = s1.x - s0.x
+  const sy = s1.y - s0.y
+  const slen2 = sx * sx + sy * sy
+  if alen2 < 0.00000001 || slen2 < 0.00000001 {
+    return none_ov
+  }
+  const cross = f64_abs(ax * sy - ay * sx)
+  if cross * cross > 0.0025 * alen2 * slen2 {
+    return none_ov
+  }
+  const alen = f64_sqrt(alen2)
+  const ts0 = ((s0.x - a.x) * ax + (s0.y - a.y) * ay) / alen2
+  const ts1 = ((s1.x - a.x) * ax + (s1.y - a.y) * ay) / alen2
+  const lo = f64_max(0.0, f64_min(ts0, ts1))
+  const hi = f64_min(1.0, f64_max(ts0, ts1))
+  if hi - lo <= 0.0001 {
+    return none_ov
+  }
+  // Signed perpendicular distances from s0 and s1 to the infinite line a -> b.
+  const d0 = ((s0.x - a.x) * ay - (s0.y - a.y) * ax) / alen
+  const d1 = ((s1.x - a.x) * ay - (s1.y - a.y) * ax) / alen
+  const dts = ts1 - ts0
+  if f64_abs(dts) <= 0.000000001 {
+    return none_ov
+  }
+  const p_lo = d0 + (d1 - d0) * ((lo - ts0) / dts)
+  const p_hi = d0 + (d1 - d0) * ((hi - ts0) / dts)
+  const tol = 0.02
+  if f64_abs(p_lo) <= tol && f64_abs(p_hi) <= tol {
+    return CollinearOverlap { found: true, t0: lo, t1: hi }
+  }
+  const dp = p_hi - p_lo
+  if f64_abs(dp) <= 0.000000001 {
+    return none_ov
+  }
+  const u_neg = (-tol - p_lo) / dp
+  const u_pos = (tol - p_lo) / dp
+  const u0 = f64_max(0.0, f64_min(u_neg, u_pos))
+  const u1 = f64_min(1.0, f64_max(u_neg, u_pos))
+  const c_lo = lo + (hi - lo) * u0
+  const c_hi = lo + (hi - lo) * u1
+  if c_hi - c_lo <= 0.0001 {
+    return none_ov
+  }
+  return CollinearOverlap { found: true, t0: c_lo, t1: c_hi }
+}
+
+function facet_all_rings(f: RoofFacet) -> List<List<poly.Pt2>> {
+  var rings: List<List<poly.Pt2>> = [poly.ensure_ccw(f.outer)]
+  for h in f.holes {
+    const hc = poly.clean_ring(h)
+    if list_length<poly.Pt2>(hc) >= 3 {
+      rings = list_push<List<poly.Pt2>>(rings, hc)
+    }
+  }
+  return rings
+}
+
+function insert_sorted_unique_f64(xs: List<F64>, v: F64) -> List<F64> {
+  const n = list_length<F64>(xs)
+  var out: List<F64> = []
+  var inserted = false
+  var i = 0
+  while i < n {
+    const cur = xs[i]
+    if f64_abs(cur - v) <= 0.000001 {
+      return xs
+    }
+    if !inserted && v < cur {
+      out = list_push<F64>(out, v)
+      inserted = true
+    }
+    out = list_push<F64>(out, cur)
+    i = i + 1
+  }
+  if !inserted {
+    out = list_push<F64>(out, v)
+  }
+  return out
+}
+
+type SharedSpan = record {
+  t0: F64
+  t1: F64
+  plane: poly.Plane
+}
+
+/// Emits exact exterior walls (down to `ground_z`, outer edges only) for uncovered intervals of
+/// edge `a -> b`, and a single step wall (down to the adjoining roof plane) ONLY from the higher
+/// facet on shared outer or hole intervals — splitting at partial overlaps and plane crossings.
+function append_edge_walls(
+  tris_in: List<scene.Tri>,
+  facets: List<RoofFacet>,
+  facet_idx: I64,
+  a: poly.Pt2,
+  b: poly.Pt2,
+  cx: F64,
+  cy: F64,
+  ground_z: F64,
+  is_hole: Bool
+) -> List<scene.Tri> {
+  const own = facets[facet_idx]
+  const za_full = poly.eval_plane(own.plane, a.x, a.y)
+  const zb_full = poly.eval_plane(own.plane, b.x, b.y)
+  var splits: List<F64> = [0.0, 1.0]
+  var spans: List<SharedSpan> = []
+
+  var fi = 0
+  for other in facets {
+    if fi != facet_idx {
+      for ring in facet_all_rings(other) {
+        const nr = list_length<poly.Pt2>(ring)
+        var ri = 0
+        while ri < nr {
+          const ov = collinear_overlap_t(a, b, ring[ri], ring[(ri + 1) % nr])
+          if ov.found {
+            splits = insert_sorted_unique_f64(splits, ov.t0)
+            splits = insert_sorted_unique_f64(splits, ov.t1)
+            spans = list_push<SharedSpan>(spans, SharedSpan { t0: ov.t0, t1: ov.t1, plane: other.plane })
+            // If the two planes cross inside (ov.t0, ov.t1), split at the exact crossing parameter.
+            const p0x = a.x + (b.x - a.x) * ov.t0
+            const p0y = a.y + (b.y - a.y) * ov.t0
+            const p1x = a.x + (b.x - a.x) * ov.t1
+            const p1y = a.y + (b.y - a.y) * ov.t1
+            const d0 = poly.eval_plane(own.plane, p0x, p0y) - poly.eval_plane(other.plane, p0x, p0y)
+            const d1 = poly.eval_plane(own.plane, p1x, p1y) - poly.eval_plane(other.plane, p1x, p1y)
+            if (d0 > 0.0001 && d1 < -0.0001) || (d0 < -0.0001 && d1 > 0.0001) {
+              const frac = d0 / (d0 - d1)
+              const t_cross = ov.t0 + (ov.t1 - ov.t0) * frac
+              splits = insert_sorted_unique_f64(splits, t_cross)
+            }
+          }
+          ri = ri + 1
+        }
+      }
+    }
+    fi = fi + 1
+  }
+
+  const wn = vec3.v_norm(vec3.v3(b.y - a.y, 0.0, b.x - a.x))
+  var tris = tris_in
+  const ns = list_length<F64>(splits)
+  var si = 0
+  while si + 1 < ns {
+    const s0 = splits[si]
+    const s1 = splits[si + 1]
+    if s1 - s0 > 0.0001 {
+      const sm = (s0 + s1) * 0.5
+      const p0x = a.x + (b.x - a.x) * s0
+      const p0y = a.y + (b.y - a.y) * s0
+      const p1x = a.x + (b.x - a.x) * s1
+      const p1y = a.y + (b.y - a.y) * s1
+      const pmx = a.x + (b.x - a.x) * sm
+      const pmy = a.y + (b.y - a.y) * sm
+      const z_top0 = za_full + (zb_full - za_full) * s0
+      const z_top1 = za_full + (zb_full - za_full) * s1
+      const z_topm = (z_top0 + z_top1) * 0.5
+
+      var has_neighbor = false
+      var any_flush = false
+      var has_lower = false
+      var best_lower_z = -1000000000.0
+      var best_lower_plane = own.plane
+      for sp in spans {
+        if sp.t0 <= s0 + 0.000001 && sp.t1 >= s1 - 0.000001 {
+          has_neighbor = true
+          const zn0 = poly.eval_plane(sp.plane, p0x, p0y)
+          const zn1 = poly.eval_plane(sp.plane, p1x, p1y)
+          const znm = poly.eval_plane(sp.plane, pmx, pmy)
+          if f64_abs(z_top0 - zn0) <= 0.02 && f64_abs(z_top1 - zn1) <= 0.02 {
+            any_flush = true
+          } else if z_topm > znm + 0.001 && (!has_lower || znm > best_lower_z) {
+            has_lower = true
+            best_lower_z = znm
+            best_lower_plane = sp.plane
+          }
+        }
+      }
+
+      if !has_neighbor {
+        if !is_hole {
+          // Exterior boundary: extrude down to ground_z (unfilled hole cutouts stay open).
+          const h0 = z_top0 - ground_z
+          const h1 = z_top1 - ground_z
+          if h0 > 0.01 || h1 > 0.01 {
+            const bot_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, 0.0)
+            const bot_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, 0.0)
+            const top_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, f64_max(0.0, h1))
+            const top_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, f64_max(0.0, h0))
+            tris = scene.append_quad(tris, bot_a, bot_b, top_b, top_a, wn)
+          }
+        }
+      } else if !any_flush && has_lower {
+        // Shared step edge: higher facet emits one step wall down to the lower roof plane.
+        const zb0 = f64_max(ground_z, poly.eval_plane(best_lower_plane, p0x, p0y))
+        const zb1 = f64_max(ground_z, poly.eval_plane(best_lower_plane, p1x, p1y))
+        if z_top0 - zb0 > 0.01 || z_top1 - zb1 > 0.01 {
+          const bot_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, zb0 - ground_z)
+          const bot_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, zb1 - ground_z)
+          const top_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, f64_max(zb1, z_top1) - ground_z)
+          const top_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, f64_max(zb0, z_top0) - ground_z)
+          tris = scene.append_quad(tris, bot_a, bot_b, top_b, top_a, wn)
+        }
+      }
+    }
+    si = si + 1
+  }
+  return tris
+}
+
+function pitch_material_index(pitch_12: F64) -> I64 {
+  if pitch_12 < 3.0 {
+    return 0
+  }
+  if pitch_12 < 7.0 {
+    return 1
+  }
+  if pitch_12 < 11.0 {
+    return 2
+  }
+  return 3
+}
+
+function edge_material_index(kind: Text) -> I64 {
+  const k = text_lower_ascii(kind)
+  if k == "ridge" {
+    return 6
+  }
+  if k == "hip" {
+    return 7
+  }
+  if k == "valley" {
+    return 8
+  }
+  if k == "eave" {
+    return 9
+  }
+  if k == "rake" {
+    return 10
+  }
+  return 11
+}
+
+/// Converts an exact planar `RoofModel` into a centered, meter-accurate multi-material 3D `scene.Scene`
+/// with exact triangulated roof planes (including holes), extruded house walls, ground plinth,
+/// optional orthophoto UV texture draping, and color-coded 3D roofline edge overlays.
+/// Returns `Err` if any facet polygon fails triangulation rather than silently omitting the surface.
+function build_house_scene_inner(model: RoofModel, fail_on_tri_err: Bool) -> Result<scene.Scene, Text> {
+  // 1. Compute global XY center and lowest roof elevation for clean world framing.
+  var has_pt = false
+  var min_x = 0.0
+  var max_x = 0.0
+  var min_y = 0.0
+  var max_y = 0.0
+  var min_z = 0.0
+  for f in model.facets {
+    for p in f.outer {
+      const z = poly.eval_plane(f.plane, p.x, p.y)
+      if !has_pt {
+        min_x = p.x
+        max_x = p.x
+        min_y = p.y
+        max_y = p.y
+        min_z = z
+        has_pt = true
+      } else {
+        min_x = f64_min(min_x, p.x)
+        max_x = f64_max(max_x, p.x)
+        min_y = f64_min(min_y, p.y)
+        max_y = f64_max(max_y, p.y)
+        min_z = f64_min(min_z, z)
+      }
+    }
+  }
+  const cx = (min_x + max_x) * 0.5
+  const cy = (min_y + max_y) * 0.5
+  const ground_z = match model.ground_z {
+    Some(gz) => gz
+    None => min_z - model.wall_height
+  }
+
+  // 2. Materials palette (0..3 roof pitch bands, 4 walls, 5 ground pad, 6..11 typed edges, optional 12 ortho texture).
+  var textures: List<Bytes> = []
+  var use_ortho = false
+  var ortho_bounds = poly.UvBounds { min_x: min_x, min_y: min_y, max_x: max_x, max_y: max_y }
+  match model.ortho_png {
+    Some(png_bytes) => {
+      if bytes_length(png_bytes) > 0 {
+        textures = list_push<Bytes>(textures, png_bytes)
+        use_ortho = true
+        match model.uv_bounds {
+          Some(ub) => ortho_bounds = ub
+          None => {
+          }
+        }
+      }
+    }
+    None => {
+    }
+  }
+
+  var materials: List<scene.SceneMaterial> = [
+    scene.solid_material("roof_low_slope", vec3.material(0.46, 0.49, 0.53, 0.05, 0.78), true),
+    scene.solid_material("roof_standard_pitch", vec3.material(0.32, 0.36, 0.42, 0.05, 0.72), true),
+    scene.solid_material("roof_steep_pitch", vec3.material(0.24, 0.28, 0.35, 0.08, 0.68), true),
+    scene.solid_material("roof_very_steep", vec3.material(0.44, 0.25, 0.21, 0.05, 0.68), true),
+    scene.solid_material("house_walls", vec3.material(0.86, 0.84, 0.79, 0.02, 0.85), true),
+    scene.solid_material("ground_pad", vec3.material(0.68, 0.72, 0.66, 0.0, 0.94), true),
+    scene.solid_material("edge_ridge", vec3.material(0.90, 0.20, 0.18, 0.10, 0.35), false),
+    scene.solid_material("edge_hip", vec3.material(0.16, 0.45, 0.88, 0.10, 0.35), false),
+    scene.solid_material("edge_valley", vec3.material(0.08, 0.72, 0.74, 0.10, 0.35), false),
+    scene.solid_material("edge_eave", vec3.material(0.14, 0.68, 0.34, 0.10, 0.35), false),
+    scene.solid_material("edge_rake", vec3.material(0.94, 0.62, 0.10, 0.10, 0.35), false),
+    scene.solid_material("edge_flashing", vec3.material(0.64, 0.30, 0.86, 0.10, 0.35), false),
+  ]
+  if use_ortho {
+    materials = list_push<scene.SceneMaterial>(materials, scene.textured_material("roof_orthophoto", 0, 0.75, true))
+  }
+
+  var roof_t0: List<scene.Tri> = []
+  var roof_t1: List<scene.Tri> = []
+  var roof_t2: List<scene.Tri> = []
+  var roof_t3: List<scene.Tri> = []
+  var ortho_tris: List<scene.Tri> = []
+  var wall_tris: List<scene.Tri> = []
+  var pad_tris: List<scene.Tri> = []
+
+  const uv_dx = f64_max(0.0001, ortho_bounds.max_x - ortho_bounds.min_x)
+  const uv_dy = f64_max(0.0001, ortho_bounds.max_y - ortho_bounds.min_y)
+
+  // 3. Triangulate every exact roof facet (with holes), collecting only successfully triangulated
+  //    facets for wall construction so failed/degenerate facets never suppress a neighbor's exterior wall.
+  var valid_facets: List<RoofFacet> = []
+  for f in model.facets {
+    const empty_v: List<poly.Pt2> = []
+    const empty_i: List<I64> = []
+    var tri = poly.Triangulated2D { vertices: empty_v, indices: empty_i }
+    var tri_ok = false
+    match poly.try_triangulate_polygon(f.outer, f.holes) {
+      Ok(t) => {
+        tri = t
+        tri_ok = list_length<I64>(t.indices) >= 3
+      }
+      Err(e) => {
+        if fail_on_tri_err {
+          return Err("facet `" + f.id + "` triangulation failed: " + e)
+        }
+      }
+    }
+    if !tri_ok {
+      continue
+    }
+    valid_facets = list_push<RoofFacet>(valid_facets, f)
+    const nrm = poly.plane_normal_gltf(f.plane)
+    const ni = list_length<I64>(tri.indices)
+    const mat_i = pitch_material_index(f.pitch_12)
+    var i = 0
+    while i + 2 < ni {
+      const pa = tri.vertices[tri.indices[i]]
+      const pb = tri.vertices[tri.indices[i + 1]]
+      const pc = tri.vertices[tri.indices[i + 2]]
+      const va = poly.to_gltf_vec3(pa.x - cx, pa.y - cy, poly.eval_plane(f.plane, pa.x, pa.y) - ground_z)
+      const vb = poly.to_gltf_vec3(pb.x - cx, pb.y - cy, poly.eval_plane(f.plane, pb.x, pb.y) - ground_z)
+      const vc = poly.to_gltf_vec3(pc.x - cx, pc.y - cy, poly.eval_plane(f.plane, pc.x, pc.y) - ground_z)
+      if use_ortho {
+        // Keep affine UVs unclamped so interpolation stays exact inside ortho bounds; sampler uses CLAMP_TO_EDGE.
+        const ua = scene.uv((pa.x - ortho_bounds.min_x) / uv_dx, (ortho_bounds.max_y - pa.y) / uv_dy)
+        const ub = scene.uv((pb.x - ortho_bounds.min_x) / uv_dx, (ortho_bounds.max_y - pb.y) / uv_dy)
+        const uc = scene.uv((pc.x - ortho_bounds.min_x) / uv_dx, (ortho_bounds.max_y - pc.y) / uv_dy)
+        ortho_tris = scene.append_tri_uv(ortho_tris, va, vb, vc, nrm, ua, ub, uc)
+      } else if mat_i == 0 {
+        roof_t0 = scene.append_tri(roof_t0, va, vb, vc, nrm)
+      } else if mat_i == 1 {
+        roof_t1 = scene.append_tri(roof_t1, va, vb, vc, nrm)
+      } else if mat_i == 2 {
+        roof_t2 = scene.append_tri(roof_t2, va, vb, vc, nrm)
+      } else {
+        roof_t3 = scene.append_tri(roof_t3, va, vb, vc, nrm)
+      }
+      i = i + 3
+    }
+  }
+
+  // 3b. Extrude interval-split exterior and step walls using only successfully triangulated facets.
+  var fi = 0
+  for f in valid_facets {
+    const ring = poly.ensure_ccw(f.outer)
+    const nr = list_length<poly.Pt2>(ring)
+    var ei = 0
+    while ei < nr {
+      wall_tris = append_edge_walls(wall_tris, valid_facets, fi, ring[ei], ring[(ei + 1) % nr], cx, cy, ground_z, false)
+      ei = ei + 1
+    }
+    for hole in f.holes {
+      const hr = poly.ensure_cw(hole)
+      const nh = list_length<poly.Pt2>(hr)
+      if nh >= 3 {
+        var hi = 0
+        while hi < nh {
+          wall_tris = append_edge_walls(wall_tris, valid_facets, fi, hr[hi], hr[(hi + 1) % nh], cx, cy, ground_z, true)
+          hi = hi + 1
+        }
+      }
+    }
+    fi = fi + 1
+  }
+
+  // 4. Architectural ground pad under the house footprint.
+  if has_pt {
+    const pad_margin = 1.4
+    const x0 = (min_x - cx) - pad_margin
+    const x1 = (max_x - cx) + pad_margin
+    const z0 = -(max_y - cy) - pad_margin
+    const z1 = -(min_y - cy) + pad_margin
+    const py = -0.02
+    pad_tris = scene.append_quad(
+      pad_tris,
+      vec3.v3(x0, py, z1),
+      vec3.v3(x1, py, z1),
+      vec3.v3(x1, py, z0),
+      vec3.v3(x0, py, z0),
+      vec3.v3(0.0, 1.0, 0.0)
+    )
+  }
+
+  // 5. Color-coded 3D edge overlays (ridges, hips, valleys, eaves, rakes, flashing).
+  var e_ridge: List<scene.Tri> = []
+  var e_hip: List<scene.Tri> = []
+  var e_valley: List<scene.Tri> = []
+  var e_eave: List<scene.Tri> = []
+  var e_rake: List<scene.Tri> = []
+  var e_flash: List<scene.Tri> = []
+  if model.edge_radius > 0.0 {
+    const lift = model.edge_radius * 0.55
+    for e in model.edges {
+      const z0 = match e.z0 {
+        Some(v) => v
+        None => eval_roof_z(model.facets, e.p0, min_z)
+      }
+      const z1 = match e.z1 {
+        Some(v) => v
+        None => eval_roof_z(model.facets, e.p1, min_z)
+      }
+      const q0 = poly.to_gltf_vec3(e.p0.x - cx, e.p0.y - cy, (z0 - ground_z) + lift)
+      const q1 = poly.to_gltf_vec3(e.p1.x - cx, e.p1.y - cy, (z1 - ground_z) + lift)
+      const slot = edge_material_index(e.kind) - 6
+      if slot == 0 {
+        e_ridge = scene.append_edge_tube(e_ridge, q0, q1, model.edge_radius)
+      } else if slot == 1 {
+        e_hip = scene.append_edge_tube(e_hip, q0, q1, model.edge_radius)
+      } else if slot == 2 {
+        e_valley = scene.append_edge_tube(e_valley, q0, q1, model.edge_radius)
+      } else if slot == 3 {
+        e_eave = scene.append_edge_tube(e_eave, q0, q1, model.edge_radius)
+      } else if slot == 4 {
+        e_rake = scene.append_edge_tube(e_rake, q0, q1, model.edge_radius)
+      } else {
+        e_flash = scene.append_edge_tube(e_flash, q0, q1, model.edge_radius)
+      }
+    }
+  }
+
+  var all_parts: List<scene.ScenePart> = []
+  if use_ortho {
+    all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("roof_textured", 12, ortho_tris))
+  } else {
+    all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("roof_low_slope", 0, roof_t0))
+    all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("roof_standard_pitch", 1, roof_t1))
+    all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("roof_steep_pitch", 2, roof_t2))
+    all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("roof_very_steep", 3, roof_t3))
+  }
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("house_walls", 4, wall_tris))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("ground_pad", 5, pad_tris))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_ridge", 6, e_ridge))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_hip", 7, e_hip))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_valley", 8, e_valley))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_eave", 9, e_eave))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_rake", 10, e_rake))
+  all_parts = list_push<scene.ScenePart>(all_parts, scene.part_from_tris("edges_flashing", 11, e_flash))
+  return Ok(scene.make_scene(all_parts, materials, textures))
+}
+
+/// Converts an exact planar `RoofModel` into a 3D `scene.Scene`, returning `Err` if any facet fails triangulation.
+function try_build_house_scene(model: RoofModel) -> Result<scene.Scene, Text> {
+  return build_house_scene_inner(model, true)
+}
+
+/// Best-effort scene builder that retains all valid facets, walls, and edges even if a malformed facet fails triangulation.
+function build_house_scene(model: RoofModel) -> scene.Scene {
+  return match build_house_scene_inner(model, false) {
+    Ok(s) => s
+    Err(_) => scene.make_scene([], [], [])
+  }
+}
+
+/// A realistic 12 m x 10 m L-shaped cross-gable house with an embedded dormer cutout,
+/// exercising concave polygons, holes, exact 45-degree valleys, ridges, eaves, rakes, and flashing.
+function demo_house_model() -> RoofModel {
+  // Main E/W gable wing: x in [0, 12], y in [0, 8], ridge along y = 4 at z = 5.0 (6/12 pitch -> slope 0.5, eave z = 3.0).
+  // South slope has a 2m x 1.5m dormer cutout at x in [2.5, 4.5], y in [1.2, 2.7].
+  const south_main = RoofFacet {
+    id: "south_main",
+    outer: [poly.pt2(0.0, 0.0), poly.pt2(12.0, 0.0), poly.pt2(12.0, 4.0), poly.pt2(0.0, 4.0)],
+    holes: [[poly.pt2(2.5, 1.2), poly.pt2(4.5, 1.2), poly.pt2(4.5, 2.7), poly.pt2(2.5, 2.7)]],
+    plane: poly.plane(0.0, 0.5, 3.0),
+    pitch_12: 6.0,
+    facet_type: "main",
+  }
+  // North slope meeting cross-gable valleys along (8,4)-(4,8) and (8,4)-(12,8) at exact z.
+  const north_main = RoofFacet {
+    id: "north_main",
+    outer: [
+      poly.pt2(0.0, 4.0),
+      poly.pt2(8.0, 4.0),
+      poly.pt2(4.0, 8.0),
+      poly.pt2(0.0, 8.0),
+    ],
+    holes: [],
+    plane: poly.plane(0.0, -0.5, 7.0),
+    pitch_12: 6.0,
+    facet_type: "main",
+  }
+  // Small triangular north-east main facet bounded by ridge (8,4)-(12,4) and valley (8,4)-(12,8).
+  const north_east_tri = RoofFacet {
+    id: "north_east_tri",
+    outer: [
+      poly.pt2(8.0, 4.0),
+      poly.pt2(12.0, 4.0),
+      poly.pt2(12.0, 8.0),
+    ],
+    holes: [],
+    plane: poly.plane(0.0, -0.5, 7.0),
+    pitch_12: 6.0,
+    facet_type: "main",
+  }
+  // North projecting cross-gable wing: x in [4, 12], y in [4, 11], ridge x = 8 at z = 5.0 (6/12 pitch -> slope 0.5, eave z = 3.0).
+  const wing_west = RoofFacet {
+    id: "wing_west",
+    outer: [poly.pt2(4.0, 8.0), poly.pt2(8.0, 4.0), poly.pt2(8.0, 11.0), poly.pt2(4.0, 11.0)],
+    holes: [],
+    plane: poly.plane(0.5, 0.0, 1.0),
+    pitch_12: 6.0,
+    facet_type: "wing",
+  }
+  const wing_east = RoofFacet {
+    id: "wing_east",
+    outer: [poly.pt2(8.0, 4.0), poly.pt2(12.0, 8.0), poly.pt2(12.0, 11.0), poly.pt2(8.0, 11.0)],
+    holes: [],
+    plane: poly.plane(-0.5, 0.0, 9.0),
+    pitch_12: 6.0,
+    facet_type: "wing",
+  }
+  // Shed dormer inside the south_main hole (4/12 pitch, raised cleanly above host roof).
+  const dormer = RoofFacet {
+    id: "south_dormer",
+    outer: [poly.pt2(2.5, 1.2), poly.pt2(4.5, 1.2), poly.pt2(4.5, 2.7), poly.pt2(2.5, 2.7)],
+    holes: [],
+    plane: poly.plane(0.0, 0.333333, 4.15),
+    pitch_12: 4.0,
+    facet_type: "dormer",
+  }
+
+  const edges: List<RoofEdge> = [
+    RoofEdge { p0: poly.pt2(0.0, 4.0), p1: poly.pt2(12.0, 4.0), z0: Some(5.0), z1: Some(5.0), kind: "ridge" },
+    RoofEdge { p0: poly.pt2(8.0, 4.0), p1: poly.pt2(8.0, 11.0), z0: Some(5.0), z1: Some(5.0), kind: "ridge" },
+    RoofEdge { p0: poly.pt2(8.0, 4.0), p1: poly.pt2(4.0, 8.0), z0: Some(5.0), z1: Some(3.0), kind: "valley" },
+    RoofEdge { p0: poly.pt2(8.0, 4.0), p1: poly.pt2(12.0, 8.0), z0: Some(5.0), z1: Some(3.0), kind: "valley" },
+    RoofEdge { p0: poly.pt2(0.0, 0.0), p1: poly.pt2(12.0, 0.0), z0: Some(3.0), z1: Some(3.0), kind: "eave" },
+    RoofEdge { p0: poly.pt2(0.0, 8.0), p1: poly.pt2(4.0, 8.0), z0: Some(3.0), z1: Some(3.0), kind: "eave" },
+    RoofEdge { p0: poly.pt2(4.0, 8.0), p1: poly.pt2(4.0, 11.0), z0: Some(3.0), z1: Some(3.0), kind: "eave" },
+    RoofEdge { p0: poly.pt2(12.0, 8.0), p1: poly.pt2(12.0, 11.0), z0: Some(3.0), z1: Some(3.0), kind: "eave" },
+    RoofEdge { p0: poly.pt2(0.0, 0.0), p1: poly.pt2(0.0, 4.0), z0: Some(3.0), z1: Some(5.0), kind: "rake" },
+    RoofEdge { p0: poly.pt2(0.0, 4.0), p1: poly.pt2(0.0, 8.0), z0: Some(5.0), z1: Some(3.0), kind: "rake" },
+    RoofEdge { p0: poly.pt2(4.0, 11.0), p1: poly.pt2(8.0, 11.0), z0: Some(3.0), z1: Some(5.0), kind: "rake" },
+    RoofEdge { p0: poly.pt2(8.0, 11.0), p1: poly.pt2(12.0, 11.0), z0: Some(5.0), z1: Some(3.0), kind: "rake" },
+    RoofEdge { p0: poly.pt2(2.5, 1.2), p1: poly.pt2(2.5, 2.7), z0: Some(4.55), z1: Some(5.05), kind: "step_flashing" },
+    RoofEdge { p0: poly.pt2(4.5, 1.2), p1: poly.pt2(4.5, 2.7), z0: Some(4.55), z1: Some(5.05), kind: "step_flashing" },
+    RoofEdge { p0: poly.pt2(2.5, 1.2), p1: poly.pt2(4.5, 1.2), z0: Some(4.55), z1: Some(4.55), kind: "wall_flashing" },
+    RoofEdge { p0: poly.pt2(2.5, 2.7), p1: poly.pt2(4.5, 2.7), z0: Some(5.05), z1: Some(5.05), kind: "wall_flashing" },
+  ]
+  return RoofModel {
+    facets: [south_main, north_main, north_east_tri, wing_west, wing_east, dormer],
+    edges: edges,
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.06,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+}
+
+function verify_parse_roof_json() -> Bool
+example verify_parse_roof_json()
+{
+  const sample = "{\"facets\":[{\"id\":\"f1\",\"outer\":[[0,0],[10,0],[10,5],[0,5]],\"plane\":[0,0.5,3]}],\"edges\":[{\"p0\":[0,5],\"p1\":[10,5],\"kind\":\"ridge\"}]}"
+  match parse_roof_json(sample) {
+    Ok(m) => return list_length<RoofFacet>(m.facets) == 1 && list_length<RoofEdge>(m.edges) == 1
+    Err(_) => return false
+  }
+}
+
+function verify_demo_house_scene() -> Bool
+example verify_demo_house_scene()
+{
+  const s = build_house_scene(demo_house_model())
+  const glb = scene.to_glb(s)
+  return list_length<scene.ScenePart>(s.parts) >= 8 && bytes_length(glb) > 2000 && bytes_slice(glb, 0, 4) == b"glTF"
+}

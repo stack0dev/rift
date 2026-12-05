@@ -1,0 +1,969 @@
+module roof_check
+
+import poly
+import roof
+import scene
+import vec3
+
+/// A single geometric or topological defect found in a `roof.RoofModel`.
+type RoofDefect = record {
+  code: Text
+  severity: Text
+  message: Text
+  facet_a: Text
+  facet_b: Text
+  gap_m: F64
+  p0: poly.Pt2
+  p1: poly.Pt2
+  z0: F64
+  z1: F64
+}
+
+/// Machine-readable validation summary for a `roof.RoofModel`.
+type RoofReport = record {
+  ok: Bool
+  error_count: I64
+  warning_count: I64
+  facet_count: I64
+  edge_count: I64
+  defects: List<RoofDefect>
+}
+
+function make_defect(
+  code: Text,
+  severity: Text,
+  message: Text,
+  facet_a: Text,
+  facet_b: Text,
+  gap_m: F64,
+  p0: poly.Pt2,
+  p1: poly.Pt2,
+  z0: F64,
+  z1: F64
+) -> RoofDefect {
+  return RoofDefect {
+    code: code,
+    severity: severity,
+    message: message,
+    facet_a: facet_a,
+    facet_b: facet_b,
+    gap_m: gap_m,
+    p0: p0,
+    p1: p1,
+    z0: z0,
+    z1: z1,
+  }
+}
+
+function point_dist_to_segment(p: poly.Pt2, a: poly.Pt2, b: poly.Pt2) -> F64 {
+  const abx = b.x - a.x
+  const aby = b.y - a.y
+  const len2 = abx * abx + aby * aby
+  const t = if len2 > 0.0000000001 {
+    vec3.clamp01(((p.x - a.x) * abx + (p.y - a.y) * aby) / len2)
+  } else {
+    0.0
+  }
+  const dx = p.x - (a.x + abx * t)
+  const dy = p.y - (a.y + aby * t)
+  return f64_sqrt(dx * dx + dy * dy)
+}
+
+function min_dist_to_ring(p: poly.Pt2, ring: List<poly.Pt2>) -> F64 {
+  const n = list_length<poly.Pt2>(ring)
+  if n == 0 {
+    return 1000000000.0
+  }
+  var best = 1000000000.0
+  var i = 0
+  while i < n {
+    const d = point_dist_to_segment(p, ring[i], ring[(i + 1) % n])
+    if d < best {
+      best = d
+    }
+    i = i + 1
+  }
+  return best
+}
+
+function point_in_ring(p: poly.Pt2, ring: List<poly.Pt2>) -> Bool {
+  const n = list_length<poly.Pt2>(ring)
+  if n < 3 {
+    return false
+  }
+  var inside = false
+  var i = 0
+  while i < n {
+    const a = ring[i]
+    const b = ring[(i + 1) % n]
+    if (a.y > p.y) != (b.y > p.y) {
+      const xi = a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y)
+      if p.x < xi {
+        inside = !inside
+      }
+    }
+    i = i + 1
+  }
+  return inside
+}
+
+/// Returns `true` when `p` lies strictly inside facet `f`'s effective surface (inside outer, outside every hole, and > `margin` from any boundary).
+function point_strictly_in_facet(p: poly.Pt2, f: roof.RoofFacet, margin: F64) -> Bool {
+  const outer = poly.ensure_ccw(f.outer)
+  if !point_in_ring(p, outer) {
+    return false
+  }
+  if min_dist_to_ring(p, outer) <= margin {
+    return false
+  }
+  for h in f.holes {
+    const hc = poly.clean_ring(h)
+    if list_length<poly.Pt2>(hc) >= 3 {
+      if point_in_ring(p, hc) || min_dist_to_ring(p, hc) <= margin {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+function orient2(a: poly.Pt2, b: poly.Pt2, c: poly.Pt2) -> F64 {
+  return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+/// Strict proper segment intersection (excludes shared endpoints and collinear overlap).
+function segments_strictly_cross(a: poly.Pt2, b: poly.Pt2, c: poly.Pt2, d: poly.Pt2) -> Bool {
+  const eps = 0.000001
+  const o1 = orient2(a, b, c)
+  const o2 = orient2(a, b, d)
+  const o3 = orient2(c, d, a)
+  const o4 = orient2(c, d, b)
+  return ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
+    ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))
+}
+
+type OverlapSeg = record {
+  found: Bool
+  p0: poly.Pt2
+  p1: poly.Pt2
+  length: F64
+  perp_dist: F64
+}
+
+/// Projects two nearly parallel segments onto `a -> b`'s direction and returns their overlapping span and perpendicular distance.
+function parallel_overlap(a: poly.Pt2, b: poly.Pt2, c: poly.Pt2, d: poly.Pt2, max_sin: F64) -> OverlapSeg {
+  const empty = OverlapSeg { found: false, p0: a, p1: b, length: 0.0, perp_dist: 0.0 }
+  const ax = b.x - a.x
+  const ay = b.y - a.y
+  const alen = f64_sqrt(ax * ax + ay * ay)
+  const cx = d.x - c.x
+  const cy = d.y - c.y
+  const clen = f64_sqrt(cx * cx + cy * cy)
+  if alen < 0.02 || clen < 0.02 {
+    return empty
+  }
+  const ux = ax / alen
+  const uy = ay / alen
+  const sin_a = f64_abs(ux * cy - uy * cx) / clen
+  if sin_a > max_sin {
+    return empty
+  }
+  // Project c and d onto axis u starting at a.
+  const tc = (c.x - a.x) * ux + (c.y - a.y) * uy
+  const td = (d.x - a.x) * ux + (d.y - a.y) * uy
+  const lo = f64_max(0.0, f64_min(tc, td))
+  const hi = f64_min(alen, f64_max(tc, td))
+  const span = hi - lo
+  if span <= 0.05 {
+    return empty
+  }
+  // Perpendicular distance from midpoint of overlap on segment (a, b) to segment (c, d).
+  const mid_t = (lo + hi) * 0.5
+  const mid_ab = poly.pt2(a.x + ux * mid_t, a.y + uy * mid_t)
+  const perp = point_dist_to_segment(mid_ab, c, d)
+  const o0 = poly.pt2(a.x + ux * lo, a.y + uy * lo)
+  const o1 = poly.pt2(a.x + ux * hi, a.y + uy * hi)
+  return OverlapSeg { found: true, p0: o0, p1: o1, length: span, perp_dist: perp }
+}
+
+function is_flashing_kind(kind: Text) -> Bool {
+  const k = text_lower_ascii(kind)
+  return k == "step_flashing" || k == "wall_flashing" || k == "flashing"
+}
+
+/// Returns `true` only when the merged union of aligned flashing edge(s) covers at least 90% of `p0 -> p1`.
+function has_declared_flashing(edges: List<roof.RoofEdge>, p0: poly.Pt2, p1: poly.Pt2) -> Bool {
+  const dx = p1.x - p0.x
+  const dy = p1.y - p0.y
+  const len2 = dx * dx + dy * dy
+  if len2 < 0.0001 {
+    return false
+  }
+  // Collect clamped aligned flashing intervals [lo, hi] in [0, 1] along p0 -> p1.
+  var lo_list: List<F64> = []
+  var hi_list: List<F64> = []
+  for e in edges {
+    if is_flashing_kind(e.kind) {
+      const ov = parallel_overlap(p0, p1, e.p0, e.p1, 0.12)
+      if ov.found && ov.perp_dist <= 0.25 {
+        const t0 = ((ov.p0.x - p0.x) * dx + (ov.p0.y - p0.y) * dy) / len2
+        const t1 = ((ov.p1.x - p0.x) * dx + (ov.p1.y - p0.y) * dy) / len2
+        const lo = f64_max(0.0, f64_min(t0, t1))
+        const hi = f64_min(1.0, f64_max(t0, t1))
+        if hi > lo + 0.000001 {
+          lo_list = list_push<F64>(lo_list, lo)
+          hi_list = list_push<F64>(hi_list, hi)
+        }
+      }
+    }
+  }
+  const m = list_length<F64>(lo_list)
+  if m == 0 {
+    return false
+  }
+  // Sort intervals by start `lo` (selection sort on the small per-seam list), then sweep union length.
+  var i = 0
+  while i < m {
+    var best = i
+    var j = i + 1
+    while j < m {
+      if lo_list[j] < lo_list[best] {
+        best = j
+      }
+      j = j + 1
+    }
+    if best != i {
+      const tmp_lo = lo_list[i]
+      const tmp_hi = hi_list[i]
+      lo_list = list_set<F64>(lo_list, i, lo_list[best])
+      hi_list = list_set<F64>(hi_list, i, hi_list[best])
+      lo_list = list_set<F64>(lo_list, best, tmp_lo)
+      hi_list = list_set<F64>(hi_list, best, tmp_hi)
+    }
+    i = i + 1
+  }
+  var covered = 0.0
+  var cur_lo = lo_list[0]
+  var cur_hi = hi_list[0]
+  var k = 1
+  while k < m {
+    const nlo = lo_list[k]
+    const nhi = hi_list[k]
+    if nlo <= cur_hi + 0.0001 {
+      cur_hi = f64_max(cur_hi, nhi)
+    } else {
+      covered = covered + (cur_hi - cur_lo)
+      cur_lo = nlo
+      cur_hi = nhi
+    }
+    k = k + 1
+  }
+  covered = covered + (cur_hi - cur_lo)
+  return covered >= 0.90
+}
+
+/// Clips a 2D polygon against the left half-plane of directed edge `e0 -> e1`.
+function clip_poly_halfplane(subject: List<poly.Pt2>, e0: poly.Pt2, e1: poly.Pt2) -> List<poly.Pt2> {
+  const n = list_length<poly.Pt2>(subject)
+  if n == 0 {
+    return []
+  }
+  var out: List<poly.Pt2> = []
+  var i = 0
+  while i < n {
+    const cur = subject[i]
+    const prev = subject[(i + n - 1) % n]
+    const d_cur = orient2(e0, e1, cur)
+    const d_prev = orient2(e0, e1, prev)
+    const cur_in = d_cur >= 0.0
+    const prev_in = d_prev >= 0.0
+    if cur_in != prev_in {
+      const denom = d_prev - d_cur
+      if f64_abs(denom) > 0.000000000001 {
+        const t = d_prev / denom
+        out = list_push<poly.Pt2>(out, poly.pt2(prev.x + (cur.x - prev.x) * t, prev.y + (cur.y - prev.y) * t))
+      }
+    }
+    if cur_in {
+      out = list_push<poly.Pt2>(out, cur)
+    }
+    i = i + 1
+  }
+  return out
+}
+
+type TriOverlap = record {
+  found: Bool
+  area: F64
+  center: poly.Pt2
+}
+
+/// Exact Sutherland-Hodgman intersection of two CCW 2D triangles, returning positive overlap area and centroid.
+function tri_tri_overlap(
+  a0: poly.Pt2,
+  a1: poly.Pt2,
+  a2: poly.Pt2,
+  b0: poly.Pt2,
+  b1: poly.Pt2,
+  b2: poly.Pt2
+) -> TriOverlap {
+  const none_ov = TriOverlap { found: false, area: 0.0, center: a0 }
+  // Fast AABB reject
+  const ax_min = f64_min(a0.x, f64_min(a1.x, a2.x))
+  const ax_max = f64_max(a0.x, f64_max(a1.x, a2.x))
+  const bx_min = f64_min(b0.x, f64_min(b1.x, b2.x))
+  const bx_max = f64_max(b0.x, f64_max(b1.x, b2.x))
+  if ax_max <= bx_min || bx_max <= ax_min {
+    return none_ov
+  }
+  const ay_min = f64_min(a0.y, f64_min(a1.y, a2.y))
+  const ay_max = f64_max(a0.y, f64_max(a1.y, a2.y))
+  const by_min = f64_min(b0.y, f64_min(b1.y, b2.y))
+  const by_max = f64_max(b0.y, f64_max(b1.y, b2.y))
+  if ay_max <= by_min || by_max <= ay_min {
+    return none_ov
+  }
+  var clipped: List<poly.Pt2> = [a0, a1, a2]
+  clipped = clip_poly_halfplane(clipped, b0, b1)
+  clipped = clip_poly_halfplane(clipped, b1, b2)
+  clipped = clip_poly_halfplane(clipped, b2, b0)
+  const nc = list_length<poly.Pt2>(clipped)
+  if nc < 3 {
+    return none_ov
+  }
+  const area = f64_abs(poly.signed_area(clipped))
+  if area <= 0.000000001 {
+    return none_ov
+  }
+  var sx = 0.0
+  var sy = 0.0
+  for p in clipped {
+    sx = sx + p.x
+    sy = sy + p.y
+  }
+  const inv = 1.0 / f64_of_int(nc)
+  return TriOverlap { found: true, area: area, center: poly.pt2(sx * inv, sy * inv) }
+}
+
+function facet_boundary_rings(f: roof.RoofFacet) -> List<List<poly.Pt2>> {
+  var rings: List<List<poly.Pt2>> = [poly.ensure_ccw(f.outer)]
+  for h in f.holes {
+    const hc = poly.clean_ring(h)
+    if list_length<poly.Pt2>(hc) >= 3 {
+      rings = list_push<List<poly.Pt2>>(rings, hc)
+    }
+  }
+  return rings
+}
+
+function any_facet_covers(facets: List<roof.RoofFacet>, p: poly.Pt2) -> Bool {
+  for f in facets {
+    const outer = poly.ensure_ccw(f.outer)
+    if point_in_ring(p, outer) {
+      var in_hole = false
+      for h in f.holes {
+        const hc = poly.clean_ring(h)
+        if list_length<poly.Pt2>(hc) >= 3 && point_in_ring(p, hc) {
+          in_hole = true
+          break
+        }
+      }
+      if !in_hole {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function is_interior_edge_kind(kind: Text) -> Bool {
+  const k = text_lower_ascii(kind)
+  return k == "ridge" || k == "hip" || k == "valley"
+}
+
+function endpoint_is_connected(model: roof.RoofModel, edge_idx: I64, pt: poly.Pt2) -> Bool {
+  const tol = 0.18
+  var ei = 0
+  for other in model.edges {
+    if ei != edge_idx {
+      if point_dist_to_segment(pt, other.p0, other.p1) <= tol {
+        return true
+      }
+    }
+    ei = ei + 1
+  }
+  // Also allow interior edge endpoints that terminate cleanly on a facet boundary vertex/edge.
+  for f in model.facets {
+    const ring = poly.clean_ring(f.outer)
+    if min_dist_to_ring(pt, ring) <= tol {
+      return true
+    }
+  }
+  return false
+}
+
+/// Runs all exact 3D geometric & topological checks on `model` and returns a structured `RoofReport`.
+function validate_roof(model: roof.RoofModel) -> RoofReport {
+  var defects: List<RoofDefect> = []
+  const nf = list_length<roof.RoofFacet>(model.facets)
+
+  // 1. Per-facet polygon integrity, hole containment, pitch sanity, and ground clearance.
+  var fi = 0
+  while fi < nf {
+    const f = model.facets[fi]
+    const ring = poly.ensure_ccw(f.outer)
+    const nr = list_length<poly.Pt2>(ring)
+    const area = f64_abs(poly.signed_area(ring))
+    if nr < 3 || area < 0.05 {
+      const p0 = if nr > 0 { ring[0] } else { poly.pt2(0.0, 0.0) }
+      const p1 = if nr > 1 { ring[1] } else { p0 }
+      const z0 = poly.eval_plane(f.plane, p0.x, p0.y)
+      defects = list_push<RoofDefect>(defects, make_defect(
+        "degenerate_facet",
+        "error",
+        "facet `" + f.id + "` has degenerate area (" + text_of_f64_fixed(area, 4) + " m^2)",
+        f.id,
+        "",
+        area,
+        p0,
+        p1,
+        z0,
+        z0
+      ))
+    }
+
+    // Self-intersection check on outer ring.
+    var a_i = 0
+    while a_i < nr {
+      var b_i = a_i + 2
+      while b_i < nr {
+        if !(a_i == 0 && b_i == nr - 1) {
+          const p0 = ring[a_i]
+          const p1 = ring[(a_i + 1) % nr]
+          const q0 = ring[b_i]
+          const q1 = ring[(b_i + 1) % nr]
+          if segments_strictly_cross(p0, p1, q0, q1) {
+            const z0 = poly.eval_plane(f.plane, p0.x, p0.y)
+            const z1 = poly.eval_plane(f.plane, p1.x, p1.y)
+            defects = list_push<RoofDefect>(defects, make_defect(
+              "self_intersection",
+              "error",
+              "facet `" + f.id + "` outer ring self-intersects",
+              f.id,
+              "",
+              0.0,
+              p0,
+              p1,
+              z0,
+              z1
+            ))
+          }
+        }
+        b_i = b_i + 1
+      }
+      a_i = a_i + 1
+    }
+
+    // Hole containment check.
+    for hole in f.holes {
+      const hc = poly.clean_ring(hole)
+      const nh = list_length<poly.Pt2>(hc)
+      var hi = 0
+      while hi < nh {
+        const hp = hc[hi]
+        if !point_in_ring(hp, ring) && min_dist_to_ring(hp, ring) > 0.01 {
+          const hz = poly.eval_plane(f.plane, hp.x, hp.y)
+          defects = list_push<RoofDefect>(defects, make_defect(
+            "hole_outside_outer",
+            "error",
+            "facet `" + f.id + "` has a hole vertex outside its outer boundary",
+            f.id,
+            "",
+            min_dist_to_ring(hp, ring),
+            hp,
+            hp,
+            hz,
+            hz
+          ))
+          break
+        }
+        hi = hi + 1
+      }
+    }
+
+    // Extreme pitch sanity.
+    if f.pitch_12 < 0.0 || f.pitch_12 > 24.0 {
+      const p0 = if nr > 0 { ring[0] } else { poly.pt2(0.0, 0.0) }
+      const z0 = poly.eval_plane(f.plane, p0.x, p0.y)
+      defects = list_push<RoofDefect>(defects, make_defect(
+        "extreme_pitch",
+        "warning",
+        "facet `" + f.id + "` has unusual pitch " + text_of_f64_fixed(f.pitch_12, 2) + "/12",
+        f.id,
+        "",
+        f.pitch_12,
+        p0,
+        p0,
+        z0,
+        z0
+      ))
+    }
+
+    // Below-ground elevation check.
+    match model.ground_z {
+      Some(gz) => {
+        var vi = 0
+        while vi < nr {
+          const vp = ring[vi]
+          const vz = poly.eval_plane(f.plane, vp.x, vp.y)
+          if vz < gz - 0.01 {
+            defects = list_push<RoofDefect>(defects, make_defect(
+              "below_ground",
+              "error",
+              "facet `" + f.id + "` vertex drops " + text_of_f64_fixed(gz - vz, 2) + " m below ground_z",
+              f.id,
+              "",
+              gz - vz,
+              vp,
+              vp,
+              vz,
+              vz
+            ))
+            break
+          }
+          vi = vi + 1
+        }
+      }
+      None => {
+      }
+    }
+
+    fi = fi + 1
+  }
+
+  // 2. Pairwise facet checks: 3D seam height gaps (across outer AND hole rings), 2D plan cracks, and exact triangle overlaps.
+  var i = 0
+  while i < nf {
+    const fa = model.facets[i]
+    const rings_a = facet_boundary_rings(fa)
+    const tri_a = poly.triangulate_polygon(fa.outer, fa.holes)
+    var j = i + 1
+    while j < nf {
+      const fb = model.facets[j]
+      const rings_b = facet_boundary_rings(fb)
+      const tri_b = poly.triangulate_polygon(fb.outer, fb.holes)
+
+      var ria = 0
+      for ra in rings_a {
+        const na = list_length<poly.Pt2>(ra)
+        var rib = 0
+        for rb in rings_b {
+          const nb = list_length<poly.Pt2>(rb)
+          var ei = 0
+          while ei < na {
+            const a0 = ra[ei]
+            const a1 = ra[(ei + 1) % na]
+            var ej = 0
+            while ej < nb {
+              const b0 = rb[ej]
+              const b1 = rb[(ej + 1) % nb]
+              const ov = parallel_overlap(a0, a1, b0, b1, 0.08)
+              if ov.found {
+                if ov.perp_dist <= 0.025 {
+                  // Shared 2D seam (outer-outer, outer-hole, or hole-hole): verify 3D plane heights agree unless covered by aligned flashing.
+                  const za0 = poly.eval_plane(fa.plane, ov.p0.x, ov.p0.y)
+                  const zb0 = poly.eval_plane(fb.plane, ov.p0.x, ov.p0.y)
+                  const za1 = poly.eval_plane(fa.plane, ov.p1.x, ov.p1.y)
+                  const zb1 = poly.eval_plane(fb.plane, ov.p1.x, ov.p1.y)
+                  const dz0 = f64_abs(za0 - zb0)
+                  const dz1 = f64_abs(za1 - zb1)
+                  const max_dz = f64_max(dz0, dz1)
+                  if max_dz > 0.15 && !has_declared_flashing(model.edges, ov.p0, ov.p1) {
+                    defects = list_push<RoofDefect>(defects, make_defect(
+                      "seam_gap",
+                      "error",
+                      "3D height gap of " + text_of_f64_fixed(max_dz, 2) + " m along shared seam between `" + fa.id + "` and `" + fb.id + "` without flashing",
+                      fa.id,
+                      fb.id,
+                      max_dz,
+                      ov.p0,
+                      ov.p1,
+                      f64_max(za0, zb0),
+                      f64_max(za1, zb1)
+                    ))
+                  }
+                } else if ria == 0 && rib == 0 && ov.perp_dist < 0.35 && ov.length > 0.15 {
+                  // Narrow parallel gap between two outer rings: check if uncovered empty sliver.
+                  const mid_a = poly.pt2((ov.p0.x + ov.p1.x) * 0.5, (ov.p0.y + ov.p1.y) * 0.5)
+                  const abx = b1.x - b0.x
+                  const aby = b1.y - b0.y
+                  const blen2 = abx * abx + aby * aby
+                  const tb = if blen2 > 0.0000000001 {
+                    vec3.clamp01(((mid_a.x - b0.x) * abx + (mid_a.y - b0.y) * aby) / blen2)
+                  } else {
+                    0.0
+                  }
+                  const near_b = poly.pt2(b0.x + abx * tb, b0.y + aby * tb)
+                  const gap_mid = poly.pt2((mid_a.x + near_b.x) * 0.5, (mid_a.y + near_b.y) * 0.5)
+                  const z_a = poly.eval_plane(fa.plane, mid_a.x, mid_a.y)
+                  const z_b = poly.eval_plane(fb.plane, near_b.x, near_b.y)
+                  if f64_abs(z_a - z_b) < 0.50 && !any_facet_covers(model.facets, gap_mid) {
+                    defects = list_push<RoofDefect>(defects, make_defect(
+                      "plan_gap",
+                      "error",
+                      "2D roof crack of " + text_of_f64_fixed(ov.perp_dist, 2) + " m between `" + fa.id + "` and `" + fb.id + "`",
+                      fa.id,
+                      fb.id,
+                      ov.perp_dist,
+                      ov.p0,
+                      ov.p1,
+                      f64_max(z_a, z_b),
+                      f64_max(z_a, z_b)
+                    ))
+                  }
+                }
+              }
+              ej = ej + 1
+            }
+            ei = ei + 1
+          }
+          rib = rib + 1
+        }
+        ria = ria + 1
+      }
+
+      // Exact positive-area triangle-triangle overlap check summed across the facet pair (respects punched holes).
+      // Keep the marker at the centroid of the largest positive triangle intersection so it always lies inside actual overlap.
+      var total_overlap_area = 0.0
+      var best_tri_area = 0.0
+      var marker_center = poly.pt2(0.0, 0.0)
+      var ta = 0
+      while ta + 2 < list_length<I64>(tri_a.indices) {
+        const a0 = tri_a.vertices[tri_a.indices[ta]]
+        const a1 = tri_a.vertices[tri_a.indices[ta + 1]]
+        const a2 = tri_a.vertices[tri_a.indices[ta + 2]]
+        var tb = 0
+        while tb + 2 < list_length<I64>(tri_b.indices) {
+          const b0 = tri_b.vertices[tri_b.indices[tb]]
+          const b1 = tri_b.vertices[tri_b.indices[tb + 1]]
+          const b2 = tri_b.vertices[tri_b.indices[tb + 2]]
+          const tov = tri_tri_overlap(a0, a1, a2, b0, b1, b2)
+          if tov.found {
+            total_overlap_area = total_overlap_area + tov.area
+            if tov.area > best_tri_area {
+              best_tri_area = tov.area
+              marker_center = tov.center
+            }
+          }
+          tb = tb + 3
+        }
+        ta = ta + 3
+      }
+      if total_overlap_area > 0.005 {
+        const c = marker_center
+        const zc = f64_max(poly.eval_plane(fa.plane, c.x, c.y), poly.eval_plane(fb.plane, c.x, c.y))
+        defects = list_push<RoofDefect>(defects, make_defect(
+          "facet_overlap",
+          "error",
+          "facets `" + fa.id + "` and `" + fb.id + "` overlap in plan without a hole cutout",
+          fa.id,
+          fb.id,
+          total_overlap_area,
+          c,
+          c,
+          zc,
+          zc
+        ))
+      }
+
+      j = j + 1
+    }
+    i = i + 1
+  }
+
+  // 3. Dangling / disconnected interior edges (ridge / hip / valley endpoints in thin air).
+  var ek = 0
+  for e in model.edges {
+    if is_interior_edge_kind(e.kind) {
+      if !endpoint_is_connected(model, ek, e.p0) {
+        const z0 = match e.z0 {
+          Some(v) => v
+          None => roof.eval_roof_z(model.facets, e.p0, 0.0)
+        }
+        defects = list_push<RoofDefect>(defects, make_defect(
+          "dangling_edge",
+          "error",
+          "interior `" + e.kind + "` start point is disconnected from other edges and facet boundaries",
+          "",
+          "",
+          0.0,
+          e.p0,
+          e.p0,
+          z0,
+          z0
+        ))
+      }
+      if !endpoint_is_connected(model, ek, e.p1) {
+        const z1 = match e.z1 {
+          Some(v) => v
+          None => roof.eval_roof_z(model.facets, e.p1, 0.0)
+        }
+        defects = list_push<RoofDefect>(defects, make_defect(
+          "dangling_edge",
+          "error",
+          "interior `" + e.kind + "` end point is disconnected from other edges and facet boundaries",
+          "",
+          "",
+          0.0,
+          e.p1,
+          e.p1,
+          z1,
+          z1
+        ))
+      }
+    }
+    ek = ek + 1
+  }
+
+  var errors = 0
+  var warnings = 0
+  for d in defects {
+    if d.severity == "error" {
+      errors = errors + 1
+    } else {
+      warnings = warnings + 1
+    }
+  }
+  return RoofReport {
+    ok: errors == 0,
+    error_count: errors,
+    warning_count: warnings,
+    facet_count: nf,
+    edge_count: list_length<roof.RoofEdge>(model.edges),
+    defects: defects,
+  }
+}
+
+/// Serializes a `RoofReport` to machine-readable JSON for CI/worker gates and agent repair loops.
+function report_to_json(r: RoofReport) -> Json {
+  var arr: List<Json> = []
+  for d in r.defects {
+    var dm = map_empty<Text, Json>()
+    dm = map_set<Text, Json>(dm, "code", Json.Text(d.code))
+    dm = map_set<Text, Json>(dm, "severity", Json.Text(d.severity))
+    dm = map_set<Text, Json>(dm, "message", Json.Text(d.message))
+    if d.facet_a != "" {
+      dm = map_set<Text, Json>(dm, "facet_a", Json.Text(d.facet_a))
+    }
+    if d.facet_b != "" {
+      dm = map_set<Text, Json>(dm, "facet_b", Json.Text(d.facet_b))
+    }
+    dm = map_set<Text, Json>(dm, "gap_m", Json.Float(d.gap_m))
+    dm = map_set<Text, Json>(dm, "p0", Json.Array([Json.Float(d.p0.x), Json.Float(d.p0.y), Json.Float(d.z0)]))
+    dm = map_set<Text, Json>(dm, "p1", Json.Array([Json.Float(d.p1.x), Json.Float(d.p1.y), Json.Float(d.z1)]))
+    arr = list_push<Json>(arr, Json.Object(dm))
+  }
+  var root = map_empty<Text, Json>()
+  root = map_set<Text, Json>(root, "ok", Json.Bool(r.ok))
+  root = map_set<Text, Json>(root, "error_count", Json.Int(r.error_count))
+  root = map_set<Text, Json>(root, "warning_count", Json.Int(r.warning_count))
+  root = map_set<Text, Json>(root, "facet_count", Json.Int(r.facet_count))
+  root = map_set<Text, Json>(root, "edge_count", Json.Int(r.edge_count))
+  root = map_set<Text, Json>(root, "defects", Json.Array(arr))
+  return Json.Object(root)
+}
+
+/// Overlays bright magenta 3D tubes / vertical beacon pins onto `s` for every defect in `report`.
+function highlight_defects(s: scene.Scene, model: roof.RoofModel, report: RoofReport) -> scene.Scene {
+  if list_length<RoofDefect>(report.defects) == 0 {
+    return s
+  }
+  // Recompute the same centering origin and ground_z that `roof.build_house_scene` uses.
+  var has_pt = false
+  var min_x = 0.0
+  var max_x = 0.0
+  var min_y = 0.0
+  var max_y = 0.0
+  var min_z = 0.0
+  for f in model.facets {
+    for p in f.outer {
+      const z = poly.eval_plane(f.plane, p.x, p.y)
+      if !has_pt {
+        min_x = p.x
+        max_x = p.x
+        min_y = p.y
+        max_y = p.y
+        min_z = z
+        has_pt = true
+      } else {
+        min_x = f64_min(min_x, p.x)
+        max_x = f64_max(max_x, p.x)
+        min_y = f64_min(min_y, p.y)
+        max_y = f64_max(max_y, p.y)
+        min_z = f64_min(min_z, z)
+      }
+    }
+  }
+  const cx = (min_x + max_x) * 0.5
+  const cy = (min_y + max_y) * 0.5
+  const ground_z = match model.ground_z {
+    Some(gz) => gz
+    None => min_z - model.wall_height
+  }
+
+  const mat_idx = list_length<scene.SceneMaterial>(s.materials)
+  const mats = list_push<scene.SceneMaterial>(
+    s.materials,
+    scene.solid_material("edge_defect", vec3.material(0.98, 0.08, 0.78, 0.05, 0.28), false)
+  )
+  const rad = f64_max(0.09, model.edge_radius * 1.6)
+  var defect_tris: List<scene.Tri> = []
+  for d in report.defects {
+    const q0 = poly.to_gltf_vec3(d.p0.x - cx, d.p0.y - cy, (d.z0 - ground_z) + rad)
+    const dx = d.p1.x - d.p0.x
+    const dy = d.p1.y - d.p0.y
+    const dz = d.z1 - d.z0
+    if dx * dx + dy * dy + dz * dz < 0.0025 {
+      // Point defect -> draw a crisp 0.75 m vertical magenta beacon pin.
+      const q1 = vec3.v_add(q0, vec3.v3(0.0, 0.75, 0.0))
+      defect_tris = scene.append_edge_tube(defect_tris, q0, q1, rad)
+    } else {
+      const q1 = poly.to_gltf_vec3(d.p1.x - cx, d.p1.y - cy, (d.z1 - ground_z) + rad)
+      defect_tris = scene.append_edge_tube(defect_tris, q0, q1, rad)
+    }
+  }
+  const defect_part = scene.part_from_tris("defects_highlight", mat_idx, defect_tris)
+  const parts = list_push<scene.ScenePart>(s.parts, defect_part)
+  return scene.make_scene(parts, mats, s.textures_png)
+}
+
+function has_defect_code(r: RoofReport, code: Text) -> Bool {
+  for d in r.defects {
+    if d.code == code {
+      return true
+    }
+  }
+  return false
+}
+
+/// Verifies `demo_house_model()` passes with 0 defects, while injected seam gap, plan crack, overlap, and dangling edge are each caught.
+function verify_clean_and_broken_roofs() -> Bool
+example verify_clean_and_broken_roofs()
+{
+  const clean = validate_roof(roof.demo_house_model())
+  if !clean.ok || clean.error_count != 0 {
+    return false
+  }
+  // 1. Seam gap: two adjacent facets along y=5 whose planes disagree by 1.0m with no flashing.
+  const f_a = roof.RoofFacet {
+    id: "a",
+    outer: [poly.pt2(0.0, 0.0), poly.pt2(10.0, 0.0), poly.pt2(10.0, 5.0), poly.pt2(0.0, 5.0)],
+    holes: [],
+    plane: poly.plane(0.0, 0.5, 3.0),
+    pitch_12: 6.0,
+    facet_type: "main",
+  }
+  const f_b = roof.RoofFacet {
+    id: "b",
+    outer: [poly.pt2(0.0, 5.0), poly.pt2(10.0, 5.0), poly.pt2(10.0, 10.0), poly.pt2(0.0, 10.0)],
+    holes: [],
+    plane: poly.plane(0.0, -0.5, 9.0),
+    pitch_12: 6.0,
+    facet_type: "main",
+  }
+  // 2. Plan gap: third facet offset 0.15m east of f_a leaving a 15 cm crack.
+  const f_c = roof.RoofFacet {
+    id: "c",
+    outer: [poly.pt2(10.15, 0.0), poly.pt2(14.0, 0.0), poly.pt2(14.0, 5.0), poly.pt2(10.15, 5.0)],
+    holes: [],
+    plane: poly.plane(0.0, 0.5, 3.0),
+    pitch_12: 6.0,
+    facet_type: "wing",
+  }
+  // 3. Un-punched dormer overlapping f_a.
+  const f_d = roof.RoofFacet {
+    id: "d",
+    outer: [poly.pt2(2.0, 1.0), poly.pt2(4.0, 1.0), poly.pt2(4.0, 3.0), poly.pt2(2.0, 3.0)],
+    holes: [],
+    plane: poly.plane(0.0, 0.25, 4.5),
+    pitch_12: 3.0,
+    facet_type: "dormer",
+  }
+  // 4. Dangling ridge floating outside the roof.
+  const dangling = roof.RoofEdge {
+    p0: poly.pt2(20.0, 20.0),
+    p1: poly.pt2(24.0, 20.0),
+    z0: Some(5.0),
+    z1: Some(5.0),
+    kind: "ridge",
+  }
+  const broken = roof.RoofModel {
+    facets: [f_a, f_b, f_c, f_d],
+    edges: [dangling],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.06,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const rep = validate_roof(broken)
+  // 5. Crossing-rectangle overlap where no centroid lies inside the other rectangle.
+  const cross_h = roof.RoofFacet {
+    id: "h",
+    outer: [poly.pt2(-5.0, -0.5), poly.pt2(5.0, -0.5), poly.pt2(5.0, 0.5), poly.pt2(-5.0, 0.5)],
+    holes: [],
+    plane: poly.plane(0.0, 0.0, 3.0),
+    pitch_12: 0.0,
+    facet_type: "main",
+  }
+  const cross_v = roof.RoofFacet {
+    id: "v",
+    outer: [poly.pt2(-0.5, -5.0), poly.pt2(0.5, -5.0), poly.pt2(0.5, 5.0), poly.pt2(-0.5, 5.0)],
+    holes: [],
+    plane: poly.plane(0.0, 0.0, 3.0),
+    pitch_12: 0.0,
+    facet_type: "main",
+  }
+  const cross_rep = validate_roof(roof.RoofModel {
+    facets: [cross_h, cross_v],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  })
+  // 6. Hole boundary seam height mismatch without flashing must be caught.
+  const hole_host = roof.RoofFacet {
+    id: "host",
+    outer: [poly.pt2(0.0, 0.0), poly.pt2(10.0, 0.0), poly.pt2(10.0, 10.0), poly.pt2(0.0, 10.0)],
+    holes: [[poly.pt2(3.0, 3.0), poly.pt2(7.0, 3.0), poly.pt2(7.0, 7.0), poly.pt2(3.0, 7.0)]],
+    plane: poly.plane(0.0, 0.0, 3.0),
+    pitch_12: 0.0,
+    facet_type: "main",
+  }
+  const hole_fill = roof.RoofFacet {
+    id: "inset",
+    outer: [poly.pt2(3.0, 3.0), poly.pt2(7.0, 3.0), poly.pt2(7.0, 7.0), poly.pt2(3.0, 7.0)],
+    holes: [],
+    plane: poly.plane(0.0, 0.0, 4.0),
+    pitch_12: 0.0,
+    facet_type: "dormer",
+  }
+  const hole_rep = validate_roof(roof.RoofModel {
+    facets: [hole_host, hole_fill],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  })
+  return !rep.ok &&
+    has_defect_code(rep, "seam_gap") &&
+    has_defect_code(rep, "plan_gap") &&
+    has_defect_code(rep, "facet_overlap") &&
+    has_defect_code(rep, "dangling_edge") &&
+    has_defect_code(cross_rep, "facet_overlap") &&
+    has_defect_code(hole_rep, "seam_gap")
+}

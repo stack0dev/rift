@@ -359,3 +359,235 @@ effects {{ fs, io }}
     assert!(!json_text.contains("\"accessors\""));
     assert!(!json_text.contains("\"nodes\""));
 }
+
+#[test]
+fn rift_3d_exact_polygon_roof_builder_exports_glb_obj_png_and_textured_ortho() {
+    let out_dir = TestDir::new("rift-3d-roof");
+    let glb_path = out_dir.join("demo_house.glb");
+    let obj_path = out_dir.join("demo_house.obj");
+    let png_path = out_dir.join("demo_hero.png");
+    let sheet_path = out_dir.join("demo_sheet.png");
+
+    // 1. Run `roof_cli.main --demo --validate --strict` CLI end-to-end.
+    let demo_run = common::bounded("rift run roof_cli.main --demo", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--demo",
+                "--validate",
+                "--strict",
+                "--glb",
+                glb_path.to_str().unwrap(),
+                "--obj",
+                obj_path.to_str().unwrap(),
+                "--png",
+                png_path.to_str().unwrap(),
+                "--sheet",
+                sheet_path.to_str().unwrap(),
+                "--width",
+                "48",
+                "--height",
+                "36",
+            ])
+            .output()
+            .unwrap()
+    });
+    let stdout = String::from_utf8_lossy(&demo_run.stdout);
+    let stderr = String::from_utf8_lossy(&demo_run.stderr);
+    assert!(
+        demo_run.status.success(),
+        "stdout={stdout}\nstderr={stderr}"
+    );
+    assert!(stdout.contains("\"ok\":true"), "{stdout}");
+    assert!(stdout.contains("\"error_count\":0"), "{stdout}");
+
+    // Validate multi-part GLB structure: header, JSON chunk, BIN chunk, materials, named nodes.
+    let glb = std::fs::read(&glb_path).unwrap();
+    assert_eq!(read_u32_le(&glb, 0), 0x4654_6C67);
+    assert_eq!(read_u32_le(&glb, 4), 2);
+    assert_eq!(read_u32_le(&glb, 8) as usize, glb.len());
+    let json_len = read_u32_le(&glb, 12) as usize;
+    assert_eq!(read_u32_le(&glb, 16), 0x4E4F_534A);
+    let json_txt = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();
+    assert!(json_txt.contains("\"name\":\"house_walls\""), "{json_txt}");
+    assert!(json_txt.contains("\"name\":\"edges_ridge\""), "{json_txt}");
+    assert!(json_txt.contains("\"name\":\"edges_valley\""), "{json_txt}");
+    assert!(json_txt.contains("\"name\":\"edges_eave\""), "{json_txt}");
+    assert!(json_txt.contains("\"name\":\"edges_rake\""), "{json_txt}");
+    assert!(
+        json_txt.contains("\"name\":\"edges_flashing\""),
+        "{json_txt}"
+    );
+    let bin_hdr = 20 + json_len;
+    let bin_len = read_u32_le(&glb, bin_hdr) as usize;
+    assert_eq!(read_u32_le(&glb, bin_hdr + 4), 0x004E_4942);
+    assert_eq!(bin_hdr + 8 + bin_len, glb.len());
+
+    // Validate named OBJ groups and companion MTL library.
+    let obj = std::fs::read_to_string(&obj_path).unwrap();
+    assert!(obj.contains("mtllib demo_house.mtl"), "{obj}");
+    assert!(obj.contains("o house_walls"), "{obj}");
+    assert!(obj.contains("usemtl house_walls"), "{obj}");
+    assert!(obj.contains("o edges_ridge"), "{obj}");
+    let mtl = std::fs::read_to_string(out_dir.join("demo_house.mtl")).unwrap();
+    assert!(mtl.contains("newmtl house_walls"), "{mtl}");
+
+    // Validate hero PNG (48x36) and 2x2 contact sheet PNG (96x72).
+    let hero = std::fs::read(&png_path).unwrap();
+    assert_eq!(&hero[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    assert_eq!(read_u32_be(&hero, 16), 48);
+    assert_eq!(read_u32_be(&hero, 20), 36);
+    let sheet = std::fs::read(&sheet_path).unwrap();
+    assert_eq!(&sheet[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    assert_eq!(read_u32_be(&sheet, 16), 96);
+    assert_eq!(read_u32_be(&sheet, 20), 72);
+
+    // 2. Run `roof.main --in roof.json --ortho <png>` and verify embedded PNG texture + TEXCOORD_0 in GLB.
+    let json_in = out_dir.join("rafter_roof.json");
+    let textured_glb = out_dir.join("textured_house.glb");
+    let textured_obj = out_dir.join("textured_house.obj");
+    std::fs::write(
+        &json_in,
+        r#"{
+  "facets": [
+    {
+      "id": "south",
+      "outer": [[0, 0], [10, 0], [10, 5], [0, 5]],
+      "holes": [[ [3, 1], [5, 1], [5, 3], [3, 3] ]],
+      "plane": [0.0, 0.5, 3.0],
+      "pitch_12": 6.0
+    },
+    {
+      "id": "north",
+      "outer": [[0, 5], [10, 5], [10, 10], [0, 10]],
+      "plane": [0.0, -0.5, 8.0],
+      "pitch_12": 6.0
+    }
+  ],
+  "edges": [
+    { "p0": [0, 5], "p1": [10, 5], "kind": "ridge" },
+    { "p0": [0, 0], "p1": [10, 0], "kind": "eave" },
+    { "p0": [0, 10], "p1": [10, 10], "kind": "eave" }
+  ],
+  "uv_bounds": [0, 0, 10, 10],
+  "wall_height": 3.0
+}"#,
+    )
+    .unwrap();
+
+    let tex_run = common::bounded("rift run roof_cli.main --in --ortho", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--in",
+                json_in.to_str().unwrap(),
+                "--ortho",
+                png_path.to_str().unwrap(),
+                "--glb",
+                textured_glb.to_str().unwrap(),
+                "--obj",
+                textured_obj.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        tex_run.status.success(),
+        "stdout={}\nstderr={}",
+        String::from_utf8_lossy(&tex_run.stdout),
+        String::from_utf8_lossy(&tex_run.stderr)
+    );
+    let tglb = std::fs::read(&textured_glb).unwrap();
+    assert_eq!(read_u32_le(&tglb, 0), 0x4654_6C67);
+    assert_eq!(read_u32_le(&tglb, 8) as usize, tglb.len());
+    let tjson_len = read_u32_le(&tglb, 12) as usize;
+    let tjson = std::str::from_utf8(&tglb[20..20 + tjson_len]).unwrap();
+    assert!(tjson.contains("\"TEXCOORD_0\""), "{tjson}");
+    assert!(tjson.contains("\"baseColorTexture\""), "{tjson}");
+    assert!(tjson.contains("\"mimeType\":\"image/png\""), "{tjson}");
+    assert!(tjson.contains("\"name\":\"roof_textured\""), "{tjson}");
+    let tbin_hdr = 20 + tjson_len;
+    let tbin_len = read_u32_le(&tglb, tbin_hdr) as usize;
+    assert_eq!(read_u32_le(&tglb, tbin_hdr + 4), 0x004E_4942);
+    assert_eq!(tbin_hdr + 8 + tbin_len, tglb.len());
+    // Verify textured OBJ writes vt UVs, mtllib/usemtl, MTL map_Kd, and companion PNG texture.
+    let tobj = std::fs::read_to_string(&textured_obj).unwrap();
+    assert!(tobj.contains("mtllib textured_house.mtl"), "{tobj}");
+    assert!(tobj.contains("vt "), "{tobj}");
+    assert!(tobj.contains("usemtl roof_orthophoto"), "{tobj}");
+    let tmtl = std::fs::read_to_string(out_dir.join("textured_house.mtl")).unwrap();
+    assert!(
+        tmtl.contains("map_Kd -clamp on textured_house_tex_0.png"),
+        "{tmtl}"
+    );
+    assert!(out_dir.join("textured_house_tex_0.png").exists());
+
+    // 3. Broken roof JSON triggers seam_gap, plan_gap, facet_overlap, dangling_edge, fails --strict,
+    //    and writes bright-magenta `defects_highlight` overlays into the GLB.
+    let broken_in = out_dir.join("broken_roof.json");
+    let broken_glb = out_dir.join("broken_house.glb");
+    std::fs::write(
+        &broken_in,
+        r#"{
+  "facets": [
+    { "id": "a", "outer": [[0, 0], [10, 0], [10, 5], [0, 5]], "plane": [0.0, 0.5, 3.0], "pitch_12": 6.0 },
+    { "id": "b", "outer": [[0, 5], [10, 5], [10, 10], [0, 10]], "plane": [0.0, -0.5, 9.0], "pitch_12": 6.0 },
+    { "id": "c", "outer": [[10.15, 0], [14, 0], [14, 5], [10.15, 5]], "plane": [0.0, 0.5, 3.0], "pitch_12": 6.0 },
+    { "id": "d", "outer": [[2, 1], [4, 1], [4, 3], [2, 3]], "plane": [0.0, 0.25, 4.5], "pitch_12": 3.0 }
+  ],
+  "edges": [
+    { "p0": [20, 20], "p1": [24, 20], "kind": "ridge" }
+  ],
+  "ground_z": 0.0
+}"#,
+    )
+    .unwrap();
+    let broken_run = common::bounded("rift run roof_cli.main --strict broken", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--in",
+                broken_in.to_str().unwrap(),
+                "--validate",
+                "--strict",
+                "--highlight-errors",
+                "--glb",
+                broken_glb.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        !broken_run.status.success(),
+        "expected --strict to fail on broken roof"
+    );
+    let b_out = String::from_utf8_lossy(&broken_run.stdout);
+    assert!(b_out.contains("\"ok\":false"), "{b_out}");
+    assert!(b_out.contains("\"seam_gap\""), "{b_out}");
+    assert!(b_out.contains("\"plan_gap\""), "{b_out}");
+    assert!(b_out.contains("\"facet_overlap\""), "{b_out}");
+    assert!(b_out.contains("\"dangling_edge\""), "{b_out}");
+    let bglb = std::fs::read(&broken_glb).unwrap();
+    let bjson_len = read_u32_le(&bglb, 12) as usize;
+    let bjson = std::str::from_utf8(&bglb[20..20 + bjson_len]).unwrap();
+    assert!(bjson.contains("\"name\":\"defects_highlight\""), "{bjson}");
+    assert!(bjson.contains("\"name\":\"edge_defect\""), "{bjson}");
+}
