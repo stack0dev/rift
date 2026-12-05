@@ -266,7 +266,26 @@ function parse_roof_json(raw: Text) -> Result<RoofModel, Text> {
                 match map_get<Text, Json>(fobj, "lidar_stats") {
                   Some(Json.Null) => {
                   }
-                  Some(lv) => lstats = Some(json_lidar_stats(lv)?)
+                  Some(lv) => {
+                    const st = json_lidar_stats(lv)?
+                    var sum_x = 0.0
+                    var sum_y = 0.0
+                    var cnt = 0
+                    for pt in outer {
+                      sum_x = sum_x + pt.x
+                      sum_y = sum_y + pt.y
+                      cnt = cnt + 1
+                    }
+                    if cnt > 0 {
+                      const inv_c = 1.0 / f64_of_int(cnt)
+                      const mx = sum_x * inv_c
+                      const my = sum_y * inv_c
+                      if f64_abs(st.ox - mx) > 10000.0 || f64_abs(st.oy - my) > 10000.0 {
+                        return Err("facet `" + fid + "` lidar_stats origin (ox, oy) must be within 10000 m of the facet centroid to prevent binary64 moment cancellation")
+                      }
+                    }
+                    lstats = Some(st)
+                  }
                   None => {
                   }
                 }
