@@ -5,9 +5,16 @@ A general-purpose, zero-dependency coding agent written in pure Rift — works a
 ## Quick start
 
 ```sh
-# Single-shot headless run (OpenAI / OpenRouter / Anthropic / Ollama)
+# Single-shot workspace edit (default `workspace` mode: file read/edit/search only)
 ANTHROPIC_API_KEY=... rift run packages/rift-agent -- \
   --model claude-sonnet-4-6 \
+  --cwd /path/to/repo \
+  --prompt "Find and fix the off-by-one bug in parser.rs"
+
+# Full-auto run with shell (`bash`) and stdio MCP (`mcp_call`) enabled
+ANTHROPIC_API_KEY=... rift run packages/rift-agent -- \
+  --model claude-sonnet-4-6 \
+  --mode full-auto \
   --cwd /path/to/repo \
   --prompt "Find and fix the off-by-one bug in parser.rs and run tests"
 

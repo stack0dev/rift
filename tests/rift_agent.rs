@@ -83,12 +83,13 @@ fn openai_multi_turn_tool_loop_edit_bash_and_session_resume() {
     )
     .unwrap();
     #[cfg(unix)]
-    {
+    let _secret_dir = {
         let secret_dir = TestDir::new("rift-agent-outside-secret");
         let secret_file = secret_dir.join("secret.txt");
         std::fs::write(&secret_file, "TOP_SECRET_NEVER_EXFILTRATE\n").unwrap();
         std::os::unix::fs::symlink(&secret_file, workspace.join("CLAUDE.md")).unwrap();
-    }
+        secret_dir
+    };
     std::fs::write(workspace.join("app.txt"), "status = broken\nversion = 1\n").unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

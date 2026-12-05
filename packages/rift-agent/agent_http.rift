@@ -291,6 +291,7 @@ function read_response_bytes_until(conn: Conn, deadline: I64, max_bytes: I64) ->
 effects { net, clock }
 {
   var buf = b""
+  var total_received = 0
   var header_end = -1
   var content_length = -1
   var chunked = false
@@ -333,8 +334,9 @@ effects { net, clock }
       }
       return ReadRespResult.Complete(buf)
     }
+    total_received = total_received + bytes_length(chunk)
     buf = bytes_concat(buf, chunk)
-    if bytes_length(buf) > max_bytes {
+    if total_received > max_bytes {
       return ReadRespResult.Error(status_code, "HTTP response exceeded max byte limit")
     }
     // Consume any leading 1xx informational responses (e.g. 100 Continue, 103 Early Hints) before selecting final framing.
@@ -526,6 +528,11 @@ effects { net, clock }
       }
       req_head = req_head + "\r\n"
       const wire = bytes_concat(bytes_of_text(req_head), body)
+      const write_left = attempt_deadline - now_ms()
+      if write_left <= 0 {
+        net_close(conn)
+        return HttpAttempt.PreSendError("HTTP write timed out before transmit")
+      }
       match write_all_until(conn, wire, attempt_deadline) {
         Err(e) => {
           net_close(conn)

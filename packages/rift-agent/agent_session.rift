@@ -9,8 +9,10 @@ effects { fs, process }
   if !file_exists(path) {
     return None
   }
-  // Refuse symlinks (CWE-59) so a repository cannot point AGENTS.md/CLAUDE.md at secrets outside cwd.
-  match process_run_in(cwd, "sh", ["-c", "test -f \"$1\" && test ! -L \"$1\"", "sh", fname]) {
+  // Refuse symlinks (CWE-59) using an absolute system shell path (CWE-426) so neither a
+  // workspace symlink nor a workspace-local `sh` on PATH can run or leak files outside cwd.
+  const shell_bin = if file_exists("/bin/sh") { "/bin/sh" } else { "sh" }
+  match process_run_in(cwd, shell_bin, ["-c", "test -f \"$1\" && test ! -L \"$1\"", "sh", fname]) {
     Ok(out) => {
       if out.status != 0 {
         return None
