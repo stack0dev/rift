@@ -25,6 +25,7 @@ type SentMail = record {
 type HttpMailConfig = record {
   endpoint: Text
   api_key: Text
+  allow_insecure_http: Bool
   client: web_client.ClientConfig
 }
 
@@ -200,11 +201,22 @@ function new_file_mailer(dir_path: Text) -> Mailer {
   return Mailer.FileDir(dir_path)
 }
 
-/// Creates an HTTP API mailer (Resend-compatible JSON POST with Bearer token).
+/// Creates an HTTPS API mailer (Resend-compatible JSON POST with Bearer token).
 function new_http_mailer(endpoint: Text, api_key: Text) -> Mailer {
   return Mailer.HttpApi(HttpMailConfig {
     endpoint: endpoint,
     api_key: api_key,
+    allow_insecure_http: false,
+    client: web_client.default_config(),
+  })
+}
+
+/// Creates a credential-free plaintext HTTP mailer explicitly restricted to loopback development servers.
+function new_dev_http_mailer(endpoint: Text) -> Mailer {
+  return Mailer.HttpApi(HttpMailConfig {
+    endpoint: endpoint,
+    api_key: "",
+    allow_insecure_http: true,
     client: web_client.default_config(),
   })
 }
@@ -253,14 +265,24 @@ function is_loopback_host(host: Text) -> Bool {
   return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
 }
 
-function validate_mail_endpoint(endpoint: Text, has_key: Bool) -> Result<Unit, Text> {
-  const u = web_client.parse_url(endpoint)?
-  if u.scheme != "https" && (has_key || !is_loopback_host(u.host)) {
-    if !is_loopback_host(u.host) {
-      return Err("mail API requires https:// for non-loopback endpoints: " + endpoint)
-    }
+function validate_mail_endpoint(cfg: HttpMailConfig) -> Result<web_client.ParsedUrl, Text> {
+  const u = web_client.parse_url(cfg.endpoint)?
+  if u.scheme == "https" {
+    return Ok(u)
   }
-  return Ok(())
+  if u.scheme != "http" {
+    return Err("mail API requires https:// endpoint: " + cfg.endpoint)
+  }
+  if !cfg.allow_insecure_http {
+    return Err("mail API requires https:// (use new_dev_http_mailer for credential-free loopback development): " + cfg.endpoint)
+  }
+  if !is_loopback_host(u.host) {
+    return Err("insecure http:// mail delivery is only permitted on loopback hosts: " + cfg.endpoint)
+  }
+  if cfg.api_key != "" {
+    return Err("refusing to transmit api_key over plaintext http:// endpoint: " + cfg.endpoint)
+  }
+  return Ok(u)
 }
 
 /// Validates and delivers an email using the configured `Mailer` backend, returning the message ID.
@@ -287,10 +309,10 @@ effects { fs, net, clock }
       return Ok(msg_id)
     }
     Mailer.HttpApi(cfg) => {
-      validate_mail_endpoint(cfg.endpoint, cfg.api_key != "")?
+      const parsed_url = validate_mail_endpoint(cfg)?
       var headers = map_empty<Text, Text>()
       headers = map_set<Text, Text>(headers, "Content-Type", "application/json")
-      if cfg.api_key != "" {
+      if cfg.api_key != "" && parsed_url.scheme == "https" {
         headers = map_set<Text, Text>(headers, "Authorization", "Bearer " + cfg.api_key)
       }
       const req = web_client.ClientRequest {

@@ -35,7 +35,6 @@ type CacheCmd = union {
   Prune(I64, Channel<I64>)
   Clear(Channel<Unit>)
   Stats(I64, Channel<CacheStats>)
-  Stop
 }
 
 /// Thread-safe, actor-owned TTL + LRU cache (a cancelled caller cannot strand cache state).
@@ -124,7 +123,6 @@ function cache_actor(inbox: Channel<CacheCmd>, max_entries: I64, default_ttl_ms:
       None => break
       Some(cmd) => {
         match cmd {
-          CacheCmd.Stop => break
           CacheCmd.Set(key, value, ttl_ms, now, reply) => {
             var entries = st.entries
             var evictions = st.evictions
@@ -218,9 +216,10 @@ function new_cache(cfg: CacheConfig) -> Cache {
   return Cache { inbox: inbox, worker: worker }
 }
 
-/// Stops the cache actor task cleanly and waits for it to exit.
+/// Closes the cache inbox so no new commands are accepted, drains any already-queued
+/// commands so every accepted caller receives its reply, and waits for the actor to exit.
 function close_cache(c: Cache) -> Unit {
-  send<CacheCmd>(c.inbox, CacheCmd.Stop)
+  close<CacheCmd>(c.inbox)
   const _ = wait<Unit>(c.worker)
 }
 

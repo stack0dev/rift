@@ -12,6 +12,7 @@ type Job = record {
   status: Text
   attempts: I64
   max_attempts: I64
+  claim_token: I64
   run_at_ms: I64
   last_error: Text
   created_at_ms: I64
@@ -36,7 +37,7 @@ type CronSpec = record {
 
 /// SQL DDL for `_rift_jobs` (portable across SQLite and PostgreSQL).
 function jobs_schema_sql() -> Text {
-  return "CREATE TABLE IF NOT EXISTS _rift_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, run_at_ms INTEGER NOT NULL, last_error TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS _rift_jobs_due_idx ON _rift_jobs (queue, status, run_at_ms, id);"
+  return "CREATE TABLE IF NOT EXISTS _rift_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL DEFAULT 3, claim_token INTEGER NOT NULL DEFAULT 0, run_at_ms INTEGER NOT NULL, last_error TEXT NOT NULL DEFAULT '', created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS _rift_jobs_due_idx ON _rift_jobs (queue, status, run_at_ms, id);"
 }
 
 /// Computes capped exponential backoff in milliseconds (`base_ms * 2^(attempt - 1)`, capped at `max_ms`).
@@ -115,6 +116,7 @@ function decode_job_row(row: web_db.Row) -> Result<Job, web_db.DbError> {
   const status = web_db.row_text(row, "status")?
   const attempts = web_db.row_int(row, "attempts")?
   const max_attempts = web_db.row_int(row, "max_attempts")?
+  const claim_token = web_db.row_int(row, "claim_token")?
   const run_at_ms = web_db.row_int(row, "run_at_ms")?
   const last_error = web_db.row_text(row, "last_error")?
   const created_at_ms = web_db.row_int(row, "created_at_ms")?
@@ -126,6 +128,7 @@ function decode_job_row(row: web_db.Row) -> Result<Job, web_db.DbError> {
     status: status,
     attempts: attempts,
     max_attempts: max_attempts,
+    claim_token: claim_token,
     run_at_ms: run_at_ms,
     last_error: last_error,
     created_at_ms: created_at_ms,
@@ -193,7 +196,7 @@ effects { ffi }
       }
       const updated = web_sqlite.query_one(
         conn,
-        "UPDATE _rift_jobs SET status = 'running', attempts = attempts + 1, updated_at_ms = $1 WHERE id = $2 AND ((status = 'pending' AND run_at_ms <= $1) OR (status = 'running' AND updated_at_ms <= $3 AND attempts < max_attempts)) RETURNING id, queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, created_at_ms",
+        "UPDATE _rift_jobs SET status = 'running', attempts = attempts + 1, claim_token = claim_token + 1, updated_at_ms = $1 WHERE id = $2 AND ((status = 'pending' AND run_at_ms <= $1) OR (status = 'running' AND updated_at_ms <= $3 AND attempts < max_attempts)) RETURNING id, queue, kind, payload, status, attempts, max_attempts, claim_token, run_at_ms, last_error, created_at_ms",
         [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(job_id), web_db.SqlValue.Int(stale_before)]
       )
       match updated {
@@ -222,19 +225,25 @@ effects { ffi }
   return claim_next_with_lease_sqlite(conn, queue, now_ms, 300000)
 }
 
-/// Marks a running job as completed.
-function complete_sqlite(conn: web_sqlite.SqliteConn, job_id: I64, now_ms: I64) -> Result<Unit, web_db.DbError>
+/// Marks a running job as completed, fenced by its monotonic `claim_token`.
+/// Returns `Err` with code `LOST_CLAIM` if the lease expired and the job was reclaimed or finalized.
+function complete_sqlite(conn: web_sqlite.SqliteConn, job: Job, now_ms: I64) -> Result<Unit, web_db.DbError>
 effects { ffi }
 {
-  const _ = web_sqlite.exec(
+  const n = web_sqlite.exec(
     conn,
-    "UPDATE _rift_jobs SET status = 'completed', last_error = '', updated_at_ms = $1 WHERE id = $2",
-    [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(job_id)]
+    "UPDATE _rift_jobs SET status = 'completed', last_error = '', updated_at_ms = $1 WHERE id = $2 AND status = 'running' AND claim_token = $3",
+    [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(job.id), web_db.SqlValue.Int(job.claim_token)]
   )?
+  if n == 0 {
+    return Err(web_db.db_error("LOST_CLAIM", "job claim expired or was superseded"))
+  }
   return Ok(())
 }
 
-/// Records a failure for `job`: schedules a retry with exponential backoff if attempts remain, or moves it to `dead`.
+/// Records a failure for `job`, fenced by its monotonic `claim_token`: schedules a retry with
+/// exponential backoff if attempts remain, or moves it to `dead`. Returns `Err("LOST_CLAIM")`
+/// if the lease expired and the job was reclaimed or finalized.
 function fail_sqlite(
   conn: web_sqlite.SqliteConn,
   job: Job,
@@ -248,27 +257,35 @@ effects { ffi }
   if job.attempts < job.max_attempts {
     const delay = compute_backoff_ms(job.attempts, base_backoff_ms, max_backoff_ms)
     const next_run = now_ms + delay
-    const _ = web_sqlite.exec(
+    const n = web_sqlite.exec(
       conn,
-      "UPDATE _rift_jobs SET status = 'pending', run_at_ms = $1, last_error = $2, updated_at_ms = $3 WHERE id = $4",
+      "UPDATE _rift_jobs SET status = 'pending', run_at_ms = $1, last_error = $2, updated_at_ms = $3 WHERE id = $4 AND status = 'running' AND claim_token = $5",
       [
         web_db.SqlValue.Int(next_run),
         web_db.SqlValue.Text(err_msg),
         web_db.SqlValue.Int(now_ms),
         web_db.SqlValue.Int(job.id),
+        web_db.SqlValue.Int(job.claim_token),
       ]
     )?
+    if n == 0 {
+      return Err(web_db.db_error("LOST_CLAIM", "job claim expired or was superseded"))
+    }
     return Ok("pending")
   }
-  const _ = web_sqlite.exec(
+  const n = web_sqlite.exec(
     conn,
-    "UPDATE _rift_jobs SET status = 'dead', last_error = $1, updated_at_ms = $2 WHERE id = $3",
+    "UPDATE _rift_jobs SET status = 'dead', last_error = $1, updated_at_ms = $2 WHERE id = $3 AND status = 'running' AND claim_token = $4",
     [
       web_db.SqlValue.Text(err_msg),
       web_db.SqlValue.Int(now_ms),
       web_db.SqlValue.Int(job.id),
+      web_db.SqlValue.Int(job.claim_token),
     ]
   )?
+  if n == 0 {
+    return Err(web_db.db_error("LOST_CLAIM", "job claim expired or was superseded"))
+  }
   return Ok("dead")
 }
 
@@ -279,7 +296,7 @@ effects { ffi }
   const lim = if limit_n < 1 { 1 } else { limit_n }
   const res = web_sqlite.query(
     conn,
-    "SELECT id, queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, created_at_ms FROM _rift_jobs WHERE queue = $1 AND status = 'dead' ORDER BY updated_at_ms DESC, id DESC LIMIT $2",
+    "SELECT id, queue, kind, payload, status, attempts, max_attempts, claim_token, run_at_ms, last_error, created_at_ms FROM _rift_jobs WHERE queue = $1 AND status = 'dead' ORDER BY updated_at_ms DESC, id DESC LIMIT $2",
     [web_db.SqlValue.Text(queue), web_db.SqlValue.Int(lim)]
   )?
   var out: List<Job> = []
@@ -349,7 +366,7 @@ effects { ffi }
       const res = handler(job)
       const finished_ms = clock()
       match res {
-        Ok(_) => complete_sqlite(conn, job.id, finished_ms)?
+        Ok(_) => complete_sqlite(conn, job, finished_ms)?
         Err(msg) => {
           const _ = fail_sqlite(conn, job, msg, base_backoff_ms, max_backoff_ms, finished_ms)?
         }
@@ -536,9 +553,13 @@ example match parse_cron("60 * * * *") {
   })
 }
 
+function is_wildcard_day_field(field: Text) -> Bool {
+  return text_starts_with(field, "*")
+}
+
 /// Checks whether a parsed `CronSpec` fires at the given UTC calendar fields (`dow`: 0 = Sunday .. 6 = Saturday).
-/// Follows standard Vixie/OpenBSD cron semantics: when both `dom` and `dow` are restricted (neither is `*`),
-/// either matching satisfies the day condition.
+/// Follows standard Vixie/OpenBSD cron semantics: when both `dom` and `dow` are explicitly restricted
+/// (neither starts with `*`, so `*` and `*/step` count as wildcards), either matching satisfies the day condition.
 function cron_matches(spec: CronSpec, minute: I64, hour: I64, dom: I64, month: I64, dow: I64) -> Bool
 example match parse_cron("*/15 9-17 * * 1-5") {
   Ok(s) => cron_matches(s, 30, 14, 4, 12, 5) && !cron_matches(s, 31, 14, 4, 12, 5) && !cron_matches(s, 30, 14, 4, 12, 0)
@@ -548,10 +569,14 @@ example match parse_cron("0 0 1 * 1") {
   Ok(s) => cron_matches(s, 0, 0, 8, 12, 1) && cron_matches(s, 0, 0, 1, 12, 3) && !cron_matches(s, 0, 0, 8, 12, 3)
   Err(_) => false
 }
+example match parse_cron("0 0 */2 * 1") {
+  Ok(s) => !cron_matches(s, 0, 0, 9, 12, 3) && cron_matches(s, 0, 0, 7, 12, 1)
+  Err(_) => false
+}
 {
   const dom_ok = field_matches(spec.dom, dom, 1)
   const dow_ok = field_matches(spec.dow, dow, 0)
-  const day_ok = if spec.dom != "*" && spec.dow != "*" {
+  const day_ok = if !is_wildcard_day_field(spec.dom) && !is_wildcard_day_field(spec.dow) {
     dom_ok || dow_ok
   } else {
     dom_ok && dow_ok

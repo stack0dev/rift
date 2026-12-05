@@ -191,6 +191,45 @@ effects { ffi, io }
     return Err("unexpected queue stats")
   }
 
+  // Expired claim fencing: Worker A's stale fail/complete must be rejected after Worker B reclaims & completes.
+  const _ = db_ok<I64>(web_jobs.enqueue_sqlite(conn, "fenced", "sync", Json.Null, 3000, 3, 3000))?
+  const opt_a = db_ok<Option<web_jobs.Job>>(web_jobs.claim_next_with_lease_sqlite(conn, "fenced", 3000, 1000))?
+  match opt_a {
+    None => return Err("worker A failed to claim")
+    Some(claim_a) => {
+      const opt_b = db_ok<Option<web_jobs.Job>>(web_jobs.claim_next_with_lease_sqlite(conn, "fenced", 4500, 1000))?
+      match opt_b {
+        None => return Err("worker B failed to reclaim expired lease")
+        Some(claim_b) => {
+          if claim_b.claim_token <= claim_a.claim_token {
+            return Err("claim_token did not advance")
+          }
+          const _ = db_ok<Unit>(web_jobs.complete_sqlite(conn, claim_b, 4600))?
+          match web_jobs.fail_sqlite(conn, claim_a, "stale worker A failure", 500, 5000, 4700) {
+            Ok(_) => return Err("stale worker A fail_sqlite was not rejected")
+            Err(e) => {
+              if e.code != "LOST_CLAIM" {
+                return Err("expected LOST_CLAIM from stale fail, got " + e.code)
+              }
+            }
+          }
+          match web_jobs.complete_sqlite(conn, claim_a, 4700) {
+            Ok(_) => return Err("stale worker A complete_sqlite was not rejected")
+            Err(e) => {
+              if e.code != "LOST_CLAIM" {
+                return Err("expected LOST_CLAIM from stale complete, got " + e.code)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  const fstats = db_ok<web_jobs.QueueStats>(web_jobs.queue_stats_sqlite(conn, "fenced"))?
+  if fstats.completed != 1 || fstats.pending != 0 || fstats.running != 0 {
+    return Err("stale worker overwrote completed job")
+  }
+
   const _closed = web_sqlite.close(conn)
   print("BATTERIES_CORE_OK")
   return Ok(())
@@ -314,8 +353,13 @@ effects {{ fs, net, clock, io }}
     return Err("missing outbox file")
   }}
 
-  // HttpApi mailer (Resend-compatible)
-  const hmailer = web_mail.new_http_mailer("http://{addr}/emails", "re_test_key")
+  // HttpApi mailer rejects plaintext HTTP with credentials, and allows explicit credential-free loopback dev delivery
+  const rejected_mailer = web_mail.new_http_mailer("http://{addr}/emails", "re_test_key")
+  match web_mail.send_mail(rejected_mailer, msg, 1700000000) {{
+    Ok(_) => return Err("plaintext http mailer with api_key was not rejected")
+    Err(_) => {{}}
+  }}
+  const hmailer = web_mail.new_dev_http_mailer("http://{addr}/emails")
   const hid = web_mail.send_mail(hmailer, msg, 1700000000)?
   if hid != "re_12345" {{
     return Err("unexpected remote mail id: " + hid)
@@ -367,10 +411,8 @@ effects {{ fs, net, clock, io }}
     let reqs = requests.lock().unwrap();
     assert_eq!(reqs.len(), 5);
     assert!(
-        reqs[0]
-            .to_ascii_lowercase()
-            .contains("authorization: bearer re_test_key"),
-        "missing bearer auth on mail POST:\n{}",
+        !reqs[0].to_ascii_lowercase().contains("authorization:"),
+        "dev plaintext mail POST must not include Authorization header:\n{}",
         reqs[0]
     );
     for (i, r) in reqs.iter().enumerate().skip(1) {
