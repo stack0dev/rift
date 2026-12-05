@@ -74,8 +74,11 @@ function has_crlf(s: Text) -> Bool {
 }
 
 function valid_address(addr: Text) -> Bool {
+  if has_crlf(addr) {
+    return false
+  }
   const trimmed = text_trim(addr)
-  if trimmed == "" || has_crlf(trimmed) || text_contains(trimmed, " ") {
+  if trimmed == "" || text_contains(trimmed, " ") {
     return false
   }
   const parts = text_split(trimmed, "@")
@@ -241,8 +244,23 @@ function inbox_clear(mailer: Mailer) -> Unit {
 }
 
 function make_message_id(now_ms: I64, m: Email) -> Text {
-  const sig = hex_of_bytes(sha256(bytes_of_text(text_of_int(now_ms) + "|" + m.from + "|" + m.subject + "|" + text_join(m.to, ","))))
+  const sig = hex_of_bytes(sha256(bytes_of_text(text_of_int(now_ms) + "|" + json_text(email_to_json(m)))))
   return "msg_" + text_of_int(now_ms) + "_" + text_slice(sig, 0, 12)
+}
+
+function is_loopback_host(host: Text) -> Bool {
+  const h = text_lower_ascii(host)
+  return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+}
+
+function validate_mail_endpoint(endpoint: Text, has_key: Bool) -> Result<Unit, Text> {
+  const u = web_client.parse_url(endpoint)?
+  if u.scheme != "https" && (has_key || !is_loopback_host(u.host)) {
+    if !is_loopback_host(u.host) {
+      return Err("mail API requires https:// for non-loopback endpoints: " + endpoint)
+    }
+  }
+  return Ok(())
 }
 
 /// Validates and delivers an email using the configured `Mailer` backend, returning the message ID.
@@ -269,6 +287,7 @@ effects { fs, net, clock }
       return Ok(msg_id)
     }
     Mailer.HttpApi(cfg) => {
+      validate_mail_endpoint(cfg.endpoint, cfg.api_key != "")?
       var headers = map_empty<Text, Text>()
       headers = map_set<Text, Text>(headers, "Content-Type", "application/json")
       if cfg.api_key != "" {
@@ -280,7 +299,9 @@ effects { fs, net, clock }
         headers: headers,
         body: bytes_of_text(json_text(email_to_json(m))),
       }
-      const resp = web_client.request(req, cfg.client)?
+      // Disable redirects so a 301/302/303 downgrade to GET can never masquerade as a delivered POST.
+      const no_redir = web_client.ClientConfig { ..cfg.client, max_redirects: 0 }
+      const resp = web_client.request(req, no_redir)?
       if resp.status < 200 || resp.status >= 300 {
         return Err("mail API returned HTTP " + text_of_int(resp.status))
       }

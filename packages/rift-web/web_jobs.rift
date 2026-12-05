@@ -42,12 +42,13 @@ function jobs_schema_sql() -> Text {
 /// Computes capped exponential backoff in milliseconds (`base_ms * 2^(attempt - 1)`, capped at `max_ms`).
 function compute_backoff_ms(attempt: I64, base_ms: I64, max_ms: I64) -> I64
 example compute_backoff_ms(1, 1000, 60000) == 1000
+example compute_backoff_ms(1, 1000, 100) == 100
 example compute_backoff_ms(3, 1000, 60000) == 4000
 example compute_backoff_ms(10, 1000, 60000) == 60000
 {
   const safe_base = if base_ms < 0 { 0 } else { base_ms }
-  const safe_max = if max_ms < safe_base { safe_base } else { max_ms }
-  var delay = safe_base
+  const safe_max = if max_ms < 0 { 0 } else { max_ms }
+  var delay = if safe_base > safe_max { safe_max } else { safe_base }
   var step = 1
   while step < attempt && delay < safe_max {
     if delay > safe_max / 2 {
@@ -131,15 +132,47 @@ function decode_job_row(row: web_db.Row) -> Result<Job, web_db.DbError> {
   })
 }
 
-/// Atomically claims the earliest due pending job in `queue`, transitioning it to `running` and incrementing `attempts`.
-function claim_next_sqlite(conn: web_sqlite.SqliteConn, queue: Text, now_ms: I64) -> Result<Option<Job>, web_db.DbError>
+function commit_or_rollback(conn: web_sqlite.SqliteConn) -> Result<Unit, web_db.DbError>
 effects { ffi }
 {
+  match web_sqlite.commit(conn) {
+    Ok(_) => return Ok(())
+    Err(e) => {
+      const _ = web_sqlite.rollback(conn)
+      return Err(e)
+    }
+  }
+}
+
+/// Atomically claims the earliest due pending job in `queue`, or reclaims a `running` job whose lease (`lease_ms`) expired.
+function claim_next_with_lease_sqlite(
+  conn: web_sqlite.SqliteConn,
+  queue: Text,
+  now_ms: I64,
+  lease_ms: I64
+) -> Result<Option<Job>, web_db.DbError>
+effects { ffi }
+{
+  const safe_lease = if lease_ms < 1 { 300000 } else { lease_ms }
+  const stale_before = now_ms - safe_lease
   web_sqlite.begin(conn)?
+  // Move expired running jobs that have exhausted max_attempts into dead-letter state.
+  match web_sqlite.exec(
+    conn,
+    "UPDATE _rift_jobs SET status = 'dead', last_error = 'worker lease expired', updated_at_ms = $1 WHERE queue = $2 AND status = 'running' AND updated_at_ms <= $3 AND attempts >= max_attempts",
+    [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Text(queue), web_db.SqlValue.Int(stale_before)]
+  ) {
+    Ok(_) => {
+    }
+    Err(e) => {
+      const _ = web_sqlite.rollback(conn)
+      return Err(e)
+    }
+  }
   const pick = web_sqlite.query_one(
     conn,
-    "SELECT id FROM _rift_jobs WHERE queue = $1 AND status = 'pending' AND run_at_ms <= $2 ORDER BY run_at_ms ASC, id ASC LIMIT 1",
-    [web_db.SqlValue.Text(queue), web_db.SqlValue.Int(now_ms)]
+    "SELECT id FROM _rift_jobs WHERE queue = $1 AND ((status = 'pending' AND run_at_ms <= $2) OR (status = 'running' AND updated_at_ms <= $3 AND attempts < max_attempts)) ORDER BY run_at_ms ASC, id ASC LIMIT 1",
+    [web_db.SqlValue.Text(queue), web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(stale_before)]
   )
   match pick {
     Err(e) => {
@@ -147,7 +180,7 @@ effects { ffi }
       return Err(e)
     }
     Ok(None) => {
-      web_sqlite.commit(conn)?
+      commit_or_rollback(conn)?
       return Ok(None)
     }
     Ok(Some(row)) => {
@@ -160,8 +193,8 @@ effects { ffi }
       }
       const updated = web_sqlite.query_one(
         conn,
-        "UPDATE _rift_jobs SET status = 'running', attempts = attempts + 1, updated_at_ms = $1 WHERE id = $2 AND status = 'pending' RETURNING id, queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, created_at_ms",
-        [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(job_id)]
+        "UPDATE _rift_jobs SET status = 'running', attempts = attempts + 1, updated_at_ms = $1 WHERE id = $2 AND ((status = 'pending' AND run_at_ms <= $1) OR (status = 'running' AND updated_at_ms <= $3 AND attempts < max_attempts)) RETURNING id, queue, kind, payload, status, attempts, max_attempts, run_at_ms, last_error, created_at_ms",
+        [web_db.SqlValue.Int(now_ms), web_db.SqlValue.Int(job_id), web_db.SqlValue.Int(stale_before)]
       )
       match updated {
         Err(e) => {
@@ -169,17 +202,24 @@ effects { ffi }
           return Err(e)
         }
         Ok(None) => {
-          web_sqlite.commit(conn)?
+          commit_or_rollback(conn)?
           return Ok(None)
         }
         Ok(Some(jrow)) => {
-          web_sqlite.commit(conn)?
+          commit_or_rollback(conn)?
           const job = decode_job_row(jrow)?
           return Ok(Some(job))
         }
       }
     }
   }
+}
+
+/// Atomically claims the earliest due pending job in `queue` using a 5-minute default worker lease.
+function claim_next_sqlite(conn: web_sqlite.SqliteConn, queue: Text, now_ms: I64) -> Result<Option<Job>, web_db.DbError>
+effects { ffi }
+{
+  return claim_next_with_lease_sqlite(conn, queue, now_ms, 300000)
 }
 
 /// Marks a running job as completed.
@@ -290,7 +330,36 @@ effects { ffi }
   return Ok(QueueStats { pending: pending, running: running, completed: completed, dead: dead })
 }
 
-/// Claims and executes at most one due job from `queue`. Returns `Ok(true)` if a job was processed.
+/// Claims and executes at most one due job from `queue`, measuring completion/backoff from `clock()` after the handler finishes.
+function run_once_with_clock_sqlite(
+  conn: web_sqlite.SqliteConn,
+  queue: Text,
+  lease_ms: I64,
+  base_backoff_ms: I64,
+  max_backoff_ms: I64,
+  clock: fn() -> I64,
+  handler: fn(Job) -> Result<Unit, Text>
+) -> Result<Bool, web_db.DbError>
+effects { ffi }
+{
+  const started_ms = clock()
+  match claim_next_with_lease_sqlite(conn, queue, started_ms, lease_ms)? {
+    None => return Ok(false)
+    Some(job) => {
+      const res = handler(job)
+      const finished_ms = clock()
+      match res {
+        Ok(_) => complete_sqlite(conn, job.id, finished_ms)?
+        Err(msg) => {
+          const _ = fail_sqlite(conn, job, msg, base_backoff_ms, max_backoff_ms, finished_ms)?
+        }
+      }
+      return Ok(true)
+    }
+  }
+}
+
+/// Claims and executes at most one due job from `queue` at `now_ms`. Returns `Ok(true)` if a job was processed.
 function run_once_sqlite(
   conn: web_sqlite.SqliteConn,
   queue: Text,
@@ -301,18 +370,7 @@ function run_once_sqlite(
 ) -> Result<Bool, web_db.DbError>
 effects { ffi }
 {
-  match claim_next_sqlite(conn, queue, now_ms)? {
-    None => return Ok(false)
-    Some(job) => {
-      match handler(job) {
-        Ok(_) => complete_sqlite(conn, job.id, now_ms)?
-        Err(msg) => {
-          const _ = fail_sqlite(conn, job, msg, base_backoff_ms, max_backoff_ms, now_ms)?
-        }
-      }
-      return Ok(true)
-    }
-  }
+  return run_once_with_clock_sqlite(conn, queue, 300000, base_backoff_ms, max_backoff_ms, fn() -> I64 { return now_ms }, handler)
 }
 
 // --- Cron schedule parser & matcher (`minute hour dom month dow`) ---
@@ -479,15 +537,27 @@ example match parse_cron("60 * * * *") {
 }
 
 /// Checks whether a parsed `CronSpec` fires at the given UTC calendar fields (`dow`: 0 = Sunday .. 6 = Saturday).
+/// Follows standard Vixie/OpenBSD cron semantics: when both `dom` and `dow` are restricted (neither is `*`),
+/// either matching satisfies the day condition.
 function cron_matches(spec: CronSpec, minute: I64, hour: I64, dom: I64, month: I64, dow: I64) -> Bool
 example match parse_cron("*/15 9-17 * * 1-5") {
   Ok(s) => cron_matches(s, 30, 14, 4, 12, 5) && !cron_matches(s, 31, 14, 4, 12, 5) && !cron_matches(s, 30, 14, 4, 12, 0)
   Err(_) => false
 }
+example match parse_cron("0 0 1 * 1") {
+  Ok(s) => cron_matches(s, 0, 0, 8, 12, 1) && cron_matches(s, 0, 0, 1, 12, 3) && !cron_matches(s, 0, 0, 8, 12, 3)
+  Err(_) => false
+}
 {
+  const dom_ok = field_matches(spec.dom, dom, 1)
+  const dow_ok = field_matches(spec.dow, dow, 0)
+  const day_ok = if spec.dom != "*" && spec.dow != "*" {
+    dom_ok || dow_ok
+  } else {
+    dom_ok && dow_ok
+  }
   return field_matches(spec.minute, minute, 0) &&
     field_matches(spec.hour, hour, 0) &&
-    field_matches(spec.dom, dom, 1) &&
     field_matches(spec.month, month, 1) &&
-    field_matches(spec.dow, dow, 0)
+    day_ok
 }

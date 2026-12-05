@@ -147,6 +147,7 @@ effects { ffi, io }
   const jv = web_cache.get_json(cache, "cfg", 250)?
   if jv != Some(Json.Int(42)) { return Err("cache json mismatch") }
   if web_cache.prune(cache, 900) != 2 { return Err("expected 2 pruned cache entries") }
+  web_cache.close_cache(cache)
 
   // 3. web_jobs: enqueue, delayed run_at, retry backoff, dead-letter, retry_dead, cron
   const _ = db_ok<Unit>(web_jobs.init_sqlite(conn))?

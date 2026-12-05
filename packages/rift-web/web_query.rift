@@ -81,7 +81,7 @@ function is_ident_char(code: I64) -> Bool {
   return is_ident_start(code) || (code >= 48 && code <= 57)
 }
 
-/// Returns `true` when `ident` is a safe ASCII SQL identifier (`[A-Za-z_][A-Za-z0-9_]*`, max 64 chars).
+/// Returns `true` when `ident` is a safe ASCII SQL identifier (`[A-Za-z_][A-Za-z0-9_]*`, max 63 chars for PostgreSQL portability).
 function valid_ident(ident: Text) -> Bool
 example valid_ident("users")
 example valid_ident("tenant_id_2")
@@ -91,7 +91,7 @@ example !valid_ident("users; DROP TABLE users")
 {
   const codes = text_codes(ident)
   const n = list_length<I64>(codes)
-  if n == 0 || n > 64 {
+  if n == 0 || n > 63 {
     return false
   }
   if !is_ident_start(codes[0]) {
@@ -182,6 +182,9 @@ example match create_table_sql(TableSchema { name: "notes", columns: [pk_col("id
     var def = cname + " " + col_type_sql(c.col_type, postgres)
     if c.primary_key {
       def = def + " PRIMARY KEY"
+      if !c.nullable && c.col_type != ColType.Int {
+        def = def + " NOT NULL"
+      }
     } else {
       if !c.nullable {
         def = def + " NOT NULL"
@@ -402,6 +405,11 @@ example match compile_select(from("notes; DROP TABLE notes")) {
       sql = sql + " LIMIT $" + text_of_int(list_length<web_db.SqlValue>(params))
     }
     None => {
+      match q.offset_n {
+        Some(_) => sql = sql + " LIMIT 9223372036854775807"
+        None => {
+        }
+      }
     }
   }
   match q.offset_n {

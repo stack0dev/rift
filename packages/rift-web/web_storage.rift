@@ -139,13 +139,61 @@ function sigv4_headers(
   return headers
 }
 
+function is_unreserved_uri_byte(b: I64) -> Bool {
+  return (b >= 65 && b <= 90) ||
+    (b >= 97 && b <= 122) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 ||
+    b == 95 ||
+    b == 46 ||
+    b == 126
+}
+
+function hex_digit_upper(n: I64) -> Text {
+  const digits = "0123456789ABCDEF"
+  return text_slice(digits, n, n + 1)
+}
+
+/// Percent-encodes each path segment for AWS SigV4 canonical URIs while preserving `/` separators.
+function encode_s3_path(key: Text) -> Text
+example encode_s3_path("reports/q4 #1 100%.txt") == "reports/q4%20%231%20100%25.txt"
+{
+  const raw = bytes_of_text(key)
+  const n = bytes_length(raw)
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    const b = int_of_u8(bytes_slice(raw, i, i + 1)[0])
+    if b == 47 || is_unreserved_uri_byte(b) {
+      parts = list_push<Text>(parts, text_of_bytes_lossy(bytes_slice(raw, i, i + 1)))
+    } else {
+      parts = list_push<Text>(parts, "%" + hex_digit_upper(b / 16) + hex_digit_upper(b % 16))
+    }
+    i = i + 1
+  }
+  return text_join(parts, "")
+}
+
+function is_loopback_host(host: Text) -> Bool {
+  const h = text_lower_ascii(host)
+  return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+}
+
+function validate_s3_url(url: Text) -> Result<web_client.ParsedUrl, Text> {
+  const parsed = web_client.parse_url(url)?
+  if parsed.scheme != "https" && !is_loopback_host(parsed.host) {
+    return Err("S3 storage requires https:// for non-loopback endpoints: " + url)
+  }
+  return Ok(parsed)
+}
+
 function s3_object_url(cfg: S3Config, key: Text) -> Text {
   const base = if text_ends_with(cfg.endpoint, "/") {
     text_slice(cfg.endpoint, 0, text_length(cfg.endpoint) - 1)
   } else {
     cfg.endpoint
   }
-  return base + "/" + cfg.bucket + "/" + key
+  return base + "/" + encode_s3_path(cfg.bucket) + "/" + encode_s3_path(key)
 }
 
 /// Formats UTC epoch milliseconds as an ISO-8601 basic AWS `x-amz-date` stamp (`YYYYMMDDTHHMMSSZ`).
@@ -214,14 +262,15 @@ effects { fs, net, clock }
     }
     Storage.S3(cfg) => {
       const url = s3_object_url(cfg, k)
-      const parsed = web_client.parse_url(url)?
+      const parsed = validate_s3_url(url)?
       const headers = sigv4_headers(cfg, "PUT", parsed.path, web_client.host_header(parsed), format_amz_date(now_ms()), data, content_type)
+      const no_redir = web_client.ClientConfig { ..cfg.client, max_redirects: 0 }
       const resp = web_client.request(web_client.ClientRequest {
         method: "PUT",
         url: url,
         headers: headers,
         body: data,
-      }, cfg.client)?
+      }, no_redir)?
       if resp.status < 200 || resp.status >= 300 {
         return Err("S3 PUT failed with HTTP " + text_of_int(resp.status))
       }
@@ -259,14 +308,15 @@ effects { fs, net, clock }
     }
     Storage.S3(cfg) => {
       const url = s3_object_url(cfg, k)
-      const parsed = web_client.parse_url(url)?
+      const parsed = validate_s3_url(url)?
       const headers = sigv4_headers(cfg, "GET", parsed.path, web_client.host_header(parsed), format_amz_date(now_ms()), b"", "")
+      const no_redir = web_client.ClientConfig { ..cfg.client, max_redirects: 0 }
       const resp = web_client.request(web_client.ClientRequest {
         method: "GET",
         url: url,
         headers: headers,
         body: b"",
-      }, cfg.client)?
+      }, no_redir)?
       if resp.status == 404 {
         return Ok(None)
       }
@@ -299,14 +349,15 @@ effects { fs, net, clock }
     }
     Storage.S3(cfg) => {
       const url = s3_object_url(cfg, k)
-      const parsed = web_client.parse_url(url)?
+      const parsed = validate_s3_url(url)?
       const headers = sigv4_headers(cfg, "HEAD", parsed.path, web_client.host_header(parsed), format_amz_date(now_ms()), b"", "")
+      const no_redir = web_client.ClientConfig { ..cfg.client, max_redirects: 0 }
       const resp = web_client.request(web_client.ClientRequest {
         method: "HEAD",
         url: url,
         headers: headers,
         body: b"",
-      }, cfg.client)?
+      }, no_redir)?
       if resp.status == 404 {
         return Ok(false)
       }
@@ -342,14 +393,15 @@ effects { fs, net, clock }
     }
     Storage.S3(cfg) => {
       const url = s3_object_url(cfg, k)
-      const parsed = web_client.parse_url(url)?
+      const parsed = validate_s3_url(url)?
       const headers = sigv4_headers(cfg, "DELETE", parsed.path, web_client.host_header(parsed), format_amz_date(now_ms()), b"", "")
+      const no_redir = web_client.ClientConfig { ..cfg.client, max_redirects: 0 }
       const resp = web_client.request(web_client.ClientRequest {
         method: "DELETE",
         url: url,
         headers: headers,
         body: b"",
-      }, cfg.client)?
+      }, no_redir)?
       if resp.status == 404 || (resp.status >= 200 && resp.status < 300) {
         return Ok(())
       }
