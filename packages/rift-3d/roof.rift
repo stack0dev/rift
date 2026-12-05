@@ -751,20 +751,29 @@ function build_house_scene_inner(model: RoofModel, fail_on_tri_err: Bool) -> Res
   const uv_dx = f64_max(0.0001, ortho_bounds.max_x - ortho_bounds.min_x)
   const uv_dy = f64_max(0.0001, ortho_bounds.max_y - ortho_bounds.min_y)
 
-  // 3. Triangulate every exact roof facet (with holes) & extrude interval-split exterior/step walls.
-  var fi = 0
+  // 3. Triangulate every exact roof facet (with holes), collecting only successfully triangulated
+  //    facets for wall construction so failed/degenerate facets never suppress a neighbor's exterior wall.
+  var valid_facets: List<RoofFacet> = []
   for f in model.facets {
     const empty_v: List<poly.Pt2> = []
     const empty_i: List<I64> = []
     var tri = poly.Triangulated2D { vertices: empty_v, indices: empty_i }
+    var tri_ok = false
     match poly.try_triangulate_polygon(f.outer, f.holes) {
-      Ok(t) => tri = t
+      Ok(t) => {
+        tri = t
+        tri_ok = list_length<I64>(t.indices) >= 3
+      }
       Err(e) => {
         if fail_on_tri_err {
           return Err("facet `" + f.id + "` triangulation failed: " + e)
         }
       }
     }
+    if !tri_ok {
+      continue
+    }
+    valid_facets = list_push<RoofFacet>(valid_facets, f)
     const nrm = poly.plane_normal_gltf(f.plane)
     const ni = list_length<I64>(tri.indices)
     const mat_i = pitch_material_index(f.pitch_12)
@@ -793,12 +802,16 @@ function build_house_scene_inner(model: RoofModel, fail_on_tri_err: Bool) -> Res
       }
       i = i + 3
     }
+  }
 
+  // 3b. Extrude interval-split exterior and step walls using only successfully triangulated facets.
+  var fi = 0
+  for f in valid_facets {
     const ring = poly.ensure_ccw(f.outer)
     const nr = list_length<poly.Pt2>(ring)
     var ei = 0
     while ei < nr {
-      wall_tris = append_edge_walls(wall_tris, model.facets, fi, ring[ei], ring[(ei + 1) % nr], cx, cy, ground_z, false)
+      wall_tris = append_edge_walls(wall_tris, valid_facets, fi, ring[ei], ring[(ei + 1) % nr], cx, cy, ground_z, false)
       ei = ei + 1
     }
     for hole in f.holes {
@@ -807,7 +820,7 @@ function build_house_scene_inner(model: RoofModel, fail_on_tri_err: Bool) -> Res
       if nh >= 3 {
         var hi = 0
         while hi < nh {
-          wall_tris = append_edge_walls(wall_tris, model.facets, fi, hr[hi], hr[(hi + 1) % nh], cx, cy, ground_z, true)
+          wall_tris = append_edge_walls(wall_tris, valid_facets, fi, hr[hi], hr[(hi + 1) % nh], cx, cy, ground_z, true)
           hi = hi + 1
         }
       }
