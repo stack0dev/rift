@@ -206,7 +206,7 @@ Set `NOTES_PORT` to change the HTTP port. Use 0 to let the system select a port.
 
 ## Deploy to Serverless (Stack0, Vercel & Cloudflare Workers)
 
-Compile any stateless `rift-web` handler to a standalone WebAssembly module plus zero-dependency ESM bindings:
+Compile any stateless `rift-web` handler to a standalone WebAssembly module plus zero-dependency ESM bindings (run from the Rift repository root, or prefix the relative `.rift` paths with `$repo/`):
 
 ```sh
 rift build --wasm --js --entry web_edge.demo_fetch \
@@ -217,9 +217,15 @@ rift build --wasm --js --entry web_edge.demo_fetch \
   -o api/rift_app.wasm
 ```
 
+> **Demo-only auth warning:** `web_edge.demo_fetch` is a self-contained reference handler with a hardcoded demo signing key and an unauthenticated `/api/login` route — do not deploy it as-is for production authentication. Production handlers should verify real credentials and read a private signing key from the platform's runtime environment (`process.env` / Worker `env`).
+
 Then wrap the generated `rift_app.mjs` with `edge/adapter.mjs` (standard Web Fetch `(Request) => Promise<Response>` interface — portable across Stack0, Vercel, Cloudflare Workers, Deno Deploy, Bun, and Node 20+):
 
-- **Vercel Functions / Next.js App Router**: copy `edge/adapter.mjs` and `edge/vercel-route.mjs` next to `rift_app.wasm` / `rift_app.mjs` (exports `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`).
+- **Next.js App Router (Vercel)**: copy `edge/adapter.mjs` and `edge/vercel-route.mjs` into `app/[[...rift]]/route.ts` (optional catch-all matches both `/` and `/api/*`).
+- **Standalone Vercel Functions**: place `edge/adapter.mjs` and `edge/vercel-route.mjs` as `api/index.mjs` next to `api/rift_app.wasm` / `api/rift_app.mjs`, and add a `vercel.json` catch-all rewrite so `/` and `/api/*` route to the function while preserving the pathname Rift matches:
+  ```json
+  { "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }] }
+  ```
 - **Cloudflare Workers**: copy `edge/adapter.mjs` and `edge/cloudflare-worker.mjs` next to `rift_app.wasm` / `rift_app.mjs` (imports the `.wasm` module directly as a precompiled `WebAssembly.Module`).
 
 Because `adapter.mjs` passes the host clock (`Date.now()`) as a top-level envelope field (`now_ms`) rather than reading HTTP headers, client requests cannot spoof timestamps used for session expiry checks in `web_auth.verify_session`.

@@ -135,9 +135,10 @@ effects { io }
     )
     .unwrap();
 
-    // Run on Rift native/interpreter runtime for ground-truth oracle output.
+    // Run on Rift typed interpreter (`RIFT_NATIVE=tir`) for deterministic oracle output.
     let run_out = common::bounded("rift run ext_test", || {
         Command::new(env!("CARGO_BIN_EXE_rift"))
+            .env("RIFT_NATIVE", "tir")
             .args(["run", src.to_str().unwrap()])
             .output()
             .unwrap()
@@ -358,6 +359,7 @@ const handler = createFetchHandler(() => instantiate(wasmUrl), {
     headers: { cookie: sidPair },
   }));
   assert.equal(meOk.status, 200);
+  assert.equal(meOk.headers.get("cache-control"), "no-store");
   assert.deepEqual(await meOk.json(), { user_id: "eric", tenant_id: "default", role: "member" });
 
   // Client-supplied x-rift-now-ms header cannot spoof clock

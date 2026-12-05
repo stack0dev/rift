@@ -1,12 +1,19 @@
 // Drop-in Vercel Functions / Next.js App Router route handler for a compiled `rift-web` WASM bundle.
 //
-// Build your Rift handler to WebAssembly:
+// Build your Rift handler to WebAssembly (from the Rift repository root):
 //   rift build --wasm --js --entry web_edge.demo_fetch \
 //     packages/rift-web/web_http.rift packages/rift-web/web_html.rift \
 //     packages/rift-web/web_auth.rift packages/rift-web/web_edge.rift \
 //     -o api/rift_app.wasm
 //
-// Then export HTTP methods from `api/index.mjs` (Vercel Functions) or `app/api/[...rift]/route.ts`:
+// Routing:
+// - Next.js App Router: mount at `app/[[...rift]]/route.ts` (optional catch-all handles `/` and `/api/*`).
+// - Standalone Vercel Functions: export from `api/index.mjs` and add a `vercel.json` rewrite so `/` and `/api/*`
+//   forward to `/api/index` while preserving the original request pathname:
+//     { "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }] }
+//
+// NOTE: `web_edge.demo_fetch` uses a fixed demo signing key and unauthenticated `/api/login` for illustration only.
+// For production, implement real authentication and pass a private signing key from `process.env`.
 
 import { createFetchHandler } from "./adapter.mjs";
 import { instantiate } from "./rift_app.mjs";

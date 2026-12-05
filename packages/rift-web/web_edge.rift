@@ -70,6 +70,22 @@ type EdgeEnvelope = record {
   now_ms: I64
 }
 
+/// Normalizes HTTP method names per the Fetch standard: uppercases the 6 byte-case-insensitive
+/// standard methods (`DELETE`, `GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`) while preserving original
+/// casing for extension methods such as `PATCH` or custom WebDAV verbs.
+function normalize_fetch_method(raw: Text) -> Text
+example normalize_fetch_method("get") == "GET"
+example normalize_fetch_method("head") == "HEAD"
+example normalize_fetch_method("patch") == "patch"
+{
+  const trimmed = text_trim(raw)
+  const upper = text_upper_ascii(trimmed)
+  if upper == "DELETE" || upper == "GET" || upper == "HEAD" || upper == "OPTIONS" || upper == "POST" || upper == "PUT" {
+    return upper
+  }
+  return trimmed
+}
+
 /// Decodes a Fetch-adapter JSON request envelope (`{ method, url, headers, now_ms? }`) plus raw
 /// binary `body` into a `web_http.Request` and trusted host timestamp (`now_ms`).
 /// `now_ms` comes exclusively from the top-level envelope set by the serverless runtime adapter,
@@ -85,7 +101,7 @@ example match decode_edge_envelope("{\"method\":\"GET\",\"url\":\"https://app.ve
     Json.Object(root) => {
       var method = ""
       match map_get<Text, Json>(root, "method") {
-        Some(Json.Text(m)) => method = text_upper_ascii(text_trim(m))
+        Some(Json.Text(m)) => method = normalize_fetch_method(m)
         _ => return Err("request envelope missing string `method`")
       }
       if !web_http.token(method) {
@@ -193,6 +209,8 @@ example text_contains(encode_edge_response(web_http.text_response(200, "hi"), fa
 }
 
 /// Dispatches a stateless Web Fetch request envelope + raw body through a clock-aware `rift-web` handler.
+/// Passes the original request (preserving `HEAD` for handlers with explicit `HEAD` routes) and suppresses
+/// response bodies on `HEAD` in `encode_edge_response`.
 function dispatch_edge_clock(
   envelope_json: Text,
   body: Bytes,
@@ -201,8 +219,7 @@ function dispatch_edge_clock(
   match decode_edge_envelope(envelope_json, body) {
     Ok(env) => {
       const is_head = env.req.method == "HEAD"
-      const effective_req = if is_head { web_http.Request { ..env.req, method: "GET" } } else { env.req }
-      const res = handler(effective_req, env.now_ms)
+      const res = handler(env.req, env.now_ms)
       return encode_edge_response(res, is_head)
     }
     Err(msg) => return encode_edge_response(web_http.bad_request(msg), false)
@@ -218,8 +235,7 @@ function dispatch_edge(
   match decode_edge_envelope(envelope_json, body) {
     Ok(env) => {
       const is_head = env.req.method == "HEAD"
-      const effective_req = if is_head { web_http.Request { ..env.req, method: "GET" } } else { env.req }
-      const res = handler(effective_req)
+      const res = handler(env.req)
       return encode_edge_response(res, is_head)
     }
     Err(msg) => return encode_edge_response(web_http.bad_request(msg), false)
@@ -235,7 +251,8 @@ function demo_secret() -> Bytes {
 
 /// Reference serverless `rift-web` handler demonstrating SSR HTML, JSON routes, URL params,
 /// POST echo, and HMAC-SHA256 signed cookies running purely in WebAssembly.
-function demo_handler(req: web_http.Request, now_ms: I64) -> web_http.Response {
+function demo_handler(raw_req: web_http.Request, now_ms: I64) -> web_http.Response {
+  const req = if raw_req.method == "HEAD" { web_http.Request { ..raw_req, method: "GET" } } else { raw_req }
   match web_http.match_route(req, "GET", "/") {
     Some(_) => {
       const page = web_html.doc(
@@ -345,7 +362,7 @@ function demo_handler(req: web_http.Request, now_ms: I64) -> web_http.Response {
             o = map_set<Text, Json>(o, "user_id", Json.Text(sess.user_id))
             o = map_set<Text, Json>(o, "tenant_id", Json.Text(sess.tenant_id))
             o = map_set<Text, Json>(o, "role", Json.Text(sess.role))
-            return web_http.json_response(200, Json.Object(o))
+            return web_http.with_header(web_http.json_response(200, Json.Object(o)), "Cache-Control", "no-store")
           }
           Err(reason) => return web_http.unauthorized(reason)
         }

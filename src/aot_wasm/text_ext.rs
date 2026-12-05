@@ -175,6 +175,13 @@ fn build_alloc_text(alloc_idx: u32) -> Vec<u8> {
     // param 0: byte_len -> i32 (Text ptr)
     // local 1: ptr
     let mut c = Code::new();
+    // Guard `byte_len + 12` against signed/unsigned i32 overflow.
+    c.local_get(0);
+    c.i32_const(0x7FFF_FFE0);
+    c.op(OP_I32_GT_U);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
     c.local_get(0);
     c.i32_const(12);
     c.op(OP_I32_ADD);
@@ -1568,6 +1575,17 @@ fn build_text_codes(list_alloc: u32, utf8_char_len: u32, utf8_decode_cp: u32) ->
     c.op(OP_END);
     c.op(OP_END);
 
+    // Guard `count * 8` (i64) against i32 overflow before allocating flat LK_I64 storage.
+    c.local_get(4);
+    c.op(OP_I64_EXTEND_I32_U);
+    c.i64_const(3);
+    c.op(OP_I64_SHL);
+    c.i64_const(0x7FFF_FFE0);
+    c.op(OP_I64_GT_U);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+
     // Allocate LK_I64 list
     c.i32_const(LK_I64);
     c.local_get(4);
@@ -1948,11 +1966,11 @@ fn build_text_of_bytes_lossy(
     c.load(OP_I32_LOAD, 2, 20);
     c.local_set(2);
 
-    // Pass 1: compute output byte length
+    // Pass 1: compute output byte length in 64-bit arithmetic (local 8: i64)
     c.i32_const(0);
     c.local_set(3);
-    c.i32_const(0);
-    c.local_set(5);
+    c.i64_const(0);
+    c.local_set(8);
     c.block(TY_VOID);
     c.loop_(TY_VOID);
     c.local_get(3);
@@ -1970,19 +1988,20 @@ fn build_text_of_bytes_lossy(
     c.i32_const(0);
     c.op(OP_I32_GT_U);
     c.if_(TY_VOID);
-    c.local_get(5);
+    c.local_get(8);
     c.local_get(4);
-    c.op(OP_I32_ADD);
-    c.local_set(5);
+    c.op(OP_I64_EXTEND_I32_U);
+    c.op(OP_I64_ADD);
+    c.local_set(8);
     c.local_get(3);
     c.local_get(4);
     c.op(OP_I32_ADD);
     c.local_set(3);
     c.op(OP_ELSE);
-    c.local_get(5);
-    c.i32_const(3);
-    c.op(OP_I32_ADD);
-    c.local_set(5);
+    c.local_get(8);
+    c.i64_const(3);
+    c.op(OP_I64_ADD);
+    c.local_set(8);
     c.local_get(3);
     c.local_get(2);
     c.local_get(3);
@@ -1998,7 +2017,16 @@ fn build_text_of_bytes_lossy(
     c.op(OP_END);
     c.op(OP_END);
 
-    c.local_get(5);
+    // Reject output sizes exceeding positive i32 range after the 12-byte Text header.
+    c.local_get(8);
+    c.i64_const(0x7FFF_FFE0);
+    c.op(OP_I64_GT_U);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.local_get(8);
+    c.op(OP_I32_WRAP_I64);
+    c.local_tee(5);
     c.call(alloc_text);
     c.local_tee(6);
     c.i32_const(12);
@@ -2069,7 +2097,7 @@ fn build_text_of_bytes_lossy(
     c.op(OP_END);
 
     c.local_get(6);
-    c.finish_body(&[(7, TY_I32)])
+    c.finish_body(&[(7, TY_I32), (1, TY_I64)])
 }
 
 fn build_percent_decode(
@@ -2216,7 +2244,7 @@ fn build_base64_encode(alloc_text: u32, b64_char: u32) -> Vec<u8> {
     c.load(OP_I32_LOAD, 2, 20);
     c.local_set(2);
 
-    // out_len = ((len + 2) / 3) * 4 (computed via i64 to avoid i32 overflow)
+    // out_len = ((len + 2) / 3) * 4 (computed in 64-bit arithmetic; reject > 0x7FFF_FFE0)
     c.local_get(1);
     c.op(OP_I64_EXTEND_I32_U);
     c.i64_const(2);
@@ -2225,6 +2253,13 @@ fn build_base64_encode(alloc_text: u32, b64_char: u32) -> Vec<u8> {
     c.op(OP_I64_DIV_U);
     c.i64_const(2);
     c.op(OP_I64_SHL);
+    c.local_tee(11);
+    c.i64_const(0x7FFF_FFE0);
+    c.op(OP_I64_GT_U);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.local_get(11);
     c.op(OP_I32_WRAP_I64);
     c.local_tee(3);
     c.call(alloc_text);
@@ -2392,5 +2427,5 @@ fn build_base64_encode(alloc_text: u32, b64_char: u32) -> Vec<u8> {
     c.op(OP_END);
 
     c.local_get(4);
-    c.finish_body(&[(10, TY_I32)])
+    c.finish_body(&[(10, TY_I32), (1, TY_I64)])
 }

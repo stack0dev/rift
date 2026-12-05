@@ -64,7 +64,7 @@ export function createFetchHandler(loadWasm, options = {}) {
           if (done) break;
           total += value.byteLength;
           if (total > maxBodyBytes) {
-            await reader.cancel();
+            reader.cancel().catch(() => {});
             return new Response(JSON.stringify({ error: "payload too large" }), {
               status: 413,
               headers: { "content-type": "application/json; charset=utf-8" },
