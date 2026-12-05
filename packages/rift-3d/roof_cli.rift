@@ -1,0 +1,178 @@
+module roof_cli
+
+import mesh_render
+import roof
+import roof_check
+import scene
+
+type RoofCliOpts = record {
+  in_json: Text
+  demo: Bool
+  validate: Bool
+  strict: Bool
+  highlight_errors: Bool
+  out_glb: Text
+  out_obj: Text
+  out_png: Text
+  out_sheet: Text
+  ortho_png: Text
+  width: I64
+  height: I64
+}
+
+function parse_positive_int(s: Text, flag: Text) -> Result<I64, Text> {
+  const codes = text_codes(text_trim(s))
+  const n = list_length<I64>(codes)
+  if n == 0 || n > 5 {
+    return Err(flag + " expects a positive integer in 1..4096, got `" + s + "`")
+  }
+  var acc = 0
+  var i = 0
+  while i < n {
+    const c = codes[i]
+    if c < 48 || c > 57 {
+      return Err(flag + " expects a positive integer in 1..4096, got `" + s + "`")
+    }
+    acc = acc * 10 + (c - 48)
+    i = i + 1
+  }
+  if acc < 1 || acc > 4096 {
+    return Err(flag + " must be between 1 and 4096")
+  }
+  return Ok(acc)
+}
+
+function parse_cli(argv: List<Text>) -> Result<RoofCliOpts, Text>
+example match parse_cli(["--demo", "--validate", "--strict", "--highlight-errors"]) {
+  Ok(o) => o.demo && o.validate && o.strict && o.highlight_errors
+  Err(_) => false
+}
+{
+  var opts = RoofCliOpts {
+    in_json: "",
+    demo: false,
+    validate: false,
+    strict: false,
+    highlight_errors: false,
+    out_glb: "",
+    out_obj: "",
+    out_png: "",
+    out_sheet: "",
+    ortho_png: "",
+    width: 320,
+    height: 240,
+  }
+  const n = list_length<Text>(argv)
+  var i = 0
+  while i < n {
+    const a = argv[i]
+    if a == "--demo" {
+      opts = RoofCliOpts { ..opts, demo: true }
+      i = i + 1
+    } else if a == "--validate" {
+      opts = RoofCliOpts { ..opts, validate: true }
+      i = i + 1
+    } else if a == "--strict" {
+      opts = RoofCliOpts { ..opts, strict: true, validate: true }
+      i = i + 1
+    } else if a == "--highlight-errors" {
+      opts = RoofCliOpts { ..opts, highlight_errors: true }
+      i = i + 1
+    } else if a == "--in" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, in_json: argv[i + 1] }
+      i = i + 2
+    } else if a == "--glb" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, out_glb: argv[i + 1] }
+      i = i + 2
+    } else if a == "--obj" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, out_obj: argv[i + 1] }
+      i = i + 2
+    } else if a == "--png" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, out_png: argv[i + 1] }
+      i = i + 2
+    } else if a == "--sheet" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, out_sheet: argv[i + 1] }
+      i = i + 2
+    } else if a == "--ortho" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, ortho_png: argv[i + 1] }
+      i = i + 2
+    } else if a == "--width" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, width: parse_positive_int(argv[i + 1], "--width")? }
+      i = i + 2
+    } else if a == "--height" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, height: parse_positive_int(argv[i + 1], "--height")? }
+      i = i + 2
+    } else {
+      return Err("unknown or incomplete flag: " + a)
+    }
+  }
+  if !opts.demo && opts.in_json == "" {
+    return Err("usage: roof_cli --in <roof.json> | --demo [--ortho <ortho.png>] [--validate] [--strict] [--highlight-errors] [--glb <out.glb>] [--obj <out.obj>] [--png <hero.png>] [--sheet <sheet.png>] [--width N] [--height N]")
+  }
+  return Ok(opts)
+}
+
+/// CLI entrypoint for converting and validating Rafter Stage-4 roof JSON into exact 3D `.glb`, `.obj`, and studio PNGs.
+function main() -> Result<Unit, Text>
+effects { fs, io, env }
+{
+  const opts = parse_cli(program_args())?
+  var model = if opts.demo {
+    roof.demo_house_model()
+  } else {
+    const raw = file_read(opts.in_json)?
+    roof.parse_roof_json(raw)?
+  }
+  if opts.ortho_png != "" {
+    const png_bytes = file_read_bytes(opts.ortho_png)?
+    model = roof.RoofModel { ..model, ortho_png: Some(png_bytes) }
+  }
+
+  var report_opt: Option<roof_check.RoofReport> = None
+  if opts.validate || opts.highlight_errors {
+    const rep = roof_check.validate_roof(model)
+    if opts.validate {
+      print(json_text(roof_check.report_to_json(rep)))
+    }
+    report_opt = Some(rep)
+  }
+
+  var s = roof.build_house_scene(model)
+  if opts.highlight_errors {
+    match report_opt {
+      Some(rep) => s = roof_check.highlight_defects(s, model, rep)
+      None => {
+      }
+    }
+  }
+
+  if opts.out_glb != "" {
+    file_write_bytes(opts.out_glb, scene.to_glb(s))?
+  }
+  if opts.out_obj != "" {
+    file_write(opts.out_obj, scene.to_obj(s))?
+  }
+  if opts.out_png != "" {
+    file_write_bytes(opts.out_png, mesh_render.render_scene_hero_png(s, opts.width, opts.height))?
+  }
+  if opts.out_sheet != "" {
+    file_write_bytes(opts.out_sheet, mesh_render.render_scene_sheet_png(s, opts.width, opts.height))?
+  }
+
+  if opts.strict {
+    match report_opt {
+      Some(rep) => {
+        if !rep.ok {
+          return Err("roof validation failed with " + text_of_int(rep.error_count) + " error(s)")
+        }
+      }
+      None => {
+      }
+    }
+  }
+
+  if !opts.validate {
+    print("roof_3d_ok parts=" + text_of_int(list_length<scene.ScenePart>(s.parts)))
+  }
+  return Ok(())
+}
