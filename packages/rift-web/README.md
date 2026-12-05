@@ -221,8 +221,8 @@ rift build --wasm --js --entry web_edge.demo_fetch \
 
 Then wrap the generated `rift_app.mjs` with `edge/adapter.mjs` (standard Web Fetch `(Request) => Promise<Response>` interface — portable across Stack0, Vercel, Cloudflare Workers, Deno Deploy, Bun, and Node 20+):
 
-- **Next.js App Router (Vercel)**: copy `edge/adapter.mjs` and `edge/vercel-route.mjs` into `app/[[...rift]]/route.ts` (optional catch-all matches both `/` and `/api/*`).
-- **Standalone Vercel Functions**: place `edge/adapter.mjs` and `edge/vercel-route.mjs` as `api/index.mjs` next to `api/rift_app.wasm` / `api/rift_app.mjs`, and add a `vercel.json` catch-all rewrite so `/` and `/api/*` route to the function while preserving the pathname Rift matches:
+- **Next.js App Router (Vercel)**: copy `edge/adapter.mjs` alongside `rift_app.wasm` / `rift_app.mjs` inside `app/[[...rift]]/`, and copy `edge/vercel-route.mjs` to `app/[[...rift]]/route.ts` (optional catch-all matches both `/` and `/api/*`).
+- **Standalone Vercel Functions**: copy `edge/adapter.mjs` to `api/adapter.mjs` and `edge/vercel-route.mjs` to `api/index.mjs` beside `api/rift_app.wasm` / `api/rift_app.mjs`, and add a `vercel.json` catch-all rewrite so `/` and `/api/*` route to the function while preserving the pathname Rift matches:
   ```json
   { "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }] }
   ```
