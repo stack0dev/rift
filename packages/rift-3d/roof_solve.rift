@@ -70,13 +70,17 @@ type LocalStats = record {
   szz: F64
 }
 
-/// Non-flashed shared 3D seam between two distinct facets `fa` and `fb`.
+/// Shared 3D seam between two distinct facets `fa` and `fb`.
+/// Unflashed seams target `target_dz0 = target_dz1 = 0.0`; declared flashing seams preserve their initial step height.
 type SharedSeam = record {
   fa: I64
   fb: I64
   p0: poly.Pt2
   p1: poly.Pt2
   length: F64
+  target_dz0: F64
+  target_dz1: F64
+  is_flashed: Bool
 }
 
 /// Dense symmetric positive-definite Cholesky solver (`A * x = b`, `A` stored row-major `n * n`).
@@ -195,18 +199,55 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
   const dy = st.oy - cy
   const su = st.sx + st.n * dx
   const sv = st.sy + st.n * dy
-  const suu = st.sxx + 2.0 * dx * st.sx + st.n * dx * dx
-  const suv = st.sxy + dx * st.sy + dy * st.sx + st.n * dx * dy
-  const svv = st.syy + 2.0 * dy * st.sy + st.n * dy * dy
+  const suu_raw = st.sxx + 2.0 * dx * st.sx + st.n * dx * dx
+  const suv_raw = st.sxy + dx * st.sy + dy * st.sx + st.n * dx * dy
+  const svv_raw = st.syy + 2.0 * dy * st.sy + st.n * dy * dy
   const suz = st.sxz + dx * st.sz
   const svz = st.syz + dy * st.sz
-  // Verify positive-semidefiniteness of centered covariance matrix so corrupt stats cannot break Cholesky.
-  const var_u = suu - (su * su) / st.n
-  const var_v = svv - (sv * sv) / st.n
-  const cov_uv = suv - (su * sv) / st.n
-  if var_u < -0.000001 || var_v < -0.000001 || (var_u * var_v - cov_uv * cov_uv) < -0.000001 {
+  if !f64_is_finite(su) || !f64_is_finite(sv) || !f64_is_finite(st.sz) || !f64_is_finite(suu_raw) || !f64_is_finite(suv_raw) || !f64_is_finite(svv_raw) || !f64_is_finite(suz) || !f64_is_finite(svz) || !f64_is_finite(st.szz) {
     return None
   }
+  // Verify positive-semidefiniteness of centered covariance matrix using tolerances scaled to the
+  // supplied moment magnitudes so valid binary64 moments at projected/UTM origins are not discarded.
+  const cu = su / st.n
+  const cv = sv / st.n
+  var var_u = suu_raw - su * cu
+  var var_v = svv_raw - sv * cv
+  var cov_uv = suv_raw - su * cv
+  const scale_u = f64_max(1.0, f64_abs(st.sxx) + st.n * dx * dx + 2.0 * f64_abs(dx * st.sx))
+  const scale_v = f64_max(1.0, f64_abs(st.syy) + st.n * dy * dy + 2.0 * f64_abs(dy * st.sy))
+  const eps_u = f64_max(0.000001, scale_u * 0.00000000000001)
+  const eps_v = f64_max(0.000001, scale_v * 0.00000000000001)
+  const eps_uv = f64_max(0.000001, f64_sqrt(scale_u * scale_v) * 0.00000000000001)
+  if var_u < -eps_u || var_v < -eps_v {
+    return None
+  }
+  const det = var_u * var_v - cov_uv * cov_uv
+  const det_tol =
+    eps_u * (f64_max(0.0, var_v) + eps_v) +
+    eps_v * (f64_max(0.0, var_u) + eps_u) +
+    2.0 * f64_abs(cov_uv) * eps_uv +
+    eps_uv * eps_uv +
+    0.000001
+  if det < -det_tol {
+    return None
+  }
+  // Clamp tiny floating-point cancellation noise so the reconstructed 3x3 moment matrix is strictly PSD.
+  if var_u < 0.0 {
+    var_u = 0.0
+  }
+  if var_v < 0.0 {
+    var_v = 0.0
+  }
+  const max_cov = f64_sqrt(var_u * var_v)
+  if cov_uv > max_cov {
+    cov_uv = max_cov
+  } else if cov_uv < -max_cov {
+    cov_uv = -max_cov
+  }
+  const suu = var_u + su * cu
+  const svv = var_v + sv * cv
+  const suv = cov_uv + su * cv
   return Some(LocalStats {
     n: st.n,
     su: su,
@@ -326,12 +367,9 @@ function eval_theta(theta: List<F64>, fi: I64, u: F64, v: F64) -> F64 {
   return theta[fi * 3] * u + theta[fi * 3 + 1] * v + theta[fi * 3 + 2]
 }
 
-/// Collects all non-flashed shared 3D seams between distinct facets (outer and hole rings) whose initial
-/// disagreement is within `max_seam_snap_m`.
-function collect_shared_seams(
-  model: roof.RoofModel,
-  max_seam_snap_m: F64
-) -> List<SharedSeam> {
+/// Collects all non-flashed shared 2D spans between distinct facets (outer and hole rings) for metric reporting
+/// and seam-regression guards, without applying `max_seam_snap_m`.
+function collect_measured_seams(model: roof.RoofModel) -> List<SharedSeam> {
   var seams: List<SharedSeam> = []
   const nf = list_length<roof.RoofFacet>(model.facets)
   var i = 0
@@ -357,17 +395,89 @@ function collect_shared_seams(
               const ov = roof_check.parallel_overlap(a0, a1, b0, b1, 0.08)
               if ov.found && ov.perp_dist <= 0.025 && ov.length >= 0.08 {
                 if !roof_check.has_declared_flashing(model.edges, ov.p0, ov.p1) {
-                  const dz0 = f64_abs(poly.eval_plane(fa.plane, ov.p0.x, ov.p0.y) - poly.eval_plane(fb.plane, ov.p0.x, ov.p0.y))
-                  const dz1 = f64_abs(poly.eval_plane(fa.plane, ov.p1.x, ov.p1.y) - poly.eval_plane(fb.plane, ov.p1.x, ov.p1.y))
-                  if f64_max(dz0, dz1) <= max_seam_snap_m {
-                    seams = list_push<SharedSeam>(seams, SharedSeam {
-                      fa: i,
-                      fb: j,
-                      p0: ov.p0,
-                      p1: ov.p1,
-                      length: ov.length,
-                    })
-                  }
+                  seams = list_push<SharedSeam>(seams, SharedSeam {
+                    fa: i,
+                    fb: j,
+                    p0: ov.p0,
+                    p1: ov.p1,
+                    length: ov.length,
+                    target_dz0: 0.0,
+                    target_dz1: 0.0,
+                    is_flashed: false,
+                  })
+                }
+              }
+              ej = ej + 1
+            }
+          }
+          ei = ei + 1
+        }
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return seams
+}
+
+/// Collects solver seam constraints between distinct facets:
+/// - Unflashed spans whose initial disagreement (in `orig_facets`) is within `max_seam_snap_m` target `dz = 0`.
+/// - Declared flashing spans target their initial step height `za - zb` (in `orig_facets`) so solving never flattens a flashed step.
+function collect_solver_seams(
+  model: roof.RoofModel,
+  orig_facets: List<roof.RoofFacet>,
+  max_seam_snap_m: F64
+) -> List<SharedSeam> {
+  var seams: List<SharedSeam> = []
+  const nf = list_length<roof.RoofFacet>(model.facets)
+  var i = 0
+  while i < nf {
+    const fa = model.facets[i]
+    const orig_a = orig_facets[i]
+    const rings_a = roof_check.facet_boundary_rings(fa)
+    var j = i + 1
+    while j < nf {
+      const fb = model.facets[j]
+      const orig_b = orig_facets[j]
+      const rings_b = roof_check.facet_boundary_rings(fb)
+      for ra in rings_a {
+        const na = list_length<poly.Pt2>(ra)
+        var ei = 0
+        while ei < na {
+          const a0 = ra[ei]
+          const a1 = ra[(ei + 1) % na]
+          for rb in rings_b {
+            const nb = list_length<poly.Pt2>(rb)
+            var ej = 0
+            while ej < nb {
+              const b0 = rb[ej]
+              const b1 = rb[(ej + 1) % nb]
+              const ov = roof_check.parallel_overlap(a0, a1, b0, b1, 0.08)
+              if ov.found && ov.perp_dist <= 0.025 && ov.length >= 0.08 {
+                const dz0 = poly.eval_plane(orig_a.plane, ov.p0.x, ov.p0.y) - poly.eval_plane(orig_b.plane, ov.p0.x, ov.p0.y)
+                const dz1 = poly.eval_plane(orig_a.plane, ov.p1.x, ov.p1.y) - poly.eval_plane(orig_b.plane, ov.p1.x, ov.p1.y)
+                if roof_check.has_declared_flashing(model.edges, ov.p0, ov.p1) {
+                  seams = list_push<SharedSeam>(seams, SharedSeam {
+                    fa: i,
+                    fb: j,
+                    p0: ov.p0,
+                    p1: ov.p1,
+                    length: ov.length,
+                    target_dz0: dz0,
+                    target_dz1: dz1,
+                    is_flashed: true,
+                  })
+                } else if f64_max(f64_abs(dz0), f64_abs(dz1)) <= max_seam_snap_m {
+                  seams = list_push<SharedSeam>(seams, SharedSeam {
+                    fa: i,
+                    fb: j,
+                    p0: ov.p0,
+                    p1: ov.p1,
+                    length: ov.length,
+                    target_dz0: 0.0,
+                    target_dz1: 0.0,
+                    is_flashed: false,
+                  })
                 }
               }
               ej = ej + 1
@@ -427,6 +537,20 @@ function huber_weight(r: F64, delta: F64) -> F64 {
   return delta / ar
 }
 
+function seam_quad_weight(s: SharedSeam, stats: List<LocalStats>, cfg: SolveConfig) -> F64 {
+  if cfg.seam_weight <= 0.0 {
+    return 0.0
+  }
+  const base = cfg.seam_weight * s.length
+  if s.is_flashed {
+    // Scale flashed step-preservation weight against adjacent facets' data weights so strong LiDAR
+    // on one side cannot silently flatten a declared flashing step.
+    const data_scale = 10.0 * cfg.data_weight * f64_max(stats[s.fa].n, stats[s.fb].n)
+    return f64_max(base, data_scale) * 0.5
+  }
+  return base * 0.5
+}
+
 /// Evaluates the coupled global objective `E(theta) = E_data(theta) + E_seam(theta) + E_reg(theta)`.
 function eval_objective(
   theta: List<F64>,
@@ -474,16 +598,18 @@ function eval_objective(
     const my = (s.p0.y + s.p1.y) * 0.5
     const dx = s.p1.x - s.p0.x
     const dy = s.p1.y - s.p0.y
-    const w_pt = cfg.seam_weight * s.length * 0.5
+    const mdz = (s.target_dz0 + s.target_dz1) * 0.5
+    const ddz = s.target_dz1 - s.target_dz0
+    const w_pt = seam_quad_weight(s, stats, cfg)
 
     const u1 = (mx - gl_off * dx) - cx
     const v1 = (my - gl_off * dy) - cy
-    const r1 = eval_theta(theta, s.fa, u1, v1) - eval_theta(theta, s.fb, u1, v1)
+    const r1 = (eval_theta(theta, s.fa, u1, v1) - eval_theta(theta, s.fb, u1, v1)) - (mdz - gl_off * ddz)
     total = total + w_pt * huber_loss(r1, cfg.huber_delta_m)
 
     const u2 = (mx + gl_off * dx) - cx
     const v2 = (my + gl_off * dy) - cy
-    const r2 = eval_theta(theta, s.fa, u2, v2) - eval_theta(theta, s.fb, u2, v2)
+    const r2 = (eval_theta(theta, s.fa, u2, v2) - eval_theta(theta, s.fb, u2, v2)) - (mdz + gl_off * ddz)
     total = total + w_pt * huber_loss(r2, cfg.huber_delta_m)
   }
   return total
@@ -514,7 +640,7 @@ function optimize_planes_lm(
 ) -> PlaneSolveOut {
   const nf = list_length<LocalStats>(stats)
   const dim = nf * 3
-  if nf == 0 || list_length<SharedSeam>(seams) == 0 {
+  if nf == 0 {
     return PlaneSolveOut { theta: theta_init, iterations: 0 }
   }
   var theta = theta_init
@@ -572,7 +698,9 @@ function optimize_planes_lm(
       const my = (s.p0.y + s.p1.y) * 0.5
       const dx = s.p1.x - s.p0.x
       const dy = s.p1.y - s.p0.y
-      const w_base = cfg.seam_weight * s.length * 0.5
+      const mdz = (s.target_dz0 + s.target_dz1) * 0.5
+      const ddz = s.target_dz1 - s.target_dz0
+      const w_base = seam_quad_weight(s, stats, cfg)
       const ba = s.fa * 3
       const bb = s.fb * 3
 
@@ -581,7 +709,7 @@ function optimize_planes_lm(
         const sgn = if qi == 0 { -gl_off } else { gl_off }
         const u = (mx + sgn * dx) - cx
         const v = (my + sgn * dy) - cy
-        const r = eval_theta(theta, s.fa, u, v) - eval_theta(theta, s.fb, u, v)
+        const r = (eval_theta(theta, s.fa, u, v) - eval_theta(theta, s.fb, u, v)) - (mdz + sgn * ddz)
         const w = w_base * huber_weight(r, cfg.huber_delta_m)
         const jv: List<F64> = [u, v, 1.0]
 
@@ -757,16 +885,49 @@ function facets_touching_point(facets: List<roof.RoofFacet>, target: poly.Pt2, t
   return touched
 }
 
+/// Matches `roof_check.validate_roof`'s exact `plan_gap` criterion: parallel outer edges separated by
+/// `(0.025, plan_gap_max_m]` over `> 0.15 m` whose sampled plane heights differ by `< 0.50 m` across an
+/// uncovered empty sliver.
+function is_plan_gap_pair(
+  facets: List<roof.RoofFacet>,
+  fa: roof.RoofFacet,
+  fb: roof.RoofFacet,
+  b0: poly.Pt2,
+  b1: poly.Pt2,
+  ov: roof_check.OverlapSeg,
+  plan_gap_max_m: F64
+) -> Bool {
+  if !ov.found || ov.perp_dist <= 0.025 || ov.perp_dist > plan_gap_max_m || ov.length <= 0.15 {
+    return false
+  }
+  const mid_a = poly.pt2((ov.p0.x + ov.p1.x) * 0.5, (ov.p0.y + ov.p1.y) * 0.5)
+  const abx = b1.x - b0.x
+  const aby = b1.y - b0.y
+  const blen2 = abx * abx + aby * aby
+  const tb = if blen2 > 0.0000000001 {
+    vec3.clamp01(((mid_a.x - b0.x) * abx + (mid_a.y - b0.y) * aby) / blen2)
+  } else {
+    0.0
+  }
+  const near_b = poly.pt2(b0.x + abx * tb, b0.y + aby * tb)
+  const gap_mid = poly.pt2((mid_a.x + near_b.x) * 0.5, (mid_a.y + near_b.y) * 0.5)
+  const z_a = poly.eval_plane(fa.plane, mid_a.x, mid_a.y)
+  const z_b = poly.eval_plane(fb.plane, near_b.x, near_b.y)
+  return f64_abs(z_a - z_b) < 0.50 && !roof_check.any_facet_covers(facets, gap_mid)
+}
+
 function count_plan_gaps(facets: List<roof.RoofFacet>, plan_gap_max_m: F64) -> I64 {
   var cnt = 0
   const nf = list_length<roof.RoofFacet>(facets)
   var i = 0
   while i < nf {
-    const ra = poly.ensure_ccw(facets[i].outer)
+    const fa = facets[i]
+    const ra = poly.ensure_ccw(fa.outer)
     const na = list_length<poly.Pt2>(ra)
     var j = i + 1
     while j < nf {
-      const rb = poly.ensure_ccw(facets[j].outer)
+      const fb = facets[j]
+      const rb = poly.ensure_ccw(fb.outer)
       const nb = list_length<poly.Pt2>(rb)
       var ei = 0
       while ei < na {
@@ -777,7 +938,7 @@ function count_plan_gaps(facets: List<roof.RoofFacet>, plan_gap_max_m: F64) -> I
           const b0 = rb[ej]
           const b1 = rb[(ej + 1) % nb]
           const ov = roof_check.parallel_overlap(a0, a1, b0, b1, 0.08)
-          if ov.found && ov.perp_dist > 0.02 && ov.perp_dist <= plan_gap_max_m && ov.length >= 0.25 {
+          if is_plan_gap_pair(facets, fa, fb, b0, b1, ov, plan_gap_max_m) {
             cnt = cnt + 1
           }
           ej = ej + 1
@@ -789,6 +950,73 @@ function count_plan_gaps(facets: List<roof.RoofFacet>, plan_gap_max_m: F64) -> I
     i = i + 1
   }
   return cnt
+}
+
+/// Computes the maximum Euclidean XY displacement of any facet outer/hole vertex or roofline edge endpoint
+/// relative to the original input geometry (`orig_facets`, `orig_edges`).
+function max_cumulative_vertex_shift(
+  orig_facets: List<roof.RoofFacet>,
+  cand_facets: List<roof.RoofFacet>,
+  orig_edges: List<roof.RoofEdge>,
+  cand_edges: List<roof.RoofEdge>
+) -> F64 {
+  var max_d = 0.0
+  const nf = list_length<roof.RoofFacet>(orig_facets)
+  var fi = 0
+  while fi < nf {
+    const o_out = orig_facets[fi].outer
+    const c_out = cand_facets[fi].outer
+    const no = list_length<poly.Pt2>(o_out)
+    var vi = 0
+    while vi < no {
+      const dx = c_out[vi].x - o_out[vi].x
+      const dy = c_out[vi].y - o_out[vi].y
+      const d = f64_sqrt(dx * dx + dy * dy)
+      if d > max_d {
+        max_d = d
+      }
+      vi = vi + 1
+    }
+    const o_holes = orig_facets[fi].holes
+    const c_holes = cand_facets[fi].holes
+    const nh = list_length<List<poly.Pt2>>(o_holes)
+    var hi = 0
+    while hi < nh {
+      const oh = o_holes[hi]
+      const ch = c_holes[hi]
+      const nvh = list_length<poly.Pt2>(oh)
+      var hvi = 0
+      while hvi < nvh {
+        const dx = ch[hvi].x - oh[hvi].x
+        const dy = ch[hvi].y - oh[hvi].y
+        const d = f64_sqrt(dx * dx + dy * dy)
+        if d > max_d {
+          max_d = d
+        }
+        hvi = hvi + 1
+      }
+      hi = hi + 1
+    }
+    fi = fi + 1
+  }
+  const ne = list_length<roof.RoofEdge>(orig_edges)
+  var ei = 0
+  while ei < ne {
+    const d0x = cand_edges[ei].p0.x - orig_edges[ei].p0.x
+    const d0y = cand_edges[ei].p0.y - orig_edges[ei].p0.y
+    const d0 = f64_sqrt(d0x * d0x + d0y * d0y)
+    if d0 > max_d {
+      max_d = d0
+    }
+    const d1x = cand_edges[ei].p1.x - orig_edges[ei].p1.x
+    const d1y = cand_edges[ei].p1.y - orig_edges[ei].p1.y
+    const d1 = f64_sqrt(d1x * d1x + d1y * d1y)
+    if d1 > max_d {
+      max_d = d1
+    }
+    ei = ei + 1
+  }
+  return max_d
 }
 
 function shift_point_in_ring(ring: List<poly.Pt2>, target: poly.Pt2, dx: F64, dy: F64, tol_sq: F64) -> List<poly.Pt2> {
@@ -924,14 +1152,18 @@ function constrained_snap_point(
   return best_pt
 }
 
-/// Phase 1: closes narrow 2D plan cracks (`0.02 m < gap <= plan_gap_max_m`) between parallel adjacent
-/// outer edges by shifting the smaller facet's edge onto the larger facet's line (sliding along any
-/// already-flush neighbor edge at corners), validating that triangulation stays valid and no overlap is introduced.
-function close_plan_gaps(model: roof.RoofModel, cfg: SolveConfig) -> PlanGapOut {
+/// Phase 1: closes narrow 2D plan cracks (`0.025 m < gap <= plan_gap_max_m`) between parallel adjacent
+/// outer edges that match `roof_check`'s `plan_gap` height/sliver test, shifting the smaller facet's edge
+/// onto the larger facet's line while bounding cumulative displacement from the original input positions.
+function close_plan_gaps(
+  model: roof.RoofModel,
+  orig_facets: List<roof.RoofFacet>,
+  orig_edges: List<roof.RoofEdge>,
+  cfg: SolveConfig
+) -> PlanGapOut {
   var facets = model.facets
   var edges = model.edges
   var closed = 0
-  var max_shift = 0.0
   const nf = list_length<roof.RoofFacet>(facets)
   var i = 0
   while i < nf {
@@ -955,7 +1187,7 @@ function close_plan_gaps(model: roof.RoofModel, cfg: SolveConfig) -> PlanGapOut 
           const b0 = rb[ej]
           const b1 = rb[(ej + 1) % nb]
           const ov = roof_check.parallel_overlap(a0, a1, b0, b1, 0.08)
-          if ov.found && ov.perp_dist > 0.02 && ov.perp_dist <= cfg.plan_gap_max_m && ov.length >= 0.25 {
+          if is_plan_gap_pair(facets, fa, fb, b0, b1, ov, cfg.plan_gap_max_m) {
             // Move the smaller-area facet's edge endpoints onto the larger facet's line.
             const move_b = area_a >= area_b
             const ref0 = if move_b { a0 } else { b0 }
@@ -986,13 +1218,12 @@ function close_plan_gaps(model: roof.RoofModel, cfg: SolveConfig) -> PlanGapOut 
               }
               const m1 = shift_coincident_vertex(facets, edges, mv0, s0x, s0y, 0.005)
               const m2 = shift_coincident_vertex(m1.facets, m1.edges, mv1, s1x, s1y, 0.005)
-              if facets_geometrically_valid(m2.facets, touched) && count_plan_gaps(m2.facets, cfg.plan_gap_max_m) < before_pg {
+              if max_cumulative_vertex_shift(orig_facets, m2.facets, orig_edges, m2.edges) <= cfg.max_vertex_shift_m + 0.000001 &&
+                facets_geometrically_valid(m2.facets, touched) &&
+                count_plan_gaps(m2.facets, cfg.plan_gap_max_m) < before_pg {
                 facets = m2.facets
                 edges = m2.edges
                 closed = closed + 1
-                if mag > max_shift {
-                  max_shift = mag
-                }
                 pair_done = true
               }
             }
@@ -1005,6 +1236,7 @@ function close_plan_gaps(model: roof.RoofModel, cfg: SolveConfig) -> PlanGapOut 
     }
     i = i + 1
   }
+  const max_shift = max_cumulative_vertex_shift(orig_facets, facets, orig_edges, edges)
   return PlanGapOut { facets: facets, edges: edges, closed_count: closed, max_shift_m: max_shift }
 }
 
@@ -1016,42 +1248,53 @@ type VertexSnapOut = record {
 }
 
 /// Phase 3: slides shared interior ridge/hip/valley vertices toward the exact 3D plane-plane intersection
-/// of their incident non-flashed facets, bounded by `cfg.max_vertex_shift_m` and verified for validity.
+/// of their incident non-flashed facets, bounded cumulatively from input positions by `cfg.max_vertex_shift_m`,
+/// verifying no incident non-flashed seam crosses the 0.15 m `seam_gap` threshold.
 function snap_shared_vertices_to_intersections(
   model: roof.RoofModel,
+  orig_facets: List<roof.RoofFacet>,
+  orig_edges: List<roof.RoofEdge>,
   seams: List<SharedSeam>,
+  guard_seams: List<SharedSeam>,
   cfg: SolveConfig
 ) -> VertexSnapOut {
   var facets = model.facets
   var edges = model.edges
   var snapped = 0
-  var max_shift = 0.0
   if !cfg.snap_seam_vertices || list_length<SharedSeam>(seams) == 0 {
-    return VertexSnapOut { facets: facets, edges: edges, snapped_count: 0, max_shift_m: 0.0 }
+    return VertexSnapOut {
+      facets: facets,
+      edges: edges,
+      snapped_count: 0,
+      max_shift_m: max_cumulative_vertex_shift(orig_facets, facets, orig_edges, edges),
+    }
   }
 
-  // Gather unique shared seam endpoints.
+  // Gather unique non-flashed shared seam endpoints.
   var unique_pts: List<poly.Pt2> = []
   for s in seams {
-    const ends: List<poly.Pt2> = [s.p0, s.p1]
-    for p in ends {
-      var seen = false
-      for u in unique_pts {
-        const dx = p.x - u.x
-        const dy = p.y - u.y
-        if dx * dx + dy * dy <= 0.0004 {
-          seen = true
-          break
+    if !s.is_flashed {
+      const ends: List<poly.Pt2> = [s.p0, s.p1]
+      for p in ends {
+        var seen = false
+        for u in unique_pts {
+          const dx = p.x - u.x
+          const dy = p.y - u.y
+          if dx * dx + dy * dy <= 0.0004 {
+            seen = true
+            break
+          }
         }
-      }
-      if !seen {
-        unique_pts = list_push<poly.Pt2>(unique_pts, p)
+        if !seen {
+          unique_pts = list_push<poly.Pt2>(unique_pts, p)
+        }
       }
     }
   }
 
+  const seam_gap_limit = 0.15
   for pt in unique_pts {
-    // Build 2x2 damped normal equations for (dx, dy) from every incident seam pair.
+    // Build 2x2 damped normal equations for (dx, dy) from every incident non-flashed solver seam pair.
     var h00 = 0.0001
     var h01 = 0.0
     var h11 = 0.0001
@@ -1063,29 +1306,31 @@ function snap_shared_vertices_to_intersections(
     var inc_pairs_b: List<I64> = []
 
     for s in seams {
-      const d0_sq = (s.p0.x - pt.x) * (s.p0.x - pt.x) + (s.p0.y - pt.y) * (s.p0.y - pt.y)
-      const d1_sq = (s.p1.x - pt.x) * (s.p1.x - pt.x) + (s.p1.y - pt.y) * (s.p1.y - pt.y)
-      if d0_sq <= 0.0009 || d1_sq <= 0.0009 {
-        const pa = facets[s.fa].plane
-        const pb = facets[s.fb].plane
-        const da = pa.a - pb.a
-        const db = pa.b - pb.b
-        const r = poly.eval_plane(pa, pt.x, pt.y) - poly.eval_plane(pb, pt.x, pt.y)
-        if f64_abs(r) > max_err_before {
-          max_err_before = f64_abs(r)
-        }
-        h00 = h00 + da * da
-        h01 = h01 + da * db
-        h11 = h11 + db * db
-        g0 = g0 + da * r
-        g1 = g1 + db * r
-        inc_pairs_a = list_push<I64>(inc_pairs_a, s.fa)
-        inc_pairs_b = list_push<I64>(inc_pairs_b, s.fb)
-        if !list_contains<I64>(inc_facets, s.fa) {
-          inc_facets = list_push<I64>(inc_facets, s.fa)
-        }
-        if !list_contains<I64>(inc_facets, s.fb) {
-          inc_facets = list_push<I64>(inc_facets, s.fb)
+      if !s.is_flashed {
+        const d0_sq = (s.p0.x - pt.x) * (s.p0.x - pt.x) + (s.p0.y - pt.y) * (s.p0.y - pt.y)
+        const d1_sq = (s.p1.x - pt.x) * (s.p1.x - pt.x) + (s.p1.y - pt.y) * (s.p1.y - pt.y)
+        if d0_sq <= 0.0009 || d1_sq <= 0.0009 {
+          const pa = facets[s.fa].plane
+          const pb = facets[s.fb].plane
+          const da = pa.a - pb.a
+          const db = pa.b - pb.b
+          const r = poly.eval_plane(pa, pt.x, pt.y) - poly.eval_plane(pb, pt.x, pt.y)
+          if f64_abs(r) > max_err_before {
+            max_err_before = f64_abs(r)
+          }
+          h00 = h00 + da * da
+          h01 = h01 + da * db
+          h11 = h11 + db * db
+          g0 = g0 + da * r
+          g1 = g1 + db * r
+          inc_pairs_a = list_push<I64>(inc_pairs_a, s.fa)
+          inc_pairs_b = list_push<I64>(inc_pairs_b, s.fb)
+          if !list_contains<I64>(inc_facets, s.fa) {
+            inc_facets = list_push<I64>(inc_facets, s.fa)
+          }
+          if !list_contains<I64>(inc_facets, s.fb) {
+            inc_facets = list_push<I64>(inc_facets, s.fb)
+          }
         }
       }
     }
@@ -1113,7 +1358,23 @@ function snap_shared_vertices_to_intersections(
             }
             pi = pi + 1
           }
-          if max_err_after < max_err_before - 0.001 {
+          // Reject any move that pushes an incident non-flashed seam from <= 0.15 m above 0.15 m.
+          var creates_seam_gap = false
+          for gs in guard_seams {
+            const gd0_sq = (gs.p0.x - pt.x) * (gs.p0.x - pt.x) + (gs.p0.y - pt.y) * (gs.p0.y - pt.y)
+            const gd1_sq = (gs.p1.x - pt.x) * (gs.p1.x - pt.x) + (gs.p1.y - pt.y) * (gs.p1.y - pt.y)
+            if gd0_sq <= 0.0009 || gd1_sq <= 0.0009 {
+              const gpa = facets[gs.fa].plane
+              const gpb = facets[gs.fb].plane
+              const rb = f64_abs(poly.eval_plane(gpa, pt.x, pt.y) - poly.eval_plane(gpb, pt.x, pt.y))
+              const ra = f64_abs(poly.eval_plane(gpa, nx, ny) - poly.eval_plane(gpb, nx, ny))
+              if rb <= seam_gap_limit && ra > seam_gap_limit {
+                creates_seam_gap = true
+                break
+              }
+            }
+          }
+          if !creates_seam_gap && max_err_after < max_err_before - 0.001 {
             var touched = inc_facets
             for tf in facets_touching_point(facets, pt, 0.01) {
               if !list_contains<I64>(touched, tf) {
@@ -1122,14 +1383,12 @@ function snap_shared_vertices_to_intersections(
             }
             const before_pg = count_plan_gaps(facets, cfg.plan_gap_max_m)
             const shifted = shift_coincident_vertex(facets, edges, pt, dx, dy, 0.01)
-            if facets_geometrically_valid(shifted.facets, touched) && count_plan_gaps(shifted.facets, cfg.plan_gap_max_m) <= before_pg {
+            if max_cumulative_vertex_shift(orig_facets, shifted.facets, orig_edges, shifted.edges) <= cfg.max_vertex_shift_m + 0.000001 &&
+              facets_geometrically_valid(shifted.facets, touched) &&
+              count_plan_gaps(shifted.facets, cfg.plan_gap_max_m) <= before_pg {
               facets = shifted.facets
               edges = shifted.edges
               snapped = snapped + 1
-              const applied = f64_sqrt(dx * dx + dy * dy)
-              if applied > max_shift {
-                max_shift = applied
-              }
             }
           }
         }
@@ -1137,6 +1396,7 @@ function snap_shared_vertices_to_intersections(
     }
   }
 
+  const max_shift = max_cumulative_vertex_shift(orig_facets, facets, orig_edges, edges)
   return VertexSnapOut { facets: facets, edges: edges, snapped_count: snapped, max_shift_m: max_shift }
 }
 
@@ -1182,23 +1442,125 @@ function apply_theta_to_facets(
   return ApplyPlanesOut { facets: out, max_plane_shift_m: max_shift }
 }
 
-/// Updates explicit `z0`/`z1` on non-flashing roofline edges to stay aligned with the solved roof surface.
-function refresh_edge_heights(edges: List<roof.RoofEdge>, facets: List<roof.RoofFacet>) -> List<roof.RoofEdge> {
-  var out: List<roof.RoofEdge> = []
-  for e in edges {
-    if roof_check.is_flashing_kind(e.kind) {
-      out = list_push<roof.RoofEdge>(out, e)
-    } else {
-      const z0 = match e.z0 {
-        Some(orig_z) => Some(roof.eval_roof_z(facets, e.p0, orig_z))
-        None => None
+function point_on_facet(f: roof.RoofFacet, pt: poly.Pt2, tol: F64) -> Bool {
+  const outer = poly.ensure_ccw(f.outer)
+  if roof_check.min_dist_to_ring(pt, outer) <= tol {
+    return true
+  }
+  if !roof_check.point_in_ring(pt, outer) {
+    return false
+  }
+  for h in f.holes {
+    const hc = poly.clean_ring(h)
+    if list_length<poly.Pt2>(hc) >= 3 {
+      if roof_check.min_dist_to_ring(pt, hc) <= tol {
+        return true
       }
-      const z1 = match e.z1 {
-        Some(orig_z) => Some(roof.eval_roof_z(facets, e.p1, orig_z))
-        None => None
+      if roof_check.point_in_ring(pt, hc) {
+        return false
       }
-      out = list_push<roof.RoofEdge>(out, roof.RoofEdge { ..e, z0: z0, z1: z1 })
     }
+  }
+  return true
+}
+
+function edge_2d_owners(e: roof.RoofEdge, facets: List<roof.RoofFacet>) -> List<I64> {
+  const mid = poly.pt2((e.p0.x + e.p1.x) * 0.5, (e.p0.y + e.p1.y) * 0.5)
+  var owners: List<I64> = []
+  var fi = 0
+  for f in facets {
+    if point_on_facet(f, e.p0, 0.12) && point_on_facet(f, mid, 0.12) && point_on_facet(f, e.p1, 0.12) {
+      owners = list_push<I64>(owners, fi)
+    }
+    fi = fi + 1
+  }
+  return owners
+}
+
+function agreed_solved_z(owners: List<I64>, solved_facets: List<roof.RoofFacet>, pt: poly.Pt2) -> Option<F64> {
+  const no = list_length<I64>(owners)
+  if no == 0 {
+    return None
+  }
+  var min_z = 1000000000.0
+  var max_z = -1000000000.0
+  var sum_z = 0.0
+  for idx in owners {
+    const z = poly.eval_plane(solved_facets[idx].plane, pt.x, pt.y)
+    if z < min_z {
+      min_z = z
+    }
+    if z > max_z {
+      max_z = z
+    }
+    sum_z = sum_z + z
+  }
+  if max_z - min_z <= 0.05 {
+    return Some(sum_z / f64_of_int(no))
+  }
+  return None
+}
+
+function refresh_endpoint_z(
+  owners_2d: List<I64>,
+  orig_facets: List<roof.RoofFacet>,
+  solved_facets: List<roof.RoofFacet>,
+  orig_pt: poly.Pt2,
+  cur_pt: poly.Pt2,
+  orig_z: F64
+) -> F64 {
+  if list_length<I64>(owners_2d) == 0 {
+    return orig_z
+  }
+  // If all facets owning this edge in 2D agree on the solved surface, use that surface directly.
+  match agreed_solved_z(owners_2d, solved_facets, cur_pt) {
+    Some(z) => return z
+    None => {
+    }
+  }
+  // Otherwise the edge lies along a height step: disambiguate using the input facet(s) matching `orig_z`.
+  var matched: List<I64> = []
+  for idx in owners_2d {
+    const oz = poly.eval_plane(orig_facets[idx].plane, orig_pt.x, orig_pt.y)
+    if f64_abs(oz - orig_z) <= 0.15 {
+      matched = list_push<I64>(matched, idx)
+    }
+  }
+  match agreed_solved_z(matched, solved_facets, cur_pt) {
+    Some(z) => return z
+    None => return orig_z
+  }
+}
+
+/// Updates explicit `z0`/`z1` on non-flashing roofline edges using the edge's owning facet(s) resolved
+/// from the input geometry; preserves explicit heights whenever surface ownership is ambiguous across a step.
+function refresh_edge_heights(
+  orig_edges: List<roof.RoofEdge>,
+  cur_edges: List<roof.RoofEdge>,
+  orig_facets: List<roof.RoofFacet>,
+  solved_facets: List<roof.RoofFacet>
+) -> List<roof.RoofEdge> {
+  var out: List<roof.RoofEdge> = []
+  const ne = list_length<roof.RoofEdge>(cur_edges)
+  var ei = 0
+  while ei < ne {
+    const oe = orig_edges[ei]
+    const ce = cur_edges[ei]
+    if roof_check.is_flashing_kind(ce.kind) {
+      out = list_push<roof.RoofEdge>(out, ce)
+    } else {
+      const owners = edge_2d_owners(oe, orig_facets)
+      const z0 = match ce.z0 {
+        Some(orig_z) => Some(refresh_endpoint_z(owners, orig_facets, solved_facets, oe.p0, ce.p0, orig_z))
+        None => None
+      }
+      const z1 = match ce.z1 {
+        Some(orig_z) => Some(refresh_endpoint_z(owners, orig_facets, solved_facets, oe.p1, ce.p1, orig_z))
+        None => None
+      }
+      out = list_push<roof.RoofEdge>(out, roof.RoofEdge { ..ce, z0: z0, z1: z1 })
+    }
+    ei = ei + 1
   }
   return out
 }
@@ -1207,7 +1569,7 @@ function refresh_edge_heights(edges: List<roof.RoofEdge>, facets: List<roof.Roof
 /// 1. Closing narrow 2D plan cracks (`plan_gap`) between parallel adjacent facets safely.
 /// 2. Jointly solving all `3*F` facet plane parameters via coupled Levenberg-Marquardt against
 ///    10-float per-facet LiDAR sufficient statistics (or analytical area-weighted priors) and
-///    continuous 2-point Gauss-Legendre seam continuity.
+///    continuous 2-point Gauss-Legendre seam continuity (preserving declared flashing steps).
 /// 3. Optionally sliding shared ridge/hip/valley vertices onto exact 3D plane-plane intersections
 ///    followed by a final LM plane polish pass.
 function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult {
@@ -1223,13 +1585,13 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     max_iters: int_max(1, int_min(200, raw_cfg.max_iters)),
   }
   const before_rep = roof_check.validate_roof(model)
-  const before_seams = collect_shared_seams(model, cfg.max_seam_snap_m)
+  const before_seams = collect_measured_seams(model)
   const before_metrics = measure_seams(model.facets, before_seams)
 
-  // Phase 1: Close narrow 2D plan gaps safely.
-  const plan_out = close_plan_gaps(model, cfg)
-  var cur_model = roof.RoofModel { ..model, facets: plan_out.facets, edges: plan_out.edges }
-  var max_v_shift = plan_out.max_shift_m
+  // Phase 1: Close narrow 2D plan gaps that already match `roof_check`'s same-level height test.
+  const plan_out1 = close_plan_gaps(model, model.facets, model.edges, cfg)
+  var cur_model = roof.RoofModel { ..model, facets: plan_out1.facets, edges: plan_out1.edges }
+  var plan_gaps_closed = plan_out1.closed_count
 
   // Phase 2: Coupled global Levenberg-Marquardt plane optimization in model-centered coordinates.
   const center = model_xy_center(cur_model.facets)
@@ -1245,31 +1607,49 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     theta0 = list_push<F64>(theta0, poly.eval_plane(f.plane, cx, cy))
   }
 
-  const seams1 = collect_shared_seams(cur_model, cfg.max_seam_snap_m)
+  var seams1 = collect_solver_seams(cur_model, model.facets, cfg.max_seam_snap_m)
   const lm1 = optimize_planes_lm(theta0, stats, seams1, cx, cy, cfg)
+  var cur_theta = lm1.theta
   var total_iters = lm1.iterations
-  const applied1 = apply_theta_to_facets(cur_model.facets, model.facets, lm1.theta, cx, cy)
+  const applied1 = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
   cur_model = roof.RoofModel { ..cur_model, facets: applied1.facets }
+  var max_p_shift = applied1.max_plane_shift_m
+
+  // Phase 2b: Re-check plan gaps after planes align (closing cracks whose pre-solve plane errors
+  // temporarily exceeded the 0.50 m height gate), then re-polish any newly closed seams.
+  const plan_out2 = close_plan_gaps(cur_model, model.facets, model.edges, cfg)
+  if plan_out2.closed_count > 0 {
+    cur_model = roof.RoofModel { ..cur_model, facets: plan_out2.facets, edges: plan_out2.edges }
+    plan_gaps_closed = plan_gaps_closed + plan_out2.closed_count
+    seams1 = collect_solver_seams(cur_model, model.facets, cfg.max_seam_snap_m)
+    const lm1b = optimize_planes_lm(cur_theta, stats, seams1, cx, cy, cfg)
+    cur_theta = lm1b.theta
+    total_iters = total_iters + lm1b.iterations
+    const applied1b = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
+    cur_model = roof.RoofModel { ..cur_model, facets: applied1b.facets }
+    max_p_shift = applied1b.max_plane_shift_m
+  }
 
   // Phase 3: Snap shared ridge/hip/valley vertices toward 3D plane intersections + final LM polish.
-  const vsnap = snap_shared_vertices_to_intersections(cur_model, seams1, cfg)
-  if vsnap.max_shift_m > max_v_shift {
-    max_v_shift = vsnap.max_shift_m
-  }
-  var max_p_shift = applied1.max_plane_shift_m
+  const guard_seams = collect_measured_seams(cur_model)
+  const vsnap = snap_shared_vertices_to_intersections(cur_model, model.facets, model.edges, seams1, guard_seams, cfg)
   if vsnap.snapped_count > 0 {
     cur_model = roof.RoofModel { ..cur_model, facets: vsnap.facets, edges: vsnap.edges }
-    const seams2 = collect_shared_seams(cur_model, cfg.max_seam_snap_m)
-    const lm2 = optimize_planes_lm(lm1.theta, stats, seams2, cx, cy, cfg)
+    const seams2 = collect_solver_seams(cur_model, model.facets, cfg.max_seam_snap_m)
+    const lm2 = optimize_planes_lm(cur_theta, stats, seams2, cx, cy, cfg)
     total_iters = total_iters + lm2.iterations
     const applied2 = apply_theta_to_facets(cur_model.facets, model.facets, lm2.theta, cx, cy)
     cur_model = roof.RoofModel { ..cur_model, facets: applied2.facets }
     max_p_shift = applied2.max_plane_shift_m
   }
 
-  cur_model = roof.RoofModel { ..cur_model, edges: refresh_edge_heights(cur_model.edges, cur_model.facets) }
+  cur_model = roof.RoofModel {
+    ..cur_model,
+    edges: refresh_edge_heights(model.edges, cur_model.edges, model.facets, cur_model.facets),
+  }
 
-  const after_seams = collect_shared_seams(cur_model, cfg.max_seam_snap_m)
+  const max_v_shift = max_cumulative_vertex_shift(model.facets, cur_model.facets, model.edges, cur_model.edges)
+  const after_seams = collect_measured_seams(cur_model)
   const after_metrics = measure_seams(cur_model.facets, after_seams)
   const after_rep = roof_check.validate_roof(cur_model)
 
@@ -1278,7 +1658,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     before_report: before_rep,
     after_report: after_rep,
     iterations: total_iters,
-    plan_gaps_closed: plan_out.closed_count,
+    plan_gaps_closed: plan_gaps_closed,
     vertices_snapped: vsnap.snapped_count,
     before_max_seam_gap_m: before_metrics.max_gap_m,
     after_max_seam_gap_m: after_metrics.max_gap_m,
@@ -1527,4 +1907,387 @@ example verify_global_roof_solver()
   return lidar_res.after_report.ok &&
     f64_abs(heavy_ridge_z - 5.0) < 0.02 &&
     f64_abs(heavy_ridge_z - light_ridge_z) < 0.01
+}
+
+function verify_solver_invariants() -> Bool
+example verify_solver_invariants()
+{
+  // 1 & 3. Single facet with oy=0 UTM lidar_stats (no shared seams) must not discard valid moments
+  //    and must still fit the LiDAR plane from z=3 to z=4.
+  const utm_pts: List<vec3.Vec3> = [
+    vec3.v3(0.0, 5000000.0, 4.0),
+    vec3.v3(0.0, 5000000.05, 4.0),
+  ]
+  const st_utm_zero = stats_from_points(utm_pts, 0.0, 0.0)
+  match shift_lidar_stats(st_utm_zero, 0.0, 5000000.025) {
+    Some(_) => {
+    }
+    None => return false
+  }
+  const single_utm_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "solo",
+        outer: [
+          poly.pt2(-2.0, 4999998.0),
+          poly.pt2(2.0, 4999998.0),
+          poly.pt2(2.0, 5000002.0),
+          poly.pt2(-2.0, 5000002.0),
+        ],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_utm_zero),
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const solo_res = solve_roof(single_utm_model, default_config())
+  if f64_abs(poly.eval_plane(solo_res.model.facets[0].plane, 0.0, 5000000.0) - 4.0) > 0.01 {
+    return false
+  }
+
+  // 2. Declared flashing seam preserves its initial step height even under strong LiDAR pull on the middle facet.
+  const mid_pts_raw = stats_from_points([
+    vec3.v3(5.0, 1.0, 4.0),
+    vec3.v3(7.0, 1.0, 4.0),
+    vec3.v3(5.0, 3.0, 4.0),
+    vec3.v3(7.0, 3.0, 4.0),
+  ], 6.0, 2.0)
+  const mid_pts_strong = roof.LidarStats {
+    ox: mid_pts_raw.ox,
+    oy: mid_pts_raw.oy,
+    n: mid_pts_raw.n * 1000.0,
+    sx: mid_pts_raw.sx * 1000.0,
+    sy: mid_pts_raw.sy * 1000.0,
+    sz: mid_pts_raw.sz * 1000.0,
+    sxx: mid_pts_raw.sxx * 1000.0,
+    sxy: mid_pts_raw.sxy * 1000.0,
+    syy: mid_pts_raw.syy * 1000.0,
+    sxz: mid_pts_raw.sxz * 1000.0,
+    syz: mid_pts_raw.syz * 1000.0,
+    szz: mid_pts_raw.szz * 1000.0,
+  }
+  const flash_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "f0",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 4.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+      roof.RoofFacet {
+        id: "f1",
+        outer: [poly.pt2(4.0, 0.0), poly.pt2(8.0, 0.0), poly.pt2(8.0, 4.0), poly.pt2(4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.8),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(mid_pts_strong),
+      },
+      roof.RoofFacet {
+        id: "f2",
+        outer: [poly.pt2(8.0, 0.0), poly.pt2(12.0, 0.0), poly.pt2(12.0, 4.0), poly.pt2(8.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 4.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+    ],
+    edges: [
+      roof.RoofEdge {
+        kind: "step_flashing",
+        p0: poly.pt2(8.0, 0.0),
+        p1: poly.pt2(8.0, 4.0),
+        z0: Some(3.8),
+        z1: Some(3.8),
+      },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const flash_res = solve_roof(flash_model, default_config())
+  const z0_at_4 = poly.eval_plane(flash_res.model.facets[0].plane, 4.0, 2.0)
+  const z1_at_4 = poly.eval_plane(flash_res.model.facets[1].plane, 4.0, 2.0)
+  const z1_at_8 = poly.eval_plane(flash_res.model.facets[1].plane, 8.0, 2.0)
+  const z2_at_8 = poly.eval_plane(flash_res.model.facets[2].plane, 8.0, 2.0)
+  if f64_abs(z0_at_4 - z1_at_4) > 0.02 || f64_abs((z2_at_8 - z1_at_8) - 0.20) > 0.03 {
+    return false
+  }
+
+  // 4. Plan-gap closure must not count or shift a >0.50 m vertical step.
+  const step_gap_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "low",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+      roof.RoofFacet {
+        id: "high",
+        outer: [poly.pt2(4.15, 0.0), poly.pt2(8.15, 0.0), poly.pt2(8.15, 4.0), poly.pt2(4.15, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 4.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const step_gap_res = solve_roof(step_gap_model, default_config())
+  if step_gap_res.plan_gaps_closed != 0 || step_gap_res.max_vertex_shift_m > 0.0001 {
+    return false
+  }
+
+  // 5. Cumulative vertex shift limit from original input position across two orthogonal 0.20 m gaps
+  //    (diagonal would be 0.283 m > 0.25 m, so cumulative shift stays <= 0.25 m while first 0.20 m succeeds).
+  const corner_gap_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "big_left",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(10.0, 0.0), poly.pt2(10.0, 10.0), poly.pt2(0.0, 10.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+      roof.RoofFacet {
+        id: "big_top",
+        outer: [poly.pt2(10.0, 10.0), poly.pt2(20.0, 10.0), poly.pt2(20.0, 20.0), poly.pt2(10.0, 20.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+      roof.RoofFacet {
+        id: "small_corner",
+        outer: [poly.pt2(10.20, 6.0), poly.pt2(14.0, 6.0), poly.pt2(14.0, 9.80), poly.pt2(10.20, 9.80)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const corner_res = solve_roof(corner_gap_model, default_config())
+  if corner_res.plan_gaps_closed != 1 || corner_res.max_vertex_shift_m > 0.250001 || corner_res.max_vertex_shift_m < 0.19 {
+    return false
+  }
+
+  // 6. Corner snap must not push an incident seam from <= 0.15 m above 0.15 m.
+  const snap_guard_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "w",
+        outer: [poly.pt2(-4.0, -4.0), poly.pt2(0.0, -4.0), poly.pt2(0.0, 4.0), poly.pt2(-4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(1.0, 0.0, 3.20),
+        pitch_12: 12.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+      roof.RoofFacet {
+        id: "se",
+        outer: [poly.pt2(0.0, -4.0), poly.pt2(4.0, -4.0), poly.pt2(4.0, 0.0), poly.pt2(0.0, 0.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.00),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+      roof.RoofFacet {
+        id: "ne",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.1, 0.0, 2.86),
+        pitch_12: 1.2,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const snap_seams = collect_solver_seams(snap_guard_model, snap_guard_model.facets, 0.85)
+  const snap_guard = collect_measured_seams(snap_guard_model)
+  const snap_out = snap_shared_vertices_to_intersections(
+    snap_guard_model,
+    snap_guard_model.facets,
+    snap_guard_model.edges,
+    snap_seams,
+    snap_guard,
+    default_config()
+  )
+  // Verify the (0,0) corner between se and ne was not moved to create a > 0.15 m seam gap.
+  const moved_corner = snap_out.facets[1].outer[3]
+  const se_ne_after = f64_abs(
+    poly.eval_plane(snap_out.facets[1].plane, moved_corner.x, moved_corner.y) -
+    poly.eval_plane(snap_out.facets[2].plane, moved_corner.x, moved_corner.y)
+  )
+  if se_ne_after > 0.15 {
+    return false
+  }
+
+  // 7. Eave on a 3 m facet ending at a 5 m step must keep z1 = 3.0 (never jump to 5.0).
+  const eave_step_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "low_eave",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(5.0, 0.0), poly.pt2(5.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+      roof.RoofFacet {
+        id: "high_step",
+        outer: [poly.pt2(5.0, 0.0), poly.pt2(10.0, 0.0), poly.pt2(10.0, 4.0), poly.pt2(5.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 5.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+      },
+    ],
+    edges: [
+      roof.RoofEdge {
+        kind: "eave",
+        p0: poly.pt2(0.0, 0.0),
+        p1: poly.pt2(5.0, 0.0),
+        z0: Some(3.0),
+        z1: Some(3.0),
+      },
+      roof.RoofEdge {
+        kind: "step_flashing",
+        p0: poly.pt2(5.0, 0.0),
+        p1: poly.pt2(5.0, 4.0),
+        z0: Some(3.0),
+        z1: Some(3.0),
+      },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const eave_res = solve_roof(eave_step_model, default_config())
+  match eave_res.model.edges[0].z1 {
+    Some(z1) => {
+      if f64_abs(z1 - 3.0) > 0.01 {
+        return false
+      }
+    }
+    None => return false
+  }
+
+  // 8. Large unresolved seam (> max_seam_snap_m) must remain visible in after_max_seam_gap_m and after_seam_rms_m.
+  const raw_lo = stats_from_points([
+    vec3.v3(1.0, 1.0, 3.0),
+    vec3.v3(3.0, 1.0, 3.0),
+    vec3.v3(1.0, 3.0, 3.0),
+    vec3.v3(3.0, 3.0, 3.0),
+  ], 2.0, 2.0)
+  const strong_lo = roof.LidarStats {
+    ox: raw_lo.ox,
+    oy: raw_lo.oy,
+    n: raw_lo.n * 10000.0,
+    sx: raw_lo.sx * 10000.0,
+    sy: raw_lo.sy * 10000.0,
+    sz: raw_lo.sz * 10000.0,
+    sxx: raw_lo.sxx * 10000.0,
+    sxy: raw_lo.sxy * 10000.0,
+    syy: raw_lo.syy * 10000.0,
+    sxz: raw_lo.sxz * 10000.0,
+    syz: raw_lo.syz * 10000.0,
+    szz: raw_lo.szz * 10000.0,
+  }
+  const raw_hi = stats_from_points([
+    vec3.v3(5.0, 1.0, 4.2),
+    vec3.v3(9.0, 1.0, 4.2),
+    vec3.v3(5.0, 3.0, 4.2),
+    vec3.v3(9.0, 3.0, 4.2),
+  ], 7.0, 2.0)
+  const strong_hi = roof.LidarStats {
+    ox: raw_hi.ox,
+    oy: raw_hi.oy,
+    n: raw_hi.n * 10000.0,
+    sx: raw_hi.sx * 10000.0,
+    sy: raw_hi.sy * 10000.0,
+    sz: raw_hi.sz * 10000.0,
+    sxx: raw_hi.sxx * 10000.0,
+    sxy: raw_hi.sxy * 10000.0,
+    syy: raw_hi.syy * 10000.0,
+    sxz: raw_hi.sxz * 10000.0,
+    syz: raw_hi.syz * 10000.0,
+    szz: raw_hi.szz * 10000.0,
+  }
+  const split_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "left",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(strong_lo),
+      },
+      roof.RoofFacet {
+        id: "right",
+        outer: [poly.pt2(4.0, 0.0), poly.pt2(10.0, 0.0), poly.pt2(10.0, 4.0), poly.pt2(4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(strong_hi),
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const split_cfg = SolveConfig { ..default_config(), seam_weight: 10.0 }
+  const split_res = solve_roof(split_model, split_cfg)
+  return split_res.after_max_seam_gap_m > 0.85 && split_res.after_seam_rms_m > 0.85
 }
