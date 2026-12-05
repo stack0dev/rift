@@ -1,0 +1,273 @@
+module main
+
+import agent_loop
+import agent_provider
+import agent_session
+import agent_types
+
+type CliOpts = record {
+  cfg: agent_types.AgentConfig
+  prompt: Text
+  resume_id: Text
+  interactive: Bool
+  list_sessions: Bool
+  show_help: Bool
+  explicit_provider: Bool
+}
+
+function parse_i64(s: Text) -> Result<I64, Text> {
+  const t = text_trim(s)
+  const codes = text_codes(t)
+  const n = list_length<I64>(codes)
+  if n == 0 || n > 12 {
+    return Err("invalid integer: " + s)
+  }
+  var acc = 0
+  var i = 0
+  while i < n {
+    const c = codes[i]
+    if c < 48 || c > 57 {
+      return Err("invalid integer: " + s)
+    }
+    acc = acc * 10 + (c - 48)
+    i = i + 1
+  }
+  return Ok(acc)
+}
+
+function usage_text() -> Text {
+  return "rift-agent — general-purpose coding agent in pure Rift\n\n" +
+    "Usage:\n" +
+    "  rift run packages/rift-agent -- [options]\n\n" +
+    "Options:\n" +
+    "  --prompt <text>              Run a single prompt headlessly\n" +
+    "  --interactive                Start a multi-turn interactive REPL\n" +
+    "  --provider <name>            openai | anthropic | ollama (auto-detected from model)\n" +
+    "  --model <name>               Model name (default: claude-sonnet-4-6 or gpt-4.1)\n" +
+    "  --api-base <url>             Override provider base URL\n" +
+    "  --api-key <key>              Override API key (or use ANTHROPIC_API_KEY / OPENAI_API_KEY)\n" +
+    "  --cwd <dir>                  Workspace root directory (default: .)\n" +
+    "  --mode <mode>                read-only | workspace | full-auto (default: workspace)\n" +
+    "  --max-turns <n>              Max tool/model turns per prompt (default: 30)\n" +
+    "  --max-context-tokens <n>     Auto-compaction threshold (default: 100000)\n" +
+    "  --timeout-ms <ms>            Per-request HTTP timeout in ms (default: 120000)\n" +
+    "  --session <id>               Explicit session ID for JSONL persistence\n" +
+    "  --resume <id>                Resume a saved session from .rift-agent/sessions/\n" +
+    "  --list-sessions              List saved sessions in the workspace\n" +
+    "  --system <text>              Additional system instructions\n" +
+    "  --json                       Emit structured JSON result\n" +
+    "  --verbose                    Log tool calls to stderr\n" +
+    "  --help                       Show this help message"
+}
+
+function parse_args(args: List<Text>) -> Result<CliOpts, Text>
+example match parse_args(["--model", "claude-opus-4-6", "--mode", "read-only", "--prompt", "Summarize src"]) {
+  Ok(o) => o.cfg.provider == agent_types.ProviderKind.Anthropic && o.cfg.mode == agent_types.ApprovalMode.ReadOnly && o.prompt == "Summarize src"
+  Err(_) => false
+}
+{
+  var cfg = agent_types.default_config(".", "gpt-4.1")
+  var prompt = ""
+  var resume_id = ""
+  var interactive = false
+  var list_sess = false
+  var show_help = false
+  var explicit_provider = false
+  var positionals: List<Text> = []
+
+  var i = 0
+  const n = list_length<Text>(args)
+  while i < n {
+    const a = args[i]
+    if a == "--help" || a == "-h" {
+      show_help = true
+      i = i + 1
+    } else if a == "--interactive" || a == "-i" {
+      interactive = true
+      i = i + 1
+    } else if a == "--list-sessions" {
+      list_sess = true
+      i = i + 1
+    } else if a == "--json" {
+      cfg = agent_types.AgentConfig { ..cfg, json_output: true }
+      i = i + 1
+    } else if a == "--verbose" || a == "-v" {
+      cfg = agent_types.AgentConfig { ..cfg, verbose: true }
+      i = i + 1
+    } else if text_starts_with(a, "--") {
+      if i + 1 >= n {
+        return Err("missing value for flag: " + a)
+      }
+      const val = args[i + 1]
+      if a == "--prompt" || a == "-p" {
+        prompt = val
+      } else if a == "--provider" {
+        const p = agent_types.parse_provider(val)?
+        cfg = agent_types.AgentConfig { ..cfg, provider: p }
+        explicit_provider = true
+      } else if a == "--model" {
+        cfg = agent_types.AgentConfig { ..cfg, model: val }
+      } else if a == "--api-base" {
+        cfg = agent_types.AgentConfig { ..cfg, api_base: val }
+      } else if a == "--api-key" {
+        cfg = agent_types.AgentConfig { ..cfg, api_key: val }
+      } else if a == "--cwd" {
+        cfg = agent_types.AgentConfig { ..cfg, cwd: val }
+      } else if a == "--mode" {
+        const m = agent_types.parse_mode(val)?
+        cfg = agent_types.AgentConfig { ..cfg, mode: m }
+      } else if a == "--max-turns" {
+        const mt = parse_i64(val)?
+        cfg = agent_types.AgentConfig { ..cfg, max_turns: mt }
+      } else if a == "--max-context-tokens" {
+        const mc = parse_i64(val)?
+        cfg = agent_types.AgentConfig { ..cfg, max_context_tokens: mc }
+      } else if a == "--timeout-ms" {
+        const tm = parse_i64(val)?
+        cfg = agent_types.AgentConfig { ..cfg, request_timeout_ms: tm }
+      } else if a == "--session" {
+        cfg = agent_types.AgentConfig { ..cfg, session_id: val }
+      } else if a == "--resume" {
+        resume_id = val
+      } else if a == "--system" {
+        cfg = agent_types.AgentConfig { ..cfg, system_extra: val }
+      } else {
+        return Err("unknown flag: " + a)
+      }
+      i = i + 2
+    } else {
+      positionals = list_push<Text>(positionals, a)
+      i = i + 1
+    }
+  }
+
+  if prompt == "" && list_length<Text>(positionals) > 0 {
+    prompt = text_join(positionals, " ")
+  }
+  if !explicit_provider {
+    cfg = agent_types.AgentConfig { ..cfg, provider: agent_provider.infer_provider(cfg.model) }
+  }
+  return Ok(CliOpts {
+    cfg: cfg,
+    prompt: prompt,
+    resume_id: resume_id,
+    interactive: interactive,
+    list_sessions: list_sess,
+    show_help: show_help,
+    explicit_provider: explicit_provider,
+  })
+}
+
+function run_repl(opts: CliOpts) -> Result<Unit, Text>
+effects { fs, process, net, clock, env, random, io }
+{
+  var cfg = opts.cfg
+  var messages: List<agent_types.Message> = []
+  if opts.resume_id != "" {
+    messages = agent_session.load_session(cfg.cwd, opts.resume_id)?
+    cfg = agent_types.AgentConfig { ..cfg, session_id: opts.resume_id }
+    eprint("Resumed session " + opts.resume_id)
+  } else {
+    const sid = if cfg.session_id != "" { cfg.session_id } else { agent_session.new_session_id() }
+    cfg = agent_types.AgentConfig { ..cfg, session_id: sid }
+    const docs = agent_session.discover_project_instructions(cfg.cwd)
+    messages = [agent_types.Message.System(agent_session.build_system_prompt(cfg, docs))]
+    eprint("Rift Agent (" + agent_types.provider_name(cfg.provider) + "/" + cfg.model + ", mode=" + agent_types.mode_name(cfg.mode) + ", session=" + sid + ")")
+    eprint("Commands: /help, /compact, /clear, /session, /exit")
+  }
+
+  while true {
+    match read_line() {
+      None => break
+      Some(raw) => {
+        const line = text_trim(raw)
+        if line == "" {
+          continue
+        }
+        if line == "/exit" || line == "/quit" {
+          break
+        }
+        if line == "/help" {
+          print("/help /compact /clear /session /exit")
+          continue
+        }
+        if line == "/session" {
+          print(cfg.session_id)
+          continue
+        }
+        if line == "/clear" {
+          const docs = agent_session.discover_project_instructions(cfg.cwd)
+          messages = [agent_types.Message.System(agent_session.build_system_prompt(cfg, docs))]
+          print("Cleared conversation history.")
+          continue
+        }
+        if line == "/compact" {
+          messages = agent_session.compact_messages(messages, 1, 4)
+          print("Compacted conversation history.")
+          continue
+        }
+        messages = list_push<agent_types.Message>(messages, agent_types.Message.User(line))
+        match agent_loop.run_turn_loop(cfg, messages, 0) {
+          Ok(outcome) => {
+            messages = outcome.messages
+            if cfg.json_output {
+              print(json_text(agent_types.result_to_json(outcome.result)))
+            } else {
+              print(outcome.result.final_text)
+            }
+          }
+          Err(e) => {
+            if cfg.session_id != "" {
+              match agent_session.load_session(cfg.cwd, cfg.session_id) {
+                Ok(saved) => if list_length<agent_types.Message>(saved) > 0 { messages = saved }
+                Err(_) => {
+                }
+              }
+            }
+            eprint("error: " + e)
+          }
+        }
+      }
+    }
+  }
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { fs, process, net, clock, env, random, io }
+{
+  const opts = parse_args(program_args())?
+  if opts.show_help {
+    print(usage_text())
+    return Ok(())
+  }
+  if opts.list_sessions {
+    const ids = agent_session.list_sessions(opts.cfg.cwd)?
+    if opts.cfg.json_output {
+      var arr: List<Json> = []
+      for id in ids {
+        arr = list_push<Json>(arr, Json.Text(id))
+      }
+      print(json_text(Json.Array(arr)))
+    } else if list_length<Text>(ids) == 0 {
+      print("(no saved sessions)")
+    } else {
+      print(text_join(ids, "\n"))
+    }
+    return Ok(())
+  }
+  if opts.interactive {
+    return run_repl(opts)
+  }
+  if text_trim(opts.prompt) == "" {
+    print(usage_text())
+    return Err("provide --prompt <text>, --interactive, or --list-sessions")
+  }
+  const outcome = agent_loop.run_once(opts.cfg, opts.prompt, opts.resume_id)?
+  if opts.cfg.json_output {
+    print(json_text(agent_types.result_to_json(outcome.result)))
+  } else {
+    print(outcome.result.final_text)
+  }
+  return Ok(())
+}

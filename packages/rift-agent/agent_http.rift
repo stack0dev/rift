@@ -1,0 +1,654 @@
+module agent_http
+
+/// Parsed URL components for HTTP/1.1 and HTTPS requests.
+type ParsedUrl = record {
+  https: Bool
+  host: Text
+  port: I64
+  path: Text
+}
+
+/// Raw HTTP response returned by `http_request`.
+type HttpResponse = record {
+  status: I64
+  headers: Map<Text, Text>
+  body: Bytes
+}
+
+function parse_int_digits(s: Text) -> Result<I64, Text> {
+  const codes = text_codes(s)
+  const n = list_length<I64>(codes)
+  if n == 0 || n > 12 {
+    return Err("invalid integer: " + s)
+  }
+  var acc = 0
+  var i = 0
+  while i < n {
+    const c = codes[i]
+    if c < 48 || c > 57 {
+      return Err("invalid integer: " + s)
+    }
+    acc = acc * 10 + (c - 48)
+    i = i + 1
+  }
+  return Ok(acc)
+}
+
+function parse_hex_digits(s: Text) -> Result<I64, Text> {
+  const trimmed = text_trim(s)
+  const semi = text_split(trimmed, ";")[0]
+  const codes = text_codes(text_trim(semi))
+  const n = list_length<I64>(codes)
+  if n == 0 || n > 12 {
+    return Err("invalid hex size: " + s)
+  }
+  var acc = 0
+  var i = 0
+  while i < n {
+    const c = codes[i]
+    const d = if c >= 48 && c <= 57 {
+      c - 48
+    } else if c >= 65 && c <= 70 {
+      c - 55
+    } else if c >= 97 && c <= 102 {
+      c - 87
+    } else {
+      -1
+    }
+    if d < 0 {
+      return Err("invalid hex size: " + s)
+    }
+    acc = acc * 16 + d
+    i = i + 1
+  }
+  return Ok(acc)
+}
+
+/// Parses an `http://` or `https://` URL into host, port, and path+query (omitting `#fragment`).
+function parse_url(url: Text) -> Result<ParsedUrl, Text>
+example match parse_url("https://api.openai.com/v1/chat/completions") {
+  Ok(u) => u.https && u.host == "api.openai.com" && u.port == 443 && u.path == "/v1/chat/completions"
+  Err(_) => false
+}
+example match parse_url("http://127.0.0.1:11434/api/chat?stream=false") {
+  Ok(u) => !u.https && u.host == "127.0.0.1" && u.port == 11434 && u.path == "/api/chat?stream=false"
+  Err(_) => false
+}
+example match parse_url("https://example.com?a=1#frag") {
+  Ok(u) => u.https && u.host == "example.com" && u.port == 443 && u.path == "/?a=1"
+  Err(_) => false
+}
+example match parse_url("https://example.com/docs/intro?v=2#section") {
+  Ok(u) => u.host == "example.com" && u.path == "/docs/intro?v=2"
+  Err(_) => false
+}
+{
+  const https = text_starts_with(url, "https://")
+  const http = text_starts_with(url, "http://")
+  if !https && !http {
+    return Err("URL must start with http:// or https://: " + url)
+  }
+  const rest_raw = if https {
+    text_slice(url, 8, text_length(url))
+  } else {
+    text_slice(url, 7, text_length(url))
+  }
+  // Drop any `#fragment` before splitting authority from path/query.
+  const rest = match text_find(rest_raw, "#") {
+    Some(hi) => text_slice(rest_raw, 0, hi)
+    None => rest_raw
+  }
+  const slash_pos = text_find(rest, "/")
+  const q_pos = text_find(rest, "?")
+  var authority = rest
+  var path = "/"
+  match slash_pos {
+    Some(si) => match q_pos {
+      Some(qi) => {
+        if qi < si {
+          authority = text_slice(rest, 0, qi)
+          path = "/" + text_slice(rest, qi, text_length(rest))
+        } else {
+          authority = text_slice(rest, 0, si)
+          path = text_slice(rest, si, text_length(rest))
+        }
+      }
+      None => {
+        authority = text_slice(rest, 0, si)
+        path = text_slice(rest, si, text_length(rest))
+      }
+    }
+    None => match q_pos {
+      Some(qi) => {
+        authority = text_slice(rest, 0, qi)
+        path = "/" + text_slice(rest, qi, text_length(rest))
+      }
+      None => {
+        authority = rest
+        path = "/"
+      }
+    }
+  }
+  if authority == "" {
+    return Err("URL missing host: " + url)
+  }
+  const default_port = if https { 443 } else { 80 }
+  const colon = text_find(authority, ":")
+  var host = authority
+  var port = default_port
+  match colon {
+    Some(ci) => {
+      host = text_slice(authority, 0, ci)
+      const port_str = text_slice(authority, ci + 1, text_length(authority))
+      port = parse_int_digits(port_str)?
+    }
+    None => {
+    }
+  }
+  if host == "" || port <= 0 || port > 65535 {
+    return Err("invalid host or port in URL: " + url)
+  }
+  return Ok(ParsedUrl { https: https, host: host, port: port, path: path })
+}
+
+function host_header(u: ParsedUrl) -> Text {
+  if (u.https && u.port == 443) || (!u.https && u.port == 80) {
+    return u.host
+  }
+  return u.host + ":" + text_of_int(u.port)
+}
+
+function find_crlf2(data: Bytes) -> Option<I64> {
+  return bytes_find(data, b"\r\n\r\n", 0)
+}
+
+function find_crlf_from(data: Bytes, start: I64) -> Option<I64> {
+  return bytes_find(data, b"\r\n", start)
+}
+
+/// Decodes an HTTP/1.1 `Transfer-Encoding: chunked` body, requiring a terminal `0\r\n` chunk and complete trailer terminator.
+function decode_chunked(raw: Bytes) -> Result<Bytes, Text>
+example decode_chunked(b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n") == Ok(b"hello world")
+example match decode_chunked(b"5\r\nhello\r\n") {
+  Ok(_) => false
+  Err(_) => true
+}
+example match decode_chunked(b"5\r\nhello\r\n0\r\n") {
+  Ok(_) => false
+  Err(_) => true
+}
+{
+  var out = b""
+  var pos = 0
+  const n = bytes_length(raw)
+  while pos < n {
+    var line_end = -1
+    match find_crlf_from(raw, pos) {
+      Some(i) => line_end = i
+      None => return Err("truncated chunk size line")
+    }
+    const size_txt = text_of_bytes_lossy(bytes_slice(raw, pos, line_end))
+    const sz = parse_hex_digits(size_txt)?
+    pos = line_end + 2
+    if sz == 0 {
+      const empty_trailer = pos + 2 <= n && bytes_slice(raw, pos, pos + 2) == b"\r\n"
+      const has_trailer_end = empty_trailer || bytes_find(raw, b"\r\n\r\n", pos) != None
+      if !has_trailer_end {
+        return Err("truncated chunked trailer section")
+      }
+      return Ok(out)
+    }
+    if pos + sz + 2 > n {
+      return Err("truncated chunk payload")
+    }
+    if bytes_slice(raw, pos + sz, pos + sz + 2) != b"\r\n" {
+      return Err("malformed chunk terminator")
+    }
+    out = bytes_concat(out, bytes_slice(raw, pos, pos + sz))
+    pos = pos + sz + 2
+  }
+  return Err("truncated chunked body: missing terminal 0 chunk")
+}
+
+function write_all_until(conn: Conn, data: Bytes, deadline_ms: I64) -> Result<Unit, Text>
+effects { net, clock }
+{
+  const total = bytes_length(data)
+  var sent = 0
+  while sent < total {
+    const left = deadline_ms - now_ms()
+    if left <= 0 {
+      return Err("HTTP write timed out")
+    }
+    const slice = bytes_slice(data, sent, total)
+    net_write_within(conn, slice, left)?
+    sent = total
+  }
+  return Ok(())
+}
+
+function chunked_complete(raw: Bytes) -> Bool
+example chunked_complete(b"5\r\nhello\r\n0\r\n\r\n")
+example !chunked_complete(b"7\r\n0\r\n\r\nab")
+example !chunked_complete(b"5\r\nhello\r\n0\r\n")
+{
+  var pos = 0
+  const n = bytes_length(raw)
+  while pos < n {
+    var line_end = -1
+    match find_crlf_from(raw, pos) {
+      Some(i) => line_end = i
+      None => return false
+    }
+    const size_txt = text_of_bytes_lossy(bytes_slice(raw, pos, line_end))
+    var sz = -1
+    match parse_hex_digits(size_txt) {
+      Ok(v) => sz = v
+      Err(_) => return false
+    }
+    pos = line_end + 2
+    if sz == 0 {
+      if pos + 2 <= n && bytes_slice(raw, pos, pos + 2) == b"\r\n" {
+        return true
+      }
+      return bytes_find(raw, b"\r\n\r\n", pos) != None
+    }
+    if pos + sz + 2 > n {
+      return false
+    }
+    if bytes_slice(raw, pos + sz, pos + sz + 2) != b"\r\n" {
+      return false
+    }
+    pos = pos + sz + 2
+  }
+  return false
+}
+
+type ReadRespResult = union {
+  Complete(Bytes)
+  Error(Option<I64>, Text)
+}
+
+function parse_status_code(head_txt: Text) -> Option<I64>
+example parse_status_code("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 10") == Some(429)
+example parse_status_code("not-http") == None
+{
+  const lines = text_split(head_txt, "\r\n")
+  if list_length<Text>(lines) == 0 {
+    return None
+  }
+  const status_parts = text_split(lines[0], " ")
+  if list_length<Text>(status_parts) < 2 {
+    return None
+  }
+  match parse_int_digits(status_parts[1]) {
+    Ok(code) => return Some(code)
+    Err(_) => return None
+  }
+}
+
+function read_response_bytes_until(conn: Conn, deadline: I64, max_bytes: I64) -> ReadRespResult
+effects { net, clock }
+{
+  var buf = b""
+  var total_received = 0
+  var header_end = -1
+  var content_length = -1
+  var chunked = false
+  var status_code: Option<I64> = None
+
+  while true {
+    if header_end >= 0 && content_length >= 0 {
+      const body_have = bytes_length(buf) - header_end
+      if body_have >= content_length {
+        return ReadRespResult.Complete(buf)
+      }
+    }
+    if header_end >= 0 && chunked {
+      const tail = bytes_slice(buf, header_end, bytes_length(buf))
+      if chunked_complete(tail) {
+        return ReadRespResult.Complete(buf)
+      }
+    }
+    const left = deadline - now_ms()
+    if left <= 0 {
+      return ReadRespResult.Error(status_code, "HTTP read timed out")
+    }
+    var chunk = b""
+    match net_read_within(conn, 65536, left) {
+      Ok(c) => chunk = c
+      Err(e) => return ReadRespResult.Error(status_code, e)
+    }
+    if bytes_length(chunk) == 0 {
+      if header_end < 0 {
+        return ReadRespResult.Error(status_code, "HTTP connection closed before response headers completed")
+      }
+      if content_length >= 0 && bytes_length(buf) - header_end < content_length {
+        return ReadRespResult.Error(status_code, "HTTP connection closed before Content-Length body completed")
+      }
+      if chunked {
+        const tail = bytes_slice(buf, header_end, bytes_length(buf))
+        if !chunked_complete(tail) {
+          return ReadRespResult.Error(status_code, "HTTP connection closed before chunked body completed")
+        }
+      }
+      return ReadRespResult.Complete(buf)
+    }
+    total_received = total_received + bytes_length(chunk)
+    buf = bytes_concat(buf, chunk)
+    if total_received > max_bytes {
+      return ReadRespResult.Error(status_code, "HTTP response exceeded max byte limit")
+    }
+    // Consume any leading 1xx informational responses (e.g. 100 Continue, 103 Early Hints) before selecting final framing.
+    while header_end < 0 {
+      match find_crlf2(buf) {
+        Some(pos) => {
+          const head_txt = text_of_bytes_lossy(bytes_slice(buf, 0, pos))
+          const parsed_st = parse_status_code(head_txt)
+          var skip_1xx = false
+          match parsed_st {
+            Some(code) => {
+              if code == 101 {
+                return ReadRespResult.Error(Some(101), "HTTP 101 Switching Protocols is not supported")
+              }
+              if code >= 100 && code < 200 {
+                buf = bytes_slice(buf, pos + 4, bytes_length(buf))
+                skip_1xx = true
+              }
+            }
+            None => {
+            }
+          }
+          if skip_1xx {
+            continue
+          }
+          header_end = pos + 4
+          status_code = parsed_st
+          for line in text_split(head_txt, "\r\n") {
+            const low = text_lower_ascii(line)
+            if text_starts_with(low, "content-length:") {
+              const v = text_trim(text_slice(line, 15, text_length(line)))
+              match parse_int_digits(v) {
+                Ok(n) => content_length = n
+                Err(_) => {
+                }
+              }
+            } else if text_starts_with(low, "transfer-encoding:") && text_contains(low, "chunked") {
+              chunked = true
+            }
+          }
+        }
+        None => break
+      }
+    }
+  }
+  return ReadRespResult.Complete(buf)
+}
+
+function parse_http_response(raw: Bytes) -> Result<HttpResponse, Text>
+example match parse_http_response(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}") {
+  Ok(r) => r.status == 200 && r.body == b"{}" && map_get<Text, Text>(r.headers, "content-type") == Some("application/json")
+  Err(_) => false
+}
+{
+  var sep = -1
+  match find_crlf2(raw) {
+    Some(i) => sep = i
+    None => return Err("malformed HTTP response: missing header terminator")
+  }
+  const head_txt = text_of_bytes_lossy(bytes_slice(raw, 0, sep))
+  const lines = text_split(head_txt, "\r\n")
+  if list_length<Text>(lines) == 0 {
+    return Err("malformed HTTP response: empty status line")
+  }
+  const status_parts = text_split(lines[0], " ")
+  if list_length<Text>(status_parts) < 2 {
+    return Err("malformed HTTP status line: " + lines[0])
+  }
+  const status = parse_int_digits(status_parts[1])?
+  var headers = map_empty<Text, Text>()
+  var i = 1
+  while i < list_length<Text>(lines) {
+    const line = lines[i]
+    match text_find(line, ":") {
+      Some(ci) => {
+        const k = text_lower_ascii(text_trim(text_slice(line, 0, ci)))
+        const v = text_trim(text_slice(line, ci + 1, text_length(line)))
+        headers = map_set<Text, Text>(headers, k, v)
+      }
+      None => {
+      }
+    }
+    i = i + 1
+  }
+  const body_raw = bytes_slice(raw, sep + 4, bytes_length(raw))
+  const is_chunked = match map_get<Text, Text>(headers, "transfer-encoding") {
+    Some(te) => text_contains(text_lower_ascii(te), "chunked")
+    None => false
+  }
+  const body = if is_chunked {
+    decode_chunked(body_raw)?
+  } else {
+    match map_get<Text, Text>(headers, "content-length") {
+      Some(cl) => match parse_int_digits(cl) {
+        Ok(n) => if bytes_length(body_raw) > n { bytes_slice(body_raw, 0, n) } else { body_raw }
+        Err(_) => body_raw
+      }
+      None => body_raw
+    }
+  }
+  return Ok(HttpResponse { status: status, headers: headers, body: body })
+}
+
+function is_private_or_loopback_host(host: Text) -> Bool
+example is_private_or_loopback_host("127.0.0.1")
+example is_private_or_loopback_host("localhost")
+example is_private_or_loopback_host("169.254.169.254")
+example is_private_or_loopback_host("10.0.0.1")
+example !is_private_or_loopback_host("example.com")
+{
+  const h = text_lower_ascii(text_trim(host))
+  if h == "" || h == "localhost" || h == "::1" || h == "[::1]" || h == "0.0.0.0" {
+    return true
+  }
+  if text_ends_with(h, ".local") || text_ends_with(h, ".localhost") || text_ends_with(h, ".internal") {
+    return true
+  }
+  if text_starts_with(h, "127.") ||
+    text_starts_with(h, "10.") ||
+    text_starts_with(h, "192.168.") ||
+    text_starts_with(h, "169.254.") ||
+    text_starts_with(h, "0.") ||
+    text_starts_with(h, "[fc") ||
+    text_starts_with(h, "[fd") ||
+    text_starts_with(h, "[fe80") {
+    return true
+  }
+  if text_starts_with(h, "172.") {
+    const octs = text_split(h, ".")
+    if list_length<Text>(octs) >= 2 {
+      match parse_int_digits(octs[1]) {
+        Ok(second) => if second >= 16 && second <= 31 { return true }
+        Err(_) => {
+        }
+      }
+    }
+  }
+  return false
+}
+
+/// Sends a single HTTP/1.1 or HTTPS request, distinguishing pre-transmit connection errors (`connect_failed`)
+/// from post-transmit failures so non-idempotent POSTs are not blindly replayed after reaching a provider.
+type HttpAttempt = union {
+  Response(HttpResponse)
+  PreSendError(Text)
+  PostSendError(Option<I64>, Text)
+}
+
+function http_request_detailed(
+  method: Text,
+  url: Text,
+  headers: Map<Text, Text>,
+  body: Bytes,
+  timeout_ms: I64,
+  max_response_bytes: I64
+) -> HttpAttempt
+effects { net, clock }
+{
+  var u = ParsedUrl { https: false, host: "", port: 80, path: "/" }
+  match parse_url(url) {
+    Ok(p) => u = p
+    Err(e) => return HttpAttempt.PreSendError(e)
+  }
+  const budget_ms = if timeout_ms < 1 { 1 } else { timeout_ms }
+  const attempt_deadline = now_ms() + budget_ms
+  const addr = u.host + ":" + text_of_int(u.port)
+  const connect_left = attempt_deadline - now_ms()
+  if connect_left <= 0 {
+    return HttpAttempt.PreSendError("HTTP connect timed out")
+  }
+  const conn_res = if u.https {
+    tls_connect_within(addr, u.host, connect_left)
+  } else {
+    net_connect_within(addr, connect_left)
+  }
+  match conn_res {
+    Err(e) => return HttpAttempt.PreSendError(e)
+    Ok(conn) => {
+      var req_head = method + " " + u.path + " HTTP/1.1\r\n"
+      req_head = req_head + "Host: " + host_header(u) + "\r\n"
+      req_head = req_head + "Connection: close\r\n"
+      req_head = req_head + "Content-Length: " + text_of_int(bytes_length(body)) + "\r\n"
+      for k in map_keys<Text, Text>(headers) {
+        match map_get<Text, Text>(headers, k) {
+          Some(v) => req_head = req_head + k + ": " + v + "\r\n"
+          None => {
+          }
+        }
+      }
+      req_head = req_head + "\r\n"
+      const wire = bytes_concat(bytes_of_text(req_head), body)
+      const write_left = attempt_deadline - now_ms()
+      if write_left <= 0 {
+        net_close(conn)
+        return HttpAttempt.PreSendError("HTTP write timed out before transmit")
+      }
+      match write_all_until(conn, wire, attempt_deadline) {
+        Err(e) => {
+          net_close(conn)
+          return HttpAttempt.PostSendError(None, e)
+        }
+        Ok(_) => {
+        }
+      }
+      const rd = read_response_bytes_until(conn, attempt_deadline, max_response_bytes)
+      net_close(conn)
+      match rd {
+        ReadRespResult.Error(st, e) => return HttpAttempt.PostSendError(st, e)
+        ReadRespResult.Complete(raw) => match parse_http_response(raw) {
+          Ok(resp) => return HttpAttempt.Response(resp)
+          Err(e) => return HttpAttempt.PostSendError(None, e)
+        }
+      }
+    }
+  }
+}
+
+/// Sends a single HTTP/1.1 or HTTPS request with explicit timeout and response byte limit.
+function http_request(
+  method: Text,
+  url: Text,
+  headers: Map<Text, Text>,
+  body: Bytes,
+  timeout_ms: I64,
+  max_response_bytes: I64
+) -> Result<HttpResponse, Text>
+effects { net, clock }
+{
+  match http_request_detailed(method, url, headers, body, timeout_ms, max_response_bytes) {
+    HttpAttempt.Response(r) => return Ok(r)
+    HttpAttempt.PreSendError(e) => return Err(e)
+    HttpAttempt.PostSendError(_, e) => return Err(e)
+  }
+}
+
+function is_retryable_status(status: I64) -> Bool {
+  return status == 429 || status == 503 || status == 529
+}
+
+/// POSTs JSON with bounded retry only on pre-transmit connection errors and explicit rate-limit/overload statuses (429/503/529).
+/// Does not blindly replay after post-transmit timeouts so metered completions are not double-billed.
+function http_post_json_retry(
+  url: Text,
+  headers: Map<Text, Text>,
+  payload: Json,
+  timeout_ms: I64,
+  max_retries: I64
+) -> Result<HttpResponse, Text>
+effects { net, clock }
+{
+  var h = map_set<Text, Text>(headers, "Content-Type", "application/json")
+  h = map_set<Text, Text>(h, "Accept", "application/json")
+  const body = bytes_of_text(json_text(payload))
+  const tries = if max_retries < 0 { 0 } else { max_retries }
+  var attempt = 0
+  var last_err = "request failed"
+  while attempt <= tries {
+    match http_request_detailed("POST", url, h, body, timeout_ms, 8388608) {
+      HttpAttempt.Response(resp) => {
+        if !is_retryable_status(resp.status) || attempt == tries {
+          return Ok(resp)
+        }
+        last_err = "HTTP " + text_of_int(resp.status) + ": " + text_of_bytes_lossy(resp.body)
+      }
+      HttpAttempt.PreSendError(e) => {
+        if attempt == tries {
+          return Err(e)
+        }
+        last_err = e
+      }
+      HttpAttempt.PostSendError(opt_status, e) => {
+        const retryable = match opt_status {
+          Some(st) => is_retryable_status(st)
+          None => false
+        }
+        if !retryable || attempt == tries {
+          return Err(e)
+        }
+        last_err = e
+      }
+    }
+    const backoff = 500 * (attempt + 1)
+    sleep_ms(backoff)
+    attempt = attempt + 1
+  }
+  return Err(last_err)
+}
+
+/// Fetches a public HTTP/HTTPS URL via GET (blocking loopback, private, and link-local hosts against SSRF).
+function http_get_text(url: Text, timeout_ms: I64, max_bytes: I64) -> Result<Text, Text>
+effects { net, clock }
+{
+  const parsed = parse_url(url)?
+  if is_private_or_loopback_host(parsed.host) {
+    return Err("web_fetch blocked non-public destination host: " + parsed.host)
+  }
+  var h = map_empty<Text, Text>()
+  h = map_set<Text, Text>(h, "User-Agent", "rift-agent/0.1")
+  const cap = if max_bytes < 1 { 1 } else { max_bytes }
+  const wire_cap = if cap < 4096 { 8192 } else { cap * 2 }
+  const resp = http_request("GET", url, h, b"", timeout_ms, wire_cap)?
+  if resp.status < 200 || resp.status >= 300 {
+    return Err("GET " + url + " returned HTTP " + text_of_int(resp.status))
+  }
+  const txt = text_of_bytes_lossy(resp.body)
+  if text_length(txt) > cap {
+    const marker = "\n...[truncated]"
+    const mlen = text_length(marker)
+    if cap > mlen {
+      return Ok(text_slice(txt, 0, cap - mlen) + marker)
+    }
+    return Ok(text_slice(txt, 0, cap))
+  }
+  return Ok(txt)
+}

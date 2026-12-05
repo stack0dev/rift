@@ -1,0 +1,195 @@
+module agent_loop
+
+import agent_provider
+import agent_session
+import agent_tools
+import agent_types
+
+/// Outcome of `run_turn_loop`, returning both the summary and updated conversation history.
+type LoopOutcome = record {
+  result: agent_types.AgentResult
+  messages: List<agent_types.Message>
+}
+
+function call_signature(calls: List<agent_types.ToolCall>) -> Text {
+  var parts: List<Text> = []
+  for tc in calls {
+    parts = list_push<Text>(parts, tc.name + ":" + tc.arguments_json)
+  }
+  return text_join(parts, "|")
+}
+
+function run_subagent_tool(cfg: agent_types.AgentConfig, call: agent_types.ToolCall, depth: I64) -> agent_tools.ToolExecResult
+effects { fs, process, net, clock, env, random, io }
+{
+  if depth >= 2 {
+    return agent_tools.ToolExecResult {
+      output: "subagent recursion depth limit reached",
+      is_error: true,
+    }
+  }
+  var args = map_empty<Text, Json>()
+  match json_parse(call.arguments_json) {
+    Ok(Json.Object(obj)) => args = obj
+    _ => return agent_tools.ToolExecResult { output: "subagent requires a JSON object with `prompt`", is_error: true }
+  }
+  const sub_prompt = match map_get<Text, Json>(args, "prompt") {
+    Some(Json.Text(s)) => s
+    _ => ""
+  }
+  if text_trim(sub_prompt) == "" {
+    return agent_tools.ToolExecResult { output: "subagent requires non-empty `prompt`", is_error: true }
+  }
+  const read_only = match map_get<Text, Json>(args, "read_only") {
+    Some(Json.Bool(b)) => b
+    _ => true
+  }
+  const sub_turns = match map_get<Text, Json>(args, "max_turns") {
+    Some(Json.Int(n)) => if n > 0 && n <= 16 { n } else { 8 }
+    _ => 8
+  }
+  const child_mode = if read_only {
+    agent_types.ApprovalMode.ReadOnly
+  } else {
+    cfg.mode
+  }
+  const child_cfg = agent_types.AgentConfig {
+    ..cfg,
+    mode: child_mode,
+    max_turns: sub_turns,
+    session_id: "",
+    json_output: false,
+  }
+  const sys = agent_session.build_system_prompt(child_cfg, "")
+  const init_msgs: List<agent_types.Message> = [
+    agent_types.Message.System(sys),
+    agent_types.Message.User(sub_prompt),
+  ]
+  match run_turn_loop(child_cfg, init_msgs, depth + 1) {
+    Ok(outcome) => return agent_tools.ToolExecResult {
+      output: outcome.result.final_text,
+      is_error: false,
+    }
+    Err(e) => return agent_tools.ToolExecResult { output: "subagent error: " + e, is_error: true }
+  }
+}
+
+/// Runs the multi-turn LLM + tool execution loop until the model finishes, hits `max_turns`, or exceeds `deadline_ms`.
+function run_turn_loop(
+  cfg: agent_types.AgentConfig,
+  initial_messages: List<agent_types.Message>,
+  depth: I64
+) -> Result<LoopOutcome, Text>
+effects { fs, process, net, clock, env, random, io }
+{
+  const tools = agent_tools.builtin_tool_defs(cfg.mode)
+  const sess_id = if cfg.session_id != "" {
+    cfg.session_id
+  } else if depth == 0 {
+    agent_session.new_session_id()
+  } else {
+    ""
+  }
+  var messages = initial_messages
+  var total_usage = agent_types.zero_usage()
+  var turns = 0
+  var tool_calls_run = 0
+  var final_text = ""
+  var stopped_reason = "max_turns"
+  var last_sig = ""
+  var repeat_count = 0
+  const max_t = if cfg.max_turns < 1 { 1 } else { cfg.max_turns }
+
+  while turns < max_t {
+    if cfg.deadline_ms > 0 && now_ms() >= cfg.deadline_ms {
+      stopped_reason = "timeout"
+      break
+    }
+    messages = agent_session.compact_messages(messages, cfg.max_context_tokens, 6)
+    const turn = agent_provider.complete_turn(cfg, messages, tools)?
+    turns = turns + 1
+    total_usage = agent_types.add_usage(total_usage, turn.usage)
+    messages = list_push<agent_types.Message>(messages, agent_types.Message.Assistant(turn.text, turn.tool_calls))
+
+    if list_length<agent_types.ToolCall>(turn.tool_calls) == 0 {
+      final_text = turn.text
+      stopped_reason = turn.stop_reason
+      if sess_id != "" {
+        const _ = agent_session.save_session(cfg.cwd, sess_id, messages)
+      }
+      break
+    }
+
+    const sig = call_signature(turn.tool_calls)
+    if sig == last_sig {
+      repeat_count = repeat_count + 1
+    } else {
+      last_sig = sig
+      repeat_count = 0
+    }
+    if repeat_count >= 3 {
+      for tc in turn.tool_calls {
+        messages = list_push<agent_types.Message>(
+          messages,
+          agent_types.Message.ToolResult(tc.id, tc.name, "Skipped: repeated identical tool call loop detected.", true)
+        )
+      }
+      if sess_id != "" {
+        const _ = agent_session.save_session(cfg.cwd, sess_id, messages)
+      }
+      final_text = if turn.text != "" { turn.text } else { "Stopped: repeated identical tool call loop detected." }
+      stopped_reason = "loop_guard"
+      break
+    }
+
+    for tc in turn.tool_calls {
+      tool_calls_run = tool_calls_run + 1
+      if cfg.verbose {
+        eprint("[tool] " + tc.name + " " + tc.arguments_json)
+      }
+      const res = if tc.name == "subagent" {
+        run_subagent_tool(cfg, tc, depth)
+      } else {
+        agent_tools.execute_tool(cfg, tc)
+      }
+      messages = list_push<agent_types.Message>(
+        messages,
+        agent_types.Message.ToolResult(tc.id, tc.name, res.output, res.is_error)
+      )
+    }
+
+    if sess_id != "" {
+      const _ = agent_session.save_session(cfg.cwd, sess_id, messages)
+    }
+  }
+
+  return Ok(LoopOutcome {
+    result: agent_types.AgentResult {
+      session_id: sess_id,
+      final_text: final_text,
+      turns: turns,
+      tool_calls_run: tool_calls_run,
+      usage: total_usage,
+      stopped_reason: stopped_reason,
+    },
+    messages: messages,
+  })
+}
+
+/// Starts a fresh (or resumed) single-prompt agent run and returns the `LoopOutcome`.
+function run_once(cfg: agent_types.AgentConfig, prompt: Text, resume_id: Text) -> Result<LoopOutcome, Text>
+effects { fs, process, net, clock, env, random, io }
+{
+  var eff_cfg = cfg
+  var messages: List<agent_types.Message> = []
+  if text_trim(resume_id) != "" {
+    messages = agent_session.load_session(cfg.cwd, text_trim(resume_id))?
+    eff_cfg = agent_types.AgentConfig { ..cfg, session_id: text_trim(resume_id) }
+  } else {
+    const docs = agent_session.discover_project_instructions(cfg.cwd)
+    const sys = agent_session.build_system_prompt(cfg, docs)
+    messages = [agent_types.Message.System(sys)]
+  }
+  messages = list_push<agent_types.Message>(messages, agent_types.Message.User(prompt))
+  return run_turn_loop(eff_cfg, messages, 0)
+}

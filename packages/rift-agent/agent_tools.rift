@@ -1,0 +1,888 @@
+module agent_tools
+
+import agent_http
+import agent_types
+
+/// Tool execution outcome returned to the agent loop.
+type ToolExecResult = record {
+  output: Text
+  is_error: Bool
+}
+
+/// Resolves a user/model-supplied path strictly within `cwd`, rejecting `..` traversal, absolute escapes, and NUL bytes.
+function resolve_workspace_path(cwd: Text, raw_path: Text) -> Result<Text, Text>
+example resolve_workspace_path("/repo", "src/main.rs") == Ok("/repo/src/main.rs")
+example resolve_workspace_path("/repo", "./a/b.txt") == Ok("/repo/a/b.txt")
+example match resolve_workspace_path("/repo", "../etc/passwd") {
+  Ok(_) => false
+  Err(_) => true
+}
+example match resolve_workspace_path("/repo", "/etc/passwd") {
+  Ok(_) => false
+  Err(_) => true
+}
+{
+  const p = text_trim(raw_path)
+  if p == "" || p == "." {
+    return Ok(cwd)
+  }
+  if bytes_find_byte(bytes_of_text(p), u8_wrap(0), 0) != None {
+    return Err("path contains NUL byte")
+  }
+  const norm = text_replace(p, "\\", "/")
+  // Allow absolute path only when explicitly prefixed by cwd + "/".
+  const rel = if text_starts_with(norm, "/") {
+    const base = if text_ends_with(cwd, "/") { cwd } else { cwd + "/" }
+    if norm == cwd {
+      ""
+    } else if text_starts_with(norm, base) {
+      text_slice(norm, text_length(base), text_length(norm))
+    } else {
+      return Err("path escapes workspace root: " + raw_path)
+    }
+  } else {
+    norm
+  }
+  var clean: List<Text> = []
+  for seg in text_split(rel, "/") {
+    if seg == "" || seg == "." {
+      continue
+    }
+    if seg == ".." {
+      return Err("path traversal (`..`) outside workspace is forbidden: " + raw_path)
+    }
+    clean = list_push<Text>(clean, seg)
+  }
+  if list_length<Text>(clean) == 0 {
+    return Ok(cwd)
+  }
+  const root = if text_ends_with(cwd, "/") { text_slice(cwd, 0, text_length(cwd) - 1) } else { cwd }
+  return Ok(root + "/" + text_join(clean, "/"))
+}
+
+function parent_dir(path: Text) -> Option<Text> {
+  const parts = text_split(path, "/")
+  const n = list_length<Text>(parts)
+  if n <= 1 {
+    return None
+  }
+  var prefix: List<Text> = []
+  var i = 0
+  while i < n - 1 {
+    prefix = list_push<Text>(prefix, parts[i])
+    i = i + 1
+  }
+  const joined = text_join(prefix, "/")
+  if joined == "" {
+    return None
+  }
+  return Some(joined)
+}
+
+function truncate_output(s: Text, max_bytes: I64) -> Text {
+  const cap = if max_bytes < 512 { 512 } else { max_bytes }
+  if text_length(s) <= cap {
+    return s
+  }
+  return text_slice(s, 0, cap) + "\n...[truncated " + text_of_int(text_length(s) - cap) + " chars]"
+}
+
+function arg_opt_text(args: Map<Text, Json>, key: Text) -> Option<Text> {
+  match map_get<Text, Json>(args, key) {
+    Some(Json.Text(s)) => return Some(s)
+    _ => return None
+  }
+}
+
+function arg_text(args: Map<Text, Json>, key: Text) -> Text {
+  match map_get<Text, Json>(args, key) {
+    Some(Json.Text(s)) => return s
+    _ => return ""
+  }
+}
+
+function arg_int(args: Map<Text, Json>, key: Text, fallback: I64) -> I64 {
+  match map_get<Text, Json>(args, key) {
+    Some(Json.Int(n)) => return n
+    _ => return fallback
+  }
+}
+
+function arg_bool(args: Map<Text, Json>, key: Text, fallback: Bool) -> Bool {
+  match map_get<Text, Json>(args, key) {
+    Some(Json.Bool(b)) => return b
+    _ => return fallback
+  }
+}
+
+function schema_prop(kind: Text, desc: Text) -> Json {
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "type", Json.Text(kind))
+  m = map_set<Text, Json>(m, "description", Json.Text(desc))
+  return Json.Object(m)
+}
+
+function schema_object(props: Map<Text, Json>, required: List<Text>) -> Json {
+  var req: List<Json> = []
+  for r in required {
+    req = list_push<Json>(req, Json.Text(r))
+  }
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "type", Json.Text("object"))
+  m = map_set<Text, Json>(m, "properties", Json.Object(props))
+  m = map_set<Text, Json>(m, "required", Json.Array(req))
+  return Json.Object(m)
+}
+
+/// Returns JSON Schema definitions for all tools permitted under `mode`.
+function builtin_tool_defs(mode: agent_types.ApprovalMode) -> List<agent_types.ToolDef> {
+  var defs: List<agent_types.ToolDef> = []
+
+  // read_file
+  var rp = map_empty<Text, Json>()
+  rp = map_set<Text, Json>(rp, "path", schema_prop("string", "Workspace-relative file path to read"))
+  rp = map_set<Text, Json>(rp, "offset", schema_prop("integer", "1-based start line number (default 1)"))
+  rp = map_set<Text, Json>(rp, "limit", schema_prop("integer", "Maximum number of lines to return (default 200)"))
+  defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+    name: "read_file",
+    description: "Read a file inside the workspace with 1-based line numbers.",
+    parameters: schema_object(rp, ["path"]),
+  })
+
+  // list_dir
+  var lp = map_empty<Text, Json>()
+  lp = map_set<Text, Json>(lp, "path", schema_prop("string", "Workspace-relative directory path (default '.')"))
+  defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+    name: "list_dir",
+    description: "List files and subdirectories in a workspace directory.",
+    parameters: schema_object(lp, []),
+  })
+
+  // glob
+  var glp = map_empty<Text, Json>()
+  glp = map_set<Text, Json>(glp, "pattern", schema_prop("string", "Filename substring or wildcard pattern (e.g. '*.rs', '*.rift', 'test')"))
+  glp = map_set<Text, Json>(glp, "path", schema_prop("string", "Starting subdirectory (default '.')"))
+  defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+    name: "glob",
+    description: "Find files recursively inside the workspace matching a glob pattern.",
+    parameters: schema_object(glp, ["pattern"]),
+  })
+
+  // grep
+  var grp = map_empty<Text, Json>()
+  grp = map_set<Text, Json>(grp, "pattern", schema_prop("string", "Text pattern to search for across workspace files"))
+  grp = map_set<Text, Json>(grp, "path", schema_prop("string", "Subdirectory or file to search (default '.')"))
+  grp = map_set<Text, Json>(grp, "max_results", schema_prop("integer", "Maximum matches to return (default 50)"))
+  defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+    name: "grep",
+    description: "Search for a pattern across files in the workspace, returning file:line: snippet.",
+    parameters: schema_object(grp, ["pattern"]),
+  })
+
+  // web_fetch
+  var wfp = map_empty<Text, Json>()
+  wfp = map_set<Text, Json>(wfp, "url", schema_prop("string", "HTTP or HTTPS URL to fetch"))
+  wfp = map_set<Text, Json>(wfp, "max_bytes", schema_prop("integer", "Maximum characters to return (default 16384)"))
+  defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+    name: "web_fetch",
+    description: "Fetch text content from an HTTP/HTTPS URL.",
+    parameters: schema_object(wfp, ["url"]),
+  })
+
+  // subagent
+  var sp = map_empty<Text, Json>()
+  sp = map_set<Text, Json>(sp, "prompt", schema_prop("string", "Focused sub-task for a scoped child agent"))
+  sp = map_set<Text, Json>(sp, "read_only", schema_prop("boolean", "Run child agent in read-only mode (default true)"))
+  sp = map_set<Text, Json>(sp, "max_turns", schema_prop("integer", "Max turns for child agent (default 8)"))
+  defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+    name: "subagent",
+    description: "Delegate a focused research or edit task to a scoped child agent and receive its concise summary.",
+    parameters: schema_object(sp, ["prompt"]),
+  })
+
+  match mode {
+    agent_types.ApprovalMode.ReadOnly => return defs
+    _ => {
+      // write_file
+      var wp = map_empty<Text, Json>()
+      wp = map_set<Text, Json>(wp, "path", schema_prop("string", "Workspace-relative file path to create or overwrite"))
+      wp = map_set<Text, Json>(wp, "content", schema_prop("string", "Complete file contents"))
+      defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+        name: "write_file",
+        description: "Create or overwrite a file inside the workspace (creating parent directories automatically).",
+        parameters: schema_object(wp, ["path", "content"]),
+      })
+
+      // edit_file
+      var ep = map_empty<Text, Json>()
+      ep = map_set<Text, Json>(ep, "path", schema_prop("string", "Workspace-relative file path to edit"))
+      ep = map_set<Text, Json>(ep, "old_text", schema_prop("string", "Exact existing substring to replace"))
+      ep = map_set<Text, Json>(ep, "new_text", schema_prop("string", "Replacement text"))
+      ep = map_set<Text, Json>(ep, "replace_all", schema_prop("boolean", "Replace every occurrence instead of requiring a unique match"))
+      defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+        name: "edit_file",
+        description: "Perform an exact search-and-replace edit on a workspace file.",
+        parameters: schema_object(ep, ["path", "old_text", "new_text"]),
+      })
+
+      // Shell execution and arbitrary stdio MCP servers cannot be filesystem-confined by `cwd` alone,
+      // so advertise and execute both `bash` and `mcp_call` only in `FullAuto` mode.
+      match mode {
+        agent_types.ApprovalMode.FullAuto => {
+          var bp = map_empty<Text, Json>()
+          bp = map_set<Text, Json>(bp, "command", schema_prop("string", "Shell command to execute inside the workspace directory"))
+          defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+            name: "bash",
+            description: "Run a shell command in the workspace directory and return exit code, stdout, and stderr (full-auto mode only).",
+            parameters: schema_object(bp, ["command"]),
+          })
+
+          var mp = map_empty<Text, Json>()
+          mp = map_set<Text, Json>(mp, "server_cmd", schema_prop("string", "Stdio MCP server command (e.g. 'rift mcp')"))
+          mp = map_set<Text, Json>(mp, "method", schema_prop("string", "MCP JSON-RPC method (e.g. 'tools/list' or 'tools/call')"))
+          mp = map_set<Text, Json>(mp, "params", schema_prop("object", "JSON-RPC params object"))
+          defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+            name: "mcp_call",
+            description: "Invoke any stdio MCP server (such as `rift mcp`) over JSON-RPC 2.0 (full-auto mode only).",
+            parameters: schema_object(mp, ["server_cmd", "method"]),
+          })
+        }
+        _ => {
+        }
+      }
+      return defs
+    }
+  }
+}
+
+/// Simple wildcard glob matcher supporting `*` and `?`.
+function glob_matches(pattern: Text, name: Text) -> Bool
+example glob_matches("*.rs", "main.rs")
+example glob_matches("test_*", "test_foo.rift")
+example !glob_matches("*.rs", "main.ts")
+{
+  const pat = text_chars(pattern)
+  const txt = text_chars(name)
+  const pn = list_length<Text>(pat)
+  const tn = list_length<Text>(txt)
+  var pi = 0
+  var ti = 0
+  var star_pi = -1
+  var star_ti = 0
+  while ti < tn {
+    if pi < pn && (pat[pi] == "?" || pat[pi] == txt[ti]) {
+      pi = pi + 1
+      ti = ti + 1
+    } else if pi < pn && pat[pi] == "*" {
+      star_pi = pi
+      star_ti = ti
+      pi = pi + 1
+    } else if star_pi >= 0 {
+      pi = star_pi + 1
+      star_ti = star_ti + 1
+      ti = star_ti
+    } else {
+      return false
+    }
+  }
+  while pi < pn && pat[pi] == "*" {
+    pi = pi + 1
+  }
+  return pi == pn
+}
+
+function should_skip_dir(name: Text) -> Bool {
+  return name == ".git" || name == "node_modules" || name == "target" || name == "__pycache__" || name == ".rift" || name == ".rift-agent"
+}
+
+type FileScan = record {
+  files: List<Text>
+  truncated: Bool
+}
+
+function collect_files(base: Text, rel_prefix: Text, acc: List<Text>, max_files: I64) -> FileScan
+effects { fs }
+{
+  var out = acc
+  var truncated = false
+  if list_length<Text>(out) >= max_files {
+    return FileScan { files: out, truncated: true }
+  }
+  const dir = if rel_prefix == "" { base } else { base + "/" + rel_prefix }
+  match dir_list(dir) {
+    Err(_) => return FileScan { files: out, truncated: false }
+    Ok(entries) => {
+      for name in entries {
+        if should_skip_dir(name) {
+          continue
+        }
+        if list_length<Text>(out) >= max_files {
+          truncated = true
+          break
+        }
+        const rel = if rel_prefix == "" { name } else { rel_prefix + "/" + name }
+        const full = base + "/" + rel
+        match dir_list(full) {
+          Ok(_) => {
+            const sub = collect_files(base, rel, out, max_files)
+            out = sub.files
+            if sub.truncated {
+              truncated = true
+              break
+            }
+          }
+          Err(_) => out = list_push<Text>(out, rel)
+        }
+      }
+      return FileScan { files: out, truncated: truncated }
+    }
+  }
+}
+
+function count_occurrences(haystack: Text, needle: Text) -> I64
+example count_occurrences("foo bar foo baz foo", "foo") == 3
+example count_occurrences("hello", "xyz") == 0
+{
+  if needle == "" {
+    return 0
+  }
+  const nlen = text_length(needle)
+  var count = 0
+  var pos = 0
+  while true {
+    match text_find_from(haystack, needle, pos) {
+      Some(idx) => {
+        count = count + 1
+        pos = idx + nlen
+      }
+      None => break
+    }
+  }
+  return count
+}
+
+function is_blocked_shell_cmd(cmd: Text) -> Bool
+example is_blocked_shell_cmd("rm -rf /")
+example !is_blocked_shell_cmd("cargo test")
+{
+  const low = text_lower_ascii(cmd)
+  return text_contains(low, "rm -rf /") || text_contains(low, "mkfs") || text_contains(low, ":(){ :|:& };:")
+}
+
+function tool_read_file(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+effects { fs }
+{
+  const raw_path = arg_text(args, "path")
+  if raw_path == "" {
+    return ToolExecResult { output: "missing required parameter `path`", is_error: true }
+  }
+  var full = ""
+  match resolve_workspace_path(cfg.cwd, raw_path) {
+    Ok(p) => full = p
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+  var content = ""
+  match file_read(full) {
+    Ok(c) => content = c
+    Err(e) => return ToolExecResult { output: "failed to read " + raw_path + ": " + e, is_error: true }
+  }
+  const lines = text_split(content, "\n")
+  const total = list_length<Text>(lines)
+  const off = arg_int(args, "offset", 1)
+  const lim = arg_int(args, "limit", 200)
+  const start = if off < 1 { 0 } else { off - 1 }
+  const max_lines = if lim < 1 { 200 } else { lim }
+  var end = start + max_lines
+  if end > total {
+    end = total
+  }
+  var out: List<Text> = []
+  var i = start
+  while i < end {
+    out = list_push<Text>(out, text_of_int(i + 1) + ": " + lines[i])
+    i = i + 1
+  }
+  const header = "File: " + raw_path + " (lines " + text_of_int(start + 1) + "-" + text_of_int(end) + " of " + text_of_int(total) + ")\n"
+  return ToolExecResult {
+    output: truncate_output(header + text_join(out, "\n"), cfg.max_tool_output_bytes),
+    is_error: false,
+  }
+}
+
+function tool_write_file(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+effects { fs }
+{
+  match cfg.mode {
+    agent_types.ApprovalMode.ReadOnly => {
+      return ToolExecResult { output: "write_file denied in read-only mode", is_error: true }
+    }
+    _ => {
+    }
+  }
+  const raw_path = arg_text(args, "path")
+  if raw_path == "" {
+    return ToolExecResult { output: "missing required parameter `path`", is_error: true }
+  }
+  var full = ""
+  match resolve_workspace_path(cfg.cwd, raw_path) {
+    Ok(p) => full = p
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+  var content = ""
+  match arg_opt_text(args, "content") {
+    Some(c) => content = c
+    None => return ToolExecResult { output: "missing or non-string required parameter `content`", is_error: true }
+  }
+  match parent_dir(full) {
+    Some(pdir) => {
+      match dir_create(pdir) {
+        Ok(_) => {
+        }
+        Err(e) => return ToolExecResult { output: "failed to create parent dir: " + e, is_error: true }
+      }
+    }
+    None => {
+    }
+  }
+  match file_write(full, content) {
+    Ok(_) => return ToolExecResult {
+      output: "Wrote " + text_of_int(text_length(content)) + " chars to " + raw_path,
+      is_error: false,
+    }
+    Err(e) => return ToolExecResult { output: "failed to write " + raw_path + ": " + e, is_error: true }
+  }
+}
+
+function tool_edit_file(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+effects { fs }
+{
+  match cfg.mode {
+    agent_types.ApprovalMode.ReadOnly => {
+      return ToolExecResult { output: "edit_file denied in read-only mode", is_error: true }
+    }
+    _ => {
+    }
+  }
+  const raw_path = arg_text(args, "path")
+  const old_text = arg_text(args, "old_text")
+  var new_text = ""
+  match arg_opt_text(args, "new_text") {
+    Some(nt) => new_text = nt
+    None => return ToolExecResult { output: "missing or non-string required parameter `new_text`", is_error: true }
+  }
+  const replace_all = arg_bool(args, "replace_all", false)
+  if raw_path == "" || old_text == "" {
+    return ToolExecResult { output: "edit_file requires non-empty `path` and `old_text`", is_error: true }
+  }
+  var full = ""
+  match resolve_workspace_path(cfg.cwd, raw_path) {
+    Ok(p) => full = p
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+  var content = ""
+  match file_read(full) {
+    Ok(c) => content = c
+    Err(e) => return ToolExecResult { output: "failed to read " + raw_path + ": " + e, is_error: true }
+  }
+  const hits = count_occurrences(content, old_text)
+  if hits == 0 {
+    return ToolExecResult { output: "old_text not found in " + raw_path, is_error: true }
+  }
+  if hits > 1 && !replace_all {
+    return ToolExecResult {
+      output: "old_text matched " + text_of_int(hits) + " times in " + raw_path + "; provide more context or set replace_all=true",
+      is_error: true,
+    }
+  }
+  const updated = text_replace(content, old_text, new_text)
+  match file_write(full, updated) {
+    Ok(_) => return ToolExecResult {
+      output: "Edited " + raw_path + " (" + text_of_int(hits) + " replacement(s))",
+      is_error: false,
+    }
+    Err(e) => return ToolExecResult { output: "failed to save " + raw_path + ": " + e, is_error: true }
+  }
+}
+
+function tool_list_dir(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+effects { fs }
+{
+  const raw_path = arg_text(args, "path")
+  var full = ""
+  match resolve_workspace_path(cfg.cwd, raw_path) {
+    Ok(p) => full = p
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+  match dir_list(full) {
+    Ok(entries) => return ToolExecResult {
+      output: truncate_output(text_join(entries, "\n"), cfg.max_tool_output_bytes),
+      is_error: false,
+    }
+    Err(e) => return ToolExecResult { output: "list_dir failed: " + e, is_error: true }
+  }
+}
+
+function tool_glob(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+effects { fs }
+{
+  const pattern = arg_text(args, "pattern")
+  if pattern == "" {
+    return ToolExecResult { output: "missing required parameter `pattern`", is_error: true }
+  }
+  const sub = arg_text(args, "path")
+  var base = ""
+  match resolve_workspace_path(cfg.cwd, sub) {
+    Ok(p) => base = p
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+  const scan = collect_files(base, "", [], 2000)
+  var matched: List<Text> = []
+  for f in scan.files {
+    const parts = text_split(f, "/")
+    const basename = parts[list_length<Text>(parts) - 1]
+    if glob_matches(pattern, f) || glob_matches(pattern, basename) || text_contains(f, pattern) {
+      matched = list_push<Text>(matched, f)
+    }
+  }
+  const note = if scan.truncated {
+    "\n[scan truncated after 2000 files; pass a narrower `path` to search completely]"
+  } else {
+    ""
+  }
+  if list_length<Text>(matched) == 0 {
+    return ToolExecResult { output: "(no files matched `" + pattern + "`)" + note, is_error: false }
+  }
+  return ToolExecResult {
+    output: truncate_output(text_join(matched, "\n") + note, cfg.max_tool_output_bytes),
+    is_error: false,
+  }
+}
+
+function grep_content(label: Text, content: Text, pattern: Text, cap: I64, acc: List<Text>) -> List<Text> {
+  var hits = acc
+  if text_contains(content, pattern) {
+    const lines = text_split(content, "\n")
+    var ln = 0
+    while ln < list_length<Text>(lines) && list_length<Text>(hits) < cap {
+      if text_contains(lines[ln], pattern) {
+        hits = list_push<Text>(hits, label + ":" + text_of_int(ln + 1) + ": " + text_trim(lines[ln]))
+      }
+      ln = ln + 1
+    }
+  }
+  return hits
+}
+
+function tool_grep(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+effects { fs }
+{
+  const pattern = arg_text(args, "pattern")
+  if pattern == "" {
+    return ToolExecResult { output: "missing required parameter `pattern`", is_error: true }
+  }
+  const sub = arg_text(args, "path")
+  var base = ""
+  match resolve_workspace_path(cfg.cwd, sub) {
+    Ok(p) => base = p
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+  const max_results = arg_int(args, "max_results", 50)
+  const cap = if max_results < 1 { 50 } else { max_results }
+  var hits: List<Text> = []
+  var truncated = false
+  // Handle single-file targets directly when `path` is not a directory.
+  match dir_list(base) {
+    Ok(_) => {
+      const scan = collect_files(base, "", [], 1500)
+      truncated = scan.truncated
+      for rel in scan.files {
+        if list_length<Text>(hits) >= cap {
+          break
+        }
+        match file_read(base + "/" + rel) {
+          Ok(content) => hits = grep_content(rel, content, pattern, cap, hits)
+          Err(_) => {
+          }
+        }
+      }
+    }
+    Err(_) => {
+      match file_read(base) {
+        Ok(content) => {
+          const label = if text_trim(sub) != "" { text_trim(sub) } else { base }
+          hits = grep_content(label, content, pattern, cap, hits)
+        }
+        Err(e) => return ToolExecResult { output: "grep failed to open `" + sub + "`: " + e, is_error: true }
+      }
+    }
+  }
+  const note = if truncated {
+    "\n[scan truncated after 1500 files; pass a narrower `path` to search completely]"
+  } else {
+    ""
+  }
+  if list_length<Text>(hits) == 0 {
+    return ToolExecResult { output: "(no matches for `" + pattern + "`)" + note, is_error: false }
+  }
+  return ToolExecResult {
+    output: truncate_output(text_join(hits, "\n") + note, cfg.max_tool_output_bytes),
+    is_error: false,
+  }
+}
+
+function remaining_timeout_ms(cfg: agent_types.AgentConfig) -> Result<I64, Text>
+effects { clock }
+{
+  const req_ms = if cfg.request_timeout_ms > 0 { cfg.request_timeout_ms } else { 120000 }
+  if cfg.deadline_ms > 0 {
+    const left = cfg.deadline_ms - now_ms()
+    if left <= 0 {
+      return Err("run deadline exceeded before starting tool")
+    }
+    return Ok(if left < req_ms { left } else { req_ms })
+  }
+  return Ok(req_ms)
+}
+
+function remaining_timeout_secs(cfg: agent_types.AgentConfig) -> Result<I64, Text>
+effects { clock }
+{
+  const ms = remaining_timeout_ms(cfg)?
+  const secs = (ms + 999) / 1000
+  return Ok(if secs < 1 { 1 } else { secs })
+}
+
+function run_sh_bounded(cwd: Text, cmd: Text, timeout_secs: I64) -> Result<ProcessOutput, Text>
+effects { process }
+{
+  const t = text_of_int(timeout_secs)
+  const wrapped = "if command -v timeout >/dev/null 2>&1; then timeout " + t + " sh -c \"$1\"; else sh -c \"$1\" & pid=$!; (spid=\"\"; trap '[ -n \"$spid\" ] && kill $spid 2>/dev/null; wait 2>/dev/null; exit 0' TERM; sleep " + t + " & spid=$!; wait $spid; kill -TERM $pid 2>/dev/null; sleep 1 & spid=$!; wait $spid; kill -KILL $pid 2>/dev/null) >/dev/null 2>&1 & wpid=$!; wait $pid; rc=$?; kill -TERM $wpid 2>/dev/null; wait $wpid 2>/dev/null; exit $rc; fi"
+  return process_run_in(cwd, "sh", ["-c", wrapped, "sh", cmd])
+}
+
+function tool_bash(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+effects { process, clock }
+{
+  match cfg.mode {
+    agent_types.ApprovalMode.FullAuto => {
+    }
+    _ => {
+      return ToolExecResult {
+        output: "bash requires full-auto approval mode (workspace mode is restricted to workspace-confined file tools)",
+        is_error: true,
+      }
+    }
+  }
+  const cmd = arg_text(args, "command")
+  if text_trim(cmd) == "" {
+    return ToolExecResult { output: "missing required parameter `command`", is_error: true }
+  }
+  if is_blocked_shell_cmd(cmd) {
+    return ToolExecResult { output: "bash blocked destructive command", is_error: true }
+  }
+  var timeout_secs = 120
+  match remaining_timeout_secs(cfg) {
+    Ok(s) => timeout_secs = s
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+  match run_sh_bounded(cfg.cwd, cmd, timeout_secs) {
+    Ok(out) => {
+      var body = "exit_code: " + text_of_int(out.status)
+      if out.stdout != "" {
+        body = body + "\n--- stdout ---\n" + out.stdout
+      }
+      if out.stderr != "" {
+        body = body + "\n--- stderr ---\n" + out.stderr
+      }
+      return ToolExecResult {
+        output: truncate_output(body, cfg.max_tool_output_bytes),
+        is_error: out.status != 0,
+      }
+    }
+    Err(e) => return ToolExecResult { output: "bash spawn failed: " + e, is_error: true }
+  }
+}
+
+function tool_web_fetch(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+effects { net, clock }
+{
+  const url = arg_text(args, "url")
+  if url == "" {
+    return ToolExecResult { output: "missing required parameter `url`", is_error: true }
+  }
+  var timeout_ms = 120000
+  match remaining_timeout_ms(cfg) {
+    Ok(ms) => timeout_ms = ms
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+  const cfg_cap = if cfg.max_tool_output_bytes < 512 { 512 } else { cfg.max_tool_output_bytes }
+  const req_raw = arg_int(args, "max_bytes", cfg_cap)
+  const req_cap = if req_raw < 1 { cfg_cap } else { req_raw }
+  const cap = if req_cap < cfg_cap { req_cap } else { cfg_cap }
+  match agent_http.http_get_text(url, timeout_ms, cap) {
+    Ok(txt) => return ToolExecResult { output: txt, is_error: false }
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+}
+
+function parse_mcp_id2_outcome(stdout_txt: Text, stderr_txt: Text, max_bytes: I64) -> ToolExecResult
+example !parse_mcp_id2_outcome("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}\n", "", 4096).is_error
+example parse_mcp_id2_outcome("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}\n", "", 4096).is_error
+example parse_mcp_id2_outcome("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"isError\":true,\"content\":[]}}\n", "", 4096).is_error
+example parse_mcp_id2_outcome("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n", "", 4096).is_error
+{
+  for line in text_split(stdout_txt, "\n") {
+    const trimmed = text_trim(line)
+    if trimmed == "" {
+      continue
+    }
+    match json_parse(trimmed) {
+      Ok(Json.Object(obj)) => {
+        if map_get<Text, Json>(obj, "id") == Some(Json.Int(2)) {
+          match map_get<Text, Json>(obj, "error") {
+            Some(Json.Null) => {
+            }
+            Some(err_v) => {
+              return ToolExecResult {
+                output: truncate_output("MCP JSON-RPC error: " + json_text(err_v), max_bytes),
+                is_error: true,
+              }
+            }
+            None => {
+            }
+          }
+          match map_get<Text, Json>(obj, "result") {
+            Some(Json.Object(res_obj)) => {
+              const tool_err = map_get<Text, Json>(res_obj, "isError") == Some(Json.Bool(true))
+              return ToolExecResult {
+                output: truncate_output(json_text(Json.Object(res_obj)), max_bytes),
+                is_error: tool_err,
+              }
+            }
+            Some(res_v) => {
+              return ToolExecResult {
+                output: truncate_output(json_text(res_v), max_bytes),
+                is_error: false,
+              }
+            }
+            None => {
+              return ToolExecResult {
+                output: truncate_output("MCP response id=2 missing result: " + trimmed, max_bytes),
+                is_error: true,
+              }
+            }
+          }
+        }
+      }
+      _ => {
+      }
+    }
+  }
+  const detail = if text_trim(stderr_txt) != "" { stderr_txt } else { stdout_txt }
+  return ToolExecResult {
+    output: truncate_output("mcp_call received no JSON-RPC response for id 2: " + detail, max_bytes),
+    is_error: true,
+  }
+}
+
+/// Calls any stdio MCP server using the interactive JSON-RPC 2.0 MCP handshake
+/// (`initialize` -> wait for response -> `notifications/initialized` -> requested `method`).
+/// Restricted to `FullAuto` mode.
+function tool_mcp_call(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+effects { process, clock }
+{
+  match cfg.mode {
+    agent_types.ApprovalMode.FullAuto => {
+    }
+    _ => return ToolExecResult { output: "mcp_call requires full-auto approval mode", is_error: true }
+  }
+  const server_cmd = arg_text(args, "server_cmd")
+  const method = arg_text(args, "method")
+  if text_trim(server_cmd) == "" || text_trim(method) == "" {
+    return ToolExecResult { output: "mcp_call requires `server_cmd` and `method`", is_error: true }
+  }
+  var timeout_secs = 120
+  match remaining_timeout_secs(cfg) {
+    Ok(s) => timeout_secs = s
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+  const params = match map_get<Text, Json>(args, "params") {
+    Some(v) => v
+    None => Json.Object(map_empty<Text, Json>())
+  }
+  var client_info = map_empty<Text, Json>()
+  client_info = map_set<Text, Json>(client_info, "name", Json.Text("rift-agent"))
+  client_info = map_set<Text, Json>(client_info, "version", Json.Text("0.3.0"))
+  var init_params = map_empty<Text, Json>()
+  init_params = map_set<Text, Json>(init_params, "protocolVersion", Json.Text("2024-11-05"))
+  init_params = map_set<Text, Json>(init_params, "capabilities", Json.Object(map_empty<Text, Json>()))
+  init_params = map_set<Text, Json>(init_params, "clientInfo", Json.Object(client_info))
+
+  var init_req = map_empty<Text, Json>()
+  init_req = map_set<Text, Json>(init_req, "jsonrpc", Json.Text("2.0"))
+  init_req = map_set<Text, Json>(init_req, "id", Json.Int(1))
+  init_req = map_set<Text, Json>(init_req, "method", Json.Text("initialize"))
+  init_req = map_set<Text, Json>(init_req, "params", Json.Object(init_params))
+
+  var notif_req = map_empty<Text, Json>()
+  notif_req = map_set<Text, Json>(notif_req, "jsonrpc", Json.Text("2.0"))
+  notif_req = map_set<Text, Json>(notif_req, "method", Json.Text("notifications/initialized"))
+
+  var call_req = map_empty<Text, Json>()
+  call_req = map_set<Text, Json>(call_req, "jsonrpc", Json.Text("2.0"))
+  call_req = map_set<Text, Json>(call_req, "id", Json.Int(2))
+  call_req = map_set<Text, Json>(call_req, "method", Json.Text(method))
+  call_req = map_set<Text, Json>(call_req, "params", params)
+
+  const b64_init = base64_encode(bytes_of_text(json_text(Json.Object(init_req))))
+  const b64_notif = base64_encode(bytes_of_text(json_text(Json.Object(notif_req))))
+  const b64_call = base64_encode(bytes_of_text(json_text(Json.Object(call_req))))
+  const match_id_fn = "match_id() { if command -v python3 >/dev/null 2>&1; then printf '%s' \"$2\" | python3 -I -c 'import json,sys; d=json.loads(sys.stdin.read()); sys.exit(0 if isinstance(d, dict) and d.get(\"id\") == int(sys.argv[1]) else 1)' \"$1\" 2>/dev/null; else printf '%s' \"$2\" | tr -d ' \\t\\r' | grep -Eq '\"id\":'\"$1\"'([,}])'; fi; }; "
+  const sh_cmd = match_id_fn + "d=$(mktemp -d) || exit 1; trap 'rm -rf \"$d\"' EXIT; mkfifo \"$d/in\" \"$d/out\" || exit 1; ( " + server_cmd + " ) < \"$d/in\" > \"$d/out\" & spid=$!; exec 3>\"$d/in\" 4<\"$d/out\"; printf '%s' '" + b64_init + "' | base64 -d >&3; printf '\\n' >&3; while IFS= read -r line <&4; do printf '%s\\n' \"$line\"; if match_id 1 \"$line\"; then break; fi; done; printf '%s' '" + b64_notif + "' | base64 -d >&3; printf '\\n' >&3; printf '%s' '" + b64_call + "' | base64 -d >&3; printf '\\n' >&3; while IFS= read -r line <&4; do printf '%s\\n' \"$line\"; if match_id 2 \"$line\"; then break; fi; done; exec 3>&- 4<&-; wait $spid 2>/dev/null"
+  match run_sh_bounded(cfg.cwd, sh_cmd, timeout_secs) {
+    Ok(out) => return parse_mcp_id2_outcome(out.stdout, out.stderr, cfg.max_tool_output_bytes)
+    Err(e) => return ToolExecResult { output: "mcp_call failed: " + e, is_error: true }
+  }
+}
+
+/// Dispatches any non-subagent built-in tool by name.
+function execute_tool(cfg: agent_types.AgentConfig, call: agent_types.ToolCall) -> ToolExecResult
+effects { fs, process, net, clock }
+{
+  var args = map_empty<Text, Json>()
+  if text_trim(call.arguments_json) != "" {
+    match json_parse(call.arguments_json) {
+      Ok(Json.Object(obj)) => args = obj
+      Ok(_) => return ToolExecResult { output: "tool arguments must be a JSON object", is_error: true }
+      Err(e) => return ToolExecResult { output: "invalid tool arguments JSON: " + e, is_error: true }
+    }
+  }
+  if call.name == "read_file" {
+    return tool_read_file(cfg, args)
+  }
+  if call.name == "write_file" {
+    return tool_write_file(cfg, args)
+  }
+  if call.name == "edit_file" {
+    return tool_edit_file(cfg, args)
+  }
+  if call.name == "list_dir" {
+    return tool_list_dir(cfg, args)
+  }
+  if call.name == "glob" {
+    return tool_glob(cfg, args)
+  }
+  if call.name == "grep" {
+    return tool_grep(cfg, args)
+  }
+  if call.name == "bash" {
+    return tool_bash(cfg, args)
+  }
+  if call.name == "web_fetch" {
+    return tool_web_fetch(cfg, args)
+  }
+  if call.name == "mcp_call" {
+    return tool_mcp_call(cfg, args)
+  }
+  return ToolExecResult { output: "unknown tool: " + call.name, is_error: true }
+}

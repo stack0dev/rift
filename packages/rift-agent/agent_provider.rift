@@ -1,0 +1,676 @@
+module agent_provider
+
+import agent_http
+import agent_types
+
+/// Infers provider from model name when `--provider` is not explicitly set.
+function infer_provider(model: Text) -> agent_types.ProviderKind
+example infer_provider("claude-sonnet-4-6") == agent_types.ProviderKind.Anthropic
+example infer_provider("gpt-5") == agent_types.ProviderKind.OpenAI
+example infer_provider("ollama:qwen2.5-coder") == agent_types.ProviderKind.Ollama
+{
+  const low = text_lower_ascii(text_trim(model))
+  if text_starts_with(low, "claude") {
+    return agent_types.ProviderKind.Anthropic
+  }
+  if text_starts_with(low, "ollama:") {
+    return agent_types.ProviderKind.Ollama
+  }
+  return agent_types.ProviderKind.OpenAI
+}
+
+/// Strips optional `ollama:` prefix before sending the model name over the wire.
+function wire_model_name(model: Text) -> Text
+example wire_model_name("ollama:qwen2.5-coder") == "qwen2.5-coder"
+example wire_model_name("claude-opus-4-6") == "claude-opus-4-6"
+{
+  if text_starts_with(model, "ollama:") {
+    return text_slice(model, 7, text_length(model))
+  }
+  return model
+}
+
+type ResolvedEndpoint = record {
+  base_url: Text
+  api_key: Text
+}
+
+/// Normalizes Ollama host strings (accepting scheme-less `127.0.0.1:11434` per Ollama conventions).
+function normalize_ollama_host(raw: Text) -> Text
+example normalize_ollama_host("127.0.0.1:11434") == "http://127.0.0.1:11434"
+example normalize_ollama_host("https://ollama.example.com/") == "https://ollama.example.com"
+{
+  const t = text_trim(raw)
+  const stripped = if text_ends_with(t, "/") { text_slice(t, 0, text_length(t) - 1) } else { t }
+  if text_starts_with(stripped, "http://") || text_starts_with(stripped, "https://") {
+    return stripped
+  }
+  return "http://" + stripped
+}
+
+function strip_trailing_slash(s: Text) -> Text {
+  const t = text_trim(s)
+  return if text_ends_with(t, "/") { text_slice(t, 0, text_length(t) - 1) } else { t }
+}
+
+function is_loopback_host(host: Text) -> Bool {
+  const h = text_lower_ascii(host)
+  return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+}
+
+/// Resolves endpoint URL and matching credential together so OpenRouter keys are never sent to OpenAI.
+function resolve_endpoint(provider: agent_types.ProviderKind, explicit_base: Text, explicit_key: Text) -> ResolvedEndpoint
+effects { env }
+{
+  const eb = strip_trailing_slash(explicit_base)
+  const ek = text_trim(explicit_key)
+  match provider {
+    agent_types.ProviderKind.Anthropic => {
+      var base = eb
+      if base == "" {
+        match env_get("ANTHROPIC_BASE_URL") {
+          Some(v) => base = strip_trailing_slash(v)
+          None => {
+          }
+        }
+      }
+      if base == "" {
+        base = "https://api.anthropic.com"
+      }
+      var key = ek
+      if key == "" {
+        match env_get("ANTHROPIC_API_KEY") {
+          Some(v) => key = text_trim(v)
+          None => {
+          }
+        }
+      }
+      return ResolvedEndpoint { base_url: base, api_key: key }
+    }
+    agent_types.ProviderKind.Ollama => {
+      var base = eb
+      if base == "" {
+        match env_get("OLLAMA_HOST") {
+          Some(v) => if text_trim(v) != "" { base = normalize_ollama_host(v) }
+          None => {
+          }
+        }
+      } else {
+        base = normalize_ollama_host(base)
+      }
+      if base == "" {
+        base = "http://127.0.0.1:11434"
+      }
+      return ResolvedEndpoint { base_url: base, api_key: ek }
+    }
+    agent_types.ProviderKind.OpenAI => {
+      var base = eb
+      if base == "" {
+        match env_get("OPENAI_BASE_URL") {
+          Some(v) => base = strip_trailing_slash(v)
+          None => {
+          }
+        }
+      }
+      var key = ek
+      if key == "" {
+        match env_get("OPENAI_API_KEY") {
+          Some(v) => key = text_trim(v)
+          None => {
+          }
+        }
+      }
+      if key == "" {
+        match env_get("OPENROUTER_API_KEY") {
+          Some(or_key) => {
+            const trimmed = text_trim(or_key)
+            if trimmed != "" && (base == "" || text_contains(text_lower_ascii(base), "openrouter.ai")) {
+              if base == "" {
+                base = "https://openrouter.ai/api/v1"
+              }
+              key = trimmed
+            }
+          }
+          None => {
+          }
+        }
+      }
+      if base == "" {
+        base = "https://api.openai.com/v1"
+      }
+      return ResolvedEndpoint { base_url: base, api_key: key }
+    }
+  }
+}
+
+function json_get_text(obj: Map<Text, Json>, key: Text) -> Text {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Text(s)) => return s
+    _ => return ""
+  }
+}
+
+function json_get_int(obj: Map<Text, Json>, key: Text) -> I64 {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Int(n)) => return n
+    _ => return 0
+  }
+}
+
+// --- OpenAI Chat Completions wire codec ---
+
+function openai_tools_json(tools: List<agent_types.ToolDef>) -> Json {
+  var arr: List<Json> = []
+  for t in tools {
+    var fn_obj = map_empty<Text, Json>()
+    fn_obj = map_set<Text, Json>(fn_obj, "name", Json.Text(t.name))
+    fn_obj = map_set<Text, Json>(fn_obj, "description", Json.Text(t.description))
+    fn_obj = map_set<Text, Json>(fn_obj, "parameters", t.parameters)
+    var wrap = map_empty<Text, Json>()
+    wrap = map_set<Text, Json>(wrap, "type", Json.Text("function"))
+    wrap = map_set<Text, Json>(wrap, "function", Json.Object(fn_obj))
+    arr = list_push<Json>(arr, Json.Object(wrap))
+  }
+  return Json.Array(arr)
+}
+
+function openai_messages_json(messages: List<agent_types.Message>) -> Json {
+  var arr: List<Json> = []
+  for m in messages {
+    match m {
+      agent_types.Message.System(s) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("system"))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(s))
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+      agent_types.Message.User(s) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("user"))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(s))
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+      agent_types.Message.Assistant(txt, calls) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("assistant"))
+        if txt != "" || list_length<agent_types.ToolCall>(calls) == 0 {
+          obj = map_set<Text, Json>(obj, "content", Json.Text(txt))
+        }
+        if list_length<agent_types.ToolCall>(calls) > 0 {
+          var tc_arr: List<Json> = []
+          for tc in calls {
+            var fn_obj = map_empty<Text, Json>()
+            fn_obj = map_set<Text, Json>(fn_obj, "name", Json.Text(tc.name))
+            fn_obj = map_set<Text, Json>(fn_obj, "arguments", Json.Text(tc.arguments_json))
+            var wrap = map_empty<Text, Json>()
+            wrap = map_set<Text, Json>(wrap, "id", Json.Text(tc.id))
+            wrap = map_set<Text, Json>(wrap, "type", Json.Text("function"))
+            wrap = map_set<Text, Json>(wrap, "function", Json.Object(fn_obj))
+            tc_arr = list_push<Json>(tc_arr, Json.Object(wrap))
+          }
+          obj = map_set<Text, Json>(obj, "tool_calls", Json.Array(tc_arr))
+        }
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+      agent_types.Message.ToolResult(call_id, _name, output, _is_err) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("tool"))
+        obj = map_set<Text, Json>(obj, "tool_call_id", Json.Text(call_id))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(output))
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+    }
+  }
+  return Json.Array(arr)
+}
+
+function build_openai_payload(model: Text, messages: List<agent_types.Message>, tools: List<agent_types.ToolDef>) -> Json {
+  var body = map_empty<Text, Json>()
+  body = map_set<Text, Json>(body, "model", Json.Text(wire_model_name(model)))
+  body = map_set<Text, Json>(body, "messages", openai_messages_json(messages))
+  if list_length<agent_types.ToolDef>(tools) > 0 {
+    body = map_set<Text, Json>(body, "tools", openai_tools_json(tools))
+  }
+  return Json.Object(body)
+}
+
+function parse_openai_response(raw: Json) -> Result<agent_types.TurnResponse, Text>
+example match json_parse("{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"Done.\"}}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":4}}") {
+  Ok(j) => match parse_openai_response(j) {
+    Ok(r) => r.text == "Done." && r.usage.input_tokens == 12 && r.usage.output_tokens == 4
+    Err(_) => false
+  }
+  Err(_) => false
+}
+{
+  match raw {
+    Json.Object(root) => {
+      var usage = agent_types.zero_usage()
+      match map_get<Text, Json>(root, "usage") {
+        Some(Json.Object(u)) => {
+          var cached = 0
+          match map_get<Text, Json>(u, "prompt_tokens_details") {
+            Some(Json.Object(d)) => cached = json_get_int(d, "cached_tokens")
+            _ => {
+            }
+          }
+          usage = agent_types.Usage {
+            input_tokens: json_get_int(u, "prompt_tokens"),
+            output_tokens: json_get_int(u, "completion_tokens"),
+            cache_read_tokens: cached,
+            cache_write_tokens: 0,
+          }
+        }
+        _ => {
+        }
+      }
+      match map_get<Text, Json>(root, "choices") {
+        Some(Json.Array(choices)) => {
+          if list_length<Json>(choices) == 0 {
+            return Err("OpenAI response contained empty choices array")
+          }
+          match choices[0] {
+            Json.Object(ch) => {
+              const finish = json_get_text(ch, "finish_reason")
+              match map_get<Text, Json>(ch, "message") {
+                Some(Json.Object(msg)) => {
+                  const text = json_get_text(msg, "content")
+                  var calls: List<agent_types.ToolCall> = []
+                  match map_get<Text, Json>(msg, "tool_calls") {
+                    Some(Json.Array(tcs)) => {
+                      var idx = 0
+                      for item in tcs {
+                        match item {
+                          Json.Object(tobj) => {
+                            const cid = json_get_text(tobj, "id")
+                            const eff_id = if cid != "" { cid } else { "call_" + text_of_int(idx) }
+                            match map_get<Text, Json>(tobj, "function") {
+                              Some(Json.Object(fobj)) => {
+                                const fname = json_get_text(fobj, "name")
+                                const fargs = match map_get<Text, Json>(fobj, "arguments") {
+                                  Some(Json.Text(s)) => s
+                                  Some(other) => json_text(other)
+                                  None => "{}"
+                                }
+                                calls = list_push<agent_types.ToolCall>(calls, agent_types.ToolCall {
+                                  id: eff_id,
+                                  name: fname,
+                                  arguments_json: fargs,
+                                })
+                              }
+                              _ => {
+                              }
+                            }
+                          }
+                          _ => {
+                          }
+                        }
+                        idx = idx + 1
+                      }
+                    }
+                    _ => {
+                    }
+                  }
+                  return Ok(agent_types.TurnResponse {
+                    text: text,
+                    tool_calls: calls,
+                    usage: usage,
+                    stop_reason: if finish != "" { finish } else { "stop" },
+                  })
+                }
+                _ => return Err("OpenAI choice missing message object")
+              }
+            }
+            _ => return Err("OpenAI choice is not an object")
+          }
+        }
+        _ => return Err("OpenAI response missing choices array")
+      }
+    }
+    _ => return Err("OpenAI response is not a JSON object")
+  }
+}
+
+// --- Anthropic Messages API wire codec ---
+
+function anthropic_tools_json(tools: List<agent_types.ToolDef>) -> Json {
+  var arr: List<Json> = []
+  for t in tools {
+    var obj = map_empty<Text, Json>()
+    obj = map_set<Text, Json>(obj, "name", Json.Text(t.name))
+    obj = map_set<Text, Json>(obj, "description", Json.Text(t.description))
+    obj = map_set<Text, Json>(obj, "input_schema", t.parameters)
+    arr = list_push<Json>(arr, Json.Object(obj))
+  }
+  return Json.Array(arr)
+}
+
+function build_anthropic_payload(model: Text, messages: List<agent_types.Message>, tools: List<agent_types.ToolDef>) -> Json {
+  var system_parts: List<Text> = []
+  var wire_msgs: List<Json> = []
+  var pending_tool_results: List<Json> = []
+
+  for m in messages {
+    match m {
+      agent_types.Message.ToolResult(call_id, _name, output, is_err) => {
+        var block = map_empty<Text, Json>()
+        block = map_set<Text, Json>(block, "type", Json.Text("tool_result"))
+        block = map_set<Text, Json>(block, "tool_use_id", Json.Text(call_id))
+        block = map_set<Text, Json>(block, "content", Json.Text(output))
+        if is_err {
+          block = map_set<Text, Json>(block, "is_error", Json.Bool(true))
+        }
+        pending_tool_results = list_push<Json>(pending_tool_results, Json.Object(block))
+      }
+      _ => {
+        if list_length<Json>(pending_tool_results) > 0 {
+          var tr_msg = map_empty<Text, Json>()
+          tr_msg = map_set<Text, Json>(tr_msg, "role", Json.Text("user"))
+          tr_msg = map_set<Text, Json>(tr_msg, "content", Json.Array(pending_tool_results))
+          wire_msgs = list_push<Json>(wire_msgs, Json.Object(tr_msg))
+          pending_tool_results = []
+        }
+        match m {
+          agent_types.Message.System(s) => system_parts = list_push<Text>(system_parts, s)
+          agent_types.Message.User(s) => {
+            var u = map_empty<Text, Json>()
+            u = map_set<Text, Json>(u, "role", Json.Text("user"))
+            u = map_set<Text, Json>(u, "content", Json.Text(s))
+            wire_msgs = list_push<Json>(wire_msgs, Json.Object(u))
+          }
+          agent_types.Message.Assistant(txt, calls) => {
+            var blocks: List<Json> = []
+            if txt != "" {
+              var tb = map_empty<Text, Json>()
+              tb = map_set<Text, Json>(tb, "type", Json.Text("text"))
+              tb = map_set<Text, Json>(tb, "text", Json.Text(txt))
+              blocks = list_push<Json>(blocks, Json.Object(tb))
+            }
+            for tc in calls {
+              const parsed_in = match json_parse(tc.arguments_json) {
+                Ok(v) => v
+                Err(_) => Json.Object(map_empty<Text, Json>())
+              }
+              var ub = map_empty<Text, Json>()
+              ub = map_set<Text, Json>(ub, "type", Json.Text("tool_use"))
+              ub = map_set<Text, Json>(ub, "id", Json.Text(tc.id))
+              ub = map_set<Text, Json>(ub, "name", Json.Text(tc.name))
+              ub = map_set<Text, Json>(ub, "input", parsed_in)
+              blocks = list_push<Json>(blocks, Json.Object(ub))
+            }
+            var am = map_empty<Text, Json>()
+            am = map_set<Text, Json>(am, "role", Json.Text("assistant"))
+            am = map_set<Text, Json>(am, "content", Json.Array(blocks))
+            wire_msgs = list_push<Json>(wire_msgs, Json.Object(am))
+          }
+          agent_types.Message.ToolResult(_, _, _, _) => {
+          }
+        }
+      }
+    }
+  }
+  if list_length<Json>(pending_tool_results) > 0 {
+    var tr_msg = map_empty<Text, Json>()
+    tr_msg = map_set<Text, Json>(tr_msg, "role", Json.Text("user"))
+    tr_msg = map_set<Text, Json>(tr_msg, "content", Json.Array(pending_tool_results))
+    wire_msgs = list_push<Json>(wire_msgs, Json.Object(tr_msg))
+  }
+
+  var body = map_empty<Text, Json>()
+  body = map_set<Text, Json>(body, "model", Json.Text(wire_model_name(model)))
+  body = map_set<Text, Json>(body, "max_tokens", Json.Int(8192))
+  if list_length<Text>(system_parts) > 0 {
+    body = map_set<Text, Json>(body, "system", Json.Text(text_join(system_parts, "\n\n")))
+  }
+  body = map_set<Text, Json>(body, "messages", Json.Array(wire_msgs))
+  if list_length<agent_types.ToolDef>(tools) > 0 {
+    body = map_set<Text, Json>(body, "tools", anthropic_tools_json(tools))
+  }
+  return Json.Object(body)
+}
+
+function parse_anthropic_response(raw: Json) -> Result<agent_types.TurnResponse, Text>
+example match json_parse("{\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\"text\",\"text\":\"Reading file\"},{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_file\",\"input\":{\"path\":\"README.md\"}}],\"usage\":{\"input_tokens\":50,\"output_tokens\":20}}") {
+  Ok(j) => match parse_anthropic_response(j) {
+    Ok(r) => r.text == "Reading file" && list_length<agent_types.ToolCall>(r.tool_calls) == 1 && r.tool_calls[0].name == "read_file"
+    Err(_) => false
+  }
+  Err(_) => false
+}
+{
+  match raw {
+    Json.Object(root) => {
+      var usage = agent_types.zero_usage()
+      match map_get<Text, Json>(root, "usage") {
+        Some(Json.Object(u)) => {
+          usage = agent_types.Usage {
+            input_tokens: json_get_int(u, "input_tokens"),
+            output_tokens: json_get_int(u, "output_tokens"),
+            cache_read_tokens: json_get_int(u, "cache_read_input_tokens"),
+            cache_write_tokens: json_get_int(u, "cache_creation_input_tokens"),
+          }
+        }
+        _ => {
+        }
+      }
+      const stop = json_get_text(root, "stop_reason")
+      var texts: List<Text> = []
+      var calls: List<agent_types.ToolCall> = []
+      match map_get<Text, Json>(root, "content") {
+        Some(Json.Array(blocks)) => {
+          for b in blocks {
+            match b {
+              Json.Object(bo) => {
+                const btype = json_get_text(bo, "type")
+                if btype == "text" {
+                  texts = list_push<Text>(texts, json_get_text(bo, "text"))
+                } else if btype == "tool_use" {
+                  const id = json_get_text(bo, "id")
+                  const name = json_get_text(bo, "name")
+                  const args = match map_get<Text, Json>(bo, "input") {
+                    Some(v) => json_text(v)
+                    None => "{}"
+                  }
+                  calls = list_push<agent_types.ToolCall>(calls, agent_types.ToolCall {
+                    id: id,
+                    name: name,
+                    arguments_json: args,
+                  })
+                }
+              }
+              _ => {
+              }
+            }
+          }
+        }
+        _ => return Err("Anthropic response missing content blocks")
+      }
+      return Ok(agent_types.TurnResponse {
+        text: text_join(texts, "\n"),
+        tool_calls: calls,
+        usage: usage,
+        stop_reason: if stop != "" { stop } else { "end_turn" },
+      })
+    }
+    _ => return Err("Anthropic response is not a JSON object")
+  }
+}
+
+// --- Ollama `/api/chat` wire codec ---
+
+function ollama_messages_json(messages: List<agent_types.Message>) -> Json {
+  var arr: List<Json> = []
+  for m in messages {
+    match m {
+      agent_types.Message.System(s) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("system"))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(s))
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+      agent_types.Message.User(s) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("user"))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(s))
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+      agent_types.Message.Assistant(txt, calls) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("assistant"))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(txt))
+        if list_length<agent_types.ToolCall>(calls) > 0 {
+          var tc_arr: List<Json> = []
+          for tc in calls {
+            const parsed_args = match json_parse(tc.arguments_json) {
+              Ok(Json.Object(m2)) => Json.Object(m2)
+              _ => Json.Object(map_empty<Text, Json>())
+            }
+            var fn_obj = map_empty<Text, Json>()
+            fn_obj = map_set<Text, Json>(fn_obj, "name", Json.Text(tc.name))
+            fn_obj = map_set<Text, Json>(fn_obj, "arguments", parsed_args)
+            var wrap = map_empty<Text, Json>()
+            wrap = map_set<Text, Json>(wrap, "function", Json.Object(fn_obj))
+            tc_arr = list_push<Json>(tc_arr, Json.Object(wrap))
+          }
+          obj = map_set<Text, Json>(obj, "tool_calls", Json.Array(tc_arr))
+        }
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+      agent_types.Message.ToolResult(_call_id, name, output, _is_err) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("tool"))
+        obj = map_set<Text, Json>(obj, "tool_name", Json.Text(name))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(output))
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+    }
+  }
+  return Json.Array(arr)
+}
+
+function build_ollama_payload(model: Text, messages: List<agent_types.Message>, tools: List<agent_types.ToolDef>) -> Json {
+  var body = map_empty<Text, Json>()
+  body = map_set<Text, Json>(body, "model", Json.Text(wire_model_name(model)))
+  body = map_set<Text, Json>(body, "stream", Json.Bool(false))
+  body = map_set<Text, Json>(body, "messages", ollama_messages_json(messages))
+  if list_length<agent_types.ToolDef>(tools) > 0 {
+    body = map_set<Text, Json>(body, "tools", openai_tools_json(tools))
+  }
+  return Json.Object(body)
+}
+
+function parse_ollama_response(raw: Json) -> Result<agent_types.TurnResponse, Text> {
+  match raw {
+    Json.Object(root) => {
+      const usage = agent_types.Usage {
+        input_tokens: json_get_int(root, "prompt_eval_count"),
+        output_tokens: json_get_int(root, "eval_count"),
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+      }
+      match map_get<Text, Json>(root, "message") {
+        Some(Json.Object(msg)) => {
+          const text = json_get_text(msg, "content")
+          var calls: List<agent_types.ToolCall> = []
+          match map_get<Text, Json>(msg, "tool_calls") {
+            Some(Json.Array(tcs)) => {
+              var idx = 0
+              for item in tcs {
+                match item {
+                  Json.Object(tobj) => {
+                    match map_get<Text, Json>(tobj, "function") {
+                      Some(Json.Object(fobj)) => {
+                        const fname = json_get_text(fobj, "name")
+                        const fargs = match map_get<Text, Json>(fobj, "arguments") {
+                          Some(Json.Text(s)) => s
+                          Some(v) => json_text(v)
+                          None => "{}"
+                        }
+                        calls = list_push<agent_types.ToolCall>(calls, agent_types.ToolCall {
+                          id: "ollama_call_" + text_of_int(idx),
+                          name: fname,
+                          arguments_json: fargs,
+                        })
+                      }
+                      _ => {
+                      }
+                    }
+                  }
+                  _ => {
+                  }
+                }
+                idx = idx + 1
+              }
+            }
+            _ => {
+            }
+          }
+          return Ok(agent_types.TurnResponse {
+            text: text,
+            tool_calls: calls,
+            usage: usage,
+            stop_reason: "stop",
+          })
+        }
+        _ => return Err("Ollama response missing message object")
+      }
+    }
+    _ => return Err("Ollama response is not a JSON object")
+  }
+}
+
+/// Dispatches one model completion request to OpenAI, Anthropic, or Ollama with bounded retry.
+function complete_turn(
+  cfg: agent_types.AgentConfig,
+  messages: List<agent_types.Message>,
+  tools: List<agent_types.ToolDef>
+) -> Result<agent_types.TurnResponse, Text>
+effects { net, clock, env }
+{
+  const ep = resolve_endpoint(cfg.provider, cfg.api_base, cfg.api_key)
+  const base = ep.base_url
+  const key = ep.api_key
+  var headers = map_empty<Text, Text>()
+  var endpoint = ""
+  var payload = Json.Null
+
+  match cfg.provider {
+    agent_types.ProviderKind.Anthropic => {
+      endpoint = base + "/v1/messages"
+      headers = map_set<Text, Text>(headers, "anthropic-version", "2023-06-01")
+      if key != "" {
+        headers = map_set<Text, Text>(headers, "x-api-key", key)
+      }
+      payload = build_anthropic_payload(cfg.model, messages, tools)
+    }
+    agent_types.ProviderKind.Ollama => {
+      endpoint = if text_ends_with(base, "/api") { base + "/chat" } else { base + "/api/chat" }
+      payload = build_ollama_payload(cfg.model, messages, tools)
+    }
+    agent_types.ProviderKind.OpenAI => {
+      endpoint = if text_ends_with(base, "/chat/completions") { base } else { base + "/chat/completions" }
+      if key != "" {
+        headers = map_set<Text, Text>(headers, "Authorization", "Bearer " + key)
+      }
+      payload = build_openai_payload(cfg.model, messages, tools)
+    }
+  }
+
+  // Require HTTPS before sending credentials to any non-loopback endpoint.
+  const parsed_ep = agent_http.parse_url(endpoint)?
+  if key != "" && !parsed_ep.https && !is_loopback_host(parsed_ep.host) {
+    return Err("refusing to send provider API key over plaintext http:// to non-loopback host: " + parsed_ep.host)
+  }
+
+  const resp = agent_http.http_post_json_retry(endpoint, headers, payload, cfg.request_timeout_ms, cfg.max_retries)?
+  if resp.status < 200 || resp.status >= 300 {
+    return Err("provider " + agent_types.provider_name(cfg.provider) + " HTTP " + text_of_int(resp.status) + ": " + text_of_bytes_lossy(resp.body))
+  }
+  const body_txt = text_of_bytes_lossy(resp.body)
+  const parsed = json_parse(body_txt)?
+  match cfg.provider {
+    agent_types.ProviderKind.Anthropic => return parse_anthropic_response(parsed)
+    agent_types.ProviderKind.Ollama => return parse_ollama_response(parsed)
+    agent_types.ProviderKind.OpenAI => return parse_openai_response(parsed)
+  }
+}
