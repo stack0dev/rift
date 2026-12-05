@@ -1,6 +1,6 @@
 import React from "react";
 
-/** A bordered block of shell commands and their output. */
+/** Shell commands and their output, on a dark screen. */
 export function Terminal({
   children,
   className = "my-6",
@@ -10,7 +10,7 @@ export function Terminal({
 }) {
   return (
     <pre
-      className={`border-rule text-code-fg overflow-x-auto rounded-[10px] border px-4 py-4 font-mono text-[12.5px] leading-[1.6] sm:px-5 sm:py-[18px] sm:text-[13px] ${className}`}
+      className={`screen text-screen-fg overflow-x-auto rounded-[14px] px-4 py-4 font-mono text-[12.5px] leading-[1.65] sm:px-5 sm:py-[18px] sm:text-[13px] ${className}`}
     >
       {children}
     </pre>
@@ -21,17 +21,17 @@ export function Terminal({
 export function Cmd({ children }: { children: React.ReactNode }) {
   return (
     <span className="block">
-      <span className="text-faint select-none">$ </span>
+      <span className="text-signal select-none">$ </span>
       {children}
     </span>
   );
 }
 
 const tones = {
-  dim: "text-faint",
-  ok: "text-ok",
-  warn: "text-warn",
-  err: "text-err",
+  dim: "text-screen-dim",
+  ok: "text-screen-ok",
+  warn: "text-screen-warn",
+  err: "text-screen-err",
 } as const;
 
 export function Tone({ tone, children }: { tone: keyof typeof tones; children: React.ReactNode }) {

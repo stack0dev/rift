@@ -4,12 +4,18 @@
 @source "../components/**/*.{tsx,ts}";
 
 @theme {
-  --color-bg: #fbfaf8;
+  /* Chassis: warm paper, raised panels, hairlines. */
+  --color-bg: #f4f2ed;
+  --color-panel: #fbfaf8;
+  --color-panel-2: #f7f5f1;
+  --color-well: #efede7;
   --color-fg: #171716;
+  --color-fg-2: #3a3936;
   --color-muted: #6c6b67;
   --color-faint: #9b9a95;
-  --color-rule: #e7e5e0;
-  --color-code: #f3f2ee;
+  --color-rule: #e2dfd8;
+  --color-rule-strong: #d3cfc6;
+  --color-code: #fbfaf8;
   --color-code-fg: #252523;
   --color-kw: #8a3b12;
   --color-ty: #1f5f8b;
@@ -19,18 +25,44 @@
   --color-warn: #9a6a00;
   --color-err: #b4322a;
 
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  /* One signal color. */
+  --color-signal: #e5532b;
+
+  /* Dark display screens: terminals, readouts, the inspector. The same in both themes. */
+  --color-screen: #161614;
+  --color-screen-2: #1d1d1b;
+  --color-screen-edge: #0b0b0a;
+  --color-screen-rule: #2b2b28;
+  --color-screen-fg: #e6e4de;
+  --color-screen-dim: #8d8b85;
+  --color-screen-faint: #5c5b56;
+  --color-screen-ok: #79c487;
+  --color-screen-warn: #e0b54e;
+  --color-screen-err: #ec7d72;
+  --color-screen-hot: #ffb38f;
+  --color-syn-key: #8cc0e6;
+  --color-syn-str: #a9cf8f;
+  --color-syn-num: #c9a4e6;
+  --color-syn-kw: #e3a07a;
+  --color-syn-punct: #6f6e69;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
     --color-bg: #121211;
+    --color-panel: #181817;
+    --color-panel-2: #1b1b1a;
+    --color-well: #20201e;
     --color-fg: #ecebe8;
+    --color-fg-2: #cfcdc8;
     --color-muted: #9a9993;
     --color-faint: #6d6c67;
     --color-rule: #262624;
-    --color-code: #1a1a19;
+    --color-rule-strong: #34342f;
+    --color-code: #181817;
     --color-code-fg: #dcdbd6;
     --color-kw: #e3a07a;
     --color-ty: #8cc0e6;
@@ -39,6 +71,10 @@
     --color-ok: #79c487;
     --color-warn: #e0b54e;
     --color-err: #ec7d72;
+    --color-signal: #f06a43;
+    --color-screen: #0d0d0c;
+    --color-screen-2: #141413;
+    --color-screen-edge: #262624;
     color-scheme: dark;
   }
 }
@@ -63,11 +99,394 @@
   pre {
     tab-size: 2;
   }
+  :focus-visible {
+    outline: 2px solid var(--color-signal);
+    outline-offset: 2px;
+  }
 }
 
 @layer components {
   /* Inline code inside prose. */
   .prose-code :not(pre) > code {
-    @apply bg-code rounded px-[0.35em] py-[0.1em] font-mono text-[0.88em] whitespace-nowrap;
+    @apply bg-well rounded px-[0.35em] py-[0.1em] font-mono text-[0.88em] whitespace-nowrap;
+  }
+
+  /* A dark display screen set into the page. */
+  .screen {
+    background: var(--color-screen);
+    color: var(--color-screen-fg);
+    box-shadow:
+      0 0 0 1px var(--color-screen-edge),
+      0 1px 0 rgb(255 255 255 / 0.04) inset,
+      0 18px 40px -24px rgb(23 23 22 / 0.55);
+    scrollbar-color: #3a3a36 transparent;
+  }
+  .screen * {
+    scrollbar-color: #3a3a36 transparent;
+  }
+
+  /* A raised light panel. */
+  .panel {
+    background: var(--color-panel);
+    border: 1px solid var(--color-rule);
+    box-shadow: 0 1px 2px rgb(23 23 22 / 0.04);
+  }
+
+  /* Big numeric readouts on a screen. */
+  .readout-value {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    letter-spacing: -0.04em;
+    line-height: 1.15;
+    white-space: nowrap;
+    transition: color 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .readout-value small {
+    font-size: 0.5em;
+    color: var(--color-screen-dim);
+    letter-spacing: 0;
+    margin-left: 4px;
+  }
+  .flash .readout-value {
+    color: var(--color-screen-hot);
+    transition: none;
+  }
+
+  /* ---------- Rift UI demo: the pipeline row ---------- */
+
+  .rui-stage {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--color-screen-dim);
+    padding: 4px 10px;
+    border: 1px solid var(--color-screen-rule);
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .rui-pipeline.run .rui-stage {
+    animation: rui-stage-pulse 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    animation-delay: var(--d, 0ms);
+  }
+  @keyframes rui-stage-pulse {
+    0% {
+      color: var(--color-screen-dim);
+      border-color: var(--color-screen-rule);
+      background: transparent;
+    }
+    25% {
+      color: #1a1a18;
+      border-color: var(--color-screen-hot);
+      background: var(--color-screen-hot);
+    }
+    100% {
+      color: var(--color-screen-fg);
+      border-color: #3d3d39;
+      background: transparent;
+    }
+  }
+
+  /* ---------- Rift UI demo: the inspector ---------- */
+
+  .rui-code {
+    counter-reset: ln;
+    scrollbar-color: #3a3a36 transparent;
+    scrollbar-width: thin;
+  }
+  .rui-code .line {
+    display: block;
+    padding-right: 18px;
+    white-space: pre;
+    min-height: 1.65em;
+  }
+  .rui-code .line::before {
+    counter-increment: ln;
+    content: counter(ln);
+    display: inline-block;
+    width: 3.2em;
+    padding-right: 1.2em;
+    margin-right: 0.2em;
+    text-align: right;
+    color: var(--color-screen-faint);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .rui-code .line:hover {
+    background: rgb(255 255 255 / 0.025);
+  }
+  .rui-code .t-key { color: var(--color-syn-key); }
+  .rui-code .t-str { color: var(--color-syn-str); }
+  .rui-code .t-num { color: var(--color-syn-num); }
+  .rui-code .t-kw { color: var(--color-syn-kw); }
+  .rui-code .t-op { color: var(--color-screen-hot); font-weight: 600; }
+  .rui-code .t-punct { color: var(--color-syn-punct); }
+  .rui-code .t-tag { color: var(--color-syn-kw); }
+  .rui-code .t-attr { color: var(--color-syn-key); }
+  .rui-code .t-text { color: var(--color-screen-fg); }
+  .rui-code .t-id { color: var(--color-screen-dim); }
+  .rui-code .t-flag { color: var(--color-syn-num); }
+  .rui-code .t-comment { color: var(--color-screen-dim); font-style: italic; }
+
+  .rui-chip {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--color-screen-rule);
+    background: var(--color-screen-2);
+    color: var(--color-screen-dim);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: color 0.4s ease, border-color 0.4s ease;
+  }
+  .rui-chip.hot { color: var(--color-screen-hot); border-color: #5a3a2c; transition: none; }
+  .rui-chip.ok { color: var(--color-screen-ok); border-color: #2f4b33; }
+  .rui-chip.bad { color: var(--color-screen-err); border-color: #5a2f2b; }
+
+  /* ---------- Rift UI demo: the live tree that demo.wasm renders ---------- */
+  /* Styled through the attributes Rift emits: data-role, data-tone, data-key, data-action. */
+
+  .rui-mount {
+    font-size: 14px;
+  }
+  .rui-mount > [data-role="card"] {
+    /* The panel already frames the card. Keep Rift's flex layout and drop the second frame. */
+    border: 0 !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    gap: 16px !important;
+  }
+  .rui-mount h2 {
+    margin: 0;
+    font-size: 21px;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    line-height: 1.2;
+  }
+  .rui-mount [data-role="badge"] {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--color-rule);
+    background: var(--color-well);
+    color: var(--color-fg-2);
+    white-space: nowrap;
+  }
+  .rui-mount [data-role="badge"]::before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--color-signal);
+    margin-right: 7px;
+    vertical-align: 1px;
+  }
+
+  .rui-mount [data-key="composer"] {
+    gap: 0 !important;
+    padding: 4px;
+    border: 1px solid var(--color-rule-strong);
+    border-radius: 11px;
+    background: var(--color-bg);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .rui-mount [data-key="composer"]:focus-within {
+    border-color: var(--color-fg);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-signal) 14%, transparent);
+  }
+  .rui-mount input[type="text"] {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0 10px;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-size: 14.5px;
+    color: var(--color-fg);
+    outline: none;
+  }
+  .rui-mount input[type="text"]::placeholder {
+    color: var(--color-faint);
+  }
+
+  .rui-mount button {
+    appearance: none;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 8px;
+    border: 1px solid var(--color-rule-strong);
+    background: var(--color-panel);
+    color: var(--color-fg);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease, transform 0.08s ease;
+  }
+  .rui-mount button:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+  .rui-mount button:disabled {
+    cursor: not-allowed;
+  }
+  .rui-mount [data-action="task:add"] {
+    height: 36px;
+    padding: 0 16px;
+    background: var(--color-fg);
+    border-color: var(--color-fg);
+    color: var(--color-bg);
+  }
+  .rui-mount [data-action="task:add"]:disabled {
+    background: var(--color-well);
+    border-color: var(--color-well);
+    color: var(--color-faint);
+  }
+
+  /* Filters: a segmented control. Tone "primary" marks the selected filter. */
+  .rui-mount [data-key="filters"] {
+    gap: 2px !important;
+    align-self: flex-start;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--color-well);
+    border: 1px solid var(--color-rule);
+  }
+  .rui-mount [data-key="filters"] button {
+    height: 28px;
+    padding: 0 14px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--color-muted);
+    font-weight: 500;
+  }
+  .rui-mount [data-key="filters"] button:hover {
+    color: var(--color-fg);
+  }
+  .rui-mount [data-key="filters"] button[data-tone="primary"] {
+    background: var(--color-panel);
+    color: var(--color-fg);
+    font-weight: 600;
+    border-color: var(--color-rule);
+    box-shadow: 0 1px 2px rgb(23 23 22 / 0.08);
+  }
+
+  .rui-mount hr[data-role="divider"] {
+    border: 0;
+    border-top: 1px solid var(--color-rule);
+    margin: 0;
+    width: 100%;
+  }
+
+  .rui-mount [data-key="list"] {
+    gap: 0 !important;
+  }
+  .rui-mount [data-key^="row-"] {
+    padding: 10px 6px 10px 10px;
+    margin: 0 -10px;
+    border-radius: 10px;
+    transition: background 0.15s ease;
+    animation: rui-row-in 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .rui-mount [data-key^="row-"] + [data-key^="row-"] {
+    box-shadow: 0 -1px 0 var(--color-rule);
+  }
+  .rui-mount [data-key^="row-"]:hover,
+  .rui-mount [data-key^="row-"]:hover + [data-key^="row-"] {
+    box-shadow: none;
+  }
+  .rui-mount [data-key^="row-"]:hover {
+    background: var(--color-panel-2);
+  }
+  .rui-mount [data-key^="left-"] {
+    min-width: 0;
+    gap: 12px !important;
+  }
+  @keyframes rui-row-in {
+    from { opacity: 0; transform: translateY(-3px); }
+    to { opacity: 1; transform: none; }
+  }
+
+  .rui-mount input[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    flex: none;
+    margin: 0;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    border: 1.5px solid var(--color-muted);
+    background: var(--color-bg) center / 12px 12px no-repeat;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+  .rui-mount input[type="checkbox"]:hover {
+    border-color: var(--color-fg);
+  }
+  .rui-mount input[type="checkbox"]:checked {
+    background-color: var(--color-fg);
+    border-color: var(--color-fg);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.6 9.5 3.6' fill='none' stroke='%23fbfaf8' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .rui-mount input[type="checkbox"]:checked {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2 5 8.6 9.5 3.6' fill='none' stroke='%23121211' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    }
+  }
+
+  .rui-mount [data-key^="lbl-"] {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--color-fg);
+    transition: color 0.2s ease;
+  }
+  .rui-mount [data-key^="lbl-"][data-tone="muted"] {
+    color: var(--color-faint);
+    text-decoration: line-through;
+    text-decoration-color: var(--color-rule-strong);
+  }
+  .rui-mount [data-key="empty-msg"] {
+    display: block;
+    padding: 28px 0;
+    text-align: center;
+    color: var(--color-faint);
+    font-size: 13px;
+  }
+
+  .rui-mount button[data-tone="danger"] {
+    flex: none;
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+    font-weight: 500;
+    border-color: transparent;
+    background: transparent;
+    color: var(--color-faint);
+  }
+  .rui-mount [data-key^="row-"]:hover button[data-tone="danger"] {
+    color: var(--color-muted);
+  }
+  .rui-mount button[data-tone="danger"]:hover,
+  .rui-mount button[data-tone="danger"]:focus-visible {
+    color: var(--color-err) !important;
+    background: color-mix(in srgb, var(--color-err) 9%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rui-pipeline.run .rui-stage,
+  .rui-mount [data-key^="row-"] {
+    animation: none !important;
   }
 }
