@@ -193,7 +193,7 @@ export default function Home() {
 
             <dl className="panel mt-4 grid grid-cols-2 overflow-hidden rounded-[14px] sm:grid-cols-4">
               {[
-                ["Version", "0.2.0"],
+                ["Version", "0.3.0"],
                 ["Runs on", "macOS, Linux, Windows"],
                 ["Rust dependencies", "1 (libc)"],
                 ["Compiles to", "native, Wasm, C11"],
@@ -487,7 +487,7 @@ export default function Home() {
         </main>
 
         <footer className="border-rule text-faint flex flex-wrap justify-between gap-4 border-t pt-8 pb-14 text-[13.5px]">
-          <span>Rift 0.2.0</span>
+          <span>Rift 0.3.0</span>
           <nav className="flex flex-wrap gap-[18px] sm:gap-6">
             <a className="hover:text-fg no-underline" href={`${REPO}/blob/main/docs/guide.md`}>Guide</a>
             <a className="hover:text-fg no-underline" href={`${REPO}/blob/main/docs/scorecard.md`}>Scorecard</a>
