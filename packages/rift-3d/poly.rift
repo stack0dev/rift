@@ -490,7 +490,6 @@ function is_ear(verts: List<Pt2>, active: List<I64>, pos: I64, allow_zero: Bool,
   const c = verts[i_next]
   const area2 = cross2(a, b, c)
   const area_eps = scale_sq * 0.000000000001
-  const dist_eps = scale_sq * 0.000000000001
   if allow_zero {
     if area2 < -area_eps {
       return false
@@ -505,8 +504,9 @@ function is_ear(verts: List<Pt2>, active: List<I64>, pos: I64, allow_zero: Bool,
     const idx = active[k]
     if idx != i_prev && idx != i_curr && idx != i_next {
       const p = verts[idx]
-      // Skip duplicate bridge vertices coinciding with triangle corners.
-      if dist2_sq(p, a) > dist_eps && dist2_sq(p, b) > dist_eps && dist2_sq(p, c) > dist_eps {
+      // Skip only exact duplicate bridge vertices coinciding with triangle corners.
+      const is_bridge_dup = (p.x == a.x && p.y == a.y) || (p.x == b.x && p.y == b.y) || (p.x == c.x && p.y == c.y)
+      if !is_bridge_dup {
         if point_in_tri_eps(p, a, b, c, area_eps) {
           return false
         }

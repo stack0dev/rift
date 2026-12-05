@@ -513,12 +513,47 @@ function to_glb(s: Scene) -> Bytes {
   return glb
 }
 
-function sanitize_obj_token(name: Text) -> Text {
-  const t = text_replace(text_replace(text_trim(name), " ", "_"), "\t", "_")
-  if t == "" {
-    return "part"
+function hex_digit_lower(n: I64) -> Text {
+  const digits = "0123456789abcdef"
+  return text_slice(digits, n & 15, (n & 15) + 1)
+}
+
+function encode_hex_code(cp: I64) -> Text {
+  if cp < 16 {
+    return "0" + hex_digit_lower(cp)
   }
-  return t
+  var out = ""
+  var v = cp
+  while v > 0 {
+    out = hex_digit_lower(v & 15) + out
+    v = v >> 4
+  }
+  return out
+}
+
+/// Reversible Wavefront OBJ/MTL/filename token encoder.
+/// Preserves ASCII `[A-Za-z0-9._-]`, escapes `~` as `~~`, and encodes any other code point as `~<hex>~`,
+/// guaranteeing distinct tokens for distinct inputs (e.g. `house west` vs `house_west`).
+function sanitize_obj_token(name: Text) -> Text
+example sanitize_obj_token("house west") != sanitize_obj_token("house_west")
+example sanitize_obj_token("house~west") != sanitize_obj_token("house~20~west")
+{
+  if name == "" {
+    return "~empty"
+  }
+  var out = ""
+  for c in text_codes(name) {
+    const is_alpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    const is_digit = c >= 48 && c <= 57
+    if is_alpha || is_digit || c == 45 || c == 46 || c == 95 {
+      out = out + text_of_codes([c])
+    } else if c == 126 {
+      out = out + "~~"
+    } else {
+      out = out + "~" + encode_hex_code(c) + "~"
+    }
+  }
+  return out
 }
 
 /// Exports `s` as a complete Wavefront OBJ + MTL + companion PNG texture bundle (`base_name` without extension).
@@ -532,6 +567,7 @@ function to_obj_bundle(s: Scene, base_name: Text) -> ObjBundle {
     obj_lines = list_push<Text>(obj_lines, "mtllib " + mtl_file)
   }
 
+  var needs_default_mat = false
   var v_offset = 1
   var vt_offset = 1
   for part in s.parts {
@@ -541,8 +577,14 @@ function to_obj_bundle(s: Scene, base_name: Text) -> ObjBundle {
     const nv = list_length<vec3.Vec3>(part.positions)
     const has_uv = list_length<Uv>(part.uvs) == nv && nv > 0
     obj_lines = list_push<Text>(obj_lines, "o " + sanitize_obj_token(part.name))
-    if part.material_index >= 0 && part.material_index < list_length<SceneMaterial>(s.materials) {
-      obj_lines = list_push<Text>(obj_lines, "usemtl " + sanitize_obj_token(s.materials[part.material_index].name))
+    if has_mats {
+      if part.material_index >= 0 && part.material_index < list_length<SceneMaterial>(s.materials) {
+        obj_lines = list_push<Text>(obj_lines, "usemtl " + sanitize_obj_token(s.materials[part.material_index].name))
+      } else {
+        // Explicitly bind a neutral untextured material so unassigned parts never inherit a prior material.
+        obj_lines = list_push<Text>(obj_lines, "usemtl ~default")
+        needs_default_mat = true
+      }
     }
     for p in part.positions {
       obj_lines = list_push<Text>(
@@ -605,6 +647,11 @@ function to_obj_bundle(s: Scene, base_name: Text) -> ObjBundle {
   }
   if has_mats {
     mtl_lines = list_push<Text>(mtl_lines, "# Exported by rift-3d scene")
+    if needs_default_mat {
+      mtl_lines = list_push<Text>(mtl_lines, "newmtl ~default")
+      mtl_lines = list_push<Text>(mtl_lines, "Kd 0.8000 0.8000 0.8000")
+      mtl_lines = list_push<Text>(mtl_lines, "d 1.0")
+    }
     for sm in s.materials {
       mtl_lines = list_push<Text>(mtl_lines, "newmtl " + sanitize_obj_token(sm.name))
       mtl_lines = list_push<Text>(
@@ -613,7 +660,7 @@ function to_obj_bundle(s: Scene, base_name: Text) -> ObjBundle {
       )
       mtl_lines = list_push<Text>(mtl_lines, "d 1.0")
       if sm.texture_index >= 0 && sm.texture_index < list_length<ObjTexture>(textures) {
-        mtl_lines = list_push<Text>(mtl_lines, "map_Kd " + textures[sm.texture_index].filename)
+        mtl_lines = list_push<Text>(mtl_lines, "map_Kd -clamp on " + textures[sm.texture_index].filename)
       }
     }
   }

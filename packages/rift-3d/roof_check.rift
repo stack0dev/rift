@@ -191,7 +191,7 @@ function is_flashing_kind(kind: Text) -> Bool {
   return k == "step_flashing" || k == "wall_flashing" || k == "flashing"
 }
 
-/// Returns `true` only when aligned flashing edge(s) cover at least 90% of the shared seam `p0 -> p1`.
+/// Returns `true` only when the merged union of aligned flashing edge(s) covers at least 90% of `p0 -> p1`.
 function has_declared_flashing(edges: List<roof.RoofEdge>, p0: poly.Pt2, p1: poly.Pt2) -> Bool {
   const dx = p1.x - p0.x
   const dy = p1.y - p0.y
@@ -199,8 +199,7 @@ function has_declared_flashing(edges: List<roof.RoofEdge>, p0: poly.Pt2, p1: pol
   if len2 < 0.0001 {
     return false
   }
-  const len = f64_sqrt(len2)
-  // Collect aligned flashing intervals [lo, hi] in [0, 1] along p0 -> p1.
+  // Collect clamped aligned flashing intervals [lo, hi] in [0, 1] along p0 -> p1.
   var lo_list: List<F64> = []
   var hi_list: List<F64> = []
   for e in edges {
@@ -209,8 +208,12 @@ function has_declared_flashing(edges: List<roof.RoofEdge>, p0: poly.Pt2, p1: pol
       if ov.found && ov.perp_dist <= 0.25 {
         const t0 = ((ov.p0.x - p0.x) * dx + (ov.p0.y - p0.y) * dy) / len2
         const t1 = ((ov.p1.x - p0.x) * dx + (ov.p1.y - p0.y) * dy) / len2
-        lo_list = list_push<F64>(lo_list, f64_min(t0, t1))
-        hi_list = list_push<F64>(hi_list, f64_max(t0, t1))
+        const lo = f64_max(0.0, f64_min(t0, t1))
+        const hi = f64_min(1.0, f64_max(t0, t1))
+        if hi > lo + 0.000001 {
+          lo_list = list_push<F64>(lo_list, lo)
+          hi_list = list_push<F64>(hi_list, hi)
+        }
       }
     }
   }
@@ -218,27 +221,45 @@ function has_declared_flashing(edges: List<roof.RoofEdge>, p0: poly.Pt2, p1: pol
   if m == 0 {
     return false
   }
-  // Check coverage across 16 uniform sample points along the seam (handles multiple contiguous flashing segments).
-  const samples = 16
-  var covered = 0
-  var s = 0
-  while s < samples {
-    const t = (f64_of_int(s) + 0.5) / f64_of_int(samples)
-    var hit = false
-    var k = 0
-    while k < m {
-      if lo_list[k] <= t + 0.02 && hi_list[k] >= t - 0.02 {
-        hit = true
-        break
+  // Sort intervals by start `lo` (selection sort on the small per-seam list), then sweep union length.
+  var i = 0
+  while i < m {
+    var best = i
+    var j = i + 1
+    while j < m {
+      if lo_list[j] < lo_list[best] {
+        best = j
       }
-      k = k + 1
+      j = j + 1
     }
-    if hit {
-      covered = covered + 1
+    if best != i {
+      const tmp_lo = lo_list[i]
+      const tmp_hi = hi_list[i]
+      lo_list = list_set<F64>(lo_list, i, lo_list[best])
+      hi_list = list_set<F64>(hi_list, i, hi_list[best])
+      lo_list = list_set<F64>(lo_list, best, tmp_lo)
+      hi_list = list_set<F64>(hi_list, best, tmp_hi)
     }
-    s = s + 1
+    i = i + 1
   }
-  return f64_of_int(covered) * len >= 0.90 * f64_of_int(samples) * len
+  var covered = 0.0
+  var cur_lo = lo_list[0]
+  var cur_hi = hi_list[0]
+  var k = 1
+  while k < m {
+    const nlo = lo_list[k]
+    const nhi = hi_list[k]
+    if nlo <= cur_hi + 0.0001 {
+      cur_hi = f64_max(cur_hi, nhi)
+    } else {
+      covered = covered + (cur_hi - cur_lo)
+      cur_lo = nlo
+      cur_hi = nhi
+    }
+    k = k + 1
+  }
+  covered = covered + (cur_hi - cur_lo)
+  return covered >= 0.90
 }
 
 /// Clips a 2D polygon against the left half-plane of directed edge `e0 -> e1`.
@@ -311,7 +332,7 @@ function tri_tri_overlap(
     return none_ov
   }
   const area = f64_abs(poly.signed_area(clipped))
-  if area <= 0.005 {
+  if area <= 0.000000001 {
     return none_ov
   }
   var sx = 0.0
@@ -611,39 +632,45 @@ function validate_roof(model: roof.RoofModel) -> RoofReport {
         ria = ria + 1
       }
 
-      // Exact positive-area triangle-triangle overlap check (respects punched holes and catches crossing rectangles).
-      var overlap_reported = false
+      // Exact positive-area triangle-triangle overlap check summed across the facet pair (respects punched holes).
+      var total_overlap_area = 0.0
+      var weighted_cx = 0.0
+      var weighted_cy = 0.0
       var ta = 0
-      while ta + 2 < list_length<I64>(tri_a.indices) && !overlap_reported {
+      while ta + 2 < list_length<I64>(tri_a.indices) {
         const a0 = tri_a.vertices[tri_a.indices[ta]]
         const a1 = tri_a.vertices[tri_a.indices[ta + 1]]
         const a2 = tri_a.vertices[tri_a.indices[ta + 2]]
         var tb = 0
-        while tb + 2 < list_length<I64>(tri_b.indices) && !overlap_reported {
+        while tb + 2 < list_length<I64>(tri_b.indices) {
           const b0 = tri_b.vertices[tri_b.indices[tb]]
           const b1 = tri_b.vertices[tri_b.indices[tb + 1]]
           const b2 = tri_b.vertices[tri_b.indices[tb + 2]]
           const tov = tri_tri_overlap(a0, a1, a2, b0, b1, b2)
           if tov.found {
-            const c = tov.center
-            const zc = f64_max(poly.eval_plane(fa.plane, c.x, c.y), poly.eval_plane(fb.plane, c.x, c.y))
-            defects = list_push<RoofDefect>(defects, make_defect(
-              "facet_overlap",
-              "error",
-              "facets `" + fa.id + "` and `" + fb.id + "` overlap in plan without a hole cutout",
-              fa.id,
-              fb.id,
-              tov.area,
-              c,
-              c,
-              zc,
-              zc
-            ))
-            overlap_reported = true
+            total_overlap_area = total_overlap_area + tov.area
+            weighted_cx = weighted_cx + tov.center.x * tov.area
+            weighted_cy = weighted_cy + tov.center.y * tov.area
           }
           tb = tb + 3
         }
         ta = ta + 3
+      }
+      if total_overlap_area > 0.005 {
+        const c = poly.pt2(weighted_cx / total_overlap_area, weighted_cy / total_overlap_area)
+        const zc = f64_max(poly.eval_plane(fa.plane, c.x, c.y), poly.eval_plane(fb.plane, c.x, c.y))
+        defects = list_push<RoofDefect>(defects, make_defect(
+          "facet_overlap",
+          "error",
+          "facets `" + fa.id + "` and `" + fb.id + "` overlap in plan without a hole cutout",
+          fa.id,
+          fb.id,
+          total_overlap_area,
+          c,
+          c,
+          zc,
+          zc
+        ))
       }
 
       j = j + 1

@@ -528,7 +528,10 @@ fn rift_3d_exact_polygon_roof_builder_exports_glb_obj_png_and_textured_ortho() {
     assert!(tobj.contains("vt "), "{tobj}");
     assert!(tobj.contains("usemtl roof_orthophoto"), "{tobj}");
     let tmtl = std::fs::read_to_string(out_dir.join("textured_house.mtl")).unwrap();
-    assert!(tmtl.contains("map_Kd textured_house_tex_0.png"), "{tmtl}");
+    assert!(
+        tmtl.contains("map_Kd -clamp on textured_house_tex_0.png"),
+        "{tmtl}"
+    );
     assert!(out_dir.join("textured_house_tex_0.png").exists());
 
     // 3. Broken roof JSON triggers seam_gap, plan_gap, facet_overlap, dangling_edge, fails --strict,

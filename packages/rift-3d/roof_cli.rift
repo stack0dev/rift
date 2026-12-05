@@ -112,18 +112,32 @@ example match parse_cli(["--demo", "--validate", "--strict", "--highlight-errors
   return Ok(opts)
 }
 
-function obj_dir_and_stem(path: Text) -> List<Text> {
-  const norm = text_replace(path, "\\", "/")
+function obj_dir_and_stem(path: Text, is_windows: Bool) -> List<Text>
+example obj_dir_and_stem("/house.obj", false) == ["/", "house"]
+example obj_dir_and_stem("exports\\house.obj", false) == ["", "exports\\house"]
+example obj_dir_and_stem("C:\\tmp\\house.obj", true) == ["C:/tmp", "house"]
+example obj_dir_and_stem("house.obj", false) == ["", "house"]
+{
+  // Match platform path separators: Unix treats only `/` as a separator (preserving literal `\`).
+  const norm = if is_windows { text_replace(path, "\\", "/") } else { path }
   const parts = text_split(norm, "/")
   const n = list_length<Text>(parts)
   const filename = parts[n - 1]
-  var dir_parts: List<Text> = []
-  var i = 0
-  while i < n - 1 {
-    dir_parts = list_push<Text>(dir_parts, parts[i])
-    i = i + 1
+  var dir = ""
+  if n == 2 && parts[0] == "" {
+    dir = "/"
+  } else if n > 1 {
+    var dir_parts: List<Text> = []
+    var i = 0
+    while i < n - 1 {
+      dir_parts = list_push<Text>(dir_parts, parts[i])
+      i = i + 1
+    }
+    dir = text_join(dir_parts, "/")
+    if is_windows && text_ends_with(dir, ":") {
+      dir = dir + "/"
+    }
   }
-  const dir = text_join(dir_parts, "/")
   const stem = if text_ends_with(text_lower_ascii(filename), ".obj") && text_length(filename) > 4 {
     text_slice(filename, 0, text_length(filename) - 4)
   } else {
@@ -132,9 +146,16 @@ function obj_dir_and_stem(path: Text) -> List<Text> {
   return [dir, stem]
 }
 
-function join_dir(dir: Text, name: Text) -> Text {
+function join_dir(dir: Text, name: Text) -> Text
+example join_dir("/", "house.mtl") == "/house.mtl"
+example join_dir("", "house.mtl") == "house.mtl"
+example join_dir("out", "house.mtl") == "out/house.mtl"
+{
   if dir == "" {
     return name
+  }
+  if text_ends_with(dir, "/") {
+    return dir + name
   }
   return dir + "/" + name
 }
@@ -177,7 +198,11 @@ effects { fs, io, env }
     file_write_bytes(opts.out_glb, scene.to_glb(s))?
   }
   if opts.out_obj != "" {
-    const ds = obj_dir_and_stem(opts.out_obj)
+    const is_windows = match env_get("OS") {
+      Some(v) => text_contains(text_lower_ascii(v), "windows")
+      None => false
+    }
+    const ds = obj_dir_and_stem(opts.out_obj, is_windows)
     const dir = ds[0]
     const stem = ds[1]
     const bundle = scene.to_obj_bundle(s, stem)

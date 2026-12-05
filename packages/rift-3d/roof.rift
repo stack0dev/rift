@@ -414,7 +414,8 @@ type CollinearOverlap = record {
   t1: F64
 }
 
-/// Computes the parameter interval `[t0, t1]` in `[0, 1]` along `a -> b` that overlaps collinearly with segment `s0 -> s1`.
+/// Computes the exact parameter interval `[t0, t1]` in `[0, 1]` along `a -> b` where segment
+/// `s0 -> s1` overlaps nearly parallel AND stays within 2 cm perpendicular distance across the whole span.
 function collinear_overlap_t(a: poly.Pt2, b: poly.Pt2, s0: poly.Pt2, s1: poly.Pt2) -> CollinearOverlap {
   const none_ov = CollinearOverlap { found: false, t0: 0.0, t1: 0.0 }
   const ax = b.x - a.x
@@ -430,11 +431,7 @@ function collinear_overlap_t(a: poly.Pt2, b: poly.Pt2, s0: poly.Pt2, s1: poly.Pt
   if cross * cross > 0.0025 * alen2 * slen2 {
     return none_ov
   }
-  // Perpendicular distance from s0 to infinite line a -> b must be <= 2 cm.
-  const perp = f64_abs((s0.x - a.x) * ay - (s0.y - a.y) * ax) / f64_sqrt(alen2)
-  if perp > 0.02 {
-    return none_ov
-  }
+  const alen = f64_sqrt(alen2)
   const ts0 = ((s0.x - a.x) * ax + (s0.y - a.y) * ay) / alen2
   const ts1 = ((s1.x - a.x) * ax + (s1.y - a.y) * ay) / alen2
   const lo = f64_max(0.0, f64_min(ts0, ts1))
@@ -442,7 +439,33 @@ function collinear_overlap_t(a: poly.Pt2, b: poly.Pt2, s0: poly.Pt2, s1: poly.Pt
   if hi - lo <= 0.0001 {
     return none_ov
   }
-  return CollinearOverlap { found: true, t0: lo, t1: hi }
+  // Signed perpendicular distances from s0 and s1 to the infinite line a -> b.
+  const d0 = ((s0.x - a.x) * ay - (s0.y - a.y) * ax) / alen
+  const d1 = ((s1.x - a.x) * ay - (s1.y - a.y) * ax) / alen
+  const dts = ts1 - ts0
+  if f64_abs(dts) <= 0.000000001 {
+    return none_ov
+  }
+  const p_lo = d0 + (d1 - d0) * ((lo - ts0) / dts)
+  const p_hi = d0 + (d1 - d0) * ((hi - ts0) / dts)
+  const tol = 0.02
+  if f64_abs(p_lo) <= tol && f64_abs(p_hi) <= tol {
+    return CollinearOverlap { found: true, t0: lo, t1: hi }
+  }
+  const dp = p_hi - p_lo
+  if f64_abs(dp) <= 0.000000001 {
+    return none_ov
+  }
+  const u_neg = (-tol - p_lo) / dp
+  const u_pos = (tol - p_lo) / dp
+  const u0 = f64_max(0.0, f64_min(u_neg, u_pos))
+  const u1 = f64_min(1.0, f64_max(u_neg, u_pos))
+  const c_lo = lo + (hi - lo) * u0
+  const c_hi = lo + (hi - lo) * u1
+  if c_hi - c_lo <= 0.0001 {
+    return none_ov
+  }
+  return CollinearOverlap { found: true, t0: c_lo, t1: c_hi }
 }
 
 function facet_all_rings(f: RoofFacet) -> List<List<poly.Pt2>> {
@@ -463,7 +486,7 @@ function insert_sorted_unique_f64(xs: List<F64>, v: F64) -> List<F64> {
   var i = 0
   while i < n {
     const cur = xs[i]
-    if f64_abs(cur - v) <= 0.0001 {
+    if f64_abs(cur - v) <= 0.000001 {
       return xs
     }
     if !inserted && v < cur {
@@ -485,9 +508,9 @@ type SharedSpan = record {
   plane: poly.Plane
 }
 
-/// Emits exact exterior walls (down to `ground_z`) for uncovered intervals of edge `a -> b`,
-/// and a single step wall (down to the adjoining roof plane) ONLY from the higher facet on shared
-/// outer or hole intervals — splitting at partial overlaps and plane-crossing points.
+/// Emits exact exterior walls (down to `ground_z`, outer edges only) for uncovered intervals of
+/// edge `a -> b`, and a single step wall (down to the adjoining roof plane) ONLY from the higher
+/// facet on shared outer or hole intervals — splitting at partial overlaps and plane crossings.
 function append_edge_walls(
   tris_in: List<scene.Tri>,
   facets: List<RoofFacet>,
@@ -496,7 +519,8 @@ function append_edge_walls(
   b: poly.Pt2,
   cx: F64,
   cy: F64,
-  ground_z: F64
+  ground_z: F64,
+  is_hole: Bool
 ) -> List<scene.Tri> {
   const own = facets[facet_idx]
   const za_full = poly.eval_plane(own.plane, a.x, a.y)
@@ -561,7 +585,7 @@ function append_edge_walls(
       var best_lower_z = -1000000000.0
       var best_lower_plane = own.plane
       for sp in spans {
-        if sp.t0 <= sm + 0.0001 && sp.t1 >= sm - 0.0001 {
+        if sp.t0 <= s0 + 0.000001 && sp.t1 >= s1 - 0.000001 {
           has_neighbor = true
           const zn0 = poly.eval_plane(sp.plane, p0x, p0y)
           const zn1 = poly.eval_plane(sp.plane, p1x, p1y)
@@ -577,15 +601,17 @@ function append_edge_walls(
       }
 
       if !has_neighbor {
-        // Exterior boundary: extrude down to ground_z.
-        const h0 = z_top0 - ground_z
-        const h1 = z_top1 - ground_z
-        if h0 > 0.01 || h1 > 0.01 {
-          const bot_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, 0.0)
-          const bot_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, 0.0)
-          const top_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, f64_max(0.0, h1))
-          const top_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, f64_max(0.0, h0))
-          tris = scene.append_quad(tris, bot_a, bot_b, top_b, top_a, wn)
+        if !is_hole {
+          // Exterior boundary: extrude down to ground_z (unfilled hole cutouts stay open).
+          const h0 = z_top0 - ground_z
+          const h1 = z_top1 - ground_z
+          if h0 > 0.01 || h1 > 0.01 {
+            const bot_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, 0.0)
+            const bot_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, 0.0)
+            const top_b = poly.to_gltf_vec3(p1x - cx, p1y - cy, f64_max(0.0, h1))
+            const top_a = poly.to_gltf_vec3(p0x - cx, p0y - cy, f64_max(0.0, h0))
+            tris = scene.append_quad(tris, bot_a, bot_b, top_b, top_a, wn)
+          }
         }
       } else if !any_flush && has_lower {
         // Shared step edge: higher facet emits one step wall down to the lower roof plane.
@@ -761,8 +787,19 @@ function build_house_scene(model: RoofModel) -> scene.Scene {
     const nr = list_length<poly.Pt2>(ring)
     var ei = 0
     while ei < nr {
-      wall_tris = append_edge_walls(wall_tris, model.facets, fi, ring[ei], ring[(ei + 1) % nr], cx, cy, ground_z)
+      wall_tris = append_edge_walls(wall_tris, model.facets, fi, ring[ei], ring[(ei + 1) % nr], cx, cy, ground_z, false)
       ei = ei + 1
+    }
+    for hole in f.holes {
+      const hr = poly.ensure_cw(hole)
+      const nh = list_length<poly.Pt2>(hr)
+      if nh >= 3 {
+        var hi = 0
+        while hi < nh {
+          wall_tris = append_edge_walls(wall_tris, model.facets, fi, hr[hi], hr[(hi + 1) % nh], cx, cy, ground_z, true)
+          hi = hi + 1
+        }
+      }
     }
     fi = fi + 1
   }
