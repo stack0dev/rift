@@ -185,7 +185,17 @@ effects { fs, io, env }
     report_opt = Some(rep)
   }
 
-  var s = roof.try_build_house_scene(model)?
+  var tri_err: Option<Text> = None
+  var s = scene.make_scene([], [], [])
+  match roof.try_build_house_scene(model) {
+    Ok(built) => s = built
+    Err(msg) => {
+      tri_err = Some(msg)
+      eprint("warning: " + msg)
+      // Best-effort scene so non-strict exports and --highlight-errors diagnostics still complete.
+      s = roof.build_house_scene(model)
+    }
+  }
   if opts.highlight_errors {
     match report_opt {
       Some(rep) => s = roof_check.highlight_defects(s, model, rep)
@@ -222,6 +232,11 @@ effects { fs, io, env }
   }
 
   if opts.strict {
+    match tri_err {
+      Some(msg) => return Err(msg)
+      None => {
+      }
+    }
     match report_opt {
       Some(rep) => {
         if !rep.ok {

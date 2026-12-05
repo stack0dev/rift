@@ -62,6 +62,96 @@ function cross2(a: Pt2, b: Pt2, c: Pt2) -> F64 {
   return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
+type TwoF64 = record {
+  hi: F64
+  lo: F64
+}
+
+/// Exact error-free product `a * b = hi + lo` via Veltkamp splitting (Shewchuk Theorem 18).
+function two_prod(a: F64, b: F64) -> TwoF64 {
+  const p = a * b
+  const splitter = 134217729.0
+  const ca = splitter * a
+  const a_hi = ca - (ca - a)
+  const a_lo = a - a_hi
+  const cb = splitter * b
+  const b_hi = cb - (cb - b)
+  const b_lo = b - b_hi
+  const err = ((a_hi * b_hi - p) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo
+  return TwoF64 { hi: p, lo: err }
+}
+
+/// Exact non-overlapping floating-point expansion growth `e + b` (Shewchuk Theorem 12).
+function grow_expansion(e: List<F64>, b: F64) -> List<F64> {
+  var q = b
+  var out: List<F64> = []
+  for enow in e {
+    const q_new = q + enow
+    const bv = q_new - q
+    const hh = (q - (q_new - bv)) + (enow - bv)
+    q = q_new
+    if hh != 0.0 {
+      out = list_push<F64>(out, hh)
+    }
+  }
+  if q != 0.0 {
+    out = list_push<F64>(out, q)
+  }
+  return out
+}
+
+function add_two_prod(e: List<F64>, x: F64, y: F64, sign: F64) -> List<F64> {
+  const p = two_prod(x, y)
+  var out = e
+  if p.hi != 0.0 {
+    out = grow_expansion(out, sign * p.hi)
+  }
+  if p.lo != 0.0 {
+    out = grow_expansion(out, sign * p.lo)
+  }
+  return out
+}
+
+/// Exact orientation sign (`-1`, `0`, `+1`) of `(b - a) x (c - a)` for representable IEEE-754 F64 inputs.
+/// Uses a conservative fast filter, falling back to an exact Shewchuk expansion of the 6 raw products.
+function orient2d_sign(a: Pt2, b: Pt2, c: Pt2) -> I64
+example orient2d_sign(pt2(0.0, 0.0), pt2(1.0, 0.0), pt2(0.0, 1.0)) == 1
+example orient2d_sign(pt2(0.0, 0.0), pt2(1.0, 1.0), pt2(0.5, 0.5)) == 0
+example orient2d_sign(pt2(0.0, 0.0), pt2(1.0, 1.0), pt2(0.5, 0.5 + 0.00000000000000011102230246251565)) == 1
+example orient2d_sign(pt2(0.0, 0.0), pt2(1.0, 1.0), pt2(0.5, 0.5 - 0.00000000000000011102230246251565)) == -1
+{
+  const det_l = (b.x - a.x) * (c.y - a.y)
+  const det_r = (b.y - a.y) * (c.x - a.x)
+  const det = det_l - det_r
+  const detsum = f64_abs(det_l) + f64_abs(det_r)
+  if f64_abs(det) > detsum * 0.0000000000001 {
+    if det > 0.0 {
+      return 1
+    }
+    return -1
+  }
+  // Exact determinant: (bx*cy - by*cx) + (cx*ay - cy*ax) + (ax*by - ay*bx)
+  var exp: List<F64> = []
+  exp = add_two_prod(exp, b.x, c.y, 1.0)
+  exp = add_two_prod(exp, b.y, c.x, -1.0)
+  exp = add_two_prod(exp, c.x, a.y, 1.0)
+  exp = add_two_prod(exp, c.y, a.x, -1.0)
+  exp = add_two_prod(exp, a.x, b.y, 1.0)
+  exp = add_two_prod(exp, a.y, b.x, -1.0)
+  const n = list_length<F64>(exp)
+  if n == 0 {
+    return 0
+  }
+  const top = exp[n - 1]
+  if top > 0.0 {
+    return 1
+  }
+  if top < 0.0 {
+    return -1
+  }
+  return 0
+}
+
 function dist2_sq(a: Pt2, b: Pt2) -> F64 {
   const dx = a.x - b.x
   const dy = a.y - b.y
@@ -488,14 +578,15 @@ function is_ear(verts: List<Pt2>, active: List<I64>, pos: I64, allow_zero: Bool,
   const a = verts[i_prev]
   const b = verts[i_curr]
   const c = verts[i_next]
+  const ori = orient2d_sign(a, b, c)
   const area2 = cross2(a, b, c)
   const area_eps = scale_sq * 0.000000000001
   if allow_zero {
-    if area2 < 0.0 {
+    if ori < 0 {
       return false
     }
   } else {
-    if area2 <= area_eps {
+    if ori <= 0 || area2 <= area_eps {
       return false
     }
   }
@@ -507,8 +598,9 @@ function is_ear(verts: List<Pt2>, active: List<I64>, pos: I64, allow_zero: Bool,
       // Skip only exact duplicate bridge vertices coinciding with triangle corners.
       const is_bridge_dup = (p.x == a.x && p.y == a.y) || (p.x == b.x && p.y == b.y) || (p.x == c.x && p.y == c.y)
       if !is_bridge_dup {
-        // Exact half-plane test (0.0 tolerance) so narrow valid ears are never falsely blocked by exterior notch vertices.
-        if point_in_tri_eps(p, a, b, c, 0.0) {
+        // Exact Shewchuk orientation test: rejects any vertex inside or on the ear (down to 1 ULP)
+        // while keeping valid narrow ears whose exterior notch vertices lie strictly outside.
+        if orient2d_sign(a, b, p) >= 0 && orient2d_sign(b, c, p) >= 0 && orient2d_sign(c, a, p) >= 0 {
           return false
         }
       }
@@ -571,7 +663,7 @@ example match try_triangulate_ring([
           const i_prev = active[(q + m - 1) % m]
           const i_curr = active[q]
           const i_next = active[(q + 1) % m]
-          if cross2(verts[i_prev], verts[i_curr], verts[i_next]) > 0.0 {
+          if orient2d_sign(verts[i_prev], verts[i_curr], verts[i_next]) > 0 {
             tris = list_push<I64>(tris, i_prev)
             tris = list_push<I64>(tris, i_curr)
             tris = list_push<I64>(tris, i_next)
@@ -591,7 +683,7 @@ example match try_triangulate_ring([
     const a = active[0]
     const b = active[1]
     const c = active[2]
-    if cross2(verts[a], verts[b], verts[c]) > 0.0 {
+    if orient2d_sign(verts[a], verts[b], verts[c]) > 0 {
       tris = list_push<I64>(tris, a)
       tris = list_push<I64>(tris, b)
       tris = list_push<I64>(tris, c)

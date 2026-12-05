@@ -581,17 +581,19 @@ function hash128_hex(s: Text) -> Text {
   return hex_of_bytes(digest)
 }
 
-/// Bounds companion filenames (`<stem>.mtl`, `<stem>_tex_N.png`) strictly within filesystem limits (<= 114 ASCII bytes
-/// before suffix) while remaining collision-resistant and disjoint from short `sanitize_obj_token` outputs.
+/// Bounds companion filenames (`<stem>.mtl`, `<stem>_tex_N.png`) strictly within filesystem limits (<= 115 ASCII bytes
+/// before suffix) while remaining collision-resistant and strictly disjoint from short `sanitize_obj_token` outputs
+/// (the leading `~h` marker can never be produced by `sanitize_obj_token`, which escapes `~` as `~~` or `~<hex>~`).
 function sanitize_obj_filename_stem(base_name: Text) -> Text
 example text_length(sanitize_obj_filename_stem("屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋")) <= 120
 example sanitize_obj_filename_stem("house west") != sanitize_obj_filename_stem("house_west")
+example text_starts_with(sanitize_obj_filename_stem("屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋屋"), "~h")
 {
   const enc = sanitize_obj_token(base_name)
   if text_length(enc) <= 120 {
     return enc
   }
-  return text_slice(enc, 0, 80) + "~h" + hash128_hex(base_name)
+  return "~h" + text_slice(enc, 0, 80) + "_" + hash128_hex(base_name)
 }
 
 /// Exports `s` as a complete Wavefront OBJ + MTL + companion PNG texture bundle (`base_name` without extension).

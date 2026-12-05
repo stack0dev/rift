@@ -668,7 +668,7 @@ function edge_material_index(kind: Text) -> I64 {
 /// with exact triangulated roof planes (including holes), extruded house walls, ground plinth,
 /// optional orthophoto UV texture draping, and color-coded 3D roofline edge overlays.
 /// Returns `Err` if any facet polygon fails triangulation rather than silently omitting the surface.
-function try_build_house_scene(model: RoofModel) -> Result<scene.Scene, Text> {
+function build_house_scene_inner(model: RoofModel, fail_on_tri_err: Bool) -> Result<scene.Scene, Text> {
   // 1. Compute global XY center and lowest roof elevation for clean world framing.
   var has_pt = false
   var min_x = 0.0
@@ -759,7 +759,11 @@ function try_build_house_scene(model: RoofModel) -> Result<scene.Scene, Text> {
     var tri = poly.Triangulated2D { vertices: empty_v, indices: empty_i }
     match poly.try_triangulate_polygon(f.outer, f.holes) {
       Ok(t) => tri = t
-      Err(e) => return Err("facet `" + f.id + "` triangulation failed: " + e)
+      Err(e) => {
+        if fail_on_tri_err {
+          return Err("facet `" + f.id + "` triangulation failed: " + e)
+        }
+      }
     }
     const nrm = poly.plane_normal_gltf(f.plane)
     const ni = list_length<I64>(tri.indices)
@@ -886,9 +890,14 @@ function try_build_house_scene(model: RoofModel) -> Result<scene.Scene, Text> {
   return Ok(scene.make_scene(all_parts, materials, textures))
 }
 
-/// Convenience wrapper over `try_build_house_scene` for callers with pre-validated models.
+/// Converts an exact planar `RoofModel` into a 3D `scene.Scene`, returning `Err` if any facet fails triangulation.
+function try_build_house_scene(model: RoofModel) -> Result<scene.Scene, Text> {
+  return build_house_scene_inner(model, true)
+}
+
+/// Best-effort scene builder that retains all valid facets, walls, and edges even if a malformed facet fails triangulation.
 function build_house_scene(model: RoofModel) -> scene.Scene {
-  return match try_build_house_scene(model) {
+  return match build_house_scene_inner(model, false) {
     Ok(s) => s
     Err(_) => scene.make_scene([], [], [])
   }
