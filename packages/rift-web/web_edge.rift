@@ -1,0 +1,367 @@
+module web_edge
+
+import web_auth
+import web_html
+import web_http
+
+/// Parsed URL target (path + raw query) extracted from a Web Fetch API request URL.
+type EdgeTarget = record {
+  path: Text
+  raw_query: Text
+}
+
+/// Parses an absolute (`https://host/path?q=1`) or relative (`/path?q=1`) Fetch URL, stripping `#fragment`.
+function parse_edge_url(raw_url: Text) -> Result<EdgeTarget, Text>
+example parse_edge_url("https://demo.vercel.app/api/users/42?tab=bio#top") == Ok(EdgeTarget { path: "/api/users/42", raw_query: "tab=bio" })
+example parse_edge_url("https://demo.vercel.app?ping=1") == Ok(EdgeTarget { path: "/", raw_query: "ping=1" })
+example parse_edge_url("/api/health") == Ok(EdgeTarget { path: "/api/health", raw_query: "" })
+{
+  const trimmed = text_trim(raw_url)
+  if trimmed == "" {
+    return Err("request URL is empty")
+  }
+  for c in text_codes(trimmed) {
+    if c < 33 || c > 126 {
+      return Err("request URL contains invalid control or whitespace character")
+    }
+  }
+  const no_frag = match text_find(trimmed, "#") {
+    Some(hi) => text_slice(trimmed, 0, hi)
+    None => trimmed
+  }
+  var target = no_frag
+  if text_starts_with(no_frag, "https://") || text_starts_with(no_frag, "http://") {
+    const scheme_end = if text_starts_with(no_frag, "https://") { 8 } else { 7 }
+    const rest = text_slice(no_frag, scheme_end, text_length(no_frag))
+    const slash = text_find(rest, "/")
+    const qmark = text_find(rest, "?")
+    match slash {
+      Some(si) => match qmark {
+        Some(qi) => {
+          if qi < si {
+            target = "/" + text_slice(rest, qi, text_length(rest))
+          } else {
+            target = text_slice(rest, si, text_length(rest))
+          }
+        }
+        None => target = text_slice(rest, si, text_length(rest))
+      }
+      None => match qmark {
+        Some(qi) => target = "/" + text_slice(rest, qi, text_length(rest))
+        None => target = "/"
+      }
+    }
+  }
+  if !text_starts_with(target, "/") {
+    return Err("request target must start with `/`")
+  }
+  const split = match text_find(target, "?") {
+    Some(n) => n
+    None => text_length(target)
+  }
+  const path = text_slice(target, 0, split)
+  const raw_query = text_slice(target, int_min(split + 1, text_length(target)), text_length(target))
+  return Ok(EdgeTarget { path: path, raw_query: raw_query })
+}
+
+/// Decoded stateless Web Fetch request plus trusted host clock timestamp (`now_ms`).
+type EdgeEnvelope = record {
+  req: web_http.Request
+  now_ms: I64
+}
+
+/// Decodes a Fetch-adapter JSON request envelope (`{ method, url, headers, now_ms? }`) plus raw
+/// binary `body` into a `web_http.Request` and trusted host timestamp (`now_ms`).
+/// `now_ms` comes exclusively from the top-level envelope set by the serverless runtime adapter,
+/// never from client-controlled HTTP headers.
+function decode_edge_envelope(envelope_json: Text, body: Bytes) -> Result<EdgeEnvelope, Text>
+example match decode_edge_envelope("{\"method\":\"GET\",\"url\":\"https://app.vercel.app/api/users/7?a=1\",\"headers\":{\"Cookie\":\"sid=tok\"},\"now_ms\":42000}", b"") {
+  Ok(env) => env.req.method == "GET" && env.req.path == "/api/users/7" && map_get<Text, Text>(env.req.query, "a") == Some("1") && map_get<Text, Text>(env.req.cookies, "sid") == Some("tok") && env.now_ms == 42000
+  Err(_) => false
+}
+{
+  const parsed = json_parse(envelope_json)?
+  match parsed {
+    Json.Object(root) => {
+      var method = ""
+      match map_get<Text, Json>(root, "method") {
+        Some(Json.Text(m)) => method = text_upper_ascii(text_trim(m))
+        _ => return Err("request envelope missing string `method`")
+      }
+      if !web_http.token(method) {
+        return Err("invalid HTTP method: " + method)
+      }
+      var url = ""
+      match map_get<Text, Json>(root, "url") {
+        Some(Json.Text(u)) => url = u
+        _ => return Err("request envelope missing string `url`")
+      }
+      const target = parse_edge_url(url)?
+      var query = map_empty<Text, Text>()
+      match web_http.parse_query(target.raw_query) {
+        Some(q) => query = q
+        None => return Err("invalid percent-encoding in query string")
+      }
+      var headers = map_empty<Text, Text>()
+      match map_get<Text, Json>(root, "headers") {
+        Some(Json.Object(hobj)) => {
+          for k in map_keys<Text, Json>(hobj) {
+            const lk = text_lower_ascii(text_trim(k))
+            if web_http.token(lk) {
+              match map_get<Text, Json>(hobj, k) {
+                Some(Json.Text(v)) => {
+                  if web_http.field_value(v) {
+                    headers = map_set<Text, Text>(headers, lk, v)
+                  }
+                }
+                _ => {
+                }
+              }
+            }
+          }
+        }
+        Some(Json.Null) => {
+        }
+        None => {
+        }
+        _ => return Err("request envelope `headers` must be a JSON object")
+      }
+      var now_ms = 0
+      match map_get<Text, Json>(root, "now_ms") {
+        Some(Json.Int(n)) => if n > 0 { now_ms = n }
+        Some(Json.Null) => {
+        }
+        None => {
+        }
+        _ => return Err("request envelope `now_ms` must be an integer")
+      }
+      const cookies = web_http.parse_cookies(map_get_or<Text, Text>(headers, "cookie", ""))
+      const req = web_http.Request {
+        method: method,
+        path: target.path,
+        raw_query: target.raw_query,
+        query: query,
+        headers: headers,
+        cookies: cookies,
+        body: body,
+        params: map_empty<Text, Text>(),
+      }
+      return Ok(EdgeEnvelope { req: req, now_ms: now_ms })
+    }
+    _ => return Err("request envelope must be a JSON object")
+  }
+}
+
+/// Decodes a Fetch-adapter JSON request envelope (`{ method, url, headers }`) plus raw binary `body`
+/// into a standard `web_http.Request` for stateless serverless/edge execution.
+function decode_edge_request(envelope_json: Text, body: Bytes) -> Result<web_http.Request, Text>
+example match decode_edge_request("{\"method\":\"GET\",\"url\":\"https://app.vercel.app/api/users/7?a=1\",\"headers\":{\"Cookie\":\"sid=tok\"}}", b"") {
+  Ok(r) => r.method == "GET" && r.path == "/api/users/7" && map_get<Text, Text>(r.query, "a") == Some("1") && map_get<Text, Text>(r.cookies, "sid") == Some("tok")
+  Err(_) => false
+}
+{
+  const env = decode_edge_envelope(envelope_json, body)?
+  return Ok(env.req)
+}
+
+/// Encodes a `web_http.Response` into a single JSON envelope for the Web Fetch JS adapter
+/// (`{ status, headers, set_cookies, body_b64 }`), preserving binary bodies and multiple `Set-Cookie` headers.
+function encode_edge_response(res: web_http.Response, is_head: Bool) -> Text
+example text_contains(encode_edge_response(web_http.text_response(200, "hi"), false), "\"status\":200")
+{
+  var hdrs = map_empty<Text, Json>()
+  for k in map_keys<Text, Text>(res.headers) {
+    match map_get<Text, Text>(res.headers, k) {
+      Some(v) => hdrs = map_set<Text, Json>(hdrs, k, Json.Text(v))
+      None => {
+      }
+    }
+  }
+  var cookies_arr: List<Json> = []
+  for c in res.set_cookies {
+    cookies_arr = list_push<Json>(cookies_arr, Json.Text(c))
+  }
+  const send_body = !is_head && web_http.allows_body(res.status)
+  const body_b64 = if send_body { base64_encode(res.body) } else { "" }
+
+  var obj = map_empty<Text, Json>()
+  obj = map_set<Text, Json>(obj, "status", Json.Int(res.status))
+  obj = map_set<Text, Json>(obj, "headers", Json.Object(hdrs))
+  obj = map_set<Text, Json>(obj, "set_cookies", Json.Array(cookies_arr))
+  obj = map_set<Text, Json>(obj, "body_b64", Json.Text(body_b64))
+  return json_text(Json.Object(obj))
+}
+
+/// Dispatches a stateless Web Fetch request envelope + raw body through a clock-aware `rift-web` handler.
+function dispatch_edge_clock(
+  envelope_json: Text,
+  body: Bytes,
+  handler: fn(web_http.Request, I64) -> web_http.Response
+) -> Text {
+  match decode_edge_envelope(envelope_json, body) {
+    Ok(env) => {
+      const is_head = env.req.method == "HEAD"
+      const effective_req = if is_head { web_http.Request { ..env.req, method: "GET" } } else { env.req }
+      const res = handler(effective_req, env.now_ms)
+      return encode_edge_response(res, is_head)
+    }
+    Err(msg) => return encode_edge_response(web_http.bad_request(msg), false)
+  }
+}
+
+/// Dispatches a stateless Web Fetch request envelope + raw body through any `rift-web` handler.
+function dispatch_edge(
+  envelope_json: Text,
+  body: Bytes,
+  handler: fn(web_http.Request) -> web_http.Response
+) -> Text {
+  match decode_edge_envelope(envelope_json, body) {
+    Ok(env) => {
+      const is_head = env.req.method == "HEAD"
+      const effective_req = if is_head { web_http.Request { ..env.req, method: "GET" } } else { env.req }
+      const res = handler(effective_req)
+      return encode_edge_response(res, is_head)
+    }
+    Err(msg) => return encode_edge_response(web_http.bad_request(msg), false)
+  }
+}
+
+/// Fixed signing key used solely by the built-in `demo_handler` reference example.
+/// Production serverless handlers should accept a secret parameter supplied from the platform's
+/// runtime environment (e.g. `process.env.SESSION_SECRET` on Vercel or `env.SESSION_SECRET` on Cloudflare Workers).
+function demo_secret() -> Bytes {
+  return bytes_of_text("rift-web-edge-demo-secret-key-v1")
+}
+
+/// Reference serverless `rift-web` handler demonstrating SSR HTML, JSON routes, URL params,
+/// POST echo, and HMAC-SHA256 signed cookies running purely in WebAssembly.
+function demo_handler(req: web_http.Request, now_ms: I64) -> web_http.Response {
+  match web_http.match_route(req, "GET", "/") {
+    Some(_) => {
+      const page = web_html.doc(
+        "Rift Web on Edge",
+        [],
+        [
+          web_html.main_el(
+            [web_html.attr("class", "container")],
+            [
+              web_html.h1([], [web_html.t("Rift Web running in WebAssembly")]),
+              web_html.p([], [web_html.t("Zero-dependency serverless handler compiled via `rift build --wasm --js`.")]),
+            ]
+          ),
+        ]
+      )
+      return web_http.with_header(web_http.html_response(200, page), "X-Powered-By", "rift-web")
+    }
+    None => {
+    }
+  }
+
+  match web_http.match_route(req, "GET", "/api/health") {
+    Some(_) => {
+      var o = map_empty<Text, Json>()
+      o = map_set<Text, Json>(o, "ok", Json.Bool(true))
+      o = map_set<Text, Json>(o, "runtime", Json.Text("rift-web-wasm"))
+      return web_http.json_response(200, Json.Object(o))
+    }
+    None => {
+    }
+  }
+
+  match web_http.match_route(req, "GET", "/api/users/:id") {
+    Some(r) => {
+      var qobj = map_empty<Text, Json>()
+      for k in map_keys<Text, Text>(r.query) {
+        match map_get<Text, Text>(r.query, k) {
+          Some(v) => qobj = map_set<Text, Json>(qobj, k, Json.Text(v))
+          None => {
+          }
+        }
+      }
+      var o = map_empty<Text, Json>()
+      o = map_set<Text, Json>(o, "id", Json.Text(map_get_or<Text, Text>(r.params, "id", "")))
+      o = map_set<Text, Json>(o, "query", Json.Object(qobj))
+      return web_http.json_response(200, Json.Object(o))
+    }
+    None => {
+    }
+  }
+
+  match web_http.match_route(req, "POST", "/api/echo") {
+    Some(r) => {
+      match web_http.body_json(r) {
+        Ok(val) => {
+          var o = map_empty<Text, Json>()
+          o = map_set<Text, Json>(o, "echo", val)
+          return web_http.json_response(200, Json.Object(o))
+        }
+        Err(_) => {
+          match web_http.body_text(r) {
+            Ok(txt) => return web_http.text_response(200, txt)
+            Err(e) => return web_http.bad_request(e)
+          }
+        }
+      }
+    }
+    None => {
+    }
+  }
+
+  match web_http.match_route(req, "POST", "/api/login") {
+    Some(r) => {
+      var user = "guest"
+      match web_http.body_json(r) {
+        Ok(Json.Object(obj)) => match map_get<Text, Json>(obj, "user") {
+          Some(Json.Text(u)) => if text_trim(u) != "" { user = text_trim(u) }
+          _ => {
+          }
+        }
+        _ => {
+        }
+      }
+      const sess = web_auth.AuthSession {
+        user_id: user,
+        tenant_id: "default",
+        role: "member",
+        expires_at_ms: now_ms + 3600000,
+      }
+      const token = web_auth.sign_session(demo_secret(), sess)
+      const cookie = web_http.cookie_header("sid", token, "/", true, "Lax", Some(3600), true)
+      var o = map_empty<Text, Json>()
+      o = map_set<Text, Json>(o, "user", Json.Text(user))
+      o = map_set<Text, Json>(o, "signed", Json.Bool(true))
+      return web_http.with_cookie(web_http.json_response(200, Json.Object(o)), cookie)
+    }
+    None => {
+    }
+  }
+
+  match web_http.match_route(req, "GET", "/api/me") {
+    Some(r) => {
+      match map_get<Text, Text>(r.cookies, "sid") {
+        Some(tok) => match web_auth.verify_session(demo_secret(), tok, now_ms) {
+          Ok(sess) => {
+            var o = map_empty<Text, Json>()
+            o = map_set<Text, Json>(o, "user_id", Json.Text(sess.user_id))
+            o = map_set<Text, Json>(o, "tenant_id", Json.Text(sess.tenant_id))
+            o = map_set<Text, Json>(o, "role", Json.Text(sess.role))
+            return web_http.json_response(200, Json.Object(o))
+          }
+          Err(reason) => return web_http.unauthorized(reason)
+        }
+        None => return web_http.unauthorized("missing session cookie")
+      }
+    }
+    None => {
+    }
+  }
+
+  return web_http.not_found("route not found: " + req.path)
+}
+
+/// WASM-exportable serverless Fetch entrypoint (`rift build --wasm --js --entry web_edge.demo_fetch`).
+function demo_fetch(envelope_json: Text, body: Bytes) -> Text
+example text_contains(demo_fetch("{\"method\":\"GET\",\"url\":\"https://example.com/api/health\",\"headers\":{},\"now_ms\":1000}", b""), "\"status\":200")
+{
+  return dispatch_edge_clock(envelope_json, body, demo_handler)
+}

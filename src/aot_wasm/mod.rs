@@ -23,6 +23,7 @@ mod encode;
 mod js;
 mod json;
 mod runtime;
+mod text_ext;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -786,6 +787,20 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         "text_length" | "text_slice" | "text_join" | "text_contains" | "text_starts_with"
         | "text_ends_with" | "text_upper" | "text_lower" | "text_upper_ascii"
         | "text_lower_ascii" | "text_split" => feat.text_ops = true,
+        "text_find"
+        | "text_trim"
+        | "text_trim_set"
+        | "text_replace"
+        | "text_equal_ignore_ascii_case"
+        | "text_codes"
+        | "text_of_codes"
+        | "text_of_bytes"
+        | "text_of_bytes_lossy"
+        | "percent_decode"
+        | "base64_encode" => {
+            feat.text_ext = true;
+            feat.bytes = true;
+        }
         "list_sort" => feat.list_sort = true,
         "list_slice" | "list_concat" | "list_reverse" | "list_contains" => feat.list_extra = true,
         "bytes_empty" | "bytes_length" | "bytes_push" | "bytes_set" | "bytes_slice"
@@ -3124,6 +3139,78 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[0]));
             c.local_get(lay.loc(args[1]));
             c.call(helpers.text_split.expect("text_split"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_find" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.text_ext.as_ref().expect("text_ext").text_find);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_trim" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.text_ext.as_ref().expect("text_ext").text_trim);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_trim_set" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(helpers.text_ext.as_ref().expect("text_ext").text_trim_set);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_replace" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.local_get(lay.loc(args[2]));
+            c.call(helpers.text_ext.as_ref().expect("text_ext").text_replace);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_equal_ignore_ascii_case" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            c.call(
+                helpers
+                    .text_ext
+                    .as_ref()
+                    .expect("text_ext")
+                    .text_equal_ignore_ascii_case,
+            );
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_codes" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.text_ext.as_ref().expect("text_ext").text_codes);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_of_codes" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.text_ext.as_ref().expect("text_ext").text_of_codes);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_of_bytes" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.text_ext.as_ref().expect("text_ext").text_of_bytes);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "text_of_bytes_lossy" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(
+                helpers
+                    .text_ext
+                    .as_ref()
+                    .expect("text_ext")
+                    .text_of_bytes_lossy,
+            );
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "percent_decode" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.text_ext.as_ref().expect("text_ext").percent_decode);
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "base64_encode" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.text_ext.as_ref().expect("text_ext").base64_encode);
             c.local_set(lay.loc(dst.unwrap()));
         }
         "list_range" => {
