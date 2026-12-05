@@ -111,13 +111,12 @@ effects { fs, process, net, clock, env, random, io }
     total_usage = agent_types.add_usage(total_usage, turn.usage)
     messages = list_push<agent_types.Message>(messages, agent_types.Message.Assistant(turn.text, turn.tool_calls))
 
-    if sess_id != "" {
-      const _ = agent_session.save_session(cfg.cwd, sess_id, messages)
-    }
-
     if list_length<agent_types.ToolCall>(turn.tool_calls) == 0 {
       final_text = turn.text
       stopped_reason = turn.stop_reason
+      if sess_id != "" {
+        const _ = agent_session.save_session(cfg.cwd, sess_id, messages)
+      }
       break
     }
 
@@ -129,6 +128,15 @@ effects { fs, process, net, clock, env, random, io }
       repeat_count = 0
     }
     if repeat_count >= 3 {
+      for tc in turn.tool_calls {
+        messages = list_push<agent_types.Message>(
+          messages,
+          agent_types.Message.ToolResult(tc.id, tc.name, "Skipped: repeated identical tool call loop detected.", true)
+        )
+      }
+      if sess_id != "" {
+        const _ = agent_session.save_session(cfg.cwd, sess_id, messages)
+      }
       final_text = if turn.text != "" { turn.text } else { "Stopped: repeated identical tool call loop detected." }
       stopped_reason = "loop_guard"
       break

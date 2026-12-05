@@ -30,67 +30,115 @@ example wire_model_name("claude-opus-4-6") == "claude-opus-4-6"
   return model
 }
 
-/// Resolves default API base URL from provider + environment variables.
-function resolve_api_base(provider: agent_types.ProviderKind, explicit: Text) -> Text
-effects { env }
-{
-  if text_trim(explicit) != "" {
-    const b = text_trim(explicit)
-    return if text_ends_with(b, "/") { text_slice(b, 0, text_length(b) - 1) } else { b }
-  }
-  match provider {
-    agent_types.ProviderKind.Anthropic => {
-      match env_get("ANTHROPIC_BASE_URL") {
-        Some(v) => if text_trim(v) != "" { return text_trim(v) }
-        None => {
-        }
-      }
-      return "https://api.anthropic.com"
-    }
-    agent_types.ProviderKind.Ollama => {
-      match env_get("OLLAMA_HOST") {
-        Some(v) => if text_trim(v) != "" { return text_trim(v) }
-        None => {
-        }
-      }
-      return "http://127.0.0.1:11434"
-    }
-    agent_types.ProviderKind.OpenAI => {
-      match env_get("OPENAI_BASE_URL") {
-        Some(v) => if text_trim(v) != "" { return text_trim(v) }
-        None => {
-        }
-      }
-      return "https://api.openai.com/v1"
-    }
-  }
+type ResolvedEndpoint = record {
+  base_url: Text
+  api_key: Text
 }
 
-/// Resolves API key from explicit flag or standard provider environment variables.
-function resolve_api_key(provider: agent_types.ProviderKind, explicit: Text) -> Text
+/// Normalizes Ollama host strings (accepting scheme-less `127.0.0.1:11434` per Ollama conventions).
+function normalize_ollama_host(raw: Text) -> Text
+example normalize_ollama_host("127.0.0.1:11434") == "http://127.0.0.1:11434"
+example normalize_ollama_host("https://ollama.example.com/") == "https://ollama.example.com"
+{
+  const t = text_trim(raw)
+  const stripped = if text_ends_with(t, "/") { text_slice(t, 0, text_length(t) - 1) } else { t }
+  if text_starts_with(stripped, "http://") || text_starts_with(stripped, "https://") {
+    return stripped
+  }
+  return "http://" + stripped
+}
+
+function strip_trailing_slash(s: Text) -> Text {
+  const t = text_trim(s)
+  return if text_ends_with(t, "/") { text_slice(t, 0, text_length(t) - 1) } else { t }
+}
+
+function is_loopback_host(host: Text) -> Bool {
+  const h = text_lower_ascii(host)
+  return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+}
+
+/// Resolves endpoint URL and matching credential together so OpenRouter keys are never sent to OpenAI.
+function resolve_endpoint(provider: agent_types.ProviderKind, explicit_base: Text, explicit_key: Text) -> ResolvedEndpoint
 effects { env }
 {
-  if text_trim(explicit) != "" {
-    return text_trim(explicit)
-  }
+  const eb = strip_trailing_slash(explicit_base)
+  const ek = text_trim(explicit_key)
   match provider {
     agent_types.ProviderKind.Anthropic => {
-      match env_get("ANTHROPIC_API_KEY") {
-        Some(v) => return text_trim(v)
-        None => return ""
-      }
-    }
-    agent_types.ProviderKind.Ollama => return ""
-    agent_types.ProviderKind.OpenAI => {
-      match env_get("OPENAI_API_KEY") {
-        Some(v) => if text_trim(v) != "" { return text_trim(v) }
-        None => {
+      var base = eb
+      if base == "" {
+        match env_get("ANTHROPIC_BASE_URL") {
+          Some(v) => base = strip_trailing_slash(v)
+          None => {
+          }
         }
       }
-      match env_get("OPENROUTER_API_KEY") {
-        Some(v) => return text_trim(v)
-        None => return ""
+      if base == "" {
+        base = "https://api.anthropic.com"
       }
+      var key = ek
+      if key == "" {
+        match env_get("ANTHROPIC_API_KEY") {
+          Some(v) => key = text_trim(v)
+          None => {
+          }
+        }
+      }
+      return ResolvedEndpoint { base_url: base, api_key: key }
+    }
+    agent_types.ProviderKind.Ollama => {
+      var base = eb
+      if base == "" {
+        match env_get("OLLAMA_HOST") {
+          Some(v) => if text_trim(v) != "" { base = normalize_ollama_host(v) }
+          None => {
+          }
+        }
+      } else {
+        base = normalize_ollama_host(base)
+      }
+      if base == "" {
+        base = "http://127.0.0.1:11434"
+      }
+      return ResolvedEndpoint { base_url: base, api_key: ek }
+    }
+    agent_types.ProviderKind.OpenAI => {
+      var base = eb
+      if base == "" {
+        match env_get("OPENAI_BASE_URL") {
+          Some(v) => base = strip_trailing_slash(v)
+          None => {
+          }
+        }
+      }
+      var key = ek
+      if key == "" {
+        match env_get("OPENAI_API_KEY") {
+          Some(v) => key = text_trim(v)
+          None => {
+          }
+        }
+      }
+      if key == "" {
+        match env_get("OPENROUTER_API_KEY") {
+          Some(or_key) => {
+            const trimmed = text_trim(or_key)
+            if trimmed != "" && (base == "" || text_contains(text_lower_ascii(base), "openrouter.ai")) {
+              if base == "" {
+                base = "https://openrouter.ai/api/v1"
+              }
+              key = trimmed
+            }
+          }
+          None => {
+          }
+        }
+      }
+      if base == "" {
+        base = "https://api.openai.com/v1"
+      }
+      return ResolvedEndpoint { base_url: base, api_key: key }
     }
   }
 }
@@ -145,7 +193,7 @@ function openai_messages_json(messages: List<agent_types.Message>) -> Json {
       agent_types.Message.Assistant(txt, calls) => {
         var obj = map_empty<Text, Json>()
         obj = map_set<Text, Json>(obj, "role", Json.Text("assistant"))
-        if txt != "" {
+        if txt != "" || list_length<agent_types.ToolCall>(calls) == 0 {
           obj = map_set<Text, Json>(obj, "content", Json.Text(txt))
         }
         if list_length<agent_types.ToolCall>(calls) > 0 {
@@ -450,11 +498,61 @@ example match json_parse("{\"stop_reason\":\"tool_use\",\"content\":[{\"type\":\
 
 // --- Ollama `/api/chat` wire codec ---
 
+function ollama_messages_json(messages: List<agent_types.Message>) -> Json {
+  var arr: List<Json> = []
+  for m in messages {
+    match m {
+      agent_types.Message.System(s) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("system"))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(s))
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+      agent_types.Message.User(s) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("user"))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(s))
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+      agent_types.Message.Assistant(txt, calls) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("assistant"))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(txt))
+        if list_length<agent_types.ToolCall>(calls) > 0 {
+          var tc_arr: List<Json> = []
+          for tc in calls {
+            const parsed_args = match json_parse(tc.arguments_json) {
+              Ok(Json.Object(m2)) => Json.Object(m2)
+              _ => Json.Object(map_empty<Text, Json>())
+            }
+            var fn_obj = map_empty<Text, Json>()
+            fn_obj = map_set<Text, Json>(fn_obj, "name", Json.Text(tc.name))
+            fn_obj = map_set<Text, Json>(fn_obj, "arguments", parsed_args)
+            var wrap = map_empty<Text, Json>()
+            wrap = map_set<Text, Json>(wrap, "function", Json.Object(fn_obj))
+            tc_arr = list_push<Json>(tc_arr, Json.Object(wrap))
+          }
+          obj = map_set<Text, Json>(obj, "tool_calls", Json.Array(tc_arr))
+        }
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+      agent_types.Message.ToolResult(_call_id, name, output, _is_err) => {
+        var obj = map_empty<Text, Json>()
+        obj = map_set<Text, Json>(obj, "role", Json.Text("tool"))
+        obj = map_set<Text, Json>(obj, "tool_name", Json.Text(name))
+        obj = map_set<Text, Json>(obj, "content", Json.Text(output))
+        arr = list_push<Json>(arr, Json.Object(obj))
+      }
+    }
+  }
+  return Json.Array(arr)
+}
+
 function build_ollama_payload(model: Text, messages: List<agent_types.Message>, tools: List<agent_types.ToolDef>) -> Json {
   var body = map_empty<Text, Json>()
   body = map_set<Text, Json>(body, "model", Json.Text(wire_model_name(model)))
   body = map_set<Text, Json>(body, "stream", Json.Bool(false))
-  body = map_set<Text, Json>(body, "messages", openai_messages_json(messages))
+  body = map_set<Text, Json>(body, "messages", ollama_messages_json(messages))
   if list_length<agent_types.ToolDef>(tools) > 0 {
     body = map_set<Text, Json>(body, "tools", openai_tools_json(tools))
   }
@@ -529,8 +627,9 @@ function complete_turn(
 ) -> Result<agent_types.TurnResponse, Text>
 effects { net, clock, env }
 {
-  const base = resolve_api_base(cfg.provider, cfg.api_base)
-  const key = resolve_api_key(cfg.provider, cfg.api_key)
+  const ep = resolve_endpoint(cfg.provider, cfg.api_base, cfg.api_key)
+  const base = ep.base_url
+  const key = ep.api_key
   var headers = map_empty<Text, Text>()
   var endpoint = ""
   var payload = Json.Null
@@ -555,6 +654,12 @@ effects { net, clock, env }
       }
       payload = build_openai_payload(cfg.model, messages, tools)
     }
+  }
+
+  // Require HTTPS before sending credentials to any non-loopback endpoint.
+  const parsed_ep = agent_http.parse_url(endpoint)?
+  if key != "" && !parsed_ep.https && !is_loopback_host(parsed_ep.host) {
+    return Err("refusing to send provider API key over plaintext http:// to non-loopback host: " + parsed_ep.host)
   }
 
   const resp = agent_http.http_post_json_retry(endpoint, headers, payload, cfg.request_timeout_ms, cfg.max_retries)?

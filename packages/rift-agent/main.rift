@@ -216,7 +216,16 @@ effects { fs, process, net, clock, env, random, io }
               print(outcome.result.final_text)
             }
           }
-          Err(e) => eprint("error: " + e)
+          Err(e) => {
+            if cfg.session_id != "" {
+              match agent_session.load_session(cfg.cwd, cfg.session_id) {
+                Ok(saved) => if list_length<agent_types.Message>(saved) > 0 { messages = saved }
+                Err(_) => {
+                }
+              }
+            }
+            eprint("error: " + e)
+          }
         }
       }
     }

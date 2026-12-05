@@ -67,7 +67,15 @@ example estimate_tokens([agent_types.Message.User("hello world!")]) == 3
   return (chars + 3) / 4
 }
 
+function is_tool_result_msg(m: agent_types.Message) -> Bool {
+  match m {
+    agent_types.Message.ToolResult(_, _, _, _) => return true
+    _ => return false
+  }
+}
+
 /// Compacts older turns when estimated tokens exceed `max_context_tokens`, preserving the system prompt and the most recent `keep_tail` messages.
+/// Never splits a kept `ToolResult` from the `Assistant` turn that issued its call.
 function compact_messages(messages: List<agent_types.Message>, max_context_tokens: I64, keep_tail: I64) -> List<agent_types.Message>
 example list_length<agent_types.Message>(compact_messages([agent_types.Message.System("sys"), agent_types.Message.User("u1"), agent_types.Message.ToolResult("c1", "read_file", "0123456789012345678901234567890123456789", false), agent_types.Message.User("latest")], 12, 1)) == 3
 {
@@ -90,7 +98,11 @@ example list_length<agent_types.Message>(compact_messages([agent_types.Message.S
       _ => break
     }
   }
-  const cut = n - tail_n
+  var cut = n - tail_n
+  // Keep every ToolResult paired with the Assistant message that emitted its tool_call.
+  while cut > start_idx && is_tool_result_msg(messages[cut]) {
+    cut = cut - 1
+  }
   if cut <= start_idx {
     return messages
   }
@@ -263,6 +275,7 @@ function session_path(cwd: Text, session_id: Text) -> Result<Text, Text> {
 }
 
 /// Persists all conversation messages for `session_id` as JSONL under `<cwd>/.rift-agent/sessions/`.
+/// Preserves the prior valid transcript in `<path>.bak` before rewriting `<path>` so a failed write cannot destroy history.
 function save_session(cwd: Text, session_id: Text, messages: List<agent_types.Message>) -> Result<Unit, Text>
 effects { fs }
 {
@@ -272,16 +285,24 @@ effects { fs }
   for m in messages {
     lines = list_push<Text>(lines, json_text(message_to_json(m)))
   }
-  file_write(path, text_join(lines, "\n") + "\n")?
+  const body = text_join(lines, "\n") + "\n"
+  const bak_path = path + ".bak"
+  if file_exists(path) {
+    match file_read(path) {
+      Ok(prev) => {
+        if text_trim(prev) != "" {
+          file_write(bak_path, prev)?
+        }
+      }
+      Err(_) => {
+      }
+    }
+  }
+  file_write(path, body)?
   return Ok(())
 }
 
-/// Loads a saved JSONL session transcript for `--resume`.
-function load_session(cwd: Text, session_id: Text) -> Result<List<agent_types.Message>, Text>
-effects { fs }
-{
-  const path = session_path(cwd, session_id)?
-  const raw = file_read(path)?
+function parse_session_lines(raw: Text) -> Result<List<agent_types.Message>, Text> {
   var out: List<agent_types.Message> = []
   for line in text_split(raw, "\n") {
     const t = text_trim(line)
@@ -291,6 +312,44 @@ effects { fs }
     }
   }
   return Ok(out)
+}
+
+/// Loads a saved JSONL session transcript for `--resume`, falling back to `<path>.bak` if the primary file was truncated.
+function load_session(cwd: Text, session_id: Text) -> Result<List<agent_types.Message>, Text>
+effects { fs }
+{
+  const path = session_path(cwd, session_id)?
+  match file_read(path) {
+    Ok(raw) => {
+      if text_trim(raw) != "" {
+        match parse_session_lines(raw) {
+          Ok(msgs) => return Ok(msgs)
+          Err(primary_err) => {
+            const bak_path = path + ".bak"
+            if file_exists(bak_path) {
+              const bak_raw = file_read(bak_path)?
+              return parse_session_lines(bak_raw)
+            }
+            return Err(primary_err)
+          }
+        }
+      }
+      const bak_path = path + ".bak"
+      if file_exists(bak_path) {
+        const bak_raw = file_read(bak_path)?
+        return parse_session_lines(bak_raw)
+      }
+      return Ok([])
+    }
+    Err(e) => {
+      const bak_path = path + ".bak"
+      if file_exists(bak_path) {
+        const bak_raw = file_read(bak_path)?
+        return parse_session_lines(bak_raw)
+      }
+      return Err(e)
+    }
+  }
 }
 
 /// Lists saved session IDs in `<cwd>/.rift-agent/sessions`.

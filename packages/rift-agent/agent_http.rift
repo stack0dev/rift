@@ -180,6 +180,39 @@ effects { net, clock }
   return Ok(())
 }
 
+function chunked_complete(raw: Bytes) -> Bool
+example chunked_complete(b"5\r\nhello\r\n0\r\n\r\n")
+example !chunked_complete(b"7\r\n0\r\n\r\nab")
+{
+  var pos = 0
+  const n = bytes_length(raw)
+  while pos < n {
+    var line_end = -1
+    match find_crlf_from(raw, pos) {
+      Some(i) => line_end = i
+      None => return false
+    }
+    const size_txt = text_of_bytes_lossy(bytes_slice(raw, pos, line_end))
+    var sz = -1
+    match parse_hex_digits(size_txt) {
+      Ok(v) => sz = v
+      Err(_) => return false
+    }
+    pos = line_end + 2
+    if sz == 0 {
+      if pos + 2 <= n && bytes_slice(raw, pos, pos + 2) == b"\r\n" {
+        return true
+      }
+      return bytes_find(raw, b"\r\n\r\n", pos) != None
+    }
+    if pos + sz + 2 > n {
+      return false
+    }
+    pos = pos + sz + 2
+  }
+  return false
+}
+
 function read_response_bytes(conn: Conn, timeout_ms: I64, max_bytes: I64) -> Result<Bytes, Text>
 effects { net, clock }
 {
@@ -198,7 +231,7 @@ effects { net, clock }
     }
     if header_end >= 0 && chunked {
       const tail = bytes_slice(buf, header_end, bytes_length(buf))
-      if text_contains(text_of_bytes_lossy(tail), "0\r\n\r\n") {
+      if chunked_complete(tail) {
         return Ok(buf)
       }
     }
@@ -296,6 +329,109 @@ example match parse_http_response(b"HTTP/1.1 200 OK\r\nContent-Type: application
   return Ok(HttpResponse { status: status, headers: headers, body: body })
 }
 
+function is_private_or_loopback_host(host: Text) -> Bool
+example is_private_or_loopback_host("127.0.0.1")
+example is_private_or_loopback_host("localhost")
+example is_private_or_loopback_host("169.254.169.254")
+example is_private_or_loopback_host("10.0.0.1")
+example !is_private_or_loopback_host("example.com")
+{
+  const h = text_lower_ascii(text_trim(host))
+  if h == "" || h == "localhost" || h == "::1" || h == "[::1]" || h == "0.0.0.0" {
+    return true
+  }
+  if text_ends_with(h, ".local") || text_ends_with(h, ".localhost") || text_ends_with(h, ".internal") {
+    return true
+  }
+  if text_starts_with(h, "127.") ||
+    text_starts_with(h, "10.") ||
+    text_starts_with(h, "192.168.") ||
+    text_starts_with(h, "169.254.") ||
+    text_starts_with(h, "0.") ||
+    text_starts_with(h, "[fc") ||
+    text_starts_with(h, "[fd") ||
+    text_starts_with(h, "[fe80") {
+    return true
+  }
+  if text_starts_with(h, "172.") {
+    const octs = text_split(h, ".")
+    if list_length<Text>(octs) >= 2 {
+      match parse_int_digits(octs[1]) {
+        Ok(second) => if second >= 16 && second <= 31 { return true }
+        Err(_) => {
+        }
+      }
+    }
+  }
+  return false
+}
+
+/// Sends a single HTTP/1.1 or HTTPS request, distinguishing pre-transmit connection errors (`connect_failed`)
+/// from post-transmit failures so non-idempotent POSTs are not blindly replayed after reaching a provider.
+type HttpAttempt = union {
+  Response(HttpResponse)
+  PreSendError(Text)
+  PostSendError(Text)
+}
+
+function http_request_detailed(
+  method: Text,
+  url: Text,
+  headers: Map<Text, Text>,
+  body: Bytes,
+  timeout_ms: I64,
+  max_response_bytes: I64
+) -> HttpAttempt
+effects { net, clock }
+{
+  var u = ParsedUrl { https: false, host: "", port: 80, path: "/" }
+  match parse_url(url) {
+    Ok(p) => u = p
+    Err(e) => return HttpAttempt.PreSendError(e)
+  }
+  const addr = u.host + ":" + text_of_int(u.port)
+  const conn_res = if u.https {
+    tls_connect_within(addr, u.host, timeout_ms)
+  } else {
+    net_connect_within(addr, timeout_ms)
+  }
+  match conn_res {
+    Err(e) => return HttpAttempt.PreSendError(e)
+    Ok(conn) => {
+      var req_head = method + " " + u.path + " HTTP/1.1\r\n"
+      req_head = req_head + "Host: " + host_header(u) + "\r\n"
+      req_head = req_head + "Connection: close\r\n"
+      req_head = req_head + "Content-Length: " + text_of_int(bytes_length(body)) + "\r\n"
+      for k in map_keys<Text, Text>(headers) {
+        match map_get<Text, Text>(headers, k) {
+          Some(v) => req_head = req_head + k + ": " + v + "\r\n"
+          None => {
+          }
+        }
+      }
+      req_head = req_head + "\r\n"
+      const wire = bytes_concat(bytes_of_text(req_head), body)
+      match write_all_within(conn, wire, timeout_ms) {
+        Err(e) => {
+          net_close(conn)
+          return HttpAttempt.PostSendError(e)
+        }
+        Ok(_) => {
+        }
+      }
+      const rd = read_response_bytes(conn, timeout_ms, max_response_bytes)
+      net_close(conn)
+      match rd {
+        Err(e) => return HttpAttempt.PostSendError(e)
+        Ok(raw) => match parse_http_response(raw) {
+          Ok(resp) => return HttpAttempt.Response(resp)
+          Err(e) => return HttpAttempt.PostSendError(e)
+        }
+      }
+    }
+  }
+}
+
 /// Sends a single HTTP/1.1 or HTTPS request with explicit timeout and response byte limit.
 function http_request(
   method: Text,
@@ -307,46 +443,19 @@ function http_request(
 ) -> Result<HttpResponse, Text>
 effects { net, clock }
 {
-  const u = parse_url(url)?
-  const addr = u.host + ":" + text_of_int(u.port)
-  const conn = if u.https {
-    tls_connect_within(addr, u.host, timeout_ms)?
-  } else {
-    net_connect_within(addr, timeout_ms)?
+  match http_request_detailed(method, url, headers, body, timeout_ms, max_response_bytes) {
+    HttpAttempt.Response(r) => return Ok(r)
+    HttpAttempt.PreSendError(e) => return Err(e)
+    HttpAttempt.PostSendError(e) => return Err(e)
   }
-  var req_head = method + " " + u.path + " HTTP/1.1\r\n"
-  req_head = req_head + "Host: " + host_header(u) + "\r\n"
-  req_head = req_head + "Connection: close\r\n"
-  req_head = req_head + "Content-Length: " + text_of_int(bytes_length(body)) + "\r\n"
-  for k in map_keys<Text, Text>(headers) {
-    match map_get<Text, Text>(headers, k) {
-      Some(v) => req_head = req_head + k + ": " + v + "\r\n"
-      None => {
-      }
-    }
-  }
-  req_head = req_head + "\r\n"
-  const wire = bytes_concat(bytes_of_text(req_head), body)
-  const wr = write_all_within(conn, wire, timeout_ms)
-  match wr {
-    Err(e) => {
-      net_close(conn)
-      return Err(e)
-    }
-    Ok(_) => {
-    }
-  }
-  const rd = read_response_bytes(conn, timeout_ms, max_response_bytes)
-  net_close(conn)
-  const raw = rd?
-  return parse_http_response(raw)
 }
 
 function is_retryable_status(status: I64) -> Bool {
-  return status == 429 || status == 408 || (status >= 500 && status <= 599)
+  return status == 429 || status == 503 || status == 529
 }
 
-/// POSTs JSON with bounded exponential backoff retry on HTTP 429/5xx and transport errors.
+/// POSTs JSON with bounded retry only on pre-transmit connection errors and explicit rate-limit/overload statuses (429/503/529).
+/// Does not blindly replay after post-transmit timeouts so metered completions are not double-billed.
 function http_post_json_retry(
   url: Text,
   headers: Map<Text, Text>,
@@ -363,19 +472,20 @@ effects { net, clock }
   var attempt = 0
   var last_err = "request failed"
   while attempt <= tries {
-    match http_request("POST", url, h, body, timeout_ms, 8388608) {
-      Ok(resp) => {
+    match http_request_detailed("POST", url, h, body, timeout_ms, 8388608) {
+      HttpAttempt.Response(resp) => {
         if !is_retryable_status(resp.status) || attempt == tries {
           return Ok(resp)
         }
         last_err = "HTTP " + text_of_int(resp.status) + ": " + text_of_bytes_lossy(resp.body)
       }
-      Err(e) => {
+      HttpAttempt.PreSendError(e) => {
         if attempt == tries {
           return Err(e)
         }
         last_err = e
       }
+      HttpAttempt.PostSendError(e) => return Err(e)
     }
     const backoff = 500 * (attempt + 1)
     sleep_ms(backoff)
@@ -384,10 +494,14 @@ effects { net, clock }
   return Err(last_err)
 }
 
-/// Fetches a URL via HTTP/HTTPS GET, returning the UTF-8 body truncated to `max_bytes`.
+/// Fetches a public HTTP/HTTPS URL via GET (blocking loopback, private, and link-local hosts against SSRF).
 function http_get_text(url: Text, timeout_ms: I64, max_bytes: I64) -> Result<Text, Text>
 effects { net, clock }
 {
+  const parsed = parse_url(url)?
+  if is_private_or_loopback_host(parsed.host) {
+    return Err("web_fetch blocked non-public destination host: " + parsed.host)
+  }
   var h = map_empty<Text, Text>()
   h = map_set<Text, Text>(h, "User-Agent", "rift-agent/0.1")
   const cap = if max_bytes < 1024 { 1024 } else { max_bytes }

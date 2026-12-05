@@ -87,6 +87,13 @@ function truncate_output(s: Text, max_bytes: I64) -> Text {
   return text_slice(s, 0, cap) + "\n...[truncated " + text_of_int(text_length(s) - cap) + " chars]"
 }
 
+function arg_opt_text(args: Map<Text, Json>, key: Text) -> Option<Text> {
+  match map_get<Text, Json>(args, key) {
+    Some(Json.Text(s)) => return Some(s)
+    _ => return None
+  }
+}
+
 function arg_text(args: Map<Text, Json>, key: Text) -> Text {
   match map_get<Text, Json>(args, key) {
     Some(Json.Text(s)) => return s
@@ -182,17 +189,6 @@ function builtin_tool_defs(mode: agent_types.ApprovalMode) -> List<agent_types.T
     parameters: schema_object(wfp, ["url"]),
   })
 
-  // mcp_call
-  var mp = map_empty<Text, Json>()
-  mp = map_set<Text, Json>(mp, "server_cmd", schema_prop("string", "Stdio MCP server command (e.g. 'rift mcp')"))
-  mp = map_set<Text, Json>(mp, "method", schema_prop("string", "MCP JSON-RPC method (e.g. 'tools/list' or 'tools/call')"))
-  mp = map_set<Text, Json>(mp, "params", schema_prop("object", "JSON-RPC params object"))
-  defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
-    name: "mcp_call",
-    description: "Invoke any stdio MCP server (such as `rift mcp`) over JSON-RPC 2.0.",
-    parameters: schema_object(mp, ["server_cmd", "method"]),
-  })
-
   // subagent
   var sp = map_empty<Text, Json>()
   sp = map_set<Text, Json>(sp, "prompt", schema_prop("string", "Focused sub-task for a scoped child agent"))
@@ -237,6 +233,23 @@ function builtin_tool_defs(mode: agent_types.ApprovalMode) -> List<agent_types.T
         description: "Run a shell command in the workspace directory and return exit code, stdout, and stderr.",
         parameters: schema_object(bp, ["command"]),
       })
+
+      // mcp_call executes arbitrary stdio server commands, so restrict it to FullAuto mode.
+      match mode {
+        agent_types.ApprovalMode.FullAuto => {
+          var mp = map_empty<Text, Json>()
+          mp = map_set<Text, Json>(mp, "server_cmd", schema_prop("string", "Stdio MCP server command (e.g. 'rift mcp')"))
+          mp = map_set<Text, Json>(mp, "method", schema_prop("string", "MCP JSON-RPC method (e.g. 'tools/list' or 'tools/call')"))
+          mp = map_set<Text, Json>(mp, "params", schema_prop("object", "JSON-RPC params object"))
+          defs = list_push<agent_types.ToolDef>(defs, agent_types.ToolDef {
+            name: "mcp_call",
+            description: "Invoke any stdio MCP server (such as `rift mcp`) over JSON-RPC 2.0 (full-auto mode only).",
+            parameters: schema_object(mp, ["server_cmd", "method"]),
+          })
+        }
+        _ => {
+        }
+      }
       return defs
     }
   }
@@ -401,7 +414,11 @@ effects { fs }
     Ok(p) => full = p
     Err(e) => return ToolExecResult { output: e, is_error: true }
   }
-  const content = arg_text(args, "content")
+  var content = ""
+  match arg_opt_text(args, "content") {
+    Some(c) => content = c
+    None => return ToolExecResult { output: "missing or non-string required parameter `content`", is_error: true }
+  }
   match parent_dir(full) {
     Some(pdir) => {
       match dir_create(pdir) {
@@ -434,7 +451,11 @@ effects { fs }
   }
   const raw_path = arg_text(args, "path")
   const old_text = arg_text(args, "old_text")
-  const new_text = arg_text(args, "new_text")
+  var new_text = ""
+  match arg_opt_text(args, "new_text") {
+    Some(nt) => new_text = nt
+    None => return ToolExecResult { output: "missing or non-string required parameter `new_text`", is_error: true }
+  }
   const replace_all = arg_bool(args, "replace_all", false)
   if raw_path == "" || old_text == "" {
     return ToolExecResult { output: "edit_file requires non-empty `path` and `old_text`", is_error: true }
@@ -565,8 +586,33 @@ effects { fs }
   }
 }
 
-function tool_bash(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+function remaining_timeout_secs(cfg: agent_types.AgentConfig) -> Result<I64, Text>
+effects { clock }
+{
+  const req_ms = if cfg.request_timeout_ms > 0 { cfg.request_timeout_ms } else { 120000 }
+  const ms = if cfg.deadline_ms > 0 {
+    const left = cfg.deadline_ms - now_ms()
+    if left <= 0 {
+      return Err("run deadline exceeded before launching child command")
+    }
+    if left < req_ms { left } else { req_ms }
+  } else {
+    req_ms
+  }
+  const secs = (ms + 999) / 1000
+  return Ok(if secs < 1 { 1 } else { secs })
+}
+
+function run_sh_bounded(cwd: Text, cmd: Text, timeout_secs: I64) -> Result<ProcessOutput, Text>
 effects { process }
+{
+  const t = text_of_int(timeout_secs)
+  const wrapped = "if command -v timeout >/dev/null 2>&1; then timeout " + t + " sh -c \"$1\"; else sh -c \"$1\" & pid=$!; (sleep " + t + "; kill -TERM $pid 2>/dev/null; sleep 1; kill -KILL $pid 2>/dev/null) & wpid=$!; wait $pid; rc=$?; kill $wpid 2>/dev/null; wait $wpid 2>/dev/null; exit $rc; fi"
+  return process_run_in(cwd, "sh", ["-c", wrapped, "sh", cmd])
+}
+
+function tool_bash(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
+effects { process, clock }
 {
   match cfg.mode {
     agent_types.ApprovalMode.ReadOnly => {
@@ -585,7 +631,12 @@ effects { process }
   if text_trim(cmd) == "" {
     return ToolExecResult { output: "missing required parameter `command`", is_error: true }
   }
-  match process_run_in(cfg.cwd, "sh", ["-c", cmd]) {
+  var timeout_secs = 120
+  match remaining_timeout_secs(cfg) {
+    Ok(s) => timeout_secs = s
+    Err(e) => return ToolExecResult { output: e, is_error: true }
+  }
+  match run_sh_bounded(cfg.cwd, cmd, timeout_secs) {
     Ok(out) => {
       var body = "exit_code: " + text_of_int(out.status)
       if out.stdout != "" {
@@ -617,14 +668,24 @@ effects { net, clock }
   }
 }
 
-/// Calls any stdio MCP server using JSON-RPC 2.0 (`initialize` + requested `method`).
+/// Calls any stdio MCP server using JSON-RPC 2.0 (`initialize` + requested `method`). Restricted to `FullAuto` mode.
 function tool_mcp_call(cfg: agent_types.AgentConfig, args: Map<Text, Json>) -> ToolExecResult
-effects { process }
+effects { process, clock }
 {
+  match cfg.mode {
+    agent_types.ApprovalMode.FullAuto => {
+    }
+    _ => return ToolExecResult { output: "mcp_call requires full-auto approval mode", is_error: true }
+  }
   const server_cmd = arg_text(args, "server_cmd")
   const method = arg_text(args, "method")
   if text_trim(server_cmd) == "" || text_trim(method) == "" {
     return ToolExecResult { output: "mcp_call requires `server_cmd` and `method`", is_error: true }
+  }
+  var timeout_secs = 120
+  match remaining_timeout_secs(cfg) {
+    Ok(s) => timeout_secs = s
+    Err(e) => return ToolExecResult { output: e, is_error: true }
   }
   const params = match map_get<Text, Json>(args, "params") {
     Some(v) => v
@@ -645,7 +706,7 @@ effects { process }
   const req_lines = json_text(Json.Object(init_req)) + "\n" + json_text(Json.Object(call_req)) + "\n"
   const b64 = base64_encode(bytes_of_text(req_lines))
   const sh_cmd = "printf '%s' '" + b64 + "' | base64 -d | " + server_cmd
-  match process_run_in(cfg.cwd, "sh", ["-c", sh_cmd]) {
+  match run_sh_bounded(cfg.cwd, sh_cmd, timeout_secs) {
     Ok(out) => {
       const resp = if text_trim(out.stdout) != "" { out.stdout } else { out.stderr }
       return ToolExecResult {
