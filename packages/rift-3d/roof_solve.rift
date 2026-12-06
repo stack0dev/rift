@@ -28,6 +28,10 @@ type SolveConfig = record {
   /// Quadratic slope regularization weight anchoring seamed facets toward their input `(a, b)` slope
   /// so narrow or sparsely sampled facets shift vertically instead of over-steepening to chase seams.
   slope_reg_weight: F64
+  /// Soft horizontal-eave quadratic penalty (`0.5 * w * (a*dx + b*dy)^2`) applied to outer `eave` edges
+  /// (`length >= 1.5 m`) whose input planes are already nearly horizontal (`|dz0| <= 0.20 m`), preventing
+  /// seam leverage or sparse canopy data from rolling a level eave (`<= 0.0` disables).
+  eave_level_weight: F64
   /// Maximum allowed 2D slope-vector drift (in rise-over-12 pitch units, e.g. `2.0` -> `|Δ(a,b)| <= 2/12`)
   /// from the original input plane on seamed facets, enforced as a hard projected radius (`<= 0.0` disables).
   max_pitch_drift_12: F64
@@ -47,6 +51,7 @@ function default_config() -> SolveConfig {
     snap_seam_vertices: false,
     max_vertex_shift_m: 0.25,
     slope_reg_weight: 100.0,
+    eave_level_weight: 2000.0,
     max_pitch_drift_12: 2.0,
     max_iters: 24,
   }
@@ -1427,7 +1432,86 @@ function project_theta_slope_radius(
   return out
 }
 
-/// Evaluates the coupled global objective `E(theta) = E_data(theta) + E_seam(theta) + E_reg(theta) + E_slope(theta)`
+/// Per-facet 2x2 symmetric PSD slope penalty `0.5 * (aa * a^2 + 2 * ab * a * b + bb * b^2)`
+/// derived from long outer `eave` edges whose initial planes are already nearly horizontal.
+type EaveLevelQuad = record {
+  aa: F64
+  ab: F64
+  bb: F64
+}
+
+function collect_eave_level_quads(
+  model: roof.RoofModel,
+  orig_facets: List<roof.RoofFacet>,
+  cfg: SolveConfig
+) -> List<EaveLevelQuad> {
+  const nf = list_length<roof.RoofFacet>(model.facets)
+  var quads: List<EaveLevelQuad> = []
+  var fi = 0
+  while fi < nf {
+    quads = list_push<EaveLevelQuad>(quads, EaveLevelQuad { aa: 0.0, ab: 0.0, bb: 0.0 })
+    fi = fi + 1
+  }
+  if cfg.eave_level_weight <= 0.0 || nf == 0 {
+    return quads
+  }
+  for e in model.edges {
+    const is_outer = match e.seam_role {
+      Some(r) => r == "outer"
+      None => true
+    }
+    if e.kind != "eave" || !is_outer {
+      continue
+    }
+    const dx = e.p1.x - e.p0.x
+    const dy = e.p1.y - e.p0.y
+    const len = f64_sqrt(dx * dx + dy * dy)
+    if len < 1.5 {
+      continue
+    }
+    var idx = 0
+    while idx < nf {
+      const f = model.facets[idx]
+      const ring = f.outer
+      const rn = list_length<poly.Pt2>(ring)
+      var owns = false
+      var vi = 0
+      while vi < rn {
+        const p0 = ring[vi]
+        const p1 = ring[(vi + 1) % rn]
+        const ov = roof_check.parallel_overlap(e.p0, e.p1, p0, p1, 0.08)
+        if ov.found && ov.length >= f64_min(len * 0.5, 0.75) {
+          owns = true
+          break
+        }
+        vi = vi + 1
+      }
+      if owns {
+        const orig_p = orig_facets[idx].plane
+        const dz0 = orig_p.a * dx + orig_p.b * dy
+        if f64_abs(dz0) <= 0.20 {
+          // Exact integral of (z(t) - z_mid)^2 along the eave is (len / 12) * (a*dx + b*dy)^2,
+          // matching the per-meter units of `seam_weight`.
+          const w = (cfg.eave_level_weight * len) / 12.0
+          const prev = quads[idx]
+          quads = list_set<EaveLevelQuad>(
+            quads,
+            idx,
+            EaveLevelQuad {
+              aa: prev.aa + w * dx * dx,
+              ab: prev.ab + w * dx * dy,
+              bb: prev.bb + w * dy * dy,
+            }
+          )
+        }
+      }
+      idx = idx + 1
+    }
+  }
+  return quads
+}
+
+/// Evaluates the coupled global objective `E(theta) = E_data(theta) + E_seam(theta) + E_reg(theta) + E_slope(theta) + E_eave(theta)`
 /// using the cancellation-free centered data quadratic (omitting constant `var_z` independent of `theta`).
 function eval_objective(
   theta: List<F64>,
@@ -1435,6 +1519,7 @@ function eval_objective(
   stats: List<CenteredObs>,
   seams: List<SharedSeam>,
   slope_reg_scales: List<F64>,
+  eave_quads: List<EaveLevelQuad>,
   cx: F64,
   cy: F64,
   cfg: SolveConfig
@@ -1466,6 +1551,8 @@ function eval_objective(
     if sw > 0.0 {
       total = total + 0.5 * sw * (da * da + db * db)
     }
+    const eq = eave_quads[i]
+    total = total + 0.5 * (eq.aa * a * a + 2.0 * eq.ab * a * b + eq.bb * b * b)
     i = i + 1
   }
 
@@ -1518,6 +1605,7 @@ function optimize_planes_lm(
   facet_centers: List<poly.Pt2>,
   seams: List<SharedSeam>,
   weak_slope_scales: List<F64>,
+  eave_quads: List<EaveLevelQuad>,
   cx: F64,
   cy: F64,
   cfg: SolveConfig
@@ -1532,7 +1620,7 @@ function optimize_planes_lm(
   const tau = cfg.max_pitch_drift_12 / 12.0
   // Project warm start onto the feasible slope-drift disk so newly seamed / weak facets also obey the limit.
   var theta = project_theta_slope_radius(theta_init, theta_prior, stats, facet_centers, cx, cy, slope_reg_scales, tau)
-  var cur_obj = eval_objective(theta, theta_prior, stats, seams, slope_reg_scales, cx, cy, cfg)
+  var cur_obj = eval_objective(theta, theta_prior, stats, seams, slope_reg_scales, eave_quads, cx, cy, cfg)
   var lambda = 0.001
   var iters = 0
   const reg_eps = 0.00001
@@ -1570,11 +1658,12 @@ function optimize_planes_lm(
       const nu = co.n * co.cu
       const nv = co.n * co.cv
 
-      const h_aa = co.var_u + nu * co.cu + reg_eps + slope_w
-      const h_ab = co.cov_uv + nu * co.cv
-      const h_bb = co.var_v + nv * co.cv + reg_eps + slope_w
-      const g_a = (a * co.var_u + b * co.cov_uv - co.cov_uz) + nu * r_mean + (reg_eps + slope_w) * da
-      const g_b = (a * co.cov_uv + b * co.var_v - co.cov_vz) + nv * r_mean + (reg_eps + slope_w) * db
+      const eq = eave_quads[fi]
+      const h_aa = co.var_u + nu * co.cu + reg_eps + slope_w + eq.aa
+      const h_ab = co.cov_uv + nu * co.cv + eq.ab
+      const h_bb = co.var_v + nv * co.cv + reg_eps + slope_w + eq.bb
+      const g_a = (a * co.var_u + b * co.cov_uv - co.cov_uz) + nu * r_mean + (reg_eps + slope_w) * da + eq.aa * a + eq.ab * b
+      const g_b = (a * co.cov_uv + b * co.var_v - co.cov_vz) + nv * r_mean + (reg_eps + slope_w) * db + eq.ab * a + eq.bb * b
       const g_c = co.n * r_mean + reg_eps * dc
 
       h = add_mat(h, dim, base, base, h_aa)
@@ -1691,7 +1780,7 @@ function optimize_planes_lm(
           }
           si = si + 1
         }
-        const cand_obj = eval_objective(cand, theta_prior, stats, seams, slope_reg_scales, cx, cy, cfg)
+        const cand_obj = eval_objective(cand, theta_prior, stats, seams, slope_reg_scales, eave_quads, cx, cy, cfg)
         if cand_obj <= cur_obj + 0.000000000001 {
           theta = cand
           const rel_drop = cur_obj - cand_obj
@@ -3058,6 +3147,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     snap_seam_vertices: raw_cfg.snap_seam_vertices,
     max_vertex_shift_m: if f64_is_finite(raw_cfg.max_vertex_shift_m) { f64_max(0.0, raw_cfg.max_vertex_shift_m) } else { 0.0 },
     slope_reg_weight: if f64_is_finite(raw_cfg.slope_reg_weight) { f64_max(0.0, raw_cfg.slope_reg_weight) } else { 0.0 },
+    eave_level_weight: if f64_is_finite(raw_cfg.eave_level_weight) { f64_max(0.0, raw_cfg.eave_level_weight) } else { 0.0 },
     max_pitch_drift_12: if f64_is_finite(raw_cfg.max_pitch_drift_12) { f64_max(0.0, raw_cfg.max_pitch_drift_12) } else { 0.0 },
     max_iters: int_max(1, int_min(200, raw_cfg.max_iters)),
   }
@@ -3147,7 +3237,8 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   // can never re-admit a pre-existing structural step.
   var admitted_spans = collect_initial_admitted_spans(cur_model, model.facets, cfg.max_seam_snap_m)
   var final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
-  const lm1 = optimize_planes_lm(theta0, theta0, stats, facet_centers, final_seams, weak_slope_scales, cx, cy, cfg)
+  var eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
+  const lm1 = optimize_planes_lm(theta0, theta0, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, cx, cy, cfg)
   var cur_theta = lm1.theta
   var total_iters = lm1.iterations
   const applied1 = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -3167,7 +3258,8 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     plan_gaps_closed = plan_gaps_closed + plan_out2.closed_count
     admitted_spans = plan_out2.admitted_spans
     final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
-    const lm1b = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, weak_slope_scales, cx, cy, cfg)
+    eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
+    const lm1b = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, cx, cy, cfg)
     cur_theta = lm1b.theta
     total_iters = total_iters + lm1b.iterations
     const applied1b = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -3188,7 +3280,8 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     }
     admitted_spans = vsnap.admitted_spans
     final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
-    const lm2 = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, weak_slope_scales, cx, cy, cfg)
+    eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
+    const lm2 = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, cx, cy, cfg)
     cur_theta = lm2.theta
     total_iters = total_iters + lm2.iterations
     const applied2 = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -5825,5 +5918,70 @@ example verify_solver_invariants()
   }
   const wp_res = solve_roof(weak_porch_model, default_config())
   const wp_diag = wp_res.facet_diagnostics[0]
-  return !wp_diag.clamped && wp_diag.pitch_drift_12 < 0.5
+  if wp_diag.clamped || wp_diag.pitch_drift_12 >= 0.5 {
+    return false
+  }
+
+  // 21. Long outer eave (`>= 1.5 m`) whose input plane is level stays horizontal under `eave_level_weight`
+  //     even when sparse canopy samples or seam leverage try to roll it.
+  const canopy_eave_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "canopy_west",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(3.0, 0.0), poly.pt2(3.0, 7.0), poly.pt2(0.0, 7.0)],
+        holes: [],
+        plane: poly.plane(0.5, 0.0, 3.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: Some(0.15),
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "strong_east",
+        outer: [poly.pt2(3.0, 0.0), poly.pt2(8.0, 0.0), poly.pt2(8.0, 7.0), poly.pt2(3.0, 7.0)],
+        holes: [],
+        plane: poly.plane(-0.5, 0.06, 5.79),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: Some(stats_from_points([
+          vec3.v3(3.0, 0.0, 4.29),
+          vec3.v3(8.0, 0.0, 1.79),
+          vec3.v3(3.0, 7.0, 4.71),
+          vec3.v3(8.0, 7.0, 2.21),
+          vec3.v3(5.5, 3.5, 3.25),
+          vec3.v3(4.0, 2.0, 3.91),
+          vec3.v3(7.0, 5.0, 2.59),
+          vec3.v3(5.0, 6.0, 3.65),
+          vec3.v3(6.0, 1.0, 2.85),
+          vec3.v3(4.5, 4.5, 3.81),
+        ], 5.0, 3.5)),
+        dsm_stats: None,
+        data_weight_scale: Some(500.0),
+        extra: no_meta,
+      },
+    ],
+    edges: [
+      roof.RoofEdge {
+        p0: poly.pt2(0.0, 0.0),
+        p1: poly.pt2(0.0, 7.0),
+        z0: Some(3.0),
+        z1: Some(3.0),
+        kind: "eave",
+        seam_role: Some("outer"),
+        extra: no_meta,
+      },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const eave_off = solve_roof(canopy_eave_model, SolveConfig { ..default_config(), eave_level_weight: 0.0 })
+  const eave_on = solve_roof(canopy_eave_model, default_config())
+  const dz_off = f64_abs(poly.eval_plane(eave_off.model.facets[0].plane, 0.0, 7.0) - poly.eval_plane(eave_off.model.facets[0].plane, 0.0, 0.0))
+  const dz_on = f64_abs(poly.eval_plane(eave_on.model.facets[0].plane, 0.0, 7.0) - poly.eval_plane(eave_on.model.facets[0].plane, 0.0, 0.0))
+  return dz_off > 0.25 && dz_on < 0.20 && dz_on < dz_off * 0.65
 }
