@@ -562,6 +562,11 @@ example match parse_roof_json(json_text(roof_to_json(demo_house_model()))) {
     match f.data_weight_scale {
       Some(sc) => fo = map_set<Text, Json>(fo, "data_weight_scale", Json.Float(sc))
       None => {
+        match map_get<Text, Json>(fo, "quality") {
+          Some(_) => fo = map_set<Text, Json>(fo, "data_weight_scale", Json.Null)
+          None => {
+          }
+        }
       }
     }
     farr = list_push<Json>(farr, Json.Object(fo))
@@ -1371,6 +1376,28 @@ example verify_parse_roof_json()
     Err(_) => true
   }
   if !bad_rejected {
+    return false
+  }
+  // Explicit null data_weight_scale paired with retained numeric quality must roundtrip as None (scale 1.0)
+  // rather than reactivating the quality fallback on reload (even if quality is negative).
+  const null_scale_sample = "{\"facets\":[{\"id\":\"f1\",\"outer\":[[0,0],[10,0],[10,5],[0,5]],\"plane\":[0,0.5,3],\"data_weight_scale\":null,\"quality\":-1}],\"edges\":[]}"
+  const null_scale_ok = match parse_roof_json(null_scale_sample) {
+    Ok(nm) => match nm.facets[0].data_weight_scale {
+      Some(_) => false
+      None => match parse_roof_json(json_text(roof_to_json(nm))) {
+        Ok(nm2) => match nm2.facets[0].data_weight_scale {
+          Some(_) => false
+          None => match map_get<Text, Json>(nm2.facets[0].extra, "quality") {
+            Some(Json.Int(q)) => q == -1
+            _ => false
+          }
+        }
+        Err(_) => false
+      }
+    }
+    Err(_) => false
+  }
+  if !null_scale_ok {
     return false
   }
   match parse_roof_json(sample) {

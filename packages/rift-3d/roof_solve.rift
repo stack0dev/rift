@@ -677,6 +677,90 @@ function add_local_stats(a: LocalStats, b: LocalStats) -> LocalStats {
   }
 }
 
+/// Adds a soft input-slope prior `(a0, b0)` ONLY along XY eigendirections that have no numerical support
+/// in the combined observation moments `ls`, so directions observed by DSM are never biased by a LiDAR-only prior.
+function add_unsupported_slope_prior(ls: LocalStats, a0: F64, b0: F64, prior_var: F64) -> LocalStats {
+  if ls.n <= 0.0 || prior_var <= 0.0 {
+    return ls
+  }
+  const cu = ls.su / ls.n
+  const cv = ls.sv / ls.n
+  const mz = ls.sz / ls.n
+  var var_u = f64_max(0.0, ls.suu - ls.su * cu)
+  var var_v = f64_max(0.0, ls.svv - ls.sv * cv)
+  var cov_uv = ls.suv - ls.su * cv
+  var cov_uz = ls.suz - ls.su * mz
+  var cov_vz = ls.svz - ls.sv * mz
+
+  const mid = 0.5 * (var_u + var_v)
+  const diff = 0.5 * (var_u - var_v)
+  const rad = f64_sqrt(diff * diff + cov_uv * cov_uv)
+  const lam1 = mid + rad
+  const det = var_u * var_v - cov_uv * cov_uv
+  const lam2 = if lam1 > 0.0 { f64_max(0.0, det / lam1) } else { 0.0 }
+
+  var e1x = 1.0
+  var e1y = 0.0
+  if rad > 0.000000000000000000000000000001 {
+    if var_u >= var_v {
+      const vx1 = diff + rad
+      const vy1 = cov_uv
+      const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
+      if n1 > 0.0 {
+        e1x = vx1 / n1
+        e1y = vy1 / n1
+      }
+    } else {
+      const vx1 = cov_uv
+      const vy1 = rad - diff
+      const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
+      if n1 > 0.0 {
+        e1x = vx1 / n1
+        e1y = vy1 / n1
+      }
+    }
+  }
+  const e2x = -e1y
+  const e2y = e1x
+
+  const keep1 = lam1 > 0.000000000001
+  const keep2 = lam2 > lam1 * 0.000000000001 && lam2 > 0.000000000001
+  if keep1 && keep2 {
+    return ls
+  }
+
+  const k_lam1 = if keep1 { lam1 } else { prior_var }
+  const k_g1 = if keep1 { e1x * cov_uz + e1y * cov_vz } else { prior_var * (a0 * e1x + b0 * e1y) }
+  const k_lam2 = if keep2 { lam2 } else { prior_var }
+  const k_g2 = if keep2 { e2x * cov_uz + e2y * cov_vz } else { prior_var * (a0 * e2x + b0 * e2y) }
+  var szz_out = ls.szz
+  if !keep1 {
+    const s0_1 = a0 * e1x + b0 * e1y
+    szz_out = szz_out + prior_var * s0_1 * s0_1
+  }
+  if !keep2 {
+    const s0_2 = a0 * e2x + b0 * e2y
+    szz_out = szz_out + prior_var * s0_2 * s0_2
+  }
+  var_u = k_lam1 * e1x * e1x + k_lam2 * e2x * e2x
+  var_v = k_lam1 * e1y * e1y + k_lam2 * e2y * e2y
+  cov_uv = k_lam1 * e1x * e1y + k_lam2 * e2x * e2y
+  cov_uz = k_g1 * e1x + k_g2 * e2x
+  cov_vz = k_g1 * e1y + k_g2 * e2y
+  return LocalStats {
+    n: ls.n,
+    su: ls.su,
+    sv: ls.sv,
+    sz: ls.sz,
+    suu: var_u + ls.su * cu,
+    suv: cov_uv + ls.su * cv,
+    svv: var_v + ls.sv * cv,
+    suz: cov_uz + ls.su * mz,
+    svz: cov_vz + ls.sv * mz,
+    szz: szz_out,
+  }
+}
+
 function facet_local_stats(f: roof.RoofFacet, cx: F64, cy: F64, cfg: SolveConfig) -> LocalStats {
   const scale = match f.data_weight_scale {
     Some(s) => if f64_is_finite(s) { f64_max(0.0, s) } else { 1.0 }
@@ -685,13 +769,15 @@ function facet_local_stats(f: roof.RoofFacet, cx: F64, cy: F64, cfg: SolveConfig
   if scale <= 0.0 {
     return zero_local_stats()
   }
+  // Validate and shift raw observation sources without injecting per-source slope priors yet;
+  // combine LiDAR + DSM first, then anchor only directions unsupported by the combined observations.
   const lidar_opt = match f.lidar_stats {
-    Some(st) => shift_lidar_stats_with_prior(st, cx, cy, f.plane.a, f.plane.b, true)
+    Some(st) => shift_lidar_stats(st, cx, cy)
     None => None
   }
   const dsm_opt = if cfg.dsm_weight > 0.0 {
     match f.dsm_stats {
-      Some(st) => shift_lidar_stats_with_prior(st, cx, cy, f.plane.a, f.plane.b, true)
+      Some(st) => shift_lidar_stats(st, cx, cy)
       None => None
     }
   } else {
@@ -701,21 +787,23 @@ function facet_local_stats(f: roof.RoofFacet, cx: F64, cy: F64, cfg: SolveConfig
   match lidar_opt {
     Some(lls) => {
       const scaled_l = scale_local_stats(lls, scale)
-      match dsm_opt {
-        Some(dls) => return add_local_stats(scaled_l, scale_local_stats(dls, dsm_rel))
-        None => return scaled_l
+      const combined = match dsm_opt {
+        Some(dls) => add_local_stats(scaled_l, scale_local_stats(dls, dsm_rel))
+        None => scaled_l
       }
+      return add_unsupported_slope_prior(combined, f.plane.a, f.plane.b, scale)
     }
     None => {
       match dsm_opt {
-        Some(dls) => return scale_local_stats(dls, dsm_rel)
+        Some(dls) => return add_unsupported_slope_prior(scale_local_stats(dls, dsm_rel), f.plane.a, f.plane.b, dsm_rel)
         None => return scale_local_stats(synthesize_facet_stats(f, cx, cy), scale)
       }
     }
   }
 }
 
-/// Evaluates exact vertical RMS (meters) of `pl` against valid observation moments `st` when `szz` is known.
+/// Evaluates exact vertical RMS (meters) of `pl` against valid observation moments `st` when `szz` is known,
+/// using the centered mean-residual + covariance form so large elevation offsets (e.g. z ~ 1e8) avoid binary64 cancellation.
 function plane_rms_against_stats(pl: poly.Plane, st: roof.LidarStats, cx: F64, cy: F64) -> Option<F64> {
   match st.szz {
     None => return None
@@ -723,21 +811,29 @@ function plane_rms_against_stats(pl: poly.Plane, st: roof.LidarStats, cx: F64, c
       match shift_lidar_stats(st, cx, cy) {
         None => return None
         Some(_) => {
+          const mx = st.sx / st.n
+          const my = st.sy / st.n
+          const mz = st.sz / st.n
+          const var_x = f64_max(0.0, st.sxx - st.sx * mx)
+          const var_y = f64_max(0.0, st.syy - st.sy * my)
+          const cov_xy = st.sxy - st.sx * my
+          const cov_xz = st.sxz - st.sx * mz
+          const cov_yz = st.syz - st.sy * mz
+          const var_z = f64_max(0.0, szz - st.sz * mz)
           const a = pl.a
           const b = pl.b
-          const c = poly.eval_plane(pl, st.ox, st.oy)
-          const quad =
-            a * a * st.sxx +
-            b * b * st.syy +
-            c * c * st.n +
-            2.0 * a * b * st.sxy +
-            2.0 * a * c * st.sx +
-            2.0 * b * c * st.sy -
-            2.0 * a * st.sxz -
-            2.0 * b * st.syz -
-            2.0 * c * st.sz +
-            szz
-          return Some(f64_sqrt(f64_max(0.0, quad) / st.n))
+          const r_mean = poly.eval_plane(pl, st.ox + mx, st.oy + my) - mz
+          const q_centered = f64_max(
+            0.0,
+            a * a * var_x +
+            b * b * var_y +
+            2.0 * a * b * cov_xy -
+            2.0 * a * cov_xz -
+            2.0 * b * cov_yz +
+            var_z
+          )
+          const total_sq = st.n * r_mean * r_mean + q_centered
+          return Some(f64_sqrt(f64_max(0.0, total_sq) / st.n))
         }
       }
     }
@@ -4584,7 +4680,59 @@ example verify_solver_invariants()
     Some(Json.Text(s)) => s == "step_eave"
     _ => false
   }
-  return v2_step_res.after_report.ok &&
-    f64_abs((step_hi_z - step_lo_z) - 0.60) < 0.02 &&
-    step_edge_extra_ok
+  if !v2_step_res.after_report.ok || f64_abs((step_hi_z - step_lo_z) - 0.60) >= 0.02 || !step_edge_extra_ok {
+    return false
+  }
+
+  // 16. Rank-0 / collinear LiDAR combined with full-spread DSM must let DSM determine the slope without
+  //     being biased by an injected LiDAR-only input-slope prior; and centered RMS must stay exact at z = 1e8.
+  const st_coinc_lidar = stats_from_points([
+    vec3.v3(0.0, 0.0, 3.0),
+    vec3.v3(0.0, 0.0, 3.0),
+    vec3.v3(0.0, 0.0, 3.0),
+    vec3.v3(0.0, 0.0, 3.0),
+  ], 0.0, 0.0)
+  const st_sloped_dsm = stats_from_points([
+    vec3.v3(-1.0, -1.0, 2.5),
+    vec3.v3(1.0, -1.0, 3.5),
+    vec3.v3(-1.0, 1.0, 2.5),
+    vec3.v3(1.0, 1.0, 3.5),
+  ], 0.0, 0.0)
+  const dsm_slope_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "dsm_slope",
+        outer: [poly.pt2(-2.0, -2.0), poly.pt2(2.0, -2.0), poly.pt2(2.0, 2.0), poly.pt2(-2.0, 2.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_coinc_lidar),
+        dsm_stats: Some(st_sloped_dsm),
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const dsm_slope_res = solve_roof(dsm_slope_model, default_config())
+  if f64_abs(dsm_slope_res.model.facets[0].plane.a - 0.5) > 0.001 || f64_abs(dsm_slope_res.model.facets[0].plane.b) > 0.001 {
+    return false
+  }
+  const st_high_z = stats_from_points([
+    vec3.v3(-1.0, -1.0, 100000000.0),
+    vec3.v3(1.0, -1.0, 100000000.0),
+    vec3.v3(-1.0, 1.0, 100000000.0),
+    vec3.v3(1.0, 1.0, 100000000.0),
+  ], 0.0, 0.0)
+  const high_z_rms_ok = match plane_rms_against_stats(poly.plane(0.0, 0.0, 100000001.0), st_high_z, 0.0, 0.0) {
+    Some(r) => f64_abs(r - 1.0) < 0.001
+    None => false
+  }
+  return high_z_rms_ok
 }
