@@ -274,19 +274,29 @@ function facet_area_2d(f: roof.RoofFacet) -> F64 {
   return f64_max(0.01, area)
 }
 
-/// Shifts explicit `LidarStats` from `(st.ox, st.oy)` to global model center `(cx, cy)` via exact parallel-axis identities.
-/// Validates centered covariance & Z cross-moments in the supplied moment frame BEFORE translating to `(cx, cy)`
-/// via exact 2x2 eigen-decomposition of the XY covariance, enforcing full 3x3 PSD consistency, projecting rank-one
-/// cross-moments onto the column space, and dropping only cancellation-corrupted slope eigendirections while retaining
-/// the LiDAR mean height (and optionally anchoring dropped directions to the input plane slope `(a0, b0)`).
-function shift_lidar_stats_with_prior(
+/// Translation-invariant centered observation sufficient statistics at model-local mean `(cu, cv, mz)`.
+/// Preserving centered covariance directly through LiDAR + DSM merging eliminates translation
+/// cancellation (`suu - su*cu`) and keeps slope-support classification independent of `data_weight_scale`.
+type CenteredObs = record {
+  n: F64
+  cu: F64
+  cv: F64
+  mz: F64
+  var_u: F64
+  cov_uv: F64
+  var_v: F64
+  cov_uz: F64
+  cov_vz: F64
+  szz: F64
+}
+
+/// Validates raw `LidarStats` PSD & binary64 conditioning in the source frame and returns
+/// translation-invariant centered observation moments at model center `(cx, cy)` without injecting priors.
+function validate_centered_obs(
   st: roof.LidarStats,
   cx: F64,
-  cy: F64,
-  a0: F64,
-  b0: F64,
-  use_prior: Bool
-) -> Option<LocalStats> {
+  cy: F64
+) -> Option<CenteredObs> {
   const szz_val = match st.szz {
     Some(v) => v
     None => 0.0
@@ -439,10 +449,10 @@ function shift_lidar_stats_with_prior(
   //    so the LiDAR mean height and all well-conditioned slopes are preserved without O(1) drift.
   const keep1 = lam1 > 0.000000000001 && eps_g1 <= 0.01 * lam1 && eps_lam1 <= 0.05 * lam1
   const keep2 = lam2 > lam1 * 0.000000000001 && lam2 > 0.000000000001 && eps_g2 <= 0.01 * lam2 && eps_lam2 <= 0.05 * lam2
-  var k_lam1 = if keep1 { lam1 } else { 0.0 }
-  var k_g1 = if keep1 { g1 } else { 0.0 }
-  var k_lam2 = if keep2 { lam2 } else { 0.0 }
-  var k_g2 = if keep2 { g2 } else { 0.0 }
+  const k_lam1 = if keep1 { lam1 } else { 0.0 }
+  const k_g1 = if keep1 { g1 } else { 0.0 }
+  const k_lam2 = if keep2 { lam2 } else { 0.0 }
+  const k_g2 = if keep2 { g2 } else { 0.0 }
 
   var z_fix = 0.0
   if has_vz && (keep1 || keep2) {
@@ -467,26 +477,8 @@ function shift_lidar_stats_with_prior(
     }
   }
 
-  var szz_out = szz_val + z_fix
-  var rebuilt = !keep1 || !keep2
-  if use_prior && (!keep1 || !keep2) {
-    const prior_var = 1.0
-    if !keep1 {
-      const s0_1 = a0 * e1x + b0 * e1y
-      k_lam1 = prior_var
-      k_g1 = prior_var * s0_1
-      szz_out = szz_out + prior_var * s0_1 * s0_1
-      rebuilt = true
-    }
-    if !keep2 {
-      const s0_2 = a0 * e2x + b0 * e2y
-      k_lam2 = prior_var
-      k_g2 = prior_var * s0_2
-      szz_out = szz_out + prior_var * s0_2 * s0_2
-      rebuilt = true
-    }
-  }
-  if rebuilt {
+  const szz_out = szz_val + z_fix
+  if !keep1 || !keep2 {
     var_x = k_lam1 * e1x * e1x + k_lam2 * e2x * e2x
     var_y = k_lam1 * e1y * e1y + k_lam2 * e2y * e2y
     cov_xy = k_lam1 * e1x * e1y + k_lam2 * e2x * e2y
@@ -494,24 +486,154 @@ function shift_lidar_stats_with_prior(
     cov_yz = k_g1 * e1y + k_g2 * e2y
   }
 
-  // 6. Reconstruct moments at `(cx, cy)` directly from the translation-invariant centered covariance + shifted mean.
+  // 6. Keep translation-invariant centered covariance + shifted mean `(cu, cv, mz)` before forming uncentered moments.
   const cu = mx0 + dx
   const cv = my0 + dy
-  const su = st.n * cu
-  const sv = st.n * cv
-  const suu = var_x + su * cu
-  const suv = cov_xy + su * cv
-  const svv = var_y + sv * cv
-  const suz = cov_xz + su * mz
-  const svz = cov_yz + sv * mz
-  if !f64_is_finite(su) || !f64_is_finite(sv) || !f64_is_finite(suu) || !f64_is_finite(suv) || !f64_is_finite(svv) || !f64_is_finite(suz) || !f64_is_finite(svz) || !f64_is_finite(szz_out) {
+  if !f64_is_finite(cu) || !f64_is_finite(cv) || !f64_is_finite(mz) || !f64_is_finite(var_x) || !f64_is_finite(cov_xy) || !f64_is_finite(var_y) || !f64_is_finite(cov_xz) || !f64_is_finite(cov_yz) || !f64_is_finite(szz_out) {
+    return None
+  }
+  return Some(CenteredObs {
+    n: st.n,
+    cu: cu,
+    cv: cv,
+    mz: mz,
+    var_u: f64_max(0.0, var_x),
+    cov_uv: cov_xy,
+    var_v: f64_max(0.0, var_y),
+    cov_uz: cov_xz,
+    cov_vz: cov_yz,
+    szz: szz_out,
+  })
+}
+
+function scale_centered_obs(obs: CenteredObs, s: F64) -> CenteredObs {
+  return CenteredObs {
+    n: obs.n * s,
+    cu: obs.cu,
+    cv: obs.cv,
+    mz: obs.mz,
+    var_u: obs.var_u * s,
+    cov_uv: obs.cov_uv * s,
+    var_v: obs.var_v * s,
+    cov_uz: obs.cov_uz * s,
+    cov_vz: obs.cov_vz * s,
+    szz: obs.szz * s,
+  }
+}
+
+/// Exact Chan parallel-axis merge of two centered observation records without subtraction cancellation.
+function merge_centered_obs(a: CenteredObs, b: CenteredObs) -> CenteredObs {
+  const n = a.n + b.n
+  if n <= 0.0 {
+    return a
+  }
+  const du = b.cu - a.cu
+  const dv = b.cv - a.cv
+  const dz = b.mz - a.mz
+  const frac_b = b.n / n
+  const w_sep = (a.n * b.n) / n
+  return CenteredObs {
+    n: n,
+    cu: a.cu + frac_b * du,
+    cv: a.cv + frac_b * dv,
+    mz: a.mz + frac_b * dz,
+    var_u: a.var_u + b.var_u + w_sep * du * du,
+    cov_uv: a.cov_uv + b.cov_uv + w_sep * du * dv,
+    var_v: a.var_v + b.var_v + w_sep * dv * dv,
+    cov_uz: a.cov_uz + b.cov_uz + w_sep * du * dz,
+    cov_vz: a.cov_vz + b.cov_vz + w_sep * dv * dz,
+    szz: a.szz + b.szz,
+  }
+}
+
+/// Converts centered observations into model-centered `LocalStats`, optionally anchoring only
+/// XY eigendirections unsupported by the combined observations to the input slope `(a0, b0)`.
+function centered_obs_to_local_stats(
+  obs: CenteredObs,
+  a0: F64,
+  b0: F64,
+  use_prior: Bool,
+  support_eps: F64
+) -> Option<LocalStats> {
+  var var_u = f64_max(0.0, obs.var_u)
+  var var_v = f64_max(0.0, obs.var_v)
+  var cov_uv = obs.cov_uv
+  var cov_uz = obs.cov_uz
+  var cov_vz = obs.cov_vz
+  var szz_out = obs.szz
+
+  if use_prior && obs.n > 0.0 {
+    const mid = 0.5 * (var_u + var_v)
+    const diff = 0.5 * (var_u - var_v)
+    const rad = f64_sqrt(diff * diff + cov_uv * cov_uv)
+    const lam1 = mid + rad
+    const det = var_u * var_v - cov_uv * cov_uv
+    const lam2 = if lam1 > 0.0 { f64_max(0.0, det / lam1) } else { 0.0 }
+
+    var e1x = 1.0
+    var e1y = 0.0
+    if rad > 0.000000000000000000000000000001 {
+      if var_u >= var_v {
+        const vx1 = diff + rad
+        const vy1 = cov_uv
+        const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
+        if n1 > 0.0 {
+          e1x = vx1 / n1
+          e1y = vy1 / n1
+        }
+      } else {
+        const vx1 = cov_uv
+        const vy1 = rad - diff
+        const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
+        if n1 > 0.0 {
+          e1x = vx1 / n1
+          e1y = vy1 / n1
+        }
+      }
+    }
+    const e2x = -e1y
+    const e2y = e1x
+
+    const keep1 = lam1 > support_eps
+    const keep2 = lam2 > lam1 * 0.000000000001 && lam2 > support_eps
+    if !keep1 || !keep2 {
+      const prior_var = 1.0
+      const k_lam1 = if keep1 { lam1 } else { prior_var }
+      const k_g1 = if keep1 { e1x * cov_uz + e1y * cov_vz } else { prior_var * (a0 * e1x + b0 * e1y) }
+      const k_lam2 = if keep2 { lam2 } else { prior_var }
+      const k_g2 = if keep2 { e2x * cov_uz + e2y * cov_vz } else { prior_var * (a0 * e2x + b0 * e2y) }
+      if !keep1 {
+        const s0_1 = a0 * e1x + b0 * e1y
+        szz_out = szz_out + prior_var * s0_1 * s0_1
+      }
+      if !keep2 {
+        const s0_2 = a0 * e2x + b0 * e2y
+        szz_out = szz_out + prior_var * s0_2 * s0_2
+      }
+      var_u = k_lam1 * e1x * e1x + k_lam2 * e2x * e2x
+      var_v = k_lam1 * e1y * e1y + k_lam2 * e2y * e2y
+      cov_uv = k_lam1 * e1x * e1y + k_lam2 * e2x * e2y
+      cov_uz = k_g1 * e1x + k_g2 * e2x
+      cov_vz = k_g1 * e1y + k_g2 * e2y
+    }
+  }
+
+  const su = obs.n * obs.cu
+  const sv = obs.n * obs.cv
+  const sz = obs.n * obs.mz
+  const suu = var_u + su * obs.cu
+  const suv = cov_uv + su * obs.cv
+  const svv = var_v + sv * obs.cv
+  const suz = cov_uz + su * obs.mz
+  const svz = cov_vz + sv * obs.mz
+  if !f64_is_finite(su) || !f64_is_finite(sv) || !f64_is_finite(sz) || !f64_is_finite(suu) || !f64_is_finite(suv) || !f64_is_finite(svv) || !f64_is_finite(suz) || !f64_is_finite(svz) || !f64_is_finite(szz_out) {
     return None
   }
   return Some(LocalStats {
-    n: st.n,
+    n: obs.n,
     su: su,
     sv: sv,
-    sz: st.sz,
+    sz: sz,
     suu: suu,
     suv: suv,
     svv: svv,
@@ -519,6 +641,21 @@ function shift_lidar_stats_with_prior(
     svz: svz,
     szz: szz_out,
   })
+}
+
+/// Shifts explicit `LidarStats` from `(st.ox, st.oy)` to global model center `(cx, cy)` via exact parallel-axis identities.
+function shift_lidar_stats_with_prior(
+  st: roof.LidarStats,
+  cx: F64,
+  cy: F64,
+  a0: F64,
+  b0: F64,
+  use_prior: Bool
+) -> Option<LocalStats> {
+  match validate_centered_obs(st, cx, cy) {
+    Some(obs) => return centered_obs_to_local_stats(obs, a0, b0, use_prior, 0.000000000001)
+    None => return None
+  }
 }
 
 /// Shifts explicit `LidarStats` from `(st.ox, st.oy)` to global model center `(cx, cy)` without input-plane priors.
@@ -662,105 +799,6 @@ function scale_local_stats(ls: LocalStats, s: F64) -> LocalStats {
   }
 }
 
-function add_local_stats(a: LocalStats, b: LocalStats) -> LocalStats {
-  return LocalStats {
-    n: a.n + b.n,
-    su: a.su + b.su,
-    sv: a.sv + b.sv,
-    sz: a.sz + b.sz,
-    suu: a.suu + b.suu,
-    suv: a.suv + b.suv,
-    svv: a.svv + b.svv,
-    suz: a.suz + b.suz,
-    svz: a.svz + b.svz,
-    szz: a.szz + b.szz,
-  }
-}
-
-/// Adds a soft input-slope prior `(a0, b0)` ONLY along XY eigendirections that have no numerical support
-/// in the combined observation moments `ls`, so directions observed by DSM are never biased by a LiDAR-only prior.
-function add_unsupported_slope_prior(ls: LocalStats, a0: F64, b0: F64, prior_var: F64) -> LocalStats {
-  if ls.n <= 0.0 || prior_var <= 0.0 {
-    return ls
-  }
-  const cu = ls.su / ls.n
-  const cv = ls.sv / ls.n
-  const mz = ls.sz / ls.n
-  var var_u = f64_max(0.0, ls.suu - ls.su * cu)
-  var var_v = f64_max(0.0, ls.svv - ls.sv * cv)
-  var cov_uv = ls.suv - ls.su * cv
-  var cov_uz = ls.suz - ls.su * mz
-  var cov_vz = ls.svz - ls.sv * mz
-
-  const mid = 0.5 * (var_u + var_v)
-  const diff = 0.5 * (var_u - var_v)
-  const rad = f64_sqrt(diff * diff + cov_uv * cov_uv)
-  const lam1 = mid + rad
-  const det = var_u * var_v - cov_uv * cov_uv
-  const lam2 = if lam1 > 0.0 { f64_max(0.0, det / lam1) } else { 0.0 }
-
-  var e1x = 1.0
-  var e1y = 0.0
-  if rad > 0.000000000000000000000000000001 {
-    if var_u >= var_v {
-      const vx1 = diff + rad
-      const vy1 = cov_uv
-      const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
-      if n1 > 0.0 {
-        e1x = vx1 / n1
-        e1y = vy1 / n1
-      }
-    } else {
-      const vx1 = cov_uv
-      const vy1 = rad - diff
-      const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
-      if n1 > 0.0 {
-        e1x = vx1 / n1
-        e1y = vy1 / n1
-      }
-    }
-  }
-  const e2x = -e1y
-  const e2y = e1x
-
-  const keep1 = lam1 > 0.000000000001
-  const keep2 = lam2 > lam1 * 0.000000000001 && lam2 > 0.000000000001
-  if keep1 && keep2 {
-    return ls
-  }
-
-  const k_lam1 = if keep1 { lam1 } else { prior_var }
-  const k_g1 = if keep1 { e1x * cov_uz + e1y * cov_vz } else { prior_var * (a0 * e1x + b0 * e1y) }
-  const k_lam2 = if keep2 { lam2 } else { prior_var }
-  const k_g2 = if keep2 { e2x * cov_uz + e2y * cov_vz } else { prior_var * (a0 * e2x + b0 * e2y) }
-  var szz_out = ls.szz
-  if !keep1 {
-    const s0_1 = a0 * e1x + b0 * e1y
-    szz_out = szz_out + prior_var * s0_1 * s0_1
-  }
-  if !keep2 {
-    const s0_2 = a0 * e2x + b0 * e2y
-    szz_out = szz_out + prior_var * s0_2 * s0_2
-  }
-  var_u = k_lam1 * e1x * e1x + k_lam2 * e2x * e2x
-  var_v = k_lam1 * e1y * e1y + k_lam2 * e2y * e2y
-  cov_uv = k_lam1 * e1x * e1y + k_lam2 * e2x * e2y
-  cov_uz = k_g1 * e1x + k_g2 * e2x
-  cov_vz = k_g1 * e1y + k_g2 * e2y
-  return LocalStats {
-    n: ls.n,
-    su: ls.su,
-    sv: ls.sv,
-    sz: ls.sz,
-    suu: var_u + ls.su * cu,
-    suv: cov_uv + ls.su * cv,
-    svv: var_v + ls.sv * cv,
-    suz: cov_uz + ls.su * mz,
-    svz: cov_vz + ls.sv * mz,
-    szz: szz_out,
-  }
-}
-
 function facet_local_stats(f: roof.RoofFacet, cx: F64, cy: F64, cfg: SolveConfig) -> LocalStats {
   const scale = match f.data_weight_scale {
     Some(s) => if f64_is_finite(s) { f64_max(0.0, s) } else { 1.0 }
@@ -769,33 +807,45 @@ function facet_local_stats(f: roof.RoofFacet, cx: F64, cy: F64, cfg: SolveConfig
   if scale <= 0.0 {
     return zero_local_stats()
   }
-  // Validate and shift raw observation sources without injecting per-source slope priors yet;
-  // combine LiDAR + DSM first, then anchor only directions unsupported by the combined observations.
+  // Keep centered covariance exact through LiDAR + DSM merging and classify support BEFORE applying
+  // the common facet `data_weight_scale`, preventing both translation cancellation and weight-dependent drops.
   const lidar_opt = match f.lidar_stats {
-    Some(st) => shift_lidar_stats(st, cx, cy)
+    Some(st) => validate_centered_obs(st, cx, cy)
     None => None
   }
   const dsm_opt = if cfg.dsm_weight > 0.0 {
     match f.dsm_stats {
-      Some(st) => shift_lidar_stats(st, cx, cy)
+      Some(st) => validate_centered_obs(st, cx, cy)
       None => None
     }
   } else {
     None
   }
-  const dsm_rel = (cfg.dsm_weight / cfg.data_weight) * scale
+  const dsm_ratio = cfg.dsm_weight / cfg.data_weight
+  const base_eps = 0.000000000001
   match lidar_opt {
-    Some(lls) => {
-      const scaled_l = scale_local_stats(lls, scale)
-      const combined = match dsm_opt {
-        Some(dls) => add_local_stats(scaled_l, scale_local_stats(dls, dsm_rel))
-        None => scaled_l
+    Some(lobs) => {
+      const merged = match dsm_opt {
+        Some(dobs) => merge_centered_obs(lobs, scale_centered_obs(dobs, dsm_ratio))
+        None => lobs
       }
-      return add_unsupported_slope_prior(combined, f.plane.a, f.plane.b, scale)
+      const eps = match dsm_opt {
+        Some(_) => base_eps * f64_min(1.0, dsm_ratio)
+        None => base_eps
+      }
+      match centered_obs_to_local_stats(merged, f.plane.a, f.plane.b, true, eps) {
+        Some(ls) => return scale_local_stats(ls, scale)
+        None => return scale_local_stats(synthesize_facet_stats(f, cx, cy), scale)
+      }
     }
     None => {
       match dsm_opt {
-        Some(dls) => return add_unsupported_slope_prior(scale_local_stats(dls, dsm_rel), f.plane.a, f.plane.b, dsm_rel)
+        Some(dobs) => {
+          match centered_obs_to_local_stats(dobs, f.plane.a, f.plane.b, true, base_eps) {
+            Some(ls) => return scale_local_stats(ls, dsm_ratio * scale)
+            None => return scale_local_stats(synthesize_facet_stats(f, cx, cy), scale)
+          }
+        }
         None => return scale_local_stats(synthesize_facet_stats(f, cx, cy), scale)
       }
     }
@@ -4734,5 +4784,77 @@ example verify_solver_invariants()
     Some(r) => f64_abs(r - 1.0) < 0.001
     None => false
   }
-  return high_z_rms_ok
+  if !high_z_rms_ok {
+    return false
+  }
+
+  // 17. Translation cancellation and tiny positive data_weight_scale must not corrupt slope-support detection:
+  //     (a) Rank-one LiDAR translated from offset origin must keep its unobserved X slope anchored to input a0=0.25.
+  //     (b) Tiny positive scale=1e-13 paired with data_weight=1e14 must still recover observed slope a=0.5.
+  const st_rank1_offset = roof.LidarStats {
+    ox: 13.509682372241908,
+    oy: 2.450193594008005,
+    n: 10000.0,
+    sx: 0.0,
+    sy: 0.0,
+    sz: 40000.0,
+    sxx: 0.0,
+    sxy: 0.0,
+    syy: 100.0,
+    sxz: 0.0,
+    syz: 0.0,
+    szz: Some(160000.0),
+  }
+  const rank1_offset_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "r1_off",
+        outer: [poly.pt2(-2.0, -2.0), poly.pt2(2.0, -2.0), poly.pt2(2.0, 2.0), poly.pt2(-2.0, 2.0)],
+        holes: [],
+        plane: poly.plane(0.25, 0.0, 3.0 - 0.25 * 13.509682372241908),
+        pitch_12: 3.0,
+        facet_type: "main",
+        lidar_stats: Some(st_rank1_offset),
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const r1_off_res = solve_roof(rank1_offset_model, default_config())
+  if f64_abs(r1_off_res.model.facets[0].plane.a - 0.25) > 0.001 || f64_abs(r1_off_res.model.facets[0].plane.b) > 0.001 {
+    return false
+  }
+
+  const tiny_scale_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "tiny_sc",
+        outer: [poly.pt2(-2.0, -2.0), poly.pt2(2.0, -2.0), poly.pt2(2.0, 2.0), poly.pt2(-2.0, 2.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_sloped_dsm),
+        dsm_stats: None,
+        data_weight_scale: Some(0.0000000000001),
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const tiny_scale_cfg = SolveConfig { ..default_config(), data_weight: 100000000000000.0 }
+  const tiny_scale_res = solve_roof(tiny_scale_model, tiny_scale_cfg)
+  return f64_abs(tiny_scale_res.model.facets[0].plane.a - 0.5) < 0.001 && f64_abs(tiny_scale_res.model.facets[0].plane.b) < 0.001
 }
