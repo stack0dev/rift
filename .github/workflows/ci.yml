@@ -155,7 +155,7 @@ jobs:
           tests="${tests# }"
 
           packages=false
-          if [ "$full" = false ] && [ -n "$tests" ]; then
+          if [ "$full" = false ] && { [ "$t_3d" = true ] || [ "$t_agent" = true ] || [ "$t_react" = true ] || [ "$t_std" = true ] || [ "$t_ui" = true ] || [ "$t_vision" = true ] || [ "$t_web" = true ]; }; then
             packages=true
           fi
 
@@ -194,9 +194,13 @@ jobs:
           PKG_TESTS: ${{ needs.changes.outputs.pkg_tests }}
         run: |
           set -euo pipefail
-          read -r -a test_args <<< "$PKG_TESTS"
-          cargo clippy --release "${test_args[@]}" -- -D warnings
-          cargo test --release "${test_args[@]}"
+          if [ -n "$PKG_TESTS" ]; then
+            read -r -a test_args <<< "$PKG_TESTS"
+            cargo clippy --release "${test_args[@]}" -- -D warnings
+            cargo test --release "${test_args[@]}"
+          else
+            cargo clippy --release --all-targets -- -D warnings
+          fi
 
   macos:
     name: macOS ARM64 (typed JIT, tir, off, audit, fault)
