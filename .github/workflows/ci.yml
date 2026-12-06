@@ -56,8 +56,8 @@ jobs:
             exit 0
           fi
 
-          if ! FILES=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" 2>/dev/null); then
-            if ! FILES=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null); then
+          if ! FILES=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA" 2>/dev/null); then
+            if ! FILES=$(git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null); then
               FILES=""
             fi
           fi
@@ -125,16 +125,32 @@ jobs:
           done <<< "$FILES"
 
           tests=""
-          if [ "$t_3d" = true ]; then tests="$tests --test rift_3d"; fi
-          if [ "$t_agent" = true ]; then tests="$tests --test rift_agent"; fi
-          if [ "$t_react" = true ]; then tests="$tests --test rift_react"; fi
-          if [ "$t_std" = true ]; then tests="$tests --test rift_std_core --test rift_std_parsers"; fi
-          if [ "$t_ui" = true ]; then tests="$tests --test rift_ui"; fi
-          if [ "$t_vision" = true ]; then tests="$tests --test rift_vision"; fi
-          if [ "$t_3d" = true ] || [ "$t_vision" = true ]; then tests="$tests --test build"; fi
-          if [ "$t_react" = true ] && [ "$t_web" != true ]; then tests="$tests --test rift_web_ws"; fi
+          add_test() {
+            if [ -f "tests/${1}.rs" ]; then
+              case " $tests " in
+                *" --test $1 "*) ;;
+                *) tests="$tests --test $1" ;;
+              esac
+            fi
+          }
+          if [ "$t_3d" = true ]; then add_test rift_3d; fi
+          if [ "$t_agent" = true ]; then add_test rift_agent; fi
+          if [ "$t_react" = true ]; then add_test rift_react; fi
+          if [ "$t_std" = true ]; then
+            add_test rift_std_core
+            add_test rift_std_parsers
+          fi
+          if [ "$t_ui" = true ]; then add_test rift_ui; fi
+          if [ "$t_vision" = true ]; then add_test rift_vision; fi
+          if [ "$t_3d" = true ] || [ "$t_vision" = true ]; then add_test build; fi
+          if [ "$t_react" = true ] && [ "$t_web" != true ]; then add_test rift_web_ws; fi
           if [ "$t_web" = true ]; then
-            tests="$tests --test rift_web_app --test rift_web_auth_html --test rift_web_batteries --test rift_web_client_mw --test rift_web_edge --test rift_web_http --test rift_web_migrate --test rift_web_pg --test rift_web_pg_pool --test rift_web_sqlite --test rift_web_ws --test scaffold --test web"
+            for tf in tests/rift_web_*.rs; do
+              [ -f "$tf" ] || continue
+              add_test "$(basename "$tf" .rs)"
+            done
+            add_test scaffold
+            add_test web
           fi
           tests="${tests# }"
 
