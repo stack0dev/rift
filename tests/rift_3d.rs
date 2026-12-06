@@ -591,3 +591,148 @@ fn rift_3d_exact_polygon_roof_builder_exports_glb_obj_png_and_textured_ortho() {
     assert!(bjson.contains("\"name\":\"defects_highlight\""), "{bjson}");
     assert!(bjson.contains("\"name\":\"edge_defect\""), "{bjson}");
 }
+
+#[test]
+fn rift_3d_global_roof_solver_snaps_seams_plan_gaps_and_roundtrips_json() {
+    let out_dir = TestDir::new("rift-3d-solve");
+    let solved_json = out_dir.join("solved.json");
+    let solved_glb = out_dir.join("solved.glb");
+
+    // 1. Run --demo-broken --solve --validate --strict --out-json --glb: must converge to 0 errors.
+    let solve_run = common::bounded("rift run roof_cli --demo-broken --solve", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--demo-broken",
+                "--solve",
+                "--validate",
+                "--strict",
+                "--out-json",
+                solved_json.to_str().unwrap(),
+                "--glb",
+                solved_glb.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        solve_run.status.success(),
+        "solve failed:\n{}\n{}",
+        String::from_utf8_lossy(&solve_run.stdout),
+        String::from_utf8_lossy(&solve_run.stderr)
+    );
+    let s_out = String::from_utf8_lossy(&solve_run.stdout);
+    assert!(s_out.contains("\"ok\":true"), "{s_out}");
+    assert!(s_out.contains("\"before_errors\":4"), "{s_out}");
+    assert!(s_out.contains("\"after_errors\":0"), "{s_out}");
+    assert!(s_out.contains("\"plan_gaps_closed\":1"), "{s_out}");
+    assert!(solved_json.exists());
+    assert!(solved_glb.exists());
+
+    // 2. Re-validate the exported --out-json file directly under --strict (0 errors, round-trip fidelity).
+    let recheck = common::bounded("rift run roof_cli --in solved.json --strict", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--in",
+                solved_json.to_str().unwrap(),
+                "--validate",
+                "--strict",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        recheck.status.success(),
+        "recheck failed:\n{}\n{}",
+        String::from_utf8_lossy(&recheck.stdout),
+        String::from_utf8_lossy(&recheck.stderr)
+    );
+    let r_out = String::from_utf8_lossy(&recheck.stdout);
+    assert!(r_out.contains("\"ok\":true"), "{r_out}");
+    assert!(r_out.contains("\"error_count\":0"), "{r_out}");
+
+    // 3. Explicit JSON `lidar_stats` (without optional `szz`) anchors high-count facet while snapping ridge gap.
+    let lidar_in = out_dir.join("lidar_anchored.json");
+    let lidar_out = out_dir.join("lidar_solved.json");
+    std::fs::write(
+        &lidar_in,
+        r#"{
+  "facets": [
+    {
+      "id": "main_south",
+      "outer": [[0, 0], [10, 0], [10, 4], [0, 4]],
+      "plane": [0.0, 0.5, 3.0],
+      "pitch_12": 6.0,
+      "lidar_stats": {
+        "ox": 5.0, "oy": 2.0, "n": 4000.0,
+        "sx": 0.0, "sy": 0.0, "sz": 16000.0,
+        "sxx": 32000.0, "sxy": 0.0, "syy": 5333.333333333333,
+        "sxz": 0.0, "syz": 2666.6666666666665
+      }
+    },
+    {
+      "id": "main_north",
+      "outer": [[0, 4], [10, 4], [10, 8], [0, 8]],
+      "plane": [0.0, -0.5, 7.35],
+      "pitch_12": 6.0,
+      "lidar_stats": {
+        "ox": 5.0, "oy": 6.0, "n": 4.0,
+        "sx": 0.0, "sy": 0.0, "sz": 17.4,
+        "sxx": 32.0, "sxy": 0.0, "syy": 5.333333333333333,
+        "sxz": 0.0, "syz": -2.6666666666666665
+      }
+    }
+  ],
+  "edges": [
+    { "p0": [0, 4], "p1": [10, 4], "kind": "ridge" }
+  ],
+  "ground_z": 0.0
+}"#,
+    )
+    .unwrap();
+    let lidar_run = common::bounded("rift run roof_cli --in lidar_anchored.json --solve", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--in",
+                lidar_in.to_str().unwrap(),
+                "--solve",
+                "--validate",
+                "--strict",
+                "--out-json",
+                lidar_out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        lidar_run.status.success(),
+        "lidar solve failed:\n{}\n{}",
+        String::from_utf8_lossy(&lidar_run.stdout),
+        String::from_utf8_lossy(&lidar_run.stderr)
+    );
+    let l_out = String::from_utf8_lossy(&lidar_run.stdout);
+    assert!(l_out.contains("\"ok\":true"), "{l_out}");
+    assert!(l_out.contains("\"before_errors\":1"), "{l_out}");
+    assert!(l_out.contains("\"after_errors\":0"), "{l_out}");
+    assert!(lidar_out.exists());
+}

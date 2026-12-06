@@ -862,6 +862,7 @@ example verify_clean_and_broken_roofs()
     plane: poly.plane(0.0, 0.5, 3.0),
     pitch_12: 6.0,
     facet_type: "main",
+    lidar_stats: None,
   }
   const f_b = roof.RoofFacet {
     id: "b",
@@ -870,6 +871,7 @@ example verify_clean_and_broken_roofs()
     plane: poly.plane(0.0, -0.5, 9.0),
     pitch_12: 6.0,
     facet_type: "main",
+    lidar_stats: None,
   }
   // 2. Plan gap: third facet offset 0.15m east of f_a leaving a 15 cm crack.
   const f_c = roof.RoofFacet {
@@ -879,6 +881,7 @@ example verify_clean_and_broken_roofs()
     plane: poly.plane(0.0, 0.5, 3.0),
     pitch_12: 6.0,
     facet_type: "wing",
+    lidar_stats: None,
   }
   // 3. Un-punched dormer overlapping f_a.
   const f_d = roof.RoofFacet {
@@ -888,6 +891,7 @@ example verify_clean_and_broken_roofs()
     plane: poly.plane(0.0, 0.25, 4.5),
     pitch_12: 3.0,
     facet_type: "dormer",
+    lidar_stats: None,
   }
   // 4. Dangling ridge floating outside the roof.
   const dangling = roof.RoofEdge {
@@ -915,6 +919,7 @@ example verify_clean_and_broken_roofs()
     plane: poly.plane(0.0, 0.0, 3.0),
     pitch_12: 0.0,
     facet_type: "main",
+    lidar_stats: None,
   }
   const cross_v = roof.RoofFacet {
     id: "v",
@@ -923,6 +928,7 @@ example verify_clean_and_broken_roofs()
     plane: poly.plane(0.0, 0.0, 3.0),
     pitch_12: 0.0,
     facet_type: "main",
+    lidar_stats: None,
   }
   const cross_rep = validate_roof(roof.RoofModel {
     facets: [cross_h, cross_v],
@@ -941,6 +947,7 @@ example verify_clean_and_broken_roofs()
     plane: poly.plane(0.0, 0.0, 3.0),
     pitch_12: 0.0,
     facet_type: "main",
+    lidar_stats: None,
   }
   const hole_fill = roof.RoofFacet {
     id: "inset",
@@ -949,6 +956,7 @@ example verify_clean_and_broken_roofs()
     plane: poly.plane(0.0, 0.0, 4.0),
     pitch_12: 0.0,
     facet_type: "dormer",
+    lidar_stats: None,
   }
   const hole_rep = validate_roof(roof.RoofModel {
     facets: [hole_host, hole_fill],

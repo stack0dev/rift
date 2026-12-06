@@ -3,14 +3,18 @@ module roof_cli
 import mesh_render
 import roof
 import roof_check
+import roof_solve
 import scene
 
 type RoofCliOpts = record {
   in_json: Text
   demo: Bool
+  demo_broken: Bool
+  solve: Bool
   validate: Bool
   strict: Bool
   highlight_errors: Bool
+  out_json: Text
   out_glb: Text
   out_obj: Text
   out_png: Text
@@ -43,17 +47,20 @@ function parse_positive_int(s: Text, flag: Text) -> Result<I64, Text> {
 }
 
 function parse_cli(argv: List<Text>) -> Result<RoofCliOpts, Text>
-example match parse_cli(["--demo", "--validate", "--strict", "--highlight-errors"]) {
-  Ok(o) => o.demo && o.validate && o.strict && o.highlight_errors
+example match parse_cli(["--demo-broken", "--solve", "--validate", "--strict", "--highlight-errors"]) {
+  Ok(o) => o.demo_broken && o.solve && o.validate && o.strict && o.highlight_errors
   Err(_) => false
 }
 {
   var opts = RoofCliOpts {
     in_json: "",
     demo: false,
+    demo_broken: false,
+    solve: false,
     validate: false,
     strict: false,
     highlight_errors: false,
+    out_json: "",
     out_glb: "",
     out_obj: "",
     out_png: "",
@@ -69,6 +76,12 @@ example match parse_cli(["--demo", "--validate", "--strict", "--highlight-errors
     if a == "--demo" {
       opts = RoofCliOpts { ..opts, demo: true }
       i = i + 1
+    } else if a == "--demo-broken" {
+      opts = RoofCliOpts { ..opts, demo_broken: true }
+      i = i + 1
+    } else if a == "--solve" {
+      opts = RoofCliOpts { ..opts, solve: true }
+      i = i + 1
     } else if a == "--validate" {
       opts = RoofCliOpts { ..opts, validate: true }
       i = i + 1
@@ -80,6 +93,9 @@ example match parse_cli(["--demo", "--validate", "--strict", "--highlight-errors
       i = i + 1
     } else if a == "--in" && i + 1 < n {
       opts = RoofCliOpts { ..opts, in_json: argv[i + 1] }
+      i = i + 2
+    } else if a == "--out-json" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, out_json: argv[i + 1] }
       i = i + 2
     } else if a == "--glb" && i + 1 < n {
       opts = RoofCliOpts { ..opts, out_glb: argv[i + 1] }
@@ -106,8 +122,12 @@ example match parse_cli(["--demo", "--validate", "--strict", "--highlight-errors
       return Err("unknown or incomplete flag: " + a)
     }
   }
-  if !opts.demo && opts.in_json == "" {
-    return Err("usage: roof_cli --in <roof.json> | --demo [--ortho <ortho.png>] [--validate] [--strict] [--highlight-errors] [--glb <out.glb>] [--obj <out.obj>] [--png <hero.png>] [--sheet <sheet.png>] [--width N] [--height N]")
+  const src_count = (if opts.demo { 1 } else { 0 }) + (if opts.demo_broken { 1 } else { 0 }) + (if opts.in_json != "" { 1 } else { 0 })
+  if src_count == 0 {
+    return Err("usage: roof_cli --in <roof.json> | --demo | --demo-broken [--solve] [--out-json <solved.json>] [--ortho <ortho.png>] [--validate] [--strict] [--highlight-errors] [--glb <out.glb>] [--obj <out.obj>] [--png <hero.png>] [--sheet <sheet.png>] [--width N] [--height N]")
+  }
+  if src_count > 1 {
+    return Err("specify only one input source: --in <roof.json>, --demo, or --demo-broken")
   }
   return Ok(opts)
 }
@@ -165,7 +185,9 @@ function main() -> Result<Unit, Text>
 effects { fs, io, env }
 {
   const opts = parse_cli(program_args())?
-  var model = if opts.demo {
+  var model = if opts.demo_broken {
+    roof_solve.demo_broken_house_model()
+  } else if opts.demo {
     roof.demo_house_model()
   } else {
     const raw = file_read(opts.in_json)?
@@ -177,12 +199,23 @@ effects { fs, io, env }
   }
 
   var report_opt: Option<roof_check.RoofReport> = None
-  if opts.validate || opts.highlight_errors {
+  if opts.solve {
+    const solved = roof_solve.solve_roof(model, roof_solve.default_config())
+    model = solved.model
+    report_opt = Some(solved.after_report)
+    if opts.validate {
+      print(json_text(roof_solve.solve_report_to_json(solved)))
+    }
+  } else if opts.validate || opts.highlight_errors {
     const rep = roof_check.validate_roof(model)
     if opts.validate {
       print(json_text(roof_check.report_to_json(rep)))
     }
     report_opt = Some(rep)
+  }
+
+  if opts.out_json != "" {
+    file_write(opts.out_json, json_text(roof.roof_to_json(model)))?
   }
 
   var tri_err: Option<Text> = None

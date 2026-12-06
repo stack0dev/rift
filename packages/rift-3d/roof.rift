@@ -4,6 +4,24 @@ import poly
 import scene
 import vec3
 
+/// Exact 10-moment quadratic LiDAR sufficient statistics for a facet plane `z = a*(x-ox) + b*(y-oy) + c0`.
+/// Allows exact global least-squares / Levenberg-Marquardt bundle adjustment over millions of raw
+/// LiDAR points in O(1) memory per facet without passing raw point clouds.
+type LidarStats = record {
+  ox: F64
+  oy: F64
+  n: F64
+  sx: F64
+  sy: F64
+  sz: F64
+  sxx: F64
+  sxy: F64
+  syy: F64
+  sxz: F64
+  syz: F64
+  szz: Option<F64>
+}
+
 /// A single planar roof facet with exact 2D plan polygon, optional holes (e.g., dormer cutouts), and exact plane `z = a*x + b*y + c`.
 type RoofFacet = record {
   id: Text
@@ -12,6 +30,7 @@ type RoofFacet = record {
   plane: poly.Plane
   pitch_12: F64
   facet_type: Text
+  lidar_stats: Option<LidarStats>
 }
 
 /// A typed roof line segment (`ridge`, `hip`, `valley`, `eave`, `rake`, `step_flashing`, `wall_flashing`).
@@ -152,6 +171,60 @@ function json_uv_bounds(v: Json) -> Result<poly.UvBounds, Text> {
   }
 }
 
+function json_lidar_stats(v: Json) -> Result<LidarStats, Text> {
+  match v {
+    Json.Object(obj) => {
+      const ox = match map_get<Text, Json>(obj, "ox") {
+        Some(ov) => json_f64(ov)?
+        None => 0.0
+      }
+      const oy = match map_get<Text, Json>(obj, "oy") {
+        Some(ov) => json_f64(ov)?
+        None => 0.0
+      }
+      const n = json_f64(obj_req(obj, "n", "lidar_stats")?)?
+      if n <= 0.0 {
+        return Err("lidar_stats `n` must be positive")
+      }
+      const sx = json_f64(obj_req(obj, "sx", "lidar_stats")?)?
+      const sy = json_f64(obj_req(obj, "sy", "lidar_stats")?)?
+      const sz = json_f64(obj_req(obj, "sz", "lidar_stats")?)?
+      const sxx = json_f64(obj_req(obj, "sxx", "lidar_stats")?)?
+      const sxy = json_f64(obj_req(obj, "sxy", "lidar_stats")?)?
+      const syy = json_f64(obj_req(obj, "syy", "lidar_stats")?)?
+      const sxz = json_f64(obj_req(obj, "sxz", "lidar_stats")?)?
+      const syz = json_f64(obj_req(obj, "syz", "lidar_stats")?)?
+      const szz: Option<F64> = match map_get<Text, Json>(obj, "szz") {
+        Some(Json.Null) => None
+        Some(zv) => Some(json_f64(zv)?)
+        None => None
+      }
+      const szz_neg = match szz {
+        Some(sv) => sv < 0.0
+        None => false
+      }
+      if sxx < 0.0 || syy < 0.0 || szz_neg {
+        return Err("lidar_stats quadratic sums `sxx`, `syy`, `szz` must be non-negative")
+      }
+      return Ok(LidarStats {
+        ox: ox,
+        oy: oy,
+        n: n,
+        sx: sx,
+        sy: sy,
+        sz: sz,
+        sxx: sxx,
+        sxy: sxy,
+        syy: syy,
+        sxz: sxz,
+        syz: syz,
+        szz: szz,
+      })
+    }
+    _ => return Err("lidar_stats must be a JSON object")
+  }
+}
+
 /// Parses a Rafter-compatible JSON roof description into a validated `RoofModel`.
 function parse_roof_json(raw: Text) -> Result<RoofModel, Text> {
   const parsed = json_parse(raw)?
@@ -194,6 +267,33 @@ function parse_roof_json(raw: Text) -> Result<RoofModel, Text> {
                   Some(Json.Text(s)) => s
                   _ => "roof"
                 }
+                var lstats: Option<LidarStats> = None
+                match map_get<Text, Json>(fobj, "lidar_stats") {
+                  Some(Json.Null) => {
+                  }
+                  Some(lv) => {
+                    const st = json_lidar_stats(lv)?
+                    var sum_x = 0.0
+                    var sum_y = 0.0
+                    var cnt = 0
+                    for pt in outer {
+                      sum_x = sum_x + pt.x
+                      sum_y = sum_y + pt.y
+                      cnt = cnt + 1
+                    }
+                    if cnt > 0 {
+                      const inv_c = 1.0 / f64_of_int(cnt)
+                      const mx = sum_x * inv_c
+                      const my = sum_y * inv_c
+                      if f64_abs(st.ox - mx) > 10000.0 || f64_abs(st.oy - my) > 10000.0 {
+                        return Err("facet `" + fid + "` lidar_stats origin (ox, oy) must be within 10000 m of the facet centroid to prevent binary64 moment cancellation")
+                      }
+                    }
+                    lstats = Some(st)
+                  }
+                  None => {
+                  }
+                }
                 facets = list_push<RoofFacet>(facets, RoofFacet {
                   id: fid,
                   outer: outer,
@@ -201,6 +301,7 @@ function parse_roof_json(raw: Text) -> Result<RoofModel, Text> {
                   plane: pl,
                   pitch_12: pitch_12,
                   facet_type: ftype,
+                  lidar_stats: lstats,
                 })
               }
               _ => return Err("each facet must be a JSON object")
@@ -298,6 +399,107 @@ function parse_roof_json(raw: Text) -> Result<RoofModel, Text> {
     }
     _ => return Err("roof JSON root must be an object")
   }
+}
+
+function ring_to_json(ring: List<poly.Pt2>) -> Json {
+  var arr: List<Json> = []
+  for p in ring {
+    arr = list_push<Json>(arr, Json.Array([Json.Float(p.x), Json.Float(p.y)]))
+  }
+  return Json.Array(arr)
+}
+
+function lidar_stats_to_json(st: LidarStats) -> Json {
+  var o = map_empty<Text, Json>()
+  o = map_set<Text, Json>(o, "ox", Json.Float(st.ox))
+  o = map_set<Text, Json>(o, "oy", Json.Float(st.oy))
+  o = map_set<Text, Json>(o, "n", Json.Float(st.n))
+  o = map_set<Text, Json>(o, "sx", Json.Float(st.sx))
+  o = map_set<Text, Json>(o, "sy", Json.Float(st.sy))
+  o = map_set<Text, Json>(o, "sz", Json.Float(st.sz))
+  o = map_set<Text, Json>(o, "sxx", Json.Float(st.sxx))
+  o = map_set<Text, Json>(o, "sxy", Json.Float(st.sxy))
+  o = map_set<Text, Json>(o, "syy", Json.Float(st.syy))
+  o = map_set<Text, Json>(o, "sxz", Json.Float(st.sxz))
+  o = map_set<Text, Json>(o, "syz", Json.Float(st.syz))
+  match st.szz {
+    Some(v) => o = map_set<Text, Json>(o, "szz", Json.Float(v))
+    None => {
+    }
+  }
+  return Json.Object(o)
+}
+
+/// Serializes a `RoofModel` back to Rafter-compatible Stage-4 JSON (preserving holes, planes, edges, and optional `lidar_stats`).
+function roof_to_json(model: RoofModel) -> Json
+example match parse_roof_json(json_text(roof_to_json(demo_house_model()))) {
+  Ok(m) => list_length<RoofFacet>(m.facets) == 6 && list_length<RoofEdge>(m.edges) == 16 && list_length<List<poly.Pt2>>(m.facets[0].holes) == 1
+  Err(_) => false
+}
+{
+  var farr: List<Json> = []
+  for f in model.facets {
+    var fo = map_empty<Text, Json>()
+    fo = map_set<Text, Json>(fo, "id", Json.Text(f.id))
+    fo = map_set<Text, Json>(fo, "outer", ring_to_json(f.outer))
+    var harr: List<Json> = []
+    for h in f.holes {
+      harr = list_push<Json>(harr, ring_to_json(h))
+    }
+    fo = map_set<Text, Json>(fo, "holes", Json.Array(harr))
+    fo = map_set<Text, Json>(
+      fo,
+      "plane",
+      Json.Array([Json.Float(f.plane.a), Json.Float(f.plane.b), Json.Float(f.plane.c)])
+    )
+    fo = map_set<Text, Json>(fo, "pitch_12", Json.Float(f.pitch_12))
+    fo = map_set<Text, Json>(fo, "type", Json.Text(f.facet_type))
+    match f.lidar_stats {
+      Some(st) => fo = map_set<Text, Json>(fo, "lidar_stats", lidar_stats_to_json(st))
+      None => {
+      }
+    }
+    farr = list_push<Json>(farr, Json.Object(fo))
+  }
+  var earr: List<Json> = []
+  for e in model.edges {
+    var eo = map_empty<Text, Json>()
+    const ep0 = match e.z0 {
+      Some(z) => Json.Array([Json.Float(e.p0.x), Json.Float(e.p0.y), Json.Float(z)])
+      None => Json.Array([Json.Float(e.p0.x), Json.Float(e.p0.y)])
+    }
+    const ep1 = match e.z1 {
+      Some(z) => Json.Array([Json.Float(e.p1.x), Json.Float(e.p1.y), Json.Float(z)])
+      None => Json.Array([Json.Float(e.p1.x), Json.Float(e.p1.y)])
+    }
+    eo = map_set<Text, Json>(eo, "p0", ep0)
+    eo = map_set<Text, Json>(eo, "p1", ep1)
+    eo = map_set<Text, Json>(eo, "kind", Json.Text(e.kind))
+    earr = list_push<Json>(earr, Json.Object(eo))
+  }
+  var root = map_empty<Text, Json>()
+  root = map_set<Text, Json>(root, "facets", Json.Array(farr))
+  root = map_set<Text, Json>(root, "edges", Json.Array(earr))
+  match model.ground_z {
+    Some(gz) => root = map_set<Text, Json>(root, "ground_z", Json.Float(gz))
+    None => {
+    }
+  }
+  root = map_set<Text, Json>(root, "wall_height", Json.Float(model.wall_height))
+  root = map_set<Text, Json>(root, "edge_radius", Json.Float(model.edge_radius))
+  match model.uv_bounds {
+    Some(ub) => {
+      var ubo = map_empty<Text, Json>()
+      ubo = map_set<Text, Json>(ubo, "min_x", Json.Float(ub.min_x))
+      ubo = map_set<Text, Json>(ubo, "min_y", Json.Float(ub.min_y))
+      ubo = map_set<Text, Json>(ubo, "max_x", Json.Float(ub.max_x))
+      ubo = map_set<Text, Json>(ubo, "max_y", Json.Float(ub.max_y))
+      root = map_set<Text, Json>(root, "uv_bounds", Json.Object(ubo))
+    }
+    None => {
+    }
+  }
+  return Json.Object(root)
 }
 
 function point_in_ring_2d(p: poly.Pt2, ring: List<poly.Pt2>) -> Bool {
@@ -928,6 +1130,7 @@ function demo_house_model() -> RoofModel {
     plane: poly.plane(0.0, 0.5, 3.0),
     pitch_12: 6.0,
     facet_type: "main",
+    lidar_stats: None,
   }
   // North slope meeting cross-gable valleys along (8,4)-(4,8) and (8,4)-(12,8) at exact z.
   const north_main = RoofFacet {
@@ -942,6 +1145,7 @@ function demo_house_model() -> RoofModel {
     plane: poly.plane(0.0, -0.5, 7.0),
     pitch_12: 6.0,
     facet_type: "main",
+    lidar_stats: None,
   }
   // Small triangular north-east main facet bounded by ridge (8,4)-(12,4) and valley (8,4)-(12,8).
   const north_east_tri = RoofFacet {
@@ -955,6 +1159,7 @@ function demo_house_model() -> RoofModel {
     plane: poly.plane(0.0, -0.5, 7.0),
     pitch_12: 6.0,
     facet_type: "main",
+    lidar_stats: None,
   }
   // North projecting cross-gable wing: x in [4, 12], y in [4, 11], ridge x = 8 at z = 5.0 (6/12 pitch -> slope 0.5, eave z = 3.0).
   const wing_west = RoofFacet {
@@ -964,6 +1169,7 @@ function demo_house_model() -> RoofModel {
     plane: poly.plane(0.5, 0.0, 1.0),
     pitch_12: 6.0,
     facet_type: "wing",
+    lidar_stats: None,
   }
   const wing_east = RoofFacet {
     id: "wing_east",
@@ -972,6 +1178,7 @@ function demo_house_model() -> RoofModel {
     plane: poly.plane(-0.5, 0.0, 9.0),
     pitch_12: 6.0,
     facet_type: "wing",
+    lidar_stats: None,
   }
   // Shed dormer inside the south_main hole (4/12 pitch, raised cleanly above host roof).
   const dormer = RoofFacet {
@@ -981,6 +1188,7 @@ function demo_house_model() -> RoofModel {
     plane: poly.plane(0.0, 0.333333, 4.15),
     pitch_12: 4.0,
     facet_type: "dormer",
+    lidar_stats: None,
   }
 
   const edges: List<RoofEdge> = [

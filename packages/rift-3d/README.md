@@ -18,9 +18,10 @@ A zero-dependency, pure-Rift 3D modeling engine inspired by [Forma](https://gith
 - **[`poly.rift`](poly.rift):** Exact 2D polygon triangulation **with interior holes** (Eberly bridge cutting + ear clipping), exact planar 3D lifting (`z = a*x + b*y + c` → right-handed Y-up glTF), and analytical surface normals (no voxel approximation).
 - **[`scene.rift`](scene.rift):** Multi-material, UV-textured (embedded PNG `images`/`textures`/`TEXCOORD_0`), and 3D-edge-tube glTF 2.0 `.glb` & named-object `.obj` scene exporter.
 - **[`mesh_render.rift`](mesh_render.rift):** Multi-core CPU triangle-mesh raytracer (Möller–Trumbore + per-part AABB culling + directional sun shadows + metric ground grid) for headless hero isometric PNGs (`render_scene_hero_png`) and 2×2 architectural sheets (`render_scene_sheet_png`).
-- **[`roof.rift`](roof.rift):** Pure exact-polygon 3D roof & house builder (`parse_roof_json`, `build_house_scene`, `demo_house_model`): lifts roof facets onto exact planes, extrudes perimeter & step-flashing walls to ground, optionally drapes an aligned orthophoto PNG via UV bounds, and overlays color-coded 3D ridge/hip/valley/eave/rake/flashing edges.
+- **[`roof.rift`](roof.rift):** Pure exact-polygon 3D roof & house builder (`parse_roof_json`, `roof_to_json`, `try_build_house_scene`, `build_house_scene`, `demo_house_model`): lifts roof facets onto exact planes (with optional 10-moment `lidar_stats`, whose local origin `(ox, oy)` must lie within 10 km of the facet centroid to preserve binary64 conditioning), extrudes perimeter & step-flashing walls to ground, optionally drapes an aligned orthophoto PNG via UV bounds, and overlays color-coded 3D ridge/hip/valley/eave/rake/flashing edges.
 - **[`roof_check.rift`](roof_check.rift):** Pure 3D roof geometry & topology defect detector (`validate_roof`, `report_to_json`, `highlight_defects`): detects 3D seam height gaps (`seam_gap`), 2D sliver cracks (`plan_gap`), un-punched overlapping facets (`facet_overlap`), disconnected interior edges (`dangling_edge`), self-intersections, degenerate facets, escaped holes, extreme pitches, and below-ground vertices — with optional bright-magenta 3D overlay markers.
-- **[`roof_cli.rift`](roof_cli.rift):** CLI runner (`roof_cli.main`) supporting `--in`, `--demo`, `--ortho`, `--glb`, `--obj`, `--png`, `--sheet`, `--validate`, `--strict`, and `--highlight-errors`.
+- **[`roof_solve.rift`](roof_solve.rift):** Coupled global Levenberg–Marquardt roof bundle-adjustment optimizer (`solve_roof`, `solve_report_to_json`, `demo_broken_house_model`): safely closes narrow 2D `plan_gap` cracks (sliding corner vertices along flush neighbor edges), jointly optimizes all `3*F` facet planes against exact 10-moment per-facet `lidar_stats` (or analytical area-weighted priors) + 2-point Gauss–Legendre seam continuity with Huber robustness, and snaps shared ridge/hip/valley vertices onto exact 3D plane-plane intersections while preserving declared flashing steps.
+- **[`roof_cli.rift`](roof_cli.rift):** CLI runner (`roof_cli.main`) supporting `--in`, `--demo`, `--demo-broken`, `--solve`, `--out-json`, `--ortho`, `--glb`, `--obj`, `--png`, `--sheet`, `--validate`, `--strict`, and `--highlight-errors`.
 - **[`demo.rift`](demo.rift):** Parametric anodized-aluminum controller housing (recessed display, 4 mirrored bolt holes, USB-C cutout, 8-fluted `polar_array` rotary dial, orange accent ring) + 6-bolt mechanical flange.
 
 ## Quick Start
@@ -43,13 +44,14 @@ rift run --entry roof_cli.main packages/rift-3d -- \
   --width 320 --height 240
 ```
 
-For real Rafter roof JSON + optional aligned orthophoto PNG texture draping + magenta 3D defect overlays:
+For real Rafter roof JSON + coupled global seam/plane optimization (`--solve`) + optional aligned orthophoto PNG texture draping + magenta 3D defect overlays:
 
 ```sh
 rift run --entry roof_cli.main packages/rift-3d -- \
   --in roof.json \
+  --solve --validate --strict --highlight-errors \
+  --out-json roof_solved.json \
   --ortho ortho.png \
-  --validate --highlight-errors \
   --glb house.glb \
   --png hero.png --width 640 --height 480
 ```
