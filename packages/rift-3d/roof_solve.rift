@@ -2476,17 +2476,90 @@ function point_on_locked_boundary(pt: poly.Pt2, edges: List<roof.RoofEdge>, tol:
   return false
 }
 
-function count_covering_facets(facets: List<roof.RoofFacet>, pt: poly.Pt2, tol: F64) -> I64 {
-  var cnt = 0
-  for f in facets {
-    if point_on_facet(f, pt, tol) {
-      cnt = cnt + 1
-    }
+function segment_side_shared_in_ring(
+  a: poly.Pt2,
+  b: poly.Pt2,
+  seg_len: F64,
+  ux: F64,
+  uy: F64,
+  t: F64,
+  want_left: Bool,
+  req_span: F64,
+  other_ring: List<poly.Pt2>
+) -> Bool {
+  const m = list_length<poly.Pt2>(other_ring)
+  if m < 3 {
+    return false
   }
-  return cnt
+  var j = 0
+  while j < m {
+    const c = other_ring[j]
+    const d = other_ring[(j + 1) % m]
+    const cx = d.x - c.x
+    const cy = d.y - c.y
+    const clen = f64_sqrt(cx * cx + cy * cy)
+    if clen >= 0.001 {
+      const sin_a = f64_abs(ux * cy - uy * cx) / clen
+      if sin_a <= 0.12 {
+        const tc = (c.x - a.x) * ux + (c.y - a.y) * uy
+        const td = (d.x - a.x) * ux + (d.y - a.y) * uy
+        const lo = f64_max(0.0, f64_min(tc, td))
+        const hi = f64_min(seg_len, f64_max(tc, td))
+        if hi - lo >= 0.0005 {
+          const covers_side = if want_left {
+            hi >= t - 0.001 && lo <= t - req_span
+          } else {
+            lo <= t + 0.001 && hi >= t + req_span
+          }
+          if covers_side {
+            const near_s = if want_left { hi } else { lo }
+            const mid_s = (lo + hi) * 0.5
+            const p_near = poly.pt2(a.x + ux * near_s, a.y + uy * near_s)
+            const p_mid = poly.pt2(a.x + ux * mid_s, a.y + uy * mid_s)
+            if roof_check.point_dist_to_segment(p_near, c, d) <= 0.015 &&
+              roof_check.point_dist_to_segment(p_mid, c, d) <= 0.015 {
+              return true
+            }
+          }
+        }
+      }
+    }
+    j = j + 1
+  }
+  return false
+}
+
+function segment_side_shared_by_other_facet(
+  owner_fi: I64,
+  a: poly.Pt2,
+  b: poly.Pt2,
+  seg_len: F64,
+  ux: F64,
+  uy: F64,
+  t: F64,
+  want_left: Bool,
+  req_span: F64,
+  facets: List<roof.RoofFacet>
+) -> Bool {
+  var fj = 0
+  for f in facets {
+    if fj != owner_fi {
+      if segment_side_shared_in_ring(a, b, seg_len, ux, uy, t, want_left, req_span, poly.clean_ring(f.outer)) {
+        return true
+      }
+      for h in f.holes {
+        if segment_side_shared_in_ring(a, b, seg_len, ux, uy, t, want_left, req_span, poly.clean_ring(h)) {
+          return true
+        }
+      }
+    }
+    fj = fj + 1
+  }
+  return false
 }
 
 function ring_has_unshared_edge_at(
+  owner_fi: I64,
   ring: List<poly.Pt2>,
   pt: poly.Pt2,
   facets: List<roof.RoofFacet>,
@@ -2507,19 +2580,15 @@ function ring_has_unshared_edge_at(
       const ux = dx / seg_len
       const uy = dy / seg_len
       const t = f64_max(0.0, f64_min(seg_len, (pt.x - a.x) * ux + (pt.y - a.y) * uy))
-      if t > tol {
-        const step_a = f64_min(0.05, t * 0.5)
-        const qa = poly.pt2(a.x + ux * (t - step_a), a.y + uy * (t - step_a))
-        const probe_tol = f64_min(0.005, step_a * 0.25)
-        if count_covering_facets(facets, qa, probe_tol) < 2 {
+      if t > 0.001 {
+        const req_a = f64_min(0.003, t * 0.5)
+        if !segment_side_shared_by_other_facet(owner_fi, a, b, seg_len, ux, uy, t, true, req_a, facets) {
           return true
         }
       }
-      if seg_len - t > tol {
-        const step_b = f64_min(0.05, (seg_len - t) * 0.5)
-        const qb = poly.pt2(a.x + ux * (t + step_b), a.y + uy * (t + step_b))
-        const probe_tol = f64_min(0.005, step_b * 0.25)
-        if count_covering_facets(facets, qb, probe_tol) < 2 {
+      if seg_len - t > 0.001 {
+        const req_b = f64_min(0.003, (seg_len - t) * 0.5)
+        if !segment_side_shared_by_other_facet(owner_fi, a, b, seg_len, ux, uy, t, false, req_b, facets) {
           return true
         }
       }
@@ -2530,15 +2599,17 @@ function ring_has_unshared_edge_at(
 }
 
 function point_on_unshared_boundary(pt: poly.Pt2, facets: List<roof.RoofFacet>, tol: F64) -> Bool {
+  var fi = 0
   for f in facets {
-    if ring_has_unshared_edge_at(poly.clean_ring(f.outer), pt, facets, tol) {
+    if ring_has_unshared_edge_at(fi, poly.clean_ring(f.outer), pt, facets, tol) {
       return true
     }
     for h in f.holes {
-      if ring_has_unshared_edge_at(poly.clean_ring(h), pt, facets, tol) {
+      if ring_has_unshared_edge_at(fi, poly.clean_ring(h), pt, facets, tol) {
         return true
       }
     }
+    fi = fi + 1
   }
   return false
 }
@@ -5494,11 +5565,144 @@ example verify_solver_invariants()
   const y_corner = y_snap.facets[1].outer[3]
   const y_outer_e = y_snap.facets[1].outer[2]
   const y_outer_sw = y_snap.facets[1].outer[0]
-  return y_snap.snapped_count == 1 &&
-    f64_abs(y_corner.x - (-0.10)) < 0.02 &&
-    f64_abs(y_corner.y) < 0.02 &&
-    f64_abs(y_outer_e.x - 4.0) < 0.000001 &&
-    f64_abs(y_outer_e.y) < 0.000001 &&
-    f64_abs(y_outer_sw.x - (-4.0)) < 0.000001 &&
-    f64_abs(y_outer_sw.y - (-4.0)) < 0.000001
+  if y_snap.snapped_count != 1 ||
+    f64_abs(y_corner.x - (-0.10)) >= 0.02 ||
+    f64_abs(y_corner.y) >= 0.02 ||
+    f64_abs(y_outer_e.x - 4.0) >= 0.000001 ||
+    f64_abs(y_outer_e.y) >= 0.000001 ||
+    f64_abs(y_outer_sw.x - (-4.0)) >= 0.000001 ||
+    f64_abs(y_outer_sw.y - (-4.0)) >= 0.000001 {
+    return false
+  }
+
+  // (a) Independent test of `point_on_locked_boundary`: adding a declared locked edge at the otherwise
+  //     movable 3-facet interior Y-junction `(0, 0)` must keep it completely fixed.
+  const locked_y_model = roof.RoofModel {
+    ..interior_y_model,
+    edges: [
+      roof.RoofEdge {
+        kind: "eave",
+        p0: poly.pt2(0.0, 0.0),
+        p1: poly.pt2(4.0, 0.0),
+        z0: Some(5.0),
+        z1: Some(5.0),
+        seam_role: Some("outer"),
+        extra: no_meta,
+      },
+    ],
+  }
+  const locked_y_admitted = collect_initial_admitted_spans(locked_y_model, locked_y_model.facets, 0.85)
+  const locked_y_seams = collect_solver_seams(locked_y_model, locked_y_model.facets, locked_y_admitted)
+  const locked_y_snap = snap_shared_vertices_to_intersections(
+    locked_y_model,
+    locked_y_model.facets,
+    locked_y_model.edges,
+    locked_y_seams,
+    locked_y_admitted,
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
+  )
+  if locked_y_snap.snapped_count != 0 || locked_y_snap.max_shift_m > 0.000001 {
+    return false
+  }
+
+  // (b) Independent test of `point_on_unshared_boundary`: an undeclared 3-facet fan meeting at `(0, 0)`
+  //     on an exposed southern perimeter (`y = 0`, `edges: []`) must stay locked even though `inc_facets >= 3`.
+  const ext3_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "left",
+        outer: [poly.pt2(-4.0, 0.0), poly.pt2(0.0, 0.0), poly.pt2(-2.0, 4.0), poly.pt2(-4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.5, 0.0, 5.05),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "mid",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(2.0, 4.0), poly.pt2(-2.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.5, 5.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "right",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(2.0, 4.0)],
+        holes: [],
+        plane: poly.plane(-0.5, 0.0, 5.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const ext3_admitted = collect_initial_admitted_spans(ext3_model, ext3_model.facets, 0.85)
+  const ext3_seams = collect_solver_seams(ext3_model, ext3_model.facets, ext3_admitted)
+  const ext3_snap = snap_shared_vertices_to_intersections(
+    ext3_model,
+    ext3_model.facets,
+    ext3_model.edges,
+    ext3_seams,
+    ext3_admitted,
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
+  )
+  if ext3_snap.snapped_count != 0 || ext3_snap.max_shift_m > 0.000001 {
+    return false
+  }
+
+  // (c) Partially shared edge with a 20 mm exterior opening right next to a 3-facet junction `(0, 0)`:
+  //     a fourth facet shares `[0.02, 4.0]` along `y = 0`, leaving `[0.0, 0.02]` exposed; `(0, 0)` must stay locked.
+  const opening_20mm_model = roof.RoofModel {
+    facets: [
+      ext3_model.facets[0],
+      ext3_model.facets[1],
+      ext3_model.facets[2],
+      roof.RoofFacet {
+        id: "south_partial",
+        outer: [poly.pt2(-4.0, -4.0), poly.pt2(4.0, -4.0), poly.pt2(4.0, 0.0), poly.pt2(0.02, 0.0), poly.pt2(0.02, -0.02), poly.pt2(-0.02, -0.02), poly.pt2(-0.02, 0.0), poly.pt2(-4.0, 0.0)],
+        holes: [],
+        plane: poly.plane(0.0, -0.5, 5.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const open_admitted = collect_initial_admitted_spans(opening_20mm_model, opening_20mm_model.facets, 0.85)
+  const open_seams = collect_solver_seams(opening_20mm_model, opening_20mm_model.facets, open_admitted)
+  const open_snap = snap_shared_vertices_to_intersections(
+    opening_20mm_model,
+    opening_20mm_model.facets,
+    opening_20mm_model.edges,
+    open_seams,
+    open_admitted,
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
+  )
+  return open_snap.snapped_count == 0 && open_snap.max_shift_m <= 0.000001
 }
