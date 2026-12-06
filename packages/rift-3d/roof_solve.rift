@@ -405,7 +405,7 @@ function validate_centered_obs(
   var eps_z = 0.0
   match st.szz {
     Some(szz_in) => {
-      var_z = szz_in - st.sz * mz
+      var_z = compensated_var_z_signed(szz_in, st.sz, st.n, mz)
       eps_z = acc_rel * f64_max(1.0, f64_abs(szz_in) + f64_abs(st.sz * mz))
       if var_z < -eps_z {
         return None
@@ -518,14 +518,19 @@ function two_prod_err(a: F64, b: F64, p: F64) -> F64 {
   return ((ah * bh - p) + ah * bl + al * bh) + al * bl
 }
 
-/// Compensated centered variance `szz - sz^2 / n` in binary64, avoiding rounding loss at large elevations.
-function compensated_var_z(szz: F64, sz: F64, n: F64, mz: F64) -> F64 {
+/// Signed compensated centered variance `szz - sz^2 / n` in binary64, preserving negative values for PSD checks.
+function compensated_var_z_signed(szz: F64, sz: F64, n: F64, mz: F64) -> F64 {
   const p_hi = sz * mz
   const p_lo = two_prod_err(sz, mz, p_hi)
   const rem_hi = n * mz
   const rem_lo = two_prod_err(n, mz, rem_hi)
   const r_div = (sz - rem_hi) - rem_lo
-  return f64_max(0.0, ((szz - p_hi) - p_lo) - sz * (r_div / n))
+  return ((szz - p_hi) - p_lo) - sz * (r_div / n)
+}
+
+/// Non-negative compensated centered variance `max(0, szz - sz^2 / n)` in binary64.
+function compensated_var_z(szz: F64, sz: F64, n: F64, mz: F64) -> F64 {
+  return f64_max(0.0, compensated_var_z_signed(szz, sz, n, mz))
 }
 
 function zero_centered_obs() -> CenteredObs {
@@ -5221,6 +5226,25 @@ example verify_solver_invariants()
     uv_bounds: None,
     ortho_png: None,
   }
+  // (g) Compensated Z variance during observation validation preserves valid variance=1 at z ~ 1e8.
+  const st_7_high = roof.LidarStats {
+    ox: 0.0,
+    oy: 0.0,
+    n: 7.0,
+    sx: 0.0,
+    sy: 0.0,
+    sz: 700000007.0,
+    sxx: 7.0,
+    sxy: 0.0,
+    syy: 7.0,
+    sxz: 2.0,
+    syz: 0.0,
+    szz: Some(70000001400000008.0),
+  }
+  const high7_ok = match plane_rms_against_stats(poly.plane(0.0, 0.0, 100000001.0), st_7_high, 0.0, 0.0) {
+    Some(r) => f64_abs(r - f64_sqrt(1.0 / 7.0)) < 0.001
+    None => false
+  }
   const ovf_res = solve_roof(overflow_model, default_config())
-  return !ovf_res.after_report.ok && roof_check.has_defect_code(ovf_res.after_report, "invalid_data_weight")
+  return high7_ok && !ovf_res.after_report.ok && roof_check.has_defect_code(ovf_res.after_report, "invalid_data_weight")
 }

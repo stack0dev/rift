@@ -206,6 +206,14 @@ effects { fs, io, env }
     if opts.validate {
       print(json_text(roof_solve.solve_report_to_json(solved)))
     }
+    if roof_check.has_defect_code(solved.after_report, "invalid_data_weight") {
+      for d in solved.after_report.defects {
+        if d.code == "invalid_data_weight" {
+          return Err(d.message)
+        }
+      }
+      return Err("roof solve aborted due to invalid facet data_weight_scale")
+    }
   } else if opts.validate || opts.highlight_errors {
     const rep = roof_check.validate_roof(model)
     if opts.validate {
