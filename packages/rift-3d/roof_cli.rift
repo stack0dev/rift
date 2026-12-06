@@ -11,6 +11,7 @@ type RoofCliOpts = record {
   demo: Bool
   demo_broken: Bool
   solve: Bool
+  snap_vertices: Bool
   validate: Bool
   strict: Bool
   highlight_errors: Bool
@@ -47,9 +48,13 @@ function parse_positive_int(s: Text, flag: Text) -> Result<I64, Text> {
 }
 
 function parse_cli(argv: List<Text>) -> Result<RoofCliOpts, Text>
-example match parse_cli(["--demo-broken", "--solve", "--validate", "--strict", "--highlight-errors"]) {
-  Ok(o) => o.demo_broken && o.solve && o.validate && o.strict && o.highlight_errors
+example match parse_cli(["--demo-broken", "--solve", "--snap-vertices", "--validate", "--strict", "--highlight-errors"]) {
+  Ok(o) => o.demo_broken && o.solve && o.snap_vertices && o.validate && o.strict && o.highlight_errors
   Err(_) => false
+}
+example match parse_cli(["--demo-broken", "--snap-vertices"]) {
+  Ok(_) => false
+  Err(_) => true
 }
 {
   var opts = RoofCliOpts {
@@ -57,6 +62,7 @@ example match parse_cli(["--demo-broken", "--solve", "--validate", "--strict", "
     demo: false,
     demo_broken: false,
     solve: false,
+    snap_vertices: false,
     validate: false,
     strict: false,
     highlight_errors: false,
@@ -81,6 +87,9 @@ example match parse_cli(["--demo-broken", "--solve", "--validate", "--strict", "
       i = i + 1
     } else if a == "--solve" {
       opts = RoofCliOpts { ..opts, solve: true }
+      i = i + 1
+    } else if a == "--snap-vertices" {
+      opts = RoofCliOpts { ..opts, snap_vertices: true }
       i = i + 1
     } else if a == "--validate" {
       opts = RoofCliOpts { ..opts, validate: true }
@@ -124,10 +133,13 @@ example match parse_cli(["--demo-broken", "--solve", "--validate", "--strict", "
   }
   const src_count = (if opts.demo { 1 } else { 0 }) + (if opts.demo_broken { 1 } else { 0 }) + (if opts.in_json != "" { 1 } else { 0 })
   if src_count == 0 {
-    return Err("usage: roof_cli --in <roof.json> | --demo | --demo-broken [--solve] [--out-json <solved.json>] [--ortho <ortho.png>] [--validate] [--strict] [--highlight-errors] [--glb <out.glb>] [--obj <out.obj>] [--png <hero.png>] [--sheet <sheet.png>] [--width N] [--height N]")
+    return Err("usage: roof_cli --in <roof.json> | --demo | --demo-broken [--solve] [--snap-vertices] [--out-json <solved.json>] [--ortho <ortho.png>] [--validate] [--strict] [--highlight-errors] [--glb <out.glb>] [--obj <out.obj>] [--png <hero.png>] [--sheet <sheet.png>] [--width N] [--height N]")
   }
   if src_count > 1 {
     return Err("specify only one input source: --in <roof.json>, --demo, or --demo-broken")
+  }
+  if opts.snap_vertices && !opts.solve {
+    return Err("--snap-vertices requires --solve")
   }
   return Ok(opts)
 }
@@ -200,7 +212,9 @@ effects { fs, io, env }
 
   var report_opt: Option<roof_check.RoofReport> = None
   if opts.solve {
-    const solved = roof_solve.solve_roof(model, roof_solve.default_config())
+    const base_cfg = roof_solve.default_config()
+    const solve_cfg = roof_solve.SolveConfig { ..base_cfg, snap_seam_vertices: opts.snap_vertices }
+    const solved = roof_solve.solve_roof(model, solve_cfg)
     model = solved.model
     report_opt = Some(solved.after_report)
     if opts.validate {
