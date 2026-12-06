@@ -20,10 +20,6 @@ use crate::stops::facts::{self, Check, Row};
 /// Rows this test cannot call, each with the reason.
 const NOT_CALLED: &[(&str, &str)] = &[
     (
-        "read_stdin_within",
-        "it reads standard input; the replay test below runs its check",
-    ),
-    (
         "net_read",
         "it needs a connection; `edges.rs` checks its site without a run",
     ),
@@ -361,6 +357,13 @@ fn show(row: &Row, base: &Workspace) -> Option<Shown> {
         }
     }
     let p = Program::new(&first);
+    let run_row = |prog: &Program, id: SymbolId| {
+        if row.name == "read_stdin_within" {
+            prog.run_with_input(id, Vec::new(), 100_000, "abc")
+        } else {
+            prog.run(id, Vec::new(), 100_000)
+        }
+    };
     let mut second = String::from("module t\n");
     for (k, call) in calls.iter_mut().enumerate() {
         for i in 0..call.args.len() {
@@ -369,7 +372,7 @@ fn show(row: &Row, base: &Workspace) -> Option<Shown> {
             }
         }
         second.push_str(&plain(k, call));
-        if let Ok(v) = p.run(p.id(&format!("v{k}")), Vec::new(), 100_000) {
+        if let Ok(v) = run_row(&p, p.id(&format!("v{k}"))) {
             second.push_str(&probes(&p.ws, &format!("p{k}"), call, &ret, &v, &effects));
         }
     }
@@ -380,7 +383,7 @@ fn show(row: &Row, base: &Workspace) -> Option<Shown> {
         if !name.starts_with("t.") {
             continue;
         }
-        if let Err(trap) = program.run(id, Vec::new(), 100_000) {
+        if let Err(trap) = run_row(&program, id) {
             traps.push((name, trap));
         }
     }

@@ -113,6 +113,24 @@ impl Program {
         vm::run(&self.ws, id, args, &mut host, limits)
     }
 
+    /// Runs a function in the bytecode interpreter with finite in-memory standard input.
+    pub fn run_with_input(
+        &self,
+        id: SymbolId,
+        args: Vec<Value>,
+        steps: u64,
+        input: &str,
+    ) -> Result<Value, Trap> {
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, false).with_input(input.to_string());
+        let limits = Limits {
+            max_steps: Some(steps),
+            native: Native::Off,
+            tasks: 1,
+        };
+        vm::run(&self.ws, id, args, &mut host, limits)
+    }
+
     fn describe(&self, id: SymbolId, span: Span) -> String {
         let text = self.ws.def_text(id);
         let (line, col) = crate::span::line_col(text, span.start);

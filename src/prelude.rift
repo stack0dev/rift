@@ -40,6 +40,7 @@ extern function term_raw_exit() -> Result<Unit, Text>
 effects { io }
 
 /// Read up to `max` raw bytes from standard input, waiting at most `ms` milliseconds.
+/// `max` must be at least 1 (`max < 1` stops the run before reading).
 /// Returns `Ok(b"")` at the end of input, and `Err("timed out")` when no bytes arrive before `ms` elapses.
 extern function read_stdin_within(max: I64, ms: I64) -> Result<Bytes, Text>
 effects { io }

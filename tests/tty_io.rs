@@ -160,30 +160,208 @@ effects { io }
     let mut stdin = child.stdin.take().unwrap();
     let mut reader = BufReader::new(child.stdout.take().unwrap());
 
-    let mut line = String::new();
-    reader.read_line(&mut line).unwrap();
+    let line = common::bounded("tty pipe READY line", || {
+        let mut s = String::new();
+        reader.read_line(&mut s).unwrap();
+        s
+    });
     assert_eq!(line, "READY\n");
 
     // Wait for T0 to time out cleanly before writing "hi".
-    line.clear();
-    reader.read_line(&mut line).unwrap();
+    let line = common::bounded("tty pipe T0 timeout line", || {
+        let mut s = String::new();
+        reader.read_line(&mut s).unwrap();
+        s
+    });
     assert_eq!(line, "T0=timed out\n");
 
     stdin.write_all(b"hi").unwrap();
     stdin.flush().unwrap();
 
-    line.clear();
-    reader.read_line(&mut line).unwrap();
+    let line = common::bounded("tty pipe T1 read line", || {
+        let mut s = String::new();
+        reader.read_line(&mut s).unwrap();
+        s
+    });
     assert_eq!(line, "T1=2\n");
 
     // Close stdin so T2 observes EOF cleanly.
     drop(stdin);
 
-    let mut rest = String::new();
-    std::io::Read::read_to_string(&mut reader, &mut rest).unwrap();
-    let status = child.wait().unwrap();
+    let rest = common::bounded("tty pipe remaining stdout", || {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut reader, &mut s).unwrap();
+        s
+    });
+    let status = common::bounded("tty pipe child wait", || child.wait().unwrap());
     assert!(status.success());
     assert_eq!(rest, "T2=0;SZ=none;RAW=err;EXIT=ok");
+}
+
+#[test]
+fn mixed_read_line_and_read_stdin_within_share_stdin_buffer() {
+    let dir = common::TestDir::new("tty_mixed_stdin");
+    let prog = dir.join("main.rift");
+    let bin = dir.join(if cfg!(windows) {
+        "mixed_bin.exe"
+    } else {
+        "mixed_bin"
+    });
+    std::fs::write(
+        &prog,
+        r#"
+module main
+
+function main() -> Unit
+effects { io }
+{
+  match read_line() {
+    Some(l) => print_raw("L=" + l + ";")
+    None => print_raw("L=none;")
+  }
+  match read_stdin_within(16, 1000) {
+    Ok(b) => print_raw("B=" + text_of_int(bytes_length(b)) + ";")
+    Err(e) => print_raw("B=err:" + e + ";")
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. Live VM over a real pipe where both the line and trailing raw bytes arrive in one write.
+    let mut vm_child = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["run", prog.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = vm_child.stdin.take().unwrap();
+        stdin.write_all(b"first\nraw").unwrap();
+    }
+    let vm_out = common::bounded("tty mixed stdin vm wait", || {
+        vm_child.wait_with_output().unwrap()
+    });
+    assert!(
+        vm_out.status.success(),
+        "vm failed: {}",
+        String::from_utf8_lossy(&vm_out.stderr)
+    );
+    assert_eq!(String::from_utf8(vm_out.stdout).unwrap(), "L=first;B=3;");
+
+    // 2. C AOT binary over a real pipe.
+    let build = common::bounded("tty mixed stdin aot-c build", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "build",
+                "--aot-c",
+                prog.to_str().unwrap(),
+                "-o",
+                bin.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "aot-c build failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let mut c_child = Command::new(&bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = c_child.stdin.take().unwrap();
+        stdin.write_all(b"first\nraw").unwrap();
+    }
+    let c_out = common::bounded("tty mixed stdin aot-c run", || {
+        c_child.wait_with_output().unwrap()
+    });
+    assert!(
+        c_out.status.success(),
+        "aot-c failed: {}",
+        String::from_utf8_lossy(&c_out.stderr)
+    );
+    assert_eq!(String::from_utf8(c_out.stdout).unwrap(), "L=first;B=3;");
+}
+
+#[cfg(unix)]
+#[test]
+fn aot_c_cancel_unblocks_read_stdin_within_on_idle_pipe() {
+    let dir = common::TestDir::new("tty_aot_c_cancel");
+    let prog = dir.join("main.rift");
+    let bin = dir.join("cancel_stdin_bin");
+    std::fs::write(
+        &prog,
+        r#"
+module main
+
+function waiter() -> I64
+effects { io }
+{
+  match read_stdin_within(16, 60000) {
+    Ok(b) => return bytes_length(b)
+    Err(_) => return -1
+  }
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const t = spawn waiter()
+  sleep_ms(30)
+  const _ = cancel<I64>(t)
+  print_raw("CANCELLED")
+}
+"#,
+    )
+    .unwrap();
+
+    let build = common::bounded("tty aot-c cancel build", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "build",
+                "--aot-c",
+                prog.to_str().unwrap(),
+                "-o",
+                bin.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "aot-c build failed:\n{}\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let start = std::time::Instant::now();
+    let mut child = Command::new(&bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Keep stdin open and idle so the spawned task must wake via cancellation, not EOF or timeout.
+    let _keep_open = child.stdin.take().unwrap();
+    let out = common::bounded("tty aot-c cancel run", || child.wait_with_output().unwrap());
+    let elapsed = start.elapsed();
+    assert!(
+        out.status.success(),
+        "aot-c cancel failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "CANCELLED");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "cancel took too long: {elapsed:?}"
+    );
 }
 
 #[test]
@@ -225,16 +403,18 @@ effects { io }
     )
     .unwrap();
 
-    let build = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args([
-            "build",
-            "--aot-c",
-            prog.to_str().unwrap(),
-            "-o",
-            bin.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
+    let build = common::bounded("tty aot-c build", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "build",
+                "--aot-c",
+                prog.to_str().unwrap(),
+                "-o",
+                bin.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
     assert!(
         build.status.success(),
         "aot-c build failed:\n{}\n{}",
@@ -252,7 +432,7 @@ effects { io }
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(b"xyz").unwrap();
     }
-    let out = child.wait_with_output().unwrap();
+    let out = common::bounded("tty aot-c run", || child.wait_with_output().unwrap());
 
     assert!(
         out.status.success(),

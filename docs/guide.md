@@ -2010,10 +2010,10 @@ effects { process }
   `Err` when standard input is not a terminal). `term_raw_exit` restores the previous
   terminal mode (and succeeds if raw mode is not active). The runtime restores the
   previous terminal mode automatically when the run ends.
-- `read_stdin_within(max, ms)` reads up to `max` raw bytes (at least 1; at most 64 KiB
-  per call), waiting at most `ms` milliseconds (`<= 0` polls without waiting). It returns
-  `Ok(b"")` at end of input, and `Err("timed out")` when no bytes arrive before `ms`
-  elapses.
+- `read_stdin_within(max, ms)` reads up to `max` raw bytes (`max` must be at least 1,
+  or the run stops before reading; at most 64 KiB per call), waiting at most `ms`
+  milliseconds (`<= 0` polls without waiting). It returns `Ok(b"")` at end of input,
+  and `Err("timed out")` when no bytes arrive before `ms` elapses.
 - `process_run` finds `program` on `PATH`, runs it without standard input, and waits.
   It does not use a shell. A process stopped by signal N has status 128 + N. Output
   bytes that are not UTF-8 become U+FFFD.

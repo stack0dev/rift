@@ -3632,11 +3632,18 @@ fn run_all(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
+    struct RestoreTerminal<'r, 'h>(&'r Run<'h>);
+    impl Drop for RestoreTerminal<'_, '_> {
+        fn drop(&mut self) {
+            self.0.host(|h| h.restore_terminal());
+        }
+    }
     let tasks = limits.tasks;
     let mut run = Run::new(host, limits.max_steps, tasks).with_stack_runs();
     if ws.audits_proofs() {
         run = run.judged_by(Box::new(|trap| crate::stops::audit::judge(ws, trap)));
     }
+    let _restore_terminal = RestoreTerminal(&run);
     let (result, mut stats, path) = if tasks > 1 {
         run_on_threads(ws, entry, args, &run, limits)
     } else {
