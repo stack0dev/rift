@@ -191,7 +191,25 @@ function is_flashing_kind(kind: Text) -> Bool {
   return k == "step_flashing" || k == "wall_flashing" || k == "flashing"
 }
 
-/// Returns `true` only when the merged union of aligned flashing edge(s) covers at least 90% of `p0 -> p1`.
+/// Returns `true` when edge `e` explicitly declares a vertical step (`seam_role == "step"`)
+/// or falls back to a flashing `kind` when `seam_role` is absent/outer; `"continuous"` explicitly opts out.
+function is_step_edge(e: roof.RoofEdge) -> Bool {
+  match e.seam_role {
+    Some(role) => {
+      const norm = text_lower_ascii(text_trim(role))
+      if norm == "step" {
+        return true
+      }
+      if norm == "continuous" {
+        return false
+      }
+      return is_flashing_kind(e.kind)
+    }
+    None => return is_flashing_kind(e.kind)
+  }
+}
+
+/// Returns `true` only when the merged union of aligned flashing / `seam_role: "step"` edge(s) covers at least 90% of `p0 -> p1`.
 function has_declared_flashing(edges: List<roof.RoofEdge>, p0: poly.Pt2, p1: poly.Pt2) -> Bool {
   const dx = p1.x - p0.x
   const dy = p1.y - p0.y
@@ -199,11 +217,11 @@ function has_declared_flashing(edges: List<roof.RoofEdge>, p0: poly.Pt2, p1: pol
   if len2 < 0.0001 {
     return false
   }
-  // Collect clamped aligned flashing intervals [lo, hi] in [0, 1] along p0 -> p1.
+  // Collect clamped aligned flashing / step intervals [lo, hi] in [0, 1] along p0 -> p1.
   var lo_list: List<F64> = []
   var hi_list: List<F64> = []
   for e in edges {
-    if is_flashing_kind(e.kind) {
+    if is_step_edge(e) {
       const ov = parallel_overlap(p0, p1, e.p0, e.p1, 0.12)
       if ov.found && ov.perp_dist <= 0.25 {
         const t0 = ((ov.p0.x - p0.x) * dx + (ov.p0.y - p0.y) * dy) / len2
@@ -854,6 +872,7 @@ example verify_clean_and_broken_roofs()
   if !clean.ok || clean.error_count != 0 {
     return false
   }
+  const no_meta = map_empty<Text, Json>()
   // 1. Seam gap: two adjacent facets along y=5 whose planes disagree by 1.0m with no flashing.
   const f_a = roof.RoofFacet {
     id: "a",
@@ -863,6 +882,9 @@ example verify_clean_and_broken_roofs()
     pitch_12: 6.0,
     facet_type: "main",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   const f_b = roof.RoofFacet {
     id: "b",
@@ -872,6 +894,9 @@ example verify_clean_and_broken_roofs()
     pitch_12: 6.0,
     facet_type: "main",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   // 2. Plan gap: third facet offset 0.15m east of f_a leaving a 15 cm crack.
   const f_c = roof.RoofFacet {
@@ -882,6 +907,9 @@ example verify_clean_and_broken_roofs()
     pitch_12: 6.0,
     facet_type: "wing",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   // 3. Un-punched dormer overlapping f_a.
   const f_d = roof.RoofFacet {
@@ -892,6 +920,9 @@ example verify_clean_and_broken_roofs()
     pitch_12: 3.0,
     facet_type: "dormer",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   // 4. Dangling ridge floating outside the roof.
   const dangling = roof.RoofEdge {
@@ -900,6 +931,8 @@ example verify_clean_and_broken_roofs()
     z0: Some(5.0),
     z1: Some(5.0),
     kind: "ridge",
+    seam_role: None,
+    extra: no_meta,
   }
   const broken = roof.RoofModel {
     facets: [f_a, f_b, f_c, f_d],
@@ -920,6 +953,9 @@ example verify_clean_and_broken_roofs()
     pitch_12: 0.0,
     facet_type: "main",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   const cross_v = roof.RoofFacet {
     id: "v",
@@ -929,6 +965,9 @@ example verify_clean_and_broken_roofs()
     pitch_12: 0.0,
     facet_type: "main",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   const cross_rep = validate_roof(roof.RoofModel {
     facets: [cross_h, cross_v],
@@ -948,6 +987,9 @@ example verify_clean_and_broken_roofs()
     pitch_12: 0.0,
     facet_type: "main",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   const hole_fill = roof.RoofFacet {
     id: "inset",
@@ -957,10 +999,52 @@ example verify_clean_and_broken_roofs()
     pitch_12: 0.0,
     facet_type: "dormer",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   const hole_rep = validate_roof(roof.RoofModel {
     facets: [hole_host, hole_fill],
     edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  })
+  // 7. Explicit seam_role="step" suppresses seam_gap even on an eave edge; seam_role="continuous" overrides flashing kind.
+  const step_role_rep = validate_roof(roof.RoofModel {
+    facets: [f_a, f_b],
+    edges: [
+      roof.RoofEdge {
+        p0: poly.pt2(0.0, 5.0),
+        p1: poly.pt2(10.0, 5.0),
+        z0: None,
+        z1: None,
+        kind: "eave",
+        seam_role: Some("step"),
+        extra: no_meta,
+      },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  })
+  const cont_role_rep = validate_roof(roof.RoofModel {
+    facets: [f_a, f_b],
+    edges: [
+      roof.RoofEdge {
+        p0: poly.pt2(0.0, 5.0),
+        p1: poly.pt2(10.0, 5.0),
+        z0: None,
+        z1: None,
+        kind: "step_flashing",
+        seam_role: Some("continuous"),
+        extra: no_meta,
+      },
+    ],
     ground_z: Some(0.0),
     wall_height: 3.0,
     edge_radius: 0.05,
@@ -973,5 +1057,7 @@ example verify_clean_and_broken_roofs()
     has_defect_code(rep, "facet_overlap") &&
     has_defect_code(rep, "dangling_edge") &&
     has_defect_code(cross_rep, "facet_overlap") &&
-    has_defect_code(hole_rep, "seam_gap")
+    has_defect_code(hole_rep, "seam_gap") &&
+    step_role_rep.ok &&
+    has_defect_code(cont_role_rep, "seam_gap")
 }

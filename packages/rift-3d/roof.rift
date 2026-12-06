@@ -22,7 +22,9 @@ type LidarStats = record {
   szz: Option<F64>
 }
 
-/// A single planar roof facet with exact 2D plan polygon, optional holes (e.g., dormer cutouts), and exact plane `z = a*x + b*y + c`.
+/// A single planar roof facet with exact 2D plan polygon, optional holes (e.g., dormer cutouts),
+/// exact plane `z = a*x + b*y + c`, optional source-separated `lidar_stats` / `dsm_stats`,
+/// optional `data_weight_scale`, and lossless `extra` JSON metadata passthrough.
 type RoofFacet = record {
   id: Text
   outer: List<poly.Pt2>
@@ -31,15 +33,21 @@ type RoofFacet = record {
   pitch_12: F64
   facet_type: Text
   lidar_stats: Option<LidarStats>
+  dsm_stats: Option<LidarStats>
+  data_weight_scale: Option<F64>
+  extra: Map<Text, Json>
 }
 
-/// A typed roof line segment (`ridge`, `hip`, `valley`, `eave`, `rake`, `step_flashing`, `wall_flashing`).
+/// A typed roof line segment (`ridge`, `hip`, `valley`, `eave`, `rake`, `step_flashing`, `wall_flashing`),
+/// with optional explicit `seam_role` (`"continuous"`, `"step"`, or `"outer"`) and lossless `extra` metadata passthrough.
 type RoofEdge = record {
   p0: poly.Pt2
   p1: poly.Pt2
   z0: Option<F64>
   z1: Option<F64>
   kind: Text
+  seam_role: Option<Text>
+  extra: Map<Text, Json>
 }
 
 /// Complete exact-polygon roof and house model suitable for glTF 2.0 `.glb` export and CPU studio rendering.
@@ -171,7 +179,7 @@ function json_uv_bounds(v: Json) -> Result<poly.UvBounds, Text> {
   }
 }
 
-function json_lidar_stats(v: Json) -> Result<LidarStats, Text> {
+function json_lidar_stats(v: Json, field_name: Text) -> Result<LidarStats, Text> {
   match v {
     Json.Object(obj) => {
       const ox = match map_get<Text, Json>(obj, "ox") {
@@ -182,18 +190,18 @@ function json_lidar_stats(v: Json) -> Result<LidarStats, Text> {
         Some(ov) => json_f64(ov)?
         None => 0.0
       }
-      const n = json_f64(obj_req(obj, "n", "lidar_stats")?)?
+      const n = json_f64(obj_req(obj, "n", field_name)?)?
       if n <= 0.0 {
-        return Err("lidar_stats `n` must be positive")
+        return Err(field_name + " `n` must be positive")
       }
-      const sx = json_f64(obj_req(obj, "sx", "lidar_stats")?)?
-      const sy = json_f64(obj_req(obj, "sy", "lidar_stats")?)?
-      const sz = json_f64(obj_req(obj, "sz", "lidar_stats")?)?
-      const sxx = json_f64(obj_req(obj, "sxx", "lidar_stats")?)?
-      const sxy = json_f64(obj_req(obj, "sxy", "lidar_stats")?)?
-      const syy = json_f64(obj_req(obj, "syy", "lidar_stats")?)?
-      const sxz = json_f64(obj_req(obj, "sxz", "lidar_stats")?)?
-      const syz = json_f64(obj_req(obj, "syz", "lidar_stats")?)?
+      const sx = json_f64(obj_req(obj, "sx", field_name)?)?
+      const sy = json_f64(obj_req(obj, "sy", field_name)?)?
+      const sz = json_f64(obj_req(obj, "sz", field_name)?)?
+      const sxx = json_f64(obj_req(obj, "sxx", field_name)?)?
+      const sxy = json_f64(obj_req(obj, "sxy", field_name)?)?
+      const syy = json_f64(obj_req(obj, "syy", field_name)?)?
+      const sxz = json_f64(obj_req(obj, "sxz", field_name)?)?
+      const syz = json_f64(obj_req(obj, "syz", field_name)?)?
       const szz: Option<F64> = match map_get<Text, Json>(obj, "szz") {
         Some(Json.Null) => None
         Some(zv) => Some(json_f64(zv)?)
@@ -204,7 +212,7 @@ function json_lidar_stats(v: Json) -> Result<LidarStats, Text> {
         None => false
       }
       if sxx < 0.0 || syy < 0.0 || szz_neg {
-        return Err("lidar_stats quadratic sums `sxx`, `syy`, `szz` must be non-negative")
+        return Err(field_name + " quadratic sums `sxx`, `syy`, `szz` must be non-negative")
       }
       return Ok(LidarStats {
         ox: ox,
@@ -221,8 +229,48 @@ function json_lidar_stats(v: Json) -> Result<LidarStats, Text> {
         szz: szz,
       })
     }
-    _ => return Err("lidar_stats must be a JSON object")
+    _ => return Err(field_name + " must be a JSON object")
   }
+}
+
+function parse_facet_moment_stats(
+  fobj: Map<Text, Json>,
+  field_name: Text,
+  fid: Text,
+  outer: List<poly.Pt2>
+) -> Result<Option<LidarStats>, Text> {
+  match map_get<Text, Json>(fobj, field_name) {
+    Some(Json.Null) => return Ok(None)
+    Some(lv) => {
+      const st = json_lidar_stats(lv, field_name)?
+      var sum_x = 0.0
+      var sum_y = 0.0
+      var cnt = 0
+      for pt in outer {
+        sum_x = sum_x + pt.x
+        sum_y = sum_y + pt.y
+        cnt = cnt + 1
+      }
+      if cnt > 0 {
+        const inv_c = 1.0 / f64_of_int(cnt)
+        const mx = sum_x * inv_c
+        const my = sum_y * inv_c
+        if f64_abs(st.ox - mx) > 10000.0 || f64_abs(st.oy - my) > 10000.0 {
+          return Err("facet `" + fid + "` " + field_name + " origin (ox, oy) must be within 10000 m of the facet centroid to prevent binary64 moment cancellation")
+        }
+      }
+      return Ok(Some(st))
+    }
+    None => return Ok(None)
+  }
+}
+
+function is_known_facet_key(k: Text) -> Bool {
+  return k == "id" || k == "outer" || k == "holes" || k == "plane" || k == "pitch_12" || k == "type" || k == "lidar_stats" || k == "dsm_stats" || k == "data_weight_scale"
+}
+
+function is_known_edge_key(k: Text) -> Bool {
+  return k == "p0" || k == "p1" || k == "kind" || k == "seam_role"
 }
 
 /// Parses a Rafter-compatible JSON roof description into a validated `RoofModel`.
@@ -267,31 +315,47 @@ function parse_roof_json(raw: Text) -> Result<RoofModel, Text> {
                   Some(Json.Text(s)) => s
                   _ => "roof"
                 }
-                var lstats: Option<LidarStats> = None
-                match map_get<Text, Json>(fobj, "lidar_stats") {
+                const lstats = parse_facet_moment_stats(fobj, "lidar_stats", fid, outer)?
+                const dstats = parse_facet_moment_stats(fobj, "dsm_stats", fid, outer)?
+                var dw_scale: Option<F64> = None
+                match map_get<Text, Json>(fobj, "data_weight_scale") {
                   Some(Json.Null) => {
                   }
-                  Some(lv) => {
-                    const st = json_lidar_stats(lv)?
-                    var sum_x = 0.0
-                    var sum_y = 0.0
-                    var cnt = 0
-                    for pt in outer {
-                      sum_x = sum_x + pt.x
-                      sum_y = sum_y + pt.y
-                      cnt = cnt + 1
+                  Some(sv) => {
+                    const s = json_f64(sv)?
+                    if s < 0.0 {
+                      return Err("facet `" + fid + "` data_weight_scale must be non-negative")
                     }
-                    if cnt > 0 {
-                      const inv_c = 1.0 / f64_of_int(cnt)
-                      const mx = sum_x * inv_c
-                      const my = sum_y * inv_c
-                      if f64_abs(st.ox - mx) > 10000.0 || f64_abs(st.oy - my) > 10000.0 {
-                        return Err("facet `" + fid + "` lidar_stats origin (ox, oy) must be within 10000 m of the facet centroid to prevent binary64 moment cancellation")
-                      }
-                    }
-                    lstats = Some(st)
+                    dw_scale = Some(s)
                   }
                   None => {
+                    match map_get<Text, Json>(fobj, "quality") {
+                      Some(Json.Float(q)) => {
+                        if !f64_is_finite(q) || q < 0.0 {
+                          return Err("facet `" + fid + "` quality must be a finite non-negative number")
+                        }
+                        dw_scale = Some(q)
+                      }
+                      Some(Json.Int(qn)) => {
+                        const q = f64_of_int(qn)
+                        if q < 0.0 {
+                          return Err("facet `" + fid + "` quality must be non-negative")
+                        }
+                        dw_scale = Some(q)
+                      }
+                      _ => {
+                      }
+                    }
+                  }
+                }
+                var fextra = map_empty<Text, Json>()
+                for fk in map_keys<Text, Json>(fobj) {
+                  if !is_known_facet_key(fk) {
+                    match map_get<Text, Json>(fobj, fk) {
+                      Some(fv) => fextra = map_set<Text, Json>(fextra, fk, fv)
+                      None => {
+                      }
+                    }
                   }
                 }
                 facets = list_push<RoofFacet>(facets, RoofFacet {
@@ -302,6 +366,9 @@ function parse_roof_json(raw: Text) -> Result<RoofModel, Text> {
                   pitch_12: pitch_12,
                   facet_type: ftype,
                   lidar_stats: lstats,
+                  dsm_stats: dstats,
+                  data_weight_scale: dw_scale,
+                  extra: fextra,
                 })
               }
               _ => return Err("each facet must be a JSON object")
@@ -331,12 +398,39 @@ function parse_roof_json(raw: Text) -> Result<RoofModel, Text> {
                   Some(Json.Text(s)) => text_lower_ascii(text_trim(s))
                   _ => "ridge"
                 }
+                var seam_role: Option<Text> = None
+                match map_get<Text, Json>(eobj, "seam_role") {
+                  Some(Json.Null) => {
+                  }
+                  Some(Json.Text(rs)) => {
+                    const norm = text_lower_ascii(text_trim(rs))
+                    if norm != "continuous" && norm != "step" && norm != "outer" {
+                      return Err("edge seam_role must be `continuous`, `step`, or `outer`, got `" + rs + "`")
+                    }
+                    seam_role = Some(norm)
+                  }
+                  Some(_) => return Err("edge seam_role must be a string")
+                  None => {
+                  }
+                }
+                var eextra = map_empty<Text, Json>()
+                for ek in map_keys<Text, Json>(eobj) {
+                  if !is_known_edge_key(ek) {
+                    match map_get<Text, Json>(eobj, ek) {
+                      Some(ev) => eextra = map_set<Text, Json>(eextra, ek, ev)
+                      None => {
+                      }
+                    }
+                  }
+                }
                 edges = list_push<RoofEdge>(edges, RoofEdge {
                   p0: p0,
                   p1: p1,
                   z0: z0,
                   z1: z1,
                   kind: kind,
+                  seam_role: seam_role,
+                  extra: eextra,
                 })
               }
               _ => return Err("each edge must be a JSON object")
@@ -430,7 +524,8 @@ function lidar_stats_to_json(st: LidarStats) -> Json {
   return Json.Object(o)
 }
 
-/// Serializes a `RoofModel` back to Rafter-compatible Stage-4 JSON (preserving holes, planes, edges, and optional `lidar_stats`).
+/// Serializes a `RoofModel` back to Rafter-compatible Stage-4 JSON (preserving holes, planes, edges,
+/// source-separated `lidar_stats` / `dsm_stats`, `data_weight_scale`, `seam_role`, and passthrough metadata).
 function roof_to_json(model: RoofModel) -> Json
 example match parse_roof_json(json_text(roof_to_json(demo_house_model()))) {
   Ok(m) => list_length<RoofFacet>(m.facets) == 6 && list_length<RoofEdge>(m.edges) == 16 && list_length<List<poly.Pt2>>(m.facets[0].holes) == 1
@@ -439,7 +534,7 @@ example match parse_roof_json(json_text(roof_to_json(demo_house_model()))) {
 {
   var farr: List<Json> = []
   for f in model.facets {
-    var fo = map_empty<Text, Json>()
+    var fo = f.extra
     fo = map_set<Text, Json>(fo, "id", Json.Text(f.id))
     fo = map_set<Text, Json>(fo, "outer", ring_to_json(f.outer))
     var harr: List<Json> = []
@@ -459,11 +554,21 @@ example match parse_roof_json(json_text(roof_to_json(demo_house_model()))) {
       None => {
       }
     }
+    match f.dsm_stats {
+      Some(dst) => fo = map_set<Text, Json>(fo, "dsm_stats", lidar_stats_to_json(dst))
+      None => {
+      }
+    }
+    match f.data_weight_scale {
+      Some(sc) => fo = map_set<Text, Json>(fo, "data_weight_scale", Json.Float(sc))
+      None => {
+      }
+    }
     farr = list_push<Json>(farr, Json.Object(fo))
   }
   var earr: List<Json> = []
   for e in model.edges {
-    var eo = map_empty<Text, Json>()
+    var eo = e.extra
     const ep0 = match e.z0 {
       Some(z) => Json.Array([Json.Float(e.p0.x), Json.Float(e.p0.y), Json.Float(z)])
       None => Json.Array([Json.Float(e.p0.x), Json.Float(e.p0.y)])
@@ -475,6 +580,11 @@ example match parse_roof_json(json_text(roof_to_json(demo_house_model()))) {
     eo = map_set<Text, Json>(eo, "p0", ep0)
     eo = map_set<Text, Json>(eo, "p1", ep1)
     eo = map_set<Text, Json>(eo, "kind", Json.Text(e.kind))
+    match e.seam_role {
+      Some(sr) => eo = map_set<Text, Json>(eo, "seam_role", Json.Text(sr))
+      None => {
+      }
+    }
     earr = list_push<Json>(earr, Json.Object(eo))
   }
   var root = map_empty<Text, Json>()
@@ -1118,9 +1228,22 @@ function build_house_scene(model: RoofModel) -> scene.Scene {
   }
 }
 
+function make_edge(p0: poly.Pt2, p1: poly.Pt2, z0: Option<F64>, z1: Option<F64>, kind: Text) -> RoofEdge {
+  return RoofEdge {
+    p0: p0,
+    p1: p1,
+    z0: z0,
+    z1: z1,
+    kind: kind,
+    seam_role: None,
+    extra: map_empty<Text, Json>(),
+  }
+}
+
 /// A realistic 12 m x 10 m L-shaped cross-gable house with an embedded dormer cutout,
 /// exercising concave polygons, holes, exact 45-degree valleys, ridges, eaves, rakes, and flashing.
 function demo_house_model() -> RoofModel {
+  const no_meta = map_empty<Text, Json>()
   // Main E/W gable wing: x in [0, 12], y in [0, 8], ridge along y = 4 at z = 5.0 (6/12 pitch -> slope 0.5, eave z = 3.0).
   // South slope has a 2m x 1.5m dormer cutout at x in [2.5, 4.5], y in [1.2, 2.7].
   const south_main = RoofFacet {
@@ -1131,6 +1254,9 @@ function demo_house_model() -> RoofModel {
     pitch_12: 6.0,
     facet_type: "main",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   // North slope meeting cross-gable valleys along (8,4)-(4,8) and (8,4)-(12,8) at exact z.
   const north_main = RoofFacet {
@@ -1146,6 +1272,9 @@ function demo_house_model() -> RoofModel {
     pitch_12: 6.0,
     facet_type: "main",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   // Small triangular north-east main facet bounded by ridge (8,4)-(12,4) and valley (8,4)-(12,8).
   const north_east_tri = RoofFacet {
@@ -1160,6 +1289,9 @@ function demo_house_model() -> RoofModel {
     pitch_12: 6.0,
     facet_type: "main",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   // North projecting cross-gable wing: x in [4, 12], y in [4, 11], ridge x = 8 at z = 5.0 (6/12 pitch -> slope 0.5, eave z = 3.0).
   const wing_west = RoofFacet {
@@ -1170,6 +1302,9 @@ function demo_house_model() -> RoofModel {
     pitch_12: 6.0,
     facet_type: "wing",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   const wing_east = RoofFacet {
     id: "wing_east",
@@ -1179,6 +1314,9 @@ function demo_house_model() -> RoofModel {
     pitch_12: 6.0,
     facet_type: "wing",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
   // Shed dormer inside the south_main hole (4/12 pitch, raised cleanly above host roof).
   const dormer = RoofFacet {
@@ -1189,25 +1327,28 @@ function demo_house_model() -> RoofModel {
     pitch_12: 4.0,
     facet_type: "dormer",
     lidar_stats: None,
+    dsm_stats: None,
+    data_weight_scale: None,
+    extra: no_meta,
   }
 
   const edges: List<RoofEdge> = [
-    RoofEdge { p0: poly.pt2(0.0, 4.0), p1: poly.pt2(12.0, 4.0), z0: Some(5.0), z1: Some(5.0), kind: "ridge" },
-    RoofEdge { p0: poly.pt2(8.0, 4.0), p1: poly.pt2(8.0, 11.0), z0: Some(5.0), z1: Some(5.0), kind: "ridge" },
-    RoofEdge { p0: poly.pt2(8.0, 4.0), p1: poly.pt2(4.0, 8.0), z0: Some(5.0), z1: Some(3.0), kind: "valley" },
-    RoofEdge { p0: poly.pt2(8.0, 4.0), p1: poly.pt2(12.0, 8.0), z0: Some(5.0), z1: Some(3.0), kind: "valley" },
-    RoofEdge { p0: poly.pt2(0.0, 0.0), p1: poly.pt2(12.0, 0.0), z0: Some(3.0), z1: Some(3.0), kind: "eave" },
-    RoofEdge { p0: poly.pt2(0.0, 8.0), p1: poly.pt2(4.0, 8.0), z0: Some(3.0), z1: Some(3.0), kind: "eave" },
-    RoofEdge { p0: poly.pt2(4.0, 8.0), p1: poly.pt2(4.0, 11.0), z0: Some(3.0), z1: Some(3.0), kind: "eave" },
-    RoofEdge { p0: poly.pt2(12.0, 8.0), p1: poly.pt2(12.0, 11.0), z0: Some(3.0), z1: Some(3.0), kind: "eave" },
-    RoofEdge { p0: poly.pt2(0.0, 0.0), p1: poly.pt2(0.0, 4.0), z0: Some(3.0), z1: Some(5.0), kind: "rake" },
-    RoofEdge { p0: poly.pt2(0.0, 4.0), p1: poly.pt2(0.0, 8.0), z0: Some(5.0), z1: Some(3.0), kind: "rake" },
-    RoofEdge { p0: poly.pt2(4.0, 11.0), p1: poly.pt2(8.0, 11.0), z0: Some(3.0), z1: Some(5.0), kind: "rake" },
-    RoofEdge { p0: poly.pt2(8.0, 11.0), p1: poly.pt2(12.0, 11.0), z0: Some(5.0), z1: Some(3.0), kind: "rake" },
-    RoofEdge { p0: poly.pt2(2.5, 1.2), p1: poly.pt2(2.5, 2.7), z0: Some(4.55), z1: Some(5.05), kind: "step_flashing" },
-    RoofEdge { p0: poly.pt2(4.5, 1.2), p1: poly.pt2(4.5, 2.7), z0: Some(4.55), z1: Some(5.05), kind: "step_flashing" },
-    RoofEdge { p0: poly.pt2(2.5, 1.2), p1: poly.pt2(4.5, 1.2), z0: Some(4.55), z1: Some(4.55), kind: "wall_flashing" },
-    RoofEdge { p0: poly.pt2(2.5, 2.7), p1: poly.pt2(4.5, 2.7), z0: Some(5.05), z1: Some(5.05), kind: "wall_flashing" },
+    make_edge(poly.pt2(0.0, 4.0), poly.pt2(12.0, 4.0), Some(5.0), Some(5.0), "ridge"),
+    make_edge(poly.pt2(8.0, 4.0), poly.pt2(8.0, 11.0), Some(5.0), Some(5.0), "ridge"),
+    make_edge(poly.pt2(8.0, 4.0), poly.pt2(4.0, 8.0), Some(5.0), Some(3.0), "valley"),
+    make_edge(poly.pt2(8.0, 4.0), poly.pt2(12.0, 8.0), Some(5.0), Some(3.0), "valley"),
+    make_edge(poly.pt2(0.0, 0.0), poly.pt2(12.0, 0.0), Some(3.0), Some(3.0), "eave"),
+    make_edge(poly.pt2(0.0, 8.0), poly.pt2(4.0, 8.0), Some(3.0), Some(3.0), "eave"),
+    make_edge(poly.pt2(4.0, 8.0), poly.pt2(4.0, 11.0), Some(3.0), Some(3.0), "eave"),
+    make_edge(poly.pt2(12.0, 8.0), poly.pt2(12.0, 11.0), Some(3.0), Some(3.0), "eave"),
+    make_edge(poly.pt2(0.0, 0.0), poly.pt2(0.0, 4.0), Some(3.0), Some(5.0), "rake"),
+    make_edge(poly.pt2(0.0, 4.0), poly.pt2(0.0, 8.0), Some(5.0), Some(3.0), "rake"),
+    make_edge(poly.pt2(4.0, 11.0), poly.pt2(8.0, 11.0), Some(3.0), Some(5.0), "rake"),
+    make_edge(poly.pt2(8.0, 11.0), poly.pt2(12.0, 11.0), Some(5.0), Some(3.0), "rake"),
+    make_edge(poly.pt2(2.5, 1.2), poly.pt2(2.5, 2.7), Some(4.55), Some(5.05), "step_flashing"),
+    make_edge(poly.pt2(4.5, 1.2), poly.pt2(4.5, 2.7), Some(4.55), Some(5.05), "step_flashing"),
+    make_edge(poly.pt2(2.5, 1.2), poly.pt2(4.5, 1.2), Some(4.55), Some(4.55), "wall_flashing"),
+    make_edge(poly.pt2(2.5, 2.7), poly.pt2(4.5, 2.7), Some(5.05), Some(5.05), "wall_flashing"),
   ]
   return RoofModel {
     facets: [south_main, north_main, north_east_tri, wing_west, wing_east, dormer],
@@ -1223,9 +1364,55 @@ function demo_house_model() -> RoofModel {
 function verify_parse_roof_json() -> Bool
 example verify_parse_roof_json()
 {
-  const sample = "{\"facets\":[{\"id\":\"f1\",\"outer\":[[0,0],[10,0],[10,5],[0,5]],\"plane\":[0,0.5,3]}],\"edges\":[{\"p0\":[0,5],\"p1\":[10,5],\"kind\":\"ridge\"}]}"
+  const sample = "{\"facets\":[{\"id\":\"f1\",\"outer\":[[0,0],[10,0],[10,5],[0,5]],\"plane\":[0,0.5,3],\"dsm_stats\":{\"ox\":5,\"oy\":2.5,\"n\":4,\"sx\":0,\"sy\":0,\"sz\":17,\"sxx\":4,\"sxy\":0,\"syy\":1,\"sxz\":0,\"syz\":0.5,\"szz\":72.5},\"data_weight_scale\":0.35,\"evidence\":{\"accepted_count\":12,\"weak_evidence\":true}}],\"edges\":[{\"p0\":[0,5],\"p1\":[10,5],\"kind\":\"eave\",\"seam_role\":\"step\",\"rafter_kind\":\"step_eave\",\"left_id\":\"f1\",\"right_id\":\"f2\",\"upper_edge\":true},{\"p0\":[0,0],\"p1\":[10,0],\"kind\":\"eave\",\"seam_role\":\"outer\"}]}"
+  const bad_role = "{\"facets\":[{\"id\":\"f1\",\"outer\":[[0,0],[10,0],[10,5],[0,5]],\"plane\":[0,0.5,3]}],\"edges\":[{\"p0\":[0,5],\"p1\":[10,5],\"kind\":\"eave\",\"seam_role\":\"bogus\"}]}"
+  const bad_rejected = match parse_roof_json(bad_role) {
+    Ok(_) => false
+    Err(_) => true
+  }
+  if !bad_rejected {
+    return false
+  }
   match parse_roof_json(sample) {
-    Ok(m) => return list_length<RoofFacet>(m.facets) == 1 && list_length<RoofEdge>(m.edges) == 1
+    Ok(m) => {
+      if list_length<RoofFacet>(m.facets) != 1 || list_length<RoofEdge>(m.edges) != 2 {
+        return false
+      }
+      const rt_raw = json_text(roof_to_json(m))
+      match parse_roof_json(rt_raw) {
+        Ok(m2) => {
+          const f = m2.facets[0]
+          const e0 = m2.edges[0]
+          const e1 = m2.edges[1]
+          const dsm_ok = match f.dsm_stats {
+            Some(ds) => f64_abs(ds.n - 4.0) < 0.0001
+            None => false
+          }
+          const scale_ok = match f.data_weight_scale {
+            Some(sc) => f64_abs(sc - 0.35) < 0.0001
+            None => false
+          }
+          const fextra_ok = match map_get<Text, Json>(f.extra, "evidence") {
+            Some(Json.Object(_)) => true
+            _ => false
+          }
+          const role0_ok = match e0.seam_role {
+            Some(r) => r == "step"
+            None => false
+          }
+          const role1_ok = match e1.seam_role {
+            Some(r) => r == "outer"
+            None => false
+          }
+          const eextra_ok = match map_get<Text, Json>(e0.extra, "rafter_kind") {
+            Some(Json.Text(rk)) => rk == "step_eave"
+            _ => false
+          }
+          return dsm_ok && scale_ok && fextra_ok && role0_ok && role1_ok && eextra_ok
+        }
+        Err(_) => return false
+      }
+    }
     Err(_) => return false
   }
 }
