@@ -2499,8 +2499,11 @@ function segment_side_shared_in_ring(
     const cy = d.y - c.y
     const clen = f64_sqrt(cx * cx + cy * cy)
     if clen >= 0.001 {
+      // Adjacent non-overlapping faces traverse a shared boundary in opposite directions
+      // (CCW outer vs CCW outer, or CCW outer vs CW hole).
+      const dot_dir = (ux * cx + uy * cy) / clen
       const sin_a = f64_abs(ux * cy - uy * cx) / clen
-      if sin_a <= 0.12 {
+      if dot_dir < 0.0 && sin_a <= 0.05 {
         const tc = (c.x - a.x) * ux + (c.y - a.y) * uy
         const td = (d.x - a.x) * ux + (d.y - a.y) * uy
         const lo = f64_max(0.0, f64_min(tc, td))
@@ -2516,8 +2519,10 @@ function segment_side_shared_in_ring(
             const mid_s = (lo + hi) * 0.5
             const p_near = poly.pt2(a.x + ux * near_s, a.y + uy * near_s)
             const p_mid = poly.pt2(a.x + ux * mid_s, a.y + uy * mid_s)
-            if roof_check.point_dist_to_segment(p_near, c, d) <= 0.015 &&
-              roof_check.point_dist_to_segment(p_mid, c, d) <= 0.015 {
+            // Require true edge coincidence (<= 1 mm) so the opposite side of a narrow opening
+            // (e.g. a 12 mm notch or cutout) is never misclassified as a shared seam.
+            if roof_check.point_dist_to_segment(p_near, c, d) <= 0.001 &&
+              roof_check.point_dist_to_segment(p_mid, c, d) <= 0.001 {
               return true
             }
           }
@@ -2544,11 +2549,11 @@ function segment_side_shared_by_other_facet(
   var fj = 0
   for f in facets {
     if fj != owner_fi {
-      if segment_side_shared_in_ring(a, b, seg_len, ux, uy, t, want_left, req_span, poly.clean_ring(f.outer)) {
+      if segment_side_shared_in_ring(a, b, seg_len, ux, uy, t, want_left, req_span, poly.ensure_ccw(f.outer)) {
         return true
       }
       for h in f.holes {
-        if segment_side_shared_in_ring(a, b, seg_len, ux, uy, t, want_left, req_span, poly.clean_ring(h)) {
+        if segment_side_shared_in_ring(a, b, seg_len, ux, uy, t, want_left, req_span, poly.ensure_cw(h)) {
           return true
         }
       }
@@ -2601,11 +2606,11 @@ function ring_has_unshared_edge_at(
 function point_on_unshared_boundary(pt: poly.Pt2, facets: List<roof.RoofFacet>, tol: F64) -> Bool {
   var fi = 0
   for f in facets {
-    if ring_has_unshared_edge_at(fi, poly.clean_ring(f.outer), pt, facets, tol) {
+    if ring_has_unshared_edge_at(fi, poly.ensure_ccw(f.outer), pt, facets, tol) {
       return true
     }
     for h in f.holes {
-      if ring_has_unshared_edge_at(fi, poly.clean_ring(h), pt, facets, tol) {
+      if ring_has_unshared_edge_at(fi, poly.ensure_cw(h), pt, facets, tol) {
         return true
       }
     }
@@ -5601,20 +5606,21 @@ example verify_solver_invariants()
     locked_y_admitted,
     SolveConfig { ..default_config(), snap_seam_vertices: true }
   )
-  if locked_y_snap.snapped_count != 0 || locked_y_snap.max_shift_m > 0.000001 {
+  if list_length<SharedSeam>(locked_y_seams) < 3 || locked_y_snap.snapped_count != 0 || locked_y_snap.max_shift_m > 0.000001 {
     return false
   }
 
   // (b) Independent test of `point_on_unshared_boundary`: an undeclared 3-facet fan meeting at `(0, 0)`
-  //     on an exposed southern perimeter (`y = 0`, `edges: []`) must stay locked even though `inc_facets >= 3`.
+  //     on an exposed southern perimeter (`y = 0`, `edges: []`) with compatible admitted seams must stay locked,
+  //     while closing the southern boundary with a 4th facet makes `(0, 0)` interior and movable (positive control).
   const ext3_model = roof.RoofModel {
     facets: [
       roof.RoofFacet {
         id: "left",
         outer: [poly.pt2(-4.0, 0.0), poly.pt2(0.0, 0.0), poly.pt2(-2.0, 4.0), poly.pt2(-4.0, 4.0)],
         holes: [],
-        plane: poly.plane(0.5, 0.0, 5.05),
-        pitch_12: 6.0,
+        plane: poly.plane(0.15, 0.32, 5.02),
+        pitch_12: 4.24,
         facet_type: "main",
         lidar_stats: None,
         dsm_stats: None,
@@ -5625,8 +5631,8 @@ example verify_solver_invariants()
         id: "mid",
         outer: [poly.pt2(0.0, 0.0), poly.pt2(2.0, 4.0), poly.pt2(-2.0, 4.0)],
         holes: [],
-        plane: poly.plane(0.0, 0.5, 5.0),
-        pitch_12: 6.0,
+        plane: poly.plane(0.0, 0.25, 5.0),
+        pitch_12: 3.0,
         facet_type: "main",
         lidar_stats: None,
         dsm_stats: None,
@@ -5637,8 +5643,8 @@ example verify_solver_invariants()
         id: "right",
         outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(2.0, 4.0)],
         holes: [],
-        plane: poly.plane(-0.5, 0.0, 5.0),
-        pitch_12: 6.0,
+        plane: poly.plane(-0.15, 0.325, 5.0),
+        pitch_12: 4.3,
         facet_type: "main",
         lidar_stats: None,
         dsm_stats: None,
@@ -5663,23 +5669,23 @@ example verify_solver_invariants()
     ext3_admitted,
     SolveConfig { ..default_config(), snap_seam_vertices: true }
   )
-  if ext3_snap.snapped_count != 0 || ext3_snap.max_shift_m > 0.000001 {
+  if list_length<SharedSeam>(ext3_seams) < 2 || ext3_snap.snapped_count != 0 || ext3_snap.max_shift_m > 0.000001 {
     return false
   }
 
-  // (c) Partially shared edge with a 20 mm exterior opening right next to a 3-facet junction `(0, 0)`:
-  //     a fourth facet shares `[0.02, 4.0]` along `y = 0`, leaving `[0.0, 0.02]` exposed; `(0, 0)` must stay locked.
-  const opening_20mm_model = roof.RoofModel {
+  // Positive control: sealing `y = 0` with a 4th facet sharing `(0, 0)` makes `(0, 0)` strictly interior,
+  // proving the same 3 incident planes and seams DO move `(0, 0)` when the boundary lock is not triggered.
+  const closed_ext3_model = roof.RoofModel {
     facets: [
       ext3_model.facets[0],
       ext3_model.facets[1],
       ext3_model.facets[2],
       roof.RoofFacet {
-        id: "south_partial",
-        outer: [poly.pt2(-4.0, -4.0), poly.pt2(4.0, -4.0), poly.pt2(4.0, 0.0), poly.pt2(0.02, 0.0), poly.pt2(0.02, -0.02), poly.pt2(-0.02, -0.02), poly.pt2(-0.02, 0.0), poly.pt2(-4.0, 0.0)],
+        id: "south_closed",
+        outer: [poly.pt2(-4.0, -4.0), poly.pt2(4.0, -4.0), poly.pt2(4.0, 0.0), poly.pt2(0.0, 0.0), poly.pt2(-4.0, 0.0)],
         holes: [],
-        plane: poly.plane(0.0, -0.5, 5.0),
-        pitch_12: 6.0,
+        plane: poly.plane(0.0, 0.25, 5.0),
+        pitch_12: 3.0,
         facet_type: "main",
         lidar_stats: None,
         dsm_stats: None,
@@ -5694,15 +5700,66 @@ example verify_solver_invariants()
     uv_bounds: None,
     ortho_png: None,
   }
-  const open_admitted = collect_initial_admitted_spans(opening_20mm_model, opening_20mm_model.facets, 0.85)
-  const open_seams = collect_solver_seams(opening_20mm_model, opening_20mm_model.facets, open_admitted)
+  const closed_ext3_admitted = collect_initial_admitted_spans(closed_ext3_model, closed_ext3_model.facets, 0.85)
+  const closed_ext3_seams = collect_solver_seams(closed_ext3_model, closed_ext3_model.facets, closed_ext3_admitted)
+  const closed_ext3_snap = snap_shared_vertices_to_intersections(
+    closed_ext3_model,
+    closed_ext3_model.facets,
+    closed_ext3_model.edges,
+    closed_ext3_seams,
+    closed_ext3_admitted,
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
+  )
+  if list_length<SharedSeam>(closed_ext3_seams) < 4 || closed_ext3_snap.snapped_count != 1 {
+    return false
+  }
+
+  // (c) Partially shared edge with a 12 mm deep x 100 mm wide exterior opening right beside `(0, 0)`:
+  //     a fourth facet shares `[-4.0, -0.05]` and `[0.05, 4.0]` along `y = 0` with an opposite notch wall
+  //     12 mm away at `y = -0.012`; `(0, 0)` must stay locked (neither the partial span nor the 12 mm wall counts as shared).
+  const opening_12mm_model = roof.RoofModel {
+    facets: [
+      ext3_model.facets[0],
+      ext3_model.facets[1],
+      ext3_model.facets[2],
+      roof.RoofFacet {
+        id: "south_partial",
+        outer: [
+          poly.pt2(-4.0, -4.0),
+          poly.pt2(4.0, -4.0),
+          poly.pt2(4.0, 0.0),
+          poly.pt2(0.05, 0.0),
+          poly.pt2(0.05, -0.012),
+          poly.pt2(-0.05, -0.012),
+          poly.pt2(-0.05, 0.0),
+          poly.pt2(-4.0, 0.0),
+        ],
+        holes: [],
+        plane: poly.plane(0.0, 0.25, 5.0),
+        pitch_12: 3.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const open_admitted = collect_initial_admitted_spans(opening_12mm_model, opening_12mm_model.facets, 0.85)
+  const open_seams = collect_solver_seams(opening_12mm_model, opening_12mm_model.facets, open_admitted)
   const open_snap = snap_shared_vertices_to_intersections(
-    opening_20mm_model,
-    opening_20mm_model.facets,
-    opening_20mm_model.edges,
+    opening_12mm_model,
+    opening_12mm_model.facets,
+    opening_12mm_model.edges,
     open_seams,
     open_admitted,
     SolveConfig { ..default_config(), snap_seam_vertices: true }
   )
-  return open_snap.snapped_count == 0 && open_snap.max_shift_m <= 0.000001
+  return list_length<SharedSeam>(open_seams) >= 4 && open_snap.snapped_count == 0 && open_snap.max_shift_m <= 0.000001
 }
