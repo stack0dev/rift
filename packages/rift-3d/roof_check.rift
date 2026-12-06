@@ -395,8 +395,123 @@ function any_facet_covers(facets: List<roof.RoofFacet>, p: poly.Pt2) -> Bool {
 }
 
 function is_interior_edge_kind(kind: Text) -> Bool {
-  const k = text_lower_ascii(kind)
+  const k = text_lower_ascii(text_trim(kind))
   return k == "ridge" || k == "hip" || k == "valley"
+}
+
+function is_declared_outer_edge(e: roof.RoofEdge) -> Bool {
+  match e.seam_role {
+    Some(role) => return text_lower_ascii(text_trim(role)) == "outer"
+    None => {
+      const k = text_lower_ascii(text_trim(e.kind))
+      return k == "eave" || k == "rake"
+    }
+  }
+}
+
+/// Returns total length along `p0 -> p1` covered by collinear boundary edges of `f` within `perp_tol`.
+function facet_edge_coverage_len(f: roof.RoofFacet, p0: poly.Pt2, p1: poly.Pt2, perp_tol: F64) -> F64 {
+  const dx = p1.x - p0.x
+  const dy = p1.y - p0.y
+  const seg_len = f64_sqrt(dx * dx + dy * dy)
+  if seg_len < 0.05 {
+    return 0.0
+  }
+  const ux = dx / seg_len
+  const uy = dy / seg_len
+  var starts: List<F64> = []
+  var ends: List<F64> = []
+  for ring in facet_boundary_rings(f) {
+    const n = list_length<poly.Pt2>(ring)
+    var i = 0
+    while i < n {
+      const a = ring[i]
+      const b = ring[(i + 1) % n]
+      const ax = b.x - a.x
+      const ay = b.y - a.y
+      const alen = f64_sqrt(ax * ax + ay * ay)
+      if alen >= 0.01 {
+        const sin_a = f64_abs(ux * ay - uy * ax) / alen
+        if sin_a <= 0.12 {
+          const ta = (a.x - p0.x) * ux + (a.y - p0.y) * uy
+          const tb = (b.x - p0.x) * ux + (b.y - p0.y) * uy
+          const lo = f64_max(0.0, f64_min(ta, tb))
+          const hi = f64_min(seg_len, f64_max(ta, tb))
+          if hi - lo > 0.01 {
+            const mid_t = (lo + hi) * 0.5
+            const mid_pt = poly.pt2(p0.x + ux * mid_t, p0.y + uy * mid_t)
+            if point_dist_to_segment(mid_pt, a, b) <= perp_tol {
+              starts = list_push<F64>(starts, lo)
+              ends = list_push<F64>(ends, hi)
+            }
+          }
+        }
+      }
+      i = i + 1
+    }
+  }
+  const nc = list_length<F64>(starts)
+  if nc == 0 {
+    return 0.0
+  }
+  // Sort intervals by start and sum merged union length.
+  var i = 0
+  while i < nc {
+    var j = i + 1
+    while j < nc {
+      if starts[j] < starts[i] {
+        const ts = starts[i]
+        const te = ends[i]
+        starts = list_set<F64>(starts, i, starts[j])
+        ends = list_set<F64>(ends, i, ends[j])
+        starts = list_set<F64>(starts, j, ts)
+        ends = list_set<F64>(ends, j, te)
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  var covered = 0.0
+  var cur_lo = starts[0]
+  var cur_hi = ends[0]
+  var k = 1
+  while k < nc {
+    if starts[k] <= cur_hi + 0.02 {
+      if ends[k] > cur_hi {
+        cur_hi = ends[k]
+      }
+    } else {
+      covered = covered + (cur_hi - cur_lo)
+      cur_lo = starts[k]
+      cur_hi = ends[k]
+    }
+    k = k + 1
+  }
+  return covered + (cur_hi - cur_lo)
+}
+
+function edge_boundary_owners(e: roof.RoofEdge, facets: List<roof.RoofFacet>, perp_tol: F64) -> List<I64> {
+  const seg_len = f64_sqrt((e.p1.x - e.p0.x) * (e.p1.x - e.p0.x) + (e.p1.y - e.p0.y) * (e.p1.y - e.p0.y))
+  if seg_len < 0.05 {
+    return []
+  }
+  var owners: List<I64> = []
+  var fi = 0
+  for f in facets {
+    if facet_edge_coverage_len(f, e.p0, e.p1, perp_tol) >= seg_len * 0.50 {
+      owners = list_push<I64>(owners, fi)
+    }
+    fi = fi + 1
+  }
+  return owners
+}
+
+function facet_plan_area(f: roof.RoofFacet) -> F64 {
+  var area = f64_abs(poly.signed_area(poly.clean_ring(f.outer)))
+  for h in f.holes {
+    area = area - f64_abs(poly.signed_area(poly.clean_ring(h)))
+  }
+  return f64_max(0.0, area)
 }
 
 function endpoint_is_connected(model: roof.RoofModel, edge_idx: I64, pt: poly.Pt2) -> Bool {
@@ -699,9 +814,54 @@ function validate_roof(model: roof.RoofModel) -> RoofReport {
     i = i + 1
   }
 
-  // 3. Dangling / disconnected interior edges (ridge / hip / valley endpoints in thin air).
+  // 3. Dangling / disconnected interior edges + architectural edge/facet sanity checks.
+  var step_edge_counts: List<I64> = []
+  var sci = 0
+  while sci < nf {
+    step_edge_counts = list_push<I64>(step_edge_counts, 0)
+    sci = sci + 1
+  }
+  // Compute dominant 4-fold (mod 90 deg) perimeter orientation from outer eaves/rakes.
+  var sum_c4 = 0.0
+  var sum_s4 = 0.0
+  var sum_perim_len = 0.0
+  for e in model.edges {
+    const ek_norm = text_lower_ascii(text_trim(e.kind))
+    if is_declared_outer_edge(e) && (ek_norm == "eave" || ek_norm == "rake") {
+      const dx = e.p1.x - e.p0.x
+      const dy = e.p1.y - e.p0.y
+      const elen = f64_sqrt(dx * dx + dy * dy)
+      if elen >= 0.50 {
+        const ux = dx / elen
+        const uy = dy / elen
+        const c2 = ux * ux - uy * uy
+        const s2 = 2.0 * ux * uy
+        const c4 = c2 * c2 - s2 * s2
+        const s4 = 2.0 * c2 * s2
+        sum_c4 = sum_c4 + elen * c4
+        sum_s4 = sum_s4 + elen * s4
+        sum_perim_len = sum_perim_len + elen
+      }
+    }
+  }
+  const dom_mag = f64_sqrt(sum_c4 * sum_c4 + sum_s4 * sum_s4)
+  const has_dom_grid = sum_perim_len >= 4.0 && dom_mag >= sum_perim_len * 0.50
+  const dom_c4 = if has_dom_grid { sum_c4 / dom_mag } else { 1.0 }
+  const dom_s4 = if has_dom_grid { sum_s4 / dom_mag } else { 0.0 }
+
   var ek = 0
   for e in model.edges {
+    const ek_norm = text_lower_ascii(text_trim(e.kind))
+    const seg_len = f64_sqrt((e.p1.x - e.p0.x) * (e.p1.x - e.p0.x) + (e.p1.y - e.p0.y) * (e.p1.y - e.p0.y))
+    const owners = edge_boundary_owners(e, model.facets, 0.08)
+    const no = list_length<I64>(owners)
+
+    if is_step_edge(e) {
+      for oi in owners {
+        step_edge_counts = list_set<I64>(step_edge_counts, oi, step_edge_counts[oi] + 1)
+      }
+    }
+
     if is_interior_edge_kind(e.kind) {
       if !endpoint_is_connected(model, ek, e.p0) {
         const z0 = match e.z0 {
@@ -739,8 +899,190 @@ function validate_roof(model: roof.RoofModel) -> RoofReport {
           z1
         ))
       }
+      if !is_declared_outer_edge(e) && seg_len >= 0.15 && list_length<I64>(edge_boundary_owners(e, model.facets, 0.25)) <= 1 {
+        const fid = if no == 1 { model.facets[owners[0]].id } else { "" }
+        const z0 = match e.z0 {
+          Some(v) => v
+          None => roof.eval_roof_z(model.facets, e.p0, 0.0)
+        }
+        const z1 = match e.z1 {
+          Some(v) => v
+          None => roof.eval_roof_z(model.facets, e.p1, 0.0)
+        }
+        defects = list_push<RoofDefect>(defects, make_defect(
+          "outer_interior_edge",
+          "error",
+          "interior `" + e.kind + "` lies on an outer boundary with fewer than 2 adjacent facets",
+          fid,
+          "",
+          seg_len,
+          e.p0,
+          e.p1,
+          z0,
+          z1
+        ))
+      }
+      if is_step_edge(e) && no >= 2 {
+        const fa = model.facets[owners[0]]
+        const fb = model.facets[owners[1]]
+        const za0 = poly.eval_plane(fa.plane, e.p0.x, e.p0.y)
+        const zb0 = poly.eval_plane(fb.plane, e.p0.x, e.p0.y)
+        const za1 = poly.eval_plane(fa.plane, e.p1.x, e.p1.y)
+        const zb1 = poly.eval_plane(fb.plane, e.p1.x, e.p1.y)
+        const step_gap = f64_max(f64_abs(za0 - zb0), f64_abs(za1 - zb1))
+        if step_gap > 0.15 {
+          defects = list_push<RoofDefect>(defects, make_defect(
+            "mislabeled_step_seam",
+            "error",
+            "interior `" + e.kind + "` between `" + fa.id + "` and `" + fb.id + "` is marked `step` across a " + text_of_f64_fixed(step_gap, 2) + " m jump (likely misaligned plane intersection or shark fin)",
+            fa.id,
+            fb.id,
+            step_gap,
+            e.p0,
+            e.p1,
+            f64_max(za0, zb0),
+            f64_max(za1, zb1)
+          ))
+        }
+      }
     }
+
+    if is_declared_outer_edge(e) && seg_len >= 0.15 && no >= 2 {
+      const fa = model.facets[owners[0]]
+      const fb = model.facets[owners[1]]
+      const z0 = f64_max(poly.eval_plane(fa.plane, e.p0.x, e.p0.y), poly.eval_plane(fb.plane, e.p0.x, e.p0.y))
+      const z1 = f64_max(poly.eval_plane(fa.plane, e.p1.x, e.p1.y), poly.eval_plane(fb.plane, e.p1.x, e.p1.y))
+      defects = list_push<RoofDefect>(defects, make_defect(
+        "shared_outer_edge",
+        "error",
+        "edge `" + e.kind + "` is marked outer but sits between facets `" + fa.id + "` and `" + fb.id + "`",
+        fa.id,
+        fb.id,
+        seg_len,
+        e.p0,
+        e.p1,
+        z0,
+        z1
+      ))
+    }
+
+    if ek_norm == "eave" && seg_len >= 0.30 {
+      var ez0 = 0.0
+      var ez1 = 0.0
+      var has_ez = false
+      var efid = ""
+      if no == 1 {
+        const f_own = model.facets[owners[0]]
+        efid = f_own.id
+        ez0 = poly.eval_plane(f_own.plane, e.p0.x, e.p0.y)
+        ez1 = poly.eval_plane(f_own.plane, e.p1.x, e.p1.y)
+        has_ez = true
+      } else {
+        match e.z0 {
+          Some(v0) => match e.z1 {
+            Some(v1) => {
+              ez0 = v0
+              ez1 = v1
+              has_ez = true
+            }
+            None => {
+            }
+          }
+          None => {
+          }
+        }
+      }
+      if has_ez {
+        const eave_dz = f64_abs(ez1 - ez0)
+        if eave_dz > 0.25 {
+          defects = list_push<RoofDefect>(defects, make_defect(
+            "sloped_eave",
+            "error",
+            "eave drops " + text_of_f64_fixed(eave_dz, 2) + " m end-to-end (misclassified rake or tilted facet)",
+            efid,
+            "",
+            eave_dz,
+            e.p0,
+            e.p1,
+            ez0,
+            ez1
+          ))
+        }
+      }
+    }
+
+    if has_dom_grid && is_declared_outer_edge(e) && (ek_norm == "eave" || ek_norm == "rake") && seg_len >= 0.50 {
+      const ux = (e.p1.x - e.p0.x) / seg_len
+      const uy = (e.p1.y - e.p0.y) / seg_len
+      const c2 = ux * ux - uy * uy
+      const s2 = 2.0 * ux * uy
+      const c4 = c2 * c2 - s2 * s2
+      const s4 = 2.0 * c2 * s2
+      // cos(4 * 6 deg) = cos(24 deg) = 0.9135.
+      if c4 * dom_c4 + s4 * dom_s4 < 0.9135 {
+        const fid = if no >= 1 { model.facets[owners[0]].id } else { "" }
+        const z0 = match e.z0 {
+          Some(v) => v
+          None => roof.eval_roof_z(model.facets, e.p0, 0.0)
+        }
+        const z1 = match e.z1 {
+          Some(v) => v
+          None => roof.eval_roof_z(model.facets, e.p1, 0.0)
+        }
+        defects = list_push<RoofDefect>(defects, make_defect(
+          "crooked_perimeter",
+          "warning",
+          "outer `" + e.kind + "` deviates > 6 deg from the roof's dominant orthogonal axes",
+          fid,
+          "",
+          seg_len,
+          e.p0,
+          e.p1,
+          z0,
+          z1
+        ))
+      }
+    }
+
     ek = ek + 1
+  }
+
+  // 4. Small / weak-evidence micro-pockets boxed in by >= 2 flashing/step walls.
+  var pfi = 0
+  while pfi < nf {
+    const f = model.facets[pfi]
+    if step_edge_counts[pfi] >= 2 {
+      const area = facet_plan_area(f)
+      const weak_dws = match f.data_weight_scale {
+        Some(s) => s < 0.35
+        None => false
+      }
+      const weak_lidar = match f.lidar_stats {
+        Some(st) => st.n < 8.0
+        None => match f.dsm_stats {
+          Some(_) => area < 6.0
+          None => false
+        }
+      }
+      if weak_dws || weak_lidar {
+        const c = poly.clean_ring(f.outer)
+        const cpt = if list_length<poly.Pt2>(c) > 0 { c[0] } else { poly.pt2(0.0, 0.0) }
+        const cz = poly.eval_plane(f.plane, cpt.x, cpt.y)
+        defects = list_push<RoofDefect>(defects, make_defect(
+          "floating_micro_pocket",
+          "warning",
+          "small or weak-evidence facet `" + f.id + "` (" + text_of_f64_fixed(area, 2) + " m^2) is bounded by " + text_of_int(step_edge_counts[pfi]) + " step/flashing walls",
+          f.id,
+          "",
+          area,
+          cpt,
+          cpt,
+          cz,
+          cz
+        ))
+      }
+    }
+    pfi = pfi + 1
   }
 
   var errors = 0
@@ -1051,6 +1393,120 @@ example verify_clean_and_broken_roofs()
     uv_bounds: None,
     ortho_png: None,
   })
+  // 8. Architectural sanity checks: shared_outer_edge, outer_interior_edge, sloped_eave, mislabeled_step_seam, crooked_perimeter, floating_micro_pocket.
+  const arch_rep = validate_roof(roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "main_w",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(6.0, 0.0), poly.pt2(6.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.5, 0.0, 3.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "pocket_e",
+        outer: [poly.pt2(6.0, 0.0), poly.pt2(8.0, 0.0), poly.pt2(7.6, 2.0), poly.pt2(6.0, 2.0)],
+        holes: [],
+        plane: poly.plane(0.5, 0.0, 3.8),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: Some(0.2),
+        extra: no_meta,
+      },
+    ],
+    edges: [
+      // Outer eave along bottom (horizontal? No: z climbs +3.0 m across x=0..6 -> sloped_eave!)
+      roof.RoofEdge {
+        p0: poly.pt2(0.0, 0.0),
+        p1: poly.pt2(6.0, 0.0),
+        z0: None,
+        z1: None,
+        kind: "eave",
+        seam_role: Some("outer"),
+        extra: no_meta,
+      },
+      // Orthogonal west edge & north edge so dominant grid is 0/90 deg.
+      roof.RoofEdge {
+        p0: poly.pt2(0.0, 0.0),
+        p1: poly.pt2(0.0, 4.0),
+        z0: None,
+        z1: None,
+        kind: "rake",
+        seam_role: Some("outer"),
+        extra: no_meta,
+      },
+      roof.RoofEdge {
+        p0: poly.pt2(0.0, 4.0),
+        p1: poly.pt2(6.0, 4.0),
+        z0: None,
+        z1: None,
+        kind: "rake",
+        seam_role: Some("outer"),
+        extra: no_meta,
+      },
+      // Crooked east rake on pocket_e (~11.3 deg off vertical -> crooked_perimeter).
+      roof.RoofEdge {
+        p0: poly.pt2(8.0, 0.0),
+        p1: poly.pt2(7.6, 2.0),
+        z0: None,
+        z1: None,
+        kind: "rake",
+        seam_role: Some("outer"),
+        extra: no_meta,
+      },
+      // Shared edge between main_w and pocket_e mislabeled as outer eave (shared_outer_edge) AND step valley (mislabeled_step_seam).
+      roof.RoofEdge {
+        p0: poly.pt2(6.0, 0.0),
+        p1: poly.pt2(6.0, 2.0),
+        z0: None,
+        z1: None,
+        kind: "eave",
+        seam_role: Some("outer"),
+        extra: no_meta,
+      },
+      roof.RoofEdge {
+        p0: poly.pt2(6.0, 0.0),
+        p1: poly.pt2(6.0, 2.0),
+        z0: None,
+        z1: None,
+        kind: "valley",
+        seam_role: Some("step"),
+        extra: no_meta,
+      },
+      // Second flashing edge on pocket_e so pocket_e has 2 step edges (floating_micro_pocket).
+      roof.RoofEdge {
+        p0: poly.pt2(6.0, 2.0),
+        p1: poly.pt2(7.6, 2.0),
+        z0: None,
+        z1: None,
+        kind: "step_flashing",
+        seam_role: Some("step"),
+        extra: no_meta,
+      },
+      // Ridge sitting on exterior north edge (outer_interior_edge).
+      roof.RoofEdge {
+        p0: poly.pt2(0.0, 4.0),
+        p1: poly.pt2(6.0, 4.0),
+        z0: None,
+        z1: None,
+        kind: "ridge",
+        seam_role: Some("continuous"),
+        extra: no_meta,
+      },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  })
   return !rep.ok &&
     has_defect_code(rep, "seam_gap") &&
     has_defect_code(rep, "plan_gap") &&
@@ -1059,5 +1515,12 @@ example verify_clean_and_broken_roofs()
     has_defect_code(cross_rep, "facet_overlap") &&
     has_defect_code(hole_rep, "seam_gap") &&
     step_role_rep.ok &&
-    has_defect_code(cont_role_rep, "seam_gap")
+    has_defect_code(cont_role_rep, "seam_gap") &&
+    !arch_rep.ok &&
+    has_defect_code(arch_rep, "shared_outer_edge") &&
+    has_defect_code(arch_rep, "outer_interior_edge") &&
+    has_defect_code(arch_rep, "sloped_eave") &&
+    has_defect_code(arch_rep, "mislabeled_step_seam") &&
+    has_defect_code(arch_rep, "crooked_perimeter") &&
+    has_defect_code(arch_rep, "floating_micro_pocket")
 }

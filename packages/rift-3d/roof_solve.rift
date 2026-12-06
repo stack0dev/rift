@@ -1366,9 +1366,21 @@ function compute_incident_seam_weights(
   return weights
 }
 
-/// Projects every seamed facet's `(a, b)` slope radially into the closed disk
+function combine_slope_reg_scales(inc_seam_w: List<F64>, weak_slope_scales: List<F64>) -> List<F64> {
+  const nf = list_length<F64>(inc_seam_w)
+  var out: List<F64> = []
+  var i = 0
+  while i < nf {
+    const s = if inc_seam_w[i] > 0.0 { 1.0 } else { weak_slope_scales[i] }
+    out = list_push<F64>(out, s)
+    i = i + 1
+  }
+  return out
+}
+
+/// Projects every seamed or weak-evidence facet's `(a, b)` slope radially into the closed disk
 /// `hypot(a - a0, b - b0) <= tau`, adjusting `c` to preserve plane height at the facet's sample/polygon center.
-/// Seam-free facets (`inc_seam_w[i] <= 0.0`) and disabled limits (`tau <= 0.0`) are left untouched.
+/// Strong seam-free facets (`slope_reg_scales[i] <= 0.0`) and disabled limits (`tau <= 0.0`) are left untouched.
 function project_theta_slope_radius(
   theta: List<F64>,
   theta_prior: List<F64>,
@@ -1376,7 +1388,7 @@ function project_theta_slope_radius(
   facet_centers: List<poly.Pt2>,
   cx: F64,
   cy: F64,
-  inc_seam_w: List<F64>,
+  slope_reg_scales: List<F64>,
   tau: F64
 ) -> List<F64> {
   if tau <= 0.0 {
@@ -1386,7 +1398,7 @@ function project_theta_slope_radius(
   var out = theta
   var i = 0
   while i < nf {
-    if inc_seam_w[i] > 0.0 {
+    if slope_reg_scales[i] > 0.0 {
       const base = i * 3
       const a0 = theta_prior[base]
       const b0 = theta_prior[base + 1]
@@ -1422,7 +1434,7 @@ function eval_objective(
   theta_prior: List<F64>,
   stats: List<CenteredObs>,
   seams: List<SharedSeam>,
-  inc_seam_w: List<F64>,
+  slope_reg_scales: List<F64>,
   cx: F64,
   cy: F64,
   cfg: SolveConfig
@@ -1450,8 +1462,9 @@ function eval_objective(
     const db = b - theta_prior[i * 3 + 1]
     const dc = c - theta_prior[i * 3 + 2]
     total = total + 0.5 * reg_eps * (da * da + db * db + dc * dc)
-    if inc_seam_w[i] > 0.0 && cfg.slope_reg_weight > 0.0 {
-      total = total + 0.5 * cfg.slope_reg_weight * (da * da + db * db)
+    const sw = cfg.slope_reg_weight * slope_reg_scales[i]
+    if sw > 0.0 {
+      total = total + 0.5 * sw * (da * da + db * db)
     }
     i = i + 1
   }
@@ -1504,6 +1517,7 @@ function optimize_planes_lm(
   stats: List<CenteredObs>,
   facet_centers: List<poly.Pt2>,
   seams: List<SharedSeam>,
+  weak_slope_scales: List<F64>,
   cx: F64,
   cy: F64,
   cfg: SolveConfig
@@ -1514,10 +1528,11 @@ function optimize_planes_lm(
     return PlaneSolveOut { theta: theta_init, iterations: 0 }
   }
   const inc_seam_w = compute_incident_seam_weights(nf, seams, stats, facet_centers, cx, cy, cfg)
+  const slope_reg_scales = combine_slope_reg_scales(inc_seam_w, weak_slope_scales)
   const tau = cfg.max_pitch_drift_12 / 12.0
-  // Project warm start onto the feasible slope-drift disk so newly seamed facets also obey the limit.
-  var theta = project_theta_slope_radius(theta_init, theta_prior, stats, facet_centers, cx, cy, inc_seam_w, tau)
-  var cur_obj = eval_objective(theta, theta_prior, stats, seams, inc_seam_w, cx, cy, cfg)
+  // Project warm start onto the feasible slope-drift disk so newly seamed / weak facets also obey the limit.
+  var theta = project_theta_slope_radius(theta_init, theta_prior, stats, facet_centers, cx, cy, slope_reg_scales, tau)
+  var cur_obj = eval_objective(theta, theta_prior, stats, seams, slope_reg_scales, cx, cy, cfg)
   var lambda = 0.001
   var iters = 0
   const reg_eps = 0.00001
@@ -1550,8 +1565,7 @@ function optimize_planes_lm(
       const da = a - theta_prior[base]
       const db = b - theta_prior[base + 1]
       const dc = c - theta_prior[base + 2]
-      const sw = inc_seam_w[fi]
-      const slope_w = if sw > 0.0 { cfg.slope_reg_weight } else { 0.0 }
+      const slope_w = cfg.slope_reg_weight * slope_reg_scales[fi]
       const r_mean = a * co.cu + b * co.cv + c - co.mz
       const nu = co.n * co.cu
       const nv = co.n * co.cv
@@ -1626,7 +1640,7 @@ function optimize_planes_lm(
     if tau > 0.0 && lambda < 10.0 {
       var ai = 0
       while ai < nf {
-        if inc_seam_w[ai] > 0.0 {
+        if slope_reg_scales[ai] > 0.0 {
           const base = ai * 3
           const da = theta[base] - theta_prior[base]
           const db = theta[base + 1] - theta_prior[base + 1]
@@ -1667,7 +1681,7 @@ function optimize_planes_lm(
           cand_raw = list_push<F64>(cand_raw, theta[ci] + delta[ci])
           ci = ci + 1
         }
-        const cand = project_theta_slope_radius(cand_raw, theta_prior, stats, facet_centers, cx, cy, inc_seam_w, tau)
+        const cand = project_theta_slope_radius(cand_raw, theta_prior, stats, facet_centers, cx, cy, slope_reg_scales, tau)
         var max_step = 0.0
         var si = 0
         while si < dim {
@@ -1677,7 +1691,7 @@ function optimize_planes_lm(
           }
           si = si + 1
         }
-        const cand_obj = eval_objective(cand, theta_prior, stats, seams, inc_seam_w, cx, cy, cfg)
+        const cand_obj = eval_objective(cand, theta_prior, stats, seams, slope_reg_scales, cx, cy, cfg)
         if cand_obj <= cur_obj + 0.000000000001 {
           theta = cand
           const rel_drop = cur_obj - cand_obj
@@ -3064,11 +3078,20 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
 
   var stats: List<CenteredObs> = []
   var facet_centers: List<poly.Pt2> = []
+  var weak_slope_scales: List<F64> = []
   var theta0: List<F64> = []
   var weight_defects: List<roof_check.RoofDefect> = []
   for f in cur_model.facets {
     const fc = facet_centroid_2d(f)
     facet_centers = list_push<poly.Pt2>(facet_centers, fc)
+    const ws = match f.data_weight_scale {
+      Some(s) => {
+        const eff = cfg.data_weight * s
+        if f64_is_finite(eff) && eff > 0.0 && eff < 0.5 { 1.0 - 2.0 * eff } else { 0.0 }
+      }
+      None => 0.0
+    }
+    weak_slope_scales = list_push<F64>(weak_slope_scales, ws)
     theta0 = list_push<F64>(theta0, f.plane.a)
     theta0 = list_push<F64>(theta0, f.plane.b)
     theta0 = list_push<F64>(theta0, poly.eval_plane(f.plane, cx, cy))
@@ -3124,7 +3147,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   // can never re-admit a pre-existing structural step.
   var admitted_spans = collect_initial_admitted_spans(cur_model, model.facets, cfg.max_seam_snap_m)
   var final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
-  const lm1 = optimize_planes_lm(theta0, theta0, stats, facet_centers, final_seams, cx, cy, cfg)
+  const lm1 = optimize_planes_lm(theta0, theta0, stats, facet_centers, final_seams, weak_slope_scales, cx, cy, cfg)
   var cur_theta = lm1.theta
   var total_iters = lm1.iterations
   const applied1 = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -3144,7 +3167,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     plan_gaps_closed = plan_gaps_closed + plan_out2.closed_count
     admitted_spans = plan_out2.admitted_spans
     final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
-    const lm1b = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, cx, cy, cfg)
+    const lm1b = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, weak_slope_scales, cx, cy, cfg)
     cur_theta = lm1b.theta
     total_iters = total_iters + lm1b.iterations
     const applied1b = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -3165,7 +3188,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     }
     admitted_spans = vsnap.admitted_spans
     final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
-    const lm2 = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, cx, cy, cfg)
+    const lm2 = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, weak_slope_scales, cx, cy, cfg)
     cur_theta = lm2.theta
     total_iters = total_iters + lm2.iterations
     const applied2 = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -3180,10 +3203,11 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
 
   const nf = list_length<roof.RoofFacet>(cur_model.facets)
   const final_inc_seam_w = compute_incident_seam_weights(nf, final_seams, stats, facet_centers, cx, cy, cfg)
+  const final_slope_scales = combine_slope_reg_scales(final_inc_seam_w, weak_slope_scales)
   const facet_diags = build_facet_diagnostics(
     model.facets,
     cur_model.facets,
-    final_inc_seam_w,
+    final_slope_scales,
     cx,
     cy,
     cfg.max_pitch_drift_12 / 12.0
@@ -5761,5 +5785,45 @@ example verify_solver_invariants()
     open_admitted,
     SolveConfig { ..default_config(), snap_seam_vertices: true }
   )
-  return list_length<SharedSeam>(open_seams) >= 4 && open_snap.snapped_count == 0 && open_snap.max_shift_m <= 0.000001
+  if list_length<SharedSeam>(open_seams) < 4 || open_snap.snapped_count != 0 || open_snap.max_shift_m > 0.000001 {
+    return false
+  }
+
+  // 20. Weak-evidence unseamed facet (0 < data_weight_scale < 0.5) receives gentle slope regularization
+  //     toward its input slope so sparse noisy samples cannot slam it into the pitch clamp.
+  const st_noisy_porch = stats_from_points([
+    vec3.v3(0.0, 0.0, 3.0),
+    vec3.v3(2.0, 0.0, 2.2),
+    vec3.v3(0.0, 2.0, 4.8),
+    vec3.v3(2.0, 2.0, 4.0),
+    vec3.v3(1.0, 0.5, 3.2),
+    vec3.v3(1.0, 1.5, 4.2),
+    vec3.v3(0.5, 1.0, 3.8),
+    vec3.v3(1.5, 1.0, 3.4),
+  ], 1.0, 1.0)
+  const weak_porch_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "weak_porch",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(2.0, 0.0), poly.pt2(2.0, 2.0), poly.pt2(0.0, 2.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.75, 3.0),
+        pitch_12: 9.0,
+        facet_type: "main",
+        lidar_stats: Some(st_noisy_porch),
+        dsm_stats: None,
+        data_weight_scale: Some(0.19),
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const wp_res = solve_roof(weak_porch_model, default_config())
+  const wp_diag = wp_res.facet_diagnostics[0]
+  return !wp_diag.clamped && wp_diag.pitch_drift_12 < 0.5
 }
