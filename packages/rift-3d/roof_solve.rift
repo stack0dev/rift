@@ -191,10 +191,11 @@ function facet_area_2d(f: roof.RoofFacet) -> F64 {
 }
 
 /// Shifts explicit `LidarStats` from `(st.ox, st.oy)` to global model center `(cx, cy)` via exact parallel-axis identities.
-/// Requires a nearby moment origin (`|ox - cx|, |oy - cy| <= 10000 m`) and strictly consistent centered
-/// covariance & cross-moments so binary64 cancellation or corrupt stats never produce an unbounded plane fit.
+/// Validates centered covariance & Z cross-moments in the supplied moment frame BEFORE translating to `(cx, cy)`
+/// (preventing spurious binary64 cancellation from rejecting consistent zero-variance moments during translation),
+/// and requires a nearby moment origin (`|ox - cx|, |oy - cy| <= 10000 m`).
 function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<LocalStats> {
-  if st.n <= 0.0 || !f64_is_finite(st.n) {
+  if st.n <= 0.0 || !f64_is_finite(st.n) || !f64_is_finite(st.ox) || !f64_is_finite(st.oy) || !f64_is_finite(st.sx) || !f64_is_finite(st.sy) || !f64_is_finite(st.sz) || !f64_is_finite(st.sxx) || !f64_is_finite(st.sxy) || !f64_is_finite(st.syy) || !f64_is_finite(st.sxz) || !f64_is_finite(st.syz) || !f64_is_finite(st.szz) {
     return None
   }
   const dx = st.ox - cx
@@ -202,55 +203,57 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
   if !f64_is_finite(dx) || !f64_is_finite(dy) || f64_abs(dx) > 10000.0 || f64_abs(dy) > 10000.0 {
     return None
   }
-  const su = st.sx + st.n * dx
-  const sv = st.sy + st.n * dy
-  const suu = st.sxx + 2.0 * dx * st.sx + st.n * dx * dx
-  const suv_raw = st.sxy + dx * st.sy + dy * st.sx + st.n * dx * dy
-  const svv = st.syy + 2.0 * dy * st.sy + st.n * dy * dy
-  const suz = st.sxz + dx * st.sz
-  const svz = st.syz + dy * st.sz
-  if !f64_is_finite(su) || !f64_is_finite(sv) || !f64_is_finite(st.sz) || !f64_is_finite(suu) || !f64_is_finite(suv_raw) || !f64_is_finite(svv) || !f64_is_finite(suz) || !f64_is_finite(svz) || !f64_is_finite(st.szz) {
+  // 1. Validate centered covariance PSD and Z cross-moment consistency in the supplied moment frame.
+  //    Never clamp a negative variance to 0 while keeping nonzero cross-moments.
+  const mx0 = st.sx / st.n
+  const my0 = st.sy / st.n
+  const mz = st.sz / st.n
+  const var_x = st.sxx - st.sx * mx0
+  const var_y = st.syy - st.sy * my0
+  var cov_xy = st.sxy - st.sx * my0
+  const cov_xz = st.sxz - st.sx * mz
+  const cov_yz = st.syz - st.sy * mz
+  if var_x < 0.0 || var_y < 0.0 {
     return None
   }
-  // Verify centered covariance PSD and consistency with Z cross-moments.
-  // Never clamp a negative variance to 0 while keeping nonzero cross-moments.
-  const cu = su / st.n
-  const cv = sv / st.n
-  const cz = st.sz / st.n
-  const var_u = suu - su * cu
-  const var_v = svv - sv * cv
-  var cov_uv = suv_raw - su * cv
-  const cov_uz = suz - su * cz
-  const cov_vz = svz - sv * cz
-  if var_u < 0.0 || var_v < 0.0 {
+  if var_x <= 0.000000000001 && (f64_abs(cov_xz) > 0.000000001 || f64_abs(cov_xy) > 0.000000001) {
     return None
   }
-  if var_u <= 0.000000000001 && (f64_abs(cov_uz) > 0.000000001 || f64_abs(cov_uv) > 0.000000001) {
+  if var_y <= 0.000000000001 && (f64_abs(cov_yz) > 0.000000001 || f64_abs(cov_xy) > 0.000000001) {
     return None
   }
-  if var_v <= 0.000000000001 && (f64_abs(cov_vz) > 0.000000001 || f64_abs(cov_uv) > 0.000000001) {
-    return None
-  }
-  const det = var_u * var_v - cov_uv * cov_uv
-  const det_scale = f64_max(1.0, var_u * var_v)
+  const det = var_x * var_y - cov_xy * cov_xy
+  const det_scale = f64_max(1.0, var_x * var_y)
   if det < -det_scale * 0.000000000001 {
     return None
   }
-  const trace = var_u + var_v
+  const trace = var_x + var_y
   if trace > 0.000000000001 && det <= trace * trace * 0.000000000001 {
     // Collinear sample distribution: verify Z cross-moments lie in the column space of the covariance matrix.
     const null_tol = 0.000001 * f64_max(1.0, trace)
-    if f64_abs(var_v * cov_uz - cov_uv * cov_vz) > null_tol || f64_abs(cov_uv * cov_uz - var_u * cov_vz) > null_tol {
+    if f64_abs(var_y * cov_xz - cov_xy * cov_yz) > null_tol || f64_abs(cov_xy * cov_xz - var_x * cov_yz) > null_tol {
       return None
     }
   }
-  const max_cov = f64_sqrt(var_u * var_v)
-  if cov_uv > max_cov {
-    cov_uv = max_cov
-  } else if cov_uv < -max_cov {
-    cov_uv = -max_cov
+  const max_cov = f64_sqrt(var_x * var_y)
+  if cov_xy > max_cov {
+    cov_xy = max_cov
+  } else if cov_xy < -max_cov {
+    cov_xy = -max_cov
   }
-  const suv = cov_uv + su * cv
+  // 2. Reconstruct moments at `(cx, cy)` directly from the translation-invariant centered covariance + shifted mean.
+  const cu = mx0 + dx
+  const cv = my0 + dy
+  const su = st.n * cu
+  const sv = st.n * cv
+  const suu = var_x + su * cu
+  const suv = cov_xy + su * cv
+  const svv = var_y + sv * cv
+  const suz = cov_xz + su * mz
+  const svz = cov_yz + sv * mz
+  if !f64_is_finite(su) || !f64_is_finite(sv) || !f64_is_finite(suu) || !f64_is_finite(suv) || !f64_is_finite(svv) || !f64_is_finite(suz) || !f64_is_finite(svz) {
+    return None
+  }
   return Some(LocalStats {
     n: st.n,
     su: su,
@@ -424,11 +427,16 @@ function collect_measured_seams(model: roof.RoofModel) -> List<SharedSeam> {
 }
 
 /// Collects solver seam constraints between distinct facets:
-/// - Unflashed spans whose current disagreement (in `model.facets`) is within `max_seam_snap_m` target `dz = 0`.
 /// - Declared flashing spans target their initial step height `za - zb` (in `orig_facets`) so solving never flattens a flashed step.
+/// - Unflashed spans on facet pairs explicitly closed during Phase 2b (`closed_2b_pairs`, encoded as `i * nf + j`)
+///   always enter the solver with `target_dz = 0`, ensuring every Phase 2b closure reaches re-polish even if a
+///   subsequent closure shifts a shared corner.
+/// - All other (pre-existing) unflashed spans use the input geometry (`orig_facets`) against `max_seam_snap_m`,
+///   so later recollections in Phase 2b or Phase 3 never reclassify pre-existing structural steps.
 function collect_solver_seams(
   model: roof.RoofModel,
   orig_facets: List<roof.RoofFacet>,
+  closed_2b_pairs: List<I64>,
   max_seam_snap_m: F64
 ) -> List<SharedSeam> {
   var seams: List<SharedSeam> = []
@@ -443,6 +451,7 @@ function collect_solver_seams(
       const fb = model.facets[j]
       const orig_b = orig_facets[j]
       const rings_b = roof_check.facet_boundary_rings(fb)
+      const is_closed_2b = list_contains<I64>(closed_2b_pairs, i * nf + j)
       for ra in rings_a {
         const na = list_length<poly.Pt2>(ra)
         var ei = 0
@@ -471,9 +480,9 @@ function collect_solver_seams(
                     is_flashed: true,
                   })
                 } else {
-                  const dz0_cur = f64_abs(poly.eval_plane(fa.plane, ov.p0.x, ov.p0.y) - poly.eval_plane(fb.plane, ov.p0.x, ov.p0.y))
-                  const dz1_cur = f64_abs(poly.eval_plane(fa.plane, ov.p1.x, ov.p1.y) - poly.eval_plane(fb.plane, ov.p1.x, ov.p1.y))
-                  if f64_max(dz0_cur, dz1_cur) <= max_seam_snap_m {
+                  const dz0_orig = f64_abs(poly.eval_plane(orig_a.plane, ov.p0.x, ov.p0.y) - poly.eval_plane(orig_b.plane, ov.p0.x, ov.p0.y))
+                  const dz1_orig = f64_abs(poly.eval_plane(orig_a.plane, ov.p1.x, ov.p1.y) - poly.eval_plane(orig_b.plane, ov.p1.x, ov.p1.y))
+                  if is_closed_2b || f64_max(dz0_orig, dz1_orig) <= max_seam_snap_m {
                     seams = list_push<SharedSeam>(seams, SharedSeam {
                       fa: i,
                       fb: j,
@@ -1087,6 +1096,7 @@ type PlanGapOut = record {
   facets: List<roof.RoofFacet>
   edges: List<roof.RoofEdge>
   closed_count: I64
+  closed_pairs: List<I64>
   max_shift_m: F64
 }
 
@@ -1219,6 +1229,7 @@ function close_plan_gaps(
   var facets = model.facets
   var edges = model.edges
   var closed = 0
+  var closed_pairs: List<I64> = []
   const nf = list_length<roof.RoofFacet>(facets)
   var i = 0
   while i < nf {
@@ -1281,6 +1292,10 @@ function close_plan_gaps(
                 facets = m2.facets
                 edges = m2.edges
                 closed = closed + 1
+                const pkey = i * nf + j
+                if !list_contains<I64>(closed_pairs, pkey) {
+                  closed_pairs = list_push<I64>(closed_pairs, pkey)
+                }
                 pair_done = true
               }
             }
@@ -1294,49 +1309,98 @@ function close_plan_gaps(
     i = i + 1
   }
   const max_shift = max_cumulative_vertex_shift(orig_facets, facets, orig_edges, edges)
-  return PlanGapOut { facets: facets, edges: edges, closed_count: closed, max_shift_m: max_shift }
+  return PlanGapOut {
+    facets: facets,
+    edges: edges,
+    closed_count: closed,
+    closed_pairs: closed_pairs,
+    max_shift_m: max_shift,
+  }
 }
 
-/// Counts `seam_gap` defects on pair `(fa, fb)` using `roof_check.validate_roof`'s exact shared-span rule.
-function pair_seam_gap_count(
+function edge_pair_is_seam_gap(
   fa: roof.RoofFacet,
   fb: roof.RoofFacet,
+  a0: poly.Pt2,
+  a1: poly.Pt2,
+  b0: poly.Pt2,
+  b1: poly.Pt2,
   edges: List<roof.RoofEdge>
-) -> I64 {
-  var cnt = 0
-  const rings_a = roof_check.facet_boundary_rings(fa)
-  const rings_b = roof_check.facet_boundary_rings(fb)
-  for ra in rings_a {
-    const na = list_length<poly.Pt2>(ra)
-    var ei = 0
-    while ei < na {
-      const a0 = ra[ei]
-      const a1 = ra[(ei + 1) % na]
-      for rb in rings_b {
-        const nb = list_length<poly.Pt2>(rb)
+) -> Bool {
+  const ov = roof_check.parallel_overlap(a0, a1, b0, b1, 0.08)
+  if !ov.found || ov.perp_dist > 0.025 {
+    return false
+  }
+  const dz0 = f64_abs(poly.eval_plane(fa.plane, ov.p0.x, ov.p0.y) - poly.eval_plane(fb.plane, ov.p0.x, ov.p0.y))
+  const dz1 = f64_abs(poly.eval_plane(fa.plane, ov.p1.x, ov.p1.y) - poly.eval_plane(fb.plane, ov.p1.x, ov.p1.y))
+  return f64_max(dz0, dz1) > 0.15 && !roof_check.has_declared_flashing(edges, ov.p0, ov.p1)
+}
+
+/// Checks per-span whether any topological edge pair `(ria, ei, rib, ej)` between `fa` and `fb`
+/// transitions from non-gapped before the snap to a validator `seam_gap` after the snap.
+function pair_has_new_gapped_span(
+  before_fa: roof.RoofFacet,
+  before_fb: roof.RoofFacet,
+  before_edges: List<roof.RoofEdge>,
+  after_fa: roof.RoofFacet,
+  after_fb: roof.RoofFacet,
+  after_edges: List<roof.RoofEdge>
+) -> Bool {
+  const bra = roof_check.facet_boundary_rings(before_fa)
+  const brb = roof_check.facet_boundary_rings(before_fb)
+  const ara = roof_check.facet_boundary_rings(after_fa)
+  const arb = roof_check.facet_boundary_rings(after_fb)
+  const nra = list_length<List<poly.Pt2>>(ara)
+  const nrb = list_length<List<poly.Pt2>>(arb)
+  if nra != list_length<List<poly.Pt2>>(bra) || nrb != list_length<List<poly.Pt2>>(brb) {
+    return true
+  }
+  var ria = 0
+  while ria < nra {
+    const ring_a_after = ara[ria]
+    const ring_a_before = bra[ria]
+    const na = list_length<poly.Pt2>(ring_a_after)
+    if na != list_length<poly.Pt2>(ring_a_before) {
+      return true
+    }
+    var rib = 0
+    while rib < nrb {
+      const ring_b_after = arb[rib]
+      const ring_b_before = brb[rib]
+      const nb = list_length<poly.Pt2>(ring_b_after)
+      if nb != list_length<poly.Pt2>(ring_b_before) {
+        return true
+      }
+      var ei = 0
+      while ei < na {
+        const aa0 = ring_a_after[ei]
+        const aa1 = ring_a_after[(ei + 1) % na]
+        const ba0 = ring_a_before[ei]
+        const ba1 = ring_a_before[(ei + 1) % na]
         var ej = 0
         while ej < nb {
-          const b0 = rb[ej]
-          const b1 = rb[(ej + 1) % nb]
-          const ov = roof_check.parallel_overlap(a0, a1, b0, b1, 0.08)
-          if ov.found && ov.perp_dist <= 0.025 {
-            const dz0 = f64_abs(poly.eval_plane(fa.plane, ov.p0.x, ov.p0.y) - poly.eval_plane(fb.plane, ov.p0.x, ov.p0.y))
-            const dz1 = f64_abs(poly.eval_plane(fa.plane, ov.p1.x, ov.p1.y) - poly.eval_plane(fb.plane, ov.p1.x, ov.p1.y))
-            if f64_max(dz0, dz1) > 0.15 && !roof_check.has_declared_flashing(edges, ov.p0, ov.p1) {
-              cnt = cnt + 1
+          const ab0 = ring_b_after[ej]
+          const ab1 = ring_b_after[(ej + 1) % nb]
+          if edge_pair_is_seam_gap(after_fa, after_fb, aa0, aa1, ab0, ab1, after_edges) {
+            const bb0 = ring_b_before[ej]
+            const bb1 = ring_b_before[(ej + 1) % nb]
+            if !edge_pair_is_seam_gap(before_fa, before_fb, ba0, ba1, bb0, bb1, before_edges) {
+              return true
             }
           }
           ej = ej + 1
         }
+        ei = ei + 1
       }
-      ei = ei + 1
+      rib = rib + 1
     }
+    ria = ria + 1
   }
-  return cnt
+  return false
 }
 
-/// Returns `true` if a candidate vertex snap increases the validator `seam_gap` count on any facet pair
-/// (catching both existing seams crossing 0.15 m and newly created shared spans absent before the move).
+/// Returns `true` if a candidate vertex snap causes any span on any facet pair that was not a
+/// validator `seam_gap` before the move to become one afterward.
 function snap_creates_seam_gap(
   before_facets: List<roof.RoofFacet>,
   before_edges: List<roof.RoofEdge>,
@@ -1351,8 +1415,7 @@ function snap_creates_seam_gap(
     var j = i + 1
     while j < nf {
       if check_all || list_contains<I64>(touched, i) || list_contains<I64>(touched, j) {
-        const after_cnt = pair_seam_gap_count(after_facets[i], after_facets[j], after_edges)
-        if after_cnt > pair_seam_gap_count(before_facets[i], before_facets[j], before_edges) {
+        if pair_has_new_gapped_span(before_facets[i], before_facets[j], before_edges, after_facets[i], after_facets[j], after_edges) {
           return true
         }
       }
@@ -1724,7 +1787,8 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     theta0 = list_push<F64>(theta0, poly.eval_plane(f.plane, cx, cy))
   }
 
-  var seams1 = collect_solver_seams(cur_model, model.facets, cfg.max_seam_snap_m)
+  const empty_closed: List<I64> = []
+  var seams1 = collect_solver_seams(cur_model, model.facets, empty_closed, cfg.max_seam_snap_m)
   const lm1 = optimize_planes_lm(theta0, stats, seams1, cx, cy, cfg)
   var cur_theta = lm1.theta
   var total_iters = lm1.iterations
@@ -1733,12 +1797,15 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   var max_p_shift = applied1.max_plane_shift_m
 
   // Phase 2b: Re-check plan gaps after planes align (closing cracks that satisfy both the validator's
-  // 0.50 m height gate and `max_seam_snap_m`), then re-polish every newly closed seam.
+  // 0.50 m height gate and `max_seam_snap_m`), then re-polish every newly closed seam while keeping
+  // pre-existing structural step eligibility anchored to the input planes.
+  var closed_2b_pairs: List<I64> = []
   const plan_out2 = close_plan_gaps(cur_model, model.facets, model.edges, cfg, true)
   if plan_out2.closed_count > 0 {
     cur_model = roof.RoofModel { ..cur_model, facets: plan_out2.facets, edges: plan_out2.edges }
     plan_gaps_closed = plan_gaps_closed + plan_out2.closed_count
-    seams1 = collect_solver_seams(cur_model, model.facets, cfg.max_seam_snap_m)
+    closed_2b_pairs = plan_out2.closed_pairs
+    seams1 = collect_solver_seams(cur_model, model.facets, closed_2b_pairs, cfg.max_seam_snap_m)
     const lm1b = optimize_planes_lm(cur_theta, stats, seams1, cx, cy, cfg)
     cur_theta = lm1b.theta
     total_iters = total_iters + lm1b.iterations
@@ -1748,10 +1815,13 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   }
 
   // Phase 3: Snap shared ridge/hip/valley vertices toward 3D plane intersections + final LM polish.
-  const vsnap = snap_shared_vertices_to_intersections(cur_model, model.facets, model.edges, seams1, cfg)
+  // Always collect on the same unified eligibility basis (input planes for pre-existing spans,
+  // unconditional inclusion for Phase 2b closures) regardless of whether Phase 2b closed a gap.
+  const seams_p3 = collect_solver_seams(cur_model, model.facets, closed_2b_pairs, cfg.max_seam_snap_m)
+  const vsnap = snap_shared_vertices_to_intersections(cur_model, model.facets, model.edges, seams_p3, cfg)
   if vsnap.snapped_count > 0 {
     cur_model = roof.RoofModel { ..cur_model, facets: vsnap.facets, edges: vsnap.edges }
-    const seams2 = collect_solver_seams(cur_model, model.facets, cfg.max_seam_snap_m)
+    const seams2 = collect_solver_seams(cur_model, model.facets, closed_2b_pairs, cfg.max_seam_snap_m)
     const lm2 = optimize_planes_lm(cur_theta, stats, seams2, cx, cy, cfg)
     total_iters = total_iters + lm2.iterations
     const applied2 = apply_theta_to_facets(cur_model.facets, model.facets, lm2.theta, cx, cy)
@@ -2293,7 +2363,8 @@ example verify_solver_invariants()
     uv_bounds: None,
     ortho_png: None,
   }
-  const snap_seams = collect_solver_seams(snap_guard_model, snap_guard_model.facets, 0.85)
+  const empty_c2b: List<I64> = []
+  const snap_seams = collect_solver_seams(snap_guard_model, snap_guard_model.facets, empty_c2b, 0.85)
   const snap_out = snap_shared_vertices_to_intersections(
     snap_guard_model,
     snap_guard_model.facets,
@@ -2494,7 +2565,178 @@ example verify_solver_invariants()
     return false
   }
 
-  // 8. Large unresolved seam (> max_seam_snap_m) must remain visible in after_max_seam_gap_m and after_seam_rms_m.
+  // 9. Zero-Y-variance samples with origin 1 m north of model center must be validated BEFORE translation
+  //    so binary64 translation noise does not discard valid moments.
+  const st_offset_zero_y = stats_from_points([
+    vec3.v3(-1.0, 0.1, 4.0),
+    vec3.v3(1.0, 0.1, 4.0),
+  ], 0.0, 1.0)
+  match shift_lidar_stats(st_offset_zero_y, 0.0, 0.0) {
+    Some(_) => {
+    }
+    None => return false
+  }
+  const offset_solo_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "offset_solo",
+        outer: [poly.pt2(-2.0, -2.0), poly.pt2(2.0, -2.0), poly.pt2(2.0, 2.0), poly.pt2(-2.0, 2.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_offset_zero_y),
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const offset_solo_res = solve_roof(offset_solo_model, default_config())
+  if f64_abs(poly.eval_plane(offset_solo_res.model.facets[0].plane, 0.0, 0.1) - 4.0) > 0.01 {
+    return false
+  }
+
+  // 10. Pre-existing structural step (> max_seam_snap_m on input geometry) must NOT be reclassified
+  //     into a zero-height seam target when an unrelated Phase 2b plan gap closes.
+  const st_step_a = stats_from_points([
+    vec3.v3(1.0, 1.0, 4.0),
+    vec3.v3(3.0, 1.0, 4.0),
+    vec3.v3(1.0, 3.0, 4.0),
+    vec3.v3(3.0, 3.0, 4.0),
+  ], 2.0, 2.0)
+  const st_step_b = stats_from_points([
+    vec3.v3(5.0, 1.0, 4.5),
+    vec3.v3(7.0, 1.0, 4.5),
+    vec3.v3(5.0, 3.0, 4.5),
+    vec3.v3(7.0, 3.0, 4.5),
+  ], 6.0, 2.0)
+  const step_preserve_model = roof.RoofModel {
+    facets: [
+      // Pre-existing 1.0 m structural step between step_a (3.0) and step_b (4.0), reduced to 0.5 m by LiDAR.
+      roof.RoofFacet {
+        id: "step_a",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_step_a),
+      },
+      roof.RoofFacet {
+        id: "step_b",
+        outer: [poly.pt2(4.0, 0.0), poly.pt2(8.0, 0.0), poly.pt2(8.0, 4.0), poly.pt2(4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 4.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_step_b),
+      },
+      // Unrelated Phase 2b plan-gap pair far away at y in [10, 14].
+      roof.RoofFacet {
+        id: "u_l",
+        outer: [poly.pt2(0.0, 10.0), poly.pt2(4.0, 10.0), poly.pt2(4.0, 14.0), poly.pt2(0.0, 14.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(stats_from_points([
+          vec3.v3(1.0, 11.0, 4.0),
+          vec3.v3(3.0, 11.0, 4.0),
+          vec3.v3(1.0, 13.0, 4.0),
+          vec3.v3(3.0, 13.0, 4.0),
+        ], 2.0, 12.0)),
+      },
+      roof.RoofFacet {
+        id: "u_r",
+        outer: [poly.pt2(4.14, 10.0), poly.pt2(8.0, 10.0), poly.pt2(8.0, 14.0), poly.pt2(4.14, 14.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 4.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(stats_from_points([
+          vec3.v3(5.0, 11.0, 4.2),
+          vec3.v3(7.0, 11.0, 4.2),
+          vec3.v3(5.0, 13.0, 4.2),
+          vec3.v3(7.0, 13.0, 4.2),
+        ], 6.0, 12.0)),
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const step_preserve_res = solve_roof(step_preserve_model, default_config())
+  const step_after_dz = f64_abs(
+    poly.eval_plane(step_preserve_res.model.facets[0].plane, 4.0, 2.0) -
+    poly.eval_plane(step_preserve_res.model.facets[1].plane, 4.0, 2.0)
+  )
+  if step_preserve_res.plan_gaps_closed != 1 || f64_abs(step_after_dz - 0.50) > 0.05 {
+    return false
+  }
+
+  // 11. Per-span seam-gap guard must reject a move that swaps which span on the same facet pair is gapped.
+  const u_shape_before = roof.RoofFacet {
+    id: "u_before",
+    outer: [
+      poly.pt2(0.0, 0.0),
+      poly.pt2(4.0, 0.0),
+      poly.pt2(4.0, 1.0),
+      poly.pt2(2.0, 1.0),
+      poly.pt2(2.0, 3.0),
+      poly.pt2(4.0, 3.0),
+      poly.pt2(4.0, 4.0),
+      poly.pt2(0.0, 4.0),
+    ],
+    holes: [],
+    plane: poly.plane(0.0, 0.0, 3.0),
+    pitch_12: 0.0,
+    facet_type: "main",
+    lidar_stats: None,
+  }
+  const bar_before = roof.RoofFacet {
+    id: "bar_before",
+    outer: [poly.pt2(4.0, 0.0), poly.pt2(6.0, 0.0), poly.pt2(6.0, 4.0), poly.pt2(4.0, 4.0)],
+    holes: [],
+    plane: poly.plane(0.0, 0.1, 2.8),
+    pitch_12: 1.2,
+    facet_type: "main",
+    lidar_stats: None,
+  }
+  // Span 1 (y in [0,1]): |3.0 - (2.8 + 0.1*y)| = 0.20..0.10 -> gapped (> 0.15).
+  // Span 2 (y in [3,4]): |3.0 - (2.8 + 0.1*y)| = 0.10..0.20 -> also gapped if y=4; adjust plane so span 1 is gapped and span 2 is not.
+  const bar_b = roof.RoofFacet { ..bar_before, plane: poly.plane(0.0, 0.08, 2.82) }
+  // At y=0: |3.0 - 2.82| = 0.18 > 0.15 (span 1 gapped). At y=3..4: |3.0 - (3.06..3.14)| = 0.06..0.14 <= 0.15 (span 2 flush).
+  // Shift shared y=0 corner up to y=0.5 (span 1 becomes 0.14 <= 0.15, cleared!) and y=4 corner up to y=4.5 (span 2 becomes 0.18 > 0.15, newly gapped!).
+  const u_after = roof.RoofFacet {
+    ..u_shape_before,
+    outer: [
+      poly.pt2(0.0, 0.5),
+      poly.pt2(4.0, 0.5),
+      poly.pt2(4.0, 1.0),
+      poly.pt2(2.0, 1.0),
+      poly.pt2(2.0, 3.0),
+      poly.pt2(4.0, 3.0),
+      poly.pt2(4.0, 4.5),
+      poly.pt2(0.0, 4.5),
+    ],
+  }
+  const bar_after = roof.RoofFacet {
+    ..bar_b,
+    outer: [poly.pt2(4.0, 0.5), poly.pt2(6.0, 0.5), poly.pt2(6.0, 4.5), poly.pt2(4.0, 4.5)],
+  }
+  const empty_edges: List<roof.RoofEdge> = []
+  if !pair_has_new_gapped_span(u_shape_before, bar_b, empty_edges, u_after, bar_after, empty_edges) {
+    return false
+  }
+
+  // 12. Large unresolved seam (> max_seam_snap_m) must remain visible in after_max_seam_gap_m and after_seam_rms_m.
   const raw_lo = stats_from_points([
     vec3.v3(1.0, 1.0, 3.0),
     vec3.v3(3.0, 1.0, 3.0),
