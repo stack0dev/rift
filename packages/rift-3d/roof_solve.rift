@@ -251,9 +251,17 @@ function facet_area_2d(f: roof.RoofFacet) -> F64 {
 
 /// Shifts explicit `LidarStats` from `(st.ox, st.oy)` to global model center `(cx, cy)` via exact parallel-axis identities.
 /// Validates centered covariance & Z cross-moments in the supplied moment frame BEFORE translating to `(cx, cy)`
-/// (preventing spurious binary64 cancellation from rejecting consistent zero-variance moments during translation),
-/// and requires a nearby moment origin (`|ox - cx|, |oy - cy| <= 10000 m`).
-function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<LocalStats> {
+/// via exact 2x2 eigen-decomposition of the XY covariance, enforcing full 3x3 PSD consistency, projecting rank-one
+/// cross-moments onto the column space, and dropping only cancellation-corrupted slope eigendirections while retaining
+/// the LiDAR mean height (and optionally anchoring dropped directions to the input plane slope `(a0, b0)`).
+function shift_lidar_stats_with_prior(
+  st: roof.LidarStats,
+  cx: F64,
+  cy: F64,
+  a0: F64,
+  b0: F64,
+  use_prior: Bool
+) -> Option<LocalStats> {
   const szz_val = match st.szz {
     Some(v) => v
     None => 0.0
@@ -267,8 +275,6 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
     return None
   }
   // 1. Validate centered covariance PSD and Z cross-moment consistency in the supplied moment frame.
-  //    Allow only binary64 subtraction roundoff for a near-zero variance row, and normalize it to zero
-  //    ONLY when its cross-moments are also consistent with zero.
   const mx0 = st.sx / st.n
   const my0 = st.sy / st.n
   const mz = st.sz / st.n
@@ -302,50 +308,69 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
     cov_xy = 0.0
     cov_yz = 0.0
   }
-  var det = var_x * var_y - cov_xy * cov_xy
-  const det_scale = f64_max(1.0, var_x * var_y)
-  if det < -det_scale * 0.000000000001 {
-    return None
-  }
-  const trace = var_x + var_y
-  const is_collinear = trace <= 0.000000000001 || det <= trace * trace * 0.000000000001
-  if is_collinear {
-    if trace > 0.000000000001 {
-      // Collinear sample distribution: verify Z cross-moments lie in the column space of the covariance matrix.
-      const null_tol = 0.000001 * f64_max(1.0, trace)
-      if f64_abs(var_y * cov_xz - cov_xy * cov_yz) > null_tol || f64_abs(cov_xy * cov_xz - var_x * cov_yz) > null_tol {
-        return None
+  const det = var_x * var_y - cov_xy * cov_xy
+  // 2. Exact 2x2 symmetric eigen-decomposition of the centered XY covariance matrix.
+  //    Computing lam2_raw = det / lam1 avoids subtraction cancellation in (mid - rad) and lets us
+  //    validate XY PSD directly against the binary64 roundoff bound along the minor eigenvector e2.
+  const mid = 0.5 * (var_x + var_y)
+  const diff = 0.5 * (var_x - var_y)
+  const rad = f64_sqrt(diff * diff + cov_xy * cov_xy)
+  const lam1 = mid + rad
+  const lam2_raw = if lam1 > 0.0 { det / lam1 } else { 0.0 }
+  var e1x = 1.0
+  var e1y = 0.0
+  if rad > 0.000000000000000000000000000001 {
+    if var_x >= var_y {
+      const vx1 = diff + rad
+      const vy1 = cov_xy
+      const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
+      if n1 > 0.0 {
+        e1x = vx1 / n1
+        e1y = vy1 / n1
+      }
+    } else {
+      const vx1 = cov_xy
+      const vy1 = rad - diff
+      const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
+      if n1 > 0.0 {
+        e1x = vx1 / n1
+        e1y = vy1 / n1
       }
     }
-    const max_cov = f64_sqrt(var_x * var_y)
-    if cov_xy > max_cov {
-      cov_xy = max_cov
-    } else if cov_xy < -max_cov {
-      cov_xy = -max_cov
+  }
+  const e2x = -e1y
+  const e2y = e1x
+
+  var g1 = e1x * cov_xz + e1y * cov_yz
+  var g2 = e2x * cov_xz + e2y * cov_yz
+  const eps_lam1 = e1x * e1x * eps_x + e1y * e1y * eps_y + 2.0 * f64_abs(e1x * e1y) * eps_xy
+  const eps_lam2 = e2x * e2x * eps_x + e2y * e2y * eps_y + 2.0 * f64_abs(e2x * e2y) * eps_xy
+  const eps_g1 = f64_abs(e1x) * eps_xz + f64_abs(e1y) * eps_yz
+  const eps_g2 = f64_abs(e2x) * eps_xz + f64_abs(e2y) * eps_yz
+  if lam2_raw < -f64_max(0.000000000001 * f64_max(1.0, lam1), eps_lam2) {
+    return None
+  }
+  const lam2 = f64_max(0.0, lam2_raw)
+
+  // 3. Reject degenerate/rank-one records whose cross-moments violate the column space beyond binary64 roundoff.
+  if lam1 <= 0.000000000001 {
+    if f64_abs(g1) > 0.000000001 + 4.0 * eps_g1 || f64_abs(g2) > 0.000000001 + 4.0 * eps_g2 {
+      return None
     }
-    det = f64_max(0.0, var_x * var_y - cov_xy * cov_xy)
-  } else {
-    // Reject non-collinear records whose XY correlation cancellation or Z cross-moment roundoff
-    // makes plane slope recovery unreliable in binary64 (caller falls back to analytical prior).
-    const slope_err_x = (var_y * eps_xz + f64_abs(cov_xy) * eps_yz) / det
-    const slope_err_y = (var_x * eps_yz + f64_abs(cov_xy) * eps_xz) / det
-    const xy_prod = var_x * var_y
-    const corr_eps = if xy_prod > 0.0 {
-      (cov_xy * cov_xy / xy_prod) * (eps_x * var_y + eps_y * var_x + 2.0 * eps_xy * f64_abs(cov_xy))
-    } else {
-      0.0
-    }
-    if slope_err_x > 0.01 || slope_err_y > 0.01 || corr_eps > 0.05 * det {
+  } else if lam2 <= lam1 * 0.000000000001 {
+    if f64_abs(g2) > 0.000000001 + 4.0 * eps_g2 {
       return None
     }
   }
-  // When `szz` was explicitly supplied, verify centered Z variance PSD, pairwise Cauchy-Schwarz bounds,
-  // and the full 3x3 centered covariance Schur complement jointly so indefinite or cancellation-corrupted
-  // moments are rejected and any tiny roundoff overshoot is rescaled jointly without distorting slope direction.
+
+  // 4. When `szz` was explicitly supplied, verify full 3x3 physical PSD consistency in the eigenbasis.
+  var has_vz = false
+  var var_z = 0.0
+  var eps_z = 0.0
   match st.szz {
     Some(szz_in) => {
-      const var_z = szz_in - st.sz * mz
-      const eps_z = acc_rel * f64_max(1.0, f64_abs(szz_in) + f64_abs(st.sz * mz))
+      var_z = szz_in - st.sz * mz
+      eps_z = acc_rel * f64_max(1.0, f64_abs(szz_in) + f64_abs(st.sz * mz))
       if var_z < -eps_z {
         return None
       }
@@ -355,67 +380,98 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
         }
         cov_xz = 0.0
         cov_yz = 0.0
+        g1 = 0.0
+        g2 = 0.0
+        var_z = 0.0
       } else {
-        const dx_eff = f64_min(eps_x, 0.05 * var_x)
-        const dy_eff = f64_min(eps_y, 0.05 * var_y)
-        const dz_eff = f64_min(eps_z, 0.05 * var_z)
-        const raw_tol_xz = f64_max(0.000000000001, dx_eff * var_z + dz_eff * var_x + 2.0 * f64_sqrt(var_x * var_z) * eps_xz + 0.000000001 * var_x * var_z)
-        const raw_tol_yz = f64_max(0.000000000001, dy_eff * var_z + dz_eff * var_y + 2.0 * f64_sqrt(var_y * var_z) * eps_yz + 0.000000001 * var_y * var_z)
-        const tol_xz = f64_min(raw_tol_xz, 0.05 * var_x * var_z + 0.000000000001)
-        const tol_yz = f64_min(raw_tol_yz, 0.05 * var_y * var_z + 0.000000000001)
-        if cov_xz * cov_xz > var_x * var_z + tol_xz || cov_yz * cov_yz > var_y * var_z + tol_yz {
+        has_vz = true
+        const g1_lim = f64_sqrt((lam1 + eps_lam1) * (var_z + eps_z)) + 4.0 * eps_g1 + 0.000000001 * f64_sqrt(lam1 * var_z) + 0.000000001
+        const g2_lim = f64_sqrt((lam2 + eps_lam2) * (var_z + eps_z)) + 4.0 * eps_g2 + 0.000000001 * f64_sqrt(lam2 * var_z) + 0.000000001
+        if f64_abs(g1) > g1_lim || f64_abs(g2) > g2_lim {
           return None
         }
-        if !is_collinear {
-          const q = var_y * cov_xz * cov_xz - 2.0 * cov_xy * cov_xz * cov_yz + var_x * cov_yz * cov_yz
-          const det3 = var_z * det - q
-          const eps_det2 = eps_x * var_y + eps_y * var_x + 2.0 * eps_xy * f64_abs(cov_xy)
-          const adj_x = var_y * cov_xz - cov_xy * cov_yz
-          const adj_y = var_x * cov_yz - cov_xy * cov_xz
-          const dq_raw = eps_y * cov_xz * cov_xz + eps_x * cov_yz * cov_yz + 2.0 * eps_xy * f64_abs(cov_xz * cov_yz) + 2.0 * f64_abs(adj_x) * eps_xz + 2.0 * f64_abs(adj_y) * eps_yz
-          const eps_det3 = var_z * eps_det2 + eps_z * det + dq_raw
-          const tol_det3 = f64_min(eps_det3 + 0.000000001 * var_z * det + 0.000000000001, 0.05 * var_z * det + 0.000000000001)
-          if det3 < -tol_det3 {
-            return None
-          }
-          if q > var_z * det && q > 0.0 {
-            const scale = f64_min(1.0, f64_sqrt((var_z * det) / q) * (1.0 - 0.000000000000001))
-            cov_xz = cov_xz * scale
-            cov_yz = cov_yz * scale
-          }
-        } else if trace > 0.000000000001 {
-          const q1 = cov_xz * cov_xz + cov_yz * cov_yz
-          const tol1 = f64_min(tol_xz + tol_yz, 0.05 * trace * var_z + 0.000000000001)
-          if q1 > trace * var_z + tol1 {
-            return None
-          }
-          var scale1 = 1.0
-          if q1 > trace * var_z && q1 > 0.0 {
-            scale1 = f64_min(scale1, f64_sqrt((trace * var_z) / q1) * (1.0 - 0.000000000000001))
-          }
-          if cov_xz * cov_xz > var_x * var_z && cov_xz != 0.0 {
-            scale1 = f64_min(scale1, f64_sqrt((var_x * var_z) / (cov_xz * cov_xz)) * (1.0 - 0.000000000000001))
-          }
-          if cov_yz * cov_yz > var_y * var_z && cov_yz != 0.0 {
-            scale1 = f64_min(scale1, f64_sqrt((var_y * var_z) / (cov_yz * cov_yz)) * (1.0 - 0.000000000000001))
-          }
-          if scale1 < 1.0 {
-            cov_xz = cov_xz * scale1
-            cov_yz = cov_yz * scale1
-          }
-        } else {
-          if f64_abs(cov_xz) > 0.000000001 || f64_abs(cov_yz) > 0.000000001 {
-            return None
-          }
-          cov_xz = 0.0
-          cov_yz = 0.0
+        const g1_lo = f64_max(0.0, f64_abs(g1) - 4.0 * eps_g1)
+        const g2_lo = f64_max(0.0, f64_abs(g2) - 4.0 * eps_g2)
+        var exp_lb = 0.0
+        if lam1 + eps_lam1 > 0.0 {
+          exp_lb = exp_lb + (g1_lo * g1_lo) / (lam1 + eps_lam1)
+        }
+        if lam2 + eps_lam2 > 0.0 {
+          exp_lb = exp_lb + (g2_lo * g2_lo) / (lam2 + eps_lam2)
+        }
+        if exp_lb > var_z + eps_z + 0.000000001 * var_z + 0.000000000001 {
+          return None
         }
       }
     }
     None => {
     }
   }
-  // 2. Reconstruct moments at `(cx, cy)` directly from the translation-invariant centered covariance + shifted mean.
+
+  // 5. Determine which slope eigendirections are numerically reliable in binary64,
+  //    enforce exact joint PSD on kept directions, and drop/prior-anchor unreliable directions
+  //    so the LiDAR mean height and all well-conditioned slopes are preserved without O(1) drift.
+  const keep1 = lam1 > 0.000000000001 && eps_g1 <= 0.01 * lam1 && eps_lam1 <= 0.05 * lam1
+  const keep2 = lam2 > lam1 * 0.000000000001 && lam2 > 0.000000000001 && eps_g2 <= 0.01 * lam2 && eps_lam2 <= 0.05 * lam2
+  var k_lam1 = if keep1 { lam1 } else { 0.0 }
+  var k_g1 = if keep1 { g1 } else { 0.0 }
+  var k_lam2 = if keep2 { lam2 } else { 0.0 }
+  var k_g2 = if keep2 { g2 } else { 0.0 }
+
+  var scaled = false
+  if has_vz && (keep1 || keep2) {
+    var explained = 0.0
+    var eps_exp = 0.0
+    if keep1 {
+      const q1 = (k_g1 * k_g1) / k_lam1
+      explained = explained + q1
+      eps_exp = eps_exp + (2.0 * f64_abs(k_g1) * eps_g1 + q1 * eps_lam1) / k_lam1
+    }
+    if keep2 {
+      const q2 = (k_g2 * k_g2) / k_lam2
+      explained = explained + q2
+      eps_exp = eps_exp + (2.0 * f64_abs(k_g2) * eps_g2 + q2 * eps_lam2) / k_lam2
+    }
+    const tol_exp = f64_min(eps_exp + eps_z + 0.000000001 * var_z + 0.000000000001, 0.05 * var_z + 0.000000000001)
+    if explained > var_z + tol_exp {
+      return None
+    }
+    if explained > var_z && explained > 0.0 {
+      const scale = f64_min(1.0, f64_sqrt(var_z / explained) * (1.0 - 0.000000000000001))
+      k_g1 = k_g1 * scale
+      k_g2 = k_g2 * scale
+      scaled = true
+    }
+  }
+
+  var szz_out = szz_val
+  var rebuilt = !keep1 || !keep2 || scaled
+  if use_prior && (!keep1 || !keep2) {
+    const prior_var = 1.0
+    if !keep1 {
+      const s0_1 = a0 * e1x + b0 * e1y
+      k_lam1 = prior_var
+      k_g1 = prior_var * s0_1
+      szz_out = szz_out + prior_var * s0_1 * s0_1
+      rebuilt = true
+    }
+    if !keep2 {
+      const s0_2 = a0 * e2x + b0 * e2y
+      k_lam2 = prior_var
+      k_g2 = prior_var * s0_2
+      szz_out = szz_out + prior_var * s0_2 * s0_2
+      rebuilt = true
+    }
+  }
+  if rebuilt {
+    var_x = k_lam1 * e1x * e1x + k_lam2 * e2x * e2x
+    var_y = k_lam1 * e1y * e1y + k_lam2 * e2y * e2y
+    cov_xy = k_lam1 * e1x * e1y + k_lam2 * e2x * e2y
+    cov_xz = k_g1 * e1x + k_g2 * e2x
+    cov_yz = k_g1 * e1y + k_g2 * e2y
+  }
+
+  // 6. Reconstruct moments at `(cx, cy)` directly from the translation-invariant centered covariance + shifted mean.
   const cu = mx0 + dx
   const cv = my0 + dy
   const su = st.n * cu
@@ -425,7 +481,7 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
   const svv = var_y + sv * cv
   const suz = cov_xz + su * mz
   const svz = cov_yz + sv * mz
-  if !f64_is_finite(su) || !f64_is_finite(sv) || !f64_is_finite(suu) || !f64_is_finite(suv) || !f64_is_finite(svv) || !f64_is_finite(suz) || !f64_is_finite(svz) {
+  if !f64_is_finite(su) || !f64_is_finite(sv) || !f64_is_finite(suu) || !f64_is_finite(suv) || !f64_is_finite(svv) || !f64_is_finite(suz) || !f64_is_finite(svz) || !f64_is_finite(szz_out) {
     return None
   }
   return Some(LocalStats {
@@ -438,8 +494,13 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
     svv: svv,
     suz: suz,
     svz: svz,
-    szz: szz_val,
+    szz: szz_out,
   })
+}
+
+/// Shifts explicit `LidarStats` from `(st.ox, st.oy)` to global model center `(cx, cy)` without input-plane priors.
+function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<LocalStats> {
+  return shift_lidar_stats_with_prior(st, cx, cy, 0.0, 0.0, false)
 }
 
 /// Synthesizes exact degree-2 analytical triangle-midpoint quadrature sufficient statistics from a facet's
@@ -534,7 +595,7 @@ function synthesize_facet_stats(f: roof.RoofFacet, cx: F64, cy: F64) -> LocalSta
 
 function facet_local_stats(f: roof.RoofFacet, cx: F64, cy: F64) -> LocalStats {
   match f.lidar_stats {
-    Some(st) => match shift_lidar_stats(st, cx, cy) {
+    Some(st) => match shift_lidar_stats_with_prior(st, cx, cy, f.plane.a, f.plane.b, true) {
       Some(ls) => return ls
       None => return synthesize_facet_stats(f, cx, cy)
     }
@@ -3079,10 +3140,38 @@ example verify_solver_invariants()
   if f64_abs(poly.eval_plane(tiny_pos_res.model.facets[0].plane, 0.0, 8192.0) - 4.0) > 0.01 {
     return false
   }
+  // 9a. Counting each tiny-variance sample 100 times (n=400) makes only the Y slope uncertain:
+  //     must still anchor the plane height to the LiDAR mean (4.0 m) while retaining the input Y slope.
+  const st_tiny_pos_400 = scale_stats(st_tiny_pos, 100.0)
+  const tiny_400_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "tiny_pos_400",
+        outer: [poly.pt2(-2.0, 8190.0), poly.pt2(2.0, 8190.0), poly.pt2(2.0, 8194.0), poly.pt2(-2.0, 8194.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.25, 3.0 - 0.25 * 8192.0),
+        pitch_12: 3.0,
+        facet_type: "main",
+        lidar_stats: Some(st_tiny_pos_400),
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const tiny_400_res = solve_roof(tiny_400_model, default_config())
+  if f64_abs(poly.eval_plane(tiny_400_res.model.facets[0].plane, 0.0, 8192.0) - 4.0) > 0.01 || f64_abs(tiny_400_res.model.facets[0].plane.a) > 0.01 || f64_abs(tiny_400_res.model.facets[0].plane.b - 0.25) > 0.01 {
+    return false
+  }
 
-  // 9b. Full 3x3 covariance PSD validation: records that pass pairwise Cauchy-Schwarz checks
-  //     but have a negative 3x3 determinant (both offset and well-conditioned) must be rejected.
+  // 9b. Full 3x3 covariance PSD validation & rank-one null-space checks:
+  //     indefinite 3x3 records and rank-one records with material null-space residuals must be rejected;
+  //     valid rank-one records with tiny binary64 roundoff must project cleanly onto the column space.
   const inv_2_20 = 1.0 / 1048576.0
+  const inv_2_19 = 1.0 / 524288.0
   const st_indef_offset = roof.LidarStats {
     ox: 0.0,
     oy: 0.0,
@@ -3121,9 +3210,70 @@ example verify_solver_invariants()
     None => {
     }
   }
+  const st_rank1_bad_a = roof.LidarStats {
+    ox: 0.0,
+    oy: 0.0,
+    n: 4.0,
+    sx: 0.0,
+    sy: 0.0,
+    sz: 0.0,
+    sxx: 1.0,
+    sxy: 1.0,
+    syy: 1.0,
+    sxz: 1.000007519,
+    syz: 1.000005719,
+    szz: Some(1.0),
+  }
+  match shift_lidar_stats(st_rank1_bad_a, 0.0, 0.0) {
+    Some(_) => return false
+    None => {
+    }
+  }
+  const st_rank1_bad_b = roof.LidarStats {
+    ox: 0.0,
+    oy: 0.0,
+    n: 4.0,
+    sx: 0.0,
+    sy: 0.0,
+    sz: 0.0,
+    sxx: 1.0,
+    sxy: 1.0,
+    syy: 1.0,
+    sxz: 1.0 + inv_2_19,
+    syz: 1.0,
+    szz: Some(1.0),
+  }
+  match shift_lidar_stats(st_rank1_bad_b, 0.0, 0.0) {
+    Some(_) => return false
+    None => {
+    }
+  }
+  const st_rank1_round = roof.LidarStats {
+    ox: 0.0,
+    oy: 0.0,
+    n: 4.0,
+    sx: 0.0,
+    sy: 0.0,
+    sz: 0.0,
+    sxx: 1.0,
+    sxy: 1.0,
+    syy: 1.0,
+    sxz: 1.0 + 0.000000000000001,
+    syz: 1.0,
+    szz: Some(1.0),
+  }
+  match shift_lidar_stats(st_rank1_round, 0.0, 0.0) {
+    Some(r1_ls) => {
+      if f64_abs(r1_ls.suz - r1_ls.svz) > 0.00000000000001 {
+        return false
+      }
+    }
+    None => return false
+  }
   // 9c. Correlated 400-point sample at [9988, 9992] x [-2, 2] accumulated about (0, 0) with tiny XY
-  //     determinant (~1.1e-3): binary64 cancellation makes slope recovery unreliable, so shift_lidar_stats
-  //     rejects it and solve_roof preserves the input plane via analytical prior instead of drifting by O(1).
+  //     determinant (~1.1e-3): binary64 cancellation makes only the across-strip direction unreliable,
+  //     so the solver retains the input across-strip slope, fits the along-strip slope, and anchors
+  //     the LiDAR mean height without O(1) drift.
   var corr_pts: List<vec3.Vec3> = []
   var cix = 0.0
   while cix < 20.0 {
@@ -3139,18 +3289,13 @@ example verify_solver_invariants()
     cix = cix + 1.0
   }
   const st_corr_9990 = stats_from_points(corr_pts, 0.0, 0.0)
-  match shift_lidar_stats(st_corr_9990, 9990.0, 0.0) {
-    Some(_) => return false
-    None => {
-    }
-  }
   const corr_9990_model = roof.RoofModel {
     facets: [
       roof.RoofFacet {
         id: "corr_9990",
         outer: [poly.pt2(9988.0, -2.0), poly.pt2(9992.0, -2.0), poly.pt2(9992.0, 2.0), poly.pt2(9988.0, 2.0)],
         holes: [],
-        plane: poly.plane(0.5, 0.0, 4.0 - 0.5 * 9990.0),
+        plane: poly.plane(0.5, 0.0, 3.0 - 0.5 * 9990.0),
         pitch_12: 6.0,
         facet_type: "main",
         lidar_stats: Some(st_corr_9990),
@@ -3167,7 +3312,8 @@ example verify_solver_invariants()
   if f64_abs(corr_9990_res.model.facets[0].plane.a - 0.5) > 0.01 || f64_abs(corr_9990_res.model.facets[0].plane.b) > 0.01 || f64_abs(poly.eval_plane(corr_9990_res.model.facets[0].plane, 9990.0, 0.0) - 4.0) > 0.01 {
     return false
   }
-  // Well-spread 20x20 sloped grid on [9988, 9992] x [-2, 2] about (0, 0) remains accepted and recovers exact plane.
+  // 9d. Well-spread 20x20 sloped grid on [9988, 9992] x [-2, 2] about (0, 0) remains accepted and
+  //     recovers the exact plane away from the sample center along each axis separately.
   var spread_pts: List<vec3.Vec3> = []
   var six = 0.0
   while six < 20.0 {
@@ -3181,10 +3327,29 @@ example verify_solver_invariants()
     six = six + 1.0
   }
   const st_spread_9990 = stats_from_points(spread_pts, 0.0, 0.0)
-  match shift_lidar_stats(st_spread_9990, 9990.0, 0.0) {
-    Some(_) => {
-    }
-    None => return false
+  const spread_9990_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "spread_9990",
+        outer: [poly.pt2(9988.0, -2.0), poly.pt2(9992.0, -2.0), poly.pt2(9992.0, 2.0), poly.pt2(9988.0, 2.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_spread_9990),
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const spread_9990_res = solve_roof(spread_9990_model, default_config())
+  const spread_p = spread_9990_res.model.facets[0].plane
+  if f64_abs(poly.eval_plane(spread_p, 9990.0, 0.0) - 4.0) > 0.01 || f64_abs(poly.eval_plane(spread_p, 9988.0, 0.0) - 3.2) > 0.01 || f64_abs(poly.eval_plane(spread_p, 9990.0, -2.0) - 3.4) > 0.01 || f64_abs(poly.eval_plane(spread_p, 9990.0, 2.0) - 4.6) > 0.01 {
+    return false
   }
 
   // 10. Pre-existing structural step (> max_seam_snap_m on input geometry) must NOT be reclassified
