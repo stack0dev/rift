@@ -334,10 +334,25 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
         cov_xz = 0.0
         cov_yz = 0.0
       } else {
-        const tol_xz = f64_max(0.000000000001, 0.000000001 * var_x * var_z)
-        const tol_yz = f64_max(0.000000000001, 0.000000001 * var_y * var_z)
+        const dx_eff = f64_min(eps_x, 0.05 * var_x)
+        const dy_eff = f64_min(eps_y, 0.05 * var_y)
+        const dz_eff = f64_min(eps_z, 0.05 * var_z)
+        const tol_xz = f64_max(0.000000000001, dx_eff * var_z + dz_eff * var_x + 0.000000001 * var_x * var_z)
+        const tol_yz = f64_max(0.000000000001, dy_eff * var_z + dz_eff * var_y + 0.000000001 * var_y * var_z)
         if cov_xz * cov_xz > var_x * var_z + tol_xz || cov_yz * cov_yz > var_y * var_z + tol_yz {
           return None
+        }
+        const max_cov_xz = f64_sqrt(var_x * var_z)
+        if cov_xz > max_cov_xz {
+          cov_xz = max_cov_xz
+        } else if cov_xz < -max_cov_xz {
+          cov_xz = -max_cov_xz
+        }
+        const max_cov_yz = f64_sqrt(var_y * var_z)
+        if cov_yz > max_cov_yz {
+          cov_yz = max_cov_yz
+        } else if cov_yz < -max_cov_yz {
+          cov_yz = -max_cov_yz
         }
       }
     }
@@ -2468,6 +2483,21 @@ example verify_solver_invariants()
     Some(_) => return false
     None => {
     }
+  }
+  // Valid sloped 20x20 grid at x = 8192 accumulated about (0, 0) must pass the positive-Z Cauchy check.
+  var sloped_8192_pts: List<vec3.Vec3> = []
+  var sg = 0
+  while sg < 400 {
+    const sx_off = f64_of_int(sg % 20) * 0.2 - 1.9
+    const sy_off = f64_of_int(sg / 20) * 0.2 - 1.9
+    sloped_8192_pts = list_push<vec3.Vec3>(sloped_8192_pts, vec3.v3(8192.0 + sx_off, sy_off, 4.0 + 0.2 * sx_off))
+    sg = sg + 1
+  }
+  const st_sloped_8192 = stats_from_points(sloped_8192_pts, 0.0, 0.0)
+  match shift_lidar_stats(st_sloped_8192, 8192.0, 0.0) {
+    Some(_) => {
+    }
+    None => return false
   }
   const sloped_utm_pts: List<vec3.Vec3> = [
     vec3.v3(499999.0, 4999999.0, 3.25),
