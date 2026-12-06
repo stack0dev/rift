@@ -632,6 +632,7 @@ fn rift_3d_global_roof_solver_snaps_seams_plan_gaps_and_roundtrips_json() {
     assert!(s_out.contains("\"before_errors\":4"), "{s_out}");
     assert!(s_out.contains("\"after_errors\":0"), "{s_out}");
     assert!(s_out.contains("\"plan_gaps_closed\":1"), "{s_out}");
+    assert!(s_out.contains("\"vertices_snapped\":0"), "{s_out}");
     assert!(solved_json.exists());
     assert!(solved_glb.exists());
 

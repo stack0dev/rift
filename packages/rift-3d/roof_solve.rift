@@ -20,7 +20,8 @@ type SolveConfig = record {
   max_seam_snap_m: F64
   /// Maximum 2D perpendicular plan gap (meters) closed between parallel adjacent facet edges.
   plan_gap_max_m: F64
-  /// Whether to slide shared interior ridge/hip/valley vertices toward 3D plane intersections.
+  /// Whether to slide strictly interior 3+-facet ridge/hip/valley junctions toward 3D plane intersections
+  /// (defaults to `false` so CAD-regularized footprints keep orthogonal eaves/rakes and straight ridges).
   snap_seam_vertices: Bool
   /// Maximum XY displacement (meters) allowed for any single vertex during plan/intersection snapping.
   max_vertex_shift_m: F64
@@ -43,7 +44,7 @@ function default_config() -> SolveConfig {
     huber_delta_m: 0.50,
     max_seam_snap_m: 0.85,
     plan_gap_max_m: 0.30,
-    snap_seam_vertices: true,
+    snap_seam_vertices: false,
     max_vertex_shift_m: 0.25,
     slope_reg_weight: 100.0,
     max_pitch_drift_12: 2.0,
@@ -2449,9 +2450,178 @@ type VertexSnapOut = record {
   max_shift_m: F64
 }
 
-/// Phase 3: slides shared interior ridge/hip/valley vertices toward the exact 3D plane-plane intersection
-/// of their incident non-flashed facets, bounded cumulatively from input positions by `cfg.max_vertex_shift_m`,
-/// verifying the candidate geometry creates no new validator `seam_gap` defect on any facet pair.
+function is_locked_boundary_edge(e: roof.RoofEdge) -> Bool {
+  if roof_check.is_step_edge(e) {
+    return true
+  }
+  match e.seam_role {
+    Some(role) => {
+      if text_lower_ascii(text_trim(role)) == "outer" {
+        return true
+      }
+    }
+    None => {
+    }
+  }
+  const k = text_lower_ascii(text_trim(e.kind))
+  return k == "eave" || k == "rake"
+}
+
+function point_on_locked_boundary(pt: poly.Pt2, edges: List<roof.RoofEdge>, tol: F64) -> Bool {
+  for e in edges {
+    if is_locked_boundary_edge(e) && roof_check.point_dist_to_segment(pt, e.p0, e.p1) <= tol {
+      return true
+    }
+  }
+  return false
+}
+
+function segment_side_shared_in_ring(
+  a: poly.Pt2,
+  b: poly.Pt2,
+  seg_len: F64,
+  ux: F64,
+  uy: F64,
+  t: F64,
+  want_left: Bool,
+  req_span: F64,
+  other_ring: List<poly.Pt2>
+) -> Bool {
+  const m = list_length<poly.Pt2>(other_ring)
+  if m < 3 {
+    return false
+  }
+  var j = 0
+  while j < m {
+    const c = other_ring[j]
+    const d = other_ring[(j + 1) % m]
+    const cx = d.x - c.x
+    const cy = d.y - c.y
+    const clen = f64_sqrt(cx * cx + cy * cy)
+    if clen >= 0.001 {
+      // Adjacent non-overlapping faces traverse a shared boundary in opposite directions
+      // (CCW outer vs CCW outer, or CCW outer vs CW hole).
+      const dot_dir = (ux * cx + uy * cy) / clen
+      const sin_a = f64_abs(ux * cy - uy * cx) / clen
+      if dot_dir < 0.0 && sin_a <= 0.05 {
+        const tc = (c.x - a.x) * ux + (c.y - a.y) * uy
+        const td = (d.x - a.x) * ux + (d.y - a.y) * uy
+        const lo = f64_max(0.0, f64_min(tc, td))
+        const hi = f64_min(seg_len, f64_max(tc, td))
+        if hi - lo >= 0.0005 {
+          const covers_side = if want_left {
+            hi >= t - 0.001 && lo <= t - req_span
+          } else {
+            lo <= t + 0.001 && hi >= t + req_span
+          }
+          if covers_side {
+            const near_s = if want_left { hi } else { lo }
+            const mid_s = (lo + hi) * 0.5
+            const p_near = poly.pt2(a.x + ux * near_s, a.y + uy * near_s)
+            const p_mid = poly.pt2(a.x + ux * mid_s, a.y + uy * mid_s)
+            // Require true edge coincidence (<= 1 mm) so the opposite side of a narrow opening
+            // (e.g. a 12 mm notch or cutout) is never misclassified as a shared seam.
+            if roof_check.point_dist_to_segment(p_near, c, d) <= 0.001 &&
+              roof_check.point_dist_to_segment(p_mid, c, d) <= 0.001 {
+              return true
+            }
+          }
+        }
+      }
+    }
+    j = j + 1
+  }
+  return false
+}
+
+function segment_side_shared_by_other_facet(
+  owner_fi: I64,
+  a: poly.Pt2,
+  b: poly.Pt2,
+  seg_len: F64,
+  ux: F64,
+  uy: F64,
+  t: F64,
+  want_left: Bool,
+  req_span: F64,
+  facets: List<roof.RoofFacet>
+) -> Bool {
+  var fj = 0
+  for f in facets {
+    if fj != owner_fi {
+      if segment_side_shared_in_ring(a, b, seg_len, ux, uy, t, want_left, req_span, poly.ensure_ccw(f.outer)) {
+        return true
+      }
+      for h in f.holes {
+        if segment_side_shared_in_ring(a, b, seg_len, ux, uy, t, want_left, req_span, poly.ensure_cw(h)) {
+          return true
+        }
+      }
+    }
+    fj = fj + 1
+  }
+  return false
+}
+
+function ring_has_unshared_edge_at(
+  owner_fi: I64,
+  ring: List<poly.Pt2>,
+  pt: poly.Pt2,
+  facets: List<roof.RoofFacet>,
+  tol: F64
+) -> Bool {
+  const n = list_length<poly.Pt2>(ring)
+  if n < 3 {
+    return false
+  }
+  var i = 0
+  while i < n {
+    const a = ring[i]
+    const b = ring[(i + 1) % n]
+    const dx = b.x - a.x
+    const dy = b.y - a.y
+    const seg_len = f64_sqrt(dx * dx + dy * dy)
+    if seg_len >= 0.001 && roof_check.point_dist_to_segment(pt, a, b) <= tol {
+      const ux = dx / seg_len
+      const uy = dy / seg_len
+      const t = f64_max(0.0, f64_min(seg_len, (pt.x - a.x) * ux + (pt.y - a.y) * uy))
+      if t > 0.001 {
+        const req_a = f64_min(0.003, t * 0.5)
+        if !segment_side_shared_by_other_facet(owner_fi, a, b, seg_len, ux, uy, t, true, req_a, facets) {
+          return true
+        }
+      }
+      if seg_len - t > 0.001 {
+        const req_b = f64_min(0.003, (seg_len - t) * 0.5)
+        if !segment_side_shared_by_other_facet(owner_fi, a, b, seg_len, ux, uy, t, false, req_b, facets) {
+          return true
+        }
+      }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+function point_on_unshared_boundary(pt: poly.Pt2, facets: List<roof.RoofFacet>, tol: F64) -> Bool {
+  var fi = 0
+  for f in facets {
+    if ring_has_unshared_edge_at(fi, poly.ensure_ccw(f.outer), pt, facets, tol) {
+      return true
+    }
+    for h in f.holes {
+      if ring_has_unshared_edge_at(fi, poly.ensure_cw(h), pt, facets, tol) {
+        return true
+      }
+    }
+    fi = fi + 1
+  }
+  return false
+}
+
+/// Phase 3: slides strictly interior 3+-facet ridge/hip/valley junctions toward the exact 3D plane intersection
+/// of their incident non-flashed facets, locking perimeter eave/rake/flashing vertices and 2-facet seam endpoints,
+/// bounded cumulatively from input positions by `cfg.max_vertex_shift_m`, verifying no new validator `seam_gap` defect.
 function snap_shared_vertices_to_intersections(
   model: roof.RoofModel,
   orig_facets: List<roof.RoofFacet>,
@@ -2497,6 +2667,11 @@ function snap_shared_vertices_to_intersections(
   }
 
   for pt in unique_pts {
+    // Lock perimeter/flashing vertices and any vertex touching an unshared exterior boundary edge
+    // so opt-in Phase 3 snapping can never tilt eaves/rakes or deform the outer CAD footprint.
+    if point_on_locked_boundary(pt, edges, 0.02) || point_on_unshared_boundary(pt, facets, 0.01) {
+      continue
+    }
     // Build 2x2 damped normal equations for (dx, dy) from every incident non-flashed solver seam pair.
     var h00 = 0.0001
     var h01 = 0.0
@@ -2538,7 +2713,9 @@ function snap_shared_vertices_to_intersections(
       }
     }
 
-    if max_err_before > 0.005 {
+    // Require at least 3 incident facets so the 3D plane intersection is a well-defined point
+    // (a 2-facet intersection is a 1D line whose damped solve would slide along or kink the seam).
+    if list_length<I64>(inc_facets) >= 3 && max_err_before > 0.005 {
       const det = h00 * h11 - h01 * h01
       if det > 0.000000001 {
         var dx = -(h11 * g0 - h01 * g1) / det
@@ -3685,7 +3862,7 @@ example verify_solver_invariants()
     snap_guard_model.edges,
     snap_seams,
     snap_admitted,
-    default_config()
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
   )
   // Verify the (0,0) corner between se and ne was not moved to create a > 0.15 m seam gap.
   const moved_corner = snap_out.facets[1].outer[3]
@@ -5253,5 +5430,336 @@ example verify_solver_invariants()
     None => false
   }
   const ovf_res = solve_roof(overflow_model, default_config())
-  return high7_ok && !ovf_res.after_report.ok && roof_check.has_defect_code(ovf_res.after_report, "invalid_data_weight")
+  if !high7_ok || ovf_res.after_report.ok || !roof_check.has_defect_code(ovf_res.after_report, "invalid_data_weight") {
+    return false
+  }
+
+  // 19. Default config keeps CAD footprints crisp (snap_seam_vertices = false -> vertices_snapped == 0),
+  //     and even when snap_seam_vertices = true is enabled, perimeter rake/eave endpoints and 2-facet
+  //     ridge endpoints stay locked while strictly interior 3+-facet junctions remain eligible.
+  const gable_rake_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "south",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(8.0, 0.0), poly.pt2(8.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.5, 3.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "north",
+        outer: [poly.pt2(0.0, 4.0), poly.pt2(8.0, 4.0), poly.pt2(8.0, 8.0), poly.pt2(0.0, 8.0)],
+        holes: [],
+        plane: poly.plane(0.0, -0.5, 7.12),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [
+      roof.RoofEdge {
+        kind: "rake",
+        p0: poly.pt2(0.0, 0.0),
+        p1: poly.pt2(0.0, 4.0),
+        z0: Some(3.0),
+        z1: Some(5.0),
+        seam_role: Some("outer"),
+        extra: no_meta,
+      },
+      roof.RoofEdge {
+        kind: "ridge",
+        p0: poly.pt2(0.0, 4.0),
+        p1: poly.pt2(8.0, 4.0),
+        z0: Some(5.0),
+        z1: Some(5.0),
+        seam_role: Some("continuous"),
+        extra: no_meta,
+      },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const gable_default_res = solve_roof(gable_rake_model, default_config())
+  if gable_default_res.vertices_snapped != 0 || gable_default_res.max_vertex_shift_m > 0.000001 {
+    return false
+  }
+  // Even calling Phase 3 directly with snap_seam_vertices = true must lock the 2-facet gable rake endpoints.
+  const gable_admitted = collect_initial_admitted_spans(gable_rake_model, gable_rake_model.facets, 0.85)
+  const gable_seams = collect_solver_seams(gable_rake_model, gable_rake_model.facets, gable_admitted)
+  const gable_snap = snap_shared_vertices_to_intersections(
+    gable_rake_model,
+    gable_rake_model.facets,
+    gable_rake_model.edges,
+    gable_seams,
+    gable_admitted,
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
+  )
+  if gable_snap.snapped_count != 0 || gable_snap.max_shift_m > 0.000001 {
+    return false
+  }
+  // A strictly interior 3-facet hip-ridge Y-junction with a 5 cm plane mismatch IS still snapped when opted in,
+  // while its outer perimeter corners stay locked.
+  const interior_y_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "w",
+        outer: [poly.pt2(-4.0, -4.0), poly.pt2(0.0, 0.0), poly.pt2(-4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.5, 0.0, 5.05),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "se",
+        outer: [poly.pt2(-4.0, -4.0), poly.pt2(4.0, -4.0), poly.pt2(4.0, 0.0), poly.pt2(0.0, 0.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.5, 5.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "ne",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(-4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, -0.5, 5.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const y_admitted = collect_initial_admitted_spans(interior_y_model, interior_y_model.facets, 0.85)
+  const y_seams = collect_solver_seams(interior_y_model, interior_y_model.facets, y_admitted)
+  const y_snap = snap_shared_vertices_to_intersections(
+    interior_y_model,
+    interior_y_model.facets,
+    interior_y_model.edges,
+    y_seams,
+    y_admitted,
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
+  )
+  // Only the interior (0, 0) Y-junction moves (toward x = -0.10, y = 0.0); the outer perimeter vertices stay fixed.
+  const y_corner = y_snap.facets[1].outer[3]
+  const y_outer_e = y_snap.facets[1].outer[2]
+  const y_outer_sw = y_snap.facets[1].outer[0]
+  if y_snap.snapped_count != 1 ||
+    f64_abs(y_corner.x - (-0.10)) >= 0.02 ||
+    f64_abs(y_corner.y) >= 0.02 ||
+    f64_abs(y_outer_e.x - 4.0) >= 0.000001 ||
+    f64_abs(y_outer_e.y) >= 0.000001 ||
+    f64_abs(y_outer_sw.x - (-4.0)) >= 0.000001 ||
+    f64_abs(y_outer_sw.y - (-4.0)) >= 0.000001 {
+    return false
+  }
+
+  // (a) Independent test of `point_on_locked_boundary`: adding a declared locked edge at the otherwise
+  //     movable 3-facet interior Y-junction `(0, 0)` must keep it completely fixed.
+  const locked_y_model = roof.RoofModel {
+    ..interior_y_model,
+    edges: [
+      roof.RoofEdge {
+        kind: "eave",
+        p0: poly.pt2(0.0, 0.0),
+        p1: poly.pt2(4.0, 0.0),
+        z0: Some(5.0),
+        z1: Some(5.0),
+        seam_role: Some("outer"),
+        extra: no_meta,
+      },
+    ],
+  }
+  const locked_y_admitted = collect_initial_admitted_spans(locked_y_model, locked_y_model.facets, 0.85)
+  const locked_y_seams = collect_solver_seams(locked_y_model, locked_y_model.facets, locked_y_admitted)
+  const locked_y_snap = snap_shared_vertices_to_intersections(
+    locked_y_model,
+    locked_y_model.facets,
+    locked_y_model.edges,
+    locked_y_seams,
+    locked_y_admitted,
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
+  )
+  if list_length<SharedSeam>(locked_y_seams) < 3 || locked_y_snap.snapped_count != 0 || locked_y_snap.max_shift_m > 0.000001 {
+    return false
+  }
+
+  // (b) Independent test of `point_on_unshared_boundary`: an undeclared 3-facet fan meeting at `(0, 0)`
+  //     on an exposed southern perimeter (`y = 0`, `edges: []`) with compatible admitted seams must stay locked,
+  //     while closing the southern boundary with a 4th facet makes `(0, 0)` interior and movable (positive control).
+  const ext3_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "left",
+        outer: [poly.pt2(-4.0, 0.0), poly.pt2(0.0, 0.0), poly.pt2(-2.0, 4.0), poly.pt2(-4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.15, 0.32, 5.02),
+        pitch_12: 4.24,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "mid",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(2.0, 4.0), poly.pt2(-2.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.25, 5.0),
+        pitch_12: 3.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "right",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(2.0, 4.0)],
+        holes: [],
+        plane: poly.plane(-0.15, 0.325, 5.0),
+        pitch_12: 4.3,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const ext3_admitted = collect_initial_admitted_spans(ext3_model, ext3_model.facets, 0.85)
+  const ext3_seams = collect_solver_seams(ext3_model, ext3_model.facets, ext3_admitted)
+  const ext3_snap = snap_shared_vertices_to_intersections(
+    ext3_model,
+    ext3_model.facets,
+    ext3_model.edges,
+    ext3_seams,
+    ext3_admitted,
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
+  )
+  if list_length<SharedSeam>(ext3_seams) < 2 || ext3_snap.snapped_count != 0 || ext3_snap.max_shift_m > 0.000001 {
+    return false
+  }
+
+  // Positive control: sealing `y = 0` with a 4th facet sharing `(0, 0)` makes `(0, 0)` strictly interior,
+  // proving the same 3 incident planes and seams DO move `(0, 0)` when the boundary lock is not triggered.
+  const closed_ext3_model = roof.RoofModel {
+    facets: [
+      ext3_model.facets[0],
+      ext3_model.facets[1],
+      ext3_model.facets[2],
+      roof.RoofFacet {
+        id: "south_closed",
+        outer: [poly.pt2(-4.0, -4.0), poly.pt2(4.0, -4.0), poly.pt2(4.0, 0.0), poly.pt2(0.0, 0.0), poly.pt2(-4.0, 0.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.25, 5.0),
+        pitch_12: 3.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const closed_ext3_admitted = collect_initial_admitted_spans(closed_ext3_model, closed_ext3_model.facets, 0.85)
+  const closed_ext3_seams = collect_solver_seams(closed_ext3_model, closed_ext3_model.facets, closed_ext3_admitted)
+  const closed_ext3_snap = snap_shared_vertices_to_intersections(
+    closed_ext3_model,
+    closed_ext3_model.facets,
+    closed_ext3_model.edges,
+    closed_ext3_seams,
+    closed_ext3_admitted,
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
+  )
+  if list_length<SharedSeam>(closed_ext3_seams) < 4 || closed_ext3_snap.snapped_count != 1 {
+    return false
+  }
+
+  // (c) Partially shared edge with a 12 mm deep x 100 mm wide exterior opening right beside `(0, 0)`:
+  //     a fourth facet shares `[-4.0, -0.05]` and `[0.05, 4.0]` along `y = 0` with an opposite notch wall
+  //     12 mm away at `y = -0.012`; `(0, 0)` must stay locked (neither the partial span nor the 12 mm wall counts as shared).
+  const opening_12mm_model = roof.RoofModel {
+    facets: [
+      ext3_model.facets[0],
+      ext3_model.facets[1],
+      ext3_model.facets[2],
+      roof.RoofFacet {
+        id: "south_partial",
+        outer: [
+          poly.pt2(-4.0, -4.0),
+          poly.pt2(4.0, -4.0),
+          poly.pt2(4.0, 0.0),
+          poly.pt2(0.05, 0.0),
+          poly.pt2(0.05, -0.012),
+          poly.pt2(-0.05, -0.012),
+          poly.pt2(-0.05, 0.0),
+          poly.pt2(-4.0, 0.0),
+        ],
+        holes: [],
+        plane: poly.plane(0.0, 0.25, 5.0),
+        pitch_12: 3.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const open_admitted = collect_initial_admitted_spans(opening_12mm_model, opening_12mm_model.facets, 0.85)
+  const open_seams = collect_solver_seams(opening_12mm_model, opening_12mm_model.facets, open_admitted)
+  const open_snap = snap_shared_vertices_to_intersections(
+    opening_12mm_model,
+    opening_12mm_model.facets,
+    opening_12mm_model.edges,
+    open_seams,
+    open_admitted,
+    SolveConfig { ..default_config(), snap_seam_vertices: true }
+  )
+  return list_length<SharedSeam>(open_seams) >= 4 && open_snap.snapped_count == 0 && open_snap.max_shift_m <= 0.000001
 }
