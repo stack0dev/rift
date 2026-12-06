@@ -347,7 +347,8 @@ function shift_lidar_stats_with_prior(
   const eps_lam2 = e2x * e2x * eps_x + e2y * e2y * eps_y + 2.0 * f64_abs(e2x * e2y) * eps_xy
   const eps_g1 = f64_abs(e1x) * eps_xz + f64_abs(e1y) * eps_yz
   const eps_g2 = f64_abs(e2x) * eps_xz + f64_abs(e2y) * eps_yz
-  if lam2_raw < -f64_max(0.000000000001 * f64_max(1.0, lam1), eps_lam2) {
+  const eig_eps = 0.00000000000001 * (var_x * var_y + cov_xy * cov_xy) / f64_max(1.0, lam1)
+  if lam2_raw < -(eps_lam2 + eig_eps) {
     return None
   }
   const lam2 = f64_max(0.0, lam2_raw)
@@ -357,7 +358,7 @@ function shift_lidar_stats_with_prior(
     if f64_abs(g1) > 0.000000001 + 4.0 * eps_g1 || f64_abs(g2) > 0.000000001 + 4.0 * eps_g2 {
       return None
     }
-  } else if lam2 <= lam1 * 0.000000000001 {
+  } else if lam2 <= eig_eps {
     if f64_abs(g2) > 0.000000001 + 4.0 * eps_g2 {
       return None
     }
@@ -418,7 +419,7 @@ function shift_lidar_stats_with_prior(
   var k_lam2 = if keep2 { lam2 } else { 0.0 }
   var k_g2 = if keep2 { g2 } else { 0.0 }
 
-  var scaled = false
+  var z_fix = 0.0
   if has_vz && (keep1 || keep2) {
     var explained = 0.0
     var eps_exp = 0.0
@@ -432,20 +433,17 @@ function shift_lidar_stats_with_prior(
       explained = explained + q2
       eps_exp = eps_exp + (2.0 * f64_abs(k_g2) * eps_g2 + q2 * eps_lam2) / k_lam2
     }
-    const tol_exp = f64_min(eps_exp + eps_z + 0.000000001 * var_z + 0.000000000001, 0.05 * var_z + 0.000000000001)
+    const tol_exp = eps_exp + eps_z + 0.000000001 * var_z + 0.000000000001
     if explained > var_z + tol_exp {
       return None
     }
-    if explained > var_z && explained > 0.0 {
-      const scale = f64_min(1.0, f64_sqrt(var_z / explained) * (1.0 - 0.000000000000001))
-      k_g1 = k_g1 * scale
-      k_g2 = k_g2 * scale
-      scaled = true
+    if explained > var_z {
+      z_fix = explained - var_z
     }
   }
 
-  var szz_out = szz_val
-  var rebuilt = !keep1 || !keep2 || scaled
+  var szz_out = szz_val + z_fix
+  var rebuilt = !keep1 || !keep2
   if use_prior && (!keep1 || !keep2) {
     const prior_var = 1.0
     if !keep1 {
@@ -3350,6 +3348,88 @@ example verify_solver_invariants()
   const spread_p = spread_9990_res.model.facets[0].plane
   if f64_abs(poly.eval_plane(spread_p, 9990.0, 0.0) - 4.0) > 0.01 || f64_abs(poly.eval_plane(spread_p, 9988.0, 0.0) - 3.2) > 0.01 || f64_abs(poly.eval_plane(spread_p, 9990.0, -2.0) - 3.4) > 0.01 || f64_abs(poly.eval_plane(spread_p, 9990.0, 2.0) - 4.6) > 0.01 {
     return false
+  }
+  // 9e. Impossible negative minor eigenvalue outside roundoff (sxx=400, syy=1e-12, sxy=0.0002) must be rejected;
+  //     narrow positive-variance strip (x=+/-4, y=+/-2^-19, z=4+0.5y x1024) must keep LiDAR mean 4.0;
+  //     and valid small-var_z records near szz rounding scale (z=1024 + 3*2^-17*x, z=100 +/- 13*2^-23) must be accepted.
+  const st_neg_minor = roof.LidarStats {
+    ox: 0.0,
+    oy: 0.0,
+    n: 4.0,
+    sx: 0.0,
+    sy: 0.0,
+    sz: 16.0,
+    sxx: 400.0,
+    sxy: 0.0002,
+    syy: 0.000000000001,
+    sxz: 0.0,
+    syz: 0.0,
+    szz: Some(64.0),
+  }
+  match shift_lidar_stats(st_neg_minor, 0.0, 0.0) {
+    Some(_) => return false
+    None => {
+    }
+  }
+  const dy_narrow = 1.0 / 524288.0
+  const st_narrow = scale_stats(
+    stats_from_points([
+      vec3.v3(-4.0, -dy_narrow, 4.0 - 0.5 * dy_narrow),
+      vec3.v3(4.0, -dy_narrow, 4.0 - 0.5 * dy_narrow),
+      vec3.v3(-4.0, dy_narrow, 4.0 + 0.5 * dy_narrow),
+      vec3.v3(4.0, dy_narrow, 4.0 + 0.5 * dy_narrow),
+    ], 0.0, 0.0),
+    1024.0
+  )
+  const narrow_res = solve_roof(
+    roof.RoofModel {
+      facets: [
+        roof.RoofFacet {
+          id: "narrow_strip",
+          outer: [poly.pt2(-4.0, -1.0), poly.pt2(4.0, -1.0), poly.pt2(4.0, 1.0), poly.pt2(-4.0, 1.0)],
+          holes: [],
+          plane: poly.plane(0.0, 0.0, 3.0),
+          pitch_12: 0.0,
+          facet_type: "main",
+          lidar_stats: Some(st_narrow),
+        },
+      ],
+      edges: [],
+      ground_z: Some(0.0),
+      wall_height: 3.0,
+      edge_radius: 0.05,
+      uv_bounds: None,
+      ortho_png: None,
+    },
+    default_config()
+  )
+  if f64_abs(poly.eval_plane(narrow_res.model.facets[0].plane, 0.0, 0.0) - 4.0) > 0.01 {
+    return false
+  }
+  const s1024 = 3.0 / 131072.0
+  const st_z1024 = stats_from_points([
+    vec3.v3(-1.0, -1.0, 1024.0 - s1024),
+    vec3.v3(1.0, -1.0, 1024.0 + s1024),
+    vec3.v3(-1.0, 1.0, 1024.0 - s1024),
+    vec3.v3(1.0, 1.0, 1024.0 + s1024),
+  ], 0.0, 0.0)
+  match shift_lidar_stats(st_z1024, 0.0, 0.0) {
+    Some(_) => {
+    }
+    None => return false
+  }
+  const dz100 = 13.0 / 8388608.0
+  const xy32 = 1.0 / 32.0
+  const st_z100 = stats_from_points([
+    vec3.v3(-xy32, -xy32, 100.0 - dz100),
+    vec3.v3(xy32, -xy32, 100.0 + dz100),
+    vec3.v3(-xy32, xy32, 100.0 - dz100),
+    vec3.v3(xy32, xy32, 100.0 + dz100),
+  ], 0.0, 0.0)
+  match shift_lidar_stats(st_z100, 0.0, 0.0) {
+    Some(_) => {
+    }
+    None => return false
   }
 
   // 10. Pre-existing structural step (> max_seam_snap_m on input geometry) must NOT be reclassified
