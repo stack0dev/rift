@@ -734,5 +734,135 @@ fn rift_3d_global_roof_solver_snaps_seams_plan_gaps_and_roundtrips_json() {
     assert!(l_out.contains("\"ok\":true"), "{l_out}");
     assert!(l_out.contains("\"before_errors\":1"), "{l_out}");
     assert!(l_out.contains("\"after_errors\":0"), "{l_out}");
+    assert!(l_out.contains("\"facet_diagnostics\":["), "{l_out}");
     assert!(lidar_out.exists());
+
+    // 4. v2 contract end-to-end: dsm_stats, data_weight_scale, seam_role="step", lossless metadata
+    //    passthrough in --out-json, and per-facet diagnostics (including height_rms_before/after & clamped).
+    let v2_in = out_dir.join("v2_contract.json");
+    let v2_out = out_dir.join("v2_contract_solved.json");
+    std::fs::write(
+        &v2_in,
+        r#"{
+  "facets": [
+    {
+      "id": "upper_main",
+      "outer": [[0, 0], [4, 0], [4, 4], [0, 4]],
+      "plane": [0.0, 0.0, 5.0],
+      "pitch_12": 0.0,
+      "lidar_stats": {
+        "ox": 2.0, "oy": 2.0, "n": 100.0,
+        "sx": 0.0, "sy": 0.0, "sz": 500.0,
+        "sxx": 100.0, "sxy": 0.0, "syy": 100.0,
+        "sxz": 0.0, "syz": 0.0, "szz": 2500.0
+      },
+      "dsm_stats": {
+        "ox": 2.0, "oy": 2.0, "n": 100.0,
+        "sx": 0.0, "sy": 0.0, "sz": 490.0,
+        "sxx": 100.0, "sxy": 0.0, "syy": 100.0,
+        "sxz": 0.0, "syz": 0.0, "szz": 2401.0
+      },
+      "data_weight_scale": 1.0,
+      "evidence": { "accepted_count": 100, "weak_evidence": false }
+    },
+    {
+      "id": "lower_porch",
+      "outer": [[4, 0], [8, 0], [8, 4], [4, 4]],
+      "plane": [0.0, 0.0, 4.4],
+      "pitch_12": 0.0,
+      "dsm_stats": {
+        "ox": 6.0, "oy": 2.0, "n": 100.0,
+        "sx": 0.0, "sy": 0.0, "sz": 440.0,
+        "sxx": 100.0, "sxy": 0.0, "syy": 100.0,
+        "sxz": 0.0, "syz": 0.0, "szz": 1936.0
+      },
+      "data_weight_scale": 0.25,
+      "evidence": { "accepted_count": 100, "weak_evidence": true }
+    }
+  ],
+  "edges": [
+    {
+      "p0": [4, 0], "p1": [4, 4],
+      "kind": "eave",
+      "seam_role": "step",
+      "rafter_kind": "step_eave",
+      "left_id": "upper_main",
+      "right_id": "lower_porch",
+      "upper_edge": true
+    },
+    {
+      "p0": [0, 0], "p1": [4, 0],
+      "kind": "eave",
+      "seam_role": "outer"
+    }
+  ],
+  "ground_z": 0.0
+}"#,
+    )
+    .unwrap();
+    let v2_run = common::bounded("rift run roof_cli --in v2_contract.json --solve", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--in",
+                v2_in.to_str().unwrap(),
+                "--solve",
+                "--validate",
+                "--strict",
+                "--out-json",
+                v2_out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        v2_run.status.success(),
+        "v2 contract solve failed:\n{}\n{}",
+        String::from_utf8_lossy(&v2_run.stdout),
+        String::from_utf8_lossy(&v2_run.stderr)
+    );
+    let v2_stdout = String::from_utf8_lossy(&v2_run.stdout);
+    assert!(v2_stdout.contains("\"ok\":true"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"after_errors\":0"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"facet_diagnostics\":["), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"id\":\"upper_main\""), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"id\":\"lower_porch\""), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"pitch_drift_12\":"), "{v2_stdout}");
+    assert!(
+        v2_stdout.contains("\"height_rms_before_m\":"),
+        "{v2_stdout}"
+    );
+    assert!(v2_stdout.contains("\"height_rms_after_m\":"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"clamped\":false"), "{v2_stdout}");
+
+    let v2_exported = std::fs::read_to_string(&v2_out).unwrap();
+    assert!(v2_exported.contains("\"dsm_stats\":"), "{v2_exported}");
+    assert!(
+        v2_exported.contains("\"data_weight_scale\":0.25"),
+        "{v2_exported}"
+    );
+    assert!(v2_exported.contains("\"evidence\":{"), "{v2_exported}");
+    assert!(
+        v2_exported.contains("\"seam_role\":\"step\""),
+        "{v2_exported}"
+    );
+    assert!(
+        v2_exported.contains("\"seam_role\":\"outer\""),
+        "{v2_exported}"
+    );
+    assert!(
+        v2_exported.contains("\"rafter_kind\":\"step_eave\""),
+        "{v2_exported}"
+    );
+    assert!(
+        v2_exported.contains("\"left_id\":\"upper_main\""),
+        "{v2_exported}"
+    );
+    assert!(v2_exported.contains("\"upper_edge\":true"), "{v2_exported}");
 }
