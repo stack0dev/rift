@@ -406,6 +406,9 @@ function validate_centered_obs(
   match st.szz {
     Some(szz_in) => {
       var_z = compensated_var_z_signed(szz_in, st.sz, st.n, mz)
+      if !f64_is_finite(var_z) {
+        return None
+      }
       eps_z = acc_rel * f64_max(1.0, f64_abs(szz_in) + f64_abs(st.sz * mz))
       if var_z < -eps_z {
         return None
@@ -530,7 +533,11 @@ function compensated_var_z_signed(szz: F64, sz: F64, n: F64, mz: F64) -> F64 {
 
 /// Non-negative compensated centered variance `max(0, szz - sz^2 / n)` in binary64.
 function compensated_var_z(szz: F64, sz: F64, n: F64, mz: F64) -> F64 {
-  return f64_max(0.0, compensated_var_z_signed(szz, sz, n, mz))
+  const v = compensated_var_z_signed(szz, sz, n, mz)
+  if !f64_is_finite(v) {
+    return f64_max(0.0, szz - sz * mz)
+  }
+  return f64_max(0.0, v)
 }
 
 function zero_centered_obs() -> CenteredObs {
