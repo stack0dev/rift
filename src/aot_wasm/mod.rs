@@ -778,7 +778,7 @@ fn emit_wasm_inner<'a>(
 
 fn scan_extern_feature(name: &str, feat: &mut Features) {
     match name {
-        "print" | "eprint" => feat.wasi_io = true,
+        "print" | "print_raw" | "eprint" => feat.wasi_io = true,
         "now_ms" => feat.wasi_clock = true,
         "random_below" => feat.wasi_random = true,
         "program_args" => feat.wasi_args = true,
@@ -2994,6 +2994,15 @@ fn emit_call_extern(
         "print" => {
             c.local_get(lay.loc(args[0]));
             c.call(helpers.print.expect("print helper emitted"));
+            emit_inline_drop(c, lay, lay.loc(args[0]), helpers.drop);
+            if let Some(d) = dst {
+                c.i32_const(0);
+                c.local_set(lay.loc(d));
+            }
+        }
+        "print_raw" => {
+            c.local_get(lay.loc(args[0]));
+            c.call(helpers.print_raw.expect("print_raw helper emitted"));
             emit_inline_drop(c, lay, lay.loc(args[0]), helpers.drop);
             if let Some(d) = dst {
                 c.i32_const(0);

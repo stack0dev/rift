@@ -20,6 +20,10 @@ use crate::stops::facts::{self, Check, Row};
 /// Rows this test cannot call, each with the reason.
 const NOT_CALLED: &[(&str, &str)] = &[
     (
+        "read_stdin_within",
+        "it reads standard input; the replay test below runs its check",
+    ),
+    (
         "net_read",
         "it needs a connection; `edges.rs` checks its site without a run",
     ),
@@ -407,13 +411,11 @@ fn every_row_holds_on_small_arguments_and_every_wrong_row_is_caught() {
     let mut mutants = 0;
     let mut listed = Vec::new();
     for row in facts::rows() {
-        let Some(shown) = show(&row, &base) else {
-            assert!(
-                NOT_CALLED.iter().any(|(n, _)| *n == row.name),
-                "the test has no arguments for `{}`",
-                row.name
-            );
+        if NOT_CALLED.iter().any(|(n, _)| *n == row.name) {
             continue;
+        }
+        let Some(shown) = show(&row, &base) else {
+            panic!("the test has no arguments for `{}`", row.name);
         };
         calls += shown.calls;
         if let Some(w) = wrong(&shown) {
@@ -618,6 +620,12 @@ fn a_replay_stops_on_a_bad_argument_of_every_function_with_effects_that_has_a_ch
             "set_exit_status(k(256))",
             r#"{"effect":"set_exit_status","args":[256],"result":null}"#,
             "`set_exit_status` needs a status from 0 to 255, but got 256",
+        ),
+        (
+            "read_stdin_within",
+            "const _ = read_stdin_within(k(0), k(5))",
+            "{\"effect\":\"read_stdin_within\",\"args\":[0,5],\"result\":{\"tag\":0,\"values\":[{\"bytes\":\"ab\"}]}}",
+            "`read_stdin_within` needs a `max` of at least 1, but got 0",
         ),
         (
             "net_read",

@@ -652,12 +652,12 @@ writes the output in that order.
 Slow effects overlap. While one waits for the world, its task leaves its thread, and the
 other tasks run and make effects, slow ones too. There are two kinds:
 
-- Waiting effects: `read_line` (of real input, not the `stdin` text of `rift_run`),
-  `process_run`, and `process_run_in`. Their task leaves its thread whenever other work
-  exists, on every thread count, `main` included: with `--tasks 1`, a task that was
-  spawned and has not started runs while `main` waits for a line or a process. A server
-  whose `main` waits for input and spawns a task per request therefore serves on one
-  thread too.
+- Waiting effects: `read_line` and `read_stdin_within` (of real input, not the `stdin`
+  text of `rift_run`), `process_run`, and `process_run_in`. Their task leaves its thread
+  whenever other work exists, on every thread count, `main` included: with `--tasks 1`, a
+  task that was spawned and has not started runs while `main` waits for a line, raw input,
+  or a process. A server whose `main` waits for input and spawns a task per request
+  therefore serves on one thread too.
 - The `fs` effects, `file_read_bytes`, `file_write_bytes`, and `file_append_bytes`
   among them. Their task leaves its thread with more than one thread from the
   first `spawn`, and with `--tasks 1` from the first time a task waits (in a channel
@@ -666,8 +666,9 @@ other tasks run and make effects, slow ones too. There are two kinds:
 When nothing else could run, as in a program that never spawns, each effect runs on the
 task's own thread. Output is not kept back while the program waits for the world: what
 was printed goes out before a waiting effect starts, and before the run sleeps until a
-slow effect ends. The other effects (`print`, `eprint`, `set_exit_status`,
-`program_args`, `env_get`) never wait, and run one at a time. The order in which slow
+slow effect ends. The other effects (`print`, `print_raw`, `eprint`, `set_exit_status`, `term_size`,
+`term_raw_enter`, `term_raw_exit`, `program_args`, `env_get`) never wait, and run one at a
+time. The order in which slow
 effects end is the world's. What stays fixed: each task makes its own effects in its
 order, and a task whose effect ended goes to the end of the queue of ready tasks. With
 `--tasks 1` and no slow effect in flight, the run keeps the one order above.
@@ -1942,6 +1943,21 @@ extern function read_line() -> Option<Text>
 effects { io }
 extern function set_exit_status(status: I64) -> Unit
 effects { io }
+extern function print_raw(text: Text) -> Unit
+effects { io }
+
+type TermSize = record {
+  cols: I64
+  rows: I64
+}
+extern function term_size() -> Option<TermSize>
+effects { io }
+extern function term_raw_enter() -> Result<Unit, Text>
+effects { io }
+extern function term_raw_exit() -> Result<Unit, Text>
+effects { io }
+extern function read_stdin_within(max: I64, ms: I64) -> Result<Bytes, Text>
+effects { io }
 extern function program_args() -> List<Text>
 effects { env }
 extern function env_get(name: Text) -> Option<Text>
@@ -1986,6 +2002,18 @@ effects { process }
   names, not paths, sorted.
 - `read_line` returns a line without its line ending, and `None` at the end of the
   input.
+- `print_raw` writes text to standard output with no trailing newline and flushes it
+  immediately, for interactive terminal frames and prompts.
+- `term_size` returns `Some(TermSize { cols, rows })` when standard output is a terminal,
+  and `None` otherwise.
+- `term_raw_enter` disables line buffering and local echo on standard input (returning
+  `Err` when standard input is not a terminal). `term_raw_exit` restores the previous
+  terminal mode (and succeeds if raw mode is not active). The runtime restores the
+  previous terminal mode automatically when the run ends.
+- `read_stdin_within(max, ms)` reads up to `max` raw bytes (at least 1; at most 64 KiB
+  per call), waiting at most `ms` milliseconds (`<= 0` polls without waiting). It returns
+  `Ok(b"")` at end of input, and `Err("timed out")` when no bytes arrive before `ms`
+  elapses.
 - `process_run` finds `program` on `PATH`, runs it without standard input, and waits.
   It does not use a shell. A process stopped by signal N has status 128 + N. Output
   bytes that are not UTF-8 become U+FFFD.

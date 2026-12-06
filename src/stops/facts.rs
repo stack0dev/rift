@@ -278,6 +278,7 @@ pub(crate) fn rows() -> Vec<Row> {
         row("random_bytes", &[within(0, 0, 1_048_576)], Top),
         row("set_exit_status", &[within(0, 0, 255)], Top),
         row("channel", &[within(0, 0, i64::MAX)], Top),
+        row("read_stdin_within", &[within(0, 1, i64::MAX)], Top),
         row("net_read", &[within(1, 1, i64::MAX)], Top),
         // The time limit of a call (`ms`) has no check: 0 or less does not wait, and a
         // time too far for the clock is no limit.
@@ -498,8 +499,12 @@ pub(crate) fn rows() -> Vec<Row> {
 pub(crate) const NO_ROW: &[&str] = &[
     // Effects whose result comes from the world, and that stop on no argument.
     "print",
+    "print_raw",
     "eprint",
     "read_line",
+    "term_size",
+    "term_raw_enter",
+    "term_raw_exit",
     "program_args",
     "env_get",
     "file_read",

@@ -16,6 +16,34 @@ effects { io }
 extern function set_exit_status(status: I64) -> Unit
 effects { io }
 
+/// Write text to standard output without a trailing newline and flush it.
+extern function print_raw(text: Text) -> Unit
+effects { io }
+
+/// The size of the attached terminal in character cells.
+type TermSize = record {
+  cols: I64
+  rows: I64
+}
+
+/// The size of the attached terminal in character cells, or `None` when output is not a terminal.
+extern function term_size() -> Option<TermSize>
+effects { io }
+
+/// Put standard input into raw mode (no line buffering or local echo). The runtime restores
+/// the previous terminal mode automatically when the run ends.
+extern function term_raw_enter() -> Result<Unit, Text>
+effects { io }
+
+/// Restore standard input from raw mode. Succeeds when raw mode is not active.
+extern function term_raw_exit() -> Result<Unit, Text>
+effects { io }
+
+/// Read up to `max` raw bytes from standard input, waiting at most `ms` milliseconds.
+/// Returns `Ok(b"")` at the end of input, and `Err("timed out")` when no bytes arrive before `ms` elapses.
+extern function read_stdin_within(max: I64, ms: I64) -> Result<Bytes, Text>
+effects { io }
+
 /// The arguments after `--` on the `rift run` command line.
 extern function program_args() -> List<Text>
 effects { env }

@@ -19,10 +19,9 @@ impl Host for NoWorld {
     fn effect(&mut self, _: &TaskId, name: &str, _: &[Value]) -> Result<Value, String> {
         let refused = || Value::variant(1, [Value::text("this test has no world")]);
         Ok(match name {
-            "print" | "eprint" | "set_exit_status" | "net_close" | "net_close_listener" => {
-                Value::Unit
-            }
-            "read_line" | "env_get" => Value::variant(1, []),
+            "print" | "print_raw" | "eprint" | "set_exit_status" | "net_close"
+            | "net_close_listener" => Value::Unit,
+            "read_line" | "env_get" | "term_size" => Value::variant(1, []),
             "program_args" => Value::List(crate::items::Items::new()),
             "file_exists" => Value::Bool(false),
             "now_ms" | "random_below" => Value::Int(0),

@@ -57,6 +57,7 @@ pub struct Helpers {
     pub drop: u32,
     pub box_i64: u32,
     pub print: Option<u32>,
+    pub print_raw: Option<u32>,
     pub eprint: Option<u32>,
     pub now_ms: Option<u32>,
     pub random_below: Option<u32>,
@@ -171,10 +172,13 @@ pub fn emit_helpers(
     let box_i64 = e.add(vec![TY_I64], vec![TY_I32], build_box_i64_body(alloc));
     let print = wasi
         .fd_write
-        .map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(1, fdw)));
+        .map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(1, fdw, true)));
+    let print_raw = wasi
+        .fd_write
+        .map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(1, fdw, false)));
     let eprint = wasi
         .fd_write
-        .map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(2, fdw)));
+        .map(|fdw| e.add(vec![TY_I32], vec![], build_print_body(2, fdw, true)));
     let now_ms = wasi
         .clock_time_get
         .map(|ctg| e.add(vec![], vec![TY_I64], build_now_ms_body(ctg)));
@@ -634,6 +638,7 @@ pub fn emit_helpers(
         drop,
         box_i64,
         print,
+        print_raw,
         eprint,
         now_ms,
         random_below,
@@ -1264,11 +1269,8 @@ fn build_box_i64_body(alloc_idx: u32) -> Vec<u8> {
     c.finish_body(&[(1, TY_I32)])
 }
 
-fn build_print_body(fd: i32, fd_write_idx: u32) -> Vec<u8> {
+fn build_print_body(fd: i32, fd_write_idx: u32, newline: bool) -> Vec<u8> {
     let mut c = Code::new();
-    c.i32_const(SCRATCH_NL);
-    c.i32_const(10);
-    c.store(OP_I32_STORE8, 0, 0);
     c.i32_const(SCRATCH_IOV);
     c.local_get(0);
     c.i32_const(12);
@@ -1278,15 +1280,23 @@ fn build_print_body(fd: i32, fd_write_idx: u32) -> Vec<u8> {
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
     c.store(OP_I32_STORE, 2, 0);
-    c.i32_const(SCRATCH_IOV + 8);
-    c.i32_const(SCRATCH_NL);
-    c.store(OP_I32_STORE, 2, 0);
-    c.i32_const(SCRATCH_IOV + 12);
-    c.i32_const(1);
-    c.store(OP_I32_STORE, 2, 0);
+    let iov_count = if newline {
+        c.i32_const(SCRATCH_NL);
+        c.i32_const(10);
+        c.store(OP_I32_STORE8, 0, 0);
+        c.i32_const(SCRATCH_IOV + 8);
+        c.i32_const(SCRATCH_NL);
+        c.store(OP_I32_STORE, 2, 0);
+        c.i32_const(SCRATCH_IOV + 12);
+        c.i32_const(1);
+        c.store(OP_I32_STORE, 2, 0);
+        2
+    } else {
+        1
+    };
     c.i32_const(fd);
     c.i32_const(SCRATCH_IOV);
-    c.i32_const(2);
+    c.i32_const(iov_count);
     c.i32_const(SCRATCH_NWRITTEN);
     c.call(fd_write_idx);
     c.op(OP_DROP);
