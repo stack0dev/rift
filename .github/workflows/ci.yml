@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -23,8 +24,168 @@ jobs:
           components: rustfmt
       - run: cargo fmt --check
 
+  changes:
+    name: Detect Changed Scope
+    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    outputs:
+      full: ${{ steps.filter.outputs.full }}
+      packages: ${{ steps.filter.outputs.packages }}
+      pkg_tests: ${{ steps.filter.outputs.pkg_tests }}
+      needs_bun: ${{ steps.filter.outputs.needs_bun }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            {
+              echo "full=true"
+              echo "packages=false"
+              echo "pkg_tests="
+              echo "needs_bun=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! FILES=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" 2>/dev/null); then
+            if ! FILES=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null); then
+              FILES=""
+            fi
+          fi
+
+          if [ -z "$FILES" ]; then
+            {
+              echo "full=true"
+              echo "packages=false"
+              echo "pkg_tests="
+              echo "needs_bun=false"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          full=false
+          t_3d=false
+          t_agent=false
+          t_react=false
+          t_std=false
+          t_ui=false
+          t_vision=false
+          t_web=false
+          needs_bun=false
+
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              packages/rift-3d/*|packages/rift-3d-examples/*|tests/rift_3d.rs)
+                t_3d=true
+                ;;
+              packages/rift-agent/*|tests/rift_agent.rs)
+                t_agent=true
+                ;;
+              packages/rift-react/*|packages/rift-react-examples/*|tests/rift_react.rs)
+                t_react=true
+                needs_bun=true
+                ;;
+              packages/rift-ui/*|tests/rift_ui.rs)
+                t_ui=true
+                ;;
+              packages/rift-vision/*|tests/rift_vision.rs)
+                t_vision=true
+                ;;
+              packages/rift-web/*|packages/rift-web-examples/*|tests/rift_web_*.rs|tests/web.rs)
+                t_web=true
+                t_react=true
+                needs_bun=true
+                ;;
+              packages/rift-std/*|tests/rift_std_core.rs|tests/rift_std_parsers.rs)
+                t_std=true
+                t_3d=true
+                t_agent=true
+                t_react=true
+                t_ui=true
+                t_vision=true
+                t_web=true
+                needs_bun=true
+                ;;
+              plans/*)
+                ;;
+              *)
+                full=true
+                ;;
+            esac
+          done <<< "$FILES"
+
+          tests=""
+          if [ "$t_3d" = true ]; then tests="$tests --test rift_3d"; fi
+          if [ "$t_agent" = true ]; then tests="$tests --test rift_agent"; fi
+          if [ "$t_react" = true ]; then tests="$tests --test rift_react"; fi
+          if [ "$t_std" = true ]; then tests="$tests --test rift_std_core --test rift_std_parsers"; fi
+          if [ "$t_ui" = true ]; then tests="$tests --test rift_ui"; fi
+          if [ "$t_vision" = true ]; then tests="$tests --test rift_vision"; fi
+          if [ "$t_3d" = true ] || [ "$t_vision" = true ]; then tests="$tests --test build"; fi
+          if [ "$t_react" = true ] && [ "$t_web" != true ]; then tests="$tests --test rift_web_ws"; fi
+          if [ "$t_web" = true ]; then
+            tests="$tests --test rift_web_app --test rift_web_auth_html --test rift_web_batteries --test rift_web_client_mw --test rift_web_edge --test rift_web_http --test rift_web_migrate --test rift_web_pg --test rift_web_pg_pool --test rift_web_sqlite --test rift_web_ws --test scaffold --test web"
+          fi
+          tests="${tests# }"
+
+          packages=false
+          if [ "$full" = false ] && [ -n "$tests" ]; then
+            packages=true
+          fi
+
+          echo "Changed files:"
+          echo "$FILES"
+          echo "Decision: full=$full packages=$packages needs_bun=$needs_bun pkg_tests=$tests"
+
+          {
+            echo "full=$full"
+            echo "packages=$packages"
+            echo "pkg_tests=$tests"
+            echo "needs_bun=$needs_bun"
+          } >> "$GITHUB_OUTPUT"
+
+  packages:
+    name: Packages (Linux x86_64)
+    needs: changes
+    if: needs.changes.outputs.packages == 'true' && needs.changes.outputs.full != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/setup-node@v7
+        if: needs.changes.outputs.needs_bun == 'true'
+        with:
+          node-version: "22"
+      - name: Install Bun for web/react package tests
+        if: needs.changes.outputs.needs_bun == 'true'
+        run: npm install --global bun@1.4.5
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy & package integration tests
+        shell: bash
+        env:
+          PKG_TESTS: ${{ needs.changes.outputs.pkg_tests }}
+        run: |
+          set -euo pipefail
+          read -r -a test_args <<< "$PKG_TESTS"
+          cargo clippy --release "${test_args[@]}" -- -D warnings
+          cargo test --release "${test_args[@]}"
+
   macos:
     name: macOS ARM64 (typed JIT, tir, off, audit, fault)
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -49,6 +210,8 @@ jobs:
 
   linux:
     name: Linux (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -77,6 +240,8 @@ jobs:
 
   windows:
     name: Windows x86_64 (MSVC)
+    needs: changes
+    if: needs.changes.outputs.full == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
