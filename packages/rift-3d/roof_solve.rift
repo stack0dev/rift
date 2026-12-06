@@ -506,6 +506,54 @@ function validate_centered_obs(
   })
 }
 
+/// Exact Dekker split-product residual `err = a*b - p` where `p = a * b` in IEEE-754 binary64.
+function two_prod_err(a: F64, b: F64, p: F64) -> F64 {
+  const split = 134217729.0
+  const ca = split * a
+  const ah = ca - (ca - a)
+  const al = a - ah
+  const cb = split * b
+  const bh = cb - (cb - b)
+  const bl = b - bh
+  return ((ah * bh - p) + ah * bl + al * bh) + al * bl
+}
+
+/// Compensated centered variance `szz - sz^2 / n` in binary64, avoiding rounding loss at large elevations.
+function compensated_var_z(szz: F64, sz: F64, n: F64, mz: F64) -> F64 {
+  const p_hi = sz * mz
+  const p_lo = two_prod_err(sz, mz, p_hi)
+  const rem_hi = n * mz
+  const rem_lo = two_prod_err(n, mz, rem_hi)
+  const r_div = (sz - rem_hi) - rem_lo
+  return f64_max(0.0, ((szz - p_hi) - p_lo) - sz * (r_div / n))
+}
+
+function zero_centered_obs() -> CenteredObs {
+  return CenteredObs {
+    n: 0.0,
+    cu: 0.0,
+    cv: 0.0,
+    mz: 0.0,
+    var_u: 0.0,
+    cov_uv: 0.0,
+    var_v: 0.0,
+    cov_uz: 0.0,
+    cov_vz: 0.0,
+    szz: 0.0,
+  }
+}
+
+function centered_obs_is_finite(obs: CenteredObs) -> Bool {
+  if !f64_is_finite(obs.n) || !f64_is_finite(obs.cu) || !f64_is_finite(obs.cv) || !f64_is_finite(obs.mz) || !f64_is_finite(obs.var_u) || !f64_is_finite(obs.cov_uv) || !f64_is_finite(obs.var_v) || !f64_is_finite(obs.cov_uz) || !f64_is_finite(obs.cov_vz) || !f64_is_finite(obs.szz) {
+    return false
+  }
+  const h_uu = obs.var_u + obs.n * obs.cu * obs.cu
+  const h_vv = obs.var_v + obs.n * obs.cv * obs.cv
+  const h_uv = obs.cov_uv + obs.n * obs.cu * obs.cv
+  const flash_w = 50.0 * obs.n
+  return f64_is_finite(h_uu) && f64_is_finite(h_vv) && f64_is_finite(h_uv) && f64_is_finite(flash_w)
+}
+
 function scale_centered_obs(obs: CenteredObs, s: F64) -> CenteredObs {
   return CenteredObs {
     n: obs.n * s,
@@ -546,87 +594,117 @@ function merge_centered_obs(a: CenteredObs, b: CenteredObs) -> CenteredObs {
   }
 }
 
-/// Converts centered observations into model-centered `LocalStats`, optionally anchoring only
-/// XY eigendirections unsupported by the combined observations to the input slope `(a0, b0)`.
-function centered_obs_to_local_stats(
+/// Adds input-slope prior `(a0, b0)` ONLY along XY eigendirections unsupported by the trace-normalized
+/// combined source-support matrix `(suu_s, suv_s, svv_s)`, so strong LiDAR on one axis or tiny
+/// `data_weight_scale` never drops a genuinely observed DSM/LiDAR slope direction.
+function add_prior_from_support(
   obs: CenteredObs,
+  suu_s: F64,
+  suv_s: F64,
+  svv_s: F64,
   a0: F64,
   b0: F64,
-  use_prior: Bool,
-  support_eps: F64
-) -> Option<LocalStats> {
-  var var_u = f64_max(0.0, obs.var_u)
-  var var_v = f64_max(0.0, obs.var_v)
+  prior_var: F64
+) -> CenteredObs {
+  if obs.n <= 0.0 || prior_var <= 0.0 {
+    return obs
+  }
+  const mid = 0.5 * (suu_s + svv_s)
+  const diff = 0.5 * (suu_s - svv_s)
+  const rad = f64_sqrt(diff * diff + suv_s * suv_s)
+  const lam1 = mid + rad
+  const det = suu_s * svv_s - suv_s * suv_s
+  const lam2 = if lam1 > 0.0 { f64_max(0.0, det / lam1) } else { 0.0 }
+
+  var e1x = 1.0
+  var e1y = 0.0
+  if rad > 0.000000000000000000000000000001 {
+    if suu_s >= svv_s {
+      const vx1 = diff + rad
+      const vy1 = suv_s
+      const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
+      if n1 > 0.0 {
+        e1x = vx1 / n1
+        e1y = vy1 / n1
+      }
+    } else {
+      const vx1 = suv_s
+      const vy1 = rad - diff
+      const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
+      if n1 > 0.0 {
+        e1x = vx1 / n1
+        e1y = vy1 / n1
+      }
+    }
+  }
+  const e2x = -e1y
+  const e2y = e1x
+
+  const sup_eps = 0.000000000001
+  const keep1 = lam1 > sup_eps
+  const keep2 = lam2 > sup_eps
+  if keep1 && keep2 {
+    return obs
+  }
+
+  var var_u = obs.var_u
   var cov_uv = obs.cov_uv
+  var var_v = obs.var_v
   var cov_uz = obs.cov_uz
   var cov_vz = obs.cov_vz
   var szz_out = obs.szz
-
-  if use_prior && obs.n > 0.0 {
-    const mid = 0.5 * (var_u + var_v)
-    const diff = 0.5 * (var_u - var_v)
-    const rad = f64_sqrt(diff * diff + cov_uv * cov_uv)
-    const lam1 = mid + rad
-    const det = var_u * var_v - cov_uv * cov_uv
-    const lam2 = if lam1 > 0.0 { f64_max(0.0, det / lam1) } else { 0.0 }
-
-    var e1x = 1.0
-    var e1y = 0.0
-    if rad > 0.000000000000000000000000000001 {
-      if var_u >= var_v {
-        const vx1 = diff + rad
-        const vy1 = cov_uv
-        const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
-        if n1 > 0.0 {
-          e1x = vx1 / n1
-          e1y = vy1 / n1
-        }
-      } else {
-        const vx1 = cov_uv
-        const vy1 = rad - diff
-        const n1 = f64_sqrt(vx1 * vx1 + vy1 * vy1)
-        if n1 > 0.0 {
-          e1x = vx1 / n1
-          e1y = vy1 / n1
-        }
-      }
-    }
-    const e2x = -e1y
-    const e2y = e1x
-
-    const keep1 = lam1 > support_eps
-    const keep2 = lam2 > lam1 * 0.000000000001 && lam2 > support_eps
-    if !keep1 || !keep2 {
-      const prior_var = 1.0
-      const k_lam1 = if keep1 { lam1 } else { prior_var }
-      const k_g1 = if keep1 { e1x * cov_uz + e1y * cov_vz } else { prior_var * (a0 * e1x + b0 * e1y) }
-      const k_lam2 = if keep2 { lam2 } else { prior_var }
-      const k_g2 = if keep2 { e2x * cov_uz + e2y * cov_vz } else { prior_var * (a0 * e2x + b0 * e2y) }
-      if !keep1 {
-        const s0_1 = a0 * e1x + b0 * e1y
-        szz_out = szz_out + prior_var * s0_1 * s0_1
-      }
-      if !keep2 {
-        const s0_2 = a0 * e2x + b0 * e2y
-        szz_out = szz_out + prior_var * s0_2 * s0_2
-      }
-      var_u = k_lam1 * e1x * e1x + k_lam2 * e2x * e2x
-      var_v = k_lam1 * e1y * e1y + k_lam2 * e2y * e2y
-      cov_uv = k_lam1 * e1x * e1y + k_lam2 * e2x * e2y
-      cov_uz = k_g1 * e1x + k_g2 * e2x
-      cov_vz = k_g1 * e1y + k_g2 * e2y
-    }
+  if !keep1 {
+    const s0_1 = a0 * e1x + b0 * e1y
+    var_u = var_u + prior_var * e1x * e1x
+    cov_uv = cov_uv + prior_var * e1x * e1y
+    var_v = var_v + prior_var * e1y * e1y
+    cov_uz = cov_uz + prior_var * s0_1 * e1x
+    cov_vz = cov_vz + prior_var * s0_1 * e1y
+    szz_out = szz_out + prior_var * s0_1 * s0_1
   }
+  if !keep2 {
+    const s0_2 = a0 * e2x + b0 * e2y
+    var_u = var_u + prior_var * e2x * e2x
+    cov_uv = cov_uv + prior_var * e2x * e2y
+    var_v = var_v + prior_var * e2y * e2y
+    cov_uz = cov_uz + prior_var * s0_2 * e2x
+    cov_vz = cov_vz + prior_var * s0_2 * e2y
+    szz_out = szz_out + prior_var * s0_2 * s0_2
+  }
+  return CenteredObs {
+    ..obs,
+    var_u: var_u,
+    cov_uv: cov_uv,
+    var_v: var_v,
+    cov_uz: cov_uz,
+    cov_vz: cov_vz,
+    szz: szz_out,
+  }
+}
 
+/// Converts centered observations into model-centered `LocalStats`.
+function centered_obs_to_local_stats(
+  obs_in: CenteredObs,
+  a0: F64,
+  b0: F64,
+  use_prior: Bool
+) -> Option<LocalStats> {
+  const tr = obs_in.var_u + obs_in.var_v
+  const inv_tr = if tr > 0.000000000001 { 1.0 / tr } else { 0.0 }
+  const obs = if use_prior {
+    add_prior_from_support(obs_in, obs_in.var_u * inv_tr, obs_in.cov_uv * inv_tr, obs_in.var_v * inv_tr, a0, b0, 1.0)
+  } else {
+    obs_in
+  }
   const su = obs.n * obs.cu
   const sv = obs.n * obs.cv
   const sz = obs.n * obs.mz
-  const suu = var_u + su * obs.cu
-  const suv = cov_uv + su * obs.cv
-  const svv = var_v + sv * obs.cv
-  const suz = cov_uz + su * obs.mz
-  const svz = cov_vz + sv * obs.mz
-  if !f64_is_finite(su) || !f64_is_finite(sv) || !f64_is_finite(sz) || !f64_is_finite(suu) || !f64_is_finite(suv) || !f64_is_finite(svv) || !f64_is_finite(suz) || !f64_is_finite(svz) || !f64_is_finite(szz_out) {
+  const suu = obs.var_u + su * obs.cu
+  const suv = obs.cov_uv + su * obs.cv
+  const svv = obs.var_v + sv * obs.cv
+  const suz = obs.cov_uz + su * obs.mz
+  const svz = obs.cov_vz + sv * obs.mz
+  if !f64_is_finite(su) || !f64_is_finite(sv) || !f64_is_finite(sz) || !f64_is_finite(suu) || !f64_is_finite(suv) || !f64_is_finite(svv) || !f64_is_finite(suz) || !f64_is_finite(svz) || !f64_is_finite(obs.szz) {
     return None
   }
   return Some(LocalStats {
@@ -639,7 +717,7 @@ function centered_obs_to_local_stats(
     svv: svv,
     suz: suz,
     svz: svz,
-    szz: szz_out,
+    szz: obs.szz,
   })
 }
 
@@ -653,7 +731,7 @@ function shift_lidar_stats_with_prior(
   use_prior: Bool
 ) -> Option<LocalStats> {
   match validate_centered_obs(st, cx, cy) {
-    Some(obs) => return centered_obs_to_local_stats(obs, a0, b0, use_prior, 0.000000000001)
+    Some(obs) => return centered_obs_to_local_stats(obs, a0, b0, use_prior)
     None => return None
   }
 }
@@ -663,20 +741,15 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
   return shift_lidar_stats_with_prior(st, cx, cy, 0.0, 0.0, false)
 }
 
-/// Synthesizes exact degree-2 analytical triangle-midpoint quadrature sufficient statistics from a facet's
-/// triangulated polygon and current plane (used whenever raw `lidar_stats` are not supplied).
-function synthesize_facet_stats(f: roof.RoofFacet, cx: F64, cy: F64) -> LocalStats {
+/// Synthesizes exact degree-2 centered analytical triangle-midpoint quadrature sufficient statistics
+/// from a facet's triangulated polygon and current plane (used whenever no observation moments are supplied).
+function synthesize_facet_centered(f: roof.RoofFacet, cx: F64, cy: F64) -> CenteredObs {
   const density = 10.0
+  var ws: List<F64> = []
+  var us: List<F64> = []
+  var vs: List<F64> = []
+  var zs: List<F64> = []
   var n = 0.0
-  var su = 0.0
-  var sv = 0.0
-  var sz = 0.0
-  var suu = 0.0
-  var suv = 0.0
-  var svv = 0.0
-  var suz = 0.0
-  var svz = 0.0
-  var szz = 0.0
 
   match poly.try_triangulate_polygon(f.outer, f.holes) {
     Ok(tri) => {
@@ -689,7 +762,6 @@ function synthesize_facet_stats(f: roof.RoofFacet, cx: F64, cy: F64) -> LocalSta
         const area = f64_abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) * 0.5
         if area > 0.0000001 {
           const w = (area * density) / 3.0
-          // 3 edge midpoints give exact quadrature for all degree <= 2 polynomials on a triangle.
           const m0x = (a.x + b.x) * 0.5
           const m0y = (a.y + b.y) * 0.5
           const m1x = (b.x + c.x) * 0.5
@@ -698,19 +770,11 @@ function synthesize_facet_stats(f: roof.RoofFacet, cx: F64, cy: F64) -> LocalSta
           const m2y = (c.y + a.y) * 0.5
           const pts: List<poly.Pt2> = [poly.pt2(m0x, m0y), poly.pt2(m1x, m1y), poly.pt2(m2x, m2y)]
           for p in pts {
-            const u = p.x - cx
-            const v = p.y - cy
-            const z = poly.eval_plane(f.plane, p.x, p.y)
+            ws = list_push<F64>(ws, w)
+            us = list_push<F64>(us, p.x - cx)
+            vs = list_push<F64>(vs, p.y - cy)
+            zs = list_push<F64>(zs, poly.eval_plane(f.plane, p.x, p.y))
             n = n + w
-            su = su + w * u
-            sv = sv + w * v
-            sz = sz + w * z
-            suu = suu + w * u * u
-            suv = suv + w * u * v
-            svv = svv + w * v * v
-            suz = suz + w * u * z
-            svz = svz + w * v * z
-            szz = szz + w * z * z
           }
         }
         i = i + 3
@@ -721,99 +785,175 @@ function synthesize_facet_stats(f: roof.RoofFacet, cx: F64, cy: F64) -> LocalSta
   }
 
   if n <= 0.0001 {
-    // Fallback for degenerate facet: anchor at outer vertices.
-    for p in f.outer {
-      const u = p.x - cx
-      const v = p.y - cy
-      const z = poly.eval_plane(f.plane, p.x, p.y)
+    ws = []
+    us = []
+    vs = []
+    zs = []
+    n = 0.0
+    for p in poly.clean_ring(f.outer) {
+      ws = list_push<F64>(ws, 1.0)
+      us = list_push<F64>(us, p.x - cx)
+      vs = list_push<F64>(vs, p.y - cy)
+      zs = list_push<F64>(zs, poly.eval_plane(f.plane, p.x, p.y))
       n = n + 1.0
-      su = su + u
-      sv = sv + v
-      sz = sz + z
-      suu = suu + u * u
-      suv = suv + u * v
-      svv = svv + v * v
-      suz = suz + u * z
-      svz = svz + v * z
-      szz = szz + z * z
     }
   }
+  if n <= 0.0 {
+    return zero_centered_obs()
+  }
 
-  return LocalStats {
+  const ns = list_length<F64>(ws)
+  var su = 0.0
+  var sv = 0.0
+  var sz = 0.0
+  var si = 0
+  while si < ns {
+    su = su + ws[si] * us[si]
+    sv = sv + ws[si] * vs[si]
+    sz = sz + ws[si] * zs[si]
+    si = si + 1
+  }
+  const cu = su / n
+  const cv = sv / n
+  const mz = sz / n
+
+  var var_u = 0.0
+  var cov_uv = 0.0
+  var var_v = 0.0
+  var cov_uz = 0.0
+  var cov_vz = 0.0
+  var var_z = 0.0
+  var ci = 0
+  while ci < ns {
+    const w = ws[ci]
+    const du = us[ci] - cu
+    const dv = vs[ci] - cv
+    const dz = zs[ci] - mz
+    var_u = var_u + w * du * du
+    cov_uv = cov_uv + w * du * dv
+    var_v = var_v + w * dv * dv
+    cov_uz = cov_uz + w * du * dz
+    cov_vz = cov_vz + w * dv * dz
+    var_z = var_z + w * dz * dz
+    ci = ci + 1
+  }
+  return CenteredObs {
     n: n,
-    su: su,
-    sv: sv,
-    sz: sz,
-    suu: suu,
-    suv: suv,
-    svv: svv,
-    suz: suz,
-    svz: svz,
-    szz: szz,
+    cu: cu,
+    cv: cv,
+    mz: mz,
+    var_u: var_u,
+    cov_uv: cov_uv,
+    var_v: var_v,
+    cov_uz: cov_uz,
+    cov_vz: cov_vz,
+    szz: var_z + n * mz * mz,
   }
 }
 
-function facet_centroid_2d(f: roof.RoofFacet) -> poly.Pt2 {
-  var sx = 0.0
-  var sy = 0.0
-  var cnt = 0
-  for p in f.outer {
-    sx = sx + p.x
-    sy = sy + p.y
-    cnt = cnt + 1
+type RingCentroid = record {
+  area: F64
+  cx: F64
+  cy: F64
+}
+
+function ring_area_centroid(ring: List<poly.Pt2>) -> RingCentroid {
+  const clean = poly.clean_ring(ring)
+  const m = list_length<poly.Pt2>(clean)
+  if m < 3 {
+    return RingCentroid { area: 0.0, cx: 0.0, cy: 0.0 }
   }
+  // Shift by clean[0] before shoelace sums to avoid binary64 cancellation at UTM coordinates.
+  const x0 = clean[0].x
+  const y0 = clean[0].y
+  var twice_a = 0.0
+  var cx_sum = 0.0
+  var cy_sum = 0.0
+  var i = 0
+  while i < m {
+    const p = clean[i]
+    const q = clean[(i + 1) % m]
+    const px = p.x - x0
+    const py = p.y - y0
+    const qx = q.x - x0
+    const qy = q.y - y0
+    const cross = px * qy - qx * py
+    twice_a = twice_a + cross
+    cx_sum = cx_sum + (px + qx) * cross
+    cy_sum = cy_sum + (py + qy) * cross
+    i = i + 1
+  }
+  const area = f64_abs(twice_a) * 0.5
+  if area <= 0.000000001 {
+    return RingCentroid { area: 0.0, cx: 0.0, cy: 0.0 }
+  }
+  const denom = 3.0 * twice_a
+  return RingCentroid { area: area, cx: x0 + cx_sum / denom, cy: y0 + cy_sum / denom }
+}
+
+/// Computes the exact area-weighted 2D footprint centroid of `f` (subtracting holes, immune to open/closed
+/// ring encoding), falling back to the mean of unique outer vertices for degenerate footprints.
+function facet_centroid_2d(f: roof.RoofFacet) -> poly.Pt2 {
+  const outer_c = ring_area_centroid(f.outer)
+  if outer_c.area > 0.000000001 {
+    var net_area = outer_c.area
+    var wx = outer_c.area * outer_c.cx
+    var wy = outer_c.area * outer_c.cy
+    for h in f.holes {
+      const hc = ring_area_centroid(h)
+      if hc.area > 0.000000001 {
+        net_area = net_area - hc.area
+        wx = wx - hc.area * hc.cx
+        wy = wy - hc.area * hc.cy
+      }
+    }
+    if net_area > 0.000000001 {
+      return poly.pt2(wx / net_area, wy / net_area)
+    }
+    return poly.pt2(outer_c.cx, outer_c.cy)
+  }
+  const clean = poly.clean_ring(f.outer)
+  const cnt = list_length<poly.Pt2>(clean)
   if cnt == 0 {
     return poly.pt2(0.0, 0.0)
+  }
+  var sx = 0.0
+  var sy = 0.0
+  for p in clean {
+    sx = sx + p.x
+    sy = sy + p.y
   }
   const inv = 1.0 / f64_of_int(cnt)
   return poly.pt2(sx * inv, sy * inv)
 }
 
-function zero_local_stats() -> LocalStats {
-  return LocalStats {
-    n: 0.0,
-    su: 0.0,
-    sv: 0.0,
-    sz: 0.0,
-    suu: 0.0,
-    suv: 0.0,
-    svv: 0.0,
-    suz: 0.0,
-    svz: 0.0,
-    szz: 0.0,
-  }
-}
-
-function scale_local_stats(ls: LocalStats, s: F64) -> LocalStats {
-  return LocalStats {
-    n: ls.n * s,
-    su: ls.su * s,
-    sv: ls.sv * s,
-    sz: ls.sz * s,
-    suu: ls.suu * s,
-    suv: ls.suv * s,
-    svv: ls.svv * s,
-    suz: ls.suz * s,
-    svz: ls.svz * s,
-    szz: ls.szz * s,
-  }
-}
-
-function facet_local_stats(f: roof.RoofFacet, cx: F64, cy: F64, cfg: SolveConfig) -> LocalStats {
+/// Builds weighted, centered observation statistics for facet `f` (combining `cfg.data_weight` / `cfg.dsm_weight`
+/// with `f.data_weight_scale` before scaling moments, classifying slope support via trace-normalized source
+/// covariance + mean separation, and returning `Err` if scaling overflows to non-finite values).
+function facet_weighted_obs(f: roof.RoofFacet, cx: F64, cy: F64, cfg: SolveConfig) -> Result<CenteredObs, Text> {
   const scale = match f.data_weight_scale {
-    Some(s) => if f64_is_finite(s) { f64_max(0.0, s) } else { 1.0 }
+    Some(s) => {
+      if !f64_is_finite(s) || s < 0.0 {
+        return Err("facet `" + f.id + "` has invalid data_weight_scale")
+      }
+      s
+    }
     None => 1.0
   }
   if scale <= 0.0 {
-    return zero_local_stats()
+    return Ok(zero_centered_obs())
   }
-  // Keep centered covariance exact through LiDAR + DSM merging and classify support BEFORE applying
-  // the common facet `data_weight_scale`, preventing both translation cancellation and weight-dependent drops.
+  const eff_data_w = cfg.data_weight * scale
+  const eff_dsm_w = cfg.dsm_weight * scale
+  if !f64_is_finite(eff_data_w) || !f64_is_finite(eff_dsm_w) {
+    return Err("facet `" + f.id + "` data_weight_scale (" + text_of_f64(scale) + ") overflows weighted solver moments")
+  }
+
   const lidar_opt = match f.lidar_stats {
     Some(st) => validate_centered_obs(st, cx, cy)
     None => None
   }
-  const dsm_opt = if cfg.dsm_weight > 0.0 {
+  const dsm_opt = if eff_dsm_w > 0.0 {
     match f.dsm_stats {
       Some(st) => validate_centered_obs(st, cx, cy)
       None => None
@@ -821,44 +961,62 @@ function facet_local_stats(f: roof.RoofFacet, cx: F64, cy: F64, cfg: SolveConfig
   } else {
     None
   }
-  const dsm_ratio = cfg.dsm_weight / cfg.data_weight
-  const base_eps = 0.000000000001
-  match lidar_opt {
+
+  const obs = match lidar_opt {
     Some(lobs) => {
-      const merged = match dsm_opt {
-        Some(dobs) => merge_centered_obs(lobs, scale_centered_obs(dobs, dsm_ratio))
-        None => lobs
+      const tr_l = lobs.var_u + lobs.var_v
+      const inv_l = if tr_l > 0.000000000001 { 1.0 / tr_l } else { 0.0 }
+      var suu_s = lobs.var_u * inv_l
+      var suv_s = lobs.cov_uv * inv_l
+      var svv_s = lobs.var_v * inv_l
+      const weighted_l = scale_centered_obs(lobs, eff_data_w)
+      const combined = match dsm_opt {
+        Some(dobs) => {
+          const tr_d = dobs.var_u + dobs.var_v
+          const inv_d = if tr_d > 0.000000000001 { 1.0 / tr_d } else { 0.0 }
+          suu_s = suu_s + dobs.var_u * inv_d
+          suv_s = suv_s + dobs.cov_uv * inv_d
+          svv_s = svv_s + dobs.var_v * inv_d
+          const du = dobs.cu - lobs.cu
+          const dv = dobs.cv - lobs.cv
+          const sep2 = du * du + dv * dv
+          if sep2 > 0.000000000001 {
+            const inv_sep = 1.0 / sep2
+            suu_s = suu_s + du * du * inv_sep
+            suv_s = suv_s + du * dv * inv_sep
+            svv_s = svv_s + dv * dv * inv_sep
+          }
+          merge_centered_obs(weighted_l, scale_centered_obs(dobs, eff_dsm_w))
+        }
+        None => weighted_l
       }
-      const eps = match dsm_opt {
-        Some(_) => base_eps * f64_min(1.0, dsm_ratio)
-        None => base_eps
-      }
-      match centered_obs_to_local_stats(merged, f.plane.a, f.plane.b, true, eps) {
-        Some(ls) => return scale_local_stats(ls, scale)
-        None => return scale_local_stats(synthesize_facet_stats(f, cx, cy), scale)
-      }
+      add_prior_from_support(combined, suu_s, suv_s, svv_s, f.plane.a, f.plane.b, eff_data_w)
     }
     None => {
       match dsm_opt {
         Some(dobs) => {
-          match centered_obs_to_local_stats(dobs, f.plane.a, f.plane.b, true, base_eps) {
-            Some(ls) => return scale_local_stats(ls, dsm_ratio * scale)
-            None => return scale_local_stats(synthesize_facet_stats(f, cx, cy), scale)
-          }
+          const tr_d = dobs.var_u + dobs.var_v
+          const inv_d = if tr_d > 0.000000000001 { 1.0 / tr_d } else { 0.0 }
+          const weighted_d = scale_centered_obs(dobs, eff_dsm_w)
+          add_prior_from_support(weighted_d, dobs.var_u * inv_d, dobs.cov_uv * inv_d, dobs.var_v * inv_d, f.plane.a, f.plane.b, eff_dsm_w)
         }
-        None => return scale_local_stats(synthesize_facet_stats(f, cx, cy), scale)
+        None => scale_centered_obs(synthesize_facet_centered(f, cx, cy), eff_data_w)
       }
     }
   }
+  if !centered_obs_is_finite(obs) {
+    return Err("facet `" + f.id + "` data_weight_scale (" + text_of_f64(scale) + ") overflows weighted solver moments")
+  }
+  return Ok(obs)
 }
 
 /// Evaluates exact vertical RMS (meters) of `pl` against valid observation moments `st` when `szz` is known,
-/// using the centered mean-residual + covariance form so large elevation offsets (e.g. z ~ 1e8) avoid binary64 cancellation.
+/// using centered mean-residual + Dekker-compensated Z variance so large elevations avoid binary64 cancellation.
 function plane_rms_against_stats(pl: poly.Plane, st: roof.LidarStats, cx: F64, cy: F64) -> Option<F64> {
   match st.szz {
     None => return None
     Some(szz) => {
-      match shift_lidar_stats(st, cx, cy) {
+      match validate_centered_obs(st, cx, cy) {
         None => return None
         Some(_) => {
           const mx = st.sx / st.n
@@ -869,7 +1027,7 @@ function plane_rms_against_stats(pl: poly.Plane, st: roof.LidarStats, cx: F64, c
           const cov_xy = st.sxy - st.sx * my
           const cov_xz = st.sxz - st.sx * mz
           const cov_yz = st.syz - st.sy * mz
-          const var_z = f64_max(0.0, szz - st.sz * mz)
+          const var_z = compensated_var_z(szz, st.sz, st.n, mz)
           const a = pl.a
           const b = pl.b
           const r_mean = poly.eval_plane(pl, st.ox + mx, st.oy + my) - mz
@@ -890,12 +1048,13 @@ function plane_rms_against_stats(pl: poly.Plane, st: roof.LidarStats, cx: F64, c
   }
 }
 
-/// Selects the primary valid observation moments (`lidar_stats` preferred, else `dsm_stats`) with `szz` present.
+/// Selects the primary valid observation moments (`lidar_stats` preferred; if valid LiDAR exists without `szz`,
+/// returns `None` rather than substituting DSM; uses `dsm_stats` only when no valid LiDAR moments exist).
 function facet_obs_rms(f: roof.RoofFacet, pl: poly.Plane, cx: F64, cy: F64) -> Option<F64> {
   match f.lidar_stats {
     Some(st) => {
-      match plane_rms_against_stats(pl, st, cx, cy) {
-        Some(r) => return Some(r)
+      match validate_centered_obs(st, cx, cy) {
+        Some(_) => return plane_rms_against_stats(pl, st, cx, cy)
         None => {
         }
       }
@@ -1139,15 +1298,15 @@ function huber_weight(r: F64, delta: F64) -> F64 {
   return delta / ar
 }
 
-function seam_quad_weight(s: SharedSeam, stats: List<LocalStats>, cfg: SolveConfig) -> F64 {
+function seam_quad_weight(s: SharedSeam, stats: List<CenteredObs>, cfg: SolveConfig) -> F64 {
   if cfg.seam_weight <= 0.0 {
     return 0.0
   }
   const base = cfg.seam_weight * s.length
   if s.is_flashed {
-    // Scale flashed step-preservation weight against adjacent facets' data weights so strong LiDAR
-    // on either side cannot flatten a declared flashing step.
-    const data_scale = 50.0 * cfg.data_weight * f64_max(stats[s.fa].n, stats[s.fb].n)
+    // Scale flashed step-preservation weight against adjacent facets' already-weighted effective data mass
+    // so strong LiDAR on either side cannot flatten a declared flashing step.
+    const data_scale = 50.0 * f64_max(stats[s.fa].n, stats[s.fb].n)
     return f64_max(base, data_scale) * 0.5
   }
   return base * 0.5
@@ -1159,7 +1318,7 @@ function seam_quad_weight(s: SharedSeam, stats: List<LocalStats>, cfg: SolveConf
 function compute_incident_seam_weights(
   nf: I64,
   seams: List<SharedSeam>,
-  stats: List<LocalStats>,
+  stats: List<CenteredObs>,
   facet_centers: List<poly.Pt2>,
   cx: F64,
   cy: F64,
@@ -1179,13 +1338,13 @@ function compute_incident_seam_weights(
       const len_term = (s.length * s.length) / 12.0
       const sta = stats[s.fa]
       const fca = facet_centers[s.fa]
-      const fax = if sta.n > 0.0 { cx + sta.su / sta.n } else { fca.x }
-      const fay = if sta.n > 0.0 { cy + sta.sv / sta.n } else { fca.y }
+      const fax = if sta.n > 0.0 { cx + sta.cu } else { fca.x }
+      const fay = if sta.n > 0.0 { cy + sta.cv } else { fca.y }
       const lever_a = f64_max(1.0, (mx - fax) * (mx - fax) + (my - fay) * (my - fay) + len_term)
       const stb = stats[s.fb]
       const fcb = facet_centers[s.fb]
-      const fbx = if stb.n > 0.0 { cx + stb.su / stb.n } else { fcb.x }
-      const fby = if stb.n > 0.0 { cy + stb.sv / stb.n } else { fcb.y }
+      const fbx = if stb.n > 0.0 { cx + stb.cu } else { fcb.x }
+      const fby = if stb.n > 0.0 { cy + stb.cv } else { fcb.y }
       const lever_b = f64_max(1.0, (mx - fbx) * (mx - fbx) + (my - fby) * (my - fby) + len_term)
       weights = list_set<F64>(weights, s.fa, weights[s.fa] + w_total * lever_a)
       weights = list_set<F64>(weights, s.fb, weights[s.fb] + w_total * lever_b)
@@ -1200,7 +1359,7 @@ function compute_incident_seam_weights(
 function project_theta_slope_radius(
   theta: List<F64>,
   theta_prior: List<F64>,
-  stats: List<LocalStats>,
+  stats: List<CenteredObs>,
   facet_centers: List<poly.Pt2>,
   cx: F64,
   cy: F64,
@@ -1210,7 +1369,7 @@ function project_theta_slope_radius(
   if tau <= 0.0 {
     return theta
   }
-  const nf = list_length<LocalStats>(stats)
+  const nf = list_length<CenteredObs>(stats)
   var out = theta
   var i = 0
   while i < nf {
@@ -1230,8 +1389,8 @@ function project_theta_slope_radius(
         const nb = b0 + db * s
         const st = stats[i]
         const fc = facet_centers[i]
-        const cu = if st.n > 0.0 { st.su / st.n } else { fc.x - cx }
-        const cv = if st.n > 0.0 { st.sv / st.n } else { fc.y - cy }
+        const cu = if st.n > 0.0 { st.cu } else { fc.x - cx }
+        const cv = if st.n > 0.0 { st.cv } else { fc.y - cy }
         const nc = out[base + 2] - (na - a) * cu - (nb - b) * cv
         out = list_set<F64>(out, base, na)
         out = list_set<F64>(out, base + 1, nb)
@@ -1243,40 +1402,37 @@ function project_theta_slope_radius(
   return out
 }
 
-/// Evaluates the coupled global objective `E(theta) = E_data(theta) + E_seam(theta) + E_reg(theta) + E_slope(theta)`.
+/// Evaluates the coupled global objective `E(theta) = E_data(theta) + E_seam(theta) + E_reg(theta) + E_slope(theta)`
+/// using the cancellation-free centered data quadratic (omitting constant `var_z` independent of `theta`).
 function eval_objective(
   theta: List<F64>,
   theta_prior: List<F64>,
-  stats: List<LocalStats>,
+  stats: List<CenteredObs>,
   seams: List<SharedSeam>,
   inc_seam_w: List<F64>,
   cx: F64,
   cy: F64,
   cfg: SolveConfig
 ) -> F64 {
-  const nf = list_length<LocalStats>(stats)
+  const nf = list_length<CenteredObs>(stats)
   var total = 0.0
   const reg_eps = 0.00001
   var i = 0
   while i < nf {
-    const st = stats[i]
+    const co = stats[i]
     const a = theta[i * 3]
     const b = theta[i * 3 + 1]
     const c = theta[i * 3 + 2]
-    // 0.5 * sum_k (a*u_k + b*v_k + c - z_k)^2 expanded in exact sufficient statistics.
-    // Do not clamp at 0: if `szz` was omitted (0.0), `quad` differs only by a constant independent of theta.
+    // Centered quadratic: 0.5 * (n * (a*cu + b*cv + c - mz)^2 + a^2*var_u + b^2*var_v + 2ab*cov_uv - 2a*cov_uz - 2b*cov_vz).
+    const r_mean = a * co.cu + b * co.cv + c - co.mz
     const quad =
-      a * a * st.suu +
-      b * b * st.svv +
-      c * c * st.n +
-      2.0 * a * b * st.suv +
-      2.0 * a * c * st.su +
-      2.0 * b * c * st.sv -
-      2.0 * a * st.suz -
-      2.0 * b * st.svz -
-      2.0 * c * st.sz +
-      st.szz
-    total = total + 0.5 * cfg.data_weight * quad
+      co.n * r_mean * r_mean +
+      a * a * co.var_u +
+      b * b * co.var_v +
+      2.0 * a * b * co.cov_uv -
+      2.0 * a * co.cov_uz -
+      2.0 * b * co.cov_vz
+    total = total + 0.5 * quad
     const da = a - theta_prior[i * 3]
     const db = b - theta_prior[i * 3 + 1]
     const dc = c - theta_prior[i * 3 + 2]
@@ -1332,14 +1488,14 @@ type PlaneSolveOut = record {
 function optimize_planes_lm(
   theta_init: List<F64>,
   theta_prior: List<F64>,
-  stats: List<LocalStats>,
+  stats: List<CenteredObs>,
   facet_centers: List<poly.Pt2>,
   seams: List<SharedSeam>,
   cx: F64,
   cy: F64,
   cfg: SolveConfig
 ) -> PlaneSolveOut {
-  const nf = list_length<LocalStats>(stats)
+  const nf = list_length<CenteredObs>(stats)
   const dim = nf * 3
   if nf == 0 {
     return PlaneSolveOut { theta: theta_init, iterations: 0 }
@@ -1370,10 +1526,10 @@ function optimize_planes_lm(
       gi = gi + 1
     }
 
-    // 1. Assemble block-diagonal data/LiDAR + quadratic slope-prior Hessian and gradient.
+    // 1. Assemble block-diagonal centered data + quadratic slope-prior Hessian and gradient.
     var fi = 0
     while fi < nf {
-      const st = stats[fi]
+      const co = stats[fi]
       const base = fi * 3
       const a = theta[base]
       const b = theta[base + 1]
@@ -1381,26 +1537,28 @@ function optimize_planes_lm(
       const da = a - theta_prior[base]
       const db = b - theta_prior[base + 1]
       const dc = c - theta_prior[base + 2]
-      const dw = cfg.data_weight
       const sw = inc_seam_w[fi]
       const slope_w = if sw > 0.0 { cfg.slope_reg_weight } else { 0.0 }
+      const r_mean = a * co.cu + b * co.cv + c - co.mz
+      const nu = co.n * co.cu
+      const nv = co.n * co.cv
 
-      const h_aa = dw * st.suu + reg_eps + slope_w
-      const h_ab = dw * st.suv
-      const h_bb = dw * st.svv + reg_eps + slope_w
-      const g_a = dw * (a * st.suu + b * st.suv + c * st.su - st.suz) + (reg_eps + slope_w) * da
-      const g_b = dw * (a * st.suv + b * st.svv + c * st.sv - st.svz) + (reg_eps + slope_w) * db
-      const g_c = dw * (a * st.su + b * st.sv + c * st.n - st.sz) + reg_eps * dc
+      const h_aa = co.var_u + nu * co.cu + reg_eps + slope_w
+      const h_ab = co.cov_uv + nu * co.cv
+      const h_bb = co.var_v + nv * co.cv + reg_eps + slope_w
+      const g_a = (a * co.var_u + b * co.cov_uv - co.cov_uz) + nu * r_mean + (reg_eps + slope_w) * da
+      const g_b = (a * co.cov_uv + b * co.var_v - co.cov_vz) + nv * r_mean + (reg_eps + slope_w) * db
+      const g_c = co.n * r_mean + reg_eps * dc
 
       h = add_mat(h, dim, base, base, h_aa)
       h = add_mat(h, dim, base, base + 1, h_ab)
-      h = add_mat(h, dim, base, base + 2, dw * st.su)
+      h = add_mat(h, dim, base, base + 2, nu)
       h = add_mat(h, dim, base + 1, base, h_ab)
       h = add_mat(h, dim, base + 1, base + 1, h_bb)
-      h = add_mat(h, dim, base + 1, base + 2, dw * st.sv)
-      h = add_mat(h, dim, base + 2, base, dw * st.su)
-      h = add_mat(h, dim, base + 2, base + 1, dw * st.sv)
-      h = add_mat(h, dim, base + 2, base + 2, dw * st.n + reg_eps)
+      h = add_mat(h, dim, base + 1, base + 2, nv)
+      h = add_mat(h, dim, base + 2, base, nu)
+      h = add_mat(h, dim, base + 2, base + 1, nv)
+      h = add_mat(h, dim, base + 2, base + 2, co.n + reg_eps)
 
       g = add_vec(g, base, g_a)
       g = add_vec(g, base + 1, g_b)
@@ -2715,15 +2873,62 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   const cx = center.x
   const cy = center.y
 
-  var stats: List<LocalStats> = []
+  var stats: List<CenteredObs> = []
   var facet_centers: List<poly.Pt2> = []
   var theta0: List<F64> = []
+  var weight_defects: List<roof_check.RoofDefect> = []
   for f in cur_model.facets {
-    stats = list_push<LocalStats>(stats, facet_local_stats(f, cx, cy, cfg))
-    facet_centers = list_push<poly.Pt2>(facet_centers, facet_centroid_2d(f))
+    const fc = facet_centroid_2d(f)
+    facet_centers = list_push<poly.Pt2>(facet_centers, fc)
     theta0 = list_push<F64>(theta0, f.plane.a)
     theta0 = list_push<F64>(theta0, f.plane.b)
     theta0 = list_push<F64>(theta0, poly.eval_plane(f.plane, cx, cy))
+    match facet_weighted_obs(f, cx, cy, cfg) {
+      Ok(obs) => stats = list_push<CenteredObs>(stats, obs)
+      Err(msg) => {
+        stats = list_push<CenteredObs>(stats, zero_centered_obs())
+        const zc = poly.eval_plane(f.plane, fc.x, fc.y)
+        weight_defects = list_push<roof_check.RoofDefect>(
+          weight_defects,
+          roof_check.make_defect("invalid_data_weight", "error", msg, f.id, "", 0.0, fc, fc, zc, zc)
+        )
+      }
+    }
+  }
+
+  // If any facet's data_weight_scale overflows weighted solver moments, abort optimization and report the error.
+  if list_length<roof_check.RoofDefect>(weight_defects) > 0 {
+    var all_defects = before_rep.defects
+    for wd in weight_defects {
+      all_defects = list_push<roof_check.RoofDefect>(all_defects, wd)
+    }
+    const fail_rep = roof_check.RoofReport {
+      ..before_rep,
+      ok: false,
+      error_count: before_rep.error_count + list_length<roof_check.RoofDefect>(weight_defects),
+      defects: all_defects,
+    }
+    var zero_inc: List<F64> = []
+    var zi = 0
+    while zi < list_length<roof.RoofFacet>(model.facets) {
+      zero_inc = list_push<F64>(zero_inc, 0.0)
+      zi = zi + 1
+    }
+    return SolveResult {
+      model: model,
+      before_report: before_rep,
+      after_report: fail_rep,
+      iterations: 0,
+      plan_gaps_closed: 0,
+      vertices_snapped: 0,
+      before_max_seam_gap_m: before_metrics.max_gap_m,
+      after_max_seam_gap_m: before_metrics.max_gap_m,
+      before_seam_rms_m: before_metrics.rms_gap_m,
+      after_seam_rms_m: before_metrics.rms_gap_m,
+      max_plane_shift_m: 0.0,
+      max_vertex_shift_m: 0.0,
+      facet_diagnostics: build_facet_diagnostics(model.facets, model.facets, zero_inc, cx, cy, 0.0),
+    }
   }
 
   // Fix span eligibility once from the pre-LM geometry + input planes so later endpoint moves
@@ -2743,6 +2948,10 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   const plan_out2 = close_plan_gaps(cur_model, model.facets, model.edges, admitted_spans, cfg, true)
   if plan_out2.closed_count > 0 {
     cur_model = roof.RoofModel { ..cur_model, facets: plan_out2.facets, edges: plan_out2.edges }
+    facet_centers = []
+    for f in cur_model.facets {
+      facet_centers = list_push<poly.Pt2>(facet_centers, facet_centroid_2d(f))
+    }
     plan_gaps_closed = plan_gaps_closed + plan_out2.closed_count
     admitted_spans = plan_out2.admitted_spans
     final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
@@ -2761,6 +2970,10 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   const vsnap = snap_shared_vertices_to_intersections(cur_model, model.facets, model.edges, seams_p3, admitted_spans, cfg)
   if vsnap.snapped_count > 0 {
     cur_model = roof.RoofModel { ..cur_model, facets: vsnap.facets, edges: vsnap.edges }
+    facet_centers = []
+    for f in cur_model.facets {
+      facet_centers = list_push<poly.Pt2>(facet_centers, facet_centroid_2d(f))
+    }
     admitted_spans = vsnap.admitted_spans
     final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
     const lm2 = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, cx, cy, cfg)
@@ -4856,5 +5069,158 @@ example verify_solver_invariants()
   }
   const tiny_scale_cfg = SolveConfig { ..default_config(), data_weight: 100000000000000.0 }
   const tiny_scale_res = solve_roof(tiny_scale_model, tiny_scale_cfg)
-  return f64_abs(tiny_scale_res.model.facets[0].plane.a - 0.5) < 0.001 && f64_abs(tiny_scale_res.model.facets[0].plane.b) < 0.001
+  if f64_abs(tiny_scale_res.model.facets[0].plane.a - 0.5) >= 0.001 || f64_abs(tiny_scale_res.model.facets[0].plane.b) >= 0.001 {
+    return false
+  }
+
+  // 18. Regression coverage for:
+  //     (a) DSM-supported Y slope preserved even when 10,000 LiDAR points dominate X with data_weight=1e8;
+  //     (b) Compensated Z variance exact at high elevation checkerboard (99,999,994 / 99,999,996 -> RMS = 1.0 m);
+  //     (c) Centered LM candidate objective converges at z = 1e8;
+  //     (d) Valid LiDAR without szz reports None RMS (never falls back to DSM);
+  //     (e) Area centroid matches open and closed rings;
+  //     (f) Overflowing data_weight_scale=1e308 reports invalid_data_weight error cleanly.
+  const st_dom_lidar = roof.LidarStats {
+    ox: 0.0,
+    oy: 0.0,
+    n: 10000.0,
+    sx: 0.0,
+    sy: 0.0,
+    sz: 30000.0,
+    sxx: 10000.0,
+    sxy: 0.0,
+    syy: 0.0,
+    sxz: 0.0,
+    syz: 0.0,
+    szz: Some(90000.0),
+  }
+  const st_y_dsm = stats_from_points([
+    vec3.v3(-1.0, -1.0, 2.5),
+    vec3.v3(1.0, -1.0, 2.5),
+    vec3.v3(-1.0, 1.0, 3.5),
+    vec3.v3(1.0, 1.0, 3.5),
+  ], 0.0, 0.0)
+  const dom_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "dom_x",
+        outer: [poly.pt2(-2.0, -2.0), poly.pt2(2.0, -2.0), poly.pt2(2.0, 2.0), poly.pt2(-2.0, 2.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_dom_lidar),
+        dsm_stats: Some(st_y_dsm),
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const dom_cfg = SolveConfig { ..default_config(), data_weight: 100000000.0 }
+  const dom_res = solve_roof(dom_model, dom_cfg)
+  if f64_abs(dom_res.model.facets[0].plane.b - 0.5) > 0.001 || f64_abs(dom_res.model.facets[0].plane.a) > 0.001 {
+    return false
+  }
+
+  // (b) High-elevation checkerboard RMS == 1.0 m exactly.
+  const st_checker = roof.LidarStats {
+    ox: 0.0,
+    oy: 0.0,
+    n: 4.0,
+    sx: 0.0,
+    sy: 0.0,
+    sz: 399999980.0,
+    sxx: 4.0,
+    sxy: 0.0,
+    syy: 4.0,
+    sxz: 0.0,
+    syz: 0.0,
+    szz: Some(39999996000000104.0),
+  }
+  const checker_rms_ok = match plane_rms_against_stats(poly.plane(0.0, 0.0, 99999995.0), st_checker, 0.0, 0.0) {
+    Some(r) => f64_abs(r - 1.0) < 0.0001
+    None => false
+  }
+  if !checker_rms_ok {
+    return false
+  }
+
+  // (c) Centered LM objective accepts step at z = 1e8 from z0 = 1e8 + 0.25.
+  const high_z_solve_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "hi_z",
+        outer: [poly.pt2(-2.0, -2.0), poly.pt2(2.0, -2.0), poly.pt2(2.0, 2.0), poly.pt2(-2.0, 2.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 100000000.25),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: Some(st_high_z),
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const hi_z_res = solve_roof(high_z_solve_model, default_config())
+  if f64_abs(hi_z_res.model.facets[0].plane.c - 100000000.0) > 0.001 {
+    return false
+  }
+
+  // (d) Valid LiDAR lacking szz must report None RMS (never fall back to DSM).
+  const st_no_szz = roof.LidarStats { ..st_dom_lidar, szz: None }
+  const no_szz_facet = roof.RoofFacet { ..dom_model.facets[0], lidar_stats: Some(st_no_szz), dsm_stats: Some(st_y_dsm) }
+  const no_szz_ok = match facet_obs_rms(no_szz_facet, no_szz_facet.plane, 0.0, 0.0) {
+    Some(_) => false
+    None => true
+  }
+  if !no_szz_ok {
+    return false
+  }
+
+  // (e) Area centroid agrees for open and explicitly closed rings.
+  const open_sq = roof.RoofFacet {
+    ..dom_model.facets[0],
+    outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+  }
+  const closed_sq = roof.RoofFacet {
+    ..open_sq,
+    outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0), poly.pt2(0.0, 0.0)],
+  }
+  const c_open = facet_centroid_2d(open_sq)
+  const c_closed = facet_centroid_2d(closed_sq)
+  if f64_abs(c_open.x - 2.0) > 0.0001 || f64_abs(c_closed.x - 2.0) > 0.0001 || f64_abs(c_closed.y - 2.0) > 0.0001 {
+    return false
+  }
+
+  // (f) Overflowing data_weight_scale reports invalid_data_weight error cleanly instead of silent no-op.
+  const e10 = 10000000000.0
+  const e20 = e10 * e10
+  const e40 = e20 * e20
+  const e80 = e40 * e40
+  const e160 = e80 * e80
+  const huge_scale = e160 * e80 * e40 * e20 * 100000000.0
+  const overflow_model = roof.RoofModel {
+    facets: [roof.RoofFacet { ..dom_model.facets[0], data_weight_scale: Some(huge_scale) }],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const ovf_res = solve_roof(overflow_model, default_config())
+  return !ovf_res.after_report.ok && roof_check.has_defect_code(ovf_res.after_report, "invalid_data_weight")
 }
