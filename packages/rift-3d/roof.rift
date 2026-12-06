@@ -19,7 +19,7 @@ type LidarStats = record {
   syy: F64
   sxz: F64
   syz: F64
-  szz: F64
+  szz: Option<F64>
 }
 
 /// A single planar roof facet with exact 2D plan polygon, optional holes (e.g., dormer cutouts), and exact plane `z = a*x + b*y + c`.
@@ -194,11 +194,16 @@ function json_lidar_stats(v: Json) -> Result<LidarStats, Text> {
       const syy = json_f64(obj_req(obj, "syy", "lidar_stats")?)?
       const sxz = json_f64(obj_req(obj, "sxz", "lidar_stats")?)?
       const syz = json_f64(obj_req(obj, "syz", "lidar_stats")?)?
-      const szz = match map_get<Text, Json>(obj, "szz") {
-        Some(zv) => json_f64(zv)?
-        None => 0.0
+      const szz: Option<F64> = match map_get<Text, Json>(obj, "szz") {
+        Some(Json.Null) => None
+        Some(zv) => Some(json_f64(zv)?)
+        None => None
       }
-      if sxx < 0.0 || syy < 0.0 || szz < 0.0 {
+      const szz_neg = match szz {
+        Some(sv) => sv < 0.0
+        None => false
+      }
+      if sxx < 0.0 || syy < 0.0 || szz_neg {
         return Err("lidar_stats quadratic sums `sxx`, `syy`, `szz` must be non-negative")
       }
       return Ok(LidarStats {
@@ -417,7 +422,11 @@ function lidar_stats_to_json(st: LidarStats) -> Json {
   o = map_set<Text, Json>(o, "syy", Json.Float(st.syy))
   o = map_set<Text, Json>(o, "sxz", Json.Float(st.sxz))
   o = map_set<Text, Json>(o, "syz", Json.Float(st.syz))
-  o = map_set<Text, Json>(o, "szz", Json.Float(st.szz))
+  match st.szz {
+    Some(v) => o = map_set<Text, Json>(o, "szz", Json.Float(v))
+    None => {
+    }
+  }
   return Json.Object(o)
 }
 

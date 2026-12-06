@@ -87,11 +87,19 @@ function span_matches_admitted(
   p0: poly.Pt2,
   p1: poly.Pt2
 ) -> Bool {
+  const ux = p1.x - p0.x
+  const uy = p1.y - p0.y
   for s in spans {
     if s.fa == fa && s.fb == fb {
-      const ov = roof_check.parallel_overlap(s.p0, s.p1, p0, p1, 0.12)
-      if ov.found && ov.perp_dist <= 0.04 {
-        return true
+      // Require both tight perpendicular proximity (<= 5 mm) AND same CCW edge direction so
+      // opposite sides of a narrow cutout (e.g. 35 mm wide) never cross-match.
+      const sx = s.p1.x - s.p0.x
+      const sy = s.p1.y - s.p0.y
+      if sx * ux + sy * uy > 0.0 {
+        const ov = roof_check.parallel_overlap(s.p0, s.p1, p0, p1, 0.12)
+        if ov.found && ov.perp_dist <= 0.005 {
+          return true
+        }
       }
     }
   }
@@ -246,7 +254,11 @@ function facet_area_2d(f: roof.RoofFacet) -> F64 {
 /// (preventing spurious binary64 cancellation from rejecting consistent zero-variance moments during translation),
 /// and requires a nearby moment origin (`|ox - cx|, |oy - cy| <= 10000 m`).
 function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<LocalStats> {
-  if st.n <= 0.0 || !f64_is_finite(st.n) || !f64_is_finite(st.ox) || !f64_is_finite(st.oy) || !f64_is_finite(st.sx) || !f64_is_finite(st.sy) || !f64_is_finite(st.sz) || !f64_is_finite(st.sxx) || !f64_is_finite(st.sxy) || !f64_is_finite(st.syy) || !f64_is_finite(st.sxz) || !f64_is_finite(st.syz) || !f64_is_finite(st.szz) {
+  const szz_val = match st.szz {
+    Some(v) => v
+    None => 0.0
+  }
+  if st.n <= 0.0 || !f64_is_finite(st.n) || !f64_is_finite(st.ox) || !f64_is_finite(st.oy) || !f64_is_finite(st.sx) || !f64_is_finite(st.sy) || !f64_is_finite(st.sz) || !f64_is_finite(st.sxx) || !f64_is_finite(st.sxy) || !f64_is_finite(st.syy) || !f64_is_finite(st.sxz) || !f64_is_finite(st.syz) || !f64_is_finite(szz_val) {
     return None
   }
   const dx = st.ox - cx
@@ -305,6 +317,25 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
   } else if cov_xy < -max_cov {
     cov_xy = -max_cov
   }
+  // When `szz` was explicitly supplied, verify centered Z variance PSD and Cauchy-Schwarz bounds
+  // on `cov_xz` and `cov_yz` so impossible Z cross-moments cannot produce unbounded slopes.
+  match st.szz {
+    Some(szz_in) => {
+      const var_z = szz_in - st.sz * mz
+      const eps_z = 0.00000000000001 * f64_max(1.0, f64_abs(szz_in) + f64_abs(st.sz * mz))
+      if var_z < -eps_z {
+        return None
+      }
+      const vz = f64_max(0.0, var_z)
+      const tol_xz = f64_max(0.000000000001, (var_x + eps_x) * eps_z + (vz + eps_z) * eps_x + 0.000000000001 * var_x * vz)
+      const tol_yz = f64_max(0.000000000001, (var_y + eps_y) * eps_z + (vz + eps_z) * eps_y + 0.000000000001 * var_y * vz)
+      if cov_xz * cov_xz > var_x * vz + tol_xz || cov_yz * cov_yz > var_y * vz + tol_yz {
+        return None
+      }
+    }
+    None => {
+    }
+  }
   // 2. Reconstruct moments at `(cx, cy)` directly from the translation-invariant centered covariance + shifted mean.
   const cu = mx0 + dx
   const cv = my0 + dy
@@ -328,7 +359,7 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
     svv: svv,
     suz: suz,
     svz: svz,
-    szz: st.szz,
+    szz: szz_val,
   })
 }
 
@@ -1375,17 +1406,17 @@ function collect_newly_closed_plan_gap_spans(
                   }
                 }
                 if from_pg {
+                  if enforce_seam_cap {
+                    const dz0 = f64_abs(poly.eval_plane(afa.plane, aov.p0.x, aov.p0.y) - poly.eval_plane(afb.plane, aov.p0.x, aov.p0.y))
+                    const dz1 = f64_abs(poly.eval_plane(afa.plane, aov.p1.x, aov.p1.y) - poly.eval_plane(afb.plane, aov.p1.x, aov.p1.y))
+                    if f64_max(dz0, dz1) > cfg.max_seam_snap_m {
+                      return ClosedSpansCheck { ok: false, newly_closed: [] }
+                    }
+                  }
                   if p == target_i && q == target_j {
                     target_closed = true
                   }
                   if !roof_check.has_declared_flashing(after_edges, aov.p0, aov.p1) {
-                    if enforce_seam_cap {
-                      const dz0 = f64_abs(poly.eval_plane(afa.plane, aov.p0.x, aov.p0.y) - poly.eval_plane(afb.plane, aov.p0.x, aov.p0.y))
-                      const dz1 = f64_abs(poly.eval_plane(afa.plane, aov.p1.x, aov.p1.y) - poly.eval_plane(afb.plane, aov.p1.x, aov.p1.y))
-                      if f64_max(dz0, dz1) > cfg.max_seam_snap_m {
-                        return ClosedSpansCheck { ok: false, newly_closed: [] }
-                      }
-                    }
                     if !span_matches_admitted(newly_closed, p, q, aov.p0, aov.p1) {
                       newly_closed = list_push<AdmittedSpan>(newly_closed, AdmittedSpan { fa: p, fb: q, p0: aov.p0, p1: aov.p1 })
                     }
@@ -1777,7 +1808,8 @@ function snap_shared_vertices_to_intersections(
             }
             const before_pg = count_plan_gaps(facets, cfg.plan_gap_max_m)
             const shifted = shift_coincident_vertex(facets, edges, pt, dx, dy, 0.01)
-            if max_cumulative_vertex_shift(orig_facets, shifted.facets, orig_edges, shifted.edges) <= cfg.max_vertex_shift_m + 0.000001 &&
+            if list_length<I64>(facets_touching_point(facets, pt, 0.01)) > 0 &&
+              max_cumulative_vertex_shift(orig_facets, shifted.facets, orig_edges, shifted.edges) <= cfg.max_vertex_shift_m + 0.000001 &&
               facets_geometrically_valid(shifted.facets, touched) &&
               count_plan_gaps(shifted.facets, cfg.plan_gap_max_m) <= before_pg &&
               !snap_creates_seam_gap(facets, edges, shifted.facets, shifted.edges, touched) {
@@ -2188,7 +2220,28 @@ function stats_from_points(pts: List<vec3.Vec3>, ox: F64, oy: F64) -> roof.Lidar
     syy: syy,
     sxz: sxz,
     syz: syz,
-    szz: szz,
+    szz: Some(szz),
+  }
+}
+
+function scale_stats(st: roof.LidarStats, factor: F64) -> roof.LidarStats {
+  const scaled_szz = match st.szz {
+    Some(v) => Some(v * factor)
+    None => None
+  }
+  return roof.LidarStats {
+    ox: st.ox,
+    oy: st.oy,
+    n: st.n * factor,
+    sx: st.sx * factor,
+    sy: st.sy * factor,
+    sz: st.sz * factor,
+    sxx: st.sxx * factor,
+    sxy: st.sxy * factor,
+    syy: st.syy * factor,
+    sxz: st.sxz * factor,
+    syz: st.syz * factor,
+    szz: scaled_szz,
   }
 }
 
@@ -2266,20 +2319,7 @@ example verify_global_roof_solver()
     k = k + 1
   }
   const st_heavy_raw = stats_from_points(heavy_pts, 5.0, 2.0)
-  const st_heavy = roof.LidarStats {
-    ox: st_heavy_raw.ox,
-    oy: st_heavy_raw.oy,
-    n: st_heavy_raw.n * 100.0,
-    sx: st_heavy_raw.sx * 100.0,
-    sy: st_heavy_raw.sy * 100.0,
-    sz: st_heavy_raw.sz * 100.0,
-    sxx: st_heavy_raw.sxx * 100.0,
-    sxy: st_heavy_raw.sxy * 100.0,
-    syy: st_heavy_raw.syy * 100.0,
-    sxz: st_heavy_raw.sxz * 100.0,
-    syz: st_heavy_raw.syz * 100.0,
-    szz: st_heavy_raw.szz * 100.0,
-  }
+  const st_heavy = scale_stats(st_heavy_raw, 100.0)
   const light_pts: List<vec3.Vec3> = [
     vec3.v3(1.0, 5.0, 4.8),
     vec3.v3(9.0, 5.0, 4.8),
@@ -2358,9 +2398,29 @@ example verify_solver_invariants()
     syy: 0.0,
     sxz: 0.0,
     syz: 2.0,
-    szz: 36.0,
+    szz: Some(36.0),
   }
   match shift_lidar_stats(zero_var_bad, 0.0, 0.0) {
+    Some(_) => return false
+    None => {
+    }
+  }
+  // Inconsistent Z variance (var_z = 0 paired with cov_xz = 0.01) must be rejected when szz is supplied.
+  const bad_z_moments = roof.LidarStats {
+    ox: 0.0,
+    oy: 0.0,
+    n: 4.0,
+    sx: 32768.0,
+    sy: 32768.0,
+    sz: 16.0,
+    sxx: 268435456.0 + 0.000003814697265625,
+    sxy: 268435456.0,
+    syy: 268435456.0 + 0.000003814697265625,
+    sxz: 131072.01,
+    syz: 131072.0,
+    szz: Some(64.0),
+  }
+  match shift_lidar_stats(bad_z_moments, 8192.0, 8192.0) {
     Some(_) => return false
     None => {
     }
@@ -2409,20 +2469,7 @@ example verify_solver_invariants()
     vec3.v3(5.0, 3.0, 4.0),
     vec3.v3(7.0, 3.0, 4.0),
   ], 6.0, 2.0)
-  const mid_pts_strong = roof.LidarStats {
-    ox: mid_pts_raw.ox,
-    oy: mid_pts_raw.oy,
-    n: mid_pts_raw.n * 1000.0,
-    sx: mid_pts_raw.sx * 1000.0,
-    sy: mid_pts_raw.sy * 1000.0,
-    sz: mid_pts_raw.sz * 1000.0,
-    sxx: mid_pts_raw.sxx * 1000.0,
-    sxy: mid_pts_raw.sxy * 1000.0,
-    syy: mid_pts_raw.syy * 1000.0,
-    sxz: mid_pts_raw.sxz * 1000.0,
-    syz: mid_pts_raw.syz * 1000.0,
-    szz: mid_pts_raw.szz * 1000.0,
-  }
+  const mid_pts_strong = scale_stats(mid_pts_raw, 1000.0)
   const flash_model = roof.RoofModel {
     facets: [
       roof.RoofFacet {
@@ -3046,40 +3093,14 @@ example verify_solver_invariants()
     vec3.v3(1.0, 3.0, 3.0),
     vec3.v3(3.0, 3.0, 3.0),
   ], 2.0, 2.0)
-  const strong_lo = roof.LidarStats {
-    ox: raw_lo.ox,
-    oy: raw_lo.oy,
-    n: raw_lo.n * 10000.0,
-    sx: raw_lo.sx * 10000.0,
-    sy: raw_lo.sy * 10000.0,
-    sz: raw_lo.sz * 10000.0,
-    sxx: raw_lo.sxx * 10000.0,
-    sxy: raw_lo.sxy * 10000.0,
-    syy: raw_lo.syy * 10000.0,
-    sxz: raw_lo.sxz * 10000.0,
-    syz: raw_lo.syz * 10000.0,
-    szz: raw_lo.szz * 10000.0,
-  }
+  const strong_lo = scale_stats(raw_lo, 10000.0)
   const raw_hi = stats_from_points([
     vec3.v3(5.0, 1.0, 4.2),
     vec3.v3(9.0, 1.0, 4.2),
     vec3.v3(5.0, 3.0, 4.2),
     vec3.v3(9.0, 3.0, 4.2),
   ], 7.0, 2.0)
-  const strong_hi = roof.LidarStats {
-    ox: raw_hi.ox,
-    oy: raw_hi.oy,
-    n: raw_hi.n * 10000.0,
-    sx: raw_hi.sx * 10000.0,
-    sy: raw_hi.sy * 10000.0,
-    sz: raw_hi.sz * 10000.0,
-    sxx: raw_hi.sxx * 10000.0,
-    sxy: raw_hi.sxy * 10000.0,
-    syy: raw_hi.syy * 10000.0,
-    sxz: raw_hi.sxz * 10000.0,
-    syz: raw_hi.syz * 10000.0,
-    szz: raw_hi.szz * 10000.0,
-  }
+  const strong_hi = scale_stats(raw_hi, 10000.0)
   const split_model = roof.RoofModel {
     facets: [
       roof.RoofFacet {
