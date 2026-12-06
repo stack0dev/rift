@@ -22,6 +22,12 @@ type SolveConfig = record {
   snap_seam_vertices: Bool
   /// Maximum XY displacement (meters) allowed for any single vertex during plan/intersection snapping.
   max_vertex_shift_m: F64
+  /// Quadratic slope regularization weight anchoring seamed facets toward their input `(a, b)` slope
+  /// so narrow or sparsely sampled facets shift vertically instead of over-steepening to chase seams.
+  slope_reg_weight: F64
+  /// Maximum allowed 2D slope-vector drift (in rise-over-12 pitch units, e.g. `2.0` -> `|Δ(a,b)| <= 2/12`)
+  /// from the original input plane on seamed facets, enforced as a hard projected radius (`<= 0.0` disables).
+  max_pitch_drift_12: F64
   /// Maximum Levenberg-Marquardt iterations per plane-optimization pass.
   max_iters: I64
 }
@@ -36,6 +42,8 @@ function default_config() -> SolveConfig {
     plan_gap_max_m: 0.30,
     snap_seam_vertices: true,
     max_vertex_shift_m: 0.25,
+    slope_reg_weight: 100.0,
+    max_pitch_drift_12: 2.0,
     max_iters: 24,
   }
 }
@@ -845,12 +853,96 @@ function seam_quad_weight(s: SharedSeam, stats: List<LocalStats>, cfg: SolveConf
   return base * 0.5
 }
 
-/// Evaluates the coupled global objective `E(theta) = E_data(theta) + E_seam(theta) + E_reg(theta)`.
+/// Computes total lever-arm-weighted incident seam slope stiffness per facet (0.0 for standalone
+/// seam-free facets) so the pitch-drift barrier scales consistently across both narrow dormers and
+/// wide multi-meter spans.
+function compute_incident_seam_weights(
+  nf: I64,
+  seams: List<SharedSeam>,
+  stats: List<LocalStats>,
+  cx: F64,
+  cy: F64,
+  cfg: SolveConfig
+) -> List<F64> {
+  var weights: List<F64> = []
+  var i = 0
+  while i < nf {
+    weights = list_push<F64>(weights, 0.0)
+    i = i + 1
+  }
+  for s in seams {
+    const w_total = 2.0 * seam_quad_weight(s, stats, cfg)
+    if w_total > 0.0 {
+      const mx = (s.p0.x + s.p1.x) * 0.5
+      const my = (s.p0.y + s.p1.y) * 0.5
+      const len_term = (s.length * s.length) / 12.0
+      const sta = stats[s.fa]
+      const fax = cx + (if sta.n > 0.0 { sta.su / sta.n } else { 0.0 })
+      const fay = cy + (if sta.n > 0.0 { sta.sv / sta.n } else { 0.0 })
+      const lever_a = f64_max(1.0, (mx - fax) * (mx - fax) + (my - fay) * (my - fay) + len_term)
+      const stb = stats[s.fb]
+      const fbx = cx + (if stb.n > 0.0 { stb.su / stb.n } else { 0.0 })
+      const fby = cy + (if stb.n > 0.0 { stb.sv / stb.n } else { 0.0 })
+      const lever_b = f64_max(1.0, (mx - fbx) * (mx - fbx) + (my - fby) * (my - fby) + len_term)
+      weights = list_set<F64>(weights, s.fa, weights[s.fa] + w_total * lever_a)
+      weights = list_set<F64>(weights, s.fb, weights[s.fb] + w_total * lever_b)
+    }
+  }
+  return weights
+}
+
+/// Projects every seamed facet's `(a, b)` slope radially into the closed disk
+/// `hypot(a - a0, b - b0) <= tau`, adjusting `c` to preserve plane height at the facet's sample center.
+/// Seam-free facets (`inc_seam_w[i] <= 0.0`) and disabled limits (`tau <= 0.0`) are left untouched.
+function project_theta_slope_radius(
+  theta: List<F64>,
+  theta_prior: List<F64>,
+  stats: List<LocalStats>,
+  inc_seam_w: List<F64>,
+  tau: F64
+) -> List<F64> {
+  if tau <= 0.0 {
+    return theta
+  }
+  const nf = list_length<LocalStats>(stats)
+  var out = theta
+  var i = 0
+  while i < nf {
+    if inc_seam_w[i] > 0.0 {
+      const base = i * 3
+      const a0 = theta_prior[base]
+      const b0 = theta_prior[base + 1]
+      const a = out[base]
+      const b = out[base + 1]
+      const da = a - a0
+      const db = b - b0
+      const ds = f64_sqrt(da * da + db * db)
+      if ds > tau {
+        // Shrink by 1e-12 inside tau so binary64 rounding never leaves hypot(da, db) > tau.
+        const s = (tau / ds) * (1.0 - 0.000000000001)
+        const na = a0 + da * s
+        const nb = b0 + db * s
+        const st = stats[i]
+        const cu = if st.n > 0.0 { st.su / st.n } else { 0.0 }
+        const cv = if st.n > 0.0 { st.sv / st.n } else { 0.0 }
+        const nc = out[base + 2] - (na - a) * cu - (nb - b) * cv
+        out = list_set<F64>(out, base, na)
+        out = list_set<F64>(out, base + 1, nb)
+        out = list_set<F64>(out, base + 2, nc)
+      }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+/// Evaluates the coupled global objective `E(theta) = E_data(theta) + E_seam(theta) + E_reg(theta) + E_slope(theta)`.
 function eval_objective(
   theta: List<F64>,
-  theta0: List<F64>,
+  theta_prior: List<F64>,
   stats: List<LocalStats>,
   seams: List<SharedSeam>,
+  inc_seam_w: List<F64>,
   cx: F64,
   cy: F64,
   cfg: SolveConfig
@@ -878,10 +970,13 @@ function eval_objective(
       2.0 * c * st.sz +
       st.szz
     total = total + 0.5 * cfg.data_weight * quad
-    const da = a - theta0[i * 3]
-    const db = b - theta0[i * 3 + 1]
-    const dc = c - theta0[i * 3 + 2]
+    const da = a - theta_prior[i * 3]
+    const db = b - theta_prior[i * 3 + 1]
+    const dc = c - theta_prior[i * 3 + 2]
     total = total + 0.5 * reg_eps * (da * da + db * db + dc * dc)
+    if inc_seam_w[i] > 0.0 && cfg.slope_reg_weight > 0.0 {
+      total = total + 0.5 * cfg.slope_reg_weight * (da * da + db * db)
+    }
     i = i + 1
   }
 
@@ -926,8 +1021,10 @@ type PlaneSolveOut = record {
 }
 
 /// Coupled global Levenberg-Marquardt optimizer over all `3*F` facet plane parameters simultaneously.
+/// `theta_init` is the warm-start state; `theta_prior` is the original input plane state anchoring slope priors.
 function optimize_planes_lm(
   theta_init: List<F64>,
+  theta_prior: List<F64>,
   stats: List<LocalStats>,
   seams: List<SharedSeam>,
   cx: F64,
@@ -939,8 +1036,11 @@ function optimize_planes_lm(
   if nf == 0 {
     return PlaneSolveOut { theta: theta_init, iterations: 0 }
   }
-  var theta = theta_init
-  var cur_obj = eval_objective(theta, theta_init, stats, seams, cx, cy, cfg)
+  const inc_seam_w = compute_incident_seam_weights(nf, seams, stats, cx, cy, cfg)
+  const tau = cfg.max_pitch_drift_12 / 12.0
+  // Project warm start onto the feasible slope-drift disk so newly seamed facets also obey the limit.
+  var theta = project_theta_slope_radius(theta_init, theta_prior, stats, inc_seam_w, tau)
+  var cur_obj = eval_objective(theta, theta_prior, stats, seams, inc_seam_w, cx, cy, cfg)
   var lambda = 0.001
   var iters = 0
   const reg_eps = 0.00001
@@ -962,7 +1062,7 @@ function optimize_planes_lm(
       gi = gi + 1
     }
 
-    // 1. Assemble block-diagonal data/LiDAR Hessian and gradient.
+    // 1. Assemble block-diagonal data/LiDAR + quadratic slope-prior Hessian and gradient.
     var fi = 0
     while fi < nf {
       const st = stats[fi]
@@ -970,21 +1070,33 @@ function optimize_planes_lm(
       const a = theta[base]
       const b = theta[base + 1]
       const c = theta[base + 2]
+      const da = a - theta_prior[base]
+      const db = b - theta_prior[base + 1]
+      const dc = c - theta_prior[base + 2]
       const dw = cfg.data_weight
+      const sw = inc_seam_w[fi]
+      const slope_w = if sw > 0.0 { cfg.slope_reg_weight } else { 0.0 }
 
-      h = add_mat(h, dim, base, base, dw * st.suu + reg_eps)
-      h = add_mat(h, dim, base, base + 1, dw * st.suv)
+      const h_aa = dw * st.suu + reg_eps + slope_w
+      const h_ab = dw * st.suv
+      const h_bb = dw * st.svv + reg_eps + slope_w
+      const g_a = dw * (a * st.suu + b * st.suv + c * st.su - st.suz) + (reg_eps + slope_w) * da
+      const g_b = dw * (a * st.suv + b * st.svv + c * st.sv - st.svz) + (reg_eps + slope_w) * db
+      const g_c = dw * (a * st.su + b * st.sv + c * st.n - st.sz) + reg_eps * dc
+
+      h = add_mat(h, dim, base, base, h_aa)
+      h = add_mat(h, dim, base, base + 1, h_ab)
       h = add_mat(h, dim, base, base + 2, dw * st.su)
-      h = add_mat(h, dim, base + 1, base, dw * st.suv)
-      h = add_mat(h, dim, base + 1, base + 1, dw * st.svv + reg_eps)
+      h = add_mat(h, dim, base + 1, base, h_ab)
+      h = add_mat(h, dim, base + 1, base + 1, h_bb)
       h = add_mat(h, dim, base + 1, base + 2, dw * st.sv)
       h = add_mat(h, dim, base + 2, base, dw * st.su)
       h = add_mat(h, dim, base + 2, base + 1, dw * st.sv)
       h = add_mat(h, dim, base + 2, base + 2, dw * st.n + reg_eps)
 
-      g = add_vec(g, base, dw * (a * st.suu + b * st.suv + c * st.su - st.suz) + reg_eps * (a - theta_init[base]))
-      g = add_vec(g, base + 1, dw * (a * st.suv + b * st.svv + c * st.sv - st.svz) + reg_eps * (b - theta_init[base + 1]))
-      g = add_vec(g, base + 2, dw * (a * st.su + b * st.sv + c * st.n - st.sz) + reg_eps * (c - theta_init[base + 2]))
+      g = add_vec(g, base, g_a)
+      g = add_vec(g, base + 1, g_b)
+      g = add_vec(g, base + 2, g_c)
       fi = fi + 1
     }
 
@@ -1029,7 +1141,36 @@ function optimize_planes_lm(
       }
     }
 
-    // 3. Apply Marquardt diagonal damping and solve H_damped * delta = -g.
+    // 2b. Active-set radial stiffening for facets on the slope-drift boundary whose negative gradient
+    //     points outward: steers the Newton step tangentially along the feasible circle + height
+    //     (disabled during high-lambda fallback so projected steepest descent always remains available).
+    if tau > 0.0 && lambda < 10.0 {
+      var ai = 0
+      while ai < nf {
+        if inc_seam_w[ai] > 0.0 {
+          const base = ai * 3
+          const da = theta[base] - theta_prior[base]
+          const db = theta[base + 1] - theta_prior[base + 1]
+          const ds = f64_sqrt(da * da + db * db)
+          if ds >= tau * 0.99999 {
+            const ux = da / ds
+            const uy = db / ds
+            const radial_g = g[base] * ux + g[base + 1] * uy
+            if radial_g < 0.0 {
+              const diag_scale = f64_max(1.0, f64_max(h[base * dim + base], h[(base + 1) * dim + (base + 1)]))
+              const w_rad = 1000000.0 * diag_scale
+              h = add_mat(h, dim, base, base, w_rad * ux * ux)
+              h = add_mat(h, dim, base, base + 1, w_rad * ux * uy)
+              h = add_mat(h, dim, base + 1, base, w_rad * ux * uy)
+              h = add_mat(h, dim, base + 1, base + 1, w_rad * uy * uy)
+            }
+          }
+        }
+        ai = ai + 1
+      }
+    }
+
+    // 3. Apply Marquardt diagonal damping, solve H_damped * delta = -g, and project into hard radius.
     var rhs: List<F64> = []
     var di = 0
     while di < dim {
@@ -1041,18 +1182,23 @@ function optimize_planes_lm(
 
     match solve_spd(h, rhs, dim) {
       Some(delta) => {
-        var cand: List<F64> = []
-        var max_step = 0.0
+        var cand_raw: List<F64> = []
         var ci = 0
         while ci < dim {
-          const dv = delta[ci]
-          if f64_abs(dv) > max_step {
-            max_step = f64_abs(dv)
-          }
-          cand = list_push<F64>(cand, theta[ci] + dv)
+          cand_raw = list_push<F64>(cand_raw, theta[ci] + delta[ci])
           ci = ci + 1
         }
-        const cand_obj = eval_objective(cand, theta_init, stats, seams, cx, cy, cfg)
+        const cand = project_theta_slope_radius(cand_raw, theta_prior, stats, inc_seam_w, tau)
+        var max_step = 0.0
+        var si = 0
+        while si < dim {
+          const dv = f64_abs(cand[si] - theta[si])
+          if dv > max_step {
+            max_step = dv
+          }
+          si = si + 1
+        }
+        const cand_obj = eval_objective(cand, theta_prior, stats, seams, inc_seam_w, cx, cy, cfg)
         if cand_obj <= cur_obj + 0.000000000001 {
           theta = cand
           const rel_drop = cur_obj - cand_obj
@@ -2159,6 +2305,8 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     plan_gap_max_m: f64_max(0.0, raw_cfg.plan_gap_max_m),
     snap_seam_vertices: raw_cfg.snap_seam_vertices,
     max_vertex_shift_m: f64_max(0.0, raw_cfg.max_vertex_shift_m),
+    slope_reg_weight: if f64_is_finite(raw_cfg.slope_reg_weight) { f64_max(0.0, raw_cfg.slope_reg_weight) } else { 0.0 },
+    max_pitch_drift_12: if f64_is_finite(raw_cfg.max_pitch_drift_12) { f64_max(0.0, raw_cfg.max_pitch_drift_12) } else { 0.0 },
     max_iters: int_max(1, int_min(200, raw_cfg.max_iters)),
   }
   const before_rep = roof_check.validate_roof(model)
@@ -2189,7 +2337,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   // can never re-admit a pre-existing structural step.
   var admitted_spans = collect_initial_admitted_spans(cur_model, model.facets, cfg.max_seam_snap_m)
   var seams1 = collect_solver_seams(cur_model, model.facets, admitted_spans)
-  const lm1 = optimize_planes_lm(theta0, stats, seams1, cx, cy, cfg)
+  const lm1 = optimize_planes_lm(theta0, theta0, stats, seams1, cx, cy, cfg)
   var cur_theta = lm1.theta
   var total_iters = lm1.iterations
   const applied1 = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -2205,7 +2353,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     plan_gaps_closed = plan_gaps_closed + plan_out2.closed_count
     admitted_spans = plan_out2.admitted_spans
     seams1 = collect_solver_seams(cur_model, model.facets, admitted_spans)
-    const lm1b = optimize_planes_lm(cur_theta, stats, seams1, cx, cy, cfg)
+    const lm1b = optimize_planes_lm(cur_theta, theta0, stats, seams1, cx, cy, cfg)
     cur_theta = lm1b.theta
     total_iters = total_iters + lm1b.iterations
     const applied1b = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -2222,7 +2370,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     cur_model = roof.RoofModel { ..cur_model, facets: vsnap.facets, edges: vsnap.edges }
     admitted_spans = vsnap.admitted_spans
     const seams2 = collect_solver_seams(cur_model, model.facets, admitted_spans)
-    const lm2 = optimize_planes_lm(cur_theta, stats, seams2, cx, cy, cfg)
+    const lm2 = optimize_planes_lm(cur_theta, theta0, stats, seams2, cx, cy, cfg)
     total_iters = total_iters + lm2.iterations
     const applied2 = apply_theta_to_facets(cur_model.facets, model.facets, lm2.theta, cx, cy)
     cur_model = roof.RoofModel { ..cur_model, facets: applied2.facets }
@@ -3613,5 +3761,227 @@ example verify_solver_invariants()
   }
   const split_cfg = SolveConfig { ..default_config(), seam_weight: 10.0 }
   const split_res = solve_roof(split_model, split_cfg)
-  return split_res.after_max_seam_gap_m > 0.85 && split_res.after_seam_rms_m > 0.85
+  if !(split_res.after_max_seam_gap_m > 0.85 && split_res.after_seam_rms_m > 0.85) {
+    return false
+  }
+
+  // 13. Slope regularization & pitch-drift barrier must prevent narrow/sparse facets (and wide facets
+  //     with large lever arms) from over-steepening or flipping normals while chasing mismatched seams.
+  const narrow_bridge_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "left_heavy",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(scale_stats(stats_from_points([
+          vec3.v3(1.0, 1.0, 3.0),
+          vec3.v3(3.0, 1.0, 3.0),
+          vec3.v3(1.0, 3.0, 3.0),
+          vec3.v3(3.0, 3.0, 3.0),
+        ], 2.0, 2.0), 500.0)),
+      },
+      roof.RoofFacet {
+        id: "narrow_mid",
+        outer: [poly.pt2(4.0, 0.0), poly.pt2(4.6, 0.0), poly.pt2(4.6, 4.0), poly.pt2(4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.35),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(stats_from_points([
+          vec3.v3(4.1, 1.0, 3.35),
+          vec3.v3(4.5, 1.0, 3.35),
+          vec3.v3(4.1, 3.0, 3.35),
+          vec3.v3(4.5, 3.0, 3.35),
+        ], 4.3, 2.0)),
+      },
+      roof.RoofFacet {
+        id: "right_heavy",
+        outer: [poly.pt2(4.6, 0.0), poly.pt2(8.6, 0.0), poly.pt2(8.6, 4.0), poly.pt2(4.6, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.70),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(scale_stats(stats_from_points([
+          vec3.v3(5.6, 1.0, 3.70),
+          vec3.v3(7.6, 1.0, 3.70),
+          vec3.v3(5.6, 3.0, 3.70),
+          vec3.v3(7.6, 3.0, 3.70),
+        ], 6.6, 2.0), 500.0)),
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const guarded_res = solve_roof(narrow_bridge_model, default_config())
+  const guarded_mid = guarded_res.model.facets[1].plane
+  const guarded_drift_12 = f64_sqrt(guarded_mid.a * guarded_mid.a + guarded_mid.b * guarded_mid.b) * 12.0
+  if guarded_drift_12 > 2.05 {
+    return false
+  }
+  // Confirm disabling both slope regularization and the pitch-drift barrier reproduces the steep tilt.
+  const unguarded_cfg = SolveConfig { ..default_config(), slope_reg_weight: 0.0, max_pitch_drift_12: 0.0 }
+  const unguarded_res = solve_roof(narrow_bridge_model, unguarded_cfg)
+  const unguarded_mid = unguarded_res.model.facets[1].plane
+  const unguarded_drift_12 = f64_sqrt(unguarded_mid.a * unguarded_mid.a + unguarded_mid.b * unguarded_mid.b) * 12.0
+  if unguarded_drift_12 < 8.0 {
+    return false
+  }
+
+  // Wide facet (20 m span) under large lever-arm seam torque must also respect max_pitch_drift_12.
+  const wide_torque_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "wide_main",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(20.0, 0.0), poly.pt2(20.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(stats_from_points([
+          vec3.v3(9.5, 1.0, 3.0),
+          vec3.v3(10.5, 1.0, 3.0),
+          vec3.v3(9.5, 3.0, 3.0),
+          vec3.v3(10.5, 3.0, 3.0),
+        ], 10.0, 2.0)),
+      },
+      roof.RoofFacet {
+        id: "left_anchor",
+        outer: [poly.pt2(-4.0, 0.0), poly.pt2(0.0, 0.0), poly.pt2(0.0, 4.0), poly.pt2(-4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 2.5),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(scale_stats(stats_from_points([
+          vec3.v3(-3.0, 1.0, 2.5),
+          vec3.v3(-1.0, 1.0, 2.5),
+          vec3.v3(-3.0, 3.0, 2.5),
+          vec3.v3(-1.0, 3.0, 2.5),
+        ], -2.0, 2.0), 500.0)),
+      },
+      roof.RoofFacet {
+        id: "right_anchor",
+        outer: [poly.pt2(20.0, 0.0), poly.pt2(24.0, 0.0), poly.pt2(24.0, 4.0), poly.pt2(20.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.5),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(scale_stats(stats_from_points([
+          vec3.v3(21.0, 1.0, 3.5),
+          vec3.v3(23.0, 1.0, 3.5),
+          vec3.v3(21.0, 3.0, 3.5),
+          vec3.v3(23.0, 3.0, 3.5),
+        ], 22.0, 2.0), 500.0)),
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const wide_cfg = SolveConfig { ..default_config(), max_pitch_drift_12: 0.25 }
+  const wide_res = solve_roof(wide_torque_model, wide_cfg)
+  const wide_p = wide_res.model.facets[0].plane
+  const wide_drift_12 = f64_sqrt(wide_p.a * wide_p.a + wide_p.b * wide_p.b) * 12.0
+  if wide_drift_12 > 0.250001 {
+    return false
+  }
+
+  // 14. Hard pitch-drift radius must hold even under massive (40,000-sample) LiDAR pull on seamed
+  //     facets and when a previously seam-free facet becomes newly seamed after Phase 2b gap closure.
+  const st_40k_left = scale_stats(
+    stats_from_points([
+      vec3.v3(2.0, 1.0, 3.5),
+      vec3.v3(2.0, 3.0, 4.5),
+    ], 2.0, 2.0),
+    20000.0
+  )
+  const st_40k_right = scale_stats(
+    stats_from_points([
+      vec3.v3(6.0, 1.0, 3.5),
+      vec3.v3(6.0, 3.0, 4.5),
+    ], 6.0, 2.0),
+    20000.0
+  )
+  const heavy_lidar_pair = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "hl_l",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 4.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_40k_left),
+      },
+      roof.RoofFacet {
+        id: "hl_r",
+        outer: [poly.pt2(4.0, 0.0), poly.pt2(8.0, 0.0), poly.pt2(8.0, 4.0), poly.pt2(4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 4.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_40k_right),
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const hl_cfg = SolveConfig { ..default_config(), seam_weight: 10.0 }
+  const hl_res = solve_roof(heavy_lidar_pair, hl_cfg)
+  const hl_p0 = hl_res.model.facets[0].plane
+  const hl_p1 = hl_res.model.facets[1].plane
+  const hl_d0 = f64_sqrt(hl_p0.a * hl_p0.a + hl_p0.b * hl_p0.b) * 12.0
+  const hl_d1 = f64_sqrt(hl_p1.a * hl_p1.a + hl_p1.b * hl_p1.b) * 12.0
+  if hl_d0 > 2.000001 || hl_d1 > 2.000001 || hl_d0 < 1.99 {
+    return false
+  }
+
+  // Newly seamed facet after Phase 2b plan-gap closure must project its warm start into the hard radius.
+  const newly_seamed_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "ns_l",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_40k_left),
+      },
+      roof.RoofFacet {
+        id: "ns_r",
+        outer: [poly.pt2(4.14, 0.0), poly.pt2(8.14, 0.0), poly.pt2(8.14, 4.0), poly.pt2(4.14, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 4.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(st_40k_right),
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const ns_res = solve_roof(newly_seamed_model, hl_cfg)
+  const ns_p0 = ns_res.model.facets[0].plane
+  const ns_p1 = ns_res.model.facets[1].plane
+  const ns_d0 = f64_sqrt(ns_p0.a * ns_p0.a + ns_p0.b * ns_p0.b) * 12.0
+  const ns_d1 = f64_sqrt(ns_p1.a * ns_p1.a + ns_p1.b * ns_p1.b) * 12.0
+  return ns_res.plan_gaps_closed == 1 && ns_d0 <= 2.000001 && ns_d1 <= 2.000001
 }
