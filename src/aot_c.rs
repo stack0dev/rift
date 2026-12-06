@@ -4468,9 +4468,9 @@ static void rift_set_exit_status(int64_t status) {
 static void rift_print_raw(RiftVal text_v) {
   const char *s = rift_text_str(text_v);
   size_t len = rift_text_byte_len(text_v);
-  if (len > 0) fwrite(s, 1, len, stdout);
-  fflush(stdout);
+  bool bad = (len > 0 && fwrite(s, 1, len, stdout) != len) || fflush(stdout) != 0;
   rift_drop(text_v);
+  if (bad) rift_trap("cannot write output");
 }
 
 static RiftVal rift_term_size(void) {
@@ -4517,6 +4517,7 @@ static struct termios rift_saved_termios;
 #endif
 static bool rift_raw_mode_active = false;
 static bool rift_raw_mode_atexit_set = false;
+static bool rift_raw_mode_shutting_down = false;
 
 static bool rift_term_raw_restore_locked(void) {
 #ifdef _WIN32
@@ -4562,12 +4563,17 @@ static bool rift_term_raw_restore_locked(void) {
 
 static void rift_term_raw_restore_atexit(void) {
   rift_tty_lock_acquire();
+  rift_raw_mode_shutting_down = true;
   (void)rift_term_raw_restore_locked();
   rift_tty_lock_release();
 }
 
 static RiftVal rift_term_raw_enter(void) {
   rift_tty_lock_acquire();
+  if (rift_raw_mode_shutting_down) {
+    rift_tty_lock_release();
+    return rift_val_result_err(rift_val_text_lit("process is exiting"));
+  }
   if (rift_raw_mode_active) {
     rift_tty_lock_release();
     return rift_val_result_ok(rift_val_unit());
@@ -6208,23 +6214,34 @@ static RiftVal rift_tls_open(int op, RiftVal source, RiftVal name, RiftVal file,
 const STDIN_RUNTIME: &str = r#"
 #ifdef _WIN32
 static volatile LONG rift_stdin_spin = 0;
+static volatile LONG rift_stdin_line_spin = 0;
 static void rift_stdin_lock_acquire(void) {
   while (InterlockedExchange(&rift_stdin_spin, 1) != 0) Sleep(0);
 }
 static void rift_stdin_lock_release(void) {
   InterlockedExchange(&rift_stdin_spin, 0);
 }
+static void rift_stdin_line_lock_acquire(void) {
+  while (InterlockedExchange(&rift_stdin_line_spin, 1) != 0) Sleep(0);
+}
+static void rift_stdin_line_lock_release(void) {
+  InterlockedExchange(&rift_stdin_line_spin, 0);
+}
 static uint16_t rift_stdin_high_surrogate = 0;
 #else
 static pthread_mutex_t rift_stdin_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t rift_stdin_line_lock = PTHREAD_MUTEX_INITIALIZER;
 static void rift_stdin_lock_acquire(void) { pthread_mutex_lock(&rift_stdin_lock); }
 static void rift_stdin_lock_release(void) { pthread_mutex_unlock(&rift_stdin_lock); }
+static void rift_stdin_line_lock_acquire(void) { pthread_mutex_lock(&rift_stdin_line_lock); }
+static void rift_stdin_line_lock_release(void) { pthread_mutex_unlock(&rift_stdin_line_lock); }
 #endif
 
 static uint8_t *rift_stdin_buf = NULL;
 static size_t rift_stdin_pos = 0;
 static size_t rift_stdin_len = 0;
 static size_t rift_stdin_cap = 0;
+static bool rift_stdin_eof = false;
 
 static void rift_stdin_buf_push(const uint8_t *src, size_t n) {
   if (n == 0) return;
@@ -6324,48 +6341,183 @@ static bool rift_stdin_drain_console(HANDLE h_in) {
   }
   return true;
 }
+
+typedef enum { RIFT_WIN_PIPE = 1, RIFT_WIN_DISK = 2, RIFT_WIN_CONSOLE = 3, RIFT_WIN_OTHER = 4 } RiftWinStdinKind;
+
+static bool rift_win_stdin_kind(HANDLE *h_out, RiftWinStdinKind *k_out) {
+  HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+  if (h == NULL || h == INVALID_HANDLE_VALUE) return false;
+  *h_out = h;
+  DWORD ft = GetFileType(h);
+  if (ft == FILE_TYPE_PIPE) { *k_out = RIFT_WIN_PIPE; return true; }
+  if (ft == FILE_TYPE_DISK) { *k_out = RIFT_WIN_DISK; return true; }
+  DWORD cmode = 0;
+  if (GetConsoleMode(h, &cmode)) { *k_out = RIFT_WIN_CONSOLE; return true; }
+  *k_out = RIFT_WIN_OTHER;
+  return true;
+}
+
+/* Called while holding `rift_stdin_lock`. Returns 1 on progress/EOF, 0 if would block, -1 on error. */
+static int rift_stdin_try_fill_locked(HANDLE h_in, RiftWinStdinKind kind) {
+  if (rift_stdin_eof) return 1;
+  if (kind == RIFT_WIN_PIPE) {
+    DWORD avail = 0;
+    if (!PeekNamedPipe(h_in, NULL, 0, NULL, &avail, NULL)) {
+      if (GetLastError() == ERROR_BROKEN_PIPE) { rift_stdin_eof = true; return 1; }
+      return -1;
+    }
+    if (avail == 0) return 0;
+    uint8_t chunk[4096];
+    DWORD want = (avail < (DWORD)sizeof(chunk)) ? avail : (DWORD)sizeof(chunk);
+    DWORD n = 0;
+    if (!ReadFile(h_in, chunk, want, &n, NULL)) {
+      if (GetLastError() == ERROR_BROKEN_PIPE) { rift_stdin_eof = true; return 1; }
+      return -1;
+    }
+    if (n == 0) rift_stdin_eof = true;
+    else rift_stdin_buf_push(chunk, (size_t)n);
+    return 1;
+  }
+  if (kind == RIFT_WIN_DISK) {
+    uint8_t chunk[4096];
+    DWORD n = 0;
+    if (!ReadFile(h_in, chunk, (DWORD)sizeof(chunk), &n, NULL)) return -1;
+    if (n == 0) rift_stdin_eof = true;
+    else rift_stdin_buf_push(chunk, (size_t)n);
+    return 1;
+  }
+  if (kind == RIFT_WIN_CONSOLE) {
+    size_t before = rift_stdin_len - rift_stdin_pos;
+    if (!rift_stdin_drain_console(h_in)) return -1;
+    return ((rift_stdin_len - rift_stdin_pos) > before) ? 1 : 0;
+  }
+  return -1;
+}
+#else
+/* Called while holding `rift_stdin_lock`. Returns 1 on progress/EOF, 0 if EAGAIN, -1 on error. */
+static int rift_stdin_try_fill_locked(int *err_out) {
+  if (rift_stdin_eof) return 1;
+  int orig_flags = fcntl(STDIN_FILENO, F_GETFL);
+  bool toggled = (orig_flags >= 0 && (orig_flags & O_NONBLOCK) == 0);
+  if (toggled) (void)fcntl(STDIN_FILENO, F_SETFL, orig_flags | O_NONBLOCK);
+  uint8_t chunk[4096];
+  ssize_t n;
+  int read_err = 0;
+  do {
+    n = read(STDIN_FILENO, chunk, sizeof(chunk));
+    read_err = (n < 0) ? errno : 0;
+  } while (n < 0 && read_err == EINTR);
+  if (toggled) (void)fcntl(STDIN_FILENO, F_SETFL, orig_flags);
+  if (n == 0) {
+    rift_stdin_eof = true;
+    return 1;
+  }
+  if (n > 0) {
+    rift_stdin_buf_push(chunk, (size_t)n);
+    return 1;
+  }
+  if (read_err == EAGAIN || read_err == EWOULDBLOCK) return 0;
+  if (err_out) *err_out = read_err;
+  return -1;
+}
 #endif
 
 static RiftVal rift_read_line(void) {
+  rift_stdin_line_lock_acquire();
   RiftStrBuf sb = { NULL, 0, 0 };
   bool got_any = false;
+#ifdef _WIN32
+  HANDLE h_in = NULL;
+  RiftWinStdinKind kind = RIFT_WIN_OTHER;
+  if (!rift_win_stdin_kind(&h_in, &kind)) {
+    rift_stdin_line_lock_release();
+    return rift_val_variant_unit(1);
+  }
+#endif
   for (;;) {
-    bool found_nl = false;
+    bool done = false;
+    bool progressed = false;
     rift_stdin_lock_acquire();
-    while (rift_stdin_pos < rift_stdin_len) {
-      uint8_t b = rift_stdin_buf[rift_stdin_pos++];
-      got_any = true;
-      if (b == '\n') {
+    size_t scan = rift_stdin_pos;
+    bool found_nl = false;
+    while (scan < rift_stdin_len) {
+      uint8_t b = rift_stdin_buf[scan];
+      if (b == '\n'
+#ifdef _WIN32
+          || (kind == RIFT_WIN_CONSOLE && b == '\r')
+#endif
+      ) {
         found_nl = true;
         break;
       }
-      rift_sb_putc(&sb, (char)b);
+      scan++;
     }
-    if (rift_stdin_pos == rift_stdin_len) {
-      rift_stdin_pos = 0;
-      rift_stdin_len = 0;
-    }
-    rift_stdin_lock_release();
-    if (found_nl) break;
-    uint8_t chunk[1024];
+    if (found_nl) {
+      for (size_t i = rift_stdin_pos; i < scan; i++) {
+        rift_sb_putc(&sb, (char)rift_stdin_buf[i]);
+      }
+      got_any = true;
+      rift_stdin_pos = scan + 1;
+      if (rift_stdin_pos == rift_stdin_len) {
+        rift_stdin_pos = 0;
+        rift_stdin_len = 0;
+      }
+      done = true;
+    } else if (rift_stdin_eof) {
+      if (rift_stdin_pos < rift_stdin_len) {
+        for (size_t i = rift_stdin_pos; i < rift_stdin_len; i++) {
+          rift_sb_putc(&sb, (char)rift_stdin_buf[i]);
+        }
+        got_any = true;
+        rift_stdin_pos = 0;
+        rift_stdin_len = 0;
+      }
+      done = true;
+    } else {
 #ifdef _WIN32
-    HANDLE h_in = GetStdHandle(STD_INPUT_HANDLE);
-    if (h_in == NULL || h_in == INVALID_HANDLE_VALUE) break;
-    DWORD n = 0;
-    if (!ReadFile(h_in, chunk, (DWORD)sizeof(chunk), &n, NULL) || n == 0) break;
-    size_t got = (size_t)n;
+      int fr = rift_stdin_try_fill_locked(h_in, kind);
 #else
-    ssize_t r;
-    do {
-      r = read(STDIN_FILENO, chunk, sizeof(chunk));
-    } while (r < 0 && errno == EINTR);
-    if (r <= 0) break;
-    size_t got = (size_t)r;
+      int rerr = 0;
+      int fr = rift_stdin_try_fill_locked(&rerr);
 #endif
-    rift_stdin_lock_acquire();
-    rift_stdin_buf_push(chunk, got);
+      if (fr < 0) {
+        if (rift_stdin_pos < rift_stdin_len) {
+          for (size_t i = rift_stdin_pos; i < rift_stdin_len; i++) {
+            rift_sb_putc(&sb, (char)rift_stdin_buf[i]);
+          }
+          got_any = true;
+          rift_stdin_pos = 0;
+          rift_stdin_len = 0;
+        }
+        done = true;
+      } else if (fr > 0) {
+        progressed = true;
+      }
+    }
     rift_stdin_lock_release();
+    if (done) break;
+    if (progressed) continue;
+    /* Wait outside `rift_stdin_lock` until stdin becomes readable. */
+#ifdef _WIN32
+    if (kind == RIFT_WIN_PIPE) {
+      Sleep(5);
+    } else if (kind == RIFT_WIN_CONSOLE) {
+      DWORD w = WaitForSingleObject(h_in, 50);
+      if (w != WAIT_OBJECT_0 && w != WAIT_TIMEOUT) break;
+    } else {
+      break;
+    }
+#else
+    struct pollfd pfd;
+    pfd.fd = STDIN_FILENO;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    int r = poll(&pfd, 1, 50);
+    if (r < 0 && errno != EINTR) break;
+    if (r > 0 && (pfd.revents & (POLLERR | POLLNVAL))) break;
+#endif
   }
+  rift_stdin_line_lock_release();
   if (!got_any) {
     free(sb.buf);
     return rift_val_variant_unit(1);
@@ -6382,136 +6534,82 @@ static RiftVal rift_read_stdin_within(int64_t max, int64_t ms) {
     snprintf(msg, sizeof(msg), "`read_stdin_within` needs a `max` of at least 1, but got %" PRId64, max);
     rift_trap(msg);
   }
-  fflush(stdout);
+  if (fflush(stdout) != 0) rift_trap("cannot write output");
   size_t cap = (max > 65536) ? 65536u : (size_t)max;
-#if !defined(_WIN32) && defined(RIFT_CAN_CANCEL) && RIFT_CAN_CANCEL
-  if (rift_cancelled()) {
-    return rift_val_result_err(rift_val_text_lit("task cancelled"));
-  }
-#endif
-  {
-    uint8_t *buf = (uint8_t *)malloc(cap);
-    if (!buf) rift_trap("out of memory");
-    rift_stdin_lock_acquire();
-    size_t buffered = rift_stdin_buf_take(buf, cap);
-    rift_stdin_lock_release();
-    if (buffered > 0) {
-      RiftVal out = rift_bytes_from_slice(buf, (int64_t)buffered);
-      free(buf);
-      return rift_val_result_ok(out);
-    }
-    free(buf);
-  }
 #ifdef _WIN32
-  HANDLE h_in = GetStdHandle(STD_INPUT_HANDLE);
-  if (h_in == NULL || h_in == INVALID_HANDLE_VALUE) {
+  HANDLE h_in = NULL;
+  RiftWinStdinKind kind = RIFT_WIN_OTHER;
+  if (!rift_win_stdin_kind(&h_in, &kind) || kind == RIFT_WIN_OTHER) {
     return rift_val_result_err(rift_val_text_lit("cannot read standard input"));
   }
-  DWORD ftype = GetFileType(h_in);
   ULONGLONG start = GetTickCount64();
   bool has_deadline = (ms <= 0) || ((uint64_t)ms <= UINT64_MAX - (uint64_t)start);
   ULONGLONG end = (ms <= 0) ? start : (has_deadline ? start + (ULONGLONG)ms : 0);
-  if (ftype == FILE_TYPE_PIPE) {
-    for (;;) {
-      rift_stdin_lock_acquire();
-      if (rift_stdin_pos < rift_stdin_len) {
-        uint8_t *buf = (uint8_t *)malloc(cap);
-        if (!buf) rift_trap("out of memory");
-        size_t take = rift_stdin_buf_take(buf, cap);
-        rift_stdin_lock_release();
-        RiftVal out = rift_bytes_from_slice(buf, (int64_t)take);
-        free(buf);
-        return rift_val_result_ok(out);
-      }
-      DWORD avail = 0;
-      if (!PeekNamedPipe(h_in, NULL, 0, NULL, &avail, NULL)) {
-        DWORD err = GetLastError();
-        rift_stdin_lock_release();
-        if (err == ERROR_BROKEN_PIPE) return rift_val_result_ok(rift_bytes_from_slice(NULL, 0));
-        return rift_val_result_err(rift_val_text_lit("cannot read standard input"));
-      }
-      if (avail > 0) {
-        size_t want = ((size_t)avail < cap) ? (size_t)avail : cap;
-        uint8_t *buf = (uint8_t *)malloc(want);
-        if (!buf) rift_trap("out of memory");
-        DWORD n = 0;
-        BOOL rok = ReadFile(h_in, buf, (DWORD)want, &n, NULL);
-        DWORD err = rok ? 0 : GetLastError();
-        rift_stdin_lock_release();
-        if (!rok) {
-          free(buf);
-          if (err == ERROR_BROKEN_PIPE) return rift_val_result_ok(rift_bytes_from_slice(NULL, 0));
-          return rift_val_result_err(rift_val_text_lit("cannot read standard input"));
-        }
-        RiftVal out = rift_bytes_from_slice(buf, (int64_t)n);
-        free(buf);
-        return rift_val_result_ok(out);
-      }
-      rift_stdin_lock_release();
-      if (ms <= 0 || (has_deadline && GetTickCount64() >= end)) {
-        return rift_val_result_err(rift_val_text_lit("timed out"));
-      }
-      Sleep(5);
-    }
-  }
-  if (ftype == FILE_TYPE_DISK) {
-    uint8_t *buf = (uint8_t *)malloc(cap);
-    if (!buf) rift_trap("out of memory");
+  uint8_t *buf = (uint8_t *)malloc(cap);
+  if (!buf) rift_trap("out of memory");
+  for (;;) {
     rift_stdin_lock_acquire();
-    size_t buffered = rift_stdin_buf_take(buf, cap);
-    if (buffered > 0) {
+    size_t take = rift_stdin_buf_take(buf, cap);
+    if (take > 0) {
       rift_stdin_lock_release();
-      RiftVal out = rift_bytes_from_slice(buf, (int64_t)buffered);
+      RiftVal out = rift_bytes_from_slice(buf, (int64_t)take);
       free(buf);
       return rift_val_result_ok(out);
     }
-    DWORD n = 0;
-    BOOL rok = ReadFile(h_in, buf, (DWORD)cap, &n, NULL);
-    rift_stdin_lock_release();
-    if (!rok) {
+    if (rift_stdin_eof) {
+      rift_stdin_lock_release();
+      free(buf);
+      return rift_val_result_ok(rift_bytes_from_slice(NULL, 0));
+    }
+    int fr = rift_stdin_try_fill_locked(h_in, kind);
+    if (fr < 0) {
+      rift_stdin_lock_release();
       free(buf);
       return rift_val_result_err(rift_val_text_lit("cannot read standard input"));
     }
-    RiftVal out = rift_bytes_from_slice(buf, (int64_t)n);
-    free(buf);
-    return rift_val_result_ok(out);
-  }
-  DWORD cmode = 0;
-  if (GetConsoleMode(h_in, &cmode)) {
-    for (;;) {
+    take = rift_stdin_buf_take(buf, cap);
+    bool is_eof = rift_stdin_eof;
+    rift_stdin_lock_release();
+    if (take > 0) {
+      RiftVal out = rift_bytes_from_slice(buf, (int64_t)take);
+      free(buf);
+      return rift_val_result_ok(out);
+    }
+    if (is_eof) {
+      free(buf);
+      return rift_val_result_ok(rift_bytes_from_slice(NULL, 0));
+    }
+    if (ms <= 0 || (has_deadline && GetTickCount64() >= end)) {
       rift_stdin_lock_acquire();
-      bool ok = rift_stdin_drain_console(h_in);
-      if (!ok) {
-        rift_stdin_lock_release();
-        return rift_val_result_err(rift_val_text_lit("cannot read standard input"));
-      }
-      if (rift_stdin_pos < rift_stdin_len) {
-        uint8_t *buf = (uint8_t *)malloc(cap);
-        if (!buf) rift_trap("out of memory");
-        size_t take = rift_stdin_buf_take(buf, cap);
-        rift_stdin_lock_release();
+      take = rift_stdin_buf_take(buf, cap);
+      is_eof = rift_stdin_eof;
+      rift_stdin_lock_release();
+      if (take > 0) {
         RiftVal out = rift_bytes_from_slice(buf, (int64_t)take);
         free(buf);
         return rift_val_result_ok(out);
       }
-      rift_stdin_lock_release();
-      if (ms <= 0 || (has_deadline && GetTickCount64() >= end)) {
-        return rift_val_result_err(rift_val_text_lit("timed out"));
-      }
+      free(buf);
+      if (is_eof) return rift_val_result_ok(rift_bytes_from_slice(NULL, 0));
+      return rift_val_result_err(rift_val_text_lit("timed out"));
+    }
+    if (kind == RIFT_WIN_PIPE) {
+      Sleep(5);
+    } else if (kind == RIFT_WIN_CONSOLE) {
       DWORD wait_ms = 50u;
       if (has_deadline) {
         ULONGLONG now = GetTickCount64();
-        if (now >= end) return rift_val_result_err(rift_val_text_lit("timed out"));
+        if (now >= end) continue;
         ULONGLONG rem = end - now;
         wait_ms = (rem < 50u) ? (DWORD)rem : 50u;
       }
       DWORD w = WaitForSingleObject(h_in, wait_ms);
       if (w != WAIT_OBJECT_0 && w != WAIT_TIMEOUT) {
+        free(buf);
         return rift_val_result_err(rift_val_text_lit("cannot read standard input"));
       }
     }
   }
-  return rift_val_result_err(rift_val_text_lit("cannot read standard input"));
 #else
   struct timespec ts_start;
   clock_gettime(CLOCK_MONOTONIC, &ts_start);
@@ -6537,22 +6635,74 @@ static RiftVal rift_read_stdin_within(int64_t max, int64_t ms) {
     pthread_mutex_unlock(&rift_task_lock);
   }
 #endif
+  uint8_t *buf = (uint8_t *)malloc(cap);
+  if (!buf) rift_trap("out of memory");
   for (;;) {
 #if defined(RIFT_CAN_CANCEL) && RIFT_CAN_CANCEL
     if (rift_cancelled()) {
+      free(buf);
       return rift_val_result_err(rift_val_text_lit("task cancelled"));
     }
 #endif
-    int timeout = -1;
+    rift_stdin_lock_acquire();
+    size_t take = rift_stdin_buf_take(buf, cap);
+    if (take > 0) {
+      rift_stdin_lock_release();
+      RiftVal out = rift_bytes_from_slice(buf, (int64_t)take);
+      free(buf);
+      return rift_val_result_ok(out);
+    }
+    if (rift_stdin_eof) {
+      rift_stdin_lock_release();
+      free(buf);
+      return rift_val_result_ok(rift_bytes_from_slice(NULL, 0));
+    }
+    int rerr = 0;
+    int fr = rift_stdin_try_fill_locked(&rerr);
+    if (fr < 0) {
+      rift_stdin_lock_release();
+      free(buf);
+      const char *e = strerror(rerr);
+      return rift_val_result_err(rift_text_new(e, strlen(e)));
+    }
+    take = rift_stdin_buf_take(buf, cap);
+    bool is_eof = rift_stdin_eof;
+    rift_stdin_lock_release();
+    if (take > 0) {
+      RiftVal out = rift_bytes_from_slice(buf, (int64_t)take);
+      free(buf);
+      return rift_val_result_ok(out);
+    }
+    if (is_eof) {
+      free(buf);
+      return rift_val_result_ok(rift_bytes_from_slice(NULL, 0));
+    }
+    int timeout = 50;
     if (ms <= 0) {
-      timeout = 0;
-    } else if (has_deadline) {
+      free(buf);
+      return rift_val_result_err(rift_val_text_lit("timed out"));
+    }
+    if (has_deadline) {
       struct timespec ts_now;
       clock_gettime(CLOCK_MONOTONIC, &ts_now);
       int64_t now_ms = (int64_t)ts_now.tv_sec * 1000 + (int64_t)(ts_now.tv_nsec / 1000000);
       int64_t rem = end_ms - now_ms;
-      if (rem <= 0) return rift_val_result_err(rift_val_text_lit("timed out"));
-      timeout = (rem > INT_MAX) ? INT_MAX : (int)rem;
+      if (rem <= 0) {
+        /* One final buffer check before reporting timeout. */
+        rift_stdin_lock_acquire();
+        take = rift_stdin_buf_take(buf, cap);
+        is_eof = rift_stdin_eof;
+        rift_stdin_lock_release();
+        if (take > 0) {
+          RiftVal out = rift_bytes_from_slice(buf, (int64_t)take);
+          free(buf);
+          return rift_val_result_ok(out);
+        }
+        free(buf);
+        if (is_eof) return rift_val_result_ok(rift_bytes_from_slice(NULL, 0));
+        return rift_val_result_err(rift_val_text_lit("timed out"));
+      }
+      timeout = (rem < 50) ? (int)rem : 50;
     }
     struct pollfd pfds[2];
     pfds[0].fd = STDIN_FILENO;
@@ -6566,72 +6716,13 @@ static RiftVal rift_read_stdin_within(int64_t max, int64_t ms) {
       nfds = 2;
     }
     int r = poll(pfds, nfds, timeout);
-#if defined(RIFT_CAN_CANCEL) && RIFT_CAN_CANCEL
-    if (rift_cancelled()) {
-      return rift_val_result_err(rift_val_text_lit("task cancelled"));
+    if (r > 0 && (pfds[0].revents & (POLLERR | POLLNVAL))) {
+      free(buf);
+      return rift_val_result_err(rift_val_text_lit("cannot read standard input"));
     }
-#endif
-    if (r > 0) {
-      if (pfds[0].revents & (POLLIN | POLLHUP)) {
-        uint8_t *buf = (uint8_t *)malloc(cap);
-        if (!buf) rift_trap("out of memory");
-        rift_stdin_lock_acquire();
-        size_t buffered = rift_stdin_buf_take(buf, cap);
-        if (buffered > 0) {
-          rift_stdin_lock_release();
-          RiftVal out = rift_bytes_from_slice(buf, (int64_t)buffered);
-          free(buf);
-          return rift_val_result_ok(out);
-        }
-        int orig_flags = fcntl(STDIN_FILENO, F_GETFL);
-        bool toggled = (orig_flags >= 0 && (orig_flags & O_NONBLOCK) == 0);
-        if (toggled) (void)fcntl(STDIN_FILENO, F_SETFL, orig_flags | O_NONBLOCK);
-        ssize_t n;
-        int read_err = 0;
-        do {
-          n = read(STDIN_FILENO, buf, cap);
-          read_err = (n < 0) ? errno : 0;
-        } while (n < 0 && read_err == EINTR);
-        if (toggled) (void)fcntl(STDIN_FILENO, F_SETFL, orig_flags);
-        rift_stdin_lock_release();
-#if defined(RIFT_CAN_CANCEL) && RIFT_CAN_CANCEL
-        if (rift_cancelled()) {
-          free(buf);
-          return rift_val_result_err(rift_val_text_lit("task cancelled"));
-        }
-#endif
-        if (n >= 0) {
-          RiftVal out = rift_bytes_from_slice(buf, (int64_t)n);
-          free(buf);
-          return rift_val_result_ok(out);
-        }
-        free(buf);
-        if (read_err == EAGAIN || read_err == EWOULDBLOCK) {
-          if (ms <= 0) return rift_val_result_err(rift_val_text_lit("timed out"));
-          if (has_deadline) {
-            struct timespec ts_now;
-            clock_gettime(CLOCK_MONOTONIC, &ts_now);
-            int64_t now_ms = (int64_t)ts_now.tv_sec * 1000 + (int64_t)(ts_now.tv_nsec / 1000000);
-            if (now_ms >= end_ms) return rift_val_result_err(rift_val_text_lit("timed out"));
-          }
-          continue;
-        }
-        const char *e = strerror(read_err);
-        return rift_val_result_err(rift_text_new(e, strlen(e)));
-      }
-      if (pfds[0].revents & (POLLERR | POLLNVAL)) {
-        return rift_val_result_err(rift_val_text_lit("cannot read standard input"));
-      }
-    } else if (r == 0) {
-      if (ms <= 0) return rift_val_result_err(rift_val_text_lit("timed out"));
-      if (has_deadline) {
-        struct timespec ts_now;
-        clock_gettime(CLOCK_MONOTONIC, &ts_now);
-        int64_t now_ms = (int64_t)ts_now.tv_sec * 1000 + (int64_t)(ts_now.tv_nsec / 1000000);
-        if (now_ms >= end_ms) return rift_val_result_err(rift_val_text_lit("timed out"));
-      }
-    } else if (errno != EINTR) {
+    if (r < 0 && errno != EINTR) {
       const char *e = strerror(errno);
+      free(buf);
       return rift_val_result_err(rift_text_new(e, strlen(e)));
     }
   }

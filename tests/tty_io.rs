@@ -301,9 +301,10 @@ fn aot_c_cancel_unblocks_read_stdin_within_on_idle_pipe() {
         r#"
 module main
 
-function waiter() -> I64
+function waiter(ready: Channel<I64>) -> I64
 effects { io }
 {
+  send<I64>(ready, 1)
   match read_stdin_within(16, 60000) {
     Ok(b) => return bytes_length(b)
     Err(_) => return -1
@@ -313,10 +314,14 @@ effects { io }
 function main() -> Unit
 effects { io, clock }
 {
-  const t = spawn waiter()
+  const ready = channel<I64>(1)
+  const t = spawn waiter(ready)
+  const _ = receive<I64>(ready)
   sleep_ms(30)
-  const _ = cancel<I64>(t)
-  print_raw("CANCELLED")
+  match cancel<I64>(t) {
+    None => print_raw("CANCELLED")
+    Some(_) => print_raw("UNEXPECTED")
+  }
 }
 "#,
     )

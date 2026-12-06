@@ -1630,7 +1630,25 @@ impl RawModeGuard {
 
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
-        let _ = self.exit();
+        if self.exit().is_err() {
+            // Final cleanup attempt failed and no later retry is possible: release the
+            // retained descriptor/snapshots and global ownership flag so subsequent runs
+            // in the same process are not permanently locked out.
+            #[cfg(unix)]
+            {
+                if let Some((fd, _)) = self.saved.take() {
+                    // SAFETY: `fd` is our private duplicated descriptor from `enter`.
+                    unsafe { libc::close(fd) };
+                }
+                RAW_MODE_HELD.store(false, Ordering::Release);
+            }
+            #[cfg(windows)]
+            {
+                self.saved_in = None;
+                self.saved_out = None;
+                RAW_MODE_HELD.store(false, Ordering::Release);
+            }
+        }
     }
 }
 
@@ -1720,18 +1738,26 @@ mod win_tty {
 }
 
 /// Shared descriptor-level stdin buffer used by both `read_line` and `read_stdin_within`
-/// so mixing line reads and timed raw reads never loses buffered bytes.
+/// so mixing line reads and timed raw reads never loses buffered bytes or races on OS reads.
 #[derive(Default)]
 struct StdinBuffer {
     buf: VecDeque<u8>,
+    eof: bool,
     #[cfg(windows)]
     high_surrogate: Option<u16>,
 }
 
 static STDIN_STATE: OnceLock<Mutex<StdinBuffer>> = OnceLock::new();
+/// Serializes `read_line` callers against each other so line extraction is atomic without
+/// holding `STDIN_STATE` across blocking waits (keeping timed reads responsive).
+static STDIN_LINE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn stdin_state() -> &'static Mutex<StdinBuffer> {
     STDIN_STATE.get_or_init(|| Mutex::new(StdinBuffer::default()))
+}
+
+fn stdin_line_lock() -> &'static Mutex<()> {
+    STDIN_LINE_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 fn drain_stdin_buf(state: &mut StdinBuffer, cap: usize) -> Vec<u8> {
@@ -1764,15 +1790,12 @@ fn push_console_utf16(state: &mut StdinBuffer, unit: u16) {
 }
 
 #[cfg(windows)]
-fn drain_console_events(h_in: isize, state: &mut StdinBuffer) -> Result<(), String> {
+fn drain_console_events(h_in: isize, state: &mut StdinBuffer) -> std::io::Result<()> {
     const KEY_EVENT: u16 = 0x0001;
     let mut avail: u32 = 0;
     // SAFETY: `avail` is a valid mutable `u32` and `h_in` is a console input handle.
     if unsafe { win_tty::GetNumberOfConsoleInputEvents(h_in, &mut avail) } == 0 {
-        return Err(format!(
-            "cannot read standard input: {}",
-            io_message(&std::io::Error::last_os_error())
-        ));
+        return Err(std::io::Error::last_os_error());
     }
     while avail > 0 {
         let mut recs = [win_tty::InputRecord::default(); 32];
@@ -1782,10 +1805,7 @@ fn drain_console_events(h_in: isize, state: &mut StdinBuffer) -> Result<(), Stri
         if unsafe { win_tty::ReadConsoleInputW(h_in, recs.as_mut_ptr(), want, &mut read_count) }
             == 0
         {
-            return Err(format!(
-                "cannot read standard input: {}",
-                io_message(&std::io::Error::last_os_error())
-            ));
+            return Err(std::io::Error::last_os_error());
         }
         if read_count == 0 {
             break;
@@ -1806,78 +1826,273 @@ fn drain_console_events(h_in: isize, state: &mut StdinBuffer) -> Result<(), Stri
     Ok(())
 }
 
-/// Reads a single `\n`-terminated line (or remaining bytes before EOF) from the shared
-/// descriptor-level stdin buffer, leaving any bytes after `\n` buffered for subsequent
-/// `read_line` or `read_stdin_within` calls.
-fn read_stdin_line(out: &mut String) -> std::io::Result<usize> {
-    let mut line_bytes = Vec::new();
-    loop {
-        {
-            let mut state = lock(stdin_state());
-            if let Some(pos) = state.buf.iter().position(|&b| b == b'\n') {
-                line_bytes.extend(state.buf.drain(..=pos));
-                break;
-            }
-            line_bytes.extend(state.buf.drain(..));
-        }
-        let mut chunk = [0u8; 1024];
-        #[cfg(unix)]
-        let n = loop {
-            // SAFETY: `chunk` has 1024 writable bytes for `libc::read`.
-            let r = unsafe {
-                libc::read(
-                    libc::STDIN_FILENO,
-                    chunk.as_mut_ptr().cast::<libc::c_void>(),
-                    chunk.len(),
-                )
-            };
-            if r >= 0 {
-                break r as usize;
-            }
-            let err = std::io::Error::last_os_error();
-            if err.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err);
+/// Performs a single nonblocking OS read into `state.buf` (setting `state.eof` on EOF).
+/// Must be called while holding `stdin_state()` so no two callers race on descriptor flags
+/// or console input record counts. Returns `Ok(true)` if new bytes or EOF were observed.
+#[cfg(unix)]
+fn try_fill_stdin_nonblocking(state: &mut StdinBuffer) -> std::io::Result<bool> {
+    if state.eof {
+        return Ok(true);
+    }
+    // SAFETY: `fcntl` queries and toggles `O_NONBLOCK` on `STDIN_FILENO` while serialized by `stdin_state()`.
+    let orig_flags = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFL) };
+    let toggled = orig_flags >= 0 && (orig_flags & libc::O_NONBLOCK) == 0;
+    if toggled {
+        // SAFETY: `orig_flags | O_NONBLOCK` is a valid descriptor status-flag mask.
+        let _ = unsafe {
+            libc::fcntl(
+                libc::STDIN_FILENO,
+                libc::F_SETFL,
+                orig_flags | libc::O_NONBLOCK,
+            )
         };
-        #[cfg(windows)]
-        let n = {
-            const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
-            // SAFETY: `GetStdHandle` returns the process standard input handle.
-            let h_in = unsafe { win_tty::GetStdHandle(STD_INPUT_HANDLE) };
-            if h_in == 0 || h_in == -1 {
-                return Err(std::io::Error::other("cannot read standard input"));
-            }
-            let mut got: u32 = 0;
-            // SAFETY: `chunk` has 1024 writable bytes and `got` is a valid mutable `u32`.
+    }
+    let mut chunk = [0u8; 4096];
+    let res = loop {
+        // SAFETY: `chunk` has 4096 writable bytes for `libc::read`.
+        let n = unsafe {
+            libc::read(
+                libc::STDIN_FILENO,
+                chunk.as_mut_ptr().cast::<libc::c_void>(),
+                chunk.len(),
+            )
+        };
+        if n >= 0 {
+            break Ok(n as usize);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        break Err(err);
+    };
+    if toggled {
+        // SAFETY: restores the original descriptor status flags saved above.
+        let _ = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_SETFL, orig_flags) };
+    }
+    match res {
+        Ok(0) => {
+            state.eof = true;
+            Ok(true)
+        }
+        Ok(n) => {
+            state.buf.extend(&chunk[..n]);
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WinStdinKind {
+    Pipe,
+    Disk,
+    Console,
+    Other,
+}
+
+#[cfg(windows)]
+fn win_stdin_handle_and_kind() -> std::io::Result<(isize, WinStdinKind)> {
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const FILE_TYPE_PIPE: u32 = 0x0003;
+    const FILE_TYPE_DISK: u32 = 0x0001;
+    // SAFETY: `GetStdHandle` returns the process standard input handle.
+    let h_in = unsafe { win_tty::GetStdHandle(STD_INPUT_HANDLE) };
+    if h_in == 0 || h_in == -1 {
+        return Err(std::io::Error::other("cannot read standard input"));
+    }
+    // SAFETY: `GetFileType` queries the handle kind without memory access.
+    let ftype = unsafe { win_tty::GetFileType(h_in) };
+    if ftype == FILE_TYPE_PIPE {
+        return Ok((h_in, WinStdinKind::Pipe));
+    }
+    if ftype == FILE_TYPE_DISK {
+        return Ok((h_in, WinStdinKind::Disk));
+    }
+    let mut mode: u32 = 0;
+    // SAFETY: `GetConsoleMode` queries whether `h_in` is a console input handle.
+    if unsafe { win_tty::GetConsoleMode(h_in, &mut mode) } != 0 {
+        return Ok((h_in, WinStdinKind::Console));
+    }
+    Ok((h_in, WinStdinKind::Other))
+}
+
+#[cfg(windows)]
+fn try_fill_stdin_nonblocking(
+    h_in: isize,
+    kind: WinStdinKind,
+    state: &mut StdinBuffer,
+) -> std::io::Result<bool> {
+    if state.eof {
+        return Ok(true);
+    }
+    match kind {
+        WinStdinKind::Pipe => {
+            let mut avail: u32 = 0;
+            // SAFETY: `PeekNamedPipe` writes available byte count into `avail`.
             let ok = unsafe {
-                win_tty::ReadFile(
+                win_tty::PeekNamedPipe(
                     h_in,
-                    chunk.as_mut_ptr(),
-                    chunk.len() as u32,
-                    &mut got,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut avail,
                     std::ptr::null_mut(),
                 )
             };
             if ok == 0 {
                 let err = std::io::Error::last_os_error();
                 if err.raw_os_error() == Some(109) {
-                    0
+                    state.eof = true;
+                    return Ok(true);
+                }
+                return Err(err);
+            }
+            if avail == 0 {
+                return Ok(false);
+            }
+            let want = (avail as usize).min(4096);
+            let mut chunk = [0u8; 4096];
+            let mut n: u32 = 0;
+            // SAFETY: `chunk` has at least `want` bytes and `n` is a valid mutable `u32`.
+            let rok = unsafe {
+                win_tty::ReadFile(
+                    h_in,
+                    chunk.as_mut_ptr(),
+                    want as u32,
+                    &mut n,
+                    std::ptr::null_mut(),
+                )
+            };
+            if rok == 0 {
+                let err = std::io::Error::last_os_error();
+                if err.raw_os_error() == Some(109) {
+                    state.eof = true;
+                    return Ok(true);
+                }
+                return Err(err);
+            }
+            if n == 0 {
+                state.eof = true;
+            } else {
+                state.buf.extend(&chunk[..n as usize]);
+            }
+            Ok(true)
+        }
+        WinStdinKind::Disk => {
+            let mut chunk = [0u8; 4096];
+            let mut n: u32 = 0;
+            // SAFETY: `chunk` has 4096 writable bytes and `n` is a valid mutable `u32`.
+            let rok = unsafe {
+                win_tty::ReadFile(
+                    h_in,
+                    chunk.as_mut_ptr(),
+                    chunk.len() as u32,
+                    &mut n,
+                    std::ptr::null_mut(),
+                )
+            };
+            if rok == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if n == 0 {
+                state.eof = true;
+            } else {
+                state.buf.extend(&chunk[..n as usize]);
+            }
+            Ok(true)
+        }
+        WinStdinKind::Console => {
+            let before = state.buf.len();
+            drain_console_events(h_in, state)?;
+            Ok(state.buf.len() > before)
+        }
+        WinStdinKind::Other => Err(std::io::Error::other(
+            "unsupported handle type for timed reads",
+        )),
+    }
+}
+
+/// Reads a single `\n`-terminated line (or remaining bytes before EOF) atomically from
+/// the shared stdin buffer, keeping blocking waits outside `stdin_state()` so concurrent
+/// `read_stdin_within` calls remain responsive and never observe `O_NONBLOCK` races.
+fn read_stdin_line(out: &mut String) -> std::io::Result<usize> {
+    let _line_guard = lock(stdin_line_lock());
+    #[cfg(windows)]
+    let (h_in, kind) = win_stdin_handle_and_kind()?;
+    let line_bytes: Vec<u8> = loop {
+        {
+            let mut state = lock(stdin_state());
+            let found = state.buf.iter().position(|&b| b == b'\n');
+            #[cfg(windows)]
+            let found = found.or_else(|| {
+                if kind == WinStdinKind::Console {
+                    state.buf.iter().position(|&b| b == b'\r')
                 } else {
+                    None
+                }
+            });
+            if let Some(pos) = found {
+                break state.buf.drain(..=pos).collect();
+            }
+            if state.eof {
+                break state.buf.drain(..).collect();
+            }
+            #[cfg(unix)]
+            let progressed = try_fill_stdin_nonblocking(&mut state)?;
+            #[cfg(windows)]
+            let progressed = try_fill_stdin_nonblocking(h_in, kind, &mut state)?;
+            #[cfg(not(any(unix, windows)))]
+            let progressed = {
+                let mut chunk = [0u8; 1024];
+                let n = std::io::stdin().read(&mut chunk)?;
+                if n == 0 {
+                    state.eof = true;
+                } else {
+                    state.buf.extend(&chunk[..n]);
+                }
+                true
+            };
+            if progressed {
+                continue;
+            }
+        }
+        // Wait outside `stdin_state()` until stdin becomes readable.
+        #[cfg(unix)]
+        {
+            let mut pfd = libc::pollfd {
+                fd: libc::STDIN_FILENO,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `pfd` is a valid mutable `libc::pollfd` for 1 descriptor.
+            let r = unsafe { libc::poll(&mut pfd, 1, 50) };
+            if r < 0 {
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::Interrupted {
                     return Err(err);
                 }
-            } else {
-                got as usize
             }
-        };
-        #[cfg(not(any(unix, windows)))]
-        let n = std::io::stdin().read(&mut chunk)?;
-        if n == 0 {
-            break;
         }
-        let mut state = lock(stdin_state());
-        state.buf.extend(&chunk[..n]);
-    }
+        #[cfg(windows)]
+        {
+            const WAIT_OBJECT_0: u32 = 0;
+            const WAIT_TIMEOUT: u32 = 0x0000_0102;
+            match kind {
+                WinStdinKind::Pipe => std::thread::sleep(Duration::from_millis(5)),
+                WinStdinKind::Console => {
+                    // SAFETY: `h_in` is a valid console input handle.
+                    let w = unsafe { win_tty::WaitForSingleObject(h_in, 50) };
+                    if w != WAIT_OBJECT_0 && w != WAIT_TIMEOUT {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                WinStdinKind::Disk | WinStdinKind::Other => {}
+            }
+        }
+    };
     if line_bytes.is_empty() {
         return Ok(0);
     }
@@ -1940,278 +2155,121 @@ fn query_term_size() -> Option<(i64, i64)> {
 }
 
 fn poll_stdin_within(cap: usize, ms: i64, cancel: &Cancel) -> Result<Value, String> {
-    {
-        let mut state = lock(stdin_state());
-        if !state.buf.is_empty() {
-            let bytes = drain_stdin_buf(&mut state, cap);
-            return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
-        }
-    }
     let deadline = if ms <= 0 {
         Some(Instant::now())
     } else {
         Instant::now().checked_add(Duration::from_millis(ms as u64))
     };
-    #[cfg(unix)]
+    #[cfg(windows)]
+    let (h_in, kind) = win_stdin_handle_and_kind()
+        .map_err(|e| format!("cannot read standard input: {}", io_message(&e)))?;
+    #[cfg(any(unix, windows))]
     {
         loop {
             if cancel.is_stopped() {
                 return Err(net::TIMED_OUT.to_string());
             }
-            let wait_ms: libc::c_int = match deadline {
-                Some(end) => {
-                    let rem = end.saturating_duration_since(Instant::now());
-                    rem.as_millis().min(50) as libc::c_int
-                }
-                None => 50,
-            };
-            let mut pfd = libc::pollfd {
-                fd: libc::STDIN_FILENO,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: `pfd` is a valid mutable `libc::pollfd` for 1 descriptor.
-            let r = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
-            if r > 0 {
-                if (pfd.revents & (libc::POLLIN | libc::POLLHUP)) != 0 {
-                    let mut state = lock(stdin_state());
-                    if !state.buf.is_empty() {
-                        let bytes = drain_stdin_buf(&mut state, cap);
-                        return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
-                    }
-                    // Perform a nonblocking read so a stale readiness result (e.g. another
-                    // reader consuming input between `poll` and `read`) cannot block past the deadline.
-                    // SAFETY: `fcntl` queries and toggles `O_NONBLOCK` on valid `STDIN_FILENO`.
-                    let orig_flags = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFL) };
-                    let toggled = orig_flags >= 0 && (orig_flags & libc::O_NONBLOCK) == 0;
-                    if toggled {
-                        // SAFETY: `orig_flags | O_NONBLOCK` is a valid status-flag mask.
-                        let _ = unsafe {
-                            libc::fcntl(
-                                libc::STDIN_FILENO,
-                                libc::F_SETFL,
-                                orig_flags | libc::O_NONBLOCK,
-                            )
-                        };
-                    }
-                    let mut buf = vec![0u8; cap];
-                    let read_res = loop {
-                        // SAFETY: `buf` has capacity `cap` bytes for `libc::read`.
-                        let n = unsafe {
-                            libc::read(
-                                libc::STDIN_FILENO,
-                                buf.as_mut_ptr().cast::<libc::c_void>(),
-                                cap,
-                            )
-                        };
-                        if n >= 0 {
-                            break Ok(n as usize);
-                        }
-                        let err = std::io::Error::last_os_error();
-                        if err.kind() == std::io::ErrorKind::Interrupted {
-                            if cancel.is_stopped() {
-                                break Err(std::io::Error::new(
-                                    std::io::ErrorKind::WouldBlock,
-                                    "cancelled",
-                                ));
-                            }
-                            continue;
-                        }
-                        break Err(err);
-                    };
-                    if toggled {
-                        // SAFETY: restores the original descriptor flags saved above.
-                        let _ =
-                            unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_SETFL, orig_flags) };
-                    }
-                    drop(state);
-                    match read_res {
-                        Ok(n) => {
-                            return Ok(Value::Bytes(crate::value::Bytes::from_slice(&buf[..n])));
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            if cancel.is_stopped()
-                                || ms <= 0
-                                || deadline.is_some_and(|end| Instant::now() >= end)
-                            {
-                                return Err(net::TIMED_OUT.to_string());
-                            }
-                            continue;
-                        }
-                        Err(e) => {
-                            return Err(format!("cannot read standard input: {}", io_message(&e)));
-                        }
-                    }
-                }
-                if (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
-                    return Err("cannot read standard input".to_string());
-                }
-            } else if r == 0 {
-                if ms <= 0 || deadline.is_some_and(|end| Instant::now() >= end) {
-                    return Err(net::TIMED_OUT.to_string());
-                }
-            } else {
-                let err = std::io::Error::last_os_error();
-                if err.kind() != std::io::ErrorKind::Interrupted {
-                    return Err(format!("cannot read standard input: {}", io_message(&err)));
-                }
-            }
-        }
-    }
-    #[cfg(windows)]
-    {
-        const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
-        const FILE_TYPE_PIPE: u32 = 0x0003;
-        const FILE_TYPE_DISK: u32 = 0x0001;
-        const WAIT_OBJECT_0: u32 = 0;
-        const WAIT_TIMEOUT: u32 = 0x0000_0102;
-        // SAFETY: `GetStdHandle` returns the process standard input handle.
-        let h_in = unsafe { win_tty::GetStdHandle(STD_INPUT_HANDLE) };
-        if h_in == 0 || h_in == -1 {
-            return Err("cannot read standard input".to_string());
-        }
-        // SAFETY: `GetFileType` queries the handle kind without memory access.
-        let file_type = unsafe { win_tty::GetFileType(h_in) };
-        if file_type == FILE_TYPE_PIPE {
-            loop {
-                if cancel.is_stopped() {
-                    return Err(net::TIMED_OUT.to_string());
-                }
+            {
                 let mut state = lock(stdin_state());
                 if !state.buf.is_empty() {
                     let bytes = drain_stdin_buf(&mut state, cap);
                     return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
                 }
-                let mut avail: u32 = 0;
-                // SAFETY: `PeekNamedPipe` writes available byte count into `avail`.
-                let ok = unsafe {
-                    win_tty::PeekNamedPipe(
-                        h_in,
-                        std::ptr::null_mut(),
-                        0,
-                        std::ptr::null_mut(),
-                        &mut avail,
-                        std::ptr::null_mut(),
-                    )
-                };
-                if ok == 0 {
-                    let err = std::io::Error::last_os_error();
-                    if err.raw_os_error() == Some(109) {
-                        return Ok(Value::Bytes(crate::value::Bytes::from_slice(&[])));
-                    }
-                    return Err(format!("cannot read standard input: {}", io_message(&err)));
+                if state.eof {
+                    return Ok(Value::Bytes(crate::value::Bytes::from_slice(&[])));
                 }
-                if avail > 0 {
-                    let want = (avail as usize).min(cap);
-                    let mut buf = vec![0u8; want];
-                    let mut n: u32 = 0;
-                    // SAFETY: `buf` has `want` bytes and `n` is a valid mutable `u32`.
-                    let rok = unsafe {
-                        win_tty::ReadFile(
-                            h_in,
-                            buf.as_mut_ptr(),
-                            want.min(u32::MAX as usize) as u32,
-                            &mut n,
-                            std::ptr::null_mut(),
-                        )
-                    };
-                    if rok == 0 {
-                        let err = std::io::Error::last_os_error();
-                        if err.raw_os_error() == Some(109) {
+                #[cfg(unix)]
+                let filled = try_fill_stdin_nonblocking(&mut state);
+                #[cfg(windows)]
+                let filled = try_fill_stdin_nonblocking(h_in, kind, &mut state);
+                match filled {
+                    Ok(_) => {
+                        if !state.buf.is_empty() {
+                            let bytes = drain_stdin_buf(&mut state, cap);
+                            return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
+                        }
+                        if state.eof {
                             return Ok(Value::Bytes(crate::value::Bytes::from_slice(&[])));
                         }
-                        return Err(format!("cannot read standard input: {}", io_message(&err)));
                     }
-                    return Ok(Value::Bytes(crate::value::Bytes::from_slice(
-                        &buf[..n as usize],
-                    )));
+                    Err(e) => {
+                        return Err(format!("cannot read standard input: {}", io_message(&e)));
+                    }
                 }
-                drop(state);
-                if ms <= 0 || deadline.is_some_and(|end| Instant::now() >= end) {
-                    return Err(net::TIMED_OUT.to_string());
+            }
+            if ms <= 0 || deadline.is_some_and(|end| Instant::now() >= end) {
+                // One final buffer check before reporting timeout in case a peer filled `state.buf`.
+                let mut state = lock(stdin_state());
+                if !state.buf.is_empty() {
+                    let bytes = drain_stdin_buf(&mut state, cap);
+                    return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
                 }
-                let sleep_ms = match deadline {
+                if state.eof {
+                    return Ok(Value::Bytes(crate::value::Bytes::from_slice(&[])));
+                }
+                return Err(net::TIMED_OUT.to_string());
+            }
+            #[cfg(unix)]
+            {
+                let wait_ms: libc::c_int = match deadline {
                     Some(end) => end
                         .saturating_duration_since(Instant::now())
                         .as_millis()
-                        .min(5) as u64,
-                    None => 5,
-                };
-                std::thread::sleep(Duration::from_millis(sleep_ms.max(1)));
-            }
-        }
-        if file_type == FILE_TYPE_DISK {
-            let mut state = lock(stdin_state());
-            if !state.buf.is_empty() {
-                let bytes = drain_stdin_buf(&mut state, cap);
-                return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
-            }
-            let mut buf = vec![0u8; cap];
-            let mut n: u32 = 0;
-            // SAFETY: `buf` has `cap` bytes and `n` is a valid mutable `u32`.
-            let ok = unsafe {
-                win_tty::ReadFile(
-                    h_in,
-                    buf.as_mut_ptr(),
-                    cap.min(u32::MAX as usize) as u32,
-                    &mut n,
-                    std::ptr::null_mut(),
-                )
-            };
-            if ok == 0 {
-                return Err(format!(
-                    "cannot read standard input: {}",
-                    io_message(&std::io::Error::last_os_error())
-                ));
-            }
-            return Ok(Value::Bytes(crate::value::Bytes::from_slice(
-                &buf[..n as usize],
-            )));
-        }
-        let mut mode: u32 = 0;
-        // SAFETY: `GetConsoleMode` queries whether `h_in` is a console handle.
-        let is_console = unsafe { win_tty::GetConsoleMode(h_in, &mut mode) } != 0;
-        if is_console {
-            // Drain console input records via `ReadConsoleInputW` rather than blocking
-            // `ReadFile`, so timed reads honor both deadline and cancellation even when
-            // stdin is in line-input mode or receives non-character console events.
-            loop {
-                if cancel.is_stopped() {
-                    return Err(net::TIMED_OUT.to_string());
-                }
-                {
-                    let mut state = lock(stdin_state());
-                    if !state.buf.is_empty() {
-                        let bytes = drain_stdin_buf(&mut state, cap);
-                        return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
-                    }
-                    drain_console_events(h_in, &mut state)?;
-                    if !state.buf.is_empty() {
-                        let bytes = drain_stdin_buf(&mut state, cap);
-                        return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
-                    }
-                }
-                if ms <= 0 || deadline.is_some_and(|end| Instant::now() >= end) {
-                    return Err(net::TIMED_OUT.to_string());
-                }
-                let wait_ms: u32 = match deadline {
-                    Some(end) => end
-                        .saturating_duration_since(Instant::now())
-                        .as_millis()
-                        .min(50) as u32,
+                        .min(50) as libc::c_int,
                     None => 50,
                 };
-                // SAFETY: `h_in` is a valid console input handle.
-                let w = unsafe { win_tty::WaitForSingleObject(h_in, wait_ms) };
-                if w != WAIT_OBJECT_0 && w != WAIT_TIMEOUT {
-                    return Err(format!(
-                        "cannot read standard input: {}",
-                        io_message(&std::io::Error::last_os_error())
-                    ));
+                let mut pfd = libc::pollfd {
+                    fd: libc::STDIN_FILENO,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `pfd` is a valid mutable `libc::pollfd` for 1 descriptor.
+                let r = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+                if r > 0 && (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+                    return Err("cannot read standard input".to_string());
+                } else if r < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() != std::io::ErrorKind::Interrupted {
+                        return Err(format!("cannot read standard input: {}", io_message(&err)));
+                    }
+                }
+            }
+            #[cfg(windows)]
+            {
+                const WAIT_OBJECT_0: u32 = 0;
+                const WAIT_TIMEOUT: u32 = 0x0000_0102;
+                match kind {
+                    WinStdinKind::Pipe => {
+                        let sleep_ms = match deadline {
+                            Some(end) => end
+                                .saturating_duration_since(Instant::now())
+                                .as_millis()
+                                .min(5) as u64,
+                            None => 5,
+                        };
+                        std::thread::sleep(Duration::from_millis(sleep_ms.max(1)));
+                    }
+                    WinStdinKind::Console => {
+                        let wait_ms: u32 = match deadline {
+                            Some(end) => end
+                                .saturating_duration_since(Instant::now())
+                                .as_millis()
+                                .min(50) as u32,
+                            None => 50,
+                        };
+                        // SAFETY: `h_in` is a valid console input handle.
+                        let w = unsafe { win_tty::WaitForSingleObject(h_in, wait_ms) };
+                        if w != WAIT_OBJECT_0 && w != WAIT_TIMEOUT {
+                            return Err(format!(
+                                "cannot read standard input: {}",
+                                io_message(&std::io::Error::last_os_error())
+                            ));
+                        }
+                    }
+                    WinStdinKind::Disk | WinStdinKind::Other => {}
                 }
             }
         }
-        Err("cannot read standard input: unsupported handle type for timed reads".to_string())
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -2621,8 +2679,10 @@ impl<W: Write + Send> Host for LiveHost<W> {
     }
 
     fn finish(&mut self) -> Result<(), String> {
-        let _ = self.raw_mode.exit();
-        Host::flush(self)
+        let flushed = Host::flush(self);
+        let restored = self.raw_mode.exit();
+        flushed?;
+        restored
     }
 
     fn restore_terminal(&mut self) {
