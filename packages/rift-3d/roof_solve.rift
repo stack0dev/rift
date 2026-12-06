@@ -327,11 +327,18 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
       if var_z < -eps_z {
         return None
       }
-      const vz = f64_max(0.0, var_z)
-      const tol_xz = f64_max(0.000000000001, (var_x + eps_x) * eps_z + (vz + eps_z) * eps_x + 0.000000000001 * var_x * vz)
-      const tol_yz = f64_max(0.000000000001, (var_y + eps_y) * eps_z + (vz + eps_z) * eps_y + 0.000000000001 * var_y * vz)
-      if cov_xz * cov_xz > var_x * vz + tol_xz || cov_yz * cov_yz > var_y * vz + tol_yz {
-        return None
+      if var_z <= 0.0 {
+        if f64_abs(cov_xz) > 0.000000001 || f64_abs(cov_yz) > 0.000000001 {
+          return None
+        }
+        cov_xz = 0.0
+        cov_yz = 0.0
+      } else {
+        const tol_xz = f64_max(0.000000000001, 0.000000001 * var_x * var_z)
+        const tol_yz = f64_max(0.000000000001, 0.000000001 * var_y * var_z)
+        if cov_xz * cov_xz > var_x * var_z + tol_xz || cov_yz * cov_yz > var_y * var_z + tol_yz {
+          return None
+        }
       }
     }
     None => {
@@ -2441,6 +2448,26 @@ example verify_solver_invariants()
     Some(_) => {
     }
     None => return false
+  }
+  // Large-count inconsistent Z cross-moment (n=1e6, var_x=1, var_z=0, cov_xz=100) must still be rejected.
+  const bad_z_million = roof.LidarStats {
+    ox: 0.0,
+    oy: 0.0,
+    n: 1000000.0,
+    sx: 8192000000.0,
+    sy: 0.0,
+    sz: 4000000.0,
+    sxx: 67108864000001.0,
+    sxy: 0.0,
+    syy: 1000000.0,
+    sxz: 32768000100.0,
+    syz: 0.0,
+    szz: Some(16000000.0),
+  }
+  match shift_lidar_stats(bad_z_million, 8192.0, 0.0) {
+    Some(_) => return false
+    None => {
+    }
   }
   const sloped_utm_pts: List<vec3.Vec3> = [
     vec3.v3(499999.0, 4999999.0, 3.25),
