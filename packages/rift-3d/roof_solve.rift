@@ -277,8 +277,9 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
   var cov_xy = st.sxy - st.sx * my0
   var cov_xz = st.sxz - st.sx * mz
   var cov_yz = st.syz - st.sy * mz
-  const eps_x = 0.00000000000001 * f64_max(1.0, f64_abs(st.sxx) + f64_abs(st.sx * mx0))
-  const eps_y = 0.00000000000001 * f64_max(1.0, f64_abs(st.syy) + f64_abs(st.sy * my0))
+  const acc_rel = f64_min(0.000001, (10.0 + st.n) * 0.000000000000002)
+  const eps_x = acc_rel * f64_max(1.0, f64_abs(st.sxx) + f64_abs(st.sx * mx0))
+  const eps_y = acc_rel * f64_max(1.0, f64_abs(st.syy) + f64_abs(st.sy * my0))
   if var_x < -eps_x || var_y < -eps_y {
     return None
   }
@@ -322,7 +323,7 @@ function shift_lidar_stats(st: roof.LidarStats, cx: F64, cy: F64) -> Option<Loca
   match st.szz {
     Some(szz_in) => {
       const var_z = szz_in - st.sz * mz
-      const eps_z = 0.00000000000001 * f64_max(1.0, f64_abs(szz_in) + f64_abs(st.sz * mz))
+      const eps_z = acc_rel * f64_max(1.0, f64_abs(szz_in) + f64_abs(st.sz * mz))
       if var_z < -eps_z {
         return None
       }
@@ -2424,6 +2425,22 @@ example verify_solver_invariants()
     Some(_) => return false
     None => {
     }
+  }
+  // Valid flat-roof 400-point grid at z = 3.2 accumulates tiny negative var_z from binary64 summation
+  // roundoff (~-1e-10) and must remain accepted.
+  var flat_grid_pts: List<vec3.Vec3> = []
+  var fg = 0
+  while fg < 400 {
+    const gx = f64_of_int(fg % 20) * 0.2 - 1.9
+    const gy = f64_of_int(fg / 20) * 0.2 - 1.9
+    flat_grid_pts = list_push<vec3.Vec3>(flat_grid_pts, vec3.v3(gx, gy, 3.2))
+    fg = fg + 1
+  }
+  const st_flat_400 = stats_from_points(flat_grid_pts, 0.0, 0.0)
+  match shift_lidar_stats(st_flat_400, 0.0, 0.0) {
+    Some(_) => {
+    }
+    None => return false
   }
   const sloped_utm_pts: List<vec3.Vec3> = [
     vec3.v3(499999.0, 4999999.0, 3.25),
