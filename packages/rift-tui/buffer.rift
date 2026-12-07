@@ -1,0 +1,234 @@
+module buffer
+
+import style
+
+/// 2D rectangle in 0-based terminal character coordinates.
+type Rect = record {
+  x: I64
+  y: I64
+  w: I64
+  h: I64
+}
+
+/// One terminal cell: a single printable character plus its `TextStyle`.
+type Cell = record {
+  ch: Text
+  style: style.TextStyle
+}
+
+/// 2D character cell buffer (`width * height` cells in row-major order).
+type Screen = record {
+  width: I64
+  height: I64
+  cells: List<Cell>
+}
+
+function rect(x: I64, y: I64, w: I64, h: I64) -> Rect {
+  return Rect { x: x, y: y, w: int_max(0, w), h: int_max(0, h) }
+}
+
+function rect_contains(r: Rect, x: I64, y: I64) -> Bool
+example rect_contains(rect(2, 3, 10, 4), 2, 3)
+example rect_contains(rect(2, 3, 10, 4), 11, 6)
+example !rect_contains(rect(2, 3, 10, 4), 12, 3)
+example !rect_contains(rect(2, 3, 10, 4), 2, 7)
+{
+  return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+function rect_inset(r: Rect, pad: I64) -> Rect {
+  const p = int_max(0, pad)
+  return Rect {
+    x: r.x + p,
+    y: r.y + p,
+    w: int_max(0, r.w - p * 2),
+    h: int_max(0, r.h - p * 2),
+  }
+}
+
+function blank_cell() -> Cell {
+  return Cell { ch: " ", style: style.default_style() }
+}
+
+function cell_equal(a: Cell, b: Cell) -> Bool {
+  return a.ch == b.ch && style.style_equal(a.style, b.style)
+}
+
+function new_screen(width: I64, height: I64) -> Screen
+example new_screen(10, 4).width == 10
+example list_length<Cell>(new_screen(10, 4).cells) == 40
+{
+  const w = int_max(1, width)
+  const h = int_max(1, height)
+  const total = w * h
+  const blank = blank_cell()
+  var cells: List<Cell> = []
+  var i = 0
+  while i < total {
+    cells = list_push<Cell>(cells, blank)
+    i = i + 1
+  }
+  return Screen { width: w, height: h, cells: cells }
+}
+
+function get_cell(s: Screen, x: I64, y: I64) -> Cell {
+  if x < 0 || x >= s.width || y < 0 || y >= s.height {
+    return blank_cell()
+  }
+  return s.cells[y * s.width + x]
+}
+
+function set_cell(s: Screen, x: I64, y: I64, ch: Text, st: style.TextStyle) -> Screen {
+  if x < 0 || x >= s.width || y < 0 || y >= s.height {
+    return s
+  }
+  const idx = y * s.width + x
+  const c = if text_length(ch) == 0 { " " } else { text_slice(ch, 0, 1) }
+  return Screen { ..s, cells: list_set<Cell>(s.cells, idx, Cell { ch: c, style: st }) }
+}
+
+function fill_rect(s: Screen, r: Rect, ch: Text, st: style.TextStyle) -> Screen {
+  var cur = s
+  const x0 = int_max(0, r.x)
+  const y0 = int_max(0, r.y)
+  const x1 = int_min(s.width, r.x + r.w)
+  const y1 = int_min(s.height, r.y + r.h)
+  const glyph = if text_length(ch) == 0 { " " } else { text_slice(ch, 0, 1) }
+  const cell = Cell { ch: glyph, style: st }
+  var y = y0
+  while y < y1 {
+    var x = x0
+    while x < x1 {
+      cur = Screen { ..cur, cells: list_set<Cell>(cur.cells, y * cur.width + x, cell) }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  return cur
+}
+
+/// Dims every cell on the screen (used as backdrop beneath a `Modal`).
+function dim_screen(s: Screen) -> Screen {
+  var cells: List<Cell> = []
+  for c in s.cells {
+    const dim_st = style.TextStyle {
+      ..c.style,
+      fg: style.Color.Ansi(90),
+      bold: false,
+      dim: true,
+      inverse: false,
+    }
+    cells = list_push<Cell>(cells, Cell { ch: c.ch, style: dim_st })
+  }
+  return Screen { ..s, cells: cells }
+}
+
+/// Draws single-line text clipped cleanly to `[x, x + max_w)` (adding `…` if truncated).
+function draw_text(
+  s: Screen,
+  x: I64,
+  y: I64,
+  max_w: I64,
+  content: Text,
+  st: style.TextStyle
+) -> Screen {
+  if y < 0 || y >= s.height || max_w <= 0 {
+    return s
+  }
+  const n = text_length(content)
+  var cur = s
+  if n <= max_w {
+    var i = 0
+    while i < n {
+      cur = set_cell(cur, x + i, y, text_slice(content, i, i + 1), st)
+      i = i + 1
+    }
+    return cur
+  }
+  if max_w == 1 {
+    return set_cell(cur, x, y, "…", st)
+  }
+  var i = 0
+  while i < max_w - 1 {
+    cur = set_cell(cur, x + i, y, text_slice(content, i, i + 1), st)
+    i = i + 1
+  }
+  return set_cell(cur, x + max_w - 1, y, "…", st)
+}
+
+/// Draws a horizontal line of `ch` characters across `w` columns.
+function draw_hline(s: Screen, x: I64, y: I64, w: I64, ch: Text, st: style.TextStyle) -> Screen {
+  var cur = s
+  var i = 0
+  while i < w {
+    cur = set_cell(cur, x + i, y, ch, st)
+    i = i + 1
+  }
+  return cur
+}
+
+/// Draws a bordered box with an optional title inlay along the top edge.
+function draw_box(
+  s: Screen,
+  r: Rect,
+  border: style.Border,
+  title: Text,
+  border_st: style.TextStyle,
+  title_st: style.TextStyle
+) -> Screen {
+  if r.w < 2 || r.h < 2 {
+    return s
+  }
+  match border {
+    style.Border.None => return s
+    _ => {}
+  }
+  const g = style.border_glyphs(border)
+  var cur = s
+  const x1 = r.x + r.w - 1
+  const y1 = r.y + r.h - 1
+  cur = set_cell(cur, r.x, r.y, g.tl, border_st)
+  cur = set_cell(cur, x1, r.y, g.tr, border_st)
+  cur = set_cell(cur, r.x, y1, g.bl, border_st)
+  cur = set_cell(cur, x1, y1, g.br, border_st)
+  cur = draw_hline(cur, r.x + 1, r.y, r.w - 2, g.h, border_st)
+  cur = draw_hline(cur, r.x + 1, y1, r.w - 2, g.h, border_st)
+  var y = r.y + 1
+  while y < y1 {
+    cur = set_cell(cur, r.x, y, g.v, border_st)
+    cur = set_cell(cur, x1, y, g.v, border_st)
+    y = y + 1
+  }
+  if text_length(title) > 0 && r.w >= 6 {
+    const label = " " + title + " "
+    cur = draw_text(cur, r.x + 2, r.y, r.w - 4, label, title_st)
+  }
+  return cur
+}
+
+function rtrim_spaces(s: Text) -> Text {
+  var end = text_length(s)
+  while end > 0 && text_slice(s, end - 1, end) == " " {
+    end = end - 1
+  }
+  return text_slice(s, 0, end)
+}
+
+/// Converts the screen buffer into deterministic plain text (one line per row, right-trimmed).
+function to_plain_text(s: Screen) -> Text
+example to_plain_text(draw_text(new_screen(10, 2), 1, 0, 8, "Hello", style.default_style())) == " Hello\n"
+{
+  var lines: List<Text> = []
+  var y = 0
+  while y < s.height {
+    var row_chars: List<Text> = []
+    var x = 0
+    while x < s.width {
+      row_chars = list_push<Text>(row_chars, s.cells[y * s.width + x].ch)
+      x = x + 1
+    }
+    lines = list_push<Text>(lines, rtrim_spaces(text_join(row_chars, "")))
+    y = y + 1
+  }
+  return text_join(lines, "\n")
+}

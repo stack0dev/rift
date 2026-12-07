@@ -1,0 +1,322 @@
+module demo
+
+import event
+import headless
+import mcp
+import style
+import tty
+import ui
+
+/// One service deployment job shown in the Operations Dashboard table.
+type Job = record {
+  name: Text
+  region: Text
+  status: Text
+  progress: I64
+}
+
+/// Complete state of the showcase Operations Dashboard TUI.
+type AppState = record {
+  nav_index: I64
+  selected_job: I64
+  filter: Text
+  focus_pane: I64
+  jobs: List<Job>
+  confirm_modal: Bool
+  deploy_count: I64
+  last_message: Text
+}
+
+function initial_state() -> AppState {
+  return AppState {
+    nav_index: 0,
+    selected_job: 0,
+    filter: "",
+    focus_pane: 1,
+    jobs: [
+      Job { name: "rift-api", region: "us-east", status: "READY", progress: 100 },
+      Job { name: "roof-solver", region: "us-west", status: "RUNNING", progress: 72 },
+      Job { name: "mcp-gateway", region: "eu-west", status: "QUEUED", progress: 25 },
+      Job { name: "asset-cdn", region: "ap-south", status: "READY", progress: 100 },
+    ],
+    confirm_modal: false,
+    deploy_count: 0,
+    last_message: "Tab: focus · Arrows: navigate · Enter: action · q: quit",
+  }
+}
+
+function filter_jobs(jobs: List<Job>, query: Text) -> List<Job> {
+  if text_length(query) == 0 {
+    return jobs
+  }
+  const low_q = text_of_bytes_lossy(bytes_lower_ascii(bytes_of_text(query)))
+  var out: List<Job> = []
+  for j in jobs {
+    const low_n = text_of_bytes_lossy(bytes_lower_ascii(bytes_of_text(j.name)))
+    const low_r = text_of_bytes_lossy(bytes_lower_ascii(bytes_of_text(j.region)))
+    if text_contains(low_n, low_q) || text_contains(low_r, low_q) {
+      out = list_push<Job>(out, j)
+    }
+  }
+  return out
+}
+
+function clamp_selected(jobs: List<Job>, idx: I64) -> I64 {
+  const n = list_length<Job>(jobs)
+  if n == 0 {
+    return 0
+  }
+  return int_max(0, int_min(n - 1, idx))
+}
+
+function deploy_selected(s: AppState) -> AppState {
+  const visible = filter_jobs(s.jobs, s.filter)
+  if list_length<Job>(visible) == 0 {
+    return AppState { ..s, confirm_modal: false, last_message: "No matching service to deploy." }
+  }
+  const target = visible[clamp_selected(visible, s.selected_job)]
+  var updated: List<Job> = []
+  for j in s.jobs {
+    if j.name == target.name {
+      updated = list_push<Job>(updated, Job { ..j, status: "DEPLOYED", progress: 100 })
+    } else {
+      updated = list_push<Job>(updated, j)
+    }
+  }
+  return AppState {
+    ..s,
+    jobs: updated,
+    confirm_modal: false,
+    deploy_count: s.deploy_count + 1,
+    last_message: "Deployed " + target.name + " (" + target.region + ") #" + text_of_int(s.deploy_count + 1),
+  }
+}
+
+/// Pure state transition function shared across live TTY, headless tests, and MCP server.
+function update(s: AppState, ev: event.Event) -> headless.Step<AppState> {
+  match ev {
+    event.Event.Tick => return headless.keep<AppState>(s)
+    event.Event.Resize(_, _) => return headless.keep<AppState>(s)
+    event.Event.Mouse(_) => return headless.keep<AppState>(s)
+    event.Event.InputChange(_, val) => {
+      return headless.keep<AppState>(AppState { ..s, filter: val, selected_job: 0 })
+    }
+    event.Event.Action(aid) => {
+      if aid == "nav:0" {
+        return headless.keep<AppState>(AppState { ..s, nav_index: 0, focus_pane: 0, last_message: "Viewing Overview" })
+      } else if aid == "nav:1" {
+        return headless.keep<AppState>(AppState { ..s, nav_index: 1, focus_pane: 1, last_message: "Viewing Jobs" })
+      } else if aid == "nav:2" {
+        return headless.keep<AppState>(AppState { ..s, nav_index: 2, focus_pane: 1, last_message: "Viewing Releases" })
+      } else if aid == "filter_input" {
+        return headless.keep<AppState>(AppState { ..s, focus_pane: 2, last_message: "Filtering jobs..." })
+      } else if aid == "open_deploy" {
+        return headless.keep<AppState>(AppState { ..s, confirm_modal: true, last_message: "Confirm deployment?" })
+      } else if aid == "confirm_deploy" {
+        return headless.keep<AppState>(deploy_selected(s))
+      } else if aid == "cancel_deploy" {
+        return headless.keep<AppState>(AppState { ..s, confirm_modal: false, last_message: "Deployment cancelled." })
+      } else if aid == "clear_filter" {
+        return headless.keep<AppState>(AppState { ..s, filter: "", selected_job: 0, last_message: "Filter cleared." })
+      } else if aid == "quit" {
+        return headless.quit_with<AppState>(s)
+      } else if text_length(aid) > 5 && text_slice(aid, 0, 5) == "jobs:" {
+        match int_of_text(text_slice(aid, 5, text_length(aid))) {
+          Some(row_i) => return headless.keep<AppState>(AppState { ..s, selected_job: row_i, focus_pane: 1 })
+          None => return headless.keep<AppState>(s)
+        }
+      }
+      return headless.keep<AppState>(s)
+    }
+    event.Event.Key(k) => {
+      if s.confirm_modal {
+        match k {
+          event.Key.Enter => return headless.keep<AppState>(deploy_selected(s))
+          event.Key.Esc => return headless.keep<AppState>(AppState { ..s, confirm_modal: false, last_message: "Deployment cancelled." })
+          event.Key.Char(c) => {
+            if c == "y" || c == "Y" {
+              return headless.keep<AppState>(deploy_selected(s))
+            } else if c == "n" || c == "N" {
+              return headless.keep<AppState>(AppState { ..s, confirm_modal: false, last_message: "Deployment cancelled." })
+            }
+            return headless.keep<AppState>(s)
+          }
+          _ => return headless.keep<AppState>(s)
+        }
+      }
+      match k {
+        event.Key.Tab => {
+          return headless.keep<AppState>(AppState { ..s, focus_pane: (s.focus_pane + 1) % 3 })
+        }
+        event.Key.BackTab => {
+          return headless.keep<AppState>(AppState { ..s, focus_pane: (s.focus_pane + 2) % 3 })
+        }
+        event.Key.Up => {
+          if s.focus_pane == 0 {
+            return headless.keep<AppState>(AppState { ..s, nav_index: int_max(0, s.nav_index - 1) })
+          }
+          return headless.keep<AppState>(AppState { ..s, selected_job: int_max(0, s.selected_job - 1) })
+        }
+        event.Key.Down => {
+          if s.focus_pane == 0 {
+            return headless.keep<AppState>(AppState { ..s, nav_index: int_min(2, s.nav_index + 1) })
+          }
+          const visible = filter_jobs(s.jobs, s.filter)
+          return headless.keep<AppState>(AppState { ..s, selected_job: clamp_selected(visible, s.selected_job + 1) })
+        }
+        event.Key.Enter => {
+          if s.focus_pane == 1 {
+            return headless.keep<AppState>(AppState { ..s, confirm_modal: true, last_message: "Confirm deployment?" })
+          }
+          return headless.keep<AppState>(AppState { ..s, focus_pane: 1 })
+        }
+        event.Key.Backspace => {
+          if s.focus_pane == 2 && text_length(s.filter) > 0 {
+            const trimmed = text_slice(s.filter, 0, text_length(s.filter) - 1)
+            return headless.keep<AppState>(AppState { ..s, filter: trimmed, selected_job: 0 })
+          }
+          return headless.keep<AppState>(s)
+        }
+        event.Key.Esc => {
+          if text_length(s.filter) > 0 {
+            return headless.keep<AppState>(AppState { ..s, filter: "", selected_job: 0, last_message: "Filter cleared." })
+          }
+          return headless.keep<AppState>(s)
+        }
+        event.Key.Char(c) => {
+          if s.focus_pane == 2 {
+            return headless.keep<AppState>(AppState { ..s, filter: s.filter + c, selected_job: 0 })
+          }
+          if c == "q" {
+            return headless.quit_with<AppState>(s)
+          } else if c == "/" {
+            return headless.keep<AppState>(AppState { ..s, focus_pane: 2, last_message: "Type to filter services..." })
+          } else if c == "d" {
+            return headless.keep<AppState>(AppState { ..s, confirm_modal: true, last_message: "Confirm deployment?" })
+          }
+          return headless.keep<AppState>(s)
+        }
+        _ => return headless.keep<AppState>(s)
+      }
+    }
+  }
+}
+
+/// Pure declarative view rendering the Operations Dashboard as a semantic `ui.Node` tree.
+function view(s: AppState) -> ui.Node {
+  const visible = filter_jobs(s.jobs, s.filter)
+  const sel_idx = clamp_selected(visible, s.selected_job)
+  var rows: List<List<Text>> = []
+  var total_pct = 0
+  for j in visible {
+    rows = list_push<List<Text>>(rows, [j.name, j.region, j.status, text_of_int(j.progress) + "%"])
+    total_pct = total_pct + j.progress
+  }
+  const avg_pct = if list_length<Job>(visible) > 0 { total_pct / list_length<Job>(visible) } else { 0 }
+
+  const header = ui.row("header", 1, 0, 0, [
+    ui.heading("RIFT OPS DASHBOARD", style.Tone.Primary),
+    ui.badge("status_badge", style.Tone.Success, "LIVE"),
+    ui.spacer(1),
+    ui.badge("deploy_badge", style.Tone.Muted, "Deploys: " + text_of_int(s.deploy_count)),
+  ])
+
+  const sidebar = ui.card("sidebar", "Navigation", style.Border.Rounded, style.Tone.Primary, 0, [
+    ui.list_view("nav", ["Overview", "Jobs", "Releases"], s.nav_index, s.focus_pane == 0),
+  ])
+
+  const actions = ui.row("actions", 1, 0, 0, [
+    ui.button("btn_deploy", "open_deploy", style.Tone.Success, "Deploy", s.focus_pane == 1 && !s.confirm_modal, false),
+    ui.button("btn_clear", "clear_filter", style.Tone.Warning, "Clear", false, text_length(s.filter) == 0),
+    ui.button("btn_quit", "quit", style.Tone.Danger, "Quit", false, false),
+  ])
+
+  const main_card = ui.card("main", "Services (" + text_of_int(list_length<Job>(visible)) + ")", style.Border.Rounded, style.Tone.Neutral, 1, [
+    ui.input("filter", "filter_input", s.filter, "Press / to filter...", s.focus_pane == 2),
+    ui.table("jobs", ["Service", "Region", "Status", "Health"], rows, sel_idx, s.focus_pane == 1),
+    ui.progress("fleet_health", avg_pct, 100, style.Tone.Primary, "Fleet"),
+    actions,
+  ])
+
+  const body = ui.row("body", 1, 0, 1, [sidebar, main_card])
+  const footer = ui.text(s.last_message, style.Tone.Muted)
+
+  var root_children: List<ui.Node> = [header, ui.divider("top_div", style.Tone.Muted), body, footer]
+  if s.confirm_modal {
+    const target_name =
+      if list_length<Job>(visible) > 0 { visible[sel_idx].name } else { "none" }
+    const dlg = ui.modal("confirm_modal", "Confirm Deployment", style.Tone.Warning, [
+      ui.text("Deploy `" + target_name + "` to production?", style.Tone.Neutral),
+      ui.row("modal_btns", 2, 0, 0, [
+        ui.button("btn_confirm", "confirm_deploy", style.Tone.Success, "Confirm", true, false),
+        ui.button("btn_cancel", "cancel_deploy", style.Tone.Danger, "Cancel", false, false),
+      ]),
+    ])
+    root_children = list_push<ui.Node>(root_children, dlg)
+  }
+  return ui.stack("root", 0, 0, 1, root_children)
+}
+
+function has_flag(args: List<Text>, flag: Text) -> Bool {
+  for a in args {
+    if a == flag {
+      return true
+    }
+  }
+  return false
+}
+
+/// Entrypoint supporting:
+/// - `rift run packages/rift-tui --entry demo.run` -> live interactive TTY
+/// - `rift run packages/rift-tui --entry demo.run -- --headless` -> 80x24 plain-text snapshot
+/// - `rift run packages/rift-tui --entry demo.run -- --mcp` -> live JSON-RPC 2.0 MCP server on stdio
+function run() -> Unit
+effects { io, env }
+{
+  const args = program_args()
+  if has_flag(args, "--mcp") {
+    const _ = mcp.run_mcp<AppState>("rift-tui-demo", "0.1.0", initial_state(), 80, 24, update, view)
+    return
+  }
+  if has_flag(args, "--headless") {
+    const drv = headless.start<AppState>(initial_state(), 80, 24, view)
+    print(headless.screen_text<AppState>(drv))
+    return
+  }
+  match tty.run_tty<AppState>(initial_state(), 100, update, view) {
+    Ok(_) => {}
+    Err(e) => {
+      // Fallback cleanly to headless snapshot when stdout/stdin is not an interactive terminal.
+      eprint("rift-tui: " + e + " (showing headless 80x24 snapshot)")
+      const drv = headless.start<AppState>(initial_state(), 80, 24, view)
+      print(headless.screen_text<AppState>(drv))
+    }
+  }
+}
+
+function verify_dashboard_flow() -> Bool
+example verify_dashboard_flow()
+{
+  const d0 = headless.start<AppState>(initial_state(), 80, 24, view)
+  if list_length<ui.AuditIssue>(ui.audit_tree(view(d0.state))) != 0 {
+    return false
+  }
+  // Filter down to "roof-solver", open deploy modal, confirm via `click_id`.
+  const d1 = headless.send_key<AppState>(d0, "/", update, view)
+  const d2 = headless.type_text<AppState>(d1, "roof", update, view)
+  if !text_contains(headless.screen_text<AppState>(d2), "roof-solver") {
+    return false
+  }
+  match headless.click_id<AppState>(d2, "btn_deploy", update, view) {
+    Err(_) => return false
+    Ok(d3) => {
+      if !d3.state.confirm_modal {
+        return false
+      }
+      match headless.click_id<AppState>(d3, "btn_confirm", update, view) {
+        Err(_) => return false
+        Ok(d4) => return d4.state.deploy_count == 1 && text_contains(headless.screen_text<AppState>(d4), "DEPLOYED")
+      }
+    }
+  }
+}

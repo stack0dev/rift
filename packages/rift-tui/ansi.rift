@@ -1,0 +1,134 @@
+module ansi
+
+import buffer
+import style
+
+/// ESC character (`0x1b`).
+function esc() -> Text {
+  return text_of_codes([27])
+}
+
+/// CSI prefix (`ESC [`).
+function csi() -> Text {
+  return text_of_codes([27, 91])
+}
+
+/// Enters alternate screen buffer, hides cursor, clears screen, and enables SGR mouse reporting.
+function enter_alt_screen() -> Text {
+  const c = csi()
+  return c + "?1049h" + c + "?25l" + c + "?1000h" + c + "?1006h" + c + "2J" + c + "H"
+}
+
+/// Disables SGR mouse reporting, resets SGR attributes, shows cursor, and exits alternate screen.
+function leave_alt_screen() -> Text {
+  const c = csi()
+  return c + "?1006l" + c + "?1000l" + c + "0m" + c + "?25h" + c + "?1049l"
+}
+
+/// Moves cursor to 0-based `(x, y)` using 1-based ANSI CUP sequence.
+function move_cursor(x: I64, y: I64) -> Text {
+  return csi() + text_of_int(y + 1) + ";" + text_of_int(x + 1) + "H"
+}
+
+/// Formats an SGR escape sequence for a `TextStyle`.
+function sgr(st: style.TextStyle) -> Text {
+  var codes: List<Text> = ["0"]
+  if st.bold {
+    codes = list_push<Text>(codes, "1")
+  }
+  if st.dim {
+    codes = list_push<Text>(codes, "2")
+  }
+  if st.underline {
+    codes = list_push<Text>(codes, "4")
+  }
+  if st.inverse {
+    codes = list_push<Text>(codes, "7")
+  }
+  match st.fg {
+    style.Color.Default => {}
+    style.Color.Ansi(c) => codes = list_push<Text>(codes, text_of_int(c))
+    style.Color.Rgb(r, g, b) => {
+      codes = list_push<Text>(codes, "38;2;" + text_of_int(r) + ";" + text_of_int(g) + ";" + text_of_int(b))
+    }
+  }
+  match st.bg {
+    style.Color.Default => {}
+    style.Color.Ansi(c) => codes = list_push<Text>(codes, text_of_int(c))
+    style.Color.Rgb(r, g, b) => {
+      codes = list_push<Text>(codes, "48;2;" + text_of_int(r) + ";" + text_of_int(g) + ";" + text_of_int(b))
+    }
+  }
+  return csi() + text_join(codes, ";") + "m"
+}
+
+/// Renders the entire `Screen` from scratch with minimal style transitions.
+function render_full(screen: buffer.Screen) -> Text
+example text_contains(render_full(buffer.draw_text(buffer.new_screen(8, 2), 0, 0, 8, "Hi", style.default_style())), "Hi")
+{
+  var parts: List<Text> = [csi() + "H"]
+  var has_style = false
+  var cur_style = style.default_style()
+  var y = 0
+  while y < screen.height {
+    parts = list_push<Text>(parts, move_cursor(0, y))
+    var x = 0
+    while x < screen.width {
+      const cell = screen.cells[y * screen.width + x]
+      if !has_style || !style.style_equal(cur_style, cell.style) {
+        parts = list_push<Text>(parts, sgr(cell.style))
+        cur_style = cell.style
+        has_style = true
+      }
+      parts = list_push<Text>(parts, cell.ch)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  parts = list_push<Text>(parts, csi() + "0m")
+  return text_join(parts, "")
+}
+
+/// Renders only cells that changed between `prev` and `next` (falls back to `render_full` on resize).
+function render_diff(prev: buffer.Screen, next: buffer.Screen) -> Text
+example text_length(render_diff(buffer.new_screen(6, 2), buffer.new_screen(6, 2))) == 0
+example text_contains(render_diff(buffer.new_screen(6, 2), buffer.set_cell(buffer.new_screen(6, 2), 2, 1, "X", style.default_style())), "X")
+{
+  if prev.width != next.width || prev.height != next.height {
+    return csi() + "2J" + render_full(next)
+  }
+  var parts: List<Text> = []
+  var has_style = false
+  var cur_style = style.default_style()
+  var cur_x = -1
+  var cur_y = -1
+  var y = 0
+  while y < next.height {
+    var x = 0
+    while x < next.width {
+      const idx = y * next.width + x
+      const old_cell = prev.cells[idx]
+      const new_cell = next.cells[idx]
+      if !buffer.cell_equal(old_cell, new_cell) {
+        if cur_y != y || cur_x != x {
+          parts = list_push<Text>(parts, move_cursor(x, y))
+        }
+        if !has_style || !style.style_equal(cur_style, new_cell.style) {
+          parts = list_push<Text>(parts, sgr(new_cell.style))
+          cur_style = new_cell.style
+          has_style = true
+        }
+        parts = list_push<Text>(parts, new_cell.ch)
+        cur_x = x + 1
+        cur_y = y
+      }
+      x = x + 1
+    }
+    y = y + 1
+  }
+  if list_length<Text>(parts) == 0 {
+    return ""
+  }
+  parts = list_push<Text>(parts, csi() + "0m")
+  return text_join(parts, "")
+}

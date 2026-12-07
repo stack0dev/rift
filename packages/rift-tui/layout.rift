@@ -1,0 +1,663 @@
+module layout
+
+import buffer
+import style
+import ui
+
+/// Semantic widget bounding box emitted during layout for hit-testing and MCP inspection.
+type WidgetBox = record {
+  id: Text
+  kind: Text
+  action_id: Text
+  label: Text
+  rect: buffer.Rect
+  focused: Bool
+  disabled: Bool
+  interactive: Bool
+  in_modal: Bool
+}
+
+/// Complete output of laying out and rendering a `ui.Node` tree onto a `buffer.Screen`.
+type RenderOut = record {
+  screen: buffer.Screen
+  widgets: List<WidgetBox>
+}
+
+function node_flex(n: ui.Node) -> I64 {
+  match n {
+    ui.Node.Spacer(f) => return int_max(1, f)
+    ui.Node.Stack(_, _, _, f, _) => return f
+    ui.Node.Row(_, _, _, f, _) => return f
+    ui.Node.Card(_, _, _, _, f, _) => return f
+    ui.Node.ListView(_, _, _, _) => return 1
+    ui.Node.Table(_, _, _, _, _) => return 1
+    _ => return 0
+  }
+}
+
+/// Intrinsic preferred height (in terminal rows) for non-flex children in a vertical stack.
+function preferred_height(n: ui.Node) -> I64 {
+  match n {
+    ui.Node.Empty => return 0
+    ui.Node.Text(_, _, _) => return 1
+    ui.Node.Badge(_, _, _) => return 1
+    ui.Node.Divider(_, _) => return 1
+    ui.Node.Spacer(_) => return 0
+    ui.Node.Progress(_, _, _, _, _) => return 1
+    ui.Node.Button(_, _, _, _, _, _) => return 1
+    ui.Node.Input(_, _, _, _, _) => return 1
+    ui.Node.ListView(_, items, _, _) => return int_max(1, list_length<Text>(items))
+    ui.Node.Table(_, _, rows, _, _) => return int_max(2, list_length<List<Text>>(rows) + 1)
+    ui.Node.Stack(_, gap, pad, _, children) => {
+      var h = pad * 2
+      const cn = list_length<ui.Node>(children)
+      var i = 0
+      while i < cn {
+        h = h + preferred_height(children[i])
+        if i + 1 < cn {
+          h = h + gap
+        }
+        i = i + 1
+      }
+      return int_max(1, h)
+    }
+    ui.Node.Row(_, _, pad, _, children) => {
+      var max_h = 1
+      for c in children {
+        const ch = preferred_height(c)
+        if ch > max_h {
+          max_h = ch
+        }
+      }
+      return max_h + pad * 2
+    }
+    ui.Node.Card(_, _, border, _, _, children) => {
+      const b_pad = match border {
+        style.Border.None => 0
+        _ => 2
+      }
+      var h = b_pad
+      for c in children {
+        h = h + preferred_height(c)
+      }
+      return int_max(b_pad + 1, h)
+    }
+    ui.Node.Modal(_, _, _, _) => return 0
+  }
+}
+
+/// Intrinsic preferred width (in terminal columns) for non-flex children in a horizontal row.
+function preferred_width(n: ui.Node) -> I64 {
+  match n {
+    ui.Node.Empty => return 0
+    ui.Node.Text(s, _, _) => return text_length(s)
+    ui.Node.Badge(_, _, lbl) => return text_length(lbl) + 2
+    ui.Node.Divider(_, _) => return 3
+    ui.Node.Spacer(_) => return 0
+    ui.Node.Progress(_, _, _, _, lbl) => return text_length(lbl) + 18
+    ui.Node.Button(_, _, _, lbl, _, _) => return text_length(lbl) + 4
+    ui.Node.Input(_, _, val, ph, _) => {
+      const base = int_max(text_length(val), text_length(ph))
+      return int_max(14, base + 4)
+    }
+    ui.Node.ListView(_, items, _, _) => {
+      var mx = 12
+      for s in items {
+        const l = text_length(s) + 4
+        if l > mx {
+          mx = l
+        }
+      }
+      return mx
+    }
+    ui.Node.Table(_, _, _, _, _) => return 24
+    ui.Node.Stack(_, _, pad, _, children) => {
+      var mx = 0
+      for c in children {
+        const cw = preferred_width(c)
+        if cw > mx {
+          mx = cw
+        }
+      }
+      return mx + pad * 2
+    }
+    ui.Node.Row(_, gap, pad, _, children) => {
+      var w = pad * 2
+      const cn = list_length<ui.Node>(children)
+      var i = 0
+      while i < cn {
+        w = w + preferred_width(children[i])
+        if i + 1 < cn {
+          w = w + gap
+        }
+        i = i + 1
+      }
+      return w
+    }
+    ui.Node.Card(_, title, border, _, _, children) => {
+      const b_pad = match border {
+        style.Border.None => 0
+        _ => 4
+      }
+      var mx = text_length(title) + 4
+      for c in children {
+        const cw = preferred_width(c) + b_pad
+        if cw > mx {
+          mx = cw
+        }
+      }
+      return mx
+    }
+    ui.Node.Modal(_, _, _, _) => return 0
+  }
+}
+
+function is_modal(n: ui.Node) -> Bool {
+  match n {
+    ui.Node.Modal(_, _, _, _) => return true
+    _ => return false
+  }
+}
+
+function repeat_char(ch: Text, count: I64) -> Text {
+  if count <= 0 {
+    return ""
+  }
+  var parts: List<Text> = []
+  var i = 0
+  while i < count {
+    parts = list_push<Text>(parts, ch)
+    i = i + 1
+  }
+  return text_join(parts, "")
+}
+
+function pad_right(s: Text, w: I64) -> Text {
+  const n = text_length(s)
+  if n >= w {
+    return text_slice(s, 0, int_max(0, w))
+  }
+  return s + repeat_char(" ", w - n)
+}
+
+function render_node_into(
+  n: ui.Node,
+  r: buffer.Rect,
+  screen: buffer.Screen,
+  widgets: List<WidgetBox>,
+  in_modal: Bool
+) -> RenderOut {
+  if r.w <= 0 || r.h <= 0 {
+    return RenderOut { screen: screen, widgets: widgets }
+  }
+  match n {
+    ui.Node.Empty => return RenderOut { screen: screen, widgets: widgets }
+    ui.Node.Spacer(_) => return RenderOut { screen: screen, widgets: widgets }
+    ui.Node.Text(content, tone, bold) => {
+      const st = style.tone_style(tone, bold)
+      const s2 = buffer.draw_text(screen, r.x, r.y, r.w, content, st)
+      return RenderOut { screen: s2, widgets: widgets }
+    }
+    ui.Node.Badge(id, tone, label) => {
+      const text_pill = " " + label + " "
+      const st = style.badge_style(tone)
+      const bw = int_min(r.w, text_length(text_pill))
+      const s2 = buffer.draw_text(screen, r.x, r.y, bw, text_pill, st)
+      const w2 = list_push<WidgetBox>(
+        widgets,
+        WidgetBox {
+          id: id,
+          kind: "badge",
+          action_id: "",
+          label: label,
+          rect: buffer.rect(r.x, r.y, bw, 1),
+          focused: false,
+          disabled: false,
+          interactive: false,
+          in_modal: in_modal,
+        }
+      )
+      return RenderOut { screen: s2, widgets: w2 }
+    }
+    ui.Node.Divider(_, tone) => {
+      const st = style.tone_style(tone, false)
+      const s2 = buffer.draw_hline(screen, r.x, r.y, r.w, "─", st)
+      return RenderOut { screen: s2, widgets: widgets }
+    }
+    ui.Node.Progress(id, value, max_v, tone, label) => {
+      const clamped = int_max(0, int_min(max_v, value))
+      const pct = (clamped * 100) / max_v
+      const prefix = if text_length(label) > 0 { label + " " } else { "" }
+      const suffix = " " + text_of_int(pct) + "%"
+      const bar_w = int_max(4, r.w - text_length(prefix) - text_length(suffix) - 2)
+      const filled = (clamped * bar_w) / max_v
+      const bar = "[" + repeat_char("█", filled) + repeat_char("░", bar_w - filled) + "]"
+      var s2 = screen
+      const p_len = text_length(prefix)
+      if p_len > 0 {
+        s2 = buffer.draw_text(s2, r.x, r.y, r.w, prefix, style.tone_style(style.Tone.Neutral, false))
+      }
+      s2 = buffer.draw_text(s2, r.x + p_len, r.y, int_max(0, r.w - p_len), bar, style.tone_style(tone, true))
+      const s_x = r.x + p_len + text_length(bar)
+      s2 = buffer.draw_text(s2, s_x, r.y, int_max(0, r.x + r.w - s_x), suffix, style.tone_style(style.Tone.Muted, false))
+      const w2 = list_push<WidgetBox>(
+        widgets,
+        WidgetBox {
+          id: id,
+          kind: "progress",
+          action_id: "",
+          label: label + " " + text_of_int(pct) + "%",
+          rect: buffer.rect(r.x, r.y, r.w, 1),
+          focused: false,
+          disabled: false,
+          interactive: false,
+          in_modal: in_modal,
+        }
+      )
+      return RenderOut { screen: s2, widgets: w2 }
+    }
+    ui.Node.Button(id, action_id, tone, label, focused, disabled) => {
+      const text_btn = if focused { "[ " + label + " ]" } else { "( " + label + " )" }
+      const bw = int_min(r.w, text_length(text_btn))
+      const st = style.button_style(tone, focused, disabled)
+      const s2 = buffer.draw_text(screen, r.x, r.y, bw, text_btn, st)
+      const w2 = list_push<WidgetBox>(
+        widgets,
+        WidgetBox {
+          id: id,
+          kind: "button",
+          action_id: action_id,
+          label: label,
+          rect: buffer.rect(r.x, r.y, bw, 1),
+          focused: focused,
+          disabled: disabled,
+          interactive: !disabled,
+          in_modal: in_modal,
+        }
+      )
+      return RenderOut { screen: s2, widgets: w2 }
+    }
+    ui.Node.Input(id, input_id, value, placeholder, focused) => {
+      const shown = if text_length(value) > 0 { value } else { placeholder }
+      const cursor = if focused { "▌" } else { "" }
+      const inner_w = int_max(1, r.w - 2)
+      const display = "[" + pad_right(shown + cursor, inner_w) + "]"
+      const st =
+        if focused { style.tone_style(style.Tone.Primary, true) }
+        else if text_length(value) == 0 { style.tone_style(style.Tone.Muted, false) }
+        else { style.tone_style(style.Tone.Neutral, false) }
+      const s2 = buffer.draw_text(screen, r.x, r.y, r.w, display, st)
+      const w2 = list_push<WidgetBox>(
+        widgets,
+        WidgetBox {
+          id: id,
+          kind: "input",
+          action_id: input_id,
+          label: value,
+          rect: buffer.rect(r.x, r.y, r.w, 1),
+          focused: focused,
+          disabled: false,
+          interactive: true,
+          in_modal: in_modal,
+        }
+      )
+      return RenderOut { screen: s2, widgets: w2 }
+    }
+    ui.Node.ListView(id, items, selected, focused) => {
+      var s2 = screen
+      var w2 = list_push<WidgetBox>(
+        widgets,
+        WidgetBox {
+          id: id,
+          kind: "list",
+          action_id: id,
+          label: "",
+          rect: r,
+          focused: focused,
+          disabled: false,
+          interactive: true,
+          in_modal: in_modal,
+        }
+      )
+      const item_count = list_length<Text>(items)
+      var row_i = 0
+      while row_i < r.h && row_i < item_count {
+        const is_sel = row_i == selected
+        const prefix = if is_sel { "▸ " } else { "  " }
+        const st =
+          if is_sel && focused { style.badge_style(style.Tone.Primary) }
+          else if is_sel { style.tone_style(style.Tone.Primary, true) }
+          else { style.tone_style(style.Tone.Neutral, false) }
+        const line = pad_right(prefix + items[row_i], r.w)
+        s2 = buffer.draw_text(s2, r.x, r.y + row_i, r.w, line, st)
+        w2 = list_push<WidgetBox>(
+          w2,
+          WidgetBox {
+            id: id + ":" + text_of_int(row_i),
+            kind: "list_item",
+            action_id: id + ":" + text_of_int(row_i),
+            label: items[row_i],
+            rect: buffer.rect(r.x, r.y + row_i, r.w, 1),
+            focused: is_sel && focused,
+            disabled: false,
+            interactive: true,
+            in_modal: in_modal,
+          }
+        )
+        row_i = row_i + 1
+      }
+      return RenderOut { screen: s2, widgets: w2 }
+    }
+    ui.Node.Table(id, headers, rows, selected, focused) => {
+      var s2 = screen
+      var w2 = list_push<WidgetBox>(
+        widgets,
+        WidgetBox {
+          id: id,
+          kind: "table",
+          action_id: id,
+          label: "",
+          rect: r,
+          focused: focused,
+          disabled: false,
+          interactive: true,
+          in_modal: in_modal,
+        }
+      )
+      const cols = list_length<Text>(headers)
+      if cols == 0 {
+        return RenderOut { screen: s2, widgets: w2 }
+      }
+      const col_w = int_max(4, (r.w - 2) / cols)
+      // Header row
+      var hdr_parts: List<Text> = ["  "]
+      var ci = 0
+      while ci < cols {
+        hdr_parts = list_push<Text>(hdr_parts, pad_right(headers[ci], col_w))
+        ci = ci + 1
+      }
+      s2 = buffer.draw_text(
+        s2,
+        r.x,
+        r.y,
+        r.w,
+        text_join(hdr_parts, ""),
+        style.TextStyle { ..style.tone_style(style.Tone.Muted, true), underline: true }
+      )
+      // Data rows
+      const rn = list_length<List<Text>>(rows)
+      var ri = 0
+      while ri + 1 < r.h && ri < rn {
+        const is_sel = ri == selected
+        var rparts: List<Text> = [if is_sel { "▸ " } else { "  " }]
+        var c2 = 0
+        const cells = rows[ri]
+        const cn = list_length<Text>(cells)
+        while c2 < cols {
+          const val = if c2 < cn { cells[c2] } else { "" }
+          rparts = list_push<Text>(rparts, pad_right(val, col_w))
+          c2 = c2 + 1
+        }
+        const st =
+          if is_sel && focused { style.badge_style(style.Tone.Primary) }
+          else if is_sel { style.tone_style(style.Tone.Primary, true) }
+          else { style.tone_style(style.Tone.Neutral, false) }
+        const line = pad_right(text_join(rparts, ""), r.w)
+        s2 = buffer.draw_text(s2, r.x, r.y + 1 + ri, r.w, line, st)
+        const row_label = if cn > 0 { cells[0] } else { text_of_int(ri) }
+        w2 = list_push<WidgetBox>(
+          w2,
+          WidgetBox {
+            id: id + ":" + text_of_int(ri),
+            kind: "table_row",
+            action_id: id + ":" + text_of_int(ri),
+            label: row_label,
+            rect: buffer.rect(r.x, r.y + 1 + ri, r.w, 1),
+            focused: is_sel && focused,
+            disabled: false,
+            interactive: true,
+            in_modal: in_modal,
+          }
+        )
+        ri = ri + 1
+      }
+      return RenderOut { screen: s2, widgets: w2 }
+    }
+    ui.Node.Stack(_, gap, pad, _, children) => {
+      const inner = buffer.rect_inset(r, pad)
+      var regular: List<ui.Node> = []
+      var modals: List<ui.Node> = []
+      for c in children {
+        if is_modal(c) {
+          modals = list_push<ui.Node>(modals, c)
+        } else {
+          regular = list_push<ui.Node>(regular, c)
+        }
+      }
+      const cn = list_length<ui.Node>(regular)
+      var fixed_h = if cn > 1 { gap * (cn - 1) } else { 0 }
+      var total_flex = 0
+      for c in regular {
+        const fl = node_flex(c)
+        if fl > 0 {
+          total_flex = total_flex + fl
+        } else {
+          fixed_h = fixed_h + preferred_height(c)
+        }
+      }
+      const flex_avail = int_max(0, inner.h - fixed_h)
+      var cur_s = screen
+      var cur_w = widgets
+      var y = inner.y
+      var flex_rem = flex_avail
+      var flex_left = total_flex
+      var i = 0
+      while i < cn {
+        const c = regular[i]
+        const fl = node_flex(c)
+        var ch = 0
+        if fl > 0 {
+          if flex_left <= fl {
+            ch = flex_rem
+          } else {
+            ch = (flex_avail * fl) / total_flex
+          }
+          flex_rem = int_max(0, flex_rem - ch)
+          flex_left = flex_left - fl
+        } else {
+          ch = preferred_height(c)
+        }
+        const avail_h = int_max(0, inner.y + inner.h - y)
+        const alloc_h = int_min(ch, avail_h)
+        const res = render_node_into(c, buffer.rect(inner.x, y, inner.w, alloc_h), cur_s, cur_w, in_modal)
+        cur_s = res.screen
+        cur_w = res.widgets
+        y = y + alloc_h + gap
+        i = i + 1
+      }
+      for m in modals {
+        const res = render_node_into(m, r, cur_s, cur_w, true)
+        cur_s = res.screen
+        cur_w = res.widgets
+      }
+      return RenderOut { screen: cur_s, widgets: cur_w }
+    }
+    ui.Node.Row(_, gap, pad, _, children) => {
+      const inner = buffer.rect_inset(r, pad)
+      const cn = list_length<ui.Node>(children)
+      var fixed_w = if cn > 1 { gap * (cn - 1) } else { 0 }
+      var total_flex = 0
+      for c in children {
+        const fl = node_flex(c)
+        if fl > 0 {
+          total_flex = total_flex + fl
+        } else {
+          fixed_w = fixed_w + preferred_width(c)
+        }
+      }
+      const flex_avail = int_max(0, inner.w - fixed_w)
+      var cur_s = screen
+      var cur_w = widgets
+      var x = inner.x
+      var flex_rem = flex_avail
+      var flex_left = total_flex
+      var i = 0
+      while i < cn {
+        const c = children[i]
+        const fl = node_flex(c)
+        var cw = 0
+        if fl > 0 {
+          if flex_left <= fl {
+            cw = flex_rem
+          } else {
+            cw = (flex_avail * fl) / total_flex
+          }
+          flex_rem = int_max(0, flex_rem - cw)
+          flex_left = flex_left - fl
+        } else {
+          cw = preferred_width(c)
+        }
+        const avail_w = int_max(0, inner.x + inner.w - x)
+        const alloc_w = int_min(cw, avail_w)
+        const res = render_node_into(c, buffer.rect(x, inner.y, alloc_w, inner.h), cur_s, cur_w, in_modal)
+        cur_s = res.screen
+        cur_w = res.widgets
+        x = x + alloc_w + gap
+        i = i + 1
+      }
+      return RenderOut { screen: cur_s, widgets: cur_w }
+    }
+    ui.Node.Card(id, title, border, tone, _, children) => {
+      const border_st = style.tone_style(tone, false)
+      const title_st = style.tone_style(tone, true)
+      const cur_s = buffer.draw_box(screen, r, border, title, border_st, title_st)
+      const has_border = match border {
+        style.Border.None => false
+        _ => true
+      }
+      const inner = if has_border {
+        buffer.rect(r.x + 2, r.y + 1, int_max(0, r.w - 4), int_max(0, r.h - 2))
+      } else {
+        r
+      }
+      const w2 = list_push<WidgetBox>(
+        widgets,
+        WidgetBox {
+          id: id,
+          kind: "card",
+          action_id: "",
+          label: title,
+          rect: r,
+          focused: false,
+          disabled: false,
+          interactive: false,
+          in_modal: in_modal,
+        }
+      )
+      const body = ui.stack(id + "_body", 0, 0, 1, children)
+      return render_node_into(body, inner, cur_s, w2, in_modal)
+    }
+    ui.Node.Modal(id, title, tone, children) => {
+      const mw = int_max(20, int_min(r.w - 4, 52))
+      const mh = int_max(7, int_min(r.h - 4, preferred_height(ui.stack(id, 1, 0, 0, children)) + 4))
+      const mx = r.x + int_max(0, (r.w - mw) / 2)
+      const my = r.y + int_max(0, (r.h - mh) / 2)
+      const mrect = buffer.rect(mx, my, mw, mh)
+      var cur_s = buffer.dim_screen(screen)
+      cur_s = buffer.fill_rect(cur_s, mrect, " ", style.default_style())
+      cur_s = buffer.draw_box(cur_s, mrect, style.Border.Double, title, style.tone_style(tone, true), style.tone_style(tone, true))
+      const w2 = list_push<WidgetBox>(
+        widgets,
+        WidgetBox {
+          id: id,
+          kind: "modal",
+          action_id: "",
+          label: title,
+          rect: mrect,
+          focused: true,
+          disabled: false,
+          interactive: false,
+          in_modal: true,
+        }
+      )
+      const inner = buffer.rect(mx + 2, my + 1, int_max(0, mw - 4), int_max(0, mh - 2))
+      const body = ui.stack(id + "_body", 1, 0, 1, children)
+      return render_node_into(body, inner, cur_s, w2, true)
+    }
+  }
+}
+
+/// Renders a semantic `ui.Node` tree into a `buffer.Screen` plus its exact `WidgetBox` hit-test map.
+function render(root: ui.Node, width: I64, height: I64) -> RenderOut
+example text_contains(buffer.to_plain_text(render(ui.card("c", "Status", style.Border.Rounded, style.Tone.Primary, 1, [ui.text("OK", style.Tone.Success)]), 30, 5).screen), "Status")
+{
+  const s0 = buffer.new_screen(width, height)
+  const w0: List<WidgetBox> = []
+  return render_node_into(root, buffer.rect(0, 0, s0.width, s0.height), s0, w0, false)
+}
+
+function has_modal(widgets: List<WidgetBox>) -> Bool {
+  for w in widgets {
+    if w.in_modal {
+      return true
+    }
+  }
+  return false
+}
+
+/// Hit-tests `(x, y)` returning the topmost interactive `WidgetBox` (respecting active modals).
+function hit_test(widgets: List<WidgetBox>, x: I64, y: I64) -> Option<WidgetBox> {
+  const modal_active = has_modal(widgets)
+  var i = list_length<WidgetBox>(widgets) - 1
+  while i >= 0 {
+    const w = widgets[i]
+    if w.interactive && !w.disabled && (!modal_active || w.in_modal) && buffer.rect_contains(w.rect, x, y) {
+      return Some(w)
+    }
+    i = i - 1
+  }
+  return None
+}
+
+/// Finds an interactive widget by `id` or `action_id` (respecting active modals).
+function find_widget(widgets: List<WidgetBox>, target: Text) -> Option<WidgetBox> {
+  const modal_active = has_modal(widgets)
+  var i = list_length<WidgetBox>(widgets) - 1
+  while i >= 0 {
+    const w = widgets[i]
+    if (!modal_active || w.in_modal) && (w.id == target || (text_length(w.action_id) > 0 && w.action_id == target)) {
+      return Some(w)
+    }
+    i = i - 1
+  }
+  return None
+}
+
+function widget_to_json_val(w: WidgetBox) -> Json {
+  var rmap = map_empty<Text, Json>()
+  rmap = map_set<Text, Json>(rmap, "x", Json.Int(w.rect.x))
+  rmap = map_set<Text, Json>(rmap, "y", Json.Int(w.rect.y))
+  rmap = map_set<Text, Json>(rmap, "w", Json.Int(w.rect.w))
+  rmap = map_set<Text, Json>(rmap, "h", Json.Int(w.rect.h))
+
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "id", Json.Text(w.id))
+  m = map_set<Text, Json>(m, "kind", Json.Text(w.kind))
+  m = map_set<Text, Json>(m, "action_id", Json.Text(w.action_id))
+  m = map_set<Text, Json>(m, "label", Json.Text(w.label))
+  m = map_set<Text, Json>(m, "focused", Json.Bool(w.focused))
+  m = map_set<Text, Json>(m, "disabled", Json.Bool(w.disabled))
+  m = map_set<Text, Json>(m, "interactive", Json.Bool(w.interactive))
+  m = map_set<Text, Json>(m, "in_modal", Json.Bool(w.in_modal))
+  m = map_set<Text, Json>(m, "rect", Json.Object(rmap))
+  return Json.Object(m)
+}
+
+/// Serializes the rendered widget tree to deterministic JSON for MCP & headless assertions.
+function widgets_to_json(widgets: List<WidgetBox>) -> Text {
+  var arr: List<Json> = []
+  for w in widgets {
+    arr = list_push<Json>(arr, widget_to_json_val(w))
+  }
+  return json_text(Json.Array(arr))
+}

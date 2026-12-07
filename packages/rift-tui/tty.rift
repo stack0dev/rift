@@ -1,0 +1,132 @@
+module tty
+
+import ansi
+import event
+import headless
+import layout
+import ui
+
+/// Queries the current terminal size, falling back to `(80, 24)` when stdout is not a TTY.
+function current_size() -> TermSize
+effects { io }
+{
+  match term_size() {
+    Some(sz) => return TermSize { cols: int_max(20, sz.cols), rows: int_max(6, sz.rows) }
+    None => return TermSize { cols: 80, rows: 24 }
+  }
+}
+
+/// Runs an interactive TUI event loop on the attached terminal:
+/// - Enters raw mode + alternate screen + SGR mouse reporting
+/// - Renders incremental minimal ANSI cell diffs via `ansi.render_diff`
+/// - Converts mouse clicks on interactive widgets into semantic `Event.Action(action_id)`
+/// - Exits cleanly on `Ctrl+C`, `Step.quit == true`, or stdin EOF, restoring terminal state
+function run_tty<S>(
+  initial: S,
+  tick_ms: I64,
+  update: fn(S, event.Event) -> headless.Step<S>,
+  view: fn(S) -> ui.Node
+) -> Result<S, Text>
+effects { io }
+{
+  match term_raw_enter() {
+    Err(e) => return Err(e)
+    Ok(_) => {}
+  }
+  print_raw(ansi.enter_alt_screen())
+  var sz = current_size()
+  var state = initial
+  var cur_render = layout.render(view(state), sz.cols, sz.rows)
+  print_raw(ansi.render_full(cur_render.screen))
+
+  var running = true
+  const poll_ms = int_max(16, tick_ms)
+  while running {
+    // Detect terminal resize before waiting for input.
+    const next_sz = current_size()
+    if next_sz.cols != sz.cols || next_sz.rows != sz.rows {
+      sz = next_sz
+      const rstep = update(state, event.Event.Resize(sz.cols, sz.rows))
+      state = rstep.state
+      if rstep.quit {
+        running = false
+        break
+      }
+      const next_render = layout.render(view(state), sz.cols, sz.rows)
+      const patch = ansi.render_diff(cur_render.screen, next_render.screen)
+      if text_length(patch) > 0 {
+        print_raw(patch)
+      }
+      cur_render = next_render
+    }
+
+    match read_stdin_within(256, poll_ms) {
+      Ok(raw) => {
+        if bytes_length(raw) == 0 {
+          // EOF on stdin -> exit cleanly.
+          running = false
+          break
+        }
+        const events = event.parse_bytes(raw)
+        for ev in events {
+          if event.is_ctrl_c(ev) {
+            running = false
+            break
+          }
+          // Translate left-button mouse press on an interactive widget into `Event.Action`.
+          var dispatched = ev
+          match ev {
+            event.Event.Mouse(m) => {
+              if m.pressed && m.button == 0 && !m.scroll_up && !m.scroll_down {
+                match layout.hit_test(cur_render.widgets, m.x, m.y) {
+                  Some(w) => {
+                    if !w.disabled && text_length(w.action_id) > 0 {
+                      dispatched = event.Event.Action(w.action_id)
+                    }
+                  }
+                  None => {}
+                }
+              }
+            }
+            _ => {}
+          }
+          const step = update(state, dispatched)
+          state = step.state
+          if step.quit {
+            running = false
+            break
+          }
+          const next_render = layout.render(view(state), sz.cols, sz.rows)
+          const patch = ansi.render_diff(cur_render.screen, next_render.screen)
+          if text_length(patch) > 0 {
+            print_raw(patch)
+          }
+          cur_render = next_render
+        }
+      }
+      Err(e) => {
+        if e == "timed out" {
+          const step = update(state, event.Event.Tick)
+          state = step.state
+          if step.quit {
+            running = false
+            break
+          }
+          const next_render = layout.render(view(state), sz.cols, sz.rows)
+          const patch = ansi.render_diff(cur_render.screen, next_render.screen)
+          if text_length(patch) > 0 {
+            print_raw(patch)
+          }
+          cur_render = next_render
+        } else {
+          running = false
+          break
+        }
+      }
+    }
+  }
+
+  print_raw(ansi.leave_alt_screen())
+  const _ = term_raw_exit()
+  return Ok(state)
+}
