@@ -6,21 +6,23 @@ import headless
 import layout
 import ui
 
-/// Queries the current terminal size, falling back to `(80, 24)` when stdout is not a TTY.
+/// Queries the current physical terminal dimensions without artificially enlarging them,
+/// falling back to `(80, 24)` when stdout is not a TTY.
 function current_size() -> TermSize
 effects { io }
 {
   match term_size() {
-    Some(sz) => return TermSize { cols: int_max(20, sz.cols), rows: int_max(6, sz.rows) }
+    Some(sz) => return TermSize { cols: int_max(1, sz.cols), rows: int_max(1, sz.rows) }
     None => return TermSize { cols: 80, rows: 24 }
   }
 }
 
 /// Runs an interactive TUI event loop on the attached terminal:
 /// - Enters raw mode + alternate screen + SGR mouse reporting
+/// - Retains split escape/UTF-8 sequences across terminal reads via `event.InputDecoder`
 /// - Renders incremental minimal ANSI cell diffs via `ansi.render_diff`
-/// - Converts mouse clicks on interactive widgets into semantic `Event.Action(action_id)`
-/// - Exits cleanly on `Ctrl+C`, `Step.quit == true`, or stdin EOF, restoring terminal state
+/// - Converts mouse clicks on interactive enabled widgets into semantic `Event.Action(action_id)`
+/// - Restores alternate screen, mouse mode, cursor, and raw mode on exit, surfacing input or restore errors
 function run_tty<S>(
   initial: S,
   tick_ms: I64,
@@ -40,7 +42,10 @@ effects { io }
   print_raw(ansi.render_full(cur_render.screen))
 
   var running = true
-  const poll_ms = int_max(16, tick_ms)
+  var run_err: Option<Text> = None
+  var dec = event.decoder_new()
+  const base_poll_ms = int_max(16, tick_ms)
+
   while running {
     // Detect terminal resize before waiting for input.
     const next_sz = current_size()
@@ -60,6 +65,7 @@ effects { io }
       cur_render = next_render
     }
 
+    const poll_ms = if event.decoder_has_pending(dec) { 30 } else { base_poll_ms }
     match read_stdin_within(256, poll_ms) {
       Ok(raw) => {
         if bytes_length(raw) == 0 {
@@ -67,13 +73,14 @@ effects { io }
           running = false
           break
         }
-        const events = event.parse_bytes(raw)
-        for ev in events {
+        const decoded = event.decode_chunk(dec, raw)
+        dec = decoded.decoder
+        for ev in decoded.events {
           if event.is_ctrl_c(ev) {
             running = false
             break
           }
-          // Translate left-button mouse press on an interactive widget into `Event.Action`.
+          // Translate left-button mouse press on an enabled interactive widget into `Event.Action`.
           var dispatched = ev
           match ev {
             event.Event.Mouse(m) => {
@@ -106,19 +113,46 @@ effects { io }
       }
       Err(e) => {
         if e == "timed out" {
-          const step = update(state, event.Event.Tick)
-          state = step.state
-          if step.quit {
-            running = false
-            break
+          if event.decoder_has_pending(dec) {
+            const flushed = event.decode_timeout(dec)
+            dec = flushed.decoder
+            for ev in flushed.events {
+              if event.is_ctrl_c(ev) {
+                running = false
+                break
+              }
+              const step = update(state, ev)
+              state = step.state
+              if step.quit {
+                running = false
+                break
+              }
+              const next_render = layout.render(view(state), sz.cols, sz.rows)
+              const patch = ansi.render_diff(cur_render.screen, next_render.screen)
+              if text_length(patch) > 0 {
+                print_raw(patch)
+              }
+              cur_render = next_render
+            }
+            if !running {
+              break
+            }
+          } else {
+            const step = update(state, event.Event.Tick)
+            state = step.state
+            if step.quit {
+              running = false
+              break
+            }
+            const next_render = layout.render(view(state), sz.cols, sz.rows)
+            const patch = ansi.render_diff(cur_render.screen, next_render.screen)
+            if text_length(patch) > 0 {
+              print_raw(patch)
+            }
+            cur_render = next_render
           }
-          const next_render = layout.render(view(state), sz.cols, sz.rows)
-          const patch = ansi.render_diff(cur_render.screen, next_render.screen)
-          if text_length(patch) > 0 {
-            print_raw(patch)
-          }
-          cur_render = next_render
         } else {
+          run_err = Some(e)
           running = false
           break
         }
@@ -127,6 +161,14 @@ effects { io }
   }
 
   print_raw(ansi.leave_alt_screen())
-  const _ = term_raw_exit()
-  return Ok(state)
+  const restore_res = term_raw_exit()
+  match run_err {
+    Some(e) => return Err(e)
+    None => {
+      match restore_res {
+        Ok(_) => return Ok(state)
+        Err(re) => return Err(re)
+      }
+    }
+  }
 }

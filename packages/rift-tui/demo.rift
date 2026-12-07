@@ -99,9 +99,22 @@ function update(s: AppState, ev: event.Event) -> headless.Step<AppState> {
     event.Event.Resize(_, _) => return headless.keep<AppState>(s)
     event.Event.Mouse(_) => return headless.keep<AppState>(s)
     event.Event.InputChange(_, val) => {
+      if s.confirm_modal {
+        return headless.keep<AppState>(s)
+      }
       return headless.keep<AppState>(AppState { ..s, filter: val, selected_job: 0 })
     }
     event.Event.Action(aid) => {
+      if s.confirm_modal {
+        if aid == "confirm_deploy" {
+          return headless.keep<AppState>(deploy_selected(s))
+        } else if aid == "cancel_deploy" {
+          return headless.keep<AppState>(AppState { ..s, confirm_modal: false, last_message: "Deployment cancelled." })
+        } else if aid == "quit" {
+          return headless.quit_with<AppState>(s)
+        }
+        return headless.keep<AppState>(s)
+      }
       if aid == "nav:0" {
         return headless.keep<AppState>(AppState { ..s, nav_index: 0, focus_pane: 0, last_message: "Viewing Overview" })
       } else if aid == "nav:1" {
@@ -301,10 +314,12 @@ example verify_dashboard_flow()
   if list_length<ui.AuditIssue>(ui.audit_tree(view(d0.state))) != 0 {
     return false
   }
-  // Filter down to "roof-solver", open deploy modal, confirm via `click_id`.
+  // Filter down to "roof-solver", verify only "roof-solver" remains, open deploy modal, confirm via `click_id`.
   const d1 = headless.send_key<AppState>(d0, "/", update, view)
   const d2 = headless.type_text<AppState>(d1, "roof", update, view)
-  if !text_contains(headless.screen_text<AppState>(d2), "roof-solver") {
+  const filtered_jobs = filter_jobs(d2.state.jobs, d2.state.filter)
+  const s2 = headless.screen_text<AppState>(d2)
+  if list_length<Job>(filtered_jobs) != 1 || filtered_jobs[0].name != "roof-solver" || !text_contains(s2, "roof-solver") || text_contains(s2, "rift-api") {
     return false
   }
   match headless.click_id<AppState>(d2, "btn_deploy", update, view) {
@@ -313,9 +328,26 @@ example verify_dashboard_flow()
       if !d3.state.confirm_modal {
         return false
       }
-      match headless.click_id<AppState>(d3, "btn_confirm", update, view) {
+      // Verify background events cannot retarget an open confirmation modal.
+      const d3b = headless.send_event<AppState>(d3, event.Event.InputChange("filter_input", ""), update, view)
+      if d3b.state.filter != "roof" {
+        return false
+      }
+      match headless.click_id<AppState>(d3b, "btn_confirm", update, view) {
         Err(_) => return false
-        Ok(d4) => return d4.state.deploy_count == 1 && text_contains(headless.screen_text<AppState>(d4), "DEPLOYED")
+        Ok(d4) => {
+          var roof_deployed = false
+          var api_ready = false
+          for j in d4.state.jobs {
+            if j.name == "roof-solver" && j.status == "DEPLOYED" {
+              roof_deployed = true
+            }
+            if j.name == "rift-api" && j.status == "READY" {
+              api_ready = true
+            }
+          }
+          return d4.state.deploy_count == 1 && roof_deployed && api_ready && text_contains(headless.screen_text<AppState>(d4), "DEPLOYED")
+        }
       }
     }
   }

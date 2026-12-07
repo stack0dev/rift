@@ -211,8 +211,26 @@ function audit_walk(n: Node, acc: AuditAcc) -> AuditAcc {
       }
       return next
     }
-    Node.ListView(id, _, _, _) => return record_id(acc, id, "list_view")
-    Node.Table(id, _, _, _, _) => return record_id(acc, id, "table")
+    Node.ListView(id, items, _, _) => {
+      var next = record_id(acc, id, "list_view")
+      const cnt = list_length<Text>(items)
+      var i = 0
+      while i < cnt {
+        next = record_id(next, id + ":" + text_of_int(i), "list_item")
+        i = i + 1
+      }
+      return next
+    }
+    Node.Table(id, _, rows, _, _) => {
+      var next = record_id(acc, id, "table")
+      const cnt = list_length<List<Text>>(rows)
+      var i = 0
+      while i < cnt {
+        next = record_id(next, id + ":" + text_of_int(i), "table_row")
+        i = i + 1
+      }
+      return next
+    }
     Node.Stack(_, _, _, _, children) => {
       var cur = acc
       for c in children {
@@ -248,6 +266,7 @@ function audit_walk(n: Node, acc: AuditAcc) -> AuditAcc {
 function audit_tree(root: Node) -> List<AuditIssue>
 example list_length<AuditIssue>(audit_tree(stack("s", 0, 0, 1, [button("b1", "go", style.Tone.Primary, "Go", true, false)]))) == 0
 example list_length<AuditIssue>(audit_tree(stack("s", 0, 0, 1, [button("dup", "a", style.Tone.Primary, "A", false, false), button("dup", "b", style.Tone.Primary, "B", false, false)]))) == 1
+example list_length<AuditIssue>(audit_tree(stack("s", 0, 0, 1, [list_view("jobs", ["a"], 0, false), button("jobs:0", "go", style.Tone.Primary, "Go", false, false)]))) == 1
 {
   const init = AuditAcc { seen_ids: [], issues: [] }
   return audit_walk(root, init).issues

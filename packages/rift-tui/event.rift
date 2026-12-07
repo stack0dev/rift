@@ -43,6 +43,33 @@ type SgrParse = record {
   next_idx: I64
 }
 
+/// Stateful streaming decoder retaining incomplete escape sequences and UTF-8 bytes across reads.
+type InputDecoder = record {
+  pending: Bytes
+  discard_sgr_tail: Bool
+  discard_ticks: I64
+  discard_budget: I64
+}
+
+/// Output of one streaming decode or timeout flush step.
+type DecodeOut = record {
+  decoder: InputDecoder
+  events: List<Event>
+}
+
+function decoder_new() -> InputDecoder {
+  return InputDecoder {
+    pending: bytes_of_text(""),
+    discard_sgr_tail: false,
+    discard_ticks: 0,
+    discard_budget: 0,
+  }
+}
+
+function decoder_has_pending(d: InputDecoder) -> Bool {
+  return bytes_length(d.pending) > 0 || d.discard_sgr_tail
+}
+
 function parse_sgr_mouse(raw: Bytes, start: I64, n: I64) -> Option<SgrParse> {
   // Expects `ESC [ < btn ; col ; row (M|m)` where `start` points after `<`.
   var i = start
@@ -52,7 +79,12 @@ function parse_sgr_mouse(raw: Bytes, start: I64, n: I64) -> Option<SgrParse> {
   while i < n {
     const b = int_of_u8(raw[i])
     if b >= 48 && b <= 57 {
-      cur = cur * 10 + (b - 48)
+      const digit = b - 48
+      // Guard against I64 overflow (I64::MAX = 9223372036854775807).
+      if cur > 922337203685477580 || (cur == 922337203685477580 && digit > 7) {
+        return None
+      }
+      cur = cur * 10 + digit
       has_digit = true
       i = i + 1
     } else if b == 59 {
@@ -76,10 +108,15 @@ function parse_sgr_mouse(raw: Bytes, start: I64, n: I64) -> Option<SgrParse> {
       const btn_code = nums[0]
       const col = int_max(0, nums[1] - 1)
       const row = int_max(0, nums[2] - 1)
-      const pressed = b == 77
-      const scroll_up = btn_code == 64
-      const scroll_down = btn_code == 65
-      const button = if scroll_up || scroll_down { 0 } else { btn_code % 4 }
+      // xterm SGR encoding: bit 6 (64) = wheel, bit 5 (32) = motion, bits 2..4 = modifiers.
+      const wheel_flag = (btn_code / 64) % 2 == 1
+      const motion_flag = (btn_code / 32) % 2 == 1
+      const low2 = btn_code % 4
+      const wheel = wheel_flag && low2 < 2
+      const scroll_up = wheel && low2 == 0
+      const scroll_down = wheel && low2 == 1
+      const pressed = b == 77 && !motion_flag
+      const button = if wheel { 0 } else { low2 }
       return Some(SgrParse {
         ev: Event.Mouse(MouseEvent {
           x: col,
@@ -98,76 +135,171 @@ function parse_sgr_mouse(raw: Bytes, start: I64, n: I64) -> Option<SgrParse> {
   return None
 }
 
-/// Parses raw terminal stdin bytes into typed `Event`s (keys, arrows, Ctrl combos, SGR mouse).
-function parse_bytes(raw: Bytes) -> List<Event>
-example list_length<Event>(parse_bytes(bytes_of_text("ab"))) == 2
-example list_length<Event>(parse_bytes(bytes_of_text(text_of_codes([27, 91, 65, 27, 91, 66])))) == 2
-example list_length<Event>(parse_bytes(bytes_of_text(text_of_codes([27]) + "[<0;12;5M"))) == 1
-{
+function is_sgr_prefix(raw: Bytes, start: I64, n: I64) -> Bool {
+  return start + 2 < n &&
+    int_of_u8(raw[start]) == 27 &&
+    int_of_u8(raw[start + 1]) == 91 &&
+    int_of_u8(raw[start + 2]) == 60
+}
+
+function utf8_expected_len(lead: I64) -> I64 {
+  if lead >= 194 && lead <= 223 {
+    return 2
+  }
+  if lead >= 224 && lead <= 239 {
+    return 3
+  }
+  if lead >= 240 && lead <= 244 {
+    return 4
+  }
+  return 1
+}
+
+function decode_internal(raw: Bytes, allow_incomplete: Bool) -> DecodeOut {
   const n = bytes_length(raw)
   var out: List<Event> = []
   var i = 0
   while i < n {
     const b = int_of_u8(raw[i])
     if b == 27 {
-      // ESC sequence
-      if i + 1 < n && int_of_u8(raw[i + 1]) == 91 {
+      // Lone trailing ESC -> wait for possible follow-up bytes in streaming mode.
+      if i + 1 == n {
+        if allow_incomplete {
+          return DecodeOut {
+            decoder: InputDecoder {
+              pending: bytes_slice(raw, i, n),
+              discard_sgr_tail: false,
+              discard_ticks: 0,
+              discard_budget: 0,
+            },
+            events: out,
+          }
+        }
+        out = list_push<Event>(out, Event.Key(Key.Esc))
+        i = i + 1
+        continue
+      }
+      const b1 = int_of_u8(raw[i + 1])
+      if b1 == 91 {
         // CSI: `ESC [`
-        if i + 2 < n {
-          const c2 = int_of_u8(raw[i + 2])
-          if c2 == 65 {
-            out = list_push<Event>(out, Event.Key(Key.Up))
-            i = i + 3
-            continue
-          } else if c2 == 66 {
-            out = list_push<Event>(out, Event.Key(Key.Down))
-            i = i + 3
-            continue
-          } else if c2 == 67 {
-            out = list_push<Event>(out, Event.Key(Key.Right))
-            i = i + 3
-            continue
-          } else if c2 == 68 {
-            out = list_push<Event>(out, Event.Key(Key.Left))
-            i = i + 3
-            continue
-          } else if c2 == 90 {
-            out = list_push<Event>(out, Event.Key(Key.BackTab))
-            i = i + 3
-            continue
-          } else if c2 == 72 {
-            out = list_push<Event>(out, Event.Key(Key.Home))
-            i = i + 3
-            continue
-          } else if c2 == 70 {
-            out = list_push<Event>(out, Event.Key(Key.End))
-            i = i + 3
-            continue
-          } else if c2 == 60 {
-            // SGR mouse: `ESC [ < ...`
-            match parse_sgr_mouse(raw, i + 3, n) {
-              Some(p) => {
-                out = list_push<Event>(out, p.ev)
-                i = p.next_idx
-                continue
-              }
-              None => {}
+        if i + 2 == n {
+          if allow_incomplete {
+            return DecodeOut {
+              decoder: InputDecoder {
+                pending: bytes_slice(raw, i, n),
+                discard_sgr_tail: false,
+                discard_ticks: 0,
+                discard_budget: 0,
+              },
+              events: out,
             }
           }
-          // Skip unrecognized CSI sequence up to final byte `0x40..=0x7E`.
-          var j = i + 2
-          while j < n {
-            const cj = int_of_u8(raw[j])
-            if cj >= 64 && cj <= 126 {
-              j = j + 1
-              break
-            }
-            j = j + 1
-          }
-          out = list_push<Event>(out, Event.Key(Key.Unknown(text_of_bytes_lossy(bytes_slice(raw, i, j)))))
-          i = j
+          out = list_push<Event>(out, Event.Key(Key.Esc))
+          i = i + 1
           continue
         }
+        const c2 = int_of_u8(raw[i + 2])
+        if c2 == 65 {
+          out = list_push<Event>(out, Event.Key(Key.Up))
+          i = i + 3
+          continue
+        } else if c2 == 66 {
+          out = list_push<Event>(out, Event.Key(Key.Down))
+          i = i + 3
+          continue
+        } else if c2 == 67 {
+          out = list_push<Event>(out, Event.Key(Key.Right))
+          i = i + 3
+          continue
+        } else if c2 == 68 {
+          out = list_push<Event>(out, Event.Key(Key.Left))
+          i = i + 3
+          continue
+        } else if c2 == 90 {
+          out = list_push<Event>(out, Event.Key(Key.BackTab))
+          i = i + 3
+          continue
+        } else if c2 == 72 {
+          out = list_push<Event>(out, Event.Key(Key.Home))
+          i = i + 3
+          continue
+        } else if c2 == 70 {
+          out = list_push<Event>(out, Event.Key(Key.End))
+          i = i + 3
+          continue
+        } else if c2 == 60 {
+          // SGR mouse: `ESC [ < ...`
+          match parse_sgr_mouse(raw, i + 3, n) {
+            Some(p) => {
+              out = list_push<Event>(out, p.ev)
+              i = p.next_idx
+              continue
+            }
+            None => {}
+          }
+        }
+        // Scan CSI until final byte `0x40..=0x7E`; retain if truncated in streaming mode.
+        var j = i + 2
+        var found_final = false
+        while j < n {
+          const cj = int_of_u8(raw[j])
+          if cj >= 64 && cj <= 126 {
+            j = j + 1
+            found_final = true
+            break
+          }
+          j = j + 1
+        }
+        if !found_final && allow_incomplete && (n - i) < 32 {
+          return DecodeOut {
+            decoder: InputDecoder {
+              pending: bytes_slice(raw, i, n),
+              discard_sgr_tail: false,
+              discard_ticks: 0,
+              discard_budget: 0,
+            },
+            events: out,
+          }
+        }
+        out = list_push<Event>(out, Event.Key(Key.Unknown(text_of_bytes_lossy(bytes_slice(raw, i, j)))))
+        i = j
+        continue
+      } else if b1 == 79 {
+        // SS3 (`ESC O ...`, e.g. application-mode arrows / Home / End)
+        if i + 2 == n {
+          if allow_incomplete {
+            return DecodeOut {
+              decoder: InputDecoder {
+                pending: bytes_slice(raw, i, n),
+                discard_sgr_tail: false,
+                discard_ticks: 0,
+                discard_budget: 0,
+              },
+              events: out,
+            }
+          }
+          out = list_push<Event>(out, Event.Key(Key.Esc))
+          i = i + 1
+          continue
+        }
+        const c2 = int_of_u8(raw[i + 2])
+        if c2 == 65 {
+          out = list_push<Event>(out, Event.Key(Key.Up))
+        } else if c2 == 66 {
+          out = list_push<Event>(out, Event.Key(Key.Down))
+        } else if c2 == 67 {
+          out = list_push<Event>(out, Event.Key(Key.Right))
+        } else if c2 == 68 {
+          out = list_push<Event>(out, Event.Key(Key.Left))
+        } else if c2 == 72 {
+          out = list_push<Event>(out, Event.Key(Key.Home))
+        } else if c2 == 70 {
+          out = list_push<Event>(out, Event.Key(Key.End))
+        } else {
+          out = list_push<Event>(out, Event.Key(Key.Unknown(text_of_bytes_lossy(bytes_slice(raw, i, i + 3)))))
+        }
+        i = i + 3
+        continue
       }
       out = list_push<Event>(out, Event.Key(Key.Esc))
       i = i + 1
@@ -187,21 +319,150 @@ example list_length<Event>(parse_bytes(bytes_of_text(text_of_codes([27]) + "[<0;
     } else if b >= 32 && b < 127 {
       out = list_push<Event>(out, Event.Key(Key.Char(text_of_codes([b]))))
       i = i + 1
-    } else if b >= 192 {
-      // UTF-8 multibyte character (2..4 bytes).
-      const seq_len =
-        if b < 224 { 2 }
-        else if b < 240 { 3 }
-        else { 4 }
-      const end_i = int_min(n, i + seq_len)
-      const s = text_of_bytes_lossy(bytes_slice(raw, i, end_i))
-      out = list_push<Event>(out, Event.Key(Key.Char(s)))
-      i = end_i
+    } else if b >= 194 && b <= 244 {
+      const seq_len = utf8_expected_len(b)
+      if i + seq_len > n {
+        if allow_incomplete {
+          return DecodeOut {
+            decoder: InputDecoder {
+              pending: bytes_slice(raw, i, n),
+              discard_sgr_tail: false,
+              discard_ticks: 0,
+              discard_budget: 0,
+            },
+            events: out,
+          }
+        }
+        const s = text_of_bytes_lossy(bytes_slice(raw, i, n))
+        out = list_push<Event>(out, Event.Key(Key.Char(s)))
+        i = n
+        continue
+      }
+      // Verify continuation bytes belong to this UTF-8 sequence.
+      var valid = true
+      var k = 1
+      while k < seq_len {
+        const cb = int_of_u8(raw[i + k])
+        if cb < 128 || cb >= 192 {
+          valid = false
+          break
+        }
+        k = k + 1
+      }
+      if valid {
+        const s = text_of_bytes_lossy(bytes_slice(raw, i, i + seq_len))
+        out = list_push<Event>(out, Event.Key(Key.Char(s)))
+        i = i + seq_len
+      } else {
+        i = i + 1
+      }
     } else {
       i = i + 1
     }
   }
-  return out
+  return DecodeOut { decoder: decoder_new(), events: out }
+}
+
+/// Decodes one terminal read chunk, retaining incomplete escape/UTF-8 suffixes for the next read.
+function decode_chunk(d: InputDecoder, chunk: Bytes) -> DecodeOut {
+  var buf = chunk
+  var discard = d.discard_sgr_tail
+  var ticks = d.discard_ticks
+  var budget = d.discard_budget
+
+  if discard {
+    const cn = bytes_length(buf)
+    var pos = 0
+    while pos < cn && budget > 0 {
+      const b = int_of_u8(buf[pos])
+      if (b >= 48 && b <= 57) || b == 59 {
+        pos = pos + 1
+        budget = budget - 1
+      } else if b == 77 || b == 109 {
+        // Consumed SGR mouse terminator `M` or `m`.
+        pos = pos + 1
+        discard = false
+        ticks = 0
+        budget = 0
+        break
+      } else {
+        // Non-SGR byte: leave it intact for normal key decoding.
+        discard = false
+        ticks = 0
+        budget = 0
+        break
+      }
+    }
+    if budget <= 0 {
+      discard = false
+      ticks = 0
+      budget = 0
+    }
+    buf = bytes_slice(buf, pos, cn)
+    if discard {
+      return DecodeOut {
+        decoder: InputDecoder {
+          pending: bytes_of_text(""),
+          discard_sgr_tail: true,
+          discard_ticks: ticks,
+          discard_budget: budget,
+        },
+        events: [],
+      }
+    }
+  }
+
+  const combined =
+    if bytes_length(d.pending) > 0 { bytes_concat(d.pending, buf) } else { buf }
+  return decode_internal(combined, true)
+}
+
+/// Flushes expired pending bytes after a bounded read timeout:
+/// - Lone `ESC` emits `Key.Esc`
+/// - Expired incomplete SGR mouse sequence discards only its expected remaining tail (bounded lifetime)
+function decode_timeout(d: InputDecoder) -> DecodeOut {
+  if d.discard_sgr_tail {
+    const next_ticks = d.discard_ticks - 1
+    if next_ticks <= 0 {
+      return DecodeOut { decoder: decoder_new(), events: [] }
+    }
+    return DecodeOut {
+      decoder: InputDecoder { ..d, discard_ticks: next_ticks },
+      events: [],
+    }
+  }
+  const pn = bytes_length(d.pending)
+  if pn == 0 {
+    return DecodeOut { decoder: d, events: [] }
+  }
+  if pn == 1 && int_of_u8(d.pending[0]) == 27 {
+    return DecodeOut {
+      decoder: decoder_new(),
+      events: [Event.Key(Key.Esc)],
+    }
+  }
+  if is_sgr_prefix(d.pending, 0, pn) {
+    // Abandoned incomplete SGR mouse report: discard only its expected remaining tail with bounded lifetime.
+    return DecodeOut {
+      decoder: InputDecoder {
+        pending: bytes_of_text(""),
+        discard_sgr_tail: true,
+        discard_ticks: 3,
+        discard_budget: 24,
+      },
+      events: [],
+    }
+  }
+  return decode_internal(d.pending, false)
+}
+
+/// Parses a complete buffer of raw terminal stdin bytes into typed `Event`s.
+function parse_bytes(raw: Bytes) -> List<Event>
+example list_length<Event>(parse_bytes(bytes_of_text("ab"))) == 2
+example list_length<Event>(parse_bytes(bytes_of_text(text_of_codes([27, 91, 65, 27, 91, 66])))) == 2
+example list_length<Event>(parse_bytes(bytes_of_text(text_of_codes([27]) + "[<0;12;5M"))) == 1
+{
+  return decode_internal(raw, false).events
 }
 
 function ascii_lower(s: Text) -> Text {
@@ -252,4 +513,42 @@ function is_ctrl_c(ev: Event) -> Bool {
     Event.Key(Key.Ctrl(c)) => return c == "c"
     _ => return false
   }
+}
+
+function verify_streaming_and_sgr_edge_cases() -> Bool
+example verify_streaming_and_sgr_edge_cases()
+{
+  // 1. Split `ESC` + `[A` across two reads -> single `Key.Up`.
+  const s1 = decode_chunk(decoder_new(), bytes_of_text(text_of_codes([27])))
+  const s2 = decode_chunk(s1.decoder, bytes_of_text("[A"))
+  const split_esc_ok = list_length<Event>(s1.events) == 0 &&
+    list_length<Event>(s2.events) == 1 &&
+    match s2.events[0] { Event.Key(Key.Up) => true, _ => false }
+
+  // 2. Split 3-byte UTF-8 ("界") across two reads -> `Key.Char("界")`.
+  const raw_cjk = bytes_of_text("界")
+  const u1 = decode_chunk(decoder_new(), bytes_slice(raw_cjk, 0, 2))
+  const u2 = decode_chunk(u1.decoder, bytes_slice(raw_cjk, 2, bytes_length(raw_cjk)))
+  const split_utf8_ok = list_length<Event>(u1.events) == 0 &&
+    list_length<Event>(u2.events) == 1 &&
+    match u2.events[0] { Event.Key(Key.Char(c)) => c == "界", _ => false }
+
+  // 3. Ctrl+wheel-up (`ESC[<80;10;5M`) -> scroll_up=true (NOT a left click).
+  const cw = parse_bytes(bytes_of_text(text_of_codes([27]) + "[<80;10;5M"))
+  const ctrl_wheel_ok = list_length<Event>(cw) == 1 &&
+    match cw[0] { Event.Mouse(m) => m.scroll_up && !m.scroll_down, _ => false }
+
+  // 4. Oversized SGR field (`9223372036854775808`) does not overflow.
+  const ov = parse_bytes(bytes_of_text(text_of_codes([27]) + "[<9223372036854775808;1;1M"))
+  const overflow_ok = list_length<Event>(ov) == 1 &&
+    match ov[0] { Event.Key(Key.Unknown(_)) => true, _ => false }
+
+  // 5. Expired incomplete SGR mouse discards only its remaining tail and keeps later key `q`.
+  const m1 = decode_chunk(decoder_new(), bytes_of_text(text_of_codes([27]) + "[<0;12;"))
+  const m2 = decode_timeout(m1.decoder)
+  const m3 = decode_chunk(m2.decoder, bytes_of_text("5Mq"))
+  const sgr_tail_ok = list_length<Event>(m3.events) == 1 &&
+    match m3.events[0] { Event.Key(Key.Char(c)) => c == "q", _ => false }
+
+  return split_esc_ok && split_utf8_ok && ctrl_wheel_ok && overflow_ok && sgr_tail_ok
 }

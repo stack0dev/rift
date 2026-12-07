@@ -39,7 +39,15 @@ function json_str(obj: Json, key: Text) -> Option<Text> {
 function json_int(obj: Json, key: Text) -> Option<I64> {
   match json_get(obj, key) {
     Some(Json.Int(n)) => return Some(n)
-    Some(Json.Float(n)) => return Some(int_of_f64(n))
+    Some(Json.Float(n)) => {
+      if !(n >= -9223372036854775808.0 && n < 9223372036854775808.0) {
+        return None
+      }
+      if f64_floor(n) != n {
+        return None
+      }
+      return Some(int_of_f64(n))
+    }
     _ => return None
   }
 }
@@ -208,6 +216,13 @@ function handle_request<S>(
   match json_parse(line) {
     Err(e) => return McpStep<S> { driver: drv, reply: Some(rpc_err(Json.Null, -32700, "parse error: " + e)) }
     Ok(req) => {
+      const is_obj = match req {
+        Json.Object(_) => true
+        _ => false
+      }
+      if !is_obj {
+        return McpStep<S> { driver: drv, reply: Some(rpc_err(Json.Null, -32600, "invalid request")) }
+      }
       const id = match json_get(req, "id") {
         Some(v) => v
         None => Json.Null
@@ -216,15 +231,19 @@ function handle_request<S>(
         Some(_) => true
         None => false
       }
+      const valid_ver = match json_str(req, "jsonrpc") {
+        Some(v) => v == "2.0"
+        None => false
+      }
       var method = ""
       match json_str(req, "method") {
         Some(m) => method = m
         None => {
-          if !has_id {
-            return McpStep<S> { driver: drv, reply: None }
-          }
-          return McpStep<S> { driver: drv, reply: Some(rpc_err(id, -32600, "missing method")) }
+          return McpStep<S> { driver: drv, reply: Some(rpc_err(id, -32600, "invalid request")) }
         }
+      }
+      if !valid_ver {
+        return McpStep<S> { driver: drv, reply: Some(rpc_err(id, -32600, "invalid jsonrpc version")) }
       }
       if method == "notifications/initialized" || !has_id {
         return McpStep<S> { driver: drv, reply: None }
@@ -323,5 +342,20 @@ example verify_mcp_protocol()
     Some(r) => text_contains(r, "Val=1")
     None => false
   }
-  return ok_init && ok_tools && ok_click && s3.driver.state == 1
+  const s_null = handle_request<I64>(s3.driver, "null", "test", "0.1.0", upd, view)
+  const ok_null = match s_null.reply {
+    Some(r) => text_contains(r, "-32600")
+    None => false
+  }
+  const s_huge = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"click\",\"arguments\":{\"x\":9223372036854775808,\"y\":0}}}", "test", "0.1.0", upd, view)
+  const ok_huge = match s_huge.reply {
+    Some(r) => text_contains(r, "\"isError\":true")
+    None => false
+  }
+  const s_frac = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"click\",\"arguments\":{\"x\":1.5,\"y\":0}}}", "test", "0.1.0", upd, view)
+  const ok_frac = match s_frac.reply {
+    Some(r) => text_contains(r, "\"isError\":true")
+    None => false
+  }
+  return ok_init && ok_tools && ok_click && ok_null && ok_huge && ok_frac && s3.driver.state == 1
 }

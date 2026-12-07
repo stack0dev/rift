@@ -62,9 +62,10 @@ function sgr(st: style.TextStyle) -> Text {
   return csi() + text_join(codes, ";") + "m"
 }
 
-/// Renders the entire `Screen` from scratch with minimal style transitions.
+/// Renders the entire `Screen` from scratch with minimal style transitions and inert display text.
 function render_full(screen: buffer.Screen) -> Text
 example text_contains(render_full(buffer.draw_text(buffer.new_screen(8, 2), 0, 0, 8, "Hi", style.default_style())), "Hi")
+example !text_contains(render_full(buffer.draw_text(buffer.new_screen(4, 1), 0, 0, 4, text_of_codes([27]) + "X", style.default_style())), text_of_codes([27]) + "X")
 {
   var parts: List<Text> = [csi() + "H"]
   var has_style = false
@@ -75,13 +76,17 @@ example text_contains(render_full(buffer.draw_text(buffer.new_screen(8, 2), 0, 0
     var x = 0
     while x < screen.width {
       const cell = screen.cells[y * screen.width + x]
+      if cell.width == 0 {
+        x = x + 1
+        continue
+      }
       if !has_style || !style.style_equal(cur_style, cell.style) {
         parts = list_push<Text>(parts, sgr(cell.style))
         cur_style = cell.style
         has_style = true
       }
-      parts = list_push<Text>(parts, cell.ch)
-      x = x + 1
+      parts = list_push<Text>(parts, buffer.sanitize_cell_char(cell.ch))
+      x = x + int_max(1, cell.width)
     }
     y = y + 1
   }
@@ -109,7 +114,18 @@ example text_contains(render_diff(buffer.new_screen(6, 2), buffer.set_cell(buffe
       const idx = y * next.width + x
       const old_cell = prev.cells[idx]
       const new_cell = next.cells[idx]
-      if !buffer.cell_equal(old_cell, new_cell) {
+      if new_cell.width == 0 {
+        // Continuation cell is emitted as part of its leading wide cell at `x - 1`.
+        x = x + 1
+        continue
+      }
+      var dirty = !buffer.cell_equal(old_cell, new_cell)
+      if !dirty && new_cell.width == 2 && x + 1 < next.width {
+        if !buffer.cell_equal(prev.cells[idx + 1], next.cells[idx + 1]) {
+          dirty = true
+        }
+      }
+      if dirty {
         if cur_y != y || cur_x != x {
           parts = list_push<Text>(parts, move_cursor(x, y))
         }
@@ -118,11 +134,12 @@ example text_contains(render_diff(buffer.new_screen(6, 2), buffer.set_cell(buffe
           cur_style = new_cell.style
           has_style = true
         }
-        parts = list_push<Text>(parts, new_cell.ch)
-        cur_x = x + 1
+        parts = list_push<Text>(parts, buffer.sanitize_cell_char(new_cell.ch))
+        const adv = int_max(1, new_cell.width)
+        cur_x = x + adv
         cur_y = y
       }
-      x = x + 1
+      x = x + int_max(1, new_cell.width)
     }
     y = y + 1
   }

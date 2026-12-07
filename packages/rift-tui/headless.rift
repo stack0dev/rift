@@ -91,7 +91,7 @@ function send_key<S>(
   return send_event<S>(drv, event.Event.Key(event.parse_key_name(key_name)), update, view)
 }
 
-/// Types every character of `text` as sequential `Key.Char` events.
+/// Types every character of `text` as sequential `Key.Char` events, stopping immediately if the app quits.
 function type_text<S>(
   drv: Driver<S>,
   text: Text,
@@ -101,7 +101,7 @@ function type_text<S>(
   var cur = drv
   const n = text_length(text)
   var i = 0
-  while i < n {
+  while i < n && !cur.quit {
     const ch = text_slice(text, i, i + 1)
     cur = send_event<S>(cur, event.Event.Key(event.Key.Char(ch)), update, view)
     i = i + 1
@@ -163,16 +163,13 @@ function click_id<S>(
   view: fn(S) -> ui.Node
 ) -> Result<Driver<S>, Text> {
   match layout.find_widget(drv.render.widgets, target_id) {
-    Some(w) => {
-      if w.disabled {
+    Some(w) => return Ok(send_event<S>(drv, event.Event.Action(w.action_id), update, view))
+    None => {
+      if layout.has_disabled_widget(drv.render.widgets, target_id) {
         return Err("widget `" + target_id + "` is disabled")
       }
-      if !w.interactive || text_length(w.action_id) == 0 {
-        return Err("widget `" + target_id + "` is not interactive")
-      }
-      return Ok(send_event<S>(drv, event.Event.Action(w.action_id), update, view))
+      return Err("no visible interactive widget with id `" + target_id + "`")
     }
-    None => return Err("no visible widget with id `" + target_id + "`")
   }
 }
 
@@ -190,6 +187,8 @@ example verify_headless_counter()
       event.Event.Key(event.Key.Char(c)) => {
         if c == "+" {
           return keep<I64>(n + 1)
+        } else if c == "q" {
+          return quit_with<I64>(n)
         }
         return keep<I64>(n)
       }
@@ -205,7 +204,10 @@ example verify_headless_counter()
   const d0 = start<I64>(0, 30, 6, view)
   const d1 = send_key<I64>(d0, "+", upd, view)
   match click_id<I64>(d1, "btn_inc", upd, view) {
-    Ok(d2) => return d2.state == 2 && text_contains(screen_text<I64>(d2), "Count: 2")
+    Ok(d2) => {
+      const d3 = type_text<I64>(d2, "q+", upd, view)
+      return d2.state == 2 && text_contains(screen_text<I64>(d2), "Count: 2") && d3.quit && d3.state == 2
+    }
     Err(_) => return false
   }
 }
