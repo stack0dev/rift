@@ -208,6 +208,7 @@ function is_valid_request_id(v: Json) -> Bool {
   match v {
     Json.Text(_) => return true
     Json.Int(_) => return true
+    Json.Float(n) => return f64_is_finite(n) && f64_floor(n) == n
     _ => return false
   }
 }
@@ -373,5 +374,20 @@ example verify_mcp_protocol()
     Some(r) => text_contains(r, "-32600") && text_contains(r, "\"id\":null") && s_bad_id.driver.state == 1
     None => false
   }
-  return ok_init && ok_tools && ok_click && ok_null && ok_huge && ok_frac && ok_bad_id && s3.driver.state == 1
+  const s_float_id1 = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":1.0,\"method\":\"ping\"}", "test", "0.1.0", upd, view)
+  const ok_float_id1 = match s_float_id1.reply {
+    Some(r) => text_contains(r, "\"result\":{}") && text_contains(r, "\"id\":1.0")
+    None => false
+  }
+  const s_float_id2 = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":1e0,\"method\":\"ping\"}", "test", "0.1.0", upd, view)
+  const ok_float_id2 = match s_float_id2.reply {
+    Some(r) => text_contains(r, "\"result\":{}") && text_contains(r, "\"id\":1.0")
+    None => false
+  }
+  const s_frac_id = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}", "test", "0.1.0", upd, view)
+  const ok_frac_id = match s_frac_id.reply {
+    Some(r) => text_contains(r, "-32600") && text_contains(r, "\"id\":null")
+    None => false
+  }
+  return ok_init && ok_tools && ok_click && ok_null && ok_huge && ok_frac && ok_bad_id && ok_float_id1 && ok_float_id2 && ok_frac_id && s3.driver.state == 1
 }
