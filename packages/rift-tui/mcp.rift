@@ -204,6 +204,14 @@ function dispatch_tool<S>(
   return McpStep<S> { driver: drv, reply: Some(rpc_err(id, -32601, "unknown tool: " + tname)) }
 }
 
+function is_valid_request_id(v: Json) -> Bool {
+  match v {
+    Json.Text(_) => return true
+    Json.Int(_) => return true
+    _ => return false
+  }
+}
+
 /// Pure JSON-RPC 2.0 MCP request handler for any `rift-tui` application.
 function handle_request<S>(
   drv: headless.Driver<S>,
@@ -230,6 +238,9 @@ function handle_request<S>(
       const has_id = match json_get(req, "id") {
         Some(_) => true
         None => false
+      }
+      if has_id && !is_valid_request_id(id) {
+        return McpStep<S> { driver: drv, reply: Some(rpc_err(Json.Null, -32600, "invalid request id")) }
       }
       const valid_ver = match json_str(req, "jsonrpc") {
         Some(v) => v == "2.0"
@@ -357,5 +368,10 @@ example verify_mcp_protocol()
     Some(r) => text_contains(r, "\"isError\":true")
     None => false
   }
-  return ok_init && ok_tools && ok_click && ok_null && ok_huge && ok_frac && s3.driver.state == 1
+  const s_bad_id = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"tools/call\",\"params\":{\"name\":\"click_id\",\"arguments\":{\"id\":\"btn_inc\"}}}", "test", "0.1.0", upd, view)
+  const ok_bad_id = match s_bad_id.reply {
+    Some(r) => text_contains(r, "-32600") && text_contains(r, "\"id\":null") && s_bad_id.driver.state == 1
+    None => false
+  }
+  return ok_init && ok_tools && ok_click && ok_null && ok_huge && ok_frac && ok_bad_id && s3.driver.state == 1
 }

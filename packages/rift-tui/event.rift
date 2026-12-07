@@ -238,9 +238,11 @@ function decode_internal(raw: Bytes, allow_incomplete: Bool) -> DecodeOut {
             None => {}
           }
         }
-        // Scan CSI until final byte `0x40..=0x7E`; retain if truncated in streaming mode.
+        // Scan CSI parameter/intermediate bytes (`0x20..=0x3F`) until final byte `0x40..=0x7E`.
+        // Any C0 control byte (e.g. Ctrl+C) or out-of-range byte ends the unfinished CSI without consuming it.
         var j = i + 2
         var found_final = false
+        var interrupted = false
         while j < n {
           const cj = int_of_u8(raw[j])
           if cj >= 64 && cj <= 126 {
@@ -248,9 +250,13 @@ function decode_internal(raw: Bytes, allow_incomplete: Bool) -> DecodeOut {
             found_final = true
             break
           }
+          if cj < 32 || cj >= 127 {
+            interrupted = true
+            break
+          }
           j = j + 1
         }
-        if !found_final && allow_incomplete && (n - i) < 32 {
+        if !found_final && !interrupted && allow_incomplete && (n - i) < 32 {
           return DecodeOut {
             decoder: InputDecoder {
               pending: bytes_slice(raw, i, n),
@@ -321,6 +327,23 @@ function decode_internal(raw: Bytes, allow_incomplete: Bool) -> DecodeOut {
       i = i + 1
     } else if b >= 194 && b <= 244 {
       const seq_len = utf8_expected_len(b)
+      const avail = int_min(seq_len, n - i)
+      // Verify every already-available continuation byte before buffering or emitting.
+      var valid = true
+      var k = 1
+      while k < avail {
+        const cb = int_of_u8(raw[i + k])
+        if cb < 128 || cb >= 192 {
+          valid = false
+          break
+        }
+        k = k + 1
+      }
+      if !valid {
+        // Non-continuation byte (e.g. Ctrl+C) arrived; skip bad lead byte so normal decoding sees it.
+        i = i + 1
+        continue
+      }
       if i + seq_len > n {
         if allow_incomplete {
           return DecodeOut {
@@ -338,24 +361,9 @@ function decode_internal(raw: Bytes, allow_incomplete: Bool) -> DecodeOut {
         i = n
         continue
       }
-      // Verify continuation bytes belong to this UTF-8 sequence.
-      var valid = true
-      var k = 1
-      while k < seq_len {
-        const cb = int_of_u8(raw[i + k])
-        if cb < 128 || cb >= 192 {
-          valid = false
-          break
-        }
-        k = k + 1
-      }
-      if valid {
-        const s = text_of_bytes_lossy(bytes_slice(raw, i, i + seq_len))
-        out = list_push<Event>(out, Event.Key(Key.Char(s)))
-        i = i + seq_len
-      } else {
-        i = i + 1
-      }
+      const s = text_of_bytes_lossy(bytes_slice(raw, i, i + seq_len))
+      out = list_push<Event>(out, Event.Key(Key.Char(s)))
+      i = i + seq_len
     } else {
       i = i + 1
     }
@@ -550,5 +558,14 @@ example verify_streaming_and_sgr_edge_cases()
   const sgr_tail_ok = list_length<Event>(m3.events) == 1 &&
     match m3.events[0] { Event.Key(Key.Char(c)) => c == "q", _ => false }
 
-  return split_esc_ok && split_utf8_ok && ctrl_wheel_ok && overflow_ok && sgr_tail_ok
+  // 6. Ctrl+C (`0x03`) after split CSI (`ESC[1;`) is decoded immediately and never swallowed.
+  const csi1 = decode_chunk(decoder_new(), bytes_of_text(text_of_codes([27]) + "[1;"))
+  const csi2 = decode_chunk(csi1.decoder, bytes_of_list([u8_wrap(3)]))
+  const csi_ctrlc_ok = list_length<Event>(csi2.events) == 2 && is_ctrl_c(csi2.events[1])
+
+  // 7. Invalid UTF-8 prefix followed by Ctrl+C (`F0 9F 03`) decodes Ctrl+C immediately without buffering.
+  const bad_u = decode_chunk(decoder_new(), bytes_of_list([u8_wrap(240), u8_wrap(159), u8_wrap(3)]))
+  const utf8_ctrlc_ok = list_length<Event>(bad_u.events) == 1 && is_ctrl_c(bad_u.events[0])
+
+  return split_esc_ok && split_utf8_ok && ctrl_wheel_ok && overflow_ok && sgr_tail_ok && csi_ctrlc_ok && utf8_ctrlc_ok
 }

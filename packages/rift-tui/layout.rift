@@ -708,8 +708,27 @@ function hit_test(widgets: List<WidgetBox>, x: I64, y: I64) -> Option<WidgetBox>
   return None
 }
 
+/// Checks whether `target` matches the exact `id` of a disabled widget in the active layer.
+function has_disabled_widget_id(widgets: List<WidgetBox>, target: Text) -> Bool {
+  const top = top_modal_layer(widgets)
+  var i = list_length<WidgetBox>(widgets) - 1
+  while i >= 0 {
+    const w = widgets[i]
+    if w.modal_layer == top && w.disabled && w.id == target {
+      return true
+    }
+    i = i - 1
+  }
+  return false
+}
+
 /// Finds the topmost interactive, enabled widget by `id` or `action_id` in the active layer.
+/// Returns `None` if `target` matches the exact `id` of a disabled widget in the active layer so
+/// `click_id` surfaces the explicit disabled-widget error instead of activating another widget.
 function find_widget(widgets: List<WidgetBox>, target: Text) -> Option<WidgetBox> {
+  if has_disabled_widget_id(widgets, target) {
+    return None
+  }
   const top = top_modal_layer(widgets)
   var i = list_length<WidgetBox>(widgets) - 1
   while i >= 0 {
@@ -827,5 +846,18 @@ example verify_topmost_modal_and_viewport()
     Some(w) => w.id == "b_act"
     None => false
   }
-  return low_hidden && row_ok && scroll_ok && shadow_ok
+  // 5. Disabled widget's `id` blocks `find_widget` even if another enabled widget has that `action_id`.
+  const dis_col = render(
+    ui.stack("sd", 0, 0, 1, [
+      ui.button("retry", "deploy", style.Tone.Primary, "Retry", false, false),
+      ui.button("deploy", "confirm", style.Tone.Success, "Deploy", false, true),
+    ]),
+    30,
+    4
+  )
+  const dis_ok = match find_widget(dis_col.widgets, "deploy") {
+    None => has_disabled_widget(dis_col.widgets, "deploy")
+    Some(_) => false
+  }
+  return low_hidden && row_ok && scroll_ok && shadow_ok && dis_ok
 }
