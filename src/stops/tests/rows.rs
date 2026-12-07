@@ -357,6 +357,13 @@ fn show(row: &Row, base: &Workspace) -> Option<Shown> {
         }
     }
     let p = Program::new(&first);
+    let run_row = |prog: &Program, id: SymbolId| {
+        if row.name == "read_stdin_within" {
+            prog.run_with_input(id, Vec::new(), 100_000, "abc")
+        } else {
+            prog.run(id, Vec::new(), 100_000)
+        }
+    };
     let mut second = String::from("module t\n");
     for (k, call) in calls.iter_mut().enumerate() {
         for i in 0..call.args.len() {
@@ -365,7 +372,7 @@ fn show(row: &Row, base: &Workspace) -> Option<Shown> {
             }
         }
         second.push_str(&plain(k, call));
-        if let Ok(v) = p.run(p.id(&format!("v{k}")), Vec::new(), 100_000) {
+        if let Ok(v) = run_row(&p, p.id(&format!("v{k}"))) {
             second.push_str(&probes(&p.ws, &format!("p{k}"), call, &ret, &v, &effects));
         }
     }
@@ -376,7 +383,7 @@ fn show(row: &Row, base: &Workspace) -> Option<Shown> {
         if !name.starts_with("t.") {
             continue;
         }
-        if let Err(trap) = program.run(id, Vec::new(), 100_000) {
+        if let Err(trap) = run_row(&program, id) {
             traps.push((name, trap));
         }
     }
@@ -407,13 +414,11 @@ fn every_row_holds_on_small_arguments_and_every_wrong_row_is_caught() {
     let mut mutants = 0;
     let mut listed = Vec::new();
     for row in facts::rows() {
-        let Some(shown) = show(&row, &base) else {
-            assert!(
-                NOT_CALLED.iter().any(|(n, _)| *n == row.name),
-                "the test has no arguments for `{}`",
-                row.name
-            );
+        if NOT_CALLED.iter().any(|(n, _)| *n == row.name) {
             continue;
+        }
+        let Some(shown) = show(&row, &base) else {
+            panic!("the test has no arguments for `{}`", row.name);
         };
         calls += shown.calls;
         if let Some(w) = wrong(&shown) {
@@ -618,6 +623,12 @@ fn a_replay_stops_on_a_bad_argument_of_every_function_with_effects_that_has_a_ch
             "set_exit_status(k(256))",
             r#"{"effect":"set_exit_status","args":[256],"result":null}"#,
             "`set_exit_status` needs a status from 0 to 255, but got 256",
+        ),
+        (
+            "read_stdin_within",
+            "const _ = read_stdin_within(k(0), k(5))",
+            "{\"effect\":\"read_stdin_within\",\"args\":[0,5],\"result\":{\"tag\":0,\"values\":[{\"bytes\":\"ab\"}]}}",
+            "`read_stdin_within` needs a `max` of at least 1, but got 0",
         ),
         (
             "net_read",

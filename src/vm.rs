@@ -1029,6 +1029,11 @@ pub(crate) const BUILTINS: &[Row] = {
         host("eprint", &[T], UNIT),
         host("read_line", &[], VALUE),
         host("set_exit_status", &[I], UNIT),
+        host("print_raw", &[T], UNIT),
+        host("term_size", &[], VALUE),
+        host("term_raw_enter", &[], VALUE),
+        host("term_raw_exit", &[], VALUE),
+        host("read_stdin_within", &[I, I], VALUE),
         host("program_args", &[], VALUE),
         host("env_get", &[T], VALUE),
         host("file_read", &[T], VALUE),
@@ -3627,11 +3632,18 @@ fn run_all(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
+    struct RestoreTerminal<'r, 'h>(&'r Run<'h>);
+    impl Drop for RestoreTerminal<'_, '_> {
+        fn drop(&mut self) {
+            self.0.host(|h| h.restore_terminal());
+        }
+    }
     let tasks = limits.tasks;
     let mut run = Run::new(host, limits.max_steps, tasks).with_stack_runs();
     if ws.audits_proofs() {
         run = run.judged_by(Box::new(|trap| crate::stops::audit::judge(ws, trap)));
     }
+    let _restore_terminal = RestoreTerminal(&run);
     let (result, mut stats, path) = if tasks > 1 {
         run_on_threads(ws, entry, args, &run, limits)
     } else {
