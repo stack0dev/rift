@@ -1520,6 +1520,7 @@ function eval_objective(
   seams: List<SharedSeam>,
   slope_reg_scales: List<F64>,
   eave_quads: List<EaveLevelQuad>,
+  normal_priors: List<Option<roof.NormalPrior>>,
   cx: F64,
   cy: F64,
   cfg: SolveConfig
@@ -1553,6 +1554,17 @@ function eval_objective(
     }
     const eq = eave_quads[i]
     total = total + 0.5 * (eq.aa * a * a + 2.0 * eq.ab * a * b + eq.bb * b * b)
+    match normal_priors[i] {
+      Some(np) => {
+        if np.weight > 0.0 {
+          const npa = a - np.a
+          const npb = b - np.b
+          total = total + 0.5 * np.weight * (npa * npa + npb * npb)
+        }
+      }
+      None => {
+      }
+    }
     i = i + 1
   }
 
@@ -1606,6 +1618,7 @@ function optimize_planes_lm(
   seams: List<SharedSeam>,
   weak_slope_scales: List<F64>,
   eave_quads: List<EaveLevelQuad>,
+  normal_priors: List<Option<roof.NormalPrior>>,
   cx: F64,
   cy: F64,
   cfg: SolveConfig
@@ -1620,7 +1633,7 @@ function optimize_planes_lm(
   const tau = cfg.max_pitch_drift_12 / 12.0
   // Project warm start onto the feasible slope-drift disk so newly seamed / weak facets also obey the limit.
   var theta = project_theta_slope_radius(theta_init, theta_prior, stats, facet_centers, cx, cy, slope_reg_scales, tau)
-  var cur_obj = eval_objective(theta, theta_prior, stats, seams, slope_reg_scales, eave_quads, cx, cy, cfg)
+  var cur_obj = eval_objective(theta, theta_prior, stats, seams, slope_reg_scales, eave_quads, normal_priors, cx, cy, cfg)
   var lambda = 0.001
   var iters = 0
   const reg_eps = 0.00001
@@ -1659,11 +1672,25 @@ function optimize_planes_lm(
       const nv = co.n * co.cv
 
       const eq = eave_quads[fi]
-      const h_aa = co.var_u + nu * co.cu + reg_eps + slope_w + eq.aa
+      var np_w = 0.0
+      var np_da = 0.0
+      var np_db = 0.0
+      match normal_priors[fi] {
+        Some(np) => {
+          if np.weight > 0.0 {
+            np_w = np.weight
+            np_da = a - np.a
+            np_db = b - np.b
+          }
+        }
+        None => {
+        }
+      }
+      const h_aa = co.var_u + nu * co.cu + reg_eps + slope_w + eq.aa + np_w
       const h_ab = co.cov_uv + nu * co.cv + eq.ab
-      const h_bb = co.var_v + nv * co.cv + reg_eps + slope_w + eq.bb
-      const g_a = (a * co.var_u + b * co.cov_uv - co.cov_uz) + nu * r_mean + (reg_eps + slope_w) * da + eq.aa * a + eq.ab * b
-      const g_b = (a * co.cov_uv + b * co.var_v - co.cov_vz) + nv * r_mean + (reg_eps + slope_w) * db + eq.ab * a + eq.bb * b
+      const h_bb = co.var_v + nv * co.cv + reg_eps + slope_w + eq.bb + np_w
+      const g_a = (a * co.var_u + b * co.cov_uv - co.cov_uz) + nu * r_mean + (reg_eps + slope_w) * da + eq.aa * a + eq.ab * b + np_w * np_da
+      const g_b = (a * co.cov_uv + b * co.var_v - co.cov_vz) + nv * r_mean + (reg_eps + slope_w) * db + eq.ab * a + eq.bb * b + np_w * np_db
       const g_c = co.n * r_mean + reg_eps * dc
 
       h = add_mat(h, dim, base, base, h_aa)
@@ -1780,7 +1807,7 @@ function optimize_planes_lm(
           }
           si = si + 1
         }
-        const cand_obj = eval_objective(cand, theta_prior, stats, seams, slope_reg_scales, eave_quads, cx, cy, cfg)
+        const cand_obj = eval_objective(cand, theta_prior, stats, seams, slope_reg_scales, eave_quads, normal_priors, cx, cy, cfg)
         if cand_obj <= cur_obj + 0.000000000001 {
           theta = cand
           const rel_drop = cur_obj - cand_obj
@@ -3233,12 +3260,31 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     }
   }
 
+  var normal_priors: List<Option<roof.NormalPrior>> = []
+  var theta_prior = theta0
+  var npi = 0
+  for f in model.facets {
+    const np_opt = roof.facet_normal_prior(f)
+    normal_priors = list_push<Option<roof.NormalPrior>>(normal_priors, np_opt)
+    match np_opt {
+      Some(np) => {
+        if np.weight > 0.0 {
+          theta_prior = list_set<F64>(theta_prior, npi * 3, np.a)
+          theta_prior = list_set<F64>(theta_prior, npi * 3 + 1, np.b)
+        }
+      }
+      None => {
+      }
+    }
+    npi = npi + 1
+  }
+
   // Fix span eligibility once from the pre-LM geometry + input planes so later endpoint moves
   // can never re-admit a pre-existing structural step.
   var admitted_spans = collect_initial_admitted_spans(cur_model, model.facets, cfg.max_seam_snap_m)
   var final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
   var eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
-  const lm1 = optimize_planes_lm(theta0, theta0, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, cx, cy, cfg)
+  const lm1 = optimize_planes_lm(theta0, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
   var cur_theta = lm1.theta
   var total_iters = lm1.iterations
   const applied1 = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -3259,7 +3305,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     admitted_spans = plan_out2.admitted_spans
     final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
     eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
-    const lm1b = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, cx, cy, cfg)
+    const lm1b = optimize_planes_lm(cur_theta, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
     cur_theta = lm1b.theta
     total_iters = total_iters + lm1b.iterations
     const applied1b = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -3281,7 +3327,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     admitted_spans = vsnap.admitted_spans
     final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
     eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
-    const lm2 = optimize_planes_lm(cur_theta, theta0, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, cx, cy, cfg)
+    const lm2 = optimize_planes_lm(cur_theta, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
     cur_theta = lm2.theta
     total_iters = total_iters + lm2.iterations
     const applied2 = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
@@ -5983,5 +6029,30 @@ example verify_solver_invariants()
   const eave_on = solve_roof(canopy_eave_model, default_config())
   const dz_off = f64_abs(poly.eval_plane(eave_off.model.facets[0].plane, 0.0, 7.0) - poly.eval_plane(eave_off.model.facets[0].plane, 0.0, 0.0))
   const dz_on = f64_abs(poly.eval_plane(eave_on.model.facets[0].plane, 0.0, 7.0) - poly.eval_plane(eave_on.model.facets[0].plane, 0.0, 0.0))
-  return dz_off > 0.25 && dz_on < 0.20 && dz_on < dz_off * 0.65
+  if !(dz_off > 0.25 && dz_on < 0.20 && dz_on < dz_off * 0.65) {
+    return false
+  }
+
+  // 22. Optional per-facet `normal_prior: {a, b, weight}` parses & round-trips through JSON,
+  //     rejects negative weights, is a no-op when weight <= 0, and pulls a small sparse-LiDAR
+  //     facet from a flat noisy seed straight to its Stage-2 normal prior.
+  const np_json = "{\"facets\":[{\"id\":\"dormer\",\"outer\":[[0,0],[2,0],[2,2],[0,2]],\"plane\":[0.0,0.0,4.0],\"data_weight_scale\":0.1,\"normal_prior\":{\"a\":0.75,\"b\":0.0,\"weight\":200.0}}],\"edges\":[]}"
+  const np_ok = match roof.parse_roof_json(np_json) {
+    Ok(m) => {
+      const np_solved = solve_roof(m, default_config())
+      const np_pl = np_solved.model.facets[0].plane
+      const np_roundtrip = json_text(roof.roof_to_json(np_solved.model))
+      f64_abs(np_pl.a - 0.75) < 0.02 && f64_abs(np_pl.b) < 0.02 && text_contains(np_roundtrip, "\"normal_prior\"")
+    }
+    Err(_) => false
+  }
+  const np_bad_neg = match roof.parse_roof_json("{\"facets\":[{\"id\":\"d\",\"outer\":[[0,0],[2,0],[2,2],[0,2]],\"plane\":[0,0,4],\"normal_prior\":{\"a\":0.5,\"b\":0.0,\"weight\":-1.0}}],\"edges\":[]}") {
+    Ok(_) => false
+    Err(_) => true
+  }
+  const np_zero = match roof.parse_roof_json("{\"facets\":[{\"id\":\"d\",\"outer\":[[0,0],[2,0],[2,2],[0,2]],\"plane\":[0,0,4],\"normal_prior\":{\"a\":0.75,\"b\":0.0,\"weight\":0.0}}],\"edges\":[]}") {
+    Ok(m) => f64_abs(solve_roof(m, default_config()).model.facets[0].plane.a) < 0.0001
+    Err(_) => false
+  }
+  return np_ok && np_bad_neg && np_zero
 }

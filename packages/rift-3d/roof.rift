@@ -22,6 +22,14 @@ type LidarStats = record {
   szz: Option<F64>
 }
 
+/// Optional per-facet slope/normal prior (`z_x ≈ a`, `z_y ≈ b`) from a dense neural normal predictor
+/// (e.g. Stage-2 2.88° normals), adding `0.5 * weight * ((a - a0)^2 + (b - b0)^2)` to the solver objective.
+type NormalPrior = record {
+  a: F64
+  b: F64
+  weight: F64
+}
+
 /// A single planar roof facet with exact 2D plan polygon, optional holes (e.g., dormer cutouts),
 /// exact plane `z = a*x + b*y + c`, optional source-separated `lidar_stats` / `dsm_stats`,
 /// optional `data_weight_scale`, and lossless `extra` JSON metadata passthrough.
@@ -147,6 +155,38 @@ function json_plane(v: Json) -> Result<poly.Plane, Text> {
       return Ok(poly.plane(a, b, c))
     }
     _ => return Err("expected plane [a, b, c] or {a, b, c}")
+  }
+}
+
+function parse_normal_prior(v: Json, fid: Text) -> Result<Option<NormalPrior>, Text> {
+  match v {
+    Json.Null => return Ok(None)
+    Json.Object(obj) => {
+      const a = json_f64(obj_req(obj, "a", "facet `" + fid + "` normal_prior")?)?
+      const b = json_f64(obj_req(obj, "b", "facet `" + fid + "` normal_prior")?)?
+      const w = json_f64(obj_req(obj, "weight", "facet `" + fid + "` normal_prior")?)?
+      if w < 0.0 {
+        return Err("facet `" + fid + "` normal_prior weight must be non-negative")
+      }
+      if w <= 0.0 {
+        return Ok(None)
+      }
+      return Ok(Some(NormalPrior { a: a, b: b, weight: w }))
+    }
+    _ => return Err("facet `" + fid + "` normal_prior must be {a, b, weight} or null")
+  }
+}
+
+/// Extracts and validates an optional `normal_prior` stored on a `RoofFacet`'s JSON metadata.
+function facet_normal_prior(f: RoofFacet) -> Option<NormalPrior> {
+  match map_get<Text, Json>(f.extra, "normal_prior") {
+    Some(v) => {
+      match parse_normal_prior(v, f.id) {
+        Ok(np) => return np
+        Err(_) => return None
+      }
+    }
+    None => return None
   }
 }
 
@@ -346,6 +386,13 @@ function parse_roof_json(raw: Text) -> Result<RoofModel, Text> {
                       _ => {
                       }
                     }
+                  }
+                }
+                match map_get<Text, Json>(fobj, "normal_prior") {
+                  Some(npv) => {
+                    const _ = parse_normal_prior(npv, fid)?
+                  }
+                  None => {
                   }
                 }
                 var fextra = map_empty<Text, Json>()
