@@ -3283,6 +3283,25 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   // can never re-admit a pre-existing structural step.
   var admitted_spans = collect_initial_admitted_spans(cur_model, model.facets, cfg.max_seam_snap_m)
   var final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
+  var total_snapped = 0
+
+  // Phase 1.5: When `--snap-vertices` is enabled, slide strictly interior 3+-facet ridge/hip/valley
+  // junctions onto the exact 3D plane-plane intersections of the input LiDAR planes BEFORE LM runs,
+  // so 15-30 cm neural 2D wireframe jitter closes cleanly without tilting planes off their true pitch.
+  if cfg.snap_seam_vertices {
+    const vsnap_pre = snap_shared_vertices_to_intersections(cur_model, model.facets, model.edges, final_seams, admitted_spans, cfg)
+    if vsnap_pre.snapped_count > 0 {
+      cur_model = roof.RoofModel { ..cur_model, facets: vsnap_pre.facets, edges: vsnap_pre.edges }
+      facet_centers = []
+      for f in cur_model.facets {
+        facet_centers = list_push<poly.Pt2>(facet_centers, facet_centroid_2d(f))
+      }
+      admitted_spans = vsnap_pre.admitted_spans
+      final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
+      total_snapped = total_snapped + vsnap_pre.snapped_count
+    }
+  }
+
   var eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
   const lm1 = optimize_planes_lm(theta0, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
   var cur_theta = lm1.theta
@@ -3319,6 +3338,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   const seams_p3 = collect_solver_seams(cur_model, model.facets, admitted_spans)
   const vsnap = snap_shared_vertices_to_intersections(cur_model, model.facets, model.edges, seams_p3, admitted_spans, cfg)
   if vsnap.snapped_count > 0 {
+    total_snapped = total_snapped + vsnap.snapped_count
     cur_model = roof.RoofModel { ..cur_model, facets: vsnap.facets, edges: vsnap.edges }
     facet_centers = []
     for f in cur_model.facets {
@@ -3363,7 +3383,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     after_report: after_rep,
     iterations: total_iters,
     plan_gaps_closed: plan_gaps_closed,
-    vertices_snapped: vsnap.snapped_count,
+    vertices_snapped: total_snapped,
     before_max_seam_gap_m: before_metrics.max_gap_m,
     after_max_seam_gap_m: after_metrics.max_gap_m,
     before_seam_rms_m: before_metrics.rms_gap_m,
@@ -6054,5 +6074,85 @@ example verify_solver_invariants()
     Ok(m) => f64_abs(solve_roof(m, default_config()).model.facets[0].plane.a) < 0.0001
     Err(_) => false
   }
-  return np_ok && np_bad_neg && np_zero
+  if !(np_ok && np_bad_neg && np_zero) {
+    return false
+  }
+
+  // 23. Pre-LM intersection snapping (`snap_seam_vertices = true`) moves a jittered 3-facet interior
+  //     hip-ridge junction onto the exact 3D intersection of the input LiDAR planes BEFORE LM runs,
+  //     closing the seam to < 5 mm while keeping true 6/12 pitches virtually unchanged (< 0.05/12 drift).
+  const jitter_hip = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "west",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.2, 4.15), poly.pt2(0.0, 8.0)],
+        holes: [],
+        plane: poly.plane(0.5, 0.0, 3.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "south",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(12.0, 0.0), poly.pt2(8.0, 4.0), poly.pt2(4.2, 4.15)],
+        holes: [],
+        plane: poly.plane(0.0, 0.5, 3.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "east",
+        outer: [poly.pt2(12.0, 0.0), poly.pt2(12.0, 8.0), poly.pt2(8.0, 4.0)],
+        holes: [],
+        plane: poly.plane(-0.5, 0.0, 9.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "north",
+        outer: [poly.pt2(12.0, 8.0), poly.pt2(0.0, 8.0), poly.pt2(4.2, 4.15), poly.pt2(8.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, -0.5, 7.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [
+      roof.RoofEdge { kind: "eave", p0: poly.pt2(0.0, 0.0), p1: poly.pt2(12.0, 0.0), z0: Some(3.0), z1: Some(3.0), seam_role: Some("outer"), extra: no_meta },
+      roof.RoofEdge { kind: "eave", p0: poly.pt2(12.0, 0.0), p1: poly.pt2(12.0, 8.0), z0: Some(3.0), z1: Some(3.0), seam_role: Some("outer"), extra: no_meta },
+      roof.RoofEdge { kind: "eave", p0: poly.pt2(12.0, 8.0), p1: poly.pt2(0.0, 8.0), z0: Some(3.0), z1: Some(3.0), seam_role: Some("outer"), extra: no_meta },
+      roof.RoofEdge { kind: "eave", p0: poly.pt2(0.0, 8.0), p1: poly.pt2(0.0, 0.0), z0: Some(3.0), z1: Some(3.0), seam_role: Some("outer"), extra: no_meta },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const j_res = solve_roof(
+    jitter_hip,
+    SolveConfig { ..default_config(), snap_seam_vertices: true, max_vertex_shift_m: 0.35 }
+  )
+  var j_max_pdrift = 0.0
+  for fd in j_res.facet_diagnostics {
+    if fd.pitch_drift_12 > j_max_pdrift {
+      j_max_pdrift = fd.pitch_drift_12
+    }
+  }
+  return j_res.vertices_snapped >= 1 && j_res.after_seam_rms_m < 0.005 && j_max_pdrift < 0.05
 }
