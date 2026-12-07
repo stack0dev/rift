@@ -1,0 +1,393 @@
+module mcp
+
+import event
+import headless
+import style
+import ui
+
+/// Result of handling one JSON-RPC 2.0 MCP request line against a `headless.Driver<S>`.
+type McpStep<S> = record {
+  driver: headless.Driver<S>
+  reply: Option<Text>
+}
+
+function json_obj(pairs: List<Text>, vals: List<Json>) -> Json {
+  var m = map_empty<Text, Json>()
+  const n = int_min(list_length<Text>(pairs), list_length<Json>(vals))
+  var i = 0
+  while i < n {
+    m = map_set<Text, Json>(m, pairs[i], vals[i])
+    i = i + 1
+  }
+  return Json.Object(m)
+}
+
+function json_get(obj: Json, key: Text) -> Option<Json> {
+  match obj {
+    Json.Object(m) => return map_get<Text, Json>(m, key)
+    _ => return None
+  }
+}
+
+function json_str(obj: Json, key: Text) -> Option<Text> {
+  match json_get(obj, key) {
+    Some(Json.Text(s)) => return Some(s)
+    _ => return None
+  }
+}
+
+function json_int(obj: Json, key: Text) -> Option<I64> {
+  match json_get(obj, key) {
+    Some(Json.Int(n)) => return Some(n)
+    Some(Json.Float(n)) => {
+      if !(n >= -9223372036854775808.0 && n < 9223372036854775808.0) {
+        return None
+      }
+      if f64_floor(n) != n {
+        return None
+      }
+      return Some(int_of_f64(n))
+    }
+    _ => return None
+  }
+}
+
+function rpc_ok(id: Json, result: Json) -> Text {
+  return json_text(json_obj(["jsonrpc", "id", "result"], [Json.Text("2.0"), id, result]))
+}
+
+function rpc_err(id: Json, code: I64, message: Text) -> Text {
+  const err = json_obj(["code", "message"], [Json.Int(code), Json.Text(message)])
+  return json_text(json_obj(["jsonrpc", "id", "error"], [Json.Text("2.0"), id, err]))
+}
+
+function tool_text_result(text: Text, is_error: Bool) -> Json {
+  const item = json_obj(["type", "text"], [Json.Text("text"), Json.Text(text)])
+  return json_obj(["content", "isError"], [Json.Array([item]), Json.Bool(is_error)])
+}
+
+function tool_schema(
+  name: Text,
+  description: Text,
+  prop_names: List<Text>,
+  prop_types: List<Text>,
+  required: List<Text>
+) -> Json {
+  var props = map_empty<Text, Json>()
+  const n = int_min(list_length<Text>(prop_names), list_length<Text>(prop_types))
+  var i = 0
+  while i < n {
+    props = map_set<Text, Json>(
+      props,
+      prop_names[i],
+      json_obj(["type"], [Json.Text(prop_types[i])])
+    )
+    i = i + 1
+  }
+  var req_arr: List<Json> = []
+  for r in required {
+    req_arr = list_push<Json>(req_arr, Json.Text(r))
+  }
+  const schema = json_obj(
+    ["type", "properties", "required"],
+    [Json.Text("object"), Json.Object(props), Json.Array(req_arr)]
+  )
+  return json_obj(
+    ["name", "description", "inputSchema"],
+    [Json.Text(name), Json.Text(description), schema]
+  )
+}
+
+function tools_list_json() -> Json {
+  const empty_s: List<Text> = []
+  const tools = Json.Array([
+    tool_schema("screen_text", "Return the current rendered plain-text terminal screen.", empty_s, empty_s, empty_s),
+    tool_schema("widget_tree", "Return the rendered semantic widget tree as JSON with exact screen bounds and action IDs.", empty_s, empty_s, empty_s),
+    tool_schema("send_key", "Send a named key event (e.g. enter, esc, tab, up, down, left, right, backspace, ctrl+c, or a character).", ["key"], ["string"], ["key"]),
+    tool_schema("type_text", "Type a string of characters into the focused widget.", ["text"], ["string"], ["text"]),
+    tool_schema("click", "Click a 0-based (x, y) terminal cell coordinate.", ["x", "y"], ["integer", "integer"], ["x", "y"]),
+    tool_schema("click_id", "Activate an interactive widget directly by its semantic id or action_id.", ["id"], ["string"], ["id"]),
+  ])
+  return json_obj(["tools"], [tools])
+}
+
+function dispatch_tool<S>(
+  drv: headless.Driver<S>,
+  id: Json,
+  params: Json,
+  update: fn(S, event.Event) -> headless.Step<S>,
+  view: fn(S) -> ui.Node
+) -> McpStep<S> {
+  var tname = ""
+  match json_str(params, "name") {
+    Some(n) => tname = n
+    None => return McpStep<S> { driver: drv, reply: Some(rpc_err(id, -32602, "missing tool name")) }
+  }
+  const args = match json_get(params, "arguments") {
+    Some(a) => a
+    None => json_obj([], [])
+  }
+  if tname == "screen_text" {
+    return McpStep<S> {
+      driver: drv,
+      reply: Some(rpc_ok(id, tool_text_result(headless.screen_text<S>(drv), false))),
+    }
+  }
+  if tname == "widget_tree" {
+    return McpStep<S> {
+      driver: drv,
+      reply: Some(rpc_ok(id, tool_text_result(headless.widget_tree_json<S>(drv), false))),
+    }
+  }
+  if tname == "send_key" {
+    match json_str(args, "key") {
+      Some(k) => {
+        const next = headless.send_key<S>(drv, k, update, view)
+        return McpStep<S> {
+          driver: next,
+          reply: Some(rpc_ok(id, tool_text_result(headless.screen_text<S>(next), false))),
+        }
+      }
+      None => return McpStep<S> { driver: drv, reply: Some(rpc_ok(id, tool_text_result("missing string argument `key`", true))) }
+    }
+  }
+  if tname == "type_text" {
+    match json_str(args, "text") {
+      Some(t) => {
+        const next = headless.type_text<S>(drv, t, update, view)
+        return McpStep<S> {
+          driver: next,
+          reply: Some(rpc_ok(id, tool_text_result(headless.screen_text<S>(next), false))),
+        }
+      }
+      None => return McpStep<S> { driver: drv, reply: Some(rpc_ok(id, tool_text_result("missing string argument `text`", true))) }
+    }
+  }
+  if tname == "click" {
+    match json_int(args, "x") {
+      Some(x) => {
+        match json_int(args, "y") {
+          Some(y) => {
+            const next = headless.click<S>(drv, x, y, update, view)
+            return McpStep<S> {
+              driver: next,
+              reply: Some(rpc_ok(id, tool_text_result(headless.screen_text<S>(next), false))),
+            }
+          }
+          None => return McpStep<S> { driver: drv, reply: Some(rpc_ok(id, tool_text_result("missing integer argument `y`", true))) }
+        }
+      }
+      None => return McpStep<S> { driver: drv, reply: Some(rpc_ok(id, tool_text_result("missing integer argument `x`", true))) }
+    }
+  }
+  if tname == "click_id" {
+    match json_str(args, "id") {
+      Some(tid) => {
+        match headless.click_id<S>(drv, tid, update, view) {
+          Ok(next) => {
+            return McpStep<S> {
+              driver: next,
+              reply: Some(rpc_ok(id, tool_text_result(headless.screen_text<S>(next), false))),
+            }
+          }
+          Err(msg) => {
+            return McpStep<S> {
+              driver: drv,
+              reply: Some(rpc_ok(id, tool_text_result(msg, true))),
+            }
+          }
+        }
+      }
+      None => return McpStep<S> { driver: drv, reply: Some(rpc_ok(id, tool_text_result("missing string argument `id`", true))) }
+    }
+  }
+  return McpStep<S> { driver: drv, reply: Some(rpc_err(id, -32601, "unknown tool: " + tname)) }
+}
+
+function is_valid_request_id(v: Json) -> Bool {
+  match v {
+    Json.Text(_) => return true
+    Json.Int(_) => return true
+    Json.Float(n) => return f64_is_finite(n) && f64_floor(n) == n
+    _ => return false
+  }
+}
+
+/// Pure JSON-RPC 2.0 MCP request handler for any `rift-tui` application.
+function handle_request<S>(
+  drv: headless.Driver<S>,
+  line: Text,
+  server_name: Text,
+  server_version: Text,
+  update: fn(S, event.Event) -> headless.Step<S>,
+  view: fn(S) -> ui.Node
+) -> McpStep<S> {
+  match json_parse(line) {
+    Err(e) => return McpStep<S> { driver: drv, reply: Some(rpc_err(Json.Null, -32700, "parse error: " + e)) }
+    Ok(req) => {
+      const is_obj = match req {
+        Json.Object(_) => true
+        _ => false
+      }
+      if !is_obj {
+        return McpStep<S> { driver: drv, reply: Some(rpc_err(Json.Null, -32600, "invalid request")) }
+      }
+      const id = match json_get(req, "id") {
+        Some(v) => v
+        None => Json.Null
+      }
+      const has_id = match json_get(req, "id") {
+        Some(_) => true
+        None => false
+      }
+      if has_id && !is_valid_request_id(id) {
+        return McpStep<S> { driver: drv, reply: Some(rpc_err(Json.Null, -32600, "invalid request id")) }
+      }
+      const valid_ver = match json_str(req, "jsonrpc") {
+        Some(v) => v == "2.0"
+        None => false
+      }
+      var method = ""
+      match json_str(req, "method") {
+        Some(m) => method = m
+        None => {
+          return McpStep<S> { driver: drv, reply: Some(rpc_err(id, -32600, "invalid request")) }
+        }
+      }
+      if !valid_ver {
+        return McpStep<S> { driver: drv, reply: Some(rpc_err(id, -32600, "invalid jsonrpc version")) }
+      }
+      if method == "notifications/initialized" || !has_id {
+        return McpStep<S> { driver: drv, reply: None }
+      }
+      if method == "ping" {
+        return McpStep<S> { driver: drv, reply: Some(rpc_ok(id, json_obj([], []))) }
+      }
+      if method == "initialize" {
+        const caps = json_obj(["tools"], [json_obj([], [])])
+        const info = json_obj(["name", "version"], [Json.Text(server_name), Json.Text(server_version)])
+        const res = json_obj(
+          ["protocolVersion", "capabilities", "serverInfo"],
+          [Json.Text("2024-11-05"), caps, info]
+        )
+        return McpStep<S> { driver: drv, reply: Some(rpc_ok(id, res)) }
+      }
+      if method == "tools/list" {
+        return McpStep<S> { driver: drv, reply: Some(rpc_ok(id, tools_list_json())) }
+      }
+      if method == "tools/call" {
+        match json_get(req, "params") {
+          Some(p) => return dispatch_tool<S>(drv, id, p, update, view)
+          None => return McpStep<S> { driver: drv, reply: Some(rpc_err(id, -32602, "missing params")) }
+        }
+      }
+      return McpStep<S> { driver: drv, reply: Some(rpc_err(id, -32601, "unknown method: " + method)) }
+    }
+  }
+}
+
+/// Runs a JSON-RPC 2.0 MCP server over newline-delimited stdin/stdout for any `rift-tui` app.
+function run_mcp<S>(
+  server_name: Text,
+  server_version: Text,
+  initial: S,
+  width: I64,
+  height: I64,
+  update: fn(S, event.Event) -> headless.Step<S>,
+  view: fn(S) -> ui.Node
+) -> S
+effects { io }
+{
+  var drv = headless.start<S>(initial, width, height, view)
+  while !drv.quit {
+    match read_line() {
+      None => break
+      Some(line) => {
+        if text_length(line) == 0 {
+          continue
+        }
+        const step = handle_request<S>(drv, line, server_name, server_version, update, view)
+        drv = step.driver
+        match step.reply {
+          Some(resp) => print_raw(resp + "\n")
+          None => {}
+        }
+      }
+    }
+  }
+  return drv.state
+}
+
+function verify_mcp_protocol() -> Bool
+example verify_mcp_protocol()
+{
+  const upd = fn(n: I64, ev: event.Event) -> headless.Step<I64> {
+    match ev {
+      event.Event.Action(id) => {
+        if id == "inc" {
+          return headless.keep<I64>(n + 1)
+        }
+        return headless.keep<I64>(n)
+      }
+      _ => return headless.keep<I64>(n)
+    }
+  }
+  const view = fn(n: I64) -> ui.Node {
+    return ui.card("root", "App", style.Border.Rounded, style.Tone.Primary, 1, [
+      ui.text("Val=" + text_of_int(n), style.Tone.Neutral),
+      ui.button("btn_inc", "inc", style.Tone.Success, "Inc", true, false),
+    ])
+  }
+  const d0 = headless.start<I64>(0, 32, 6, view)
+  const s1 = handle_request<I64>(d0, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}", "test", "0.1.0", upd, view)
+  const s2 = handle_request<I64>(s1.driver, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}", "test", "0.1.0", upd, view)
+  const s3 = handle_request<I64>(s2.driver, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"click_id\",\"arguments\":{\"id\":\"btn_inc\"}}}", "test", "0.1.0", upd, view)
+  const ok_init = match s1.reply {
+    Some(r) => text_contains(r, "protocolVersion")
+    None => false
+  }
+  const ok_tools = match s2.reply {
+    Some(r) => text_contains(r, "widget_tree") && text_contains(r, "click_id")
+    None => false
+  }
+  const ok_click = match s3.reply {
+    Some(r) => text_contains(r, "Val=1")
+    None => false
+  }
+  const s_null = handle_request<I64>(s3.driver, "null", "test", "0.1.0", upd, view)
+  const ok_null = match s_null.reply {
+    Some(r) => text_contains(r, "-32600")
+    None => false
+  }
+  const s_huge = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"click\",\"arguments\":{\"x\":9223372036854775808,\"y\":0}}}", "test", "0.1.0", upd, view)
+  const ok_huge = match s_huge.reply {
+    Some(r) => text_contains(r, "\"isError\":true")
+    None => false
+  }
+  const s_frac = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"click\",\"arguments\":{\"x\":1.5,\"y\":0}}}", "test", "0.1.0", upd, view)
+  const ok_frac = match s_frac.reply {
+    Some(r) => text_contains(r, "\"isError\":true")
+    None => false
+  }
+  const s_bad_id = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":true,\"method\":\"tools/call\",\"params\":{\"name\":\"click_id\",\"arguments\":{\"id\":\"btn_inc\"}}}", "test", "0.1.0", upd, view)
+  const ok_bad_id = match s_bad_id.reply {
+    Some(r) => text_contains(r, "-32600") && text_contains(r, "\"id\":null") && s_bad_id.driver.state == 1
+    None => false
+  }
+  const s_float_id1 = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":1.0,\"method\":\"ping\"}", "test", "0.1.0", upd, view)
+  const ok_float_id1 = match s_float_id1.reply {
+    Some(r) => text_contains(r, "\"result\":{}") && text_contains(r, "\"id\":1.0")
+    None => false
+  }
+  const s_float_id2 = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":1e0,\"method\":\"ping\"}", "test", "0.1.0", upd, view)
+  const ok_float_id2 = match s_float_id2.reply {
+    Some(r) => text_contains(r, "\"result\":{}") && text_contains(r, "\"id\":1.0")
+    None => false
+  }
+  const s_frac_id = handle_request<I64>(s3.driver, "{\"jsonrpc\":\"2.0\",\"id\":1.5,\"method\":\"ping\"}", "test", "0.1.0", upd, view)
+  const ok_frac_id = match s_frac_id.reply {
+    Some(r) => text_contains(r, "-32600") && text_contains(r, "\"id\":null")
+    None => false
+  }
+  return ok_init && ok_tools && ok_click && ok_null && ok_huge && ok_frac && ok_bad_id && ok_float_id1 && ok_float_id2 && ok_frac_id && s3.driver.state == 1
+}

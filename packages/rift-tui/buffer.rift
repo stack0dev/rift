@@ -1,0 +1,415 @@
+module buffer
+
+import style
+
+/// 2D rectangle in 0-based terminal character coordinates.
+type Rect = record {
+  x: I64
+  y: I64
+  w: I64
+  h: I64
+}
+
+/// One terminal cell: a printable glyph plus its `TextStyle` and display column width
+/// (`1` = normal cell, `2` = leading cell of a wide glyph, `0` = trailing continuation cell).
+type Cell = record {
+  ch: Text
+  style: style.TextStyle
+  width: I64
+}
+
+/// 2D character cell buffer (`width * height` cells in row-major order).
+type Screen = record {
+  width: I64
+  height: I64
+  cells: List<Cell>
+}
+
+function rect(x: I64, y: I64, w: I64, h: I64) -> Rect {
+  return Rect { x: x, y: y, w: int_max(0, w), h: int_max(0, h) }
+}
+
+function rect_contains(r: Rect, x: I64, y: I64) -> Bool
+example rect_contains(rect(2, 3, 10, 4), 2, 3)
+example rect_contains(rect(2, 3, 10, 4), 11, 6)
+example !rect_contains(rect(2, 3, 10, 4), 12, 3)
+example !rect_contains(rect(2, 3, 10, 4), 2, 7)
+{
+  return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+function rect_inset(r: Rect, pad: I64) -> Rect {
+  const p = int_max(0, pad)
+  return Rect {
+    x: r.x + p,
+    y: r.y + p,
+    w: int_max(0, r.w - p * 2),
+    h: int_max(0, r.h - p * 2),
+  }
+}
+
+function is_control_code(code: I64) -> Bool {
+  return code < 32 || code == 127 || (code >= 128 && code <= 159)
+}
+
+function is_zero_width_code(code: I64) -> Bool {
+  return (code >= 768 && code <= 879) ||
+    (code >= 6832 && code <= 6911) ||
+    (code >= 7616 && code <= 7679) ||
+    (code >= 8203 && code <= 8207) ||
+    (code >= 8234 && code <= 8238) ||
+    (code >= 8288 && code <= 8303) ||
+    (code >= 8400 && code <= 8447) ||
+    (code >= 65024 && code <= 65039) ||
+    (code >= 65056 && code <= 65071) ||
+    code == 65279
+}
+
+function is_wide_code(code: I64) -> Bool {
+  return (code >= 4352 && code <= 4447) ||
+    code == 9001 ||
+    code == 9002 ||
+    (code >= 11904 && code <= 12350) ||
+    (code >= 12352 && code <= 42191) ||
+    (code >= 44032 && code <= 55203) ||
+    (code >= 63744 && code <= 64255) ||
+    (code >= 65040 && code <= 65049) ||
+    (code >= 65072 && code <= 65135) ||
+    (code >= 65280 && code <= 65376) ||
+    (code >= 65504 && code <= 65510) ||
+    (code >= 127744 && code <= 129791) ||
+    (code >= 131072 && code <= 262141)
+}
+
+/// Terminal column width for a single Unicode codepoint under our shared cell width policy.
+function code_width(code: I64) -> I64 {
+  if is_control_code(code) {
+    return 1
+  }
+  if is_zero_width_code(code) {
+    return 0
+  }
+  if is_wide_code(code) {
+    return 2
+  }
+  return 1
+}
+
+/// Neutralizes control characters and zero-width marks into a single printable cell glyph.
+function sanitize_cell_char(ch: Text) -> Text
+example sanitize_cell_char("\n") == " "
+example sanitize_cell_char(text_of_codes([27])) == " "
+example sanitize_cell_char("A") == "A"
+{
+  if text_length(ch) == 0 {
+    return " "
+  }
+  const c = text_slice(ch, 0, 1)
+  const codes = text_codes(c)
+  if list_length<I64>(codes) == 0 {
+    return " "
+  }
+  const code = codes[0]
+  if is_control_code(code) || is_zero_width_code(code) {
+    return " "
+  }
+  return c
+}
+
+/// Computes the exact terminal display column width of `content`.
+function display_width(content: Text) -> I64
+example display_width("abc") == 3
+example display_width("界A") == 3
+example display_width("A\nB") == 3
+{
+  const codes = text_codes(content)
+  var w = 0
+  for code in codes {
+    w = w + code_width(code)
+  }
+  return w
+}
+
+/// Clips `content` to at most `max_w` terminal display columns, sanitizing control chars
+/// and adding `…` when truncated.
+function clip_to_width(content: Text, max_w: I64) -> Text
+example clip_to_width("界A", 2) == "…"
+example clip_to_width("界A", 3) == "界A"
+example clip_to_width("A\nB", 3) == "A B"
+{
+  if max_w <= 0 {
+    return ""
+  }
+  const total_w = display_width(content)
+  const chars = text_chars(content)
+  const codes = text_codes(content)
+  const n = int_min(list_length<Text>(chars), list_length<I64>(codes))
+  if total_w <= max_w {
+    var out: List<Text> = []
+    var i = 0
+    while i < n {
+      const code = codes[i]
+      if !is_zero_width_code(code) {
+        if is_control_code(code) {
+          out = list_push<Text>(out, " ")
+        } else {
+          out = list_push<Text>(out, chars[i])
+        }
+      }
+      i = i + 1
+    }
+    return text_join(out, "")
+  }
+  if max_w == 1 {
+    return "…"
+  }
+  var out: List<Text> = []
+  var col = 0
+  var i = 0
+  while i < n {
+    const code = codes[i]
+    const cw = code_width(code)
+    if cw > 0 {
+      if col + cw > max_w - 1 {
+        break
+      }
+      if is_control_code(code) {
+        out = list_push<Text>(out, " ")
+      } else {
+        out = list_push<Text>(out, chars[i])
+      }
+      col = col + cw
+    }
+    i = i + 1
+  }
+  out = list_push<Text>(out, "…")
+  return text_join(out, "")
+}
+
+function blank_cell() -> Cell {
+  return Cell { ch: " ", style: style.default_style(), width: 1 }
+}
+
+function cell_equal(a: Cell, b: Cell) -> Bool {
+  return a.ch == b.ch && a.width == b.width && style.style_equal(a.style, b.style)
+}
+
+function new_screen(width: I64, height: I64) -> Screen
+example new_screen(10, 4).width == 10
+example list_length<Cell>(new_screen(10, 4).cells) == 40
+{
+  const w = int_max(1, width)
+  const h = int_max(1, height)
+  const total = w * h
+  const blank = blank_cell()
+  var cells: List<Cell> = []
+  var i = 0
+  while i < total {
+    cells = list_push<Cell>(cells, blank)
+    i = i + 1
+  }
+  return Screen { width: w, height: h, cells: cells }
+}
+
+function get_cell(s: Screen, x: I64, y: I64) -> Cell {
+  if x < 0 || x >= s.width || y < 0 || y >= s.height {
+    return blank_cell()
+  }
+  return s.cells[y * s.width + x]
+}
+
+function clear_overlap(cells: List<Cell>, sw: I64, x: I64, y: I64) -> List<Cell> {
+  const idx = y * sw + x
+  const existing = cells[idx]
+  var out = cells
+  if existing.width == 0 && x > 0 {
+    out = list_set<Cell>(out, idx - 1, blank_cell())
+  } else if existing.width == 2 && x + 1 < sw {
+    out = list_set<Cell>(out, idx + 1, blank_cell())
+  }
+  return out
+}
+
+function set_cell(s: Screen, x: I64, y: I64, ch: Text, st: style.TextStyle) -> Screen {
+  if x < 0 || x >= s.width || y < 0 || y >= s.height {
+    return s
+  }
+  const c = sanitize_cell_char(ch)
+  const codes = text_codes(c)
+  const cw = if list_length<I64>(codes) > 0 { code_width(codes[0]) } else { 1 }
+  var cells = clear_overlap(s.cells, s.width, x, y)
+  const idx = y * s.width + x
+  if cw == 2 {
+    if x + 1 >= s.width {
+      cells = list_set<Cell>(cells, idx, Cell { ch: " ", style: st, width: 1 })
+      return Screen { ..s, cells: cells }
+    }
+    cells = clear_overlap(cells, s.width, x + 1, y)
+    cells = list_set<Cell>(cells, idx, Cell { ch: c, style: st, width: 2 })
+    cells = list_set<Cell>(cells, idx + 1, Cell { ch: "", style: st, width: 0 })
+    return Screen { ..s, cells: cells }
+  }
+  cells = list_set<Cell>(cells, idx, Cell { ch: c, style: st, width: 1 })
+  return Screen { ..s, cells: cells }
+}
+
+function fill_rect(s: Screen, r: Rect, ch: Text, st: style.TextStyle) -> Screen {
+  var cells = s.cells
+  const x0 = int_max(0, r.x)
+  const y0 = int_max(0, r.y)
+  const x1 = int_min(s.width, r.x + r.w)
+  const y1 = int_min(s.height, r.y + r.h)
+  const raw_glyph = sanitize_cell_char(ch)
+  const codes = text_codes(raw_glyph)
+  const glyph = if list_length<I64>(codes) > 0 && code_width(codes[0]) == 1 { raw_glyph } else { " " }
+  const cell = Cell { ch: glyph, style: st, width: 1 }
+  var y = y0
+  while y < y1 {
+    var x = x0
+    while x < x1 {
+      cells = clear_overlap(cells, s.width, x, y)
+      cells = list_set<Cell>(cells, y * s.width + x, cell)
+      x = x + 1
+    }
+    y = y + 1
+  }
+  return Screen { ..s, cells: cells }
+}
+
+/// Dims every cell on the screen (used as backdrop beneath a `Modal`).
+function dim_screen(s: Screen) -> Screen {
+  var cells: List<Cell> = []
+  for c in s.cells {
+    const dim_st = style.TextStyle {
+      ..c.style,
+      fg: style.Color.Ansi(90),
+      bold: false,
+      dim: true,
+      inverse: false,
+    }
+    cells = list_push<Cell>(cells, Cell { ch: c.ch, style: dim_st, width: c.width })
+  }
+  return Screen { ..s, cells: cells }
+}
+
+/// Draws single-line text clipped cleanly to `[x, x + max_w)` terminal columns
+/// (neutralizing control characters, handling wide glyphs, and adding `…` if truncated).
+function draw_text(
+  s: Screen,
+  x: I64,
+  y: I64,
+  max_w: I64,
+  content: Text,
+  st: style.TextStyle
+) -> Screen
+example to_plain_text(draw_text(new_screen(3, 1), 0, 0, 3, "A\nB", style.default_style())) == "A B"
+example to_plain_text(draw_text(new_screen(2, 1), 0, 0, 2, "界A", style.default_style())) == "… "
+example to_plain_text(draw_text(new_screen(3, 1), 0, 0, 3, "界A", style.default_style())) == "界A"
+{
+  if y < 0 || y >= s.height || max_w <= 0 {
+    return s
+  }
+  const clipped = clip_to_width(content, max_w)
+  const chars = text_chars(clipped)
+  const codes = text_codes(clipped)
+  const n = int_min(list_length<Text>(chars), list_length<I64>(codes))
+  var cur = s
+  var col = 0
+  var i = 0
+  while i < n && col < max_w {
+    const code = codes[i]
+    const cw = code_width(code)
+    if cw > 0 {
+      if col + cw > max_w {
+        break
+      }
+      cur = set_cell(cur, x + col, y, chars[i], st)
+      col = col + cw
+    }
+    i = i + 1
+  }
+  return cur
+}
+
+/// Draws a horizontal line of `ch` characters across `w` columns.
+function draw_hline(s: Screen, x: I64, y: I64, w: I64, ch: Text, st: style.TextStyle) -> Screen {
+  var cur = s
+  var i = 0
+  while i < w {
+    cur = set_cell(cur, x + i, y, ch, st)
+    i = i + 1
+  }
+  return cur
+}
+
+/// Draws a bordered box with an optional title inlay along the top edge.
+function draw_box(
+  s: Screen,
+  r: Rect,
+  border: style.Border,
+  title: Text,
+  border_st: style.TextStyle,
+  title_st: style.TextStyle
+) -> Screen {
+  if r.w < 2 || r.h < 2 {
+    return s
+  }
+  match border {
+    style.Border.None => {
+      if text_length(title) > 0 {
+        return draw_text(s, r.x, r.y, r.w, title, title_st)
+      }
+      return s
+    }
+    _ => {}
+  }
+  const g = style.border_glyphs(border)
+  var cur = s
+  const x0 = r.x
+  const y0 = r.y
+  const x1 = r.x + r.w - 1
+  const y1 = r.y + r.h - 1
+
+  cur = set_cell(cur, x0, y0, g.tl, border_st)
+  cur = draw_hline(cur, x0 + 1, y0, r.w - 2, g.h, border_st)
+  cur = set_cell(cur, x1, y0, g.tr, border_st)
+
+  var y = y0 + 1
+  while y < y1 {
+    cur = set_cell(cur, x0, y, g.v, border_st)
+    cur = set_cell(cur, x1, y, g.v, border_st)
+    y = y + 1
+  }
+
+  cur = set_cell(cur, x0, y1, g.bl, border_st)
+  cur = draw_hline(cur, x0 + 1, y1, r.w - 2, g.h, border_st)
+  cur = set_cell(cur, x1, y1, g.br, border_st)
+
+  if text_length(title) > 0 && r.w > 4 {
+    const label = " " + title + " "
+    cur = draw_text(cur, x0 + 2, y0, r.w - 4, label, title_st)
+  }
+  return cur
+}
+
+/// Renders the screen buffer into deterministic newline-separated plain text (1 line per row).
+function to_plain_text(s: Screen) -> Text
+example text_contains(to_plain_text(draw_text(new_screen(12, 2), 1, 0, 10, "Hello Rift", style.default_style())), "Hello Rift")
+{
+  var lines: List<Text> = []
+  var y = 0
+  while y < s.height {
+    var row_chars: List<Text> = []
+    var x = 0
+    while x < s.width {
+      const cell = s.cells[y * s.width + x]
+      if cell.width > 0 {
+        row_chars = list_push<Text>(row_chars, cell.ch)
+      }
+      x = x + 1
+    }
+    lines = list_push<Text>(lines, text_join(row_chars, ""))
+    y = y + 1
+  }
+  return text_join(lines, "\n")
+}

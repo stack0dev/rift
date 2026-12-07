@@ -1,0 +1,273 @@
+module ui
+
+import style
+
+/// Platform-agnostic, immutable semantic UI IR (pure data — zero closures).
+/// Every interactive element carries an explicit string `id` and `action_id` so the
+/// tree can be rendered to a terminal, inspected as JSON via MCP, audited statically,
+/// and driven deterministically by AI agents or headless tests.
+type Node = union {
+  Empty
+  Text(Text, style.Tone, Bool)
+  Badge(Text, style.Tone, Text)
+  Divider(Text, style.Tone)
+  Spacer(I64)
+  Progress(Text, I64, I64, style.Tone, Text)
+  Button(Text, Text, style.Tone, Text, Bool, Bool)
+  Input(Text, Text, Text, Text, Bool)
+  ListView(Text, List<Text>, I64, Bool)
+  Table(Text, List<Text>, List<List<Text>>, I64, Bool)
+  Stack(Text, I64, I64, I64, List<Node>)
+  Row(Text, I64, I64, I64, List<Node>)
+  Card(Text, Text, style.Border, style.Tone, I64, List<Node>)
+  Modal(Text, Text, style.Tone, List<Node>)
+}
+
+/// Structural / accessibility issue reported by `audit_tree`.
+type AuditIssue = record {
+  code: Text
+  id: Text
+  message: Text
+}
+
+function empty() -> Node {
+  return Node.Empty
+}
+
+function text(content: Text, tone: style.Tone) -> Node {
+  return Node.Text(content, tone, false)
+}
+
+function heading(content: Text, tone: style.Tone) -> Node {
+  return Node.Text(content, tone, true)
+}
+
+function badge(id: Text, tone: style.Tone, label: Text) -> Node {
+  return Node.Badge(id, tone, label)
+}
+
+function divider(id: Text, tone: style.Tone) -> Node {
+  return Node.Divider(id, tone)
+}
+
+function spacer(flex: I64) -> Node {
+  return Node.Spacer(int_max(1, flex))
+}
+
+function progress(id: Text, value: I64, max: I64, tone: style.Tone, label: Text) -> Node {
+  return Node.Progress(id, value, int_max(1, max), tone, label)
+}
+
+function button(
+  id: Text,
+  action_id: Text,
+  tone: style.Tone,
+  label: Text,
+  focused: Bool,
+  disabled: Bool
+) -> Node {
+  return Node.Button(id, action_id, tone, label, focused, disabled)
+}
+
+function input(
+  id: Text,
+  input_id: Text,
+  value: Text,
+  placeholder: Text,
+  focused: Bool
+) -> Node {
+  return Node.Input(id, input_id, value, placeholder, focused)
+}
+
+function list_view(id: Text, items: List<Text>, selected: I64, focused: Bool) -> Node {
+  return Node.ListView(id, items, selected, focused)
+}
+
+function table(
+  id: Text,
+  headers: List<Text>,
+  rows: List<List<Text>>,
+  selected: I64,
+  focused: Bool
+) -> Node {
+  return Node.Table(id, headers, rows, selected, focused)
+}
+
+function stack(id: Text, gap: I64, pad: I64, flex: I64, children: List<Node>) -> Node {
+  return Node.Stack(id, int_max(0, gap), int_max(0, pad), int_max(0, flex), children)
+}
+
+function row(id: Text, gap: I64, pad: I64, flex: I64, children: List<Node>) -> Node {
+  return Node.Row(id, int_max(0, gap), int_max(0, pad), int_max(0, flex), children)
+}
+
+function card(
+  id: Text,
+  title: Text,
+  border: style.Border,
+  tone: style.Tone,
+  flex: I64,
+  children: List<Node>
+) -> Node {
+  return Node.Card(id, title, border, tone, int_max(0, flex), children)
+}
+
+function modal(id: Text, title: Text, tone: style.Tone, children: List<Node>) -> Node {
+  return Node.Modal(id, title, tone, children)
+}
+
+function is_blank(s: Text) -> Bool {
+  const n = text_length(s)
+  var i = 0
+  while i < n {
+    const ch = text_slice(s, i, i + 1)
+    if ch != " " && ch != "\t" && ch != "\n" && ch != "\r" {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+function list_has_text(items: List<Text>, needle: Text) -> Bool {
+  for s in items {
+    if s == needle {
+      return true
+    }
+  }
+  return false
+}
+
+type AuditAcc = record {
+  seen_ids: List<Text>
+  issues: List<AuditIssue>
+}
+
+function record_id(acc: AuditAcc, id: Text, kind: Text) -> AuditAcc {
+  if is_blank(id) {
+    return AuditAcc {
+      seen_ids: acc.seen_ids,
+      issues: list_push<AuditIssue>(
+        acc.issues,
+        AuditIssue { code: "TUI001", id: id, message: kind + " has an empty id" }
+      ),
+    }
+  }
+  if list_has_text(acc.seen_ids, id) {
+    return AuditAcc {
+      seen_ids: acc.seen_ids,
+      issues: list_push<AuditIssue>(
+        acc.issues,
+        AuditIssue { code: "TUI002", id: id, message: "duplicate interactive id `" + id + "`" }
+      ),
+    }
+  }
+  return AuditAcc {
+    seen_ids: list_push<Text>(acc.seen_ids, id),
+    issues: acc.issues,
+  }
+}
+
+function audit_walk(n: Node, acc: AuditAcc) -> AuditAcc {
+  match n {
+    Node.Empty => return acc
+    Node.Text(_, _, _) => return acc
+    Node.Badge(_, _, _) => return acc
+    Node.Divider(_, _) => return acc
+    Node.Spacer(_) => return acc
+    Node.Progress(_, _, _, _, _) => return acc
+    Node.Button(id, action_id, _, label, _, _) => {
+      var next = record_id(acc, id, "button")
+      if is_blank(action_id) {
+        next = AuditAcc {
+          ..next,
+          issues: list_push<AuditIssue>(
+            next.issues,
+            AuditIssue { code: "TUI003", id: id, message: "button is missing non-empty action_id" }
+          ),
+        }
+      }
+      if is_blank(label) {
+        next = AuditAcc {
+          ..next,
+          issues: list_push<AuditIssue>(
+            next.issues,
+            AuditIssue { code: "TUI004", id: id, message: "button has no visible label" }
+          ),
+        }
+      }
+      return next
+    }
+    Node.Input(id, input_id, _, _, _) => {
+      var next = record_id(acc, id, "input")
+      if is_blank(input_id) {
+        next = AuditAcc {
+          ..next,
+          issues: list_push<AuditIssue>(
+            next.issues,
+            AuditIssue { code: "TUI005", id: id, message: "input is missing non-empty input_id" }
+          ),
+        }
+      }
+      return next
+    }
+    Node.ListView(id, items, _, _) => {
+      var next = record_id(acc, id, "list_view")
+      const cnt = list_length<Text>(items)
+      var i = 0
+      while i < cnt {
+        next = record_id(next, id + ":" + text_of_int(i), "list_item")
+        i = i + 1
+      }
+      return next
+    }
+    Node.Table(id, _, rows, _, _) => {
+      var next = record_id(acc, id, "table")
+      const cnt = list_length<List<Text>>(rows)
+      var i = 0
+      while i < cnt {
+        next = record_id(next, id + ":" + text_of_int(i), "table_row")
+        i = i + 1
+      }
+      return next
+    }
+    Node.Stack(_, _, _, _, children) => {
+      var cur = acc
+      for c in children {
+        cur = audit_walk(c, cur)
+      }
+      return cur
+    }
+    Node.Row(_, _, _, _, children) => {
+      var cur = acc
+      for c in children {
+        cur = audit_walk(c, cur)
+      }
+      return cur
+    }
+    Node.Card(_, _, _, _, _, children) => {
+      var cur = acc
+      for c in children {
+        cur = audit_walk(c, cur)
+      }
+      return cur
+    }
+    Node.Modal(_, _, _, children) => {
+      var cur = acc
+      for c in children {
+        cur = audit_walk(c, cur)
+      }
+      return cur
+    }
+  }
+}
+
+/// Validates interactive widget IDs, action IDs, and accessible labels across a tree.
+function audit_tree(root: Node) -> List<AuditIssue>
+example list_length<AuditIssue>(audit_tree(stack("s", 0, 0, 1, [button("b1", "go", style.Tone.Primary, "Go", true, false)]))) == 0
+example list_length<AuditIssue>(audit_tree(stack("s", 0, 0, 1, [button("dup", "a", style.Tone.Primary, "A", false, false), button("dup", "b", style.Tone.Primary, "B", false, false)]))) == 1
+example list_length<AuditIssue>(audit_tree(stack("s", 0, 0, 1, [list_view("jobs", ["a"], 0, false), button("jobs:0", "go", style.Tone.Primary, "Go", false, false)]))) == 1
+{
+  const init = AuditAcc { seen_ids: [], issues: [] }
+  return audit_walk(root, init).issues
+}

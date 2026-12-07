@@ -77,6 +77,7 @@ jobs:
           t_agent=false
           t_react=false
           t_std=false
+          t_tui=false
           t_ui=false
           t_vision=false
           t_web=false
@@ -95,6 +96,9 @@ jobs:
                 t_react=true
                 needs_bun=true
                 ;;
+              packages/rift-tui/*|tests/rift_tui.rs)
+                t_tui=true
+                ;;
               packages/rift-ui/*|tests/rift_ui.rs)
                 t_ui=true
                 ;;
@@ -111,6 +115,7 @@ jobs:
                 t_3d=true
                 t_agent=true
                 t_react=true
+                t_tui=true
                 t_ui=true
                 t_vision=true
                 t_web=true
@@ -140,6 +145,7 @@ jobs:
             add_test rift_std_core
             add_test rift_std_parsers
           fi
+          if [ "$t_tui" = true ]; then add_test rift_tui; fi
           if [ "$t_ui" = true ]; then add_test rift_ui; fi
           if [ "$t_vision" = true ]; then add_test rift_vision; fi
           if [ "$t_3d" = true ] || [ "$t_vision" = true ]; then add_test build; fi
@@ -155,7 +161,7 @@ jobs:
           tests="${tests# }"
 
           packages=false
-          if [ "$full" = false ] && { [ "$t_3d" = true ] || [ "$t_agent" = true ] || [ "$t_react" = true ] || [ "$t_std" = true ] || [ "$t_ui" = true ] || [ "$t_vision" = true ] || [ "$t_web" = true ]; }; then
+          if [ "$full" = false ] && { [ "$t_3d" = true ] || [ "$t_agent" = true ] || [ "$t_react" = true ] || [ "$t_std" = true ] || [ "$t_tui" = true ] || [ "$t_ui" = true ] || [ "$t_vision" = true ] || [ "$t_web" = true ]; }; then
             packages=true
           fi
 

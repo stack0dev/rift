@@ -1,0 +1,152 @@
+module style
+
+/// Constrained semantic color/intent tokens shared conceptually with `rift-ui`.
+type Tone = union {
+  Neutral
+  Primary
+  Success
+  Warning
+  Danger
+  Muted
+}
+
+/// Box-drawing border style for terminal containers and cards.
+type Border = union {
+  None
+  Single
+  Rounded
+  Double
+  Heavy
+}
+
+/// Terminal color value (ANSI 16/256 or 24-bit RGB).
+type Color = union {
+  Default
+  Ansi(I64)
+  Rgb(I64, I64, I64)
+}
+
+/// Styled character cell attributes.
+type TextStyle = record {
+  fg: Color
+  bg: Color
+  bold: Bool
+  dim: Bool
+  inverse: Bool
+  underline: Bool
+}
+
+function default_style() -> TextStyle {
+  return TextStyle {
+    fg: Color.Default,
+    bg: Color.Default,
+    bold: false,
+    dim: false,
+    inverse: false,
+    underline: false,
+  }
+}
+
+function color_equal(a: Color, b: Color) -> Bool {
+  match a {
+    Color.Default => {
+      match b {
+        Color.Default => return true
+        _ => return false
+      }
+    }
+    Color.Ansi(x) => {
+      match b {
+        Color.Ansi(y) => return x == y
+        _ => return false
+      }
+    }
+    Color.Rgb(r1, g1, b1) => {
+      match b {
+        Color.Rgb(r2, g2, b2) => return r1 == r2 && g1 == g2 && b1 == b2
+        _ => return false
+      }
+    }
+  }
+}
+
+function style_equal(a: TextStyle, b: TextStyle) -> Bool
+example style_equal(default_style(), default_style())
+example !style_equal(default_style(), TextStyle { ..default_style(), bold: true })
+{
+  return color_equal(a.fg, b.fg) &&
+    color_equal(a.bg, b.bg) &&
+    a.bold == b.bold &&
+    a.dim == b.dim &&
+    a.inverse == b.inverse &&
+    a.underline == b.underline
+}
+
+function tone_name(t: Tone) -> Text {
+  match t {
+    Tone.Neutral => return "neutral"
+    Tone.Primary => return "primary"
+    Tone.Success => return "success"
+    Tone.Warning => return "warning"
+    Tone.Danger => return "danger"
+    Tone.Muted => return "muted"
+  }
+}
+
+/// Maps a semantic `Tone` to a high-contrast terminal `TextStyle`.
+function tone_style(t: Tone, bold: Bool) -> TextStyle
+example tone_style(Tone.Muted, false).dim
+example tone_style(Tone.Primary, true).bold
+{
+  match t {
+    Tone.Neutral => return TextStyle { ..default_style(), fg: Color.Default, bold: bold }
+    Tone.Primary => return TextStyle { ..default_style(), fg: Color.Ansi(36), bold: bold }
+    Tone.Success => return TextStyle { ..default_style(), fg: Color.Ansi(32), bold: bold }
+    Tone.Warning => return TextStyle { ..default_style(), fg: Color.Ansi(33), bold: bold }
+    Tone.Danger => return TextStyle { ..default_style(), fg: Color.Ansi(31), bold: bold }
+    Tone.Muted => return TextStyle { ..default_style(), fg: Color.Ansi(90), bold: bold, dim: true }
+  }
+}
+
+/// Pill/badge highlight style (colored background or inverse accent).
+function badge_style(t: Tone) -> TextStyle {
+  match t {
+    Tone.Neutral => return TextStyle { ..default_style(), fg: Color.Ansi(30), bg: Color.Ansi(47), bold: true }
+    Tone.Primary => return TextStyle { ..default_style(), fg: Color.Ansi(30), bg: Color.Ansi(46), bold: true }
+    Tone.Success => return TextStyle { ..default_style(), fg: Color.Ansi(30), bg: Color.Ansi(42), bold: true }
+    Tone.Warning => return TextStyle { ..default_style(), fg: Color.Ansi(30), bg: Color.Ansi(43), bold: true }
+    Tone.Danger => return TextStyle { ..default_style(), fg: Color.Ansi(97), bg: Color.Ansi(41), bold: true }
+    Tone.Muted => return TextStyle { ..default_style(), fg: Color.Ansi(37), bg: Color.Ansi(100), dim: true }
+  }
+}
+
+/// Button style with crisp focus/disabled states.
+function button_style(t: Tone, focused: Bool, disabled: Bool) -> TextStyle {
+  if disabled {
+    return TextStyle { ..default_style(), fg: Color.Ansi(90), dim: true }
+  }
+  if focused {
+    return badge_style(t)
+  }
+  return tone_style(t, true)
+}
+
+/// Border glyph set (top-left, top-right, bottom-left, bottom-right, horizontal, vertical).
+type BorderGlyphs = record {
+  tl: Text
+  tr: Text
+  bl: Text
+  br: Text
+  h: Text
+  v: Text
+}
+
+function border_glyphs(b: Border) -> BorderGlyphs {
+  match b {
+    Border.None => return BorderGlyphs { tl: " ", tr: " ", bl: " ", br: " ", h: " ", v: " " }
+    Border.Single => return BorderGlyphs { tl: "┌", tr: "┐", bl: "└", br: "┘", h: "─", v: "│" }
+    Border.Rounded => return BorderGlyphs { tl: "╭", tr: "╮", bl: "╰", br: "╯", h: "─", v: "│" }
+    Border.Double => return BorderGlyphs { tl: "╔", tr: "╗", bl: "╚", br: "╝", h: "═", v: "║" }
+    Border.Heavy => return BorderGlyphs { tl: "┏", tr: "┓", bl: "┗", br: "┛", h: "━", v: "┃" }
+  }
+}

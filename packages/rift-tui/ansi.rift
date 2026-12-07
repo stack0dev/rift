@@ -1,0 +1,151 @@
+module ansi
+
+import buffer
+import style
+
+/// ESC character (`0x1b`).
+function esc() -> Text {
+  return text_of_codes([27])
+}
+
+/// CSI prefix (`ESC [`).
+function csi() -> Text {
+  return text_of_codes([27, 91])
+}
+
+/// Enters alternate screen buffer, hides cursor, clears screen, and enables SGR mouse reporting.
+function enter_alt_screen() -> Text {
+  const c = csi()
+  return c + "?1049h" + c + "?25l" + c + "?1000h" + c + "?1006h" + c + "2J" + c + "H"
+}
+
+/// Disables SGR mouse reporting, resets SGR attributes, shows cursor, and exits alternate screen.
+function leave_alt_screen() -> Text {
+  const c = csi()
+  return c + "?1006l" + c + "?1000l" + c + "0m" + c + "?25h" + c + "?1049l"
+}
+
+/// Moves cursor to 0-based `(x, y)` using 1-based ANSI CUP sequence.
+function move_cursor(x: I64, y: I64) -> Text {
+  return csi() + text_of_int(y + 1) + ";" + text_of_int(x + 1) + "H"
+}
+
+/// Formats an SGR escape sequence for a `TextStyle`.
+function sgr(st: style.TextStyle) -> Text {
+  var codes: List<Text> = ["0"]
+  if st.bold {
+    codes = list_push<Text>(codes, "1")
+  }
+  if st.dim {
+    codes = list_push<Text>(codes, "2")
+  }
+  if st.underline {
+    codes = list_push<Text>(codes, "4")
+  }
+  if st.inverse {
+    codes = list_push<Text>(codes, "7")
+  }
+  match st.fg {
+    style.Color.Default => {}
+    style.Color.Ansi(c) => codes = list_push<Text>(codes, text_of_int(c))
+    style.Color.Rgb(r, g, b) => {
+      codes = list_push<Text>(codes, "38;2;" + text_of_int(r) + ";" + text_of_int(g) + ";" + text_of_int(b))
+    }
+  }
+  match st.bg {
+    style.Color.Default => {}
+    style.Color.Ansi(c) => codes = list_push<Text>(codes, text_of_int(c))
+    style.Color.Rgb(r, g, b) => {
+      codes = list_push<Text>(codes, "48;2;" + text_of_int(r) + ";" + text_of_int(g) + ";" + text_of_int(b))
+    }
+  }
+  return csi() + text_join(codes, ";") + "m"
+}
+
+/// Renders the entire `Screen` from scratch with minimal style transitions and inert display text.
+function render_full(screen: buffer.Screen) -> Text
+example text_contains(render_full(buffer.draw_text(buffer.new_screen(8, 2), 0, 0, 8, "Hi", style.default_style())), "Hi")
+example !text_contains(render_full(buffer.draw_text(buffer.new_screen(4, 1), 0, 0, 4, text_of_codes([27]) + "X", style.default_style())), text_of_codes([27]) + "X")
+{
+  var parts: List<Text> = [csi() + "H"]
+  var has_style = false
+  var cur_style = style.default_style()
+  var y = 0
+  while y < screen.height {
+    parts = list_push<Text>(parts, move_cursor(0, y))
+    var x = 0
+    while x < screen.width {
+      const cell = screen.cells[y * screen.width + x]
+      if cell.width == 0 {
+        x = x + 1
+        continue
+      }
+      if !has_style || !style.style_equal(cur_style, cell.style) {
+        parts = list_push<Text>(parts, sgr(cell.style))
+        cur_style = cell.style
+        has_style = true
+      }
+      parts = list_push<Text>(parts, buffer.sanitize_cell_char(cell.ch))
+      x = x + int_max(1, cell.width)
+    }
+    y = y + 1
+  }
+  parts = list_push<Text>(parts, csi() + "0m")
+  return text_join(parts, "")
+}
+
+/// Renders only cells that changed between `prev` and `next` (falls back to `render_full` on resize).
+function render_diff(prev: buffer.Screen, next: buffer.Screen) -> Text
+example text_length(render_diff(buffer.new_screen(6, 2), buffer.new_screen(6, 2))) == 0
+example text_contains(render_diff(buffer.new_screen(6, 2), buffer.set_cell(buffer.new_screen(6, 2), 2, 1, "X", style.default_style())), "X")
+{
+  if prev.width != next.width || prev.height != next.height {
+    return csi() + "2J" + render_full(next)
+  }
+  var parts: List<Text> = []
+  var has_style = false
+  var cur_style = style.default_style()
+  var cur_x = -1
+  var cur_y = -1
+  var y = 0
+  while y < next.height {
+    var x = 0
+    while x < next.width {
+      const idx = y * next.width + x
+      const old_cell = prev.cells[idx]
+      const new_cell = next.cells[idx]
+      if new_cell.width == 0 {
+        // Continuation cell is emitted as part of its leading wide cell at `x - 1`.
+        x = x + 1
+        continue
+      }
+      var dirty = !buffer.cell_equal(old_cell, new_cell)
+      if !dirty && new_cell.width == 2 && x + 1 < next.width {
+        if !buffer.cell_equal(prev.cells[idx + 1], next.cells[idx + 1]) {
+          dirty = true
+        }
+      }
+      if dirty {
+        if cur_y != y || cur_x != x {
+          parts = list_push<Text>(parts, move_cursor(x, y))
+        }
+        if !has_style || !style.style_equal(cur_style, new_cell.style) {
+          parts = list_push<Text>(parts, sgr(new_cell.style))
+          cur_style = new_cell.style
+          has_style = true
+        }
+        parts = list_push<Text>(parts, buffer.sanitize_cell_char(new_cell.ch))
+        const adv = int_max(1, new_cell.width)
+        cur_x = x + adv
+        cur_y = y
+      }
+      x = x + int_max(1, new_cell.width)
+    }
+    y = y + 1
+  }
+  if list_length<Text>(parts) == 0 {
+    return ""
+  }
+  parts = list_push<Text>(parts, csi() + "0m")
+  return text_join(parts, "")
+}

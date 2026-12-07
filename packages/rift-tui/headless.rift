@@ -1,0 +1,213 @@
+module headless
+
+import buffer
+import event
+import layout
+import style
+import ui
+
+/// Result of one pure TUI state transition (`update(state, ev)`).
+type Step<S> = record {
+  state: S
+  quit: Bool
+}
+
+function keep<S>(state: S) -> Step<S> {
+  return Step<S> { state: state, quit: false }
+}
+
+function quit_with<S>(state: S) -> Step<S> {
+  return Step<S> { state: state, quit: true }
+}
+
+/// Deterministic headless TUI driver used by unit tests, snapshot checks, and the built-in MCP server.
+type Driver<S> = record {
+  state: S
+  width: I64
+  height: I64
+  render: layout.RenderOut
+  quit: Bool
+  event_count: I64
+}
+
+/// Starts a headless TUI session at `(width, height)` and renders the initial frame.
+function start<S>(initial: S, width: I64, height: I64, view: fn(S) -> ui.Node) -> Driver<S> {
+  const w = int_max(10, width)
+  const h = int_max(4, height)
+  const rendered = layout.render(view(initial), w, h)
+  return Driver<S> {
+    state: initial,
+    width: w,
+    height: h,
+    render: rendered,
+    quit: false,
+    event_count: 0,
+  }
+}
+
+function screen_text<S>(drv: Driver<S>) -> Text {
+  return buffer.to_plain_text(drv.render.screen)
+}
+
+function widget_tree_json<S>(drv: Driver<S>) -> Text {
+  return layout.widgets_to_json(drv.render.widgets)
+}
+
+/// Dispatches a single typed `Event` and re-renders the screen + widget hit-test map.
+function send_event<S>(
+  drv: Driver<S>,
+  ev: event.Event,
+  update: fn(S, event.Event) -> Step<S>,
+  view: fn(S) -> ui.Node
+) -> Driver<S> {
+  var next_w = drv.width
+  var next_h = drv.height
+  match ev {
+    event.Event.Resize(w, h) => {
+      next_w = int_max(10, w)
+      next_h = int_max(4, h)
+    }
+    _ => {}
+  }
+  const stepped = update(drv.state, ev)
+  const rendered = layout.render(view(stepped.state), next_w, next_h)
+  return Driver<S> {
+    state: stepped.state,
+    width: next_w,
+    height: next_h,
+    render: rendered,
+    quit: drv.quit || stepped.quit,
+    event_count: drv.event_count + 1,
+  }
+}
+
+/// Sends a named key (e.g. `"down"`, `"enter"`, `"tab"`, `"esc"`, `"ctrl+c"`, `"q"`).
+function send_key<S>(
+  drv: Driver<S>,
+  key_name: Text,
+  update: fn(S, event.Event) -> Step<S>,
+  view: fn(S) -> ui.Node
+) -> Driver<S> {
+  return send_event<S>(drv, event.Event.Key(event.parse_key_name(key_name)), update, view)
+}
+
+/// Types every character of `text` as sequential `Key.Char` events, stopping immediately if the app quits.
+function type_text<S>(
+  drv: Driver<S>,
+  text: Text,
+  update: fn(S, event.Event) -> Step<S>,
+  view: fn(S) -> ui.Node
+) -> Driver<S> {
+  var cur = drv
+  const n = text_length(text)
+  var i = 0
+  while i < n && !cur.quit {
+    const ch = text_slice(text, i, i + 1)
+    cur = send_event<S>(cur, event.Event.Key(event.Key.Char(ch)), update, view)
+    i = i + 1
+  }
+  return cur
+}
+
+/// Simulates a mouse click at 0-based `(x, y)`. If an interactive widget is hit, dispatches
+/// `Event.Action(action_id)`; otherwise dispatches the raw `Event.Mouse` press.
+function click<S>(
+  drv: Driver<S>,
+  x: I64,
+  y: I64,
+  update: fn(S, event.Event) -> Step<S>,
+  view: fn(S) -> ui.Node
+) -> Driver<S> {
+  match layout.hit_test(drv.render.widgets, x, y) {
+    Some(w) => {
+      if !w.disabled && text_length(w.action_id) > 0 {
+        return send_event<S>(drv, event.Event.Action(w.action_id), update, view)
+      }
+      return send_event<S>(
+        drv,
+        event.Event.Mouse(event.MouseEvent {
+          x: x,
+          y: y,
+          button: 0,
+          pressed: true,
+          scroll_up: false,
+          scroll_down: false,
+        }),
+        update,
+        view
+      )
+    }
+    None => {
+      return send_event<S>(
+        drv,
+        event.Event.Mouse(event.MouseEvent {
+          x: x,
+          y: y,
+          button: 0,
+          pressed: true,
+          scroll_up: false,
+          scroll_down: false,
+        }),
+        update,
+        view
+      )
+    }
+  }
+}
+
+/// Clicks an interactive widget directly by its semantic `id` or `action_id` (agent-native!).
+function click_id<S>(
+  drv: Driver<S>,
+  target_id: Text,
+  update: fn(S, event.Event) -> Step<S>,
+  view: fn(S) -> ui.Node
+) -> Result<Driver<S>, Text> {
+  match layout.find_widget(drv.render.widgets, target_id) {
+    Some(w) => return Ok(send_event<S>(drv, event.Event.Action(w.action_id), update, view))
+    None => {
+      if layout.has_disabled_widget(drv.render.widgets, target_id) {
+        return Err("widget `" + target_id + "` is disabled")
+      }
+      return Err("no visible interactive widget with id `" + target_id + "`")
+    }
+  }
+}
+
+function verify_headless_counter() -> Bool
+example verify_headless_counter()
+{
+  const upd = fn(n: I64, ev: event.Event) -> Step<I64> {
+    match ev {
+      event.Event.Action(id) => {
+        if id == "inc" {
+          return keep<I64>(n + 1)
+        }
+        return keep<I64>(n)
+      }
+      event.Event.Key(event.Key.Char(c)) => {
+        if c == "+" {
+          return keep<I64>(n + 1)
+        } else if c == "q" {
+          return quit_with<I64>(n)
+        }
+        return keep<I64>(n)
+      }
+      _ => return keep<I64>(n)
+    }
+  }
+  const view = fn(n: I64) -> ui.Node {
+    return ui.card("root", "Counter", style.Border.Rounded, style.Tone.Primary, 1, [
+      ui.text("Count: " + text_of_int(n), style.Tone.Neutral),
+      ui.button("btn_inc", "inc", style.Tone.Success, "Add", true, false),
+    ])
+  }
+  const d0 = start<I64>(0, 30, 6, view)
+  const d1 = send_key<I64>(d0, "+", upd, view)
+  match click_id<I64>(d1, "btn_inc", upd, view) {
+    Ok(d2) => {
+      const d3 = type_text<I64>(d2, "q+", upd, view)
+      return d2.state == 2 && text_contains(screen_text<I64>(d2), "Count: 2") && d3.quit && d3.state == 2
+    }
+    Err(_) => return false
+  }
+}
