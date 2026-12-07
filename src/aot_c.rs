@@ -6305,12 +6305,15 @@ static size_t rift_stdin_buf_take(uint8_t *dst, size_t cap) {
 
 #ifdef _WIN32
 static void rift_stdin_pop_line_char(void) {
+  bool removed = false;
   while (rift_stdin_len > rift_stdin_pos) {
     uint8_t last = rift_stdin_buf[rift_stdin_len - 1];
     if (last == '\n' || last == '\r') break;
     rift_stdin_len--;
+    removed = true;
     if ((last & 0xC0u) != 0x80u) break;
   }
+  if (removed) rift_stdin_head_seq++;
   if (rift_stdin_pos == rift_stdin_len) {
     rift_stdin_pos = 0;
     rift_stdin_len = 0;

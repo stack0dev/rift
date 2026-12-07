@@ -1787,15 +1787,20 @@ fn drain_stdin_buf(state: &mut StdinBuffer, cap: usize) -> Vec<u8> {
 fn pop_pending_line_char(state: &mut StdinBuffer) {
     // Remove one complete UTF-8 character from the end of the pending line, stopping at
     // any earlier line delimiter (`\n` or `\r`) so previously buffered lines stay intact.
+    let mut removed = false;
     while let Some(&last) = state.buf.back() {
         if last == b'\n' || last == b'\r' {
             break;
         }
         state.buf.pop_back();
+        removed = true;
         // UTF-8 continuation bytes have top bits `10xxxxxx`; stop once we pop the lead byte.
         if (last & 0xC0) != 0x80 {
             break;
         }
+    }
+    if removed {
+        state.head_seq = state.head_seq.wrapping_add(1);
     }
 }
 
