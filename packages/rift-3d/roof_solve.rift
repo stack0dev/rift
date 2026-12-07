@@ -3261,23 +3261,13 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   }
 
   var normal_priors: List<Option<roof.NormalPrior>> = []
-  var theta_prior = theta0
-  var npi = 0
   for f in model.facets {
-    const np_opt = roof.facet_normal_prior(f)
-    normal_priors = list_push<Option<roof.NormalPrior>>(normal_priors, np_opt)
-    match np_opt {
-      Some(np) => {
-        if np.weight > 0.0 {
-          theta_prior = list_set<F64>(theta_prior, npi * 3, np.a)
-          theta_prior = list_set<F64>(theta_prior, npi * 3 + 1, np.b)
-        }
-      }
-      None => {
-      }
-    }
-    npi = npi + 1
+    normal_priors = list_push<Option<roof.NormalPrior>>(normal_priors, roof.facet_normal_prior(f))
   }
+  // Always anchor `slope_reg_weight` and the hard `max_pitch_drift_12` disk strictly to `theta0`
+  // (the input `model.facets[i].plane`) across all LM passes so `normal_prior` acts purely as a soft
+  // quadratic prior and never drags a LiDAR-verified plane outside `max_pitch_drift_12`.
+  const theta_prior = theta0
 
   // Fix span eligibility once from the pre-LM geometry + input planes so later endpoint moves
   // can never re-admit a pre-existing structural step.
@@ -6054,15 +6044,17 @@ example verify_solver_invariants()
   }
 
   // 22. Optional per-facet `normal_prior: {a, b, weight}` parses & round-trips through JSON,
-  //     rejects negative weights, is a no-op when weight <= 0, and pulls a small sparse-LiDAR
-  //     facet from a flat noisy seed straight to its Stage-2 normal prior.
-  const np_json = "{\"facets\":[{\"id\":\"dormer\",\"outer\":[[0,0],[2,0],[2,2],[0,2]],\"plane\":[0.0,0.0,4.0],\"data_weight_scale\":0.1,\"normal_prior\":{\"a\":0.75,\"b\":0.0,\"weight\":200.0}}],\"edges\":[]}"
+  //     rejects negative weights, is a no-op when weight <= 0, pulls a small sparse-LiDAR
+  //     facet toward its Stage-2 normal prior, AND strictly obeys `max_pitch_drift_12` anchored to `theta0`.
+  const np_json = "{\"facets\":[{\"id\":\"dormer\",\"outer\":[[0,0],[2,0],[2,2],[0,2]],\"plane\":[0.60,0.0,4.0],\"data_weight_scale\":0.1,\"normal_prior\":{\"a\":0.75,\"b\":0.0,\"weight\":200.0}}],\"edges\":[]}"
   const np_ok = match roof.parse_roof_json(np_json) {
     Ok(m) => {
       const np_solved = solve_roof(m, default_config())
       const np_pl = np_solved.model.facets[0].plane
       const np_roundtrip = json_text(roof.roof_to_json(np_solved.model))
-      f64_abs(np_pl.a - 0.75) < 0.02 && f64_abs(np_pl.b) < 0.02 && text_contains(np_roundtrip, "\"normal_prior\"")
+      const np_clamped = solve_roof(m, SolveConfig { ..default_config(), max_pitch_drift_12: 0.35 })
+      const np_drift = np_clamped.facet_diagnostics[0].pitch_drift_12
+      np_pl.a > 0.69 && np_pl.a <= 0.75 && f64_abs(np_pl.b) < 0.02 && text_contains(np_roundtrip, "\"normal_prior\"") && np_drift <= 0.351 && np_clamped.facet_diagnostics[0].clamped
     }
     Err(_) => false
   }
