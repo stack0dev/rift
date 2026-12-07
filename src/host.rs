@@ -1742,9 +1742,24 @@ mod win_tty {
 #[derive(Default)]
 struct StdinBuffer {
     buf: VecDeque<u8>,
-    eof: bool,
+    /// Incremented whenever bytes are removed from the front of `buf`, so `read_stdin_line`
+    /// can scan only newly appended bytes in O(N) total time while staying safe if a
+    /// concurrent `read_stdin_within` drains from the front.
+    head_seq: u64,
     #[cfg(windows)]
     high_surrogate: Option<u16>,
+}
+
+/// Outcome of a single nonblocking OS read into `StdinBuffer`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FillOutcome {
+    /// New bytes were appended to `StdinBuffer`.
+    Data,
+    /// The OS reported a zero-byte read (EOF) for this call (not latched permanently so
+    /// canonical terminals can still accept input on later calls).
+    Eof,
+    /// No data was immediately available (`EAGAIN` / empty pipe / no console key events).
+    WouldBlock,
 }
 
 static STDIN_STATE: OnceLock<Mutex<StdinBuffer>> = OnceLock::new();
@@ -1762,11 +1777,35 @@ fn stdin_line_lock() -> &'static Mutex<()> {
 
 fn drain_stdin_buf(state: &mut StdinBuffer, cap: usize) -> Vec<u8> {
     let take = cap.min(state.buf.len());
+    if take > 0 {
+        state.head_seq = state.head_seq.wrapping_add(1);
+    }
     state.buf.drain(..take).collect()
 }
 
 #[cfg(windows)]
+fn pop_pending_line_char(state: &mut StdinBuffer) {
+    // Remove one complete UTF-8 character from the end of the pending line, stopping at
+    // any earlier line delimiter (`\n` or `\r`) so previously buffered lines stay intact.
+    while let Some(&last) = state.buf.back() {
+        if last == b'\n' || last == b'\r' {
+            break;
+        }
+        state.buf.pop_back();
+        // UTF-8 continuation bytes have top bits `10xxxxxx`; stop once we pop the lead byte.
+        if (last & 0xC0) != 0x80 {
+            break;
+        }
+    }
+}
+
+#[cfg(windows)]
 fn push_console_utf16(state: &mut StdinBuffer, unit: u16) {
+    if unit == 0x0008 && !RAW_MODE_HELD.load(Ordering::Acquire) {
+        state.high_surrogate = None;
+        pop_pending_line_char(state);
+        return;
+    }
     let mut encode_char = |ch: char| {
         let mut tmp = [0u8; 4];
         let s = ch.encode_utf8(&mut tmp);
@@ -1826,26 +1865,29 @@ fn drain_console_events(h_in: isize, state: &mut StdinBuffer) -> std::io::Result
     Ok(())
 }
 
-/// Performs a single nonblocking OS read into `state.buf` (setting `state.eof` on EOF).
+/// Performs a single nonblocking OS read into `state.buf` without caching EOF across calls.
 /// Must be called while holding `stdin_state()` so no two callers race on descriptor flags
-/// or console input record counts. Returns `Ok(true)` if new bytes or EOF were observed.
+/// or console input record counts.
 #[cfg(unix)]
-fn try_fill_stdin_nonblocking(state: &mut StdinBuffer) -> std::io::Result<bool> {
-    if state.eof {
-        return Ok(true);
-    }
+fn try_fill_stdin_nonblocking(state: &mut StdinBuffer) -> std::io::Result<FillOutcome> {
     // SAFETY: `fcntl` queries and toggles `O_NONBLOCK` on `STDIN_FILENO` while serialized by `stdin_state()`.
     let orig_flags = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFL) };
-    let toggled = orig_flags >= 0 && (orig_flags & libc::O_NONBLOCK) == 0;
+    if orig_flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let toggled = (orig_flags & libc::O_NONBLOCK) == 0;
     if toggled {
         // SAFETY: `orig_flags | O_NONBLOCK` is a valid descriptor status-flag mask.
-        let _ = unsafe {
+        if unsafe {
             libc::fcntl(
                 libc::STDIN_FILENO,
                 libc::F_SETFL,
                 orig_flags | libc::O_NONBLOCK,
             )
-        };
+        } < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
     }
     let mut chunk = [0u8; 4096];
     let res = loop {
@@ -1871,15 +1913,12 @@ fn try_fill_stdin_nonblocking(state: &mut StdinBuffer) -> std::io::Result<bool> 
         let _ = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_SETFL, orig_flags) };
     }
     match res {
-        Ok(0) => {
-            state.eof = true;
-            Ok(true)
-        }
+        Ok(0) => Ok(FillOutcome::Eof),
         Ok(n) => {
             state.buf.extend(&chunk[..n]);
-            Ok(true)
+            Ok(FillOutcome::Data)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(FillOutcome::WouldBlock),
         Err(e) => Err(e),
     }
 }
@@ -1924,10 +1963,7 @@ fn try_fill_stdin_nonblocking(
     h_in: isize,
     kind: WinStdinKind,
     state: &mut StdinBuffer,
-) -> std::io::Result<bool> {
-    if state.eof {
-        return Ok(true);
-    }
+) -> std::io::Result<FillOutcome> {
     match kind {
         WinStdinKind::Pipe => {
             let mut avail: u32 = 0;
@@ -1945,13 +1981,12 @@ fn try_fill_stdin_nonblocking(
             if ok == 0 {
                 let err = std::io::Error::last_os_error();
                 if err.raw_os_error() == Some(109) {
-                    state.eof = true;
-                    return Ok(true);
+                    return Ok(FillOutcome::Eof);
                 }
                 return Err(err);
             }
             if avail == 0 {
-                return Ok(false);
+                return Ok(FillOutcome::WouldBlock);
             }
             let want = (avail as usize).min(4096);
             let mut chunk = [0u8; 4096];
@@ -1969,17 +2004,16 @@ fn try_fill_stdin_nonblocking(
             if rok == 0 {
                 let err = std::io::Error::last_os_error();
                 if err.raw_os_error() == Some(109) {
-                    state.eof = true;
-                    return Ok(true);
+                    return Ok(FillOutcome::Eof);
                 }
                 return Err(err);
             }
             if n == 0 {
-                state.eof = true;
+                Ok(FillOutcome::Eof)
             } else {
                 state.buf.extend(&chunk[..n as usize]);
+                Ok(FillOutcome::Data)
             }
-            Ok(true)
         }
         WinStdinKind::Disk => {
             let mut chunk = [0u8; 4096];
@@ -1998,16 +2032,20 @@ fn try_fill_stdin_nonblocking(
                 return Err(std::io::Error::last_os_error());
             }
             if n == 0 {
-                state.eof = true;
+                Ok(FillOutcome::Eof)
             } else {
                 state.buf.extend(&chunk[..n as usize]);
+                Ok(FillOutcome::Data)
             }
-            Ok(true)
         }
         WinStdinKind::Console => {
             let before = state.buf.len();
             drain_console_events(h_in, state)?;
-            Ok(state.buf.len() > before)
+            if state.buf.len() != before {
+                Ok(FillOutcome::Data)
+            } else {
+                Ok(FillOutcome::WouldBlock)
+            }
         }
         WinStdinKind::Other => Err(std::io::Error::other(
             "unsupported handle type for timed reads",
@@ -2016,47 +2054,80 @@ fn try_fill_stdin_nonblocking(
 }
 
 /// Reads a single `\n`-terminated line (or remaining bytes before EOF) atomically from
-/// the shared stdin buffer, keeping blocking waits outside `stdin_state()` so concurrent
-/// `read_stdin_within` calls remain responsive and never observe `O_NONBLOCK` races.
+/// the shared stdin buffer, scanning only newly appended bytes on each refill and keeping
+/// blocking waits outside `stdin_state()` so concurrent `read_stdin_within` calls remain responsive.
 fn read_stdin_line(out: &mut String) -> std::io::Result<usize> {
     let _line_guard = lock(stdin_line_lock());
     #[cfg(windows)]
     let (h_in, kind) = win_stdin_handle_and_kind()?;
+    let mut last_head: Option<u64> = None;
+    let mut scan_from: usize = 0;
     let line_bytes: Vec<u8> = loop {
         {
             let mut state = lock(stdin_state());
-            let found = state.buf.iter().position(|&b| b == b'\n');
-            #[cfg(windows)]
-            let found = found.or_else(|| {
-                if kind == WinStdinKind::Console {
-                    state.buf.iter().position(|&b| b == b'\r')
-                } else {
-                    None
-                }
-            });
+            if last_head != Some(state.head_seq) || scan_from > state.buf.len() {
+                last_head = Some(state.head_seq);
+                scan_from = 0;
+            }
+            let found = state
+                .buf
+                .iter()
+                .skip(scan_from)
+                .position(|&b| {
+                    #[cfg(windows)]
+                    {
+                        b == b'\n' || (kind == WinStdinKind::Console && b == b'\r')
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        b == b'\n'
+                    }
+                })
+                .map(|rel| scan_from + rel);
             if let Some(pos) = found {
-                break state.buf.drain(..=pos).collect();
+                let delim = state.buf[pos];
+                #[allow(unused_mut)]
+                let mut bytes: Vec<u8> = state.buf.drain(..=pos).collect();
+                state.head_seq = state.head_seq.wrapping_add(1);
+                #[cfg(windows)]
+                if kind == WinStdinKind::Console && delim == b'\r' {
+                    // Convert console CR delimiter to `\n` so `line_read` treats an empty Enter
+                    // as `Some("")` (non-zero length) and strips the line ending cleanly.
+                    if let Some(last) = bytes.last_mut() {
+                        *last = b'\n';
+                    }
+                    if state.buf.front() == Some(&b'\n') {
+                        state.buf.pop_front();
+                    }
+                }
+                let _ = delim;
+                break bytes;
             }
-            if state.eof {
-                break state.buf.drain(..).collect();
-            }
+            scan_from = state.buf.len();
             #[cfg(unix)]
-            let progressed = try_fill_stdin_nonblocking(&mut state)?;
+            let outcome = try_fill_stdin_nonblocking(&mut state)?;
             #[cfg(windows)]
-            let progressed = try_fill_stdin_nonblocking(h_in, kind, &mut state)?;
+            let outcome = try_fill_stdin_nonblocking(h_in, kind, &mut state)?;
             #[cfg(not(any(unix, windows)))]
-            let progressed = {
+            let outcome = {
                 let mut chunk = [0u8; 1024];
                 let n = std::io::stdin().read(&mut chunk)?;
                 if n == 0 {
-                    state.eof = true;
+                    FillOutcome::Eof
                 } else {
                     state.buf.extend(&chunk[..n]);
+                    FillOutcome::Data
                 }
-                true
             };
-            if progressed {
-                continue;
+            match outcome {
+                FillOutcome::Data => continue,
+                FillOutcome::Eof => {
+                    if !state.buf.is_empty() {
+                        state.head_seq = state.head_seq.wrapping_add(1);
+                    }
+                    break state.buf.drain(..).collect();
+                }
+                FillOutcome::WouldBlock => {}
             }
         }
         // Wait outside `stdin_state()` until stdin becomes readable.
@@ -2175,23 +2246,21 @@ fn poll_stdin_within(cap: usize, ms: i64, cancel: &Cancel) -> Result<Value, Stri
                     let bytes = drain_stdin_buf(&mut state, cap);
                     return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
                 }
-                if state.eof {
-                    return Ok(Value::Bytes(crate::value::Bytes::from_slice(&[])));
-                }
                 #[cfg(unix)]
                 let filled = try_fill_stdin_nonblocking(&mut state);
                 #[cfg(windows)]
                 let filled = try_fill_stdin_nonblocking(h_in, kind, &mut state);
                 match filled {
-                    Ok(_) => {
+                    Ok(FillOutcome::Data) => {
                         if !state.buf.is_empty() {
                             let bytes = drain_stdin_buf(&mut state, cap);
                             return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
                         }
-                        if state.eof {
-                            return Ok(Value::Bytes(crate::value::Bytes::from_slice(&[])));
-                        }
                     }
+                    Ok(FillOutcome::Eof) => {
+                        return Ok(Value::Bytes(crate::value::Bytes::from_slice(&[])));
+                    }
+                    Ok(FillOutcome::WouldBlock) => {}
                     Err(e) => {
                         return Err(format!("cannot read standard input: {}", io_message(&e)));
                     }
@@ -2203,9 +2272,6 @@ fn poll_stdin_within(cap: usize, ms: i64, cancel: &Cancel) -> Result<Value, Stri
                 if !state.buf.is_empty() {
                     let bytes = drain_stdin_buf(&mut state, cap);
                     return Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes)));
-                }
-                if state.eof {
-                    return Ok(Value::Bytes(crate::value::Bytes::from_slice(&[])));
                 }
                 return Err(net::TIMED_OUT.to_string());
             }
