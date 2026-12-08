@@ -122,9 +122,17 @@ example match parse_args(["--provider", "vllm", "--api-key-env", "MODAL_API_KEY"
       } else if a == "--api-key" {
         cfg = agent_types.AgentConfig { ..cfg, api_key: val }
       } else if a == "--api-key-env" {
-        cfg = agent_types.AgentConfig { ..cfg, api_key_env: val }
+        const trimmed = text_trim(val)
+        if trimmed == "" || text_starts_with(trimmed, "--") {
+          return Err("missing or empty value for flag: --api-key-env")
+        }
+        cfg = agent_types.AgentConfig { ..cfg, api_key_env: trimmed }
       } else if a == "--rift-bin" {
-        cfg = agent_types.AgentConfig { ..cfg, rift_bin: val }
+        const trimmed = text_trim(val)
+        if trimmed == "" || text_starts_with(trimmed, "--") {
+          return Err("missing or empty value for flag: --rift-bin")
+        }
+        cfg = agent_types.AgentConfig { ..cfg, rift_bin: trimmed }
       } else if a == "--cwd" {
         cfg = agent_types.AgentConfig { ..cfg, cwd: val }
       } else if a == "--mode" {
@@ -228,6 +236,9 @@ effects { fs, process, net, clock, env, random, io }
               print(json_text(agent_types.result_to_json(outcome.result)))
             } else {
               print(outcome.result.final_text)
+              if cfg.rift_verify && !outcome.result.verified {
+                eprint("warning: rift verify did not pass (" + outcome.result.stopped_reason + ")")
+              }
             }
           }
           Err(e) => {

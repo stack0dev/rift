@@ -64,6 +64,9 @@ cargo build --release
 RIFT_BIN_DIR="$(pwd)/target/release"
 export PATH="$RIFT_BIN_DIR:$PATH"
 
+# Use a distinct --out path per model/GPU deployment (reuse the same file only when resuming)
+OUT_SLUG="$(printf '%s-%s' "${MODEL_ID:-Qwen/Qwen3-Coder-30B-A3B-Instruct}" "${GPU_TYPE:-L40S}" | tr '/: ' '---')"
+
 # Apples-to-apples 6-tool CLI comparison (Rift vs TypeScript)
 rift run bench/harness -- \
   --tasks bench/tasks \
@@ -74,7 +77,7 @@ rift run bench/harness -- \
   --model "${MODEL_ID:-Qwen/Qwen3-Coder-30B-A3B-Instruct}" \
   --api-base https://<workspace>--rift-vllm-serve.modal.run/v1 \
   --api-key-env VLLM_API_KEY \
-  --out /tmp/qwen3-cli.jsonl
+  --out "/tmp/${OUT_SLUG}-cli.jsonl"
 
 # Rift with MCP (`rift_verify`, `rift_fix`, `rift_stops`, `rift_laws`, etc.)
 rift run bench/harness -- \
@@ -87,10 +90,10 @@ rift run bench/harness -- \
   --model "${MODEL_ID:-Qwen/Qwen3-Coder-30B-A3B-Instruct}" \
   --api-base https://<workspace>--rift-vllm-serve.modal.run/v1 \
   --api-key-env VLLM_API_KEY \
-  --out /tmp/qwen3-mcp.jsonl
+  --out "/tmp/${OUT_SLUG}-mcp.jsonl"
 
 # Compare pass rates, tokens, and tasks/hour for the OpenAI-compatible agent
-rift run bench/analysis -- --agent openai /tmp/qwen3-cli.jsonl
+rift run bench/analysis -- --agent openai "/tmp/${OUT_SLUG}-cli.jsonl"
 ```
 
 ## 4. Run `rift-agent` with `--rift-verify` self-healing

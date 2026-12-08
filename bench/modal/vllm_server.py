@@ -83,6 +83,7 @@ def _optional_secrets() -> list:
 
 def _build_auth_proxy_app(api_key: str, upstream_base: str):
     """Builds a minimal ASGI proxy requiring Bearer auth on every route and allowing only /v1/*."""
+    import contextlib
     import httpx
     from starlette.applications import Starlette
     from starlette.requests import Request
@@ -137,15 +138,19 @@ def _build_auth_proxy_app(api_key: str, upstream_base: str):
             iter_body(), status_code=upstream.status_code, headers=resp_headers
         )
 
-    async def shutdown():
-        await client.aclose()
+    @contextlib.asynccontextmanager
+    async def lifespan(_app):
+        try:
+            yield
+        finally:
+            await client.aclose()
 
     return Starlette(
         routes=[
             Route("/{path:path}", proxy, methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]),
             Route("/", proxy, methods=["GET", "POST", "OPTIONS", "HEAD"]),
         ],
-        on_shutdown=[shutdown],
+        lifespan=lifespan,
     )
 
 
@@ -191,13 +196,17 @@ def serve():
         cmd.extend(["--revision", rev])
     if api_key:
         cmd.extend(["--api-key", api_key])
-    subprocess.Popen(cmd)
+    proc = subprocess.Popen(cmd)
 
     if api_key:
         # Wait until local vLLM accepts requests before opening the public auth proxy port.
         upstream = f"http://127.0.0.1:{vllm_port}"
         wait_deadline = time.monotonic() + 14 * 60
+        ready = False
         while time.monotonic() < wait_deadline:
+            exit_code = proc.poll()
+            if exit_code is not None:
+                raise RuntimeError(f"vllm serve exited early with status {exit_code}")
             try:
                 req = urllib.request.Request(
                     f"{upstream}/v1/models",
@@ -205,9 +214,13 @@ def serve():
                     method="GET",
                 )
                 with urllib.request.urlopen(req, timeout=5):
+                    ready = True
                     break
             except Exception:
                 time.sleep(2)
+        if not ready:
+            proc.terminate()
+            raise RuntimeError("vllm serve failed to become ready before startup deadline")
         import threading
         import uvicorn
 
