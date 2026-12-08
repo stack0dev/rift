@@ -8,7 +8,7 @@ Compact reference for Rift (`rift guide` prints the full reference).
 - `rift check [PATH]` / `rift check --json [PATH]` / `rift check --policy [DIR]` — check types, effects, examples, laws, stops, and `.rift/policy.json` CI gates.
 - `rift policy init|show [DIR]` — create or inspect `.rift/policy.json` (`lock_laws`, `block_failed_laws`, `block_unproved_laws`, `block_open_stops`).
 - `rift stops [PATH]` / `rift stops --format json [PATH]` — list potential runtime trap sites (`proved`, `open` with missing condition, `fails`).
-- `rift run [PATH] [--entry module.fn] [--record FILE] [--replay FILE] [-- ARG...]` — check and run.
+- `rift run [PATH] [--entry module.fn] [--record FILE] [--replay FILE] [--fs-root DIR] [--net-allow RULE] [--net-deny-private] [--deny-listen] [--env-allow VAR] [--deny-effect EFF] [--timeout-ms N] [-- ARG...]` — check and run (with optional runtime capability sandbox).
 - `rift build [PATH] -o FILE [--entry module.fn] [--deny-open] [--aot-c] [--emit-c FILE] [--freestanding] [--wasm] [--js]` — build standalone native binary (default bundle or `--aot-c` C99), zero-libc freestanding C11 (`--freestanding` for `profile system`), or pure-Rust WebAssembly + WASI (`--wasm`, plus `--js` for typed `.mjs`/`.d.ts`).
 - `rift pkg <init|add|remove|list|sync|audit|upgrade|update|gc|keygen|sign|verify>` — content-addressed packages (`rift.json`/`rift.lock`/`rift.sig`, SHA-256 + shared `~/.rift/store`, transitive deps, Ed25519 signing, authority diffs on upgrade).
 - `rift trace [PATH] --replay FILE [--format json|text] [--task ID] [--fn NAME] [--effect NAME] [--limit N]` — inspect recorded events.

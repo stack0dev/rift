@@ -326,6 +326,7 @@ fn request(src: &str) -> RunRequest {
         tasks: 1,
         replays: Vec::new(),
         behavior: false,
+        sandbox: None,
     }
 }
 

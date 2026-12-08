@@ -47,6 +47,14 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift run --record FILE` writes every effect to a trace file.
 - `rift run --replay FILE` runs again with the recorded effect results.
 - `rift run --max-steps N` stops a program after N loop passes and calls.
+- `rift run --timeout-ms N` stops a program after N milliseconds of wall-clock time (including blocking sleeps and child processes).
+- `rift run --fs-root DIR` confines all `fs`, TLS PEM, Unix socket, and `process_run_in` paths strictly inside `DIR` (blocking `..` and symlink escapes).
+- `rift run --net-allow RULE` restricts outbound `net`/`tls`/`udp` connections to matching rules (`host`, `*.domain`, IP, or CIDR with optional `:port`; repeatable or comma-separated).
+- `rift run --net-deny-private` blocks outbound connections/sends to private, loopback, link-local, cloud metadata (`169.254.169.254`), and IPv4-mapped IPv6 private IPs after DNS resolution.
+- `rift run --deny-listen` blocks `net_listen`, `udp_bind`, and `unix_listen`.
+- `rift run --env-allow VAR` hides every environment variable except those named from `env_get` (repeatable or comma-separated).
+- `rift run --deny-effect EFFECT` denies an effect category at run time (`io`, `net`, `fs`, `clock`, `random`, `env`, `process`, or `ffi`; repeatable or comma-separated).
+- `rift run --sandbox-json FILE` loads runtime sandbox settings from a JSON file (CLI flags layer on top).
 - `rift run --tasks N` runs tasks on up to N threads, the main thread included. The
   default is the number of cores. With 1, the tasks run in one order that the program
   fixes (see "Tasks"). A replay uses 1 unless `--tasks` is given.

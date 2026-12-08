@@ -399,3 +399,77 @@ effects { clock }
     assert!(err.contains("timed out after 120 ms"), "{err}");
     assert!(dt.as_millis() < 5000, "sleep timeout took too long: {dt:?}");
 }
+
+#[test]
+fn cli_and_mcp_run_enforce_sandbox_flags_and_json_config() {
+    let dir = TempDir::new("cli-sandbox");
+    let jail = dir.path().join("jail");
+    std::fs::create_dir_all(&jail).unwrap();
+    let secret = dir.path().join("outside.txt");
+    std::fs::write(&secret, "NOPE").unwrap();
+
+    let app = r#"module app
+function main() -> Result<Unit, Text>
+effects { fs, io }
+{
+  const s = file_read("../outside.txt")?
+  print(s)
+  return Ok(())
+}
+"#;
+    std::fs::write(dir.path().join("app.rift"), app).unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_rift");
+    let out = common::bounded("cli rift run --fs-root", || {
+        std::process::Command::new(bin)
+            .arg("run")
+            .arg("--fs-root")
+            .arg(&jail)
+            .arg("--deny-effect")
+            .arg("process,ffi")
+            .arg(dir.path().join("app.rift"))
+            .output()
+            .unwrap()
+    });
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("sandbox denied"), "stderr={stderr}");
+
+    // Test `--timeout-ms` via CLI on a tight loop.
+    let spin = "module app\nfunction main() -> Unit {\n  while true {}\n}\n";
+    let spin_path = dir.path().join("spin.rift");
+    std::fs::write(&spin_path, spin).unwrap();
+    let tout = common::bounded("cli rift run --timeout-ms", || {
+        std::process::Command::new(bin)
+            .args(["run", "--timeout-ms", "120"])
+            .arg(&spin_path)
+            .output()
+            .unwrap()
+    });
+    assert!(!tout.status.success());
+    let tstderr = String::from_utf8_lossy(&tout.stderr);
+    assert!(
+        tstderr.contains("timed out after 120 ms"),
+        "tstderr={tstderr}"
+    );
+
+    // Test MCP `rift_run` with `sandbox` object (`net_deny_private: true`).
+    let proj_dir = TempDir::new("mcp-sandbox");
+    let net_app = r#"module app
+function main() -> Result<Unit, Text>
+effects { net }
+{
+  const c = net_connect("169.254.169.254:80")?
+  net_close(c)
+  return Ok(())
+}
+"#;
+    std::fs::write(proj_dir.path().join("app.rift"), net_app).unwrap();
+    let mut project = rift::project::Project::load(proj_dir.path(), 1).unwrap();
+    let args =
+        rift::json::parse(r#"{"sandbox":{"net_deny_private":true,"deny_listen":true}}"#).unwrap();
+    let res = rift::tools::call(&mut project, "rift_run", &args, "test").unwrap();
+    assert_eq!(res.get("ok"), Some(&rift::json::Json::Bool(false)));
+    let err_str = res.to_string();
+    assert!(err_str.contains("private/reserved IP"), "{err_str}");
+}

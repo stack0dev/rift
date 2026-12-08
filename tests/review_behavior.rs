@@ -638,6 +638,7 @@ fn behavior_request(
         tasks: 1,
         replays,
         behavior: true,
+        sandbox: None,
     }
 }
 
