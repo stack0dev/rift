@@ -23,7 +23,17 @@ function createDomNode(doc, vnode) {
   return el;
 }
 
+function isDialogEl(el) {
+  if (!el) return false;
+  const tag = (el.tagName || el.tag || "").toLowerCase();
+  return tag === "dialog";
+}
+
 function applyAttr(el, name, value) {
+  if (name === "open" && isDialogEl(el) && typeof el.showModal === "function") {
+    el.setAttribute("data-rift-open", value);
+    return;
+  }
   if (name === "value" && "value" in el) {
     el.value = value;
   }
@@ -37,6 +47,13 @@ function applyAttr(el, name, value) {
 }
 
 function removeAttr(el, name) {
+  if (name === "open" && isDialogEl(el) && typeof el.showModal === "function") {
+    el.removeAttribute("data-rift-open");
+    if (el.open && typeof el.close === "function") {
+      el.close();
+    }
+    return;
+  }
   if (name === "checked" && "checked" in el) {
     el.checked = false;
   }
@@ -157,12 +174,46 @@ export function mountRiftUi(sdk, container, options = {}) {
   const initRes = JSON.parse(sdk.wasm_init());
   let stateJson = JSON.stringify(initRes.state);
   let rootNode = createDomNode(doc, initRes.tree);
+  const boundDialogs = new WeakSet();
+
+  function syncDialogs(node) {
+    if (!node) return;
+    if (isDialogEl(node)) {
+      if (!boundDialogs.has(node) && typeof node.addEventListener === "function") {
+        boundDialogs.add(node);
+        node.addEventListener("cancel", (ev) => {
+          if (typeof ev.preventDefault === "function") ev.preventDefault();
+          const closeAction = node.getAttribute ? node.getAttribute("data-close-action") : "";
+          if (closeAction) {
+            dispatch("click", closeAction, "");
+          }
+        });
+      }
+      if (typeof node.showModal === "function") {
+        const wantOpen =
+          (node.getAttribute && node.getAttribute("data-rift-open")) !== null &&
+          node.getAttribute("data-rift-open") !== "false";
+        if (wantOpen && !node.open) {
+          node.showModal();
+        } else if (!wantOpen && node.open && typeof node.close === "function") {
+          node.close();
+        }
+      }
+    }
+    const kids = node.childNodes || [];
+    for (let i = 0; i < kids.length; i++) {
+      syncDialogs(kids[i]);
+    }
+  }
+
   container.appendChild(rootNode);
+  syncDialogs(rootNode);
 
   function dispatch(kind, targetId, payload = "") {
     const res = JSON.parse(sdk.wasm_step(stateJson, kind, targetId, String(payload)));
     stateJson = JSON.stringify(res.state);
     rootNode = applyDomPatches(doc, rootNode, res.patches || []);
+    syncDialogs(rootNode);
     runCommand(rootNode, res.cmd);
     return res;
   }
@@ -191,8 +242,29 @@ export function mountRiftUi(sdk, container, options = {}) {
   function onKeyDown(ev) {
     if (ev.isComposing) return;
     const el = ev.target;
-    if (el && isInside(rootNode, el) && el.getAttribute && el.getAttribute("data-input")) {
+    if (!el || !isInside(rootNode, el) || !el.getAttribute) return;
+    if (el.getAttribute("data-input")) {
       dispatch("keydown", el.getAttribute("data-input"), ev.key || "");
+      return;
+    }
+    if (el.getAttribute("role") === "tab" && typeof el.closest === "function") {
+      const list = el.closest('[role="tablist"]');
+      if (!list || !isInside(rootNode, list) || typeof list.querySelectorAll !== "function") return;
+      const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+      const curIdx = tabs.indexOf(el);
+      if (curIdx < 0 || tabs.length === 0) return;
+      let nextIdx = -1;
+      if (ev.key === "ArrowRight") nextIdx = (curIdx + 1) % tabs.length;
+      else if (ev.key === "ArrowLeft") nextIdx = (curIdx - 1 + tabs.length) % tabs.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = tabs.length - 1;
+      if (nextIdx >= 0 && nextIdx !== curIdx) {
+        if (typeof ev.preventDefault === "function") ev.preventDefault();
+        const targetTab = tabs[nextIdx];
+        if (typeof targetTab.focus === "function") targetTab.focus();
+        const actionId = targetTab.getAttribute ? targetTab.getAttribute("data-action") : "";
+        if (actionId) dispatch("click", actionId, "");
+      }
     }
   }
 

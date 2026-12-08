@@ -252,6 +252,81 @@ app.unmount();
 if (container.childNodes.length !== 0) {{
   throw new Error("unmount did not remove root node");
 }}
+
+// Verify DOM host opens <dialog> with showModal() and routes cancel to data-close-action.
+const modalEvents = [];
+class MockDialog extends MockNode {{
+  constructor() {{
+    super("el", "dialog");
+    this.tagName = "DIALOG";
+    this.open = false;
+    this.showModalCount = 0;
+    this.closeCount = 0;
+    this.listeners = new Map();
+  }}
+  addEventListener(type, fn) {{
+    const arr = this.listeners.get(type) || [];
+    arr.push(fn);
+    this.listeners.set(type, arr);
+  }}
+  showModal() {{
+    this.open = true;
+    this.showModalCount += 1;
+  }}
+  close() {{
+    this.open = false;
+    this.closeCount += 1;
+  }}
+  fireCancel() {{
+    let prevented = false;
+    const ev = {{ preventDefault() {{ prevented = true; }} }};
+    for (const fn of this.listeners.get("cancel") || []) fn(ev);
+    return prevented;
+  }}
+}}
+const modalDoc = {{
+  createElement: (tag) => (tag === "dialog" ? new MockDialog() : new MockNode("el", tag)),
+  createTextNode: (t) => new MockNode("text", t),
+  createComment: (t) => new MockNode("comment", t),
+}};
+const modalSdk = {{
+  wasm_init: () =>
+    JSON.stringify({{
+      state: {{ open: true }},
+      tree: {{
+        t: "el",
+        tag: "dialog",
+        key: "m",
+        attrs: {{ open: "true", "data-role": "modal", "data-close-action": "modal:close", "aria-label": "Confirm" }},
+        children: [{{ t: "text", v: "Sure?" }}],
+      }},
+    }}),
+  wasm_step: (_s, kind, target) => {{
+    modalEvents.push([kind, target]);
+    return JSON.stringify({{
+      state: {{ open: false }},
+      patches: [{{ op: "replace", node: {{ t: "empty" }} }}],
+      cmd: {{ op: "noop" }},
+    }});
+  }},
+}};
+const modalContainer = new MockNode("el", "div");
+const modalApp = mountRiftUi(modalSdk, modalContainer, {{ document: modalDoc }});
+const dlg = modalApp.getRoot();
+if (dlg.showModalCount !== 1 || !dlg.open) {{
+  throw new Error("DOM host did not call showModal() on <dialog>");
+}}
+if (!dlg.fireCancel()) {{
+  throw new Error("DOM host cancel handler must call preventDefault()");
+}}
+if (modalEvents.length !== 1 || modalEvents[0][0] !== "click" || modalEvents[0][1] !== "modal:close") {{
+  throw new Error("DOM host cancel did not dispatch data-close-action");
+}}
+if (modalApp.getRoot().kind !== "comment") {{
+  throw new Error("modal was not closed via Rift state patch");
+}}
+modalApp.unmount();
+
 console.log("RIFT_UI_DOM_OK");
 "#,
         js_out.to_str().unwrap(),
@@ -493,7 +568,7 @@ tree = expoApp.Component();
 findOne(tree, (e) => e.type === RN.Pressable && e.props.testID === "del-1", "del-1").props.onPress();
 assert(expoApp.getState().tasks.length === 2, "delete Pressable should remove task 1");
 
-// 2. Stale-unmount safety on makeRefCallback
+// 2. Stale-unmount safety on makeRefCallback, wire Command.Navigate (`url`), atomic rollback, & deep freeze
 const refA = expoApp.store.makeRefCallback(["slot:x"]);
 const refB = expoApp.store.makeRefCallback(["slot:x"]);
 let focusedB = 0;
@@ -504,34 +579,69 @@ refB(instB);
 refA(null); // stale unmount must NOT delete instB
 const navEvents = [];
 const emitEvents = [];
+let seenStates = [];
 const mockSdk = {{
-  wasm_init: () => JSON.stringify({{ state: {{ n: 0 }}, tree: {{ t: "empty" }} }}),
-  wasm_step: (_s, kind, target, payload) =>
+  wasm_init: () =>
     JSON.stringify({{
+      state: {{ n: 0 }},
+      tree: {{ t: "el", tag: "div", key: "root", attrs: {{ "data-v": "0" }}, children: [] }},
+    }}),
+  wasm_step: (prevJson, kind, target, payload) => {{
+    seenStates.push(JSON.parse(prevJson).n);
+    if (kind === "bad_patch") {{
+      return JSON.stringify({{
+        state: {{ n: 999 }},
+        patches: [{{ op: "bogus_op" }}],
+        cmd: {{ op: "noop" }},
+      }});
+    }}
+    return JSON.stringify({{
       state: {{ n: 1 }},
-      patches: [],
+      patches: [{{ op: "set_attr", name: "data-v", value: "1" }}],
       cmd: {{
         op: "batch",
         commands: [
           {{ op: "focus", target: "slot:x" }},
-          {{ op: "navigate", route: "/tasks/42" }},
+          {{ op: "navigate", url: "/tasks/42" }},
           {{ op: "emit", name: kind, payload: `${{target}}:${{payload}}` }},
         ],
       }},
-    }}),
+    }});
+  }},
 }};
 const mockStore = createRiftUiStore(mockSdk, {{
   onNavigate: (r) => navEvents.push(r),
   onEmit: (n, p) => emitEvents.push([n, p]),
 }});
+// Verify deep immutability of exposed tree snapshots.
+assert(Object.isFrozen(mockStore.getTree().attrs), "getTree().attrs must be frozen");
+let threwMutate = false;
+try {{
+  mockStore.getTree().attrs["data-v"] = "hacked";
+}} catch (_e) {{
+  threwMutate = true;
+}}
+assert(threwMutate, "mutating exposed snapshot tree attrs must throw");
+
+// Verify throwing patch rolls back / does not advance stateJson.
+let threwBadPatch = false;
+try {{
+  mockStore.dispatch("bad_patch", "x", "");
+}} catch (_e) {{
+  threwBadPatch = true;
+}}
+assert(threwBadPatch, "unknown patch op must throw");
+assert(mockStore.getState().n === 0, "failed patch must not commit state");
+
 const mRefA = mockStore.makeRefCallback(["slot:x"]);
 const mRefB = mockStore.makeRefCallback(["slot:x"]);
 mRefA(instA);
 mRefB(instB);
 mRefA(null);
 mockStore.dispatch("click", "go", "ok");
+assert(seenStates[1] === 0, "stateJson must not advance across a failed patch");
 assert(focusedB === 1, "stale ref unmount clobbered active ref");
-assert(navEvents[0] === "/tasks/42", "Command.Navigate failed");
+assert(navEvents[0] === "/tasks/42", "Command.Navigate (url) failed");
 assert(emitEvents[0][0] === "click" && emitEvents[0][1] === "go:ok", "Command.Emit failed");
 
 // 3. Mobile primitives: safe_area, scroll_view, modal (open/closed/fallback), progress, tab, dark theme
@@ -575,6 +685,13 @@ const mobileVNode = {{
           attrs: {{ "data-action": "nope", disabled: "true" }},
           children: [{{ t: "text", v: "Locked" }}],
         }},
+        {{
+          t: "elem",
+          tag: "input",
+          key: "pw",
+          attrs: {{ type: "password", "data-input": "auth:pw", value: "s3cr3t", "aria-label": "Password" }},
+          children: [],
+        }},
       ],
     }},
     {{
@@ -590,6 +707,13 @@ const mobileVNode = {{
       key: "closed-modal",
       attrs: {{ open: "false", "data-role": "modal", "data-close-action": "modal:close", "aria-label": "Hidden" }},
       children: [{{ t: "text", v: "Secret" }}],
+    }},
+    {{
+      t: "elem",
+      tag: "dialog",
+      key: "bare-modal",
+      attrs: {{ "data-role": "modal", "data-close-action": "modal:close", "aria-label": "Bare" }},
+      children: [{{ t: "text", v: "Unopened" }}],
     }},
   ],
 }};
@@ -614,9 +738,13 @@ const disabledBtn = findOne(renderedMobile, (e) => e.props?.testID === "btn-disa
 disabledBtn.props.onPress();
 assert(mobileDispatches.length === 0, "disabled Pressable must not dispatch");
 
+const pwInput = findOne(renderedMobile, (e) => e.type === RN.TextInput && e.props?.testID === "pw", "password TextInput");
+assert(pwInput.props.secureTextEntry === true, "password input must enable secureTextEntry");
+
 const modalEl = findOne(renderedMobile, (e) => e.type === RN.Modal, "open Modal");
 assert(modalEl.props.visible === true, "Modal should be visible");
 assert(!collectElText(renderedMobile).includes("Secret"), "closed modal must render null");
+assert(!collectElText(renderedMobile).includes("Unopened"), "bare dialog without open attr must render null");
 modalEl.props.onRequestClose();
 assert(
   mobileDispatches.length === 1 &&
@@ -630,14 +758,16 @@ const parsed = parseBoxStyle("display:flex;border:none;border-radius:10px;width:
 assert(!("display" in parsed) && !("borderWidth" in parsed), "display and border:none must be skipped");
 assert(parsed.borderRadius === 10 && parsed.width === "100%" && parsed.padding === 8, "parseBoxStyle mismatch");
 
-const baseNode = {{ t: "elem", tag: "div", key: "k", attrs: {{ a: "1" }}, children: [] }};
-const patched = applyVNodePatches(baseNode, [
+// Also verify applyVNodePatches accepts wire-serialized `t: "el"` nodes from ssr.node_to_json.
+const wireNode = {{ t: "el", tag: "div", key: "k", attrs: {{ a: "1" }}, children: [] }};
+const patched = applyVNodePatches(wireNode, [
   {{ op: "set_attr", name: "__proto__", value: "polluted" }},
   {{ op: "set_attr", name: "constructor", value: "polluted" }},
   {{ op: "set_attr", name: "b", value: "2" }},
 ]);
 assert(patched.attrs.b === "2" && !Object.prototype.hasOwnProperty.call(patched.attrs, "__proto__"), "prototype pollution guard failed");
-assert(!("b" in baseNode.attrs), "applyVNodePatches mutated input node");
+assert(!("b" in wireNode.attrs), "applyVNodePatches mutated input node");
+assert(Object.isFrozen(patched) && Object.isFrozen(patched.attrs), "patched node must be frozen");
 
 if (activeUnsub) activeUnsub();
 console.log("RIFT_UI_EXPO_OK");

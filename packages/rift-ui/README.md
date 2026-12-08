@@ -49,11 +49,15 @@ import { instantiate } from "./dist/ui_demo.mjs";
 import { createRiftExpoComponent } from "./packages/rift-ui/runtime/expo.mjs";
 
 const sdk = await instantiate();
-export const { Component: RiftScreen } = createRiftExpoComponent(React, RN, sdk, {
+const { Component: RiftScreen } = createRiftExpoComponent(React, RN, sdk, {
   theme: "dark",
-  onNavigate: (route) => router.push(route),
+  onNavigate: (url) => router.push(url),
 });
+
+export default RiftScreen;
 ```
+
+On the Web (`runtime/dom.mjs`), mount `safe_area` / `scroll_view` into a height-bounded container (for example `height: 100vh`) so `scroll_view` scrolls internally instead of expanding the page.
 
 ## Install into a Rift project
 

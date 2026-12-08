@@ -160,29 +160,35 @@ function divider(key: Text) -> Node {
   return Node.Elem("hr", key, [attr("data-role", "divider")], [])
 }
 
-/// Safe-area root viewport container (`<SafeAreaView>` on Expo/RN, `<main>` on Web).
+/// Safe-area root viewport container (`<SafeAreaView>` on Expo/RN, bounded `<main>` on Web).
 function safe_area(key: Text, pad: style.Space, children: List<Node>) -> Node {
   const b = style.stack_box(style.Space.Sm, pad)
   return Node.Elem(
     "main",
     key,
-    [attr("style", style.box_to_css(b) + ";flex:1"), attr("data-role", "safe-area")],
+    [
+      attr("style", style.box_to_css(b) + ";flex:1;height:100%;min-height:0;overflow:hidden"),
+      attr("data-role", "safe-area"),
+    ],
     children
   )
 }
 
-/// Scrollable vertical container (`<ScrollView>` on Expo/RN, overflow-y scroll on Web).
+/// Scrollable vertical container (`<ScrollView>` on Expo/RN, bounded flex scroll pane on Web).
 function scroll_view(key: Text, gap: style.Space, pad: style.Space, children: List<Node>) -> Node {
   const b = style.stack_box(gap, pad)
   return Node.Elem(
     "div",
     key,
-    [attr("style", style.box_to_css(b) + ";overflow-y:auto"), attr("data-role", "scroll")],
+    [
+      attr("style", style.box_to_css(b) + ";flex:1;min-height:0;overflow-y:auto"),
+      attr("data-role", "scroll"),
+    ],
     children
   )
 }
 
-/// Cross-platform modal overlay (`<Modal>` on Expo/RN, `<dialog open>` on Web).
+/// Cross-platform modal overlay (`<Modal>` on Expo/RN, modal `<dialog>` via `showModal()` on Web).
 /// Renders `Node.Empty` when `open` is `false`.
 function modal(
   key: Text,
@@ -207,6 +213,30 @@ function modal(
   )
 }
 
+/// Overflow-safe exact integer `floor((clamped * 100) / safe_max)` for `0 <= clamped <= safe_max`.
+function progress_pct(clamped: I64, safe_max: I64) -> I64
+example progress_pct(0, 1) == 0
+example progress_pct(1, 3) == 33
+example progress_pct(3, 4) == 75
+example progress_pct(100000000000000000, 100000000000000000) == 100
+example progress_pct(9223372036854775807, 9223372036854775807) == 100
+{
+  const qm = safe_max / 100
+  const rm = safe_max % 100
+  var lo = 0
+  var hi = 100
+  while lo < hi {
+    const mid = lo + ((hi - lo + 1) / 2)
+    const need = mid * qm + (mid * rm + 99) / 100
+    if need <= clamped {
+      lo = mid
+    } else {
+      hi = mid - 1
+    }
+  }
+  return lo
+}
+
 /// Bounded progress indicator (`safe_max >= 1`, `0 <= clamped <= safe_max`).
 function progress(
   key: Text,
@@ -217,7 +247,7 @@ function progress(
 ) -> Node {
   const safe_max = int_max(1, max_v)
   const clamped = int_max(0, int_min(safe_max, value))
-  const pct = (clamped * 100) / safe_max
+  const pct = progress_pct(clamped, safe_max)
   return Node.Elem(
     "div",
     key,
@@ -235,7 +265,39 @@ function progress(
   )
 }
 
-/// Interactive tab button with explicit selected state for segmented bars & bottom tabs.
+/// Semantic `tablist` container grouping same-page `tab` buttons with arrow-key navigation.
+function tab_bar(key: Text, aria_label: Text, tabs: List<Node>) -> Node {
+  const b = style.row_box(style.Space.Xs, style.Align.Center, style.Justify.Start)
+  return Node.Elem(
+    "div",
+    key,
+    [
+      attr("role", "tablist"),
+      attr("data-role", "tablist"),
+      attr("aria-label", aria_label),
+      attr("style", style.box_to_css(b)),
+    ],
+    tabs
+  )
+}
+
+/// Semantic `tabpanel` paired with a `tab` inside a `tab_bar`.
+function tab_panel(key: Text, aria_label: Text, children: List<Node>) -> Node {
+  const b = style.stack_box(style.Space.Sm, style.Space.None)
+  return Node.Elem(
+    "div",
+    key,
+    [
+      attr("role", "tabpanel"),
+      attr("data-role", "tabpanel"),
+      attr("aria-label", aria_label),
+      attr("style", style.box_to_css(b)),
+    ],
+    children
+  )
+}
+
+/// Interactive tab button with explicit selected state & roving tabindex inside `tab_bar`.
 function tab(key: Text, action_id: Text, label_text: Text, selected: Bool) -> Node {
   return Node.Elem(
     "button",
@@ -246,6 +308,7 @@ function tab(key: Text, action_id: Text, label_text: Text, selected: Bool) -> No
       attr("data-role", "tab"),
       attr("data-action", action_id),
       attr("aria-selected", if selected { "true" } else { "false" }),
+      attr("tabindex", if selected { "0" } else { "-1" }),
       attr("aria-label", label_text),
       attr("data-tone", if selected { "primary" } else { "muted" }),
     ],
@@ -398,7 +461,7 @@ function audit_tree(root: Node) -> List<AuditIssue>
 example list_length<AuditIssue>(audit_tree(card("root", style.Space.Md, [heading("t", 1, "Tasks"), button("add", "task:add", style.Tone.Primary, "Add", false), text_input("d", "task:draft", "", "New...", "New task")]))) == 0
 example list_length<AuditIssue>(audit_tree(stack("root", style.Space.Sm, style.Space.None, [elem("button", "dup", [], []), elem("button", "dup", [attr("data-action", "ok")], [text("OK")])]))) == 3
 example list_length<AuditIssue>(audit_tree(button("b", "save", style.Tone.Primary, "   ", false))) == 1
-example list_length<AuditIssue>(audit_tree(safe_area("app", style.Space.Md, [scroll_view("list", style.Space.Sm, style.Space.None, [progress("p", 3, 4, style.Tone.Success, "Done"), tab("t1", "tab:all", "All", true)]), modal("m", "Confirm", "modal:close", true, [heading("mh", 2, "Sure?")])]))) == 0
+example list_length<AuditIssue>(audit_tree(safe_area("app", style.Space.Md, [scroll_view("list", style.Space.Sm, style.Space.None, [progress("p", 3, 4, style.Tone.Success, "Done"), tab_bar("tabs", "Views", [tab("t1", "tab:all", "All", true)]), tab_panel("panel", "All", [label("l", style.Tone.Neutral, "Items")])]), modal("m", "Confirm", "modal:close", true, [heading("mh", 2, "Sure?")])]))) == 0
 example list_length<AuditIssue>(audit_tree(modal("m", "", "", true, []))) == 1
 {
   return audit_walk(root, "", [])

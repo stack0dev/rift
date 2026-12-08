@@ -47,15 +47,45 @@ const HEADING_SIZES = Object.freeze({
   h6: 13,
 });
 
+function deepFreeze(val) {
+  if (!val || typeof val !== "object" || Object.isFrozen(val)) {
+    return val;
+  }
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i++) {
+      deepFreeze(val[i]);
+    }
+  } else {
+    for (const k of Object.keys(val)) {
+      deepFreeze(val[k]);
+    }
+  }
+  return Object.freeze(val);
+}
+
+function isElemNode(node) {
+  return Boolean(node && (node.t === "elem" || node.t === "el"));
+}
+
+function freezeElem(tag, key, attrs, children) {
+  return Object.freeze({
+    t: "elem",
+    tag: String(tag ?? "div"),
+    key: String(key ?? ""),
+    attrs: Object.freeze(attrs),
+    children: Object.freeze(children),
+  });
+}
+
 function cloneVNode(node) {
   if (!node || typeof node !== "object") {
-    return { t: "empty" };
+    return Object.freeze({ t: "empty" });
   }
   if (node.t === "empty") {
-    return { t: "empty" };
+    return Object.freeze({ t: "empty" });
   }
   if (node.t === "text") {
-    return { t: "text", v: String(node.v ?? "") };
+    return Object.freeze({ t: "text", v: String(node.v ?? "") });
   }
   const attrs = {};
   if (node.attrs && typeof node.attrs === "object") {
@@ -66,19 +96,14 @@ function cloneVNode(node) {
     }
   }
   const children = Array.isArray(node.children) ? node.children.map(cloneVNode) : [];
-  return {
-    t: "elem",
-    tag: String(node.tag ?? "div"),
-    key: String(node.key ?? ""),
-    attrs,
-    children,
-  };
+  return freezeElem(node.tag, node.key, attrs, children);
 }
 
 /**
  * Immutably applies a list of `rift-ui` `diff.Patch` JSON ops to a VNode tree.
- * Structural copy-on-write guarantees React / React Native `useSyncExternalStore`
- * snapshots stay immutable across renders.
+ * Accepts both normalized (`t: "elem"`) and wire-serialized (`t: "el"`) element nodes.
+ * Structural copy-on-write with frozen nodes guarantees React / React Native
+ * `useSyncExternalStore` snapshots stay immutable across renders.
  */
 export function applyVNodePatches(vnode, patches) {
   let cur = vnode;
@@ -92,51 +117,60 @@ export function applyVNodePatches(vnode, patches) {
         break;
       }
       case "set_text": {
-        cur = { t: "text", v: String(p.value ?? "") };
+        cur = Object.freeze({ t: "text", v: String(p.value ?? "") });
         break;
       }
       case "set_attr": {
-        if (cur && cur.t === "elem" && typeof p.name === "string" && !FORBIDDEN_KEYS.has(p.name)) {
-          cur = {
-            ...cur,
-            attrs: { ...cur.attrs, [p.name]: String(p.value ?? "") },
-          };
+        if (isElemNode(cur) && typeof p.name === "string" && !FORBIDDEN_KEYS.has(p.name)) {
+          cur = freezeElem(
+            cur.tag,
+            cur.key,
+            { ...(cur.attrs || {}), [p.name]: String(p.value ?? "") },
+            Array.isArray(cur.children) ? cur.children : []
+          );
         }
         break;
       }
       case "remove_attr": {
-        if (cur && cur.t === "elem" && typeof p.name === "string" && !FORBIDDEN_KEYS.has(p.name)) {
-          const nextAttrs = { ...cur.attrs };
+        if (isElemNode(cur) && typeof p.name === "string" && !FORBIDDEN_KEYS.has(p.name)) {
+          const nextAttrs = { ...(cur.attrs || {}) };
           delete nextAttrs[p.name];
-          cur = { ...cur, attrs: nextAttrs };
+          cur = freezeElem(
+            cur.tag,
+            cur.key,
+            nextAttrs,
+            Array.isArray(cur.children) ? cur.children : []
+          );
         }
         break;
       }
       case "append_child": {
-        if (cur && cur.t === "elem") {
-          cur = {
-            ...cur,
-            children: [...cur.children, cloneVNode(p.node)],
-          };
+        if (isElemNode(cur)) {
+          const existing = Array.isArray(cur.children) ? cur.children : [];
+          cur = freezeElem(
+            cur.tag,
+            cur.key,
+            { ...(cur.attrs || {}) },
+            [...existing, cloneVNode(p.node)]
+          );
         }
         break;
       }
       case "truncate": {
-        if (cur && cur.t === "elem") {
-          const len = Number.isInteger(p.len) ? Math.max(0, Math.min(cur.children.length, p.len)) : 0;
-          cur = {
-            ...cur,
-            children: cur.children.slice(0, len),
-          };
+        if (isElemNode(cur)) {
+          const existing = Array.isArray(cur.children) ? cur.children : [];
+          const len = Number.isInteger(p.len) ? Math.max(0, Math.min(existing.length, p.len)) : 0;
+          cur = freezeElem(cur.tag, cur.key, { ...(cur.attrs || {}) }, existing.slice(0, len));
         }
         break;
       }
       case "patch_child": {
-        if (cur && cur.t === "elem" && Number.isInteger(p.index) && p.index >= 0 && p.index < cur.children.length) {
-          const nextChild = applyVNodePatches(cur.children[p.index], p.patches || []);
-          const nextChildren = cur.children.slice();
+        const existing = isElemNode(cur) && Array.isArray(cur.children) ? cur.children : null;
+        if (existing && Number.isInteger(p.index) && p.index >= 0 && p.index < existing.length) {
+          const nextChild = applyVNodePatches(existing[p.index], p.patches || []);
+          const nextChildren = existing.slice();
           nextChildren[p.index] = nextChild;
-          cur = { ...cur, children: nextChildren };
+          cur = freezeElem(cur.tag, cur.key, { ...(cur.attrs || {}) }, nextChildren);
         }
         break;
       }
@@ -247,9 +281,10 @@ function runCommand(cmd, handlers) {
     handlers.focus(cmd.target);
     return;
   }
-  if (cmd.op === "navigate" && cmd.route) {
-    if (typeof handlers.onNavigate === "function") {
-      handlers.onNavigate(cmd.route);
+  if (cmd.op === "navigate") {
+    const dest = cmd.url || cmd.route;
+    if (dest && typeof handlers.onNavigate === "function") {
+      handlers.onNavigate(dest);
     }
     return;
   }
@@ -273,14 +308,16 @@ export function createRiftUiStore(sdk, options = {}) {
   const initRes = JSON.parse(sdk.wasm_init());
   let stateJson = JSON.stringify(initRes.state);
   let snapshot = Object.freeze({
-    state: initRes.state,
+    state: deepFreeze(initRes.state),
     tree: cloneVNode(initRes.tree),
     version: 0,
-    lastCmd: { op: "noop" },
-    lastPatches: [],
+    lastCmd: Object.freeze({ op: "noop" }),
+    lastPatches: Object.freeze([]),
   });
   const listeners = new Set();
   const focusRefs = new Map();
+  const cmdQueue = [];
+  let drainingCmds = false;
 
   function focusTarget(targetId) {
     const ref = focusRefs.get(targetId);
@@ -289,6 +326,23 @@ export function createRiftUiStore(sdk, options = {}) {
     }
     if (typeof options.onFocus === "function") {
       options.onFocus(targetId, ref || null);
+    }
+  }
+
+  function drainCommands() {
+    if (drainingCmds) return;
+    drainingCmds = true;
+    try {
+      while (cmdQueue.length > 0) {
+        const nextCmd = cmdQueue.shift();
+        runCommand(nextCmd, {
+          focus: focusTarget,
+          onNavigate: options.onNavigate,
+          onEmit: options.onEmit,
+        });
+      }
+    } finally {
+      drainingCmds = false;
     }
   }
 
@@ -324,25 +378,29 @@ export function createRiftUiStore(sdk, options = {}) {
 
   function dispatch(kind, targetId, payload = "") {
     const res = JSON.parse(sdk.wasm_step(stateJson, String(kind), String(targetId), String(payload)));
-    stateJson = JSON.stringify(res.state);
+    const nextStateJson = JSON.stringify(res.state);
     const patches = Array.isArray(res.patches) ? res.patches : [];
     const nextTree = applyVNodePatches(snapshot.tree, patches);
     const cmd = res.cmd || { op: "noop" };
+
+    // Commit state and snapshot atomically only after patches succeed.
+    stateJson = nextStateJson;
     snapshot = Object.freeze({
-      state: res.state,
+      state: deepFreeze(res.state),
       tree: nextTree,
       version: snapshot.version + 1,
-      lastCmd: cmd,
-      lastPatches: patches,
+      lastCmd: deepFreeze(cmd),
+      lastPatches: deepFreeze(patches),
     });
-    for (const listener of Array.from(listeners)) {
-      listener();
+
+    cmdQueue.push(cmd);
+    try {
+      for (const listener of Array.from(listeners)) {
+        listener();
+      }
+    } finally {
+      drainCommands();
     }
-    runCommand(cmd, {
-      focus: focusTarget,
-      onNavigate: options.onNavigate,
-      onEmit: options.onEmit,
-    });
     return res;
   }
 
@@ -439,7 +497,7 @@ export function renderVNodeToNative(React, RN, vnode, ctx, fallbackKey = "0", in
   // Cross-platform modal overlay
   if (role === "modal" || vnode.tag === "dialog") {
     const isOpen =
-      !Object.prototype.hasOwnProperty.call(attrs, "open") || attrs.open !== "false";
+      Object.prototype.hasOwnProperty.call(attrs, "open") && attrs.open !== "false";
     if (!isOpen) {
       return null;
     }
@@ -675,6 +733,12 @@ export function renderVNodeToNative(React, RN, vnode, ctx, fallbackKey = "0", in
       });
     }
     const inputId = attrs["data-input"] || "";
+    const keyboardType =
+      inputType === "email"
+        ? "email-address"
+        : inputType === "number"
+          ? "numeric"
+          : undefined;
     return h(TextInput, {
       key: elemKey,
       ref: bindRef([inputId, vnode.key]),
@@ -682,6 +746,8 @@ export function renderVNodeToNative(React, RN, vnode, ctx, fallbackKey = "0", in
       value: attrs.value ?? "",
       placeholder: attrs.placeholder ?? "",
       placeholderTextColor: theme.placeholder,
+      secureTextEntry: inputType === "password",
+      keyboardType,
       accessibilityLabel: attrs["aria-label"] || undefined,
       onChangeText: (text) => {
         if (inputId) {
@@ -713,13 +779,16 @@ export function renderVNodeToNative(React, RN, vnode, ctx, fallbackKey = "0", in
     });
   }
 
-  // Card surface or generic View container (`stack`, `row`, `section`, `div`)
+  // Card surface, tablist, or generic View container (`stack`, `row`, `section`, `div`)
   const surfaceStyle = role === "card" ? { backgroundColor: theme.surface } : {};
+  const isTabList = role === "tablist" || attrs.role === "tablist";
   return h(
     View,
     {
       key: elemKey,
       testID: vnode.key || undefined,
+      accessibilityRole: isTabList ? "tablist" : undefined,
+      accessibilityLabel: isTabList ? attrs["aria-label"] || undefined : undefined,
       style: { ...surfaceStyle, ...boxStyle },
     },
     ...renderChildren(false)

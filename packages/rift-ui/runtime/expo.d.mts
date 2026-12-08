@@ -14,10 +14,22 @@ export interface RiftUiTheme {
   readonly tones: Readonly<Record<string, TonePalette>>;
 }
 
+export interface RiftReactElement {
+  readonly type: unknown;
+  readonly props: Record<string, unknown>;
+  readonly key: string | null;
+}
+
 export type VNode =
-  | { t: "empty" }
-  | { t: "text"; v: string }
-  | { t: "elem"; tag: string; key: string; attrs: Record<string, string>; children: VNode[] };
+  | { readonly t: "empty" }
+  | { readonly t: "text"; readonly v: string }
+  | {
+      readonly t: "elem" | "el";
+      readonly tag: string;
+      readonly key: string;
+      readonly attrs: Readonly<Record<string, string>>;
+      readonly children: readonly VNode[];
+    };
 
 export type PatchOp =
   | { op: "replace"; node: VNode }
@@ -37,14 +49,14 @@ export interface RiftUiStoreSnapshot<S = unknown> {
   readonly state: S;
   readonly tree: VNode;
   readonly version: number;
-  readonly lastCmd: Record<string, unknown>;
-  readonly lastPatches: PatchOp[];
+  readonly lastCmd: Readonly<Record<string, unknown>>;
+  readonly lastPatches: readonly PatchOp[];
 }
 
 export interface RiftExpoOptions {
   theme?: "light" | "dark" | Partial<RiftUiTheme>;
   onFocus?: (targetId: string, ref: unknown | null) => void;
-  onNavigate?: (route: string) => void;
+  onNavigate?: (url: string) => void;
   onEmit?: (name: string, payload: string) => void;
 }
 
@@ -80,14 +92,14 @@ export declare function renderVNodeToNative(
   },
   fallbackKey?: string,
   insideText?: boolean
-): unknown;
+): RiftReactElement | string | null;
 export declare function createRiftExpoComponent<S = unknown>(
   React: Record<string, unknown>,
   RN: Record<string, unknown>,
   sdk: RiftUiWasmSdk,
   options?: RiftExpoOptions
 ): {
-  Component: (props?: { theme?: RiftExpoOptions["theme"] }) => unknown;
+  Component: (props?: { theme?: RiftExpoOptions["theme"] }) => RiftReactElement | null;
   store: RiftUiStore<S>;
   dispatch: RiftUiStore<S>["dispatch"];
   getState: RiftUiStore<S>["getState"];
