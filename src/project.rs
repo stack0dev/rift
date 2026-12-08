@@ -1931,6 +1931,35 @@ impl Project {
             .map_err(|e| format!("cannot read {rel}: {e}"))
     }
 
+    /// Reads regular file `rel` without following symlinks, returning `Ok(None)` if it
+    /// exceeds `max_bytes` (bounding memory before reading the whole file).
+    pub fn read_file_capped(
+        &self,
+        rel: &str,
+        allow_hidden: bool,
+        max_bytes: usize,
+    ) -> Result<Option<String>, String> {
+        safe_join(&self.root, rel, allow_hidden)?;
+        self.dir
+            .parent_of(rel, false)
+            .and_then(|(dir, name)| dir.read_text_capped(name, max_bytes))
+            .map_err(|e| format!("cannot read {rel}: {e}"))
+    }
+
+    /// Reads at most `max_bytes` of the first line of regular file `rel` without following symlinks.
+    pub fn read_file_first_line_capped(
+        &self,
+        rel: &str,
+        allow_hidden: bool,
+        max_bytes: usize,
+    ) -> Result<String, String> {
+        safe_join(&self.root, rel, allow_hidden)?;
+        self.dir
+            .parent_of(rel, false)
+            .and_then(|(dir, name)| dir.read_first_line_capped(name, max_bytes))
+            .map_err(|e| format!("cannot read {rel}: {e}"))
+    }
+
     /// Writes a new file at `rel` inside `.rift`, replacing any file there. Only
     /// `daemon.json` and files in `traces/` may be written this way.
     pub fn write_rift_file(&self, rel: &str, bytes: &[u8]) -> Result<(), String> {
@@ -2320,14 +2349,29 @@ impl Project {
             .collect()
     }
 
+    /// The path and text of every non-prelude source file in the workspace, including locked
+    /// package sources, matching what static verification checked.
+    pub fn all_source_texts(&self) -> Vec<(String, String)> {
+        (0..self.ws.files.len() as u32)
+            .filter(|&f| self.ws.files[f as usize].path != PRELUDE_PATH)
+            .map(|f| (self.ws.files[f as usize].path.clone(), self.ws.file_text(f)))
+            .collect()
+    }
+
+    /// Reads `.rift/policy.json` through the project `.rift` directory handle (refusing
+    /// symlinks), returning `(policy, present)`. Fails closed on read or parse errors.
+    pub fn policy_status(&self) -> Result<(Policy, bool), String> {
+        match self.rift.read_text("policy.json") {
+            Ok(text) => Ok((parse_policy(&text)?, true)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((Policy::default(), false)),
+            Err(e) => Err(format!("cannot read .rift/policy.json: {e}")),
+        }
+    }
+
     /// Reads `.rift/policy.json` if present, or returns the default (all gates off).
     /// Fails closed if the file exists and cannot be read or parsed.
     pub fn policy(&self) -> Result<Policy, String> {
-        match self.rift.read_text("policy.json") {
-            Ok(text) => parse_policy(&text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Policy::default()),
-            Err(e) => Err(format!("cannot read .rift/policy.json: {e}")),
-        }
+        self.policy_status().map(|(pol, _)| pol)
     }
 
     /// Applies a transaction: every change or none.

@@ -30,7 +30,8 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}},
 {"name":"rift_stops","description":"Return each place where a run-time error can start (an overflow, a division by zero, an index outside a list, a false requires, and the rest) and whether it is proved that the error cannot happen. A site is proved, open, or fails. An open site has the condition that would prove it, as Rift source.","inputSchema":{"type":"object","properties":{"fn":{"type":"string","description":"Only the sites of this function, as name or module.name."},"kind":{"type":"string","enum":["overflow","zero_division","shift","index","range","separator","requires","ensures","argument"]},"open":{"type":"boolean","description":"Only the sites that are not proved."},"prelude":{"type":"boolean","description":"The sites of the prelude's own code too."},"limit":{"type":"integer","description":"The most sites to return. The default is 200."}},"additionalProperties":false}},
-{"name":"rift_trace_events","description":"Replay a trace file and return what each task did, one event per item: effects, channel operations with their values, spawns, waits, the end of each task, and the error that ended the run. Each event has seq, task, fn, kind, and at. The filters narrow the events. An event must match every filter given.","inputSchema":{"type":"object","properties":{"replay":{"type":"string","description":"The trace file, relative to the project root."},"entry":{"type":"string","description":"The function the trace was recorded for, as module.name. The default is the only main."},"tasks":{"type":"integer","description":"Replay on up to this many threads. The default is 1. The events are the same on any number."},"task":{"type":"array","items":{"type":"string"},"description":"Only the events of these tasks. The entry's id is the empty text."},"fn":{"type":"string","description":"Only the tasks spawned with this function, as module.name or name."},"channel":{"type":"string","description":"Only the operations on this channel, such as #2."},"effect":{"type":"string","description":"Only the calls of this effect, such as print."},"from":{"type":"integer","description":"Only the events from this seq."},"to":{"type":"integer","description":"Only the events up to this seq."},"grep":{"type":"string","description":"Only the events whose JSON text holds this text."},"around":{"type":"integer","description":"Only the events near the event with this seq, of the tasks that took part in it."},"context":{"type":"integer","description":"How many events before and after around. The default is 5."},"message":{"type":"string","description":"Only the send and the receive of one message, as CHANNEL:N, such as #2:5."},"summary":{"type":"boolean","description":"Return counts per task and per channel instead of events."},"limit":{"type":"integer","description":"The most events to return. The default is 100 and the most is 10000."},"value_bytes":{"type":"integer","description":"Cut each value to this many bytes. The default is 200."},"timeout_ms":{"type":"integer","description":"Stop the replay after this many milliseconds. The default is 60000 and the most is 600000."}},"required":["replay"],"additionalProperties":false}}
+{"name":"rift_trace_events","description":"Replay a trace file and return what each task did, one event per item: effects, channel operations with their values, spawns, waits, the end of each task, and the error that ended the run. Each event has seq, task, fn, kind, and at. The filters narrow the events. An event must match every filter given.","inputSchema":{"type":"object","properties":{"replay":{"type":"string","description":"The trace file, relative to the project root."},"entry":{"type":"string","description":"The function the trace was recorded for, as module.name. The default is the only main."},"tasks":{"type":"integer","description":"Replay on up to this many threads. The default is 1. The events are the same on any number."},"task":{"type":"array","items":{"type":"string"},"description":"Only the events of these tasks. The entry's id is the empty text."},"fn":{"type":"string","description":"Only the tasks spawned with this function, as module.name or name."},"channel":{"type":"string","description":"Only the operations on this channel, such as #2."},"effect":{"type":"string","description":"Only the calls of this effect, such as print."},"from":{"type":"integer","description":"Only the events from this seq."},"to":{"type":"integer","description":"Only the events up to this seq."},"grep":{"type":"string","description":"Only the events whose JSON text holds this text."},"around":{"type":"integer","description":"Only the events near the event with this seq, of the tasks that took part in it."},"context":{"type":"integer","description":"How many events before and after around. The default is 5."},"message":{"type":"string","description":"Only the send and the receive of one message, as CHANNEL:N, such as #2:5."},"summary":{"type":"boolean","description":"Return counts per task and per channel instead of events."},"limit":{"type":"integer","description":"The most events to return. The default is 100 and the most is 10000."},"value_bytes":{"type":"integer","description":"Cut each value to this many bytes. The default is 200."},"timeout_ms":{"type":"integer","description":"Stop the replay after this many milliseconds. The default is 60000 and the most is 600000."}},"required":["replay"],"additionalProperties":false}},
+{"name":"rift_verify","description":"Run a complete project verification gate in one call: static checks, examples, laws, stop proofs, .rift/policy.json gates, unambiguous repair counts, optional formatting check, optional package authority audit, and optional recorded-trace behavior replay. Returns one ok verdict and next_actions.","inputSchema":{"type":"object","properties":{"strict":{"type":"boolean","description":"Enforce all proof gates (no failed laws, no unproved laws, no open stop sites) even if .rift/policy.json leaves them off."},"check_fmt":{"type":"boolean","description":"Also check whether every .rift file matches `rift fmt` without modifying files."},"audit_deps":{"type":"boolean","description":"Also verify rift.json/rift.lock integrity and dependency authorities (read-only). Defaults to true when rift.json or rift.lock exists."},"behavior":{"type":"boolean","description":"Also replay recorded runs in .rift/traces and fail on behavioral regressions."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"limit":{"type":"integer","description":"The most diagnostics to include. The default is 50."}},"additionalProperties":false}}
 ]"#;
 
 pub fn definitions() -> Json {
@@ -123,6 +124,7 @@ pub fn call(p: &mut Project, tool: &str, args: &Json, client: &str) -> Result<Js
         "rift_run" => run(p, args),
         "rift_trace_events" => trace_events(p, args),
         "rift_stops" => stops(p, args),
+        "rift_verify" => verify_tool(p, args),
         other => Err(format!("there is no tool `{other}`")),
     }
 }
@@ -954,26 +956,29 @@ fn collect_traces(p: &Project, include_stale: bool) -> Result<TraceSet, String> 
             continue;
         }
         let path = format!(".rift/traces/{name}");
-        let text = p.read_file(&path, true)?;
-        let recorded_on = text
-            .lines()
-            .next()
-            .and_then(|line| json::parse(line).ok())
-            .and_then(|header| match header.get("program") {
-                Some(Json::Str(h)) => Some(h.clone()),
-                _ => None,
-            });
+        // Check staleness from a bounded header before capping/reading the full body so an
+        // oversized excluded stale trace never halts collection of smaller current traces.
+        const HEADER_CAP: usize = 64 * 1024;
+        let header_line = p.read_file_first_line_capped(&path, true, HEADER_CAP)?;
+        let recorded_on =
+            json::parse(&header_line)
+                .ok()
+                .and_then(|header| match header.get("program") {
+                    Some(Json::Str(h)) => Some(h.clone()),
+                    _ => None,
+                });
         // A trace whose header cannot be read is replayed, and reported as not runnable.
         let stale = recorded_on.is_some_and(|h| h != program);
         if stale && !include_stale {
             set.stale_skipped += 1;
             continue;
         }
-        if bytes + text.len() > BEHAVIOR_TRACE_BYTES {
+        let remaining = BEHAVIOR_TRACE_BYTES.saturating_sub(bytes);
+        let Some(text) = p.read_file_capped(&path, true, remaining)? else {
             full = true;
             set.skipped += 1;
             continue;
-        }
+        };
         bytes += text.len();
         if stale {
             set.stale_replayed.push(path.clone());
@@ -1739,6 +1744,420 @@ fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
     let req = run_request(p, args)?;
     let result = run_snapshot(&req, default_threads(), &SharedOutput::default());
     finish_run(p, result)
+}
+
+/// Evaluates `.rift/policy.json` (plus optional `strict` override) against a checked
+/// workspace's counts and verdicts, returning human-readable violation strings.
+pub fn policy_violations_for(
+    pol: crate::project::Policy,
+    strict: bool,
+    errors: usize,
+    laws_failed: usize,
+    stops: &crate::stops::Counts,
+    law_verdicts: &[crate::stops::law::Row],
+) -> Vec<String> {
+    let mut violations = Vec::new();
+    let block_failed = pol.block_failed_laws || strict;
+    let block_unproved = pol.block_unproved_laws || strict;
+    let block_open = pol.block_open_stops || strict;
+    if block_failed && laws_failed > 0 {
+        violations.push(format!("{laws_failed} law(s) failed (`block_failed_laws`)"));
+    }
+    if block_unproved {
+        let unproved: Vec<_> = law_verdicts
+            .iter()
+            .filter(|r| r.verdict != crate::stops::law::LawVerdict::Proved)
+            .collect();
+        if let Some(first) = unproved.first() {
+            let why = match &first.verdict {
+                crate::stops::law::LawVerdict::Tried(s) => s.as_str(),
+                crate::stops::law::LawVerdict::Fails => "law fails",
+                crate::stops::law::LawVerdict::Proved => unreachable!(),
+            };
+            violations.push(format!(
+                "{} law(s) are not proved (first: `{}`: {why}) (`block_unproved_laws`)",
+                unproved.len(),
+                first.law
+            ));
+        }
+    }
+    if block_open {
+        if errors > 0 {
+            violations.push(format!(
+                "cannot verify stop proofs while the project has {errors} error(s) (`block_open_stops`)"
+            ));
+        } else if stops.open > 0 || stops.fails > 0 {
+            violations.push(format!(
+                "{} stop site(s) are not proved (`block_open_stops`)",
+                stops.open + stops.fails
+            ));
+        }
+    }
+    violations
+}
+
+/// Counts non-passing behavior runs in a `behavior_report` JSON object, including an
+/// explicit `runnable: false` replay-workspace failure.
+pub fn behavior_failures(report: &Json) -> usize {
+    let num = |k: &str| match report.get(k) {
+        Some(Json::Num(v)) => v.parse::<usize>().unwrap_or(0),
+        _ => 0,
+    };
+    let timed_out = matches!(report.get("timed_out"), Some(Json::Bool(true)));
+    let not_runnable_ws = matches!(report.get("runnable"), Some(Json::Bool(false)));
+    let count = num("different") + num("error") + num("not_runnable") + usize::from(timed_out);
+    if not_runnable_ws { count.max(1) } else { count }
+}
+
+/// Snapshot of a `rift_verify` run before optional out-of-lock behavior replay.
+pub struct VerifyPreview {
+    base_ok: bool,
+    fields: Vec<(String, Json)>,
+    next_actions: Vec<String>,
+    pub request: Option<RunRequest>,
+    stale_replayed: Vec<String>,
+    stale_skipped: usize,
+    skipped: usize,
+    behavior_requested: bool,
+}
+
+fn arg_opt_bool(args: &Json, key: &str) -> Result<Option<bool>, String> {
+    match args.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(format!("`{key}` must be true or false")),
+    }
+}
+
+/// Collects all static, policy, formatting, and dependency verification signals under the
+/// project lock, and optionally builds a `RunRequest` for trace behavior replay.
+pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, String> {
+    let strict = arg_bool(args, "strict")?;
+    let check_fmt = arg_bool(args, "check_fmt")?;
+    let behavior_req = arg_bool(args, "behavior")?;
+    let include_stale = arg_bool(args, "include_stale")?;
+    let limit = arg_u64(args, "limit")?.unwrap_or(50) as usize;
+    let has_pkg_files = p.root.join(crate::pkg::MANIFEST_FILE).exists()
+        || p.root.join(crate::pkg::LOCK_FILE).exists();
+    let audit_deps = arg_opt_bool(args, "audit_deps")?.unwrap_or(has_pkg_files);
+
+    let all_diags = p.diagnostics();
+    let user_diags: Vec<(usize, &crate::store::Located)> = all_diags
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.at.file != PRELUDE_PATH)
+        .collect();
+    let errors = user_diags.iter().filter(|(_, d)| is_error(d.code)).count();
+    let lints = user_diags.iter().filter(|(_, d)| is_lint(d.code)).count();
+    let stop_diags = user_diags
+        .iter()
+        .filter(|(_, d)| crate::diag::is_stop(d.code))
+        .count();
+    let fixable_repairs = user_diags
+        .iter()
+        .filter(|(_, d)| d.repairs.len() == 1)
+        .count();
+
+    let (examples_run, examples_failed) = p.ws.example_counts();
+    let (laws_run, laws_failed) = p.ws.law_counts();
+    let stops = crate::stops::report::counts(&p.ws);
+    let law_verdicts = crate::stops::law::rows(&p.ws);
+
+    let (policy_val, policy_present, policy_err) = match p.policy_status() {
+        Ok((pol, present)) => (pol, present, None),
+        Err(e) => (crate::project::Policy::default(), true, Some(e)),
+    };
+    let mut policy_violations = match policy_err {
+        Some(ref e) => vec![e.clone()],
+        None => policy_violations_for(
+            policy_val,
+            strict,
+            errors,
+            laws_failed,
+            &stops,
+            &law_verdicts,
+        ),
+    };
+    let _ = &mut policy_violations;
+
+    let mut unformatted: Vec<String> = Vec::new();
+    if check_fmt {
+        for (path, text) in p.file_texts() {
+            if path == PRELUDE_PATH {
+                continue;
+            }
+            let formatted = crate::format::format_file_on(&text, 1);
+            if formatted != text {
+                unformatted.push(path);
+            }
+        }
+        unformatted.sort();
+    }
+
+    let dep_report = if audit_deps {
+        Some(crate::pkg::audit_readonly(&p.root))
+    } else {
+        None
+    };
+    let dep_issues_count = dep_report.as_ref().map_or(0, |r| r.issues.len());
+
+    let mut next_actions: Vec<String> = Vec::new();
+    if fixable_repairs > 0 {
+        next_actions.push(format!(
+            "apply {fixable_repairs} unambiguous compiler repair(s) via `rift fix` or `rift_fix`"
+        ));
+    }
+    if errors > 0 {
+        next_actions.push(format!("fix {errors} error(s) listed in `diagnostics`"));
+    }
+    if examples_failed > 0 {
+        next_actions.push(format!("fix {examples_failed} failing example(s)"));
+    }
+    if laws_failed > 0 {
+        next_actions.push(format!("fix {laws_failed} failing law(s)"));
+    }
+    if !policy_violations.is_empty() {
+        next_actions.push(format!(
+            "resolve {} policy/proof gate violation(s)",
+            policy_violations.len()
+        ));
+    }
+    if !unformatted.is_empty() {
+        next_actions.push(format!(
+            "run `rift fmt` to format {} file(s)",
+            unformatted.len()
+        ));
+    }
+    if dep_issues_count > 0 {
+        next_actions.push(format!(
+            "resolve {dep_issues_count} dependency issue(s) (run `rift pkg sync` / `rift pkg audit`)"
+        ));
+    }
+
+    let base_ok = errors == 0
+        && examples_failed == 0
+        && laws_failed == 0
+        && stop_diags == 0
+        && policy_violations.is_empty()
+        && unformatted.is_empty()
+        && dep_issues_count == 0;
+
+    let shown_diags: Vec<Json> = user_diags
+        .iter()
+        .take(limit)
+        .map(|(idx, d)| {
+            let id = format!("{}-{idx}", p.snapshot);
+            report::located(d, Some(&id))
+        })
+        .collect();
+    let more_diags = user_diags.len().saturating_sub(shown_diags.len());
+
+    let policy_obj = match policy_err {
+        Some(e) => obj(vec![
+            ("present", Json::Bool(true)),
+            ("strict", Json::Bool(strict)),
+            ("error", s(e)),
+        ]),
+        None => obj(vec![
+            ("present", Json::Bool(policy_present)),
+            ("strict", Json::Bool(strict)),
+            ("lock_laws", Json::Bool(policy_val.lock_laws)),
+            (
+                "block_failed_laws",
+                Json::Bool(policy_val.block_failed_laws || strict),
+            ),
+            (
+                "block_unproved_laws",
+                Json::Bool(policy_val.block_unproved_laws || strict),
+            ),
+            (
+                "block_open_stops",
+                Json::Bool(policy_val.block_open_stops || strict),
+            ),
+        ]),
+    };
+
+    let fmt_obj = obj(vec![
+        ("checked", Json::Bool(check_fmt)),
+        (
+            "unformatted",
+            Json::Array(unformatted.into_iter().map(Json::Str).collect()),
+        ),
+    ]);
+
+    let deps_obj = match dep_report {
+        Some(r) => obj(vec![
+            ("checked", Json::Bool(true)),
+            ("manifest_present", Json::Bool(r.manifest_present)),
+            ("lockfile_present", Json::Bool(r.lockfile_present)),
+            (
+                "packages",
+                Json::Array(
+                    r.packages
+                        .into_iter()
+                        .map(|(pkg, auth)| {
+                            obj(vec![
+                                ("name", s(pkg.name)),
+                                ("hash", s(pkg.hash)),
+                                (
+                                    "effects",
+                                    Json::Array(auth.effects.into_iter().map(Json::Str).collect()),
+                                ),
+                                (
+                                    "extern_c",
+                                    Json::Array(auth.extern_c.into_iter().map(Json::Str).collect()),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "issues",
+                Json::Array(r.issues.into_iter().map(Json::Str).collect()),
+            ),
+        ]),
+        None => obj(vec![
+            ("checked", Json::Bool(false)),
+            ("issues", Json::Array(Vec::new())),
+        ]),
+    };
+
+    let fields = vec![
+        ("version".into(), n(1)),
+        ("root".into(), s(p.root.display().to_string())),
+        ("snapshot".into(), n(p.snapshot)),
+        ("definitions".into(), n(p.ws.definition_count())),
+        ("errors".into(), n(errors)),
+        ("lints".into(), n(lints)),
+        ("fixable_repairs".into(), n(fixable_repairs)),
+        (
+            "examples".into(),
+            obj(vec![
+                ("run", n(examples_run)),
+                ("failed", n(examples_failed)),
+            ]),
+        ),
+        (
+            "laws".into(),
+            obj(vec![("run", n(laws_run)), ("failed", n(laws_failed))]),
+        ),
+        (
+            "stops".into(),
+            obj(vec![
+                ("sites", n(stops.sites)),
+                ("proved", n(stops.proved)),
+                ("open", n(stops.open)),
+                ("fail", n(stops.fails)),
+            ]),
+        ),
+        (
+            "law_verdicts".into(),
+            crate::stops::law::json(&law_verdicts),
+        ),
+        ("policy".into(), policy_obj),
+        (
+            "policy_violations".into(),
+            Json::Array(policy_violations.into_iter().map(Json::Str).collect()),
+        ),
+        ("fmt".into(), fmt_obj),
+        ("deps".into(), deps_obj),
+        ("diagnostics".into(), Json::Array(shown_diags)),
+        ("more_diagnostics".into(), n(more_diags)),
+    ];
+
+    let mut preview = VerifyPreview {
+        base_ok,
+        fields,
+        next_actions,
+        request: None,
+        stale_replayed: Vec::new(),
+        stale_skipped: 0,
+        skipped: 0,
+        behavior_requested: behavior_req,
+    };
+
+    if behavior_req && errors == 0 {
+        let set = collect_traces(p, include_stale)?;
+        preview.stale_replayed = set.stale_replayed;
+        preview.stale_skipped = set.stale_skipped;
+        preview.skipped = set.skipped;
+        if !set.traces.is_empty() {
+            preview.request = Some(RunRequest {
+                files: p.all_source_texts(),
+                entry: None,
+                max_steps: BEHAVIOR_STEPS,
+                record: false,
+                replay: None,
+                stdin: None,
+                timeout_ms: BEHAVIOR_TIMEOUT_MS,
+                tasks: 1,
+                replays: set.traces,
+                behavior: true,
+            });
+        }
+    }
+
+    Ok(preview)
+}
+
+/// Finalizes a `rift_verify` result after optional behavior replay completes.
+pub fn verify_answer(mut preview: VerifyPreview, report: Option<Json>) -> Json {
+    let mut behavior_ok = true;
+    let behavior_val = match report {
+        Some(rep) => {
+            let fails = behavior_failures(&rep);
+            if fails > 0 {
+                behavior_ok = false;
+                preview.next_actions.push(format!(
+                    "investigate {fails} behavioral trace regression(s) in `behavior.runs`"
+                ));
+            }
+            let mut marked = mark_stale_runs(rep, &preview.stale_replayed);
+            if let Json::Object(ref mut f) = marked {
+                f.push(("stale_traces".into(), n(preview.stale_skipped)));
+                f.push(("skipped_traces".into(), n(preview.skipped)));
+            }
+            marked
+        }
+        None if preview.behavior_requested => obj(vec![
+            ("runnable", Json::Bool(preview.base_ok)),
+            ("same", n(0)),
+            ("different", n(0)),
+            ("error", n(0)),
+            ("not_runnable", n(0)),
+            ("runs", Json::Array(Vec::new())),
+            ("stale_traces", n(preview.stale_skipped)),
+            ("skipped_traces", n(preview.skipped)),
+        ]),
+        None => Json::Null,
+    };
+
+    let ok = preview.base_ok && behavior_ok;
+    let mut out = Vec::with_capacity(preview.fields.len() + 3);
+    // Put `version` and `ok` first for readability.
+    for (k, v) in preview.fields {
+        let is_version = k == "version";
+        out.push((k, v));
+        if is_version {
+            out.push(("ok".into(), Json::Bool(ok)));
+        }
+    }
+    out.push(("behavior".into(), behavior_val));
+    out.push((
+        "next_actions".into(),
+        Json::Array(preview.next_actions.into_iter().map(Json::Str).collect()),
+    ));
+    Json::Object(out)
+}
+
+fn verify_tool(p: &mut Project, args: &Json) -> Result<Json, String> {
+    let preview = verify_preview(p, args)?;
+    let report = preview
+        .request
+        .as_ref()
+        .map(|req| behavior(&req.files, &req.replays, default_threads(), req.max_steps));
+    Ok(verify_answer(preview, report))
 }
 
 /// A number that changes on every call, to keep trace file names unique.

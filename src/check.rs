@@ -202,6 +202,66 @@ pub fn compatible(a: &Ty, b: &Ty) -> bool {
     }
 }
 
+fn ty_has_error(t: &Ty) -> bool {
+    match t {
+        Ty::Error => true,
+        Ty::Option(x) | Ty::List(x) | Ty::Task(x) | Ty::Channel(x) => ty_has_error(x),
+        Ty::Result(a, b) | Ty::Map(a, b) => ty_has_error(a) || ty_has_error(b),
+        Ty::Named(_, args) => args.iter().any(ty_has_error),
+        Ty::Fn(f) => f.params.iter().any(ty_has_error) || ty_has_error(&f.ret),
+        _ => false,
+    }
+}
+
+/// Structurally matches a generic signature type `param` against a concrete `actual` type,
+/// populating `inferred[i]` for `Ty::Param(i)`. Returns `false` on a conflicting binding.
+fn unify_type_arg(param: &Ty, actual: &Ty, inferred: &mut [Option<Ty>]) -> bool {
+    if matches!(actual, Ty::Error) {
+        return true;
+    }
+    match (param, actual) {
+        (Ty::Param(i), _) => {
+            if ty_has_error(actual) {
+                return true;
+            }
+            let idx = *i as usize;
+            let Some(slot) = inferred.get_mut(idx) else {
+                return false;
+            };
+            match slot {
+                None => {
+                    *slot = Some(actual.clone());
+                    true
+                }
+                Some(prev) => prev == actual,
+            }
+        }
+        (Ty::List(p), Ty::List(a))
+        | (Ty::Option(p), Ty::Option(a))
+        | (Ty::Task(p), Ty::Task(a))
+        | (Ty::Channel(p), Ty::Channel(a)) => unify_type_arg(p, a, inferred),
+        (Ty::Result(p1, p2), Ty::Result(a1, a2)) | (Ty::Map(p1, p2), Ty::Map(a1, a2)) => {
+            unify_type_arg(p1, a1, inferred) && unify_type_arg(p2, a2, inferred)
+        }
+        (Ty::Named(pid, pargs), Ty::Named(aid, aargs))
+            if pid == aid && pargs.len() == aargs.len() =>
+        {
+            pargs
+                .iter()
+                .zip(aargs)
+                .all(|(p, a)| unify_type_arg(p, a, inferred))
+        }
+        (Ty::Fn(pf), Ty::Fn(af)) if pf.params.len() == af.params.len() => {
+            pf.params
+                .iter()
+                .zip(&af.params)
+                .all(|(p, a)| unify_type_arg(p, a, inferred))
+                && unify_type_arg(&pf.ret, &af.ret, inferred)
+        }
+        _ => true,
+    }
+}
+
 pub const EFFECT_NAMES: [&str; 8] = [
     "io", "net", "fs", "clock", "random", "env", "process", "ffi",
 ];
@@ -2543,6 +2603,166 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// Returns `true` when bare built-in or prelude type name `name` is not shadowed by a
+    /// type parameter or a definition in the current module, recording the incremental
+    /// dependency so adding/removing a shadowing definition re-checks this body.
+    fn bare_type_unshadowed(&mut self, name: &str) -> bool {
+        if self.sig.tparams.iter().any(|tp| **tp == *name) {
+            return false;
+        }
+        match self.env.modules.lookup(self.r.scope.module, name) {
+            Some(sym) => {
+                self.r.deps.syms.push(sym);
+                false
+            }
+            None => {
+                self.r
+                    .deps
+                    .missing
+                    .push((self.r.scope.module, Box::from(name)));
+                true
+            }
+        }
+    }
+
+    /// Formats `t` as valid Rift source in the current module for an auto-repair, or
+    /// returns `None` when the type cannot be written unambiguously here.
+    fn show_repair_ty(&mut self, t: &Ty) -> Option<String> {
+        Some(match t {
+            Ty::Unit => "Unit".into(),
+            Ty::Bool => "Bool".into(),
+            Ty::Text => "Text".into(),
+            Ty::Bytes => "Bytes".into(),
+            Ty::F64 => "F64".into(),
+            Ty::Int(k) => k.name().into(),
+            Ty::Listener => {
+                if !self.bare_type_unshadowed("Listener") {
+                    return None;
+                }
+                "Listener".into()
+            }
+            Ty::Conn => {
+                if !self.bare_type_unshadowed("Conn") {
+                    return None;
+                }
+                "Conn".into()
+            }
+            Ty::UdpSocket => {
+                if !self.bare_type_unshadowed("UdpSocket") {
+                    return None;
+                }
+                "UdpSocket".into()
+            }
+            Ty::Named(id, args) => {
+                let h = self.r.header(*id)?;
+                let visible = h.module == self.r.scope.module
+                    || Some(h.module) == self.env.prelude
+                    || self
+                        .r
+                        .scope
+                        .imports
+                        .iter()
+                        .any(|imp| self.env.modules.get(imp) == Some(h.module));
+                if !visible {
+                    return None;
+                }
+                let shadowed_by_tparam = self.sig.tparams.iter().any(|tp| **tp == *h.name);
+                let name = if h.module == self.r.scope.module {
+                    if shadowed_by_tparam {
+                        format!("{}.{}", self.env.modules.names[h.module as usize], h.name)
+                    } else {
+                        h.name.to_string()
+                    }
+                } else if Some(h.module) == self.env.prelude {
+                    if !self.bare_type_unshadowed(&h.name) {
+                        return None;
+                    }
+                    h.name.to_string()
+                } else {
+                    self.qualified(*id)
+                };
+                if args.is_empty() {
+                    name
+                } else {
+                    let shown: Option<Vec<String>> =
+                        args.iter().map(|a| self.show_repair_ty(a)).collect();
+                    format!("{name}<{}>", shown?.join(", "))
+                }
+            }
+            Ty::Option(x) => format!("Option<{}>", self.show_repair_ty(x)?),
+            Ty::Result(a, b) => format!(
+                "Result<{}, {}>",
+                self.show_repair_ty(a)?,
+                self.show_repair_ty(b)?
+            ),
+            Ty::List(x) => format!("List<{}>", self.show_repair_ty(x)?),
+            Ty::Task(x) => {
+                if !self.bare_type_unshadowed("Task") {
+                    return None;
+                }
+                format!("Task<{}>", self.show_repair_ty(x)?)
+            }
+            Ty::Channel(x) => {
+                if !self.bare_type_unshadowed("Channel") {
+                    return None;
+                }
+                format!("Channel<{}>", self.show_repair_ty(x)?)
+            }
+            Ty::Map(k, v) => format!(
+                "Map<{}, {}>",
+                self.show_repair_ty(k)?,
+                self.show_repair_ty(v)?
+            ),
+            Ty::Fn(f) => {
+                if f.effects.contains(Effects::SPREAD) {
+                    return None;
+                }
+                if f.effects.0 != 0 && matches!(&f.ret, Ty::Fn(_)) {
+                    return None;
+                }
+                let params: Option<Vec<String>> =
+                    f.params.iter().map(|p| self.show_repair_ty(p)).collect();
+                let mut out = format!(
+                    "fn({}) -> {}",
+                    params?.join(", "),
+                    self.show_repair_ty(&f.ret)?
+                );
+                if f.effects.0 != 0 {
+                    let items: Vec<&str> = f.effects.names();
+                    out.push_str(&format!(" effects {{ {} }}", items.join(", ")));
+                }
+                out
+            }
+            Ty::Param(i) => self.sig.tparams.get(*i as usize)?.to_string(),
+            Ty::Error => return None,
+        })
+    }
+
+    /// Infers explicit type arguments for a generic call that omitted `<...>`, returning
+    /// their Rift source representations only when every type parameter resolves cleanly.
+    fn infer_call_type_args(
+        &mut self,
+        sig: &FnSig,
+        arg_tys: &[Ty],
+        expected: Option<&Ty>,
+    ) -> Option<Vec<String>> {
+        let mut inferred: Vec<Option<Ty>> = vec![None; sig.tparams.len()];
+        for ((_, param_ty), actual_ty) in sig.params.iter().zip(arg_tys) {
+            if !unify_type_arg(param_ty, actual_ty, &mut inferred) {
+                return None;
+            }
+        }
+        if let Some(exp) = expected
+            && !unify_type_arg(&sig.ret, exp, &mut inferred)
+        {
+            return None;
+        }
+        inferred
+            .iter()
+            .map(|slot| self.show_repair_ty(slot.as_ref()?))
+            .collect()
+    }
+
     fn expect_ty(&mut self, expected: &Ty, actual: &Ty, span: Span) {
         if !compatible(expected, actual) {
             let msg = format!(
@@ -3714,7 +3934,10 @@ impl<'a> BodyCk<'a> {
                     _ => {}
                 }
                 match self.r.lookup(None, n) {
-                    Found::Sym(id) => self.call_symbol(at, id, n, span, targs, args, inout_args),
+                    Found::Sym(id) => {
+                        let direct = self.ex(callee).span.end == n.span.end;
+                        self.call_symbol(at, id, n, span, targs, args, inout_args, expected, direct)
+                    }
                     Found::Missing => {
                         self.unknown_name(n);
                         self.args_unknown(args);
@@ -3743,7 +3966,10 @@ impl<'a> BodyCk<'a> {
                 {
                     return match self.r.lookup(Some(m), name) {
                         Found::Sym(id) => {
-                            self.call_symbol(at, id, name, span, targs, args, inout_args)
+                            let direct = self.ex(callee).span.end == name.span.end;
+                            self.call_symbol(
+                                at, id, name, span, targs, args, inout_args, expected, direct,
+                            )
                         }
                         _ => {
                             self.args_unknown(args);
@@ -3831,6 +4057,8 @@ impl<'a> BodyCk<'a> {
         targs: &'a [TypeExpr],
         args: &'a [ExprId],
         inout_args: &'a [u16],
+        expected: Option<&Ty>,
+        direct_callee: bool,
     ) -> Ty {
         match self.r.iface(id) {
             Some(Iface::Function(sig)) => {
@@ -3843,10 +4071,27 @@ impl<'a> BodyCk<'a> {
                         sig.tparams.len(),
                         targs.len()
                     );
-                    let d = Diag::error("TYP003", msg, span)
+                    let mut d = Diag::error("TYP003", msg, span)
                         .note("Rift does not infer type arguments in calls; write them, for example `first<I64>(items)`");
+                    let arg_tys: Vec<Ty> = args.iter().map(|&a| self.expr(a, None)).collect();
+                    if direct_callee
+                        && targs.is_empty()
+                        && !sig.tparams.is_empty()
+                        && args.len() == sig.params.len()
+                        && let Some(inferred) = self.infer_call_type_args(sig, &arg_tys, expected)
+                    {
+                        let inserted = format!("<{}>", inferred.join(", "));
+                        let at_end = Span {
+                            start: name.span.end,
+                            end: name.span.end,
+                        };
+                        d = d.repair(Repair::new(
+                            "insert_type_args",
+                            format!("Insert `{inserted}`"),
+                            vec![Edit::def(at_end, inserted)],
+                        ));
+                    }
                     self.err(d);
-                    self.args_unknown(args);
                     return Ty::Error;
                 }
                 let tys: Vec<Ty> = targs

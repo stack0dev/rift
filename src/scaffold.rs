@@ -1,4 +1,4 @@
-//! Project scaffolding for `rift new <dir> [--template basic|web|fullstack]`.
+//! Project scaffolding for `rift new <dir> [--template basic|web|fullstack|worker|ui]`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,17 +13,21 @@ pub enum Template {
     Basic,
     Web,
     Fullstack,
+    Worker,
+    Ui,
 }
 
 impl Template {
-    /// Parses a template name (`basic`, `web`, or `fullstack`).
+    /// Parses a template name (`basic`, `web`, `fullstack`, `worker`, or `ui`).
     pub fn parse(name: &str) -> Result<Self, String> {
         match name {
             "basic" => Ok(Self::Basic),
             "web" => Ok(Self::Web),
             "fullstack" => Ok(Self::Fullstack),
+            "worker" => Ok(Self::Worker),
+            "ui" => Ok(Self::Ui),
             other => Err(format!(
-                "unknown template `{other}` (expected `basic`, `web`, or `fullstack`)"
+                "unknown template `{other}` (expected `basic`, `web`, `fullstack`, `worker`, or `ui`)"
             )),
         }
     }
@@ -34,6 +38,8 @@ impl Template {
             Self::Basic => "basic",
             Self::Web => "web",
             Self::Fullstack => "fullstack",
+            Self::Worker => "worker",
+            Self::Ui => "ui",
         }
     }
 }
@@ -88,6 +94,8 @@ pub fn create(
         Template::Basic => scaffold_basic(dir, &pkg_name, &mut files)?,
         Template::Web => scaffold_web(dir, &pkg_name, &mut files)?,
         Template::Fullstack => scaffold_fullstack(dir, &pkg_name, &mut files)?,
+        Template::Worker => scaffold_worker(dir, &pkg_name, &mut files)?,
+        Template::Ui => scaffold_ui(dir, &pkg_name, &mut files)?,
     }
 
     Ok(ScaffoldReport {
@@ -211,6 +219,28 @@ fn scaffold_fullstack(dir: &Path, pkg_name: &str, files: &mut Vec<String>) -> Re
     write_rel(dir, "web/tsconfig.json", FULLSTACK_TSCONFIG_JSON, files)?;
     write_rel(dir, "web/src/App.tsx", FULLSTACK_APP_TSX, files)?;
     write_rel(dir, "README.md", &fullstack_readme(pkg_name), files)?;
+    Ok(())
+}
+
+fn scaffold_worker(dir: &Path, pkg_name: &str, files: &mut Vec<String>) -> Result<(), String> {
+    pkg::init(dir, Some(pkg_name))?;
+    files.push("rift.json".into());
+
+    starter_policy().save(dir)?;
+    files.push(".rift/policy.json".into());
+
+    write_rel(dir, "main.rift", WORKER_MAIN_RIFT, files)?;
+    Ok(())
+}
+
+fn scaffold_ui(dir: &Path, pkg_name: &str, files: &mut Vec<String>) -> Result<(), String> {
+    pkg::init(dir, Some(pkg_name))?;
+    files.push("rift.json".into());
+
+    starter_policy().save(dir)?;
+    files.push(".rift/policy.json".into());
+
+    write_rel(dir, "main.rift", UI_MAIN_RIFT, files)?;
     Ok(())
 }
 
@@ -1002,3 +1032,227 @@ APP_SECRET=dev-secret APP_PORT=8080 rift run server
 "#
     )
 }
+
+const WORKER_MAIN_RIFT: &str = r#"module main
+
+type Job = record {
+  id: I64
+  payload: I64
+}
+
+type JobResult = union {
+  Done(I64)
+  Failed(Text)
+}
+
+function backoff_ms(attempt: I64, base_ms: I64, cap_ms: I64) -> I64
+requires base_ms >= 1 && base_ms <= 60000
+requires cap_ms >= base_ms && cap_ms <= 3600000
+ensures result >= base_ms
+ensures result <= cap_ms
+example backoff_ms(0, 100, 5000) == 100
+example backoff_ms(2, 100, 5000) == 400
+example backoff_ms(10, 100, 5000) == 5000
+{
+  const step = if attempt <= 0 {
+    0
+  } else if attempt >= 6 {
+    6
+  } else {
+    attempt
+  }
+  const factor = if step == 0 {
+    1
+  } else if step == 1 {
+    2
+  } else if step == 2 {
+    4
+  } else if step == 3 {
+    8
+  } else if step == 4 {
+    16
+  } else if step == 5 {
+    32
+  } else {
+    64
+  }
+  const scaled = base_ms * factor
+  if scaled < base_ms {
+    return base_ms
+  }
+  if scaled > cap_ms {
+    return cap_ms
+  }
+  return scaled
+}
+
+law backoff_bounded(attempt: I64) {
+  const ms = backoff_ms(attempt, 100, 5000)
+  return ms >= 100 && ms <= 5000
+}
+
+function process_job(job: Job) -> JobResult
+example process_job(Job { id: 1, payload: 7 }) == JobResult.Done(14)
+example process_job(Job { id: 2, payload: -1 }) == JobResult.Failed("negative payload")
+{
+  const payload = job.payload
+  if payload < 0 {
+    return JobResult.Failed("negative payload")
+  }
+  if payload > 1000000000 {
+    return JobResult.Failed("payload too large")
+  }
+  return JobResult.Done(payload * 2)
+}
+
+function worker(jobs: Channel<Job>, out: Channel<JobResult>) -> Unit {
+  while true {
+    match receive<Job>(jobs) {
+      Some(job) => send<JobResult>(out, process_job(job))
+      None => { return }
+    }
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  const jobs = channel<Job>(8)
+  const out = channel<JobResult>(8)
+  const w1 = spawn worker(jobs, out)
+  const w2 = spawn worker(jobs, out)
+  send<Job>(jobs, Job { id: 1, payload: 5 })
+  send<Job>(jobs, Job { id: 2, payload: 10 })
+  close<Job>(jobs)
+  var completed = 0
+  for _ in list_range(0, 2) {
+    match receive<JobResult>(out) {
+      Some(JobResult.Done(_)) => {
+        if completed < 2 {
+          completed = completed + 1
+        }
+      }
+      Some(JobResult.Failed(_)) => {}
+      None => {}
+    }
+  }
+  wait<Unit>(w1)
+  wait<Unit>(w2)
+  print("completed: " + text_of_int(completed))
+  return Ok(())
+}
+"#;
+
+const UI_MAIN_RIFT: &str = r#"module main
+
+type Model = record {
+  title: Text
+  count: I64
+  max_count: I64
+}
+
+type Action = union {
+  Increment
+  Decrement
+  Reset
+  SetTitle(Text)
+}
+
+function clamp_count(value: I64, max_count: I64) -> I64
+ensures result >= 0
+ensures max_count < 0 || result <= max_count
+example clamp_count(3, 5) == 3
+example clamp_count(9, 5) == 5
+example clamp_count(-1, 5) == 0
+{
+  if value < 0 || max_count < 0 {
+    return 0
+  }
+  if value > max_count {
+    return max_count
+  }
+  return value
+}
+
+function step_count(count: I64, max_count: I64, delta: I64) -> I64
+ensures result >= 0
+ensures max_count < 0 || result <= max_count
+example step_count(0, 2, 1) == 1
+example step_count(2, 2, 1) == 2
+example step_count(0, 2, -1) == 0
+{
+  if max_count < 0 {
+    return 0
+  }
+  const cur = clamp_count(count, max_count)
+  if delta > 0 {
+    if cur < max_count {
+      return cur + 1
+    }
+    return cur
+  }
+  if delta < 0 {
+    if cur > 0 {
+      return cur - 1
+    }
+    return 0
+  }
+  return cur
+}
+
+law step_count_within_bounds(count: I64, max_count: I64)
+requires max_count >= 0
+{
+  const inc = step_count(count, max_count, 1)
+  const dec = step_count(count, max_count, -1)
+  return inc >= 0 && inc <= max_count && dec >= 0 && dec <= max_count
+}
+
+function init_model(title: Text, max_count: I64) -> Model
+example init_model("Tasks", 10).count == 0
+{
+  return Model {
+    title: title,
+    count: 0,
+    max_count: if max_count < 0 { 0 } else { max_count }
+  }
+}
+
+function update(m: Model, action: Action) -> Model
+example update(init_model("Tasks", 2), Action.Increment).count == 1
+example update(init_model("Tasks", 0), Action.Increment).count == 0
+example update(init_model("Tasks", 2), Action.Decrement).count == 0
+{
+  return match action {
+    Action.Increment => Model { ..m, count: step_count(m.count, m.max_count, 1) }
+    Action.Decrement => Model { ..m, count: step_count(m.count, m.max_count, -1) }
+    Action.Reset => Model { ..m, count: 0 }
+    Action.SetTitle(t) => Model { ..m, title: t }
+  }
+}
+
+function escape_html(s: Text) -> Text
+example escape_html("<b>hi</b>") == "&lt;b&gt;hi&lt;/b&gt;"
+{
+  var out = text_replace(s, "&", "&amp;")
+  out = text_replace(out, "<", "&lt;")
+  out = text_replace(out, ">", "&gt;")
+  return out
+}
+
+function render_html(m: Model) -> Text
+example render_html(init_model("Tasks", 5)) == "<section><h1>Tasks</h1><p>0 / 5</p></section>"
+{
+  return "<section><h1>" + escape_html(m.title) + "</h1><p>" + text_of_int(m.count) + " / " + text_of_int(m.max_count) + "</p></section>"
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  var m = init_model("Counter", 5)
+  m = update(m, Action.Increment)
+  m = update(m, Action.Increment)
+  print(render_html(m))
+  return Ok(())
+}
+"#;

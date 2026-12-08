@@ -56,7 +56,7 @@ Usage: rift <command> [options]
 
 Commands:
   new DIR             Scaffold a new Rift project in an empty or new directory
-      --template T    Starter template: basic (default), web, or fullstack
+      --template T    Starter template: basic (default), web, fullstack, worker, or ui
       --name PKG      Package name for rift.json (default: DIR name)
       --json          Print scaffold result as JSON
   check [PATH...]     Check .rift files (default: the current directory)
@@ -64,6 +64,14 @@ Commands:
       --timing        Print phase timings
       --deny-open     Report each site that is not proved as STP001
       --policy        Enforce active gates from .rift/policy.json (fails closed)
+  verify [PATH...]    Run complete verification gate (check, proofs, policy, fmt, deps, traces)
+      --json          Print unified verification verdict and next_actions as JSON
+      --strict        Enforce all proof gates (no failed/unproved laws, no open stops)
+      --check-fmt     Also fail if any .rift file differs from `rift fmt`
+      --audit-deps    Verify rift.json/rift.lock hashes & authorities (auto when manifest exists)
+      --behavior      Also replay recorded runs in .rift/traces and fail on regressions
+      --include-stale With --behavior, also replay traces recorded on older code
+      --limit N       Limit diagnostics included in JSON output (default: 50)
   stops [PATH...]     Print each place where a run-time error can start, and
                       whether it is proved that the error cannot happen
       --fn NAME       Only the sites of this function (NAME or MODULE.NAME)
@@ -1036,6 +1044,600 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         }
         say!("{}", rift::stops::report::summary(&stops));
         say!("{}", rift::stops::report::not_analysed());
+    }
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+struct CliTraceSet {
+    traces: Vec<(String, String)>,
+    stale_replayed: Vec<String>,
+    stale_skipped: usize,
+    skipped: usize,
+}
+
+/// Collects recorded traces from `<root>/.rift/traces` (newest first, read-only,
+/// skipping symlinks and capping reads before loading into memory) for
+/// `rift verify --behavior`.
+fn collect_cli_traces(
+    root: &Path,
+    program: &str,
+    include_stale: bool,
+) -> Result<CliTraceSet, String> {
+    let empty = || {
+        Ok(CliTraceSet {
+            traces: Vec::new(),
+            stale_replayed: Vec::new(),
+            stale_skipped: 0,
+            skipped: 0,
+        })
+    };
+    let root_dir = match rift::fsafe::Dir::open(root) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(),
+        Err(e) => return Err(format!("cannot open `{}`: {e}", root.display())),
+    };
+    let rift_dir = match root_dir.child(".rift", false) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(),
+        Err(e) => {
+            return Err(format!(
+                "cannot open `.rift` under `{}`: {e}",
+                root.display()
+            ));
+        }
+    };
+    let safe_dir = match rift_dir.child("traces", false) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(),
+        Err(e) => {
+            return Err(format!(
+                "cannot open `.rift/traces` under `{}`: {e}",
+                root.display()
+            ));
+        }
+    };
+    let dir = root.join(".rift").join("traces");
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(),
+        Err(e) => return Err(format!("cannot read `{}`: {e}", dir.display())),
+    };
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("cannot read `{}`: {e}", dir.display()))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("cannot inspect `{}`: {e}", entry.path().display()))?;
+        if !ft.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".trace") {
+            names.push(name);
+        }
+    }
+    names.sort_by(|a, b| b.cmp(a));
+
+    const MAX_TRACES: usize = 20;
+    const MAX_FILES: usize = 100;
+    const MAX_BYTES: usize = 50 << 20;
+    const HEADER_CAP: usize = 64 * 1024;
+    let mut traces = Vec::new();
+    let mut stale_replayed = Vec::new();
+    let mut stale_skipped = 0usize;
+    let mut skipped = 0usize;
+    let mut bytes = 0usize;
+    let mut full = false;
+    for (i, name) in names.into_iter().enumerate() {
+        if full || i >= MAX_FILES || traces.len() == MAX_TRACES {
+            skipped += 1;
+            continue;
+        }
+        let rel = format!(".rift/traces/{name}");
+        let header_line = safe_dir
+            .read_first_line_capped(&name, HEADER_CAP)
+            .map_err(|e| format!("cannot read `{rel}`: {e}"))?;
+        let recorded_on =
+            json::parse(&header_line)
+                .ok()
+                .and_then(|header| match header.get("program") {
+                    Some(json::Json::Str(h)) => Some(h.clone()),
+                    _ => None,
+                });
+        let stale = recorded_on.is_some_and(|h| h != program);
+        if stale && !include_stale {
+            stale_skipped += 1;
+            continue;
+        }
+        let remaining = MAX_BYTES.saturating_sub(bytes);
+        let text = match safe_dir.read_text_capped(&name, remaining) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                full = true;
+                skipped += 1;
+                continue;
+            }
+            Err(e) => return Err(format!("cannot read `{rel}`: {e}")),
+        };
+        bytes += text.len();
+        if stale {
+            stale_replayed.push(rel.clone());
+        }
+        traces.push((rel, text));
+    }
+    Ok(CliTraceSet {
+        traces,
+        stale_replayed,
+        stale_skipped,
+        skipped,
+    })
+}
+
+fn cmd_verify(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(args) = parse_args(
+        raw,
+        &["threads", "limit"],
+        &[
+            "json",
+            "strict",
+            "check-fmt",
+            "audit-deps",
+            "behavior",
+            "include-stale",
+        ],
+        false,
+    )?
+    else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let strict = args.has("strict");
+    let check_fmt = args.has("check-fmt");
+    let behavior_req = args.has("behavior");
+    let include_stale = args.has("include-stale");
+    let limit = args.num("limit", 50)?;
+    let threads = args.num("threads", default_threads())?;
+    let root = policy_root_for(&args.positional);
+    if args.positional.len() > 1 {
+        let canonical_first = root.canonicalize().unwrap_or_else(|_| root.clone());
+        for p in &args.positional[1..] {
+            let other = policy_root_for(std::slice::from_ref(p));
+            let canonical_other = other.canonicalize().unwrap_or_else(|_| other.clone());
+            if canonical_other != canonical_first {
+                return Err(format!(
+                    "`verify` paths span multiple project roots (`{}` and `{}`); run `rift verify` separately per project",
+                    root.display(),
+                    other.display()
+                ));
+            }
+        }
+    }
+
+    let (policy_val, policy_present, policy_err) = match rift::project::Policy::load(&root) {
+        Ok((pol, present)) => (pol, present, None),
+        Err(e) => (rift::project::Policy::default(), true, Some(e)),
+    };
+
+    let has_pkg_files =
+        root.join(rift::pkg::MANIFEST_FILE).exists() || root.join(rift::pkg::LOCK_FILE).exists();
+    let audit_deps = args.has("audit-deps") || has_pkg_files;
+    let dep_report = if audit_deps {
+        Some(rift::pkg::audit_readonly(&root))
+    } else {
+        None
+    };
+    let dep_issues_count = dep_report.as_ref().map_or(0, |r| r.issues.len());
+
+    let start = Instant::now();
+    let sources = match read_sources(&args.positional) {
+        Ok(s) => s,
+        Err(source_err) => {
+            if !args.has("json") {
+                if let Some(r) = &dep_report {
+                    for issue in &r.issues {
+                        say!("deps: {issue}");
+                    }
+                }
+                return Err(source_err);
+            }
+            let elapsed = start.elapsed();
+            let mut next_actions: Vec<String> = Vec::new();
+            if dep_issues_count > 0 {
+                next_actions.push(format!(
+                    "resolve {dep_issues_count} dependency issue(s) (run `rift pkg sync` / `rift pkg audit`)"
+                ));
+            }
+            next_actions.push(format!("resolve source loading error: {source_err}"));
+            let deps_obj = match &dep_report {
+                Some(r) => json::Json::Object(vec![
+                    ("checked".into(), json::Json::Bool(true)),
+                    (
+                        "manifest_present".into(),
+                        json::Json::Bool(r.manifest_present),
+                    ),
+                    (
+                        "lockfile_present".into(),
+                        json::Json::Bool(r.lockfile_present),
+                    ),
+                    ("packages".into(), json::Json::Array(Vec::new())),
+                    (
+                        "issues".into(),
+                        json::Json::Array(r.issues.iter().cloned().map(json::Json::Str).collect()),
+                    ),
+                ]),
+                None => json::Json::Object(vec![
+                    ("checked".into(), json::Json::Bool(false)),
+                    ("issues".into(), json::Json::Array(Vec::new())),
+                ]),
+            };
+            let payload = json::Json::Object(vec![
+                ("version".into(), json::Json::Num("1".into())),
+                ("ok".into(), json::Json::Bool(false)),
+                ("sources_loaded".into(), json::Json::Bool(false)),
+                ("source_error".into(), json::Json::Str(source_err)),
+                ("root".into(), json::Json::Str(root.display().to_string())),
+                ("deps".into(), deps_obj),
+                (
+                    "elapsed_ms".into(),
+                    json::Json::Num(format!("{:.3}", elapsed.as_secs_f64() * 1000.0)),
+                ),
+                (
+                    "next_actions".into(),
+                    json::Json::Array(next_actions.into_iter().map(json::Json::Str).collect()),
+                ),
+            ]);
+            say!("{payload}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
+    let file_count = sources.len();
+    let program = program_hash(&sources);
+    let inputs = named_texts(&sources);
+
+    let (mut ws, _) = Workspace::build(inputs.clone(), threads);
+    ws.deny_open = strict || policy_val.block_open_stops;
+    ws.stops_of_prelude = false;
+    ws.run_examples();
+    ws.prove_stops();
+    let elapsed = start.elapsed();
+
+    let diags = user_diagnostics(&ws);
+    let errors = diags
+        .iter()
+        .filter(|d| rift::diag::is_error(d.code))
+        .count();
+    let lints = diags.iter().filter(|d| rift::diag::is_lint(d.code)).count();
+    let stop_diags = diags.iter().filter(|d| rift::diag::is_stop(d.code)).count();
+    let fixable_repairs = diags.iter().filter(|d| d.repairs.len() == 1).count();
+    let (examples_run, examples_failed) = ws.example_counts();
+    let (laws_run, laws_failed) = ws.law_counts();
+    let stops = rift::stops::report::counts(&ws);
+    let law_verdicts = rift::stops::law::rows(&ws);
+
+    let policy_violations = match &policy_err {
+        Some(e) => vec![e.clone()],
+        None => rift::tools::policy_violations_for(
+            policy_val,
+            strict,
+            errors,
+            laws_failed,
+            &stops,
+            &law_verdicts,
+        ),
+    };
+
+    let mut unformatted: Vec<String> = Vec::new();
+    if check_fmt {
+        for inp in &sources {
+            if inp.name.starts_with(".rift/") || inp.relative.starts_with(".rift/") {
+                continue;
+            }
+            let formatted = rift::format::format_file_on(&inp.text, 1);
+            if formatted != inp.text {
+                unformatted.push(inp.name.clone());
+            }
+        }
+        unformatted.sort();
+    }
+
+    let mut behavior_fails = 0usize;
+    let behavior_json = if behavior_req {
+        if errors > 0 {
+            json::Json::Object(vec![
+                ("runnable".into(), json::Json::Bool(false)),
+                ("same".into(), json::Json::Num("0".into())),
+                ("different".into(), json::Json::Num("0".into())),
+                ("error".into(), json::Json::Num("0".into())),
+                ("not_runnable".into(), json::Json::Num("0".into())),
+                ("runs".into(), json::Json::Array(Vec::new())),
+                ("stale_traces".into(), json::Json::Num("0".into())),
+                ("skipped_traces".into(), json::Json::Num("0".into())),
+            ])
+        } else {
+            let CliTraceSet {
+                traces,
+                stale_replayed,
+                stale_skipped,
+                skipped,
+            } = collect_cli_traces(&root, &program, include_stale)?;
+            let mut rep = if traces.is_empty() {
+                rift::tools::behavior_report(Vec::new(), false)
+            } else {
+                rift::tools::behavior(&inputs, &traces, threads, 10_000_000)
+            };
+            behavior_fails = rift::tools::behavior_failures(&rep);
+            if let json::Json::Object(ref mut fields) = rep {
+                for (k, v) in fields.iter_mut() {
+                    if k == "runs"
+                        && let json::Json::Array(runs) = v
+                    {
+                        for run in runs.iter_mut() {
+                            if let json::Json::Object(rf) = run {
+                                let is_stale = rf.iter().any(|(rk, rv)| {
+                                    rk == "trace"
+                                        && matches!(rv, json::Json::Str(t) if stale_replayed.contains(t))
+                                });
+                                if is_stale {
+                                    rf.push(("stale".into(), json::Json::Bool(true)));
+                                }
+                            }
+                        }
+                    }
+                }
+                fields.push((
+                    "stale_traces".into(),
+                    json::Json::Num(stale_skipped.to_string()),
+                ));
+                fields.push((
+                    "skipped_traces".into(),
+                    json::Json::Num(skipped.to_string()),
+                ));
+            }
+            rep
+        }
+    } else {
+        json::Json::Null
+    };
+
+    let mut next_actions: Vec<String> = Vec::new();
+    if fixable_repairs > 0 {
+        next_actions.push(format!(
+            "apply {fixable_repairs} unambiguous compiler repair(s) via `rift fix` or `rift_fix`"
+        ));
+    }
+    if errors > 0 {
+        next_actions.push(format!("fix {errors} error(s) listed in `diagnostics`"));
+    }
+    if examples_failed > 0 {
+        next_actions.push(format!("fix {examples_failed} failing example(s)"));
+    }
+    if laws_failed > 0 {
+        next_actions.push(format!("fix {laws_failed} failing law(s)"));
+    }
+    if !policy_violations.is_empty() {
+        next_actions.push(format!(
+            "resolve {} policy/proof gate violation(s)",
+            policy_violations.len()
+        ));
+    }
+    if !unformatted.is_empty() {
+        next_actions.push(format!(
+            "run `rift fmt` to format {} file(s)",
+            unformatted.len()
+        ));
+    }
+    if dep_issues_count > 0 {
+        next_actions.push(format!(
+            "resolve {dep_issues_count} dependency issue(s) (run `rift pkg sync` / `rift pkg audit`)"
+        ));
+    }
+    if behavior_fails > 0 {
+        next_actions.push(format!(
+            "investigate {behavior_fails} behavioral trace regression(s) in `behavior.runs`"
+        ));
+    }
+
+    let ok = errors == 0
+        && examples_failed == 0
+        && laws_failed == 0
+        && stop_diags == 0
+        && policy_violations.is_empty()
+        && unformatted.is_empty()
+        && dep_issues_count == 0
+        && behavior_fails == 0;
+
+    let defs = ws.definition_count();
+    if args.has("json") {
+        let policy_obj = match &policy_err {
+            Some(e) => json::Json::Object(vec![
+                ("present".into(), json::Json::Bool(true)),
+                ("strict".into(), json::Json::Bool(strict)),
+                ("error".into(), json::Json::Str(e.clone())),
+            ]),
+            None => json::Json::Object(vec![
+                ("present".into(), json::Json::Bool(policy_present)),
+                ("strict".into(), json::Json::Bool(strict)),
+                ("lock_laws".into(), json::Json::Bool(policy_val.lock_laws)),
+                (
+                    "block_failed_laws".into(),
+                    json::Json::Bool(policy_val.block_failed_laws || strict),
+                ),
+                (
+                    "block_unproved_laws".into(),
+                    json::Json::Bool(policy_val.block_unproved_laws || strict),
+                ),
+                (
+                    "block_open_stops".into(),
+                    json::Json::Bool(policy_val.block_open_stops || strict),
+                ),
+            ]),
+        };
+        let fmt_obj = json::Json::Object(vec![
+            ("checked".into(), json::Json::Bool(check_fmt)),
+            (
+                "unformatted".into(),
+                json::Json::Array(unformatted.iter().cloned().map(json::Json::Str).collect()),
+            ),
+        ]);
+        let deps_obj = match &dep_report {
+            Some(r) => json::Json::Object(vec![
+                ("checked".into(), json::Json::Bool(true)),
+                (
+                    "manifest_present".into(),
+                    json::Json::Bool(r.manifest_present),
+                ),
+                (
+                    "lockfile_present".into(),
+                    json::Json::Bool(r.lockfile_present),
+                ),
+                (
+                    "packages".into(),
+                    json::Json::Array(
+                        r.packages
+                            .iter()
+                            .map(|(pkg, auth)| {
+                                json::Json::Object(vec![
+                                    ("name".into(), json::Json::Str(pkg.name.clone())),
+                                    ("hash".into(), json::Json::Str(pkg.hash.clone())),
+                                    (
+                                        "effects".into(),
+                                        json::Json::Array(
+                                            auth.effects
+                                                .iter()
+                                                .cloned()
+                                                .map(json::Json::Str)
+                                                .collect(),
+                                        ),
+                                    ),
+                                    (
+                                        "extern_c".into(),
+                                        json::Json::Array(
+                                            auth.extern_c
+                                                .iter()
+                                                .cloned()
+                                                .map(json::Json::Str)
+                                                .collect(),
+                                        ),
+                                    ),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                (
+                    "issues".into(),
+                    json::Json::Array(r.issues.iter().cloned().map(json::Json::Str).collect()),
+                ),
+            ]),
+            None => json::Json::Object(vec![
+                ("checked".into(), json::Json::Bool(false)),
+                ("issues".into(), json::Json::Array(Vec::new())),
+            ]),
+        };
+        let shown_diags: Vec<json::Json> = diags
+            .iter()
+            .take(limit)
+            .map(|d| rift::report::located(d, None))
+            .collect();
+        let more_diags = diags.len().saturating_sub(shown_diags.len());
+        let payload = json::Json::Object(vec![
+            ("version".into(), json::Json::Num("1".into())),
+            ("ok".into(), json::Json::Bool(ok)),
+            ("root".into(), json::Json::Str(root.display().to_string())),
+            ("definitions".into(), json::Json::Num(defs.to_string())),
+            ("errors".into(), json::Json::Num(errors.to_string())),
+            ("lints".into(), json::Json::Num(lints.to_string())),
+            (
+                "fixable_repairs".into(),
+                json::Json::Num(fixable_repairs.to_string()),
+            ),
+            (
+                "examples".into(),
+                json::Json::Object(vec![
+                    ("run".into(), json::Json::Num(examples_run.to_string())),
+                    (
+                        "failed".into(),
+                        json::Json::Num(examples_failed.to_string()),
+                    ),
+                ]),
+            ),
+            (
+                "laws".into(),
+                json::Json::Object(vec![
+                    ("run".into(), json::Json::Num(laws_run.to_string())),
+                    ("failed".into(), json::Json::Num(laws_failed.to_string())),
+                ]),
+            ),
+            (
+                "stops".into(),
+                json::Json::Object(vec![
+                    ("sites".into(), json::Json::Num(stops.sites.to_string())),
+                    ("proved".into(), json::Json::Num(stops.proved.to_string())),
+                    ("open".into(), json::Json::Num(stops.open.to_string())),
+                    ("fail".into(), json::Json::Num(stops.fails.to_string())),
+                ]),
+            ),
+            ("law_verdicts".into(), rift::stops::law::json(&law_verdicts)),
+            ("policy".into(), policy_obj),
+            (
+                "policy_violations".into(),
+                json::Json::Array(
+                    policy_violations
+                        .iter()
+                        .cloned()
+                        .map(json::Json::Str)
+                        .collect(),
+                ),
+            ),
+            ("fmt".into(), fmt_obj),
+            ("deps".into(), deps_obj),
+            ("behavior".into(), behavior_json),
+            (
+                "elapsed_ms".into(),
+                json::Json::Num(format!("{:.3}", elapsed.as_secs_f64() * 1000.0)),
+            ),
+            ("diagnostics".into(), json::Json::Array(shown_diags)),
+            (
+                "more_diagnostics".into(),
+                json::Json::Num(more_diags.to_string()),
+            ),
+            (
+                "next_actions".into(),
+                json::Json::Array(next_actions.iter().cloned().map(json::Json::Str).collect()),
+            ),
+        ]);
+        say!("{payload}");
+    } else {
+        for d in &diags {
+            say_raw!("{}", human(d));
+        }
+        for v in &policy_violations {
+            say!("policy: {v}");
+        }
+        for f in &unformatted {
+            say!("fmt: `{f}` needs formatting");
+        }
+        if let Some(r) = &dep_report {
+            for issue in &r.issues {
+                say!("deps: {issue}");
+            }
+        }
+        if behavior_fails > 0 {
+            say!("behavior: {behavior_fails} recorded trace(s) regressed");
+        }
+        let verdict = if ok { "ok" } else { "FAILED" };
+        say!(
+            "verify {verdict}: {errors} error(s), {lints} lint(s), {examples_failed}/{examples_run} example(s) failed, {laws_failed}/{laws_run} law(s) failed, {}/{} stop(s) proved ({file_count} file(s), {defs} def(s), {:.1} ms)",
+            stops.proved,
+            stops.sites,
+            elapsed.as_secs_f64() * 1000.0
+        );
+        for action in &next_actions {
+            say!("  next: {action}");
+        }
     }
     Ok(if ok {
         ExitCode::SUCCESS
@@ -2239,7 +2841,7 @@ fn cmd_new(raw: &[String]) -> Result<ExitCode, String> {
     };
     if args.positional.len() != 1 {
         return Err(
-            "`new` requires a target directory: `rift new <dir> [--template basic|web|fullstack] [--name <pkg>] [--json]`"
+            "`new` requires a target directory: `rift new <dir> [--template basic|web|fullstack|worker|ui] [--name <pkg>] [--json]`"
                 .into(),
         );
     }
@@ -2625,6 +3227,7 @@ fn main() -> ExitCode {
     let result = match raw.first().map(String::as_str) {
         Some("new") => cmd_new(rest),
         Some("check") => cmd_check(rest),
+        Some("verify") => cmd_verify(rest),
         Some("ts-types") => cmd_ts_types(rest),
         Some("stops") => cmd_stops(rest),
         Some("run") => cmd_run(rest),

@@ -3,6 +3,8 @@
 Compact reference for Rift (`rift guide` prints the full reference).
 
 ## Commands
+- `rift new DIR [--template basic|web|fullstack|worker|ui] [--name PKG] [--json]` — scaffold a new project (`basic`, `web`, `fullstack`, `worker`, `ui`).
+- `rift verify [PATH] [--json] [--strict] [--check-fmt] [--audit-deps] [--behavior]` — one-shot read-only verification gate (checks, examples, laws, stops, policy, repair count, formatting, package audit, trace replay) returning `ok` and `next_actions`.
 - `rift check [PATH]` / `rift check --json [PATH]` / `rift check --policy [DIR]` — check types, effects, examples, laws, stops, and `.rift/policy.json` CI gates.
 - `rift policy init|show [DIR]` — create or inspect `.rift/policy.json` (`lock_laws`, `block_failed_laws`, `block_unproved_laws`, `block_open_stops`).
 - `rift stops [PATH]` / `rift stops --format json [PATH]` — list potential runtime trap sites (`proved`, `open` with missing condition, `fails`).
