@@ -38,13 +38,13 @@ example new_client("https://api.example.com", "").bearer_token == ""
   }
 }
 
-/// Returns a copy of `client` with an additional default HTTP header.
+/// Returns a copy of `client` with an additional default HTTP header (case-insensitive replace).
 function with_header(client: RpcClient, name: Text, value: Text) -> RpcClient
 example map_get<Text, Text>(with_header(new_client("https://api.example.com", ""), "X-Tenant", "acme").headers, "X-Tenant") == Some("acme")
 {
   return RpcClient {
     ..client,
-    headers: map_set<Text, Text>(client.headers, name, value)
+    headers: web_client.with_header(client.headers, name, value)
   }
 }
 
@@ -78,10 +78,12 @@ example join_url("https://api.example.com/", "/v1/items") == "https://api.exampl
 }
 
 /// Decodes a JSON response envelope from an RPC or REST server:
-/// - On 2xx: unwraps `{"ok": true, "data": <v>}` or `{"result": <v>}` if present, otherwise returns the parsed JSON body.
+/// - On 2xx: unwraps `{"ok": true, "data": <v>}`, `{"ok": true, "result": <v>}`, or `{"result": <v>}`
+///   if present, otherwise returns the parsed JSON body.
 /// - On `{"ok": false, "error": ...}` or non-2xx: returns `Err(RpcError)` with status, code, and message.
 function decode_rpc_response(status: I64, body_bytes: Bytes) -> Result<Json, RpcError>
 example decode_rpc_response(200, b"{\"ok\":true,\"data\":{\"id\":7}}") == Ok(Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), "id", Json.Int(7))))
+example decode_rpc_response(200, b"{\"result\":{\"id\":8}}") == Ok(Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), "id", Json.Int(8))))
 example decode_rpc_response(200, b"{\"items\":[]}") == Ok(Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), "items", Json.Array([]))))
 example decode_rpc_response(403, b"{\"code\":\"FORBIDDEN\",\"error\":\"denied\"}") == Err(RpcError { status: 403, code: "FORBIDDEN", message: "denied" })
 example decode_rpc_response(200, b"{\"ok\":false,\"error\":\"validation failed\"}") == Err(RpcError { status: 200, code: "rpc_error", message: "validation failed" })
@@ -120,7 +122,12 @@ example decode_rpc_response(200, b"{\"ok\":false,\"error\":\"validation failed\"
             None => {}
           }
         }
-        _ => {}
+        _ => {
+          match map_get<Text, Json>(obj, "result") {
+            Some(r) => { return Ok(r) }
+            None => {}
+          }
+        }
       }
       return Ok(Json.Object(obj))
     }
@@ -173,25 +180,68 @@ function extract_rpc_error(status: I64, val: Json) -> RpcError {
   return RpcError { status: status, code: code, message: msg }
 }
 
+function is_loopback_host(host: Text) -> Bool {
+  const h = text_lower_ascii(host)
+  return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+}
+
+function has_auth_header(headers: Map<Text, Text>) -> Bool {
+  for k in map_keys<Text, Text>(headers) {
+    if text_lower_ascii(k) == "authorization" {
+      return true
+    }
+  }
+  return false
+}
+
+/// Validates that credential-bearing requests use HTTPS unless targeting a loopback host.
+function check_credential_transport(url: Text, sends_auth: Bool) -> Result<Unit, RpcError>
+example check_credential_transport("https://api.example.com/v1", true) == Ok(())
+example check_credential_transport("http://127.0.0.1:8080/v1", true) == Ok(())
+example check_credential_transport("http://api.example.com/v1", false) == Ok(())
+example match check_credential_transport("http://api.example.com/v1", true) { Err(e) => e.code == "insecure_transport" Ok(_) => false }
+{
+  if !sends_auth {
+    return Ok(())
+  }
+  const parsed = match web_client.parse_url(url) {
+    Ok(u) => u
+    Err(e) => {
+      return Err(RpcError { status: 0, code: "invalid_url", message: e })
+    }
+  }
+  if parsed.scheme != "https" && !is_loopback_host(parsed.host) {
+    return Err(RpcError {
+      status: 0,
+      code: "insecure_transport",
+      message: "refusing to send Authorization credentials over plaintext http:// to non-loopback host: " + parsed.host
+    })
+  }
+  return Ok(())
+}
+
 /// Calls an arbitrary HTTP/JSON endpoint on `client` with optional JSON body and bounded retries.
 function call_path(client: RpcClient, method: Text, path: Text, body_opt: Option<Json>) -> Result<Json, RpcError>
 effects { net, clock, fs }
 {
+  const target_url = join_url(client.base_url, path)
+  const sends_auth = client.bearer_token != "" || has_auth_header(client.headers)
+  check_credential_transport(target_url, sends_auth)?
   var headers = client.headers
-  headers = map_set<Text, Text>(headers, "Accept", "application/json")
+  headers = web_client.with_header(headers, "Accept", "application/json")
   if client.bearer_token != "" {
     headers = web_client.with_bearer(headers, client.bearer_token)
   }
   const body = match body_opt {
     Some(j) => {
-      headers = map_set<Text, Text>(headers, "Content-Type", "application/json")
+      headers = web_client.with_header(headers, "Content-Type", "application/json")
       bytes_of_text(json_text(j))
     }
     None => b""
   }
   const req = web_client.ClientRequest {
     method: method,
-    url: join_url(client.base_url, path),
+    url: target_url,
     headers: headers,
     body: body
   }

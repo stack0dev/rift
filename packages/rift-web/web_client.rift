@@ -584,9 +584,10 @@ function strip_headers(headers: Map<Text, Text>, blocked: List<Text>) -> Map<Tex
 /// Remove sensitive headers when following a cross-origin redirect.
 function strip_cross_origin_headers(headers: Map<Text, Text>) -> Map<Text, Text>
 example !map_has<Text, Text>(strip_cross_origin_headers(map_set<Text, Text>(map_set<Text, Text>(map_empty<Text, Text>(), "Authorization", "Bearer x"), "X-Trace", "1")), "Authorization")
+example !map_has<Text, Text>(strip_cross_origin_headers(map_set<Text, Text>(map_empty<Text, Text>(), "X-Webhook-Signature", "t=1,v1=aa")), "X-Webhook-Signature")
 example map_get<Text, Text>(strip_cross_origin_headers(map_set<Text, Text>(map_set<Text, Text>(map_empty<Text, Text>(), "Cookie", "sid=1"), "X-Trace", "1")), "X-Trace") == Some("1")
 {
-  return strip_headers(headers, ["authorization", "proxy-authorization", "cookie", "host"])
+  return strip_headers(headers, ["authorization", "proxy-authorization", "cookie", "host", "x-webhook-signature"])
 }
 
 function is_redirect_status(status: I64) -> Bool {
@@ -783,15 +784,17 @@ example parse_retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT") == None
   }
 }
 
-/// Computes bounded exponential backoff delay in milliseconds for retry `attempt` (0-indexed).
+/// Computes bounded exponential backoff delay in milliseconds for retry `attempt` (0-indexed),
+/// capped at `max_ms` (and at most 3600000 ms).
 function backoff_delay_ms(attempt: I64, base_ms: I64, max_ms: I64) -> I64
 example backoff_delay_ms(0, 250, 5000) == 250
 example backoff_delay_ms(1, 250, 5000) == 500
 example backoff_delay_ms(2, 250, 5000) == 1000
 example backoff_delay_ms(10, 250, 5000) == 5000
+example backoff_delay_ms(0, 1000, 100) == 100
 {
   const safe_base = if base_ms <= 0 { 1 } else if base_ms > 60000 { 60000 } else { base_ms }
-  const safe_max = if max_ms < safe_base { safe_base } else if max_ms > 3600000 { 3600000 } else { max_ms }
+  const safe_max = if max_ms < 0 { 0 } else if max_ms > 3600000 { 3600000 } else { max_ms }
   const step = if attempt <= 0 { 0 } else if attempt >= 6 { 6 } else { attempt }
   const factor = if step == 0 {
     1
@@ -812,18 +815,23 @@ example backoff_delay_ms(10, 250, 5000) == 5000
   return if scaled > safe_max { safe_max } else { scaled }
 }
 
-/// Returns a copy of `headers` with `name` set to `value`.
+/// Returns a copy of `headers` with `name` set to `value`, replacing any existing entry
+/// whose name matches case-insensitively.
 function with_header(headers: Map<Text, Text>, name: Text, value: Text) -> Map<Text, Text>
 example map_get<Text, Text>(with_header(map_empty<Text, Text>(), "X-Api-Key", "k"), "X-Api-Key") == Some("k")
+example !map_has<Text, Text>(with_header(map_set<Text, Text>(map_empty<Text, Text>(), "authorization", "Bearer old"), "Authorization", "Bearer new"), "authorization")
 {
-  return map_set<Text, Text>(headers, name, value)
+  const cleaned = strip_headers(headers, [text_lower_ascii(name)])
+  return map_set<Text, Text>(cleaned, name, value)
 }
 
-/// Returns a copy of `headers` with `Authorization: Bearer <token>`.
+/// Returns a copy of `headers` with `Authorization: Bearer <token>`, replacing any
+/// existing `Authorization` header regardless of casing.
 function with_bearer(headers: Map<Text, Text>, token: Text) -> Map<Text, Text>
 example map_get<Text, Text>(with_bearer(map_empty<Text, Text>(), "tok"), "Authorization") == Some("Bearer tok")
+example !map_has<Text, Text>(with_bearer(map_set<Text, Text>(map_empty<Text, Text>(), "authorization", "Bearer old"), "new"), "authorization")
 {
-  return map_set<Text, Text>(headers, "Authorization", "Bearer " + token)
+  return with_header(headers, "Authorization", "Bearer " + token)
 }
 
 /// Sends an HTTP or HTTPS request with bounded retries on transient transport errors and

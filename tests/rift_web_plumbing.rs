@@ -98,8 +98,12 @@ fn web_client_retry_webhook_delivery_and_rpc_client_work_end_to_end() {
         // 4) POST /api/fn/create_item -> 200 {"ok":true,"data":{"id":99}}
         // 5) POST /api/fn/forbidden -> 403 {"code":"FORBIDDEN","error":"denied"}
         for _ in 0..5 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let raw = read_http_request(&mut stream);
+            let (mut stream, _) = common::bounded("accept mock web_plumbing client", || {
+                listener.accept().unwrap()
+            });
+            let raw = common::bounded("read mock web_plumbing request", || {
+                read_http_request(&mut stream)
+            });
             let first_line = raw.lines().next().unwrap_or("");
             let body = raw.split_once("\r\n\r\n").map_or("", |(_, b)| b);
             let (status, extra_hdr, resp_body) = if first_line.starts_with("GET /flaky ") {

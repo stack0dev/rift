@@ -75,6 +75,8 @@ example match parse_signature_header("t=1700000000") { Err(_) => true Ok(_) => f
 /// Verifies a timestamped HMAC-SHA256 webhook signature header (`t=...,v1=...`) against
 /// `secret`, `body`, current Unix timestamp `now_s`, and replay window `tolerance_s` (seconds).
 /// Uses constant-time digest comparison (`bytes_eq_const`) and returns the verified timestamp.
+/// Note: the signature authenticates the timestamp and raw `body` bytes only (not unauthenticated
+/// headers such as `X-Webhook-Event`); dispatch on the event type inside the verified body.
 function verify_signature(secret: Bytes, header_val: Text, body: Bytes, now_s: I64, tolerance_s: I64) -> Result<I64, Text>
 example verify_signature(b"sec", sign_payload(b"sec", 1700000000, b"{\"id\":1}"), b"{\"id\":1}", 1700000010, 300) == Ok(1700000000)
 example match verify_signature(b"sec", sign_payload(b"sec", 1700000000, b"{\"id\":1}"), b"{\"id\":2}", 1700000010, 300) { Err(_) => true Ok(_) => false }
@@ -140,6 +142,9 @@ requires ts >= 0 && ts <= 4000000000
 
 /// Signs and delivers a JSON webhook event over HTTP/HTTPS with bounded retries.
 /// Sets `Content-Type: application/json`, `X-Webhook-Event`, and `X-Webhook-Signature`.
+/// Disables HTTP redirects (`max_redirects: 0`) so signed payloads are never forwarded to
+/// another origin, and recomputes a fresh timestamp and HMAC signature before each retry
+/// attempt while keeping the serialized `body` bytes identical.
 function deliver_webhook(
   url: Text,
   secret: Bytes,
@@ -151,21 +156,58 @@ function deliver_webhook(
 effects { net, clock, fs }
 {
   const body = bytes_of_text(json_text(payload))
-  const ts_s = now_ms() / 1000
-  const sig = sign_payload(secret, ts_s, body)
-  var headers = map_empty<Text, Text>()
-  headers = map_set<Text, Text>(headers, "Content-Type", "application/json")
-  headers = map_set<Text, Text>(headers, "X-Webhook-Event", event_type)
-  headers = map_set<Text, Text>(headers, "X-Webhook-Signature", sig)
-  const retry_post = web_client.RetryConfig { ..retry, retry_non_idempotent: true }
-  return web_client.request_with_retry(
-    web_client.ClientRequest {
-      method: "POST",
-      url: url,
-      headers: headers,
-      body: body
-    },
-    cfg,
-    retry_post
-  )
+  const no_redirect_cfg = web_client.ClientConfig { ..cfg, max_redirects: 0 }
+  const max_retries = if retry.max_retries <= 0 {
+    0
+  } else if retry.max_retries > 10 {
+    10
+  } else {
+    retry.max_retries
+  }
+  const max_delay = if retry.max_delay_ms <= 0 { 5000 } else if retry.max_delay_ms > 3600000 { 3600000 } else { retry.max_delay_ms }
+  var attempt = 0
+  while true {
+    const ts_s = now_ms() / 1000
+    const sig = sign_payload(secret, ts_s, body)
+    var headers = map_empty<Text, Text>()
+    headers = map_set<Text, Text>(headers, "Content-Type", "application/json")
+    headers = map_set<Text, Text>(headers, "X-Webhook-Event", event_type)
+    headers = map_set<Text, Text>(headers, "X-Webhook-Signature", sig)
+    match web_client.request(
+      web_client.ClientRequest {
+        method: "POST",
+        url: url,
+        headers: headers,
+        body: body
+      },
+      no_redirect_cfg
+    ) {
+      Ok(resp) => {
+        if attempt >= max_retries || !web_client.is_retryable_status(resp.status) {
+          return Ok(resp)
+        }
+        const delay = match web_client.header(resp, "retry-after") {
+          Some(ra) => match web_client.parse_retry_after_ms(ra) {
+            Some(ms) => int_min(ms, max_delay)
+            None => web_client.backoff_delay_ms(attempt, retry.base_delay_ms, max_delay)
+          }
+          None => web_client.backoff_delay_ms(attempt, retry.base_delay_ms, max_delay)
+        }
+        if delay > 0 {
+          sleep_ms(delay)
+        }
+      }
+      Err(e) => {
+        if attempt >= max_retries {
+          return Err(e)
+        }
+        const delay = web_client.backoff_delay_ms(attempt, retry.base_delay_ms, max_delay)
+        if delay > 0 {
+          sleep_ms(delay)
+        }
+      }
+    }
+    attempt = attempt + 1
+  }
+  return Err("webhook retry limit exceeded")
 }
