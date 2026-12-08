@@ -13,8 +13,13 @@ function createDomNode(doc, vnode) {
     el.setAttribute("data-key", vnode.key);
   }
   const attrs = vnode.attrs || {};
+  if (Object.prototype.hasOwnProperty.call(attrs, "data-role")) {
+    applyAttr(el, "data-role", attrs["data-role"]);
+  }
   for (const [k, v] of Object.entries(attrs)) {
-    applyAttr(el, k, v);
+    if (k !== "data-role") {
+      applyAttr(el, k, v);
+    }
   }
   const children = vnode.children || [];
   for (const child of children) {
@@ -23,14 +28,26 @@ function createDomNode(doc, vnode) {
   return el;
 }
 
-function isDialogEl(el) {
+function isModalDialogEl(el) {
   if (!el) return false;
   const tag = (el.tagName || el.tag || "").toLowerCase();
-  return tag === "dialog";
+  if (tag !== "dialog") return false;
+  return Boolean(el.getAttribute && el.getAttribute("data-role") === "modal");
+}
+
+function closeModalDialogsInSubtree(node) {
+  if (!node) return;
+  if (isModalDialogEl(node) && node.open && typeof node.close === "function") {
+    node.close();
+  }
+  const kids = node.childNodes || [];
+  for (let i = 0; i < kids.length; i++) {
+    closeModalDialogsInSubtree(kids[i]);
+  }
 }
 
 function applyAttr(el, name, value) {
-  if (name === "open" && isDialogEl(el) && typeof el.showModal === "function") {
+  if (name === "open" && isModalDialogEl(el) && typeof el.showModal === "function") {
     el.setAttribute("data-rift-open", value);
     return;
   }
@@ -47,7 +64,7 @@ function applyAttr(el, name, value) {
 }
 
 function removeAttr(el, name) {
-  if (name === "open" && isDialogEl(el) && typeof el.showModal === "function") {
+  if (name === "open" && isModalDialogEl(el) && typeof el.showModal === "function") {
     el.removeAttribute("data-rift-open");
     if (el.open && typeof el.close === "function") {
       el.close();
@@ -122,6 +139,7 @@ export function applyDomPatches(doc, domNode, patches) {
   for (const p of patches) {
     switch (p.op) {
       case "replace": {
+        closeModalDialogsInSubtree(cur);
         const next = createDomNode(doc, p.node);
         if (cur.parentNode) {
           cur.parentNode.replaceChild(next, cur);
@@ -147,7 +165,9 @@ export function applyDomPatches(doc, domNode, patches) {
       }
       case "truncate": {
         while (cur.childNodes.length > p.len) {
-          cur.removeChild(cur.childNodes[cur.childNodes.length - 1]);
+          const removed = cur.childNodes[cur.childNodes.length - 1];
+          closeModalDialogsInSubtree(removed);
+          cur.removeChild(removed);
         }
         break;
       }
@@ -178,13 +198,13 @@ export function mountRiftUi(sdk, container, options = {}) {
 
   function syncDialogs(node) {
     if (!node) return;
-    if (isDialogEl(node)) {
+    if (isModalDialogEl(node)) {
       if (!boundDialogs.has(node) && typeof node.addEventListener === "function") {
         boundDialogs.add(node);
         node.addEventListener("cancel", (ev) => {
-          if (typeof ev.preventDefault === "function") ev.preventDefault();
           const closeAction = node.getAttribute ? node.getAttribute("data-close-action") : "";
           if (closeAction) {
+            if (typeof ev.preventDefault === "function") ev.preventDefault();
             dispatch("click", closeAction, "");
           }
         });
@@ -250,7 +270,11 @@ export function mountRiftUi(sdk, container, options = {}) {
     if (el.getAttribute("role") === "tab" && typeof el.closest === "function") {
       const list = el.closest('[role="tablist"]');
       if (!list || !isInside(rootNode, list) || typeof list.querySelectorAll !== "function") return;
-      const tabs = Array.from(list.querySelectorAll('[role="tab"]'));
+      const tabs = Array.from(list.querySelectorAll('[role="tab"]')).filter((t) => {
+        if (t.disabled) return false;
+        const dAttr = t.getAttribute ? t.getAttribute("disabled") : null;
+        return dAttr === null || dAttr === "false";
+      });
       const curIdx = tabs.indexOf(el);
       if (curIdx < 0 || tabs.length === 0) return;
       let nextIdx = -1;

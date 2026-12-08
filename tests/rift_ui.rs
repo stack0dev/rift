@@ -325,6 +325,9 @@ if (modalEvents.length !== 1 || modalEvents[0][0] !== "click" || modalEvents[0][
 if (modalApp.getRoot().kind !== "comment") {{
   throw new Error("modal was not closed via Rift state patch");
 }}
+if (dlg.closeCount !== 1 || dlg.open) {{
+  throw new Error("DOM host did not call close() on open modal before detaching");
+}}
 modalApp.unmount();
 
 console.log("RIFT_UI_DOM_OK");
@@ -644,6 +647,14 @@ assert(focusedB === 1, "stale ref unmount clobbered active ref");
 assert(navEvents[0] === "/tasks/42", "Command.Navigate (url) failed");
 assert(emitEvents[0][0] === "click" && emitEvents[0][1] === "go:ok", "Command.Emit failed");
 
+// Deferred focus when a newly mounted ref attaches after dispatch
+mRefB(null);
+mockStore.dispatch("click", "go", "late");
+let lateFocused = 0;
+const mRefLate = mockStore.makeRefCallback(["slot:x"]);
+mRefLate({{ focus() {{ lateFocused += 1; }} }});
+assert(lateFocused === 1, "deferred Command.Focus should fire once newly mounted ref attaches");
+
 // 3. Mobile primitives: safe_area, scroll_view, modal (open/closed/fallback), progress, tab, dark theme
 const mobileDispatches = [];
 const mobileCtx = {{
@@ -730,6 +741,27 @@ assert(!("overflow-y" in scrollEl.props.contentContainerStyle), "web overflow-y 
 const progEl = findOne(renderedMobile, (e) => e.props?.accessibilityRole === "progressbar", "progress");
 assert(progEl.props.accessibilityValue.now === 1 && progEl.props.accessibilityValue.max === 3, "progress a11y value mismatch");
 assert(collectElText(progEl) === "33%", "progress pct should match Rift integer truncation (33%)");
+
+// Verify exact BigInt progress percentage near I64::MAX (no IEEE-754 rounding to 100%).
+const hugeProgEl = renderVNodeToNative(
+  React,
+  RN,
+  {{
+    t: "elem",
+    tag: "div",
+    key: "huge-prog",
+    attrs: {{
+      "data-role": "progress",
+      "data-tone": "primary",
+      "data-value": "9223372036854775806",
+      "data-max": "9223372036854775807",
+      "aria-label": "Huge",
+    }},
+    children: [],
+  }},
+  mobileCtx
+);
+assert(collectElText(hugeProgEl) === "99%", "huge I64 progress must stay 99% without float rounding");
 
 const tabEl = findOne(renderedMobile, (e) => e.props?.accessibilityRole === "tab", "tab");
 assert(tabEl.props.accessibilityState.selected === true, "tab selected state mismatch");

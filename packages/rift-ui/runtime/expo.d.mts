@@ -15,8 +15,11 @@ export interface RiftUiTheme {
 }
 
 export interface RiftReactElement {
-  readonly type: unknown;
-  readonly props: Record<string, unknown>;
+  // Structural match for React.ReactElement across @types/react 18 and 19 without importing react.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly type: string | ((...args: any[]) => any) | (new (...args: any[]) => any);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly props: any;
   readonly key: string | null;
 }
 

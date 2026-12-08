@@ -318,14 +318,34 @@ export function createRiftUiStore(sdk, options = {}) {
   const focusRefs = new Map();
   const cmdQueue = [];
   let drainingCmds = false;
+  let pendingFocusTarget = null;
 
   function focusTarget(targetId) {
     const ref = focusRefs.get(targetId);
     if (ref && typeof ref.focus === "function") {
+      pendingFocusTarget = null;
       ref.focus();
+      if (typeof options.onFocus === "function") {
+        options.onFocus(targetId, ref);
+      }
+      return;
     }
+    // Defer focus until React attaches the newly mounted ref for targetId.
+    pendingFocusTarget = targetId;
     if (typeof options.onFocus === "function") {
-      options.onFocus(targetId, ref || null);
+      options.onFocus(targetId, null);
+    }
+  }
+
+  function flushPendingFocus(ids, instance) {
+    if (!pendingFocusTarget || !instance || typeof instance.focus !== "function") return;
+    if (ids.includes(pendingFocusTarget)) {
+      const targetId = pendingFocusTarget;
+      pendingFocusTarget = null;
+      instance.focus();
+      if (typeof options.onFocus === "function") {
+        options.onFocus(targetId, instance);
+      }
     }
   }
 
@@ -354,6 +374,7 @@ export function createRiftUiStore(sdk, options = {}) {
         for (const id of ids) {
           if (id) focusRefs.set(id, instance);
         }
+        flushPendingFocus(ids, instance);
       } else {
         for (const id of ids) {
           if (id && focusRefs.get(id) === attached) {
@@ -373,6 +394,9 @@ export function createRiftUiStore(sdk, options = {}) {
       } else {
         focusRefs.delete(id);
       }
+    }
+    if (instance) {
+      flushPendingFocus(ids, instance);
     }
   }
 
@@ -559,7 +583,18 @@ export function renderVNodeToNative(React, RN, vnode, ctx, fallbackKey = "0", in
     const rawMax = Number(attrs["data-max"] ?? 100);
     const safeMax = Number.isFinite(rawMax) && rawMax > 0 ? rawMax : 1;
     const clamped = Number.isFinite(rawVal) ? Math.max(0, Math.min(safeMax, rawVal)) : 0;
-    const pct = Math.floor((clamped * 100) / safeMax);
+    const valStr = String(attrs["data-value"] ?? "").trim();
+    const maxStr = String(attrs["data-max"] ?? "").trim();
+    let pct;
+    if (/^-?\d+$/.test(valStr) && /^-?\d+$/.test(maxStr)) {
+      const bv = BigInt(valStr);
+      const bm = BigInt(maxStr);
+      const safeBm = bm > 0n ? bm : 1n;
+      const clampedB = bv < 0n ? 0n : bv > safeBm ? safeBm : bv;
+      pct = Number((clampedB * 100n) / safeBm);
+    } else {
+      pct = Math.floor((clamped * 100) / safeMax);
+    }
     return h(
       View,
       {
