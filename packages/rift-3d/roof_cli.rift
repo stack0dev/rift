@@ -13,10 +13,13 @@ type RoofCliOpts = record {
   solve: Bool
   snap_vertices: Bool
   lock_xy: Bool
+  lock_outer_xy: Bool
   require_observations: Bool
   weld_tol: Option<F64>
   max_pitch_drift: Option<F64>
   seam_weight: Option<F64>
+  seam_data_ratio: Option<F64>
+  eave_level_weight: Option<F64>
   slope_reg_weight: Option<F64>
   max_vertex_shift: Option<F64>
   validate: Bool
@@ -83,6 +86,14 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--snap-vertic
   Ok(_) => false
   Err(_) => true
 }
+example match parse_cli(["--demo-broken", "--solve", "--lock-outer-xy", "--seam-data-ratio", "1.0", "--validate"]) {
+  Ok(o) => o.demo_broken && o.solve && o.lock_outer_xy && o.validate
+  Err(_) => false
+}
+example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--lock-outer-xy"]) {
+  Ok(_) => false
+  Err(_) => true
+}
 {
   var opts = RoofCliOpts {
     in_json: "",
@@ -91,10 +102,13 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--snap-vertic
     solve: false,
     snap_vertices: false,
     lock_xy: false,
+    lock_outer_xy: false,
     require_observations: false,
     weld_tol: None,
     max_pitch_drift: None,
     seam_weight: None,
+    seam_data_ratio: None,
+    eave_level_weight: None,
     slope_reg_weight: None,
     max_vertex_shift: None,
     validate: false,
@@ -128,6 +142,9 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--snap-vertic
     } else if a == "--lock-xy" {
       opts = RoofCliOpts { ..opts, lock_xy: true }
       i = i + 1
+    } else if a == "--lock-outer-xy" {
+      opts = RoofCliOpts { ..opts, lock_outer_xy: true }
+      i = i + 1
     } else if a == "--require-observations" {
       opts = RoofCliOpts { ..opts, require_observations: true }
       i = i + 1
@@ -139,6 +156,12 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--snap-vertic
       i = i + 2
     } else if a == "--seam-weight" && i + 1 < n {
       opts = RoofCliOpts { ..opts, seam_weight: Some(parse_nonneg_f64(argv[i + 1], "--seam-weight")?) }
+      i = i + 2
+    } else if a == "--seam-data-ratio" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, seam_data_ratio: Some(parse_nonneg_f64(argv[i + 1], "--seam-data-ratio")?) }
+      i = i + 2
+    } else if a == "--eave-level-weight" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, eave_level_weight: Some(parse_nonneg_f64(argv[i + 1], "--eave-level-weight")?) }
       i = i + 2
     } else if a == "--slope-reg-weight" && i + 1 < n {
       opts = RoofCliOpts { ..opts, slope_reg_weight: Some(parse_nonneg_f64(argv[i + 1], "--slope-reg-weight")?) }
@@ -199,16 +222,22 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--snap-vertic
   if opts.lock_xy && !opts.solve {
     return Err("--lock-xy requires --solve")
   }
+  if opts.lock_outer_xy && !opts.solve {
+    return Err("--lock-outer-xy requires --solve")
+  }
   if opts.require_observations && !opts.solve {
     return Err("--require-observations requires --solve")
+  }
+  if opts.lock_xy && opts.lock_outer_xy {
+    return Err("--lock-xy cannot be combined with --lock-outer-xy")
   }
   if opts.lock_xy && opts.snap_vertices {
     return Err("--lock-xy cannot be combined with --snap-vertices")
   }
   match opts.weld_tol {
     Some(wt) => {
-      if opts.lock_xy && wt > 0.0 {
-        return Err("--lock-xy cannot be combined with --weld-tol > 0")
+      if (opts.lock_xy || opts.lock_outer_xy) && wt > 0.0 {
+        return Err("--lock-xy / --lock-outer-xy cannot be combined with --weld-tol > 0")
       }
     }
     None => {
@@ -297,13 +326,19 @@ effects { fs, io, env }
     const base_cfg = roof_solve.default_config()
     const solve_cfg = roof_solve.SolveConfig {
       ..base_cfg,
-      snap_seam_vertices: opts.snap_vertices,
+      snap_seam_vertices: if opts.lock_outer_xy { true } else { opts.snap_vertices },
       lock_xy: opts.lock_xy,
+      lock_outer_xy: opts.lock_outer_xy,
       require_observations: opts.require_observations,
       max_pitch_drift_12: match opts.max_pitch_drift { Some(v) => v, None => base_cfg.max_pitch_drift_12 },
       seam_weight: match opts.seam_weight { Some(v) => v, None => base_cfg.seam_weight },
+      seam_data_ratio: match opts.seam_data_ratio { Some(v) => v, None => base_cfg.seam_data_ratio },
+      eave_level_weight: match opts.eave_level_weight { Some(v) => v, None => base_cfg.eave_level_weight },
       slope_reg_weight: match opts.slope_reg_weight { Some(v) => v, None => base_cfg.slope_reg_weight },
-      max_vertex_shift_m: match opts.max_vertex_shift { Some(v) => v, None => base_cfg.max_vertex_shift_m },
+      max_vertex_shift_m: match opts.max_vertex_shift {
+        Some(v) => v
+        None => if opts.lock_outer_xy { 0.35 } else { base_cfg.max_vertex_shift_m }
+      },
     }
     const solved = roof_solve.solve_roof(model, solve_cfg)
     model = solved.model

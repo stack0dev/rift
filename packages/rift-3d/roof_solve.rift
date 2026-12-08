@@ -38,6 +38,13 @@ type SolveConfig = record {
   /// Whether to strictly lock all 2D XY vertices and face adjacency (skipping plan-gap closing
   /// and vertex snapping so only 3D plane heights/pitches are solved).
   lock_xy: Bool
+  /// Whether to strictly lock outer perimeter vertices while sliding strictly interior 3+-facet
+  /// continuous ridge/hip/valley junctions onto 3D plane intersections (`n1 x n2`).
+  lock_outer_xy: Bool
+  /// Optional scale-invariant cap normalizing continuous `seam_weight` and `eave_level_weight`
+  /// against adjacent facets' measured observation count `n` (`<= 0.0` disables; e.g. `1.0` bounds
+  /// each seam's total quadrature mass to `<= 1.0 * min(n_a, n_b)` so sparse LiDAR slopes never flatten).
+  seam_data_ratio: F64
   /// Whether to refuse silent fallback to synthetic input-plane quadrature when a facet has no
   /// valid measured `lidar_stats` or `dsm_stats` observations (emits `missing_observations` error).
   require_observations: Bool
@@ -60,6 +67,8 @@ function default_config() -> SolveConfig {
     eave_level_weight: 2000.0,
     max_pitch_drift_12: 2.0,
     lock_xy: false,
+    lock_outer_xy: false,
+    seam_data_ratio: 0.0,
     require_observations: false,
     max_iters: 24,
   }
@@ -1343,6 +1352,12 @@ function seam_quad_weight(s: SharedSeam, stats: List<CenteredObs>, cfg: SolveCon
     const data_scale = 50.0 * f64_max(stats[s.fa].n, stats[s.fb].n)
     return f64_max(base, data_scale) * 0.5
   }
+  if cfg.seam_data_ratio > 0.0 {
+    const n_min = f64_min(stats[s.fa].n, stats[s.fb].n)
+    if n_min > 0.0 {
+      return f64_min(base, cfg.seam_data_ratio * n_min) * 0.5
+    }
+  }
   return base * 0.5
 }
 
@@ -1459,6 +1474,7 @@ type EaveLevelQuad = record {
 function collect_eave_level_quads(
   model: roof.RoofModel,
   orig_facets: List<roof.RoofFacet>,
+  stats: List<CenteredObs>,
   cfg: SolveConfig
 ) -> List<EaveLevelQuad> {
   const nf = list_length<roof.RoofFacet>(model.facets)
@@ -1508,7 +1524,13 @@ function collect_eave_level_quads(
         if f64_abs(dz0) <= 0.20 {
           // Exact integral of (z(t) - z_mid)^2 along the eave is (len / 12) * (a*dx + b*dy)^2,
           // matching the per-meter units of `seam_weight`.
-          const w = (cfg.eave_level_weight * len) / 12.0
+          const raw_ew = cfg.eave_level_weight * len
+          const eff_ew = if cfg.seam_data_ratio > 0.0 && stats[idx].n > 0.0 {
+            f64_min(raw_ew, cfg.seam_data_ratio * stats[idx].n)
+          } else {
+            raw_ew
+          }
+          const w = eff_ew / 12.0
           const prev = quads[idx]
           quads = list_set<EaveLevelQuad>(
             quads,
@@ -3255,12 +3277,14 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     huber_delta_m: if f64_is_finite(raw_cfg.huber_delta_m) { f64_max(0.01, raw_cfg.huber_delta_m) } else { 0.50 },
     max_seam_snap_m: if f64_is_finite(raw_cfg.max_seam_snap_m) { f64_max(0.0, raw_cfg.max_seam_snap_m) } else { 0.0 },
     plan_gap_max_m: if f64_is_finite(raw_cfg.plan_gap_max_m) { f64_max(0.0, raw_cfg.plan_gap_max_m) } else { 0.0 },
-    snap_seam_vertices: if raw_cfg.lock_xy { false } else { raw_cfg.snap_seam_vertices },
+    snap_seam_vertices: if raw_cfg.lock_xy { false } else if raw_cfg.lock_outer_xy { true } else { raw_cfg.snap_seam_vertices },
     max_vertex_shift_m: if raw_cfg.lock_xy { 0.0 } else if f64_is_finite(raw_cfg.max_vertex_shift_m) { f64_max(0.0, raw_cfg.max_vertex_shift_m) } else { 0.0 },
     slope_reg_weight: if f64_is_finite(raw_cfg.slope_reg_weight) { f64_max(0.0, raw_cfg.slope_reg_weight) } else { 0.0 },
     eave_level_weight: if f64_is_finite(raw_cfg.eave_level_weight) { f64_max(0.0, raw_cfg.eave_level_weight) } else { 0.0 },
     max_pitch_drift_12: if f64_is_finite(raw_cfg.max_pitch_drift_12) { f64_max(0.0, raw_cfg.max_pitch_drift_12) } else { 0.0 },
     lock_xy: raw_cfg.lock_xy,
+    lock_outer_xy: if raw_cfg.lock_xy { false } else { raw_cfg.lock_outer_xy },
+    seam_data_ratio: if f64_is_finite(raw_cfg.seam_data_ratio) { f64_max(0.0, raw_cfg.seam_data_ratio) } else { 0.0 },
     require_observations: raw_cfg.require_observations,
     max_iters: int_max(1, int_min(200, raw_cfg.max_iters)),
   }
@@ -3269,11 +3293,11 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   const before_metrics = measure_seams(model.facets, before_seams)
 
   // Phase 1: Close narrow 2D plan gaps that already match `roof_check`'s same-level height test
-  // (skipped completely when `cfg.lock_xy` locks the accepted 2D plan geometry).
+  // (skipped when `cfg.lock_xy` or `cfg.lock_outer_xy` locks the accepted outer plan geometry).
   const empty_admitted: List<AdmittedSpan> = []
   var cur_model = model
   var plan_gaps_closed = 0
-  if !cfg.lock_xy {
+  if !cfg.lock_xy && !cfg.lock_outer_xy {
     const plan_out1 = close_plan_gaps(model, model.facets, model.edges, empty_admitted, cfg, false)
     cur_model = roof.RoofModel { ..model, facets: plan_out1.facets, edges: plan_out1.edges }
     plan_gaps_closed = plan_out1.closed_count
@@ -3384,7 +3408,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     }
   }
 
-  var eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
+  var eave_quads = collect_eave_level_quads(cur_model, model.facets, stats, cfg)
   const lm1 = optimize_planes_lm(theta0, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
   var cur_theta = lm1.theta
   var total_iters = lm1.iterations
@@ -3392,8 +3416,8 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   cur_model = roof.RoofModel { ..cur_model, facets: applied1.facets }
   var max_p_shift = applied1.max_plane_shift_m
 
-  // Phase 2b: Re-check plan gaps after planes align (skipped when `cfg.lock_xy` locks XY vertices).
-  if !cfg.lock_xy {
+  // Phase 2b: Re-check plan gaps after planes align (skipped when `cfg.lock_xy` or `cfg.lock_outer_xy` locks outer XY).
+  if !cfg.lock_xy && !cfg.lock_outer_xy {
     const plan_out2 = close_plan_gaps(cur_model, model.facets, model.edges, admitted_spans, cfg, true)
     if plan_out2.closed_count > 0 {
       cur_model = roof.RoofModel { ..cur_model, facets: plan_out2.facets, edges: plan_out2.edges }
@@ -3404,7 +3428,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
       plan_gaps_closed = plan_gaps_closed + plan_out2.closed_count
       admitted_spans = plan_out2.admitted_spans
       final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
-      eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
+      eave_quads = collect_eave_level_quads(cur_model, model.facets, stats, cfg)
       const lm1b = optimize_planes_lm(cur_theta, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
       cur_theta = lm1b.theta
       total_iters = total_iters + lm1b.iterations
@@ -3428,7 +3452,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
       }
       admitted_spans = vsnap.admitted_spans
       final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
-      eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
+      eave_quads = collect_eave_level_quads(cur_model, model.facets, stats, cfg)
       const lm2 = optimize_planes_lm(cur_theta, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
       cur_theta = lm2.theta
       total_iters = total_iters + lm2.iterations
@@ -6656,12 +6680,40 @@ example verify_solver_invariants()
   )
   const fd0 = req_ok.facet_diagnostics[0]
   const fd1 = req_ok.facet_diagnostics[1]
-  return req_ok.after_report.ok &&
+  if !(req_ok.after_report.ok &&
     req_ok.max_vertex_shift_m == 0.0 &&
     fd0.obs_source == "lidar" &&
     fd0.obs_count == 6.0 &&
     fd0.obs_min_spread_m > 1.0 &&
     fd1.obs_source == "lidar" &&
     fd1.obs_count == 6.0 &&
-    fd1.obs_min_spread_m < 0.001
+    fd1.obs_min_spread_m < 0.001) {
+    return false
+  }
+
+  // 26. `--lock-outer-xy` + `--seam-data-ratio` keeps outer eaves strictly locked, snaps strictly interior
+  //     3+-facet junctions onto exact `n1 x n2`, and preserves true sparse-LiDAR slopes without flattening.
+  const outer_res = solve_roof(
+    jitter_hip,
+    SolveConfig {
+      ..default_config(),
+      lock_outer_xy: true,
+      max_vertex_shift_m: 0.35,
+      seam_data_ratio: 1.0,
+    }
+  )
+  // Verify outer corner (0,0) stayed identically locked while interior junction snapped cleanly with tiny pitch drift.
+  const out_f0 = outer_res.model.facets[0]
+  var outer_drift = 0.0
+  for fd in outer_res.facet_diagnostics {
+    if fd.pitch_drift_12 > outer_drift {
+      outer_drift = fd.pitch_drift_12
+    }
+  }
+  return outer_res.plan_gaps_closed == 0 &&
+    outer_res.vertices_snapped >= 1 &&
+    outer_res.after_seam_rms_m < 0.005 &&
+    outer_drift < 0.05 &&
+    out_f0.outer[0].x == 0.0 &&
+    out_f0.outer[0].y == 0.0
 }
