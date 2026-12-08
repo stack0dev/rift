@@ -14,9 +14,11 @@ type RoofCliOpts = record {
   snap_vertices: Bool
   lock_xy: Bool
   lock_outer_xy: Bool
+  slide_outer_junctions: Bool
   require_observations: Bool
   weld_tol: Option<F64>
   max_pitch_drift: Option<F64>
+  low_evidence_pitch_drift: Option<F64>
   seam_weight: Option<F64>
   seam_data_ratio: Option<F64>
   eave_level_weight: Option<F64>
@@ -103,9 +105,11 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--lock-outer-
     snap_vertices: false,
     lock_xy: false,
     lock_outer_xy: false,
+    slide_outer_junctions: false,
     require_observations: false,
     weld_tol: None,
     max_pitch_drift: None,
+    low_evidence_pitch_drift: None,
     seam_weight: None,
     seam_data_ratio: None,
     eave_level_weight: None,
@@ -145,6 +149,9 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--lock-outer-
     } else if a == "--lock-outer-xy" {
       opts = RoofCliOpts { ..opts, lock_outer_xy: true }
       i = i + 1
+    } else if a == "--slide-outer-junctions" {
+      opts = RoofCliOpts { ..opts, slide_outer_junctions: true }
+      i = i + 1
     } else if a == "--require-observations" {
       opts = RoofCliOpts { ..opts, require_observations: true }
       i = i + 1
@@ -153,6 +160,9 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--lock-outer-
       i = i + 2
     } else if a == "--max-pitch-drift" && i + 1 < n {
       opts = RoofCliOpts { ..opts, max_pitch_drift: Some(parse_nonneg_f64(argv[i + 1], "--max-pitch-drift")?) }
+      i = i + 2
+    } else if a == "--low-evidence-pitch-drift" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, low_evidence_pitch_drift: Some(parse_nonneg_f64(argv[i + 1], "--low-evidence-pitch-drift")?) }
       i = i + 2
     } else if a == "--seam-weight" && i + 1 < n {
       opts = RoofCliOpts { ..opts, seam_weight: Some(parse_nonneg_f64(argv[i + 1], "--seam-weight")?) }
@@ -224,6 +234,9 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--lock-outer-
   }
   if opts.lock_outer_xy && !opts.solve {
     return Err("--lock-outer-xy requires --solve")
+  }
+  if opts.slide_outer_junctions && !opts.solve {
+    return Err("--slide-outer-junctions requires --solve")
   }
   if opts.require_observations && !opts.solve {
     return Err("--require-observations requires --solve")
@@ -329,8 +342,10 @@ effects { fs, io, env }
       snap_seam_vertices: if opts.lock_outer_xy { true } else { opts.snap_vertices },
       lock_xy: opts.lock_xy,
       lock_outer_xy: opts.lock_outer_xy,
+      slide_outer_junctions: if opts.lock_outer_xy { true } else { opts.slide_outer_junctions },
       require_observations: opts.require_observations,
       max_pitch_drift_12: match opts.max_pitch_drift { Some(v) => v, None => base_cfg.max_pitch_drift_12 },
+      low_evidence_pitch_drift_12: match opts.low_evidence_pitch_drift { Some(v) => v, None => base_cfg.low_evidence_pitch_drift_12 },
       seam_weight: match opts.seam_weight { Some(v) => v, None => base_cfg.seam_weight },
       seam_data_ratio: match opts.seam_data_ratio { Some(v) => v, None => base_cfg.seam_data_ratio },
       eave_level_weight: match opts.eave_level_weight { Some(v) => v, None => base_cfg.eave_level_weight },

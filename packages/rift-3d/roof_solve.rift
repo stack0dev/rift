@@ -35,12 +35,20 @@ type SolveConfig = record {
   /// Maximum allowed 2D slope-vector drift (in rise-over-12 pitch units, e.g. `2.0` -> `|Δ(a,b)| <= 2/12`)
   /// from the original input plane on seamed facets, enforced as a hard projected radius (`<= 0.0` disables).
   max_pitch_drift_12: F64
+  /// Relaxed slope-drift cap (rise-over-12) for low-evidence / narrow / tree-noisy facets (`n < 40` or
+  /// `obs_min_spread_m < 0.6 m`), linearly interpolated with `max_pitch_drift_12` by facet evidence
+  /// (`<= max_pitch_drift_12` disables; e.g. `3.0` lets tiny slivers conform while locking strong LiDAR planes).
+  low_evidence_pitch_drift_12: F64
   /// Whether to strictly lock all 2D XY vertices and face adjacency (skipping plan-gap closing
   /// and vertex snapping so only 3D plane heights/pitches are solved).
   lock_xy: Bool
   /// Whether to strictly lock outer perimeter vertices while sliding strictly interior 3+-facet
   /// continuous ridge/hip/valley junctions onto 3D plane intersections (`n1 x n2`).
   lock_outer_xy: Bool
+  /// Whether to slide 2-facet non-flashed ridge/valley endpoints that lie on a straight collinear
+  /// outer boundary segment strictly along that outer edge's tangent onto `n1 x n2` (preserving the
+  /// outer footprint polygon and total footprint area identically; auto-enabled under `lock_outer_xy`).
+  slide_outer_junctions: Bool
   /// Optional scale-invariant cap normalizing continuous `seam_weight` and `eave_level_weight`
   /// against adjacent facets' measured observation count `n` (`<= 0.0` disables; e.g. `1.0` bounds
   /// each seam's total quadrature mass to `<= 1.0 * min(n_a, n_b)` so sparse LiDAR slopes never flatten).
@@ -66,8 +74,10 @@ function default_config() -> SolveConfig {
     slope_reg_weight: 100.0,
     eave_level_weight: 2000.0,
     max_pitch_drift_12: 2.0,
+    low_evidence_pitch_drift_12: 0.0,
     lock_xy: false,
     lock_outer_xy: false,
+    slide_outer_junctions: false,
     seam_data_ratio: 0.0,
     require_observations: false,
     max_iters: 24,
@@ -1417,6 +1427,22 @@ function combine_slope_reg_scales(inc_seam_w: List<F64>, weak_slope_scales: List
 /// Projects every seamed or weak-evidence facet's `(a, b)` slope radially into the closed disk
 /// `hypot(a - a0, b - b0) <= tau`, adjusting `c` to preserve plane height at the facet's sample/polygon center.
 /// Strong seam-free facets (`slope_reg_scales[i] <= 0.0`) and disabled limits (`tau <= 0.0`) are left untouched.
+/// Computes the per-facet projected slope-drift radius `tau_i` (in rise/run units).
+/// Well-observed facets (`n >= 40` and `min_spread >= 0.60 m`) use `max_pitch_drift_12 / 12.0`;
+/// low-evidence facets linearly relax up to `low_evidence_pitch_drift_12 / 12.0` when enabled.
+function facet_slope_tau(st: CenteredObs, cfg: SolveConfig) -> F64 {
+  const base_tau = cfg.max_pitch_drift_12 / 12.0
+  if base_tau <= 0.0 || cfg.low_evidence_pitch_drift_12 <= cfg.max_pitch_drift_12 {
+    return base_tau
+  }
+  const low_tau = cfg.low_evidence_pitch_drift_12 / 12.0
+  const ev_n = f64_min(1.0, f64_max(0.0, st.n / 40.0))
+  const spread = centered_obs_min_spread_m(st)
+  const ev_s = f64_min(1.0, f64_max(0.0, spread / 0.60))
+  const ev = ev_n * ev_s
+  return low_tau * (1.0 - ev) + base_tau * ev
+}
+
 function project_theta_slope_radius(
   theta: List<F64>,
   theta_prior: List<F64>,
@@ -1425,9 +1451,9 @@ function project_theta_slope_radius(
   cx: F64,
   cy: F64,
   slope_reg_scales: List<F64>,
-  tau: F64
+  cfg: SolveConfig
 ) -> List<F64> {
-  if tau <= 0.0 {
+  if cfg.max_pitch_drift_12 <= 0.0 {
     return theta
   }
   const nf = list_length<CenteredObs>(stats)
@@ -1435,27 +1461,30 @@ function project_theta_slope_radius(
   var i = 0
   while i < nf {
     if slope_reg_scales[i] > 0.0 {
-      const base = i * 3
-      const a0 = theta_prior[base]
-      const b0 = theta_prior[base + 1]
-      const a = out[base]
-      const b = out[base + 1]
-      const da = a - a0
-      const db = b - b0
-      const ds = f64_sqrt(da * da + db * db)
-      if ds > tau {
-        // Shrink by 1e-12 inside tau so binary64 rounding never leaves hypot(da, db) > tau.
-        const s = (tau / ds) * (1.0 - 0.000000000001)
-        const na = a0 + da * s
-        const nb = b0 + db * s
-        const st = stats[i]
-        const fc = facet_centers[i]
-        const cu = if st.n > 0.0 { st.cu } else { fc.x - cx }
-        const cv = if st.n > 0.0 { st.cv } else { fc.y - cy }
-        const nc = out[base + 2] - (na - a) * cu - (nb - b) * cv
-        out = list_set<F64>(out, base, na)
-        out = list_set<F64>(out, base + 1, nb)
-        out = list_set<F64>(out, base + 2, nc)
+      const st = stats[i]
+      const tau = facet_slope_tau(st, cfg)
+      if tau > 0.0 {
+        const base = i * 3
+        const a0 = theta_prior[base]
+        const b0 = theta_prior[base + 1]
+        const a = out[base]
+        const b = out[base + 1]
+        const da = a - a0
+        const db = b - b0
+        const ds = f64_sqrt(da * da + db * db)
+        if ds > tau {
+          // Shrink by 1e-12 inside tau so binary64 rounding never leaves hypot(da, db) > tau.
+          const s = (tau / ds) * (1.0 - 0.000000000001)
+          const na = a0 + da * s
+          const nb = b0 + db * s
+          const fc = facet_centers[i]
+          const cu = if st.n > 0.0 { st.cu } else { fc.x - cx }
+          const cv = if st.n > 0.0 { st.cv } else { fc.y - cy }
+          const nc = out[base + 2] - (na - a) * cu - (nb - b) * cv
+          out = list_set<F64>(out, base, na)
+          out = list_set<F64>(out, base + 1, nb)
+          out = list_set<F64>(out, base + 2, nc)
+        }
       }
     }
     i = i + 1
@@ -1668,9 +1697,8 @@ function optimize_planes_lm(
   }
   const inc_seam_w = compute_incident_seam_weights(nf, seams, stats, facet_centers, cx, cy, cfg)
   const slope_reg_scales = combine_slope_reg_scales(inc_seam_w, weak_slope_scales)
-  const tau = cfg.max_pitch_drift_12 / 12.0
   // Project warm start onto the feasible slope-drift disk so newly seamed / weak facets also obey the limit.
-  var theta = project_theta_slope_radius(theta_init, theta_prior, stats, facet_centers, cx, cy, slope_reg_scales, tau)
+  var theta = project_theta_slope_radius(theta_init, theta_prior, stats, facet_centers, cx, cy, slope_reg_scales, cfg)
   var cur_obj = eval_objective(theta, theta_prior, stats, seams, slope_reg_scales, eave_quads, normal_priors, cx, cy, cfg)
   var lambda = 0.001
   var iters = 0
@@ -1791,15 +1819,16 @@ function optimize_planes_lm(
     // 2b. Active-set radial stiffening for facets on the slope-drift boundary whose negative gradient
     //     points outward: steers the Newton step tangentially along the feasible circle + height
     //     (disabled during high-lambda fallback so projected steepest descent always remains available).
-    if tau > 0.0 && lambda < 10.0 {
+    if cfg.max_pitch_drift_12 > 0.0 && lambda < 10.0 {
       var ai = 0
       while ai < nf {
         if slope_reg_scales[ai] > 0.0 {
+          const tau_ai = facet_slope_tau(stats[ai], cfg)
           const base = ai * 3
           const da = theta[base] - theta_prior[base]
           const db = theta[base + 1] - theta_prior[base + 1]
           const ds = f64_sqrt(da * da + db * db)
-          if ds >= tau * 0.99999 {
+          if tau_ai > 0.0 && ds >= tau_ai * 0.99999 {
             const ux = da / ds
             const uy = db / ds
             const radial_g = g[base] * ux + g[base + 1] * uy
@@ -1835,7 +1864,7 @@ function optimize_planes_lm(
           cand_raw = list_push<F64>(cand_raw, theta[ci] + delta[ci])
           ci = ci + 1
         }
-        const cand = project_theta_slope_radius(cand_raw, theta_prior, stats, facet_centers, cx, cy, slope_reg_scales, tau)
+        const cand = project_theta_slope_radius(cand_raw, theta_prior, stats, facet_centers, cx, cy, slope_reg_scales, cfg)
         var max_step = 0.0
         var si = 0
         while si < dim {
@@ -2787,9 +2816,92 @@ function point_on_unshared_boundary(pt: poly.Pt2, facets: List<roof.RoofFacet>, 
   return false
 }
 
+type OuterTangent = record {
+  tx: F64
+  ty: F64
+  min_arm_len: F64
+}
+
+function point_on_flashing_edge(pt: poly.Pt2, edges: List<roof.RoofEdge>, tol: F64) -> Bool {
+  for e in edges {
+    if e.kind == "step_flashing" || e.kind == "wall_flashing" || e.kind == "flashing" {
+      if roof_check.point_dist_to_segment(pt, poly.pt2(e.p0.x, e.p0.y), poly.pt2(e.p1.x, e.p1.y)) <= tol {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/// If `pt` sits strictly in the interior of a straight collinear outer boundary segment
+/// (exactly 2 unshared exterior arms pointing in opposite directions, not a corner and not on
+/// any flashing edge or hole), returns the unit tangent `(tx, ty)` along the outer boundary and
+/// the shorter adjacent outer arm length so a 2-facet ridge/valley endpoint can slide strictly
+/// along the boundary without altering the outer footprint polygon or area.
+function outer_collinear_tangent(
+  pt: poly.Pt2,
+  facets: List<roof.RoofFacet>,
+  edges: List<roof.RoofEdge>
+) -> Option<OuterTangent> {
+  if point_on_flashing_edge(pt, edges, 0.02) {
+    return None
+  }
+  var arm_ux: List<F64> = []
+  var arm_uy: List<F64> = []
+  var arm_len: List<F64> = []
+  var fi = 0
+  for f in facets {
+    for h in f.holes {
+      if ring_has_unshared_edge_at(fi, poly.ensure_cw(h), pt, facets, 0.01) {
+        return None
+      }
+    }
+    const ring = poly.ensure_ccw(f.outer)
+    const n = list_length<poly.Pt2>(ring)
+    var i = 0
+    while i < n {
+      const a = ring[i]
+      const b = ring[(i + 1) % n]
+      const dx = b.x - a.x
+      const dy = b.y - a.y
+      const seg_len = f64_sqrt(dx * dx + dy * dy)
+      if seg_len >= 0.05 {
+        const da_sq = (a.x - pt.x) * (a.x - pt.x) + (a.y - pt.y) * (a.y - pt.y)
+        const db_sq = (b.x - pt.x) * (b.x - pt.x) + (b.y - pt.y) * (b.y - pt.y)
+        if da_sq <= 0.0001 || db_sq <= 0.0001 {
+          const ux = dx / seg_len
+          const uy = dy / seg_len
+          const t = if da_sq <= db_sq { 0.0 } else { seg_len }
+          const want_left = da_sq > db_sq
+          const req_span = f64_min(0.003, seg_len * 0.5)
+          if !segment_side_shared_by_other_facet(fi, a, b, seg_len, ux, uy, t, want_left, req_span, facets) {
+            const out_ux = if da_sq <= db_sq { ux } else { -ux }
+            const out_uy = if da_sq <= db_sq { uy } else { -uy }
+            arm_ux = list_push<F64>(arm_ux, out_ux)
+            arm_uy = list_push<F64>(arm_uy, out_uy)
+            arm_len = list_push<F64>(arm_len, seg_len)
+          }
+        }
+      }
+      i = i + 1
+    }
+    fi = fi + 1
+  }
+  if list_length<F64>(arm_ux) != 2 {
+    return None
+  }
+  const dot = arm_ux[0] * arm_ux[1] + arm_uy[0] * arm_uy[1]
+  const min_l = f64_min(arm_len[0], arm_len[1])
+  if dot > -0.995 || min_l < 0.10 {
+    return None
+  }
+  return Some(OuterTangent { tx: arm_ux[0], ty: arm_uy[0], min_arm_len: min_l })
+}
+
 /// Phase 3: slides strictly interior 3+-facet ridge/hip/valley junctions toward the exact 3D plane intersection
-/// of their incident non-flashed facets, locking perimeter eave/rake/flashing vertices and 2-facet seam endpoints,
-/// bounded cumulatively from input positions by `cfg.max_vertex_shift_m`, verifying no new validator `seam_gap` defect.
+/// of their incident non-flashed facets. When `cfg.slide_outer_junctions` is true, also slides 2-facet
+/// non-flashed ridge/valley endpoints on straight collinear outer boundary segments strictly along the outer
+/// edge tangent (preserving footprint polygon & area identically). Bounded cumulatively by `cfg.max_vertex_shift_m`.
 function snap_shared_vertices_to_intersections(
   model: roof.RoofModel,
   orig_facets: List<roof.RoofFacet>,
@@ -2835,11 +2947,22 @@ function snap_shared_vertices_to_intersections(
   }
 
   for pt in unique_pts {
-    // Lock perimeter/flashing vertices and any vertex touching an unshared exterior boundary edge
-    // so opt-in Phase 3 snapping can never tilt eaves/rakes or deform the outer CAD footprint.
-    if point_on_locked_boundary(pt, edges, 0.02) || point_on_unshared_boundary(pt, facets, 0.01) {
+    const on_boundary = point_on_locked_boundary(pt, edges, 0.02) || point_on_unshared_boundary(pt, facets, 0.01)
+    if on_boundary && !cfg.slide_outer_junctions {
       continue
     }
+    const tangent_opt: Option<OuterTangent> = if on_boundary {
+      outer_collinear_tangent(pt, facets, edges)
+    } else {
+      None
+    }
+    if on_boundary {
+      match tangent_opt {
+        None => { continue }
+        Some(_) => {}
+      }
+    }
+
     // Build 2x2 damped normal equations for (dx, dy) from every incident non-flashed solver seam pair.
     var h00 = 0.0001
     var h01 = 0.0
@@ -2881,13 +3004,40 @@ function snap_shared_vertices_to_intersections(
       }
     }
 
-    // Require at least 3 incident facets so the 3D plane intersection is a well-defined point
-    // (a 2-facet intersection is a 1D line whose damped solve would slide along or kink the seam).
-    if list_length<I64>(inc_facets) >= 3 && max_err_before > 0.005 {
+    var dx = 0.0
+    var dy = 0.0
+    var has_step = false
+    if on_boundary {
+      // 1D constrained slide strictly along the straight collinear outer boundary tangent.
+      if list_length<I64>(inc_facets) == 2 && max_err_before > 0.005 {
+        match tangent_opt {
+          Some(tan) => {
+            const h_tt = h00 * tan.tx * tan.tx + 2.0 * h01 * tan.tx * tan.ty + h11 * tan.ty * tan.ty
+            const g_t = g0 * tan.tx + g1 * tan.ty
+            if h_tt > 0.0005 {
+              var s_step = -g_t / h_tt
+              const max_s = f64_min(cfg.max_vertex_shift_m, 0.45 * tan.min_arm_len)
+              if s_step > max_s {
+                s_step = max_s
+              } else if s_step < -max_s {
+                s_step = -max_s
+              }
+              if f64_abs(s_step) > 0.0005 {
+                dx = s_step * tan.tx
+                dy = s_step * tan.ty
+                has_step = true
+              }
+            }
+          }
+          None => {}
+        }
+      }
+    } else if list_length<I64>(inc_facets) >= 3 && max_err_before > 0.005 {
+      // Require at least 3 incident facets for unconstrained 2D interior intersection snapping.
       const det = h00 * h11 - h01 * h01
       if det > 0.000000001 {
-        var dx = -(h11 * g0 - h01 * g1) / det
-        var dy = -(-h01 * g0 + h00 * g1) / det
+        dx = -(h11 * g0 - h01 * g1) / det
+        dy = -(-h01 * g0 + h00 * g1) / det
         const dist = f64_sqrt(dx * dx + dy * dy)
         if dist > 0.0005 {
           if dist > cfg.max_vertex_shift_m {
@@ -2895,37 +3045,41 @@ function snap_shared_vertices_to_intersections(
             dx = dx * scale
             dy = dy * scale
           }
-          const nx = pt.x + dx
-          const ny = pt.y + dy
-          var max_err_after = 0.0
-          var pi = 0
-          while pi < list_length<I64>(inc_pairs_a) {
-            const ra = poly.eval_plane(facets[inc_pairs_a[pi]].plane, nx, ny) - poly.eval_plane(facets[inc_pairs_b[pi]].plane, nx, ny)
-            if f64_abs(ra) > max_err_after {
-              max_err_after = f64_abs(ra)
-            }
-            pi = pi + 1
+          has_step = true
+        }
+      }
+    }
+
+    if has_step {
+      const nx = pt.x + dx
+      const ny = pt.y + dy
+      var max_err_after = 0.0
+      var pi = 0
+      while pi < list_length<I64>(inc_pairs_a) {
+        const ra = poly.eval_plane(facets[inc_pairs_a[pi]].plane, nx, ny) - poly.eval_plane(facets[inc_pairs_b[pi]].plane, nx, ny)
+        if f64_abs(ra) > max_err_after {
+          max_err_after = f64_abs(ra)
+        }
+        pi = pi + 1
+      }
+      if max_err_after < max_err_before - 0.001 {
+        var touched = inc_facets
+        for tf in facets_touching_point(facets, pt, 0.01) {
+          if !list_contains<I64>(touched, tf) {
+            touched = list_push<I64>(touched, tf)
           }
-          if max_err_after < max_err_before - 0.001 {
-            var touched = inc_facets
-            for tf in facets_touching_point(facets, pt, 0.01) {
-              if !list_contains<I64>(touched, tf) {
-                touched = list_push<I64>(touched, tf)
-              }
-            }
-            const before_pg = count_plan_gaps(facets, cfg.plan_gap_max_m)
-            const shifted = shift_coincident_vertex(facets, edges, pt, dx, dy, 0.01)
-            if list_length<I64>(facets_touching_point(facets, pt, 0.01)) > 0 &&
-              max_cumulative_vertex_shift(orig_facets, shifted.facets, orig_edges, shifted.edges) <= cfg.max_vertex_shift_m + 0.000001 &&
-              facets_geometrically_valid(shifted.facets, touched) &&
-              count_plan_gaps(shifted.facets, cfg.plan_gap_max_m) <= before_pg &&
-              !snap_creates_seam_gap(facets, edges, shifted.facets, shifted.edges, touched) {
-              facets = shifted.facets
-              edges = shifted.edges
-              admitted = shift_admitted_spans(admitted, pt, dx, dy, 0.01)
-              snapped = snapped + 1
-            }
-          }
+        }
+        const before_pg = count_plan_gaps(facets, cfg.plan_gap_max_m)
+        const shifted = shift_coincident_vertex(facets, edges, pt, dx, dy, 0.01)
+        if list_length<I64>(facets_touching_point(facets, pt, 0.01)) > 0 &&
+          max_cumulative_vertex_shift(orig_facets, shifted.facets, orig_edges, shifted.edges) <= cfg.max_vertex_shift_m + 0.000001 &&
+          facets_geometrically_valid(shifted.facets, touched) &&
+          count_plan_gaps(shifted.facets, cfg.plan_gap_max_m) <= before_pg &&
+          !snap_creates_seam_gap(facets, edges, shifted.facets, shifted.edges, touched) {
+          facets = shifted.facets
+          edges = shifted.edges
+          admitted = shift_admitted_spans(admitted, pt, dx, dy, 0.01)
+          snapped = snapped + 1
         }
       }
     }
@@ -3282,8 +3436,10 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     slope_reg_weight: if f64_is_finite(raw_cfg.slope_reg_weight) { f64_max(0.0, raw_cfg.slope_reg_weight) } else { 0.0 },
     eave_level_weight: if f64_is_finite(raw_cfg.eave_level_weight) { f64_max(0.0, raw_cfg.eave_level_weight) } else { 0.0 },
     max_pitch_drift_12: if f64_is_finite(raw_cfg.max_pitch_drift_12) { f64_max(0.0, raw_cfg.max_pitch_drift_12) } else { 0.0 },
+    low_evidence_pitch_drift_12: if f64_is_finite(raw_cfg.low_evidence_pitch_drift_12) { f64_max(0.0, raw_cfg.low_evidence_pitch_drift_12) } else { 0.0 },
     lock_xy: raw_cfg.lock_xy,
     lock_outer_xy: if raw_cfg.lock_xy { false } else { raw_cfg.lock_outer_xy },
+    slide_outer_junctions: if raw_cfg.lock_xy { false } else if raw_cfg.lock_outer_xy { true } else { raw_cfg.slide_outer_junctions },
     seam_data_ratio: if f64_is_finite(raw_cfg.seam_data_ratio) { f64_max(0.0, raw_cfg.seam_data_ratio) } else { 0.0 },
     require_observations: raw_cfg.require_observations,
     max_iters: int_max(1, int_min(200, raw_cfg.max_iters)),
@@ -6710,10 +6866,85 @@ example verify_solver_invariants()
       outer_drift = fd.pitch_drift_12
     }
   }
+  // 27. Outer-edge tangent sliding (`slide_outer_junctions`, enabled under `lock_outer_xy`) slides
+  //     a jittered 2-facet gable ridge endpoint strictly along the collinear outer rake onto `n1 x n2`
+  //     (preserving outer footprint boundary & area identically while closing the seam), and
+  //     `low_evidence_pitch_drift_12` relaxes slope drift on sparse/narrow facets while anchoring strong facets.
+  const gable_shifted = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "south",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(8.0, 0.0), poly.pt2(8.0, 4.2), poly.pt2(0.0, 4.2)],
+        holes: [],
+        plane: poly.plane(0.0, 0.5, 3.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: Some(stats_from_points(
+          [vec3.v3(1.0, 1.0, 3.5), vec3.v3(7.0, 1.0, 3.5), vec3.v3(1.0, 3.0, 4.5), vec3.v3(7.0, 3.0, 4.5)],
+          0.0,
+          0.0
+        )),
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "north",
+        outer: [poly.pt2(0.0, 4.2), poly.pt2(8.0, 4.2), poly.pt2(8.0, 8.0), poly.pt2(0.0, 8.0)],
+        holes: [],
+        plane: poly.plane(0.0, -0.5, 7.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: Some(stats_from_points(
+          [vec3.v3(1.0, 5.0, 4.5), vec3.v3(7.0, 5.0, 4.5), vec3.v3(1.0, 7.0, 3.5), vec3.v3(7.0, 7.0, 3.5)],
+          0.0,
+          0.0
+        )),
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [
+      roof.RoofEdge {
+        p0: poly.pt2(0.0, 4.2),
+        p1: poly.pt2(8.0, 4.2),
+        z0: Some(5.0),
+        z1: Some(5.0),
+        kind: "ridge",
+        seam_role: Some("continuous"),
+        extra: no_meta,
+      },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const gable_res = solve_roof(
+    gable_shifted,
+    SolveConfig {
+      ..default_config(),
+      lock_outer_xy: true,
+      max_vertex_shift_m: 0.35,
+      seam_data_ratio: 1.0,
+      max_pitch_drift_12: 0.75,
+      low_evidence_pitch_drift_12: 3.0,
+    }
+  )
+  const gf0 = gable_res.model.facets[0]
+  // Ridge endpoints slide along x=0 and x=8 from y=4.2 toward y=4.0 (true intersection of z=0.5y+3 and z=-0.5y+7),
+  // keeping x=0.0 and x=8.0 strictly locked on the outer boundary!
   return outer_res.plan_gaps_closed == 0 &&
     outer_res.vertices_snapped >= 1 &&
     outer_res.after_seam_rms_m < 0.005 &&
     outer_drift < 0.05 &&
     out_f0.outer[0].x == 0.0 &&
-    out_f0.outer[0].y == 0.0
+    out_f0.outer[0].y == 0.0 &&
+    gable_res.vertices_snapped >= 2 &&
+    gable_res.after_seam_rms_m < 0.01 &&
+    f64_abs(gf0.outer[3].x - 0.0) < 0.0001 &&
+    f64_abs(gf0.outer[2].x - 8.0) < 0.0001 &&
+    f64_abs(gf0.outer[3].y - 4.0) < 0.02
 }
