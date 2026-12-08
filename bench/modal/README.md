@@ -93,7 +93,7 @@ rift run bench/harness -- \
   --out "/tmp/${OUT_SLUG}-mcp.jsonl"
 
 # Compare pass rates, tokens, and tasks/hour for the OpenAI-compatible agent
-rift run bench/analysis -- --agent openai "/tmp/${OUT_SLUG}-cli.jsonl"
+rift run bench/analysis -- "/tmp/${OUT_SLUG}-cli.jsonl" --agent openai
 ```
 
 ## 4. Run `rift-agent` with `--rift-verify` self-healing
