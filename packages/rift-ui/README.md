@@ -22,6 +22,12 @@ zero-dependency WebAssembly deployment:
 - **Zero-dependency Wasm DOM reconciler (`runtime/dom.mjs`)**: Compiles any
   `rift-ui` app with `rift build --wasm --js` and mounts it onto the browser DOM
   (or a test DOM in Node) in constant memory.
+- **Zero-dependency Expo / React Native host runtime (`runtime/expo.mjs`)**:
+  Renders the exact same compiled `rift-ui` Wasm app natively onto React Native
+  primitives (`SafeAreaView`, `ScrollView`, `View`, `Text`, `Pressable`,
+  `TextInput`, `Switch`, `Modal`) with light/dark semantic themes, incremental
+  `useSyncExternalStore` VNode patching, `Focus` ref routing, and `Navigate`
+  hooks for `expo-router`.
 
 ## Quick start
 
@@ -32,6 +38,26 @@ rift check packages/rift-ui
 # Build the interactive demo to WebAssembly + ESM + TypeScript declarations:
 rift build --wasm --js packages/rift-ui --entry demo.wasm_entry -o dist/ui_demo.wasm
 ```
+
+## Mount in Expo / React Native
+
+```js
+import React from "react";
+import * as RN from "react-native";
+import { router } from "expo-router";
+import { instantiate } from "./dist/ui_demo.mjs";
+import { createRiftExpoComponent } from "./packages/rift-ui/runtime/expo.mjs";
+
+const sdk = await instantiate();
+const { Component: RiftScreen } = createRiftExpoComponent(React, RN, sdk, {
+  theme: "dark",
+  onNavigate: (url) => router.push(url),
+});
+
+export default RiftScreen;
+```
+
+On the Web (`runtime/dom.mjs`), mount `safe_area` / `scroll_view` into a height-bounded container (for example `height: 100vh`) so `scroll_view` scrolls internally instead of expanding the page.
 
 ## Install into a Rift project
 
