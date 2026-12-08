@@ -655,6 +655,23 @@ const mRefLate = mockStore.makeRefCallback(["slot:x"]);
 mRefLate({{ focus() {{ lateFocused += 1; }} }});
 assert(lateFocused === 1, "deferred Command.Focus should fire once newly mounted ref attaches");
 
+// Abandoned deferred focus expires on next committed dispatch
+const noopSdk = {{
+  wasm_init: () => JSON.stringify({{ state: {{ step: 0 }}, tree: {{ t: "empty" }} }}),
+  wasm_step: (_s, kind) =>
+    JSON.stringify({{
+      state: {{ step: kind === "ask" ? 1 : 2 }},
+      patches: [],
+      cmd: kind === "ask" ? {{ op: "focus", target: "ephemeral" }} : {{ op: "noop" }},
+    }}),
+}};
+const expStore = createRiftUiStore(noopSdk);
+expStore.dispatch("ask", "x", "");
+expStore.dispatch("next", "x", "");
+let expiredFocused = 0;
+expStore.makeRefCallback(["ephemeral"])({{ focus() {{ expiredFocused += 1; }} }});
+assert(expiredFocused === 0, "abandoned deferred focus must expire on subsequent dispatch");
+
 // 3. Mobile primitives: safe_area, scroll_view, modal (open/closed/fallback), progress, tab, dark theme
 const mobileDispatches = [];
 const mobileCtx = {{
@@ -800,6 +817,40 @@ const patched = applyVNodePatches(wireNode, [
 assert(patched.attrs.b === "2" && !Object.prototype.hasOwnProperty.call(patched.attrs, "__proto__"), "prototype pollution guard failed");
 assert(!("b" in wireNode.attrs), "applyVNodePatches mutated input node");
 assert(Object.isFrozen(patched) && Object.isFrozen(patched.attrs), "patched node must be frozen");
+
+// Verify disabled Switch & TextInput suppress dispatches, and generic <dialog open> renders inline View.
+const disabledDispatches = [];
+const disabledCtx = {{
+  theme: DEFAULT_LIGHT_THEME,
+  dispatch: (k, t, p) => disabledDispatches.push([k, t, p]),
+  registerRef: () => {{}},
+}};
+const disabledSw = renderVNodeToNative(
+  React,
+  RN,
+  {{ t: "elem", tag: "input", key: "dsw", attrs: {{ type: "checkbox", "data-toggle": "t:1", disabled: "true" }}, children: [] }},
+  disabledCtx
+);
+assert(disabledSw.props.disabled === true, "disabled Switch must set disabled=true");
+disabledSw.props.onValueChange(true);
+const disabledTxt = renderVNodeToNative(
+  React,
+  RN,
+  {{ t: "elem", tag: "input", key: "dtxt", attrs: {{ type: "text", "data-input": "i:1", disabled: "true" }}, children: [] }},
+  disabledCtx
+);
+assert(disabledTxt.props.editable === false, "disabled TextInput must set editable=false");
+disabledTxt.props.onChangeText("blocked");
+disabledTxt.props.onSubmitEditing();
+assert(disabledDispatches.length === 0, "disabled Switch/TextInput must not dispatch");
+
+const inlineDlg = renderVNodeToNative(
+  React,
+  RN,
+  {{ t: "elem", tag: "dialog", key: "nonmodal", attrs: {{ open: "true" }}, children: [{{ t: "text", v: "Inline" }}] }},
+  disabledCtx
+);
+assert(inlineDlg.type === RN.View, "generic <dialog open> without data-role=modal must render inline View");
 
 if (activeUnsub) activeUnsub();
 console.log("RIFT_UI_EXPO_OK");

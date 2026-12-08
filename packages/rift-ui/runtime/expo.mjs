@@ -408,6 +408,8 @@ export function createRiftUiStore(sdk, options = {}) {
     const cmd = res.cmd || { op: "noop" };
 
     // Commit state and snapshot atomically only after patches succeed.
+    // Expire any unfulfilled deferred focus from an earlier update.
+    pendingFocusTarget = null;
     stateJson = nextStateJson;
     snapshot = Object.freeze({
       state: deepFreeze(res.state),
@@ -518,8 +520,8 @@ export function renderVNodeToNative(React, RN, vnode, ctx, fallbackKey = "0", in
     );
   }
 
-  // Cross-platform modal overlay
-  if (role === "modal" || vnode.tag === "dialog") {
+  // Cross-platform modal overlay (opt-in via data-role="modal"; generic <dialog> stays inline).
+  if (role === "modal") {
     const isOpen =
       Object.prototype.hasOwnProperty.call(attrs, "open") && attrs.open !== "false";
     if (!isOpen) {
@@ -574,6 +576,32 @@ export function renderVNodeToNative(React, RN, vnode, ctx, fallbackKey = "0", in
         },
       },
       modalContent
+    );
+  }
+
+  // Generic non-modal <dialog> renders inline only when open, matching browser HTML semantics.
+  if (vnode.tag === "dialog") {
+    const isOpen =
+      Object.prototype.hasOwnProperty.call(attrs, "open") && attrs.open !== "false";
+    if (!isOpen) {
+      return null;
+    }
+    return h(
+      View,
+      {
+        key: elemKey,
+        testID: vnode.key || undefined,
+        accessibilityLabel: attrs["aria-label"] || undefined,
+        style: {
+          backgroundColor: theme.surface,
+          borderColor: theme.border,
+          borderWidth: 1,
+          borderRadius: 12,
+          padding: 12,
+          ...boxStyle,
+        },
+      },
+      ...renderChildren(false)
     );
   }
 
@@ -749,6 +777,8 @@ export function renderVNodeToNative(React, RN, vnode, ctx, fallbackKey = "0", in
   // Controlled text input or checkbox switch
   if (vnode.tag === "input") {
     const inputType = attrs.type || "text";
+    const disabled =
+      Object.prototype.hasOwnProperty.call(attrs, "disabled") && attrs.disabled !== "false";
     if (inputType === "checkbox" || attrs["data-toggle"]) {
       const toggleId = attrs["data-toggle"] || "";
       const checked =
@@ -758,10 +788,12 @@ export function renderVNodeToNative(React, RN, vnode, ctx, fallbackKey = "0", in
         ref: bindRef([toggleId, vnode.key]),
         testID: vnode.key || toggleId || undefined,
         value: checked,
+        disabled,
         accessibilityRole: "switch",
         accessibilityLabel: attrs["aria-label"] || undefined,
+        accessibilityState: { disabled, checked },
         onValueChange: (nextVal) => {
-          if (toggleId) {
+          if (!disabled && toggleId) {
             dispatch("toggle", toggleId, nextVal ? "true" : "false");
           }
         },
@@ -781,22 +813,24 @@ export function renderVNodeToNative(React, RN, vnode, ctx, fallbackKey = "0", in
       value: attrs.value ?? "",
       placeholder: attrs.placeholder ?? "",
       placeholderTextColor: theme.placeholder,
+      editable: !disabled,
       secureTextEntry: inputType === "password",
       keyboardType,
       accessibilityLabel: attrs["aria-label"] || undefined,
+      accessibilityState: { disabled },
       onChangeText: (text) => {
-        if (inputId) {
+        if (!disabled && inputId) {
           dispatch("input", inputId, String(text ?? ""));
         }
       },
       onSubmitEditing: () => {
-        if (inputId) {
+        if (!disabled && inputId) {
           dispatch("keydown", inputId, "Enter");
         }
       },
       onKeyPress: (ev) => {
         const key = ev && ev.nativeEvent && ev.nativeEvent.key;
-        if (inputId && key && key !== "Enter") {
+        if (!disabled && inputId && key && key !== "Enter") {
           dispatch("keydown", inputId, String(key));
         }
       },

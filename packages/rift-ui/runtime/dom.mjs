@@ -28,16 +28,28 @@ function createDomNode(doc, vnode) {
   return el;
 }
 
-function isModalDialogEl(el) {
+function isDialogTag(el) {
   if (!el) return false;
-  const tag = (el.tagName || el.tag || "").toLowerCase();
-  if (tag !== "dialog") return false;
-  return Boolean(el.getAttribute && el.getAttribute("data-role") === "modal");
+  return (el.tagName || el.tag || "").toLowerCase() === "dialog";
+}
+
+function isModalDialogEl(el) {
+  return isDialogTag(el) && Boolean(el.getAttribute && el.getAttribute("data-role") === "modal");
+}
+
+function isManagedModalEl(el) {
+  return (
+    isDialogTag(el) &&
+    Boolean(
+      el.getAttribute &&
+        (el.getAttribute("data-role") === "modal" || el.getAttribute("data-rift-open") !== null)
+    )
+  );
 }
 
 function closeModalDialogsInSubtree(node) {
   if (!node) return;
-  if (isModalDialogEl(node) && node.open && typeof node.close === "function") {
+  if (isManagedModalEl(node) && node.open && typeof node.close === "function") {
     node.close();
   }
   const kids = node.childNodes || [];
@@ -46,7 +58,23 @@ function closeModalDialogsInSubtree(node) {
   }
 }
 
+function releaseModalOwnership(el) {
+  if (!isDialogTag(el) || !el.getAttribute) return;
+  const riftOpen = el.getAttribute("data-rift-open");
+  if (riftOpen === null) return;
+  el.removeAttribute("data-rift-open");
+  if (el.open && typeof el.close === "function") {
+    el.close();
+  }
+  if (riftOpen !== "false") {
+    el.setAttribute("open", riftOpen);
+  }
+}
+
 function applyAttr(el, name, value) {
+  if (name === "data-role" && value !== "modal" && isDialogTag(el)) {
+    releaseModalOwnership(el);
+  }
   if (name === "open" && isModalDialogEl(el) && typeof el.showModal === "function") {
     el.setAttribute("data-rift-open", value);
     return;
@@ -64,11 +92,15 @@ function applyAttr(el, name, value) {
 }
 
 function removeAttr(el, name) {
-  if (name === "open" && isModalDialogEl(el) && typeof el.showModal === "function") {
+  if (name === "data-role" && isDialogTag(el)) {
+    releaseModalOwnership(el);
+  }
+  if (name === "open" && isManagedModalEl(el) && typeof el.showModal === "function") {
     el.removeAttribute("data-rift-open");
     if (el.open && typeof el.close === "function") {
       el.close();
     }
+    el.removeAttribute("open");
     return;
   }
   if (name === "checked" && "checked" in el) {
@@ -202,6 +234,7 @@ export function mountRiftUi(sdk, container, options = {}) {
       if (!boundDialogs.has(node) && typeof node.addEventListener === "function") {
         boundDialogs.add(node);
         node.addEventListener("cancel", (ev) => {
+          if (!isModalDialogEl(node)) return;
           const closeAction = node.getAttribute ? node.getAttribute("data-close-action") : "";
           if (closeAction) {
             if (typeof ev.preventDefault === "function") ev.preventDefault();
@@ -310,6 +343,7 @@ export function mountRiftUi(sdk, container, options = {}) {
         container.removeEventListener("change", onChange);
         container.removeEventListener("keydown", onKeyDown);
       }
+      closeModalDialogsInSubtree(rootNode);
       if (rootNode.parentNode) {
         rootNode.parentNode.removeChild(rootNode);
       }
