@@ -160,6 +160,99 @@ function divider(key: Text) -> Node {
   return Node.Elem("hr", key, [attr("data-role", "divider")], [])
 }
 
+/// Safe-area root viewport container (`<SafeAreaView>` on Expo/RN, `<main>` on Web).
+function safe_area(key: Text, pad: style.Space, children: List<Node>) -> Node {
+  const b = style.stack_box(style.Space.Sm, pad)
+  return Node.Elem(
+    "main",
+    key,
+    [attr("style", style.box_to_css(b) + ";flex:1"), attr("data-role", "safe-area")],
+    children
+  )
+}
+
+/// Scrollable vertical container (`<ScrollView>` on Expo/RN, overflow-y scroll on Web).
+function scroll_view(key: Text, gap: style.Space, pad: style.Space, children: List<Node>) -> Node {
+  const b = style.stack_box(gap, pad)
+  return Node.Elem(
+    "div",
+    key,
+    [attr("style", style.box_to_css(b) + ";overflow-y:auto"), attr("data-role", "scroll")],
+    children
+  )
+}
+
+/// Cross-platform modal overlay (`<Modal>` on Expo/RN, `<dialog open>` on Web).
+/// Renders `Node.Empty` when `open` is `false`.
+function modal(
+  key: Text,
+  title: Text,
+  close_action_id: Text,
+  open: Bool,
+  children: List<Node>
+) -> Node {
+  if !open {
+    return Node.Empty
+  }
+  return Node.Elem(
+    "dialog",
+    key,
+    [
+      attr("open", "true"),
+      attr("data-role", "modal"),
+      attr("data-close-action", close_action_id),
+      attr("aria-label", title),
+    ],
+    children
+  )
+}
+
+/// Bounded progress indicator (`safe_max >= 1`, `0 <= clamped <= safe_max`).
+function progress(
+  key: Text,
+  value: I64,
+  max_v: I64,
+  tone: style.Tone,
+  aria_label: Text
+) -> Node {
+  const safe_max = int_max(1, max_v)
+  const clamped = int_max(0, int_min(safe_max, value))
+  const pct = (clamped * 100) / safe_max
+  return Node.Elem(
+    "div",
+    key,
+    [
+      attr("role", "progressbar"),
+      attr("data-role", "progress"),
+      attr("data-tone", style.tone_name(tone)),
+      attr("data-value", text_of_int(clamped)),
+      attr("data-max", text_of_int(safe_max)),
+      attr("aria-valuenow", text_of_int(clamped)),
+      attr("aria-valuemax", text_of_int(safe_max)),
+      attr("aria-label", aria_label),
+    ],
+    [Node.Text(text_of_int(pct) + "%")]
+  )
+}
+
+/// Interactive tab button with explicit selected state for segmented bars & bottom tabs.
+function tab(key: Text, action_id: Text, label_text: Text, selected: Bool) -> Node {
+  return Node.Elem(
+    "button",
+    key,
+    [
+      attr("type", "button"),
+      attr("role", "tab"),
+      attr("data-role", "tab"),
+      attr("data-action", action_id),
+      attr("aria-selected", if selected { "true" } else { "false" }),
+      attr("aria-label", label_text),
+      attr("data-tone", if selected { "primary" } else { "muted" }),
+    ],
+    [Node.Text(label_text)]
+  )
+}
+
 /// Looks up an attribute by name.
 function get_attr(attrs: List<Attr>, name: Text) -> Option<Text> {
   for a in attrs {
@@ -263,6 +356,14 @@ function audit_walk(n: Node, path: Text, acc: List<AuditIssue>) -> List<AuditIss
           AuditIssue { code: "UI004", path: cur, message: "heading has empty text" }
         )
       }
+      if tag == "dialog" {
+        if !has_non_empty_attr(attrs, "aria-label") || !has_non_empty_attr(attrs, "data-close-action") {
+          issues = list_push<AuditIssue>(
+            issues,
+            AuditIssue { code: "UI006", path: cur, message: "modal dialog requires non-empty aria-label and data-close-action" }
+          )
+        }
+      }
       // Check for duplicate non-empty sibling keys.
       var seen = map_empty<Text, Bool>()
       var idx = 0
@@ -297,6 +398,8 @@ function audit_tree(root: Node) -> List<AuditIssue>
 example list_length<AuditIssue>(audit_tree(card("root", style.Space.Md, [heading("t", 1, "Tasks"), button("add", "task:add", style.Tone.Primary, "Add", false), text_input("d", "task:draft", "", "New...", "New task")]))) == 0
 example list_length<AuditIssue>(audit_tree(stack("root", style.Space.Sm, style.Space.None, [elem("button", "dup", [], []), elem("button", "dup", [attr("data-action", "ok")], [text("OK")])]))) == 3
 example list_length<AuditIssue>(audit_tree(button("b", "save", style.Tone.Primary, "   ", false))) == 1
+example list_length<AuditIssue>(audit_tree(safe_area("app", style.Space.Md, [scroll_view("list", style.Space.Sm, style.Space.None, [progress("p", 3, 4, style.Tone.Success, "Done"), tab("t1", "tab:all", "All", true)]), modal("m", "Confirm", "modal:close", true, [heading("mh", 2, "Sure?")])]))) == 0
+example list_length<AuditIssue>(audit_tree(modal("m", "", "", true, []))) == 1
 {
   return audit_walk(root, "", [])
 }

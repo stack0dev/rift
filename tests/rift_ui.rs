@@ -275,3 +275,391 @@ console.log("RIFT_UI_DOM_OK");
         "RIFT_UI_DOM_OK"
     );
 }
+
+#[test]
+fn rift_ui_wasm_and_expo_native_runtime_work_end_to_end_in_node() {
+    if !common::bounded("node --version", || {
+        Command::new("node").arg("--version").output()
+    })
+    .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+
+    let dir = TestDir::new("rift-ui-expo-wasm");
+    let wasm_out = dir.join("ui_demo.wasm");
+    let js_out = dir.join("ui_demo.mjs");
+    let expo_runtime = Path::new(PACKAGE).join("runtime/expo.mjs");
+
+    let build = common::bounded("rift build --wasm --js rift-ui expo", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "build",
+                "--wasm",
+                "--js",
+                PACKAGE,
+                "--entry",
+                "demo.wasm_entry",
+                "-o",
+                wasm_out.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "wasm build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let runner = format!(
+        r#"
+import {{ pathToFileURL }} from "node:url";
+const {{ instantiate }} = await import(pathToFileURL({:?}).href);
+const {{
+  DEFAULT_DARK_THEME,
+  DEFAULT_LIGHT_THEME,
+  applyVNodePatches,
+  parseBoxStyle,
+  resolveTheme,
+  createRiftUiStore,
+  renderVNodeToNative,
+  createRiftExpoComponent,
+}} = await import(pathToFileURL({:?}).href);
+
+function assert(cond, msg) {{
+  if (!cond) throw new Error("ASSERT FAILED: " + msg);
+}}
+
+// Lightweight React + React Native harness for headless Node verification.
+let activeUnsub = null;
+let notifyCount = 0;
+const React = {{
+  createElement(type, props, ...children) {{
+    return {{ type, props: props || {{}}, children: children.flat() }};
+  }},
+  useSyncExternalStore(subscribe, getSnapshot) {{
+    if (activeUnsub) activeUnsub();
+    activeUnsub = subscribe(() => {{
+      notifyCount += 1;
+    }});
+    return getSnapshot();
+  }},
+}};
+
+const RN = {{
+  View: "RN.View",
+  Text: "RN.Text",
+  Pressable: "RN.Pressable",
+  TextInput: "RN.TextInput",
+  Switch: "RN.Switch",
+  ScrollView: "RN.ScrollView",
+  Modal: "RN.Modal",
+  SafeAreaView: "RN.SafeAreaView",
+}};
+
+function collectElText(el) {{
+  if (el === null || el === undefined || typeof el === "boolean") return "";
+  if (typeof el === "string" || typeof el === "number") return String(el);
+  return (el.children || []).map(collectElText).filter(Boolean).join(" ");
+}}
+
+function findAll(el, pred, acc = []) {{
+  if (!el || typeof el !== "object") return acc;
+  if (pred(el)) acc.push(el);
+  for (const ch of el.children || []) findAll(ch, pred, acc);
+  return acc;
+}}
+
+function findOne(el, pred, label) {{
+  const found = findAll(el, pred);
+  assert(found.length === 1, `expected 1 match for ${{label}}, got ${{found.length}}`);
+  return found[0];
+}}
+
+// Commit ref callbacks the way React does across renders.
+let committedRefs = [];
+function commitTree(el) {{
+  for (const old of committedRefs) old(null);
+  committedRefs = [];
+  const focusHandles = new Map();
+  function walk(node) {{
+    if (!node || typeof node !== "object") return;
+    if (typeof node.props?.ref === "function") {{
+      const handle = {{
+        testID: node.props.testID,
+        focusCount: 0,
+        focus() {{
+          this.focusCount += 1;
+        }},
+      }};
+      node.props.ref(handle);
+      committedRefs.push(node.props.ref);
+      if (node.props.testID) focusHandles.set(node.props.testID, handle);
+    }}
+    for (const ch of node.children || []) walk(ch);
+  }}
+  walk(el);
+  return focusHandles;
+}}
+
+// 1. Full compiled Wasm task app running through createRiftExpoComponent
+const sdk = await instantiate();
+const focusedIds = [];
+const expoApp = createRiftExpoComponent(React, RN, sdk, {{
+  theme: "light",
+  onFocus: (targetId) => focusedIds.push(targetId),
+}});
+
+const snap0 = expoApp.store.getSnapshot();
+let tree = expoApp.Component();
+let handles = commitTree(tree);
+assert(collectElText(tree).includes("Rift UI Tasks"), "initial RN render missing title");
+
+// Verify numeric RN styles parsed from box_to_css (no CSS strings leaking).
+const styledRows = findAll(
+  tree,
+  (e) => e.type === RN.View && e.props.style && e.props.style.flexDirection === "row"
+);
+assert(styledRows.length >= 2, "expected RN row Views with numeric styles");
+assert(typeof styledRows[0].props.style.gap === "number", "gap must be numeric in RN style");
+
+// Type into TextInput via onChangeText
+const draftInput0 = findOne(tree, (e) => e.type === RN.TextInput, "draft TextInput");
+assert(draftInput0.props.value === "", "initial draft value must be empty");
+draftInput0.props.onChangeText("Ship Expo");
+assert(notifyCount === 1, "useSyncExternalStore listener should fire on dispatch");
+const snap1 = expoApp.store.getSnapshot();
+assert(snap1.version === 1, "snapshot version should increment");
+assert(snap0.tree !== snap1.tree, "snapshots must be immutable new references");
+
+tree = expoApp.Component();
+handles = commitTree(tree);
+const draftInput1 = findOne(tree, (e) => e.type === RN.TextInput, "draft TextInput after input");
+assert(draftInput1.props.value === "Ship Expo", "controlled TextInput value did not update");
+
+// Verify onKeyPress Enter does NOT double-submit (onSubmitEditing owns Enter).
+draftInput1.props.onKeyPress({{ nativeEvent: {{ key: "Enter" }} }});
+assert(expoApp.getState().tasks.length === 2, "onKeyPress Enter must not submit");
+
+// Submit via onSubmitEditing -> adds task + runs Command.Focus("task:draft")
+const draftHandle = handles.get("draft");
+assert(draftHandle && draftHandle.focusCount === 0, "expected mounted draft TextInput handle");
+draftInput1.props.onSubmitEditing();
+assert(expoApp.getState().tasks.length === 3, "onSubmitEditing should add task");
+assert(expoApp.getState().draft === "", "onSubmitEditing should clear draft");
+assert(draftHandle.focusCount === 1, "Command.Focus should invoke .focus() on TextInput ref");
+assert(focusedIds.includes("task:draft"), "onFocus callback should receive task:draft");
+
+tree = expoApp.Component();
+handles = commitTree(tree);
+assert(collectElText(tree).includes("Ship Expo"), "RN tree missing newly added task");
+
+// Toggle Switch for task 2
+const switch2 = findOne(
+  tree,
+  (e) => e.type === RN.Switch && e.props.testID === "chk-2",
+  "task 2 Switch"
+);
+assert(switch2.props.value === false, "task 2 switch should start unchecked");
+switch2.props.onValueChange(true);
+tree = expoApp.Component();
+const switch2After = findOne(
+  tree,
+  (e) => e.type === RN.Switch && e.props.testID === "chk-2",
+  "task 2 Switch after toggle"
+);
+assert(switch2After.props.value === true, "task 2 switch should be checked");
+
+// Press filter:done Pressable -> verify aria-pressed -> accessibilityState.selected
+const doneBtn = findOne(
+  tree,
+  (e) => e.type === RN.Pressable && e.props.testID === "filter:done",
+  "filter:done Pressable"
+);
+doneBtn.props.onPress();
+tree = expoApp.Component();
+const doneBtnActive = findOne(
+  tree,
+  (e) => e.type === RN.Pressable && e.props.testID === "filter:done",
+  "active filter:done Pressable"
+);
+assert(doneBtnActive.props.accessibilityState?.selected === true, "active filter should set selected=true");
+assert(!collectElText(tree).includes("Ship Expo"), "filter:done leaked active task");
+
+// Switch back to all and delete task 1
+findOne(tree, (e) => e.type === RN.Pressable && e.props.testID === "filter:all", "filter:all").props.onPress();
+tree = expoApp.Component();
+findOne(tree, (e) => e.type === RN.Pressable && e.props.testID === "del-1", "del-1").props.onPress();
+assert(expoApp.getState().tasks.length === 2, "delete Pressable should remove task 1");
+
+// 2. Stale-unmount safety on makeRefCallback
+const refA = expoApp.store.makeRefCallback(["slot:x"]);
+const refB = expoApp.store.makeRefCallback(["slot:x"]);
+let focusedB = 0;
+const instA = {{ focus() {{ throw new Error("stale ref A focused"); }} }};
+const instB = {{ focus() {{ focusedB += 1; }} }};
+refA(instA);
+refB(instB);
+refA(null); // stale unmount must NOT delete instB
+const navEvents = [];
+const emitEvents = [];
+const mockSdk = {{
+  wasm_init: () => JSON.stringify({{ state: {{ n: 0 }}, tree: {{ t: "empty" }} }}),
+  wasm_step: (_s, kind, target, payload) =>
+    JSON.stringify({{
+      state: {{ n: 1 }},
+      patches: [],
+      cmd: {{
+        op: "batch",
+        commands: [
+          {{ op: "focus", target: "slot:x" }},
+          {{ op: "navigate", route: "/tasks/42" }},
+          {{ op: "emit", name: kind, payload: `${{target}}:${{payload}}` }},
+        ],
+      }},
+    }}),
+}};
+const mockStore = createRiftUiStore(mockSdk, {{
+  onNavigate: (r) => navEvents.push(r),
+  onEmit: (n, p) => emitEvents.push([n, p]),
+}});
+const mRefA = mockStore.makeRefCallback(["slot:x"]);
+const mRefB = mockStore.makeRefCallback(["slot:x"]);
+mRefA(instA);
+mRefB(instB);
+mRefA(null);
+mockStore.dispatch("click", "go", "ok");
+assert(focusedB === 1, "stale ref unmount clobbered active ref");
+assert(navEvents[0] === "/tasks/42", "Command.Navigate failed");
+assert(emitEvents[0][0] === "click" && emitEvents[0][1] === "go:ok", "Command.Emit failed");
+
+// 3. Mobile primitives: safe_area, scroll_view, modal (open/closed/fallback), progress, tab, dark theme
+const mobileDispatches = [];
+const mobileCtx = {{
+  theme: resolveTheme("dark"),
+  dispatch: (k, t, p) => mobileDispatches.push([k, t, p]),
+  registerRef: () => {{}},
+}};
+
+const mobileVNode = {{
+  t: "elem",
+  tag: "main",
+  key: "screen",
+  attrs: {{ "data-role": "safe-area", style: "display:flex;flex-direction:column;padding:12px" }},
+  children: [
+    {{
+      t: "elem",
+      tag: "div",
+      key: "scroller",
+      attrs: {{ "data-role": "scroll", style: "display:flex;flex-direction:column;gap:8px;flex:2;overflow-y:auto" }},
+      children: [
+        {{
+          t: "elem",
+          tag: "div",
+          key: "prog",
+          attrs: {{ "data-role": "progress", "data-tone": "success", "data-value": "1", "data-max": "3", "aria-label": "Upload" }},
+          children: [],
+        }},
+        {{
+          t: "elem",
+          tag: "button",
+          key: "tab-active",
+          attrs: {{ "data-role": "tab", role: "tab", "data-action": "tab:1", "aria-selected": "true", "data-tone": "primary" }},
+          children: [{{ t: "text", v: "Overview" }}],
+        }},
+        {{
+          t: "elem",
+          tag: "button",
+          key: "btn-disabled",
+          attrs: {{ "data-action": "nope", disabled: "true" }},
+          children: [{{ t: "text", v: "Locked" }}],
+        }},
+      ],
+    }},
+    {{
+      t: "elem",
+      tag: "dialog",
+      key: "confirm-modal",
+      attrs: {{ open: "true", "data-role": "modal", "data-close-action": "modal:close", "aria-label": "Confirm" }},
+      children: [{{ t: "text", v: "Proceed?" }}],
+    }},
+    {{
+      t: "elem",
+      tag: "dialog",
+      key: "closed-modal",
+      attrs: {{ open: "false", "data-role": "modal", "data-close-action": "modal:close", "aria-label": "Hidden" }},
+      children: [{{ t: "text", v: "Secret" }}],
+    }},
+  ],
+}};
+
+const renderedMobile = renderVNodeToNative(React, RN, mobileVNode, mobileCtx);
+assert(renderedMobile.type === RN.SafeAreaView, "safe_area should render SafeAreaView");
+assert(renderedMobile.props.style.backgroundColor === DEFAULT_DARK_THEME.background, "dark theme background mismatch");
+
+const scrollEl = findOne(renderedMobile, (e) => e.type === RN.ScrollView, "ScrollView");
+assert(scrollEl.props.style.flex === 2, "ScrollView flex should stay on outer style");
+assert(scrollEl.props.contentContainerStyle.gap === 8, "ScrollView gap should live on contentContainerStyle");
+assert(!("overflow-y" in scrollEl.props.contentContainerStyle), "web overflow-y should be dropped");
+
+const progEl = findOne(renderedMobile, (e) => e.props?.accessibilityRole === "progressbar", "progress");
+assert(progEl.props.accessibilityValue.now === 1 && progEl.props.accessibilityValue.max === 3, "progress a11y value mismatch");
+assert(collectElText(progEl) === "33%", "progress pct should match Rift integer truncation (33%)");
+
+const tabEl = findOne(renderedMobile, (e) => e.props?.accessibilityRole === "tab", "tab");
+assert(tabEl.props.accessibilityState.selected === true, "tab selected state mismatch");
+
+const disabledBtn = findOne(renderedMobile, (e) => e.props?.testID === "btn-disabled", "disabled btn");
+disabledBtn.props.onPress();
+assert(mobileDispatches.length === 0, "disabled Pressable must not dispatch");
+
+const modalEl = findOne(renderedMobile, (e) => e.type === RN.Modal, "open Modal");
+assert(modalEl.props.visible === true, "Modal should be visible");
+assert(!collectElText(renderedMobile).includes("Secret"), "closed modal must render null");
+modalEl.props.onRequestClose();
+assert(
+  mobileDispatches.length === 1 &&
+    mobileDispatches[0][0] === "click" &&
+    mobileDispatches[0][1] === "modal:close",
+  "Modal onRequestClose should dispatch click on data-close-action"
+);
+
+// 4. parseBoxStyle & prototype-pollution guard in applyVNodePatches
+const parsed = parseBoxStyle("display:flex;border:none;border-radius:10px;width:100%;padding:8px", DEFAULT_LIGHT_THEME);
+assert(!("display" in parsed) && !("borderWidth" in parsed), "display and border:none must be skipped");
+assert(parsed.borderRadius === 10 && parsed.width === "100%" && parsed.padding === 8, "parseBoxStyle mismatch");
+
+const baseNode = {{ t: "elem", tag: "div", key: "k", attrs: {{ a: "1" }}, children: [] }};
+const patched = applyVNodePatches(baseNode, [
+  {{ op: "set_attr", name: "__proto__", value: "polluted" }},
+  {{ op: "set_attr", name: "constructor", value: "polluted" }},
+  {{ op: "set_attr", name: "b", value: "2" }},
+]);
+assert(patched.attrs.b === "2" && !Object.prototype.hasOwnProperty.call(patched.attrs, "__proto__"), "prototype pollution guard failed");
+assert(!("b" in baseNode.attrs), "applyVNodePatches mutated input node");
+
+if (activeUnsub) activeUnsub();
+console.log("RIFT_UI_EXPO_OK");
+"#,
+        js_out.to_str().unwrap(),
+        expo_runtime.to_str().unwrap()
+    );
+
+    let run = common::bounded("node rift-ui expo runtime", || {
+        Command::new("node")
+            .args(["--input-type=module", "-e", &runner])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        run.status.success(),
+        "node rift-ui expo failed: {}\nstdout: {}",
+        String::from_utf8_lossy(&run.stderr),
+        String::from_utf8_lossy(&run.stdout)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "RIFT_UI_EXPO_OK"
+    );
+}
