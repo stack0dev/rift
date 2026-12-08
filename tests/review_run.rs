@@ -339,6 +339,7 @@ fn a_run_snapshot_outside_its_own_group_stops_only_itself() {
         tasks: 1,
         replays: Vec::new(),
         behavior: false,
+        sandbox: None,
     };
     let mut child = Command::new(env!("CARGO_BIN_EXE_rift"))
         .arg("run-snapshot")

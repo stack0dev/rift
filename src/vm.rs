@@ -3644,11 +3644,73 @@ fn run_all(
         run = run.judged_by(Box::new(|trap| crate::stops::audit::judge(ws, trap)));
     }
     let _restore_terminal = RestoreTerminal(&run);
-    let (result, mut stats, path) = if tasks > 1 {
+    let timeout_ms = run.timeout_ms();
+    let (mut result, mut stats, path) = if let Some(ms) = timeout_ms {
+        struct WatchdogGuard<'a> {
+            done: &'a std::sync::Mutex<bool>,
+            wake: &'a std::sync::Condvar,
+        }
+        impl Drop for WatchdogGuard<'_> {
+            fn drop(&mut self) {
+                *crate::channel::lock(self.done) = true;
+                self.wake.notify_all();
+            }
+        }
+        let done = std::sync::Mutex::new(false);
+        let wake = std::sync::Condvar::new();
+        std::thread::scope(|s| {
+            let run_ref = &run;
+            let done_ref = &done;
+            let wake_ref = &wake;
+            let _watchdog = s.spawn(move || {
+                let mut g = crate::channel::lock(done_ref);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+                while !*g {
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        run_ref.stop_timeout();
+                        return;
+                    }
+                    let (ng, _) = wake_ref
+                        .wait_timeout(g, deadline.saturating_duration_since(now))
+                        .unwrap_or_else(|e| e.into_inner());
+                    g = ng;
+                }
+            });
+            // Guard notifies the watchdog on both normal return and panic unwind.
+            let _notify_on_exit = WatchdogGuard {
+                done: &done,
+                wake: &wake,
+            };
+            if tasks > 1 {
+                run_on_threads(ws, entry, args, &run, limits)
+            } else {
+                run_alone(ws, entry, args, &run, limits)
+            }
+        })
+    } else if tasks > 1 {
         run_on_threads(ws, entry, args, &run, limits)
     } else {
         run_alone(ws, entry, args, &run, limits)
     };
+    if run.timed_out()
+        && let Some(ms) = timeout_ms
+    {
+        let msg = format!("run timed out after {ms} ms");
+        result = Err(match result {
+            Err(mut trap) => {
+                trap.message = msg;
+                trap
+            }
+            Ok(_) => Trap {
+                message: msg,
+                frames: Vec::new(),
+                omitted: 0,
+                spawns: Vec::new(),
+                waiting: Waited::Tasks(Vec::new()),
+            },
+        });
+    }
     stats.steps = run.counted();
     // A host that records gets how the tasks stood when the run did not end well.
     if !ended_well(ws, entry, &result)

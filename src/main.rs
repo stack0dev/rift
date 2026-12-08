@@ -96,6 +96,18 @@ Commands:
                       (the bytecode interpreter)
       --audit-proofs  Keep every check, and report a check that fails at a
                       site that is proved not to stop
+      --fs-root DIR   Confine `fs`, TLS PEM, Unix socket, and `process_run_in` paths to DIR
+      --net-allow R   Allow outbound `net`/`tls`/`udp` only to rule R (host, *.domain, IP,
+                      or CIDR, optional :port; repeatable or comma-separated)
+      --net-deny-private
+                      Block outbound connections/sends to private, loopback, link-local,
+                      or cloud metadata IPs after DNS resolution
+      --deny-listen   Block `net_listen`, `udp_bind`, and `unix_listen`
+      --env-allow V   Allow `env_get` only for variable(s) V (repeatable or comma-separated)
+      --deny-effect E Deny effect category E (`io`, `net`, `fs`, `clock`, `random`, `env`,
+                      `process`, `ffi`; repeatable or comma-separated)
+      --timeout-ms N  Stop the run after N milliseconds wall-clock time
+      --sandbox-json F Load runtime sandbox configuration from JSON file F
       --json          Print a run-time error as JSON on stderr
   build [PATH...] --out FILE
                       Check and build a standalone native executable.
@@ -510,13 +522,69 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             "max-steps",
             "native",
             "tasks",
+            "fs-root",
+            "net-allow",
+            "env-allow",
+            "deny-effect",
+            "timeout-ms",
+            "sandbox-json",
         ],
-        &["json", "audit-proofs"],
+        &["json", "audit-proofs", "net-deny-private", "deny-listen"],
         true,
     )?
     else {
         return Ok(ExitCode::SUCCESS);
     };
+    let mut sandbox = match args.value("sandbox-json") {
+        Some(path) => {
+            let text = std::fs::read_to_string(path)
+                .map_err(|e| format!("cannot read sandbox config `{path}`: {e}"))?;
+            let base = Path::new(path).parent();
+            rift::sandbox::Sandbox::parse_json_str(&text, base)?
+        }
+        None => rift::sandbox::Sandbox::default(),
+    };
+    if let Some(root) = args.value("fs-root") {
+        sandbox.set_fs_root(Path::new(root))?;
+    }
+    if args.has("net-deny-private") {
+        sandbox.net_deny_private = true;
+    }
+    if args.has("deny-listen") {
+        sandbox.deny_listen = true;
+    }
+    for raw_rule in args.values("net-allow") {
+        let rules = sandbox.net_allow.get_or_insert_with(Vec::new);
+        for part in raw_rule.split(',') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                rules.push(rift::sandbox::NetRule::parse(trimmed)?);
+            }
+        }
+    }
+    for raw_env in args.values("env-allow") {
+        let vars = sandbox.env_allow.get_or_insert_with(Vec::new);
+        for part in raw_env.split(',') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                vars.push(trimmed.to_string());
+            }
+        }
+    }
+    for raw_eff in args.values("deny-effect") {
+        for part in raw_eff.split(',') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() {
+                sandbox.deny_effect_name(trimmed)?;
+            }
+        }
+    }
+    if let Some(ms) = args.opt_num("timeout-ms")? {
+        if ms == 0 {
+            return Err("--timeout-ms must be at least 1".into());
+        }
+        sandbox.timeout_ms = Some(ms);
+    }
     let threads = args.num("threads", default_threads())?;
     let sources = read_sources(&args.positional)?;
     let (mut ws, _) = Workspace::build(named_texts(&sources), threads);
@@ -575,7 +643,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             if trace.program != hash {
                 report!("rift: note: the program changed since `{path}` was recorded");
             }
-            let mut host = ReplayHost::new(stdout, trace);
+            let mut host = ReplayHost::new(stdout, trace).with_timeout(sandbox.timeout_ms);
             let (result, error_path) =
                 vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
             let flushed = if result.is_err() {
@@ -591,8 +659,9 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             )
         }
         None => {
-            let mut host =
-                LiveHost::new(stdout, args.value("record").is_some()).with_args(args.rest.clone());
+            let mut host = LiveHost::new(stdout, args.value("record").is_some())
+                .with_args(args.rest.clone())
+                .with_sandbox(sandbox);
             let (result, error_path) =
                 vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
             let flushed = if result.is_err() {
