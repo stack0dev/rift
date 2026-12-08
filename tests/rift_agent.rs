@@ -355,10 +355,14 @@ fn api_key_env_reads_custom_var_without_falling_back_to_openai_key() {
     let server = std::thread::spawn(move || {
         let reply = r#"{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":2}}"#;
         for _ in 0..2 {
-            let (mut stream, _) = listener.accept().unwrap();
-            let (head, _body) = read_http_request(&mut stream);
+            let (mut stream, _) =
+                common::bounded("accept mock vllm client", || listener.accept().unwrap());
+            let (head, _body) =
+                common::bounded("read mock vllm request", || read_http_request(&mut stream));
             cap_h.lock().unwrap().push(head);
-            send_json_response(&mut stream, "200 OK", reply);
+            common::bounded("write mock vllm response", || {
+                send_json_response(&mut stream, "200 OK", reply);
+            });
         }
     });
 
@@ -489,10 +493,15 @@ exit 2
             r#"{"choices":[{"finish_reason":"stop","message":{"content":"Fixed and verified."}}],"usage":{"prompt_tokens":140,"completion_tokens":12}}"#,
         ];
         for reply in replies {
-            let (mut stream, _) = listener.accept().unwrap();
-            let (_head, body) = read_http_request(&mut stream);
+            let (mut stream, _) =
+                common::bounded("accept mock verify client", || listener.accept().unwrap());
+            let (_head, body) = common::bounded("read mock verify request", || {
+                read_http_request(&mut stream)
+            });
             cap_b.lock().unwrap().push(body);
-            send_json_response(&mut stream, "200 OK", reply);
+            common::bounded("write mock verify response", || {
+                send_json_response(&mut stream, "200 OK", reply);
+            });
         }
     });
 

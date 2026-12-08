@@ -58,11 +58,27 @@ example !interpret_verify_output(1, "", "boom", 4096).ok
   return VerifyOutcome { ok: passed, summary: summary }
 }
 
+function run_verify_bounded(cwd: Text, bin: Text, timeout_secs: I64) -> Result<ProcessOutput, Text>
+effects { fs, process }
+{
+  if file_exists("/bin/sh") {
+    const t = text_of_int(timeout_secs)
+    const wrapped = "if command -v timeout >/dev/null 2>&1; then timeout " + t + " \"$1\" verify --json .; else \"$1\" verify --json . & pid=$!; (spid=\"\"; trap '[ -n \"$spid\" ] && kill $spid 2>/dev/null; wait 2>/dev/null; exit 0' TERM; sleep " + t + " & spid=$!; wait $spid; kill -TERM $pid 2>/dev/null; sleep 1 & spid=$!; wait $spid; kill -KILL $pid 2>/dev/null) >/dev/null 2>&1 & wpid=$!; wait $pid; rc=$?; kill -TERM $wpid 2>/dev/null; wait $wpid 2>/dev/null; exit $rc; fi"
+    return process_run_in(cwd, "/bin/sh", ["-c", wrapped, "sh", bin])
+  }
+  return process_run_in(cwd, bin, ["verify", "--json", "."])
+}
+
 function run_rift_verify_gate(cfg: agent_types.AgentConfig) -> VerifyOutcome
-effects { process }
+effects { fs, process, clock }
 {
   const bin = if text_trim(cfg.rift_bin) != "" { text_trim(cfg.rift_bin) } else { "rift" }
-  match process_run_in(cfg.cwd, bin, ["verify", "--json", "."]) {
+  var timeout_secs = 120
+  match agent_tools.remaining_timeout_secs(cfg) {
+    Ok(s) => timeout_secs = s
+    Err(e) => return VerifyOutcome { ok: false, summary: e }
+  }
+  match run_verify_bounded(cfg.cwd, bin, timeout_secs) {
     Ok(out) => return interpret_verify_output(out.status, out.stdout, out.stderr, cfg.max_tool_output_bytes)
     Err(e) => return VerifyOutcome { ok: false, summary: "failed to run `" + bin + " verify --json .`: " + e }
   }
