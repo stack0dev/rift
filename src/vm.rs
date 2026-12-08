@@ -3644,8 +3644,18 @@ fn run_all(
         run = run.judged_by(Box::new(|trap| crate::stops::audit::judge(ws, trap)));
     }
     let _restore_terminal = RestoreTerminal(&run);
-    let timeout_ms = run.sandbox().and_then(|s| s.timeout_ms);
+    let timeout_ms = run.timeout_ms();
     let (mut result, mut stats, path) = if let Some(ms) = timeout_ms {
+        struct WatchdogGuard<'a> {
+            done: &'a std::sync::Mutex<bool>,
+            wake: &'a std::sync::Condvar,
+        }
+        impl Drop for WatchdogGuard<'_> {
+            fn drop(&mut self) {
+                *crate::channel::lock(self.done) = true;
+                self.wake.notify_all();
+            }
+        }
         let done = std::sync::Mutex::new(false);
         let wake = std::sync::Condvar::new();
         std::thread::scope(|s| {
@@ -3667,14 +3677,16 @@ fn run_all(
                     g = ng;
                 }
             });
-            let out = if tasks > 1 {
+            // Guard notifies the watchdog on both normal return and panic unwind.
+            let _notify_on_exit = WatchdogGuard {
+                done: &done,
+                wake: &wake,
+            };
+            if tasks > 1 {
                 run_on_threads(ws, entry, args, &run, limits)
             } else {
                 run_alone(ws, entry, args, &run, limits)
-            };
-            *crate::channel::lock(&done) = true;
-            wake.notify_all();
-            out
+            }
         })
     } else if tasks > 1 {
         run_on_threads(ws, entry, args, &run, limits)

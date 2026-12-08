@@ -643,7 +643,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             if trace.program != hash {
                 report!("rift: note: the program changed since `{path}` was recorded");
             }
-            let mut host = ReplayHost::new(stdout, trace);
+            let mut host = ReplayHost::new(stdout, trace).with_timeout(sandbox.timeout_ms);
             let (result, error_path) =
                 vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
             let flushed = if result.is_err() {

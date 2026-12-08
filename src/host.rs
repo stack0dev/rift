@@ -222,6 +222,12 @@ pub trait Host: Send {
         None
     }
 
+    /// Optional cooperative wall-clock deadline in milliseconds (applies to both live and
+    /// replay runs, independent of live capability restrictions).
+    fn timeout_ms(&self) -> Option<u64> {
+        self.sandbox().and_then(|s| s.timeout_ms)
+    }
+
     /// In a replay: whether a channel operation that has no line left and waits
     /// (`Turn::Never`) waits as a call that never ends (`Begun::Never`): the recorded
     /// run did not stop because every task waited, so when nothing else can go on the
@@ -878,15 +884,30 @@ struct CancelState {
 }
 
 impl Cancel {
-    /// The run stopped: kills the child process the effect runs, if any.
+    /// The run stopped: kills the child process (and its process group / tree) the effect runs, if any.
     pub fn stop(&self) {
-        let mut s = lock(&self.state);
-        s.stopped = true;
+        let pid = {
+            let mut s = lock(&self.state);
+            s.stopped = true;
+            s.child
+        };
         #[cfg(unix)]
-        if let Some(pid) = s.child {
+        if let Some(pid) = pid {
             // SAFETY: `kill` has no memory precondition. The child has not been reaped
-            // (`wait`), so `pid` is still its id.
-            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+            // (`wait`), so `pid` is still its id (and process group id via `setpgid(0, 0)`).
+            unsafe {
+                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(pid) = pid {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
         }
     }
 
@@ -1445,8 +1466,7 @@ fn perform_slow(
         "dir_list" => {
             let raw = args[0].as_text();
             let path = resolve_fs(raw)?;
-            let path_str = path.to_string_lossy();
-            io_result(list_dir(&path_str).map_err(|e| failed("list", raw, e)))
+            io_result(list_dir(&path).map_err(|e| failed("list", raw, e)))
         }
         "dir_create" => {
             let raw = args[0].as_text();
@@ -1455,30 +1475,25 @@ fn perform_slow(
         }
         "process_run" => {
             let program = args[0].as_text();
-            let cwd_override = sandbox
-                .and_then(|sb| sb.fs_root.as_ref())
-                .map(|p| p.to_string_lossy().into_owned());
+            let cwd_override = sandbox.and_then(|sb| sb.fs_root.as_deref());
             io_result(run_process(
                 program,
                 args[1].as_list().values(),
-                cwd_override.as_deref(),
+                cwd_override,
                 cancel,
             ))
         }
         "process_run_in" => {
             let raw_dir = args[0].as_text();
             let dir = match sandbox {
-                Some(sb) => sb
-                    .confine_path("process_run_in", raw_dir, false)?
-                    .to_string_lossy()
-                    .into_owned(),
-                None => raw_dir.to_string(),
+                Some(sb) => sb.confine_path("process_run_in", raw_dir, false)?,
+                None => std::path::PathBuf::from(raw_dir),
             };
             let program = args[1].as_text();
             io_result(run_process(
                 program,
                 args[2].as_list().values(),
-                Some(&dir),
+                Some(dir.as_path()),
                 cancel,
             ))
         }
@@ -2525,7 +2540,7 @@ fn exit_status(status: i64) -> Result<u8, String> {
 }
 
 /// The names in a directory, sorted, so the result does not depend on the file system.
-fn list_dir(path: &str) -> std::io::Result<Value> {
+fn list_dir(path: &std::path::Path) -> std::io::Result<Value> {
     let mut names = Vec::new();
     for entry in std::fs::read_dir(path)? {
         let name = entry?.file_name();
@@ -2547,14 +2562,15 @@ fn list_dir(path: &str) -> std::io::Result<Value> {
 fn run_process(
     program: &str,
     args: &[Value],
-    dir: Option<&str>,
+    dir: Option<&std::path::Path>,
     cancel: &Cancel,
 ) -> Result<Value, String> {
     let mut command = match dir {
         Some(d) => {
-            if !std::path::Path::new(d).is_dir() {
+            if !d.is_dir() {
                 return Err(format!(
-                    "cannot run `{program}` in `{d}`: no such directory"
+                    "cannot run `{program}` in `{}`: no such directory",
+                    d.display()
                 ));
             }
             // A relative path like `./tool` names a file from this process's directory,
@@ -2578,8 +2594,25 @@ fn run_process(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Put the child in its own process group so `Cancel::stop` can terminate the
+        // entire subprocess tree (including background descendants that inherit pipes).
+        // SAFETY: `libc::setpgid` is async-signal-safe per POSIX.
+        unsafe {
+            command.pre_exec(|| {
+                let _ = libc::setpgid(0, 0);
+                Ok(())
+            });
+        }
+    }
     let out = output(&mut command, cancel).map_err(|e| match dir {
-        Some(d) => format!("cannot run `{program}` in `{d}`: {}", io_message(&e)),
+        Some(d) => format!(
+            "cannot run `{program}` in `{}`: {}",
+            d.display(),
+            io_message(&e)
+        ),
         None => format!("cannot run `{program}`: {}", io_message(&e)),
     })?;
     let status = match out.status.code() {
@@ -2616,7 +2649,7 @@ fn output(
     let mut child = cancel.spawn(command)?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let read = match (stdout, stderr) {
-        (Some(o), Some(e)) => read_both(o, e),
+        (Some(o), Some(e)) => read_both(o, e, cancel),
         _ => unreachable!("the command's standard output and error are pipes"),
     };
     // Reaped also when a read failed, so that no child is left.
@@ -2631,17 +2664,22 @@ fn output(
 
 /// Reads a child's standard output and error to their ends, both at once, as
 /// `Command::output` does, so that a child that fills one pipe while the other is read
-/// does not wait for good.
+/// does not wait for good. Polls with a bounded interval so cancellation breaks out even
+/// if an escaped descendant still holds a pipe open.
 #[cfg(unix)]
 fn read_both(
     mut out: std::process::ChildStdout,
     mut err: std::process::ChildStderr,
+    cancel: &Cancel,
 ) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
     use std::os::fd::AsRawFd;
     let mut bufs = (Vec::new(), Vec::new());
     let mut open = [true, true];
     let mut chunk = [0u8; 8192];
     while open[0] || open[1] {
+        if cancel.is_stopped() {
+            return Err(std::io::Error::other("the run stopped"));
+        }
         // `poll` skips a negative descriptor: one at its end.
         let fd = |i: usize, raw: i32| if open[i] { raw } else { -1 };
         let mut fds = [
@@ -2657,12 +2695,16 @@ fn read_both(
             },
         ];
         // SAFETY: `fds` is an array of two `pollfd`s, as the count says.
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, 50) };
+        if rc < 0 {
             let e = std::io::Error::last_os_error();
             if e.kind() == std::io::ErrorKind::Interrupted {
                 continue;
             }
             return Err(e);
+        }
+        if rc == 0 {
+            continue;
         }
         for i in 0..2 {
             if !open[i] || fds[i].revents == 0 {
@@ -2688,6 +2730,7 @@ fn read_both(
 fn read_both(
     mut out: std::process::ChildStdout,
     mut err: std::process::ChildStderr,
+    _cancel: &Cancel,
 ) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
     let reader = std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -2910,6 +2953,8 @@ pub struct ReplayHost<W: Write> {
     cancelled_tasks: HashMap<TaskId, Option<u64>>,
     /// The message of the call that diverged (`diverged`).
     diverged_at_a_call: Option<String>,
+    /// Optional cooperative wall-clock timeout in milliseconds for replay execution.
+    timeout_ms: Option<u64>,
 }
 
 /// The record of how a run stopped, as a replay follows it.
@@ -3071,7 +3116,14 @@ impl<W: Write> ReplayHost<W> {
             stop,
             cancelled_tasks,
             diverged_at_a_call: None,
+            timeout_ms: None,
         }
+    }
+
+    /// Attaches an optional cooperative wall-clock timeout (in milliseconds) to this replay.
+    pub fn with_timeout(mut self, ms: Option<u64>) -> ReplayHost<W> {
+        self.timeout_ms = ms;
+        self
     }
 
     /// How many effect calls have matched the trace so far.
@@ -3377,6 +3429,10 @@ fn show_call(effect: &str, args: &[Value]) -> String {
 }
 
 impl<W: Write + Send> Host for ReplayHost<W> {
+    fn timeout_ms(&self) -> Option<u64> {
+        self.timeout_ms
+    }
+
     fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String> {
         let (at, task_at) = self.next_of(task);
         // In a trace whose every line is the entry's, a spawned task has no line.

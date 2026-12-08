@@ -47,8 +47,8 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift run --record FILE` writes every effect to a trace file.
 - `rift run --replay FILE` runs again with the recorded effect results.
 - `rift run --max-steps N` stops a program after N loop passes and calls.
-- `rift run --timeout-ms N` stops a program after N milliseconds of wall-clock time (including blocking sleeps and child processes).
-- `rift run --fs-root DIR` confines all `fs`, TLS PEM, Unix socket, and `process_run_in` paths strictly inside `DIR` (blocking `..` and symlink escapes).
+- `rift run --timeout-ms N` applies a cooperative wall-clock deadline of N milliseconds (stopping the VM, cancelling in-flight waits/sleeps, and terminating spawned child process trees; applies to both live runs and `--replay`). Pair with an OS process/cgroup boundary for hard kernel-level reclamation.
+- `rift run --fs-root DIR` confines `fs`, TLS PEM, Unix socket, and `process_run_in` path arguments inside `DIR` (blocking `..` and symlink escapes assuming a stable workspace namespace; pair with an OS mount namespace or container if concurrent external actors can mutate directory entries).
 - `rift run --net-allow RULE` restricts outbound `net`/`tls`/`udp` connections to matching rules (`host`, `*.domain`, IP, or CIDR with optional `:port`; repeatable or comma-separated).
 - `rift run --net-deny-private` blocks outbound connections/sends to private, loopback, link-local, cloud metadata (`169.254.169.254`), and IPv4-mapped IPv6 private IPs after DNS resolution.
 - `rift run --deny-listen` blocks `net_listen`, `udp_bind`, and `unix_listen`.

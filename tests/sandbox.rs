@@ -3,41 +3,13 @@
 mod common;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use rift::host::LiveHost;
+use common::TestDir;
+use rift::host::{LiveHost, ReplayHost};
 use rift::sandbox::{NetRule, Sandbox, is_private_or_reserved_ip};
 use rift::store::Workspace;
 use rift::vm::{self, Limits, Native};
-
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "rift-sandbox-test-{tag}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn run_rift_with_sandbox(src: &str, sandbox: Sandbox, native: Native) -> Result<String, String> {
     let (ws, _) = Workspace::build(vec![("app.rift".into(), src.to_string())], 1);
@@ -146,21 +118,25 @@ fn net_rule_parsing_and_matching() {
         IpAddr::V6("2001:db9::1".parse::<Ipv6Addr>().unwrap()),
         8443
     )));
+    let mapped_v6 = NetRule::parse("[::ffff:127.0.0.0/104]:443").unwrap();
+    assert!(mapped_v6.matches_addr(SocketAddr::new(
+        IpAddr::V6("::ffff:127.0.0.1".parse::<Ipv6Addr>().unwrap()),
+        443
+    )));
 }
 
 #[test]
 fn fs_root_confines_reads_writes_traversal_and_symlinks() {
-    let base = TempDir::new("fs-root");
-    let jail = base.path().join("jail");
-    let secret = base.path().join("secret.txt");
+    let base = TestDir::new("fs-root");
+    let jail = base.join("jail");
+    let secret = base.join("secret.txt");
     std::fs::create_dir_all(&jail).unwrap();
     std::fs::write(&secret, "TOP_SECRET").unwrap();
 
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(&secret, jail.join("escape_link")).unwrap();
-        std::os::unix::fs::symlink(base.path().join("missing_outside"), jail.join("dangling"))
-            .unwrap();
+        std::os::unix::fs::symlink(base.join("missing_outside"), jail.join("dangling")).unwrap();
     }
 
     let mut sb = Sandbox::default();
@@ -228,7 +204,7 @@ effects { fs }
 "#;
         let err4 = run_rift_with_sandbox(dang_src, sb.clone(), Native::Typed).unwrap_err();
         assert!(err4.contains("sandbox denied"), "{err4}");
-        assert!(!base.path().join("missing_outside").exists());
+        assert!(!base.join("missing_outside").exists());
     }
 }
 
@@ -351,6 +327,23 @@ effects { ffi }
 "#;
     let err_ffi = run_rift_with_sandbox(ffi_src, sb_noffi, Native::Typed).unwrap_err();
     assert!(err_ffi.contains("sandbox denied `ffi`"), "{err_ffi}");
+
+    // Denying `clock` also blocks `select` with an `after` arm.
+    let mut sb_noclock = Sandbox::default();
+    sb_noclock.deny_effect_name("clock").unwrap();
+    let select_after_src = r#"module app
+function main() -> Result<Unit, Text>
+effects { clock }
+{
+  const ch = channel<I64>(1)
+  select {
+    receive<I64>(ch) => return Ok(())
+    after 10 => return Ok(())
+  }
+}
+"#;
+    let err_sel = run_rift_with_sandbox(select_after_src, sb_noclock, Native::Typed).unwrap_err();
+    assert!(err_sel.contains("sandbox denied `clock`"), "{err_sel}");
 }
 
 #[test]
@@ -398,14 +391,43 @@ effects { clock }
     let dt = t0.elapsed();
     assert!(err.contains("timed out after 120 ms"), "{err}");
     assert!(dt.as_millis() < 5000, "sleep timeout took too long: {dt:?}");
+
+    // `ReplayHost::with_timeout` stops a looping replay independently of live capability checks.
+    let (ws, _) = Workspace::build(vec![("app.rift".into(), spin_src.to_string())], 1);
+    let entry = vm::find_entry(&ws, None).unwrap();
+    let empty_trace = rift::host::Trace {
+        entry: "app.main".into(),
+        program: String::new(),
+        entries: Vec::new(),
+        returned: Some(rift::host::Returned::Ok),
+        waiting: false,
+        stopped: None,
+    };
+    let mut out = Vec::new();
+    let mut rhost = ReplayHost::new(&mut out, empty_trace).with_timeout(Some(100));
+    let rres = common::bounded("replay timeout run", || {
+        vm::run(
+            &ws,
+            entry,
+            Vec::new(),
+            &mut rhost,
+            Limits {
+                max_steps: None,
+                native: Native::Typed,
+                tasks: 1,
+            },
+        )
+    });
+    let rerr = rres.unwrap_err().message;
+    assert!(rerr.contains("timed out after 100 ms"), "{rerr}");
 }
 
 #[test]
 fn cli_and_mcp_run_enforce_sandbox_flags_and_json_config() {
-    let dir = TempDir::new("cli-sandbox");
-    let jail = dir.path().join("jail");
+    let dir = TestDir::new("cli-sandbox");
+    let jail = dir.join("jail");
     std::fs::create_dir_all(&jail).unwrap();
-    let secret = dir.path().join("outside.txt");
+    let secret = dir.join("outside.txt");
     std::fs::write(&secret, "NOPE").unwrap();
 
     let app = r#"module app
@@ -417,7 +439,7 @@ effects { fs, io }
   return Ok(())
 }
 "#;
-    std::fs::write(dir.path().join("app.rift"), app).unwrap();
+    std::fs::write(dir.join("app.rift"), app).unwrap();
 
     let bin = env!("CARGO_BIN_EXE_rift");
     let out = common::bounded("cli rift run --fs-root", || {
@@ -427,7 +449,7 @@ effects { fs, io }
             .arg(&jail)
             .arg("--deny-effect")
             .arg("process,ffi")
-            .arg(dir.path().join("app.rift"))
+            .arg(dir.join("app.rift"))
             .output()
             .unwrap()
     });
@@ -437,7 +459,7 @@ effects { fs, io }
 
     // Test `--timeout-ms` via CLI on a tight loop.
     let spin = "module app\nfunction main() -> Unit {\n  while true {}\n}\n";
-    let spin_path = dir.path().join("spin.rift");
+    let spin_path = dir.join("spin.rift");
     std::fs::write(&spin_path, spin).unwrap();
     let tout = common::bounded("cli rift run --timeout-ms", || {
         std::process::Command::new(bin)
@@ -454,7 +476,7 @@ effects { fs, io }
     );
 
     // Test MCP `rift_run` with `sandbox` object (`net_deny_private: true`).
-    let proj_dir = TempDir::new("mcp-sandbox");
+    let proj_dir = TestDir::new("mcp-sandbox");
     let net_app = r#"module app
 function main() -> Result<Unit, Text>
 effects { net }
@@ -464,11 +486,13 @@ effects { net }
   return Ok(())
 }
 "#;
-    std::fs::write(proj_dir.path().join("app.rift"), net_app).unwrap();
-    let mut project = rift::project::Project::load(proj_dir.path(), 1).unwrap();
+    std::fs::write(proj_dir.join("app.rift"), net_app).unwrap();
+    let mut project = rift::project::Project::load(&proj_dir, 1).unwrap();
     let args =
         rift::json::parse(r#"{"sandbox":{"net_deny_private":true,"deny_listen":true}}"#).unwrap();
-    let res = rift::tools::call(&mut project, "rift_run", &args, "test").unwrap();
+    let res = common::bounded("mcp rift_run sandbox", || {
+        rift::tools::call(&mut project, "rift_run", &args, "test").unwrap()
+    });
     assert_eq!(res.get("ok"), Some(&rift::json::Json::Bool(false)));
     let err_str = res.to_string();
     assert!(err_str.contains("private/reserved IP"), "{err_str}");

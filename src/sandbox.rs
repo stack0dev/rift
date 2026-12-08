@@ -154,9 +154,19 @@ impl NetRule {
 
     /// Returns true if a resolved socket address satisfies this rule.
     pub fn matches_addr(&self, addr: SocketAddr) -> bool {
-        let ip = normalize_ip(addr.ip());
         match self {
+            NetRule::CidrV6 {
+                network,
+                mask,
+                port,
+            } => {
+                // Match IPv6 CIDRs against the original IPv6 representation before IPv4-mapped
+                // normalization so rules such as `[::ffff:127.0.0.0/104]:443` match as written.
+                Self::port_matches(*port, addr.port())
+                    && matches!(addr.ip(), IpAddr::V6(v6) if (u128::from(v6) & *mask) == *network)
+            }
             NetRule::Ip { ip: rule_ip, port } => {
+                let ip = normalize_ip(addr.ip());
                 Self::port_matches(*port, addr.port()) && normalize_ip(*rule_ip) == ip
             }
             NetRule::CidrV4 {
@@ -164,16 +174,9 @@ impl NetRule {
                 mask,
                 port,
             } => {
+                let ip = normalize_ip(addr.ip());
                 Self::port_matches(*port, addr.port())
                     && matches!(ip, IpAddr::V4(v4) if (u32::from(v4) & *mask) == *network)
-            }
-            NetRule::CidrV6 {
-                network,
-                mask,
-                port,
-            } => {
-                Self::port_matches(*port, addr.port())
-                    && matches!(ip, IpAddr::V6(v6) if (u128::from(v6) & *mask) == *network)
             }
             NetRule::Host { .. } | NetRule::WildcardDomain { .. } => false,
         }
@@ -502,21 +505,33 @@ impl Sandbox {
 
         let mut existing = check_target.as_path();
         let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
-        while !existing.exists() {
-            // Check symlink_metadata too: a dangling symlink itself exists as a directory entry!
-            if std::fs::symlink_metadata(existing).is_ok() {
-                return Err(format!(
-                    "sandbox denied dangling symlink `{raw}` (`{effect_fn}`)"
-                ));
+        loop {
+            match std::fs::symlink_metadata(existing) {
+                Ok(meta) => {
+                    // Reject dangling symlinks rather than ascending past them.
+                    if meta.file_type().is_symlink() && !existing.exists() {
+                        return Err(format!(
+                            "sandbox denied dangling symlink `{raw}` (`{effect_fn}`)"
+                        ));
+                    }
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let Some(name) = existing.file_name() else {
+                        break;
+                    };
+                    missing_tail.push(name.to_os_string());
+                    let Some(parent) = existing.parent() else {
+                        break;
+                    };
+                    existing = parent;
+                }
+                Err(err) => {
+                    return Err(format!(
+                        "sandbox cannot resolve path `{raw}` (`{effect_fn}`): {err}"
+                    ));
+                }
             }
-            let Some(name) = existing.file_name() else {
-                break;
-            };
-            missing_tail.push(name.to_os_string());
-            let Some(parent) = existing.parent() else {
-                break;
-            };
-            existing = parent;
         }
         let canon = std::fs::canonicalize(existing)
             .map_err(|e| format!("sandbox cannot resolve path `{raw}` (`{effect_fn}`): {e}"))?;
@@ -821,7 +836,7 @@ pub fn effect_category(name: &str) -> Option<Effects> {
     let cat = match name {
         "print" | "print_raw" | "eprint" | "read_line" | "read_stdin_within"
         | "set_exit_status" | "term_size" | "term_raw_enter" | "term_raw_exit" => "io",
-        "now_ms" | "sleep_ms" => "clock",
+        "now_ms" | "sleep_ms" | "select after" => "clock",
         "random_below" | "random_bytes" => "random",
         "program_args" | "env_get" => "env",
         "file_read" | "file_write" | "file_append" | "file_read_bytes" | "file_write_bytes"

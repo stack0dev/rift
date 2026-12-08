@@ -2558,6 +2558,8 @@ pub struct Run<'h> {
     cancel_waiters: Mutex<Vec<(TaskTree, RunPtr, usize)>>,
     /// Optional runtime capability sandbox read once from `Host::sandbox()`.
     sandbox: Option<Arc<crate::sandbox::Sandbox>>,
+    /// Optional cooperative wall-clock timeout in milliseconds (live or replay).
+    timeout_ms: Option<u64>,
     /// Set to `true` when the wall-clock timeout watchdog stops this run.
     timed_out: AtomicBool,
     /// Run-wide cancellation token signaled on timeout so single-threaded blocking effects stop.
@@ -2603,6 +2605,7 @@ impl<'h> Run<'h> {
         let observes = host.observes();
         let replaying = host.replay_cancel(&TaskId::root()).is_some();
         let sandbox = host.sandbox();
+        let timeout_ms = host.timeout_ms();
         Run {
             host: Mutex::new(host),
             budget: AtomicU64::new(max_steps),
@@ -2671,6 +2674,7 @@ impl<'h> Run<'h> {
             parked: Mutex::new(HashMap::new()),
             cancel_waiters: Mutex::new(Vec::new()),
             sandbox,
+            timeout_ms,
             timed_out: AtomicBool::new(false),
             run_cancel: Cancel::default(),
         }
@@ -2679,6 +2683,11 @@ impl<'h> Run<'h> {
     /// Optional runtime capability sandbox attached to this run.
     pub fn sandbox(&self) -> Option<&crate::sandbox::Sandbox> {
         self.sandbox.as_deref()
+    }
+
+    /// Optional cooperative wall-clock timeout in milliseconds for this run.
+    pub fn timeout_ms(&self) -> Option<u64> {
+        self.timeout_ms
     }
 
     /// Whether the wall-clock timeout watchdog stopped this run.
@@ -5498,18 +5507,55 @@ impl Here<'_, '_> {
         }
     }
 
+    /// Runs `perform` on the blocking pool when a wall-clock timeout is active and the
+    /// task cannot suspend its own stack, so non-cancellable host calls (e.g. `read_line()`)
+    /// cannot hold the execution thread past the deadline.
+    fn perform_with_timeout(&self, perform: Perform) -> Result<Result<Value, String>, String> {
+        type DoneSlot = Mutex<Option<std::thread::Result<Result<Value, String>>>>;
+        let done: Arc<(DoneSlot, Condvar)> = Arc::new((Mutex::new(None), Condvar::new()));
+        let cancel = Arc::new(Cancel::default());
+        let done_bg = Arc::clone(&done);
+        let cancel_bg = Arc::clone(&cancel);
+        blocking::submit(Box::new(move || {
+            let res =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| perform.run(&cancel_bg)));
+            let (m, cv) = &*done_bg;
+            *lock(m) = Some(res);
+            cv.notify_all();
+        }));
+        let (m, cv) = &*done;
+        let mut guard = lock(m);
+        loop {
+            if let Some(res) = guard.take() {
+                return match res {
+                    Ok(v) => Ok(v),
+                    Err(payload) => resume_unwind(payload),
+                };
+            }
+            if self.run.stopping.load(Ordering::Acquire) {
+                cancel.stop();
+                return Err(STOPPED_IN_AN_EFFECT.into());
+            }
+            let (ng, _) = cv
+                .wait_timeout(guard, std::time::Duration::from_millis(20))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = ng;
+        }
+    }
+
     /// Performs `perform`, the part of a slow effect that waits for the world, without the
     /// host: other tasks make effects meanwhile. A task on a stack run leaves its thread
-    /// too, once another task can run (`Run::overlaps`). `Err` when the run stopped
-    /// first: the error that stops the task.
+    /// too, once another task can run (`Run::overlaps`) or a wall-clock timeout is active.
+    /// `Err` when the run stopped first: the error that stops the task.
     fn perform_slow(
         &mut self,
         perform: Perform,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Result<Value, String>, String> {
+        let has_timeout = self.run.timeout_ms().is_some();
         let leaves = match perform.kind() {
-            Slow::Fs => self.run.overlaps(),
-            Slow::Waits => self.run.overlaps() || self.other_work(),
+            Slow::Fs => self.run.overlaps() || has_timeout,
+            Slow::Waits => self.run.overlaps() || self.other_work() || has_timeout,
         };
         Ok(match self.leave {
             Some(leave) if leaves => match self.in_flight(leave, perform, unused) {
@@ -5520,8 +5566,10 @@ impl Here<'_, '_> {
                     }
                     return Err(STOPPED_IN_AN_EFFECT.into());
                 }
+                Err(perform) if has_timeout => return self.perform_with_timeout(perform),
                 Err(perform) => perform.run(&self.run.run_cancel),
             },
+            _ if has_timeout => return self.perform_with_timeout(perform),
             // Nothing else could run meanwhile (or the task has no stack run of its own,
             // on a platform without stack switching): the call runs to its end on this
             // thread, and a stop takes effect after it.
@@ -7951,6 +7999,11 @@ impl Effects for Here<'_, '_> {
         at: (SymbolId, &[Span]),
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Chosen, String> {
+        if matches!(last, Last::After(_))
+            && let Some(sb) = self.run.sandbox()
+        {
+            sb.check_effect_allowed("select after")?;
+        }
         // Validate `max >= 1` up front for every socket read arm so invalid limits stop
         // deterministically regardless of which arm is ready or whether replaying.
         for arm in arms.iter() {
