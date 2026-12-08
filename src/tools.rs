@@ -956,26 +956,29 @@ fn collect_traces(p: &Project, include_stale: bool) -> Result<TraceSet, String> 
             continue;
         }
         let path = format!(".rift/traces/{name}");
-        let remaining = BEHAVIOR_TRACE_BYTES.saturating_sub(bytes);
-        let Some(text) = p.read_file_capped(&path, true, remaining)? else {
-            full = true;
-            set.skipped += 1;
-            continue;
-        };
-        let recorded_on = text
-            .lines()
-            .next()
-            .and_then(|line| json::parse(line).ok())
-            .and_then(|header| match header.get("program") {
-                Some(Json::Str(h)) => Some(h.clone()),
-                _ => None,
-            });
+        // Check staleness from a bounded header before capping/reading the full body so an
+        // oversized excluded stale trace never halts collection of smaller current traces.
+        const HEADER_CAP: usize = 64 * 1024;
+        let header_line = p.read_file_first_line_capped(&path, true, HEADER_CAP)?;
+        let recorded_on =
+            json::parse(&header_line)
+                .ok()
+                .and_then(|header| match header.get("program") {
+                    Some(Json::Str(h)) => Some(h.clone()),
+                    _ => None,
+                });
         // A trace whose header cannot be read is replayed, and reported as not runnable.
         let stale = recorded_on.is_some_and(|h| h != program);
         if stale && !include_stale {
             set.stale_skipped += 1;
             continue;
         }
+        let remaining = BEHAVIOR_TRACE_BYTES.saturating_sub(bytes);
+        let Some(text) = p.read_file_capped(&path, true, remaining)? else {
+            full = true;
+            set.skipped += 1;
+            continue;
+        };
         bytes += text.len();
         if stale {
             set.stale_replayed.push(path.clone());

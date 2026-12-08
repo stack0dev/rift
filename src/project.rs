@@ -1946,6 +1946,20 @@ impl Project {
             .map_err(|e| format!("cannot read {rel}: {e}"))
     }
 
+    /// Reads at most `max_bytes` of the first line of regular file `rel` without following symlinks.
+    pub fn read_file_first_line_capped(
+        &self,
+        rel: &str,
+        allow_hidden: bool,
+        max_bytes: usize,
+    ) -> Result<String, String> {
+        safe_join(&self.root, rel, allow_hidden)?;
+        self.dir
+            .parent_of(rel, false)
+            .and_then(|(dir, name)| dir.read_first_line_capped(name, max_bytes))
+            .map_err(|e| format!("cannot read {rel}: {e}"))
+    }
+
     /// Writes a new file at `rel` inside `.rift`, replacing any file there. Only
     /// `daemon.json` and files in `traces/` may be written this way.
     pub fn write_rift_file(&self, rel: &str, bytes: &[u8]) -> Result<(), String> {

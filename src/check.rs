@@ -2603,9 +2603,31 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// Returns `true` when bare built-in or prelude type name `name` is not shadowed by a
+    /// type parameter or a definition in the current module, recording the incremental
+    /// dependency so adding/removing a shadowing definition re-checks this body.
+    fn bare_type_unshadowed(&mut self, name: &str) -> bool {
+        if self.sig.tparams.iter().any(|tp| **tp == *name) {
+            return false;
+        }
+        match self.env.modules.lookup(self.r.scope.module, name) {
+            Some(sym) => {
+                self.r.deps.syms.push(sym);
+                false
+            }
+            None => {
+                self.r
+                    .deps
+                    .missing
+                    .push((self.r.scope.module, Box::from(name)));
+                true
+            }
+        }
+    }
+
     /// Formats `t` as valid Rift source in the current module for an auto-repair, or
     /// returns `None` when the type cannot be written unambiguously here.
-    fn show_repair_ty(&self, t: &Ty) -> Option<String> {
+    fn show_repair_ty(&mut self, t: &Ty) -> Option<String> {
         Some(match t {
             Ty::Unit => "Unit".into(),
             Ty::Bool => "Bool".into(),
@@ -2613,9 +2635,24 @@ impl<'a> BodyCk<'a> {
             Ty::Bytes => "Bytes".into(),
             Ty::F64 => "F64".into(),
             Ty::Int(k) => k.name().into(),
-            Ty::Listener => "Listener".into(),
-            Ty::Conn => "Conn".into(),
-            Ty::UdpSocket => "UdpSocket".into(),
+            Ty::Listener => {
+                if !self.bare_type_unshadowed("Listener") {
+                    return None;
+                }
+                "Listener".into()
+            }
+            Ty::Conn => {
+                if !self.bare_type_unshadowed("Conn") {
+                    return None;
+                }
+                "Conn".into()
+            }
+            Ty::UdpSocket => {
+                if !self.bare_type_unshadowed("UdpSocket") {
+                    return None;
+                }
+                "UdpSocket".into()
+            }
             Ty::Named(id, args) => {
                 let h = self.r.header(*id)?;
                 let visible = h.module == self.r.scope.module
@@ -2637,13 +2674,7 @@ impl<'a> BodyCk<'a> {
                         h.name.to_string()
                     }
                 } else if Some(h.module) == self.env.prelude {
-                    if shadowed_by_tparam
-                        || self
-                            .env
-                            .modules
-                            .lookup(self.r.scope.module, &h.name)
-                            .is_some()
-                    {
+                    if !self.bare_type_unshadowed(&h.name) {
                         return None;
                     }
                     h.name.to_string()
@@ -2665,8 +2696,18 @@ impl<'a> BodyCk<'a> {
                 self.show_repair_ty(b)?
             ),
             Ty::List(x) => format!("List<{}>", self.show_repair_ty(x)?),
-            Ty::Task(x) => format!("Task<{}>", self.show_repair_ty(x)?),
-            Ty::Channel(x) => format!("Channel<{}>", self.show_repair_ty(x)?),
+            Ty::Task(x) => {
+                if !self.bare_type_unshadowed("Task") {
+                    return None;
+                }
+                format!("Task<{}>", self.show_repair_ty(x)?)
+            }
+            Ty::Channel(x) => {
+                if !self.bare_type_unshadowed("Channel") {
+                    return None;
+                }
+                format!("Channel<{}>", self.show_repair_ty(x)?)
+            }
             Ty::Map(k, v) => format!(
                 "Map<{}, {}>",
                 self.show_repair_ty(k)?,
@@ -2700,7 +2741,7 @@ impl<'a> BodyCk<'a> {
     /// Infers explicit type arguments for a generic call that omitted `<...>`, returning
     /// their Rift source representations only when every type parameter resolves cleanly.
     fn infer_call_type_args(
-        &self,
+        &mut self,
         sig: &FnSig,
         arg_tys: &[Ty],
         expected: Option<&Ty>,

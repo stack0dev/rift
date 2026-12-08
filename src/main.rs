@@ -1067,29 +1067,43 @@ fn collect_cli_traces(
     program: &str,
     include_stale: bool,
 ) -> Result<CliTraceSet, String> {
-    let dir = root.join(".rift").join("traces");
-    let safe_dir = match rift::fsafe::Dir::open(&dir) {
-        Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CliTraceSet {
-                traces: Vec::new(),
-                stale_replayed: Vec::new(),
-                stale_skipped: 0,
-                skipped: 0,
-            });
-        }
-        Err(e) => return Err(format!("cannot open `{}`: {e}", dir.display())),
+    let empty = || {
+        Ok(CliTraceSet {
+            traces: Vec::new(),
+            stale_replayed: Vec::new(),
+            stale_skipped: 0,
+            skipped: 0,
+        })
     };
+    let root_dir = match rift::fsafe::Dir::open(root) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(),
+        Err(e) => return Err(format!("cannot open `{}`: {e}", root.display())),
+    };
+    let rift_dir = match root_dir.child(".rift", false) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(),
+        Err(e) => {
+            return Err(format!(
+                "cannot open `.rift` under `{}`: {e}",
+                root.display()
+            ));
+        }
+    };
+    let safe_dir = match rift_dir.child("traces", false) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(),
+        Err(e) => {
+            return Err(format!(
+                "cannot open `.rift/traces` under `{}`: {e}",
+                root.display()
+            ));
+        }
+    };
+    let dir = root.join(".rift").join("traces");
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(CliTraceSet {
-                traces: Vec::new(),
-                stale_replayed: Vec::new(),
-                stale_skipped: 0,
-                skipped: 0,
-            });
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return empty(),
         Err(e) => return Err(format!("cannot read `{}`: {e}", dir.display())),
     };
     let mut names: Vec<String> = Vec::new();
@@ -1111,6 +1125,7 @@ fn collect_cli_traces(
     const MAX_TRACES: usize = 20;
     const MAX_FILES: usize = 100;
     const MAX_BYTES: usize = 50 << 20;
+    const HEADER_CAP: usize = 64 * 1024;
     let mut traces = Vec::new();
     let mut stale_replayed = Vec::new();
     let mut stale_skipped = 0usize;
@@ -1123,6 +1138,21 @@ fn collect_cli_traces(
             continue;
         }
         let rel = format!(".rift/traces/{name}");
+        let header_line = safe_dir
+            .read_first_line_capped(&name, HEADER_CAP)
+            .map_err(|e| format!("cannot read `{rel}`: {e}"))?;
+        let recorded_on =
+            json::parse(&header_line)
+                .ok()
+                .and_then(|header| match header.get("program") {
+                    Some(json::Json::Str(h)) => Some(h.clone()),
+                    _ => None,
+                });
+        let stale = recorded_on.is_some_and(|h| h != program);
+        if stale && !include_stale {
+            stale_skipped += 1;
+            continue;
+        }
         let remaining = MAX_BYTES.saturating_sub(bytes);
         let text = match safe_dir.read_text_capped(&name, remaining) {
             Ok(Some(t)) => t,
@@ -1133,19 +1163,6 @@ fn collect_cli_traces(
             }
             Err(e) => return Err(format!("cannot read `{rel}`: {e}")),
         };
-        let recorded_on = text
-            .lines()
-            .next()
-            .and_then(|line| json::parse(line).ok())
-            .and_then(|header| match header.get("program") {
-                Some(json::Json::Str(h)) => Some(h.clone()),
-                _ => None,
-            });
-        let stale = recorded_on.is_some_and(|h| h != program);
-        if stale && !include_stale {
-            stale_skipped += 1;
-            continue;
-        }
         bytes += text.len();
         if stale {
             stale_replayed.push(rel.clone());

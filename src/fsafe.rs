@@ -236,6 +236,18 @@ impl Dir {
         })
     }
 
+    /// Reads the first line of regular file `name` (without following symlinks), capped at
+    /// `max_bytes` bytes so callers can inspect a JSONL header before reading the full file.
+    pub fn read_first_line_capped(&self, name: &str, max_bytes: usize) -> io::Result<String> {
+        let f = self.open_regular(name, false, false)?;
+        let mut out = Vec::new();
+        f.take(max_bytes as u64).read_to_end(&mut out)?;
+        if let Some(nl) = out.iter().position(|&b| b == b'\n') {
+            out.truncate(nl);
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
     /// The device and the inode of `name`, without opening it and without following a
     /// link, or `None` if nothing has that name.
     pub fn file_id(&self, name: &str) -> io::Result<Option<(u64, u64)>> {
@@ -620,6 +632,18 @@ impl Dir {
         String::from_utf8(out).map(Some).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidData, format!("`{name}` is not UTF-8"))
         })
+    }
+
+    /// Reads the first line of regular file `name` (without following symlinks), capped at
+    /// `max_bytes` bytes so callers can inspect a JSONL header before reading the full file.
+    pub fn read_first_line_capped(&self, name: &str, max_bytes: usize) -> io::Result<String> {
+        let f = self.open_regular(name, false, false)?;
+        let mut out = Vec::new();
+        f.take(max_bytes as u64).read_to_end(&mut out)?;
+        if let Some(nl) = out.iter().position(|&b| b == b'\n') {
+            out.truncate(nl);
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     pub fn file_id(&self, name: &str) -> io::Result<Option<(u64, u64)>> {
