@@ -545,15 +545,23 @@ def main() -> int:
         }
     )
 
+    system_prompt = (
+        "You are a focused software engineering agent working inside a single "
+        "project directory. Use the provided tools to inspect files, make edits, "
+        "and verify your work. Stop with a brief summary once the task is solved "
+        "and passes all checks."
+    )
+    if mcp is not None and "rift_verify" in mcp_tool_names:
+        system_prompt += (
+            " Before finishing, run `rift_verify` to confirm types, lints, examples, "
+            "stops, laws, policy, and dependency audit all pass; if `fixable_repairs > 0`, "
+            "apply them with `rift_fix`."
+        )
+
     messages = [
         {
             "role": "system",
-            "content": (
-                "You are a focused software engineering agent working inside a single "
-                "project directory. Use the provided tools to inspect files, make edits, "
-                "and verify your work. Stop with a brief summary once the task is solved "
-                "and passes all checks."
-            ),
+            "content": system_prompt,
         },
         {"role": "user", "content": prompt},
     ]

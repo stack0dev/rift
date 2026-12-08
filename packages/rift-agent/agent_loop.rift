@@ -11,6 +11,79 @@ type LoopOutcome = record {
   messages: List<agent_types.Message>
 }
 
+/// Outcome of one `rift verify --json .` gate invocation.
+type VerifyOutcome = record {
+  ok: Bool
+  summary: Text
+}
+
+/// Parses stdout + exit code of `rift verify --json .` into a pass/fail outcome.
+function interpret_verify_output(status: I64, stdout: Text, stderr: Text, max_bytes: I64) -> VerifyOutcome
+example interpret_verify_output(0, "{\"ok\":true,\"errors\":0}", "", 4096).ok
+example !interpret_verify_output(0, "{\"ok\":false,\"errors\":1}", "", 4096).ok
+example !interpret_verify_output(1, "", "boom", 4096).ok
+{
+  const trimmed = text_trim(stdout)
+  var passed = status == 0
+  if trimmed != "" {
+    match json_parse(trimmed) {
+      Ok(Json.Object(obj)) => {
+        match map_get<Text, Json>(obj, "ok") {
+          Some(Json.Bool(b)) => passed = status == 0 && b
+          _ => {
+          }
+        }
+      }
+      _ => {
+      }
+    }
+  }
+  const raw = if trimmed != "" {
+    if text_trim(stderr) != "" {
+      trimmed + "\n[stderr]\n" + text_trim(stderr)
+    } else {
+      trimmed
+    }
+  } else {
+    text_trim(stderr)
+  }
+  const cap = if max_bytes > 0 && max_bytes < 12000 { max_bytes } else { 12000 }
+  const summary = if text_length(raw) > cap {
+    text_slice(raw, 0, cap) + "\n...[truncated]"
+  } else if raw == "" {
+    "(exit " + text_of_int(status) + ", no output)"
+  } else {
+    raw
+  }
+  return VerifyOutcome { ok: passed, summary: summary }
+}
+
+function run_verify_bounded(cwd: Text, bin: Text, timeout_secs: I64) -> Result<ProcessOutput, Text>
+effects { fs, process }
+{
+  if file_exists("/bin/sh") {
+    const t = text_of_int(timeout_secs)
+    const wrapped = "if command -v timeout >/dev/null 2>&1; then timeout " + t + " \"$1\" verify --json .; else \"$1\" verify --json . & pid=$!; (spid=\"\"; trap '[ -n \"$spid\" ] && kill $spid 2>/dev/null; wait 2>/dev/null; exit 0' TERM; sleep " + t + " & spid=$!; wait $spid; kill -TERM $pid 2>/dev/null; sleep 1 & spid=$!; wait $spid; kill -KILL $pid 2>/dev/null) >/dev/null 2>&1 & wpid=$!; wait $pid; rc=$?; kill -TERM $wpid 2>/dev/null; wait $wpid 2>/dev/null; exit $rc; fi"
+    return process_run_in(cwd, "/bin/sh", ["-c", wrapped, "sh", bin])
+  }
+  return process_run_in(cwd, bin, ["verify", "--json", "."])
+}
+
+function run_rift_verify_gate(cfg: agent_types.AgentConfig) -> VerifyOutcome
+effects { fs, process, clock }
+{
+  const bin = if text_trim(cfg.rift_bin) != "" { text_trim(cfg.rift_bin) } else { "rift" }
+  var timeout_secs = 120
+  match agent_tools.remaining_timeout_secs(cfg) {
+    Ok(s) => timeout_secs = s
+    Err(e) => return VerifyOutcome { ok: false, summary: e }
+  }
+  match run_verify_bounded(cfg.cwd, bin, timeout_secs) {
+    Ok(out) => return interpret_verify_output(out.status, out.stdout, out.stderr, cfg.max_tool_output_bytes)
+    Err(e) => return VerifyOutcome { ok: false, summary: "failed to run `" + bin + " verify --json .`: " + e }
+  }
+}
+
 function call_signature(calls: List<agent_types.ToolCall>) -> Text {
   var parts: List<Text> = []
   for tc in calls {
@@ -59,6 +132,7 @@ effects { fs, process, net, clock, env, random, io }
     max_turns: sub_turns,
     session_id: "",
     json_output: false,
+    rift_verify: false,
   }
   const sys = agent_session.build_system_prompt(child_cfg, "")
   const init_msgs: List<agent_types.Message> = [
@@ -96,9 +170,12 @@ effects { fs, process, net, clock, env, random, io }
   var tool_calls_run = 0
   var final_text = ""
   var stopped_reason = "max_turns"
+  var verified = false
+  var verify_attempts = 0
   var last_sig = ""
   var repeat_count = 0
   const max_t = if cfg.max_turns < 1 { 1 } else { cfg.max_turns }
+  const max_verify_retries = 3
 
   while turns < max_t {
     if cfg.deadline_ms > 0 && now_ms() >= cfg.deadline_ms {
@@ -112,6 +189,37 @@ effects { fs, process, net, clock, env, random, io }
     messages = list_push<agent_types.Message>(messages, agent_types.Message.Assistant(turn.text, turn.tool_calls))
 
     if list_length<agent_types.ToolCall>(turn.tool_calls) == 0 {
+      if cfg.rift_verify && depth == 0 {
+        verify_attempts = verify_attempts + 1
+        if cfg.verbose {
+          eprint("[verify] running rift verify --json . (attempt " + text_of_int(verify_attempts) + ")")
+        }
+        const gate = run_rift_verify_gate(cfg)
+        if gate.ok {
+          verified = true
+          final_text = turn.text
+          stopped_reason = turn.stop_reason
+          if sess_id != "" {
+            const _ = agent_session.save_session(cfg.cwd, sess_id, messages)
+          }
+          break
+        }
+        if verify_attempts <= max_verify_retries && turns < max_t {
+          const feedback = "`rift verify --json .` failed (attempt " + text_of_int(verify_attempts) + "/" + text_of_int(max_verify_retries) + "). Fix every reported error, lint, failing example, open stop, or unproved law and respond once verification passes:\n\n" + gate.summary
+          messages = list_push<agent_types.Message>(messages, agent_types.Message.User(feedback))
+          if sess_id != "" {
+            const _ = agent_session.save_session(cfg.cwd, sess_id, messages)
+          }
+          continue
+        }
+        verified = false
+        final_text = turn.text
+        stopped_reason = "verify_failed"
+        if sess_id != "" {
+          const _ = agent_session.save_session(cfg.cwd, sess_id, messages)
+        }
+        break
+      }
       final_text = turn.text
       stopped_reason = turn.stop_reason
       if sess_id != "" {
@@ -171,6 +279,8 @@ effects { fs, process, net, clock, env, random, io }
       tool_calls_run: tool_calls_run,
       usage: total_usage,
       stopped_reason: stopped_reason,
+      verified: verified,
+      verify_attempts: verify_attempts,
     },
     messages: messages,
   })

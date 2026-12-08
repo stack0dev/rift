@@ -58,12 +58,28 @@ function is_loopback_host(host: Text) -> Bool {
   return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
 }
 
-/// Resolves endpoint URL and matching credential together so OpenRouter keys are never sent to OpenAI.
-function resolve_endpoint(provider: agent_types.ProviderKind, explicit_base: Text, explicit_key: Text) -> ResolvedEndpoint
+/// Resolves endpoint URL and matching credential together so OpenRouter keys are never sent to OpenAI
+/// and an explicit `--api-key-env` never falls back to an unrelated provider's key.
+function resolve_endpoint(
+  provider: agent_types.ProviderKind,
+  explicit_base: Text,
+  explicit_key: Text,
+  api_key_env: Text
+) -> ResolvedEndpoint
 effects { env }
 {
   const eb = strip_trailing_slash(explicit_base)
   const ek = text_trim(explicit_key)
+  const env_name = text_trim(api_key_env)
+  var env_key = ek
+  if env_key == "" && env_name != "" {
+    match env_get(env_name) {
+      Some(v) => env_key = text_trim(v)
+      None => {
+      }
+    }
+  }
+  const has_explicit_env = env_name != ""
   match provider {
     agent_types.ProviderKind.Anthropic => {
       var base = eb
@@ -77,8 +93,8 @@ effects { env }
       if base == "" {
         base = "https://api.anthropic.com"
       }
-      var key = ek
-      if key == "" {
+      var key = env_key
+      if key == "" && !has_explicit_env {
         match env_get("ANTHROPIC_API_KEY") {
           Some(v) => key = text_trim(v)
           None => {
@@ -101,7 +117,7 @@ effects { env }
       if base == "" {
         base = "http://127.0.0.1:11434"
       }
-      return ResolvedEndpoint { base_url: base, api_key: ek }
+      return ResolvedEndpoint { base_url: base, api_key: env_key }
     }
     agent_types.ProviderKind.OpenAI => {
       var base = eb
@@ -112,15 +128,15 @@ effects { env }
           }
         }
       }
-      var key = ek
-      if key == "" {
+      var key = env_key
+      if key == "" && !has_explicit_env {
         match env_get("OPENAI_API_KEY") {
           Some(v) => key = text_trim(v)
           None => {
           }
         }
       }
-      if key == "" {
+      if key == "" && !has_explicit_env {
         match env_get("OPENROUTER_API_KEY") {
           Some(or_key) => {
             const trimmed = text_trim(or_key)
@@ -627,7 +643,7 @@ function complete_turn(
 ) -> Result<agent_types.TurnResponse, Text>
 effects { net, clock, env }
 {
-  const ep = resolve_endpoint(cfg.provider, cfg.api_base, cfg.api_key)
+  const ep = resolve_endpoint(cfg.provider, cfg.api_base, cfg.api_key, cfg.api_key_env)
   const base = ep.base_url
   const key = ep.api_key
   var headers = map_empty<Text, Text>()

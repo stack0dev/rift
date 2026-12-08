@@ -343,3 +343,196 @@ fn anthropic_protocol_read_only_guard_and_subagent_work_end_to_end() {
         seen_b[2]
     );
 }
+
+#[test]
+fn api_key_env_reads_custom_var_without_falling_back_to_openai_key() {
+    let workspace = TestDir::new("rift-agent-key-env");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let heads: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap_h = Arc::clone(&heads);
+
+    let server = std::thread::spawn(move || {
+        let reply = r#"{"choices":[{"finish_reason":"stop","message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":2}}"#;
+        for _ in 0..2 {
+            let (mut stream, _) =
+                common::bounded("accept mock vllm client", || listener.accept().unwrap());
+            let (head, _body) =
+                common::bounded("read mock vllm request", || read_http_request(&mut stream));
+            cap_h.lock().unwrap().push(head);
+            common::bounded("write mock vllm response", || {
+                send_json_response(&mut stream, "200 OK", reply);
+            });
+        }
+    });
+
+    // Run 1: custom --api-key-env MODAL_API_KEY is set -> sends MODAL_API_KEY, not OPENAI_API_KEY.
+    let run1 = common::bounded("rift-agent custom api-key-env set", || {
+        rift()
+            .env("MODAL_API_KEY", "modal-secret-123")
+            .env("OPENAI_API_KEY", "openai-must-not-leak")
+            .args([
+                "run",
+                PACKAGE,
+                "--",
+                "--provider",
+                "vllm",
+                "--model",
+                "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+                "--api-base",
+                &format!("http://{addr}/v1"),
+                "--api-key-env",
+                "MODAL_API_KEY",
+                "--cwd",
+                workspace.to_str().unwrap(),
+                "--prompt",
+                "ping",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        run1.status.success(),
+        "run1 failed:\n{}\n{}",
+        String::from_utf8_lossy(&run1.stdout),
+        String::from_utf8_lossy(&run1.stderr)
+    );
+
+    // Run 2: custom --api-key-env UNSET_CUSTOM_KEY is unset -> must NOT fall back to OPENAI_API_KEY.
+    let run2 = common::bounded("rift-agent custom api-key-env unset", || {
+        rift()
+            .env_remove("UNSET_CUSTOM_KEY")
+            .env("OPENAI_API_KEY", "openai-must-not-leak")
+            .args([
+                "run",
+                PACKAGE,
+                "--",
+                "--provider",
+                "vllm",
+                "--model",
+                "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+                "--api-base",
+                &format!("http://{addr}/v1"),
+                "--api-key-env",
+                "UNSET_CUSTOM_KEY",
+                "--cwd",
+                workspace.to_str().unwrap(),
+                "--prompt",
+                "ping",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        run2.status.success(),
+        "run2 failed:\n{}\n{}",
+        String::from_utf8_lossy(&run2.stdout),
+        String::from_utf8_lossy(&run2.stderr)
+    );
+
+    common::bounded("join mock vllm server", || server.join().unwrap());
+    let seen_h = heads.lock().unwrap();
+    assert_eq!(seen_h.len(), 2);
+    assert!(
+        seen_h[0]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer modal-secret-123"),
+        "expected MODAL_API_KEY bearer header:\n{}",
+        seen_h[0]
+    );
+    assert!(
+        !seen_h[1]
+            .to_ascii_lowercase()
+            .contains("openai-must-not-leak"),
+        "OPENAI_API_KEY leaked despite explicit --api-key-env:\n{}",
+        seen_h[1]
+    );
+}
+
+#[test]
+fn rift_verify_gate_feeds_failures_back_and_self_heals_before_completion() {
+    let workspace = TestDir::new("rift-agent-verify-gate");
+    // Real Rift project with a real type error (`"bad"` returned from `-> I64`).
+    std::fs::write(
+        workspace.join("main.rift"),
+        "module main\n\nfunction answer() -> I64\nexample answer() == 42\n{\n  return \"bad\"\n}\n",
+    )
+    .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap_b = Arc::clone(&bodies);
+
+    // Turn 1: model prematurely claims done -> real `rift verify --json .` fails and injects diagnostics.
+    // Turn 2: model edits `main.rift` to return 42.
+    // Turn 3: model claims done -> real `rift verify --json .` passes -> verified: true, verify_attempts: 2.
+    let server = std::thread::spawn(move || {
+        let replies = [
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"Initial attempt complete."}}],"usage":{"prompt_tokens":50,"completion_tokens":10}}"#,
+            r#"{"choices":[{"finish_reason":"tool_calls","message":{"content":"","tool_calls":[{"id":"c_fix","type":"function","function":{"name":"edit_file","arguments":"{\"path\":\"main.rift\",\"old_text\":\"return \\\"bad\\\"\",\"new_text\":\"return 42\"}"}}]}}],"usage":{"prompt_tokens":110,"completion_tokens":20}}"#,
+            r#"{"choices":[{"finish_reason":"stop","message":{"content":"Fixed and verified."}}],"usage":{"prompt_tokens":140,"completion_tokens":12}}"#,
+        ];
+        for reply in replies {
+            let (mut stream, _) =
+                common::bounded("accept mock verify client", || listener.accept().unwrap());
+            let (_head, body) = common::bounded("read mock verify request", || {
+                read_http_request(&mut stream)
+            });
+            cap_b.lock().unwrap().push(body);
+            common::bounded("write mock verify response", || {
+                send_json_response(&mut stream, "200 OK", reply);
+            });
+        }
+    });
+
+    let run = common::bounded("rift-agent verify self-heal", || {
+        rift()
+            .args([
+                "run",
+                PACKAGE,
+                "--",
+                "--provider",
+                "vllm",
+                "--model",
+                "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+                "--api-base",
+                &format!("http://{addr}/v1"),
+                "--cwd",
+                workspace.to_str().unwrap(),
+                "--mode",
+                "workspace",
+                "--rift-verify",
+                "--rift-bin",
+                env!("CARGO_BIN_EXE_rift"),
+                "--json",
+                "--prompt",
+                "Fix main.rift",
+            ])
+            .output()
+            .unwrap()
+    });
+    let out = String::from_utf8_lossy(&run.stdout);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "verify run failed:\n{out}\n{err}");
+    assert!(out.contains("\"verified\":true"), "{out}");
+    assert!(out.contains("\"verify_attempts\":2"), "{out}");
+    assert!(
+        out.contains("\"final_text\":\"Fixed and verified.\""),
+        "{out}"
+    );
+    assert!(
+        std::fs::read_to_string(workspace.join("main.rift"))
+            .unwrap()
+            .contains("return 42")
+    );
+
+    common::bounded("join mock verify server", || server.join().unwrap());
+    let seen = bodies.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(
+        seen[1].contains("\\\"ok\\\":false") && seen[1].contains("TYP001"),
+        "real `rift verify --json .` failure verdict was not injected into turn 2:\n{}",
+        seen[1]
+    );
+}

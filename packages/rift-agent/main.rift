@@ -42,15 +42,18 @@ function usage_text() -> Text {
     "Options:\n" +
     "  --prompt <text>              Run a single prompt headlessly\n" +
     "  --interactive                Start a multi-turn interactive REPL\n" +
-    "  --provider <name>            openai | anthropic | ollama (auto-detected from model)\n" +
+    "  --provider <name>            openai | anthropic | ollama | vllm (auto-detected from model)\n" +
     "  --model <name>               Model name (default: claude-sonnet-4-6 or gpt-4.1)\n" +
     "  --api-base <url>             Override provider base URL\n" +
-    "  --api-key <key>              Override API key (or use ANTHROPIC_API_KEY / OPENAI_API_KEY)\n" +
+    "  --api-key <key>              Override API key (or use --api-key-env / default env vars)\n" +
+    "  --api-key-env <var>          Read API key from this environment variable (e.g. MODAL_API_KEY)\n" +
     "  --cwd <dir>                  Workspace root directory (default: .)\n" +
     "  --mode <mode>                read-only | workspace | full-auto (default: workspace)\n" +
     "  --max-turns <n>              Max tool/model turns per prompt (default: 30)\n" +
     "  --max-context-tokens <n>     Auto-compaction threshold (default: 100000)\n" +
     "  --timeout-ms <ms>            Per-request HTTP timeout in ms (default: 120000)\n" +
+    "  --rift-verify                Run `rift verify --json .` before completion and self-heal on failure\n" +
+    "  --rift-bin <path>            Path to `rift` binary for --rift-verify (default: rift)\n" +
     "  --session <id>               Explicit session ID for JSONL persistence\n" +
     "  --resume <id>                Resume a saved session from .rift-agent/sessions/\n" +
     "  --list-sessions              List saved sessions in the workspace\n" +
@@ -63,6 +66,10 @@ function usage_text() -> Text {
 function parse_args(args: List<Text>) -> Result<CliOpts, Text>
 example match parse_args(["--model", "claude-opus-4-6", "--mode", "read-only", "--prompt", "Summarize src"]) {
   Ok(o) => o.cfg.provider == agent_types.ProviderKind.Anthropic && o.cfg.mode == agent_types.ApprovalMode.ReadOnly && o.prompt == "Summarize src"
+  Err(_) => false
+}
+example match parse_args(["--provider", "vllm", "--api-key-env", "MODAL_API_KEY", "--rift-verify", "--rift-bin", "/usr/local/bin/rift", "--prompt", "Ship it"]) {
+  Ok(o) => o.cfg.provider == agent_types.ProviderKind.OpenAI && o.cfg.api_key_env == "MODAL_API_KEY" && o.cfg.rift_verify && o.cfg.rift_bin == "/usr/local/bin/rift"
   Err(_) => false
 }
 {
@@ -94,6 +101,9 @@ example match parse_args(["--model", "claude-opus-4-6", "--mode", "read-only", "
     } else if a == "--verbose" || a == "-v" {
       cfg = agent_types.AgentConfig { ..cfg, verbose: true }
       i = i + 1
+    } else if a == "--rift-verify" {
+      cfg = agent_types.AgentConfig { ..cfg, rift_verify: true }
+      i = i + 1
     } else if text_starts_with(a, "--") {
       if i + 1 >= n {
         return Err("missing value for flag: " + a)
@@ -111,6 +121,18 @@ example match parse_args(["--model", "claude-opus-4-6", "--mode", "read-only", "
         cfg = agent_types.AgentConfig { ..cfg, api_base: val }
       } else if a == "--api-key" {
         cfg = agent_types.AgentConfig { ..cfg, api_key: val }
+      } else if a == "--api-key-env" {
+        const trimmed = text_trim(val)
+        if trimmed == "" || text_starts_with(trimmed, "--") {
+          return Err("missing or empty value for flag: --api-key-env")
+        }
+        cfg = agent_types.AgentConfig { ..cfg, api_key_env: trimmed }
+      } else if a == "--rift-bin" {
+        const trimmed = text_trim(val)
+        if trimmed == "" || text_starts_with(trimmed, "--") {
+          return Err("missing or empty value for flag: --rift-bin")
+        }
+        cfg = agent_types.AgentConfig { ..cfg, rift_bin: trimmed }
       } else if a == "--cwd" {
         cfg = agent_types.AgentConfig { ..cfg, cwd: val }
       } else if a == "--mode" {
@@ -214,6 +236,9 @@ effects { fs, process, net, clock, env, random, io }
               print(json_text(agent_types.result_to_json(outcome.result)))
             } else {
               print(outcome.result.final_text)
+              if cfg.rift_verify && !outcome.result.verified {
+                eprint("warning: rift verify did not pass (" + outcome.result.stopped_reason + ")")
+              }
             }
           }
           Err(e) => {
@@ -268,6 +293,9 @@ effects { fs, process, net, clock, env, random, io }
     print(json_text(agent_types.result_to_json(outcome.result)))
   } else {
     print(outcome.result.final_text)
+  }
+  if opts.cfg.rift_verify && !outcome.result.verified {
+    return Err("rift verify gate did not pass (stopped_reason=" + outcome.result.stopped_reason + ", attempts=" + text_of_int(outcome.result.verify_attempts) + ")")
   }
   return Ok(())
 }
