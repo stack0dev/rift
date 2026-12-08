@@ -449,47 +449,28 @@ fn api_key_env_reads_custom_var_without_falling_back_to_openai_key() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn rift_verify_gate_feeds_failures_back_and_self_heals_before_completion() {
-    use std::os::unix::fs::PermissionsExt;
-
     let workspace = TestDir::new("rift-agent-verify-gate");
-    std::fs::write(workspace.join("main.rift"), "module main\n// BROKEN\n").unwrap();
-
-    // Fake `rift` binary that checks whether `main.rift` still contains `BROKEN`.
-    let bin_dir = TestDir::new("rift-agent-fake-bin");
-    let fake_rift = bin_dir.join("fake-rift");
+    // Real Rift project with a real type error (`"bad"` returned from `-> I64`).
     std::fs::write(
-        &fake_rift,
-        r#"#!/bin/sh
-if [ "$1" = "verify" ] && [ "$2" = "--json" ]; then
-  if grep -q "BROKEN" main.rift; then
-    printf '{"ok":false,"errors":1,"diagnostics":[{"code":"TYP001","message":"broken marker"}]}\n'
-    exit 1
-  else
-    printf '{"ok":true,"errors":0,"lints":0,"open_stops":0}\n'
-    exit 0
-  fi
-fi
-exit 2
-"#,
+        workspace.join("main.rift"),
+        "module main\n\nfunction answer() -> I64\nexample answer() == 42\n{\n  return \"bad\"\n}\n",
     )
     .unwrap();
-    std::fs::set_permissions(&fake_rift, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let cap_b = Arc::clone(&bodies);
 
-    // Turn 1: model prematurely claims done -> verify gate fails and injects JSON verdict.
-    // Turn 2: model edits `main.rift` to remove BROKEN.
-    // Turn 3: model claims done -> verify gate passes -> verified: true, verify_attempts: 2.
+    // Turn 1: model prematurely claims done -> real `rift verify --json .` fails and injects diagnostics.
+    // Turn 2: model edits `main.rift` to return 42.
+    // Turn 3: model claims done -> real `rift verify --json .` passes -> verified: true, verify_attempts: 2.
     let server = std::thread::spawn(move || {
         let replies = [
             r#"{"choices":[{"finish_reason":"stop","message":{"content":"Initial attempt complete."}}],"usage":{"prompt_tokens":50,"completion_tokens":10}}"#,
-            r#"{"choices":[{"finish_reason":"tool_calls","message":{"content":"","tool_calls":[{"id":"c_fix","type":"function","function":{"name":"edit_file","arguments":"{\"path\":\"main.rift\",\"old_text\":\"// BROKEN\",\"new_text\":\"// FIXED\"}"}}]}}],"usage":{"prompt_tokens":110,"completion_tokens":20}}"#,
+            r#"{"choices":[{"finish_reason":"tool_calls","message":{"content":"","tool_calls":[{"id":"c_fix","type":"function","function":{"name":"edit_file","arguments":"{\"path\":\"main.rift\",\"old_text\":\"return \\\"bad\\\"\",\"new_text\":\"return 42\"}"}}]}}],"usage":{"prompt_tokens":110,"completion_tokens":20}}"#,
             r#"{"choices":[{"finish_reason":"stop","message":{"content":"Fixed and verified."}}],"usage":{"prompt_tokens":140,"completion_tokens":12}}"#,
         ];
         for reply in replies {
@@ -523,7 +504,7 @@ exit 2
                 "workspace",
                 "--rift-verify",
                 "--rift-bin",
-                fake_rift.to_str().unwrap(),
+                env!("CARGO_BIN_EXE_rift"),
                 "--json",
                 "--prompt",
                 "Fix main.rift",
@@ -540,17 +521,18 @@ exit 2
         out.contains("\"final_text\":\"Fixed and verified.\""),
         "{out}"
     );
-    assert_eq!(
-        std::fs::read_to_string(workspace.join("main.rift")).unwrap(),
-        "module main\n// FIXED\n"
+    assert!(
+        std::fs::read_to_string(workspace.join("main.rift"))
+            .unwrap()
+            .contains("return 42")
     );
 
     common::bounded("join mock verify server", || server.join().unwrap());
     let seen = bodies.lock().unwrap();
     assert_eq!(seen.len(), 3);
     assert!(
-        seen[1].contains("TYP001") && seen[1].contains("broken marker"),
-        "verify failure feedback was not injected into turn 2:\n{}",
+        seen[1].contains("\\\"ok\\\":false") && seen[1].contains("TYP001"),
+        "real `rift verify --json .` failure verdict was not injected into turn 2:\n{}",
         seen[1]
     );
 }
