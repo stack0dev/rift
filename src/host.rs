@@ -881,33 +881,51 @@ struct CancelState {
     /// The child process the effect runs, from its start until it exited and before it is
     /// reaped: until then its id names no other process.
     child: Option<u32>,
+    /// True when the Unix child was placed in its own process group (`setpgid(0, 0)`)
+    /// for a VM timeout, so `stop` can terminate the child's descendant tree safely.
+    #[cfg(unix)]
+    own_pgrp: bool,
 }
 
 impl Cancel {
-    /// The run stopped: kills the child process (and its process group / tree) the effect runs, if any.
+    /// The run stopped: kills the active child process (and its process group / tree when
+    /// isolated by a timeout) the effect runs, if any.
     pub fn stop(&self) {
-        let pid = {
+        #[cfg(unix)]
+        {
+            // Keep `self.state` held through `libc::kill` so `wait` cannot clear `s.child`
+            // and reap the PID before signalling finishes (preventing PID-reuse races).
             let mut s = lock(&self.state);
             s.stopped = true;
-            s.child
-        };
-        #[cfg(unix)]
-        if let Some(pid) = pid {
-            // SAFETY: `kill` has no memory precondition. The child has not been reaped
-            // (`wait`), so `pid` is still its id (and process group id via `setpgid(0, 0)`).
-            unsafe {
-                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            if let Some(pid) = s.child {
+                // SAFETY: `kill` has no memory precondition. The lock is held and `wait`
+                // uses `WNOWAIT` until it clears `s.child`, so `pid` is still this child.
+                unsafe {
+                    if s.own_pgrp {
+                        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+                    }
+                    libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                }
             }
         }
-        #[cfg(windows)]
-        if let Some(pid) = pid {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/F", "/T", "/PID", &pid.to_string()])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+        #[cfg(not(unix))]
+        {
+            let pid = {
+                let mut s = lock(&self.state);
+                s.stopped = true;
+                s.child
+            };
+            #[cfg(windows)]
+            if let Some(pid) = pid {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
+            #[cfg(not(windows))]
+            let _ = pid;
         }
     }
 
@@ -917,13 +935,21 @@ impl Cancel {
     }
 
     /// Starts `command`, unless the run stopped.
-    fn spawn(&self, command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    fn spawn(
+        &self,
+        command: &mut std::process::Command,
+        #[cfg_attr(not(unix), allow(unused_variables))] own_pgrp: bool,
+    ) -> std::io::Result<std::process::Child> {
         let mut s = lock(&self.state);
         if s.stopped {
             return Err(std::io::Error::other("the run stopped"));
         }
         let child = command.spawn()?;
         s.child = Some(child.id());
+        #[cfg(unix)]
+        {
+            s.own_pgrp = own_pgrp;
+        }
         Ok(child)
     }
 
@@ -1476,10 +1502,12 @@ fn perform_slow(
         "process_run" => {
             let program = args[0].as_text();
             let cwd_override = sandbox.and_then(|sb| sb.fs_root.as_deref());
+            let own_pgrp = sandbox.and_then(|sb| sb.timeout_ms).is_some();
             io_result(run_process(
                 program,
                 args[1].as_list().values(),
                 cwd_override,
+                own_pgrp,
                 cancel,
             ))
         }
@@ -1490,10 +1518,12 @@ fn perform_slow(
                 None => std::path::PathBuf::from(raw_dir),
             };
             let program = args[1].as_text();
+            let own_pgrp = sandbox.and_then(|sb| sb.timeout_ms).is_some();
             io_result(run_process(
                 program,
                 args[2].as_list().values(),
                 Some(dir.as_path()),
+                own_pgrp,
                 cancel,
             ))
         }
@@ -2563,6 +2593,7 @@ fn run_process(
     program: &str,
     args: &[Value],
     dir: Option<&std::path::Path>,
+    own_pgrp: bool,
     cancel: &Cancel,
 ) -> Result<Value, String> {
     let mut command = match dir {
@@ -2595,10 +2626,10 @@ fn run_process(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     #[cfg(unix)]
-    {
+    if own_pgrp {
         use std::os::unix::process::CommandExt;
-        // Put the child in its own process group so `Cancel::stop` can terminate the
-        // entire subprocess tree (including background descendants that inherit pipes).
+        // Isolate the child in its own process group ONLY when a VM timeout owns cleanup,
+        // so runs without a VM timeout remain in the caller's (e.g. MCP worker's) group.
         // SAFETY: `libc::setpgid` is async-signal-safe per POSIX.
         unsafe {
             command.pre_exec(|| {
@@ -2607,7 +2638,7 @@ fn run_process(
             });
         }
     }
-    let out = output(&mut command, cancel).map_err(|e| match dir {
+    let out = output(&mut command, own_pgrp, cancel).map_err(|e| match dir {
         Some(d) => format!(
             "cannot run `{program}` in `{}`: {}",
             d.display(),
@@ -2644,9 +2675,10 @@ fn run_process(
 /// and reaped through `cancel`, so that a stop of the run can kill the child.
 fn output(
     command: &mut std::process::Command,
+    own_pgrp: bool,
     cancel: &Cancel,
 ) -> std::io::Result<std::process::Output> {
-    let mut child = cancel.spawn(command)?;
+    let mut child = cancel.spawn(command, own_pgrp)?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let read = match (stdout, stderr) {
         (Some(o), Some(e)) => read_both(o, e, cancel),

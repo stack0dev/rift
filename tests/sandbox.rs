@@ -420,6 +420,45 @@ effects { clock }
     });
     let rerr = rres.unwrap_err().message;
     assert!(rerr.contains("timed out after 100 ms"), "{rerr}");
+
+    // On Unix, `--timeout-ms` terminates an active child process and its background
+    // descendant tree cleanly rather than waiting on inherited pipes.
+    #[cfg(unix)]
+    {
+        let dir = TestDir::new("timeout-descendant");
+        let pid_file = dir.join("child.pid");
+        let proc_src = format!(
+            "module app\nfunction main() -> Result<Unit, Text>\neffects {{ process }}\n{{\n  const _ = process_run(\"/bin/sh\", [\"-c\", \"sleep 30 & echo $! > '{}'; wait\"])?\n  return Ok(())\n}}\n",
+            pid_file.display()
+        );
+        let sb_proc = Sandbox {
+            timeout_ms: Some(250),
+            ..Sandbox::default()
+        };
+        let t0 = Instant::now();
+        let perr = run_rift_with_sandbox(&proc_src, sb_proc, Native::Typed).unwrap_err();
+        let dt = t0.elapsed();
+        assert!(perr.contains("timed out after 250 ms"), "{perr}");
+        assert!(
+            dt.as_millis() < 5000,
+            "subprocess descendant timeout took too long: {dt:?}"
+        );
+        if let Ok(pid_txt) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = pid_txt.trim().parse::<libc::pid_t>()
+        {
+            // Give the kernel a brief moment to finish tearing down SIGKILLed descendants.
+            let mut alive = true;
+            for _ in 0..20 {
+                // SAFETY: `kill(pid, 0)` only probes process existence without sending a signal.
+                if unsafe { libc::kill(pid, 0) } != 0 {
+                    alive = false;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            assert!(!alive, "background descendant pid {pid} survived timeout");
+        }
+    }
 }
 
 #[test]

@@ -372,6 +372,12 @@ impl Sandbox {
                 dir.display()
             ));
         }
+        if canon.to_str().is_none() {
+            return Err(format!(
+                "sandbox `fs_root` `{}` canonicalized to a non-UTF-8 path",
+                dir.display()
+            ));
+        }
         self.fs_root = Some(canon);
         Ok(())
     }
@@ -552,6 +558,11 @@ impl Sandbox {
             return Err(format!(
                 "sandbox denied path `{raw}` outside fs_root `{}` (`{effect_fn}`)",
                 root.display()
+            ));
+        }
+        if resolved.to_str().is_none() {
+            return Err(format!(
+                "sandbox denied non-UTF-8 canonical path for `{raw}` (`{effect_fn}`)"
             ));
         }
         Ok(resolved)
