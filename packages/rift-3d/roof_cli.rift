@@ -12,6 +12,7 @@ type RoofCliOpts = record {
   demo_broken: Bool
   solve: Bool
   snap_vertices: Bool
+  weld_tol: Option<F64>
   max_pitch_drift: Option<F64>
   seam_weight: Option<F64>
   slope_reg_weight: Option<F64>
@@ -79,6 +80,7 @@ example match parse_cli(["--demo-broken", "--snap-vertices"]) {
     demo_broken: false,
     solve: false,
     snap_vertices: false,
+    weld_tol: None,
     max_pitch_drift: None,
     seam_weight: None,
     slope_reg_weight: None,
@@ -111,6 +113,9 @@ example match parse_cli(["--demo-broken", "--snap-vertices"]) {
     } else if a == "--snap-vertices" {
       opts = RoofCliOpts { ..opts, snap_vertices: true }
       i = i + 1
+    } else if a == "--weld-tol" && i + 1 < n {
+      opts = RoofCliOpts { ..opts, weld_tol: Some(parse_nonneg_f64(argv[i + 1], "--weld-tol")?) }
+      i = i + 2
     } else if a == "--max-pitch-drift" && i + 1 < n {
       opts = RoofCliOpts { ..opts, max_pitch_drift: Some(parse_nonneg_f64(argv[i + 1], "--max-pitch-drift")?) }
       i = i + 2
@@ -241,6 +246,15 @@ effects { fs, io, env }
     const png_bytes = file_read_bytes(opts.ortho_png)?
     model = roof.RoofModel { ..model, ortho_png: Some(png_bytes) }
   }
+  match opts.weld_tol {
+    Some(wt) => {
+      if wt > 0.0 {
+        model = roof_solve.weld_model_vertices(model, wt)
+      }
+    }
+    None => {
+    }
+  }
 
   var report_opt: Option<roof_check.RoofReport> = None
   if opts.solve {
@@ -270,7 +284,12 @@ effects { fs, io, env }
   } else if opts.validate || opts.highlight_errors {
     const rep = roof_check.validate_roof(model)
     if opts.validate {
-      print(json_text(roof_check.report_to_json(rep)))
+      const rep_json = roof_check.report_to_json(rep)
+      const out_json = match rep_json {
+        Json.Object(m) => Json.Object(map_set<Text, Json>(m, "measurements", roof_solve.measurements_to_json(roof_solve.compute_roof_measurements(model))))
+        other => other
+      }
+      print(json_text(out_json))
     }
     report_opt = Some(rep)
   }

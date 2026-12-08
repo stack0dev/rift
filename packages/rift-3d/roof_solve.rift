@@ -3384,7 +3384,301 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   }
 }
 
-/// Serializes a `SolveResult` summary (before/after defect counts, seam RMS, shifts, per-facet diagnostics, and validation report) to JSON.
+/// Roofr-comparable 3D roof measurement summary computed directly from solved 3D facet planes and edges.
+type RoofMeasurements = record {
+  total_plan_m2: F64
+  total_sloped_m2: F64
+  total_plan_sqft: F64
+  total_sloped_sqft: F64
+  predominant_pitch_12: I64
+  area_weighted_pitch_12: F64
+  ridge_ft: F64
+  hip_ft: F64
+  valley_ft: F64
+  eave_ft: F64
+  rake_ft: F64
+  step_flashing_ft: F64
+  wall_flashing_ft: F64
+  flashing_ft: F64
+  transition_ft: F64
+  parapet_ft: F64
+}
+
+type WeldCluster = record {
+  sum_x: F64
+  sum_y: F64
+  count: I64
+  cx: F64
+  cy: F64
+}
+
+function add_weld_point(clusters: List<WeldCluster>, p: poly.Pt2, tol_sq: F64) -> List<WeldCluster> {
+  const n = list_length<WeldCluster>(clusters)
+  var best_i = -1
+  var best_d2 = tol_sq
+  var i = 0
+  while i < n {
+    const c = clusters[i]
+    const dx = p.x - c.cx
+    const dy = p.y - c.cy
+    const d2 = dx * dx + dy * dy
+    if d2 <= best_d2 {
+      best_d2 = d2
+      best_i = i
+    }
+    i = i + 1
+  }
+  if best_i >= 0 {
+    const c = clusters[best_i]
+    const sx = c.sum_x + p.x
+    const sy = c.sum_y + p.y
+    const cnt = c.count + 1
+    const inv = 1.0 / f64_of_int(cnt)
+    return list_set<WeldCluster>(clusters, best_i, WeldCluster {
+      sum_x: sx,
+      sum_y: sy,
+      count: cnt,
+      cx: sx * inv,
+      cy: sy * inv,
+    })
+  }
+  return list_push<WeldCluster>(clusters, WeldCluster {
+    sum_x: p.x,
+    sum_y: p.y,
+    count: 1,
+    cx: p.x,
+    cy: p.y,
+  })
+}
+
+function lookup_weld_point(clusters: List<WeldCluster>, p: poly.Pt2, tol_sq: F64) -> poly.Pt2 {
+  const n = list_length<WeldCluster>(clusters)
+  var best_i = -1
+  var best_d2 = tol_sq
+  var i = 0
+  while i < n {
+    const c = clusters[i]
+    const dx = p.x - c.cx
+    const dy = p.y - c.cy
+    const d2 = dx * dx + dy * dy
+    if d2 <= best_d2 {
+      best_d2 = d2
+      best_i = i
+    }
+    i = i + 1
+  }
+  if best_i >= 0 {
+    const c = clusters[best_i]
+    return poly.pt2(c.cx, c.cy)
+  }
+  return p
+}
+
+function weld_ring(ring: List<poly.Pt2>, clusters: List<WeldCluster>, tol_sq: F64) -> List<poly.Pt2> {
+  var welded: List<poly.Pt2> = []
+  for p in ring {
+    welded = list_push<poly.Pt2>(welded, lookup_weld_point(clusters, p, tol_sq))
+  }
+  const cleaned = poly.clean_ring(welded)
+  if list_length<poly.Pt2>(cleaned) >= 3 && f64_abs(poly.signed_area(cleaned)) > 0.0001 {
+    return cleaned
+  }
+  return ring
+}
+
+/// Welds coincident 2D vertices across all facet rings (`outer` + `holes`) and `edges` within `tol` meters
+/// onto shared cluster centroids before `solve_roof`. No-op when `tol <= 0.0`.
+function weld_model_vertices(model: roof.RoofModel, tol: F64) -> roof.RoofModel {
+  if !f64_is_finite(tol) || tol <= 0.0 {
+    return model
+  }
+  const tol_sq = tol * tol
+  var clusters: List<WeldCluster> = []
+  for f in model.facets {
+    for p in f.outer {
+      clusters = add_weld_point(clusters, p, tol_sq)
+    }
+    for h in f.holes {
+      for p in h {
+        clusters = add_weld_point(clusters, p, tol_sq)
+      }
+    }
+  }
+  for e in model.edges {
+    clusters = add_weld_point(clusters, e.p0, tol_sq)
+    clusters = add_weld_point(clusters, e.p1, tol_sq)
+  }
+
+  var new_facets: List<roof.RoofFacet> = []
+  for f in model.facets {
+    const new_outer = weld_ring(f.outer, clusters, tol_sq)
+    var new_holes: List<List<poly.Pt2>> = []
+    for h in f.holes {
+      new_holes = list_push<List<poly.Pt2>>(new_holes, weld_ring(h, clusters, tol_sq))
+    }
+    new_facets = list_push<roof.RoofFacet>(new_facets, roof.RoofFacet {
+      ..f,
+      outer: new_outer,
+      holes: new_holes,
+    })
+  }
+  var new_edges: List<roof.RoofEdge> = []
+  for e in model.edges {
+    const np0 = lookup_weld_point(clusters, e.p0, tol_sq)
+    const np1 = lookup_weld_point(clusters, e.p1, tol_sq)
+    const dx = np1.x - np0.x
+    const dy = np1.y - np0.y
+    if dx * dx + dy * dy > 0.000001 {
+      new_edges = list_push<roof.RoofEdge>(new_edges, roof.RoofEdge {
+        ..e,
+        p0: np0,
+        p1: np1,
+      })
+    }
+  }
+  return roof.RoofModel {
+    ..model,
+    facets: new_facets,
+    edges: new_edges,
+  }
+}
+
+/// Computes exact Roofr-comparable 3D sloped areas, predominant pitch, and 3D edge lengths in feet.
+function compute_roof_measurements(model: roof.RoofModel) -> RoofMeasurements {
+  const m_to_ft = 3.280839895013123
+  const m2_to_sqft = 10.763910416709722
+  var total_plan_m2 = 0.0
+  var total_sloped_m2 = 0.0
+  var weighted_pitch_num = 0.0
+  var pitch_bins: List<F64> = []
+  var bi = 0
+  while bi <= 24 {
+    pitch_bins = list_push<F64>(pitch_bins, 0.0)
+    bi = bi + 1
+  }
+
+  for f in model.facets {
+    var hole_area = 0.0
+    for h in f.holes {
+      hole_area = hole_area + f64_abs(poly.signed_area(h))
+    }
+    const plan_a = f64_max(0.0, f64_abs(poly.signed_area(f.outer)) - hole_area)
+    const slope_sq = f.plane.a * f.plane.a + f.plane.b * f.plane.b
+    const slope_factor = f64_sqrt(1.0 + slope_sq)
+    const sloped_a = plan_a * slope_factor
+    const p12 = f64_sqrt(slope_sq) * 12.0
+    total_plan_m2 = total_plan_m2 + plan_a
+    total_sloped_m2 = total_sloped_m2 + sloped_a
+    weighted_pitch_num = weighted_pitch_num + p12 * sloped_a
+    const p_clamped = f64_max(0.0, f64_min(24.0, f64_round(p12)))
+    const p_idx = int_max(0, int_min(24, int_of_f64(p_clamped)))
+    pitch_bins = list_set<F64>(pitch_bins, p_idx, pitch_bins[p_idx] + sloped_a)
+  }
+
+  var pred_pitch = 0
+  var best_bin_area = -1.0
+  var pi = 0
+  while pi <= 24 {
+    if pitch_bins[pi] > best_bin_area {
+      best_bin_area = pitch_bins[pi]
+      pred_pitch = pi
+    }
+    pi = pi + 1
+  }
+  const avg_pitch = if total_sloped_m2 > 0.000001 { weighted_pitch_num / total_sloped_m2 } else { 0.0 }
+
+  var ridge_ft = 0.0
+  var hip_ft = 0.0
+  var valley_ft = 0.0
+  var eave_ft = 0.0
+  var rake_ft = 0.0
+  var step_flashing_ft = 0.0
+  var wall_flashing_ft = 0.0
+  var other_flashing_ft = 0.0
+  var transition_ft = 0.0
+  var parapet_ft = 0.0
+
+  for e in model.edges {
+    const z0 = match e.z0 {
+      Some(z) => z
+      None => roof.eval_roof_z(model.facets, e.p0, 0.0)
+    }
+    const z1 = match e.z1 {
+      Some(z) => z
+      None => roof.eval_roof_z(model.facets, e.p1, 0.0)
+    }
+    const dx = e.p1.x - e.p0.x
+    const dy = e.p1.y - e.p0.y
+    const dz = z1 - z0
+    const len_ft = f64_sqrt(dx * dx + dy * dy + dz * dz) * m_to_ft
+    const k = text_lower_ascii(text_trim(e.kind))
+    if k == "ridge" {
+      ridge_ft = ridge_ft + len_ft
+    } else if k == "hip" {
+      hip_ft = hip_ft + len_ft
+    } else if k == "valley" {
+      valley_ft = valley_ft + len_ft
+    } else if k == "eave" {
+      eave_ft = eave_ft + len_ft
+    } else if k == "rake" {
+      rake_ft = rake_ft + len_ft
+    } else if k == "step_flashing" {
+      step_flashing_ft = step_flashing_ft + len_ft
+    } else if k == "wall_flashing" {
+      wall_flashing_ft = wall_flashing_ft + len_ft
+    } else if k == "flashing" {
+      other_flashing_ft = other_flashing_ft + len_ft
+    } else if k == "transition" {
+      transition_ft = transition_ft + len_ft
+    } else if k == "parapet" {
+      parapet_ft = parapet_ft + len_ft
+    }
+  }
+
+  return RoofMeasurements {
+    total_plan_m2: total_plan_m2,
+    total_sloped_m2: total_sloped_m2,
+    total_plan_sqft: total_plan_m2 * m2_to_sqft,
+    total_sloped_sqft: total_sloped_m2 * m2_to_sqft,
+    predominant_pitch_12: pred_pitch,
+    area_weighted_pitch_12: avg_pitch,
+    ridge_ft: ridge_ft,
+    hip_ft: hip_ft,
+    valley_ft: valley_ft,
+    eave_ft: eave_ft,
+    rake_ft: rake_ft,
+    step_flashing_ft: step_flashing_ft,
+    wall_flashing_ft: wall_flashing_ft,
+    flashing_ft: step_flashing_ft + wall_flashing_ft + other_flashing_ft,
+    transition_ft: transition_ft,
+    parapet_ft: parapet_ft,
+  }
+}
+
+/// Serializes `RoofMeasurements` to Roofr-comparable JSON.
+function measurements_to_json(m: RoofMeasurements) -> Json {
+  var o = map_empty<Text, Json>()
+  o = map_set<Text, Json>(o, "total_plan_m2", Json.Float(m.total_plan_m2))
+  o = map_set<Text, Json>(o, "total_sloped_m2", Json.Float(m.total_sloped_m2))
+  o = map_set<Text, Json>(o, "total_plan_sqft", Json.Float(m.total_plan_sqft))
+  o = map_set<Text, Json>(o, "total_sloped_sqft", Json.Float(m.total_sloped_sqft))
+  o = map_set<Text, Json>(o, "predominant_pitch", Json.Int(m.predominant_pitch_12))
+  o = map_set<Text, Json>(o, "predominant_pitch_12", Json.Int(m.predominant_pitch_12))
+  o = map_set<Text, Json>(o, "area_weighted_pitch_12", Json.Float(m.area_weighted_pitch_12))
+  o = map_set<Text, Json>(o, "ridge_ft", Json.Float(m.ridge_ft))
+  o = map_set<Text, Json>(o, "hip_ft", Json.Float(m.hip_ft))
+  o = map_set<Text, Json>(o, "valley_ft", Json.Float(m.valley_ft))
+  o = map_set<Text, Json>(o, "eave_ft", Json.Float(m.eave_ft))
+  o = map_set<Text, Json>(o, "rake_ft", Json.Float(m.rake_ft))
+  o = map_set<Text, Json>(o, "step_flashing_ft", Json.Float(m.step_flashing_ft))
+  o = map_set<Text, Json>(o, "wall_flashing_ft", Json.Float(m.wall_flashing_ft))
+  o = map_set<Text, Json>(o, "flashing_ft", Json.Float(m.flashing_ft))
+  o = map_set<Text, Json>(o, "transition_ft", Json.Float(m.transition_ft))
+  o = map_set<Text, Json>(o, "parapet_ft", Json.Float(m.parapet_ft))
+  return Json.Object(o)
+}
+
+/// Serializes a `SolveResult` summary (before/after defect counts, seam RMS, shifts, per-facet diagnostics, measurements, and validation report) to JSON.
 function solve_report_to_json(res: SolveResult) -> Json {
   var o = map_empty<Text, Json>()
   o = map_set<Text, Json>(o, "ok", Json.Bool(res.after_report.ok))
@@ -3424,6 +3718,7 @@ function solve_report_to_json(res: SolveResult) -> Json {
     fd_arr = list_push<Json>(fd_arr, Json.Object(fdo))
   }
   o = map_set<Text, Json>(o, "facet_diagnostics", Json.Array(fd_arr))
+  o = map_set<Text, Json>(o, "measurements", measurements_to_json(compute_roof_measurements(res.model)))
   o = map_set<Text, Json>(o, "after_report", roof_check.report_to_json(res.after_report))
   return Json.Object(o)
 }
@@ -6146,5 +6441,63 @@ example verify_solver_invariants()
       j_max_pdrift = fd.pitch_drift_12
     }
   }
-  return j_res.vertices_snapped >= 1 && j_res.after_seam_rms_m < 0.005 && j_max_pdrift < 0.05
+  if !(j_res.vertices_snapped >= 1 && j_res.after_seam_rms_m < 0.005 && j_max_pdrift < 0.05) {
+    return false
+  }
+
+  // 24. `weld_model_vertices` snaps micro-gaps (<= 0.14 m) onto shared centroids before solving,
+  //     and `compute_roof_measurements` produces exact 3D sloped area (sqft), predominant pitch, and 3D edge lengths (ft).
+  const split_gable = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "south",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(10.0, 0.0), poly.pt2(10.0, 3.95), poly.pt2(0.0, 3.95)],
+        holes: [],
+        plane: poly.plane(0.0, 0.5, 3.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "north",
+        outer: [poly.pt2(0.0, 4.05), poly.pt2(10.0, 4.05), poly.pt2(10.0, 8.0), poly.pt2(0.0, 8.0)],
+        holes: [],
+        plane: poly.plane(0.0, -0.5, 7.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [
+      roof.RoofEdge { kind: "ridge", p0: poly.pt2(0.0, 4.0), p1: poly.pt2(10.0, 4.0), z0: Some(5.0), z1: Some(5.0), seam_role: Some("continuous"), extra: no_meta },
+      roof.RoofEdge { kind: "eave", p0: poly.pt2(0.0, 0.0), p1: poly.pt2(10.0, 0.0), z0: Some(3.0), z1: Some(3.0), seam_role: Some("outer"), extra: no_meta },
+      roof.RoofEdge { kind: "eave", p0: poly.pt2(10.0, 8.0), p1: poly.pt2(0.0, 8.0), z0: Some(3.0), z1: Some(3.0), seam_role: Some("outer"), extra: no_meta },
+      roof.RoofEdge { kind: "rake", p0: poly.pt2(0.0, 0.0), p1: poly.pt2(0.0, 4.0), z0: Some(3.0), z1: Some(5.0), seam_role: Some("outer"), extra: no_meta },
+      roof.RoofEdge { kind: "rake", p0: poly.pt2(0.0, 4.0), p1: poly.pt2(0.0, 8.0), z0: Some(5.0), z1: Some(3.0), seam_role: Some("outer"), extra: no_meta },
+      roof.RoofEdge { kind: "rake", p0: poly.pt2(10.0, 0.0), p1: poly.pt2(10.0, 4.0), z0: Some(3.0), z1: Some(5.0), seam_role: Some("outer"), extra: no_meta },
+      roof.RoofEdge { kind: "rake", p0: poly.pt2(10.0, 4.0), p1: poly.pt2(10.0, 8.0), z0: Some(5.0), z1: Some(3.0), seam_role: Some("outer"), extra: no_meta },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const welded = weld_model_vertices(split_gable, 0.14)
+  const w_rep = roof_check.validate_roof(welded)
+  const meas = compute_roof_measurements(welded)
+  const expected_sloped_sqft = 80.0 * f64_sqrt(1.25) * 10.763910416709722
+  const expected_rake_ft = 4.0 * f64_sqrt(20.0) * 3.280839895013123
+  const expected_ridge_ft = 10.0 * 3.280839895013123
+  return w_rep.ok &&
+    meas.predominant_pitch_12 == 6 &&
+    f64_abs(meas.total_sloped_sqft - expected_sloped_sqft) < 0.05 &&
+    f64_abs(meas.rake_ft - expected_rake_ft) < 0.05 &&
+    f64_abs(meas.ridge_ft - expected_ridge_ft) < 0.05
 }
