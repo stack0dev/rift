@@ -283,8 +283,8 @@ effects { fs, process, net, clock, env, random, io }
   } else {
     print(outcome.result.final_text)
   }
-  if opts.cfg.rift_verify && outcome.result.stopped_reason == "verify_failed" {
-    return Err("rift verify gate failed after " + text_of_int(outcome.result.verify_attempts) + " attempt(s)")
+  if opts.cfg.rift_verify && !outcome.result.verified {
+    return Err("rift verify gate did not pass (stopped_reason=" + outcome.result.stopped_reason + ", attempts=" + text_of_int(outcome.result.verify_attempts) + ")")
   }
   return Ok(())
 }

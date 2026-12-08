@@ -4,22 +4,24 @@ Defaults to `Qwen/Qwen3-Coder-30B-A3B-Instruct` on a single H100 (fast MoE: ~3.3
 params, native tool calling, 64k+ context, scale-to-zero between jobs). Override any setting
 with environment variables before `modal deploy`:
 
+    USE_VLLM_API_KEY_SECRET=1 \
     MODEL_ID=Qwen/Qwen3-Coder-30B-A3B-Instruct \
     GPU_TYPE=H100 \
     modal deploy bench/modal/vllm_server.py
 
-Optional Bearer auth: create a Modal secret named `rift-vllm-key` containing `VLLM_API_KEY`:
-
-    modal secret create rift-vllm-key VLLM_API_KEY="sk-rift-$(openssl rand -hex 16)"
-
-Then pass `--api-key-env VLLM_API_KEY` to `packages/rift-agent` or `bench/harness`.
+Authentication: when `USE_VLLM_API_KEY_SECRET=1` is set and the Modal secret `rift-vllm-key`
+provides `VLLM_API_KEY`, vLLM binds only to loopback (`127.0.0.1:8001`) behind an ASGI
+front-door proxy on port `8000` that enforces constant-time `Authorization: Bearer` checks on
+every route and rejects non-`/v1/*` paths (including vLLM's unauthenticated `/invocations`).
 """
 
+import hmac
 import json
 import os
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import modal
@@ -33,7 +35,8 @@ MAX_MODEL_LEN = int(os.environ.get("MAX_MODEL_LEN", "65536"))
 TOOL_CALL_PARSER = os.environ.get("TOOL_CALL_PARSER", "qwen3_coder")
 SCALEDOWN_WINDOW = int(os.environ.get("SCALEDOWN_WINDOW", "300"))
 MAX_CONCURRENT_INPUTS = int(os.environ.get("MAX_CONCURRENT_INPUTS", "16"))
-VLLM_PORT = 8000
+PUBLIC_PORT = 8000
+VLLM_INTERNAL_PORT = 8001
 
 HF_CACHE_VOL = modal.Volume.from_name("rift-hf-cache", create_if_missing=True)
 VLLM_CACHE_VOL = modal.Volume.from_name("rift-vllm-cache", create_if_missing=True)
@@ -48,6 +51,9 @@ vllm_image = (
         "vllm>=0.11.0",
         "huggingface-hub>=0.30.0",
         "hf-transfer>=0.1.9",
+        "httpx>=0.27.0",
+        "starlette>=0.40.0",
+        "uvicorn>=0.30.0",
     )
     .env(
         {
@@ -75,6 +81,74 @@ def _optional_secrets() -> list:
     return secrets
 
 
+def _build_auth_proxy_app(api_key: str, upstream_base: str):
+    """Builds a minimal ASGI proxy requiring Bearer auth on every route and allowing only /v1/*."""
+    import httpx
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import JSONResponse, StreamingResponse
+    from starlette.routing import Route
+
+    expected_auth = f"Bearer {api_key}"
+    hop_by_hop = {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "host",
+        "content-length",
+    }
+    client = httpx.AsyncClient(base_url=upstream_base, timeout=None)
+
+    async def proxy(request: Request):
+        auth = request.headers.get("authorization", "")
+        if not hmac.compare_digest(auth, expected_auth):
+            return JSONResponse({"error": "unauthorized"}, status_code=401)
+        path = request.url.path
+        if not path.startswith("/v1/"):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        target = path + (f"?{request.url.query}" if request.url.query else "")
+        fwd_headers = {
+            k: v for k, v in request.headers.items() if k.lower() not in hop_by_hop
+        }
+        body = await request.body()
+        req = client.build_request(
+            request.method, target, headers=fwd_headers, content=body
+        )
+        upstream = await client.send(req, stream=True)
+        resp_headers = {
+            k: v
+            for k, v in upstream.headers.items()
+            if k.lower() not in hop_by_hop
+        }
+
+        async def iter_body():
+            try:
+                async for chunk in upstream.aiter_raw():
+                    yield chunk
+            finally:
+                await upstream.aclose()
+
+        return StreamingResponse(
+            iter_body(), status_code=upstream.status_code, headers=resp_headers
+        )
+
+    async def shutdown():
+        await client.aclose()
+
+    return Starlette(
+        routes=[
+            Route("/{path:path}", proxy, methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]),
+            Route("/", proxy, methods=["GET", "POST", "OPTIONS", "HEAD"]),
+        ],
+        on_shutdown=[shutdown],
+    )
+
+
 @app.function(
     image=vllm_image,
     gpu=GPU_TYPE,
@@ -87,38 +161,98 @@ def _optional_secrets() -> list:
     secrets=_optional_secrets(),
 )
 @modal.concurrent(max_inputs=MAX_CONCURRENT_INPUTS)
-@modal.web_server(port=VLLM_PORT, startup_timeout=15 * 60)
+@modal.web_server(port=PUBLIC_PORT, startup_timeout=15 * 60)
 def serve():
+    api_key = os.environ.get("VLLM_API_KEY", "").strip()
+    vllm_host = "127.0.0.1" if api_key else "0.0.0.0"
+    vllm_port = VLLM_INTERNAL_PORT if api_key else PUBLIC_PORT
+
     cmd = [
         "vllm",
         "serve",
-        MODEL_ID,
+        os.environ.get("MODEL_ID", MODEL_ID),
         "--host",
-        "0.0.0.0",
+        vllm_host,
         "--port",
-        str(VLLM_PORT),
+        str(vllm_port),
         "--served-model-name",
-        SERVED_MODEL_NAME,
+        os.environ.get("SERVED_MODEL_NAME", SERVED_MODEL_NAME),
         "--max-model-len",
-        str(MAX_MODEL_LEN),
+        os.environ.get("MAX_MODEL_LEN", str(MAX_MODEL_LEN)),
         "--enable-prefix-caching",
         "--enable-auto-tool-choice",
         "--tool-call-parser",
-        TOOL_CALL_PARSER,
+        os.environ.get("TOOL_CALL_PARSER", TOOL_CALL_PARSER),
         "--gpu-memory-utilization",
         "0.92",
     ]
-    if MODEL_REVISION:
-        cmd.extend(["--revision", MODEL_REVISION])
-    api_key = os.environ.get("VLLM_API_KEY", "").strip()
+    rev = os.environ.get("MODEL_REVISION", MODEL_REVISION).strip()
+    if rev:
+        cmd.extend(["--revision", rev])
     if api_key:
         cmd.extend(["--api-key", api_key])
     subprocess.Popen(cmd)
 
+    if api_key:
+        # Wait until local vLLM accepts requests before opening the public auth proxy port.
+        upstream = f"http://127.0.0.1:{vllm_port}"
+        wait_deadline = time.monotonic() + 14 * 60
+        while time.monotonic() < wait_deadline:
+            try:
+                req = urllib.request.Request(
+                    f"{upstream}/v1/models",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    method="GET",
+                )
+                with urllib.request.urlopen(req, timeout=5):
+                    break
+            except Exception:
+                time.sleep(2)
+        import threading
+        import uvicorn
+
+        proxy_app = _build_auth_proxy_app(api_key, upstream)
+        server = uvicorn.Server(
+            uvicorn.Config(proxy_app, host="0.0.0.0", port=PUBLIC_PORT, log_level="warning")
+        )
+        threading.Thread(target=server.run, daemon=True).start()
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            f"refusing redirect to {newurl} for credential-bearing request",
+            headers,
+            fp,
+        )
+
+
+def _is_loopback_host(host: str) -> bool:
+    h = (host or "").strip().lower()
+    return h in ("127.0.0.1", "localhost", "::1", "[::1]")
+
+
+def _opener_for(url: str, api_key: str) -> urllib.request.OpenerDirector:
+    parsed = urllib.parse.urlparse(url)
+    if api_key:
+        if parsed.scheme != "https" and not _is_loopback_host(parsed.hostname or ""):
+            raise SystemExit(
+                f"Refusing to send API key over plaintext {parsed.scheme}:// to non-loopback host {parsed.hostname!r}"
+            )
+        return urllib.request.build_opener(_NoRedirectHandler())
+    return urllib.request.build_opener()
+
 
 @app.local_entrypoint()
-def smoke(base_url: str = "", api_key_env: str = "VLLM_API_KEY", wait_seconds: int = 900):
-    """Verify the deployed endpoint serves /v1/models and OpenAI tool calling.
+def smoke(
+    base_url: str = "",
+    api_key_env: str = "VLLM_API_KEY",
+    model: str = "",
+    wait_seconds: int = 900,
+):
+    """Verify the deployed endpoint serves /v1/models, auth isolation, and OpenAI tool calling.
 
     Retries `/v1/models` up to `wait_seconds` (default 900s, matching startup_timeout) so a
     cold-starting Modal container can finish loading weights before running the tool probe.
@@ -127,6 +261,7 @@ def smoke(base_url: str = "", api_key_env: str = "VLLM_API_KEY", wait_seconds: i
     if not url:
         raise SystemExit("Pass --base-url https://<workspace>--rift-vllm-serve.modal.run")
     api_key = os.environ.get(api_key_env, "").strip() if api_key_env else ""
+    opener = _opener_for(url, api_key)
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -137,7 +272,7 @@ def smoke(base_url: str = "", api_key_env: str = "VLLM_API_KEY", wait_seconds: i
     while time.monotonic() < deadline:
         req = urllib.request.Request(f"{url}/v1/models", headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with opener.open(req, timeout=30) as resp:
                 models = json.loads(resp.read().decode("utf-8"))
                 break
         except urllib.error.HTTPError as exc:
@@ -153,8 +288,30 @@ def smoke(base_url: str = "", api_key_env: str = "VLLM_API_KEY", wait_seconds: i
         raise SystemExit(f"Timed out waiting for {url}/v1/models (last error: {last_err})")
     print("models:", json.dumps(models, indent=2))
 
+    # When Bearer auth is configured, verify unauthenticated `/invocations` is rejected.
+    if api_key:
+        unauth_req = urllib.request.Request(
+            f"{url}/invocations",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with opener.open(unauth_req, timeout=15) as unauth_resp:
+                raise SystemExit(
+                    f"Security check failed: unauthenticated /invocations returned HTTP {unauth_resp.status}"
+                )
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (401, 403, 404):
+                raise SystemExit(
+                    f"Unexpected status {exc.code} from unauthenticated /invocations probe"
+                ) from exc
+
+    advertised = [m.get("id") for m in (models.get("data") or []) if isinstance(m, dict) and m.get("id")]
+    target_model = model.strip() or (advertised[0] if advertised else SERVED_MODEL_NAME)
+
     payload = {
-        "model": SERVED_MODEL_NAME,
+        "model": target_model,
         "temperature": 0.0,
         "messages": [
             {"role": "user", "content": "Call the `rift_verify` tool on the current workspace."}
@@ -177,7 +334,7 @@ def smoke(base_url: str = "", api_key_env: str = "VLLM_API_KEY", wait_seconds: i
         headers=headers,
         method="POST",
     )
-    with urllib.request.urlopen(req2, timeout=120) as resp2:
+    with opener.open(req2, timeout=120) as resp2:
         reply = json.loads(resp2.read().decode("utf-8"))
     msg = (reply.get("choices") or [{}])[0].get("message") or {}
     tool_calls = msg.get("tool_calls") or []

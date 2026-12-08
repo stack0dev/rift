@@ -9,13 +9,16 @@ Serve an open-source coding model (default: `Qwen/Qwen3-Coder-30B-A3B-Instruct`,
 
 ### Authenticated deployment (recommended)
 
-Generate and keep `VLLM_API_KEY` in your shell so the Modal secret and client commands use the same token:
+When `USE_VLLM_API_KEY_SECRET=1` is set, `vllm_server.py` binds vLLM to internal loopback (`127.0.0.1:8001`) behind an ASGI proxy on port `8000` that enforces constant-time `Authorization: Bearer` validation on every route and blocks non-`/v1/*` paths (including vLLM's unauthenticated `/invocations` route).
+
+Generate and retain `VLLM_API_KEY` before creating the Modal secret so the secret and client commands share the exact token:
 
 ```sh
 pip install modal
 modal setup
 
-export VLLM_API_KEY="sk-rift-$(openssl rand -hex 16)"
+export MODEL_ID="Qwen/Qwen3-Coder-30B-A3B-Instruct"
+RAW_KEY="$(openssl rand -hex 16)" && test -n "$RAW_KEY" && export VLLM_API_KEY="sk-rift-$RAW_KEY"
 modal secret create rift-vllm-key VLLM_API_KEY="$VLLM_API_KEY"
 USE_VLLM_API_KEY_SECRET=1 modal deploy bench/modal/vllm_server.py
 ```
@@ -32,20 +35,20 @@ Modal prints a URL of the form `https://<workspace>--rift-vllm-serve.modal.run`.
 
 ### Override model or GPU
 
-Keep `USE_VLLM_API_KEY_SECRET=1` when redeploying an authenticated endpoint so Bearer auth stays enabled:
+Export `MODEL_ID` (and keep `USE_VLLM_API_KEY_SECRET=1`) so both the redeployed server and subsequent client commands use the same model:
 
 ```sh
+export MODEL_ID="Qwen/Qwen3-Coder-30B-A3B-Instruct"
 USE_VLLM_API_KEY_SECRET=1 \
-MODEL_ID=Qwen/Qwen3-Coder-30B-A3B-Instruct \
 GPU_TYPE=A100-80GB \
 MAX_MODEL_LEN=65536 \
 TOOL_CALL_PARSER=qwen3_coder \
 modal deploy bench/modal/vllm_server.py
 ```
 
-## 2. Smoke-test `/v1/models` and tool calling
+## 2. Smoke-test `/v1/models`, auth isolation, and tool calling
 
-`smoke` retries `/v1/models` across cold start (up to 15 minutes) and fails nonzero if the model does not emit a valid `rift_verify` tool call:
+`smoke` retries `/v1/models` across cold start (up to 15 minutes), verifies unauthenticated `/invocations` is rejected when `VLLM_API_KEY` is set, picks the deployed model ID advertised by `/v1/models`, and exits nonzero if the model does not emit a valid `rift_verify` tool call:
 
 ```sh
 modal run bench/modal/vllm_server.py --base-url https://<workspace>--rift-vllm-serve.modal.run
@@ -53,10 +56,13 @@ modal run bench/modal/vllm_server.py --base-url https://<workspace>--rift-vllm-s
 
 ## 3. Run the 36-task Rift vs TypeScript benchmark
 
-Build the release `rift` binary first (`cargo build --release`) and pass its directory via `--rift-bin`:
+Build the release `rift` binary first (`cargo build --release`), add its directory to `PATH`, and pass it via `--rift-bin`.
+For `--langs rift,ts`, ensure `tsc` and `node` (or `bun`) are installed on `PATH`; pass `--langs rift` if you only want to benchmark Rift.
 
 ```sh
+cargo build --release
 RIFT_BIN_DIR="$(pwd)/target/release"
+export PATH="$RIFT_BIN_DIR:$PATH"
 
 # Apples-to-apples 6-tool CLI comparison (Rift vs TypeScript)
 rift run bench/harness -- \
@@ -65,7 +71,7 @@ rift run bench/harness -- \
   --rift-bin "$RIFT_BIN_DIR" \
   --langs rift,ts \
   --agent openai \
-  --model Qwen/Qwen3-Coder-30B-A3B-Instruct \
+  --model "${MODEL_ID:-Qwen/Qwen3-Coder-30B-A3B-Instruct}" \
   --api-base https://<workspace>--rift-vllm-serve.modal.run/v1 \
   --api-key-env VLLM_API_KEY \
   --out /tmp/qwen3-cli.jsonl
@@ -78,7 +84,7 @@ rift run bench/harness -- \
   --langs rift \
   --agent openai \
   --rift-mcp true \
-  --model Qwen/Qwen3-Coder-30B-A3B-Instruct \
+  --model "${MODEL_ID:-Qwen/Qwen3-Coder-30B-A3B-Instruct}" \
   --api-base https://<workspace>--rift-vllm-serve.modal.run/v1 \
   --api-key-env VLLM_API_KEY \
   --out /tmp/qwen3-mcp.jsonl
@@ -92,7 +98,7 @@ rift run bench/analysis -- --agent openai /tmp/qwen3-cli.jsonl
 ```sh
 rift run packages/rift-agent -- \
   --provider vllm \
-  --model Qwen/Qwen3-Coder-30B-A3B-Instruct \
+  --model "${MODEL_ID:-Qwen/Qwen3-Coder-30B-A3B-Instruct}" \
   --api-base https://<workspace>--rift-vllm-serve.modal.run/v1 \
   --api-key-env VLLM_API_KEY \
   --mode workspace \
@@ -102,4 +108,4 @@ rift run packages/rift-agent -- \
   --prompt "Add input validation and examples for the webhook handler"
 ```
 
-When `--rift-verify` is enabled, `rift-agent` runs `rift verify --json .` before accepting completion and feeds any failing diagnostics, lints, failing examples, open stops, or unproved laws back into the conversation (up to 3 self-healing rounds), reporting `"verified": true` in `--json` output once the project passes cleanly — and exiting nonzero if verification still fails after retries.
+When `--rift-verify` is enabled, `rift-agent` runs `rift verify --json .` before accepting completion and feeds any failing diagnostics, lints, failing examples, open stops, or unproved laws back into the conversation (up to 3 self-healing rounds), reporting `"verified": true` in `--json` output once the project passes cleanly — and exiting nonzero whenever verification does not pass (including `verify_failed`, `max_turns`, `loop_guard`, or `timeout`).
