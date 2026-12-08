@@ -2117,6 +2117,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
                 tasks: 1,
                 replays: set.traces,
                 behavior: true,
+                sandbox: None,
             });
         }
     }
