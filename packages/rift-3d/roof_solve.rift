@@ -35,6 +35,12 @@ type SolveConfig = record {
   /// Maximum allowed 2D slope-vector drift (in rise-over-12 pitch units, e.g. `2.0` -> `|Δ(a,b)| <= 2/12`)
   /// from the original input plane on seamed facets, enforced as a hard projected radius (`<= 0.0` disables).
   max_pitch_drift_12: F64
+  /// Whether to strictly lock all 2D XY vertices and face adjacency (skipping plan-gap closing
+  /// and vertex snapping so only 3D plane heights/pitches are solved).
+  lock_xy: Bool
+  /// Whether to refuse silent fallback to synthetic input-plane quadrature when a facet has no
+  /// valid measured `lidar_stats` or `dsm_stats` observations (emits `missing_observations` error).
+  require_observations: Bool
   /// Maximum Levenberg-Marquardt iterations per plane-optimization pass.
   max_iters: I64
 }
@@ -53,6 +59,8 @@ function default_config() -> SolveConfig {
     slope_reg_weight: 100.0,
     eave_level_weight: 2000.0,
     max_pitch_drift_12: 2.0,
+    lock_xy: false,
+    require_observations: false,
     max_iters: 24,
   }
 }
@@ -68,6 +76,9 @@ type FacetSolveDiag = record {
   height_rms_before_m: Option<F64>
   height_rms_after_m: Option<F64>
   clamped: Bool
+  obs_source: Text
+  obs_count: F64
+  obs_min_spread_m: F64
 }
 
 /// Complete output of `solve_roof`, pairing the optimized `RoofModel` with before/after diagnostics.
@@ -1018,7 +1029,12 @@ function facet_weighted_obs(f: roof.RoofFacet, cx: F64, cy: F64, cfg: SolveConfi
           const weighted_d = scale_centered_obs(dobs, eff_dsm_w)
           add_prior_from_support(weighted_d, dobs.var_u * inv_d, dobs.cov_uv * inv_d, dobs.var_v * inv_d, f.plane.a, f.plane.b, eff_dsm_w)
         }
-        None => scale_centered_obs(synthesize_facet_centered(f, cx, cy), eff_data_w)
+        None => {
+          if cfg.require_observations {
+            return Err("missing_observations: facet `" + f.id + "` has no measured lidar_stats or dsm_stats observations")
+          }
+          scale_centered_obs(synthesize_facet_centered(f, cx, cy), eff_data_w)
+        }
       }
     }
   }
@@ -3107,13 +3123,77 @@ function facet_max_vertex_shift(orig: roof.RoofFacet, solved: roof.RoofFacet) ->
   return max_d
 }
 
+type ObsSupport = record {
+  source: Text
+  count: F64
+  min_spread_m: F64
+}
+
+function centered_obs_min_spread_m(obs: CenteredObs) -> F64 {
+  if obs.n <= 0.000001 {
+    return 0.0
+  }
+  const inv_n = 1.0 / obs.n
+  const suu = f64_max(0.0, obs.var_u * inv_n)
+  const svv = f64_max(0.0, obs.var_v * inv_n)
+  const suv = obs.cov_uv * inv_n
+  const tr = suu + svv
+  const diff = suu - svv
+  const disc = f64_sqrt(diff * diff + 4.0 * suv * suv)
+  const lam_min = f64_max(0.0, 0.5 * (tr - disc))
+  return f64_sqrt(lam_min)
+}
+
+function facet_obs_support(f: roof.RoofFacet, cx: F64, cy: F64, dsm_w: F64) -> ObsSupport {
+  const lidar_opt = match f.lidar_stats {
+    Some(st) => validate_centered_obs(st, cx, cy)
+    None => None
+  }
+  const dsm_opt = if dsm_w > 0.0 {
+    match f.dsm_stats {
+      Some(st) => validate_centered_obs(st, cx, cy)
+      None => None
+    }
+  } else {
+    None
+  }
+  match lidar_opt {
+    Some(lobs) => {
+      const src = match dsm_opt {
+        Some(_) => "lidar+dsm"
+        None => "lidar"
+      }
+      return ObsSupport {
+        source: src,
+        count: lobs.n,
+        min_spread_m: centered_obs_min_spread_m(lobs),
+      }
+    }
+    None => {
+      match dsm_opt {
+        Some(dobs) => return ObsSupport {
+          source: "dsm",
+          count: dobs.n,
+          min_spread_m: centered_obs_min_spread_m(dobs),
+        }
+        None => return ObsSupport {
+          source: "synthetic",
+          count: 0.0,
+          min_spread_m: 0.0,
+        }
+      }
+    }
+  }
+}
+
 function build_facet_diagnostics(
   orig_facets: List<roof.RoofFacet>,
   solved_facets: List<roof.RoofFacet>,
   inc_seam_w: List<F64>,
   cx: F64,
   cy: F64,
-  tau: F64
+  tau: F64,
+  dsm_w: F64
 ) -> List<FacetSolveDiag> {
   var out: List<FacetSolveDiag> = []
   const nf = list_length<roof.RoofFacet>(solved_facets)
@@ -3138,6 +3218,7 @@ function build_facet_diagnostics(
     const rms_before = facet_obs_rms(orig, orig.plane, cx, cy)
     const rms_after = facet_obs_rms(orig, solved.plane, cx, cy)
     const is_clamped = tau > 0.0 && inc_seam_w[i] > 0.0 && ds >= tau * 0.999
+    const sup = facet_obs_support(orig, cx, cy, dsm_w)
     out = list_push<FacetSolveDiag>(out, FacetSolveDiag {
       id: solved.id,
       pitch_before_12: pitch_before,
@@ -3148,6 +3229,9 @@ function build_facet_diagnostics(
       height_rms_before_m: rms_before,
       height_rms_after_m: rms_after,
       clamped: is_clamped,
+      obs_source: sup.source,
+      obs_count: sup.count,
+      obs_min_spread_m: sup.min_spread_m,
     })
     i = i + 1
   }
@@ -3171,22 +3255,29 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     huber_delta_m: if f64_is_finite(raw_cfg.huber_delta_m) { f64_max(0.01, raw_cfg.huber_delta_m) } else { 0.50 },
     max_seam_snap_m: if f64_is_finite(raw_cfg.max_seam_snap_m) { f64_max(0.0, raw_cfg.max_seam_snap_m) } else { 0.0 },
     plan_gap_max_m: if f64_is_finite(raw_cfg.plan_gap_max_m) { f64_max(0.0, raw_cfg.plan_gap_max_m) } else { 0.0 },
-    snap_seam_vertices: raw_cfg.snap_seam_vertices,
-    max_vertex_shift_m: if f64_is_finite(raw_cfg.max_vertex_shift_m) { f64_max(0.0, raw_cfg.max_vertex_shift_m) } else { 0.0 },
+    snap_seam_vertices: if raw_cfg.lock_xy { false } else { raw_cfg.snap_seam_vertices },
+    max_vertex_shift_m: if raw_cfg.lock_xy { 0.0 } else if f64_is_finite(raw_cfg.max_vertex_shift_m) { f64_max(0.0, raw_cfg.max_vertex_shift_m) } else { 0.0 },
     slope_reg_weight: if f64_is_finite(raw_cfg.slope_reg_weight) { f64_max(0.0, raw_cfg.slope_reg_weight) } else { 0.0 },
     eave_level_weight: if f64_is_finite(raw_cfg.eave_level_weight) { f64_max(0.0, raw_cfg.eave_level_weight) } else { 0.0 },
     max_pitch_drift_12: if f64_is_finite(raw_cfg.max_pitch_drift_12) { f64_max(0.0, raw_cfg.max_pitch_drift_12) } else { 0.0 },
+    lock_xy: raw_cfg.lock_xy,
+    require_observations: raw_cfg.require_observations,
     max_iters: int_max(1, int_min(200, raw_cfg.max_iters)),
   }
   const before_rep = roof_check.validate_roof(model)
   const before_seams = collect_measured_seams(model)
   const before_metrics = measure_seams(model.facets, before_seams)
 
-  // Phase 1: Close narrow 2D plan gaps that already match `roof_check`'s same-level height test.
+  // Phase 1: Close narrow 2D plan gaps that already match `roof_check`'s same-level height test
+  // (skipped completely when `cfg.lock_xy` locks the accepted 2D plan geometry).
   const empty_admitted: List<AdmittedSpan> = []
-  const plan_out1 = close_plan_gaps(model, model.facets, model.edges, empty_admitted, cfg, false)
-  var cur_model = roof.RoofModel { ..model, facets: plan_out1.facets, edges: plan_out1.edges }
-  var plan_gaps_closed = plan_out1.closed_count
+  var cur_model = model
+  var plan_gaps_closed = 0
+  if !cfg.lock_xy {
+    const plan_out1 = close_plan_gaps(model, model.facets, model.edges, empty_admitted, cfg, false)
+    cur_model = roof.RoofModel { ..model, facets: plan_out1.facets, edges: plan_out1.edges }
+    plan_gaps_closed = plan_out1.closed_count
+  }
 
   // Phase 2: Coupled global Levenberg-Marquardt plane optimization in model-centered coordinates.
   const center = model_xy_center(cur_model.facets)
@@ -3217,9 +3308,10 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
       Err(msg) => {
         stats = list_push<CenteredObs>(stats, zero_centered_obs())
         const zc = poly.eval_plane(f.plane, fc.x, fc.y)
+        const dcode = if text_starts_with(msg, "missing_observations:") { "missing_observations" } else { "invalid_data_weight" }
         weight_defects = list_push<roof_check.RoofDefect>(
           weight_defects,
-          roof_check.make_defect("invalid_data_weight", "error", msg, f.id, "", 0.0, fc, fc, zc, zc)
+          roof_check.make_defect(dcode, "error", msg, f.id, "", 0.0, fc, fc, zc, zc)
         )
       }
     }
@@ -3256,7 +3348,7 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
       after_seam_rms_m: before_metrics.rms_gap_m,
       max_plane_shift_m: 0.0,
       max_vertex_shift_m: 0.0,
-      facet_diagnostics: build_facet_diagnostics(model.facets, model.facets, zero_inc, cx, cy, 0.0),
+      facet_diagnostics: build_facet_diagnostics(model.facets, model.facets, zero_inc, cx, cy, 0.0, cfg.dsm_weight),
     }
   }
 
@@ -3275,10 +3367,10 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   var final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
   var total_snapped = 0
 
-  // Phase 1.5: When `--snap-vertices` is enabled, slide strictly interior 3+-facet ridge/hip/valley
+  // Phase 1.5: When `--snap-vertices` is enabled (and not `--lock-xy`), slide strictly interior 3+-facet ridge/hip/valley
   // junctions onto the exact 3D plane-plane intersections of the input LiDAR planes BEFORE LM runs,
   // so 15-30 cm neural 2D wireframe jitter closes cleanly without tilting planes off their true pitch.
-  if cfg.snap_seam_vertices {
+  if !cfg.lock_xy && cfg.snap_seam_vertices {
     const vsnap_pre = snap_shared_vertices_to_intersections(cur_model, model.facets, model.edges, final_seams, admitted_spans, cfg)
     if vsnap_pre.snapped_count > 0 {
       cur_model = roof.RoofModel { ..cur_model, facets: vsnap_pre.facets, edges: vsnap_pre.edges }
@@ -3300,49 +3392,50 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   cur_model = roof.RoofModel { ..cur_model, facets: applied1.facets }
   var max_p_shift = applied1.max_plane_shift_m
 
-  // Phase 2b: Re-check plan gaps after planes align (closing cracks that satisfy both the validator's
-  // 0.50 m height gate and `max_seam_snap_m`), shifting existing `admitted_spans` in lockstep and
-  // admitting every newly closed span across all touched facets.
-  const plan_out2 = close_plan_gaps(cur_model, model.facets, model.edges, admitted_spans, cfg, true)
-  if plan_out2.closed_count > 0 {
-    cur_model = roof.RoofModel { ..cur_model, facets: plan_out2.facets, edges: plan_out2.edges }
-    facet_centers = []
-    for f in cur_model.facets {
-      facet_centers = list_push<poly.Pt2>(facet_centers, facet_centroid_2d(f))
+  // Phase 2b: Re-check plan gaps after planes align (skipped when `cfg.lock_xy` locks XY vertices).
+  if !cfg.lock_xy {
+    const plan_out2 = close_plan_gaps(cur_model, model.facets, model.edges, admitted_spans, cfg, true)
+    if plan_out2.closed_count > 0 {
+      cur_model = roof.RoofModel { ..cur_model, facets: plan_out2.facets, edges: plan_out2.edges }
+      facet_centers = []
+      for f in cur_model.facets {
+        facet_centers = list_push<poly.Pt2>(facet_centers, facet_centroid_2d(f))
+      }
+      plan_gaps_closed = plan_gaps_closed + plan_out2.closed_count
+      admitted_spans = plan_out2.admitted_spans
+      final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
+      eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
+      const lm1b = optimize_planes_lm(cur_theta, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
+      cur_theta = lm1b.theta
+      total_iters = total_iters + lm1b.iterations
+      const applied1b = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
+      cur_model = roof.RoofModel { ..cur_model, facets: applied1b.facets }
+      max_p_shift = applied1b.max_plane_shift_m
     }
-    plan_gaps_closed = plan_gaps_closed + plan_out2.closed_count
-    admitted_spans = plan_out2.admitted_spans
-    final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
-    eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
-    const lm1b = optimize_planes_lm(cur_theta, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
-    cur_theta = lm1b.theta
-    total_iters = total_iters + lm1b.iterations
-    const applied1b = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
-    cur_model = roof.RoofModel { ..cur_model, facets: applied1b.facets }
-    max_p_shift = applied1b.max_plane_shift_m
   }
 
-  // Phase 3: Snap shared ridge/hip/valley vertices toward 3D plane intersections + final LM polish.
-  // Both Phase 3 and its polish reuse the shifted `admitted_spans` set so endpoint moves cannot
-  // flip any span's `max_seam_snap_m` eligibility.
-  const seams_p3 = collect_solver_seams(cur_model, model.facets, admitted_spans)
-  const vsnap = snap_shared_vertices_to_intersections(cur_model, model.facets, model.edges, seams_p3, admitted_spans, cfg)
-  if vsnap.snapped_count > 0 {
-    total_snapped = total_snapped + vsnap.snapped_count
-    cur_model = roof.RoofModel { ..cur_model, facets: vsnap.facets, edges: vsnap.edges }
-    facet_centers = []
-    for f in cur_model.facets {
-      facet_centers = list_push<poly.Pt2>(facet_centers, facet_centroid_2d(f))
+  // Phase 3: Snap shared ridge/hip/valley vertices toward 3D plane intersections + final LM polish
+  // (skipped when `cfg.lock_xy` locks XY vertices).
+  if !cfg.lock_xy && cfg.snap_seam_vertices {
+    const seams_p3 = collect_solver_seams(cur_model, model.facets, admitted_spans)
+    const vsnap = snap_shared_vertices_to_intersections(cur_model, model.facets, model.edges, seams_p3, admitted_spans, cfg)
+    if vsnap.snapped_count > 0 {
+      total_snapped = total_snapped + vsnap.snapped_count
+      cur_model = roof.RoofModel { ..cur_model, facets: vsnap.facets, edges: vsnap.edges }
+      facet_centers = []
+      for f in cur_model.facets {
+        facet_centers = list_push<poly.Pt2>(facet_centers, facet_centroid_2d(f))
+      }
+      admitted_spans = vsnap.admitted_spans
+      final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
+      eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
+      const lm2 = optimize_planes_lm(cur_theta, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
+      cur_theta = lm2.theta
+      total_iters = total_iters + lm2.iterations
+      const applied2 = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
+      cur_model = roof.RoofModel { ..cur_model, facets: applied2.facets }
+      max_p_shift = applied2.max_plane_shift_m
     }
-    admitted_spans = vsnap.admitted_spans
-    final_seams = collect_solver_seams(cur_model, model.facets, admitted_spans)
-    eave_quads = collect_eave_level_quads(cur_model, model.facets, cfg)
-    const lm2 = optimize_planes_lm(cur_theta, theta_prior, stats, facet_centers, final_seams, weak_slope_scales, eave_quads, normal_priors, cx, cy, cfg)
-    cur_theta = lm2.theta
-    total_iters = total_iters + lm2.iterations
-    const applied2 = apply_theta_to_facets(cur_model.facets, model.facets, cur_theta, cx, cy)
-    cur_model = roof.RoofModel { ..cur_model, facets: applied2.facets }
-    max_p_shift = applied2.max_plane_shift_m
   }
 
   cur_model = roof.RoofModel {
@@ -3359,7 +3452,8 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     final_slope_scales,
     cx,
     cy,
-    cfg.max_pitch_drift_12 / 12.0
+    cfg.max_pitch_drift_12 / 12.0,
+    cfg.dsm_weight
   )
 
   const max_v_shift = max_cumulative_vertex_shift(model.facets, cur_model.facets, model.edges, cur_model.edges)
@@ -3390,6 +3484,8 @@ type RoofMeasurements = record {
   total_sloped_m2: F64
   total_plan_sqft: F64
   total_sloped_sqft: F64
+  pitched_sloped_sqft: F64
+  flat_sloped_sqft: F64
   predominant_pitch_12: I64
   area_weighted_pitch_12: F64
   ridge_ft: F64
@@ -3549,6 +3645,8 @@ function compute_roof_measurements(model: roof.RoofModel) -> RoofMeasurements {
   const m2_to_sqft = 10.763910416709722
   var total_plan_m2 = 0.0
   var total_sloped_m2 = 0.0
+  var pitched_sloped_m2 = 0.0
+  var flat_sloped_m2 = 0.0
   var weighted_pitch_num = 0.0
   var pitch_bins: List<F64> = []
   var bi = 0
@@ -3569,6 +3667,11 @@ function compute_roof_measurements(model: roof.RoofModel) -> RoofMeasurements {
     const p12 = f64_sqrt(slope_sq) * 12.0
     total_plan_m2 = total_plan_m2 + plan_a
     total_sloped_m2 = total_sloped_m2 + sloped_a
+    if p12 <= 2.0 {
+      flat_sloped_m2 = flat_sloped_m2 + sloped_a
+    } else {
+      pitched_sloped_m2 = pitched_sloped_m2 + sloped_a
+    }
     weighted_pitch_num = weighted_pitch_num + p12 * sloped_a
     const p_clamped = f64_max(0.0, f64_min(24.0, f64_round(p12)))
     const p_idx = int_max(0, int_min(24, int_of_f64(p_clamped)))
@@ -3640,6 +3743,8 @@ function compute_roof_measurements(model: roof.RoofModel) -> RoofMeasurements {
     total_sloped_m2: total_sloped_m2,
     total_plan_sqft: total_plan_m2 * m2_to_sqft,
     total_sloped_sqft: total_sloped_m2 * m2_to_sqft,
+    pitched_sloped_sqft: pitched_sloped_m2 * m2_to_sqft,
+    flat_sloped_sqft: flat_sloped_m2 * m2_to_sqft,
     predominant_pitch_12: pred_pitch,
     area_weighted_pitch_12: avg_pitch,
     ridge_ft: ridge_ft,
@@ -3662,6 +3767,8 @@ function measurements_to_json(m: RoofMeasurements) -> Json {
   o = map_set<Text, Json>(o, "total_sloped_m2", Json.Float(m.total_sloped_m2))
   o = map_set<Text, Json>(o, "total_plan_sqft", Json.Float(m.total_plan_sqft))
   o = map_set<Text, Json>(o, "total_sloped_sqft", Json.Float(m.total_sloped_sqft))
+  o = map_set<Text, Json>(o, "pitched_sloped_sqft", Json.Float(m.pitched_sloped_sqft))
+  o = map_set<Text, Json>(o, "flat_sloped_sqft", Json.Float(m.flat_sloped_sqft))
   o = map_set<Text, Json>(o, "predominant_pitch", Json.Int(m.predominant_pitch_12))
   o = map_set<Text, Json>(o, "predominant_pitch_12", Json.Int(m.predominant_pitch_12))
   o = map_set<Text, Json>(o, "area_weighted_pitch_12", Json.Float(m.area_weighted_pitch_12))
@@ -3715,6 +3822,9 @@ function solve_report_to_json(res: SolveResult) -> Json {
     fdo = map_set<Text, Json>(fdo, "height_rms_before_m", rb_json)
     fdo = map_set<Text, Json>(fdo, "height_rms_after_m", ra_json)
     fdo = map_set<Text, Json>(fdo, "clamped", Json.Bool(fd.clamped))
+    fdo = map_set<Text, Json>(fdo, "obs_source", Json.Text(fd.obs_source))
+    fdo = map_set<Text, Json>(fdo, "obs_count", Json.Float(fd.obs_count))
+    fdo = map_set<Text, Json>(fdo, "obs_min_spread_m", Json.Float(fd.obs_min_spread_m))
     fd_arr = list_push<Json>(fd_arr, Json.Object(fdo))
   }
   o = map_set<Text, Json>(o, "facet_diagnostics", Json.Array(fd_arr))
@@ -6495,9 +6605,63 @@ example verify_solver_invariants()
   const expected_sloped_sqft = 80.0 * f64_sqrt(1.25) * 10.763910416709722
   const expected_rake_ft = 4.0 * f64_sqrt(20.0) * 3.280839895013123
   const expected_ridge_ft = 10.0 * 3.280839895013123
-  return w_rep.ok &&
+  if !(w_rep.ok &&
     meas.predominant_pitch_12 == 6 &&
     f64_abs(meas.total_sloped_sqft - expected_sloped_sqft) < 0.05 &&
+    f64_abs(meas.pitched_sloped_sqft - expected_sloped_sqft) < 0.05 &&
+    f64_abs(meas.flat_sloped_sqft) < 0.01 &&
     f64_abs(meas.rake_ft - expected_rake_ft) < 0.05 &&
-    f64_abs(meas.ridge_ft - expected_ridge_ft) < 0.05
+    f64_abs(meas.ridge_ft - expected_ridge_ft) < 0.05) {
+    return false
+  }
+
+  // 25. Locked-plan (`lock_xy: true`) preserves every 2D XY vertex and face adjacency identically
+  //     even when input has a 14 cm plan gap, and `require_observations: true` rejects synthetic fallback
+  //     while reporting per-facet `obs_source`, `obs_count`, and `obs_min_spread_m` (detecting 1D collinear strips).
+  const locked_res = solve_roof(
+    demo_broken_house_model(),
+    SolveConfig { ..default_config(), lock_xy: true, snap_seam_vertices: true }
+  )
+  if !(locked_res.plan_gaps_closed == 0 && locked_res.vertices_snapped == 0 && locked_res.max_vertex_shift_m == 0.0) {
+    return false
+  }
+  const req_fail = solve_roof(
+    welded,
+    SolveConfig { ..default_config(), lock_xy: true, require_observations: true }
+  )
+  if !(!req_fail.after_report.ok && roof_check.has_defect_code(req_fail.after_report, "missing_observations")) {
+    return false
+  }
+  // Build two measured point clouds: 2D well-spread points on south, collinear 1D strip on north.
+  const pts_2d = [
+    vec3.Vec3 { x: 1.0, y: 0.5, z: 3.25 }, vec3.Vec3 { x: 9.0, y: 0.5, z: 3.25 },
+    vec3.Vec3 { x: 1.0, y: 3.5, z: 4.75 }, vec3.Vec3 { x: 9.0, y: 3.5, z: 4.75 },
+    vec3.Vec3 { x: 5.0, y: 2.0, z: 4.00 }, vec3.Vec3 { x: 3.0, y: 3.0, z: 4.50 },
+  ]
+  const pts_1d = [
+    vec3.Vec3 { x: 1.0, y: 6.0, z: 4.0 }, vec3.Vec3 { x: 3.0, y: 6.0, z: 4.0 },
+    vec3.Vec3 { x: 5.0, y: 6.0, z: 4.0 }, vec3.Vec3 { x: 7.0, y: 6.0, z: 4.0 },
+    vec3.Vec3 { x: 9.0, y: 6.0, z: 4.0 }, vec3.Vec3 { x: 8.0, y: 6.0, z: 4.0 },
+  ]
+  const meas_gable = roof.RoofModel {
+    ..welded,
+    facets: [
+      roof.RoofFacet { ..welded.facets[0], lidar_stats: Some(stats_from_points(pts_2d, 5.0, 2.0)) },
+      roof.RoofFacet { ..welded.facets[1], lidar_stats: Some(stats_from_points(pts_1d, 5.0, 6.0)) },
+    ],
+  }
+  const req_ok = solve_roof(
+    meas_gable,
+    SolveConfig { ..default_config(), lock_xy: true, require_observations: true }
+  )
+  const fd0 = req_ok.facet_diagnostics[0]
+  const fd1 = req_ok.facet_diagnostics[1]
+  return req_ok.after_report.ok &&
+    req_ok.max_vertex_shift_m == 0.0 &&
+    fd0.obs_source == "lidar" &&
+    fd0.obs_count == 6.0 &&
+    fd0.obs_min_spread_m > 1.0 &&
+    fd1.obs_source == "lidar" &&
+    fd1.obs_count == 6.0 &&
+    fd1.obs_min_spread_m < 0.001
 }

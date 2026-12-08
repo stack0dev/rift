@@ -12,6 +12,8 @@ type RoofCliOpts = record {
   demo_broken: Bool
   solve: Bool
   snap_vertices: Bool
+  lock_xy: Bool
+  require_observations: Bool
   weld_tol: Option<F64>
   max_pitch_drift: Option<F64>
   seam_weight: Option<F64>
@@ -73,6 +75,14 @@ example match parse_cli(["--demo-broken", "--snap-vertices"]) {
   Ok(_) => false
   Err(_) => true
 }
+example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--require-observations", "--validate"]) {
+  Ok(o) => o.demo_broken && o.solve && o.lock_xy && o.require_observations && o.validate
+  Err(_) => false
+}
+example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--snap-vertices"]) {
+  Ok(_) => false
+  Err(_) => true
+}
 {
   var opts = RoofCliOpts {
     in_json: "",
@@ -80,6 +90,8 @@ example match parse_cli(["--demo-broken", "--snap-vertices"]) {
     demo_broken: false,
     solve: false,
     snap_vertices: false,
+    lock_xy: false,
+    require_observations: false,
     weld_tol: None,
     max_pitch_drift: None,
     seam_weight: None,
@@ -112,6 +124,12 @@ example match parse_cli(["--demo-broken", "--snap-vertices"]) {
       i = i + 1
     } else if a == "--snap-vertices" {
       opts = RoofCliOpts { ..opts, snap_vertices: true }
+      i = i + 1
+    } else if a == "--lock-xy" {
+      opts = RoofCliOpts { ..opts, lock_xy: true }
+      i = i + 1
+    } else if a == "--require-observations" {
+      opts = RoofCliOpts { ..opts, require_observations: true }
       i = i + 1
     } else if a == "--weld-tol" && i + 1 < n {
       opts = RoofCliOpts { ..opts, weld_tol: Some(parse_nonneg_f64(argv[i + 1], "--weld-tol")?) }
@@ -177,6 +195,24 @@ example match parse_cli(["--demo-broken", "--snap-vertices"]) {
   }
   if opts.snap_vertices && !opts.solve {
     return Err("--snap-vertices requires --solve")
+  }
+  if opts.lock_xy && !opts.solve {
+    return Err("--lock-xy requires --solve")
+  }
+  if opts.require_observations && !opts.solve {
+    return Err("--require-observations requires --solve")
+  }
+  if opts.lock_xy && opts.snap_vertices {
+    return Err("--lock-xy cannot be combined with --snap-vertices")
+  }
+  match opts.weld_tol {
+    Some(wt) => {
+      if opts.lock_xy && wt > 0.0 {
+        return Err("--lock-xy cannot be combined with --weld-tol > 0")
+      }
+    }
+    None => {
+    }
   }
   return Ok(opts)
 }
@@ -262,6 +298,8 @@ effects { fs, io, env }
     const solve_cfg = roof_solve.SolveConfig {
       ..base_cfg,
       snap_seam_vertices: opts.snap_vertices,
+      lock_xy: opts.lock_xy,
+      require_observations: opts.require_observations,
       max_pitch_drift_12: match opts.max_pitch_drift { Some(v) => v, None => base_cfg.max_pitch_drift_12 },
       seam_weight: match opts.seam_weight { Some(v) => v, None => base_cfg.seam_weight },
       slope_reg_weight: match opts.slope_reg_weight { Some(v) => v, None => base_cfg.slope_reg_weight },
@@ -273,13 +311,13 @@ effects { fs, io, env }
     if opts.validate {
       print(json_text(roof_solve.solve_report_to_json(solved)))
     }
-    if roof_check.has_defect_code(solved.after_report, "invalid_data_weight") {
+    if roof_check.has_defect_code(solved.after_report, "invalid_data_weight") || roof_check.has_defect_code(solved.after_report, "missing_observations") {
       for d in solved.after_report.defects {
-        if d.code == "invalid_data_weight" {
+        if d.code == "invalid_data_weight" || d.code == "missing_observations" {
           return Err(d.message)
         }
       }
-      return Err("roof solve aborted due to invalid facet data_weight_scale")
+      return Err("roof solve aborted due to invalid solver inputs or missing observations")
     }
   } else if opts.validate || opts.highlight_errors {
     const rep = roof_check.validate_roof(model)
