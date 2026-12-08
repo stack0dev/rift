@@ -1018,8 +1018,11 @@ function validate_roof(model: roof.RoofModel) -> RoofReport {
       const s2 = 2.0 * ux * uy
       const c4 = c2 * c2 - s2 * s2
       const s4 = 2.0 * c2 * s2
-      // cos(4 * 6 deg) = cos(24 deg) = 0.9135.
-      if c4 * dom_c4 + s4 * dom_s4 < 0.9135 {
+      const align4 = c4 * dom_c4 + s4 * dom_s4
+      // Flag > 2.5 deg (cos(10 deg) = 0.9848) on >= 1.0 m outer walls, > 6 deg (0.9135) on 0.5-1.0 m,
+      // while allowing legitimate 45-deg bay walls (align4 <= -0.9135).
+      const thresh = if seg_len >= 1.0 { 0.9848 } else { 0.9135 }
+      if align4 < thresh && align4 > -0.9135 {
         const fid = if no >= 1 { model.facets[owners[0]].id } else { "" }
         const z0 = match e.z0 {
           Some(v) => v
@@ -1032,7 +1035,40 @@ function validate_roof(model: roof.RoofModel) -> RoofReport {
         defects = list_push<RoofDefect>(defects, make_defect(
           "crooked_perimeter",
           "warning",
-          "outer `" + e.kind + "` deviates > 6 deg from the roof's dominant orthogonal axes",
+          "outer `" + e.kind + "` deviates from the roof's dominant orthogonal axes",
+          fid,
+          "",
+          seg_len,
+          e.p0,
+          e.p1,
+          z0,
+          z1
+        ))
+      }
+    }
+
+    if has_dom_grid && (ek_norm == "ridge" || ek_norm == "wall_flashing" || ek_norm == "step_flashing") && seg_len >= 1.50 {
+      const ux = (e.p1.x - e.p0.x) / seg_len
+      const uy = (e.p1.y - e.p0.y) / seg_len
+      const c2 = ux * ux - uy * uy
+      const s2 = 2.0 * ux * uy
+      const c4 = c2 * c2 - s2 * s2
+      const s4 = 2.0 * c2 * s2
+      const align4 = c4 * dom_c4 + s4 * dom_s4
+      if align4 < 0.9848 && align4 > -0.9135 {
+        const fid = if no >= 1 { model.facets[owners[0]].id } else { "" }
+        const z0 = match e.z0 {
+          Some(v) => v
+          None => roof.eval_roof_z(model.facets, e.p0, 0.0)
+        }
+        const z1 = match e.z1 {
+          Some(v) => v
+          None => roof.eval_roof_z(model.facets, e.p1, 0.0)
+        }
+        defects = list_push<RoofDefect>(defects, make_defect(
+          "crooked_orthogonal_edge",
+          "warning",
+          "interior `" + e.kind + "` deviates > 2.5 deg from the roof's dominant orthogonal axes",
           fid,
           "",
           seg_len,
@@ -1047,12 +1083,49 @@ function validate_roof(model: roof.RoofModel) -> RoofReport {
     ek = ek + 1
   }
 
-  // 4. Small / weak-evidence micro-pockets boxed in by >= 2 flashing/step walls.
+  // 4. Small / weak-evidence micro-pockets boxed in by >= 2 flashing/step walls,
+  //    plus skinny double-walled boundary sliver ribbons (< 0.35 m average width, >= 1.5 m long).
   var pfi = 0
   while pfi < nf {
     const f = model.facets[pfi]
+    const area = facet_plan_area(f)
+    const c_ring = poly.clean_ring(f.outer)
+    const cn = list_length<poly.Pt2>(c_ring)
+    if area > 0.0 && area < 3.5 && cn >= 3 {
+      var max_e = 0.0
+      var p_best0 = c_ring[0]
+      var p_best1 = c_ring[1]
+      var ei = 0
+      while ei < cn {
+        const a = c_ring[ei]
+        const b = c_ring[(ei + 1) % cn]
+        const dx = b.x - a.x
+        const dy = b.y - a.y
+        const elen = f64_sqrt(dx * dx + dy * dy)
+        if elen > max_e {
+          max_e = elen
+          p_best0 = a
+          p_best1 = b
+        }
+        ei = ei + 1
+      }
+      if max_e >= 1.5 && (area / max_e) < 0.35 {
+        const avg_w = area / max_e
+        defects = list_push<RoofDefect>(defects, make_defect(
+          "sliver_ribbon_facet",
+          "warning",
+          "thin sliver ribbon facet `" + f.id + "` (" + text_of_f64_fixed(avg_w, 2) + " m avg width over " + text_of_f64_fixed(max_e, 1) + " m; likely duplicate parallel edge)",
+          f.id,
+          "",
+          avg_w,
+          p_best0,
+          p_best1,
+          poly.eval_plane(f.plane, p_best0.x, p_best0.y),
+          poly.eval_plane(f.plane, p_best1.x, p_best1.y)
+        ))
+      }
+    }
     if step_edge_counts[pfi] >= 2 {
-      const area = facet_plan_area(f)
       const weak_dws = match f.data_weight_scale {
         Some(s) => s < 0.35
         None => false
@@ -1490,10 +1563,10 @@ example verify_clean_and_broken_roofs()
         seam_role: Some("step"),
         extra: no_meta,
       },
-      // Ridge sitting on exterior north edge (outer_interior_edge).
+      // Ridge sitting on exterior north edge (outer_interior_edge), slightly slanted (> 2.5 deg -> crooked_orthogonal_edge).
       roof.RoofEdge {
         p0: poly.pt2(0.0, 4.0),
-        p1: poly.pt2(6.0, 4.0),
+        p1: poly.pt2(6.0, 4.4),
         z0: None,
         z1: None,
         kind: "ridge",
@@ -1501,6 +1574,40 @@ example verify_clean_and_broken_roofs()
         extra: no_meta,
       },
     ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  })
+  const sliver_rep = validate_roof(roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "main",
+        outer: [poly.pt2(0.0, 0.2), poly.pt2(8.0, 0.2), poly.pt2(8.0, 5.0), poly.pt2(0.0, 5.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.5, 3.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "double_wall_ribbon",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(8.0, 0.0), poly.pt2(8.0, 0.2), poly.pt2(0.0, 0.2)],
+        holes: [],
+        plane: poly.plane(0.0, 0.5, 3.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: None,
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
     ground_z: Some(0.0),
     wall_height: 3.0,
     edge_radius: 0.05,
@@ -1522,5 +1629,7 @@ example verify_clean_and_broken_roofs()
     has_defect_code(arch_rep, "sloped_eave") &&
     has_defect_code(arch_rep, "mislabeled_step_seam") &&
     has_defect_code(arch_rep, "crooked_perimeter") &&
-    has_defect_code(arch_rep, "floating_micro_pocket")
+    has_defect_code(arch_rep, "crooked_orthogonal_edge") &&
+    has_defect_code(arch_rep, "floating_micro_pocket") &&
+    has_defect_code(sliver_rep, "sliver_ribbon_facet")
 }
