@@ -956,7 +956,12 @@ fn collect_traces(p: &Project, include_stale: bool) -> Result<TraceSet, String> 
             continue;
         }
         let path = format!(".rift/traces/{name}");
-        let text = p.read_file(&path, true)?;
+        let remaining = BEHAVIOR_TRACE_BYTES.saturating_sub(bytes);
+        let Some(text) = p.read_file_capped(&path, true, remaining)? else {
+            full = true;
+            set.skipped += 1;
+            continue;
+        };
         let recorded_on = text
             .lines()
             .next()
@@ -969,11 +974,6 @@ fn collect_traces(p: &Project, include_stale: bool) -> Result<TraceSet, String> 
         let stale = recorded_on.is_some_and(|h| h != program);
         if stale && !include_stale {
             set.stale_skipped += 1;
-            continue;
-        }
-        if bytes + text.len() > BEHAVIOR_TRACE_BYTES {
-            full = true;
-            set.skipped += 1;
             continue;
         }
         bytes += text.len();
@@ -1793,14 +1793,17 @@ pub fn policy_violations_for(
     violations
 }
 
-/// Counts non-passing behavior runs in a `behavior_report` JSON object.
+/// Counts non-passing behavior runs in a `behavior_report` JSON object, including an
+/// explicit `runnable: false` replay-workspace failure.
 pub fn behavior_failures(report: &Json) -> usize {
     let num = |k: &str| match report.get(k) {
         Some(Json::Num(v)) => v.parse::<usize>().unwrap_or(0),
         _ => 0,
     };
     let timed_out = matches!(report.get("timed_out"), Some(Json::Bool(true)));
-    num("different") + num("error") + num("not_runnable") + usize::from(timed_out)
+    let not_runnable_ws = matches!(report.get("runnable"), Some(Json::Bool(false)));
+    let count = num("different") + num("error") + num("not_runnable") + usize::from(timed_out);
+    if not_runnable_ws { count.max(1) } else { count }
 }
 
 /// Snapshot of a `rift_verify` run before optional out-of-lock behavior replay.
@@ -1857,7 +1860,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
     let stops = crate::stops::report::counts(&p.ws);
     let law_verdicts = crate::stops::law::rows(&p.ws);
 
-    let (policy_val, policy_present, policy_err) = match crate::project::Policy::load(&p.root) {
+    let (policy_val, policy_present, policy_err) = match p.policy_status() {
         Ok((pol, present)) => (pol, present, None),
         Err(e) => (crate::project::Policy::default(), true, Some(e)),
     };
@@ -2078,7 +2081,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
         preview.skipped = set.skipped;
         if !set.traces.is_empty() {
             preview.request = Some(RunRequest {
-                files: p.file_texts(),
+                files: p.all_source_texts(),
                 entry: None,
                 max_steps: BEHAVIOR_STEPS,
                 record: false,

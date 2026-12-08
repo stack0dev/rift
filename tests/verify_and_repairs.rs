@@ -2,8 +2,10 @@
 //! `let`/`let mut` syntax repairs), `worker`/`ui` starter templates, `rift verify`,
 //! and the `rift_verify` MCP tool.
 
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rift::json::{self, Json};
@@ -39,6 +41,10 @@ fn rift_bin() -> &'static str {
     env!("CARGO_BIN_EXE_rift")
 }
 
+fn run_rift(what: &str, cmd: &mut Command) -> Output {
+    common::bounded(what, || cmd.output().unwrap())
+}
+
 #[test]
 fn generic_call_omitting_type_args_gets_inferred_repair_and_rift_fix_resolves_it() {
     let dir = TempDir::new("generic-repair");
@@ -59,11 +65,12 @@ function demo(xs: List<I64>, m: Map<Text, I64>) -> I64 {
     std::fs::write(dir.path().join("app.rift"), src).unwrap();
 
     // Before fix: `rift verify --json` reports fixable repairs and ok=false.
-    let out = Command::new(rift_bin())
-        .args(["verify", "--json"])
-        .arg(dir.path())
-        .output()
-        .unwrap();
+    let out = run_rift(
+        "verify before fix",
+        Command::new(rift_bin())
+            .args(["verify", "--json"])
+            .arg(dir.path()),
+    );
     assert!(!out.status.success());
     let v: Json = json::parse(&String::from_utf8(out.stdout).unwrap()).unwrap();
     assert_eq!(v.get("ok"), Some(&Json::Bool(false)));
@@ -77,11 +84,12 @@ function demo(xs: List<I64>, m: Map<Text, I64>) -> I64 {
     );
 
     // `rift fix` applies all inferred generic type arguments cleanly.
-    let fix_out = Command::new(rift_bin())
-        .args(["fix", "--json"])
-        .arg(dir.path())
-        .output()
-        .unwrap();
+    let fix_out = run_rift(
+        "rift fix generic calls",
+        Command::new(rift_bin())
+            .args(["fix", "--json"])
+            .arg(dir.path()),
+    );
     assert!(
         fix_out.status.success(),
         "rift fix failed: stdout={} stderr={}",
@@ -107,11 +115,12 @@ function demo(xs: List<I64>, m: Map<Text, I64>) -> I64 {
     );
 
     // After fix: `rift verify --json` succeeds with 0 errors.
-    let after = Command::new(rift_bin())
-        .args(["verify", "--json"])
-        .arg(dir.path())
-        .output()
-        .unwrap();
+    let after = run_rift(
+        "verify after fix",
+        Command::new(rift_bin())
+            .args(["verify", "--json"])
+            .arg(dir.path()),
+    );
     assert!(
         after.status.success(),
         "verify after fix failed: {}",
@@ -119,6 +128,63 @@ function demo(xs: List<I64>, m: Map<Text, I64>) -> I64 {
     );
     let v2: Json = json::parse(&String::from_utf8(after.stdout).unwrap()).unwrap();
     assert_eq!(v2.get("ok"), Some(&Json::Bool(true)));
+}
+
+#[test]
+fn generic_repair_qualifies_shadowed_named_types_and_skips_grouped_callees() {
+    let dir = TempDir::new("generic-edge");
+    let src = "\
+module app
+
+type Token = record {
+  id: I64
+}
+
+function identity<T>(x: T) -> T {
+  return x
+}
+
+function demo<Token>(x: app.Token) -> app.Token {
+  return identity(x)
+}
+";
+    std::fs::write(dir.path().join("app.rift"), src).unwrap();
+    let fix_out = run_rift(
+        "rift fix shadowed type param",
+        Command::new(rift_bin())
+            .args(["fix", "--json"])
+            .arg(dir.path()),
+    );
+    assert!(
+        fix_out.status.success(),
+        "rift fix failed on shadowed named type: {}",
+        String::from_utf8_lossy(&fix_out.stdout)
+    );
+    let fixed = std::fs::read_to_string(dir.path().join("app.rift")).unwrap();
+    assert!(fixed.contains("identity<app.Token>(x)"), "{fixed}");
+
+    // Grouped callee `(identity)(42)` must not receive an invalid `(identity<I64>)(42)` repair.
+    let grouped_src = "\
+module app
+
+function identity<T>(x: T) -> T {
+  return x
+}
+
+function bad() -> I64 {
+  return (identity)(42)
+}
+";
+    std::fs::write(dir.path().join("app.rift"), grouped_src).unwrap();
+    let out = run_rift(
+        "verify grouped callee",
+        Command::new(rift_bin())
+            .args(["verify", "--json"])
+            .arg(dir.path()),
+    );
+    assert!(!out.status.success());
+    let v: Json = json::parse(&String::from_utf8(out.stdout).unwrap()).unwrap();
+    assert_eq!(v.get("fixable_repairs"), Some(&Json::Num("0".into())));
 }
 
 #[test]
@@ -136,11 +202,12 @@ function sum_pair(a: I64, b: I64) -> I64 {
 ";
     std::fs::write(dir.path().join("app.rift"), src).unwrap();
 
-    let fix_out = Command::new(rift_bin())
-        .args(["fix", "--json"])
-        .arg(dir.path())
-        .output()
-        .unwrap();
+    let fix_out = run_rift(
+        "rift fix let/let mut",
+        Command::new(rift_bin())
+            .args(["fix", "--json"])
+            .arg(dir.path()),
+    );
     assert!(
         fix_out.status.success(),
         "rift fix failed on let/let mut: stdout={} stderr={}",
@@ -151,11 +218,12 @@ function sum_pair(a: I64, b: I64) -> I64 {
     assert!(fixed.contains("const x = a"), "{fixed}");
     assert!(fixed.contains("var y: I64 = b"), "{fixed}");
 
-    let check = Command::new(rift_bin())
-        .args(["verify", "--json"])
-        .arg(dir.path())
-        .output()
-        .unwrap();
+    let check = run_rift(
+        "verify after let fix",
+        Command::new(rift_bin())
+            .args(["verify", "--json"])
+            .arg(dir.path()),
+    );
     assert!(
         check.status.success(),
         "{}",
@@ -168,21 +236,23 @@ fn worker_and_ui_templates_scaffold_and_pass_strict_verify() {
     for tmpl in ["worker", "ui"] {
         let dir = TempDir::new(&format!("tmpl-{tmpl}"));
         let target = dir.path().join("proj");
-        let new_out = Command::new(rift_bin())
-            .args(["new", "--template", tmpl, "--json"])
-            .arg(&target)
-            .output()
-            .unwrap();
+        let new_out = run_rift(
+            "rift new template",
+            Command::new(rift_bin())
+                .args(["new", "--template", tmpl, "--json"])
+                .arg(&target),
+        );
         assert!(
             new_out.status.success(),
             "rift new --template {tmpl} failed: {}",
             String::from_utf8_lossy(&new_out.stderr)
         );
-        let verify_out = Command::new(rift_bin())
-            .args(["verify", "--strict", "--json"])
-            .arg(&target)
-            .output()
-            .unwrap();
+        let verify_out = run_rift(
+            "rift verify strict template",
+            Command::new(rift_bin())
+                .args(["verify", "--strict", "--json"])
+                .arg(&target),
+        );
         assert!(
             verify_out.status.success(),
             "rift verify --strict failed on template `{tmpl}`: {}",
@@ -196,11 +266,10 @@ fn worker_and_ui_templates_scaffold_and_pass_strict_verify() {
         );
 
         // Also run `main` to confirm runtime execution works cleanly.
-        let run_out = Command::new(rift_bin())
-            .args(["run"])
-            .arg(&target)
-            .output()
-            .unwrap();
+        let run_out = run_rift(
+            "rift run template",
+            Command::new(rift_bin()).args(["run"]).arg(&target),
+        );
         assert!(
             run_out.status.success(),
             "rift run failed on template `{tmpl}`: {}",
@@ -210,13 +279,10 @@ fn worker_and_ui_templates_scaffold_and_pass_strict_verify() {
 }
 
 #[test]
-fn verify_checks_strict_stops_fmt_deps_readonly_and_mcp_tool() {
+fn verify_checks_strict_stops_fmt_deps_readonly_multi_root_and_mcp_tool() {
     let dir = TempDir::new("verify-gates");
-    // Unformatted file with an open stop site (`a + b` without bounds).
     let src = "module app\n\nfunction add_open(a: I64,b: I64) -> I64 {\n  return a + b\n}\n";
     std::fs::write(dir.path().join("app.rift"), src).unwrap();
-    // Manifest declaring a dependency without rift.lock — audit_readonly must flag it
-    // without creating rift.lock or .rift/store.
     std::fs::write(
         dir.path().join("rift.json"),
         "{\"name\":\"demo\",\"version\":\"0.1.0\",\"dependencies\":{\"missing\":{\"path\":\"./nope\"}}}\n",
@@ -224,11 +290,12 @@ fn verify_checks_strict_stops_fmt_deps_readonly_and_mcp_tool() {
     .unwrap();
 
     // CLI verify with --strict --check-fmt catches all three gates and stays read-only.
-    let out = Command::new(rift_bin())
-        .args(["verify", "--strict", "--check-fmt", "--json"])
-        .arg(dir.path())
-        .output()
-        .unwrap();
+    let out = run_rift(
+        "verify strict check-fmt",
+        Command::new(rift_bin())
+            .args(["verify", "--strict", "--check-fmt", "--json"])
+            .arg(dir.path()),
+    );
     assert!(!out.status.success());
     let v: Json = json::parse(&String::from_utf8(out.stdout).unwrap()).unwrap();
     assert_eq!(v.get("ok"), Some(&Json::Bool(false)));
@@ -269,6 +336,27 @@ fn verify_checks_strict_stops_fmt_deps_readonly_and_mcp_tool() {
         policy_violations >= 1,
         "expected strict stop violation: {v}"
     );
+
+    // Reject multi-root verify invocations so gates are never silently skipped.
+    let other = TempDir::new("verify-other-root");
+    std::fs::write(other.path().join("b.rift"), "module b\n").unwrap();
+    let multi = run_rift(
+        "verify multi root",
+        Command::new(rift_bin())
+            .args(["verify", "--json"])
+            .arg(dir.path())
+            .arg(other.path()),
+    );
+    assert!(!multi.status.success());
+    assert!(
+        String::from_utf8_lossy(&multi.stderr).contains("multiple project roots"),
+        "expected multi-root error, got: {}",
+        String::from_utf8_lossy(&multi.stderr)
+    );
+
+    // `behavior_failures` must treat `runnable: false` as a failure.
+    let unrunnable = json::parse(r#"{"runnable":false,"errors":2}"#).unwrap();
+    assert!(tools::behavior_failures(&unrunnable) >= 1);
 
     // Now test the `rift_verify` MCP tool on the same project.
     let mut project = Project::load(dir.path(), 1).unwrap();
@@ -312,12 +400,13 @@ effects { io }
     std::fs::create_dir_all(&traces_dir).unwrap();
     let trace_file = traces_dir.join("1-0.trace");
 
-    let rec = Command::new(rift_bin())
-        .args(["run", "--record"])
-        .arg(&trace_file)
-        .arg(dir.path())
-        .output()
-        .unwrap();
+    let rec = run_rift(
+        "record trace",
+        Command::new(rift_bin())
+            .args(["run", "--record"])
+            .arg(&trace_file)
+            .arg(dir.path()),
+    );
     assert!(
         rec.status.success(),
         "{}",
@@ -325,11 +414,12 @@ effects { io }
     );
 
     // Unchanged code: `rift verify --behavior --json` passes with same=1.
-    let ok_out = Command::new(rift_bin())
-        .args(["verify", "--behavior", "--json"])
-        .arg(dir.path())
-        .output()
-        .unwrap();
+    let ok_out = run_rift(
+        "verify behavior ok",
+        Command::new(rift_bin())
+            .args(["verify", "--behavior", "--json"])
+            .arg(dir.path()),
+    );
     assert!(
         ok_out.status.success(),
         "{}",
@@ -344,11 +434,12 @@ effects { io }
 
     // Mutate behavior (`v1` -> `v2`) and replay with `--include-stale`: must catch divergence.
     std::fs::write(dir.path().join("app.rift"), src.replace("v1", "v2")).unwrap();
-    let diff_out = Command::new(rift_bin())
-        .args(["verify", "--behavior", "--include-stale", "--json"])
-        .arg(dir.path())
-        .output()
-        .unwrap();
+    let diff_out = run_rift(
+        "verify behavior diff",
+        Command::new(rift_bin())
+            .args(["verify", "--behavior", "--include-stale", "--json"])
+            .arg(dir.path()),
+    );
     assert!(!diff_out.status.success());
     let diff_json: Json = json::parse(&String::from_utf8(diff_out.stdout).unwrap()).unwrap();
     assert_eq!(diff_json.get("ok"), Some(&Json::Bool(false)));

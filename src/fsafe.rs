@@ -221,6 +221,21 @@ impl Dir {
         })
     }
 
+    /// Reads up to `max_bytes` of regular file `name` (without following symlinks).
+    /// Returns `Ok(None)` if the file exceeds `max_bytes` without allocating beyond `max_bytes + 1`.
+    pub fn read_text_capped(&self, name: &str, max_bytes: usize) -> io::Result<Option<String>> {
+        let f = self.open_regular(name, false, false)?;
+        let limit = (max_bytes as u64).saturating_add(1);
+        let mut out = Vec::new();
+        f.take(limit).read_to_end(&mut out)?;
+        if out.len() > max_bytes {
+            return Ok(None);
+        }
+        String::from_utf8(out).map(Some).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("`{name}` is not UTF-8"))
+        })
+    }
+
     /// The device and the inode of `name`, without opening it and without following a
     /// link, or `None` if nothing has that name.
     pub fn file_id(&self, name: &str) -> io::Result<Option<(u64, u64)>> {
@@ -588,6 +603,21 @@ impl Dir {
 
     pub fn read_text(&self, name: &str) -> io::Result<String> {
         String::from_utf8(self.read(name)?).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, format!("`{name}` is not UTF-8"))
+        })
+    }
+
+    /// Reads up to `max_bytes` of regular file `name` (without following symlinks).
+    /// Returns `Ok(None)` if the file exceeds `max_bytes` without allocating beyond `max_bytes + 1`.
+    pub fn read_text_capped(&self, name: &str, max_bytes: usize) -> io::Result<Option<String>> {
+        let f = self.open_regular(name, false, false)?;
+        let limit = (max_bytes as u64).saturating_add(1);
+        let mut out = Vec::new();
+        f.take(limit).read_to_end(&mut out)?;
+        if out.len() > max_bytes {
+            return Ok(None);
+        }
+        String::from_utf8(out).map(Some).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidData, format!("`{name}` is not UTF-8"))
         })
     }

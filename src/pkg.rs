@@ -1715,19 +1715,39 @@ pub fn audit_readonly(project_dir: &Path) -> DepAuditReport {
                     .into(),
             ),
             Some(l) => {
-                for dep_name in m.dependencies.keys() {
+                for (dep_name, dep_src) in &m.dependencies {
                     if !l.packages.iter().any(|p| p.name == *dep_name) {
                         report.issues.push(format!(
-                            "dependency `{dep_name}` is declared in rift.json but missing from rift.lock (run `rift pkg sync`)"
+                            "dependency `{dep_name}` is declared in rift.json but missing from rift.lock (run `rift pkg add {dep_name} {}`)",
+                            dep_src.canonical_source()
                         ));
                     }
                 }
             }
         }
     }
+    let manifest_keys = manifest.as_ref().map(|m| &m.keys);
     if let Some(l) = lock {
         let store = store_root(project_dir);
         for pkg in l.packages {
+            let pinned_pk = manifest_keys
+                .and_then(|keys| keys.get(&pkg.name))
+                .map(String::as_str)
+                .or(pkg.public_key.as_deref());
+            let locked_sig = match (&pkg.public_key, &pkg.signature) {
+                (Some(pk), Some(sig)) => Some(PackageSignature {
+                    hash: pkg.hash.clone(),
+                    public_key: pk.clone(),
+                    signature: sig.clone(),
+                }),
+                _ => None,
+            };
+            if (pinned_pk.is_some() || locked_sig.is_some())
+                && let Err(e) =
+                    verify_sig_against(&pkg.name, &pkg.hash, locked_sig.as_ref(), pinned_pk)
+            {
+                report.issues.push(e);
+            }
             let hex = match hex_of_hash(&pkg.hash) {
                 Ok(h) => h,
                 Err(e) => {

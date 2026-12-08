@@ -1059,7 +1059,8 @@ struct CliTraceSet {
     skipped: usize,
 }
 
-/// Collects recorded traces from `<root>/.rift/traces` (newest first, read-only) for
+/// Collects recorded traces from `<root>/.rift/traces` (newest first, read-only,
+/// skipping symlinks and capping reads before loading into memory) for
 /// `rift verify --behavior`.
 fn collect_cli_traces(
     root: &Path,
@@ -1067,6 +1068,18 @@ fn collect_cli_traces(
     include_stale: bool,
 ) -> Result<CliTraceSet, String> {
     let dir = root.join(".rift").join("traces");
+    let safe_dir = match rift::fsafe::Dir::open(&dir) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CliTraceSet {
+                traces: Vec::new(),
+                stale_replayed: Vec::new(),
+                stale_skipped: 0,
+                skipped: 0,
+            });
+        }
+        Err(e) => return Err(format!("cannot open `{}`: {e}", dir.display())),
+    };
     let entries = match std::fs::read_dir(&dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1082,6 +1095,12 @@ fn collect_cli_traces(
     let mut names: Vec<String> = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot read `{}`: {e}", dir.display()))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("cannot inspect `{}`: {e}", entry.path().display()))?;
+        if !ft.is_file() {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.ends_with(".trace") {
             names.push(name);
@@ -1104,9 +1123,16 @@ fn collect_cli_traces(
             continue;
         }
         let rel = format!(".rift/traces/{name}");
-        let full_path = dir.join(&name);
-        let text = std::fs::read_to_string(&full_path)
-            .map_err(|e| format!("cannot read `{}`: {e}", full_path.display()))?;
+        let remaining = MAX_BYTES.saturating_sub(bytes);
+        let text = match safe_dir.read_text_capped(&name, remaining) {
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                full = true;
+                skipped += 1;
+                continue;
+            }
+            Err(e) => return Err(format!("cannot read `{rel}`: {e}")),
+        };
         let recorded_on = text
             .lines()
             .next()
@@ -1118,11 +1144,6 @@ fn collect_cli_traces(
         let stale = recorded_on.is_some_and(|h| h != program);
         if stale && !include_stale {
             stale_skipped += 1;
-            continue;
-        }
-        if bytes + text.len() > MAX_BYTES {
-            full = true;
-            skipped += 1;
             continue;
         }
         bytes += text.len();
@@ -1163,18 +1184,102 @@ fn cmd_verify(raw: &[String]) -> Result<ExitCode, String> {
     let limit = args.num("limit", 50)?;
     let threads = args.num("threads", default_threads())?;
     let root = policy_root_for(&args.positional);
+    if args.positional.len() > 1 {
+        let canonical_first = root.canonicalize().unwrap_or_else(|_| root.clone());
+        for p in &args.positional[1..] {
+            let other = policy_root_for(std::slice::from_ref(p));
+            let canonical_other = other.canonicalize().unwrap_or_else(|_| other.clone());
+            if canonical_other != canonical_first {
+                return Err(format!(
+                    "`verify` paths span multiple project roots (`{}` and `{}`); run `rift verify` separately per project",
+                    root.display(),
+                    other.display()
+                ));
+            }
+        }
+    }
 
     let (policy_val, policy_present, policy_err) = match rift::project::Policy::load(&root) {
         Ok((pol, present)) => (pol, present, None),
         Err(e) => (rift::project::Policy::default(), true, Some(e)),
     };
 
-    let sources = read_sources(&args.positional)?;
+    let has_pkg_files =
+        root.join(rift::pkg::MANIFEST_FILE).exists() || root.join(rift::pkg::LOCK_FILE).exists();
+    let audit_deps = args.has("audit-deps") || has_pkg_files;
+    let dep_report = if audit_deps {
+        Some(rift::pkg::audit_readonly(&root))
+    } else {
+        None
+    };
+    let dep_issues_count = dep_report.as_ref().map_or(0, |r| r.issues.len());
+
+    let start = Instant::now();
+    let sources = match read_sources(&args.positional) {
+        Ok(s) => s,
+        Err(source_err) => {
+            if !args.has("json") {
+                if let Some(r) = &dep_report {
+                    for issue in &r.issues {
+                        say!("deps: {issue}");
+                    }
+                }
+                return Err(source_err);
+            }
+            let elapsed = start.elapsed();
+            let mut next_actions: Vec<String> = Vec::new();
+            if dep_issues_count > 0 {
+                next_actions.push(format!(
+                    "resolve {dep_issues_count} dependency issue(s) (run `rift pkg sync` / `rift pkg audit`)"
+                ));
+            }
+            next_actions.push(format!("resolve source loading error: {source_err}"));
+            let deps_obj = match &dep_report {
+                Some(r) => json::Json::Object(vec![
+                    ("checked".into(), json::Json::Bool(true)),
+                    (
+                        "manifest_present".into(),
+                        json::Json::Bool(r.manifest_present),
+                    ),
+                    (
+                        "lockfile_present".into(),
+                        json::Json::Bool(r.lockfile_present),
+                    ),
+                    ("packages".into(), json::Json::Array(Vec::new())),
+                    (
+                        "issues".into(),
+                        json::Json::Array(r.issues.iter().cloned().map(json::Json::Str).collect()),
+                    ),
+                ]),
+                None => json::Json::Object(vec![
+                    ("checked".into(), json::Json::Bool(false)),
+                    ("issues".into(), json::Json::Array(Vec::new())),
+                ]),
+            };
+            let payload = json::Json::Object(vec![
+                ("version".into(), json::Json::Num("1".into())),
+                ("ok".into(), json::Json::Bool(false)),
+                ("sources_loaded".into(), json::Json::Bool(false)),
+                ("source_error".into(), json::Json::Str(source_err)),
+                ("root".into(), json::Json::Str(root.display().to_string())),
+                ("deps".into(), deps_obj),
+                (
+                    "elapsed_ms".into(),
+                    json::Json::Num(format!("{:.3}", elapsed.as_secs_f64() * 1000.0)),
+                ),
+                (
+                    "next_actions".into(),
+                    json::Json::Array(next_actions.into_iter().map(json::Json::Str).collect()),
+                ),
+            ]);
+            say!("{payload}");
+            return Ok(ExitCode::FAILURE);
+        }
+    };
     let file_count = sources.len();
     let program = program_hash(&sources);
     let inputs = named_texts(&sources);
 
-    let start = Instant::now();
     let (mut ws, _) = Workspace::build(inputs.clone(), threads);
     ws.deny_open = strict || policy_val.block_open_stops;
     ws.stops_of_prelude = false;
@@ -1220,16 +1325,6 @@ fn cmd_verify(raw: &[String]) -> Result<ExitCode, String> {
         }
         unformatted.sort();
     }
-
-    let has_pkg_files =
-        root.join(rift::pkg::MANIFEST_FILE).exists() || root.join(rift::pkg::LOCK_FILE).exists();
-    let audit_deps = args.has("audit-deps") || has_pkg_files;
-    let dep_report = if audit_deps {
-        Some(rift::pkg::audit_readonly(&root))
-    } else {
-        None
-    };
-    let dep_issues_count = dep_report.as_ref().map_or(0, |r| r.issues.len());
 
     let mut behavior_fails = 0usize;
     let behavior_json = if behavior_req {

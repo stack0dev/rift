@@ -150,7 +150,7 @@ project, so sessions with different `TMPDIR` values share one daemon.
 | `rift_run` | Run a function and get its output or run-time error. |
 | `rift_trace_events` | Replay a trace and get what each task did, with filters. |
 | `rift_stops` | Get each place where a run-time error can start, and whether it is proved. |
-| `rift_verify` | Run the complete verification gate (checks, proofs, policy, fmt, deps, traces) in one call. |
+| `rift_verify` | Run the complete verification gate (checks, proofs, policy, fmt, read-only dep audit, traces) in one call. |
 | `rift_migrations` | Get old versions of functions and the code that still calls them. |
 
 How to edit:

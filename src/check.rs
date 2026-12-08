@@ -2629,7 +2629,27 @@ impl<'a> BodyCk<'a> {
                 if !visible {
                     return None;
                 }
-                let name = self.qualified(*id);
+                let shadowed_by_tparam = self.sig.tparams.iter().any(|tp| **tp == *h.name);
+                let name = if h.module == self.r.scope.module {
+                    if shadowed_by_tparam {
+                        format!("{}.{}", self.env.modules.names[h.module as usize], h.name)
+                    } else {
+                        h.name.to_string()
+                    }
+                } else if Some(h.module) == self.env.prelude {
+                    if shadowed_by_tparam
+                        || self
+                            .env
+                            .modules
+                            .lookup(self.r.scope.module, &h.name)
+                            .is_some()
+                    {
+                        return None;
+                    }
+                    h.name.to_string()
+                } else {
+                    self.qualified(*id)
+                };
                 if args.is_empty() {
                     name
                 } else {
@@ -2654,6 +2674,9 @@ impl<'a> BodyCk<'a> {
             ),
             Ty::Fn(f) => {
                 if f.effects.contains(Effects::SPREAD) {
+                    return None;
+                }
+                if f.effects.0 != 0 && matches!(&f.ret, Ty::Fn(_)) {
                     return None;
                 }
                 let params: Option<Vec<String>> =
@@ -3871,7 +3894,8 @@ impl<'a> BodyCk<'a> {
                 }
                 match self.r.lookup(None, n) {
                     Found::Sym(id) => {
-                        self.call_symbol(at, id, n, span, targs, args, inout_args, expected)
+                        let direct = self.ex(callee).span.end == n.span.end;
+                        self.call_symbol(at, id, n, span, targs, args, inout_args, expected, direct)
                     }
                     Found::Missing => {
                         self.unknown_name(n);
@@ -3901,7 +3925,10 @@ impl<'a> BodyCk<'a> {
                 {
                     return match self.r.lookup(Some(m), name) {
                         Found::Sym(id) => {
-                            self.call_symbol(at, id, name, span, targs, args, inout_args, expected)
+                            let direct = self.ex(callee).span.end == name.span.end;
+                            self.call_symbol(
+                                at, id, name, span, targs, args, inout_args, expected, direct,
+                            )
                         }
                         _ => {
                             self.args_unknown(args);
@@ -3990,6 +4017,7 @@ impl<'a> BodyCk<'a> {
         args: &'a [ExprId],
         inout_args: &'a [u16],
         expected: Option<&Ty>,
+        direct_callee: bool,
     ) -> Ty {
         match self.r.iface(id) {
             Some(Iface::Function(sig)) => {
@@ -4005,7 +4033,8 @@ impl<'a> BodyCk<'a> {
                     let mut d = Diag::error("TYP003", msg, span)
                         .note("Rift does not infer type arguments in calls; write them, for example `first<I64>(items)`");
                     let arg_tys: Vec<Ty> = args.iter().map(|&a| self.expr(a, None)).collect();
-                    if targs.is_empty()
+                    if direct_callee
+                        && targs.is_empty()
                         && !sig.tparams.is_empty()
                         && args.len() == sig.params.len()
                         && let Some(inferred) = self.infer_call_type_args(sig, &arg_tys, expected)
