@@ -1,0 +1,171 @@
+module web_webhook
+
+import web_client
+
+/// Parsed timestamped HMAC-SHA256 webhook signature header (`t=<unix_sec>,v1=<hex>[,v1=<hex>...]`).
+type ParsedSignature = record {
+  timestamp_s: I64
+  signatures: List<Text>
+}
+
+/// Computes the canonical signed message `<timestamp_s>.<body>` for HMAC-SHA256 signing.
+function signed_message(timestamp_s: I64, body: Bytes) -> Bytes
+example signed_message(1700000000, b"{}") == b"1700000000.{}"
+{
+  return bytes_concat(bytes_of_text(text_of_int(timestamp_s) + "."), body)
+}
+
+/// Computes a Stripe-style `t=<unix_sec>,v1=<hmac_sha256_hex>` signature header for `body`.
+function sign_payload(secret: Bytes, timestamp_s: I64, body: Bytes) -> Text
+example text_starts_with(sign_payload(b"whsec_test", 1700000000, b"{\"ok\":true}"), "t=1700000000,v1=")
+{
+  const mac = hmac_sha256(secret, signed_message(timestamp_s, body))
+  return "t=" + text_of_int(timestamp_s) + ",v1=" + hex_of_bytes(mac)
+}
+
+/// Parses a `t=<unix_sec>,v1=<hex>` webhook signature header, supporting multiple `v1=`
+/// signatures for zero-downtime secret rotation.
+function parse_signature_header(header_val: Text) -> Result<ParsedSignature, Text>
+example parse_signature_header("t=1700000000,v1=abcd") == Ok(ParsedSignature { timestamp_s: 1700000000, signatures: ["abcd"] })
+example parse_signature_header("t=1700000000, v1=aa, v1=bb") == Ok(ParsedSignature { timestamp_s: 1700000000, signatures: ["aa", "bb"] })
+example match parse_signature_header("v1=abcd") { Err(_) => true Ok(_) => false }
+example match parse_signature_header("t=1700000000") { Err(_) => true Ok(_) => false }
+{
+  var ts_opt: Option<I64> = None
+  var sigs: List<Text> = []
+  for part in text_split(header_val, ",") {
+    const item = text_trim(part)
+    if item != "" {
+      match text_find(item, "=") {
+        Some(eq) => {
+          const k = text_trim(text_slice(item, 0, eq))
+          const v = text_trim(text_slice(item, eq + 1, text_length(item)))
+          if k == "t" {
+            match int_of_text(v) {
+              Some(ts) => {
+                if ts < 0 {
+                  return Err("invalid negative webhook timestamp")
+                }
+                ts_opt = Some(ts)
+              }
+              None => {
+                return Err("invalid webhook timestamp")
+              }
+            }
+          } else if k == "v1" && v != "" {
+            sigs = list_push<Text>(sigs, text_lower(v))
+          }
+        }
+        None => {
+          return Err("malformed webhook signature header")
+        }
+      }
+    }
+  }
+  const ts = match ts_opt {
+    Some(v) => v
+    None => { return Err("missing webhook timestamp") }
+  }
+  if list_length<Text>(sigs) == 0 {
+    return Err("missing v1 webhook signature")
+  }
+  return Ok(ParsedSignature { timestamp_s: ts, signatures: sigs })
+}
+
+/// Verifies a timestamped HMAC-SHA256 webhook signature header (`t=...,v1=...`) against
+/// `secret`, `body`, current Unix timestamp `now_s`, and replay window `tolerance_s` (seconds).
+/// Uses constant-time digest comparison (`bytes_eq_const`) and returns the verified timestamp.
+function verify_signature(secret: Bytes, header_val: Text, body: Bytes, now_s: I64, tolerance_s: I64) -> Result<I64, Text>
+example verify_signature(b"sec", sign_payload(b"sec", 1700000000, b"{\"id\":1}"), b"{\"id\":1}", 1700000010, 300) == Ok(1700000000)
+example match verify_signature(b"sec", sign_payload(b"sec", 1700000000, b"{\"id\":1}"), b"{\"id\":2}", 1700000010, 300) { Err(_) => true Ok(_) => false }
+example match verify_signature(b"sec", sign_payload(b"sec", 1700000000, b"{\"id\":1}"), b"{\"id\":1}", 1700001000, 300) { Err(_) => true Ok(_) => false }
+example match verify_signature(b"wrong", sign_payload(b"sec", 1700000000, b"{\"id\":1}"), b"{\"id\":1}", 1700000010, 300) { Err(_) => true Ok(_) => false }
+{
+  if bytes_length(secret) == 0 {
+    return Err("webhook secret cannot be empty")
+  }
+  if tolerance_s < 0 {
+    return Err("tolerance_s cannot be negative")
+  }
+  const parsed = parse_signature_header(header_val)?
+  const delta = if now_s >= parsed.timestamp_s {
+    now_s - parsed.timestamp_s
+  } else {
+    parsed.timestamp_s - now_s
+  }
+  if delta > tolerance_s {
+    return Err("webhook timestamp outside replay tolerance")
+  }
+  const expected = hmac_sha256(secret, signed_message(parsed.timestamp_s, body))
+  for hex_sig in parsed.signatures {
+    match bytes_of_hex(hex_sig) {
+      Some(cand) => {
+        if bytes_eq_const(expected, cand) {
+          return Ok(parsed.timestamp_s)
+        }
+      }
+      None => {}
+    }
+  }
+  return Err("webhook signature mismatch")
+}
+
+/// Verifies a GitHub-style `sha256=<hex>` HMAC-SHA256 header using constant-time comparison.
+function verify_sha256_header(secret: Bytes, header_val: Text, body: Bytes) -> Bool
+example verify_sha256_header(b"gh_sec", "sha256=" + hex_of_bytes(hmac_sha256(b"gh_sec", b"hello")), b"hello")
+example !verify_sha256_header(b"gh_sec", "sha256=" + hex_of_bytes(hmac_sha256(b"gh_sec", b"hello")), b"tampered")
+example !verify_sha256_header(b"gh_sec", "invalid", b"hello")
+{
+  if bytes_length(secret) == 0 {
+    return false
+  }
+  const trimmed = text_trim(header_val)
+  if !text_starts_with(trimmed, "sha256=") {
+    return false
+  }
+  const hex_part = text_slice(trimmed, 7, text_length(trimmed))
+  return match bytes_of_hex(hex_part) {
+    Some(cand) => bytes_eq_const(hmac_sha256(secret, body), cand)
+    None => false
+  }
+}
+
+law sign_then_verify_roundtrip(ts: I64)
+requires ts >= 0 && ts <= 4000000000
+{
+  const body = b"{\"event\":\"ping\"}"
+  const sig = sign_payload(b"secret_key", ts, body)
+  return verify_signature(b"secret_key", sig, body, ts, 300) == Ok(ts)
+}
+
+/// Signs and delivers a JSON webhook event over HTTP/HTTPS with bounded retries.
+/// Sets `Content-Type: application/json`, `X-Webhook-Event`, and `X-Webhook-Signature`.
+function deliver_webhook(
+  url: Text,
+  secret: Bytes,
+  event_type: Text,
+  payload: Json,
+  cfg: web_client.ClientConfig,
+  retry: web_client.RetryConfig
+) -> Result<web_client.ClientResponse, Text>
+effects { net, clock, fs }
+{
+  const body = bytes_of_text(json_text(payload))
+  const ts_s = now_ms() / 1000
+  const sig = sign_payload(secret, ts_s, body)
+  var headers = map_empty<Text, Text>()
+  headers = map_set<Text, Text>(headers, "Content-Type", "application/json")
+  headers = map_set<Text, Text>(headers, "X-Webhook-Event", event_type)
+  headers = map_set<Text, Text>(headers, "X-Webhook-Signature", sig)
+  const retry_post = web_client.RetryConfig { ..retry, retry_non_idempotent: true }
+  return web_client.request_with_retry(
+    web_client.ClientRequest {
+      method: "POST",
+      url: url,
+      headers: headers,
+      body: body
+    },
+    cfg,
+    retry_post
+  )
+}

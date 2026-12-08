@@ -1,0 +1,216 @@
+module web_rpc
+
+import web_client
+
+/// Structured RPC error returned by `web_rpc` calls.
+type RpcError = record {
+  status: I64
+  code: Text
+  message: Text
+}
+
+/// Reusable typed HTTP/JSON RPC client (compatible with Pylon server functions and REST JSON APIs).
+type RpcClient = record {
+  base_url: Text
+  bearer_token: Text
+  headers: Map<Text, Text>
+  client_cfg: web_client.ClientConfig
+  retry_cfg: web_client.RetryConfig
+}
+
+/// Creates a new `RpcClient` targeting `base_url` with optional `bearer_token` (empty for none).
+function new_client(base_url: Text, bearer_token: Text) -> RpcClient
+example new_client("https://api.example.com/", "tok").base_url == "https://api.example.com"
+example new_client("https://api.example.com", "").bearer_token == ""
+{
+  const trimmed = text_trim(base_url)
+  const clean = if text_ends_with(trimmed, "/") {
+    text_slice(trimmed, 0, text_length(trimmed) - 1)
+  } else {
+    trimmed
+  }
+  return RpcClient {
+    base_url: clean,
+    bearer_token: bearer_token,
+    headers: map_empty<Text, Text>(),
+    client_cfg: web_client.default_config(),
+    retry_cfg: web_client.default_retry_config()
+  }
+}
+
+/// Returns a copy of `client` with an additional default HTTP header.
+function with_header(client: RpcClient, name: Text, value: Text) -> RpcClient
+example map_get<Text, Text>(with_header(new_client("https://api.example.com", ""), "X-Tenant", "acme").headers, "X-Tenant") == Some("acme")
+{
+  return RpcClient {
+    ..client,
+    headers: map_set<Text, Text>(client.headers, name, value)
+  }
+}
+
+/// Returns a copy of `client` with a custom `ClientConfig`.
+function with_client_config(client: RpcClient, cfg: web_client.ClientConfig) -> RpcClient {
+  return RpcClient { ..client, client_cfg: cfg }
+}
+
+/// Returns a copy of `client` with a custom `RetryConfig`.
+function with_retry(client: RpcClient, retry: web_client.RetryConfig) -> RpcClient {
+  return RpcClient { ..client, retry_cfg: retry }
+}
+
+/// Joins `base_url` and `path`, ensuring a single `/` separator.
+function join_url(base_url: Text, path: Text) -> Text
+example join_url("https://api.example.com", "/v1/items") == "https://api.example.com/v1/items"
+example join_url("https://api.example.com", "v1/items") == "https://api.example.com/v1/items"
+example join_url("https://api.example.com/", "/v1/items") == "https://api.example.com/v1/items"
+{
+  const b = if text_ends_with(base_url, "/") {
+    text_slice(base_url, 0, text_length(base_url) - 1)
+  } else {
+    base_url
+  }
+  const p = if text_starts_with(path, "/") {
+    path
+  } else {
+    "/" + path
+  }
+  return b + p
+}
+
+/// Decodes a JSON response envelope from an RPC or REST server:
+/// - On 2xx: unwraps `{"ok": true, "data": <v>}` or `{"result": <v>}` if present, otherwise returns the parsed JSON body.
+/// - On `{"ok": false, "error": ...}` or non-2xx: returns `Err(RpcError)` with status, code, and message.
+function decode_rpc_response(status: I64, body_bytes: Bytes) -> Result<Json, RpcError>
+example decode_rpc_response(200, b"{\"ok\":true,\"data\":{\"id\":7}}") == Ok(Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), "id", Json.Int(7))))
+example decode_rpc_response(200, b"{\"items\":[]}") == Ok(Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), "items", Json.Array([]))))
+example decode_rpc_response(403, b"{\"code\":\"FORBIDDEN\",\"error\":\"denied\"}") == Err(RpcError { status: 403, code: "FORBIDDEN", message: "denied" })
+example decode_rpc_response(200, b"{\"ok\":false,\"error\":\"validation failed\"}") == Err(RpcError { status: 200, code: "rpc_error", message: "validation failed" })
+{
+  const raw_text = match text_of_bytes(body_bytes) {
+    Some(t) => t
+    None => {
+      return Err(RpcError { status: status, code: "invalid_utf8", message: "response body is not valid UTF-8" })
+    }
+  }
+  const parsed = match json_parse(raw_text) {
+    Ok(v) => v
+    Err(e) => {
+      if status < 200 || status >= 300 {
+        return Err(RpcError { status: status, code: "http_error", message: raw_text })
+      }
+      return Err(RpcError { status: status, code: "invalid_json", message: e })
+    }
+  }
+  if status < 200 || status >= 300 {
+    return Err(extract_rpc_error(status, parsed))
+  }
+  match parsed {
+    Json.Object(obj) => {
+      match map_get<Text, Json>(obj, "ok") {
+        Some(Json.Bool(false)) => {
+          return Err(extract_rpc_error(status, Json.Object(obj)))
+        }
+        Some(Json.Bool(true)) => {
+          match map_get<Text, Json>(obj, "data") {
+            Some(d) => { return Ok(d) }
+            None => {}
+          }
+          match map_get<Text, Json>(obj, "result") {
+            Some(r) => { return Ok(r) }
+            None => {}
+          }
+        }
+        _ => {}
+      }
+      return Ok(Json.Object(obj))
+    }
+    other => {
+      return Ok(other)
+    }
+  }
+}
+
+function extract_rpc_error(status: I64, val: Json) -> RpcError {
+  var code = if status >= 400 { "http_" + text_of_int(status) } else { "rpc_error" }
+  var msg = "request failed with HTTP " + text_of_int(status)
+  match val {
+    Json.Object(obj) => {
+      match map_get<Text, Json>(obj, "code") {
+        Some(Json.Text(c)) => {
+          if c != "" { code = c }
+        }
+        _ => {}
+      }
+      match map_get<Text, Json>(obj, "error") {
+        Some(Json.Text(e)) => {
+          if e != "" { msg = e }
+        }
+        Some(Json.Object(err_obj)) => {
+          match map_get<Text, Json>(err_obj, "code") {
+            Some(Json.Text(c)) => {
+              if c != "" { code = c }
+            }
+            _ => {}
+          }
+          match map_get<Text, Json>(err_obj, "message") {
+            Some(Json.Text(m)) => {
+              if m != "" { msg = m }
+            }
+            _ => {}
+          }
+        }
+        _ => {}
+      }
+      match map_get<Text, Json>(obj, "message") {
+        Some(Json.Text(m)) => {
+          if m != "" { msg = m }
+        }
+        _ => {}
+      }
+    }
+    _ => {}
+  }
+  return RpcError { status: status, code: code, message: msg }
+}
+
+/// Calls an arbitrary HTTP/JSON endpoint on `client` with optional JSON body and bounded retries.
+function call_path(client: RpcClient, method: Text, path: Text, body_opt: Option<Json>) -> Result<Json, RpcError>
+effects { net, clock, fs }
+{
+  var headers = client.headers
+  headers = map_set<Text, Text>(headers, "Accept", "application/json")
+  if client.bearer_token != "" {
+    headers = web_client.with_bearer(headers, client.bearer_token)
+  }
+  const body = match body_opt {
+    Some(j) => {
+      headers = map_set<Text, Text>(headers, "Content-Type", "application/json")
+      bytes_of_text(json_text(j))
+    }
+    None => b""
+  }
+  const req = web_client.ClientRequest {
+    method: method,
+    url: join_url(client.base_url, path),
+    headers: headers,
+    body: body
+  }
+  return match web_client.request_with_retry(req, client.client_cfg, client.retry_cfg) {
+    Ok(resp) => decode_rpc_response(resp.status, resp.body)
+    Err(e) => Err(RpcError { status: 0, code: "transport_error", message: e })
+  }
+}
+
+/// Invokes a named server function (`POST <base_url>/api/fn/<fn_name>`) with JSON input.
+function call_fn(client: RpcClient, fn_name: Text, input: Json) -> Result<Json, RpcError>
+effects { net, clock, fs }
+{
+  return call_path(client, "POST", "/api/fn/" + fn_name, Some(input))
+}
+
+/// Issues a GET JSON query against `<base_url>/<path>`.
+function query_path(client: RpcClient, path: Text) -> Result<Json, RpcError>
+effects { net, clock, fs }
+{
+  return call_path(client, "GET", path, None)
+}
