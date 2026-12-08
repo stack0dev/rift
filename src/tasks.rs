@@ -2556,6 +2556,12 @@ pub struct Run<'h> {
     parked: Mutex<HashMap<usize, ParkedEntry>>,
     /// Stack runs currently parked in `Wait::Cancel(target)` waiting for `target.live() == 0`.
     cancel_waiters: Mutex<Vec<(TaskTree, RunPtr, usize)>>,
+    /// Optional runtime capability sandbox read once from `Host::sandbox()`.
+    sandbox: Option<Arc<crate::sandbox::Sandbox>>,
+    /// Set to `true` when the wall-clock timeout watchdog stops this run.
+    timed_out: AtomicBool,
+    /// Run-wide cancellation token signaled on timeout so single-threaded blocking effects stop.
+    run_cancel: Cancel,
 }
 
 /// What judges each run-time error of a run that audits proofs.
@@ -2596,6 +2602,7 @@ impl<'h> Run<'h> {
         let sockets = host.sockets();
         let observes = host.observes();
         let replaying = host.replay_cancel(&TaskId::root()).is_some();
+        let sandbox = host.sandbox();
         Run {
             host: Mutex::new(host),
             budget: AtomicU64::new(max_steps),
@@ -2663,7 +2670,37 @@ impl<'h> Run<'h> {
             replaying,
             parked: Mutex::new(HashMap::new()),
             cancel_waiters: Mutex::new(Vec::new()),
+            sandbox,
+            timed_out: AtomicBool::new(false),
+            run_cancel: Cancel::default(),
         }
+    }
+
+    /// Optional runtime capability sandbox attached to this run.
+    pub fn sandbox(&self) -> Option<&crate::sandbox::Sandbox> {
+        self.sandbox.as_deref()
+    }
+
+    /// Whether the wall-clock timeout watchdog stopped this run.
+    pub fn timed_out(&self) -> bool {
+        self.timed_out.load(Ordering::Acquire)
+    }
+
+    /// Stops this run due to a wall-clock timeout, waking every parked task, cancelling
+    /// in-flight effects and timers, and closing all sockets.
+    pub fn stop_timeout(&self) {
+        self.timed_out.store(true, Ordering::Release);
+        self.run_cancel.stop();
+        self.stopping.store(true, Ordering::Release);
+        self.abandon_flights();
+        self.close_sockets();
+        poller::expire_owned(self.owner());
+        {
+            let _h = lock(&self.steps_lock);
+            self.changed.notify_all();
+        }
+        let _p = lock(&self.pool);
+        self.settled.notify_all();
     }
 
     /// The run with `judge` for the run-time errors of its tasks: a run that audits
@@ -5483,12 +5520,12 @@ impl Here<'_, '_> {
                     }
                     return Err(STOPPED_IN_AN_EFFECT.into());
                 }
-                Err(perform) => perform.run(&Cancel::default()),
+                Err(perform) => perform.run(&self.run.run_cancel),
             },
             // Nothing else could run meanwhile (or the task has no stack run of its own,
             // on a platform without stack switching): the call runs to its end on this
             // thread, and a stop takes effect after it.
-            _ => perform.run(&Cancel::default()),
+            _ => perform.run(&self.run.run_cancel),
         })
     }
 
@@ -5502,6 +5539,9 @@ impl Here<'_, '_> {
         record: bool,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
+        if let Some(sb) = self.run.sandbox() {
+            sb.check_effect_allowed(SLEEP_MS)?;
+        }
         let ms = args[0].as_int();
         let deadline = poller::deadline(ms);
         // On a stack run; a task without one waits on its thread until the run stops.
@@ -5908,6 +5948,9 @@ impl Here<'_, '_> {
         record: bool,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
+        if let Some(sb) = self.run.sandbox() {
+            sb.check_effect_allowed(name)?;
+        }
         // A call with a time limit is the call without one, with a deadline for all of
         // it (plan 094): the last argument is the time in milliseconds.
         // A limit too far for the clock (`poller::NEVER`) is no limit: the call is the one
@@ -6018,8 +6061,15 @@ impl Here<'_, '_> {
                 let s = &*as_socket(&args[0]);
                 let target = args[1].as_text();
                 let data = args[2].as_bytes().as_slice();
+                if let Some(sb) = self.run.sandbox() {
+                    sb.check_outbound_target(name, target, None)?;
+                }
                 match self.addresses(target, None, unused)? {
                     Found::Addresses(addrs) => {
+                        let addrs = match self.run.sandbox() {
+                            Some(sb) => sb.filter_outbound_addrs(name, target, None, addrs)?,
+                            None => addrs,
+                        };
                         let dest = addrs[0];
                         let send = |fd| net::udp_send(fd, &dest, data);
                         match self.socket_op(name, s, Dir::Write, None, unused, send)? {
@@ -6080,13 +6130,24 @@ impl Here<'_, '_> {
             }
             "tls_accept" => {
                 let l = &*as_socket(&args[0]);
-                let cert = args[1].as_text();
-                let key = args[2].as_text();
+                let raw_cert = args[1].as_text();
+                let raw_key = args[2].as_text();
+                let (cert_path, key_path) = match self.run.sandbox() {
+                    Some(sb) => (
+                        sb.confine_path(name, raw_cert, false)?
+                            .to_string_lossy()
+                            .into_owned(),
+                        sb.confine_path(name, raw_key, false)?
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                    None => (raw_cert.to_string(), raw_key.to_string()),
+                };
                 let id = self.next_socket();
                 match self.socket_op(name, l, Dir::Read, deadline, unused, net::accept)? {
                     Ok(fd) => {
                         let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
-                        match crate::tls::TlsSession::server(c.fd(), cert, key) {
+                        match crate::tls::TlsSession::server(c.fd(), &cert_path, &key_path) {
                             Err(e) => {
                                 c.close();
                                 Ok(err(&e))
@@ -6139,6 +6200,9 @@ impl Here<'_, '_> {
         address: &str,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
+        if let Some(sb) = self.run.sandbox() {
+            sb.check_listen_allowed("net_listen", address)?;
+        }
         let id = self.next_socket();
         let addrs = match self.addresses(address, None, unused)? {
             Found::Addresses(a) => a,
@@ -6170,11 +6234,18 @@ impl Here<'_, '_> {
         deadline: Option<u64>,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
+        if let Some(sb) = self.run.sandbox() {
+            sb.check_outbound_target(name, address, None)?;
+        }
         let id = self.next_socket();
         let addrs = match self.addresses(address, deadline, unused)? {
             Found::Addresses(a) => a,
             Found::Failed(e) => return Ok(err(&e)),
             Found::TimedOut => return Ok(err(net::TIMED_OUT)),
+        };
+        let addrs = match self.run.sandbox() {
+            Some(sb) => sb.filter_outbound_addrs(name, address, None, addrs)?,
+            None => addrs,
         };
         let mut last = String::new();
         for a in &addrs {
@@ -6206,8 +6277,15 @@ impl Here<'_, '_> {
 
     /// `unix_listen(path)`: a non-blocking `AF_UNIX` stream listener bound to `path`.
     fn unix_listen(&mut self, path: &str) -> Result<Value, String> {
+        let resolved = match self.run.sandbox() {
+            Some(sb) => sb
+                .resolve_unix_socket_path("unix_listen", path, true)?
+                .to_string_lossy()
+                .into_owned(),
+            None => path.to_string(),
+        };
         let id = self.next_socket();
-        match net::unix_listen(path) {
+        match net::unix_listen(&resolved) {
             Ok(fd) => {
                 let l = self.adopt(Socket::new(id, net::Kind::Listener, fd));
                 Ok(ok(Value::handle(l)))
@@ -6225,8 +6303,15 @@ impl Here<'_, '_> {
         deadline: Option<u64>,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
+        let resolved = match self.run.sandbox() {
+            Some(sb) => sb
+                .resolve_unix_socket_path(name, path, false)?
+                .to_string_lossy()
+                .into_owned(),
+            None => path.to_string(),
+        };
         let id = self.next_socket();
-        let (fd, done) = match net::unix_connect(path) {
+        let (fd, done) = match net::unix_connect(&resolved) {
             Ok(made) => made,
             Err(e) => return Ok(err(&format!("cannot connect to `{path}`: {e}"))),
         };
@@ -6254,6 +6339,9 @@ impl Here<'_, '_> {
         address: &str,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
+        if let Some(sb) = self.run.sandbox() {
+            sb.check_listen_allowed("udp_bind", address)?;
+        }
         let id = self.next_socket();
         let addrs = match self.addresses(address, None, unused)? {
             Found::Addresses(a) => a,
@@ -6285,11 +6373,27 @@ impl Here<'_, '_> {
         deadline: Option<u64>,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
+        let resolved_ca = match (self.run.sandbox(), ca_file) {
+            (Some(sb), Some(ca)) => Some(
+                sb.confine_path(name, ca, false)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            (_, Some(ca)) => Some(ca.to_string()),
+            (_, None) => None,
+        };
+        if let Some(sb) = self.run.sandbox() {
+            sb.check_outbound_target(name, address, Some(server_name))?;
+        }
         let id = self.next_socket();
         let addrs = match self.addresses(address, deadline, unused)? {
             Found::Addresses(a) => a,
             Found::Failed(e) => return Ok(err(&e)),
             Found::TimedOut => return Ok(err(net::TIMED_OUT)),
+        };
+        let addrs = match self.run.sandbox() {
+            Some(sb) => sb.filter_outbound_addrs(name, address, Some(server_name), addrs)?,
+            None => addrs,
         };
         let mut last = String::new();
         for a in &addrs {
@@ -6306,7 +6410,16 @@ impl Here<'_, '_> {
                 false => self.socket_op(name, &c, Dir::Write, deadline, unused, net::connected)?,
             };
             match made {
-                Ok(()) => return self.tls_client(name, c, server_name, ca_file, deadline, unused),
+                Ok(()) => {
+                    return self.tls_client(
+                        name,
+                        c,
+                        server_name,
+                        resolved_ca.as_deref(),
+                        deadline,
+                        unused,
+                    );
+                }
                 Err(e) => {
                     c.close();
                     if deadline.is_some_and(|at| poller::now() >= at) {
@@ -6328,8 +6441,18 @@ impl Here<'_, '_> {
         deadline: Option<u64>,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
+        let resolved_ca = match (self.run.sandbox(), ca_file) {
+            (Some(sb), Some(ca)) => Some(
+                sb.confine_path(name, ca, false)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            (_, Some(ca)) => Some(ca.to_string()),
+            (_, None) => None,
+        };
+        let ca_ref = resolved_ca.as_deref();
         let session = self.socket_op(name, &conn, Dir::Write, deadline, unused, |fd| {
-            match crate::tls::TlsSession::client(fd, server_name, ca_file) {
+            match crate::tls::TlsSession::client(fd, server_name, ca_ref) {
                 Ok(session) => Io::Done(session),
                 Err(e) => Io::Failed(e),
             }

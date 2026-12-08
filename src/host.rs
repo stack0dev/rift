@@ -217,6 +217,11 @@ pub trait Host: Send {
         Sockets::Host
     }
 
+    /// Optional runtime capability sandbox enforced on live effects, network, FFI, and timeout.
+    fn sandbox(&self) -> Option<Arc<crate::sandbox::Sandbox>> {
+        None
+    }
+
     /// In a replay: whether a channel operation that has no line left and waits
     /// (`Turn::Never`) waits as a call that never ends (`Begun::Never`): the recorded
     /// run did not stop because every task waited, so when nothing else can go on the
@@ -1036,6 +1041,8 @@ pub struct LiveHost<W: Write> {
     exit_status: u8,
     /// Saved terminal attributes when `term_raw_enter` is active; restored on `Drop`.
     raw_mode: RawModeGuard,
+    /// Optional runtime capability sandbox.
+    sandbox: Option<Arc<crate::sandbox::Sandbox>>,
     pub recorded: Option<Vec<TraceEntry>>,
     /// How the tasks stood when the run stopped (`Host::stopped`), when it records and
     /// did not end well.
@@ -1055,6 +1062,7 @@ impl<W: Write> LiveHost<W> {
             input: Input::Stdin,
             exit_status: 0,
             raw_mode: RawModeGuard::default(),
+            sandbox: None,
             recorded: record.then(Vec::new),
             stop: None,
         }
@@ -1080,6 +1088,14 @@ impl<W: Write> LiveHost<W> {
         self
     }
 
+    /// Attaches a runtime capability sandbox enforced on all live effects and FFI calls.
+    pub fn with_sandbox(mut self, sandbox: crate::sandbox::Sandbox) -> LiveHost<W> {
+        if !sandbox.is_empty() {
+            self.sandbox = Some(Arc::new(sandbox));
+        }
+        self
+    }
+
     fn next_random(&mut self) -> u64 {
         self.rng ^= self.rng >> 12;
         self.rng ^= self.rng << 25;
@@ -1090,6 +1106,9 @@ impl<W: Write> LiveHost<W> {
 
 impl<W: Write> LiveHost<W> {
     fn perform(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        if let Some(sb) = &self.sandbox {
+            sb.check_effect_allowed(name)?;
+        }
         Ok(match name {
             "print" => {
                 writeln!(self.out, "{}", args[0].as_text())
@@ -1186,10 +1205,19 @@ impl<W: Write> LiveHost<W> {
                 Value::Unit
             }
             "program_args" => Value::List(self.args.iter().map(|a| Value::text(a)).collect()),
-            "env_get" => match std::env::var(args[0].as_text()) {
-                Ok(v) => some(Value::text(&v)),
-                Err(_) => none(),
-            },
+            "env_get" => {
+                let var = args[0].as_text();
+                if let Some(sb) = &self.sandbox
+                    && !sb.check_env_get(var)?
+                {
+                    none()
+                } else {
+                    match std::env::var(var) {
+                        Ok(v) => some(Value::text(&v)),
+                        Err(_) => none(),
+                    }
+                }
+            }
             "c_alloc" => crate::ffi::c_alloc(args[0].as_int())?,
             "c_free" => crate::ffi::c_free(args[0].as_int() as u64),
             "c_read_u64" => crate::ffi::c_read_u64(args[0].as_int() as u64, args[1].as_int())?,
@@ -1212,6 +1240,11 @@ impl<W: Write> LiveHost<W> {
     /// Begins effect `name` with `args`: a short effect, and `read_line` of a text in
     /// memory, is done at once; any other slow effect is a `Perform` of `perform_slow`.
     fn begin_live(&mut self, name: &str, args: &[Value]) -> Begun {
+        if let Some(sb) = &self.sandbox
+            && let Err(e) = sb.check_effect_allowed(name)
+        {
+            return Begun::Done(Err(e));
+        }
         let Some((slow, kind)) = slow(name) else {
             return Begun::Done(self.perform(name, args));
         };
@@ -1230,9 +1263,10 @@ impl<W: Write> LiveHost<W> {
             Input::Reader(r) => Some(Arc::clone(r)),
             Input::Stdin | Input::Text(_) => None,
         };
+        let sandbox = self.sandbox.clone();
         let args = args.to_vec();
         Begun::Perform(Perform::new(kind, move |cancel| {
-            perform_slow(slow, &args, reader.as_deref(), cancel)
+            perform_slow(slow, &args, reader.as_deref(), sandbox.as_deref(), cancel)
         }))
     }
 
@@ -1307,8 +1341,18 @@ fn perform_slow(
     name: &str,
     args: &[Value],
     reader: Option<&Mutex<Box<dyn BufRead + Send>>>,
+    sandbox: Option<&crate::sandbox::Sandbox>,
     cancel: &Cancel,
 ) -> Result<Value, String> {
+    if let Some(sb) = sandbox {
+        sb.check_effect_allowed(name)?;
+    }
+    let resolve_fs = |raw: &str| -> Result<std::path::PathBuf, String> {
+        match sandbox {
+            Some(sb) => sb.resolve_fs_path(name, raw),
+            None => Ok(std::path::PathBuf::from(raw)),
+        }
+    };
     Ok(match name {
         "read_line" => {
             let mut line = String::new();
@@ -1336,78 +1380,105 @@ fn perform_slow(
             }
         }
         "file_read" => {
-            let path = args[0].as_text();
-            io_result(match std::fs::read(path) {
-                Err(e) => Err(failed("read", path, e)),
+            let raw = args[0].as_text();
+            let path = resolve_fs(raw)?;
+            io_result(match std::fs::read(&path) {
+                Err(e) => Err(failed("read", raw, e)),
                 Ok(bytes) => match String::from_utf8(bytes) {
                     Ok(t) => Ok(Value::text(&t)),
-                    Err(_) => Err(format!("cannot read `{path}`: the file is not UTF-8 text")),
+                    Err(_) => Err(format!("cannot read `{raw}`: the file is not UTF-8 text")),
                 },
             })
         }
         "file_write" => {
-            let path = args[0].as_text();
-            fs_unit(std::fs::write(path, args[1].as_text()), "write", path)
+            let raw = args[0].as_text();
+            let path = resolve_fs(raw)?;
+            fs_unit(std::fs::write(&path, args[1].as_text()), "write", raw)
         }
         "file_append" => {
-            let path = args[0].as_text();
+            let raw = args[0].as_text();
+            let path = resolve_fs(raw)?;
             let appended = std::fs::OpenOptions::new()
                 .append(true)
                 .create(true)
-                .open(path)
+                .open(&path)
                 .and_then(|mut f| f.write_all(args[1].as_text().as_bytes()));
-            fs_unit(appended, "append to", path)
+            fs_unit(appended, "append to", raw)
         }
         "file_read_bytes" => {
-            let path = args[0].as_text();
-            io_result(match std::fs::read(path) {
-                Err(e) => Err(failed("read", path, e)),
+            let raw = args[0].as_text();
+            let path = resolve_fs(raw)?;
+            io_result(match std::fs::read(&path) {
+                Err(e) => Err(failed("read", raw, e)),
                 Ok(bytes) => Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes))),
             })
         }
         "file_write_bytes" => {
-            let path = args[0].as_text();
+            let raw = args[0].as_text();
+            let path = resolve_fs(raw)?;
             let content = args[1].as_bytes().as_slice();
-            fs_unit(std::fs::write(path, content), "write", path)
+            fs_unit(std::fs::write(&path, content), "write", raw)
         }
         "file_append_bytes" => {
-            let path = args[0].as_text();
+            let raw = args[0].as_text();
+            let path = resolve_fs(raw)?;
             let appended = std::fs::OpenOptions::new()
                 .append(true)
                 .create(true)
-                .open(path)
+                .open(&path)
                 .and_then(|mut f| f.write_all(args[1].as_bytes().as_slice()));
-            fs_unit(appended, "append to", path)
+            fs_unit(appended, "append to", raw)
         }
-        "file_exists" => Value::Bool(std::path::Path::new(args[0].as_text()).exists()),
+        "file_exists" => {
+            let raw = args[0].as_text();
+            let path = resolve_fs(raw)?;
+            Value::Bool(path.exists())
+        }
         "file_remove" => {
-            let path = args[0].as_text();
-            fs_unit(std::fs::remove_file(path), "remove", path)
+            let raw = args[0].as_text();
+            let path = match sandbox {
+                Some(sb) => sb.resolve_fs_remove_path(raw)?,
+                None => std::path::PathBuf::from(raw),
+            };
+            fs_unit(std::fs::remove_file(&path), "remove", raw)
         }
         "dir_list" => {
-            let path = args[0].as_text();
-            io_result(list_dir(path).map_err(|e| failed("list", path, e)))
+            let raw = args[0].as_text();
+            let path = resolve_fs(raw)?;
+            let path_str = path.to_string_lossy();
+            io_result(list_dir(&path_str).map_err(|e| failed("list", raw, e)))
         }
         "dir_create" => {
-            let path = args[0].as_text();
-            fs_unit(std::fs::create_dir_all(path), "create", path)
+            let raw = args[0].as_text();
+            let path = resolve_fs(raw)?;
+            fs_unit(std::fs::create_dir_all(&path), "create", raw)
         }
         "process_run" => {
             let program = args[0].as_text();
+            let cwd_override = sandbox
+                .and_then(|sb| sb.fs_root.as_ref())
+                .map(|p| p.to_string_lossy().into_owned());
             io_result(run_process(
                 program,
                 args[1].as_list().values(),
-                None,
+                cwd_override.as_deref(),
                 cancel,
             ))
         }
         "process_run_in" => {
-            let dir = args[0].as_text();
+            let raw_dir = args[0].as_text();
+            let dir = match sandbox {
+                Some(sb) => sb
+                    .confine_path("process_run_in", raw_dir, false)?
+                    .to_string_lossy()
+                    .into_owned(),
+                None => raw_dir.to_string(),
+            };
             let program = args[1].as_text();
             io_result(run_process(
                 program,
                 args[2].as_list().values(),
-                Some(dir),
+                Some(&dir),
                 cancel,
             ))
         }
@@ -2662,9 +2733,20 @@ impl<W: Write + Send> Host for LiveHost<W> {
         spec: &crate::ffi::CallSpec,
         args: &[Value],
     ) -> Result<Value, String> {
-        let result = crate::ffi::call(spec, args);
+        let result = if let Some(sb) = &self.sandbox {
+            match sb.check_ffi_allowed(effect_name) {
+                Ok(()) => crate::ffi::call(spec, args),
+                Err(e) => Err(e),
+            }
+        } else {
+            crate::ffi::call(spec, args)
+        };
         self.record(task, effect_name, args, &result);
         result
+    }
+
+    fn sandbox(&self) -> Option<Arc<crate::sandbox::Sandbox>> {
+        self.sandbox.clone()
     }
 
     fn orders_channels(&self) -> bool {

@@ -46,6 +46,7 @@ pub mod pkg;
 pub mod poller;
 pub mod project;
 pub mod report;
+pub mod sandbox;
 pub mod scaffold;
 pub mod search;
 pub mod span;
