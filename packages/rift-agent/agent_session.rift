@@ -57,6 +57,12 @@ function build_system_prompt(cfg: agent_types.AgentConfig, project_docs: Text) -
     "Approval mode: " + agent_types.mode_name(cfg.mode) + ".",
     "Guidelines:\n- Read files before editing; prefer targeted `edit_file` over full rewrites.\n- Use `grep` and `glob` to explore unfamiliar codebases.\n- Run tests/checks with `bash` (or `mcp_call` when MCP servers like `rift mcp` are available) to verify changes before reporting completion.\n- Stay strictly inside the workspace root and keep answers concise and grounded in observed tool output."
   ]
+  if cfg.rift_verify {
+    parts = list_push<Text>(
+      parts,
+      "Verification gate enabled: before completion is accepted, the harness runs `rift verify --json .` (types, lints, examples, stop-freedom, laws, policy, audit) and feeds any failures back for you to fix."
+    )
+  }
   if project_docs != "" {
     parts = list_push<Text>(parts, project_docs)
   }

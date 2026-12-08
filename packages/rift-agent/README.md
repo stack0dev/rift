@@ -18,6 +18,18 @@ ANTHROPIC_API_KEY=... rift run packages/rift-agent -- \
   --cwd /path/to/repo \
   --prompt "Find and fix the off-by-one bug in parser.rs and run tests"
 
+# Self-hosted open-source model on Modal/vLLM with automatic `rift verify` self-healing gate
+MODAL_API_KEY=... rift run packages/rift-agent -- \
+  --provider vllm \
+  --model Qwen/Qwen3-Coder-30B-A3B-Instruct \
+  --api-base https://your-workspace--rift-vllm-serve.modal.run/v1 \
+  --api-key-env MODAL_API_KEY \
+  --mode workspace \
+  --rift-verify \
+  --cwd /path/to/rift-app \
+  --json \
+  --prompt "Implement the invoice webhook endpoint and ensure verification passes"
+
 # Local Ollama model
 rift run packages/rift-agent -- \
   --model ollama:qwen2.5-coder \
