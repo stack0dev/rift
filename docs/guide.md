@@ -5,14 +5,16 @@ Print it with `rift guide`. It always matches the installed compiler.
 
 ## Commands
 
-- `rift new DIR [--template basic|web|fullstack] [--name PKG] [--json]` scaffolds a new
+- `rift new DIR [--template basic|web|fullstack|worker|ui] [--name PKG] [--json]` scaffolds a new
   Rift project in a new or empty directory (refusing an existing non-empty directory).
   `basic` (the default) creates `rift.json`, `.rift/policy.json`, and `main.rift` with a
   typed record, `example`s, a `law`, and `main()`. `web` creates a `rift-web` HTTP/SQLite
   starter (`rift.json`, `.rift/policy.json`, `app.rift`, `README.md`). `fullstack` creates
   a `server/` (`rift-web` HTTP + WebSocket + migrations + proved `validate.rift`) and
-  `web/` (`@rift/react` + TypeScript + WASM validator) workspace. Pass `--name PKG` to set
-  the package name in `rift.json`, or `--json` for structured JSON output.
+  `web/` (`@rift/react` + TypeScript + WASM validator) workspace. `worker` creates a
+  concurrent channel worker pool with a proved retry-backoff law. `ui` creates a pure-Rift
+  model-update-view state machine with proved bounds and HTML escaping. Pass `--name PKG`
+  to set the package name in `rift.json`, or `--json` for structured JSON output.
 
 - `rift lsp [DIR]` starts a Language Server Protocol server on standard input and output.
   Set the editor command to `rift` with `lsp` as its first argument.
@@ -28,6 +30,13 @@ Print it with `rift guide`. It always matches the installed compiler.
   "Proved sites").
 - `rift check --policy` loads `.rift/policy.json` (failing closed if malformed) and
   enforces `block_failed_laws`, `block_unproved_laws`, and `block_open_stops` for CI.
+- `rift verify [PATH...]` runs a single read-only verification gate combining static
+  checks, examples, laws, stop proofs, `.rift/policy.json` gates, unambiguous repair
+  counts, optional formatting check (`--check-fmt`), read-only `rift.json`/`rift.lock`
+  integrity & authority audit (`--audit-deps`, automatic when a manifest or lockfile is
+  present), and optional `.rift/traces` behavior replay (`--behavior`, `--include-stale`).
+  Pass `--strict` to enforce all proof gates (no failed/unproved laws, no open stops) and
+  `--json` for a structured verdict with `ok` and `next_actions`.
 - `rift stops [PATH...]` prints each place where a run-time error can start and whether
   it is proved that the error cannot happen (see "Proved sites").
 - `rift run [PATH...]` checks, then runs `main`. `main` takes no parameters and returns
@@ -141,6 +150,7 @@ project, so sessions with different `TMPDIR` values share one daemon.
 | `rift_run` | Run a function and get its output or run-time error. |
 | `rift_trace_events` | Replay a trace and get what each task did, with filters. |
 | `rift_stops` | Get each place where a run-time error can start, and whether it is proved. |
+| `rift_verify` | Run the complete verification gate (checks, proofs, policy, fmt, deps, traces) in one call. |
 | `rift_migrations` | Get old versions of functions and the code that still calls them. |
 
 How to edit:

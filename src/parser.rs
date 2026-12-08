@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use crate::ast::*;
-use crate::diag::Diag;
+use crate::diag::{Diag, Edit, Repair};
 use crate::lexer::{Kw, Tok, Token, hash_tokens, lex, lex_into};
 use crate::span::Span;
 
@@ -1110,6 +1110,44 @@ impl<'a> P<'a> {
     fn stmt(&mut self) -> PResult<Stmt> {
         let start = self.tok().span;
         match self.peek() {
+            Tok::Ident
+                if self.src(self.tok()) == "let"
+                    && self.peek_at(1) == Tok::Ident
+                    && !self.toks[(self.pos + 1).min(self.toks.len() - 1)].nl_before
+                    && (matches!(self.peek_at(2), Tok::Eq | Tok::Colon)
+                        || (self.src(self.toks[(self.pos + 1).min(self.toks.len() - 1)])
+                            == "mut"
+                            && self.peek_at(2) == Tok::Ident
+                            && matches!(self.peek_at(3), Tok::Eq | Tok::Colon))) =>
+            {
+                let next = self.toks[(self.pos + 1).min(self.toks.len() - 1)];
+                if self.src(next) == "mut"
+                    && self.peek_at(2) == Tok::Ident
+                    && matches!(self.peek_at(3), Tok::Eq | Tok::Colon)
+                {
+                    let bad = start.to(next.span);
+                    return Err(Diag::error(
+                        "SYN001",
+                        "Rift uses `var` for mutable bindings, not `let mut`",
+                        bad,
+                    )
+                    .repair(Repair::new(
+                        "replace_let_mut",
+                        "Replace `let mut` with `var`",
+                        vec![Edit::def(bad, "var")],
+                    )));
+                }
+                Err(Diag::error(
+                    "SYN001",
+                    "Rift uses `const` (or `var` for mutable bindings), not `let`",
+                    start,
+                )
+                .repair(Repair::new(
+                    "replace_let",
+                    "Replace `let` with `const`",
+                    vec![Edit::def(start, "const")],
+                )))
+            }
             Tok::Kw(Kw::Const | Kw::Var) => {
                 let mutable = self.peek() == Tok::Kw(Kw::Var);
                 self.bump();

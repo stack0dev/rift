@@ -1664,6 +1664,116 @@ pub fn sync(project_dir: &Path) -> Result<Lockfile, String> {
     Ok(lock)
 }
 
+/// Read-only dependency and authority audit result (never mutates disk).
+#[derive(Clone, Debug, Default)]
+pub struct DepAuditReport {
+    pub manifest_present: bool,
+    pub lockfile_present: bool,
+    pub packages: Vec<(LockedPackage, Authority)>,
+    pub issues: Vec<String>,
+}
+
+/// Read-only verification of `rift.json`, `rift.lock`, and `.rift/store/` content hashes
+/// and signature-derived authorities. Never writes files or runs `sync`.
+pub fn audit_readonly(project_dir: &Path) -> DepAuditReport {
+    let manifest_present = project_dir.join(MANIFEST_FILE).exists();
+    let lockfile_present = project_dir.join(LOCK_FILE).exists();
+    let mut report = DepAuditReport {
+        manifest_present,
+        lockfile_present,
+        packages: Vec::new(),
+        issues: Vec::new(),
+    };
+    let manifest = if manifest_present {
+        match read_manifest(project_dir) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                report.issues.push(e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let lock = if lockfile_present {
+        match read_lockfile(project_dir) {
+            Ok(l) => Some(l),
+            Err(e) => {
+                report.issues.push(e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(m) = &manifest
+        && !m.dependencies.is_empty()
+    {
+        match &lock {
+            None => report.issues.push(
+                "rift.json declares dependencies, but rift.lock is missing (run `rift pkg sync`)"
+                    .into(),
+            ),
+            Some(l) => {
+                for dep_name in m.dependencies.keys() {
+                    if !l.packages.iter().any(|p| p.name == *dep_name) {
+                        report.issues.push(format!(
+                            "dependency `{dep_name}` is declared in rift.json but missing from rift.lock (run `rift pkg sync`)"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(l) = lock {
+        let store = store_root(project_dir);
+        for pkg in l.packages {
+            let hex = match hex_of_hash(&pkg.hash) {
+                Ok(h) => h,
+                Err(e) => {
+                    report
+                        .issues
+                        .push(format!("locked package `{}`: {e}", pkg.name));
+                    continue;
+                }
+            };
+            let pkg_dir = store.join(hex);
+            if !pkg_dir.is_dir() {
+                report.issues.push(format!(
+                    "locked package `{}` ({}) is not materialized in .rift/store (run `rift pkg sync`)",
+                    pkg.name, pkg.hash
+                ));
+                continue;
+            }
+            match read_package_dir(&pkg_dir) {
+                Ok(files) => {
+                    let actual_hash = hash_files(&files);
+                    if actual_hash != pkg.hash {
+                        report.issues.push(format!(
+                            "locked package `{}` hash mismatch: lock has {}, store has {actual_hash}",
+                            pkg.name, pkg.hash
+                        ));
+                    }
+                    let auth = derive_authority(&files);
+                    let diff = diff_authority(&pkg.effects, &pkg.extern_c, &auth);
+                    if diff.escalates() {
+                        report.issues.push(format!(
+                            "locked package `{}` escalated authority beyond rift.lock (added effects: {:?}, added extern_c: {:?})",
+                            pkg.name, diff.added_effects, diff.added_extern_c
+                        ));
+                    }
+                    report.packages.push((pkg, auth));
+                }
+                Err(e) => report.issues.push(format!(
+                    "cannot read locked package `{}` from .rift/store: {e}",
+                    pkg.name
+                )),
+            }
+        }
+    }
+    report
+}
+
 /// Audits every locked package in `.rift/store/`, verifying its content hash and deriving
 /// its live authority directly from its Rift signatures.
 pub fn audit(project_dir: &Path) -> Result<Vec<(LockedPackage, Authority)>, String> {
