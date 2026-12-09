@@ -81,11 +81,13 @@ def detect_node_permission_flag(node_exe: str | None, env: dict) -> str | None:
     return None
 
 
-def sanitize_path_env(raw_path: str, rift_abs: pathlib.Path | None, priv_bin: str | None) -> str:
+def sanitize_path_env(
+    raw_path: str, rift_abs: pathlib.Path | None, priv_bin: str | None, *, strip_rift_dir: bool = True
+) -> str:
     entries = []
     if priv_bin:
         entries.append(priv_bin)
-    rift_parent = rift_abs.parent if rift_abs is not None else None
+    rift_parent = rift_abs.parent if (strip_rift_dir and rift_abs is not None) else None
     for part in raw_path.split(os.pathsep):
         if not part or not os.path.isabs(part):
             continue
@@ -101,6 +103,40 @@ def sanitize_path_env(raw_path: str, rift_abs: pathlib.Path | None, priv_bin: st
             pass
         entries.append(part)
     return os.pathsep.join(entries)
+
+
+def _strip_jsonc_trailing_commas(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and text[j] in (" ", "\t", "\r", "\n"):
+                j += 1
+            if j < n and text[j] in ("]", "}"):
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def _strip_jsonc_comments(text: str) -> str:
@@ -149,7 +185,7 @@ def _validate_tsconfig_confined(work: pathlib.Path, project_target: pathlib.Path
         return "error: `tsconfig.json` must not be a symlink"
     try:
         raw = cfg_path.read_text(encoding="utf-8")
-        data = json.loads(_strip_jsonc_comments(raw))
+        data = json.loads(_strip_jsonc_trailing_commas(_strip_jsonc_comments(raw)))
     except (OSError, json.JSONDecodeError) as exc:
         return f"error: invalid tsconfig `{cfg_path.name}`: {exc}"
     if not isinstance(data, dict):
@@ -288,7 +324,6 @@ _TSC_VALUE_FLAGS = frozenset(
         "--lib",
         "--types",
         "--jsx",
-        "--pretty",
     }
 )
 
@@ -313,7 +348,12 @@ def prepare_command(
             "use `read_file`/`grep_files`/`list_files` instead of shell utilities"
         )
 
-    exe = (resolved_bins or {}).get(prog) or prog
+    if resolved_bins is not None:
+        exe = resolved_bins.get(prog)
+        if not exe or not os.path.isabs(exe):
+            return None, f"error: trusted executable for `{prog}` was not found on PATH"
+    else:
+        exe = prog
     work_resolved = str(work.resolve())
 
     if prog == "node":
@@ -354,16 +394,17 @@ def prepare_command(
         ], None
 
     if prog == "tsc":
+        for raw_tok in argv[1:]:
+            if raw_tok.startswith("@"):
+                return None, "error: response files (`@...`) are not allowed for `tsc`"
+            raw_flag = raw_tok.split("=", 1)[0]
+            if raw_flag in _TSC_FORBIDDEN_FLAGS:
+                return None, f"error: flag `{raw_flag}` is not allowed for `tsc`"
         project_target = work.resolve()
         has_no_emit = False
         idx = 1
         while idx < len(argv):
             tok = argv[idx]
-            if tok.startswith("@"):
-                return None, "error: response files (`@...`) are not allowed for `tsc`"
-            flag_name = tok.split("=", 1)[0]
-            if flag_name in _TSC_FORBIDDEN_FLAGS:
-                return None, f"error: flag `{flag_name}` is not allowed for `tsc`"
             if tok == "--noEmit":
                 has_no_emit = True
                 idx += 1
@@ -384,7 +425,15 @@ def prepare_command(
                     return None, f"error: {exc}"
                 idx += 1
                 continue
+            if tok == "--pretty":
+                if idx + 1 < len(argv) and argv[idx + 1] in ("true", "false"):
+                    idx += 2
+                else:
+                    idx += 1
+                continue
             if tok in _TSC_VALUE_FLAGS:
+                if idx + 1 >= len(argv):
+                    return None, f"error: `{tok}` needs a value"
                 idx += 2
                 continue
             if tok.startswith("-"):
@@ -921,15 +970,20 @@ def main() -> int:
             os.symlink(rift_resolved, dst)
         except OSError:
             shutil.copy2(rift_resolved, dst)
-    clean_env["PATH"] = sanitize_path_env(
+    # Keep co-installed tools (e.g., node/tsc in /usr/local/bin alongside rift)
+    # resolvable while still stripping Cargo target/{release,debug} directories
+    # and hiding Rift's build directory in Rift runs where priv_bin_dir exposes it.
+    tool_lookup_path = sanitize_path_env(
         clean_env.get("PATH", ""),
         rift_resolved,
         priv_bin_dir.name if priv_bin_dir is not None else None,
+        strip_rift_dir=(args.lang == "rift"),
     )
+    clean_env["PATH"] = tool_lookup_path
     resolved_bins: dict[str, str] = {}
     for b in allowed_bins:
-        found_bin = shutil.which(b, path=clean_env["PATH"])
-        if found_bin:
+        found_bin = shutil.which(b, path=tool_lookup_path)
+        if found_bin and os.path.isabs(found_bin):
             resolved_bins[b] = found_bin
     node_perm_flag = (
         detect_node_permission_flag(resolved_bins.get("node"), clean_env)

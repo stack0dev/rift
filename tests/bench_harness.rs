@@ -701,46 +701,48 @@ fn serve_mock_openai(
     let handle = std::thread::spawn(move || {
         let mut bodies = Vec::new();
         for reply in responses {
-            let (mut stream, _) =
-                common::bounded("mock openai accept", || listener.accept().unwrap());
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 4096];
-            let mut content_len = None;
-            let mut head_end = None;
-            loop {
-                let n = stream.read(&mut chunk).unwrap();
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                if head_end.is_none()
-                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                {
-                    head_end = Some(pos + 4);
-                    let head = String::from_utf8_lossy(&buf[..pos]);
-                    for line in head.lines() {
-                        if let Some((k, v)) = line.split_once(':')
-                            && k.eq_ignore_ascii_case("content-length")
-                        {
-                            content_len = v.trim().parse::<usize>().ok();
+            let body = common::bounded("mock openai exchange", || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut content_len = None;
+                let mut head_end = None;
+                loop {
+                    let n = stream.read(&mut chunk).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if head_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        head_end = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&buf[..pos]);
+                        for line in head.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse::<usize>().ok();
+                            }
                         }
                     }
+                    if let (Some(end), Some(len)) = (head_end, content_len)
+                        && buf.len() >= end + len
+                    {
+                        break;
+                    }
                 }
-                if let (Some(end), Some(len)) = (head_end, content_len)
-                    && buf.len() >= end + len
-                {
-                    break;
-                }
-            }
-            let body = head_end
-                .map(|end| String::from_utf8_lossy(&buf[end..]).into_owned())
-                .unwrap_or_default();
+                let body = head_end
+                    .map(|end| String::from_utf8_lossy(&buf[end..]).into_owned())
+                    .unwrap_or_default();
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                stream.write_all(http.as_bytes()).unwrap();
+                body
+            });
             bodies.push(body);
-            let http = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
-            );
-            stream.write_all(http.as_bytes()).unwrap();
         }
         bodies
     });
@@ -1294,9 +1296,16 @@ fn openai_agent_supports_price_cache_and_guide_in_system_with_symmetric_prompt()
     );
     let reqs = common::bounded("openai guide/cache server join", || server.join().unwrap());
     assert_eq!(reqs.len(), 1);
+    let sys_idx = reqs[0]
+        .find("\"role\": \"system\"")
+        .or_else(|| reqs[0].find("\"role\":\"system\""));
+    let user_idx = reqs[0]
+        .find("\"role\": \"user\"")
+        .or_else(|| reqs[0].find("\"role\":\"user\""));
+    let guide_idx = reqs[0].find("## Language Reference");
     assert!(
-        reqs[0].contains("## Language Reference"),
-        "expected guide in system prompt:\n{}",
+        matches!((sys_idx, guide_idx, user_idx), (Some(s), Some(g), Some(u)) if s < g && g < u),
+        "expected guide specifically inside the system message before the user message:\n{}",
         &reqs[0][..reqs[0].len().min(800)]
     );
     assert!(
