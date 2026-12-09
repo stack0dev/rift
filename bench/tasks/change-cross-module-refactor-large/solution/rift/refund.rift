@@ -1,0 +1,26 @@
+module refund
+
+import fee
+import invoice
+import money
+
+type RefundOutcome = record {
+  refund_id: Text
+  invoice_id: Text
+  refund_amount: money.Money
+  fee_clawback: money.Money
+  net_merchant_impact: money.Money
+}
+
+function compute_refund(refund_id: Text, inv: invoice.Invoice, requested: money.Money) -> Result<RefundOutcome, Text> {
+  const amt = money.money_min(inv.paid, requested)?
+  const clawback = fee.platform_fee(amt)
+  const impact = money.money_sub(amt, clawback)?
+  return Ok(RefundOutcome {
+    refund_id: refund_id
+    invoice_id: inv.invoice_id
+    refund_amount: amt
+    fee_clawback: clawback
+    net_merchant_impact: impact
+  })
+}

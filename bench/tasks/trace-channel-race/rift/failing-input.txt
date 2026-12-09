@@ -1,0 +1,10 @@
+INIT alice 1000
+INIT bob 500
+INIT carol 200
+TX 1 alice bob 400 15
+TX 2 alice carol 400 0
+TX 3 alice bob 300 0
+TX 1 alice bob 400 0
+TX 4 bob carol 600 20
+TX 5 carol alice 150 0
+TX 6 bob alice 200 15

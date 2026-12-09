@@ -1,0 +1,29 @@
+module coupon
+
+import currency
+import money
+
+type Coupon = record {
+  code: Text
+  pct_bps: I64
+  flat_off: money.Money
+  min_spend: money.Money
+}
+
+function empty_coupon(c: currency.Currency) -> Coupon {
+  return Coupon { code: "", pct_bps: 0, flat_off: money.money_zero(c), min_spend: money.money_zero(c) }
+}
+
+function apply_coupon(cp: Coupon, amount: money.Money) -> Result<money.Money, Text> {
+  if cp.code == "" {
+    return Ok(money.money_zero(amount.currency))
+  }
+  const _ = money.ensure_same_currency(amount, cp.min_spend)?
+  const _2 = money.ensure_same_currency(amount, cp.flat_off)?
+  if amount.amount < cp.min_spend.amount {
+    return Ok(money.money_zero(amount.currency))
+  }
+  const pct = money.money_scale_bps(amount, cp.pct_bps)
+  const combined = money.money_add(pct, cp.flat_off)?
+  return money.money_min(amount, combined)
+}

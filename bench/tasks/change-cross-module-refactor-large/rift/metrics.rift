@@ -1,0 +1,22 @@
+module metrics
+
+import invoice
+import money
+
+function compute_aov(invoices: List<invoice.Invoice>) -> I64 {
+  const n = list_length<invoice.Invoice>(invoices)
+  if n == 0 { return money.money_zero() }
+  var sum = money.money_zero()
+  for inv in invoices {
+    sum = money.money_add(sum, inv.total)
+  }
+  return sum / n
+}
+
+function compute_net_revenue(invoices: List<invoice.Invoice>) -> I64 {
+  var sum = money.money_zero()
+  for inv in invoices {
+    sum = money.money_add(sum, invoice.invoice_net_merchant(inv))
+  }
+  return sum
+}

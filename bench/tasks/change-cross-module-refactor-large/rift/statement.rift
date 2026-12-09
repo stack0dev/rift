@@ -1,0 +1,28 @@
+module statement
+
+import ledger
+import money
+
+type StatementLine = record {
+  ref_id: Text
+  delta: I64
+  running: I64
+}
+
+function build_statement(l: ledger.Ledger, account: Text) -> List<StatementLine> {
+  var out: List<StatementLine> = []
+  var bal = money.money_zero()
+  for e in l.entries {
+    if e.account == account {
+      bal = money.money_add(bal, e.delta)
+      out = list_push<StatementLine>(out, StatementLine { ref_id: e.ref_id, delta: e.delta, running: bal })
+    }
+  }
+  return out
+}
+
+function closing_balance(lines: List<StatementLine>) -> I64 {
+  const n = list_length<StatementLine>(lines)
+  if n == 0 { return money.money_zero() }
+  return lines[n - 1].running
+}

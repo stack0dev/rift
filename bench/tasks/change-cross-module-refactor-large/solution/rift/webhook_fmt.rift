@@ -1,0 +1,19 @@
+module webhook_fmt
+
+import export_json
+import invoice
+import money
+import payout
+import refund
+
+function format_invoice_webhook(inv: invoice.Invoice) -> Text {
+  return "EVENT invoice.created " + export_json.format_invoice_json(inv)
+}
+
+function format_refund_webhook(r: refund.RefundOutcome) -> Text {
+  return "EVENT refund.issued {\"refund_id\":\"" + r.refund_id + "\",\"amount\":\"" + money.money_format(r.refund_amount) + "\"}"
+}
+
+function format_payout_webhook(p: payout.PayoutBatch) -> Text {
+  return "EVENT payout.ready " + export_json.format_payout_json(p)
+}

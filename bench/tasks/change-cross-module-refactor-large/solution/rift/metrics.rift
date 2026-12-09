@@ -1,0 +1,31 @@
+module metrics
+
+import currency
+import invoice
+import money
+
+function compute_aov_in(invoices: List<invoice.Invoice>, c: currency.Currency) -> Result<money.Money, Text> {
+  var sum = money.money_zero(c)
+  var count = 0
+  for inv in invoices {
+    if currency.currency_eq(inv.total.currency, c) {
+      sum = money.money_add(sum, inv.total)?
+      count = count + 1
+    }
+  }
+  if count == 0 {
+    return Ok(money.money_zero(c))
+  }
+  return Ok(money.money_new(sum.amount / count, c))
+}
+
+function compute_net_revenue_in(invoices: List<invoice.Invoice>, c: currency.Currency) -> Result<money.Money, Text> {
+  var sum = money.money_zero(c)
+  for inv in invoices {
+    if currency.currency_eq(inv.total.currency, c) {
+      const net = invoice.invoice_net_merchant(inv)?
+      sum = money.money_add(sum, net)?
+    }
+  }
+  return Ok(sum)
+}

@@ -1,0 +1,17 @@
+module balance
+
+import ledger
+import money
+
+type BalanceSnapshot = record {
+  account: Text
+  amount: I64
+}
+
+function snapshot_account(l: ledger.Ledger, account: Text) -> BalanceSnapshot {
+  return BalanceSnapshot { account: account, amount: ledger.account_balance(l, account) }
+}
+
+function format_snapshot(s: BalanceSnapshot) -> Text {
+  return s.account + "=" + money.money_format(s.amount)
+}

@@ -1,0 +1,23 @@
+module coupon
+
+import money
+
+type Coupon = record {
+  code: Text
+  pct_bps: I64
+  flat_off: I64
+  min_spend: I64
+}
+
+function empty_coupon() -> Coupon {
+  return Coupon { code: "", pct_bps: 0, flat_off: 0, min_spend: 0 }
+}
+
+function apply_coupon(cp: Coupon, amount: I64) -> I64 {
+  if cp.code == "" || amount < cp.min_spend {
+    return money.money_zero()
+  }
+  const pct = money.money_scale_bps(amount, cp.pct_bps)
+  const combined = money.money_add(pct, cp.flat_off)
+  return money.money_min(amount, combined)
+}

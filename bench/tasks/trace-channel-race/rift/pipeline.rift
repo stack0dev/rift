@@ -1,0 +1,100 @@
+module pipeline
+
+type Transfer = record {
+  id: I64
+  from: Text
+  to: Text
+  amount: I64
+  delay_ms: I64
+}
+
+type Checked = record {
+  tx: Transfer
+  fee: I64
+  approved: Bool
+}
+
+type Summary = record {
+  applied: I64
+  rejected: I64
+  skipped_dup: I64
+  balances: Map<Text, I64>
+}
+
+function worker(jobs: Channel<Transfer>, out: Channel<Checked>, snapshot: Map<Text, I64>) -> Unit
+effects { clock }
+{
+  while true {
+    match receive<Transfer>(jobs) {
+      None => return ()
+      Some(tx) => {
+        if tx.delay_ms > 0 {
+          sleep_ms(tx.delay_ms)
+        }
+        const fee = tx.amount / 100
+        // BUG 1: checks stale initial snapshot instead of live serialized ledger!
+        const bal = map_get_or<Text, I64>(snapshot, tx.from, 0)
+        const ok = tx.amount > 0 && tx.from != tx.to && bal >= tx.amount + fee
+        send<Checked>(out, Checked { tx: tx, fee: fee, approved: ok })
+      }
+    }
+  }
+}
+
+function settle(initial: Map<Text, I64>, transfers: List<Transfer>) -> Summary
+effects { clock }
+{
+  const jobs = channel<Transfer>(64)
+  const out = channel<Checked>(64)
+  var balances = map_set<Text, I64>(initial, "FEE_POOL", map_get_or<Text, I64>(initial, "FEE_POOL", 0))
+  var workers: List<Task<Unit>> = []
+  var w = 0
+  while w < 4 {
+    workers = list_push<Task<Unit>>(workers, spawn worker(jobs, out, balances))
+    w = w + 1
+  }
+  for tx in transfers {
+    send<Transfer>(jobs, tx)
+    // BUG 2: eagerly retries slow jobs into the same channel without dedup!
+    if tx.delay_ms >= 15 {
+      send<Transfer>(jobs, Transfer { ..tx, delay_ms: 0 })
+    }
+  }
+  close<Transfer>(jobs)
+
+  var applied = 0
+  var rejected = 0
+  var skipped_dup = 0
+  var received = 0
+  const expected = list_length<Transfer>(transfers)
+  // BUG 3: stops waiting on a short timeout, dropping slow in-flight jobs!
+  while received < expected {
+    select {
+      receive<Checked>(out) as got => {
+        match got {
+          None => break
+          Some(c) => {
+            received = received + 1
+            if c.approved {
+              const from_b = map_get_or<Text, I64>(balances, c.tx.from, 0)
+              const to_b = map_get_or<Text, I64>(balances, c.tx.to, 0)
+              const pool_b = map_get_or<Text, I64>(balances, "FEE_POOL", 0)
+              balances = map_set<Text, I64>(balances, c.tx.from, from_b - c.tx.amount - c.fee)
+              balances = map_set<Text, I64>(balances, c.tx.to, to_b + c.tx.amount)
+              balances = map_set<Text, I64>(balances, "FEE_POOL", pool_b + c.fee)
+              applied = applied + 1
+            } else {
+              rejected = rejected + 1
+            }
+          }
+        }
+      }
+      after(5) => break
+    }
+  }
+  for t in workers {
+    const _ = wait<Unit>(t)
+  }
+  close<Checked>(out)
+  return Summary { applied: applied, rejected: rejected, skipped_dup: skipped_dup, balances: balances }
+}

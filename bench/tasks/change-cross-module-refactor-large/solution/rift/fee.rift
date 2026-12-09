@@ -1,0 +1,27 @@
+module fee
+
+import currency
+import money
+
+function platform_fee(gross: money.Money) -> money.Money {
+  return money.money_scale_bps(gross, 250)
+}
+
+function fixed_processing_fee(c: currency.Currency) -> money.Money {
+  match c {
+    currency.Currency.USD => { return money.money_new(30, c) }
+    currency.Currency.EUR => { return money.money_new(25, c) }
+    currency.Currency.JPY => { return money.money_new(40, c) }
+  }
+}
+
+function processing_fee(gross: money.Money) -> Result<money.Money, Text> {
+  const pct = money.money_scale_bps(gross, 290)
+  return money.money_add(pct, fixed_processing_fee(gross.currency))
+}
+
+function total_fees(gross: money.Money) -> Result<money.Money, Text> {
+  const pf = platform_fee(gross)
+  const proc = processing_fee(gross)?
+  return money.money_add(pf, proc)
+}

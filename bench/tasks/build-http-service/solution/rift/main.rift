@@ -1,0 +1,88 @@
+module main
+
+import http_io
+import ledger
+import rpc
+import webhook
+
+type CliOpts = record {
+  port: Text
+  secret: Text
+}
+
+function parse_opts(args: List<Text>) -> Result<CliOpts, Text> {
+  var port = "0"
+  var secret = ""
+  var i = 0
+  const n = list_length<Text>(args)
+  while i < n {
+    const a = args[i]
+    if a == "--port" && i + 1 < n {
+      port = args[i + 1]
+      i = i + 2
+    } else if a == "--secret" && i + 1 < n {
+      secret = args[i + 1]
+      i = i + 2
+    } else {
+      i = i + 1
+    }
+  }
+  if secret == "" {
+    return Err("missing --secret")
+  }
+  return Ok(CliOpts { port: port, secret: secret })
+}
+
+function extract_port(addr: Text) -> Text {
+  const parts = text_split(addr, ":")
+  const n = list_length<Text>(parts)
+  if n == 0 { return "0" }
+  return parts[n - 1]
+}
+
+function main() -> Result<Unit, Text>
+effects { env, io, net }
+{
+  const opts = parse_opts(program_args())?
+  const listener = net_listen("127.0.0.1:" + opts.port)?
+  const bound = net_listener_address(listener)
+  print("READY " + extract_port(bound))
+
+  var st = ledger.empty_state()
+  var running = true
+  while running {
+    match net_accept(listener) {
+      Err(_) => { running = false }
+      Ok(conn) => {
+        match http_io.read_request(conn) {
+          None => {}
+          Some(req) => {
+            if req.method == "GET" && req.path == "/health" {
+              var hm = map_empty<Text, Json>()
+              hm = map_set<Text, Json>(hm, "ok", Json.Bool(true))
+              hm = map_set<Text, Json>(hm, "events", Json.Int(st.accepted_count))
+              http_io.write_json_reply(conn, 200, json_text(Json.Object(hm)))
+            } else if req.method == "POST" && req.path == "/webhooks/events" {
+              const wr = webhook.handle_webhook(st, opts.secret, req.headers, req.body)
+              st = wr.state
+              http_io.write_json_reply(conn, wr.reply.status, wr.reply.body)
+            } else if req.method == "POST" && req.path == "/rpc" {
+              const out = rpc.handle_rpc(st, req.body)
+              http_io.write_json_reply(conn, 200, out)
+            } else if req.method == "POST" && req.path == "/shutdown" {
+              var sm = map_empty<Text, Json>()
+              sm = map_set<Text, Json>(sm, "ok", Json.Bool(true))
+              http_io.write_json_reply(conn, 200, json_text(Json.Object(sm)))
+              running = false
+            } else {
+              http_io.write_json_reply(conn, 404, "{\"error\":\"not_found\"}")
+            }
+          }
+        }
+        net_close(conn)
+      }
+    }
+  }
+  net_close_listener(listener)
+  return Ok(())
+}

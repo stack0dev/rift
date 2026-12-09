@@ -1,0 +1,18 @@
+module tier
+
+function tier_discount_bps(name: Text) -> I64 {
+  if name == "enterprise" { return 1500 }
+  if name == "pro" { return 800 }
+  if name == "starter" { return 300 }
+  return 0
+}
+
+function tier_min_spend(name: Text) -> I64 {
+  if name == "enterprise" { return 5000 }
+  if name == "pro" { return 2000 }
+  return 0
+}
+
+function tier_qualifies(name: Text, subtotal: I64) -> Bool {
+  return subtotal >= tier_min_spend(name)
+}

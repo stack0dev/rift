@@ -1,0 +1,23 @@
+module tier
+
+import currency
+import money
+
+function tier_discount_bps(name: Text) -> I64 {
+  if name == "enterprise" { return 1500 }
+  if name == "pro" { return 800 }
+  if name == "starter" { return 300 }
+  return 0
+}
+
+function tier_min_spend(name: Text, c: currency.Currency) -> money.Money {
+  const base = if name == "enterprise" { 5000 } else if name == "pro" { 2000 } else { 0 }
+  const amt = if currency.minor_decimals(c) == 0 { base } else { base }
+  return money.money_new(amt, c)
+}
+
+function tier_qualifies(name: Text, subtotal: money.Money) -> Result<Bool, Text> {
+  const req = tier_min_spend(name, subtotal.currency)
+  const _ = money.ensure_same_currency(subtotal, req)?
+  return Ok(subtotal.amount >= req.amount)
+}

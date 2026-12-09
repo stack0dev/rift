@@ -1,0 +1,21 @@
+module tax
+
+import cart
+import catalog
+import money
+
+function compute_line_tax(line: cart.CartLine, discount_bps: I64) -> Result<money.Money, Text> {
+  const gross = catalog.catalog_line_total(line.product, line.qty)
+  const disc = money.money_scale_bps(gross, discount_bps)
+  const taxable = money.money_sub(gross, disc)?
+  return Ok(money.money_scale_bps(taxable, line.product.tax_bps))
+}
+
+function compute_cart_tax(c: cart.Cart, discount_bps: I64) -> Result<money.Money, Text> {
+  var total = money.money_zero(c.currency)
+  for line in c.lines {
+    const lt = compute_line_tax(line, discount_bps)?
+    total = money.money_add(total, lt)?
+  }
+  return Ok(total)
+}

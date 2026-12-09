@@ -1,0 +1,39 @@
+module report_monthly
+
+import currency
+import invoice
+import money
+import refund
+
+function format_monthly_report(
+  month: Text,
+  invoices: List<invoice.Invoice>,
+  refunds: List<refund.RefundOutcome>
+) -> Result<Text, Text> {
+  var parts: List<Text> = []
+  for c in currency.all_currencies() {
+    var gross = money.money_zero(c)
+    var seen = false
+    for inv in invoices {
+      if currency.currency_eq(inv.total.currency, c) {
+        seen = true
+        gross = money.money_add(gross, inv.total)?
+      }
+    }
+    var refs = money.money_zero(c)
+    for r in refunds {
+      if currency.currency_eq(r.refund_amount.currency, c) {
+        seen = true
+        refs = money.money_add(refs, r.refund_amount)?
+      }
+    }
+    if seen {
+      const net = money.money_sub(gross, refs)?
+      parts = list_push<Text>(
+        parts,
+        currency.currency_code(c) + "(gross=" + money.money_format(gross) + ",ref=" + money.money_format(refs) + ",net=" + money.money_format(net) + ")"
+      )
+    }
+  }
+  return Ok("MONTHLY " + month + " " + text_join(parts, ";"))
+}

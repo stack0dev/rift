@@ -1,0 +1,126 @@
+module rpc
+
+import ledger
+
+function rpc_ok(id: Json, result: Json) -> Text {
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "jsonrpc", Json.Text("2.0"))
+  m = map_set<Text, Json>(m, "id", id)
+  m = map_set<Text, Json>(m, "result", result)
+  return json_text(Json.Object(m))
+}
+
+function rpc_err(id: Json, code: I64, message: Text) -> Text {
+  var em = map_empty<Text, Json>()
+  em = map_set<Text, Json>(em, "code", Json.Int(code))
+  em = map_set<Text, Json>(em, "message", Json.Text(message))
+  var m = map_empty<Text, Json>()
+  m = map_set<Text, Json>(m, "jsonrpc", Json.Text("2.0"))
+  m = map_set<Text, Json>(m, "id", id)
+  m = map_set<Text, Json>(m, "error", Json.Object(em))
+  return json_text(Json.Object(m))
+}
+
+function extract_id(obj: Map<Text, Json>) -> Json {
+  match map_get<Text, Json>(obj, "id") {
+    Some(Json.Int(n)) => { return Json.Int(n) }
+    Some(Json.Text(s)) => { return Json.Text(s) }
+    Some(Json.Null) => { return Json.Null }
+    _ => { return Json.Null }
+  }
+}
+
+function handle_rpc(st: ledger.State, raw_body: Text) -> Text {
+  const jv = match json_parse(raw_body) {
+    Ok(v) => v
+    Err(_) => { return rpc_err(Json.Null, -32700, "parse_error") }
+  }
+  const obj = match jv {
+    Json.Object(m) => m
+    _ => { return rpc_err(Json.Null, -32600, "invalid_request") }
+  }
+  const id = extract_id(obj)
+  const ver_ok = match map_get<Text, Json>(obj, "jsonrpc") {
+    Some(Json.Text(v)) => v == "2.0"
+    _ => false
+  }
+  const method = match map_get<Text, Json>(obj, "method") {
+    Some(Json.Text(m)) => m
+    _ => ""
+  }
+  if !ver_ok || method == "" {
+    return rpc_err(id, -32600, "invalid_request")
+  }
+
+  if method == "ledger.balance" {
+    const params = match map_get<Text, Json>(obj, "params") {
+      Some(Json.Object(pm)) => pm
+      _ => { return rpc_err(id, -32602, "invalid_params") }
+    }
+    const account = match map_get<Text, Json>(params, "account") {
+      Some(Json.Text(s)) => {
+        if text_length(s) == 0 { return rpc_err(id, -32602, "invalid_params") }
+        s
+      }
+      _ => { return rpc_err(id, -32602, "invalid_params") }
+    }
+    var rm = map_empty<Text, Json>()
+    rm = map_set<Text, Json>(rm, "account", Json.Text(account))
+    rm = map_set<Text, Json>(rm, "balance", Json.Int(ledger.get_balance(st, account)))
+    return rpc_ok(id, Json.Object(rm))
+  }
+
+  if method == "ledger.history" {
+    const params = match map_get<Text, Json>(obj, "params") {
+      Some(Json.Object(pm)) => pm
+      _ => { return rpc_err(id, -32602, "invalid_params") }
+    }
+    const account = match map_get<Text, Json>(params, "account") {
+      Some(Json.Text(s)) => {
+        if text_length(s) == 0 { return rpc_err(id, -32602, "invalid_params") }
+        s
+      }
+      _ => { return rpc_err(id, -32602, "invalid_params") }
+    }
+    var lim: Option<I64> = None
+    match map_get<Text, Json>(params, "limit") {
+      None => {}
+      Some(Json.Int(n)) => {
+        if n <= 0 {
+          return rpc_err(id, -32602, "invalid_params")
+        }
+        lim = Some(n)
+      }
+      _ => { return rpc_err(id, -32602, "invalid_params") }
+    }
+    const evs = ledger.account_history(st, account, lim)
+    var items: List<Json> = []
+    for ev in evs {
+      var em = map_empty<Text, Json>()
+      em = map_set<Text, Json>(em, "event_id", Json.Text(ev.event_id))
+      em = map_set<Text, Json>(em, "kind", Json.Text(ev.kind))
+      em = map_set<Text, Json>(em, "amount", Json.Int(ev.amount))
+      items = list_push<Json>(items, Json.Object(em))
+    }
+    var rm = map_empty<Text, Json>()
+    rm = map_set<Text, Json>(rm, "account", Json.Text(account))
+    rm = map_set<Text, Json>(rm, "events", Json.Array(items))
+    return rpc_ok(id, Json.Object(rm))
+  }
+
+  if method == "ledger.summary" {
+    match map_get<Text, Json>(obj, "params") {
+      None => {}
+      Some(Json.Null) => {}
+      Some(Json.Object(_)) => {}
+      _ => { return rpc_err(id, -32602, "invalid_params") }
+    }
+    var rm = map_empty<Text, Json>()
+    rm = map_set<Text, Json>(rm, "accounts", Json.Int(ledger.account_count(st)))
+    rm = map_set<Text, Json>(rm, "events", Json.Int(st.accepted_count))
+    rm = map_set<Text, Json>(rm, "total_balance", Json.Int(ledger.total_balance(st)))
+    return rpc_ok(id, Json.Object(rm))
+  }
+
+  return rpc_err(id, -32601, "method_not_found")
+}

@@ -1,0 +1,41 @@
+module cart
+
+import catalog
+import currency
+import money
+
+type CartLine = record {
+  product: catalog.Product
+  qty: I64
+}
+
+type Cart = record {
+  order_id: Text
+  merchant_id: Text
+  currency: currency.Currency
+  lines: List<CartLine>
+}
+
+function cart_subtotal(c: Cart) -> Result<money.Money, Text> {
+  var sum = money.money_zero(c.currency)
+  for line in c.lines {
+    sum = money.money_add(sum, catalog.catalog_line_total(line.product, line.qty))?
+  }
+  return Ok(sum)
+}
+
+function cart_total_weight(c: Cart) -> I64 {
+  var w = 0
+  for line in c.lines {
+    w = w + line.product.weight_g * line.qty
+  }
+  return w
+}
+
+function cart_item_count(c: Cart) -> I64 {
+  var n = 0
+  for line in c.lines {
+    n = n + line.qty
+  }
+  return n
+}

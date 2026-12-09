@@ -1,0 +1,22 @@
+module credit
+
+import invoice
+import money
+
+type CreditMemo = record {
+  memo_id: Text
+  invoice_id: Text
+  amount: I64
+  reason: Text
+}
+
+function issue_credit(memo_id: Text, inv: invoice.Invoice, amount: I64, reason: Text) -> CreditMemo {
+  const capped = money.money_min(inv.total, amount)
+  return CreditMemo { memo_id: memo_id, invoice_id: inv.invoice_id, amount: capped, reason: reason }
+}
+
+function apply_credit_to_due(inv: invoice.Invoice, memo: CreditMemo) -> I64 {
+  const due = invoice.invoice_balance_due(inv)
+  const applied = money.money_min(due, memo.amount)
+  return money.money_sub(due, applied)
+}

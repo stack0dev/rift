@@ -15,6 +15,7 @@ tasks/<name>/
   oracle/expected.txt
   solution/<lang>/   A reference solution, laid over the starter to test the oracle.
 measured.txt         The 36 tasks of the measurement, for `--list`.
+measured-v2.txt      The 4 harder Bench v2 tasks (proofs, channel races, HTTP service, 32-module refactor).
 groups.txt           Which way each measured task leans, for the analysis.
 smoke.txt            Three of the tasks, for a first run with a model.
 harness/harness.rift The runner, written in Rift.
@@ -42,6 +43,20 @@ also has `failing.trace`, a recording of the starter's run on that input.
 
 `fix-pricing`, `migrate-quantity`, and `replay-ledger` are older tasks written by the
 language's author. They are not in `measured.txt`.
+
+`measured-v2.txt` adds 4 harder, non-saturated tasks designed to exercise capabilities that
+small 150-350 line tasks saturate on:
+- `prove-contract`: settlement math with overflow/bounds/conservation hazards; Rift's oracle
+  also runs `rift check --deny-open` (zero open stop sites) and verifies `law`s.
+- `trace-channel-race`: concurrent producer/dedup/ledger pipeline with a real multi-threaded
+  `failing.trace` (`--tasks 4 --record`) capturing channel drops, duplicate application, and
+  balance overdrafts.
+- `build-http-service`: greenfield HTTP/1.1 TCP server implementing HMAC-SHA256 signed webhooks
+  (constant-time compare, replay window, idempotency 200 vs conflict 409, overdraft 422) and
+  JSON-RPC 2.0 queries, verified black-box over loopback HTTP.
+- `change-cross-module-refactor-large`: 32-module billing & fulfillment refactor from untagged
+  cents to currency-tagged `Money` (`USD`/`EUR`/`JPY`), including zero-decimal JPY handling and
+  mixed-currency aggregation traps in payouts and merchant rollups.
 
 ## Running
 

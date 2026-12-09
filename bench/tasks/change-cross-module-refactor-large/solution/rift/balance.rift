@@ -1,0 +1,19 @@
+module balance
+
+import currency
+import ledger
+import money
+
+type BalanceSnapshot = record {
+  account: Text
+  amount: money.Money
+}
+
+function snapshot_account(l: ledger.Ledger, account: Text, c: currency.Currency) -> Result<BalanceSnapshot, Text> {
+  const amt = ledger.account_balance_in(l, account, c)?
+  return Ok(BalanceSnapshot { account: account, amount: amt })
+}
+
+function format_snapshot(s: BalanceSnapshot) -> Text {
+  return s.account + "=" + money.money_format(s.amount)
+}

@@ -1,0 +1,81 @@
+module main
+import pipeline
+
+function sort_texts(items: List<Text>) -> List<Text> {
+  var out: List<Text> = []
+  for item in items {
+    var next: List<Text> = []
+    var inserted = false
+    for cur in out {
+      if !inserted && item < cur {
+        next = list_push<Text>(next, item)
+        inserted = true
+      }
+      next = list_push<Text>(next, cur)
+    }
+    if !inserted {
+      next = list_push<Text>(next, item)
+    }
+    out = next
+  }
+  return out
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  var init = map_empty<Text, I64>()
+  var txs: List<pipeline.Transfer> = []
+  while true {
+    match read_line() {
+      None => break
+      Some(raw) => {
+        const line = text_trim(raw)
+        if line == "" {
+          continue
+        }
+        const parts = text_split(line, " ")
+        if parts[0] == "INIT" {
+          const bal = match int_of_text(parts[2]) {
+            Some(n) => n
+            None => 0
+          }
+          init = map_set<Text, I64>(init, parts[1], bal)
+        } else if parts[0] == "TX" {
+          const id = match int_of_text(parts[1]) {
+            Some(n) => n
+            None => 0
+          }
+          const amt = match int_of_text(parts[4]) {
+            Some(n) => n
+            None => 0
+          }
+          const delay = match int_of_text(parts[5]) {
+            Some(n) => n
+            None => 0
+          }
+          txs = list_push<pipeline.Transfer>(txs, pipeline.Transfer {
+            id: id,
+            from: parts[2],
+            to: parts[3],
+            amount: amt,
+            delay_ms: delay,
+          })
+        }
+      }
+    }
+  }
+  const s = pipeline.settle(init, txs)
+  print("APPLIED " + text_of_int(s.applied))
+  print("REJECTED " + text_of_int(s.rejected))
+  print("SKIPPED_DUP " + text_of_int(s.skipped_dup))
+  const keys = sort_texts(map_keys<Text, I64>(s.balances))
+  var total = 0
+  for k in keys {
+    total = total + map_get_or<Text, I64>(s.balances, k, 0)
+  }
+  print("TOTAL_BALANCE " + text_of_int(total))
+  for k in keys {
+    print("BAL " + k + " " + text_of_int(map_get_or<Text, I64>(s.balances, k, 0)))
+  }
+}

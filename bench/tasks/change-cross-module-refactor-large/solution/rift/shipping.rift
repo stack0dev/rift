@@ -1,0 +1,41 @@
+module shipping
+
+import cart
+import currency
+import money
+
+type ShippingQuote = record {
+  method: Text
+  cost: money.Money
+}
+
+function free_shipping_threshold(c: currency.Currency) -> money.Money {
+  match c {
+    currency.Currency.USD => { return money.money_new(10000, c) }
+    currency.Currency.EUR => { return money.money_new(9000, c) }
+    currency.Currency.JPY => { return money.money_new(15000, c) }
+  }
+}
+
+function estimate_shipping(c: cart.Cart, discounted_sub: money.Money) -> Result<ShippingQuote, Text> {
+  const thresh = free_shipping_threshold(c.currency)
+  const _ = money.ensure_same_currency(discounted_sub, thresh)?
+  if discounted_sub.amount >= thresh.amount {
+    return Ok(ShippingQuote { method: "free", cost: money.money_zero(c.currency) })
+  }
+  const w = cart.cart_total_weight(c)
+  const base_amt = match c.currency {
+    currency.Currency.USD => 500
+    currency.Currency.EUR => 450
+    currency.Currency.JPY => 700
+  }
+  const step_amt = match c.currency {
+    currency.Currency.USD => 150
+    currency.Currency.EUR => 120
+    currency.Currency.JPY => 200
+  }
+  const base = money.money_new(base_amt, c.currency)
+  const extra = money.money_new((w / 500) * step_amt, c.currency)
+  const cost = money.money_add(base, extra)?
+  return Ok(ShippingQuote { method: "standard", cost: cost })
+}

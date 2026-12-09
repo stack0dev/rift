@@ -48,3 +48,10 @@ trace-disk-quota             neutral        # the prefix test is written out cha
 trace-points-expiry          neutral        # no crash in either; the fix adds a record to a redemption in both
 trace-share-lots             neutral        # one comparison too many in `split`; FAULT line and exit 1 in both
 trace-sheet-recalc           neutral        # the order of recalculation is wrong in the same loop in both; FAULT line and exit 1 in both
+
+# Bench v2 (bench/measured-v2.txt): harder tasks covering proofs, real concurrency traces,
+# greenfield network services, and 32-module cross-module refactors.
+prove-contract                      rift-favored   # Rift enforces zero open stop sites (`rift check --deny-open`) and static `law`s at check time; TypeScript validates via runtime adversarial inputs
+trace-channel-race                  rift-favored   # Rift gives a recorded multi-threaded `failing.trace` (`rift run --tasks 4 --record`) with channel send/receive counts; TypeScript gives the failing log
+build-http-service                  neutral        # greenfield HTTP/1.1 + HMAC-SHA256 webhook + JSON-RPC 2.0 service tested identically via a black-box HTTP client in both languages
+change-cross-module-refactor-large  neutral        # 32-module currency-tagged Money refactor with identical domain rules, zero-decimal JPY handling, and cross-currency aggregation traps in both languages

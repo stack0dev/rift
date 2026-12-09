@@ -1,0 +1,40 @@
+module payout
+
+import invoice
+import money
+import refund
+
+type PayoutBatch = record {
+  merchant_id: Text
+  gross_total: I64
+  fee_total: I64
+  refund_total: I64
+  net_payout: I64
+}
+
+function build_payout_batch(
+  merchant_id: Text,
+  invoices: List<invoice.Invoice>,
+  refunds: List<refund.RefundOutcome>
+) -> PayoutBatch {
+  var gross = money.money_zero()
+  var fees = money.money_zero()
+  for inv in invoices {
+    if inv.merchant_id == merchant_id {
+      gross = money.money_add(gross, inv.total)
+      fees = money.money_add(fees, inv.fees)
+    }
+  }
+  var ref_impact = money.money_zero()
+  for r in refunds {
+    ref_impact = money.money_add(ref_impact, r.net_merchant_impact)
+  }
+  const net = money.money_sub(money.money_sub(gross, fees), ref_impact)
+  return PayoutBatch {
+    merchant_id: merchant_id
+    gross_total: gross
+    fee_total: fees
+    refund_total: ref_impact
+    net_payout: net
+  }
+}

@@ -1,0 +1,21 @@
+module main
+import settlement
+
+function main() -> Unit
+effects { io }
+{
+  match settlement.calc_fee_bps(100000, 250) {
+    Ok(v) => print("fee=" + text_of_int(v))
+    Err(e) => print("fee=ERR:" + e)
+  }
+  match settlement.allocate_pro_rata(100, [1, 1, 1]) {
+    Ok(xs) => {
+      var parts: List<Text> = []
+      for x in xs {
+        parts = list_push<Text>(parts, text_of_int(x))
+      }
+      print("alloc=" + text_join(parts, ","))
+    }
+    Err(e) => print("alloc=ERR:" + e)
+  }
+}

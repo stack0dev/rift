@@ -1,0 +1,38 @@
+module currency
+
+type Currency = union {
+  USD
+  EUR
+  JPY
+}
+
+function currency_code(c: Currency) -> Text {
+  match c {
+    Currency.USD => { return "USD" }
+    Currency.EUR => { return "EUR" }
+    Currency.JPY => { return "JPY" }
+  }
+}
+
+function minor_decimals(c: Currency) -> I64 {
+  match c {
+    Currency.USD => { return 2 }
+    Currency.EUR => { return 2 }
+    Currency.JPY => { return 0 }
+  }
+}
+
+function currency_eq(a: Currency, b: Currency) -> Bool {
+  return currency_code(a) == currency_code(b)
+}
+
+function parse_currency(code: Text) -> Result<Currency, Text> {
+  if code == "USD" { return Ok(Currency.USD) }
+  if code == "EUR" { return Ok(Currency.EUR) }
+  if code == "JPY" { return Ok(Currency.JPY) }
+  return Err("unknown currency: " + code)
+}
+
+function all_currencies() -> List<Currency> {
+  return [Currency.USD, Currency.EUR, Currency.JPY]
+}

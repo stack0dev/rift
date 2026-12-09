@@ -1,0 +1,26 @@
+module import_json
+
+function parse_money_text(raw: Text) -> Result<I64, Text> {
+  const parts = text_split(text_trim(raw), " ")
+  if list_length<Text>(parts) != 2 {
+    return Err("invalid money text")
+  }
+  const num = parts[0]
+  const dot = text_split(num, ".")
+  if list_length<Text>(dot) == 1 {
+    match int_of_text(dot[0]) {
+      Some(w) => { return Ok(w * 100) }
+      None => { return Err("bad int") }
+    }
+  }
+  if list_length<Text>(dot) != 2 { return Err("bad decimal") }
+  match int_of_text(dot[0]) {
+    None => { return Err("bad whole") }
+    Some(w) => {
+      match int_of_text(dot[1]) {
+        None => { return Err("bad frac") }
+        Some(f) => { return Ok(w * 100 + f) }
+      }
+    }
+  }
+}

@@ -1,0 +1,44 @@
+module pricing
+
+import cart
+import coupon
+import customer
+import discount
+import fee
+import money
+import shipping
+import tax
+import tier
+
+type PriceBreakdown = record {
+  subtotal: money.Money
+  discount_total: money.Money
+  tax_total: money.Money
+  shipping_cost: money.Money
+  total: money.Money
+  fees: money.Money
+}
+
+function price_order(c: cart.Cart, cust: customer.Customer, cp: coupon.Coupon) -> Result<PriceBreakdown, Text> {
+  const sub = cart.cart_subtotal(c)?
+  const td = discount.compute_tier_discount(cust.tier, sub)?
+  const after_tier = money.money_sub(sub, td)?
+  const cd = coupon.apply_coupon(cp, after_tier)?
+  const disc_total = money.money_add(td, cd)?
+  const discounted = money.money_sub(sub, disc_total)?
+  const qual = tier.tier_qualifies(cust.tier, sub)?
+  const eff_bps = if qual { tier.tier_discount_bps(cust.tier) } else { 0 }
+  const tax_amt = tax.compute_cart_tax(c, eff_bps)?
+  const ship = shipping.estimate_shipping(c, discounted)?
+  const total_no_ship = money.money_add(discounted, tax_amt)?
+  const total = money.money_add(total_no_ship, ship.cost)?
+  const fees = fee.total_fees(total)?
+  return Ok(PriceBreakdown {
+    subtotal: sub
+    discount_total: disc_total
+    tax_total: tax_amt
+    shipping_cost: ship.cost
+    total: total
+    fees: fees
+  })
+}

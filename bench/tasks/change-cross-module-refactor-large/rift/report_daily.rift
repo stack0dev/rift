@@ -1,0 +1,11 @@
+module report_daily
+
+import invoice
+import metrics
+import money
+
+function format_daily_report(day: Text, invoices: List<invoice.Invoice>) -> Text {
+  const aov = metrics.compute_aov(invoices)
+  const net = metrics.compute_net_revenue(invoices)
+  return "DAILY " + day + " aov=" + money.money_format(aov) + " net=" + money.money_format(net)
+}

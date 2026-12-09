@@ -1,0 +1,125 @@
+module http_io
+
+type HttpRequest = record {
+  method: Text
+  path: Text
+  headers: Map<Text, Text>
+  body: Text
+}
+
+function status_text(code: I64) -> Text {
+  if code == 200 { return "OK" }
+  if code == 201 { return "Created" }
+  if code == 400 { return "Bad Request" }
+  if code == 401 { return "Unauthorized" }
+  if code == 404 { return "Not Found" }
+  if code == 409 { return "Conflict" }
+  if code == 422 { return "Unprocessable Entity" }
+  return "Internal Server Error"
+}
+
+function read_request(conn: Conn) -> Option<HttpRequest>
+effects { net }
+{
+  const sep = bytes_of_text("\r\n\r\n")
+  var buf = bytes_empty()
+  var head_end = -1
+  while head_end < 0 {
+    match net_read(conn, 8192) {
+      Err(_) => { return None }
+      Ok(chunk) => {
+        if bytes_length(chunk) == 0 {
+          return None
+        }
+        buf = bytes_concat(buf, chunk)
+        match bytes_find(buf, sep, 0) {
+          Some(pos) => { head_end = pos }
+          None => {
+            if bytes_length(buf) > 65536 {
+              return None
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const head_bytes = bytes_slice(buf, 0, head_end)
+  const head_text = match text_of_bytes(head_bytes) {
+    Some(s) => s
+    None => { return None }
+  }
+  const lines = text_split(head_text, "\r\n")
+  if list_length<Text>(lines) == 0 {
+    return None
+  }
+  const req_parts = text_split(lines[0], " ")
+  if list_length<Text>(req_parts) < 2 {
+    return None
+  }
+  const method = req_parts[0]
+  const path = req_parts[1]
+
+  var headers = map_empty<Text, Text>()
+  var i = 1
+  while i < list_length<Text>(lines) {
+    const line = lines[i]
+    match text_find(line, ":") {
+      Some(col) => {
+        const k = text_lower_ascii(text_trim(text_slice(line, 0, col)))
+        const v = text_trim(text_slice(line, col + 1, text_length(line)))
+        headers = map_set<Text, Text>(headers, k, v)
+      }
+      None => {}
+    }
+    i = i + 1
+  }
+
+  const content_len = match map_get<Text, Text>(headers, "content-length") {
+    Some(s) => match int_of_text(s) {
+      Some(n) => if n < 0 { 0 } else { n }
+      None => 0
+    }
+    None => 0
+  }
+
+  const body_start = head_end + 4
+  var body_bytes = bytes_slice(buf, body_start, bytes_length(buf))
+  while bytes_length(body_bytes) < content_len {
+    const rem = content_len - bytes_length(body_bytes)
+    match net_read(conn, rem) {
+      Err(_) => { return None }
+      Ok(chunk) => {
+        if bytes_length(chunk) == 0 {
+          return None
+        }
+        body_bytes = bytes_concat(body_bytes, chunk)
+      }
+    }
+  }
+  if bytes_length(body_bytes) > content_len {
+    body_bytes = bytes_slice(body_bytes, 0, content_len)
+  }
+  const body = match text_of_bytes(body_bytes) {
+    Some(s) => s
+    None => { return None }
+  }
+  return Some(HttpRequest {
+    method: method
+    path: path
+    headers: headers
+    body: body
+  })
+}
+
+function write_json_reply(conn: Conn, status: I64, body: Text) -> Unit
+effects { net }
+{
+  const body_bytes = bytes_of_text(body)
+  const head = "HTTP/1.1 " + text_of_int(status) + " " + status_text(status) +
+    "\r\nContent-Type: application/json" +
+    "\r\nContent-Length: " + text_of_int(bytes_length(body_bytes)) +
+    "\r\nConnection: close\r\n\r\n"
+  const raw = bytes_concat(bytes_of_text(head), body_bytes)
+  const _ = net_write(conn, raw)
+}

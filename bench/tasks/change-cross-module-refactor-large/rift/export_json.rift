@@ -1,0 +1,18 @@
+module export_json
+
+import invoice
+import money
+import payout
+import report_merchant
+
+function format_invoice_json(inv: invoice.Invoice) -> Text {
+  return "{\"invoice_id\":\"" + inv.invoice_id + "\",\"total\":\"" + money.money_format(inv.total) + "\",\"fees\":\"" + money.money_format(inv.fees) + "\"}"
+}
+
+function format_payout_json(p: payout.PayoutBatch) -> Text {
+  return "{\"merchant_id\":\"" + p.merchant_id + "\",\"net_payout\":\"" + money.money_format(p.net_payout) + "\"}"
+}
+
+function format_rollup_json(r: report_merchant.MerchantRollup) -> Text {
+  return "{\"merchant_id\":\"" + r.merchant_id + "\",\"net_revenue\":\"" + money.money_format(r.net_revenue) + "\"}"
+}

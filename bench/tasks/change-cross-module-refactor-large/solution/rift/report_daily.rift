@@ -1,0 +1,18 @@
+module report_daily
+
+import currency
+import invoice
+import metrics
+import money
+
+function format_daily_report(day: Text, invoices: List<invoice.Invoice>) -> Result<Text, Text> {
+  var parts: List<Text> = []
+  for c in currency.all_currencies() {
+    const aov = metrics.compute_aov_in(invoices, c)?
+    const net = metrics.compute_net_revenue_in(invoices, c)?
+    if net.amount != 0 || aov.amount != 0 {
+      parts = list_push<Text>(parts, currency.currency_code(c) + "(aov=" + money.money_format(aov) + ",net=" + money.money_format(net) + ")")
+    }
+  }
+  return Ok("DAILY " + day + " " + text_join(parts, ";"))
+}

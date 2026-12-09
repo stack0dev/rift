@@ -1,0 +1,39 @@
+module customer
+
+import currency
+import money
+
+type Customer = record {
+  id: Text
+  tier: Text
+  currency: currency.Currency
+  credit_limit: money.Money
+  min_order: money.Money
+}
+
+function make_customer(
+  id: Text,
+  tier: Text,
+  c: currency.Currency,
+  credit_limit: money.Money,
+  min_order: money.Money
+) -> Result<Customer, Text> {
+  if !currency.currency_eq(c, credit_limit.currency) || !currency.currency_eq(c, min_order.currency) {
+    return Err("customer currency mismatch")
+  }
+  return Ok(Customer { id: id, tier: tier, currency: c, credit_limit: credit_limit, min_order: min_order })
+}
+
+function customer_within_credit(c: Customer, amount: money.Money) -> Result<Bool, Text> {
+  const _ = money.ensure_same_currency(c.credit_limit, amount)?
+  return Ok(amount.amount <= c.credit_limit.amount)
+}
+
+function customer_meets_min(c: Customer, subtotal: money.Money) -> Result<Bool, Text> {
+  const _ = money.ensure_same_currency(c.min_order, subtotal)?
+  return Ok(subtotal.amount >= c.min_order.amount)
+}
+
+function customer_summary(c: Customer) -> Text {
+  return c.id + "(" + c.tier + ",limit=" + money.money_format(c.credit_limit) + ")"
+}
