@@ -79,6 +79,9 @@ effects { net, clock }
     if sz == 0 {
       done = true
     } else {
+      if sz > 1048576 - bytes_length(out) {
+        return None
+      }
       const need = sz + 2
       while bytes_length(buf) < need {
         const rem_ms = deadline - now_ms()
@@ -88,12 +91,12 @@ effects { net, clock }
           Ok(chunk) => {
             if bytes_length(chunk) == 0 { return None }
             buf = bytes_concat(buf, chunk)
+            if bytes_length(buf) > 1048576 + 2 { return None }
           }
         }
       }
       out = bytes_concat(out, bytes_slice(buf, 0, sz))
       buf = bytes_slice(buf, need, bytes_length(buf))
-      if bytes_length(out) > 1048576 { return None }
     }
   }
   return Some(out)

@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -43,6 +44,18 @@ def main() -> int:
         stderr=subprocess.PIPE,
         text=True,
     )
+    def _watchdog() -> None:
+        try:
+            proc.kill()
+            proc.wait(timeout=2.0)
+        except Exception:
+            pass
+        sys.stderr.write("oracle timed out after 45s\n")
+        os._exit(1)
+
+    watchdog = threading.Timer(45.0, _watchdog)
+    watchdog.daemon = True
+    watchdog.start()
     try:
         assert proc.stdout is not None
         ready_q: queue.Queue[str] = queue.Queue(maxsize=1)
@@ -307,6 +320,7 @@ def main() -> int:
         print(f"exit_code {rc}")
         return 0 if rc == 0 else 1
     finally:
+        watchdog.cancel()
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
