@@ -1,0 +1,94 @@
+module payout
+
+import currency
+import invoice
+import money
+import refund
+
+type CurrencyPayout = record {
+  currency: currency.Currency
+  gross_total: money.Money
+  fee_total: money.Money
+  refund_total: money.Money
+  net_payout: money.Money
+}
+
+type PayoutBatch = record {
+  merchant_id: Text
+  by_currency: List<CurrencyPayout>
+}
+
+function build_currency_payout(
+  merchant_id: Text,
+  c: currency.Currency,
+  invoices: List<invoice.Invoice>,
+  refunds: List<refund.RefundOutcome>
+) -> Result<Option<CurrencyPayout>, Text> {
+  var found = false
+  var gross = money.money_zero(c)
+  var fees = money.money_zero(c)
+  for inv in invoices {
+    if inv.merchant_id == merchant_id && currency.currency_eq(inv.total.currency, c) {
+      found = true
+      gross = money.money_add(gross, inv.total)?
+      fees = money.money_add(fees, inv.fees)?
+    }
+  }
+  var ref_impact = money.money_zero(c)
+  for r in refunds {
+    if currency.currency_eq(r.net_merchant_impact.currency, c) {
+      var belongs = false
+      for inv in invoices {
+        if inv.invoice_id == r.invoice_id && inv.merchant_id == merchant_id {
+          belongs = true
+        }
+      }
+      if belongs {
+        found = true
+        ref_impact = money.money_add(ref_impact, r.net_merchant_impact)?
+      }
+    }
+  }
+  if !found {
+    return Ok(None)
+  }
+  const after_fees = money.money_sub(gross, fees)?
+  const net = money.money_sub(after_fees, ref_impact)?
+  return Ok(Some(CurrencyPayout {
+    currency: c
+    gross_total: gross
+    fee_total: fees
+    refund_total: ref_impact
+    net_payout: net
+  }))
+}
+
+function build_payout_batch(
+  merchant_id: Text,
+  invoices: List<invoice.Invoice>,
+  refunds: List<refund.RefundOutcome>
+) -> Result<PayoutBatch, Text> {
+  var rows: List<CurrencyPayout> = []
+  for c in currency.all_currencies() {
+    match build_currency_payout(merchant_id, c, invoices, refunds)? {
+      Some(row) => { rows = list_push<CurrencyPayout>(rows, row) }
+      None => {}
+    }
+  }
+  return Ok(PayoutBatch { merchant_id: merchant_id, by_currency: rows })
+}
+
+function settle_single_currency(
+  merchant_id: Text,
+  target: currency.Currency,
+  invoices: List<invoice.Invoice>
+) -> Result<money.Money, Text> {
+  var sum = money.money_zero(target)
+  for inv in invoices {
+    if inv.merchant_id == merchant_id {
+      const net = invoice.invoice_net_merchant(inv)?
+      sum = money.money_add(sum, net)?
+    }
+  }
+  return Ok(sum)
+}

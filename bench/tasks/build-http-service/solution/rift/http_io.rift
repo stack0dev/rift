@@ -1,0 +1,230 @@
+module http_io
+
+type HttpRequest = record {
+  method: Text
+  path: Text
+  headers: Map<Text, Text>
+  body: Text
+}
+
+function status_text(code: I64) -> Text {
+  if code == 200 { return "OK" }
+  if code == 201 { return "Created" }
+  if code == 400 { return "Bad Request" }
+  if code == 401 { return "Unauthorized" }
+  if code == 404 { return "Not Found" }
+  if code == 409 { return "Conflict" }
+  if code == 422 { return "Unprocessable Entity" }
+  return "Internal Server Error"
+}
+
+function parse_hex_size(raw: Text) -> Option<I64> {
+  const s = text_trim(raw)
+  const n = text_length(s)
+  if n == 0 || n > 12 { return None }
+  const codes = text_codes(s)
+  var acc = 0
+  for ch in codes {
+    var d = -1
+    if ch >= 48 && ch <= 57 {
+      d = ch - 48
+    } else if ch >= 97 && ch <= 102 {
+      d = 10 + (ch - 97)
+    } else if ch >= 65 && ch <= 70 {
+      d = 10 + (ch - 65)
+    } else {
+      return None
+    }
+    acc = acc * 16 + d
+  }
+  return Some(acc)
+}
+
+function read_chunked_body(conn: Conn, initial: Bytes, deadline: I64) -> Option<Bytes>
+effects { net, clock }
+{
+  const crlf = bytes_of_text("\r\n")
+  var buf = initial
+  var out = bytes_empty()
+  var done = false
+  while !done {
+    var line_end = -1
+    while line_end < 0 {
+      match bytes_find(buf, crlf, 0) {
+        Some(pos) => { line_end = pos }
+        None => {
+          const rem_ms = deadline - now_ms()
+          if rem_ms <= 0 { return None }
+          match net_read_within(conn, 8192, rem_ms) {
+            Err(_) => { return None }
+            Ok(chunk) => {
+              if bytes_length(chunk) == 0 { return None }
+              buf = bytes_concat(buf, chunk)
+              if bytes_length(buf) > 1048576 { return None }
+            }
+          }
+        }
+      }
+    }
+    const size_line = match text_of_bytes(bytes_slice(buf, 0, line_end)) {
+      Some(s) => s
+      None => { return None }
+    }
+    const semi_parts = text_split(size_line, ";")
+    const sz = match parse_hex_size(semi_parts[0]) {
+      Some(n) => n
+      None => { return None }
+    }
+    buf = bytes_slice(buf, line_end + 2, bytes_length(buf))
+    if sz == 0 {
+      done = true
+    } else {
+      if sz > 1048576 - bytes_length(out) {
+        return None
+      }
+      const need = sz + 2
+      while bytes_length(buf) < need {
+        const rem_ms = deadline - now_ms()
+        if rem_ms <= 0 { return None }
+        match net_read_within(conn, need - bytes_length(buf), rem_ms) {
+          Err(_) => { return None }
+          Ok(chunk) => {
+            if bytes_length(chunk) == 0 { return None }
+            buf = bytes_concat(buf, chunk)
+            if bytes_length(buf) > 1048576 + 2 { return None }
+          }
+        }
+      }
+      out = bytes_concat(out, bytes_slice(buf, 0, sz))
+      buf = bytes_slice(buf, need, bytes_length(buf))
+    }
+  }
+  return Some(out)
+}
+
+function read_request(conn: Conn) -> Option<HttpRequest>
+effects { net, clock }
+{
+  const deadline = now_ms() + 5000
+  const sep = bytes_of_text("\r\n\r\n")
+  var buf = bytes_empty()
+  var head_end = -1
+  while head_end < 0 {
+    const rem_ms = deadline - now_ms()
+    if rem_ms <= 0 { return None }
+    match net_read_within(conn, 8192, rem_ms) {
+      Err(_) => { return None }
+      Ok(chunk) => {
+        if bytes_length(chunk) == 0 {
+          return None
+        }
+        buf = bytes_concat(buf, chunk)
+        match bytes_find(buf, sep, 0) {
+          Some(pos) => { head_end = pos }
+          None => {
+            if bytes_length(buf) > 65536 {
+              return None
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const head_bytes = bytes_slice(buf, 0, head_end)
+  const head_text = match text_of_bytes(head_bytes) {
+    Some(s) => s
+    None => { return None }
+  }
+  const lines = text_split(head_text, "\r\n")
+  if list_length<Text>(lines) == 0 {
+    return None
+  }
+  const req_parts = text_split(lines[0], " ")
+  if list_length<Text>(req_parts) < 2 {
+    return None
+  }
+  const method = req_parts[0]
+  const path = req_parts[1]
+
+  var headers = map_empty<Text, Text>()
+  var i = 1
+  while i < list_length<Text>(lines) {
+    const line = lines[i]
+    match text_find(line, ":") {
+      Some(col) => {
+        const k = text_lower_ascii(text_trim(text_slice(line, 0, col)))
+        const v = text_trim(text_slice(line, col + 1, text_length(line)))
+        headers = map_set<Text, Text>(headers, k, v)
+      }
+      None => {}
+    }
+    i = i + 1
+  }
+
+  const body_start = head_end + 4
+  var body_bytes = bytes_slice(buf, body_start, bytes_length(buf))
+  const is_chunked = match map_get<Text, Text>(headers, "transfer-encoding") {
+    Some(te) => text_contains(text_lower_ascii(te), "chunked")
+    None => false
+  }
+  if is_chunked {
+    body_bytes = match read_chunked_body(conn, body_bytes, deadline) {
+      Some(bs) => bs
+      None => { return None }
+    }
+  } else {
+    const content_len = match map_get<Text, Text>(headers, "content-length") {
+      Some(s) => match int_of_text(s) {
+        Some(n) => if n < 0 { 0 } else { n }
+        None => 0
+      }
+      None => 0
+    }
+    if content_len > 1048576 {
+      return None
+    }
+    while bytes_length(body_bytes) < content_len {
+      const rem_ms = deadline - now_ms()
+      if rem_ms <= 0 { return None }
+      const rem = content_len - bytes_length(body_bytes)
+      match net_read_within(conn, rem, rem_ms) {
+        Err(_) => { return None }
+        Ok(chunk) => {
+          if bytes_length(chunk) == 0 {
+            return None
+          }
+          body_bytes = bytes_concat(body_bytes, chunk)
+          if bytes_length(body_bytes) > 1048576 {
+            return None
+          }
+        }
+      }
+    }
+    if bytes_length(body_bytes) > content_len {
+      body_bytes = bytes_slice(body_bytes, 0, content_len)
+    }
+  }
+  const body = match text_of_bytes(body_bytes) {
+    Some(s) => s
+    None => { return None }
+  }
+  return Some(HttpRequest {
+    method: method
+    path: path
+    headers: headers
+    body: body
+  })
+}
+
+function write_json_reply(conn: Conn, status: I64, body: Text) -> Unit
+effects { net }
+{
+  const body_bytes = bytes_of_text(body)
+  const head = "HTTP/1.1 " + text_of_int(status) + " " + status_text(status) +
+    "\r\nContent-Type: application/json" +
+    "\r\nContent-Length: " + text_of_int(bytes_length(body_bytes)) +
+    "\r\nConnection: close\r\n\r\n"
+  const raw = bytes_concat(bytes_of_text(head), body_bytes)
+  const _ = net_write(conn, raw)
+}

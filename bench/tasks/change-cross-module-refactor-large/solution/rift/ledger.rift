@@ -1,0 +1,34 @@
+module ledger
+
+import currency
+import money
+
+type LedgerEntry = record {
+  account: Text
+  ref_id: Text
+  delta: money.Money
+}
+
+type Ledger = record {
+  entries: List<LedgerEntry>
+}
+
+function empty_ledger() -> Ledger {
+  const empty: List<LedgerEntry> = []
+  return Ledger { entries: empty }
+}
+
+function post_entry(l: Ledger, account: Text, ref_id: Text, delta: money.Money) -> Ledger {
+  const e = LedgerEntry { account: account, ref_id: ref_id, delta: delta }
+  return Ledger { entries: list_push<LedgerEntry>(l.entries, e) }
+}
+
+function account_balance_in(l: Ledger, account: Text, c: currency.Currency) -> Result<money.Money, Text> {
+  var sum = money.money_zero(c)
+  for e in l.entries {
+    if e.account == account && currency.currency_eq(e.delta.currency, c) {
+      sum = money.money_add(sum, e.delta)?
+    }
+  }
+  return Ok(sum)
+}

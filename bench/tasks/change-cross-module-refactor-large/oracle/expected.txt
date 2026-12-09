@@ -1,0 +1,23 @@
+c_us(pro,limit=500.00 USD)
+AUDIT inv=inv1 total=70.99 USD fees=4.12 USD
+AUDIT inv=inv2 total=91.86 EUR fees=5.20 EUR
+AUDIT inv=inv3 total=7428 JPY fees=440 JPY
+AUDIT ref=ref1 amt=10.00 USD impact=9.75 USD
+CREDIT_DUE 0.00 EUR
+AUDIT payout=m1 [USD:57.12 USD,EUR:86.66 EUR,JPY:6988 JPY]
+{"merchant_id":"m1","payouts":[{"currency":"USD","net_payout":"57.12 USD"},{"currency":"EUR","net_payout":"86.66 EUR"},{"currency":"JPY","net_payout":"6988 JPY"}]}
+{"merchant_id":"m1","currencies":[{"currency":"USD","orders":1,"net_revenue":"66.87 USD"},{"currency":"EUR","orders":1,"net_revenue":"86.66 EUR"},{"currency":"JPY","orders":1,"net_revenue":"6988 JPY"}]}
+DAILY 2026-12-09 USD(aov=70.99 USD,net=66.87 USD);EUR(aov=91.86 EUR,net=86.66 EUR);JPY(aov=7428 JPY,net=6988 JPY)
+MONTHLY 2026-12 USD(gross=70.99 USD,ref=10.00 USD,net=60.99 USD);EUR(gross=91.86 EUR,ref=0.00 EUR,net=91.86 EUR);JPY(gross=7428 JPY,ref=0 JPY,net=7428 JPY)
+SUB_CYCLE 32.00 USD
+STMT_CLOSE_USD 57.12 USD
+SNAP m1=57.12 USD | m1=86.66 EUR | m1=6988 JPY
+EVENT invoice.created {"invoice_id":"inv3","total":"7428 JPY","fees":"440 JPY"}
+EVENT refund.issued {"refund_id":"ref1","amount":"10.00 USD"}
+PARSED 12.34 USD | -0.05 EUR | 500 JPY
+MISMATCH_ERR currency mismatch: USD vs EUR
+JPY_FRAC_ERR REJECTED
+SINGLE_CURR_ERR REJECTED
+ORC_FMT -0.05 EUR | 0 JPY | -42 JPY
+ORC_SUB currency mismatch: EUR vs JPY
+ORC_PARSE -999 JPY

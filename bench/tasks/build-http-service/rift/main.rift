@@ -1,0 +1,8 @@
+module main
+
+function main() -> Unit
+effects { io }
+{
+  print("not implemented")
+  set_exit_status(1)
+}

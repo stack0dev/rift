@@ -1,0 +1,9 @@
+# Failing run output on failing-input.txt (initial total balance = 1700, expected 6 unique TXs)
+APPLIED 6
+REJECTED 1
+SKIPPED_DUP 0
+TOTAL_BALANCE 1700
+BAL FEE_POOL 18
+BAL alice -165
+BAL bob 1398
+BAL carol 449

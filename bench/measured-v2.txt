@@ -1,0 +1,7 @@
+# Bench v2: harder, non-saturated tasks covering Rift's distinct strengths
+# (static stop proofs & laws, multi-threaded channel/replay race debugging,
+# greenfield HTTP/HMAC/JSON-RPC service construction, and 32-module refactors).
+prove-contract
+trace-channel-race
+build-http-service
+change-cross-module-refactor-large

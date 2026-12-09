@@ -1,0 +1,33 @@
+module export_json
+
+import currency
+import invoice
+import money
+import payout
+import report_merchant
+
+function format_invoice_json(inv: invoice.Invoice) -> Text {
+  return "{\"invoice_id\":\"" + inv.invoice_id + "\",\"total\":\"" + money.money_format(inv.total) + "\",\"fees\":\"" + money.money_format(inv.fees) + "\"}"
+}
+
+function format_payout_json(p: payout.PayoutBatch) -> Text {
+  var items: List<Text> = []
+  for row in p.by_currency {
+    items = list_push<Text>(
+      items,
+      "{\"currency\":\"" + currency.currency_code(row.currency) + "\",\"net_payout\":\"" + money.money_format(row.net_payout) + "\"}"
+    )
+  }
+  return "{\"merchant_id\":\"" + p.merchant_id + "\",\"payouts\":[" + text_join(items, ",") + "]}"
+}
+
+function format_rollup_json(r: report_merchant.MerchantRollup) -> Text {
+  var items: List<Text> = []
+  for row in r.by_currency {
+    items = list_push<Text>(
+      items,
+      "{\"currency\":\"" + currency.currency_code(row.currency) + "\",\"orders\":" + text_of_int(row.order_count) + ",\"net_revenue\":\"" + money.money_format(row.net_revenue) + "\"}"
+    )
+  }
+  return "{\"merchant_id\":\"" + r.merchant_id + "\",\"currencies\":[" + text_join(items, ",") + "]}"
+}

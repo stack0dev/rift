@@ -1,0 +1,27 @@
+module subscription
+
+import money
+
+type Plan = record {
+  plan_id: Text
+  monthly_price: I64
+  included_units: I64
+  overage_unit_price: I64
+}
+
+type Subscription = record {
+  sub_id: Text
+  customer_id: Text
+  plan: Plan
+  seats: I64
+}
+
+function recurring_charge(sub: Subscription) -> I64 {
+  return money.money_mul(sub.plan.monthly_price, sub.seats)
+}
+
+function annual_charge_discounted(sub: Subscription) -> I64 {
+  const gross = money.money_mul(recurring_charge(sub), 12)
+  const disc = money.money_scale_bps(gross, 1500)
+  return money.money_sub(gross, disc)
+}

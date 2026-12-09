@@ -1,0 +1,20 @@
+module usage
+
+import money
+import subscription
+
+type UsageRecord = record {
+  sub_id: Text
+  units_used: I64
+}
+
+function overage_units(sub: subscription.Subscription, rec: UsageRecord) -> I64 {
+  const allowed = sub.plan.included_units * sub.seats
+  if rec.units_used <= allowed { return 0 }
+  return rec.units_used - allowed
+}
+
+function overage_charge(sub: subscription.Subscription, rec: UsageRecord) -> money.Money {
+  const extra = overage_units(sub, rec)
+  return money.money_mul(sub.plan.overage_unit_price, extra)
+}

@@ -1,0 +1,66 @@
+module workflow
+
+import cart
+import coupon
+import customer
+import invoice
+import ledger
+import money
+import pricing
+import proration
+import refund
+import subscription
+import usage
+
+type CheckoutResult = record {
+  inv: invoice.Invoice
+  led: ledger.Ledger
+}
+
+type RefundFlowResult = record {
+  outcome: refund.RefundOutcome
+  led: ledger.Ledger
+}
+
+function run_checkout(
+  invoice_id: Text,
+  c: cart.Cart,
+  cust: customer.Customer,
+  cp: coupon.Coupon,
+  led: ledger.Ledger
+) -> Result<CheckoutResult, Text> {
+  const pb = pricing.price_order(c, cust, cp)?
+  const ok_credit = customer.customer_within_credit(cust, pb.total)?
+  if !ok_credit {
+    return Err("credit limit exceeded")
+  }
+  const inv0 = invoice.build_invoice(invoice_id, c.order_id, c.merchant_id, cust.id, pb)
+  const inv1 = invoice.invoice_mark_paid(inv0, pb.total)?
+  const net = invoice.invoice_net_merchant(inv1)?
+  const led1 = ledger.post_entry(led, c.merchant_id, invoice_id, net)
+  return Ok(CheckoutResult { inv: inv1, led: led1 })
+}
+
+function run_subscription_cycle(
+  old_sub: subscription.Subscription,
+  new_sub: subscription.Subscription,
+  days_left: I64,
+  total_days: I64,
+  rec: usage.UsageRecord
+) -> Result<money.Money, Text> {
+  const pro = proration.prorate_change(old_sub, new_sub, days_left, total_days)?
+  const ov = usage.overage_charge(new_sub, rec)
+  return money.money_add(pro, ov)
+}
+
+function run_refund_flow(
+  refund_id: Text,
+  inv: invoice.Invoice,
+  requested: money.Money,
+  led: ledger.Ledger
+) -> Result<RefundFlowResult, Text> {
+  const r = refund.compute_refund(refund_id, inv, requested)?
+  const neg = money.money_new(0 - r.net_merchant_impact.amount, r.net_merchant_impact.currency)
+  const led1 = ledger.post_entry(led, inv.merchant_id, refund_id, neg)
+  return Ok(RefundFlowResult { outcome: r, led: led1 })
+}

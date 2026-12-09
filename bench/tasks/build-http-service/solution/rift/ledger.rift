@@ -1,0 +1,132 @@
+module ledger
+
+type Event = record {
+  event_id: Text
+  kind: Text
+  account: Text
+  amount: I64
+}
+
+type State = record {
+  balances: Map<Text, I64>
+  by_id: Map<Text, Event>
+  history: Map<Text, List<Event>>
+  accepted_count: I64
+  total_bal: I64
+}
+
+type ApplyOutcome = union {
+  Accepted(I64)
+  Duplicate(I64)
+  Conflict
+  InsufficientFunds(I64)
+  Overflow
+}
+
+type ApplyResult = record {
+  state: State
+  outcome: ApplyOutcome
+}
+
+function max_safe_balance() -> I64 {
+  return 9007199254740991
+}
+
+function empty_state() -> State {
+  return State {
+    balances: map_empty<Text, I64>()
+    by_id: map_empty<Text, Event>()
+    history: map_empty<Text, List<Event>>()
+    accepted_count: 0
+    total_bal: 0
+  }
+}
+
+function get_balance(st: State, account: Text) -> I64 {
+  return map_get_or<Text, I64>(st.balances, account, 0)
+}
+
+function apply_event(st: State, ev: Event) -> ApplyResult {
+  const cur = get_balance(st, ev.account)
+  match map_get<Text, Event>(st.by_id, ev.event_id) {
+    Some(prev) => {
+      if prev.kind == ev.kind && prev.account == ev.account && prev.amount == ev.amount {
+        return ApplyResult { state: st, outcome: ApplyOutcome.Duplicate(cur) }
+      }
+      return ApplyResult { state: st, outcome: ApplyOutcome.Conflict }
+    }
+    None => {}
+  }
+
+  var next_bal = cur
+  var next_total = st.total_bal
+  const limit = max_safe_balance()
+  if ev.kind == "credit" {
+    if ev.amount > limit {
+      return ApplyResult { state: st, outcome: ApplyOutcome.Overflow }
+    }
+    const nb = match int_add_checked(cur, ev.amount) {
+      Some(v) => v
+      None => { return ApplyResult { state: st, outcome: ApplyOutcome.Overflow } }
+    }
+    const nt = match int_add_checked(st.total_bal, ev.amount) {
+      Some(v) => v
+      None => { return ApplyResult { state: st, outcome: ApplyOutcome.Overflow } }
+    }
+    if nb > limit || nt > limit {
+      return ApplyResult { state: st, outcome: ApplyOutcome.Overflow }
+    }
+    next_bal = nb
+    next_total = nt
+  } else {
+    if cur < ev.amount {
+      return ApplyResult { state: st, outcome: ApplyOutcome.InsufficientFunds(cur) }
+    }
+    next_bal = cur - ev.amount
+    next_total = st.total_bal - ev.amount
+  }
+
+  const new_balances = map_set<Text, I64>(st.balances, ev.account, next_bal)
+  const new_by_id = map_set<Text, Event>(st.by_id, ev.event_id, ev)
+  const empty_evs: List<Event> = []
+  const prev_hist = map_get_or<Text, List<Event>>(st.history, ev.account, empty_evs)
+  const next_hist = list_push<Event>(prev_hist, ev)
+  const new_history = map_set<Text, List<Event>>(st.history, ev.account, next_hist)
+  const next_state = State {
+    balances: new_balances
+    by_id: new_by_id
+    history: new_history
+    accepted_count: st.accepted_count + 1
+    total_bal: next_total
+  }
+  return ApplyResult { state: next_state, outcome: ApplyOutcome.Accepted(next_bal) }
+}
+
+function account_history(st: State, account: Text, limit: Option<I64>) -> List<Event> {
+  const empty_evs: List<Event> = []
+  const full = map_get_or<Text, List<Event>>(st.history, account, empty_evs)
+  const n = list_length<Event>(full)
+  match limit {
+    None => { return full }
+    Some(lim) => {
+      if lim >= n {
+        return full
+      }
+      var out: List<Event> = []
+      var i = n - lim
+      while i < n {
+        out = list_push<Event>(out, full[i])
+        i = i + 1
+      }
+      return out
+    }
+  }
+}
+
+function total_balance(st: State) -> I64 {
+  return st.total_bal
+}
+
+function account_count(st: State) -> I64 {
+  return list_length<Text>(map_keys<Text, I64>(st.balances))
+}

@@ -1,0 +1,24 @@
+module oracle_driver
+
+import import_json
+import main
+import money
+
+function run_oracle() -> Result<Unit, Text>
+effects { io }
+{
+  main.main()?
+  const neg_eur = import_json.parse_money_text("-0.05 EUR")?
+  const jpy0 = import_json.parse_money_text("0 JPY")?
+  const jpy_neg = import_json.parse_money_text("-42 JPY")?
+  print("ORC_FMT " + money.money_format(neg_eur) + " | " + money.money_format(jpy0) + " | " + money.money_format(jpy_neg))
+  const e1 = import_json.parse_money_text("1.00 EUR")?
+  const j1 = import_json.parse_money_text("100 JPY")?
+  match money.money_sub(e1, j1) {
+    Ok(_) => { print("ORC_SUB BAD") }
+    Err(e) => { print("ORC_SUB " + e) }
+  }
+  const p = import_json.parse_money_text("-999 JPY")?
+  print("ORC_PARSE " + money.money_format(p))
+  return Ok(())
+}

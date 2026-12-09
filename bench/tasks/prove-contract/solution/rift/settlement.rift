@@ -1,0 +1,229 @@
+module settlement
+
+type Fill = record {
+  qty: I64
+  price: I64
+}
+
+/// Exact floor((a * b) / d) without I64 overflow for 0 <= a <= 1e12,
+/// 0 <= b <= 1e9, 1 <= d <= 1e12, b <= d (so exact result <= a <= 1e12).
+function mul_div_floor(a: I64, b: I64, d: I64) -> I64
+requires a >= 0 && a <= 1000000000000
+requires b >= 0 && b <= 1000000000
+requires d >= 1 && d <= 1000000000000
+requires b <= d
+ensures result >= 0
+{
+  const q = a / d
+  const r = a % d
+  // Split b = b_hi * 1_000_000 + b_lo (b_hi <= 1000, b_lo < 1_000_000).
+  const b_hi = b / 1000000
+  const b_lo = b % 1000000
+  // r <= 1e12, b_hi <= 1000 => r * b_hi <= 1e15.
+  const p_hi = r * b_hi
+  const q_hi = p_hi / d
+  const r_hi = p_hi % d
+  // Scale r_hi by 1_000_000 in two *1000 steps (each <= 1e15).
+  const s1 = r_hi * 1000
+  const q1 = s1 / d
+  const rem1 = s1 % d
+  const s2 = rem1 * 1000
+  const q2 = s2 / d
+  const rem2 = s2 % d
+  // r * b_lo <= 1e12 * 1e6 = 1e18 (fits in I64).
+  const p_lo = r * b_lo
+  const q_lo = p_lo / d
+  const rem_lo = p_lo % d
+  const carry = (rem2 + rem_lo) / d
+  // Split q = q_hi_p * 1_000_000 + q_lo_p so each product fits in I64.
+  const qb_a = if q <= 1000000000 {
+    q * b
+  } else {
+    const qh = q / 1000000
+    const ql = q % 1000000
+    const p1 = if qh <= 1000000 && b <= 1000000 { qh * b * 1000000 } else { 1000000000000 }
+    const p2 = if ql <= 1000000 && b <= 1000000 { ql * b } else { 1000000000000 }
+    p1 + p2
+  }
+  const hi_part = if q_hi <= 1000000000 { q_hi * 1000000 } else { 1000000000000 }
+  const m1 = if q1 <= 1000000000000 { q1 * 1000 } else { 1000000000000 }
+  const sum1 = if qb_a <= 1000000000000 && hi_part <= 1000000000000 { qb_a + hi_part } else { 1000000000000 }
+  const sum2 = if sum1 <= 2000000000000 && m1 <= 1000000000000 { sum1 + m1 } else { 1000000000000 }
+  const sum3 = if sum2 <= 3000000000000 && q2 <= 1000000000000 { sum2 + q2 } else { 1000000000000 }
+  const sum4 = if sum3 <= 4000000000000 && q_lo <= 1000000000000 { sum3 + q_lo } else { 1000000000000 }
+  return if sum4 <= 5000000000000 && carry <= 1000000000000 { sum4 + carry } else { 1000000000000 }
+}
+
+function fee_core(amount: I64, bps: I64) -> I64
+requires amount >= 0 && amount <= 1000000000000
+requires bps >= 0 && bps <= 10000
+ensures result >= 0
+{
+  const q = amount / 10000
+  const r = amount % 10000
+  return q * bps + (r * bps) / 10000
+}
+
+function calc_fee_bps(amount: I64, bps: I64) -> Result<I64, Text>
+example calc_fee_bps(100000, 250) == Ok(2500)
+example calc_fee_bps(1000000000000, 9999) == Ok(999900000000)
+example calc_fee_bps(-1, 100) == Err("amount out of range")
+{
+  if amount < 0 || amount > 1000000000000 {
+    return Err("amount out of range")
+  }
+  if bps < 0 || bps > 10000 {
+    return Err("bps out of range")
+  }
+  return Ok(fee_core(amount, bps))
+}
+
+function allocate_pro_rata(total: I64, weights: List<I64>) -> Result<List<I64>, Text>
+example allocate_pro_rata(100, [1, 1, 1]) == Ok([34, 33, 33])
+example allocate_pro_rata(100, [0, 0]) == Err("zero weight sum")
+{
+  if total < 0 || total > 1000000000000 {
+    return Err("total out of range")
+  }
+  const n = list_length<I64>(weights)
+  if n == 0 || n > 1000 {
+    return Err("weights length out of range")
+  }
+  var sum = 0
+  var idx = 0
+  while idx < n {
+    const w = weights[idx]
+    if w < 0 || w > 1000000000 {
+      return Err("weight out of range")
+    }
+    if sum > 1000000000000 - w {
+      return Err("weight sum overflow")
+    }
+    sum = sum + w
+    idx = idx + 1
+  }
+  if sum <= 0 || sum > 1000000000000 {
+    return Err("zero weight sum")
+  }
+  var shares: List<I64> = []
+  var assigned = 0
+  var i = 0
+  while i < n {
+    const w = weights[i]
+    if w < 0 || w > 1000000000 || w > sum {
+      return Err("weight out of range")
+    }
+    const share = mul_div_floor(total, w, sum)
+    const bounded_share = if share > total { total } else { share }
+    shares = list_push<I64>(shares, bounded_share)
+    if assigned <= 1000000000000 - bounded_share {
+      assigned = assigned + bounded_share
+    }
+    i = i + 1
+  }
+  var rem = if total > assigned { total - assigned } else { 0 }
+  var pass = 0
+  while rem > 0 && pass < 2 {
+    var j = 0
+    while j < n && rem > 0 {
+      if weights[j] > 0 && j < list_length<I64>(shares) {
+        const cur = shares[j]
+        if cur >= 0 && cur < 1000000000000 {
+          shares = list_set<I64>(shares, j, cur + 1)
+          rem = rem - 1
+        }
+      }
+      j = j + 1
+    }
+    pass = pass + 1
+  }
+  return Ok(shares)
+}
+
+function vwap_price(fills: List<Fill>) -> Result<I64, Text>
+example vwap_price([Fill { qty: 10, price: 100 }, Fill { qty: 30, price: 200 }]) == Ok(175)
+example vwap_price([]) == Err("empty fills")
+{
+  const n = list_length<Fill>(fills)
+  if n == 0 || n > 1000 {
+    return Err("empty fills")
+  }
+  var total_notional = 0
+  var total_qty = 0
+  var i = 0
+  while i < n {
+    const f = fills[i]
+    const fq = f.qty
+    const fp = f.price
+    if fq <= 0 || fq > 1000000 {
+      return Err("qty out of range")
+    }
+    if fp < 0 || fp > 1000000000 {
+      return Err("price out of range")
+    }
+    const term = fq * fp
+    if total_notional > 4000000000000000000 - term {
+      return Err("notional overflow")
+    }
+    if total_qty > 1000000000 - fq {
+      return Err("qty overflow")
+    }
+    total_notional = total_notional + term
+    total_qty = total_qty + fq
+    i = i + 1
+  }
+  if total_qty <= 0 {
+    return Err("zero qty")
+  }
+  return Ok(total_notional / total_qty)
+}
+
+function net_core(gross: I64, fee: I64, rebate: I64, cap: I64) -> I64
+requires gross >= 0 && gross <= 1000000000000
+requires fee >= 0 && fee <= gross
+requires rebate >= 0 && rebate <= 1000000000000
+requires cap >= 0 && cap <= 1000000000000
+ensures result >= 0 && result <= cap
+{
+  const after_fee = gross - fee
+  const raw = after_fee + rebate
+  if raw > cap {
+    return cap
+  }
+  return raw
+}
+
+function net_settlement(gross: I64, fee: I64, rebate: I64, cap: I64) -> Result<I64, Text>
+example net_settlement(1000, 100, 50, 2000) == Ok(950)
+example net_settlement(1000, 100, 500, 1200) == Ok(1200)
+example net_settlement(100, 200, 0, 1000) == Err("fee exceeds gross")
+{
+  if gross < 0 || gross > 1000000000000 {
+    return Err("gross out of range")
+  }
+  if fee < 0 || fee > gross {
+    return Err("fee exceeds gross")
+  }
+  if rebate < 0 || rebate > 1000000000000 {
+    return Err("rebate out of range")
+  }
+  if cap < 0 || cap > 1000000000000 {
+    return Err("cap out of range")
+  }
+  return Ok(net_core(gross, fee, rebate, cap))
+}
+
+law fee_core_nonnegative(amount: I64, bps: I64) {
+  if amount >= 0 && amount <= 1000000000000 && bps >= 0 && bps <= 10000 {
+    return fee_core(amount, bps) >= 0
+  }
+  return true
+}
+
+law net_core_within_cap(gross: I64, fee: I64, rebate: I64, cap: I64) {
+  if gross >= 0 && gross <= 1000000000000 && fee >= 0 && fee <= gross && rebate >= 0 && rebate <= 1000000000000 && cap >= 0 && cap <= 1000000000000 {
+    const v = net_core(gross, fee, rebate, cap)
+    return v >= 0 && v <= cap
+  }
+  return true
+}

@@ -1,0 +1,23 @@
+module shipping
+
+import cart
+import money
+
+type ShippingQuote = record {
+  method: Text
+  cost: I64
+}
+
+function free_shipping_threshold() -> I64 {
+  return 10000
+}
+
+function estimate_shipping(c: cart.Cart, discounted_sub: I64) -> ShippingQuote {
+  if discounted_sub >= free_shipping_threshold() {
+    return ShippingQuote { method: "free", cost: money.money_zero() }
+  }
+  const w = cart.cart_total_weight(c)
+  const base = 500
+  const extra = (w / 500) * 150
+  return ShippingQuote { method: "standard", cost: money.money_add(base, extra) }
+}

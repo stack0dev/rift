@@ -1,0 +1,206 @@
+module webhook
+
+import ledger
+
+type HttpReply = record {
+  status: I64
+  body: Text
+}
+
+type WebhookResult = record {
+  state: ledger.State
+  reply: HttpReply
+}
+
+type ParsedSig = record {
+  ts: I64
+  sig_bytes: Bytes
+}
+
+function json_obj(pairs: List<Pair>) -> Text {
+  var m = map_empty<Text, Json>()
+  for p in pairs {
+    m = map_set<Text, Json>(m, p.k, p.v)
+  }
+  return json_text(Json.Object(m))
+}
+
+type Pair = record {
+  k: Text
+  v: Json
+}
+
+function err_reply(status: I64, code: Text) -> HttpReply {
+  return HttpReply {
+    status: status
+    body: json_obj([Pair { k: "error", v: Json.Text(code) }])
+  }
+}
+
+function parse_sig_header(raw: Text) -> Option<ParsedSig> {
+  const parts = text_split(raw, ",")
+  var has_t = false
+  var ts = 0
+  var has_v1 = false
+  var v1_hex = ""
+  for p in parts {
+    const item = text_trim(p)
+    if text_starts_with(item, "t=") {
+      const rest = text_slice(item, 2, text_length(item))
+      match int_of_text(rest) {
+        Some(n) => {
+          ts = n
+          has_t = true
+        }
+        None => { return None }
+      }
+    } else if text_starts_with(item, "v1=") {
+      v1_hex = text_slice(item, 3, text_length(item))
+      has_v1 = true
+    }
+  }
+  if !has_t || !has_v1 || text_length(v1_hex) != 64 {
+    return None
+  }
+  match bytes_of_hex(v1_hex) {
+    Some(bs) => {
+      if bytes_length(bs) != 32 {
+        return None
+      }
+      return Some(ParsedSig { ts: ts, sig_bytes: bs })
+    }
+    None => { return None }
+  }
+}
+
+function get_str(obj: Map<Text, Json>, key: Text) -> Option<Text> {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Text(s)) => {
+      if text_length(s) > 0 { return Some(s) }
+      return None
+    }
+    _ => { return None }
+  }
+}
+
+function get_pos_int(obj: Map<Text, Json>, key: Text) -> Option<I64> {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Int(n)) => {
+      if n > 0 { return Some(n) }
+      return None
+    }
+    _ => { return None }
+  }
+}
+
+function handle_webhook(
+  st: ledger.State,
+  secret: Text,
+  headers: Map<Text, Text>,
+  raw_body: Text
+) -> WebhookResult {
+  const sig_hdr = map_get<Text, Text>(headers, "x-signature")
+  const now_hdr = map_get<Text, Text>(headers, "x-now-epoch")
+  const sig_raw = match sig_hdr {
+    Some(s) => s
+    None => { return WebhookResult { state: st, reply: err_reply(401, "invalid_signature") } }
+  }
+  const now_raw = match now_hdr {
+    Some(s) => s
+    None => { return WebhookResult { state: st, reply: err_reply(401, "invalid_signature") } }
+  }
+  const now_epoch = match int_of_text(text_trim(now_raw)) {
+    Some(n) => n
+    None => { return WebhookResult { state: st, reply: err_reply(401, "invalid_signature") } }
+  }
+  const parsed = match parse_sig_header(sig_raw) {
+    Some(p) => p
+    None => { return WebhookResult { state: st, reply: err_reply(401, "invalid_signature") } }
+  }
+
+  const diff_opt = int_sub_checked(now_epoch, parsed.ts)
+  const in_window = match diff_opt {
+    Some(d) => d >= -300 && d <= 300
+    None => false
+  }
+  if !in_window {
+    return WebhookResult { state: st, reply: err_reply(401, "timestamp_out_of_range") }
+  }
+
+  const msg = text_of_int(parsed.ts) + "." + raw_body
+  const expected = hmac_sha256(bytes_of_text(secret), bytes_of_text(msg))
+  if !bytes_eq_const(expected, parsed.sig_bytes) {
+    return WebhookResult { state: st, reply: err_reply(401, "invalid_signature") }
+  }
+
+  const jv = match json_parse(raw_body) {
+    Ok(v) => v
+    Err(_) => { return WebhookResult { state: st, reply: err_reply(400, "invalid_payload") } }
+  }
+  const obj = match jv {
+    Json.Object(m) => m
+    _ => { return WebhookResult { state: st, reply: err_reply(400, "invalid_payload") } }
+  }
+  const event_id = match get_str(obj, "event_id") {
+    Some(s) => s
+    None => { return WebhookResult { state: st, reply: err_reply(400, "invalid_payload") } }
+  }
+  const kind = match get_str(obj, "kind") {
+    Some(s) => s
+    None => { return WebhookResult { state: st, reply: err_reply(400, "invalid_payload") } }
+  }
+  if kind != "credit" && kind != "debit" {
+    return WebhookResult { state: st, reply: err_reply(400, "invalid_payload") }
+  }
+  const account = match get_str(obj, "account") {
+    Some(s) => s
+    None => { return WebhookResult { state: st, reply: err_reply(400, "invalid_payload") } }
+  }
+  const amount = match get_pos_int(obj, "amount") {
+    Some(n) => n
+    None => { return WebhookResult { state: st, reply: err_reply(400, "invalid_payload") } }
+  }
+
+  const ev = ledger.Event {
+    event_id: event_id
+    kind: kind
+    account: account
+    amount: amount
+  }
+  const res = ledger.apply_event(st, ev)
+  match res.outcome {
+    ledger.ApplyOutcome.Accepted(bal) => {
+      const body = json_obj([
+        Pair { k: "status", v: Json.Text("accepted") }
+        Pair { k: "event_id", v: Json.Text(event_id) }
+        Pair { k: "balance", v: Json.Int(bal) }
+      ])
+      return WebhookResult { state: res.state, reply: HttpReply { status: 201, body: body } }
+    }
+    ledger.ApplyOutcome.Duplicate(bal) => {
+      const body = json_obj([
+        Pair { k: "status", v: Json.Text("duplicate") }
+        Pair { k: "event_id", v: Json.Text(event_id) }
+        Pair { k: "balance", v: Json.Int(bal) }
+      ])
+      return WebhookResult { state: res.state, reply: HttpReply { status: 200, body: body } }
+    }
+    ledger.ApplyOutcome.Conflict => {
+      const body = json_obj([
+        Pair { k: "error", v: Json.Text("idempotency_conflict") }
+        Pair { k: "event_id", v: Json.Text(event_id) }
+      ])
+      return WebhookResult { state: res.state, reply: HttpReply { status: 409, body: body } }
+    }
+    ledger.ApplyOutcome.InsufficientFunds(bal) => {
+      const body = json_obj([
+        Pair { k: "error", v: Json.Text("insufficient_funds") }
+        Pair { k: "balance", v: Json.Int(bal) }
+      ])
+      return WebhookResult { state: res.state, reply: HttpReply { status: 422, body: body } }
+    }
+    ledger.ApplyOutcome.Overflow => {
+      return WebhookResult { state: res.state, reply: err_reply(422, "balance_overflow") }
+    }
+  }
+}

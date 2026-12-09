@@ -1,0 +1,72 @@
+module money
+
+import currency
+
+type Money = record {
+  amount: I64
+  currency: currency.Currency
+}
+
+function money_new(amount: I64, c: currency.Currency) -> Money {
+  return Money { amount: amount, currency: c }
+}
+
+function money_zero(c: currency.Currency) -> Money {
+  return Money { amount: 0, currency: c }
+}
+
+function ensure_same_currency(a: Money, b: Money) -> Result<currency.Currency, Text> {
+  if !currency.currency_eq(a.currency, b.currency) {
+    return Err("currency mismatch: " + currency.currency_code(a.currency) + " vs " + currency.currency_code(b.currency))
+  }
+  return Ok(a.currency)
+}
+
+function money_add(a: Money, b: Money) -> Result<Money, Text> {
+  const c = ensure_same_currency(a, b)?
+  return Ok(Money { amount: a.amount + b.amount, currency: c })
+}
+
+function money_sub(a: Money, b: Money) -> Result<Money, Text> {
+  const c = ensure_same_currency(a, b)?
+  return Ok(Money { amount: a.amount - b.amount, currency: c })
+}
+
+function money_scale_bps(a: Money, bps: I64) -> Money {
+  return Money { amount: (a.amount * bps) / 10000, currency: a.currency }
+}
+
+function money_mul(a: Money, qty: I64) -> Money {
+  return Money { amount: a.amount * qty, currency: a.currency }
+}
+
+function money_min(a: Money, b: Money) -> Result<Money, Text> {
+  const c = ensure_same_currency(a, b)?
+  const amt = if a.amount < b.amount { a.amount } else { b.amount }
+  return Ok(Money { amount: amt, currency: c })
+}
+
+function money_max(a: Money, b: Money) -> Result<Money, Text> {
+  const c = ensure_same_currency(a, b)?
+  const amt = if a.amount > b.amount { a.amount } else { b.amount }
+  return Ok(Money { amount: amt, currency: c })
+}
+
+function money_format(m: Money) -> Text {
+  const code = currency.currency_code(m.currency)
+  const dec = currency.minor_decimals(m.currency)
+  var neg = false
+  var v = m.amount
+  if v < 0 {
+    neg = true
+    v = 0 - v
+  }
+  const sign = if neg { "-" } else { "" }
+  if dec == 0 {
+    return sign + text_of_int(v) + " " + code
+  }
+  const whole = v / 100
+  const frac = v % 100
+  const frac_str = if frac < 10 { "0" + text_of_int(frac) } else { text_of_int(frac) }
+  return sign + text_of_int(whole) + "." + frac_str + " " + code
+}

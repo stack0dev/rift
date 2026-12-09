@@ -1,0 +1,18 @@
+module audit
+
+import invoice
+import money
+import payout
+import refund
+
+function audit_invoice(inv: invoice.Invoice) -> Text {
+  return "AUDIT inv=" + inv.invoice_id + " total=" + money.money_format(inv.total) + " fees=" + money.money_format(inv.fees)
+}
+
+function audit_refund(r: refund.RefundOutcome) -> Text {
+  return "AUDIT ref=" + r.refund_id + " amt=" + money.money_format(r.refund_amount) + " impact=" + money.money_format(r.net_merchant_impact)
+}
+
+function audit_payout(p: payout.PayoutBatch) -> Text {
+  return "AUDIT payout=" + p.merchant_id + " net=" + money.money_format(p.net_payout)
+}

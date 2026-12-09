@@ -1,0 +1,45 @@
+module report_merchant
+
+import currency
+import invoice
+import money
+
+type CurrencyRollup = record {
+  currency: currency.Currency
+  order_count: I64
+  gross_revenue: money.Money
+  total_fees: money.Money
+  net_revenue: money.Money
+}
+
+type MerchantRollup = record {
+  merchant_id: Text
+  by_currency: List<CurrencyRollup>
+}
+
+function build_merchant_rollup(merchant_id: Text, invoices: List<invoice.Invoice>) -> Result<MerchantRollup, Text> {
+  var rows: List<CurrencyRollup> = []
+  for c in currency.all_currencies() {
+    var count = 0
+    var gross = money.money_zero(c)
+    var fees = money.money_zero(c)
+    for inv in invoices {
+      if inv.merchant_id == merchant_id && currency.currency_eq(inv.total.currency, c) {
+        count = count + 1
+        gross = money.money_add(gross, inv.total)?
+        fees = money.money_add(fees, inv.fees)?
+      }
+    }
+    if count > 0 {
+      const net = money.money_sub(gross, fees)?
+      rows = list_push<CurrencyRollup>(rows, CurrencyRollup {
+        currency: c
+        order_count: count
+        gross_revenue: gross
+        total_fees: fees
+        net_revenue: net
+      })
+    }
+  }
+  return Ok(MerchantRollup { merchant_id: merchant_id, by_currency: rows })
+}

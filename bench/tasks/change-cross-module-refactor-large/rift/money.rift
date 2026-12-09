@@ -1,0 +1,46 @@
+module money
+
+// Legacy starter: all money values are plain integer cents, implicitly USD.
+function money_zero() -> I64 {
+  return 0
+}
+
+function money_add(a: I64, b: I64) -> I64 {
+  return a + b
+}
+
+function money_sub(a: I64, b: I64) -> I64 {
+  return a - b
+}
+
+function money_scale_bps(a: I64, bps: I64) -> I64 {
+  return (a * bps) / 10000
+}
+
+function money_mul(a: I64, qty: I64) -> I64 {
+  return a * qty
+}
+
+function money_min(a: I64, b: I64) -> I64 {
+  if a < b { return a }
+  return b
+}
+
+function money_max(a: I64, b: I64) -> I64 {
+  if a > b { return a }
+  return b
+}
+
+function money_format(amount: I64) -> Text {
+  var neg = false
+  var v = amount
+  if v < 0 {
+    neg = true
+    v = 0 - v
+  }
+  const whole = v / 100
+  const frac = v % 100
+  const frac_str = if frac < 10 { "0" + text_of_int(frac) } else { text_of_int(frac) }
+  const sign = if neg { "-" } else { "" }
+  return sign + text_of_int(whole) + "." + frac_str + " USD"
+}

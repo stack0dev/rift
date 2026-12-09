@@ -1,0 +1,22 @@
+module catalog
+
+import money
+
+type Product = record {
+  sku: Text
+  unit_price: I64
+  tax_bps: I64
+  weight_g: I64
+}
+
+function make_product(sku: Text, unit_price: I64, tax_bps: I64, weight_g: I64) -> Product {
+  return Product { sku: sku, unit_price: unit_price, tax_bps: tax_bps, weight_g: weight_g }
+}
+
+function catalog_line_total(p: Product, qty: I64) -> I64 {
+  return money.money_mul(p.unit_price, qty)
+}
+
+function catalog_label(p: Product) -> Text {
+  return p.sku + "@" + money.money_format(p.unit_price)
+}

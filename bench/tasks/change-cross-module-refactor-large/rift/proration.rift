@@ -1,0 +1,11 @@
+module proration
+
+import money
+import subscription
+
+function prorate_change(old_sub: subscription.Subscription, new_sub: subscription.Subscription, days_left: I64, total_days: I64) -> I64 {
+  const old_m = subscription.recurring_charge(old_sub)
+  const new_m = subscription.recurring_charge(new_sub)
+  const diff = money.money_sub(new_m, old_m)
+  return (diff * days_left) / total_days
+}

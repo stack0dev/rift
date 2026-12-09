@@ -1,0 +1,46 @@
+module settlement
+
+type Fill = record {
+  qty: I64
+  price: I64
+}
+
+function calc_fee_bps(amount: I64, bps: I64) -> Result<I64, Text> {
+  if bps < 0 {
+    return Err("negative bps")
+  }
+  return Ok((amount * bps) / 10000)
+}
+
+function allocate_pro_rata(total: I64, weights: List<I64>) -> Result<List<I64>, Text> {
+  var sum = 0
+  for w in weights {
+    sum = sum + w
+  }
+  var out: List<I64> = []
+  for w in weights {
+    out = list_push<I64>(out, (total * w) / sum)
+  }
+  return Ok(out)
+}
+
+function vwap_price(fills: List<Fill>) -> Result<I64, Text> {
+  var notional = 0
+  var qty = 0
+  for f in fills {
+    notional = notional + f.qty * f.price
+    qty = qty + f.qty
+  }
+  return Ok(notional / qty)
+}
+
+function net_settlement(gross: I64, fee: I64, rebate: I64, cap: I64) -> Result<I64, Text> {
+  const raw = gross - fee + rebate
+  if raw < 0 {
+    return Ok(0)
+  }
+  if raw > cap {
+    return Ok(cap)
+  }
+  return Ok(raw)
+}

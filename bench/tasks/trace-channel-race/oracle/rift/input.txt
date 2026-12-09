@@ -1,0 +1,23 @@
+INIT acct_a 5000
+INIT acct_b 3000
+INIT acct_c 1500
+INIT acct_d 800
+INIT acct_e 0
+TX 10 acct_a acct_b 2000 18
+TX 11 acct_a acct_c 2000 0
+TX 12 acct_a acct_d 2000 0
+TX 10 acct_a acct_b 2000 0
+TX 13 acct_b acct_e 4500 20
+TX 14 acct_b acct_c 1000 5
+TX 15 acct_c acct_d 3000 15
+TX 16 acct_d acct_e 2500 0
+TX 17 acct_e acct_a 1000 15
+TX 18 acct_e acct_b 0 0
+TX 19 acct_e acct_e 100 0
+TX 20 acct_d acct_c 500 20
+TX 15 acct_c acct_d 3000 0
+TX 21 acct_a acct_e 950 0
+TX 22 acct_b acct_d 400 15
+TX 23 acct_c acct_a 1200 0
+TX 24 acct_e acct_c 900 15
+TX 25 acct_d acct_b 700 0

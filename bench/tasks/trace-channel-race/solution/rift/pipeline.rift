@@ -1,0 +1,136 @@
+module pipeline
+
+type Transfer = record {
+  id: I64
+  from: Text
+  to: Text
+  amount: I64
+  delay_ms: I64
+}
+
+type Checked = record {
+  tx: Transfer
+  fee: I64
+  struct_ok: Bool
+}
+
+type Summary = record {
+  applied: I64
+  rejected: I64
+  skipped_dup: I64
+  balances: Map<Text, I64>
+}
+
+function worker(jobs: Channel<Transfer>, out: Channel<Checked>) -> Unit
+effects { clock }
+{
+  while true {
+    match receive<Transfer>(jobs) {
+      None => return ()
+      Some(tx) => {
+        if tx.delay_ms > 0 {
+          sleep_ms(tx.delay_ms)
+        }
+        const struct_ok = tx.amount > 0 && tx.from != tx.to
+        const fee = if struct_ok { tx.amount / 100 } else { 0 }
+        send<Checked>(out, Checked { tx: tx, fee: fee, struct_ok: struct_ok })
+      }
+    }
+  }
+}
+
+function sort_checked(items: List<Checked>) -> List<Checked> {
+  var out: List<Checked> = []
+  for item in items {
+    var next: List<Checked> = []
+    var inserted = false
+    for cur in out {
+      if !inserted && item.tx.id < cur.tx.id {
+        next = list_push<Checked>(next, item)
+        inserted = true
+      }
+      next = list_push<Checked>(next, cur)
+    }
+    if !inserted {
+      next = list_push<Checked>(next, item)
+    }
+    out = next
+  }
+  return out
+}
+
+function dispatch(jobs: Channel<Transfer>, unique: List<Transfer>) -> Unit {
+  for tx in unique {
+    send<Transfer>(jobs, tx)
+  }
+  close<Transfer>(jobs)
+}
+
+function settle(initial: Map<Text, I64>, transfers: List<Transfer>) -> Summary
+effects { clock }
+{
+  const jobs = channel<Transfer>(128)
+  const out = channel<Checked>(128)
+  var balances = map_set<Text, I64>(initial, "FEE_POOL", map_get_or<Text, I64>(initial, "FEE_POOL", 0))
+
+  // Deduplicate by id before dispatch (preserving first occurrence).
+  var seen = map_empty<I64, Bool>()
+  var unique: List<Transfer> = []
+  var skipped_dup = 0
+  for tx in transfers {
+    if map_has<I64, Bool>(seen, tx.id) {
+      skipped_dup = skipped_dup + 1
+    } else {
+      seen = map_set<I64, Bool>(seen, tx.id, true)
+      unique = list_push<Transfer>(unique, tx)
+    }
+  }
+
+  var workers: List<Task<Unit>> = []
+  var w = 0
+  while w < 4 {
+    workers = list_push<Task<Unit>>(workers, spawn worker(jobs, out))
+    w = w + 1
+  }
+  const dispatcher = spawn dispatch(jobs, unique)
+
+  // Drain every single validated result before finishing.
+  var collected: List<Checked> = []
+  const expected = list_length<Transfer>(unique)
+  var got_count = 0
+  while got_count < expected {
+    match receive<Checked>(out) {
+      None => break
+      Some(c) => {
+        collected = list_push<Checked>(collected, c)
+        got_count = got_count + 1
+      }
+    }
+  }
+  const _ = wait<Unit>(dispatcher)
+  for t in workers {
+    const _ = wait<Unit>(t)
+  }
+  close<Checked>(out)
+
+  // Apply validated transfers in canonical ascending id order against live balances.
+  const ordered = sort_checked(collected)
+  var applied = 0
+  var rejected = 0
+  for c in ordered {
+    const from_b = map_get_or<Text, I64>(balances, c.tx.from, 0)
+    if c.struct_ok && from_b >= c.tx.amount && from_b - c.tx.amount >= c.fee {
+      const rem_from = (from_b - c.tx.amount) - c.fee
+      balances = map_set<Text, I64>(balances, c.tx.from, rem_from)
+      const to_b = map_get_or<Text, I64>(balances, c.tx.to, 0)
+      balances = map_set<Text, I64>(balances, c.tx.to, to_b + c.tx.amount)
+      const pool_b = map_get_or<Text, I64>(balances, "FEE_POOL", 0)
+      balances = map_set<Text, I64>(balances, "FEE_POOL", pool_b + c.fee)
+      applied = applied + 1
+    } else {
+      rejected = rejected + 1
+    }
+  }
+
+  return Summary { applied: applied, rejected: rejected, skipped_dup: skipped_dup, balances: balances }
+}

@@ -1,0 +1,94 @@
+module oracle_driver
+import settlement
+
+function fmt_res(r: Result<I64, Text>) -> Text {
+  match r {
+    Ok(v) => return "OK:" + text_of_int(v)
+    Err(_) => return "ERR"
+  }
+}
+
+function fmt_list_res(r: Result<List<I64>, Text>) -> Text {
+  match r {
+    Ok(xs) => {
+      var parts: List<Text> = []
+      for x in xs {
+        parts = list_push<Text>(parts, text_of_int(x))
+      }
+      return "OK:" + text_join(parts, ",")
+    }
+    Err(_) => return "ERR"
+  }
+}
+
+function run_oracle() -> Unit
+effects { io }
+{
+  // 1. calc_fee_bps adversarial boundaries (including > 2^53 products!)
+  print("fee1=" + fmt_res(settlement.calc_fee_bps(1000000000000, 9999)))
+  print("fee2=" + fmt_res(settlement.calc_fee_bps(999999999997, 9997)))
+  print("fee3=" + fmt_res(settlement.calc_fee_bps(0, 10000)))
+  print("fee4=" + fmt_res(settlement.calc_fee_bps(1000000000000, 0)))
+  print("fee5=" + fmt_res(settlement.calc_fee_bps(1000000000001, 1)))
+  print("fee6=" + fmt_res(settlement.calc_fee_bps(100, 10001)))
+  print("fee7=" + fmt_res(settlement.calc_fee_bps(-5, 10)))
+  print("fee8=" + fmt_res(settlement.calc_fee_bps(100, -1)))
+
+  // 2. allocate_pro_rata adversarial boundaries + exact conservation
+  print("alloc1=" + fmt_list_res(settlement.allocate_pro_rata(100, [1, 1, 1])))
+  print("alloc2=" + fmt_list_res(settlement.allocate_pro_rata(1000000000000, [333333333, 333333333, 333333334])))
+  print("alloc3=" + fmt_list_res(settlement.allocate_pro_rata(999999999999, [0, 7, 0, 13, 19])))
+  print("alloc4=" + fmt_list_res(settlement.allocate_pro_rata(10, [0, 0, 0])))
+  const empty_i64: List<I64> = []
+  const empty_fills: List<settlement.Fill> = []
+  print("alloc5=" + fmt_list_res(settlement.allocate_pro_rata(10, empty_i64)))
+  print("alloc6=" + fmt_list_res(settlement.allocate_pro_rata(-1, [1, 2])))
+  print("alloc7=" + fmt_list_res(settlement.allocate_pro_rata(10, [1, -2])))
+  print("alloc8=" + fmt_list_res(settlement.allocate_pro_rata(1000000000000, [1000000000, 999999999, 1])))
+
+  // 3. vwap_price adversarial boundaries (huge notionals > 2^53!)
+  print("vwap1=" + fmt_res(settlement.vwap_price([
+    settlement.Fill { qty: 1000000, price: 999999997 },
+    settlement.Fill { qty: 1000000, price: 999999999 },
+    settlement.Fill { qty: 1000000, price: 1000000000 }
+  ])))
+  print("vwap2=" + fmt_res(settlement.vwap_price(empty_fills)))
+  print("vwap3=" + fmt_res(settlement.vwap_price([settlement.Fill { qty: 0, price: 100 }])))
+  print("vwap4=" + fmt_res(settlement.vwap_price([settlement.Fill { qty: 10, price: -1 }])))
+  print("vwap5=" + fmt_res(settlement.vwap_price([settlement.Fill { qty: 1000001, price: 10 }])))
+
+  // 4. net_settlement boundaries
+  print("net1=" + fmt_res(settlement.net_settlement(1000000000000, 0, 1000000000000, 1000000000000)))
+  print("net2=" + fmt_res(settlement.net_settlement(1000000000000, 1000000000000, 42, 100)))
+  print("net3=" + fmt_res(settlement.net_settlement(500, 501, 10, 1000)))
+  print("net4=" + fmt_res(settlement.net_settlement(500, -1, 10, 1000)))
+  print("net5=" + fmt_res(settlement.net_settlement(500, 10, -1, 1000)))
+  print("net6=" + fmt_res(settlement.net_settlement(500, 10, 10, -1)))
+
+  // 5. 500 pseudo-random stress iterations verifying exact conservation & bounds
+  var s = 1234567
+  var ok_count = 0
+  var k = 0
+  while k < 500 {
+    s = (s * 1103515 + 12345) % 2147483647
+    const amt = (s % 1000000) * 999983 + (s % 997)
+    const bps = s % 10001
+    match settlement.calc_fee_bps(amt, bps) {
+      Ok(f) => if f >= 0 && f <= amt { ok_count = ok_count + 1 }
+      Err(_) => {}
+    }
+    const w1 = (s % 997) + 1
+    const w2 = ((s / 7) % 991) + 1
+    const w3 = ((s / 13) % 983)
+    match settlement.allocate_pro_rata(amt, [w1, w2, w3]) {
+      Ok(xs) => {
+        if list_length<I64>(xs) == 3 && xs[0] + xs[1] + xs[2] == amt && xs[0] >= 0 && xs[1] >= 0 && xs[2] >= 0 {
+          ok_count = ok_count + 1
+        }
+      }
+      Err(_) => {}
+    }
+    k = k + 1
+  }
+  print("stress_ok=" + text_of_int(ok_count))
+}

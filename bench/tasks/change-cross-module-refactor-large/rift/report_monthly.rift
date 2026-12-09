@@ -1,0 +1,18 @@
+module report_monthly
+
+import invoice
+import money
+import refund
+
+function format_monthly_report(month: Text, invoices: List<invoice.Invoice>, refunds: List<refund.RefundOutcome>) -> Text {
+  var gross = money.money_zero()
+  for inv in invoices {
+    gross = money.money_add(gross, inv.total)
+  }
+  var refs = money.money_zero()
+  for r in refunds {
+    refs = money.money_add(refs, r.refund_amount)
+  }
+  const net = money.money_sub(gross, refs)
+  return "MONTHLY " + month + " gross=" + money.money_format(gross) + " refunds=" + money.money_format(refs) + " net=" + money.money_format(net)
+}

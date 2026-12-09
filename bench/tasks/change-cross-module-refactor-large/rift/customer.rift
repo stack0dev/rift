@@ -1,0 +1,26 @@
+module customer
+
+import money
+
+type Customer = record {
+  id: Text
+  tier: Text
+  credit_limit: I64
+  min_order: I64
+}
+
+function make_customer(id: Text, tier: Text, credit_limit: I64, min_order: I64) -> Customer {
+  return Customer { id: id, tier: tier, credit_limit: credit_limit, min_order: min_order }
+}
+
+function customer_within_credit(c: Customer, amount: I64) -> Bool {
+  return amount <= c.credit_limit
+}
+
+function customer_meets_min(c: Customer, subtotal: I64) -> Bool {
+  return subtotal >= c.min_order
+}
+
+function customer_summary(c: Customer) -> Text {
+  return c.id + "(" + c.tier + ",limit=" + money.money_format(c.credit_limit) + ")"
+}

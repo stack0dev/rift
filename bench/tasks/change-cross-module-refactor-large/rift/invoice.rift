@@ -1,0 +1,64 @@
+module invoice
+
+import money
+import pricing
+
+type Invoice = record {
+  invoice_id: Text
+  order_id: Text
+  merchant_id: Text
+  customer_id: Text
+  subtotal: I64
+  discount_total: I64
+  tax_total: I64
+  shipping_cost: I64
+  total: I64
+  fees: I64
+  paid: I64
+}
+
+function build_invoice(
+  invoice_id: Text,
+  order_id: Text,
+  merchant_id: Text,
+  customer_id: Text,
+  pb: pricing.PriceBreakdown
+) -> Invoice {
+  return Invoice {
+    invoice_id: invoice_id
+    order_id: order_id
+    merchant_id: merchant_id
+    customer_id: customer_id
+    subtotal: pb.subtotal
+    discount_total: pb.discount_total
+    tax_total: pb.tax_total
+    shipping_cost: pb.shipping_cost
+    total: pb.total
+    fees: pb.fees
+    paid: money.money_zero()
+  }
+}
+
+function invoice_mark_paid(inv: Invoice, amount: I64) -> Invoice {
+  return Invoice {
+    invoice_id: inv.invoice_id
+    order_id: inv.order_id
+    merchant_id: inv.merchant_id
+    customer_id: inv.customer_id
+    subtotal: inv.subtotal
+    discount_total: inv.discount_total
+    tax_total: inv.tax_total
+    shipping_cost: inv.shipping_cost
+    total: inv.total
+    fees: inv.fees
+    paid: money.money_add(inv.paid, amount)
+  }
+}
+
+function invoice_balance_due(inv: Invoice) -> I64 {
+  return money.money_sub(inv.total, inv.paid)
+}
+
+function invoice_net_merchant(inv: Invoice) -> I64 {
+  return money.money_sub(inv.total, inv.fees)
+}

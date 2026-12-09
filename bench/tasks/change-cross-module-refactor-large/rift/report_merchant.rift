@@ -1,0 +1,32 @@
+module report_merchant
+
+import invoice
+import money
+
+type MerchantRollup = record {
+  merchant_id: Text
+  order_count: I64
+  gross_revenue: I64
+  total_fees: I64
+  net_revenue: I64
+}
+
+function build_merchant_rollup(merchant_id: Text, invoices: List<invoice.Invoice>) -> MerchantRollup {
+  var count = 0
+  var gross = money.money_zero()
+  var fees = money.money_zero()
+  for inv in invoices {
+    if inv.merchant_id == merchant_id {
+      count = count + 1
+      gross = money.money_add(gross, inv.total)
+      fees = money.money_add(fees, inv.fees)
+    }
+  }
+  return MerchantRollup {
+    merchant_id: merchant_id
+    order_count: count
+    gross_revenue: gross
+    total_fees: fees
+    net_revenue: money.money_sub(gross, fees)
+  }
+}

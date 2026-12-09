@@ -1,0 +1,16 @@
+module fee
+
+import money
+
+function platform_fee(gross: I64) -> I64 {
+  return money.money_scale_bps(gross, 250)
+}
+
+function processing_fee(gross: I64) -> I64 {
+  const pct = money.money_scale_bps(gross, 290)
+  return money.money_add(pct, 30)
+}
+
+function total_fees(gross: I64) -> I64 {
+  return money.money_add(platform_fee(gross), processing_fee(gross))
+}

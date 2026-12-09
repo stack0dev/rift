@@ -1,0 +1,57 @@
+module import_json
+
+import currency
+import money
+
+function parse_money_text(raw: Text) -> Result<money.Money, Text> {
+  const parts = text_split(text_trim(raw), " ")
+  if list_length<Text>(parts) != 2 {
+    return Err("invalid money text")
+  }
+  const num_raw = parts[0]
+  const c = currency.parse_currency(parts[1])?
+  const dec = currency.minor_decimals(c)
+
+  var neg = false
+  var num = num_raw
+  if text_starts_with(num, "-") {
+    neg = true
+    num = text_slice(num, 1, text_length(num))
+  }
+  if text_length(num) == 0 {
+    return Err("empty amount")
+  }
+
+  const dot = text_split(num, ".")
+  if dec == 0 {
+    if list_length<Text>(dot) != 1 {
+      return Err("zero-decimal currency cannot have fractional digits")
+    }
+    match int_of_text(dot[0]) {
+      None => { return Err("bad integer amount") }
+      Some(w) => {
+        if w < 0 { return Err("bad sign") }
+        const amt = if neg { 0 - w } else { w }
+        return Ok(money.money_new(amt, c))
+      }
+    }
+  }
+
+  if list_length<Text>(dot) != 2 || text_length(dot[1]) != 2 {
+    return Err("expected 2 decimal places")
+  }
+  const w = match int_of_text(dot[0]) {
+    Some(n) => n
+    None => { return Err("bad whole part") }
+  }
+  const f = match int_of_text(dot[1]) {
+    Some(n) => n
+    None => { return Err("bad fractional part") }
+  }
+  if w < 0 || f < 0 || f >= 100 {
+    return Err("bad decimal digits")
+  }
+  const mag = w * 100 + f
+  const amt = if neg { 0 - mag } else { mag }
+  return Ok(money.money_new(amt, c))
+}

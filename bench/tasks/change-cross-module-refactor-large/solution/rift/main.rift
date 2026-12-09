@@ -1,0 +1,116 @@
+module main
+
+import audit
+import balance
+import cart
+import catalog
+import coupon
+import credit
+import currency
+import customer
+import export_json
+import import_json
+import invoice
+import ledger
+import money
+import payout
+import refund
+import report_daily
+import report_merchant
+import report_monthly
+import statement
+import subscription
+import usage
+import webhook_fmt
+import workflow
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  const usd = currency.Currency.USD
+  const eur = currency.Currency.EUR
+  const jpy = currency.Currency.JPY
+
+  const cust_us = customer.make_customer("c_us", "pro", usd, money.money_new(50000, usd), money.money_new(1000, usd))?
+  const cust_eu = customer.make_customer("c_eu", "enterprise", eur, money.money_new(50000, eur), money.money_new(1000, eur))?
+  const cust_jp = customer.make_customer("c_jp", "starter", jpy, money.money_new(50000, jpy), money.money_new(500, jpy))?
+
+  const p_us = catalog.make_product("SKU-US", money.money_new(3500, usd), 825, 400)
+  const p_eu = catalog.make_product("SKU-EU", money.money_new(4200, eur), 1900, 600)
+  const p_jp = catalog.make_product("SKU-JP", money.money_new(3200, jpy), 1000, 300)
+
+  const cart_us = cart.Cart { order_id: "o1", merchant_id: "m1", currency: usd, lines: [cart.CartLine { product: p_us, qty: 2 }] }
+  const cart_eu = cart.Cart { order_id: "o2", merchant_id: "m1", currency: eur, lines: [cart.CartLine { product: p_eu, qty: 2 }] }
+  const cart_jp = cart.Cart { order_id: "o3", merchant_id: "m1", currency: jpy, lines: [cart.CartLine { product: p_jp, qty: 2 }] }
+
+  const cp_us = coupon.Coupon { code: "SAVE5", pct_bps: 500, flat_off: money.money_new(200, usd), min_spend: money.money_new(2000, usd) }
+  const cp_eu = coupon.empty_coupon(eur)
+  const cp_jp = coupon.Coupon { code: "JP300", pct_bps: 0, flat_off: money.money_new(300, jpy), min_spend: money.money_new(1000, jpy) }
+
+  var led = ledger.empty_ledger()
+  const r1 = workflow.run_checkout("inv1", cart_us, cust_us, cp_us, led)?
+  led = r1.led
+  const r2 = workflow.run_checkout("inv2", cart_eu, cust_eu, cp_eu, led)?
+  led = r2.led
+  const r3 = workflow.run_checkout("inv3", cart_jp, cust_jp, cp_jp, led)?
+  led = r3.led
+
+  const invoices = [r1.inv, r2.inv, r3.inv]
+  const rf = workflow.run_refund_flow("ref1", r1.inv, money.money_new(1000, usd), led)?
+  led = rf.led
+  const ref1 = rf.outcome
+  const refunds = [ref1]
+
+  const cm = credit.issue_credit("cm1", r2.inv, money.money_new(500, eur), "goodwill")?
+  const after_cm = credit.apply_credit_to_due(r2.inv, cm)?
+
+  const pb = payout.build_payout_batch("m1", invoices, refunds)?
+  const rollup = report_merchant.build_merchant_rollup("m1", invoices)?
+
+  const plan_a = subscription.Plan { plan_id: "basic", monthly_price: money.money_new(2000, usd), included_units: 100, overage_unit_price: money.money_new(5, usd) }
+  const plan_b = subscription.Plan { plan_id: "plus", monthly_price: money.money_new(5000, usd), included_units: 200, overage_unit_price: money.money_new(4, usd) }
+  const sub_a = subscription.Subscription { sub_id: "s1", customer_id: "c_us", plan: plan_a, seats: 2 }
+  const sub_b = subscription.Subscription { sub_id: "s1", customer_id: "c_us", plan: plan_b, seats: 2 }
+  const sub_due = workflow.run_subscription_cycle(sub_a, sub_b, 15, 30, usage.UsageRecord { sub_id: "s1", units_used: 450 })?
+
+  const st_us = statement.build_statement(led, "m1", usd)?
+  const snap_us = balance.snapshot_account(led, "m1", usd)?
+  const snap_eu = balance.snapshot_account(led, "m1", eur)?
+  const snap_jp = balance.snapshot_account(led, "m1", jpy)?
+
+  print(customer.customer_summary(cust_us))
+  print(audit.audit_invoice(r1.inv))
+  print(audit.audit_invoice(r2.inv))
+  print(audit.audit_invoice(r3.inv))
+  print(audit.audit_refund(ref1))
+  print("CREDIT_DUE " + money.money_format(after_cm))
+  print(audit.audit_payout(pb))
+  print(export_json.format_payout_json(pb))
+  print(export_json.format_rollup_json(rollup))
+  print(report_daily.format_daily_report("2026-12-09", invoices)?)
+  print(report_monthly.format_monthly_report("2026-12", invoices, refunds)?)
+  print("SUB_CYCLE " + money.money_format(sub_due))
+  print("STMT_CLOSE_USD " + money.money_format(statement.closing_balance(st_us, usd)?))
+  print("SNAP " + balance.format_snapshot(snap_us) + " | " + balance.format_snapshot(snap_eu) + " | " + balance.format_snapshot(snap_jp))
+  print(webhook_fmt.format_invoice_webhook(r3.inv))
+  print(webhook_fmt.format_refund_webhook(ref1))
+
+  const p_usd = import_json.parse_money_text("12.34 USD")?
+  const p_eur = import_json.parse_money_text("-0.05 EUR")?
+  const p_jpy = import_json.parse_money_text("500 JPY")?
+  print("PARSED " + money.money_format(p_usd) + " | " + money.money_format(p_eur) + " | " + money.money_format(p_jpy))
+
+  match money.money_add(p_usd, p_eur) {
+    Ok(_) => { print("MISMATCH_ERR UNEXPECTED_OK") }
+    Err(msg) => { print("MISMATCH_ERR " + msg) }
+  }
+  match import_json.parse_money_text("12.34 JPY") {
+    Ok(_) => { print("JPY_FRAC_ERR UNEXPECTED_OK") }
+    Err(_) => { print("JPY_FRAC_ERR REJECTED") }
+  }
+  match payout.settle_single_currency("m1", usd, invoices) {
+    Ok(_) => { print("SINGLE_CURR_ERR UNEXPECTED_OK") }
+    Err(_) => { print("SINGLE_CURR_ERR REJECTED") }
+  }
+  return Ok(())
+}

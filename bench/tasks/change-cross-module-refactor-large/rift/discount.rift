@@ -1,0 +1,22 @@
+module discount
+
+import money
+import tier
+
+function compute_tier_discount(tier_name: Text, subtotal: I64) -> I64 {
+  if !tier.tier_qualifies(tier_name, subtotal) {
+    return money.money_zero()
+  }
+  return money.money_scale_bps(subtotal, tier.tier_discount_bps(tier_name))
+}
+
+function apply_flat_discount(subtotal: I64, flat: I64) -> I64 {
+  return money.money_min(subtotal, flat)
+}
+
+function total_discount(tier_name: Text, subtotal: I64, flat: I64) -> I64 {
+  const td = compute_tier_discount(tier_name, subtotal)
+  const rem = money.money_sub(subtotal, td)
+  const fd = apply_flat_discount(rem, flat)
+  return money.money_add(td, fd)
+}
