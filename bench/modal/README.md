@@ -57,7 +57,7 @@ modal run bench/modal/vllm_server.py --base-url https://<workspace>--rift-vllm-s
 ## 3. Run the 36-task Rift vs TypeScript benchmark
 
 Build the release `rift` binary first (`cargo build --release`), add its directory to `PATH`, and pass it via `--rift-bin`.
-For `--langs rift,ts`, ensure `tsc` and `node` (or `bun`) are installed on `PATH`; pass `--langs rift` if you only want to benchmark Rift.
+For `--langs rift,ts`, ensure `tsc` and `node` (v20+ with `--permission` support) are installed on `PATH`; pass `--langs rift` if you only want to benchmark Rift.
 
 ```sh
 cargo build --release

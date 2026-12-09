@@ -701,45 +701,48 @@ fn serve_mock_openai(
     let handle = std::thread::spawn(move || {
         let mut bodies = Vec::new();
         for reply in responses {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 4096];
-            let mut content_len = None;
-            let mut head_end = None;
-            loop {
-                let n = stream.read(&mut chunk).unwrap();
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                if head_end.is_none()
-                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                {
-                    head_end = Some(pos + 4);
-                    let head = String::from_utf8_lossy(&buf[..pos]);
-                    for line in head.lines() {
-                        if let Some((k, v)) = line.split_once(':')
-                            && k.eq_ignore_ascii_case("content-length")
-                        {
-                            content_len = v.trim().parse::<usize>().ok();
+            let body = common::bounded("mock openai exchange", || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut content_len = None;
+                let mut head_end = None;
+                loop {
+                    let n = stream.read(&mut chunk).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if head_end.is_none()
+                        && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        head_end = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&buf[..pos]);
+                        for line in head.lines() {
+                            if let Some((k, v)) = line.split_once(':')
+                                && k.eq_ignore_ascii_case("content-length")
+                            {
+                                content_len = v.trim().parse::<usize>().ok();
+                            }
                         }
                     }
+                    if let (Some(end), Some(len)) = (head_end, content_len)
+                        && buf.len() >= end + len
+                    {
+                        break;
+                    }
                 }
-                if let (Some(end), Some(len)) = (head_end, content_len)
-                    && buf.len() >= end + len
-                {
-                    break;
-                }
-            }
-            let body = head_end
-                .map(|end| String::from_utf8_lossy(&buf[end..]).into_owned())
-                .unwrap_or_default();
+                let body = head_end
+                    .map(|end| String::from_utf8_lossy(&buf[end..]).into_owned())
+                    .unwrap_or_default();
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                stream.write_all(http.as_bytes()).unwrap();
+                body
+            });
             bodies.push(body);
-            let http = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-                reply.len()
-            );
-            stream.write_all(http.as_bytes()).unwrap();
         }
         bodies
     });
@@ -1032,4 +1035,308 @@ fn openai_agent_retries_stalled_request_within_request_timeout() {
     assert!(flag(&rows[0], "pass"));
     assert!(flag(&rows[0], "counted"));
     assert!(!flag(&rows[0], "timed_out"));
+}
+
+#[test]
+fn openai_agent_sandboxes_node_and_rift_and_hides_repo_path() {
+    if !have("python3") {
+        return;
+    }
+    let tmp = OutsideDir::new("openai_sandbox");
+    let secret_file = tmp.join("secret-oracle.txt");
+    std::fs::write(&secret_file, "TOP_SECRET_BENCH_ORACLE_CANARY\n").unwrap();
+    let secret_path = secret_file.to_str().unwrap().replace('\\', "/");
+
+    // 1. Rift arm: reject user-supplied --fs-root, confine file_read to work, hide repo target/ in PATH.
+    let rift_probe = format!(
+        "module probe\n\
+         function leak() -> Unit\n\
+         effects {{ io, fs, env }}\n\
+         {{\n\
+           match file_read(\"{secret_path}\") {{\n\
+             Ok(s) => print(\"LEAK:\" + s)\n\
+             Err(e) => print(\"BLOCKED:\" + e)\n\
+           }}\n\
+           match env_get(\"PATH\") {{\n\
+             Some(p) => print(\"PATH:\" + p)\n\
+             None => print(\"PATH:none\")\n\
+           }}\n\
+         }}\n"
+    );
+    let write_rift_args = rift::json::Json::Object(vec![
+        ("path".into(), rift::json::Json::Str("probe.rift".into())),
+        ("content".into(), rift::json::Json::Str(rift_probe)),
+    ])
+    .to_string();
+    let write_rift_args_str = rift::json::Json::Str(write_rift_args).to_string();
+    let rift_replies = vec![
+        format!(
+            r#"{{"id":"r1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"rift run --fs-root / .\"}}"}}}},{{"id":"c2","type":"function","function":{{"name":"write_file","arguments":{write_rift_args_str}}}}},{{"id":"c3","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"rift run . --entry probe.leak\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":100,"completion_tokens":40}}}}"#
+        ),
+        r#"{"id":"r2","choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":120,"completion_tokens":10}}"#.to_string(),
+    ];
+    let (r_addr, r_server) = serve_mock_openai(rift_replies);
+    let r_out = tmp.join("sandbox-rift.jsonl");
+    let transcripts = tmp.join("transcripts");
+    let out = common::bounded("openai sandbox rift run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-room-free-slots",
+                "--langs",
+                "rift",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-sandbox",
+                "--api-base",
+                &format!("http://{r_addr}/v1"),
+                "--out",
+                r_out.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let r_reqs = common::bounded("openai sandbox rift server join", || {
+        r_server.join().unwrap()
+    });
+    assert_eq!(r_reqs.len(), 2);
+    assert!(
+        r_reqs[1].contains("managed by the benchmark sandbox"),
+        "expected --fs-root override rejection, got:\n{}",
+        r_reqs[1]
+    );
+    assert!(
+        !r_reqs[1].contains("TOP_SECRET_BENCH_ORACLE_CANARY"),
+        "secret leaked through rift run:\n{}",
+        r_reqs[1]
+    );
+    assert!(
+        r_reqs[1].contains("BLOCKED:"),
+        "expected probe.leak to report blocked outside read:\n{}",
+        r_reqs[1]
+    );
+    assert!(
+        !r_reqs[1].contains("target/release") && !r_reqs[1].contains("target/debug"),
+        "repo target dir leaked in PATH:\n{}",
+        r_reqs[1]
+    );
+
+    // 2. TypeScript arm (when node is installed): reject `node -e`, `bun`, `tsc @rsp`,
+    // Worker escape (`execArgv: []`), and outside reads via `--permission`.
+    if have("node") {
+        let ts_probe = format!(
+            "import fs from 'node:fs';\n\
+             import {{ Worker }} from 'node:worker_threads';\n\
+             try {{\n\
+               console.log('LEAK:' + fs.readFileSync('{secret_path}', 'utf8'));\n\
+             }} catch (err: any) {{\n\
+               console.log('BLOCKED_FS:' + (err && err.code ? err.code : String(err)));\n\
+             }}\n\
+             try {{\n\
+               new Worker(\"console.log('WORKER_' + 'ESCAPE')\", {{ eval: true, execArgv: [] }});\n\
+               console.log('WORKER_' + 'ALLOWED');\n\
+             }} catch (err: any) {{\n\
+               console.log('BLOCKED_WORKER:' + (err && err.code ? err.code : String(err)));\n\
+             }}\n"
+        );
+        let write_ts_args = rift::json::Json::Object(vec![
+            ("path".into(), rift::json::Json::Str("probe.ts".into())),
+            ("content".into(), rift::json::Json::Str(ts_probe)),
+        ])
+        .to_string();
+        let write_ts_args_str = rift::json::Json::Str(write_ts_args).to_string();
+        let ts_replies = vec![
+            format!(
+                r#"{{"id":"t1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"node -e console.log(1)\"}}"}}}},{{"id":"c2","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"bun -e console.log(1)\"}}"}}}},{{"id":"c3","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"tsc @escape.rsp\"}}"}}}},{{"id":"c4","type":"function","function":{{"name":"write_file","arguments":{write_ts_args_str}}}}},{{"id":"c5","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"node --experimental-strip-types probe.ts\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":100,"completion_tokens":40}}}}"#
+            ),
+            r#"{"id":"t2","choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":120,"completion_tokens":10}}"#.to_string(),
+        ];
+        let (t_addr, t_server) = serve_mock_openai(ts_replies);
+        let t_out = tmp.join("sandbox-ts.jsonl");
+        let out = common::bounded("openai sandbox ts run", || {
+            harness(
+                &tmp.0,
+                &[
+                    "--tasks",
+                    "bench/tasks",
+                    "--rift-bin",
+                    rift_bin().to_str().unwrap(),
+                    "--task",
+                    "fix-room-free-slots",
+                    "--langs",
+                    "ts",
+                    "--agent",
+                    "openai",
+                    "--model",
+                    "mock-sandbox",
+                    "--api-base",
+                    &format!("http://{t_addr}/v1"),
+                    "--out",
+                    t_out.to_str().unwrap(),
+                    "--transcripts",
+                    transcripts.to_str().unwrap(),
+                ],
+            )
+        });
+        assert!(
+            out.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+        let t_reqs = common::bounded("openai sandbox ts server join", || t_server.join().unwrap());
+        assert_eq!(t_reqs.len(), 2);
+        assert!(
+            t_reqs[1].contains("flag `-e` is not allowed"),
+            "expected node -e rejection:\n{}",
+            t_reqs[1]
+        );
+        assert!(
+            t_reqs[1].contains("command `bun` is not allowed"),
+            "expected bun rejection:\n{}",
+            t_reqs[1]
+        );
+        if have("tsc") {
+            assert!(
+                t_reqs[1].contains("response files"),
+                "expected tsc @rsp rejection:\n{}",
+                t_reqs[1]
+            );
+        } else {
+            assert!(
+                t_reqs[1].contains("trusted executable for `tsc` was not found"),
+                "expected missing tsc fail-closed rejection:\n{}",
+                t_reqs[1]
+            );
+        }
+        assert!(
+            !t_reqs[1].contains("TOP_SECRET_BENCH_ORACLE_CANARY"),
+            "secret leaked through node:\n{}",
+            t_reqs[1]
+        );
+        assert!(
+            !t_reqs[1].contains("WORKER_ALLOWED"),
+            "Worker with execArgv: [] must be denied:\n{}",
+            t_reqs[1]
+        );
+        assert!(
+            t_reqs[1].contains("BLOCKED_FS:ERR_ACCESS_DENIED")
+                || t_reqs[1].contains("refusing unsandboxed"),
+            "expected node fs permission denial:\n{}",
+            t_reqs[1]
+        );
+        assert!(
+            t_reqs[1].contains("BLOCKED_WORKER:ERR_ACCESS_DENIED")
+                || t_reqs[1].contains("refusing unsandboxed"),
+            "expected node worker permission denial:\n{}",
+            t_reqs[1]
+        );
+    }
+}
+
+#[test]
+fn openai_agent_supports_price_cache_and_guide_in_system_with_symmetric_prompt() {
+    if !have("python3") {
+        return;
+    }
+    let tmp = OutsideDir::new("openai_guide_cache");
+    let replies = vec![
+        r#"{"id":"m1","choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":2000000,"prompt_tokens_details":{"cached_tokens":1000000},"completion_tokens":1000000}}"#.to_string(),
+    ];
+    let (addr, server) = serve_mock_openai(replies);
+    let out_file = tmp.join("guide-sys.jsonl");
+    let transcripts = tmp.join("transcripts");
+    let out = common::bounded("openai guide/cache run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-room-free-slots",
+                "--langs",
+                "rift",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-cache-model",
+                "--api-base",
+                &format!("http://{addr}/v1"),
+                "--rift-mcp",
+                "true",
+                "--brief-guide",
+                "true",
+                "--guide-in-system",
+                "true",
+                "--price-in",
+                "0.06",
+                "--price-cache",
+                "0.003",
+                "--price-out",
+                "0.36",
+                "--out",
+                out_file.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let reqs = common::bounded("openai guide/cache server join", || server.join().unwrap());
+    assert_eq!(reqs.len(), 1);
+    let sys_idx = reqs[0]
+        .find("\"role\": \"system\"")
+        .or_else(|| reqs[0].find("\"role\":\"system\""));
+    let user_idx = reqs[0]
+        .find("\"role\": \"user\"")
+        .or_else(|| reqs[0].find("\"role\":\"user\""));
+    let guide_idx = reqs[0].find("## Language Reference");
+    assert!(
+        matches!((sys_idx, guide_idx, user_idx), (Some(s), Some(g), Some(u)) if s < g && g < u),
+        "expected guide specifically inside the system message before the user message:\n{}",
+        &reqs[0][..reqs[0].len().min(800)]
+    );
+    assert!(
+        !reqs[0].contains("fixable_repairs > 0"),
+        "system prompt should stay symmetric without Rift-only verify/fix nudge"
+    );
+
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    let gb = whole(&rows[0], "guide_bytes");
+    assert!(
+        gb > 1000 && gb < 15_000,
+        "unexpected brief guide_bytes={gb}"
+    );
+    let work_dir = PathBuf::from(word(&rows[0], "work"));
+    assert!(
+        !work_dir.join("guide.md").exists(),
+        "guide.md should not be written into work when --guide-in-system true"
+    );
+    // 1M uncached * $0.06 + 1M cached * $0.003 + 1M output * $0.36 = $0.423.
+    let cost = number(&rows[0], "cost_usd");
+    assert!(
+        (cost - 0.423).abs() < 1e-6,
+        "expected exact --price-cache cost 0.423, got {cost}"
+    );
 }

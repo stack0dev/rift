@@ -50,7 +50,8 @@ rift run bench/harness -- --tasks bench/tasks --rift-bin "$PWD/target/release" \
   [--list bench/measured.txt] [--task NAME] [--langs rift,ts] \
   [--agent claude|openai|solution|none] [--config-dir DIR] [--model sonnet] \
   [--api-base http://127.0.0.1:11434/v1] [--api-key-env OPENAI_API_KEY] \
-  [--rift-mcp true|false] [--max-turns 40] [--price-in USD] [--price-out USD] \
+  [--rift-mcp true|false] [--brief-guide true|false] [--guide-in-system true|false]
+  [--max-turns 40] [--price-in USD] [--price-cache USD] [--price-out USD] \
   [--runs N] [--timeout SECONDS] [--out results.jsonl] \
   [--transcripts target/bench/transcripts] [--mode run|check-env|probe]
 ```
@@ -72,10 +73,16 @@ Agents:
 - `openai`: a zero-dependency tool-calling agent (`bench/harness/openai_agent.py`) for
   any OpenAI-compatible `/v1/chat/completions` endpoint—local Ollama (the default
   `--api-base http://127.0.0.1:11434/v1`), vLLM, OpenRouter, Together, Fireworks, Groq,
-  or OpenAI. Exposes the same 6 sandboxed file/command tools as `claude`, and with
+  or OpenAI. Exposes the same 6 sandboxed file/command tools as `claude` (confining
+  `rift run` via `--fs-root` and `node` via `--permission --allow-fs-read/write`,
+  disallowing `node -e` / `bun`, and stripping repo paths from `PATH`), and with
   `--rift-mcp true` attaches the project's live `rift mcp` server over stdio so you can
-  measure Rift CLI vs. Rift MCP on the same model. Pass `--price-in` and `--price-out`
-  (USD per 1M tokens) to record exact `cost_usd` for tasks-per-dollar comparisons.
+  measure Rift CLI vs. Rift MCP on the same model. Pass `--price-in`, `--price-cache`,
+  and `--price-out` (USD per 1M tokens) to record exact `cost_usd` for tasks-per-dollar
+  comparisons (`--price-cache` applies to provider-reported `usage.prompt_tokens_details.cached_tokens`,
+  which Modal Model APIs and vLLM >= 0.11 with `--enable-prefix-caching` emit), and
+  `--brief-guide true --guide-in-system true` to place the compact guide in the system
+  prompt for cross-turn prefix caching.
 - `solution`: copies in the reference solution. It tests the harness without a model.
 - `none`: changes nothing, so every check fails. It tests the harness too.
 
