@@ -1033,3 +1033,259 @@ fn openai_agent_retries_stalled_request_within_request_timeout() {
     assert!(flag(&rows[0], "counted"));
     assert!(!flag(&rows[0], "timed_out"));
 }
+
+#[test]
+fn openai_agent_sandboxes_node_and_rift_and_hides_repo_path() {
+    if !have("python3") {
+        return;
+    }
+    let tmp = OutsideDir::new("openai_sandbox");
+    let secret_file = tmp.join("secret-oracle.txt");
+    std::fs::write(&secret_file, "TOP_SECRET_BENCH_ORACLE_CANARY\n").unwrap();
+    let secret_path = secret_file.to_str().unwrap().replace('\\', "/");
+
+    // 1. Rift arm: reject user-supplied --fs-root, confine file_read to work, hide repo target/ in PATH.
+    let rift_probe = format!(
+        "module probe\n\
+         function leak() -> Unit\n\
+         effects {{ io, fs, env }}\n\
+         {{\n\
+           match file_read(\"{secret_path}\") {{\n\
+             Ok(s) => print(\"LEAK:\" + s)\n\
+             Err(e) => print(\"BLOCKED:\" + e)\n\
+           }}\n\
+           match env_get(\"PATH\") {{\n\
+             Some(p) => print(\"PATH:\" + p)\n\
+             None => print(\"PATH:none\")\n\
+           }}\n\
+         }}\n"
+    );
+    let write_rift_args = rift::json::Json::Object(vec![
+        ("path".into(), rift::json::Json::Str("probe.rift".into())),
+        ("content".into(), rift::json::Json::Str(rift_probe)),
+    ])
+    .to_string();
+    let write_rift_args_str = rift::json::Json::Str(write_rift_args).to_string();
+    let rift_replies = vec![
+        format!(
+            r#"{{"id":"r1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"rift run --fs-root / .\"}}"}}}},{{"id":"c2","type":"function","function":{{"name":"write_file","arguments":{write_rift_args_str}}}}},{{"id":"c3","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"rift run . --entry probe.leak\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":100,"completion_tokens":40}}}}"#
+        ),
+        r#"{"id":"r2","choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":120,"completion_tokens":10}}"#.to_string(),
+    ];
+    let (r_addr, r_server) = serve_mock_openai(rift_replies);
+    let r_out = tmp.join("sandbox-rift.jsonl");
+    let transcripts = tmp.join("transcripts");
+    let out = harness(
+        &tmp.0,
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--task",
+            "fix-room-free-slots",
+            "--langs",
+            "rift",
+            "--agent",
+            "openai",
+            "--model",
+            "mock-sandbox",
+            "--api-base",
+            &format!("http://{r_addr}/v1"),
+            "--out",
+            r_out.to_str().unwrap(),
+            "--transcripts",
+            transcripts.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let r_reqs = r_server.join().unwrap();
+    assert_eq!(r_reqs.len(), 2);
+    assert!(
+        r_reqs[1].contains("managed by the benchmark sandbox"),
+        "expected --fs-root override rejection, got:\n{}",
+        r_reqs[1]
+    );
+    assert!(
+        !r_reqs[1].contains("TOP_SECRET_BENCH_ORACLE_CANARY"),
+        "secret leaked through rift run:\n{}",
+        r_reqs[1]
+    );
+    assert!(
+        r_reqs[1].contains("BLOCKED:"),
+        "expected probe.leak to report blocked outside read:\n{}",
+        r_reqs[1]
+    );
+    assert!(
+        !r_reqs[1].contains("target/release") && !r_reqs[1].contains("target/debug"),
+        "repo target dir leaked in PATH:\n{}",
+        r_reqs[1]
+    );
+
+    // 2. TypeScript arm (when node is installed): reject `node -e`, reject `bun`, and block outside reads via `--permission`.
+    if have("node") {
+        let ts_probe = format!(
+            "import fs from 'node:fs';\n\
+             try {{\n\
+               console.log('LEAK:' + fs.readFileSync('{secret_path}', 'utf8'));\n\
+             }} catch (err: any) {{\n\
+               console.log('BLOCKED:' + (err && err.code ? err.code : String(err)));\n\
+             }}\n"
+        );
+        let write_ts_args = rift::json::Json::Object(vec![
+            ("path".into(), rift::json::Json::Str("probe.ts".into())),
+            ("content".into(), rift::json::Json::Str(ts_probe)),
+        ])
+        .to_string();
+        let write_ts_args_str = rift::json::Json::Str(write_ts_args).to_string();
+        let ts_replies = vec![
+            format!(
+                r#"{{"id":"t1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"node -e console.log(1)\"}}"}}}},{{"id":"c2","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"bun -e console.log(1)\"}}"}}}},{{"id":"c3","type":"function","function":{{"name":"write_file","arguments":{write_ts_args_str}}}}},{{"id":"c4","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"node --experimental-strip-types probe.ts\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":100,"completion_tokens":40}}}}"#
+            ),
+            r#"{"id":"t2","choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":120,"completion_tokens":10}}"#.to_string(),
+        ];
+        let (t_addr, t_server) = serve_mock_openai(ts_replies);
+        let t_out = tmp.join("sandbox-ts.jsonl");
+        let out = harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-room-free-slots",
+                "--langs",
+                "ts",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-sandbox",
+                "--api-base",
+                &format!("http://{t_addr}/v1"),
+                "--out",
+                t_out.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+        let t_reqs = t_server.join().unwrap();
+        assert_eq!(t_reqs.len(), 2);
+        assert!(
+            t_reqs[1].contains("flag `-e` is not allowed"),
+            "expected node -e rejection:\n{}",
+            t_reqs[1]
+        );
+        assert!(
+            t_reqs[1].contains("command `bun` is not allowed"),
+            "expected bun rejection:\n{}",
+            t_reqs[1]
+        );
+        assert!(
+            !t_reqs[1].contains("TOP_SECRET_BENCH_ORACLE_CANARY"),
+            "secret leaked through node:\n{}",
+            t_reqs[1]
+        );
+        assert!(
+            t_reqs[1].contains("ERR_ACCESS_DENIED") || t_reqs[1].contains("refusing unsandboxed"),
+            "expected node permission denial:\n{}",
+            t_reqs[1]
+        );
+    }
+}
+
+#[test]
+fn openai_agent_supports_price_cache_and_guide_in_system_with_symmetric_prompt() {
+    if !have("python3") {
+        return;
+    }
+    let tmp = OutsideDir::new("openai_guide_cache");
+    let replies = vec![
+        r#"{"id":"m1","choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":2000000,"prompt_tokens_details":{"cached_tokens":1000000},"completion_tokens":1000000}}"#.to_string(),
+    ];
+    let (addr, server) = serve_mock_openai(replies);
+    let out_file = tmp.join("guide-sys.jsonl");
+    let transcripts = tmp.join("transcripts");
+    let out = harness(
+        &tmp.0,
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--task",
+            "fix-room-free-slots",
+            "--langs",
+            "rift",
+            "--agent",
+            "openai",
+            "--model",
+            "mock-cache-model",
+            "--api-base",
+            &format!("http://{addr}/v1"),
+            "--rift-mcp",
+            "true",
+            "--brief-guide",
+            "true",
+            "--guide-in-system",
+            "true",
+            "--price-in",
+            "0.06",
+            "--price-cache",
+            "0.003",
+            "--price-out",
+            "0.36",
+            "--out",
+            out_file.to_str().unwrap(),
+            "--transcripts",
+            transcripts.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let reqs = server.join().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert!(
+        reqs[0].contains("## Language Reference"),
+        "expected guide in system prompt:\n{}",
+        &reqs[0][..reqs[0].len().min(800)]
+    );
+    assert!(
+        !reqs[0].contains("fixable_repairs > 0"),
+        "system prompt should stay symmetric without Rift-only verify/fix nudge"
+    );
+
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    let gb = whole(&rows[0], "guide_bytes");
+    assert!(
+        gb > 1000 && gb < 15_000,
+        "unexpected brief guide_bytes={gb}"
+    );
+    let work_dir = PathBuf::from(word(&rows[0], "work"));
+    assert!(
+        !work_dir.join("guide.md").exists(),
+        "guide.md should not be written into work when --guide-in-system true"
+    );
+    // 1M uncached * $0.06 + 1M cached * $0.003 + 1M output * $0.36 = $0.423.
+    let cost = number(&rows[0], "cost_usd");
+    assert!(
+        (cost - 0.423).abs() < 1e-6,
+        "expected exact --price-cache cost 0.423, got {cost}"
+    );
+}

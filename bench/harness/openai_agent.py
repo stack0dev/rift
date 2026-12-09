@@ -16,9 +16,11 @@ import json
 import os
 import pathlib
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -35,8 +37,13 @@ def emit(event: dict) -> None:
 def safe_path(root: pathlib.Path, rel: str) -> pathlib.Path:
     if not rel or rel.startswith("/") or "\\" in rel or "\x00" in rel:
         raise ValueError(f"path `{rel}` must stay relative inside the workspace")
+    cleaned = rel
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    if not cleaned or cleaned == ".":
+        raise ValueError(f"path `{rel}` must name a file inside the workspace")
     cur = root
-    for part in rel.split("/"):
+    for part in cleaned.split("/"):
         if part in ("", ".", ".."):
             raise ValueError(f"path `{rel}` escapes workspace")
         cur = cur / part
@@ -47,6 +54,276 @@ def safe_path(root: pathlib.Path, rel: str) -> pathlib.Path:
     if resolved != root_resolved and root_resolved not in resolved.parents:
         raise ValueError(f"path `{rel}` resolves outside workspace")
     return cur
+
+
+def safe_path_or_dot(root: pathlib.Path, rel: str) -> pathlib.Path:
+    if rel in (".", "./"):
+        return root.resolve()
+    return safe_path(root, rel)
+
+
+def detect_node_permission_flag(env: dict) -> str | None:
+    for flag in ("--permission", "--experimental-permission"):
+        try:
+            proc = subprocess.run(
+                ["node", flag, "--version"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if proc.returncode == 0:
+                return flag
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    return None
+
+
+def sanitize_path_env(raw_path: str, rift_abs: pathlib.Path | None, priv_bin: str | None) -> str:
+    entries = []
+    if priv_bin:
+        entries.append(priv_bin)
+    rift_parent = rift_abs.parent if rift_abs is not None else None
+    for part in raw_path.split(os.pathsep):
+        if not part:
+            continue
+        norm = part.replace("\\", "/")
+        if "/target/release" in norm or "/target/debug" in norm or norm.endswith(
+            ("target/release", "target/debug")
+        ):
+            continue
+        try:
+            if rift_parent is not None and pathlib.Path(part).resolve() == rift_parent:
+                continue
+        except OSError:
+            pass
+        entries.append(part)
+    return os.pathsep.join(entries)
+
+
+_RIFT_ALLOWED_SUBCOMMANDS = frozenset(
+    {"check", "run", "verify", "fix", "stops", "trace", "fmt", "guide", "version"}
+)
+_RIFT_FORBIDDEN_FLAGS = frozenset(
+    {
+        "--fs-root",
+        "--net-allow",
+        "--net-deny-private",
+        "--deny-listen",
+        "--env-allow",
+        "--deny-effect",
+        "--sandbox-json",
+        "--timeout-ms",
+    }
+)
+_RIFT_PATH_VALUE_FLAGS = frozenset({"--record", "--replay"})
+_RIFT_NONPATH_VALUE_FLAGS = frozenset(
+    {
+        "--entry",
+        "--max-steps",
+        "--tasks",
+        "--native",
+        "--fn",
+        "--kind",
+        "--format",
+        "--limit",
+        "--threads",
+        "--task",
+        "--channel",
+        "--effect",
+        "--from",
+        "--to",
+        "--grep",
+        "--around",
+        "--context",
+        "--value-bytes",
+    }
+)
+_NODE_SAFE_FLAGS = frozenset(
+    {"--experimental-strip-types", "--no-warnings", "--test", "--enable-source-maps"}
+)
+_TSC_FORBIDDEN_FLAGS = frozenset(
+    {
+        "-b",
+        "--build",
+        "-w",
+        "--watch",
+        "--init",
+        "--generateTrace",
+        "--outDir",
+        "--outFile",
+        "--declarationDir",
+        "--tsBuildInfoFile",
+        "--rootDir",
+        "--baseUrl",
+        "--typeRoots",
+        "--mapRoot",
+        "--sourceRoot",
+    }
+)
+_TSC_VALUE_FLAGS = frozenset(
+    {
+        "--target",
+        "-t",
+        "--module",
+        "-m",
+        "--moduleResolution",
+        "--lib",
+        "--types",
+        "--jsx",
+        "--pretty",
+    }
+)
+
+
+def prepare_command(
+    argv: list[str],
+    work: pathlib.Path,
+    allowed_bins: set,
+    node_perm_flag: str | None,
+) -> tuple[list[str] | None, str | None]:
+    prog = argv[0]
+    if prog not in allowed_bins:
+        if prog.startswith("rift_"):
+            return None, (
+                f"error: `{prog}` is an MCP tool, not a shell command — "
+                f"invoke the `{prog}` tool directly instead of `run_command`."
+            )
+        allowed_list = ", ".join(sorted(allowed_bins))
+        return None, (
+            f"error: command `{prog}` is not allowed (allowed: {allowed_list}); "
+            "use `read_file`/`grep_files`/`list_files` instead of shell utilities"
+        )
+
+    work_resolved = str(work.resolve())
+
+    if prog == "node":
+        if not node_perm_flag:
+            return None, (
+                "error: `node` does not support `--permission`; refusing unsandboxed execution"
+            )
+        safe_flags: list[str] = []
+        idx = 1
+        while idx < len(argv):
+            tok = argv[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok.startswith("-"):
+                if tok in _NODE_SAFE_FLAGS or tok.startswith("--disable-warning="):
+                    safe_flags.append(tok)
+                    idx += 1
+                    continue
+                return None, f"error: flag `{tok}` is not allowed for `node`"
+            break
+        if idx >= len(argv):
+            return None, "error: `node` requires a workspace script file"
+        script_arg = argv[idx]
+        try:
+            safe_path(work, script_arg)
+        except ValueError as exc:
+            return None, f"error: {exc}"
+        prog_args = argv[idx + 1 :]
+        return [
+            "node",
+            node_perm_flag,
+            f"--allow-fs-read={work_resolved}",
+            f"--allow-fs-write={work_resolved}",
+            "--allow-worker",
+            *safe_flags,
+            script_arg,
+            *prog_args,
+        ], None
+
+    if prog == "tsc":
+        idx = 1
+        while idx < len(argv):
+            tok = argv[idx]
+            flag_name = tok.split("=", 1)[0]
+            if flag_name in _TSC_FORBIDDEN_FLAGS:
+                return None, f"error: flag `{flag_name}` is not allowed for `tsc`"
+            if tok in ("-p", "--project"):
+                if idx + 1 >= len(argv):
+                    return None, f"error: `{tok}` needs a workspace path"
+                try:
+                    safe_path_or_dot(work, argv[idx + 1])
+                except ValueError as exc:
+                    return None, f"error: {exc}"
+                idx += 2
+                continue
+            if tok.startswith("--project="):
+                try:
+                    safe_path_or_dot(work, tok.split("=", 1)[1])
+                except ValueError as exc:
+                    return None, f"error: {exc}"
+                idx += 1
+                continue
+            if tok in _TSC_VALUE_FLAGS:
+                idx += 2
+                continue
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            try:
+                safe_path_or_dot(work, tok)
+            except ValueError as exc:
+                return None, f"error: {exc}"
+            idx += 1
+        return argv, None
+
+    if prog == "rift":
+        if len(argv) < 2 or argv[1] not in _RIFT_ALLOWED_SUBCOMMANDS:
+            allowed_subs = ", ".join(sorted(_RIFT_ALLOWED_SUBCOMMANDS))
+            return None, f"error: `rift` subcommand not allowed (allowed: {allowed_subs})"
+        sub = argv[1]
+        idx = 2
+        while idx < len(argv):
+            tok = argv[idx]
+            if tok == "--":
+                break
+            flag_name = tok.split("=", 1)[0]
+            if flag_name in _RIFT_FORBIDDEN_FLAGS:
+                return None, f"error: flag `{flag_name}` is managed by the benchmark sandbox"
+            if tok in _RIFT_PATH_VALUE_FLAGS:
+                if idx + 1 >= len(argv):
+                    return None, f"error: `{tok}` needs a workspace path"
+                try:
+                    safe_path(work, argv[idx + 1])
+                except ValueError as exc:
+                    return None, f"error: {exc}"
+                idx += 2
+                continue
+            if flag_name in _RIFT_PATH_VALUE_FLAGS and "=" in tok:
+                try:
+                    safe_path(work, tok.split("=", 1)[1])
+                except ValueError as exc:
+                    return None, f"error: {exc}"
+                idx += 1
+                continue
+            if tok in _RIFT_NONPATH_VALUE_FLAGS:
+                idx += 2
+                continue
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            try:
+                safe_path_or_dot(work, tok)
+            except ValueError as exc:
+                return None, f"error: {exc}"
+            idx += 1
+        if sub == "run":
+            sandbox_flags = [
+                "--fs-root",
+                work_resolved,
+                "--net-allow",
+                "127.0.0.1,localhost,::1",
+                "--deny-effect",
+                "process,ffi",
+            ]
+            return ["rift", "run", *sandbox_flags, *argv[2:]], None
+        return argv, None
+
+    return argv, None
 
 
 class McpClient:
@@ -249,6 +526,7 @@ def execute_base_tool(
     allowed_bins: set,
     env: dict,
     deadline: float,
+    node_perm_flag: str | None = None,
 ) -> str:
     if name == "list_files":
         files = []
@@ -314,20 +592,15 @@ def execute_base_tool(
                 "run one command at a time, use `grep_files` to search files, and "
                 "pass `stdin_file` to feed a file on stdin"
             )
-        argv = shlex.split(cmd_str)
+        try:
+            argv = shlex.split(cmd_str)
+        except ValueError as exc:
+            return f"error: invalid command syntax: {exc}"
         if not argv:
             return "error: empty command"
-        if argv[0] not in allowed_bins:
-            if argv[0].startswith("rift_"):
-                return (
-                    f"error: `{argv[0]}` is an MCP tool, not a shell command — "
-                    f"invoke the `{argv[0]}` tool directly instead of `run_command`."
-                )
-            allowed_list = ", ".join(sorted(allowed_bins))
-            return (
-                f"error: command `{argv[0]}` is not allowed (allowed: {allowed_list}); "
-                "use `read_file`/`grep_files`/`list_files` instead of shell utilities"
-            )
+        prepared, err = prepare_command(argv, work, allowed_bins, node_perm_flag)
+        if err is not None or prepared is None:
+            return err or "error: command rejected"
         stdin_text = None
         if args.get("stdin_file"):
             stdin_text = safe_path(work, args["stdin_file"]).read_text(
@@ -336,8 +609,8 @@ def execute_base_tool(
         remaining = max(1.0, min(60.0, deadline - time.monotonic()))
         try:
             proc = subprocess.run(
-                argv,
-                cwd=str(work),
+                prepared,
+                cwd=str(work.resolve()),
                 env=env,
                 input=stdin_text,
                 capture_output=True,
@@ -478,7 +751,9 @@ def main() -> int:
     ap.add_argument("--rift-bin", default="rift")
     ap.add_argument("--rift-mcp", action="store_true")
     ap.add_argument("--price-in", type=float, default=0.0)
+    ap.add_argument("--price-cache", type=float, default=-1.0)
     ap.add_argument("--price-out", type=float, default=0.0)
+    ap.add_argument("--guide-file", default="")
     ap.add_argument("--num-ctx", type=int, default=65536)
     ap.add_argument("--think", default="")
     args = ap.parse_args()
@@ -486,13 +761,39 @@ def main() -> int:
     work = pathlib.Path(args.work)
     prompt = pathlib.Path(args.prompt_file).read_text(encoding="utf-8")
     api_key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
-    allowed_bins = {"rift"} if args.lang == "rift" else {"tsc", "node", "bun"}
+    allowed_bins = {"rift"} if args.lang == "rift" else {"tsc", "node"}
 
     clean_env = {
         k: v
         for k, v in os.environ.items()
         if k in ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR")
     }
+    priv_bin_dir: tempfile.TemporaryDirectory | None = None
+    rift_resolved: pathlib.Path | None = None
+    if args.rift_bin:
+        candidate = pathlib.Path(args.rift_bin)
+        if candidate.exists():
+            rift_resolved = candidate.resolve()
+        else:
+            found = shutil.which(args.rift_bin, path=clean_env.get("PATH"))
+            if found:
+                rift_resolved = pathlib.Path(found).resolve()
+    if args.lang == "rift" and rift_resolved is not None:
+        priv_bin_dir = tempfile.TemporaryDirectory(prefix="rift-bench-bin-")
+        dst_name = "rift.exe" if os.name == "nt" else "rift"
+        dst = pathlib.Path(priv_bin_dir.name) / dst_name
+        try:
+            os.symlink(rift_resolved, dst)
+        except OSError:
+            shutil.copy2(rift_resolved, dst)
+    clean_env["PATH"] = sanitize_path_env(
+        clean_env.get("PATH", ""),
+        rift_resolved,
+        priv_bin_dir.name if priv_bin_dir is not None else None,
+    )
+    node_perm_flag = (
+        detect_node_permission_flag(clean_env) if "node" in allowed_bins else None
+    )
 
     mcp = None
     mcp_tool_names = set()
@@ -548,15 +849,13 @@ def main() -> int:
     system_prompt = (
         "You are a focused software engineering agent working inside a single "
         "project directory. Use the provided tools to inspect files, make edits, "
-        "and verify your work. Stop with a brief summary once the task is solved "
-        "and passes all checks."
+        "and verify your work with the language's checker and runner before finishing. "
+        "Stop with a brief summary once the task is solved and passes all checks."
     )
-    if mcp is not None and "rift_verify" in mcp_tool_names:
-        system_prompt += (
-            " Before finishing, run `rift_verify` to confirm types, lints, examples, "
-            "stops, laws, policy, and dependency audit all pass; if `fixable_repairs > 0`, "
-            "apply them with `rift_fix`."
-        )
+    if args.guide_file:
+        guide_text = pathlib.Path(args.guide_file).read_text(encoding="utf-8")
+        if guide_text:
+            system_prompt += "\n\n## Language Reference\n\n" + guide_text
 
     messages = [
         {
@@ -773,6 +1072,7 @@ def main() -> int:
                                 allowed_bins,
                                 clean_env,
                                 deadline,
+                                node_perm_flag=node_perm_flag,
                             )
                     except Exception as exc:
                         result_text = f"error: {exc}"
@@ -792,10 +1092,15 @@ def main() -> int:
     finally:
         if mcp is not None:
             mcp.close()
+        if priv_bin_dir is not None:
+            priv_bin_dir.cleanup()
 
+    cache_price = (
+        args.price_cache if args.price_cache >= 0.0 else (args.price_in * 0.25)
+    )
     cost_usd = (
         (total_in / 1_000_000.0) * args.price_in
-        + (total_cache_read / 1_000_000.0) * (args.price_in * 0.25)
+        + (total_cache_read / 1_000_000.0) * cache_price
         + (total_out / 1_000_000.0) * args.price_out
     )
     elapsed_ms = int((time.monotonic() - started) * 1000.0)

@@ -18,6 +18,7 @@ fix-stock-allocation         rift-favored   # the stock a rejected order keeps i
 fix-search-pagination        rift-favored   # the Rift starter must clamp the slice end by hand three lines above a fault, and the clamp is nearly the fix
 fix-invoice-rounding         rift-favored   # the rounding fault is written out as add 0.5 then floor, where TypeScript hides it in Math.round
 fix-order-transitions        rift-favored   # the fault relies on mutation before a refusal; in Rift the refusal must return the changed order explicitly
+fix-quote-cache              rift-favored   # Rift records have value semantics and `I64` weights by construction; TypeScript must guard against aliasing and non-integer weights
 trace-ledger-audit           rift-favored   # the refusal returns a changed ledger where every other refusal returns the unchanged one
 
 trace-build-order            neutral        # the crash is an `Err` from `main`; `rift run --json` gives where it was made, as the TypeScript stack does
@@ -26,7 +27,6 @@ trace-job-queue              neutral        # as trace-build-order
 trace-meter-readings         neutral        # as trace-build-order
 trace-session-report         neutral        # as trace-build-order
 
-fix-quote-cache              neutral        # the cache class is a record in Rift; the faults are the same code
 fix-recurring-dates          neutral        # the same arithmetic in both
 fix-room-free-slots          neutral        # the same comparisons in both
 fix-text-wrap                neutral        # the same text handling in both
