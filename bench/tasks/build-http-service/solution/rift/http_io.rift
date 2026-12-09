@@ -181,6 +181,9 @@ effects { net, clock }
       }
       None => 0
     }
+    if content_len > 1048576 {
+      return None
+    }
     while bytes_length(body_bytes) < content_len {
       const rem_ms = deadline - now_ms()
       if rem_ms <= 0 { return None }
@@ -192,6 +195,9 @@ effects { net, clock }
             return None
           }
           body_bytes = bytes_concat(body_bytes, chunk)
+          if bytes_length(body_bytes) > 1048576 {
+            return None
+          }
         }
       }
     }

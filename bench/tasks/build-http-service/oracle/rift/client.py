@@ -25,8 +25,11 @@ def req(port: int, method: str, path: str, body: str = "", headers: dict | None 
         hdrs["Content-Length"] = str(len(data))
     conn.request(method, path, body=data, headers=hdrs)
     resp = conn.getresponse()
-    raw = resp.read().decode("utf-8")
+    raw_bytes = resp.read(1048577)
     conn.close()
+    if len(raw_bytes) > 1048576:
+        raise RuntimeError("response exceeded 1 MiB cap")
+    raw = raw_bytes.decode("utf-8")
     return resp.status, json.loads(raw)
 
 

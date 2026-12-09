@@ -24,10 +24,25 @@ function parseArgs(argv: string[]): { port: number; secret: string } {
 const opts = parseArgs(process.argv);
 const ledger = new Ledger();
 
+const MAX_BODY_BYTES = 1048576;
+
 const server = createServer((req, res) => {
   const chunks: Uint8Array[] = [];
-  req.on("data", (c) => chunks.push(c));
+  let totalBytes = 0;
+  let tooLarge = false;
+  req.on("data", (c) => {
+    if (tooLarge) return;
+    totalBytes += c.length;
+    if (totalBytes > MAX_BODY_BYTES) {
+      tooLarge = true;
+      res.writeHead(413, { "Content-Type": "application/json", "Connection": "close" });
+      res.end(JSON.stringify({ error: "payload_too_large" }));
+      return;
+    }
+    chunks.push(c);
+  });
   req.on("end", () => {
+    if (tooLarge) return;
     const body = Buffer.concat(chunks).toString("utf8");
     const method = req.method ?? "";
     const url = req.url ?? "";
