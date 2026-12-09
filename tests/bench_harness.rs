@@ -701,7 +701,8 @@ fn serve_mock_openai(
     let handle = std::thread::spawn(move || {
         let mut bodies = Vec::new();
         for reply in responses {
-            let (mut stream, _) = listener.accept().unwrap();
+            let (mut stream, _) =
+                common::bounded("mock openai accept", || listener.accept().unwrap());
             let mut buf = Vec::new();
             let mut chunk = [0u8; 4096];
             let mut content_len = None;
@@ -1075,36 +1076,40 @@ fn openai_agent_sandboxes_node_and_rift_and_hides_repo_path() {
     let (r_addr, r_server) = serve_mock_openai(rift_replies);
     let r_out = tmp.join("sandbox-rift.jsonl");
     let transcripts = tmp.join("transcripts");
-    let out = harness(
-        &tmp.0,
-        &[
-            "--tasks",
-            "bench/tasks",
-            "--rift-bin",
-            rift_bin().to_str().unwrap(),
-            "--task",
-            "fix-room-free-slots",
-            "--langs",
-            "rift",
-            "--agent",
-            "openai",
-            "--model",
-            "mock-sandbox",
-            "--api-base",
-            &format!("http://{r_addr}/v1"),
-            "--out",
-            r_out.to_str().unwrap(),
-            "--transcripts",
-            transcripts.to_str().unwrap(),
-        ],
-    );
+    let out = common::bounded("openai sandbox rift run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-room-free-slots",
+                "--langs",
+                "rift",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-sandbox",
+                "--api-base",
+                &format!("http://{r_addr}/v1"),
+                "--out",
+                r_out.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
     assert!(
         out.status.success(),
         "stdout:\n{}\nstderr:\n{}",
         text(&out.stdout),
         text(&out.stderr)
     );
-    let r_reqs = r_server.join().unwrap();
+    let r_reqs = common::bounded("openai sandbox rift server join", || {
+        r_server.join().unwrap()
+    });
     assert_eq!(r_reqs.len(), 2);
     assert!(
         r_reqs[1].contains("managed by the benchmark sandbox"),
@@ -1127,14 +1132,22 @@ fn openai_agent_sandboxes_node_and_rift_and_hides_repo_path() {
         r_reqs[1]
     );
 
-    // 2. TypeScript arm (when node is installed): reject `node -e`, reject `bun`, and block outside reads via `--permission`.
+    // 2. TypeScript arm (when node is installed): reject `node -e`, `bun`, `tsc @rsp`,
+    // Worker escape (`execArgv: []`), and outside reads via `--permission`.
     if have("node") {
         let ts_probe = format!(
             "import fs from 'node:fs';\n\
+             import {{ Worker }} from 'node:worker_threads';\n\
              try {{\n\
                console.log('LEAK:' + fs.readFileSync('{secret_path}', 'utf8'));\n\
              }} catch (err: any) {{\n\
-               console.log('BLOCKED:' + (err && err.code ? err.code : String(err)));\n\
+               console.log('BLOCKED_FS:' + (err && err.code ? err.code : String(err)));\n\
+             }}\n\
+             try {{\n\
+               new Worker(\"console.log('WORKER_' + 'ESCAPE')\", {{ eval: true, execArgv: [] }});\n\
+               console.log('WORKER_' + 'ALLOWED');\n\
+             }} catch (err: any) {{\n\
+               console.log('BLOCKED_WORKER:' + (err && err.code ? err.code : String(err)));\n\
              }}\n"
         );
         let write_ts_args = rift::json::Json::Object(vec![
@@ -1145,42 +1158,44 @@ fn openai_agent_sandboxes_node_and_rift_and_hides_repo_path() {
         let write_ts_args_str = rift::json::Json::Str(write_ts_args).to_string();
         let ts_replies = vec![
             format!(
-                r#"{{"id":"t1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"node -e console.log(1)\"}}"}}}},{{"id":"c2","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"bun -e console.log(1)\"}}"}}}},{{"id":"c3","type":"function","function":{{"name":"write_file","arguments":{write_ts_args_str}}}}},{{"id":"c4","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"node --experimental-strip-types probe.ts\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":100,"completion_tokens":40}}}}"#
+                r#"{{"id":"t1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"node -e console.log(1)\"}}"}}}},{{"id":"c2","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"bun -e console.log(1)\"}}"}}}},{{"id":"c3","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"tsc @escape.rsp\"}}"}}}},{{"id":"c4","type":"function","function":{{"name":"write_file","arguments":{write_ts_args_str}}}}},{{"id":"c5","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"node --experimental-strip-types probe.ts\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":100,"completion_tokens":40}}}}"#
             ),
             r#"{"id":"t2","choices":[{"message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":120,"completion_tokens":10}}"#.to_string(),
         ];
         let (t_addr, t_server) = serve_mock_openai(ts_replies);
         let t_out = tmp.join("sandbox-ts.jsonl");
-        let out = harness(
-            &tmp.0,
-            &[
-                "--tasks",
-                "bench/tasks",
-                "--rift-bin",
-                rift_bin().to_str().unwrap(),
-                "--task",
-                "fix-room-free-slots",
-                "--langs",
-                "ts",
-                "--agent",
-                "openai",
-                "--model",
-                "mock-sandbox",
-                "--api-base",
-                &format!("http://{t_addr}/v1"),
-                "--out",
-                t_out.to_str().unwrap(),
-                "--transcripts",
-                transcripts.to_str().unwrap(),
-            ],
-        );
+        let out = common::bounded("openai sandbox ts run", || {
+            harness(
+                &tmp.0,
+                &[
+                    "--tasks",
+                    "bench/tasks",
+                    "--rift-bin",
+                    rift_bin().to_str().unwrap(),
+                    "--task",
+                    "fix-room-free-slots",
+                    "--langs",
+                    "ts",
+                    "--agent",
+                    "openai",
+                    "--model",
+                    "mock-sandbox",
+                    "--api-base",
+                    &format!("http://{t_addr}/v1"),
+                    "--out",
+                    t_out.to_str().unwrap(),
+                    "--transcripts",
+                    transcripts.to_str().unwrap(),
+                ],
+            )
+        });
         assert!(
             out.status.success(),
             "stdout:\n{}\nstderr:\n{}",
             text(&out.stdout),
             text(&out.stderr)
         );
-        let t_reqs = t_server.join().unwrap();
+        let t_reqs = common::bounded("openai sandbox ts server join", || t_server.join().unwrap());
         assert_eq!(t_reqs.len(), 2);
         assert!(
             t_reqs[1].contains("flag `-e` is not allowed"),
@@ -1193,13 +1208,30 @@ fn openai_agent_sandboxes_node_and_rift_and_hides_repo_path() {
             t_reqs[1]
         );
         assert!(
+            t_reqs[1].contains("response files"),
+            "expected tsc @rsp rejection:\n{}",
+            t_reqs[1]
+        );
+        assert!(
             !t_reqs[1].contains("TOP_SECRET_BENCH_ORACLE_CANARY"),
             "secret leaked through node:\n{}",
             t_reqs[1]
         );
         assert!(
-            t_reqs[1].contains("ERR_ACCESS_DENIED") || t_reqs[1].contains("refusing unsandboxed"),
-            "expected node permission denial:\n{}",
+            !t_reqs[1].contains("WORKER_ALLOWED"),
+            "Worker with execArgv: [] must be denied:\n{}",
+            t_reqs[1]
+        );
+        assert!(
+            t_reqs[1].contains("BLOCKED_FS:ERR_ACCESS_DENIED")
+                || t_reqs[1].contains("refusing unsandboxed"),
+            "expected node fs permission denial:\n{}",
+            t_reqs[1]
+        );
+        assert!(
+            t_reqs[1].contains("BLOCKED_WORKER:ERR_ACCESS_DENIED")
+                || t_reqs[1].contains("refusing unsandboxed"),
+            "expected node worker permission denial:\n{}",
             t_reqs[1]
         );
     }
@@ -1217,48 +1249,50 @@ fn openai_agent_supports_price_cache_and_guide_in_system_with_symmetric_prompt()
     let (addr, server) = serve_mock_openai(replies);
     let out_file = tmp.join("guide-sys.jsonl");
     let transcripts = tmp.join("transcripts");
-    let out = harness(
-        &tmp.0,
-        &[
-            "--tasks",
-            "bench/tasks",
-            "--rift-bin",
-            rift_bin().to_str().unwrap(),
-            "--task",
-            "fix-room-free-slots",
-            "--langs",
-            "rift",
-            "--agent",
-            "openai",
-            "--model",
-            "mock-cache-model",
-            "--api-base",
-            &format!("http://{addr}/v1"),
-            "--rift-mcp",
-            "true",
-            "--brief-guide",
-            "true",
-            "--guide-in-system",
-            "true",
-            "--price-in",
-            "0.06",
-            "--price-cache",
-            "0.003",
-            "--price-out",
-            "0.36",
-            "--out",
-            out_file.to_str().unwrap(),
-            "--transcripts",
-            transcripts.to_str().unwrap(),
-        ],
-    );
+    let out = common::bounded("openai guide/cache run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-room-free-slots",
+                "--langs",
+                "rift",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-cache-model",
+                "--api-base",
+                &format!("http://{addr}/v1"),
+                "--rift-mcp",
+                "true",
+                "--brief-guide",
+                "true",
+                "--guide-in-system",
+                "true",
+                "--price-in",
+                "0.06",
+                "--price-cache",
+                "0.003",
+                "--price-out",
+                "0.36",
+                "--out",
+                out_file.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
     assert!(
         out.status.success(),
         "stdout:\n{}\nstderr:\n{}",
         text(&out.stdout),
         text(&out.stderr)
     );
-    let reqs = server.join().unwrap();
+    let reqs = common::bounded("openai guide/cache server join", || server.join().unwrap());
     assert_eq!(reqs.len(), 1);
     assert!(
         reqs[0].contains("## Language Reference"),

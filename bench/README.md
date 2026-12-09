@@ -79,8 +79,10 @@ Agents:
   `--rift-mcp true` attaches the project's live `rift mcp` server over stdio so you can
   measure Rift CLI vs. Rift MCP on the same model. Pass `--price-in`, `--price-cache`,
   and `--price-out` (USD per 1M tokens) to record exact `cost_usd` for tasks-per-dollar
-  comparisons, and `--brief-guide true --guide-in-system true` to place the compact
-  guide in the system prompt for cross-turn prefix caching.
+  comparisons (`--price-cache` applies to provider-reported `usage.prompt_tokens_details.cached_tokens`,
+  which Modal Model APIs and vLLM >= 0.11 with `--enable-prefix-caching` emit), and
+  `--brief-guide true --guide-in-system true` to place the compact guide in the system
+  prompt for cross-turn prefix caching.
 - `solution`: copies in the reference solution. It tests the harness without a model.
 - `none`: changes nothing, so every check fails. It tests the harness too.
 

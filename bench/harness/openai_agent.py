@@ -62,11 +62,13 @@ def safe_path_or_dot(root: pathlib.Path, rel: str) -> pathlib.Path:
     return safe_path(root, rel)
 
 
-def detect_node_permission_flag(env: dict) -> str | None:
+def detect_node_permission_flag(node_exe: str | None, env: dict) -> str | None:
+    if not node_exe:
+        return None
     for flag in ("--permission", "--experimental-permission"):
         try:
             proc = subprocess.run(
-                ["node", flag, "--version"],
+                [node_exe, flag, "--version"],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -85,7 +87,7 @@ def sanitize_path_env(raw_path: str, rift_abs: pathlib.Path | None, priv_bin: st
         entries.append(priv_bin)
     rift_parent = rift_abs.parent if rift_abs is not None else None
     for part in raw_path.split(os.pathsep):
-        if not part:
+        if not part or not os.path.isabs(part):
             continue
         norm = part.replace("\\", "/")
         if "/target/release" in norm or "/target/debug" in norm or norm.endswith(
@@ -99,6 +101,114 @@ def sanitize_path_env(raw_path: str, rift_abs: pathlib.Path | None, priv_bin: st
             pass
         entries.append(part)
     return os.pathsep.join(entries)
+
+
+def _strip_jsonc_comments(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] not in ("\n", "\r"):
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i = min(n, i + 2)
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _validate_tsconfig_confined(work: pathlib.Path, project_target: pathlib.Path) -> str | None:
+    cfg_path = project_target / "tsconfig.json" if project_target.is_dir() else project_target
+    if not cfg_path.exists():
+        return None
+    if cfg_path.is_symlink():
+        return "error: `tsconfig.json` must not be a symlink"
+    try:
+        raw = cfg_path.read_text(encoding="utf-8")
+        data = json.loads(_strip_jsonc_comments(raw))
+    except (OSError, json.JSONDecodeError) as exc:
+        return f"error: invalid tsconfig `{cfg_path.name}`: {exc}"
+    if not isinstance(data, dict):
+        return "error: tsconfig root must be a JSON object"
+
+    def check_rel(val: str, field: str) -> str | None:
+        if not isinstance(val, str):
+            return f"error: tsconfig `{field}` must be a string"
+        cleaned = val.replace("\\", "/")
+        if cleaned.startswith("/") or (len(cleaned) >= 2 and cleaned[1] == ":"):
+            return f"error: tsconfig `{field}` path `{val}` escapes workspace"
+        for seg in cleaned.split("/"):
+            if seg == "..":
+                return f"error: tsconfig `{field}` path `{val}` escapes workspace"
+        return None
+
+    if "extends" in data:
+        return "error: tsconfig `extends` is not allowed in benchmark sandbox"
+    if "references" in data:
+        return "error: tsconfig `references` is not allowed in benchmark sandbox"
+    for key in ("files", "include", "exclude"):
+        vals = data.get(key)
+        if isinstance(vals, list):
+            for item in vals:
+                err = check_rel(item, key)
+                if err:
+                    return err
+    opts = data.get("compilerOptions")
+    if isinstance(opts, dict):
+        for key in (
+            "outDir",
+            "outFile",
+            "declarationDir",
+            "tsBuildInfoFile",
+            "rootDir",
+            "baseUrl",
+            "mapRoot",
+            "sourceRoot",
+        ):
+            if key in opts and opts[key] is not None:
+                err = check_rel(opts[key], f"compilerOptions.{key}")
+                if err:
+                    return err
+        for key in ("rootDirs", "typeRoots"):
+            vals = opts.get(key)
+            if isinstance(vals, list):
+                for item in vals:
+                    err = check_rel(item, f"compilerOptions.{key}")
+                    if err:
+                        return err
+        paths_map = opts.get("paths")
+        if isinstance(paths_map, dict):
+            for targets in paths_map.values():
+                if isinstance(targets, list):
+                    for item in targets:
+                        err = check_rel(item, "compilerOptions.paths")
+                        if err:
+                            return err
+    return None
 
 
 _RIFT_ALLOWED_SUBCOMMANDS = frozenset(
@@ -152,7 +262,14 @@ _TSC_FORBIDDEN_FLAGS = frozenset(
         "--generateTrace",
         "--outDir",
         "--outFile",
+        "--declaration",
+        "-d",
+        "--declarationMap",
+        "--emitDeclarationOnly",
         "--declarationDir",
+        "--incremental",
+        "-i",
+        "--composite",
         "--tsBuildInfoFile",
         "--rootDir",
         "--baseUrl",
@@ -181,6 +298,7 @@ def prepare_command(
     work: pathlib.Path,
     allowed_bins: set,
     node_perm_flag: str | None,
+    resolved_bins: dict[str, str] | None = None,
 ) -> tuple[list[str] | None, str | None]:
     prog = argv[0]
     if prog not in allowed_bins:
@@ -195,6 +313,7 @@ def prepare_command(
             "use `read_file`/`grep_files`/`list_files` instead of shell utilities"
         )
 
+    exe = (resolved_bins or {}).get(prog) or prog
     work_resolved = str(work.resolve())
 
     if prog == "node":
@@ -225,35 +344,42 @@ def prepare_command(
             return None, f"error: {exc}"
         prog_args = argv[idx + 1 :]
         return [
-            "node",
+            exe,
             node_perm_flag,
             f"--allow-fs-read={work_resolved}",
             f"--allow-fs-write={work_resolved}",
-            "--allow-worker",
             *safe_flags,
             script_arg,
             *prog_args,
         ], None
 
     if prog == "tsc":
+        project_target = work.resolve()
+        has_no_emit = False
         idx = 1
         while idx < len(argv):
             tok = argv[idx]
+            if tok.startswith("@"):
+                return None, "error: response files (`@...`) are not allowed for `tsc`"
             flag_name = tok.split("=", 1)[0]
             if flag_name in _TSC_FORBIDDEN_FLAGS:
                 return None, f"error: flag `{flag_name}` is not allowed for `tsc`"
+            if tok == "--noEmit":
+                has_no_emit = True
+                idx += 1
+                continue
             if tok in ("-p", "--project"):
                 if idx + 1 >= len(argv):
                     return None, f"error: `{tok}` needs a workspace path"
                 try:
-                    safe_path_or_dot(work, argv[idx + 1])
+                    project_target = safe_path_or_dot(work, argv[idx + 1])
                 except ValueError as exc:
                     return None, f"error: {exc}"
                 idx += 2
                 continue
             if tok.startswith("--project="):
                 try:
-                    safe_path_or_dot(work, tok.split("=", 1)[1])
+                    project_target = safe_path_or_dot(work, tok.split("=", 1)[1])
                 except ValueError as exc:
                     return None, f"error: {exc}"
                 idx += 1
@@ -269,7 +395,13 @@ def prepare_command(
             except ValueError as exc:
                 return None, f"error: {exc}"
             idx += 1
-        return argv, None
+        cfg_err = _validate_tsconfig_confined(work, project_target)
+        if cfg_err is not None:
+            return None, cfg_err
+        out_argv = [exe, *argv[1:]]
+        if not has_no_emit:
+            out_argv.append("--noEmit")
+        return out_argv, None
 
     if prog == "rift":
         if len(argv) < 2 or argv[1] not in _RIFT_ALLOWED_SUBCOMMANDS:
@@ -320,10 +452,10 @@ def prepare_command(
                 "--deny-effect",
                 "process,ffi",
             ]
-            return ["rift", "run", *sandbox_flags, *argv[2:]], None
-        return argv, None
+            return [exe, "run", *sandbox_flags, *argv[2:]], None
+        return [exe, *argv[1:]], None
 
-    return argv, None
+    return [exe, *argv[1:]], None
 
 
 class McpClient:
@@ -527,6 +659,7 @@ def execute_base_tool(
     env: dict,
     deadline: float,
     node_perm_flag: str | None = None,
+    resolved_bins: dict[str, str] | None = None,
 ) -> str:
     if name == "list_files":
         files = []
@@ -598,7 +731,9 @@ def execute_base_tool(
             return f"error: invalid command syntax: {exc}"
         if not argv:
             return "error: empty command"
-        prepared, err = prepare_command(argv, work, allowed_bins, node_perm_flag)
+        prepared, err = prepare_command(
+            argv, work, allowed_bins, node_perm_flag, resolved_bins=resolved_bins
+        )
         if err is not None or prepared is None:
             return err or "error: command rejected"
         stdin_text = None
@@ -791,8 +926,15 @@ def main() -> int:
         rift_resolved,
         priv_bin_dir.name if priv_bin_dir is not None else None,
     )
+    resolved_bins: dict[str, str] = {}
+    for b in allowed_bins:
+        found_bin = shutil.which(b, path=clean_env["PATH"])
+        if found_bin:
+            resolved_bins[b] = found_bin
     node_perm_flag = (
-        detect_node_permission_flag(clean_env) if "node" in allowed_bins else None
+        detect_node_permission_flag(resolved_bins.get("node"), clean_env)
+        if "node" in allowed_bins
+        else None
     )
 
     mcp = None
@@ -1073,6 +1215,7 @@ def main() -> int:
                                 clean_env,
                                 deadline,
                                 node_perm_flag=node_perm_flag,
+                                resolved_bins=resolved_bins,
                             )
                     except Exception as exc:
                         result_text = f"error: {exc}"
