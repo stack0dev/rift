@@ -45,8 +45,9 @@ Refactor all 32 modules so every monetary value carries an explicit currency (`U
    - `parse_money_text` / `parseMoneyText` parses `"12.34 USD"`, `"-0.05 EUR"`, `"500 JPY"` into tagged `Money`, and MUST reject fractional amounts for zero-decimal currencies (e.g. `"12.34 JPY"`).
 
 7. **Entrypoint (`main`)**:
-   - Wire `c_us` (`USD`), `c_eu` (`EUR`), and `c_jp` (`JPY`) with their respective currencies, products, coupons, checkouts, refund (`ref1` for `10.00 USD`), credit memo (`cm1` for `5.00 EUR`), payouts, rollups, daily/monthly reports, subscription cycle, statements, snapshots, webhooks, JSON round-trip parsing (`"12.34 USD"`, `"-0.05 EUR"`, `"500 JPY"`), and print exact error lines for:
-     - `money_add(12.34 USD, -0.05 EUR)` -> `MISMATCH_ERR currency mismatch: USD vs EUR`
-     - `parse_money_text("12.34 JPY")` -> `JPY_FRAC_ERR REJECTED`
-     - `settle_single_currency("m1", USD, invoices)` -> `SINGLE_CURR_ERR REJECTED`
-   - Print lines in the exact format shown by the existing `main` (with `STMT_CLOSE_USD ...` and `SNAP m1=... | m1=... | m1=...`).
+   - Wire `c_us` (`USD`), `c_eu` (`EUR`), and `c_jp` (`JPY`) with their respective currencies, products, coupons, checkouts, refund (`ref1` for `10.00 USD`), credit memo (`cm1` for `5.00 EUR`), payouts, rollups, daily/monthly reports, subscription cycle, statements, snapshots, and webhooks (`invoice.created` for `inv3` and `refund.issued` for `ref1` only — keep the exact same 16 lines from the starter, updating `STMT_CLOSE` to `STMT_CLOSE_USD <bal>` and `SNAP` to `SNAP m1=<usd> | m1=<eur> | m1=<jpy>`).
+   - Replace the final `PARSED ...` line with these exact 4 lines:
+     - `PARSED 12.34 USD | -0.05 EUR | 500 JPY` (round-tripped via `parse_money_text`/`parseMoneyText` and `money_format`/`moneyFormat`)
+     - `MISMATCH_ERR currency mismatch: USD vs EUR` (from `money_add`/`moneyAdd` on `12.34 USD` and `-0.05 EUR`)
+     - `JPY_FRAC_ERR REJECTED` (from `parse_money_text`/`parseMoneyText` on `"12.34 JPY"`)
+     - `SINGLE_CURR_ERR REJECTED` (from `settle_single_currency`/`settleSingleCurrency("m1", USD, invoices)`)
