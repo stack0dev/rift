@@ -12,6 +12,7 @@ type State = record {
   by_id: Map<Text, Event>
   history: Map<Text, List<Event>>
   accepted_count: I64
+  total_bal: I64
 }
 
 type ApplyOutcome = union {
@@ -19,11 +20,16 @@ type ApplyOutcome = union {
   Duplicate(I64)
   Conflict
   InsufficientFunds(I64)
+  Overflow
 }
 
 type ApplyResult = record {
   state: State
   outcome: ApplyOutcome
+}
+
+function max_safe_balance() -> I64 {
+  return 9007199254740991
 }
 
 function empty_state() -> State {
@@ -32,6 +38,7 @@ function empty_state() -> State {
     by_id: map_empty<Text, Event>()
     history: map_empty<Text, List<Event>>()
     accepted_count: 0
+    total_bal: 0
   }
 }
 
@@ -52,13 +59,31 @@ function apply_event(st: State, ev: Event) -> ApplyResult {
   }
 
   var next_bal = cur
+  var next_total = st.total_bal
+  const limit = max_safe_balance()
   if ev.kind == "credit" {
-    next_bal = cur + ev.amount
+    if ev.amount > limit {
+      return ApplyResult { state: st, outcome: ApplyOutcome.Overflow }
+    }
+    const nb = match int_add_checked(cur, ev.amount) {
+      Some(v) => v
+      None => { return ApplyResult { state: st, outcome: ApplyOutcome.Overflow } }
+    }
+    const nt = match int_add_checked(st.total_bal, ev.amount) {
+      Some(v) => v
+      None => { return ApplyResult { state: st, outcome: ApplyOutcome.Overflow } }
+    }
+    if nb > limit || nt > limit {
+      return ApplyResult { state: st, outcome: ApplyOutcome.Overflow }
+    }
+    next_bal = nb
+    next_total = nt
   } else {
     if cur < ev.amount {
       return ApplyResult { state: st, outcome: ApplyOutcome.InsufficientFunds(cur) }
     }
     next_bal = cur - ev.amount
+    next_total = st.total_bal - ev.amount
   }
 
   const new_balances = map_set<Text, I64>(st.balances, ev.account, next_bal)
@@ -72,6 +97,7 @@ function apply_event(st: State, ev: Event) -> ApplyResult {
     by_id: new_by_id
     history: new_history
     accepted_count: st.accepted_count + 1
+    total_bal: next_total
   }
   return ApplyResult { state: next_state, outcome: ApplyOutcome.Accepted(next_bal) }
 }
@@ -98,12 +124,7 @@ function account_history(st: State, account: Text, limit: Option<I64>) -> List<E
 }
 
 function total_balance(st: State) -> I64 {
-  const vals = map_values<Text, I64>(st.balances)
-  var sum = 0
-  for v in vals {
-    sum = sum + v
-  }
-  return sum
+  return st.total_bal
 }
 
 function account_count(st: State) -> I64 {

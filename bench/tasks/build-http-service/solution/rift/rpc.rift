@@ -46,9 +46,9 @@ function handle_rpc(st: ledger.State, raw_body: Text) -> Text {
   }
   const method = match map_get<Text, Json>(obj, "method") {
     Some(Json.Text(m)) => m
-    _ => ""
+    _ => { return rpc_err(id, -32600, "invalid_request") }
   }
-  if !ver_ok || method == "" {
+  if !ver_ok {
     return rpc_err(id, -32600, "invalid_request")
   }
 
@@ -112,7 +112,11 @@ function handle_rpc(st: ledger.State, raw_body: Text) -> Text {
     match map_get<Text, Json>(obj, "params") {
       None => {}
       Some(Json.Null) => {}
-      Some(Json.Object(_)) => {}
+      Some(Json.Object(pm)) => {
+        if list_length<Text>(map_keys<Text, Json>(pm)) != 0 {
+          return rpc_err(id, -32602, "invalid_params")
+        }
+      }
       _ => { return rpc_err(id, -32602, "invalid_params") }
     }
     var rm = map_empty<Text, Json>()

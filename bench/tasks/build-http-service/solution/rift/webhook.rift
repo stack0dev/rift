@@ -118,11 +118,12 @@ function handle_webhook(
     None => { return WebhookResult { state: st, reply: err_reply(401, "invalid_signature") } }
   }
 
-  var diff = now_epoch - parsed.ts
-  if diff < 0 {
-    diff = 0 - diff
+  const diff_opt = int_sub_checked(now_epoch, parsed.ts)
+  const in_window = match diff_opt {
+    Some(d) => d >= -300 && d <= 300
+    None => false
   }
-  if diff > 300 {
+  if !in_window {
     return WebhookResult { state: st, reply: err_reply(401, "timestamp_out_of_range") }
   }
 
@@ -197,6 +198,9 @@ function handle_webhook(
         Pair { k: "balance", v: Json.Int(bal) }
       ])
       return WebhookResult { state: res.state, reply: HttpReply { status: 422, body: body } }
+    }
+    ledger.ApplyOutcome.Overflow => {
+      return WebhookResult { state: res.state, reply: err_reply(422, "balance_overflow") }
     }
   }
 }

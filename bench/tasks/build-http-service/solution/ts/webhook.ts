@@ -86,7 +86,7 @@ export function handleWebhook(
     typeof eventId !== "string" || eventId.length === 0 ||
     (kind !== "credit" && kind !== "debit") ||
     typeof account !== "string" || account.length === 0 ||
-    typeof amount !== "number" || !Number.isInteger(amount) || amount <= 0
+    typeof amount !== "number" || !Number.isSafeInteger(amount) || amount <= 0
   ) {
     return { status: 400, body: JSON.stringify({ error: "invalid_payload" }) };
   }
@@ -100,6 +100,9 @@ export function handleWebhook(
   }
   if (res.tag === "conflict") {
     return { status: 409, body: JSON.stringify({ error: "idempotency_conflict", event_id: eventId }) };
+  }
+  if (res.tag === "overflow") {
+    return { status: 422, body: JSON.stringify({ error: "balance_overflow" }) };
   }
   return { status: 422, body: JSON.stringify({ error: "insufficient_funds", balance: res.balance }) };
 }

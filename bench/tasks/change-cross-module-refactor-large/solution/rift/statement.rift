@@ -22,8 +22,10 @@ function build_statement(l: ledger.Ledger, account: Text, c: currency.Currency) 
   return Ok(out)
 }
 
-function closing_balance(lines: List<StatementLine>, c: currency.Currency) -> money.Money {
+function closing_balance(lines: List<StatementLine>, c: currency.Currency) -> Result<money.Money, Text> {
   const n = list_length<StatementLine>(lines)
-  if n == 0 { return money.money_zero(c) }
-  return lines[n - 1].running
+  if n == 0 { return Ok(money.money_zero(c)) }
+  const last = lines[n - 1].running
+  const _ = money.ensure_same_currency(last, money.money_zero(c))?
+  return Ok(last)
 }

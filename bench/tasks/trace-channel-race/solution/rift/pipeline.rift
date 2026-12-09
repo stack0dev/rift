@@ -119,12 +119,12 @@ effects { clock }
   var rejected = 0
   for c in ordered {
     const from_b = map_get_or<Text, I64>(balances, c.tx.from, 0)
-    const need = c.tx.amount + c.fee
-    if c.struct_ok && from_b >= need {
+    if c.struct_ok && from_b >= c.tx.amount && from_b - c.tx.amount >= c.fee {
+      const rem_from = (from_b - c.tx.amount) - c.fee
+      balances = map_set<Text, I64>(balances, c.tx.from, rem_from)
       const to_b = map_get_or<Text, I64>(balances, c.tx.to, 0)
-      const pool_b = map_get_or<Text, I64>(balances, "FEE_POOL", 0)
-      balances = map_set<Text, I64>(balances, c.tx.from, from_b - need)
       balances = map_set<Text, I64>(balances, c.tx.to, to_b + c.tx.amount)
+      const pool_b = map_get_or<Text, I64>(balances, "FEE_POOL", 0)
       balances = map_set<Text, I64>(balances, "FEE_POOL", pool_b + c.fee)
       applied = applied + 1
     } else {

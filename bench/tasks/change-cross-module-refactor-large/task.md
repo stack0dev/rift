@@ -13,7 +13,7 @@ Refactor all 32 modules so every monetary value carries an explicit currency (`U
 
 2. **Money (`money`)**:
    - Tagged value `{ amount, currency }` (`Money` record in Rift / interface in TypeScript).
-   - `money_add`/`moneyAdd`, `money_sub`/`moneySub`, `money_min`/`moneyMin`, `money_max`/`moneyMax` check currency equality and return an error `"currency mismatch: <A> vs <B>"` when currencies differ.
+   - `money_add`/`moneyAdd`, `money_sub`/`moneySub`, `money_min`/`moneyMin`, `money_max`/`moneyMax` check currency equality and return an error `"currency mismatch: <A> vs <B>"` when currencies differ (in Rift: `Result<Money, Text>`; in TypeScript: `{ ok: true; value: Money } | { ok: false; error: string }`, matching `import_json.ts` and `workflow.ts` in the starter).
    - `money_format`/`moneyFormat`:
      - 2-decimal currencies (`USD`, `EUR`): `1234 -> "12.34 USD"`, `-5 -> "-0.05 EUR"`, `0 -> "0.00 USD"`.
      - 0-decimal currency (`JPY`): `500 -> "500 JPY"`, `-5 -> "-5 JPY"`, `0 -> "0 JPY"`.

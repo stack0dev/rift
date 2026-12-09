@@ -90,7 +90,7 @@ effects { io }
   print(report_daily.format_daily_report("2026-12-09", invoices)?)
   print(report_monthly.format_monthly_report("2026-12", invoices, refunds)?)
   print("SUB_CYCLE " + money.money_format(sub_due))
-  print("STMT_CLOSE_USD " + money.money_format(statement.closing_balance(st_us, usd)))
+  print("STMT_CLOSE_USD " + money.money_format(statement.closing_balance(st_us, usd)?))
   print("SNAP " + balance.format_snapshot(snap_us) + " | " + balance.format_snapshot(snap_eu) + " | " + balance.format_snapshot(snap_jp))
   print(webhook_fmt.format_invoice_webhook(r3.inv))
   print(webhook_fmt.format_refund_webhook(ref1))

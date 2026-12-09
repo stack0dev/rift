@@ -2,8 +2,10 @@ import hashlib
 import hmac
 import http.client
 import json
+import queue
 import subprocess
 import sys
+import threading
 
 SECRET = "whsec_bench_v2_9f3a1c"
 
@@ -43,9 +45,33 @@ def main() -> int:
     )
     try:
         assert proc.stdout is not None
-        ready = proc.stdout.readline().strip()
+        ready_q: queue.Queue[str] = queue.Queue(maxsize=1)
+
+        def _read_ready() -> None:
+            try:
+                assert proc.stdout is not None
+                ready_q.put(proc.stdout.readline().strip())
+            except Exception:
+                ready_q.put("")
+
+        reader = threading.Thread(target=_read_ready, daemon=True)
+        reader.start()
+        try:
+            ready = ready_q.get(timeout=10.0)
+        except queue.Empty:
+            proc.kill()
+            try:
+                _, err = proc.communicate(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                err = ""
+            sys.stderr.write(f"timed out waiting for READY <port>; stderr={err}\n")
+            return 1
         if not ready.startswith("READY "):
-            err = proc.stderr.read() if proc.stderr else ""
+            proc.kill()
+            try:
+                _, err = proc.communicate(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                err = ""
             sys.stderr.write(f"expected READY <port>, got {ready!r}; stderr={err}\n")
             return 1
         port = int(ready.split()[1])

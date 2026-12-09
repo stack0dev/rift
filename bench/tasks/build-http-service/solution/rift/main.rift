@@ -41,7 +41,7 @@ function extract_port(addr: Text) -> Text {
 }
 
 function main() -> Result<Unit, Text>
-effects { env, io, net }
+effects { env, io, net, clock }
 {
   const opts = parse_opts(program_args())?
   const listener = net_listen("127.0.0.1:" + opts.port)?

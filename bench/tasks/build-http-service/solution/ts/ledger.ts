@@ -9,13 +9,15 @@ export type ApplyOutcome =
   | { tag: "accepted"; balance: number }
   | { tag: "duplicate"; balance: number }
   | { tag: "conflict" }
-  | { tag: "insufficient_funds"; balance: number };
+  | { tag: "insufficient_funds"; balance: number }
+  | { tag: "overflow" };
 
 export class Ledger {
   private balances = new Map<string, number>();
   private byId = new Map<string, LedgerEvent>();
   private history = new Map<string, LedgerEvent[]>();
   public acceptedCount = 0;
+  private totalBal = 0;
 
   getBalance(account: string): number {
     return this.balances.get(account) ?? 0;
@@ -31,15 +33,26 @@ export class Ledger {
       return { tag: "conflict" };
     }
     let nextBal = cur;
+    let nextTotal = this.totalBal;
     if (ev.kind === "credit") {
+      if (
+        !Number.isSafeInteger(ev.amount) ||
+        ev.amount > Number.MAX_SAFE_INTEGER - cur ||
+        ev.amount > Number.MAX_SAFE_INTEGER - this.totalBal
+      ) {
+        return { tag: "overflow" };
+      }
       nextBal = cur + ev.amount;
+      nextTotal = this.totalBal + ev.amount;
     } else {
       if (cur < ev.amount) {
         return { tag: "insufficient_funds", balance: cur };
       }
       nextBal = cur - ev.amount;
+      nextTotal = this.totalBal - ev.amount;
     }
     this.balances.set(ev.account, nextBal);
+    this.totalBal = nextTotal;
     this.byId.set(ev.event_id, ev);
     const list = this.history.get(ev.account) ?? [];
     list.push(ev);
@@ -61,10 +74,6 @@ export class Ledger {
   }
 
   totalBalance(): number {
-    let sum = 0;
-    for (const v of this.balances.values()) {
-      sum += v;
-    }
-    return sum;
+    return this.totalBal;
   }
 }

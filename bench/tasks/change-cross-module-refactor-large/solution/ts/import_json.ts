@@ -21,11 +21,17 @@ export function parseMoneyText(raw: string): Res<Money> {
       return err("zero-decimal currency cannot have fractional digits");
     }
     const w = Number(dot[0]!);
+    if (!Number.isSafeInteger(w)) return err("amount out of safe integer range");
     return ok(moneyNew(neg ? -w : w, c));
   }
   if (dot.length !== 2 || !/^\d+$/.test(dot[0]!) || !/^\d{2}$/.test(dot[1]!)) {
     return err("expected 2 decimal places");
   }
-  const mag = Number(dot[0]!) * 100 + Number(dot[1]!);
+  const whole = Number(dot[0]!);
+  const frac = Number(dot[1]!);
+  const mag = whole * 100 + frac;
+  if (!Number.isSafeInteger(whole) || !Number.isSafeInteger(mag)) {
+    return err("amount out of safe integer range");
+  }
   return ok(moneyNew(neg ? -mag : mag, c));
 }

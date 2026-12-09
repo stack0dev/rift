@@ -1,6 +1,6 @@
 import { type Currency, currencyEq } from "./currency.ts";
 import { type Ledger } from "./ledger.ts";
-import { type Money, type Res, moneyAdd, moneyZero, ok } from "./money.ts";
+import { type Money, type Res, ensureSameCurrency, moneyAdd, moneyZero, ok } from "./money.ts";
 
 export interface StatementLine {
   refId: string;
@@ -22,6 +22,10 @@ export function buildStatement(l: Ledger, account: string, c: Currency): Res<Sta
   return ok(out);
 }
 
-export function closingBalance(lines: StatementLine[], c: Currency): Money {
-  return lines.length === 0 ? moneyZero(c) : lines[lines.length - 1]!.running;
+export function closingBalance(lines: StatementLine[], c: Currency): Res<Money> {
+  if (lines.length === 0) return ok(moneyZero(c));
+  const last = lines[lines.length - 1]!.running;
+  const same = ensureSameCurrency(last, moneyZero(c));
+  if (!same.ok) return same;
+  return ok(last);
 }

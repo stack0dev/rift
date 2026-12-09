@@ -27,7 +27,7 @@ export function handleRpc(ledger: Ledger, rawBody: string): string {
   }
   const obj = parsed as Record<string, unknown>;
   const id = extractId(obj);
-  if (obj["jsonrpc"] !== "2.0" || typeof obj["method"] !== "string" || obj["method"].length === 0) {
+  if (obj["jsonrpc"] !== "2.0" || typeof obj["method"] !== "string") {
     return rpcErr(id, -32600, "invalid_request");
   }
   const method = obj["method"];
@@ -75,7 +75,9 @@ export function handleRpc(ledger: Ledger, rawBody: string): string {
     if (
       params !== undefined &&
       params !== null &&
-      (typeof params !== "object" || Array.isArray(params))
+      (typeof params !== "object" ||
+        Array.isArray(params) ||
+        Object.keys(params as Record<string, unknown>).length !== 0)
     ) {
       return rpcErr(id, -32602, "invalid_params");
     }

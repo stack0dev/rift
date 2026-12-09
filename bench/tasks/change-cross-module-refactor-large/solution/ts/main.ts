@@ -84,7 +84,7 @@ console.log(formatRollupJson(rollup));
 console.log(unwrap(formatDailyReport("2026-12-09", invoices)));
 console.log(unwrap(formatMonthlyReport("2026-12", invoices, refunds)));
 console.log(`SUB_CYCLE ${moneyFormat(subDue)}`);
-console.log(`STMT_CLOSE_USD ${moneyFormat(closingBalance(stUs, usd))}`);
+console.log(`STMT_CLOSE_USD ${moneyFormat(unwrap(closingBalance(stUs, usd)))}`);
 console.log(`SNAP ${formatSnapshot(snapUs)} | ${formatSnapshot(snapEu)} | ${formatSnapshot(snapJp)}`);
 console.log(formatInvoiceWebhook(r3.inv));
 console.log(formatRefundWebhook(ref1));
