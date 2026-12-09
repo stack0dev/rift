@@ -1209,11 +1209,19 @@ fn openai_agent_sandboxes_node_and_rift_and_hides_repo_path() {
             "expected bun rejection:\n{}",
             t_reqs[1]
         );
-        assert!(
-            t_reqs[1].contains("response files"),
-            "expected tsc @rsp rejection:\n{}",
-            t_reqs[1]
-        );
+        if have("tsc") {
+            assert!(
+                t_reqs[1].contains("response files"),
+                "expected tsc @rsp rejection:\n{}",
+                t_reqs[1]
+            );
+        } else {
+            assert!(
+                t_reqs[1].contains("trusted executable for `tsc` was not found"),
+                "expected missing tsc fail-closed rejection:\n{}",
+                t_reqs[1]
+            );
+        }
         assert!(
             !t_reqs[1].contains("TOP_SECRET_BENCH_ORACLE_CANARY"),
             "secret leaked through node:\n{}",

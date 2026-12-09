@@ -389,6 +389,7 @@ def prepare_command(
             f"--allow-fs-read={work_resolved}",
             f"--allow-fs-write={work_resolved}",
             *safe_flags,
+            "--",
             script_arg,
             *prog_args,
         ], None
