@@ -1325,7 +1325,7 @@ fn openai_agent_supports_price_cache_and_guide_in_system_with_symmetric_prompt()
     assert_eq!(rows.len(), 1);
     let gb = whole(&rows[0], "guide_bytes");
     assert!(
-        gb > 1000 && gb < 15_000,
+        gb > 1000 && gb < 20_000,
         "unexpected brief guide_bytes={gb}"
     );
     let work_dir = PathBuf::from(word(&rows[0], "work"));

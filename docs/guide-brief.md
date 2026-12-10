@@ -5,7 +5,7 @@ Compact reference for Rift (`rift guide` prints the full reference).
 ## Commands
 - `rift new DIR [--template basic|web|fullstack|worker|ui] [--name PKG] [--json]` — scaffold a new project.
 - `rift verify [PATH] [--json] [--strict] [--check-fmt] [--audit-deps] [--behavior]` — one-shot read-only gate (types, lints, examples, laws, stops, policy, repairs, fmt, audit, traces).
-- `rift check [PATH]` / `rift check --json [PATH]` / `rift check --policy [DIR]` — check types, effects, examples, laws, stops, and `.rift/policy.json`.
+- `rift check [PATH]` / `rift check --json [PATH]` / `rift check --deny-open [PATH]` / `rift check --policy [DIR]` — check types, effects, examples, laws, stops, and `.rift/policy.json`.
 - `rift policy init|show [DIR]` — create or inspect `.rift/policy.json` (`lock_laws`, `block_failed_laws`, `block_unproved_laws`, `block_open_stops`).
 - `rift stops [PATH]` / `rift stops --format json [PATH]` — list potential runtime trap sites (`proved`, `open`, `fails`).
 - `rift run [PATH] [--entry mod.fn] [--record F] [--replay F] [--fs-root D] [--net-allow R] [--net-deny-private] [--deny-listen] [--env-allow V] [--deny-effect E] [--timeout-ms N] [-- ARG...]` — check and run (optional runtime sandbox).
@@ -80,6 +80,14 @@ example add(2, 3) == 5
 - Error propagation `?` works on `Option<T>` and `Result<T, E>` (returns `None` or `Err(e)` early).
 - Arithmetic (`+`, `-`, `*`, `/`, `%`) is checked and traps on overflow or divide-by-zero. Bitwise: `&`, `|`, `^`, `~`, `<<`, `>>` (parenthesize mixed precedence).
 - Indexing: `list[i]`, `bytes[i]` (returns `U8`). Lists and maps are value types (in-place when unshared).
+
+## Static Proofs (`rift stops` & `--deny-open`)
+- `rift check --deny-open [PATH]` fails if any stop site (integer overflow, div/rem by zero, out-of-bounds index/slice) remains `open` or `fails`. Run `rift stops [PATH]` to inspect remaining open sites.
+- Straight-line interval analysis flows through `requires` clauses and early-return guards (`if x < 0 || x > MAX { return Err(...) }`).
+- **Record fields:** bind a field to a local `const` (`const q = f.qty`) before guarding and using it — the prover narrows local `const` bindings, not repeated `f.qty` field reads.
+- **Loops:** mutable `var` accumulators widen across iterations. To keep zero open stop sites in loops, use checked ops (`int_add_checked`, `int_sub_checked`, `int_mul_checked`, `int_div_checked`, `int_rem_checked` — return `Option<I64>` and emit zero stop sites) or re-guard the accumulator inside the loop body (`if acc > MAX { return Err(...) }`) before arithmetic.
+- **Division & indexing:** guard `b > 0` (or `b != 0` with bounded dividend) before `a / b` or `a % b`. Iterate lists with `for x in xs` or `for i in list_range(0, list_length<T>(xs))`, or guard `i >= 0 && i < list_length<T>(xs)` right before `xs[i]` / `list_set<T>(xs, i, v)`.
+- **Laws:** write `law name(x: I64, ...) requires <bounds> { return <bool> }` over pure integer core helpers with `requires`/`ensures` rather than matching through `Result` wrappers.
 
 ## Tasks, Channels, Select
 - `const t = spawn f(a, b)` → `Task<R>`; `wait<R>(t)` returns `R`.
