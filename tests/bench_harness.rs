@@ -1343,10 +1343,10 @@ fn openai_agent_supports_price_cache_and_guide_in_system_with_symmetric_prompt()
 
 #[test]
 fn openai_agent_nudges_on_empty_reasoning_turn_with_nonzero_output_tokens() {
-    if !have("python3") {
+    if !common::bounded("have python3", || have("python3")) {
         return;
     }
-    let tmp = OutsideDir::new("openai_empty_reasoning");
+    let tmp = TestDir::new("openai_empty_reasoning");
     // Turn 1 mimics a reasoning model spending completion_tokens while emitting empty content & no tool calls.
     // Turn 2 responds with a real final summary after the agent nudges it instead of exiting early.
     let replies = vec![
@@ -1358,7 +1358,7 @@ fn openai_agent_nudges_on_empty_reasoning_turn_with_nonzero_output_tokens() {
     let transcripts = tmp.join("transcripts");
     let out = common::bounded("openai empty reasoning run", || {
         harness(
-            &tmp.0,
+            &tmp,
             &[
                 "--tasks",
                 "bench/tasks",
