@@ -1210,8 +1210,7 @@ def main() -> int:
             if not tool_calls:
                 text_body = (msg.get("content") or "").strip()
                 if (
-                    out_tok == 0
-                    and not text_body
+                    not text_body
                     and empty_retries < 2
                     and turns < args.max_turns
                 ):
@@ -1220,7 +1219,7 @@ def main() -> int:
                     messages.append(
                         {
                             "role": "user",
-                            "content": "Continue with your next tool call to complete the task.",
+                            "content": "Your last response had empty content and no tool calls. Continue with your next tool call to complete the task, or reply with a brief final summary if done.",
                         }
                     )
                     continue

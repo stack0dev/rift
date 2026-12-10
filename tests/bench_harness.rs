@@ -1340,3 +1340,68 @@ fn openai_agent_supports_price_cache_and_guide_in_system_with_symmetric_prompt()
         "expected exact --price-cache cost 0.423, got {cost}"
     );
 }
+
+#[test]
+fn openai_agent_nudges_on_empty_reasoning_turn_with_nonzero_output_tokens() {
+    if !have("python3") {
+        return;
+    }
+    let tmp = OutsideDir::new("openai_empty_reasoning");
+    // Turn 1 mimics a reasoning model spending completion_tokens while emitting empty content & no tool calls.
+    // Turn 2 responds with a real final summary after the agent nudges it instead of exiting early.
+    let replies = vec![
+        r#"{"id":"e1","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":""}}],"usage":{"prompt_tokens":500,"completion_tokens":3110}}"#.to_string(),
+        r#"{"id":"e2","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Finished cleanly."}}],"usage":{"prompt_tokens":550,"completion_tokens":20}}"#.to_string(),
+    ];
+    let (addr, server) = serve_mock_openai(replies);
+    let out_file = tmp.join("empty-reasoning.jsonl");
+    let transcripts = tmp.join("transcripts");
+    let out = common::bounded("openai empty reasoning run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-room-free-slots",
+                "--langs",
+                "rift",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-reasoning",
+                "--api-base",
+                &format!("http://{addr}/v1"),
+                "--brief-guide",
+                "true",
+                "--guide-in-system",
+                "true",
+                "--out",
+                out_file.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let reqs = common::bounded("openai empty reasoning server join", || {
+        server.join().unwrap()
+    });
+    assert_eq!(
+        reqs.len(),
+        2,
+        "expected agent to nudge and retry after empty reasoning turn"
+    );
+    assert!(
+        reqs[1].contains("empty content and no tool calls"),
+        "expected nudge prompt on turn 2:\n{}",
+        reqs[1]
+    );
+}
