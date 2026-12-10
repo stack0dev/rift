@@ -73,4 +73,51 @@ pub const GUIDE_BRIEF: &str = include_str!("../docs/guide-brief.md");
 /// Declarations that every module can use without an import.
 pub const PRELUDE: &str = include_str!("prelude.rift");
 
+/// Built-in standard library modules embedded in the compiler and loaded lazily on `import`.
+/// A user file or installed package defining the same module name shadows the built-in module.
+pub const STD_MODULES: &[(&str, &str)] = &[
+    ("std_cli", include_str!("../packages/rift-std/std_cli.rift")),
+    ("std_csv", include_str!("../packages/rift-std/std_csv.rift")),
+    (
+        "std_path",
+        include_str!("../packages/rift-std/std_path.rift"),
+    ),
+    (
+        "std_regex",
+        include_str!("../packages/rift-std/std_regex.rift"),
+    ),
+    (
+        "std_time",
+        include_str!("../packages/rift-std/std_time.rift"),
+    ),
+    (
+        "std_toml",
+        include_str!("../packages/rift-std/std_toml.rift"),
+    ),
+    ("std_url", include_str!("../packages/rift-std/std_url.rift")),
+    (
+        "web_client",
+        include_str!("../packages/rift-web/web_client.rift"),
+    ),
+    (
+        "web_html",
+        include_str!("../packages/rift-web/web_html.rift"),
+    ),
+    (
+        "web_http",
+        include_str!("../packages/rift-web/web_http.rift"),
+    ),
+    (
+        "web_webhook",
+        include_str!("../packages/rift-web/web_webhook.rift"),
+    ),
+];
+
+/// Returns the embedded Rift source for a built-in standard module by name.
+pub fn std_module(name: &str) -> Option<&'static str> {
+    STD_MODULES
+        .iter()
+        .find_map(|&(m, src)| (m == name).then_some(src))
+}
+
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -240,14 +240,14 @@ pub fn generate(ws: &Workspace, json: bool) -> String {
             continue;
         }
         let h = ws.headers[id].as_ref().unwrap();
-        let prelude = Some(h.module) == ws.prelude;
-        if !prelude {
+        let builtin = ws.is_builtin_def(id as SymbolId);
+        if !builtin {
             needed.insert(id as SymbolId);
             if !seen.insert(&*h.name) {
                 duplicates.insert(&*h.name);
             }
         }
-        types.push((id as SymbolId, h, prelude));
+        types.push((id as SymbolId, h, builtin));
     }
     let names: HashMap<_, _> = types
         .into_iter()

@@ -28,7 +28,9 @@ use crate::json::{self, Json};
 use crate::lexer::Fnv;
 use crate::parser::{parse_def, split_file};
 use crate::span::{Span, count_newlines, offset_of};
-use crate::store::{EditStats, FileId, Located, LocatedEdit, PRELUDE_PATH, Workspace};
+use crate::store::{
+    EditStats, FileId, Located, LocatedEdit, PRELUDE_PATH, Workspace, is_builtin_path, is_std_path,
+};
 use crate::wal;
 
 /// Resolves `rel` inside `root`. Refuses absolute paths, `..`, hidden names (unless
@@ -343,7 +345,7 @@ fn lock_stamp(root: &Path) -> Option<Stamp> {
 fn law_snapshots(ws: &Workspace) -> BTreeMap<(String, String), String> {
     let mut out = BTreeMap::new();
     for f in &ws.files {
-        if f.path == PRELUDE_PATH || is_locked_pkg_path(&f.path) {
+        if is_builtin_path(&f.path) || is_locked_pkg_path(&f.path) {
             continue;
         }
         for &id in &f.chunks {
@@ -1366,7 +1368,7 @@ impl Project {
         // A file whose hash is not known yet gets one here.
         for i in 0..self.ws.files.len() {
             let path = self.ws.files[i].path.clone();
-            if path != PRELUDE_PATH
+            if !is_builtin_path(&path)
                 && !is_locked_pkg_path(&path)
                 && !self.file_hashes.contains_key(&path)
             {
@@ -1804,7 +1806,7 @@ impl Project {
     /// the edits are applied, for `differs_from_expected` after.
     fn expectation(&self, edits: &[FileEdits]) -> Expected {
         let files = (0..self.ws.files.len() as FileId)
-            .filter(|&f| self.ws.files[f as usize].path != PRELUDE_PATH)
+            .filter(|&f| !is_builtin_path(&self.ws.files[f as usize].path))
             .map(|f| {
                 let text = match edits.iter().find(|e| e.file == f) {
                     Some(e) => e.text.clone(),
@@ -1843,7 +1845,7 @@ impl Project {
             let Some(h) = &fresh.headers[id as usize] else {
                 continue;
             };
-            if Some(h.module) == fresh.prelude
+            if fresh.is_builtin_def(id)
                 || fresh.modules.lookup(h.module, &h.name) != Some(id)
                 || fresh
                     .position_in_file(id)
@@ -1877,7 +1879,7 @@ impl Project {
             ));
         }
         for (fid, f) in fresh.files.iter().enumerate() {
-            if f.path == PRELUDE_PATH || is_locked_pkg_path(&f.path) {
+            if is_builtin_path(&f.path) || is_locked_pkg_path(&f.path) {
                 continue;
             }
             let h = hash(&fresh.file_text(fid as FileId));
@@ -1987,6 +1989,7 @@ impl Project {
             .filter(|&id| {
                 self.ws.headers[id as usize].is_some()
                     && !self.is_prelude(id)
+                    && !self.ws.is_std_def(id)
                     && !self.is_locked_pkg(id)
             })
             .map(|id| self.ws.qualified_name(id))
@@ -2037,7 +2040,7 @@ impl Project {
         let mut changed = Vec::new();
         for &i in only.unwrap_or(&all) {
             let path = self.ws.files[i as usize].path.clone();
-            if path == PRELUDE_PATH || is_locked_pkg_path(&path) {
+            if is_builtin_path(&path) || is_locked_pkg_path(&path) {
                 continue;
             }
             let h = hash(&self.ws.file_text(i));
@@ -2076,7 +2079,7 @@ impl Project {
         self.ws
             .errors()
             .into_iter()
-            .filter(|d| d.at.file != PRELUDE_PATH)
+            .filter(|d| !is_builtin_path(&d.at.file))
             .collect()
     }
 
@@ -2085,7 +2088,7 @@ impl Project {
         self.ws
             .diagnostics()
             .into_iter()
-            .filter(|d| d.at.file != PRELUDE_PATH)
+            .filter(|d| !is_builtin_path(&d.at.file))
             .collect()
     }
 
@@ -2151,7 +2154,7 @@ impl Project {
         let mut writes: Vec<(String, FileId)> = Vec::new();
         for &i in only.unwrap_or(&all) {
             let path = self.ws.files[i as usize].path.clone();
-            if path == PRELUDE_PATH || is_locked_pkg_path(&path) {
+            if is_builtin_path(&path) || is_locked_pkg_path(&path) {
                 continue;
             }
             // In a full rebuild, files whose text did not change stay as they are.
@@ -2338,22 +2341,22 @@ impl Project {
         out
     }
 
-    /// The path and text of every editable file in the project, except the prelude and locked packages.
+    /// The path and text of every editable file in the project, except built-in compiler files and locked packages.
     pub fn file_texts(&self) -> Vec<(String, String)> {
         (0..self.ws.files.len() as u32)
             .filter(|&f| {
                 let p = &self.ws.files[f as usize].path;
-                p != PRELUDE_PATH && !is_locked_pkg_path(p)
+                !is_builtin_path(p) && !is_locked_pkg_path(p)
             })
             .map(|f| (self.ws.files[f as usize].path.clone(), self.ws.file_text(f)))
             .collect()
     }
 
-    /// The path and text of every non-prelude source file in the workspace, including locked
+    /// The path and text of every non-builtin source file in the workspace, including locked
     /// package sources, matching what static verification checked.
     pub fn all_source_texts(&self) -> Vec<(String, String)> {
         (0..self.ws.files.len() as u32)
-            .filter(|&f| self.ws.files[f as usize].path != PRELUDE_PATH)
+            .filter(|&f| !is_builtin_path(&self.ws.files[f as usize].path))
             .map(|f| (self.ws.files[f as usize].path.clone(), self.ws.file_text(f)))
             .collect()
     }
@@ -2411,6 +2414,14 @@ impl Project {
                 | Op::Rename { symbol, .. } => {
                     if self
                         .resolve(symbol)
+                        .is_some_and(|id| self.ws.is_std_def(id))
+                    {
+                        return Err(format!(
+                            "`{symbol}` is in a built-in standard module, which cannot be edited"
+                        ));
+                    }
+                    if self
+                        .resolve(symbol)
                         .is_some_and(|id| self.is_locked_pkg(id))
                     {
                         return Err(format!(
@@ -2418,8 +2429,14 @@ impl Project {
                         ));
                     }
                 }
+                Op::WriteFile { file, .. } if is_std_path(file) => {
+                    return Err("a built-in standard module cannot be edited".into());
+                }
                 Op::WriteFile { file, .. } if is_locked_pkg_path(file) => {
                     return Err("a locked package cannot be edited".into());
+                }
+                Op::Add { file: Some(f), .. } if is_std_path(f) => {
+                    return Err("a built-in standard module cannot be edited".into());
                 }
                 Op::Add { file: Some(f), .. } if is_locked_pkg_path(f) => {
                     return Err("a locked package cannot be edited".into());
@@ -2470,7 +2487,7 @@ impl Project {
             .ws
             .test_diagnostics(&ran)
             .into_iter()
-            .filter(|d| d.at.file != PRELUDE_PATH)
+            .filter(|d| !is_builtin_path(&d.at.file))
             .partition(|d| crate::diag::is_law(d.code));
 
         let after = self.errors();
@@ -2557,7 +2574,7 @@ impl Project {
                 .ws
                 .diagnostics()
                 .into_iter()
-                .filter(|d| d.at.file != PRELUDE_PATH && crate::diag::is_law(d.code))
+                .filter(|d| !is_builtin_path(&d.at.file) && crate::diag::is_law(d.code))
                 .collect();
             if !failing.is_empty() {
                 if result.failed_laws.is_empty() {
@@ -2747,7 +2764,7 @@ impl Project {
                 self.ws
                     .files
                     .iter()
-                    .position(|f| f.module == Some(mid) && f.path != PRELUDE_PATH)
+                    .position(|f| f.module == Some(mid) && !is_builtin_path(&f.path))
                     .ok_or(format!("module `{m}` has no file"))? as FileId
             }
             (None, None) => return Err("`add` needs `file`, `module`, or `after`".into()),
@@ -2770,6 +2787,9 @@ impl Project {
         let (fid, pos) = self.target_file(file, module, after)?;
         if self.ws.files[fid as usize].path == PRELUDE_PATH {
             return Err("the prelude cannot be edited".into());
+        }
+        if is_std_path(&self.ws.files[fid as usize].path) {
+            return Err("a built-in standard module cannot be edited".into());
         }
         if is_locked_pkg_path(&self.ws.files[fid as usize].path) {
             return Err("a locked package cannot be edited".into());
@@ -3258,6 +3278,11 @@ impl Project {
                 "`{symbol}` is in the prelude, which cannot be edited"
             ));
         }
+        if self.ws.is_std_def(id) {
+            return Err(format!(
+                "`{symbol}` is in a built-in standard module, which cannot be edited"
+            ));
+        }
         if self.is_locked_pkg(id) {
             return Err(format!(
                 "`{symbol}` is in a locked package, which cannot be edited"
@@ -3436,7 +3461,7 @@ impl Project {
             .ws
             .files
             .iter()
-            .filter(|f| f.path != PRELUDE_PATH)
+            .filter(|f| !is_builtin_path(&f.path))
             .map(|f| {
                 let chunks = f
                     .chunks
@@ -3524,6 +3549,9 @@ impl Project {
                     );
                 }
                 Op::WriteFile { file, text, .. } => {
+                    if is_std_path(file) {
+                        return Err("a built-in standard module cannot be edited".into());
+                    }
                     if is_locked_pkg_path(file) {
                         return Err("a locked package cannot be edited".into());
                     }

@@ -2276,6 +2276,26 @@ effects { io, net }
 - `rift_run` opens real sockets, in the program's own process. Its `timeout_ms` stops a
   server that does not end.
 
+## Built-in standard modules
+
+Eleven pure-Rift standard modules are embedded in the compiler and loaded lazily on `import <module>` with zero package setup. A local file or installed `rift pkg` dependency declaring the same module name shadows the built-in module.
+
+| Module | What it provides | Key entry points |
+| --- | --- | --- |
+| `std_time` | UTC calendar dates, RFC 3339, HTTP dates, durations | `from_unix_ms`, `to_unix_ms`, `parse_rfc3339`, `format_rfc3339`, `format_rfc3339_ms`, `now_rfc3339`, `format_http_date`, `ms_of_seconds`/`ms_of_minutes`/`ms_of_hours`/`ms_of_days`, `format_duration` |
+| `std_url` | RFC 3986 URL & query parsing and resolution | `parse`, `format`, `effective_port`, `resolve`, `parse_query`, `query_get`, `query_get_all`, `format_query` |
+| `std_path` | POSIX path manipulation & traversal-safe joining | `is_abs`, `normalize`, `join`, `safe_join`, `basename`, `dirname`, `extension`, `stem`, `with_extension`, `split_components` |
+| `std_cli` | Declarative CLI option/flag parsing & help text | `parse_args`, `parse_program`, `has_flag`, `get_text`, `get_text_or`, `get_int`, `get_all`, `positionals`, `format_help` |
+| `std_regex` | Linear-time Thompson NFA regular expressions | `compile`, `is_match`, `find`, `find_all`, `captures`, `split`, `replace`, `replace_all` |
+| `std_csv` | RFC 4180 CSV parsing and serialization | `parse`, `parse_with`, `stringify`, `stringify_with`, `parse_records` |
+| `std_toml` | TOML v1.0 parser and typed value lookup | `parse`, `get_path`, `get_text`, `get_int`, `get_float`, `get_bool`, `get_array`, `get_table` |
+| `web_http` | HTTP/1.1 & HTTPS server, routing, cookies, SSE | `ServeConfig`, `Request`, `Response`, `serve_on`, `serve_tls_on`, `match_route`, `read_request`, `parse_request`, `body_text`, `body_json`, `json_response`, `text_response`, `html_response`, `bytes_response`, `with_header`, `with_cookie`, `bad_request`, `unauthorized`, `forbidden`, `not_found`, `no_content`, `redirect`, `sse_event`, `sse_response` |
+| `web_client` | HTTP/HTTPS client with retries, chunked decoding, redirects | `ClientConfig`, `ClientRequest`, `ClientResponse`, `RetryConfig`, `default_config`, `default_retry_config`, `request`, `request_with_retry`, `get`, `get_json`, `post_json`, `put_json`, `patch_json`, `delete_req`, `response_text`, `response_json`, `header`, `with_header`, `with_bearer` |
+| `web_html` | Auto-escaping SSR HTML builder | `doc`, `render`, `el`, `t`, `raw`, `frag`, `attr`, `escape_html`, `div`, `h1`, `p`, `a`, `ul`, `li`, `form`, `input`, `button`, `table` |
+| `web_webhook` | Timestamped HMAC-SHA256 webhook signing & verification | `sign_payload`, `parse_signature_header`, `verify_signature`, `verify_sha256_header`, `deliver_webhook` |
+
+Built-in standard modules are read-only, excluded from user `rift stops --deny-open` and `rift check` example counts by default, and work automatically with `rift run`, `rift trace`, `rift build`, `rift build --aot-c`, and `rift build --wasm`.
+
 ## Run-time errors
 
 These stop the program and print the call stack, innermost call first:

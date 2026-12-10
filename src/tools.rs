@@ -13,7 +13,7 @@ use crate::observe;
 use crate::par::default_threads;
 use crate::project::{Op, Project, TxOptions, TxResult, safe_join};
 use crate::report;
-use crate::store::{Location, PRELUDE_PATH, Workspace};
+use crate::store::{Location, Workspace, is_builtin_path};
 use crate::vm::{self, Limits};
 
 /// Tool names, descriptions, and input schemas, as MCP lists them.
@@ -551,7 +551,7 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
         let Some(h) = &p.ws.headers[id as usize] else {
             continue;
         };
-        if Some(h.module) == p.ws.prelude
+        if p.ws.is_builtin_def(id)
             && query.is_none()
             && returns.is_none()
             && takes.is_none()
@@ -1571,7 +1571,7 @@ fn snapshot_workspace(req: &RunRequest, threads: usize) -> Result<(Workspace, Sy
     let errors = ws
         .errors()
         .into_iter()
-        .filter(|d| d.at.file != PRELUDE_PATH)
+        .filter(|d| !is_builtin_path(&d.at.file))
         .count();
     if errors > 0 {
         return Err(run_failure(format!(
@@ -1610,7 +1610,7 @@ pub fn behavior_with_progress(
     let errors = ws
         .errors()
         .into_iter()
-        .filter(|d| d.at.file != PRELUDE_PATH)
+        .filter(|d| !is_builtin_path(&d.at.file))
         .count();
     if errors > 0 {
         return obj(vec![("runnable", Json::Bool(false)), ("errors", n(errors))]);
@@ -1868,7 +1868,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
     let user_diags: Vec<(usize, &crate::store::Located)> = all_diags
         .iter()
         .enumerate()
-        .filter(|(_, d)| d.at.file != PRELUDE_PATH)
+        .filter(|(_, d)| !is_builtin_path(&d.at.file))
         .collect();
     let errors = user_diags.iter().filter(|(_, d)| is_error(d.code)).count();
     let lints = user_diags.iter().filter(|(_, d)| is_lint(d.code)).count();
@@ -1906,7 +1906,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
     let mut unformatted: Vec<String> = Vec::new();
     if check_fmt {
         for (path, text) in p.file_texts() {
-            if path == PRELUDE_PATH {
+            if is_builtin_path(&path) {
                 continue;
             }
             let formatted = crate::format::format_file_on(&text, 1);

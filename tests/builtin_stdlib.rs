@@ -1,0 +1,393 @@
+//! Built-in lazy standard library modules (`std_*`, `web_http`, `web_client`, `web_html`, `web_webhook`).
+
+mod common;
+
+use std::process::Command;
+
+use common::TestDir;
+use rift::project::{Op, Project, TxOptions};
+use rift::store::{Workspace, is_builtin_path};
+
+fn rift_cli(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    common::bounded("rift cli", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap()
+    })
+}
+
+#[test]
+fn every_builtin_std_module_loads_lazily_checks_cleanly_and_runs_zero_config() {
+    let dir = TestDir::new("builtin_stdlib_all");
+    let src = r#"module app
+
+import std_cli
+import std_csv
+import std_path
+import std_regex
+import std_time
+import std_toml
+import std_url
+import web_client
+import web_html
+import web_http
+import web_webhook
+
+function double_safe(x: I64) -> I64
+requires x >= 0 && x <= 1000
+example double_safe(21) == 42
+{
+  return x + x
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  const parsed_url = std_url.parse("https://example.com:8443/v1/items?a=1")?
+  const joined = std_path.join("/var/data", "logs/../app.log")
+  const ts = std_time.parse_rfc3339("2026-01-02T03:04:05Z")?
+  const rows = std_csv.parse("k,v\nx,1")?
+  const cfg = std_toml.parse("port = 8080\n")?
+  const port = match std_toml.get_int(cfg, "port") {
+    Some(p) => p
+    None => 0
+  }
+  const re = std_regex.compile("[0-9]+")?
+  const cli = std_cli.parse_args(
+    std_cli.CliSpec {
+      name: "demo",
+      summary: "demo",
+      options: [std_cli.OptionSpec { name: "verbose", short: Some("v"), takes_value: false, help: "v" }],
+    },
+    ["-v", "run"],
+  )?
+  const html = web_html.render(web_html.p([], [web_html.t("ok")]))
+  const resp = web_http.json_response(200, Json.Int(port))
+  const sig = web_webhook.sign_payload(b"secret", 1700000000, b"payload")
+  const verified = web_webhook.verify_signature(b"secret", sig, b"payload", 1700000010, 60)?
+  const client_cfg = web_client.default_config()
+  const re_tag = if std_regex.is_match(re, "abc42") { "re" } else { "no" }
+  const cli_tag = if std_cli.has_flag(cli, "verbose") { "v" } else { "nv" }
+  print(text_join([
+    parsed_url.host,
+    joined,
+    text_of_int(ts),
+    text_of_int(list_length<List<Text>>(rows)),
+    text_of_int(resp.status),
+    re_tag,
+    cli_tag,
+    html,
+    text_of_int(verified),
+    text_of_int(client_cfg.max_redirects),
+  ], "|"))
+  return Ok(())
+}
+"#;
+    std::fs::write(dir.join("app.rift"), src).unwrap();
+
+    // `rift check --deny-open .` passes: built-in stdlib stop sites and examples do not pollute user checks.
+    let check = rift_cli(&dir, &["check", "--deny-open", "."]);
+    let check_out = String::from_utf8_lossy(&check.stdout);
+    let check_err = String::from_utf8_lossy(&check.stderr);
+    assert!(
+        check.status.success(),
+        "rift check --deny-open failed:\nstdout:\n{check_out}\nstderr:\n{check_err}"
+    );
+    assert!(
+        check_out.contains("0 of 1 example(s) failed"),
+        "expected only user example to be counted:\n{check_out}"
+    );
+    assert!(
+        check_out.contains("stops: 1 sites, 1 proved, 0 open, 0 fail"),
+        "expected only user stop sites to be reported:\n{check_out}"
+    );
+
+    // `rift run .` executes cleanly with zero package configuration.
+    let run = rift_cli(&dir, &["run", "."]);
+    let run_out = String::from_utf8_lossy(&run.stdout);
+    let run_err = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        run.status.success(),
+        "rift run failed:\nstdout:\n{run_out}\nstderr:\n{run_err}"
+    );
+    assert_eq!(
+        run_out.trim(),
+        "example.com|/var/data/app.log|1767323045000|2|200|re|v|<p>ok</p>|1700000000|5"
+    );
+}
+
+#[test]
+fn builtin_web_webhook_transitively_loads_web_client() {
+    let src = r#"module app
+
+import web_webhook
+
+function check_sig() -> Bool
+example check_sig()
+{
+  const sig = web_webhook.sign_payload(b"k", 1000, b"hi")
+  return match web_webhook.verify_signature(b"k", sig, b"hi", 1005, 30) {
+    Ok(t) => t == 1000
+    Err(_) => false
+  }
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("app.rift".into(), src.into())], 1);
+    let errors: Vec<_> = ws
+        .errors()
+        .into_iter()
+        .filter(|d| !is_builtin_path(&d.at.file))
+        .collect();
+    assert!(errors.is_empty(), "unexpected errors: {errors:?}");
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (1, 0));
+    assert!(ws.files.iter().any(|f| f.path == "<std>/web_webhook.rift"));
+    assert!(ws.files.iter().any(|f| f.path == "<std>/web_client.rift"));
+}
+
+#[test]
+fn builtin_web_http_and_web_client_serve_and_fetch_zero_config() {
+    let dir = TestDir::new("builtin_http_roundtrip");
+    let src = r#"module app
+
+import web_http
+import web_client
+
+function handle(req: web_http.Request) -> web_http.Response
+effects { net, clock, io, fs, ffi, random, env }
+{
+  match web_http.match_route(req, "GET", "/hello/:name") {
+    Some(r) => {
+      const name = map_get_or<Text, Text>(r.params, "name", "world")
+      return web_http.json_response(200, Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), "hi", Json.Text(name))))
+    }
+    None => return web_http.not_found("missing")
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { net, clock, io, fs, ffi, random, env }
+{
+  const listener = net_listen("127.0.0.1:0")?
+  const addr = net_listener_address(listener)
+  const stop = channel<Unit>(1)
+  const cfg = web_http.ServeConfig {
+    host: "127.0.0.1",
+    port: 0,
+    read_timeout_ms: 2000,
+    max_body_bytes: 65536,
+    max_keep_alive: 4,
+  }
+  const server = spawn web_http.serve_on(listener, cfg, stop, handle)
+  const res = web_client.get("http://" + addr + "/hello/rift", web_client.default_config())?
+  const body = web_client.response_text(res)?
+  send<Unit>(stop, ())
+  wait<Unit>(server)
+  print(text_of_int(res.status) + ":" + body)
+  return Ok(())
+}
+"#;
+    std::fs::write(dir.join("app.rift"), src).unwrap();
+    let run = rift_cli(&dir, &["run", "."]);
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        run.status.success(),
+        "http roundtrip failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert_eq!(stdout.trim(), "200:{\"hi\":\"rift\"}");
+}
+
+#[test]
+fn local_module_shadows_builtin_std_module() {
+    let local_std = "module std_url\n\nfunction custom_answer() -> I64 {\n  return 777\n}\n";
+    let app = "module app\n\nimport std_url\n\nfunction main() -> I64\nexample main() == 777\n{\n  return std_url.custom_answer()\n}\n";
+    let (mut ws, _) = Workspace::build(
+        vec![
+            ("std_url.rift".into(), local_std.into()),
+            ("app.rift".into(), app.into()),
+        ],
+        1,
+    );
+    assert!(
+        ws.errors().is_empty(),
+        "unexpected errors: {:?}",
+        ws.errors()
+    );
+    assert!(
+        !ws.files.iter().any(|f| f.path == "<std>/std_url.rift"),
+        "built-in std_url must not be injected when shadowed locally"
+    );
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (1, 0));
+}
+
+#[test]
+fn unknown_module_suggests_builtin_std_module_name() {
+    let app = "module app\n\nimport std_urls\n\nfunction f() -> I64 {\n  return 1\n}\n";
+    let (ws, _) = Workspace::build(vec![("app.rift".into(), app.into())], 1);
+    let errs = ws.errors();
+    assert_eq!(errs.len(), 1);
+    assert_eq!(errs[0].code, "NAM004");
+    assert!(
+        errs[0].notes.iter().any(|n| n.contains("std_url")),
+        "expected suggestion for std_url, got: {:?}",
+        errs[0].notes
+    );
+}
+
+#[test]
+fn project_loads_builtin_std_on_edit_and_keeps_it_read_only() {
+    let dir = TestDir::new("builtin_project_edit");
+    std::fs::write(
+        dir.join("app.rift"),
+        "module app\n\nfunction greet() -> Text {\n  return \"hi\"\n}\n",
+    )
+    .unwrap();
+
+    let mut project = Project::load(&dir, 1).unwrap();
+    assert!(project.errors().is_empty());
+    assert!(
+        !project
+            .ws
+            .files
+            .iter()
+            .any(|f| f.path.starts_with("<std>/")),
+        "unused std modules must not be loaded"
+    );
+
+    // Adding `import std_path` via WriteFile loads `<std>/std_path.rift` dynamically.
+    let updated = "module app\n\nimport std_path\n\nfunction greet() -> Text\nexample greet() == \"/a/c\"\n{\n  return std_path.normalize(\"/a/b/../c\")\n}\n";
+    let tx = project
+        .transact(
+            vec![Op::WriteFile {
+                file: "app.rift".into(),
+                text: updated.into(),
+                expected: project.file_revision("app.rift"),
+            }],
+            &TxOptions::default(),
+        )
+        .unwrap();
+    assert!(tx.committed, "edit rejected: {:?}", tx.reason);
+    assert!(project.errors().is_empty());
+    assert!(
+        project
+            .ws
+            .files
+            .iter()
+            .any(|f| f.path == "<std>/std_path.rift"),
+        "std_path should be lazily loaded after import"
+    );
+    assert_eq!(
+        project.file_texts().len(),
+        1,
+        "built-in std modules must not appear in editable project files"
+    );
+
+    // Built-in stdlib symbols and virtual paths cannot be edited.
+    let err = project.transact(
+        vec![Op::Remove {
+            symbol: "std_path.normalize".into(),
+            expected: 0,
+        }],
+        &TxOptions::default(),
+    );
+    assert!(err.is_err(), "editing built-in std symbol must be rejected");
+    let err2 = project.transact(
+        vec![Op::WriteFile {
+            file: "<std>/std_path.rift".into(),
+            text: "module std_path\n".into(),
+            expected: None,
+        }],
+        &TxOptions::default(),
+    );
+    assert!(err2.is_err(), "writing built-in std path must be rejected");
+}
+
+#[test]
+fn record_and_replay_work_with_builtin_std_modules() {
+    let dir = TestDir::new("builtin_std_replay");
+    let src = r#"module app
+
+import std_time
+
+function main() -> Unit
+effects { io, clock }
+{
+  print(std_time.format_rfc3339_ms(now_ms()))
+}
+"#;
+    std::fs::write(dir.join("app.rift"), src).unwrap();
+    let trace_file = dir.join("run.trace");
+    let rec = rift_cli(
+        &dir,
+        &["run", ".", "--record", trace_file.to_str().unwrap()],
+    );
+    assert!(
+        rec.status.success(),
+        "record failed:\n{}",
+        String::from_utf8_lossy(&rec.stderr)
+    );
+    let rec_out = String::from_utf8_lossy(&rec.stdout).to_string();
+
+    let rep = rift_cli(
+        &dir,
+        &["run", ".", "--replay", trace_file.to_str().unwrap()],
+    );
+    assert!(
+        rep.status.success(),
+        "replay failed:\n{}",
+        String::from_utf8_lossy(&rep.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&rep.stdout), rec_out);
+}
+
+#[test]
+fn pure_module_importing_web_http_derives_no_effects_in_pkg_authority() {
+    let app = r#"module app
+
+import web_http
+
+function ok_json() -> web_http.Response {
+  return web_http.json_response(200, Json.Bool(true))
+}
+"#;
+    let auth = rift::pkg::derive_authority(&[("app.rift".into(), app.into())]);
+    assert!(
+        auth.effects.is_empty(),
+        "expected zero effects for pure user function, got {:?}",
+        auth.effects
+    );
+}
+
+#[test]
+fn wasm_build_works_with_builtin_std_module_and_exports_only_user_functions() {
+    let dir = TestDir::new("builtin_wasm_std");
+    let src = r#"module app
+
+import std_path
+
+function clean_path(raw: Text) -> Text {
+  return std_path.normalize(raw)
+}
+"#;
+    std::fs::write(dir.join("app.rift"), src).unwrap();
+    let out_wasm = dir.join("out.wasm");
+    let build = rift_cli(
+        &dir,
+        &["build", ".", "--wasm", "-o", out_wasm.to_str().unwrap()],
+    );
+    let stdout = String::from_utf8_lossy(&build.stdout);
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        build.status.success(),
+        "rift build --wasm failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        stdout.contains("1 exported function(s)"),
+        "expected only user function exported, got:\n{stdout}"
+    );
+    assert!(out_wasm.exists());
+}
