@@ -82,11 +82,11 @@ example add(2, 3) == 5
 - Indexing: `list[i]`, `bytes[i]` (returns `U8`). Lists and maps are value types (in-place when unshared).
 
 ## Static Proofs (`rift stops` & `--deny-open`)
-- `rift check --deny-open [PATH]` fails if any stop site (integer overflow, div/rem by zero, out-of-bounds index/slice) remains `open` or `fails`. Run `rift stops [PATH]` to inspect remaining open sites.
+- `rift check --deny-open [PATH]` fails if any non-law stop site (integer overflow, div/rem by zero, out-of-bounds index/slice) remains `open` or `fails` (use policy `block_unproved_laws` to also gate unproved laws). Run `rift stops [PATH]` to inspect remaining open sites.
 - Straight-line interval analysis flows through `requires` clauses and early-return guards (`if x < 0 || x > MAX { return Err(...) }`).
 - **Record fields:** bind a field to a local `const` (`const q = f.qty`) before guarding and using it — the prover narrows local `const` bindings, not repeated `f.qty` field reads.
-- **Loops:** mutable `var` accumulators widen across iterations. To keep zero open stop sites in loops, use checked ops (`int_add_checked`, `int_sub_checked`, `int_mul_checked`, `int_div_checked`, `int_rem_checked` — return `Option<I64>` and emit zero stop sites) or re-guard the accumulator inside the loop body (`if acc > MAX { return Err(...) }`) before arithmetic.
-- **Division & indexing:** guard `b > 0` (or `b != 0` with bounded dividend) before `a / b` or `a % b`. Iterate lists with `for x in xs` or `for i in list_range(0, list_length<T>(xs))`, or guard `i >= 0 && i < list_length<T>(xs)` right before `xs[i]` / `list_set<T>(xs, i, v)`.
+- **Loops:** mutable `var` accumulators widen across iterations. To keep zero open stop sites in loops, use checked ops (`int_add_checked`, `int_sub_checked`, `int_mul_checked`, `int_div_checked`, `int_rem_checked` — return `Option<I64>` and emit zero stop sites) or guard both operands before the arithmetic (e.g., `if acc < 0 || acc > MAX - x { return Err(...) }`).
+- **Division & indexing:** guard `b > 0` (or `b != 0` with `b != -1` or a dividend range excluding `I64::MIN`) before `a / b` or `a % b`. Iterate lists with `for x in xs` or `for i in list_range(0, list_length<T>(xs))`, or guard `i >= 0 && i < list_length<T>(xs)` right before `xs[i]` / `list_set<T>(xs, i, v)`.
 - **Laws:** write `law name(x: I64, ...) requires <bounds> { return <bool> }` over pure integer core helpers with `requires`/`ensures` rather than matching through `Result` wrappers.
 
 ## Tasks, Channels, Select

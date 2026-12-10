@@ -125,7 +125,7 @@ fn rift_skill_prints_and_installs_version_matched_skill() {
     let brief_text = String::from_utf8(brief.stdout).unwrap();
     assert!(brief_text.starts_with("# Rift Brief Agent Guide"));
     assert!(
-        brief_text.len() < 15_000,
+        brief_text.len() < 20_000,
         "brief guide too large: {}",
         brief_text.len()
     );
