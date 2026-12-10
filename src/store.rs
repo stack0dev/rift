@@ -38,19 +38,20 @@ pub type FileId = u32;
 pub const PRELUDE_PATH: &str = "<prelude>";
 pub const STD_PATH_PREFIX: &str = "<std>/";
 
+/// Origin of a file in a `Workspace`.
+/// Compiler ownership is tracked explicitly here rather than inferred from path spelling,
+/// so a disk or package file whose relative path happens to begin with `<std>/` is never
+/// misclassified as compiler-owned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    User,
+    Prelude,
+    Std,
+}
+
 /// Virtual path of an embedded built-in standard library module in a `Workspace`.
 pub fn std_module_path(name: &str) -> String {
     format!("{STD_PATH_PREFIX}{name}.rift")
-}
-
-/// Whether `path` belongs to an embedded built-in standard library module (`<std>/*`).
-pub fn is_std_path(path: &str) -> bool {
-    path.starts_with(STD_PATH_PREFIX)
-}
-
-/// Whether `path` belongs to a compiler-embedded file (the prelude or a built-in standard module).
-pub fn is_builtin_path(path: &str) -> bool {
-    path == PRELUDE_PATH || is_std_path(path)
 }
 
 /// The hash of a program: each file's path relative to the project root and its
@@ -76,6 +77,7 @@ pub fn hash_program<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> 
 
 pub struct FileEntry {
     pub path: String,
+    pub kind: FileKind,
     pub preamble_text: String,
     pub preamble: Preamble,
     pub preamble_diags: Vec<Diag>,
@@ -746,6 +748,11 @@ impl Workspace {
                     }
                     files.push(FileEntry {
                         path,
+                        kind: if fi == 0 {
+                            FileKind::Prelude
+                        } else {
+                            FileKind::User
+                        },
                         preamble_text: s.pre_text,
                         preamble: s.pre,
                         preamble_diags: s.pre_diags,
@@ -781,6 +788,11 @@ impl Workspace {
                     }
                     files.push(FileEntry {
                         path,
+                        kind: if fi == 0 {
+                            FileKind::Prelude
+                        } else {
+                            FileKind::User
+                        },
                         preamble_text: s.pre_text,
                         preamble: s.pre,
                         preamble_diags: s.pre_diags,
@@ -864,6 +876,7 @@ impl Workspace {
                     }
                     files.push(FileEntry {
                         path: std_module_path(name),
+                        kind: FileKind::Std,
                         preamble_text: pre_text,
                         preamble: pre,
                         preamble_diags: pre_diags,
@@ -1300,11 +1313,11 @@ impl Workspace {
             let Some(m) = &f.preamble.module else {
                 continue;
             };
-            if f.path != PRELUDE_PATH && !crate::ast::is_lower_snake(&m.text) {
+            if f.kind != FileKind::Prelude && !crate::ast::is_lower_snake(&m.text) {
                 let msg = format!("module names use lower_snake_case: `{}`", m.text);
                 f.preamble_diags.push(Diag::error("NAM005", msg, m.span));
             }
-            if &*m.text == "prelude" && f.path != PRELUDE_PATH {
+            if &*m.text == "prelude" && f.kind != FileKind::Prelude {
                 f.preamble_diags.push(Diag::error(
                     "NAM002",
                     "the module name `prelude` is reserved",
@@ -2179,20 +2192,41 @@ impl Workspace {
         None
     }
 
+    /// Whether `file` is the compiler-embedded prelude.
+    pub fn is_prelude_file(&self, file: FileId) -> bool {
+        self.files
+            .get(file as usize)
+            .is_some_and(|f| f.kind == FileKind::Prelude)
+    }
+
+    /// Whether `file` is an embedded built-in standard library module.
+    pub fn is_std_file(&self, file: FileId) -> bool {
+        self.files
+            .get(file as usize)
+            .is_some_and(|f| f.kind == FileKind::Std)
+    }
+
+    /// Whether `file` is compiler-embedded (the prelude or a built-in standard module).
+    pub fn is_builtin_file(&self, file: FileId) -> bool {
+        self.files
+            .get(file as usize)
+            .is_some_and(|f| f.kind != FileKind::User)
+    }
+
     /// Whether `id` lives in a compiler-embedded file (the prelude or a built-in standard module).
     pub fn is_builtin_def(&self, id: SymbolId) -> bool {
         self.defs
             .get(id as usize)
             .and_then(Option::as_ref)
-            .is_some_and(|e| is_builtin_path(&self.files[e.file as usize].path))
+            .is_some_and(|e| self.is_builtin_file(e.file))
     }
 
-    /// Whether `id` lives in an embedded built-in standard library module (`<std>/*`).
+    /// Whether `id` lives in an embedded built-in standard library module.
     pub fn is_std_def(&self, id: SymbolId) -> bool {
         self.defs
             .get(id as usize)
             .and_then(Option::as_ref)
-            .is_some_and(|e| is_std_path(&self.files[e.file as usize].path))
+            .is_some_and(|e| self.is_std_file(e.file))
     }
 
     /// A hash of the project's files as they are now, to tell whether a trace was
@@ -2200,7 +2234,7 @@ impl Workspace {
     /// files by. Built-in compiler files (prelude and `<std>/*`) are left out (see `hash_program`).
     pub fn program_hash(&self) -> String {
         let user: Vec<(&str, String)> = (0..self.files.len())
-            .filter(|&i| !is_builtin_path(&self.files[i].path))
+            .filter(|&i| !self.is_builtin_file(i as FileId))
             .map(|i| (self.files[i].path.as_str(), self.file_text(i as FileId)))
             .collect();
         hash_program(user.iter().map(|(path, text)| (*path, text.as_str())))
@@ -2404,7 +2438,7 @@ impl Workspace {
                 let Some(e) = entry else {
                     continue;
                 };
-                if is_std_path(&self.files[e.file as usize].path) {
+                if self.is_std_file(e.file) {
                     continue;
                 }
                 if has_tests(e) || e.results.is_some() || e.results_before.is_some() {
@@ -2419,7 +2453,7 @@ impl Workspace {
                 let Some(e) = self.defs.get(id as usize).and_then(Option::as_ref) else {
                     continue;
                 };
-                if !is_std_path(&self.files[e.file as usize].path)
+                if !self.is_std_file(e.file)
                     && (has_tests(e) || e.results.is_some() || e.results_before.is_some())
                 {
                     affected.push(id);
@@ -3125,7 +3159,7 @@ impl Workspace {
     /// `example_key`).
     pub fn adopt_examples(&mut self, old: &Workspace) {
         for id in 0..self.defs.len() as SymbolId {
-            if !self.defs[id as usize].as_ref().is_some_and(has_tests) {
+            if self.is_std_def(id) || !self.defs[id as usize].as_ref().is_some_and(has_tests) {
                 continue;
             }
             let name = self.qualified_name(id);
@@ -3849,11 +3883,26 @@ pub struct LocatedRepair {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Located {
     pub at: Location,
+    pub file_kind: FileKind,
     pub symbol: Option<String>,
     pub code: &'static str,
     pub message: String,
     pub notes: Vec<String>,
     pub repairs: Vec<LocatedRepair>,
+}
+
+impl Located {
+    /// Whether this diagnostic should be surfaced in user-facing diagnostics and checks.
+    /// Prelude diagnostics are hidden; embedded standard-module lints are hidden while real
+    /// errors in embedded standard modules (such as when a local shadowing module breaks a
+    /// built-in consumer) remain visible.
+    pub fn visible_to_user(&self) -> bool {
+        match self.file_kind {
+            FileKind::User => true,
+            FileKind::Prelude => false,
+            FileKind::Std => is_error(self.code),
+        }
+    }
 }
 
 fn location(file: &FileEntry, text: &str, span: Span, base_line: u32) -> Location {
@@ -3900,6 +3949,7 @@ fn locate(
         .collect();
     Located {
         at: location(file, text, d.span, base_line),
+        file_kind: file.kind,
         symbol,
         code: d.code,
         message: d.message.clone(),

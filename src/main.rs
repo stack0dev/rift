@@ -5,7 +5,7 @@ use std::time::Instant;
 use rift::host::{Host, LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
 use rift::json;
 use rift::par::default_threads;
-use rift::store::{Located, Workspace, is_builtin_path};
+use rift::store::{FileKind, Located, Workspace};
 use rift::vm::{self, ErrorPath, Limits, Native, Trap};
 
 /// Writes a line to standard output, or returns from the enclosing function with an
@@ -445,7 +445,7 @@ fn program_hash(inputs: &[Input]) -> String {
 fn user_diagnostics(ws: &Workspace) -> Vec<Located> {
     ws.diagnostics()
         .into_iter()
-        .filter(|d| !is_builtin_path(&d.at.file))
+        .filter(Located::visible_to_user)
         .collect()
 }
 
@@ -2152,7 +2152,7 @@ fn cmd_fix(raw: &[String]) -> Result<ExitCode, String> {
 
     if dry_run {
         for d in project.diagnostics() {
-            if !is_builtin_path(&d.at.file) && d.repairs.len() == 1 {
+            if d.file_kind == FileKind::User && d.repairs.len() == 1 {
                 applied.push((
                     d.at.file.clone(),
                     d.at.line,
@@ -2167,7 +2167,7 @@ fn cmd_fix(raw: &[String]) -> Result<ExitCode, String> {
             std::collections::HashSet::new();
         for _ in 0..64 {
             let next = project.diagnostics().into_iter().find(|d| {
-                !is_builtin_path(&d.at.file)
+                d.file_kind == FileKind::User
                     && d.repairs.len() == 1
                     && !skipped.contains(&(
                         d.at.file.clone(),

@@ -246,7 +246,7 @@ impl Server {
     fn collect_diagnostics(ws: &Workspace) -> BTreeMap<String, Vec<Located>> {
         let mut current = BTreeMap::<String, Vec<Located>>::new();
         for d in ws.diagnostics() {
-            if !crate::store::is_builtin_path(&d.at.file) {
+            if d.file_kind == crate::store::FileKind::User {
                 current.entry(d.at.file.clone()).or_default().push(d);
             }
         }

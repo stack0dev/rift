@@ -28,9 +28,7 @@ use crate::json::{self, Json};
 use crate::lexer::Fnv;
 use crate::parser::{parse_def, split_file};
 use crate::span::{Span, count_newlines, offset_of};
-use crate::store::{
-    EditStats, FileId, Located, LocatedEdit, PRELUDE_PATH, Workspace, is_builtin_path, is_std_path,
-};
+use crate::store::{EditStats, FileId, FileKind, Located, LocatedEdit, Workspace};
 use crate::wal;
 
 /// Resolves `rel` inside `root`. Refuses absolute paths, `..`, hidden names (unless
@@ -345,7 +343,7 @@ fn lock_stamp(root: &Path) -> Option<Stamp> {
 fn law_snapshots(ws: &Workspace) -> BTreeMap<(String, String), String> {
     let mut out = BTreeMap::new();
     for f in &ws.files {
-        if is_builtin_path(&f.path) || is_locked_pkg_path(&f.path) {
+        if f.kind != FileKind::User || is_locked_pkg_path(&f.path) {
             continue;
         }
         for &id in &f.chunks {
@@ -1367,11 +1365,11 @@ impl Project {
         self.guard()?;
         // A file whose hash is not known yet gets one here.
         for i in 0..self.ws.files.len() {
+            if self.ws.files[i].kind != FileKind::User {
+                continue;
+            }
             let path = self.ws.files[i].path.clone();
-            if !is_builtin_path(&path)
-                && !is_locked_pkg_path(&path)
-                && !self.file_hashes.contains_key(&path)
-            {
+            if !is_locked_pkg_path(&path) && !self.file_hashes.contains_key(&path) {
                 let h = hash(&self.ws.file_text(i as FileId));
                 self.file_hashes.insert(path, h);
             }
@@ -1806,7 +1804,7 @@ impl Project {
     /// the edits are applied, for `differs_from_expected` after.
     fn expectation(&self, edits: &[FileEdits]) -> Expected {
         let files = (0..self.ws.files.len() as FileId)
-            .filter(|&f| !is_builtin_path(&self.ws.files[f as usize].path))
+            .filter(|&f| !self.ws.is_builtin_file(f))
             .map(|f| {
                 let text = match edits.iter().find(|e| e.file == f) {
                     Some(e) => e.text.clone(),
@@ -1879,7 +1877,7 @@ impl Project {
             ));
         }
         for (fid, f) in fresh.files.iter().enumerate() {
-            if is_builtin_path(&f.path) || is_locked_pkg_path(&f.path) {
+            if f.kind != FileKind::User || is_locked_pkg_path(&f.path) {
                 continue;
             }
             let h = hash(&fresh.file_text(fid as FileId));
@@ -2039,8 +2037,11 @@ impl Project {
         let all: Vec<FileId> = (0..self.ws.files.len() as FileId).collect();
         let mut changed = Vec::new();
         for &i in only.unwrap_or(&all) {
+            if self.ws.is_builtin_file(i) {
+                continue;
+            }
             let path = self.ws.files[i as usize].path.clone();
-            if is_builtin_path(&path) || is_locked_pkg_path(&path) {
+            if is_locked_pkg_path(&path) {
                 continue;
             }
             let h = hash(&self.ws.file_text(i));
@@ -2079,7 +2080,7 @@ impl Project {
         self.ws
             .errors()
             .into_iter()
-            .filter(|d| !is_builtin_path(&d.at.file))
+            .filter(Located::visible_to_user)
             .collect()
     }
 
@@ -2088,7 +2089,7 @@ impl Project {
         self.ws
             .diagnostics()
             .into_iter()
-            .filter(|d| !is_builtin_path(&d.at.file))
+            .filter(Located::visible_to_user)
             .collect()
     }
 
@@ -2153,8 +2154,11 @@ impl Project {
         let all: Vec<FileId> = (0..self.ws.files.len() as FileId).collect();
         let mut writes: Vec<(String, FileId)> = Vec::new();
         for &i in only.unwrap_or(&all) {
+            if self.ws.is_builtin_file(i) {
+                continue;
+            }
             let path = self.ws.files[i as usize].path.clone();
-            if is_builtin_path(&path) || is_locked_pkg_path(&path) {
+            if is_locked_pkg_path(&path) {
                 continue;
             }
             // In a full rebuild, files whose text did not change stay as they are.
@@ -2345,8 +2349,8 @@ impl Project {
     pub fn file_texts(&self) -> Vec<(String, String)> {
         (0..self.ws.files.len() as u32)
             .filter(|&f| {
-                let p = &self.ws.files[f as usize].path;
-                !is_builtin_path(p) && !is_locked_pkg_path(p)
+                let entry = &self.ws.files[f as usize];
+                entry.kind == FileKind::User && !is_locked_pkg_path(&entry.path)
             })
             .map(|f| (self.ws.files[f as usize].path.clone(), self.ws.file_text(f)))
             .collect()
@@ -2356,7 +2360,7 @@ impl Project {
     /// package sources, matching what static verification checked.
     pub fn all_source_texts(&self) -> Vec<(String, String)> {
         (0..self.ws.files.len() as u32)
-            .filter(|&f| !is_builtin_path(&self.ws.files[f as usize].path))
+            .filter(|&f| !self.ws.is_builtin_file(f))
             .map(|f| (self.ws.files[f as usize].path.clone(), self.ws.file_text(f)))
             .collect()
     }
@@ -2429,13 +2433,23 @@ impl Project {
                         ));
                     }
                 }
-                Op::WriteFile { file, .. } if is_std_path(file) => {
+                Op::WriteFile { file, .. }
+                    if self
+                        .ws
+                        .file_id(file)
+                        .is_some_and(|fid| self.ws.is_std_file(fid)) =>
+                {
                     return Err("a built-in standard module cannot be edited".into());
                 }
                 Op::WriteFile { file, .. } if is_locked_pkg_path(file) => {
                     return Err("a locked package cannot be edited".into());
                 }
-                Op::Add { file: Some(f), .. } if is_std_path(f) => {
+                Op::Add { file: Some(f), .. }
+                    if self
+                        .ws
+                        .file_id(f)
+                        .is_some_and(|fid| self.ws.is_std_file(fid)) =>
+                {
                     return Err("a built-in standard module cannot be edited".into());
                 }
                 Op::Add { file: Some(f), .. } if is_locked_pkg_path(f) => {
@@ -2487,7 +2501,7 @@ impl Project {
             .ws
             .test_diagnostics(&ran)
             .into_iter()
-            .filter(|d| !is_builtin_path(&d.at.file))
+            .filter(|d| d.file_kind == FileKind::User)
             .partition(|d| crate::diag::is_law(d.code));
 
         let after = self.errors();
@@ -2574,7 +2588,7 @@ impl Project {
                 .ws
                 .diagnostics()
                 .into_iter()
-                .filter(|d| !is_builtin_path(&d.at.file) && crate::diag::is_law(d.code))
+                .filter(|d| d.file_kind == FileKind::User && crate::diag::is_law(d.code))
                 .collect();
             if !failing.is_empty() {
                 if result.failed_laws.is_empty() {
@@ -2764,7 +2778,7 @@ impl Project {
                 self.ws
                     .files
                     .iter()
-                    .position(|f| f.module == Some(mid) && !is_builtin_path(&f.path))
+                    .position(|f| f.module == Some(mid) && f.kind == FileKind::User)
                     .ok_or(format!("module `{m}` has no file"))? as FileId
             }
             (None, None) => return Err("`add` needs `file`, `module`, or `after`".into()),
@@ -2785,10 +2799,10 @@ impl Project {
         after: &Option<String>,
     ) -> Result<(FileId, usize), String> {
         let (fid, pos) = self.target_file(file, module, after)?;
-        if self.ws.files[fid as usize].path == PRELUDE_PATH {
+        if self.ws.is_prelude_file(fid) {
             return Err("the prelude cannot be edited".into());
         }
-        if is_std_path(&self.ws.files[fid as usize].path) {
+        if self.ws.is_std_file(fid) {
             return Err("a built-in standard module cannot be edited".into());
         }
         if is_locked_pkg_path(&self.ws.files[fid as usize].path) {
@@ -2852,6 +2866,26 @@ impl Project {
             self.ws.calls_to(id)
         };
         for (holder, span) in refs {
+            if self.is_prelude(holder) {
+                return Err(format!(
+                    "`{}` is referenced by the prelude, which cannot be edited",
+                    self.ws.qualified_name(id)
+                ));
+            }
+            if self.ws.is_std_def(holder) {
+                return Err(format!(
+                    "`{}` is referenced by built-in standard module `{}`, which cannot be edited",
+                    self.ws.qualified_name(id),
+                    self.ws.qualified_name(holder)
+                ));
+            }
+            if self.is_locked_pkg(holder) {
+                return Err(format!(
+                    "`{}` is referenced by locked package `{}`, which cannot be edited",
+                    self.ws.qualified_name(id),
+                    self.ws.qualified_name(holder)
+                ));
+            }
             spans.entry(holder).or_default().push(span);
         }
         let own = self.ws.defs[id as usize]
@@ -3461,7 +3495,7 @@ impl Project {
             .ws
             .files
             .iter()
-            .filter(|f| !is_builtin_path(&f.path))
+            .filter(|f| f.kind == FileKind::User)
             .map(|f| {
                 let chunks = f
                     .chunks
@@ -3549,7 +3583,11 @@ impl Project {
                     );
                 }
                 Op::WriteFile { file, text, .. } => {
-                    if is_std_path(file) {
+                    if self
+                        .ws
+                        .file_id(file)
+                        .is_some_and(|fid| self.ws.is_std_file(fid))
+                    {
                         return Err("a built-in standard module cannot be edited".into());
                     }
                     if is_locked_pkg_path(file) {

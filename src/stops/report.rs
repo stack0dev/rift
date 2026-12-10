@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use super::{Counts, Kind, NOT_ANALYSED, Site, Verdict};
 use crate::json::Json;
-use crate::store::{Location, Workspace, is_builtin_path};
+use crate::store::{FileKind, Location, Workspace};
 
 /// Which sites a report shows. A site must pass every filter given.
 #[derive(Clone, Debug, Default)]
@@ -33,7 +33,7 @@ pub struct Row {
 pub fn rows(ws: &Workspace, filter: &Filter) -> Vec<Row> {
     let mut out = Vec::new();
     for f in &ws.files {
-        if is_builtin_path(&f.path) && !filter.prelude {
+        if f.kind != FileKind::User && !filter.prelude {
             continue;
         }
         for &id in &f.chunks {
@@ -71,7 +71,7 @@ pub fn rows(ws: &Workspace, filter: &Filter) -> Vec<Row> {
 pub fn counts(ws: &Workspace) -> Counts {
     let mut c = Counts::default();
     for f in &ws.files {
-        if is_builtin_path(&f.path) {
+        if f.kind != FileKind::User {
             continue;
         }
         for &id in &f.chunks {

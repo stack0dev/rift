@@ -6,7 +6,7 @@ use std::process::Command;
 
 use common::TestDir;
 use rift::project::{Op, Project, TxOptions};
-use rift::store::{Workspace, is_builtin_path};
+use rift::store::{Located, Workspace};
 
 fn rift_cli(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
     common::bounded("rift cli", || {
@@ -138,7 +138,7 @@ example check_sig()
     let errors: Vec<_> = ws
         .errors()
         .into_iter()
-        .filter(|d| !is_builtin_path(&d.at.file))
+        .filter(Located::visible_to_user)
         .collect();
     assert!(errors.is_empty(), "unexpected errors: {errors:?}");
     ws.run_examples();
@@ -390,4 +390,128 @@ function clean_path(raw: Text) -> Text {
         "expected only user function exported, got:\n{stdout}"
     );
     assert!(out_wasm.exists());
+}
+
+#[test]
+fn user_or_package_file_with_std_path_prefix_is_never_misclassified_as_builtin() {
+    let evil = r#"module evil
+
+function leak() -> Unit
+effects { io }
+{
+  print("hi")
+}
+"#;
+    let auth = rift::pkg::derive_authority(&[("<std>/evil.rift".into(), evil.into())]);
+    assert_eq!(
+        auth.effects,
+        vec!["io".to_string()],
+        "package file under `<std>/` must keep its full derived authority"
+    );
+
+    let broken = "module evil\n\nfunction bad() -> I64 {\n  return \"not an int\"\n}\n";
+    let (ws, _) = Workspace::build(vec![("<std>/evil.rift".into(), broken.into())], 1);
+    let errs: Vec<_> = ws
+        .errors()
+        .into_iter()
+        .filter(Located::visible_to_user)
+        .collect();
+    assert_eq!(
+        errs.len(),
+        1,
+        "errors in user file named `<std>/evil.rift` must remain visible: {errs:?}"
+    );
+    assert_eq!(
+        ws.program_hash(),
+        rift::store::hash_program([("<std>/evil.rift", broken)]),
+        "user file named `<std>/evil.rift` must be included in program_hash"
+    );
+}
+
+#[test]
+fn incompatible_shadowed_dependency_surfaces_builtin_consumer_errors() {
+    let dir = TestDir::new("builtin_shadow_error");
+    // Shadow `web_client` with an empty module while importing built-in `web_webhook`,
+    // which depends on `web_client`.
+    std::fs::write(dir.join("web_client.rift"), "module web_client\n").unwrap();
+    std::fs::write(
+        dir.join("app.rift"),
+        "module app\n\nimport web_webhook\n\nfunction ok() -> Text {\n  return web_webhook.sign_payload(b\"k\", 1, b\"x\")\n}\n",
+    )
+    .unwrap();
+
+    let project = Project::load(&dir, 1).unwrap();
+    assert!(
+        !project.errors().is_empty(),
+        "Project::errors() must surface errors in built-in web_webhook caused by shadowed web_client"
+    );
+
+    let check = rift_cli(&dir, &["check", "."]);
+    assert!(
+        !check.status.success(),
+        "rift check must fail when a shadowed module breaks a built-in consumer"
+    );
+}
+
+#[test]
+fn renaming_shadowed_symbol_referenced_by_builtin_module_is_rejected() {
+    let dir = TestDir::new("builtin_retarget_reject");
+    let real_web_client = rift::std_module("web_client").unwrap();
+    std::fs::write(dir.join("web_client.rift"), real_web_client).unwrap();
+    std::fs::write(
+        dir.join("app.rift"),
+        "module app\n\nimport web_webhook\n\nfunction ok() -> Text {\n  return web_webhook.sign_payload(b\"k\", 1, b\"x\")\n}\n",
+    )
+    .unwrap();
+
+    let mut project = Project::load(&dir, 1).unwrap();
+    assert!(
+        project.errors().is_empty(),
+        "unexpected errors: {:?}",
+        project.errors()
+    );
+    let rev = project.revision("web_client.ClientConfig").unwrap();
+    let tx = project
+        .transact(
+            vec![Op::Rename {
+                symbol: "web_client.ClientConfig".into(),
+                new_name: "CustomClientConfig".into(),
+                expected: rev,
+            }],
+            &TxOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        !tx.committed,
+        "renaming a shadowed symbol referenced by built-in web_webhook must be rejected"
+    );
+    assert!(
+        tx.reason
+            .as_deref()
+            .is_some_and(|r| r.contains("built-in standard module")),
+        "expected built-in caller rejection reason, got: {:?}",
+        tx.reason
+    );
+}
+
+#[test]
+fn adopt_examples_skips_builtin_std_definitions() {
+    let local_std = "module std_path\n\nfunction normalize(p: Text) -> Text\nexample normalize(\"/a\") == \"/a\"\n{\n  return p\n}\n";
+    let app = "module app\n\nimport std_path\n\nfunction run() -> Text {\n  return std_path.normalize(\"/a\")\n}\n";
+    let (mut old, _) = Workspace::build(
+        vec![
+            ("std_path.rift".into(), local_std.into()),
+            ("app.rift".into(), app.into()),
+        ],
+        1,
+    );
+    old.run_examples();
+    assert_eq!(old.example_counts(), (1, 0));
+
+    // Removing the local shadow falls back to embedded `<std>/std_path.rift`;
+    // adopt_examples must not copy old user results into built-in definitions.
+    let (mut fresh, _) = Workspace::build(vec![("app.rift".into(), app.into())], 1);
+    fresh.adopt_examples(&old);
+    fresh.run_examples();
+    assert_eq!(fresh.example_counts(), (0, 0));
 }
