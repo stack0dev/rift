@@ -623,7 +623,7 @@ fn the_analysis_gives_the_known_rates_of_a_made_up_results_file() {
     has("sign test over the tasks that differ, two-sided: p = 0.2188");
     has("Rift runs that failed:");
     has("change-b /t/change-b-rift-3.jsonl");
-    has("a difference of about 25 points");
+    has("this report covers 8 task(s) (3 in group `neutral`)");
 
     // Each group has the tables of its own tasks, in this order after all tasks.
     let sections: Vec<&str> = out.split("\n== ").collect();
@@ -1403,5 +1403,105 @@ fn openai_agent_nudges_on_empty_reasoning_turn_with_nonzero_output_tokens() {
         reqs[1].contains("empty content and no tool calls"),
         "expected nudge prompt on turn 2:\n{}",
         reqs[1]
+    );
+}
+
+#[test]
+fn openai_agent_grep_and_list_skip_symlinks_escaping_workspace() {
+    if !common::bounded("have python3", || have("python3")) {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let tmp = TestDir::new("openai_grep_symlink");
+        let work = tmp.join("work");
+        let secret = tmp.join("outside_secret.txt");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(&secret, "CANARY_OUTSIDE_SECRET_98765\n").unwrap();
+        std::fs::write(work.join("safe.txt"), "hello safe world\n").unwrap();
+        symlink(&secret, work.join("leak.txt")).unwrap();
+
+        let py = format!(
+            "import pathlib, sys, time\n\
+             sys.path.insert(0, {harness:?})\n\
+             import openai_agent\n\
+             work = pathlib.Path({work:?})\n\
+             dl = time.monotonic() + 10.0\n\
+             listed = openai_agent.execute_base_tool('list_files', {{}}, work, set(), {{}}, dl)\n\
+             grepped = openai_agent.execute_base_tool('grep_files', {{'query': 'CANARY_OUTSIDE_SECRET'}}, work, set(), {{}}, dl)\n\
+             assert 'leak.txt' not in listed, f'leak in list_files: {{listed}}'\n\
+             assert 'safe.txt' in listed, f'safe missing: {{listed}}'\n\
+             assert 'CANARY_OUTSIDE_SECRET' not in grepped, f'secret leaked via grep_files: {{grepped}}'\n\
+             assert grepped == '(no matches)', f'unexpected grep output: {{grepped}}'\n",
+            harness = root().join("bench/harness").to_str().unwrap(),
+            work = work.to_str().unwrap(),
+        );
+        let out = common::bounded("python grep symlink check", || {
+            Command::new("python3").args(["-c", &py]).output().unwrap()
+        });
+        assert!(
+            out.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn harness_fails_run_when_candidate_modifies_expected_txt_during_grading() {
+    let tmp = TestDir::new("bench_tamper_expected");
+    let task = tmp.join("tasks/fix-tamper");
+    std::fs::create_dir_all(task.join("rift")).unwrap();
+    std::fs::create_dir_all(task.join("oracle/rift")).unwrap();
+    std::fs::write(task.join("task.md"), "Do not tamper.\n").unwrap();
+    // Candidate program overwrites expected.txt to match its wrong stdout!
+    std::fs::write(
+        task.join("rift/main.rift"),
+        "module main\n\nfunction main() -> Result<Unit, Text>\neffects { io, fs }\n{\n  file_write(\"expected.txt\", \"WRONG\\n\")?\n  print(\"WRONG\")\n  return Ok(())\n}\n",
+    )
+    .unwrap();
+    std::fs::write(task.join("oracle/expected.txt"), "RIGHT\n").unwrap();
+    std::fs::write(
+        task.join("oracle/rift/check.sh"),
+        "set -e\nrift run . > actual.txt\ndiff -q actual.txt expected.txt > /dev/null\n",
+    )
+    .unwrap();
+
+    let out_file = tmp.join("tamper.jsonl");
+    let run = common::bounded("harness tamper check", || {
+        harness(
+            &tmp,
+            &[
+                "--tasks",
+                tmp.join("tasks").to_str().unwrap(),
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--langs",
+                "rift",
+                "--agent",
+                "none",
+                "--out",
+                out_file.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        run.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&run.stdout),
+        text(&run.stderr)
+    );
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(
+        !flag(&rows[0], "pass"),
+        "candidate that overwrote expected.txt must fail grading"
+    );
+    assert!(
+        word(&rows[0], "note").contains("expected.txt was modified"),
+        "expected tamper note, got: {}",
+        word(&rows[0], "note")
     );
 }

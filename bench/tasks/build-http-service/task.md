@@ -54,5 +54,5 @@ Build an HTTP/1.1 TCP service from scratch that ingests HMAC-SHA256 signed ledge
 - Returns `404` `{"error":"not_found"}`.
 
 ## Notes
-- In Rift: use prelude primitives (`program_args`, `net_listen`, `net_listener_address`, `net_accept`, `net_read`, `net_write`, `net_close`, `net_close_listener`, `hmac_sha256`, `bytes_of_hex`, `bytes_eq_const`, `json_parse`, `json_text`, `set_exit_status`). Keep the workspace clean and `rift check .` passing.
+- In Rift: you may use the built-in `web_http` / `web_webhook` standard modules (`import web_http`, `import web_webhook`) or prelude primitives (`program_args`, `net_listen`, `net_listener_address`, `net_accept`, `net_read`, `net_write`, `net_close`, `net_close_listener`, `hmac_sha256`, `bytes_of_hex`, `bytes_eq_const`, `json_parse`, `json_text`, `set_exit_status`). Keep the workspace clean and `rift check .` passing.
 - In TypeScript: use Node built-ins (`node:http`, `node:crypto`, `node.d.ts` is provided). Keep `tsc -p .` passing cleanly.

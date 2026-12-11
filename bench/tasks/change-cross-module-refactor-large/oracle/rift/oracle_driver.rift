@@ -1,8 +1,14 @@
 module oracle_driver
 
+import currency
+import export_json
 import import_json
+import invoice
 import main
 import money
+import payout
+import refund
+import report_merchant
 
 function run_oracle() -> Result<Unit, Text>
 effects { io }
@@ -18,7 +24,69 @@ effects { io }
     Ok(_) => { print("ORC_SUB BAD") }
     Err(e) => { print("ORC_SUB " + e) }
   }
+  match money.money_min(e1, j1) {
+    Ok(_) => { print("ORC_MIN BAD") }
+    Err(e) => { print("ORC_MIN " + e) }
+  }
+  match money.money_max(e1, j1) {
+    Ok(_) => { print("ORC_MAX BAD") }
+    Err(e) => { print("ORC_MAX " + e) }
+  }
   const p = import_json.parse_money_text("-999 JPY")?
   print("ORC_PARSE " + money.money_format(p))
+
+  // Grader-owned multi-merchant, multi-invoice, cross-merchant-refund isolation checks
+  const u0 = import_json.parse_money_text("0.00 USD")?
+  const u100 = import_json.parse_money_text("100.00 USD")?
+  const u5 = import_json.parse_money_text("5.00 USD")?
+  const u50 = import_json.parse_money_text("50.00 USD")?
+  const u250 = import_json.parse_money_text("2.50 USD")?
+  const u80 = import_json.parse_money_text("80.00 USD")?
+  const u4 = import_json.parse_money_text("4.00 USD")?
+  const u20 = import_json.parse_money_text("20.00 USD")?
+  const j1000 = import_json.parse_money_text("1000 JPY")?
+  const j50 = import_json.parse_money_text("50 JPY")?
+
+  const inv_a1 = invoice.Invoice {
+    invoice_id: "o_a1", order_id: "ord_a1", merchant_id: "mA", customer_id: "c1",
+    subtotal: u100, discount_total: u0, tax_total: u0, shipping_cost: u0,
+    total: u100, fees: u5, paid: u100
+  }
+  const inv_a2 = invoice.Invoice {
+    invoice_id: "o_a2", order_id: "ord_a2", merchant_id: "mA", customer_id: "c2",
+    subtotal: u50, discount_total: u0, tax_total: u0, shipping_cost: u0,
+    total: u50, fees: u250, paid: u50
+  }
+  const inv_b1 = invoice.Invoice {
+    invoice_id: "o_b1", order_id: "ord_b1", merchant_id: "mB", customer_id: "c3",
+    subtotal: u80, discount_total: u0, tax_total: u0, shipping_cost: u0,
+    total: u80, fees: u4, paid: u80
+  }
+  const inv_b2 = invoice.Invoice {
+    invoice_id: "o_b2", order_id: "ord_b2", merchant_id: "mB", customer_id: "c4",
+    subtotal: j1000, discount_total: jpy0, tax_total: jpy0, shipping_cost: jpy0,
+    total: j1000, fees: j50, paid: j1000
+  }
+  const ref_b1 = refund.RefundOutcome {
+    refund_id: "o_ref_b1", invoice_id: "o_b1",
+    refund_amount: u20, fee_clawback: u0, net_merchant_impact: u20
+  }
+  const invs = [inv_a1, inv_a2, inv_b1, inv_b2]
+  const refs = [ref_b1]
+
+  const pa = payout.build_payout_batch("mA", invs, refs)?
+  print("ORC_PAYOUT_MA " + export_json.format_payout_json(pa))
+  const pb = payout.build_payout_batch("mB", invs, refs)?
+  print("ORC_PAYOUT_MB " + export_json.format_payout_json(pb))
+
+  const usd = currency.parse_currency("USD")?
+  const sa = payout.settle_single_currency("mA", usd, invs)?
+  print("ORC_SINGLE_MA " + money.money_format(sa))
+  match payout.settle_single_currency("mB", usd, invs) {
+    Ok(_) => { print("ORC_SINGLE_MB BAD") }
+    Err(_) => { print("ORC_SINGLE_MB REJECTED") }
+  }
+  const ra = report_merchant.build_merchant_rollup("mA", invs)?
+  print("ORC_ROLLUP_MA " + export_json.format_rollup_json(ra))
   return Ok(())
 }

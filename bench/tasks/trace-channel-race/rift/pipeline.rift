@@ -32,7 +32,6 @@ effects { clock }
           sleep_ms(tx.delay_ms)
         }
         const fee = tx.amount / 100
-        // BUG 1: checks stale initial snapshot instead of live serialized ledger!
         const bal = map_get_or<Text, I64>(snapshot, tx.from, 0)
         const ok = tx.amount > 0 && tx.from != tx.to && bal >= tx.amount + fee
         send<Checked>(out, Checked { tx: tx, fee: fee, approved: ok })
@@ -55,7 +54,6 @@ effects { clock }
   }
   for tx in transfers {
     send<Transfer>(jobs, tx)
-    // BUG 2: eagerly retries slow jobs into the same channel without dedup!
     if tx.delay_ms >= 15 {
       send<Transfer>(jobs, Transfer { ..tx, delay_ms: 0 })
     }
@@ -67,7 +65,6 @@ effects { clock }
   var skipped_dup = 0
   var received = 0
   const expected = list_length<Transfer>(transfers)
-  // BUG 3: stops waiting on a short timeout, dropping slow in-flight jobs!
   while received < expected {
     select {
       receive<Checked>(out) as got => {

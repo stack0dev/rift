@@ -141,7 +141,13 @@ function report(text: Text, agent: Text, groups: Map<Text, Text>) -> List<Text> 
   lines = list_concat<Text>(lines, guide_lines(rows))
   lines = list_concat<Text>(lines, failure_lines(rows))
   lines = list_push<Text>(lines, "")
-  lines = list_push<Text>(lines, "What this can show: with 5 runs of each task in a language, the 24 tasks of the group `neutral`, which is the comparison to report first, show a difference of about 25 points in pass rate, and not much less; all 36 tasks show about 20 points by the same reckoning; a group of fewer tasks shows less. An agent-hour is an hour of wall time of agent runs, one at a time. The tasks were written in TypeScript first, so they are not neutral between the languages; the groups say which way each task leans.")
+  const all_task_count = list_length<Text>(distinct(list_map<Row, Text>(rows, fn(r: Row) -> Text { return r.task })))
+  const neutral_task_count = list_length<Text>(distinct(list_map<Row, Text>(list_filter<Row>(rows, fn(r: Row) -> Bool { return map_get_or<Text, Text>(groups, r.task, "") == "neutral" }), fn(r: Row) -> Text { return r.task })))
+  if all_task_count == 36 && neutral_task_count == 24 {
+    lines = list_push<Text>(lines, "What this can show: with 5 runs of each task in a language, the 24 tasks of the group `neutral`, which is the comparison to report first, show a difference of about 25 points in pass rate, and not much less; all 36 tasks show about 20 points by the same reckoning; a group of fewer tasks shows less. An agent-hour is an hour of wall time of agent runs, one at a time. The tasks were written in TypeScript first, so they are not neutral between the languages; the groups say which way each task leans.")
+  } else {
+    lines = list_push<Text>(lines, "What this can show: this report covers " + text_of_int(all_task_count) + " task(s) (" + text_of_int(neutral_task_count) + " in group `neutral`). Small task counts have limited statistical power under the per-task sign test; report per-task pass rates and budgets alongside aggregates. An agent-hour is an hour of wall time of agent runs, one at a time.")
+  }
   return lines
 }
 

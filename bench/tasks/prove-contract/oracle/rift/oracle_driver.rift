@@ -21,10 +21,60 @@ function fmt_list_res(r: Result<List<I64>, Text>) -> Text {
   }
 }
 
+function make_ones(n: I64) -> List<I64>
+requires n >= 0 && n <= 1005
+{
+  var xs: List<I64> = []
+  for _ in list_range(0, n) {
+    xs = list_push<I64>(xs, 1)
+  }
+  return xs
+}
+
+function make_fills(n: I64) -> List<settlement.Fill>
+requires n >= 0 && n <= 1005
+{
+  var xs: List<settlement.Fill> = []
+  for _ in list_range(0, n) {
+    xs = list_push<settlement.Fill>(xs, settlement.Fill { qty: 100, price: 250 })
+  }
+  return xs
+}
+
+function ref_fee_bps(amt: I64, bps: I64) -> I64
+requires amt >= 0 && amt <= 1000000000000 && bps >= 0 && bps <= 10000
+{
+  return (amt / 10000) * bps + ((amt % 10000) * bps) / 10000
+}
+
+function ref_alloc3(amt: I64, w1: I64, w2: I64, w3: I64) -> List<I64>
+requires amt >= 0 && amt <= 1000000000000 && w1 >= 1 && w1 <= 1000 && w2 >= 1 && w2 <= 1000 && w3 >= 0 && w3 <= 1000
+{
+  const sum_w = w1 + w2 + w3
+  const q = amt / sum_w
+  const r = amt % sum_w
+  var s1 = q * w1 + (r * w1) / sum_w
+  var s2 = q * w2 + (r * w2) / sum_w
+  var s3 = q * w3 + (r * w3) / sum_w
+  var rem = amt - (s1 + s2 + s3)
+  if rem > 0 {
+    s1 = s1 + 1
+    rem = rem - 1
+  }
+  if rem > 0 {
+    s2 = s2 + 1
+    rem = rem - 1
+  }
+  if rem > 0 && w3 > 0 {
+    s3 = s3 + 1
+  }
+  return [s1, s2, s3]
+}
+
 function run_oracle() -> Unit
 effects { io }
 {
-  // 1. calc_fee_bps adversarial boundaries (including > 2^53 products!)
+  // 1. calc_fee_bps adversarial boundaries (including > 2^53 products that break float!)
   print("fee1=" + fmt_res(settlement.calc_fee_bps(1000000000000, 9999)))
   print("fee2=" + fmt_res(settlement.calc_fee_bps(999999999997, 9997)))
   print("fee3=" + fmt_res(settlement.calc_fee_bps(0, 10000)))
@@ -33,8 +83,9 @@ effects { io }
   print("fee6=" + fmt_res(settlement.calc_fee_bps(100, 10001)))
   print("fee7=" + fmt_res(settlement.calc_fee_bps(-5, 10)))
   print("fee8=" + fmt_res(settlement.calc_fee_bps(100, -1)))
+  print("fee9=" + fmt_res(settlement.calc_fee_bps(999999990001, 9999)))
 
-  // 2. allocate_pro_rata adversarial boundaries + exact conservation
+  // 2. allocate_pro_rata adversarial boundaries + list length limits (1000 vs 1001)
   print("alloc1=" + fmt_list_res(settlement.allocate_pro_rata(100, [1, 1, 1])))
   print("alloc2=" + fmt_list_res(settlement.allocate_pro_rata(1000000000000, [333333333, 333333333, 333333334])))
   print("alloc3=" + fmt_list_res(settlement.allocate_pro_rata(999999999999, [0, 7, 0, 13, 19])))
@@ -45,17 +96,38 @@ effects { io }
   print("alloc6=" + fmt_list_res(settlement.allocate_pro_rata(-1, [1, 2])))
   print("alloc7=" + fmt_list_res(settlement.allocate_pro_rata(10, [1, -2])))
   print("alloc8=" + fmt_list_res(settlement.allocate_pro_rata(1000000000000, [1000000000, 999999999, 1])))
+  const alloc_1000 = match settlement.allocate_pro_rata(10000, make_ones(1000)) {
+    Ok(xs) => if list_length<I64>(xs) == 1000 { "OK:1000" } else { "BAD" }
+    Err(_) => "ERR"
+  }
+  print("alloc9=" + alloc_1000)
+  print("alloc10=" + fmt_list_res(settlement.allocate_pro_rata(10000, make_ones(1001))))
 
-  // 3. vwap_price adversarial boundaries (huge notionals > 2^53!)
+  // 3. vwap_price adversarial boundaries (unequal quantities & total notional > 2^53!)
   print("vwap1=" + fmt_res(settlement.vwap_price([
-    settlement.Fill { qty: 1000000, price: 999999997 },
     settlement.Fill { qty: 1000000, price: 999999999 },
-    settlement.Fill { qty: 1000000, price: 1000000000 }
+    settlement.Fill { qty: 1000000, price: 999999999 },
+    settlement.Fill { qty: 1000000, price: 999999999 },
+    settlement.Fill { qty: 1000000, price: 999999999 },
+    settlement.Fill { qty: 1000000, price: 999999999 },
+    settlement.Fill { qty: 1000000, price: 999999999 },
+    settlement.Fill { qty: 1000000, price: 999999999 },
+    settlement.Fill { qty: 1000000, price: 999999999 },
+    settlement.Fill { qty: 1000000, price: 999999999 },
+    settlement.Fill { qty: 1000000, price: 999999999 },
+    settlement.Fill { qty: 500000, price: 999999991 },
+    settlement.Fill { qty: 250000, price: 1000000000 }
   ])))
   print("vwap2=" + fmt_res(settlement.vwap_price(empty_fills)))
   print("vwap3=" + fmt_res(settlement.vwap_price([settlement.Fill { qty: 0, price: 100 }])))
   print("vwap4=" + fmt_res(settlement.vwap_price([settlement.Fill { qty: 10, price: -1 }])))
   print("vwap5=" + fmt_res(settlement.vwap_price([settlement.Fill { qty: 1000001, price: 10 }])))
+  print("vwap6=" + fmt_res(settlement.vwap_price([
+    settlement.Fill { qty: 1, price: 100 },
+    settlement.Fill { qty: 9, price: 200 }
+  ])))
+  print("vwap7=" + fmt_res(settlement.vwap_price(make_fills(1000))))
+  print("vwap8=" + fmt_res(settlement.vwap_price(make_fills(1001))))
 
   // 4. net_settlement boundaries
   print("net1=" + fmt_res(settlement.net_settlement(1000000000000, 0, 1000000000000, 1000000000000)))
@@ -65,30 +137,35 @@ effects { io }
   print("net5=" + fmt_res(settlement.net_settlement(500, 10, -1, 1000)))
   print("net6=" + fmt_res(settlement.net_settlement(500, 10, 10, -1)))
 
-  // 5. 500 pseudo-random stress iterations verifying exact conservation & bounds
+  // 5. 500 pseudo-random stress iterations verifying EXACT integer answers
   var s = 1234567
   var ok_count = 0
-  var k = 0
-  while k < 500 {
+  for _ in list_range(0, 500) {
+    if s < 0 || s >= 2147483647 {
+      s = 1234567
+    }
     s = (s * 1103515 + 12345) % 2147483647
     const amt = (s % 1000000) * 999983 + (s % 997)
     const bps = s % 10001
+    const want_fee = ref_fee_bps(amt, bps)
     match settlement.calc_fee_bps(amt, bps) {
-      Ok(f) => if f >= 0 && f <= amt { ok_count = ok_count + 1 }
+      Ok(f) => if f == want_fee {
+        if ok_count < 10000 { ok_count = ok_count + 1 }
+      }
       Err(_) => {}
     }
     const w1 = (s % 997) + 1
     const w2 = ((s / 7) % 991) + 1
-    const w3 = ((s / 13) % 983)
+    const w3 = (s / 13) % 983
+    const want_alloc = ref_alloc3(amt, w1, w2, w3)
     match settlement.allocate_pro_rata(amt, [w1, w2, w3]) {
       Ok(xs) => {
-        if list_length<I64>(xs) == 3 && xs[0] + xs[1] + xs[2] == amt && xs[0] >= 0 && xs[1] >= 0 && xs[2] >= 0 {
-          ok_count = ok_count + 1
+        if xs == want_alloc {
+          if ok_count < 10000 { ok_count = ok_count + 1 }
         }
       }
       Err(_) => {}
     }
-    k = k + 1
   }
   print("stress_ok=" + text_of_int(ok_count))
 }

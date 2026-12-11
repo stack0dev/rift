@@ -20,4 +20,11 @@ JPY_FRAC_ERR REJECTED
 SINGLE_CURR_ERR REJECTED
 ORC_FMT -0.05 EUR | 0 JPY | -42 JPY
 ORC_SUB currency mismatch: EUR vs JPY
+ORC_MIN currency mismatch: EUR vs JPY
+ORC_MAX currency mismatch: EUR vs JPY
 ORC_PARSE -999 JPY
+ORC_PAYOUT_MA {"merchant_id":"mA","payouts":[{"currency":"USD","net_payout":"142.50 USD"}]}
+ORC_PAYOUT_MB {"merchant_id":"mB","payouts":[{"currency":"USD","net_payout":"56.00 USD"},{"currency":"JPY","net_payout":"950 JPY"}]}
+ORC_SINGLE_MA 142.50 USD
+ORC_SINGLE_MB REJECTED
+ORC_ROLLUP_MA {"merchant_id":"mA","currencies":[{"currency":"USD","orders":2,"net_revenue":"142.50 USD"}]}

@@ -7,12 +7,15 @@ wh_future 401 {"error":"timestamp_out_of_range"}
 wh_credit_e1 201 {"balance":500,"event_id":"e1","status":"accepted"}
 wh_dup_e1 200 {"balance":500,"event_id":"e1","status":"duplicate"}
 wh_conflict_e1 409 {"error":"idempotency_conflict","event_id":"e1"}
+wh_conflict_kind 409 {"error":"idempotency_conflict","event_id":"e1"}
+wh_conflict_acct 409 {"error":"idempotency_conflict","event_id":"e1"}
 wh_bad_amount 400 {"error":"invalid_payload"}
 wh_bad_json 400 {"error":"invalid_payload"}
 wh_overdraft 422 {"balance":500,"error":"insufficient_funds"}
 wh_debit_e2 201 {"balance":350,"event_id":"e2","status":"accepted"}
 wh_credit_e3 201 {"balance":300,"event_id":"e3","status":"accepted"}
 wh_credit_e4 201 {"balance":450,"event_id":"e4","status":"accepted"}
+wh_dup_e1_later 200 {"balance":450,"event_id":"e1","status":"duplicate"}
 rpc_parse 200 {"error":{"code":-32700,"message":"parse_error"},"id":null,"jsonrpc":"2.0"}
 rpc_bad_ver 200 {"error":{"code":-32600,"message":"invalid_request"},"id":1,"jsonrpc":"2.0"}
 rpc_unknown 200 {"error":{"code":-32601,"message":"method_not_found"},"id":"u1","jsonrpc":"2.0"}
