@@ -382,72 +382,84 @@ effects { fs, env, process, clock }
   // is untouched after `check.sh` finishes so candidate code cannot forge a pass.
   const oracle_dir = task_dir + "/oracle/" + r.lang
   const oracle_entries = dir_list(oracle_dir)?
-  const expected_bytes = file_read_bytes(task_dir + "/oracle/expected.txt")?
-  const graded = grade_work(oracle_dir, oracle_entries, expected_bytes, name, work, path)
+  const expected_path = task_dir + "/oracle/expected.txt"
+  const expected_bytes = file_read_bytes(expected_path)?
+  const graded = grade_work(oracle_dir, oracle_entries, expected_path, expected_bytes, name, work, path)
   const note = if graded.note == "" { o.note } else if o.note == "" { graded.note } else { o.note + "; " + graded.note }
-  return Ok(Outcome { ..o, pass: graded.pass, seconds: seconds, work: work, note: note })
+  const counted = o.counted && graded.counted
+  return Ok(Outcome { ..o, pass: graded.pass, counted: counted, seconds: seconds, work: work, note: note })
 }
 
 type Grade = record {
   pass: Bool
+  counted: Bool
   note: Text
 }
 
-function grade_work(oracle_dir: Text, oracle_entries: List<Text>, expected_bytes: Bytes, name: Text, work: Text, path: Text) -> Grade
+function grade_work(oracle_dir: Text, oracle_entries: List<Text>, expected_path: Text, expected_bytes: Bytes, name: Text, work: Text, path: Text) -> Grade
 effects { fs, env, process }
 {
   const grade = work_root() + "/grade-" + name
   match make_dir(grade) {
-    Err(msg) => return Grade { pass: false, note: "grading preparation failed: " + msg }
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
     Ok(_) => {
     }
   }
   match copy_into(work, grade) {
-    Err(msg) => return Grade { pass: false, note: "grading preparation failed: " + msg }
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
     Ok(_) => {
     }
   }
   const _ = process_run("chmod", ["-R", "u+rwx", grade])
   for entry in oracle_entries {
     match remove_tree(grade + "/" + entry) {
-      Err(msg) => return Grade { pass: false, note: "grading preparation failed: " + msg }
+      Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
       Ok(_) => {
       }
     }
   }
   match remove_tree(grade + "/expected.txt") {
-    Err(msg) => return Grade { pass: false, note: "grading preparation failed: " + msg }
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
     Ok(_) => {
     }
   }
   match copy_into(oracle_dir, grade) {
-    Err(msg) => return Grade { pass: false, note: "grading preparation failed: " + msg }
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
     Ok(_) => {
     }
   }
   match file_write_bytes(grade + "/expected.txt", expected_bytes) {
-    Err(msg) => return Grade { pass: false, note: "grading preparation failed: " + msg }
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
     Ok(_) => {
     }
   }
   const grade_tmp = work_root() + "/grade-tmp-" + name
   match make_dir(grade_tmp) {
-    Err(msg) => return Grade { pass: false, note: "grading preparation failed: " + msg }
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
     Ok(_) => {
     }
   }
   const home = env_or("HOME", grade_tmp)
   match process_run_in(grade, "env", ["-i", "PATH=" + path, "HOME=" + home, "TMPDIR=" + grade_tmp, "sh", "check.sh"]) {
-    Err(msg) => return Grade { pass: false, note: "grading execution failed: " + msg }
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading execution failed: " + msg }
     Ok(checked) => {
-      const after_expected = match file_read_bytes(grade + "/expected.txt") {
-        Ok(b) => b == expected_bytes
-        Err(_) => false
+      if checked.status != 0 {
+        return Grade { pass: false, counted: true, note: "" }
       }
-      const passed = checked.status == 0 && after_expected
-      const note = if checked.status == 0 && !after_expected { "oracle expected.txt was modified during grading" } else { "" }
-      return Grade { pass: passed, note: note }
+      if !expected_unchanged(grade + "/expected.txt", expected_path) {
+        return Grade { pass: false, counted: true, note: "oracle expected.txt was modified during grading" }
+      }
+      return Grade { pass: true, counted: true, note: "" }
     }
+  }
+}
+
+function expected_unchanged(grade_expected: Text, trusted_expected: Text) -> Bool
+effects { process }
+{
+  match process_run("sh", ["-c", "test -f \"$1\" && test ! -L \"$1\" && cmp -s \"$1\" \"$2\"", "_", grade_expected, trusted_expected]) {
+    Ok(out) => return out.status == 0
+    Err(_) => return false
   }
 }
 
