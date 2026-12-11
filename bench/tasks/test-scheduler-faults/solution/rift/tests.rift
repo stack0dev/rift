@@ -1,0 +1,69 @@
+module tests
+
+import scheduler
+
+function run_tests() -> Result<Unit, Text> {
+  // 1. Validation edge cases
+  const bad_empty = scheduler.Job { id: "", interval_min: 10, offset_min: 0, duration_min: 1, priority: 0 }
+  match scheduler.validate_job(bad_empty) {
+    Ok(_) => return Err("accepted empty id")
+    Err(_) => {}
+  }
+  const bad_dur = scheduler.Job { id: "x", interval_min: 5, offset_min: 0, duration_min: 6, priority: 0 }
+  match scheduler.validate_job(bad_dur) {
+    Ok(_) => return Err("accepted duration > interval")
+    Err(_) => {}
+  }
+
+  // 2. next_run exact firing boundary (inclusive!)
+  const j1 = scheduler.Job { id: "j1", interval_min: 10, offset_min: 2, duration_min: 3, priority: 1 }
+  const exact = scheduler.next_run(j1, 12)?
+  if exact != 12 {
+    return Err("next_run skipped exact boundary 12, got " + text_of_int(exact))
+  }
+  const before_off = scheduler.next_run(j1, 0)?
+  if before_off != 2 {
+    return Err("next_run before offset expected 2")
+  }
+
+  // 3. Half-open window [start, end) excludes end_min
+  const j_end = scheduler.Job { id: "end_chk", interval_min: 10, offset_min: 0, duration_min: 2, priority: 1 }
+  const w = scheduler.schedule_window([j_end], 0, 20)?
+  if list_length<scheduler.RunSlot>(w) != 2 {
+    return Err("half-open [0, 20) should have 2 runs (0 and 10), got " + text_of_int(list_length<scheduler.RunSlot>(w)))
+  }
+
+  // 4. Priority descending then job_id ascending tie-breaking
+  const lo = scheduler.Job { id: "a_low", interval_min: 10, offset_min: 0, duration_min: 2, priority: 1 }
+  const hi = scheduler.Job { id: "z_high", interval_min: 10, offset_min: 0, duration_min: 2, priority: 5 }
+  const hi2 = scheduler.Job { id: "b_high", interval_min: 10, offset_min: 0, duration_min: 2, priority: 5 }
+  const ordered = scheduler.schedule_window([lo, hi, hi2], 0, 5)?
+  if list_length<scheduler.RunSlot>(ordered) != 3 {
+    return Err("expected 3 slots at minute 0")
+  }
+  if ordered[0].job_id != "b_high" || ordered[1].job_id != "z_high" || ordered[2].job_id != "a_low" {
+    return Err("wrong priority/id ordering")
+  }
+
+  // 5. Duplicate job IDs rejected
+  const dup1 = scheduler.Job { id: "dup", interval_min: 10, offset_min: 0, duration_min: 1, priority: 1 }
+  const dup2 = scheduler.Job { id: "dup", interval_min: 15, offset_min: 0, duration_min: 1, priority: 2 }
+  match scheduler.schedule_window([dup1, dup2], 0, 30) {
+    Ok(_) => return Err("accepted duplicate job ids in schedule_window")
+    Err(_) => {}
+  }
+
+  // 6. Adjacent intervals [10, 15) and [15, 20) must NOT conflict; true overlap MUST conflict
+  const adj_a = scheduler.Job { id: "adj_a", interval_min: 20, offset_min: 10, duration_min: 5, priority: 1 }
+  const adj_b = scheduler.Job { id: "adj_b", interval_min: 20, offset_min: 15, duration_min: 5, priority: 1 }
+  const adj_c = scheduler.detect_conflicts([adj_a, adj_b], 0, 30)?
+  if list_length<scheduler.Conflict>(adj_c) != 0 {
+    return Err("adjacent intervals must not conflict")
+  }
+  const ov_b = scheduler.Job { id: "ov_b", interval_min: 20, offset_min: 14, duration_min: 5, priority: 1 }
+  const ov_c = scheduler.detect_conflicts([adj_a, ov_b], 0, 30)?
+  if list_length<scheduler.Conflict>(ov_c) != 1 || ov_c[0].minute != 14 {
+    return Err("expected conflict at minute 14")
+  }
+  return Ok(())
+}

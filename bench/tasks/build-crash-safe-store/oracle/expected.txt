@@ -1,0 +1,20 @@
+s1_empty=EMPTY
+s1_put1=OK seq=1
+s1_put2=OK seq=2
+s1_arch=OK seq=3
+s1_arch_miss=ERR not_found
+s1_get1={"archived":true,"id":"doc1","tags":["core","ops"],"title":"Alpha","v":2}
+s1_del=OK seq=4
+s1_get2=NOT_FOUND
+s1_list=doc1|Alpha|core,ops|archived=true|v=2
+s2_list=a|Legacy A|a,z|archived=false|v=2 ; b|Legacy B|ops|archived=true|v=2 ; c|From WAL|x,y|archived=false|v=2
+s2_put=OK seq=8
+s2_after=a|Legacy A|a,z|archived=false|v=2 ; b|Legacy B|ops|archived=true|v=2 ; c|From WAL|x,y|archived=false|v=2 ; d|After Crash|recovery|archived=false|v=2
+s2_mig1=MIGRATED 4 seq=8
+s2_mig2=MIGRATED 4 seq=8
+s2_snap_ver=2 seq=8 count=4
+s3_list=k1|Keep 1|keep|archived=false|v=2 ; k2|Keep 2|old|archived=true|v=2 ; k3|Fresh 3|a,new|archived=false|v=2
+s3_compact=COMPACTED 3 seq=11
+s3_put_next=OK seq=12
+s3_final=k1|Keep 1|keep|archived=false|v=2 ; k2|Keep 2|old|archived=true|v=2 ; k3|Fresh 3|a,new|archived=false|v=2 ; k4|Post Compact|p|archived=false|v=2
+s4_corrupt=OK

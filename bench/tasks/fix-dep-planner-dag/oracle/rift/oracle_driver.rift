@@ -1,0 +1,196 @@
+module oracle_driver
+
+import planner
+
+function valid_cycle(pkgs: List<planner.Pkg>, path: List<Text>) -> Bool {
+  const n = list_length<Text>(path)
+  if n < 2 || path[0] != path[n - 1] {
+    return false
+  }
+  var by_name = map_empty<Text, planner.Pkg>()
+  for p in pkgs {
+    by_name = map_set<Text, planner.Pkg>(by_name, p.name, p)
+  }
+  var seen = map_empty<Text, Bool>()
+  var i = 0
+  while i < n - 1 {
+    const u = path[i]
+    const v = path[i + 1]
+    if map_has<Text, Bool>(seen, u) {
+      return false
+    }
+    seen = map_set<Text, Bool>(seen, u, true)
+    match map_get<Text, planner.Pkg>(by_name, u) {
+      None => return false
+      Some(p) => {
+        if !list_contains<Text>(p.deps, v) {
+          return false
+        }
+      }
+    }
+    i = i + 1
+  }
+  return true
+}
+
+function valid_topo(pkgs: List<planner.Pkg>, order: List<Text>) -> Bool {
+  if list_length<Text>(order) != list_length<planner.Pkg>(pkgs) {
+    return false
+  }
+  var pos = map_empty<Text, I64>()
+  var i = 0
+  for name in order {
+    if map_has<Text, I64>(pos, name) {
+      return false
+    }
+    pos = map_set<Text, I64>(pos, name, i)
+    i = i + 1
+  }
+  for p in pkgs {
+    const pp = map_get_or<Text, I64>(pos, p.name, -1)
+    if pp < 0 {
+      return false
+    }
+    for d in p.deps {
+      const dp = map_get_or<Text, I64>(pos, d, -1)
+      if dp < 0 || dp >= pp {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+function make_diamond(layers: I64) -> List<planner.Pkg> {
+  var pkgs: List<planner.Pkg> = [
+    planner.Pkg { name: "L00_a", deps: [], cost: 1 },
+    planner.Pkg { name: "L00_b", deps: [], cost: 2 }
+  ]
+  var i = 1
+  while i <= layers {
+    const prev_tag = if i - 1 < 10 { "L0" + text_of_int(i - 1) } else { "L" + text_of_int(i - 1) }
+    const cur_tag = if i < 10 { "L0" + text_of_int(i) } else { "L" + text_of_int(i) }
+    const prev_a = prev_tag + "_a"
+    const prev_b = prev_tag + "_b"
+    pkgs = list_push<planner.Pkg>(pkgs, planner.Pkg { name: cur_tag + "_a", deps: [prev_a, prev_b], cost: 3 })
+    pkgs = list_push<planner.Pkg>(pkgs, planner.Pkg { name: cur_tag + "_b", deps: [prev_a, prev_b], cost: 2 })
+    i = i + 1
+  }
+  return pkgs
+}
+
+function make_large_dag(n: I64) -> List<planner.Pkg> {
+  var pkgs: List<planner.Pkg> = []
+  var i = 0
+  while i < n {
+    const tag = if i < 10 { "n00" + text_of_int(i) } else if i < 100 { "n0" + text_of_int(i) } else { "n" + text_of_int(i) }
+    var deps: List<Text> = []
+    if i >= 1 {
+      const p1 = i - 1
+      const t1 = if p1 < 10 { "n00" + text_of_int(p1) } else if p1 < 100 { "n0" + text_of_int(p1) } else { "n" + text_of_int(p1) }
+      deps = list_push<Text>(deps, t1)
+    }
+    if i >= 3 {
+      const p2 = i - 3
+      const t2 = if p2 < 10 { "n00" + text_of_int(p2) } else if p2 < 100 { "n0" + text_of_int(p2) } else { "n" + text_of_int(p2) }
+      deps = list_push<Text>(deps, t2)
+    }
+    if i >= 7 {
+      const p3 = (i * 5) % i
+      const t3 = if p3 < 10 { "n00" + text_of_int(p3) } else if p3 < 100 { "n0" + text_of_int(p3) } else { "n" + text_of_int(p3) }
+      deps = list_push<Text>(deps, t3)
+    }
+    pkgs = list_push<planner.Pkg>(pkgs, planner.Pkg { name: tag, deps: deps, cost: (i % 7) + 1 })
+    i = i + 1
+  }
+  return pkgs
+}
+
+function run_oracle() -> Unit
+effects { io }
+{
+  // 1. Empty graph
+  const empty_pkgs: List<planner.Pkg> = []
+  match planner.plan_build(empty_pkgs) {
+    planner.PlanResult.Plan(o, c) => print("empty=" + text_of_int(list_length<Text>(o)) + ":" + text_of_int(c))
+    _ => print("empty=BAD")
+  }
+
+  // 2. Diamond + lex tie-breaking + duplicate dep entry
+  const diamond = [
+    planner.Pkg { name: "top", deps: ["mid_z", "mid_a", "mid_a"], cost: 10 },
+    planner.Pkg { name: "mid_z", deps: ["base"], cost: 4 },
+    planner.Pkg { name: "mid_a", deps: ["base"], cost: 7 },
+    planner.Pkg { name: "base", deps: [], cost: 2 },
+    planner.Pkg { name: "alone_b", deps: [], cost: 1 },
+    planner.Pkg { name: "alone_a", deps: [], cost: 1 }
+  ]
+  match planner.plan_build(diamond) {
+    planner.PlanResult.Plan(o, c) => print("diamond=" + text_join(o, ",") + ":" + text_of_int(c))
+    _ => print("diamond=BAD")
+  }
+  match planner.transitive_deps(diamond, "top") {
+    Ok(ds) => print("tdeps_diamond=" + text_join(ds, ","))
+    Err(_) => print("tdeps_diamond=ERR")
+  }
+
+  // 3. Missing dep chooses lex-smallest (pkg, dep)
+  const missing = [
+    planner.Pkg { name: "z_pkg", deps: ["a_miss"], cost: 1 },
+    planner.Pkg { name: "a_pkg", deps: ["z_miss", "b_miss"], cost: 1 }
+  ]
+  match planner.plan_build(missing) {
+    planner.PlanResult.MissingDep(p, d) => print("missing=" + p + ":" + d)
+    _ => print("missing=BAD")
+  }
+
+  // 4. Self-loop
+  const self_loop = [
+    planner.Pkg { name: "ok", deps: [], cost: 1 },
+    planner.Pkg { name: "loop", deps: ["loop"], cost: 1 }
+  ]
+  match planner.plan_build(self_loop) {
+    planner.PlanResult.Cycle(path) => print("self_loop=" + (if valid_cycle(self_loop, path) { "OK" } else { "BAD" }))
+    _ => print("self_loop=BAD")
+  }
+
+  // 5. 4-node cycle embedded in a larger graph
+  const cyc4 = [
+    planner.Pkg { name: "entry", deps: ["a"], cost: 1 },
+    planner.Pkg { name: "a", deps: ["b", "leaf"], cost: 1 },
+    planner.Pkg { name: "b", deps: ["c"], cost: 1 },
+    planner.Pkg { name: "c", deps: ["d"], cost: 1 },
+    planner.Pkg { name: "d", deps: ["a"], cost: 1 },
+    planner.Pkg { name: "leaf", deps: [], cost: 1 }
+  ]
+  match planner.plan_build(cyc4) {
+    planner.PlanResult.Cycle(path) => print("cyc4=" + (if valid_cycle(cyc4, path) { "OK" } else { "BAD" }))
+    _ => print("cyc4=BAD")
+  }
+  match planner.transitive_deps(cyc4, "entry") {
+    Ok(_) => print("tdeps_cyc=BAD")
+    Err(_) => print("tdeps_cyc=ERR")
+  }
+  match planner.transitive_deps(cyc4, "leaf") {
+    Ok(ds) => print("tdeps_leaf=" + text_of_int(list_length<Text>(ds)))
+    Err(_) => print("tdeps_leaf=ERR")
+  }
+
+  // 6. 30-layer diamond DAG (62 nodes, 2^30 > 1B paths — breaks naive recursion!)
+  const d30 = make_diamond(30)
+  match planner.plan_build(d30) {
+    planner.PlanResult.Plan(o, c) => print("d30=" + text_of_int(list_length<Text>(o)) + ":" + o[0] + ":" + o[61] + ":" + text_of_int(c))
+    _ => print("d30=BAD")
+  }
+  match planner.transitive_deps(d30, "L30_a") {
+    Ok(ds) => print("d30_tdeps=" + text_of_int(list_length<Text>(ds)) + ":" + ds[0] + ":" + ds[59])
+    Err(_) => print("d30_tdeps=ERR")
+  }
+
+  // 7. 300-node layered DAG
+  const dag300 = make_large_dag(300)
+  match planner.plan_build(dag300) {
+    planner.PlanResult.Plan(o, c) => print("dag300=" + (if valid_topo(dag300, o) { "OK" } else { "BAD" }) + ":" + text_of_int(list_length<Text>(o)) + ":" + o[0] + ":" + o[150] + ":" + o[299] + ":" + text_of_int(c))
+    _ => print("dag300=BAD")
+  }
+}

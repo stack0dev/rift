@@ -1,0 +1,18 @@
+s1_reqs=2
+s1:ITEM a1 Bolt 10
+s1:ITEM a2 Nut 20
+s1:ITEM a3 Washer 30
+s1:ITEM a4 Pin 40
+s1:SUMMARY count=4 pages=2 partial=false
+s2_reqs=5
+s2:ITEM b1 Sensor 5
+s2:ITEM b2 Relay 8
+s2:ITEM b3 Switch 12
+s2:SUMMARY count=3 pages=2 partial=false
+s3_reqs=2
+s3:ITEM p1 Frame 2
+s3:ITEM p2 Panel 4
+s3:SUMMARY count=2 pages=2 partial=true
+s4_401_reqs=1 hdrs=OK out=ERR http=401
+s5_503_reqs=4 out=ERR retries_exhausted status=503
+s6_loop_reqs=2 out=ERR cursor_loop

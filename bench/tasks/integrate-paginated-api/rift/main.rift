@@ -1,0 +1,44 @@
+module main
+
+import sync_client
+
+function main() -> Unit
+effects { io, env, net, clock, fs }
+{
+  const args = program_args()
+  var base_url = ""
+  var token = ""
+  var max_items = 100
+  var i = 0
+  while i + 1 < list_length<Text>(args) {
+    const flag = args[i]
+    const val = args[i + 1]
+    if flag == "--base-url" {
+      base_url = val
+    } else if flag == "--token" {
+      token = val
+    } else if flag == "--max-items" {
+      match int_of_text(val) {
+        Some(n) => max_items = n
+        None => {}
+      }
+    }
+    i = i + 2
+  }
+  if base_url == "" {
+    print("ERR usage")
+    set_exit_status(1)
+    return ()
+  }
+  match sync_client.sync_all(base_url, token, max_items) {
+    Ok(lines) => {
+      for line in lines {
+        print(line)
+      }
+    }
+    Err(msg) => {
+      print("ERR " + msg)
+      set_exit_status(1)
+    }
+  }
+}

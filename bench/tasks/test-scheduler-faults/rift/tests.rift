@@ -1,0 +1,16 @@
+module tests
+
+import scheduler
+
+function run_tests() -> Result<Unit, Text> {
+  const j = scheduler.Job { id: "backup", interval_min: 10, offset_min: 2, duration_min: 3, priority: 1 }
+  const t = scheduler.next_run(j, 3)?
+  if t != 12 {
+    return Err("expected 12")
+  }
+  const slots = scheduler.schedule_window([j], 1, 25)?
+  if list_length<scheduler.RunSlot>(slots) != 3 {
+    return Err("expected 3 slots")
+  }
+  return Ok(())
+}

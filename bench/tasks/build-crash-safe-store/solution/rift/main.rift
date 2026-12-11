@@ -1,0 +1,27 @@
+module main
+
+import store
+
+function main() -> Unit
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length<Text>(args) < 3 || args[0] != "--dir" {
+    print("ERR usage")
+    set_exit_status(1)
+    return ()
+  }
+  const dir = args[1]
+  const rest = list_slice<Text>(args, 2, list_length<Text>(args))
+  match store.run_cmd(dir, rest) {
+    Ok(lines) => {
+      for line in lines {
+        print(line)
+      }
+    }
+    Err(msg) => {
+      print("ERR " + msg)
+      set_exit_status(1)
+    }
+  }
+}

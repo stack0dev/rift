@@ -1,0 +1,11 @@
+empty=0:0
+diamond=alone_a,alone_b,base,mid_a,mid_z,top:19
+tdeps_diamond=base,mid_a,mid_z
+missing=a_pkg:b_miss
+self_loop=OK
+cyc4=OK
+tdeps_cyc=ERR
+tdeps_leaf=0
+d30=62:L00_a:L30_b:92
+d30_tdeps=60:L00_a:L29_b
+dag300=OK:300:n000:n150:n299:1197

@@ -1,0 +1,406 @@
+module store
+
+type Doc = record {
+  id: Text
+  title: Text
+  tags: List<Text>
+  archived: Bool
+}
+
+type State = record {
+  seq: I64
+  docs: Map<Text, Doc>
+}
+
+function dedup_sorted(xs: List<Text>) -> List<Text> {
+  const sorted = list_sort<Text>(xs)
+  var out: List<Text> = []
+  var prev = ""
+  var has_prev = false
+  for x in sorted {
+    if !has_prev || x != prev {
+      out = list_push<Text>(out, x)
+      prev = x
+      has_prev = true
+    }
+  }
+  return out
+}
+
+function normalize_tags_csv(raw: Text) -> List<Text> {
+  var out: List<Text> = []
+  for part in text_split(raw, ",") {
+    const t = text_trim(part)
+    if t != "" {
+      out = list_push<Text>(out, t)
+    }
+  }
+  return dedup_sorted(out)
+}
+
+function parse_tags(val: Option<Json>) -> List<Text> {
+  match val {
+    Some(Json.Text(raw)) => return normalize_tags_csv(raw)
+    Some(Json.Array(items)) => {
+      var out: List<Text> = []
+      for it in items {
+        match it {
+          Json.Text(s) => {
+            const t = text_trim(s)
+            if t != "" {
+              out = list_push<Text>(out, t)
+            }
+          }
+          _ => {}
+        }
+      }
+      return dedup_sorted(out)
+    }
+    _ => return []
+  }
+}
+
+function req_str(obj: Map<Text, Json>, key: Text) -> Option<Text> {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Text(s)) => return Some(s)
+    _ => return None
+  }
+}
+
+function req_int(obj: Map<Text, Json>, key: Text) -> Option<I64> {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Int(n)) => return Some(n)
+    _ => return None
+  }
+}
+
+function get_bool(obj: Map<Text, Json>, key: Text) -> Bool {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Bool(b)) => return b
+    _ => return false
+  }
+}
+
+function load_state(dir: Text) -> Result<State, Text>
+effects { fs }
+{
+  var docs = map_empty<Text, Doc>()
+  var snap_seq = 0
+  var max_seq = 0
+  const snap_path = dir + "/snapshot.json"
+  if file_exists(snap_path) {
+    const raw = file_read(snap_path)?
+    match json_parse(raw) {
+      Ok(Json.Object(obj)) => {
+        match req_int(obj, "seq") {
+          Some(s) => {
+            snap_seq = s
+            max_seq = s
+          }
+          None => return Err("bad_snapshot")
+        }
+        match map_get<Text, Json>(obj, "records") {
+          Some(Json.Array(items)) => {
+            for item in items {
+              match item {
+                Json.Object(r) => {
+                  const id = match req_str(r, "id") {
+                    Some(v) => v
+                    None => ""
+                  }
+                  if id == "" {
+                    return Err("bad_snapshot")
+                  }
+                  const title = match req_str(r, "title") {
+                    Some(v) => v
+                    None => ""
+                  }
+                  const tags = parse_tags(map_get<Text, Json>(r, "tags"))
+                  const archived = get_bool(r, "archived")
+                  docs = map_set<Text, Doc>(docs, id, Doc { id: id, title: title, tags: tags, archived: archived })
+                }
+                _ => return Err("bad_snapshot")
+              }
+            }
+          }
+          _ => {}
+        }
+      }
+      _ => return Err("bad_snapshot")
+    }
+  }
+
+  const wal_path = dir + "/wal.log"
+  if file_exists(wal_path) {
+    const raw = file_read(wal_path)?
+    var non_empty: List<Text> = []
+    for line in text_split(raw, "\n") {
+      const trimmed = text_trim(line)
+      if trimmed != "" {
+        non_empty = list_push<Text>(non_empty, trimmed)
+      }
+    }
+    const n = list_length<Text>(non_empty)
+    var i = 0
+    while i < n {
+      const line = non_empty[i]
+      const is_last = i == n - 1
+      match json_parse(line) {
+        Err(_) => {
+          if is_last {
+            break
+          }
+          return Err("corrupt_wal")
+        }
+        Ok(Json.Object(obj)) => {
+          const s_opt = req_int(obj, "seq")
+          const op_opt = req_str(obj, "op")
+          const id_opt = req_str(obj, "id")
+          const valid = match s_opt {
+            Some(sv) => sv > 0
+            None => false
+          }
+          const ok_fields = valid && (match op_opt { Some(_) => true None => false }) && (match id_opt { Some(iv) => iv != "" None => false })
+          if !ok_fields {
+            if is_last {
+              break
+            }
+            return Err("corrupt_wal")
+          }
+          const s = match s_opt { Some(v) => v None => 0 }
+          const op = match op_opt { Some(v) => v None => "" }
+          const id = match id_opt { Some(v) => v None => "" }
+          if op != "put" && op != "archive" && op != "delete" {
+            if is_last {
+              break
+            }
+            return Err("corrupt_wal")
+          }
+          if s > max_seq {
+            max_seq = s
+          }
+          if s > snap_seq {
+            if op == "put" {
+              const title = match req_str(obj, "title") {
+                Some(v) => v
+                None => ""
+              }
+              const tags = parse_tags(map_get<Text, Json>(obj, "tags"))
+              const archived = get_bool(obj, "archived")
+              docs = map_set<Text, Doc>(docs, id, Doc { id: id, title: title, tags: tags, archived: archived })
+            } else if op == "archive" {
+              match map_get<Text, Doc>(docs, id) {
+                Some(prev) => docs = map_set<Text, Doc>(docs, id, Doc { ..prev, archived: true })
+                None => {}
+              }
+            } else if op == "delete" {
+              docs = map_remove<Text, Doc>(docs, id)
+            }
+          }
+        }
+        Ok(_) => {
+          if is_last {
+            break
+          }
+          return Err("corrupt_wal")
+        }
+      }
+      i = i + 1
+    }
+  }
+  return Ok(State { seq: max_seq, docs: docs })
+}
+
+function doc_json_val(d: Doc) -> Json {
+  var tag_jsons: List<Json> = []
+  for t in d.tags {
+    tag_jsons = list_push<Json>(tag_jsons, Json.Text(t))
+  }
+  var obj = map_empty<Text, Json>()
+  obj = map_set<Text, Json>(obj, "archived", Json.Bool(d.archived))
+  obj = map_set<Text, Json>(obj, "id", Json.Text(d.id))
+  obj = map_set<Text, Json>(obj, "tags", Json.Array(tag_jsons))
+  obj = map_set<Text, Json>(obj, "title", Json.Text(d.title))
+  obj = map_set<Text, Json>(obj, "v", Json.Int(2))
+  return Json.Object(obj)
+}
+
+function write_snapshot(dir: Text, st: State) -> Result<I64, Text>
+effects { fs }
+{
+  const keys = list_sort<Text>(map_keys<Text, Doc>(st.docs))
+  var recs: List<Json> = []
+  for k in keys {
+    match map_get<Text, Doc>(st.docs, k) {
+      Some(d) => recs = list_push<Json>(recs, doc_json_val(d))
+      None => {}
+    }
+  }
+  var snap = map_empty<Text, Json>()
+  snap = map_set<Text, Json>(snap, "records", Json.Array(recs))
+  snap = map_set<Text, Json>(snap, "schema_version", Json.Int(2))
+  snap = map_set<Text, Json>(snap, "seq", Json.Int(st.seq))
+  file_write(dir + "/snapshot.json", json_text(Json.Object(snap)) + "\n")?
+  file_write(dir + "/wal.log", "")?
+  return Ok(list_length<Text>(keys))
+}
+
+function append_wal_line(dir: Text, line: Text) -> Result<Unit, Text>
+effects { fs }
+{
+  const wal_path = dir + "/wal.log"
+  if file_exists(wal_path) {
+    const existing = file_read(wal_path)?
+    if text_length(existing) > 0 && !text_ends_with(existing, "\n") {
+      // Previous write crashed mid-line without trailing newline; preserve clean line boundary.
+      file_append(wal_path, "\n" + line + "\n")?
+      return Ok(())
+    }
+  }
+  file_append(wal_path, line + "\n")?
+  return Ok(())
+}
+
+function run_cmd(dir: Text, args: List<Text>) -> Result<List<Text>, Text>
+effects { fs }
+{
+  if list_length<Text>(args) == 0 {
+    return Err("missing command")
+  }
+  if !file_exists(dir) {
+    dir_create(dir)?
+  }
+  const st = load_state(dir)?
+  const cmd = args[0]
+  if cmd == "put" && list_length<Text>(args) >= 4 {
+    const next_seq = st.seq + 1
+    const tags = normalize_tags_csv(args[3])
+    var tag_jsons: List<Json> = []
+    for t in tags {
+      tag_jsons = list_push<Json>(tag_jsons, Json.Text(t))
+    }
+    var obj = map_empty<Text, Json>()
+    obj = map_set<Text, Json>(obj, "seq", Json.Int(next_seq))
+    obj = map_set<Text, Json>(obj, "op", Json.Text("put"))
+    obj = map_set<Text, Json>(obj, "v", Json.Int(2))
+    obj = map_set<Text, Json>(obj, "id", Json.Text(args[1]))
+    obj = map_set<Text, Json>(obj, "title", Json.Text(args[2]))
+    obj = map_set<Text, Json>(obj, "tags", Json.Array(tag_jsons))
+    obj = map_set<Text, Json>(obj, "archived", Json.Bool(false))
+    // If wal had a corrupt trailing line, rewrite clean snapshot before appending so tail never becomes mid-log.
+    const wal_path = dir + "/wal.log"
+    if file_exists(wal_path) {
+      const raw = file_read(wal_path)?
+      var non_empty: List<Text> = []
+      for l in text_split(raw, "\n") {
+        const tl = text_trim(l)
+        if tl != "" {
+          non_empty = list_push<Text>(non_empty, tl)
+        }
+      }
+      if list_length<Text>(non_empty) > 0 {
+        const last = non_empty[list_length<Text>(non_empty) - 1]
+        const last_ok = match json_parse(last) {
+          Ok(Json.Object(lo)) => (match req_int(lo, "seq") { Some(v) => v > 0 None => false }) && (match req_str(lo, "op") { Some(_) => true None => false }) && (match req_str(lo, "id") { Some(iv) => iv != "" None => false })
+          _ => false
+        }
+        if !last_ok {
+          const _ = write_snapshot(dir, st)?
+        }
+      }
+    }
+    append_wal_line(dir, json_text(Json.Object(obj)))?
+    return Ok(["OK seq=" + text_of_int(next_seq)])
+  }
+  if cmd == "archive" && list_length<Text>(args) >= 2 {
+    if !map_has<Text, Doc>(st.docs, args[1]) {
+      return Err("not_found")
+    }
+    const next_seq = st.seq + 1
+    var obj = map_empty<Text, Json>()
+    obj = map_set<Text, Json>(obj, "seq", Json.Int(next_seq))
+    obj = map_set<Text, Json>(obj, "op", Json.Text("archive"))
+    obj = map_set<Text, Json>(obj, "v", Json.Int(2))
+    obj = map_set<Text, Json>(obj, "id", Json.Text(args[1]))
+    // Compact away any corrupt tail before appending
+    const wal_path = dir + "/wal.log"
+    if file_exists(wal_path) {
+      const raw = file_read(wal_path)?
+      var non_empty: List<Text> = []
+      for l in text_split(raw, "\n") {
+        const tl = text_trim(l)
+        if tl != "" { non_empty = list_push<Text>(non_empty, tl) }
+      }
+      if list_length<Text>(non_empty) > 0 {
+        const last = non_empty[list_length<Text>(non_empty) - 1]
+        const last_ok = match json_parse(last) {
+          Ok(Json.Object(lo)) => (match req_int(lo, "seq") { Some(v) => v > 0 None => false }) && (match req_str(lo, "op") { Some(_) => true None => false }) && (match req_str(lo, "id") { Some(iv) => iv != "" None => false })
+          _ => false
+        }
+        if !last_ok {
+          const _ = write_snapshot(dir, st)?
+        }
+      }
+    }
+    append_wal_line(dir, json_text(Json.Object(obj)))?
+    return Ok(["OK seq=" + text_of_int(next_seq)])
+  }
+  if cmd == "delete" && list_length<Text>(args) >= 2 {
+    const next_seq = st.seq + 1
+    var obj = map_empty<Text, Json>()
+    obj = map_set<Text, Json>(obj, "seq", Json.Int(next_seq))
+    obj = map_set<Text, Json>(obj, "op", Json.Text("delete"))
+    obj = map_set<Text, Json>(obj, "v", Json.Int(2))
+    obj = map_set<Text, Json>(obj, "id", Json.Text(args[1]))
+    const wal_path = dir + "/wal.log"
+    if file_exists(wal_path) {
+      const raw = file_read(wal_path)?
+      var non_empty: List<Text> = []
+      for l in text_split(raw, "\n") {
+        const tl = text_trim(l)
+        if tl != "" { non_empty = list_push<Text>(non_empty, tl) }
+      }
+      if list_length<Text>(non_empty) > 0 {
+        const last = non_empty[list_length<Text>(non_empty) - 1]
+        const last_ok = match json_parse(last) {
+          Ok(Json.Object(lo)) => (match req_int(lo, "seq") { Some(v) => v > 0 None => false }) && (match req_str(lo, "op") { Some(_) => true None => false }) && (match req_str(lo, "id") { Some(iv) => iv != "" None => false })
+          _ => false
+        }
+        if !last_ok {
+          const _ = write_snapshot(dir, st)?
+        }
+      }
+    }
+    append_wal_line(dir, json_text(Json.Object(obj)))?
+    return Ok(["OK seq=" + text_of_int(next_seq)])
+  }
+  if cmd == "get" && list_length<Text>(args) >= 2 {
+    match map_get<Text, Doc>(st.docs, args[1]) {
+      Some(d) => return Ok([json_text(doc_json_val(d))])
+      None => return Ok(["NOT_FOUND"])
+    }
+  }
+  if cmd == "list" {
+    const keys = list_sort<Text>(map_keys<Text, Doc>(st.docs))
+    if list_length<Text>(keys) == 0 {
+      return Ok(["EMPTY"])
+    }
+    var lines: List<Text> = []
+    for k in keys {
+      match map_get<Text, Doc>(st.docs, k) {
+        Some(d) => lines = list_push<Text>(lines, d.id + "|" + d.title + "|" + text_join(d.tags, ",") + "|archived=" + (if d.archived { "true" } else { "false" }) + "|v=2")
+        None => {}
+      }
+    }
+    return Ok(lines)
+  }
+  if cmd == "migrate" {
+    const count = write_snapshot(dir, st)?
+    return Ok(["MIGRATED " + text_of_int(count) + " seq=" + text_of_int(st.seq)])
+  }
+  if cmd == "compact" {
+    const count = write_snapshot(dir, st)?
+    return Ok(["COMPACTED " + text_of_int(count) + " seq=" + text_of_int(st.seq)])
+  }
+  return Err("unsupported command: " + cmd)
+}

@@ -1,0 +1,249 @@
+module planner
+
+type Pkg = record {
+  name: Text
+  deps: List<Text>
+  cost: I64
+}
+
+type PlanResult = union {
+  Plan(List<Text>, I64)
+  MissingDep(Text, Text)
+  Cycle(List<Text>)
+}
+
+type CycleStep = record {
+  state: Map<Text, I64>
+  found: Option<List<Text>>
+}
+
+function index_pkgs(pkgs: List<Pkg>) -> Map<Text, Pkg> {
+  var m = map_empty<Text, Pkg>()
+  for p in pkgs {
+    m = map_set<Text, Pkg>(m, p.name, p)
+  }
+  return m
+}
+
+function dedup_sorted(xs: List<Text>) -> List<Text> {
+  const sorted = list_sort<Text>(xs)
+  var out: List<Text> = []
+  var prev = ""
+  var has_prev = false
+  for x in sorted {
+    if !has_prev || x != prev {
+      out = list_push<Text>(out, x)
+      prev = x
+      has_prev = true
+    }
+  }
+  return out
+}
+
+function find_missing(pkgs: List<Pkg>, by_name: Map<Text, Pkg>) -> Option<List<Text>> {
+  var has = false
+  var best_pkg = ""
+  var best_dep = ""
+  for p in pkgs {
+    for d in p.deps {
+      if !map_has<Text, Pkg>(by_name, d) {
+        if !has || p.name < best_pkg || (p.name == best_pkg && d < best_dep) {
+          has = true
+          best_pkg = p.name
+          best_dep = d
+        }
+      }
+    }
+  }
+  if has {
+    return Some([best_pkg, best_dep])
+  }
+  return None
+}
+
+function dfs_cycle(node: Text, by_name: Map<Text, Pkg>, state: Map<Text, I64>, stack: List<Text>) -> CycleStep {
+  var st = map_set<Text, I64>(state, node, 1)
+  const next_stack = list_push<Text>(stack, node)
+  match map_get<Text, Pkg>(by_name, node) {
+    None => {
+      st = map_set<Text, I64>(st, node, 2)
+      return CycleStep { state: st, found: None }
+    }
+    Some(p) => {
+      for d in p.deps {
+        const d_state = map_get_or<Text, I64>(st, d, 0)
+        if d_state == 1 {
+          match list_index_of<Text>(next_stack, d) {
+            Some(pos) => {
+              const cyc = list_push<Text>(list_slice<Text>(next_stack, pos, list_length<Text>(next_stack)), d)
+              return CycleStep { state: st, found: Some(cyc) }
+            }
+            None => {
+              return CycleStep { state: st, found: Some([d, d]) }
+            }
+          }
+        }
+        if d_state == 0 {
+          const step = dfs_cycle(d, by_name, st, next_stack)
+          st = step.state
+          match step.found {
+            Some(cyc) => return CycleStep { state: st, found: Some(cyc) }
+            None => {
+            }
+          }
+        }
+      }
+      st = map_set<Text, I64>(st, node, 2)
+      return CycleStep { state: st, found: None }
+    }
+  }
+}
+
+function find_cycle_all(names: List<Text>, by_name: Map<Text, Pkg>) -> Option<List<Text>> {
+  var st = map_empty<Text, I64>()
+  for name in names {
+    if map_get_or<Text, I64>(st, name, 0) == 0 {
+      const step = dfs_cycle(name, by_name, st, [])
+      st = step.state
+      match step.found {
+        Some(cyc) => return Some(cyc)
+        None => {
+        }
+      }
+    }
+  }
+  return None
+}
+
+function insert_sorted(xs: List<Text>, val: Text) -> List<Text> {
+  const n = list_length<Text>(xs)
+  var lo = 0
+  var hi = n
+  while lo < hi {
+    const mid = (lo + hi) / 2
+    if xs[mid] < val {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return list_insert<Text>(xs, lo, val)
+}
+
+function plan_build(pkgs: List<Pkg>) -> PlanResult {
+  const by_name = index_pkgs(pkgs)
+  match find_missing(pkgs, by_name) {
+    Some(pair) => return PlanResult.MissingDep(pair[0], pair[1])
+    None => {
+    }
+  }
+  const names = list_sort<Text>(list_map<Pkg, Text>(pkgs, fn(p: Pkg) -> Text { return p.name }))
+  match find_cycle_all(names, by_name) {
+    Some(cyc) => return PlanResult.Cycle(cyc)
+    None => {
+    }
+  }
+  // Build reverse adjacency (dep -> dependents) and indegree counts over deduped deps.
+  var indeg = map_empty<Text, I64>()
+  var rev = map_empty<Text, List<Text>>()
+  for name in names {
+    indeg = map_set<Text, I64>(indeg, name, 0)
+    rev = map_set<Text, List<Text>>(rev, name, [])
+  }
+  for name in names {
+    match map_get<Text, Pkg>(by_name, name) {
+      Some(p) => {
+        const udeps = dedup_sorted(p.deps)
+        indeg = map_set<Text, I64>(indeg, name, list_length<Text>(udeps))
+        for d in udeps {
+          const prev = map_get_or<Text, List<Text>>(rev, d, [])
+          rev = map_set<Text, List<Text>>(rev, d, list_push<Text>(prev, name))
+        }
+      }
+      None => {
+      }
+    }
+  }
+  var ready: List<Text> = []
+  for name in names {
+    if map_get_or<Text, I64>(indeg, name, 0) == 0 {
+      ready = list_push<Text>(ready, name)
+    }
+  }
+  var order: List<Text> = []
+  while list_length<Text>(ready) > 0 {
+    const cur = ready[0]
+    ready = list_remove<Text>(ready, 0)
+    order = list_push<Text>(order, cur)
+    const dependents = map_get_or<Text, List<Text>>(rev, cur, [])
+    for dep_of in dependents {
+      const next_deg = map_get_or<Text, I64>(indeg, dep_of, 0) - 1
+      indeg = map_set<Text, I64>(indeg, dep_of, next_deg)
+      if next_deg == 0 {
+        ready = insert_sorted(ready, dep_of)
+      }
+    }
+  }
+  var dp = map_empty<Text, I64>()
+  var best = 0
+  for name in order {
+    match map_get<Text, Pkg>(by_name, name) {
+      Some(p) => {
+        var max_dep = 0
+        for d in p.deps {
+          const dc = map_get_or<Text, I64>(dp, d, 0)
+          if dc > max_dep {
+            max_dep = dc
+          }
+        }
+        const total = p.cost + max_dep
+        dp = map_set<Text, I64>(dp, name, total)
+        if total > best {
+          best = total
+        }
+      }
+      None => {
+      }
+    }
+  }
+  return PlanResult.Plan(order, best)
+}
+
+function transitive_deps(pkgs: List<Pkg>, target: Text) -> Result<List<Text>, Text> {
+  const by_name = index_pkgs(pkgs)
+  if !map_has<Text, Pkg>(by_name, target) {
+    return Err("unknown package: " + target)
+  }
+  // Check reachable missing deps and cycles via 3-color DFS from target.
+  var state = map_empty<Text, I64>()
+  const step = dfs_cycle(target, by_name, state, [])
+  match step.found {
+    Some(cyc) => return Err("cycle: " + text_join(cyc, "->"))
+    None => {
+    }
+  }
+  var visited = map_empty<Text, Bool>()
+  var queue = [target]
+  var qi = 0
+  var deps_out: List<Text> = []
+  while qi < list_length<Text>(queue) {
+    const cur = queue[qi]
+    qi = qi + 1
+    match map_get<Text, Pkg>(by_name, cur) {
+      None => return Err("missing dependency: " + cur)
+      Some(p) => {
+        for d in p.deps {
+          if !map_has<Text, Pkg>(by_name, d) {
+            return Err("missing dependency: " + d)
+          }
+          if !map_has<Text, Bool>(visited, d) {
+            visited = map_set<Text, Bool>(visited, d, true)
+            deps_out = list_push<Text>(deps_out, d)
+            queue = list_push<Text>(queue, d)
+          }
+        }
+      }
+    }
+  }
+  return Ok(list_sort<Text>(deps_out))
+}
