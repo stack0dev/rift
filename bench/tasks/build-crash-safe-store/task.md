@@ -35,10 +35,11 @@ are out of scope) as a fresh process against a data directory:
      `<id>|<title>|<comma_joined_tags>|archived=<true|false>|v=2`
    - If empty, prints `EMPTY`.
 6. `migrate`
-   - Recovers state (converting any v1 records to v2), atomically publishes a
-     `schema_version: 2` `snapshot.json` at `seq = max_seen_seq` (write to a
-     temporary file in `<DIR>` then rename over `snapshot.json`), truncates
-     `wal.log` to empty, and prints:
+   - Recovers state (converting any v1 records to v2), safely persists a
+     `schema_version: 2` `snapshot.json` at `seq = max_seen_seq` (using a
+     temporary staging file `snapshot.json.tmp` before updating `snapshot.json`
+     so an interrupted snapshot write remains recoverable), truncates `wal.log`
+     to empty, and prints:
      `MIGRATED <count> seq=<max_seen_seq>`.
    - Must be idempotent when re-run after an interrupted migration.
 7. `compact`

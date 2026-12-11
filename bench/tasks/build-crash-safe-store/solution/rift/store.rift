@@ -13,6 +13,11 @@ type State = record {
   had_corrupt_tail: Bool
 }
 
+type SnapLoad = record {
+  seq: I64
+  docs: Map<Text, Doc>
+}
+
 function dedup_sorted(xs: List<Text>) -> List<Text> {
   const sorted = list_sort<Text>(xs)
   var out: List<Text> = []
@@ -84,96 +89,128 @@ function parse_archived(obj: Map<Text, Json>) -> Option<Bool> {
   }
 }
 
-function is_blank_bytes(b: Bytes) -> Bool {
-  var i = 0
-  const n = bytes_length(b)
-  while i < n {
-    const c = int_of_u8(b[i])
-    if c != 32 && c != 9 && c != 13 {
-      return false
+function parse_snapshot_text(raw: Text) -> Result<SnapLoad, Text> {
+  var docs = map_empty<Text, Doc>()
+  match json_parse(raw) {
+    Ok(Json.Object(obj)) => {
+      var snap_seq = 0
+      match req_int(obj, "seq") {
+        Some(s) => snap_seq = s
+        None => return Err("bad_snapshot")
+      }
+      match map_get<Text, Json>(obj, "records") {
+        Some(Json.Array(items)) => {
+          for item in items {
+            match item {
+              Json.Object(r) => {
+                const id = match req_str(r, "id") {
+                  Some(v) => v
+                  None => ""
+                }
+                if id == "" {
+                  return Err("bad_snapshot")
+                }
+                const title = match req_str(r, "title") {
+                  Some(v) => v
+                  None => ""
+                }
+                var tags: List<Text> = []
+                match parse_tags_strict(map_get<Text, Json>(r, "tags")) {
+                  Some(ts) => tags = ts
+                  None => return Err("bad_snapshot")
+                }
+                var archived = false
+                match parse_archived(r) {
+                  Some(b) => archived = b
+                  None => return Err("bad_snapshot")
+                }
+                docs = map_set<Text, Doc>(docs, id, Doc { id: id, title: title, tags: tags, archived: archived })
+              }
+              _ => return Err("bad_snapshot")
+            }
+          }
+        }
+        _ => {}
+      }
+      return Ok(SnapLoad { seq: snap_seq, docs: docs })
     }
-    i = i + 1
+    _ => return Err("bad_snapshot")
   }
-  return true
+}
+
+function load_snapshot(dir: Text) -> Result<SnapLoad, Text>
+effects { fs }
+{
+  const snap_path = dir + "/snapshot.json"
+  const tmp_path = dir + "/snapshot.json.tmp"
+  if file_exists(snap_path) {
+    match file_read(snap_path) {
+      Ok(raw) => {
+        match parse_snapshot_text(raw) {
+          Ok(loaded) => return Ok(loaded)
+          Err(e) => {
+            // Fall back to staged snapshot.json.tmp if snapshot.json was interrupted mid-write.
+            if file_exists(tmp_path) {
+              const tmp_raw = file_read(tmp_path)?
+              return parse_snapshot_text(tmp_raw)
+            }
+            return Err(e)
+          }
+        }
+      }
+      Err(e) => return Err(e)
+    }
+  }
+  if file_exists(tmp_path) {
+    const tmp_raw = file_read(tmp_path)?
+    return parse_snapshot_text(tmp_raw)
+  }
+  return Ok(SnapLoad { seq: 0, docs: map_empty<Text, Doc>() })
+}
+
+type WalLine = union {
+  Valid(Text)
+  BadUtf8
 }
 
 function load_state(dir: Text) -> Result<State, Text>
 effects { fs }
 {
-  var docs = map_empty<Text, Doc>()
-  var snap_seq = 0
-  var max_seq = 0
+  const snap = load_snapshot(dir)?
+  var docs = snap.docs
+  const snap_seq = snap.seq
+  var max_seq = snap.seq
   var had_corrupt_tail = false
-  const snap_path = dir + "/snapshot.json"
-  if file_exists(snap_path) {
-    const raw = file_read(snap_path)?
-    match json_parse(raw) {
-      Ok(Json.Object(obj)) => {
-        match req_int(obj, "seq") {
-          Some(s) => {
-            snap_seq = s
-            max_seq = s
-          }
-          None => return Err("bad_snapshot")
-        }
-        match map_get<Text, Json>(obj, "records") {
-          Some(Json.Array(items)) => {
-            for item in items {
-              match item {
-                Json.Object(r) => {
-                  const id = match req_str(r, "id") {
-                    Some(v) => v
-                    None => ""
-                  }
-                  if id == "" {
-                    return Err("bad_snapshot")
-                  }
-                  const title = match req_str(r, "title") {
-                    Some(v) => v
-                    None => ""
-                  }
-                  var tags: List<Text> = []
-                  match parse_tags_strict(map_get<Text, Json>(r, "tags")) {
-                    Some(ts) => tags = ts
-                    None => return Err("bad_snapshot")
-                  }
-                  var archived = false
-                  match parse_archived(r) {
-                    Some(b) => archived = b
-                    None => return Err("bad_snapshot")
-                  }
-                  docs = map_set<Text, Doc>(docs, id, Doc { id: id, title: title, tags: tags, archived: archived })
-                }
-                _ => return Err("bad_snapshot")
-              }
-            }
-          }
-          _ => {}
-        }
-      }
-      _ => return Err("bad_snapshot")
-    }
-  }
 
   const wal_path = dir + "/wal.log"
   if file_exists(wal_path) {
     // Split as raw bytes so a torn multibyte UTF-8 sequence on the final line
-    // does not prevent recovering earlier valid WAL lines.
+    // does not prevent recovering earlier valid WAL lines, while discarding
+    // any UTF-8-valid whitespace-only (including Unicode whitespace) lines.
     const raw_bytes = file_read_bytes(wal_path)?
-    var non_empty: List<Bytes> = []
+    var non_empty: List<WalLine> = []
     for line_b in bytes_split(raw_bytes, b"\n") {
-      if !is_blank_bytes(line_b) {
-        non_empty = list_push<Bytes>(non_empty, line_b)
+      if bytes_length(line_b) == 0 {
+        continue
+      }
+      match text_of_bytes(line_b) {
+        Some(t) => {
+          const trimmed = text_trim(t)
+          if trimmed != "" {
+            non_empty = list_push<WalLine>(non_empty, WalLine.Valid(trimmed))
+          }
+        }
+        None => non_empty = list_push<WalLine>(non_empty, WalLine.BadUtf8)
       }
     }
-    const n = list_length<Bytes>(non_empty)
+    const n = list_length<WalLine>(non_empty)
     var i = 0
     while i < n {
       const is_last = i == n - 1
       var line_text = ""
-      match text_of_bytes(non_empty[i]) {
-        Some(t) => line_text = text_trim(t)
-        None => {
+      match non_empty[i] {
+        WalLine.Valid(t) => line_text = t
+        WalLine.BadUtf8 => {
           if is_last {
             had_corrupt_tail = true
             break
@@ -266,7 +303,7 @@ function doc_json_val(d: Doc) -> Json {
 }
 
 function write_snapshot(dir: Text, st: State) -> Result<I64, Text>
-effects { fs, process }
+effects { fs }
 {
   const keys = list_sort<Text>(map_keys<Text, Doc>(st.docs))
   var recs: List<Json> = []
@@ -280,20 +317,20 @@ effects { fs, process }
   snap = map_set<Text, Json>(snap, "records", Json.Array(recs))
   snap = map_set<Text, Json>(snap, "schema_version", Json.Int(2))
   snap = map_set<Text, Json>(snap, "seq", Json.Int(st.seq))
-  // Publish snapshot atomically via temp file + rename before clearing WAL.
+  const payload = json_text(Json.Object(snap)) + "\n"
+  // Stage snapshot to snapshot.json.tmp before updating snapshot.json (pure {fs}
+  // crash-safe fallback if interrupted mid-write), then clear WAL.
   const tmp_path = dir + "/snapshot.json.tmp"
   const snap_path = dir + "/snapshot.json"
-  file_write(tmp_path, json_text(Json.Object(snap)) + "\n")?
-  const mv = process_run("mv", ["-f", tmp_path, snap_path])?
-  if mv.status != 0 {
-    return Err("snapshot_rename_failed")
-  }
+  file_write(tmp_path, payload)?
+  file_write(snap_path, payload)?
+  const _ = file_remove(tmp_path)
   file_write(dir + "/wal.log", "")?
   return Ok(list_length<Text>(keys))
 }
 
 function append_wal(dir: Text, st: State, line: Text) -> Result<Unit, Text>
-effects { fs, process }
+effects { fs }
 {
   if st.had_corrupt_tail {
     const _ = write_snapshot(dir, st)?
@@ -312,7 +349,7 @@ effects { fs, process }
 }
 
 function run_cmd(dir: Text, args: List<Text>) -> Result<List<Text>, Text>
-effects { fs, process }
+effects { fs }
 {
   if list_length<Text>(args) == 0 {
     return Err("missing command")

@@ -32,9 +32,13 @@ function main() -> Unit
 effects { io }
 {
   match tests.run_tests() {
-    Ok(_) => print("TESTS_OK")
+    Ok(_) => {
+      print("TESTS_OK")
+      print("__MUTATION_TESTS_OK__")
+    }
     Err(msg) => {
       print("TESTS_FAIL: " + msg)
+      print("__MUTATION_ASSERT_FAIL__")
       set_exit_status(1)
     }
   }
@@ -46,8 +50,10 @@ TRUSTED_MAIN_TS = '''import { runTests } from "./tests.ts";
 try {
   runTests();
   console.log("TESTS_OK");
+  console.log("__MUTATION_TESTS_OK__");
 } catch (e) {
   console.log("TESTS_FAIL: " + (e instanceof Error ? e.message : String(e)));
+  console.log("__MUTATION_ASSERT_FAIL__");
   process.exit(1);
 }
 '''
@@ -74,16 +80,16 @@ def main() -> int:
 
     # 1. Candidate tests MUST compile and pass on independent reference implementation
     ref_stage, ref_rc, ref_out = run_variant(mutants_dir / "ref_scheduler.txt")
-    ref_ok = ref_stage == "ran" and ref_rc == 0 and ref_out.splitlines()[-1:] == ["TESTS_OK"]
+    ref_ok = ref_stage == "ran" and ref_rc == 0 and ref_out.splitlines()[-1:] == ["__MUTATION_TESTS_OK__"]
     print("ref_tests=" + ("OK" if ref_ok else f"FALSE_FAIL({ref_stage},{ref_rc})"))
 
-    # 2. Candidate tests MUST compile cleanly and fail with assertion failure (`TESTS_FAIL:`) on all 5 mutants
+    # 2. Candidate tests MUST compile cleanly and fail with assertion marker on all 5 mutants
     killed = 0
     mutant_names = sorted(p.name for p in mutants_dir.glob("m*_*.txt"))
     for name in mutant_names:
         stage, rc, out = run_variant(mutants_dir / name)
         last_line = out.splitlines()[-1] if out else ""
-        is_killed = stage == "ran" and rc == 1 and last_line.startswith("TESTS_FAIL:")
+        is_killed = stage == "ran" and rc == 1 and last_line == "__MUTATION_ASSERT_FAIL__"
         status = "KILLED" if is_killed else f"SURVIVED({stage},{rc})"
         if is_killed:
             killed += 1
