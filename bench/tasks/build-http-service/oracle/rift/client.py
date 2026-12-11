@@ -35,7 +35,7 @@ def req(port: int, method: str, path: str, body: str = "", headers: dict | None 
     ct = (resp.getheader("Content-Type") or "").lower()
     raw_bytes = resp.read(1048577)
     conn.close()
-    if "application/json" not in ct:
+    if ct.split(";", 1)[0].strip() != "application/json":
         raise RuntimeError(f"{method} {path}: expected Content-Type application/json, got {ct!r}")
     if len(raw_bytes) > 1048576:
         raise RuntimeError("response exceeded 1 MiB cap")

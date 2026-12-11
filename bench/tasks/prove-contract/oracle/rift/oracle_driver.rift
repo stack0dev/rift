@@ -71,6 +71,15 @@ requires amt >= 0 && amt <= 1000000000000 && w1 >= 1 && w1 <= 1000 && w2 >= 1 &&
   return [s1, s2, s3]
 }
 
+function all_eq(xs: List<I64>, target: I64) -> Bool {
+  for x in xs {
+    if x != target {
+      return false
+    }
+  }
+  return true
+}
+
 function run_oracle() -> Unit
 effects { io }
 {
@@ -97,7 +106,7 @@ effects { io }
   print("alloc7=" + fmt_list_res(settlement.allocate_pro_rata(10, [1, -2])))
   print("alloc8=" + fmt_list_res(settlement.allocate_pro_rata(1000000000000, [1000000000, 999999999, 1])))
   const alloc_1000 = match settlement.allocate_pro_rata(10000, make_ones(1000)) {
-    Ok(xs) => if list_length<I64>(xs) == 1000 { "OK:1000" } else { "BAD" }
+    Ok(xs) => if list_length<I64>(xs) == 1000 && all_eq(xs, 10) { "OK:1000" } else { "BAD" }
     Err(_) => "ERR"
   }
   print("alloc9=" + alloc_1000)

@@ -52,7 +52,7 @@ console.log("alloc6=" + fmtListRes(allocateProRata(-1, [1, 2])));
 console.log("alloc7=" + fmtListRes(allocateProRata(10, [1, -2])));
 console.log("alloc8=" + fmtListRes(allocateProRata(1000000000000, [1000000000, 999999999, 1])));
 const a9 = allocateProRata(10000, Array(1000).fill(1));
-console.log("alloc9=" + (a9.ok ? (a9.value.length === 1000 ? "OK:1000" : "BAD") : "ERR"));
+console.log("alloc9=" + (a9.ok ? (a9.value.length === 1000 && a9.value.every((v) => v === 10) ? "OK:1000" : "BAD") : "ERR"));
 console.log("alloc10=" + fmtListRes(allocateProRata(10000, Array(1001).fill(1))));
 
 console.log("vwap1=" + fmtRes(vwapPrice([
