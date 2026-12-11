@@ -515,3 +515,41 @@ fn adopt_examples_skips_builtin_std_definitions() {
     fresh.run_examples();
     assert_eq!(fresh.example_counts(), (0, 0));
 }
+
+#[test]
+fn user_law_calling_builtin_std_function_is_proved_without_stops_of_prelude() {
+    let dir = TestDir::new("builtin_std_law");
+    let src = r#"module app
+
+import std_time
+
+law leap_year_total(y: I64)
+requires y >= -1000 && y <= 1000
+{
+  const _ = std_time.is_leap_year(y)
+  return true
+}
+"#;
+    std::fs::write(dir.join("app.rift"), src).unwrap();
+
+    let mut ws = Workspace::build(vec![("app.rift".into(), src.into())], 1).0;
+    ws.stops_of_prelude = false;
+    ws.run_examples();
+    ws.prove_stops();
+    let rows = rift::stops::law::rows(&ws);
+    assert_eq!(rows.len(), 1, "expected 1 user law row, got {rows:?}");
+    assert_eq!(
+        rows[0].verdict,
+        rift::stops::law::LawVerdict::Proved,
+        "expected user law calling std_time.days_in_month to be Proved, got {:?}",
+        rows[0]
+    );
+
+    let check = rift_cli(&dir, &["check", "--deny-open", "."]);
+    assert!(
+        check.status.success(),
+        "rift check --deny-open failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&check.stdout),
+        String::from_utf8_lossy(&check.stderr)
+    );
+}

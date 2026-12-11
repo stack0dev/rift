@@ -2213,6 +2213,14 @@ impl Workspace {
             .is_some_and(|f| f.kind != FileKind::User)
     }
 
+    /// Whether `id` lives in the compiler-embedded prelude.
+    pub fn is_prelude_def(&self, id: SymbolId) -> bool {
+        self.defs
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|e| self.is_prelude_file(e.file))
+    }
+
     /// Whether `id` lives in a compiler-embedded file (the prelude or a built-in standard module).
     pub fn is_builtin_def(&self, id: SymbolId) -> bool {
         self.defs
@@ -3187,7 +3195,7 @@ impl Workspace {
     /// it or a definition it names has an error. Returns the definitions decided, in id
     /// order.
     pub fn prove_stops(&mut self) -> Vec<SymbolId> {
-        let affected: Vec<SymbolId> = if std::mem::take(&mut self.all_stops_dirty) {
+        let mut affected: Vec<SymbolId> = if std::mem::take(&mut self.all_stops_dirty) {
             self.stops_dirty.clear();
             (0..self.defs.len() as SymbolId).collect()
         } else {
@@ -3211,11 +3219,56 @@ impl Workspace {
             }
             affected.into_iter().collect()
         };
+        // Any built-in standard module definition reachable from a user `law` must still
+        // have its stop sites decided so `stops::law::verdict` can prove the user law.
+        let mut law_needed_std: HashSet<SymbolId> = HashSet::new();
+        if !self.stops_of_prelude && self.files.iter().any(|f| f.kind == FileKind::Std) {
+            let mut stack: Vec<SymbolId> = Vec::new();
+            let mut seen: HashSet<SymbolId> = HashSet::new();
+            for (id, entry) in self.defs.iter().enumerate() {
+                let Some(e) = entry else {
+                    continue;
+                };
+                if self.files[e.file as usize].kind == FileKind::User
+                    && matches!(e.parsed.as_ref().map(|d| &d.kind), Some(DefKind::Law(_)))
+                {
+                    let sym = id as SymbolId;
+                    if seen.insert(sym) {
+                        stack.push(sym);
+                    }
+                }
+            }
+            while let Some(at) = stack.pop() {
+                let Some(e) = self.defs.get(at as usize).and_then(Option::as_ref) else {
+                    continue;
+                };
+                if self.is_std_file(e.file) {
+                    law_needed_std.insert(at);
+                }
+                for &dep in e.iface_deps.syms.iter().chain(&e.body_deps.syms) {
+                    if !self.is_prelude_def(dep) && seen.insert(dep) {
+                        stack.push(dep);
+                    }
+                }
+            }
+            for &sym in &law_needed_std {
+                if self.defs[sym as usize]
+                    .as_ref()
+                    .is_some_and(|e| e.stops.is_none())
+                    && !affected.contains(&sym)
+                {
+                    affected.push(sym);
+                }
+            }
+        }
         let mut hashes = StopParts::default();
         let mut todo = Vec::new();
         let mut changed = Vec::new();
         for id in affected {
-            if !self.stops_of_prelude && self.is_builtin_def(id) {
+            if !self.stops_of_prelude
+                && (self.is_prelude_def(id)
+                    || (self.is_std_def(id) && !law_needed_std.contains(&id)))
+            {
                 continue;
             }
             let key = self.stops_key(id, &mut hashes);
@@ -3900,7 +3953,7 @@ impl Located {
         match self.file_kind {
             FileKind::User => true,
             FileKind::Prelude => false,
-            FileKind::Std => is_error(self.code),
+            FileKind::Std => is_error(self.code) && !crate::diag::is_stop(self.code),
         }
     }
 }

@@ -2574,7 +2574,7 @@ impl Project {
         }
 
         if opts.dry_run && preview {
-            result.preview = Some(self.file_texts());
+            result.preview = Some(self.all_source_texts());
         }
         let refuse = if opts.dry_run {
             Some("dry run: the changes were checked and rolled back".to_string())

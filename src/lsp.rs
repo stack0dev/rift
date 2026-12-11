@@ -196,7 +196,9 @@ impl Server {
         }
         if let Some(text) = text {
             let split = split_file(&text);
-            if let Some(file) = self.ws.file_id(path)
+            if self.docs.contains_key(path)
+                && let Some(file) = self.ws.file_id(path)
+                && !self.ws.is_builtin_file(file)
                 && self.ws.files[file as usize].preamble_text == text[split.preamble]
             {
                 // Keep both unchanged ends, including their symbol IDs.
