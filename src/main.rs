@@ -5,7 +5,7 @@ use std::time::Instant;
 use rift::host::{Host, LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
 use rift::json;
 use rift::par::default_threads;
-use rift::store::{Located, PRELUDE_PATH, Workspace};
+use rift::store::{FileKind, Located, Workspace};
 use rift::vm::{self, ErrorPath, Limits, Native, Trap};
 
 /// Writes a line to standard output, or returns from the enclosing function with an
@@ -445,7 +445,7 @@ fn program_hash(inputs: &[Input]) -> String {
 fn user_diagnostics(ws: &Workspace) -> Vec<Located> {
     ws.diagnostics()
         .into_iter()
-        .filter(|d| d.at.file != PRELUDE_PATH)
+        .filter(Located::visible_to_user)
         .collect()
 }
 
@@ -2152,7 +2152,7 @@ fn cmd_fix(raw: &[String]) -> Result<ExitCode, String> {
 
     if dry_run {
         for d in project.diagnostics() {
-            if d.at.file != PRELUDE_PATH && d.repairs.len() == 1 {
+            if d.file_kind == FileKind::User && d.repairs.len() == 1 {
                 applied.push((
                     d.at.file.clone(),
                     d.at.line,
@@ -2167,7 +2167,7 @@ fn cmd_fix(raw: &[String]) -> Result<ExitCode, String> {
             std::collections::HashSet::new();
         for _ in 0..64 {
             let next = project.diagnostics().into_iter().find(|d| {
-                d.at.file != PRELUDE_PATH
+                d.file_kind == FileKind::User
                     && d.repairs.len() == 1
                     && !skipped.contains(&(
                         d.at.file.clone(),
@@ -3027,8 +3027,9 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
         } else {
             let mut all = Vec::new();
             for (id, iface) in ws.ifaces.iter().enumerate() {
-                if let (Some(h), Some(rift::check::Iface::Function(sig))) = (&ws.headers[id], iface)
-                    && Some(h.module) != ws.prelude
+                if let (Some(_h), Some(rift::check::Iface::Function(sig))) =
+                    (&ws.headers[id], iface)
+                    && !ws.is_builtin_def(id as rift::check::SymbolId)
                     && sig.tparams.is_empty()
                     && sig.extern_c.is_none()
                 {
@@ -3094,7 +3095,7 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
             let mut all = Vec::new();
             for (id, iface) in ws.ifaces.iter().enumerate() {
                 if let (Some(h), Some(rift::check::Iface::Function(sig))) = (&ws.headers[id], iface)
-                    && Some(h.module) != ws.prelude
+                    && !ws.is_builtin_def(id as rift::check::SymbolId)
                     && h.profile == rift::ast::Profile::System
                     && sig.tparams.is_empty()
                     && sig.extern_c.is_none()

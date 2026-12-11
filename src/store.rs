@@ -36,6 +36,23 @@ use crate::vm::{self, Limits};
 pub type FileId = u32;
 
 pub const PRELUDE_PATH: &str = "<prelude>";
+pub const STD_PATH_PREFIX: &str = "<std>/";
+
+/// Origin of a file in a `Workspace`.
+/// Compiler ownership is tracked explicitly here rather than inferred from path spelling,
+/// so a disk or package file whose relative path happens to begin with `<std>/` is never
+/// misclassified as compiler-owned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    User,
+    Prelude,
+    Std,
+}
+
+/// Virtual path of an embedded built-in standard library module in a `Workspace`.
+pub fn std_module_path(name: &str) -> String {
+    format!("{STD_PATH_PREFIX}{name}.rift")
+}
 
 /// The hash of a program: each file's path relative to the project root and its
 /// text, in path order. It does not depend on where the project is on disk, how
@@ -60,6 +77,7 @@ pub fn hash_program<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> 
 
 pub struct FileEntry {
     pub path: String,
+    pub kind: FileKind,
     pub preamble_text: String,
     pub preamble: Preamble,
     pub preamble_diags: Vec<Diag>,
@@ -683,113 +701,192 @@ impl Workspace {
         let fuse_files = threads <= 1
             || (inputs.len() >= threads * 2
                 && max_bytes.saturating_mul(threads) <= total_bytes.saturating_mul(2));
-        let (files, def_items): (Vec<FileEntry>, Vec<(FileId, String, ParsedDef)>) = if fuse_files {
-            let chunks = par_map_chunks(
-                &inputs,
-                threads,
-                2,
-                4,
-                ParserScratch::default,
-                |scratch, _, (_, text)| {
+        let (mut files, mut def_items): (Vec<FileEntry>, Vec<(FileId, String, ParsedDef)>) =
+            if fuse_files {
+                let chunks = par_map_chunks(
+                    &inputs,
+                    threads,
+                    2,
+                    4,
+                    ParserScratch::default,
+                    |scratch, _, (_, text)| {
+                        let s = split_file(text);
+                        let pre_text = text[s.preamble.clone()].to_string();
+                        let (pre, pre_diags) = parse_preamble_with(&pre_text, scratch);
+                        let mut defs = Vec::with_capacity(s.defs.len());
+                        for r in s.defs {
+                            let slice = &text[r];
+                            let parsed = parse_def_with(slice, scratch);
+                            defs.push((slice.to_string(), parsed));
+                        }
+                        SplitParsed {
+                            pre_text,
+                            pre,
+                            pre_diags,
+                            defs,
+                        }
+                    },
+                );
+                let total_defs: usize = chunks
+                    .iter()
+                    .flat_map(|c| c.iter())
+                    .map(|s| s.defs.len())
+                    .sum();
+                let mut files = Vec::with_capacity(inputs.len());
+                let mut def_items = Vec::with_capacity(total_defs);
+                for (fi, ((path, _), s)) in inputs
+                    .into_iter()
+                    .zip(chunks.into_iter().flatten())
+                    .enumerate()
+                {
+                    let start = def_items.len() as SymbolId;
+                    let count = s.defs.len();
+                    let mut chunks_ids = Vec::with_capacity(count);
+                    for (offset, (text, parsed)) in s.defs.into_iter().enumerate() {
+                        chunks_ids.push(start + offset as SymbolId);
+                        def_items.push((fi as FileId, text, parsed));
+                    }
+                    files.push(FileEntry {
+                        path,
+                        kind: if fi == 0 {
+                            FileKind::Prelude
+                        } else {
+                            FileKind::User
+                        },
+                        preamble_text: s.pre_text,
+                        preamble: s.pre,
+                        preamble_diags: s.pre_diags,
+                        module: None,
+                        imports: Vec::new(),
+                        chunks: chunks_ids,
+                    });
+                }
+                (files, def_items)
+            } else {
+                let splits: Vec<Split> = par_map(&inputs, threads, |_, (_, text)| {
                     let s = split_file(text);
                     let pre_text = text[s.preamble.clone()].to_string();
-                    let (pre, pre_diags) = parse_preamble_with(&pre_text, scratch);
-                    let mut defs = Vec::with_capacity(s.defs.len());
-                    for r in s.defs {
-                        let slice = &text[r];
-                        let parsed = parse_def_with(slice, scratch);
-                        defs.push((slice.to_string(), parsed));
-                    }
-                    SplitParsed {
+                    let (pre, pre_diags) = parse_preamble(&pre_text);
+                    let defs = s.defs.iter().map(|r| text[r.clone()].to_string()).collect();
+                    Split {
                         pre_text,
                         pre,
                         pre_diags,
                         defs,
                     }
-                },
-            );
-            let total_defs: usize = chunks
+                });
+                let total_defs: usize = splits.iter().map(|s| s.defs.len()).sum();
+                let mut files = Vec::with_capacity(inputs.len());
+                let mut def_texts = Vec::with_capacity(total_defs);
+                let mut def_files = Vec::with_capacity(total_defs);
+                for (fi, ((path, _), s)) in inputs.into_iter().zip(splits).enumerate() {
+                    let mut chunks_ids = Vec::with_capacity(s.defs.len());
+                    for d in s.defs {
+                        chunks_ids.push(def_texts.len() as SymbolId);
+                        def_files.push(fi as FileId);
+                        def_texts.push(d);
+                    }
+                    files.push(FileEntry {
+                        path,
+                        kind: if fi == 0 {
+                            FileKind::Prelude
+                        } else {
+                            FileKind::User
+                        },
+                        preamble_text: s.pre_text,
+                        preamble: s.pre,
+                        preamble_diags: s.pre_diags,
+                        module: None,
+                        imports: Vec::new(),
+                        chunks: chunks_ids,
+                    });
+                }
+                let parsed_chunks = par_map_chunks(
+                    &def_texts,
+                    threads,
+                    256,
+                    1024,
+                    ParserScratch::default,
+                    |scratch, _, text| parse_def_with(text, scratch),
+                );
+                let mut def_items = Vec::with_capacity(total_defs);
+                for ((file, text), parsed) in def_files
+                    .into_iter()
+                    .zip(def_texts)
+                    .zip(parsed_chunks.into_iter().flatten())
+                {
+                    def_items.push((file, text, parsed));
+                }
+                (files, def_items)
+            };
+
+        // Lazily load built-in standard modules referenced by `import` (including transitive
+        // built-in imports), unless a user or package file already declares that module name.
+        let needs_any_std = files.iter().any(|f| {
+            f.preamble
+                .imports
                 .iter()
-                .flat_map(|c| c.iter())
-                .map(|s| s.defs.len())
-                .sum();
-            let mut files = Vec::with_capacity(inputs.len());
-            let mut def_items = Vec::with_capacity(total_defs);
-            for (fi, ((path, _), s)) in inputs
-                .into_iter()
-                .zip(chunks.into_iter().flatten())
-                .enumerate()
-            {
-                let start = def_items.len() as SymbolId;
-                let count = s.defs.len();
-                let mut chunks_ids = Vec::with_capacity(count);
-                for (offset, (text, parsed)) in s.defs.into_iter().enumerate() {
-                    chunks_ids.push(start + offset as SymbolId);
-                    def_items.push((fi as FileId, text, parsed));
+                .any(|imp| crate::std_module(&imp.text).is_some())
+        });
+        if needs_any_std {
+            let mut defined_mods: HashSet<String> = files
+                .iter()
+                .filter_map(|f| f.preamble.module.as_ref().map(|m| m.text.to_string()))
+                .collect();
+            let mut std_queue: std::collections::VecDeque<&'static str> =
+                std::collections::VecDeque::new();
+            let mut std_queued: HashSet<&'static str> = HashSet::new();
+            for f in &files {
+                for imp in &f.preamble.imports {
+                    if !defined_mods.contains(&*imp.text)
+                        && let Some((name, _)) =
+                            crate::STD_MODULES.iter().find(|(m, _)| *m == &*imp.text)
+                        && std_queued.insert(*name)
+                    {
+                        std_queue.push_back(*name);
+                    }
                 }
-                files.push(FileEntry {
-                    path,
-                    preamble_text: s.pre_text,
-                    preamble: s.pre,
-                    preamble_diags: s.pre_diags,
-                    module: None,
-                    imports: Vec::new(),
-                    chunks: chunks_ids,
-                });
             }
-            (files, def_items)
-        } else {
-            let splits: Vec<Split> = par_map(&inputs, threads, |_, (_, text)| {
-                let s = split_file(text);
-                let pre_text = text[s.preamble.clone()].to_string();
-                let (pre, pre_diags) = parse_preamble(&pre_text);
-                let defs = s.defs.iter().map(|r| text[r.clone()].to_string()).collect();
-                Split {
-                    pre_text,
-                    pre,
-                    pre_diags,
-                    defs,
+            if !std_queue.is_empty() {
+                let mut scratch = ParserScratch::default();
+                while let Some(name) = std_queue.pop_front() {
+                    let Some(text) = crate::std_module(name) else {
+                        continue;
+                    };
+                    defined_mods.insert(name.to_string());
+                    let fi = files.len() as FileId;
+                    let s = split_file(text);
+                    let pre_text = text[s.preamble.clone()].to_string();
+                    let (pre, pre_diags) = parse_preamble_with(&pre_text, &mut scratch);
+                    for imp in &pre.imports {
+                        if !defined_mods.contains(&*imp.text)
+                            && let Some((dep, _)) =
+                                crate::STD_MODULES.iter().find(|(m, _)| *m == &*imp.text)
+                            && std_queued.insert(*dep)
+                        {
+                            std_queue.push_back(*dep);
+                        }
+                    }
+                    let mut chunks_ids = Vec::with_capacity(s.defs.len());
+                    for r in s.defs {
+                        let slice = &text[r];
+                        let parsed = parse_def_with(slice, &mut scratch);
+                        chunks_ids.push(def_items.len() as SymbolId);
+                        def_items.push((fi, slice.to_string(), parsed));
+                    }
+                    files.push(FileEntry {
+                        path: std_module_path(name),
+                        kind: FileKind::Std,
+                        preamble_text: pre_text,
+                        preamble: pre,
+                        preamble_diags: pre_diags,
+                        module: None,
+                        imports: Vec::new(),
+                        chunks: chunks_ids,
+                    });
                 }
-            });
-            let total_defs: usize = splits.iter().map(|s| s.defs.len()).sum();
-            let mut files = Vec::with_capacity(inputs.len());
-            let mut def_texts = Vec::with_capacity(total_defs);
-            let mut def_files = Vec::with_capacity(total_defs);
-            for (fi, ((path, _), s)) in inputs.into_iter().zip(splits).enumerate() {
-                let mut chunks_ids = Vec::with_capacity(s.defs.len());
-                for d in s.defs {
-                    chunks_ids.push(def_texts.len() as SymbolId);
-                    def_files.push(fi as FileId);
-                    def_texts.push(d);
-                }
-                files.push(FileEntry {
-                    path,
-                    preamble_text: s.pre_text,
-                    preamble: s.pre,
-                    preamble_diags: s.pre_diags,
-                    module: None,
-                    imports: Vec::new(),
-                    chunks: chunks_ids,
-                });
             }
-            let parsed_chunks = par_map_chunks(
-                &def_texts,
-                threads,
-                256,
-                1024,
-                ParserScratch::default,
-                |scratch, _, text| parse_def_with(text, scratch),
-            );
-            let mut def_items = Vec::with_capacity(total_defs);
-            for ((file, text), parsed) in def_files
-                .into_iter()
-                .zip(def_texts)
-                .zip(parsed_chunks.into_iter().flatten())
-            {
-                def_items.push((file, text, parsed));
-            }
-            (files, def_items)
-        };
+        }
         timings.split_parse = t.elapsed();
 
         let t = Instant::now();
@@ -1216,11 +1313,11 @@ impl Workspace {
             let Some(m) = &f.preamble.module else {
                 continue;
             };
-            if f.path != PRELUDE_PATH && !crate::ast::is_lower_snake(&m.text) {
+            if f.kind != FileKind::Prelude && !crate::ast::is_lower_snake(&m.text) {
                 let msg = format!("module names use lower_snake_case: `{}`", m.text);
                 f.preamble_diags.push(Diag::error("NAM005", msg, m.span));
             }
-            if &*m.text == "prelude" && f.path != PRELUDE_PATH {
+            if &*m.text == "prelude" && f.kind != FileKind::Prelude {
                 f.preamble_diags.push(Diag::error(
                     "NAM002",
                     "the module name `prelude` is reserved",
@@ -1230,7 +1327,12 @@ impl Workspace {
             let mut seen: Vec<&str> = Vec::new();
             for i in &f.preamble.imports {
                 if self.modules.get(&i.text).is_none() {
-                    let names = self.modules.names.iter().map(|n| &**n);
+                    let names = self
+                        .modules
+                        .names
+                        .iter()
+                        .map(|n| &**n)
+                        .chain(crate::STD_MODULES.iter().map(|(name, _)| *name));
                     // The module list changes only when the workspace is rebuilt, so
                     // this suggestion cannot go stale and records no dependency.
                     let mut d =
@@ -2090,12 +2192,57 @@ impl Workspace {
         None
     }
 
+    /// Whether `file` is the compiler-embedded prelude.
+    pub fn is_prelude_file(&self, file: FileId) -> bool {
+        self.files
+            .get(file as usize)
+            .is_some_and(|f| f.kind == FileKind::Prelude)
+    }
+
+    /// Whether `file` is an embedded built-in standard library module.
+    pub fn is_std_file(&self, file: FileId) -> bool {
+        self.files
+            .get(file as usize)
+            .is_some_and(|f| f.kind == FileKind::Std)
+    }
+
+    /// Whether `file` is compiler-embedded (the prelude or a built-in standard module).
+    pub fn is_builtin_file(&self, file: FileId) -> bool {
+        self.files
+            .get(file as usize)
+            .is_some_and(|f| f.kind != FileKind::User)
+    }
+
+    /// Whether `id` lives in the compiler-embedded prelude.
+    pub fn is_prelude_def(&self, id: SymbolId) -> bool {
+        self.defs
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|e| self.is_prelude_file(e.file))
+    }
+
+    /// Whether `id` lives in a compiler-embedded file (the prelude or a built-in standard module).
+    pub fn is_builtin_def(&self, id: SymbolId) -> bool {
+        self.defs
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|e| self.is_builtin_file(e.file))
+    }
+
+    /// Whether `id` lives in an embedded built-in standard library module.
+    pub fn is_std_def(&self, id: SymbolId) -> bool {
+        self.defs
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .is_some_and(|e| self.is_std_file(e.file))
+    }
+
     /// A hash of the project's files as they are now, to tell whether a trace was
     /// recorded against this program. The paths are the ones this workspace names its
-    /// files by. The built-in prelude is left out (see `hash_program`).
+    /// files by. Built-in compiler files (prelude and `<std>/*`) are left out (see `hash_program`).
     pub fn program_hash(&self) -> String {
         let user: Vec<(&str, String)> = (0..self.files.len())
-            .filter(|&i| self.files[i].path != PRELUDE_PATH)
+            .filter(|&i| !self.is_builtin_file(i as FileId))
             .map(|i| (self.files[i].path.as_str(), self.file_text(i as FileId)))
             .collect();
         hash_program(user.iter().map(|(path, text)| (*path, text.as_str())))
@@ -2299,6 +2446,9 @@ impl Workspace {
                 let Some(e) = entry else {
                     continue;
                 };
+                if self.is_std_file(e.file) {
+                    continue;
+                }
                 if has_tests(e) || e.results.is_some() || e.results_before.is_some() {
                     affected.push(id as SymbolId);
                 }
@@ -2311,7 +2461,9 @@ impl Workspace {
                 let Some(e) = self.defs.get(id as usize).and_then(Option::as_ref) else {
                     continue;
                 };
-                if has_tests(e) || e.results.is_some() || e.results_before.is_some() {
+                if !self.is_std_file(e.file)
+                    && (has_tests(e) || e.results.is_some() || e.results_before.is_some())
+                {
                     affected.push(id);
                 }
                 for &d in self.iface_dependents[id as usize]
@@ -3015,7 +3167,7 @@ impl Workspace {
     /// `example_key`).
     pub fn adopt_examples(&mut self, old: &Workspace) {
         for id in 0..self.defs.len() as SymbolId {
-            if !self.defs[id as usize].as_ref().is_some_and(has_tests) {
+            if self.is_std_def(id) || !self.defs[id as usize].as_ref().is_some_and(has_tests) {
                 continue;
             }
             let name = self.qualified_name(id);
@@ -3043,7 +3195,7 @@ impl Workspace {
     /// it or a definition it names has an error. Returns the definitions decided, in id
     /// order.
     pub fn prove_stops(&mut self) -> Vec<SymbolId> {
-        let affected: Vec<SymbolId> = if std::mem::take(&mut self.all_stops_dirty) {
+        let mut affected: Vec<SymbolId> = if std::mem::take(&mut self.all_stops_dirty) {
             self.stops_dirty.clear();
             (0..self.defs.len() as SymbolId).collect()
         } else {
@@ -3067,16 +3219,56 @@ impl Workspace {
             }
             affected.into_iter().collect()
         };
+        // Any built-in standard module definition reachable from a user `law` must still
+        // have its stop sites decided so `stops::law::verdict` can prove the user law.
+        let mut law_needed_std: HashSet<SymbolId> = HashSet::new();
+        if !self.stops_of_prelude && self.files.iter().any(|f| f.kind == FileKind::Std) {
+            let mut stack: Vec<SymbolId> = Vec::new();
+            let mut seen: HashSet<SymbolId> = HashSet::new();
+            for (id, entry) in self.defs.iter().enumerate() {
+                let Some(e) = entry else {
+                    continue;
+                };
+                if self.files[e.file as usize].kind == FileKind::User
+                    && matches!(e.parsed.as_ref().map(|d| &d.kind), Some(DefKind::Law(_)))
+                {
+                    let sym = id as SymbolId;
+                    if seen.insert(sym) {
+                        stack.push(sym);
+                    }
+                }
+            }
+            while let Some(at) = stack.pop() {
+                let Some(e) = self.defs.get(at as usize).and_then(Option::as_ref) else {
+                    continue;
+                };
+                if self.is_std_file(e.file) {
+                    law_needed_std.insert(at);
+                }
+                for &dep in e.iface_deps.syms.iter().chain(&e.body_deps.syms) {
+                    if !self.is_prelude_def(dep) && seen.insert(dep) {
+                        stack.push(dep);
+                    }
+                }
+            }
+            for &sym in &law_needed_std {
+                if self.defs[sym as usize]
+                    .as_ref()
+                    .is_some_and(|e| e.stops.is_none())
+                    && !affected.contains(&sym)
+                {
+                    affected.push(sym);
+                }
+            }
+        }
         let mut hashes = StopParts::default();
         let mut todo = Vec::new();
         let mut changed = Vec::new();
         for id in affected {
-            let in_prelude = self
-                .headers
-                .get(id as usize)
-                .and_then(Option::as_ref)
-                .map(|h| h.module);
-            if !self.stops_of_prelude && in_prelude.is_some() && in_prelude == self.prelude {
+            if !self.stops_of_prelude
+                && (self.is_prelude_def(id)
+                    || (self.is_std_def(id) && !law_needed_std.contains(&id)))
+            {
                 continue;
             }
             let key = self.stops_key(id, &mut hashes);
@@ -3744,11 +3936,26 @@ pub struct LocatedRepair {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Located {
     pub at: Location,
+    pub file_kind: FileKind,
     pub symbol: Option<String>,
     pub code: &'static str,
     pub message: String,
     pub notes: Vec<String>,
     pub repairs: Vec<LocatedRepair>,
+}
+
+impl Located {
+    /// Whether this diagnostic should be surfaced in user-facing diagnostics and checks.
+    /// Prelude diagnostics are hidden; embedded standard-module lints are hidden while real
+    /// errors in embedded standard modules (such as when a local shadowing module breaks a
+    /// built-in consumer) remain visible.
+    pub fn visible_to_user(&self) -> bool {
+        match self.file_kind {
+            FileKind::User => true,
+            FileKind::Prelude => false,
+            FileKind::Std => is_error(self.code) && !crate::diag::is_stop(self.code),
+        }
+    }
 }
 
 fn location(file: &FileEntry, text: &str, span: Span, base_line: u32) -> Location {
@@ -3795,6 +4002,7 @@ fn locate(
         .collect();
     Located {
         at: location(file, text, d.span, base_line),
+        file_kind: file.kind,
         symbol,
         code: d.code,
         message: d.message.clone(),

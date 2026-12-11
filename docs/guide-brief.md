@@ -118,6 +118,20 @@ example add(2, 3) == 5
 - **C FFI memory (`{ffi}`):**
   `c_alloc`, `c_free`, `c_read_u64`, `c_write_u64`, `c_read_bytes`, `c_write_bytes`, `c_read_text`.
 
+## Built-in Standard Modules (`import <mod>`, zero install)
+Pure-Rift batteries embedded in the compiler and loaded lazily on `import` (local files/packages of the same name shadow them):
+- `std_time`: `from_unix_ms`, `to_unix_ms`, `parse_rfc3339`, `format_rfc3339`, `format_rfc3339_ms`, `now_rfc3339`, `format_http_date`, `format_duration`.
+- `std_url`: `parse`, `format`, `effective_port`, `resolve`, `parse_query`, `query_get`, `query_get_all`, `format_query`.
+- `std_path`: `is_abs`, `normalize`, `join`, `safe_join`, `basename`, `dirname`, `extension`, `stem`, `with_extension`.
+- `std_cli`: `CliSpec`, `OptionSpec`, `parse_args`, `parse_program`, `has_flag`, `get_text`, `get_text_or`, `get_int`, `positionals`, `format_help`.
+- `std_regex`: `compile`, `is_match`, `find`, `find_all`, `captures`, `split`, `replace`, `replace_all`.
+- `std_csv`: `parse`, `parse_with`, `stringify`, `stringify_with`, `parse_records`.
+- `std_toml`: `parse`, `get_path`, `get_text`, `get_int`, `get_float`, `get_bool`, `get_array`, `get_table`.
+- `web_http`: HTTP/1.1 + HTTPS server (`ServeConfig`, `Request`, `Response`, `serve_on`, `serve_tls_on`, `match_route`, `read_request`, `body_text`, `body_json`, `json_response`, `text_response`, `html_response`, `bytes_response`, `with_header`, `bad_request`, `unauthorized`, `not_found`, `no_content`).
+- `web_client`: HTTP/HTTPS client (`ClientConfig`, `ClientRequest`, `ClientResponse`, `default_config`, `default_retry_config`, `request`, `request_with_retry`, `get`, `get_json`, `post_json`, `put_json`, `patch_json`, `delete_req`, `response_text`, `response_json`, `header`, `with_header`, `with_bearer`).
+- `web_html`: auto-escaping HTML (`doc`, `render`, `el`, `t`, `raw`, `attr`, `escape_html`, `div`, `p`, `a`, `ul`, `li`).
+- `web_webhook`: HMAC-SHA256 webhooks (`sign_payload`, `verify_signature`, `verify_sha256_header`, `deliver_webhook`).
+
 ## Common Gotchas
 - Always write explicit type parameters on generic functions (`list_length<I64>(xs)`, NOT `list_length(xs)`).
 - Always use `return` explicitly in function bodies (`return x`, not bare `x`); `match`/`if` value expressions do not need `return` inside arms.

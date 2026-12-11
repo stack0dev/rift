@@ -463,10 +463,7 @@ pub fn derive_authority(files: &[(String, String)]) -> Authority {
     let mut functions = Vec::new();
 
     for (id, iface) in ws.ifaces.iter().enumerate() {
-        let Some(h) = &ws.headers[id] else {
-            continue;
-        };
-        if Some(h.module) == ws.prelude {
+        if ws.headers[id].is_none() || ws.is_builtin_def(id as u32) {
             continue;
         }
         if let Some(Iface::Function(sig)) = iface {

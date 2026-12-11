@@ -13,7 +13,7 @@ use crate::observe;
 use crate::par::default_threads;
 use crate::project::{Op, Project, TxOptions, TxResult, safe_join};
 use crate::report;
-use crate::store::{Location, PRELUDE_PATH, Workspace};
+use crate::store::{FileKind, Located, Location, Workspace};
 use crate::vm::{self, Limits};
 
 /// Tool names, descriptions, and input schemas, as MCP lists them.
@@ -551,7 +551,7 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
         let Some(h) = &p.ws.headers[id as usize] else {
             continue;
         };
-        if Some(h.module) == p.ws.prelude
+        if p.ws.is_builtin_def(id)
             && query.is_none()
             && returns.is_none()
             && takes.is_none()
@@ -1244,7 +1244,7 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
         Some(v) => Some(crate::sandbox::Sandbox::from_json(v, Some(&p.root))?),
     };
     Ok(RunRequest {
-        files: p.file_texts(),
+        files: p.all_source_texts(),
         entry: entry.map(str::to_string),
         max_steps,
         record,
@@ -1366,7 +1366,7 @@ pub fn trace_request(p: &mut Project, args: &Json) -> Result<TraceRequest, Strin
         .unwrap_or(DEFAULT_TIMEOUT_MS)
         .min(MAX_TIMEOUT_MS);
     let run = RunRequest {
-        files: p.file_texts(),
+        files: p.all_source_texts(),
         entry: entry.map(str::to_string),
         max_steps: MAX_STEPS,
         record: false,
@@ -1571,7 +1571,7 @@ fn snapshot_workspace(req: &RunRequest, threads: usize) -> Result<(Workspace, Sy
     let errors = ws
         .errors()
         .into_iter()
-        .filter(|d| d.at.file != PRELUDE_PATH)
+        .filter(Located::visible_to_user)
         .count();
     if errors > 0 {
         return Err(run_failure(format!(
@@ -1610,7 +1610,7 @@ pub fn behavior_with_progress(
     let errors = ws
         .errors()
         .into_iter()
-        .filter(|d| d.at.file != PRELUDE_PATH)
+        .filter(Located::visible_to_user)
         .count();
     if errors > 0 {
         return obj(vec![("runnable", Json::Bool(false)), ("errors", n(errors))]);
@@ -1868,7 +1868,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
     let user_diags: Vec<(usize, &crate::store::Located)> = all_diags
         .iter()
         .enumerate()
-        .filter(|(_, d)| d.at.file != PRELUDE_PATH)
+        .filter(|(_, d)| d.visible_to_user())
         .collect();
     let errors = user_diags.iter().filter(|(_, d)| is_error(d.code)).count();
     let lints = user_diags.iter().filter(|(_, d)| is_lint(d.code)).count();
@@ -1878,7 +1878,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
         .count();
     let fixable_repairs = user_diags
         .iter()
-        .filter(|(_, d)| d.repairs.len() == 1)
+        .filter(|(_, d)| d.file_kind == FileKind::User && d.repairs.len() == 1)
         .count();
 
     let (examples_run, examples_failed) = p.ws.example_counts();
@@ -1906,9 +1906,6 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
     let mut unformatted: Vec<String> = Vec::new();
     if check_fmt {
         for (path, text) in p.file_texts() {
-            if path == PRELUDE_PATH {
-                continue;
-            }
             let formatted = crate::format::format_file_on(&text, 1);
             if formatted != text {
                 unformatted.push(path);

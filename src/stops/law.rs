@@ -33,7 +33,7 @@ use super::{Kind, Site, Verdict, mutant};
 use crate::ast::DefKind;
 use crate::check::SymbolId;
 use crate::json::Json;
-use crate::store::{Found, LawFailure, Location, PRELUDE_PATH, Workspace};
+use crate::store::{FileKind, Found, LawFailure, Location, Workspace};
 
 /// How the report of a proved law that failed starts.
 pub const REPORT: &str = "internal: a proved law failed";
@@ -265,7 +265,7 @@ impl Row {
 pub fn rows(ws: &Workspace) -> Vec<Row> {
     let mut out = Vec::new();
     for f in &ws.files {
-        if f.path == PRELUDE_PATH {
+        if f.kind != FileKind::User {
             continue;
         }
         for &id in &f.chunks {

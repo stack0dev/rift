@@ -196,7 +196,9 @@ impl Server {
         }
         if let Some(text) = text {
             let split = split_file(&text);
-            if let Some(file) = self.ws.file_id(path)
+            if self.docs.contains_key(path)
+                && let Some(file) = self.ws.file_id(path)
+                && !self.ws.is_builtin_file(file)
                 && self.ws.files[file as usize].preamble_text == text[split.preamble]
             {
                 // Keep both unchanged ends, including their symbol IDs.
@@ -246,7 +248,7 @@ impl Server {
     fn collect_diagnostics(ws: &Workspace) -> BTreeMap<String, Vec<Located>> {
         let mut current = BTreeMap::<String, Vec<Located>>::new();
         for d in ws.diagnostics() {
-            if d.at.file != crate::store::PRELUDE_PATH {
+            if d.file_kind == crate::store::FileKind::User {
                 current.entry(d.at.file.clone()).or_default().push(d);
             }
         }
