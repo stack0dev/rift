@@ -224,37 +224,50 @@ function task_kind(task: Text) -> Text {
   }
 }
 
-function run_key(agent: Text, model: Text, r: Run) -> Text {
-  return agent + "|" + model + "|" + r.task + "|" + r.lang + "|" + text_of_int(r.index)
+function config_tag(s: Settings) -> Text {
+  return "brief=" + (if s.brief_guide { "1" } else { "0" }) + ",sys=" + (if s.guide_in_system { "1" } else { "0" }) + ",mcp=" + (if s.rift_mcp { "1" } else { "0" }) + ",turns=" + text_of_int(s.max_turns) + ",timeout=" + text_of_int(s.timeout_seconds) + ",think=" + s.think
+}
+
+function run_key(agent: Text, model: Text, cfg: Text, r: Run) -> Text {
+  return agent + "|" + model + "|" + cfg + "|" + r.task + "|" + r.lang + "|" + text_of_int(r.index)
 }
 
 /// The runs that the results file already holds and that count, so that a run of
 /// the harness that was stopped can be started again with the same command.
-function runs_done(out: Text) -> Map<Text, Bool>
+/// Refuses to resume into a file containing legacy records (missing `config`) or
+/// records from a different configuration for the same agent.
+function runs_done(out: Text, agent: Text, cfg: Text) -> Result<Map<Text, Bool>, Text>
 effects { fs }
 {
   var done = map_empty<Text, Bool>()
   if !file_exists(out) {
-    return done
+    return Ok(done)
   }
-  match file_read(out) {
-    Err(_) => return done
-    Ok(text) => {
-      for line in text_split(text, "\n") {
-        match json_parse(line) {
-          Ok(Json.Object(f)) => {
-            if bool_of(map_get<Text, Json>(f, "counted")) {
-              const r = Run { task: text_of(map_get<Text, Json>(f, "task")), lang: text_of(map_get<Text, Json>(f, "lang")), index: int_of(map_get<Text, Json>(f, "run")) }
-              done = map_set<Text, Bool>(done, run_key(text_of(map_get<Text, Json>(f, "agent")), text_of(map_get<Text, Json>(f, "model")), r), true)
+  const text = file_read(out)?
+  for line in text_split(text, "\n") {
+    match json_parse(line) {
+      Ok(Json.Object(f)) => {
+        if bool_of(map_get<Text, Json>(f, "counted")) {
+          const rec_agent = text_of(map_get<Text, Json>(f, "agent"))
+          const rec_model = text_of(map_get<Text, Json>(f, "model"))
+          const rec_cfg = text_of(map_get<Text, Json>(f, "config"))
+          if rec_agent == agent {
+            if rec_cfg == "" {
+              return Err(out + " contains legacy counted runs for agent `" + agent + "` without a `config` field; use a new `--out` file so historical runs are not repeated or mixed")
+            }
+            if rec_cfg != cfg {
+              return Err(out + " already contains counted runs for agent `" + agent + "` with a different config (`" + rec_cfg + "` vs `" + cfg + "`); use a new `--out` file")
             }
           }
-          _ => {
-          }
+          const r = Run { task: text_of(map_get<Text, Json>(f, "task")), lang: text_of(map_get<Text, Json>(f, "lang")), index: int_of(map_get<Text, Json>(f, "run")) }
+          done = map_set<Text, Bool>(done, run_key(rec_agent, rec_model, rec_cfg, r), true)
         }
+      }
+      _ => {
       }
     }
   }
-  return done
+  return Ok(done)
 }
 
 /// Runs every repetition of every task in every language, and returns a summary per
@@ -264,14 +277,15 @@ function run_all(s: Settings) -> Result<List<Text>, Text>
 effects { io, fs, env, process, clock }
 {
   const names = task_names(s)?
-  const done = runs_done(s.out)
+  const cfg = config_tag(s)
+  const done = runs_done(s.out, s.agent, cfg)?
   var runs: List<Run> = []
   var skipped = 0
   for i in list_range(1, s.runs + 1) {
     for task in names {
       for lang in s.langs {
         const r = Run { task: task, lang: lang, index: i }
-        if map_has<Text, Bool>(done, run_key(s.agent, s.model, r)) {
+        if map_has<Text, Bool>(done, run_key(s.agent, s.model, cfg, r)) {
           skipped = skipped + 1
         } else {
           runs = list_push<Run>(runs, r)
@@ -337,6 +351,10 @@ effects { fs, env, process, clock }
   const work = work_root() + "/" + name
   make_dir(work)?
   copy_into(task_dir + "/" + r.lang, work)?
+  // Capture trusted oracle expectations in memory before any candidate or agent runs.
+  const oracle_dir = task_dir + "/oracle/" + r.lang
+  const oracle_entries = dir_list(oracle_dir)?
+  const expected_bytes = file_read_bytes(task_dir + "/oracle/expected.txt")?
   const path = s.rift_bin + ":" + env_or("PATH", "/usr/bin:/bin")
   const started = now_ms()
   var o = no_outcome()
@@ -364,10 +382,105 @@ effects { fs, env, process, clock }
     }
   }
   const seconds = f64_of_int(now_ms() - started) / 1000.0
-  copy_into(task_dir + "/oracle/" + r.lang, work)?
-  const _ = process_run("cp", [task_dir + "/oracle/expected.txt", work + "/expected.txt"])?
-  const checked = process_run_in(work, "env", ["PATH=" + path, "sh", "check.sh"])?
-  return Ok(Outcome { ..o, pass: checked.status == 0, seconds: seconds, work: work })
+  // Grade in an isolated copy with a stripped environment, and verify `expected.txt`
+  // matches the pre-run in-memory bytes after `check.sh` finishes so candidate code
+  // cannot forge a pass.
+  const graded = grade_work(oracle_dir, oracle_entries, expected_bytes, name, work, path)
+  const note = if graded.note == "" { o.note } else if o.note == "" { graded.note } else { o.note + "; " + graded.note }
+  const counted = o.counted && graded.counted
+  return Ok(Outcome { ..o, pass: graded.pass, counted: counted, seconds: seconds, work: work, note: note })
+}
+
+type Grade = record {
+  pass: Bool
+  counted: Bool
+  note: Text
+}
+
+function grade_work(oracle_dir: Text, oracle_entries: List<Text>, expected_bytes: Bytes, name: Text, work: Text, path: Text) -> Grade
+effects { fs, env, process }
+{
+  const grade = work_root() + "/grade-" + name
+  match make_dir(grade) {
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
+    Ok(_) => {
+    }
+  }
+  match copy_into(work, grade) {
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
+    Ok(_) => {
+    }
+  }
+  const _ = process_run("chmod", ["-R", "u+rwx", grade])
+  for entry in oracle_entries {
+    match remove_tree(grade + "/" + entry) {
+      Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
+      Ok(_) => {
+      }
+    }
+  }
+  match remove_tree(grade + "/expected.txt") {
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
+    Ok(_) => {
+    }
+  }
+  match copy_into(oracle_dir, grade) {
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
+    Ok(_) => {
+    }
+  }
+  match file_write_bytes(grade + "/expected.txt", expected_bytes) {
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
+    Ok(_) => {
+    }
+  }
+  const grade_tmp = work_root() + "/grade-tmp-" + name
+  match make_dir(grade_tmp) {
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading preparation failed: " + msg }
+    Ok(_) => {
+    }
+  }
+  const home = env_or("HOME", grade_tmp)
+  match process_run_in(grade, "env", ["-i", "PATH=" + path, "HOME=" + home, "TMPDIR=" + grade_tmp, "sh", "check.sh"]) {
+    Err(msg) => return Grade { pass: false, counted: false, note: "grading execution failed: " + msg }
+    Ok(checked) => {
+      if checked.status != 0 {
+        return Grade { pass: false, counted: true, note: "" }
+      }
+      if !expected_unchanged(grade + "/expected.txt", expected_bytes) {
+        return Grade { pass: false, counted: true, note: "oracle expected.txt was modified during grading" }
+      }
+      return Grade { pass: true, counted: true, note: "" }
+    }
+  }
+}
+
+function expected_unchanged(grade_expected: Text, expected_bytes: Bytes) -> Bool
+effects { fs, process }
+{
+  const n = bytes_length(expected_bytes)
+  match process_run("sh", ["-c", "test -f \"$1\" && test ! -L \"$1\" && [ \"$(head -c \"$2\" \"$1\" | wc -c | tr -d ' \\t\\r\\n')\" = \"$3\" ]", "_", grade_expected, text_of_int(n + 1), text_of_int(n)]) {
+    Ok(out) => {
+      if out.status != 0 {
+        return false
+      }
+    }
+    Err(_) => return false
+  }
+  match file_read_bytes(grade_expected) {
+    Ok(b) => return b == expected_bytes
+    Err(_) => return false
+  }
+}
+
+function remove_tree(path: Text) -> Result<Unit, Text>
+effects { process }
+{
+  const out = process_run("rm", ["-rf", path])?
+  if out.status != 0 {
+    return Err("cannot remove " + path + ": " + out.stderr)
+  }
+  return Ok(())
 }
 
 /// The folder that holds the work folders: `rift-bench` in the temporary directory.
@@ -1018,6 +1131,7 @@ function record_json(s: Settings, r: Run, o: Outcome) -> Json {
   f = map_set<Text, Json>(f, "run", Json.Int(r.index))
   f = map_set<Text, Json>(f, "agent", Json.Text(s.agent))
   f = map_set<Text, Json>(f, "model", Json.Text(s.model))
+  f = map_set<Text, Json>(f, "config", Json.Text(config_tag(s)))
   f = map_set<Text, Json>(f, "pass", Json.Bool(o.pass))
   f = map_set<Text, Json>(f, "counted", Json.Bool(o.counted))
   f = map_set<Text, Json>(f, "env_ok", Json.Bool(o.env_ok))

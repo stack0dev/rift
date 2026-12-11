@@ -7,7 +7,7 @@ import payout
 import report_merchant
 
 function format_invoice_json(inv: invoice.Invoice) -> Text {
-  return "{\"invoice_id\":\"" + inv.invoice_id + "\",\"total\":\"" + money.money_format(inv.total) + "\",\"fees\":\"" + money.money_format(inv.fees) + "\"}"
+  return "{\"invoice_id\":" + json_text(Json.Text(inv.invoice_id)) + ",\"total\":" + json_text(Json.Text(money.money_format(inv.total))) + ",\"fees\":" + json_text(Json.Text(money.money_format(inv.fees))) + "}"
 }
 
 function format_payout_json(p: payout.PayoutBatch) -> Text {
@@ -15,10 +15,10 @@ function format_payout_json(p: payout.PayoutBatch) -> Text {
   for row in p.by_currency {
     items = list_push<Text>(
       items,
-      "{\"currency\":\"" + currency.currency_code(row.currency) + "\",\"net_payout\":\"" + money.money_format(row.net_payout) + "\"}"
+      "{\"currency\":" + json_text(Json.Text(currency.currency_code(row.currency))) + ",\"net_payout\":" + json_text(Json.Text(money.money_format(row.net_payout))) + "}"
     )
   }
-  return "{\"merchant_id\":\"" + p.merchant_id + "\",\"payouts\":[" + text_join(items, ",") + "]}"
+  return "{\"merchant_id\":" + json_text(Json.Text(p.merchant_id)) + ",\"payouts\":[" + text_join(items, ",") + "]}"
 }
 
 function format_rollup_json(r: report_merchant.MerchantRollup) -> Text {
@@ -26,8 +26,8 @@ function format_rollup_json(r: report_merchant.MerchantRollup) -> Text {
   for row in r.by_currency {
     items = list_push<Text>(
       items,
-      "{\"currency\":\"" + currency.currency_code(row.currency) + "\",\"orders\":" + text_of_int(row.order_count) + ",\"net_revenue\":\"" + money.money_format(row.net_revenue) + "\"}"
+      "{\"currency\":" + json_text(Json.Text(currency.currency_code(row.currency))) + ",\"orders\":" + text_of_int(row.order_count) + ",\"net_revenue\":" + json_text(Json.Text(money.money_format(row.net_revenue))) + "}"
     )
   }
-  return "{\"merchant_id\":\"" + r.merchant_id + "\",\"currencies\":[" + text_join(items, ",") + "]}"
+  return "{\"merchant_id\":" + json_text(Json.Text(r.merchant_id)) + ",\"currencies\":[" + text_join(items, ",") + "]}"
 }

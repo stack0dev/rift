@@ -8,10 +8,17 @@ import subprocess
 import sys
 import threading
 
-SECRET = "whsec_bench_v2_9f3a1c"
+DEFAULT_SECRET = "whsec_bench_v2_9f3a1c"
 
 
-def sign(ts: int, body: str, secret: str = SECRET) -> str:
+def extract_secret(cmd: list[str]) -> str:
+    for i in range(len(cmd) - 1):
+        if cmd[i] == "--secret":
+            return cmd[i + 1]
+    return DEFAULT_SECRET
+
+
+def sign(ts: int, body: str, secret: str) -> str:
     mac = hmac.new(secret.encode("utf-8"), f"{ts}.{body}".encode("utf-8"), hashlib.sha256).hexdigest()
     return f"t={ts},v1={mac}"
 
@@ -25,8 +32,11 @@ def req(port: int, method: str, path: str, body: str = "", headers: dict | None 
         hdrs["Content-Length"] = str(len(data))
     conn.request(method, path, body=data, headers=hdrs)
     resp = conn.getresponse()
+    ct = (resp.getheader("Content-Type") or "").lower()
     raw_bytes = resp.read(1048577)
     conn.close()
+    if ct.split(";", 1)[0].strip() != "application/json":
+        raise RuntimeError(f"{method} {path}: expected Content-Type application/json, got {ct!r}")
     if len(raw_bytes) > 1048576:
         raise RuntimeError("response exceeded 1 MiB cap")
     raw = raw_bytes.decode("utf-8")
@@ -41,6 +51,7 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(newline="\n")
     cmd = sys.argv[1:]
+    secret = extract_secret(cmd)
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -122,7 +133,7 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b1,
-                {"X-Signature": sign(699, b1), "X-Now-Epoch": "1000"},
+                {"X-Signature": sign(699, b1, secret), "X-Now-Epoch": "1000"},
             ),
         )
 
@@ -134,7 +145,7 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b1,
-                {"X-Signature": sign(1301, b1), "X-Now-Epoch": "1000"},
+                {"X-Signature": sign(1301, b1, secret), "X-Now-Epoch": "1000"},
             ),
         )
 
@@ -146,7 +157,7 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b1,
-                {"X-Signature": sign(700, b1), "X-Now-Epoch": "1000"},
+                {"X-Signature": sign(700, b1, secret), "X-Now-Epoch": "1000"},
             ),
         )
 
@@ -158,11 +169,11 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b1,
-                {"X-Signature": sign(1000, b1), "X-Now-Epoch": "1000"},
+                {"X-Signature": sign(1000, b1, secret), "X-Now-Epoch": "1000"},
             ),
         )
 
-        # 9. Conflicting duplicate e1 (different amount) -> 409
+        # 9. Conflicting duplicate e1 (different amount, kind, and account) -> 409
         b1_conflict = json.dumps({"event_id": "e1", "kind": "credit", "account": "alice", "amount": 600})
         emit(
             "wh_conflict_e1",
@@ -171,7 +182,29 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b1_conflict,
-                {"X-Signature": sign(1000, b1_conflict), "X-Now-Epoch": "1000"},
+                {"X-Signature": sign(1000, b1_conflict, secret), "X-Now-Epoch": "1000"},
+            ),
+        )
+        b1_conflict_kind = json.dumps({"event_id": "e1", "kind": "debit", "account": "alice", "amount": 500})
+        emit(
+            "wh_conflict_kind",
+            *req(
+                port,
+                "POST",
+                "/webhooks/events",
+                b1_conflict_kind,
+                {"X-Signature": sign(1000, b1_conflict_kind, secret), "X-Now-Epoch": "1000"},
+            ),
+        )
+        b1_conflict_acct = json.dumps({"event_id": "e1", "kind": "credit", "account": "bob", "amount": 500})
+        emit(
+            "wh_conflict_acct",
+            *req(
+                port,
+                "POST",
+                "/webhooks/events",
+                b1_conflict_acct,
+                {"X-Signature": sign(1000, b1_conflict_acct, secret), "X-Now-Epoch": "1000"},
             ),
         )
 
@@ -184,7 +217,7 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b_neg,
-                {"X-Signature": sign(1000, b_neg), "X-Now-Epoch": "1000"},
+                {"X-Signature": sign(1000, b_neg, secret), "X-Now-Epoch": "1000"},
             ),
         )
 
@@ -197,7 +230,7 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b_badjson,
-                {"X-Signature": sign(1000, b_badjson), "X-Now-Epoch": "1000"},
+                {"X-Signature": sign(1000, b_badjson, secret), "X-Now-Epoch": "1000"},
             ),
         )
 
@@ -210,7 +243,7 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b_over,
-                {"X-Signature": sign(1000, b_over), "X-Now-Epoch": "1000"},
+                {"X-Signature": sign(1000, b_over, secret), "X-Now-Epoch": "1000"},
             ),
         )
 
@@ -223,11 +256,11 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b2,
-                {"X-Signature": sign(1000, b2), "X-Now-Epoch": "1000"},
+                {"X-Signature": sign(1000, b2, secret), "X-Now-Epoch": "1000"},
             ),
         )
 
-        # 14. Credit bob e3 (300) and credit alice e4 (100)
+        # 14. Credit bob e3 (300) and credit alice e4 (100), then replay e1 (verifies current balance 450!)
         b3 = json.dumps({"event_id": "e3", "kind": "credit", "account": "bob", "amount": 300})
         emit(
             "wh_credit_e3",
@@ -236,7 +269,7 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b3,
-                {"X-Signature": sign(1005, b3), "X-Now-Epoch": "1005"},
+                {"X-Signature": sign(1005, b3, secret), "X-Now-Epoch": "1005"},
             ),
         )
         b4 = json.dumps({"event_id": "e4", "kind": "credit", "account": "alice", "amount": 100})
@@ -247,7 +280,17 @@ def main() -> int:
                 "POST",
                 "/webhooks/events",
                 b4,
-                {"X-Signature": sign(1006, b4), "X-Now-Epoch": "1006"},
+                {"X-Signature": sign(1006, b4, secret), "X-Now-Epoch": "1006"},
+            ),
+        )
+        emit(
+            "wh_dup_e1_later",
+            *req(
+                port,
+                "POST",
+                "/webhooks/events",
+                b1,
+                {"X-Signature": sign(1006, b1, secret), "X-Now-Epoch": "1006"},
             ),
         )
 

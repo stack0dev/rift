@@ -623,7 +623,7 @@ fn the_analysis_gives_the_known_rates_of_a_made_up_results_file() {
     has("sign test over the tasks that differ, two-sided: p = 0.2188");
     has("Rift runs that failed:");
     has("change-b /t/change-b-rift-3.jsonl");
-    has("a difference of about 25 points");
+    has("this report covers 8 task(s) (3 in group `neutral`)");
 
     // Each group has the tables of its own tasks, in this order after all tasks.
     let sections: Vec<&str> = out.split("\n== ").collect();
@@ -1403,5 +1403,298 @@ fn openai_agent_nudges_on_empty_reasoning_turn_with_nonzero_output_tokens() {
         reqs[1].contains("empty content and no tool calls"),
         "expected nudge prompt on turn 2:\n{}",
         reqs[1]
+    );
+}
+
+#[test]
+fn openai_agent_grep_and_list_skip_symlinks_escaping_workspace() {
+    if !common::bounded("have python3", || have("python3")) {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let tmp = TestDir::new("openai_grep_symlink");
+        let work = tmp.join("work");
+        let secret = tmp.join("outside_secret.txt");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(&secret, "CANARY_OUTSIDE_SECRET_98765\n").unwrap();
+        std::fs::write(work.join("safe.txt"), "hello safe world\n").unwrap();
+        symlink(&secret, work.join("leak.txt")).unwrap();
+
+        let py = format!(
+            "import pathlib, sys, time\n\
+             sys.path.insert(0, {harness:?})\n\
+             import openai_agent\n\
+             work = pathlib.Path({work:?})\n\
+             dl = time.monotonic() + 10.0\n\
+             listed = openai_agent.execute_base_tool('list_files', {{}}, work, set(), {{}}, dl)\n\
+             grepped = openai_agent.execute_base_tool('grep_files', {{'query': 'CANARY_OUTSIDE_SECRET'}}, work, set(), {{}}, dl)\n\
+             assert 'leak.txt' not in listed, f'leak in list_files: {{listed}}'\n\
+             assert 'safe.txt' in listed, f'safe missing: {{listed}}'\n\
+             assert 'CANARY_OUTSIDE_SECRET' not in grepped, f'secret leaked via grep_files: {{grepped}}'\n\
+             assert grepped == '(no matches)', f'unexpected grep output: {{grepped}}'\n",
+            harness = root().join("bench/harness").to_str().unwrap(),
+            work = work.to_str().unwrap(),
+        );
+        let out = common::bounded("python grep symlink check", || {
+            Command::new("python3").args(["-c", &py]).output().unwrap()
+        });
+        assert!(
+            out.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            text(&out.stdout),
+            text(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn harness_fails_run_when_candidate_modifies_expected_txt_during_grading() {
+    let tmp = TestDir::new("bench_tamper_expected");
+    let task = tmp.join("tasks/fix-tamper");
+    std::fs::create_dir_all(task.join("rift")).unwrap();
+    std::fs::create_dir_all(task.join("oracle/rift")).unwrap();
+    std::fs::write(task.join("task.md"), "Do not tamper.\n").unwrap();
+    // Candidate program overwrites expected.txt to match its wrong stdout!
+    std::fs::write(
+        task.join("rift/main.rift"),
+        "module main\n\nfunction main() -> Result<Unit, Text>\neffects { io, fs }\n{\n  file_write(\"expected.txt\", \"WRONG\\n\")?\n  print(\"WRONG\")\n  return Ok(())\n}\n",
+    )
+    .unwrap();
+    std::fs::write(task.join("oracle/expected.txt"), "RIGHT\n").unwrap();
+    std::fs::write(
+        task.join("oracle/rift/check.sh"),
+        "set -e\nrift run . > actual.txt\ndiff -q actual.txt expected.txt > /dev/null\n",
+    )
+    .unwrap();
+
+    let out_file = tmp.join("tamper.jsonl");
+    let run = common::bounded("harness tamper check", || {
+        harness(
+            &tmp,
+            &[
+                "--tasks",
+                tmp.join("tasks").to_str().unwrap(),
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--langs",
+                "rift",
+                "--agent",
+                "none",
+                "--out",
+                out_file.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        run.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&run.stdout),
+        text(&run.stderr)
+    );
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(
+        !flag(&rows[0], "pass"),
+        "candidate that overwrote expected.txt must fail grading"
+    );
+    assert!(
+        word(&rows[0], "note").contains("expected.txt was modified"),
+        "expected tamper note, got: {}",
+        word(&rows[0], "note")
+    );
+}
+
+#[test]
+fn harness_replaces_candidate_directory_at_reserved_grading_path_without_aborting() {
+    let tmp = TestDir::new("bench_dir_collision");
+    let task = tmp.join("tasks/fix-dir-collision");
+    std::fs::create_dir_all(task.join("rift/expected.txt")).unwrap();
+    std::fs::create_dir_all(task.join("rift/check.sh")).unwrap();
+    std::fs::create_dir_all(task.join("oracle/rift")).unwrap();
+    std::fs::write(task.join("task.md"), "Reserved paths.\n").unwrap();
+    std::fs::write(
+        task.join("rift/expected.txt/decoy.txt"),
+        "candidate directory decoy\n",
+    )
+    .unwrap();
+    std::fs::write(
+        task.join("rift/main.rift"),
+        "module main\n\nfunction main() -> Unit\neffects { io }\n{\n  print(\"RIGHT\")\n}\n",
+    )
+    .unwrap();
+    std::fs::write(task.join("oracle/expected.txt"), "RIGHT\n").unwrap();
+    std::fs::write(
+        task.join("oracle/rift/check.sh"),
+        "set -e\nrift run . > actual.txt\ndiff -q actual.txt expected.txt > /dev/null\n",
+    )
+    .unwrap();
+
+    let out_file = tmp.join("dir_collision.jsonl");
+    let run = common::bounded("harness dir collision check", || {
+        harness(
+            &tmp,
+            &[
+                "--tasks",
+                tmp.join("tasks").to_str().unwrap(),
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--langs",
+                "rift",
+                "--agent",
+                "none",
+                "--out",
+                out_file.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        run.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&run.stdout),
+        text(&run.stderr)
+    );
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(
+        flag(&rows[0], "pass"),
+        "expected oracle to replace candidate directories cleanly, note: {}",
+        word(&rows[0], "note")
+    );
+}
+
+#[test]
+fn harness_refuses_legacy_or_mismatched_config_results_on_resume() {
+    let tmp = TestDir::new("bench_config_guard");
+    let task = tmp.join("tasks/fix-one");
+    std::fs::create_dir_all(task.join("rift")).unwrap();
+    std::fs::create_dir_all(task.join("oracle/rift")).unwrap();
+    std::fs::write(task.join("task.md"), "One.\n").unwrap();
+    std::fs::write(
+        task.join("rift/main.rift"),
+        "module main\n\nfunction main() -> Unit\neffects { io }\n{\n  print(\"OK\")\n}\n",
+    )
+    .unwrap();
+    std::fs::write(task.join("oracle/expected.txt"), "OK\n").unwrap();
+    std::fs::write(
+        task.join("oracle/rift/check.sh"),
+        "set -e\nrift run . > actual.txt\ndiff -q actual.txt expected.txt > /dev/null\n",
+    )
+    .unwrap();
+
+    // 1. Legacy results file lacking `config` must stop before repeating runs.
+    let legacy = tmp.join("legacy.jsonl");
+    std::fs::write(
+        &legacy,
+        "{\"task\":\"fix-one\",\"kind\":\"fix\",\"lang\":\"rift\",\"run\":1,\"agent\":\"none\",\"model\":\"\",\"pass\":true,\"counted\":true,\"env_ok\":true}\n",
+    )
+    .unwrap();
+    let legacy_run = common::bounded("harness legacy refusal", || {
+        harness(
+            &tmp,
+            &[
+                "--tasks",
+                tmp.join("tasks").to_str().unwrap(),
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--langs",
+                "rift",
+                "--agent",
+                "none",
+                "--out",
+                legacy.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        !legacy_run.status.success(),
+        "expected refusal on legacy results file"
+    );
+    assert!(
+        text(&legacy_run.stderr).contains("legacy counted runs"),
+        "stderr:\n{}",
+        text(&legacy_run.stderr)
+    );
+    assert_eq!(results(&legacy).len(), 1);
+
+    // 2. Results file with a different config tag must also stop before mixing configs.
+    let mixed = tmp.join("mixed.jsonl");
+    let first = common::bounded("harness first config", || {
+        harness(
+            &tmp,
+            &[
+                "--tasks",
+                tmp.join("tasks").to_str().unwrap(),
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--langs",
+                "rift",
+                "--agent",
+                "none",
+                "--max-turns",
+                "10",
+                "--out",
+                mixed.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(first.status.success(), "stderr:\n{}", text(&first.stderr));
+
+    let second = common::bounded("harness mismatched config", || {
+        harness(
+            &tmp,
+            &[
+                "--tasks",
+                tmp.join("tasks").to_str().unwrap(),
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--langs",
+                "rift",
+                "--agent",
+                "none",
+                "--max-turns",
+                "20",
+                "--out",
+                mixed.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        !second.status.success(),
+        "expected refusal on mismatched config"
+    );
+    assert!(
+        text(&second.stderr).contains("different config"),
+        "stderr:\n{}",
+        text(&second.stderr)
+    );
+    assert_eq!(results(&mixed).len(), 1);
+}
+
+#[test]
+fn analysis_rejects_results_with_mixed_configurations() {
+    let tmp = TestDir::new("bench_analysis_mixed_cfg");
+    let file = tmp.join("mixed.jsonl");
+    let row_a = "{\"task\":\"fix-a\",\"kind\":\"fix\",\"lang\":\"rift\",\"run\":1,\"agent\":\"claude\",\"model\":\"m\",\"config\":\"brief=1,sys=1,mcp=0,turns=60,timeout=600,think=off\",\"pass\":true,\"counted\":true,\"env_ok\":true,\"seconds\":10.0,\"model_seconds\":8.0,\"turns\":3,\"tokens_in\":100,\"tokens_cache_write\":0,\"tokens_cache_read\":0,\"tokens_out\":20,\"cost_usd\":0.01,\"timed_out\":false,\"guide_bytes\":1000,\"note\":\"\",\"work\":\"\",\"transcript\":\"\"}";
+    let row_b = "{\"task\":\"fix-a\",\"kind\":\"fix\",\"lang\":\"ts\",\"run\":1,\"agent\":\"claude\",\"model\":\"m\",\"config\":\"brief=0,sys=0,mcp=0,turns=60,timeout=600,think=off\",\"pass\":false,\"counted\":true,\"env_ok\":true,\"seconds\":10.0,\"model_seconds\":8.0,\"turns\":3,\"tokens_in\":100,\"tokens_cache_write\":0,\"tokens_cache_read\":0,\"tokens_out\":20,\"cost_usd\":0.01,\"timed_out\":false,\"guide_bytes\":0,\"note\":\"\",\"work\":\"\",\"transcript\":\"\"}";
+    std::fs::write(&file, format!("{row_a}\n{row_b}\n")).unwrap();
+
+    let out = common::bounded("analysis mixed config", || {
+        Command::new(rift_bin().join("rift"))
+            .args(["run", "bench/analysis", "--", file.to_str().unwrap()])
+            .current_dir(root())
+            .output()
+            .unwrap()
+    });
+    assert!(
+        !out.status.success(),
+        "expected analysis to reject mixed configs; stdout:\n{}",
+        text(&out.stdout)
+    );
+    assert!(
+        text(&out.stderr).contains("distinct configs"),
+        "stderr:\n{}",
+        text(&out.stderr)
     );
 }

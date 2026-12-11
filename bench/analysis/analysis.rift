@@ -5,6 +5,7 @@ type Row = record {
   task: Text
   kind: Text
   lang: Text
+  config: Text
   pass: Bool
   seconds: F64
   model_seconds: F64
@@ -82,8 +83,16 @@ effects { io, fs, env }
       set_exit_status(1)
     }
     Ok(text) => {
-      for line in report(text, agent, groups) {
-        print(line)
+      match report(text, agent, groups) {
+        Err(message) => {
+          eprint(message)
+          set_exit_status(1)
+        }
+        Ok(lines) => {
+          for line in lines {
+            print(line)
+          }
+        }
       }
     }
   }
@@ -104,7 +113,7 @@ function groups_of(text: Text) -> Map<Text, Text> {
 }
 
 /// The lines of the report for the text of a results file.
-function report(text: Text, agent: Text, groups: Map<Text, Text>) -> List<Text> {
+function report(text: Text, agent: Text, groups: Map<Text, Text>) -> Result<List<Text>, Text> {
   var read: List<Row> = []
   var left_out = 0
   var other_agent = 0
@@ -129,7 +138,12 @@ function report(text: Text, agent: Text, groups: Map<Text, Text>) -> List<Text> 
   const rows = read
   var lines = ["runs of the agent `" + agent + "`: " + text_of_int(list_length<Row>(rows)) + " counted, " + text_of_int(left_out) + " left out (not counted, or the environment check failed), " + text_of_int(other_agent) + " of another agent, " + text_of_int(unreadable) + " line(s) not read"]
   if list_length<Row>(rows) == 0 {
-    return lines
+    return Ok(lines)
+  }
+  const configs = distinct(list_map<Row, Text>(rows, fn(r: Row) -> Text { return r.config }))
+  if list_length<Text>(configs) > 1 {
+    const labels = list_map<Text, Text>(configs, fn(c: Text) -> Text { return if c == "" { "<legacy/missing>" } else { c } })
+    return Err("results file mixes " + text_of_int(list_length<Text>(configs)) + " distinct configs for agent `" + agent + "` (" + text_join(labels, "; ") + "); analyze one configuration per file")
   }
   lines = list_concat<Text>(lines, tables("all tasks", rows))
   if map_size<Text, Text>(groups) > 0 {
@@ -141,8 +155,14 @@ function report(text: Text, agent: Text, groups: Map<Text, Text>) -> List<Text> 
   lines = list_concat<Text>(lines, guide_lines(rows))
   lines = list_concat<Text>(lines, failure_lines(rows))
   lines = list_push<Text>(lines, "")
-  lines = list_push<Text>(lines, "What this can show: with 5 runs of each task in a language, the 24 tasks of the group `neutral`, which is the comparison to report first, show a difference of about 25 points in pass rate, and not much less; all 36 tasks show about 20 points by the same reckoning; a group of fewer tasks shows less. An agent-hour is an hour of wall time of agent runs, one at a time. The tasks were written in TypeScript first, so they are not neutral between the languages; the groups say which way each task leans.")
-  return lines
+  const all_task_count = list_length<Text>(distinct(list_map<Row, Text>(rows, fn(r: Row) -> Text { return r.task })))
+  const neutral_task_count = list_length<Text>(distinct(list_map<Row, Text>(list_filter<Row>(rows, fn(r: Row) -> Bool { return map_get_or<Text, Text>(groups, r.task, "") == "neutral" }), fn(r: Row) -> Text { return r.task })))
+  if all_task_count == 36 && neutral_task_count == 24 {
+    lines = list_push<Text>(lines, "What this can show: with 5 runs of each task in a language, the 24 tasks of the group `neutral`, which is the comparison to report first, show a difference of about 25 points in pass rate, and not much less; all 36 tasks show about 20 points by the same reckoning; a group of fewer tasks shows less. An agent-hour is an hour of wall time of agent runs, one at a time. The tasks were written in TypeScript first, so they are not neutral between the languages; the groups say which way each task leans.")
+  } else {
+    lines = list_push<Text>(lines, "What this can show: this report covers " + text_of_int(all_task_count) + " task(s) (" + text_of_int(neutral_task_count) + " in group `neutral`). Small task counts have limited statistical power under the per-task sign test; report per-task pass rates and budgets alongside aggregates. An agent-hour is an hour of wall time of agent runs, one at a time.")
+  }
+  return Ok(lines)
 }
 
 /// The tables for one set of runs: per language and kind, the ratio between the
@@ -173,7 +193,7 @@ function tables(title: Text, rows: List<Row>) -> List<Text> {
 function row_of(f: Map<Text, Json>) -> Row {
   const tokens_in = int_of(map_get<Text, Json>(f, "tokens_in")) + int_of(map_get<Text, Json>(f, "tokens_cache_write")) + int_of(map_get<Text, Json>(f, "tokens_cache_read"))
   const tokens_out = int_of(map_get<Text, Json>(f, "tokens_out"))
-  return Row { task: text_of(map_get<Text, Json>(f, "task")), kind: text_of(map_get<Text, Json>(f, "kind")), lang: text_of(map_get<Text, Json>(f, "lang")), pass: bool_of(map_get<Text, Json>(f, "pass")), seconds: number_of(map_get<Text, Json>(f, "seconds")), model_seconds: number_of(map_get<Text, Json>(f, "model_seconds")), tokens: tokens_in + tokens_out, tokens_out: tokens_out, cost_usd: number_of(map_get<Text, Json>(f, "cost_usd")), timed_out: bool_of(map_get<Text, Json>(f, "timed_out")), guide_bytes: int_of(map_get<Text, Json>(f, "guide_bytes")), note: text_of(map_get<Text, Json>(f, "note")), transcript: text_of(map_get<Text, Json>(f, "transcript")) }
+  return Row { task: text_of(map_get<Text, Json>(f, "task")), kind: text_of(map_get<Text, Json>(f, "kind")), lang: text_of(map_get<Text, Json>(f, "lang")), config: text_of(map_get<Text, Json>(f, "config")), pass: bool_of(map_get<Text, Json>(f, "pass")), seconds: number_of(map_get<Text, Json>(f, "seconds")), model_seconds: number_of(map_get<Text, Json>(f, "model_seconds")), tokens: tokens_in + tokens_out, tokens_out: tokens_out, cost_usd: number_of(map_get<Text, Json>(f, "cost_usd")), timed_out: bool_of(map_get<Text, Json>(f, "timed_out")), guide_bytes: int_of(map_get<Text, Json>(f, "guide_bytes")), note: text_of(map_get<Text, Json>(f, "note")), transcript: text_of(map_get<Text, Json>(f, "transcript")) }
 }
 
 function sum_of(rows: List<Row>) -> Sum {

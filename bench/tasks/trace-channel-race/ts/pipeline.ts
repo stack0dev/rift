@@ -25,7 +25,6 @@ export async function settle(
   if (!balances.has("FEE_POOL")) balances.set("FEE_POOL", 0);
   const snapshot = new Map<string, number>(balances);
 
-  // BUG 2: eagerly retries slow jobs without deduplicating by id
   const queue: Transfer[] = [];
   for (const tx of transfers) {
     queue.push(tx);
@@ -45,7 +44,6 @@ export async function settle(
       if (tx.delayMs > 0) await sleep(tx.delayMs);
       if (timedOut) return;
       const fee = Math.floor(tx.amount / 100);
-      // BUG 1: checks stale initial snapshot instead of live serialized ledger
       const bal = snapshot.get(tx.from) ?? 0;
       const ok = tx.amount > 0 && tx.from !== tx.to && bal >= tx.amount + fee;
       if (ok) {
@@ -59,7 +57,6 @@ export async function settle(
     }
   });
 
-  // BUG 3: short timeout drops slow in-flight jobs
   await Promise.race([
     Promise.all(workers),
     sleep(5).then(() => {

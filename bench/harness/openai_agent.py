@@ -713,12 +713,19 @@ def execute_base_tool(
 ) -> str:
     if name == "list_files":
         files = []
-        for dirpath, dirnames, filenames in os.walk(work):
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for dirpath, dirnames, filenames in os.walk(work, followlinks=False):
+            dirnames[:] = sorted(
+                d
+                for d in dirnames
+                if not d.startswith(".") and not os.path.islink(os.path.join(dirpath, d))
+            )
             for fn in sorted(filenames):
                 if fn.startswith("."):
                     continue
-                rel = pathlib.Path(dirpath, fn).relative_to(work).as_posix()
+                fp = pathlib.Path(dirpath, fn)
+                if fp.is_symlink():
+                    continue
+                rel = fp.relative_to(work).as_posix()
                 files.append(rel)
         return "\n".join(files)
 
@@ -748,22 +755,29 @@ def execute_base_tool(
     if name == "grep_files":
         query = args["query"]
         hits = []
-        for dirpath, dirnames, filenames in os.walk(work):
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for dirpath, dirnames, filenames in os.walk(work, followlinks=False):
+            dirnames[:] = sorted(
+                d
+                for d in dirnames
+                if not d.startswith(".") and not os.path.islink(os.path.join(dirpath, d))
+            )
             for fn in sorted(filenames):
                 if fn.startswith("."):
                     continue
                 fp = pathlib.Path(dirpath, fn)
+                if fp.is_symlink():
+                    continue
                 rel = fp.relative_to(work).as_posix()
                 try:
+                    checked = safe_path(work, rel)
                     for idx, line in enumerate(
-                        fp.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+                        checked.read_text(encoding="utf-8", errors="replace").splitlines(), 1
                     ):
                         if query in line:
                             hits.append(f"{rel}:{idx}: {line[:200]}")
                             if len(hits) >= 100:
                                 return "\n".join(hits)
-                except OSError:
+                except (OSError, ValueError):
                     pass
         return "\n".join(hits) if hits else "(no matches)"
 
