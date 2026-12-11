@@ -1,0 +1,8 @@
+# Bench v4 (Phase 4 held-out split): four non-billing, language-neutral task classes
+# covering algorithm repair under resource limits, persistent WAL crash recovery and
+# schema migration, fault localization + mutation-tested test authoring, and paginated
+# external API integration across v1/v2 envelopes with retries and early stopping.
+fix-dep-planner-dag
+build-crash-safe-store
+test-scheduler-faults
+integrate-paginated-api

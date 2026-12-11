@@ -1,0 +1,20 @@
+module main
+
+import planner
+
+function main() -> Unit
+effects { io }
+{
+  const pkgs = [
+    planner.Pkg { name: "app", deps: ["ui", "api"], cost: 5 },
+    planner.Pkg { name: "ui", deps: ["core"], cost: 3 },
+    planner.Pkg { name: "api", deps: ["http"], cost: 4 },
+    planner.Pkg { name: "core", deps: [], cost: 2 },
+    planner.Pkg { name: "http", deps: [], cost: 1 }
+  ]
+  match planner.plan_build(pkgs) {
+    planner.PlanResult.Plan(order, cost) => print("plan=" + text_join(order, ",") + " cost=" + text_of_int(cost))
+    planner.PlanResult.MissingDep(p, d) => print("missing=" + p + "->" + d)
+    planner.PlanResult.Cycle(path) => print("cycle=" + text_join(path, "->"))
+  }
+}

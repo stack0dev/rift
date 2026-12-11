@@ -1,0 +1,46 @@
+module oracle_ref_driver
+
+import scheduler
+
+function run_ref() -> Unit
+effects { io }
+{
+  const j = scheduler.Job { id: "a", interval_min: 10, offset_min: 3, duration_min: 4, priority: 2 }
+  const r1 = match scheduler.next_run(j, 13) { Ok(v) => text_of_int(v) Err(_) => "ERR" }
+  const r2 = match scheduler.next_run(j, 14) { Ok(v) => text_of_int(v) Err(_) => "ERR" }
+  const r3 = match scheduler.next_run(j, 0) { Ok(v) => text_of_int(v) Err(_) => "ERR" }
+  print("next=" + r1 + "," + r2 + "," + r3)
+
+  const jobs = [
+    scheduler.Job { id: "low", interval_min: 10, offset_min: 0, duration_min: 5, priority: 1 },
+    scheduler.Job { id: "high_b", interval_min: 10, offset_min: 0, duration_min: 2, priority: 9 },
+    scheduler.Job { id: "high_a", interval_min: 10, offset_min: 0, duration_min: 2, priority: 9 },
+    scheduler.Job { id: "adj", interval_min: 10, offset_min: 5, duration_min: 5, priority: 3 }
+  ]
+  match scheduler.schedule_window(jobs, 0, 20) {
+    Ok(slots) => {
+      var parts: List<Text> = []
+      for s in slots {
+        parts = list_push<Text>(parts, text_of_int(s.minute) + ":" + s.job_id)
+      }
+      print("win=" + text_join(parts, ","))
+    }
+    Err(_) => print("win=ERR")
+  }
+  match scheduler.detect_conflicts(jobs, 0, 20) {
+    Ok(cs) => {
+      var parts: List<Text> = []
+      for c in cs {
+        parts = list_push<Text>(parts, text_of_int(c.minute) + ":" + c.job_a + "-" + c.job_b)
+      }
+      print("conf=" + text_join(parts, ","))
+    }
+    Err(_) => print("conf=ERR")
+  }
+  const dup = [
+    scheduler.Job { id: "same", interval_min: 5, offset_min: 0, duration_min: 1, priority: 1 },
+    scheduler.Job { id: "same", interval_min: 10, offset_min: 0, duration_min: 1, priority: 2 }
+  ]
+  const dup_res = match scheduler.schedule_window(dup, 0, 20) { Ok(_) => "OK" Err(_) => "ERR" }
+  print("dup=" + dup_res)
+}

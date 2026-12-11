@@ -1,0 +1,115 @@
+module planner
+
+type Pkg = record {
+  name: Text
+  deps: List<Text>
+  cost: I64
+}
+
+type PlanResult = union {
+  Plan(List<Text>, I64)
+  MissingDep(Text, Text)
+  Cycle(List<Text>)
+}
+
+function index_pkgs(pkgs: List<Pkg>) -> Map<Text, Pkg> {
+  var m = map_empty<Text, Pkg>()
+  for p in pkgs {
+    m = map_set<Text, Pkg>(m, p.name, p)
+  }
+  return m
+}
+
+function critical_from(name: Text, by_name: Map<Text, Pkg>) -> I64 {
+  match map_get<Text, Pkg>(by_name, name) {
+    None => return 0
+    Some(p) => {
+      var best = 0
+      for d in p.deps {
+        const sub = critical_from(d, by_name)
+        if sub > best {
+          best = sub
+        }
+      }
+      return p.cost + best
+    }
+  }
+}
+
+function collect_order(name: Text, by_name: Map<Text, Pkg>, seen: Map<Text, Bool>, out: List<Text>) -> List<Text> {
+  if map_has<Text, Bool>(seen, name) {
+    return out
+  }
+  var cur_out = out
+  match map_get<Text, Pkg>(by_name, name) {
+    None => return cur_out
+    Some(p) => {
+      for d in p.deps {
+        if !list_contains<Text>(cur_out, d) {
+          cur_out = collect_order(d, by_name, seen, cur_out)
+        }
+      }
+      if !list_contains<Text>(cur_out, name) {
+        cur_out = list_push<Text>(cur_out, name)
+      }
+      return cur_out
+    }
+  }
+}
+
+function plan_build(pkgs: List<Pkg>) -> PlanResult {
+  const by_name = index_pkgs(pkgs)
+  for p in pkgs {
+    for d in p.deps {
+      if !map_has<Text, Pkg>(by_name, d) {
+        return PlanResult.MissingDep(p.name, d)
+      }
+    }
+  }
+  for p in pkgs {
+    for d in p.deps {
+      match map_get<Text, Pkg>(by_name, d) {
+        Some(dp) => {
+          if list_contains<Text>(dp.deps, p.name) {
+            return PlanResult.Cycle([p.name, d, p.name])
+          }
+        }
+        None => {
+        }
+      }
+    }
+  }
+  var order: List<Text> = []
+  var best = 0
+  for p in pkgs {
+    order = collect_order(p.name, by_name, map_empty<Text, Bool>(), order)
+    const c = critical_from(p.name, by_name)
+    if c > best {
+      best = c
+    }
+  }
+  return PlanResult.Plan(order, best)
+}
+
+function collect_deps(name: Text, by_name: Map<Text, Pkg>, acc: List<Text>) -> List<Text> {
+  match map_get<Text, Pkg>(by_name, name) {
+    None => return acc
+    Some(p) => {
+      var out = acc
+      for d in p.deps {
+        out = list_push<Text>(out, d)
+        out = collect_deps(d, by_name, out)
+      }
+      return out
+    }
+  }
+}
+
+function transitive_deps(pkgs: List<Pkg>, target: Text) -> Result<List<Text>, Text> {
+  const by_name = index_pkgs(pkgs)
+  if !map_has<Text, Pkg>(by_name, target) {
+    return Err("unknown package: " + target)
+  }
+  const raw = collect_deps(target, by_name, [])
+  return Ok(list_sort<Text>(raw))
+}

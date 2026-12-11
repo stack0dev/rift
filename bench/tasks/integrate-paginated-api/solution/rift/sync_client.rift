@@ -1,0 +1,220 @@
+module sync_client
+
+import web_client
+
+type Item = record {
+  id: Text
+  name: Text
+  qty: I64
+}
+
+type PageData = record {
+  items: List<Item>
+  next_cursor: Option<Text>
+  partial: Bool
+}
+
+function get_str(obj: Map<Text, Json>, key: Text) -> Text {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Text(s)) => return s
+    _ => return ""
+  }
+}
+
+function get_int(obj: Map<Text, Json>, key: Text) -> I64 {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Int(n)) => return n
+    _ => return 0
+  }
+}
+
+function get_bool(obj: Map<Text, Json>, key: Text) -> Bool {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Bool(b)) => return b
+    _ => return false
+  }
+}
+
+function get_opt_str(obj: Map<Text, Json>, key: Text) -> Option<Text> {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Text(s)) => if s != "" { return Some(s) } else { return None }
+    _ => return None
+  }
+}
+
+function parse_page(j: Json) -> Result<PageData, Text> {
+  match j {
+    Json.Object(root) => {
+      // Check v2 envelope: { api_version: "2", data: { records: [...], page: { next_cursor, partial } } }
+      match map_get<Text, Json>(root, "data") {
+        Some(Json.Object(data_obj)) => {
+          var items: List<Item> = []
+          match map_get<Text, Json>(data_obj, "records") {
+            Some(Json.Array(arr)) => {
+              for entry in arr {
+                match entry {
+                  Json.Object(o) => {
+                    items = list_push<Item>(items, Item { id: get_str(o, "id"), name: get_str(o, "label"), qty: get_int(o, "count") })
+                  }
+                  _ => {}
+                }
+              }
+            }
+            _ => return Err("bad_v2_records")
+          }
+          var next_c: Option<Text> = None
+          var partial = false
+          match map_get<Text, Json>(data_obj, "page") {
+            Some(Json.Object(pg)) => {
+              next_c = get_opt_str(pg, "next_cursor")
+              partial = get_bool(pg, "partial")
+            }
+            _ => {}
+          }
+          return Ok(PageData { items: items, next_cursor: next_c, partial: partial })
+        }
+        _ => {
+          // v1 envelope: { items: [{ id, name, qty }], next }
+          var items: List<Item> = []
+          match map_get<Text, Json>(root, "items") {
+            Some(Json.Array(arr)) => {
+              for entry in arr {
+                match entry {
+                  Json.Object(o) => {
+                    items = list_push<Item>(items, Item { id: get_str(o, "id"), name: get_str(o, "name"), qty: get_int(o, "qty") })
+                  }
+                  _ => {}
+                }
+              }
+            }
+            _ => return Err("bad_v1_items")
+          }
+          return Ok(PageData { items: items, next_cursor: get_opt_str(root, "next"), partial: false })
+        }
+      }
+    }
+    _ => return Err("bad_json")
+  }
+}
+
+function parse_retry_after_capped_ms(raw: Text) -> I64 {
+  const s = text_trim(raw)
+  if s == "" {
+    return 20
+  }
+  var all_zero = true
+  for c in text_codes(s) {
+    if c < 48 || c > 57 {
+      return 20
+    }
+    if c != 48 {
+      all_zero = false
+    }
+  }
+  if all_zero {
+    return 0
+  }
+  return 1000
+}
+
+function fetch_page(url: Text, token: Text, cfg: web_client.ClientConfig) -> Result<web_client.ClientResponse, Text>
+effects { net, clock, fs }
+{
+  var hdrs = map_empty<Text, Text>()
+  hdrs = web_client.with_bearer(hdrs, token)
+  hdrs = web_client.with_header(hdrs, "X-Client-Version", "2")
+  const req = web_client.ClientRequest { method: "GET", url: url, headers: hdrs, body: b"" }
+  var attempt = 0
+  while attempt <= 3 {
+    const resp = web_client.request(req, cfg)?
+    if resp.status == 200 || resp.status == 206 {
+      return Ok(resp)
+    }
+    if resp.status == 429 || resp.status == 503 {
+      if attempt == 3 {
+        return Err("retries_exhausted status=" + text_of_int(resp.status))
+      }
+      const delay = match web_client.header(resp, "retry-after") {
+        Some(ra) => parse_retry_after_capped_ms(ra)
+        None => 20
+      }
+      if delay > 0 {
+        sleep_ms(delay)
+      }
+      attempt = attempt + 1
+    } else {
+      return Err("http=" + text_of_int(resp.status))
+    }
+  }
+  return Err("retries_exhausted status=503")
+}
+
+function sync_all(base_url: Text, token: Text, max_items: I64) -> Result<List<Text>, Text>
+effects { net, clock, fs }
+{
+  const cfg = web_client.default_config()
+  var seen_ids = map_empty<Text, Bool>()
+  var seen_cursors = map_empty<Text, Bool>()
+  var items: List<Item> = []
+  var cursor: Option<Text> = None
+  var pages = 0
+  var partial = false
+
+  if max_items <= 0 {
+    return Ok(["SUMMARY count=0 pages=0 partial=false"])
+  }
+
+  while true {
+    const url = match cursor {
+      None => base_url + "/items?limit=3"
+      Some(c) => base_url + "/items?limit=3&cursor=" + percent_encode(bytes_of_text(c))
+    }
+    const resp = fetch_page(url, token, cfg)?
+    pages = pages + 1
+    if resp.status == 206 {
+      partial = true
+    }
+    match web_client.header(resp, "x-partial-response") {
+      Some(v) => {
+        if text_lower(text_trim(v)) == "true" {
+          partial = true
+        }
+      }
+      None => {}
+    }
+    const j = web_client.response_json(resp)?
+    const pg = parse_page(j)?
+    if pg.partial {
+      partial = true
+    }
+    for it in pg.items {
+      if list_length<Item>(items) >= max_items {
+        break
+      }
+      if !map_has<Text, Bool>(seen_ids, it.id) {
+        seen_ids = map_set<Text, Bool>(seen_ids, it.id, true)
+        items = list_push<Item>(items, it)
+      }
+    }
+    if list_length<Item>(items) >= max_items {
+      break
+    }
+    match pg.next_cursor {
+      None => break
+      Some(nc) => {
+        if map_has<Text, Bool>(seen_cursors, nc) {
+          return Err("cursor_loop")
+        }
+        seen_cursors = map_set<Text, Bool>(seen_cursors, nc, true)
+        cursor = Some(nc)
+      }
+    }
+  }
+
+  var lines: List<Text> = []
+  for it in items {
+    lines = list_push<Text>(lines, "ITEM " + it.id + " " + it.name + " " + text_of_int(it.qty))
+  }
+  lines = list_push<Text>(lines, "SUMMARY count=" + text_of_int(list_length<Item>(items)) + " pages=" + text_of_int(pages) + " partial=" + (if partial { "true" } else { "false" }))
+  return Ok(lines)
+}

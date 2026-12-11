@@ -1,0 +1,266 @@
+module planner
+
+type Pkg = record {
+  name: Text
+  deps: List<Text>
+  cost: I64
+}
+
+type PlanResult = union {
+  Plan(List<Text>, I64)
+  MissingDep(Text, Text)
+  Cycle(List<Text>)
+}
+
+type Frame = record {
+  node: Text
+  next_idx: I64
+}
+
+function index_pkgs(pkgs: List<Pkg>) -> Map<Text, Pkg> {
+  var m = map_empty<Text, Pkg>()
+  for p in pkgs {
+    m = map_set<Text, Pkg>(m, p.name, p)
+  }
+  return m
+}
+
+function dedup_sorted(xs: List<Text>) -> List<Text> {
+  const sorted = list_sort<Text>(xs)
+  var out: List<Text> = []
+  var prev = ""
+  var has_prev = false
+  for x in sorted {
+    if !has_prev || x != prev {
+      out = list_push<Text>(out, x)
+      prev = x
+      has_prev = true
+    }
+  }
+  return out
+}
+
+function find_missing(pkgs: List<Pkg>, by_name: Map<Text, Pkg>) -> Option<List<Text>> {
+  var has = false
+  var best_pkg = ""
+  var best_dep = ""
+  for p in pkgs {
+    for d in p.deps {
+      if !map_has<Text, Pkg>(by_name, d) {
+        if !has || p.name < best_pkg || (p.name == best_pkg && d < best_dep) {
+          has = true
+          best_pkg = p.name
+          best_dep = d
+        }
+      }
+    }
+  }
+  if has {
+    return Some([best_pkg, best_dep])
+  }
+  return None
+}
+
+/// Iterative 3-color DFS cycle detection (0=unvisited, 1=active, 2=done) with explicit stack.
+function find_cycle_iter(start_nodes: List<Text>, by_name: Map<Text, Pkg>) -> Option<List<Text>> {
+  var state = map_empty<Text, I64>()
+  for start in start_nodes {
+    if map_get_or<Text, I64>(state, start, 0) != 0 {
+      continue
+    }
+    state = map_set<Text, I64>(state, start, 1)
+    var frames: List<Frame> = [Frame { node: start, next_idx: 0 }]
+    var path: List<Text> = [start]
+    while list_length<Frame>(frames) > 0 {
+      const top_i = list_length<Frame>(frames) - 1
+      const fr = frames[top_i]
+      const deps = match map_get<Text, Pkg>(by_name, fr.node) {
+        Some(p) => p.deps
+        None => []
+      }
+      if fr.next_idx < list_length<Text>(deps) {
+        const d = deps[fr.next_idx]
+        frames = list_set<Frame>(frames, top_i, Frame { node: fr.node, next_idx: fr.next_idx + 1 })
+        const d_state = map_get_or<Text, I64>(state, d, 0)
+        if d_state == 1 {
+          match list_index_of<Text>(path, d) {
+            Some(pos) => return Some(list_push<Text>(list_slice<Text>(path, pos, list_length<Text>(path)), d))
+            None => return Some([d, d])
+          }
+        }
+        if d_state == 0 {
+          state = map_set<Text, I64>(state, d, 1)
+          frames = list_push<Frame>(frames, Frame { node: d, next_idx: 0 })
+          path = list_push<Text>(path, d)
+        }
+      } else {
+        state = map_set<Text, I64>(state, fr.node, 2)
+        frames = list_remove<Frame>(frames, top_i)
+        path = list_remove<Text>(path, list_length<Text>(path) - 1)
+      }
+    }
+  }
+  return None
+}
+
+/// Binary min-heap push for O(log V) lexicographical ready-set insertion.
+function heap_push(heap: List<Text>, val: Text) -> List<Text> {
+  var h = list_push<Text>(heap, val)
+  var i = list_length<Text>(h) - 1
+  while i > 0 {
+    const parent = (i - 1) / 2
+    if h[i] < h[parent] {
+      const tmp = h[parent]
+      h = list_set<Text>(h, parent, h[i])
+      h = list_set<Text>(h, i, tmp)
+      i = parent
+    } else {
+      break
+    }
+  }
+  return h
+}
+
+/// Binary min-heap pop returning the remaining heap (caller reads heap[0] first).
+function heap_pop(heap: List<Text>) -> List<Text> {
+  const n = list_length<Text>(heap)
+  if n <= 1 {
+    return []
+  }
+  var h = list_set<Text>(heap, 0, heap[n - 1])
+  h = list_remove<Text>(h, n - 1)
+  const m = list_length<Text>(h)
+  var i = 0
+  while true {
+    const l = 2 * i + 1
+    const r = 2 * i + 2
+    var smallest = i
+    if l < m && h[l] < h[smallest] {
+      smallest = l
+    }
+    if r < m && h[r] < h[smallest] {
+      smallest = r
+    }
+    if smallest == i {
+      break
+    }
+    const tmp = h[i]
+    h = list_set<Text>(h, i, h[smallest])
+    h = list_set<Text>(h, smallest, tmp)
+    i = smallest
+  }
+  return h
+}
+
+function plan_build(pkgs: List<Pkg>) -> PlanResult {
+  const by_name = index_pkgs(pkgs)
+  match find_missing(pkgs, by_name) {
+    Some(pair) => return PlanResult.MissingDep(pair[0], pair[1])
+    None => {
+    }
+  }
+  const names = list_sort<Text>(list_map<Pkg, Text>(pkgs, fn(p: Pkg) -> Text { return p.name }))
+  match find_cycle_iter(names, by_name) {
+    Some(cyc) => return PlanResult.Cycle(cyc)
+    None => {
+    }
+  }
+  var indeg = map_empty<Text, I64>()
+  var rev = map_empty<Text, List<Text>>()
+  for name in names {
+    indeg = map_set<Text, I64>(indeg, name, 0)
+    rev = map_set<Text, List<Text>>(rev, name, [])
+  }
+  for name in names {
+    match map_get<Text, Pkg>(by_name, name) {
+      Some(p) => {
+        const udeps = dedup_sorted(p.deps)
+        indeg = map_set<Text, I64>(indeg, name, list_length<Text>(udeps))
+        for d in udeps {
+          rev = map_update<Text, List<Text>>(rev, d, [], fn(prev: List<Text>) -> List<Text> { return list_push<Text>(prev, name) })
+        }
+      }
+      None => {
+      }
+    }
+  }
+  var ready: List<Text> = []
+  for name in names {
+    if map_get_or<Text, I64>(indeg, name, 0) == 0 {
+      ready = heap_push(ready, name)
+    }
+  }
+  var order: List<Text> = []
+  while list_length<Text>(ready) > 0 {
+    const cur = ready[0]
+    ready = heap_pop(ready)
+    order = list_push<Text>(order, cur)
+    const dependents = map_get_or<Text, List<Text>>(rev, cur, [])
+    for dep_of in dependents {
+      const next_deg = map_get_or<Text, I64>(indeg, dep_of, 0) - 1
+      indeg = map_set<Text, I64>(indeg, dep_of, next_deg)
+      if next_deg == 0 {
+        ready = heap_push(ready, dep_of)
+      }
+    }
+  }
+  var dp = map_empty<Text, I64>()
+  var best = 0
+  for name in order {
+    match map_get<Text, Pkg>(by_name, name) {
+      Some(p) => {
+        var max_dep = 0
+        for d in p.deps {
+          const dc = map_get_or<Text, I64>(dp, d, 0)
+          if dc > max_dep {
+            max_dep = dc
+          }
+        }
+        const total = p.cost + max_dep
+        dp = map_set<Text, I64>(dp, name, total)
+        if total > best {
+          best = total
+        }
+      }
+      None => {
+      }
+    }
+  }
+  return PlanResult.Plan(order, best)
+}
+
+function transitive_deps(pkgs: List<Pkg>, target: Text) -> Result<List<Text>, Text> {
+  const by_name = index_pkgs(pkgs)
+  if !map_has<Text, Pkg>(by_name, target) {
+    return Err("unknown package: " + target)
+  }
+  match find_cycle_iter([target], by_name) {
+    Some(cyc) => return Err("cycle: " + text_join(cyc, "->"))
+    None => {
+    }
+  }
+  var visited = map_empty<Text, Bool>()
+  var queue = [target]
+  var qi = 0
+  var deps_out: List<Text> = []
+  while qi < list_length<Text>(queue) {
+    const cur = queue[qi]
+    qi = qi + 1
+    match map_get<Text, Pkg>(by_name, cur) {
+      None => return Err("missing dependency: " + cur)
+      Some(p) => {
+        for d in p.deps {
+          if !map_has<Text, Pkg>(by_name, d) {
+            return Err("missing dependency: " + d)
+          }
+          if !map_has<Text, Bool>(visited, d) {
+            visited = map_set<Text, Bool>(visited, d, true)
+            deps_out = list_push<Text>(deps_out, d)
+            queue = list_push<Text>(queue, d)
+          }
+        }
+      }
+    }
+  }
+  return Ok(list_sort<Text>(deps_out))
+}

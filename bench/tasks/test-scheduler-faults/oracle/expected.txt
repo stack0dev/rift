@@ -1,0 +1,11 @@
+next=13,23,3
+win=0:high_a,0:high_b,0:low,5:adj,10:high_a,10:high_b,10:low,15:adj
+conf=0:high_a-high_b,0:high_a-low,0:high_b-low
+dup=ERR
+ref_tests=OK
+mutant_m1_next_exact=KILLED
+mutant_m2_end_inclusive=KILLED
+mutant_m3_prio_asc=KILLED
+mutant_m4_adj_overlap=KILLED
+mutant_m5_dup_id=KILLED
+mutants_killed=5/5

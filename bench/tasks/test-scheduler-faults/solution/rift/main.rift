@@ -1,0 +1,15 @@
+module main
+
+import tests
+
+function main() -> Unit
+effects { io }
+{
+  match tests.run_tests() {
+    Ok(_) => print("TESTS_OK")
+    Err(msg) => {
+      print("TESTS_FAIL: " + msg)
+      set_exit_status(1)
+    }
+  }
+}

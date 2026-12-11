@@ -1,0 +1,58 @@
+module sync_client
+
+import web_client
+
+type Item = record {
+  id: Text
+  name: Text
+  qty: I64
+}
+
+function get_str(obj: Map<Text, Json>, key: Text) -> Text {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Text(s)) => return s
+    _ => return ""
+  }
+}
+
+function get_int(obj: Map<Text, Json>, key: Text) -> I64 {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Int(n)) => return n
+    _ => return 0
+  }
+}
+
+function sync_all(base_url: Text, token: Text, max_items: I64) -> Result<List<Text>, Text>
+effects { net, clock, fs }
+{
+  const cfg = web_client.default_config()
+  const url = base_url + "/items?limit=3"
+  const resp = web_client.get(url, cfg)?
+  if resp.status != 200 {
+    return Err("http=" + text_of_int(resp.status))
+  }
+  const j = web_client.response_json(resp)?
+  var lines: List<Text> = []
+  var count = 0
+  match j {
+    Json.Object(root) => {
+      match map_get<Text, Json>(root, "items") {
+        Some(Json.Array(arr)) => {
+          for entry in arr {
+            match entry {
+              Json.Object(o) => {
+                lines = list_push<Text>(lines, "ITEM " + get_str(o, "id") + " " + get_str(o, "name") + " " + text_of_int(get_int(o, "qty")))
+                count = count + 1
+              }
+              _ => {}
+            }
+          }
+        }
+        _ => {}
+      }
+    }
+    _ => return Err("bad_json")
+  }
+  lines = list_push<Text>(lines, "SUMMARY count=" + text_of_int(count) + " pages=1 partial=false")
+  return Ok(lines)
+}

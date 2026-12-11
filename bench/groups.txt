@@ -55,3 +55,9 @@ prove-contract                      rift-favored   # Rift enforces zero open sto
 trace-channel-race                  rift-favored   # Rift gives a recorded multi-threaded `failing.trace` (`rift run --tasks 4 --record`) with channel send/receive counts; TypeScript gives the failing log
 build-http-service                  neutral        # greenfield HTTP/1.1 + HMAC-SHA256 webhook + JSON-RPC 2.0 service tested identically via a black-box HTTP client in both languages
 change-cross-module-refactor-large  neutral        # 32-module currency-tagged Money refactor with identical domain rules, zero-decimal JPY handling, and cross-currency aggregation traps in both languages
+
+# Bench v4 (bench/measured-v4.txt): non-billing, language-neutral held-out split.
+fix-dep-planner-dag                 neutral        # DAG planner with 30-layer diamond + 300-node resource bound, exact cycle path, and lex topological order in both languages
+build-crash-safe-store              neutral        # multi-process WAL + snapshot crash recovery and v1-to-v2 schema migration tested identically via CLI in both languages
+test-scheduler-faults               neutral        # fault localization + contract test authoring verified against an independent reference and 5 hidden mutants in both languages
+integrate-paginated-api             neutral        # paginated HTTP client across v1/v2 envelopes, retries, early stop, and loop guard (built-in web_client vs Node fetch)

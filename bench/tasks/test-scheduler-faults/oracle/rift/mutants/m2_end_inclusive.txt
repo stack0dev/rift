@@ -1,0 +1,134 @@
+module scheduler
+
+type Job = record {
+  id: Text
+  interval_min: I64
+  offset_min: I64
+  duration_min: I64
+  priority: I64
+}
+
+type RunSlot = record {
+  minute: I64
+  job_id: Text
+  priority: I64
+}
+
+type Conflict = record {
+  minute: I64
+  job_a: Text
+  job_b: Text
+}
+
+function validate_job(j: Job) -> Result<Unit, Text> {
+  if j.id == "" {
+    return Err("empty job id")
+  }
+  if j.interval_min < 1 {
+    return Err("interval must be >= 1")
+  }
+  if j.offset_min < 0 || j.offset_min >= j.interval_min {
+    return Err("offset out of range")
+  }
+  if j.duration_min < 1 || j.duration_min > j.interval_min {
+    return Err("duration out of range")
+  }
+  if j.priority < 0 {
+    return Err("priority must be >= 0")
+  }
+  return Ok(())
+}
+
+function next_run(j: Job, from_min: I64) -> Result<I64, Text> {
+  validate_job(j)?
+  if from_min < 0 {
+    return Err("from_min must be >= 0")
+  }
+  if from_min <= j.offset_min {
+    return Ok(j.offset_min)
+  }
+  const delta = from_min - j.offset_min
+  const k = (delta + j.interval_min - 1) / j.interval_min
+  return Ok(j.offset_min + k * j.interval_min)
+}
+
+function validate_jobs_and_window(jobs: List<Job>, start_min: I64, end_min: I64) -> Result<Unit, Text> {
+  if start_min < 0 || end_min < start_min {
+    return Err("invalid window")
+  }
+  var seen = map_empty<Text, Bool>()
+  for j in jobs {
+    validate_job(j)?
+    if map_has<Text, Bool>(seen, j.id) { return Err("duplicate job id: " + j.id) }
+    seen = map_set<Text, Bool>(seen, j.id, true)
+  }
+  return Ok(())
+}
+
+function slot_less(a: RunSlot, b: RunSlot) -> Bool {
+  if a.minute != b.minute {
+    return a.minute < b.minute
+  }
+  if a.priority != b.priority {
+    return a.priority > b.priority
+  }
+  return a.job_id < b.job_id
+}
+
+function schedule_window(jobs: List<Job>, start_min: I64, end_min: I64) -> Result<List<RunSlot>, Text> {
+  validate_jobs_and_window(jobs, start_min, end_min)?
+  var out: List<RunSlot> = []
+  for j in jobs {
+    var t = next_run(j, start_min)?
+    while t <= end_min {
+      out = list_push<RunSlot>(out, RunSlot { minute: t, job_id: j.id, priority: j.priority })
+      t = t + j.interval_min
+    }
+  }
+  return Ok(list_sort_by<RunSlot>(out, slot_less))
+}
+
+function is_running_at(j: Job, m: I64) -> Bool {
+  if m < j.offset_min {
+    return false
+  }
+  const phase = (m - j.offset_min) % j.interval_min
+  return phase < j.duration_min
+}
+
+function conflict_less(a: Conflict, b: Conflict) -> Bool {
+  if a.minute != b.minute {
+    return a.minute < b.minute
+  }
+  if a.job_a != b.job_a {
+    return a.job_a < b.job_a
+  }
+  return a.job_b < b.job_b
+}
+
+function detect_conflicts(jobs: List<Job>, start_min: I64, end_min: I64) -> Result<List<Conflict>, Text> {
+  validate_jobs_and_window(jobs, start_min, end_min)?
+  const n = list_length<Job>(jobs)
+  var out: List<Conflict> = []
+  var i = 0
+  while i < n {
+    var k = i + 1
+    while k < n {
+      const ja = jobs[i]
+      const jb = jobs[k]
+      var m = start_min
+      while m < end_min {
+        if is_running_at(ja, m) && is_running_at(jb, m) {
+          const a_id = if ja.id < jb.id { ja.id } else { jb.id }
+          const b_id = if ja.id < jb.id { jb.id } else { ja.id }
+          out = list_push<Conflict>(out, Conflict { minute: m, job_a: a_id, job_b: b_id })
+          break
+        }
+        m = m + 1
+      }
+      k = k + 1
+    }
+    i = i + 1
+  }
+  return Ok(list_sort_by<Conflict>(out, conflict_less))
+}

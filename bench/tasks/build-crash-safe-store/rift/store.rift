@@ -1,0 +1,191 @@
+module store
+
+type Doc = record {
+  id: Text
+  title: Text
+  tags: List<Text>
+  archived: Bool
+}
+
+type State = record {
+  seq: I64
+  docs: Map<Text, Doc>
+}
+
+function normalize_tags_csv(raw: Text) -> List<Text> {
+  var out: List<Text> = []
+  for part in text_split(raw, ",") {
+    const t = text_trim(part)
+    if t != "" {
+      out = list_push<Text>(out, t)
+    }
+  }
+  return out
+}
+
+function get_str(obj: Map<Text, Json>, key: Text) -> Text {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Text(s)) => return s
+    _ => return ""
+  }
+}
+
+function get_int(obj: Map<Text, Json>, key: Text) -> I64 {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Int(n)) => return n
+    _ => return 0
+  }
+}
+
+function get_bool(obj: Map<Text, Json>, key: Text) -> Bool {
+  match map_get<Text, Json>(obj, key) {
+    Some(Json.Bool(b)) => return b
+    _ => return false
+  }
+}
+
+function load_state(dir: Text) -> Result<State, Text>
+effects { fs }
+{
+  var docs = map_empty<Text, Doc>()
+  var seq = 0
+  const snap_path = dir + "/snapshot.json"
+  if file_exists(snap_path) {
+    const raw = file_read(snap_path)?
+    match json_parse(raw) {
+      Ok(Json.Object(obj)) => {
+        seq = get_int(obj, "seq")
+        match map_get<Text, Json>(obj, "records") {
+          Some(Json.Array(items)) => {
+            for item in items {
+              match item {
+                Json.Object(r) => {
+                  var tags: List<Text> = []
+                  match map_get<Text, Json>(r, "tags") {
+                    Some(Json.Array(ts)) => {
+                      for t in ts {
+                        match t {
+                          Json.Text(s) => tags = list_push<Text>(tags, s)
+                          _ => {}
+                        }
+                      }
+                    }
+                    _ => {}
+                  }
+                  const d = Doc { id: get_str(r, "id"), title: get_str(r, "title"), tags: tags, archived: get_bool(r, "archived") }
+                  docs = map_set<Text, Doc>(docs, d.id, d)
+                }
+                _ => {}
+              }
+            }
+          }
+          _ => {}
+        }
+      }
+      _ => return Err("bad snapshot")
+    }
+  }
+  const wal_path = dir + "/wal.log"
+  if file_exists(wal_path) {
+    const raw = file_read(wal_path)?
+    for line in text_split(raw, "\n") {
+      const trimmed = text_trim(line)
+      if trimmed == "" {
+        continue
+      }
+      const parsed = json_parse(trimmed)?
+      match parsed {
+        Json.Object(obj) => {
+          const op = get_str(obj, "op")
+          const id = get_str(obj, "id")
+          const s = get_int(obj, "seq")
+          if s > seq {
+            seq = s
+          }
+          if op == "put" {
+            var tags: List<Text> = []
+            match map_get<Text, Json>(obj, "tags") {
+              Some(Json.Array(ts)) => {
+                for t in ts {
+                  match t {
+                    Json.Text(sv) => tags = list_push<Text>(tags, sv)
+                    _ => {}
+                  }
+                }
+              }
+              _ => {}
+            }
+            docs = map_set<Text, Doc>(docs, id, Doc { id: id, title: get_str(obj, "title"), tags: tags, archived: get_bool(obj, "archived") })
+          } else if op == "delete" {
+            docs = map_remove<Text, Doc>(docs, id)
+          }
+        }
+        _ => return Err("corrupt_wal")
+      }
+    }
+  }
+  return Ok(State { seq: seq, docs: docs })
+}
+
+function doc_json(d: Doc) -> Text {
+  var tag_jsons: List<Json> = []
+  for t in d.tags {
+    tag_jsons = list_push<Json>(tag_jsons, Json.Text(t))
+  }
+  var obj = map_empty<Text, Json>()
+  obj = map_set<Text, Json>(obj, "archived", Json.Bool(d.archived))
+  obj = map_set<Text, Json>(obj, "id", Json.Text(d.id))
+  obj = map_set<Text, Json>(obj, "tags", Json.Array(tag_jsons))
+  obj = map_set<Text, Json>(obj, "title", Json.Text(d.title))
+  obj = map_set<Text, Json>(obj, "v", Json.Int(2))
+  return json_text(Json.Object(obj))
+}
+
+function run_cmd(dir: Text, args: List<Text>) -> Result<List<Text>, Text>
+effects { fs }
+{
+  if list_length<Text>(args) == 0 {
+    return Err("missing command")
+  }
+  const st = load_state(dir)?
+  const cmd = args[0]
+  if cmd == "put" && list_length<Text>(args) >= 4 {
+    const next_seq = st.seq + 1
+    const tags = normalize_tags_csv(args[3])
+    var tag_jsons: List<Json> = []
+    for t in tags {
+      tag_jsons = list_push<Json>(tag_jsons, Json.Text(t))
+    }
+    var obj = map_empty<Text, Json>()
+    obj = map_set<Text, Json>(obj, "seq", Json.Int(next_seq))
+    obj = map_set<Text, Json>(obj, "op", Json.Text("put"))
+    obj = map_set<Text, Json>(obj, "v", Json.Int(2))
+    obj = map_set<Text, Json>(obj, "id", Json.Text(args[1]))
+    obj = map_set<Text, Json>(obj, "title", Json.Text(args[2]))
+    obj = map_set<Text, Json>(obj, "tags", Json.Array(tag_jsons))
+    obj = map_set<Text, Json>(obj, "archived", Json.Bool(false))
+    file_append(dir + "/wal.log", json_text(Json.Object(obj)) + "\n")?
+    return Ok(["OK seq=" + text_of_int(next_seq)])
+  }
+  if cmd == "get" && list_length<Text>(args) >= 2 {
+    match map_get<Text, Doc>(st.docs, args[1]) {
+      Some(d) => return Ok([doc_json(d)])
+      None => return Ok(["NOT_FOUND"])
+    }
+  }
+  if cmd == "list" {
+    const keys = list_sort<Text>(map_keys<Text, Doc>(st.docs))
+    if list_length<Text>(keys) == 0 {
+      return Ok(["EMPTY"])
+    }
+    var lines: List<Text> = []
+    for k in keys {
+      match map_get<Text, Doc>(st.docs, k) {
+        Some(d) => lines = list_push<Text>(lines, d.id + "|" + d.title + "|" + text_join(d.tags, ",") + "|archived=" + (if d.archived { "true" } else { "false" }) + "|v=2")
+        None => {}
+      }
+    }
+    return Ok(lines)
+  }
+  return Err("unsupported command: " + cmd)
+}
