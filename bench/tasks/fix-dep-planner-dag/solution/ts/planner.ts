@@ -21,46 +21,73 @@ function indexPkgs(pkgs: Pkg[]): Map<string, Pkg> {
 
 function findCycle(startNodes: string[], byName: Map<string, Pkg>): string[] | null {
   const state = new Map<string, number>();
-  const stack: string[] = [];
-  function dfs(u: string): string[] | null {
-    state.set(u, 1);
-    stack.push(u);
-    const p = byName.get(u);
-    if (p) {
-      for (const d of p.deps) {
+  for (const start of startNodes) {
+    if ((state.get(start) ?? 0) !== 0) continue;
+    state.set(start, 1);
+    const frames: Array<{ node: string; idx: number }> = [{ node: start, idx: 0 }];
+    const path: string[] = [start];
+    while (frames.length > 0) {
+      const top = frames[frames.length - 1];
+      const deps = byName.get(top.node)?.deps ?? [];
+      if (top.idx < deps.length) {
+        const d = deps[top.idx++];
         const st = state.get(d) ?? 0;
         if (st === 1) {
-          const idx = stack.indexOf(d);
-          return [...stack.slice(idx), d];
+          const pos = path.indexOf(d);
+          return pos >= 0 ? [...path.slice(pos), d] : [d, d];
         }
         if (st === 0) {
-          const cyc = dfs(d);
-          if (cyc) return cyc;
+          state.set(d, 1);
+          frames.push({ node: d, idx: 0 });
+          path.push(d);
         }
+      } else {
+        state.set(top.node, 2);
+        frames.pop();
+        path.pop();
       }
-    }
-    stack.pop();
-    state.set(u, 2);
-    return null;
-  }
-  for (const name of startNodes) {
-    if ((state.get(name) ?? 0) === 0) {
-      const cyc = dfs(name);
-      if (cyc) return cyc;
     }
   }
   return null;
 }
 
-function insertSorted(arr: string[], val: string): void {
-  let lo = 0;
-  let hi = arr.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (arr[mid] < val) lo = mid + 1;
-    else hi = mid;
+function heapPush(heap: string[], val: string): void {
+  heap.push(val);
+  let i = heap.length - 1;
+  while (i > 0) {
+    const parent = (i - 1) >> 1;
+    if (heap[i] < heap[parent]) {
+      const tmp = heap[parent];
+      heap[parent] = heap[i];
+      heap[i] = tmp;
+      i = parent;
+    } else {
+      break;
+    }
   }
-  arr.splice(lo, 0, val);
+}
+
+function heapPop(heap: string[]): string {
+  const top = heap[0];
+  const last = heap.pop()!;
+  if (heap.length > 0) {
+    heap[0] = last;
+    let i = 0;
+    const n = heap.length;
+    while (true) {
+      const l = 2 * i + 1;
+      const r = 2 * i + 2;
+      let smallest = i;
+      if (l < n && heap[l] < heap[smallest]) smallest = l;
+      if (r < n && heap[r] < heap[smallest]) smallest = r;
+      if (smallest === i) break;
+      const tmp = heap[i];
+      heap[i] = heap[smallest];
+      heap[smallest] = tmp;
+      i = smallest;
+    }
+  }
+  return top;
 }
 
 export function planBuild(pkgs: Pkg[]): PlanResult {
@@ -99,16 +126,16 @@ export function planBuild(pkgs: Pkg[]): PlanResult {
   }
   const ready: string[] = [];
   for (const name of names) {
-    if (indeg.get(name) === 0) ready.push(name);
+    if (indeg.get(name) === 0) heapPush(ready, name);
   }
   const order: string[] = [];
   while (ready.length > 0) {
-    const cur = ready.shift()!;
+    const cur = heapPop(ready);
     order.push(cur);
     for (const depOf of rev.get(cur)!) {
       const next = indeg.get(depOf)! - 1;
       indeg.set(depOf, next);
-      if (next === 0) insertSorted(ready, depOf);
+      if (next === 0) heapPush(ready, depOf);
     }
   }
   const dp = new Map<string, number>();

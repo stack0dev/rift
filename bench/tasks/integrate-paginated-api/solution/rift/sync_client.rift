@@ -97,6 +97,26 @@ function parse_page(j: Json) -> Result<PageData, Text> {
   }
 }
 
+function parse_retry_after_capped_ms(raw: Text) -> I64 {
+  const s = text_trim(raw)
+  if s == "" {
+    return 20
+  }
+  var all_zero = true
+  for c in text_codes(s) {
+    if c < 48 || c > 57 {
+      return 20
+    }
+    if c != 48 {
+      all_zero = false
+    }
+  }
+  if all_zero {
+    return 0
+  }
+  return 1000
+}
+
 function fetch_page(url: Text, token: Text, cfg: web_client.ClientConfig) -> Result<web_client.ClientResponse, Text>
 effects { net, clock, fs }
 {
@@ -115,10 +135,7 @@ effects { net, clock, fs }
         return Err("retries_exhausted status=" + text_of_int(resp.status))
       }
       const delay = match web_client.header(resp, "retry-after") {
-        Some(ra) => match web_client.parse_retry_after_ms(ra) {
-          Some(ms) => int_min(ms, 1000)
-          None => 20
-        }
+        Some(ra) => parse_retry_after_capped_ms(ra)
         None => 20
       }
       if delay > 0 {

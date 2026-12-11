@@ -77,10 +77,14 @@ export function runCmd(dir: string, args: string[]): { ok: true; lines: string[]
   if (cmd === "put" && args.length >= 4) {
     const nextSeq = st.seq + 1;
     const tags = normalizeTagsCsv(args[3]);
-    fs.appendFileSync(
-      path.join(dir, "wal.log"),
-      JSON.stringify({ seq: nextSeq, op: "put", v: 2, id: args[1], title: args[2], tags, archived: false }) + "\n",
-    );
+    try {
+      fs.appendFileSync(
+        path.join(dir, "wal.log"),
+        JSON.stringify({ seq: nextSeq, op: "put", v: 2, id: args[1], title: args[2], tags, archived: false }) + "\n",
+      );
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
     return { ok: true, lines: [`OK seq=${nextSeq}`] };
   }
   if (cmd === "get" && args.length >= 2) {

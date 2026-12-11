@@ -22,16 +22,16 @@ export type Res<T> = { ok: true; value: T } | { ok: false; error: string };
 
 export function validateJob(j: Job): Res<null> {
   if (!j.id) return { ok: false, error: "empty job id" };
-  if (!Number.isInteger(j.intervalMin) || j.intervalMin < 1) {
+  if (!Number.isSafeInteger(j.intervalMin) || j.intervalMin < 1) {
     return { ok: false, error: "interval must be >= 1" };
   }
-  if (!Number.isInteger(j.offsetMin) || j.offsetMin < 0 || j.offsetMin >= j.intervalMin) {
+  if (!Number.isSafeInteger(j.offsetMin) || j.offsetMin < 0 || j.offsetMin >= j.intervalMin) {
     return { ok: false, error: "offset out of range" };
   }
-  if (!Number.isInteger(j.durationMin) || j.durationMin < 1 || j.durationMin > j.intervalMin) {
+  if (!Number.isSafeInteger(j.durationMin) || j.durationMin < 1 || j.durationMin > j.intervalMin) {
     return { ok: false, error: "duration out of range" };
   }
-  if (!Number.isInteger(j.priority) || j.priority < 0) {
+  if (!Number.isSafeInteger(j.priority) || j.priority < 0) {
     return { ok: false, error: "priority must be >= 0" };
   }
   return { ok: true, value: null };
@@ -40,17 +40,20 @@ export function validateJob(j: Job): Res<null> {
 export function nextRun(j: Job, fromMin: number): Res<number> {
   const v = validateJob(j);
   if (!v.ok) return v;
-  if (!Number.isInteger(fromMin) || fromMin < 0) {
+  if (!Number.isSafeInteger(fromMin) || fromMin < 0) {
     return { ok: false, error: "fromMin must be >= 0" };
   }
   if (fromMin <= j.offsetMin) return { ok: true, value: j.offsetMin };
   const delta = fromMin - j.offsetMin;
-  const k = Math.floor((delta + j.intervalMin - 1) / j.intervalMin);
-  return { ok: true, value: j.offsetMin + k * j.intervalMin };
+  const r = delta % j.intervalMin;
+  const step = r === 0 ? 0 : j.intervalMin - r;
+  const res = fromMin + step;
+  if (!Number.isSafeInteger(res)) return { ok: false, error: "nextRun overflow" };
+  return { ok: true, value: res };
 }
 
 function validateAll(jobs: Job[], startMin: number, endMin: number): Res<null> {
-  if (!Number.isInteger(startMin) || !Number.isInteger(endMin) || startMin < 0 || endMin < startMin) {
+  if (!Number.isSafeInteger(startMin) || !Number.isSafeInteger(endMin) || startMin < 0 || endMin < startMin) {
     return { ok: false, error: "invalid window" };
   }
   const seen = new Set<string>();
@@ -73,6 +76,7 @@ export function scheduleWindow(jobs: Job[], startMin: number, endMin: number): R
     let t = first.value;
     while (t < endMin) {
       out.push({ minute: t, jobId: j.id, priority: j.priority });
+      if (j.intervalMin >= endMin - t) break;
       t += j.intervalMin;
     }
   }

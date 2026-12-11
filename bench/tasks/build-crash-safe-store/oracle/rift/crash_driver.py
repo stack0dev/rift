@@ -15,8 +15,8 @@ def run_cli(base_cmd: list[str], data_dir: pathlib.Path, args: list[str], expect
     p = subprocess.run(resolved + ["--dir", str(data_dir)] + args, capture_output=True, text=True, timeout=15)
     if expect_ok and p.returncode != 0:
         raise RuntimeError(f"cmd {args} failed rc={p.returncode}: stdout={p.stdout!r} stderr={p.stderr!r}")
-    if not expect_ok and p.returncode == 0:
-        raise RuntimeError(f"cmd {args} unexpectedly succeeded: stdout={p.stdout!r}")
+    if not expect_ok and p.returncode != 1:
+        raise RuntimeError(f"cmd {args} expected exit 1, got rc={p.returncode}: stdout={p.stdout!r}")
     return p.stdout.strip()
 
 
@@ -98,7 +98,7 @@ def main() -> int:
             + json.dumps({"seq": 2, "op": "put", "id": "ok2", "title": "Two", "tags": ["t"]}) + "\n"
         )
         out4 = run_cli(base_cmd, d4, ["list"], expect_ok=False)
-        print("s4_corrupt=" + ("OK" if "ERR" in out4 else "BAD"))
+        print("s4_corrupt=" + ("OK" if out4 == "ERR corrupt_wal" else f"BAD({out4})"))
 
     return 0
 

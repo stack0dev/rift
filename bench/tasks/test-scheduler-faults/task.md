@@ -17,6 +17,8 @@ Your job is twofold:
 
 A `Job` has `{ id, interval_min, offset_min, duration_min, priority }`
 (TypeScript camelCase: `{ id, intervalMin, offsetMin, durationMin, priority }`).
+All integer time and priority arguments are bounded to `0 .. 1_000_000_000`
+(`1 <= interval <= 1_000_000_000`).
 A valid job fires at every minute `t >= offset` where `(t - offset) % interval == 0`,
 and occupies the half-open interval `[t, t + duration)`.
 

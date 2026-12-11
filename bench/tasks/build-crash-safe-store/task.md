@@ -6,14 +6,17 @@ compactions or migrations, and upgrades legacy v1 snapshots to v2.
 
 ## CLI Interface
 
-Every invocation runs as a fresh process against a data directory:
+Every invocation runs sequentially (one process at a time; concurrent writers
+are out of scope) as a fresh process against a data directory:
 - TypeScript: `node --experimental-strip-types main.ts --dir <DIR> <command> [args...]`
 - Rift: `rift run . -- --dir <DIR> <command> [args...]`
 
 ### Commands
 1. `put <id> <title> <tags_csv>`
+   - Rejects empty `<id>` with `ERR invalid_id` and exit status 1.
    - Splits `tags_csv` on `,`, trims whitespace on each tag, drops empty tags,
-     deduplicates, and sorts tags lexicographically.
+     deduplicates, and sorts tags lexicographically by Unicode code point (ASCII
+     strings sort identically under code-point and UTF-16 order).
    - Appends a v2 WAL record with `seq = max_seen_seq + 1` and `archived: false`
      (overwriting any existing record with the same `id`).
    - Prints `OK seq=<N>`.
@@ -32,8 +35,10 @@ Every invocation runs as a fresh process against a data directory:
      `<id>|<title>|<comma_joined_tags>|archived=<true|false>|v=2`
    - If empty, prints `EMPTY`.
 6. `migrate`
-   - Recovers state (converting any v1 records to v2), persists a `schema_version: 2`
-     `snapshot.json` at `seq = max_seen_seq`, truncates `wal.log` to empty, and prints:
+   - Recovers state (converting any v1 records to v2), atomically publishes a
+     `schema_version: 2` `snapshot.json` at `seq = max_seen_seq` (write to a
+     temporary file in `<DIR>` then rename over `snapshot.json`), truncates
+     `wal.log` to empty, and prints:
      `MIGRATED <count> seq=<max_seen_seq>`.
    - Must be idempotent when re-run after an interrupted migration.
 7. `compact`

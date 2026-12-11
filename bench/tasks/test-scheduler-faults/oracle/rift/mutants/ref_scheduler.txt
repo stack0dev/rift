@@ -48,7 +48,9 @@ function next_run(j: Job, from_min: I64) -> Result<I64, Text> {
     return Ok(j.offset_min)
   }
   const delta = from_min - j.offset_min
-  const k = (delta + j.interval_min - 1) / j.interval_min
+  const q = delta / j.interval_min
+  const r = delta % j.interval_min
+  const k = if r == 0 { q } else { q + 1 }
   return Ok(j.offset_min + k * j.interval_min)
 }
 
@@ -82,6 +84,9 @@ function schedule_window(jobs: List<Job>, start_min: I64, end_min: I64) -> Resul
     var t = next_run(j, start_min)?
     while t < end_min {
       out = list_push<RunSlot>(out, RunSlot { minute: t, job_id: j.id, priority: j.priority })
+      if j.interval_min >= end_min - t {
+        break
+      }
       t = t + j.interval_min
     }
   }

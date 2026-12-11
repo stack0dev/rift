@@ -10,6 +10,7 @@ type Doc = record {
 type State = record {
   seq: I64
   docs: Map<Text, Doc>
+  had_corrupt_tail: Bool
 }
 
 function dedup_sorted(xs: List<Text>) -> List<Text> {
@@ -38,9 +39,10 @@ function normalize_tags_csv(raw: Text) -> List<Text> {
   return dedup_sorted(out)
 }
 
-function parse_tags(val: Option<Json>) -> List<Text> {
+function parse_tags_strict(val: Option<Json>) -> Option<List<Text>> {
   match val {
-    Some(Json.Text(raw)) => return normalize_tags_csv(raw)
+    None => return Some([])
+    Some(Json.Text(raw)) => return Some(normalize_tags_csv(raw))
     Some(Json.Array(items)) => {
       var out: List<Text> = []
       for it in items {
@@ -51,12 +53,12 @@ function parse_tags(val: Option<Json>) -> List<Text> {
               out = list_push<Text>(out, t)
             }
           }
-          _ => {}
+          _ => return None
         }
       }
-      return dedup_sorted(out)
+      return Some(dedup_sorted(out))
     }
-    _ => return []
+    _ => return None
   }
 }
 
@@ -74,11 +76,25 @@ function req_int(obj: Map<Text, Json>, key: Text) -> Option<I64> {
   }
 }
 
-function get_bool(obj: Map<Text, Json>, key: Text) -> Bool {
-  match map_get<Text, Json>(obj, key) {
-    Some(Json.Bool(b)) => return b
-    _ => return false
+function parse_archived(obj: Map<Text, Json>) -> Option<Bool> {
+  match map_get<Text, Json>(obj, "archived") {
+    None => return Some(false)
+    Some(Json.Bool(b)) => return Some(b)
+    _ => return None
   }
+}
+
+function is_blank_bytes(b: Bytes) -> Bool {
+  var i = 0
+  const n = bytes_length(b)
+  while i < n {
+    const c = int_of_u8(b[i])
+    if c != 32 && c != 9 && c != 13 {
+      return false
+    }
+    i = i + 1
+  }
+  return true
 }
 
 function load_state(dir: Text) -> Result<State, Text>
@@ -87,6 +103,7 @@ effects { fs }
   var docs = map_empty<Text, Doc>()
   var snap_seq = 0
   var max_seq = 0
+  var had_corrupt_tail = false
   const snap_path = dir + "/snapshot.json"
   if file_exists(snap_path) {
     const raw = file_read(snap_path)?
@@ -115,8 +132,16 @@ effects { fs }
                     Some(v) => v
                     None => ""
                   }
-                  const tags = parse_tags(map_get<Text, Json>(r, "tags"))
-                  const archived = get_bool(r, "archived")
+                  var tags: List<Text> = []
+                  match parse_tags_strict(map_get<Text, Json>(r, "tags")) {
+                    Some(ts) => tags = ts
+                    None => return Err("bad_snapshot")
+                  }
+                  var archived = false
+                  match parse_archived(r) {
+                    Some(b) => archived = b
+                    None => return Err("bad_snapshot")
+                  }
                   docs = map_set<Text, Doc>(docs, id, Doc { id: id, title: title, tags: tags, archived: archived })
                 }
                 _ => return Err("bad_snapshot")
@@ -132,74 +157,89 @@ effects { fs }
 
   const wal_path = dir + "/wal.log"
   if file_exists(wal_path) {
-    const raw = file_read(wal_path)?
-    var non_empty: List<Text> = []
-    for line in text_split(raw, "\n") {
-      const trimmed = text_trim(line)
-      if trimmed != "" {
-        non_empty = list_push<Text>(non_empty, trimmed)
+    // Split as raw bytes so a torn multibyte UTF-8 sequence on the final line
+    // does not prevent recovering earlier valid WAL lines.
+    const raw_bytes = file_read_bytes(wal_path)?
+    var non_empty: List<Bytes> = []
+    for line_b in bytes_split(raw_bytes, b"\n") {
+      if !is_blank_bytes(line_b) {
+        non_empty = list_push<Bytes>(non_empty, line_b)
       }
     }
-    const n = list_length<Text>(non_empty)
+    const n = list_length<Bytes>(non_empty)
     var i = 0
     while i < n {
-      const line = non_empty[i]
       const is_last = i == n - 1
-      match json_parse(line) {
+      var line_text = ""
+      match text_of_bytes(non_empty[i]) {
+        Some(t) => line_text = text_trim(t)
+        None => {
+          if is_last {
+            had_corrupt_tail = true
+            break
+          }
+          return Err("corrupt_wal")
+        }
+      }
+      match json_parse(line_text) {
         Err(_) => {
           if is_last {
+            had_corrupt_tail = true
             break
           }
           return Err("corrupt_wal")
         }
         Ok(Json.Object(obj)) => {
-          const s_opt = req_int(obj, "seq")
-          const op_opt = req_str(obj, "op")
-          const id_opt = req_str(obj, "id")
-          const valid = match s_opt {
-            Some(sv) => sv > 0
-            None => false
-          }
-          const ok_fields = valid && (match op_opt { Some(_) => true None => false }) && (match id_opt { Some(iv) => iv != "" None => false })
-          if !ok_fields {
+          const s = match req_int(obj, "seq") { Some(v) => v None => -1 }
+          const op = match req_str(obj, "op") { Some(v) => v None => "" }
+          const id = match req_str(obj, "id") { Some(v) => v None => "" }
+          if s <= 0 || id == "" || (op != "put" && op != "archive" && op != "delete") {
             if is_last {
+              had_corrupt_tail = true
               break
             }
             return Err("corrupt_wal")
           }
-          const s = match s_opt { Some(v) => v None => 0 }
-          const op = match op_opt { Some(v) => v None => "" }
-          const id = match id_opt { Some(v) => v None => "" }
-          if op != "put" && op != "archive" && op != "delete" {
-            if is_last {
-              break
-            }
-            return Err("corrupt_wal")
-          }
-          if s > max_seq {
-            max_seq = s
-          }
-          if s > snap_seq {
-            if op == "put" {
-              const title = match req_str(obj, "title") {
-                Some(v) => v
-                None => ""
+          if op == "put" {
+            const title_opt = req_str(obj, "title")
+            const tags_opt = parse_tags_strict(map_get<Text, Json>(obj, "tags"))
+            const arch_opt = parse_archived(obj)
+            const put_ok = (match title_opt { Some(_) => true None => false }) && (match tags_opt { Some(_) => true None => false }) && (match arch_opt { Some(_) => true None => false })
+            if !put_ok {
+              if is_last {
+                had_corrupt_tail = true
+                break
               }
-              const tags = parse_tags(map_get<Text, Json>(obj, "tags"))
-              const archived = get_bool(obj, "archived")
+              return Err("corrupt_wal")
+            }
+            if s > max_seq {
+              max_seq = s
+            }
+            if s > snap_seq {
+              const title = match title_opt { Some(v) => v None => "" }
+              const tags = match tags_opt { Some(v) => v None => [] }
+              const archived = match arch_opt { Some(v) => v None => false }
               docs = map_set<Text, Doc>(docs, id, Doc { id: id, title: title, tags: tags, archived: archived })
-            } else if op == "archive" {
-              match map_get<Text, Doc>(docs, id) {
-                Some(prev) => docs = map_set<Text, Doc>(docs, id, Doc { ..prev, archived: true })
-                None => {}
+            }
+          } else {
+            if s > max_seq {
+              max_seq = s
+            }
+            if s > snap_seq {
+              if op == "archive" {
+                match map_get<Text, Doc>(docs, id) {
+                  Some(prev) => docs = map_set<Text, Doc>(docs, id, Doc { ..prev, archived: true })
+                  None => {}
+                }
+              } else if op == "delete" {
+                docs = map_remove<Text, Doc>(docs, id)
               }
-            } else if op == "delete" {
-              docs = map_remove<Text, Doc>(docs, id)
             }
           }
         }
         Ok(_) => {
           if is_last {
+            had_corrupt_tail = true
             break
           }
           return Err("corrupt_wal")
@@ -208,7 +248,7 @@ effects { fs }
       i = i + 1
     }
   }
-  return Ok(State { seq: max_seq, docs: docs })
+  return Ok(State { seq: max_seq, docs: docs, had_corrupt_tail: had_corrupt_tail })
 }
 
 function doc_json_val(d: Doc) -> Json {
@@ -226,7 +266,7 @@ function doc_json_val(d: Doc) -> Json {
 }
 
 function write_snapshot(dir: Text, st: State) -> Result<I64, Text>
-effects { fs }
+effects { fs, process }
 {
   const keys = list_sort<Text>(map_keys<Text, Doc>(st.docs))
   var recs: List<Json> = []
@@ -240,19 +280,29 @@ effects { fs }
   snap = map_set<Text, Json>(snap, "records", Json.Array(recs))
   snap = map_set<Text, Json>(snap, "schema_version", Json.Int(2))
   snap = map_set<Text, Json>(snap, "seq", Json.Int(st.seq))
-  file_write(dir + "/snapshot.json", json_text(Json.Object(snap)) + "\n")?
+  // Publish snapshot atomically via temp file + rename before clearing WAL.
+  const tmp_path = dir + "/snapshot.json.tmp"
+  const snap_path = dir + "/snapshot.json"
+  file_write(tmp_path, json_text(Json.Object(snap)) + "\n")?
+  const mv = process_run("mv", ["-f", tmp_path, snap_path])?
+  if mv.status != 0 {
+    return Err("snapshot_rename_failed")
+  }
   file_write(dir + "/wal.log", "")?
   return Ok(list_length<Text>(keys))
 }
 
-function append_wal_line(dir: Text, line: Text) -> Result<Unit, Text>
-effects { fs }
+function append_wal(dir: Text, st: State, line: Text) -> Result<Unit, Text>
+effects { fs, process }
 {
+  if st.had_corrupt_tail {
+    const _ = write_snapshot(dir, st)?
+  }
   const wal_path = dir + "/wal.log"
   if file_exists(wal_path) {
-    const existing = file_read(wal_path)?
-    if text_length(existing) > 0 && !text_ends_with(existing, "\n") {
-      // Previous write crashed mid-line without trailing newline; preserve clean line boundary.
+    const existing = file_read_bytes(wal_path)?
+    const n = bytes_length(existing)
+    if n > 0 && int_of_u8(existing[n - 1]) != 10 {
       file_append(wal_path, "\n" + line + "\n")?
       return Ok(())
     }
@@ -262,7 +312,7 @@ effects { fs }
 }
 
 function run_cmd(dir: Text, args: List<Text>) -> Result<List<Text>, Text>
-effects { fs }
+effects { fs, process }
 {
   if list_length<Text>(args) == 0 {
     return Err("missing command")
@@ -273,6 +323,9 @@ effects { fs }
   const st = load_state(dir)?
   const cmd = args[0]
   if cmd == "put" && list_length<Text>(args) >= 4 {
+    if args[1] == "" {
+      return Err("invalid_id")
+    }
     const next_seq = st.seq + 1
     const tags = normalize_tags_csv(args[3])
     var tag_jsons: List<Json> = []
@@ -287,33 +340,11 @@ effects { fs }
     obj = map_set<Text, Json>(obj, "title", Json.Text(args[2]))
     obj = map_set<Text, Json>(obj, "tags", Json.Array(tag_jsons))
     obj = map_set<Text, Json>(obj, "archived", Json.Bool(false))
-    // If wal had a corrupt trailing line, rewrite clean snapshot before appending so tail never becomes mid-log.
-    const wal_path = dir + "/wal.log"
-    if file_exists(wal_path) {
-      const raw = file_read(wal_path)?
-      var non_empty: List<Text> = []
-      for l in text_split(raw, "\n") {
-        const tl = text_trim(l)
-        if tl != "" {
-          non_empty = list_push<Text>(non_empty, tl)
-        }
-      }
-      if list_length<Text>(non_empty) > 0 {
-        const last = non_empty[list_length<Text>(non_empty) - 1]
-        const last_ok = match json_parse(last) {
-          Ok(Json.Object(lo)) => (match req_int(lo, "seq") { Some(v) => v > 0 None => false }) && (match req_str(lo, "op") { Some(_) => true None => false }) && (match req_str(lo, "id") { Some(iv) => iv != "" None => false })
-          _ => false
-        }
-        if !last_ok {
-          const _ = write_snapshot(dir, st)?
-        }
-      }
-    }
-    append_wal_line(dir, json_text(Json.Object(obj)))?
+    append_wal(dir, st, json_text(Json.Object(obj)))?
     return Ok(["OK seq=" + text_of_int(next_seq)])
   }
   if cmd == "archive" && list_length<Text>(args) >= 2 {
-    if !map_has<Text, Doc>(st.docs, args[1]) {
+    if args[1] == "" || !map_has<Text, Doc>(st.docs, args[1]) {
       return Err("not_found")
     }
     const next_seq = st.seq + 1
@@ -322,56 +353,20 @@ effects { fs }
     obj = map_set<Text, Json>(obj, "op", Json.Text("archive"))
     obj = map_set<Text, Json>(obj, "v", Json.Int(2))
     obj = map_set<Text, Json>(obj, "id", Json.Text(args[1]))
-    // Compact away any corrupt tail before appending
-    const wal_path = dir + "/wal.log"
-    if file_exists(wal_path) {
-      const raw = file_read(wal_path)?
-      var non_empty: List<Text> = []
-      for l in text_split(raw, "\n") {
-        const tl = text_trim(l)
-        if tl != "" { non_empty = list_push<Text>(non_empty, tl) }
-      }
-      if list_length<Text>(non_empty) > 0 {
-        const last = non_empty[list_length<Text>(non_empty) - 1]
-        const last_ok = match json_parse(last) {
-          Ok(Json.Object(lo)) => (match req_int(lo, "seq") { Some(v) => v > 0 None => false }) && (match req_str(lo, "op") { Some(_) => true None => false }) && (match req_str(lo, "id") { Some(iv) => iv != "" None => false })
-          _ => false
-        }
-        if !last_ok {
-          const _ = write_snapshot(dir, st)?
-        }
-      }
-    }
-    append_wal_line(dir, json_text(Json.Object(obj)))?
+    append_wal(dir, st, json_text(Json.Object(obj)))?
     return Ok(["OK seq=" + text_of_int(next_seq)])
   }
   if cmd == "delete" && list_length<Text>(args) >= 2 {
+    if args[1] == "" {
+      return Err("invalid_id")
+    }
     const next_seq = st.seq + 1
     var obj = map_empty<Text, Json>()
     obj = map_set<Text, Json>(obj, "seq", Json.Int(next_seq))
     obj = map_set<Text, Json>(obj, "op", Json.Text("delete"))
     obj = map_set<Text, Json>(obj, "v", Json.Int(2))
     obj = map_set<Text, Json>(obj, "id", Json.Text(args[1]))
-    const wal_path = dir + "/wal.log"
-    if file_exists(wal_path) {
-      const raw = file_read(wal_path)?
-      var non_empty: List<Text> = []
-      for l in text_split(raw, "\n") {
-        const tl = text_trim(l)
-        if tl != "" { non_empty = list_push<Text>(non_empty, tl) }
-      }
-      if list_length<Text>(non_empty) > 0 {
-        const last = non_empty[list_length<Text>(non_empty) - 1]
-        const last_ok = match json_parse(last) {
-          Ok(Json.Object(lo)) => (match req_int(lo, "seq") { Some(v) => v > 0 None => false }) && (match req_str(lo, "op") { Some(_) => true None => false }) && (match req_str(lo, "id") { Some(iv) => iv != "" None => false })
-          _ => false
-        }
-        if !last_ok {
-          const _ = write_snapshot(dir, st)?
-        }
-      }
-    }
-    append_wal_line(dir, json_text(Json.Object(obj)))?
+    append_wal(dir, st, json_text(Json.Object(obj)))?
     return Ok(["OK seq=" + text_of_int(next_seq)])
   }
   if cmd == "get" && list_length<Text>(args) >= 2 {

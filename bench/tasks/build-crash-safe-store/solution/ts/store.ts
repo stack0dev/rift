@@ -14,30 +14,58 @@ interface State {
   hadCorruptTail: boolean;
 }
 
-function normalizeTags(raw: unknown): string[] {
-  let parts: string[] = [];
-  if (typeof raw === "string") {
-    parts = raw.split(",");
-  } else if (Array.isArray(raw)) {
-    parts = raw.filter((x): x is string => typeof x === "string");
+function cmpCodePoints(a: string, b: string): number {
+  const ia = Array.from(a);
+  const ib = Array.from(b);
+  const n = Math.min(ia.length, ib.length);
+  for (let i = 0; i < n; i++) {
+    const ca = ia[i].codePointAt(0)!;
+    const cb = ib[i].codePointAt(0)!;
+    if (ca !== cb) return ca - cb;
   }
-  return Array.from(new Set(parts.map((s) => s.trim()).filter((s) => s.length > 0))).sort();
+  return ia.length - ib.length;
 }
 
-function isValidWalObj(x: unknown): x is {
+function parseTagsStrict(raw: unknown): string[] | null {
+  let parts: string[] = [];
+  if (raw === undefined) {
+    return [];
+  } else if (typeof raw === "string") {
+    parts = raw.split(",");
+  } else if (Array.isArray(raw)) {
+    for (const x of raw) {
+      if (typeof x !== "string") return null;
+      parts.push(x);
+    }
+  } else {
+    return null;
+  }
+  return Array.from(new Set(parts.map((s) => s.trim()).filter((s) => s.length > 0))).sort(cmpCodePoints);
+}
+
+interface WalEntry {
   seq: number;
   op: "put" | "archive" | "delete";
   id: string;
-  title?: string;
-  tags?: unknown;
-  archived?: boolean;
-} {
-  if (!x || typeof x !== "object" || Array.isArray(x)) return false;
+  title: string;
+  tags: string[];
+  archived: boolean;
+}
+
+function parseWalEntry(x: unknown): WalEntry | null {
+  if (!x || typeof x !== "object" || Array.isArray(x)) return null;
   const o = x as Record<string, unknown>;
-  if (typeof o.seq !== "number" || !Number.isInteger(o.seq) || o.seq <= 0) return false;
-  if (o.op !== "put" && o.op !== "archive" && o.op !== "delete") return false;
-  if (typeof o.id !== "string" || o.id.length === 0) return false;
-  return true;
+  if (typeof o.seq !== "number" || !Number.isInteger(o.seq) || o.seq <= 0) return null;
+  if (o.op !== "put" && o.op !== "archive" && o.op !== "delete") return null;
+  if (typeof o.id !== "string" || o.id.length === 0) return null;
+  if (o.op === "put") {
+    if (typeof o.title !== "string") return null;
+    const tags = parseTagsStrict(o.tags);
+    if (tags === null) return null;
+    if (o.archived !== undefined && typeof o.archived !== "boolean") return null;
+    return { seq: o.seq, op: "put", id: o.id, title: o.title, tags, archived: Boolean(o.archived) };
+  }
+  return { seq: o.seq, op: o.op, id: o.id, title: "", tags: [], archived: false };
 }
 
 function loadState(dir: string): State {
@@ -56,10 +84,13 @@ function loadState(dir: string): State {
         if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("bad_snapshot");
         const r = item as Record<string, unknown>;
         if (typeof r.id !== "string" || r.id.length === 0) throw new Error("bad_snapshot");
+        const tags = parseTagsStrict(r.tags);
+        if (tags === null) throw new Error("bad_snapshot");
+        if (r.archived !== undefined && typeof r.archived !== "boolean") throw new Error("bad_snapshot");
         docs.set(r.id, {
           id: r.id,
           title: typeof r.title === "string" ? r.title : "",
-          tags: normalizeTags(r.tags),
+          tags,
           archived: Boolean(r.archived),
         });
       }
@@ -84,27 +115,28 @@ function loadState(dir: string): State {
         }
         throw new Error("corrupt_wal");
       }
-      if (!isValidWalObj(parsed)) {
+      const entry = parseWalEntry(parsed);
+      if (!entry) {
         if (isLast) {
           hadCorruptTail = true;
           break;
         }
         throw new Error("corrupt_wal");
       }
-      if (parsed.seq > maxSeq) maxSeq = parsed.seq;
-      if (parsed.seq > snapSeq) {
-        if (parsed.op === "put") {
-          docs.set(parsed.id, {
-            id: parsed.id,
-            title: typeof parsed.title === "string" ? parsed.title : "",
-            tags: normalizeTags(parsed.tags),
-            archived: Boolean(parsed.archived),
+      if (entry.seq > maxSeq) maxSeq = entry.seq;
+      if (entry.seq > snapSeq) {
+        if (entry.op === "put") {
+          docs.set(entry.id, {
+            id: entry.id,
+            title: entry.title,
+            tags: entry.tags,
+            archived: entry.archived,
           });
-        } else if (parsed.op === "archive") {
-          const prev = docs.get(parsed.id);
-          if (prev) docs.set(parsed.id, { ...prev, archived: true });
-        } else if (parsed.op === "delete") {
-          docs.delete(parsed.id);
+        } else if (entry.op === "archive") {
+          const prev = docs.get(entry.id);
+          if (prev) docs.set(entry.id, { ...prev, archived: true });
+        } else if (entry.op === "delete") {
+          docs.delete(entry.id);
         }
       }
     }
@@ -117,10 +149,13 @@ function docObj(d: Doc) {
 }
 
 function writeSnapshot(dir: string, st: State): number {
-  const keys = Array.from(st.docs.keys()).sort();
+  const keys = Array.from(st.docs.keys()).sort(cmpCodePoints);
   const records = keys.map((k) => docObj(st.docs.get(k)!));
   const snap = { records, schema_version: 2, seq: st.seq };
-  fs.writeFileSync(path.join(dir, "snapshot.json"), JSON.stringify(snap) + "\n", "utf8");
+  const tmpPath = path.join(dir, "snapshot.json.tmp");
+  const snapPath = path.join(dir, "snapshot.json");
+  fs.writeFileSync(tmpPath, JSON.stringify(snap) + "\n", "utf8");
+  fs.renameSync(tmpPath, snapPath);
   fs.writeFileSync(path.join(dir, "wal.log"), "", "utf8");
   return keys.length;
 }
@@ -149,18 +184,20 @@ export function runCmd(dir: string, args: string[]): { ok: true; lines: string[]
   }
   const cmd = args[0];
   if (cmd === "put" && args.length >= 4) {
+    if (args[1].length === 0) return { ok: false, error: "invalid_id" };
     const nextSeq = st.seq + 1;
-    const tags = normalizeTags(args[3]);
+    const tags = parseTagsStrict(args[3]) ?? [];
     appendWal(dir, st, { seq: nextSeq, op: "put", v: 2, id: args[1], title: args[2], tags, archived: false });
     return { ok: true, lines: [`OK seq=${nextSeq}`] };
   }
   if (cmd === "archive" && args.length >= 2) {
-    if (!st.docs.has(args[1])) return { ok: false, error: "not_found" };
+    if (!args[1] || !st.docs.has(args[1])) return { ok: false, error: "not_found" };
     const nextSeq = st.seq + 1;
     appendWal(dir, st, { seq: nextSeq, op: "archive", v: 2, id: args[1] });
     return { ok: true, lines: [`OK seq=${nextSeq}`] };
   }
   if (cmd === "delete" && args.length >= 2) {
+    if (args[1].length === 0) return { ok: false, error: "invalid_id" };
     const nextSeq = st.seq + 1;
     appendWal(dir, st, { seq: nextSeq, op: "delete", v: 2, id: args[1] });
     return { ok: true, lines: [`OK seq=${nextSeq}`] };
@@ -170,7 +207,7 @@ export function runCmd(dir: string, args: string[]): { ok: true; lines: string[]
     return { ok: true, lines: [d ? JSON.stringify(docObj(d)) : "NOT_FOUND"] };
   }
   if (cmd === "list") {
-    const keys = Array.from(st.docs.keys()).sort();
+    const keys = Array.from(st.docs.keys()).sort(cmpCodePoints);
     if (keys.length === 0) return { ok: true, lines: ["EMPTY"] };
     return {
       ok: true,

@@ -134,6 +134,17 @@ effects { io }
     Err(_) => print("tdeps_diamond=ERR")
   }
 
+  // 2b. Newly ready `a` must preempt already-ready `z`
+  const preempt = [
+    planner.Pkg { name: "z", deps: [], cost: 1 },
+    planner.Pkg { name: "a", deps: ["b"], cost: 2 },
+    planner.Pkg { name: "b", deps: [], cost: 3 }
+  ]
+  match planner.plan_build(preempt) {
+    planner.PlanResult.Plan(o, c) => print("preempt=" + text_join(o, ",") + ":" + text_of_int(c))
+    _ => print("preempt=BAD")
+  }
+
   // 3. Missing dep chooses lex-smallest (pkg, dep)
   const missing = [
     planner.Pkg { name: "z_pkg", deps: ["a_miss"], cost: 1 },

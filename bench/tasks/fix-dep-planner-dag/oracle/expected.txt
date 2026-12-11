@@ -1,6 +1,7 @@
 empty=0:0
 diamond=alone_a,alone_b,base,mid_a,mid_z,top:19
 tdeps_diamond=base,mid_a,mid_z
+preempt=b,a,z:5
 missing=a_pkg:b_miss
 self_loop=OK
 cyc4=OK

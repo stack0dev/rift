@@ -61,6 +61,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_json(401, {"error": "unauthorized"})
             return
 
+        if parsed.path != "/items" or qs.get("limit") != ["3"]:
+            self.send_json(400, {"error": "invalid_request"})
+            return
+
         if mode == "v1_max":
             if cursor == "":
                 self.send_json(200, {
@@ -160,8 +164,8 @@ def run_client(base_cmd: list[str], port: int, max_items: int, expect_ok: bool) 
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
     if expect_ok and p.returncode != 0:
         raise RuntimeError(f"mode={STATE.mode} failed rc={p.returncode}: stdout={p.stdout!r} stderr={p.stderr!r}")
-    if not expect_ok and p.returncode == 0:
-        raise RuntimeError(f"mode={STATE.mode} unexpectedly succeeded: stdout={p.stdout!r}")
+    if not expect_ok and p.returncode != 1:
+        raise RuntimeError(f"mode={STATE.mode} expected exit 1, got rc={p.returncode}: stdout={p.stdout!r}")
     return p.stdout.strip()
 
 

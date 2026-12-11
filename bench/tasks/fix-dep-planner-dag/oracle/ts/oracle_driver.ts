@@ -77,6 +77,14 @@ console.log(rDia.tag === "Plan" ? `diamond=${rDia.order.join(",")}:${rDia.critic
 const tdDia = transitiveDeps(diamond, "top");
 console.log(tdDia.ok ? `tdeps_diamond=${tdDia.value.join(",")}` : "tdeps_diamond=ERR");
 
+const preempt: Pkg[] = [
+  { name: "z", deps: [], cost: 1 },
+  { name: "a", deps: ["b"], cost: 2 },
+  { name: "b", deps: [], cost: 3 },
+];
+const rPreempt = planBuild(preempt);
+console.log(rPreempt.tag === "Plan" ? `preempt=${rPreempt.order.join(",")}:${rPreempt.criticalCost}` : "preempt=BAD");
+
 const missing: Pkg[] = [
   { name: "z_pkg", deps: ["a_miss"], cost: 1 },
   { name: "a_pkg", deps: ["z_miss", "b_miss"], cost: 1 },

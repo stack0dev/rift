@@ -3,7 +3,7 @@ module main
 import store
 
 function main() -> Unit
-effects { io, fs, env }
+effects { io, fs, env, process }
 {
   const args = program_args()
   if list_length<Text>(args) < 3 || args[0] != "--dir" {
