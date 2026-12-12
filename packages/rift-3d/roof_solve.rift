@@ -84,20 +84,32 @@ function default_config() -> SolveConfig {
   }
 }
 
-/// Per-facet before/after solve diagnostics emitted under `facet_diagnostics` in `solve_report_to_json`.
+/// Per-facet before/after solve diagnostics emitted under `facet_diagnostics` and `sections_diag` in `solve_report_to_json`.
 type FacetSolveDiag = record {
   id: Text
   pitch_before_12: F64
   pitch_after_12: F64
   pitch_drift_12: F64
+  delta_pitch_deg: F64
   max_plane_shift_m: F64
   max_vertex_shift_m: F64
+  max_disp_m: F64
   height_rms_before_m: Option<F64>
   height_rms_after_m: Option<F64>
   clamped: Bool
+  hit_limit: Bool
   obs_source: Text
   obs_count: F64
   obs_min_spread_m: F64
+  sample_count: I64
+}
+
+/// Aggregated top-level solve diagnostics across all facets.
+type SolveDiagSummary = record {
+  height_rms_before_m: Option<F64>
+  height_rms_after_m: Option<F64>
+  max_section_disp_m: F64
+  any_hit_limit: Bool
 }
 
 /// Complete output of `solve_roof`, pairing the optimized `RoofModel` with before/after diagnostics.
@@ -114,6 +126,10 @@ type SolveResult = record {
   after_seam_rms_m: F64
   max_plane_shift_m: F64
   max_vertex_shift_m: F64
+  height_rms_before_m: Option<F64>
+  height_rms_after_m: Option<F64>
+  max_section_disp_m: F64
+  any_hit_limit: Bool
   facet_diagnostics: List<FacetSolveDiag>
 }
 
@@ -3362,15 +3378,39 @@ function facet_obs_support(f: roof.RoofFacet, cx: F64, cy: F64, dsm_w: F64) -> O
   }
 }
 
+function facet_primary_sample_count(f: roof.RoofFacet, cx: F64, cy: F64) -> I64 {
+  match f.lidar_stats {
+    Some(st) => {
+      match validate_centered_obs(st, cx, cy) {
+        Some(obs) => return int_of_f64(f64_max(0.0, f64_min(1000000000.0, f64_round(obs.n))))
+        None => {
+        }
+      }
+    }
+    None => {
+    }
+  }
+  match f.dsm_stats {
+    Some(st) => {
+      match validate_centered_obs(st, cx, cy) {
+        Some(obs) => return int_of_f64(f64_max(0.0, f64_min(1000000000.0, f64_round(obs.n))))
+        None => return 0
+      }
+    }
+    None => return 0
+  }
+}
+
 function build_facet_diagnostics(
   orig_facets: List<roof.RoofFacet>,
   solved_facets: List<roof.RoofFacet>,
+  stats: List<CenteredObs>,
   inc_seam_w: List<F64>,
   cx: F64,
   cy: F64,
-  tau: F64,
-  dsm_w: F64
+  cfg: SolveConfig
 ) -> List<FacetSolveDiag> {
+  const rad_to_deg = 180.0 / 3.141592653589793
   var out: List<FacetSolveDiag> = []
   const nf = list_length<roof.RoofFacet>(solved_facets)
   var i = 0
@@ -3379,6 +3419,7 @@ function build_facet_diagnostics(
     const solved = solved_facets[i]
     const pitch_before = f64_sqrt(orig.plane.a * orig.plane.a + orig.plane.b * orig.plane.b) * 12.0
     const pitch_after = f64_sqrt(solved.plane.a * solved.plane.a + solved.plane.b * solved.plane.b) * 12.0
+    const delta_deg = f64_abs(f64_atan2(pitch_after, 12.0) - f64_atan2(pitch_before, 12.0)) * rad_to_deg
     const da = solved.plane.a - orig.plane.a
     const db = solved.plane.b - orig.plane.b
     const ds = f64_sqrt(da * da + db * db)
@@ -3391,27 +3432,88 @@ function build_facet_diagnostics(
       }
     }
     const max_vs = facet_max_vertex_shift(orig, solved)
+    const max_disp = f64_max(max_pz, max_vs)
     const rms_before = facet_obs_rms(orig, orig.plane, cx, cy)
     const rms_after = facet_obs_rms(orig, solved.plane, cx, cy)
-    const is_clamped = tau > 0.0 && inc_seam_w[i] > 0.0 && ds >= tau * 0.999
-    const sup = facet_obs_support(orig, cx, cy, dsm_w)
+    const tau_i = facet_slope_tau(stats[i], cfg)
+    const is_clamped = tau_i > 0.0 && inc_seam_w[i] > 0.0 && ds >= tau_i * 0.999
+    const v_hit = cfg.max_vertex_shift_m > 0.0 && max_vs >= cfg.max_vertex_shift_m * 0.999
+    const hit_limit = is_clamped || v_hit
+    const sup = facet_obs_support(orig, cx, cy, cfg.dsm_weight)
+    const sample_cnt = facet_primary_sample_count(orig, cx, cy)
     out = list_push<FacetSolveDiag>(out, FacetSolveDiag {
       id: solved.id,
       pitch_before_12: pitch_before,
       pitch_after_12: pitch_after,
       pitch_drift_12: drift_12,
+      delta_pitch_deg: delta_deg,
       max_plane_shift_m: max_pz,
       max_vertex_shift_m: max_vs,
+      max_disp_m: max_disp,
       height_rms_before_m: rms_before,
       height_rms_after_m: rms_after,
       clamped: is_clamped,
+      hit_limit: hit_limit,
       obs_source: sup.source,
       obs_count: sup.count,
       obs_min_spread_m: sup.min_spread_m,
+      sample_count: sample_cnt,
     })
     i = i + 1
   }
   return out
+}
+
+function aggregate_solve_diag(diags: List<FacetSolveDiag>) -> SolveDiagSummary {
+  var sum_n_before = 0.0
+  var sum_sq_before = 0.0
+  var sum_n_after = 0.0
+  var sum_sq_after = 0.0
+  var max_disp = 0.0
+  var any_hit = false
+  for fd in diags {
+    if fd.max_disp_m > max_disp {
+      max_disp = fd.max_disp_m
+    }
+    if fd.hit_limit {
+      any_hit = true
+    }
+    const w = f64_of_int(fd.sample_count)
+    if w > 0.0 {
+      match fd.height_rms_before_m {
+        Some(rb) => {
+          sum_n_before = sum_n_before + w
+          sum_sq_before = sum_sq_before + w * rb * rb
+        }
+        None => {
+        }
+      }
+      match fd.height_rms_after_m {
+        Some(ra) => {
+          sum_n_after = sum_n_after + w
+          sum_sq_after = sum_sq_after + w * ra * ra
+        }
+        None => {
+        }
+      }
+    }
+  }
+  const rms_before = if sum_n_before > 0.0 {
+    Some(f64_sqrt(f64_max(0.0, sum_sq_before) / sum_n_before))
+  } else {
+    None
+  }
+  const rms_after = if sum_n_after > 0.0 {
+    Some(f64_sqrt(f64_max(0.0, sum_sq_after) / sum_n_after))
+  } else {
+    None
+  }
+  return SolveDiagSummary {
+    height_rms_before_m: rms_before,
+    height_rms_after_m: rms_after,
+    max_section_disp_m: max_disp,
+    any_hit_limit: any_hit,
+  }
 }
 
 /// Globally optimizes a `roof.RoofModel` by:
@@ -3515,6 +3617,8 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
       zero_inc = list_push<F64>(zero_inc, 0.0)
       zi = zi + 1
     }
+    const fail_diags = build_facet_diagnostics(model.facets, model.facets, stats, zero_inc, cx, cy, cfg)
+    const fail_summary = aggregate_solve_diag(fail_diags)
     return SolveResult {
       model: model,
       before_report: before_rep,
@@ -3528,7 +3632,11 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
       after_seam_rms_m: before_metrics.rms_gap_m,
       max_plane_shift_m: 0.0,
       max_vertex_shift_m: 0.0,
-      facet_diagnostics: build_facet_diagnostics(model.facets, model.facets, zero_inc, cx, cy, 0.0, cfg.dsm_weight),
+      height_rms_before_m: fail_summary.height_rms_before_m,
+      height_rms_after_m: fail_summary.height_rms_after_m,
+      max_section_disp_m: fail_summary.max_section_disp_m,
+      any_hit_limit: fail_summary.any_hit_limit,
+      facet_diagnostics: fail_diags,
     }
   }
 
@@ -3629,12 +3737,13 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
   const facet_diags = build_facet_diagnostics(
     model.facets,
     cur_model.facets,
+    stats,
     final_slope_scales,
     cx,
     cy,
-    cfg.max_pitch_drift_12 / 12.0,
-    cfg.dsm_weight
+    cfg
   )
+  const diag_summary = aggregate_solve_diag(facet_diags)
 
   const max_v_shift = max_cumulative_vertex_shift(model.facets, cur_model.facets, model.edges, cur_model.edges)
   const after_seams = collect_measured_seams(cur_model)
@@ -3654,6 +3763,10 @@ function solve_roof(model: roof.RoofModel, raw_cfg: SolveConfig) -> SolveResult 
     after_seam_rms_m: after_metrics.rms_gap_m,
     max_plane_shift_m: max_p_shift,
     max_vertex_shift_m: max_v_shift,
+    height_rms_before_m: diag_summary.height_rms_before_m,
+    height_rms_after_m: diag_summary.height_rms_after_m,
+    max_section_disp_m: diag_summary.max_section_disp_m,
+    any_hit_limit: diag_summary.any_hit_limit,
     facet_diagnostics: facet_diags,
   }
 }
@@ -3982,7 +4095,20 @@ function solve_report_to_json(res: SolveResult) -> Json {
   o = map_set<Text, Json>(o, "after_seam_rms_m", Json.Float(res.after_seam_rms_m))
   o = map_set<Text, Json>(o, "max_plane_shift_m", Json.Float(res.max_plane_shift_m))
   o = map_set<Text, Json>(o, "max_vertex_shift_m", Json.Float(res.max_vertex_shift_m))
+  const top_rb_json = match res.height_rms_before_m {
+    Some(v) => Json.Float(v)
+    None => Json.Null
+  }
+  const top_ra_json = match res.height_rms_after_m {
+    Some(v) => Json.Float(v)
+    None => Json.Null
+  }
+  o = map_set<Text, Json>(o, "height_rms_before_m", top_rb_json)
+  o = map_set<Text, Json>(o, "height_rms_after_m", top_ra_json)
+  o = map_set<Text, Json>(o, "max_section_disp_m", Json.Float(res.max_section_disp_m))
+  o = map_set<Text, Json>(o, "any_hit_limit", Json.Bool(res.any_hit_limit))
   var fd_arr: List<Json> = []
+  var sd_arr: List<Json> = []
   for fd in res.facet_diagnostics {
     var fdo = map_empty<Text, Json>()
     fdo = map_set<Text, Json>(fdo, "id", Json.Text(fd.id))
@@ -4006,8 +4132,19 @@ function solve_report_to_json(res: SolveResult) -> Json {
     fdo = map_set<Text, Json>(fdo, "obs_count", Json.Float(fd.obs_count))
     fdo = map_set<Text, Json>(fdo, "obs_min_spread_m", Json.Float(fd.obs_min_spread_m))
     fd_arr = list_push<Json>(fd_arr, Json.Object(fdo))
+
+    var sdo = map_empty<Text, Json>()
+    sdo = map_set<Text, Json>(sdo, "id", Json.Text(fd.id))
+    sdo = map_set<Text, Json>(sdo, "delta_pitch_deg", Json.Float(fd.delta_pitch_deg))
+    sdo = map_set<Text, Json>(sdo, "max_disp_m", Json.Float(fd.max_disp_m))
+    sdo = map_set<Text, Json>(sdo, "hit_limit", Json.Bool(fd.hit_limit))
+    sdo = map_set<Text, Json>(sdo, "rms_before_m", rb_json)
+    sdo = map_set<Text, Json>(sdo, "rms_after_m", ra_json)
+    sdo = map_set<Text, Json>(sdo, "sample_count", Json.Int(fd.sample_count))
+    sd_arr = list_push<Json>(sd_arr, Json.Object(sdo))
   }
   o = map_set<Text, Json>(o, "facet_diagnostics", Json.Array(fd_arr))
+  o = map_set<Text, Json>(o, "sections_diag", Json.Array(sd_arr))
   o = map_set<Text, Json>(o, "measurements", measurements_to_json(compute_roof_measurements(res.model)))
   o = map_set<Text, Json>(o, "after_report", roof_check.report_to_json(res.after_report))
   return Json.Object(o)
@@ -6947,4 +7084,197 @@ example verify_solver_invariants()
     f64_abs(gf0.outer[3].x - 0.0) < 0.0001 &&
     f64_abs(gf0.outer[2].x - 8.0) < 0.0001 &&
     f64_abs(gf0.outer[3].y - 4.0) < 0.02
+}
+
+/// Verifies top-level (`height_rms_before_m`, `height_rms_after_m`, `max_section_disp_m`, `any_hit_limit`)
+/// and per-section (`sections_diag[]`) additive solve diagnostics across observed, synthetic-only,
+/// pitch-clamped, and vertex-shift-clamped cases.
+function test_solve_diagnostics_json() -> Text
+example test_solve_diagnostics_json() == "ok"
+{
+  const no_meta = map_empty<Text, Json>()
+  // 1. Observed 2-facet roof: facet A has 100 samples with exact 0.10 m residual before solve
+  //    (plane z=5.0 vs samples at z=5.1), facet B has 300 samples with exact 0.20 m residual
+  //    (plane z=4.0 vs samples at z=4.2). Pooled before RMS = sqrt((100*0.01 + 300*0.04)/400) = sqrt(13/400).
+  const obs_a = roof.LidarStats {
+    ox: 2.0, oy: 2.0, n: 100.0,
+    sx: 0.0, sy: 0.0, sz: 510.0,
+    sxx: 100.0, sxy: 0.0, syy: 100.0,
+    sxz: 0.0, syz: 0.0, szz: Some(2601.0),
+  }
+  const obs_b = roof.LidarStats {
+    ox: 6.0, oy: 2.0, n: 300.0,
+    sx: 0.0, sy: 0.0, sz: 1260.0,
+    sxx: 300.0, sxy: 0.0, syy: 300.0,
+    sxz: 0.0, syz: 0.0, szz: Some(5292.0),
+  }
+  const pooled_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "sec_a",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 5.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(obs_a),
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "sec_b",
+        outer: [poly.pt2(4.0, 0.0), poly.pt2(8.0, 0.0), poly.pt2(8.0, 4.0), poly.pt2(4.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 4.0),
+        pitch_12: 0.0,
+        facet_type: "porch",
+        lidar_stats: None,
+        dsm_stats: Some(obs_b),
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [
+      roof.RoofEdge {
+        kind: "eave",
+        p0: poly.pt2(4.0, 0.0),
+        p1: poly.pt2(4.0, 4.0),
+        z0: Some(5.0),
+        z1: Some(5.0),
+        seam_role: Some("step"),
+        extra: no_meta,
+      },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const pooled_res = solve_roof(pooled_model, SolveConfig { ..default_config(), dsm_weight: 1.0 })
+  const expected_pooled_before = f64_sqrt(13.0 / 400.0)
+  const pooled_before_ok = match pooled_res.height_rms_before_m {
+    Some(v) => f64_abs(v - expected_pooled_before) < 0.0001
+    None => false
+  }
+  const pooled_after_val = match pooled_res.height_rms_after_m {
+    Some(v) => v
+    None => -1.0
+  }
+  const pooled_after_ok = pooled_after_val >= 0.0 && pooled_after_val < 0.03
+  const pooled_json = json_text(solve_report_to_json(pooled_res))
+  if !(pooled_before_ok &&
+    pooled_after_ok &&
+    !pooled_res.any_hit_limit &&
+    pooled_res.max_section_disp_m >= 0.19 &&
+    pooled_res.facet_diagnostics[0].sample_count == 100 &&
+    pooled_res.facet_diagnostics[1].sample_count == 300 &&
+    text_contains(pooled_json, "\"sections_diag\":[") &&
+    text_contains(pooled_json, "\"delta_pitch_deg\":") &&
+    text_contains(pooled_json, "\"max_disp_m\":") &&
+    text_contains(pooled_json, "\"hit_limit\":false") &&
+    text_contains(pooled_json, "\"rms_before_m\":") &&
+    text_contains(pooled_json, "\"rms_after_m\":") &&
+    text_contains(pooled_json, "\"sample_count\":100") &&
+    text_contains(pooled_json, "\"sample_count\":300") &&
+    text_contains(pooled_json, "\"max_section_disp_m\":") &&
+    text_contains(pooled_json, "\"any_hit_limit\":false")) {
+    return "fail_pooled: before=" + (if pooled_before_ok { "1" } else { "0" }) +
+      " after_val=" + text_of_f64(pooled_after_val) +
+      " disp=" + text_of_f64(pooled_res.max_section_disp_m)
+  }
+
+  // 2. Synthetic-only roof (no LiDAR/DSM): pooled height_rms_before_m / height_rms_after_m must be None (null in JSON).
+  const syn_res = solve_roof(demo_broken_house_model(), default_config())
+  const syn_null_ok = match syn_res.height_rms_before_m {
+    Some(_) => false
+    None => match syn_res.height_rms_after_m {
+      Some(_) => false
+      None => true
+    }
+  }
+  const syn_json = json_text(solve_report_to_json(syn_res))
+  if !(syn_null_ok &&
+    text_contains(syn_json, "\"height_rms_before_m\":null") &&
+    text_contains(syn_json, "\"height_rms_after_m\":null") &&
+    text_contains(syn_json, "\"sample_count\":0")) {
+    return "fail_syn"
+  }
+
+  // 3. Vertex-shift limit hit: ridge shifted 0.30 m off true plane intersection with max_vertex_shift_m = 0.10
+  //    clamps vertices at 0.10 m, setting hit_limit=true and any_hit_limit=true.
+  const vlim_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "south",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(8.0, 0.0), poly.pt2(8.0, 4.3), poly.pt2(0.0, 4.3)],
+        holes: [],
+        plane: poly.plane(0.0, 0.5, 3.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: Some(stats_from_points(
+          [vec3.v3(1.0, 1.0, 3.5), vec3.v3(7.0, 1.0, 3.5), vec3.v3(1.0, 3.0, 4.5), vec3.v3(7.0, 3.0, 4.5)],
+          0.0,
+          0.0
+        )),
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+      roof.RoofFacet {
+        id: "north",
+        outer: [poly.pt2(0.0, 4.3), poly.pt2(8.0, 4.3), poly.pt2(8.0, 8.0), poly.pt2(0.0, 8.0)],
+        holes: [],
+        plane: poly.plane(0.0, -0.5, 7.0),
+        pitch_12: 6.0,
+        facet_type: "main",
+        lidar_stats: Some(stats_from_points(
+          [vec3.v3(1.0, 5.0, 4.5), vec3.v3(7.0, 5.0, 4.5), vec3.v3(1.0, 7.0, 3.5), vec3.v3(7.0, 7.0, 3.5)],
+          0.0,
+          0.0
+        )),
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [
+      roof.RoofEdge {
+        kind: "ridge",
+        p0: poly.pt2(0.0, 4.3),
+        p1: poly.pt2(8.0, 4.3),
+        z0: Some(5.0),
+        z1: Some(5.0),
+        seam_role: Some("continuous"),
+        extra: no_meta,
+      },
+    ],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const vlim_res = solve_roof(
+    vlim_model,
+    SolveConfig {
+      ..default_config(),
+      snap_seam_vertices: true,
+      lock_outer_xy: true,
+      slide_outer_junctions: true,
+      max_vertex_shift_m: 0.10,
+      seam_data_ratio: 1.0,
+      max_pitch_drift_12: 0.05,
+      slope_reg_weight: 500.0,
+    }
+  )
+  const vlim_json = json_text(solve_report_to_json(vlim_res))
+  if !(vlim_res.any_hit_limit &&
+    vlim_res.max_section_disp_m >= 0.099 &&
+    text_contains(vlim_json, "\"any_hit_limit\":true") &&
+    text_contains(vlim_json, "\"hit_limit\":true")) {
+    return "fail_vlim"
+  }
+  return "ok"
 }
