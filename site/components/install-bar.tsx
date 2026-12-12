@@ -19,7 +19,7 @@ const METHODS: { id: MethodId; label: string; command: string }[] = [
   {
     id: "source",
     label: "Source",
-    command: "git clone https://github.com/stack0dev/rift && cd rift && cargo build --release",
+    command: "cargo install --git https://github.com/stack0dev/rift --locked rift",
   },
 ];
 
@@ -29,15 +29,14 @@ export function InstallBar() {
 
   return (
     <div>
-      <div className="mb-2 flex items-center gap-1" role="tablist" aria-label="Install method">
+      <div className="mb-2 flex items-center gap-1" role="group" aria-label="Install method">
         {METHODS.map((m) => {
           const active = m.id === selected;
           return (
             <button
               key={m.id}
               type="button"
-              role="tab"
-              aria-selected={active}
+              aria-pressed={active}
               onClick={() => setSelected(m.id)}
               className={`cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                 active ? "bg-panel text-fg shadow-[0_0_0_1px_var(--color-rule)]" : "text-faint hover:text-muted"
@@ -49,11 +48,11 @@ export function InstallBar() {
         })}
       </div>
       <div className="panel flex items-center gap-3 rounded-[12px] py-1.5 pr-1.5 pl-4">
-        <code className="min-w-0 flex-1 overflow-x-auto py-2 font-mono text-[13.5px] whitespace-nowrap [scrollbar-width:none]">
+        <code className="min-w-0 flex-1 py-2 font-mono text-[13.5px] [overflow-wrap:anywhere]">
           <span className="text-signal select-none">{selected === "windows" ? "> " : "$ "}</span>
           {current.command}
         </code>
-        <CopyButton text={current.command} />
+        <CopyButton key={selected} text={current.command} />
       </div>
     </div>
   );

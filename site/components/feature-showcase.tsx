@@ -1,29 +1,44 @@
 "use client";
 
 import React, { useState } from "react";
+import { ExampleTabs } from "@/components/example-tabs";
+import { RepairExample } from "@/components/repair-example";
 import { RiftCode } from "@/components/rift-code";
 import { Cmd, Terminal, Tone } from "@/components/terminal";
 
 const REPO = "https://github.com/stack0dev/rift";
 
 export const FEATURE_SNIPPETS = {
-  stats: `module stats
+  ledger: `module ledger
 
-function average(xs: List<I64>) -> I64
-requires list_length<I64>(xs) > 0
-example average([2, 4, 6]) == 4
-{
-  var total = 0
-  for x in xs {
-    total = total + x
-  }
-  return total / list_length<I64>(xs)
+type Receipt = record {
+  remaining: I64
+  debited: I64
 }
 
-function report(xs: List<I64>) -> Unit
-effects { io }
+type DebitErr = union {
+  InsufficientFunds(I64)
+}
+
+function debit(balance: I64, amount: I64) -> Result<Receipt, DebitErr>
+requires balance >= 0 && amount > 0
+example debit(100, 40) == Ok(Receipt { remaining: 60, debited: 40 })
+example debit(25, 40) == Err(DebitErr.InsufficientFunds(25))
 {
-  print("average: " + text_of_int(average(xs)))
+  if balance < amount {
+    return Err(DebitErr.InsufficientFunds(balance))
+  }
+  return Ok(Receipt { remaining: balance - amount, debited: amount })
+}
+
+function report(balance: I64, amount: I64) -> Unit
+effects { io }
+requires balance >= 0 && amount > 0
+{
+  match debit(balance, amount) {
+    Ok(r) => print("remaining: " + text_of_int(r.remaining))
+    Err(DebitErr.InsufficientFunds(have)) => print("short: " + text_of_int(have))
+  }
 }`,
 
   bounds: `module bounds
@@ -142,74 +157,58 @@ example parse_header(b"short") == None
 }`,
 } as const;
 
-type FeatureId = "checks" | "proofs" | "concurrency" | "replay" | "system";
+type FeatureId = "contracts" | "checks" | "proofs" | "concurrency" | "replay" | "system";
 
-interface FeatureTab {
-  id: FeatureId;
+type FeatureTab = { id: "checks"; label: string } | {
+  id: Exclude<FeatureId, "checks">;
   label: string;
   file: string;
   source: string;
   summary: React.ReactNode;
   output: React.ReactNode;
   note: React.ReactNode;
-}
+};
 
 const FEATURES: FeatureTab[] = [
+  { id: "checks", label: "Compiler repairs" },
   {
-    id: "checks",
-    label: "Checks & repairs",
-    file: "stats.rift",
-    source: FEATURE_SNIPPETS.stats,
+    id: "contracts",
+    label: "Contracts",
+    file: "ledger.rift",
+    source: FEATURE_SNIPPETS.ledger,
     summary: (
       <>
-        Functions declare the effects they call, and contracts and examples sit in the signature.{" "}
-        <code>rift check</code> runs every example alongside type and effect checking. When an edit misses an effect or
-        misspells a name, <code>rift check --json</code> emits a file, line, column, and replacement edit, and{" "}
-        <code>rift fix</code> applies every repair with one answer.
+        The <code>requires</code> clause defines valid inputs. Rift checks the caller and proves that
+        the subtraction cannot overflow.
       </>
     ),
     output: (
       <>
-        <Tone tone="dim"># Before adding `effects {"{"} io {"}"}` to report:</Tone>
-        {"\n"}
-        <Cmd>rift check .</Cmd>
-        ./stats.rift:16:3: <Tone tone="err">error[EFF001]</Tone> `print` uses effect `io`, which `report` does not
-        declare{"\n"}
-        {"  "}in: report{"\n"}
-        {"  "}fix: Add `io` to the effects of `report`{"\n"}
-        <Tone tone="dim">1 error(s), 0 lint(s), 0 of 1 example(s) failed, 1.0 ms</Tone>
+        <Cmd>rift check --deny-open .</Cmd>
+        <Tone tone="ok">0 error(s), 0 lint(s), 0 of 2 example(s) failed</Tone>
         {"\n\n"}
-        <Cmd>rift fix .</Cmd>
-        stats.rift:16:3: applied [EFF001] Add `io` to the effects of `report`{"\n"}
-        <Tone tone="ok">1 repair(s) applied, 0 error(s) remaining</Tone>
+        <Cmd>rift stops .</Cmd>
+        ledger.debit ./ledger.rift:20:34 overflow `-` <Tone tone="ok">proved</Tone>
+        {"\n"}
+        ledger.report ./ledger.rift:27:9 requires `debit` <Tone tone="ok">proved</Tone>
+        {"\n"}
+        <Tone tone="dim">stops: 2 sites, 2 proved, 0 open, 0 fail</Tone>
       </>
     ),
-    note: (
-      <>
-        The extension for VS Code and Grok Build runs <code>rift lsp</code> for diagnostics, hover, go-to-definition,
-        quick fixes, and formatting. Coding agents share one daemon through <code>rift mcp</code>.
-      </>
-    ),
+    note: "The examples cover a successful debit and a payment with insufficient funds.",
   },
   {
     id: "proofs",
     label: "Proofs & laws",
     file: "bounds.rift",
     source: FEATURE_SNIPPETS.bounds,
-    summary: (
-      <>
-        Overflow, division by zero, shifts, indexes, ranges, and contracts are stop sites. <code>rift stops</code>{" "}
-        grades each site as proved, open with the missing condition, or fails. Proved sites drop their runtime check in
-        the JIT and in C99 or freestanding builds, and <code>law</code> definitions test 200 deterministic inputs while
-        proving integer and length properties for every input.
-      </>
-    ),
+    summary: <>Rift proves that clamp returns a value inside the requested range. The law covers every valid input.</>,
     output: (
       <>
         <Cmd>rift check --deny-open .</Cmd>
         <Tone tone="ok">0 error(s), 0 lint(s), 0 of 2 example(s) failed, 0 of 1 law(s) failed,</Tone>
         {"\n"}
-        <Tone tone="ok">1 law(s) proved for every input</Tone> <Tone tone="dim">in 276 definition(s), 1.3 ms</Tone>
+        <Tone tone="ok">1 law(s) proved for every input</Tone>
         {"\n"}
         <Tone tone="dim">stops: 3 sites, 3 proved, 0 open, 0 fail</Tone>
         {"\n\n"}
@@ -224,31 +223,18 @@ const FEATURES: FeatureTab[] = [
         <Tone tone="ok">proved</Tone>
       </>
     ),
-    note: (
-      <>
-        Run <code>rift policy init</code> to create <code>.rift/policy.json</code> and enforce it with{" "}
-        <code>rift check --policy</code> in CI. Policy gates can lock existing laws and reject commits with failing
-        laws, unproved laws, or open stops.
-      </>
-    ),
+    note: <>Use <code>rift check --deny-open .</code> in CI to reject any check that Rift cannot prove.</>,
   },
   {
     id: "concurrency",
     label: "Concurrency",
     file: "workers.rift",
     source: FEATURE_SNIPPETS.workers,
-    summary: (
-      <>
-        Tasks run with <code>spawn</code>, <code>wait</code>, typed channels, and <code>select</code> with timeouts.
-        Functions keep one calling convention instead of splitting into sync and async variants, and a task waiting on a
-        channel, timer, file, or socket leaves its OS thread so other work runs. When every task blocks, the runtime
-        stops and prints each waiting task with its source line.
-      </>
-    ),
+    summary: <>Start a worker with <code>spawn</code>. Send the result through a typed channel while the caller waits.</>,
     output: (
       <>
         <Cmd>rift check .</Cmd>
-        <Tone tone="ok">0 error(s), 0 lint(s)</Tone> <Tone tone="dim">in 277 definition(s), 1 file(s), 0.8 ms</Tone>
+        <Tone tone="ok">0 error(s), 0 lint(s)</Tone>
         {"\n"}
         <Tone tone="dim">stops: 3 sites, 2 proved, 1 open, 0 fail</Tone>
         {"\n\n"}
@@ -256,28 +242,14 @@ const FEATURES: FeatureTab[] = [
         result: 49
       </>
     ),
-    note: (
-      <>
-        TCP (<code>net_*</code>), UDP (<code>udp_*</code>), Unix sockets (<code>unix_*</code>), and TLS 1.2/1.3 (
-        <code>tls_*</code>, preferring hybrid post-quantum <code>X25519MLKEM768</code> with <code>tls_protocol</code>{" "}
-        and <code>tls_group</code> inspection) use non-blocking sockets over <code>kqueue</code> on macOS,{" "}
-        <code>epoll</code> on Linux, and <code>WSAPoll</code> on Windows.
-      </>
-    ),
+    note: <>A waiting task gives up its thread. Other tasks can use it until the result arrives.</>,
   },
   {
     id: "replay",
     label: "Record & replay",
     file: "dice.rift",
     source: FEATURE_SNIPPETS.dice,
-    summary: (
-      <>
-        Every effect passes through the runtime: stdio, files, sockets, TLS, the clock, random numbers, environment
-        variables, child processes, C FFI, task spawns, channels, and <code>select</code>. Passing{" "}
-        <code>--record</code> saves a trace; passing <code>--replay</code> reproduces the run offline on any thread
-        count with the same outputs and schedule.
-      </>
-    ),
+    summary: <>Record three random rolls. Replay the trace to reproduce the same values and inspect where each roll came from.</>,
     output: (
       <>
         <Cmd>rift run . --record run.trace</Cmd>
@@ -301,27 +273,14 @@ const FEATURES: FeatureTab[] = [
         <Tone tone="dim">at dice.roll (./dice.rift:11)</Tone>
       </>
     ),
-    note: (
-      <>
-        In <a href={`${REPO}/blob/main/docs/showcase.md`}>examples/kv</a>, a load client triggers a race in{" "}
-        <code>/transfer</code>, and the recorded trace replays that failure identically on 1 thread and on 8 with no
-        network.
-      </>
-    ),
+    note: <>See how a <a href={REPO + "/blob/main/docs/showcase.md"}>bank transfer race</a> replays on one or eight threads without a network connection.</>,
   },
   {
     id: "system",
     label: "Systems",
     file: "packet.rift",
     source: FEATURE_SNIPPETS.packet,
-    summary: (
-      <>
-        Modules marked <code>profile system</code> restrict themselves to stack and borrowed values, fixed-width
-        integers, <code>repr(C)</code> records, <code>linear</code> resources, and <code>inout</code> references.
-        Combined with <code>proved</code>, every byte-index check in <code>parse_header</code> discharges statically and
-        compiles with <code>--freestanding</code> to C11 with no libc and no heap allocator.
-      </>
-    ),
+    summary: <>Read a packet header. Rift proves that all five byte accesses stay inside the buffer.</>,
     output: (
       <>
         <Cmd>rift stops .</Cmd>
@@ -343,13 +302,7 @@ const FEATURES: FeatureTab[] = [
         <Tone tone="ok">built packet.o (freestanding C11, 1 system function(s))</Tone>
       </>
     ),
-    note: (
-      <>
-        Generated freestanding C11 includes only <code>&lt;stdint.h&gt;</code>, <code>&lt;stdbool.h&gt;</code>, and{" "}
-        <code>&lt;stddef.h&gt;</code>, with <code>_Static_assert</code> checks on <code>sizeof</code>,{" "}
-        <code>_Alignof</code>, and every field <code>offsetof</code>.
-      </>
-    ),
+    note: <>The generated C11 code runs without a heap or C runtime library.</>,
   },
 ];
 
@@ -357,53 +310,20 @@ export function FeatureShowcase() {
   const [activeId, setActiveId] = useState<FeatureId>("checks");
   const active = FEATURES.find((f) => f.id === activeId) ?? FEATURES[0];
 
-  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const idx = FEATURES.findIndex((f) => f.id === activeId);
-    if (e.key === "ArrowRight") {
-      e.preventDefault();
-      setActiveId(FEATURES[(idx + 1) % FEATURES.length].id);
-    } else if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      setActiveId(FEATURES[(idx - 1 + FEATURES.length) % FEATURES.length].id);
-    }
-  };
-
   return (
     <div>
-      <div
-        role="tablist"
-        aria-label="Rift language features"
-        onKeyDown={onKeyDown}
-        className="border-rule mb-6 flex flex-wrap gap-1 border-b pb-3"
-      >
-        {FEATURES.map((f) => {
-          const isSelected = f.id === activeId;
-          return (
-            <button
-              key={f.id}
-              type="button"
-              role="tab"
-              id={`tab-${f.id}`}
-              aria-selected={isSelected}
-              aria-controls={`panel-${f.id}`}
-              onClick={() => setActiveId(f.id)}
-              className={`cursor-pointer rounded-md px-3 py-1.5 text-[13.5px] font-medium transition-colors ${
-                isSelected ? "bg-fg text-bg" : "text-muted hover:bg-code hover:text-fg"
-              }`}
-            >
-              {f.label}
-            </button>
-          );
-        })}
-      </div>
-
+      <ExampleTabs label="Language examples" tabs={FEATURES} active={activeId} onSelect={setActiveId} />
       <div role="tabpanel" id={`panel-${active.id}`} aria-labelledby={`tab-${active.id}`}>
-        <p className="mb-5 max-w-[66ch]">{active.summary}</p>
-        <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[1.08fr_0.92fr]">
-          <RiftCode name={active.file} source={active.source} className="my-0" />
-          <Terminal className="my-0">{active.output}</Terminal>
-        </div>
-        <p className="text-muted mt-4 max-w-[66ch] text-[14px]">{active.note}</p>
+        {active.id === "checks" ? <RepairExample /> : (
+          <div className="example-pair">
+            <RiftCode name={active.file} source={active.source} className="my-0" />
+            <div>
+              <p className="text-lg">{active.summary}</p>
+              <Terminal>{active.output}</Terminal>
+              <p className="text-muted text-sm">{active.note}</p>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
