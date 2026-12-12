@@ -841,6 +841,15 @@ fn rift_3d_global_roof_solver_snaps_seams_plan_gaps_and_roundtrips_json() {
     );
     assert!(v2_stdout.contains("\"height_rms_after_m\":"), "{v2_stdout}");
     assert!(v2_stdout.contains("\"clamped\":false"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"max_section_disp_m\":"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"any_hit_limit\":false"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"sections_diag\":["), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"delta_pitch_deg\":"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"max_disp_m\":"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"hit_limit\":false"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"rms_before_m\":"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"rms_after_m\":"), "{v2_stdout}");
+    assert!(v2_stdout.contains("\"sample_count\":100"), "{v2_stdout}");
 
     let v2_exported = std::fs::read_to_string(&v2_out).unwrap();
     assert!(v2_exported.contains("\"dsm_stats\":"), "{v2_exported}");
