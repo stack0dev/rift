@@ -3921,24 +3921,7 @@ fn build_array_unary_op(arr_cow: u32, f64_at: u32, math: MathHelpers) -> Vec<u8>
         c.op(OP_ELSE);
     }
     // WAU_ROUND: halfway away from zero (matching Rust f64::round)
-    c.local_get(7);
-    c.op(OP_F64_TRUNC);
-    c.local_set(8);
-    c.local_get(7);
-    c.local_get(8);
-    c.op(OP_F64_SUB);
-    c.op(OP_F64_ABS);
-    c.f64_const(0.5);
-    c.op(OP_F64_GE);
-    c.if_(TY_F64);
-    c.local_get(8);
-    c.f64_const(1.0);
-    c.local_get(7);
-    c.op(OP_F64_COPYSIGN);
-    c.op(OP_F64_ADD);
-    c.op(OP_ELSE);
-    c.local_get(8);
-    c.op(OP_END);
+    super::emit_f64_round_away_from_zero(&mut c, 7, 8);
     for _ in ops {
         c.op(OP_END);
     }

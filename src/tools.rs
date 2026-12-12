@@ -1867,9 +1867,9 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
     };
     let need_strict_std = strict || policy_val.block_open_stops;
     let prev_deny_open = p.ws.deny_open;
-    if need_strict_std && !prev_deny_open {
-        p.ws.deny_open = true;
-        p.ws.prove_stops();
+    let toggled_deny = need_strict_std && !prev_deny_open;
+    if toggled_deny {
+        p.ws.set_deny_open(true);
     }
 
     let all_diags = p.diagnostics();
@@ -1965,21 +1965,59 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
         && unformatted.is_empty()
         && dep_issues_count == 0;
 
-    let shown_diags: Vec<Json> = user_diags
+    let shown_slice: Vec<(usize, crate::store::Located)> = user_diags
         .iter()
         .take(limit)
-        .map(|(idx, d)| {
-            let id = format!("{}-{idx}", p.snapshot);
-            report::located(d, Some(&id))
-        })
+        .map(|(idx, d)| (*idx, (*d).clone()))
         .collect();
-    let more_diags = user_diags.len().saturating_sub(shown_diags.len());
+    let more_diags = user_diags.len().saturating_sub(shown_slice.len());
     drop(user_diags);
     drop(all_diags);
-    if need_strict_std && !prev_deny_open {
-        p.ws.deny_open = prev_deny_open;
-        p.ws.prove_stops();
-    }
+    let shown_diags: Vec<Json> = if toggled_deny {
+        p.ws.set_deny_open(prev_deny_open);
+        let restored = p.diagnostics();
+        let mut by_key: std::collections::HashMap<
+            (&'static str, String, u32, u32, String),
+            std::collections::VecDeque<usize>,
+        > = std::collections::HashMap::new();
+        for (idx, d) in restored.iter().enumerate() {
+            by_key
+                .entry((
+                    d.code,
+                    d.at.file.clone(),
+                    d.at.line,
+                    d.at.col,
+                    d.message.clone(),
+                ))
+                .or_default()
+                .push_back(idx);
+        }
+        shown_slice
+            .iter()
+            .map(|(_, d)| {
+                let key = (
+                    d.code,
+                    d.at.file.clone(),
+                    d.at.line,
+                    d.at.col,
+                    d.message.clone(),
+                );
+                let id = by_key
+                    .get_mut(&key)
+                    .and_then(|q| q.pop_front())
+                    .map(|idx| format!("{}-{idx}", p.snapshot));
+                report::located(d, id.as_deref())
+            })
+            .collect()
+    } else {
+        shown_slice
+            .iter()
+            .map(|(idx, d)| {
+                let id = format!("{}-{idx}", p.snapshot);
+                report::located(d, Some(&id))
+            })
+            .collect()
+    };
 
     let policy_obj = match policy_err {
         Some(e) => obj(vec![

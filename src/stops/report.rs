@@ -29,9 +29,23 @@ pub struct Row {
     pub site: Site,
 }
 
+/// Work counters recorded during stop-report generation so tests can verify linear work
+/// and pagination bounds directly without wall-clock assertions.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReportWork {
+    pub scanned_bytes: u64,
+    pub located_sites: u64,
+}
+
 /// The sites that pass `filter`, in file order.
 pub fn rows(ws: &Workspace, filter: &Filter) -> Vec<Row> {
+    rows_with_work(ws, filter).0
+}
+
+/// Like [`rows`], also returning the work counters (`scanned_bytes` and `located_sites`).
+pub fn rows_with_work(ws: &Workspace, filter: &Filter) -> (Vec<Row>, ReportWork) {
     let mut out = Vec::new();
+    let mut work = ReportWork::default();
     for f in &ws.files {
         let include_all = f.kind == FileKind::User || filter.prelude;
         let check_strict_std = !include_all && f.kind == FileKind::Std;
@@ -39,8 +53,10 @@ pub fn rows(ws: &Workspace, filter: &Filter) -> Vec<Row> {
             continue;
         }
         let mut base = ws.file_first_chunk_line(f);
+        work.scanned_bytes += f.preamble_text.len() as u64;
         for &id in &f.chunks {
             let chunk_lines = ws.def_newlines(id);
+            work.scanned_bytes += ws.def_text(id).len() as u64;
             if check_strict_std && !ws.is_strict_std_def(id) {
                 base += chunk_lines;
                 continue;
@@ -63,6 +79,8 @@ pub fn rows(ws: &Workspace, filter: &Filter) -> Vec<Row> {
                 {
                     continue;
                 }
+                work.located_sites += 1;
+                work.scanned_bytes += ws.def_text(id).len() as u64;
                 let Some(at) = ws.locate_span_at(id, site.span, base) else {
                     continue;
                 };
@@ -75,7 +93,7 @@ pub fn rows(ws: &Workspace, filter: &Filter) -> Vec<Row> {
             base += chunk_lines;
         }
     }
-    out
+    (out, work)
 }
 
 /// The counts of every site of the user's files, plus any embedded standard-library
@@ -238,10 +256,21 @@ pub fn json(rows: &[Row]) -> Json {
 /// locations and building JSON objects only for the first `limit` matching sites.
 /// Returns `(report_json, total_matching)`.
 pub fn json_page(ws: &Workspace, filter: &Filter, limit: usize) -> (Json, usize) {
+    let (report, total, _) = json_page_with_work(ws, filter, limit);
+    (report, total)
+}
+
+/// Like [`json_page`], also returning work counters (`scanned_bytes` and `located_sites`).
+pub fn json_page_with_work(
+    ws: &Workspace,
+    filter: &Filter,
+    limit: usize,
+) -> (Json, usize, ReportWork) {
     let mut sites_json: Vec<Json> = Vec::with_capacity(limit.min(256));
     let mut total_counts = Counts::default();
     let mut kinds: BTreeMap<Kind, Counts> = BTreeMap::new();
     let mut total_matching = 0usize;
+    let mut work = ReportWork::default();
 
     for f in &ws.files {
         let include_all = f.kind == FileKind::User || filter.prelude;
@@ -250,13 +279,19 @@ pub fn json_page(ws: &Workspace, filter: &Filter, limit: usize) -> (Json, usize)
             continue;
         }
         let mut base = if sites_json.len() < limit {
+            work.scanned_bytes += f.preamble_text.len() as u64;
             ws.file_first_chunk_line(f)
         } else {
             0
         };
         for &id in &f.chunks {
             let need_loc = sites_json.len() < limit;
-            let chunk_lines = if need_loc { ws.def_newlines(id) } else { 0 };
+            let chunk_lines = if need_loc {
+                work.scanned_bytes += ws.def_text(id).len() as u64;
+                ws.def_newlines(id)
+            } else {
+                0
+            };
             if check_strict_std && !ws.is_strict_std_def(id) {
                 base += chunk_lines;
                 continue;
@@ -286,6 +321,8 @@ pub fn json_page(ws: &Workspace, filter: &Filter, limit: usize) -> (Json, usize)
                     continue;
                 }
                 if sites_json.len() < limit {
+                    work.located_sites += 1;
+                    work.scanned_bytes += ws.def_text(id).len() as u64;
                     let Some(at) = ws.locate_span_at(id, site.span, base) else {
                         continue;
                     };
@@ -318,5 +355,5 @@ pub fn json_page(ws: &Workspace, filter: &Filter, limit: usize) -> (Json, usize)
             ),
         ),
     ]);
-    (report, total_matching)
+    (report, total_matching, work)
 }

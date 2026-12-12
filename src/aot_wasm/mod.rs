@@ -1277,6 +1277,30 @@ fn emit_structured_jump(
     c.br(depth);
 }
 
+/// Emits halfway-away-from-zero `f64_round` for the value in `input_local`, using
+/// `scratch_local` to hold `trunc(x)` and leaving the rounded `f64` on the Wasm stack.
+/// Matches Rust `f64::round` / native / TIR / C (`f64.nearest` rounds ties to even).
+pub(super) fn emit_f64_round_away_from_zero(c: &mut Code, input_local: u32, scratch_local: u32) {
+    c.local_get(input_local);
+    c.op(OP_F64_TRUNC);
+    c.local_set(scratch_local);
+    c.local_get(input_local);
+    c.local_get(scratch_local);
+    c.op(OP_F64_SUB);
+    c.op(OP_F64_ABS);
+    c.f64_const(0.5);
+    c.op(OP_F64_GE);
+    c.if_(TY_F64);
+    c.local_get(scratch_local);
+    c.f64_const(1.0);
+    c.local_get(input_local);
+    c.op(OP_F64_COPYSIGN);
+    c.op(OP_F64_ADD);
+    c.op(OP_ELSE);
+    c.local_get(scratch_local);
+    c.op(OP_END);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_structured_region(
     c: &mut Code,
@@ -2046,27 +2070,7 @@ fn emit_inst(
             let a0 = lay.loc(args[0]);
             match builtin {
                 Builtin::F64Round => {
-                    // Halfway away from zero (matching Rust `f64::round` / native / TIR / C).
-                    // `f64.nearest` rounds ties to even, so compute:
-                    //   t = trunc(x); if |x - t| >= 0.5 { t + copysign(1.0, x) } else { t }
-                    c.local_get(a0);
-                    c.op(OP_F64_TRUNC);
-                    c.local_set(lay.tmp_f64_a);
-                    c.local_get(a0);
-                    c.local_get(lay.tmp_f64_a);
-                    c.op(OP_F64_SUB);
-                    c.op(OP_F64_ABS);
-                    c.f64_const(0.5);
-                    c.op(OP_F64_GE);
-                    c.if_(TY_F64);
-                    c.local_get(lay.tmp_f64_a);
-                    c.f64_const(1.0);
-                    c.local_get(a0);
-                    c.op(OP_F64_COPYSIGN);
-                    c.op(OP_F64_ADD);
-                    c.op(OP_ELSE);
-                    c.local_get(lay.tmp_f64_a);
-                    c.op(OP_END);
+                    emit_f64_round_away_from_zero(c, a0, lay.tmp_f64_a);
                 }
                 Builtin::F64Floor => {
                     c.local_get(a0);

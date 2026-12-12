@@ -11,15 +11,41 @@ mod common;
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::time::Instant;
 
 use common::TestDir;
 use rift::json::{self, Json};
-use rift::project::Project;
+use rift::project::{Op, Project, TxOptions};
 use rift::tools;
 
 fn rift_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_rift"))
+}
+
+fn has_c_compiler() -> bool {
+    let candidates: Vec<String> = if let Ok(cc) = std::env::var("CC")
+        && !cc.trim().is_empty()
+    {
+        vec![cc]
+    } else if cfg!(windows) {
+        vec!["clang".into(), "gcc".into(), "cc".into(), "cl".into()]
+    } else {
+        vec!["cc".into()]
+    };
+    candidates.into_iter().any(|cc| {
+        let probe_arg = if cc.ends_with("cl") || cc.ends_with("cl.exe") {
+            "/?"
+        } else {
+            "--version"
+        };
+        common::bounded("probe C compiler", || {
+            Command::new(&cc)
+                .arg(probe_arg)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    })
 }
 
 fn run_rift(what: &str, args: &[&str], cwd: &std::path::Path) -> Output {
@@ -262,21 +288,27 @@ effects { io }
     assert_eq!(lines[9], "0.1:T");
     assert_eq!(lines[10], "1.0:T");
 
-    // Compare against C AOT (`--aot-c`) when a C compiler is available.
-    let c_bin = dir.join("math_diff_c");
-    let build_c = common::bounded("build aot-c math", || {
-        Command::new(rift_bin())
-            .args([
-                "build",
-                "--aot-c",
-                math_src.to_str().unwrap(),
-                "-o",
-                c_bin.to_str().unwrap(),
-            ])
-            .output()
-            .unwrap()
-    });
-    if build_c.status.success() {
+    // Compare against C AOT (`--aot-c`) when the selected C compiler is available.
+    let c_avail = has_c_compiler();
+    if c_avail {
+        let c_bin = dir.join("math_diff_c");
+        let build_c = common::bounded("build aot-c math", || {
+            Command::new(rift_bin())
+                .args([
+                    "build",
+                    "--aot-c",
+                    math_src.to_str().unwrap(),
+                    "-o",
+                    c_bin.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            build_c.status.success(),
+            "aot-c math build failed:\n{}",
+            String::from_utf8_lossy(&build_c.stderr)
+        );
         let run_c = common::bounded("run aot-c math", || Command::new(&c_bin).output().unwrap());
         assert!(
             run_c.status.success(),
@@ -306,10 +338,12 @@ effects { io }
         "wasm build failed: {}",
         String::from_utf8_lossy(&build_w.stderr)
     );
-    let has_node = Command::new("node")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
+    let has_node = common::bounded("probe node", || {
+        Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
     if has_node {
         let js = format!(
             r#"
@@ -333,21 +367,20 @@ const {{ WASI }} = require('node:wasi');
         );
         let w_stdout = String::from_utf8(run_w.stdout).unwrap();
         let w_lines: Vec<&str> = w_stdout.lines().collect();
-        // Verify all 7 f64_round outputs match native exactly (note: WASM's text_of_f64 uses
-        // fixed/short decimal formatting, so check the rounding lines + numeric round-trip).
+        // Verify all 6 f64_round outputs match native exactly (including signed -0.0).
         assert_eq!(w_lines[0], "3.0", "wasm f64_round(2.5) must be 3.0");
         assert_eq!(w_lines[1], "-3.0", "wasm f64_round(-2.5) must be -3.0");
         assert_eq!(w_lines[2], "4.0", "wasm f64_round(3.5) must be 4.0");
         assert_eq!(w_lines[3], "-4.0", "wasm f64_round(-3.5) must be -4.0");
         assert_eq!(w_lines[4], "0.0", "wasm f64_round(0.5 - ulp) must be 0.0");
-        assert!(
-            w_lines[5] == "-0.0" || w_lines[5] == "0.0",
-            "wasm f64_round(-(0.5 - ulp)): {}",
-            w_lines[5]
+        assert_eq!(
+            w_lines[5], "-0.0",
+            "wasm f64_round(-(0.5 - ulp)) must preserve -0.0"
         );
     }
 
-    // Program 2: `I32_MIN % -1` must trap on ALL backends (typed, tir, off, aot-c, wasm).
+    // Program 2: `I32_MIN % -1` must trap on ALL backends (typed, tir, off, aot-c, wasm),
+    // while the nearby non-overflow `I32_MIN % -2` must succeed and return 0.
     let rem_src = dir.join("i32_rem_ovf.rift");
     std::fs::write(
         &rem_src,
@@ -361,6 +394,8 @@ function main() -> Unit
 effects { io }
 {
   const lo = i32_wrap(-2147483648)
+  const neg2 = i32_wrap(-2)
+  print(text_of_int(int_of_i32(rem_i32(lo, neg2))))
   const neg1 = i32_wrap(-1)
   print(text_of_int(int_of_i32(rem_i32(lo, neg1))))
 }
@@ -381,24 +416,39 @@ effects { io }
             "mode {mode} must trap on I32_MIN % -1, got stdout: {}",
             String::from_utf8_lossy(&out.stdout)
         );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "0",
+            "mode {mode} should compute I32_MIN % -2 == 0 before trapping on % -1"
+        );
     }
 
-    let rem_c = dir.join("rem_c");
-    let build_rc = common::bounded("build aot-c rem", || {
-        Command::new(rift_bin())
-            .args([
-                "build",
-                "--aot-c",
-                rem_src.to_str().unwrap(),
-                "-o",
-                rem_c.to_str().unwrap(),
-            ])
-            .output()
-            .unwrap()
-    });
-    if build_rc.status.success() {
+    if c_avail {
+        let rem_c = dir.join("rem_c");
+        let build_rc = common::bounded("build aot-c rem", || {
+            Command::new(rift_bin())
+                .args([
+                    "build",
+                    "--aot-c",
+                    rem_src.to_str().unwrap(),
+                    "-o",
+                    rem_c.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            build_rc.status.success(),
+            "aot-c rem build failed:\n{}",
+            String::from_utf8_lossy(&build_rc.stderr)
+        );
         let run_rc = common::bounded("run aot-c rem", || Command::new(&rem_c).output().unwrap());
         assert!(!run_rc.status.success(), "C AOT must trap on I32_MIN % -1");
+        assert_eq!(
+            String::from_utf8_lossy(&run_rc.stdout).trim(),
+            "0",
+            "C AOT should compute I32_MIN % -2 == 0 before trapping on % -1"
+        );
     }
 
     let rem_wasm = dir.join("rem.wasm");
@@ -414,17 +464,37 @@ effects { io }
             .output()
             .unwrap()
     });
-    assert!(build_rw.status.success());
+    assert!(
+        build_rw.status.success(),
+        "wasm rem build failed:\n{}",
+        String::from_utf8_lossy(&build_rw.stderr)
+    );
     if has_node {
+        // Validate & instantiate first so an invalid module fails loudly instead of mimicking a trap,
+        // verify `I32_MIN % -2` prints `0`, and require `I32_MIN % -1` to raise `WebAssembly.RuntimeError`.
         let js = format!(
             r#"
 const fs = require('fs');
 const {{ WASI }} = require('node:wasi');
 (async () => {{
+  const bytes = fs.readFileSync({:?});
+  if (!WebAssembly.validate(bytes)) {{
+    console.error('invalid wasm module');
+    process.exit(2);
+  }}
   const wasi = new WASI({{ version: 'preview1' }});
-  const mod = await WebAssembly.instantiate(fs.readFileSync({:?}), wasi.getImportObject());
-  wasi.start(mod.instance);
-}})().catch(e => {{ console.error(e); process.exit(1); }});
+  const mod = await WebAssembly.instantiate(bytes, wasi.getImportObject());
+  try {{
+    wasi.start(mod.instance);
+    console.error('expected RuntimeError trap, but _start returned normally');
+    process.exit(3);
+  }} catch (e) {{
+    if (!(e instanceof WebAssembly.RuntimeError)) {{
+      console.error('expected WebAssembly.RuntimeError, got:', e);
+      process.exit(4);
+    }}
+  }}
+}})().catch(e => {{ console.error(e); process.exit(5); }});
 "#,
             rem_wasm.to_str().unwrap()
         );
@@ -432,9 +502,16 @@ const {{ WASI }} = require('node:wasi');
             Command::new("node").args(["-e", &js]).output().unwrap()
         });
         assert!(
-            !run_rw.status.success(),
-            "WASM must trap on I32_MIN % -1, got stdout: {}",
-            String::from_utf8_lossy(&run_rw.stdout)
+            run_rw.status.success(),
+            "WASM I32_MIN % -1 check failed (exit {:?}): stdout={} stderr={}",
+            run_rw.status.code(),
+            String::from_utf8_lossy(&run_rw.stdout),
+            String::from_utf8_lossy(&run_rw.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_rw.stdout).trim(),
+            "0",
+            "WASM should compute I32_MIN % -2 == 0 before trapping on % -1"
         );
     }
 }
@@ -492,18 +569,46 @@ fn check_policy_rejects_multiple_project_roots_regardless_of_order() {
 
 #[test]
 fn rift_stops_paginated_is_exact_and_linear_on_large_single_file() {
-    let dir = TestDir::new("audit_stops_linear");
-    let mut src = String::from("module big\n\n");
-    let n = 2000usize;
-    for i in 0..n {
-        src.push_str(&format!(
-            "function f{i}(x: I64) -> I64 {{\n  return x + 1\n}}\n\n"
-        ));
+    fn make_single_file_project(n: usize) -> (TestDir, Project) {
+        let dir = TestDir::new(&format!("audit_stops_linear_{n}"));
+        let mut src = String::from("module big\n\n");
+        for i in 0..n {
+            src.push_str(&format!(
+                "function f{i}(x: I64) -> I64 {{\n  return x + 1\n}}\n\n"
+            ));
+        }
+        std::fs::write(dir.join("big.rift"), &src).unwrap();
+        let proj = Project::load(&dir, 1).unwrap();
+        (dir, proj)
     }
-    std::fs::write(dir.join("big.rift"), &src).unwrap();
 
-    let mut proj = Project::load(&dir, 1).unwrap();
-    let t0 = Instant::now();
+    // 1. Assert linear work (not wall-clock time) as file size scales 4x.
+    common::assert_linear("stops report rows_with_work", 250, |n| {
+        let (_dir, proj) = make_single_file_project(n as usize);
+        let (full, work) =
+            rift::stops::report::rows_with_work(&proj.ws, &rift::stops::report::Filter::default());
+        assert_eq!(full.len(), n as usize);
+        assert_eq!(full[0].at.line, 4);
+        assert_eq!(
+            full[n as usize - 1].at.line as usize,
+            4 + (n as usize - 1) * 4
+        );
+        work.scanned_bytes
+    });
+
+    // 2. Assert paginated `limit: 1` computes only 1 site location and reports exact function + line 4.
+    let (_dir, mut proj) = make_single_file_project(500);
+    let (_page_json, total, page_work) = rift::stops::report::json_page_with_work(
+        &proj.ws,
+        &rift::stops::report::Filter::default(),
+        1,
+    );
+    assert_eq!(total, 500);
+    assert_eq!(
+        page_work.located_sites, 1,
+        "limit: 1 must locate only one site"
+    );
+
     let res = tools::call(
         &mut proj,
         "rift_stops",
@@ -511,26 +616,131 @@ fn rift_stops_paginated_is_exact_and_linear_on_large_single_file() {
         "test",
     )
     .unwrap();
-    let elapsed = t0.elapsed();
-
     let sites = match res.get("sites") {
         Some(Json::Array(a)) => a,
         other => panic!("expected sites array, got {other:?}"),
     };
     assert_eq!(sites.len(), 1);
-    assert_eq!(res.get("more"), Some(&Json::Num((n - 1).to_string())));
+    assert_eq!(sites[0].get("function"), Some(&Json::Str("big.f0".into())));
+    assert_eq!(sites[0].get("line"), Some(&Json::Num("4".into())));
+    assert_eq!(res.get("more"), Some(&Json::Num("499".into())));
     let counts = res.get("counts").expect("counts");
-    assert_eq!(counts.get("sites"), Some(&Json::Num(n.to_string())));
-    assert_eq!(counts.get("open"), Some(&Json::Num(n.to_string())));
+    assert_eq!(counts.get("sites"), Some(&Json::Num("500".into())));
+    assert_eq!(counts.get("open"), Some(&Json::Num("500".into())));
+}
 
-    // Verify full report::rows gives identical line numbers for first and last functions.
-    let full = rift::stops::report::rows(&proj.ws, &rift::stops::report::Filter::default());
-    assert_eq!(full.len(), n);
-    assert_eq!(full[0].at.line, 4);
-    assert_eq!(full[n - 1].at.line as usize, 4 + (n - 1) * 4);
+#[test]
+fn strict_verify_reindexes_user_stops_preserves_fix_ids_and_matches_transact_policy() {
+    // 1. Non-proved file with an open arithmetic site before two repairable LNT002 lints:
+    //    - `rift_verify { strict: true }` must return the user STP001 diagnostic (with location),
+    //    - restoring non-strict mode must leave `rift_fix` IDs pointing to the exact intended lint!
+    let dir = TestDir::new("audit_verify_fix_ids");
+    let src = r#"module lint_order
+
+function open_arith(x: I64) -> I64 {
+  return x + 1
+}
+
+function first_lint(x: I64) -> I64 {
+  var a = x
+  return a
+}
+
+function second_lint(x: I64) -> I64 {
+  var b = x
+  return b
+}
+"#;
+    std::fs::write(dir.join("lint_order.rift"), src).unwrap();
+
+    let mut proj = Project::load(&dir, 1).unwrap();
+    let ver = tools::call(
+        &mut proj,
+        "rift_verify",
+        &json::parse(r#"{"strict": true}"#).unwrap(),
+        "test",
+    )
+    .unwrap();
+    assert_eq!(ver.get("ok"), Some(&Json::Bool(false)));
+    let diags = match ver.get("diagnostics") {
+        Some(Json::Array(a)) => a,
+        other => panic!("expected diagnostics array, got {other:?}"),
+    };
+    // User open arithmetic site must surface as STP001 with its exact location.
+    let stp = diags
+        .iter()
+        .find(|d| d.get("code") == Some(&Json::Str("STP001".into())))
+        .expect("strict rift_verify must report STP001 on non-proved user function");
+    assert_eq!(stp.get("line"), Some(&Json::Num("4".into())));
     assert!(
-        elapsed.as_millis() < 500,
-        "rift_stops limit:1 on {n} fns took {}ms (should be linear <50ms)",
-        elapsed.as_millis()
+        stp.get("id").is_none(),
+        "transient strict-only STP001 should not carry a stale rift_fix ID"
+    );
+
+    // Find the first LNT002 (on `first_lint`, line 8) and apply its returned ID via `rift_fix`.
+    let first_lint = diags
+        .iter()
+        .find(|d| {
+            d.get("code") == Some(&Json::Str("LNT002".into()))
+                && d.get("line") == Some(&Json::Num("8".into()))
+        })
+        .expect("expected LNT002 on first_lint line 8");
+    let first_id = match first_lint.get("id") {
+        Some(Json::Str(s)) => s.clone(),
+        other => panic!("expected diagnostic id on first_lint, got {other:?}"),
+    };
+    let fix_args = json::parse(&format!(r#"{{"diagnostic": "{first_id}"}}"#)).unwrap();
+    let fix_res = tools::call(&mut proj, "rift_fix", &fix_args, "test").unwrap();
+    assert_eq!(
+        fix_res.get("committed"),
+        Some(&Json::Bool(true)),
+        "{fix_res:?}"
+    );
+
+    let updated = std::fs::read_to_string(dir.join("lint_order.rift")).unwrap();
+    assert!(
+        updated.contains("const a = x"),
+        "rift_fix must repair first_lint (`var a` -> `const a`), got:\n{updated}"
+    );
+    assert!(
+        updated.contains("var b = x"),
+        "rift_fix must NOT have repaired second_lint instead of first_lint, got:\n{updated}"
+    );
+
+    // 2. `Project::transact` with `block_open_stops: true` must reject an edit introducing
+    //    a call to an unproved embedded stdlib function (`std_time.ms_of_days`), matching `rift_verify`.
+    let pol_dir = TestDir::new("audit_transact_policy_stdlib");
+    std::fs::create_dir_all(pol_dir.join(".rift")).unwrap();
+    std::fs::write(
+        pol_dir.join(".rift/policy.json"),
+        r#"{"block_open_stops": true}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pol_dir.join("app.rift"),
+        "module app\n\nimport std_time\n\nfunction safe() -> I64 {\n  return 42\n}\n",
+    )
+    .unwrap();
+
+    let mut pol_proj = Project::load(&pol_dir, 1).unwrap();
+    let base_snap = pol_proj.snapshot;
+    let safe_rev = pol_proj.revision("app.safe").unwrap();
+    let tx = pol_proj
+        .transact(
+            vec![Op::Replace {
+                symbol: "app.safe".into(),
+                text: "function safe() -> I64 {\n  return std_time.ms_of_days(1)\n}".into(),
+                expected: safe_rev,
+            }],
+            &TxOptions::default(),
+        )
+        .unwrap();
+    assert!(
+        tx.reason.is_some(),
+        "Project::transact with block_open_stops must reject unproved reachable stdlib call"
+    );
+    assert_eq!(
+        pol_proj.snapshot, base_snap,
+        "rejected transaction must roll back without advancing snapshot"
     );
 }

@@ -3371,6 +3371,29 @@ impl Workspace {
         changed
     }
 
+    /// Switches `deny_open` and updates stop proofs and diagnostic indices for every
+    /// affected user and embedded standard-library definition.
+    pub fn set_deny_open(&mut self, deny: bool) {
+        if self.deny_open == deny {
+            return;
+        }
+        self.deny_open = deny;
+        self.prove_stops();
+        let mut reindex: Vec<SymbolId> = Vec::new();
+        for (id, entry) in self.defs.iter().enumerate() {
+            let Some(e) = entry else {
+                continue;
+            };
+            let f = &self.files[e.file as usize];
+            if f.kind == FileKind::User && f.preamble.proved.is_none() && e.stops.is_some() {
+                reindex.push(id as SymbolId);
+            }
+        }
+        for id in reindex {
+            self.index_diags(id);
+        }
+    }
+
     /// A hash of what the sites of `id` are decided from: its text, the text of each
     /// definition it names, and the text of each definition those name. `None` for a
     /// definition without a body, and while it or one of those has an error. `parts`
