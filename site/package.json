@@ -13,6 +13,7 @@
     "@pylonsync/functions": "^0.22.80",
     "@pylonsync/react": "^0.22.80",
     "@pylonsync/sdk": "^0.22.80",
+    "@tabler/icons-react": "^3.57.0",
     "@tailwindcss/cli": "^4.3.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

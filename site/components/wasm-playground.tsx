@@ -2,7 +2,15 @@
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 
-type DemoTab = "cad" | "vision";
+import { ExampleTabs } from "@/components/example-tabs";
+import { RiftUiDemo } from "@/components/rift-ui-demo";
+
+const DEMOS = [
+  { id: "cad", label: "3D modeling" },
+  { id: "vision", label: "Computer vision" },
+  { id: "ui", label: "Task board" },
+] as const;
+type DemoTab = typeof DEMOS[number]["id"];
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -128,7 +136,7 @@ function SliderRow({ id, label, valueText, min, max, step, value, onChange }: Sl
         step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="accent-fg w-full cursor-pointer"
+        className="accent-signal w-full cursor-pointer"
       />
     </label>
   );
@@ -137,6 +145,11 @@ function SliderRow({ id, label, valueText, min, max, step, value, onChange }: Sl
 export function WasmPlayground() {
   const [tab, setTab] = useState<DemoTab>("cad");
   const [activated, setActivated] = useState<boolean>(false);
+
+  const [uiLoaded, setUiLoaded] = useState(false);
+  useEffect(() => {
+    if (tab === "ui") setUiLoaded(true);
+  }, [tab]);
 
   // rift-3d state (per-model parameters so each slider exposes effective bounds with no dead range)
   const [modelId, setModelId] = useState<number>(1);
@@ -147,7 +160,7 @@ export function WasmPlayground() {
   const [gyroSlots, setGyroSlots] = useState<number>(6);
   const [gyroBore, setGyroBore] = useState<number>(0.32);
   const [cadMs, setCadMs] = useState<number | null>(null);
-  const [cadStatus, setCadStatus] = useState<string>("Loading 73 KB .wasm...");
+  const [cadStatus, setCadStatus] = useState<string>("Loading model...");
   const [cadError, setCadError] = useState<string | null>(null);
   const [exportMsg, setExportMsg] = useState<string | null>(null);
   const [exporting, setExporting] = useState<boolean>(false);
@@ -168,8 +181,6 @@ export function WasmPlayground() {
   } | null>(null);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const cadTabRef = useRef<HTMLButtonElement | null>(null);
-  const visionTabRef = useRef<HTMLButtonElement | null>(null);
   const cadCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const visionCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -432,70 +443,16 @@ export function WasmPlayground() {
     dragRef.current = null;
   };
 
-  const onTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-    let nextTab: DemoTab | null = null;
-    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-      nextTab = tab === "cad" ? "vision" : "cad";
-    } else if (e.key === "Home") {
-      nextTab = "cad";
-    } else if (e.key === "End") {
-      nextTab = "vision";
-    }
-    if (nextTab) {
-      e.preventDefault();
-      setActivated(true);
-      setTab(nextTab);
-      (nextTab === "cad" ? cadTabRef.current : visionTabRef.current)?.focus();
-    }
-  };
-
   const activeModel = CAD_MODELS.find((m) => m.id === modelId) ?? CAD_MODELS[1];
 
   return (
     <div ref={rootRef}>
-      <div
-        role="tablist"
-        aria-label="Live WebAssembly demos"
-        className="border-rule mb-6 flex flex-wrap gap-1 border-b pb-3"
-      >
-        <button
-          ref={cadTabRef}
-          id="tab-cad"
-          type="button"
-          role="tab"
-          aria-selected={tab === "cad"}
-          aria-controls="panel-cad"
-          tabIndex={tab === "cad" ? 0 : -1}
-          onClick={() => {
-            setActivated(true);
-            setTab("cad");
-          }}
-          onKeyDown={onTabKeyDown}
-          className={`cursor-pointer rounded-md px-3 py-1.5 text-[13.5px] font-medium transition-colors ${
-            tab === "cad" ? "bg-fg text-bg" : "text-muted hover:bg-code hover:text-fg"
-          }`}
-        >
-          rift-3d · CAD Raymarcher (73 KB .wasm)
-        </button>
-        <button
-          ref={visionTabRef}
-          id="tab-vision"
-          type="button"
-          role="tab"
-          aria-selected={tab === "vision"}
-          aria-controls="panel-vision"
-          tabIndex={tab === "vision" ? 0 : -1}
-          onClick={() => {
-            setActivated(true);
-            setTab("vision");
-          }}
-          onKeyDown={onTabKeyDown}
-          className={`cursor-pointer rounded-md px-3 py-1.5 text-[13.5px] font-medium transition-colors ${
-            tab === "vision" ? "bg-fg text-bg" : "text-muted hover:bg-code hover:text-fg"
-          }`}
-        >
-          rift-vision · Computer Vision (40 KB .wasm)
-        </button>
+      <ExampleTabs label="Live WebAssembly demos" tabs={DEMOS} active={tab} onSelect={setTab} />
+      <div id="panel-ui" role="tabpanel" aria-labelledby="ui" hidden={tab !== "ui"}>
+        <p className="text-muted mb-5">
+          Add a task. The inspector shows how Rift UI updates the page. Run the stress test to track memory use.
+        </p>
+        {uiLoaded && <RiftUiDemo />}
       </div>
 
       <div
@@ -528,9 +485,7 @@ export function WasmPlayground() {
           </div>
           {cadError && <p className="text-err mt-2 font-mono text-[12.5px]">{cadError}</p>}
           <p className="text-faint mt-2.5 text-[13px]">
-            Zero WebGL, zero backend, zero JS math: every ray, soft shadow, ambient-occlusion tap, and Surface Nets
-            triangle runs off the main thread inside a 73 KB WebAssembly 1.0 binary compiled directly from{" "}
-            <code>packages/rift-3d</code>.
+            Drag to rotate the part. Change its dimensions, then export a mesh. Rift renders each frame in a web worker.
           </p>
         </div>
 
@@ -628,7 +583,7 @@ export function WasmPlayground() {
 
           <div className="border-rule border-t pt-3.5">
             <div className="text-faint mb-2 font-mono text-[11.5px] tracking-[0.05em] uppercase">
-              Watertight Mesh Export (In-Browser WASM)
+              Export mesh
             </div>
             <div className="flex flex-wrap gap-2">
               <button
@@ -679,7 +634,7 @@ export function WasmPlayground() {
                 ? "Error"
                 : visionMs !== null
                   ? `${VISION_W}×${VISION_H} · ${visionMs} ms`
-                  : "Loading 40 KB .wasm..."}
+                  : "Loading image..."}
             </div>
           </div>
           {visionError && <p className="text-err mt-2 font-mono text-[12.5px]">{visionError}</p>}
@@ -699,9 +654,7 @@ export function WasmPlayground() {
           </div>
 
           <p className="text-faint mt-2.5 text-[13px]">
-            Gaussian blur, Sobel gradients, Canny NMS + BFS hysteresis, 4× circular Manhattan orientation, Standard
-            Hough lines, Otsu binarization, morphology, and <code>O(B log B)</code> connected components in a 40 KB
-            pure-Rift <code>.wasm</code> binary running inside a Web Worker.
+            Rotate the image and inspect each stage. Rift finds edges, fits lines, and estimates the angle.
           </p>
         </div>
 
