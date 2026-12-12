@@ -899,6 +899,25 @@ fn policy_root_for(positional: &[String]) -> PathBuf {
     PathBuf::from(".")
 }
 
+fn single_policy_root(cmd: &str, positional: &[String]) -> Result<PathBuf, String> {
+    let root = policy_root_for(positional);
+    if positional.len() > 1 {
+        let canonical_first = root.canonicalize().unwrap_or_else(|_| root.clone());
+        for p in &positional[1..] {
+            let other = policy_root_for(std::slice::from_ref(p));
+            let canonical_other = other.canonicalize().unwrap_or_else(|_| other.clone());
+            if canonical_other != canonical_first {
+                return Err(format!(
+                    "`{cmd}` paths span multiple project roots (`{}` and `{}`); run `rift {cmd}` separately per project",
+                    root.display(),
+                    other.display()
+                ));
+            }
+        }
+    }
+    Ok(root)
+}
+
 fn cmd_ts_types(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(raw, &["out"], &["json"], false)? else {
         return Ok(ExitCode::SUCCESS);
@@ -942,7 +961,7 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     };
     let use_policy = args.has("policy");
     let active_policy = if use_policy {
-        let root = policy_root_for(&args.positional);
+        let root = single_policy_root("check --policy", &args.positional)?;
         let (pol, _) = rift::project::Policy::load(&root)?;
         Some(pol)
     } else {
@@ -1269,21 +1288,7 @@ fn cmd_verify(raw: &[String]) -> Result<ExitCode, String> {
     let include_stale = args.has("include-stale");
     let limit = args.num("limit", 50)?;
     let threads = args.num("threads", default_threads())?;
-    let root = policy_root_for(&args.positional);
-    if args.positional.len() > 1 {
-        let canonical_first = root.canonicalize().unwrap_or_else(|_| root.clone());
-        for p in &args.positional[1..] {
-            let other = policy_root_for(std::slice::from_ref(p));
-            let canonical_other = other.canonicalize().unwrap_or_else(|_| other.clone());
-            if canonical_other != canonical_first {
-                return Err(format!(
-                    "`verify` paths span multiple project roots (`{}` and `{}`); run `rift verify` separately per project",
-                    root.display(),
-                    other.display()
-                ));
-            }
-        }
-    }
+    let root = single_policy_root("verify", &args.positional)?;
 
     let (policy_val, policy_present, policy_err) = match rift::project::Policy::load(&root) {
         Ok((pol, present)) => (pol, present, None),

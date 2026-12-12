@@ -2636,12 +2636,19 @@ impl Project {
                         after.len()
                     ));
                 }
+                let prev_deny = self.ws.deny_open;
+                if !prev_deny {
+                    self.ws.set_deny_open(true);
+                }
                 let filter = crate::stops::report::Filter {
                     open: true,
                     prelude: false,
                     ..Default::default()
                 };
                 let open = crate::stops::report::rows(&self.ws, &filter);
+                if !prev_deny {
+                    self.ws.set_deny_open(false);
+                }
                 if let Some(first) = open.first() {
                     let detail = match &first.site.verdict {
                         crate::stops::Verdict::Open(cond) => format!("needs `{cond}`"),

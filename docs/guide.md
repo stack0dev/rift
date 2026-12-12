@@ -30,6 +30,8 @@ Print it with `rift guide`. It always matches the installed compiler.
   "Proved sites").
 - `rift check --policy` loads `.rift/policy.json` (failing closed if malformed) and
   enforces `block_failed_laws`, `block_unproved_laws`, and `block_open_stops` for CI.
+  Like `rift verify`, paths passed to `rift check --policy` must belong to a single
+  project root.
 - `rift verify [PATH...]` runs a single read-only verification gate combining static
   checks, examples, laws, stop proofs, `.rift/policy.json` gates, unambiguous repair
   counts, optional formatting check (`--check-fmt`), read-only `rift.json`/`rift.lock`
@@ -2294,7 +2296,7 @@ Eleven pure-Rift standard modules are embedded in the compiler and loaded lazily
 | `web_html` | Auto-escaping SSR HTML builder | `doc`, `render`, `el`, `t`, `raw`, `frag`, `attr`, `escape_html`, `div`, `h1`, `p`, `a`, `ul`, `li`, `form`, `input`, `button`, `table` |
 | `web_webhook` | Timestamped HMAC-SHA256 webhook signing & verification | `sign_payload`, `parse_signature_header`, `verify_signature`, `verify_sha256_header`, `deliver_webhook` |
 
-Built-in standard modules are read-only, excluded from user `rift stops --deny-open` and `rift check` example counts by default, and work automatically with `rift run`, `rift trace`, `rift build`, `rift build --aot-c`, and `rift build --wasm`.
+Built-in standard modules are read-only, excluded from user `rift check` example counts and non-strict stop summaries by default, and work automatically with `rift run`, `rift trace`, `rift build`, `rift build --aot-c`, and `rift build --wasm`. Under strict stop verification (`proved`, `rift check --deny-open`, `rift check --policy` with `block_open_stops`, or `rift verify --strict`), any built-in standard-module definition transitively reachable from strict user code is also checked and its unproved stop sites are reported.
 
 ## Run-time errors
 
