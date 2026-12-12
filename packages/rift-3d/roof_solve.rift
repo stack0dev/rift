@@ -101,6 +101,7 @@ type FacetSolveDiag = record {
   obs_source: Text
   obs_count: F64
   obs_min_spread_m: F64
+  rms_weight: F64
   sample_count: I64
 }
 
@@ -3378,11 +3379,11 @@ function facet_obs_support(f: roof.RoofFacet, cx: F64, cy: F64, dsm_w: F64) -> O
   }
 }
 
-function facet_primary_sample_count(f: roof.RoofFacet, cx: F64, cy: F64) -> I64 {
+function facet_primary_obs_weight(f: roof.RoofFacet, cx: F64, cy: F64) -> F64 {
   match f.lidar_stats {
     Some(st) => {
       match validate_centered_obs(st, cx, cy) {
-        Some(obs) => return int_of_f64(f64_max(0.0, f64_min(1000000000.0, f64_round(obs.n))))
+        Some(obs) => return obs.n
         None => {
         }
       }
@@ -3393,11 +3394,11 @@ function facet_primary_sample_count(f: roof.RoofFacet, cx: F64, cy: F64) -> I64 
   match f.dsm_stats {
     Some(st) => {
       match validate_centered_obs(st, cx, cy) {
-        Some(obs) => return int_of_f64(f64_max(0.0, f64_min(1000000000.0, f64_round(obs.n))))
-        None => return 0
+        Some(obs) => return obs.n
+        None => return 0.0
       }
     }
-    None => return 0
+    None => return 0.0
   }
 }
 
@@ -3411,6 +3412,7 @@ function build_facet_diagnostics(
   cfg: SolveConfig
 ) -> List<FacetSolveDiag> {
   const rad_to_deg = 180.0 / 3.141592653589793
+  const base_tau = cfg.max_pitch_drift_12 / 12.0
   var out: List<FacetSolveDiag> = []
   const nf = list_length<roof.RoofFacet>(solved_facets)
   var i = 0
@@ -3435,12 +3437,16 @@ function build_facet_diagnostics(
     const max_disp = f64_max(max_pz, max_vs)
     const rms_before = facet_obs_rms(orig, orig.plane, cx, cy)
     const rms_after = facet_obs_rms(orig, solved.plane, cx, cy)
+    // Preserve legacy `facet_diagnostics[].clamped` against `base_tau`, while `sections_diag[].hit_limit`
+    // reflects proximity to either the effective per-facet slope radius `tau_i` or `max_vertex_shift_m`.
+    const is_clamped = base_tau > 0.0 && inc_seam_w[i] > 0.0 && ds >= base_tau * 0.999
     const tau_i = facet_slope_tau(stats[i], cfg)
-    const is_clamped = tau_i > 0.0 && inc_seam_w[i] > 0.0 && ds >= tau_i * 0.999
+    const pitch_hit = tau_i > 0.0 && inc_seam_w[i] > 0.0 && ds >= tau_i * 0.999
     const v_hit = cfg.max_vertex_shift_m > 0.0 && max_vs >= cfg.max_vertex_shift_m * 0.999
-    const hit_limit = is_clamped || v_hit
+    const hit_limit = pitch_hit || v_hit
     const sup = facet_obs_support(orig, cx, cy, cfg.dsm_weight)
-    const sample_cnt = facet_primary_sample_count(orig, cx, cy)
+    const rms_w = facet_primary_obs_weight(orig, cx, cy)
+    const sample_cnt = int_of_f64(f64_max(0.0, f64_min(1000000000.0, f64_round(rms_w))))
     out = list_push<FacetSolveDiag>(out, FacetSolveDiag {
       id: solved.id,
       pitch_before_12: pitch_before,
@@ -3457,6 +3463,7 @@ function build_facet_diagnostics(
       obs_source: sup.source,
       obs_count: sup.count,
       obs_min_spread_m: sup.min_spread_m,
+      rms_weight: rms_w,
       sample_count: sample_cnt,
     })
     i = i + 1
@@ -3478,7 +3485,7 @@ function aggregate_solve_diag(diags: List<FacetSolveDiag>) -> SolveDiagSummary {
     if fd.hit_limit {
       any_hit = true
     }
-    const w = f64_of_int(fd.sample_count)
+    const w = fd.rms_weight
     if w > 0.0 {
       match fd.height_rms_before_m {
         Some(rb) => {
@@ -7275,6 +7282,45 @@ example test_solve_diagnostics_json() == "ok"
     text_contains(vlim_json, "\"any_hit_limit\":true") &&
     text_contains(vlim_json, "\"hit_limit\":true")) {
     return "fail_vlim"
+  }
+
+  // 4. Fractional observation weight (`n = 0.25`, `sample_count = 0` after rounding) must still
+  //    contribute to top-level pooled `height_rms_before_m` (exact 1.0 m) rather than collapsing to `null`.
+  const frac_obs = roof.LidarStats {
+    ox: 2.0, oy: 2.0, n: 0.25,
+    sx: 0.0, sy: 0.0, sz: 1.0,
+    sxx: 0.25, sxy: 0.0, syy: 0.25,
+    sxz: 0.0, syz: 0.0, szz: Some(4.0),
+  }
+  const frac_model = roof.RoofModel {
+    facets: [
+      roof.RoofFacet {
+        id: "frac_sec",
+        outer: [poly.pt2(0.0, 0.0), poly.pt2(4.0, 0.0), poly.pt2(4.0, 4.0), poly.pt2(0.0, 4.0)],
+        holes: [],
+        plane: poly.plane(0.0, 0.0, 3.0),
+        pitch_12: 0.0,
+        facet_type: "main",
+        lidar_stats: Some(frac_obs),
+        dsm_stats: None,
+        data_weight_scale: None,
+        extra: no_meta,
+      },
+    ],
+    edges: [],
+    ground_z: Some(0.0),
+    wall_height: 3.0,
+    edge_radius: 0.05,
+    uv_bounds: None,
+    ortho_png: None,
+  }
+  const frac_res = solve_roof(frac_model, default_config())
+  const frac_rms_ok = match frac_res.height_rms_before_m {
+    Some(v) => f64_abs(v - 1.0) < 0.0001
+    None => false
+  }
+  if !(frac_rms_ok && frac_res.facet_diagnostics[0].sample_count == 0) {
+    return "fail_frac_weight"
   }
   return "ok"
 }
