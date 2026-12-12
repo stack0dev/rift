@@ -261,6 +261,34 @@ impl Row {
     }
 }
 
+/// Qualified names of declared user laws whose verdict could not be decided
+/// (for example because the law has a syntax error, or it or a callee has a check error).
+pub fn undecided(ws: &Workspace) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in &ws.files {
+        if f.kind != FileKind::User {
+            continue;
+        }
+        for &id in &f.chunks {
+            let is_law = ws
+                .headers
+                .get(id as usize)
+                .and_then(Option::as_ref)
+                .is_some_and(|h| h.shape == crate::ast::Shape::Law)
+                || ws
+                    .defs
+                    .get(id as usize)
+                    .and_then(Option::as_ref)
+                    .and_then(|e| e.parsed.as_ref())
+                    .is_some_and(|d| matches!(d.kind, DefKind::Law(_)));
+            if is_law && verdict(ws, id).is_none() {
+                out.push(ws.qualified_name(id));
+            }
+        }
+    }
+    out
+}
+
 /// The verdict of every law of the user's files whose sites are decided, in file order.
 pub fn rows(ws: &Workspace) -> Vec<Row> {
     let mut out = Vec::new();
@@ -268,14 +296,18 @@ pub fn rows(ws: &Workspace) -> Vec<Row> {
         if f.kind != FileKind::User {
             continue;
         }
+        let mut base = ws.file_first_chunk_line(f);
         for &id in &f.chunks {
+            let chunk_lines = ws.def_newlines(id);
             let Some(verdict) = verdict(ws, id) else {
+                base += chunk_lines;
                 continue;
             };
             let name = (ws.defs[id as usize].as_ref())
                 .and_then(|e| e.parsed.as_ref())
                 .map(|d| d.name.span);
-            let Some(at) = name.and_then(|span| ws.locate_span(id, span)) else {
+            let Some(at) = name.and_then(|span| ws.locate_span_at(id, span, base)) else {
+                base += chunk_lines;
                 continue;
             };
             out.push(Row {
@@ -284,6 +316,7 @@ pub fn rows(ws: &Workspace) -> Vec<Row> {
                 verdict,
                 run: run_of(ws, id),
             });
+            base += chunk_lines;
         }
     }
     out

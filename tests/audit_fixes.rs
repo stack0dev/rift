@@ -744,3 +744,655 @@ function second_lint(x: I64) -> I64 {
         "rejected transaction must roll back without advancing snapshot"
     );
 }
+
+#[test]
+fn fixed_decimal_formatting_handles_huge_floats_limits_decimals_and_normalizes_neg_zero() {
+    let dir = TestDir::new("audit_fixed_f64");
+    let src = dir.join("fixed.rift");
+    std::fs::write(
+        &src,
+        r#"module fixed
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_f64_fixed(-0.4, 0))
+  print(text_of_f64_fixed(-0.001, 2))
+  print(text_of_f64_fixed(-0.0, 3))
+  const huge = match f64_of_text("1e100") {
+    Some(v) => v
+    None => 0.0
+  }
+  print(text_of_f64_fixed(huge, 2))
+  print(text_of_f64_fixed(12.346, 2))
+}
+"#,
+    )
+    .unwrap();
+
+    let mut reference: Option<String> = None;
+    for mode in ["typed", "tir", "off"] {
+        let out = common::bounded("run fixed f64", || {
+            Command::new(rift_bin())
+                .args(["run", src.to_str().unwrap()])
+                .env("RIFT_NATIVE", mode)
+                .output()
+                .unwrap()
+        });
+        assert!(
+            out.status.success(),
+            "mode {mode} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let s = String::from_utf8(out.stdout).unwrap();
+        if let Some(ref exp) = reference {
+            assert_eq!(&s, exp, "mode {mode} diverged");
+        } else {
+            reference = Some(s);
+        }
+    }
+    let expected = reference.unwrap();
+    let lines: Vec<&str> = expected.lines().collect();
+    assert_eq!(lines[0], "0", "text_of_f64_fixed(-0.4, 0) must be 0");
+    assert_eq!(
+        lines[1], "0.00",
+        "text_of_f64_fixed(-0.001, 2) must be 0.00"
+    );
+    assert_eq!(
+        lines[2], "0.000",
+        "text_of_f64_fixed(-0.0, 3) must be 0.000"
+    );
+    assert!(
+        lines[3].len() == 104 && lines[3].starts_with('1') && lines[3].ends_with(".00"),
+        "expected 104-char 1e100.00 output, got len={} val={}",
+        lines[3].len(),
+        lines[3]
+    );
+    assert_eq!(lines[4], "12.35");
+
+    // C AOT must match native byte-for-byte without stack buffer over-read on 1e100,
+    // and must reject decimals > 17 (e.g. 18).
+    if has_c_compiler() {
+        let c_bin = dir.join("fixed_c");
+        let build_c = common::bounded("build aot-c fixed", || {
+            Command::new(rift_bin())
+                .args([
+                    "build",
+                    "--aot-c",
+                    src.to_str().unwrap(),
+                    "-o",
+                    c_bin.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            build_c.status.success(),
+            "aot-c fixed build failed:\n{}",
+            String::from_utf8_lossy(&build_c.stderr)
+        );
+        let run_c = common::bounded("run aot-c fixed", || Command::new(&c_bin).output().unwrap());
+        assert!(
+            run_c.status.success(),
+            "aot-c fixed run failed:\n{}",
+            String::from_utf8_lossy(&run_c.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(run_c.stdout).unwrap(),
+            expected,
+            "C AOT text_of_f64_fixed diverged from native"
+        );
+
+        let bad_dec = dir.join("bad_dec.rift");
+        std::fs::write(
+            &bad_dec,
+            "module bad_dec\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_f64_fixed(1.5, 18))\n}\n",
+        )
+        .unwrap();
+        let bad_bin = dir.join("bad_dec_c");
+        let build_bad = common::bounded("build aot-c bad dec", || {
+            Command::new(rift_bin())
+                .args([
+                    "build",
+                    "--aot-c",
+                    bad_dec.to_str().unwrap(),
+                    "-o",
+                    bad_bin.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap()
+        });
+        assert!(build_bad.status.success());
+        let run_bad = common::bounded("run aot-c bad dec", || {
+            Command::new(&bad_bin).output().unwrap()
+        });
+        assert!(
+            !run_bad.status.success(),
+            "C AOT text_of_f64_fixed must trap on decimals > 17"
+        );
+    }
+
+    // WASM negative-zero normalization on text_of_f64_fixed(-0.4, 0) and (-0.001, 2).
+    let has_node = common::bounded("probe node", || {
+        Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
+    if has_node {
+        let w_src = dir.join("fixed_wasm.rift");
+        std::fs::write(
+            &w_src,
+            r#"module fixed_wasm
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_f64_fixed(-0.4, 0))
+  print(text_of_f64_fixed(-0.001, 2))
+  print(text_of_f64_fixed(-0.0, 3))
+  print(text_of_f64_fixed(12.346, 2))
+}
+"#,
+        )
+        .unwrap();
+        let w_out = dir.join("fixed.wasm");
+        let build_w = common::bounded("build wasm fixed", || {
+            Command::new(rift_bin())
+                .args([
+                    "build",
+                    "--wasm",
+                    w_src.to_str().unwrap(),
+                    "-o",
+                    w_out.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            build_w.status.success(),
+            "wasm fixed build failed:\n{}",
+            String::from_utf8_lossy(&build_w.stderr)
+        );
+        let js = format!(
+            r#"
+const fs = require('fs');
+const {{ WASI }} = require('node:wasi');
+(async () => {{
+  const wasi = new WASI({{ version: 'preview1' }});
+  const mod = await WebAssembly.instantiate(fs.readFileSync({:?}), wasi.getImportObject());
+  wasi.start(mod.instance);
+}})().catch(e => {{ console.error(e); process.exit(1); }});
+"#,
+            w_out.to_str().unwrap()
+        );
+        let run_w = common::bounded("run wasm fixed", || {
+            Command::new("node").args(["-e", &js]).output().unwrap()
+        });
+        assert!(
+            run_w.status.success(),
+            "wasm fixed run failed:\n{}",
+            String::from_utf8_lossy(&run_w.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(run_w.stdout).unwrap(),
+            "0\n0.00\n0.000\n12.35\n"
+        );
+    }
+}
+
+#[test]
+fn freestanding_rejects_f64_remainder_instead_of_emitting_division() {
+    let dir = TestDir::new("audit_freestanding_f64_rem");
+    let src = dir.join("rem.rift");
+    let out_c = dir.join("rem.c");
+    std::fs::write(
+        &src,
+        "module rem\nprofile system\n\nfunction f(x: F64, y: F64) -> F64 {\n  return x % y\n}\n",
+    )
+    .unwrap();
+    let out = run_rift(
+        "freestanding f64 rem",
+        &[
+            "build",
+            "--freestanding",
+            "--emit-c",
+            out_c.to_str().unwrap(),
+            src.to_str().unwrap(),
+        ],
+        &dir,
+    );
+    assert!(
+        !out.status.success(),
+        "freestanding C must reject F64 % F64 instead of emitting division"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("floating-point remainder"),
+        "expected floating-point remainder error, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn build_deny_open_nested_policy_undecided_laws_and_array_not_analysed() {
+    // 1. `rift build --deny-open` must reject unproved reachable embedded stdlib sites.
+    let std_dir = TestDir::new("audit_build_deny_open_std");
+    std::fs::write(
+        std_dir.join("app.rift"),
+        "module app\n\nimport std_time\n\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_int(std_time.ms_of_days(1)))\n}\n",
+    )
+    .unwrap();
+    let out_bin = std_dir.join("app_out");
+    let b = run_rift(
+        "build deny-open stdlib",
+        &["build", "--deny-open", "-o", out_bin.to_str().unwrap(), "."],
+        &std_dir,
+    );
+    assert!(
+        !b.status.success(),
+        "rift build --deny-open must reject unproved reachable stdlib sites"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&b.stdout),
+        String::from_utf8_lossy(&b.stderr)
+    );
+    assert!(
+        combined.contains("std_time") && combined.contains("open stop site"),
+        "expected std_time open stop rejection, got:\n{combined}"
+    );
+
+    // 2. `rift check --policy src/math.rift` must find enclosing `.rift/policy.json`,
+    //    while stopping at an inner `.rift/` project boundary.
+    let nested = TestDir::new("audit_nested_policy");
+    std::fs::create_dir_all(nested.join(".rift")).unwrap();
+    std::fs::create_dir_all(nested.join("src")).unwrap();
+    std::fs::write(
+        nested.join(".rift/policy.json"),
+        r#"{"block_open_stops": true}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        nested.join("src/math.rift"),
+        "module math\n\nfunction inc(x: I64) -> I64 {\n  return x + 1\n}\n",
+    )
+    .unwrap();
+    let nested_chk = run_rift(
+        "check policy nested file",
+        &["check", "--policy", "src/math.rift"],
+        &nested,
+    );
+    assert!(
+        !nested_chk.status.success(),
+        "rift check --policy src/math.rift must enforce enclosing .rift/policy.json"
+    );
+
+    // Inner project with its own `.rift/` (no policy.json) must NOT inherit outer policy.
+    std::fs::create_dir_all(nested.join("inner/.rift")).unwrap();
+    std::fs::write(
+        nested.join("inner/app.rift"),
+        "module inner_app\n\nfunction inc(x: I64) -> I64 {\n  return x + 1\n}\n",
+    )
+    .unwrap();
+    let inner_chk = run_rift(
+        "check policy inner boundary",
+        &["check", "--policy", "inner/app.rift"],
+        &nested,
+    );
+    assert!(
+        inner_chk.status.success(),
+        "inner project with its own .rift/ must not inherit outer policy:\n{}{}",
+        String::from_utf8_lossy(&inner_chk.stdout),
+        String::from_utf8_lossy(&inner_chk.stderr)
+    );
+
+    // 2b. Populated global `~/.rift/store` cache must NOT become a project root, and
+    //     independent package roots (`rift.json`) must be recognized as separate boundaries.
+    let fake_home = TestDir::new("audit_global_cache_boundary");
+    std::fs::create_dir_all(fake_home.join(".rift/store/abc123")).unwrap();
+    let pkg_a = fake_home.join("work/pkg_a");
+    let pkg_b = fake_home.join("work/pkg_b");
+    std::fs::create_dir_all(&pkg_a).unwrap();
+    std::fs::create_dir_all(&pkg_b).unwrap();
+    std::fs::write(
+        pkg_a.join("rift.json"),
+        r#"{"name":"pkg-a","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_b.join("rift.json"),
+        r#"{"name":"pkg-b","version":"0.1.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_a.join("a.rift"),
+        "module a\n\nfunction fa() -> I64 {\n  return 1\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_b.join("b.rift"),
+        "module b\n\nfunction fb() -> I64 {\n  return 2\n}\n",
+    )
+    .unwrap();
+    let ver_pkg = common::bounded("verify pkg with global cache", || {
+        Command::new(rift_bin())
+            .args(["verify", "--json", pkg_a.to_str().unwrap()])
+            .env("HOME", &*fake_home)
+            .env_remove("RIFT_STORE_DIR")
+            .current_dir(&*fake_home)
+            .output()
+            .unwrap()
+    });
+    assert!(
+        ver_pkg.status.success(),
+        "verify pkg_a failed:\n{}{}",
+        String::from_utf8_lossy(&ver_pkg.stdout),
+        String::from_utf8_lossy(&ver_pkg.stderr)
+    );
+    let ver_pkg_json: Json = json::parse(&String::from_utf8(ver_pkg.stdout).unwrap()).unwrap();
+    let canon_pkg_a = pkg_a.canonicalize().unwrap();
+    let reported_root = match ver_pkg_json.get("root") {
+        Some(Json::Str(s)) => PathBuf::from(s).canonicalize().unwrap(),
+        other => panic!("expected root string, got {other:?}"),
+    };
+    assert_eq!(
+        reported_root, canon_pkg_a,
+        "global ~/.rift/store must not hijack package root"
+    );
+    let multi_pkg = common::bounded("check policy two pkgs with global cache", || {
+        Command::new(rift_bin())
+            .args([
+                "check",
+                "--policy",
+                pkg_a.to_str().unwrap(),
+                pkg_b.to_str().unwrap(),
+            ])
+            .env("HOME", &*fake_home)
+            .env_remove("RIFT_STORE_DIR")
+            .current_dir(&*fake_home)
+            .output()
+            .unwrap()
+    });
+    assert!(
+        !multi_pkg.status.success(),
+        "two independent rift.json package roots must fail multi-root check"
+    );
+    assert!(
+        String::from_utf8_lossy(&multi_pkg.stderr).contains("multiple project roots"),
+        "expected multiple project roots error, got:\n{}",
+        String::from_utf8_lossy(&multi_pkg.stderr)
+    );
+
+    // Same check with NO manifests and a custom RIFT_STORE_DIR override: cache-only
+    // `$HOME/.rift` must still be excluded so two plain directories are never collapsed
+    // into `$HOME`.
+    let plain_a = fake_home.join("work/plain_a");
+    let plain_b = fake_home.join("work/plain_b");
+    let alt_store = fake_home.join("alt_store");
+    std::fs::create_dir_all(&plain_a).unwrap();
+    std::fs::create_dir_all(&plain_b).unwrap();
+    std::fs::create_dir_all(&alt_store).unwrap();
+    std::fs::write(
+        plain_a.join("a.rift"),
+        "module pa\n\nfunction fa() -> I64 {\n  return 1\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        plain_b.join("b.rift"),
+        "module pb\n\nfunction fb() -> I64 {\n  return 2\n}\n",
+    )
+    .unwrap();
+    let multi_plain = common::bounded("check policy plain dirs with custom RIFT_STORE_DIR", || {
+        Command::new(rift_bin())
+            .args([
+                "check",
+                "--policy",
+                plain_a.to_str().unwrap(),
+                plain_b.to_str().unwrap(),
+            ])
+            .env("HOME", &*fake_home)
+            .env("RIFT_STORE_DIR", &alt_store)
+            .current_dir(&*fake_home)
+            .output()
+            .unwrap()
+    });
+    assert!(
+        !multi_plain.status.success(),
+        "two manifest-less dirs under $HOME/.rift with custom RIFT_STORE_DIR must fail multi-root check"
+    );
+    assert!(
+        String::from_utf8_lossy(&multi_plain.stderr).contains("multiple project roots"),
+        "expected multiple project roots error with custom RIFT_STORE_DIR, got:\n{}",
+        String::from_utf8_lossy(&multi_plain.stderr)
+    );
+
+    // 3. `block_unproved_laws` in `Project::transact` must fail closed when a type error
+    //    OR a syntax error makes a declared law undecided (even when `reject_new_errors` is false).
+    let law_dir = TestDir::new("audit_undecided_law_gate");
+    std::fs::create_dir_all(law_dir.join(".rift")).unwrap();
+    std::fs::write(
+        law_dir.join(".rift/policy.json"),
+        r#"{"block_unproved_laws": true}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        law_dir.join("m.rift"),
+        "module m\n\nfunction helper(x: I64) -> I64 {\n  return x\n}\n\nlaw id_law(x: I64) {\n  return helper(x) == x\n}\n",
+    )
+    .unwrap();
+    let mut law_proj = Project::load(&law_dir, 1).unwrap();
+    let snap0 = law_proj.snapshot;
+    let rev = law_proj.revision("m.helper").unwrap();
+    let tx = law_proj
+        .transact(
+            vec![Op::Replace {
+                symbol: "m.helper".into(),
+                text: "function helper(x: I64) -> I64 {\n  return \"bad\"\n}".into(),
+                expected: rev,
+            }],
+            &TxOptions {
+                reject_new_errors: false,
+                ..TxOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        tx.reason
+            .as_deref()
+            .is_some_and(|r| r.contains("could not be proved")),
+        "block_unproved_laws must reject undecided laws when errors prevent proof, got: {:?}",
+        tx.reason
+    );
+    assert_eq!(law_proj.snapshot, snap0);
+
+    // 3b. Syntax-invalid law (`e.parsed == None`, header retains `Shape::Law`) must also fail closed.
+    let law_rev = law_proj.revision("m.id_law").unwrap();
+    let tx_syn = law_proj
+        .transact(
+            vec![Op::Replace {
+                symbol: "m.id_law".into(),
+                text: "law id_law(x: I64) {\n  return x ==\n}".into(),
+                expected: law_rev,
+            }],
+            &TxOptions {
+                reject_new_errors: false,
+                ..TxOptions::default()
+            },
+        )
+        .unwrap();
+    assert!(
+        tx_syn
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("could not be proved")),
+        "block_unproved_laws must reject syntax-invalid laws, got: {:?}",
+        tx_syn.reason
+    );
+    assert_eq!(law_proj.snapshot, snap0);
+
+    // 4. `NOT_ANALYSED` discloses `array_*` bounds/shape checks.
+    let chk_out = run_rift("check not analysed", &["check", "inner/app.rift"], &nested);
+    let out_text = String::from_utf8_lossy(&chk_out.stdout);
+    assert!(
+        out_text.contains("array_*"),
+        "not_analysed line must disclose array_* checks:\n{out_text}"
+    );
+}
+
+#[test]
+fn crash_safe_store_recovers_from_torn_utf8_primary_snapshot_and_repeated_compaction() {
+    let dir = TestDir::new("audit_crash_store_torn_utf8");
+    let store_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("bench/tasks/build-crash-safe-store/solution/rift");
+
+    // Write valid snapshot.json.tmp alongside torn invalid-UTF-8 snapshot.json + newer WAL entry.
+    std::fs::write(
+        dir.join("snapshot.json"),
+        b"{\"schema_version\":2,\"seq\":1,\xff\xfe",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("snapshot.json.tmp"),
+        "{\"records\":[{\"archived\":false,\"id\":\"d1\",\"tags\":[\"ok\"],\"title\":\"From Tmp\",\"v\":2}],\"schema_version\":2,\"seq\":1}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("wal.log"),
+        "{\"seq\":2,\"op\":\"put\",\"id\":\"d2\",\"title\":\"From Wal\",\"tags\":[\"w\"]}\n",
+    )
+    .unwrap();
+
+    let list1 = common::bounded("crash store list torn utf8", || {
+        Command::new(rift_bin())
+            .args([
+                "run",
+                store_src.to_str().unwrap(),
+                "--",
+                "--dir",
+                dir.to_str().unwrap(),
+                "list",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        list1.status.success(),
+        "list failed on torn UTF-8 primary snapshot: stdout={} stderr={}",
+        String::from_utf8_lossy(&list1.stdout),
+        String::from_utf8_lossy(&list1.stderr)
+    );
+    let s1 = String::from_utf8_lossy(&list1.stdout);
+    assert!(
+        s1.contains("d1|From Tmp|ok") && s1.contains("d2|From Wal|w"),
+        "{s1}"
+    );
+
+    // Compacting after torn primary snapshot must repair primary snapshot cleanly and persist across restarts.
+    let cmp = common::bounded("crash store compact after torn", || {
+        Command::new(rift_bin())
+            .args([
+                "run",
+                store_src.to_str().unwrap(),
+                "--",
+                "--dir",
+                dir.to_str().unwrap(),
+                "compact",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        cmp.status.success(),
+        "compact failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&cmp.stdout),
+        String::from_utf8_lossy(&cmp.stderr)
+    );
+    assert!(
+        !dir.join("snapshot.json.tmp").exists(),
+        "compact should clean up snapshot.json.tmp"
+    );
+
+    let list2 = common::bounded("crash store list after compact", || {
+        Command::new(rift_bin())
+            .args([
+                "run",
+                store_src.to_str().unwrap(),
+                "--",
+                "--dir",
+                dir.to_str().unwrap(),
+                "list",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(list2.status.success());
+    let s2 = String::from_utf8_lossy(&list2.stdout);
+    assert!(
+        s2.contains("d1|From Tmp|ok") && s2.contains("d2|From Wal|w"),
+        "{s2}"
+    );
+
+    // Also test Astra's adversarial case: torn UTF-8 primary snapshot + valid tmp snapshot,
+    // then `snapshot.json.tmp` becomes unreadable BEFORE `write_snapshot` runs. Because
+    // `State.recovered_tmp_raw` holds the validated copy in memory, `write_snapshot` repairs
+    // `snapshot.json` without rereading `snapshot.json.tmp` and preserves all data.
+    let dir2 = TestDir::new("audit_crash_store_no_reread_tmp");
+    std::fs::write(
+        dir2.join("snapshot.json"),
+        b"{\"schema_version\":2,\"seq\":1,\xff\xfe",
+    )
+    .unwrap();
+    std::fs::write(
+        dir2.join("snapshot.json.tmp"),
+        "{\"records\":[{\"archived\":false,\"id\":\"d1\",\"tags\":[\"ok\"],\"title\":\"From Tmp\",\"v\":2}],\"schema_version\":2,\"seq\":1}\n",
+    )
+    .unwrap();
+    let harness_src = dir2.join("harness.rift");
+    std::fs::write(
+        &harness_src,
+        format!(
+            r#"module harness
+
+import store
+
+function main() -> Result<Unit, Text>
+effects {{ fs, io }}
+{{
+  const d = {:?}
+  const st = store.load_state(d)?
+  // Destroy snapshot.json.tmp after load_state so any reread inside write_snapshot would fail.
+  file_write(d + "/snapshot.json.tmp", "CORRUPT_AFTER_LOAD")?
+  const _ = store.write_snapshot(d, st)?
+  const lines = store.run_cmd(d, ["list"])?
+  for line in lines {{
+    print(line)
+  }}
+  return Ok(())
+}}
+"#,
+            dir2.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let store_only = store_src.join("store.rift");
+    let run_h = common::bounded("crash store no reread tmp", || {
+        Command::new(rift_bin())
+            .args([
+                "run",
+                "--entry",
+                "harness.main",
+                store_only.to_str().unwrap(),
+                harness_src.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        run_h.status.success(),
+        "no-reread repair harness failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&run_h.stdout),
+        String::from_utf8_lossy(&run_h.stderr)
+    );
+    let hs = String::from_utf8_lossy(&run_h.stdout);
+    assert!(hs.contains("d1|From Tmp|ok"), "{hs}");
+}

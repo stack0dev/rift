@@ -1775,6 +1775,7 @@ pub fn policy_violations_for(
     laws_failed: usize,
     stops: &crate::stops::Counts,
     law_verdicts: &[crate::stops::law::Row],
+    undecided_laws: &[String],
 ) -> Vec<String> {
     let mut violations = Vec::new();
     let block_failed = pol.block_failed_laws || strict;
@@ -1784,6 +1785,12 @@ pub fn policy_violations_for(
         violations.push(format!("{laws_failed} law(s) failed (`block_failed_laws`)"));
     }
     if block_unproved {
+        if let Some(first) = undecided_laws.first() {
+            violations.push(format!(
+                "{} law(s) could not be proved due to errors (first: `{first}`) (`block_unproved_laws`)",
+                undecided_laws.len()
+            ));
+        }
         let unproved: Vec<_> = law_verdicts
             .iter()
             .filter(|r| r.verdict != crate::stops::law::LawVerdict::Proved)
@@ -1893,6 +1900,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
     let (laws_run, laws_failed) = p.ws.law_counts();
     let stops = crate::stops::report::counts(&p.ws);
     let law_verdicts = crate::stops::law::rows(&p.ws);
+    let undecided_laws = crate::stops::law::undecided(&p.ws);
     let mut policy_violations = match policy_err {
         Some(ref e) => vec![e.clone()],
         None => policy_violations_for(
@@ -1902,6 +1910,7 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
             laws_failed,
             &stops,
             &law_verdicts,
+            &undecided_laws,
         ),
     };
     let _ = &mut policy_violations;

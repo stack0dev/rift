@@ -20,3 +20,5 @@ s3_final=k1|Keep 1|keep|archived=false|v=2 ; k2|Keep 2|old|archived=true|v=2 ; k
 s4_corrupt=OK
 s5_list=r1|Recovered 1|wal|archived=false|v=2 ; r2|Recovered 2|safe,wal|archived=false|v=2
 s5_compact=COMPACTED 2 seq=2
+s5_put=OK seq=3
+s5_after=r1|Recovered 1|wal|archived=false|v=2 ; r2|Recovered 2|safe,wal|archived=false|v=2 ; r3|After First Recovery|ok|archived=false|v=2

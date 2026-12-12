@@ -1600,6 +1600,12 @@ impl<'a> FnEmitter<'a> {
             }
             BinOp::Div | BinOp::Rem => {
                 if *cty == CTy::F64 {
+                    if op == BinOp::Rem {
+                        return Err(
+                            "freestanding C backend does not support floating-point remainder (`F64 % F64`)"
+                                .into(),
+                        );
+                    }
                     return Ok(format!("(({lv}) / ({rv}))"));
                 }
                 let t = self.reg.c_name(cty);

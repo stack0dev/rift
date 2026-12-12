@@ -1674,10 +1674,41 @@ static RiftVal rift_text_of_f64(double x) {
 }
 
 static RiftVal rift_text_of_f64_fixed(double x, int64_t decimals) {
-  if (decimals < 0 || decimals > 30) rift_trap("decimals out of range");
-  char buf[80];
-  int n = snprintf(buf, sizeof(buf), "%.*f", (int)decimals, x);
-  return rift_text_new(buf, n > 0 ? (size_t)n : 0);
+  if (decimals < 0 || decimals > 17) rift_trap("decimals out of range");
+  if (isnan(x)) return rift_text_new("NaN", 3);
+  if (isinf(x)) {
+    return signbit(x) ? rift_text_new("-inf", 4) : rift_text_new("inf", 3);
+  }
+  char stack_buf[96];
+  char *heap_buf = NULL;
+  char *buf = stack_buf;
+  int n = snprintf(stack_buf, sizeof(stack_buf), "%.*f", (int)decimals, x);
+  if (n < 0) rift_trap("failed to format float");
+  size_t len = (size_t)n;
+  if (len >= sizeof(stack_buf)) {
+    heap_buf = (char *)malloc(len + 1);
+    if (!heap_buf) rift_trap("out of memory");
+    int n2 = snprintf(heap_buf, len + 1, "%.*f", (int)decimals, x);
+    if (n2 < 0 || (size_t)n2 > len) {
+      free(heap_buf);
+      rift_trap("failed to format float");
+    }
+    buf = heap_buf;
+    len = (size_t)n2;
+  }
+  bool all_zero = true;
+  for (size_t i = 0; i < len; i++) {
+    char c = buf[i];
+    if (c != '-' && c != '0' && c != '.') {
+      all_zero = false;
+      break;
+    }
+  }
+  const char *start = (all_zero && len > 0 && buf[0] == '-') ? buf + 1 : buf;
+  size_t out_len = (size_t)((buf + len) - start);
+  RiftVal res = rift_text_new(start, out_len);
+  if (heap_buf) free(heap_buf);
+  return res;
 }
 
 static RiftVal rift_concat(RiftVal a, RiftVal b) {

@@ -2611,6 +2611,13 @@ impl Project {
                 return None;
             }
             if opts.reject_unproved_laws || policy.block_unproved_laws {
+                let undecided = crate::stops::law::undecided(&self.ws);
+                if let Some(first) = undecided.first() {
+                    return Some(format!(
+                        "{} law(s) could not be proved due to errors (first: `{first}`); the transaction was rolled back",
+                        undecided.len()
+                    ));
+                }
                 let rows = crate::stops::law::rows(&self.ws);
                 let unproved: Vec<_> = rows
                     .iter()
