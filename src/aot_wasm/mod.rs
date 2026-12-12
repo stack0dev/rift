@@ -20,6 +20,7 @@
 
 mod array;
 mod encode;
+mod f64_fmt;
 mod js;
 mod json;
 mod runtime;
@@ -783,7 +784,8 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         "random_below" => feat.wasi_random = true,
         "program_args" => feat.wasi_args = true,
         "set_exit_status" => feat.wasi_exit = true,
-        "text_of_int" | "text_of_f64_fixed" => feat.text_fmt = true,
+        "text_of_int" => feat.text_fmt = true,
+        "text_of_f64_fixed" => feat.f64_fmt = true,
         "text_length" | "text_slice" | "text_join" | "text_contains" | "text_starts_with"
         | "text_ends_with" | "text_upper" | "text_lower" | "text_upper_ascii"
         | "text_lower_ascii" | "text_split" => feat.text_ops = true,

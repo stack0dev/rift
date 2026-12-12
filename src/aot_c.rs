@@ -1636,6 +1636,98 @@ static RiftVal rift_text_of_int(int64_t x) {
   return rift_text_new(buf, n > 0 ? (size_t)n : 0);
 }
 
+typedef struct {
+  int len;
+  uint32_t d[48];
+} RiftBigU;
+
+static void rift_bu_set(RiftBigU *a, uint64_t v) {
+  uint32_t lo = (uint32_t)v;
+  uint32_t hi = (uint32_t)(v >> 32);
+  if (hi) { a->len = 2; a->d[0] = lo; a->d[1] = hi; }
+  else if (lo) { a->len = 1; a->d[0] = lo; }
+  else { a->len = 0; }
+}
+
+static int rift_bu_bitlen(const RiftBigU *a) {
+  if (a->len == 0) return 0;
+  uint32_t top = a->d[a->len - 1];
+  int bits = 0;
+  while (top) { bits++; top >>= 1; }
+  return (a->len - 1) * 32 + bits;
+}
+
+static int rift_bu_cmp(const RiftBigU *a, const RiftBigU *b) {
+  if (a->len != b->len) return a->len < b->len ? -1 : 1;
+  for (int i = a->len - 1; i >= 0; i--) {
+    if (a->d[i] != b->d[i]) return a->d[i] < b->d[i] ? -1 : 1;
+  }
+  return 0;
+}
+
+static void rift_bu_add(RiftBigU *a, const RiftBigU *b) {
+  int n = a->len > b->len ? a->len : b->len;
+  uint64_t carry = 0;
+  for (int i = 0; i < n; i++) {
+    uint64_t sum = carry + (i < a->len ? (uint64_t)a->d[i] : 0) +
+                   (i < b->len ? (uint64_t)b->d[i] : 0);
+    a->d[i] = (uint32_t)sum;
+    carry = sum >> 32;
+  }
+  if (carry) a->d[n++] = (uint32_t)carry;
+  a->len = n;
+}
+
+static void rift_bu_sub(RiftBigU *a, const RiftBigU *b) {
+  uint64_t borrow = 0;
+  for (int i = 0; i < a->len; i++) {
+    uint64_t diff = (uint64_t)a->d[i] - borrow - (i < b->len ? (uint64_t)b->d[i] : 0);
+    a->d[i] = (uint32_t)diff;
+    borrow = diff >> 63;
+  }
+  while (a->len > 0 && a->d[a->len - 1] == 0) a->len--;
+}
+
+static void rift_bu_shl(RiftBigU *a, int shift) {
+  if (a->len == 0 || shift <= 0) return;
+  int words = shift >> 5;
+  int bits = shift & 31;
+  if (bits == 0) {
+    for (int i = a->len - 1; i >= 0; i--) a->d[i + words] = a->d[i];
+    a->len += words;
+  } else {
+    int rbits = 32 - bits;
+    uint32_t top = a->d[a->len - 1] >> rbits;
+    int new_len = a->len + words;
+    if (top) a->d[new_len++] = top;
+    for (int i = a->len - 1; i > 0; i--) {
+      a->d[i + words] = (a->d[i] << bits) | (a->d[i - 1] >> rbits);
+    }
+    a->d[words] = a->d[0] << bits;
+    a->len = new_len;
+  }
+  for (int i = 0; i < words; i++) a->d[i] = 0;
+}
+
+static void rift_bu_mul_u32(RiftBigU *a, uint32_t m) {
+  if (a->len == 0) return;
+  if (m == 0) { a->len = 0; return; }
+  uint64_t carry = 0;
+  for (int i = 0; i < a->len; i++) {
+    uint64_t prod = (uint64_t)a->d[i] * (uint64_t)m + carry;
+    a->d[i] = (uint32_t)prod;
+    carry = prod >> 32;
+  }
+  if (carry) a->d[a->len++] = (uint32_t)carry;
+}
+
+static void rift_bu_mul_pow10(RiftBigU *a, int exp) {
+  int e = exp;
+  while (e >= 13) { rift_bu_mul_u32(a, 1220703125u); e -= 13; }
+  while (e > 0) { rift_bu_mul_u32(a, 5u); e--; }
+  rift_bu_shl(a, exp);
+}
+
 static size_t rift_format_f64(double x, char *buf, size_t cap, bool ensure_dot) {
   if (isnan(x)) {
     int n = snprintf(buf, cap, "NaN");
@@ -1651,20 +1743,143 @@ static size_t rift_format_f64(double x, char *buf, size_t cap, bool ensure_dot) 
         signbit(x) ? (ensure_dot ? "-0.0" : "-0") : (ensure_dot ? "0.0" : "0"));
     return n > 0 ? (size_t)n : 0;
   }
-  int n = 0;
-  for (int prec = 15; prec <= 17; prec++) {
-    n = snprintf(buf, cap, "%.*g", prec, x);
-    if (n <= 0 || (size_t)n >= cap) return 0;
-    if (prec == 17 || strtod(buf, NULL) == x) break;
+  uint64_t bits = 0;
+  memcpy(&bits, &x, sizeof(bits));
+  bool neg = (bits >> 63) != 0;
+  int raw_exp = (int)((bits >> 52) & 0x7ffu);
+  uint64_t raw_frac = bits & UINT64_C(0x000fffffffffffff);
+  uint64_t m = raw_exp == 0 ? raw_frac : (raw_frac | (UINT64_C(1) << 52));
+  int e = raw_exp == 0 ? -1074 : (raw_exp - 1075);
+  bool lower_closer = (raw_frac == 0 && raw_exp > 1);
+  bool even = (m & 1u) == 0;
+
+  RiftBigU r, s, mp, mm, tmp;
+  if (lower_closer) {
+    rift_bu_set(&r, m << 2);
+    rift_bu_set(&s, 4);
+    rift_bu_set(&mp, 2);
+    rift_bu_set(&mm, 1);
+  } else {
+    rift_bu_set(&r, m << 1);
+    rift_bu_set(&s, 2);
+    rift_bu_set(&mp, 1);
+    rift_bu_set(&mm, 1);
   }
-  size_t len = (size_t)n;
-  if (ensure_dot && !memchr(buf, '.', len) && !memchr(buf, 'e', len) &&
-      !memchr(buf, 'E', len) && len + 2 < cap) {
-    buf[len++] = '.';
-    buf[len++] = '0';
-    buf[len] = '\0';
+  if (e >= 0) {
+    rift_bu_shl(&r, e);
+    rift_bu_shl(&mp, e);
+    rift_bu_shl(&mm, e);
+  } else {
+    rift_bu_shl(&s, -e);
   }
-  return len;
+  int prod = (rift_bu_bitlen(&r) - rift_bu_bitlen(&s)) * 78913;
+  int k = prod >= 0 ? prod / 262144 : -((-prod + 262143) / 262144);
+  if (k > 0) {
+    rift_bu_mul_pow10(&s, k);
+  } else if (k < 0) {
+    rift_bu_mul_pow10(&r, -k);
+    rift_bu_mul_pow10(&mp, -k);
+    rift_bu_mul_pow10(&mm, -k);
+  }
+  for (;;) {
+    tmp = r;
+    rift_bu_add(&tmp, &mp);
+    int cmp = rift_bu_cmp(&tmp, &s);
+    if (even ? (cmp >= 0) : (cmp > 0)) {
+      rift_bu_mul_u32(&s, 10u);
+      k++;
+    } else {
+      break;
+    }
+  }
+  for (;;) {
+    tmp = r;
+    rift_bu_add(&tmp, &mp);
+    rift_bu_mul_u32(&tmp, 10u);
+    int cmp = rift_bu_cmp(&tmp, &s);
+    if (even ? (cmp < 0) : (cmp <= 0)) {
+      rift_bu_mul_u32(&r, 10u);
+      rift_bu_mul_u32(&mp, 10u);
+      rift_bu_mul_u32(&mm, 10u);
+      k--;
+    } else {
+      break;
+    }
+  }
+
+  int exp = k - 1;
+  char digits[24];
+  size_t nd = 0;
+  for (;;) {
+    rift_bu_mul_u32(&r, 10u);
+    rift_bu_mul_u32(&mp, 10u);
+    rift_bu_mul_u32(&mm, 10u);
+    int d = 0;
+    while (rift_bu_cmp(&r, &s) >= 0) {
+      rift_bu_sub(&r, &s);
+      d++;
+    }
+    int cmp_lo = rift_bu_cmp(&r, &mm);
+    bool low = even ? (cmp_lo <= 0) : (cmp_lo < 0);
+    tmp = r;
+    rift_bu_add(&tmp, &mp);
+    int cmp_hi = rift_bu_cmp(&tmp, &s);
+    bool high = even ? (cmp_hi >= 0) : (cmp_hi > 0);
+    if (!low && !high) {
+      digits[nd++] = (char)('0' + d);
+      continue;
+    }
+    if (low && !high) {
+      digits[nd++] = (char)('0' + d);
+    } else if (!low && high) {
+      digits[nd++] = (char)('0' + d + 1);
+    } else {
+      tmp = r;
+      rift_bu_shl(&tmp, 1);
+      digits[nd++] = (char)('0' + (rift_bu_cmp(&tmp, &s) < 0 ? d : d + 1));
+    }
+    break;
+  }
+  while (nd > 1 && digits[nd - 1] == '0') nd--;
+
+  size_t out = 0;
+  if (neg && out + 1 < cap) buf[out++] = '-';
+  if (exp >= -4 && exp < 16) {
+    if (exp >= 0) {
+      size_t int_digits = (size_t)exp + 1;
+      for (size_t i = 0; i < int_digits && out + 1 < cap; i++) {
+        buf[out++] = i < nd ? digits[i] : '0';
+      }
+      if (nd > int_digits) {
+        if (out + 1 < cap) buf[out++] = '.';
+        for (size_t i = int_digits; i < nd && out + 1 < cap; i++) {
+          buf[out++] = digits[i];
+        }
+      } else if (ensure_dot) {
+        if (out + 2 < cap) {
+          buf[out++] = '.';
+          buf[out++] = '0';
+        }
+      }
+    } else {
+      if (out + 2 < cap) {
+        buf[out++] = '0';
+        buf[out++] = '.';
+      }
+      for (int z = 0; z < -exp - 1 && out + 1 < cap; z++) buf[out++] = '0';
+      for (size_t i = 0; i < nd && out + 1 < cap; i++) buf[out++] = digits[i];
+    }
+  } else {
+    if (out + 1 < cap) buf[out++] = digits[0];
+    if (nd > 1) {
+      if (out + 1 < cap) buf[out++] = '.';
+      for (size_t i = 1; i < nd && out + 1 < cap; i++) buf[out++] = digits[i];
+    }
+    int en = snprintf(buf + out, cap - out, "e%d", exp);
+    if (en > 0 && (size_t)en < cap - out) out += (size_t)en;
+  }
+  if (out < cap) buf[out] = '\0';
+  return out;
 }
 
 static RiftVal rift_text_of_f64(double x) {

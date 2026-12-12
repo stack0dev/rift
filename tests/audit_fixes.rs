@@ -48,6 +48,17 @@ fn has_c_compiler() -> bool {
     })
 }
 
+fn has_node() -> bool {
+    common::bounded("probe node", || {
+        Command::new("node")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
 fn run_rift(what: &str, args: &[&str], cwd: &std::path::Path) -> Output {
     common::bounded(what, || {
         Command::new(rift_bin())
@@ -483,7 +494,10 @@ const {{ WASI }} = require('node:wasi');
     process.exit(2);
   }}
   const wasi = new WASI({{ version: 'preview1' }});
-  const mod = await WebAssembly.instantiate(bytes, wasi.getImportObject());
+  const imports = typeof wasi.getImportObject === 'function'
+    ? wasi.getImportObject()
+    : {{ wasi_snapshot_preview1: wasi.wasiImport }};
+  const mod = await WebAssembly.instantiate(bytes, imports);
   try {{
     wasi.start(mod.instance);
     console.error('expected RuntimeError trap, but _start returned normally');
@@ -1311,6 +1325,11 @@ fn crash_safe_store_recovers_from_torn_utf8_primary_snapshot_and_repeated_compac
         !dir.join("snapshot.json.tmp").exists(),
         "compact should clean up snapshot.json.tmp"
     );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("wal.log")).unwrap(),
+        "",
+        "compact should truncate wal.log after writing snapshot"
+    );
 
     let list2 = common::bounded("crash store list after compact", || {
         Command::new(rift_bin())
@@ -1360,8 +1379,9 @@ effects {{ fs, io }}
 {{
   const d = {:?}
   const st = store.load_state(d)?
-  // Destroy snapshot.json.tmp after load_state so any reread inside write_snapshot would fail.
-  file_write(d + "/snapshot.json.tmp", "CORRUPT_AFTER_LOAD")?
+  // Remove snapshot.json.tmp after load_state so any reread inside write_snapshot would fail,
+  // while still allowing write_snapshot to write a fresh snapshot.json.tmp after repairing primary.
+  const _ = file_remove(d + "/snapshot.json.tmp")?
   const _ = store.write_snapshot(d, st)?
   const lines = store.run_cmd(d, ["list"])?
   for line in lines {{
@@ -1395,4 +1415,439 @@ effects {{ fs, io }}
     );
     let hs = String::from_utf8_lossy(&run_h.stdout);
     assert!(hs.contains("d1|From Tmp|ok"), "{hs}");
+}
+
+#[test]
+fn five_backend_f64_formatting_parsing_and_json_parity() {
+    let dir = TestDir::new("audit_f64_five_backends");
+    let src = dir.join("f64_parity.rift");
+    std::fs::write(
+        &src,
+        r#"module f64_parity
+
+function show_opt(s: Text) -> Text {
+  match f64_of_text(s) {
+    Some(x) => { return text_of_f64(x) }
+    None => { return "NONE" }
+  }
+}
+
+function must_f64(s: Text) -> F64 {
+  match f64_of_text(s) {
+    Some(x) => { return x }
+    None => { return 0.0 }
+  }
+}
+
+function show_json(s: Text) -> Text {
+  match json_parse(s) {
+    Ok(v) => { return json_text(v) }
+    Err(_) => { return "ERR" }
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const nan = 0.0 / 0.0
+  const pos_inf = 1.0 / 0.0
+  const neg_inf = -1.0 / 0.0
+  const neg_zero = -0.0
+
+  // 1. Canonical text_of_f64 across boundaries, powers of 2, subnormals, specials
+  print(text_of_f64(0.0))
+  print(text_of_f64(neg_zero))
+  print(text_of_f64(1.0))
+  print(text_of_f64(-1.0))
+  print(text_of_f64(0.1))
+  print(text_of_f64(0.2))
+  print(text_of_f64(0.3))
+  print(text_of_f64(0.1 + 0.2))
+  print(text_of_f64(1.0 / 3.0))
+  print(text_of_f64(2.0 / 3.0))
+  print(text_of_f64(0.0001))
+  print(text_of_f64(0.0000999))
+  print(text_of_f64(0.00001))
+  print(text_of_f64(1000000000000000.0))
+  print(text_of_f64(9999999999999998.0))
+  print(text_of_f64(10000000000000000.0))
+  print(text_of_f64(15000000000000000.0))
+  print(text_of_f64(1.0000000000000002))
+  print(text_of_f64(0.9999999999999999))
+  print(text_of_f64(1234567890123456.0))
+  print(text_of_f64(9007199254740992.0))
+  print(text_of_f64(nan))
+  print(text_of_f64(pos_inf))
+  print(text_of_f64(neg_inf))
+
+  // 2. Exact f64_of_text round-trip (fast path, BigInt path, midpoints, subnormals, specials, invalid)
+  const inputs = [
+    "0", "-0", "+0", "0.0", "-0.0", ".5", "5.",
+    "0.1", "0.3", "0.0001", "9.99e-5", "9.999999999999999e-5",
+    "1.0000000000000002", "0.9999999999999999",
+    "1234567890123456.0", "1e15", "1e16", "1.5e16",
+    "1e100", "-1e-100", "1e-300",
+    "1.7976931348623157e308", "1e309", "-1e309",
+    "1e-400", "-1e-400",
+    "5e-324", "2.4703282292062328e-324", "2.4703282292062327e-324",
+    "2.2250738585072014e-308", "2.225073858507201e-308",
+    "9007199254740993", "9007199254740995",
+    "1.1102230246251565e-16",
+    "2.98023223876953125e-8", "7.120236347223045e-307",
+    "1.07288360595703125e-6", "1.31130218505859375e-6",
+    "inf", "+inf", "-inf", "INF", "Infinity", "-INFINITY",
+    "NaN", "-nan", "+NaN",
+    "", " ", " 1.0", "1.0 ", ".", "+", "-", "1e", "1e+", "1e-",
+    "0x1.0", "nan(1)", "abc", "1_000.0"
+  ]
+  for s in inputs {
+    print(s + " => " + show_opt(s))
+  }
+
+  // 3. Exact text_of_f64_fixed (large values, 17 decimals, tie-to-even, -0 normalization, specials)
+  print(text_of_f64_fixed(100.0, 17))
+  print(text_of_f64_fixed(100000000000000000000.0, 2))
+  print(text_of_f64_fixed(must_f64("1e100"), 2))
+  print(text_of_f64_fixed(must_f64("1.7976931348623157e308"), 0))
+  print(text_of_f64_fixed(must_f64("1e-300"), 17))
+  print(text_of_f64_fixed(must_f64("5e-324"), 17))
+  print(text_of_f64_fixed(-0.005, 2))
+  print(text_of_f64_fixed(-0.0049, 2))
+  print(text_of_f64_fixed(-0.4, 0))
+  print(text_of_f64_fixed(-0.5, 0))
+  print(text_of_f64_fixed(-1.5, 0))
+  print(text_of_f64_fixed(0.25, 1))
+  print(text_of_f64_fixed(0.75, 1))
+  print(text_of_f64_fixed(0.5, 0))
+  print(text_of_f64_fixed(1.5, 0))
+  print(text_of_f64_fixed(2.5, 0))
+  print(text_of_f64_fixed(3.5, 0))
+  print(text_of_f64_fixed(neg_zero, 0))
+  print(text_of_f64_fixed(neg_zero, 3))
+  print(text_of_f64_fixed(0.0, 17))
+  print(text_of_f64_fixed(9.999, 2))
+  print(text_of_f64_fixed(-9.999, 2))
+  print(text_of_f64_fixed(nan, 2))
+  print(text_of_f64_fixed(pos_inf, 2))
+  print(text_of_f64_fixed(neg_inf, 2))
+
+  // 4. JSON float formatting & parsing parity (non-finite -> null, exact round-trip)
+  print(json_text(Json.Float(nan)))
+  print(json_text(Json.Float(pos_inf)))
+  print(json_text(Json.Float(neg_inf)))
+  print(json_text(Json.Float(1.0000000000000002)))
+  print(json_text(Json.Float(1000000000000000.0)))
+  print(json_text(Json.Float(10000000000000000.0)))
+  print(show_json("[0.3,1.0000000000000002,1e15,1e16,5e-324,1e100,9007199254740993,9007199254740995]"))
+  for bad in ["1e+", ".5", "01", "1.", "-", "+1"] {
+    print("bad_json:" + bad + " => " + show_json(bad))
+  }
+
+  // 5. Long compensating decimal exponents (> 65536 digits) in both f64_of_text and json_parse
+  const z65536 = repeat_zeros(65536)
+  const z70000 = repeat_zeros(70000)
+  print("comp_a => " + show_opt("1" + z65536 + "e-655360"))
+  print("comp_b => " + show_opt("1" + z70000 + "e-70000"))
+  print("comp_c => " + show_opt("0." + z70000 + "1e70001"))
+  print("comp_d => " + show_opt("-1" + z70000 + "e-700000"))
+  print("comp_e => " + show_opt("0." + z70000 + "1e700000"))
+  print("comp_f => " + show_opt("0." + z70000 + "0e700000"))
+  print("comp_ja => " + show_json("1" + z65536 + "e-655360"))
+  print("comp_jb => " + show_json("1" + z70000 + "e-70000"))
+  print("comp_jc => " + show_json("0." + z70000 + "1e70001"))
+
+  // 6. text_of_array float formatting parity across all 5 backends
+  const arr = array_of_list([0.00001, 10000000000000000.0, 1.0, 2.5, 0.0, neg_zero, nan, pos_inf, neg_inf])
+  print("arr => " + text_of_array(arr))
+}
+
+function repeat_zeros(n: I64) -> Text {
+  var out = ""
+  var chunk = "0"
+  var rem = n
+  while rem > 0 {
+    if rem % 2 == 1 {
+      out = out + chunk
+    }
+    rem = rem / 2
+    if rem > 0 {
+      chunk = chunk + chunk
+    }
+  }
+  return out
+}
+"#,
+    )
+    .unwrap();
+
+    // Collect reference output from `typed` and compare `tir` and `off` byte-for-byte.
+    let run_mode = |mode: &str| {
+        let out = common::bounded(&format!("f64 parity {mode}"), || {
+            Command::new(rift_bin())
+                .env("RIFT_NATIVE", mode)
+                .args(["run", src.to_str().unwrap()])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            out.status.success(),
+            "mode {mode} failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let expected = run_mode("typed");
+    assert_eq!(
+        run_mode("tir"),
+        expected,
+        "tir must match typed byte-for-byte"
+    );
+    assert_eq!(
+        run_mode("off"),
+        expected,
+        "off must match typed byte-for-byte"
+    );
+
+    // Sanity-check key canonical outputs in the reference itself.
+    assert!(expected.contains("\n1000000000000000.0\n"), "{expected}");
+    assert!(expected.contains("\n1e16\n"), "{expected}");
+    assert!(expected.contains("\n1.0000000000000002\n"), "{expected}");
+    assert!(expected.contains("\n0.3 => 0.3\n"), "{expected}");
+    assert!(expected.contains("\n5e-324 => 5e-324\n"), "{expected}");
+    assert!(
+        expected.contains("\n2.4703282292062328e-324 => 5e-324\n"),
+        "{expected}"
+    );
+    assert!(
+        expected.contains("\n2.4703282292062327e-324 => 0.0\n"),
+        "{expected}"
+    );
+    assert!(expected.contains("\n100.00000000000000000\n"), "{expected}");
+    assert!(expected.contains("\n-0.01\n"), "{expected}");
+    assert!(expected.contains("\nNaN\ninf\n-inf\n"), "{expected}");
+    assert!(expected.contains("\ncomp_a => 0.0\n"), "{expected}");
+    assert!(expected.contains("\ncomp_b => 1.0\n"), "{expected}");
+    assert!(expected.contains("\ncomp_c => 1.0\n"), "{expected}");
+    assert!(expected.contains("\ncomp_d => -0.0\n"), "{expected}");
+    assert!(expected.contains("\ncomp_e => inf\n"), "{expected}");
+    assert!(expected.contains("\ncomp_f => 0.0\n"), "{expected}");
+    assert!(expected.contains("\ncomp_ja => 0.0\n"), "{expected}");
+    assert!(expected.contains("\ncomp_jb => 1.0\n"), "{expected}");
+    assert!(expected.contains("\ncomp_jc => 1.0\n"), "{expected}");
+    assert!(
+        expected.contains("\narr => Array([9], [1e-5, 1e16, 1, 2.5, 0, -0, NaN, inf, -inf])\n"),
+        "{expected}"
+    );
+
+    // Compare C AOT backend byte-for-byte.
+    if has_c_compiler() {
+        let bin = dir.join("f64_parity_c");
+        let build = common::bounded("build aot-c f64 parity", || {
+            Command::new(rift_bin())
+                .args([
+                    "build",
+                    "--aot-c",
+                    src.to_str().unwrap(),
+                    "-o",
+                    bin.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            build.status.success(),
+            "aot-c build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = common::bounded("run aot-c f64 parity", || {
+            Command::new(&bin).output().unwrap()
+        });
+        assert!(
+            run.status.success(),
+            "aot-c run failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let actual = String::from_utf8(run.stdout).unwrap();
+        assert_eq!(actual, expected, "aot-c must match typed byte-for-byte");
+    }
+
+    // Compare WASM backend byte-for-byte via Node WASI.
+    let wasm = dir.join("f64_parity.wasm");
+    let build_w = common::bounded("build wasm f64 parity", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                "--wasm",
+                src.to_str().unwrap(),
+                "-o",
+                wasm.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build_w.status.success(),
+        "wasm build failed:\n{}",
+        String::from_utf8_lossy(&build_w.stderr)
+    );
+    if has_node() {
+        let js = format!(
+            r#"
+const fs = require('fs');
+const {{ WASI }} = require('node:wasi');
+(async () => {{
+  const bytes = fs.readFileSync({:?});
+  if (!WebAssembly.validate(bytes)) {{
+    console.error('invalid wasm module');
+    process.exit(2);
+  }}
+  const wasi = new WASI({{ version: 'preview1' }});
+  const imports = typeof wasi.getImportObject === 'function'
+    ? wasi.getImportObject()
+    : {{ wasi_snapshot_preview1: wasi.wasiImport }};
+  const mod = await WebAssembly.instantiate(bytes, imports);
+  wasi.start(mod.instance);
+}})().catch(e => {{ console.error(e); process.exit(3); }});
+"#,
+            wasm.to_str().unwrap()
+        );
+        let run_w = common::bounded("run wasm f64 parity", || {
+            Command::new("node").args(["-e", &js]).output().unwrap()
+        });
+        assert!(
+            run_w.status.success(),
+            "wasm run failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_w.stdout),
+            String::from_utf8_lossy(&run_w.stderr)
+        );
+        let actual = String::from_utf8(run_w.stdout).unwrap();
+        assert_eq!(actual, expected, "wasm must match typed byte-for-byte");
+    }
+}
+
+#[test]
+fn wasm_text_of_array_reuses_memory_and_text_of_int_stays_lean() {
+    let dir = TestDir::new("audit_wasm_f64_mem_size");
+
+    // 1. Integer-only `text_of_int` should not pull in the F64 BigUInt engine.
+    let int_src = dir.join("int_only.rift");
+    std::fs::write(
+        &int_src,
+        r#"module int_only
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(123456789))
+}
+"#,
+    )
+    .unwrap();
+    let int_wasm = dir.join("int_only.wasm");
+    let build_int = common::bounded("build wasm int_only", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                "--wasm",
+                int_src.to_str().unwrap(),
+                "-o",
+                int_wasm.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build_int.status.success(),
+        "wasm build int_only failed:\n{}",
+        String::from_utf8_lossy(&build_int.stderr)
+    );
+    let int_size = std::fs::metadata(&int_wasm).unwrap().len();
+    assert!(
+        int_size < 6_000,
+        "integer-only text_of_int Wasm binary grew unexpectedly to {int_size} bytes (f64_fmt leaked?)"
+    );
+
+    // 2. Repeated `text_of_array` calls must drop temporary strings and reuse memory.
+    let arr_src = dir.join("arr_mem.rift");
+    std::fs::write(
+        &arr_src,
+        r#"module arr_mem
+
+function main() -> Unit
+effects { io }
+{
+  const a = array_range(0.0, 128.0, 1.0)
+  var total = 0
+  var i = 0
+  while i < 2000 {
+    const s = text_of_array(a)
+    total = total + text_length(s)
+    i = i + 1
+  }
+  print(text_of_int(total))
+}
+"#,
+    )
+    .unwrap();
+    let arr_wasm = dir.join("arr_mem.wasm");
+    let build_arr = common::bounded("build wasm arr_mem", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                "--wasm",
+                arr_src.to_str().unwrap(),
+                "-o",
+                arr_wasm.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build_arr.status.success(),
+        "wasm build arr_mem failed:\n{}",
+        String::from_utf8_lossy(&build_arr.stderr)
+    );
+    if has_node() {
+        let js = format!(
+            r#"
+const fs = require('fs');
+const {{ WASI }} = require('node:wasi');
+(async () => {{
+  const bytes = fs.readFileSync({:?});
+  const wasi = new WASI({{ version: 'preview1' }});
+  const imports = typeof wasi.getImportObject === 'function'
+    ? wasi.getImportObject()
+    : {{ wasi_snapshot_preview1: wasi.wasiImport }};
+  const mod = await WebAssembly.instantiate(bytes, imports);
+  wasi.start(mod.instance);
+  const memBytes = mod.instance.exports.memory.buffer.byteLength;
+  if (memBytes > 1048576) {{
+    console.error('WASM linear memory grew beyond initial 1 MiB:', memBytes);
+    process.exit(4);
+  }}
+}})().catch(e => {{ console.error(e); process.exit(3); }});
+"#,
+            arr_wasm.to_str().unwrap()
+        );
+        let run_arr = common::bounded("run wasm arr_mem", || {
+            Command::new("node").args(["-e", &js]).output().unwrap()
+        });
+        assert!(
+            run_arr.status.success(),
+            "wasm arr_mem failed:\nstdout={}\nstderr={}",
+            String::from_utf8_lossy(&run_arr.stdout),
+            String::from_utf8_lossy(&run_arr.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&run_arr.stdout)
+                .trim()
+                .parse::<i64>()
+                .unwrap_or(0)
+                > 100_000,
+            "unexpected stdout: {}",
+            String::from_utf8_lossy(&run_arr.stdout)
+        );
+    }
 }

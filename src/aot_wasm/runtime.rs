@@ -6,6 +6,7 @@ use super::array::{
     ArrayDeps, ArrayHelpers, MathDeps, MathHelpers, emit_array_helpers, emit_math_helpers,
 };
 use super::encode::*;
+use super::f64_fmt::{F64FmtDeps, emit_f64_fmt_helpers};
 use super::json::{JsonDeps, emit_json_helpers};
 use super::text_ext::{TextExtDeps, TextExtHelpers, emit_text_ext_helpers};
 
@@ -19,6 +20,7 @@ pub struct Features {
     pub wasi_args: bool,
     pub wasi_exit: bool,
     pub text_fmt: bool,
+    pub f64_fmt: bool,
     pub text_ops: bool,
     pub text_ext: bool,
     pub list_sort: bool,
@@ -197,21 +199,39 @@ pub fn emit_helpers(
     );
     let cmp_text = e.add(vec![TY_I32, TY_I32], vec![TY_I32], build_cmp_text_body());
 
-    let (text_of_int, text_of_f64_fixed) = if feat.text_fmt {
-        (
-            Some(e.add(
-                vec![TY_I64],
-                vec![TY_I32],
-                build_text_of_int_body(alloc, memcpy),
-            )),
-            Some(e.add(
-                vec![TY_F64, TY_I64],
-                vec![TY_I32],
-                build_text_of_f64_fixed_body(alloc, memcpy),
-            )),
+    let f64_fmt = if feat.f64_fmt || feat.json || feat.math || feat.array {
+        Some(emit_f64_fmt_helpers(
+            F64FmtDeps {
+                alloc,
+                free,
+                memcpy,
+            },
+            e.types,
+            e.func_types,
+            e.func_bodies,
+            e.next_fn_idx,
+        ))
+    } else {
+        None
+    };
+
+    let text_of_int = if feat.text_fmt {
+        Some(e.add(
+            vec![TY_I64],
+            vec![TY_I32],
+            build_text_of_int_body(alloc, memcpy),
+        ))
+    } else {
+        None
+    };
+    let text_of_f64_fixed = if feat.f64_fmt {
+        Some(
+            f64_fmt
+                .expect("f64_fmt for text_of_f64_fixed")
+                .text_of_f64_fixed,
         )
     } else {
-        (None, None)
+        None
     };
 
     let list_elem_size = e.add(vec![TY_I32], vec![TY_I32], build_list_elem_size_body());
@@ -549,6 +569,7 @@ pub fn emit_helpers(
 
     let (json_text, json_parse, text_of_f64) = if feat.json {
         let err_msg_addr = data.intern_text("invalid json");
+        let ff = f64_fmt.expect("f64_fmt for json");
         let jh = emit_json_helpers(
             JsonDeps {
                 alloc,
@@ -561,6 +582,8 @@ pub fn emit_helpers(
                 bytes_reserve: bytes_reserve.expect("bytes_reserve for json"),
                 map_empty: map_empty.expect("map_empty for json"),
                 map_set: map_set.expect("map_set for json"),
+                format_f64_to_mem: ff.format_f64_to_mem,
+                parse_f64_bytes: ff.parse_f64_bytes,
                 err_msg_addr,
             },
             e.types,
@@ -578,8 +601,13 @@ pub fn emit_helpers(
     };
 
     let math = if feat.math || feat.array {
+        let ff = f64_fmt.expect("f64_fmt for math");
         Some(emit_math_helpers(
-            MathDeps { alloc, box_i64 },
+            MathDeps {
+                alloc,
+                box_i64,
+                parse_f64_bytes: ff.parse_f64_bytes,
+            },
             e.types,
             e.func_types,
             e.func_bodies,
@@ -1682,175 +1710,6 @@ fn build_text_of_int_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.call(memcpy_idx);
     c.local_get(3);
     c.finish_body(&[(4, TY_I32), (1, TY_I64)])
-}
-
-fn build_text_of_f64_fixed_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
-    let mut c = Code::new();
-    c.local_get(1);
-    c.i64_const(0);
-    c.op(OP_I64_LT_S);
-    c.local_get(1);
-    c.i64_const(17);
-    c.op(OP_I64_GT_S);
-    c.op(OP_I32_OR);
-    c.if_(TY_VOID);
-    c.op(OP_UNREACHABLE);
-    c.op(OP_END);
-    c.local_get(1);
-    c.op(OP_I32_WRAP_I64);
-    c.local_set(3);
-    c.local_get(0);
-    c.op(OP_I64_REINTERPRET_F64);
-    c.i64_const(63);
-    c.op(OP_I64_SHR_U);
-    c.op(OP_I32_WRAP_I64);
-    c.local_set(2);
-    c.local_get(0);
-    c.op(OP_F64_ABS);
-    c.local_set(12);
-    c.i64_const(1);
-    c.local_set(11);
-    c.i32_const(0);
-    c.local_set(5);
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    c.local_get(5);
-    c.local_get(3);
-    c.op(OP_I32_GE_S);
-    c.br_if(1);
-    c.local_get(11);
-    c.i64_const(10);
-    c.op(OP_I64_MUL);
-    c.local_set(11);
-    c.local_get(5);
-    c.i32_const(1);
-    c.op(OP_I32_ADD);
-    c.local_set(5);
-    c.br(0);
-    c.op(OP_END);
-    c.op(OP_END);
-    c.local_get(12);
-    c.local_get(11);
-    c.op(OP_F64_CONVERT_I64_S);
-    c.op(OP_F64_MUL);
-    c.op(OP_F64_NEAREST);
-    c.op(OP_I64_TRUNC_F64_S);
-    c.local_set(8);
-    c.local_get(8);
-    c.local_get(11);
-    c.op(OP_I64_DIV_U);
-    c.local_set(9);
-    c.local_get(8);
-    c.local_get(11);
-    c.op(OP_I64_REM_U);
-    c.local_set(10);
-    c.i32_const(SCRATCH_BUF + 96);
-    c.local_set(4);
-    c.local_get(3);
-    c.i32_const(0);
-    c.op(OP_I32_GT_S);
-    c.if_(TY_VOID);
-    {
-        c.i32_const(0);
-        c.local_set(5);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(5);
-        c.local_get(3);
-        c.op(OP_I32_GE_S);
-        c.br_if(1);
-        c.local_get(4);
-        c.i32_const(1);
-        c.op(OP_I32_SUB);
-        c.local_tee(4);
-        c.local_get(10);
-        c.i64_const(10);
-        c.op(OP_I64_REM_U);
-        c.op(OP_I32_WRAP_I64);
-        c.i32_const(48);
-        c.op(OP_I32_ADD);
-        c.store(OP_I32_STORE8, 0, 0);
-        c.local_get(10);
-        c.i64_const(10);
-        c.op(OP_I64_DIV_U);
-        c.local_set(10);
-        c.local_get(5);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(5);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.local_get(4);
-        c.i32_const(1);
-        c.op(OP_I32_SUB);
-        c.local_tee(4);
-        c.i32_const(46);
-        c.store(OP_I32_STORE8, 0, 0);
-    }
-    c.op(OP_END);
-    c.loop_(TY_VOID);
-    {
-        c.local_get(4);
-        c.i32_const(1);
-        c.op(OP_I32_SUB);
-        c.local_tee(4);
-        c.local_get(9);
-        c.i64_const(10);
-        c.op(OP_I64_REM_U);
-        c.op(OP_I32_WRAP_I64);
-        c.i32_const(48);
-        c.op(OP_I32_ADD);
-        c.store(OP_I32_STORE8, 0, 0);
-        c.local_get(9);
-        c.i64_const(10);
-        c.op(OP_I64_DIV_U);
-        c.local_tee(9);
-        c.i64_const(0);
-        c.op(OP_I64_NE);
-        c.br_if(0);
-    }
-    c.op(OP_END);
-    c.local_get(2);
-    c.local_get(8);
-    c.i64_const(0);
-    c.op(OP_I64_NE);
-    c.op(OP_I32_AND);
-    c.if_(TY_VOID);
-    {
-        c.local_get(4);
-        c.i32_const(1);
-        c.op(OP_I32_SUB);
-        c.local_tee(4);
-        c.i32_const(45);
-        c.store(OP_I32_STORE8, 0, 0);
-    }
-    c.op(OP_END);
-    c.i32_const(SCRATCH_BUF + 96);
-    c.local_get(4);
-    c.op(OP_I32_SUB);
-    c.local_set(6);
-    c.i32_const(12);
-    c.local_get(6);
-    c.op(OP_I32_ADD);
-    c.call(alloc_idx);
-    c.local_tee(7);
-    c.i32_const(1);
-    c.store(OP_I32_STORE, 2, 0);
-    c.local_get(7);
-    c.i32_const(TAG_TEXT);
-    c.store(OP_I32_STORE, 2, 4);
-    c.local_get(7);
-    c.local_get(6);
-    c.store(OP_I32_STORE, 2, 8);
-    c.local_get(7);
-    c.i32_const(12);
-    c.op(OP_I32_ADD);
-    c.local_get(4);
-    c.local_get(6);
-    c.call(memcpy_idx);
-    c.local_get(7);
-    c.finish_body(&[(6, TY_I32), (4, TY_I64), (1, TY_F64)])
 }
 
 fn build_text_length_body() -> Vec<u8> {
