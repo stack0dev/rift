@@ -3305,11 +3305,11 @@ impl Workspace {
         }
         let old_strict_std = std::mem::replace(&mut self.strict_reachable_std, new_strict_std);
         for &sym in self.strict_reachable_std.iter().chain(&law_needed_std) {
-            if self.defs[sym as usize]
-                .as_ref()
-                .is_some_and(|e| e.stops.is_none())
-                && !affected.contains(&sym)
-            {
+            let needs_check = !old_strict_std.contains(&sym)
+                || self.defs[sym as usize]
+                    .as_ref()
+                    .is_some_and(|e| e.stops.is_none());
+            if needs_check && !affected.contains(&sym) {
                 affected.push(sym);
             }
         }
