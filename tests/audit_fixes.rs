@@ -48,6 +48,17 @@ fn has_c_compiler() -> bool {
     })
 }
 
+fn has_node() -> bool {
+    common::bounded("probe node", || {
+        Command::new("node")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
 fn run_rift(what: &str, args: &[&str], cwd: &std::path::Path) -> Output {
     common::bounded(what, || {
         Command::new(rift_bin())
@@ -1631,12 +1642,7 @@ function repeat_zeros(n: I64) -> Text {
     );
 
     // Compare C AOT backend byte-for-byte.
-    let c_avail = Command::new("cc")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if c_avail {
+    if has_c_compiler() {
         let bin = dir.join("f64_parity_c");
         let build = common::bounded("build aot-c f64 parity", || {
             Command::new(rift_bin())
@@ -1686,12 +1692,7 @@ function repeat_zeros(n: I64) -> Text {
         "wasm build failed:\n{}",
         String::from_utf8_lossy(&build_w.stderr)
     );
-    let has_node = Command::new("node")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if has_node {
+    if has_node() {
         let js = format!(
             r#"
 const fs = require('fs');
@@ -1808,12 +1809,7 @@ effects { io }
         "wasm build arr_mem failed:\n{}",
         String::from_utf8_lossy(&build_arr.stderr)
     );
-    let has_node = Command::new("node")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if has_node {
+    if has_node() {
         let js = format!(
             r#"
 const fs = require('fs');
