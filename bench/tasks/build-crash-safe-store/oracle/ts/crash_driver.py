@@ -110,6 +110,8 @@ def main() -> int:
         (d5 / "snapshot.json.tmp").write_text('{"schema_version":2,"seq":2,"records":[{"id":"half')
         print("s5_list=" + " ; ".join(run_cli(base_cmd, d5, ["list"]).splitlines()))
         print("s5_compact=" + run_cli(base_cmd, d5, ["compact"]))
+        print("s5_put=" + run_cli(base_cmd, d5, ["put", "r3", "After First Recovery", "ok"]))
+        print("s5_after=" + " ; ".join(run_cli(base_cmd, d5, ["list"]).splitlines()))
 
     return 0
 

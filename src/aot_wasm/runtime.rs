@@ -1812,6 +1812,10 @@ fn build_text_of_f64_fixed_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     }
     c.op(OP_END);
     c.local_get(2);
+    c.local_get(8);
+    c.i64_const(0);
+    c.op(OP_I64_NE);
+    c.op(OP_I32_AND);
     c.if_(TY_VOID);
     {
         c.local_get(4);

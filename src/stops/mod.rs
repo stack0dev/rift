@@ -135,7 +135,7 @@ impl Kind {
 }
 
 /// The kinds of run-time error this plan does not analyse. No site of these is proved.
-pub const NOT_ANALYSED: [&str; 7] = [
+pub const NOT_ANALYSED: [&str; 8] = [
     "more than 100,000 nested calls",
     "the step limit",
     "a `send` to a closed channel",
@@ -143,6 +143,7 @@ pub const NOT_ANALYSED: [&str; 7] = [
     "every task waiting",
     "a `list_range` that needs more memory than there is",
     "`channel` on a platform without stack switching",
+    "array bounds, shape, and axis checks (`array_*`)",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

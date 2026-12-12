@@ -884,19 +884,62 @@ fn cmd_trace(raw: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn policy_root_for(positional: &[String]) -> PathBuf {
-    if let Some(first) = positional.first() {
-        let p = Path::new(first);
-        if p.is_dir() {
-            return p.to_path_buf();
-        }
-        if let Some(parent) = p.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            return parent.to_path_buf();
+/// Returns `true` when `rift_dir` is a cache-only `.rift/` directory (containing only
+/// `store`, such as `~/.rift/store`), so ancestor discovery never mistakes a shared
+/// package cache for a project root regardless of `HOME` or `RIFT_STORE_DIR`.
+fn is_store_only_rift_dir(rift_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(rift_dir) else {
+        return false;
+    };
+    let mut saw_store = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        if entry.file_name() == "store" {
+            saw_store = true;
+        } else {
+            return false;
         }
     }
-    PathBuf::from(".")
+    saw_store
+}
+
+fn policy_root_for(positional: &[String]) -> PathBuf {
+    let start = if let Some(first) = positional.first() {
+        let p = Path::new(first);
+        if p.is_dir() {
+            p.to_path_buf()
+        } else if let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            parent.to_path_buf()
+        } else {
+            PathBuf::from(".")
+        }
+    } else {
+        PathBuf::from(".")
+    };
+    let canon = start.canonicalize().unwrap_or_else(|_| start.clone());
+    // Walk up ancestors to the nearest enclosing Rift project boundary (`rift.json`,
+    // `rift.lock`, or a non-cache-only `.rift` directory), stopping at the first boundary
+    // so an inner project without a policy never inherits an outer one.
+    let mut cur: Option<&Path> = Some(canon.as_path());
+    while let Some(dir) = cur {
+        if dir.join(rift::pkg::MANIFEST_FILE).is_file() || dir.join(rift::pkg::LOCK_FILE).is_file()
+        {
+            return dir.to_path_buf();
+        }
+        let rift_dir = dir.join(".rift");
+        if rift_dir.join("policy.json").exists() {
+            return dir.to_path_buf();
+        }
+        if rift_dir.is_dir() && !is_store_only_rift_dir(&rift_dir) {
+            return dir.to_path_buf();
+        }
+        cur = dir.parent();
+    }
+    start
 }
 
 fn single_policy_root(cmd: &str, positional: &[String]) -> Result<PathBuf, String> {
@@ -996,6 +1039,13 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             policy_violations.push(format!("{laws_failed} law(s) failed (`block_failed_laws`)"));
         }
         if pol.block_unproved_laws {
+            let undecided = rift::stops::law::undecided(&ws);
+            if let Some(first) = undecided.first() {
+                policy_violations.push(format!(
+                    "{} law(s) could not be proved due to errors (first: `{first}`) (`block_unproved_laws`)",
+                    undecided.len()
+                ));
+            }
             let unproved: Vec<_> = law_verdicts
                 .iter()
                 .filter(|r| r.verdict != rift::stops::law::LawVerdict::Proved)
@@ -1390,6 +1440,7 @@ fn cmd_verify(raw: &[String]) -> Result<ExitCode, String> {
     let (laws_run, laws_failed) = ws.law_counts();
     let stops = rift::stops::report::counts(&ws);
     let law_verdicts = rift::stops::law::rows(&ws);
+    let undecided_laws = rift::stops::law::undecided(&ws);
 
     let policy_violations = match &policy_err {
         Some(e) => vec![e.clone()],
@@ -1400,6 +1451,7 @@ fn cmd_verify(raw: &[String]) -> Result<ExitCode, String> {
             laws_failed,
             &stops,
             &law_verdicts,
+            &undecided_laws,
         ),
     };
 
@@ -3001,7 +3053,7 @@ fn cmd_build(raw: &[String]) -> Result<ExitCode, String> {
         ));
     }
     if args.has("deny-open") {
-        ws.prove_stops();
+        ws.set_deny_open(true);
         let filter = rift::stops::report::Filter {
             function: None,
             kind: None,

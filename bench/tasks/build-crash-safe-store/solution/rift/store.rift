@@ -11,11 +11,13 @@ type State = record {
   seq: I64
   docs: Map<Text, Doc>
   had_corrupt_tail: Bool
+  recovered_tmp_raw: Option<Text>
 }
 
 type SnapLoad = record {
   seq: I64
   docs: Map<Text, Doc>
+  recovered_tmp_raw: Option<Text>
 }
 
 function dedup_sorted(xs: List<Text>) -> List<Text> {
@@ -132,9 +134,34 @@ function parse_snapshot_text(raw: Text) -> Result<SnapLoad, Text> {
         }
         _ => {}
       }
-      return Ok(SnapLoad { seq: snap_seq, docs: docs })
+      return Ok(SnapLoad { seq: snap_seq, docs: docs, recovered_tmp_raw: None })
     }
     _ => return Err("bad_snapshot")
+  }
+}
+
+function load_snapshot_file(path: Text) -> Result<SnapLoad, Text>
+effects { fs }
+{
+  match file_read(path) {
+    Ok(raw) => return parse_snapshot_text(raw)
+    Err(_) => return Err("bad_snapshot")
+  }
+}
+
+function load_tmp_snapshot(tmp_path: Text) -> Result<SnapLoad, Text>
+effects { fs }
+{
+  match file_read(tmp_path) {
+    Ok(tmp_raw) => {
+      const loaded = parse_snapshot_text(tmp_raw)?
+      return Ok(SnapLoad {
+        seq: loaded.seq,
+        docs: loaded.docs,
+        recovered_tmp_raw: Some(tmp_raw),
+      })
+    }
+    Err(_) => return Err("bad_snapshot")
   }
 }
 
@@ -144,36 +171,29 @@ effects { fs }
   const snap_path = dir + "/snapshot.json"
   const tmp_path = dir + "/snapshot.json.tmp"
   if file_exists(snap_path) {
-    match file_read(snap_path) {
-      Ok(raw) => {
-        match parse_snapshot_text(raw) {
-          Ok(loaded) => return Ok(loaded)
-          Err(e) => {
-            // Fall back to staged snapshot.json.tmp if snapshot.json was interrupted mid-write.
-            if file_exists(tmp_path) {
-              const tmp_raw = file_read(tmp_path)?
-              return parse_snapshot_text(tmp_raw)
-            }
-            return Err(e)
-          }
+    match load_snapshot_file(snap_path) {
+      Ok(loaded) => return Ok(loaded)
+      Err(e) => {
+        // Fall back to staged snapshot.json.tmp if snapshot.json was interrupted mid-write
+        // (including torn UTF-8 or truncated JSON), keeping its validated raw text in memory
+        // so write_snapshot can repair snapshot.json without rereading or risking tmp.
+        if file_exists(tmp_path) {
+          return load_tmp_snapshot(tmp_path)
         }
+        return Err(e)
       }
-      Err(e) => return Err(e)
     }
   }
   if file_exists(tmp_path) {
-    match file_read(tmp_path) {
-      Ok(tmp_raw) => match parse_snapshot_text(tmp_raw) {
-        Ok(loaded) => return Ok(loaded)
-        Err(_) => {
-          // Incomplete first snapshot temp file left by a crash: ignore it and recover from WAL.
-          return Ok(SnapLoad { seq: 0, docs: map_empty<Text, Doc>() })
-        }
+    match load_tmp_snapshot(tmp_path) {
+      Ok(loaded) => return Ok(loaded)
+      Err(_) => {
+        // Incomplete first snapshot temp file left by a crash: ignore it and recover from WAL.
+        return Ok(SnapLoad { seq: 0, docs: map_empty<Text, Doc>(), recovered_tmp_raw: None })
       }
-      Err(_) => return Ok(SnapLoad { seq: 0, docs: map_empty<Text, Doc>() })
     }
   }
-  return Ok(SnapLoad { seq: 0, docs: map_empty<Text, Doc>() })
+  return Ok(SnapLoad { seq: 0, docs: map_empty<Text, Doc>(), recovered_tmp_raw: None })
 }
 
 type WalLine = union {
@@ -293,7 +313,12 @@ effects { fs }
       i = i + 1
     }
   }
-  return Ok(State { seq: max_seq, docs: docs, had_corrupt_tail: had_corrupt_tail })
+  return Ok(State {
+    seq: max_seq,
+    docs: docs,
+    had_corrupt_tail: had_corrupt_tail,
+    recovered_tmp_raw: snap.recovered_tmp_raw,
+  })
 }
 
 function doc_json_val(d: Doc) -> Json {
@@ -328,8 +353,17 @@ effects { fs }
   const payload = json_text(Json.Object(snap)) + "\n"
   // Stage snapshot to snapshot.json.tmp before updating snapshot.json (pure {fs}
   // crash-safe fallback if interrupted mid-write), then clear WAL.
+  // If recovery depended on snapshot.json.tmp because snapshot.json was torn, repair
+  // snapshot.json directly from the already-validated in-memory copy BEFORE touching
+  // snapshot.json.tmp (no reread, and any write failure aborts before tmp is overwritten).
   const tmp_path = dir + "/snapshot.json.tmp"
   const snap_path = dir + "/snapshot.json"
+  match st.recovered_tmp_raw {
+    Some(prev_tmp) => {
+      file_write(snap_path, prev_tmp)?
+    }
+    None => {}
+  }
   file_write(tmp_path, payload)?
   file_write(snap_path, payload)?
   const _ = file_remove(tmp_path)
