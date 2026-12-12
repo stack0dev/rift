@@ -523,6 +523,9 @@ pub struct Workspace {
     /// Whether `prove_stops` decides the sites of the prelude's own code too. A check
     /// from the command line shows none of them and leaves them out.
     pub stops_of_prelude: bool,
+    /// Embedded standard-library (`FileKind::Std`) definitions transitively reachable from
+    /// any strict user root (`deny_open` or a `proved` file), as of the last `prove_stops`.
+    strict_reachable_std: HashSet<SymbolId>,
     /// During `run_examples`, what each entry id from `EXAMPLE_IDS` runs: the function,
     /// the example, and 0 for the condition, 1 and 2 for the sides of a comparison. For
     /// a law: the law, the `requires` line, and 0, then the law, 0, and `LAW_BODY` for
@@ -928,6 +931,7 @@ impl Workspace {
             stops_decided: 0,
             deny_open: false,
             stops_of_prelude: true,
+            strict_reachable_std: HashSet::new(),
             example_entries: Vec::new(),
             examples_executed: 0,
             laws_executed: 0,
@@ -1548,7 +1552,7 @@ impl Workspace {
     /// Keeps `with_diags` in step with one definition's diagnostics.
     fn index_diags(&mut self, id: SymbolId) {
         let has = self.defs[id as usize].as_ref().is_some_and(|e| {
-            entry_diags(e).next().is_some() || failed_tests(e) || !self.stop_diags(e).is_empty()
+            entry_diags(e).next().is_some() || failed_tests(e) || !self.stop_diags(id, e).is_empty()
         });
         if has {
             self.with_diags.insert(id);
@@ -2173,9 +2177,32 @@ impl Workspace {
 
     /// The file, line, and column of a span inside a definition.
     pub fn locate_span(&self, id: SymbolId, span: Span) -> Option<Location> {
+        let base = self.first_line(id)?;
+        self.locate_span_at(id, span, base)
+    }
+
+    /// The file, line, and column of a span inside a definition whose starting line
+    /// (`base_line`, 1-based) is already known from a linear traversal of its file.
+    pub fn locate_span_at(&self, id: SymbolId, span: Span, base_line: u32) -> Option<Location> {
         let e = self.defs.get(id as usize)?.as_ref()?;
         let f = &self.files[e.file as usize];
-        Some(location(f, &e.text, span, self.first_line(id)?))
+        Some(location(f, &e.text, span, base_line))
+    }
+
+    /// 1-based starting line of the first chunk in `file`.
+    pub fn file_first_chunk_line(&self, file: &FileEntry) -> u32 {
+        1 + count_newlines(&file.preamble_text)
+    }
+
+    /// Number of newlines in definition `id`'s source text.
+    pub fn def_newlines(&self, id: SymbolId) -> u32 {
+        count_newlines(self.def_text(id))
+    }
+
+    /// Whether `id` is an embedded standard-library definition reachable from strict user
+    /// verification (`deny_open` or a `proved` module), as of the last `prove_stops`.
+    pub fn is_strict_std_def(&self, id: SymbolId) -> bool {
+        self.strict_reachable_std.contains(&id)
     }
 
     /// The line of its file on which a definition starts.
@@ -2422,7 +2449,7 @@ impl Workspace {
                     out.push(locate(f, d, &e.text, base, symbol.clone()));
                 }
                 if lints {
-                    for d in self.test_diags(id, e).iter().chain(&self.stop_diags(e)) {
+                    for d in self.test_diags(id, e).iter().chain(&self.stop_diags(id, e)) {
                         out.push(locate(f, d, &e.text, base, symbol.clone()));
                     }
                 }
@@ -2559,6 +2586,7 @@ impl Workspace {
             changed.push(id);
         }
         changed.sort_unstable();
+        changed.dedup();
         for &id in &changed {
             self.index_diags(id);
         }
@@ -3219,26 +3247,36 @@ impl Workspace {
             }
             affected.into_iter().collect()
         };
-        // Any built-in standard module definition reachable from a user `law` must still
-        // have its stop sites decided so `stops::law::verdict` can prove the user law.
+        // Any built-in standard module definition reachable from:
+        //  (a) a user `law` (so `stops::law::verdict` can prove the law), or
+        //  (b) a user definition under strict stop verification (`deny_open` or a `proved` file)
+        // must have its stop sites decided so strict verification is sound across stdlib calls.
         let mut law_needed_std: HashSet<SymbolId> = HashSet::new();
-        if !self.stops_of_prelude && self.files.iter().any(|f| f.kind == FileKind::Std) {
-            let mut stack: Vec<SymbolId> = Vec::new();
-            let mut seen: HashSet<SymbolId> = HashSet::new();
+        let mut new_strict_std: HashSet<SymbolId> = HashSet::new();
+        if self.files.iter().any(|f| f.kind == FileKind::Std) {
+            let mut law_stack: Vec<SymbolId> = Vec::new();
+            let mut law_seen: HashSet<SymbolId> = HashSet::new();
+            let mut strict_stack: Vec<SymbolId> = Vec::new();
+            let mut strict_seen: HashSet<SymbolId> = HashSet::new();
             for (id, entry) in self.defs.iter().enumerate() {
                 let Some(e) = entry else {
                     continue;
                 };
-                if self.files[e.file as usize].kind == FileKind::User
-                    && matches!(e.parsed.as_ref().map(|d| &d.kind), Some(DefKind::Law(_)))
+                let f = &self.files[e.file as usize];
+                if f.kind != FileKind::User {
+                    continue;
+                }
+                let sym = id as SymbolId;
+                if matches!(e.parsed.as_ref().map(|d| &d.kind), Some(DefKind::Law(_)))
+                    && law_seen.insert(sym)
                 {
-                    let sym = id as SymbolId;
-                    if seen.insert(sym) {
-                        stack.push(sym);
-                    }
+                    law_stack.push(sym);
+                }
+                if (self.deny_open || f.preamble.proved.is_some()) && strict_seen.insert(sym) {
+                    strict_stack.push(sym);
                 }
             }
-            while let Some(at) = stack.pop() {
+            while let Some(at) = law_stack.pop() {
                 let Some(e) = self.defs.get(at as usize).and_then(Option::as_ref) else {
                     continue;
                 };
@@ -3246,28 +3284,47 @@ impl Workspace {
                     law_needed_std.insert(at);
                 }
                 for &dep in e.iface_deps.syms.iter().chain(&e.body_deps.syms) {
-                    if !self.is_prelude_def(dep) && seen.insert(dep) {
-                        stack.push(dep);
+                    if !self.is_prelude_def(dep) && law_seen.insert(dep) {
+                        law_stack.push(dep);
                     }
                 }
             }
-            for &sym in &law_needed_std {
-                if self.defs[sym as usize]
-                    .as_ref()
-                    .is_some_and(|e| e.stops.is_none())
-                    && !affected.contains(&sym)
-                {
-                    affected.push(sym);
+            while let Some(at) = strict_stack.pop() {
+                let Some(e) = self.defs.get(at as usize).and_then(Option::as_ref) else {
+                    continue;
+                };
+                if self.is_std_file(e.file) {
+                    new_strict_std.insert(at);
                 }
+                for &dep in e.iface_deps.syms.iter().chain(&e.body_deps.syms) {
+                    if !self.is_prelude_def(dep) && strict_seen.insert(dep) {
+                        strict_stack.push(dep);
+                    }
+                }
+            }
+        }
+        let old_strict_std = std::mem::replace(&mut self.strict_reachable_std, new_strict_std);
+        for &sym in self.strict_reachable_std.iter().chain(&law_needed_std) {
+            if self.defs[sym as usize]
+                .as_ref()
+                .is_some_and(|e| e.stops.is_none())
+                && !affected.contains(&sym)
+            {
+                affected.push(sym);
             }
         }
         let mut hashes = StopParts::default();
         let mut todo = Vec::new();
-        let mut changed = Vec::new();
+        let mut changed: Vec<SymbolId> = old_strict_std
+            .symmetric_difference(&self.strict_reachable_std)
+            .copied()
+            .collect();
         for id in affected {
             if !self.stops_of_prelude
                 && (self.is_prelude_def(id)
-                    || (self.is_std_def(id) && !law_needed_std.contains(&id)))
+                    || (self.is_std_def(id)
+                        && !self.strict_reachable_std.contains(&id)
+                        && !law_needed_std.contains(&id)))
             {
                 continue;
             }
@@ -3307,6 +3364,7 @@ impl Workspace {
             changed.push(id);
         }
         changed.sort_unstable();
+        changed.dedup();
         for &id in &changed {
             self.index_diags(id);
         }
@@ -3456,15 +3514,25 @@ impl Workspace {
 
     /// The diagnostics of a definition's sites: `STP002` for a site that stops every
     /// run that reaches it, and `STP001` for a site that is not proved when the check
-    /// denies open sites (`deny_open`) or the file has a `proved` line.
-    fn stop_diags(&self, e: &DefEntry) -> Vec<Diag> {
+    /// denies open sites (`deny_open`) or the file has a `proved` line. For embedded
+    /// standard-library definitions (`FileKind::Std`), stop diagnostics are emitted only
+    /// when the definition is transitively reachable from a strict user root.
+    fn stop_diags(&self, id: SymbolId, e: &DefEntry) -> Vec<Diag> {
         let Some(r) = &e.stops else {
             return Vec::new();
         };
         if has_error(e) {
             return Vec::new();
         }
-        let deny = self.deny_open || self.files[e.file as usize].preamble.proved.is_some();
+        let f = &self.files[e.file as usize];
+        let deny = if f.kind == FileKind::Std {
+            if !self.strict_reachable_std.contains(&id) {
+                return Vec::new();
+            }
+            true
+        } else {
+            self.deny_open || f.preamble.proved.is_some()
+        };
         let mut out = Vec::new();
         // A `return` of a law stops no run: a law that is false is `LAW001`, with the
         // input, and a law that is not proved is a law that was tried.
@@ -3947,13 +4015,13 @@ pub struct Located {
 impl Located {
     /// Whether this diagnostic should be surfaced in user-facing diagnostics and checks.
     /// Prelude diagnostics are hidden; embedded standard-module lints are hidden while real
-    /// errors in embedded standard modules (such as when a local shadowing module breaks a
-    /// built-in consumer) remain visible.
+    /// errors (including `STP001`/`STP002` on stdlib definitions reachable from strict user
+    /// verification) remain visible.
     pub fn visible_to_user(&self) -> bool {
         match self.file_kind {
             FileKind::User => true,
             FileKind::Prelude => false,
-            FileKind::Std => is_error(self.code) && !crate::diag::is_stop(self.code),
+            FileKind::Std => is_error(self.code) || crate::diag::is_stop(self.code),
         }
     }
 }

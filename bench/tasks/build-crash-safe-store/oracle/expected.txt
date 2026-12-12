@@ -18,3 +18,5 @@ s3_compact=COMPACTED 3 seq=11
 s3_put_next=OK seq=12
 s3_final=k1|Keep 1|keep|archived=false|v=2 ; k2|Keep 2|old|archived=true|v=2 ; k3|Fresh 3|a,new|archived=false|v=2 ; k4|Post Compact|p|archived=false|v=2
 s4_corrupt=OK
+s5_list=r1|Recovered 1|wal|archived=false|v=2 ; r2|Recovered 2|safe,wal|archived=false|v=2
+s5_compact=COMPACTED 2 seq=2

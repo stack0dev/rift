@@ -162,8 +162,16 @@ effects { fs }
     }
   }
   if file_exists(tmp_path) {
-    const tmp_raw = file_read(tmp_path)?
-    return parse_snapshot_text(tmp_raw)
+    match file_read(tmp_path) {
+      Ok(tmp_raw) => match parse_snapshot_text(tmp_raw) {
+        Ok(loaded) => return Ok(loaded)
+        Err(_) => {
+          // Incomplete first snapshot temp file left by a crash: ignore it and recover from WAL.
+          return Ok(SnapLoad { seq: 0, docs: map_empty<Text, Doc>() })
+        }
+      }
+      Err(_) => return Ok(SnapLoad { seq: 0, docs: map_empty<Text, Doc>() })
+    }
   }
   return Ok(SnapLoad { seq: 0, docs: map_empty<Text, Doc>() })
 }

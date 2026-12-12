@@ -266,14 +266,11 @@ fn stops(p: &Project, args: &Json) -> Result<Json, String> {
         prelude: arg_bool(args, "prelude")?,
     };
     let limit = arg_u64(args, "limit")?.unwrap_or(200) as usize;
-    let rows = crate::stops::report::rows(&p.ws, &filter);
-    let Json::Object(mut fields) = crate::stops::report::json(&rows) else {
+    let (report, total) = crate::stops::report::json_page(&p.ws, &filter, limit);
+    let Json::Object(mut fields) = report else {
         unreachable!("the report is an object");
     };
-    if let Some((_, Json::Array(sites))) = fields.first_mut() {
-        sites.truncate(limit);
-    }
-    fields.push(("more".into(), n(rows.len().saturating_sub(limit))));
+    fields.push(("more".into(), n(total.saturating_sub(limit))));
     fields.insert(0, ("snapshot".into(), n(p.snapshot)));
     Ok(Json::Object(fields))
 }
@@ -1864,6 +1861,17 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
         || p.root.join(crate::pkg::LOCK_FILE).exists();
     let audit_deps = arg_opt_bool(args, "audit_deps")?.unwrap_or(has_pkg_files);
 
+    let (policy_val, policy_present, policy_err) = match p.policy_status() {
+        Ok((pol, present)) => (pol, present, None),
+        Err(e) => (crate::project::Policy::default(), true, Some(e)),
+    };
+    let need_strict_std = strict || policy_val.block_open_stops;
+    let prev_deny_open = p.ws.deny_open;
+    if need_strict_std && !prev_deny_open {
+        p.ws.deny_open = true;
+        p.ws.prove_stops();
+    }
+
     let all_diags = p.diagnostics();
     let user_diags: Vec<(usize, &crate::store::Located)> = all_diags
         .iter()
@@ -1885,11 +1893,6 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
     let (laws_run, laws_failed) = p.ws.law_counts();
     let stops = crate::stops::report::counts(&p.ws);
     let law_verdicts = crate::stops::law::rows(&p.ws);
-
-    let (policy_val, policy_present, policy_err) = match p.policy_status() {
-        Ok((pol, present)) => (pol, present, None),
-        Err(e) => (crate::project::Policy::default(), true, Some(e)),
-    };
     let mut policy_violations = match policy_err {
         Some(ref e) => vec![e.clone()],
         None => policy_violations_for(
@@ -1971,6 +1974,12 @@ pub fn verify_preview(p: &mut Project, args: &Json) -> Result<VerifyPreview, Str
         })
         .collect();
     let more_diags = user_diags.len().saturating_sub(shown_diags.len());
+    drop(user_diags);
+    drop(all_diags);
+    if need_strict_std && !prev_deny_open {
+        p.ws.deny_open = prev_deny_open;
+        p.ws.prove_stops();
+    }
 
     let policy_obj = match policy_err {
         Some(e) => obj(vec![

@@ -996,6 +996,7 @@ struct LocalLayout {
     tmp_i32_b: u32,
     tmp_i32_c: u32,
     tmp_i64_a: u32,
+    tmp_f64_a: u32,
     jump_i32: Vec<u32>,
     jump_i64: Vec<u32>,
     jump_f64: Vec<u32>,
@@ -1086,12 +1087,14 @@ impl LocalLayout {
             val_local[*vi] = next;
             next += 1;
         }
+        let tmp_f64_a = next;
+        next += 1;
         let mut jump_f64 = Vec::with_capacity(max_jf64);
         for _ in 0..max_jf64 {
             jump_f64.push(next);
             next += 1;
         }
-        let total_f64 = f64_vals.len() as u32 + max_jf64 as u32;
+        let total_f64 = f64_vals.len() as u32 + 1 + max_jf64 as u32;
         if total_f64 > 0 {
             extra_locals.push((total_f64, TY_F64));
         }
@@ -1103,6 +1106,7 @@ impl LocalLayout {
             tmp_i32_b,
             tmp_i32_c,
             tmp_i64_a,
+            tmp_f64_a,
             jump_i32,
             jump_i64,
             jump_f64,
@@ -2042,8 +2046,27 @@ fn emit_inst(
             let a0 = lay.loc(args[0]);
             match builtin {
                 Builtin::F64Round => {
+                    // Halfway away from zero (matching Rust `f64::round` / native / TIR / C).
+                    // `f64.nearest` rounds ties to even, so compute:
+                    //   t = trunc(x); if |x - t| >= 0.5 { t + copysign(1.0, x) } else { t }
                     c.local_get(a0);
-                    c.op(OP_F64_NEAREST);
+                    c.op(OP_F64_TRUNC);
+                    c.local_set(lay.tmp_f64_a);
+                    c.local_get(a0);
+                    c.local_get(lay.tmp_f64_a);
+                    c.op(OP_F64_SUB);
+                    c.op(OP_F64_ABS);
+                    c.f64_const(0.5);
+                    c.op(OP_F64_GE);
+                    c.if_(TY_F64);
+                    c.local_get(lay.tmp_f64_a);
+                    c.f64_const(1.0);
+                    c.local_get(a0);
+                    c.op(OP_F64_COPYSIGN);
+                    c.op(OP_F64_ADD);
+                    c.op(OP_ELSE);
+                    c.local_get(lay.tmp_f64_a);
+                    c.op(OP_END);
                 }
                 Builtin::F64Floor => {
                     c.local_get(a0);
@@ -4083,6 +4106,19 @@ fn emit_int_arith(
             if matches!(op, Arith::Div | Arith::Rem) && !proved.zero {
                 c.local_get(lb);
                 c.op(OP_I32_EQZ);
+                c.if_(TY_VOID);
+                c.op(OP_UNREACHABLE);
+                c.op(OP_END);
+            }
+            if kind == IntKind::I32 && op == Arith::Rem && !proved.overflow {
+                // `I32_MIN % -1` overflows (plan 009), even though `i64.rem_s` returns 0.
+                c.local_get(la);
+                c.i32_const(i32::MIN);
+                c.op(OP_I32_EQ);
+                c.local_get(lb);
+                c.i32_const(-1);
+                c.op(OP_I32_EQ);
+                c.op(OP_I32_AND);
                 c.if_(TY_VOID);
                 c.op(OP_UNREACHABLE);
                 c.op(OP_END);

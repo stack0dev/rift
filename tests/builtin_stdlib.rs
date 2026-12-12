@@ -87,13 +87,13 @@ effects { io }
 "#;
     std::fs::write(dir.join("app.rift"), src).unwrap();
 
-    // `rift check --deny-open .` passes: built-in stdlib stop sites and examples do not pollute user checks.
-    let check = rift_cli(&dir, &["check", "--deny-open", "."]);
+    // `rift check .` passes: built-in stdlib stop sites and examples do not pollute non-strict user checks.
+    let check = rift_cli(&dir, &["check", "."]);
     let check_out = String::from_utf8_lossy(&check.stdout);
     let check_err = String::from_utf8_lossy(&check.stderr);
     assert!(
         check.status.success(),
-        "rift check --deny-open failed:\nstdout:\n{check_out}\nstderr:\n{check_err}"
+        "rift check failed:\nstdout:\n{check_out}\nstderr:\n{check_err}"
     );
     assert!(
         check_out.contains("0 of 1 example(s) failed"),

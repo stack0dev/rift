@@ -33,17 +33,27 @@ pub struct Row {
 pub fn rows(ws: &Workspace, filter: &Filter) -> Vec<Row> {
     let mut out = Vec::new();
     for f in &ws.files {
-        if f.kind != FileKind::User && !filter.prelude {
+        let include_all = f.kind == FileKind::User || filter.prelude;
+        let check_strict_std = !include_all && f.kind == FileKind::Std;
+        if !include_all && !check_strict_std {
             continue;
         }
+        let mut base = ws.file_first_chunk_line(f);
         for &id in &f.chunks {
+            let chunk_lines = ws.def_newlines(id);
+            if check_strict_std && !ws.is_strict_std_def(id) {
+                base += chunk_lines;
+                continue;
+            }
             let Some(sites) = ws.stop_sites(id) else {
+                base += chunk_lines;
                 continue;
             };
             let function = ws.qualified_name(id);
             if let Some(want) = &filter.function {
                 let bare = function.split_once('.').map_or(&*function, |(_, n)| n);
                 if *want != function && want != bare {
+                    base += chunk_lines;
                     continue;
                 }
             }
@@ -53,7 +63,7 @@ pub fn rows(ws: &Workspace, filter: &Filter) -> Vec<Row> {
                 {
                     continue;
                 }
-                let Some(at) = ws.locate_span(id, site.span) else {
+                let Some(at) = ws.locate_span_at(id, site.span, base) else {
                     continue;
                 };
                 out.push(Row {
@@ -62,19 +72,26 @@ pub fn rows(ws: &Workspace, filter: &Filter) -> Vec<Row> {
                     site: site.clone(),
                 });
             }
+            base += chunk_lines;
         }
     }
     out
 }
 
-/// The counts of every site of the user's files.
+/// The counts of every site of the user's files, plus any embedded standard-library
+/// definitions reachable from strict verification (`deny_open` or a `proved` file).
 pub fn counts(ws: &Workspace) -> Counts {
     let mut c = Counts::default();
     for f in &ws.files {
-        if f.kind != FileKind::User {
+        let is_user = f.kind == FileKind::User;
+        let is_std = f.kind == FileKind::Std;
+        if !is_user && !is_std {
             continue;
         }
         for &id in &f.chunks {
+            if is_std && !ws.is_strict_std_def(id) {
+                continue;
+            }
             for site in ws.stop_sites(id).unwrap_or_default() {
                 c.add(site);
             }
@@ -163,34 +180,35 @@ fn counts_json(c: &Counts) -> Json {
     ])
 }
 
+fn site_json(function: &str, at: &Location, s: &Site) -> Json {
+    let mut fields = vec![
+        ("function".into(), Json::Str(function.to_string())),
+        ("file".into(), Json::Str(at.file.clone())),
+        ("line".into(), num(at.line)),
+        ("column".into(), num(at.col)),
+        ("end_line".into(), num(at.end_line)),
+        ("end_column".into(), num(at.end_col)),
+        ("kind".into(), Json::Str(s.kind.name().into())),
+        ("what".into(), Json::Str(s.what.clone())),
+        ("verdict".into(), Json::Str(s.verdict.name().into())),
+    ];
+    if s.in_task {
+        fields.push(("task".into(), Json::Bool(true)));
+    }
+    if let Verdict::Open(condition) = &s.verdict {
+        fields.push(("condition".into(), Json::Str(condition.clone())));
+        if s.gave_up {
+            fields.push(("gave_up".into(), Json::Bool(true)));
+        }
+    }
+    Json::Object(fields)
+}
+
 /// The report as JSON: `sites`, the counts, the counts per kind, and `not_analysed`.
 pub fn json(rows: &[Row]) -> Json {
     let sites = rows
         .iter()
-        .map(|r| {
-            let s = &r.site;
-            let mut fields = vec![
-                ("function".into(), Json::Str(r.function.clone())),
-                ("file".into(), Json::Str(r.at.file.clone())),
-                ("line".into(), num(r.at.line)),
-                ("column".into(), num(r.at.col)),
-                ("end_line".into(), num(r.at.end_line)),
-                ("end_column".into(), num(r.at.end_col)),
-                ("kind".into(), Json::Str(s.kind.name().into())),
-                ("what".into(), Json::Str(s.what.clone())),
-                ("verdict".into(), Json::Str(s.verdict.name().into())),
-            ];
-            if s.in_task {
-                fields.push(("task".into(), Json::Bool(true)));
-            }
-            if let Verdict::Open(condition) = &s.verdict {
-                fields.push(("condition".into(), Json::Str(condition.clone())));
-                if s.gave_up {
-                    fields.push(("gave_up".into(), Json::Bool(true)));
-                }
-            }
-            Json::Object(fields)
-        })
+        .map(|r| site_json(&r.function, &r.at, &r.site))
         .collect();
     let kinds = by_kind(rows)
         .into_iter()
@@ -213,4 +231,92 @@ pub fn json(rows: &[Row]) -> Json {
             ),
         ),
     ])
+}
+
+/// Paginated JSON report in a single linear pass over the workspace: computes exact
+/// `counts` and per-kind `kinds` across all matching sites, while computing source
+/// locations and building JSON objects only for the first `limit` matching sites.
+/// Returns `(report_json, total_matching)`.
+pub fn json_page(ws: &Workspace, filter: &Filter, limit: usize) -> (Json, usize) {
+    let mut sites_json: Vec<Json> = Vec::with_capacity(limit.min(256));
+    let mut total_counts = Counts::default();
+    let mut kinds: BTreeMap<Kind, Counts> = BTreeMap::new();
+    let mut total_matching = 0usize;
+
+    for f in &ws.files {
+        let include_all = f.kind == FileKind::User || filter.prelude;
+        let check_strict_std = !include_all && f.kind == FileKind::Std;
+        if !include_all && !check_strict_std {
+            continue;
+        }
+        let mut base = if sites_json.len() < limit {
+            ws.file_first_chunk_line(f)
+        } else {
+            0
+        };
+        for &id in &f.chunks {
+            let need_loc = sites_json.len() < limit;
+            let chunk_lines = if need_loc { ws.def_newlines(id) } else { 0 };
+            if check_strict_std && !ws.is_strict_std_def(id) {
+                base += chunk_lines;
+                continue;
+            }
+            let Some(sites) = ws.stop_sites(id) else {
+                base += chunk_lines;
+                continue;
+            };
+            if sites.is_empty() {
+                base += chunk_lines;
+                continue;
+            }
+            let mut function_opt: Option<String> = None;
+            if let Some(want) = &filter.function {
+                let function = ws.qualified_name(id);
+                let bare = function.split_once('.').map_or(&*function, |(_, n)| n);
+                if *want != function && want != bare {
+                    base += chunk_lines;
+                    continue;
+                }
+                function_opt = Some(function);
+            }
+            for site in sites {
+                if filter.kind.is_some_and(|k| k != site.kind)
+                    || (filter.open && site.verdict == Verdict::Proved)
+                {
+                    continue;
+                }
+                if sites_json.len() < limit {
+                    let Some(at) = ws.locate_span_at(id, site.span, base) else {
+                        continue;
+                    };
+                    let function = function_opt.get_or_insert_with(|| ws.qualified_name(id));
+                    sites_json.push(site_json(function, &at, site));
+                }
+                total_counts.add(site);
+                kinds.entry(site.kind).or_default().add(site);
+                total_matching += 1;
+            }
+            base += chunk_lines;
+        }
+    }
+
+    let kinds_json = kinds
+        .into_iter()
+        .map(|(k, c)| (k.name().to_string(), counts_json(&c)))
+        .collect();
+    let report = Json::Object(vec![
+        ("sites".into(), Json::Array(sites_json)),
+        ("counts".into(), counts_json(&total_counts)),
+        ("kinds".into(), Json::Object(kinds_json)),
+        (
+            "not_analysed".into(),
+            Json::Array(
+                NOT_ANALYSED
+                    .iter()
+                    .map(|s| Json::Str(s.to_string()))
+                    .collect(),
+            ),
+        ),
+    ]);
+    (report, total_matching)
 }

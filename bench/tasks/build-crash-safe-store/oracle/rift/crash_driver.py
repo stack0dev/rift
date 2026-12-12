@@ -100,6 +100,17 @@ def main() -> int:
         out4 = run_cli(base_cmd, d4, ["list"], expect_ok=False)
         print("s4_corrupt=" + ("OK" if out4 == "ERR corrupt_wal" else f"BAD({out4})"))
 
+        # Scenario 5: crash during first snapshot write (torn snapshot.json.tmp alongside valid WAL, no snapshot.json)
+        d5 = root / "s5"
+        d5.mkdir()
+        (d5 / "wal.log").write_text(
+            json.dumps({"seq": 1, "op": "put", "id": "r1", "title": "Recovered 1", "tags": ["wal"]}) + "\n"
+            + json.dumps({"seq": 2, "op": "put", "id": "r2", "title": "Recovered 2", "tags": ["safe", "wal"]}) + "\n"
+        )
+        (d5 / "snapshot.json.tmp").write_text('{"schema_version":2,"seq":2,"records":[{"id":"half')
+        print("s5_list=" + " ; ".join(run_cli(base_cmd, d5, ["list"]).splitlines()))
+        print("s5_compact=" + run_cli(base_cmd, d5, ["compact"]))
+
     return 0
 
 

@@ -1636,18 +1636,40 @@ static RiftVal rift_text_of_int(int64_t x) {
   return rift_text_new(buf, n > 0 ? (size_t)n : 0);
 }
 
-static RiftVal rift_text_of_f64(double x) {
-  if (isnan(x)) return rift_text_new("NaN", 3);
-  if (isinf(x)) return signbit(x) ? rift_text_new("-inf", 4) : rift_text_new("inf", 3);
-  char buf[64];
-  int n = snprintf(buf, sizeof(buf), "%.15g", x);
-  if (n <= 0) return rift_text_new("", 0);
+static size_t rift_format_f64(double x, char *buf, size_t cap, bool ensure_dot) {
+  if (isnan(x)) {
+    int n = snprintf(buf, cap, "NaN");
+    return n > 0 ? (size_t)n : 0;
+  }
+  if (isinf(x)) {
+    int n = snprintf(buf, cap, signbit(x) ? "-inf" : "inf");
+    return n > 0 ? (size_t)n : 0;
+  }
+  if (x == 0.0) {
+    int n = snprintf(
+        buf, cap,
+        signbit(x) ? (ensure_dot ? "-0.0" : "-0") : (ensure_dot ? "0.0" : "0"));
+    return n > 0 ? (size_t)n : 0;
+  }
+  int n = 0;
+  for (int prec = 15; prec <= 17; prec++) {
+    n = snprintf(buf, cap, "%.*g", prec, x);
+    if (n <= 0 || (size_t)n >= cap) return 0;
+    if (prec == 17 || strtod(buf, NULL) == x) break;
+  }
   size_t len = (size_t)n;
-  if (!memchr(buf, '.', len) && !memchr(buf, 'e', len) && !memchr(buf, 'E', len) && len + 2 < sizeof(buf)) {
+  if (ensure_dot && !memchr(buf, '.', len) && !memchr(buf, 'e', len) &&
+      !memchr(buf, 'E', len) && len + 2 < cap) {
     buf[len++] = '.';
     buf[len++] = '0';
     buf[len] = '\0';
   }
+  return len;
+}
+
+static RiftVal rift_text_of_f64(double x) {
+  char buf[64];
+  size_t len = rift_format_f64(x, buf, sizeof(buf), true);
   return rift_text_new(buf, len);
 }
 
@@ -2090,14 +2112,8 @@ static void rift_json_write_val(RiftStrBuf *sb, RiftVal v) {
         rift_sb_putn(sb, "null", 4);
       } else {
         char tmp[64];
-        int n = snprintf(tmp, sizeof(tmp), "%.17g", f);
-        if (n < 0) n = 0;
-        bool has_dot = false;
-        for (int i = 0; i < n; i++) {
-          if (tmp[i] == '.' || tmp[i] == 'e' || tmp[i] == 'E') { has_dot = true; break; }
-        }
-        rift_sb_putn(sb, tmp, (size_t)n);
-        if (!has_dot) rift_sb_putn(sb, ".0", 2);
+        size_t n = rift_format_f64(f, tmp, sizeof(tmp), true);
+        rift_sb_putn(sb, tmp, n);
       }
       break;
     }
@@ -3456,8 +3472,8 @@ static RiftVal rift_text_of_array(RiftVal a) {
       if (signbit(x)) rift_strbuf_append(&buf, &blen, &bcap, "-inf", 4);
       else rift_strbuf_append(&buf, &blen, &bcap, "inf", 3);
     } else {
-      int n = snprintf(num, sizeof(num), "%.15g", x);
-      rift_strbuf_append(&buf, &blen, &bcap, num, n > 0 ? (size_t)n : 0);
+      size_t n = rift_format_f64(x, num, sizeof(num), false);
+      rift_strbuf_append(&buf, &blen, &bcap, num, n);
     }
   }
   rift_strbuf_append(&buf, &blen, &bcap, "])", 2);
