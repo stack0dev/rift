@@ -211,10 +211,147 @@ pub fn parse_int(s: &str) -> Value {
 
 /// Decimal or exponent notation, `inf`, `infinity`, or `NaN` (any case), with an
 /// optional sign.
+///
+/// For strings longer than 100 bytes, normalizes the mantissa and exponent in `i64` before
+/// delegating to `str::parse::<f64>()` so massive compensating exponents (e.g.
+/// `"1" + "0"*70000 + "e-70000"`) do not hit Rust std's `0x10000` exponent clamp.
+pub fn parse_f64_str(s: &str) -> Option<f64> {
+    if s.len() <= 100 {
+        return s.parse::<f64>().ok();
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut neg = false;
+    match bytes.first().copied() {
+        Some(b'-') => {
+            neg = true;
+            i = 1;
+        }
+        Some(b'+') => {
+            i = 1;
+        }
+        _ => {}
+    }
+
+    const MAX_SIG_DIGITS: usize = 768;
+    let mut digits: Vec<u8> = Vec::with_capacity(64);
+    let mut exp10: i64 = 0;
+    let mut trunc_nz = false;
+    let mut has_digit = false;
+
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        has_digit = true;
+        let d = bytes[i];
+        if !(digits.is_empty() && d == b'0') {
+            if digits.len() < MAX_SIG_DIGITS {
+                digits.push(d);
+            } else {
+                exp10 += 1;
+                if d != b'0' {
+                    trunc_nz = true;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            has_digit = true;
+            let d = bytes[i];
+            if digits.len() < MAX_SIG_DIGITS {
+                exp10 -= 1;
+                if !(digits.is_empty() && d == b'0') {
+                    digits.push(d);
+                }
+            } else if d != b'0' {
+                trunc_nz = true;
+            }
+            i += 1;
+        }
+    }
+
+    if !has_digit {
+        return None;
+    }
+
+    let mut parsed_exp: i64 = 0;
+    if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+        i += 1;
+        let mut exp_neg = false;
+        if i < bytes.len() {
+            if bytes[i] == b'-' {
+                exp_neg = true;
+                i += 1;
+            } else if bytes[i] == b'+' {
+                i += 1;
+            }
+        }
+        let mut has_exp_digit = false;
+        let mut exp_val: i64 = 0;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            has_exp_digit = true;
+            if exp_val < 1_000_000_000_000_000 {
+                exp_val = exp_val * 10 + i64::from(bytes[i] - b'0');
+            }
+            i += 1;
+        }
+        if !has_exp_digit {
+            return None;
+        }
+        parsed_exp = if exp_neg { -exp_val } else { exp_val };
+    }
+
+    if i != bytes.len() {
+        return None;
+    }
+
+    if digits.is_empty() {
+        return Some(if neg { -0.0 } else { 0.0 });
+    }
+
+    if trunc_nz {
+        digits.push(b'1');
+        exp10 -= 1;
+    } else {
+        while digits.len() > 1 && digits.last() == Some(&b'0') {
+            digits.pop();
+            exp10 += 1;
+        }
+    }
+
+    let total_exp = exp10.saturating_add(parsed_exp);
+    let sci_exp = total_exp.saturating_add(digits.len() as i64 - 1);
+    if sci_exp > 309 {
+        return Some(if neg {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    if sci_exp < -326 {
+        return Some(if neg { -0.0 } else { 0.0 });
+    }
+
+    let mut norm = String::with_capacity(digits.len() + 16);
+    if neg {
+        norm.push('-');
+    }
+    // `digits` only contains ASCII '0'..='9'.
+    norm.push_str(std::str::from_utf8(&digits).expect("digits are ASCII"));
+    let mut ebuf = [0u8; 20];
+    norm.push('e');
+    norm.push_str(int_digits(total_exp, &mut ebuf));
+    norm.parse::<f64>().ok()
+}
+
+/// Decimal or exponent notation, `inf`, `infinity`, or `NaN` (any case), with an
+/// optional sign.
 pub fn parse_f64(s: &str) -> Value {
-    match s.parse::<f64>() {
-        Ok(f) => some(Value::F64(f)),
-        Err(_) => none(),
+    match parse_f64_str(s) {
+        Some(f) => some(Value::F64(f)),
+        None => none(),
     }
 }
 

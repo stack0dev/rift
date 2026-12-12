@@ -1134,7 +1134,15 @@ pub(crate) fn text_of_array(a: &Value, charge: StepCharge<'_>) -> Result<Value, 
         if i > 0 {
             out.push_str(", ");
         }
-        let _ = write!(out, "{x}");
+        if x.is_nan() {
+            out.push_str("NaN");
+        } else if x.is_infinite() {
+            out.push_str(if x.is_sign_negative() { "-inf" } else { "inf" });
+        } else {
+            let formatted = crate::text::Formatted::new(format_args!("{x:?}"));
+            let s = formatted.as_str();
+            out.push_str(s.strip_suffix(".0").unwrap_or(s));
+        }
     }
     out.push_str("])");
     Ok(Value::text(&out))

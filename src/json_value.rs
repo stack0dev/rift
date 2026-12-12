@@ -70,7 +70,12 @@ impl json::Build for ValueBuild {
         }
         // The reader checked the grammar, so this parses; very large numbers become
         // infinity.
-        Value::variant(FLOAT, [Value::F64(text.parse().unwrap_or(f64::NAN))])
+        Value::variant(
+            FLOAT,
+            [Value::F64(
+                crate::text::parse_f64_str(text).unwrap_or(f64::NAN),
+            )],
+        )
     }
 
     fn string(&mut self, s: &str, ascii: bool) -> Value {

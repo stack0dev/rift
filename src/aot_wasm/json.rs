@@ -23,6 +23,8 @@ pub struct JsonDeps {
     pub bytes_reserve: u32,
     pub map_empty: u32,
     pub map_set: u32,
+    pub format_f64_to_mem: u32,
+    pub parse_f64_bytes: u32,
     pub err_msg_addr: i32,
 }
 
@@ -89,7 +91,7 @@ pub fn emit_json_helpers(
     let write_f64 = e.add(
         vec![TY_I32, TY_F64],
         vec![],
-        build_buf_write_f64(push_byte, push_mem, write_i64),
+        build_buf_write_f64(push_mem, deps.format_f64_to_mem),
     );
     let write_str = e.add(
         vec![TY_I32, TY_I32],
@@ -99,13 +101,7 @@ pub fn emit_json_helpers(
     let text_of_f64 = e.add(
         vec![TY_F64],
         vec![TY_I32],
-        build_text_of_f64(
-            deps.alloc,
-            deps.drop,
-            deps.memcpy,
-            deps.bytes_alloc,
-            write_f64,
-        ),
+        build_text_of_f64(deps.alloc, deps.memcpy, deps.format_f64_to_mem),
     );
 
     let json_write_idx = e.add_self(vec![TY_I32, TY_I32], vec![], |idx| {
@@ -139,7 +135,7 @@ pub fn emit_json_helpers(
     let parse_num = e.add(
         vec![TY_I32, TY_I32],
         vec![TY_I32],
-        build_json_parse_num(deps.alloc, deps.box_i64),
+        build_json_parse_num(deps.alloc, deps.box_i64, deps.parse_f64_bytes),
     );
 
     let parse_val_idx = e.add_self(vec![TY_I32, TY_I32], vec![TY_I32], |idx| {
@@ -307,284 +303,53 @@ fn build_buf_write_i64(push_mem: u32) -> Vec<u8> {
     c.finish_body(&[(2, TY_I32), (1, TY_I64)])
 }
 
-/// Formats finite `F64` cleanly into `buf` (and `"null"` for NaN/Inf).
-/// Handles exact integers (`0.0`, `42.0`), decimals (`0.25`, `12.5`, `3.141592653589793`),
-/// and scientific notation for very large (`>= 1e15`) or very small (`< 1e-4`) values.
-fn build_buf_write_f64(push_byte: u32, push_mem: u32, write_i64: u32) -> Vec<u8> {
+/// Formats `F64` into JSON buffer via Dragon4 shortest round-trip (`"null"` for NaN/Inf).
+fn build_buf_write_f64(push_mem: u32, format_f64_to_mem: u32) -> Vec<u8> {
     // params: 0: buf, 1: x (f64) -> ()
-    // locals i32: 2: exp, 3: pos, 4: end_pos, 5: i, 6: use_sci
-    // locals i64: 7: bits, 8: int_part, 9: frac_part, 10: scaled
-    // locals f64: 11: ax, 12: f
+    // locals: 2: len (i32)
     let mut c = Code::new();
-    // Check NaN or Inf: ((bits >> 52) & 0x7ff) == 0x7ff -> write "null"
     c.local_get(1);
-    c.op(OP_I64_REINTERPRET_F64);
-    c.local_tee(7);
-    c.i64_const(52);
-    c.op(OP_I64_SHR_U);
-    c.i64_const(0x7ff);
-    c.op(OP_I64_AND);
-    c.i64_const(0x7ff);
-    c.op(OP_I64_EQ);
-    c.if_(TY_VOID);
-    {
-        for b in *b"null" {
-            c.local_get(0);
-            c.i32_const(i32::from(b));
-            c.call(push_byte);
-        }
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    // Handle negative sign (preserve -0.0 as "-0.0" or "0.0"; Rift prints "-0.0" for negative zero)
-    c.local_get(7);
-    c.i64_const(63);
-    c.op(OP_I64_SHR_U);
-    c.i64_const(0);
-    c.op(OP_I64_NE);
-    c.if_(TY_VOID);
-    c.local_get(0);
-    c.i32_const(b'-' as i32);
-    c.call(push_byte);
-    c.op(OP_END);
-
-    c.local_get(1);
-    c.op(OP_F64_ABS);
-    c.local_tee(11);
-    c.f64_const(0.0);
-    c.op(OP_F64_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.i32_const(b'0' as i32);
-        c.call(push_byte);
-        c.local_get(0);
-        c.i32_const(b'.' as i32);
-        c.call(push_byte);
-        c.local_get(0);
-        c.i32_const(b'0' as i32);
-        c.call(push_byte);
-        c.op(OP_RETURN);
-    }
-    c.op(OP_END);
-
-    // Decide fixed vs scientific: scientific if ax >= 1e15 || ax < 1e-4
-    c.local_get(11);
-    c.f64_const(1e15);
-    c.op(OP_F64_GE);
-    c.local_get(11);
-    c.f64_const(1e-4);
-    c.op(OP_F64_LT);
-    c.op(OP_I32_OR);
-    c.local_set(6);
-
-    c.local_get(6);
-    c.if_(TY_VOID);
-    {
-        // Normalize ax into [1.0, 10.0) tracking base-10 exponent in local 2.
-        c.local_get(11);
-        c.local_set(12);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(12);
-        c.f64_const(10.0);
-        c.op(OP_F64_LT);
-        c.br_if(1);
-        c.local_get(12);
-        c.f64_const(10.0);
-        c.op(OP_F64_DIV);
-        c.local_set(12);
-        c.local_get(2);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(2);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(12);
-        c.f64_const(1.0);
-        c.op(OP_F64_GE);
-        c.br_if(1);
-        c.local_get(12);
-        c.f64_const(10.0);
-        c.op(OP_F64_MUL);
-        c.local_set(12);
-        c.local_get(2);
-        c.i32_const(1);
-        c.op(OP_I32_SUB);
-        c.local_set(2);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.local_get(12);
-        c.local_set(11);
-    }
-    c.op(OP_END);
-
-    // Format ax in fixed form with up to 12 fractional digits, trimming trailing zeros
-    // (keeping at least one digit after `.` when not scientific).
-    // int_part = trunc(ax); frac = ax - int_part
-    c.local_get(11);
-    c.op(OP_F64_FLOOR);
-    c.local_tee(12);
-    c.op(OP_I64_TRUNC_F64_S);
-    c.local_set(8);
-    // scaled = round((ax - floor(ax)) * 1_000_000_000_000)
-    c.local_get(11);
-    c.local_get(12);
-    c.op(OP_F64_SUB);
-    c.f64_const(1_000_000_000_000.0);
-    c.op(OP_F64_MUL);
-    c.op(OP_F64_NEAREST);
-    c.op(OP_I64_TRUNC_F64_S);
-    c.local_tee(9);
-    // Carry if rounding bumped frac_part to 10^12
-    c.i64_const(1_000_000_000_000);
-    c.op(OP_I64_GE_S);
-    c.if_(TY_VOID);
-    c.i64_const(0);
-    c.local_set(9);
-    c.local_get(8);
-    c.i64_const(1);
-    c.op(OP_I64_ADD);
-    c.local_set(8);
-    c.op(OP_END);
-
-    // Emit int_part
-    c.local_get(0);
-    c.local_get(8);
-    c.call(write_i64);
-
-    // Write 12 fractional digits backwards into SCRATCH_BUF + 128..140
-    c.i32_const(SCRATCH_BUF + 140);
-    c.local_set(3);
-    c.i32_const(0);
-    c.local_set(5);
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    c.local_get(5);
-    c.i32_const(12);
-    c.op(OP_I32_GE_S);
-    c.br_if(1);
-    c.local_get(3);
-    c.i32_const(1);
-    c.op(OP_I32_SUB);
-    c.local_tee(3);
-    c.local_get(9);
-    c.i64_const(10);
-    c.op(OP_I64_REM_U);
-    c.op(OP_I32_WRAP_I64);
-    c.i32_const(48);
-    c.op(OP_I32_ADD);
-    c.store(OP_I32_STORE8, 0, 0);
-    c.local_get(9);
-    c.i64_const(10);
-    c.op(OP_I64_DIV_U);
-    c.local_set(9);
-    c.local_get(5);
-    c.i32_const(1);
-    c.op(OP_I32_ADD);
-    c.local_set(5);
-    c.br(0);
-    c.op(OP_END);
-    c.op(OP_END);
-
-    // Trim trailing '0' bytes from end_pos (keep at least 1 digit after '.')
-    c.i32_const(SCRATCH_BUF + 140);
-    c.local_set(4);
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    c.local_get(4);
-    c.i32_const(SCRATCH_BUF + 129); // keep at least 1 digit
-    c.op(OP_I32_LE_S);
-    c.br_if(1);
-    c.local_get(4);
-    c.i32_const(1);
-    c.op(OP_I32_SUB);
-    c.load(OP_I32_LOAD8_U, 0, 0);
-    c.i32_const(b'0' as i32);
-    c.op(OP_I32_NE);
-    c.br_if(1);
-    c.local_get(4);
-    c.i32_const(1);
-    c.op(OP_I32_SUB);
-    c.local_set(4);
-    c.br(0);
-    c.op(OP_END);
-    c.op(OP_END);
-
-    c.local_get(0);
-    c.i32_const(b'.' as i32);
-    c.call(push_byte);
+    c.i32_const(SCRATCH_BUF + 128);
+    c.i32_const(1); // for_json = true ("null" for NaN/Inf)
+    c.call(format_f64_to_mem);
+    c.local_set(2);
     c.local_get(0);
     c.i32_const(SCRATCH_BUF + 128);
-    c.local_get(4);
-    c.i32_const(SCRATCH_BUF + 128);
-    c.op(OP_I32_SUB);
+    c.local_get(2);
     c.call(push_mem);
-
-    c.local_get(6);
-    c.if_(TY_VOID);
-    {
-        c.local_get(0);
-        c.i32_const(b'e' as i32);
-        c.call(push_byte);
-        c.local_get(0);
-        c.local_get(2);
-        c.op(OP_I64_EXTEND_I32_S);
-        c.call(write_i64);
-    }
-    c.op(OP_END);
-
-    let _ = 10;
-    c.finish_body(&[(5, TY_I32), (4, TY_I64), (2, TY_F64)])
+    c.finish_body(&[(1, TY_I32)])
 }
 
-fn build_text_of_f64(
-    alloc: u32,
-    drop: u32,
-    memcpy: u32,
-    bytes_alloc: u32,
-    write_f64: u32,
-) -> Vec<u8> {
+fn build_text_of_f64(alloc: u32, memcpy: u32, format_f64_to_mem: u32) -> Vec<u8> {
     // param 0: x (f64) -> i32 (Text)
-    // locals: 1: buf, 2: len, 3: out
+    // locals: 1: len, 2: out
     let mut c = Code::new();
-    c.i32_const(32);
-    c.call(bytes_alloc);
-    c.local_tee(1);
     c.local_get(0);
-    c.call(write_f64);
-    c.local_get(1);
-    c.load(OP_I32_LOAD, 2, 8);
-    c.local_set(2);
+    c.i32_const(SCRATCH_BUF + 128);
+    c.i32_const(0); // for_json = false ("NaN", "inf", "-inf")
+    c.call(format_f64_to_mem);
+    c.local_set(1);
     c.i32_const(12);
-    c.local_get(2);
+    c.local_get(1);
     c.op(OP_I32_ADD);
     c.call(alloc);
-    c.local_tee(3);
+    c.local_tee(2);
     c.i32_const(1);
     c.store(OP_I32_STORE, 2, 0);
-    c.local_get(3);
+    c.local_get(2);
     c.i32_const(TAG_TEXT);
     c.store(OP_I32_STORE, 2, 4);
-    c.local_get(3);
     c.local_get(2);
+    c.local_get(1);
     c.store(OP_I32_STORE, 2, 8);
-    c.local_get(3);
+    c.local_get(2);
     c.i32_const(12);
     c.op(OP_I32_ADD);
+    c.i32_const(SCRATCH_BUF + 128);
     c.local_get(1);
-    c.load(OP_I32_LOAD, 2, 20);
-    c.local_get(2);
     c.call(memcpy);
-    c.local_get(1);
-    c.call(drop);
-    c.local_get(3);
-    c.finish_body(&[(3, TY_I32)])
+    c.local_get(2);
+    c.finish_body(&[(2, TY_I32)])
 }
 
 fn build_buf_write_escaped_str(push_byte: u32, push_mem: u32) -> Vec<u8> {
@@ -1540,14 +1305,14 @@ fn build_json_parse_str(
     c.finish_body(&[(9, TY_I32)])
 }
 
-fn build_json_parse_num(alloc: u32, box_i64: u32) -> Vec<u8> {
+fn build_json_parse_num(alloc: u32, box_i64: u32, parse_f64_bytes: u32) -> Vec<u8> {
     // params: 0: base, 1: len -> i32 (Json.Int or Json.Float variant ptr, or 0 on error)
-    // locals i32: 2: p, 3: neg, 4: is_float, 5: overflow, 6: ch, 7: exp_neg, 8: exp, 9: vr, 10: digits
+    // locals i32: 2: p, 3: neg, 4: is_float, 5: overflow, 6: ch, 7: start, 8: unused, 9: vr, 10: digits
     // locals i64: 11: uval, 12: ival
-    // locals f64: 13: fval, 14: frac_scale, 15: pow10
     let mut c = Code::new();
     c.i32_const(SCRATCH_JSON_POS);
     c.load(OP_I32_LOAD, 2, 0);
+    c.local_tee(7);
     c.local_set(2);
 
     // Optional '-'
@@ -1650,15 +1415,6 @@ fn build_json_parse_num(alloc: u32, box_i64: u32) -> Vec<u8> {
         c.i32_const(b'0' as i32);
         c.op(OP_I32_SUB);
         c.local_set(10); // digit
-        // fval = fval * 10 + digit
-        c.local_get(13);
-        c.f64_const(10.0);
-        c.op(OP_F64_MUL);
-        c.local_get(10);
-        c.op(OP_I64_EXTEND_I32_U);
-        c.op(OP_F64_CONVERT_I64_S);
-        c.op(OP_F64_ADD);
-        c.local_set(13);
         // uval overflow check: if uval > 922337203685477580 || (uval == 922337203685477580 && d > 8)
         c.local_get(11);
         c.i64_const(922_337_203_685_477_580);
@@ -1714,8 +1470,6 @@ fn build_json_parse_num(alloc: u32, box_i64: u32) -> Vec<u8> {
         c.local_set(2);
         c.i32_const(0);
         c.local_set(10); // count frac digits
-        c.f64_const(1.0);
-        c.local_set(14);
         c.block(TY_VOID);
         c.loop_(TY_VOID);
         c.local_get(2);
@@ -1734,20 +1488,6 @@ fn build_json_parse_num(alloc: u32, box_i64: u32) -> Vec<u8> {
         c.op(OP_I32_GT_U);
         c.op(OP_I32_OR);
         c.br_if(1);
-        c.local_get(14);
-        c.f64_const(10.0);
-        c.op(OP_F64_MUL);
-        c.local_set(14);
-        c.local_get(13);
-        c.local_get(6);
-        c.i32_const(b'0' as i32);
-        c.op(OP_I32_SUB);
-        c.op(OP_I64_EXTEND_I32_U);
-        c.op(OP_F64_CONVERT_I64_S);
-        c.local_get(14);
-        c.op(OP_F64_DIV);
-        c.op(OP_F64_ADD);
-        c.local_set(13);
         c.local_get(10);
         c.i32_const(1);
         c.op(OP_I32_ADD);
@@ -1803,23 +1543,15 @@ fn build_json_parse_num(alloc: u32, box_i64: u32) -> Vec<u8> {
         c.local_tee(6);
         c.i32_const(b'-' as i32);
         c.op(OP_I32_EQ);
-        c.if_(TY_VOID);
-        c.i32_const(1);
-        c.local_set(7);
-        c.local_get(2);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(2);
-        c.op(OP_ELSE);
         c.local_get(6);
         c.i32_const(b'+' as i32);
         c.op(OP_I32_EQ);
+        c.op(OP_I32_OR);
         c.if_(TY_VOID);
         c.local_get(2);
         c.i32_const(1);
         c.op(OP_I32_ADD);
         c.local_set(2);
-        c.op(OP_END);
         c.op(OP_END);
         c.op(OP_END);
 
@@ -1843,19 +1575,6 @@ fn build_json_parse_num(alloc: u32, box_i64: u32) -> Vec<u8> {
         c.op(OP_I32_GT_U);
         c.op(OP_I32_OR);
         c.br_if(1);
-        c.local_get(8);
-        c.i32_const(1000);
-        c.op(OP_I32_LT_S);
-        c.if_(TY_VOID);
-        c.local_get(8);
-        c.i32_const(10);
-        c.op(OP_I32_MUL);
-        c.local_get(6);
-        c.i32_const(b'0' as i32);
-        c.op(OP_I32_SUB);
-        c.op(OP_I32_ADD);
-        c.local_set(8);
-        c.op(OP_END);
         c.local_get(10);
         c.i32_const(1);
         c.op(OP_I32_ADD);
@@ -1872,50 +1591,6 @@ fn build_json_parse_num(alloc: u32, box_i64: u32) -> Vec<u8> {
         c.if_(TY_VOID);
         c.i32_const(0);
         c.op(OP_RETURN);
-        c.op(OP_END);
-
-        // Apply 10^exp via exponentiation by squaring
-        c.f64_const(1.0);
-        c.local_set(15);
-        c.f64_const(10.0);
-        c.local_set(14);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        c.local_get(8);
-        c.op(OP_I32_EQZ);
-        c.br_if(1);
-        c.local_get(8);
-        c.i32_const(1);
-        c.op(OP_I32_AND);
-        c.if_(TY_VOID);
-        c.local_get(15);
-        c.local_get(14);
-        c.op(OP_F64_MUL);
-        c.local_set(15);
-        c.op(OP_END);
-        c.local_get(14);
-        c.local_get(14);
-        c.op(OP_F64_MUL);
-        c.local_set(14);
-        c.local_get(8);
-        c.i32_const(1);
-        c.op(OP_I32_SHR_U);
-        c.local_set(8);
-        c.br(0);
-        c.op(OP_END);
-        c.op(OP_END);
-
-        c.local_get(7);
-        c.if_(TY_VOID);
-        c.local_get(13);
-        c.local_get(15);
-        c.op(OP_F64_DIV);
-        c.local_set(13);
-        c.op(OP_ELSE);
-        c.local_get(13);
-        c.local_get(15);
-        c.op(OP_F64_MUL);
-        c.local_set(13);
         c.op(OP_END);
     }
     c.op(OP_END);
@@ -2002,13 +1677,17 @@ fn build_json_parse_num(alloc: u32, box_i64: u32) -> Vec<u8> {
     }
     c.op(OP_END);
 
-    // Emit Json.Float (tag 3)
-    c.local_get(3);
-    c.if_(TY_VOID);
-    c.local_get(13);
-    c.op(OP_F64_NEG);
-    c.local_set(13);
-    c.op(OP_END);
+    // Emit Json.Float (tag 3) via exact decimal-to-binary parser
+    c.local_get(0);
+    c.local_get(7);
+    c.op(OP_I32_ADD);
+    c.local_get(2);
+    c.local_get(7);
+    c.op(OP_I32_SUB);
+    c.i32_const(0); // allow_special = false
+    c.i32_const(SCRATCH_BUF + 128);
+    c.call(parse_f64_bytes);
+    c.op(OP_DROP);
     c.i32_const(20);
     c.call(alloc);
     c.local_tee(9);
@@ -2024,12 +1703,13 @@ fn build_json_parse_num(alloc: u32, box_i64: u32) -> Vec<u8> {
     c.i32_const(1);
     c.store(OP_I32_STORE, 2, 12);
     c.local_get(9);
-    c.local_get(13);
+    c.i32_const(SCRATCH_BUF + 128);
+    c.load(OP_F64_LOAD, 3, 0);
     c.op(OP_I64_REINTERPRET_F64);
     c.call(box_i64);
     c.store(OP_I32_STORE, 2, 16);
     c.local_get(9);
-    c.finish_body(&[(9, TY_I32), (2, TY_I64), (3, TY_F64)])
+    c.finish_body(&[(9, TY_I32), (2, TY_I64)])
 }
 
 #[allow(clippy::too_many_arguments)]

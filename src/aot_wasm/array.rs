@@ -7,6 +7,7 @@ use super::encode::*;
 pub struct MathDeps {
     pub alloc: u32,
     pub box_i64: u32,
+    pub parse_f64_bytes: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -184,7 +185,7 @@ pub fn emit_math_helpers(
     let f64_of_text = e.add(
         vec![TY_I32],
         vec![TY_I32],
-        build_f64_of_text(deps.alloc, deps.box_i64, f64_pow),
+        build_f64_of_text(deps.alloc, deps.box_i64, deps.parse_f64_bytes),
     );
     MathHelpers {
         f64_exp,
@@ -947,320 +948,30 @@ fn build_f64_pow(exp_idx: u32, log_idx: u32) -> Vec<u8> {
     c.finish_body(&[(2, TY_F64)])
 }
 
-fn build_f64_of_text(alloc: u32, box_i64: u32, pow_idx: u32) -> Vec<u8> {
+fn build_f64_of_text(alloc: u32, box_i64: u32, parse_f64_bytes: u32) -> Vec<u8> {
     // param 0: text ptr (i32) -> Option<F64> variant ptr (i32)
-    // locals: 1: len (i32), 2: i (i32), 3: b (i32), 4: neg (i32), 5: has_dig (i32),
-    //         6: exp_neg (i32), 7: exp_val (i32), 8: tmp (i32), 9: boxp (i32),
-    //         10: val (f64), 11: frac_scale (f64)
+    // locals: 1: tmp (i32), 2: boxp (i32)
     let mut c = Code::new();
     c.local_get(0);
+    c.i32_const(12);
+    c.op(OP_I32_ADD);
+    c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
-    c.local_tee(1);
+    c.i32_const(1); // allow_special: +, inf, infinity, nan
+    c.i32_const(SCRATCH_BUF + 128);
+    c.call(parse_f64_bytes);
     c.op(OP_I32_EQZ);
     c.if_(TY_VOID);
-    emit_opt_none(&mut c, alloc, 8);
+    emit_opt_none(&mut c, alloc, 1);
     c.op(OP_RETURN);
     c.op(OP_END);
-    // Optional sign
-    c.i32_const(0);
-    c.local_set(2);
-    c.i32_const(0);
-    c.local_set(4);
-    c.local_get(0);
-    c.load(OP_I32_LOAD8_U, 0, 12);
-    c.local_tee(3);
-    c.i32_const(b'-' as i32);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    c.i32_const(1);
-    c.local_set(4);
-    c.i32_const(1);
-    c.local_set(2);
-    c.op(OP_ELSE);
-    c.local_get(3);
-    c.i32_const(b'+' as i32);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    c.i32_const(1);
-    c.local_set(2);
-    c.op(OP_END);
-    c.op(OP_END);
-
-    // Check remaining >= 1
-    c.local_get(2);
-    c.local_get(1);
-    c.op(OP_I32_GE_S);
-    c.if_(TY_VOID);
-    emit_opt_none(&mut c, alloc, 8);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-
-    // Integer part
-    c.f64_const(0.0);
-    c.local_set(10);
-    c.i32_const(0);
-    c.local_set(5);
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    {
-        c.local_get(2);
-        c.local_get(1);
-        c.op(OP_I32_GE_S);
-        c.br_if(1);
-        c.local_get(0);
-        c.local_get(2);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD8_U, 0, 12);
-        c.local_tee(3);
-        c.i32_const(b'0' as i32);
-        c.op(OP_I32_LT_S);
-        c.local_get(3);
-        c.i32_const(b'9' as i32);
-        c.op(OP_I32_GT_S);
-        c.op(OP_I32_OR);
-        c.br_if(1);
-        c.local_get(10);
-        c.f64_const(10.0);
-        c.op(OP_F64_MUL);
-        c.local_get(3);
-        c.i32_const(b'0' as i32);
-        c.op(OP_I32_SUB);
-        c.op(OP_I64_EXTEND_I32_S);
-        c.op(OP_F64_CONVERT_I64_S);
-        c.op(OP_F64_ADD);
-        c.local_set(10);
-        c.i32_const(1);
-        c.local_set(5);
-        c.local_get(2);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(2);
-        c.br(0);
-    }
-    c.op(OP_END);
-    c.op(OP_END);
-
-    // Optional fractional part '.'
-    c.local_get(2);
-    c.local_get(1);
-    c.op(OP_I32_LT_S);
-    c.if_(TY_VOID);
-    c.local_get(0);
-    c.local_get(2);
-    c.op(OP_I32_ADD);
-    c.load(OP_I32_LOAD8_U, 0, 12);
-    c.i32_const(b'.' as i32);
-    c.op(OP_I32_EQ);
-    c.if_(TY_VOID);
-    {
-        c.local_get(2);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(2);
-        c.f64_const(0.1);
-        c.local_set(11);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        {
-            c.local_get(2);
-            c.local_get(1);
-            c.op(OP_I32_GE_S);
-            c.br_if(1);
-            c.local_get(0);
-            c.local_get(2);
-            c.op(OP_I32_ADD);
-            c.load(OP_I32_LOAD8_U, 0, 12);
-            c.local_tee(3);
-            c.i32_const(b'0' as i32);
-            c.op(OP_I32_LT_S);
-            c.local_get(3);
-            c.i32_const(b'9' as i32);
-            c.op(OP_I32_GT_S);
-            c.op(OP_I32_OR);
-            c.br_if(1);
-            c.local_get(10);
-            c.local_get(3);
-            c.i32_const(b'0' as i32);
-            c.op(OP_I32_SUB);
-            c.op(OP_I64_EXTEND_I32_S);
-            c.op(OP_F64_CONVERT_I64_S);
-            c.local_get(11);
-            c.op(OP_F64_MUL);
-            c.op(OP_F64_ADD);
-            c.local_set(10);
-            c.local_get(11);
-            c.f64_const(0.1);
-            c.op(OP_F64_MUL);
-            c.local_set(11);
-            c.i32_const(1);
-            c.local_set(5);
-            c.local_get(2);
-            c.i32_const(1);
-            c.op(OP_I32_ADD);
-            c.local_set(2);
-            c.br(0);
-        }
-        c.op(OP_END);
-        c.op(OP_END);
-    }
-    c.op(OP_END);
-    c.op(OP_END);
-
-    // Must have at least one digit
-    c.local_get(5);
-    c.op(OP_I32_EQZ);
-    c.if_(TY_VOID);
-    emit_opt_none(&mut c, alloc, 8);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-
-    // Optional exponent [eE][+-]?\d+
-    c.local_get(2);
-    c.local_get(1);
-    c.op(OP_I32_LT_S);
-    c.if_(TY_VOID);
-    c.local_get(0);
-    c.local_get(2);
-    c.op(OP_I32_ADD);
-    c.load(OP_I32_LOAD8_U, 0, 12);
-    c.local_tee(3);
-    c.i32_const(b'e' as i32);
-    c.op(OP_I32_EQ);
-    c.local_get(3);
-    c.i32_const(b'E' as i32);
-    c.op(OP_I32_EQ);
-    c.op(OP_I32_OR);
-    c.if_(TY_VOID);
-    {
-        c.local_get(2);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(2);
-        c.i32_const(0);
-        c.local_set(6);
-        c.local_get(2);
-        c.local_get(1);
-        c.op(OP_I32_LT_S);
-        c.if_(TY_VOID);
-        c.local_get(0);
-        c.local_get(2);
-        c.op(OP_I32_ADD);
-        c.load(OP_I32_LOAD8_U, 0, 12);
-        c.local_tee(3);
-        c.i32_const(b'-' as i32);
-        c.op(OP_I32_EQ);
-        c.if_(TY_VOID);
-        c.i32_const(1);
-        c.local_set(6);
-        c.local_get(2);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(2);
-        c.op(OP_ELSE);
-        c.local_get(3);
-        c.i32_const(b'+' as i32);
-        c.op(OP_I32_EQ);
-        c.if_(TY_VOID);
-        c.local_get(2);
-        c.i32_const(1);
-        c.op(OP_I32_ADD);
-        c.local_set(2);
-        c.op(OP_END);
-        c.op(OP_END);
-        c.op(OP_END);
-        // Must have >= 1 exponent digit
-        c.i32_const(0);
-        c.local_set(5);
-        c.i32_const(0);
-        c.local_set(7);
-        c.block(TY_VOID);
-        c.loop_(TY_VOID);
-        {
-            c.local_get(2);
-            c.local_get(1);
-            c.op(OP_I32_GE_S);
-            c.br_if(1);
-            c.local_get(0);
-            c.local_get(2);
-            c.op(OP_I32_ADD);
-            c.load(OP_I32_LOAD8_U, 0, 12);
-            c.local_tee(3);
-            c.i32_const(b'0' as i32);
-            c.op(OP_I32_LT_S);
-            c.local_get(3);
-            c.i32_const(b'9' as i32);
-            c.op(OP_I32_GT_S);
-            c.op(OP_I32_OR);
-            c.br_if(1);
-            c.local_get(7);
-            c.i32_const(10000);
-            c.op(OP_I32_LT_S);
-            c.if_(TY_VOID);
-            c.local_get(7);
-            c.i32_const(10);
-            c.op(OP_I32_MUL);
-            c.local_get(3);
-            c.i32_const(b'0' as i32);
-            c.op(OP_I32_SUB);
-            c.op(OP_I32_ADD);
-            c.local_set(7);
-            c.op(OP_END);
-            c.i32_const(1);
-            c.local_set(5);
-            c.local_get(2);
-            c.i32_const(1);
-            c.op(OP_I32_ADD);
-            c.local_set(2);
-            c.br(0);
-        }
-        c.op(OP_END);
-        c.op(OP_END);
-        c.local_get(5);
-        c.op(OP_I32_EQZ);
-        c.if_(TY_VOID);
-        emit_opt_none(&mut c, alloc, 8);
-        c.op(OP_RETURN);
-        c.op(OP_END);
-        c.local_get(6);
-        c.if_(TY_VOID);
-        c.i32_const(0);
-        c.local_get(7);
-        c.op(OP_I32_SUB);
-        c.local_set(7);
-        c.op(OP_END);
-        c.local_get(10);
-        c.f64_const(10.0);
-        c.local_get(7);
-        c.op(OP_I64_EXTEND_I32_S);
-        c.op(OP_F64_CONVERT_I64_S);
-        c.call(pow_idx);
-        c.op(OP_F64_MUL);
-        c.local_set(10);
-    }
-    c.op(OP_END);
-    c.op(OP_END);
-
-    // Must consume entire string
-    c.local_get(2);
-    c.local_get(1);
-    c.op(OP_I32_NE);
-    c.if_(TY_VOID);
-    emit_opt_none(&mut c, alloc, 8);
-    c.op(OP_RETURN);
-    c.op(OP_END);
-
-    c.local_get(4);
-    c.if_(TY_VOID);
-    c.local_get(10);
-    c.op(OP_F64_NEG);
-    c.local_set(10);
-    c.op(OP_END);
-    c.local_get(10);
+    c.i32_const(SCRATCH_BUF + 128);
+    c.load(OP_F64_LOAD, 3, 0);
     c.op(OP_I64_REINTERPRET_F64);
     c.call(box_i64);
-    c.local_set(9);
-    emit_opt_some_ptr(&mut c, alloc, 8, 9);
-    c.finish_body(&[(9, TY_I32), (2, TY_F64)])
+    c.local_set(2);
+    emit_opt_some_ptr(&mut c, alloc, 1, 2);
+    c.finish_body(&[(2, TY_I32)])
 }
 
 // --- Dense F64 Array kernels (Plan 105) --------------------------------------------------
@@ -1523,6 +1234,7 @@ pub fn emit_array_helpers(
         vec![TY_I32],
         build_text_of_array(
             deps.alloc,
+            deps.drop,
             deps.memcpy,
             deps.concat,
             deps.text_of_int,
@@ -4843,6 +4555,7 @@ fn build_array_close(shapes_eq: u32, f64_at: u32) -> Vec<u8> {
 #[allow(clippy::too_many_arguments)]
 fn build_text_of_array(
     alloc: u32,
+    drop: u32,
     memcpy: u32,
     concat: u32,
     text_of_int: u32,
@@ -4886,14 +4599,26 @@ fn build_text_of_array(
     c.local_get(5);
     c.i32_const(t_comma);
     c.call(concat);
+    c.local_set(8);
+    c.local_get(5);
+    c.call(drop);
+    c.local_get(8);
     c.local_set(5);
     c.op(OP_END);
-    c.local_get(5);
     c.local_get(1);
     c.local_get(4);
     c.call(i64_at);
     c.call(text_of_int);
+    c.local_set(6);
+    c.local_get(5);
+    c.local_get(6);
     c.call(concat);
+    c.local_set(8);
+    c.local_get(5);
+    c.call(drop);
+    c.local_get(6);
+    c.call(drop);
+    c.local_get(8);
     c.local_set(5);
     c.local_get(4);
     c.i32_const(1);
@@ -4905,6 +4630,10 @@ fn build_text_of_array(
     c.local_get(5);
     c.i32_const(t_mid);
     c.call(concat);
+    c.local_set(8);
+    c.local_get(5);
+    c.call(drop);
+    c.local_get(8);
     c.local_set(5);
     c.local_get(2);
     c.load(OP_I32_LOAD, 2, 8);
@@ -4924,6 +4653,10 @@ fn build_text_of_array(
     c.local_get(5);
     c.i32_const(t_comma);
     c.call(concat);
+    c.local_set(8);
+    c.local_get(5);
+    c.call(drop);
+    c.local_get(8);
     c.local_set(5);
     c.op(OP_END);
     c.local_get(2);
@@ -4953,7 +4686,7 @@ fn build_text_of_array(
         c.local_tee(6);
         c.load(OP_I32_LOAD, 2, 8);
         c.local_set(7);
-        // Strip trailing ".0" to match Rust Display `{x}` in `src/array.rs` (`1` instead of `1.0`)
+        // Strip trailing ".0" to match canonical array float formatting (`1` instead of `1.0`)
         c.local_get(7);
         c.i32_const(2);
         c.op(OP_I32_GT_S);
@@ -4998,6 +4731,8 @@ fn build_text_of_array(
             c.op(OP_I32_ADD);
             c.local_get(7);
             c.call(memcpy);
+            c.local_get(6);
+            c.call(drop);
             c.local_get(8);
             c.local_set(6);
         }
@@ -5012,6 +4747,12 @@ fn build_text_of_array(
     c.local_get(5);
     c.local_get(6);
     c.call(concat);
+    c.local_set(8);
+    c.local_get(5);
+    c.call(drop);
+    c.local_get(6);
+    c.call(drop);
+    c.local_get(8);
     c.local_set(5);
     c.local_get(4);
     c.i32_const(1);
@@ -5023,5 +4764,9 @@ fn build_text_of_array(
     c.local_get(5);
     c.i32_const(t_end);
     c.call(concat);
+    c.local_set(8);
+    c.local_get(5);
+    c.call(drop);
+    c.local_get(8);
     c.finish_body(&[(8, TY_I32), (1, TY_F64)])
 }
