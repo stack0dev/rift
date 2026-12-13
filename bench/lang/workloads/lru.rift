@@ -1,0 +1,39 @@
+module lru
+
+/// A 256-entry least recently used cache. The key space contains 1024 integers.
+function main() -> Unit
+effects { io }
+{
+  var prev = list_range(0, 1025)
+  var next = list_range(0, 1025)
+  var seed = 42
+  var count = 0
+  var hits = 0
+  var i = 0
+  while i < 1000000 {
+    seed = seed * 48271 % 2147483647
+    const key = 1 + seed % 1024
+    if next[key] != key {
+      hits = hits + 1
+      const before = prev[key]
+      const after = next[key]
+      next = list_set<I64>(next, before, after)
+      prev = list_set<I64>(prev, after, before)
+    } else if count == 256 {
+      const tail = prev[0]
+      const left = prev[tail]
+      next = list_set<I64>(next, left, 0)
+      prev = list_set<I64>(prev, 0, left)
+      next = list_set<I64>(next, tail, tail)
+    } else {
+      count = count + 1
+    }
+    const head = next[0]
+    next = list_set<I64>(next, key, head)
+    prev = list_set<I64>(prev, head, key)
+    next = list_set<I64>(next, 0, key)
+    prev = list_set<I64>(prev, key, 0)
+    i = i + 1
+  }
+  print(text_of_int(hits) + " " + text_of_int(prev[0]) + " " + text_of_int(next[0]))
+}

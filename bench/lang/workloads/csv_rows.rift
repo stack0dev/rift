@@ -1,0 +1,20 @@
+module csv_rows
+import std_csv
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const text = file_read(program_args()[0])?
+  const rows = std_csv.parse(text)?
+  var total = 0
+  var size = 0
+  for row in rows {
+    match int_of_text(row[2]) {
+      Some(n) => total = total + n
+      None => return Err("bad amount")
+    }
+    size = size + text_length(row[1])
+  }
+  print(text_of_int(list_length<List<Text>>(rows)) + " " + text_of_int(total) + " " + text_of_int(size))
+  return Ok(())
+}

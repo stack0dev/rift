@@ -1,0 +1,32 @@
+module rle
+
+/// Encode each run as a count byte and a value byte. Check the decoded data.
+function main() -> Result<Unit, Text>
+effects { env, io, fs }
+{
+  const data = file_read_bytes(program_args()[0])?
+  var output = bytes_empty()
+  var i = 0
+  while i < bytes_length(data) {
+    const start = i
+    const value = data[i]
+    i = i + 1
+    while i < bytes_length(data) && i - start < 255 && data[i] == value {
+      i = i + 1
+    }
+    output = bytes_push(bytes_push(output, u8_wrap(i - start)), value)
+  }
+  var decoded = bytes_empty()
+  var j = 0
+  while j < bytes_length(output) {
+    var count = int_of_u8(output[j])
+    while count > 0 {
+      decoded = bytes_push(decoded, output[j + 1])
+      count = count - 1
+    }
+    j = j + 2
+  }
+  if decoded != data { return Err("bad round trip") }
+  print(text_of_int(bytes_length(output)))
+  return Ok(())
+}

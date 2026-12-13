@@ -747,6 +747,28 @@
   .chart-modes button { color: var(--color-muted); cursor: pointer; }
   .chart-modes button:hover { color: var(--color-fg); }
   .chart-modes button[aria-pressed="true"] { color: var(--color-signal); font-weight: 600; }
+  .chart-options {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0 20px;
+    padding-top: 8px;
+  }
+  .chart-options .chart-modes { padding: 0; font-size: 13px; }
+  .chart-options button { padding-block: 7px; }
+  .chart-note { color: var(--color-muted); font-size: 12px; padding-top: 4px; }
+  .chart-summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    font-size: 12px;
+    color: var(--color-muted);
+    margin-top: 12px;
+    padding-top: 14px;
+    border-top: 1px solid var(--color-rule);
+  }
+  .chart-summary > :first-child { min-width: 94px; color: var(--color-fg); }
+  .chart-summary + .rows-head { padding-top: 10px; }
   .chart .tabs-head .tag { margin-left: auto; }
   @media (max-width: 1080px) {
     .chart .tabs-head .tag { order: -1; width: 100%; }
@@ -964,12 +986,14 @@
   @media (max-width: 720px) {
     .sheet-main { width: calc(100% - 40px); }
     .topbar { padding-inline: 20px; gap: 18px; }
-    .chart .example-tabs { width: 100%; gap: 0 16px; justify-content: space-between; }
+    .chart .example-tabs { width: 100%; gap: 0 8px; justify-content: space-between; }
     .chart .rows-head, .chart .row {
       grid-template-columns: 1fr 1.6fr 1fr 1.1fr;
       gap: 7px 6px;
       font-size: clamp(10px, 3vw, 13px);
     }
+    .chart-summary { font-size: clamp(10px, 3vw, 12px); justify-content: space-between; }
+    .chart-summary > :first-child { min-width: auto; }
     .chart .legend { display: none; }
     .chart .bar { grid-column: 1 / -1; grid-row: 2; height: 7px; }
     .checks .rows-head, .checks .row { grid-template-columns: minmax(0, 1fr) auto; }

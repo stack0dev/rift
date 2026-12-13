@@ -10,12 +10,23 @@ function response() -> Bytes {
   return bytes_of_text(head + body)
 }
 
+/// Build the two fields again for each response. The counter belongs to the connection.
+function json_response(sequence: I64) -> Bytes {
+  var fields = map_empty<Text, Json>()
+  fields = map_set<Text, Json>(fields, "id", Json.Int(sequence))
+  fields = map_set<Text, Json>(fields, "ok", Json.Bool(true))
+  const body = json_text(Json.Object(fields))
+  const head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+  return bytes_of_text(head + text_of_int(text_length(body)) + "\r\n\r\n" + body)
+}
+
 /// Answers each request of a kept-alive connection, read only as far as the blank line
 /// that ends its head, until the client closes it.
-function serve(c: Conn, answer: Bytes) -> Unit
+function serve(c: Conn, answer: Bytes, dynamic: Bool) -> Unit
 effects { net }
 {
   const end = bytes_of_text("\r\n\r\n")
+  var sequence = 0
   var buf = bytes_empty()
   var going = true
   while going {
@@ -31,7 +42,9 @@ effects { net }
             match bytes_find(buf, end, at) {
               Some(i) => {
                 at = i + 4
-                match net_write(c, answer) {
+                sequence = sequence + 1
+                const message = if dynamic { json_response(sequence) } else { answer }
+                match net_write(c, message) {
                   Ok(_) => {}
                   Err(_) => {
                     going = false
@@ -60,7 +73,9 @@ effects { net }
 function main() -> Unit
 effects { io, env, net }
 {
-  match net_listen(program_args()[0]) {
+  const args = program_args()
+  const dynamic = list_length<Text>(args) > 1 && args[1] == "json"
+  match net_listen(args[0]) {
     Ok(l) => {
       print(net_listener_address(l))
       const answer = response()
@@ -69,7 +84,7 @@ effects { io, env, net }
       while going {
         match net_accept(l) {
           Ok(c) => {
-            tasks = list_push<Task<Unit>>(tasks, spawn serve(c, answer))
+            tasks = list_push<Task<Unit>>(tasks, spawn serve(c, answer, dynamic))
           }
           Err(e) => {
             print(e)

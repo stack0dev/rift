@@ -1,0 +1,40 @@
+module graph
+
+/// Breadth-first search on a generated graph with three outgoing edges per node.
+function main() -> Unit
+effects { io }
+{
+  const n = 500000
+  var seen: List<Bool> = []
+  var edges: List<I64> = []
+  var seed = 7123
+  var i = 0
+  while i < n {
+    seen = list_push<Bool>(seen, false)
+    edges = list_push<I64>(edges, (i + 1) % n)
+    seed = seed * 48271 % 2147483647
+    edges = list_push<I64>(edges, seed % n)
+    seed = seed * 48271 % 2147483647
+    edges = list_push<I64>(edges, seed % n)
+    i = i + 1
+  }
+  var queue = [0]
+  seen = list_set<Bool>(seen, 0, true)
+  var total = 0
+  var head = 0
+  while head < list_length<I64>(queue) {
+    const node = queue[head]
+    total = (total * 31 + node) % 1000000007
+    var j = 0
+    while j < 3 {
+      const to = edges[node * 3 + j]
+      if !seen[to] {
+        seen = list_set<Bool>(seen, to, true)
+        queue = list_push<I64>(queue, to)
+      }
+      j = j + 1
+    }
+    head = head + 1
+  }
+  print(text_of_int(head) + " " + text_of_int(total))
+}

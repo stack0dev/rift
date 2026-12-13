@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-enum Json {
+pub enum Json {
     Null,
     Bool(bool),
     Int(i64),
@@ -286,7 +286,7 @@ impl Parser<'_> {
     }
 }
 
-fn parse(text: &str) -> Result<Json, String> {
+pub fn parse(text: &str) -> Result<Json, String> {
     let mut p = Parser { b: text.as_bytes(), i: 0 };
     let v = p.value(0)?;
     p.ws();
@@ -312,9 +312,13 @@ fn main() {
     }
     let mut text = String::new();
     write_json(&mut text, &Json::Array(items));
+    print_totals(&text);
+}
+
+pub fn print_totals(text: &str) {
     let mut total: i64 = 0;
     let mut count: i64 = 0;
-    match parse(&text) {
+    match parse(text) {
         Ok(Json::Array(parsed)) => {
             for item in &parsed {
                 count += 1;

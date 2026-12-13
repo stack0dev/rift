@@ -14,17 +14,17 @@ gives its own date.
 | Respect | Languages to beat | Status |
 |---|---|---|
 | Agent success | TypeScript, Python | Not measured on frontier models (see Cheap-model success for local open-model baseline) |
-| Cheap-model success | TypeScript, Python | Ahead of strict TypeScript on local `inkling-2-mini:latest` (36 tasks, `n = 1`, 2026-12-04): `neutral` 91.7% (22/24) vs 75.0% (18/24), 26.03 vs 17.12 correct/agent-hour (1.52×, 4–0 head-to-head, `p = 0.1250`); all 36 tasks 91.7% (33/36) vs 80.6% (29/36), 26.69 vs 17.86/hr (1.49×, 5–1, `p = 0.2188`). Python not measured |
-| Check latency | TypeScript, Go, Python with a type checker | Rift meets its own targets except one; not compared |
+| Cheap-model success | TypeScript, Python | [One local model](#cheap-model-success) passed 22/24 neutral tasks in Rift and 18/24 in strict TypeScript. One trial per task. The difference was inconclusive. Python remains unmeasured. |
+| Check latency | TypeScript, Go, Python with a type checker | See [fresh CLI processes](#compiler-and-static-analysis) and [incremental checks](#check-latency). No cross-language comparison. |
 | Diagnostics an agent can act on | TypeScript, Rust | Not compared. `rift stops` gives each place a function can stop a verdict: proved, open, or fails (plan 096) |
 | Safe edits by several agents | Any language with git | Not compared |
 | Changing an interface | Any | Not compared |
-| Record and replay | Any | Not compared |
-| Run speed | Python, Node, Go, Rust | [Rift AOT](#run-speed-and-memory-use) used less median CPU time than Rust on 10/10, Go on 10/10, Node on 10/10, and Python on 10/10 programs. Close results can change order. |
-| Memory use | Python, Node, Go, Rust | [Rift AOT](#run-speed-and-memory-use) used less median peak memory than Rust on 8/10, Go on 9/10, Node on 10/10, and Python on 9/10 programs. |
+| Record and replay | Any | [Settlement replay](#settlement-replay) reproduced the fault and the corrected output on 1, 4, and 8 threads. No cross-language comparison. |
+| Run speed | Python, Node, Go, Rust | [Rift AOT on ten programs](#run-speed-and-memory-use) against tuned Rust (3 lower, 3 close, 4 higher) and Go (8 lower, 0 close, 2 higher) |
+| Memory use | Python, Node, Go, Rust | [Rift AOT on ten programs](#run-speed-and-memory-use) against tuned Rust (4 lower, 0 close, 6 higher) and Go (5 lower, 0 close, 5 higher) |
 | Program size | Python, Node, Go | Behind: about twice the bytes of Python |
 | Expressiveness | TypeScript, Rust, Go | Behind |
-| Concurrency | Go, Rust | Tasks (`spawn`, `wait`) run on worker threads (and lower deterministically to single-threaded WASM in `--wasm`). Against Go: a spawn then a wait costs less; independent tasks spread over threads the same within 10%; tasks that wait for tasks spread the same within 10%. Channels work and replay exactly, at 0.8 to 2.3 times Go's wall time (worst with 8 producers and 8 consumers on one channel on 8 or more threads). A task that waits for input, a child process, or a file leaves its thread, so other tasks run meanwhile, also on one thread (plan 085). TCP, UDP, and TLS (`net_*`, `udp_*`, `tls_*` with OpenSSL 4/3 TLS 1.2+ and `X25519MLKEM768` post-quantum preference) work: a waiting connection costs no thread, a TCP server on 8 threads answers 102,000 requests per second against Go's 104,000 with the same p99, and recordings replay with no network. Behind Go: 10,000 idle connections hold 526 MB against 45 MB. `sleep_ms` and a time limit on a network call or a `receive` exist (plan 094); timers cost no thread. `select` over receive, send, wait, and time arms exists and replays (plan 095), at 1.7 to 2.4 times Go's wall time |
+| Concurrency | Go, Rust | See [JSON throughput, latency, and idle memory](#http-json-responses) against Go. Earlier [task and channel measurements](#concurrency) cover worker scaling and waiting tasks. |
 | Mutable data | All | Not built |
 | Libraries and packages | All | Behind. Content-addressed signed packages (`rift pkg`, Ed25519 verification, authority diffs) and first-party packages (`rift-std`, `rift-web` with batteries & serverless WASM adapter, `rift-ui`, `rift-react`, `rift-agent`, `rift-3d`, `rift-vision`) exist, but the ecosystem is early |
 | Systems programming | Rust, C | `profile system` shipped (`repr(C)`, `linear` resources, exclusive `inout`, zero-libc `--freestanding` C11 AOT backend, `Bytes` and bit ops); not yet benchmarked head-to-head against Rust/C systems code |
@@ -37,13 +37,10 @@ migrations, replay debugging), in Rift and in each language to beat. The target
 in `docs/plan.md` is 25% more than strict TypeScript with no loss in
 correctness.
 
-Not measured. `bench/tasks` has three tasks (`fix-pricing`, `migrate-quantity`,
-`replay-ledger`), all written by the language's author, in Rift and TypeScript
-only. `bench/README.md` lists what is missing: a clean agent environment, typed
-Python tasks, runs through the MCP tools, and more tasks.
-
-To separate the language from its tools, the measurement needs a third arm: the
-same daemon, transactions, and repairs over an existing language.
+The [benchmark](../bench/README.md) has 36 paired tasks and two sets of four
+harder tasks. The measured comparison below used a local model. We still need
+a frontier model and typed Python tasks. We also need to control for differences
+in the tools and language guides.
 
 ## Cheap-model success
 
@@ -104,6 +101,25 @@ Primary comparison — `group neutral` (24 tasks, 48 runs):
   differences (5 runs per task are needed to reach ~25-point resolution on
   `neutral`); Rift had MCP tools attached while TypeScript used plain file and
   CLI tools; typed Python and a frontier-model comparison are not yet measured.
+
+### Local tooling pilot
+
+On 2026-12-13, `inkling-2-mini:latest` ran the three [smoke tasks](../bench/smoke.txt)
+twice per setup on the same Mac. Each attempt had 90 seconds and 25 turns.
+Both Rift setups received the brief guide. TypeScript received no Rift guide.
+The [runner](../bench/README.md#compare-local-tools) varied the order of the setups.
+
+| Setup | Passed hidden checks | Reached time limit |
+|---|---:|---:|
+| Strict TypeScript with base tools | 1/6 | 6/6 |
+| Rift with base tools | 0/6 | 6/6 |
+| Rift with base tools and MCP | 0/6 | 6/6 |
+
+The harness checked the files on disk after each timeout. The second TypeScript
+attempt on `fix-room-free-slots` passed those checks. The machine also ran other
+tests during the pilot. One of the three tasks favors Rift. These
+[18 attempts](../bench/pilot.csv) cannot establish a language or tooling advantage.
+They use a shorter time limit than the 480-second study above.
 
 ## Check latency
 
@@ -243,7 +259,8 @@ Not compared. `bench/tasks/migrate-quantity` is the one task of this kind.
 
 What Rift has: every effect goes through the runtime, so `--record` and
 `--replay` reproduce a run exactly, including failed effects (`tests/run.rs`,
-`tests/io.rs`). `bench/tasks/replay-ledger` is the one task that uses it.
+`tests/io.rs`). The [settlement replay test](#settlement-replay) checks both a
+recorded failure and the output of a corrected program.
 
 `examples/kv` (plan 088, `docs/showcase.md`) is an HTTP service with a
 concurrency bug in `/transfer`. A load client breaks its invariant within 7
@@ -266,53 +283,209 @@ agent success on replay-debugging tasks, which is part of "Agent success".
 ## Run speed and memory use
 
 <!-- bench/lang/scorecard.py -->
-### Compiled Rift and `rift run`
+### How to read these results
 
-The benchmark ran on 2026-12-13 on an Apple M3 Ultra with macOS.
-It used Apple Clang 21.0.0, Rust 1.98.1, Go 1.25.4,
-Node 22.19.0, and Python 3.13.7. All six builds gave the same output for each program.
+The benchmark ran on 2026-12-13 on Apple M3 Ultra with macOS.
+Rift used compiler revision `b85405d` and Apple Clang 21.0.0.
+The other tools were Rust 1.98.1, Go 1.25.4, Node 22.19.0,
+Python 3.13.7, and Java 17.0.17. Each build produced the expected output.
 
-`rift build --aot-c` compiles Rift ahead of time (AOT). The benchmark excludes build time
-for Rift AOT, Rust, and Go. Each sample includes process startup. The `rift run` column
-also includes compilation. The runner discards one warmup per build. It changes the
-order in each of 9 rounds. See the [method](../bench/lang/README.md#compiled-rift-rust-and-go)
-and [raw measurements](../bench/lang/results.csv).
+Each cell shows the median of 9 fresh processes after one warmup. The runner changes
+the order each round. CPU time includes user and system time across all threads.
+Elapsed time includes startup. One MB is 1,000,000 bytes. Lower values are better.
+`rift build --aot-c` compiles ahead of time (AOT). The compiled programs exclude build
+time. The `rift run` column includes compilation. Java includes JVM startup.
 
-**Median CPU time in milliseconds** includes user and system time. Lower is faster.
+The **tuned** comparisons use alternative Rust and Go implementations selected before
+timing. A dash means there is no separate measurement. The summary and homepage
+use the original implementation wherever no tuned version exists. The summary counts
+a result as close if the middle 50% of samples overlap. This describes sample spread.
+It does not establish statistical significance.
 
-| Program | Rift AOT | `rift run` | Rust | Go | Node | Python |
+| Rift mode | Comparison | Lower CPU | Close | Higher CPU | Lower peak memory | Close | Higher peak memory |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Rift AOT | Rust tuned | 3 | 3 | 4 | 4 | 0 | 6 |
+| Rift AOT | Rust | 9 | 1 | 0 | 8 | 0 | 2 |
+| Rift AOT | Go tuned | 8 | 0 | 2 | 5 | 0 | 5 |
+| Rift AOT | Go | 10 | 0 | 0 | 9 | 0 | 1 |
+| Rift AOT | Node | 10 | 0 | 0 | 10 | 0 | 0 |
+| Rift AOT | Python | 10 | 0 | 0 | 9 | 0 | 1 |
+| `rift run` | Rust tuned | 2 | 0 | 8 | 0 | 0 | 10 |
+| `rift run` | Rust | 2 | 0 | 8 | 0 | 0 | 10 |
+| `rift run` | Go tuned | 2 | 0 | 8 | 0 | 0 | 10 |
+| `rift run` | Go | 5 | 0 | 5 | 4 | 1 | 5 |
+| `rift run` | Node | 10 | 0 | 0 | 10 | 0 | 0 |
+| `rift run` | Python | 10 | 0 | 0 | 10 | 0 | 0 |
+
+These counts cover only the ten core programs. Additional workloads use different sets
+of languages. C comparisons of three core programs use separate rounds. Compare numbers
+within one row. See the [method and implementation differences](../bench/lang/README.md),
+[core samples](../bench/lang/results.csv), and [additional samples](../bench/lang/extended.csv).
+
+### Ten core programs
+
+**CPU time in ms**
+
+| Program | Rift AOT | `rift run` | Rust | Rust tuned | Go | Go tuned | Node | Python |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| fib | 7.591 | 13.971 | 8.377 | — | 9.901 | — | 50.761 | 212.389 |
+| loop | 85.745 | 330.900 | 304.947 | 85.588 | 306.908 | 88.281 | 369.998 | 10136.224 |
+| sieve | 12.324 | 20.037 | 15.589 | 12.731 | 27.675 | 13.080 | 135.013 | 1690.888 |
+| wordfreq | 54.992 | 140.269 | 67.443 | 26.006 | 110.591 | 32.898 | 384.445 | 455.076 |
+| sort | 11.843 | 14.119 | 21.022 | 17.421 | 122.302 | 68.652 | 576.548 | 343.969 |
+| json | 61.094 | 119.740 | 74.790 | 48.841 | 554.954 | 113.816 | 132.282 | 338.962 |
+| strings | 345.447 | 352.130 | 1138.814 | 1105.442 | 1712.956 | — | 656.253 | 699.244 |
+| trees | 28.888 | 162.629 | 93.804 | 22.575 | 737.425 | 26.205 | 190.522 | 719.212 |
+| nbody | 9.653 | 19.185 | 9.685 | — | 15.394 | — | 54.579 | 1502.019 |
+| records | 15.852 | 71.658 | 18.621 | 13.948 | 43.246 | 17.178 | 113.599 | 510.772 |
+
+**Elapsed time in ms**
+
+| Program | Rift AOT | `rift run` | Rust | Rust tuned | Go | Go tuned | Node | Python |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| fib | 9.167 | 15.656 | 10.040 | — | 11.515 | — | 54.325 | 215.163 |
+| loop | 87.745 | 333.669 | 307.645 | 88.501 | 311.284 | 92.784 | 374.666 | 10161.193 |
+| sieve | 14.191 | 22.072 | 17.214 | 14.310 | 18.948 | 14.259 | 130.451 | 1697.239 |
+| wordfreq | 57.331 | 143.834 | 69.429 | 27.879 | 79.347 | 34.150 | 318.120 | 462.255 |
+| sort | 13.609 | 16.011 | 22.928 | 18.948 | 116.697 | 70.122 | 577.391 | 347.681 |
+| json | 64.403 | 123.016 | 78.046 | 51.652 | 193.743 | 99.312 | 105.170 | 342.253 |
+| strings | 349.098 | 354.858 | 1142.945 | 1109.486 | 1711.310 | — | 622.863 | 704.528 |
+| trees | 31.012 | 164.930 | 95.658 | 24.239 | 118.493 | 27.621 | 129.506 | 725.442 |
+| nbody | 11.342 | 21.043 | 11.251 | — | 17.248 | — | 56.883 | 1507.580 |
+| records | 17.743 | 73.751 | 20.859 | 15.661 | 29.333 | 18.343 | 109.263 | 515.473 |
+
+**Peak resident memory in MB**
+
+| Program | Rift AOT | `rift run` | Rust | Rust tuned | Go | Go tuned | Node | Python |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| fib | 1.638 | 7.406 | 1.786 | — | 4.571 | — | 44.499 | 14.254 |
+| loop | 1.622 | 7.586 | 1.786 | 1.786 | 4.522 | 4.588 | 44.777 | 14.254 |
+| sieve | 6.668 | 13.943 | 9.028 | 6.816 | 22.544 | 10.306 | 160.006 | 56.541 |
+| wordfreq | 36.438 | 112.591 | 50.708 | 8.929 | 71.598 | 12.386 | 165.724 | 138.052 |
+| sort | 19.890 | 25.117 | 20.103 | 9.863 | 26.657 | 13.369 | 137.904 | 70.648 |
+| json | 130.367 | 103.678 | 74.154 | 58.966 | 113.000 | 55.607 | 135.791 | 107.725 |
+| strings | 27.738 | 69.157 | 55.542 | 13.779 | 35.930 | — | 174.096 | 100.712 |
+| trees | 12.747 | 14.369 | 3.949 | 3.916 | 17.973 | 6.537 | 82.919 | 22.675 |
+| nbody | 1.638 | 8.339 | 1.802 | — | 4.456 | — | 48.005 | 14.828 |
+| records | 22.020 | 49.119 | 34.505 | 11.796 | 50.725 | 15.106 | 114.147 | 130.974 |
+
+### Additional workloads and C comparisons
+
+**CPU time in ms**
+
+| Program | Rift AOT | `rift run` | Rust | Go | Node | Python | Java | C |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| stations | 29.923 | 45.766 | 10.697 | 12.857 | — | — | 182.381 | — |
+| stationsWide | 299.251 | 466.659 | 87.633 | 103.952 | — | — | 530.896 | — |
+| csv_rows | 14.201 | 18.821 | — | 8.545 | — | — | — | — |
+| events | 31.003 | 42.240 | 22.710 | 59.781 | 64.127 | 84.012 | — | — |
+| regex | 42.744 | 59.210 | — | 4.682 | — | — | — | — |
+| unicode | 20.526 | 26.275 | 9.788 | 13.976 | — | — | — | — |
+| graph | 23.623 | 21.222 | 15.300 | 19.175 | — | — | — | — |
+| lru | 10.236 | 12.087 | 7.581 | 8.909 | — | — | — | — |
+| image | 3.922 | 10.211 | 4.845 | 7.060 | — | — | — | — |
+| rle | 14.743 | 16.840 | 5.220 | 9.137 | — | — | — | — |
+| matmul | 11.663 | 13.896 | — | — | — | — | — | 42.502 |
+| axpy | 28.355 | 25.805 | — | — | — | — | — | 14.327 |
+| fnv | 55.458 | 46.192 | 32.561 | 63.414 | — | — | — | — |
+| sha | 182.686 | 111.377 | 65.391 | 87.265 | — | — | — | — |
+| loop | 86.343 | 329.821 | — | — | — | — | — | 249.860 |
+| sieve | 12.758 | 20.282 | — | — | — | — | — | 14.410 |
+| nbody | 9.842 | 19.492 | — | — | — | — | — | 10.132 |
+
+**Elapsed time in ms**
+
+| Program | Rift AOT | `rift run` | Rust | Go | Node | Python | Java | C |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| stations | 31.857 | 48.094 | 12.185 | 14.249 | — | — | 114.659 | — |
+| stationsWide | 301.787 | 469.854 | 89.562 | 100.912 | — | — | 316.400 | — |
+| csv_rows | 15.984 | 20.761 | — | 8.258 | — | — | — | — |
+| events | 33.109 | 44.355 | 24.473 | 57.825 | 65.881 | 86.618 | — | — |
+| regex | 44.665 | 61.201 | — | 6.082 | — | — | — | — |
+| unicode | 22.843 | 28.689 | 11.542 | 14.783 | — | — | — | — |
+| graph | 26.227 | 23.513 | 17.083 | 19.980 | — | — | — | — |
+| lru | 11.733 | 13.665 | 9.110 | 10.213 | — | — | — | — |
+| image | 5.542 | 11.920 | 6.493 | 8.643 | — | — | — | — |
+| rle | 16.483 | 18.727 | 7.060 | 9.989 | — | — | — | — |
+| matmul | 13.617 | 15.786 | — | — | — | — | — | 44.381 |
+| axpy | 30.321 | 28.337 | — | — | — | — | — | 16.639 |
+| fnv | 57.879 | 48.677 | 35.085 | 41.518 | — | — | — | — |
+| sha | 185.202 | 113.468 | 67.945 | 79.355 | — | — | — | — |
+| loop | 88.183 | 332.571 | — | — | — | — | — | 253.166 |
+| sieve | 14.674 | 21.923 | — | — | — | — | — | 16.393 |
+| nbody | 12.370 | 21.560 | — | — | — | — | — | 12.142 |
+
+**Peak resident memory in MB**
+
+| Program | Rift AOT | `rift run` | Rust | Go | Node | Python | Java | C |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| stations | 9.273 | 17.777 | 3.441 | 9.060 | — | — | 78.742 | — |
+| stationsWide | 17.138 | 22.446 | 6.373 | 16.482 | — | — | 179.126 | — |
+| csv_rows | 14.352 | 19.857 | — | 9.683 | — | — | — | — |
+| events | 17.924 | 22.184 | 6.210 | 15.303 | 71.565 | 39.420 | — | — |
+| regex | 2.982 | 12.222 | — | 4.932 | — | — | — | — |
+| unicode | 39.191 | 44.319 | 10.076 | 17.433 | — | — | — | — |
+| graph | 25.051 | 26.362 | 18.383 | 21.643 | — | — | — | — |
+| lru | 1.655 | 8.077 | 1.819 | 4.293 | — | — | — | — |
+| image | 3.850 | 10.093 | 2.851 | 5.390 | — | — | — | — |
+| rle | 12.206 | 21.430 | 10.158 | 13.894 | — | — | — | — |
+| matmul | 2.638 | 8.815 | — | — | — | — | — | 2.621 |
+| axpy | 25.788 | 31.834 | — | — | — | — | — | 17.662 |
+| fnv | 20.644 | 27.083 | 20.824 | 57.819 | — | — | — | — |
+| sha | 20.644 | 27.066 | 20.824 | 59.539 | — | — | — | — |
+| loop | 1.622 | 7.553 | — | — | — | — | — | 1.622 |
+| sieve | 6.668 | 14.041 | — | — | — | — | — | 8.847 |
+| nbody | 1.638 | 8.454 | — | — | — | — | — | 1.606 |
+
+### HTTP JSON responses
+
+Two loopback servers generated an ID and a Boolean on each request. The client
+checked each response. Rift used eight workers. Go used `GOMAXPROCS=8`. The client
+kept 64 connections open. Each of 5 rounds had one second of warmup and 5 measured seconds.
+The table gives the median of each per-round measurement. A separate server held
+256 connections open after one request on each. Memory includes the whole server.
+See the [method](../bench/net/README.md) and [samples](../bench/net/results.csv).
+
+| Server | Requests/s | p50 µs | p95 µs | p99 µs | p99.9 µs | Idle MB |
 |---|---:|---:|---:|---:|---:|---:|
-| fib | 8.229 | 15.033 | 8.808 | 11.392 | 56.081 | 219.817 |
-| loop | 86.084 | 330.478 | 306.957 | 309.618 | 370.973 | 9688.561 |
-| sieve | 12.678 | 19.723 | 16.009 | 27.555 | 127.247 | 1683.198 |
-| wordfreq | 53.868 | 135.156 | 67.313 | 108.566 | 379.108 | 453.718 |
-| sort | 11.356 | 13.859 | 20.743 | 120.794 | 573.811 | 333.082 |
-| json | 58.575 | 121.162 | 75.596 | 565.141 | 128.888 | 328.903 |
-| strings | 345.239 | 345.492 | 1132.790 | 1712.556 | 648.965 | 692.157 |
-| trees | 28.563 | 162.425 | 93.838 | 733.715 | 188.886 | 715.723 |
-| nbody | 9.565 | 19.021 | 9.809 | 15.444 | 54.559 | 1500.337 |
-| records | 16.254 | 71.341 | 18.588 | 40.865 | 114.882 | 504.963 |
+| `rift run` | 96,932 | 595.1 | 1,030.7 | 1,427.4 | 2,775.0 | 14.76 |
+| Go | 95,353 | 605.9 | 1,049.8 | 1,416.8 | 2,769.5 | 7.59 |
 
-The summary counts lower medians. A small difference can change between runs.
-The homepage marks a result as close when the middle 50% of the CPU times overlap.
-Rift AOT and Rust were close on `nbody`.
-With compilation included, `rift run` used less median CPU time than Rust on 2/10, Go on 5/10, Node on 10/10, and Python on 10/10 programs.
+### Compiler and static analysis
 
-**Median peak memory in MB** uses the maximum resident set of each process.
-One MB is 1,000,000 bytes. Lower is better.
+These medians cover 5 fresh CLI processes after one warmup. Check time includes
+JSON output. Build time includes the C compiler and linker. Each compiled executable
+printed the expected result. A proved site is a potential runtime error that the
+checker ruled out. An open site needs further analysis. See the [raw measurements](../bench/lang/toolchain.csv).
 
-| Program | Rift AOT | `rift run` | Rust | Go | Node | Python |
+| Program | Check ms | Build ms | Peak build MB | Binary bytes | Proved | Open |
 |---|---:|---:|---:|---:|---:|---:|
-| fib | 1.638 | 7.455 | 1.786 | 4.473 | 44.597 | 14.238 |
-| loop | 1.622 | 7.553 | 1.786 | 4.571 | 44.859 | 14.254 |
-| sieve | 6.668 | 13.976 | 9.011 | 23.003 | 159.957 | 56.525 |
-| wordfreq | 38.437 | 113.525 | 50.692 | 71.123 | 196.248 | 136.053 |
-| sort | 19.890 | 25.051 | 20.103 | 26.657 | 137.921 | 70.271 |
-| json | 130.367 | 104.595 | 94.978 | 112.460 | 135.315 | 107.676 |
-| strings | 27.754 | 69.173 | 55.542 | 35.881 | 174.014 | 100.696 |
-| trees | 12.747 | 14.221 | 3.932 | 18.055 | 82.870 | 22.692 |
-| nbody | 1.638 | 8.339 | 1.802 | 4.456 | 48.054 | 14.860 |
-| records | 22.020 | 48.136 | 34.521 | 49.775 | 114.164 | 131.006 |
+| fib | 6.416 | 155.821 | 74.02 | 34,080 | 2 | 1 |
+| loop | 5.824 | 164.761 | 74.38 | 33,976 | 4 | 1 |
+| sieve | 5.682 | 162.578 | 75.37 | 34,248 | 7 | 0 |
+| wordfreq | 5.728 | 260.510 | 83.07 | 35,720 | 17 | 2 |
+| sort | 6.423 | 208.451 | 80.23 | 34,984 | 12 | 2 |
+| json | 5.790 | 397.922 | 90.55 | 53,640 | 5 | 2 |
+| strings | 5.534 | 211.134 | 81.18 | 34,968 | 4 | 2 |
+| trees | 5.797 | 176.923 | 77.10 | 34,680 | 2 | 5 |
+| nbody | 6.967 | 180.350 | 77.92 | 34,200 | 16 | 0 |
+| records | 6.834 | 243.389 | 83.31 | 35,880 | 26 | 13 |
+
+### Settlement replay
+
+The [settlement task](../bench/tasks/trace-channel-race/task.md) includes a trace
+of an overdraft. Every replay of that trace reproduced the same incorrect balance.
+The corrected program processed the hidden test input on four threads. Its output
+matched the expected balances during live execution, recording, and replay.
+Each replay received no input. Median elapsed time was 67.81 ms live and
+67.38 ms with recording. The median trace size was
+22,743 bytes.
+
+| Threads | Original fault reproduced | Fixed output matched | Median fixed replay ms |
+|---|---:|---:|---:|
+| 1 | 5/5 | 5/5 | 9.65 |
+| 4 | 5/5 | 5/5 | 8.77 |
+| 8 | 5/5 | 5/5 | 9.52 |
 <!-- end bench/lang/scorecard.py -->
 
 ### Earlier results for `rift run` from November 2026

@@ -1,5 +1,29 @@
 # Network benchmark
 
+## Dynamic JSON responses
+
+Run this test separately or use the [full suite](../lang/README.md).
+
+```sh
+cargo build --release --locked
+python3 -B bench/net/http_bench.py --output target/http.csv
+```
+
+Both servers read HTTP headers on loopback. Each response contains a sequence
+number for the connection and a Boolean. The Go client checks the status,
+content length, and exact body. It starts a new request after each response.
+Latency includes client work. This test uses no TLS, database, or remote network.
+
+Each of five rounds starts fresh servers in random order. Rift uses eight workers.
+Go uses `GOMAXPROCS=8`. The client keeps 64 connections open for a one-second
+warmup and five measured seconds. It counts requests that start in that period.
+It reports throughput and the 50th, 95th, 99th, and 99.9th percentiles of latency.
+A separate process answers one request on each of 256 connections. The runner
+waits one second and reads the server's resident memory from `ps` while the
+connections remain open. This figure includes the server's base memory.
+
+## Fixed responses
+
 An HTTP/1.1 server that answers every request on a kept-alive connection with the same
 200 response of 128 bytes, in Rift (`rift/server.rift`) and in Go (`go/server`). Both
 run one task or goroutine per connection, and read each request only as far as the blank
@@ -20,7 +44,7 @@ prints. For each server it prints:
 
 - `load run ADDRESS 64 10`: 64 connections that each send a request and read its
   answer, again and again, for 10 seconds after one second of warm-up. The requests,
-  requests per second, and the 50th, 99th, and 99.9th percentile of the time from a
+  requests per second, and the 50th, 95th, 99th, and 99.9th percentile of the time from a
   request's write to the end of its answer.
 - The resident memory of the server (`ps -o rss=`, in KB) while `load idle ADDRESS
   900` holds 900 connections that send nothing (`IDLE` sets another number, up to 900).

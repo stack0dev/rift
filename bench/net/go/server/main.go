@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -16,7 +17,20 @@ func response() []byte {
 	return []byte(head + strings.Repeat("x", 63))
 }
 
-func serve(c net.Conn, answer []byte) {
+func jsonResponse(sequence int) []byte {
+	body, err := json.Marshal(struct {
+		ID int  `json:"id"`
+		OK bool `json:"ok"`
+	}{sequence, true})
+	if err != nil {
+		panic(err)
+	}
+	head := fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", len(body))
+	return append([]byte(head), body...)
+}
+
+func serve(c net.Conn, answer []byte, dynamic bool) {
+	sequence := 0
 	end := []byte("\r\n\r\n")
 	var buf []byte
 	chunk := make([]byte, 4096)
@@ -34,7 +48,11 @@ func serve(c net.Conn, answer []byte) {
 				break
 			}
 			at += i + 4
-			if _, err := c.Write(answer); err != nil {
+			sequence++
+			if dynamic {
+				answer = jsonResponse(sequence)
+			}
+			if n, err := c.Write(answer); err != nil || n != len(answer) {
 				failed = true
 				break
 			}
@@ -61,6 +79,6 @@ func main() {
 			fmt.Println(err)
 			return
 		}
-		go serve(c, answer)
+		go serve(c, answer, len(os.Args) > 2 && os.Args[2] == "json")
 	}
 }

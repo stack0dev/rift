@@ -124,6 +124,20 @@ The tools are listed in `docs/guide.md`. Edits are optimistic transactions: each
 names the revision it read, and a stale revision changes nothing. `rift daemon --stop DIR`
 stops the daemon; it also stops after an hour without a client.
 
+## Benchmarks
+
+The [scorecard](docs/scorecard.md) compares agent tasks, run times, and memory.
+It separates ahead-of-time builds from `rift run`. It also shows the effect of
+tuning the Rust and Go implementations. See the [method and requirements](bench/lang/README.md)
+to reproduce the results on macOS or Linux.
+
+```sh
+python3 -B bench/lang/run_suite.py --output target/benchmarks
+```
+
+For a short demonstration of a compiler repair, static checks, and replay,
+run `python3 -B bench/lang/demo.py` after `cargo build --release --locked`.
+
 ## Latency
 
 `rift bench --defs 100000` on an M-series Mac with 28 threads. The generated program

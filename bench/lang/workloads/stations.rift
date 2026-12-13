@@ -1,0 +1,36 @@
+module stations
+
+type Stats = record { count: I64, total: I64, low: I64, high: I64 }
+
+/// Each file contains one station and a temperature in tenths per row.
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  var cities = map_empty<Text, Stats>()
+  for path in program_args() {
+    const data = file_read(path)?
+    for line in text_split(data, "\n") {
+      if line != "" {
+        const pair = text_split(line, ";")
+        match int_of_text(text_replace(pair[1], ".", "")) {
+          None => return Err("bad temperature")
+          Some(t) => {
+            const key = pair[0]
+            const s = map_get_or<Text, Stats>(cities, key, Stats { count: 0, total: 0, low: t, high: t })
+            cities = map_set<Text, Stats>(cities, key, Stats {
+              count: s.count + 1, total: s.total + t,
+              low: int_min(s.low, t), high: int_max(s.high, t)
+            })
+          }
+        }
+      }
+    }
+  }
+  for city in list_sort<Text>(map_keys<Text, Stats>(cities)) {
+    match map_get<Text, Stats>(cities, city) {
+      Some(s) => print(city + " " + text_of_int(s.count) + " " + text_of_int(s.total) + " " + text_of_int(s.low) + " " + text_of_int(s.high))
+      None => return Err("missing station")
+    }
+  }
+  return Ok(())
+}

@@ -170,7 +170,7 @@ export default function Home() {
         <Section
           id="agents"
           title="Agent tasks"
-          caption={<>We ran <code>inkling-2-mini</code> on 24 language-neutral tasks. Both setups had the same base tools. Rift also had its guide and MCP tools.</>}
+          caption={<>We ran <code>inkling-2-mini</code> on 24 language-neutral tasks with a 480-second limit per attempt. Both setups had the same base tools. Rift also had its guide and MCP tools.</>}
         >
           <div className="tasks rows">
             {AGENT_RUNS.map(([setup, passed]) => (
@@ -186,15 +186,17 @@ export default function Home() {
           <p className="foot">
             <span>one counted run per task and language. the difference is not statistically significant.</span>
             <Out href={SCORECARD + "#cheap-model-success"}>test method</Out>
+            <Out href={SCORECARD + "#local-tooling-pilot"}>90-second pilot</Out>
           </p>
         </Section>
 
         <Section
           id="runtime"
-          title="Run speed"
+          title="Speed and memory"
           caption={<>
-            Compare CPU time in milliseconds for ten programs. Rift AOT uses <code>rift build --aot-c</code>.
-            {" "}The <code>rift run</code> times include compilation. A result is close when the middle 50% of the times overlap.
+            Compare ten core programs and additional workloads. Each tab shows the programs we measured in both languages.
+            {" "}Rift AOT excludes build time. <code>rift run</code> includes compilation.
+            {" "}Lower values are better. A result is close when the middle 50% of the samples overlap.
           </>}
         >
           <RuntimeChart scorecard={SCORECARD + "#run-speed-and-memory-use"} />

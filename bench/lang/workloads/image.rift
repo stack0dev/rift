@@ -1,0 +1,29 @@
+module image
+
+/// Sum a 3 by 3 box blur of the interior of a 1024 pixel wide grayscale image.
+function main() -> Result<Unit, Text>
+effects { env, io, fs }
+{
+  const data = file_read_bytes(program_args()[0])?
+  const width = 1024
+  var total = 0
+  var y = 1
+  while y < bytes_length(data) / width - 1 {
+    var x = 1
+    while x < width - 1 {
+      var p = (y - 1) * width + x
+      var sum = 0
+      var k = 0
+      while k < 3 {
+        sum = sum + int_of_u8(data[p - 1]) + int_of_u8(data[p]) + int_of_u8(data[p + 1])
+        p = p + width
+        k = k + 1
+      }
+      total = total + sum / 9
+      x = x + 1
+    }
+    y = y + 1
+  }
+  print(text_of_int(total))
+  return Ok(())
+}

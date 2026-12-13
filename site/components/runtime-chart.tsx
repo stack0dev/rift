@@ -2,28 +2,92 @@
 
 import React, { useState } from "react";
 import { ExampleTabs } from "@/components/example-tabs";
-import { runtime } from "@/lib/runtime-results";
+import { core, extra, runtime, type Metric, type Range, type Results } from "@/lib/runtime-results";
 
 const RIVALS = [
   { id: "rust", label: "rust", version: `rust ${runtime.rust}` },
   { id: "go", label: "go", version: `go ${runtime.go}` },
   { id: "node", label: "node", version: `node ${runtime.node}` },
   { id: "python", label: "python", version: `python ${runtime.python}` },
+  { id: "c", label: "c", version: runtime.cc.toLowerCase() },
+  { id: "java", label: "java", version: `java ${runtime.java}` },
 ] as const;
 type Rival = typeof RIVALS[number];
 const MODES = { rift: "rift aot", source: "rift run" } as const;
 
-function difference(rift: number, other: number, close: boolean) {
-  if (close) return "close";
-  const ratio = Math.max(rift, other) / Math.min(rift, other);
-  const factor = ratio.toFixed(ratio >= 10 ? 1 : 2);
-  return `${factor}× ${rift < other ? "faster" : "slower"}`;
+const METRICS = [
+  ["cpu_ms", "cpu ms"], ["wall_ms", "elapsed ms"], ["peak_bytes", "peak MB"],
+] as const;
+const NAMES: Record<string, string> = {
+  stations: "100k rows", stationsWide: "1m rows", events: "jsonl", csv_rows: "csv", sha: "sha256",
+};
+
+function Measurement({ range, metric, dim }: { range: Range; metric: Metric; dim?: boolean }) {
+  const [q1, median, q3] = range.map((n) => (n / (metric === "peak_bytes" ? 1e6 : 1)).toFixed(3));
+  return <span className={dim ? "num dim" : "num"} title={`Middle 50%: ${q1} – ${q3}`}>{median}</span>;
+}
+
+function Workloads({ data, label, rival, mode, metric, tuned }: {
+  data: Results; label: string; rival: Rival; mode: keyof typeof MODES; metric: Metric; tuned: boolean;
+}) {
+  const rows = Object.entries(data).filter(([, row]) => row[rival.id]).map(([name, row]) => {
+    const alternate = tuned && row[rival.id + "Tuned"];
+    const a = row[mode][metric];
+    const b = (alternate || row[rival.id])[metric];
+    const close = a[0] <= b[2] && b[0] <= a[2];
+    return { name, alternate, a, b, close, lower: !close && a[1] < b[1] };
+  });
+  if (!rows.length) return null;
+  const lowerCount = rows.filter((r) => r.lower).length;
+  const closeCount = rows.filter((r) => r.close).length;
+  return (
+    <>
+      <div className="chart-summary" aria-live="polite">
+        <span>{label}</span>
+        <span>{lowerCount} lower · {closeCount} close · {rows.length - lowerCount - closeCount} higher</span>
+      </div>
+      <div className="rows-head">
+        <span>program</span>
+        <span className="legend">lower is better</span>
+        <span className="num">difference</span>
+        <span className="num hot">{MODES[mode]}</span>
+        <span className="num">{rival.label}</span>
+      </div>
+      {rows.map(({ name, alternate, a, b, close, lower }) => {
+        const max = Math.max(a[1], b[1]);
+        const ratio = max / Math.min(a[1], b[1]);
+        const percent = Math.abs(100 * (a[1] / b[1] - 1));
+        const difference = metric === "peak_bytes"
+          ? `${percent.toFixed(percent < 100 ? 1 : 0)}% ${lower ? "less" : "more"}`
+          : `${ratio.toFixed(ratio >= 10 ? 1 : 2)}× ${lower ? "faster" : "slower"}`;
+        return (
+          <div className="row" key={name}>
+            <span>{NAMES[name] ?? name}{alternate && "*"}</span>
+            <span className="bar" aria-hidden="true">
+              <span className="bar-rival" style={{ width: `${(b[1] / max) * 100}%` }} />
+              <span className="bar-rift" data-muted={!lower} style={{ width: `${(a[1] / max) * 100}%` }} />
+            </span>
+            <span className={`num ${lower ? "hot" : "dim"}`}>
+              {close ? "close" : difference}
+            </span>
+            <Measurement range={a} metric={metric} />
+            <Measurement range={b} metric={metric} dim />
+          </div>
+        );
+      })}
+    </>
+  );
 }
 
 export function RuntimeChart({ scorecard }: { scorecard: string }) {
   const [mode, setMode] = useState<keyof typeof MODES>("rift");
   const [rivalId, setRivalId] = useState<Rival["id"]>("rust");
   const rival = RIVALS.find((r) => r.id === rivalId)!;
+
+  const [metric, setMetric] = useState<Metric>("cpu_ms");
+  const [tuned, setTuned] = useState(true);
+  const hasTuning = rivalId === "rust" || rivalId === "go";
+  const selection = { rival, mode, metric, tuned };
 
   return (
     <div className="chart rows">
@@ -39,37 +103,26 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
         <span className="tag">{rival.version} · {runtime.machine.toLowerCase()}</span>
       </div>
       <div role="tabpanel" id={`panel-${rival.id}`} aria-labelledby={`tab-${rival.id}`}>
-        <div className="rows-head">
-          <span>program</span>
-          <span className="legend">longer bar = slower</span>
-          <span className="num">difference</span>
-          <span className="num hot">{MODES[mode]}</span>
-          <span className="num">{rival.label}</span>
-        </div>
-        {runtime.rows.map((row) => {
-          const { program } = row;
-          const rift = row[mode];
-          const other = row[rival.id];
-          const max = Math.max(rift, other);
-          const close = row.close[mode].some((id) => id === rival.id);
-          const faster = rift < other && !close;
-          return (
-            <div className="row" key={program}>
-              <span>{program}</span>
-              <span className="bar" aria-hidden="true">
-                <span className="bar-rival" style={{ width: `${(other / max) * 100}%` }} />
-                <span className="bar-rift" data-muted={!faster} style={{ width: `${(rift / max) * 100}%` }} />
-              </span>
-              <span className={`num ${faster ? "hot" : "dim"}`}>{difference(rift, other, close)}</span>
-              <span className="num">{rift.toFixed(3)}</span>
-              <span className="num dim">{other.toFixed(3)}</span>
+        <div className="chart-options">
+          <div className="chart-modes" role="group" aria-label="Measurement">
+            {METRICS.map(([id, label]) => (
+              <button key={id} aria-pressed={metric === id} onClick={() => setMetric(id)}>{label}</button>
+            ))}
+          </div>
+          {hasTuning && (
+            <div className="chart-modes" role="group" aria-label={`${rival.label} implementation`}>
+              <button aria-pressed={tuned} onClick={() => setTuned(true)}>tuned*</button>
+              <button aria-pressed={!tuned} onClick={() => setTuned(false)}>original</button>
             </div>
-          );
-        })}
+          )}
+        </div>
+        {hasTuning && tuned && <p className="chart-note">* tuned {rival.label} code. all other rows use the original code.</p>}
+        <Workloads data={core} label="core" {...selection} />
+        <Workloads data={extra} label="additional" {...selection} />
       </div>
       <p className="foot">
-        <span>median cpu time in ms · {runtime.runs} runs · {runtime.date}</span>
-        <a href={scorecard}>full results and memory use<span className="arrow">↗</span></a>
+        <span>median of {runtime.runs} runs · {runtime.date}</span>
+        <a href={scorecard}>method and full results<span className="arrow">↗</span></a>
       </p>
     </div>
   );

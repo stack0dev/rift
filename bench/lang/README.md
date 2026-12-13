@@ -1,5 +1,51 @@
 # Language benchmark
 
+## Reproduce the scorecard
+
+Use an idle 64-bit Mac or Linux host. Install Python 3.10 or later, Rust, Cargo,
+Go 1.25.4 or later, Node, a JDK (17 or later), a C compiler, and `ps`. Run this
+command from the repository root. Choose a new output directory for each run.
+
+```sh
+python3 -B bench/lang/run_suite.py --output target/benchmarks
+```
+
+The script builds Rift in release mode. It records the date, processor, operating
+system, compiler revision, and tool versions in `results.json`. It runs the core
+programs, additional workloads, compiler tests, replay tests, and loopback HTTP
+tests. It saves four CSV files. It checks the samples before it prints the core
+summary. It leaves the published results unchanged. The [agent trials](../README.md)
+need a separate model and time budget.
+
+Shared runners can have different loads and CPUs. Use the same idle host and tool
+versions to measure a change.
+
+### How the runner measures a program
+
+Each implementation runs once for warmup. The runner then starts a new process
+for each of nine rounds. It shuffles the order within each round with a fixed
+seed. The runtime suites include process startup and output. They exclude input
+file generation and ahead-of-time compilation. `rift run` includes compilation.
+Java and Node include VM startup. These tests do not measure steady-state VM
+throughput.
+
+The runner uses `wait4` for CPU time (user plus system) and peak resident memory.
+It uses a monotonic clock for elapsed time. On Linux, a
+[small launcher](measure_linux.c) forks each child to keep the Python interpreter's
+memory out of the peak. The CSV reports bytes. The charts use decimal MB.
+The summary compares medians. It marks results as close if the inclusive
+first-to-third quartile intervals overlap, including at one endpoint. This rule
+describes the sample spread. It gives no statistical guarantee.
+
+Rift AOT uses `rift build --aot-c`. Rust uses `-C opt-level=3 -C target-cpu=native`.
+Go uses `go build`. C uses `-O3 -ffp-contract=off`. The runner checks the output
+of every process, including warmups, against [expected.json](expected.json).
+It ignores trailing line endings. A checksum can miss errors in fields that it
+does not cover. Check the source before you compare different algorithms.
+
+## Core programs
+
+
 The same ten programs in Rift, Python, JavaScript (Node), Go, and Rust, each printing a
 checksum so every language's output can be compared:
 
@@ -14,69 +60,103 @@ checksum so every language's output can be compared:
 - `nbody`: 200,000 steps of a five-body simulation (floats).
 - `records`: update a record that holds a list, a list of records, and call function values that capture a list.
 
-Build the Go program, then run the comparison:
+### Tuned implementations
 
-```
-(cd bench/lang/go && go build -o ../../../target/langbench-go .)
-cargo build --release
-rift run bench/lang/run.rift -- "$PWD/target/release/rift" "$PWD/target/langbench-go" 3
-```
+The [Rust](rs/tuned) and [Go](go/tuned) alternatives solve the same tasks.
+Some change the algorithm or memory layout. The comparison measures the whole
+implementation. It cannot isolate compiler quality.
 
-The runner prints the best of N runs per program and language: CPU seconds (user plus
-system) and peak memory, from `/usr/bin/time -l` (macOS). It marks a language whose
-output differs from Rift's. Run it on an idle machine; other programs inflate the times.
+| Program | Changes from the original |
+|---|---|
+| loop | Subtract the modulus at most once. The increment is smaller than the modulus. |
+| sieve | Allocate the complete array at the start. |
+| wordfreq | Write words into one buffer. Count borrowed slices in Rust. Use a split iterator in Go. |
+| sort | Reserve space. Use Rust `sort_unstable` and Go `slices.Sort`. Equal integers are interchangeable. |
+| json | Rust writes the fixed schema directly and reuses the original parser. Go encodes and decodes typed records. |
+| strings | Rust writes into a single buffer. The original Go code already uses a builder. |
+| trees | Store child indices in an array. Reuse storage between trees. |
+| records | Reserve space for histories. Combine the map and reduction loops. |
 
-## Compiled Rift, Rust, and Go
+The tuned view always selects these versions where available, even if they
+take longer. It uses the original code for `fib`, `nbody`, and Go `strings`.
+The Rust JSON tests use the parser in this repository. They do not measure
+`serde_json`. Submit faster implementations with their source, build flags,
+and output checks. Keep the original measurements available for comparison.
 
-Run the comparison on an idle Unix machine. Install Python 3, Go, Rust, and a C compiler.
-Use a new CSV path for each run.
-
-```sh
-cargo build --release --locked
-python3 bench/lang/compare.py --output target/compiled.csv
-```
-
-The script builds each Rift program with `rift build --aot-c`. It builds Rust with
-`-C opt-level=3 -C target-cpu=native` and Go with `go build`. It excludes build time.
-Each sample includes process startup. The script runs each binary once to warm up.
-It then runs nine rounds in a reproducible random order. It stops on an output
-mismatch or a failed process.
-
-The console shows median CPU time in milliseconds. This includes user and system time.
-The CSV gives CPU time, elapsed time, peak resident memory in bytes, and the checksum. Use the same machine and
-tool versions for comparisons. Check the spread of the samples before you claim a lead.
-
-- Use `--baseline /path/to/old/rift` to compile the same sources with a second Rift compiler.
-- Use `--source` to measure `rift run` separately. This includes compilation.
-- Use `--scripts` to include Node and Python.
-- Use `--checked` to include a second Rust build with integer overflow checks.
-- Use `--runs 15` to change the number of rounds.
-- Use `--program json --program records` to select programs.
-
-### Refresh the scorecard and homepage
-
-Use an idle Mac for the published comparison. Run the following commands from the
-repository root. Install Node in addition to the tools above.
+### Compare two Rift compilers
 
 ```sh
-cargo build --release --locked
-python3 bench/lang/compare.py --source --scripts --output target/full.csv
+python3 -B bench/lang/compare.py --baseline /path/to/older/rift \
+  --fail-regression 10 --output target/paired.csv
 ```
 
-Check the results. Copy `target/full.csv` to `bench/lang/results.csv`.
-Set the date, machine, operating system, and tool versions in `bench/lang/results.json`.
-Use the versions that the runner printed. Run these commands to update both views
-and check that they match the samples. The full verification script and CI run
-the same check. They do not run the benchmarks.
+The runner compiles the same sources with both compilers. It runs both builds
+in the same rounds. The example exits with an error if the median AOT CPU time
+increases by more than 10% and the quartile intervals do not overlap. Inspect
+the samples and repeat the test before you attribute a change to the compiler.
+
+Use `--program json --program records` to select programs. Use `--runs 15` for
+more rounds. The options `--source`, `--scripts`, and `--tuned` add `rift run`,
+Node and Python, and the tuned comparisons. Use `--checked` to add a Rust build
+with integer overflow checks.
+
+## Additional workloads
+
+[extended.py](extended.py) generates fixed inputs. It runs only the implementations
+listed for each program. An empty cell in the scorecard means no comparison.
+The [sources](workloads) use standard libraries and the packages in this repository.
+
+| Program | Input and output check |
+|---|---|
+| stations | Aggregate 100,000 temperatures for 128 UTF-8 station names. |
+| stationsWide | Aggregate 1,000,000 temperatures for 4,096 names. |
+| csv_rows | Parse 20,000 rows with quotes, commas, and embedded newlines. Check row count, amount sum, and character count. |
+| events | Parse 30,000 nested JSON lines with escapes and UTF-8. Check the count and ID sum. |
+| regex | Match an anchored request pattern against 10,000 lines. Check the number of matches. |
+| unicode | Replace text in 80,000 lines. Check the number and sum of Unicode code points. |
+| graph | Build a graph with 500,000 vertices and three edges per vertex. Check the breadth-first traversal order by checksum. |
+| lru | Access a 256-entry cache one million times with 1,024 integer keys. Check hits and the first and last keys. |
+| image | Apply a 3 by 3 box filter to the interior of a 1,024 by 1,024 grayscale image. Sum the output pixels. |
+| rle | Encode byte runs of lengths 1 to 511. Check the compressed size and exact decoded bytes. |
+| matmul, axpy | Compare checksums with C for ten 200 by 200 matrix products and 50 vector updates of one million elements. |
+| fnv, sha | Build a 16 MiB buffer and hash it with FNV-1a or SHA-256. All versions implement the algorithm directly. |
+| loop, sieve, nbody | Repeat these core programs with C in separate rounds. |
+
+The station tests use synthetic files. Temperatures range from −99.9 to 99.9.
+Each program prints the count, sum, minimum, and maximum for each station in
+sorted order. Values use tenths of a degree. The runner checks the SHA-256 digest
+of all output against a separate Python calculation. These are scaled tests.
+The scorecard has no billion-row result. To try a different size, run
 
 ```sh
+python3 -B bench/lang/extended.py --program stations --station-rows 500000 \
+  --runs 3 --output target/stations.csv
+```
+
+## Tools and HTTP
+
+[toolchain.py](toolchain.py) measures five checks and C builds after warmup.
+It verifies every executable. It reads the static analysis counts from
+`rift check --json`. It also reproduces a recorded overdraft and checks the
+corrected program during execution, recording, and replay on different thread
+counts. The [network runner](../net/README.md) measures dynamic JSON responses
+and idle memory separately.
+
+## Refresh the scorecard and homepage
+
+Review the hardware, tool versions, output checks, and sample spread first.
+Use one complete run for all files. From the repository root, run
+
+```sh
+cp target/benchmarks/results.json target/benchmarks/results.csv target/benchmarks/extended.csv target/benchmarks/toolchain.csv bench/lang/
+cp target/benchmarks/http.csv bench/net/results.csv
 python3 -B bench/lang/scorecard.py
 python3 -B bench/lang/scorecard.py --check
 ```
 
-The chart marks a comparison as close if the ranges from the first to the third
-quartile overlap. The calculation includes the endpoints of the sample distribution.
-This rule describes the spread of the samples. It gives no statistical guarantee.
+CI and `scripts/verify.sh` check that both views match the samples.
+The older macOS runner in `run.rift` reports best times in seconds.
+Keep those historical results separate.
 
 ## Tasks
 

@@ -1,0 +1,14 @@
+module unicode
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const text = file_read(program_args()[0])?
+  const codes = text_codes(text_replace(text, "東京", "東京駅"))
+  var total = 0
+  for code in codes {
+    total = total + code
+  }
+  print(text_of_int(list_length<I64>(codes)) + " " + text_of_int(total))
+  return Ok(())
+}

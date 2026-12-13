@@ -15,6 +15,7 @@ tasks/<name>/
   oracle/expected.txt
   solution/<lang>/   A reference solution, laid over the starter to test the oracle.
 measured.txt         The 36 tasks of the measurement, for `--list`.
+measured-v4.txt      Four tasks for planning, storage, testing, and API integration.
 measured-v2.txt      The 4 harder Bench v2 tasks (proofs, channel races, HTTP service, 32-module refactor).
 groups.txt           Which way each measured task leans, for the analysis.
 smoke.txt            Three of the tasks, for a first run with a model.
@@ -57,6 +58,32 @@ small 150-350 line tasks saturate on:
 - `change-cross-module-refactor-large`: 32-module billing & fulfillment refactor from untagged
   cents to currency-tagged `Money` (`USD`/`EUR`/`JPY`), including zero-decimal JPY handling and
   mixed-currency aggregation traps in payouts and merchant rollups.
+
+## Compare local tools
+
+[agent_matrix.py](agent_matrix.py) runs each task in strict TypeScript with
+the base tools, Rift with the base tools, and Rift with the base tools plus
+MCP. Both Rift setups receive the brief guide. The TypeScript setup has no
+Rift guide. Each task and repetition uses a seeded random order. Every setup
+gets the same time limit, low reasoning setting, and 25 turns.
+
+Start Ollama with a local model. Build Rift in release mode. Install the
+TypeScript and Node tools the [harness](harness) needs. Run
+
+```sh
+python3 -B bench/agent_matrix.py --model inkling-2-mini:latest \
+  --list bench/smoke.txt --runs 2 --timeout 90 --out target/bench/pilot
+```
+
+This short run tests the harness. The harness grades the files on disk even
+when the model times out. The `pass` and `timed_out` fields are independent.
+See the [pilot data](pilot.csv) and [results](../docs/scorecard.md#local-tooling-pilot).
+For an evaluation, use an idle host, a fresh output directory, and a time limit
+that allows the model to finish. Repeat `--model` to include more local
+models. Use `--list bench/measured.txt` for the 36 paired tasks.
+Repeat the exact command to resume. The runner checks the saved configuration
+before it resumes. It writes one row per counted attempt to `summary.csv`.
+Keep the transcripts and full logs local. They can contain paths and file contents.
 
 ## Running
 
@@ -219,10 +246,8 @@ into text unseen), and `rift-hindered` (harder in Rift: a trace task whose crash
 say where it began, where TypeScript prints a call stack). A group has fewer tasks than the whole set and
 shows less.
 
-## Not yet in place
+## Coverage
 
-- Typed Python and Vercel Zero tasks. Neither toolchain is installed here.
-- A live measurement run on the 36 tasks. Both the `claude` driver and the OpenAI/Ollama
-  + Rift MCP driver (`--agent openai`, `--rift-mcp true`) are implemented and tested; run
-  a smoke or full measurement with your chosen model(s) and record the results in
-  `docs/scorecard.md`.
+The [scorecard](../docs/scorecard.md#cheap-model-success) reports a local model
+on the 36 paired tasks. Typed Python, Vercel Zero, and a controlled frontier
+model comparison remain open.

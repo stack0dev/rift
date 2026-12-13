@@ -1,0 +1,17 @@
+module regex
+import std_regex
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const text = file_read(program_args()[0])?
+  const re = std_regex.compile("^(GET|POST) /items/[0-9]+ 2[0-9][0-9]$")?
+  var count = 0
+  for line in text_split(text, "\n") {
+    if std_regex.is_match(re, line) {
+      count = count + 1
+    }
+  }
+  print(text_of_int(count))
+  return Ok(())
+}

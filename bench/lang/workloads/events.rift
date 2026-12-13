@@ -1,0 +1,27 @@
+module events
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const text = file_read(program_args()[0])?
+  var count = 0
+  var total = 0
+  for line in text_split(text, "\n") {
+    if line != "" {
+      match json_parse(line) {
+        Ok(Json.Object(fields)) => {
+          match map_get<Text, Json>(fields, "id") {
+            Some(Json.Int(id)) => {
+              total = total + id
+              count = count + 1
+            }
+            _ => return Err("bad id")
+          }
+        }
+        _ => return Err("bad event")
+      }
+    }
+  }
+  print(text_of_int(count) + " " + text_of_int(total))
+  return Ok(())
+}
