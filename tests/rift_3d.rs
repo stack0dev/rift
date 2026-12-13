@@ -875,4 +875,218 @@ fn rift_3d_global_roof_solver_snaps_seams_plan_gaps_and_roundtrips_json() {
         "{v2_exported}"
     );
     assert!(v2_exported.contains("\"upper_edge\":true"), "{v2_exported}");
+
+    // 5. Opt-in --slope-aware-seam-snap: steep 12/12 gable crease with 0.95 m vertical offset
+    //    (horiz = 0.475 m) stays unadmitted by default, closes to 0 errors with --slope-aware-seam-snap,
+    //    while a genuine 1.50 m vertical step stays rejected.
+    let steep_in = out_dir.join("steep_12_gable.json");
+    std::fs::write(
+        &steep_in,
+        r#"{
+  "facets": [
+    {
+      "id": "south_12",
+      "outer": [[0, 0], [8, 0], [8, 4.475], [0, 4.475]],
+      "plane": [0.0, 1.0, 3.0],
+      "pitch_12": 12.0,
+      "lidar_stats": {
+        "ox": 0.0, "oy": 0.0, "n": 4.0,
+        "sx": 16.0, "sy": 8.0, "sz": 20.0,
+        "sxx": 100.0, "sxy": 32.0, "syy": 20.0,
+        "sxz": 80.0, "syz": 44.0, "szz": 104.0
+      }
+    },
+    {
+      "id": "north_12",
+      "outer": [[0, 4.475], [8, 4.475], [8, 8], [0, 8]],
+      "plane": [0.0, -1.0, 11.0],
+      "pitch_12": 12.0,
+      "lidar_stats": {
+        "ox": 0.0, "oy": 0.0, "n": 4.0,
+        "sx": 16.0, "sy": 24.0, "sz": 20.0,
+        "sxx": 100.0, "sxy": 96.0, "syy": 148.0,
+        "sxz": 80.0, "syz": 116.0, "szz": 104.0
+      }
+    }
+  ],
+  "edges": [
+    {
+      "p0": [0, 4.475], "p1": [8, 4.475],
+      "kind": "ridge",
+      "seam_role": "continuous"
+    }
+  ],
+  "ground_z": 0.0
+}"#,
+    )
+    .unwrap();
+    let steep_default = common::bounded("roof_cli steep default", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--in",
+                steep_in.to_str().unwrap(),
+                "--solve",
+                "--lock-outer-xy",
+                "--max-vertex-shift",
+                "0.60",
+                "--validate",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        steep_default.status.success(),
+        "steep default failed:\n{}",
+        String::from_utf8_lossy(&steep_default.stderr)
+    );
+    let steep_default_out = String::from_utf8_lossy(&steep_default.stdout);
+    assert!(
+        steep_default_out.contains("\"after_errors\":1"),
+        "expected default flat cap to leave 0.95 m steep seam open: {steep_default_out}"
+    );
+
+    let steep_aware = common::bounded("roof_cli steep slope-aware", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--in",
+                steep_in.to_str().unwrap(),
+                "--solve",
+                "--lock-outer-xy",
+                "--max-vertex-shift",
+                "0.60",
+                "--slope-aware-seam-snap",
+                "--validate",
+                "--strict",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        steep_aware.status.success(),
+        "steep slope-aware solve failed:\n{}\n{}",
+        String::from_utf8_lossy(&steep_aware.stdout),
+        String::from_utf8_lossy(&steep_aware.stderr)
+    );
+    let steep_aware_out = String::from_utf8_lossy(&steep_aware.stdout);
+    assert!(
+        steep_aware_out.contains("\"ok\":true") && steep_aware_out.contains("\"after_errors\":0"),
+        "expected --slope-aware-seam-snap to close 0.95 m 12/12 seam cleanly: {steep_aware_out}"
+    );
+
+    // 5b. CLI rejects --slope-aware-seam-snap without --snap-vertices or --lock-outer-xy.
+    let steep_missing_snap = common::bounded("roof_cli steep missing snap", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--in",
+                steep_in.to_str().unwrap(),
+                "--solve",
+                "--slope-aware-seam-snap",
+                "--validate",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        !steep_missing_snap.status.success(),
+        "expected --slope-aware-seam-snap without --snap-vertices/--lock-outer-xy to fail"
+    );
+
+    // 5c. 1.20 m steep ridge with unmovable boundary endpoints (--snap-vertices only, no --lock-outer-xy)
+    //     must prune the provisional span before LM so planes stay untouched (0 distortion).
+    let steep_120_in = out_dir.join("steep_12_gable_120.json");
+    std::fs::write(
+        &steep_120_in,
+        r#"{
+  "facets": [
+    {
+      "id": "south_12",
+      "outer": [[0, 0], [8, 0], [8, 4.60], [0, 4.60]],
+      "plane": [0.0, 1.0, 3.0],
+      "pitch_12": 12.0,
+      "lidar_stats": {
+        "ox": 0.0, "oy": 0.0, "n": 4.0,
+        "sx": 16.0, "sy": 8.0, "sz": 20.0,
+        "sxx": 100.0, "sxy": 32.0, "syy": 20.0,
+        "sxz": 80.0, "syz": 44.0, "szz": 104.0
+      }
+    },
+    {
+      "id": "north_12",
+      "outer": [[0, 4.60], [8, 4.60], [8, 8], [0, 8]],
+      "plane": [0.0, -1.0, 11.0],
+      "pitch_12": 12.0,
+      "lidar_stats": {
+        "ox": 0.0, "oy": 0.0, "n": 4.0,
+        "sx": 16.0, "sy": 24.0, "sz": 20.0,
+        "sxx": 100.0, "sxy": 96.0, "syy": 148.0,
+        "sxz": 80.0, "syz": 116.0, "szz": 104.0
+      }
+    }
+  ],
+  "edges": [
+    {
+      "p0": [0, 4.60], "p1": [8, 4.60],
+      "kind": "ridge",
+      "seam_role": "continuous"
+    }
+  ],
+  "ground_z": 0.0
+}"#,
+    )
+    .unwrap();
+    let steep_120_immovable = common::bounded("roof_cli steep 120 immovable", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                "--max-steps",
+                "100000000",
+                "--entry",
+                "roof_cli.main",
+                PACKAGE,
+                "--",
+                "--in",
+                steep_120_in.to_str().unwrap(),
+                "--solve",
+                "--snap-vertices",
+                "--max-vertex-shift",
+                "0.60",
+                "--slope-aware-seam-snap",
+                "--validate",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        steep_120_immovable.status.success(),
+        "steep 120 immovable failed:\n{}",
+        String::from_utf8_lossy(&steep_120_immovable.stderr)
+    );
+    let s120_out = String::from_utf8_lossy(&steep_120_immovable.stdout);
+    assert!(
+        s120_out.contains("\"after_errors\":1")
+            && s120_out.contains("\"vertices_snapped\":0")
+            && s120_out.contains("\"max_plane_shift_m\":0"),
+        "expected unclosed 1.20 m provisional span to be pruned without distorting planes: {s120_out}"
+    );
 }

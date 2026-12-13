@@ -15,6 +15,7 @@ type RoofCliOpts = record {
   lock_xy: Bool
   lock_outer_xy: Bool
   slide_outer_junctions: Bool
+  slope_aware_seam_snap: Bool
   require_observations: Bool
   weld_tol: Option<F64>
   max_pitch_drift: Option<F64>
@@ -96,6 +97,26 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--lock-outer-
   Ok(_) => false
   Err(_) => true
 }
+example match parse_cli(["--demo-broken", "--solve", "--lock-outer-xy", "--slope-aware-seam-snap", "--validate"]) {
+  Ok(o) => o.demo_broken && o.solve && o.lock_outer_xy && o.slope_aware_seam_snap && o.validate
+  Err(_) => false
+}
+example match parse_cli(["--demo-broken", "--solve", "--snap-vertices", "--slope-aware-seam-snap", "--validate"]) {
+  Ok(o) => o.demo_broken && o.solve && o.snap_vertices && o.slope_aware_seam_snap && o.validate
+  Err(_) => false
+}
+example match parse_cli(["--demo-broken", "--slope-aware-seam-snap"]) {
+  Ok(_) => false
+  Err(_) => true
+}
+example match parse_cli(["--demo-broken", "--solve", "--slope-aware-seam-snap"]) {
+  Ok(_) => false
+  Err(_) => true
+}
+example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--slope-aware-seam-snap"]) {
+  Ok(_) => false
+  Err(_) => true
+}
 {
   var opts = RoofCliOpts {
     in_json: "",
@@ -106,6 +127,7 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--lock-outer-
     lock_xy: false,
     lock_outer_xy: false,
     slide_outer_junctions: false,
+    slope_aware_seam_snap: false,
     require_observations: false,
     weld_tol: None,
     max_pitch_drift: None,
@@ -151,6 +173,9 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--lock-outer-
       i = i + 1
     } else if a == "--slide-outer-junctions" {
       opts = RoofCliOpts { ..opts, slide_outer_junctions: true }
+      i = i + 1
+    } else if a == "--slope-aware-seam-snap" {
+      opts = RoofCliOpts { ..opts, slope_aware_seam_snap: true }
       i = i + 1
     } else if a == "--require-observations" {
       opts = RoofCliOpts { ..opts, require_observations: true }
@@ -238,6 +263,12 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--lock-outer-
   if opts.slide_outer_junctions && !opts.solve {
     return Err("--slide-outer-junctions requires --solve")
   }
+  if opts.slope_aware_seam_snap && !opts.solve {
+    return Err("--slope-aware-seam-snap requires --solve")
+  }
+  if opts.slope_aware_seam_snap && !opts.snap_vertices && !opts.lock_outer_xy {
+    return Err("--slope-aware-seam-snap requires --snap-vertices or --lock-outer-xy")
+  }
   if opts.require_observations && !opts.solve {
     return Err("--require-observations requires --solve")
   }
@@ -246,6 +277,9 @@ example match parse_cli(["--demo-broken", "--solve", "--lock-xy", "--lock-outer-
   }
   if opts.lock_xy && opts.snap_vertices {
     return Err("--lock-xy cannot be combined with --snap-vertices")
+  }
+  if opts.lock_xy && opts.slope_aware_seam_snap {
+    return Err("--lock-xy cannot be combined with --slope-aware-seam-snap")
   }
   match opts.weld_tol {
     Some(wt) => {
@@ -343,6 +377,7 @@ effects { fs, io, env }
       lock_xy: opts.lock_xy,
       lock_outer_xy: opts.lock_outer_xy,
       slide_outer_junctions: if opts.lock_outer_xy { true } else { opts.slide_outer_junctions },
+      slope_aware_seam_snap: opts.slope_aware_seam_snap,
       require_observations: opts.require_observations,
       max_pitch_drift_12: match opts.max_pitch_drift { Some(v) => v, None => base_cfg.max_pitch_drift_12 },
       low_evidence_pitch_drift_12: match opts.low_evidence_pitch_drift { Some(v) => v, None => base_cfg.low_evidence_pitch_drift_12 },
