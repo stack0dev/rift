@@ -1976,10 +1976,13 @@ impl<'a> Engine<'a> {
                     self.assume_le(s, &one, 0, b);
                 } else if self.implies_le(s, b, 0, &zero) {
                     self.assume_le(s, b, 1, &zero);
+                } else {
+                    self.assume_ne(s, b, &zero);
                 }
                 if k.signed() {
                     // The one overflow: the smallest number by -1.
                     let safe = self.apart(s, a, min) || self.apart(s, b, -1);
+                    let fails = a.as_constant() == Some(min) && b.as_constant() == Some(-1);
                     let drop = if op == BinOp::Div { 6 } else { 7 };
                     self.record(
                         s,
@@ -1988,9 +1991,12 @@ impl<'a> Engine<'a> {
                         0,
                         op.symbol(),
                         safe || mutant(drop),
-                        a.as_constant() == Some(min) && b.as_constant() == Some(-1),
+                        fails,
                         &|me| format!("{} != {min} || {} != -1", me.src(l), me.src(r)),
                     );
+                    if fails {
+                        s.kill();
+                    }
                 }
                 return self.divide(op == BinOp::Rem, a, b).clamp(min, max);
             }
@@ -2488,6 +2494,7 @@ impl<'a> Engine<'a> {
                 SelectOn::Call(call) => {
                     let ex = &fr.f.exprs[call.0 as usize];
                     if let ExprKind::Call { callee, args, .. } = &ex.kind {
+                        self.tick();
                         let inputs = self.eval_call_inputs(call, *callee, args, s);
                         Prepared::Call {
                             id: call,
@@ -2659,7 +2666,22 @@ impl<'a> Engine<'a> {
     ) {
         let fr = self.frame();
         match &pat.kind {
-            PatKind::Wild | PatKind::Text(_) | PatKind::Bool(_) | PatKind::Or(_) => {}
+            PatKind::Wild | PatKind::Text(_) | PatKind::Bool(_) => {}
+            PatKind::Or(pats) => {
+                if !pats.is_empty() && pats.iter().all(|p| p.binds().is_empty()) {
+                    let mut joined = State::dead();
+                    let mut r = rest;
+                    for (idx, p) in pats.iter().enumerate() {
+                        if idx > 0 && mutant(82) {
+                            break;
+                        }
+                        let mut branch = s.clone();
+                        self.pattern(p, v, ty, &mut branch, r.as_deref_mut());
+                        joined.join(&branch);
+                    }
+                    *s = joined;
+                }
+            }
             PatKind::Bind(name) => {
                 let ty = fr
                     .ann
@@ -3096,12 +3118,15 @@ impl<'a> Engine<'a> {
             }
             ExprKind::Try(inner) => {
                 let v = self.value(*inner, s);
-                let (kept, returned) = match v {
-                    AVal::Opt(p) => (*p, AVal::Opt(Box::new(AVal::Never))),
-                    AVal::Res(o, e) => (*o, AVal::Res(Box::new(AVal::Never), e)),
-                    _ => (top_of(ty), AVal::Top),
+                let (kept, returned, can_return) = match v {
+                    AVal::Opt(p) => (*p, AVal::Opt(Box::new(AVal::Never)), true),
+                    AVal::Res(o, e) => {
+                        let can_err = !matches!(*e, AVal::Never);
+                        (*o, AVal::Res(Box::new(AVal::Never), e), can_err)
+                    }
+                    _ => (top_of(ty), AVal::Top, true),
                 };
-                if !mutant(28) {
+                if can_return && !mutant(28) {
                     self.ret(returned, s);
                 }
                 if matches!(kept, AVal::Never) || mutant(69) {
@@ -3711,6 +3736,12 @@ impl<'a> Engine<'a> {
             Gives::SomeSame(i) => some(typed(self.arg_int(args, vals, i), inner)),
             Gives::Checked(op) => {
                 let (a, b) = (self.arg_int(args, vals, 0), self.arg_int(args, vals, 1));
+                if matches!(op, facts::Op::Div | facts::Op::Rem)
+                    && a.as_constant() == Some(i64::MIN as i128)
+                    && b.as_constant() == Some(-1)
+                {
+                    return some(AVal::Never);
+                }
                 let raw = match op {
                     facts::Op::Add => add(&a, &b),
                     facts::Op::Sub if mutant(31) => add(&a, &b),

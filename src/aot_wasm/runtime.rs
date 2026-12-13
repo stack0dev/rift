@@ -1752,12 +1752,22 @@ fn build_text_slice_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     // params: 0: text (i32), 1: start (i64), 2: end (i64) -> i32 (Text)
     // locals: 3: blen, 4: i, 5: cp, 6: sb, 7: eb, 8: s32, 9: e32, 10: slen, 11: out
     let mut c = Code::new();
+    // Load byte length first: a UTF-8 string has at most `blen` code points, so rejecting
+    // `end > blen` in 64-bit arithmetic prevents `i32.wrap_i64` from masking huge bounds.
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(3);
     c.local_get(1);
     c.i64_const(0);
     c.op(OP_I64_LT_S);
     c.local_get(2);
     c.local_get(1);
     c.op(OP_I64_LT_S);
+    c.op(OP_I32_OR);
+    c.local_get(2);
+    c.local_get(3);
+    c.op(OP_I64_EXTEND_I32_U);
+    c.op(OP_I64_GT_S);
     c.op(OP_I32_OR);
     c.if_(TY_VOID);
     c.op(OP_UNREACHABLE);
@@ -1768,9 +1778,6 @@ fn build_text_slice_body(alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.local_get(2);
     c.op(OP_I32_WRAP_I64);
     c.local_set(9);
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 8);
-    c.local_set(3);
     c.i32_const(-1);
     c.local_set(6);
     c.i32_const(-1);
@@ -2854,6 +2861,16 @@ fn build_list_range_body(list_alloc_idx: u32) -> Vec<u8> {
     c.local_get(0);
     c.op(OP_I64_GT_S);
     c.if_(TY_I32);
+    // Unsigned 64-bit difference cannot overflow; trap if n * 8 + header would exceed
+    // signed i32::MAX in WASM32 linear memory before narrowing to i32.
+    c.local_get(1);
+    c.local_get(0);
+    c.op(OP_I64_SUB);
+    c.i64_const(268_435_447);
+    c.op(OP_I64_GT_U);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
     c.local_get(1);
     c.local_get(0);
     c.op(OP_I64_SUB);

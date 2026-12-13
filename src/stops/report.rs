@@ -207,6 +207,7 @@ fn site_json(function: &str, at: &Location, s: &Site) -> Json {
         ("end_line".into(), num(at.end_line)),
         ("end_column".into(), num(at.end_col)),
         ("kind".into(), Json::Str(s.kind.name().into())),
+        ("part".into(), num(s.part as u64)),
         ("what".into(), Json::Str(s.what.clone())),
         ("verdict".into(), Json::Str(s.verdict.name().into())),
     ];

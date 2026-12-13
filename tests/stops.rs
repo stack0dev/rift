@@ -1898,6 +1898,7 @@ function run_with_lambdas() -> I64 {
         }
         ws.prove_stops();
         let id = ws.lookup("lem_lambda", "run_with_lambdas").unwrap();
+        common::assert_lambdas_numbered_as_bytecode(&ws, id);
         for native in [Native::Off, Native::Tir, Native::Typed] {
             let mut buf = Vec::new();
             let mut host = LiveHost::new(&mut buf, false);
@@ -2452,11 +2453,17 @@ requires n <= 10
     // Once all heads are validated, arm bodies may rely on the socket count >= 1 fact.
     let good_id = ws.lookup("select_head_order", "good_after_body").unwrap();
     let good_sites = ws.stop_sites(good_id).unwrap();
+    let div_sites: Vec<_> = good_sites
+        .iter()
+        .filter(|s| s.kind == rift::stops::Kind::ZeroDivision)
+        .collect();
+    assert_eq!(
+        div_sites.len(),
+        2,
+        "expected both select-arm ZeroDivision sites in `good_after_body`: {good_sites:?}"
+    );
     assert!(
-        good_sites
-            .iter()
-            .filter(|s| s.kind == rift::stops::Kind::ZeroDivision)
-            .all(|s| s.verdict == Verdict::Proved),
+        div_sites.iter().all(|s| s.verdict == Verdict::Proved),
         "expected arm-body divisions to remain proved after head validation: {good_sites:?}"
     );
 }
@@ -2874,4 +2881,132 @@ requires 1 / n >= -1
             "valid single-measure recursive law `{ok_law}` should still be proved"
         );
     }
+}
+
+#[test]
+fn prover_p2_precision_and_json_part_field() {
+    let src = r#"module p2_prec
+
+function div_twice(x: I64) -> I64 {
+  const _ = 10 / x
+  return 20 / x
+}
+
+function min_div_dead() -> I64 {
+  const _ = -9223372036854775808 / -1
+  return 1 / 0
+}
+
+function rem_checked_min_impossible() -> I64 {
+  match int_rem_checked(-9223372036854775808, -1) {
+    Some(v) => { return 1 / v }
+    None => { return 0 }
+  }
+}
+
+function or_pattern_refines_both_arm_and_rest(x: I64) -> I64 {
+  match x {
+    0 | 1 => { return 0 }
+    _ => { return 10 / x }
+  }
+}
+
+function or_pattern_joins_arm_state(x: I64) -> I64 {
+  match x {
+    1 | 2 => { return 10 / x }
+    _ => { return 0 }
+  }
+}
+
+function try_on_known_ok(inout ok: I64) -> Result<I64, I64>
+ensures ok == 1
+{
+  ok = 0
+  const r: Result<I64, I64> = Ok(5)
+  const x = r?
+  ok = 1
+  return Ok(x)
+}
+
+function need_two(a: I64, b: I64) -> I64
+requires a > 0
+requires b > 0
+{
+  return a + b
+}
+
+function call_need_two(a: I64, b: I64) -> I64 {
+  return need_two(a, b)
+}
+"#;
+    let dir = TestDir::with_files("stops-p2-prec", &[("p2_prec.rift", src)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    let ws = &p.ws;
+    let non_stp002: Vec<_> = ws
+        .diagnostics()
+        .into_iter()
+        .filter(|d| d.code != "STP002")
+        .collect();
+    assert!(non_stp002.is_empty(), "{non_stp002:?}");
+
+    // P2-17: second division by unconstrained `x` is proved via `assume_ne`.
+    let div_twice_id = ws.lookup("p2_prec", "div_twice").unwrap();
+    let div_twice_sites: Vec<_> = ws
+        .stop_sites(div_twice_id)
+        .unwrap()
+        .iter()
+        .filter(|s| s.kind == rift::stops::Kind::ZeroDivision)
+        .collect();
+    assert_eq!(div_twice_sites.len(), 2);
+    assert_ne!(div_twice_sites[0].verdict, Verdict::Proved);
+    assert_eq!(div_twice_sites[1].verdict, Verdict::Proved);
+
+    // P2-18: guaranteed `MIN / -1` kills subsequent path; `int_rem_checked(MIN, -1)` has `Some(Never)`.
+    let min_dead_id = ws.lookup("p2_prec", "min_div_dead").unwrap();
+    let min_dead_sites = ws.stop_sites(min_dead_id).unwrap();
+    let dead_zero_div: Vec<_> = min_dead_sites
+        .iter()
+        .filter(|s| s.kind == rift::stops::Kind::ZeroDivision)
+        .collect();
+    assert_eq!(dead_zero_div.len(), 2);
+    assert_eq!(dead_zero_div[1].verdict, Verdict::Proved);
+
+    let rem_id = ws.lookup("p2_prec", "rem_checked_min_impossible").unwrap();
+    assert!(
+        ws.stop_sites(rem_id)
+            .unwrap()
+            .iter()
+            .all(|s| s.verdict == Verdict::Proved),
+        "expected dead Some branch of int_rem_checked(MIN, -1) to be proved"
+    );
+
+    // P2-19: `PatKind::Or` refines both arm and rest; `Try` skips impossible `Err(Never)` return.
+    for fname in [
+        "or_pattern_refines_both_arm_and_rest",
+        "or_pattern_joins_arm_state",
+        "try_on_known_ok",
+    ] {
+        let id = ws.lookup("p2_prec", fname).unwrap();
+        let sites = ws.stop_sites(id).unwrap();
+        assert!(
+            sites.iter().all(|s| s.verdict == Verdict::Proved),
+            "expected all sites proved in `{fname}`, got: {sites:?}"
+        );
+    }
+
+    // P2-21: `rift_stops` JSON includes `part` distinguishing multiple `requires` clauses.
+    let report = tool(&mut p, "rift_stops", r#"{"fn":"call_need_two"}"#);
+    let Some(Json::Array(sites)) = report.get("sites") else {
+        panic!("expected sites array: {report}");
+    };
+    let req_parts: Vec<_> = sites
+        .iter()
+        .filter(|s| s.get("kind") == Some(&Json::Str("requires".into())))
+        .map(|s| s.get("part").map(Json::to_string))
+        .collect();
+    assert_eq!(
+        req_parts,
+        vec![Some("0".into()), Some("1".into())],
+        "expected distinct part indices for multi-clause requires in JSON: {sites:?}"
+    );
 }

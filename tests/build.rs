@@ -2672,3 +2672,188 @@ console.log("FREELIST_OK:" + memAfterFrames);
         );
     }
 }
+
+#[test]
+fn aot_c_and_wasm_enforce_bytes_text_and_range_bounds_traps() {
+    let dir = common::TestDir::new("aot-bounds-traps");
+    let src = dir.join("traps.rift");
+    std::fs::write(
+        &src,
+        r#"module traps
+
+function push_u16_le_wrap(v: I64) -> I64 {
+  return bytes_length(bytes_push_u16_le(bytes_empty(), v))
+}
+
+function push_u16_be_wrap(v: I64) -> I64 {
+  return bytes_length(bytes_push_u16_be(bytes_empty(), v))
+}
+
+function read_u16_overflow(at: I64) -> I64 {
+  return bytes_u16_le(bytes_of_text("abcd"), at)
+}
+
+function read_u64_overflow(at: I64) -> U64 {
+  return bytes_u64_be(bytes_of_text("abcdefgh"), at)
+}
+
+function slice_huge_end(end: I64) -> I64 {
+  return text_length(text_slice("abc", 0, end))
+}
+
+function range_huge(start: I64, end: I64) -> I64 {
+  return list_length<I64>(list_range(start, end))
+}
+
+function main() -> Unit
+effects { io, env }
+{
+  const args = program_args()
+  const case = if list_length<Text>(args) > 0 { args[0] } else { "ok" }
+  if case == "ok" {
+    const a = push_u16_le_wrap(65535)
+    const b = push_u16_be_wrap(0)
+    const c = range_huge(5, 2)
+    const d = range_huge(2, 5)
+    print(text_of_int(a) + "," + text_of_int(b) + "," + text_of_int(c) + "," + text_of_int(d))
+  } else if case == "u16_neg" {
+    print(text_of_int(push_u16_le_wrap(-1)))
+  } else if case == "u16_hi" {
+    print(text_of_int(push_u16_be_wrap(65536)))
+  } else if case == "read_u16_max" {
+    print(text_of_int(read_u16_overflow(9223372036854775807)))
+  } else if case == "read_u64_max" {
+    const _ = read_u64_overflow(9223372036854775805)
+    print("bad")
+  } else if case == "slice_2p32" {
+    print(text_of_int(slice_huge_end(4294967296)))
+  } else if case == "range_min_zero" {
+    print(text_of_int(range_huge(-9223372036854775808, 0)))
+  } else if case == "range_2p32" {
+    print(text_of_int(range_huge(0, 4294967296)))
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. AOT-C checks
+    let out_bin = dir.join("traps_bin");
+    let build = common::bounded("rift build --aot-c bounds traps", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                "--aot-c",
+                src.to_str().unwrap(),
+                "-o",
+                out_bin.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "aot-c build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let ok_run = common::bounded("aot-c bounds traps ok", || {
+        Command::new(&out_bin).arg("ok").output().unwrap()
+    });
+    assert!(ok_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&ok_run.stdout).trim(), "2,2,0,3");
+
+    for case in [
+        "u16_neg",
+        "u16_hi",
+        "read_u16_max",
+        "read_u64_max",
+        "slice_2p32",
+        "range_min_zero",
+    ] {
+        let run = common::bounded(&format!("aot-c bounds trap {case}"), || {
+            Command::new(&out_bin).arg(case).output().unwrap()
+        });
+        assert!(
+            !run.status.success(),
+            "aot-c case `{case}` should have trapped, got stdout={}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+    }
+
+    // 2. WASM checks (when Node is installed)
+    let has_node = common::bounded("node --version", || {
+        Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
+    if has_node {
+        let wasm_out = dir.join("traps.wasm");
+        let js_out = dir.join("traps.mjs");
+        let wasm_build = common::bounded("rift build --wasm --js bounds traps", || {
+            Command::new(rift_bin())
+                .args([
+                    "build",
+                    "--wasm",
+                    "--js",
+                    src.to_str().unwrap(),
+                    "-o",
+                    wasm_out.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            wasm_build.status.success(),
+            "wasm-js build failed: {}",
+            String::from_utf8_lossy(&wasm_build.stderr)
+        );
+        let runner = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const sdk = await (await import(pathToFileURL({:?}).href)).instantiate();
+if (sdk.push_u16_le_wrap(65535n) !== 2n) throw new Error("u16 le ok");
+if (sdk.push_u16_be_wrap(0n) !== 2n) throw new Error("u16 be ok");
+if (sdk.range_huge(5n, 2n) !== 0n) throw new Error("empty range");
+if (sdk.range_huge(2n, 5n) !== 3n) throw new Error("small range");
+
+const cases = [
+  ["u16_neg", () => sdk.push_u16_le_wrap(-1n)],
+  ["u16_hi", () => sdk.push_u16_be_wrap(65536n)],
+  ["read_u16_max", () => sdk.read_u16_overflow(9223372036854775807n)],
+  ["read_u64_max", () => sdk.read_u64_overflow(9223372036854775805n)],
+  ["slice_2p32", () => sdk.slice_huge_end(4294967296n)],
+  ["range_min_zero", () => sdk.range_huge(-9223372036854775808n, 0n)],
+  ["range_2p32", () => sdk.range_huge(0n, 4294967296n)],
+];
+for (const [name, fn] of cases) {{
+  let trapped = false;
+  try {{
+    fn();
+  }} catch (_e) {{
+    trapped = true;
+  }}
+  if (!trapped) throw new Error("wasm case did not trap: " + name);
+}}
+console.log("WASM_TRAPS_OK");
+"#,
+            js_out.to_str().unwrap()
+        );
+        let run_node = common::bounded("node wasm bounds traps", || {
+            Command::new("node")
+                .args(["--input-type=module", "-e", &runner])
+                .output()
+                .unwrap()
+        });
+        assert!(
+            run_node.status.success(),
+            "node wasm bounds traps failed: {}\nstdout: {}",
+            String::from_utf8_lossy(&run_node.stderr),
+            String::from_utf8_lossy(&run_node.stdout)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run_node.stdout).trim(),
+            "WASM_TRAPS_OK"
+        );
+    }
+}

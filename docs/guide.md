@@ -2468,7 +2468,7 @@ form, which `rift_stops` returns too (with `fn`, `kind`, `open`, `prelude`, and
 
 ```json
 {"sites":[{"function":"app.get","file":"app.rift","line":4,"column":10,
-   "end_line":4,"end_column":15,"kind":"index","what":"[]","verdict":"open",
+   "end_line":4,"end_column":15,"kind":"index","part":0,"what":"[]","verdict":"open",
    "condition":"i >= 0 && i < list_length<I64>(xs)"}],
  "counts":{"sites":1,"proved":0,"open":1,"fail":0},
  "kinds":{"index":{"sites":1,"proved":0,"open":1,"fail":0}},

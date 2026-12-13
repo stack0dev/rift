@@ -928,11 +928,16 @@ static inline RiftVal rift_list_put_at(RiftVal list_v, int64_t idx, RiftVal item
 }
 
 static RiftVal rift_list_range(int64_t start, int64_t end) {
-  int64_t n = end > start ? (end - start) : 0;
-  RiftList *l = rift_list_alloc(LK_INT, n > 0 ? n : 1);
+  if (end <= start) return rift_val_list(rift_list_alloc(LK_EMPTY, 0));
+  uint64_t diff = (uint64_t)end - (uint64_t)start;
+  if (diff > (uint64_t)((SIZE_MAX - sizeof(RiftList)) / sizeof(int64_t)) || diff > (uint64_t)INT64_MAX) {
+    rift_trap("list_range needs more memory than there is");
+  }
+  int64_t n = (int64_t)diff;
+  RiftList *l = rift_list_alloc(LK_INT, n);
   l->len = n;
   int64_t *d = (int64_t *)l->data;
-  for (int64_t i = 0; i < n; i++) d[i] = start + i;
+  for (int64_t i = 0; i < n; i++) d[i] = (int64_t)((uint64_t)start + (uint64_t)i);
   return rift_val_list(l);
 }
 
@@ -1234,6 +1239,11 @@ static RiftVal rift_bytes_push_int(RiftVal v, uint64_t val, int width, bool big)
   return v;
 }
 
+static RiftVal rift_bytes_push_u16(RiftVal v, int64_t val, bool big) {
+  if (__builtin_expect(val < 0 || val > 65535, 0)) rift_trap("bytes_push_u16 out of range");
+  return rift_bytes_push_int(v, (uint64_t)val, 2, big);
+}
+
 static RiftVal rift_hex_of_bytes(RiftVal v) {
   static const char hex[] = "0123456789abcdef";
   RiftBytes *b = (v.tag == RK_BYTES) ? (RiftBytes *)v.data.p : NULL;
@@ -1257,7 +1267,7 @@ static RiftVal rift_hex_of_bytes(RiftVal v) {
 
 static inline uint64_t rift_bytes_read(RiftVal v, int64_t at, int64_t width, bool big) {
   RiftBytes *b = (v.tag == RK_BYTES) ? (RiftBytes *)v.data.p : NULL;
-  if (__builtin_expect(!b || at < 0 || at + width > b->len, 0)) rift_trap("bytes read out of range");
+  if (__builtin_expect(!b || at < 0 || b->len < width || at > b->len - width, 0)) rift_trap("bytes read out of range");
   uint64_t acc = 0;
   if (big) {
     for (int64_t i = 0; i < width; i++) acc = (acc << 8) | (uint64_t)b->data[at + i];
@@ -8667,7 +8677,7 @@ fn emit_extern(
         "bytes_push_u16_le" => {
             let _ = writeln!(
                 out,
-                "  {} = rift_bytes_push_int({}, (uint64_t){}, 2, false);",
+                "  {} = rift_bytes_push_u16({}, {}, false);",
                 vname(dst.unwrap()),
                 vname(args[0]),
                 vname(args[1])
@@ -8676,7 +8686,7 @@ fn emit_extern(
         "bytes_push_u16_be" => {
             let _ = writeln!(
                 out,
-                "  {} = rift_bytes_push_int({}, (uint64_t){}, 2, true);",
+                "  {} = rift_bytes_push_u16({}, {}, true);",
                 vname(dst.unwrap()),
                 vname(args[0]),
                 vname(args[1])
