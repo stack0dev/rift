@@ -584,6 +584,10 @@ struct Induction<'a> {
     target: SymbolId,
     law_frame: Frame<'a>,
     param_slots: Vec<Option<u16>>,
+    /// Integer parameter indices that have strictly decreased (`0 <= arg_k < param_k`)
+    /// at every recursive call reached so far during this unfolding. Well-foundedness
+    /// requires at least one fixed parameter index to decrease on every recursive edge.
+    common_measures: Vec<usize>,
     form: IndForm<'a>,
 }
 
@@ -597,6 +601,14 @@ enum IndForm<'a> {
         other: ExprId,
         call_on_left: bool,
     },
+}
+
+/// Evaluated inputs of a call expression, captured once in left-to-right order before
+/// applying callee preconditions or effects.
+struct CallInputs {
+    target: Option<AVal>,
+    vals: Vec<AVal>,
+    arg_locals: Vec<Option<(u32, u32)>>,
 }
 
 struct Engine<'a> {
@@ -648,8 +660,16 @@ struct Engine<'a> {
     lemma_stack: Vec<SymbolId>,
     /// Per-engine cache of whether a referenced `law` is proved (`Ok(())`) or why not.
     verified_lemmas: HashMap<SymbolId, Result<(), String>>,
-    /// Pure direct call origin of the most recently evaluated `ExprKind::Call`.
-    last_call_origin: Option<CallOrigin>,
+    /// Laws currently being applied by `apply_lemma` (guards against recursive lemma
+    /// invocations inside preconditions before `verify_lemma` runs).
+    active_lemmas: Vec<SymbolId>,
+    /// Pure direct call origin of the most recently evaluated `ExprKind::Call`, tagged
+    /// with the exact `ExprId` that produced it so nested calls cannot leak origins.
+    last_call_origin: Option<(ExprId, CallOrigin)>,
+    /// Set to `Some(false)` while checking erased `lemma` arguments or `requires` (and
+    /// induction-hypothesis `requires`) so any reached unproved or gave-up stop site
+    /// marks it `Some(true)` even while `self.quiet > 0`.
+    lemma_check_open: Option<bool>,
 }
 
 pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
@@ -698,7 +718,9 @@ fn run_inner(ws: &Workspace, id: SymbolId, lemma_stack: &[SymbolId]) -> Option<s
         induction: None,
         lemma_stack: lemma_stack.to_vec(),
         verified_lemmas: HashMap::new(),
+        active_lemmas: Vec::new(),
         last_call_origin: None,
+        lemma_check_open: None,
     };
     let mut s = State::new();
     for (i, (name, _)) in f.params.iter().enumerate() {
@@ -1693,6 +1715,12 @@ impl<'a> Engine<'a> {
         fails: bool,
         condition: &dyn Fn(&Self) -> String,
     ) {
+        if let Some(open) = self.lemma_check_open.as_mut()
+            && !s.is_dead()
+            && (self.gave_up || !proved)
+        {
+            *open = true;
+        }
         if self.quiet > 0 {
             return;
         }
@@ -2307,9 +2335,11 @@ impl<'a> Engine<'a> {
             Stmt::Let { name, value, .. } => {
                 self.last_call_origin = None;
                 let v = self.value(*value, s);
-                let origin = matches!(fr.f.exprs[value.0 as usize].kind, ExprKind::Call { .. })
-                    .then(|| self.last_call_origin.take())
-                    .flatten();
+                let origin = self
+                    .last_call_origin
+                    .take()
+                    .filter(|(oid, _)| *oid == *value)
+                    .map(|(_, o)| o);
                 let ty = &fr.ann.tys[value.0 as usize];
                 if *ty == Ty::Bool {
                     self.keep_bool(*value);
@@ -2323,9 +2353,11 @@ impl<'a> Engine<'a> {
             Stmt::Assign { target, value, .. } => {
                 self.last_call_origin = None;
                 let v = self.value(*value, s);
-                let origin = matches!(fr.f.exprs[value.0 as usize].kind, ExprKind::Call { .. })
-                    .then(|| self.last_call_origin.take())
-                    .flatten();
+                let origin = self
+                    .last_call_origin
+                    .take()
+                    .filter(|(oid, _)| *oid == *value)
+                    .map(|(_, o)| o);
                 if let Some(i) = self.lookup(&target.text) {
                     self.assign(i, v, s);
                     if let Some(origin) = origin {
@@ -2435,14 +2467,58 @@ impl<'a> Engine<'a> {
     /// as `send`, `receive`, and `wait` alone do: none of those is an error of an
     /// analysed kind.
     fn select_heads<B>(&mut self, select: &'a Select<B>, s: &mut State) -> Vec<AVal> {
-        (select.arms.iter())
+        enum Prepared<'a> {
+            Call {
+                id: ExprId,
+                span: Span,
+                callee: ExprId,
+                args: &'a [ExprId],
+                inputs: CallInputs,
+            },
+            Other(AVal),
+        }
+        let fr = self.frame();
+        // Pass 1: evaluate every arm's head arguments and `after` expressions in written
+        // order before any select operation validates or assumes its own preconditions
+        // (such as `net_read` / `udp_recv` count bounds).
+        let prepared: Vec<Prepared<'a>> = select
+            .arms
+            .iter()
             .map(|arm| match arm.on {
-                SelectOn::Call(call) => self.value(call, s),
+                SelectOn::Call(call) => {
+                    let ex = &fr.f.exprs[call.0 as usize];
+                    if let ExprKind::Call { callee, args, .. } = &ex.kind {
+                        let inputs = self.eval_call_inputs(call, *callee, args, s);
+                        Prepared::Call {
+                            id: call,
+                            span: ex.span,
+                            callee: *callee,
+                            args,
+                            inputs,
+                        }
+                    } else {
+                        Prepared::Other(self.value(call, s))
+                    }
+                }
                 SelectOn::After(ms) => {
                     self.value(ms, s);
-                    AVal::Top
+                    Prepared::Other(AVal::Top)
                 }
-                SelectOn::Otherwise => AVal::Top,
+                SelectOn::Otherwise => Prepared::Other(AVal::Top),
+            })
+            .collect();
+        // Pass 2: check and apply each select call's operation preconditions and facts.
+        prepared
+            .into_iter()
+            .map(|p| match p {
+                Prepared::Call {
+                    id,
+                    span,
+                    callee,
+                    args,
+                    inputs,
+                } => self.finish_call(id, span, callee, args, inputs, s),
+                Prepared::Other(v) => v,
             })
             .collect()
     }
@@ -3042,15 +3118,13 @@ impl<'a> Engine<'a> {
                 // A `requires` that fails in the task is reported at the `spawn`, so the
                 // sites of the call have the span of the `spawn`.
                 if let ExprKind::Call { callee, args, .. } = &fr.f.exprs[call.0 as usize].kind {
-                    for a in args {
-                        self.value(*a, s);
-                    }
+                    let inputs = self.eval_call_inputs(*call, *callee, args, s);
                     let mut task = s.clone();
                     let outer = self.spawning.replace(e.span);
                     if mutant(79) {
-                        self.call(*call, e.span, *callee, args, s);
+                        self.finish_call(*call, e.span, *callee, args, inputs, s);
                     } else {
-                        self.call(*call, e.span, *callee, args, &mut task);
+                        self.finish_call(*call, e.span, *callee, args, inputs, &mut task);
                     }
                     self.spawning = outer;
                 }
@@ -3147,6 +3221,53 @@ impl<'a> Engine<'a> {
         AVal::Func(sym)
     }
 
+    /// Evaluates call arguments in left-to-right order, capturing each argument's
+    /// local `(id, version)` at the moment that argument is read so later arguments'
+    /// side effects cannot retroactively re-tag an earlier argument's `CallOrigin`.
+    fn eval_args(
+        &mut self,
+        args: &[ExprId],
+        s: &mut State,
+    ) -> (Vec<AVal>, Vec<Option<(u32, u32)>>) {
+        let mut vals = Vec::with_capacity(args.len());
+        let mut locals = Vec::with_capacity(args.len());
+        for &a in args {
+            let local = self.expr_local(a);
+            let val = self.value(a, s);
+            locals.push(local);
+            vals.push(val);
+        }
+        (vals, locals)
+    }
+
+    /// Evaluates the callee (for `Res::CallValue`) and arguments of a call once, in
+    /// left-to-right order, without applying the callee's preconditions or effects.
+    fn eval_call_inputs(
+        &mut self,
+        id: ExprId,
+        callee: ExprId,
+        args: &[ExprId],
+        s: &mut State,
+    ) -> CallInputs {
+        let fr = self.frame();
+        let target = match &fr.ann.res[id.0 as usize] {
+            Res::CallValue => Some(match &fr.f.exprs[callee.0 as usize].kind {
+                ExprKind::Name(n) => match self.lookup(&n.text) {
+                    Some(i) => self.read_local(i, s),
+                    None => AVal::Top,
+                },
+                _ => self.value(callee, s),
+            }),
+            _ => None,
+        };
+        let (vals, arg_locals) = self.eval_args(args, s);
+        CallInputs {
+            target,
+            vals,
+            arg_locals,
+        }
+    }
+
     fn call(
         &mut self,
         id: ExprId,
@@ -3155,13 +3276,31 @@ impl<'a> Engine<'a> {
         args: &'a [ExprId],
         s: &mut State,
     ) -> AVal {
+        let inputs = self.eval_call_inputs(id, callee, args, s);
+        self.finish_call(id, span, callee, args, inputs, s)
+    }
+
+    fn finish_call(
+        &mut self,
+        id: ExprId,
+        span: Span,
+        callee: ExprId,
+        args: &'a [ExprId],
+        inputs: CallInputs,
+        s: &mut State,
+    ) -> AVal {
+        let CallInputs {
+            target,
+            vals,
+            arg_locals,
+        } = inputs;
         let fr = self.frame();
         let ty = &fr.ann.tys[id.0 as usize];
         let res = &fr.ann.res[id.0 as usize];
         self.true_when = None;
+        self.last_call_origin = None;
         match res {
             Res::Variant(_) => {
-                let vals: Vec<AVal> = args.iter().map(|a| self.value(*a, s)).collect();
                 let name = match &fr.f.exprs[callee.0 as usize].kind {
                     ExprKind::Name(n) => &*n.text,
                     _ => "",
@@ -3175,27 +3314,16 @@ impl<'a> Engine<'a> {
                     _ => AVal::Top,
                 }
             }
-            Res::Nominal => {
-                let mut out = AVal::Top;
-                for a in args {
-                    out = self.value(*a, s);
-                }
-                out
-            }
+            Res::Nominal => vals.into_iter().last().unwrap_or(AVal::Top),
             Res::CallValue => {
-                let target = match &fr.f.exprs[callee.0 as usize].kind {
-                    ExprKind::Name(n) => match self.lookup(&n.text) {
-                        Some(i) => self.read_local(i, s),
-                        None => AVal::Top,
-                    },
-                    _ => self.value(callee, s),
-                };
-                let vals: Vec<AVal> = args.iter().map(|a| self.value(*a, s)).collect();
+                let target = target.unwrap_or(AVal::Top);
                 self.true_when = None;
                 self.last_call_origin = None;
                 match target {
-                    AVal::Func(sym) if mutant(80) => self.call_user(id, span, sym, args, vals, s),
-                    AVal::Func(sym) => self.call_named(id, span, sym, args, vals, s),
+                    AVal::Func(sym) if mutant(80) => {
+                        self.call_user(id, span, sym, args, vals, arg_locals, s)
+                    }
+                    AVal::Func(sym) => self.call_named(id, span, sym, args, vals, arg_locals, s),
                     AVal::Lambda => top_of(ty),
                     _ => {
                         self.record(
@@ -3215,22 +3343,17 @@ impl<'a> Engine<'a> {
                 }
             }
             Res::Call(sym) => {
-                let vals: Vec<AVal> = args.iter().map(|a| self.value(*a, s)).collect();
                 self.true_when = None;
                 self.last_call_origin = None;
-                self.call_named(id, span, *sym, args, vals, s)
+                self.call_named(id, span, *sym, args, vals, arg_locals, s)
             }
-            _ => {
-                for a in args {
-                    self.value(*a, s);
-                }
-                top_of(ty)
-            }
+            _ => top_of(ty),
         }
     }
 
     /// A call of the named function `sym`, written out or through a value known to be
     /// it: a prelude function with a row by its row, any other by its contract.
+    #[allow(clippy::too_many_arguments)]
     fn call_named(
         &mut self,
         id: ExprId,
@@ -3238,6 +3361,7 @@ impl<'a> Engine<'a> {
         sym: SymbolId,
         args: &[ExprId],
         vals: Vec<AVal>,
+        arg_locals: Vec<Option<(u32, u32)>>,
         s: &mut State,
     ) -> AVal {
         let row = if self.in_prelude(sym) {
@@ -3246,11 +3370,11 @@ impl<'a> Engine<'a> {
             None
         };
         let Some(row) = row else {
-            return self.call_user(id, span, sym, args, vals, s);
+            return self.call_user(id, span, sym, args, vals, arg_locals, s);
         };
         self.row_checks(span, &row, args, &vals, s);
         if self.callee(sym).is_some_and(|c| !c.f.requires.is_empty()) {
-            let _ = self.call_user(id, span, sym, args, vals.clone(), s);
+            let _ = self.call_user(id, span, sym, args, vals.clone(), arg_locals, s);
         }
         match self.row_result(id, &row, args, &vals, s) {
             Some(v) => v,
@@ -3835,23 +3959,35 @@ impl<'a> Engine<'a> {
             _ => return None,
         };
         let param_slots: Vec<Option<u16>> = (0..law.f.params.len())
-            .map(|i| self.locals.get(i).and_then(|l| l.slot))
+            .map(|i| {
+                self.locals
+                    .get(i)
+                    .filter(|l| matches!(l.ty, Ty::Int(_)))
+                    .and_then(|l| l.slot)
+            })
+            .collect();
+        let common_measures: Vec<usize> = param_slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| slot.map(|_| i))
             .collect();
         // Need at least one integer parameter to serve as the well-founded decreasing measure.
-        if !param_slots.iter().any(Option::is_some) {
+        if common_measures.is_empty() {
             return None;
         }
         Some(Induction {
             target,
             law_frame: law,
             param_slots,
+            common_measures,
             form,
         })
     }
 
     /// Applies the active well-founded induction hypothesis at a recursive call `sym(vals)`
-    /// inside an unfolded callee body, if some integer parameter strictly decreases in `ℕ`
-    /// (`0 <= arg_k < param_k`) and all `requires` of the law hold for `vals`.
+    /// inside an unfolded callee body, if a single common integer parameter strictly
+    /// decreases in `ℕ` (`0 <= arg_k < param_k`) across every recursive call reached so
+    /// far and all `requires` of the law hold (without stopping) for `vals`.
     fn apply_induction(
         &mut self,
         sym: SymbolId,
@@ -3860,26 +3996,24 @@ impl<'a> Engine<'a> {
         ty: &Ty,
         s: &State,
     ) -> Option<AVal> {
-        let ind = self.induction.as_ref()?;
+        let mut ind = self.induction.take()?;
         if ind.target != sym || vals.len() != ind.param_slots.len() || s.is_dead() {
+            self.induction = Some(ind);
             return None;
         }
         let zero = AInt::constant(0);
-        let decreases = ind
-            .param_slots
-            .iter()
-            .zip(vals)
-            .any(|(slot, v)| match (*slot, v) {
+        ind.common_measures
+            .retain(|&k| match (ind.param_slots[k], &vals[k]) {
                 (Some(p_slot), AVal::Int(arg_int)) => {
                     self.implies_le(s, &zero, 0, arg_int)
                         && self.implies_le(s, arg_int, 1, &self.term(p_slot, s))
                 }
                 _ => false,
             });
-        if !decreases {
+        if ind.common_measures.is_empty() {
+            self.induction = Some(ind);
             return None;
         }
-        let ind = self.induction.take()?;
         let mark = self.locals.len();
         let mut st = s.clone();
         let mut law_frame = ind.law_frame;
@@ -3890,8 +4024,11 @@ impl<'a> Engine<'a> {
         self.frames.push(law_frame);
         let mut reqs_ok = true;
         for &req in &law_frame.f.requires {
+            let prev_open = self.lemma_check_open.replace(false);
             let (t, f) = self.cond(req, st.clone());
-            if !f.is_dead() {
+            let had_open = self.lemma_check_open.take().unwrap_or(false);
+            self.lemma_check_open = prev_open;
+            if !f.is_dead() || had_open || self.gave_up || t.is_dead() {
                 reqs_ok = false;
                 break;
             }
@@ -3936,6 +4073,7 @@ impl<'a> Engine<'a> {
     /// A call of a function with a body: each `requires` line is a site, and each
     /// `ensures` line is a fact about the result. Inside a `law`, pure direct callees
     /// are also symbolically unfolded (with well-founded induction when recursive).
+    #[allow(clippy::too_many_arguments)]
     fn call_user(
         &mut self,
         id: ExprId,
@@ -3943,6 +4081,7 @@ impl<'a> Engine<'a> {
         sym: SymbolId,
         args: &[ExprId],
         vals: Vec<AVal>,
+        arg_locals: Vec<Option<(u32, u32)>>,
         s: &mut State,
     ) -> AVal {
         let ty = self.frame().ann.tys[id.0 as usize].clone();
@@ -3957,11 +4096,11 @@ impl<'a> Engine<'a> {
         let is_pure = sig.effects.0 == 0 && sig.inout.is_empty();
         let call_lemma_args: Vec<LemmaArg> =
             if is_pure && (!s.lemma_facts.is_empty() || self.frames.len() == 1) {
-                args.iter()
-                    .zip(&vals)
-                    .map(|(&a, v)| LemmaArg {
+                vals.iter()
+                    .zip(&arg_locals)
+                    .map(|(v, &local)| LemmaArg {
                         val: v.clone(),
-                        local: self.expr_local(a),
+                        local,
                     })
                     .collect()
             } else {
@@ -4013,10 +4152,13 @@ impl<'a> Engine<'a> {
                 if !s.lemma_facts.is_empty() {
                     self.apply_lemma_facts_to_call(sym, &call_lemma_args, &ty, &mut out, s);
                 }
-                self.last_call_origin = Some(CallOrigin {
-                    target: sym,
-                    args: call_lemma_args,
-                });
+                self.last_call_origin = Some((
+                    id,
+                    CallOrigin {
+                        target: sym,
+                        args: call_lemma_args,
+                    },
+                ));
             }
             return out;
         }
@@ -4062,18 +4204,7 @@ impl<'a> Engine<'a> {
         {
             let prev_mark = self.inlined_mark.replace(mark);
             let prev_rets = self.inlined_returns.replace(Vec::new());
-            let prev_ind = self.induction.replace(ind.clone().unwrap_or(Induction {
-                target: sym,
-                law_frame: self.frames[0],
-                param_slots: Vec::new(),
-                form: IndForm::Bound {
-                    result_name: "",
-                    pred: ExprId(0),
-                },
-            }));
-            if ind.is_none() {
-                self.induction = None;
-            }
+            let prev_ind = std::mem::replace(&mut self.induction, ind);
             self.frames.push(callee);
             self.quiet += 1;
             let mut body_s = s.clone();
@@ -4085,10 +4216,13 @@ impl<'a> Engine<'a> {
             }
             self.quiet -= 1;
             self.frames.pop();
-            self.induction = prev_ind;
+            let used_ind = std::mem::replace(&mut self.induction, prev_ind);
+            let ind_valid = used_ind
+                .as_ref()
+                .is_none_or(|i| !i.common_measures.is_empty());
             self.inlined_mark = prev_mark;
             let rets = std::mem::replace(&mut self.inlined_returns, prev_rets).unwrap_or_default();
-            if !rets.is_empty() && !self.gave_up {
+            if ind_valid && !rets.is_empty() && !self.gave_up {
                 let joined = self.join_in(&rets);
                 if joined != AVal::Never {
                     out = joined;
@@ -4113,10 +4247,13 @@ impl<'a> Engine<'a> {
             if !s.lemma_facts.is_empty() {
                 self.apply_lemma_facts_to_call(sym, &call_lemma_args, &ty, &mut out, s);
             }
-            self.last_call_origin = Some(CallOrigin {
-                target: sym,
-                args: call_lemma_args,
-            });
+            self.last_call_origin = Some((
+                id,
+                CallOrigin {
+                    target: sym,
+                    args: call_lemma_args,
+                },
+            ));
         }
         self.true_when = None;
         out
@@ -4148,10 +4285,17 @@ impl<'a> Engine<'a> {
         Some((l.id, l.version))
     }
 
+    /// Whether `id` is a total, pure, non-allocating expression suitable for erased proof
+    /// evaluation (lemma arguments, lemma preconditions, imported predicates, and
+    /// `LemmaFact` arguments): no writes, blocks, loops, lambdas, concurrency, user calls,
+    /// or sequence-constructing prelude calls whose `MAX_LEN` clamp could narrow inputs.
     fn is_lemma_pure_expr(&self, fr: Frame<'a>, id: ExprId) -> bool {
         let mut exprs = Vec::new();
         let mut assigned = Vec::new();
         walk_expr(fr.f, id, &mut exprs, &mut assigned);
+        if !assigned.is_empty() {
+            return false;
+        }
         exprs
             .into_iter()
             .all(|x| match &fr.f.exprs[x.0 as usize].kind {
@@ -4161,17 +4305,36 @@ impl<'a> Engine<'a> {
                 | ExprKind::Try(_)
                 | ExprKind::Select(_)
                 | ExprKind::Spawn(_) => false,
-                ExprKind::Call { .. } => {
-                    if let Res::Call(sym) = fr.ann.res[x.0 as usize]
-                        && self.in_prelude(sym)
-                        && let Some(Iface::Function(sig)) =
-                            self.ws.ifaces.get(sym as usize).and_then(Option::as_ref)
-                        && sig.effects.0 == 0
-                        && sig.inout.is_empty()
-                    {
-                        facts::find(self.symbol_name(sym)).is_some_and(|r| r.checks.is_empty())
-                    } else {
-                        false
+                ExprKind::Call { inout_args, .. } => {
+                    if !inout_args.is_empty() {
+                        return false;
+                    }
+                    match fr.ann.res[x.0 as usize] {
+                        Res::Variant(_) | Res::Nominal => true,
+                        Res::Call(sym) => {
+                            self.in_prelude(sym)
+                                && matches!(
+                                    self.ws.ifaces.get(sym as usize).and_then(Option::as_ref),
+                                    Some(Iface::Function(sig))
+                                        if sig.effects.0 == 0 && sig.inout.is_empty()
+                                )
+                                && facts::find(self.symbol_name(sym)).is_some_and(|r| {
+                                    r.checks.is_empty()
+                                        && matches!(
+                                            r.gives,
+                                            facts::Gives::Top
+                                                | facts::Gives::Int(_)
+                                                | facts::Gives::SomeInt(_)
+                                                | facts::Gives::Same(_)
+                                                | facts::Gives::SomeSame(_)
+                                                | facts::Gives::Checked(_)
+                                                | facts::Gives::Min
+                                                | facts::Gives::Max
+                                                | facts::Gives::TrueWhen(..)
+                                        )
+                                })
+                        }
+                        _ => false,
                     }
                 }
                 _ => true,
@@ -4402,22 +4565,42 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// Evaluates `lemma [module.]name(args)`: verifies the lemma's `requires` and that
-    /// the named `law` is acyclic and proved; only when both hold does it import the
-    /// lemma's conclusion into `s`.
+    /// Evaluates `lemma [module.]name(args)`: guards against recursive lemma entry,
+    /// verifies that the arguments and `requires` are pure, total, and proved not to stop,
+    /// and verifies that the named `law` is acyclic and proved; only when all hold does
+    /// it import the lemma's conclusion into `s`. Because `lemma` is erased at runtime,
+    /// neither its arguments nor its `requires` may narrow or mutate `s`.
     fn apply_lemma(&mut self, span: Span, args: &[ExprId], s: &mut State) {
         let Some(lemma_sym) = self.frame().ann.lemmas.get(&span.start).copied() else {
-            for &a in args {
-                self.value(a, s);
-            }
             return;
         };
-        let mut arg_vals = Vec::with_capacity(args.len());
-        let mut arg_locals = Vec::with_capacity(args.len());
-        for &a in args {
-            arg_locals.push(self.expr_local(a));
-            arg_vals.push(self.value(a, s));
+        let lname = self.symbol_name(lemma_sym);
+        if self.active_lemmas.contains(&lemma_sym) || self.lemma_stack.contains(&lemma_sym) {
+            self.record(
+                s,
+                span,
+                Kind::Requires,
+                ANY_REQUIRES,
+                lname,
+                false,
+                false,
+                &|_| format!("cyclic lemma `{lname}`"),
+            );
+            return;
         }
+        self.active_lemmas.push(lemma_sym);
+        self.apply_lemma_inner(lemma_sym, lname, span, args, s);
+        self.active_lemmas.pop();
+    }
+
+    fn apply_lemma_inner(
+        &mut self,
+        lemma_sym: SymbolId,
+        lname: &'a str,
+        span: Span,
+        args: &[ExprId],
+        s: &mut State,
+    ) {
         let Some(mut lemma) = self.law_frame(lemma_sym) else {
             return;
         };
@@ -4426,23 +4609,78 @@ impl<'a> Engine<'a> {
         else {
             return;
         };
-        if lemma.f.params.len() != arg_vals.len() || sig.params.len() != arg_vals.len() {
+        if lemma.f.params.len() != args.len() || sig.params.len() != args.len() {
             return;
         }
-        let lname = self.symbol_name(lemma_sym);
+        let caller = self.frame();
+        let args_pure = args.iter().all(|&a| self.is_lemma_pure_expr(caller, a));
+        let mut arg_vals = Vec::with_capacity(args.len());
+        let mut arg_locals = Vec::with_capacity(args.len());
+        let mut args_safe = args_pure;
+        if args_pure {
+            let mut eval_s = s.clone();
+            let prev_open = self.lemma_check_open.replace(false);
+            self.quiet += 1;
+            for &a in args {
+                arg_locals.push(self.expr_local(a));
+                arg_vals.push(self.value(a, &mut eval_s));
+            }
+            self.quiet -= 1;
+            let had_open = self.lemma_check_open.take().unwrap_or(false);
+            self.lemma_check_open = prev_open;
+            if had_open || self.gave_up || (!s.is_dead() && eval_s.is_dead()) {
+                args_safe = false;
+            }
+        }
+        if !args_safe {
+            self.record(
+                s,
+                span,
+                Kind::Requires,
+                ANY_REQUIRES,
+                lname,
+                false,
+                false,
+                &|_| {
+                    format!("the arguments of `lemma {lname}` must be pure and proved not to stop")
+                },
+            );
+            return;
+        }
+        let mut req_s = s.clone();
         let mark = self.locals.len();
         lemma.base = mark;
         for ((p, _), (v, (_, pt))) in lemma.f.params.iter().zip(arg_vals.iter().zip(&sig.params)) {
-            self.declare(&p.text, pt, v.clone(), s);
+            self.declare(&p.text, pt, v.clone(), &mut req_s);
         }
         let mut all_reqs_proved = true;
         for (i, &line) in lemma.f.requires.iter().enumerate() {
+            if !self.is_lemma_pure_expr(lemma, line) {
+                self.record(
+                    s,
+                    span,
+                    Kind::Requires,
+                    i as u16,
+                    lname,
+                    false,
+                    false,
+                    &|_| format!("the `requires` of `lemma {lname}` must be pure and total"),
+                );
+                if !s.is_dead() {
+                    all_reqs_proved = false;
+                }
+                continue;
+            }
+            let prev_open = self.lemma_check_open.replace(false);
             self.frames.push(lemma);
             self.quiet += 1;
-            let (t, f) = self.cond(line, s.clone());
+            let (t, f) = self.cond(line, req_s.clone());
             self.quiet -= 1;
             self.frames.pop();
-            let proved = f.is_dead();
+            let had_open = self.lemma_check_open.take().unwrap_or(false);
+            self.lemma_check_open = prev_open;
+            let proved = f.is_dead() && !had_open && !self.gave_up;
+            let fails = t.is_dead() && !had_open && !self.gave_up;
             let text = if self.quiet == 0 && !proved && !s.is_dead() {
                 self.requires_text(lemma, line, args)
             } else {
@@ -4455,11 +4693,11 @@ impl<'a> Engine<'a> {
                 i as u16,
                 lname,
                 proved,
-                t.is_dead(),
+                fails,
                 &|_| text.clone(),
             );
             if proved {
-                *s = t;
+                req_s = t;
             } else if !s.is_dead() {
                 all_reqs_proved = false;
             }
@@ -4477,24 +4715,31 @@ impl<'a> Engine<'a> {
             false,
             &|_| proof_err.clone(),
         );
-        if !all_reqs_proved || !proof_ok || s.is_dead() {
-            self.pop_locals(mark, s);
+        if !all_reqs_proved || !proof_ok || s.is_dead() || req_s.is_dead() {
+            self.pop_locals(mark, &mut req_s);
             return;
         }
         let Some(conclusion) = self.extract_lemma_conclusion(lemma) else {
-            self.pop_locals(mark, s);
+            self.pop_locals(mark, &mut req_s);
             return;
         };
         match conclusion {
             LemmaConclusion::PurePred(pred) => {
+                let prev_open = self.lemma_check_open.replace(false);
                 self.frames.push(lemma);
                 self.quiet += 1;
                 let prev_law = self.law;
                 self.law = true;
-                let mut t = self.cond(pred, s.clone()).0;
+                let mut t = self.cond(pred, req_s.clone()).0;
                 self.law = prev_law;
                 self.quiet -= 1;
                 self.frames.pop();
+                let had_open = self.lemma_check_open.take().unwrap_or(false);
+                self.lemma_check_open = prev_open;
+                if had_open || self.gave_up {
+                    self.pop_locals(mark, &mut req_s);
+                    return;
+                }
                 // Propagate `apart` facts from the temporary param slots back to caller slots.
                 for (j, val) in arg_vals.iter().enumerate() {
                     if let (Some(src_slot), AVal::Int(ai)) = (self.locals[mark + j].slot, val)
@@ -4525,7 +4770,7 @@ impl<'a> Engine<'a> {
                     } else {
                         None
                     };
-                    let mut st = s.clone();
+                    let mut st = req_s.clone();
                     let raw = self.value(ca, &mut st);
                     let settled = self.settle(raw, mark, &st);
                     target_args.push(LemmaArg {
@@ -4535,7 +4780,7 @@ impl<'a> Engine<'a> {
                 }
                 self.quiet -= 1;
                 self.frames.pop();
-                self.pop_locals(mark, s);
+                self.pop_locals(mark, &mut req_s);
                 let lemma_args: Vec<LemmaArg> = arg_vals
                     .into_iter()
                     .zip(arg_locals)

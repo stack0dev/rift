@@ -70,13 +70,130 @@ fn analyze<'a>(f: &'a FnDef, ann: &'a Annotations) -> Analysis<'a> {
 }
 
 /// Whether the record a record update copies is evaluated after its written fields
-/// instead of before them. It is when the record is a plain local variable: reading a
-/// local has no effect and cannot fail, so the order cannot be observed, and reading
-/// it last lets that read be the variable's last, so the update can happen in place.
-/// The compiler and this analysis must agree on the order.
-pub fn record_base_last(f: &FnDef, ann: &Annotations, base: ExprId) -> bool {
-    matches!(f.exprs[base.0 as usize].kind, ExprKind::Name(_))
-        && matches!(ann.res[base.0 as usize], Res::None)
+/// instead of before them. It is when the record is a plain local variable that none of
+/// the written field expressions assign or pass as `inout`: reading an unmodified local
+/// has no effect and cannot fail, so the order cannot be observed, and reading it last
+/// lets that read be the variable's last, so the update can happen in place.
+/// The compiler, typed lowering, and this analysis must agree on the order.
+pub fn record_base_last(
+    f: &FnDef,
+    ann: &Annotations,
+    base: ExprId,
+    fields: &[(Ident, ExprId)],
+) -> bool {
+    let ExprKind::Name(n) = &f.exprs[base.0 as usize].kind else {
+        return false;
+    };
+    if !matches!(ann.res[base.0 as usize], Res::None) {
+        return false;
+    }
+    !fields
+        .iter()
+        .any(|(_, v)| expr_writes_local(f, *v, &n.text))
+}
+
+fn expr_writes_local(f: &FnDef, id: ExprId, name: &str) -> bool {
+    match &f.exprs[id.0 as usize].kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Text(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Bytes(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Name(_)
+        | ExprKind::Unit
+        | ExprKind::Lambda(_) => false,
+        ExprKind::Field(x, _) | ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => {
+            expr_writes_local(f, *x, name)
+        }
+        ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+            expr_writes_local(f, *l, name) || expr_writes_local(f, *r, name)
+        }
+        ExprKind::List(items) => items.iter().any(|&x| expr_writes_local(f, x, name)),
+        ExprKind::Record { base, fields, .. } => {
+            base.is_some_and(|b| expr_writes_local(f, b, name))
+                || fields.iter().any(|(_, v)| expr_writes_local(f, *v, name))
+        }
+        ExprKind::Call {
+            callee,
+            args,
+            inout_args,
+            ..
+        } => {
+            expr_writes_local(f, *callee, name)
+                || args.iter().any(|&a| expr_writes_local(f, a, name))
+                || inout_args.iter().any(|&i| {
+                    args.get(i as usize).is_some_and(|&arg_id| {
+                        matches!(&f.exprs[arg_id.0 as usize].kind, ExprKind::Name(n) if &*n.text == name)
+                    })
+                })
+        }
+        ExprKind::If(c, a, b) => {
+            expr_writes_local(f, *c, name)
+                || expr_writes_local(f, *a, name)
+                || expr_writes_local(f, *b, name)
+        }
+        ExprKind::Match(s, arms) => {
+            expr_writes_local(f, *s, name)
+                || arms.iter().any(|(_, v)| expr_writes_local(f, *v, name))
+        }
+        ExprKind::Select(sel) => sel.arms.iter().any(|arm| {
+            let head = match arm.on {
+                SelectOn::Call(e) | SelectOn::After(e) => expr_writes_local(f, e, name),
+                SelectOn::Otherwise => false,
+            };
+            head || expr_writes_local(f, arm.body, name)
+        }),
+        ExprKind::Block(b, v) => {
+            block_writes_local(f, b, name) || v.is_some_and(|x| expr_writes_local(f, x, name))
+        }
+    }
+}
+
+fn block_writes_local(f: &FnDef, b: &Block, name: &str) -> bool {
+    b.stmts.iter().any(|st| stmt_writes_local(f, st, name))
+}
+
+fn stmt_writes_local(f: &FnDef, st: &Stmt, name: &str) -> bool {
+    match st {
+        Stmt::Let { value, .. } => expr_writes_local(f, *value, name),
+        Stmt::Assign { target, value, .. } => {
+            &*target.text == name || expr_writes_local(f, *value, name)
+        }
+        Stmt::If {
+            cond, then, els, ..
+        } => {
+            expr_writes_local(f, *cond, name)
+                || block_writes_local(f, then, name)
+                || match els.as_deref() {
+                    Some(Else::Block(b)) => block_writes_local(f, b, name),
+                    Some(Else::If(s)) => stmt_writes_local(f, s, name),
+                    None => false,
+                }
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_writes_local(f, *cond, name) || block_writes_local(f, body, name)
+        }
+        Stmt::For { iter, body, .. } => {
+            expr_writes_local(f, *iter, name) || block_writes_local(f, body, name)
+        }
+        Stmt::Match { scrut, arms, .. } => {
+            expr_writes_local(f, *scrut, name)
+                || arms.iter().any(|a| block_writes_local(f, &a.body, name))
+        }
+        Stmt::Select { select, .. } => select.arms.iter().any(|arm| {
+            let head = match arm.on {
+                SelectOn::Call(e) | SelectOn::After(e) => expr_writes_local(f, e, name),
+                SelectOn::Otherwise => false,
+            };
+            head || block_writes_local(f, &arm.body, name)
+        }),
+        Stmt::Return { value, .. } => value.is_some_and(|v| expr_writes_local(f, v, name)),
+        Stmt::Expr { expr, .. } => expr_writes_local(f, *expr, name),
+        Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Consume { .. } | Stmt::Lemma { .. } => {
+            false
+        }
+    }
 }
 
 /// The last reads in the body of a function value written in `f`. Its parameters and
@@ -376,7 +493,7 @@ impl<'a> Analysis<'a> {
             }
             ExprKind::Record { fields, base, .. } => {
                 let mut live = out;
-                let last = base.filter(|b| record_base_last(self.f, self.ann, *b));
+                let last = base.filter(|b| record_base_last(self.f, self.ann, *b, fields));
                 if let Some(b) = last {
                     live = self.expr(b, live);
                 }
@@ -686,7 +803,7 @@ impl<'a> TakeScan<'a> {
                 if let Some(b) = base {
                     match (self.local(*b), &self.ann.res[id.0 as usize]) {
                         (Some(name), Res::Record(order, _))
-                            if record_base_last(self.f, self.ann, *b) =>
+                            if record_base_last(self.f, self.ann, *b, fields) =>
                         {
                             out.push(Use {
                                 name,

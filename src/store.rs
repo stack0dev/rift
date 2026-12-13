@@ -1787,13 +1787,53 @@ impl Workspace {
                     .get()
                     .is_some_and(|v| v[u as usize].get().is_some())
         };
-        let users: Vec<SymbolId> = [&self.iface_dependents, &self.body_dependents]
+        let mut users: Vec<SymbolId> = [&self.iface_dependents, &self.body_dependents]
             .into_iter()
             .filter_map(|d| d.get(id as usize))
             .flat_map(IdSet::iter)
             .copied()
             .filter(|&u| u != id && made(u))
             .collect();
+        // A definition using `lemma` depends on the proofs of every definition reachable
+        // from its lemmas (which may be multiple hops away), and a direct caller of that
+        // definition can evaluate a `lemma` inside its `requires` contract. Drop any
+        // cached typed form or proof analysis for affected `lemma_users` and their
+        // direct callers.
+        if !self.lemma_users.is_empty() {
+            let mut seen: HashSet<SymbolId> = HashSet::from([id]);
+            let mut stack: Vec<SymbolId> = vec![id];
+            let mut hit_lemma_users: Vec<SymbolId> = Vec::new();
+            while let Some(cur) = stack.pop() {
+                for deps in [&self.iface_dependents, &self.body_dependents] {
+                    if let Some(set) = deps.get(cur as usize) {
+                        for &u in set.iter() {
+                            if seen.insert(u) {
+                                if self.lemma_users.contains(&u) {
+                                    hit_lemma_users.push(u);
+                                }
+                                stack.push(u);
+                            }
+                        }
+                    }
+                }
+            }
+            for u in hit_lemma_users {
+                if u != id && made(u) {
+                    users.push(u);
+                }
+                for deps in [&self.iface_dependents, &self.body_dependents] {
+                    if let Some(set) = deps.get(u as usize) {
+                        for &caller in set.iter() {
+                            if caller != id && made(caller) {
+                                users.push(caller);
+                            }
+                        }
+                    }
+                }
+            }
+            users.sort_unstable();
+            users.dedup();
+        }
         for u in users {
             self.drop_typed(u);
         }
@@ -3243,7 +3283,14 @@ impl Workspace {
                 affected.extend(more);
             }
             if !self.lemma_users.is_empty() && !affected.is_empty() {
-                affected.extend(self.lemma_users.iter().copied());
+                for &u in &self.lemma_users {
+                    affected.insert(u);
+                    for deps in [&self.iface_dependents, &self.body_dependents] {
+                        if let Some(set) = deps.get(u as usize) {
+                            affected.extend(set.iter().copied());
+                        }
+                    }
+                }
             }
             affected.into_iter().collect()
         };
@@ -3367,6 +3414,21 @@ impl Workspace {
         changed.dedup();
         for &id in &changed {
             self.index_diags(id);
+            let stale = self
+                .analysed
+                .get()
+                .and_then(|v| v[id as usize].get())
+                .is_some_and(|cached| {
+                    let next = self.defs[id as usize]
+                        .as_ref()
+                        .and_then(|e| e.stops.as_ref())
+                        .map(|r| tir::Proofs::of(&r.sites, r.gave_up))
+                        .unwrap_or_default();
+                    cached.proofs != next
+                });
+            if stale {
+                self.drop_typed(id);
+            }
         }
         changed
     }
@@ -3416,11 +3478,23 @@ impl Workspace {
                 key = key.wrapping_add(below.wrapping_mul(7));
             }
         }
-        if let Some(ann) = e.ann.as_deref()
-            && !ann.lemmas.is_empty()
-        {
-            // A `lemma` depends on the proof of the named law and every non-prelude
-            // definition reachable from it, at arbitrary depth.
+        let mut lemma_roots: Vec<SymbolId> = Vec::new();
+        if let Some(ann) = e.ann.as_deref() {
+            lemma_roots.extend(ann.lemmas.values().copied());
+        }
+        for &d in e.iface_deps.syms.iter().chain(&e.body_deps.syms) {
+            if d != id
+                && self.lemma_users.contains(&d)
+                && let Some(dep) = self.defs.get(d as usize).and_then(Option::as_ref)
+                && let Some(ann) = dep.ann.as_deref()
+            {
+                lemma_roots.extend(ann.lemmas.values().copied());
+            }
+        }
+        if !lemma_roots.is_empty() {
+            // A `lemma` (in `id` itself or in a direct callee's contract) depends on the
+            // proof of the named law and every non-prelude definition reachable from it,
+            // at arbitrary depth.
             let in_prelude = |d: SymbolId| {
                 let module = self
                     .headers
@@ -3431,7 +3505,7 @@ impl Workspace {
             };
             let mut seen: HashSet<SymbolId> = HashSet::from([id]);
             let mut stack: Vec<SymbolId> = Vec::new();
-            for &lsym in ann.lemmas.values() {
+            for lsym in lemma_roots {
                 if seen.insert(lsym) {
                     stack.push(lsym);
                 }

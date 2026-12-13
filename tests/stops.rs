@@ -1733,3 +1733,1145 @@ function main() -> Unit {
         "lemma must be erased in freestanding C:\n{c_src}"
     );
 }
+
+#[test]
+fn erased_lemma_arguments_cannot_narrow_or_mutate_caller_state() {
+    let src = r#"module lem_arg_sound
+
+law refl(n: I64) {
+  return n == n
+}
+
+function liar(x: I64) -> I64
+ensures result == x && result > 0
+{
+  return 1 / 0
+}
+
+function div_arg(x: I64) -> I64
+requires x >= 0
+{
+  lemma refl(1 / x)
+  return 2 / x
+}
+
+function assign_arg() -> I64 {
+  var x = 0
+  lemma refl(if true { x = 1; 2 } else { 3 })
+  return 5 / x
+}
+
+function call_arg(x: I64) -> I64
+requires x >= 0
+{
+  lemma refl(liar(x))
+  return 2 / x
+}
+function range_arg(n: I64) -> I64 {
+  lemma refl(list_length<I64>(list_range(-9223372036854775808, n)))
+  return 1 / n
+}
+
+law range_size(n: I64) {
+  return list_length<I64>(list_range(-9223372036854775808, n)) <= 9223372036854775807
+}
+
+function range_conclusion(n: I64) -> I64 {
+  lemma range_size(n)
+  return 1 / n
+}
+
+law nz_of_ge1(k: I64)
+requires k >= 1
+{
+  return k != 0
+}
+
+function safe_arith_and_prelude_args(x: I64, xs: List<I64>) -> I64
+requires x >= 0
+requires x <= 10
+requires list_length<I64>(xs) >= 1
+{
+  lemma nz_of_ge1(x + 1)
+  lemma nz_of_ge1(list_length<I64>(xs))
+  return (10 / (x + 1)) + (10 / list_length<I64>(xs))
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("lem_arg_sound.rift".into(), src.into())], 1);
+    assert!(ws.diagnostics().is_empty(), "{:?}", ws.diagnostics());
+    ws.prove_stops();
+
+    for (fname, args) in [
+        ("div_arg", vec![Value::Int(0)]),
+        ("assign_arg", vec![]),
+        ("call_arg", vec![Value::Int(0)]),
+        ("range_arg", vec![Value::Int(0)]),
+        ("range_conclusion", vec![Value::Int(0)]),
+    ] {
+        let id = ws.lookup("lem_arg_sound", fname).unwrap();
+        let sites = ws.stop_sites(id).unwrap();
+        if fname != "range_conclusion" {
+            assert!(
+                sites
+                    .iter()
+                    .any(|s| s.kind == rift::stops::Kind::Requires && s.verdict != Verdict::Proved),
+                "expected open lemma argument site in `{fname}`, got: {sites:?}"
+            );
+        }
+        let div_site = sites
+            .iter()
+            .find(|s| s.kind == rift::stops::Kind::ZeroDivision)
+            .unwrap_or_else(|| panic!("missing ZeroDivision site in `{fname}`: {sites:?}"));
+        assert_ne!(
+            div_site.verdict,
+            Verdict::Proved,
+            "soundness failure: `{fname}` must not prove division via erased lemma"
+        );
+        for audit in [false, true] {
+            let (mut run_ws, _) =
+                Workspace::build(vec![("lem_arg_sound.rift".into(), src.into())], 1);
+            if audit {
+                run_ws.audit_proofs();
+            }
+            let run_id = run_ws.lookup("lem_arg_sound", fname).unwrap();
+            for native in [Native::Off, Native::Tir, Native::Typed] {
+                let mut buf = Vec::new();
+                let mut host = LiveHost::new(&mut buf, false);
+                let err = vm::run(
+                    &run_ws,
+                    run_id,
+                    args.clone(),
+                    &mut host,
+                    Limits {
+                        max_steps: Some(10_000),
+                        native,
+                        tasks: 1,
+                    },
+                )
+                .unwrap_err();
+                assert!(
+                    err.message.contains("zero"),
+                    "expected divide-by-zero in `{fname}` ({native:?}, audit={audit}), got: {}",
+                    err.message
+                );
+            }
+        }
+    }
+
+    // Positive control: total arithmetic and non-allocating prelude calls still work.
+    let ok_id = ws
+        .lookup("lem_arg_sound", "safe_arith_and_prelude_args")
+        .unwrap();
+    let ok_sites = ws.stop_sites(ok_id).unwrap();
+    assert!(
+        ok_sites.iter().all(|s| s.verdict == Verdict::Proved),
+        "expected all sites proved in `safe_arith_and_prelude_args`, got: {ok_sites:?}"
+    );
+}
+
+#[test]
+fn erased_lambda_inside_lemma_argument_does_not_crash_tir_or_shift_indices() {
+    let src = r#"module lem_lambda
+
+law refl(n: I64) {
+  return n == n
+}
+
+function run_with_lambdas() -> I64 {
+  lemma refl(
+    list_length<I64>(
+      list_map<I64, I64>(
+        [1],
+        fn(x: I64) -> I64 { return x }
+      )
+    )
+  )
+  const add_one = fn(y: I64) -> I64 { return y + 41 }
+  return add_one(1)
+}
+"#;
+    for audit in [false, true] {
+        let (mut ws, _) = Workspace::build(vec![("lem_lambda.rift".into(), src.into())], 1);
+        assert!(ws.diagnostics().is_empty(), "{:?}", ws.diagnostics());
+        if audit {
+            ws.audit_proofs();
+        }
+        ws.prove_stops();
+        let id = ws.lookup("lem_lambda", "run_with_lambdas").unwrap();
+        for native in [Native::Off, Native::Tir, Native::Typed] {
+            let mut buf = Vec::new();
+            let mut host = LiveHost::new(&mut buf, false);
+            let val = vm::run(
+                &ws,
+                id,
+                vec![],
+                &mut host,
+                Limits {
+                    max_steps: Some(10_000),
+                    native,
+                    tasks: 1,
+                },
+            )
+            .unwrap_or_else(|e| panic!("failed ({native:?}, audit={audit}): {e:?}"));
+            assert_eq!(val, Value::Int(42));
+        }
+    }
+}
+
+#[test]
+fn stopping_lemma_requires_cannot_prove_subsequent_sites() {
+    let src = r#"module lem_req_stop
+
+law tricky(n: I64)
+requires 1 / n >= -1
+{
+  return n == n
+}
+
+function call_zero() -> I64 {
+  lemma tricky(0)
+  return 1 / 0
+}
+
+function call_nonneg(n: I64) -> I64
+requires n >= 0
+{
+  lemma tricky(n)
+  return 2 / n
+}
+
+law diverging_req(n: I64)
+requires (if n > 0 { 1 } else { while true { continue } 1 }) == 1
+{
+  return n > 0
+}
+
+function call_diverging(n: I64) -> I64 {
+  lemma diverging_req(n)
+  return 7 / n
+}
+
+law cyclic_req(n: I64)
+requires (if true { lemma cyclic_req(n); 1 } else { 1 }) == 1
+{
+  return true
+}
+
+function call_cyclic() -> I64 {
+  lemma cyclic_req(0)
+  return 0
+}
+
+law safe_tricky(n: I64)
+requires n >= 1
+requires 1 / n >= -1
+{
+  return n == n
+}
+
+function call_pos(n: I64) -> I64
+requires n >= 1
+{
+  lemma safe_tricky(n)
+  return 2 / n
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("lem_req_stop.rift".into(), src.into())], 1);
+    ws.prove_stops();
+
+    for (fname, args) in [
+        ("call_zero", vec![]),
+        ("call_nonneg", vec![Value::Int(0)]),
+        ("call_diverging", vec![Value::Int(0)]),
+    ] {
+        let id = ws.lookup("lem_req_stop", fname).unwrap();
+        let sites = ws.stop_sites(id).unwrap();
+        assert!(
+            sites
+                .iter()
+                .any(|s| s.kind == rift::stops::Kind::Requires && s.verdict != Verdict::Proved),
+            "expected unproved lemma requires in `{fname}`, got: {sites:?}"
+        );
+        let div_site = sites
+            .iter()
+            .find(|s| s.kind == rift::stops::Kind::ZeroDivision)
+            .unwrap();
+        assert_ne!(
+            div_site.verdict,
+            Verdict::Proved,
+            "soundness failure: stopping lemma requires proved division in `{fname}`"
+        );
+        for audit in [false, true] {
+            let (mut run_ws, _) =
+                Workspace::build(vec![("lem_req_stop.rift".into(), src.into())], 1);
+            if audit {
+                run_ws.audit_proofs();
+            }
+            let run_id = run_ws.lookup("lem_req_stop", fname).unwrap();
+            for native in [Native::Off, Native::Tir, Native::Typed] {
+                let mut buf = Vec::new();
+                let mut host = LiveHost::new(&mut buf, false);
+                let err = vm::run(
+                    &run_ws,
+                    run_id,
+                    args.clone(),
+                    &mut host,
+                    Limits {
+                        max_steps: Some(10_000),
+                        native,
+                        tasks: 1,
+                    },
+                )
+                .unwrap_err();
+                assert!(
+                    err.message.contains("zero"),
+                    "expected divide-by-zero in `{fname}` ({native:?}, audit={audit}), got: {}",
+                    err.message
+                );
+            }
+        }
+    }
+
+    // Recursive lemma in precondition must be rejected without overflowing the stack.
+    let cyc_id = ws.lookup("lem_req_stop", "call_cyclic").unwrap();
+    let cyc_sites = ws.stop_sites(cyc_id).unwrap();
+    assert!(
+        cyc_sites
+            .iter()
+            .any(|s| s.kind == rift::stops::Kind::Requires && s.verdict != Verdict::Proved),
+        "expected cyclic lemma precondition to stay open, got: {cyc_sites:?}"
+    );
+
+    // Positive control: when `n >= 1`, `1 / n >= -1` is proved safe and true.
+    let pos_id = ws.lookup("lem_req_stop", "call_pos").unwrap();
+    let pos_sites = ws.stop_sites(pos_id).unwrap();
+    assert!(
+        pos_sites.iter().all(|s| s.verdict == Verdict::Proved),
+        "expected all sites proved in `call_pos`, got: {pos_sites:?}"
+    );
+}
+
+#[test]
+fn record_update_preserves_left_to_right_order_when_field_mutates_base() {
+    let src = r#"module rec_order
+
+type Pair = record {
+  x: I64,
+  y: I64,
+}
+
+function zero_pair(inout p: Pair) -> I64 {
+  p = Pair { x: 0, y: 4 }
+  return 5
+}
+
+function block_mutate() -> I64 {
+  var p = Pair { x: 1, y: 2 }
+  const q = Pair { ..p, y: if true { p = Pair { x: 0, y: 4 }; 5 } else { 6 } }
+  return 10 / q.x
+}
+
+function inout_mutate() -> I64 {
+  var p = Pair { x: 1, y: 2 }
+  const q = Pair { ..p, y: zero_pair(inout p) }
+  return 10 / q.x
+}
+
+law block_mutate_positive() {
+  return block_mutate() > 0
+}
+"#;
+    for audit in [false, true] {
+        let (mut ws, _) = Workspace::build(vec![("rec_order.rift".into(), src.into())], 1);
+        assert!(ws.diagnostics().is_empty(), "{:?}", ws.diagnostics());
+        if audit {
+            ws.audit_proofs();
+        }
+        ws.prove_stops();
+        let law_id = ws.lookup("rec_order", "block_mutate_positive").unwrap();
+        assert_eq!(
+            rift::stops::law::verdict(&ws, law_id),
+            Some(rift::stops::law::LawVerdict::Proved),
+            "expected `block_mutate_positive` law to be proved"
+        );
+        for fname in ["block_mutate", "inout_mutate"] {
+            let id = ws.lookup("rec_order", fname).unwrap();
+            for native in [Native::Off, Native::Tir, Native::Typed] {
+                let mut buf = Vec::new();
+                let mut host = LiveHost::new(&mut buf, false);
+                let val = vm::run(
+                    &ws,
+                    id,
+                    vec![],
+                    &mut host,
+                    Limits {
+                        max_steps: Some(10_000),
+                        native,
+                        tasks: 1,
+                    },
+                )
+                .unwrap_or_else(|e| panic!("`{fname}` failed ({native:?}, audit={audit}): {e:?}"));
+                assert_eq!(
+                    val,
+                    Value::Int(10),
+                    "expected base read before field mutation in `{fname}` ({native:?}, audit={audit})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn call_origin_tracks_pre_mutation_argument_version() {
+    let src = r#"module call_origin_order
+
+type Id = nominal I64
+
+function first(a: I64, b: I64) -> I64 {
+  return a
+}
+
+law good(a: I64, b: I64)
+requires a > 0
+{
+  return first(a, b) > 0
+}
+
+function one() -> I64 {
+  return 1
+}
+
+law one_pos() {
+  return one() > 0
+}
+
+function bad() -> I64 {
+  var x = 0
+  const r = first(x, if true { x = 1; 2 } else { 3 })
+  lemma good(x, 2)
+  return 10 / r
+}
+
+function nominal_after() -> I64 {
+  const x = Id(one() & 0)
+  lemma one_pos()
+  return 10 / x.value
+}
+
+function nominal_before() -> I64 {
+  lemma one_pos()
+  const x = Id(one() & 0)
+  return 10 / x.value
+}
+
+function assign_nested() -> I64 {
+  var x = 1
+  x = one() & 0
+  lemma one_pos()
+  return 10 / x
+}
+
+function variant_nested() -> I64 {
+  const opt = Some(one() & 0)
+  lemma one_pos()
+  match opt {
+    Some(v) => { return 10 / v }
+    None => { return 0 }
+  }
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("call_origin_order.rift".into(), src.into())], 1);
+    assert!(ws.diagnostics().is_empty(), "{:?}", ws.diagnostics());
+    ws.prove_stops();
+    for fname in [
+        "bad",
+        "nominal_after",
+        "nominal_before",
+        "assign_nested",
+        "variant_nested",
+    ] {
+        let id = ws.lookup("call_origin_order", fname).unwrap();
+        let sites = ws.stop_sites(id).unwrap();
+        let div_site = sites
+            .iter()
+            .find(|s| s.kind == rift::stops::Kind::ZeroDivision)
+            .unwrap();
+        assert_ne!(
+            div_site.verdict,
+            Verdict::Proved,
+            "soundness failure in `{fname}`: CallOrigin leaked or mis-versioned: {sites:?}"
+        );
+        for audit in [false, true] {
+            let (mut run_ws, _) =
+                Workspace::build(vec![("call_origin_order.rift".into(), src.into())], 1);
+            if audit {
+                run_ws.audit_proofs();
+            }
+            let run_id = run_ws.lookup("call_origin_order", fname).unwrap();
+            for native in [Native::Off, Native::Tir, Native::Typed] {
+                let mut buf = Vec::new();
+                let mut host = LiveHost::new(&mut buf, false);
+                let err = vm::run(
+                    &run_ws,
+                    run_id,
+                    vec![],
+                    &mut host,
+                    Limits {
+                        max_steps: Some(10_000),
+                        native,
+                        tasks: 1,
+                    },
+                )
+                .unwrap_err();
+                assert!(
+                    err.message.contains("zero"),
+                    "expected divide-by-zero in `{fname}` ({native:?}, audit={audit}), got: {}",
+                    err.message
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn while_condition_writes_and_inout_persist_in_tir_and_jit() {
+    let src = r#"module while_cond_writes
+
+function more(inout x: I64) -> Bool {
+  if x <= 0 {
+    return false
+  }
+  x = x - 1
+  return true
+}
+
+function count_down_inout(n: I64) -> I64 {
+  var x = n
+  var steps = 0
+  while more(inout x) {
+    steps = steps + 1
+    continue
+  }
+  return steps
+}
+
+function cond_block_write() -> I64 {
+  var x = 0
+  while (if true { x = x + 1; x < 3 } else { false }) {
+    continue
+  }
+  return x
+}
+
+function cond_write_stops_safely() -> I64 {
+  var x = 0
+  while (if x == 0 { x = 1; true } else { false }) {
+    if x == 0 {
+      return 1 / 0
+    }
+    continue
+  }
+  return x
+}
+
+function gate_req_while_cond(inout x: I64) -> Unit
+requires (if true {
+  while (if true { x = 2; false } else { x = 3; false }) {}
+  true
+} else { x = 4; true })
+{}
+
+function run_gate_req_while_cond() -> I64 {
+  var x = 0
+  gate_req_while_cond(inout x)
+  return x
+}
+"#;
+    for audit in [false, true] {
+        let (mut ws, _) = Workspace::build(vec![("while_cond_writes.rift".into(), src.into())], 1);
+        assert!(ws.diagnostics().is_empty(), "{:?}", ws.diagnostics());
+        if audit {
+            ws.audit_proofs();
+        }
+        ws.prove_stops();
+        let safe_id = ws
+            .lookup("while_cond_writes", "cond_write_stops_safely")
+            .unwrap();
+        let safe_sites = ws.stop_sites(safe_id).unwrap();
+        let safe_div = safe_sites
+            .iter()
+            .find(|s| s.kind == rift::stops::Kind::ZeroDivision)
+            .unwrap();
+        assert_eq!(
+            safe_div.verdict,
+            Verdict::Proved,
+            "expected unreachable division in `cond_write_stops_safely` to be proved: {safe_sites:?}"
+        );
+        for (fname, args, expected) in [
+            ("count_down_inout", vec![Value::Int(3)], Value::Int(3)),
+            ("cond_block_write", vec![], Value::Int(3)),
+            ("cond_write_stops_safely", vec![], Value::Int(1)),
+            ("run_gate_req_while_cond", vec![], Value::Int(2)),
+        ] {
+            let id = ws.lookup("while_cond_writes", fname).unwrap();
+            for native in [Native::Off, Native::Tir, Native::Typed] {
+                let mut buf = Vec::new();
+                let mut host = LiveHost::new(&mut buf, false);
+                let val = vm::run(
+                    &ws,
+                    id,
+                    args.clone(),
+                    &mut host,
+                    Limits {
+                        max_steps: Some(10_000),
+                        native,
+                        tasks: 1,
+                    },
+                )
+                .unwrap_or_else(|e| panic!("`{fname}` failed ({native:?}, audit={audit}): {e:?}"));
+                assert_eq!(
+                    val, expected,
+                    "wrong result in `{fname}` ({native:?}, audit={audit})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn spawn_evaluates_arguments_once_before_checking_task_requires() {
+    let src = r#"module spawn_eval_once
+
+function need(a: I64, b: I64) -> I64
+requires a > 0
+{
+  return a + b
+}
+
+function bad() -> I64 {
+  var x = 0
+  const t = spawn need(x, if true { x = 1; 2 } else { 3 })
+  return wait<I64>(t)
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("spawn_eval_once.rift".into(), src.into())], 1);
+    assert!(ws.diagnostics().is_empty(), "{:?}", ws.diagnostics());
+    ws.prove_stops();
+    let id = ws.lookup("spawn_eval_once", "bad").unwrap();
+    let sites = ws.stop_sites(id).unwrap();
+    let req_site = sites
+        .iter()
+        .find(|s| s.kind == rift::stops::Kind::Requires)
+        .unwrap_or_else(|| panic!("expected Requires site in `bad`, got: {sites:?}"));
+    assert!(
+        req_site.in_task,
+        "expected spawn Requires site to be marked in_task: {req_site:?}"
+    );
+    assert_ne!(
+        req_site.verdict,
+        Verdict::Proved,
+        "soundness failure: spawn re-evaluated arguments instead of checking task requires on pre-mutation value: {sites:?}"
+    );
+    ws.audit_proofs();
+    for native in [Native::Off, Native::Tir, Native::Typed] {
+        let mut buf = Vec::new();
+        let mut host = LiveHost::new(&mut buf, false);
+        let err = vm::run(
+            &ws,
+            id,
+            vec![],
+            &mut host,
+            Limits {
+                max_steps: Some(10_000),
+                native,
+                tasks: 2,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("requires"),
+            "expected task requires failure ({native:?}), got: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn select_evaluates_all_head_arguments_before_socket_count_assumptions() {
+    let src = r#"module select_head_order
+
+function bad(c: Conn, n: I64) -> I64
+effects { net, clock }
+requires n >= 0
+requires n <= 10
+{
+  select {
+    net_read(c, n) as _ => { return 0 }
+    after (10 / n) => { return 1 }
+  }
+}
+
+function bad_udp(u: UdpSocket, n: I64) -> I64
+effects { net, clock }
+requires n >= 0
+requires n <= 10
+{
+  select {
+    udp_recv(u, n) as _ => { return 0 }
+    after (10 / n) => { return 1 }
+  }
+}
+
+function good_after_body(c: Conn, n: I64) -> I64
+effects { net, clock }
+requires n >= 0
+requires n <= 10
+{
+  select {
+    net_read(c, n) as _ => { return 10 / n }
+    after 1 => { return 10 / n }
+  }
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("select_head_order.rift".into(), src.into())], 1);
+    assert!(ws.diagnostics().is_empty(), "{:?}", ws.diagnostics());
+    ws.prove_stops();
+    for fname in ["bad", "bad_udp"] {
+        let id = ws.lookup("select_head_order", fname).unwrap();
+        let sites = ws.stop_sites(id).unwrap();
+        let div_site = sites
+            .iter()
+            .find(|s| s.kind == rift::stops::Kind::ZeroDivision)
+            .unwrap_or_else(|| panic!("expected ZeroDivision site in `{fname}`, got: {sites:?}"));
+        assert_ne!(
+            div_site.verdict,
+            Verdict::Proved,
+            "soundness failure: select assumed socket count >= 1 before evaluating later `after` head in `{fname}`: {sites:?}"
+        );
+    }
+    // Once all heads are validated, arm bodies may rely on the socket count >= 1 fact.
+    let good_id = ws.lookup("select_head_order", "good_after_body").unwrap();
+    let good_sites = ws.stop_sites(good_id).unwrap();
+    assert!(
+        good_sites
+            .iter()
+            .filter(|s| s.kind == rift::stops::Kind::ZeroDivision)
+            .all(|s| s.verdict == Verdict::Proved),
+        "expected arm-body divisions to remain proved after head validation: {good_sites:?}"
+    );
+}
+
+#[test]
+fn warm_cache_lemma_invalidation_drops_stale_typed_and_jit_code() {
+    let base = r#"module lem_warm
+
+function leaf() -> I64 {
+  return 1
+}
+
+function mid() -> I64 {
+  return leaf()
+}
+
+function top(n: I64) -> I64 {
+  return mid()
+}
+
+law l0(n: I64) {
+  return leaf() >= 1
+}
+
+law l1(n: I64) {
+  lemma l0(n)
+  return mid() >= 1
+}
+
+law l2(n: I64) {
+  lemma l1(n)
+  return top(n) >= 1
+}
+
+function run_div(n: I64) -> I64 {
+  lemma l2(n)
+  return 100 / top(n)
+}
+
+function gate(n: I64) -> I64
+requires (if true {
+  lemma l2(n)
+  top(n)
+} else { 1 }) >= 1
+{
+  return n
+}
+
+function run_gate(n: I64) -> I64 {
+  return gate(n)
+}
+"#;
+    let broken = base.replacen("return 1\n", "return 0\n", 1);
+    assert!(
+        broken.contains("return 100 / top(n)"),
+        "edit must not alter caller source"
+    );
+
+    // Case 1: Project::transact after warming Off, Tir, and Typed caches.
+    let dir = TestDir::with_files("stops-lemma-warm", &[("lem_warm.rift", base)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    let run_id = p.ws.lookup("lem_warm", "run_div").unwrap();
+    let gate_caller_id = p.ws.lookup("lem_warm", "run_gate").unwrap();
+    assert!(
+        p.ws.stop_sites(run_id)
+            .unwrap()
+            .iter()
+            .any(|s| s.kind == rift::stops::Kind::ZeroDivision && s.verdict == Verdict::Proved),
+        "expected initial division proof in `run_div`"
+    );
+    assert!(
+        p.ws.stop_sites(gate_caller_id)
+            .unwrap()
+            .iter()
+            .any(|s| s.kind == rift::stops::Kind::Requires && s.verdict == Verdict::Proved),
+        "expected initial contract-caller proof in `run_gate`"
+    );
+    for native in [Native::Off, Native::Tir, Native::Typed] {
+        let mut buf = Vec::new();
+        let mut host = LiveHost::new(&mut buf, false);
+        let val = vm::run(
+            &p.ws,
+            run_id,
+            vec![Value::Int(5)],
+            &mut host,
+            Limits {
+                max_steps: Some(10_000),
+                native,
+                tasks: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(val, Value::Int(100));
+        let mut buf2 = Vec::new();
+        let mut host2 = LiveHost::new(&mut buf2, false);
+        let gval = vm::run(
+            &p.ws,
+            gate_caller_id,
+            vec![Value::Int(5)],
+            &mut host2,
+            Limits {
+                max_steps: Some(10_000),
+                native,
+                tasks: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(gval, Value::Int(5));
+    }
+    let op = Op::WriteFile {
+        file: "lem_warm.rift".into(),
+        text: broken,
+        expected: p.file_revision("lem_warm.rift"),
+    };
+    let done = p.transact(vec![op], &TxOptions::default()).unwrap();
+    assert!(done.committed);
+    assert!(
+        p.ws.stop_sites(run_id)
+            .unwrap()
+            .iter()
+            .any(|s| s.kind == rift::stops::Kind::ZeroDivision && s.verdict != Verdict::Proved),
+        "expected division site in `run_div` to reopen after leaf edit"
+    );
+    assert!(
+        p.ws.stop_sites(gate_caller_id)
+            .unwrap()
+            .iter()
+            .any(|s| s.kind == rift::stops::Kind::Requires && s.verdict != Verdict::Proved),
+        "expected contract-caller `Requires` site in `run_gate` to reopen after leaf edit"
+    );
+    for native in [Native::Off, Native::Tir, Native::Typed] {
+        let mut buf = Vec::new();
+        let mut host = LiveHost::new(&mut buf, false);
+        let err = vm::run(
+            &p.ws,
+            run_id,
+            vec![Value::Int(5)],
+            &mut host,
+            Limits {
+                max_steps: Some(10_000),
+                native,
+                tasks: 1,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            err.message.contains("zero"),
+            "stale warm cache in Project::transact `run_div` ({native:?}), got: {}",
+            err.message
+        );
+        let mut buf2 = Vec::new();
+        let mut host2 = LiveHost::new(&mut buf2, false);
+        let gerr = vm::run(
+            &p.ws,
+            gate_caller_id,
+            vec![Value::Int(5)],
+            &mut host2,
+            Limits {
+                max_steps: Some(10_000),
+                native,
+                tasks: 1,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            gerr.message.contains("requires"),
+            "stale warm cache in Project::transact `run_gate` ({native:?}), got: {}",
+            gerr.message
+        );
+    }
+
+    // Case 2: Direct incremental `Workspace::replace_def` on `leaf()` only (caller source
+    // untouched), both with and without `audit_proofs`, covering both direct lemma user
+    // (`run_div`) and caller of a contract using a lemma (`run_gate`).
+    for audit in [false, true] {
+        let (mut ws, _) = Workspace::build(vec![("lem_warm.rift".into(), base.into())], 1);
+        if audit {
+            ws.audit_proofs();
+        }
+        let leaf_id = ws.lookup("lem_warm", "leaf").unwrap();
+        let run_id = ws.lookup("lem_warm", "run_div").unwrap();
+        let gate_caller_id = ws.lookup("lem_warm", "run_gate").unwrap();
+        assert!(!ws.proofs(run_id).is_empty());
+        assert!(!ws.proofs(gate_caller_id).is_empty());
+        for native in [Native::Off, Native::Tir, Native::Typed] {
+            let mut buf = Vec::new();
+            let mut host = LiveHost::new(&mut buf, false);
+            assert_eq!(
+                vm::run(
+                    &ws,
+                    run_id,
+                    vec![Value::Int(5)],
+                    &mut host,
+                    Limits {
+                        max_steps: Some(10_000),
+                        native,
+                        tasks: 1,
+                    },
+                )
+                .unwrap(),
+                Value::Int(100)
+            );
+            let mut buf2 = Vec::new();
+            let mut host2 = LiveHost::new(&mut buf2, false);
+            assert_eq!(
+                vm::run(
+                    &ws,
+                    gate_caller_id,
+                    vec![Value::Int(5)],
+                    &mut host2,
+                    Limits {
+                        max_steps: Some(10_000),
+                        native,
+                        tasks: 1,
+                    },
+                )
+                .unwrap(),
+                Value::Int(5)
+            );
+        }
+        ws.replace_def(
+            leaf_id,
+            "function leaf() -> I64 {\n  return 0\n}".to_string(),
+        );
+        for native in [Native::Off, Native::Tir, Native::Typed] {
+            let mut buf = Vec::new();
+            let mut host = LiveHost::new(&mut buf, false);
+            let err = vm::run(
+                &ws,
+                run_id,
+                vec![Value::Int(5)],
+                &mut host,
+                Limits {
+                    max_steps: Some(10_000),
+                    native,
+                    tasks: 1,
+                },
+            )
+            .unwrap_err();
+            assert!(
+                err.message.contains("zero"),
+                "stale warm cache in replace_def `run_div` ({native:?}, audit={audit}), got: {}",
+                err.message
+            );
+            let mut buf2 = Vec::new();
+            let mut host2 = LiveHost::new(&mut buf2, false);
+            let gerr = vm::run(
+                &ws,
+                gate_caller_id,
+                vec![Value::Int(5)],
+                &mut host2,
+                Limits {
+                    max_steps: Some(10_000),
+                    native,
+                    tasks: 1,
+                },
+            )
+            .unwrap_err();
+            assert!(
+                gerr.message.contains("requires"),
+                "stale warm cache in replace_def `run_gate` ({native:?}, audit={audit}), got: {}",
+                gerr.message
+            );
+        }
+    }
+}
+
+#[test]
+fn induction_requires_a_single_common_decreasing_measure() {
+    let src = r#"module ind_wf
+
+function ping(a: I64, b: I64) -> I64 {
+  if a > 0 {
+    return ping(0, 1)
+  }
+  if b > 0 {
+    return ping(1, 0)
+  }
+  return 1
+}
+
+law bad_ping(a: I64, b: I64)
+requires a >= 0
+requires b >= 0
+{
+  return ping(a, b) > 0
+}
+
+function down_first(n: I64, acc: I64) -> I64
+requires n >= 0
+requires acc >= 0
+{
+  if n == 0 {
+    return acc
+  }
+  return down_first(n - 1, acc)
+}
+
+law ok_first(n: I64, acc: I64)
+requires n >= 0
+requires acc >= 0
+{
+  return down_first(n, acc) >= 0
+}
+
+function down_second(acc: I64, n: I64) -> I64
+requires acc >= 0
+requires n >= 0
+{
+  if n == 0 {
+    return acc
+  }
+  return down_second(acc, n - 1)
+}
+
+law ok_second(acc: I64, n: I64)
+requires acc >= 0
+requires n >= 0
+{
+  return down_second(acc, n) >= 0
+}
+
+function multi_branch(n: I64, a: I64, b: I64) -> I64
+requires n >= 0
+requires a >= 0
+requires b >= 0
+{
+  if n == 0 {
+    return 1
+  }
+  if a > 0 {
+    return multi_branch(n - 1, a - 1, b)
+  }
+  if b > 0 {
+    return multi_branch(n - 1, a, b - 1)
+  }
+  return 1
+}
+
+law ok_multi_branch(n: I64, a: I64, b: I64)
+requires n >= 0
+requires a >= 0
+requires b >= 0
+{
+  return multi_branch(n, a, b) >= 1
+}
+
+function rec_stop(n: I64) -> I64 {
+  if n <= 0 {
+    return 1
+  }
+  return rec_stop(n - 1)
+}
+
+law bad_req_stop(n: I64)
+requires n >= 0
+requires 1 / n >= -1
+{
+  return rec_stop(n) >= 1
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("ind_wf.rift".into(), src.into())], 1);
+    assert!(ws.diagnostics().is_empty(), "{:?}", ws.diagnostics());
+    ws.prove_stops();
+
+    // `ping` has zero arithmetic stop sites, so `bad_ping` fails strictly on its `Kind::Law`
+    // return site because no single measure decreases on both recursive edges.
+    let ping_fn_id = ws.lookup("ind_wf", "ping").unwrap();
+    assert!(
+        ws.stop_sites(ping_fn_id)
+            .unwrap()
+            .iter()
+            .all(|s| s.verdict == Verdict::Proved),
+        "expected `ping` body itself to have no open sites"
+    );
+    let ping_id = ws.lookup("ind_wf", "bad_ping").unwrap();
+    let ping_sites = ws.stop_sites(ping_id).unwrap();
+    assert!(
+        ping_sites
+            .iter()
+            .filter(|s| s.kind != rift::stops::Kind::Law)
+            .all(|s| s.verdict == Verdict::Proved),
+        "expected only the Law site to fail in `bad_ping`, got: {ping_sites:?}"
+    );
+    assert!(
+        ping_sites
+            .iter()
+            .any(|s| s.kind == rift::stops::Kind::Law && s.verdict != Verdict::Proved),
+        "soundness failure: non-well-founded ping-pong recursion must leave Law site open: {ping_sites:?}"
+    );
+    assert_ne!(
+        rift::stops::law::verdict(&ws, ping_id),
+        Some(rift::stops::law::LawVerdict::Proved)
+    );
+
+    // Inspect the `Kind::Law` return site directly for the stopping recursive precondition.
+    let bad_req_id = ws.lookup("ind_wf", "bad_req_stop").unwrap();
+    let bad_req_sites = ws.stop_sites(bad_req_id).unwrap();
+    assert!(
+        bad_req_sites
+            .iter()
+            .any(|s| s.kind == rift::stops::Kind::Law && s.verdict != Verdict::Proved),
+        "soundness failure: recursive law with stopping requires must leave Law site open: {bad_req_sites:?}"
+    );
+    assert_ne!(
+        rift::stops::law::verdict(&ws, bad_req_id),
+        Some(rift::stops::law::LawVerdict::Proved)
+    );
+
+    for ok_law in ["ok_first", "ok_second", "ok_multi_branch"] {
+        let id = ws.lookup("ind_wf", ok_law).unwrap();
+        assert_eq!(
+            rift::stops::law::verdict(&ws, id),
+            Some(rift::stops::law::LawVerdict::Proved),
+            "valid single-measure recursive law `{ok_law}` should still be proved"
+        );
+    }
+}
