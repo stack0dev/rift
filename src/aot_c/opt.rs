@@ -4,6 +4,7 @@ use super::*;
 use tir::Inst;
 mod fusion;
 mod lists;
+mod maps;
 mod ranges;
 mod stream;
 
@@ -66,7 +67,7 @@ impl Plan {
         plan.ranges(f, &facts);
         plan.read_only_json(f);
         for (bi, block) in f.blocks.iter().enumerate() {
-            plan.counted_loop(f, &facts, bi);
+            plan.counted_loop(f, &facts, bi, funcs);
             plan.reserve(f, &facts, bi);
             for (i, inst) in block.insts.iter().enumerate() {
                 let Some(d) = inst.dst else { continue };
@@ -76,55 +77,31 @@ impl Plan {
                     plan.map_fold(&facts, funcs, &block.insts[i..]);
                 }
                 match &inst.op {
+                    // Lowering boxes each element of a literal. Recover the flat
+                    // layout used by list_push when all elements are integers.
+                    Op::MakeList { items } if !items.is_empty() => {
+                        let unboxed = items
+                            .iter()
+                            .map(|&item| match facts.def(item) {
+                                Some(&Op::Box { a }) if matches!(f.kind(a), Kind::Int(_)) => {
+                                    Some(a)
+                                }
+                                _ => None,
+                            })
+                            .collect::<Option<Vec<_>>>();
+                        if let Some(values) = unboxed
+                            && values.iter().all(|&v| f.kind(v) == f.kind(values[0]))
+                        {
+                            let mut code = String::new();
+                            emit_list(&mut code, f, d, &values);
+                            plan.code.insert(d, code);
+                        }
+                    }
                     Op::CallExtern {
                         builtin: Some(vm::Builtin::MapGetOr),
-                        args,
                         ..
                     } => {
-                        // Between lookup and write only scalar work is allowed.
-                        // A shared map or a missing key still uses map_set.
-                        let Some(set) = block.insts[i + 1..].iter().find(|i| {
-                            !matches!(
-                                i.op,
-                                Op::Step
-                                    | Op::Const(_)
-                                    | Op::Box { .. }
-                                    | Op::Unbox { .. }
-                                    | Op::IntArith { .. }
-                            )
-                        }) else {
-                            continue;
-                        };
-                        let Op::CallExtern {
-                            builtin: Some(vm::Builtin::MapSet),
-                            args: write,
-                            ..
-                        } = &set.op
-                        else {
-                            continue;
-                        };
-                        if f.kind(d) == Kind::Unit || write[..2] != args[..2] {
-                            continue;
-                        }
-                        let mv = args[0];
-                        let boxed = |v| box_expr(f.kind(v), v);
-                        let find = format!(
-                            "rift_map_lookup({mv}, {}, {}, &_idx_{d})",
-                            boxed(args[1]),
-                            boxed(args[2])
-                        );
-                        let read = unbox_expr(f.kind(d), &find);
-                        let dest = set.dst.unwrap();
-                        plan.code
-                            .insert(d, format!("int64_t _idx_{d}; {d} = {read};"));
-                        plan.code.insert(
-                            dest,
-                            format!(
-                                "{dest} = rift_map_replace({mv}, {}, {}, _idx_{d});",
-                                boxed(write[1]),
-                                boxed(write[2])
-                            ),
-                        );
+                        plan.map_update(f, &facts, &block.insts, i);
                     }
                     Op::Call {
                         func, args, proved, ..
@@ -232,7 +209,13 @@ impl Plan {
 impl Plan {
     // A single entry edge and one straight-line back edge. The loop counter
     // increases by one. Only the true edge of the test reaches the body.
-    fn counted_loop(&mut self, f: &Func, facts: &Facts, bi: usize) -> Option<()> {
+    fn counted_loop(
+        &mut self,
+        f: &Func,
+        facts: &Facts,
+        bi: usize,
+        funcs: &BTreeMap<SymbolId, &Func>,
+    ) -> Option<()> {
         let header = &f.blocks[bi];
         let End::Branch { cond, then, .. } = &header.end else {
             return None;
@@ -251,7 +234,7 @@ impl Plan {
         let [left, right] = facts.incoming[bi].as_slice() else {
             return None;
         };
-        let init = if left.0 == body_id { right.1 } else { left.1 };
+        let &(entry, init) = if left.0 == body_id { right } else { left };
         let &Op::Compare {
             kind: Kind::Int(IntKind::I64),
             rel,
@@ -261,9 +244,29 @@ impl Plan {
         else {
             return None;
         };
+        // A zero-argument function can name a constant. Keep the call.
+        let bound = match facts.def(b)? {
+            Op::Call { func, args, .. } if args.is_empty() => {
+                let [block] = funcs.get(func)?.blocks.as_slice() else {
+                    return None;
+                };
+                let End::Return(ret) = block.end else {
+                    return None;
+                };
+                let inst = block.insts.last()?;
+                let Op::Const(Const::Int(n)) = inst.op else {
+                    return None;
+                };
+                if inst.dst != Some(ret) {
+                    return None;
+                }
+                n
+            }
+            _ => facts.int(b)?,
+        };
         let n = match rel {
-            Rel::Lt => facts.int(b)?,
-            Rel::Le => facts.int(b)?.checked_add(1)?,
+            Rel::Lt => bound,
+            Rel::Le => bound.checked_add(1)?,
             _ => return None,
         };
         let i = header.params.iter().position(|&v| v == counter)?;
@@ -317,6 +320,44 @@ impl Plan {
                         self.code
                             .insert(result, format!("{result} = {a} >= {b} ? {a} - {b} : {a};"));
                     }
+                }
+                // The buffer starts empty and has exactly one push per pass.
+                // No other use can retain a snapshot before the next write.
+                // Limit the reservation in case the loop stops early.
+                Some(&Op::BytesPush { bytes, byte }) if bytes == v && n <= 64 * 1024 * 1024 => {
+                    let root = init.args[j];
+                    if !matches!(
+                        facts.def(root),
+                        Some(Op::CallExtern {
+                            builtin: Some(vm::Builtin::BytesEmpty),
+                            ..
+                        })
+                    ) || !matches!(f.blocks[entry].end, End::Jump(_))
+                        || facts.uses[root.0 as usize] != 1
+                        || facts.uses[result.0 as usize] != 1
+                        || !f.blocks[entry]
+                            .insts
+                            .iter()
+                            .any(|inst| inst.dst == Some(root))
+                        || !body.insts.iter().any(|inst| inst.dst == Some(result))
+                    {
+                        continue;
+                    }
+                    let mut other_use = false;
+                    for inst in header.insts.iter().chain(&body.insts) {
+                        if inst.dst != Some(result) {
+                            inst.op.each_operand(|a, _| other_use |= a == v);
+                        }
+                    }
+                    body.end.each_operand(|a, _| other_use |= a == v);
+                    if other_use {
+                        continue;
+                    }
+                    self.code.insert(
+                        root,
+                        format!("{root} = rift_val_bytes(rift_bytes_alloc({n}LL));"),
+                    );
+                    self.code.insert(result, format!("{{ RiftBytes *_buf = (RiftBytes *){bytes}.data.p; _buf->data[{counter}] = {byte}; _buf->len = {counter} + 1; {result} = {bytes}; }}"));
                 }
                 Some(&Op::ListPush { list, value })
                     if list == v

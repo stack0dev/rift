@@ -2974,6 +2974,53 @@ function replacements() -> Text {
   return json_text(Json.Array(rows))
 }
 
+function count() -> I64 { return 513 }
+
+function generated() -> Bytes {
+  var b = bytes_empty()
+  var i = 0
+  const n = count()
+  while i < n {
+    b = bytes_push(b, u8_wrap(i * 7))
+    i = i + 1
+  }
+  return b
+}
+
+function snapshots() -> List<Bytes> {
+  var b = bytes_empty()
+  var saved: List<Bytes> = []
+  var i = 0
+  while i <= 4 {
+    saved = list_push<Bytes>(saved, b)
+    b = bytes_push(b, u8_wrap(i + 1))
+    i = i + 1
+  }
+  return saved
+}
+
+function table_words(n: I64) -> Text {
+  const symbols = ["éa", "??/"]
+  const mixed = ["x", "尾"]
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    const a = symbols[i % 2]
+    const b = mixed[i % 2]
+    const c = symbols[(i + 1) % 2]
+    parts = list_push<Text>(parts, a + b + c)
+    i = i + 1
+  }
+  return text_join(parts, "|")
+}
+
+type Stats = record { count: I64, high: I64 }
+
+function increment(m: Map<Text, Stats>, k: Text, n: I64) -> Map<Text, Stats> {
+  const last = map_get_or<Text, Stats>(m, k, Stats { count: 0, high: 0 })
+  return map_set<Text, Stats>(m, k, Stats { count: last.count + 1, high: int_max(last.high, n) })
+}
+
 function read_json(text: Text) -> I64 {
   var total = 0
   match json_parse(text) {
@@ -2998,6 +3045,28 @@ function read_json(text: Text) -> I64 {
 function main() -> Unit
 effects { io }
 {
+  const b = generated()
+  print(text_of_int(bytes_length(b)) + " " + text_of_int(int_of_u8(b[511])))
+  for saved_bytes in snapshots() { print(text_of_int(bytes_length(saved_bytes))) }
+  const ints: List<U32> = [4294967295, 100, 7]
+  const newer = list_set<U32>(ints, 0, 123)
+  print(text_of_int(int_of_u32(ints[0])) + " " + text_of_int(int_of_u32(newer[0])))
+  const octets: List<U8> = [0, 255]
+  print(text_of_int(int_of_u8(list_push<U8>(octets, 17)[1])))
+  print(table_words(7))
+  print(text_join(text_split("|é||a|", "|"), "/"))
+  print(text_replace("é..三.", ".", ""))
+  print(text_replace("é..三.", ".", "+"))
+  print(text_replace("...", ".", ""))
+  const first = increment(map_empty<Text, Stats>(), "a", 4)
+  const second = increment(first, "a", 5)
+  const zero = Stats { count: 0, high: 0 }
+  const saved_stats = map_get_or<Text, Stats>(second, "a", zero)
+  const third = increment(second, "a", 3)
+  print(text_of_int(saved_stats.count) + " " + text_of_int(saved_stats.high))
+  print(text_of_int(map_get_or<Text, Stats>(first, "a", zero).high))
+  print(text_of_int(map_get_or<Text, Stats>(third, "a", zero).count))
+  print(text_of_int(map_get_or<Text, Stats>(third, "a", zero).high))
   print(text_of_int(read_json("[{\"id\":12,\"id\":4},{},{\"id\":9,\"a\":0,\"b\":false,\"c\":3,\"d\":2,\"e\":null},1,2,3]")))
   print(text_of_int(read_json("[{\"id\":1},")))
   print(text_of_int(read_json("[null]x")))
@@ -3079,7 +3148,11 @@ effects { io }
         "rift_json_parse_in(&_json_pool",
         "double _rows_v",
         "memset(_fill->data",
+        "rift_bytes_alloc(513LL)",
+        "rift_list_alloc(LK_INT, 3)",
+        "rift_list_alloc(LK_U8, 2)",
         "rift_map_replace(v",
+        "rift_map_set_fields(v",
         "RiftStrBuf _buf_v",
         "rift_json_scalar(&_buf_v",
         "int64_t _mapped = rift_fn_",

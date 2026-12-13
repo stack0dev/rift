@@ -97,9 +97,13 @@ impl Plan {
                         if let Some([a, b, c]) = pieces(&f.blocks[body].insts, out, value, facts) {
                             omit_value = true;
                             for v in [a, b, c] {
+                                let len = literal_width(f, facts, v).map_or_else(
+                                    || format!("rift_text_byte_len({v})"),
+                                    |width| width.to_string(),
+                                );
                                 let _ = write!(
                                     append,
-                                    "rift_sb_putn(&{buf}, rift_text_str({v}), rift_text_byte_len({v})); "
+                                    "rift_sb_putn(&{buf}, rift_text_str({v}), {len}); "
                                 );
                             }
                         } else {
@@ -177,6 +181,35 @@ impl Plan {
             }
         }
     }
+}
+
+// A borrowed element of a table of equal-length text literals has a
+// known byte count. Keep the original index check and the borrow.
+fn literal_width(f: &Func, facts: &Facts, v: Val) -> Option<usize> {
+    let &Op::Borrow {
+        holder,
+        part: Part::Element(_),
+    } = facts.def(v)?
+    else {
+        return None;
+    };
+    let Op::MakeList { items } = facts.def(holder)? else {
+        return None;
+    };
+    let mut width = None;
+    for &item in items {
+        let &Op::ConstValue(k) = facts.def(item)? else {
+            return None;
+        };
+        let Value::Text(t) = &f.values[k as usize] else {
+            return None;
+        };
+        let s = t.as_str();
+        if s.contains('\0') || *width.get_or_insert(s.len()) != s.len() {
+            return None;
+        }
+    }
+    width
 }
 
 fn pieces(insts: &[Inst], out: Val, value: Val, facts: &Facts) -> Option<[Val; 3]> {

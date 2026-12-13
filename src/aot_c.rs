@@ -94,9 +94,11 @@ fn c_escape(s: &str) -> String {
             b'\n' => out.push_str("\\n"),
             b'\r' => out.push_str("\\r"),
             b'\t' => out.push_str("\\t"),
+            // Preserve the byte count even before a hex digit or in a C trigraph.
+            b'?' => out.push_str("\\?"),
             0x20..=0x7e => out.push(b as char),
             other => {
-                let _ = write!(out, "\\x{other:02x}");
+                let _ = write!(out, "\\{other:03o}");
             }
         }
     }
@@ -1370,6 +1372,7 @@ static bool rift_val_eq(RiftVal a, RiftVal b) {
     case RK_INT: return a.data.i == b.data.i;
     case RK_F64: return a.data.f == b.data.f;
     case RK_TEXT: {
+      if (a.vtag && b.vtag && a.data.p == b.data.p) return true;
       size_t la = rift_text_byte_len(a), lb = rift_text_byte_len(b);
       if (la != lb) return false;
       return la == 0 || memcmp(rift_text_str(a), rift_text_str(b), la) == 0;
@@ -1655,6 +1658,34 @@ static inline RiftVal rift_map_replace(RiftVal mv, RiftVal key, RiftVal val, int
   rift_drop(m->entries[idx].val);
   m->entries[idx].val = val;
   return mv;
+}
+
+/* Only records of scalar fields reach these functions. Read through the
+   map until the last field read. Test both owners before changing a field. */
+static inline const RiftVal *rift_map_read_fields(RiftVal mv, RiftVal key, const RiftVal *defaults, int64_t *idx) {
+  RiftMap *m = mv.data.p;
+  *idx = rift_map_find(m, key, rift_hash_val(key));
+  if (*idx < 0) return defaults;
+  return ((RiftRecord *)m->entries[*idx].val.data.p)->fields;
+}
+
+static inline RiftVal rift_map_set_fields(RiftVal mv, RiftVal key, int64_t idx, const RiftVal *fields, size_t n) {
+  RiftMap *m = mv.data.p;
+  if (idx >= 0 && rift_count(m) == 1) {
+    RiftRecord *old = m->entries[idx].val.data.p;
+    if (rift_count(old) == 1) {
+      memcpy(old->fields, fields, n * sizeof(RiftVal));
+      rift_drop(key);
+      return mv;
+    }
+  }
+  RiftRecord *fresh = malloc(sizeof(RiftRecord) + n * sizeof(RiftVal));
+  if (!fresh) rift_trap("out of memory");
+  fresh->rc = 1;
+  fresh->len = n;
+  memcpy(fresh->fields, fields, n * sizeof(RiftVal));
+  RiftVal value = { .tag = RK_RECORD, .vtag = 0, .data.p = fresh };
+  return rift_map_replace(mv, key, value, idx);
 }
 
 static RiftVal rift_map_remove(RiftVal mv, RiftVal key) {
@@ -2242,7 +2273,14 @@ static RiftVal rift_text_join(RiftVal parts_v, RiftVal sep_v) {
 static inline RiftVal rift_split_piece(RiftText **cache, const char *s, size_t n) {
   if (!cache || n > 16) return rift_text_new(s, n);
   uint64_t hash = 0;
-  memcpy(&hash, s, n < sizeof(hash) ? n : sizeof(hash));
+  if (n >= 4) {
+    uint32_t first, last;
+    memcpy(&first, s, 4);
+    memcpy(&last, s + n - 4, 4);
+    hash = ((uint64_t)first << 32) | last;
+  } else {
+    memcpy(&hash, s, n);
+  }
   size_t slot = (hash * UINT64_C(11400714819323198485)) >> 52;
   RiftText *t = cache[slot];
   if (t && t->len == n && !memcmp(t->data, s, n)) {
@@ -2260,7 +2298,15 @@ static RiftVal rift_text_split(RiftVal s_v, RiftVal sep_v) {
   if (lsep == 0) rift_trap("text_split separator must not be empty");
   const char *s = rift_text_str(s_v);
   size_t ls = rift_text_byte_len(s_v);
-  RiftList *out = rift_list_alloc(LK_VAL, 16);
+  /* Short rows often have only two fields. Count large splits up front
+     so the list does not need to copy the fields as it grows. */
+  size_t capacity = ls < 64 ? 2 : 16;
+  if (lsep == 1 && ls >= 65536) {
+    capacity = 1;
+    for (size_t i = 0; i < ls; i++) capacity += s[i] == sep[0];
+    if (capacity > SIZE_MAX / sizeof(RiftVal)) rift_trap("out of memory");
+  }
+  RiftList *out = rift_list_alloc(LK_VAL, (int64_t)capacity);
   const char *cur = s;
   const char *end = s + ls;
   RiftText **cache = ls >= 65536 ? calloc(4096, sizeof(*cache)) : NULL;
@@ -4103,6 +4149,19 @@ static RiftVal rift_text_replace(RiftVal s_v, RiftVal from_v, RiftVal to_v) {
   const char *to = rift_text_str(to_v);
   size_t tlen = rift_text_byte_len(to_v);
   if (flen == 0) rift_trap("text_replace: `from` must not be empty");
+  /* A single ASCII byte cannot match inside a multibyte character.
+     Bound the unused space when the replacement removes bytes. */
+  if (flen == 1 && (tlen == 1 || (tlen == 0 && slen <= 256))) {
+    RiftText *out = rift_text_alloc_in(NULL, slen);
+    size_t used = 0;
+    for (size_t i = 0; i < slen; i++) {
+      if (s[i] != from[0]) out->data[used++] = s[i];
+      else if (tlen) out->data[used++] = to[0];
+    }
+    out->data[used] = '\0';
+    out->len = used;
+    return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = out };
+  }
   RiftStrBuf sb = { NULL, 0, 0 };
   size_t pos = 0;
   while (pos + flen <= slen) {
@@ -5576,6 +5635,45 @@ fn emit_jump(out: &mut String, func: &Func, target: &Target, indent: &str) {
         let _ = writeln!(out, "{indent}}}");
     }
     let _ = writeln!(out, "{indent}goto bb_{};", target.block.0);
+}
+
+fn emit_list(out: &mut String, f: &Func, d: Val, items: &[Val]) {
+    let n = items.len();
+    if n == 0 {
+        let _ = writeln!(out, "  {d} = rift_val_list(rift_list_alloc(LK_EMPTY, 0));");
+    } else {
+        let k0 = f.kind(items[0]);
+        if k0 == Kind::Value {
+            let _ = writeln!(
+                out,
+                "  {{ RiftList *_l = rift_list_alloc(LK_VAL, {n}); _l->len = {n}; RiftVal *_a = (RiftVal *)_l->data;"
+            );
+            for (i, &it) in items.iter().enumerate() {
+                let _ = writeln!(out, "    _a[{i}] = {};", vname(it));
+            }
+            let _ = writeln!(out, "    {d} = rift_val_list(_l); }}");
+        } else if is_byte_kind(k0) {
+            let lk = list_kind_of(k0);
+            let _ = writeln!(
+                out,
+                "  {{ RiftList *_l = rift_list_alloc({lk}, {n}); _l->len = {n}; uint8_t *_a = (uint8_t *)_l->data;"
+            );
+            for (i, &it) in items.iter().enumerate() {
+                let _ = writeln!(out, "    _a[{i}] = (uint8_t){};", vname(it));
+            }
+            let _ = writeln!(out, "    {d} = rift_val_list(_l); }}");
+        } else {
+            let lk = list_kind_of(k0);
+            let _ = writeln!(
+                out,
+                "  {{ RiftList *_l = rift_list_alloc({lk}, {n}); _l->len = {n}; uint64_t *_a = (uint64_t *)_l->data;"
+            );
+            for (i, &it) in items.iter().enumerate() {
+                let _ = writeln!(out, "    _a[{i}] = {};", list_word_in(f.kind(it), it));
+            }
+            let _ = writeln!(out, "    {d} = rift_val_list(_l); }}");
+        }
+    }
 }
 
 fn list_word_in(kind: Kind, v: Val) -> String {
@@ -8199,45 +8297,7 @@ fn emit_inst(
             };
             let _ = writeln!(out, "  {} = {expr};", vname(dst.unwrap()));
         }
-        Op::MakeList { items } => {
-            let d = vname(dst.unwrap());
-            let n = items.len();
-            if n == 0 {
-                let _ = writeln!(out, "  {d} = rift_val_list(rift_list_alloc(LK_EMPTY, 0));");
-            } else {
-                let k0 = f.kind(items[0]);
-                if k0 == Kind::Value {
-                    let _ = writeln!(
-                        out,
-                        "  {{ RiftList *_l = rift_list_alloc(LK_VAL, {n}); _l->len = {n}; RiftVal *_a = (RiftVal *)_l->data;"
-                    );
-                    for (i, &it) in items.iter().enumerate() {
-                        let _ = writeln!(out, "    _a[{i}] = {};", vname(it));
-                    }
-                    let _ = writeln!(out, "    {d} = rift_val_list(_l); }}");
-                } else if is_byte_kind(k0) {
-                    let lk = list_kind_of(k0);
-                    let _ = writeln!(
-                        out,
-                        "  {{ RiftList *_l = rift_list_alloc({lk}, {n}); _l->len = {n}; uint8_t *_a = (uint8_t *)_l->data;"
-                    );
-                    for (i, &it) in items.iter().enumerate() {
-                        let _ = writeln!(out, "    _a[{i}] = (uint8_t){};", vname(it));
-                    }
-                    let _ = writeln!(out, "    {d} = rift_val_list(_l); }}");
-                } else {
-                    let lk = list_kind_of(k0);
-                    let _ = writeln!(
-                        out,
-                        "  {{ RiftList *_l = rift_list_alloc({lk}, {n}); _l->len = {n}; uint64_t *_a = (uint64_t *)_l->data;"
-                    );
-                    for (i, &it) in items.iter().enumerate() {
-                        let _ = writeln!(out, "    _a[{i}] = {};", list_word_in(f.kind(it), it));
-                    }
-                    let _ = writeln!(out, "    {d} = rift_val_list(_l); }}");
-                }
-            }
-        }
+        Op::MakeList { items } => emit_list(out, f, dst.unwrap(), items),
         Op::ListLen { list } => {
             let _ = writeln!(
                 out,
