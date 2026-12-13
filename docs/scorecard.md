@@ -20,8 +20,8 @@ gives its own date.
 | Safe edits by several agents | Any language with git | Not compared |
 | Changing an interface | Any | Not compared |
 | Record and replay | Any | Not compared |
-| Run speed | Python, Node, Go, Rust | Ahead of Python on 10 of 10 programs; ahead of Node on 7 of 10, equal on 2, behind on 1; behind Go on 6 of 10; behind Rust on 8 of 10, ahead on 1, equal on 1 |
-| Memory use | Python, Node, Go, Rust | Against Python, Node, and Go: lowest on 5 of 10 programs, highest on none; above Rust on 9 of 10 |
+| Run speed | Python, Node, Go, Rust | [Rift AOT](#run-speed-and-memory-use) used less median CPU time than Rust on 10/10, Go on 10/10, Node on 10/10, and Python on 10/10 programs. Close results can change order. |
+| Memory use | Python, Node, Go, Rust | [Rift AOT](#run-speed-and-memory-use) used less median peak memory than Rust on 8/10, Go on 9/10, Node on 10/10, and Python on 9/10 programs. |
 | Program size | Python, Node, Go | Behind: about twice the bytes of Python |
 | Expressiveness | TypeScript, Rust, Go | Behind |
 | Concurrency | Go, Rust | Tasks (`spawn`, `wait`) run on worker threads (and lower deterministically to single-threaded WASM in `--wasm`). Against Go: a spawn then a wait costs less; independent tasks spread over threads the same within 10%; tasks that wait for tasks spread the same within 10%. Channels work and replay exactly, at 0.8 to 2.3 times Go's wall time (worst with 8 producers and 8 consumers on one channel on 8 or more threads). A task that waits for input, a child process, or a file leaves its thread, so other tasks run meanwhile, also on one thread (plan 085). TCP, UDP, and TLS (`net_*`, `udp_*`, `tls_*` with OpenSSL 4/3 TLS 1.2+ and `X25519MLKEM768` post-quantum preference) work: a waiting connection costs no thread, a TCP server on 8 threads answers 102,000 requests per second against Go's 104,000 with the same p99, and recordings replay with no network. Behind Go: 10,000 idle connections hold 526 MB against 45 MB. `sleep_ms` and a time limit on a network call or a `receive` exist (plan 094); timers cost no thread. `select` over receive, send, wait, and time arms exists and replays (plan 095), at 1.7 to 2.4 times Go's wall time |
@@ -264,6 +264,58 @@ Not compared. The languages to beat have no built-in equivalent; the measure is
 agent success on replay-debugging tasks, which is part of "Agent success".
 
 ## Run speed and memory use
+
+<!-- bench/lang/scorecard.py -->
+### Compiled Rift and `rift run`
+
+The benchmark ran on 2026-12-13 on an Apple M3 Ultra with macOS.
+It used Apple Clang 21.0.0, Rust 1.98.1, Go 1.25.4,
+Node 22.19.0, and Python 3.13.7. All six builds gave the same output for each program.
+
+`rift build --aot-c` compiles Rift ahead of time (AOT). The benchmark excludes build time
+for Rift AOT, Rust, and Go. Each sample includes process startup. The `rift run` column
+also includes compilation. The runner discards one warmup per build. It changes the
+order in each of 9 rounds. See the [method](../bench/lang/README.md#compiled-rift-rust-and-go)
+and [raw measurements](../bench/lang/results.csv).
+
+**Median CPU time in milliseconds** includes user and system time. Lower is faster.
+
+| Program | Rift AOT | `rift run` | Rust | Go | Node | Python |
+|---|---:|---:|---:|---:|---:|---:|
+| fib | 8.229 | 15.033 | 8.808 | 11.392 | 56.081 | 219.817 |
+| loop | 86.084 | 330.478 | 306.957 | 309.618 | 370.973 | 9688.561 |
+| sieve | 12.678 | 19.723 | 16.009 | 27.555 | 127.247 | 1683.198 |
+| wordfreq | 53.868 | 135.156 | 67.313 | 108.566 | 379.108 | 453.718 |
+| sort | 11.356 | 13.859 | 20.743 | 120.794 | 573.811 | 333.082 |
+| json | 58.575 | 121.162 | 75.596 | 565.141 | 128.888 | 328.903 |
+| strings | 345.239 | 345.492 | 1132.790 | 1712.556 | 648.965 | 692.157 |
+| trees | 28.563 | 162.425 | 93.838 | 733.715 | 188.886 | 715.723 |
+| nbody | 9.565 | 19.021 | 9.809 | 15.444 | 54.559 | 1500.337 |
+| records | 16.254 | 71.341 | 18.588 | 40.865 | 114.882 | 504.963 |
+
+The summary counts lower medians. A small difference can change between runs.
+The homepage marks a result as close when the middle 50% of the CPU times overlap.
+Rift AOT and Rust were close on `nbody`.
+With compilation included, `rift run` used less median CPU time than Rust on 2/10, Go on 5/10, Node on 10/10, and Python on 10/10 programs.
+
+**Median peak memory in MB** uses the maximum resident set of each process.
+One MB is 1,000,000 bytes. Lower is better.
+
+| Program | Rift AOT | `rift run` | Rust | Go | Node | Python |
+|---|---:|---:|---:|---:|---:|---:|
+| fib | 1.638 | 7.455 | 1.786 | 4.473 | 44.597 | 14.238 |
+| loop | 1.622 | 7.553 | 1.786 | 4.571 | 44.859 | 14.254 |
+| sieve | 6.668 | 13.976 | 9.011 | 23.003 | 159.957 | 56.525 |
+| wordfreq | 38.437 | 113.525 | 50.692 | 71.123 | 196.248 | 136.053 |
+| sort | 19.890 | 25.051 | 20.103 | 26.657 | 137.921 | 70.271 |
+| json | 130.367 | 104.595 | 94.978 | 112.460 | 135.315 | 107.676 |
+| strings | 27.754 | 69.173 | 55.542 | 35.881 | 174.014 | 100.696 |
+| trees | 12.747 | 14.221 | 3.932 | 18.055 | 82.870 | 22.692 |
+| nbody | 1.638 | 8.339 | 1.802 | 4.456 | 48.054 | 14.860 |
+| records | 22.020 | 48.136 | 34.521 | 49.775 | 114.164 | 131.006 |
+<!-- end bench/lang/scorecard.py -->
+
+### Earlier results for `rift run` from November 2026
 
 Measured on 2026-11-12 at commit `a33c7c7` with `bench/lang` (see
 `bench/lang/README.md`): ten programs, best of five runs, CPU seconds (user

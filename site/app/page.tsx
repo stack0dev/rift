@@ -192,9 +192,12 @@ export default function Home() {
         <Section
           id="runtime"
           title="Run speed"
-          caption="CPU time for ten small programs. Compare Rift with Node, Go, Rust, and Python."
+          caption={<>
+            Compare CPU time in milliseconds for ten programs. Rift AOT uses <code>rift build --aot-c</code>.
+            {" "}The <code>rift run</code> times include compilation. A result is close when the middle 50% of the times overlap.
+          </>}
         >
-          <RuntimeChart scorecard={SCORECARD} />
+          <RuntimeChart scorecard={SCORECARD + "#run-speed-and-memory-use"} />
         </Section>
 
         <Section

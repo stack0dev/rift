@@ -1,6 +1,6 @@
 # Language benchmark
 
-The same ten programs in Rift, Python, JavaScript (Node), and Go, each printing a
+The same ten programs in Rift, Python, JavaScript (Node), Go, and Rust, each printing a
 checksum so every language's output can be compared:
 
 - `fib`: recursive calls, fib(32).
@@ -25,6 +25,58 @@ rift run bench/lang/run.rift -- "$PWD/target/release/rift" "$PWD/target/langbenc
 The runner prints the best of N runs per program and language: CPU seconds (user plus
 system) and peak memory, from `/usr/bin/time -l` (macOS). It marks a language whose
 output differs from Rift's. Run it on an idle machine; other programs inflate the times.
+
+## Compiled Rift, Rust, and Go
+
+Run the comparison on an idle Unix machine. Install Python 3, Go, Rust, and a C compiler.
+Use a new CSV path for each run.
+
+```sh
+cargo build --release --locked
+python3 bench/lang/compare.py --output target/compiled.csv
+```
+
+The script builds each Rift program with `rift build --aot-c`. It builds Rust with
+`-C opt-level=3 -C target-cpu=native` and Go with `go build`. It excludes build time.
+Each sample includes process startup. The script runs each binary once to warm up.
+It then runs nine rounds in a reproducible random order. It stops on an output
+mismatch or a failed process.
+
+The console shows median CPU time in milliseconds. This includes user and system time.
+The CSV gives CPU time, elapsed time, peak resident memory in bytes, and the checksum. Use the same machine and
+tool versions for comparisons. Check the spread of the samples before you claim a lead.
+
+- Use `--baseline /path/to/old/rift` to compile the same sources with a second Rift compiler.
+- Use `--source` to measure `rift run` separately. This includes compilation.
+- Use `--scripts` to include Node and Python.
+- Use `--checked` to include a second Rust build with integer overflow checks.
+- Use `--runs 15` to change the number of rounds.
+- Use `--program json --program records` to select programs.
+
+### Refresh the scorecard and homepage
+
+Use an idle Mac for the published comparison. Run the following commands from the
+repository root. Install Node in addition to the tools above.
+
+```sh
+cargo build --release --locked
+python3 bench/lang/compare.py --source --scripts --output target/full.csv
+```
+
+Check the results. Copy `target/full.csv` to `bench/lang/results.csv`.
+Set the date, machine, operating system, and tool versions in `bench/lang/results.json`.
+Use the versions that the runner printed. Run these commands to update both views
+and check that they match the samples. The full verification script and CI run
+the same check. They do not run the benchmarks.
+
+```sh
+python3 -B bench/lang/scorecard.py
+python3 -B bench/lang/scorecard.py --check
+```
+
+The chart marks a comparison as close if the ranges from the first to the third
+quartile overlap. The calculation includes the endpoints of the sample distribution.
+This rule describes the spread of the samples. It gives no statistical guarantee.
 
 ## Tasks
 

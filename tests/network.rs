@@ -650,6 +650,9 @@ fn nine_hundred_idle_connections_cost_no_thread_while_one_more_is_served() {
     for mode in MODES {
         for tasks in TASKS {
             let what = format!("{mode:?} on {tasks}");
+            // Start one timeout thread before the baseline. A separate guard
+            // per read can leave helper threads alive during the second count.
+            let _exchange = common::Bound::new("the ten pongs of the server", common::WAIT_BOUND);
             let all = threads(None);
             let effect_threads = threads(Some(rift::blocking::NAME));
             let (out, lines) = Lines::new();
@@ -666,8 +669,7 @@ fn nine_hundred_idle_connections_cost_no_thread_while_one_more_is_served() {
                 for _ in 0..10 {
                     busy.write_all(b"ping").unwrap();
                     let mut pong = [0u8; 4];
-                    common::bounded("the pong of the server", || busy.read_exact(&mut pong))
-                        .unwrap();
+                    busy.read_exact(&mut pong).unwrap();
                     assert_eq!(&pong, b"pong", "{what}");
                 }
                 // The run's threads: the pool's (the test's thread that runs it is one of

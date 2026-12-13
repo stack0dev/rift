@@ -188,4 +188,8 @@ else
   echo "verify: skipped Miri (no unsafe runtime files changed; pass --all to run)" >&2
 fi
 
+if [ "$USE_PARALLEL" = "1" ]; then
+  python3 -B bench/lang/scorecard.py --check
+fi
+
 echo "verify: ok"

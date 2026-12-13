@@ -20,6 +20,8 @@
 //! - On POSIX, tasks use pthreads. TCP, UDP, TLS, and Unix sockets use nonblocking descriptors.
 //!   TLS loads OpenSSL on the first handshake.
 
+mod opt;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -347,8 +349,50 @@ static inline RiftVal rift_val_text_lit(const char *s) {
   return v;
 }
 
-static RiftVal rift_text_new(const char *src, size_t len) {
-  RiftText *t = (RiftText *)malloc(sizeof(RiftText) + len + 1);
+/* A non-null pool belongs to one caller. Only closed trees and read-only
+   JSON documents use it. Individual objects in a pool are never freed.
+   RiftVal gives the header and every object eight-byte alignment. */
+typedef struct RiftRegion {
+  struct RiftRegion *prev;
+  size_t used;
+  RiftVal align;
+} RiftRegion;
+
+static void *rift_region_alloc(RiftRegion **pool, size_t size) {
+  if (!pool) return malloc(size);
+  if (size > SIZE_MAX - sizeof(RiftRegion) - 7) rift_trap("out of memory");
+  size = (size + 7) & ~(size_t)7;
+  const size_t chunk = 65536;
+  RiftRegion *p = *pool;
+  if (!p || size > chunk - p->used) {
+    p = malloc(sizeof(*p) + (size > chunk ? size : chunk));
+    if (!p) rift_trap("out of memory");
+    p->prev = *pool;
+    p->used = 0;
+    *pool = p;
+  }
+  void *result = (unsigned char *)(p + 1) + p->used;
+  p->used = size > chunk ? chunk : p->used + size;
+  return result;
+}
+
+static void *rift_region_resize(RiftRegion **pool, void *old, size_t used, size_t size) {
+  if (!pool) return realloc(old, size);
+  void *p = rift_region_alloc(pool, size);
+  if (used) memcpy(p, old, used);
+  return p;
+}
+
+static void rift_region_free(RiftRegion *p) {
+  while (p) {
+    RiftRegion *prev = p->prev;
+    free(p);
+    p = prev;
+  }
+}
+
+static RiftVal rift_text_new_in(RiftRegion **pool, const char *src, size_t len) {
+  RiftText *t = (RiftText *)rift_region_alloc(pool, sizeof(RiftText) + len + 1);
   if (!t) rift_trap("out of memory");
   t->rc = 1;
   t->len = len;
@@ -359,6 +403,10 @@ static RiftVal rift_text_new(const char *src, size_t len) {
   v.vtag = 1;
   v.data.p = t;
   return v;
+}
+
+static RiftVal rift_text_new(const char *src, size_t len) {
+  return rift_text_new_in(NULL, src, len);
 }
 
 static inline const char *rift_text_str(RiftVal v) {
@@ -428,7 +476,12 @@ static inline RiftVal rift_val_some(RiftVal inner) {
 
 /* A reference protects the allocation until the last release. An acquire load
    of one also observes all reads that precede releases by former owners. */
-#if defined(_MSC_VER) && !defined(__clang__)
+#if defined(RIFT_SINGLE_THREADED)
+#define RIFT_THREAD_LOCAL
+#define rift_retain(p) (++(p)->rc)
+#define rift_last(p) (--(p)->rc == 0)
+#define rift_count(p) ((p)->rc)
+#elif defined(_MSC_VER) && !defined(__clang__)
 #define rift_retain(p) InterlockedIncrement64(&(p)->rc)
 #define rift_last(p) (InterlockedDecrement64(&(p)->rc) == 0)
 #define rift_count(p) InterlockedCompareExchange64(&(p)->rc, 0, 0)
@@ -623,8 +676,8 @@ static uint8_t rift_list_kind_for_val(RiftVal item) {
   return LK_VAL;
 }
 
-static RiftList *rift_list_alloc(uint8_t kind, int64_t cap) {
-  RiftList *l = (RiftList *)malloc(sizeof(RiftList));
+static RiftList *rift_list_alloc_in(RiftRegion **pool, uint8_t kind, int64_t cap) {
+  RiftList *l = (RiftList *)rift_region_alloc(pool, sizeof(RiftList));
   if (!l) rift_trap("out of memory");
   l->rc = 1;
   l->len = 0;
@@ -634,10 +687,14 @@ static RiftList *rift_list_alloc(uint8_t kind, int64_t cap) {
     l->data = NULL;
   } else {
     l->cap = cap;
-    l->data = malloc((size_t)cap * rift_list_elem_size(kind));
+    l->data = rift_region_alloc(pool, (size_t)cap * rift_list_elem_size(kind));
     if (!l->data) rift_trap("out of memory");
   }
   return l;
+}
+
+static RiftList *rift_list_alloc(uint8_t kind, int64_t cap) {
+  return rift_list_alloc_in(NULL, kind, cap);
 }
 
 static __attribute__((noinline)) RiftList *rift_list_unique_slow(RiftList *l, uint8_t want_kind) {
@@ -670,9 +727,9 @@ static inline RiftList *rift_list_unique(RiftList *l, uint8_t want_kind) {
   return rift_list_unique_slow(l, want_kind);
 }
 
-static __attribute__((noinline)) void rift_list_grow_slow(RiftList *l) {
+static __attribute__((noinline)) void rift_list_grow_slow(RiftList *l, RiftRegion **pool) {
   int64_t ncap = l->cap < 4 ? 4 : l->cap * 2;
-  void *nd = realloc(l->data, (size_t)ncap * rift_list_elem_size(l->kind));
+  void *nd = rift_region_resize(pool, l->data, (size_t)l->len * rift_list_elem_size(l->kind), (size_t)ncap * rift_list_elem_size(l->kind));
   if (!nd) rift_trap("out of memory");
   l->data = nd;
   l->cap = ncap;
@@ -680,7 +737,7 @@ static __attribute__((noinline)) void rift_list_grow_slow(RiftList *l) {
 
 static inline void rift_list_grow(RiftList *l) {
   if (__builtin_expect(l->len < l->cap, 1)) return;
-  rift_list_grow_slow(l);
+  rift_list_grow_slow(l, NULL);
 }
 
 static inline int64_t rift_list_len(RiftVal v) {
@@ -1425,30 +1482,34 @@ static uint64_t rift_hash_val(RiftVal k) {
   }
 }
 
-static RiftMap *rift_map_alloc(int64_t ecap, int64_t bcap) {
-  RiftMap *m = (RiftMap *)malloc(sizeof(RiftMap));
+static RiftMap *rift_map_alloc_in(RiftRegion **pool, int64_t ecap, int64_t bcap) {
+  RiftMap *m = (RiftMap *)rift_region_alloc(pool, sizeof(RiftMap));
   if (!m) rift_trap("out of memory");
   m->rc = 1;
   m->len = 0;
   m->entries_len = 0;
   m->entries_cap = ecap;
   m->buckets_cap = bcap;
-  m->entries = ecap > 0 ? (RiftMapEntry *)malloc((size_t)ecap * sizeof(RiftMapEntry)) : NULL;
-  m->buckets = bcap > 0 ? (int64_t *)malloc((size_t)bcap * sizeof(int64_t)) : NULL;
+  m->entries = ecap > 0 ? (RiftMapEntry *)rift_region_alloc(pool, (size_t)ecap * sizeof(RiftMapEntry)) : NULL;
+  m->buckets = bcap > 0 ? (int64_t *)rift_region_alloc(pool, (size_t)bcap * sizeof(int64_t)) : NULL;
   if ((ecap > 0 && !m->entries) || (bcap > 0 && !m->buckets)) rift_trap("out of memory");
   for (int64_t i = 0; i < bcap; i++) m->buckets[i] = -1;
   return m;
+}
+
+static RiftMap *rift_map_alloc(int64_t ecap, int64_t bcap) {
+  return rift_map_alloc_in(NULL, ecap, bcap);
 }
 
 static RiftVal rift_map_empty(void) {
   return rift_val_map(rift_map_alloc(0, 0));
 }
 
-static void rift_map_rehash(RiftMap *m, int64_t new_bcap) {
+static void rift_map_rehash(RiftRegion **pool, RiftMap *m, int64_t new_bcap) {
   if (new_bcap < 8) new_bcap = 8;
   int64_t new_ecap = m->len > 4 ? m->len * 2 : 8;
-  RiftMapEntry *ne = (RiftMapEntry *)malloc((size_t)new_ecap * sizeof(RiftMapEntry));
-  int64_t *nb = (int64_t *)malloc((size_t)new_bcap * sizeof(int64_t));
+  RiftMapEntry *ne = (RiftMapEntry *)rift_region_alloc(pool, (size_t)new_ecap * sizeof(RiftMapEntry));
+  int64_t *nb = (int64_t *)rift_region_alloc(pool, (size_t)new_bcap * sizeof(int64_t));
   if (!ne || !nb) rift_trap("out of memory");
   for (int64_t i = 0; i < new_bcap; i++) nb[i] = -1;
   int64_t mask = new_bcap - 1;
@@ -1461,8 +1522,7 @@ static void rift_map_rehash(RiftMap *m, int64_t new_bcap) {
     nb[slot] = out;
     out++;
   }
-  free(m->entries);
-  free(m->buckets);
+  if (!pool) { free(m->entries); free(m->buckets); }
   m->entries = ne;
   m->entries_len = out;
   m->entries_cap = new_ecap;
@@ -1523,22 +1583,29 @@ static RiftVal rift_map_get(RiftVal mv, RiftVal key) {
   return rift_val_some(rift_dup(m->entries[idx].val));
 }
 
-static RiftVal rift_map_get_or(RiftVal mv, RiftVal key, RiftVal def) {
+static RiftVal rift_map_lookup(RiftVal mv, RiftVal key, RiftVal def, int64_t *found) {
+  *found = -1;
   RiftMap *m = (mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL;
   if (!m || m->len == 0) return def;
   int64_t idx = rift_map_find(m, key, rift_hash_val(key));
   if (idx < 0) return def;
+  *found = idx;
   rift_drop(def);
   return rift_dup(m->entries[idx].val);
 }
 
-static RiftVal rift_map_set(RiftVal mv, RiftVal key, RiftVal val) {
+static RiftVal rift_map_get_or(RiftVal mv, RiftVal key, RiftVal def) {
+  int64_t ignored;
+  return rift_map_lookup(mv, key, def, &ignored);
+}
+
+static RiftVal rift_map_set_in(RiftRegion **pool, RiftVal mv, RiftVal key, RiftVal val) {
   RiftMap *m = rift_map_unique((mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL);
   uint64_t h = rift_hash_val(key);
   if (m->buckets_cap == 0 || (m->entries_len + 1) * 4 >= m->buckets_cap * 3) {
     int64_t nb = m->buckets_cap < 8 ? 8 : m->buckets_cap * 2;
     if (m->len * 4 < m->buckets_cap) nb = m->buckets_cap;
-    rift_map_rehash(m, nb);
+    rift_map_rehash(pool, m, nb);
   }
   int64_t mask = m->buckets_cap - 1;
   int64_t slot = (int64_t)(h & (uint64_t)mask);
@@ -1549,7 +1616,7 @@ static RiftVal rift_map_set(RiftVal mv, RiftVal key, RiftVal val) {
       int64_t ins_slot = tomb >= 0 ? tomb : slot;
       if (m->entries_len == m->entries_cap) {
         int64_t ncap = m->entries_cap < 4 ? 4 : m->entries_cap * 2;
-        RiftMapEntry *ne = (RiftMapEntry *)realloc(m->entries, (size_t)ncap * sizeof(RiftMapEntry));
+        RiftMapEntry *ne = (RiftMapEntry *)rift_region_resize(pool, m->entries, (size_t)m->entries_len * sizeof(RiftMapEntry), (size_t)ncap * sizeof(RiftMapEntry));
         if (!ne) rift_trap("out of memory");
         m->entries = ne;
         m->entries_cap = ncap;
@@ -1566,13 +1633,25 @@ static RiftVal rift_map_set(RiftVal mv, RiftVal key, RiftVal val) {
     if (idx == -2) {
       if (tomb < 0) tomb = slot;
     } else if (m->entries[idx].hash == h && rift_val_eq(m->entries[idx].key, key)) {
-      rift_drop(key);
-      rift_drop(m->entries[idx].val);
+      if (!pool) { rift_drop(key); rift_drop(m->entries[idx].val); }
       m->entries[idx].val = val;
       return rift_val_map(m);
     }
     slot = (slot + 1) & mask;
   }
+}
+
+static RiftVal rift_map_set(RiftVal mv, RiftVal key, RiftVal val) {
+  return rift_map_set_in(NULL, mv, key, val);
+}
+
+static inline RiftVal rift_map_replace(RiftVal mv, RiftVal key, RiftVal val, int64_t idx) {
+  RiftMap *m = mv.data.p;
+  if (idx < 0 || rift_count(m) != 1) return rift_map_set(mv, key, val);
+  rift_drop(key);
+  rift_drop(m->entries[idx].val);
+  m->entries[idx].val = val;
+  return mv;
 }
 
 static RiftVal rift_map_remove(RiftVal mv, RiftVal key) {
@@ -1752,6 +1831,34 @@ static size_t rift_format_f64(double x, char *buf, size_t cap, bool ensure_dot) 
         buf, cap,
         signbit(x) ? (ensure_dot ? "-0.0" : "-0") : (ensure_dot ? "0.0" : "0"));
     return n > 0 ? (size_t)n : 0;
+  }
+  /* Exact multiples of 1/256 below one million need at most eight
+     fractional digits. At this magnitude even adjacent eight-place
+     decimals are more than one ULP apart. Each digit step is exact. */
+  double mag = fabs(x);
+  if (cap >= 18 && mag < 1000000.0 && mag * 256.0 == trunc(mag * 256.0)) {
+    size_t pos = 0;
+    if (x < 0) buf[pos++] = '-';
+    unsigned whole = (unsigned)mag;
+    double fraction = mag - whole;
+    char reversed[6];
+    size_t count = 0;
+    do {
+      reversed[count++] = (char)('0' + whole % 10);
+      whole /= 10;
+    } while (whole);
+    while (count) buf[pos++] = reversed[--count];
+    if (fraction != 0 || ensure_dot) {
+      buf[pos++] = '.';
+      do {
+        fraction *= 10;
+        unsigned digit = (unsigned)fraction;
+        buf[pos++] = (char)('0' + digit);
+        fraction -= digit;
+      } while (fraction != 0);
+    }
+    buf[pos] = 0;
+    return pos;
   }
   uint64_t bits = 0;
   memcpy(&bits, &x, sizeof(bits));
@@ -1953,6 +2060,25 @@ static RiftVal rift_concat(RiftVal a, RiftVal b) {
   return v;
 }
 
+static RiftVal rift_concat3(RiftVal a, RiftVal b, RiftVal c) {
+  size_t x = rift_text_byte_len(a), y = rift_text_byte_len(b), z = rift_text_byte_len(c);
+  size_t room = SIZE_MAX - sizeof(RiftText) - 1;
+  if (x > room || y > room - x || z > room - x - y) rift_trap("out of memory");
+  RiftText *t = (RiftText *)malloc(sizeof(RiftText) + x + y + z + 1);
+  if (!t) rift_trap("out of memory");
+  t->rc = 1;
+  t->len = x + y + z;
+  memcpy(t->data, rift_text_str(a), x);
+  memcpy(t->data + x, rift_text_str(b), y);
+  memcpy(t->data + x + y, rift_text_str(c), z);
+  t->data[t->len] = '\0';
+  RiftVal v;
+  v.tag = RK_TEXT;
+  v.vtag = 1;
+  v.data.p = t;
+  return v;
+}
+
 static int64_t rift_text_length(RiftVal a) {
   const uint8_t *s = (const uint8_t *)rift_text_str(a);
   size_t len = rift_text_byte_len(a);
@@ -2108,6 +2234,23 @@ static RiftVal rift_text_join(RiftVal parts_v, RiftVal sep_v) {
   return v;
 }
 
+/* The result list owns every cached text until the split is complete.
+   Reuse short tokens only after checking every byte. Collisions are misses. */
+static inline RiftVal rift_split_piece(RiftText **cache, const char *s, size_t n) {
+  if (!cache || n > 16) return rift_text_new(s, n);
+  uint64_t hash = 0;
+  memcpy(&hash, s, n < sizeof(hash) ? n : sizeof(hash));
+  size_t slot = (hash * UINT64_C(11400714819323198485)) >> 52;
+  RiftText *t = cache[slot];
+  if (t && t->len == n && !memcmp(t->data, s, n)) {
+    rift_retain(t);
+    return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = t };
+  }
+  RiftVal v = rift_text_new(s, n);
+  cache[slot] = v.data.p;
+  return v;
+}
+
 static RiftVal rift_text_split(RiftVal s_v, RiftVal sep_v) {
   const char *sep = rift_text_str(sep_v);
   size_t lsep = rift_text_byte_len(sep_v);
@@ -2117,17 +2260,18 @@ static RiftVal rift_text_split(RiftVal s_v, RiftVal sep_v) {
   RiftList *out = rift_list_alloc(LK_VAL, 16);
   const char *cur = s;
   const char *end = s + ls;
+  RiftText **cache = ls >= 65536 ? calloc(4096, sizeof(*cache)) : NULL;
   if (lsep == 1) {
     int c = (unsigned char)sep[0];
     for (;;) {
       const char *hit = (const char *)memchr(cur, c, (size_t)(end - cur));
       if (!hit) {
         rift_list_grow(out);
-        ((RiftVal *)out->data)[out->len++] = rift_text_new(cur, (size_t)(end - cur));
+        ((RiftVal *)out->data)[out->len++] = rift_split_piece(cache, cur, (size_t)(end - cur));
         break;
       }
       rift_list_grow(out);
-      ((RiftVal *)out->data)[out->len++] = rift_text_new(cur, (size_t)(hit - cur));
+      ((RiftVal *)out->data)[out->len++] = rift_split_piece(cache, cur, (size_t)(hit - cur));
       cur = hit + 1;
     }
   } else {
@@ -2135,14 +2279,15 @@ static RiftVal rift_text_split(RiftVal s_v, RiftVal sep_v) {
       const char *hit = strstr(cur, sep);
       if (!hit || hit > end) {
         rift_list_grow(out);
-        ((RiftVal *)out->data)[out->len++] = rift_text_new(cur, (size_t)(end - cur));
+        ((RiftVal *)out->data)[out->len++] = rift_split_piece(cache, cur, (size_t)(end - cur));
         break;
       }
       rift_list_grow(out);
-      ((RiftVal *)out->data)[out->len++] = rift_text_new(cur, (size_t)(hit - cur));
+      ((RiftVal *)out->data)[out->len++] = rift_split_piece(cache, cur, (size_t)(hit - cur));
       cur = hit + lsep;
     }
   }
+  free(cache);
   return rift_val_list(out);
 }
 
@@ -2352,18 +2497,15 @@ static void rift_sb_put_i64(RiftStrBuf *sb, int64_t x) {
   rift_sb_putn(sb, tmp + pos, sizeof(tmp) - pos);
 }
 
-static void rift_json_write_val(RiftStrBuf *sb, RiftVal v) {
-  if (v.tag != RK_VARIANT) rift_trap("expected Json value");
-  RiftVariant *vr = (RiftVariant *)v.data.p;
-  switch (v.vtag) {
-    case 0: rift_sb_putn(sb, "null", 4); break;
+static inline void rift_json_scalar(RiftStrBuf *sb, uint16_t tag, RiftVal value) {
+  switch (tag) {
     case 1:
-      if (vr->fields[0].data.u) rift_sb_putn(sb, "true", 4);
+      if (value.data.u) rift_sb_putn(sb, "true", 4);
       else rift_sb_putn(sb, "false", 5);
       break;
-    case 2: rift_sb_put_i64(sb, vr->fields[0].data.i); break;
+    case 2: rift_sb_put_i64(sb, value.data.i); break;
     case 3: {
-      double f = vr->fields[0].data.f;
+      double f = value.data.f;
       if (!isfinite(f)) {
         rift_sb_putn(sb, "null", 4);
       } else {
@@ -2374,10 +2516,22 @@ static void rift_json_write_val(RiftStrBuf *sb, RiftVal v) {
       break;
     }
     case 4: {
-      RiftVal t = vr->fields[0];
+      RiftVal t = value;
       rift_sb_put_json_str(sb, rift_text_str(t), rift_text_byte_len(t));
       break;
     }
+    default: rift_trap("invalid Json scalar");
+  }
+}
+
+static void rift_json_write_val(RiftStrBuf *sb, RiftVal v) {
+  if (v.tag != RK_VARIANT) rift_trap("expected Json value");
+  RiftVariant *vr = (RiftVariant *)v.data.p;
+  switch (v.vtag) {
+    case 0: rift_sb_putn(sb, "null", 4); break;
+    case 1: case 2: case 3: case 4:
+      rift_json_scalar(sb, v.vtag, vr->fields[0]);
+      break;
     case 5: {
       rift_sb_putc(sb, '[');
       RiftList *l = (RiftList *)vr->fields[0].data.p;
@@ -2426,10 +2580,11 @@ typedef struct {
   size_t len;
   size_t pos;
   const char *err;
+  RiftRegion **pool;
 } RiftJsonParser;
 
-static inline RiftVal rift_json_variant1(uint16_t tag, RiftVal f0) {
-  RiftVariant *vr = (RiftVariant *)malloc(sizeof(RiftVariant) + sizeof(RiftVal));
+static inline RiftVal rift_json_variant1(RiftRegion **pool, uint16_t tag, RiftVal f0) {
+  RiftVariant *vr = (RiftVariant *)rift_region_alloc(pool, sizeof(RiftVariant) + sizeof(RiftVal));
   if (!vr) rift_trap("out of memory");
   vr->rc = 1;
   vr->len = 1;
@@ -2480,7 +2635,7 @@ static RiftVal rift_jp_string(RiftJsonParser *p) {
   while (p->pos < p->len) {
     unsigned char c = (unsigned char)p->s[p->pos];
     if (c == '"') {
-      RiftVal t = rift_text_new(p->s + start, p->pos - start);
+      RiftVal t = rift_text_new_in(p->pool, p->s + start, p->pos - start);
       p->pos++;
       return t;
     }
@@ -2494,7 +2649,7 @@ static RiftVal rift_jp_string(RiftJsonParser *p) {
   while (p->pos < p->len) {
     unsigned char c = (unsigned char)p->s[p->pos++];
     if (c == '"') {
-      RiftVal t = rift_text_new(sb.buf ? sb.buf : "", sb.len);
+      RiftVal t = rift_text_new_in(p->pool, sb.buf ? sb.buf : "", sb.len);
       free(sb.buf);
       return t;
     }
@@ -2585,11 +2740,11 @@ static RiftVal rift_jp_number(RiftJsonParser *p) {
   }
   if (!is_float && !overflow) {
     if (!neg && acc <= (uint64_t)INT64_MAX) {
-      return rift_json_variant1(2, rift_val_int((int64_t)acc));
+      return rift_json_variant1(p->pool, 2, rift_val_int((int64_t)acc));
     }
     if (neg && acc <= (uint64_t)INT64_MAX + 1ULL) {
       int64_t val = (acc == (uint64_t)INT64_MAX + 1ULL) ? INT64_MIN : -(int64_t)acc;
-      return rift_json_variant1(2, rift_val_int(val));
+      return rift_json_variant1(p->pool, 2, rift_val_int(val));
     }
   }
   size_t nlen = p->pos - start;
@@ -2600,7 +2755,7 @@ static RiftVal rift_jp_number(RiftJsonParser *p) {
   nbuf[nlen] = '\0';
   double d = strtod(nbuf, NULL);
   if (nbuf != stack_buf) free(nbuf);
-  return rift_json_variant1(3, rift_val_f64(d));
+  return rift_json_variant1(p->pool, 3, rift_val_f64(d));
 }
 
 static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
@@ -2619,7 +2774,7 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
   if (c == 't') {
     if (p->pos + 4 <= p->len && memcmp(p->s + p->pos, "true", 4) == 0) {
       p->pos += 4;
-      return rift_json_variant1(1, rift_val_bool(true));
+      return rift_json_variant1(p->pool, 1, rift_val_bool(true));
     }
     p->err = "invalid JSON: expected true";
     return rift_val_unit();
@@ -2627,7 +2782,7 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
   if (c == 'f') {
     if (p->pos + 5 <= p->len && memcmp(p->s + p->pos, "false", 5) == 0) {
       p->pos += 5;
-      return rift_json_variant1(1, rift_val_bool(false));
+      return rift_json_variant1(p->pool, 1, rift_val_bool(false));
     }
     p->err = "invalid JSON: expected false";
     return rift_val_unit();
@@ -2635,75 +2790,76 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
   if (c == '"') {
     RiftVal s = rift_jp_string(p);
     if (p->err) return rift_val_unit();
-    return rift_json_variant1(4, s);
+    return rift_json_variant1(p->pool, 4, s);
   }
   if (c == '-' || (c >= '0' && c <= '9')) {
     return rift_jp_number(p);
   }
   if (c == '[') {
     p->pos++;
-    RiftList *l = rift_list_alloc(LK_VAL, 4);
+    RiftList *l = rift_list_alloc_in(p->pool, LK_VAL, 4);
     rift_jp_ws(p);
     if (p->pos < p->len && p->s[p->pos] == ']') {
       p->pos++;
-      return rift_json_variant1(5, rift_val_list(l));
+      return rift_json_variant1(p->pool, 5, rift_val_list(l));
     }
     for (;;) {
       RiftVal item = rift_jp_value(p, depth + 1);
-      if (p->err) { rift_drop(rift_val_list(l)); return rift_val_unit(); }
-      rift_list_grow(l);
+      if (p->err) { if (!p->pool) rift_drop(rift_val_list(l)); return rift_val_unit(); }
+      if (l->len == l->cap) rift_list_grow_slow(l, p->pool);
       ((RiftVal *)l->data)[l->len++] = item;
       rift_jp_ws(p);
       if (p->pos < p->len && p->s[p->pos] == ',') { p->pos++; continue; }
       if (p->pos < p->len && p->s[p->pos] == ']') { p->pos++; break; }
-      rift_drop(rift_val_list(l));
+      if (!p->pool) rift_drop(rift_val_list(l));
       p->err = "invalid JSON: expected ',' or ']'";
       return rift_val_unit();
     }
-    return rift_json_variant1(5, rift_val_list(l));
+    return rift_json_variant1(p->pool, 5, rift_val_list(l));
   }
   if (c == '{') {
     p->pos++;
-    RiftVal m = rift_map_empty();
+    RiftVal m = rift_val_map(rift_map_alloc_in(p->pool, 0, 0));
     rift_jp_ws(p);
     if (p->pos < p->len && p->s[p->pos] == '}') {
       p->pos++;
-      return rift_json_variant1(6, m);
+      return rift_json_variant1(p->pool, 6, m);
     }
     for (;;) {
       rift_jp_ws(p);
       if (p->pos >= p->len || p->s[p->pos] != '"') {
-        rift_drop(m);
+        if (!p->pool) rift_drop(m);
         p->err = "invalid JSON: expected object key string";
         return rift_val_unit();
       }
       RiftVal k = rift_jp_string(p);
-      if (p->err) { rift_drop(m); return rift_val_unit(); }
+      if (p->err) { if (!p->pool) rift_drop(m); return rift_val_unit(); }
       rift_jp_ws(p);
       if (p->pos >= p->len || p->s[p->pos] != ':') {
-        rift_drop(k); rift_drop(m);
+        if (!p->pool) { rift_drop(k); rift_drop(m); }
         p->err = "invalid JSON: expected ':'";
         return rift_val_unit();
       }
       p->pos++;
       RiftVal val = rift_jp_value(p, depth + 1);
-      if (p->err) { rift_drop(k); rift_drop(m); return rift_val_unit(); }
-      m = rift_map_set(m, k, val);
+      if (p->err) { if (!p->pool) { rift_drop(k); rift_drop(m); } return rift_val_unit(); }
+      m = rift_map_set_in(p->pool, m, k, val);
       rift_jp_ws(p);
       if (p->pos < p->len && p->s[p->pos] == ',') { p->pos++; continue; }
       if (p->pos < p->len && p->s[p->pos] == '}') { p->pos++; break; }
-      rift_drop(m);
+      if (!p->pool) rift_drop(m);
       p->err = "invalid JSON: expected ',' or '}'";
       return rift_val_unit();
     }
-    return rift_json_variant1(6, m);
+    return rift_json_variant1(p->pool, 6, m);
   }
   p->err = "invalid JSON: unexpected character";
   return rift_val_unit();
 }
 
-static RiftVal rift_json_parse(RiftVal text_v) {
+static RiftVal rift_json_parse_in(RiftRegion **pool, RiftVal text_v) {
   RiftJsonParser p;
+  p.pool = pool;
   p.s = rift_text_str(text_v);
   p.len = rift_text_byte_len(text_v);
   p.pos = 0;
@@ -2712,14 +2868,18 @@ static RiftVal rift_json_parse(RiftVal text_v) {
   if (!p.err) {
     rift_jp_ws(&p);
     if (p.pos != p.len) {
-      rift_drop(val);
+      if (!pool) rift_drop(val);
       p.err = "invalid JSON: trailing characters";
     }
   }
   if (p.err) {
-    return rift_json_variant1(1, rift_val_text_lit(p.err));
+    return rift_json_variant1(pool, 1, rift_val_text_lit(p.err));
   }
-  return rift_json_variant1(0, val);
+  return rift_json_variant1(pool, 0, val);
+}
+
+static RiftVal rift_json_parse(RiftVal text_v) {
+  return rift_json_parse_in(NULL, text_v);
 }
 
 static inline int64_t rift_int_of_f64(double d) {
@@ -7101,7 +7261,32 @@ fn emit_func_def(
     for &p in &f.params {
         sig_params.push(format!("{} {}", c_type_of_kind(f.kind(p)), vname(p)));
     }
-    let _ = writeln!(out, "static {ret} {cname}({}) {{", sig_params.join(", "));
+    let pooled = cname == fn_cname(owner) && opt::builder(f);
+    if pooled {
+        let mut args = String::from("NULL, _proved");
+        for v in &f.params {
+            let _ = write!(args, ", {v}");
+        }
+        let _ = writeln!(
+            out,
+            "static {ret} {cname}({}) {{ return {cname}_in({args}); }}",
+            sig_params.join(", ")
+        );
+        let _ = writeln!(
+            out,
+            "static {ret} {cname}_in(RiftRegion **_pool, {}) {{",
+            sig_params.join(", ")
+        );
+    } else {
+        let _ = writeln!(out, "static {ret} {cname}({}) {{", sig_params.join(", "));
+    }
+    if !can_cancel
+        && cname == fn_cname(owner)
+        && let Some(code) = opt::tail_sum(f, cname)
+    {
+        out.push_str(&code);
+        return Ok(());
+    }
     let _ = writeln!(out, "  (void)_proved;");
     out.push_str("  bool _received = false; int64_t _selected = 0;\n");
     let param_set: BTreeSet<u32> = f.params.iter().map(|v| v.0).collect();
@@ -7121,6 +7306,11 @@ fn emit_func_def(
 
     // A cancelled callee returns through each C frame. Drop only values
     // that the frame still owns at the call site or block entry.
+    let plan = (!can_cancel).then(|| opt::Plan::new(f, owner, funcs));
+    let json_pool = plan.as_ref().is_some_and(|p| p.json_pool);
+    if json_pool {
+        out.push_str("  RiftRegion *_json_pool = NULL;\n");
+    }
     let live = can_cancel.then(|| (tir::liveness(f), f.borrowed()));
     let check_cancel = |out: &mut String, owned: &BTreeSet<Val>| {
         out.push_str("  if (rift_cancelled()) {\n");
@@ -7147,7 +7337,9 @@ fn emit_func_def(
             check_cancel(out, &owned);
         }
         for inst in &block.insts {
-            emit_inst(out, ws, owner, f, inst, funcs)?;
+            if !plan.as_ref().is_some_and(|p| p.emit(out, inst)) {
+                emit_inst(out, ws, owner, f, inst, funcs, pooled)?;
+            }
             if let Some((_, borrowed)) = &live {
                 inst.op.each_operand(|v, how| {
                     if how == tir::Use::Take {
@@ -7192,6 +7384,9 @@ fn emit_func_def(
                 let _ = writeln!(out, "  }}");
             }
             End::Return(v) => {
+                if json_pool {
+                    out.push_str("  rift_region_free(_json_pool);\n");
+                }
                 let _ = writeln!(out, "  return {};", vname(*v));
             }
             End::Stop { message, .. } => {
@@ -7307,7 +7502,6 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     }
 
     let mut out = String::with_capacity(32768);
-    out.push_str(RUNTIME_HEADER);
     let can_cancel = funcs.values().any(|f| {
         std::iter::once(*f).chain(&f.lambdas).any(|body| {
             body.externs.iter().any(|callee| {
@@ -7339,6 +7533,10 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
                     })
             })
         });
+    if !needs_threads {
+        out.push_str("#define RIFT_SINGLE_THREADED 1\n");
+    }
+    out.push_str(RUNTIME_HEADER);
     if needs_threads {
         let _ = writeln!(out, "#define RIFT_CAN_CANCEL {}", u8::from(can_cancel));
         out.push_str(POSIX_RUNTIME);
@@ -7397,6 +7595,17 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     // Forward declarations for all functions, lambdas, and boxed trampolines.
     for (&id, f) in &funcs {
         emit_func_sig(&mut out, &fn_cname(id), f);
+        if opt::builder(f) {
+            let _ = write!(
+                out,
+                "static RiftVal {}_in(RiftRegion **, bool",
+                fn_cname(id)
+            );
+            for &v in &f.params {
+                let _ = write!(out, ", {}", c_type_of_kind(f.kind(v)));
+            }
+            out.push_str(");\n");
+        }
         for (li, lam) in f.lambdas.iter().enumerate() {
             if lam.blocks.is_empty() {
                 continue;
@@ -7485,6 +7694,7 @@ fn emit_inst(
     f: &Func,
     inst: &tir::Inst,
     funcs: &BTreeMap<SymbolId, &Func>,
+    pooled: bool,
 ) -> Result<(), String> {
     let dst = inst.dst;
     match &inst.op {
@@ -7729,7 +7939,11 @@ fn emit_inst(
             for &a in args {
                 call_args.push(vname(a));
             }
-            let expr = format!("{}({})", fn_cname(*func), call_args.join(", "));
+            let expr = if pooled && *func == owner {
+                format!("{}_in(_pool, {})", fn_cname(*func), call_args.join(", "))
+            } else {
+                format!("{}({})", fn_cname(*func), call_args.join(", "))
+            };
             if let Some(d) = dst {
                 let _ = writeln!(out, "  {} = {expr};", vname(d));
             } else {
@@ -8253,9 +8467,14 @@ fn emit_inst(
             if n == 0 {
                 let _ = writeln!(out, "  {d} = rift_val_variant_unit({tag});");
             } else {
+                let alloc = if pooled {
+                    "rift_region_alloc(_pool, "
+                } else {
+                    "malloc("
+                };
                 let _ = writeln!(
                     out,
-                    "  {{ RiftVariant *_vr = (RiftVariant *)malloc(sizeof(RiftVariant) + {n} * sizeof(RiftVal)); if (!_vr) rift_trap(\"out of memory\"); _vr->rc = 1; _vr->len = {n};"
+                    "  {{ RiftVariant *_vr = (RiftVariant *){alloc}sizeof(RiftVariant) + {n} * sizeof(RiftVal)); if (!_vr) rift_trap(\"out of memory\"); _vr->rc = 1; _vr->len = {n};"
                 );
                 for (i, &vv) in values.iter().enumerate() {
                     let _ = writeln!(out, "    _vr->fields[{i}] = {};", box_expr(f.kind(vv), vv));

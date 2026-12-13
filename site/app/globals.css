@@ -732,8 +732,27 @@
   .hot { color: var(--color-signal); }
 
   /* Runtime chart. */
+  #runtime .section-side code { white-space: nowrap; }
+  .chart { --color-faint: var(--color-muted); }
+  .chart .tabs-head { flex-wrap: wrap; }
+  .chart .example-tabs button[aria-selected="false"] { opacity: 0.63; }
+  .chart .example-tabs button:hover { opacity: 1; }
+  .chart .example-tabs button[aria-selected="true"]::after { bottom: 0; }
+  .chart-modes {
+    display: flex;
+    gap: 16px;
+    padding: 0 20px 12px 0;
+    font-size: 14px;
+  }
+  .chart-modes button { color: var(--color-muted); cursor: pointer; }
+  .chart-modes button:hover { color: var(--color-fg); }
+  .chart-modes button[aria-pressed="true"] { color: var(--color-signal); font-weight: 600; }
+  .chart .tabs-head .tag { margin-left: auto; }
+  @media (max-width: 1080px) {
+    .chart .tabs-head .tag { order: -1; width: 100%; }
+  }
   .chart .rows-head, .chart .row {
-    grid-template-columns: 112px minmax(0, 1fr) 118px 76px 76px;
+    grid-template-columns: 94px minmax(0, 1fr) 118px 76px 76px;
   }
   .bar {
     position: relative;
@@ -762,7 +781,7 @@
       linear-gradient(90deg, #c9461b, var(--color-signal) 78%, #ff7d50);
     transition: width 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
-  .bar-rift[data-slower="true"] {
+  .bar-rift[data-muted="true"] {
     background: repeating-linear-gradient(-45deg, #5a5a5a 0 2px, #2a2a2a 2px 5px);
   }
   .chart .row:hover { background: rgb(255 255 255 / 0.02); }
@@ -945,8 +964,14 @@
   @media (max-width: 720px) {
     .sheet-main { width: calc(100% - 40px); }
     .topbar { padding-inline: 20px; gap: 18px; }
-    .chart .rows-head, .chart .row { grid-template-columns: 76px minmax(0, 1fr) 104px; gap: 0 12px; }
-    .chart .rows-head > :nth-child(n + 4), .chart .row > :nth-child(n + 4) { display: none; }
+    .chart .example-tabs { width: 100%; gap: 0 16px; justify-content: space-between; }
+    .chart .rows-head, .chart .row {
+      grid-template-columns: 1fr 1.6fr 1fr 1.1fr;
+      gap: 7px 6px;
+      font-size: clamp(10px, 3vw, 13px);
+    }
+    .chart .legend { display: none; }
+    .chart .bar { grid-column: 1 / -1; grid-row: 2; height: 7px; }
     .checks .rows-head, .checks .row { grid-template-columns: minmax(0, 1fr) auto; }
     .checks .row .dim { grid-column: 1 / -1; }
     .checks .rows-head > :nth-child(3) { display: none; }

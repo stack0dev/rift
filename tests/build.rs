@@ -2857,3 +2857,295 @@ console.log("WASM_TRAPS_OK");
         );
     }
 }
+
+#[test]
+fn aot_c_specializations_match_the_interpreter_and_keep_shared_values() {
+    let dir = common::TestDir::new("aot-c-local-values");
+    let src = dir.join("fast_paths.rift");
+    let exe = dir.join("fast_paths");
+    let c = dir.join("fast_paths.c");
+    std::fs::write(&src,r#"module fast_paths
+
+type Tree = union {
+  Tip
+  Fork(Tree, Tree)
+}
+
+function grow(n: I64) -> Tree {
+  if n == 0 { return Tree.Tip }
+  return Tree.Fork(grow(n - 1), grow(n - 1))
+}
+
+function size(t: Tree) -> I64 {
+  match t {
+    Tree.Tip => return 1
+    Tree.Fork(a, b) => return size(a) + size(b)
+  }
+}
+
+function sum(n: I64) -> I64 {
+  if n <= 3 { return n }
+  return sum(n - 3) + sum(n - 4)
+}
+
+function signed(n: I64) -> I64 {
+  if n < 1 { return n }
+  return signed(n - 1) + signed(n - 2)
+}
+
+type Batch = record { total: I64, items: List<I64> }
+
+function accumulated() -> I64 {
+  var batch = Batch { total: 0, items: [] }
+  for i in list_range(3, 17) {
+    batch = Batch { ..batch, total: (batch.total + i) % 19, items: list_push<I64>(batch.items, i) }
+  }
+  const k = 29
+  const scaled = list_map<I64, I64>(batch.items, fn(n: I64) -> I64 { return (n * 5) % k })
+  const folded = list_fold<I64, I64>(scaled, 7, fn(x: I64, n: I64) -> I64 { return (x * 3 + n) % k })
+  return batch.total + batch.items[13] + folded
+}
+
+type Pair = record { x: F64, y: F64 }
+
+function packed() -> F64 {
+  var rows = [Pair { x: 1.25, y: 2.0 }, Pair { x: 3.0, y: 4.25 }]
+  var i = 0
+  while i < 9 {
+    rows = list_update<Pair>(rows, i % 2, fn(p: Pair) -> Pair {
+      return Pair { ..p, x: p.x + p.y }
+    })
+    i = i + 1
+  }
+  return rows[0].x + rows[1].x
+}
+
+function words(n: I64) -> Text {
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    parts = list_push<Text>(parts, "a" + "é" + "c")
+    i = i + 1
+  }
+  return text_join(parts, "|")
+}
+
+function data(n: I64) -> Text {
+  var items: List<Json> = []
+  var i = 0
+  while i < n {
+    items = list_push<Json>(items, Json.Float(f64_of_int(i) / 256.0))
+    i = i + 1
+  }
+  return json_text(Json.Array(items))
+}
+
+function objects() -> Text {
+  var rows: List<Json> = []
+  var i = 0
+  while i < 3 {
+    var obj = map_empty<Text, Json>()
+    obj = map_set<Text, Json>(obj, "id", Json.Int(i))
+    obj = map_set<Text, Json>(obj, "values", Json.Array([Json.Bool(i == 1), Json.Text(text_of_int(i))]))
+    rows = list_push<Json>(rows, Json.Object(obj))
+    i = i + 1
+  }
+  return json_text(Json.Array(rows))
+}
+
+function replacements() -> Text {
+  var rows: List<Json> = []
+  var i = 0
+  while i < 3 {
+    var obj = map_empty<Text, Json>()
+    obj = map_set<Text, Json>(obj, "id", Json.Int(i))
+    obj = map_set<Text, Json>(obj, "id", Json.Int(i + 1))
+    rows = list_push<Json>(rows, Json.Object(obj))
+    i = i + 1
+  }
+  return json_text(Json.Array(rows))
+}
+
+function read_json(text: Text) -> I64 {
+  var total = 0
+  match json_parse(text) {
+    Ok(Json.Array(items)) => {
+      for item in items {
+        match item {
+          Json.Object(obj) => {
+            match map_get<Text, Json>(obj, "id") {
+              Some(Json.Int(n)) => total = total + n
+              _ => {}
+            }
+          }
+          _ => {}
+        }
+      }
+    }
+    _ => return -1
+  }
+  return total
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(read_json("[{\"id\":12,\"id\":4},{},{\"id\":9,\"a\":0,\"b\":false,\"c\":3,\"d\":2,\"e\":null},1,2,3]")))
+  print(text_of_int(read_json("[{\"id\":1},")))
+  print(text_of_int(read_json("[null]x")))
+  print(objects())
+  print(replacements())
+  const repeated = words(20000)
+  const split = text_split(repeated, "|")
+  print(text_of_int(list_length<Text>(split)) + split[0] + split[19999])
+  const saved = grow(4)
+  print(text_of_int(size(grow(13))))
+  print(text_of_int(size(saved)))
+  print(text_of_int(sum(18)) + " " + text_of_int(sum(-3)))
+  print(text_of_int(signed(6)))
+  var flags: List<Bool> = []
+  var i = 0
+  while i <= 9 {
+    flags = list_push<Bool>(flags, true)
+    i = i + 1
+  }
+  flags = list_set<Bool>(flags, 2, false)
+  if flags[1] && !flags[2] { print(text_of_int(i)) }
+  var j = 0
+  var total = 3
+  while j < 10 {
+    total = (total + j * 3) % 27
+    j = j + 1
+  }
+  print(text_of_int(total))
+  print(text_of_int(accumulated()))
+  print(text_of_f64(packed()))
+  print(words(0) + words(4))
+  print(data(0) + data(7))
+  var vals = map_empty<Text, I64>()
+  vals = map_set<Text, I64>(vals, "x", 12)
+  const old = vals
+  for k in ["x", "y", "x"] {
+    vals = map_set<Text, I64>(vals, k, map_get_or<Text, I64>(vals, k, 1) + 1)
+  }
+  print(text_of_int(map_get_or<Text, I64>(old, "x", 0)))
+  print(text_of_int(map_get_or<Text, I64>(vals, "x", 0)))
+  const saved_rows = [Pair { x: 9.0, y: 2.0 }]
+  const changed = list_update<Pair>(saved_rows, 0, fn(p: Pair) -> Pair {
+    return Pair { ..p, x: 4.0 }
+  })
+  print(text_of_f64(saved_rows[0].x + changed[0].x))
+  const table = [4, 9]
+  const lookup = fn(n: I64) -> I64 { return table[n % 2] }
+  for x in list_range(-2, 3) { print(text_of_int(lookup(x + 2))) }
+}
+"#).unwrap();
+    let run = |cmd: &mut Command| {
+        let output = common::bounded("run AOT comparison", || cmd.output().unwrap());
+        assert!(
+            output.status.success(),
+            "{cmd:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let expected = run(Command::new(rift_bin())
+        .env("RIFT_NATIVE", "off")
+        .arg("run")
+        .arg(&src));
+    run(Command::new(rift_bin())
+        .args(["build", "--aot-c"])
+        .arg(&src)
+        .arg("--emit-c")
+        .arg(&c)
+        .arg("-o")
+        .arg(&exe));
+    let actual = run(&mut Command::new(&exe));
+    assert_eq!(
+        String::from_utf8(actual).unwrap(),
+        String::from_utf8(expected).unwrap()
+    );
+    let code = std::fs::read_to_string(c).unwrap();
+    for marker in [
+        "rift_region_free(_pool_v",
+        "rift_json_parse_in(&_json_pool",
+        "double _rows_v",
+        "memset(_fill->data",
+        "rift_map_replace(v",
+        "RiftStrBuf _buf_v",
+        "rift_json_scalar(&_buf_v",
+        "int64_t _mapped = rift_fn_",
+        "__builtin_add_overflow(acc, part",
+    ] {
+        assert!(code.contains(marker), "missing {marker}");
+    }
+}
+
+#[test]
+fn aot_c_keeps_stops_on_private_list_reads_and_integer_overflow() {
+    let dir = common::TestDir::new("aot-c-local-stops");
+    let src = dir.join("stops.rift");
+    let exe = dir.join("stops");
+    for (body, message) in [
+        (
+            "var xs: List<Bool> = []
+  var i = 0
+  while i < 3 { xs = list_push<Bool>(xs, false)
+ i = i + 1 }
+  if xs[i] { print(\"bad\") }",
+            "list index out of range",
+        ),
+        (
+            "const xs = list_range(8, 4)
+  print(text_of_int(xs[0]))",
+            "list index out of range",
+        ),
+        (
+            "var i = 0
+  var x = 9223372036854775806
+  while i < 2 { x = (x + i * 2) % 9223372036854775807
+ i = i + 1 }
+  print(text_of_int(x))",
+            "integer overflow",
+        ),
+        (
+            r#"const xs = [1, 0]
+  const ys = list_map<I64, I64>(xs, fn(n: I64) -> I64 { return 1 / n })
+  const z = list_fold<I64, I64>(ys, 9223372036854775807, fn(x: I64, n: I64) -> I64 { return x + n })
+  print(text_of_int(z))"#,
+            "division by zero",
+        ),
+    ] {
+        std::fs::write(
+            &src,
+            format!(
+                "module stops
+function main() -> Unit
+effects {{ io }}
+{{
+  {body}
+}}
+"
+            ),
+        )
+        .unwrap();
+        let build = common::bounded("compile AOT stop case", || {
+            Command::new(rift_bin())
+                .args(["build", "--aot-c"])
+                .arg(&src)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap()
+        });
+        assert!(
+            build.status.success(),
+            "{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let result = common::bounded("run AOT stop case", || Command::new(&exe).output().unwrap());
+        assert!(!result.status.success());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains(message), "{stderr}");
+    }
+}

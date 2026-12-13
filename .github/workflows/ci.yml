@@ -23,6 +23,7 @@ jobs:
         with:
           components: rustfmt
       - run: cargo fmt --check
+      - run: python3 -B bench/lang/scorecard.py --check
 
   changes:
     name: Detect Changed Scope

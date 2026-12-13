@@ -21,6 +21,7 @@ from collections import deque
 # least_cpu_time) or sensitive multi-thread step timings; run these serially
 # after the parallel pool finishes.
 CPU_TIMING_BINS = {
+    "channels",  # Compares one busy loop with two concurrent loops.
     "list_functions",
     "replay_of_stopped_channel_waits",
     "review_map_table",
@@ -28,6 +29,7 @@ CPU_TIMING_BINS = {
     "review_scale",
     "review_wal2",
     "text",
+    "tty_io",  # Checks the deadline for cancellation of a blocked read.
 }
 
 # Binaries that assert exact process-wide live allocation bytes via a global
@@ -44,7 +46,6 @@ HEAVY_PRIORITY = {
     "parallel_tasks": 98,
     "review_lists": 95,
     "network": 92,
-    "channels": 90,
     "bench_tasks": 88,
     "bench_harness": 87,
     "slow_effects": 86,
