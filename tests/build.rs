@@ -1669,6 +1669,14 @@ effects { io, env, fs, clock, random }
     text_replace("a-b-c", "-", "::") + "," +
     text_trim_set("..héllo!!", ".!") + "," +
     (if text_equal_ignore_ascii_case("Content-Type", "content-type") { "T" } else { "F" }))
+  const scalars = [0, 65, 127, 128, 2047, 2048, 55295, 57344, 65535, 65536, 1114111]
+  const ascii = list_range(0, 128)
+  if text_codes(text_of_codes(scalars)) != scalars ||
+     text_codes(text_of_codes(ascii)) != ascii ||
+     text_of_codes(text_codes("")) != "" ||
+     text_codes("abc") != [97, 98, 99] {
+    return Err("Unicode scalar round trip failed")
+  }
   const cs = text_chars("aé😀")
   const codes = text_codes("aé😀")
   print("utf8=" + text_join(cs, "|") + "," + text_of_codes(codes) + "," +
@@ -3087,6 +3095,18 @@ fn aot_c_keeps_stops_on_private_list_reads_and_integer_overflow() {
     let src = dir.join("stops.rift");
     let exe = dir.join("stops");
     for (body, message) in [
+        (
+            "print(text_of_codes([65, -1]))",
+            "invalid Unicode code point",
+        ),
+        (
+            "print(text_of_codes([55296]))",
+            "invalid Unicode code point",
+        ),
+        (
+            "print(text_of_codes([1114112]))",
+            "invalid Unicode code point",
+        ),
         (
             "var xs: List<Bool> = []
   var i = 0

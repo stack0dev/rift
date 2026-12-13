@@ -391,18 +391,21 @@ static void rift_region_free(RiftRegion *p) {
   }
 }
 
-static RiftVal rift_text_new_in(RiftRegion **pool, const char *src, size_t len) {
+/* The caller fills all len bytes before publishing the text. */
+static RiftText *rift_text_alloc_in(RiftRegion **pool, size_t len) {
+  if (len > SIZE_MAX - sizeof(RiftText) - 1) rift_trap("out of memory");
   RiftText *t = (RiftText *)rift_region_alloc(pool, sizeof(RiftText) + len + 1);
   if (!t) rift_trap("out of memory");
   t->rc = 1;
   t->len = len;
-  if (len > 0) memcpy(t->data, src, len);
   t->data[len] = '\0';
-  RiftVal v;
-  v.tag = RK_TEXT;
-  v.vtag = 1;
-  v.data.p = t;
-  return v;
+  return t;
+}
+
+static RiftVal rift_text_new_in(RiftRegion **pool, const char *src, size_t len) {
+  RiftText *t = rift_text_alloc_in(pool, len);
+  if (len > 0) memcpy(t->data, src, len);
+  return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = t };
 }
 
 static RiftVal rift_text_new(const char *src, size_t len) {
@@ -4188,7 +4191,17 @@ static RiftVal rift_text_chars(RiftVal s_v) {
 static RiftVal rift_text_codes(RiftVal s_v) {
   const uint8_t *s = (const uint8_t *)rift_text_str(s_v);
   size_t slen = rift_text_byte_len(s_v);
-  RiftList *out = rift_list_alloc(LK_INT, 4);
+  int64_t count = rift_text_length(s_v);
+  if ((uint64_t)count > SIZE_MAX / sizeof(int64_t)) rift_trap("out of memory");
+  RiftList *out = rift_list_alloc(LK_INT, count);
+  if ((size_t)count == slen) {
+    int64_t *codes = (int64_t *)out->data;
+    for (size_t j = 0; j < slen; j++) codes[j] = s[j];
+    out->len = count;
+    return rift_val_list(out);
+  }
+  /* Keep the growth check for malformed input. An invalid continuation
+     byte can produce a code even though it did not contribute to count. */
   size_t i = 0;
   while (i < slen) {
     uint32_t cp = 0;
@@ -4204,20 +4217,26 @@ static RiftVal rift_text_codes(RiftVal s_v) {
 static RiftVal rift_text_of_codes(RiftVal codes_v) {
   const RiftList *l = (codes_v.tag == RK_LIST) ? (const RiftList *)codes_v.data.p : NULL;
   int64_t len = l ? l->len : 0;
-  RiftStrBuf sb = { NULL, 0, 0 };
+  /* Validate before allocating. Each scalar adds at most three extra bytes. */
+  if ((uint64_t)len > SIZE_MAX / 4) rift_trap("out of memory");
+  size_t bytes = (size_t)len;
   for (int64_t i = 0; i < len; i++) {
     int64_t c = rift_arr_i64_at(l, i);
     if (c < 0 || c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF)) {
-      free(sb.buf);
       rift_trap("text_of_codes: invalid Unicode code point");
     }
-    uint8_t enc[4];
-    size_t n = rift_utf8_encode_one((uint32_t)c, enc);
-    rift_sb_putn(&sb, (const char *)enc, n);
+    bytes += (c >= 0x80) + (c >= 0x800) + (c >= 0x10000);
   }
-  RiftVal out = rift_text_new(sb.buf ? sb.buf : "", sb.len);
-  free(sb.buf);
-  return out;
+  RiftText *t = rift_text_alloc_in(NULL, bytes);
+  if (bytes == (size_t)len) {
+    for (int64_t i = 0; i < len; i++) t->data[i] = (char)rift_arr_i64_at(l, i);
+  } else {
+    uint8_t *dst = (uint8_t *)t->data;
+    for (int64_t i = 0; i < len; i++) {
+      dst += rift_utf8_encode_one((uint32_t)rift_arr_i64_at(l, i), dst);
+    }
+  }
+  return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = t };
 }
 
 static RiftVal rift_text_of_bytes(RiftVal b_v) {

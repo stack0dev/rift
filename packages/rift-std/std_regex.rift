@@ -626,42 +626,12 @@ function inst_matches_char(inst: Inst, c: I64) -> Bool {
   }
 }
 
-function add_pc_fast(insts: List<Inst>, text_len: I64, pos: I64, start_pc: I64, inout out: List<I64>, inout gen: List<I64>, cur_gen: I64) -> Unit {
-  var stack: List<I64> = [start_pc]
-  while list_length<I64>(stack) > 0 {
-    const top_idx = list_length<I64>(stack) - 1
-    const pc = stack[top_idx]
-    stack = list_remove<I64>(stack, top_idx)
-    if gen[pc] == cur_gen {
-      continue
-    }
-    gen = list_set<I64>(gen, pc, cur_gen)
-    match insts[pc] {
-      Inst.Jump(target) => {
-        stack = list_push<I64>(stack, target)
-      }
-      Inst.Split(a, b) => {
-        stack = list_push<I64>(stack, b)
-        stack = list_push<I64>(stack, a)
-      }
-      Inst.Save(_) => {
-        stack = list_push<I64>(stack, pc + 1)
-      }
-      Inst.Start => {
-        if pos == 0 {
-          stack = list_push<I64>(stack, pc + 1)
-        }
-      }
-      Inst.End => {
-        if pos == text_len {
-          stack = list_push<I64>(stack, pc + 1)
-        }
-      }
-      _ => {
-        out = list_push<I64>(out, pc)
-      }
-    }
+/// Keep the storage when a work list becomes empty. Only its first count entries are live.
+function push_pc(pcs: List<I64>, count: I64, pc: I64) -> List<I64> {
+  if count < list_length<I64>(pcs) {
+    return list_set<I64>(pcs, count, pc)
   }
+  return list_push<I64>(pcs, pc)
 }
 
 function add_thread(insts: List<Inst>, text_len: I64, pos: I64, start_pc: I64, start_saved: List<I64>, num_slots: I64, inout out: List<Thread>, inout gen: List<I64>, cur_gen: I64) -> Unit {
@@ -807,29 +777,71 @@ example match compile("^(a+)+b$") { Ok(re) => is_match(re, "aaab") && !is_match(
   const codes = text_codes(text)
   const n = list_length<I64>(codes)
   const m = list_length<Inst>(insts)
-  var gen = make_zeros(m)
-  var clist: List<I64> = []
-  var cur_gen = 1
+  // A leading Save only records a capture. Skip it when deciding if a
+  // match can start after position zero. A Split can lead past an anchor.
+  var entry = 0
+  while entry < m {
+    match insts[entry] {
+      Inst.Save(_) => { entry = entry + 1 }
+      _ => { break }
+    }
+  }
+  const anchored = match insts[entry] { Inst.Start => true _ => false }
+  // Initial marks are below m. Each position uses a different mark.
+  var seen = list_range(0, m)
+  var current: List<I64> = []
+  var next: List<I64> = []
+  var count = 0
   var i = 0
   while i <= n {
-    add_pc_fast(insts, n, i, 0, inout clist, inout gen, cur_gen)
-    const next_gen = cur_gen + 1
-    var nlist: List<I64> = []
-    for pc in clist {
-      const inst = insts[pc]
-      match inst {
-        Inst.Match => {
-          return true
-        }
-        _ => {
-          if i < n && inst_matches_char(inst, codes[i]) {
-            add_pc_fast(insts, n, i + 1, pc + 1, inout nlist, inout gen, next_gen)
+    if i == 0 || !anchored {
+      current = push_pc(current, count, entry)
+      count = count + 1
+    } else if count == 0 {
+      return false
+    }
+    const mark = m + i
+    var next_count = 0
+    while count > 0 {
+      count = count - 1
+      var pc = current[count]
+      // Boolean matches need no capture order. Follow jumps in place and
+      // save only the second branch of a split. Visit each instruction once
+      // per position, even when a repetition can match an empty string.
+      while seen[pc] != mark {
+        seen = list_set<I64>(seen, pc, mark)
+        const inst = insts[pc]
+        match inst {
+          Inst.Match => { return true }
+          Inst.Jump(target) => { pc = target }
+          Inst.Split(a, b) => {
+            current = push_pc(current, count, b)
+            count = count + 1
+            pc = a
+          }
+          Inst.Save(_) => { pc = pc + 1 }
+          Inst.Start => {
+            if i != 0 { break }
+            pc = pc + 1
+          }
+          Inst.End => {
+            if i != n { break }
+            pc = pc + 1
+          }
+          _ => {
+            if i < n && inst_matches_char(inst, codes[i]) {
+              next = push_pc(next, next_count, pc + 1)
+              next_count = next_count + 1
+            }
+            break
           }
         }
       }
     }
-    clist = nlist
-    cur_gen = next_gen
+    const spare = current
+    current = next
+    next = spare
+    count = next_count
     i = i + 1
   }
   return false

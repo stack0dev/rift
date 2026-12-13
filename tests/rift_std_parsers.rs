@@ -202,6 +202,70 @@ effects { io }
 }
 
 #[test]
+fn regex_boolean_search_agrees_with_capture_search() {
+    let main_src = r#"module test_boolean_search
+import std_regex
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  const patterns = [
+    "", "^", "$", "^$", "^(a|ab)c$", "(^a)|b", "(^a|b)$", "(^a)?b", "((^ab))",
+    "^(a*)*b$", "((a?)*)*c", "(a|aa|aaa|aaaa)*b", "(a+?)*$", "(ab|b)+a",
+    "[^a-c]+", "a.b", "(é|猫)+$", "^([a-z]+|[0-9]+)$", "\\d+\\s?", "a{0,3}b?",
+    "^((a|b)*)*c", "a*$", "(|a)*c", "a{70}", "^(GET|POST) /[0-9]+$"
+  ]
+  const inputs = [
+    "", "a", "b", "c", "ab", "ac", "aba", "abc", "bba", "aab", "xxb", "aaaac", "a\nb",
+    "abé猫", "é猫é", "🍏", "123 ", "0", "GET /42", "POST /", "POST /11", "xGET /1",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ]
+  for pattern in patterns {
+    const re = std_regex.compile(pattern)?
+    for input in inputs {
+      if std_regex.is_match(re, input) != (std_regex.find(re, input) != None) {
+        return Err("match disagreement for " + pattern + " on " + input)
+      }
+    }
+  }
+  print("MATCH_OK")
+  return Ok(())
+}
+"#;
+    let dir = TestDir::with_files(
+        "std-regex-boolean",
+        &[("main.rift", main_src), ("std_regex.rift", STD_REGEX)],
+    );
+    let run = rift().arg("run").arg(&*dir).output().unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "MATCH_OK");
+    let exe = dir.join("regex");
+    let build = rift()
+        .args(["build", "--aot-c"])
+        .arg(&*dir)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let aot = Command::new(exe).output().unwrap();
+    assert!(
+        aot.status.success(),
+        "{}",
+        String::from_utf8_lossy(&aot.stderr)
+    );
+    assert_eq!(aot.stdout, run.stdout);
+}
+
+#[test]
 fn regex_zero_width_errors_and_redos_linear_time() {
     let main_src = r#"module test_regex_edge
 import std_regex
