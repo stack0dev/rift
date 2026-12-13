@@ -323,7 +323,7 @@ export function RiftUiDemo() {
 
   return (
     <div>
-      <dl className="panel grid grid-cols-1 overflow-hidden rounded-[14px] sm:grid-cols-[1fr_0.7fr_1.55fr]">
+      <dl className="panel grid grid-cols-1 overflow-hidden rounded-xs sm:grid-cols-[1fr_0.7fr_1.55fr]">
         <div className="border-rule min-w-0 px-4 py-3.5 sm:px-[18px]">
           <dt className="text-muted text-xs">Binary</dt>
           <dd className="truncate font-mono text-sm font-medium tracking-[-0.02em]">
@@ -340,7 +340,7 @@ export function RiftUiDemo() {
         </div>
       </dl>
 
-      <section className="screen mt-3 overflow-hidden rounded-[14px]" aria-label="Live telemetry">
+      <section className="screen mt-3 overflow-hidden rounded-xs" aria-label="Live telemetry">
         <div className="grid grid-cols-2 sm:grid-cols-4">
           <Readout ref={stepsRef} label="Steps" foot={tele && tele.steps > 0 ? `avg ${fmtMs(tele.totalMs / tele.steps)} ms per step` : "wasm_step() calls"}>
             {nf.format(tele?.steps ?? 0)}
@@ -403,7 +403,7 @@ export function RiftUiDemo() {
       </section>
 
       <div className="mt-3 grid grid-cols-1 items-stretch gap-3 lg:grid-cols-[1fr_1.05fr]">
-        <section className="panel flex min-w-0 flex-col rounded-[14px]">
+        <section className="panel flex min-w-0 flex-col rounded-xs">
           <div className="border-rule flex min-h-[52px] items-center justify-between gap-3 border-b py-2.5 pr-3 pl-[18px]">
             <h3 className="text-sm font-semibold tracking-[-0.01em]">
               Live app <span className="text-muted ml-2 font-mono text-xs font-normal">demo.wasm</span>
@@ -424,19 +424,19 @@ export function RiftUiDemo() {
             <div ref={mountRef} className="rui-mount" />
             <p className="text-muted mt-[18px] text-[12.5px] leading-[1.55]">
               Type a task and press{" "}
-              <kbd className="border-rule-strong bg-panel text-fg-2 rounded border border-b-2 px-[5px] py-px font-mono text-[11px]">
+              <kbd className="border-rule-strong bg-panel text-fg-2 rounded-xs border border-b-2 px-[5px] py-px font-mono text-[11px]">
                 Enter
               </kbd>
               . The input keeps focus because the binary returns a <code className="text-fg-2 font-mono">focus</code>{" "}
               command.
             </p>
           </div>
-          <div className="border-rule bg-panel-2 flex flex-wrap items-center justify-between gap-3 rounded-b-[14px] border-t py-3 pr-3.5 pl-[18px]">
+          <div className="border-rule bg-panel-2 flex flex-wrap items-center justify-between gap-3 rounded-b-xs border-t py-3 pr-3.5 pl-[18px]">
             <button
               type="button"
               onClick={runStress}
               disabled={status !== "running"}
-              className="border-rule-strong bg-panel hover:bg-bg inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border px-3 text-[13px] font-semibold whitespace-nowrap shadow-[0_1px_1px_rgb(23_23_22/0.06)] transition-colors active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50"
+              className="border-rule-strong bg-panel hover:bg-bg inline-flex h-8 cursor-pointer items-center gap-2 rounded-xs border px-3 text-[13px] font-semibold whitespace-nowrap shadow-[0_1px_1px_rgb(23_23_22/0.06)] transition-colors active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span className="bg-signal size-2 rounded-[2px] shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-signal)_15%,transparent)]" />
               Run 200x Wasm Steps
@@ -457,13 +457,13 @@ export function RiftUiDemo() {
           </div>
         </section>
 
-        <section className="screen flex min-w-0 flex-col rounded-[14px]">
+        <section className="screen flex min-w-0 flex-col rounded-xs">
           <div className="border-screen-rule flex min-h-[52px] flex-wrap items-center justify-between gap-3 border-b py-2.5 pr-3 pl-[18px]">
             <h3 className="text-screen-fg text-sm font-semibold">Inspector</h3>
             <div
               role="tablist"
               aria-label="Inspector view"
-              className="border-screen-rule inline-flex max-w-full gap-0.5 overflow-x-auto rounded-[10px] border bg-black/40 p-[3px] [scrollbar-width:none]"
+              className="border-screen-rule inline-flex max-w-full gap-0.5 overflow-x-auto rounded-xs border bg-black/40 p-[3px] [scrollbar-width:none]"
             >
               {TABS.map((t, i) => {
                 const on = t.id === tab;
@@ -478,7 +478,7 @@ export function RiftUiDemo() {
                     tabIndex={on ? 0 : -1}
                     onClick={() => selectTab(t.id)}
                     onKeyDown={(ev) => onTabKey(ev, i)}
-                    className={`h-[26px] cursor-pointer rounded-[7px] border px-[11px] text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                    className={`h-[26px] cursor-pointer rounded-xs border px-[11px] text-[12.5px] font-medium whitespace-nowrap transition-colors ${
                       on
                         ? "bg-screen-2 border-[#33332f] text-screen-fg"
                         : "text-screen-dim hover:text-screen-fg border-transparent"
@@ -504,7 +504,7 @@ export function RiftUiDemo() {
               </span>
             ))}
           </pre>
-          <div className="border-screen-rule flex items-start gap-2.5 rounded-b-[14px] border-t bg-black/25 px-3 py-2.5">
+          <div className="border-screen-rule flex items-start gap-2.5 rounded-b-xs border-t bg-black/25 px-3 py-2.5">
             <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
               <span ref={eventChipRef} className="rui-chip">
                 {tele?.event ?? "event: init"}
@@ -516,7 +516,7 @@ export function RiftUiDemo() {
             <button
               type="button"
               onClick={copy}
-              className={`h-6 flex-none cursor-pointer rounded-md border px-2.5 font-mono text-[11.5px] transition-colors ${
+              className={`h-6 flex-none cursor-pointer rounded-xs border px-2.5 font-mono text-[11.5px] transition-colors ${
                 copied === "ok"
                   ? "text-screen-ok border-[#2f4b33]"
                   : "border-screen-rule text-screen-dim hover:text-screen-fg"

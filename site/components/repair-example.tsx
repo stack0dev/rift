@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useState } from "react";
-import IconArrowRight from "@tabler/icons-react/icons/IconArrowRight";
 import IconCheck from "@tabler/icons-react/icons/IconCheck";
 import IconAlertCircle from "@tabler/icons-react/icons/IconAlertCircle";
 import IconCode from "@tabler/icons-react/icons/IconCode";
@@ -41,14 +40,13 @@ export function RepairExample() {
           <button key={title} type="button" aria-pressed={step === i} onClick={() => setStep(i)}>
             <span className="step-number">0{i + 1}</span>
             <span><strong>{title}</strong><span>{text}</span></span>
-            <IconArrowRight size={19} aria-hidden />
           </button>
         ))}
       </div>
       <div className="repair-editor" data-step={step}>
         <div className="editor-heading">
           <span>report.rift</span>
-          <span className="editor-state"><Icon size={16} aria-hidden /> {status}</span>
+          <span className="editor-state"><Icon size={14} aria-hidden /> {status}</span>
         </div>
         <pre aria-label="Rift source"><code>
           <span><b>module</b> report</span>

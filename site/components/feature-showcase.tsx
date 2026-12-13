@@ -315,13 +315,11 @@ export function FeatureShowcase() {
       <ExampleTabs label="Language examples" tabs={FEATURES} active={activeId} onSelect={setActiveId} />
       <div role="tabpanel" id={`panel-${active.id}`} aria-labelledby={`tab-${active.id}`}>
         {active.id === "checks" ? <RepairExample /> : (
-          <div className="example-pair">
+          <div className="example-stack">
+            <p className="lead">{active.summary}</p>
             <RiftCode name={active.file} source={active.source} className="my-0" />
-            <div>
-              <p className="text-lg">{active.summary}</p>
-              <Terminal>{active.output}</Terminal>
-              <p className="text-muted text-sm">{active.note}</p>
-            </div>
+            <Terminal className="my-0">{active.output}</Terminal>
+            <p className="foot">{active.note}</p>
           </div>
         )}
       </div>

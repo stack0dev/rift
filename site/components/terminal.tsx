@@ -10,7 +10,7 @@ export function Terminal({
 }) {
   return (
     <pre
-      className={`screen text-screen-fg overflow-x-auto rounded-[14px] px-4 py-4 font-mono text-[12.5px] leading-[1.65] sm:px-5 sm:py-[18px] sm:text-[13px] ${className}`}
+      className={`screen content-pre px-4 py-4 text-[12.5px] leading-[1.7] sm:px-[18px] ${className}`}
     >
       {children}
     </pre>

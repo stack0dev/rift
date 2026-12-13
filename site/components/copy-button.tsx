@@ -14,10 +14,11 @@ export function CopyButton({ text }: { text: string }) {
   return (
     <button
       type="button"
+      className="copy"
+      data-copied={copied}
       onClick={() => navigator.clipboard?.writeText(text).then(() => setCopied(true), () => {})}
-      className="bg-bg text-fg border-rule hover:border-faint shrink-0 cursor-pointer rounded-[7px] border px-3 py-[7px] text-[13px] font-medium transition-[border-color,transform] duration-100 active:scale-[0.97]"
     >
-      {copied ? "Copied" : "Copy"}
+      {copied ? "copied" : "copy"}
     </button>
   );
 }

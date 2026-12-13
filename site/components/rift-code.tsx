@@ -34,12 +34,11 @@ export function RiftCode({
     return cls ? <span key={i} className={cls}>{m[0]}</span> : m[0];
   });
   return (
-    <figure className={`panel relative overflow-hidden rounded-[14px] ${className}`}>
-      <figcaption className="border-rule text-muted flex h-10 items-center gap-2 border-b px-4 font-mono text-xs sm:px-5">
-        <span className="bg-signal size-1.5 rounded-full" aria-hidden="true" />
+    <figure className={`panel relative overflow-hidden ${className}`}>
+      <figcaption className="border-rule text-faint flex h-9 items-center border-b px-4 text-xs sm:px-[18px]">
         {name}
       </figcaption>
-      <pre className="text-code-fg overflow-x-auto px-4 py-4 font-mono text-[12.5px] leading-[1.65] sm:px-5 sm:py-[18px] sm:text-[13px]">
+      <pre className="text-code-fg overflow-x-auto px-4 py-4 text-[12.5px] leading-[1.7] sm:px-[18px]">
         <code>{parts}</code>
       </pre>
     </figure>

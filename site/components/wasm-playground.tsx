@@ -463,7 +463,7 @@ export function WasmPlayground() {
         className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[1.2fr_0.8fr]"
       >
         <div>
-          <div className="border-rule bg-code relative overflow-hidden rounded-[10px] border">
+          <div className="border-rule bg-code relative overflow-hidden rounded-xs border">
             <canvas
               ref={cadCanvasRef}
               width={CAD_W}
@@ -476,10 +476,10 @@ export function WasmPlayground() {
               className="block aspect-[4/3] w-full cursor-grab touch-none active:cursor-grabbing"
               aria-label="Pure-Rift WebAssembly 3D SDF raymarching viewport. Drag to orbit."
             />
-            <div className="border-rule bg-bg/90 text-muted pointer-events-none absolute right-2.5 bottom-2.5 rounded border px-2 py-0.5 font-mono text-[11.5px] tabular-nums backdrop-blur-xs">
+            <div className="border-rule bg-bg/90 text-muted pointer-events-none absolute right-2.5 bottom-2.5 rounded-xs border px-2 py-0.5 font-mono text-[11.5px] tabular-nums backdrop-blur-xs">
               {cadError ? "Error" : cadStatus}
             </div>
-            <div className="border-rule bg-bg/90 text-faint pointer-events-none absolute bottom-2.5 left-2.5 rounded border px-2 py-0.5 font-mono text-[11.5px] backdrop-blur-xs">
+            <div className="border-rule bg-bg/90 text-faint pointer-events-none absolute bottom-2.5 left-2.5 rounded-xs border px-2 py-0.5 font-mono text-[11.5px] backdrop-blur-xs">
               Drag to orbit
             </div>
           </div>
@@ -489,7 +489,7 @@ export function WasmPlayground() {
           </p>
         </div>
 
-        <div className="border-rule bg-code space-y-5 rounded-[10px] border p-4">
+        <div className="border-rule bg-code space-y-5 rounded-xs border p-4">
           <div>
             <div className="text-faint mb-2 font-mono text-[11.5px] tracking-[0.05em] uppercase">Parametric Part</div>
             <div className="flex flex-wrap gap-1.5">
@@ -498,7 +498,7 @@ export function WasmPlayground() {
                   key={m.id}
                   type="button"
                   onClick={() => setModelId(m.id)}
-                  className={`cursor-pointer rounded-md border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
+                  className={`cursor-pointer rounded-xs border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
                     modelId === m.id
                       ? "border-fg bg-fg text-bg"
                       : "border-rule bg-bg text-muted hover:text-fg"
@@ -590,7 +590,7 @@ export function WasmPlayground() {
                 type="button"
                 disabled={exporting}
                 onClick={() => handleExport("stl")}
-                className="border-rule bg-bg hover:border-fg cursor-pointer rounded-md border px-3 py-1.5 font-mono text-[12.5px] font-medium transition-colors disabled:opacity-50"
+                className="border-rule bg-bg hover:border-fg cursor-pointer rounded-xs border px-3 py-1.5 font-mono text-[12.5px] font-medium transition-colors disabled:opacity-50"
               >
                 Download .STL
               </button>
@@ -598,7 +598,7 @@ export function WasmPlayground() {
                 type="button"
                 disabled={exporting}
                 onClick={() => handleExport("glb")}
-                className="border-rule bg-bg hover:border-fg cursor-pointer rounded-md border px-3 py-1.5 font-mono text-[12.5px] font-medium transition-colors disabled:opacity-50"
+                className="border-rule bg-bg hover:border-fg cursor-pointer rounded-xs border px-3 py-1.5 font-mono text-[12.5px] font-medium transition-colors disabled:opacity-50"
               >
                 Download .GLB
               </button>
@@ -621,7 +621,7 @@ export function WasmPlayground() {
         className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[1.2fr_0.8fr]"
       >
         <div>
-          <div className="border-rule bg-code relative overflow-hidden rounded-[10px] border">
+          <div className="border-rule bg-code relative overflow-hidden rounded-xs border">
             <canvas
               ref={visionCanvasRef}
               width={VISION_W}
@@ -629,7 +629,7 @@ export function WasmPlayground() {
               className="block aspect-[4/3] w-full"
               aria-label="Pure-Rift WebAssembly computer vision output canvas"
             />
-            <div className="border-rule bg-bg/90 text-muted pointer-events-none absolute right-2.5 bottom-2.5 rounded border px-2 py-0.5 font-mono text-[11.5px] tabular-nums backdrop-blur-xs">
+            <div className="border-rule bg-bg/90 text-muted pointer-events-none absolute right-2.5 bottom-2.5 rounded-xs border px-2 py-0.5 font-mono text-[11.5px] tabular-nums backdrop-blur-xs">
               {visionError
                 ? "Error"
                 : visionMs !== null
@@ -639,7 +639,7 @@ export function WasmPlayground() {
           </div>
           {visionError && <p className="text-err mt-2 font-mono text-[12.5px]">{visionError}</p>}
 
-          <div className="bg-rule border-rule mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-[8px] border sm:grid-cols-4">
+          <div className="bg-rule border-rule mt-3 grid grid-cols-2 gap-px overflow-hidden rounded-xs border sm:grid-cols-4">
             {[
               ["True / Est. Angle", visionStats ? `${visionStats.trueAngle}° / ${visionStats.estAngle.toFixed(1)}°` : "—"],
               ["Otsu Threshold", visionStats ? visionStats.otsu.toFixed(3) : "—"],
@@ -658,7 +658,7 @@ export function WasmPlayground() {
           </p>
         </div>
 
-        <div className="border-rule bg-code space-y-5 rounded-[10px] border p-4">
+        <div className="border-rule bg-code space-y-5 rounded-xs border p-4">
           <div>
             <div className="text-faint mb-2 font-mono text-[11.5px] tracking-[0.05em] uppercase">Pipeline Stage</div>
             <div className="flex flex-wrap gap-1.5">
@@ -667,7 +667,7 @@ export function WasmPlayground() {
                   key={v.id}
                   type="button"
                   onClick={() => setViewMode(v.id)}
-                  className={`cursor-pointer rounded-md border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
+                  className={`cursor-pointer rounded-xs border px-2.5 py-1 text-[12.5px] font-medium transition-colors ${
                     viewMode === v.id
                       ? "border-fg bg-fg text-bg"
                       : "border-rule bg-bg text-muted hover:text-fg"
