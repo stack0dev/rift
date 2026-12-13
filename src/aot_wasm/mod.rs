@@ -2593,17 +2593,20 @@ fn emit_inst(
         } => {
             let lb = lay.loc(*bytes);
             let w = width.bytes() as i64;
-            // Bounds check: at < 0 || at + w > len
-            c.local_get(lay.loc(*at));
-            c.i64_const(0);
-            c.op(OP_I64_LT_S);
-            c.local_get(lay.loc(*at));
-            c.i64_const(w);
-            c.op(OP_I64_ADD);
+            // Overflow-safe bounds check: len < w || (at as u64) > ((len - w) as u64).
+            // Since len >= 0 and w > 0, len >= w implies len - w >= 0, and any negative `at`
+            // becomes >= 2^63 when compared unsigned.
             c.local_get(lb);
             c.load(OP_I32_LOAD, 2, 8);
+            c.i32_const(w as i32);
+            c.op(OP_I32_LT_S);
+            c.local_get(lay.loc(*at));
+            c.local_get(lb);
+            c.load(OP_I32_LOAD, 2, 8);
+            c.i32_const(w as i32);
+            c.op(OP_I32_SUB);
             c.op(OP_I64_EXTEND_I32_S);
-            c.op(OP_I64_GT_S);
+            c.op(OP_I64_GT_U);
             c.op(OP_I32_OR);
             c.if_(TY_VOID);
             c.op(OP_UNREACHABLE);
@@ -3371,6 +3374,13 @@ fn emit_call_extern(
             c.local_set(lay.loc(dst.unwrap()));
         }
         "bytes_push_u16_le" | "bytes_push_u16_be" => {
+            // Range check: 0 <= val <= 65535 (unsigned comparison catches negative values too).
+            c.local_get(lay.loc(args[1]));
+            c.i64_const(65535);
+            c.op(OP_I64_GT_U);
+            c.if_(TY_VOID);
+            c.op(OP_UNREACHABLE);
+            c.op(OP_END);
             let be = name.ends_with("_be");
             emit_bytes_push_int(c, lay, helpers, args[0], args[1], 2, be, true);
             c.local_set(lay.loc(dst.unwrap()));

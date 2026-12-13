@@ -839,3 +839,197 @@ int main(void) {{
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "32:100");
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn freestanding_c11_preserves_ensures_implicit_unit_eval_order_and_bytes_index_proof() {
+    let src = r#"module fs_contracts
+profile system
+
+function bump(inout x: I64) -> I64 {
+  x = 10
+  return 2
+}
+
+function add2(a: I64, b: I64) -> I64 {
+  return a + b
+}
+
+function bin_eval_order() -> I64 {
+  var x = 1
+  return x + bump(inout x)
+}
+
+function call_eval_order() -> I64 {
+  var x = 1
+  return add2(x, bump(inout x))
+}
+
+function index_eval_order(a: Bytes, b: Bytes) -> U8
+requires bytes_length(a) >= 1
+requires bytes_length(b) >= 1
+{
+  var cur = a
+  return cur[if true { cur = b; 0 } else { 0 }]
+}
+
+function proved_ensures_with_stop(x: I64) -> I64
+ensures (if x == 0 { 1 / x } else { 1 }) == 1
+{
+  return 1
+}
+
+function unit_ensures_fallthrough(inout x: I64) -> Unit
+ensures x > 0
+{
+  x = x - 1
+}
+
+function proved_bytes_u16(b: Bytes) -> I64
+requires bytes_length(b) >= 2
+{
+  return bytes_u16_le(b, 0)
+}
+"#;
+    let (mut ws, _) = Workspace::build(vec![("fs_contracts.rift".into(), src.into())], 1);
+    ws.prove_stops();
+    let diags: Vec<_> = ws
+        .diagnostics()
+        .into_iter()
+        .filter(|d| {
+            d.at.file != rift::store::PRELUDE_PATH
+                && !rift::diag::is_lint(d.code)
+                && d.code != "STP002"
+        })
+        .collect();
+    assert!(diags.is_empty(), "unexpected diagnostics: {diags:?}");
+
+    // Confirm `proved_ensures_with_stop` has its Ensures verdict proved (yet its expression
+    // still divides by zero at x == 0), and `proved_bytes_u16` has its Index site proved.
+    let ens_id = ws
+        .lookup("fs_contracts", "proved_ensures_with_stop")
+        .unwrap();
+    let ens_sites = ws.stop_sites(ens_id).unwrap();
+    assert!(
+        ens_sites
+            .iter()
+            .any(|s| s.kind == rift::stops::Kind::Ensures
+                && s.verdict == rift::stops::Verdict::Proved),
+        "expected Ensures site to be proved in `proved_ensures_with_stop`: {ens_sites:?}"
+    );
+    let u16_id = ws.lookup("fs_contracts", "proved_bytes_u16").unwrap();
+    let u16_sites = ws.stop_sites(u16_id).unwrap();
+    assert!(
+        u16_sites
+            .iter()
+            .all(|s| s.verdict == rift::stops::Verdict::Proved),
+        "expected all sites proved in `proved_bytes_u16`: {u16_sites:?}"
+    );
+
+    let roots: Vec<_> = [
+        "bump",
+        "add2",
+        "bin_eval_order",
+        "call_eval_order",
+        "index_eval_order",
+        "proved_ensures_with_stop",
+        "unit_ensures_fallthrough",
+        "proved_bytes_u16",
+    ]
+    .into_iter()
+    .map(|n| ws.lookup("fs_contracts", n).unwrap())
+    .collect();
+    let c_src = emit_c_freestanding(&ws, &roots).expect("emit freestanding C11");
+
+    // Verify `proved_bytes_u16` eliminated the redundant `bytes_u16_le` bounds check via `StopKind::Index`
+    // (its only `RIFT_TRAP` in the body is the entry `requires` check and unreachable fallback).
+    let u16_fn_start = c_src
+        .find("int64_t fs_contracts_proved_bytes_u16(")
+        .expect("missing proved_bytes_u16");
+    let u16_fn_end = c_src[u16_fn_start..]
+        .find("\n}\n")
+        .map(|off| u16_fn_start + off)
+        .expect("missing closing brace");
+    let u16_fn = &c_src[u16_fn_start..u16_fn_end];
+    assert!(
+        !u16_fn.contains(".len < 2"),
+        "expected proved `bytes_u16_le` to omit bounds check:\n{u16_fn}"
+    );
+
+    let tmp_dir = std::env::temp_dir().join(format!("rift_fs_contracts_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let obj = tmp_dir.join("fs_contracts.o");
+    compile_c_freestanding(&c_src, &obj).expect("compile freestanding .o");
+    assert!(obj.exists());
+
+    let driver_c = tmp_dir.join("driver.c");
+    let driver_bin = tmp_dir.join("driver");
+    let driver_src = format!(
+        r#"#include <setjmp.h>
+#include <stdio.h>
+static jmp_buf g_trap_env;
+#define RIFT_TRAP() longjmp(g_trap_env, 1)
+{c_src}
+
+int main(void) {{
+  if (fs_contracts_bin_eval_order() != 3) {{ fprintf(stderr, "bin order\n"); return 1; }}
+  if (fs_contracts_call_eval_order() != 3) {{ fprintf(stderr, "call order\n"); return 2; }}
+  static const uint8_t a_bytes[1] = {{ 0x11 }};
+  static const uint8_t b_bytes[1] = {{ 0x22 }};
+  RiftSlice sa = {{ a_bytes, 1 }};
+  RiftSlice sb = {{ b_bytes, 1 }};
+  if (fs_contracts_index_eval_order(sa, sb) != 0x11) {{ fprintf(stderr, "index order\n"); return 3; }}
+
+  // Proved `ensures` whose expression itself divides by zero at x == 0 must still trap.
+  if (fs_contracts_proved_ensures_with_stop(1) != 1) {{ fprintf(stderr, "ensures ok\n"); return 4; }}
+  if (setjmp(g_trap_env) == 0) {{
+    (void)fs_contracts_proved_ensures_with_stop(0);
+    fprintf(stderr, "expected trap on stopping proved ensures\n");
+    return 5;
+  }}
+
+  // Implicit `Unit` return must still enforce `ensures`.
+  int64_t u_ok = 2;
+  fs_contracts_unit_ensures_fallthrough(&u_ok);
+  if (u_ok != 1) {{ fprintf(stderr, "unit ensures ok\n"); return 6; }}
+  int64_t u_bad = 1;
+  if (setjmp(g_trap_env) == 0) {{
+    fs_contracts_unit_ensures_fallthrough(&u_bad);
+    fprintf(stderr, "expected trap on implicit unit ensures\n");
+    return 7;
+  }}
+
+  static const uint8_t u16_bytes[2] = {{ 0x34, 0x12 }};
+  RiftSlice su16 = {{ u16_bytes, 2 }};
+  if (fs_contracts_proved_bytes_u16(su16) != 0x1234) {{ fprintf(stderr, "u16 mismatch\n"); return 8; }}
+
+  printf("fs-contracts-ok\n");
+  return 0;
+}}
+"#
+    );
+    std::fs::write(&driver_c, driver_src).expect("write driver.c");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let build = Command::new(&cc)
+        .args(["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror"])
+        .arg(&driver_c)
+        .arg("-o")
+        .arg(&driver_bin)
+        .output()
+        .expect("run cc");
+    assert!(
+        build.status.success(),
+        "driver C compile failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&driver_bin).output().expect("run driver");
+    assert!(
+        run.status.success(),
+        "driver failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "fs-contracts-ok"
+    );
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

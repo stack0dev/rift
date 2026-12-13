@@ -752,7 +752,7 @@ fn collect_eq_deps(reg: &TypeReg<'_>, cty: &CTy, out: &mut BTreeSet<CTy>) {
 
 fn emit_eq_expr(reg: &TypeReg<'_>, cty: &CTy, a: &str, b: &str) -> String {
     if cty.is_primitive() {
-        format!("({a} == {b})")
+        format!("((bool)({a} == {b}))")
     } else {
         format!("{}({a}, {b})", eq_helper_name(reg, cty))
     }
@@ -873,6 +873,17 @@ impl<'a> FnEmitter<'a> {
         format!("{prefix}{n}")
     }
 
+    fn materialize(&mut self, cty: &CTy, prefix: &str, expr_c: String) -> String {
+        if *cty == CTy::Unit {
+            return expr_c;
+        }
+        let tmp = self.fresh(prefix);
+        let ind = self.ind();
+        let tname = self.reg.c_name(cty);
+        let _ = writeln!(self.out, "{ind}{tname} {tmp} = {expr_c};");
+        tmp
+    }
+
     fn bind_var(&mut self, rift_name: &str, c_name: String) {
         self.scopes
             .last_mut()
@@ -923,7 +934,11 @@ impl<'a> FnEmitter<'a> {
             self.emit_block_stmts(body)?;
         }
         let ret_cty = self.reg.lower_ty_ro(&self.sig.ret);
-        if ret_cty != CTy::Unit {
+        if ret_cty == CTy::Unit {
+            if !self.fdef.ensures.is_empty() {
+                self.emit_return_val(&ret_cty, "((uint8_t)0)")?;
+            }
+        } else {
             // Unreachable fallback so `-Wall -Wextra -Werror` never warns about control reaching end.
             let _ = writeln!(self.out, "  RIFT_TRAP();");
             let _ = writeln!(
@@ -1091,14 +1106,15 @@ impl<'a> FnEmitter<'a> {
         self.scopes.push(HashMap::new());
         self.bind_var("result", rvar.clone());
         for &ens in &self.fdef.ensures {
+            let cond = self.emit_expr(ens)?;
             if self
                 .proofs
                 .is_proved(self.ex(ens).span, StopKind::Ensures, 0)
             {
-                continue;
+                let _ = writeln!(self.out, "{ind}(void)({cond});");
+            } else {
+                let _ = writeln!(self.out, "{ind}if (!({cond})) {{ RIFT_TRAP(); }}");
             }
-            let cond = self.emit_expr(ens)?;
-            let _ = writeln!(self.out, "{ind}if (!({cond})) {{ RIFT_TRAP(); }}");
         }
         self.scopes.pop();
         if *ret_cty == CTy::Unit {
@@ -1365,12 +1381,10 @@ impl<'a> FnEmitter<'a> {
             ExprKind::Binary(op, l, r) => self.emit_binary(e.span, *op, *l, *r, &cty),
             ExprKind::Index(base, index) => {
                 let bv = self.emit_expr(*base)?;
+                let bvar = self.materialize(&CTy::Bytes, "bs_", bv);
                 let iv = self.emit_expr(*index)?;
-                let bvar = self.fresh("bs_");
-                let ivar = self.fresh("idx_");
+                let ivar = self.materialize(&CTy::I64, "idx_", iv);
                 let ind = self.ind();
-                let _ = writeln!(self.out, "{ind}RiftSlice {bvar} = {bv};");
-                let _ = writeln!(self.out, "{ind}int64_t {ivar} = {iv};");
                 if !self.proofs.is_proved(e.span, StopKind::Index, 0) {
                     let _ = writeln!(
                         self.out,
@@ -1528,8 +1542,11 @@ impl<'a> FnEmitter<'a> {
             return Ok(tmp);
         }
 
-        let lv = self.emit_expr(l)?;
-        let rv = self.emit_expr(r)?;
+        let rcty = self.cty_of(r);
+        let lv_raw = self.emit_expr(l)?;
+        let lv = self.materialize(&lcty, "lhs_", lv_raw);
+        let rv_raw = self.emit_expr(r)?;
+        let rv = self.materialize(&rcty, "rhs_", rv_raw);
 
         match op {
             BinOp::Eq | BinOp::Ne => {
@@ -1648,7 +1665,9 @@ impl<'a> FnEmitter<'a> {
             Res::Variant(tag) => {
                 let mut vals = Vec::with_capacity(args.len());
                 for &a in args {
-                    vals.push(self.emit_expr(a)?);
+                    let acty = self.cty_of(a);
+                    let v = self.emit_expr(a)?;
+                    vals.push(self.materialize(&acty, "varg_", v));
                 }
                 let cname = self.reg.c_name(ret_cty);
                 match ret_cty {
@@ -1691,16 +1710,22 @@ impl<'a> FnEmitter<'a> {
                 }
             }
             Res::Call(callee_id) => {
-                let mut eval_args = Vec::with_capacity(args.len());
-                for &a in args {
-                    eval_args.push(self.emit_expr(a)?);
-                }
                 let h = self.ws.headers[callee_id as usize]
                     .as_ref()
                     .ok_or("missing callee header")?;
                 let Some(Iface::Function(csig)) = &self.ws.ifaces[callee_id as usize] else {
                     return Err("callee is not a function".into());
                 };
+                let mut eval_args = Vec::with_capacity(args.len());
+                for (i, &a) in args.iter().enumerate() {
+                    let v = self.emit_expr(a)?;
+                    if csig.inout.contains(&(i as u16)) {
+                        eval_args.push(v);
+                    } else {
+                        let acty = self.cty_of(a);
+                        eval_args.push(self.materialize(&acty, "arg_", v));
+                    }
+                }
                 if let Some(ec) = &csig.extern_c {
                     let call_args: Vec<String> = eval_args
                         .iter()
@@ -1719,7 +1744,7 @@ impl<'a> FnEmitter<'a> {
                         let _ = writeln!(self.out, "{ind}{call};");
                         return Ok("((uint8_t)0)".into());
                     }
-                    return Ok(call);
+                    return Ok(self.materialize(ret_cty, "call_", call));
                 }
                 if Some(h.module) == self.ws.prelude && csig.is_extern {
                     return self.emit_prelude_builtin(&h.name, span, &eval_args, ret_cty);
@@ -1742,7 +1767,7 @@ impl<'a> FnEmitter<'a> {
                     let _ = writeln!(self.out, "{ind}{call};");
                     Ok("((uint8_t)0)".into())
                 } else {
-                    Ok(call)
+                    Ok(self.materialize(ret_cty, "call_", call))
                 }
             }
             _ => Err("unsupported call target in `--freestanding`".into()),
@@ -1940,10 +1965,10 @@ impl<'a> FnEmitter<'a> {
                 let at = self.fresh("at_");
                 let _ = writeln!(self.out, "{ind}RiftSlice {b} = {};", args[0]);
                 let _ = writeln!(self.out, "{ind}int64_t {at} = {};", args[1]);
-                if !self.proofs.is_proved(span, StopKind::Range, 0) {
+                if !self.proofs.is_proved(span, StopKind::Index, 0) {
                     let _ = writeln!(
                         self.out,
-                        "{ind}if ({at} < 0 || {at} > {b}.len - {width}) {{ RIFT_TRAP(); }}"
+                        "{ind}if ({at} < 0 || {b}.len < {width} || {at} > {b}.len - {width}) {{ RIFT_TRAP(); }}"
                     );
                 }
                 let helper = format!("rift_{name}_unchecked");
