@@ -375,6 +375,58 @@ impl Shared {
     }
 }
 
+/// The spans of every erased `Stmt::Lemma` inside `f` (in its body, value blocks, and
+/// lambda bodies). Expressions inside these spans never execute at runtime, so lambda
+/// numbering and lowered-expression scans must ignore them just as bytecode does.
+fn lemma_spans(f: &FnDef) -> Vec<Span> {
+    fn block(b: &ast::Block, out: &mut Vec<Span>) {
+        for s in &b.stmts {
+            stmt(s, out);
+        }
+    }
+    fn stmt(s: &Stmt, out: &mut Vec<Span>) {
+        match s {
+            Stmt::Lemma { span, .. } => out.push(*span),
+            Stmt::If { then, els, .. } => {
+                block(then, out);
+                match els.as_deref() {
+                    Some(ast::Else::Block(b)) => block(b, out),
+                    Some(ast::Else::If(s)) => stmt(s, out),
+                    None => {}
+                }
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => block(body, out),
+            Stmt::Match { arms, .. } => arms.iter().for_each(|a| block(&a.body, out)),
+            Stmt::Select { select, .. } => select.arms.iter().for_each(|a| block(&a.body, out)),
+            Stmt::Let { .. }
+            | Stmt::Assign { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. }
+            | Stmt::Return { .. }
+            | Stmt::Expr { .. }
+            | Stmt::Consume { .. } => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(b) = &f.body {
+        block(b, &mut out);
+    }
+    for e in &f.exprs {
+        match &e.kind {
+            ExprKind::Block(b, _) => block(b, &mut out),
+            ExprKind::Lambda(l) => block(&l.body, &mut out),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn within_any(span: Span, ranges: &[Span]) -> bool {
+    ranges
+        .iter()
+        .any(|r| r.start <= span.start && span.end <= r.end)
+}
+
 /// The index of each function value of `f`'s body and contracts, the same index its
 /// bytecode has. The bytecode compiler numbers them in the order it compiles them: the
 /// `requires` lines of a function, the body, then the `ensures` lines, each in written
@@ -386,9 +438,10 @@ fn lambda_indexes(f: &FnDef, law: bool) -> HashMap<ExprId, u32> {
     let within = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
     let span_of = |e: ExprId| f.exprs[e.0 as usize].span;
     let selects = Selects::of(f);
+    let erased = lemma_spans(f);
     let mut found: Vec<(u32, Place, ExprId)> = Vec::new();
     for (i, e) in f.exprs.iter().enumerate() {
-        if !matches!(e.kind, ExprKind::Lambda(_)) {
+        if !matches!(e.kind, ExprKind::Lambda(_)) || within_any(e.span, &erased) {
             continue;
         }
         let section = if !law && f.requires.iter().any(|&r| within(e.span, span_of(r))) {
@@ -513,12 +566,17 @@ fn line_lambda_indexes(
 ) -> Vec<(HashMap<ExprId, u32>, u32)> {
     let within = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
     let selects = Selects::of(f);
+    let erased = lemma_spans(f);
     let mut next = first as u32;
     parts
         .map(|part| {
             let outer = f.exprs[part.0 as usize].span;
             let mut found: Vec<(Place, ExprId)> = (f.exprs.iter().enumerate())
-                .filter(|(_, e)| matches!(e.kind, ExprKind::Lambda(_)) && within(e.span, outer))
+                .filter(|(_, e)| {
+                    matches!(e.kind, ExprKind::Lambda(_))
+                        && within(e.span, outer)
+                        && !within_any(e.span, &erased)
+                })
                 .map(|(i, e)| (selects.place(e.span.start), ExprId(i as u32)))
                 .collect();
             found.sort_by(|a, b| a.0.cmp(&b.0));
@@ -688,6 +746,7 @@ struct Lowerer<'a> {
     /// The value blocks (`ExprKind::Block`) of `f`, with their spans, which
     /// `assigned_in` scans too.
     value_blocks: Vec<(Span, &'a ast::Block)>,
+    erased_lemmas: Vec<Span>,
     /// The definition being lowered, or that the function value being lowered is in.
     symbol: SymbolId,
     f: &'a FnDef,
@@ -768,15 +827,17 @@ impl<'a> Lowerer<'a> {
         order: Rc<HashMap<ExprId, u32>>,
         field_takes: HashSet<ExprId>,
     ) -> Self {
+        let erased = lemma_spans(f);
         let value_blocks = (f.exprs.iter())
             .filter_map(|e| match &e.kind {
-                ExprKind::Block(b, _) => Some((e.span, &**b)),
+                ExprKind::Block(b, _) if !within_any(e.span, &erased) => Some((e.span, &**b)),
                 _ => None,
             })
             .collect();
         Lowerer {
             ws,
             value_blocks,
+            erased_lemmas: erased,
             symbol,
             f,
             ann,
@@ -1469,12 +1530,14 @@ impl<'a> Lowerer<'a> {
                 checked: to(checked),
                 proved: to(proved),
             });
+            let entry_vars = self.snapshot(self.vars.len());
             let mut join = Join {
                 vars: self.vars.len(),
                 extra: Vec::new(),
                 edges: Vec::new(),
             };
             for (side, is_proved) in [(checked, false), (proved, true)] {
+                self.restore(&entry_vars);
                 self.enter(side);
                 for &r in &self.f.requires {
                     if self.cur.is_none() {
@@ -1486,6 +1549,7 @@ impl<'a> Lowerer<'a> {
                     self.jump_to(&mut join, Vec::new());
                 }
             }
+            self.restore(&entry_vars);
             self.finish(join);
         } else if !law {
             for &r in &self.f.requires {
@@ -1942,11 +2006,12 @@ impl<'a> Lowerer<'a> {
         self.finish(join);
     }
 
-    /// `while cond { body }`. The header tests the condition; the variables the body
-    /// assigns are its parameters. The jump back from the end of the body and from each
-    /// `continue` counts a step, as the bytecode's backward jump does.
+    /// `while cond { body }`. The header tests the condition; the variables the condition
+    /// or the body assigns (including via value blocks or `inout` calls) are its
+    /// parameters. The jump back from the end of the body and from each `continue` counts
+    /// a step, as the bytecode's backward jump does.
     fn while_loop(&mut self, cond: ExprId, body: &'a ast::Block) {
-        let assigned = self.assigned_in(body);
+        let assigned = self.assigned_in(body, Some(self.ex(cond).span));
         let header = self.new_block();
         let args: Vec<Val> = assigned.iter().map(|&i| self.vars[i].value).collect();
         self.end(End::Jump(Target {
@@ -2004,7 +2069,7 @@ impl<'a> Lowerer<'a> {
             kind: i64,
             value: zero,
         });
-        let mut assigned = self.assigned_in(body);
+        let mut assigned = self.assigned_in(body, None);
         assigned.push(outer);
         let header = self.new_block();
         let args: Vec<Val> = assigned.iter().map(|&i| self.vars[i].value).collect();
@@ -2101,9 +2166,10 @@ impl<'a> Lowerer<'a> {
         }));
     }
 
-    /// The variables in scope that `body` assigns, at any depth, in scope order. A
-    /// variable that the body declares again is its own.
-    fn assigned_in(&self, body: &ast::Block) -> Vec<usize> {
+    /// The variables in scope that `body` (and optionally `extra_span`, such as a `while`
+    /// condition) assigns, at any depth, in scope order. A variable that the body
+    /// declares again is its own.
+    fn assigned_in(&self, body: &ast::Block, extra_span: Option<Span>) -> Vec<usize> {
         fn scan_block<'b>(
             l: &Lowerer,
             b: &'b ast::Block,
@@ -2165,7 +2231,10 @@ impl<'a> Lowerer<'a> {
         // A value block inside an expression of the body can assign too. No name is
         // declared twice while in scope (`NAM006`), so a name it assigns that is in scope
         // here is that variable.
-        let within = |s: Span| body.span.start <= s.start && s.end <= body.span.end;
+        let within = |s: Span| {
+            (body.span.start <= s.start && s.end <= body.span.end)
+                || extra_span.is_some_and(|r| r.start <= s.start && s.end <= r.end)
+        };
         for &(span, b) in &self.value_blocks {
             if within(span) {
                 scan_block(self, b, &mut Vec::new(), &mut out);
@@ -2174,6 +2243,7 @@ impl<'a> Lowerer<'a> {
         // Any `inout` argument of a call inside the loop body mutates that outer local.
         for e in &self.f.exprs {
             if within(e.span)
+                && !within_any(e.span, &self.erased_lemmas)
                 && let ExprKind::Call {
                     args, inout_args, ..
                 } = &e.kind
@@ -2382,7 +2452,7 @@ impl<'a> Lowerer<'a> {
         order: &[u16],
         span: Span,
     ) -> Val {
-        let last = crate::liveness::record_base_last(self.f, self.ann, base);
+        let last = crate::liveness::record_base_last(self.f, self.ann, base, fields);
         let first = if last { None } else { Some(self.expr(base)) };
         // A number goes to the update as it is: the update boxes it into its field.
         let values: Vec<Val> = fields.iter().map(|(_, e)| self.expr(*e)).collect();

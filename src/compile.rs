@@ -2074,7 +2074,7 @@ impl<'a> Gen<'a> {
                 let Res::Record(order, _) = self.res(id) else {
                     panic!("record literal without a resolution");
                 };
-                let last = liveness::record_base_last(self.f, self.ann, *b);
+                let last = liveness::record_base_last(self.f, self.ann, *b, fields);
                 if !last {
                     self.expr(*b);
                 }
