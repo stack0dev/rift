@@ -302,7 +302,7 @@ const FEATURES: FeatureTab[] = [
         <Tone tone="ok">built packet.o (freestanding C11, 1 system function(s))</Tone>
       </>
     ),
-    note: <>The generated C11 code runs without a heap or C runtime library.</>,
+    note: <>The generated C11 code runs without a heap or a C runtime library.</>,
   },
 ];
 

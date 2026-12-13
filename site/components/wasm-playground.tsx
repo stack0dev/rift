@@ -474,7 +474,7 @@ export function WasmPlayground() {
               onPointerCancel={endDrag}
               onLostPointerCapture={endDrag}
               className="block aspect-[4/3] w-full cursor-grab touch-none active:cursor-grabbing"
-              aria-label="Pure-Rift WebAssembly 3D SDF raymarching viewport. Drag to orbit."
+              aria-label="3D view of the part. Drag to rotate it."
             />
             <div className="border-rule bg-bg/90 text-muted pointer-events-none absolute right-2.5 bottom-2.5 rounded-xs border px-2 py-0.5 font-mono text-[11.5px] tabular-nums backdrop-blur-xs">
               {cadError ? "Error" : cadStatus}
@@ -627,7 +627,7 @@ export function WasmPlayground() {
               width={VISION_W}
               height={VISION_H}
               className="block aspect-[4/3] w-full"
-              aria-label="Pure-Rift WebAssembly computer vision output canvas"
+              aria-label="Output of the computer vision pipeline"
             />
             <div className="border-rule bg-bg/90 text-muted pointer-events-none absolute right-2.5 bottom-2.5 rounded-xs border px-2 py-0.5 font-mono text-[11.5px] tabular-nums backdrop-blur-xs">
               {visionError

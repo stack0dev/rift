@@ -16,7 +16,7 @@ const steps = [
   },
   {
     title: "Inspect the repair",
-    text: "Rift returns an edit with the error. It tells the agent exactly where to add the declaration.",
+    text: "Rift returns an edit with the error. The edit gives the file, line, and column for the declaration.",
     icon: IconCode,
     status: "Proposed edit",
     output: <><Tone tone="dim">diagnostics[0].repairs[0].edits[0]</Tone>{"\n"}{"{ \"file\": \"./report.rift\", \"line\": 3, \"column\": 34,\n  \"text\": \"\\neffects { io }\" }"}</>,
