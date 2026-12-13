@@ -12,7 +12,7 @@
 //! - Proved overflow, division-by-zero, shift, index, and contract sites emit zero trap checks;
 //!   unproved sites call `RIFT_TRAP()` (default `__builtin_trap()`, overridable by embedders).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -582,6 +582,17 @@ pub fn emit_c_freestanding(ws: &Workspace, roots: &[SymbolId]) -> Result<String,
     out.push('\n');
 
     // 8. Emit function bodies (collecting any structural equality helpers needed).
+    let mut reserved_names: HashSet<String> = reg.names.values().cloned().collect();
+    for &id in &extern_cs {
+        if let Some(Iface::Function(sig)) = &ws.ifaces[id as usize]
+            && let Some(ec) = &sig.extern_c
+        {
+            reserved_names.insert(ec.symbol.to_string());
+        }
+    }
+    for &id in &user_fns {
+        reserved_names.insert(exported_fn_cname(ws, id));
+    }
     let mut bodies = String::with_capacity(8192);
     for &id in &user_fns {
         let Some(Iface::Function(sig)) = &ws.ifaces[id as usize] else {
@@ -614,6 +625,7 @@ pub fn emit_c_freestanding(ws: &Workspace, roots: &[SymbolId]) -> Result<String,
             sig,
             ann,
             proofs,
+            reserved_names: &reserved_names,
             out: &mut bodies,
             needed_eq: &mut needed_eq,
             scopes: vec![HashMap::new()],
@@ -855,6 +867,7 @@ struct FnEmitter<'a> {
     sig: &'a FnSig,
     ann: &'a Annotations,
     proofs: &'a Proofs,
+    reserved_names: &'a HashSet<String>,
     out: &'a mut String,
     needed_eq: &'a mut BTreeSet<CTy>,
     scopes: Vec<HashMap<String, String>>,
@@ -868,9 +881,37 @@ impl<'a> FnEmitter<'a> {
     }
 
     fn fresh(&mut self, prefix: &str) -> String {
-        let n = self.next_tmp;
-        self.next_tmp += 1;
-        format!("{prefix}{n}")
+        loop {
+            let n = self.next_tmp;
+            self.next_tmp += 1;
+            let cand = format!("{prefix}{n}");
+            if !self.reserved_names.contains(&cand)
+                && !self
+                    .scopes
+                    .iter()
+                    .any(|s| s.values().any(|used| used == &cand))
+            {
+                return cand;
+            }
+        }
+    }
+
+    fn const_bool(&self, id: ExprId) -> Option<bool> {
+        match &self.ex(id).kind {
+            ExprKind::Bool(b) => Some(*b),
+            ExprKind::Unary(UnOp::Not, inner) => self.const_bool(*inner).map(|b| !b),
+            ExprKind::Binary(BinOp::And, l, r) => match self.const_bool(*l) {
+                Some(false) => Some(false),
+                Some(true) => self.const_bool(*r),
+                None => None,
+            },
+            ExprKind::Binary(BinOp::Or, l, r) => match self.const_bool(*l) {
+                Some(true) => Some(true),
+                Some(false) => self.const_bool(*r),
+                None => None,
+            },
+            _ => None,
+        }
     }
 
     fn materialize(&mut self, cty: &CTy, prefix: &str, expr_c: String) -> String {
@@ -1516,7 +1557,12 @@ impl<'a> FnEmitter<'a> {
     ) -> Result<String, String> {
         let lcty = self.cty_of(l);
         if matches!(op, BinOp::And | BinOp::Or) {
-            // Preserve short-circuit evaluation!
+            // Preserve short-circuit evaluation without lowering an unreachable RHS.
+            if let Some(b) = self.const_bool(l)
+                && ((op == BinOp::And && !b) || (op == BinOp::Or && b))
+            {
+                return Ok(if b { "true" } else { "false" }.into());
+            }
             let lv = self.emit_expr(l)?;
             let tmp = self.fresh("sc_");
             let ind = self.ind();

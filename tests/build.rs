@@ -2739,22 +2739,26 @@ effects { io, env }
 
     // 1. AOT-C checks
     let out_bin = dir.join("traps_bin");
-    let build = Command::new(rift_bin())
-        .args([
-            "build",
-            "--aot-c",
-            src.to_str().unwrap(),
-            "-o",
-            out_bin.to_str().unwrap(),
-        ])
-        .output()
-        .unwrap();
+    let build = common::bounded("rift build --aot-c bounds traps", || {
+        Command::new(rift_bin())
+            .args([
+                "build",
+                "--aot-c",
+                src.to_str().unwrap(),
+                "-o",
+                out_bin.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
     assert!(
         build.status.success(),
         "aot-c build failed: {}",
         String::from_utf8_lossy(&build.stderr)
     );
-    let ok_run = Command::new(&out_bin).arg("ok").output().unwrap();
+    let ok_run = common::bounded("aot-c bounds traps ok", || {
+        Command::new(&out_bin).arg("ok").output().unwrap()
+    });
     assert!(ok_run.status.success());
     assert_eq!(String::from_utf8_lossy(&ok_run.stdout).trim(), "2,2,0,3");
 
@@ -2766,7 +2770,9 @@ effects { io, env }
         "slice_2p32",
         "range_min_zero",
     ] {
-        let run = Command::new(&out_bin).arg(case).output().unwrap();
+        let run = common::bounded(&format!("aot-c bounds trap {case}"), || {
+            Command::new(&out_bin).arg(case).output().unwrap()
+        });
         assert!(
             !run.status.success(),
             "aot-c case `{case}` should have trapped, got stdout={}",
@@ -2775,24 +2781,28 @@ effects { io, env }
     }
 
     // 2. WASM checks (when Node is installed)
-    let has_node = Command::new("node")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
+    let has_node = common::bounded("node --version", || {
+        Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    });
     if has_node {
         let wasm_out = dir.join("traps.wasm");
         let js_out = dir.join("traps.mjs");
-        let wasm_build = Command::new(rift_bin())
-            .args([
-                "build",
-                "--wasm",
-                "--js",
-                src.to_str().unwrap(),
-                "-o",
-                wasm_out.to_str().unwrap(),
-            ])
-            .output()
-            .unwrap();
+        let wasm_build = common::bounded("rift build --wasm --js bounds traps", || {
+            Command::new(rift_bin())
+                .args([
+                    "build",
+                    "--wasm",
+                    "--js",
+                    src.to_str().unwrap(),
+                    "-o",
+                    wasm_out.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap()
+        });
         assert!(
             wasm_build.status.success(),
             "wasm-js build failed: {}",

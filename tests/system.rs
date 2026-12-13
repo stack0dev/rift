@@ -1,6 +1,8 @@
 //! Integration tests for Phase 7 `profile system`, `repr(C)` layout, `SYS001`–`SYS004`,
 //! `examples/system/`, and freestanding C11 AOT compilation (`--freestanding`).
 
+mod common;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -889,6 +891,21 @@ requires bytes_length(b) >= 2
 {
   return bytes_u16_le(b, 0)
 }
+
+extern "C" "c" function call_0() -> I64
+effects { ffi }
+
+function call_shadow_ok() -> I64
+effects { ffi }
+{
+  return call_0()
+}
+
+function proved_ensures_short_circuit(x: I64) -> I64
+ensures true || (2.0 % 1.0 == 0.0)
+{
+  return x
+}
 "#;
     let (mut ws, _) = Workspace::build(vec![("fs_contracts.rift".into(), src.into())], 1);
     ws.prove_stops();
@@ -934,6 +951,8 @@ requires bytes_length(b) >= 2
         "proved_ensures_with_stop",
         "unit_ensures_fallthrough",
         "proved_bytes_u16",
+        "call_shadow_ok",
+        "proved_ensures_short_circuit",
     ]
     .into_iter()
     .map(|n| ws.lookup("fs_contracts", n).unwrap())
@@ -941,10 +960,14 @@ requires bytes_length(b) >= 2
     let c_src = emit_c_freestanding(&ws, &roots).expect("emit freestanding C11");
 
     // Verify `proved_bytes_u16` eliminated the redundant `bytes_u16_le` bounds check via `StopKind::Index`
-    // (its only `RIFT_TRAP` in the body is the entry `requires` check and unreachable fallback).
+    // (match the function definition ending in `) {`, not the forward declaration ending in `);`).
     let u16_fn_start = c_src
-        .find("int64_t fs_contracts_proved_bytes_u16(")
-        .expect("missing proved_bytes_u16");
+        .match_indices("int64_t fs_contracts_proved_bytes_u16(")
+        .find_map(|(pos, _)| {
+            let line_end = c_src[pos..].find('\n').map(|o| pos + o)?;
+            c_src[pos..line_end].ends_with('{').then_some(pos)
+        })
+        .expect("missing proved_bytes_u16 definition");
     let u16_fn_end = c_src[u16_fn_start..]
         .find("\n}\n")
         .map(|off| u16_fn_start + off)
@@ -955,10 +978,12 @@ requires bytes_length(b) >= 2
         "expected proved `bytes_u16_le` to omit bounds check:\n{u16_fn}"
     );
 
-    let tmp_dir = std::env::temp_dir().join(format!("rift_fs_contracts_{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&tmp_dir);
+    let tmp_dir = common::TestDir::new("rift_fs_contracts");
     let obj = tmp_dir.join("fs_contracts.o");
-    compile_c_freestanding(&c_src, &obj).expect("compile freestanding .o");
+    common::bounded("compile freestanding .o", || {
+        compile_c_freestanding(&c_src, &obj)
+    })
+    .expect("compile freestanding .o");
     assert!(obj.exists());
 
     let driver_c = tmp_dir.join("driver.c");
@@ -966,9 +991,13 @@ requires bytes_length(b) >= 2
     let driver_src = format!(
         r#"#include <setjmp.h>
 #include <stdio.h>
+#include <stdlib.h>
 static jmp_buf g_trap_env;
-#define RIFT_TRAP() longjmp(g_trap_env, 1)
+static int g_trap_armed = 0;
+#define RIFT_TRAP() do {{ if (!g_trap_armed) {{ fprintf(stderr, "unexpected trap\n"); abort(); }} g_trap_armed = 0; longjmp(g_trap_env, 1); }} while (0)
 {c_src}
+
+int64_t call_0(void) {{ return 42; }}
 
 int main(void) {{
   if (fs_contracts_bin_eval_order() != 3) {{ fprintf(stderr, "bin order\n"); return 1; }}
@@ -981,8 +1010,10 @@ int main(void) {{
 
   // Proved `ensures` whose expression itself divides by zero at x == 0 must still trap.
   if (fs_contracts_proved_ensures_with_stop(1) != 1) {{ fprintf(stderr, "ensures ok\n"); return 4; }}
+  g_trap_armed = 1;
   if (setjmp(g_trap_env) == 0) {{
     (void)fs_contracts_proved_ensures_with_stop(0);
+    g_trap_armed = 0;
     fprintf(stderr, "expected trap on stopping proved ensures\n");
     return 5;
   }}
@@ -992,8 +1023,10 @@ int main(void) {{
   fs_contracts_unit_ensures_fallthrough(&u_ok);
   if (u_ok != 1) {{ fprintf(stderr, "unit ensures ok\n"); return 6; }}
   int64_t u_bad = 1;
+  g_trap_armed = 1;
   if (setjmp(g_trap_env) == 0) {{
     fs_contracts_unit_ensures_fallthrough(&u_bad);
+    g_trap_armed = 0;
     fprintf(stderr, "expected trap on implicit unit ensures\n");
     return 7;
   }}
@@ -1001,6 +1034,8 @@ int main(void) {{
   static const uint8_t u16_bytes[2] = {{ 0x34, 0x12 }};
   RiftSlice su16 = {{ u16_bytes, 2 }};
   if (fs_contracts_proved_bytes_u16(su16) != 0x1234) {{ fprintf(stderr, "u16 mismatch\n"); return 8; }}
+  if (fs_contracts_call_shadow_ok() != 42) {{ fprintf(stderr, "call_0 shadow\n"); return 9; }}
+  if (fs_contracts_proved_ensures_short_circuit(7) != 7) {{ fprintf(stderr, "short circuit\n"); return 10; }}
 
   printf("fs-contracts-ok\n");
   return 0;
@@ -1009,19 +1044,23 @@ int main(void) {{
     );
     std::fs::write(&driver_c, driver_src).expect("write driver.c");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-    let build = Command::new(&cc)
-        .args(["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror"])
-        .arg(&driver_c)
-        .arg("-o")
-        .arg(&driver_bin)
-        .output()
-        .expect("run cc");
+    let build = common::bounded("cc freestanding contracts driver", || {
+        Command::new(&cc)
+            .args(["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror"])
+            .arg(&driver_c)
+            .arg("-o")
+            .arg(&driver_bin)
+            .output()
+            .expect("run cc")
+    });
     assert!(
         build.status.success(),
         "driver C compile failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    let run = Command::new(&driver_bin).output().expect("run driver");
+    let run = common::bounded("run freestanding contracts driver", || {
+        Command::new(&driver_bin).output().expect("run driver")
+    });
     assert!(
         run.status.success(),
         "driver failed: {}",
@@ -1031,5 +1070,4 @@ int main(void) {{
         String::from_utf8_lossy(&run.stdout).trim(),
         "fs-contracts-ok"
     );
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

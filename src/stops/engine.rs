@@ -2671,7 +2671,10 @@ impl<'a> Engine<'a> {
                 if !pats.is_empty() && pats.iter().all(|p| p.binds().is_empty()) {
                     let mut joined = State::dead();
                     let mut r = rest;
-                    for p in pats {
+                    for (idx, p) in pats.iter().enumerate() {
+                        if idx > 0 && mutant(82) {
+                            break;
+                        }
                         let mut branch = s.clone();
                         self.pattern(p, v, ty, &mut branch, r.as_deref_mut());
                         joined.join(&branch);

@@ -1069,6 +1069,26 @@ function t1() -> I64 {
   return list_length<I64>(list_map<I64, I64>([0, 7], third))
 }",
     ),
+    (
+        82,
+        "an or-pattern keeps only its first alternative",
+        "function f(x: I64) -> I64 {
+  match x {
+    1 | 2 => {
+      if x == 2 {
+        return [1][5]
+      }
+      return 0
+    }
+    _ => {
+      return 0
+    }
+  }
+}
+function t1() -> I64 {
+  return f(2)
+}",
+    ),
 ];
 
 fn program(src: &str) -> Program {
