@@ -74,6 +74,7 @@ impl Plan {
         plan.ranges(f, &facts);
         plan.read_only_json(f);
         for (bi, block) in f.blocks.iter().enumerate() {
+            plan.code_points(f, &facts, bi);
             plan.counted_loop(f, &facts, bi, funcs);
             plan.reserve(f, &facts, bi);
             for (i, inst) in block.insts.iter().enumerate() {
@@ -230,6 +231,74 @@ impl Plan {
 }
 
 impl Plan {
+    // A positive countdown appends the same byte on every pass.
+    // Execute the first pass at its original site so that a zero count
+    // skips the byte read and a bad index still stops before the append.
+    fn repeat_byte(
+        &mut self,
+        header: &tir::Block,
+        body: &tir::Block,
+        back: &Target,
+        counter: Val,
+        facts: &Facts,
+    ) -> Option<()> {
+        if header.params.len() != 2
+            || !header
+                .insts
+                .iter()
+                .all(|i| matches!(i.op, Op::Step | Op::Const(_) | Op::Compare { .. }))
+        {
+            return None;
+        }
+        let n = header.params.iter().position(|&v| v == counter)?;
+        let decrement = back.args[n];
+        let out = back.args[1 - n];
+        let &Op::IntArith {
+            op: Arith::Sub,
+            a,
+            b,
+            ..
+        } = facts.def(decrement)?
+        else {
+            return None;
+        };
+        let &Op::BytesPush { bytes, byte } = facts.def(out)? else {
+            return None;
+        };
+        if a != counter
+            || facts.int(b)? != 1
+            || bytes != header.params[1 - n]
+            || facts.uses[decrement.0 as usize] != 1
+            || facts.uses[out.0 as usize] != 1
+        {
+            return None;
+        }
+        // Every other operand must be independent of both loop parameters.
+        // The allowed operations have no effects after their first success.
+        for i in &body.insts {
+            if i.dst == Some(out) || i.dst == Some(decrement) {
+                continue;
+            }
+            if !matches!(
+                i.op,
+                Op::Step | Op::Const(_) | Op::IntArith { .. } | Op::BytesGet { .. }
+            ) {
+                return None;
+            }
+            let mut varies = false;
+            i.op.each_operand(|v, _| varies |= v == bytes || v == counter);
+            if varies {
+                return None;
+            }
+        }
+        self.code.insert(
+            out,
+            format!("{out} = rift_bytes_repeat({bytes}, {byte}, {counter});"),
+        );
+        self.code.insert(decrement, format!("{decrement} = 0;"));
+        Some(())
+    }
+
     // A single entry edge and one straight-line back edge. The loop counter
     // increases by one. Only the true edge of the test reaches the body.
     fn counted_loop(
@@ -267,6 +336,9 @@ impl Plan {
         else {
             return None;
         };
+        if rel == Rel::Gt && facts.int(b) == Some(0) {
+            return self.repeat_byte(header, body, back, counter, facts);
+        }
         // A zero-argument function can name a constant. Keep the call.
         let bound = match facts.def(b)? {
             Op::Call { func, args, .. } if args.is_empty() => {

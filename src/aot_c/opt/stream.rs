@@ -349,3 +349,111 @@ impl<'a> Row<'a> {
         Some(())
     }
 }
+
+// Replace a local text_codes list with its retained input. The loop
+// visits one element per pass in order. On the sole exit its index is
+// the number of decoded scalars. Any other use needs the real list.
+impl Plan {
+    pub(super) fn code_points(&mut self, f: &Func, facts: &Facts, bi: usize) -> Option<()> {
+        let header = &f.blocks[bi];
+        let End::Branch { cond, then, els } = &header.end else {
+            return None;
+        };
+        let &Op::Compare {
+            rel: Rel::Lt,
+            a: index,
+            b: len,
+            ..
+        } = facts.def(*cond)?
+        else {
+            return None;
+        };
+        let &Op::ListLen { list } = facts.def(len)? else {
+            return None;
+        };
+        let Op::CallExtern {
+            builtin: Some(vm::Builtin::TextCodes),
+            args,
+            ..
+        } = facts.def(list)?
+        else {
+            return None;
+        };
+        let body = then.block.0 as usize;
+        let exit = els.block.0 as usize;
+        let End::Jump(t) = &f.blocks[body].end else {
+            return None;
+        };
+        let latch = t.block.0 as usize;
+        let End::Jump(back) = &f.blocks[latch].end else {
+            return None;
+        };
+        let [a, b] = facts.incoming[bi].as_slice() else {
+            return None;
+        };
+        let &(entry, init) = if a.0 == latch { b } else { a };
+        if back.block.0 as usize != bi
+            || [body, latch, exit]
+                .iter()
+                .any(|&id| facts.incoming[id].len() != 1)
+            || !f.blocks[entry].insts.iter().any(|i| i.dst == Some(list))
+            || !header.insts.iter().any(|i| i.dst == Some(len))
+            || facts.uses[len.0 as usize] != 1
+            || facts.uses[cond.0 as usize] != 1
+        {
+            return None;
+        }
+        let slot = header.params.iter().position(|&v| v == index)?;
+        let &Op::IntArith {
+            op: Arith::Add,
+            a,
+            b,
+            ..
+        } = facts.def(back.args[slot])?
+        else {
+            return None;
+        };
+        if a != index || facts.int(b)? != 1 || facts.int(init.args[slot])? != 0 {
+            return None;
+        }
+        let item = f.blocks[body]
+            .insts
+            .iter()
+            .find(|i| matches!(i.op,Op::ListGet{list:l,index:x} if list==l && index==x))?
+            .dst?;
+        let drops = f.blocks[body]
+            .insts
+            .iter()
+            .chain(&f.blocks[exit].insts)
+            .filter(|i| matches!(i.op, Op::Drop{a} if a == list))
+            .count();
+        let sizes = f.blocks[exit]
+            .insts
+            .iter()
+            .filter_map(|i| match i.op {
+                Op::ListLen { list: l } if l == list => i.dst,
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if 2 + drops + sizes.len() != facts.uses[list.0 as usize] {
+            return None;
+        }
+        let text = args[0];
+        let _ = writeln!(
+            self.declarations,
+            "  size_t _pos_{list}, _end_{list}; const uint8_t *_text_{list};"
+        );
+        self.code.insert(list, format!("{list} = rift_dup({text}); _pos_{list} = 0; _end_{list} = rift_text_byte_len({list}); _text_{list} = (const uint8_t *)rift_text_str({list});"));
+        self.code.insert(len, String::new());
+        self.code
+            .insert(*cond, format!("{cond} = _pos_{list} < _end_{list};"));
+        self.code.insert(
+            item,
+            format!("{item} = rift_next_code(_text_{list}, _end_{list}, &_pos_{list});"),
+        );
+        for size in sizes {
+            self.code.insert(size, format!("{size} = {index};"));
+        }
+        Some(())
+    }
+}

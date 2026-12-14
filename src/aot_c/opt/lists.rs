@@ -33,12 +33,19 @@ fn flow(f: &Func) -> Vec<Flow<'_>> {
     graph
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Moves {
+    Local,
+    AcrossBlocks,
+    CanReturn,
+}
+
 // Visit each use once. A use can continue the same value under a new
 // name (a list write or a record update). Only commit code after the walk.
 fn walk(
     graph: &[Flow],
     start: Val,
-    follow_moves: bool,
+    moves: Moves,
     mut visit: impl FnMut(Val, &Inst) -> Option<Option<Val>>,
 ) -> Option<()> {
     let mut seen = BTreeSet::new();
@@ -48,7 +55,9 @@ fn walk(
             continue;
         }
         let node = &graph[v.0 as usize];
-        if node.returned || (!follow_moves && !node.to.is_empty()) {
+        if (node.returned && moves != Moves::CanReturn)
+            || (moves == Moves::Local && !node.to.is_empty())
+        {
             return None;
         }
         todo.extend(&node.to);
@@ -66,6 +75,27 @@ fn walk(
 impl Plan {
     pub(super) fn private_values(&mut self, f: &Func, facts: &Facts) {
         let mut graph = None;
+        for &param in &f.params {
+            if f.kind(param) == Kind::Value {
+                self.words(f, graph.get_or_insert_with(|| flow(f)), param, false);
+            }
+        }
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            if matches!(
+                inst.op,
+                Op::CallExtern {
+                    builtin: Some(vm::Builtin::ListRange),
+                    ..
+                }
+            ) {
+                self.words(
+                    f,
+                    graph.get_or_insert_with(|| flow(f)),
+                    inst.dst.unwrap(),
+                    true,
+                );
+            }
+        }
         let mut room = 128; // At most 1 KiB of double arrays in one C frame.
         for inst in &f.blocks[0].insts {
             if matches!(inst.op, Op::MakeRecord { .. }) {
@@ -105,8 +135,57 @@ impl Plan {
         }
     }
 
+    // A range starts private. A parameter may be shared or boxed. Check
+    // its layout once and use a zero limit to send every access through
+    // the ordinary helpers if we cannot use the original storage.
+    // Moves and fixed-size writes keep the same allocation on the fast
+    // path. No use may grow, share or replace the buffer before return.
+    fn words(&mut self, f: &Func, graph: &[Flow], start: Val, range: bool) -> Option<()> {
+        let mut writes = false;
+        let mut code = BTreeMap::new();
+        let word = |v| matches!(f.kind(v), Kind::Int(k) if k != IntKind::U8);
+        walk(graph, start, Moves::CanReturn, |v, i| match i.op {
+            Op::Drop { .. } | Op::ListLen { .. } => Some(None),
+            Op::ListGet { index, .. } if word(i.dst?) => {
+                let d = i.dst?;
+                let raw = if range {
+                    format!("*rift_range_at({v}, {index})")
+                } else {
+                    format!("rift_words_get(_words_{start}, {v}, {index})")
+                };
+                code.insert(d, format!("{d} = {};", list_word_out(f.kind(d), &raw)));
+                Some(None)
+            }
+            Op::ListSet { list, index, value } if list == v && word(value) => {
+                let d = i.dst?;
+                writes = true;
+                let set = if range {
+                    format!("*rift_range_at({v}, {index}) = (uint64_t){value}; {d} = {v};")
+                } else {
+                    format!(
+                        "{d} = rift_words_set(_words_{start}, {v}, {index}, (uint64_t){value});"
+                    )
+                };
+                code.insert(d, set);
+                Some(Some(d))
+            }
+            _ => None,
+        })?;
+        if code.is_empty() {
+            return None;
+        }
+        if !range {
+            let _ = writeln!(
+                self.declarations,
+                "  RiftWords _words_{start} = rift_param_words({start}, {writes});"
+            );
+        }
+        self.code.extend(code);
+        Some(())
+    }
+
     fn bytes(&mut self, f: &Func, graph: &[Flow], start: Val) -> Option<()> {
-        walk(graph, start, true, |v, i| {
+        walk(graph, start, Moves::AcrossBlocks, |v, i| {
             let mut next = None;
             match i.op {
                 Op::Drop { .. } | Op::ListLen { .. } => {}
@@ -170,7 +249,7 @@ impl Plan {
         self.code.insert(start, init);
         let mut puts = BTreeSet::new();
         let mut matched = BTreeSet::new();
-        walk(graph, start, true, |v, i| {
+        walk(graph, start, Moves::AcrossBlocks, |v, i| {
             if let Op::Drop { a } = i.op {
                 self.omit_drop.insert(a);
                 return Some(None);
@@ -187,7 +266,7 @@ impl Plan {
                 | Op::ListTakeAt { index, .. } => {
                     let take = matches!(i.op, Op::ListTakeAt { .. });
                     self.code.insert(d,format!("if ((uint64_t){index} >= {rows}) rift_trap(\"list index out of range\"); {d}.data.p = _rows_{start}[{index}];"));
-                    walk(graph, d, true, |row, op| {
+                    walk(graph, d, Moves::AcrossBlocks, |row, op| {
                         let dest = op.dst?;
                         match &op.op {
                             Op::FieldNumber { index, .. }
@@ -274,7 +353,7 @@ impl Plan {
             }
         }
         let graph = flow(f);
-        walk(&graph, root, false, |v, inst| match &inst.op {
+        walk(&graph, root, Moves::Local, |v, inst| match &inst.op {
             Op::Borrow { .. } => Some(inst.dst),
             Op::CallExtern {
                 builtin: Some(vm::Builtin::MapGet),
@@ -300,7 +379,7 @@ impl Plan {
 // field borrows. Direct takes still leave Unit behind for the next drop.
 impl Plan {
     fn record(&mut self, f: &Func, graph: &[Flow], root: Val) -> Option<()> {
-        walk(graph, root, true, |v, i| {
+        walk(graph, root, Moves::AcrossBlocks, |v, i| {
             match &i.op {
                 Op::Drop { .. }
                 | Op::FieldNumber { .. }

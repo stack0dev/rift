@@ -213,11 +213,11 @@ effects { io }
     "", "^", "$", "^$", "^(a|ab)c$", "(^a)|b", "(^a|b)$", "(^a)?b", "((^ab))",
     "^(a*)*b$", "((a?)*)*c", "(a|aa|aaa|aaaa)*b", "(a+?)*$", "(ab|b)+a",
     "[^a-c]+", "a.b", "(é|猫)+$", "^([a-z]+|[0-9]+)$", "\\d+\\s?", "a{0,3}b?",
-    "^((a|b)*)*c", "a*$", "(|a)*c", "a{70}", "^(GET|POST) /[0-9]+$"
+    "^((a|b)*)*c", "^a(b|ba)c$", "^ab(c|d)*$", "^猫🍏$", "a*$", "(|a)*c", "a{70}", "^(GET|POST) /[0-9]+$"
   ]
   const inputs = [
     "", "a", "b", "c", "ab", "ac", "aba", "abc", "bba", "aab", "xxb", "aaaac", "a\nb",
-    "abé猫", "é猫é", "🍏", "123 ", "0", "GET /42", "POST /", "POST /11", "xGET /1",
+    "abé猫", "é猫é", "猫🍏", "🍏", "abac", "abcdcd", "123 ", "0", "GET /42", "POST /", "POST /11", "xGET /1",
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   ]
   for pattern in patterns {

@@ -3335,11 +3335,145 @@ effects { io }
 }
 
 #[test]
+fn aot_c_private_words_and_repeated_bytes_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "private_buffers",
+        r#"module private_buffers
+
+function change(xs: List<I64>, at: I64) -> List<I64> {
+  const ys = list_set<I64>(xs, at, xs[0] + 7)
+  return list_set<I64>(ys, 0, ys[at] + 1)
+}
+
+function fill(input: Bytes, data: Bytes, n: I64, at: I64) -> Bytes {
+  var out = input
+  var count = n
+  while count > 0 {
+    out = bytes_push(out, data[at + 1])
+    count = count - 1
+  }
+  return out
+}
+
+function main() -> Unit
+effects { io }
+{
+  var values = list_range(-3, 9)
+  var i = 1
+  while i < 12 {
+    if i % 2 == 0 {
+      values = list_set<I64>(values, i, values[i - 1])
+    }
+    i = i + 1
+  }
+  print(text_of_int(values[10]))
+  const xs = list_range(40, 45)
+  const ys = change(xs, 2)
+  print(text_of_int(xs[0]) + " " + text_of_int(xs[2]) + " " + text_of_int(ys[0]) + " " + text_of_int(ys[2]))
+  print(text_of_int(change([2, 3], 1)[0]))
+  const original = bytes_of_text("prefix")
+  const data = bytes_of_text("xyz")
+  for n in [-3, 0, 1, 4, 255] {
+    const at = if n > 0 { 1 } else { 9 }
+    const result = fill(original, data, n, at)
+    print(hex_of_bytes(result) + " " + hex_of_bytes(original))
+  }
+  var out = bytes_empty()
+  var count = 3
+  while count > 0 {
+    out = bytes_push(out, data[count - 1])
+    count = count - 1
+  }
+  print(hex_of_bytes(out))
+}
+"#,
+    );
+    for marker in [
+        "*rift_range_at(v",
+        " = rift_param_words(v",
+        " = rift_words_set(",
+        " = rift_bytes_repeat(v",
+        " = rift_bytes_push(v",
+    ] {
+        assert!(code.contains(marker), "missing {marker}");
+    }
+}
+
+#[test]
+fn aot_c_streamed_codes_and_utf8_boundaries_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "unicode_stream",
+        r#"module unicode_stream
+
+function total(text: Text) -> Text {
+  const codes = text_codes(text)
+  var sum = 0
+  for code in codes {
+    sum = sum + code
+  }
+  return text_of_int(sum) + " " + text_of_int(list_length<I64>(codes))
+}
+
+function main() -> Unit
+effects { io }
+{
+  for text in ["", "a", "aaaaa", "東京東京", "東東東京🧭東京", text_of_codes([0, 128, 0, 65536])] {
+    print(total(text))
+    print(total(text_replace(text, "東京", "東京駅")))
+    print(total(text_replace(text, "aa", "b")))
+    print(total(text_replace(text, "東京", "")))
+    print(total(text_replace(text, text_of_codes([0]), "abc")))
+  }
+  const many = text_codes("猫🍏!")
+  print(text_of_int(many[2]) + text_of_int(many[0]))
+  const pad = bytes_of_text("0123456789abcdef0123456789abcdef01234567")
+  for raw in ["00", "80", "c080", "c1bf", "c280", "dfbf", "e09fbf", "e0a080", "ed9fbf", "eda080", "efbfbf", "f08fbfbf", "f0908080", "f48fbfbf", "f4908080", "f5808080", "ff", "e2", "e282", "f09080", "c2c280", "e1c280"] {
+    match bytes_of_hex(raw) {
+      Some(b) => {
+        var k = 28
+        while k <= 36 {
+          const part = bytes_concat(bytes_slice(pad, 0, k), b)
+          for input in [part, bytes_concat(part, pad)] {
+            match text_of_bytes(input) {
+              None => print("invalid")
+              Some(text) => print(total(text))
+            }
+          }
+          k = k + 1
+        }
+      }
+      None => print("bad hex")
+    }
+  }
+}
+"#,
+    );
+    assert!(code.contains(" = rift_next_code(_text_"));
+    assert!(code.contains(" = rift_text_codes(v"));
+}
+
+#[test]
 fn aot_c_keeps_stops_on_private_list_reads_and_integer_overflow() {
     let dir = common::TestDir::new("aot-c-local-stops");
     let src = dir.join("stops.rift");
     let exe = dir.join("stops");
     for (body, message) in [
+        (
+            "const xs = list_set<I64>(list_range(3, 5), -1, 7)
+  print(text_of_int(xs[0]))",
+            "list index out of range",
+        ),
+        (
+            r#"var out = bytes_empty()
+  var n = 2
+  const data = bytes_of_text("x")
+  while n > 0 {
+    out = bytes_push(out, data[1])
+    n = n - 1
+  }
+  print(hex_of_bytes(out))"#,
+            "bytes index out of range",
+        ),
         (
             r#"const xs = [2, 9223372036854775807]
   const result = list_fold<I64, I64>(xs, 0, fn(a: I64, b: I64) -> I64 { return (a + b) % 17 })
@@ -3428,5 +3562,84 @@ effects {{ io }}
         assert!(!result.status.success());
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(stderr.contains(message), "{stderr}");
+    }
+}
+
+#[test]
+fn aot_c_file_reads_preserve_bytes_and_validate_text() {
+    let dir = common::TestDir::new("aot-file-input");
+    let src = dir.join("read_input.rift");
+    let exe = dir.join("read_input");
+    std::fs::write(
+        &src,
+        r#"module read_input
+function main() -> Result<Unit, Text>
+effects { io, env, fs }
+{
+  const args = program_args()
+  const raw = file_read_bytes(args[0])?
+  print(hex_of_bytes(raw))
+  match file_read(args[1]) {
+    Ok(text) => print(hex_of_bytes(bytes_of_text(text)))
+    Err(_) => print("invalid")
+  }
+  return Ok(())
+}
+"#,
+    )
+    .unwrap();
+    let build = common::bounded("compile AOT file reader", || {
+        Command::new(rift_bin())
+            .args(["build", "--aot-c"])
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let path = dir.join("data");
+    for data in [
+        vec![],
+        vec![0, 255],
+        vec![b'a'; 8192],
+        "a\0東京🍏".repeat(3000).into_bytes(),
+    ] {
+        std::fs::write(&path, &data).unwrap();
+        let hex = data.iter().map(|v| format!("{v:02x}")).collect::<String>();
+        let text = if std::str::from_utf8(&data).is_ok() {
+            &hex
+        } else {
+            "invalid"
+        };
+        let expected = format!("{hex}\n{text}\n");
+        let run = common::bounded("read AOT file", || {
+            Command::new(&exe).arg(&path).arg(&path).output().unwrap()
+        });
+        assert!(run.status.success());
+        assert_eq!(run.stdout, expected.as_bytes());
+        #[cfg(unix)]
+        {
+            // A pipe reports no size. Exercise growth and EOF at a full buffer.
+            use std::io::Write;
+            use std::process::Stdio;
+            let run = common::bounded("read AOT pipe", || {
+                let mut child = Command::new(&exe)
+                    .arg("/dev/stdin")
+                    .arg(&path)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child.stdin.take().unwrap().write_all(&data).unwrap();
+                child.wait_with_output().unwrap()
+            });
+            assert!(run.status.success());
+            assert_eq!(run.stdout, expected.as_bytes());
+        }
     }
 }

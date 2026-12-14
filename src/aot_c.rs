@@ -851,6 +851,37 @@ static inline RiftVal rift_list_set_word(RiftVal v, int64_t idx, uint64_t word, 
   return rift_list_set_word_slow(v, idx, word, kind);
 }
 
+typedef struct {
+  uint64_t *data;
+  uint64_t len;
+} RiftWords;
+
+static inline uint64_t *rift_range_at(RiftVal v, int64_t i) {
+  RiftList *l = (RiftList *)v.data.p;
+  if ((uint64_t)i >= (uint64_t)l->len) rift_trap("list index out of range");
+  return (uint64_t *)l->data + i;
+}
+
+static inline RiftWords rift_param_words(RiftVal v, bool writes) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (v.tag != RK_LIST || !l || l->kind != LK_INT || (writes && rift_count(l) != 1))
+    return (RiftWords){ NULL, 0 };
+  return (RiftWords){ (uint64_t *)l->data, (uint64_t)l->len };
+}
+
+static inline uint64_t rift_words_get(RiftWords w, RiftVal v, int64_t i) {
+  if (__builtin_expect((uint64_t)i < w.len, 1)) return w.data[i];
+  return rift_list_get_word_slow(v, i);
+}
+
+static inline RiftVal rift_words_set(RiftWords w, RiftVal v, int64_t i, uint64_t x) {
+  if (__builtin_expect((uint64_t)i < w.len, 1)) {
+    w.data[i] = x;
+    return v;
+  }
+  return rift_list_set_word_slow(v, i, x, LK_INT);
+}
+
 static __attribute__((noinline)) RiftVal rift_list_set_byte_slow(RiftVal v, int64_t idx, uint8_t byte, uint8_t kind) {
   RiftList *l = (RiftList *)v.data.p;
   if (v.tag != RK_LIST || !l || (uint64_t)idx >= (uint64_t)l->len) rift_trap("list index out of range");
@@ -1274,25 +1305,35 @@ static inline uint8_t rift_bytes_get(RiftVal v, int64_t idx) {
   return b->data[idx];
 }
 
-static __attribute__((noinline)) RiftVal rift_bytes_push_slow(RiftVal v, uint8_t byte) {
-  RiftBytes *b = (v.tag == RK_BYTES) ? (RiftBytes *)v.data.p : NULL;
-  if (!b) {
-    b = rift_bytes_alloc(4);
-  } else if (rift_count(b) != 1) {
-    RiftBytes *n = rift_bytes_alloc(b->cap > b->len ? b->cap : b->len + 1);
-    n->len = b->len;
-    if (b->len > 0) memcpy(n->data, b->data, (size_t)b->len);
-    rift_drop(rift_val_bytes(b));
-    b = n;
+/* Append a positive number of equal bytes. Keep the original capacity
+   growth policy even when a loop becomes a single fill. */
+static __attribute__((noinline)) RiftVal rift_bytes_repeat(RiftVal v, uint8_t byte, int64_t count) {
+  RiftBytes *b = v.tag == RK_BYTES ? (RiftBytes *)v.data.p : NULL;
+  int64_t len = b ? b->len : 0;
+  if (count <= 0 || count > INT64_MAX - len || (uint64_t)(len + count) > SIZE_MAX)
+    rift_trap("out of memory");
+  int64_t needed = len + count;
+  int64_t cap = b ? b->cap : 4;
+  while (cap < needed) {
+    if (cap > INT64_MAX / 2 || (uint64_t)cap > SIZE_MAX / 2) {
+      cap = needed;
+      break;
+    }
+    cap = cap < 4 ? 4 : cap * 2;
   }
-  if (b->len == b->cap) {
-    int64_t ncap = b->cap < 4 ? 4 : b->cap * 2;
-    uint8_t *nd = (uint8_t *)realloc(b->data, (size_t)ncap);
-    if (!nd) rift_trap("out of memory");
-    b->data = nd;
-    b->cap = ncap;
+  if (!b || rift_count(b) != 1) {
+    RiftBytes *copy = rift_bytes_alloc(cap);
+    if (len) memcpy(copy->data, b->data, (size_t)len);
+    if (b) rift_drop(v);
+    b = copy;
+  } else if (cap != b->cap) {
+    uint8_t *data = (uint8_t *)realloc(b->data, (size_t)cap);
+    if (!data) rift_trap("out of memory");
+    b->data = data;
+    b->cap = cap;
   }
-  b->data[b->len++] = byte;
+  memset(b->data + len, byte, (size_t)count);
+  b->len = needed;
   return rift_val_bytes(b);
 }
 
@@ -1302,7 +1343,7 @@ static inline RiftVal rift_bytes_push(RiftVal v, uint8_t byte) {
     b->data[b->len++] = byte;
     return v;
   }
-  return rift_bytes_push_slow(v, byte);
+  return rift_bytes_repeat(v, byte, 1);
 }
 
 static RiftVal rift_bytes_slice(RiftVal v, int64_t start, int64_t end) {
@@ -4174,16 +4215,10 @@ static RiftVal rift_int_of_bytes(RiftVal v) {
   return rift_parse_i64_slice(rift_bytes_ptr(v), (size_t)rift_bytes_len(v), false);
 }
 
-static size_t rift_utf8_decode_one(const uint8_t *s, size_t len, uint32_t *cp_out) {
+/* Keep the common one- and two-byte paths small enough to inline. */
+static __attribute__((noinline)) size_t rift_utf8_decode_long(const uint8_t *s, size_t len, uint32_t *cp_out) {
   uint8_t b0 = s[0];
-  if (b0 < 0x80) { *cp_out = b0; return 1; }
-  if ((b0 & 0xE0) == 0xC0 && len >= 2) {
-    uint8_t b1 = s[1];
-    if ((b1 & 0xC0) == 0x80) {
-      uint32_t cp = ((uint32_t)(b0 & 0x1F) << 6) | (uint32_t)(b1 & 0x3F);
-      if (cp >= 0x80) { *cp_out = cp; return 2; }
-    }
-  } else if ((b0 & 0xF0) == 0xE0 && len >= 3) {
+  if ((b0 & 0xF0) == 0xE0 && len >= 3) {
     uint8_t b1 = s[1], b2 = s[2];
     if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
       uint32_t cp = ((uint32_t)(b0 & 0x0F) << 12) | ((uint32_t)(b1 & 0x3F) << 6) | (uint32_t)(b2 & 0x3F);
@@ -4199,8 +4234,49 @@ static size_t rift_utf8_decode_one(const uint8_t *s, size_t len, uint32_t *cp_ou
   return 0;
 }
 
+static inline size_t rift_utf8_decode_one(const uint8_t *s, size_t len, uint32_t *cp_out) {
+  uint8_t b0 = s[0];
+  if (b0 < 0x80) { *cp_out = b0; return 1; }
+  if (b0 >= 0xe0) return rift_utf8_decode_long(s, len, cp_out);
+  if (b0 < 0xc2 || len < 2 || (s[1] & 0xc0) != 0x80) return 0;
+  *cp_out = ((uint32_t)(b0 & 0x1f) << 6) | (s[1] & 0x3f);
+  return 2;
+}
+
 static bool rift_utf8_valid(const uint8_t *s, size_t len) {
   size_t i = 0;
+#ifdef __aarch64__
+  /* Check 16 bytes at a time. Each lead byte requires one to three
+     continuation bytes. Adding the masks also rejects overlaps. */
+  if (len >= 32) {
+    uint8x16_t prev = vdupq_n_u8(0), bad = prev;
+    while (len - i >= 16) {
+      uint8x16_t x = vld1q_u8(s + i);
+      uint8x16_t a = vextq_u8(prev, x, 15);
+      uint8x16_t b = vextq_u8(prev, x, 14);
+      uint8x16_t c = vextq_u8(prev, x, 13);
+      uint8x16_t need = vaddq_u8(vcgeq_u8(a, vdupq_n_u8(0xc0)),
+          vaddq_u8(vcgeq_u8(b, vdupq_n_u8(0xe0)), vcgeq_u8(c, vdupq_n_u8(0xf0))));
+      uint8x16_t cont = vceqq_u8(vandq_u8(x, vdupq_n_u8(0xc0)), vdupq_n_u8(0x80));
+      bad = vorrq_u8(bad, veorq_u8(need, cont));
+      /* Reject C0, C1, F5..FF and the four restricted second bytes. */
+      bad = vorrq_u8(bad, vcgeq_u8(x, vdupq_n_u8(0xf5)));
+      bad = vorrq_u8(bad, vceqq_u8(vandq_u8(x, vdupq_n_u8(0xfe)), vdupq_n_u8(0xc0)));
+      uint8x16_t lo = vcltq_u8(x, vdupq_n_u8(0xa0));
+      uint8x16_t hi = vcltq_u8(x, vdupq_n_u8(0x90));
+      bad = vorrq_u8(bad, vandq_u8(vceqq_u8(a, vdupq_n_u8(0xe0)), lo));
+      bad = vorrq_u8(bad, vbicq_u8(vceqq_u8(a, vdupq_n_u8(0xed)), lo));
+      bad = vorrq_u8(bad, vandq_u8(vceqq_u8(a, vdupq_n_u8(0xf0)), hi));
+      bad = vorrq_u8(bad, vbicq_u8(vceqq_u8(a, vdupq_n_u8(0xf4)), hi));
+      prev = x;
+      i += 16;
+    }
+    if (vmaxvq_u8(bad)) return false;
+    /* Recheck the last character in case it crosses the boundary or
+       the input ends before all of its continuation bytes arrive. */
+    do { --i; } while (i && (s[i] & 0xc0) == 0x80);
+  }
+#endif
   while (i < len) {
     uint32_t cp = 0;
     size_t step = rift_utf8_decode_one(s + i, len - i, &cp);
@@ -4261,6 +4337,20 @@ static RiftVal rift_text_find(RiftVal hay_v, RiftVal needle_v) {
   return rift_text_find_from(hay_v, needle_v, 0);
 }
 
+/* Search only positions where the whole pattern can fit. A match
+   consumes the pattern, including when it overlaps another candidate. */
+static size_t rift_replace_find(const char *s, size_t len, size_t pos,
+                                const char *from, size_t width) {
+  while (len - pos >= width) {
+    const char *hit = (const char *)memchr(s + pos, (unsigned char)*from, len - pos - width + 1);
+    if (!hit) break;
+    pos = (size_t)(hit - s);
+    if (memcmp(hit, from, width) == 0) return pos;
+    pos++;
+  }
+  return len;
+}
+
 static RiftVal rift_text_replace(RiftVal s_v, RiftVal from_v, RiftVal to_v) {
   const char *s = rift_text_str(s_v);
   size_t slen = rift_text_byte_len(s_v);
@@ -4282,20 +4372,27 @@ static RiftVal rift_text_replace(RiftVal s_v, RiftVal from_v, RiftVal to_v) {
     out->len = used;
     return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = out };
   }
-  RiftStrBuf sb = { NULL, 0, 0 };
-  size_t pos = 0;
-  while (pos + flen <= slen) {
-    if (memcmp(s + pos, from, flen) == 0) {
-      rift_sb_putn(&sb, to, tlen);
-      pos += flen;
-    } else {
-      rift_sb_putc(&sb, s[pos++]);
+  size_t first = rift_replace_find(s, slen, 0, from, flen);
+  if (first == slen) return rift_dup(s_v);
+  size_t len = slen;
+  if (flen != tlen) {
+    for (size_t at = first; at < slen; at = rift_replace_find(s, slen, at + flen, from, flen)) {
+      len -= flen;
+      if (tlen > SIZE_MAX - len) rift_trap("out of memory");
+      len += tlen;
     }
   }
-  if (pos < slen) rift_sb_putn(&sb, s + pos, slen - pos);
-  RiftVal out = rift_text_new(sb.buf ? sb.buf : "", sb.len);
-  free(sb.buf);
-  return out;
+  RiftText *out = rift_text_alloc_in(NULL, len);
+  size_t pos = 0, used = 0;
+  for (size_t at = first; at < slen; at = rift_replace_find(s, slen, pos, from, flen)) {
+    memcpy(out->data + used, s + pos, at - pos);
+    used += at - pos;
+    memcpy(out->data + used, to, tlen);
+    used += tlen;
+    pos = at + flen;
+  }
+  memcpy(out->data + used, s + pos, slen - pos);
+  return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = out };
 }
 
 static bool rift_cp_in_text(uint32_t cp, const uint8_t *set, size_t slen) {
@@ -4367,6 +4464,15 @@ static RiftVal rift_text_chars(RiftVal s_v) {
   return rift_val_list(out);
 }
 
+/* The loop test guarantees that at least one byte remains. */
+static inline int64_t rift_next_code(const uint8_t *s, size_t len, size_t *i) {
+  uint32_t cp = 0;
+  size_t step = rift_utf8_decode_one(s + *i, len - *i, &cp);
+  if (!step) { cp = s[*i]; step = 1; }
+  *i += step;
+  return (int64_t)cp;
+}
+
 static RiftVal rift_text_codes(RiftVal s_v) {
   const uint8_t *s = (const uint8_t *)rift_text_str(s_v);
   size_t slen = rift_text_byte_len(s_v);
@@ -4383,12 +4489,8 @@ static RiftVal rift_text_codes(RiftVal s_v) {
      byte can produce a code even though it did not contribute to count. */
   size_t i = 0;
   while (i < slen) {
-    uint32_t cp = 0;
-    size_t step = rift_utf8_decode_one(s + i, slen - i, &cp);
-    if (!step) { cp = s[i]; step = 1; }
     rift_list_grow(out);
-    ((int64_t *)out->data)[out->len++] = (int64_t)cp;
-    i += step;
+    ((int64_t *)out->data)[out->len++] = rift_next_code(s, slen, &i);
   }
   return rift_val_list(out);
 }
@@ -5448,45 +5550,61 @@ static RiftVal rift_file_read_raw(const char *path, bool as_text) {
     const char *e = strerror(errno);
     return rift_val_result_err(rift_text_new(e, strlen(e)));
   }
-  uint8_t *buf = NULL;
-  size_t len = 0, cap = 0;
-  uint8_t chunk[8192];
+  /* Read into the final allocation. A regular file's size is only a
+     hint. The stream may shrink or grow, or report no size at all. */
+  size_t len = 0, cap = 8192;
+#ifndef _WIN32
+  struct stat st;
+  if (fstat(fileno(fp), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0) {
+    cap = st.st_size > 64 * 1024 * 1024 ? 64 * 1024 * 1024 : (size_t)st.st_size;
+  }
+#endif
+  size_t extra = as_text ? sizeof(RiftText) + 1 : 0;
+  void *storage = malloc(cap + extra);
+  if (!storage) rift_trap("out of memory");
   for (;;) {
-    size_t n = fread(chunk, 1, sizeof(chunk), fp);
-    if (n > 0) {
-      if (len + n > cap) {
-        size_t ncap = cap ? cap * 2 : 8192;
-        while (ncap < len + n) ncap *= 2;
-        uint8_t *nb = (uint8_t *)realloc(buf, ncap);
-        if (!nb) { free(buf); fclose(fp); rift_trap("out of memory"); }
-        buf = nb;
-        cap = ncap;
-      }
-      memcpy(buf + len, chunk, n);
-      len += n;
-    }
-    if (n < sizeof(chunk)) {
-      if (ferror(fp)) {
-        free(buf);
-        fclose(fp);
-        return rift_val_result_err(rift_val_text_lit("file read failed"));
-      }
-      break;
-    }
+    uint8_t *buf = as_text ? (uint8_t *)((RiftText *)storage)->data : (uint8_t *)storage;
+    len += fread(buf + len, 1, cap - len, fp);
+    if (len < cap) break;
+    /* Avoid doubling the buffer just to discover EOF. */
+    int next = fgetc(fp);
+    if (next == EOF) break;
+    if (cap > (SIZE_MAX - extra) / 2 || cap > INT64_MAX / 2) rift_trap("out of memory");
+    cap = cap < 4096 ? 8192 : cap * 2;
+    storage = realloc(storage, cap + extra);
+    if (!storage) rift_trap("out of memory");
+    buf = as_text ? (uint8_t *)((RiftText *)storage)->data : (uint8_t *)storage;
+    buf[len++] = (uint8_t)next;
+  }
+  if (ferror(fp)) {
+    free(storage);
+    fclose(fp);
+    return rift_val_result_err(rift_val_text_lit("file read failed"));
   }
   fclose(fp);
+  if (len < cap / 2) {
+    cap = len ? len : 1;
+    void *small = realloc(storage, cap + extra);
+    if (small) storage = small;
+  }
   if (as_text) {
-    if (!rift_utf8_valid(buf ? buf : (const uint8_t *)"", len)) {
-      free(buf);
+    RiftText *t = (RiftText *)storage;
+    if (!rift_utf8_valid((const uint8_t *)t->data, len)) {
+      free(t);
       return rift_val_result_err(rift_val_text_lit("file is not valid UTF-8"));
     }
-    RiftVal t = rift_text_new(buf ? (const char *)buf : "", len);
-    free(buf);
-    return rift_val_result_ok(t);
+    t->rc = 1;
+    t->len = len;
+    t->data[len] = 0;
+    return rift_val_result_ok((RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = t });
   }
-  RiftVal b = rift_bytes_from_slice(buf, (int64_t)len);
-  free(buf);
-  return rift_val_result_ok(b);
+  RiftBytes *b = (RiftBytes *)malloc(sizeof(RiftBytes));
+  if (!b) rift_trap("out of memory");
+  b->rc = 1;
+  b->len = (int64_t)len;
+  b->cap = (int64_t)cap;
+  b->data = (uint8_t *)storage;
+  return rift_val_result_ok(rift_val_bytes(b));
 }
 
 static RiftVal rift_file_read(RiftVal path_v) {

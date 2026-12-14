@@ -800,7 +800,7 @@ example match compile("^(a+)+b$") { Ok(re) => is_match(re, "aaab") && !is_match(
     } else if count == 0 {
       return false
     }
-    const mark = m + i
+    var mark = m + i
     var next_count = 0
     while count > 0 {
       count = count - 1
@@ -830,6 +830,14 @@ example match compile("^(a+)+b$") { Ok(re) => is_match(re, "aaab") && !is_match(
           }
           _ => {
             if i < n && inst_matches_char(inst, codes[i]) {
+              // An anchored search cannot start another thread later.
+              // Advance the last active thread without queuing it.
+              if anchored && count == 0 && next_count == 0 {
+                i = i + 1
+                mark = m + i
+                pc = pc + 1
+                continue
+              }
               next = push_pc(next, next_count, pc + 1)
               next_count = next_count + 1
             }
