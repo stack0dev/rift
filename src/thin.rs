@@ -285,6 +285,18 @@ impl Drop for Grow {
 }
 
 impl<T> Thin<T> {
+    /// Move a fixed number of owned elements into the allocation together.
+    #[inline]
+    pub(crate) fn from_array<const N: usize>(flag: bool, items: [T; N]) -> Thin<T> {
+        let mut building = Building::<T>::new(N);
+        // SAFETY: The allocation has N contiguous slots aligned for T.
+        // An array has the same alignment and occupies exactly those slots.
+        // The write transfers ownership of all N elements to building.
+        unsafe { building.data.cast::<[T; N]>().write(items) };
+        building.written = N;
+        building.finish(flag)
+    }
+
     /// An array of the items, which must number exactly `iter.len()`, with a flag.
     // Without this, the runtime's case constructor (`rt_make_variant`) calls this once per
     // case: `trees` measured 3.4 to 4.8% slower (plan 057). `#[inline]` was not enough:
@@ -590,6 +602,20 @@ mod tests {
     use super::Thin;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn an_array_moves_all_its_owned_elements_once() {
+        let a = Arc::new(1);
+        let b = Arc::new(2);
+        let pair = Thin::from_array(false, [a.clone(), b.clone()]);
+        assert!(Arc::ptr_eq(&pair.as_slice()[0], &a));
+        assert!(Arc::ptr_eq(&pair.as_slice()[1], &b));
+        assert_eq!(Arc::strong_count(&a), 2);
+        drop(pair);
+        assert_eq!(Arc::strong_count(&a), 1);
+        assert_eq!(Arc::strong_count(&b), 1);
+        assert!(Thin::<String>::from_array(false, []).as_slice().is_empty());
+    }
 
     #[test]
     fn holds_its_items_and_header() {

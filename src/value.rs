@@ -47,6 +47,13 @@ impl Deref for Fields {
     }
 }
 
+impl<const N: usize> From<[Value; N]> for Fields {
+    #[inline]
+    fn from(values: [Value; N]) -> Fields {
+        Fields(ManuallyDrop::new(Thin::from_array(false, values)))
+    }
+}
+
 impl Fields {
     /// The values in one allocation, from an iterator that knows its length, such as a
     /// drain of the interpreter's stack.

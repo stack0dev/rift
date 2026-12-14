@@ -44,7 +44,7 @@ use crate::store::Workspace;
 use crate::tasks::{Effects, Tried};
 use crate::tir::run::{Counters, make_list, no_typed_target, value, word};
 use crate::tir::{Builtin, Func, Kind};
-use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value, layout};
+use crate::value::{Callee, Fields, Func as FuncValue, Key, Outcome, Task, Value, layout};
 use crate::vm::{
     self, ErrorPath, Extern, MAX_FRAMES, Param, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES, ValueTarget,
 };
@@ -763,6 +763,25 @@ impl SlotPtr {
         unsafe {
             self.check();
             std::ptr::replace(self.0, Value::Unit)
+        }
+    }
+
+    /// Move a record or case payload out of contiguous slots. For a small
+    /// payload the allocation takes the whole array in one write.
+    ///
+    /// # Safety
+    ///
+    /// Each of the next `count` slots must meet the requirements of `take`.
+    #[inline]
+    unsafe fn take_fields(self, count: usize) -> Fields {
+        // SAFETY: Each arm takes each slot in 0..count exactly once.
+        let take = |i| unsafe { self.at(i).take() };
+        match count {
+            1 => Fields::from([take(0)]),
+            2 => Fields::from([take(0), take(1)]),
+            3 => Fields::from([take(0), take(1), take(2)]),
+            4 => Fields::from([take(0), take(1), take(2), take(3)]),
+            _ => Fields::from_exact((0..count).map(take)),
         }
     }
 
@@ -2608,24 +2627,6 @@ unsafe extern "C" fn rt_compare_value(
     }
 }
 
-/// `$make` of the `$count` values taken out of the slots from `$from`, inside an `unsafe`
-/// block whose caller keeps the rule of `SlotPtr` for each slot. One to four values go as
-/// an array, whose length the copy loop of `Thin::new` knows, so that the copy is
-/// unrolled for the records and cases that programs make most (plan 089).
-macro_rules! taken {
-    ($from:expr, $count:expr, $make:expr) => {{
-        let from: SlotPtr = $from;
-        let take = |i: usize| from.at(i).take();
-        match $count {
-            1 => $make([take(0)]),
-            2 => $make([take(0), take(1)]),
-            3 => $make([take(0), take(1), take(2)]),
-            4 => $make([take(0), take(1), take(2), take(3)]),
-            n => $make((0..n as usize).map(take)),
-        }
-    }};
-}
-
 /// Takes the `count` values out of the slots from `fields` and writes the record of them
 /// to `out`. Returns 0, or 1 after a panic.
 unsafe extern "C" fn rt_make_record(
@@ -2637,7 +2638,7 @@ unsafe extern "C" fn rt_make_record(
     // SAFETY: as in `rt_extern`.
     let done = unsafe {
         with_context(raw, |_| {
-            out.put(taken!(fields, count, vm::make_record));
+            out.put(Value::Record(fields.take_fields(count as usize)));
         })
     };
     done.is_none() as u64
@@ -2724,7 +2725,8 @@ unsafe extern "C" fn rt_make_variant(
     // SAFETY: as in `rt_extern`.
     let done = unsafe {
         with_context(raw, |_| {
-            out.put(taken!(values, count, |vs| vm::make_variant(tag as u16, vs)));
+            let fields = (count != 0).then(|| values.take_fields(count as usize));
+            out.put(Value::Variant(tag as u16, fields));
         })
     };
     done.is_none() as u64
@@ -3510,6 +3512,27 @@ mod tests {
     use crate::native::typed::stub;
     #[cfg(target_arch = "aarch64")]
     use crate::store::Workspace;
+
+    #[test]
+    fn taking_fields_moves_only_the_requested_slots() {
+        for count in 0..=6 {
+            let mut slots: Vec<_> = (0..=count)
+                .map(|i| Value::text(&format!("field {i}")))
+                .collect();
+            let expected = slots.clone();
+            let first = SlotPtr(slots.as_mut_ptr());
+            // SAFETY: The vector owns count + 1 initialized slots. No
+            // references to its elements are live during the call.
+            let fields = unsafe { first.take_fields(count) };
+            assert_eq!(&*fields, &expected[..count]);
+            assert!(slots[..count].iter().all(|v| matches!(v, Value::Unit)));
+            assert_eq!(slots[count], expected[count]);
+            drop(fields);
+            for field in &expected[..count] {
+                assert_eq!(field.count(), Some(1));
+            }
+        }
+    }
 
     /// Each entry takes and gives what the built-in's row of `vm::BUILTINS` says, and
     /// fails only where the row says it can. The built-ins without one are those machine
