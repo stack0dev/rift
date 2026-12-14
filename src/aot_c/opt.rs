@@ -6,6 +6,7 @@ mod fusion;
 mod lists;
 mod maps;
 mod ranges;
+mod split;
 mod stream;
 
 #[derive(Default)]
@@ -14,6 +15,8 @@ pub(super) struct Plan {
     regions: BTreeSet<Val>,
     pub(super) json_pool: bool,
     omit_drop: BTreeSet<Val>,
+    splits: BTreeSet<Val>,
+    pub(super) declarations: String,
 }
 
 struct Facts<'a> {
@@ -63,6 +66,7 @@ impl Plan {
     pub(super) fn new(f: &Func, owner: SymbolId, funcs: &BTreeMap<SymbolId, &Func>) -> Self {
         let facts = Facts::collect(f);
         let mut plan = Self::default();
+        plan.splits_and_numbers(f, &facts);
         plan.private_values(f, &facts);
         plan.ranges(f, &facts);
         plan.read_only_json(f);
@@ -194,6 +198,12 @@ impl Plan {
             if !code.is_empty() {
                 let _ = writeln!(out, "  {code}");
             }
+            return true;
+        }
+        if let Op::Drop { a } = inst.op
+            && self.splits.contains(&a)
+        {
+            let _ = writeln!(out, "  rift_split_free(&_split_{a}); rift_drop({a});");
             return true;
         }
         if let Op::Drop { a } = inst.op

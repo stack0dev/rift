@@ -2866,13 +2866,133 @@ console.log("WASM_TRAPS_OK");
     }
 }
 
+fn compare_aot_with_bytecode(name: &str, source: &str) -> String {
+    let dir = common::TestDir::new(name);
+    let src = dir.join(format!("{name}.rift"));
+    let exe = dir.join(name);
+    let c = dir.join(format!("{name}.c"));
+    std::fs::write(&src, source).unwrap();
+    let run = |cmd: &mut Command| {
+        let output = common::bounded("run AOT comparison", || cmd.output().unwrap());
+        assert!(
+            output.status.success(),
+            "{cmd:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let expected = run(Command::new(rift_bin())
+        .env("RIFT_NATIVE", "off")
+        .arg("run")
+        .arg(&src));
+    run(Command::new(rift_bin())
+        .args(["build", "--aot-c"])
+        .arg(&src)
+        .arg("--emit-c")
+        .arg(&c)
+        .arg("-o")
+        .arg(&exe));
+    let actual = run(&mut Command::new(&exe));
+    assert_eq!(
+        String::from_utf8(actual).unwrap(),
+        String::from_utf8(expected).unwrap()
+    );
+    std::fs::read_to_string(c).unwrap()
+}
+
+#[test]
+fn aot_c_split_fields_keep_their_input_and_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "split_tests",
+        r#"module split_tests
+
+function field(input: Text, at: I64) -> Text {
+  return text_split(input, "|")[at]
+}
+
+function saved(input: Text) -> List<Text> {
+  return text_split(input, "|")
+}
+
+function count(m: Map<Text, I64>, input: Text) -> Map<Text, I64> {
+  var out = m
+  for key in text_split(input, "|") {
+    out = map_set<Text, I64>(out, key, map_get_or<Text, I64>(out, key, 0) + 1)
+  }
+  return out
+}
+
+function parse_rows(input: Text) -> Map<Text, I64> {
+  var out = map_empty<Text, I64>()
+  for row in text_split(input, "|") {
+    if row != "" {
+      const fields = text_split(row, ";")
+      match int_of_text(text_replace(fields[1], ".", "")) {
+        Some(n) => {
+          const key = fields[0]
+          out = map_set<Text, I64>(out, key, map_get_or<Text, I64>(out, key, 0) + n)
+        }
+        None => return out
+      }
+    }
+  }
+  return out
+}
+
+function main() -> Unit
+effects { io }
+{
+  for input in ["", "a|b||", "|é||尾|", "0|1|2|3|4|5|6|7|8|"] {
+    const parts = saved(input)
+    print(text_join(parts, "/"))
+    var i = list_length<Text>(parts)
+    while i > 0 {
+      i = i - 1
+      print("[" + field(input, i) + "]")
+    }
+  }
+  const original = count(map_empty<Text, I64>(), "drop|é|a|尾|a")
+  const first = map_remove<Text, I64>(original, "drop")
+  const second = count(first, "尾|a|b|é||a|")
+  for key in map_keys<Text, I64>(second) {
+    print(key + text_of_int(map_get_or<Text, I64>(first, key, -1)) + text_of_int(map_get_or<Text, I64>(second, key, -1)))
+  }
+  const rows = parse_rows("|a;1.3|東京;-.3;rest|a;.+.4.|;7||b;-|c;5")
+  for key in map_keys<Text, I64>(rows) {
+    print(key + text_of_int(map_get_or<Text, I64>(rows, key, 0)))
+  }
+  for raw in ["", ".", "..", ".+.", "-.", ".-1.", ".+1.2", "1.+3", "x", "٣", "0", ".922337203685477580.7", "9223372036854775808", "-922337203685477580.8", "-922337203685477580.9"] {
+    match int_of_text(text_replace(raw, ".", "")) {
+      Some(n) => print(text_of_int(n))
+      None => print("none")
+    }
+  }
+  for part in text_split("4:2:-1:8:", ":") {
+    match int_of_text(part) {
+      Some(n) => print(text_of_int(n))
+      None => print("missing")
+    }
+  }
+}
+"#,
+    );
+    for marker in [
+        "rift_split_init(&_split_",
+        "rift_split_free(&_split_",
+        "rift_map_span_key(v",
+        "true, 46, &_number_",
+        "true, -1, &_number_",
+        " = rift_text_split(v",
+    ] {
+        assert!(code.contains(marker), "missing {marker}");
+    }
+}
+
 #[test]
 fn aot_c_specializations_match_the_interpreter_and_keep_shared_values() {
-    let dir = common::TestDir::new("aot-c-local-values");
-    let src = dir.join("fast_paths.rift");
-    let exe = dir.join("fast_paths");
-    let c = dir.join("fast_paths.c");
-    std::fs::write(&src,r#"module fast_paths
+    let code = compare_aot_with_bytecode(
+        "fast_paths",
+        r#"module fast_paths
 
 type Tree = union {
   Tip
@@ -3116,33 +3236,8 @@ effects { io }
   const lookup = fn(n: I64) -> I64 { return table[n % 2] }
   for x in list_range(-2, 3) { print(text_of_int(lookup(x + 2))) }
 }
-"#).unwrap();
-    let run = |cmd: &mut Command| {
-        let output = common::bounded("run AOT comparison", || cmd.output().unwrap());
-        assert!(
-            output.status.success(),
-            "{cmd:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output.stdout
-    };
-    let expected = run(Command::new(rift_bin())
-        .env("RIFT_NATIVE", "off")
-        .arg("run")
-        .arg(&src));
-    run(Command::new(rift_bin())
-        .args(["build", "--aot-c"])
-        .arg(&src)
-        .arg("--emit-c")
-        .arg(&c)
-        .arg("-o")
-        .arg(&exe));
-    let actual = run(&mut Command::new(&exe));
-    assert_eq!(
-        String::from_utf8(actual).unwrap(),
-        String::from_utf8(expected).unwrap()
+"#,
     );
-    let code = std::fs::read_to_string(c).unwrap();
     for marker in [
         "rift_region_free(_pool_v",
         "rift_json_parse_in(&_json_pool",
@@ -3168,6 +3263,16 @@ fn aot_c_keeps_stops_on_private_list_reads_and_integer_overflow() {
     let src = dir.join("stops.rift");
     let exe = dir.join("stops");
     for (body, message) in [
+        (
+            r#"const xs = text_split("a|b|c|d|", "|")
+  print(xs[5])"#,
+            "list index out of range",
+        ),
+        (
+            r#"const xs = text_split("a|b", "|")
+  print(xs[-1])"#,
+            "list index out of range",
+        ),
         (
             "print(text_of_codes([65, -1]))",
             "invalid Unicode code point",

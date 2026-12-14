@@ -1451,18 +1451,26 @@ static int rift_cmp_text_or_bytes(RiftVal a, RiftVal b) {
   return (la > lb) - (la < lb);
 }
 
+/* A span borrows bytes from a text held by the caller. It never
+   occupies a RiftVal and need not end in a zero byte. */
+typedef struct { const char *data; size_t len; } RiftSpan;
+
+static inline RiftSpan rift_span(RiftVal text) {
+  return (RiftSpan){ rift_text_str(text), rift_text_byte_len(text) };
+}
+
+static inline uint64_t rift_hash_text(RiftSpan text) {
+  uint64_t h = 14695981039346656037ULL;
+  for (size_t i = 0; i < text.len; i++) {
+    h ^= (unsigned char)text.data[i];
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
 static uint64_t rift_hash_val(RiftVal k) {
   switch (k.tag) {
-    case RK_TEXT: {
-      const uint8_t *s = (const uint8_t *)rift_text_str(k);
-      size_t len = rift_text_byte_len(k);
-      uint64_t h = 14695981039346656037ULL;
-      for (size_t i = 0; i < len; i++) {
-        h ^= (uint64_t)s[i];
-        h *= 1099511628211ULL;
-      }
-      return h;
-    }
+    case RK_TEXT: return rift_hash_text(rift_span(k));
     case RK_INT: {
       uint64_t x = k.data.u;
       x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
@@ -1556,18 +1564,36 @@ static RiftMap *rift_map_unique(RiftMap *m) {
   return n;
 }
 
-static int64_t rift_map_find(RiftMap *m, RiftVal key, uint64_t h) {
+static inline int64_t rift_map_probe(RiftMap *m, RiftVal key, uint64_t h, const RiftSpan *text) {
   if (!m || m->len == 0 || m->buckets_cap == 0) return -1;
   int64_t mask = m->buckets_cap - 1;
   int64_t slot = (int64_t)(h & (uint64_t)mask);
   for (;;) {
     int64_t idx = m->buckets[slot];
     if (idx == -1) return -1;
-    if (idx >= 0 && m->entries[idx].hash == h && rift_val_eq(m->entries[idx].key, key)) {
-      return idx;
+    if (idx >= 0 && m->entries[idx].hash == h) {
+      RiftVal old = m->entries[idx].key;
+      if (text) {
+        if (rift_text_byte_len(old) == text->len &&
+            !memcmp(rift_text_str(old), text->data, text->len)) return idx;
+      } else if (rift_val_eq(old, key)) return idx;
     }
     slot = (slot + 1) & mask;
   }
+}
+
+static int64_t rift_map_find(RiftMap *m, RiftVal key, uint64_t h) {
+  return rift_map_probe(m, key, h, NULL);
+}
+
+/* The key slot holds the source text until the lookup. On a hit the
+   subsequent write keeps the existing key. Only a miss needs a copy. */
+static inline int64_t rift_map_span_key(RiftVal mv, RiftSpan text, RiftVal *key) {
+  int64_t idx = rift_map_probe(mv.data.p, rift_val_unit(), rift_hash_text(text), &text);
+  RiftVal owned = idx < 0 ? rift_text_new(text.data, text.len) : rift_val_unit();
+  rift_drop(*key);
+  *key = owned;
+  return idx;
 }
 
 static inline int64_t rift_map_size(RiftVal mv) {
@@ -1589,20 +1615,16 @@ static RiftVal rift_map_get(RiftVal mv, RiftVal key) {
   return rift_val_some(rift_dup(m->entries[idx].val));
 }
 
-static RiftVal rift_map_lookup(RiftVal mv, RiftVal key, RiftVal def, int64_t *found) {
-  *found = -1;
-  RiftMap *m = (mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL;
-  if (!m || m->len == 0) return def;
-  int64_t idx = rift_map_find(m, key, rift_hash_val(key));
+static inline RiftVal rift_map_lookup(RiftVal mv, int64_t idx, RiftVal def) {
   if (idx < 0) return def;
-  *found = idx;
   rift_drop(def);
-  return rift_dup(m->entries[idx].val);
+  return rift_dup(((RiftMap *)mv.data.p)->entries[idx].val);
 }
 
 static RiftVal rift_map_get_or(RiftVal mv, RiftVal key, RiftVal def) {
-  int64_t ignored;
-  return rift_map_lookup(mv, key, def, &ignored);
+  RiftMap *m = (mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL;
+  if (!m || !m->len) return def;
+  return rift_map_lookup(mv, rift_map_find(m, key, rift_hash_val(key)), def);
 }
 
 static RiftVal rift_map_set_in(RiftRegion **pool, RiftVal mv, RiftVal key, RiftVal val) {
@@ -1652,21 +1674,21 @@ static RiftVal rift_map_set(RiftVal mv, RiftVal key, RiftVal val) {
 }
 
 static inline RiftVal rift_map_replace(RiftVal mv, RiftVal key, RiftVal val, int64_t idx) {
-  RiftMap *m = mv.data.p;
-  if (idx < 0 || rift_count(m) != 1) return rift_map_set(mv, key, val);
+  if (idx < 0) return rift_map_set(mv, key, val);
+  /* rift_map_unique copies entries in order and preserves their indices. */
+  RiftMap *m = rift_map_unique(mv.data.p);
   rift_drop(key);
   rift_drop(m->entries[idx].val);
   m->entries[idx].val = val;
-  return mv;
+  return rift_val_map(m);
 }
 
 /* Only records of scalar fields reach these functions. Read through the
    map until the last field read. Test both owners before changing a field. */
-static inline const RiftVal *rift_map_read_fields(RiftVal mv, RiftVal key, const RiftVal *defaults, int64_t *idx) {
+static inline const RiftVal *rift_map_read_fields(RiftVal mv, int64_t idx, const RiftVal *defaults) {
   RiftMap *m = mv.data.p;
-  *idx = rift_map_find(m, key, rift_hash_val(key));
-  if (*idx < 0) return defaults;
-  return ((RiftRecord *)m->entries[*idx].val.data.p)->fields;
+  if (idx < 0) return defaults;
+  return ((RiftRecord *)m->entries[idx].val.data.p)->fields;
 }
 
 static inline RiftVal rift_map_set_fields(RiftVal mv, RiftVal key, int64_t idx, const RiftVal *fields, size_t n) {
@@ -2266,6 +2288,55 @@ static RiftVal rift_text_join(RiftVal parts_v, RiftVal sep_v) {
   v.vtag = 1;
   v.data.p = t;
   return v;
+}
+
+/* A private split holds one end offset per field, including empty
+   fields. The generated code keeps the source text alive separately.
+   Short rows fit in the frame. Longer inputs need one allocation. */
+typedef struct {
+  const char *data;
+  size_t count;
+  size_t *ends;
+  size_t local[4];
+} RiftSplit;
+
+static inline void rift_split_init(RiftSplit *out, RiftSpan input, unsigned char sep) {
+  out->data = input.data;
+  out->ends = out->local;
+  const char *cur = input.data;
+  const char *end = cur + input.len;
+  size_t n = 0;
+  while (n < sizeof(out->local) / sizeof(size_t)) {
+    const char *hit = memchr(cur, sep, (size_t)(end - cur));
+    if (!hit) {
+      out->local[n++] = input.len;
+      out->count = n;
+      return;
+    }
+    out->local[n++] = (size_t)(hit - input.data);
+    cur = hit + 1;
+  }
+  size_t count = n + 1;
+  for (const char *p = cur; p < end; p++) count += (unsigned char)*p == sep;
+  if (count > SIZE_MAX / sizeof(size_t)) rift_trap("out of memory");
+  out->ends = malloc(count * sizeof(size_t));
+  if (!out->ends) rift_trap("out of memory");
+  memcpy(out->ends, out->local, sizeof(out->local));
+  for (const char *p = cur; p < end; p++) {
+    if ((unsigned char)*p == sep) out->ends[n++] = (size_t)(p - input.data);
+  }
+  out->ends[n] = input.len;
+  out->count = count;
+}
+
+static inline void rift_split_free(RiftSplit *out) {
+  if (out->ends != out->local) free(out->ends);
+}
+
+static inline RiftSpan rift_split_at(const RiftSplit *v, int64_t i) {
+  if ((uint64_t)i >= v->count) rift_trap("list index out of range");
+  size_t start = i ? v->ends[i - 1] + 1 : 0;
+  return (RiftSpan){ v->data + start, v->ends[i] - start };
 }
 
 /* The result list owns every cached text until the split is complete.
@@ -4022,28 +4093,34 @@ static RiftVal rift_u64_of_int(int64_t x) {
 
 /* --- Extended Text helpers -------------------------------------------------------------- */
 
-static RiftVal rift_parse_i64_slice(const uint8_t *s, size_t len, bool allow_plus) {
-  if (len == 0) return rift_val_variant_unit(1);
+/* A negative skip keeps every byte. Otherwise parse as if all matches
+   of the specified ASCII byte had been removed, even before the sign. */
+static inline bool rift_parse_i64(const uint8_t *s, size_t len, bool allow_plus, int skip, int64_t *out) {
   size_t i = 0;
-  bool neg = false;
-  if (s[0] == '-') {
-    neg = true;
-    i = 1;
-  } else if (allow_plus && s[0] == '+') {
-    i = 1;
-  }
-  if (i >= len) return rift_val_variant_unit(1);
+  while (i < len && s[i] == skip) i++;
+  if (i == len) return false;
+  bool neg = s[i] == '-';
+  if (neg || (allow_plus && s[i] == '+')) i++;
   uint64_t acc = 0;
-  uint64_t limit = neg ? ((uint64_t)INT64_MAX + 1ULL) : (uint64_t)INT64_MAX;
+  uint64_t limit = (uint64_t)INT64_MAX + neg;
+  bool digits = false;
   for (; i < len; i++) {
     uint8_t c = s[i];
-    if (c < '0' || c > '9') return rift_val_variant_unit(1);
+    if (c == skip) continue;
+    if (c < '0' || c > '9') return false;
     uint64_t d = (uint64_t)(c - '0');
-    if (acc > (limit - d) / 10ULL) return rift_val_variant_unit(1);
+    if (acc > (limit - d) / 10ULL) return false;
     acc = acc * 10ULL + d;
+    digits = true;
   }
-  int64_t val = neg ? (acc == (uint64_t)INT64_MAX + 1ULL ? INT64_MIN : -(int64_t)acc) : (int64_t)acc;
-  return rift_val_some(rift_val_int(val));
+  *out = neg ? (acc == (uint64_t)INT64_MAX + 1ULL ? INT64_MIN : -(int64_t)acc) : (int64_t)acc;
+  return digits;
+}
+
+static RiftVal rift_parse_i64_slice(const uint8_t *s, size_t len, bool allow_plus) {
+  int64_t value;
+  if (!rift_parse_i64(s, len, allow_plus, -1, &value)) return rift_val_variant_unit(1);
+  return rift_val_some(rift_val_int(value));
 }
 
 static RiftVal rift_int_of_text(RiftVal v) {
@@ -7424,6 +7501,10 @@ fn emit_func_def(
     // A cancelled callee returns through each C frame. Drop only values
     // that the frame still owns at the call site or block entry.
     let plan = (!can_cancel).then(|| opt::Plan::new(f, owner, funcs));
+    // A use can occur in a block printed before its definition.
+    if let Some(plan) = &plan {
+        out.push_str(&plan.declarations);
+    }
     let json_pool = plan.as_ref().is_some_and(|p| p.json_pool);
     if json_pool {
         out.push_str("  RiftRegion *_json_pool = NULL;\n");

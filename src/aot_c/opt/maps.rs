@@ -16,6 +16,21 @@ impl Plan {
         let mv = args[0];
         let boxed = |v| box_expr(f.kind(v), v);
         let key = boxed(args[1]);
+        // Delay copying an indexed split key only inside a single block.
+        // Its slot owns the input text until the lookup consumes it.
+        let mut find = format!("rift_map_find({mv}.data.p, {key}, rift_hash_val({key}))");
+        let k = args[1];
+        let mut deferred = None;
+        if facts.uses[k.0 as usize] == 2
+            && let Some(&Op::Index { list, index }) = facts.def(k)
+            && self.splits.contains(&list)
+            && block[..i].iter().any(|inst| inst.dst == Some(k))
+        {
+            deferred = Some(format!(
+                "RiftSpan _part_{k} = rift_split_at(&_split_{list}, {index}); {k} = rift_dup({list});"
+            ));
+            find = format!("rift_map_span_key({mv}, _part_{k}, &{k})");
+        }
         let tail = &block[i + 1..];
         // No intervening operation can change the map. A call receives
         // only scalars. A shared map or a miss still uses map_set.
@@ -66,20 +81,17 @@ impl Plan {
                         self.code.insert(default, String::new());
                         self.code.insert(new, String::new());
                         self.omit_drop.insert(d);
-                        self.code.insert(d, format!("int64_t _idx_{d}; const RiftVal *_fields_{d} = rift_map_read_fields({mv}, {key}, {initial}, &_idx_{d});"));
+                        self.code.insert(d, format!("int64_t _idx_{d} = {find}; const RiftVal *_fields_{d} = rift_map_read_fields({mv}, _idx_{d}, {initial});"));
                         for (v, index) in reads {
                             let expr = unbox_expr(f.kind(v), &format!("_fields_{d}[{index}]"));
                             self.code.insert(v, format!("{v} = {expr};"));
                         }
                         self.code.insert(dest, format!("{dest} = rift_map_set_fields({mv}, {key}, _idx_{d}, {updated}, {n});"));
                     } else {
-                        let find = format!(
-                            "rift_map_lookup({mv}, {key}, {}, &_idx_{d})",
-                            boxed(args[2])
-                        );
-                        let read = unbox_expr(f.kind(d), &find);
+                        let lookup = format!("rift_map_lookup({mv}, _idx_{d}, {})", boxed(args[2]));
+                        let read = unbox_expr(f.kind(d), &lookup);
                         self.code
-                            .insert(d, format!("int64_t _idx_{d}; {d} = {read};"));
+                            .insert(d, format!("int64_t _idx_{d} = {find}; {d} = {read};"));
                         self.code.insert(
                             dest,
                             format!(
@@ -87,6 +99,9 @@ impl Plan {
                                 boxed(write[2])
                             ),
                         );
+                    }
+                    if let Some(code) = deferred {
+                        self.code.insert(k, code);
                     }
                     return Some(());
                 }
