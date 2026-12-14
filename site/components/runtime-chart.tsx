@@ -124,6 +124,11 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
             {hasTuning && ` ${rivalId === "rust" ? "Rust" : "Go"} searches the text for each query.`}
           </p>
         )}
+        {mode === "source" && core.trees?.[rivalId] && (
+          <p className="chart-note">
+            The trees test repeats identical branches. Rift visits every node and shares storage for matching branches.
+          </p>
+        )}
         <Workloads data={extra} label="additional" {...selection} />
       </div>
       <p className="foot">

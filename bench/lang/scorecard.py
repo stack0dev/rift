@@ -237,6 +237,10 @@ use the original implementation wherever no tuned version exists. The summary co
 a result as close if the middle 50% of samples overlap. This describes sample spread.
 It does not establish statistical significance.
 
+The `trees` program builds many identical branches. Native `rift run` can share
+storage for those branches. It still visits every node. The result can differ
+for trees with distinct labels.
+
 {summary_table(core)}
 
 These counts cover only the ten core programs. Additional workloads use different sets
