@@ -15,11 +15,15 @@ fn rift_bin() -> &'static str {
 }
 
 fn check_codes(src: &str) -> Vec<&'static str> {
+    check_diags(src).into_iter().map(|(c, _, _)| c).collect()
+}
+
+fn check_diags(src: &str) -> Vec<(&'static str, u32, String)> {
     let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
     ws.diagnostics()
         .into_iter()
         .filter(|d| d.at.file != rift::store::PRELUDE_PATH && !rift::diag::is_lint(d.code))
-        .map(|d| d.code)
+        .map(|d| (d.code, d.at.line, d.message))
         .collect()
 }
 
@@ -276,15 +280,17 @@ function bad() -> U64 {
   return v
 }
 "#;
-    let bad_inferred = check_codes(linear_bad);
-    let bad_explicit = check_codes(&linear_bad.replace("pair_res(", "pair_res<U64>("));
+    let bad_inferred = check_diags(linear_bad);
+    let bad_explicit = check_diags(&linear_bad.replace("pair_res(", "pair_res<U64>("));
     assert!(
-        bad_inferred.contains(&"SYS005"),
-        "expected SYS005 when close_h consumes h before reset_h(inout h), got {bad_inferred:?}"
+        bad_inferred
+            .iter()
+            .any(|(c, line, msg)| *c == "SYS005" && *line == 26 && msg.contains("inout")),
+        "expected SYS005 at reset_h(inout h) on line 26, got {bad_inferred:?}"
     );
     assert_eq!(
         bad_inferred, bad_explicit,
-        "inferred generic call must match explicit linear diagnostics"
+        "inferred generic call must match explicit linear diagnostics and lines"
     );
 
     let linear_good = r#"module t
@@ -317,6 +323,94 @@ function main() -> U64 {
 "#;
     assert_eq!(check_codes(linear_good), Vec::<&str>::new());
     assert!(run_all_modes(linear_good).contains("11"));
+
+    // 9. Same-module qualified calls, declared effects on lambdas/fn types, named function
+    // values, Result constructor partial inference, spread callback effects, arithmetic
+    // arguments with integer literals, and bounded inferred type size.
+    let edge_cases = r#"module t
+
+function id<T>(x: T) -> T {
+  return x
+}
+
+function pick<T>(a: T, b: T) -> T {
+  const _ = a
+  return b
+}
+
+function fixed() -> U64 {
+  return 7
+}
+
+function take_ok<T>(r: Result<T, Text>) -> I64 {
+  match r {
+    Ok(_) => return 1
+    Err(_) => return 0
+  }
+}
+
+function take_err<T>(r: Result<Text, T>) -> I64 {
+  match r {
+    Ok(_) => return 0
+    Err(_) => return 1
+  }
+}
+
+function invoke(f: fn() -> Unit) -> Unit
+effects { ..f }
+{
+  f()
+}
+
+function log_it() -> Unit
+effects { io }
+{
+  print("ok")
+}
+
+function main() -> I64
+effects { io }
+{
+  // Same-module qualified lookup in pre-pass (without expected return type)
+  const a = pick(1, t.fixed())
+  // Arithmetic expression + integer literal does not lock T = I64 prematurely
+  const b = pick(a + 1, 2)
+  const check_u64: U64 = b
+  // Named function value supplies evidence for empty list
+  const empty_mapped = list_map([], text_of_int)
+  // Partial inference through Ok / Err constructors
+  const ok_n = take_ok(Ok(true))
+  const err_n = take_err(Err(true))
+  // Declared effects preserved when peeking lambdas and written fn types
+  const f1 = id(fn(x: I64) -> I64 effects { io } {
+    print("x")
+    return x
+  })
+  const f2 = id(id<fn(I64) -> I64 effects { io }>(f1))
+  const v = f2(10)
+  // Spread callback compatibility mask does not widen inferred effects of id(log_it)
+  invoke(id(log_it))
+  const b_i64 = if check_u64 == 2 { 2 } else { 0 }
+  return b_i64 + list_length(empty_mapped) + ok_n + err_n + v
+}
+"#;
+    assert_eq!(check_diags(edge_cases), Vec::new());
+    assert!(run_all_modes(edge_cases).contains("14"));
+
+    // 10. Exponential type-size blowup through repeated duplicating generic calls is
+    // bounded cleanly with TYP003 instead of allocating millions of type nodes.
+    let mut blowup = String::from(
+        "module t\nfunction wrap<T>(x: T) -> Result<T, T> {\n  return Ok(x)\n}\nfunction main() -> I64 {\n  const v0: I64 = 1\n",
+    );
+    for i in 1..=20 {
+        blowup.push_str(&format!("  const v{i} = wrap(v{})\n", i - 1));
+    }
+    blowup.push_str("  const _ = v20\n  return 0\n}\n");
+    let blowup_codes = check_codes(&blowup);
+    assert!(
+        blowup_codes.contains(&"TYP003"),
+        "expected TYP003 size bound on exponential inferred type, got {blowup_codes:?}"
+    );
 }
 
 #[test]

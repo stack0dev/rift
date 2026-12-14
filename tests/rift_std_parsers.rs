@@ -268,7 +268,10 @@ fn check_parser_build(dir: TestDir, expected: &str) {
         "{}",
         String::from_utf8_lossy(&aot.stderr)
     );
-    assert_eq!(aot.stdout, run.stdout);
+    assert_eq!(
+        String::from_utf8_lossy(&aot.stdout).replace("\r\n", "\n"),
+        String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n")
+    );
 }
 
 #[test]

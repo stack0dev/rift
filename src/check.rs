@@ -202,6 +202,139 @@ pub fn compatible(a: &Ty, b: &Ty) -> bool {
     }
 }
 
+/// Maximum number of type-tree nodes permitted in an inferred or substituted type.
+/// Prevents exponential type blowup from repeated self-duplicating generic calls
+/// (such as chaining `wrap<T>(x: T) -> Result<T, T>` without type annotations).
+const MAX_TY_NODES: usize = 4096;
+
+fn ty_nodes(t: &Ty, budget: usize) -> usize {
+    if budget == 0 {
+        return 1;
+    }
+    let mut n = 1usize;
+    match t {
+        Ty::Option(x) | Ty::List(x) | Ty::Task(x) | Ty::Channel(x) => {
+            n += ty_nodes(x, budget.saturating_sub(n));
+        }
+        Ty::Result(a, b) | Ty::Map(a, b) => {
+            n += ty_nodes(a, budget.saturating_sub(n));
+            if n <= budget {
+                n += ty_nodes(b, budget.saturating_sub(n));
+            }
+        }
+        Ty::Named(_, args) => {
+            for a in args {
+                n += ty_nodes(a, budget.saturating_sub(n));
+                if n > budget {
+                    break;
+                }
+            }
+        }
+        Ty::Fn(f) => {
+            for p in &f.params {
+                n += ty_nodes(p, budget.saturating_sub(n));
+                if n > budget {
+                    break;
+                }
+            }
+            if n <= budget {
+                n += ty_nodes(&f.ret, budget.saturating_sub(n));
+            }
+        }
+        _ => {}
+    }
+    n
+}
+
+fn subst_nodes(t: &Ty, args: &[Ty], budget: usize) -> usize {
+    if budget == 0 {
+        return 1;
+    }
+    match t {
+        Ty::Param(i) => args.get(*i as usize).map_or(1, |a| ty_nodes(a, budget)),
+        Ty::Option(x) | Ty::List(x) | Ty::Task(x) | Ty::Channel(x) => {
+            1 + subst_nodes(x, args, budget.saturating_sub(1))
+        }
+        Ty::Result(a, b) | Ty::Map(a, b) => {
+            let mut n = 1 + subst_nodes(a, args, budget.saturating_sub(1));
+            if n <= budget {
+                n += subst_nodes(b, args, budget.saturating_sub(n));
+            }
+            n
+        }
+        Ty::Named(_, xs) => {
+            let mut n = 1usize;
+            for x in xs {
+                n += subst_nodes(x, args, budget.saturating_sub(n));
+                if n > budget {
+                    break;
+                }
+            }
+            n
+        }
+        Ty::Fn(f) => {
+            let mut n = 1usize;
+            for p in &f.params {
+                n += subst_nodes(p, args, budget.saturating_sub(n));
+                if n > budget {
+                    break;
+                }
+            }
+            if n <= budget {
+                n += subst_nodes(&f.ret, args, budget.saturating_sub(n));
+            }
+            n
+        }
+        _ => 1,
+    }
+}
+
+fn subst_opt_nodes(t: &Ty, args: &[Option<Ty>], budget: usize) -> usize {
+    if budget == 0 {
+        return 1;
+    }
+    match t {
+        Ty::Param(i) => args
+            .get(*i as usize)
+            .and_then(Option::as_ref)
+            .map_or(1, |a| ty_nodes(a, budget)),
+        Ty::Option(x) | Ty::List(x) | Ty::Task(x) | Ty::Channel(x) => {
+            1 + subst_opt_nodes(x, args, budget.saturating_sub(1))
+        }
+        Ty::Result(a, b) | Ty::Map(a, b) => {
+            let mut n = 1 + subst_opt_nodes(a, args, budget.saturating_sub(1));
+            if n <= budget {
+                n += subst_opt_nodes(b, args, budget.saturating_sub(n));
+            }
+            n
+        }
+        Ty::Named(_, xs) => {
+            let mut n = 1usize;
+            for x in xs {
+                n += subst_opt_nodes(x, args, budget.saturating_sub(n));
+                if n > budget {
+                    break;
+                }
+            }
+            n
+        }
+        Ty::Fn(f) => {
+            let mut n = 1usize;
+            for p in &f.params {
+                n += subst_opt_nodes(p, args, budget.saturating_sub(n));
+                if n > budget {
+                    break;
+                }
+            }
+            if n <= budget {
+                n += subst_opt_nodes(&f.ret, args, budget.saturating_sub(n));
+            }
+            n
+        }
+        _ => 1,
+    }
+}
+
 fn ty_has_error(t: &Ty) -> bool {
     match t {
         Ty::Error => true,
@@ -213,15 +346,72 @@ fn ty_has_error(t: &Ty) -> bool {
     }
 }
 
+fn ty_has_open_effects(t: &Ty) -> bool {
+    match t {
+        Ty::Fn(f) => {
+            f.effects.0 == u16::MAX
+                || f.params.iter().any(ty_has_open_effects)
+                || ty_has_open_effects(&f.ret)
+        }
+        Ty::Option(x) | Ty::List(x) | Ty::Task(x) | Ty::Channel(x) => ty_has_open_effects(x),
+        Ty::Result(a, b) | Ty::Map(a, b) => ty_has_open_effects(a) || ty_has_open_effects(b),
+        Ty::Named(_, args) => args.iter().any(ty_has_open_effects),
+        _ => false,
+    }
+}
+
+fn mark_ty_params(t: &Ty, out: &mut [bool]) {
+    match t {
+        Ty::Param(i) => {
+            if let Some(slot) = out.get_mut(*i as usize) {
+                *slot = true;
+            }
+        }
+        Ty::Option(x) | Ty::List(x) | Ty::Task(x) | Ty::Channel(x) => mark_ty_params(x, out),
+        Ty::Result(a, b) | Ty::Map(a, b) => {
+            mark_ty_params(a, out);
+            mark_ty_params(b, out);
+        }
+        Ty::Named(_, args) => {
+            for a in args {
+                mark_ty_params(a, out);
+            }
+        }
+        Ty::Fn(f) => {
+            for p in &f.params {
+                mark_ty_params(p, out);
+            }
+            mark_ty_params(&f.ret, out);
+        }
+        _ => {}
+    }
+}
+
 /// Structurally matches a generic signature type `param` against a concrete `actual` type,
 /// populating `inferred[i]` for `Ty::Param(i)`. Returns `false` on a conflicting binding.
 fn unify_type_arg(param: &Ty, actual: &Ty, inferred: &mut [Option<Ty>]) -> bool {
+    unify_type_arg_inner(param, actual, inferred, false)
+}
+
+fn unify_type_arg_expected(param: &Ty, actual: &Ty, inferred: &mut [Option<Ty>]) -> bool {
+    unify_type_arg_inner(param, actual, inferred, true)
+}
+
+fn unify_type_arg_inner(
+    param: &Ty,
+    actual: &Ty,
+    inferred: &mut [Option<Ty>],
+    from_expected: bool,
+) -> bool {
     if matches!(actual, Ty::Error) {
         return true;
     }
     match (param, actual) {
         (Ty::Param(i), _) => {
-            if ty_has_error(actual) {
+            if ty_has_error(actual)
+                || (from_expected && ty_has_open_effects(actual))
+                || ty_nodes(actual, MAX_TY_NODES) > MAX_TY_NODES
+            {
                 return true;
             }
             let idx = *i as usize;
@@ -239,9 +429,10 @@ fn unify_type_arg(param: &Ty, actual: &Ty, inferred: &mut [Option<Ty>]) -> bool 
         (Ty::List(p), Ty::List(a))
         | (Ty::Option(p), Ty::Option(a))
         | (Ty::Task(p), Ty::Task(a))
-        | (Ty::Channel(p), Ty::Channel(a)) => unify_type_arg(p, a, inferred),
+        | (Ty::Channel(p), Ty::Channel(a)) => unify_type_arg_inner(p, a, inferred, from_expected),
         (Ty::Result(p1, p2), Ty::Result(a1, a2)) | (Ty::Map(p1, p2), Ty::Map(a1, a2)) => {
-            unify_type_arg(p1, a1, inferred) && unify_type_arg(p2, a2, inferred)
+            unify_type_arg_inner(p1, a1, inferred, from_expected)
+                && unify_type_arg_inner(p2, a2, inferred, from_expected)
         }
         (Ty::Named(pid, pargs), Ty::Named(aid, aargs))
             if pid == aid && pargs.len() == aargs.len() =>
@@ -249,49 +440,57 @@ fn unify_type_arg(param: &Ty, actual: &Ty, inferred: &mut [Option<Ty>]) -> bool 
             pargs
                 .iter()
                 .zip(aargs)
-                .all(|(p, a)| unify_type_arg(p, a, inferred))
+                .all(|(p, a)| unify_type_arg_inner(p, a, inferred, from_expected))
         }
         (Ty::Fn(pf), Ty::Fn(af)) if pf.params.len() == af.params.len() => {
             pf.params
                 .iter()
                 .zip(&af.params)
-                .all(|(p, a)| unify_type_arg(p, a, inferred))
-                && unify_type_arg(&pf.ret, &af.ret, inferred)
+                .all(|(p, a)| unify_type_arg_inner(p, a, inferred, from_expected))
+                && unify_type_arg_inner(&pf.ret, &af.ret, inferred, from_expected)
         }
         _ => true,
     }
 }
 
 /// Substitutes every `Ty::Param(i)` in `t` using `inferred`, returning `None` if any
-/// referenced type parameter has not been inferred yet.
+/// referenced type parameter has not been inferred yet or the substituted type would
+/// exceed `MAX_TY_NODES`.
 fn subst_if_resolved(t: &Ty, inferred: &[Option<Ty>]) -> Option<Ty> {
+    if subst_opt_nodes(t, inferred, MAX_TY_NODES) > MAX_TY_NODES {
+        return None;
+    }
+    subst_if_resolved_inner(t, inferred)
+}
+
+fn subst_if_resolved_inner(t: &Ty, inferred: &[Option<Ty>]) -> Option<Ty> {
     Some(match t {
         Ty::Param(i) => inferred.get(*i as usize)?.as_ref()?.clone(),
-        Ty::Option(x) => Ty::Option(Box::new(subst_if_resolved(x, inferred)?)),
+        Ty::Option(x) => Ty::Option(Box::new(subst_if_resolved_inner(x, inferred)?)),
         Ty::Result(a, b) => Ty::Result(
-            Box::new(subst_if_resolved(a, inferred)?),
-            Box::new(subst_if_resolved(b, inferred)?),
+            Box::new(subst_if_resolved_inner(a, inferred)?),
+            Box::new(subst_if_resolved_inner(b, inferred)?),
         ),
-        Ty::List(x) => Ty::List(Box::new(subst_if_resolved(x, inferred)?)),
+        Ty::List(x) => Ty::List(Box::new(subst_if_resolved_inner(x, inferred)?)),
         Ty::Map(k, v) => Ty::Map(
-            Box::new(subst_if_resolved(k, inferred)?),
-            Box::new(subst_if_resolved(v, inferred)?),
+            Box::new(subst_if_resolved_inner(k, inferred)?),
+            Box::new(subst_if_resolved_inner(v, inferred)?),
         ),
-        Ty::Task(x) => Ty::Task(Box::new(subst_if_resolved(x, inferred)?)),
-        Ty::Channel(x) => Ty::Channel(Box::new(subst_if_resolved(x, inferred)?)),
+        Ty::Task(x) => Ty::Task(Box::new(subst_if_resolved_inner(x, inferred)?)),
+        Ty::Channel(x) => Ty::Channel(Box::new(subst_if_resolved_inner(x, inferred)?)),
         Ty::Named(id, args) => {
             let mut out = Vec::with_capacity(args.len());
             for a in args {
-                out.push(subst_if_resolved(a, inferred)?);
+                out.push(subst_if_resolved_inner(a, inferred)?);
             }
             Ty::Named(*id, out)
         }
         Ty::Fn(f) => {
             let mut params = Vec::with_capacity(f.params.len());
             for p in &f.params {
-                params.push(subst_if_resolved(p, inferred)?);
+                params.push(subst_if_resolved_inner(p, inferred)?);
             }
-            let ret = subst_if_resolved(&f.ret, inferred)?;
+            let ret = subst_if_resolved_inner(&f.ret, inferred)?;
             Ty::Fn(Box::new(FnTy {
                 params,
                 ret,
@@ -1185,6 +1384,16 @@ impl<'a> Resolver<'a> {
         positions
     }
 
+    /// Pure, read-only effect decoding used during call-site type-argument pre-peeking.
+    fn peek_effects(list: &[Ident]) -> Option<Effects> {
+        let mut effects = Effects::default();
+        for e in list {
+            let bit = Effects::from_name(&e.text)?;
+            effects.0 |= bit.0;
+        }
+        Some(effects)
+    }
+
     /// Pure, read-only symbol lookup used during call-site type-argument pre-peeking.
     fn peek_lookup(&self, module: Option<&Ident>, name: &Ident) -> Option<SymbolId> {
         let modules = self.env.modules;
@@ -1193,10 +1402,11 @@ impl<'a> Resolver<'a> {
                 .lookup(self.scope.module, &name.text)
                 .or_else(|| self.env.prelude.and_then(|p| modules.lookup(p, &name.text))),
             Some(m) => {
-                if !self.scope.imports.iter().any(|i| **i == *m.text) {
+                let mid = modules.get(&m.text)?;
+                let imported = self.scope.imports.iter().any(|i| **i == *m.text);
+                if !imported && mid != self.scope.module {
                     return None;
                 }
-                let mid = modules.get(&m.text)?;
                 modules.lookup(mid, &name.text)
             }
         }
@@ -1214,10 +1424,11 @@ impl<'a> Resolver<'a> {
                 params.push(self.peek_type(p, tparams)?);
             }
             let ret = self.peek_type(&f.ret, tparams)?;
+            let effects = Self::peek_effects(&f.effects)?;
             return Some(Ty::Fn(Box::new(FnTy {
                 params,
                 ret,
-                effects: Effects::default(),
+                effects,
             })));
         }
         if te.module.is_none() {
@@ -2767,7 +2978,22 @@ impl<'a> BodyCk<'a> {
                 if &*n.text == "None" {
                     return None;
                 }
-                self.local(&n.text).map(|l| l.ty.clone())
+                if let Some(local) = self.local(&n.text) {
+                    return Some(local.ty.clone());
+                }
+                let sym = self.r.peek_lookup(None, n)?;
+                if let Iface::Function(sig) = self.r.peek_iface(sym)?
+                    && sig.tparams.is_empty()
+                    && sig.spread.is_empty()
+                    && sig.inout.is_empty()
+                {
+                    return Some(Ty::Fn(Box::new(FnTy {
+                        params: sig.params.iter().map(|(_, t)| t.clone()).collect(),
+                        ret: sig.ret.clone(),
+                        effects: sig.effects,
+                    })));
+                }
+                None
             }
             ExprKind::List(items) => {
                 for &item in items {
@@ -2784,12 +3010,43 @@ impl<'a> BodyCk<'a> {
                     params.push(self.r.peek_type(pty, self.tparams())?);
                 }
                 let ret = self.r.peek_type(&l.ret, self.tparams())?;
+                let effects = Resolver::peek_effects(&l.effects)?;
                 Some(Ty::Fn(Box::new(FnTy {
                     params,
                     ret,
-                    effects: Effects::default(),
+                    effects,
                 })))
             }
+            ExprKind::Unary(op, x) => match op {
+                UnOp::Not => Some(Ty::Bool),
+                UnOp::Neg | UnOp::BitNot => self.peek_expr_ty(*x, allow_int_default, depth - 1),
+            },
+            ExprKind::Binary(op, l, r) => match op {
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or => Some(Ty::Bool),
+                BinOp::Shl | BinOp::Shr => self.peek_expr_ty(*l, allow_int_default, depth - 1),
+                BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Rem
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor => self
+                    .peek_expr_ty(*l, false, depth - 1)
+                    .or_else(|| self.peek_expr_ty(*r, false, depth - 1))
+                    .or_else(|| {
+                        allow_int_default
+                            .then(|| self.peek_expr_ty(*l, true, depth - 1))
+                            .flatten()
+                    }),
+            },
             ExprKind::Call {
                 callee,
                 targs,
@@ -2828,6 +3085,21 @@ impl<'a> BodyCk<'a> {
                 None
             }
             ExprKind::Field(base, name) => {
+                if let ExprKind::Name(m) = &self.ex(*base).kind
+                    && self.local(&m.text).is_none()
+                    && !is_upper(&m.text)
+                    && let Some(sym) = self.r.peek_lookup(Some(m), name)
+                    && let Some(Iface::Function(sig)) = self.r.peek_iface(sym)
+                    && sig.tparams.is_empty()
+                    && sig.spread.is_empty()
+                    && sig.inout.is_empty()
+                {
+                    return Some(Ty::Fn(Box::new(FnTy {
+                        params: sig.params.iter().map(|(_, t)| t.clone()).collect(),
+                        ret: sig.ret.clone(),
+                        effects: sig.effects,
+                    })));
+                }
                 let bty = self.peek_expr_ty(*base, allow_int_default, depth - 1)?;
                 let Ty::Named(id, targs) = bty else {
                     return None;
@@ -2835,6 +3107,9 @@ impl<'a> BodyCk<'a> {
                 match self.r.peek_iface(id)? {
                     Iface::Record { fields, .. } => {
                         let (_, ft) = fields.iter().find(|(f, _)| **f == *name.text)?;
+                        if subst_nodes(ft, &targs, MAX_TY_NODES) > MAX_TY_NODES {
+                            return None;
+                        }
                         Some(subst(ft, &targs))
                     }
                     Iface::Nominal { inner } if &*name.text == "value" => Some(inner.clone()),
@@ -2864,6 +3139,27 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// Whether `id` has no standalone concrete type of its own (empty list, `None`,
+    /// integer literal, or constructor wrapping only contextual expressions) and should
+    /// therefore not prevent numeric-literal defaulting on a shared type parameter.
+    fn is_contextual_expr(&self, id: ExprId) -> bool {
+        match &self.ex(id).kind {
+            ExprKind::Int(_) => true,
+            ExprKind::Name(n) => &*n.text == "None",
+            ExprKind::List(items) => items.iter().all(|&x| self.is_contextual_expr(x)),
+            ExprKind::Unary(UnOp::Neg | UnOp::BitNot, x) => self.is_contextual_expr(*x),
+            ExprKind::Call { callee, args, .. }
+                if matches!(
+                    &self.ex(*callee).kind,
+                    ExprKind::Name(n) if matches!(&*n.text, "Some" | "Ok" | "Err")
+                ) =>
+            {
+                args.iter().all(|&x| self.is_contextual_expr(x))
+            }
+            _ => false,
+        }
+    }
+
     fn peek_call_ret(
         &self,
         sym: SymbolId,
@@ -2886,6 +3182,9 @@ impl<'a> BodyCk<'a> {
                     for t in targs {
                         tys.push(self.r.peek_type(t, self.tparams())?);
                     }
+                    if subst_nodes(&sig.ret, &tys, MAX_TY_NODES) > MAX_TY_NODES {
+                        return None;
+                    }
                     return Some(subst(&sig.ret, &tys));
                 }
                 if args.len() != sig.params.len() {
@@ -2893,14 +3192,50 @@ impl<'a> BodyCk<'a> {
                 }
                 let mut slots = vec![None; sig.tparams.len()];
                 for (&a, (_, pt)) in args.iter().zip(&sig.params) {
-                    if let Some(found) = self.peek_expr_ty(a, allow_int_default, depth) {
-                        let _ = unify_type_arg(pt, &found, &mut slots);
-                    }
+                    self.peek_unify_arg(pt, a, allow_int_default, depth, &mut slots);
                 }
                 subst_if_resolved(&sig.ret, &slots)
             }
             _ => None,
         }
+    }
+
+    /// Pure read-only structural unification of one argument expression against a parameter
+    /// type, extracting partial evidence from `Ok(x)`/`Err(e)`/`Some(x)` constructors as
+    /// well as full `peek_expr_ty` results. Returns `true` if `arg` supplied full or
+    /// structural evidence without needing a fallback to ordinary checking.
+    fn peek_unify_arg(
+        &self,
+        param: &Ty,
+        arg: ExprId,
+        allow_int_default: bool,
+        depth: u8,
+        inferred: &mut [Option<Ty>],
+    ) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        if let ExprKind::Call { callee, args, .. } = &self.ex(arg).kind
+            && let ExprKind::Name(n) = &self.ex(*callee).kind
+        {
+            match (&*n.text, args.as_slice(), param) {
+                ("Ok", [a], Ty::Result(ok_p, _)) => {
+                    return self.peek_unify_arg(ok_p, *a, allow_int_default, depth - 1, inferred);
+                }
+                ("Err", [a], Ty::Result(_, err_p)) => {
+                    return self.peek_unify_arg(err_p, *a, allow_int_default, depth - 1, inferred);
+                }
+                ("Some", [a], Ty::Option(opt_p)) => {
+                    return self.peek_unify_arg(opt_p, *a, allow_int_default, depth - 1, inferred);
+                }
+                _ => {}
+            }
+        }
+        if let Some(found) = self.peek_expr_ty(arg, allow_int_default, depth) {
+            let _ = unify_type_arg(param, &found, inferred);
+            return true;
+        }
+        false
     }
 
     fn expect_ty(&mut self, expected: &Ty, actual: &Ty, span: Span) {
@@ -4214,7 +4549,7 @@ impl<'a> BodyCk<'a> {
                 let mut inferred: Vec<Option<Ty>> = if inferring {
                     let mut slots = vec![None; sig.tparams.len()];
                     if let Some(exp) = expected {
-                        let _ = unify_type_arg(&sig.ret, exp, &mut slots);
+                        let _ = unify_type_arg_expected(&sig.ret, exp, &mut slots);
                     }
                     slots
                 } else {
@@ -4297,15 +4632,25 @@ impl<'a> BodyCk<'a> {
                 } else {
                     if inferring {
                         // Pure read-only pre-pass: infer type parameters from non-contextual
-                        // arguments first, then numeric literal defaults, before checking every
-                        // argument in strict left-to-right runtime evaluation order.
-                        for allow_int_default in [false, true] {
-                            if inferred.iter().all(Option::is_some) {
-                                break;
+                        // arguments first, then numeric literal defaults (only for parameters
+                        // not referenced by an unpeeked non-literal argument), before checking
+                        // every argument in strict left-to-right runtime evaluation order.
+                        let mut blocked = vec![false; sig.tparams.len()];
+                        for (&a, (_, pt)) in args.iter().zip(&sig.params) {
+                            if !self.peek_unify_arg(pt, a, false, 8, &mut inferred)
+                                && !self.is_contextual_expr(a)
+                            {
+                                mark_ty_params(pt, &mut blocked);
                             }
+                        }
+                        if !inferred.iter().all(Option::is_some) {
+                            let mut lit_slots = inferred.clone();
                             for (&a, (_, pt)) in args.iter().zip(&sig.params) {
-                                if let Some(found) = self.peek_expr_ty(a, allow_int_default, 8) {
-                                    let _ = unify_type_arg(pt, &found, &mut inferred);
+                                self.peek_unify_arg(pt, a, true, 8, &mut lit_slots);
+                            }
+                            for (i, slot) in lit_slots.into_iter().enumerate() {
+                                if inferred[i].is_none() && !blocked[i] {
+                                    inferred[i] = slot;
                                 }
                             }
                         }
@@ -4530,6 +4875,22 @@ impl<'a> BodyCk<'a> {
                         return Ty::Error;
                     }
                     let resolved: Vec<Ty> = inferred.into_iter().map(Option::unwrap).collect();
+                    if resolved
+                        .iter()
+                        .any(|ty| ty_nodes(ty, MAX_TY_NODES) > MAX_TY_NODES)
+                        || subst_nodes(&sig.ret, &resolved, MAX_TY_NODES) > MAX_TY_NODES
+                    {
+                        self.err(Diag::error(
+                            "TYP003",
+                            format!(
+                                "inferred type for `{}` exceeds maximum size ({MAX_TY_NODES} nodes)",
+                                name.text
+                            ),
+                            span,
+                        ));
+                        self.require_effects(need, &name.text, span);
+                        return Ty::Error;
+                    }
                     for ty in &resolved {
                         self.r.check_system_ty(ty, span);
                     }
@@ -4537,6 +4898,9 @@ impl<'a> BodyCk<'a> {
                         args.iter().zip(&sig.params).zip(&arg_results).enumerate()
                     {
                         if let Some((found, false)) = res {
+                            if subst_nodes(pt, &resolved, MAX_TY_NODES) > MAX_TY_NODES {
+                                continue;
+                            }
                             let expected_arg = subst(pt, &resolved);
                             let target = if sig.spread.contains(&(i as u16))
                                 && let Ty::Fn(ft) = &expected_arg
