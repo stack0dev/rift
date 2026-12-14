@@ -291,6 +291,28 @@ effects { net, fs, clock, random, io }
   }
 
   const pool = web_pg.pool_open(cfg, "disable", "", 2)?
+  // Close on errors too. A waiting pool actor masks the original failure.
+  const result = exercise_pool(pool)
+  web_pg.pool_close(pool)
+  const _ = result?
+  web_pg.pool_close(pool)
+
+  match web_pg.pool_acquire_within(pool, 1000) {
+    Ok(_) => return Err(web_db.db_error("TEST", "acquired from closed pool"))
+    Err(e) => { if e.code != "POOL" { return Err(e) } }
+  }
+  match web_pg.pool_acquire(pool) {
+    Ok(_) => return Err(web_db.db_error("TEST", "blocking acquire succeeded on closed pool"))
+    Err(e) => { if e.code != "POOL" { return Err(e) } }
+  }
+
+  print("POOL OK")
+  return Ok(())
+}
+
+function exercise_pool(pool: web_pg.PgPool) -> Result<Unit, web_db.DbError>
+effects { net, clock }
+{
   var tasks: List<Task<Result<I64, web_db.DbError>>> = []
   for id in list_range(0, 6) {
     tasks = list_push<Task<Result<I64, web_db.DbError>>>(tasks, spawn worker(pool, id))
@@ -339,19 +361,6 @@ effects { net, fs, clock, random, io }
   }
 
   web_pg.pool_release(pool, c2)
-  web_pg.pool_close(pool)
-  web_pg.pool_close(pool)
-
-  match web_pg.pool_acquire_within(pool, 1000) {
-    Ok(_) => return Err(web_db.db_error("TEST", "acquired from closed pool"))
-    Err(e) => { if e.code != "POOL" { return Err(e) } }
-  }
-  match web_pg.pool_acquire(pool) {
-    Ok(_) => return Err(web_db.db_error("TEST", "blocking acquire succeeded on closed pool"))
-    Err(e) => { if e.code != "POOL" { return Err(e) } }
-  }
-
-  print("POOL OK")
   return Ok(())
 }
 

@@ -28,15 +28,16 @@ CPU_TIMING_BINS = {
     "review_or3",
     "review_scale",
     "review_wal2",
+    "rift_web_pg_pool",  # Live database requests have wall-clock deadlines.
+    "slow_effects",  # Eight 300 ms processes must finish within 600 ms.
     "text",
     "tty_io",  # Checks the deadline for cancellation of a blocked read.
 }
 
-# Binaries that assert exact process-wide live allocation bytes via a global
-# allocator hook (`all_live_bytes`); concurrent libtest worker threads add
-# harness allocation noise under load, so run their tests single-threaded.
+# Keep tests within a binary separate when they compete for resources.
 SINGLE_THREAD_BINS = {
-    "cycle_memory",
+    "cycle_memory",  # Other test threads affect process-wide allocation counts.
+    "rift_web_pg_pool",  # Keep the two live PostgreSQL clusters separate.
 }
 
 # Longest-job-first priority so heavy suites start at t=0 rather than forming a
@@ -48,7 +49,6 @@ HEAVY_PRIORITY = {
     "network": 92,
     "bench_tasks": 88,
     "bench_harness": 87,
-    "slow_effects": 86,
     "showcase": 85,
     "review_owned_code": 84,
     "rift": 82,
@@ -331,7 +331,7 @@ def main():
                 label,
                 exe,
                 mode_skips[mode],
-                None,
+                1 if name in SINGLE_THREAD_BINS else None,
             )
             done_count += 1
             if rc != 0:
