@@ -492,6 +492,30 @@ Each replay received no input. Median elapsed time was 64.31 ms live and
 | 8 | 5/5 | 5/5 | 9.85 |
 <!-- end bench/lang/scorecard.py -->
 
+### Repeated text joins
+
+The [test program](../bench/lang/controls/short.rift) joins 500,000 copies of
+one letter with a one-character separator. Each run checked the final length
+of 999,999. This test compares two Rift revisions. It does not count toward
+the language rankings.
+
+Revision `c471f13` copied each letter and separator into a growing buffer.
+Revision `12f43ad` counts the pushes and writes the final text in one allocation.
+The loop still executes every step.
+
+| Series | Host load | Pairs | Before ms | After ms | CPU reduction | Before MB | After MB |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | High | 15 | 24.450 | 9.009 | 63.2% | 10.01 | 8.77 |
+| 2 | Lower | 15 | 9.661 | 4.325 | 55.2% | 9.98 | 8.73 |
+| 3 | High | 45 | 24.652 | 9.563 | 61.2% | 10.01 | 8.78 |
+
+Each pair ran both revisions in random order on an Apple M3 Ultra with macOS
+on 2026-12-14. Each series started with one warmup per revision. The table
+shows median CPU time and peak resident memory. Each `rift run` process
+started from source and included compilation. Other work on the Mac slowed
+both builds in series 1 and 3. Compare revisions within each series.
+See the [individual measurements](../bench/lang/controls/short.csv).
+
 ### Earlier results for `rift run` from November 2026
 
 Measured on 2026-11-12 at commit `a33c7c7` with `bench/lang` (see
