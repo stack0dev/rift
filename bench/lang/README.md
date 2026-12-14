@@ -98,17 +98,36 @@ inside `list_map`, `list_filter`, and `list_fold`. The function must take
 and return scalar values. It can capture numbers and booleans. The
 lookup function that captures a list still uses the general call path.
 
+The native compiler can also calculate each integer in a `list_range`
+loop from the start and the index. This saves a temporary list in
+`records`. The loop must have constant bounds and a length from 1 to
+4,194,304. The compiler keeps the list if another operation reads it.
+Proof audits keep the original range checks.
+
 For `loop`, the native and C backends can replace a remainder with a
 conditional subtraction. They must prove that the sum stays in the range
 from zero up to twice the divisor, excluding the upper limit. The addition
 keeps its overflow check unless the compiler proves that it fits.
+
+In `strings` and `wordfreq`, native `rift run` can write each new piece
+of text to a buffer. The loop must start with an empty list. It must
+append one piece per pass. Only `text_join` can read the list. The
+separator must be a short literal. The compiler keeps the list for
+shared inputs and long literals. The buffer and the final text both
+use memory during the last copy.
+
+In `json`, native `rift run` can write each new object to a buffer
+before the next pass. The loop must build a private list for a single
+call to `json_text(Json.Array(items))`. Rift still builds each object,
+writes the entire document, parses it, and sums the IDs.
 
 Native `rift run` can reuse storage for short temporary texts. This applies
 to `strings`, `wordfreq`, and the station workloads. A run can keep one
 buffer for each byte length from 0 to 20 and one list for two text fields.
 It reuses a buffer only when the length and ASCII flag match and no other
 value refers to it. A large split can also share repeated short fields.
-It compares the full field before sharing it.
+The cache has 4,096 slots. Each slot holds up to two fields.
+Rift compares the full field before sharing it.
 
 When parsing JSON documents of at least 4 KiB, the Rift runtime can share
 the values of repeated booleans and up to 128 short strings per document.

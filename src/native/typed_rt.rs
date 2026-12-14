@@ -1698,6 +1698,15 @@ fn call_types<'a>(cx: &Context<'a>, site: u64) -> &'a [Ty] {
 }
 
 entries! {
+    JoinPush => rt_join_push(|_, _| buf: take, sep: read, item: take) -> value ok =
+        vm::stream::append(buf, sep, [item.as_text()]);
+    JoinThree => rt_join_three(|_, _| buf: take, sep: read, a: read, b: read, c: read) -> value ok =
+        vm::stream::append(buf, sep, [a.as_text(), b.as_text(), c.as_text()]);
+    JoinDecimal => rt_join_decimal(|_, _| buf: take, sep: read, a: read, n: int, c: read) -> value ok =
+        vm::stream::decimal(buf, sep, a, n, c);
+    JoinFinish => rt_join_finish(|_, _| buf: read, sep: read) -> value ok = vm::stream::finish(buf, sep);
+    JsonPush => rt_json_push(|_, _| buf: take, item: take) -> value ok = vm::stream::json_push(buf, item);
+    JsonFinish => rt_json_finish(|_, _| buf: read) -> value ok = vm::stream::json_finish(buf);
     TextOfInt => rt_text_of_int(|cx, _| n: int) -> value ok = cx.rust.texts.decimal(n);
     TextLength => rt_text_length(|_, _| s: read) -> int ok = vm::text_length(s);
     TextSlice => rt_text_slice(|cx, _| s: read, start: int, end: int) -> value fails = {
@@ -3571,7 +3580,7 @@ mod tests {
     #[test]
     fn each_entry_takes_and_gives_what_its_row_of_the_table_says() {
         let mut without = Vec::new();
-        for row in vm::BUILTINS {
+        for row in vm::BUILTINS.iter().chain(vm::INTRINSICS) {
             let vm::Runs::Rust(b) = row.runs else {
                 continue;
             };

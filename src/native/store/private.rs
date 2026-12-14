@@ -33,9 +33,20 @@ impl Copies {
     pub(super) fn add(&mut self, ws: &Workspace, unit: Unit) {
         let Unit::Func(id) = unit else { return };
         let original = typed_form(ws, id);
-        if !ws.audits_proofs()
-            && let Some(body) = super::remainders::reduce(original)
+        let mut optimized = None;
+        if !ws.audits_proofs() {
+            for pass in [super::ranges::lower, super::remainders::reduce] {
+                if let Some(body) = pass(optimized.as_ref().unwrap_or(original)) {
+                    optimized = Some(body);
+                }
+            }
+        }
+        if let Some(body) =
+            crate::tir::stream::lower(optimized.as_ref().unwrap_or(original), ws.audits_proofs())
         {
+            optimized = Some(body);
+        }
+        if let Some(body) = optimized {
             self.units.insert(id, vec![body]);
         }
         let caller = self.units.get(&id).map_or(original, |unit| &unit[0]);

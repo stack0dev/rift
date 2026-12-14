@@ -55,6 +55,11 @@ pub(crate) mod prove;
 mod qualify;
 pub mod run;
 pub mod specialize;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod stream;
 mod verify;
 
 pub use lend::{Lending, ParamUse, Taken, To, Uses, param_uses};

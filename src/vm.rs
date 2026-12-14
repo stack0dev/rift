@@ -2,6 +2,8 @@
 //! base. Integer arithmetic is checked: overflow and division by zero stop the program
 //! with a stack trace instead of wrapping.
 
+pub(crate) mod stream;
+
 use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -654,8 +656,8 @@ fn set_f64(slot: &mut Value, v: f64) {
     }
 }
 
-/// The prelude functions the runtime implements, found once by name so a call
-/// does not compare names. `BUILTINS` describes each.
+/// The runtime implements the prelude functions in `BUILTINS` and the
+/// compiler operations in `INTRINSICS`. Only the former have prelude names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builtin {
     TextOfInt,
@@ -842,6 +844,13 @@ pub enum Builtin {
     /// A function on integers that machine code runs as instructions: a conversion or a
     /// wrapping operation (`tir::Builtin::Convert` and `tir::Builtin::Wrapping`).
     Number(tir::Builtin),
+    // Internal operations for private native code. No prelude names.
+    JoinPush,
+    JoinThree,
+    JoinDecimal,
+    JoinFinish,
+    JsonPush,
+    JsonFinish,
 }
 
 impl Builtin {
@@ -907,12 +916,13 @@ impl Builtin {
         }
     }
 
-    /// The row of `BUILTINS` that describes this built-in.
+    /// The calling convention for this built-in.
     pub(crate) fn row(self) -> &'static Row {
         BUILTINS
             .iter()
+            .chain(INTRINSICS)
             .find(|r| r.runs == Runs::Rust(self))
-            .expect("`BUILTINS` has a row for every built-in")
+            .expect("every built-in has a calling convention")
     }
 }
 
@@ -945,8 +955,8 @@ pub(crate) enum Runs {
     Compiler,
 }
 
-/// One prelude function declared `extern`. A test checks each row against the prelude's
-/// declaration.
+/// The calling convention for one runtime or compiler operation.
+/// A test checks each public row against the prelude declaration.
 #[derive(Debug)]
 pub(crate) struct Row {
     pub(crate) name: &'static str,
@@ -1013,6 +1023,21 @@ const fn compiler(name: &'static str, params: &'static [Param], ret: tir::Kind) 
         fails: FAILS,
     }
 }
+
+/// These entries use the built-in calling convention. Only the compiler
+/// can construct them. Name lookup only searches `BUILTINS`.
+pub(crate) const INTRINSICS: &[Row] = {
+    use Builtin as B;
+    use Param::{I64 as I, Read as R, Take as T};
+    &[
+        rust("join.push", B::JoinPush, &[T, R, T], VALUE, OK),
+        rust("join.three", B::JoinThree, &[T, R, R, R, R], VALUE, OK),
+        rust("join.decimal", B::JoinDecimal, &[T, R, R, I, R], VALUE, OK),
+        rust("join.finish", B::JoinFinish, &[R, R], VALUE, OK),
+        rust("json.push", B::JsonPush, &[T, T], VALUE, OK),
+        rust("json.finish", B::JsonFinish, &[R], VALUE, OK),
+    ]
+};
 
 /// Every prelude function declared `extern`, in the prelude's order: what runs it, its
 /// parameters, its result's kind, and whether it can fail. The typed interpreter, machine
@@ -1830,6 +1855,30 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
 ) -> Result<Value, String> {
     let int = |args: &A, i: usize| args.read(i).as_int();
     Ok(match builtin {
+        Builtin::JoinPush => {
+            let buf = args.take(0);
+            let item = args.take(2);
+            stream::append(buf, args.read(1), [item.as_text()])
+        }
+        Builtin::JoinThree => stream::append(
+            args.take(0),
+            args.read(1),
+            [
+                args.read(2).as_text(),
+                args.read(3).as_text(),
+                args.read(4).as_text(),
+            ],
+        ),
+        Builtin::JoinDecimal => stream::decimal(
+            args.take(0),
+            args.read(1),
+            args.read(2),
+            int(args, 3),
+            args.read(4),
+        ),
+        Builtin::JoinFinish => stream::finish(args.read(0), args.read(1)),
+        Builtin::JsonPush => stream::json_push(args.take(0), args.take(1)),
+        Builtin::JsonFinish => stream::json_finish(args.read(0)),
         Builtin::TextOfInt => text_of_int(int(args, 0)),
         Builtin::TextLength => Value::Int(text_length(args.read(0))),
         Builtin::TextSlice => text_slice(args.read(0), int(args, 1), int(args, 2))?,

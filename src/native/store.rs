@@ -41,6 +41,7 @@
 //! run goes on moves and frees nothing the run reads.
 
 mod private;
+mod ranges;
 mod remainders;
 
 use std::collections::{HashMap, HashSet};

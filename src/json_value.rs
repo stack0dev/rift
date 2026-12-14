@@ -2,7 +2,7 @@
 //!
 //! The case tags follow the union's declaration order in `prelude.rift`.
 
-use std::fmt::Write as _;
+use std::fmt::Write;
 
 use crate::hash;
 use crate::json;
@@ -14,7 +14,7 @@ const BOOL: u16 = 1;
 const INT: u16 = 2;
 const FLOAT: u16 = 3;
 const TEXT: u16 = 4;
-const ARRAY: u16 = 5;
+pub(crate) const ARRAY: u16 = 5;
 const OBJECT: u16 = 6;
 
 /// `Ok(json)` or `Err(message)`, as a `Result<Json, Text>` value.
@@ -181,13 +181,24 @@ impl json::Build for ValueBuild {
 /// Works with a list of pending parts instead of recursion, so a deeply nested value
 /// cannot overflow the stack.
 pub fn to_text(v: &Value) -> Value {
+    let mut out = TextGrow::new(64);
+    let ascii = write_to(&mut out, v);
+    Value::Text(out.finish(ascii))
+}
+
+/// Write to an infallible UTF-8 buffer. Return whether all output is ASCII.
+pub(crate) fn write_to(out: &mut impl Write, v: &Value) -> bool {
     // Keep one iterator per open container. A wide array needs the
     // same stack space as an array with a single item.
     enum Container<'a, I> {
         Array(std::slice::Iter<'a, Value>),
         Object(I),
     }
-    let mut out = TextGrow::new(64);
+
+    #[inline]
+    fn push(out: &mut impl Write, part: &str) {
+        out.write_str(part).expect("infallible JSON buffer");
+    }
     let mut ascii = true;
     let mut todo = Vec::new();
     let mut v = v;
@@ -197,10 +208,10 @@ pub fn to_text(v: &Value) -> Value {
         };
         let field = || &fields.as_deref().expect("this Json case has a value")[0];
         match *tag {
-            NULL => out.push("null"),
-            BOOL => out.push(if field().as_bool() { "true" } else { "false" }),
+            NULL => push(out, "null"),
+            BOOL => push(out, if field().as_bool() { "true" } else { "false" }),
             INT => {
-                out.push(crate::text::int_digits(field().as_int(), &mut [0; 20]));
+                push(out, crate::text::int_digits(field().as_int(), &mut [0; 20]));
             }
             FLOAT => {
                 let f = field().as_f64();
@@ -208,20 +219,20 @@ pub fn to_text(v: &Value) -> Value {
                 if f.is_finite() {
                     let _ = write!(out, "{f:?}");
                 } else {
-                    out.push("null");
+                    push(out, "null");
                 }
             }
             TEXT => {
                 let (s, a) = field().as_text_ascii();
                 ascii &= a;
-                json::string(&mut out, s);
+                json::string(out, s);
             }
             ARRAY => {
-                out.push("[");
+                push(out, "[");
                 todo.push(Container::Array(field().as_list().values().iter()));
             }
             OBJECT => {
-                out.push("{");
+                push(out, "{");
                 todo.push(Container::Object(field().as_map().iter()));
             }
             other => panic!("Json has no case {other}; the checker should prevent this"),
@@ -229,30 +240,30 @@ pub fn to_text(v: &Value) -> Value {
         let mut comma = !matches!(*tag, ARRAY | OBJECT);
         loop {
             match todo.last_mut() {
-                None => return Value::Text(out.finish(ascii)),
+                None => return ascii,
                 Some(Container::Array(items)) => {
                     if let Some(item) = items.next() {
                         if comma {
-                            out.push(",");
+                            push(out, ",");
                         }
                         v = item;
                         break;
                     }
-                    out.push("]");
+                    push(out, "]");
                 }
                 Some(Container::Object(fields)) => {
                     if let Some((key, item)) = fields.next() {
                         if comma {
-                            out.push(",");
+                            push(out, ",");
                         }
                         let (key, a) = key.as_text_ascii();
                         ascii &= a;
-                        json::string(&mut out, key);
-                        out.push(":");
+                        json::string(out, key);
+                        push(out, ":");
                         v = item;
                         break;
                     }
-                    out.push("}");
+                    push(out, "}");
                 }
             }
             todo.pop();

@@ -161,24 +161,25 @@ fn repeats_short_fields(s: &str, sep: u8) -> bool {
     false
 }
 
-/// Share repeated short fields in a large split. Each lookup checks one
-/// slot. Collisions can cause a miss but cannot change the result.
+const FIELD_SLOTS: usize = 4096;
+
+/// Share repeated short fields in a large split. Each lookup checks two
+/// slots. Collisions can cause a miss but cannot change the result.
 fn split_large(s: &str, ascii: bool, sep: char) -> Items {
-    const SLOTS: usize = 4096;
-    let mut slots: Vec<Option<Text>> = vec![None; SLOTS];
+    let mut slots: Vec<[Option<Text>; 2]> = vec![[None, None]; FIELD_SLOTS];
     s.split(sep)
         .map(|p| {
             if p.len() > SHORT_FIELD {
                 return part(p, ascii);
             }
-            let slot = &mut slots[field_slot(p.as_bytes(), SLOTS)];
-            if let Some(t) = slot
-                && t.as_str() == p
-            {
-                return Value::Text(t.clone());
+            let slot = &mut slots[field_slot(p.as_bytes(), FIELD_SLOTS)];
+            for t in slot.iter().flatten() {
+                if t.as_str() == p {
+                    return Value::Text(t.clone());
+                }
             }
             let t = Text::new(p, ascii || p.is_ascii());
-            *slot = Some(t.clone());
+            slot[1] = slot[0].replace(t.clone());
             Value::Text(t)
         })
         .collect()
@@ -612,6 +613,26 @@ mod tests {
             b','
         ));
         assert!(super::repeats_short_fields(&"a,é,,a,".repeat(1000), b','));
+    }
+
+    #[test]
+    fn split_shares_two_different_fields_in_the_same_slot() {
+        let mut first = vec![None; super::FIELD_SLOTS];
+        for i in 0..=super::FIELD_SLOTS {
+            let field = i.to_string();
+            let slot = super::field_slot(field.as_bytes(), first.len());
+            if let Some(other) = first[slot].replace(field.clone()) {
+                let input = format!("{field},{other},{field},{other}");
+                let items = super::split_large(&input, true, ',');
+                let fields = items.values();
+                for (v, expected) in fields.iter().zip(input.split(',')) {
+                    assert_eq!(v.as_text(), expected);
+                    assert_eq!(v.count(), Some(2));
+                }
+                return;
+            }
+        }
+        unreachable!("more fields than slots");
     }
 
     #[test]

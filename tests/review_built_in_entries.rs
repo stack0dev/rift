@@ -1459,3 +1459,87 @@ fn a_set_after_a_lookup_of_a_bytes_or_a_bool_key_agrees_in_every_mode() {
         }
     }
 }
+
+#[test]
+fn private_list_outputs_and_ranges_agree_at_every_step_and_release_buffers() {
+    let src = program(r#"
+function decimal(n: I64) -> Text {
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    parts = list_push<Text>(parts, "é" + text_of_int(i - 2) + ";")
+    i = i + 1
+  }
+  return text_join(parts, "▸")
+}
+function triple(n: I64) -> Text {
+  const words = ["甲", "", "z"]
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    const a = words[i % 3]
+    const b = words[1]
+    const c = words[2]
+    parts = list_push<Text>(parts, a + b + c)
+    i = i + 1
+  }
+  return text_join(parts, "")
+}
+function blanks(n: I64) -> Text {
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    parts = list_push<Text>(parts, "")
+    i = i + 1
+  }
+  return text_join(parts, "∕")
+}
+function nested(n: I64) -> Text {
+  var items: List<Json> = []
+  var i = 0
+  while i < n {
+    var fields = map_empty<Text, Json>()
+    fields = map_set<Text, Json>(fields, "é", Json.Array([Json.Int(i), Json.Text("LONG"), Json.Text("a\"b\nc")]))
+    items = list_push<Json>(items, Json.Object(fields))
+    i = i + 1
+  }
+  return json_text(Json.Array(items))
+}
+function fails(n: I64) -> Text {
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    parts = list_push<Text>(parts, text_of_int(10 / (i - 2)))
+    i = i + 1
+  }
+  return text_join(parts, "-")
+}
+function ranges(n: I64) -> I64 {
+  var sum = 0
+  for i in list_range(3, 10) {
+    if i > n + 4 {
+      break
+    }
+    sum = sum + i
+  }
+  for j in list_range(9223372036854775804, 9223372036854775807) {
+    sum = sum + j % 3
+  }
+  return sum
+}
+"#).replace("LONG", &"界".repeat(150));
+    let ws = workspace(&[("t.rift", &src)]);
+    for name in ["decimal", "triple", "blanks", "nested", "fails", "ranges"] {
+        let entry = ws.lookup("t", name).unwrap();
+        for n in [0, 1, 5] {
+            let args = [Value::Int(n)];
+            let case = format!("{name}({n})");
+            let full = agree_in_every_mode(&ws, entry, &args, None, &case);
+            assert_eq!(full.result.is_err(), name == "fails" && n == 5, "{case}");
+            for limit in 1..=full.steps {
+                agree_in_every_mode(&ws, entry, &args, Some(limit), &case);
+                no_leak(&ws, entry, &args, Native::Typed, Some(limit), &case);
+            }
+        }
+    }
+}
