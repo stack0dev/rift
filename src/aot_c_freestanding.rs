@@ -1532,6 +1532,7 @@ impl<'a> FnEmitter<'a> {
             }
             ExprKind::Call { args, .. } => self.emit_call(id, e.span, args, &cty),
             ExprKind::Text(_)
+            | ExprKind::Format(_)
             | ExprKind::List(_)
             | ExprKind::Lambda(_)
             | ExprKind::Spawn(_)

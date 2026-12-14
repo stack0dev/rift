@@ -110,6 +110,10 @@ fn expr_writes_local(f: &FnDef, id: ExprId, name: &str) -> bool {
             expr_writes_local(f, *l, name) || expr_writes_local(f, *r, name)
         }
         ExprKind::List(items) => items.iter().any(|&x| expr_writes_local(f, x, name)),
+        ExprKind::Format(parts) => parts.iter().any(|p| match p {
+            FormatPart::Expr(x) => expr_writes_local(f, *x, name),
+            FormatPart::Literal(_) => false,
+        }),
         ExprKind::Record { base, fields, .. } => {
             base.is_some_and(|b| expr_writes_local(f, b, name))
                 || fields.iter().any(|(_, v)| expr_writes_local(f, *v, name))
@@ -487,6 +491,15 @@ impl<'a> Analysis<'a> {
                 live
             }
             ExprKind::List(items) => self.exprs(items, out),
+            ExprKind::Format(parts) => {
+                let mut live = out;
+                for p in parts.iter().rev() {
+                    if let FormatPart::Expr(x) = p {
+                        live = self.expr(*x, live);
+                    }
+                }
+                live
+            }
             ExprKind::Index(base, index) => {
                 let live = self.expr(*index, out);
                 self.expr(*base, live)
@@ -793,6 +806,13 @@ impl<'a> TakeScan<'a> {
             ExprKind::List(items) => {
                 for &i in items {
                     self.uses(i, conditional, out);
+                }
+            }
+            ExprKind::Format(parts) => {
+                for p in parts {
+                    if let FormatPart::Expr(x) = p {
+                        self.uses(*x, conditional, out);
+                    }
                 }
             }
             ExprKind::Index(base, index) => {

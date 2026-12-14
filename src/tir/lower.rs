@@ -49,7 +49,7 @@ use super::{
     Block, BlockId, Borrows, Builtin, Callee, Const, End, Func, Inst, Kind, Line, Op, Proved,
     SelectArm, SelectLast, Target, Tests, Val,
 };
-use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, PatKind, Pattern, Stmt, UnOp};
+use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, FormatPart, PatKind, Pattern, Stmt, UnOp};
 use crate::check::{Annotations, FnSig, FnTy, Iface, IntKind, Res, SymbolId, Ty};
 use crate::compile::{Arith, CallKind, ChannelOp, Rel};
 use crate::span::Span;
@@ -2330,6 +2330,76 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, *l, *r, kind, span),
             ExprKind::Text(t) => self.const_value(Value::text(t), span),
+            ExprKind::Format(parts) => {
+                if parts.is_empty() {
+                    return self.const_value(Value::text(""), span);
+                }
+                let mut acc: Option<Val> = None;
+                for part in parts {
+                    let piece = match part {
+                        FormatPart::Literal(s) => self.const_value(Value::text(s), span),
+                        FormatPart::Expr(sub) => {
+                            let sspan = self.ex(*sub).span;
+                            let v = self.expr(*sub);
+                            let syms = self.ann.format_syms;
+                            match self.ty(*sub) {
+                                Ty::Text => v,
+                                Ty::Bool => {
+                                    let (t_block, f_block) = self.branch(v);
+                                    let mut join = Join {
+                                        vars: self.vars.len(),
+                                        extra: vec![Kind::Value],
+                                        edges: Vec::new(),
+                                    };
+                                    let before = self.snapshot(self.vars.len());
+                                    self.enter(t_block);
+                                    let tv = self.const_value(Value::text("true"), sspan);
+                                    self.jump_to(&mut join, vec![tv]);
+                                    self.restore(&before);
+                                    self.enter(f_block);
+                                    let fv = self.const_value(Value::text("false"), sspan);
+                                    self.jump_to(&mut join, vec![fv]);
+                                    self.restore(&before);
+                                    self.finish(join)[0]
+                                }
+                                Ty::Int(IntKind::I64) => {
+                                    let func = syms.text_of_int.expect("text_of_int resolved");
+                                    self.call_format_extern(func, v, Kind::Value, sspan)
+                                }
+                                Ty::Int(k @ (IntKind::U8 | IntKind::I32 | IntKind::U32)) => {
+                                    let widen = match k {
+                                        IntKind::U8 => syms.int_of_u8,
+                                        IntKind::I32 => syms.int_of_i32,
+                                        IntKind::U32 => syms.int_of_u32,
+                                        _ => None,
+                                    }
+                                    .expect("widen helper resolved");
+                                    let fmt = syms.text_of_int.expect("text_of_int resolved");
+                                    let wide = self.call_format_extern(
+                                        widen,
+                                        v,
+                                        Kind::Int(IntKind::I64),
+                                        sspan,
+                                    );
+                                    self.call_format_extern(fmt, wide, Kind::Value, sspan)
+                                }
+                                Ty::F64 => {
+                                    let func = syms.text_of_f64.expect("text_of_f64 resolved");
+                                    self.call_format_extern(func, v, Kind::Value, sspan)
+                                }
+                                other => self.bug(format!("unsupported format type {other:?}")),
+                            }
+                        }
+                    };
+                    acc = Some(match acc {
+                        None => piece,
+                        Some(prev) => {
+                            self.value(Op::Concat { a: prev, b: piece }, Kind::Value, span)
+                        }
+                    });
+                }
+                acc.expect("non-empty format parts")
+            }
             ExprKind::Bytes(b) => {
                 self.const_value(Value::Bytes(crate::value::Bytes::from_slice(b)), span)
             }
@@ -2997,6 +3067,27 @@ impl<'a> Lowerer<'a> {
             }
             _ => self.value(op, kind, span),
         }
+    }
+
+    /// Lowers a single-argument prelude formatting helper (`text_of_int`, `text_of_f64`,
+    /// `int_of_u8`, `int_of_i32`, `int_of_u32`) for `ExprKind::Format`, matching bytecode steps.
+    fn call_format_extern(&mut self, func: SymbolId, arg: Val, kind: Kind, span: Span) -> Val {
+        self.emit(Op::Step, None, span);
+        if !self.externs.iter().any(|c| c.symbol == func) {
+            self.externs.push(Callee {
+                symbol: func,
+                name: self.ws.qualified_name(func).into(),
+            });
+        }
+        let (builtin, borrows) = extern_call(self.ws, func);
+        let op = Op::CallExtern {
+            func,
+            types: Box::new([]),
+            args: vec![arg],
+            builtin,
+            borrows,
+        };
+        self.value(op, kind, span)
     }
 
     /// `spawn f(args)`, as the bytecode compiles it: the arguments in order, each boxed

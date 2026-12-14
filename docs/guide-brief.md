@@ -67,7 +67,8 @@ example add(2, 3) == 5
 - Entry `main` takes no params and returns `Unit` or `Result<Unit, Text>`.
 
 ## Statements, Control Flow, Match, `?`
-- Bindings: `const x = 1` (immutable), `var y = 0` (reassignable: `y = y + 1`). No `++`/`+=`.
+- Bindings: `const x = 1` (immutable), `var y = 0` (reassignable: `y = y + 1`, or `y += 1`, `y -= 1`, `y *= 2`). No `++`.
+- Text & interpolation: `"hi\n"`, `a + b`, or `f"hi {name}, n={n + 1}"` (formats `Text`, `Bool`, `F64`, `I64`/`I32`/`U8`/`U32`; escape literal braces as `{{` / `}}`).
 - `if cond { ... } else if cond2 { ... } else { ... }` — `if c { a } else { b }` is also an expression.
 - Loops: `while cond { ... }`, `for x in xs { ... }` (over `List<T>`), `break`, `continue`. For index loops use `for i in list_range(0, n) { ... }` or `while i < n`.
 - `match` (statement or expression, arms can be values or `{ ... }` blocks whose last line is the value):
