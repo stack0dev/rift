@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from compare import EXPECTED, FIELDS, measure, regression_percent
-from scorecard import counts, read_samples, update
+from scorecard import counts, read_samples, summary, update
 
 
 class ScorecardTests(unittest.TestCase):
@@ -51,6 +51,13 @@ class ScorecardTests(unittest.TestCase):
         }
         self.assertEqual(counts(data, "rift", "rust", "cpu_ms", True), (1, 1, 1))
         self.assertEqual(counts(data, "rift", "rust", "cpu_ms", False), (0, 1, 2))
+
+    def test_summary_keeps_compiled_and_source_results_separate(self):
+        fast, mid, slow = ({"cpu_ms": [n, n + 1, n + 2]} for n in (1, 4, 7))
+        data = {"one": {"rift": fast, "source": slow, "rust": mid, "go": mid, "goTuned": fast}}
+        result = summary(data, "cpu_ms")
+        self.assertIn("Rift AOT vs Rust (1 lower, 0 close, 0 higher) and Go (0 lower, 1 close, 0 higher)", result)
+        self.assertIn("`rift run` vs Rust (0 lower, 0 close, 1 higher) and Go (0 lower, 0 close, 1 higher)", result)
 
     def test_regression_requires_separation(self):
         base = [7, 8, 10, 12, 14]

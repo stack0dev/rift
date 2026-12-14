@@ -190,11 +190,14 @@ def update(path, contents, check):
 
 
 def summary(data, metric):
-    parts = []
-    for key in TUNED:
-        wins, close, losses = counts(data, "rift", key, metric, True)
-        parts.append(f"{LABELS[key]} ({wins} lower, {close} close, {losses} higher)")
-    return "[Rift AOT on ten programs](#run-speed-and-memory-use) against tuned " + " and ".join(parts)
+    lines = ["[Ten core programs](#run-speed-and-memory-use) against tuned Rust and Go"]
+    for mode in BASE[:2]:
+        parts = []
+        for key in TUNED:
+            wins, close, losses = counts(data, mode, key, metric, True)
+            parts.append(f"{LABELS[key]} ({wins} lower, {close} close, {losses} higher)")
+        lines.append(f"{LABELS[mode]} vs " + " and ".join(parts))
+    return "<br>".join(lines)
 
 
 def main():
