@@ -1,0 +1,337 @@
+module std_json
+proved
+
+/// Key-value pair for concise `std_json.object([...])` construction.
+type Field = record {
+  key: Text
+  value: Json
+}
+
+/// Constructs a `Field` for `std_json.object`.
+function field(key: Text, value: Json) -> Field {
+  return Field { key: key, value: value }
+}
+
+/// Parses JSON text into a `Json` value.
+function parse(text: Text) -> Result<Json, Text> {
+  return json_parse(text)
+}
+
+/// Serializes a `Json` value to compact JSON text.
+function stringify(value: Json) -> Text {
+  return json_text(value)
+}
+
+/// Parses JSON text and requires the root value to be a JSON object.
+function parse_object(text: Text) -> Result<Map<Text, Json>, Text> {
+  const v = json_parse(text)?
+  match v {
+    Json.Object(m) => return Ok(m)
+    _ => return Err("expected JSON object")
+  }
+}
+
+/// Parses JSON text and requires the root value to be a JSON array.
+function parse_array(text: Text) -> Result<List<Json>, Text> {
+  const v = json_parse(text)?
+  match v {
+    Json.Array(xs) => return Ok(xs)
+    _ => return Err("expected JSON array")
+  }
+}
+
+/// Whether `value` is `Json.Null`.
+function is_null(value: Json) -> Bool {
+  match value {
+    Json.Null => return true
+    _ => return false
+  }
+}
+
+/// Extracts a `Text` value from `Json.Text`.
+function as_text(value: Json) -> Option<Text> {
+  match value {
+    Json.Text(s) => return Some(s)
+    _ => return None
+  }
+}
+
+/// Extracts an `I64` value from `Json.Int`.
+function as_int(value: Json) -> Option<I64> {
+  match value {
+    Json.Int(n) => return Some(n)
+    _ => return None
+  }
+}
+
+/// Extracts an `F64` value from `Json.Float` or `Json.Int`.
+function as_float(value: Json) -> Option<F64> {
+  match value {
+    Json.Float(f) => return Some(f)
+    Json.Int(n) => return Some(f64_of_int(n))
+    _ => return None
+  }
+}
+
+/// Extracts a `Bool` value from `Json.Bool`.
+function as_bool(value: Json) -> Option<Bool> {
+  match value {
+    Json.Bool(b) => return Some(b)
+    _ => return None
+  }
+}
+
+/// Extracts a `List<Json>` from `Json.Array`.
+function as_array(value: Json) -> Option<List<Json>> {
+  match value {
+    Json.Array(xs) => return Some(xs)
+    _ => return None
+  }
+}
+
+/// Extracts a `Map<Text, Json>` from `Json.Object`.
+function as_object(value: Json) -> Option<Map<Text, Json>> {
+  match value {
+    Json.Object(m) => return Some(m)
+    _ => return None
+  }
+}
+
+/// Looks up `key` on a `Json.Object`.
+function get(value: Json, key: Text) -> Option<Json> {
+  match value {
+    Json.Object(m) => return map_get<Text, Json>(m, key)
+    _ => return None
+  }
+}
+
+/// Whether `value` is a `Json.Object` containing `key`.
+function has_key(value: Json, key: Text) -> Bool {
+  match value {
+    Json.Object(m) => return map_has<Text, Json>(m, key)
+    _ => return false
+  }
+}
+
+/// Looks up `index` on a `Json.Array`, returning `None` if out of bounds or not an array.
+function at(value: Json, index: I64) -> Option<Json> {
+  match value {
+    Json.Array(xs) => {
+      if index >= 0 && index < list_length<Json>(xs) {
+        return Some(xs[index])
+      }
+      return None
+    }
+    _ => return None
+  }
+}
+
+/// Looks up a `Text` field on a `Json.Object`.
+function get_text(value: Json, key: Text) -> Option<Text> {
+  const v = get(value, key)?
+  return as_text(v)
+}
+
+/// Looks up an `I64` field on a `Json.Object`.
+function get_int(value: Json, key: Text) -> Option<I64> {
+  const v = get(value, key)?
+  return as_int(v)
+}
+
+/// Looks up a numeric (`Json.Float` or `Json.Int`) field on a `Json.Object`.
+function get_float(value: Json, key: Text) -> Option<F64> {
+  const v = get(value, key)?
+  return as_float(v)
+}
+
+/// Looks up a `Bool` field on a `Json.Object`.
+function get_bool(value: Json, key: Text) -> Option<Bool> {
+  const v = get(value, key)?
+  return as_bool(v)
+}
+
+/// Looks up a `Json.Array` field on a `Json.Object`.
+function get_array(value: Json, key: Text) -> Option<List<Json>> {
+  const v = get(value, key)?
+  return as_array(v)
+}
+
+/// Looks up a `Json.Object` field on a `Json.Object`.
+function get_object(value: Json, key: Text) -> Option<Map<Text, Json>> {
+  const v = get(value, key)?
+  return as_object(v)
+}
+
+/// Requires a `Text` field `key` on `value`, returning a descriptive `Err` otherwise.
+function req_text(value: Json, key: Text) -> Result<Text, Text> {
+  match get(value, key) {
+    None => return Err("missing JSON field `" + key + "`")
+    Some(v) => match as_text(v) {
+      Some(s) => return Ok(s)
+      None => return Err("expected string for JSON field `" + key + "`")
+    }
+  }
+}
+
+/// Requires an `I64` field `key` on `value`, returning a descriptive `Err` otherwise.
+function req_int(value: Json, key: Text) -> Result<I64, Text> {
+  match get(value, key) {
+    None => return Err("missing JSON field `" + key + "`")
+    Some(v) => match as_int(v) {
+      Some(n) => return Ok(n)
+      None => return Err("expected integer for JSON field `" + key + "`")
+    }
+  }
+}
+
+/// Requires a numeric (`F64` or `I64`) field `key` on `value`.
+function req_float(value: Json, key: Text) -> Result<F64, Text> {
+  match get(value, key) {
+    None => return Err("missing JSON field `" + key + "`")
+    Some(v) => match as_float(v) {
+      Some(f) => return Ok(f)
+      None => return Err("expected number for JSON field `" + key + "`")
+    }
+  }
+}
+
+/// Requires a `Bool` field `key` on `value`.
+function req_bool(value: Json, key: Text) -> Result<Bool, Text> {
+  match get(value, key) {
+    None => return Err("missing JSON field `" + key + "`")
+    Some(v) => match as_bool(v) {
+      Some(b) => return Ok(b)
+      None => return Err("expected boolean for JSON field `" + key + "`")
+    }
+  }
+}
+
+/// Requires a `Json.Array` field `key` on `value`.
+function req_array(value: Json, key: Text) -> Result<List<Json>, Text> {
+  match get(value, key) {
+    None => return Err("missing JSON field `" + key + "`")
+    Some(v) => match as_array(v) {
+      Some(xs) => return Ok(xs)
+      None => return Err("expected array for JSON field `" + key + "`")
+    }
+  }
+}
+
+/// Requires a `Json.Object` field `key` on `value`.
+function req_object(value: Json, key: Text) -> Result<Map<Text, Json>, Text> {
+  match get(value, key) {
+    None => return Err("missing JSON field `" + key + "`")
+    Some(v) => match as_object(v) {
+      Some(m) => return Ok(m)
+      None => return Err("expected object for JSON field `" + key + "`")
+    }
+  }
+}
+
+/// Navigates a dot-separated path (object keys and non-negative integer array indices,
+/// such as `"users.0.name"`). An empty path returns `Some(value)`.
+function get_path(value: Json, path: Text) -> Option<Json> {
+  if text_length(path) == 0 {
+    return Some(value)
+  }
+  const parts = text_split(path, ".")
+  var cur = value
+  for seg in parts {
+    match cur {
+      Json.Object(m) => {
+        cur = map_get<Text, Json>(m, seg)?
+      }
+      Json.Array(xs) => {
+        const idx = int_of_text(seg)?
+        if idx < 0 || idx >= list_length<Json>(xs) {
+          return None
+        }
+        cur = xs[idx]
+      }
+      _ => return None
+    }
+  }
+  return Some(cur)
+}
+
+/// Navigates a dot-separated path and extracts a `Text` value.
+function get_path_text(value: Json, path: Text) -> Option<Text> {
+  const v = get_path(value, path)?
+  return as_text(v)
+}
+
+/// Navigates a dot-separated path and extracts an `I64` value.
+function get_path_int(value: Json, path: Text) -> Option<I64> {
+  const v = get_path(value, path)?
+  return as_int(v)
+}
+
+/// Navigates a dot-separated path and extracts an `F64` (or `I64`) value.
+function get_path_float(value: Json, path: Text) -> Option<F64> {
+  const v = get_path(value, path)?
+  return as_float(v)
+}
+
+/// Navigates a dot-separated path and extracts a `Bool` value.
+function get_path_bool(value: Json, path: Text) -> Option<Bool> {
+  const v = get_path(value, path)?
+  return as_bool(v)
+}
+
+/// Navigates a dot-separated path and extracts a `List<Json>` value.
+function get_path_array(value: Json, path: Text) -> Option<List<Json>> {
+  const v = get_path(value, path)?
+  return as_array(v)
+}
+
+/// Navigates a dot-separated path and extracts a `Map<Text, Json>` value.
+function get_path_object(value: Json, path: Text) -> Option<Map<Text, Json>> {
+  const v = get_path(value, path)?
+  return as_object(v)
+}
+
+/// Builds a `Json.Object` from a list of `Field` entries (later duplicates overwrite earlier ones).
+function object(fields: List<Field>) -> Json {
+  var m = map_empty<Text, Json>()
+  for f in fields {
+    m = map_set<Text, Json>(m, f.key, f.value)
+  }
+  return Json.Object(m)
+}
+
+/// Builds a `Json.Array` from a list of `Json` values.
+function array(items: List<Json>) -> Json {
+  return Json.Array(items)
+}
+
+/// Returns a `Json.Object` with `key` set to `value`. If `obj` is not a `Json.Object`,
+/// creates a new single-key object.
+function set(obj: Json, key: Text, value: Json) -> Json {
+  match obj {
+    Json.Object(m) => return Json.Object(map_set<Text, Json>(m, key, value))
+    _ => return Json.Object(map_set<Text, Json>(map_empty<Text, Json>(), key, value))
+  }
+}
+
+/// Shallow-merges two `Json.Object` values (`patch` keys overwrite `base` keys).
+/// If `base` is not an object, returns `patch`; if `patch` is not an object, returns `base`.
+function merge(base: Json, patch: Json) -> Json {
+  match base {
+    Json.Object(bm) => match patch {
+      Json.Object(pm) => {
+        var out = bm
+        for k in map_keys<Text, Json>(pm) {
+          match map_get<Text, Json>(pm, k) {
+            Some(v) => {
+              out = map_set<Text, Json>(out, k, v)
+            }
+            None => {}
+          }
+        }
+        return Json.Object(out)
+      }
+      _ => return base
+    }
+    _ => return patch
+  }
+}
