@@ -54,6 +54,45 @@ fn text_split_makes_one_allocation_per_part_and_one_for_the_list() {
 }
 
 #[test]
+fn large_splits_preserve_empty_fields_unicode_and_collisions() {
+    // More short fields than cache slots guarantee collisions.
+    let mut input = "a,é,日本,,a,é,0123456789abcdefg,".repeat(2500);
+    for i in 0..4096 {
+        input.push_str(&format!("{i},"));
+    }
+    for _ in 0..2 {
+        let result = rift::text::split(&input, false, ",").unwrap();
+        let fields = result.as_list().values();
+        assert_eq!(fields.len(), input.split(',').count());
+        for (field, expected) in fields.iter().zip(input.split(',')) {
+            assert_text(field, expected);
+        }
+        input = input.chars().rev().collect();
+    }
+
+    let input = "a,".repeat(40_000);
+    let (result, made) = made_by(|| rift::text::split(&input, true, ",").unwrap());
+    assert_eq!(result.as_list().len(), 40_001);
+    assert!(made <= 4, "{made} allocations for two distinct fields");
+}
+
+#[test]
+fn replacement_tracks_the_ascii_flag_of_the_output() {
+    for (source, from, to) in [
+        ("éé", "é", ""),
+        ("🦀x🦀", "🦀", "ascii"),
+        ("abc", "z", "é"),
+        ("aaa", "aa", "ü"),
+        ("éa日本", "a", "b"),
+        ("", "x", "y"),
+        ("ab\0c", "\0", "🦀"),
+    ] {
+        let result = rift::text::replace(source, source.is_ascii(), from, to).unwrap();
+        assert_text(&result, &source.replace(from, to));
+    }
+}
+
+#[test]
 fn text_join_makes_one_allocation() {
     for sep in ["", ",", " é "] {
         for n in 0..4 {
@@ -92,7 +131,7 @@ fn a_case_or_a_record_with_values_makes_one_allocation_and_one_without_none() {
 #[test]
 fn each_text_built_in_and_map_get_make_one_allocation_per_text_or_case() {
     // `map_get` makes `Some(v)`; `map_get_or` makes nothing (plan 073). `lower` gets text that is not
-    // ASCII, which goes through a `String`, and `replace` builds a `String`.
+    // ASCII, which goes through a `String`.
     let want = [
         ("concat", 1.0),
         ("of_int", 1.0),
@@ -100,7 +139,7 @@ fn each_text_built_in_and_map_get_make_one_allocation_per_text_or_case() {
         ("split", 5.0),
         ("join", 1.0),
         ("trim", 1.0),
-        ("replace", 2.0),
+        ("replace", 1.0),
         ("upper", 1.0),
         ("lower", 2.0),
         ("chars", 8.0),

@@ -20,7 +20,8 @@ const OBJECT: u16 = 6;
 pub fn parse(text: &str) -> Value {
     let mut build = ValueBuild {
         items: Vec::new(),
-        keys: MapData::default(),
+        // Small documents rarely repeat enough keys to repay a second map.
+        keys: (text.len() > 256).then(MapData::default),
     };
     match json::read(text, &mut build) {
         Ok(v) => Value::variant(0, [v]),
@@ -39,7 +40,7 @@ struct ValueBuild {
     /// The first `KEYS` distinct object keys of the document, each with the text made
     /// for it, which a repeat of the key shares (a reference, not a copy). A document of
     /// distinct keys pays one failed lookup for each key past them.
-    keys: MapData,
+    keys: Option<MapData>,
 }
 
 /// An object key and its hash (`map::hash_of`), which the lookup in `keys` computed, so
@@ -54,7 +55,9 @@ impl json::Build for ValueBuild {
     type Key = HashedKey;
     /// Where the array's items start in `items`.
     type Array = usize;
-    type Object = Map;
+    // Only the reader can access an unfinished object. Add the reference
+    // count once, when the object becomes a value.
+    type Object = MapData;
 
     fn null(&mut self) -> Value {
         Value::Variant(NULL, None)
@@ -84,14 +87,20 @@ impl json::Build for ValueBuild {
 
     fn key(&mut self, s: &str, ascii: bool) -> HashedKey {
         let hash = hash::bytes(s.as_bytes());
+        let Some(keys) = &mut self.keys else {
+            return HashedKey {
+                hash,
+                key: Key(Value::Text(Text::new(s, ascii))),
+            };
+        };
         let same = |k: &Value| matches!(k, Value::Text(t) if t.as_str() == s);
-        if let Some(k) = self.keys.key_by(hash, same) {
+        if let Some(k) = keys.key_by(hash, same) {
             let key = Key(k.clone());
             return HashedKey { hash, key };
         }
         let key = Key(Value::Text(Text::new(s, ascii)));
-        if self.keys.len() < KEYS {
-            self.keys.insert_hashed(hash, key.clone(), Value::Unit);
+        if keys.len() < KEYS {
+            keys.insert_hashed(hash, key.clone(), Value::Unit);
         }
         HashedKey { hash, key }
     }
@@ -109,17 +118,17 @@ impl json::Build for ValueBuild {
         Value::variant(ARRAY, [Value::List(list)])
     }
 
-    fn object(&mut self) -> Map {
-        Map::default()
+    fn object(&mut self) -> MapData {
+        MapData::default()
     }
 
-    fn insert(&mut self, object: &mut Map, key: HashedKey, value: Value) {
+    fn insert(&mut self, object: &mut MapData, key: HashedKey, value: Value) {
         // A repeated key keeps its first position and its last value.
-        object.make_mut().insert_hashed(key.hash, key.key, value);
+        object.insert_hashed(key.hash, key.key, value);
     }
 
-    fn end_object(&mut self, object: Map) -> Value {
-        Value::variant(OBJECT, [Value::Map(object)])
+    fn end_object(&mut self, object: MapData) -> Value {
+        Value::variant(OBJECT, [Value::Map(Map::from_data(object))])
     }
 }
 
@@ -127,36 +136,17 @@ impl json::Build for ValueBuild {
 /// Works with a list of pending parts instead of recursion, so a deeply nested value
 /// cannot overflow the stack.
 pub fn to_text(v: &Value) -> Value {
-    /// A part still to write. `comma` is whether a comma goes before it.
-    enum Part<'a> {
-        Value(&'a Value, bool),
-        Key(&'a str, bool),
-        Close(&'static str),
+    // Keep one iterator per open container. A wide array needs the
+    // same stack space as an array with a single item.
+    enum Container<'a, I> {
+        Array(std::slice::Iter<'a, Value>),
+        Object(I),
     }
     let mut out = TextGrow::new(64);
     let mut ascii = true;
-    let mut todo = vec![Part::Value(v, false)];
-    while let Some(part) = todo.pop() {
-        let v = match part {
-            Part::Close(s) => {
-                out.push(s);
-                continue;
-            }
-            Part::Key(k, comma) => {
-                if comma {
-                    out.push(",");
-                }
-                json::string(&mut out, k);
-                out.push(":");
-                continue;
-            }
-            Part::Value(v, comma) => {
-                if comma {
-                    out.push(",");
-                }
-                v
-            }
-        };
+    let mut todo = Vec::new();
+    let mut v = v;
+    loop {
         let Value::Variant(tag, fields) = v else {
             panic!("expected a Json value, found {v:?}; the checker should prevent this");
         };
@@ -165,7 +155,7 @@ pub fn to_text(v: &Value) -> Value {
             NULL => out.push("null"),
             BOOL => out.push(if field().as_bool() { "true" } else { "false" }),
             INT => {
-                let _ = write!(out, "{}", field().as_int());
+                out.push(crate::text::int_digits(field().as_int(), &mut [0; 20]));
             }
             FLOAT => {
                 let f = field().as_f64();
@@ -183,34 +173,48 @@ pub fn to_text(v: &Value) -> Value {
             }
             ARRAY => {
                 out.push("[");
-                todo.push(Part::Close("]"));
-                // The items in order, then turned around, so the first is taken first.
-                let at = todo.len();
-                let items = field().as_list().values();
-                todo.extend(
-                    items
-                        .iter()
-                        .enumerate()
-                        .map(|(i, item)| Part::Value(item, i > 0)),
-                );
-                todo[at..].reverse();
+                todo.push(Container::Array(field().as_list().values().iter()));
             }
             OBJECT => {
                 out.push("{");
-                todo.push(Part::Close("}"));
-                let at = todo.len();
-                for (i, (k, item)) in field().as_map().iter().enumerate() {
-                    let (key, a) = k.as_text_ascii();
-                    ascii &= a;
-                    todo.push(Part::Key(key, i > 0));
-                    todo.push(Part::Value(item, false));
-                }
-                todo[at..].reverse();
+                todo.push(Container::Object(field().as_map().iter()));
             }
             other => panic!("Json has no case {other}; the checker should prevent this"),
         }
+        let mut comma = !matches!(*tag, ARRAY | OBJECT);
+        loop {
+            match todo.last_mut() {
+                None => return Value::Text(out.finish(ascii)),
+                Some(Container::Array(items)) => {
+                    if let Some(item) = items.next() {
+                        if comma {
+                            out.push(",");
+                        }
+                        v = item;
+                        break;
+                    }
+                    out.push("]");
+                }
+                Some(Container::Object(fields)) => {
+                    if let Some((key, item)) = fields.next() {
+                        if comma {
+                            out.push(",");
+                        }
+                        let (key, a) = key.as_text_ascii();
+                        ascii &= a;
+                        json::string(&mut out, key);
+                        out.push(":");
+                        v = item;
+                        break;
+                    }
+                    out.push("}");
+                }
+            }
+            todo.pop();
+            // The container just closed counts as an item of its parent.
+            comma = true;
+        }
     }
-    Value::Text(out.finish(ascii))
 }
 
 #[cfg(test)]

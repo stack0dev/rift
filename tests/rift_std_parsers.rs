@@ -241,6 +241,7 @@ effects { io }
 }
 
 fn check_parser_build(dir: TestDir, expected: &str) {
+    let _bound = common::Bound::new("parser runs and C build", common::WAIT_BOUND);
     let run = rift().arg("run").arg(&*dir).output().unwrap();
     assert!(
         run.status.success(),

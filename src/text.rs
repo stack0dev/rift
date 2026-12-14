@@ -95,10 +95,75 @@ pub fn trim_set(s: &str, ascii: bool, set: &str) -> Value {
     part(trimmed, ascii)
 }
 
+const SHORT_FIELD: usize = 16;
+
+/// Skip the cache for mostly distinct fields. Check at most 256 fields
+/// and 8 KiB. A partial field at the end can only affect this estimate.
+fn repeats_short_fields(s: &str, sep: u8) -> bool {
+    let mut sample = [None; 256];
+    let mut hits = 0;
+    for field in s.as_bytes()[..s.len().min(8192)]
+        .split(|&b| b == sep)
+        .take(256)
+    {
+        if field.len() > SHORT_FIELD {
+            continue;
+        }
+        let slot = &mut sample[crate::hash::bytes(field) as usize % 256];
+        if slot.replace(field) == Some(field) {
+            hits += 1;
+            if hits >= 8 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Share repeated short fields in a large split. Each lookup checks one
+/// slot. Collisions can cause a miss but cannot change the result.
+fn split_large(s: &str, ascii: bool, sep: char) -> Items {
+    const SLOTS: usize = 2048;
+    let mut slots: Vec<Option<Text>> = vec![None; SLOTS];
+    s.split(sep)
+        .map(|p| {
+            if p.len() > SHORT_FIELD {
+                return part(p, ascii);
+            }
+            let slot = &mut slots[crate::hash::bytes(p.as_bytes()) as usize % SLOTS];
+            if let Some(t) = slot
+                && t.as_str() == p
+            {
+                return Value::Text(t.clone());
+            }
+            let t = Text::new(p, ascii || p.is_ascii());
+            *slot = Some(t.clone());
+            Value::Text(t)
+        })
+        .collect()
+}
+
 #[inline]
 pub fn split(s: &str, ascii: bool, separator: &str) -> Result<Value, String> {
     if separator.is_empty() {
         return Err("text_split needs a separator that is not empty".into());
+    }
+    if let &[byte] = separator.as_bytes() {
+        let sep = char::from(byte);
+        if s.len() >= 65_536 && repeats_short_fields(s, byte) {
+            return Ok(Value::List(split_large(s, ascii, sep)));
+        }
+        if s.len() <= 64
+            && let Some((left, right)) = s.split_once(sep)
+            && !right.contains(sep)
+        {
+            return Ok(Value::List(
+                [part(left, ascii), part(right, ascii)]
+                    .into_iter()
+                    .collect(),
+            ));
+        }
+        return Ok(Value::List(s.split(sep).map(|p| part(p, ascii)).collect()));
     }
     Ok(Value::List(
         crate::search::split(s, separator)
@@ -129,9 +194,24 @@ pub fn replace(s: &str, ascii: bool, from: &str, to: &str) -> Result<Value, Stri
     if from.is_empty() {
         return Err("text_replace needs a text to replace that is not empty".into());
     }
-    let out = crate::search::replace(s, from, to);
-    let out_ascii = (ascii && to.is_ascii()) || out.is_ascii();
-    Ok(Value::text_of(out, out_ascii))
+    let mut matches = crate::search::matches(s, from);
+    let Some(first) = matches.next() else {
+        return Ok(Value::Text(Text::new(s, ascii)));
+    };
+    let mut out = crate::value::TextGrow::new(s.len() - from.len() + to.len());
+    let mut last = 0;
+    let mut out_ascii = to.is_ascii();
+    for at in std::iter::once(first).chain(matches) {
+        let part = &s[last..at];
+        out_ascii &= ascii || part.is_ascii();
+        out.push(part);
+        out.push(to);
+        last = at + from.len();
+    }
+    let tail = &s[last..];
+    out_ascii &= ascii || tail.is_ascii();
+    out.push(tail);
+    Ok(Value::Text(out.finish(out_ascii)))
 }
 
 pub fn chars(s: &str) -> Value {
@@ -144,7 +224,7 @@ pub fn chars(s: &str) -> Value {
 }
 
 pub fn codes(s: &str) -> Value {
-    Value::List(s.chars().map(|c| Value::Int(c as i64)).collect())
+    Value::List(Items::from_codes(s))
 }
 
 pub fn of_codes(codes: &Items) -> Result<Value, String> {
@@ -462,6 +542,20 @@ fn none() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn split_samples_short_fields_before_allocating_a_cache() {
+        let unique = (0..1000)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(!super::repeats_short_fields(&unique, b','));
+        assert!(!super::repeats_short_fields(
+            &"日本語日本語,".repeat(1000),
+            b','
+        ));
+        assert!(super::repeats_short_fields(&"a,é,,a,".repeat(1000), b','));
+    }
+
     #[test]
     fn the_digits_of_an_integer_are_what_format_writes() {
         let mut values = vec![

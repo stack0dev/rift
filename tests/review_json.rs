@@ -224,6 +224,23 @@ fn json_parse_keeps_every_allocation_it_makes_but_a_few_per_document() {
 }
 
 #[test]
+fn json_writer_resumes_each_container_and_keeps_key_order() {
+    for padding in ["", &" ".repeat(300)] {
+        let input = format!(
+            r#"{padding}{{"a":0,"é":[[],{{}},[1,{{"b":[]}},2]],"a":-9223372036854775808,"last":true}}"#
+        );
+        let text = json_value::to_text(&parsed(&input));
+        assert_eq!(
+            text.as_text_ascii(),
+            (
+                r#"{"a":-9223372036854775808,"é":[[],{},[1,{"b":[]},2]],"last":true}"#,
+                false
+            )
+        );
+    }
+}
+
+#[test]
 fn json_text_makes_a_fixed_number_of_allocations() {
     for n in [10, 1000] {
         let value = parsed(&records(n));

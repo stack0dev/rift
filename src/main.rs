@@ -587,13 +587,22 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     }
     let threads = args.num("threads", default_threads())?;
     let sources = read_sources(&args.positional)?;
-    let (mut ws, _) = Workspace::build(named_texts(&sources), threads);
+    // Only traces need a program hash. A run can transfer the source
+    // buffers to the checker because no other stage reads them.
+    let hash = if args.value("record").is_some() || args.value("replay").is_some() {
+        program_hash(&sources)
+    } else {
+        String::new()
+    };
+    let inputs = sources.into_iter().map(|s| (s.name, s.text)).collect();
+    let (mut ws, _) = Workspace::build(inputs, threads);
     if args.has("audit-proofs") {
         ws.audit_proofs();
     }
-    let hash = program_hash(&sources);
-    let errors: Vec<Located> = user_diagnostics(&ws)
+    let errors: Vec<Located> = ws
+        .errors()
         .into_iter()
+        .filter(Located::visible_to_user)
         .filter(|d| !rift::diag::is_lint(d.code))
         .collect();
     if !errors.is_empty() {

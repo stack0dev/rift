@@ -767,6 +767,33 @@ impl Items {
         fresh
     }
 
+    /// Write one integer per Unicode scalar into a single flat allocation.
+    pub(crate) fn from_codes(s: &str) -> Items {
+        if s.is_empty() {
+            return Items::new();
+        }
+        let len = s.chars().count();
+        let mut items = Items::allocate(Kind::Ints, len);
+        // SAFETY: The fresh list owns storage for len aligned i64 values.
+        // Its length remains zero until all slots have been initialized.
+        let slots = unsafe {
+            std::slice::from_raw_parts_mut(items.data().cast::<std::mem::MaybeUninit<i64>>(), len)
+        };
+        if len == s.len() {
+            for (slot, b) in slots.iter_mut().zip(s.bytes()) {
+                slot.write(i64::from(b));
+            }
+        } else {
+            for (slot, c) in slots.iter_mut().zip(s.chars()) {
+                slot.write(c as i64);
+            }
+        }
+        // SAFETY: Both iterators yield exactly len elements. Only items
+        // owns the allocation and the borrow of its slots has ended.
+        unsafe { items.set_len(len) };
+        items
+    }
+
     pub fn from_ints(words: &[i64]) -> Items {
         Items::from_words(Kind::Ints, words)
     }
@@ -1068,10 +1095,12 @@ impl FromIterator<Value> for Items {
                 // which is allowed to mix them, so this is not a checker bug.
                 items.make_values(1);
             }
-            items.reserve(1);
+            // This constructor owns the only reference until it returns.
+            if items.len() == items.cap() {
+                items.reserve(1);
+            }
             let len = items.len();
-            // SAFETY: `reserve` left the handle unique with room for one more element,
-            // and the kind holds `v`.
+            // SAFETY: The handle is unique, len is below capacity, and the kind holds v.
             unsafe {
                 items.write(len, v);
                 items.set_len(len + 1);
@@ -1892,6 +1921,16 @@ pub(crate) mod tests {
         assert_eq!(Kind::of_byte(Kind::Bools as u8), Some(Kind::Bools));
         assert_eq!(Kind::of_byte(Kind::Empty as u8), None);
         assert_eq!(Kind::of_byte(Kind::Bytes as u8), None);
+    }
+
+    #[test]
+    fn flat_character_codes_have_one_slot_per_scalar() {
+        for s in ["", "a\0z", "éあ🍎", "\u{7f}\u{80}\u{7ff}\u{800}\u{10ffff}"] {
+            let items = Items::from_codes(s);
+            let expected: Vec<i64> = s.chars().map(|c| c as i64).collect();
+            assert_eq!(items.int_slice().unwrap(), expected);
+            assert_eq!(items.cap(), expected.len());
+        }
     }
 
     #[test]

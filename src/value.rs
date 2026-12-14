@@ -281,7 +281,11 @@ impl Deref for Map {
 impl Map {
     /// An empty map with room for `n` entries.
     pub fn with_capacity(n: usize) -> Map {
-        Map(ManuallyDrop::new(Arc::new(MapData::with_capacity(n))))
+        Self::from_data(MapData::with_capacity(n))
+    }
+
+    pub(crate) fn from_data(data: MapData) -> Map {
+        Map(ManuallyDrop::new(Arc::new(data)))
     }
 
     /// The map to change: this one, if this is the only reference, or a copy.
