@@ -1705,6 +1705,8 @@ entries! {
     JoinDecimal => rt_join_decimal(|_, _| buf: take, sep: read, a: read, n: int, c: read) -> value ok =
         vm::stream::decimal(buf, sep, a, n, c);
     JoinFinish => rt_join_finish(|_, _| buf: read, sep: read) -> value ok = vm::stream::finish(buf, sep);
+    JoinRepeat => rt_join_repeat(|_, _| count: int, sep: read, item: take) -> value ok =
+        vm::stream::repeat(count, sep, item);
     JsonPush => rt_json_push(|_, _| buf: take, item: take) -> value ok = vm::stream::json_push(buf, item);
     JsonFinish => rt_json_finish(|_, _| buf: read) -> value ok = vm::stream::json_finish(buf);
     TextOfInt => rt_text_of_int(|cx, _| n: int) -> value ok = cx.rust.texts.decimal(n);

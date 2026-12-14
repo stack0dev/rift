@@ -1,0 +1,13 @@
+module short
+
+function main() -> Unit
+effects { io }
+{
+  var parts: List<Text> = []
+  var i = 0
+  while i < 500000 {
+    parts = list_push<Text>(parts, "q")
+    i = i + 1
+  }
+  print(text_of_int(text_length(text_join(parts, "|"))))
+}

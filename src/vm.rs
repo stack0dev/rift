@@ -849,6 +849,7 @@ pub enum Builtin {
     JoinThree,
     JoinDecimal,
     JoinFinish,
+    JoinRepeat,
     JsonPush,
     JsonFinish,
 }
@@ -1034,6 +1035,7 @@ pub(crate) const INTRINSICS: &[Row] = {
         rust("join.three", B::JoinThree, &[T, R, R, R, R], VALUE, OK),
         rust("join.decimal", B::JoinDecimal, &[T, R, R, I, R], VALUE, OK),
         rust("join.finish", B::JoinFinish, &[R, R], VALUE, OK),
+        rust("join.repeat", B::JoinRepeat, &[I, R, T], VALUE, OK),
         rust("json.push", B::JsonPush, &[T, T], VALUE, OK),
         rust("json.finish", B::JsonFinish, &[R], VALUE, OK),
     ]
@@ -1877,6 +1879,10 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
             args.read(4),
         ),
         Builtin::JoinFinish => stream::finish(args.read(0), args.read(1)),
+        Builtin::JoinRepeat => {
+            let item = args.take(2);
+            stream::repeat(int(args, 0), args.read(1), item)
+        }
         Builtin::JsonPush => stream::json_push(args.take(0), args.take(1)),
         Builtin::JsonFinish => stream::json_finish(args.read(0)),
         Builtin::TextOfInt => text_of_int(int(args, 0)),

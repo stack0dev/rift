@@ -1,8 +1,9 @@
-//! Stream a private list into a byte buffer if its only consumer is
-//! text_join or json_text(Json.Array(...)). The list never escapes.
+//! Replace private lists used only by text_join or json_text(Json.Array(...))
+//! with a count for repeated literals or a byte buffer for generated values.
 //! Keep every step at its original location, including the final call.
-use super::{End, Func, Inst, Kind, Op, Val, loops::Facts};
-use crate::check::SymbolId;
+use super::{Const, End, Func, Inst, Kind, Op, Proved, Val, loops::Facts};
+use crate::check::{IntKind, SymbolId};
+use crate::compile::Arith;
 use crate::value::{Bytes, Value};
 use crate::vm::Builtin;
 
@@ -63,6 +64,8 @@ pub(crate) fn lower(f: &Func, audit: bool) -> Option<Func> {
             };
             if source != list
                 || f.kind(value) != Kind::Value
+                || facts.uses[value.0 as usize] != 1
+                || !f.blocks[body].insts.iter().any(|i| i.dst == Some(value))
                 || facts.uses[root.0 as usize] != 1
                 || facts.uses[out.0 as usize] != 1
                 || !matches!(facts.def(root), Some(Op::MakeList {items}) if items.is_empty())
@@ -71,26 +74,27 @@ pub(crate) fn lower(f: &Func, audit: bool) -> Option<Func> {
             {
                 continue;
             }
-            let Some(consumer) = Consumer::find(f, &facts, exit, list) else {
+            let Some(consumer) = Consumer::find(f, &facts, exit, list, value) else {
                 continue;
             };
-            // A list can hold the same large value many times for the
-            // cost of one reference per element. Stream new values only.
-            if facts.uses[value.0 as usize] != 1
-                || !f.blocks[body].insts.iter().any(|i| i.dst == Some(value))
-                || !consumer.can_stream(f, &facts, value)
-            {
-                continue;
-            }
             let g = copy.get_or_insert_with(|| f.clone());
             let initial = g.blocks[entry]
                 .insts
-                .iter_mut()
-                .find(|i| i.dst == Some(root))?;
-            initial.op = Op::ConstValue(g.values.len() as u32);
-            g.values.push(Value::Bytes(Bytes::new()));
-
+                .iter()
+                .position(|i| i.dst == Some(root))?;
             let (push, finish) = match consumer.kind {
+                Output::Repeat(sep) => {
+                    g.blocks[entry].insts[initial].op = Op::Const(Const::Int(0));
+                    let item = count_push(g, body, root, list, out, value)?;
+                    // Load the literal once at the join. The join takes it.
+                    // The scalar count needs no drop.
+                    let tail = &mut g.blocks[exit].insts;
+                    tail.retain(|i| !matches!(i.op, Op::Drop {a} if a == list));
+                    let pos = tail.iter().position(|i| i.dst == Some(consumer.dst))?;
+                    tail[pos].op = consumer.call(Builtin::JoinRepeat, vec![list, sep, value]);
+                    tail.insert(pos, item);
+                    continue;
+                }
                 Output::Join(sep) => {
                     // The literal is immutable and the preheader always
                     // reaches the loop. Its drop stays after the join.
@@ -117,18 +121,14 @@ pub(crate) fn lower(f: &Func, audit: bool) -> Option<Func> {
                     )
                 }
             };
+            g.blocks[entry].insts[initial].op = Op::ConstValue(g.values.len() as u32);
+            g.values.push(Value::Bytes(Bytes::new()));
             for (block, dst, (builtin, args)) in [(body, out, push), (exit, consumer.dst, finish)] {
                 let inst = g.blocks[block]
                     .insts
                     .iter_mut()
                     .find(|i| i.dst == Some(dst))?;
-                inst.op = Op::CallExtern {
-                    func: consumer.func,
-                    types: Box::new([]),
-                    args,
-                    builtin: Some(builtin),
-                    borrows: builtin.row().reads(),
-                };
+                inst.op = consumer.call(builtin, args);
             }
         }
     }
@@ -138,51 +138,68 @@ pub(crate) fn lower(f: &Func, audit: bool) -> Option<Func> {
     Some(body)
 }
 
+/// Replace a push of a literal with a checked increment. Count actual
+/// iterations so the loop can use any condition. Keep every step in place.
+fn count_push(
+    g: &mut Func,
+    body: usize,
+    root: Val,
+    list: Val,
+    out: Val,
+    value: Val,
+) -> Option<Inst> {
+    for v in [root, list, out] {
+        g.kinds[v.0 as usize] = Kind::Int(IntKind::I64);
+    }
+    let one = Val(g.kinds.len() as u32);
+    g.kinds.push(Kind::Int(IntKind::I64));
+    let insts = &mut g.blocks[body].insts;
+    let literal = insts.iter_mut().find(|i| i.dst == Some(value))?;
+    let item = literal.clone();
+    literal.dst = Some(one);
+    literal.op = Op::Const(Const::Int(1));
+    insts.iter_mut().find(|i| i.dst == Some(out))?.op = Op::IntArith {
+        kind: IntKind::I64,
+        op: Arith::Add,
+        a: list,
+        b: one,
+        proved: Proved::NONE,
+    };
+    Some(item)
+}
+
 struct Consumer {
     func: SymbolId,
     dst: Val,
     kind: Output,
 }
 enum Output {
+    Repeat(Val),
     Join(Val),
     Json(Val),
 }
 
 impl Consumer {
-    fn can_stream(&self, f: &Func, facts: &Facts, value: Val) -> bool {
-        let literal_len = |v| {
+    fn call(&self, builtin: Builtin, args: Vec<Val>) -> Op {
+        Op::CallExtern {
+            func: self.func,
+            types: Box::new([]),
+            args,
+            builtin: Some(builtin),
+            borrows: builtin.row().reads(),
+        }
+    }
+
+    fn find(f: &Func, facts: &Facts, exit: usize, list: Val, value: Val) -> Option<Self> {
+        let literal = |v| {
             let &Op::ConstValue(k) = facts.def(v)? else {
                 return None;
             };
             let Value::Text(t) = &f.values[k as usize] else {
                 return None;
             };
-            Some(t.as_str().len())
+            Some(t.as_str())
         };
-        match self.kind {
-            Output::Join(sep) => {
-                let Some(len) = literal_len(sep) else {
-                    return false;
-                };
-                // A literal and its separator must fit in one list slot.
-                let slot = size_of::<Value>();
-                len <= slot
-                    && (matches!(
-                        facts.def(value),
-                        Some(
-                            Op::Concat { .. }
-                                | Op::CallExtern {
-                                    builtin: Some(Builtin::TextOfInt),
-                                    ..
-                                }
-                        )
-                    ) || literal_len(value).is_some_and(|n| n <= slot - len))
-            }
-            Output::Json(_) => matches!(facts.def(value), Some(Op::MakeVariant { .. })),
-        }
-    }
-
-    fn find(f: &Func, facts: &Facts, exit: usize, list: Val) -> Option<Self> {
         let insts = &f.blocks[exit].insts;
         let drops = |v| insts.iter().any(|i| matches!(i.op, Op::Drop {a} if a == v));
         let uses = |v: Val| facts.uses[v.0 as usize];
@@ -199,12 +216,30 @@ impl Consumer {
             let kind = match *builtin {
                 Builtin::TextJoin if args[0] == list && uses(list) == 3 && drops(list) => {
                     let sep = args[1];
-                    if !insts.iter().any(|i| i.dst == Some(sep)) {
+                    if literal(value).is_some() {
+                        Output::Repeat(sep)
+                    } else if literal(sep)?.len() <= size_of::<Value>()
+                        && insts.iter().any(|i| i.dst == Some(sep))
+                        && matches!(
+                            facts.def(value),
+                            Some(
+                                Op::Concat { .. }
+                                    | Op::CallExtern {
+                                        builtin: Some(Builtin::TextOfInt),
+                                        ..
+                                    }
+                            )
+                        )
+                    {
+                        Output::Join(sep)
+                    } else {
                         return None;
                     }
-                    Output::Join(sep)
                 }
-                Builtin::JsonText if uses(list) == 2 => {
+                Builtin::JsonText
+                    if uses(list) == 2
+                        && matches!(facts.def(value), Some(Op::MakeVariant { .. })) =>
+                {
                     let array = args[0];
                     let Some(Op::MakeVariant {
                         tag: crate::json_value::ARRAY,
@@ -346,11 +381,13 @@ mod tests {
     }
 
     #[test]
-    fn keep_lists_with_other_readers_and_dynamic_separators() {
+    fn only_repeated_literals_allow_a_dynamic_separator_and_other_readers_keep_the_list() {
         for (item, result, stream) in [
             (r#""""#, r#"text_join(parts, "¶")"#, true),
+            (r#""é""#, "text_join(parts, separator)", true),
+            (r#""x""#, r#"text_join(parts, separator) + parts[0]"#, false),
             ("separator", r#"text_join(parts, "¶")"#, false),
-            (r#""1234567890123456""#, r#"text_join(parts, "|")"#, false),
+            (r#""1234567890123456""#, r#"text_join(parts, "|")"#, true),
             ("text_of_int(i)", r#"text_join(parts, separator)"#, false),
             (
                 "text_of_int(i)",
@@ -377,7 +414,19 @@ function go(n: I64, separator: Text) -> Text {{
             );
             let (ws, _) = Workspace::build(vec![("t.rift".into(), src.clone())], 1);
             let f = ws.typed(ws.lookup("t", "go").unwrap()).unwrap();
-            assert_eq!(lower(f, ws.audits_proofs()).is_some(), stream, "{src}");
+            let result = lower(f, ws.audits_proofs());
+            assert_eq!(result.is_some(), stream, "{src}");
+            if let Some(body) = result {
+                let mut ops = body.blocks.iter().flat_map(|b| &b.insts).map(|i| &i.op);
+                assert!(!ops.clone().any(|op| matches!(op, Op::ListPush { .. })));
+                assert!(ops.any(|op| matches!(
+                    op,
+                    Op::CallExtern {
+                        builtin: Some(Builtin::JoinRepeat),
+                        ..
+                    }
+                )));
+            }
         }
     }
 }

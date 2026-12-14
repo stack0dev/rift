@@ -112,9 +112,22 @@ keeps its overflow check unless the compiler proves that it fits.
 In `strings` and `wordfreq`, native `rift run` can write each new piece
 of text to a buffer. The loop must start with an empty list. It must
 append one piece per pass. Only `text_join` can read the list. The
-separator must be a short literal. The compiler keeps the list for
-shared inputs and long literals. The buffer and the final text both
+separator must be a short literal. The buffer and the final text both
 use memory during the last copy.
+
+If the loop appends the same text literal on each pass, native Rift
+can count the pushes instead. It still executes each loop step.
+At the join, it uses the count and separator to write the final text
+in one allocation. The separator can come from a function argument.
+Rift keeps the list if another operation reads it.
+
+The following control joins 500,000 copies of one letter with a
+one-character separator. It prints the length, 999,999. This control
+is separate from the scorecard.
+
+```sh
+target/release/rift run bench/lang/controls/short.rift
+```
 
 In `json`, native `rift run` can write each new object to a buffer
 before the next pass. The loop must build a private list for a single

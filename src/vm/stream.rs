@@ -97,3 +97,48 @@ impl Write for Row<'_> {
         Ok(())
     }
 }
+
+/// Join a repeated literal in one allocation. Copy short runs in blocks
+/// so each small piece does not need its own pair of writes.
+pub(crate) fn repeat(count: i64, sep: &Value, item: Value) -> Value {
+    if count == 0 {
+        return Value::text("");
+    }
+    if count == 1 {
+        return item;
+    }
+    let (part, ascii) = item.as_text_ascii();
+    let (sep, sep_ascii) = sep.as_text_ascii();
+    let stride = part.len() + sep.len();
+    if stride == 0 {
+        return item;
+    }
+    let copies = count as usize - 1;
+    let len = stride
+        .checked_mul(copies)
+        .and_then(|n| n.checked_add(part.len()))
+        .expect("joined text too large");
+    Value::Text(Text::build(len, ascii && sep_ascii, |out| {
+        out.push(part);
+        const BLOCK: usize = 512;
+        let batch = (BLOCK / stride).min(copies);
+        if batch > 1 {
+            let mut buf = [0; BLOCK];
+            let buf = &mut buf[..batch * stride];
+            for pair in buf.chunks_exact_mut(stride) {
+                pair[..sep.len()].copy_from_slice(sep.as_bytes());
+                pair[sep.len()..].copy_from_slice(part.as_bytes());
+            }
+            let block = std::str::from_utf8(buf).expect("complete UTF-8 strings");
+            for _ in 0..copies / batch {
+                out.push(block);
+            }
+            out.push(&block[..(copies % batch) * stride]);
+        } else {
+            for _ in 0..copies {
+                out.push(sep);
+                out.push(part);
+            }
+        }
+    }))
+}

@@ -1543,3 +1543,37 @@ function ranges(n: I64) -> I64 {
         }
     }
 }
+
+#[test]
+fn repeated_literals_count_actual_pushes_and_keep_the_separator() {
+    let src = program(
+        r#"
+function repeat(n: I64, sep: Text) -> Text {
+  var parts: List<Text> = []
+  var i = n
+  while i > 0 {
+    parts = list_push<Text>(parts, "界")
+    i = i - 3
+  }
+  return text_join(parts, sep) + sep
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let entry = ws.lookup("t", "repeat").unwrap();
+    for sep in ["", "∕", &"x".repeat(510)] {
+        for n in [0, 1, 5, 255, 256, 257, 1025] {
+            let args = [Value::Int(n * 3 - 1), Value::text(sep)];
+            let case = format!("repeat {n}, {} separator bytes", sep.len());
+            let full = agree_in_every_mode(&ws, entry, &args, None, &case);
+            let expected = vec!["界"; n as usize].join(sep) + sep;
+            assert_eq!(full.result, text_result(&expected), "{case}");
+            if n <= 5 {
+                for limit in 1..=full.steps {
+                    agree_in_every_mode(&ws, entry, &args, Some(limit), &case);
+                    no_leak(&ws, entry, &args, Native::Typed, Some(limit), &case);
+                }
+            }
+        }
+    }
+}
