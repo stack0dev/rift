@@ -2901,6 +2901,83 @@ fn compare_aot_with_bytecode(name: &str, source: &str) -> String {
 }
 
 #[test]
+fn aot_c_repeated_search_invalidates_the_index_on_a_new_text() {
+    let code = compare_aot_with_bytecode(
+        "repeated_search",
+        r#"module repeated_search
+
+function main() -> Unit
+effects { io }
+{
+  var prefix = "abcd"
+  var n = 0
+  while n < 16 {
+    prefix = prefix + prefix
+    n = n + 1
+  }
+  for marker in ["x", "yy", "zzz", "wwww"] {
+    const text = prefix + marker + "é東京/target!" + marker
+    var misses = 0
+    var i = 0
+    while i < 32 {
+      if !text_contains(text, "absent string") { misses = misses + 1 }
+      i = i + 1
+    }
+    const needle = marker + "é東京/target!"
+    print(if text_contains(text, needle) { "hit" } else { "miss" })
+    print(if text_contains(text, "xé東京/target!") { "x" } else { "other" })
+    print(text_of_int(misses))
+    match text_find(text, needle) {
+      Some(at) => print(text_of_int(at))
+      None => print("missing")
+    }
+    match text_find_from(text, needle, 262145) {
+      Some(_) => print("unexpected")
+      None => print("past")
+    }
+  }
+}
+"#,
+    );
+    assert!(code.contains("rift_search_lookup(&_search"));
+}
+
+#[test]
+fn aot_c_join_formats_only_single_use_texts_in_place() {
+    let code = compare_aot_with_bytecode(
+        "streamed_format",
+        r#"module streamed_format
+
+function rows(n: I64) -> Text {
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    parts = list_push<Text>(parts, "é" + text_of_int(i - 1) + "/" + text_of_int(i * 7))
+    i = i + 1
+  }
+  return text_join(parts, " | ")
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(rows(0))
+  print(rows(5))
+  var texts: List<Text> = []
+  var i = 0
+  while i < 3 {
+    const shared = "shared" + text_of_int(i)
+    texts = list_push<Text>(texts, shared + shared)
+    i = i + 1
+  }
+  print(text_join(texts, " "))
+}
+"#,
+    );
+    assert!(code.contains("rift_sb_put_i64(&_buf_"));
+}
+
+#[test]
 fn aot_c_split_fields_keep_their_input_and_match_bytecode() {
     let code = compare_aot_with_bytecode(
         "split_tests",

@@ -2242,23 +2242,24 @@ static int64_t rift_text_length(RiftVal a) {
   return count;
 }
 
-static bool rift_text_contains(RiftVal hay, RiftVal needle) {
-  const char *sh = rift_text_str(hay), *sn = rift_text_str(needle);
-  size_t lh = rift_text_byte_len(hay), ln = rift_text_byte_len(needle);
-  if (ln == 0) return true;
-  if (ln > lh) return false;
-  if (ln == 1) return memchr(sh, (unsigned char)sn[0], lh) != NULL;
+static size_t rift_search_scan(const char *sh, size_t lh, const char *sn, size_t ln) {
+  if (ln == 0) return 0;
+  if (ln > lh) return SIZE_MAX;
+  if (ln == 1) {
+    const char *hit = memchr(sh, (unsigned char)sn[0], lh);
+    return hit ? (size_t)(hit - sh) : SIZE_MAX;
+  }
   if (ln == 2) {
     const char *p = sh, *limit = sh + (lh - 2);
     int b0 = (unsigned char)sn[0];
     unsigned char b1 = (unsigned char)sn[1];
     while (p <= limit) {
       const char *hit = (const char *)memchr(p, b0, (size_t)(limit - p) + 1);
-      if (!hit) return false;
-      if ((unsigned char)hit[1] == b1) return true;
+      if (!hit) return SIZE_MAX;
+      if ((unsigned char)hit[1] == b1) return (size_t)(hit - sh);
       p = hit + 1;
     }
-    return false;
+    return SIZE_MAX;
   }
 #ifdef __aarch64__
   if (lh >= ln + 16) {
@@ -2279,15 +2280,15 @@ static bool rift_text_contains(RiftVal hay, RiftVal needle) {
         uint8_t lanes[16];
         vst1q_u8(lanes, m);
         for (int k = 0; k < 16; k++) {
-          if (lanes[k] && memcmp(sh + i + (size_t)k, sn, ln) == 0) return true;
+          if (lanes[k] && memcmp(sh + i + (size_t)k, sn, ln) == 0) return i + (size_t)k;
         }
       }
       i += 16;
     }
     for (; i <= max_start; i++) {
-      if (sh[i + p1] == sn[p1] && sh[i + p2] == sn[p2] && memcmp(sh + i, sn, ln) == 0) return true;
+      if (sh[i + p1] == sn[p1] && sh[i + p2] == sn[p2] && memcmp(sh + i, sn, ln) == 0) return i;
     }
-    return false;
+    return SIZE_MAX;
   }
 #elif defined(RIFT_HAS_SSE2)
   if (lh >= ln + 16) {
@@ -2314,15 +2315,15 @@ static bool rift_text_contains(RiftVal hay, RiftVal needle) {
 #else
         size_t k = (size_t)__builtin_ctz(mask);
 #endif
-        if (memcmp(sh + i + k, sn, ln) == 0) return true;
+        if (memcmp(sh + i + k, sn, ln) == 0) return i + k;
         mask &= mask - 1;
       }
       i += 16;
     }
     for (; i <= max_start; i++) {
-      if (sh[i + p1] == sn[p1] && sh[i + p2] == sn[p2] && memcmp(sh + i, sn, ln) == 0) return true;
+      if (sh[i + p1] == sn[p1] && sh[i + p2] == sn[p2] && memcmp(sh + i, sn, ln) == 0) return i;
     }
-    return false;
+    return SIZE_MAX;
   }
 #endif
   size_t probe = ln - 2;
@@ -2333,14 +2334,112 @@ static bool rift_text_contains(RiftVal hay, RiftVal needle) {
   const char *limit = sh + (lh - ln) + probe;
   while (p <= limit) {
     const char *hit = (const char *)memchr(p, pbyte, (size_t)(limit - p) + 1);
-    if (!hit) return false;
+    if (!hit) return SIZE_MAX;
     if ((unsigned char)hit[-1] == prev && (unsigned char)hit[1] == last) {
       const char *start = hit - probe;
-      if (memcmp(start, sn, ln - 2) == 0) return true;
+      if (memcmp(start, sn, ln - 2) == 0) return (size_t)(start - sh);
     }
     p = hit + 1;
   }
-  return false;
+  return SIZE_MAX;
+}
+
+static bool rift_text_contains(RiftVal hay, RiftVal needle) {
+  return rift_search_scan(rift_text_str(hay), rift_text_byte_len(hay),
+                          rift_text_str(needle), rift_text_byte_len(needle)) != SIZE_MAX;
+}
+
+/* One index per C frame. The compiler invalidates it whenever the
+   source variable is defined again. It holds offsets, never text data.
+   See src/search/repeated.rs for the corresponding native search. */
+typedef struct {
+  struct { uint32_t head, count; } buckets[65536];
+  uint32_t next[];
+} RiftSearchIndex;
+
+typedef struct {
+  const RiftVal *source;
+  size_t scanned;
+  RiftSearchIndex *index;
+} RiftSearch;
+
+static void rift_search_reset(RiftSearch *s) {
+  free(s->index);
+  *s = (RiftSearch){0};
+}
+
+static uint16_t rift_search_bucket(const char *p) {
+  uint64_t word = 0;
+  for (unsigned i = 0; i < 6; ++i) word |= (uint64_t)(unsigned char)p[i] << (8 * i);
+  return (uint16_t)((word * UINT64_C(0x9e3779b97f4a7c15)) >> 48);
+}
+
+/* Absolute byte position of the first match at or after start. */
+static size_t rift_search_lookup(RiftSearch *s, const RiftVal *source, RiftVal needle, size_t start) {
+  size_t len = rift_text_byte_len(*source), n = rift_text_byte_len(needle);
+  const char *h = rift_text_str(*source), *p = rift_text_str(needle);
+  if (!s || len < 256 * 1024 || len > 16 * 1024 * 1024 || n < 9 || n > 256 || len - start < n)
+    goto scan;
+  if (s->source != source) {
+    rift_search_reset(s);
+    s->source = source;
+  }
+  if (!s->index) {
+    size_t at = rift_search_scan(h + start, len - start, p, n);
+    s->scanned += at == SIZE_MAX ? len - start : at;
+    if (s->scanned >= 24 * len) {
+      s->scanned = 0;
+      /* The length cap bounds the allocation and all sample numbers. */
+      size_t count = (len - 6) / 4 + 1;
+      RiftSearchIndex *idx = calloc(1, sizeof(*idx) + count * sizeof(uint32_t));
+      if (idx) {
+        for (size_t i = count; i != 0; --i) {
+          uint16_t k = rift_search_bucket(h + (i - 1) * 4);
+          idx->next[i - 1] = idx->buckets[k].head;
+          idx->buckets[k].head = (uint32_t)i;
+          idx->buckets[k].count++;
+        }
+        s->index = idx;
+      }
+    }
+    return at == SIZE_MAX ? SIZE_MAX : at + start;
+  }
+
+  const RiftSearchIndex *idx = s->index;
+  size_t best = SIZE_MAX, budget = (len - start) / (4 * n);
+  if (budget > 4096) budget = 4096;
+  /* For each possible alignment use the least frequent six-byte
+     sample. A match must include that sample at an indexed position. */
+  for (size_t r = 0; r < 4; ++r) {
+    size_t offset = r;
+    uint16_t k = rift_search_bucket(p + r);
+    for (size_t i = r + 4; i + 6 <= n; i += 4) {
+      uint16_t other = rift_search_bucket(p + i);
+      if (idx->buckets[other].count < idx->buckets[k].count) {
+        offset = i;
+        k = other;
+      }
+    }
+    for (uint32_t link = idx->buckets[k].head; link; link = idx->next[link - 1]) {
+      if (!budget) goto scan;
+      --budget;
+      size_t pos = (link - 1) * 4;
+      if (pos < offset + start) continue;
+      size_t at = pos - offset;
+      if (at >= best || at > len - n) break;
+      if (!memcmp(h + at, p, n)) {
+        best = at;
+        if (at == start) return at;
+        break;
+      }
+    }
+  }
+  return best;
+
+scan: {
+    size_t at = rift_search_scan(h + start, len - start, p, n);
+    return at == SIZE_MAX ? SIZE_MAX : at + start;
+  }
 }
 
 static bool rift_text_starts_with(RiftVal s, RiftVal pref) {
@@ -4330,11 +4429,9 @@ static size_t rift_utf8_encode_one(uint32_t cp, uint8_t out[4]) {
   return 4;
 }
 
-static RiftVal rift_text_find_from(RiftVal hay_v, RiftVal needle_v, int64_t from_cp) {
-  const uint8_t *hay = (const uint8_t *)rift_text_str(hay_v);
-  size_t hlen = rift_text_byte_len(hay_v);
-  const uint8_t *ned = (const uint8_t *)rift_text_str(needle_v);
-  size_t nlen = rift_text_byte_len(needle_v);
+static RiftVal rift_search_find(RiftSearch *s, const RiftVal *source, RiftVal needle_v, int64_t from_cp) {
+  const uint8_t *hay = (const uint8_t *)rift_text_str(*source);
+  size_t hlen = rift_text_byte_len(*source);
   if (from_cp < 0) rift_trap("text_find_from: start out of range");
   size_t byte_pos = 0;
   int64_t cp_idx = 0;
@@ -4345,16 +4442,15 @@ static RiftVal rift_text_find_from(RiftVal hay_v, RiftVal needle_v, int64_t from
     cp_idx++;
   }
   if (cp_idx < from_cp) rift_trap("text_find_from: start out of range");
-  if (nlen == 0) return rift_val_some(rift_val_int(from_cp));
-  if (nlen > hlen - byte_pos) return rift_val_variant_unit(1);
-  while (byte_pos + nlen <= hlen) {
-    if (memcmp(hay + byte_pos, ned, nlen) == 0) return rift_val_some(rift_val_int(cp_idx));
-    uint32_t cp = 0;
-    size_t step = rift_utf8_decode_one(hay + byte_pos, hlen - byte_pos, &cp);
-    byte_pos += step ? step : 1;
-    cp_idx++;
-  }
-  return rift_val_variant_unit(1);
+  size_t at = rift_search_lookup(s, source, needle_v, byte_pos);
+  if (at == SIZE_MAX) return rift_val_variant_unit(1);
+  /* A valid UTF-8 pattern can only match at a character boundary. */
+  for (size_t i = byte_pos; i < at; ++i) cp_idx += (hay[i] & 0xc0) != 0x80;
+  return rift_val_some(rift_val_int(cp_idx));
+}
+
+static RiftVal rift_text_find_from(RiftVal hay_v, RiftVal needle_v, int64_t from_cp) {
+  return rift_search_find(NULL, &hay_v, needle_v, from_cp);
 }
 
 static RiftVal rift_text_find(RiftVal hay_v, RiftVal needle_v) {
@@ -7810,6 +7906,9 @@ fn emit_func_def(
                 let _ = writeln!(out, "  }}");
             }
             End::Return(v) => {
+                if plan.is_some_and(|p| !p.searches.is_empty()) {
+                    out.push_str("  rift_search_reset(&_search);\n");
+                }
                 if json_pool {
                     out.push_str("  rift_region_free(_json_pool);\n");
                 }

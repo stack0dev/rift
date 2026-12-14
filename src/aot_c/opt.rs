@@ -17,6 +17,7 @@ pub(super) struct Plan {
     pub(super) trees: BTreeSet<trees::Tree>,
     pub(super) tree_builder: bool,
     pub(super) json_pool: bool,
+    pub(super) searches: BTreeSet<Val>,
     omit_drop: BTreeSet<Val>,
     packed: BTreeSet<Val>,
     splits: BTreeSet<Val>,
@@ -89,6 +90,37 @@ impl Plan {
                     plan.fold_sum(&facts, funcs, inst);
                 }
                 match &inst.op {
+                    // Only index a text defined by an instruction in another
+                    // block. Parameters can change on an edge without running
+                    // the invalidation in emit. A local definition in this
+                    // block would reset the index on every pass.
+                    Op::CallExtern {
+                        builtin:
+                            Some(
+                                kind @ (vm::Builtin::TextContains
+                                | vm::Builtin::TextFind
+                                | vm::Builtin::TextFindFrom),
+                            ),
+                        args,
+                        ..
+                    } if facts.def(args[0]).is_some()
+                        && !block.insts.iter().any(|op| op.dst == Some(args[0])) =>
+                    {
+                        let (text, part) = (args[0], args[1]);
+                        if plan.searches.is_empty() {
+                            plan.declarations.push_str("  RiftSearch _search = {0};\n");
+                        }
+                        plan.searches.insert(text);
+                        let code = if *kind == vm::Builtin::TextContains {
+                            format!(
+                                "{d} = rift_search_lookup(&_search, &{text}, {part}, 0) != SIZE_MAX;"
+                            )
+                        } else {
+                            let from = args.get(2).map_or_else(|| "0".into(), |v| vname(*v));
+                            format!("{d} = rift_search_find(&_search, &{text}, {part}, {from});")
+                        };
+                        plan.code.insert(d, code);
+                    }
                     // Lowering boxes each element of a literal. Recover the flat
                     // layout used by list_push when all elements are integers.
                     Op::MakeList { items } if !items.is_empty() => {
@@ -240,6 +272,19 @@ impl Plan {
     }
 
     pub(super) fn emit(&self, out: &mut String, inst: &Inst) -> bool {
+        // Reset before any replacement code, including fused definitions.
+        let source = match inst.op {
+            Op::Drop { a } => Some(a),
+            _ => inst.dst,
+        };
+        if let Some(v) = source
+            && self.searches.contains(&v)
+        {
+            let _ = writeln!(
+                out,
+                "  if (_search.source == &{v}) rift_search_reset(&_search);"
+            );
+        }
         if let Some(d) = inst.dst
             && let Some(code) = self.code.get(&d)
         {

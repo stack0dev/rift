@@ -48,13 +48,28 @@ pub fn slice(s: &str, ascii: bool, start: i64, end: i64) -> Result<Value, String
 }
 
 pub fn find(s: &str, ascii: bool, part: &str) -> Value {
-    match crate::search::find(s, part) {
+    found(s, ascii, crate::search::find(s, part))
+}
+
+pub(crate) fn found(s: &str, ascii: bool, position: Option<usize>) -> Value {
+    match position {
         Some(b) => some(Value::Int(char_of(s, ascii, b) as i64)),
         None => none(),
     }
 }
 
 pub fn find_from(s: &str, ascii: bool, part: &str, from: i64) -> Result<Value, String> {
+    find_from_with(s, ascii, from, |start| {
+        crate::search::find(&s[start..], part)
+    })
+}
+
+pub(crate) fn find_from_with(
+    s: &str,
+    ascii: bool,
+    from: i64,
+    find: impl FnOnce(usize) -> Option<usize>,
+) -> Result<Value, String> {
     let Some(start) = usize::try_from(from)
         .ok()
         .and_then(|i| byte_of(s, ascii, i))
@@ -65,7 +80,7 @@ pub fn find_from(s: &str, ascii: bool, part: &str, from: i64) -> Result<Value, S
         ));
     };
     let tail = &s[start..];
-    Ok(match crate::search::find(tail, part) {
+    Ok(match find(start) {
         Some(b) => some(Value::Int((from as usize + char_of(tail, ascii, b)) as i64)),
         None => none(),
     })

@@ -122,6 +122,7 @@ pub struct Rust<'c> {
     /// How each prelude function called as a function value runs, by symbol, found on
     /// its first call.
     value_externs: Vec<Option<Extern>>,
+    search: crate::search::repeated::Repeated,
     /// The arguments of a built-in call, reused so a call does not allocate.
     args: Vec<Value>,
     /// The steps the task took from the run's budget (`Counters::limit`), which grows
@@ -209,6 +210,7 @@ impl<'c> Context<'c> {
                 error_path: outside.error_path,
                 externs: Vec::new(),
                 value_externs: Vec::new(),
+                search: Default::default(),
                 args: Vec::new(),
                 limit,
                 stop: None,
@@ -1694,11 +1696,16 @@ entries! {
     TextLength => rt_text_length(|_, _| s: read) -> int ok = vm::text_length(s);
     TextSlice => rt_text_slice(|_, _| s: read, start: int, end: int) -> value fails =
         vm::text_slice(s, start, end);
-    TextFind => rt_text_find(|_, _| s: read, part: read) -> value ok = vm::text_find(s, part);
-    TextFindFrom => rt_text_find_from(|_, _| s: read, part: read, from: int) -> value fails =
-        vm::text_find_from(s, part, from);
-    TextContains => rt_text_contains(|_, _| s: read, part: read) -> bool ok =
-        vm::text_contains(s, part);
+    TextFind => rt_text_find(|cx, _| s: read, part: read) -> value ok = {
+        let (text, ascii) = s.as_text_ascii();
+        crate::text::found(text, ascii, cx.rust.search.find(s, part.as_text(), 0))
+    };
+    TextFindFrom => rt_text_find_from(|cx, _| s: read, part: read, from: int) -> value fails = {
+        let (text, ascii) = s.as_text_ascii();
+        crate::text::find_from_with(text, ascii, from, |start| cx.rust.search.find(s, part.as_text(), start))
+    };
+    TextContains => rt_text_contains(|cx, _| s: read, part: read) -> bool ok =
+        cx.rust.search.contains(s, part.as_text());
     TextStartsWith => rt_text_starts_with(|_, _| s: read, prefix: read) -> bool ok =
         vm::text_starts_with(s, prefix);
     TextEndsWith => rt_text_ends_with(|_, _| s: read, suffix: read) -> bool ok =

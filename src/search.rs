@@ -27,6 +27,12 @@
 //! 8 p + 5 m for p positions scanned, which is at most 13 times the text's length,
 //! because p and m are each at most that length.
 
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod repeated;
+
 /// The rank of each byte value, from 0 for the rarest. It was made by counting each
 /// byte value in the 279 files tracked in this repository at commit `3537d85`
 /// (3,229,104 bytes of Rust, Rift, Markdown, and other source): `RANK[b]` is the number

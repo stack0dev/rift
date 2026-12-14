@@ -70,9 +70,24 @@ These optimizations apply to other programs with the same operations.
   tree after the traversal. The long-lived tree keeps its reference counts.
 - In `json`, the parser can share object keys within a read-only result.
   It checks the bytes before it reuses a key.
+- In `strings`, the C backend writes literals and decimal integers directly
+  into the join buffer when each temporary text has a single use.
 - In `records`, the compiler can calculate the remainder once after a sum.
   It checks the list length and the range of the operands. If the checks
   fail, it runs the original fold with its integer overflow checks.
+
+Both native `rift run` and the C backend can index a text after repeated
+searches. This applies to `strings`. The Rust and Go programs call their
+standard substring search functions for each query. The result includes
+the cost of building the index and the benefit of reusing it.
+
+Rift considers texts from 256 KiB to 16 MiB and patterns of 9 to 256 bytes.
+It builds the index after scanning the equivalent of 24 full texts. It
+samples six bytes at every fourth position and checks each candidate
+against the full pattern. A long chain of candidates triggers a direct scan.
+The index uses about one byte per input byte plus 512 KiB. Native execution
+can retain one indexed text per run. Compiled C can keep one index per
+function call and clears it when the source variable changes.
 
 ### Tuned implementations
 

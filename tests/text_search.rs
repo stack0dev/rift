@@ -168,3 +168,36 @@ fn programs_search_long_texts_at_the_first_and_last_positions() {
         .collect();
     assert_eq!(run(body), expected);
 }
+
+#[test]
+fn repeated_search_keeps_character_positions_and_the_first_match() {
+    let body = r#"
+  var prefix = "é日"
+  var i = 0
+  while i < 16 {
+    prefix = prefix + prefix
+    i = i + 1
+  }
+  const text = prefix + "first日second:first日second"
+  var hits = 0
+  var n = 0
+  while n < 30 {
+    if text_contains(text, "first日second") { hits = hits + 1 }
+    n = n + 1
+  }
+  print(text_of_int(hits))
+  match text_find(text, "first日second") {
+    Some(at) => print(text_of_int(at))
+    None => print("missing")
+  }
+  for start in [0, 131072, 131073, 131085, 131086] {
+    match text_find_from(text, "first日second", start) {
+      Some(at) => print(text_of_int(at))
+      None => print("missing")
+    }
+  }"#;
+    assert_eq!(
+        run(body),
+        "30\n131072\n131072\n131072\n131085\n131085\nmissing\n"
+    );
+}

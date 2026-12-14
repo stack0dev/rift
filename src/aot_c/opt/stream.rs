@@ -94,7 +94,11 @@ impl Plan {
                             append,
                             "if (!_first_{out}) rift_sb_putn(&{buf}, {lit}, strlen({lit})); _first_{out} = false; "
                         );
-                        if let Some([a, b, c]) = pieces(&f.blocks[body].insts, out, value, facts) {
+                        let insts = &f.blocks[body].insts;
+                        if let Some((code, removed)) = formatted(f, facts, insts, value, &buf) {
+                            append.push_str(&code);
+                            skipped = removed;
+                        } else if let Some([a, b, c]) = pieces(insts, out, value, facts) {
                             omit_value = true;
                             for v in [a, b, c] {
                                 let len = literal_width(f, facts, v).map_or_else(
@@ -162,6 +166,7 @@ impl Plan {
                     continue;
                 }
                 for v in skipped {
+                    self.omit_drop.insert(v);
                     self.code.insert(v, String::new());
                 }
                 if omit_value {
@@ -210,6 +215,64 @@ fn literal_width(f: &Func, facts: &Facts, v: Val) -> Option<usize> {
         }
     }
     width
+}
+
+// Write a row made of literals and decimal integers into the join buffer.
+// The push takes the root. Each other text must have exactly one use
+// by its parent and a local drop. Keep the integer computations in place.
+fn formatted(
+    f: &Func,
+    facts: &Facts,
+    insts: &[Inst],
+    root: Val,
+    buf: &str,
+) -> Option<(String, Vec<Val>)> {
+    let mut pending = vec![root];
+    let mut removed = Vec::new();
+    let mut code = String::new();
+    while let Some(v) = pending.pop() {
+        if removed.len() >= 32 || !insts.iter().any(|i| i.dst == Some(v)) {
+            return None;
+        }
+        let uses = facts.uses[v.0 as usize];
+        if v == root {
+            if uses != 1 {
+                return None;
+            }
+        } else if uses != 2
+            || !insts
+                .iter()
+                .any(|i| matches!(i.op, Op::Drop { a } if a == v))
+        {
+            return None;
+        }
+        match facts.def(v)? {
+            Op::Concat { a, b } => {
+                pending.push(*b);
+                pending.push(*a);
+            }
+            Op::CallExtern {
+                builtin: Some(vm::Builtin::TextOfInt),
+                args,
+                ..
+            } => {
+                let _ = write!(code, "rift_sb_put_i64(&{buf}, {}); ", args[0]);
+            }
+            Op::ConstValue(k) => {
+                let Value::Text(text) = &f.values[*k as usize] else {
+                    return None;
+                };
+                let s = text.as_str();
+                if s.contains('\0') {
+                    return None;
+                }
+                let _ = write!(code, "rift_sb_putn(&{buf}, {}, {}); ", c_escape(s), s.len());
+            }
+            _ => return None,
+        }
+        removed.push(v);
+    }
+    Some((code, removed))
 }
 
 fn pieces(insts: &[Inst], out: Val, value: Val, facts: &Facts) -> Option<[Val; 3]> {
