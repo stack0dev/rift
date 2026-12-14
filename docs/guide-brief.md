@@ -85,10 +85,10 @@ example add(2, 3) == 5
 ## Static Proofs (`rift stops` & `--deny-open`)
 - `rift check --deny-open [PATH]` fails if any non-law stop site (integer overflow, div/rem by zero, out-of-bounds index/slice) remains `open` or `fails` (use `rift check --policy` with `block_unproved_laws` to also gate unproved laws). Run `rift stops [PATH]` to inspect remaining open sites.
 - Straight-line interval analysis flows through `requires` clauses and early-return guards (`if x < 0 || x > MAX { return Err(...) }`).
-- **Record fields:** bind a field to a local `const` (`const q = f.qty`) before guarding and using it — the prover narrows local `const` bindings, not repeated `f.qty` field reads.
+- **Record fields:** the prover tracks accessed integer and container fields of record locals directly (`if f.qty > 0 { return 100 / f.qty }`, `if i >= 0 && i < list_length(f.items) { return f.items[i] }`, `if f.lo <= f.hi { return f.hi - f.lo }`) and updates them cleanly on reassignment (`f = Order { ..f, qty: q }`).
 - **Loops:** mutable `var` accumulators widen across iterations. To keep zero open stop sites in loops, use checked ops (`int_add_checked`, `int_sub_checked`, `int_mul_checked`, `int_div_checked`, `int_rem_checked` — return `Option<I64>` and emit zero stop sites) or bound both operands independently before arithmetic so their maxima fit in `I64` (e.g., `if x < 0 || x > 1000000000 || acc < 0 || acc > 1000000000000 { return Err(...) }`).
 - **Division & indexing:** guard `b > 0` (or `b != 0` with `b != -1` or a dividend range excluding `I64::MIN`) before `a / b` or `a % b`. Iterate lists with `for x in xs` or `for i in list_range(0, list_length<T>(xs))`, or guard `i >= 0 && i < list_length<T>(xs)` right before `xs[i]` / `list_set<T>(xs, i, v)`.
-- **Laws:** write `law name(x: I64, ...) requires <bounds> { return <bool> }` over pure integer core helpers with `requires`/`ensures` rather than matching through `Result` wrappers. Keep `law`s to 1–3 parameters with wide bounds (4+ tightly coupled `requires` can trip `LAW006` random sampling).
+- **Laws:** write `law name(x: I64, ...) requires <bounds> { return <bool> }` over pure integer core helpers with `requires`/`ensures` rather than matching through `Result` wrappers. Linear integer inequalities in `requires` (ranges, ordering chains `a <= b && b <= c`, and sums `a + b <= 1000`) guide input sampling automatically while still verifying every input against the full `requires`.
 
 ## Tasks, Channels, Select
 - `const t = spawn f(a, b)` → `Task<R>`; `wait<R>(t)` returns `R`.

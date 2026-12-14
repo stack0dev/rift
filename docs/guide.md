@@ -1130,7 +1130,12 @@ of a law is one of:
   `map_set` and `map_empty`. Each value is cut to 200 characters.
 - Stopped by a run-time error or the step limit: `LAW002`, with the parameter values, the
   call stack, innermost call first, at most eight calls, and the input.
-- The `requires` let fewer than 20 of the 200 inputs through: `LAW006`.
+- The `requires` let fewer than 20 of the 200 inputs through: `LAW006`. For integer
+  parameters constrained by linear inequalities (`>=`, `>`, `<=`, `<`, differences, or
+  sums such as `lo <= hi && hi <= 1000` or `a + b <= 100`), the generator samples inside
+  those bounds (while still mixing boundary values and checking every input against the
+  full `requires` clauses). Exact equalities (`n == 12345`) and unsatisfiable predicates
+  still trip `LAW006`.
 
 Rift keeps the results, as for examples. It runs a law again only when the text of the
 law, or of a definition the law uses, changes.
@@ -2423,9 +2428,12 @@ every task waiting, a `list_range` that needs more memory than there is.
 
 What the checker knows at a site:
 
-- The range of each integer name, and for each pair of integer names and lengths
-  (`list_length`, `bytes_length`, `text_length`, `map_size` of a name) how far apart
-  they can be: `i < list_length<I64>(xs)`, `start <= end`, `at + 2 <= bytes_length(b)`.
+- The range of each integer name, each accessed integer or container field of a record
+  local (`r.qty`, `list_length(r.items)`), and for each pair of integer names, record
+  fields, and lengths (`list_length`, `bytes_length`, `text_length`, `map_size`) how far
+  apart they can be: `i < list_length<I64>(xs)`, `start <= end`, `r.lo <= r.hi`,
+  `at + 2 <= bytes_length(b)`. Reassigning a record variable updates or resets its tracked
+  fields.
 - What the conditions on the way say: `if`, `while`, `match` on a number, `&&`, `||`,
   `!`, and an `if` or `match` that returns early.
 - The `requires` of the function. Inside the function they are true.

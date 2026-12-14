@@ -557,7 +557,7 @@ requires n > 0 && n < 1000
     ws.run_examples();
     assert_eq!(
         results(&ws),
-        "test.rift:18:5 LAW001 law `f_grows` is false | repairs:  | notes: n: 1; case 17 of 200\nexamples (2, 0) laws (1, 1)"
+        "test.rift:18:5 LAW001 law `f_grows` is false | repairs:  | notes: n: 1; case 1 of 200\nexamples (2, 0) laws (1, 1)"
     );
     assert_eq!(ws.chunk_builds(), 0);
 }
