@@ -118,6 +118,12 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
         </div>
         {hasTuning && tuned && <p className="chart-note">* tuned {rival.label} code. all other rows use the original code.</p>}
         <Workloads data={core} label="core" {...selection} />
+        {core.strings?.[rivalId] && (
+          <p className="chart-note">
+            The strings test includes 1,000 searches. Rift builds and reuses an index during the run.
+            {hasTuning && ` ${rivalId === "rust" ? "Rust" : "Go"} searches the text for each query.`}
+          </p>
+        )}
         <Workloads data={extra} label="additional" {...selection} />
       </div>
       <p className="foot">
