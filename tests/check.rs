@@ -168,7 +168,11 @@ fn type_errors_have_stable_codes() {
             "TYP002",
         ),
         (
-            "function id<T>(v: T) -> T\n{\n  return v\n}\n\nfunction f() -> I64\n{\n  return id(1)\n}\n",
+            "function id<T>(v: T) -> T\n{\n  return v\n}\n\nfunction f() -> I64\n{\n  return id<I64, Text>(1)\n}\n",
+            "TYP003",
+        ),
+        (
+            "function f() -> Unit\n{\n  const _ = map_empty()\n}\n",
             "TYP003",
         ),
         ("function f() -> U8\n{\n  return 300\n}\n", "TYP010"),
