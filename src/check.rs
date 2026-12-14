@@ -262,6 +262,46 @@ fn unify_type_arg(param: &Ty, actual: &Ty, inferred: &mut [Option<Ty>]) -> bool 
     }
 }
 
+/// Substitutes every `Ty::Param(i)` in `t` using `inferred`, returning `None` if any
+/// referenced type parameter has not been inferred yet.
+fn subst_if_resolved(t: &Ty, inferred: &[Option<Ty>]) -> Option<Ty> {
+    Some(match t {
+        Ty::Param(i) => inferred.get(*i as usize)?.as_ref()?.clone(),
+        Ty::Option(x) => Ty::Option(Box::new(subst_if_resolved(x, inferred)?)),
+        Ty::Result(a, b) => Ty::Result(
+            Box::new(subst_if_resolved(a, inferred)?),
+            Box::new(subst_if_resolved(b, inferred)?),
+        ),
+        Ty::List(x) => Ty::List(Box::new(subst_if_resolved(x, inferred)?)),
+        Ty::Map(k, v) => Ty::Map(
+            Box::new(subst_if_resolved(k, inferred)?),
+            Box::new(subst_if_resolved(v, inferred)?),
+        ),
+        Ty::Task(x) => Ty::Task(Box::new(subst_if_resolved(x, inferred)?)),
+        Ty::Channel(x) => Ty::Channel(Box::new(subst_if_resolved(x, inferred)?)),
+        Ty::Named(id, args) => {
+            let mut out = Vec::with_capacity(args.len());
+            for a in args {
+                out.push(subst_if_resolved(a, inferred)?);
+            }
+            Ty::Named(*id, out)
+        }
+        Ty::Fn(f) => {
+            let mut params = Vec::with_capacity(f.params.len());
+            for p in &f.params {
+                params.push(subst_if_resolved(p, inferred)?);
+            }
+            let ret = subst_if_resolved(&f.ret, inferred)?;
+            Ty::Fn(Box::new(FnTy {
+                params,
+                ret,
+                effects: f.effects,
+            }))
+        }
+        other => other.clone(),
+    })
+}
+
 pub const EFFECT_NAMES: [&str; 8] = [
     "io", "net", "fs", "clock", "random", "env", "process", "ffi",
 ];
@@ -2603,164 +2643,42 @@ impl<'a> BodyCk<'a> {
         }
     }
 
-    /// Returns `true` when bare built-in or prelude type name `name` is not shadowed by a
-    /// type parameter or a definition in the current module, recording the incremental
-    /// dependency so adding/removing a shadowing definition re-checks this body.
-    fn bare_type_unshadowed(&mut self, name: &str) -> bool {
-        if self.sig.tparams.iter().any(|tp| **tp == *name) {
-            return false;
+    /// Priority tier for checking arguments when inferring omitted call-site type arguments:
+    /// 0 = concrete/non-contextual, 1 = numeric literals (adapt if context is known, else `I64`),
+    /// 2 = strictly contextual (`[]`, `None`, `Ok`/`Err`, `map_empty()`, `channel(...)`).
+    fn expr_infer_tier(&self, id: ExprId) -> u8 {
+        match &self.ex(id).kind {
+            ExprKind::List(items) if items.is_empty() => 2,
+            ExprKind::Name(n) if &*n.text == "None" => 2,
+            ExprKind::Call {
+                callee,
+                targs,
+                args,
+                ..
+            } if targs.is_empty() => match &self.ex(*callee).kind {
+                ExprKind::Name(n)
+                    if matches!(&*n.text, "Ok" | "Err")
+                        || (&*n.text == "map_empty" && args.is_empty())
+                        || (&*n.text == "channel" && args.len() == 1) =>
+                {
+                    2
+                }
+                ExprKind::Field(_, n)
+                    if (&*n.text == "map_empty" && args.is_empty())
+                        || (&*n.text == "channel" && args.len() == 1) =>
+                {
+                    2
+                }
+                _ => 0,
+            },
+            ExprKind::Int(_) => 1,
+            ExprKind::Unary(UnOp::Neg, inner)
+                if matches!(self.ex(*inner).kind, ExprKind::Int(_)) =>
+            {
+                1
+            }
+            _ => 0,
         }
-        match self.env.modules.lookup(self.r.scope.module, name) {
-            Some(sym) => {
-                self.r.deps.syms.push(sym);
-                false
-            }
-            None => {
-                self.r
-                    .deps
-                    .missing
-                    .push((self.r.scope.module, Box::from(name)));
-                true
-            }
-        }
-    }
-
-    /// Formats `t` as valid Rift source in the current module for an auto-repair, or
-    /// returns `None` when the type cannot be written unambiguously here.
-    fn show_repair_ty(&mut self, t: &Ty) -> Option<String> {
-        Some(match t {
-            Ty::Unit => "Unit".into(),
-            Ty::Bool => "Bool".into(),
-            Ty::Text => "Text".into(),
-            Ty::Bytes => "Bytes".into(),
-            Ty::F64 => "F64".into(),
-            Ty::Int(k) => k.name().into(),
-            Ty::Listener => {
-                if !self.bare_type_unshadowed("Listener") {
-                    return None;
-                }
-                "Listener".into()
-            }
-            Ty::Conn => {
-                if !self.bare_type_unshadowed("Conn") {
-                    return None;
-                }
-                "Conn".into()
-            }
-            Ty::UdpSocket => {
-                if !self.bare_type_unshadowed("UdpSocket") {
-                    return None;
-                }
-                "UdpSocket".into()
-            }
-            Ty::Named(id, args) => {
-                let h = self.r.header(*id)?;
-                let visible = h.module == self.r.scope.module
-                    || Some(h.module) == self.env.prelude
-                    || self
-                        .r
-                        .scope
-                        .imports
-                        .iter()
-                        .any(|imp| self.env.modules.get(imp) == Some(h.module));
-                if !visible {
-                    return None;
-                }
-                let shadowed_by_tparam = self.sig.tparams.iter().any(|tp| **tp == *h.name);
-                let name = if h.module == self.r.scope.module {
-                    if shadowed_by_tparam {
-                        format!("{}.{}", self.env.modules.names[h.module as usize], h.name)
-                    } else {
-                        h.name.to_string()
-                    }
-                } else if Some(h.module) == self.env.prelude {
-                    if !self.bare_type_unshadowed(&h.name) {
-                        return None;
-                    }
-                    h.name.to_string()
-                } else {
-                    self.qualified(*id)
-                };
-                if args.is_empty() {
-                    name
-                } else {
-                    let shown: Option<Vec<String>> =
-                        args.iter().map(|a| self.show_repair_ty(a)).collect();
-                    format!("{name}<{}>", shown?.join(", "))
-                }
-            }
-            Ty::Option(x) => format!("Option<{}>", self.show_repair_ty(x)?),
-            Ty::Result(a, b) => format!(
-                "Result<{}, {}>",
-                self.show_repair_ty(a)?,
-                self.show_repair_ty(b)?
-            ),
-            Ty::List(x) => format!("List<{}>", self.show_repair_ty(x)?),
-            Ty::Task(x) => {
-                if !self.bare_type_unshadowed("Task") {
-                    return None;
-                }
-                format!("Task<{}>", self.show_repair_ty(x)?)
-            }
-            Ty::Channel(x) => {
-                if !self.bare_type_unshadowed("Channel") {
-                    return None;
-                }
-                format!("Channel<{}>", self.show_repair_ty(x)?)
-            }
-            Ty::Map(k, v) => format!(
-                "Map<{}, {}>",
-                self.show_repair_ty(k)?,
-                self.show_repair_ty(v)?
-            ),
-            Ty::Fn(f) => {
-                if f.effects.contains(Effects::SPREAD) {
-                    return None;
-                }
-                if f.effects.0 != 0 && matches!(&f.ret, Ty::Fn(_)) {
-                    return None;
-                }
-                let params: Option<Vec<String>> =
-                    f.params.iter().map(|p| self.show_repair_ty(p)).collect();
-                let mut out = format!(
-                    "fn({}) -> {}",
-                    params?.join(", "),
-                    self.show_repair_ty(&f.ret)?
-                );
-                if f.effects.0 != 0 {
-                    let items: Vec<&str> = f.effects.names();
-                    out.push_str(&format!(" effects {{ {} }}", items.join(", ")));
-                }
-                out
-            }
-            Ty::Param(i) => self.sig.tparams.get(*i as usize)?.to_string(),
-            Ty::Error => return None,
-        })
-    }
-
-    /// Infers explicit type arguments for a generic call that omitted `<...>`, returning
-    /// their Rift source representations only when every type parameter resolves cleanly.
-    fn infer_call_type_args(
-        &mut self,
-        sig: &FnSig,
-        arg_tys: &[Ty],
-        expected: Option<&Ty>,
-    ) -> Option<Vec<String>> {
-        let mut inferred: Vec<Option<Ty>> = vec![None; sig.tparams.len()];
-        for ((_, param_ty), actual_ty) in sig.params.iter().zip(arg_tys) {
-            if !unify_type_arg(param_ty, actual_ty, &mut inferred) {
-                return None;
-            }
-        }
-        if let Some(exp) = expected
-            && !unify_type_arg(&sig.ret, exp, &mut inferred)
-        {
-            return None;
-        }
-        inferred
-            .iter()
-            .map(|slot| self.show_repair_ty(slot.as_ref()?))
-            .collect()
     }
 
     fn expect_ty(&mut self, expected: &Ty, actual: &Ty, span: Span) {
@@ -3935,8 +3853,7 @@ impl<'a> BodyCk<'a> {
                 }
                 match self.r.lookup(None, n) {
                     Found::Sym(id) => {
-                        let direct = self.ex(callee).span.end == n.span.end;
-                        self.call_symbol(at, id, n, span, targs, args, inout_args, expected, direct)
+                        self.call_symbol(at, id, n, span, targs, args, inout_args, expected)
                     }
                     Found::Missing => {
                         self.unknown_name(n);
@@ -3966,10 +3883,7 @@ impl<'a> BodyCk<'a> {
                 {
                     return match self.r.lookup(Some(m), name) {
                         Found::Sym(id) => {
-                            let direct = self.ex(callee).span.end == name.span.end;
-                            self.call_symbol(
-                                at, id, name, span, targs, args, inout_args, expected, direct,
-                            )
+                            self.call_symbol(at, id, name, span, targs, args, inout_args, expected)
                         }
                         _ => {
                             self.args_unknown(args);
@@ -4058,50 +3972,39 @@ impl<'a> BodyCk<'a> {
         args: &'a [ExprId],
         inout_args: &'a [u16],
         expected: Option<&Ty>,
-        direct_callee: bool,
     ) -> Ty {
         match self.r.iface(id) {
             Some(Iface::Function(sig)) => {
                 self.resolved(at, Res::Call(id));
                 let mut need = sig.effects;
-                if targs.len() != sig.tparams.len() {
+                let inferring = targs.is_empty() && !sig.tparams.is_empty();
+                if !inferring && targs.len() != sig.tparams.len() {
                     let msg = format!(
                         "`{}` takes {} type argument(s), but {} were given",
                         name.text,
                         sig.tparams.len(),
                         targs.len()
                     );
-                    let mut d = Diag::error("TYP003", msg, span)
-                        .note("Rift does not infer type arguments in calls; write them, for example `first<I64>(items)`");
-                    let arg_tys: Vec<Ty> = args.iter().map(|&a| self.expr(a, None)).collect();
-                    if direct_callee
-                        && targs.is_empty()
-                        && !sig.tparams.is_empty()
-                        && args.len() == sig.params.len()
-                        && let Some(inferred) = self.infer_call_type_args(sig, &arg_tys, expected)
-                    {
-                        let inserted = format!("<{}>", inferred.join(", "));
-                        let at_end = Span {
-                            start: name.span.end,
-                            end: name.span.end,
-                        };
-                        d = d.repair(Repair::new(
-                            "insert_type_args",
-                            format!("Insert `{inserted}`"),
-                            vec![Edit::def(at_end, inserted)],
-                        ));
-                    }
-                    self.err(d);
+                    self.err(Diag::error("TYP003", msg, span));
+                    self.args_unknown(args);
                     return Ty::Error;
                 }
-                let tys: Vec<Ty> = targs
-                    .iter()
-                    .map(|t| {
-                        let ty = self.r.resolve_type(t, self.tparams());
-                        self.r.check_system_ty(&ty, t.span);
-                        ty
-                    })
-                    .collect();
+                let mut inferred: Vec<Option<Ty>> = if inferring {
+                    let mut slots = vec![None; sig.tparams.len()];
+                    if let Some(exp) = expected {
+                        let _ = unify_type_arg(&sig.ret, exp, &mut slots);
+                    }
+                    slots
+                } else {
+                    targs
+                        .iter()
+                        .map(|t| {
+                            let ty = self.r.resolve_type(t, self.tparams());
+                            self.r.check_system_ty(&ty, t.span);
+                            Some(ty)
+                        })
+                        .collect()
+                };
                 let header = self.r.header(id);
                 let prelude = header.filter(|h| Some(h.module) == self.env.prelude);
                 if self.r.scope.profile == Profile::System {
@@ -4145,11 +4048,17 @@ impl<'a> BodyCk<'a> {
                         .note("a channel holds up to its capacity of values (0 makes an unbuffered rendezvous channel); `send` waits while it is full");
                     self.err(d);
                 }
+                let mut arg_results: Vec<Option<(Ty, bool)>> = vec![None; args.len()];
                 if args.len() != sig.params.len() {
                     let params: Vec<String> = sig
                         .params
                         .iter()
-                        .map(|(n, t)| format!("{n}: {}", self.show(&subst(t, &tys))))
+                        .map(|(n, t)| {
+                            let shown = subst_if_resolved(t, &inferred)
+                                .map(|resolved| self.show(&resolved))
+                                .unwrap_or_else(|| self.show(t));
+                            format!("{n}: {shown}")
+                        })
                         .collect();
                     let msg = format!(
                         "`{}` takes {} argument(s), but {} were given",
@@ -4167,130 +4076,184 @@ impl<'a> BodyCk<'a> {
                     let mut seen_inout: Vec<usize> = Vec::new();
                     let mut inout_linear: Vec<(usize, Span)> = Vec::new();
                     let lambda_base = self.lambdas.last().map_or(0, |f| f.base);
-                    for (i, (a, (pname, pt))) in args.iter().zip(&sig.params).enumerate() {
-                        let expected = subst(pt, &tys);
-                        let is_inout_param = sig.inout.contains(&(i as u16));
-                        let is_inout_arg = inout_args.contains(&(i as u16));
-                        let aspan = self.ex(*a).span;
-                        if is_inout_param && !is_inout_arg {
-                            self.err(
-                                Diag::error(
-                                    "SYS006",
-                                    format!(
-                                        "parameter `{pname}` of `{}` is `inout`; pass it with `inout`",
-                                        name.text
-                                    ),
-                                    aspan,
-                                )
-                                .note("write `inout <var>` at the call site"),
-                            );
-                        } else if !is_inout_param && is_inout_arg {
-                            self.err(Diag::error(
-                                "SYS006",
-                                format!(
-                                    "parameter `{pname}` of `{}` is not `inout`; remove `inout`",
-                                    name.text
-                                ),
-                                aspan,
-                            ));
-                        }
-                        if is_inout_param {
-                            if self.in_contract {
+                    let max_tier = if inferring { 2 } else { 0 };
+                    for tier in 0..=max_tier {
+                        for (i, (a, (pname, pt))) in args.iter().zip(&sig.params).enumerate() {
+                            if arg_results[i].is_some() {
+                                continue;
+                            }
+                            let maybe_exp = subst_if_resolved(pt, &inferred);
+                            if inferring && maybe_exp.is_none() && self.expr_infer_tier(*a) > tier {
+                                continue;
+                            }
+                            let is_inout_param = sig.inout.contains(&(i as u16));
+                            let is_inout_arg = inout_args.contains(&(i as u16));
+                            let aspan = self.ex(*a).span;
+                            if is_inout_param && !is_inout_arg {
+                                self.err(
+                                    Diag::error(
+                                        "SYS006",
+                                        format!(
+                                            "parameter `{pname}` of `{}` is `inout`; pass it with `inout`",
+                                            name.text
+                                        ),
+                                        aspan,
+                                    )
+                                    .note("write `inout <var>` at the call site"),
+                                );
+                            } else if !is_inout_param && is_inout_arg {
                                 self.err(Diag::error(
                                     "SYS006",
                                     format!(
-                                        "cannot call `{}` with `inout` parameters in a contract or example",
+                                        "parameter `{pname}` of `{}` is not `inout`; remove `inout`",
                                         name.text
                                     ),
                                     aspan,
                                 ));
-                                self.expect_expr(*a, &expected);
-                                continue;
                             }
-                            if let ExprKind::Name(an) = &self.ex(*a).kind {
-                                if let Some(idx) = self.locals.find(&an.text) {
-                                    if idx < lambda_base {
+                            let (found, checked) = if is_inout_param {
+                                if self.in_contract {
+                                    self.err(Diag::error(
+                                        "SYS006",
+                                        format!(
+                                            "cannot call `{}` with `inout` parameters in a contract or example",
+                                            name.text
+                                        ),
+                                        aspan,
+                                    ));
+                                    if let Some(exp) = &maybe_exp {
+                                        let found = self.expr(*a, Some(exp));
+                                        self.expect_ty(exp, &found, aspan);
+                                        (found, true)
+                                    } else {
+                                        let found = self.expr(*a, None);
+                                        let _ = unify_type_arg(pt, &found, &mut inferred);
+                                        (found, false)
+                                    }
+                                } else if let ExprKind::Name(an) = &self.ex(*a).kind {
+                                    if let Some(idx) = self.locals.find(&an.text) {
+                                        if idx < lambda_base {
+                                            self.err(Diag::error(
+                                                "SYS006",
+                                                format!(
+                                                    "cannot pass outer variable `{}` as `inout` from inside a function value",
+                                                    an.text
+                                                ),
+                                                an.span,
+                                            ));
+                                        }
+                                        if !self.locals[idx].mutable {
+                                            self.err(
+                                                Diag::error(
+                                                    "SYS006",
+                                                    format!(
+                                                        "`inout` argument `{}` must be a mutable `var` or `inout` parameter",
+                                                        an.text
+                                                    ),
+                                                    an.span,
+                                                )
+                                                .note("declare it with `var` to pass it as `inout`"),
+                                            );
+                                        }
+                                        if seen_inout.contains(&idx) {
+                                            self.err(
+                                                Diag::error(
+                                                    "SYS006",
+                                                    format!(
+                                                        "`{}` cannot be passed as `inout` more than once in the same call",
+                                                        an.text
+                                                    ),
+                                                    an.span,
+                                                )
+                                                .note("`inout` references must be exclusive (no aliasing)"),
+                                            );
+                                        } else {
+                                            seen_inout.push(idx);
+                                        }
+                                        if self.locals[idx].linear
+                                            && self.locals[idx].consumed.is_some()
+                                        {
+                                            self.err(Diag::error(
+                                                "SYS005",
+                                                format!(
+                                                    "linear value `{}` was already consumed and cannot be passed as `inout`",
+                                                    an.text
+                                                ),
+                                                an.span,
+                                            ));
+                                        }
+                                        self.locals[idx].used = true;
+                                        self.locals[idx].assigned = true;
+                                        let found = self.locals[idx].ty.clone();
+                                        self.ann.tys[a.0 as usize] = found.clone();
+                                        if self.locals[idx].linear {
+                                            inout_linear.push((idx, an.span));
+                                        }
+                                        if let Some(exp) = &maybe_exp {
+                                            self.expect_ty(exp, &found, an.span);
+                                            (found, true)
+                                        } else {
+                                            let _ = unify_type_arg(pt, &found, &mut inferred);
+                                            (found, false)
+                                        }
+                                    } else {
                                         self.err(Diag::error(
                                             "SYS006",
                                             format!(
-                                                "cannot pass outer variable `{}` as `inout` from inside a function value",
+                                                "`inout` argument `{}` must be a mutable local variable",
                                                 an.text
                                             ),
                                             an.span,
                                         ));
-                                    }
-                                    if !self.locals[idx].mutable {
-                                        self.err(
-                                            Diag::error(
-                                                "SYS006",
-                                                format!(
-                                                    "`inout` argument `{}` must be a mutable `var` or `inout` parameter",
-                                                    an.text
-                                                ),
-                                                an.span,
-                                            )
-                                            .note("declare it with `var` to pass it as `inout`"),
-                                        );
-                                    }
-                                    if seen_inout.contains(&idx) {
-                                        self.err(
-                                            Diag::error(
-                                                "SYS006",
-                                                format!(
-                                                    "`{}` cannot be passed as `inout` more than once in the same call",
-                                                    an.text
-                                                ),
-                                                an.span,
-                                            )
-                                            .note("`inout` references must be exclusive (no aliasing)"),
-                                        );
-                                    } else {
-                                        seen_inout.push(idx);
-                                    }
-                                    if self.locals[idx].linear
-                                        && self.locals[idx].consumed.is_some()
-                                    {
-                                        self.err(Diag::error(
-                                            "SYS005",
-                                            format!(
-                                                "linear value `{}` was already consumed and cannot be passed as `inout`",
-                                                an.text
-                                            ),
-                                            an.span,
-                                        ));
-                                    }
-                                    self.locals[idx].used = true;
-                                    self.locals[idx].assigned = true;
-                                    let found = self.locals[idx].ty.clone();
-                                    self.ann.tys[a.0 as usize] = found.clone();
-                                    self.expect_ty(&expected, &found, an.span);
-                                    if self.locals[idx].linear {
-                                        inout_linear.push((idx, an.span));
+                                        if let Some(exp) = &maybe_exp {
+                                            let found = self.expr(*a, Some(exp));
+                                            self.expect_ty(exp, &found, aspan);
+                                            (found, true)
+                                        } else {
+                                            let found = self.expr(*a, None);
+                                            let _ = unify_type_arg(pt, &found, &mut inferred);
+                                            (found, false)
+                                        }
                                     }
                                 } else {
                                     self.err(Diag::error(
                                         "SYS006",
-                                        format!(
-                                            "`inout` argument `{}` must be a mutable local variable",
-                                            an.text
-                                        ),
-                                        an.span,
+                                        "`inout` argument must be a mutable local variable",
+                                        aspan,
                                     ));
-                                    self.expect_expr(*a, &expected);
+                                    if let Some(exp) = &maybe_exp {
+                                        let found = self.expr(*a, Some(exp));
+                                        self.expect_ty(exp, &found, aspan);
+                                        (found, true)
+                                    } else {
+                                        let found = self.expr(*a, None);
+                                        let _ = unify_type_arg(pt, &found, &mut inferred);
+                                        (found, false)
+                                    }
                                 }
+                            } else if sig.spread.contains(&(i as u16)) {
+                                // The argument may have any effects; the caller pays for them.
+                                if let Some(exp) = &maybe_exp {
+                                    need.0 |= self.spread_argument(*a, exp).0;
+                                    (self.ann.tys[a.0 as usize].clone(), true)
+                                } else {
+                                    let found = self.expr(*a, None);
+                                    if let Ty::Fn(f) = &found {
+                                        need.0 |= f.effects.0;
+                                    }
+                                    let _ = unify_type_arg(pt, &found, &mut inferred);
+                                    (found, false)
+                                }
+                            } else if let Some(exp) = &maybe_exp {
+                                let found = self.expr(*a, Some(exp));
+                                self.expect_ty(exp, &found, aspan);
+                                (found, true)
                             } else {
-                                self.err(Diag::error(
-                                    "SYS006",
-                                    "`inout` argument must be a mutable local variable",
-                                    aspan,
-                                ));
-                                self.expect_expr(*a, &expected);
-                            }
-                        } else if sig.spread.contains(&(i as u16)) {
-                            // The argument may have any effects; the caller pays for them.
-                            need.0 |= self.spread_argument(*a, &expected).0;
-                        } else {
-                            self.expect_expr(*a, &expected);
+                                let found = self.expr(*a, None);
+                                let _ = unify_type_arg(pt, &found, &mut inferred);
+                                (found, false)
+                            };
+                            arg_results[i] = Some((found, checked));
                         }
                     }
                     for (idx, aspan) in inout_linear {
@@ -4306,12 +4269,71 @@ impl<'a> BodyCk<'a> {
                         }
                     }
                 }
+                let tys: Vec<Ty> = if inferring {
+                    if inferred.iter().any(Option::is_none) {
+                        let any_arg_err =
+                            arg_results.iter().flatten().any(|(t, _)| ty_has_error(t));
+                        if !any_arg_err && args.len() == sig.params.len() {
+                            let missing: Vec<&str> = sig
+                                .tparams
+                                .iter()
+                                .zip(&inferred)
+                                .filter_map(|(p, slot)| slot.is_none().then_some(&**p))
+                                .collect();
+                            let msg = format!(
+                                "cannot infer type argument(s) `{}` for `{}`; write them explicitly",
+                                missing.join(", "),
+                                name.text
+                            );
+                            let example = format!(
+                                "{}<{}>(...)",
+                                name.text,
+                                sig.tparams
+                                    .iter()
+                                    .map(|p| &**p)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            );
+                            self.err(Diag::error("TYP003", msg, span).note(format!(
+                                "for example `{example}`, or give the receiving variable a type"
+                            )));
+                        }
+                        self.require_effects(need, &name.text, span);
+                        return Ty::Error;
+                    }
+                    let resolved: Vec<Ty> = inferred.into_iter().map(Option::unwrap).collect();
+                    for ty in &resolved {
+                        self.r.check_system_ty(ty, span);
+                    }
+                    for (i, ((a, (_, pt)), res)) in
+                        args.iter().zip(&sig.params).zip(&arg_results).enumerate()
+                    {
+                        if let Some((found, false)) = res {
+                            let expected_arg = subst(pt, &resolved);
+                            let target = if sig.spread.contains(&(i as u16))
+                                && let Ty::Fn(ft) = &expected_arg
+                            {
+                                Ty::Fn(Box::new(FnTy {
+                                    effects: Effects(u16::MAX),
+                                    ..(**ft).clone()
+                                }))
+                            } else {
+                                expected_arg
+                            };
+                            self.expect_ty(&target, found, self.ex(*a).span);
+                        }
+                    }
+                    resolved
+                } else {
+                    inferred.into_iter().map(Option::unwrap).collect()
+                };
                 self.require_effects(need, &name.text, span);
                 if self.r.header(id).map(|h| h.module) == self.env.prelude
                     && let Some((i, bound)) = bound_of(&name.text)
-                    && let (Some(t), Some(te)) = (tys.get(i), targs.get(i))
+                    && let Some(t) = tys.get(i)
                 {
-                    self.check_bound(bound, t, te.span);
+                    let bspan = targs.get(i).map_or(span, |te| te.span);
+                    self.check_bound(bound, t, bspan);
                     self.ann.call_types.insert(at.0, tys.clone().into());
                 }
                 subst(&sig.ret, &tys)

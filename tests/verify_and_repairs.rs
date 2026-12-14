@@ -46,8 +46,8 @@ fn run_rift(what: &str, cmd: &mut Command) -> Output {
 }
 
 #[test]
-fn generic_call_omitting_type_args_gets_inferred_repair_and_rift_fix_resolves_it() {
-    let dir = TempDir::new("generic-repair");
+fn generic_call_omitting_type_args_infers_natively_and_passes_verify() {
+    let dir = TempDir::new("generic-infer");
     let src = "\
 module app
 
@@ -64,74 +64,25 @@ function demo(xs: List<I64>, m: Map<Text, I64>) -> I64 {
 ";
     std::fs::write(dir.path().join("app.rift"), src).unwrap();
 
-    // Before fix: `rift verify --json` reports fixable repairs and ok=false.
+    // Generic calls omitting `<...>` now infer cleanly and pass `rift verify --json` directly.
     let out = run_rift(
-        "verify before fix",
+        "verify inferred generic calls",
         Command::new(rift_bin())
             .args(["verify", "--json"])
             .arg(dir.path()),
     );
-    assert!(!out.status.success());
+    assert!(
+        out.status.success(),
+        "verify failed on inferred generic calls: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let v: Json = json::parse(&String::from_utf8(out.stdout).unwrap()).unwrap();
-    assert_eq!(v.get("ok"), Some(&Json::Bool(false)));
-    let fixable = match v.get("fixable_repairs") {
-        Some(Json::Num(s)) => s.parse::<usize>().unwrap(),
-        other => panic!("expected numeric fixable_repairs, got {other:?}"),
-    };
-    assert!(
-        fixable >= 5,
-        "expected >=5 inferred generic type-arg repairs, got {fixable}: {v}"
-    );
-
-    // `rift fix` applies all inferred generic type arguments cleanly.
-    let fix_out = run_rift(
-        "rift fix generic calls",
-        Command::new(rift_bin())
-            .args(["fix", "--json"])
-            .arg(dir.path()),
-    );
-    assert!(
-        fix_out.status.success(),
-        "rift fix failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&fix_out.stdout),
-        String::from_utf8_lossy(&fix_out.stderr)
-    );
-    let fixed_src = std::fs::read_to_string(dir.path().join("app.rift")).unwrap();
-    assert!(fixed_src.contains("list_push<I64>(xs, 42)"), "{fixed_src}");
-    assert!(fixed_src.contains("list_length<I64>(ys)"), "{fixed_src}");
-    assert!(
-        fixed_src.contains("map_get<Text, I64>(m, \"k\")"),
-        "{fixed_src}"
-    );
-    assert!(fixed_src.contains("map_empty<Text, I64>()"), "{fixed_src}");
-    assert!(fixed_src.contains("list_map<I64, Text>(ys,"), "{fixed_src}");
-    assert!(
-        fixed_src.contains("list_length<Text>(mapped)"),
-        "{fixed_src}"
-    );
-    assert!(
-        fixed_src.contains("map_size<Text, I64>(fresh)"),
-        "{fixed_src}"
-    );
-
-    // After fix: `rift verify --json` succeeds with 0 errors.
-    let after = run_rift(
-        "verify after fix",
-        Command::new(rift_bin())
-            .args(["verify", "--json"])
-            .arg(dir.path()),
-    );
-    assert!(
-        after.status.success(),
-        "verify after fix failed: {}",
-        String::from_utf8_lossy(&after.stdout)
-    );
-    let v2: Json = json::parse(&String::from_utf8(after.stdout).unwrap()).unwrap();
-    assert_eq!(v2.get("ok"), Some(&Json::Bool(true)));
+    assert_eq!(v.get("ok"), Some(&Json::Bool(true)));
 }
 
 #[test]
-fn generic_repair_qualifies_shadowed_named_types_and_skips_grouped_callees() {
+fn generic_inference_handles_shadowed_types_grouped_callees_and_ambiguous_calls() {
     let dir = TempDir::new("generic-edge");
     let src = "\
 module app
@@ -147,44 +98,44 @@ function identity<T>(x: T) -> T {
 function demo<Token>(x: app.Token) -> app.Token {
   return identity(x)
 }
-";
-    std::fs::write(dir.path().join("app.rift"), src).unwrap();
-    let fix_out = run_rift(
-        "rift fix shadowed type param",
-        Command::new(rift_bin())
-            .args(["fix", "--json"])
-            .arg(dir.path()),
-    );
-    assert!(
-        fix_out.status.success(),
-        "rift fix failed on shadowed named type: {}",
-        String::from_utf8_lossy(&fix_out.stdout)
-    );
-    let fixed = std::fs::read_to_string(dir.path().join("app.rift")).unwrap();
-    assert!(fixed.contains("identity<app.Token>(x)"), "{fixed}");
 
-    // Grouped callee `(identity)(42)` must not receive an invalid `(identity<I64>)(42)` repair.
-    let grouped_src = "\
-module app
-
-function identity<T>(x: T) -> T {
-  return x
-}
-
-function bad() -> I64 {
+function grouped() -> I64 {
   return (identity)(42)
 }
 ";
-    std::fs::write(dir.path().join("app.rift"), grouped_src).unwrap();
+    std::fs::write(dir.path().join("app.rift"), src).unwrap();
     let out = run_rift(
-        "verify grouped callee",
+        "verify shadowed and grouped inferred generic calls",
         Command::new(rift_bin())
             .args(["verify", "--json"])
             .arg(dir.path()),
     );
-    assert!(!out.status.success());
+    assert!(
+        out.status.success(),
+        "verify failed on shadowed/grouped generic calls: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     let v: Json = json::parse(&String::from_utf8(out.stdout).unwrap()).unwrap();
-    assert_eq!(v.get("fixable_repairs"), Some(&Json::Num("0".into())));
+    assert_eq!(v.get("ok"), Some(&Json::Bool(true)));
+
+    // A genuinely ambiguous generic call with no arguments and no return context still reports TYP003.
+    let ambig_src = "\
+module app
+
+function bad() -> Unit {
+  const _ = map_empty()
+}
+";
+    std::fs::write(dir.path().join("app.rift"), ambig_src).unwrap();
+    let ambig = run_rift(
+        "verify ambiguous generic call",
+        Command::new(rift_bin())
+            .args(["verify", "--json"])
+            .arg(dir.path()),
+    );
+    assert!(!ambig.status.success());
+    let stdout = String::from_utf8(ambig.stdout).unwrap();
+    assert!(stdout.contains("TYP003"), "{stdout}");
 }
 
 #[test]

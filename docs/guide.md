@@ -477,7 +477,11 @@ function identity<T>(value: T) -> T
 }
 ```
 
-Calls must write the type arguments: `identity<I64>(5)`. Rift does not infer them.
+Calls may omit type arguments when every type parameter can be inferred from the
+arguments or the expected return type: `identity(5)`, `list_push(items, x)`,
+`map_get(m, key)`, `const m: Map<Text, I64> = map_empty()`. Explicit type arguments
+(`identity<I64>(5)`) are always accepted and are required when a type parameter cannot
+be determined from context (`TYP003`).
 
 ### Function values
 
@@ -1662,7 +1666,9 @@ function list_max_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> Option<T>
 ```
 
 `list_slice` returns the elements from `start` up to, but not including, `end`.
-Write the type argument in each call: `list_length<Text>(names)`.
+Type arguments are inferred from the arguments or context when unambiguous
+(`list_length(names)`, `list_push(items, x)`), or written explicitly
+(`list_length<Text>(names)`).
 
 - `list_update(items, index, f)` is `list_set(items, index, f(items[index]))`, except that
   `f` gets the element without a copy when nothing else refers to the list. If `index` is
@@ -2950,7 +2956,7 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | NAM006 | Name already defined in this function |
 | TYP001 | Wrong type |
 | TYP002 | Wrong number of arguments or values |
-| TYP003 | Wrong number of type arguments |
+| TYP003 | Wrong number of type arguments, or omitted type arguments could not be inferred |
 | TYP004 | Not callable, or not a value |
 | TYP005 | Unknown field |
 | TYP006 | Missing record fields |
