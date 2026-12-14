@@ -750,6 +750,26 @@ static inline int64_t rift_list_len(RiftVal v) {
   return l ? l->len : 0;
 }
 
+/* For a fold of (sum + item) % modulus, check that every operand
+   fits in an unsigned 32-bit word. With at most UINT32_MAX items plus
+   the initial word, the full sum then fits in uint64_t. Each original
+   addition fits in int64_t. No remainder changes the sign. */
+static inline bool rift_fold_sum_mod(RiftVal list, int64_t start, int64_t mod, int64_t *out) {
+  RiftList *l = list.data.p;
+  if (list.tag != RK_LIST || !l || l->kind != LK_INT || !l->len ||
+      (uint64_t)l->len > UINT32_MAX || (uint64_t)start > UINT32_MAX ||
+      mod <= 0 || mod > UINT32_MAX) return false;
+  uint64_t sum = (uint64_t)start, bits = 0;
+  const uint64_t *items = l->data;
+  for (int64_t i = 0; i < l->len; i++) {
+    sum += items[i];
+    bits |= items[i];
+  }
+  if (bits > UINT32_MAX) return false;
+  *out = (int64_t)(sum % (uint64_t)mod);
+  return true;
+}
+
 static __attribute__((noinline)) uint64_t rift_list_get_word_slow(RiftVal v, int64_t idx) {
   RiftList *l = (RiftList *)v.data.p;
   if (v.tag != RK_LIST || !l || (uint64_t)idx >= (uint64_t)l->len) rift_trap("list index out of range");
@@ -1775,10 +1795,22 @@ static RiftVal rift_map_take_at(RiftVal *map_slot, RiftVal key, RiftVal def) {
   return v;
 }
 
+/* Write the decimal digits backwards into the end of a 32-byte buffer. */
+static inline size_t rift_i64_start(char buf[32], int64_t x) {
+  size_t pos = 32;
+  uint64_t u = x < 0 ? (uint64_t)(-(x + 1)) + 1ULL : (uint64_t)x;
+  do {
+    buf[--pos] = (char)('0' + (u % 10));
+    u /= 10;
+  } while (u != 0);
+  if (x < 0) buf[--pos] = '-';
+  return pos;
+}
+
 static RiftVal rift_text_of_int(int64_t x) {
   char buf[32];
-  int n = snprintf(buf, sizeof(buf), "%" PRId64, x);
-  return rift_text_new(buf, n > 0 ? (size_t)n : 0);
+  size_t start = rift_i64_start(buf, x);
+  return rift_text_new(buf + start, sizeof(buf) - start);
 }
 
 typedef struct {
@@ -2607,13 +2639,7 @@ static void rift_sb_put_json_str(RiftStrBuf *sb, const char *s, size_t n) {
 
 static void rift_sb_put_i64(RiftStrBuf *sb, int64_t x) {
   char tmp[32];
-  size_t pos = sizeof(tmp);
-  uint64_t u = x < 0 ? (uint64_t)(-(x + 1)) + 1ULL : (uint64_t)x;
-  do {
-    tmp[--pos] = (char)('0' + (u % 10));
-    u /= 10;
-  } while (u != 0);
-  if (x < 0) tmp[--pos] = '-';
+  size_t pos = rift_i64_start(tmp, x);
   rift_sb_putn(sb, tmp + pos, sizeof(tmp) - pos);
 }
 
@@ -2701,6 +2727,7 @@ typedef struct {
   size_t pos;
   const char *err;
   RiftRegion **pool;
+  RiftText **keys;
 } RiftJsonParser;
 
 static inline RiftVal rift_json_variant1(RiftRegion **pool, uint16_t tag, RiftVal f0) {
@@ -2749,15 +2776,27 @@ static void rift_sb_put_utf8(RiftStrBuf *sb, uint32_t cp) {
   else { b[0] = (char)(0xF0 | (cp >> 18)); b[1] = (char)(0x80 | ((cp >> 12) & 0x3F)); b[2] = (char)(0x80 | ((cp >> 6) & 0x3F)); b[3] = (char)(0x80 | (cp & 0x3F)); rift_sb_putn(sb, b, 4); }
 }
 
-static RiftVal rift_jp_string(RiftJsonParser *p) {
+static RiftVal rift_jp_string(RiftJsonParser *p, bool key) {
   p->pos++; /* skip opening quote */
   size_t start = p->pos;
   while (p->pos < p->len) {
     unsigned char c = (unsigned char)p->s[p->pos];
     if (c == '"') {
-      RiftVal t = rift_text_new_in(p->pool, p->s + start, p->pos - start);
-      p->pos++;
-      return t;
+      size_t len = p->pos++ - start;
+      const char *data = p->s + start;
+      /* A read-only parse frees all keys together with its region.
+         Check the bytes on every hit, including hash collisions. */
+      if (key && p->keys) {
+        size_t slot = len ? (len + 17 * (unsigned char)data[0]) & 63 : 0;
+        RiftText *cached = p->keys[slot];
+        if (cached && cached->len == len && !memcmp(cached->data, data, len)) {
+          return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = cached };
+        }
+        RiftVal value = rift_text_new_in(p->pool, data, len);
+        p->keys[slot] = value.data.p;
+        return value;
+      }
+      return rift_text_new_in(p->pool, data, len);
     }
     if (c == '\\') break;
     if (c < 0x20) { p->err = "invalid JSON: unescaped control character"; return rift_val_unit(); }
@@ -2908,7 +2947,7 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
     return rift_val_unit();
   }
   if (c == '"') {
-    RiftVal s = rift_jp_string(p);
+    RiftVal s = rift_jp_string(p, false);
     if (p->err) return rift_val_unit();
     return rift_json_variant1(p->pool, 4, s);
   }
@@ -2917,7 +2956,7 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
   }
   if (c == '[') {
     p->pos++;
-    RiftList *l = rift_list_alloc_in(p->pool, LK_VAL, 4);
+    RiftList *l = rift_list_alloc_in(p->pool, LK_VAL, p->pool ? 2 : 4);
     rift_jp_ws(p);
     if (p->pos < p->len && p->s[p->pos] == ']') {
       p->pos++;
@@ -2939,12 +2978,13 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
   }
   if (c == '{') {
     p->pos++;
-    RiftVal m = rift_val_map(rift_map_alloc_in(p->pool, 0, 0));
     rift_jp_ws(p);
     if (p->pos < p->len && p->s[p->pos] == '}') {
       p->pos++;
-      return rift_json_variant1(p->pool, 6, m);
+      return rift_json_variant1(p->pool, 6, rift_val_map(rift_map_alloc_in(p->pool, 0, 0)));
     }
+    /* Small objects need fewer entries than the usual first rehash. */
+    RiftVal m = rift_val_map(rift_map_alloc_in(p->pool, 4, 8));
     for (;;) {
       rift_jp_ws(p);
       if (p->pos >= p->len || p->s[p->pos] != '"') {
@@ -2952,7 +2992,7 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
         p->err = "invalid JSON: expected object key string";
         return rift_val_unit();
       }
-      RiftVal k = rift_jp_string(p);
+      RiftVal k = rift_jp_string(p, true);
       if (p->err) { if (!p->pool) rift_drop(m); return rift_val_unit(); }
       rift_jp_ws(p);
       if (p->pos >= p->len || p->s[p->pos] != ':') {
@@ -2979,6 +3019,9 @@ static RiftVal rift_jp_value(RiftJsonParser *p, int depth) {
 
 static RiftVal rift_json_parse_in(RiftRegion **pool, RiftVal text_v) {
   RiftJsonParser p;
+  RiftText *keys[64];
+  if (pool) memset(keys, 0, sizeof(keys));
+  p.keys = pool ? keys : NULL;
   p.pool = pool;
   p.s = rift_text_str(text_v);
   p.len = rift_text_byte_len(text_v);
@@ -7447,8 +7490,9 @@ fn emit_func_def(
     cname: &str,
     f: &Func,
     funcs: &BTreeMap<SymbolId, &Func>,
-    can_cancel: bool,
+    plan: Option<&opt::Plan>,
 ) -> Result<(), String> {
+    let can_cancel = plan.is_none();
     let ret = c_type_of_kind(f.ret);
     let mut sig_params = Vec::with_capacity(f.params.len() + 1);
     sig_params.push("bool _proved".to_string());
@@ -7456,7 +7500,13 @@ fn emit_func_def(
         sig_params.push(format!("{} {}", c_type_of_kind(f.kind(p)), vname(p)));
     }
     let pooled = cname == fn_cname(owner) && opt::builder(f);
-    if pooled {
+    if plan.is_some_and(|p| p.tree_builder) {
+        let _ = writeln!(
+            out,
+            "static {ret} {cname}(RiftRegion **_pool, {}) {{",
+            sig_params.join(", ")
+        );
+    } else if pooled {
         let mut args = String::from("NULL, _proved");
         for v in &f.params {
             let _ = write!(args, ", {v}");
@@ -7498,17 +7548,16 @@ fn emit_func_def(
         let _ = writeln!(out, "  {} v{vi} = {init};", c_type_of_kind(k));
     }
 
-    // A cancelled callee returns through each C frame. Drop only values
-    // that the frame still owns at the call site or block entry.
-    let plan = (!can_cancel).then(|| opt::Plan::new(f, owner, funcs));
     // A use can occur in a block printed before its definition.
-    if let Some(plan) = &plan {
+    if let Some(plan) = plan {
         out.push_str(&plan.declarations);
     }
-    let json_pool = plan.as_ref().is_some_and(|p| p.json_pool);
+    let json_pool = plan.is_some_and(|p| p.json_pool);
     if json_pool {
         out.push_str("  RiftRegion *_json_pool = NULL;\n");
     }
+    // A cancelled callee returns through each C frame. Drop only values
+    // that the frame still owns at the call site or block entry.
     let live = can_cancel.then(|| (tir::liveness(f), f.borrowed()));
     let check_cancel = |out: &mut String, owned: &BTreeSet<Val>| {
         out.push_str("  if (rift_cancelled()) {\n");
@@ -7535,7 +7584,7 @@ fn emit_func_def(
             check_cancel(out, &owned);
         }
         for inst in &block.insts {
-            if !plan.as_ref().is_some_and(|p| p.emit(out, inst)) {
+            if !plan.is_some_and(|p| p.emit(out, inst)) {
                 emit_inst(out, ws, owner, f, inst, funcs, pooled)?;
             }
             if let Some((_, borrowed)) = &live {
@@ -7837,15 +7886,36 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     }
     out.push('\n');
 
-    // Emit function bodies, lambda bodies, and boxed trampolines.
+    // Emit each private tree layout once, before its first caller.
+    let mut trees = BTreeSet::new();
+    let mut emit = |out: &mut String, id, name: &str, f: &Func| -> Result<(), String> {
+        let plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs));
+        if let Some(plan) = &plan {
+            for &tree in &plan.trees {
+                if trees.insert(tree) {
+                    let body = funcs[&tree.func];
+                    emit_func_def(
+                        out,
+                        ws,
+                        tree.func,
+                        &tree.name(),
+                        body,
+                        &funcs,
+                        Some(&tree.plan(body)),
+                    )?;
+                }
+            }
+        }
+        emit_func_def(out, ws, id, name, f, &funcs, plan.as_ref())
+    };
     for (&id, f) in &funcs {
-        emit_func_def(&mut out, ws, id, &fn_cname(id), f, &funcs, can_cancel)?;
+        emit(&mut out, id, &fn_cname(id), f)?;
         for (li, lam) in f.lambdas.iter().enumerate() {
             if lam.blocks.is_empty() {
                 continue;
             }
             let lname = lam_cname(id, li as u32);
-            emit_func_def(&mut out, ws, id, &lname, lam, &funcs, can_cancel)?;
+            emit(&mut out, id, &lname, lam)?;
             emit_boxed_trampoline(&mut out, &box_lam_cname(id, li as u32), &lname, lam);
         }
     }

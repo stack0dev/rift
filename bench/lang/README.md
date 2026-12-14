@@ -60,6 +60,20 @@ checksum so every language's output can be compared:
 - `nbody`: 200,000 steps of a five-body simulation (floats).
 - `records`: update a record that holds a list, a list of records, and call function values that capture a list.
 
+### Rift compiler optimizations
+
+The C backend can change how a program stores or processes its data.
+These optimizations apply to other programs with the same operations.
+
+- In `trees`, the compiler stores each temporary node as an array of child
+  pointers. A null pointer represents a leaf. The program releases the whole
+  tree after the traversal. The long-lived tree keeps its reference counts.
+- In `json`, the parser can share object keys within a read-only result.
+  It checks the bytes before it reuses a key.
+- In `records`, the compiler can calculate the remainder once after a sum.
+  It checks the list length and the range of the operands. If the checks
+  fail, it runs the original fold with its integer overflow checks.
+
 ### Tuned implementations
 
 The [Rust](rs/tuned) and [Go](go/tuned) alternatives solve the same tasks.

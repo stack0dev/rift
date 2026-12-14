@@ -2989,6 +2989,80 @@ effects { io }
 }
 
 #[test]
+fn aot_c_temporary_trees_and_modular_sums_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "temporary_values",
+        r#"module temporary_values
+
+type Branch = union {
+  Fork(Branch, Branch, Branch)
+  End
+}
+
+function make(n: I64) -> Branch {
+  if n == 0 { return Branch.End }
+  return Branch.Fork(make(n - 1), Branch.End, make(n - 1))
+}
+
+function count(t: Branch) -> I64 {
+  match t {
+    Branch.End => return 3
+    Branch.Fork(left, mid, right) => return count(left) + count(mid) + count(right)
+  }
+}
+
+type Chain = union {
+  Empty
+  Link(Chain, I64)
+}
+
+function chain(n: I64) -> Chain {
+  if n == 0 { return Chain.Empty }
+  return Chain.Link(chain(n - 1), n)
+}
+
+function sum(c: Chain) -> I64 {
+  match c {
+    Chain.Empty => return 0
+    Chain.Link(tail, n) => return n + sum(tail)
+  }
+}
+
+function fold(xs: List<I64>, start: I64) -> I64 {
+  return list_fold<I64, I64>(xs, start, fn(a: I64, b: I64) -> I64 { return (a + b) % 17 })
+}
+
+function main() -> Unit
+effects { io }
+{
+  const retained = make(4)
+  for i in list_range(0, 13) {
+    print(text_of_int(count(make(i))))
+  }
+  print(text_of_int(count(retained)))
+  print(text_of_int(count(make(2))))
+  print(text_of_int(sum(chain(12))))
+  print(text_of_int(fold([], 99)))
+  print(text_of_int(fold([0, 1, 4294967295], 4294967295)))
+  print(text_of_int(fold([7, -19, 8], 5)))
+  print(text_of_int(fold([4294967296, 3], 1)))
+  print(text_of_int(fold([1, 3], -19)))
+  const k = 11
+  print(text_of_int(list_fold<I64, I64>(list_range(0, 51), 3, fn(a: I64, b: I64) -> I64 { return (b + a) % k })))
+  print(text_of_int(list_fold<I64, I64>([2, 3], 7, fn(a: I64, b: I64) -> I64 { return (a + a) % k })))
+  print(text_of_int(-9223372036854775807 - 1))
+  print(text_of_int(9223372036854775807))
+}
+"#,
+    );
+    assert!(code.contains("_tree_1_0("));
+    assert!(code.contains("3 * sizeof(void *)"));
+    assert!(code.contains("rift_fold_sum_mod(v"));
+    assert!(code.contains(", 17LL, &"));
+    assert!(code.contains(", 11LL, &"));
+}
+
+#[test]
 fn aot_c_specializations_match_the_interpreter_and_keep_shared_values() {
     let code = compare_aot_with_bytecode(
         "fast_paths",
@@ -3187,6 +3261,8 @@ effects { io }
   print(text_of_int(map_get_or<Text, Stats>(first, "a", zero).high))
   print(text_of_int(map_get_or<Text, Stats>(third, "a", zero).count))
   print(text_of_int(map_get_or<Text, Stats>(third, "a", zero).high))
+  print(text_of_int(read_json("[{\"id\":1,\"ix\":3,\"id\":4},{\"id\":8,\"\":0,\"ids\":0,\"tail\":[],\"a\":{},\"b\":1,\"c\":2,\"d\":3,\"e\":4},{}]")))
+  print(text_of_int(read_json("[{\"id\":10,\"i\\u0064\":2},{\"id\":3}]")))
   print(text_of_int(read_json("[{\"id\":12,\"id\":4},{},{\"id\":9,\"a\":0,\"b\":false,\"c\":3,\"d\":2,\"e\":null},1,2,3]")))
   print(text_of_int(read_json("[{\"id\":1},")))
   print(text_of_int(read_json("[null]x")))
@@ -3239,6 +3315,7 @@ effects { io }
 "#,
     );
     for marker in [
+        "_tree_0_1(",
         "rift_region_free(_pool_v",
         "rift_json_parse_in(&_json_pool",
         "double _rows_v",
@@ -3263,6 +3340,12 @@ fn aot_c_keeps_stops_on_private_list_reads_and_integer_overflow() {
     let src = dir.join("stops.rift");
     let exe = dir.join("stops");
     for (body, message) in [
+        (
+            r#"const xs = [2, 9223372036854775807]
+  const result = list_fold<I64, I64>(xs, 0, fn(a: I64, b: I64) -> I64 { return (a + b) % 17 })
+  print(text_of_int(result))"#,
+            "integer overflow",
+        ),
         (
             r#"const xs = text_split("a|b|c|d|", "|")
   print(xs[5])"#,

@@ -8,11 +8,14 @@ mod maps;
 mod ranges;
 mod split;
 mod stream;
+mod trees;
 
 #[derive(Default)]
 pub(super) struct Plan {
     code: BTreeMap<Val, String>,
     regions: BTreeSet<Val>,
+    pub(super) trees: BTreeSet<trees::Tree>,
+    pub(super) tree_builder: bool,
     pub(super) json_pool: bool,
     omit_drop: BTreeSet<Val>,
     splits: BTreeSet<Val>,
@@ -76,9 +79,12 @@ impl Plan {
             for (i, inst) in block.insts.iter().enumerate() {
                 let Some(d) = inst.dst else { continue };
                 if let Op::Call { .. } = inst.op
-                    && facts.uses[d.0 as usize] == 2
+                    && !plan.code.contains_key(&d)
                 {
-                    plan.map_fold(&facts, funcs, &block.insts[i..]);
+                    if facts.uses[d.0 as usize] == 2 {
+                        plan.map_fold(&facts, funcs, &block.insts[i..]);
+                    }
+                    plan.fold_sum(&facts, funcs, inst);
                 }
                 match &inst.op {
                     // Lowering boxes each element of a literal. Recover the flat
@@ -110,9 +116,16 @@ impl Plan {
                     Op::Call {
                         func, args, proved, ..
                     } if facts.uses[d.0 as usize] == 2
-                        && consumed_here(&block.insts[i + 1..], d, funcs)
-                        && funcs.get(func).is_some_and(|callee| builder(callee)) =>
+                        && let Some(read) = consumed_here(&block.insts[i + 1..], d, funcs)
+                        && let Some(make) = funcs.get(func)
+                        && builder(make) =>
                     {
+                        if plan
+                            .tree_pair(make, d, args, *proved, read, funcs)
+                            .is_some()
+                        {
+                            continue;
+                        }
                         let mut actual = format!("&_pool_{d}, {proved}");
                         for arg in args {
                             let _ = write!(actual, ", {arg}");
@@ -514,33 +527,38 @@ fn reader(f: &Func) -> bool {
 
 // Both uses must follow the construction in this block. A loop can then
 // release all nodes before its back edge. Other calls keep normal ownership.
-fn consumed_here(tail: &[Inst], d: Val, funcs: &BTreeMap<SymbolId, &Func>) -> bool {
+fn consumed_here<'a>(
+    tail: &'a [Inst],
+    d: Val,
+    funcs: &BTreeMap<SymbolId, &Func>,
+) -> Option<&'a Inst> {
     let [
         Inst { op: Op::Step, .. },
-        Inst {
-            op:
-                Op::Call {
-                    args,
-                    func,
-                    borrows,
-                    ..
-                },
-            ..
-        },
+        read,
         Inst {
             op: Op::Drop { a }, ..
         },
         ..,
     ] = tail
     else {
-        return false;
+        return None;
     };
-    *a == d
+    let Op::Call {
+        args,
+        func,
+        borrows,
+        ..
+    } = &read.op
+    else {
+        return None;
+    };
+    (*a == d
         && args
             .iter()
             .enumerate()
             .any(|(i, &arg)| arg == d && borrows.has(i))
-        && funcs.get(func).is_some_and(|f| reader(f))
+        && reader(funcs.get(func)?))
+    .then_some(read)
 }
 
 // Turn a tail sum into a checked accumulator. The body can only call
