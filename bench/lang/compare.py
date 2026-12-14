@@ -77,9 +77,9 @@ def quartiles(values):
     return statistics.quantiles(values, method="inclusive")
 
 
-def regression_percent(samples):
-    low, current, _ = quartiles(samples["rift"])
-    _, baseline, high = quartiles(samples["baseline"])
+def regression_percent(samples, build="rift", previous="baseline"):
+    low, current, _ = quartiles(samples[build])
+    _, baseline, high = quartiles(samples[previous])
     if low <= high:
         return 0
     return 100 * (current - baseline) / baseline
@@ -108,9 +108,9 @@ def compare(program, commands, runs, rng, writer, reference, digest=False, timeo
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rift", type=Path, default=HERE.parents[1] / "target/release/rift")
-    parser.add_argument("--baseline", type=Path, help="Also compile with an older Rift executable")
+    parser.add_argument("--baseline", type=Path, help="Also measure an older Rift executable")
     parser.add_argument("--fail-regression", type=float, metavar="PERCENT",
-                        help="Fail for a larger AOT CPU increase with separated quartiles vs --baseline")
+                        help="Check CPU increases against --baseline for AOT and any requested source runs")
     parser.add_argument("--source", action="store_true", help="Also time rift run including compilation")
     parser.add_argument("--scripts", action="store_true", help="Include Node and Python")
     parser.add_argument("--tuned", action="store_true", help="Include tuned Rust and Go alternatives")
@@ -167,6 +167,8 @@ def main():
                 commands["goTuned"] = [dest / "goTuned", name]
             if args.source:
                 commands["source"] = [args.rift, "run", src]
+                if args.baseline:
+                    commands["sourceBaseline"] = [args.baseline, "run", src]
             if args.scripts:
                 stem = "json_bench" if name == "json" else name
                 commands["node"] = ["node", HERE / "js" / (stem + ".js")]
@@ -174,11 +176,15 @@ def main():
             samples = compare(name, commands, args.runs, rng, writer, EXPECTED[name])
             file.flush()
             if args.fail_regression is not None:
-                increase = regression_percent(samples)
-                if increase > args.fail_regression:
-                    regressions.append(f"{name} +{increase:.2f}%")
+                pairs = [("AOT", "rift", "baseline")]
+                if args.source:
+                    pairs.append(("rift run", "source", "sourceBaseline"))
+                for mode, build, previous in pairs:
+                    increase = regression_percent(samples, build, previous)
+                    if increase > args.fail_regression:
+                        regressions.append(f"{mode} {name} +{increase:.2f}%")
     if regressions:
-        raise SystemExit("AOT CPU regression: " + ", ".join(regressions))
+        raise SystemExit("CPU regression: " + ", ".join(regressions))
 
 
 if __name__ == "__main__":

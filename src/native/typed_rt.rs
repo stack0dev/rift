@@ -29,6 +29,8 @@
 //! arrive innermost first, one per return. `Stopped` keeps the ones that
 //! `vm::shortened_trap` reports, and counts the rest.
 
+mod pairs;
+
 use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -124,6 +126,7 @@ pub struct Rust<'c> {
     value_externs: Vec<Option<Extern>>,
     search: crate::search::repeated::Repeated,
     texts: crate::value::spares::TextBuffers,
+    pairs: pairs::Pairs,
     /// The arguments of a built-in call, reused so a call does not allocate.
     args: Vec<Value>,
     /// The steps the task took from the run's budget (`Counters::limit`), which grows
@@ -213,6 +216,7 @@ impl<'c> Context<'c> {
                 value_externs: Vec::new(),
                 search: Default::default(),
                 texts: Default::default(),
+                pairs: Default::default(),
                 args: Vec::new(),
                 limit,
                 stop: None,
@@ -2744,8 +2748,12 @@ unsafe extern "C" fn rt_make_variant(
 ) -> u64 {
     // SAFETY: as in `rt_extern`.
     let done = unsafe {
-        with_context(raw, |_| {
-            let fields = (count != 0).then(|| values.take_fields(count as usize));
+        with_context(raw, |cx| {
+            let fields = match count {
+                0 => None,
+                2 => Some(cx.rust.pairs.make(values.take(), values.at(1).take())),
+                _ => Some(values.take_fields(count as usize)),
+            };
             out.put(Value::Variant(tag as u16, fields));
         })
     };

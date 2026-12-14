@@ -47,6 +47,7 @@
 mod borrow;
 mod lend;
 mod live;
+pub(crate) mod loops;
 mod lower;
 mod own;
 mod print;

@@ -24,48 +24,7 @@ pub(super) struct Plan {
     pub(super) declarations: String,
 }
 
-struct Facts<'a> {
-    defs: Vec<Option<&'a Op>>,
-    uses: Vec<usize>,
-    incoming: Vec<Vec<(usize, &'a Target)>>,
-}
-
-impl<'a> Facts<'a> {
-    fn collect(f: &'a Func) -> Self {
-        let mut defs = vec![None; f.kinds.len()];
-        let mut uses = vec![0; f.kinds.len()];
-        let mut incoming = vec![Vec::new(); f.blocks.len()];
-        let mut count = |v: Val, _| uses[v.0 as usize] += 1;
-        for (i, b) in f.blocks.iter().enumerate() {
-            for inst in &b.insts {
-                if let Some(d) = inst.dst {
-                    defs[d.0 as usize] = Some(&inst.op);
-                }
-                inst.op.each_operand(&mut count);
-            }
-            b.end.each_operand(&mut count);
-            for t in b.end.each_target() {
-                incoming[t.block.0 as usize].push((i, t));
-            }
-        }
-        Self {
-            defs,
-            uses,
-            incoming,
-        }
-    }
-
-    fn def(&self, v: Val) -> Option<&Op> {
-        self.defs[v.0 as usize]
-    }
-
-    fn int(&self, v: Val) -> Option<i64> {
-        match self.def(v)? {
-            Op::Const(Const::Int(n)) => Some(*n),
-            _ => None,
-        }
-    }
-}
+use tir::loops::{Facts, Loop, upper};
 
 impl Plan {
     pub(super) fn new(f: &Func, owner: SymbolId, funcs: &BTreeMap<SymbolId, &Func>) -> Self {
@@ -393,34 +352,17 @@ impl Plan {
         bi: usize,
         funcs: &BTreeMap<SymbolId, &Func>,
     ) -> Option<()> {
-        let header = &f.blocks[bi];
-        let End::Branch { cond, then, .. } = &header.end else {
-            return None;
-        };
-        let body_id = then.block.0 as usize;
-        let body = &f.blocks[body_id];
-        let End::Jump(back) = &body.end else {
-            return None;
-        };
-        if back.block.0 as usize != bi
-            || facts.incoming[body_id].len() != 1
-            || !then.args.is_empty()
-        {
-            return None;
-        }
-        let [left, right] = facts.incoming[bi].as_slice() else {
-            return None;
-        };
-        let &(entry, init) = if left.0 == body_id { right } else { left };
-        let &Op::Compare {
-            kind: Kind::Int(IntKind::I64),
+        let loop_info = Loop::find(f, facts, bi)?;
+        let Loop {
+            header,
+            body,
+            entry,
+            init,
+            back,
+            counter,
             rel,
-            a: counter,
-            b,
-        } = facts.def(*cond)?
-        else {
-            return None;
-        };
+            bound: b,
+        } = loop_info;
         if rel == Rel::Gt && facts.int(b) == Some(0) {
             return self.repeat_byte(header, body, back, counter, facts);
         }
@@ -444,25 +386,7 @@ impl Plan {
             }
             _ => facts.int(b)?,
         };
-        let n = match rel {
-            Rel::Lt => bound,
-            Rel::Le => bound.checked_add(1)?,
-            _ => return None,
-        };
-        let i = header.params.iter().position(|&v| v == counter)?;
-        let next = back.args[i];
-        let &Op::IntArith {
-            op: Arith::Add,
-            a,
-            b,
-            ..
-        } = facts.def(next)?
-        else {
-            return None;
-        };
-        if a != counter || facts.int(b)? != 1 || facts.int(init.args[i])? != 0 || n <= 0 {
-            return None;
-        }
+        let (n, next) = loop_info.count(facts, bound)?;
         for (j, &v) in header.params.iter().enumerate() {
             let result = back.args[j];
             match facts.def(result) {
@@ -475,28 +399,7 @@ impl Plan {
                     b,
                     ..
                 }) => {
-                    let Some(&Op::IntArith {
-                        op: Arith::Add,
-                        a: x,
-                        b: y,
-                        ..
-                    }) = facts.def(a)
-                    else {
-                        continue;
-                    };
-                    let term = if x == v {
-                        y
-                    } else if y == v {
-                        x
-                    } else {
-                        continue;
-                    };
-                    if let Some(d) = facts.int(b)
-                        && let Some(start) = facts.int(init.args[j])
-                        && (0..d).contains(&start)
-                        && let Some(max) = upper(facts, Some((counter, n - 1)), term, 8)
-                        && max <= d
-                    {
+                    if loop_info.can_subtract(facts, n, j, a, b) {
                         self.code
                             .insert(result, format!("{result} = {a} >= {b} ? {a} - {b} : {a};"));
                     }
@@ -575,68 +478,6 @@ impl Plan {
             }
         }
         Some(())
-    }
-}
-
-// Return an inclusive upper bound only for nonnegative expressions.
-// Bound the walk even for a graph with repeated shared operands.
-fn upper(facts: &Facts, induction: Option<(Val, i64)>, v: Val, depth: usize) -> Option<i64> {
-    if let Some((counter, max)) = induction
-        && v == counter
-    {
-        return Some(max);
-    }
-    if depth == 0 {
-        return None;
-    }
-    let bound = |x| upper(facts, induction, x, depth - 1);
-    match *facts.def(v)? {
-        Op::Const(Const::Int(n)) if n >= 0 => Some(n),
-        Op::ListGet { list, .. } => {
-            let Op::CallExtern {
-                builtin: Some(vm::Builtin::ListRange),
-                args,
-                ..
-            } = facts.def(list)?
-            else {
-                return None;
-            };
-            let start = facts.int(args[0])?;
-            let end = facts.int(args[1])?;
-            if start < 0 || end <= start {
-                return None;
-            }
-            Some(end - 1)
-        }
-        Op::IntArith {
-            kind: IntKind::I64,
-            op: Arith::Rem,
-            a,
-            b,
-            ..
-        } => {
-            let max = bound(a)?;
-            let d = facts.int(b)?;
-            if d <= 0 {
-                return None;
-            }
-            Some(max.min(d - 1))
-        }
-        Op::IntArith {
-            kind: IntKind::I64,
-            op: Arith::Mul,
-            a,
-            b,
-            ..
-        } => bound(a)?.checked_mul(bound(b)?),
-        Op::IntArith {
-            kind: IntKind::I64,
-            op: Arith::Add,
-            a,
-            b,
-            ..
-        } => bound(a)?.checked_add(bound(b)?),
-        _ => None,
     }
 }
 

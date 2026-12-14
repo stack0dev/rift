@@ -76,6 +76,33 @@ These optimizations apply to other programs with the same operations.
   It checks the list length and the range of the operands. If the checks
   fail, it runs the original fold with its integer overflow checks.
 
+Native `rift run` can share storage for repeated pairs of values in union
+cases. This matters for `trees`, where many branches are identical. Rift
+still builds and visits each logical node. The runtime checks the field
+values and the tags of child cases. It shares a nested pair only if it
+already holds both child payloads. It stops probing after 64 misses.
+This test does not predict the cost of trees with distinct labels.
+
+To check how much repeated values affect the result, run both controls.
+Each builds and walks 32 trees of depth 15. The first uses four labels.
+The second uses 32,768 different labels per tree. The expected sums are
+6,291,456 and 51,539,607,552. These controls are separate from the scorecard.
+
+```sh
+target/release/rift run bench/lang/controls/labels.rift -- repeated
+target/release/rift run bench/lang/controls/labels.rift -- distinct
+```
+
+For `records`, the native compiler can call a known function directly
+inside `list_map`, `list_filter`, and `list_fold`. The function must take
+and return scalar values. It can capture numbers and booleans. The
+lookup function that captures a list still uses the general call path.
+
+For `loop`, the native and C backends can replace a remainder with a
+conditional subtraction. They must prove that the sum stays in the range
+from zero up to twice the divisor, excluding the upper limit. The addition
+keeps its overflow check unless the compiler proves that it fits.
+
 Native `rift run` can reuse storage for short temporary texts. This applies
 to `strings`, `wordfreq`, and the station workloads. A run can keep one
 buffer for each byte length from 0 to 20 and one list for two text fields.
@@ -136,6 +163,10 @@ The runner compiles the same sources with both compilers. It runs both builds
 in the same rounds. The example exits with an error if the median AOT CPU time
 increases by more than 10% and the quartile intervals do not overlap. Inspect
 the samples and repeat the test before you attribute a change to the compiler.
+
+Add `--source` to compare `rift run` with both compilers in the same rounds.
+The runner checks `source` against `sourceBaseline` and checks AOT separately.
+Either mode can fail the regression check.
 
 Use `--program json --program records` to select programs. Use `--runs 15` for
 more rounds. The options `--source`, `--scripts`, and `--tuned` add `rift run`,

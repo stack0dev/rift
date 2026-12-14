@@ -1149,3 +1149,45 @@ fn every_step_limit_of_the_float_loop_and_of_a_loop_with_no_free_register_agrees
         }
     }
 }
+
+#[test]
+fn bounded_remainders_and_their_fallbacks_preserve_stops_at_every_step() {
+    for (start, test, term, modulus, stops) in [
+        ("0", "< 8", "i * 2", "14", false),
+        ("13", "<= 7", "i * 2", "14", false),
+        ("13", "<= 8", "i * 2", "14", false),
+        ("0", "< 3", "1", "1", false),
+        ("0", "< 4", "i", "-3", false),
+        ("0", "< 4", "i", "0", true),
+        ("0", "< 0", "i", "0", false),
+        ("-25", "< 6", "i", "12", false),
+        ("0", "< 6", "0 - i", "12", false),
+        ("0", "< 4", "i", "9223372036854775807", false),
+        (
+            "9223372036854775806",
+            "< 3",
+            "2",
+            "9223372036854775807",
+            true,
+        ),
+    ] {
+        let src = format!(
+            "module t
+function go() -> I64 {{
+  var acc = {start}
+  var i = 0
+  while i {test} {{
+    acc = (acc + ({term})) % ({modulus})
+    i = i + 1
+  }}
+  return acc
+}}"
+        );
+        let ws = modes::workspace(&[("t.rift", &src)]);
+        let full = agree(&ws, "go", &[], None);
+        assert_eq!(full.result.is_err(), stops, "{src}");
+        for limit in 1..=full.steps {
+            agree(&ws, "go", &[], Some(limit));
+        }
+    }
+}

@@ -840,3 +840,86 @@ fn a_prelude_function_the_runtime_implements_runs_as_a_function_value_from_machi
     assert_eq!(frame_names(&o), ["t.main"]);
     agree_typed(M, &ws, None, "extern values");
 }
+
+#[test]
+fn scalar_list_callbacks_keep_steps_effects_and_stop_frames() {
+    let src = program(
+        r#"
+function main() -> Unit
+effects { io }
+{
+  const k = 3
+  const xs = list_map<I64, I64>([1, 2, 3, 4], fn(x: I64) -> I64 { return x * k })
+  const ys = list_filter<I64>(xs, fn(x: I64) -> Bool { return x > k })
+  const total = list_fold<I64, I64>(ys, 1, fn(a: I64, b: I64) -> I64 { return a + b % 7 })
+  print(text_of_int(total))
+  const zs = list_map<I64, I64>(xs, fn(x: I64) -> I64 effects { io } {
+    print(text_of_int(x))
+    return 18 / (9 - x)
+  })
+  print(text_of_int(list_length<I64>(zs)))
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let (full, stats) = agree_typed(T, &ws, None, "list callbacks");
+    ran_as_machine_code(&stats, "list callbacks");
+    assert_eq!(full.output, "14\n3\n6\n9\n");
+    assert!(
+        full.result
+            .unwrap_err()
+            .message
+            .contains("division by zero")
+    );
+    for limit in 1..=full.steps {
+        let (outcome, stats) = agree_typed(T, &ws, Some(limit), "list callbacks");
+        ran_as_machine_code(&stats, "list callbacks");
+        let (reference, _) = agree_typed(M, &ws, Some(limit), "list callbacks");
+        assert_eq!(outcome, reference);
+    }
+}
+
+#[test]
+fn repeated_cases_keep_the_order_of_children_and_effects() {
+    let src = program(
+        r#"
+type Tree = union {
+  Leaf
+  Branch(Tree, Tree)
+  Pair(I64, I64)
+}
+
+function weight(t: Tree) -> I64 {
+  match t {
+    Tree.Leaf => return 1
+    Tree.Branch(left, right) => return 3 * weight(left) + weight(right)
+    Tree.Pair(a, b) => return 7 * a + b
+  }
+}
+
+function make(n: I64) -> Tree
+effects { io }
+{
+  print(text_of_int(n))
+  return Tree.Branch(Tree.Pair(n, 2), Tree.Leaf)
+}
+
+function main() -> Unit
+effects { io }
+{
+  const t = Tree.Branch(make(3), make(3))
+  const u = Tree.Branch(make(3), make(4))
+  print(text_of_int(weight(t) + weight(u)))
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let (full, stats) = agree_typed(T, &ws, None, "shared cases");
+    ran_as_machine_code(&stats, "shared cases");
+    assert_eq!(full.output, "3\n3\n3\n4\n581\n");
+    for limit in 1..=full.steps {
+        let (outcome, _) = agree_typed(T, &ws, Some(limit), "shared cases");
+        let (reference, _) = agree_typed(M, &ws, Some(limit), "shared cases");
+        assert_eq!(outcome, reference);
+    }
+}

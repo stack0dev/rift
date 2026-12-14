@@ -995,15 +995,11 @@ pub(super) fn prepare<'f>(mut items: Vec<Item<'f>>, names: &[SymbolId]) -> Optio
 
     let mut prepared = Vec::with_capacity(items.len());
     let mut deepest = 0u32;
-    let mut main_frame = 0u32;
     let mut line_keys = Vec::new();
 
     for item in items {
         let frame = Frame::build(item.func)?;
         let bytes = frame.stack_bytes();
-        if item.kind == ItemKind::Function {
-            main_frame = bytes;
-        }
         if item.kind == ItemKind::Line {
             line_keys.push(item.key);
         }
@@ -1032,6 +1028,7 @@ pub(super) fn prepare<'f>(mut items: Vec<Item<'f>>, names: &[SymbolId]) -> Optio
     }
 
     let main = prepared.iter().find(|p| p.item.kind == ItemKind::Function);
+    let main_frame = main.map_or(0, |p| p.frame.stack_bytes());
     let no_owned = match main {
         Some(p) => !p.item.func.holds_owned(),
         None => prepared

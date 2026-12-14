@@ -59,6 +59,11 @@ class ScorecardTests(unittest.TestCase):
         self.assertIn("Rift AOT vs Rust (1 lower, 0 close, 0 higher) and Go (0 lower, 1 close, 0 higher)", result)
         self.assertIn("`rift run` vs Rust (0 lower, 0 close, 1 higher) and Go (0 lower, 0 close, 1 higher)", result)
 
+    def test_source_and_aot_use_their_own_baselines(self):
+        samples = {"rift": [10] * 5, "baseline": [12] * 5, "source": [15] * 5, "sourceBaseline": [10] * 5}
+        self.assertEqual(regression_percent(samples), 0)
+        self.assertEqual(regression_percent(samples, "source", "sourceBaseline"), 50)
+
     def test_regression_requires_separation(self):
         base = [7, 8, 10, 12, 14]
         self.assertEqual(regression_percent({"baseline": base, "rift": [12] * 5}), 0)

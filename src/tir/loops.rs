@@ -1,0 +1,243 @@
+//! Loop facts shared by the native and C backends.
+use super::{Block, Const, End, Func, Kind, Op, Target, Val};
+use crate::check::IntKind;
+use crate::compile::{Arith, Rel};
+use crate::vm;
+
+pub(crate) struct Facts<'a> {
+    pub(crate) defs: Vec<Option<&'a Op>>,
+    pub(crate) uses: Vec<usize>,
+    pub(crate) incoming: Vec<Vec<(usize, &'a Target)>>,
+}
+
+impl<'a> Facts<'a> {
+    pub(crate) fn collect(f: &'a Func) -> Self {
+        let mut defs = vec![None; f.kinds.len()];
+        let mut uses = vec![0; f.kinds.len()];
+        let mut incoming = vec![Vec::new(); f.blocks.len()];
+        let mut count = |v: Val, _| uses[v.0 as usize] += 1;
+        for (i, b) in f.blocks.iter().enumerate() {
+            for inst in &b.insts {
+                if let Some(d) = inst.dst {
+                    defs[d.0 as usize] = Some(&inst.op);
+                }
+                inst.op.each_operand(&mut count);
+            }
+            b.end.each_operand(&mut count);
+            for t in b.end.each_target() {
+                incoming[t.block.0 as usize].push((i, t));
+            }
+        }
+        Self {
+            defs,
+            uses,
+            incoming,
+        }
+    }
+
+    pub(crate) fn def(&self, v: Val) -> Option<&Op> {
+        self.defs[v.0 as usize]
+    }
+
+    pub(crate) fn int(&self, v: Val) -> Option<i64> {
+        match self.def(v)? {
+            Op::Const(Const::Int(n)) => Some(*n),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Loop<'a> {
+    pub header: &'a Block,
+    pub body: &'a Block,
+    pub entry: usize,
+    pub init: &'a Target,
+    pub back: &'a Target,
+    pub counter: Val,
+    pub rel: Rel,
+    pub bound: Val,
+}
+
+impl<'a> Loop<'a> {
+    /// Only the true edge of the header can reach this body.
+    pub(crate) fn find(f: &'a Func, facts: &Facts<'a>, bi: usize) -> Option<Self> {
+        let header = &f.blocks[bi];
+        let End::Branch { cond, then, .. } = &header.end else {
+            return None;
+        };
+        let body_id = then.block.0 as usize;
+        let body = &f.blocks[body_id];
+        let End::Jump(back) = &body.end else {
+            return None;
+        };
+        if back.block.0 as usize != bi
+            || facts.incoming[body_id].len() != 1
+            || !then.args.is_empty()
+        {
+            return None;
+        }
+        let [left, right] = facts.incoming[bi].as_slice() else {
+            return None;
+        };
+        let &(entry, init) = if left.0 == body_id { right } else { left };
+        let &Op::Compare {
+            kind: Kind::Int(IntKind::I64),
+            rel,
+            a: counter,
+            b,
+        } = facts.def(*cond)?
+        else {
+            return None;
+        };
+
+        Some(Self {
+            header,
+            body,
+            entry,
+            init,
+            back,
+            counter,
+            rel,
+            bound: b,
+        })
+    }
+
+    /// The counter starts at zero and advances by one on every back edge.
+    pub(crate) fn count(&self, facts: &Facts, bound: i64) -> Option<(i64, Val)> {
+        let n = match self.rel {
+            Rel::Lt => bound,
+            Rel::Le => bound.checked_add(1)?,
+            _ => return None,
+        };
+        let i = self.header.params.iter().position(|&v| v == self.counter)?;
+        let next = self.back.args[i];
+        let &Op::IntArith {
+            op: Arith::Add,
+            a,
+            b,
+            ..
+        } = facts.def(next)?
+        else {
+            return None;
+        };
+        if a != self.counter || facts.int(b)? != 1 || facts.int(self.init.args[i])? != 0 || n <= 0 {
+            return None;
+        }
+
+        Some((n, next))
+    }
+
+    /// At entry the accumulator is in [0,d). Each iteration adds a term
+    /// in [0,d] and takes the remainder. If the checked sum succeeds, it
+    /// is below 2d. Subtracting d at most once restores the invariant.
+    pub(crate) fn can_subtract(
+        &self,
+        facts: &Facts,
+        n: i64,
+        j: usize,
+        sum: Val,
+        divisor: Val,
+    ) -> bool {
+        let Some(&Op::IntArith {
+            op: Arith::Add,
+            a,
+            b,
+            ..
+        }) = facts.def(sum)
+        else {
+            return false;
+        };
+        let v = self.header.params[j];
+        let term = if a == v {
+            b
+        } else if b == v {
+            a
+        } else {
+            return false;
+        };
+        // The counter bound holds inside the body. It need not hold on
+        // the final test of the header.
+        if self
+            .body
+            .insts
+            .iter()
+            .any(|inst| inst.dst == Some(self.back.args[j]))
+            && let Some(d) = facts.int(divisor)
+            && let Some(start) = facts.int(self.init.args[j])
+            && (0..d).contains(&start)
+            && let Some(max) = upper(facts, Some((self.counter, n - 1)), term, 8)
+            && max <= d
+        {
+            return true;
+        }
+        false
+    }
+}
+
+// Return an inclusive upper bound only for nonnegative expressions.
+// Bound the walk even for a graph with repeated shared operands.
+pub(crate) fn upper(
+    facts: &Facts,
+    induction: Option<(Val, i64)>,
+    v: Val,
+    depth: usize,
+) -> Option<i64> {
+    if let Some((counter, max)) = induction
+        && v == counter
+    {
+        return Some(max);
+    }
+    if depth == 0 {
+        return None;
+    }
+    let bound = |x| upper(facts, induction, x, depth - 1);
+    match *facts.def(v)? {
+        Op::Const(Const::Int(n)) if n >= 0 => Some(n),
+        Op::ListGet { list, .. } => {
+            let Op::CallExtern {
+                builtin: Some(vm::Builtin::ListRange),
+                args,
+                ..
+            } = facts.def(list)?
+            else {
+                return None;
+            };
+            let start = facts.int(args[0])?;
+            let end = facts.int(args[1])?;
+            if start < 0 || end <= start {
+                return None;
+            }
+            Some(end - 1)
+        }
+        Op::IntArith {
+            kind: IntKind::I64,
+            op: Arith::Rem,
+            a,
+            b,
+            ..
+        } => {
+            let max = bound(a)?;
+            let d = facts.int(b)?;
+            if d <= 0 {
+                return None;
+            }
+            Some(max.min(d - 1))
+        }
+        Op::IntArith {
+            kind: IntKind::I64,
+            op: Arith::Mul,
+            a,
+            b,
+            ..
+        } => bound(a)?.checked_mul(bound(b)?),
+        Op::IntArith {
+            kind: IntKind::I64,
+            op: Arith::Add,
+            a,
+            b,
+            ..
+        } => bound(a)?.checked_add(bound(b)?),
+        _ => None,
+    }
+}

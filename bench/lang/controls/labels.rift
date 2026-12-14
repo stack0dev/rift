@@ -1,0 +1,34 @@
+module labels
+
+type Node = union {
+  Label(I64, I64)
+  Branch(Node, Node)
+}
+
+function make(depth: I64, n: I64, alphabet: I64) -> Node {
+  if depth == 0 {
+    return Node.Label(n % alphabet, n % 4)
+  }
+  return Node.Branch(make(depth - 1, n * 2, alphabet), make(depth - 1, n * 2 + 1, alphabet))
+}
+
+function sum(t: Node) -> I64 {
+  match t {
+    Node.Label(x, y) => return 3 * x + y
+    Node.Branch(l, r) => return sum(l) + sum(r)
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { env, io }
+{
+  const alphabet = if program_args()[0] == "distinct" { 32768 } else { 4 }
+  var total = 0
+  var i = 0
+  while i < 32 {
+    total = total + sum(make(15, 0, alphabet))
+    i = i + 1
+  }
+  print(text_of_int(total))
+  return Ok(())
+}

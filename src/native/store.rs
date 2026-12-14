@@ -40,6 +40,9 @@
 //! `Tables` and never changes old ones, so another thread that adds a batch while the
 //! run goes on moves and frees nothing the run reads.
 
+mod private;
+mod remainders;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
@@ -445,10 +448,17 @@ impl CodeStore {
         }
         let index: HashMap<Unit, usize> =
             forms.iter().enumerate().map(|(i, f)| (f.unit, i)).collect();
+        let mut copies = private::Copies::default();
+        for f in &forms {
+            copies.add(ws, f.unit);
+        }
         // Each unit's own checks, its registers, and its frames, on the workspace's
         // threads.
         let mut prepared: Vec<Option<Prepared>> = par_map(&forms, ws.threads, |_, f| {
-            typed::prepare(f.items.clone(), &f.names)
+            copies
+                .items(f.unit)
+                .and_then(|items| typed::prepare(items, &f.names))
+                .or_else(|| typed::prepare(f.items.clone(), &f.names))
         });
         // What each unit needs from the functions it names, in the batch or in the
         // store: repeat until nothing changes, as cycles of calls need.
@@ -553,7 +563,7 @@ impl CodeStore {
             let mut p = prepared[i].take().expect("a unit that fits is prepared");
             // For tests, `numbers[i]` is of the lines' graph: the lines hold only
             // numbers, and so does every function they call.
-            p.set_numbers(numbers[i], &numbers_of);
+            p.set_numbers(numbers[i], &|s| copies.owner(s).is_none() && numbers_of(s));
             good.push(p);
             good_at.push(i);
         }
@@ -598,7 +608,7 @@ impl CodeStore {
             })
             .flatten();
         let mapped = generated.and_then(|g| Some((ExecMem::linked(&g.words, &g.far)?, g)));
-        let Some((mem, g)) = mapped else {
+        let Some((mem, mut g)) = mapped else {
             // No code for any of them: no executable memory, or a branch too far.
             let mut ids = self.ids.lock().unwrap_or_else(PoisonError::into_inner);
             ids.free.push(id);
@@ -608,6 +618,11 @@ impl CodeStore {
             }
             return;
         };
+        for site in &mut g.sites {
+            if let Some(original) = copies.owner(site.func) {
+                site.func = original;
+            }
+        }
         if !g.dumped.is_empty() {
             typed::write_dump(&g, mem.address(0) as u64);
         }

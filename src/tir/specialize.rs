@@ -1,8 +1,8 @@
 //! Release-mode TIR monomorphization and higher-order function specialization for
-//! `--aot-c` and `--wasm`.
+//! `--aot-c` and `--wasm`. Native list loops also use `list_callback`.
 //!
 //! Operates on an owned copy of the reachable TIR call graph without mutating `Workspace`
-//! or affecting `typed`/`tir`/`off` modes:
+//! or the forms used by the interpreters.
 //! 1. **Closure devirtualization**: when a function (such as `list_map`, `list_fold`,
 //!    `list_filter`, or a user generic HOF) is called with a known `Op::MakeClosure` or
 //!    `Op::FuncRef`, specializes the callee to call the target function/lifted lambda
@@ -753,6 +753,62 @@ fn lift_lambda(
     funcs.insert(lifted_id, lam);
     newly_created.push(lifted_id);
     lifted_id
+}
+
+/// Use the same scalar and list optimizations as the ahead-of-time
+/// compiler. Keep the original calling convention at the outer call.
+/// Pass scalar captures after the original arguments. Drop the callback
+/// once if the loop takes it.
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) fn list_callback(
+    base: &Func,
+    callback: &Func,
+    n_caps: usize,
+    id: SymbolId,
+    target: SymbolId,
+    audit: bool,
+) -> Option<Func> {
+    let pos = base.params.len().checked_sub(1)?;
+    if !is_unboxable_prim(callback.ret)
+        || !callback
+            .params
+            .iter()
+            .all(|&v| is_unboxable_prim(callback.kind(v)))
+        || !param_is_callable_only(base, pos, callback.params.len().checked_sub(n_caps)?)
+    {
+        return None;
+    }
+    let mut args = vec![ArgSpec::Keep; pos];
+    args.push(ArgSpec::Callable { target, n_caps });
+    let key = SpecKey {
+        base: base.symbol,
+        args,
+        ret_unbox: None,
+    };
+    let funcs = BTreeMap::from([(target, callback.clone())]);
+    let mut body = build_specialized(base, &key, id, &funcs)?;
+    let param = base.params[pos];
+    body.params.insert(pos, param);
+    body.borrows = base.borrows;
+    if !base.borrows.has(pos) {
+        let span = body.blocks[0].insts.first()?.span;
+        body.blocks[0].insts.insert(
+            0,
+            Inst {
+                dst: None,
+                op: Op::Drop { a: param },
+                span,
+            },
+        );
+    }
+
+    // Native register assignment needs a definition for every value.
+    super::own::compact(&mut body);
+    super::verify(&body, audit).ok()?;
+    Some(body)
 }
 
 /// Constructs a specialized clone of `base` according to `key`.
