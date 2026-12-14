@@ -5741,8 +5741,8 @@ static RiftVal rift_file_read_raw(const char *path, bool as_text) {
   fclose(fp);
   if (len < cap / 2) {
     cap = len ? len : 1;
-    void *small = realloc(storage, cap + extra);
-    if (small) storage = small;
+    void *shrunk = realloc(storage, cap + extra);
+    if (shrunk) storage = shrunk;
   }
   if (as_text) {
     RiftText *t = (RiftText *)storage;

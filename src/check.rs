@@ -1185,6 +1185,108 @@ impl<'a> Resolver<'a> {
         positions
     }
 
+    /// Pure, read-only symbol lookup used during call-site type-argument pre-peeking.
+    fn peek_lookup(&self, module: Option<&Ident>, name: &Ident) -> Option<SymbolId> {
+        let modules = self.env.modules;
+        match module {
+            None => modules
+                .lookup(self.scope.module, &name.text)
+                .or_else(|| self.env.prelude.and_then(|p| modules.lookup(p, &name.text))),
+            Some(m) => {
+                if !self.scope.imports.iter().any(|i| **i == *m.text) {
+                    return None;
+                }
+                let mid = modules.get(&m.text)?;
+                modules.lookup(mid, &name.text)
+            }
+        }
+    }
+
+    fn peek_iface(&self, id: SymbolId) -> Option<&'a Iface> {
+        self.env.ifaces.get(id as usize).and_then(Option::as_ref)
+    }
+
+    /// Pure, read-only type resolution used during call-site type-argument pre-peeking.
+    fn peek_type(&self, te: &TypeExpr, tparams: &[Box<str>]) -> Option<Ty> {
+        if let Some(f) = &te.func {
+            let mut params = Vec::with_capacity(f.params.len());
+            for p in &f.params {
+                params.push(self.peek_type(p, tparams)?);
+            }
+            let ret = self.peek_type(&f.ret, tparams)?;
+            return Some(Ty::Fn(Box::new(FnTy {
+                params,
+                ret,
+                effects: Effects::default(),
+            })));
+        }
+        if te.module.is_none() {
+            let n = &*te.name.text;
+            let unshadowed = matches!(n, "Task" | "Channel" | "Listener" | "Conn" | "UdpSocket")
+                && self.env.modules.lookup(self.scope.module, n).is_none();
+            let builtin = match n {
+                "Unit" => Some((Ty::Unit, 0)),
+                "Bool" => Some((Ty::Bool, 0)),
+                "Text" => Some((Ty::Text, 0)),
+                "Bytes" => Some((Ty::Bytes, 0)),
+                "F64" => Some((Ty::F64, 0)),
+                "I32" => Some((Ty::Int(IntKind::I32), 0)),
+                "I64" => Some((Ty::Int(IntKind::I64), 0)),
+                "U8" => Some((Ty::Int(IntKind::U8), 0)),
+                "U32" => Some((Ty::Int(IntKind::U32), 0)),
+                "U64" => Some((Ty::Int(IntKind::U64), 0)),
+                "Option" | "List" => Some((Ty::Error, 1)),
+                "Task" | "Channel" if unshadowed => Some((Ty::Error, 1)),
+                "Listener" if unshadowed => Some((Ty::Listener, 0)),
+                "Conn" if unshadowed => Some((Ty::Conn, 0)),
+                "UdpSocket" if unshadowed => Some((Ty::UdpSocket, 0)),
+                "Result" | "Map" => Some((Ty::Error, 2)),
+                _ => None,
+            };
+            if let Some((base, arity)) = builtin {
+                if te.args.len() != arity {
+                    return None;
+                }
+                let mut args = Vec::with_capacity(te.args.len());
+                for a in &te.args {
+                    args.push(self.peek_type(a, tparams)?);
+                }
+                return Some(match n {
+                    "Option" => Ty::Option(Box::new(args.remove(0))),
+                    "List" => Ty::List(Box::new(args.remove(0))),
+                    "Task" => Ty::Task(Box::new(args.remove(0))),
+                    "Channel" => Ty::Channel(Box::new(args.remove(0))),
+                    "Result" => {
+                        let ok = args.remove(0);
+                        Ty::Result(Box::new(ok), Box::new(args.remove(0)))
+                    }
+                    "Map" => {
+                        let key = args.remove(0);
+                        Ty::Map(Box::new(key), Box::new(args.remove(0)))
+                    }
+                    _ => base,
+                });
+            }
+            if let Some(i) = tparams.iter().position(|p| **p == *n) {
+                return te.args.is_empty().then_some(Ty::Param(i as u32));
+            }
+        }
+        let id = self.peek_lookup(te.module.as_ref(), &te.name)?;
+        let expected_arity = match self.peek_iface(id)? {
+            Iface::Record { params, .. } | Iface::Union { params, .. } => params.len(),
+            Iface::Nominal { .. } => 0,
+            _ => return None,
+        };
+        if te.args.len() != expected_arity {
+            return None;
+        }
+        let mut args = Vec::with_capacity(te.args.len());
+        for a in &te.args {
+            args.push(self.peek_type(a, tparams)?);
+        }
+        Some(Ty::Named(id, args))
+    }
+
     fn resolve_type(&mut self, te: &TypeExpr, tparams: &[Box<str>]) -> Ty {
         if let Some(f) = &te.func {
             let params = f
@@ -2643,41 +2745,161 @@ impl<'a> BodyCk<'a> {
         }
     }
 
-    /// Priority tier for checking arguments when inferring omitted call-site type arguments:
-    /// 0 = concrete/non-contextual, 1 = numeric literals (adapt if context is known, else `I64`),
-    /// 2 = strictly contextual (`[]`, `None`, `Ok`/`Err`, `map_empty()`, `channel(...)`).
-    fn expr_infer_tier(&self, id: ExprId) -> u8 {
+    /// Pure, read-only type peek used solely to pre-populate omitted call-site type
+    /// arguments before checking arguments in strict left-to-right source order.
+    /// Never mutates locals, linear state, annotations, or diagnostics.
+    fn peek_expr_ty(&self, id: ExprId, allow_int_default: bool, depth: u8) -> Option<Ty> {
+        if depth == 0 {
+            return None;
+        }
         match &self.ex(id).kind {
-            ExprKind::List(items) if items.is_empty() => 2,
-            ExprKind::Name(n) if &*n.text == "None" => 2,
+            ExprKind::Int(_) => allow_int_default.then_some(Ty::Int(IntKind::I64)),
+            ExprKind::Unary(UnOp::Neg, x) if matches!(self.ex(*x).kind, ExprKind::Int(_)) => {
+                allow_int_default.then_some(Ty::Int(IntKind::I64))
+            }
+            ExprKind::Float(_) => Some(Ty::F64),
+            ExprKind::Text(_) => Some(Ty::Text),
+            ExprKind::Byte(_) => Some(Ty::Int(IntKind::U8)),
+            ExprKind::Bytes(_) => Some(Ty::Bytes),
+            ExprKind::Bool(_) => Some(Ty::Bool),
+            ExprKind::Unit => Some(Ty::Unit),
+            ExprKind::Name(n) => {
+                if &*n.text == "None" {
+                    return None;
+                }
+                self.local(&n.text).map(|l| l.ty.clone())
+            }
+            ExprKind::List(items) => {
+                for &item in items {
+                    if let Some(t) = self.peek_expr_ty(item, allow_int_default, depth - 1) {
+                        return Some(Ty::List(Box::new(t)));
+                    }
+                }
+                None
+            }
+            ExprKind::Record { ty, .. } => self.r.peek_type(ty, self.tparams()),
+            ExprKind::Lambda(l) => {
+                let mut params = Vec::with_capacity(l.params.len());
+                for (_, pty) in &l.params {
+                    params.push(self.r.peek_type(pty, self.tparams())?);
+                }
+                let ret = self.r.peek_type(&l.ret, self.tparams())?;
+                Some(Ty::Fn(Box::new(FnTy {
+                    params,
+                    ret,
+                    effects: Effects::default(),
+                })))
+            }
             ExprKind::Call {
                 callee,
                 targs,
                 args,
                 ..
-            } if targs.is_empty() => match &self.ex(*callee).kind {
-                ExprKind::Name(n)
-                    if matches!(&*n.text, "Ok" | "Err")
-                        || (&*n.text == "map_empty" && args.is_empty())
-                        || (&*n.text == "channel" && args.len() == 1) =>
-                {
-                    2
+            } => {
+                if let ExprKind::Name(n) = &self.ex(*callee).kind {
+                    if &*n.text == "Some" {
+                        let [a] = args.as_slice() else { return None };
+                        return Some(Ty::Option(Box::new(self.peek_expr_ty(
+                            *a,
+                            allow_int_default,
+                            depth - 1,
+                        )?)));
+                    }
+                    if matches!(&*n.text, "Ok" | "Err") {
+                        return None;
+                    }
+                    if let Some(local) = self.local(&n.text) {
+                        return match &local.ty {
+                            Ty::Fn(f) => Some(f.ret.clone()),
+                            _ => None,
+                        };
+                    }
+                    let sym = self.r.peek_lookup(None, n)?;
+                    return self.peek_call_ret(sym, targs, args, allow_int_default, depth - 1);
                 }
-                ExprKind::Field(_, n)
-                    if (&*n.text == "map_empty" && args.is_empty())
-                        || (&*n.text == "channel" && args.len() == 1) =>
+                if let ExprKind::Field(base, name) = &self.ex(*callee).kind
+                    && let ExprKind::Name(m) = &self.ex(*base).kind
+                    && self.local(&m.text).is_none()
+                    && !is_upper(&m.text)
                 {
-                    2
+                    let sym = self.r.peek_lookup(Some(m), name)?;
+                    return self.peek_call_ret(sym, targs, args, allow_int_default, depth - 1);
                 }
-                _ => 0,
-            },
-            ExprKind::Int(_) => 1,
-            ExprKind::Unary(UnOp::Neg, inner)
-                if matches!(self.ex(*inner).kind, ExprKind::Int(_)) =>
-            {
-                1
+                None
             }
-            _ => 0,
+            ExprKind::Field(base, name) => {
+                let bty = self.peek_expr_ty(*base, allow_int_default, depth - 1)?;
+                let Ty::Named(id, targs) = bty else {
+                    return None;
+                };
+                match self.r.peek_iface(id)? {
+                    Iface::Record { fields, .. } => {
+                        let (_, ft) = fields.iter().find(|(f, _)| **f == *name.text)?;
+                        Some(subst(ft, &targs))
+                    }
+                    Iface::Nominal { inner } if &*name.text == "value" => Some(inner.clone()),
+                    _ => None,
+                }
+            }
+            ExprKind::Index(base, _) => {
+                let bty = self.peek_expr_ty(*base, allow_int_default, depth - 1)?;
+                match bty {
+                    Ty::List(elem) => Some(*elem),
+                    Ty::Bytes => Some(Ty::Int(IntKind::U8)),
+                    _ => None,
+                }
+            }
+            ExprKind::Try(inner) => {
+                match self.peek_expr_ty(*inner, allow_int_default, depth - 1)? {
+                    Ty::Option(t) | Ty::Result(t, _) => Some(*t),
+                    _ => None,
+                }
+            }
+            ExprKind::Spawn(call) => Some(Ty::Task(Box::new(self.peek_expr_ty(
+                *call,
+                allow_int_default,
+                depth - 1,
+            )?))),
+            _ => None,
+        }
+    }
+
+    fn peek_call_ret(
+        &self,
+        sym: SymbolId,
+        targs: &[TypeExpr],
+        args: &[ExprId],
+        allow_int_default: bool,
+        depth: u8,
+    ) -> Option<Ty> {
+        match self.r.peek_iface(sym)? {
+            Iface::Nominal { .. } => Some(Ty::Named(sym, Vec::new())),
+            Iface::Function(sig) => {
+                if sig.tparams.is_empty() {
+                    return targs.is_empty().then(|| sig.ret.clone());
+                }
+                if !targs.is_empty() {
+                    if targs.len() != sig.tparams.len() {
+                        return None;
+                    }
+                    let mut tys = Vec::with_capacity(targs.len());
+                    for t in targs {
+                        tys.push(self.r.peek_type(t, self.tparams())?);
+                    }
+                    return Some(subst(&sig.ret, &tys));
+                }
+                if args.len() != sig.params.len() {
+                    return None;
+                }
+                let mut slots = vec![None; sig.tparams.len()];
+                for (&a, (_, pt)) in args.iter().zip(&sig.params) {
+                    if let Some(found) = self.peek_expr_ty(a, allow_int_default, depth) {
+                        let _ = unify_type_arg(pt, &found, &mut slots);
+                    }
+                }
+                subst_if_resolved(&sig.ret, &slots)
+            }
+            _ => None,
         }
     }
 
@@ -4073,153 +4295,144 @@ impl<'a> BodyCk<'a> {
                     )));
                     self.args_unknown(args);
                 } else {
+                    if inferring {
+                        // Pure read-only pre-pass: infer type parameters from non-contextual
+                        // arguments first, then numeric literal defaults, before checking every
+                        // argument in strict left-to-right runtime evaluation order.
+                        for allow_int_default in [false, true] {
+                            if inferred.iter().all(Option::is_some) {
+                                break;
+                            }
+                            for (&a, (_, pt)) in args.iter().zip(&sig.params) {
+                                if let Some(found) = self.peek_expr_ty(a, allow_int_default, 8) {
+                                    let _ = unify_type_arg(pt, &found, &mut inferred);
+                                }
+                            }
+                        }
+                    }
                     let mut seen_inout: Vec<usize> = Vec::new();
                     let mut inout_linear: Vec<(usize, Span)> = Vec::new();
                     let lambda_base = self.lambdas.last().map_or(0, |f| f.base);
-                    let max_tier = if inferring { 2 } else { 0 };
-                    for tier in 0..=max_tier {
-                        for (i, (a, (pname, pt))) in args.iter().zip(&sig.params).enumerate() {
-                            if arg_results[i].is_some() {
-                                continue;
-                            }
-                            let maybe_exp = subst_if_resolved(pt, &inferred);
-                            if inferring && maybe_exp.is_none() && self.expr_infer_tier(*a) > tier {
-                                continue;
-                            }
-                            let is_inout_param = sig.inout.contains(&(i as u16));
-                            let is_inout_arg = inout_args.contains(&(i as u16));
-                            let aspan = self.ex(*a).span;
-                            if is_inout_param && !is_inout_arg {
-                                self.err(
-                                    Diag::error(
-                                        "SYS006",
-                                        format!(
-                                            "parameter `{pname}` of `{}` is `inout`; pass it with `inout`",
-                                            name.text
-                                        ),
-                                        aspan,
-                                    )
-                                    .note("write `inout <var>` at the call site"),
-                                );
-                            } else if !is_inout_param && is_inout_arg {
+                    for (i, (a, (pname, pt))) in args.iter().zip(&sig.params).enumerate() {
+                        let maybe_exp = subst_if_resolved(pt, &inferred);
+                        let is_inout_param = sig.inout.contains(&(i as u16));
+                        let is_inout_arg = inout_args.contains(&(i as u16));
+                        let aspan = self.ex(*a).span;
+                        if is_inout_param && !is_inout_arg {
+                            self.err(
+                                Diag::error(
+                                    "SYS006",
+                                    format!(
+                                        "parameter `{pname}` of `{}` is `inout`; pass it with `inout`",
+                                        name.text
+                                    ),
+                                    aspan,
+                                )
+                                .note("write `inout <var>` at the call site"),
+                            );
+                        } else if !is_inout_param && is_inout_arg {
+                            self.err(Diag::error(
+                                "SYS006",
+                                format!(
+                                    "parameter `{pname}` of `{}` is not `inout`; remove `inout`",
+                                    name.text
+                                ),
+                                aspan,
+                            ));
+                        }
+                        let (found, checked) = if is_inout_param {
+                            if self.in_contract {
                                 self.err(Diag::error(
                                     "SYS006",
                                     format!(
-                                        "parameter `{pname}` of `{}` is not `inout`; remove `inout`",
+                                        "cannot call `{}` with `inout` parameters in a contract or example",
                                         name.text
                                     ),
                                     aspan,
                                 ));
-                            }
-                            let (found, checked) = if is_inout_param {
-                                if self.in_contract {
-                                    self.err(Diag::error(
-                                        "SYS006",
-                                        format!(
-                                            "cannot call `{}` with `inout` parameters in a contract or example",
-                                            name.text
-                                        ),
-                                        aspan,
-                                    ));
-                                    if let Some(exp) = &maybe_exp {
-                                        let found = self.expr(*a, Some(exp));
-                                        self.expect_ty(exp, &found, aspan);
-                                        (found, true)
-                                    } else {
-                                        let found = self.expr(*a, None);
-                                        let _ = unify_type_arg(pt, &found, &mut inferred);
-                                        (found, false)
-                                    }
-                                } else if let ExprKind::Name(an) = &self.ex(*a).kind {
-                                    if let Some(idx) = self.locals.find(&an.text) {
-                                        if idx < lambda_base {
-                                            self.err(Diag::error(
-                                                "SYS006",
-                                                format!(
-                                                    "cannot pass outer variable `{}` as `inout` from inside a function value",
-                                                    an.text
-                                                ),
-                                                an.span,
-                                            ));
-                                        }
-                                        if !self.locals[idx].mutable {
-                                            self.err(
-                                                Diag::error(
-                                                    "SYS006",
-                                                    format!(
-                                                        "`inout` argument `{}` must be a mutable `var` or `inout` parameter",
-                                                        an.text
-                                                    ),
-                                                    an.span,
-                                                )
-                                                .note("declare it with `var` to pass it as `inout`"),
-                                            );
-                                        }
-                                        if seen_inout.contains(&idx) {
-                                            self.err(
-                                                Diag::error(
-                                                    "SYS006",
-                                                    format!(
-                                                        "`{}` cannot be passed as `inout` more than once in the same call",
-                                                        an.text
-                                                    ),
-                                                    an.span,
-                                                )
-                                                .note("`inout` references must be exclusive (no aliasing)"),
-                                            );
-                                        } else {
-                                            seen_inout.push(idx);
-                                        }
-                                        if self.locals[idx].linear
-                                            && self.locals[idx].consumed.is_some()
-                                        {
-                                            self.err(Diag::error(
-                                                "SYS005",
-                                                format!(
-                                                    "linear value `{}` was already consumed and cannot be passed as `inout`",
-                                                    an.text
-                                                ),
-                                                an.span,
-                                            ));
-                                        }
-                                        self.locals[idx].used = true;
-                                        self.locals[idx].assigned = true;
-                                        let found = self.locals[idx].ty.clone();
-                                        self.ann.tys[a.0 as usize] = found.clone();
-                                        if self.locals[idx].linear {
-                                            inout_linear.push((idx, an.span));
-                                        }
-                                        if let Some(exp) = &maybe_exp {
-                                            self.expect_ty(exp, &found, an.span);
-                                            (found, true)
-                                        } else {
-                                            let _ = unify_type_arg(pt, &found, &mut inferred);
-                                            (found, false)
-                                        }
-                                    } else {
+                                if let Some(exp) = &maybe_exp {
+                                    let found = self.expr(*a, Some(exp));
+                                    self.expect_ty(exp, &found, aspan);
+                                    (found, true)
+                                } else {
+                                    let found = self.expr(*a, None);
+                                    let _ = unify_type_arg(pt, &found, &mut inferred);
+                                    (found, false)
+                                }
+                            } else if let ExprKind::Name(an) = &self.ex(*a).kind {
+                                if let Some(idx) = self.locals.find(&an.text) {
+                                    if idx < lambda_base {
                                         self.err(Diag::error(
                                             "SYS006",
                                             format!(
-                                                "`inout` argument `{}` must be a mutable local variable",
+                                                "cannot pass outer variable `{}` as `inout` from inside a function value",
                                                 an.text
                                             ),
                                             an.span,
                                         ));
-                                        if let Some(exp) = &maybe_exp {
-                                            let found = self.expr(*a, Some(exp));
-                                            self.expect_ty(exp, &found, aspan);
-                                            (found, true)
-                                        } else {
-                                            let found = self.expr(*a, None);
-                                            let _ = unify_type_arg(pt, &found, &mut inferred);
-                                            (found, false)
-                                        }
+                                    }
+                                    if !self.locals[idx].mutable {
+                                        self.err(
+                                            Diag::error(
+                                                "SYS006",
+                                                format!(
+                                                    "`inout` argument `{}` must be a mutable `var` or `inout` parameter",
+                                                    an.text
+                                                ),
+                                                an.span,
+                                            )
+                                            .note("declare it with `var` to pass it as `inout`"),
+                                        );
+                                    }
+                                    if seen_inout.contains(&idx) {
+                                        self.err(
+                                            Diag::error(
+                                                "SYS006",
+                                                format!(
+                                                    "`{}` cannot be passed as `inout` more than once in the same call",
+                                                    an.text
+                                                ),
+                                                an.span,
+                                            )
+                                            .note("`inout` references must be exclusive (no aliasing)"),
+                                        );
+                                    } else {
+                                        seen_inout.push(idx);
+                                    }
+                                    if self.locals[idx].linear
+                                        && self.locals[idx].consumed.is_some()
+                                    {
+                                        self.err(Diag::error(
+                                            "SYS005",
+                                            format!(
+                                                "linear value `{}` was already consumed and cannot be passed as `inout`",
+                                                an.text
+                                            ),
+                                            an.span,
+                                        ));
+                                    }
+                                    self.locals[idx].used = true;
+                                    self.locals[idx].assigned = true;
+                                    let found = self.locals[idx].ty.clone();
+                                    self.ann.tys[a.0 as usize] = found.clone();
+                                    if self.locals[idx].linear {
+                                        inout_linear.push((idx, an.span));
+                                    }
+                                    if let Some(exp) = &maybe_exp {
+                                        self.expect_ty(exp, &found, an.span);
+                                        (found, true)
+                                    } else {
+                                        let _ = unify_type_arg(pt, &found, &mut inferred);
+                                        (found, false)
                                     }
                                 } else {
                                     self.err(Diag::error(
                                         "SYS006",
-                                        "`inout` argument must be a mutable local variable",
-                                        aspan,
+                                        format!(
+                                            "`inout` argument `{}` must be a mutable local variable",
+                                            an.text
+                                        ),
+                                        an.span,
                                     ));
                                     if let Some(exp) = &maybe_exp {
                                         let found = self.expr(*a, Some(exp));
@@ -4231,30 +4444,45 @@ impl<'a> BodyCk<'a> {
                                         (found, false)
                                     }
                                 }
-                            } else if sig.spread.contains(&(i as u16)) {
-                                // The argument may have any effects; the caller pays for them.
+                            } else {
+                                self.err(Diag::error(
+                                    "SYS006",
+                                    "`inout` argument must be a mutable local variable",
+                                    aspan,
+                                ));
                                 if let Some(exp) = &maybe_exp {
-                                    need.0 |= self.spread_argument(*a, exp).0;
-                                    (self.ann.tys[a.0 as usize].clone(), true)
+                                    let found = self.expr(*a, Some(exp));
+                                    self.expect_ty(exp, &found, aspan);
+                                    (found, true)
                                 } else {
                                     let found = self.expr(*a, None);
-                                    if let Ty::Fn(f) = &found {
-                                        need.0 |= f.effects.0;
-                                    }
                                     let _ = unify_type_arg(pt, &found, &mut inferred);
                                     (found, false)
                                 }
-                            } else if let Some(exp) = &maybe_exp {
-                                let found = self.expr(*a, Some(exp));
-                                self.expect_ty(exp, &found, aspan);
-                                (found, true)
+                            }
+                        } else if sig.spread.contains(&(i as u16)) {
+                            // The argument may have any effects; the caller pays for them.
+                            if let Some(exp) = &maybe_exp {
+                                need.0 |= self.spread_argument(*a, exp).0;
+                                (self.ann.tys[a.0 as usize].clone(), true)
                             } else {
                                 let found = self.expr(*a, None);
+                                if let Ty::Fn(f) = &found {
+                                    need.0 |= f.effects.0;
+                                }
                                 let _ = unify_type_arg(pt, &found, &mut inferred);
                                 (found, false)
-                            };
-                            arg_results[i] = Some((found, checked));
-                        }
+                            }
+                        } else if let Some(exp) = &maybe_exp {
+                            let found = self.expr(*a, Some(exp));
+                            self.expect_ty(exp, &found, aspan);
+                            (found, true)
+                        } else {
+                            let found = self.expr(*a, None);
+                            let _ = unify_type_arg(pt, &found, &mut inferred);
+                            (found, false)
+                        };
+                        arg_results[i] = Some((found, checked));
                     }
                     for (idx, aspan) in inout_linear {
                         if self.locals[idx].consumed.is_some() {

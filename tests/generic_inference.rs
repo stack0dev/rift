@@ -223,6 +223,100 @@ function main() -> I64 {
     assert_eq!(check_codes(inout_ok), Vec::<&str>::new());
     let out = run_all_modes(inout_ok);
     assert!(out.contains("99"), "got {out}");
+
+    // 7. Nested contextual wrappers (`Some(None)`, `[None]`) infer cleanly from later args.
+    let nested_ctx = r#"module t
+
+function choose<T>(a: Option<T>, b: T) -> Option<T> {
+  const _ = b
+  return a
+}
+
+function main() -> I64 {
+  const x: Option<I64> = Some(7)
+  const c = choose(Some(None), x)
+  const xs = list_push([None], Some(5))
+  return match c {
+    Some(_) => list_length(xs)
+    None => 0
+  }
+}
+"#;
+    assert_eq!(check_codes(nested_ctx), Vec::<&str>::new());
+    assert!(run_all_modes(nested_ctx).contains("2"));
+
+    // 8. Linear ownership state is checked in strict left-to-right runtime evaluation order.
+    let linear_bad = r#"module t
+profile system
+
+type Handle = linear nominal U64
+
+function close_h(h: Handle) -> U64 {
+  const id = h.value
+  consume h
+  return id
+}
+
+function reset_h(inout h: Handle) -> U64 {
+  const old = h.value
+  consume h
+  h = Handle(old + 1)
+  return old
+}
+
+function pair_res<T>(a: Result<T, I64>, b: T) -> T {
+  const _ = a
+  return b
+}
+
+function bad() -> U64 {
+  var h = Handle(1)
+  const v = pair_res(Ok(close_h(h)), reset_h(inout h))
+  consume h
+  return v
+}
+"#;
+    let bad_inferred = check_codes(linear_bad);
+    let bad_explicit = check_codes(&linear_bad.replace("pair_res(", "pair_res<U64>("));
+    assert!(
+        bad_inferred.contains(&"SYS005"),
+        "expected SYS005 when close_h consumes h before reset_h(inout h), got {bad_inferred:?}"
+    );
+    assert_eq!(
+        bad_inferred, bad_explicit,
+        "inferred generic call must match explicit linear diagnostics"
+    );
+
+    let linear_good = r#"module t
+profile system
+
+type Handle = linear nominal U64
+
+function close_h(h: Handle) -> U64 {
+  const id = h.value
+  consume h
+  return id
+}
+
+function reset_h(inout h: Handle) -> U64 {
+  const old = h.value
+  consume h
+  h = Handle(old + 1)
+  return old
+}
+
+function pair_res<T>(a: Result<T, I64>, b: T) -> T {
+  const _ = a
+  return b
+}
+
+function main() -> U64 {
+  var h = Handle(10)
+  return pair_res(Ok(reset_h(inout h)), close_h(h))
+}
+"#;
+    assert_eq!(check_codes(linear_good), Vec::<&str>::new());
+    assert!(run_all_modes(linear_good).contains("11"));
 }
 
 #[test]
@@ -253,7 +347,9 @@ effects { io }
     .unwrap();
 
     // AOT-C
-    let bin = dir.join("app_bin");
+    let bin = dir
+        .join("app_bin")
+        .with_extension(std::env::consts::EXE_EXTENSION);
     let build = common::bounded("rift build --aot-c generic inference", || {
         Command::new(rift_bin())
             .args([
