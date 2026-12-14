@@ -117,12 +117,12 @@ pub(crate) fn trim_set_str<'a>(s: &'a str, ascii: bool, set: &str) -> &'a str {
     s.trim_matches(|c: char| set.contains(c))
 }
 
-const SHORT_FIELD: usize = 16;
+pub(crate) const SHORT_FIELD: usize = 16;
 
 // A field selects one slot. The full string comparison decides equality.
 // Even if all fields select the same slot, a miss inspects only one text.
 // Map keys still use the process's keyed hash.
-fn field_slot(bytes: &[u8], slots: usize) -> usize {
+pub(crate) fn field_slot(bytes: &[u8], slots: usize) -> usize {
     let n = bytes.len();
     let word = if n >= 8 {
         let a = u64::from_le_bytes(bytes[..8].try_into().unwrap());

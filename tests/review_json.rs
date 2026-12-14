@@ -266,3 +266,33 @@ fn parsing_any_prefix_of_a_document_leaves_no_allocation_behind() {
         }
     }
 }
+
+#[test]
+fn large_documents_share_repeated_strings_and_booleans_only_within_the_parse() {
+    let text = format!(
+        r#"[{}]"#,
+        vec![r#""é",true,false,"\u00e9""#; 2048].join(",")
+    );
+    let expected = format!("[{}]", vec![r#""é",true,false,"é""#; 2048].join(","));
+    let live = counting::live();
+    let (value, made) = counting::made_by(|| parsed(&text));
+    // One array, one payload per distinct scalar, and the reader's buffers.
+    assert!(made <= 12, "made {made} allocations");
+    assert_eq!(json_value::to_text(&value).as_text(), expected);
+    drop(value);
+    assert_eq!(counting::live(), live);
+    let invalid = &text[..text.len() - 1];
+    assert!(matches!(json_value::parse(invalid), Value::Variant(1, _)));
+    assert_eq!(counting::live(), live);
+}
+
+#[test]
+fn distinct_and_colliding_json_strings_round_trip_after_the_sample() {
+    let mut fields = vec![r#""0""#.to_string(), r#""0""#.to_string()];
+    // More distinct short strings than slots, followed by a repeat and
+    // a long string. Keep booleans in the same document after the misses.
+    fields.extend((1..2000).map(|i| format!(r#""{i}""#)));
+    fields.push(r#""0","a long string with a 🦀",false,true,false"#.to_string());
+    let text = format!("[{}]", fields.join(","));
+    assert_eq!(json_value::to_text(&parsed(&text)).as_text(), text);
+}

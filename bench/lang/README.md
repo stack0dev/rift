@@ -83,6 +83,12 @@ It reuses a buffer only when the length and ASCII flag match and no other
 value refers to it. A large split can also share repeated short fields.
 It compares the full field before sharing it.
 
+When parsing JSON documents of at least 4 KiB, the Rift runtime can share
+the values of repeated booleans and up to 128 short strings per document.
+It compares the decoded strings and stops looking for repeated strings
+after 256 consecutive misses. This applies to the native `json` workload.
+The C backend has a separate JSON parser.
+
 Both native `rift run` and the C backend can index a text after repeated
 searches. This applies to `strings`. The Rust and Go programs call their
 standard substring search functions for each query. The result includes

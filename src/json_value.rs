@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 
 use crate::hash;
 use crate::json;
-use crate::value::{Key, Map, MapData, Text, TextGrow, Value};
+use crate::text;
+use crate::value::{Fields, Key, Map, MapData, Text, TextGrow, Value};
 
 const NULL: u16 = 0;
 const BOOL: u16 = 1;
@@ -20,6 +21,13 @@ const OBJECT: u16 = 6;
 pub fn parse(text: &str) -> Value {
     let mut build = ValueBuild {
         items: Vec::new(),
+        scalars: (text.len() >= 4096).then(|| {
+            Box::new(Scalars {
+                booleans: [None, None],
+                strings: [const { None }; 128],
+                remaining: MISS_LIMIT,
+            })
+        }),
         // Small documents rarely repeat enough keys to repay a second map.
         keys: (text.len() > 256).then(MapData::default),
     };
@@ -37,10 +45,23 @@ const KEYS: usize = 256;
 /// once with its length known.
 struct ValueBuild {
     items: Vec<Value>,
+    scalars: Option<Box<Scalars>>,
     /// The first `KEYS` distinct object keys of the document, each with the text made
     /// for it, which a repeat of the key shares (a reference, not a copy). A document of
     /// distinct keys pays one failed lookup for each key past them.
     keys: Option<MapData>,
+}
+
+// Share immutable case payloads only within a large document. Each slot
+// remembers the first short string that chose it. Collisions cost a
+// comparison and never displace an existing entry. Stop looking after
+// MISS_LIMIT consecutive misses so unique names cost a bounded sample.
+const MISS_LIMIT: usize = 256;
+
+struct Scalars {
+    booleans: [Option<Fields>; 2],
+    strings: [Option<Fields>; 128],
+    remaining: usize,
 }
 
 /// An object key and its hash (`map::hash_of`), which the lookup in `keys` computed, so
@@ -64,7 +85,12 @@ impl json::Build for ValueBuild {
     }
 
     fn bool(&mut self, b: bool) -> Value {
-        Value::variant(BOOL, [Value::Bool(b)])
+        let Some(cache) = &mut self.scalars else {
+            return Value::variant(BOOL, [Value::Bool(b)]);
+        };
+        let payload =
+            cache.booleans[usize::from(b)].get_or_insert_with(|| Fields::from([Value::Bool(b)]));
+        Value::Variant(BOOL, Some(payload.clone()))
     }
 
     fn number(&mut self, text: &str, integer: bool) -> Value {
@@ -82,7 +108,26 @@ impl json::Build for ValueBuild {
     }
 
     fn string(&mut self, s: &str, ascii: bool) -> Value {
-        Value::variant(TEXT, [Value::Text(Text::new(s, ascii))])
+        let make = || Fields::from([Value::Text(Text::new(s, ascii))]);
+        if s.len() <= text::SHORT_FIELD
+            && let Some(cache) = &mut self.scalars
+            && cache.remaining > 0
+        {
+            let at = text::field_slot(s.as_bytes(), cache.strings.len());
+            let slot = &mut cache.strings[at];
+            cache.remaining -= 1;
+            if let Some(payload) = slot {
+                if payload[0].as_text() == s {
+                    cache.remaining = MISS_LIMIT;
+                    return Value::Variant(TEXT, Some(payload.clone()));
+                }
+            } else {
+                let payload = make();
+                *slot = Some(payload.clone());
+                return Value::Variant(TEXT, Some(payload));
+            }
+        }
+        Value::Variant(TEXT, Some(make()))
     }
 
     fn key(&mut self, s: &str, ascii: bool) -> HashedKey {
