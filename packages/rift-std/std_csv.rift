@@ -27,91 +27,80 @@ example match parse_with("a,b", "\n") { Err(_) => true Ok(_) => false }
   if delim == 34 || delim == 10 || delim == 13 {
     return Err("delimiter cannot be quote, CR, or LF")
   }
-  const codes = text_codes(text)
-  const n = list_length<I64>(codes)
-  if n == 0 {
-    return Ok([])
-  }
+  // The quote and both line endings are single UTF-8 bytes. A delimiter
+  // starts with a leading byte. All field boundaries are character boundaries.
+  const data = bytes_of_text(text)
+  const separator = bytes_of_text(delimiter)
+  const width = bytes_length(separator)
+  const first = separator[0]
+  const n = bytes_length(data)
   var rows: List<List<Text>> = []
   var pos = 0
   var row_num = 1
   while pos < n {
     var row: List<Text> = []
-    var in_row = true
-    while in_row {
-      if pos < n && codes[pos] == 34 {
+    while true {
+      if pos < n && data[pos] == u8_wrap(34) {
         pos = pos + 1
-        var field_codes: List<I64> = []
-        var closed = false
+        const start = pos
+        var escaped = false
         while pos < n {
-          const c = codes[pos]
-          if c == 34 {
-            if pos + 1 < n && codes[pos + 1] == 34 {
-              field_codes = list_push<I64>(field_codes, 34)
-              pos = pos + 2
-            } else {
-              pos = pos + 1
-              closed = true
-              break
-            }
-          } else {
-            field_codes = list_push<I64>(field_codes, c)
+          if data[pos] == u8_wrap(34) {
+            if pos + 1 == n || data[pos + 1] != u8_wrap(34) { break }
+            escaped = true
             pos = pos + 1
           }
+          pos = pos + 1
         }
-        if !closed {
+        if pos == n {
           return Err("unclosed quoted field on row " + text_of_int(row_num))
         }
-        row = list_push<Text>(row, text_of_codes(field_codes))
-        if pos >= n {
-          in_row = false
-        } else if codes[pos] == delim {
-          pos = pos + 1
-        } else if codes[pos] == 10 {
-          pos = pos + 1
-          in_row = false
-        } else if codes[pos] == 13 {
-          pos = pos + 1
-          if pos < n && codes[pos] == 10 {
-            pos = pos + 1
-          }
-          in_row = false
-        } else {
-          return Err("unexpected character after closing quote on row " + text_of_int(row_num))
-        }
+        const raw = text_of_bytes_lossy(bytes_slice(data, start, pos))
+        const field = if escaped { text_replace(raw, "\"\"", "\"") } else { raw }
+        row = list_push<Text>(row, field)
+        pos = pos + 1
       } else {
         const start = pos
         while pos < n {
-          const c = codes[pos]
-          if c == delim || c == 10 || c == 13 {
-            break
-          }
-          if c == 34 {
+          const c = data[pos]
+          if c == u8_wrap(10) || c == u8_wrap(13) { break }
+          if c == first && (width == 1 || separator_at(data, pos, separator)) { break }
+          if c == u8_wrap(34) {
             return Err("unexpected quote in unquoted field on row " + text_of_int(row_num))
           }
           pos = pos + 1
         }
-        row = list_push<Text>(row, text_of_codes(list_slice<I64>(codes, start, pos)))
-        if pos >= n {
-          in_row = false
-        } else if codes[pos] == delim {
-          pos = pos + 1
-        } else if codes[pos] == 10 {
-          pos = pos + 1
-          in_row = false
-        } else {
-          pos = pos + 1
-          if pos < n && codes[pos] == 10 {
-            pos = pos + 1
-          }
-          in_row = false
-        }
+        row = list_push<Text>(row, text_of_bytes_lossy(bytes_slice(data, start, pos)))
       }
+      if pos == n { break }
+      const c = data[pos]
+      if c == u8_wrap(10) || c == u8_wrap(13) {
+        pos = pos + 1
+        if c == u8_wrap(13) && pos < n && data[pos] == u8_wrap(10) {
+          pos = pos + 1
+        }
+        break
+      }
+      if c != first || (width > 1 && !separator_at(data, pos, separator)) {
+        return Err("unexpected character after closing quote on row " + text_of_int(row_num))
+      }
+      pos = pos + width
     }
     rows = list_push<List<Text>>(rows, row)
     row_num = row_num + 1
   }
   return Ok(rows)
+}
+
+function separator_at(data: Bytes, pos: I64, separator: Bytes) -> Bool {
+  const width = bytes_length(separator)
+  if bytes_length(data) - pos < width { return false }
+  var i = 0
+  while i < width {
+    if data[pos + i] != separator[i] { return false }
+    i = i + 1
+  }
+  return true
 }
 
 /// Parse CSV text into a list of maps using the first row as header keys.

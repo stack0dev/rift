@@ -278,6 +278,10 @@ typedef struct {
   void *data;
 } RiftList;
 
+/* The empty header has no owner. Never change its count or contents.
+   A first write allocates a header and storage of the requested kind. */
+static RiftList rift_empty_list = { .kind = LK_EMPTY };
+
 typedef struct {
   int64_t rc;
   int64_t len;
@@ -360,11 +364,13 @@ typedef struct RiftRegion {
   RiftVal align;
 } RiftRegion;
 
+enum { RIFT_REGION_SIZE = 65536 };
+
 static void *rift_region_alloc(RiftRegion **pool, size_t size) {
   if (!pool) return malloc(size);
   if (size > SIZE_MAX - sizeof(RiftRegion) - 7) rift_trap("out of memory");
   size = (size + 7) & ~(size_t)7;
-  const size_t chunk = 65536;
+  const size_t chunk = RIFT_REGION_SIZE;
   RiftRegion *p = *pool;
   if (!p || size > chunk - p->used) {
     p = malloc(sizeof(*p) + (size > chunk ? size : chunk));
@@ -390,6 +396,20 @@ static void rift_region_free(RiftRegion *p) {
     RiftRegion *prev = p->prev;
     free(p);
     p = prev;
+  }
+}
+
+/* Reuse one ordinary block. A full block can be an oversize allocation. */
+static inline void rift_region_reset(RiftRegion **pool) {
+  RiftRegion *p = *pool;
+  if (!p) return;
+  if (p->used == RIFT_REGION_SIZE) {
+    rift_region_free(p);
+    *pool = NULL;
+  } else {
+    rift_region_free(p->prev);
+    p->prev = NULL;
+    p->used = 0;
   }
 }
 
@@ -516,7 +536,10 @@ static __attribute__((noinline)) void rift_drop_slow(RiftVal v);
 static inline RiftVal rift_dup(RiftVal v) {
   if (__builtin_expect(v.tag <= RK_F64, 1)) return v;
   if (v.tag == RK_RECORD && v.data.p) { rift_retain((RiftRecord *)v.data.p); return v; }
-  if (v.tag == RK_LIST && v.data.p) { rift_retain((RiftList *)v.data.p); return v; }
+  if (v.tag == RK_LIST && v.data.p) {
+    if (v.data.p != &rift_empty_list) rift_retain((RiftList *)v.data.p);
+    return v;
+  }
   if (v.tag == RK_TEXT) { if (v.vtag && v.data.p) rift_retain((RiftText *)v.data.p); return v; }
   rift_dup_slow(v);
   return v;
@@ -551,7 +574,7 @@ static __attribute__((noinline)) void rift_dup_slow(RiftVal v) {
       if (v.data.p) rift_retain((RiftVariant *)v.data.p);
       break;
     case RK_LIST:
-      if (v.data.p) rift_retain((RiftList *)v.data.p);
+      if (v.data.p && v.data.p != &rift_empty_list) rift_retain((RiftList *)v.data.p);
       break;
     case RK_BYTES:
       if (v.data.p) rift_retain((RiftBytes *)v.data.p);
@@ -597,7 +620,7 @@ static __attribute__((noinline)) void rift_drop_slow(RiftVal v) {
     }
     case RK_LIST: {
       RiftList *l = (RiftList *)v.data.p;
-      if (l && rift_last(l)) {
+      if (l && l != &rift_empty_list && rift_last(l)) {
         if (l->kind == LK_VAL && l->data) {
           RiftVal *arr = (RiftVal *)l->data;
           for (int64_t i = 0; i < l->len; i++) rift_drop(arr[i]);
@@ -699,19 +722,12 @@ static RiftList *rift_list_alloc_in(RiftRegion **pool, uint8_t kind, int64_t cap
 }
 
 static RiftList *rift_list_alloc(uint8_t kind, int64_t cap) {
+  if (kind == LK_EMPTY) return &rift_empty_list;
   return rift_list_alloc_in(NULL, kind, cap);
 }
 
 static __attribute__((noinline)) RiftList *rift_list_unique_slow(RiftList *l, uint8_t want_kind) {
-  if (!l) return rift_list_alloc(want_kind, 4);
-  if (l->kind == LK_EMPTY) {
-    if (rift_count(l) == 1) {
-      l->kind = want_kind;
-      return l;
-    }
-    rift_drop(rift_val_list(l));
-    return rift_list_alloc(want_kind, 4);
-  }
+  if (!l || l == &rift_empty_list) return rift_list_alloc(want_kind, 4);
   RiftList *n = rift_list_alloc(l->kind, l->cap > l->len ? l->cap : l->len);
   n->len = l->len;
   if (l->len > 0) {
@@ -856,10 +872,18 @@ typedef struct {
   uint64_t len;
 } RiftWords;
 
-static inline uint64_t *rift_range_at(RiftVal v, int64_t i) {
+static inline uint64_t *rift_private_at(RiftVal v, int64_t i) {
   RiftList *l = (RiftList *)v.data.p;
   if ((uint64_t)i >= (uint64_t)l->len) rift_trap("list index out of range");
   return (uint64_t *)l->data + i;
+}
+
+static inline RiftVal rift_private_push(RiftVal v, uint64_t x) {
+  RiftList *l = (RiftList *)v.data.p;
+  if (l == &rift_empty_list) { l = rift_list_alloc(LK_INT, 4); v.data.p = l; }
+  rift_list_grow(l);
+  ((uint64_t *)l->data)[l->len++] = x;
+  return v;
 }
 
 static inline RiftWords rift_param_words(RiftVal v, bool writes) {
@@ -4495,6 +4519,26 @@ static RiftVal rift_text_codes(RiftVal s_v) {
   return rift_val_list(out);
 }
 
+/* A local code list can keep the text itself for ASCII. Non-ASCII
+   inputs use the ordinary list so repeated indexing stays constant time. */
+static RiftVal rift_code_view(RiftVal text, RiftSpan *ascii) {
+  RiftSpan span = rift_span(text);
+  for (size_t i = 0; i < span.len; i++) {
+    if ((uint8_t)span.data[i] >= 128) {
+      *ascii = (RiftSpan){ NULL, 0 };
+      return rift_text_codes(text);
+    }
+  }
+  *ascii = span;
+  return rift_dup(text);
+}
+
+static inline int64_t rift_code_at(RiftVal codes, RiftSpan ascii, int64_t i) {
+  if (!ascii.data) return (int64_t)rift_list_get_word(codes, i);
+  if ((uint64_t)i >= ascii.len) rift_trap("list index out of range");
+  return ascii.data[i];
+}
+
 static RiftVal rift_text_of_codes(RiftVal codes_v) {
   const RiftList *l = (codes_v.tag == RK_LIST) ? (const RiftList *)codes_v.data.p : NULL;
   int64_t len = l ? l->len : 0;
@@ -4527,9 +4571,7 @@ static RiftVal rift_text_of_bytes(RiftVal b_v) {
   return rift_val_some(rift_text_new((const char *)p, len));
 }
 
-static RiftVal rift_text_of_bytes_lossy(RiftVal b_v) {
-  const uint8_t *p = rift_bytes_ptr(b_v);
-  size_t len = (size_t)rift_bytes_len(b_v);
+static RiftVal rift_decode_lossy(const uint8_t *p, size_t len) {
   if (rift_utf8_valid(p, len)) return rift_text_new((const char *)p, len);
   RiftStrBuf sb = { NULL, 0, 0 };
   size_t i = 0;
@@ -4541,12 +4583,31 @@ static RiftVal rift_text_of_bytes_lossy(RiftVal b_v) {
       i += step;
     } else {
       rift_sb_putn(&sb, "\xEF\xBF\xBD", 3);
-      i += 1;
+      /* One replacement per maximal valid prefix of a broken sequence.
+         A restricted second byte can invalidate the lead by itself. */
+      uint8_t lead = p[i++];
+      if (lead >= 0xe0 && lead <= 0xf4 && i < len) {
+        uint8_t low = lead == 0xe0 ? 0xa0 : lead == 0xf0 ? 0x90 : 0x80;
+        uint8_t high = lead == 0xed ? 0x9f : lead == 0xf4 ? 0x8f : 0xbf;
+        if (p[i] >= low && p[i] <= high) {
+          i++;
+          if (lead >= 0xf0 && i < len && (p[i] & 0xc0) == 0x80) i++;
+        }
+      }
     }
   }
   RiftVal out = rift_text_new(sb.buf ? sb.buf : "", sb.len);
   free(sb.buf);
   return out;
+}
+
+static RiftVal rift_text_of_bytes_lossy(RiftVal v) {
+  return rift_decode_lossy(rift_bytes_ptr(v), (size_t)rift_bytes_len(v));
+}
+
+static RiftVal rift_decode_slice(RiftVal bytes, int64_t start, int64_t end) {
+  if (start < 0 || start > end || end > rift_bytes_len(bytes)) rift_trap("bytes_slice out of range");
+  return rift_decode_lossy(rift_bytes_ptr(bytes) + start, (size_t)(end - start));
 }
 
 static int rift_hex_val(uint8_t c) {

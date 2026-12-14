@@ -213,11 +213,12 @@ effects { io }
     "", "^", "$", "^$", "^(a|ab)c$", "(^a)|b", "(^a|b)$", "(^a)?b", "((^ab))",
     "^(a*)*b$", "((a?)*)*c", "(a|aa|aaa|aaaa)*b", "(a+?)*$", "(ab|b)+a",
     "[^a-c]+", "a.b", "(é|猫)+$", "^([a-z]+|[0-9]+)$", "\\d+\\s?", "a{0,3}b?",
-    "^((a|b)*)*c", "^a(b|ba)c$", "^ab(c|d)*$", "^猫🍏$", "a*$", "(|a)*c", "a{70}", "^(GET|POST) /[0-9]+$"
+    "^((a|b)*)*c", "^a(b|ba)c$", "^ab(c|d)*$", "^猫🍏$", "a*$", "(|a)*c", "^a{59}$", "^a{60}$", "^a{61}$", "^(a|b|c|ab|bc|abc)+$", "a{70}", "^(GET|POST) /[0-9]+$"
   ]
   const inputs = [
     "", "a", "b", "c", "ab", "ac", "aba", "abc", "bba", "aab", "xxb", "aaaac", "a\nb",
     "abé猫", "é猫é", "猫🍏", "🍏", "abac", "abcdcd", "123 ", "0", "GET /42", "POST /", "POST /11", "xGET /1",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   ]
   for pattern in patterns {
@@ -236,14 +237,18 @@ effects { io }
         "std-regex-boolean",
         &[("main.rift", main_src), ("std_regex.rift", STD_REGEX)],
     );
+    check_parser_build(dir, "MATCH_OK");
+}
+
+fn check_parser_build(dir: TestDir, expected: &str) {
     let run = rift().arg("run").arg(&*dir).output().unwrap();
     assert!(
         run.status.success(),
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "MATCH_OK");
-    let exe = dir.join("regex");
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), expected);
+    let exe = dir.join("parser");
     let build = rift()
         .args(["build", "--aot-c"])
         .arg(&*dir)
@@ -386,6 +391,18 @@ effects { io }
     return Err("basic CRLF csv failed")
   }
 
+  // Similar leading bytes must not split a different character.
+  for sep in ["é", "京", "🍏", text_of_codes([0])] {
+    const fields = [["è柚🍎", "a" + sep + "b", "食", ""], ["line\nbreak", "a\"b", "🧭"]]
+    const encoded = std_csv.stringify_with(fields, sep)
+    if std_csv.parse_with(encoded, sep)? != fields {
+      return Err("Unicode separator round trip failed")
+    }
+  }
+  if std_csv.parse("\"a\"\"\"\r\"b\"\n")? != [["a\""], ["b"]] {
+    return Err("escaped quote before a line ending failed")
+  }
+
   // Empty fields and trailing comma.
   if std_csv.parse("a,,b\n,x,\n")? != [["a", "", "b"], ["", "x", ""]] {
     return Err("empty fields failed")
@@ -462,11 +479,11 @@ effects { io }
 }
 "#;
 
-    let out = run_rift_project(
+    let dir = TestDir::with_files(
         "std-csv-test",
         &[("main.rift", main_src), ("std_csv.rift", STD_CSV)],
     );
-    assert_eq!(out.trim(), "CSV_OK");
+    check_parser_build(dir, "CSV_OK");
 }
 
 #[test]

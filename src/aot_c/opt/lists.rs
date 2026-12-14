@@ -81,13 +81,30 @@ impl Plan {
             }
         }
         for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            if matches!(
-                inst.op,
-                Op::CallExtern {
-                    builtin: Some(vm::Builtin::ListRange),
-                    ..
-                }
-            ) {
+            if let Op::CallExtern {
+                builtin: Some(vm::Builtin::TextCodes),
+                args,
+                ..
+            } = &inst.op
+            {
+                self.code_view(
+                    graph.get_or_insert_with(|| flow(f)),
+                    inst.dst.unwrap(),
+                    args[0],
+                );
+            }
+            // The literal pass emits an unboxed integer array in this case.
+            let flat_literal = matches!(&inst.op, Op::MakeList{ items } if !items.is_empty()
+                && items.iter().all(|&item| matches!(facts.def(item),Some(&Op::Box{a}) if f.kind(a)==Kind::Int(IntKind::I64))));
+            if flat_literal
+                || matches!(
+                    inst.op,
+                    Op::CallExtern {
+                        builtin: Some(vm::Builtin::ListRange),
+                        ..
+                    }
+                )
+            {
                 self.words(
                     f,
                     graph.get_or_insert_with(|| flow(f)),
@@ -135,12 +152,39 @@ impl Plan {
         }
     }
 
-    // A range starts private. A parameter may be shared or boxed. Check
+    // Only nonescaping reads can use an ASCII view. The streaming pass
+    // can still replace the entire view for a single sequential loop.
+    fn code_view(&mut self, graph: &[Flow], list: Val, text: Val) -> Option<()> {
+        let mut code = BTreeMap::new();
+        let span = format!("_ascii_{list}");
+        walk(graph, list, Moves::Local, |_, i| {
+            if matches!(i.op, Op::Drop { .. }) {
+                return Some(None);
+            }
+            let d = i.dst?;
+            let read = match i.op {
+                Op::ListLen { .. } => {
+                    format!("{span}.data ? (int64_t){span}.len : rift_list_len({list})")
+                }
+                Op::ListGet { index, .. } => format!("rift_code_at({list}, {span}, {index})"),
+                _ => return None,
+            };
+            code.insert(d, format!("{d} = {read};"));
+            Some(None)
+        })?;
+        let _ = writeln!(self.declarations, "  RiftSpan {span};");
+        self.code
+            .insert(list, format!("{list} = rift_code_view({text}, &{span});"));
+        self.code.extend(code);
+        Some(())
+    }
+
+    // Ranges and flat literals start private. A parameter may be shared or boxed. Check
     // its layout once and use a zero limit to send every access through
     // the ordinary helpers if we cannot use the original storage.
-    // Moves and fixed-size writes keep the same allocation on the fast
-    // path. No use may grow, share or replace the buffer before return.
-    fn words(&mut self, f: &Func, graph: &[Flow], start: Val, range: bool) -> Option<()> {
+    // Only private lists can grow. They load the current data pointer
+    // at every access. Parameters must retain their original storage.
+    fn words(&mut self, f: &Func, graph: &[Flow], start: Val, private: bool) -> Option<()> {
         let mut writes = false;
         let mut code = BTreeMap::new();
         let word = |v| matches!(f.kind(v), Kind::Int(k) if k != IntKind::U8);
@@ -148,8 +192,8 @@ impl Plan {
             Op::Drop { .. } | Op::ListLen { .. } => Some(None),
             Op::ListGet { index, .. } if word(i.dst?) => {
                 let d = i.dst?;
-                let raw = if range {
-                    format!("*rift_range_at({v}, {index})")
+                let raw = if private {
+                    format!("*rift_private_at({v}, {index})")
                 } else {
                     format!("rift_words_get(_words_{start}, {v}, {index})")
                 };
@@ -159,8 +203,8 @@ impl Plan {
             Op::ListSet { list, index, value } if list == v && word(value) => {
                 let d = i.dst?;
                 writes = true;
-                let set = if range {
-                    format!("*rift_range_at({v}, {index}) = (uint64_t){value}; {d} = {v};")
+                let set = if private {
+                    format!("*rift_private_at({v}, {index}) = (uint64_t){value}; {d} = {v};")
                 } else {
                     format!(
                         "{d} = rift_words_set(_words_{start}, {v}, {index}, (uint64_t){value});"
@@ -169,12 +213,20 @@ impl Plan {
                 code.insert(d, set);
                 Some(Some(d))
             }
+            Op::ListPush { list, value } if private && list == v && word(value) => {
+                let d = i.dst?;
+                code.insert(
+                    d,
+                    format!("{d} = rift_private_push({v}, (uint64_t){value});"),
+                );
+                Some(Some(d))
+            }
             _ => None,
         })?;
         if code.is_empty() {
             return None;
         }
-        if !range {
+        if !private {
             let _ = writeln!(
                 self.declarations,
                 "  RiftWords _words_{start} = rift_param_words({start}, {writes});"
@@ -324,34 +376,25 @@ impl Plan {
     }
 }
 
-// A parse outside a cycle can own one region for this call. Follow every
-// borrowed view and every map lookup. A map lookup returns an ordinary
-// Option that retains its payload. Its drop releases only that extra
-// reference. The region stays live until all options in the frame are gone.
+// Follow every view and map lookup from a single parse site. Moves::Local
+// forbids passing any of them through a block parameter, including a loop
+// back edge. Thus the next execution of this site cannot see a prior tree.
+// A lookup owns an ordinary Option. Its drop releases the extra reference
+// to the payload before we reuse the region.
 impl Plan {
     pub(super) fn read_only_json(&mut self, f: &Func) -> Option<()> {
-        let (bi, root, text) = f.blocks.iter().enumerate().find_map(|(bi, b)| {
-            b.insts.iter().find_map(|i| match &i.op {
+        let (root, text) = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .find_map(|i| match &i.op {
                 Op::CallExtern {
                     builtin: Some(vm::Builtin::JsonParse),
                     args,
                     ..
-                } => Some((bi, i.dst?, args[0])),
+                } => Some((i.dst?, args[0])),
                 _ => None,
-            })
-        })?;
-        let mut todo = vec![bi];
-        let mut seen = BTreeSet::new();
-        while let Some(block) = todo.pop() {
-            if seen.insert(block) {
-                for t in f.blocks[block].end.each_target() {
-                    if t.block.0 as usize == bi {
-                        return None;
-                    }
-                    todo.push(t.block.0 as usize);
-                }
-            }
-        }
+            })?;
         let graph = flow(f);
         walk(&graph, root, Moves::Local, |v, inst| match &inst.op {
             Op::Borrow { .. } => Some(inst.dst),
@@ -369,7 +412,9 @@ impl Plan {
         self.omit_drop.insert(root);
         self.code.insert(
             root,
-            format!("{root} = rift_json_parse_in(&_json_pool, {text});"),
+            format!(
+                "rift_region_reset(&_json_pool); {root} = rift_json_parse_in(&_json_pool, {text});"
+            ),
         );
         Some(())
     }

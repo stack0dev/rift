@@ -787,35 +787,48 @@ example match compile("^(a+)+b$") { Ok(re) => is_match(re, "aaab") && !is_match(
     }
   }
   const anchored = match insts[entry] { Inst.Start => true _ => false }
-  // Initial marks are below m. Each position uses a different mark.
-  var seen = list_range(0, m)
+  // A small program needs one bit per instruction. Larger programs
+  // use a separate mark for each input position. Initial marks are below m.
+  var seen = list_range(0, if m <= 64 { 0 } else { m })
+  // Store the first active instruction in a scalar. Only a second
+  // simultaneous path needs space in the work list.
+  var first = 0
   var current: List<I64> = []
   var next: List<I64> = []
   var count = 0
   var i = 0
   while i <= n {
     if i == 0 || !anchored {
-      current = push_pc(current, count, entry)
+      if count == 0 { first = entry } else { current = push_pc(current, count - 1, entry) }
       count = count + 1
     } else if count == 0 {
       return false
     }
+    var visited = 0
     var mark = m + i
+    var next_first = 0
     var next_count = 0
     while count > 0 {
       count = count - 1
-      var pc = current[count]
+      var pc = if count == 0 { first } else { current[count - 1] }
       // Boolean matches need no capture order. Follow jumps in place and
       // save only the second branch of a split. Visit each instruction once
       // per position, even when a repetition can match an empty string.
-      while seen[pc] != mark {
-        seen = list_set<I64>(seen, pc, mark)
+      while true {
+        if m <= 64 {
+          const bit = 1 << pc
+          if (visited & bit) != 0 { break }
+          visited = visited | bit
+        } else {
+          if seen[pc] == mark { break }
+          seen = list_set<I64>(seen, pc, mark)
+        }
         const inst = insts[pc]
         match inst {
           Inst.Match => { return true }
           Inst.Jump(target) => { pc = target }
           Inst.Split(a, b) => {
-            current = push_pc(current, count, b)
+            if count == 0 { first = b } else { current = push_pc(current, count - 1, b) }
             count = count + 1
             pc = a
           }
@@ -834,11 +847,16 @@ example match compile("^(a+)+b$") { Ok(re) => is_match(re, "aaab") && !is_match(
               // Advance the last active thread without queuing it.
               if anchored && count == 0 && next_count == 0 {
                 i = i + 1
+                visited = 0
                 mark = m + i
                 pc = pc + 1
                 continue
               }
-              next = push_pc(next, next_count, pc + 1)
+              if next_count == 0 {
+                next_first = pc + 1
+              } else {
+                next = push_pc(next, next_count - 1, pc + 1)
+              }
               next_count = next_count + 1
             }
             break
@@ -849,6 +867,7 @@ example match compile("^(a+)+b$") { Ok(re) => is_match(re, "aaab") && !is_match(
     const spare = current
     current = next
     next = spare
+    first = next_first
     count = next_count
     i = i + 1
   }

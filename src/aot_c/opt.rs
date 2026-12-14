@@ -18,6 +18,7 @@ pub(super) struct Plan {
     pub(super) tree_builder: bool,
     pub(super) json_pool: bool,
     omit_drop: BTreeSet<Val>,
+    packed: BTreeSet<Val>,
     splits: BTreeSet<Val>,
     pub(super) declarations: String,
 }
@@ -106,6 +107,39 @@ impl Plan {
                             let mut code = String::new();
                             emit_list(&mut code, f, d, &values);
                             plan.code.insert(d, code);
+                        }
+                    }
+                    // Decode before the source can be released or mutated.
+                    Op::CallExtern {
+                        builtin: Some(vm::Builtin::BytesSlice),
+                        args,
+                        ..
+                    } if facts.uses[d.0 as usize] == 2 => {
+                        let mut tail = block.insts[i + 1..]
+                            .iter()
+                            .filter(|i| !matches!(i.op, Op::Step));
+                        if let Some(Inst {
+                            dst: Some(text),
+                            op:
+                                Op::CallExtern {
+                                    builtin: Some(vm::Builtin::TextOfBytesLossy),
+                                    args: input,
+                                    ..
+                                },
+                            ..
+                        }) = tail.next()
+                            && input[0] == d
+                            && matches!(tail.next().map(|i| &i.op),Some(Op::Drop{a}) if *a == d)
+                        {
+                            plan.code.insert(d, String::new());
+                            plan.code.insert(
+                                *text,
+                                format!(
+                                    "{text} = rift_decode_slice({}, {}, {});",
+                                    args[0], args[1], args[2]
+                                ),
+                            );
+                            plan.omit_drop.insert(d);
                         }
                     }
                     Op::CallExtern {
@@ -212,6 +246,12 @@ impl Plan {
             if !code.is_empty() {
                 let _ = writeln!(out, "  {code}");
             }
+            return true;
+        }
+        if let Op::Drop { a } = inst.op
+            && self.packed.contains(&a)
+        {
+            let _ = writeln!(out, "  free(_packed_{a});");
             return true;
         }
         if let Op::Drop { a } = inst.op
@@ -472,6 +512,19 @@ impl Plan {
                 {
                     self.code.insert(result, format!("{{ RiftList *_fill = rift_list_alloc(LK_BOOL, {n}); memset(_fill->data, {value}, {n}); _fill->len = {n}; rift_drop({list}); {result} = rift_val_list(_fill); }}"));
                     self.code.insert(next, format!("{next} = {n}LL;"));
+                }
+                Some(Op::ListPush { .. }) => {
+                    let fill = ranges::Fill {
+                        entry,
+                        header,
+                        body,
+                        counter,
+                        n,
+                        root: init.args[j],
+                        list: v,
+                        result,
+                    };
+                    fill.emit(self, f, facts);
                 }
                 _ => {}
             }

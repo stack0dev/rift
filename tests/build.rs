@@ -3389,7 +3389,7 @@ effects { io }
 "#,
     );
     for marker in [
-        "*rift_range_at(v",
+        "*rift_private_at(v",
         " = rift_param_words(v",
         " = rift_words_set(",
         " = rift_bytes_repeat(v",
@@ -3426,6 +3426,7 @@ effects { io }
   }
   const many = text_codes("猫🍏!")
   print(text_of_int(many[2]) + text_of_int(many[0]))
+  print(text_of_codes(many))
   const pad = bytes_of_text("0123456789abcdef0123456789abcdef01234567")
   for raw in ["00", "80", "c080", "c1bf", "c280", "dfbf", "e09fbf", "e0a080", "ed9fbf", "eda080", "efbfbf", "f08fbfbf", "f0908080", "f48fbfbf", "f4908080", "f5808080", "ff", "e2", "e282", "f09080", "c2c280", "e1c280"] {
     match bytes_of_hex(raw) {
@@ -3458,6 +3459,26 @@ fn aot_c_keeps_stops_on_private_list_reads_and_integer_overflow() {
     let src = dir.join("stops.rift");
     let exe = dir.join("stops");
     for (body, message) in [
+        (
+            "var xs: List<I64> = []
+  var i = 0
+  while i < 3 {
+    xs = list_push<I64>(xs, i)
+    i = i + 1
+  }
+  print(text_of_int(xs[3]))",
+            "list index out of range",
+        ),
+        (
+            r#"const data = bytes_of_text("abc")
+  print(text_of_bytes_lossy(bytes_slice(data, -1, 2)))"#,
+            "bytes_slice out of range",
+        ),
+        (
+            r#"const codes = text_codes("abc")
+  print(text_of_int(codes[-1]))"#,
+            "list index out of range",
+        ),
         (
             "const xs = list_set<I64>(list_range(3, 5), -1, 7)
   print(text_of_int(xs[0]))",
@@ -3641,5 +3662,142 @@ effects { io, env, fs }
             assert!(run.status.success());
             assert_eq!(run.stdout, expected.as_bytes());
         }
+    }
+}
+
+#[test]
+fn aot_c_fixed_appends_and_empty_lists_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "fixed_lists",
+        r#"module fixed_lists
+
+function build(big: I64) -> List<I64> {
+  var values: List<I64> = []
+  var i = 0
+  while i < 5 {
+    values = list_push<I64>(values, i)
+    values = list_push<I64>(values, big)
+    i = i + 1
+  }
+  return values
+}
+
+function main() -> Unit
+effects { io }
+{
+  var packed: List<I64> = []
+  var flags: List<Bool> = []
+  var i = 0
+  while i <= 5 {
+    const negative = i - 4294967295
+    packed = list_push<I64>(packed, negative % 2147483648)
+    packed = list_push<I64>(packed, i)
+    packed = list_push<I64>(packed, 2147483647)
+    flags = list_push<Bool>(flags, i % 2 == 0)
+    i = i + 1
+  }
+  print(text_of_int(list_length<I64>(packed)))
+  for x in packed { print(text_of_int(x)) }
+  for b in flags { if b { print("true") } else { print("false") } }
+  const large = build(9223372036854775807)
+  print(text_of_int(large[9]))
+  var snapshots: List<List<I64>> = []
+  var live: List<I64> = []
+  var j = 0
+  while j < 5 {
+    snapshots = list_push<List<I64>>(snapshots, live)
+    live = list_push<I64>(live, j)
+    j = j + 1
+  }
+  for snap in snapshots { print(text_of_int(list_length<I64>(snap))) }
+  const empty: List<Text> = []
+  const a = list_push<Text>(empty, "a")
+  const b = list_insert<Text>(empty, 0, "b")
+  print(a[0] + b[0] + text_of_int(list_length<Text>(empty)))
+  var q = list_range(5, 1)
+  q = list_push<I64>(q, 11)
+  print(text_of_int(q[0]))
+  var queue = [7]
+  var k = 0
+  while k < 50 {
+    queue = list_push<I64>(queue, queue[k] + 2)
+    k = k + 1
+  }
+  print(text_of_int(queue[50]))
+}
+"#,
+    );
+    for marker in [
+        "int32_t *_packed_",
+        "free(_packed_",
+        "rift_list_alloc(LK_INT, 10)",
+        " = rift_private_push(v",
+    ] {
+        assert!(code.contains(marker), "missing {marker}");
+    }
+}
+
+#[test]
+fn aot_c_repeated_parse_and_code_views_match_bytecode() {
+    let code = compare_aot_with_bytecode(
+        "temporary_inputs",
+        r#"module temporary_inputs
+
+function read(text: Text) -> I64 {
+  const codes = text_codes(text)
+  const n = list_length<I64>(codes)
+  if n == 0 { return 0 }
+  return codes[n - 1] + codes[0]
+}
+
+function decode(data: Bytes, n: I64) -> Text {
+  return text_of_bytes_lossy(bytes_slice(data, 0, n))
+}
+
+function keep(lines: List<Text>) -> Json {
+  var saved = Json.Null
+  for line in lines {
+    match json_parse(line) {
+      Ok(value) => { saved = value }
+      Err(_) => {}
+    }
+  }
+  return saved
+}
+
+function main() -> Unit
+effects { io }
+{
+  const big = text_join(list_map<I64, Text>(list_range(0, 9000), fn(i: I64) -> Text { return text_of_int(i) + "abcdefghij" }), "")
+  const lines = ["{\"n\":1}", "{\"n\":", "{\"n\":2,\"n\":3}", "{}", "{\"x\":\"" + big + "\",\"n\":4}", "[]", "{\"n\":5}"]
+  for line in lines {
+    match json_parse(line) {
+      Ok(Json.Object(fields)) => {
+        match map_get<Text, Json>(fields, "n") {
+          Some(Json.Int(value)) => print(text_of_int(value))
+          _ => print("missing")
+        }
+      }
+      _ => print("other")
+    }
+  }
+  print(json_text(keep(lines)))
+  for text in ["", "first", "abcé", "🍏", text_of_codes([0, 65, 0])] {
+    print(text_of_int(read(text)))
+  }
+  const data = bytes_of_text("aéb🍏")
+  for n in list_range(0, bytes_length(data) + 1) {
+    print(decode(data, n))
+  }
+}
+"#,
+    );
+    for marker in [
+        "rift_region_reset(&_json_pool)",
+        " = rift_json_parse(v",
+        " = rift_code_view(v",
+        " = rift_decode_slice(v",
+    ] {
+        assert!(code.contains(marker), "missing {marker}");
     }
 }

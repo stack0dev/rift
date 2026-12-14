@@ -214,3 +214,143 @@ impl Plan {
         self.code.insert(root,format!("{{ int64_t _n = {capacity}; {root} = _n > 0 && _n <= 4194304 ? rift_val_list(rift_list_alloc({kind}, _n)) : rift_val_list(rift_list_alloc(LK_EMPTY, 0)); }}"));
     }
 }
+
+// A counted loop may append several items on every pass. The append
+// chain must start with an empty list and be its only use inside the loop.
+pub(super) struct Fill<'a> {
+    pub entry: usize,
+    pub header: &'a tir::Block,
+    pub body: &'a tir::Block,
+    pub counter: Val,
+    pub n: i64,
+    pub root: Val,
+    pub list: Val,
+    pub result: Val,
+}
+
+impl Fill<'_> {
+    pub(super) fn emit(&self, plan: &mut Plan, f: &Func, facts: &Facts) -> Option<()> {
+        let Self {
+            entry,
+            header,
+            body,
+            counter,
+            n,
+            root,
+            list,
+            result,
+        } = *self;
+        if !matches!(facts.def(root),Some(Op::MakeList{items}) if items.is_empty())
+            || facts.uses[root.0 as usize] != 1
+            || !matches!(f.blocks[entry].end, End::Jump(_))
+            || !f.blocks[entry].insts.iter().any(|i| i.dst == Some(root))
+        {
+            return None;
+        }
+        let mut pushes = Vec::new();
+        let mut last = list;
+        for inst in header.insts.iter().chain(&body.insts) {
+            if let Op::ListPush { list: src, value } = inst.op
+                && src == last
+            {
+                let d = inst.dst?;
+                if facts.uses[d.0 as usize] != 1
+                    || !matches!(f.kind(value), Kind::Int(IntKind::I64) | Kind::Bool)
+                {
+                    return None;
+                }
+                pushes.push((src, d, value));
+                last = d;
+            } else {
+                let mut reads = false;
+                inst.op.each_operand(|v, _| reads |= v == list);
+                if reads {
+                    return None;
+                }
+            }
+        }
+        let &(_, first, first_value) = pushes.first()?;
+        if last != result || !body.insts.iter().any(|i| i.dst == Some(first)) {
+            return None;
+        }
+        let width = pushes.len();
+        let total = n.checked_mul(width as i64)?;
+        let kind = f.kind(first_value);
+        let bytes = if kind == Kind::Bool { 1 } else { 8 };
+        if total > 64 * 1024 * 1024 / bytes || pushes.iter().any(|&(_, _, v)| f.kind(v) != kind) {
+            return None;
+        }
+
+        // Narrow only temporary I64 arrays. No reference to their storage
+        // can escape. All readers are after the final loop test.
+        if kind == Kind::Int(IntKind::I64)
+            && pushes
+                .iter()
+                .all(|&(_, _, v)| fits_i32(facts, v, counter, n))
+            && let Some(reads) = self.readers(f, facts, total)
+        {
+            let _ = writeln!(plan.declarations, "  int32_t *_packed_{list};");
+            plan.code.insert(root,format!("_packed_{list} = malloc({total} * sizeof(int32_t)); if (!_packed_{list}) rift_trap(\"out of memory\");"));
+            for (offset, &(_, d, value)) in pushes.iter().enumerate() {
+                plan.code.insert(
+                    d,
+                    format!("_packed_{list}[{counter} * {width} + {offset}] = (int32_t){value};"),
+                );
+            }
+            plan.code.extend(reads);
+            plan.packed.insert(list);
+            return Some(());
+        }
+        let elem = if kind == Kind::Bool {
+            "uint8_t"
+        } else {
+            "uint64_t"
+        };
+        let lk = list_kind_of(kind);
+        plan.code.insert(
+            root,
+            format!("{root} = rift_val_list(rift_list_alloc({lk}, {total}));"),
+        );
+        for (offset, &(src, d, value)) in pushes.iter().enumerate() {
+            let index = format!("{counter} * {width} + {offset}");
+            plan.code.insert(d,format!("{{ RiftList *_dst = {src}.data.p; (({elem} *)_dst->data)[{index}] = ({elem}){value}; _dst->len = {index} + 1; {d} = {src}; }}"));
+        }
+        Some(())
+    }
+
+    fn readers(&self, f: &Func, facts: &Facts, total: i64) -> Option<BTreeMap<Val, String>> {
+        let list = self.list;
+        let mut uses = 1; // First push.
+        let mut code = BTreeMap::new();
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            match i.op {
+                Op::Drop { a } if a == list => {}
+                Op::ListGet { list: v, index } if v == list => {
+                    let d = i.dst?;
+                    code.insert(d,format!("if ((uint64_t){index} >= {total}ULL) rift_trap(\"list index out of range\"); {d} = _packed_{list}[{index}];"));
+                }
+                Op::ListLen { list: v } if v == list => {
+                    let d = i.dst?;
+                    code.insert(d, format!("{d} = {total}LL;"));
+                }
+                _ => continue,
+            }
+            uses += 1;
+        }
+        (uses == facts.uses[list.0 as usize]).then_some(code)
+    }
+}
+
+// A signed remainder has smaller magnitude than its divisor, even
+// when the dividend is negative. Keep the original arithmetic and stops.
+fn fits_i32(facts: &Facts, v: Val, counter: Val, n: i64) -> bool {
+    match facts.def(v) {
+        Some(Op::Const(Const::Int(k))) => i32::try_from(*k).is_ok(),
+        Some(Op::IntArith {
+            op: Arith::Rem, b, ..
+        }) => facts
+            .int(*b)
+            .is_some_and(|d| (1..=1 << 31).contains(&d.unsigned_abs())),
+        _ => upper(facts, Some((counter, n - 1)), v, 8).is_some_and(|max| max <= i32::MAX as i64),
+    }
+}
