@@ -391,25 +391,29 @@ effects { io }
   // Spread callback compatibility mask does not widen inferred effects of id(log_it)
   invoke(id(log_it))
   const b_i64 = if check_u64 == 2 { 2 } else { 0 }
-  return b_i64 + list_length(empty_mapped) + ok_n + err_n + v
+  // Contextual generic calls (`channel(1)`, `map_empty()`) do not block numeric defaults
+  send(channel(1), 2)
+  const m_default = map_set(map_empty(), "k", 1)
+  return b_i64 + list_length(empty_mapped) + ok_n + err_n + v + map_size(m_default) - 1
 }
 "#;
     assert_eq!(check_diags(edge_cases), Vec::new());
     assert!(run_all_modes(edge_cases).contains("14"));
 
     // 10. Exponential type-size blowup through repeated duplicating generic calls is
-    // bounded cleanly with TYP003 instead of allocating millions of type nodes.
+    // bounded cleanly with TYP003 instead of allocating millions of type nodes, and
+    // oversized substituted parameter types are rejected rather than skipping checks.
     let mut blowup = String::from(
-        "module t\nfunction wrap<T>(x: T) -> Result<T, T> {\n  return Ok(x)\n}\nfunction main() -> I64 {\n  const v0: I64 = 1\n",
+        "module t\nfunction wrap<T>(x: T) -> Result<T, T> {\n  return Ok(x)\n}\nfunction accept<T>(a: Result<T, T>, b: T) -> I64 {\n  const _ = a\n  const _ = b\n  return 0\n}\nfunction main() -> I64 {\n  const v0: I64 = 1\n",
     );
-    for i in 1..=20 {
+    for i in 1..=11 {
         blowup.push_str(&format!("  const v{i} = wrap(v{})\n", i - 1));
     }
-    blowup.push_str("  const _ = v20\n  return 0\n}\n");
+    blowup.push_str("  return accept(true, v11)\n}\n");
     let blowup_codes = check_codes(&blowup);
     assert!(
         blowup_codes.contains(&"TYP003"),
-        "expected TYP003 size bound on exponential inferred type, got {blowup_codes:?}"
+        "expected TYP003 when substituted parameter exceeds size limit, got {blowup_codes:?}"
     );
 }
 

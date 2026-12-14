@@ -3148,13 +3148,35 @@ impl<'a> BodyCk<'a> {
             ExprKind::Name(n) => &*n.text == "None",
             ExprKind::List(items) => items.iter().all(|&x| self.is_contextual_expr(x)),
             ExprKind::Unary(UnOp::Neg | UnOp::BitNot, x) => self.is_contextual_expr(*x),
-            ExprKind::Call { callee, args, .. }
-                if matches!(
-                    &self.ex(*callee).kind,
-                    ExprKind::Name(n) if matches!(&*n.text, "Some" | "Ok" | "Err")
-                ) =>
-            {
-                args.iter().all(|&x| self.is_contextual_expr(x))
+            ExprKind::Call {
+                callee,
+                targs,
+                args,
+                ..
+            } => {
+                if let ExprKind::Name(n) = &self.ex(*callee).kind {
+                    if matches!(&*n.text, "Some" | "Ok" | "Err") {
+                        return args.iter().all(|&x| self.is_contextual_expr(x));
+                    }
+                    // A generic call omitting type arguments whose own parameters cannot
+                    // determine all of its type parameters (e.g., `channel(1)` or
+                    // `map_empty()`) is contextual and must not block numeric defaults.
+                    if targs.is_empty()
+                        && self.local(&n.text).is_none()
+                        && let Some(sym) = self.r.peek_lookup(None, n)
+                        && let Some(Iface::Function(sig)) = self.r.peek_iface(sym)
+                        && !sig.tparams.is_empty()
+                    {
+                        let mut mentioned = vec![false; sig.tparams.len()];
+                        for (_, pt) in &sig.params {
+                            mark_ty_params(pt, &mut mentioned);
+                        }
+                        if mentioned.iter().any(|&m| !m) {
+                            return true;
+                        }
+                    }
+                }
+                false
             }
             _ => false,
         }
@@ -4878,6 +4900,10 @@ impl<'a> BodyCk<'a> {
                     if resolved
                         .iter()
                         .any(|ty| ty_nodes(ty, MAX_TY_NODES) > MAX_TY_NODES)
+                        || sig
+                            .params
+                            .iter()
+                            .any(|(_, pt)| subst_nodes(pt, &resolved, MAX_TY_NODES) > MAX_TY_NODES)
                         || subst_nodes(&sig.ret, &resolved, MAX_TY_NODES) > MAX_TY_NODES
                     {
                         self.err(Diag::error(
@@ -4898,9 +4924,6 @@ impl<'a> BodyCk<'a> {
                         args.iter().zip(&sig.params).zip(&arg_results).enumerate()
                     {
                         if let Some((found, false)) = res {
-                            if subst_nodes(pt, &resolved, MAX_TY_NODES) > MAX_TY_NODES {
-                                continue;
-                            }
                             let expected_arg = subst(pt, &resolved);
                             let target = if sig.spread.contains(&(i as u16))
                                 && let Ty::Fn(ft) = &expected_arg
@@ -4917,7 +4940,28 @@ impl<'a> BodyCk<'a> {
                     }
                     resolved
                 } else {
-                    inferred.into_iter().map(Option::unwrap).collect()
+                    let resolved: Vec<Ty> = inferred.into_iter().map(Option::unwrap).collect();
+                    if resolved
+                        .iter()
+                        .any(|ty| ty_nodes(ty, MAX_TY_NODES) > MAX_TY_NODES)
+                        || sig
+                            .params
+                            .iter()
+                            .any(|(_, pt)| subst_nodes(pt, &resolved, MAX_TY_NODES) > MAX_TY_NODES)
+                        || subst_nodes(&sig.ret, &resolved, MAX_TY_NODES) > MAX_TY_NODES
+                    {
+                        self.err(Diag::error(
+                            "TYP003",
+                            format!(
+                                "substituted type for `{}` exceeds maximum size ({MAX_TY_NODES} nodes)",
+                                name.text
+                            ),
+                            span,
+                        ));
+                        self.require_effects(need, &name.text, span);
+                        return Ty::Error;
+                    }
+                    resolved
                 };
                 self.require_effects(need, &name.text, span);
                 if self.r.header(id).map(|h| h.module) == self.env.prelude
