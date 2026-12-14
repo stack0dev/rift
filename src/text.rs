@@ -38,13 +38,17 @@ fn byte_range(s: &str, ascii: bool, start: i64, end: i64) -> Option<(usize, usiz
 }
 
 pub fn slice(s: &str, ascii: bool, start: i64, end: i64) -> Result<Value, String> {
+    Ok(part(slice_str(s, ascii, start, end)?, ascii))
+}
+
+pub(crate) fn slice_str(s: &str, ascii: bool, start: i64, end: i64) -> Result<&str, String> {
     let Some((from, to)) = byte_range(s, ascii, start, end) else {
         return Err(format!(
             "text_slice from {start} to {end} is outside the text (length {})",
             length(s, ascii)
         ));
     };
-    Ok(part(&s[from..to], ascii))
+    Ok(&s[from..to])
 }
 
 pub fn find(s: &str, ascii: bool, part: &str) -> Value {
@@ -87,8 +91,12 @@ pub(crate) fn find_from_with(
 }
 
 pub fn trim_set(s: &str, ascii: bool, set: &str) -> Value {
+    part(trim_set_str(s, ascii, set), ascii)
+}
+
+pub(crate) fn trim_set_str<'a>(s: &'a str, ascii: bool, set: &str) -> &'a str {
     if set.is_empty() {
-        return part(s, ascii);
+        return s;
     }
     if ascii && set.is_ascii() {
         let mut table = [false; 128];
@@ -104,13 +112,31 @@ pub fn trim_set(s: &str, ascii: bool, set: &str) -> Value {
         while end > start && table[bytes[end - 1] as usize] {
             end -= 1;
         }
-        return part(&s[start..end], true);
+        return &s[start..end];
     }
-    let trimmed = s.trim_matches(|c: char| set.contains(c));
-    part(trimmed, ascii)
+    s.trim_matches(|c: char| set.contains(c))
 }
 
 const SHORT_FIELD: usize = 16;
+
+// A field selects one slot. The full string comparison decides equality.
+// Even if all fields select the same slot, a miss inspects only one text.
+// Map keys still use the process's keyed hash.
+fn field_slot(bytes: &[u8], slots: usize) -> usize {
+    let n = bytes.len();
+    let word = if n >= 8 {
+        let a = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let b = u64::from_le_bytes(bytes[n - 8..].try_into().unwrap());
+        a ^ b.rotate_left(17)
+    } else if n >= 4 {
+        let a = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        let b = u32::from_le_bytes(bytes[n - 4..].try_into().unwrap());
+        u64::from(a) | (u64::from(b) << 32)
+    } else {
+        bytes.iter().fold(0, |acc, &b| (acc << 8) | u64::from(b))
+    };
+    ((word ^ n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 48) as usize % slots
+}
 
 /// Skip the cache for mostly distinct fields. Check at most 256 fields
 /// and 8 KiB. A partial field at the end can only affect this estimate.
@@ -124,7 +150,7 @@ fn repeats_short_fields(s: &str, sep: u8) -> bool {
         if field.len() > SHORT_FIELD {
             continue;
         }
-        let slot = &mut sample[crate::hash::bytes(field) as usize % 256];
+        let slot = &mut sample[field_slot(field, 256)];
         if slot.replace(field) == Some(field) {
             hits += 1;
             if hits >= 8 {
@@ -138,14 +164,14 @@ fn repeats_short_fields(s: &str, sep: u8) -> bool {
 /// Share repeated short fields in a large split. Each lookup checks one
 /// slot. Collisions can cause a miss but cannot change the result.
 fn split_large(s: &str, ascii: bool, sep: char) -> Items {
-    const SLOTS: usize = 2048;
+    const SLOTS: usize = 4096;
     let mut slots: Vec<Option<Text>> = vec![None; SLOTS];
     s.split(sep)
         .map(|p| {
             if p.len() > SHORT_FIELD {
                 return part(p, ascii);
             }
-            let slot = &mut slots[crate::hash::bytes(p.as_bytes()) as usize % SLOTS];
+            let slot = &mut slots[field_slot(p.as_bytes(), SLOTS)];
             if let Some(t) = slot
                 && t.as_str() == p
             {
@@ -158,8 +184,32 @@ fn split_large(s: &str, ascii: bool, sep: char) -> Items {
         .collect()
 }
 
+pub(crate) fn split_pair(s: &str, sep: char) -> Option<(&str, &str)> {
+    if s.len() > 64 {
+        return None;
+    }
+    let (left, right) = s.split_once(sep)?;
+    (!right.contains(sep)).then_some((left, right))
+}
+
 #[inline]
 pub fn split(s: &str, ascii: bool, separator: &str) -> Result<Value, String> {
+    split_with(s, ascii, separator, |left, right| {
+        Value::List(
+            [part(left, ascii), part(right, ascii)]
+                .into_iter()
+                .collect(),
+        )
+    })
+}
+
+#[inline]
+pub(crate) fn split_with(
+    s: &str,
+    ascii: bool,
+    separator: &str,
+    pair: impl FnOnce(&str, &str) -> Value,
+) -> Result<Value, String> {
     if separator.is_empty() {
         return Err("text_split needs a separator that is not empty".into());
     }
@@ -168,15 +218,8 @@ pub fn split(s: &str, ascii: bool, separator: &str) -> Result<Value, String> {
         if s.len() >= 65_536 && repeats_short_fields(s, byte) {
             return Ok(Value::List(split_large(s, ascii, sep)));
         }
-        if s.len() <= 64
-            && let Some((left, right)) = s.split_once(sep)
-            && !right.contains(sep)
-        {
-            return Ok(Value::List(
-                [part(left, ascii), part(right, ascii)]
-                    .into_iter()
-                    .collect(),
-            ));
+        if let Some((left, right)) = split_pair(s, sep) {
+            return Ok(pair(left, right));
         }
         return Ok(Value::List(s.split(sep).map(|p| part(p, ascii)).collect()));
     }

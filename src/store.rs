@@ -1077,7 +1077,9 @@ impl Workspace {
         timings.bodies = t.elapsed();
 
         let t = Instant::now();
-        if threads > 1 && n >= 256 {
+        // For small projects the prelude alone passes 256 definitions.
+        // Building both indexes here costs less than starting two threads.
+        if threads > 1 && n >= 1_024 {
             let defs = &ws.defs;
             let iface_dependents = &mut ws.iface_dependents;
             let missing_iface = &mut ws.missing_iface;

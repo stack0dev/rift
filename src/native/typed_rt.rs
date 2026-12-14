@@ -123,6 +123,7 @@ pub struct Rust<'c> {
     /// its first call.
     value_externs: Vec<Option<Extern>>,
     search: crate::search::repeated::Repeated,
+    texts: crate::value::spares::TextBuffers,
     /// The arguments of a built-in call, reused so a call does not allocate.
     args: Vec<Value>,
     /// The steps the task took from the run's budget (`Counters::limit`), which grows
@@ -211,6 +212,7 @@ impl<'c> Context<'c> {
                 externs: Vec::new(),
                 value_externs: Vec::new(),
                 search: Default::default(),
+                texts: Default::default(),
                 args: Vec::new(),
                 limit,
                 stop: None,
@@ -845,7 +847,7 @@ unsafe extern "C" fn rt_dup(raw: *mut RawContext, from: SlotPtr, to: SlotPtr) ->
 /// Drops the value at `at` and leaves `Unit` there. Returns 0, or 1 after a panic.
 unsafe extern "C" fn rt_drop(raw: *mut RawContext, at: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`.
-    let done = unsafe { with_context(raw, |_| drop(at.take())) };
+    let done = unsafe { with_context(raw, |cx| cx.rust.texts.release(at.take())) };
     done.is_none() as u64
 }
 
@@ -1692,10 +1694,12 @@ fn call_types<'a>(cx: &Context<'a>, site: u64) -> &'a [Ty] {
 }
 
 entries! {
-    TextOfInt => rt_text_of_int(|_, _| n: int) -> value ok = vm::text_of_int(n);
+    TextOfInt => rt_text_of_int(|cx, _| n: int) -> value ok = cx.rust.texts.decimal(n);
     TextLength => rt_text_length(|_, _| s: read) -> int ok = vm::text_length(s);
-    TextSlice => rt_text_slice(|_, _| s: read, start: int, end: int) -> value fails =
-        vm::text_slice(s, start, end);
+    TextSlice => rt_text_slice(|cx, _| s: read, start: int, end: int) -> value fails = {
+        let (s, ascii) = s.as_text_ascii();
+        crate::text::slice_str(s, ascii, start, end).map(|p| cx.rust.texts.part(p, ascii))
+    };
     TextFind => rt_text_find(|cx, _| s: read, part: read) -> value ok = {
         let (text, ascii) = s.as_text_ascii();
         crate::text::found(text, ascii, cx.rust.search.find(s, part.as_text(), 0))
@@ -1710,15 +1714,20 @@ entries! {
         vm::text_starts_with(s, prefix);
     TextEndsWith => rt_text_ends_with(|_, _| s: read, suffix: read) -> bool ok =
         vm::text_ends_with(s, suffix);
-    TextSplit => rt_text_split(|_, _| s: read, separator: read) -> value fails =
-        vm::text_split(s, separator);
+    TextSplit => rt_text_split(|cx, _| s: read, separator: read) -> value fails =
+        cx.rust.texts.split(s, separator);
     TextJoin => rt_text_join(|_, _| parts: read, separator: read) -> value ok =
         vm::text_join(parts, separator);
-    TextTrim => rt_text_trim(|_, _| s: read) -> value ok = vm::text_trim(s);
-    TextTrimSet => rt_text_trim_set(|_, _| s: read, set: read) -> value ok =
-        vm::text_trim_set(s, set);
-    TextReplace => rt_text_replace(|_, _| s: read, from: read, to: read) -> value fails =
-        vm::text_replace(s, from, to);
+    TextTrim => rt_text_trim(|cx, _| s: read) -> value ok = {
+        let (s, ascii) = s.as_text_ascii();
+        cx.rust.texts.part(s.trim(), ascii)
+    };
+    TextTrimSet => rt_text_trim_set(|cx, _| s: read, set: read) -> value ok = {
+        let (s, ascii) = s.as_text_ascii();
+        cx.rust.texts.part(crate::text::trim_set_str(s, ascii, set.as_text()), ascii)
+    };
+    TextReplace => rt_text_replace(|cx, _| s: read, from: read, to: read) -> value fails =
+        cx.rust.texts.replace(s, from, to);
     TextUpper => rt_text_upper(|_, _| s: read) -> value ok = vm::text_upper(s);
     TextLower => rt_text_lower(|_, _| s: read) -> value ok = vm::text_lower(s);
     TextChars => rt_text_chars(|_, _| s: read) -> value ok = vm::text_chars(s);
@@ -2578,7 +2587,11 @@ extern "C" fn rt_count_overflow() -> ! {
 /// panic.
 unsafe extern "C" fn rt_concat(raw: *mut RawContext, a: SlotPtr, b: SlotPtr, out: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`; `a` and `b` may be the same slot, which both borrow.
-    let done = unsafe { with_context(raw, |_| out.put(vm::concat(a.borrow(), b.borrow()))) };
+    let done = unsafe {
+        with_context(raw, |cx| {
+            out.put(cx.rust.texts.concat(a.borrow(), b.borrow()))
+        })
+    };
     done.is_none() as u64
 }
 

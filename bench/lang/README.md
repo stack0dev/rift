@@ -76,6 +76,13 @@ These optimizations apply to other programs with the same operations.
   It checks the list length and the range of the operands. If the checks
   fail, it runs the original fold with its integer overflow checks.
 
+Native `rift run` can reuse storage for short temporary texts. This applies
+to `strings`, `wordfreq`, and the station workloads. A run can keep one
+buffer for each byte length from 0 to 20 and one list for two text fields.
+It reuses a buffer only when the length and ASCII flag match and no other
+value refers to it. A large split can also share repeated short fields.
+It compares the full field before sharing it.
+
 Both native `rift run` and the C backend can index a text after repeated
 searches. This applies to `strings`. The Rust and Go programs call their
 standard substring search functions for each query. The result includes

@@ -18,6 +18,12 @@ pub use crate::items::{Bytes, Items};
 pub use crate::map::MapData;
 use crate::thin::{Fill, Grow, Thin};
 
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod spares;
+
 /// The values inside a record or variant.
 ///
 /// Dropping a deeply nested value with the default destructor recurses once per level

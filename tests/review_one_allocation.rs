@@ -129,16 +129,23 @@ fn a_case_or_a_record_with_values_makes_one_allocation_and_one_without_none() {
 }
 
 #[test]
-fn each_text_built_in_and_map_get_make_one_allocation_per_text_or_case() {
+fn allocations_per_call_include_reuse_of_short_native_texts() {
     // `map_get` makes `Some(v)`; `map_get_or` makes nothing (plan 073). `lower` gets text that is not
     // ASCII, which goes through a `String`.
+    // Native code reuses the previous concatenation. The extra 1,000
+    // integers have two new widths, nine and ten decimal digits.
+    let reuse = cfg!(all(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        any(target_os = "macos", target_os = "linux")
+    ));
+    let temporary = if reuse { 0.0 } else { 1.0 };
     let want = [
-        ("concat", 1.0),
-        ("of_int", 1.0),
-        ("slice", 1.0),
+        ("concat", temporary),
+        ("of_int", if reuse { 0.002 } else { 1.0 }),
+        ("slice", temporary),
         ("split", 5.0),
         ("join", 1.0),
-        ("trim", 1.0),
+        ("trim", temporary),
         ("replace", 1.0),
         ("upper", 1.0),
         ("lower", 2.0),
@@ -150,6 +157,43 @@ fn each_text_built_in_and_map_get_make_one_allocation_per_text_or_case() {
         ("get_or", 0.0),
     ];
     assert_eq!(per_call(Native::Typed), want);
+}
+
+#[test]
+fn temporary_texts_preserve_held_results_and_stops() {
+    let src = program(
+        r#"
+function main() -> Unit
+effects { io }
+{
+  var held: List<Text> = []
+  for row in [" x;é", " é;y", " 1;2", " ;", "日;日", "z;é"] {
+    const fields = text_split(row, ";")
+    const left = text_trim(fields[0])
+    const right = text_trim_set(fields[1], "é")
+    const number = text_of_int(list_length<Text>(held))
+    const value = left + number + right
+    held = list_push<Text>(held, text_slice(value, 0, text_length(value)))
+    held = list_push<Text>(held, fields[1])
+    print(text_replace(row, ";", ""))
+  }
+  print(text_join(held, "|"))
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for new in [Native::Tir, Native::Typed] {
+        let modes = Modes {
+            base: Native::Off,
+            new,
+        };
+        let out = agree_ws(modes, &ws, None, "retained text");
+        assert!(out.result.is_ok());
+        assert!(out.output.ends_with("x0|é|é2y|y|142|2|6||日8日|日|z10|é\n"));
+        for steps in 1..=out.steps {
+            agree_ws(modes, &ws, Some(steps), "stop during text reuse");
+        }
+    }
 }
 
 /// `trees`' node: the case `Node` with two subtrees, or `Leaf`.
