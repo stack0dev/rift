@@ -1641,6 +1641,17 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// A binding can own a list or map that the arm then updates. Drop
+    /// the extra reference in the match slot once all bindings exist.
+    /// Scalar arms share the normal clear at the end of the match.
+    fn bind_arm(&mut self, pat: &'a Pattern, tmp: u32) {
+        let mark = self.scope.len();
+        self.pattern_binds(pat, tmp, &mut Vec::new());
+        if self.scope[mark..].iter().any(|binding| binding.clear) {
+            self.clear(tmp, pat.span);
+        }
+    }
+
     fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], span: Span) {
         let outer = self.scope.len();
         self.expr(scrut);
@@ -1652,7 +1663,7 @@ impl<'a> Gen<'a> {
             let pspan = arm.pat.span;
             let mut fails = Vec::new();
             self.pattern_tests(&arm.pat, tmp, &mut Vec::new(), &mut fails);
-            self.pattern_binds(&arm.pat, tmp, &mut Vec::new());
+            self.bind_arm(&arm.pat, tmp);
             self.block(&arm.body);
             self.end_scope(mark, pspan);
             to_end.push(self.emit(Op::Jump(0), pspan));
@@ -1702,7 +1713,7 @@ impl<'a> Gen<'a> {
             let mark = self.scope.len();
             let mut fails = Vec::new();
             self.pattern_tests(pat, tmp, &mut Vec::new(), &mut fails);
-            self.pattern_binds(pat, tmp, &mut Vec::new());
+            self.bind_arm(pat, tmp);
             self.expr(*value);
             self.end_scope(mark, pat.span);
             to_end.push(self.emit(Op::Jump(0), pat.span));

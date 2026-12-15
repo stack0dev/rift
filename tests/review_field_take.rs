@@ -283,3 +283,33 @@ fn a_record_with_one_list_field_changes_in_place() {
         (src, format!("{n}\n"))
     });
 }
+
+#[test]
+fn match_arms_can_extend_the_only_list_without_copying_it() {
+    for update in [
+        "match Some(items) {
+      None => { return }
+      Some(xs) => { items = list_push<I64>(xs, i) }
+    }",
+        "items = match Some(items) {
+      None => []
+      Some(xs) => list_push<I64>(xs, i)
+    }",
+    ] {
+        in_place(|n| {
+            let src = program(
+                "",
+                &format!(
+                    r#"  var items: List<I64> = []
+  var i = 0
+  while i < {n} {{
+    {update}
+    i = i + 1
+  }}
+  print(text_of_int(list_length<I64>(items)))"#
+                ),
+            );
+            (src, format!("{n}\n"))
+        });
+    }
+}
