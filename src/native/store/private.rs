@@ -35,7 +35,11 @@ impl Copies {
         let original = typed_form(ws, id);
         let mut optimized = None;
         if !ws.audits_proofs() {
-            for pass in [super::ranges::lower, super::remainders::reduce] {
+            for pass in [
+                super::ranges::lower,
+                crate::tir::sums::defer,
+                super::remainders::reduce,
+            ] {
                 if let Some(body) = pass(optimized.as_ref().unwrap_or(original)) {
                     optimized = Some(body);
                 }

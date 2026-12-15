@@ -1191,3 +1191,57 @@ function go() -> I64 {{
         }
     }
 }
+
+#[test]
+fn deferred_sums_keep_byte_errors_intermediate_reads_and_step_limits() {
+    let src = modes::program(
+        r#"
+function weighted(data: Bytes) -> I64 {
+  var i = 0
+  var a = 29
+  var b = 0
+  while i <= 5 {
+    a = (a + (i + 1) * int_of_u8(data[i])) % 13
+    b = (i * 19 + b) % 7
+    i = i + 1
+  }
+  return a * 100 + b
+}
+function observed() -> I64 {
+  var i = 0
+  var a = 0
+  var trace = 0
+  while i < 7 {
+    trace = trace * 10 + a
+    a = (a + i * 7) % 5
+    trace = trace * 10 + a
+    i = i + 1
+  }
+  return trace + a
+}
+function large() -> I64 {
+  var i = 0
+  var a = 9223372036854775804
+  while i < 2 {
+    a = (a + 2) % 5
+    i = i + 1
+  }
+  return a
+}
+"#,
+    );
+    let ws = modes::workspace(&[("t.rift", &src)]);
+    let bytes = |s| Value::Bytes(rift::value::Bytes::from_slice(s));
+    for (name, args, fails) in [
+        ("weighted", vec![bytes(&[0, 255, 1, 254, 2, 253])], false),
+        ("weighted", vec![bytes(&[0, 255, 3])], true),
+        ("observed", vec![], false),
+        ("large", vec![], false),
+    ] {
+        let full = agree(&ws, name, &args, None);
+        assert_eq!(full.result.is_err(), fails, "{name}");
+        for limit in 1..=full.steps {
+            agree(&ws, name, &args, Some(limit));
+        }
+    }
+}

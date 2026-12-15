@@ -8167,6 +8167,12 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
     // Emit each private tree layout once, before its first caller.
     let mut trees = BTreeSet::new();
     let mut emit = |out: &mut String, id, name: &str, f: &Func| -> Result<(), String> {
+        let sums = if can_cancel || ws.audits_proofs() {
+            None
+        } else {
+            tir::sums::defer(f)
+        };
+        let f = sums.as_ref().unwrap_or(f);
         let plan = (!can_cancel).then(|| opt::Plan::new(f, id, &funcs));
         if let Some(plan) = &plan {
             for &tree in &plan.trees {

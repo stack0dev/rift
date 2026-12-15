@@ -194,6 +194,14 @@ pub(crate) fn upper(
     let bound = |x| upper(facts, induction, x, depth - 1);
     match *facts.def(v)? {
         Op::Const(Const::Int(n)) if n >= 0 => Some(n),
+        Op::CallBuiltin {
+            builtin:
+                super::Builtin::Convert {
+                    from: IntKind::U8,
+                    to: IntKind::I64,
+                },
+            ..
+        } => Some(i64::from(u8::MAX)),
         Op::ListGet { list, .. } => {
             let Op::CallExtern {
                 builtin: Some(vm::Builtin::ListRange),

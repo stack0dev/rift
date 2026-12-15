@@ -3878,3 +3878,43 @@ effects { io }
         assert!(code.contains(marker), "missing {marker}");
     }
 }
+
+#[test]
+fn aot_c_modular_sums_keep_observed_remainders_and_skip_empty_loops() {
+    compare_aot_with_bytecode(
+        "bounded_sums",
+        r#"module bounded_sums
+
+function main() -> Unit
+effects { io }
+{
+  const bytes = bytes_of_text("étest")
+  var sum = 13
+  var other = 4
+  var i = 0
+  while i < 6 {
+    sum = (sum + (i + 1) * int_of_u8(bytes[i])) % 17
+    other = (i * 7 + other) % 3
+    i = i + 1
+  }
+  print(text_of_int(sum * 10 + other))
+  var trace = 0
+  var seen = 0
+  var j = 0
+  while j < 8 {
+    seen = (seen + j * 2) % 7
+    trace = trace * 10 + seen
+    j = j + 1
+  }
+  print(text_of_int(trace + seen))
+  var start = 77
+  var k = 0
+  while k < 0 {
+    start = (start + k) % 3
+    k = k + 1
+  }
+  print(text_of_int(start))
+}
+"#,
+    );
+}

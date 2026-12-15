@@ -60,6 +60,7 @@ pub mod specialize;
     any(target_os = "macos", target_os = "linux")
 ))]
 pub(crate) mod stream;
+pub(crate) mod sums;
 mod verify;
 
 pub use lend::{Lending, ParamUse, Taken, To, Uses, param_uses};

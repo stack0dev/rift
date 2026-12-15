@@ -1,0 +1,19 @@
+module weighted
+
+/// Weight each byte by its one-based position in the input.
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const data = file_read_bytes(program_args()[0])?
+  if bytes_length(data) != 8388608 {
+    return Err("expected 8388608 bytes")
+  }
+  var total = 0
+  var i = 0
+  while i < 8388608 {
+    total = (total + (i + 1) * int_of_u8(data[i])) % 1000000007
+    i = i + 1
+  }
+  print(text_of_int(total))
+  return Ok(())
+}
