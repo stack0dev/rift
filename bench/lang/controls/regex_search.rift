@@ -1,0 +1,28 @@
+module regex_search
+import std_regex
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const args = program_args()
+  const text = file_read(args[1])?
+  const re = std_regex.compile(args[2])?
+  if args[0] == "find" {
+    match std_regex.find(re, text) {
+      Some(m) => print(text_of_int(m.start) + " " + text_of_int(m.end))
+      None => print("none")
+    }
+  } else if args[0] == "all" {
+    var sum = 0
+    const matches = std_regex.find_all(re, text)
+    for m in matches { sum = sum + m.start + m.end }
+    print(text_of_int(list_length<std_regex.Match>(matches)) + " " + text_of_int(sum))
+  } else if args[0] == "split" {
+    print(text_join(std_regex.split(re, text), "|"))
+  } else if args[0] == "replace" {
+    print(std_regex.replace_all(re, text, "$2:$1"))
+  } else {
+    return Err("select find, all, split or replace")
+  }
+  return Ok(())
+}

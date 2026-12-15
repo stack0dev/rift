@@ -202,6 +202,46 @@ effects { io }
 }
 
 #[test]
+fn regex_capture_search_runs_in_machine_code_and_agrees_at_the_step_limit() {
+    use common::modes::{run_entry, workspace};
+    use rift::vm::Native;
+
+    let source = r#"module search
+import std_regex
+
+function main() -> Result<Unit, Text> effects { io } {
+  const re = std_regex.compile("(a(b|bc))$")?
+  print(std_regex.replace_all(re, "aab..éabc", "$2/$1"))
+  return Ok(())
+}
+"#;
+    let ws = workspace(&[("search.rift", source), ("std_regex.rift", STD_REGEX)]);
+    let entry = ws.lookup("search", "main").unwrap();
+    let run = |mode, limit| run_entry(&ws, entry, Vec::new(), mode, Some(limit));
+    let (expected, _) = run(Native::Off, 1_000_000);
+    assert!(expected.result.is_ok(), "{expected:?}");
+    assert_eq!(expected.output, "aab..ébc/abc\n");
+    for limit in [1, expected.steps / 2, expected.steps - 1, expected.steps] {
+        let (off, _) = run(Native::Off, limit);
+        let (tir, _) = run(Native::Tir, limit);
+        let (typed, stats) = run(Native::Typed, limit);
+        assert_eq!(off, tir, "limit {limit}");
+        assert_eq!(off, typed, "limit {limit}");
+        if limit == expected.steps
+            && cfg!(all(
+                any(target_arch = "aarch64", target_arch = "x86_64"),
+                any(target_os = "macos", target_os = "linux")
+            ))
+        {
+            assert!(
+                stats.owned_machine_entries > 0,
+                "regex search fell back to the interpreter"
+            );
+        }
+    }
+}
+
+#[test]
 fn regex_boolean_search_agrees_with_capture_search() {
     let main_src = r#"module test_boolean_search
 import std_regex
@@ -228,6 +268,20 @@ effects { io }
         return Err("match disagreement for " + pattern + " on " + input)
       }
     }
+  }
+  // Finishing a failed end assertion can leave a mark at a position
+  // where the next search skips several characters.
+  const tail = std_regex.compile("((a)$)")?
+  if std_regex.replace_all(tail, "a..éa", "<$2>") != "a..é<a>" {
+    return Err("failed end assertion affected a later start")
+  }
+  const branches = std_regex.compile("(^a)|(bc|b)")?
+  if std_regex.replace_all(branches, "xbca", "[$1:$2]") != "x[:bc]a" {
+    return Err("an anchor in one branch suppressed another branch")
+  }
+  const overlap = std_regex.compile("(aab)")?
+  if std_regex.replace_all(overlap, "aaab", "<$1>") != "a<aab>" {
+    return Err("skipped a live overlapping start")
   }
   print("MATCH_OK")
   return Ok(())

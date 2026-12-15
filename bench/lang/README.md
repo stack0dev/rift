@@ -20,6 +20,36 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### Regular expression searches in the native runner
+
+Save the earlier release binary as `target/rift-before`. Build the new
+revision. Choose an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/regex_search.py --baseline target/rift-before --output target/regex-search.csv
+```
+
+The [search program](controls/regex_search.rift) reads a file and
+compiles the pattern each time. The runner uses Python's `re` module
+to check match positions, counts and the sum of all start and end
+positions. It checks a SHA-256 digest of each split or replacement
+output.
+
+- `short` finds three digits in a six-character file.
+- `tail` matches after 120,000 copies of `é`.
+- `absent` searches 110,000 characters for digits.
+- `anchored` fails at the first character of a 120,000-character file.
+- `greedy` matches 110,000 consecutive letters.
+- `fields` finds 4,000 runs of digits.
+- `empty` includes matches that consume no characters.
+- `split` splits at 8,000 commas with optional spaces.
+- `capture` reverses the fields of 3,000 key and value pairs.
+- `regex` runs the existing true or false search on 10,000 log lines.
+
+Each sample includes startup and compilation. After one warmup per
+build, the runner measures 21 pairs in random order.
+
 ### Timestamps in the native runner
 
 Save the older release binary as `target/rift-before`. Build the new

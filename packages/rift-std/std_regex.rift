@@ -39,6 +39,13 @@ type Captures = record {
   groups: List<Option<Match>>
 }
 
+// All threads in a search share the program, input length and capture count.
+type Search = record {
+  insts: List<Inst>
+  text_len: I64
+  num_slots: I64
+}
+
 type Ast = union {
   Empty
   Char(I64)
@@ -634,46 +641,52 @@ function push_pc(pcs: List<I64>, count: I64, pc: I64) -> List<I64> {
   return list_push<I64>(pcs, pc)
 }
 
+// Keep the original helper available to callers that manage their own threads.
 function add_thread(insts: List<Inst>, text_len: I64, pos: I64, start_pc: I64, start_saved: List<I64>, num_slots: I64, inout out: List<Thread>, inout gen: List<I64>, cur_gen: I64) -> Unit {
-  var stack: List<Thread> = [Thread { pc: start_pc, saved: start_saved }]
-  while list_length<Thread>(stack) > 0 {
-    const top_idx = list_length<Thread>(stack) - 1
-    const t = stack[top_idx]
-    stack = list_remove<Thread>(stack, top_idx)
-    if gen[t.pc] == cur_gen {
-      continue
+  const search = Search { insts: insts, text_len: text_len, num_slots: num_slots }
+  expand_thread(search, pos, start_pc, start_saved, inout out, inout gen, cur_gen)
+}
+
+function expand_thread(search: Search, pos: I64, start_pc: I64, start_saved: List<I64>, inout out: List<Thread>, inout gen: List<I64>, cur_gen: I64) -> Unit {
+  // Follow the first branch in place. Only a split needs a saved thread.
+  var pc = start_pc
+  var saved = start_saved
+  var pending: List<Thread> = []
+  while true {
+    while gen[pc] != cur_gen {
+      gen = list_set<I64>(gen, pc, cur_gen)
+      match search.insts[pc] {
+        Inst.Jump(target) => { pc = target }
+        Inst.Split(a, b) => {
+          pending = list_push<Thread>(pending, Thread { pc: b, saved: saved })
+          pc = a
+        }
+        Inst.Save(slot) => {
+          if slot < search.num_slots {
+            saved = list_set<I64>(saved, slot, pos)
+          }
+          pc = pc + 1
+        }
+        Inst.Start => {
+          if pos != 0 { break }
+          pc = pc + 1
+        }
+        Inst.End => {
+          if pos != search.text_len { break }
+          pc = pc + 1
+        }
+        _ => {
+          out = list_push<Thread>(out, Thread { pc: pc, saved: saved })
+          break
+        }
+      }
     }
-    gen = list_set<I64>(gen, t.pc, cur_gen)
-    match insts[t.pc] {
-      Inst.Jump(target) => {
-        stack = list_push<Thread>(stack, Thread { pc: target, saved: t.saved })
-      }
-      Inst.Split(a, b) => {
-        stack = list_push<Thread>(stack, Thread { pc: b, saved: t.saved })
-        stack = list_push<Thread>(stack, Thread { pc: a, saved: t.saved })
-      }
-      Inst.Save(slot) => {
-        const next_saved = if slot < num_slots {
-          list_set<I64>(t.saved, slot, pos)
-        } else {
-          t.saved
-        }
-        stack = list_push<Thread>(stack, Thread { pc: t.pc + 1, saved: next_saved })
-      }
-      Inst.Start => {
-        if pos == 0 {
-          stack = list_push<Thread>(stack, Thread { pc: t.pc + 1, saved: t.saved })
-        }
-      }
-      Inst.End => {
-        if pos == text_len {
-          stack = list_push<Thread>(stack, Thread { pc: t.pc + 1, saved: t.saved })
-        }
-      }
-      _ => {
-        out = list_push<Thread>(out, t)
-      }
-    }
+    const n = list_length<Thread>(pending)
+    if n == 0 { break }
+    const t = pending[n - 1]
+    pending = list_remove<Thread>(pending, n - 1)
+    pc = t.pc
+    saved = t.saved
   }
 }
 
@@ -697,20 +710,63 @@ function make_empty_slots(count: I64) -> List<I64> {
   return out
 }
 
+// Saves only record a position. A split or jump may bypass the next
+// test, so stop at the first instruction other than a save.
+function first_test(insts: List<Inst>) -> I64
+ensures result >= 0 && result <= list_length<Inst>(insts)
+{
+  var entry = 0
+  while entry < list_length<Inst>(insts) {
+    match insts[entry] {
+      Inst.Save(_) => { entry = entry + 1 }
+      _ => { break }
+    }
+  }
+  return entry
+}
+
 function run_pikevm(re: Regex, codes: List<I64>, start_pos: I64, num_slots: I64) -> Option<List<I64>> {
   const insts = re.insts
   const n = list_length<I64>(codes)
   const m = list_length<Inst>(insts)
+  if start_pos < 0 || start_pos > n { return None }
+  const entry = first_test(insts)
+  if entry >= m { return None }
+  const first = insts[entry]
+  const anchored = match first { Inst.Start => true _ => false }
+  const consumes = match first {
+    Inst.Char(_) => true
+    Inst.Any => true
+    Inst.Class(_, _) => true
+    Inst.Shorthand(_) => true
+    _ => false
+  }
+  const search = Search { insts: insts, text_len: n, num_slots: num_slots }
   var gen = make_zeros(m)
   const empty_saved = make_empty_slots(num_slots)
   var clist: List<Thread> = []
-  var cur_gen = 1
   var matched: Option<List<I64>> = None
   var i = start_pos
   while i <= n {
     match matched {
       None => {
-        add_thread(insts, n, i, 0, empty_saved, num_slots, inout clist, inout gen, cur_gen)
+        const idle = list_length<Thread>(clist) == 0
+        if idle && anchored && i != 0 { break }
+        // A live thread must see every character. Only an idle search
+        // can skip ahead to a character that passes the first test.
+        if idle && consumes {
+          while i < n && !inst_matches_char(first, codes[i]) { i = i + 1 }
+          if i == n { break }
+        }
+        var can_start = !anchored || i == 0
+        if !idle && consumes {
+          can_start = i < n && inst_matches_char(first, codes[i])
+        }
+        if can_start {
+          // Marks start at zero. The position plus one gives each
+          // character a separate mark, even after a skip.
+          expand_thread(search, i, 0, empty_saved, inout clist, inout gen, i + 1)
+        }
       }
       Some(_) => {
         if list_length<Thread>(clist) == 0 {
@@ -718,7 +774,6 @@ function run_pikevm(re: Regex, codes: List<I64>, start_pos: I64, num_slots: I64)
         }
       }
     }
-    const next_gen = cur_gen + 1
     var nlist: List<Thread> = []
     for t in clist {
       const inst = insts[t.pc]
@@ -729,13 +784,12 @@ function run_pikevm(re: Regex, codes: List<I64>, start_pos: I64, num_slots: I64)
         }
         _ => {
           if i < n && inst_matches_char(inst, codes[i]) {
-            add_thread(insts, n, i + 1, t.pc + 1, t.saved, num_slots, inout nlist, inout gen, next_gen)
+            expand_thread(search, i + 1, t.pc + 1, t.saved, inout nlist, inout gen, i + 2)
           }
         }
       }
     }
     clist = nlist
-    cur_gen = next_gen
     i = i + 1
   }
   return matched
@@ -777,15 +831,8 @@ example match compile("^(a+)+b$") { Ok(re) => is_match(re, "aaab") && !is_match(
   const codes = text_codes(text)
   const n = list_length<I64>(codes)
   const m = list_length<Inst>(insts)
-  // A leading Save only records a capture. Skip it when deciding if a
-  // match can start after position zero. A Split can lead past an anchor.
-  var entry = 0
-  while entry < m {
-    match insts[entry] {
-      Inst.Save(_) => { entry = entry + 1 }
-      _ => { break }
-    }
-  }
+  const entry = first_test(insts)
+  if entry >= m { return false }
   const anchored = match insts[entry] { Inst.Start => true _ => false }
   // A small program needs one bit per instruction. Larger programs
   // use a separate mark for each input position. Initial marks are below m.
