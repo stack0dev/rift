@@ -20,6 +20,31 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### Compilation and short runs
+
+Save the earlier release binary as `target/rift-before`. Build the new
+revision. Choose an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/compiler.py --baseline target/rift-before --output target/compiler.csv
+```
+
+Each sample starts a new `rift run` process. The time includes loading
+the executable, checking the source, generating code and running it.
+The operating system can cache files. The two builds run in random
+order in each of 21 pairs after one warmup per build.
+
+- `greet` prints one greeting from the example script.
+- `paths` reads one file name and prints its parts.
+- `timestamps` parses the Unix epoch in RFC 3339 format.
+- `short` finds three digits in the same six characters as the regex test.
+- `toml` parses one setting and reads its value.
+- `nbody` and `records` run the full core benchmarks.
+
+The runner checks each output. These comparisons measure changes
+between Rift builds. They do not change the language rankings.
+
 ### Regular expression searches in the native runner
 
 Save the earlier release binary as `target/rift-before`. Build the new

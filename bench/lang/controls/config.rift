@@ -1,0 +1,13 @@
+module config
+import std_toml
+
+function main() -> Result<Unit, Text>
+effects { env, io }
+{
+  const root = std_toml.parse(program_args()[0])?
+  match std_toml.get_text(root, "name") {
+    Some(name) => print(name)
+    None => { return Err("expected a name") }
+  }
+  return Ok(())
+}

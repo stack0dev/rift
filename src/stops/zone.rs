@@ -50,10 +50,8 @@ impl Zone {
         for a in 0..n {
             d[a * n + a] = 0;
         }
-        for a in 0..self.n {
-            for b in 0..self.n {
-                d[a * n + b] = self.d[a * self.n + b];
-            }
+        for (row, old) in d.chunks_exact_mut(n).zip(self.d.chunks_exact(self.n)) {
+            row[..self.n].copy_from_slice(old);
         }
         self.n = n;
         self.d = d;
@@ -103,21 +101,23 @@ impl Zone {
             self.dead = true;
             return;
         }
-        // Every pair (x, y) gets the path x -> a -> b -> y when it is shorter.
-        for x in 0..n {
-            let xa = self.d[x * n + a];
-            if xa >= INF {
+        // The new path b -> a -> b costs at least zero. Row b cannot
+        // improve, so use it as the fixed suffix of every new path.
+        let (before, rest) = self.d.split_at_mut(b * n);
+        let (suffix, after) = rest.split_at_mut(n);
+        for row in before.chunks_exact_mut(n).chain(after.chunks_exact_mut(n)) {
+            if row[a] >= INF {
                 continue;
             }
-            let through = xa + c;
-            for y in 0..n {
-                let by = self.d[b * n + y];
-                if by >= INF {
-                    continue;
-                }
-                let v = through + by;
-                if v < self.d[x * n + y] {
-                    self.d[x * n + y] = v;
+            let through = row[a] + c;
+            // Closure already accounts for every path through b. If
+            // x -> a -> b cannot improve x -> b, no suffix can help.
+            if row[b] < INF && through >= row[b] {
+                continue;
+            }
+            for (bound, &by) in row.iter_mut().zip(suffix.iter()) {
+                if by < INF {
+                    *bound = (*bound).min(through + by);
                 }
             }
         }
@@ -140,9 +140,20 @@ impl Zone {
 
     /// Makes term `to` equal to term `from` and drops what was known about `to`.
     pub(super) fn copy_term(&mut self, from: usize, to: usize) {
-        self.forget(to);
-        self.add(to, from, 0);
-        self.add(from, to, 0);
+        if self.dead || from == to {
+            self.forget(to);
+            return;
+        }
+        self.grow(from.max(to) + 1);
+        // Closure has already propagated all bounds through the source.
+        // Equality copies its row and column, including both zero bounds.
+        let n = self.n;
+        for x in 0..n {
+            if x != to {
+                self.d[to * n + x] = self.d[from * n + x];
+                self.d[x * n + to] = self.d[x * n + from];
+            }
+        }
     }
 
     /// Adds `c` to term `a`: the facts of `a := a + c`.
@@ -175,6 +186,12 @@ impl Zone {
         }
         let n = self.n.max(other.n);
         self.grow(n);
+        if n == other.n {
+            for (d, &o) in self.d.iter_mut().zip(&other.d) {
+                *d = (*d).max(o);
+            }
+            return;
+        }
         for a in 0..n {
             for b in 0..n {
                 let o = other.upper(a, b);
@@ -242,6 +259,9 @@ impl Zone {
         if other.dead {
             return false;
         }
+        if self.n == other.n {
+            return self.d.iter().zip(&other.d).all(|(a, b)| a <= b);
+        }
         let n = self.n.max(other.n);
         for a in 0..n {
             for b in 0..n {
@@ -257,6 +277,58 @@ impl Zone {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_updates_match_full_closure() {
+        let mut seed = 73_u32;
+        let mut pick = |n: usize| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as usize % n
+        };
+        for limit in 2..=12 {
+            let mut z = Zone::new();
+            for _ in 0..512 {
+                let a = pick(limit);
+                let b = 1 + pick(limit - 1);
+                let c = pick(31) as i128 - 15;
+                let mut expected = z.clone();
+                match pick(8) {
+                    0 => {
+                        z.shift(b, c);
+                        expected.shift(b, c);
+                    }
+                    1 => {
+                        z.forget(b);
+                        expected.forget(b);
+                    }
+                    2 | 3 => {
+                        z.copy_term(a, b);
+                        expected.forget(b);
+                        if a != b {
+                            expected.grow(a.max(b) + 1);
+                            expected.d[a * expected.n + b] = 0;
+                            expected.d[b * expected.n + a] = 0;
+                        }
+                    }
+                    _ => {
+                        z.add(a, b, c);
+                        if a != b || c < 0 {
+                            expected.grow(a.max(b) + 1);
+                            let d = &mut expected.d[a * expected.n + b];
+                            *d = (*d).min(c);
+                        }
+                    }
+                }
+                expected.close();
+                assert_eq!(z.is_dead(), expected.is_dead());
+                if z.is_dead() {
+                    z = Zone::new();
+                } else {
+                    assert_eq!(z, expected);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_fact_added_to_a_closed_matrix_reaches_every_pair() {

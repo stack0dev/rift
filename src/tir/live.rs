@@ -66,24 +66,18 @@ impl Values {
         self.words_mut()[i / 64] &= !(1 << (i % 64));
     }
 
-    /// Adds every value of `other`, and returns whether that changed the set.
-    fn add_all(&mut self, other: &Values) -> bool {
-        let mut changed = false;
+    fn add_all(&mut self, other: &Values) {
         for (a, b) in self.words_mut().iter_mut().zip(other.words()) {
-            let new = *a | b;
-            changed |= new != *a;
-            *a = new;
+            *a |= b;
         }
-        changed
     }
 
-    /// Makes `self` the values of `reads` and the values of `out` not in `defines`, with
-    /// the values already in it, and returns whether that changed the set.
-    fn add_flow(&mut self, reads: &Values, out: &Values, defines: &Values) -> bool {
+    /// Adds the values of `out` that this block does not define.
+    fn add_flow(&mut self, out: &Values, defines: &Values) -> bool {
         let mut changed = false;
-        let sources = reads.words().iter().zip(out.words()).zip(defines.words());
-        for (i, ((&r, &o), &d)) in self.words_mut().iter_mut().zip(sources) {
-            let new = *i | r | (o & !d);
+        let sources = out.words().iter().zip(defines.words());
+        for (i, (&o, &d)) in self.words_mut().iter_mut().zip(sources) {
+            let new = *i | (o & !d);
             changed |= new != *i;
             *i = new;
         }
@@ -113,8 +107,8 @@ pub struct Liveness {
 /// The live values of `func`'s blocks. Each block's own effect is found once: the values
 /// it reads before defining them (`reads`) and the values it defines, parameters
 /// included (`defines`). A block's live-in set is then `reads` and its live-out set
-/// without `defines`. The sets grow until no block's set changes, which takes one pass
-/// more than the deepest loop nesting.
+/// without `defines`. Start with the local reads. Each pass can only add values,
+/// so keep both sets and propagate changes in reverse block order.
 pub fn liveness(func: &Func) -> Liveness {
     liveness_with_roots(func, &[])
 }
@@ -126,7 +120,7 @@ pub(super) fn liveness_with_roots(func: &Func, roots: &[Option<Val>]) -> Livenes
     let root = |v: Val| roots.get(v.0 as usize).copied().flatten();
     let n = func.kinds.len();
     let blocks = func.blocks.len();
-    let mut reads = Vec::with_capacity(blocks);
+    let mut live_in = Vec::with_capacity(blocks);
     let mut defines = Vec::with_capacity(blocks);
     for b in &func.blocks {
         let mut r = Values::with_room(n);
@@ -148,23 +142,29 @@ pub(super) fn liveness_with_roots(func: &Func, roots: &[Option<Val>]) -> Livenes
             r.remove(p);
             d.insert(p);
         }
-        reads.push(r);
+        live_in.push(r);
         defines.push(d);
     }
-    let mut live_in = vec![Values::with_room(n); blocks];
     let mut live_out = vec![Values::with_room(n); blocks];
-    let mut out = Values::with_room(n);
     loop {
-        let mut changed = false;
+        let mut repeat = false;
+        let mut read_through = 0;
         for (bi, b) in func.blocks.iter().enumerate().rev() {
-            out.words_mut().fill(0);
+            let out = &mut live_out[bi];
             for t in b.end.each_target() {
-                out.add_all(&live_in[t.block.0 as usize]);
+                let target = t.block.0 as usize;
+                out.add_all(&live_in[target]);
+                if target <= bi {
+                    read_through = read_through.max(target + 1);
+                }
             }
-            changed |= live_out[bi].add_all(&out);
-            changed |= live_in[bi].add_flow(&reads[bi], &out, &defines[bi]);
+            // Only a jump already visited in this pass can have read an
+            // older set. With forward jumps alone one pass suffices.
+            if live_in[bi].add_flow(out, &defines[bi]) && bi < read_through {
+                repeat = true;
+            }
         }
-        if !changed {
+        if !repeat {
             return Liveness { live_in, live_out };
         }
     }
@@ -177,6 +177,42 @@ mod tests {
 
     fn set(s: &Values) -> Vec<u32> {
         s.iter().map(|v| v.0).collect()
+    }
+
+    #[test]
+    fn backward_jumps_propagate_a_read_across_multiple_passes() {
+        use crate::tir::{Block, BlockId, End, Target};
+
+        let src = "module t\nfunction keep(n: I64) -> I64 { return n }\n";
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
+        let mut f = ws.typed(ws.lookup("t", "keep").unwrap()).unwrap().clone();
+        // 0 -> 3 -> 2 -> 1 -> 4. A reverse pass visits each of 3 and 2
+        // before its successor. Exercise both representations of Values.
+        for value in [0, 64 * INLINE] {
+            let v = Val(value as u32);
+            f.kinds.resize(value + 1, f.kinds[0]);
+            f.params = vec![v];
+            let jump = |block| {
+                End::Jump(Target {
+                    block: BlockId(block),
+                    args: vec![],
+                })
+            };
+            f.blocks = [jump(3), jump(4), jump(1), jump(2), End::Return(v)]
+                .into_iter()
+                .map(|end| Block {
+                    params: vec![],
+                    insts: vec![],
+                    end,
+                    inlined: 0,
+                })
+                .collect();
+            let live = liveness(&f);
+            for block in 0..5 {
+                assert_eq!(set(&live.live_in[block]), [v.0]);
+                assert_eq!(live.live_out[block].contains(v), block != 4);
+            }
+        }
     }
 
     #[test]

@@ -41,6 +41,7 @@
 //! when it was last assigned.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::ast::*;
 use crate::check::{Annotations, Iface, IntKind, ModuleId, Res, SymbolId, Ty, subst};
@@ -361,19 +362,20 @@ fn val_within(a: &AVal, b: &AVal) -> bool {
     }
 }
 
-/// The facts at one program point.
+/// The facts at one program point. Branches share immutable shapes and
+/// call origins. An assignment replaces only the entry for its local.
 #[derive(Clone, Debug)]
 struct State {
     zone: Zone,
     /// What is known about each local that has no term, and the element range of each
     /// list local, by the local's id.
-    shapes: BTreeMap<u32, AVal>,
+    shapes: BTreeMap<u32, Rc<AVal>>,
     /// `term != c`, which a zone cannot hold: the slot, its generation, and `c`.
     apart: BTreeSet<(u16, u32, i128)>,
     /// Active proved-lemma postconditions for pure calls in this frame.
     lemma_facts: Vec<LemmaFact>,
     /// Locals known in this state to equal a pure call `target(args)`, by `Local::id`.
-    call_origins: BTreeMap<u32, CallOrigin>,
+    call_origins: BTreeMap<u32, Rc<CallOrigin>>,
 }
 
 /// The most `term != c` facts a state keeps.
@@ -472,16 +474,27 @@ impl State {
         self.lemma_facts.retain(|f| other.lemma_facts.contains(f));
         self.call_origins
             .retain(|id, o| other.call_origins.get(id) == Some(o));
-        let mut shapes = BTreeMap::new();
-        for (id, a) in &self.shapes {
-            if let Some(b) = other.shapes.get(id) {
-                let j = join_val(a, b);
-                if j != AVal::Top {
-                    shapes.insert(*id, j);
-                }
+        self.shapes.retain(|id, mine| {
+            let Some(other) = other.shapes.get(id) else {
+                return false;
+            };
+            let joined = join_val(mine, other);
+            if joined == AVal::Top {
+                return false;
             }
-        }
-        self.shapes = shapes;
+            if joined != **mine {
+                *mine = Rc::new(joined);
+            }
+            true
+        });
+    }
+
+    fn shape(&self, id: u32) -> Option<&AVal> {
+        self.shapes.get(&id).map(Rc::as_ref)
+    }
+
+    fn set_shape(&mut self, id: u32, shape: AVal) {
+        self.shapes.insert(id, Rc::new(shape));
     }
 
     fn widen(&mut self, next: &State) {
@@ -1178,33 +1191,23 @@ impl<'a> Engine<'a> {
     }
 
     /// `(term, k)` for each `a <= term + k` known.
-    fn uppers(&self, a: &AInt) -> Vec<(usize, i128)> {
-        let mut out = Vec::new();
-        if a.hi < INF {
-            out.push((ZERO, a.hi));
-        }
-        out.extend(
+    fn uppers(&self, a: &AInt) -> impl Iterator<Item = (usize, i128)> {
+        (a.hi < INF).then_some((ZERO, a.hi)).into_iter().chain(
             a.ups
                 .iter()
                 .filter(|b| self.valid(b))
                 .map(|b| (b.slot as usize, b.k)),
-        );
-        out
+        )
     }
 
     /// `(term, k)` for each `a >= term + k` known.
-    fn lowers(&self, a: &AInt) -> Vec<(usize, i128)> {
-        let mut out = Vec::new();
-        if a.lo > -INF {
-            out.push((ZERO, a.lo));
-        }
-        out.extend(
+    fn lowers(&self, a: &AInt) -> impl Iterator<Item = (usize, i128)> {
+        (a.lo > -INF).then_some((ZERO, a.lo)).into_iter().chain(
             a.lows
                 .iter()
                 .filter(|b| self.valid(b))
                 .map(|b| (b.slot as usize, b.k)),
-        );
-        out
+        )
     }
 
     /// Whether `a + off <= b` holds at `s`.
@@ -1212,9 +1215,8 @@ impl<'a> Engine<'a> {
         if s.is_dead() || a.is_none() || b.is_none() {
             return true;
         }
-        let lows = self.lowers(b);
-        self.uppers(a).iter().any(|&(ta, ka)| {
-            lows.iter().any(|&(tb, kb)| {
+        self.uppers(a).any(|(ta, ka)| {
+            self.lowers(b).any(|(tb, kb)| {
                 let u = s.zone.upper(ta, tb);
                 u < INF && u + ka + off <= kb
             })
@@ -1227,9 +1229,8 @@ impl<'a> Engine<'a> {
             s.kill();
             return;
         }
-        let ups = self.uppers(b);
         for (ta, ka) in self.lowers(a) {
-            for &(tb, kb) in &ups {
+            for (tb, kb) in self.uppers(b) {
                 s.zone.add(ta, tb, kb - ka - off);
             }
         }
@@ -1571,7 +1572,7 @@ impl<'a> Engine<'a> {
                     slot = Some(t);
                 }
                 None => {
-                    s.shapes.insert(id, AVal::Int(a));
+                    s.set_shape(id, AVal::Int(a));
                 }
             }
         } else if is_seq(ty) {
@@ -1582,7 +1583,7 @@ impl<'a> Engine<'a> {
                     self.bind(t, &len, s);
                     slot = Some(t);
                     if let Some(e) = elem {
-                        s.shapes.insert(
+                        s.set_shape(
                             id,
                             AVal::Seq {
                                 len: AInt::range(0, MAX_LEN),
@@ -1592,7 +1593,7 @@ impl<'a> Engine<'a> {
                     }
                 }
                 None => {
-                    s.shapes.insert(
+                    s.set_shape(
                         id,
                         AVal::Seq {
                             len,
@@ -1666,10 +1667,10 @@ impl<'a> Engine<'a> {
                 field_slots = slots;
             }
             if shape_fields.iter().any(|f| *f != AVal::Top) {
-                s.shapes.insert(id, AVal::Rec(shape_fields));
+                s.set_shape(id, AVal::Rec(shape_fields));
             }
         } else if v != AVal::Top {
-            s.shapes.insert(id, v);
+            s.set_shape(id, v);
         }
         self.locals.push(Local {
             name,
@@ -1709,7 +1710,7 @@ impl<'a> Engine<'a> {
             Some(t) if matches!(l.ty, Ty::Int(_)) => AVal::Int(self.term(t, s)),
             Some(t) => AVal::Seq {
                 len: self.term(t, s),
-                elem: match s.shapes.get(&l.id) {
+                elem: match s.shape(l.id) {
                     Some(AVal::Seq { elem, .. }) => elem.clone(),
                     _ => match top_of(&l.ty) {
                         AVal::Seq { elem, .. } => elem,
@@ -1719,7 +1720,7 @@ impl<'a> Engine<'a> {
             },
             None if !l.field_slots.is_empty() => {
                 let n = l.field_slots.len();
-                let mut fields = match s.shapes.get(&l.id) {
+                let mut fields = match s.shape(l.id) {
                     Some(AVal::Rec(fs)) if fs.len() == n => fs.clone(),
                     _ => vec![AVal::Top; n],
                 };
@@ -1744,11 +1745,7 @@ impl<'a> Engine<'a> {
                 }
                 AVal::Rec(fields)
             }
-            None => s
-                .shapes
-                .get(&l.id)
-                .cloned()
-                .unwrap_or_else(|| top_of(&l.ty)),
+            None => s.shape(l.id).cloned().unwrap_or_else(|| top_of(&l.ty)),
         }
     }
 
@@ -1897,7 +1894,7 @@ impl<'a> Engine<'a> {
             if kept_fields.iter().all(|f| *f == AVal::Top) {
                 s.shapes.remove(&id);
             } else {
-                s.shapes.insert(id, AVal::Rec(kept_fields));
+                s.set_shape(id, AVal::Rec(kept_fields));
             }
             return;
         }
@@ -1909,7 +1906,7 @@ impl<'a> Engine<'a> {
             if kept == AVal::Top {
                 s.shapes.remove(&id);
             } else {
-                s.shapes.insert(id, kept);
+                s.set_shape(id, kept);
             }
             return;
         };
@@ -1958,7 +1955,7 @@ impl<'a> Engine<'a> {
         }
         match elem {
             Some(e) => {
-                s.shapes.insert(
+                s.set_shape(
                     id,
                     AVal::Seq {
                         len: AInt::range(0, MAX_LEN),
@@ -2076,9 +2073,8 @@ impl<'a> Engine<'a> {
         );
         if !s.is_dead() {
             // `a <= ta + ka` and `b >= tb + kb` give `a - b <= (ta - tb) + ka - kb`.
-            let lows = self.lowers(b);
             for (ta, ka) in self.uppers(a) {
-                for &(tb, kb) in &lows {
+                for (tb, kb) in self.lowers(b) {
                     let u = if mutant(62) {
                         s.zone.upper(tb, ta)
                     } else {
@@ -2089,9 +2085,8 @@ impl<'a> Engine<'a> {
                     }
                 }
             }
-            let ups = self.uppers(b);
             for (ta, ka) in self.lowers(a) {
-                for &(tb, kb) in &ups {
+                for (tb, kb) in self.uppers(b) {
                     let u = s.zone.upper(tb, ta);
                     if u < INF {
                         r.lo = r.lo.max(ka - kb - u);
@@ -5141,6 +5136,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let id = self.locals[idx].id;
+        let origin = Rc::new(origin);
         if s.call_origins.len() < MAX_LEMMA_FACTS {
             s.call_origins.insert(id, origin.clone());
         }
@@ -5411,7 +5407,7 @@ impl<'a> Engine<'a> {
             } else {
                 AVal::Seq {
                     len: a,
-                    elem: match s.shapes.get(&l.id) {
+                    elem: match s.shape(l.id) {
                         Some(AVal::Seq { elem, .. }) => elem.clone(),
                         _ => None,
                     },
@@ -5420,7 +5416,7 @@ impl<'a> Engine<'a> {
         }
         if !l.field_slots.is_empty() {
             let n = l.field_slots.len();
-            let mut fields = match s.shapes.get(&l.id) {
+            let mut fields = match s.shape(l.id) {
                 Some(AVal::Rec(fs)) if fs.len() == n => {
                     fs.iter().map(|f| self.settle(f.clone(), mark, s)).collect()
                 }
@@ -5442,8 +5438,7 @@ impl<'a> Engine<'a> {
             }
             return AVal::Rec(fields);
         }
-        s.shapes
-            .get(&l.id)
+        s.shape(l.id)
             .cloned()
             .map(|v| self.settle(v, mark, s))
             .unwrap_or_else(|| top_of(&l.ty))
