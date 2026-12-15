@@ -2983,6 +2983,39 @@ effects { io }
 }
 
 #[test]
+fn aot_c_keeps_zero_bytes_in_text_and_separators() {
+    let code = compare_aot_with_bytecode(
+        "zero_bytes",
+        r#"module zero_bytes
+
+function joined(n: I64) -> Text {
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {
+    parts = list_push<Text>(parts, text_of_int(i))
+    i = i + 1
+  }
+  return text_join(parts, "\0|")
+}
+
+function main() -> Unit effects { io } {
+  const z = text_of_codes([0])
+  print("a\07b")
+  print("abc" + z + "def")
+  print(joined(4))
+  for input in ["", "\0", "\0|", "a\0b::c::::", z + "|a\0|b\0|", "a::b\0c::d", "á\0🙂é🙂é", "ab\0abx"] {
+    for sep in ["::", z, "\0|", "b\0a", "🙂é", "longer than input"] {
+      const parts = text_split(input, sep)
+      print(text_of_int(list_length<Text>(parts)) + ":" + text_join(parts, "/"))
+    }
+  }
+}
+"#,
+    );
+    assert!(code.contains("rift_sb_putn(&_buf_"));
+}
+
+#[test]
 fn aot_c_split_fields_keep_their_input_and_match_bytecode() {
     let code = compare_aot_with_bytecode(
         "split_tests",

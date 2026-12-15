@@ -89,10 +89,11 @@ impl Plan {
                             continue;
                         };
                         let lit = c_escape(sep.as_str());
+                        let width = sep.as_str().len();
                         let _ = write!(begin, " bool _first_{out} = true;");
                         let _ = write!(
                             append,
-                            "if (!_first_{out}) rift_sb_putn(&{buf}, {lit}, strlen({lit})); _first_{out} = false; "
+                            "if (!_first_{out}) rift_sb_putn(&{buf}, {lit}, {width}); _first_{out} = false; "
                         );
                         let insts = &f.blocks[body].insts;
                         if let Some((code, removed)) = formatted(f, facts, insts, value, &buf) {

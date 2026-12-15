@@ -2577,31 +2577,16 @@ static RiftVal rift_text_split(RiftVal s_v, RiftVal sep_v) {
   const char *cur = s;
   const char *end = s + ls;
   RiftText **cache = ls >= 65536 ? calloc(4096, sizeof(*cache)) : NULL;
-  if (lsep == 1) {
-    int c = (unsigned char)sep[0];
-    for (;;) {
-      const char *hit = (const char *)memchr(cur, c, (size_t)(end - cur));
-      if (!hit) {
-        rift_list_grow(out);
-        ((RiftVal *)out->data)[out->len++] = rift_split_piece(cache, cur, (size_t)(end - cur));
-        break;
-      }
-      rift_list_grow(out);
-      ((RiftVal *)out->data)[out->len++] = rift_split_piece(cache, cur, (size_t)(hit - cur));
-      cur = hit + 1;
-    }
-  } else {
-    for (;;) {
-      const char *hit = strstr(cur, sep);
-      if (!hit || hit > end) {
-        rift_list_grow(out);
-        ((RiftVal *)out->data)[out->len++] = rift_split_piece(cache, cur, (size_t)(end - cur));
-        break;
-      }
-      rift_list_grow(out);
-      ((RiftVal *)out->data)[out->len++] = rift_split_piece(cache, cur, (size_t)(hit - cur));
-      cur = hit + lsep;
-    }
+  /* A zero byte is a text character in either operand. Use the same
+     bounded search as text_contains, including memchr for one byte. */
+  for (;;) {
+    size_t remaining = (size_t)(end - cur);
+    size_t at = rift_search_scan(cur, remaining, sep, lsep);
+    rift_list_grow(out);
+    ((RiftVal *)out->data)[out->len++] =
+        rift_split_piece(cache, cur, at == SIZE_MAX ? remaining : at);
+    if (at == SIZE_MAX) break;
+    cur += at + lsep;
   }
   free(cache);
   return rift_val_list(out);
@@ -5368,6 +5353,24 @@ static void rift_set_exit_status(int64_t status) {
   InterlockedExchange64(&rift_exit_status, status);
 #else
   __atomic_store_n(&rift_exit_status, status, __ATOMIC_RELAXED);
+#endif
+}
+
+/* Keep one line together even when several tasks write to the stream.
+   The text may contain zero bytes. Only the optional prefix is a C string. */
+static void rift_write_line(FILE *stream, const char *prefix, RiftVal text) {
+#ifdef _WIN32
+  _lock_file(stream);
+#else
+  flockfile(stream);
+#endif
+  if (prefix) fputs(prefix, stream);
+  fwrite(rift_text_str(text), 1, rift_text_byte_len(text), stream);
+  fputc('\n', stream);
+#ifdef _WIN32
+  _unlock_file(stream);
+#else
+  funlockfile(stream);
 #endif
 }
 
@@ -8241,7 +8244,7 @@ pub fn emit_c(ws: &Workspace, entry: SymbolId) -> Result<EmitResult, String> {
         let _ = writeln!(out, "  RiftVal _res = {}(false);", fn_cname(entry));
         let _ = writeln!(
             out,
-            "  if (_res.tag == RK_VARIANT && _res.vtag == 1) {{ RiftVariant *_vr = (RiftVariant *)_res.data.p; if (_vr && _vr->len > 0 && _vr->fields[0].tag == RK_TEXT) fprintf(stderr, \"error: %s\\n\", rift_text_str(_vr->fields[0])); rift_drop(_res); return 1; }}"
+            "  if (_res.tag == RK_VARIANT && _res.vtag == 1) {{ RiftVariant *_vr = (RiftVariant *)_res.data.p; if (_vr && _vr->len > 0 && _vr->fields[0].tag == RK_TEXT) rift_write_line(stderr, \"error: \", _vr->fields[0]); rift_drop(_res); return 1; }}"
         );
         let _ = writeln!(out, "  rift_drop(_res);");
     } else {
@@ -8320,7 +8323,14 @@ fn emit_inst(
             let d = vname(dst.expect("const_value has dst"));
             match &f.values[*idx as usize] {
                 Value::Text(t) => {
-                    let _ = writeln!(out, "  {d} = rift_val_text_lit({});", c_escape(t.as_str()));
+                    let text = t.as_str();
+                    let lit = c_escape(text);
+                    if text.contains('\0') {
+                        // A borrowed C literal has no length field.
+                        let _ = writeln!(out, "  {d} = rift_text_new({lit}, {});", text.len());
+                    } else {
+                        let _ = writeln!(out, "  {d} = rift_val_text_lit({lit});");
+                    }
                 }
                 Value::Bytes(b) => {
                     let slice = b.as_slice();
@@ -9161,9 +9171,10 @@ fn emit_extern(
 
     let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match name {
-        "print" => {
+        "print" | "eprint" => {
             let a = vname(args[0]);
-            let _ = writeln!(out, "  puts(rift_text_str({a}));");
+            let stream = if name == "print" { "stdout" } else { "stderr" };
+            let _ = writeln!(out, "  rift_write_line({stream}, NULL, {a});");
             let _ = writeln!(out, "  rift_drop({a});");
             if let Some(d) = dst {
                 let _ = writeln!(out, "  {} = 0;", vname(d));
@@ -9172,14 +9183,6 @@ fn emit_extern(
         "print_raw" => {
             let a = vname(args[0]);
             let _ = writeln!(out, "  rift_print_raw({a});");
-            if let Some(d) = dst {
-                let _ = writeln!(out, "  {} = 0;", vname(d));
-            }
-        }
-        "eprint" => {
-            let a = vname(args[0]);
-            let _ = writeln!(out, "  fprintf(stderr, \"%s\\n\", rift_text_str({a}));");
-            let _ = writeln!(out, "  rift_drop({a});");
             if let Some(d) = dst {
                 let _ = writeln!(out, "  {} = 0;", vname(d));
             }
