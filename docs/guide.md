@@ -1502,6 +1502,7 @@ extern function text_contains(value: Text, part: Text) -> Bool
 extern function text_starts_with(value: Text, prefix: Text) -> Bool
 extern function text_ends_with(value: Text, suffix: Text) -> Bool
 extern function text_split(value: Text, separator: Text) -> List<Text>
+function text_lines(value: Text) -> List<Text>
 extern function text_join(parts: List<Text>, separator: Text) -> Text
 extern function text_trim(value: Text) -> Text
 extern function text_trim_set(value: Text, set: Text) -> Text
@@ -1525,7 +1526,9 @@ extern function text_of_codes(codes: List<I64>) -> Text
   in proportion to the position; to go through such text character by character, use
   `text_chars` or `text_codes`.
 - `text_split("a,,b", ",")` is `["a", "", "b"]`. The separator in `text_split` and
-  the `from` text in `text_replace` must not be empty.
+  the `from` text in `text_replace` must not be empty. `text_lines` splits on `\n`,
+  strips a trailing `\r` from each line, and drops a final empty line after a trailing
+  newline (`text_lines("")` is `[]`).
 - `text_trim` removes Unicode whitespace, and `text_trim_set(t, set)` removes any
   character of `set` from the start and end. `text_upper` and `text_lower` use the
   Unicode case rules, so `text_upper("ß")` is `"SS"`. `text_upper_ascii` and
@@ -1539,6 +1542,7 @@ extern function text_of_codes(codes: List<I64>) -> Text
 ```rift
 function int_min(a: I64, b: I64) -> I64
 function int_max(a: I64, b: I64) -> I64
+function int_clamp(value: I64, low: I64, high: I64) -> I64
 function int_abs(a: I64) -> I64
 extern function int_add_checked(a: I64, b: I64) -> Option<I64>
 extern function int_sub_checked(a: I64, b: I64) -> Option<I64>
@@ -1550,6 +1554,8 @@ extern function int_rem_checked(a: I64, b: I64) -> Option<I64>
 - `+`, `-`, `*`, `/`, and `%` stop the program when the result does not fit. The
   `_checked` functions return `None` instead, and also for division by zero. The
   smallest value of a signed type divided by -1, and its remainder, do not fit.
+- `int_clamp(value, low, high)` requires `low <= high` and guarantees
+  `low <= result && result <= high`.
 - `int_abs` stops the program for the smallest I64.
 
 ```rift
@@ -1657,15 +1663,21 @@ extern function list_range(start: I64, end: I64) -> List<I64>
 extern function list_sort_by_keys<T, K>(items: List<T>, keys: List<K>) -> List<T>
 
 function list_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U>
+function list_flat_map<T, U>(items: List<T>, f: fn(T) -> List<U>) -> List<U>
 function list_filter<T>(items: List<T>, keep: fn(T) -> Bool) -> List<T>
 function list_fold<T, A>(items: List<T>, initial: A, f: fn(A, T) -> A) -> A
 function list_any<T>(items: List<T>, test: fn(T) -> Bool) -> Bool
 function list_all<T>(items: List<T>, test: fn(T) -> Bool) -> Bool
 function list_find<T>(items: List<T>, test: fn(T) -> Bool) -> Option<T>
+function list_take<T>(items: List<T>, count: I64) -> List<T>
+function list_drop<T>(items: List<T>, count: I64) -> List<T>
 function list_sort_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> List<T>
 function list_index_by<T>(items: List<T>, test: fn(T) -> Bool) -> Option<I64>
 function list_min_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> Option<T>
 function list_max_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> Option<T>
+
+function option_unwrap_or<T>(value: Option<T>, default: T) -> T
+function result_unwrap_or<T, E>(value: Result<T, E>, default: T) -> T
 ```
 
 `list_slice` returns the elements from `start` up to, but not including, `end`.
@@ -1697,9 +1709,14 @@ Type arguments are inferred from the arguments or context when unambiguous
 - `list_sort`, `list_contains`, `list_index_of`, and the key type `K` of
   `list_sort_by_keys` need a concrete type where they are called, not a type
   parameter (TYP014).
-- `list_map`, `list_filter`, `list_fold`, `list_any`, `list_all`, `list_find`,
+- `list_map`, `list_flat_map`, `list_filter`, `list_fold`, `list_any`, `list_all`, `list_find`,
   `list_sort_by`, `list_index_by`, `list_min_by`, `list_max_by`, and `list_update` have
   the effects of the function they are given.
+- `list_take(items, count)` returns up to the first `count` items (clamped to `0..=len`),
+  and `list_drop(items, count)` returns the items after the first `count` (clamped to
+  `0..=len`), without trapping on out-of-range counts.
+- `option_unwrap_or(opt, default)` returns the `Some` payload or `default`;
+  `result_unwrap_or(res, default)` returns the `Ok` payload or `default`.
 - `list_fold` combines from the first element: `list_fold<I64, I64>(xs, 0, add)` sums.
 - `list_any`, `list_all`, and `list_find` stop at the first element that decides the
   answer.
@@ -2290,7 +2307,7 @@ effects { io, net }
 
 ## Built-in standard modules
 
-Eleven pure-Rift standard modules are embedded in the compiler and loaded lazily on `import <module>` with zero package setup. A local file or installed `rift pkg` dependency declaring the same module name shadows the built-in module.
+Fifteen pure-Rift standard modules are embedded in the compiler and loaded lazily on `import <module>` with zero package setup. A local file or installed `rift pkg` dependency declaring the same module name shadows the built-in module.
 
 | Module | What it provides | Key entry points |
 | --- | --- | --- |
@@ -2301,10 +2318,14 @@ Eleven pure-Rift standard modules are embedded in the compiler and loaded lazily
 | `std_regex` | Linear-time Thompson NFA regular expressions | `compile`, `is_match`, `find`, `find_all`, `captures`, `split`, `replace`, `replace_all` |
 | `std_csv` | RFC 4180 CSV parsing and serialization | `parse`, `parse_with`, `stringify`, `stringify_with`, `parse_records` |
 | `std_toml` | TOML v1.0 parser and typed value lookup | `parse`, `get_path`, `get_text`, `get_int`, `get_float`, `get_bool`, `get_array`, `get_table` |
+| `std_json` | Typed JSON extraction, dot-path navigation, and object builders | `parse`, `stringify`, `parse_object`, `parse_array`, `get`, `at`, `get_text`/`get_int`/`get_float`/`get_bool`/`get_array`/`get_object`, `req_text`/`req_int`/`req_float`/`req_bool`/`req_array`/`req_object`, `get_path`, `field`, `object`, `array`, `set`, `merge` |
 | `web_http` | HTTP/1.1 & HTTPS server, routing, cookies, SSE | `ServeConfig`, `Request`, `Response`, `serve_on`, `serve_tls_on`, `match_route`, `read_request`, `parse_request`, `body_text`, `body_json`, `json_response`, `text_response`, `html_response`, `bytes_response`, `with_header`, `with_cookie`, `bad_request`, `unauthorized`, `forbidden`, `not_found`, `no_content`, `redirect`, `sse_event`, `sse_response` |
 | `web_client` | HTTP/HTTPS client with retries, chunked decoding, redirects | `ClientConfig`, `ClientRequest`, `ClientResponse`, `RetryConfig`, `default_config`, `default_retry_config`, `request`, `request_with_retry`, `get`, `get_json`, `post_json`, `put_json`, `patch_json`, `delete_req`, `response_text`, `response_json`, `header`, `with_header`, `with_bearer` |
 | `web_html` | Auto-escaping SSR HTML builder | `doc`, `render`, `el`, `t`, `raw`, `frag`, `attr`, `escape_html`, `div`, `h1`, `p`, `a`, `ul`, `li`, `form`, `input`, `button`, `table` |
+| `web_auth` | Signed session tokens, bearer parsing, tenant/role scoping | `AuthSession`, `TenantScope`, `sign_session`, `verify_session`, `bearer_token`, `scope_for`, `require_role`, `bounded_limit`, `debit_balance` |
+| `web_mw` | CORS, CSRF, rate limiting, access logs, static file serving | `CorsConfig`, `default_cors`, `cors_preflight`, `with_cors`, `csrf_token`, `verify_csrf`, `new_rate_limiter`, `allow`, `close_rate_limiter`, `format_access_log`, `safe_static_relpath`, `serve_static` |
 | `web_webhook` | Timestamped HMAC-SHA256 webhook signing & verification | `sign_payload`, `parse_signature_header`, `verify_signature`, `verify_sha256_header`, `deliver_webhook` |
+| `web_ws` | RFC 6455 WebSocket upgrade, framing, and messaging | `WsMessage`, `WsConn`, `is_upgrade`, `accept`, `send_text`, `send_binary`, `send_ping`, `send_pong`, `recv`, `close` |
 
 Built-in standard modules are read-only, excluded from user `rift check` example counts and non-strict stop summaries by default, and work automatically with `rift run`, `rift trace`, `rift build`, `rift build --aot-c`, and `rift build --wasm`. Under strict stop verification (`proved`, `rift check --deny-open`, `rift build --deny-open`, `rift check --policy` with `block_open_stops`, `rift verify --strict`, or `Project::transact` with `block_open_stops`), any built-in standard-module definition transitively reachable from strict user code is also checked and its unproved stop sites are reported. Array bounds, shape, and axis checks (`array_*`) are currently listed in `not_analysed`.
 

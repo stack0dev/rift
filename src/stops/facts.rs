@@ -353,6 +353,9 @@ pub(crate) fn rows() -> Vec<Row> {
             &[Check::Calls { f: 1 }],
             Seq(Exactly(len(0, 0)), Unknown),
         ),
+        row("list_flat_map", &[Check::Calls { f: 1 }], Top),
+        row("list_take", &[], Seq(AtMost(len(0, 0)), Of(0))),
+        row("list_drop", &[], Seq(AtMost(len(0, 0)), Of(0))),
         row(
             "list_filter",
             &[Check::Calls { f: 1 }],
@@ -551,8 +554,13 @@ pub(crate) const NO_ROW: &[&str] = &[
     "sleep_ms",
     // Its `Err` is a time that ended or a closed channel; any `ms` returns.
     "receive_within",
-    // Rift code without a site: the text of a time that ended.
+    // Rift code without a site: the text of a time that ended, or pure helpers whose
+    // own `requires`/`ensures` (like `int_clamp`) carry their facts directly.
     "timed_out",
+    "int_clamp",
+    "option_unwrap_or",
+    "result_unwrap_or",
+    "text_lines",
     // Results about which no fact of lengths or ranges holds.
     "int_add_wrapping",
     "int_sub_wrapping",
