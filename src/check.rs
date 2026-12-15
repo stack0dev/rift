@@ -3740,95 +3740,8 @@ impl<'a> BodyCk<'a> {
                 Ty::Int(kind)
             }
             ExprKind::Float(_) => Ty::F64,
-            ExprKind::Text(_) => {
-                if self.r.scope.profile == Profile::System {
-                    self.err(
-                        Diag::error(
-                            "SYS001",
-                            "`Text` literals are not allowed in `profile system`",
-                            e.span,
-                        )
-                        .note("use `Bytes` (`b\"...\"`) or integer types in `profile system`"),
-                    );
-                }
-                Ty::Text
-            }
-            ExprKind::Format(parts) => {
-                if self.r.scope.profile == Profile::System {
-                    self.err(
-                        Diag::error(
-                            "SYS001",
-                            "`Text` literals are not allowed in `profile system`",
-                            e.span,
-                        )
-                        .note("use `Bytes` (`b\"...\"`) or integer types in `profile system`"),
-                    );
-                }
-                let lookup_prelude = |this: &mut Self, name: &str| -> Option<SymbolId> {
-                    let pmod = this.env.prelude?;
-                    let sym = this.env.modules.lookup(pmod, name)?;
-                    this.r.deps.syms.push(sym);
-                    Some(sym)
-                };
-                for part in parts {
-                    if let FormatPart::Expr(sub) = part {
-                        let sub_ty = self.expr(*sub, None);
-                        match sub_ty {
-                            Ty::Text | Ty::Bool | Ty::Error => {}
-                            Ty::Int(IntKind::I64) => {
-                                if self.ann.format_syms.text_of_int.is_none() {
-                                    self.ann.format_syms.text_of_int =
-                                        lookup_prelude(self, "text_of_int");
-                                }
-                            }
-                            Ty::Int(IntKind::U8) => {
-                                if self.ann.format_syms.int_of_u8.is_none() {
-                                    self.ann.format_syms.int_of_u8 =
-                                        lookup_prelude(self, "int_of_u8");
-                                }
-                                if self.ann.format_syms.text_of_int.is_none() {
-                                    self.ann.format_syms.text_of_int =
-                                        lookup_prelude(self, "text_of_int");
-                                }
-                            }
-                            Ty::Int(IntKind::I32) => {
-                                if self.ann.format_syms.int_of_i32.is_none() {
-                                    self.ann.format_syms.int_of_i32 =
-                                        lookup_prelude(self, "int_of_i32");
-                                }
-                                if self.ann.format_syms.text_of_int.is_none() {
-                                    self.ann.format_syms.text_of_int =
-                                        lookup_prelude(self, "text_of_int");
-                                }
-                            }
-                            Ty::Int(IntKind::U32) => {
-                                if self.ann.format_syms.int_of_u32.is_none() {
-                                    self.ann.format_syms.int_of_u32 =
-                                        lookup_prelude(self, "int_of_u32");
-                                }
-                                if self.ann.format_syms.text_of_int.is_none() {
-                                    self.ann.format_syms.text_of_int =
-                                        lookup_prelude(self, "text_of_int");
-                                }
-                            }
-                            Ty::F64 => {
-                                if self.ann.format_syms.text_of_f64.is_none() {
-                                    self.ann.format_syms.text_of_f64 =
-                                        lookup_prelude(self, "text_of_f64");
-                                }
-                            }
-                            other => {
-                                let msg = format!(
-                                    "cannot format `{}` in `f\"...\"`; only `Text`, `Bool`, `F64`, and `I64`/`I32`/`U8`/`U32` can be formatted directly",
-                                    self.show(&other)
-                                );
-                                self.err(Diag::error("TYP008", msg, self.ex(*sub).span));
-                            }
-                        }
-                    }
-                }
-                Ty::Text
-            }
+            ExprKind::Text(_) => self.text_literal(e.span, &[]),
+            ExprKind::Format(parts) => self.text_literal(e.span, parts),
             ExprKind::Byte(_) => Ty::Int(IntKind::U8),
             ExprKind::Bytes(_) => Ty::Bytes,
             ExprKind::Bool(_) => Ty::Bool,
@@ -3948,6 +3861,58 @@ impl<'a> BodyCk<'a> {
                 }
             }
         }
+    }
+
+    // Keep interpolation's temporaries off the recursive path for long
+    // chains of binary expressions, especially in unoptimized builds.
+    fn text_literal(&mut self, span: Span, parts: &[FormatPart]) -> Ty {
+        if self.r.scope.profile == Profile::System {
+            self.err(
+                Diag::error(
+                    "SYS001",
+                    "`Text` literals are not allowed in `profile system`",
+                    span,
+                )
+                .note("use `Bytes` (`b\"...\"`) or integer types in `profile system`"),
+            );
+        }
+        for part in parts {
+            let FormatPart::Expr(sub) = part else {
+                continue;
+            };
+            let ty = self.expr(*sub, None);
+            let mut require = |slot: &mut Option<SymbolId>, name: &str| {
+                if slot.is_none()
+                    && let Some(module) = self.env.prelude
+                    && let Some(sym) = self.env.modules.lookup(module, name)
+                {
+                    self.r.deps.syms.push(sym);
+                    *slot = Some(sym);
+                }
+            };
+            let syms = &mut self.ann.format_syms;
+            match ty {
+                Ty::Text | Ty::Bool | Ty::Error => {}
+                Ty::Int(kind @ (IntKind::U8 | IntKind::I32 | IntKind::U32 | IntKind::I64)) => {
+                    match kind {
+                        IntKind::U8 => require(&mut syms.int_of_u8, "int_of_u8"),
+                        IntKind::I32 => require(&mut syms.int_of_i32, "int_of_i32"),
+                        IntKind::U32 => require(&mut syms.int_of_u32, "int_of_u32"),
+                        _ => {}
+                    }
+                    require(&mut syms.text_of_int, "text_of_int");
+                }
+                Ty::F64 => require(&mut syms.text_of_f64, "text_of_f64"),
+                other => {
+                    let msg = format!(
+                        "cannot format `{}` in `f\"...\"`; only `Text`, `Bool`, `F64`, and `I64`/`I32`/`U8`/`U32` can be formatted directly",
+                        self.show(&other)
+                    );
+                    self.err(Diag::error("TYP008", msg, self.ex(*sub).span));
+                }
+            }
+        }
+        Ty::Text
     }
 
     fn list_lit(&mut self, span: Span, items: &'a [ExprId], expected: Option<&Ty>) -> Ty {
