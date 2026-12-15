@@ -20,6 +20,30 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### TOML in the native runner
+
+Save the earlier release binary as `target/rift-before`. Use Python 3.11
+or later for its TOML parser. Choose an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/toml.py --baseline target/rift-before --output target/toml.csv
+```
+
+The [Rift program](controls/toml.rift) parses one document and prints
+the complete tree as JSON. The runner compares the SHA-256 digest of
+that output with the digest of Python's JSON output from `tomllib`.
+This checks nested values and key order.
+
+The first document contains one setting. The next three contain 256,
+1,024 and 4,096 keys at the root. The remaining documents each have
+1,024 entries. They cover one section, dotted keys, separate headers,
+arrays of tables, inline tables and nested tables.
+
+Each sample includes startup, compilation, file input and JSON output.
+The runner warms up each build once and randomizes their order in
+each of 21 pairs.
+
 ### Compilation and short runs
 
 Save the earlier release binary as `target/rift-before`. Build the new

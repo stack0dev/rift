@@ -1,6 +1,8 @@
 //! End-to-end tests for pure-Rift `std_regex`, `std_csv`, and `std_toml` modules.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::TestDir;
 use std::process::Command;
@@ -691,6 +693,29 @@ effects { io }
     _ => { return Err("bin[1] not table") }
   }
 
+  // Editing a child keeps key order and affects only the current array element.
+  const nested = std_toml.parse("first=1\na.b=2\nlast=3\na.c=4\n[[a.rows]]\nid=5\n[a.rows.meta]\nx=6\n[[a.rows]]\nid=7\n[a.rows.meta]\nx=8\n")?
+  if map_keys<Text, std_toml.TomlValue>(nested) != ["first", "a", "last"] {
+    return Err("nested update moved a root key")
+  }
+  const rows = match std_toml.get_path(nested, "a.rows") {
+    Some(std_toml.TomlValue.Array(xs)) => xs
+    _ => { return Err("missing nested rows") }
+  }
+  var ids: List<I64> = []
+  for row in rows {
+    match row {
+      std_toml.TomlValue.Table(t) => {
+        match std_toml.get_path(t, "meta.x") {
+          Some(std_toml.TomlValue.Int(x)) => { ids = list_push<I64>(ids, x) }
+          _ => { return Err("missing nested value") }
+        }
+      }
+      _ => { return Err("expected a table") }
+    }
+  }
+  if ids != [6, 8] { return Err("nested values changed") }
+
   // Error cases: duplicate keys, bad headers, unclosed strings, invalid numbers, inline extensions.
   const bad_tomls = [
     "a = 1\na = 2\n",
@@ -734,4 +759,61 @@ effects { io }
         &[("main.rift", main_src), ("std_toml.rift", STD_TOML)],
     );
     assert_eq!(out.trim(), "TOML_OK");
+}
+
+#[test]
+fn toml_tables_and_arrays_grow_in_proportion_to_the_input() {
+    use rift::host::LiveHost;
+    use rift::vm::{self, Limits};
+    use std::fmt::Write;
+
+    let src = r#"module t
+import std_toml
+function main() -> Result<Unit, Text> effects { env, io } {
+  const root = std_toml.parse(program_args()[0])?
+  print(text_of_int(map_size<Text, std_toml.TomlValue>(root)))
+  return Ok(())
+}
+"#;
+    let ws = common::build(&[("t.rift", src), ("std_toml.rift", STD_TOML)]);
+    assert!(ws.errors().is_empty(), "{:?}", ws.errors());
+    let entry = ws.lookup("t", "main").unwrap();
+    let run = |text: String, keys: u64| {
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, false).with_args(vec![text]);
+        let (_, bytes) = counting::allocated_by(|| {
+            vm::run(&ws, entry, Vec::new(), &mut host, Limits::default()).unwrap()
+        });
+        drop(host);
+        assert_eq!(out, format!("{keys}\n").as_bytes());
+        bytes
+    };
+    // Compile once before counting either size.
+    run(String::new(), 0);
+    for case in ["flat", "section", "dotted", "headers", "array"] {
+        common::assert_linear(case, 256, |n| {
+            let mut text = String::new();
+            if case == "section" {
+                text.push_str("[section]\n");
+            }
+            for i in 0..n {
+                match case {
+                    "flat" | "section" => writeln!(text, "k{i} = {i}"),
+                    "dotted" => writeln!(text, "group.k{i} = {i}"),
+                    "headers" => writeln!(text, "[pkg{i}]\nid = {i}"),
+                    "array" => writeln!(text, "[[products]]\nid = {i}"),
+                    _ => unreachable!(),
+                }
+                .unwrap();
+            }
+            run(
+                text,
+                if matches!(case, "flat" | "headers") {
+                    n
+                } else {
+                    1
+                },
+            )
+        });
+    }
 }

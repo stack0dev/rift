@@ -1,0 +1,32 @@
+module toml
+import std_toml
+
+function convert(v: std_toml.TomlValue) -> Json {
+  return match v {
+    std_toml.TomlValue.Str(s) => Json.Text(s)
+    std_toml.TomlValue.Int(n) => Json.Int(n)
+    std_toml.TomlValue.Float(n) => Json.Float(n)
+    std_toml.TomlValue.Bool(b) => Json.Bool(b)
+    std_toml.TomlValue.Array(values) => {
+      var items: List<Json> = []
+      for x in values { items = list_push<Json>(items, convert(x)) }
+      Json.Array(items)
+    }
+    std_toml.TomlValue.Table(table) => {
+      var out = map_empty<Text, Json>()
+      for k in map_keys<Text, std_toml.TomlValue>(table) {
+        match map_get<Text, std_toml.TomlValue>(table, k) {
+          Some(x) => { out = map_set<Text, Json>(out, k, convert(x)) }
+          None => {}
+        }
+      }
+      Json.Object(out)
+    }
+  }
+}
+function main() -> Result<Unit, Text> effects { io, fs, env } {
+  const data = file_read(program_args()[0])?
+  const root = std_toml.parse(data)?
+  print(json_text(convert(std_toml.TomlValue.Table(root))))
+  return Ok(())
+}

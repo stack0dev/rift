@@ -637,6 +637,9 @@ function lookup_path(root: Map<Text, TomlValue>, steps: List<PathStep>) -> Optio
   return Some(cur)
 }
 
+// Release each parent's reference to its child before the recursive call.
+// The empty child keeps the key in its original position. Only the completed
+// document leaves the parser. An error discards the partial update.
 function put_at_path(root: Map<Text, TomlValue>, steps: List<PathStep>, idx: I64, key: Text, val: TomlValue) -> Result<Map<Text, TomlValue>, Text> {
   const n = list_length<PathStep>(steps)
   if idx >= n {
@@ -645,8 +648,9 @@ function put_at_path(root: Map<Text, TomlValue>, steps: List<PathStep>, idx: I64
   return match steps[idx] {
     PathStep.Key(k) => match map_get<Text, TomlValue>(root, k) {
       Some(TomlValue.Table(sub)) => {
+        const parent = map_set<Text, TomlValue>(root, k, TomlValue.Table(map_empty<Text, TomlValue>()))
         const updated = put_at_path(sub, steps, idx + 1, key, val)?
-        Ok(map_set<Text, TomlValue>(root, k, TomlValue.Table(updated)))
+        Ok(map_set<Text, TomlValue>(parent, k, TomlValue.Table(updated)))
       }
       Some(TomlValue.Array(items)) => {
         if idx + 1 >= n {
@@ -659,9 +663,11 @@ function put_at_path(root: Map<Text, TomlValue>, steps: List<PathStep>, idx: I64
             }
             match items[ai] {
               TomlValue.Table(sub) => {
+                const parent = map_set<Text, TomlValue>(root, k, TomlValue.Array([]))
+                const rest = list_set<TomlValue>(items, ai, TomlValue.Table(map_empty<Text, TomlValue>()))
                 const updated = put_at_path(sub, steps, idx + 2, key, val)?
-                const new_items = list_set<TomlValue>(items, ai, TomlValue.Table(updated))
-                Ok(map_set<Text, TomlValue>(root, k, TomlValue.Array(new_items)))
+                const new_items = list_set<TomlValue>(rest, ai, TomlValue.Table(updated))
+                Ok(map_set<Text, TomlValue>(parent, k, TomlValue.Array(new_items)))
               }
               _ => Err("internal path error: array element is not a table")
             }
@@ -675,9 +681,11 @@ function put_at_path(root: Map<Text, TomlValue>, steps: List<PathStep>, idx: I64
   }
 }
 
-function insert_dotted_kv(inout st: DocState, base: List<PathStep>, segs: List<Text>, val: ParsedVal, line: I64) -> Result<Unit, Text> {
+// Each step owns the document. No caller needs the old maps on failure.
+function insert_dotted_kv(doc: DocState, segs: List<Text>, val: ParsedVal, line: I64) -> Result<DocState, Text> {
+  var st = doc
   const num_segs = list_length<Text>(segs)
-  var target = base
+  var target = st.current
   var i = 0
   while i < num_segs - 1 {
     const seg = segs[i]
@@ -685,8 +693,11 @@ function insert_dotted_kv(inout st: DocState, base: List<PathStep>, segs: List<T
     const pk = path_key(next_steps)
     match lookup_path(st.root, next_steps) {
       None => {
-        const updated = put_at_path(st.root, target, 0, seg, TomlValue.Table(map_empty<Text, TomlValue>()))?
-        st = DocState { ..st, root: updated, kinds: map_set<Text, Text>(st.kinds, pk, "dotted") }
+        st = DocState {
+          ..st,
+          root: put_at_path(st.root, target, 0, seg, TomlValue.Table(map_empty<Text, TomlValue>()))?,
+          kinds: map_set<Text, Text>(st.kinds, pk, "dotted")
+        }
         target = next_steps
       }
       Some(TomlValue.Table(_)) => {
@@ -706,17 +717,24 @@ function insert_dotted_kv(inout st: DocState, base: List<PathStep>, segs: List<T
     i = i + 1
   }
   const last_key = segs[num_segs - 1]
-  const final_steps = list_push<PathStep>(target, PathStep.Key(last_key))
-  match lookup_path(st.root, final_steps) {
-    Some(_) => {
-      return Err("line " + text_of_int(line) + ": duplicate key '" + last_key + "'")
+  const duplicate = if list_length<PathStep>(target) == 0 {
+    map_has<Text, TomlValue>(st.root, last_key)
+  } else {
+    match lookup_path(st.root, target) {
+      Some(TomlValue.Table(table)) => map_has<Text, TomlValue>(table, last_key)
+      _ => { return Err("internal path error: expected table") }
     }
-    None => {}
   }
-  const updated = put_at_path(st.root, target, 0, last_key, val.value)?
-  const kind = if val.is_inline_table { "inline" } else { "value" }
-  st = DocState { ..st, root: updated, kinds: map_set<Text, Text>(st.kinds, path_key(final_steps), kind) }
-  return Ok(())
+  if duplicate {
+    return Err("line " + text_of_int(line) + ": duplicate key '" + last_key + "'")
+  }
+  st = DocState { ..st, root: put_at_path(st.root, target, 0, last_key, val.value)? }
+  // Only table paths need a kind. The value itself identifies scalars and static arrays.
+  if val.is_inline_table {
+    const path = path_key(list_push<PathStep>(target, PathStep.Key(last_key)))
+    st = DocState { ..st, kinds: map_set<Text, Text>(st.kinds, path, "inline") }
+  }
+  return Ok(st)
 }
 
 function parse_array(inout p: Parser, depth: I64) -> Result<TomlValue, Text> {
@@ -779,7 +797,7 @@ function parse_inline_table(inout p: Parser, depth: I64) -> Result<TomlValue, Te
     p = Parser { ..p, pos: p.pos + 1 }
     skip_ws(inout p)
     const pv = parse_value(inout p, depth + 1)?
-    insert_dotted_kv(inout local_st, [], segs, pv, p.line)?
+    local_st = insert_dotted_kv(local_st, segs, pv, p.line)?
     skip_ws(inout p)
     if p.pos >= p.len {
       return Err(err_at(p, "unclosed inline table"))
@@ -833,7 +851,8 @@ function parse_value(inout p: Parser, depth: I64) -> Result<ParsedVal, Text> {
   return Ok(ParsedVal { value: v, is_inline_table: false })
 }
 
-function resolve_header_parents(inout st: DocState, segs: List<Text>, line: I64) -> Result<List<PathStep>, Text> {
+function resolve_header_parents(doc: DocState, segs: List<Text>, line: I64) -> Result<DocState, Text> {
+  var st = doc
   const num_segs = list_length<Text>(segs)
   var target: List<PathStep> = []
   var i = 0
@@ -843,8 +862,11 @@ function resolve_header_parents(inout st: DocState, segs: List<Text>, line: I64)
     const pk = path_key(next_steps)
     match lookup_path(st.root, next_steps) {
       None => {
-        const updated = put_at_path(st.root, target, 0, seg, TomlValue.Table(map_empty<Text, TomlValue>()))?
-        st = DocState { ..st, root: updated, kinds: map_set<Text, Text>(st.kinds, pk, "implicit") }
+        st = DocState {
+          ..st,
+          root: put_at_path(st.root, target, 0, seg, TomlValue.Table(map_empty<Text, TomlValue>()))?,
+          kinds: map_set<Text, Text>(st.kinds, pk, "implicit")
+        }
         target = next_steps
       }
       Some(TomlValue.Table(_)) => {
@@ -867,24 +889,24 @@ function resolve_header_parents(inout st: DocState, segs: List<Text>, line: I64)
     }
     i = i + 1
   }
-  return Ok(target)
+  return Ok(DocState { ..st, current: target })
 }
 
-function open_table_header(inout st: DocState, segs: List<Text>, is_aot: Bool, line: I64) -> Result<Unit, Text> {
-  const parent = resolve_header_parents(inout st, segs, line)?
+function open_table_header(doc: DocState, segs: List<Text>, is_aot: Bool, line: I64) -> Result<DocState, Text> {
+  var st = resolve_header_parents(doc, segs, line)?
+  const parent = st.current
   const last_key = segs[list_length<Text>(segs) - 1]
   const final_steps = list_push<PathStep>(parent, PathStep.Key(last_key))
   const pk = path_key(final_steps)
   if !is_aot {
     match lookup_path(st.root, final_steps) {
       None => {
-        const updated = put_at_path(st.root, parent, 0, last_key, TomlValue.Table(map_empty<Text, TomlValue>()))?
         st = DocState {
-          root: updated,
+          root: put_at_path(st.root, parent, 0, last_key, TomlValue.Table(map_empty<Text, TomlValue>()))?,
           kinds: map_set<Text, Text>(st.kinds, pk, "explicit"),
           current: final_steps
         }
-        return Ok(())
+        return Ok(st)
       }
       Some(TomlValue.Table(_)) => {
         const kind = map_get_or<Text, Text>(st.kinds, pk, "")
@@ -894,7 +916,7 @@ function open_table_header(inout st: DocState, segs: List<Text>, is_aot: Bool, l
             kinds: map_set<Text, Text>(st.kinds, pk, "explicit"),
             current: final_steps
           }
-          return Ok(())
+          return Ok(st)
         }
         return Err("line " + text_of_int(line) + ": duplicate table '" + last_key + "'")
       }
@@ -906,12 +928,13 @@ function open_table_header(inout st: DocState, segs: List<Text>, is_aot: Bool, l
   match lookup_path(st.root, final_steps) {
     None => {
       const arr = TomlValue.Array([TomlValue.Table(map_empty<Text, TomlValue>())])
-      const updated = put_at_path(st.root, parent, 0, last_key, arr)?
       const elem_steps = list_push<PathStep>(final_steps, PathStep.At(0))
-      var kinds = map_set<Text, Text>(st.kinds, pk, "aot")
-      kinds = map_set<Text, Text>(kinds, path_key(elem_steps), "explicit")
-      st = DocState { root: updated, kinds: kinds, current: elem_steps }
-      return Ok(())
+      st = DocState {
+        root: put_at_path(st.root, parent, 0, last_key, arr)?,
+        kinds: map_set<Text, Text>(st.kinds, pk, "aot"),
+        current: elem_steps
+      }
+      return Ok(st)
     }
     Some(TomlValue.Array(items)) => {
       const kind = map_get_or<Text, Text>(st.kinds, pk, "")
@@ -919,15 +942,15 @@ function open_table_header(inout st: DocState, segs: List<Text>, is_aot: Bool, l
         return Err("line " + text_of_int(line) + ": cannot append to static array '" + last_key + "'")
       }
       const new_idx = list_length<TomlValue>(items)
+      st = DocState { ..st, root: put_at_path(st.root, parent, 0, last_key, TomlValue.Array([]))? }
       const new_arr = TomlValue.Array(list_push<TomlValue>(items, TomlValue.Table(map_empty<Text, TomlValue>())))
-      const updated = put_at_path(st.root, parent, 0, last_key, new_arr)?
       const elem_steps = list_push<PathStep>(final_steps, PathStep.At(new_idx))
       st = DocState {
-        root: updated,
-        kinds: map_set<Text, Text>(st.kinds, path_key(elem_steps), "explicit"),
+        ..st,
+        root: put_at_path(st.root, parent, 0, last_key, new_arr)?,
         current: elem_steps
       }
-      return Ok(())
+      return Ok(st)
     }
     Some(_) => {
       return Err("line " + text_of_int(line) + ": key '" + last_key + "' is already defined as a non-array")
@@ -978,7 +1001,7 @@ example match parse("a = 1\na = 2\n") { Err(_) => true Ok(_) => false }
         p = Parser { ..p, pos: p.pos + 1 }
       }
       expect_eol(inout p)?
-      open_table_header(inout st, segs, is_aot, header_line)?
+      st = open_table_header(st, segs, is_aot, header_line)?
     } else {
       const kv_line = p.line
       const segs = parse_dotted_key(inout p)?
@@ -990,7 +1013,7 @@ example match parse("a = 1\na = 2\n") { Err(_) => true Ok(_) => false }
       skip_ws(inout p)
       const pv = parse_value(inout p, 0)?
       expect_eol(inout p)?
-      insert_dotted_kv(inout st, st.current, segs, pv, kv_line)?
+      st = insert_dotted_kv(st, segs, pv, kv_line)?
     }
   }
   return Ok(st.root)
