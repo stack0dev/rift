@@ -20,6 +20,43 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### JSON lines in the native runner
+
+Save the older release binary as `target/rift-before`. Build the new
+revision. Use the same host and an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/fields.py --json --baseline target/rift-before --output target/json-lines.csv
+```
+
+The [event reader](workloads/events.rift) parses one JSON object per
+line. The runner checks the count and sum of the IDs. The `events` input
+has 30,000 rows. Each of the following inputs has 50,000 rows.
+
+| Input | Data in each object |
+|---|---|
+| tiny | One integer ID |
+| unique | Two new keys and a new text value beside the ID |
+| escaped | Escaped names, quotes, tabs and Unicode text |
+| long | A string with 88 four-byte characters |
+| many | The ID and 13 other integer fields |
+| nested | An array with nested objects, arrays, a boolean and null |
+
+The [json](rift/json.rift) program builds 100,000 records. It writes
+one JSON array, reads it and sums the IDs. The runner checks both the
+sum and the count. It measures each program in 21 pairs after one warmup.
+It randomizes the order within each pair. Each sample includes startup
+and compilation. Input generation happens before the timer starts.
+
+For documents of up to 256 bytes, a native run starts to reuse parser
+storage on the second call with a small document. It keeps up to 256
+object keys, 128 strings of at most 16 bytes each and both boolean values.
+It compares decoded text before it reuses a key or string. Larger
+documents use separate storage. A parse error clears unfinished arrays.
+The writer keeps its two innermost containers on the stack. It stores
+outer containers in a vector when it writes a deeper value.
+
 ### Split fields in the native runner
 
 Save the old release binary as `target/rift-before`. Build the new revision
@@ -280,8 +317,8 @@ writes the entire document, parses it, and sums the IDs.
 
 Native `rift run` can reuse storage for short temporary texts. This applies
 to `strings`, `wordfreq`, and the station workloads. A run can keep one
-buffer for each byte length from 0 to 20 and one list for two text fields.
-It reuses a buffer only when the length and ASCII flag match and no other
+buffer for each byte length from 0 to 20, up to 16 buffers for lengths
+from 21 to 256 bytes and one list for two text fields. It reuses a buffer only when the length and ASCII flag match and no other
 value refers to it. A large split can also share repeated short fields.
 The cache has 4,096 slots. Each slot holds up to two fields.
 Rift compares the full field before sharing it.

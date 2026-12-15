@@ -17,28 +17,108 @@ const TEXT: u16 = 4;
 pub(crate) const ARRAY: u16 = 5;
 const OBJECT: u16 = 6;
 
+const SMALL_BYTES: usize = 256;
+const MAX_KEYS: usize = 256;
+
 /// `Ok(json)` or `Err(message)`, as a `Result<Json, Text>` value.
 pub fn parse(text: &str) -> Value {
-    let mut build = ValueBuild {
-        items: Vec::new(),
-        scalars: (text.len() >= 4096).then(|| {
-            Box::new(Scalars {
-                booleans: [None, None],
-                strings: [const { None }; 128],
-                remaining: MISS_LIMIT,
-            })
-        }),
-        // Small documents rarely repeat enough keys to repay a second map.
-        keys: (text.len() > 256).then(MapData::default),
-    };
-    match json::read(text, &mut build) {
-        Ok(v) => Value::variant(0, [v]),
-        Err(m) => Value::variant(1, [Value::text(&format!("invalid JSON: {m}"))]),
+    ValueBuild::new(text.len() >= 4096, text.len() > SMALL_BYTES).read(text, &mut String::new())
+}
+
+/// Small documents in one run often use the same keys and short strings.
+/// Keep bounded immutable entries and reuse the temporary array storage.
+/// Larger inputs get a separate builder whose memory dies with the parse.
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+#[derive(Default)]
+pub(crate) struct Documents {
+    seen_small: bool,
+    buffers: Option<Box<(ValueBuild, String)>>,
+}
+
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+impl Documents {
+    pub(crate) fn parse(&mut self, text: &str) -> Value {
+        if text.len() > SMALL_BYTES {
+            return parse(text);
+        }
+        // A single call should not pay for the per-run tables.
+        if !self.seen_small {
+            self.seen_small = true;
+            return parse(text);
+        }
+        let (build, scratch) = self
+            .buffers
+            .get_or_insert_with(|| Box::new((ValueBuild::new(true, true), String::new())))
+            .as_mut();
+        build.read(text, scratch)
     }
 }
 
-/// How many distinct object keys of one document `ValueBuild::keys` keeps.
-const KEYS: usize = 256;
+impl ValueBuild {
+    fn new(scalars: bool, keys: bool) -> Self {
+        Self {
+            items: Vec::new(),
+            scalars: scalars.then(|| {
+                Box::new(Scalars {
+                    booleans: [None, None],
+                    strings: [const { None }; 128],
+                    remaining: MISS_LIMIT,
+                })
+            }),
+            keys: keys.then(Keys::default),
+        }
+    }
+
+    fn read(&mut self, text: &str, scratch: &mut String) -> Value {
+        match json::read_using(text, self, scratch) {
+            Ok(v) => Value::variant(0, [v]),
+            Err(m) => {
+                // Items of any unfinished arrays belong only to this input.
+                self.items.clear();
+                Value::variant(1, [Value::text(&format!("invalid JSON: {m}"))])
+            }
+        }
+    }
+}
+
+/// One direct lookup covers common keys. A collision uses the ordinary
+/// map. A builder holds at most 256 keys across the two tables.
+#[derive(Default)]
+struct Keys {
+    slots: [Option<Text>; 32],
+    other: MapData,
+}
+
+impl Keys {
+    #[inline]
+    fn get(&mut self, hash: u64, s: &str, ascii: bool) -> Key {
+        let slot = &mut self.slots[hash as usize % self.slots.len()];
+        match slot {
+            Some(t) if t.as_str() == s => return Key(Value::Text(t.clone())),
+            None => {
+                let t = Text::new(s, ascii);
+                *slot = Some(t.clone());
+                return Key(Value::Text(t));
+            }
+            _ => {}
+        }
+        let same = |k: &Value| matches!(k, Value::Text(t) if t.as_str() == s);
+        if let Some(k) = self.other.key_by(hash, same) {
+            return Key(k.clone());
+        }
+        let key = Key(Value::Text(Text::new(s, ascii)));
+        if self.other.len() < MAX_KEYS - self.slots.len() {
+            self.other.insert_hashed(hash, key.clone(), Value::Unit);
+        }
+        key
+    }
+}
 
 /// Builds the prelude's `Json` values as the reader reads the text. The items of the
 /// arrays still being read wait in `items`, the innermost last, so each list is made
@@ -46,13 +126,10 @@ const KEYS: usize = 256;
 struct ValueBuild {
     items: Vec<Value>,
     scalars: Option<Box<Scalars>>,
-    /// The first `KEYS` distinct object keys of the document, each with the text made
-    /// for it, which a repeat of the key shares (a reference, not a copy). A document of
-    /// distinct keys pays one failed lookup for each key past them.
-    keys: Option<MapData>,
+    keys: Option<Keys>,
 }
 
-// Share immutable case payloads only within a large document. Each slot
+// Share immutable case payloads within one builder. Each slot
 // remembers the first short string that chose it. Collisions cost a
 // comparison and never displace an existing entry. Stop looking after
 // MISS_LIMIT consecutive misses so unique names cost a bounded sample.
@@ -64,8 +141,7 @@ struct Scalars {
     remaining: usize,
 }
 
-/// An object key and its hash (`map::hash_of`), which the lookup in `keys` computed, so
-/// that the object's map does not hash it again.
+/// Reuse the hash for the key lookup and the object insertion.
 pub(crate) struct HashedKey {
     hash: u64,
     key: Key,
@@ -132,21 +208,10 @@ impl json::Build for ValueBuild {
 
     fn key(&mut self, s: &str, ascii: bool) -> HashedKey {
         let hash = hash::bytes(s.as_bytes());
-        let Some(keys) = &mut self.keys else {
-            return HashedKey {
-                hash,
-                key: Key(Value::Text(Text::new(s, ascii))),
-            };
+        let key = match &mut self.keys {
+            Some(keys) => keys.get(hash, s, ascii),
+            None => Key(Value::Text(Text::new(s, ascii))),
         };
-        let same = |k: &Value| matches!(k, Value::Text(t) if t.as_str() == s);
-        if let Some(k) = keys.key_by(hash, same) {
-            let key = Key(k.clone());
-            return HashedKey { hash, key };
-        }
-        let key = Key(Value::Text(Text::new(s, ascii)));
-        if keys.len() < KEYS {
-            keys.insert_hashed(hash, key.clone(), Value::Unit);
-        }
         HashedKey { hash, key }
     }
 
@@ -200,13 +265,18 @@ pub(crate) fn write_to(out: &mut impl Write, v: &Value) -> bool {
         out.write_str(part).expect("infallible JSON buffer");
     }
     let mut ascii = true;
-    let mut todo = Vec::new();
+    // Keep the two innermost containers on the stack. Most rows
+    // have no deeper containers. Spill ancestors only when necessary.
+    let mut current = None;
+    let mut parent = None;
+    let mut ancestors = Vec::new();
     let mut v = v;
     loop {
         let Value::Variant(tag, fields) = v else {
             panic!("expected a Json value, found {v:?}; the checker should prevent this");
         };
         let field = || &fields.as_deref().expect("this Json case has a value")[0];
+        let mut open = None;
         match *tag {
             NULL => push(out, "null"),
             BOOL => push(out, if field().as_bool() { "true" } else { "false" }),
@@ -229,17 +299,23 @@ pub(crate) fn write_to(out: &mut impl Write, v: &Value) -> bool {
             }
             ARRAY => {
                 push(out, "[");
-                todo.push(Container::Array(field().as_list().values().iter()));
+                open = Some(Container::Array(field().as_list().values().iter()));
             }
             OBJECT => {
                 push(out, "{");
-                todo.push(Container::Object(field().as_map().iter()));
+                open = Some(Container::Object(field().as_map().iter()));
             }
             other => panic!("Json has no case {other}; the checker should prevent this"),
         }
-        let mut comma = !matches!(*tag, ARRAY | OBJECT);
+        let mut comma = open.is_none();
+        if let Some(container) = open
+            && let Some(old) = current.replace(container)
+            && let Some(grandparent) = parent.replace(old)
+        {
+            ancestors.push(grandparent);
+        }
         loop {
-            match todo.last_mut() {
+            match &mut current {
                 None => return ascii,
                 Some(Container::Array(items)) => {
                     if let Some(item) = items.next() {
@@ -266,7 +342,8 @@ pub(crate) fn write_to(out: &mut impl Write, v: &Value) -> bool {
                     push(out, "}");
                 }
             }
-            todo.pop();
+            current = parent.take();
+            parent = ancestors.pop();
             // The container just closed counts as an item of its parent.
             comma = true;
         }

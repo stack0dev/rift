@@ -835,3 +835,69 @@ fn generated_documents_agree_with_the_old_path() {
     assert!(deep > 200, "{deep} deep");
     assert!(too_deep > 50, "{too_deep} too deep");
 }
+
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+#[cfg_attr(miri, ignore = "generated documents")]
+fn repeated_reads_match_fresh_parses_and_keep_previous_results() {
+    let mut reader = super::Documents::default();
+    reader.parse("null");
+    assert!(reader.buffers.is_none());
+    let first = r#"{"a":[1,true,"é","escaped\n"],"a":"first","b":{"東京":true}}"#;
+    let held = reader.parse(first);
+    assert!(reader.buffers.is_some());
+    let want_held = shape_of(&parse(first));
+    let mut compare = |text: &str| {
+        let result = reader.parse(text);
+        assert_eq!(
+            shape_of(&result),
+            shape_of(&reference::json_parse(text)),
+            "{text:?}"
+        );
+        assert_eq!(shape_of(&held), want_held);
+    };
+    for input in [
+        r#"[1,{"a":"é"},[false,"x\n",{"b":"oops\u"}"#,
+        r#"{"a":false,"\u0061":true,"b":"é"}"#,
+        r#"["next","東京"]"#,
+        r#"[1, 2, [null, false,"unfinished"#,
+        "[]",
+        "{}",
+        "null",
+    ] {
+        compare(input);
+    }
+    for len in [255, 256, 257, 4095, 4096, 4097] {
+        compare(&format!(r#"{{"a":"{}"}}"#, "x".repeat(len - 8)));
+    }
+    for i in 0..600 {
+        compare(&format!(r#"{{"key{i}":"item{i}","a":[{i},"shared"]}}"#));
+    }
+    let mut rng = Rng(0x0066_0049);
+    for _ in 0..3000 {
+        compare(&document(&mut rng));
+    }
+}
+
+#[test]
+fn keys_with_one_hash_remain_distinct_after_the_cache_fills() {
+    crate::hash::with_one_hash(|| {
+        let mut keys = super::Keys::default();
+        for i in (0..300).chain((0..300).rev()) {
+            let s = format!("entry {i}");
+            let key = keys.get(crate::hash::bytes(s.as_bytes()), &s, true);
+            assert_eq!(key.0.as_text_ascii(), (s.as_str(), true));
+        }
+        assert_eq!(keys.slots.iter().flatten().count(), 1);
+        assert_eq!(keys.other.len(), super::MAX_KEYS - keys.slots.len());
+        let mut input = String::from("{");
+        for i in 0..300 {
+            write!(input, r#""key{i}":{i},"#).unwrap();
+        }
+        input.push_str(r#""key1":true,"key291":false}"#);
+        agrees(&input);
+    });
+}

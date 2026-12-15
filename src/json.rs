@@ -99,11 +99,21 @@ pub fn parse(text: &str) -> Result<Json, String> {
 /// Reads one JSON document with `build`. On an error, the parts already built are
 /// dropped as the reader returns.
 pub fn read<B: Build>(text: &str, build: &mut B) -> Result<B::Value, String> {
+    read_using(text, build, &mut String::new())
+}
+
+/// An escaped string uses the same temporary space as the previous one.
+/// Only decoded slices reach the builder. No slice escapes the call.
+pub(crate) fn read_using<B: Build>(
+    text: &str,
+    build: &mut B,
+    scratch: &mut String,
+) -> Result<B::Value, String> {
     let mut p = Reader {
         b: text.as_bytes(),
         i: 0,
         text,
-        scratch: String::new(),
+        scratch,
     };
     let v = p.value(build, 0)?;
     p.ws();
@@ -173,12 +183,51 @@ struct Reader<'a> {
     text: &'a str,
     /// The decoded characters of a string with an escape. A string without one is a
     /// slice of `text`.
-    scratch: String,
+    scratch: &'a mut String,
 }
 
 /// How deeply arrays and objects can nest. Reading is recursive, so this bounds the
 /// stack it uses.
 pub const MAX_DEPTH: usize = 512;
+
+/// Test eight bytes for a quote, a backslash or a control character.
+/// Subtraction can also flag the byte after a borrow. We only ask if
+/// some byte matched. The scalar loop locates the first such byte.
+#[inline]
+fn special(word: u64) -> bool {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let quote = word ^ (ONES * b'"' as u64);
+    let slash = word ^ (ONES * b'\\' as u64);
+    let control = word.wrapping_sub(ONES * 32) & !word;
+    ((quote.wrapping_sub(ONES) & !quote) | (slash.wrapping_sub(ONES) & !slash) | control) & HIGH
+        != 0
+}
+
+/// Count complete UTF-8 characters up to the first special byte, in bytes.
+/// A block can end inside a character. Only ASCII bytes end the scan.
+#[inline]
+fn plain(bytes: &[u8]) -> (usize, bool) {
+    let mut high = 0;
+    let mut i = 0;
+    for &block in bytes.as_chunks::<8>().0 {
+        let word = u64::from_ne_bytes(block);
+        if special(word) {
+            break;
+        }
+        high |= word;
+        i += 8;
+    }
+    let mut ascii = high & 0x8080_8080_8080_8080 == 0;
+    for &c in &bytes[i..] {
+        if c == b'"' || c == b'\\' || c < 0x20 {
+            break;
+        }
+        ascii &= c.is_ascii();
+        i += 1;
+    }
+    (i, ascii)
+}
 
 impl Reader<'_> {
     fn ws(&mut self) {
@@ -344,14 +393,8 @@ impl Reader<'_> {
     /// `\`, and the control characters below 0x20. Those are ASCII, so this stops on a
     /// character boundary. Returns whether every byte passed was ASCII.
     fn plain(&mut self) -> bool {
-        let mut ascii = true;
-        while let Some(&c) = self.b.get(self.i) {
-            if c == b'"' || c == b'\\' || c < 0x20 {
-                break;
-            }
-            ascii &= c.is_ascii();
-            self.i += 1;
-        }
+        let (n, ascii) = plain(&self.b[self.i..]);
+        self.i += n;
         ascii
     }
 
@@ -375,7 +418,7 @@ impl Reader<'_> {
                 None => return Err("unterminated string".into()),
                 Some(b'"') => {
                     self.i += 1;
-                    return Ok((&self.scratch, ascii));
+                    return Ok((self.scratch, ascii));
                 }
                 Some(b'\\') => {
                     self.i += 1;
@@ -417,7 +460,11 @@ impl Reader<'_> {
 pub fn string(out: &mut impl Write, s: &str) {
     let _ = out.write_char('"');
     let mut run = 0;
-    for (i, b) in s.bytes().enumerate() {
+    while run < s.len() {
+        let i = run + plain(&s.as_bytes()[run..]).0;
+        let Some(&b) = s.as_bytes().get(i) else {
+            break;
+        };
         let escape = match b {
             b'"' => "\\\"",
             b'\\' => "\\\\",
@@ -425,7 +472,7 @@ pub fn string(out: &mut impl Write, s: &str) {
             b'\r' => "\\r",
             b'\t' => "\\t",
             0..0x20 => "",
-            _ => continue,
+            _ => unreachable!("plain stops at a quote, backslash or control byte"),
         };
         // Every byte matched above is ASCII, so `run..i` are whole characters.
         let _ = out.write_str(&s[run..i]);
@@ -458,4 +505,37 @@ pub fn field_str(out: &mut String, first: &mut bool, k: &str, v: &str) {
 pub fn field_num(out: &mut String, first: &mut bool, k: &str, v: impl std::fmt::Display) {
     key(out, first, k);
     let _ = write!(out, "{v}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_stop_at_the_first_special_byte_and_count_only_the_prefix_for_ascii() {
+        let check = |bytes: &[u8]| {
+            let len = bytes
+                .iter()
+                .position(|&b| b < 32 || b == b'"' || b == b'\\')
+                .unwrap_or(bytes.len());
+            assert_eq!(plain(bytes), (len, bytes[..len].is_ascii()), "{bytes:?}");
+        };
+        // Check high bits and adjacent bytes that can borrow in subtraction.
+        for at in 0..17 {
+            for b in 0..=255 {
+                let mut bytes = [b'a'; 24];
+                bytes[at] = b;
+                for c in [0, 31, 32, b'!', b'"', b'#', b'\\', b']', 127, 128, 255] {
+                    bytes[at + 1] = c;
+                    check(&bytes);
+                    check(&bytes[..at + 1]);
+                }
+            }
+        }
+        for len in 0..24 {
+            for tail in ["é", "東京🦀", "é\\", "東京\"", "\n🦀", "\0", ""] {
+                check(format!("{}{tail}", "x".repeat(len)).as_bytes());
+            }
+        }
+    }
 }

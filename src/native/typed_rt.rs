@@ -128,6 +128,7 @@ pub struct Rust<'c> {
     texts: crate::value::spares::TextBuffers,
     pairs: pairs::Pairs,
     records: crate::value::spares::Records,
+    documents: crate::json_value::Documents,
     /// The arguments of a built-in call, reused so a call does not allocate.
     args: Vec<Value>,
     /// The steps the task took from the run's budget (`Counters::limit`), which grows
@@ -219,6 +220,7 @@ impl<'c> Context<'c> {
                 texts: Default::default(),
                 pairs: Default::default(),
                 records: Default::default(),
+                documents: Default::default(),
                 args: Vec::new(),
                 limit,
                 stop: None,
@@ -1716,7 +1718,7 @@ entries! {
     JoinFinish => rt_join_finish(|_, _| buf: read, sep: read) -> value ok = vm::stream::finish(buf, sep);
     JoinRepeat => rt_join_repeat(|_, _| count: int, sep: read, item: take) -> value ok =
         vm::stream::repeat(count, sep, item);
-    JsonParse => rt_json_parse(|_, _| s: read) -> value ok = vm::json_parse(s);
+    JsonParse => rt_json_parse(|cx, _| s: read) -> value ok = cx.rust.documents.parse(s.as_text());
     JsonText => rt_json_text(|_, _| v: read) -> value ok = vm::json_text(v);
     JsonPush => rt_json_push(|_, _| buf: take, item: take) -> value ok = vm::stream::json_push(buf, item);
     JsonFinish => rt_json_finish(|_, _| buf: read) -> value ok = vm::stream::json_finish(buf);

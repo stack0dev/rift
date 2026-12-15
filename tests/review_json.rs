@@ -296,3 +296,17 @@ fn distinct_and_colliding_json_strings_round_trip_after_the_sample() {
     let text = format!("[{}]", fields.join(","));
     assert_eq!(json_value::to_text(&parsed(&text)).as_text(), text);
 }
+
+#[test]
+fn shallow_json_needs_only_the_output_allocation() {
+    for input in [
+        r#"{"name":"é","tags":[true,false,null],"empty":{}}"#,
+        r#"[[],{"a":"one"},{"b":"two"},[]]"#,
+        r#"{"row":[1,2,3],"quoted":"escape\nthis"}"#,
+    ] {
+        let value = parsed(input);
+        let (text, made) = counting::made_by(|| json_value::to_text(&value));
+        assert_eq!(text.as_text(), input);
+        assert_eq!(made, 1, "{input}");
+    }
+}
