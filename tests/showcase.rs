@@ -446,7 +446,15 @@ fn hostile_input_gets_a_4xx_or_a_501_and_the_service_keeps_serving() {
     // answers and closes the connection.
     for (what, bytes, want) in cases {
         let mut c = Client::new(&s.address);
-        c.send(&bytes);
+        // The server can answer and close before the last write completes.
+        // Even then, require the full response and EOF below.
+        if let Err(error) = c.s.write_all(&bytes) {
+            use std::io::ErrorKind::{BrokenPipe, ConnectionReset};
+            assert!(
+                matches!(error.kind(), BrokenPipe | ConnectionReset),
+                "{what}: write: {error}"
+            );
+        }
         let a = c.answer();
         assert_eq!(a.status, want, "{what}");
         assert_eq!(a.header("connection"), Some("close"), "{what}");
