@@ -873,21 +873,26 @@ impl Items {
 
     /// A flat `F64` list of `len` zeros (`0.0`), or `None` when allocation fails.
     pub fn try_f64s_zeroed(len: usize) -> Option<Items> {
+        Self::try_zeroed(Kind::F64s, len)
+    }
+
+    fn try_zeroed(kind: Kind, len: usize) -> Option<Items> {
+        assert!(matches!(kind, Kind::F64s | Kind::Bytes));
         if len == 0 {
             return Some(Items::new());
         }
-        let layout = layout(Kind::F64s, len)?;
-        // SAFETY: `layout` has non-zero size (header + `len` `f64`s).
+        let layout = layout(kind, len)?;
+        // SAFETY: the layout includes the non-empty header.
         let raw = unsafe { alloc::alloc_zeroed(layout) };
         let ptr = NonNull::new(raw.cast::<Head>())?;
-        // SAFETY: the allocation starts with `DATA` bytes aligned to 8 for `Head`, and
-        // the `len` zeroed 8-byte words after it are valid `0.0f64` values.
+        // SAFETY: the header fits at the aligned start. The remaining
+        // zeroed bytes represent 0.0 for F64s or 0 for Bytes.
         unsafe {
             ptr.as_ptr().write(Head {
                 count: AtomicUsize::new(1),
                 len,
                 cap: len,
-                kind: Kind::F64s,
+                kind,
             });
         }
         Some(Items { ptr })
@@ -935,6 +940,25 @@ impl Bytes {
             return Bytes::new();
         }
         Bytes(Items::allocate(Kind::Bytes, cap))
+    }
+
+    /// Initialize up to len bytes. A safe reader can inspect every byte.
+    pub(crate) fn read_prefix(
+        len: usize,
+        read: impl FnOnce(&mut [u8]) -> std::io::Result<usize>,
+    ) -> std::io::Result<Self> {
+        if len == 0 {
+            return Ok(Self::new());
+        }
+        let mut out =
+            Self(Items::try_zeroed(Kind::Bytes, len).ok_or(std::io::ErrorKind::OutOfMemory)?);
+        let used = read(out.unique_mut())?;
+        assert!(used <= len);
+        if used == 0 {
+            return Ok(Self::new());
+        }
+        out.0.truncate(used);
+        Ok(out)
     }
 
     /// A copy of `bytes`, in one allocation.
@@ -2213,6 +2237,28 @@ pub(crate) mod tests {
             v = Value::List(Items::from(vec![v, Value::Int(i)]));
         }
         drop(v);
+    }
+
+    #[test]
+    fn a_partial_read_keeps_only_the_written_prefix() {
+        for (len, used) in [(0, 0), (1, 0), (3, 3), (64, 2)] {
+            let mut out = super::Bytes::read_prefix(len, |buf| {
+                assert_eq!(buf, vec![0; len]);
+                buf.fill(42);
+                Ok(used)
+            })
+            .unwrap();
+            let mut want = vec![42; used];
+            assert_eq!(out.as_slice(), want);
+            out.extend_from_slice(b"abc");
+            want.extend_from_slice(b"abc");
+            assert_eq!(out.as_slice(), want);
+        }
+        let error = super::Bytes::read_prefix(8, |buf| {
+            buf[0] = 1;
+            Err(std::io::ErrorKind::Other.into())
+        });
+        assert!(error.is_err());
     }
 
     #[test]

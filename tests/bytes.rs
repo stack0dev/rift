@@ -919,3 +919,31 @@ fn inline_bytes_read_push_and_bic_agree_in_every_mode() {
         assert_eq!(stops_with(&src), expected);
     }
 }
+
+#[test]
+fn large_file_reads_allocate_the_input_size_once() {
+    use rift::host::Host;
+    use rift::tasks::TaskId;
+
+    let dir = TestDir::new("rift-file-allocation");
+    let path = dir.join("data");
+    let args = [Value::text(path.to_str().unwrap())];
+    // Split a four-byte character across a read boundary.
+    let data = "a".repeat(256 * 1024 - 1) + "🦀" + &"b".repeat(counting::BIG);
+    std::fs::write(&path, &data).unwrap();
+    let mut host = LiveHost::new(Vec::new(), false);
+    for name in ["file_read", "file_read_bytes"] {
+        let before = counting::bigs();
+        let value = host.effect(&TaskId::root(), name, &args).unwrap();
+        let large = counting::bigs() - before;
+        let Value::Variant(0, Some(fields)) = value else {
+            panic!("{name} failed");
+        };
+        if name == "file_read" {
+            assert_eq!(fields[0].as_text_ascii(), (data.as_str(), false));
+        } else {
+            assert_eq!(fields[0].as_bytes().as_slice(), data.as_bytes());
+        }
+        assert_eq!(large, 1, "{name} made {large} large allocations");
+    }
+}

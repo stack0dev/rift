@@ -143,6 +143,15 @@ impl Text {
         Text(Thin::from_slice(ascii, s.as_bytes()))
     }
 
+    /// Validate the whole input once. A character can span two reads.
+    pub(crate) fn from_utf8(bytes: Grow) -> Option<Text> {
+        let ascii = bytes.as_slice().is_ascii();
+        if !ascii {
+            std::str::from_utf8(bytes.as_slice()).ok()?;
+        }
+        Some(Text(bytes.finish(ascii)))
+    }
+
     /// The text of `len` bytes that `write` writes with `TextFill::push`, in one
     /// allocation. `ascii` is whether every part is ASCII. Panics unless `write` writes
     /// exactly `len` bytes.
@@ -181,7 +190,7 @@ impl Text {
     }
 
     pub fn as_str(&self) -> &str {
-        // SAFETY: a `Text` is only built from a `&str`, so its bytes are UTF-8.
+        // SAFETY: a Text is built from strings or bytes checked by from_utf8.
         unsafe { std::str::from_utf8_unchecked(self.0.as_slice()) }
     }
 

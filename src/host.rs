@@ -33,6 +33,8 @@
 //! reads the task's next line to know the arm (`Host::select_turn`) and performs that
 //! arm only.
 
+mod read;
+
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -1429,13 +1431,7 @@ fn perform_slow(
         "file_read" => {
             let raw = args[0].as_text();
             let path = resolve_fs(raw)?;
-            io_result(match std::fs::read(&path) {
-                Err(e) => Err(failed("read", raw, e)),
-                Ok(bytes) => match String::from_utf8(bytes) {
-                    Ok(t) => Ok(Value::text(&t)),
-                    Err(_) => Err(format!("cannot read `{raw}`: the file is not UTF-8 text")),
-                },
-            })
+            io_result(read::Format::Text.file(&path, raw))
         }
         "file_write" => {
             let raw = args[0].as_text();
@@ -1455,10 +1451,7 @@ fn perform_slow(
         "file_read_bytes" => {
             let raw = args[0].as_text();
             let path = resolve_fs(raw)?;
-            io_result(match std::fs::read(&path) {
-                Err(e) => Err(failed("read", raw, e)),
-                Ok(bytes) => Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes))),
-            })
+            io_result(read::Format::Bytes.file(&path, raw))
         }
         "file_write_bytes" => {
             let raw = args[0].as_text();
@@ -2496,7 +2489,7 @@ fn line_read(read: std::io::Result<usize>, mut line: String) -> Result<Value, St
 }
 
 fn some(v: Value) -> Value {
-    Value::variant(0, vec![v])
+    Value::variant(0, [v])
 }
 
 fn none() -> Value {
@@ -2507,8 +2500,8 @@ fn none() -> Value {
 /// not stop the program.
 fn io_result(r: Result<Value, String>) -> Value {
     match r {
-        Ok(v) => Value::variant(0, vec![v]),
-        Err(m) => Value::variant(1, vec![Value::text(&m)]),
+        Ok(v) => Value::variant(0, [v]),
+        Err(m) => Value::variant(1, [Value::text(&m)]),
     }
 }
 

@@ -1,0 +1,17 @@
+module read_file
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const args = program_args()
+  const path = args[0]
+  const binary = args[1] == "bytes"
+  if binary {
+    const data = file_read_bytes(path)?
+    print(text_of_int(bytes_length(data)))
+  } else {
+    const data = file_read(path)?
+    print(text_of_int(text_length(data)))
+  }
+  return Ok(())
+}

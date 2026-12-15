@@ -46,10 +46,15 @@ unsafe impl<T: Send + Sync> Sync for Thin<T> {}
 /// mode (plan 092).
 #[inline(always)]
 fn layout<T>(len: usize) -> (Layout, usize) {
+    try_layout::<T>(len).expect("array too large")
+}
+
+#[inline(always)]
+fn try_layout<T>(len: usize) -> Option<(Layout, usize)> {
     let (layout, offset) = Layout::new::<Head>()
-        .extend(Layout::array::<T>(len).expect("array too large"))
-        .expect("array too large");
-    (layout.pad_to_align(), offset)
+        .extend(Layout::array::<T>(len).ok()?)
+        .ok()?;
+    Some((layout.pad_to_align(), offset))
 }
 
 /// Owns a new allocation until every element is written. If building stops early (a
@@ -201,6 +206,32 @@ impl Grow {
         Grow { raw, cap, len: 0 }
     }
 
+    /// Initialize up to len bytes directly in the final allocation.
+    pub(crate) fn read_prefix(
+        len: usize,
+        read: impl FnOnce(&mut [u8]) -> std::io::Result<usize>,
+    ) -> std::io::Result<Self> {
+        let (layout, offset) = try_layout::<u8>(len).ok_or(std::io::ErrorKind::OutOfMemory)?;
+        assert_eq!(offset, BYTES_AT);
+        // SAFETY: the layout includes the non-empty header.
+        let raw = unsafe { alloc::alloc_zeroed(layout) };
+        let raw = NonNull::new(raw).ok_or(std::io::ErrorKind::OutOfMemory)?;
+        let mut out = Grow {
+            raw,
+            cap: len,
+            len: 0,
+        };
+        if len > 0 {
+            // SAFETY: out owns len initialized bytes after its header.
+            // The reader's borrow ends before any resize or free.
+            let data = unsafe { std::slice::from_raw_parts_mut(raw.as_ptr().add(BYTES_AT), len) };
+            let used = read(data)?;
+            assert!(used <= len);
+            out.len = used;
+        }
+        Ok(out)
+    }
+
     /// Writes `bytes` after the bytes already written.
     #[inline]
     pub fn push(&mut self, bytes: &[u8]) {
@@ -250,6 +281,13 @@ impl Grow {
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// Read only the initialized prefix before setting the header flag.
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        // SAFETY: read_prefix and push initialize the first len bytes after the header.
+        // The borrow prevents a resize or write while the slice is live.
+        unsafe { std::slice::from_raw_parts(self.raw.as_ptr().add(BYTES_AT), self.len) }
     }
 
     /// Fits the allocation to the bytes written, writes the header with `flag`, and gives
@@ -802,16 +840,40 @@ mod tests {
     }
 
     #[test]
+    fn a_partial_read_keeps_only_the_written_prefix() {
+        for (len, used) in [(0, 0), (1, 0), (3, 3), (64, 2)] {
+            let mut out = super::Grow::read_prefix(len, |buf| {
+                assert_eq!(buf, vec![0; len]);
+                buf.fill(42);
+                Ok(used)
+            })
+            .unwrap();
+            let mut want = vec![42; used];
+            assert_eq!(out.as_slice(), want);
+            out.push(b"abc");
+            want.extend_from_slice(b"abc");
+            assert_eq!(out.as_slice(), want);
+        }
+        let error = super::Grow::read_prefix(8, |buf| {
+            buf[0] = 1;
+            Err(std::io::ErrorKind::Other.into())
+        });
+        assert!(error.is_err());
+    }
+
+    #[test]
     fn grow_keeps_the_bytes_as_it_grows_and_fits_the_allocation_to_them() {
         use super::Grow;
         for cap in [0, 1, 8, 13, 100] {
             let mut g = Grow::new(cap);
+            assert!(g.as_slice().is_empty());
             let mut expected = Vec::new();
             for i in 0..40u8 {
                 let part: Vec<u8> = (0..i % 7).map(|j| i.wrapping_mul(31) ^ j).collect();
                 g.push(&part);
                 expected.extend_from_slice(&part);
                 assert_eq!(g.len(), expected.len());
+                assert_eq!(g.as_slice(), expected);
             }
             let t = g.finish(cap % 2 == 0);
             assert_eq!(t.as_slice(), &expected[..]);
