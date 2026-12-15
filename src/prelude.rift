@@ -128,6 +128,21 @@ function int_max(a: I64, b: I64) -> I64 {
   return b
 }
 
+/// Clamps `value` to the inclusive range `[low, high]`.
+function int_clamp(value: I64, low: I64, high: I64) -> I64
+requires low <= high
+ensures result >= low
+ensures result <= high
+{
+  if value < low {
+    return low
+  }
+  if value > high {
+    return high
+  }
+  return value
+}
+
 /// The integer without its sign. Stops the program for the smallest I64, whose
 /// positive value does not fit.
 function int_abs(a: I64) -> I64 {
@@ -246,6 +261,35 @@ extern function text_ends_with(value: Text, suffix: Text) -> Bool
 
 /// The parts between each occurrence of `separator`. `separator` must not be empty.
 extern function text_split(value: Text, separator: Text) -> List<Text>
+
+/// Splits `value` into lines on `\n`, stripping a trailing `\r` from each line and
+/// omitting a final empty line after a trailing newline.
+function text_lines(value: Text) -> List<Text> {
+  if text_length(value) == 0 {
+    return []
+  }
+  const raw = text_split(value, "\n")
+  const total = list_length<Text>(raw)
+  const last_idx = total - 1
+  const limit = if total > 0 && last_idx >= 0 && raw[last_idx] == "" {
+    last_idx
+  } else {
+    total
+  }
+  var out: List<Text> = []
+  var i = 0
+  while i < limit {
+    const line = raw[i]
+    const len = text_length(line)
+    if len > 0 && text_ends_with(line, "\r") {
+      out = list_push<Text>(out, text_slice(line, 0, len - 1))
+    } else {
+      out = list_push<Text>(out, line)
+    }
+    i = i + 1
+  }
+  return out
+}
 
 /// The parts with `separator` between each pair.
 extern function text_join(parts: List<Text>, separator: Text) -> Text
@@ -730,6 +774,62 @@ effects { ..test }
     }
   }
   return None
+}
+
+/// The value inside `Some`, or `default` for `None`.
+function option_unwrap_or<T>(value: Option<T>, default: T) -> T {
+  match value {
+    Some(v) => return v
+    None => return default
+  }
+}
+
+/// The value inside `Ok`, or `default` for `Err`.
+function result_unwrap_or<T, E>(value: Result<T, E>, default: T) -> T {
+  match value {
+    Ok(v) => return v
+    Err(_) => return default
+  }
+}
+
+/// Applies `f` to each element and concatenates the resulting lists, in order.
+function list_flat_map<T, U>(items: List<T>, f: fn(T) -> List<U>) -> List<U>
+effects { ..f }
+{
+  var out: List<U> = []
+  for item in items {
+    const chunk = f(item)
+    for elem in chunk {
+      out = list_push<U>(out, elem)
+    }
+  }
+  return out
+}
+
+/// The first `count` elements of `items` (empty when `count <= 0`, all of `items` when
+/// `count >= list_length(items)`).
+function list_take<T>(items: List<T>, count: I64) -> List<T> {
+  const n = list_length<T>(items)
+  if count <= 0 {
+    return []
+  }
+  if count >= n {
+    return items
+  }
+  return list_slice<T>(items, 0, count)
+}
+
+/// All elements of `items` after the first `count` (all of `items` when `count <= 0`,
+/// empty when `count >= list_length(items)`).
+function list_drop<T>(items: List<T>, count: I64) -> List<T> {
+  const n = list_length<T>(items)
+  if count <= 0 {
+    return items
+  }
+  if count >= n {
+    return []
+  }
+  return list_slice<T>(items, count, n)
 }
 
 /// The items in order by `less`, which says whether its first argument goes before

@@ -651,6 +651,7 @@ pub fn is_system_prelude_builtin(name: &str) -> bool {
         // Integer math, wrapping, checked arithmetic, and fixed-width conversions
         "int_min"
             | "int_max"
+            | "int_clamp"
             | "int_abs"
             | "int_add_checked"
             | "int_sub_checked"

@@ -79,6 +79,10 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ("std_cli", include_str!("../packages/rift-std/std_cli.rift")),
     ("std_csv", include_str!("../packages/rift-std/std_csv.rift")),
     (
+        "std_json",
+        include_str!("../packages/rift-std/std_json.rift"),
+    ),
+    (
         "std_path",
         include_str!("../packages/rift-std/std_path.rift"),
     ),
@@ -96,6 +100,10 @@ pub const STD_MODULES: &[(&str, &str)] = &[
     ),
     ("std_url", include_str!("../packages/rift-std/std_url.rift")),
     (
+        "web_auth",
+        include_str!("../packages/rift-web/web_auth.rift"),
+    ),
+    (
         "web_client",
         include_str!("../packages/rift-web/web_client.rift"),
     ),
@@ -107,10 +115,12 @@ pub const STD_MODULES: &[(&str, &str)] = &[
         "web_http",
         include_str!("../packages/rift-web/web_http.rift"),
     ),
+    ("web_mw", include_str!("../packages/rift-web/web_mw.rift")),
     (
         "web_webhook",
         include_str!("../packages/rift-web/web_webhook.rift"),
     ),
+    ("web_ws", include_str!("../packages/rift-web/web_ws.rift")),
 ];
 
 /// Returns the embedded Rift source for a built-in standard module by name.
