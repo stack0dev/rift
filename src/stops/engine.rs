@@ -875,6 +875,13 @@ fn walk_expr<'a>(f: &'a FnDef, id: ExprId, exprs: &mut Vec<ExprId>, assigned: &m
         }
         ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => kids.extend([*l, *r]),
         ExprKind::List(items) => kids.extend(items),
+        ExprKind::Format(parts) => {
+            for p in parts {
+                if let FormatPart::Expr(e) = p {
+                    kids.push(*e);
+                }
+            }
+        }
         ExprKind::Lambda(l) => walk_block(f, &l.body, exprs, assigned),
     }
     for k in kids {
@@ -2819,6 +2826,17 @@ impl<'a> Engine<'a> {
                 }),
                 elem: None,
             },
+            ExprKind::Format(parts) => {
+                for p in parts {
+                    if let FormatPart::Expr(sub) = p {
+                        let _ = self.value(*sub, s);
+                        if s.is_dead() {
+                            return AVal::Never;
+                        }
+                    }
+                }
+                top_of(ty)
+            }
             ExprKind::Bytes(b) => AVal::Seq {
                 len: AInt::constant(b.len() as i128),
                 elem: None,

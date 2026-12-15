@@ -344,11 +344,20 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// One piece of an interpolated `f"..."` text literal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormatPart {
+    Literal(Box<str>),
+    Expr(ExprId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExprKind {
     Int(u64),
     Float(f64),
     Text(Box<str>),
+    /// `f"hi {name}"`: interpolated text built from literal pieces and expressions.
+    Format(Box<[FormatPart]>),
     /// `b'%'`: a `U8`.
     Byte(u8),
     /// `b"\r\n"`: a `Bytes`.

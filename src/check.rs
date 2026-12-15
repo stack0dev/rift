@@ -845,6 +845,16 @@ pub enum Res {
     FuncRef(SymbolId),
 }
 
+/// Prelude conversion helpers resolved by the checker for `f"..."` formatted text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormatSyms {
+    pub text_of_int: Option<SymbolId>,
+    pub text_of_f64: Option<SymbolId>,
+    pub int_of_u8: Option<SymbolId>,
+    pub int_of_i32: Option<SymbolId>,
+    pub int_of_u32: Option<SymbolId>,
+}
+
 /// The checker's results for one function body, indexed by `ExprId`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Annotations {
@@ -864,6 +874,8 @@ pub struct Annotations {
     pub diverging: HashSet<u32>,
     /// The resolved `law` symbol of each `lemma` statement, keyed by the statement's start offset.
     pub lemmas: HashMap<u32, SymbolId>,
+    /// Prelude conversion symbols needed to lower `ExprKind::Format` in this body.
+    pub format_syms: FormatSyms,
 }
 
 enum Found {
@@ -2440,6 +2452,7 @@ pub fn check_body<'a>(
             captures: HashMap::new(),
             diverging: HashSet::new(),
             lemmas: HashMap::new(),
+            format_syms: FormatSyms::default(),
         },
         loops: 0,
         loops_outside: false,
@@ -2969,7 +2982,7 @@ impl<'a> BodyCk<'a> {
                 allow_int_default.then_some(Ty::Int(IntKind::I64))
             }
             ExprKind::Float(_) => Some(Ty::F64),
-            ExprKind::Text(_) => Some(Ty::Text),
+            ExprKind::Text(_) | ExprKind::Format(_) => Some(Ty::Text),
             ExprKind::Byte(_) => Some(Ty::Int(IntKind::U8)),
             ExprKind::Bytes(_) => Some(Ty::Bytes),
             ExprKind::Bool(_) => Some(Ty::Bool),
@@ -3736,6 +3749,82 @@ impl<'a> BodyCk<'a> {
                         )
                         .note("use `Bytes` (`b\"...\"`) or integer types in `profile system`"),
                     );
+                }
+                Ty::Text
+            }
+            ExprKind::Format(parts) => {
+                if self.r.scope.profile == Profile::System {
+                    self.err(
+                        Diag::error(
+                            "SYS001",
+                            "`Text` literals are not allowed in `profile system`",
+                            e.span,
+                        )
+                        .note("use `Bytes` (`b\"...\"`) or integer types in `profile system`"),
+                    );
+                }
+                let lookup_prelude = |this: &mut Self, name: &str| -> Option<SymbolId> {
+                    let pmod = this.env.prelude?;
+                    let sym = this.env.modules.lookup(pmod, name)?;
+                    this.r.deps.syms.push(sym);
+                    Some(sym)
+                };
+                for part in parts {
+                    if let FormatPart::Expr(sub) = part {
+                        let sub_ty = self.expr(*sub, None);
+                        match sub_ty {
+                            Ty::Text | Ty::Bool | Ty::Error => {}
+                            Ty::Int(IntKind::I64) => {
+                                if self.ann.format_syms.text_of_int.is_none() {
+                                    self.ann.format_syms.text_of_int =
+                                        lookup_prelude(self, "text_of_int");
+                                }
+                            }
+                            Ty::Int(IntKind::U8) => {
+                                if self.ann.format_syms.int_of_u8.is_none() {
+                                    self.ann.format_syms.int_of_u8 =
+                                        lookup_prelude(self, "int_of_u8");
+                                }
+                                if self.ann.format_syms.text_of_int.is_none() {
+                                    self.ann.format_syms.text_of_int =
+                                        lookup_prelude(self, "text_of_int");
+                                }
+                            }
+                            Ty::Int(IntKind::I32) => {
+                                if self.ann.format_syms.int_of_i32.is_none() {
+                                    self.ann.format_syms.int_of_i32 =
+                                        lookup_prelude(self, "int_of_i32");
+                                }
+                                if self.ann.format_syms.text_of_int.is_none() {
+                                    self.ann.format_syms.text_of_int =
+                                        lookup_prelude(self, "text_of_int");
+                                }
+                            }
+                            Ty::Int(IntKind::U32) => {
+                                if self.ann.format_syms.int_of_u32.is_none() {
+                                    self.ann.format_syms.int_of_u32 =
+                                        lookup_prelude(self, "int_of_u32");
+                                }
+                                if self.ann.format_syms.text_of_int.is_none() {
+                                    self.ann.format_syms.text_of_int =
+                                        lookup_prelude(self, "text_of_int");
+                                }
+                            }
+                            Ty::F64 => {
+                                if self.ann.format_syms.text_of_f64.is_none() {
+                                    self.ann.format_syms.text_of_f64 =
+                                        lookup_prelude(self, "text_of_f64");
+                                }
+                            }
+                            other => {
+                                let msg = format!(
+                                    "cannot format `{}` in `f\"...\"`; only `Text`, `Bool`, `F64`, and `I64`/`I32`/`U8`/`U32` can be formatted directly",
+                                    self.show(&other)
+                                );
+                                self.err(Diag::error("TYP008", msg, self.ex(*sub).span));
+                            }
+                        }
+                    }
                 }
                 Ty::Text
             }
@@ -5668,7 +5757,13 @@ impl<'a> BodyCk<'a> {
             Stmt::Assign { target, value, .. } => {
                 let Some(local) = self.local(&target.text) else {
                     self.unknown_name(target);
-                    self.expr(*value, None);
+                    if let ExprKind::Binary(_, lhs, rhs) = &self.ex(*value).kind
+                        && self.ex(*lhs).span == target.span
+                    {
+                        self.expr(*rhs, None);
+                    } else {
+                        self.expr(*value, None);
+                    }
                     return Exit::Falls;
                 };
                 let index = self.locals.find(&target.text).expect("found above");
@@ -5678,7 +5773,13 @@ impl<'a> BodyCk<'a> {
                         target.text
                     );
                     self.err(Diag::error("CLO001", msg, target.span));
-                    self.expr(*value, None);
+                    if let ExprKind::Binary(_, lhs, rhs) = &self.ex(*value).kind
+                        && self.ex(*lhs).span == target.span
+                    {
+                        self.expr(*rhs, None);
+                    } else {
+                        self.expr(*value, None);
+                    }
                     return Exit::Falls;
                 }
                 let (ty, mutable, kw) = (local.ty.clone(), local.mutable, local.const_kw);
