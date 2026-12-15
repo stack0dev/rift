@@ -61,8 +61,12 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 - **Immediate incremental checks**: 100,000 definitions cold-check in ~85 ms; body edits
   re-check in ~10 µs.
 - **Static stop prover & laws**: `rift stops` proves overflow, divide-by-zero, shift,
-  index, range, and contract sites, eliminates proved checks at runtime and in AOT output,
-  and enforces `proved` modules and `.rift/policy.json` commit gates.
+  index, range, record-field, and contract sites, eliminates proved checks at runtime and
+  in AOT output, tests `law`s with constraint-aware input sampling, and enforces `proved`
+  modules and `.rift/policy.json` commit gates.
+- **Batteries-included ergonomics**: local call-site generic inference (`list_length(xs)`),
+  `f"..."` string interpolation, compound assignment (`+=`, `-=`, `*=`), and 15 built-in
+  lazy `std_*` / `web_*` modules embedded directly in the compiler with zero install.
 - **Deterministic record & replay**: every effect (`io`, `fs`, `net`, `clock`, `random`,
   `env`, `process`, `ffi`), task spawn, channel op, and `select` records to a trace that
   replays identically across thread counts with no live I/O.
@@ -85,7 +89,7 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 - **Agent-native UI** ([packages/rift-ui](packages/rift-ui/)): deterministic Elm-style state/view UI framework compiling to a ~66 KB constant-memory WebAssembly bundle with a minimal browser DOM reconciler (live interactive demo on `rift.stack0.app`).
 - **Coding agent** ([packages/rift-agent](packages/rift-agent/)): general-purpose multi-provider coding agent written in Rift with provider adapters, structured tool execution, and session orchestration.
 - **React & TypeScript bridge** ([packages/rift-react](packages/rift-react/)): run compiled Rift modules in React through WebAssembly (`useRiftWasm`), call HTTP/WebSocket endpoints with typed hooks, and generate declarations with `rift ts-types`.
-- **Standard library** ([packages/rift-std](packages/rift-std/)): pure-Rift `std_path`, `std_url`, `std_csv`, `std_toml`, `std_regex`, `std_time`, and `std_cli`.
+- **Standard library** ([packages/rift-std](packages/rift-std/)): pure-Rift `std_json`, `std_path`, `std_url`, `std_csv`, `std_toml`, `std_regex`, `std_time`, and `std_cli` — embedded lazily in the compiler (along with `web_http`, `web_client`, `web_html`, `web_auth`, `web_mw`, `web_webhook`, and `web_ws`) for zero-install `import`.
 - **3D CAD, roof meshes & rendering** ([packages/rift-3d](packages/rift-3d/)): zero-dependency pure-Rift SDF/CSG CAD engine, exact-polygon 3D roof/house builder with textured multi-material `.glb` + OBJ/MTL/PNG export, 3D roof geometry defect validator (`roof_check`), multi-core studio PNG raymarcher & triangle raytracer, and watertight binary STL/OBJ/GLB exporters — compiles natively or to standalone zero-import WebAssembly (`rift build --wasm --js`). Includes a live browser studio server ([packages/rift-3d-examples/studio](packages/rift-3d-examples/studio/)).
 - **Computer vision** ([packages/rift-vision](packages/rift-vision/)): zero-dependency pure-Rift PNG encoding and stored-DEFLATE 8-bit RGB PNG decoding, Gaussian blur, Sobel gradients, Canny edge detection, Otsu thresholding, morphological ops, Standard Hough line detection, Manhattan orientation estimation, and connected-component labeling.
 - **Editor extension** ([editors/vscode](editors/vscode/)): syntax highlighting and `rift lsp` integration for VS Code and Grok Build (diagnostics, hover, quick fixes, formatting, go-to-definition).
@@ -209,8 +213,8 @@ unstarted jobs left on a queue when a run stops are freed with their arguments.
 
 - Every top-level definition starts at column 0, so a file splits into definitions
   without parsing. Each definition parses on its own.
-- Signatures are explicit and type arguments in calls are written out, so each body
-  checks against signatures only. No inference crosses a function boundary.
+- Signatures are explicit and call-site generic inference stays local to each call, so
+  each body checks against signatures only. No inference crosses a function boundary.
 - No macros, compile-time code, overloading, implicit conversions, or trait search.
 - Definitions have stable ids. The store records what each signature and body read.
   A body edit re-checks one body. A signature edit re-checks the bodies that use it,

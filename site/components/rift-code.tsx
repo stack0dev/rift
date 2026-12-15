@@ -2,13 +2,14 @@ import React from "react";
 
 const KEYWORDS = new Set([
   "module", "import", "proved", "profile", "type", "record", "union", "function", "law",
-  "extern", "requires", "ensures", "example", "effects", "replaced_by", "return", "const",
-  "var", "if", "else", "while", "for", "in", "break", "continue", "match", "spawn",
-  "select", "after", "as", "fn", "linear", "nominal", "inout", "repr", "true", "false",
+  "lemma", "extern", "requires", "ensures", "example", "effects", "replaced_by", "return",
+  "const", "var", "if", "else", "while", "for", "in", "break", "continue", "match", "spawn",
+  "select", "after", "as", "fn", "linear", "consume", "nominal", "inout", "repr", "true",
+  "false",
 ]);
 
 const TOKEN =
-  /(\/\/[^\n]*)|(b"(?:[^"\\]|\\.)*"|b'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|([\s\S])/g;
+  /(\/\/[^\n]*)|(f"(?:[^"\\]|\\.)*"|b"(?:[^"\\]|\\.)*"|b'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|([\s\S])/g;
 
 function tokenClass(m: RegExpMatchArray): string | null {
   if (m[1]) return "text-faint italic";
