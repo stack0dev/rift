@@ -621,11 +621,16 @@ fn duration_conversions_check_the_exact_input_limits_at_the_call() {
 }
 
 #[test]
-fn strict_checks_prove_every_path_url_and_csv_function() {
+fn strict_checks_prove_every_time_path_url_and_csv_function() {
     let dir = TestDir::new("stdlib_strict");
     // Check the source files directly to include functions that no example calls.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/rift-std");
-    for name in ["std_path.rift", "std_url.rift", "std_csv.rift"] {
+    for name in [
+        "std_time.rift",
+        "std_path.rift",
+        "std_url.rift",
+        "std_csv.rift",
+    ] {
         std::fs::copy(root.join(name), dir.join(name)).unwrap();
     }
     let check = rift_cli(&dir, &["check", "--deny-open", "."]);
@@ -673,4 +678,43 @@ function main() -> Unit effects { io } {
     let text = String::from_utf8(run.stdout).unwrap();
     assert!(text.contains("--help  Show help"));
     assert!(text.ends_with("été.txt\n"));
+}
+
+#[test]
+fn days_from_civil_checks_the_partial_years_at_each_i64_limit() {
+    let dir = TestDir::new("civil_day_limits");
+    for (year, month, day, expected) in [
+        (-25252734927764586_i64, 12, 31, None),
+        (-25252734927764585, 5, 31, None),
+        (-25252734927764585, 6, 6, None),
+        (-25252734927764585, 6, 7, Some(i64::MIN)),
+        (-25252734927764585, 6, 8, Some(i64::MIN + 1)),
+        (25252734927768524, 7, 26, Some(i64::MAX - 1)),
+        (25252734927768524, 7, 27, Some(i64::MAX)),
+        (25252734927768524, 7, 28, None),
+        (25252734927768524, 8, 1, None),
+        (25252734927768525, 1, 1, None),
+    ] {
+        let call = format!("std_time.days_from_civil({year}, {month}, {day})");
+        let src = format!(
+            "module app\nimport std_time\nfunction main() -> Unit effects {{ io }} {{ print(text_of_int({call})) }}\n"
+        );
+        std::fs::write(dir.join("app.rift"), &src).unwrap();
+        let check = rift_cli(&dir, &["check", "--deny-open", "."]);
+        if let Some(days) = expected {
+            assert!(check.status.success(), "{call}: {check:?}");
+            let run = rift_cli(&dir, &["run", "."]);
+            assert!(run.status.success(), "{call}: {run:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&run.stdout).trim(),
+                days.to_string()
+            );
+        } else {
+            assert!(!check.status.success(), "{call}: {check:?}");
+            assert!(
+                String::from_utf8_lossy(&check.stdout).contains("1 fail"),
+                "{call}: {check:?}"
+            );
+        }
+    }
 }

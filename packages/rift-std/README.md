@@ -43,6 +43,10 @@ The UTC conversions support every signed 64-bit millisecond timestamp.
 `to_unix_ms` returns an error for a date outside that range.
 `unix_days` rounds down, so the last millisecond of 1969 is on day −1.
 The `ms_of_*` functions require a result that fits in an `I64`.
+`days_from_civil` counts days from 1970-01-01. Its range starts on June 7
+of year −25252734927764585 and ends on July 27 of year 25252734927768524.
+Use `days_in_month` to validate the day before you call it.
+The complete `std_time` module passes `rift check --deny-open`.
 
 ## URLs and query strings (`std_url`)
 

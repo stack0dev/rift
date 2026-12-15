@@ -23,12 +23,16 @@ requires b > 0
 function mod_floor(a: I64, b: I64) -> I64
 requires b > 0
 ensures result >= 0 && result < b
+example mod_floor(-9223372036854775808, 9223372036854775807) == 9223372036854775806
+example mod_floor(-7, 7) == 0
+example mod_floor(-1, 7) == 6
 {
-  const r = a % b
-  if r < 0 {
-    return r + b
+  if a < 0 {
+    // Reflect both the input and the remainder. This also works at I64.MIN.
+    const r = (-1 - a) % b
+    return b - 1 - r
   }
-  return r
+  return a % b
 }
 
 /// Whether `year` is a leap year in the proleptic Gregorian calendar.
@@ -69,17 +73,35 @@ example days_in_month(2026, 13) == 0
 }
 
 /// Days since 1970-01-01 using Howard Hinnant's O(1) civil calendar algorithm.
+/// The first and last years include only dates whose day count fits in I64.
 function days_from_civil(year: I64, month: I64, day: I64) -> I64
 requires month >= 1 && month <= 12
 requires day >= 1 && day <= 31
+requires year >= -25252734927764585 && year <= 25252734927768524
+requires year > -25252734927764585 || month > 6 || (month == 6 && day >= 7)
+requires year < 25252734927768524 || month < 7 || (month == 7 && day <= 27)
+example days_from_civil(-25252734927764585, 6, 7) == -9223372036854775808
+example days_from_civil(25252734927768524, 7, 27) == 9223372036854775807
 {
   const y = if month <= 2 { year - 1 } else { year }
-  const era = div_floor(y, 400)
+  const era = if y < 0 { (y - 399) / 400 } else { y / 400 }
   const yoe = mod_floor(y, 400)
   const mp = if month > 2 { month - 3 } else { month + 9 }
   const doy = (153 * mp + 2) / 5 + day - 1
   const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-  return era * 146097 + doe - 719468
+  // The epoch is 719468 days after March 1 of year zero.
+  // Divide each I64 limit plus 719468 by 146097 to get these
+  // partial eras and their boundary days. Count only days inside
+  // the range. The date requirements exclude earlier and later dates.
+  if era == -63131837319412 {
+    return -9223372036854775808 + int_max(0, doe - 78624)
+  }
+  if era == 63131837319421 {
+    return 9223372036854775807 - int_max(0, 45438 - doe)
+  }
+  // Shift five eras before multiplying so the product fits.
+  // Five eras minus 719468 days leaves 11017 days.
+  return (era - 5) * 146097 + (doe + 11017)
 }
 
 /// Count whole days since 1970. Round negative timestamps down.
@@ -115,11 +137,14 @@ example from_unix_ms(951782400000) == (DateTime { year: 2000, month: 2, day: 29,
   const days = unix_days(ms)
   const rem_ms = mod_floor(ms, 86400000)
   const z = days + 719468
-  const era = div_floor(z, 146097)
+  const era = if z < 0 { (z - 146096) / 146097 } else { z / 146097 }
   const doe = mod_floor(z, 146097)
-  const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-  const y = yoe + era * 400
-  const doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  // Each 400-year era starts on March 1. Restore the three
+  // skipped leap days so each group of four years has 1461 days.
+  const adjusted = doe + int_min(doe / 36524, 3)
+  const cycle_day = adjusted % 1461
+  const y = era * 400 + (adjusted / 1461) * 4 + int_min(cycle_day / 365, 3)
+  const doy = if cycle_day == 1460 { 365 } else { cycle_day % 365 }
   const mp = (5 * doy + 2) / 153
   const day = doy - (153 * mp + 2) / 5 + 1
   const month = if mp < 10 { mp + 3 } else { mp - 9 }
