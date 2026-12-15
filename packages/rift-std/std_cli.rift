@@ -271,7 +271,6 @@ example text_contains(format_help(CliSpec { name: "tool", summary: "Run tasks", 
   if list_length<OptionSpec>(spec.options) > 0 {
     lines = list_push<Text>(lines, "")
     lines = list_push<Text>(lines, "Options:")
-    var labels: List<Text> = []
     var max_len = 0
     for opt in spec.options {
       const label = option_label(opt)
@@ -279,14 +278,11 @@ example text_contains(format_help(CliSpec { name: "tool", summary: "Run tasks", 
       if l > max_len {
         max_len = l
       }
-      labels = list_push<Text>(labels, label)
     }
-    var idx = 0
     for opt in spec.options {
-      const label = labels[idx]
+      const label = option_label(opt)
       const pad = repeat_spaces(max_len - text_length(label) + 2)
       lines = list_push<Text>(lines, "  " + label + pad + opt.help)
-      idx = idx + 1
     }
   }
   return text_join(lines, "\n")

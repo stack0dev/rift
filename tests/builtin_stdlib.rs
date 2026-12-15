@@ -553,3 +553,26 @@ requires y >= -1000 && y <= 1000
         String::from_utf8_lossy(&check.stderr)
     );
 }
+
+#[test]
+fn strict_checks_prove_basename_and_help_with_options() {
+    let dir = TestDir::new("builtin_std_paths_help");
+    let src = r#"module app
+import std_path
+import std_cli
+
+function main() -> Unit effects { io } {
+  const opt = std_cli.OptionSpec { name: "help", short: None, takes_value: false, help: "Show help" }
+  print(std_cli.format_help(std_cli.CliSpec { name: "paths", summary: "Read paths", options: [opt] }))
+  print(std_path.basename("文書/été.txt/"))
+}
+"#;
+    std::fs::write(dir.join("app.rift"), src).unwrap();
+    let check = rift_cli(&dir, &["check", "--deny-open", "."]);
+    assert!(check.status.success(), "{check:?}");
+    let run = rift_cli(&dir, &["run", "."]);
+    assert!(run.status.success(), "{run:?}");
+    let text = String::from_utf8(run.stdout).unwrap();
+    assert!(text.contains("--help  Show help"));
+    assert!(text.ends_with("été.txt\n"));
+}

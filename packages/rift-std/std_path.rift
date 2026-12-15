@@ -100,6 +100,7 @@ example join("a/b", "../c") == "a/c"
 function basename(path: Text) -> Text
 example basename("/a/b/file.txt") == "file.txt"
 example basename("/a/b/") == "b"
+example basename("録画/été.mov/") == "été.mov"
 example basename("/") == "/"
 example basename("file.txt") == "file.txt"
 example basename("") == ""
@@ -112,7 +113,11 @@ example basename("") == ""
     return "/"
   }
   return match find_last_char(trimmed, "/") {
-    Some(slash) => text_slice(trimmed, slash + 1, text_length(trimmed))
+    Some(slash) => {
+      if slash >= 0 && slash < text_length(trimmed) {
+        text_slice(trimmed, slash + 1, text_length(trimmed))
+      } else { trimmed }
+    }
     None => trimmed
   }
 }
