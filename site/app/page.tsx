@@ -202,7 +202,7 @@ export default function Home() {
             {" "}Lower values are better. A result is close when the middle 50% of the samples overlap.
             {" "}Compare Rift builds on <Out href={SCORECARD + "#file-reads-in-the-native-runner"}>file reads</Out>,
             {" "}<Out href={SCORECARD + "#unicode-positions-in-the-native-runner"}>Unicode text</Out>,
-            {" "}<Out href={SCORECARD + "#calendar-dates-in-the-native-runner"}>calendar dates</Out>,
+            {" "}<Out href={SCORECARD + "#decimal-output-in-the-native-runner"}>decimal output</Out>,
             {" "}and <Out href={SCORECARD + "#native-runner-comparisons"}>other workloads</Out>.
           </>}
         >

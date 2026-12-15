@@ -28,6 +28,29 @@ The runner checks each answer against its fixture. Run
 The check rejects missing or repeated runs and inconsistent answers.
 Omit `--check` to generate the tables from the recorded samples.
 
+### Decimal output in the native runner
+
+Save the older release binary as `target/rift-before`. Choose a new output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/decimals.py --baseline target/rift-before --output target/decimals.csv
+```
+
+The [program](controls/decimals.rift) divides 200,000 consecutive integers
+from −100,000 through 99,999 by a fixed divisor. It writes one number per
+line or one JSON array. The text cases use divisors of 1, 100, 10,000 and 7.
+The fixed cases print two decimal places. Division by 8 includes exact ties.
+Division by 1,000 includes values on either side of a rounding boundary.
+The arrays use divisors of 100 and 7.
+
+The runner compares the SHA-256 digest of the output with a reference
+from Python. It uses `repr` for ordinary numbers and `format(x, ".2f")`
+for fixed output. It changes `-0.00` to `0.00` for Rift's fixed format.
+It also checks the core JSON, n-body and string programs. Each sample
+includes startup, compilation and output. Each build runs once to warm
+up. The runner randomizes the order in each of 21 pairs.
+
 ### File reads in the native runner
 
 Save the older release binary as `target/rift-before`. Use an unused output path.
