@@ -555,6 +555,36 @@ requires y >= -1000 && y <= 1000
 }
 
 #[test]
+fn duration_conversions_check_the_exact_input_limits_at_the_call() {
+    let dir = TestDir::new("duration_limits");
+    for (unit, scale) in [
+        ("seconds", 1000),
+        ("minutes", 60000),
+        ("hours", 3600000),
+        ("days", 86400000),
+    ] {
+        let low = i64::MIN / scale;
+        let high = i64::MAX / scale;
+        for n in [low - 1, low, high, high + 1] {
+            let src = format!(
+                "module app\nimport std_time\nfunction convert() -> I64 {{ return std_time.ms_of_{unit}({n}) }}\n"
+            );
+            std::fs::write(dir.join("app.rift"), &src).unwrap();
+            let check = rift_cli(&dir, &["check", "--deny-open", "."]);
+            if n.checked_mul(scale).is_some() {
+                assert!(check.status.success(), "{src}: {check:?}");
+            } else {
+                assert!(!check.status.success(), "{src}: {check:?}");
+                assert!(
+                    String::from_utf8_lossy(&check.stdout).contains("1 fail"),
+                    "{src}: {check:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn strict_checks_prove_every_path_url_and_csv_function() {
     let dir = TestDir::new("stdlib_strict");
     // Check the source files directly to include functions that no example calls.

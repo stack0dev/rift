@@ -17,11 +17,13 @@ fn core_module_paths() -> Vec<PathBuf> {
 }
 
 fn cli(command: &str, paths: &[&Path]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .arg(command)
-        .args(paths)
-        .output()
-        .unwrap();
+    let output = common::bounded("rift standard library check", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .arg(command)
+            .args(paths)
+            .output()
+            .unwrap()
+    });
     let report = String::from_utf8(output.stdout).unwrap();
     assert!(
         output.status.success(),
@@ -76,6 +78,77 @@ fn core_modules_check_cleanly_and_manifest_installs() {
         "{}\n{}",
         String::from_utf8_lossy(&add.stdout),
         String::from_utf8_lossy(&add.stderr)
+    );
+}
+
+#[test]
+fn std_time_round_trips_the_partial_days_at_both_i64_limits() {
+    check_with_core(
+        "std-time-limits",
+        r#"module time_limits
+import std_time
+
+function endpoints() -> Bool
+example endpoints()
+{
+  const first = std_time.DateTime { year: -292275055, month: 5, day: 16, hour: 16, minute: 47, second: 4, ms: 192 }
+  const last = std_time.DateTime { year: 292278994, month: 8, day: 17, hour: 7, minute: 12, second: 55, ms: 807 }
+  const err: Result<I64, Text> = Err("timestamp out of I64 range")
+  return std_time.from_unix_ms(-9223372036854775808) == first &&
+    std_time.from_unix_ms(9223372036854775807) == last &&
+    std_time.to_unix_ms(first) == Ok(-9223372036854775808) &&
+    std_time.to_unix_ms(last) == Ok(9223372036854775807) &&
+    std_time.to_unix_ms(std_time.DateTime { ..first, ms: 191 }) == err &&
+    std_time.to_unix_ms(std_time.DateTime { ..first, day: 15 }) == err &&
+    std_time.to_unix_ms(std_time.DateTime { ..last, ms: 808 }) == err &&
+    std_time.to_unix_ms(std_time.DateTime { ..last, day: 18 }) == err
+}
+
+function round_trips() -> Bool
+example round_trips()
+{
+  for ms in [-9223372036854775807, -9223372036828800001, -9223372036828800000,
+             -62167219200001, -62167219200000, -86400001, -86400000, -1, 0, 1,
+             86400000, 253402300799999, 9223372036828800000, 9223372036854775806] {
+    if std_time.to_unix_ms(std_time.from_unix_ms(ms)) != Ok(ms) { return false }
+  }
+  return true
+}
+"#,
+    );
+}
+
+#[test]
+fn std_time_checks_every_digit_and_truncates_the_fraction() {
+    check_with_core(
+        "std-time-digits",
+        r#"module time_digits
+import std_time
+
+function invalid_digits() -> Bool
+example invalid_digits()
+{
+  const valid = "2024-02-29T23:59:59+01:30"
+  for i in [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 23, 24] {
+    for bad in ["/", ":", "９", "é"] {
+      const text = text_slice(valid, 0, i) + bad + text_slice(valid, i + 1, text_length(valid))
+      if std_time.parse_rfc3339(text) != Err("expected digit in timestamp") { return false }
+    }
+  }
+  return true
+}
+
+function long_fraction() -> Bool
+example long_fraction()
+{
+  var fraction = "9"
+  while text_length(fraction) < 100000 { fraction = fraction + fraction }
+  const prefix = "1970-01-01T00:00:00.123" + fraction
+  return std_time.parse_rfc3339(prefix + "Z") == Ok(123) &&
+    std_time.parse_rfc3339(prefix + "xZ") == Err("invalid timezone indicator") &&
+    std_time.parse_rfc3339(prefix + "+05:30") == Ok(-19799877)
+}
+"#,
     );
 }
 

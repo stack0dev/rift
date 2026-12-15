@@ -1,0 +1,38 @@
+module timestamps
+import std_time
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const args = program_args()
+  const input = file_read(args[1])?
+  var sum = 0
+  if args[0] == "dates" {
+    for line in text_lines(input) {
+      const ms = match int_of_text(line) {
+        Some(n) => n
+        None => { return Err("invalid millisecond count") }
+      }
+      const dt = std_time.from_unix_ms(ms)
+      const back = std_time.to_unix_ms(dt)?
+      if back != ms { return Err("date did not round trip") }
+      sum = sum + back + std_time.weekday(ms)
+    }
+  } else if args[0] == "reject" {
+    for line in text_lines(input) {
+      match std_time.parse_rfc3339(line) {
+        Ok(_) => return Err("accepted invalid digits")
+        Err(message) => {
+          if message != "expected digit in timestamp" { return Err(message) }
+          sum = sum + 1
+        }
+      }
+    }
+  } else {
+    for line in text_lines(input) {
+      sum = sum + std_time.parse_rfc3339(line)?
+    }
+  }
+  print(text_of_int(sum))
+  return Ok(())
+}

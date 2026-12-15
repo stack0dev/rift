@@ -20,6 +20,32 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### Timestamps in the native runner
+
+Save the older release binary as `target/rift-before`. Build the new
+revision. Choose an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/timestamps.py --baseline target/rift-before --output target/timestamps.csv
+```
+
+The [timestamp program](controls/timestamps.rift) reads 100,000 rows
+per input. The runner uses Python's `datetime` to prepare the same
+dates for both builds. Each process reads its own input from disk.
+
+- `utc` parses UTC timestamps with whole seconds.
+- `offsets` parses milliseconds with UTC and four nonzero offsets.
+- `reject` replaces a digit in the year, day, minute or second.
+  The program checks the error for each row.
+- `dates` converts Unix milliseconds to calendar dates and back.
+  It checks each result and adds the weekday to the sum.
+- `strings` runs the core string benchmark as a control.
+
+The runner checks each sum, error count or control output. It runs
+each build once to warm up. It measures 21 pairs in random order.
+The timings include startup, compilation and file processing.
+
 ### File paths in the native runner
 
 Save the older release binary as `target/rift-before`. Build the new

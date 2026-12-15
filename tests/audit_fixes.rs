@@ -71,8 +71,7 @@ fn run_rift(what: &str, args: &[&str], cwd: &std::path::Path) -> Output {
 
 #[test]
 fn strict_verification_rejects_unproved_reachable_stdlib_and_accepts_proved_stdlib() {
-    // 1. Proved module calling unproved `std_time.ms_of_days` must FAIL check, --deny-open,
-    //    `rift verify --strict`, and MCP `rift_verify { strict: true }`.
+    // 1. The duration contract distinguishes overflow from an open library site.
     let bad_dir = TestDir::new("audit_strict_stdlib_bad");
     let proved_src = r#"module proof
 proved
@@ -98,8 +97,23 @@ effects { io }
         "proved module calling overflowing std_time.ms_of_days must fail:\n{chk_out}"
     );
     assert!(
-        chk_out.contains("STP001") && chk_out.contains("std_time"),
-        "expected STP001 citing std_time:\n{chk_out}"
+        chk_out.contains("STP002") && chk_out.contains("ms_of_days"),
+        "expected STP002 at the overflowing call:\n{chk_out}"
+    );
+
+    let calendar_src =
+        proved_src.replace("ms_of_days(200000000000)", "days_from_civil(2000, 2, 29)");
+    std::fs::write(bad_dir.join("proof.rift"), calendar_src).unwrap();
+    let open = run_rift("proved calendar check", &["check", "."], &bad_dir);
+    let report = format!(
+        "{}{}",
+        String::from_utf8_lossy(&open.stdout),
+        String::from_utf8_lossy(&open.stderr)
+    );
+    assert!(!open.status.success(), "{report}");
+    assert!(
+        report.contains("STP001") && report.contains("std_time"),
+        "expected STP001 citing std_time:\n{report}"
     );
 
     let ver = run_rift(
@@ -114,7 +128,7 @@ effects { io }
     let ver_json: Json = json::parse(&String::from_utf8(ver.stdout).unwrap()).unwrap();
     assert_eq!(ver_json.get("ok"), Some(&Json::Bool(false)));
 
-    // 2. Non-`proved` module calling `std_time.ms_of_days`:
+    // 2. Non-`proved` module calling `std_time.days_from_civil`:
     //    - plain `rift check .` passes with 0 errors and 0 reported open sites (no stdlib noise)
     //    - `rift check --deny-open .` fails with STP001
     //    - `rift verify --strict .` fails
@@ -127,7 +141,7 @@ import std_time
 function main() -> Unit
 effects { io }
 {
-  print(text_of_int(std_time.ms_of_days(1)))
+  print(text_of_int(std_time.days_from_civil(2000, 2, 29)))
 }
 "#;
     std::fs::write(unproved_dir.join("app.rift"), unproved_src).unwrap();
@@ -722,7 +736,7 @@ function second_lint(x: I64) -> I64 {
     );
 
     // 2. `Project::transact` with `block_open_stops: true` must reject an edit introducing
-    //    a call to an unproved embedded stdlib function (`std_time.ms_of_days`), matching `rift_verify`.
+    //    a call to an unproved embedded stdlib function, matching `rift_verify`.
     let pol_dir = TestDir::new("audit_transact_policy_stdlib");
     std::fs::create_dir_all(pol_dir.join(".rift")).unwrap();
     std::fs::write(
@@ -743,7 +757,8 @@ function second_lint(x: I64) -> I64 {
         .transact(
             vec![Op::Replace {
                 symbol: "app.safe".into(),
-                text: "function safe() -> I64 {\n  return std_time.ms_of_days(1)\n}".into(),
+                text: "function safe() -> I64 {\n  return std_time.days_from_civil(2000, 2, 29)\n}"
+                    .into(),
                 expected: safe_rev,
             }],
             &TxOptions::default(),
@@ -989,7 +1004,8 @@ fn freestanding_rejects_f64_remainder_instead_of_emitting_division() {
 
 #[test]
 fn build_deny_open_nested_policy_undecided_laws_and_array_not_analysed() {
-    // 1. `rift build --deny-open` must reject unproved reachable embedded stdlib sites.
+    // 1. A day count within the declared range now proves the multiplication.
+    // A calendar conversion still reaches unproved sites in the embedded module.
     let std_dir = TestDir::new("audit_build_deny_open_std");
     std::fs::write(
         std_dir.join("app.rift"),
@@ -997,6 +1013,17 @@ fn build_deny_open_nested_policy_undecided_laws_and_array_not_analysed() {
     )
     .unwrap();
     let out_bin = std_dir.join("app_out");
+    let proved = run_rift(
+        "build deny-open proved duration",
+        &["build", "--deny-open", "-o", out_bin.to_str().unwrap(), "."],
+        &std_dir,
+    );
+    assert!(proved.status.success(), "{proved:?}");
+    std::fs::write(
+        std_dir.join("app.rift"),
+        "module app\n\nimport std_time\n\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_int(std_time.days_from_civil(2000, 2, 29)))\n}\n",
+    )
+    .unwrap();
     let b = run_rift(
         "build deny-open stdlib",
         &["build", "--deny-open", "-o", out_bin.to_str().unwrap(), "."],

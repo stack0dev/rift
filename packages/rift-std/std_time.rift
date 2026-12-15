@@ -12,17 +12,18 @@ type DateTime = record {
 }
 
 /// Floor division of `a` by positive `b`.
-function div_floor(a: I64, b: I64) -> I64 {
-  const q = a / b
-  const r = a % b
-  if r < 0 {
-    return q - 1
-  }
-  return q
+function div_floor(a: I64, b: I64) -> I64
+requires b > 0
+{
+  if a < 0 { return (a + 1) / b - 1 }
+  return a / b
 }
 
 /// Euclidean remainder of `a` modulo positive `b`, always in `0..b`.
-function mod_floor(a: I64, b: I64) -> I64 {
+function mod_floor(a: I64, b: I64) -> I64
+requires b > 0
+ensures result >= 0 && result < b
+{
   const r = a % b
   if r < 0 {
     return r + b
@@ -43,6 +44,7 @@ example is_leap_year(0)
 
 /// The number of days in `month` (1..=12) of `year`, or 0 for an invalid month.
 function days_in_month(year: I64, month: I64) -> I64
+ensures result >= 0 && result <= 31
 example days_in_month(2024, 2) == 29
 example days_in_month(2025, 2) == 28
 example days_in_month(2000, 2) == 29
@@ -67,38 +69,54 @@ example days_in_month(2026, 13) == 0
 }
 
 /// Days since 1970-01-01 using Howard Hinnant's O(1) civil calendar algorithm.
-function days_from_civil(year: I64, month: I64, day: I64) -> I64 {
+function days_from_civil(year: I64, month: I64, day: I64) -> I64
+requires month >= 1 && month <= 12
+requires day >= 1 && day <= 31
+{
   const y = if month <= 2 { year - 1 } else { year }
   const era = div_floor(y, 400)
-  const yoe = y - era * 400
+  const yoe = mod_floor(y, 400)
   const mp = if month > 2 { month - 3 } else { month + 9 }
   const doy = (153 * mp + 2) / 5 + day - 1
   const doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
   return era * 146097 + doe - 719468
 }
 
+/// Count whole days since 1970. Round negative timestamps down.
+function unix_days(ms: I64) -> I64
+ensures result >= -106751991168 && result <= 106751991167
+example unix_days(-9223372036854775808) == -106751991168
+example unix_days(-86400001) == -2
+example unix_days(9223372036854775807) == 106751991167
+{
+  if ms < 0 { return (ms + 1) / 86400000 - 1 }
+  return ms / 86400000
+}
+
 /// Day of the week for Unix timestamp `ms` (0 = Sunday, 1 = Monday, ..., 6 = Saturday).
 function weekday(ms: I64) -> I64
+ensures result >= 0 && result < 7
 example weekday(0) == 4
 example weekday(-86400000) == 3
 example weekday(1796265000000) == 4
 {
-  const days = div_floor(ms, 86400000)
+  const days = unix_days(ms)
   return mod_floor(days + 4, 7)
 }
 
 /// Convert Unix timestamp `ms` (milliseconds since 1970-01-01T00:00:00Z) to UTC `DateTime`.
 /// Supports dates before and after 1970 using Howard Hinnant's O(1) civil calendar algorithm.
 function from_unix_ms(ms: I64) -> DateTime
+ensures result.month >= 1 && result.month <= 12
 example from_unix_ms(0) == (DateTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 })
 example from_unix_ms(-1) == (DateTime { year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59, ms: 999 })
 example from_unix_ms(951782400000) == (DateTime { year: 2000, month: 2, day: 29, hour: 0, minute: 0, second: 0, ms: 0 })
 {
-  const days = div_floor(ms, 86400000)
+  const days = unix_days(ms)
   const rem_ms = mod_floor(ms, 86400000)
   const z = days + 719468
   const era = div_floor(z, 146097)
-  const doe = z - era * 146097
+  const doe = mod_floor(z, 146097)
   const yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
   const y = yoe + era * 400
   const doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
@@ -127,6 +145,8 @@ function to_unix_ms(dt: DateTime) -> Result<I64, Text>
 example to_unix_ms(DateTime { year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, ms: 0 }) == Ok(0)
 example to_unix_ms(DateTime { year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59, ms: 999 }) == Ok(-1)
 example to_unix_ms(DateTime { year: 1900, month: 2, day: 29, hour: 0, minute: 0, second: 0, ms: 0 }) == Err("day out of range")
+example to_unix_ms(from_unix_ms(-9223372036854775808)) == Ok(-9223372036854775808)
+example to_unix_ms(from_unix_ms(9223372036854775807)) == Ok(9223372036854775807)
 {
   if dt.year < -292275055 || dt.year > 292278994 {
     return Err("year out of I64 millisecond range")
@@ -151,12 +171,17 @@ example to_unix_ms(DateTime { year: 1900, month: 2, day: 29, hour: 0, minute: 0,
     return Err("millisecond out of range")
   }
   const days = days_from_civil(dt.year, dt.month, dt.day)
-  const day_ms = match int_mul_checked(days, 86400000) {
-    Some(v) => v
-    None => { return Err("timestamp out of I64 range") }
+  // These are the first and last days that contain an I64 timestamp.
+  if days < -106751991168 || days > 106751991167 {
+    return Err("timestamp out of I64 range")
   }
+  // Midnight on the first day is below the I64 minimum.
+  // For dates before the epoch, count back from the next midnight.
+  const midnight = if days < 0 { days + 1 } else { days }
+  const day_ms = midnight * 86400000
   const time_ms = ((dt.hour * 3600 + dt.minute * 60 + dt.second) * 1000) + dt.ms
-  return match int_add_checked(day_ms, time_ms) {
+  const offset = if days < 0 { time_ms - 86400000 } else { time_ms }
+  return match int_add_checked(day_ms, offset) {
     Some(v) => Ok(v)
     None => Err("timestamp out of I64 range")
   }
@@ -200,21 +225,46 @@ example format_rfc3339_ms(-1) == "1969-12-31T23:59:59.999Z"
   return format_rfc3339(from_unix_ms(ms))
 }
 
-function parse_fixed_digits(codes: List<I64>, start: I64, count: I64) -> Result<I64, Text> {
-  if start < 0 || start + count > list_length<I64>(codes) {
+function parse_fixed_digits(codes: List<I64>, start: I64, count: I64) -> Result<I64, Text>
+example parse_fixed_digits(text_codes("a42"), 1, 2) == Ok(42)
+example parse_fixed_digits(text_codes("9223372036854775807"), 0, 19) == Ok(9223372036854775807)
+example parse_fixed_digits(text_codes("9223372036854775808"), 0, 19) == Err("timestamp field out of I64 range")
+example parse_fixed_digits(text_codes("9999999999999999999"), 0, 19) == Err("timestamp field out of I64 range")
+example parse_fixed_digits([48], 1, 9223372036854775807) == Err("unexpected end of timestamp")
+{
+  const n = list_length<I64>(codes)
+  if start < 0 || start > n || count < 0 || count > n - start {
     return Err("unexpected end of timestamp")
   }
   var acc = 0
-  var i = 0
-  while i < count {
-    const c = codes[start + i]
+  var pos = start
+  var remaining = count
+  while remaining > 0 && pos < n {
+    const c = codes[pos]
     if c < 48 || c > 57 {
       return Err("expected digit in timestamp")
     }
-    acc = acc * 10 + (c - 48)
-    i = i + 1
+    const digit = c - 48
+    const tens = match int_mul_checked(acc, 10) {
+      Some(value) => value
+      None => { return Err("timestamp field out of I64 range") }
+    }
+    acc = match int_add_checked(tens, digit) {
+      Some(value) => value
+      None => { return Err("timestamp field out of I64 range") }
+    }
+    pos = pos + 1
+    remaining = remaining - 1
   }
   return Ok(acc)
+}
+
+/// Read two decimal digits. Return -1 if either character is not a digit.
+function digit_pair(a: I64, b: I64) -> I64
+ensures result >= -1 && result <= 99
+{
+  if a < 48 || a > 57 || b < 48 || b > 57 { return -1 }
+  return (a - 48) * 10 + (b - 48)
 }
 
 /// Parse an RFC 3339 timestamp (`YYYY-MM-DD[T|t| ]HH:MM:SS[.fff...][Z|z|+HH:MM|-HH:MM]`)
@@ -240,28 +290,36 @@ example parse_rfc3339("1900-02-29T00:00:00Z") == Err("day out of range")
   if codes[13] != 58 || codes[16] != 58 {
     return Err("expected ':' in time")
   }
-  const year = parse_fixed_digits(codes, 0, 4)?
-  const month = parse_fixed_digits(codes, 5, 2)?
-  const day = parse_fixed_digits(codes, 8, 2)?
-  const hour = parse_fixed_digits(codes, 11, 2)?
-  const minute = parse_fixed_digits(codes, 14, 2)?
-  const second = parse_fixed_digits(codes, 17, 2)?
+  const century = digit_pair(codes[0], codes[1])
+  const yy = digit_pair(codes[2], codes[3])
+  const month = digit_pair(codes[5], codes[6])
+  const day = digit_pair(codes[8], codes[9])
+  const hour = digit_pair(codes[11], codes[12])
+  const minute = digit_pair(codes[14], codes[15])
+  const second = digit_pair(codes[17], codes[18])
+  if century < 0 || yy < 0 || month < 0 || day < 0 || hour < 0 || minute < 0 || second < 0 {
+    return Err("expected digit in timestamp")
+  }
+  const year = century * 100 + yy
 
   var pos = 19
   var millis = 0
   if pos < n && codes[pos] == 46 {
     pos = pos + 1
     const frac_start = pos
-    var scale = 100
     while pos < n && codes[pos] >= 48 && codes[pos] <= 57 {
-      if scale >= 1 {
-        millis = millis + (codes[pos] - 48) * scale
-        scale = scale / 10
-      }
       pos = pos + 1
     }
     if pos == frac_start {
       return Err("expected digits after '.'")
+    }
+    // Validate the whole fraction but keep only the first three digits.
+    millis = (codes[frac_start] - 48) * 100
+    if frac_start + 1 < pos {
+      millis = millis + (codes[frac_start + 1] - 48) * 10
+    }
+    if frac_start + 2 < pos {
+      millis = millis + (codes[frac_start + 2] - 48)
     }
   }
 
@@ -279,8 +337,11 @@ example parse_rfc3339("1900-02-29T00:00:00Z") == Err("day out of range")
     if pos + 6 != n || codes[pos + 3] != 58 {
       return Err("invalid timezone offset format")
     }
-    const off_h = parse_fixed_digits(codes, pos + 1, 2)?
-    const off_m = parse_fixed_digits(codes, pos + 4, 2)?
+    const off_h = digit_pair(codes[pos + 1], codes[pos + 2])
+    const off_m = digit_pair(codes[pos + 4], codes[pos + 5])
+    if off_h < 0 || off_m < 0 {
+      return Err("expected digit in timestamp")
+    }
     if off_h > 23 || off_m > 59 {
       return Err("timezone offset out of range")
     }
@@ -321,6 +382,7 @@ example format_http_date(1796265000000) == "Thu, 03 Dec 2026 02:30:00 GMT"
 
 /// Convert seconds to milliseconds.
 function ms_of_seconds(n: I64) -> I64
+requires n >= -9223372036854775 && n <= 9223372036854775
 example ms_of_seconds(5) == 5000
 {
   return n * 1000
@@ -328,6 +390,7 @@ example ms_of_seconds(5) == 5000
 
 /// Convert minutes to milliseconds.
 function ms_of_minutes(n: I64) -> I64
+requires n >= -153722867280912 && n <= 153722867280912
 example ms_of_minutes(2) == 120000
 {
   return n * 60000
@@ -335,6 +398,7 @@ example ms_of_minutes(2) == 120000
 
 /// Convert hours to milliseconds.
 function ms_of_hours(n: I64) -> I64
+requires n >= -2562047788015 && n <= 2562047788015
 example ms_of_hours(3) == 10800000
 {
   return n * 3600000
@@ -342,6 +406,7 @@ example ms_of_hours(3) == 10800000
 
 /// Convert days to milliseconds.
 function ms_of_days(n: I64) -> I64
+requires n >= -106751991167 && n <= 106751991167
 example ms_of_days(1) == 86400000
 {
   return n * 86400000

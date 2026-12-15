@@ -39,6 +39,11 @@ const http = std_time.format_http_date(ts)      // "Thu, 29 Feb 2024 07:04:56 GM
 const span = std_time.format_duration(std_time.ms_of_hours(2) + std_time.ms_of_minutes(15))
 ```
 
+The UTC conversions support every signed 64-bit millisecond timestamp.
+`to_unix_ms` returns an error for a date outside that range.
+`unix_days` rounds down, so the last millisecond of 1969 is on day −1.
+The `ms_of_*` functions require a result that fits in an `I64`.
+
 ## URLs and query strings (`std_url`)
 
 ```rift
