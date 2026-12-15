@@ -20,6 +20,31 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### Direct function calls in the native runner
+
+Save the older release binary as `target/rift-before`. Build the new
+revision. Use the same host and an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/calls.py --baseline target/rift-before --output target/calls.csv
+```
+
+The runner starts each build once before measurement. It then runs
+21 pairs per program. It varies the order within each pair and checks
+each result. Each process reads, checks, compiles and runs the source.
+
+- [local](controls/local.rift) calls a function one million times.
+  The function reads a list and adds an offset.
+- [captured](controls/captured.rift) filters 500,000 indices, maps the
+  remaining indices to weights and sums the scores. Each function reads
+  a different list from the enclosing function.
+- [searches](controls/searches.rift) runs three predicates. Each must
+  visit all 500,000 items to find the answer.
+- [escape](controls/escape.rift) passes a function to another function.
+  The loop still calls the function through its value.
+- [records](rift/records.rift) runs the core benchmark without changes.
+
 ### JSON lines in the native runner
 
 Save the older release binary as `target/rift-before`. Build the new
@@ -239,10 +264,15 @@ target/release/rift run bench/lang/controls/labels.rift -- repeated
 target/release/rift run bench/lang/controls/labels.rift -- distinct
 ```
 
-For `records`, the native compiler can call a known function directly
-inside `list_map`, `list_filter`, and `list_fold`. The function must take
-and return scalar values. It can capture numbers and booleans. The
-lookup function that captures a list still uses the general call path.
+For `records`, the native compiler can call the local lookup function
+directly. It can do this when it can identify every use as a call.
+The function can read a captured list. If the program stores or passes
+the function elsewhere, the compiler keeps the function value.
+
+The native compiler can also call a known function directly inside
+`list_map`, `list_filter`, `list_fold`, `list_any`, `list_all` and
+`list_find`. Its arguments and result must be scalars. It can capture
+numbers, booleans and values that it only reads.
 
 The native compiler can also calculate each integer in a `list_range`
 loop from the start and the index. This saves a temporary list in

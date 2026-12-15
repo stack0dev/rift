@@ -1,0 +1,15 @@
+module captured
+
+function main() -> Unit
+effects { io }
+{
+  const weights = [1,2,3,4]
+  const mask = [true,false,true,true]
+  const inputs = list_range(0, 500000)
+  const chosen = list_filter<I64>(inputs, fn(i: I64) -> Bool { return mask[i % 4] })
+  const offset = 1
+  const values = list_map<I64, I64>(chosen, fn(i: I64) -> I64 { return weights[i % 4] + offset })
+  const scale = [2,3,1,4,7,2]
+  const sum = list_fold<I64, I64>(values, 0, fn(a: I64, x: I64) -> I64 { return a + scale[x] })
+  print(text_of_int(sum))
+}

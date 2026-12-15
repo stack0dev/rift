@@ -1,0 +1,14 @@
+module searches
+
+function main() -> Unit
+effects { io }
+{
+  const ns = list_range(0, 500000)
+  const bounds = [0, 499999, 500000]
+  const some = list_any<I64>(ns, fn(x: I64) -> Bool { return x == bounds[1] })
+  const every = list_all<I64>(ns, fn(x: I64) -> Bool { return x < bounds[2] })
+  const found = list_find<I64>(ns, fn(x: I64) -> Bool { return x + 1 == bounds[2] })
+  if some && every {
+    print(text_of_int(option_unwrap_or<I64>(found, -1)))
+  }
+}

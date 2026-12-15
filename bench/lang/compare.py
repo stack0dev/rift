@@ -106,6 +106,31 @@ def compare(program, commands, runs, rng, writer, reference, digest=False, timeo
     return samples
 
 
+def runner_options(parser):
+    parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--rift", type=Path, default=HERE.parents[1] / "target/release/rift")
+    parser.add_argument("--runs", type=int, default=21)
+    parser.add_argument("--output", type=Path, required=True)
+
+
+def compare_runners(parser, args, cases, *, seed, digests=()):
+    """Measure the same source in two native runners. Start a process for each sample."""
+    if args.runs < 1:
+        parser.error("Choose at least one measured run")
+    signal.signal(signal.SIGALRM, timed_out)
+    rng = random.Random(seed)
+    with args.output.open("x", newline="") as output:
+        writer = csv.writer(output, lineterminator="\n")
+        writer.writerow(FIELDS)
+        for name, inputs, expected in cases:
+            commands = {
+                key: [exe, "run", "--native", "typed", *inputs]
+                for key, exe in [("baseline", args.baseline), ("rift", args.rift)]
+            }
+            compare(name, commands, args.runs, rng, writer, expected,
+                    digest=name in digests)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rift", type=Path, default=HERE.parents[1] / "target/release/rift")

@@ -1,0 +1,19 @@
+module escape
+
+function sum(read: fn(I64) -> I64, n: I64) -> I64 {
+  var i = 0
+  var total = 0
+  while i < n {
+    total = total + read(i)
+    i = i + 1
+  }
+  return total
+}
+
+function main() -> Unit
+effects { io }
+{
+  const weights = [1,2,3,4]
+  const read = fn(i: I64) -> I64 { return weights[i % 4] }
+  print(text_of_int(sum(read, 1000000)))
+}

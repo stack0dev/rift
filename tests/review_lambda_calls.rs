@@ -556,3 +556,136 @@ fn function_values_inside_function_values_report_every_frame_at_every_depth() {
         }
     }
 }
+
+#[test]
+fn local_calls_and_list_callbacks_keep_the_original_capture_and_stop_locations() {
+    for (body, stops) in [
+        (
+            r#"
+  var xs = [2, 3, 5]
+  const before = xs
+  const offset = 10
+  const read = fn(i: I64) -> I64 { return before[i] + offset }
+  xs = list_set<I64>(xs, 1, 99)
+  var sum = 0
+  for i in [0, 1, 2] {
+    if i == 1 { sum = sum + read(i) }
+    else { sum = sum + read(0) }
+  }
+  print(text_of_int(sum + xs[1] + read(2)))
+"#,
+            false,
+        ),
+        (
+            r#"
+  const yes = true
+  const ratio = 2.5
+  const multiply = fn(x: F64, up: Bool) -> F64 {
+    if yes && up { return ratio * x }
+    return x / ratio
+  }
+  print(text_of_f64(multiply(5.0, true) + multiply(10.0, false)))
+"#,
+            false,
+        ),
+        (
+            r#"
+  const names = ["東京","Paris"]
+  const label = fn(name: Text) -> Text { return names[0] + name }
+  for name in names { print(label(name)) }
+  print(label("end"))
+"#,
+            false,
+        ),
+        (
+            r#"
+  const numbers = [10,20]
+  const at = fn(i: I64) -> I64 { return numbers[i] }
+  for i in [1, 0, 2] { print(text_of_int(at(i))) }
+"#,
+            true,
+        ),
+        (
+            r#"
+  const weights = [4,0]
+  const divide = fn(i: I64) -> I64 { return 48 / weights[i] }
+  print(text_of_int(divide(0)))
+  print(text_of_int(divide(1)))
+"#,
+            true,
+        ),
+        (
+            r#"
+  const table = [4,1,2,3,0]
+  const mask = [false,true,true,false,true]
+  const delta = 1
+  const indices = list_filter<I64>(table, fn(i: I64) -> Bool { return mask[i] })
+  const ys = list_map<I64,I64>(indices, fn(i: I64) -> I64 { return table[i] + delta })
+  const counts = [7,11,13,17,19]
+  const sum = list_fold<I64,I64>(ys, 0, fn(a: I64, x: I64) -> I64 { return a + counts[x] })
+  print(text_of_int(sum))
+"#,
+            false,
+        ),
+        (
+            r#"
+  const table = [1,0]
+  const a = list_any<I64>([1,0,3], fn(i: I64) -> Bool { return table[i] == 1 })
+  const b = list_all<I64>([0,1,3], fn(i: I64) -> Bool { return table[i] == 1 })
+  const c = list_find<I64>([1,0,3], fn(i: I64) -> Bool { return table[i] == 1 })
+  if a && !b { print(text_of_int(option_unwrap_or<I64>(c, -1))) }
+"#,
+            false,
+        ),
+        (
+            r#"
+  const table = [true, true]
+  const b = list_all<I64>([1,0,2], fn(i: I64) -> Bool { return table[i] })
+  if b { print("unexpected") }
+"#,
+            true,
+        ),
+        (
+            r#"
+  const table = ["ignored"]
+  const out = list_map<I64,I64>([], fn(i: I64) -> I64 { return text_length(table[i]) })
+  print(text_of_int(list_length<I64>(out)))
+"#,
+            false,
+        ),
+    ] {
+        let src = format!("module t\nfunction main() -> Unit effects {{ io }} {{\n{body}\n}}\n");
+        let ws = workspace_of(&src);
+        let full = agree_in_every_mode(&ws, None, body);
+        assert_eq!(full.result.is_err(), stops, "{body} {full:?}");
+        for limit in 0..=full.steps {
+            agree_in_every_mode(&ws, Some(limit), body);
+            no_leak(&ws, Native::Typed, Some(limit), body);
+        }
+    }
+}
+
+#[test]
+fn a_direct_local_call_still_counts_toward_the_nesting_limit() {
+    for (n, stops) in [(1_000, false), (50_100, true)] {
+        let src = format!(
+            r#"module t
+function visit(n: I64) -> I64 {{
+  if n == 0 {{ return 7 }}
+  const next = fn(x: I64) -> I64 {{ return visit(x - 1) }}
+  return next(n)
+}}
+function main() -> Unit effects {{ io }} {{
+  print(text_of_int(visit({n})))
+}}
+"#
+        );
+        let ws = workspace_of(&src);
+        let result = agree_in_every_mode(&ws, None, "recursive local call");
+        assert_eq!(result.result.is_err(), stops);
+        if let Err(error) = result.result {
+            assert!(error.message.contains("nested"));
+            assert!(error.omitted > 0);
+        }
+    }
+}

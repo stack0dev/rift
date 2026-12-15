@@ -757,8 +757,8 @@ fn lift_lambda(
 
 /// Use the same scalar and list optimizations as the ahead-of-time
 /// compiler. Keep the original calling convention at the outer call.
-/// Pass scalar captures after the original arguments. Drop the callback
-/// once if the loop takes it.
+/// Pass captures after the original arguments. The loop borrows
+/// non-scalar captures and drops the callback once if it takes it.
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
@@ -772,12 +772,14 @@ pub(crate) fn list_callback(
     audit: bool,
 ) -> Option<Func> {
     let pos = base.params.len().checked_sub(1)?;
+    let arity = callback.params.len().checked_sub(n_caps)?;
     if !is_unboxable_prim(callback.ret)
-        || !callback
-            .params
-            .iter()
-            .all(|&v| is_unboxable_prim(callback.kind(v)))
-        || !param_is_callable_only(base, pos, callback.params.len().checked_sub(n_caps)?)
+        || callback.params.iter().enumerate().any(|(i, &p)| {
+            let kind = callback.kind(p);
+            !is_unboxable_prim(kind)
+                && !(i >= arity && kind == Kind::Value && callback.borrows.has(i))
+        })
+        || !param_is_callable_only(base, pos, arity)
     {
         return None;
     }
@@ -793,6 +795,11 @@ pub(crate) fn list_callback(
     let param = base.params[pos];
     body.params.insert(pos, param);
     body.borrows = base.borrows;
+    for (i, &param) in body.params.iter().enumerate().skip(pos + 1) {
+        if body.kind(param) == Kind::Value {
+            body.borrows = body.borrows.with(i);
+        }
+    }
     if !base.borrows.has(pos) {
         let span = body.blocks[0].insts.first()?.span;
         body.blocks[0].insts.insert(

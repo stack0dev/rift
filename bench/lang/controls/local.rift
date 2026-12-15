@@ -1,0 +1,16 @@
+module local
+
+function main() -> Unit
+effects { io }
+{
+  const weights = [1,2,3,4]
+  const offset = 1
+  const read = fn(index: I64) -> I64 { return weights[index % 4] + offset }
+  var i = 0
+  var sum = 0
+  while i < 1000000 {
+    sum = sum + read(i)
+    i = i + 1
+  }
+  print(text_of_int(sum))
+}

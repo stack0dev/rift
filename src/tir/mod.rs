@@ -45,6 +45,11 @@
 //! that borrows, the place that owns them keeps them for the call and drops them after.
 
 mod borrow;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod direct;
 mod lend;
 mod live;
 pub(crate) mod loops;
@@ -76,6 +81,11 @@ mod verify;
 pub use lend::{Lending, ParamUse, Taken, To, Uses, param_uses};
 pub use live::{Liveness, Values, liveness};
 pub use lower::{finish, lower_body, lower_tests};
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) use own::insert as insert_ownership;
 pub use prove::Proofs;
 pub use qualify::{Answer, Answers, Qualified, Start, qualifies};
 pub use verify::verify;

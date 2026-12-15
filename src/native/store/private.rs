@@ -3,7 +3,7 @@
 //! code unit. They share its dependency list and invalidation lifetime.
 //! Each call still takes its step and checks the nesting limit.
 use super::{SymbolId, Workspace, typed, typed_form};
-use crate::tir::{Func, Op, Unit, Val};
+use crate::tir::{Func, Kind, Op, Unit, Val};
 use std::collections::HashMap;
 
 /// Private symbols are local to one generation batch. Only direct calls
@@ -36,6 +36,7 @@ impl Copies {
         let mut optimized = None;
         if !ws.audits_proofs() {
             for pass in [
+                crate::tir::direct::lower,
                 crate::tir::split::lower,
                 super::ranges::lower,
                 crate::tir::sums::defer,
@@ -76,6 +77,7 @@ impl Copies {
             return;
         }
         let mut copies = Vec::new();
+        let mut extends_lifetimes = false;
         for (bi, block) in caller.blocks.iter().enumerate() {
             for (ii, inst) in block.insts.iter().enumerate() {
                 let Op::Call {
@@ -97,33 +99,41 @@ impl Copies {
                 let base = typed_form(ws, *func);
                 if !matches!(
                     &*base.name,
-                    "prelude.list_map" | "prelude.list_fold" | "prelude.list_filter"
+                    "prelude.list_map"
+                        | "prelude.list_fold"
+                        | "prelude.list_filter"
+                        | "prelude.list_any"
+                        | "prelude.list_all"
+                        | "prelude.list_find"
                 ) || !base.callees.is_empty()
                     || !base.lambdas.is_empty()
                 {
                     continue;
                 }
                 let callback = &caller.lambdas[index];
-                // A box input is a scalar and dominates the closure and
-                // this call. The original closure still owns all its boxes.
+                let Some(arity) = callback.params.len().checked_sub(captures.len()) else {
+                    continue;
+                };
+                if args.len() + captures.len() > 8 {
+                    continue;
+                }
+                // A scalar box input dominates the call. An owned
+                // capture needs a second reference across MakeClosure.
                 let Some(extra) = captures
                     .iter()
-                    .map(|c| boxed.get(c).copied())
+                    .zip(&callback.params[arity..])
+                    .map(|(&v, &p)| {
+                        let kind = callback.kind(p);
+                        if kind == Kind::Value {
+                            Some(v)
+                        } else {
+                            boxed.get(&v).copied().filter(|&a| caller.kind(a) == kind)
+                        }
+                    })
                     .collect::<Option<Vec<Val>>>()
                 else {
                     continue;
                 };
-                let Some(arity) = callback.params.len().checked_sub(extra.len()) else {
-                    continue;
-                };
-                if args.len() + extra.len() > 8
-                    || extra
-                        .iter()
-                        .zip(&callback.params[arity..])
-                        .any(|(&v, &p)| caller.kind(v) != callback.kind(p))
-                {
-                    continue;
-                }
                 // A lifted body must never create or call a local lambda
                 // under its private symbol.
                 if !callback.has_code()
@@ -155,18 +165,26 @@ impl Copies {
                     copies.push(caller.clone());
                 }
                 let Op::Call {
-                    func: dest, args, ..
+                    func: dest,
+                    args,
+                    borrows,
+                    ..
                 } = &mut copies[0].blocks[bi].insts[ii].op
                 else {
                     unreachable!()
                 };
                 *dest = loop_id;
+                *borrows = body.borrows;
+                extends_lifetimes |= extra.iter().any(|&v| caller.kind(v) == Kind::Value);
                 args.extend(extra);
                 let mut lifted = callback.clone();
                 lifted.symbol = lifted_id;
                 self.owners.extend([*func, id]);
                 copies.extend([body, lifted]);
             }
+        }
+        if extends_lifetimes {
+            crate::tir::insert_ownership(&mut copies[0]);
         }
         if !copies.is_empty() && crate::tir::verify(&copies[0], ws.audits_proofs()).is_ok() {
             self.units.insert(id, copies);
@@ -179,7 +197,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scalar_loops_get_direct_calls_and_owned_captures_keep_dynamic_dispatch() {
+    fn predicates_keep_early_returns_and_borrow_the_captured_list() {
+        let source = include_str!("../../../bench/lang/controls/searches.rift");
+        let (ws, _) = Workspace::build(vec![("searches.rift".into(), source.into())], 1);
+        let id = ws.lookup("searches", "main").unwrap();
+        let mut copies = Copies::default();
+        copies.add(&ws, Unit::Func(id));
+        let funcs = &copies.units[&id];
+        let mut names = Vec::new();
+        for [body, callback] in funcs[1..].as_chunks::<2>().0 {
+            names.push(ws.qualified_name(copies.owner(body.symbol).unwrap()));
+            assert!(body.borrows.has(2));
+            assert!(callback.borrows.has(1));
+            assert!(
+                !body
+                    .blocks
+                    .iter()
+                    .flat_map(|b| &b.insts)
+                    .any(|i| matches!(i.op, Op::CallValue { .. }))
+            );
+        }
+        assert_eq!(
+            names,
+            ["prelude.list_any", "prelude.list_all", "prelude.list_find"]
+        );
+    }
+
+    #[test]
+    fn scalar_loops_get_direct_calls_with_scalar_and_borrowed_captures() {
         let src = r#"module demo
 function main() -> Unit
 effects { io }
@@ -197,7 +242,8 @@ effects { io }
         let mut copies = Copies::default();
         copies.add(&ws, Unit::Func(id));
         let funcs = &copies.units[&id];
-        assert_eq!(funcs.len(), 7);
+        assert_eq!(funcs.len(), 9);
+        assert!(funcs[7].borrows.has(2));
         for [body, callback] in funcs[1..].as_chunks::<2>().0 {
             assert_eq!(copies.owner(callback.symbol), Some(id));
             let original = copies.owner(body.symbol).unwrap();
@@ -219,7 +265,7 @@ effects { io }
                 .filter(|i| matches!(i.op, Op::Call { func, .. } if func == map))
                 .count()
         };
-        assert_eq!(calls(&funcs[0]), 1);
+        assert_eq!(calls(&funcs[0]), 0);
         assert_eq!(calls(typed_form(&ws, id)), 2);
     }
 }
