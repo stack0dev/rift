@@ -383,7 +383,7 @@ fn byte(rng: &mut Rng) -> u8 {
 }
 
 /// The smallest and the largest value of an integer type.
-fn bounds(kind: IntKind) -> (i128, i128) {
+pub fn int_bounds(kind: IntKind) -> (i128, i128) {
     match kind {
         IntKind::I32 => (i32::MIN as i128, i32::MAX as i128),
         IntKind::I64 => (i64::MIN as i128, i64::MAX as i128),
@@ -393,10 +393,61 @@ fn bounds(kind: IntKind) -> (i128, i128) {
     }
 }
 
+fn pick_in(rng: &mut Rng, lo: i128, hi: i128) -> i128 {
+    if lo >= hi {
+        return lo;
+    }
+    let span = (hi - lo) as u128;
+    if span >= u64::MAX as u128 {
+        lo + rng.next_u64() as i128
+    } else {
+        lo + pick(rng, (span + 1) as u64) as i128
+    }
+}
+
+/// An integer of type `kind` inside `[lo, hi]` (clamped to `kind`'s range), mixing
+/// boundary values, full-range uniform draws, and size-scaled draws so constrained
+/// `law` `requires` clauses still test edge cases and large values.
+pub fn int_in_range(kind: IntKind, lo: i128, hi: i128, size: u32, rng: &mut Rng) -> i64 {
+    let (ty_lo, ty_hi) = int_bounds(kind);
+    let lo = lo.max(ty_lo);
+    let hi = hi.min(ty_hi);
+    let n: i128 = if lo >= hi {
+        lo
+    } else {
+        match pick(rng, 8) {
+            0 | 1 => {
+                let edges = [0, 1, -1, lo, lo.saturating_add(1), hi, hi.saturating_sub(1)];
+                let edges: Vec<i128> = edges
+                    .into_iter()
+                    .filter(|e| (lo..=hi).contains(e))
+                    .collect();
+                edges[pick(rng, edges.len() as u64) as usize]
+            }
+            2 => pick_in(rng, lo, hi),
+            _ => {
+                let m = (size as i128) * (size as i128) + 1;
+                if lo <= m && hi >= -m {
+                    pick_in(rng, lo.max(-m), hi.min(m))
+                } else if lo > m {
+                    pick_in(rng, lo, hi.min(lo.saturating_add(m)))
+                } else {
+                    pick_in(rng, lo.max(hi.saturating_sub(m)), hi)
+                }
+            }
+        }
+    };
+    if kind == IntKind::U64 {
+        n as u64 as i64
+    } else {
+        n as i64
+    }
+}
+
 /// An integer of type `kind`, stored as the run time stores it: a `U64` above
 /// `i64::MAX` as its bit pattern.
 fn int(kind: IntKind, size: u32, rng: &mut Rng) -> i64 {
-    let (lo, hi) = bounds(kind);
+    let (lo, hi) = int_bounds(kind);
     let n: i128 = match pick(rng, 8) {
         0 | 1 => {
             let edges = [0, 1, -1, lo, lo + 1, hi, hi - 1];
@@ -552,7 +603,7 @@ type Rec = record {
             }
             (Ty::F64, Value::F64(f)) => f.is_finite(),
             (Ty::Int(kind), Value::Int(n)) => {
-                let (lo, hi) = bounds(*kind);
+                let (lo, hi) = int_bounds(*kind);
                 let n = if *kind == IntKind::U64 {
                     *n as u64 as i128
                 } else {

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::ast::{Def, DefKind, Ident, Shape};
+use crate::ast::{BinOp, Def, DefKind, ExprId, ExprKind, FnDef, Ident, Shape, UnOp};
 use crate::check::{
     self, Annotations, BodyOut, Deps, Env, Header, Iface, IfaceOut, IntKind, ModuleId, Modules,
     Refs, Scope, SymbolId, Ty,
@@ -17,7 +17,7 @@ use crate::check::{
 use crate::compile::{CallKind, ChannelOp, Chunk, Options, compile, compile_law};
 use crate::diag::{Diag, Edit, Repair, is_error, is_lint};
 use crate::exhaust::DefBudget;
-use crate::r#gen::Generator;
+use crate::r#gen::{Generator, int_bounds, int_in_range};
 use crate::host::Host;
 use crate::lexer::Fnv;
 use crate::native;
@@ -2773,16 +2773,26 @@ impl Workspace {
         });
         let mut generator = Generator::new(self);
         let mut host = NoEffects("a law", false);
+        let constraints = self.defs[id as usize]
+            .as_ref()
+            .and_then(|d| d.parsed.as_ref())
+            .and_then(|p| match &p.kind {
+                DefKind::Law(f) => LawConstraints::from_fn(f, &sig.params),
+                _ => None,
+            });
         let cases = if sig.params.is_empty() { 1 } else { LAW_CASES };
         let mut steps_left = LAW_STEPS;
         let mut kept = 0;
         for i in 0..cases {
             let size = (i / 10) as u32;
-            let args: Vec<Value> = sig
-                .params
-                .iter()
-                .map(|(_, t)| generator.value(t, size, &mut rng))
-                .collect();
+            let args: Vec<Value> = match &constraints {
+                Some(c) => c.sample(&sig.params, &mut generator, size, i == 0, &mut rng),
+                None => sig
+                    .params
+                    .iter()
+                    .map(|(_, t)| generator.value(t, size, &mut rng))
+                    .collect(),
+            };
             let case = || LawCase {
                 number: i + 1,
                 of: cases,
@@ -4175,6 +4185,356 @@ fn locate(
         message: d.message.clone(),
         notes: d.notes.clone(),
         repairs,
+    }
+}
+
+/// Linear inequality constraints extracted from a `law`'s `requires` clauses so random
+/// input generation samples inside coupled integer domains instead of tripping `LAW006`.
+/// Every generated input still passes through the VM `requires` check unchanged.
+struct LawConstraints {
+    constrained: Vec<bool>,
+    lo: Vec<i128>,
+    hi: Vec<i128>,
+    /// `a - b <= k`
+    diffs: Vec<(usize, usize, i128)>,
+    /// `a + b <= k`
+    sum_hi: Vec<(usize, usize, i128)>,
+    /// `a + b >= k`
+    sum_lo: Vec<(usize, usize, i128)>,
+}
+
+enum LawLin {
+    Const(i128),
+    Var(usize, i8, i128),
+    Pair(usize, i8, usize, i8, i128),
+}
+
+impl LawLin {
+    fn neg(self) -> Option<Self> {
+        Some(match self {
+            LawLin::Const(c) => LawLin::Const(c.checked_neg()?),
+            LawLin::Var(p, s, c) => LawLin::Var(p, -s, c.checked_neg()?),
+            LawLin::Pair(a, sa, b, sb, c) => LawLin::Pair(a, -sa, b, -sb, c.checked_neg()?),
+        })
+    }
+
+    fn add(self, other: Self) -> Option<Self> {
+        Some(match (self, other) {
+            (LawLin::Const(c1), LawLin::Const(c2)) => LawLin::Const(c1.checked_add(c2)?),
+            (LawLin::Var(p, s, c1), LawLin::Const(c2))
+            | (LawLin::Const(c2), LawLin::Var(p, s, c1)) => LawLin::Var(p, s, c1.checked_add(c2)?),
+            (LawLin::Pair(a, sa, b, sb, c1), LawLin::Const(c2))
+            | (LawLin::Const(c2), LawLin::Pair(a, sa, b, sb, c1)) => {
+                LawLin::Pair(a, sa, b, sb, c1.checked_add(c2)?)
+            }
+            (LawLin::Var(p1, s1, c1), LawLin::Var(p2, s2, c2)) => {
+                let c = c1.checked_add(c2)?;
+                if p1 == p2 {
+                    if s1 + s2 == 0 {
+                        LawLin::Const(c)
+                    } else {
+                        return None;
+                    }
+                } else {
+                    LawLin::Pair(p1, s1, p2, s2, c)
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    fn sub(self, other: Self) -> Option<Self> {
+        self.add(other.neg()?)
+    }
+}
+
+impl LawConstraints {
+    fn from_fn(f: &FnDef, params: &[(Box<str>, Ty)]) -> Option<Self> {
+        if f.requires.is_empty() || params.is_empty() {
+            return None;
+        }
+        let n = params.len();
+        let mut c = LawConstraints {
+            constrained: vec![false; n],
+            lo: vec![0; n],
+            hi: vec![0; n],
+            diffs: Vec::new(),
+            sum_hi: Vec::new(),
+            sum_lo: Vec::new(),
+        };
+        for (i, (_, ty)) in params.iter().enumerate() {
+            if let Ty::Int(kind) = ty {
+                let (lo, hi) = int_bounds(*kind);
+                c.lo[i] = lo;
+                c.hi[i] = hi;
+            }
+        }
+        for &req in &f.requires {
+            if !c.extract_clause(f, req, params) {
+                break;
+            }
+        }
+        if !c.constrained.iter().any(|&b| b) {
+            return None;
+        }
+        if (0..n).any(|i| c.constrained[i] && c.lo[i] > c.hi[i]) {
+            return None;
+        }
+        Some(c)
+    }
+
+    /// Extracts non-trapping linear inequalities in exact left-to-right evaluation order.
+    /// Returns `false` (halting further extraction) as soon as a conjunct could trap under
+    /// the bounds established by earlier conjuncts, so constrained sampling never hides a
+    /// `LAW002` trap inside `requires`.
+    fn extract_clause(&mut self, f: &FnDef, id: ExprId, params: &[(Box<str>, Ty)]) -> bool {
+        let ExprKind::Binary(op, l, r) = &f.exprs[id.0 as usize].kind else {
+            return false;
+        };
+        if *op == BinOp::And {
+            return self.extract_clause(f, *l, params) && self.extract_clause(f, *r, params);
+        }
+        let (lhs, rhs, strict) = match op {
+            BinOp::Le => (*l, *r, false),
+            BinOp::Lt => (*l, *r, true),
+            BinOp::Ge => (*r, *l, false),
+            BinOp::Gt => (*r, *l, true),
+            // Intentionally do not extract `==` / `!=` so exact equality predicates
+            // (such as `requires n == 12345`) keep their `LAW006` rejection behavior.
+            _ => return false,
+        };
+        let Some(kind) =
+            Self::find_int_kind(f, lhs, params).or_else(|| Self::find_int_kind(f, rhs, params))
+        else {
+            return false;
+        };
+        let (Some((a, _, _)), Some((b, _, _))) = (
+            self.extract_lin_safe(f, lhs, params, kind),
+            self.extract_lin_safe(f, rhs, params, kind),
+        ) else {
+            return false;
+        };
+        let Some(diff) = a.sub(b) else {
+            return true;
+        };
+        let diff = if strict {
+            let Some(d) = diff.add(LawLin::Const(1)) else {
+                return true;
+            };
+            d
+        } else {
+            diff
+        };
+        // `diff <= 0`
+        match diff {
+            LawLin::Const(_) => {}
+            LawLin::Var(p, s, k) => {
+                self.constrained[p] = true;
+                if s > 0 {
+                    if let Some(ub) = k.checked_neg() {
+                        self.hi[p] = self.hi[p].min(ub);
+                    }
+                } else {
+                    self.lo[p] = self.lo[p].max(k);
+                }
+            }
+            LawLin::Pair(a, sa, b, sb, k) => {
+                self.constrained[a] = true;
+                self.constrained[b] = true;
+                match (sa, sb) {
+                    (1, -1) => {
+                        if let Some(ub) = k.checked_neg() {
+                            self.diffs.push((a, b, ub));
+                        }
+                    }
+                    (-1, 1) => {
+                        if let Some(ub) = k.checked_neg() {
+                            self.diffs.push((b, a, ub));
+                        }
+                    }
+                    (1, 1) => {
+                        if let Some(ub) = k.checked_neg() {
+                            self.sum_hi.push((a, b, ub));
+                        }
+                    }
+                    (-1, -1) => {
+                        self.sum_lo.push((a, b, k));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut lo = self.lo.clone();
+        let mut hi = self.hi.clone();
+        self.propagate(&mut lo, &mut hi);
+        self.lo = lo;
+        self.hi = hi;
+        true
+    }
+
+    fn find_int_kind(f: &FnDef, id: ExprId, params: &[(Box<str>, Ty)]) -> Option<IntKind> {
+        match &f.exprs[id.0 as usize].kind {
+            ExprKind::Name(n) => params.iter().find_map(|(pname, ty)| match ty {
+                Ty::Int(k) if pname.as_ref() == n.text.as_ref() => Some(*k),
+                _ => None,
+            }),
+            ExprKind::Unary(UnOp::Neg, x) => Self::find_int_kind(f, *x, params),
+            ExprKind::Binary(BinOp::Add | BinOp::Sub, l, r) => {
+                Self::find_int_kind(f, *l, params).or_else(|| Self::find_int_kind(f, *r, params))
+            }
+            _ => None,
+        }
+    }
+
+    /// Extracts a linear form together with its sound `[min, max]` range under the bounds
+    /// already established by earlier `requires` clauses, returning `None` if any `Add`,
+    /// `Sub`, or `Neg` inside `id` could overflow `kind` and trap at runtime.
+    fn extract_lin_safe(
+        &self,
+        f: &FnDef,
+        id: ExprId,
+        params: &[(Box<str>, Ty)],
+        kind: IntKind,
+    ) -> Option<(LawLin, i128, i128)> {
+        let (ty_lo, ty_hi) = int_bounds(kind);
+        match &f.exprs[id.0 as usize].kind {
+            ExprKind::Int(v) => {
+                let c = *v as i128;
+                (c >= ty_lo && c <= ty_hi).then_some((LawLin::Const(c), c, c))
+            }
+            ExprKind::Name(n) => params
+                .iter()
+                .position(|(pname, ty)| pname.as_ref() == n.text.as_ref() && *ty == Ty::Int(kind))
+                .map(|p| (LawLin::Var(p, 1, 0), self.lo[p], self.hi[p])),
+            ExprKind::Unary(UnOp::Neg, x) => {
+                // Negative integer literal (e.g., `-9223372036854775808`) cannot trap.
+                if let ExprKind::Int(v) = &f.exprs[x.0 as usize].kind {
+                    let c = -(*v as i128);
+                    return (c >= ty_lo && c <= ty_hi).then_some((LawLin::Const(c), c, c));
+                }
+                let (lin, xlo, xhi) = self.extract_lin_safe(f, *x, params, kind)?;
+                let nlo = xhi.checked_neg()?;
+                let nhi = xlo.checked_neg()?;
+                if nlo < ty_lo || nhi > ty_hi {
+                    return None;
+                }
+                Some((lin.neg()?, nlo, nhi))
+            }
+            ExprKind::Binary(BinOp::Add, l, r) => {
+                let (l_lin, llo, lhi) = self.extract_lin_safe(f, *l, params, kind)?;
+                let (r_lin, rlo, rhi) = self.extract_lin_safe(f, *r, params, kind)?;
+                let slo = llo.checked_add(rlo)?;
+                let shi = lhi.checked_add(rhi)?;
+                if slo < ty_lo || shi > ty_hi {
+                    return None;
+                }
+                Some((l_lin.add(r_lin)?, slo, shi))
+            }
+            ExprKind::Binary(BinOp::Sub, l, r) => {
+                let (l_lin, llo, lhi) = self.extract_lin_safe(f, *l, params, kind)?;
+                let (r_lin, rlo, rhi) = self.extract_lin_safe(f, *r, params, kind)?;
+                let dlo = llo.checked_sub(rhi)?;
+                let dhi = lhi.checked_sub(rlo)?;
+                if dlo < ty_lo || dhi > ty_hi {
+                    return None;
+                }
+                Some((l_lin.sub(r_lin)?, dlo, dhi))
+            }
+            _ => None,
+        }
+    }
+
+    fn propagate(&self, lo: &mut [i128], hi: &mut [i128]) {
+        let rounds = (lo.len() + 2).min(16);
+        for _ in 0..rounds {
+            let mut changed = false;
+            for &(a, b, k) in &self.diffs {
+                // a - b <= k  ==>  a <= b + k,  b >= a - k
+                let new_hi_a = hi[b].saturating_add(k);
+                if new_hi_a < hi[a] {
+                    hi[a] = new_hi_a;
+                    changed = true;
+                }
+                let new_lo_b = lo[a].saturating_sub(k);
+                if new_lo_b > lo[b] {
+                    lo[b] = new_lo_b;
+                    changed = true;
+                }
+            }
+            for &(a, b, k) in &self.sum_hi {
+                // a + b <= k  ==>  a <= k - b,  b <= k - a
+                let new_hi_a = k.saturating_sub(lo[b]);
+                if new_hi_a < hi[a] {
+                    hi[a] = new_hi_a;
+                    changed = true;
+                }
+                let new_hi_b = k.saturating_sub(lo[a]);
+                if new_hi_b < hi[b] {
+                    hi[b] = new_hi_b;
+                    changed = true;
+                }
+            }
+            for &(a, b, k) in &self.sum_lo {
+                // a + b >= k  ==>  a >= k - b,  b >= k - a
+                let new_lo_a = k.saturating_sub(hi[b]);
+                if new_lo_a > lo[a] {
+                    lo[a] = new_lo_a;
+                    changed = true;
+                }
+                let new_lo_b = k.saturating_sub(hi[a]);
+                if new_lo_b > lo[b] {
+                    lo[b] = new_lo_b;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    fn sample(
+        &self,
+        params: &[(Box<str>, Ty)],
+        generator: &mut Generator<'_>,
+        size: u32,
+        first: bool,
+        rng: &mut Rng,
+    ) -> Vec<Value> {
+        let mut lo = self.lo.clone();
+        let mut hi = self.hi.clone();
+        let mut out = Vec::with_capacity(params.len());
+        for (p, (_, ty)) in params.iter().enumerate() {
+            if self.constrained[p]
+                && let Ty::Int(kind) = *ty
+                && lo[p] <= hi[p]
+            {
+                let (raw, chosen) = if first {
+                    let chosen = 0i128.clamp(lo[p], hi[p]);
+                    let raw = if kind == IntKind::U64 {
+                        chosen as u64 as i64
+                    } else {
+                        chosen as i64
+                    };
+                    (raw, chosen)
+                } else {
+                    let raw = int_in_range(kind, lo[p], hi[p], size.max(1), rng);
+                    let chosen: i128 = if kind == IntKind::U64 {
+                        raw as u64 as i128
+                    } else {
+                        raw as i128
+                    };
+                    (raw, chosen)
+                };
+                lo[p] = chosen;
+                hi[p] = chosen;
+                self.propagate(&mut lo, &mut hi);
+                out.push(Value::Int(raw));
+            } else {
+                out.push(generator.value(ty, size, rng));
+            }
+        }
+        out
     }
 }
 

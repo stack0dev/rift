@@ -43,7 +43,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::ast::*;
-use crate::check::{Annotations, Iface, IntKind, ModuleId, Res, SymbolId, Ty};
+use crate::check::{Annotations, Iface, IntKind, ModuleId, Res, SymbolId, Ty, subst};
 use crate::span::Span;
 use crate::store::Workspace;
 
@@ -527,10 +527,23 @@ struct Local<'a> {
     ty: Ty,
     /// The term of an integer's value or of a container's length.
     slot: Option<u16>,
+    /// Per-field terms for a record local whose integer or container fields are read in
+    /// the analysed frame, in declaration order (`None` for untracked fields).
+    field_slots: Vec<Option<(u16, Ty)>>,
     id: u32,
     /// A new number at each assignment to the local, and before each loop that assigns
     /// it: what a `Bool` name was computed from is the same while this is.
     version: u32,
+}
+
+impl Local<'_> {
+    fn all_slots(&self) -> impl Iterator<Item = u16> + '_ {
+        self.slot.into_iter().chain(
+            self.field_slots
+                .iter()
+                .filter_map(|s| s.as_ref().map(|(t, _)| *t)),
+        )
+    }
 }
 
 /// The local a name means at one point: its place in `Engine::locals`, its id, and its
@@ -670,6 +683,10 @@ struct Engine<'a> {
     /// induction-hypothesis `requires`) so any reached unproved or gave-up stop site
     /// marks it `Some(true)` even while `self.quiet > 0`.
     lemma_check_open: Option<bool>,
+    /// `(record_sym, field_index)` pairs read via `ExprKind::Field` in the analysed
+    /// function or any callee contract inspected during analysis. Only used fields
+    /// allocate zone terms on record locals.
+    used_rec_fields: HashSet<(SymbolId, u16)>,
 }
 
 pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
@@ -721,7 +738,9 @@ fn run_inner(ws: &Workspace, id: SymbolId, lemma_stack: &[SymbolId]) -> Option<s
         active_lemmas: Vec::new(),
         last_call_origin: None,
         lemma_check_open: None,
+        used_rec_fields: HashSet::new(),
     };
+    en.note_rec_fields(f, ann);
     let mut s = State::new();
     for (i, (name, _)) in f.params.iter().enumerate() {
         let ty = sig.params.get(i).map_or(Ty::Error, |p| p.1.clone());
@@ -1305,22 +1324,21 @@ impl<'a> Engine<'a> {
             a.hi.min(self.best_up(s, a, zero)),
         );
         for l in &self.locals[..mark] {
-            let Some(slot) = l.slot else {
-                continue;
-            };
-            let bound = |k| Bound {
-                slot,
-                generation: self.gens[slot as usize],
-                k,
-            };
-            // Only a bound that says more than the two ranges do.
-            let up = self.best_up(s, a, slot) - i128::from(mutant(78));
-            if up < INF && up < add_hi(out.hi, -s.zone.lo(slot as usize)) {
-                out.ups.push(bound(up));
-            }
-            let low = self.best_low(s, a, slot);
-            if low > -INF && low > add_lo(out.lo, -s.zone.hi(slot as usize)) {
-                out.lows.push(bound(low));
+            for slot in l.all_slots() {
+                let bound = |k| Bound {
+                    slot,
+                    generation: self.gens[slot as usize],
+                    k,
+                };
+                // Only a bound that says more than the two ranges do.
+                let up = self.best_up(s, a, slot) - i128::from(mutant(78));
+                if up < INF && up < add_hi(out.hi, -s.zone.lo(slot as usize)) {
+                    out.ups.push(bound(up));
+                }
+                let low = self.best_low(s, a, slot);
+                if low > -INF && low > add_lo(out.lo, -s.zone.hi(slot as usize)) {
+                    out.lows.push(bound(low));
+                }
             }
         }
         out
@@ -1509,11 +1527,40 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// A new local. An integer or a container gets a term while there is one free.
+    /// Records every `(record_sym, field_index)` read in `f` so record locals allocate
+    /// zone terms only for fields that are actually accessed.
+    fn note_rec_fields(&mut self, f: &FnDef, ann: &Annotations) {
+        for (i, e) in f.exprs.iter().enumerate() {
+            if let ExprKind::Field(base, _) = e.kind
+                && let Res::Field(idx) = ann.res[i]
+                && let Ty::Named(rec_id, _) = ann.tys[base.0 as usize]
+            {
+                self.used_rec_fields.insert((rec_id, idx));
+            }
+        }
+    }
+
+    fn record_field_tys(&self, ty: &Ty) -> Option<(SymbolId, Vec<Ty>)> {
+        let Ty::Named(rec_id, targs) = ty else {
+            return None;
+        };
+        let Some(Some(Iface::Record { fields, .. })) = self.ws.ifaces.get(*rec_id as usize) else {
+            return None;
+        };
+        if fields.len() > MAX_REC_FIELDS {
+            return None;
+        }
+        let tys = fields.iter().map(|(_, ft)| subst(ft, targs)).collect();
+        Some((*rec_id, tys))
+    }
+
+    /// A new local. An integer, a container, or an accessed integer/container field of a
+    /// record gets a term while there is one free.
     fn declare(&mut self, name: &'a str, ty: &Ty, v: AVal, s: &mut State) {
         let id = self.next_id;
         self.next_id += 1;
         let mut slot = None;
+        let mut field_slots = Vec::new();
         if matches!(v, AVal::Never) {
             s.kill();
         } else if matches!(ty, Ty::Int(_)) {
@@ -1554,6 +1601,73 @@ impl<'a> Engine<'a> {
                     );
                 }
             }
+        } else if let Some((rec_id, field_tys)) = self.record_field_tys(ty)
+            && field_tys.iter().enumerate().any(|(idx, fty)| {
+                self.used_rec_fields.contains(&(rec_id, idx as u16))
+                    && (matches!(fty, Ty::Int(_)) || is_seq(fty))
+            })
+        {
+            let init_fields: Vec<AVal> = match v {
+                AVal::Rec(fs) if fs.len() == field_tys.len() => fs,
+                _ => field_tys.iter().map(top_of).collect(),
+            };
+            let mut slots = Vec::with_capacity(field_tys.len());
+            let mut shape_fields = Vec::with_capacity(field_tys.len());
+            for (idx, (fty, fval)) in field_tys.into_iter().zip(init_fields).enumerate() {
+                if self.used_rec_fields.contains(&(rec_id, idx as u16))
+                    && (matches!(fty, Ty::Int(_)) || is_seq(&fty))
+                {
+                    if matches!(fval, AVal::Never) {
+                        s.kill();
+                    }
+                    if matches!(fty, Ty::Int(_)) {
+                        let a = self.int_of(&fval, &fty);
+                        match self.alloc(s) {
+                            Some(t) => {
+                                self.bind(t, &a, s);
+                                slots.push(Some((t, fty)));
+                                shape_fields.push(AVal::Top);
+                            }
+                            None => {
+                                slots.push(None);
+                                shape_fields.push(AVal::Int(a));
+                            }
+                        }
+                    } else {
+                        let len = len_of(&fval);
+                        let elem = if int_list(&fty) { elem_of(&fval) } else { None };
+                        match self.alloc(s) {
+                            Some(t) => {
+                                self.bind(t, &len, s);
+                                slots.push(Some((t, fty)));
+                                shape_fields.push(match elem {
+                                    Some(e) => AVal::Seq {
+                                        len: AInt::range(0, MAX_LEN),
+                                        elem: Some(Box::new(e)),
+                                    },
+                                    None => AVal::Top,
+                                });
+                            }
+                            None => {
+                                slots.push(None);
+                                shape_fields.push(AVal::Seq {
+                                    len,
+                                    elem: elem.map(Box::new),
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    slots.push(None);
+                    shape_fields.push(fval);
+                }
+            }
+            if slots.iter().any(Option::is_some) {
+                field_slots = slots;
+            }
+            if shape_fields.iter().any(|f| *f != AVal::Top) {
+                s.shapes.insert(id, AVal::Rec(shape_fields));
+            }
         } else if v != AVal::Top {
             s.shapes.insert(id, v);
         }
@@ -1561,6 +1675,7 @@ impl<'a> Engine<'a> {
             name,
             ty: ty.clone(),
             slot,
+            field_slots,
             id,
             version: 0,
         });
@@ -1570,6 +1685,9 @@ impl<'a> Engine<'a> {
         while self.locals.len() > mark {
             let l = self.locals.pop().expect("checked above");
             if let Some(t) = l.slot {
+                self.release(t, s);
+            }
+            for (t, _) in l.field_slots.into_iter().flatten() {
                 self.release(t, s);
             }
             s.shapes.remove(&l.id);
@@ -1599,6 +1717,33 @@ impl<'a> Engine<'a> {
                     },
                 },
             },
+            None if !l.field_slots.is_empty() => {
+                let n = l.field_slots.len();
+                let mut fields = match s.shapes.get(&l.id) {
+                    Some(AVal::Rec(fs)) if fs.len() == n => fs.clone(),
+                    _ => vec![AVal::Top; n],
+                };
+                for (idx, slot_info) in l.field_slots.iter().enumerate() {
+                    if let Some((t, fty)) = slot_info {
+                        if matches!(fty, Ty::Int(_)) {
+                            fields[idx] = AVal::Int(self.term(*t, s));
+                        } else {
+                            let elem = match fields.get(idx) {
+                                Some(AVal::Seq { elem, .. }) => elem.clone(),
+                                _ => match top_of(fty) {
+                                    AVal::Seq { elem, .. } => elem,
+                                    _ => None,
+                                },
+                            };
+                            fields[idx] = AVal::Seq {
+                                len: self.term(*t, s),
+                                elem,
+                            };
+                        }
+                    }
+                }
+                AVal::Rec(fields)
+            }
             None => s
                 .shapes
                 .get(&l.id)
@@ -1610,9 +1755,9 @@ impl<'a> Engine<'a> {
     /// Drops every fact about a local: a loop assigns it.
     fn havoc(&mut self, i: usize, s: &mut State) {
         self.touch(i);
-        let (slot, id, ty) = {
+        let (slot, field_slots, id, ty) = {
             let l = &self.locals[i];
-            (l.slot, l.id, l.ty.clone())
+            (l.slot, l.field_slots.clone(), l.id, l.ty.clone())
         };
         s.shapes.remove(&id);
         s.call_origins.remove(&id);
@@ -1628,15 +1773,134 @@ impl<'a> Engine<'a> {
             };
             self.bind(t, &a, s);
         }
+        for (t, fty) in field_slots.into_iter().flatten() {
+            s.zone.forget(t as usize);
+            self.gens[t as usize] = self.fresh();
+            let a = match &fty {
+                Ty::Int(k) => {
+                    let (lo, hi) = range_of(*k);
+                    AInt::range(lo, hi)
+                }
+                _ => AInt::range(0, MAX_LEN),
+            };
+            self.bind(t, &a, s);
+        }
     }
 
     fn assign(&mut self, i: usize, v: AVal, s: &mut State) {
         self.touch(i);
-        let (slot, id, ty) = {
+        let (slot, field_slots, id, ty) = {
             let l = &self.locals[i];
-            (l.slot, l.id, l.ty.clone())
+            (l.slot, l.field_slots.clone(), l.id, l.ty.clone())
         };
         s.call_origins.remove(&id);
+        if slot.is_none() && !field_slots.is_empty() {
+            if mutant(83) {
+                return;
+            }
+            if matches!(v, AVal::Never) {
+                s.kill();
+                return;
+            }
+            let n = field_slots.len();
+            let new_fields: Vec<AVal> = match v {
+                AVal::Rec(fs) if fs.len() == n => fs,
+                _ => vec![AVal::Top; n],
+            };
+            let own_slots: Vec<u16> = field_slots
+                .iter()
+                .filter_map(|opt| opt.as_ref().map(|(t, _)| *t))
+                .collect();
+            enum FieldUpdate {
+                Temp(u16, u16),
+                Fallback(u16, AInt),
+            }
+            let mut updates: Vec<FieldUpdate> = Vec::with_capacity(own_slots.len());
+            let mut kept_fields = Vec::with_capacity(n);
+            for (slot_info, fval) in field_slots.into_iter().zip(new_fields) {
+                let Some((t, fty)) = slot_info else {
+                    kept_fields.push(fval);
+                    continue;
+                };
+                if matches!(fval, AVal::Never) {
+                    for u in updates {
+                        if let FieldUpdate::Temp(_, tmp) = u {
+                            self.release(tmp, s);
+                        }
+                    }
+                    s.kill();
+                    return;
+                }
+                let (a, elem) = if matches!(fty, Ty::Int(_)) {
+                    (self.int_of(&fval, &fty), None)
+                } else {
+                    (
+                        len_of(&fval),
+                        if int_list(&fty) { elem_of(&fval) } else { None },
+                    )
+                };
+                if a.is_none() {
+                    for u in updates {
+                        if let FieldUpdate::Temp(_, tmp) = u {
+                            self.release(tmp, s);
+                        }
+                    }
+                    s.kill();
+                    return;
+                }
+                match self.alloc(s) {
+                    Some(tmp) => {
+                        self.bind(tmp, &a, s);
+                        updates.push(FieldUpdate::Temp(t, tmp));
+                    }
+                    None => {
+                        let zero = ZERO as u16;
+                        let mut settled = AInt::range(
+                            a.lo.max(self.best_low(s, &a, zero)),
+                            a.hi.min(self.best_up(s, &a, zero)),
+                        );
+                        for b in &a.lows {
+                            if self.valid(b) && !own_slots.contains(&b.slot) {
+                                push(&mut settled.lows, *b);
+                            }
+                        }
+                        for b in &a.ups {
+                            if self.valid(b) && !own_slots.contains(&b.slot) {
+                                push(&mut settled.ups, *b);
+                            }
+                        }
+                        updates.push(FieldUpdate::Fallback(t, settled));
+                    }
+                }
+                kept_fields.push(match elem {
+                    Some(e) => AVal::Seq {
+                        len: AInt::range(0, MAX_LEN),
+                        elem: Some(Box::new(e)),
+                    },
+                    None => AVal::Top,
+                });
+            }
+            for u in updates {
+                match u {
+                    FieldUpdate::Temp(t, tmp) => {
+                        s.zone.copy_term(tmp as usize, t as usize);
+                        self.release(tmp, s);
+                        self.gens[t as usize] = self.fresh();
+                    }
+                    FieldUpdate::Fallback(t, a) => {
+                        s.zone.forget(t as usize);
+                        self.gens[t as usize] = self.fresh();
+                        self.bind(t, &a, s);
+                    }
+                }
+            }
+            if kept_fields.iter().all(|f| *f == AVal::Top) {
+                s.shapes.remove(&id);
+            } else {
+                s.shapes.insert(id, AVal::Rec(kept_fields));
+            }
+            return;
+        }
         let Some(t) = slot else {
             let kept = match (&ty, v) {
                 (Ty::Int(_), v) => AVal::Int(self.int_of(&v, &ty)),
@@ -4212,6 +4476,7 @@ impl<'a> Engine<'a> {
             return out;
         }
         let name = self.symbol_name(sym);
+        self.note_rec_fields(callee.f, callee.ann);
         let mark = self.locals.len();
         callee.base = mark;
         for ((p, _), (v, (_, pt))) in callee
@@ -4697,6 +4962,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let mut req_s = s.clone();
+        self.note_rec_fields(lemma.f, lemma.ann);
         let mark = self.locals.len();
         lemma.base = mark;
         for ((p, _), (v, (_, pt))) in lemma.f.params.iter().zip(arg_vals.iter().zip(&sig.params)) {
@@ -4795,6 +5061,14 @@ impl<'a> Engine<'a> {
                         && let Some((dst_slot, dst_gen, k)) = self.exact(ai)
                     {
                         self.copy_apart_from_temp(&mut t, src_slot, dst_slot, dst_gen, k);
+                    } else if let AVal::Rec(fields) = val {
+                        for (src_opt, fv) in self.locals[mark + j].field_slots.iter().zip(fields) {
+                            if let (Some((src_slot, _)), AVal::Int(ai)) = (src_opt, fv)
+                                && let Some((dst_slot, dst_gen, k)) = self.exact(ai)
+                            {
+                                self.copy_apart_from_temp(&mut t, *src_slot, dst_slot, dst_gen, k);
+                            }
+                        }
                     }
                 }
                 *s = t;
@@ -5016,11 +5290,12 @@ impl<'a> Engine<'a> {
         {
             return;
         }
-        let (local_slot, local_id, ty) = {
+        let (local_slot, local_field_slots, local_id, ty) = {
             let l = &self.locals[local_idx];
-            (l.slot, l.id, l.ty.clone())
+            (l.slot, l.field_slots.clone(), l.id, l.ty.clone())
         };
         let cur = self.read_local(local_idx, s);
+        self.note_rec_fields(lemma.f, lemma.ann);
         let mark = self.locals.len();
         lemma.base = mark;
         for ((p, _), (a, (_, pt))) in lemma
@@ -5053,6 +5328,21 @@ impl<'a> Engine<'a> {
                             self.gens[dst_slot as usize],
                             0,
                         );
+                    } else if !local_field_slots.is_empty() {
+                        for (dst_opt, src_opt) in local_field_slots
+                            .iter()
+                            .zip(&self.locals[res_idx].field_slots)
+                        {
+                            if let (Some((dst_slot, _)), Some((src_slot, _))) = (dst_opt, src_opt) {
+                                self.copy_apart_from_temp(
+                                    s,
+                                    *src_slot,
+                                    *dst_slot,
+                                    self.gens[*dst_slot as usize],
+                                    0,
+                                );
+                            }
+                        }
                     } else if local_slot.is_none()
                         && let Some(shape) = s.shapes.get(&self.locals[res_idx].id).cloned()
                     {
@@ -5081,53 +5371,81 @@ impl<'a> Engine<'a> {
         self.pop_locals(mark, s);
     }
 
+    fn export_slot(&self, t: u16, mark: usize, s: &State) -> AInt {
+        let t = t as usize;
+        let mut a = AInt::range(s.zone.lo(t), s.zone.hi(t));
+        for other in &self.locals[..mark] {
+            for o in other.all_slots() {
+                let b = |k: i128| Bound {
+                    slot: o,
+                    generation: self.gens[o as usize],
+                    k,
+                };
+                // Only a bound that says more than the two ranges do.
+                let o = o as usize;
+                let up = s.zone.upper(t, o);
+                if up < INF && up < add_hi(s.zone.upper(t, ZERO), s.zone.upper(ZERO, o)) {
+                    if mutant(70) {
+                        push(&mut a.lows, b(up));
+                    } else {
+                        push(&mut a.ups, b(up));
+                    }
+                }
+                let down = s.zone.upper(o, t);
+                if down < INF && down < add_hi(s.zone.upper(o, ZERO), s.zone.upper(ZERO, t)) {
+                    push(&mut a.lows, b(-down));
+                }
+            }
+        }
+        a
+    }
+
     /// What is known about local `i` in terms of the locals below `mark`: the result
     /// of a call once the callee's frame is gone.
     fn export(&self, i: usize, mark: usize, s: &State) -> AVal {
         let l = &self.locals[i];
-        let Some(t) = l.slot else {
-            return s
-                .shapes
-                .get(&l.id)
-                .cloned()
-                .unwrap_or_else(|| top_of(&l.ty));
-        };
-        let t = t as usize;
-        let mut a = AInt::range(s.zone.lo(t), s.zone.hi(t));
-        for other in &self.locals[..mark] {
-            let Some(o) = other.slot else {
-                continue;
+        if let Some(t) = l.slot {
+            let a = self.export_slot(t, mark, s);
+            return if matches!(l.ty, Ty::Int(_)) {
+                AVal::Int(a)
+            } else {
+                AVal::Seq {
+                    len: a,
+                    elem: match s.shapes.get(&l.id) {
+                        Some(AVal::Seq { elem, .. }) => elem.clone(),
+                        _ => None,
+                    },
+                }
             };
-            let b = |k: i128| Bound {
-                slot: o,
-                generation: self.gens[o as usize],
-                k,
+        }
+        if !l.field_slots.is_empty() {
+            let n = l.field_slots.len();
+            let mut fields = match s.shapes.get(&l.id) {
+                Some(AVal::Rec(fs)) if fs.len() == n => {
+                    fs.iter().map(|f| self.settle(f.clone(), mark, s)).collect()
+                }
+                _ => vec![AVal::Top; n],
             };
-            // Only a bound that says more than the two ranges do.
-            let o = o as usize;
-            let up = s.zone.upper(t, o);
-            if up < INF && up < add_hi(s.zone.upper(t, ZERO), s.zone.upper(ZERO, o)) {
-                if mutant(70) {
-                    push(&mut a.lows, b(up));
-                } else {
-                    push(&mut a.ups, b(up));
+            for (idx, slot_info) in l.field_slots.iter().enumerate() {
+                if let Some((t, fty)) = slot_info {
+                    let a = self.export_slot(*t, mark, s);
+                    if matches!(fty, Ty::Int(_)) {
+                        fields[idx] = AVal::Int(a);
+                    } else {
+                        let elem = match fields.get(idx) {
+                            Some(AVal::Seq { elem, .. }) => elem.clone(),
+                            _ => None,
+                        };
+                        fields[idx] = AVal::Seq { len: a, elem };
+                    }
                 }
             }
-            let down = s.zone.upper(o, t);
-            if down < INF && down < add_hi(s.zone.upper(o, ZERO), s.zone.upper(ZERO, t)) {
-                push(&mut a.lows, b(-down));
-            }
+            return AVal::Rec(fields);
         }
-        if matches!(l.ty, Ty::Int(_)) {
-            AVal::Int(a)
-        } else {
-            AVal::Seq {
-                len: a,
-                elem: match s.shapes.get(&l.id) {
-                    Some(AVal::Seq { elem, .. }) => elem.clone(),
-                    _ => None,
-                },
-            }
-        }
+        s.shapes
+            .get(&l.id)
+            .cloned()
+            .map(|v| self.settle(v, mark, s))
+            .unwrap_or_else(|| top_of(&l.ty))
     }
 }
