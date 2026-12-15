@@ -99,8 +99,20 @@ pub fn parse(text: &str) -> Result<Json, String> {
 /// Reads one JSON document with `build`. On an error, the parts already built are
 /// dropped as the reader returns.
 pub fn read<B: Build>(text: &str, build: &mut B) -> Result<B::Value, String> {
-    read_using(text, build, &mut String::new())
+    read_using(text, build, &mut String::new(), &mut ())
 }
+
+/// Only an immutable builder can reuse a complete array or object.
+/// A hit must match a previously parsed value at this depth and return
+/// its exact byte length. Public builders still see every token.
+pub(crate) trait Reuse<V> {
+    fn get(&mut self, _input: &[u8], _depth: usize) -> Option<(V, usize)> {
+        None
+    }
+    fn keep(&mut self, _input: &[u8], _depth: usize, _value: &V) {}
+}
+
+impl<V> Reuse<V> for () {}
 
 /// An escaped string uses the same temporary space as the previous one.
 /// Only decoded slices reach the builder. No slice escapes the call.
@@ -108,6 +120,7 @@ pub(crate) fn read_using<B: Build>(
     text: &str,
     build: &mut B,
     scratch: &mut String,
+    reuse: &mut impl Reuse<B::Value>,
 ) -> Result<B::Value, String> {
     let mut p = Reader {
         b: text.as_bytes(),
@@ -115,7 +128,7 @@ pub(crate) fn read_using<B: Build>(
         text,
         scratch,
     };
-    let v = p.value(build, 0)?;
+    let v = p.value(build, 0, reuse)?;
     p.ws();
     if p.i != p.b.len() {
         return Err(format!("unexpected text at byte {}", p.i));
@@ -190,18 +203,17 @@ struct Reader<'a> {
 /// stack it uses.
 pub const MAX_DEPTH: usize = 512;
 
-/// Test eight bytes for a quote, a backslash or a control character.
-/// Subtraction can also flag the byte after a borrow. We only ask if
-/// some byte matched. The scalar loop locates the first such byte.
+/// Mark a quote, backslash or control character in each byte's high bit.
+/// A borrow can also mark a later byte. In little-endian order, the
+/// lowest set bit always identifies the first match.
 #[inline]
-fn special(word: u64) -> bool {
+fn special_mask(word: u64) -> u64 {
     const HIGH: u64 = 0x8080_8080_8080_8080;
     const ONES: u64 = 0x0101_0101_0101_0101;
     let quote = word ^ (ONES * b'"' as u64);
     let slash = word ^ (ONES * b'\\' as u64);
     let control = word.wrapping_sub(ONES * 32) & !word;
     ((quote.wrapping_sub(ONES) & !quote) | (slash.wrapping_sub(ONES) & !slash) | control) & HIGH
-        != 0
 }
 
 /// Count complete UTF-8 characters up to the first special byte, in bytes.
@@ -211,9 +223,13 @@ fn plain(bytes: &[u8]) -> (usize, bool) {
     let mut high = 0;
     let mut i = 0;
     for &block in bytes.as_chunks::<8>().0 {
-        let word = u64::from_ne_bytes(block);
-        if special(word) {
-            break;
+        let word = u64::from_le_bytes(block);
+        let mask = special_mask(word);
+        if mask != 0 {
+            let first = mask.trailing_zeros() / 8;
+            // Bytes after the match belong to a different run.
+            high |= word & ((1_u64 << (first * 8)) - 1);
+            return (i + first as usize, high & 0x8080_8080_8080_8080 == 0);
         }
         high |= word;
         i += 8;
@@ -263,7 +279,12 @@ impl Reader<'_> {
         }
     }
 
-    fn value<B: Build>(&mut self, build: &mut B, depth: usize) -> Result<B::Value, String> {
+    fn value<B: Build>(
+        &mut self,
+        build: &mut B,
+        depth: usize,
+        reuse: &mut impl Reuse<B::Value>,
+    ) -> Result<B::Value, String> {
         if depth >= MAX_DEPTH {
             return Err("JSON is nested too deeply".into());
         }
@@ -277,39 +298,46 @@ impl Reader<'_> {
                 let (s, ascii) = self.string()?;
                 Ok(build.string(s, ascii))
             }
-            Some(b'[') => {
-                self.i += 1;
-                let mut items = build.array();
-                if !self.eat(b']') {
-                    loop {
-                        let item = self.value(build, depth + 1)?;
-                        build.push(&mut items, item);
-                        if self.eat(b']') {
-                            break;
-                        }
-                        self.expect(b',')?;
-                    }
+            Some(&open) if open == b'[' || open == b'{' => {
+                let start = self.i;
+                if let Some((value, len)) = reuse.get(&self.b[start..], depth) {
+                    self.i += len;
+                    return Ok(value);
                 }
-                Ok(build.end_array(items))
-            }
-            Some(b'{') => {
                 self.i += 1;
-                let mut fields = build.object();
-                if !self.eat(b'}') {
-                    loop {
-                        self.ws();
-                        let (k, ascii) = self.string()?;
-                        let k = build.key(k, ascii);
-                        self.expect(b':')?;
-                        let v = self.value(build, depth + 1)?;
-                        build.insert(&mut fields, k, v);
-                        if self.eat(b'}') {
-                            break;
+                let value = if open == b'[' {
+                    let mut items = build.array();
+                    if !self.eat(b']') {
+                        loop {
+                            let item = self.value(build, depth + 1, reuse)?;
+                            build.push(&mut items, item);
+                            if self.eat(b']') {
+                                break;
+                            }
+                            self.expect(b',')?;
                         }
-                        self.expect(b',')?;
                     }
-                }
-                Ok(build.end_object(fields))
+                    build.end_array(items)
+                } else {
+                    let mut fields = build.object();
+                    if !self.eat(b'}') {
+                        loop {
+                            self.ws();
+                            let (k, ascii) = self.string()?;
+                            let k = build.key(k, ascii);
+                            self.expect(b':')?;
+                            let v = self.value(build, depth + 1, reuse)?;
+                            build.insert(&mut fields, k, v);
+                            if self.eat(b'}') {
+                                break;
+                            }
+                            self.expect(b',')?;
+                        }
+                    }
+                    build.end_object(fields)
+                };
+                reuse.keep(&self.b[start..self.i], depth, &value);
+                Ok(value)
             }
             Some(c) if *c == b'-' || c.is_ascii_digit() => self.number(build),
             Some(_) => Err(format!("unexpected text at byte {}", self.i)),

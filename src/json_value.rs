@@ -22,7 +22,9 @@ const MAX_KEYS: usize = 256;
 
 /// `Ok(json)` or `Err(message)`, as a `Result<Json, Text>` value.
 pub fn parse(text: &str) -> Value {
-    ValueBuild::new(text.len() >= 4096, text.len() > SMALL_BYTES).read(text, &mut String::new())
+    let large = text.len() >= 4096;
+    let mut build = ValueBuild::new(large, text.len() > SMALL_BYTES);
+    build.read(text, &mut String::new(), &mut Repeated::new(large))
 }
 
 /// Small documents in one run often use the same keys and short strings.
@@ -35,7 +37,7 @@ pub fn parse(text: &str) -> Value {
 #[derive(Default)]
 pub(crate) struct Documents {
     seen_small: bool,
-    buffers: Option<Box<(ValueBuild, String)>>,
+    buffers: Option<Box<(ValueBuild, String, Repeated)>>,
 }
 
 #[cfg(all(
@@ -52,11 +54,17 @@ impl Documents {
             self.seen_small = true;
             return parse(text);
         }
-        let (build, scratch) = self
+        let (build, scratch, reuse) = self
             .buffers
-            .get_or_insert_with(|| Box::new((ValueBuild::new(true, true), String::new())))
+            .get_or_insert_with(|| {
+                Box::new((
+                    ValueBuild::new(true, true),
+                    String::new(),
+                    Repeated::new(true),
+                ))
+            })
             .as_mut();
-        build.read(text, scratch)
+        build.read(text, scratch, reuse)
     }
 }
 
@@ -75,8 +83,8 @@ impl ValueBuild {
         }
     }
 
-    fn read(&mut self, text: &str, scratch: &mut String) -> Value {
-        match json::read_using(text, self, scratch) {
+    fn read(&mut self, text: &str, scratch: &mut String, reuse: &mut Repeated) -> Value {
+        match json::read_using(text, self, scratch, reuse) {
             Ok(v) => Value::variant(0, [v]),
             Err(m) => {
                 // Items of any unfinished arrays belong only to this input.
@@ -139,6 +147,84 @@ struct Scalars {
     booleans: [Option<Fields>; 2],
     strings: [Option<Fields>; 128],
     remaining: usize,
+}
+
+// Keep at most two short arrays and two short objects per depth bucket.
+// Match the full depth and all bytes, including the closing delimiter.
+// This preserves the nesting limit and the input position. Size bounds
+// both the retained text and the number of values in each entry.
+const MAX_CONTAINER: usize = 64;
+
+struct Entry {
+    bytes: [u8; MAX_CONTAINER],
+    len: usize,
+    depth: usize,
+    value: Value,
+}
+
+#[derive(Default)]
+struct Slot {
+    entries: [Option<Entry>; 2],
+    misses: usize,
+}
+
+struct Repeated {
+    slots: Option<Box<[Slot; 8]>>,
+}
+
+impl Repeated {
+    fn new(enabled: bool) -> Self {
+        Self {
+            slots: enabled.then(Box::default),
+        }
+    }
+
+    #[inline]
+    fn slot(&mut self, input: &[u8], depth: usize) -> Option<&mut Slot> {
+        // The root occurs once per document. Look only for repeated parts.
+        if depth == 0 {
+            return None;
+        }
+        let slots = self.slots.as_mut()?;
+        let slot = &mut slots[depth % 4 * 2 + usize::from(input[0] == b'{')];
+        // Stop comparing after a run of distinct inputs in this bucket.
+        (slot.misses < MISS_LIMIT).then_some(slot)
+    }
+}
+
+impl json::Reuse<Value> for Repeated {
+    #[inline]
+    fn get(&mut self, input: &[u8], depth: usize) -> Option<(Value, usize)> {
+        let slot = self.slot(input, depth)?;
+        for entry in slot.entries.iter().flatten() {
+            if entry.depth == depth && input.starts_with(&entry.bytes[..entry.len]) {
+                slot.misses = 0;
+                return Some((entry.value.clone(), entry.len));
+            }
+        }
+        slot.misses += 1;
+        None
+    }
+
+    #[inline]
+    fn keep(&mut self, input: &[u8], depth: usize, value: &Value) {
+        if input.len() > MAX_CONTAINER {
+            return;
+        }
+        let Some(slot) = self.slot(input, depth) else {
+            return;
+        };
+        if let Some(place) = slot.entries.iter_mut().find(|e| e.is_none()) {
+            let mut bytes = [0; MAX_CONTAINER];
+            bytes[..input.len()].copy_from_slice(input);
+            *place = Some(Entry {
+                bytes,
+                len: input.len(),
+                depth,
+                value: value.clone(),
+            });
+        }
+    }
 }
 
 /// Reuse the hash for the key lookup and the object insertion.

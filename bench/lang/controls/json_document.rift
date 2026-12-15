@@ -1,0 +1,7 @@
+module json_document
+function main() -> Result<Unit, Text> effects { io, fs, env } {
+  const text = file_read(program_args()[0])?
+  const document = json_parse(text)?
+  print(json_text(document))
+  return Ok(())
+}

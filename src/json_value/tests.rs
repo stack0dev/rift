@@ -924,3 +924,53 @@ fn short_and_full_precision_floats_keep_their_json_spelling() {
         assert_eq!(to_text(&number).as_text(), expected);
     }
 }
+
+#[test]
+fn repeated_containers_preserve_spelling_boundaries_and_errors() {
+    let mut build = super::ValueBuild::new(true, true);
+    let mut reuse = super::Repeated::new(true);
+    let mut scratch = String::new();
+    let mut read = |s: &str| {
+        let value = build.read(s, &mut scratch, &mut reuse);
+        assert_eq!(
+            shape_of(&value),
+            shape_of(&reference::json_parse(s)),
+            "{s:?}"
+        );
+        value
+    };
+    let input = r#"[{"x":[-0.0,true],"x":2,"y":"☀"},[1,2]]"#;
+    let first = read(input);
+    let held = shape_of(&first);
+    read(input);
+    for s in [
+        r#"[{"x":[0.0,true],"x":3,"y":"☀"},[1,2]]"#,
+        r#"[{"y":"☀","x":2},[1,2.0]]"#,
+        r#"[[1,2], [1,2], [1,2]3]"#,
+        r#"[[1,2],"bad\q"]"#,
+        r#"[["]"],["]"],[1,2]]"#,
+        r#"[{"}":1},{"}":1},{"}":2}]"#,
+        r#"[[1,2],[1,2],]"#,
+        r#"[[1,2],[1,2]"#,
+    ] {
+        read(s);
+    }
+    for (end, _) in input.char_indices() {
+        read(&input[..end]);
+    }
+    read(&format!("{input}0"));
+    assert_eq!(shape_of(&first), held);
+}
+
+#[test]
+fn a_short_array_read_at_a_shallow_depth_cannot_bypass_the_nesting_limit() {
+    // Prime a slot at depth three. Depth 511 selects the same slot.
+    let mut build = super::ValueBuild::new(true, true);
+    let mut reuse = super::Repeated::new(true);
+    let mut scratch = String::new();
+    for depth in [3, MAX_DEPTH - 2, MAX_DEPTH - 1] {
+        let input = format!("{}[0]{}", "[".repeat(depth), "]".repeat(depth));
+        let value = build.read(&input, &mut scratch, &mut reuse);
+        assert_eq!(matches!(value, Value::Variant(0, _)), depth + 1 < MAX_DEPTH);
+    }
+}

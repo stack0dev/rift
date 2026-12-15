@@ -310,3 +310,21 @@ fn shallow_json_needs_only_the_output_allocation() {
         assert_eq!(made, 1, "{input}");
     }
 }
+
+#[test]
+fn repeated_json_containers_need_bounded_storage_and_release_it_on_error() {
+    let block = r#"["é",true],["é",false],{"code":7},{"code":8}"#;
+    let input = format!("[{}]", vec![block; 4096].join(","));
+    let live = counting::live();
+    let (value, made) = counting::made_by(|| parsed(&input));
+    assert!(made < 64, "made {made} allocations");
+    assert_eq!(json_value::to_text(&value).as_text(), input);
+    drop(value);
+    assert_eq!(counting::live(), live);
+    let incomplete = &input[..input.len() - 1];
+    assert!(matches!(
+        json_value::parse(incomplete),
+        Value::Variant(1, _)
+    ));
+    assert_eq!(counting::live(), live);
+}
