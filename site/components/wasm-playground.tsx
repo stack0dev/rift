@@ -3,12 +3,14 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { ExampleTabs } from "@/components/example-tabs";
+import { ConfigDemo } from "@/components/config-demo";
 import { RiftUiDemo } from "@/components/rift-ui-demo";
 
 const DEMOS = [
   { id: "cad", label: "3D modeling" },
   { id: "vision", label: "Computer vision" },
   { id: "ui", label: "Task board" },
+  { id: "config", label: "Config" },
 ] as const;
 type DemoTab = typeof DEMOS[number]["id"];
 
@@ -448,6 +450,9 @@ export function WasmPlayground() {
   return (
     <div ref={rootRef}>
       <ExampleTabs label="Live WebAssembly demos" tabs={DEMOS} active={tab} onSelect={setTab} />
+      <div id="panel-config" role="tabpanel" aria-labelledby="tab-config" hidden={tab !== "config"}>
+        <ConfigDemo active={tab === "config"} />
+      </div>
       <div id="panel-ui" role="tabpanel" aria-labelledby="ui" hidden={tab !== "ui"}>
         <p className="text-muted mb-5">
           Add a task. The inspector shows how Rift UI updates the page. Run the stress test to track memory use.
