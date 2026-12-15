@@ -10,7 +10,16 @@ import re
 import subprocess
 import sys
 
-from scorecard import EXTENDED, HERE, ROOT, http_section, read_samples, summary_table, tool_sections
+from scorecard import (
+    BATCH_REQUESTS, EXTENDED, HERE, ROOT, SCRIPT_ROUNDS, http_section, read_samples,
+    script_results, summary_table, tool_sections,
+)
+
+# The compiler embeds the guides and the standard and web libraries.
+BUILD_INPUTS = (
+    "src", "Cargo.toml", "Cargo.lock", "docs/guide.md", "docs/guide-brief.md",
+    "packages/rift-std/*.rift", "packages/rift-web/*.rift",
+)
 
 
 def command(*args):
@@ -41,7 +50,7 @@ def metadata():
     revision = "unversioned"
     if (ROOT / ".git").exists():
         revision = command("git", "rev-parse", "--short", "HEAD")
-        if command("git", "status", "--porcelain", "--", "src", "Cargo.toml", "Cargo.lock"):
+        if command("git", "status", "--porcelain", "--", *BUILD_INPUTS):
             revision += "-dirty"
     return {
         "date": date.today().isoformat(), "machine": machine, "os": "macOS" if mac else platform.system(),
@@ -76,6 +85,9 @@ def main():
     run(HERE / "extended.py", "extended.csv", "--runs", str(args.runs))
     run(HERE / "toolchain.py", "toolchain.csv")
     run(ROOT / "bench/net/http_bench.py", "http.csv")
+    run(HERE / "startup.py", "startup.csv", "--runs", str(SCRIPT_ROUNDS))
+    run(HERE / "batch.py", "batch.csv", "--runs", str(SCRIPT_ROUNDS), "--requests", str(BATCH_REQUESTS))
+    script_results(out)
     rounds, data = read_samples(out / "results.csv")
     extra_rounds, _ = read_samples(out / "extended.csv", EXTENDED)
     if rounds != args.runs or rounds != extra_rounds:
@@ -83,7 +95,7 @@ def main():
     tool_sections(out / "toolchain.csv")
     http_section(out / "http.csv")
     print(summary_table(data))
-    print(f"Validated all four suites in {out}")
+    print(f"Validated all six suites in {out}")
 
 
 if __name__ == "__main__":

@@ -11,9 +11,15 @@ const RIVALS = [
   { id: "python", label: "python", version: `python ${runtime.python}` },
   { id: "c", label: "c", version: runtime.cc.toLowerCase() },
   { id: "java", label: "java", version: `java ${runtime.java}` },
+  { id: "modes", label: "rift", version: `rift ${runtime.revision}` },
 ] as const;
-type Rival = typeof RIVALS[number];
 const MODES = { rift: "rift aot", source: "rift run" } as const;
+type Tab = typeof RIVALS[number];
+type Rival = { id: Exclude<Tab["id"], "modes"> | keyof typeof MODES; label: string };
+
+// The C suite repeats three core programs. Count each once when
+// comparing the two Rift modes on the same source.
+const additional = Object.fromEntries(Object.entries(extra).filter(([name]) => !(name in core)));
 
 const METRICS = [
   ["cpu_ms", "cpu ms"], ["wall_ms", "elapsed ms"], ["peak_bytes", "peak MB"],
@@ -81,14 +87,17 @@ function Workloads({ data, label, rival, mode, metric, tuned }: {
 
 export function RuntimeChart({ scorecard }: { scorecard: string }) {
   const [mode, setMode] = useState<keyof typeof MODES>("rift");
-  const [rivalId, setRivalId] = useState<Rival["id"]>("rust");
-  const rival = RIVALS.find((r) => r.id === rivalId)!;
+  const [rivalId, setRivalId] = useState<Tab["id"]>("rust");
+  const tab = RIVALS.find((r) => r.id === rivalId)!;
+  const other = mode === "rift" ? "source" : "rift";
+  const rival: Rival = tab.id === "modes" ? { id: other, label: MODES[other] } : tab;
 
   const [metric, setMetric] = useState<Metric>("cpu_ms");
   const [tuned, setTuned] = useState(true);
   const hasTuning = rivalId === "rust" || rivalId === "go";
   const selection = { rival, mode, metric, tuned };
   const foldedRust = rivalId === "rust" && tuned;
+  const includesRun = mode === "source" || tab.id === "modes";
 
   return (
     <div className="chart rows">
@@ -101,9 +110,9 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
           ))}
         </div>
         <ExampleTabs label={`Compare ${MODES[mode]} with`} tabs={RIVALS} active={rivalId} onSelect={setRivalId} />
-        <span className="tag">{rival.version} · {runtime.machine.toLowerCase()}</span>
+        <span className="tag">{tab.version} · {runtime.machine.toLowerCase()}</span>
       </div>
-      <div role="tabpanel" id={`panel-${rival.id}`} aria-labelledby={`tab-${rival.id}`}>
+      <div role="tabpanel" id={`panel-${tab.id}`} aria-labelledby={`tab-${tab.id}`}>
         <div className="chart-options">
           <div className="chart-modes" role="group" aria-label="Measurement">
             {METRICS.map(([id, label]) => (
@@ -118,30 +127,36 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
           )}
         </div>
         {hasTuning && tuned && <p className="chart-note">* tuned {rival.label} code. all other rows use the original code.</p>}
-        <Workloads data={core} label="core" {...selection} />
-        {(core.loop?.[rivalId] || extra.loop?.[rivalId]) && (
+        {tab.id === "modes" && (
           <p className="chart-note">
-            {MODES[mode]}{foldedRust && " and tuned Rust"} computed the fixed sum at compile time.
-            {mode === "source" && " The timer includes compilation and step counting."}
-            {extra.weighted?.[rivalId] && " The weighted test reads 8 MiB from a file at runtime."}
+            <code>rift run</code> compiles at startup. Rift AOT runs a prebuilt binary.
+            {" "}Their generated code also differs.
           </p>
         )}
-        {core.strings?.[rivalId] && (
+        <Workloads data={core} label="core" {...selection} />
+        {(core.loop?.[rival.id] || extra.loop?.[rival.id]) && (
+          <p className="chart-note">
+            {tab.id === "modes" ? "Both Rift modes" : MODES[mode]}{foldedRust && " and tuned Rust"} computed the fixed sum at compile time.
+            {includesRun && " The rift run timer includes compilation and step counting."}
+            {extra.weighted?.[rival.id] && " The weighted test reads 8 MiB from a file at runtime."}
+          </p>
+        )}
+        {core.strings?.[rival.id] && (
           <p className="chart-note">
             The strings test includes 1,000 searches. Rift builds and reuses an index during the run.
             {hasTuning && ` ${rivalId === "rust" ? "Rust" : "Go"} searches the text for each query.`}
           </p>
         )}
-        {mode === "source" && core.trees?.[rivalId] && (
+        {includesRun && core.trees?.[rival.id] && (
           <p className="chart-note">
-            The trees test repeats identical branches. Rift visits every node and shares storage for matching branches.
+            The trees test repeats identical branches. <code>rift run</code> visits every node and shares storage for matching branches.
           </p>
         )}
-        <Workloads data={extra} label="additional" {...selection} />
-        {extra.stations?.[rivalId] && extra.stationsWide?.[rivalId] && (
+        <Workloads data={tab.id === "modes" ? additional : extra} label="additional" {...selection} />
+        {extra.stations?.[rival.id] && extra.stationsWide?.[rival.id] && (
           <p className="chart-note">
             The 100k and 1m row tests group temperatures by station name.
-            {mode === "source" && " Rift reads each file into memory. It parses temperatures directly from the input and copies a name only when it adds a station."}
+            {includesRun && " The native runner reads each file into memory. It parses temperatures directly from the input and copies a name only when it adds a station."}
           </p>
         )}
       </div>

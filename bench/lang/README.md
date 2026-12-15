@@ -13,12 +13,121 @@ python3 -B bench/lang/run_suite.py --output target/benchmarks
 The script builds Rift in release mode. It records the date, processor, operating
 system, compiler revision, and tool versions in `results.json`. It runs the core
 programs, additional workloads, compiler tests, replay tests, and loopback HTTP
-tests. It saves four CSV files. It checks the samples before it prints the core
-summary. It leaves the published results unchanged. The [agent trials](../README.md)
-need a separate model and time budget.
+tests. It measures script startup and repeated calls. It saves six CSV files.
+It checks the samples before it prints the core summary. It leaves the published
+results unchanged. The [agent trials](../README.md) need a separate model and
+time budget.
 
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
+
+The before and after tables use separate runs. The `PAIRS` entries in
+`scorecard.py` list the programs and required pair count for each CSV.
+The runner checks each answer against its fixture. Run
+`python3 -B bench/lang/scorecard.py --check` to check the published tables.
+The check rejects missing or repeated runs and inconsistent answers.
+Omit `--check` to generate the tables from the recorded samples.
+
+### File reads in the native runner
+
+Save the older release binary as `target/rift-before`. Use an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/file_reads.py --baseline target/rift-before --output target/file_reads.csv
+```
+
+The [file reader](controls/read_file.rift) prints the number of characters
+in a text file or the number of bytes in a binary file. The small file
+contains 4 KiB of ASCII. Three 32 MiB files contain ASCII, repetitions
+of `a界🦀`, or all 256 byte values in order. The other programs read JSON
+lines, group one million temperatures by station, filter a grayscale
+image and check a run-length encoding.
+
+The runner checks each answer. Each process includes startup, compilation,
+file input and the work on the data. The runner warms up each build once
+and randomizes the order in each of 21 pairs. The operating system can
+cache the files. These measurements do not give disk throughput.
+
+### Unicode positions in the native runner
+
+Save the older release binary as `target/rift-before`. Choose a new output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/indices.py --baseline target/rift-before --output target/indices.csv
+```
+
+The [program](controls/indices.rift) adds the positions of all occurrences
+of `a` in the order it visits the characters. Python checks the sum.
+Positions count Unicode scalar values. Each walk asks for the length
+at each step and takes a slice of one character.
+
+- `small` walks 32 characters. `ascii` walks 32,768 ASCII characters.
+- `asciiLarge` and `asciiBack` walk 1,048,576 ASCII characters in each direction.
+- `forward` and `reverse` walk 16,384 characters made by repeating `aé界🙂`.
+- `random` visits the same text in a fixed order. Each step advances
+  12,347 positions modulo 16,384. It reads the length once.
+- `find` uses `text_find_from` to locate each match in that text.
+- `sparse` walks 16,384 characters. Each group of 32 ends with `é`.
+  The other 31 characters use one byte each.
+
+Each sample includes startup, compilation, file input and output.
+The runner warms up each build once. It measures 21 pairs in random order.
+
+### Calendar dates in the native runner
+
+Use the [timestamp method](#timestamps-in-the-native-runner) with the
+two revisions in the calendar report. Use a separate output file.
+
+```sh
+python3 -B bench/lang/timestamps.py --baseline target/rift-before --output target/calendar.csv
+```
+
+The four calendar programs use the same inputs as the earlier timestamp
+test. The `strings` program provides a control. Each time includes
+startup and compilation.
+
+### Byte searches in the native runner
+
+Save the older release binary as `target/rift-before`. Choose a new output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/delimiters.py --baseline target/rift-before --output target/delimiters.csv
+```
+
+The [byte program](controls/delimiters.rift) adds the positions of line
+endings. It looks for LF in `byte` and CRLF in `pair`. Each input has
+65,536 records of 256 bytes. The `short` input has 250,000 records of
+seven bytes. These files include zero bytes or bytes outside UTF-8.
+
+The other byte tests split the input. They add one to each part's
+length and multiply by its position, starting at one. Python checks
+the sum. The tests include a missing separator in 16 MiB, 150,000
+fields with a two-byte separator and 150,000 partial matches followed
+by a complete match. Two 4 MiB inputs repeat `ab`. The last byte of
+the pattern occurs often in `fallback` and never in `repeat`.
+
+The final four programs use the [text field tests](#split-fields-in-the-native-runner).
+The runner checks each output, warms up each build once and measures
+21 pairs in random order. Times include startup and compilation.
+
+### List literals in the native runner
+
+Save the older release binary as `target/rift-before`. Choose a new output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/lists.py --literals --baseline target/rift-before --output target/literals.csv
+```
+
+The [program](controls/literals.rift) builds one million short lists.
+Each iteration reads one element at a changing index. The inputs cover
+integers, booleans, floating-point numbers and text. Python checks the
+sum or count. The other cases use the core JSON, n-body and record
+programs. The runner checks each output, warms up each build once and
+measures 21 pairs in random order. Times include startup and compilation.
 
 ### TOML in the native runner
 
@@ -323,7 +432,7 @@ rankings.
 
 ### Script startup
 
-Run this separate test after you build the release CLI. It needs Python and Node.
+The full suite includes this test. To run it alone, use Python and Node.
 
 ```sh
 cargo build --release
@@ -652,6 +761,7 @@ Use one complete run for all files. From the repository root, run
 ```sh
 cp target/benchmarks/results.json target/benchmarks/results.csv target/benchmarks/extended.csv target/benchmarks/toolchain.csv bench/lang/
 cp target/benchmarks/http.csv bench/net/results.csv
+cp target/benchmarks/startup.csv target/benchmarks/batch.csv bench/lang/controls/
 python3 -B bench/lang/scorecard.py
 python3 -B bench/lang/scorecard.py --check
 ```

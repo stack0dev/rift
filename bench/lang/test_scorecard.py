@@ -1,13 +1,19 @@
 """Check sample validation and the comparison rules without timing any programs."""
 
 import csv
+from fnmatch import fnmatchcase
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
 
 from compare import EXPECTED, FIELDS, measure, regression_percent
-from scorecard import counts, read_samples, summary, update
+from run_suite import BUILD_INPUTS
+from scorecard import (
+    BATCH_REQUESTS, ROOT, SCRIPT_ROUNDS, STARTUP, counts, paired_sections, paired_table,
+    read_samples, script_report, summary, update,
+)
 
 
 class ScorecardTests(unittest.TestCase):
@@ -18,17 +24,27 @@ class ScorecardTests(unittest.TestCase):
         self.rows = [["fib", i, key, i, 2 * i, 1000, EXPECTED["fib"]]
                      for key in ("rift", "rust") for i in range(1, 6)]
 
-    def read(self, rows):
+    def write(self, rows):
         with self.path.open("w", newline="") as file:
             writer = csv.writer(file)
             writer.writerow(FIELDS)
             writer.writerows(rows)
+
+    def read(self, rows):
+        self.write(rows)
         return read_samples(self.path, {"fib": ["rift", "rust"]})
 
     def test_reads_complete_rounds_in_any_order(self):
         runs, data = self.read(self.rows[::-1])
         self.assertEqual(runs, 5)
         self.assertEqual(data["fib"]["rift"]["wall_ms"], [4, 6, 8])
+
+    def test_build_revision_includes_embedded_files(self):
+        library = (ROOT / "src/lib.rs").read_text()
+        files = re.findall(r'include_str!\("\.\./([^"]+)"\)', library)
+        self.assertIn("packages/rift-std/std_time.rift", files)
+        for name in files:
+            self.assertTrue(any(fnmatchcase(name, pattern) for pattern in BUILD_INPUTS), name)
 
     def test_rejects_incomplete_rounds_and_duplicates(self):
         for rows in (self.rows[:-1], self.rows + self.rows[:1], self.rows[1:5] + self.rows[6:]):
@@ -41,6 +57,73 @@ class ScorecardTests(unittest.TestCase):
             rows[0][index] = bad
             with self.assertRaises(ValueError):
                 self.read(rows)
+
+    def test_paired_report_uses_the_recorded_programs_and_rounds(self):
+        rows = [["read", i, key, i * scale, i * 4, 1_000_000 * i, "answer"]
+                for key, scale in (("baseline", 2), ("rift", 1)) for i in range(1, 7)]
+        self.write(rows[::-1])
+        table = paired_table(self.path, 6, "read")
+        self.assertIn("| read | 7.000 | 3.500 | −50.0% | 14.000 | 14.000 | 3.50 | 3.50 |", table)
+        with self.assertRaises(ValueError):
+            paired_table(self.path, 6, "read missing")
+        self.write([row for row in rows if row[1] < 6])
+        with self.assertRaises(ValueError):
+            paired_table(self.path, 6, "read")
+        for index in (0, -1):
+            changed = [row.copy() for row in rows]
+            changed[index][-1] = "different"
+            self.write(changed)
+            with self.assertRaises(ValueError):
+                paired_table(self.path, 6, "read")
+
+    def test_paired_report_requires_markers(self):
+        with self.assertRaisesRegex(ValueError, "table markers"):
+            paired_sections("")
+
+    def test_rounding_to_zero_removes_the_sign(self):
+        for measured in (99.99, 100, 100.01):
+            self.write([["read", i, key, cpu, 105, 1_000_000, "answer"]
+                        for key, cpu in (("baseline", 100), ("rift", measured)) for i in range(1, 6)])
+            self.assertIn("| 0.0% |", paired_table(self.path, 5, "read"))
+
+    def test_script_report_checks_outputs_counts_and_rounds(self):
+        folder = self.path.parent
+        self.path = folder / "startup.csv"
+        self.rows = [["greet", i, build, 3, 4, 5_000_000, "Hello, Ada!"]
+                     for i in range(1, SCRIPT_ROUNDS + 1) for build in STARTUP]
+        self.write(self.rows)
+        batches = [[i, src, mode, BATCH_REQUESTS, ms]
+                   for i in range(1, SCRIPT_ROUNDS + 1) for src in ("inline", "file")
+                   for mode, ms in (("separate", 90), ("batch", 5))]
+
+        def save(rows):
+            with (folder / "batch.csv").open("w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(("round", "source", "mode", "requests", "elapsed_ms"))
+                writer.writerows(rows)
+
+        save(batches)
+        table, overview, calls = script_report(folder)
+        self.assertIn("90.000 | 5.000 | 94.4%", table)
+        self.assertEqual(len(overview.splitlines()), 2)
+        self.assertTrue(overview.endswith("\n"))
+        self.assertIn("5.00 ms in one batch", overview)
+        self.assertEqual(calls, {"requests": BATCH_REQUESTS, "batchMs": "5.00", "separateMs": "90.00"})
+        for rows in (batches[:-4], batches + batches[:1]):
+            save(rows)
+            with self.assertRaises(ValueError):
+                script_report(folder)
+        for index, bad in [(3, BATCH_REQUESTS - 1), (4, "nan")]:
+            changed = [row.copy() for row in batches]
+            changed[0][index] = bad
+            save(changed)
+            with self.assertRaises(ValueError):
+                script_report(folder)
+        save(batches)
+        self.rows[0][-1] = "Hello, someone else!"
+        self.write(self.rows)
+        with self.assertRaises(ValueError):
+            script_report(folder)
 
     def test_preselected_variant_and_overlap_at_endpoint(self):
         fast, mid, near, slow = ({"cpu_ms": [n, n + 1, n + 2]} for n in (1, 4, 6, 9))

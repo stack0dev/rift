@@ -685,6 +685,7 @@
     scroll-margin-top: 250px;
   }
   .example-tabs button:hover { opacity: 0.82; }
+  .example-tabs button:focus-visible { outline-offset: -1px; }
   .example-tabs button[aria-selected="true"] { opacity: 1; }
   .example-tabs button[aria-selected="true"]::after {
     content: "";

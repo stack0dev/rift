@@ -5,6 +5,7 @@ import { RiftLogo, SiteHeader } from "@/components/site-header";
 import { RuntimeChart } from "@/components/runtime-chart";
 import { Cmd, Terminal } from "@/components/terminal";
 import { WasmPlayground } from "@/components/wasm-playground";
+import { scriptCalls } from "@/lib/runtime-results";
 import type { Metadata } from "@pylonsync/react";
 
 const SITE = "https://rift.stack0.app";
@@ -196,12 +197,12 @@ export default function Home() {
           id="runtime"
           title="Speed and memory"
           caption={<>
-            Compare ten core programs and additional workloads. Each tab shows the programs we measured in both languages.
+            Select a language or <a href="#tab-modes">compare both Rift modes</a>.
             {" "}Rift AOT excludes build time. <code>rift run</code> includes compilation.
             {" "}Lower values are better. A result is close when the middle 50% of the samples overlap.
-            {" "}Compare Rift builds on <Out href={SCORECARD + "#toml-in-the-native-runner"}>TOML files</Out>,
-            {" "}<Out href={SCORECARD + "#compilation-and-short-runs"}>short runs</Out>,
-            {" "}<Out href={SCORECARD + "#regular-expression-searches-in-the-native-runner"}>regex searches</Out>,
+            {" "}Compare Rift builds on <Out href={SCORECARD + "#file-reads-in-the-native-runner"}>file reads</Out>,
+            {" "}<Out href={SCORECARD + "#unicode-positions-in-the-native-runner"}>Unicode text</Out>,
+            {" "}<Out href={SCORECARD + "#calendar-dates-in-the-native-runner"}>calendar dates</Out>,
             {" "}and <Out href={SCORECARD + "#native-runner-comparisons"}>other workloads</Out>.
           </>}
         >
@@ -230,7 +231,8 @@ export default function Home() {
           caption={<>
             Run a script or check a project as you edit. Build a native app, a browser module, or code for a device.
             {" "}Compare <Out href={SCORECARD + "#script-startup"}>script startup times</Out>.
-            {" "}Our greeting script took <Out href={SCORECARD + "#repeated-script-calls"}>5.88 ms for 20 calls</Out> in one batch.
+            {" "}For <Out href={SCORECARD + "#repeated-script-calls"}>{scriptCalls.requests} greetings</Out>,
+            {" "}one batch took {scriptCalls.batchMs} ms. Separate launches took {scriptCalls.separateMs} ms.
           </>}
         >
           <div className="targets rows">

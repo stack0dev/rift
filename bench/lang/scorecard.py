@@ -18,6 +18,27 @@ LABELS = dict(rift="Rift AOT", source="`rift run`", rust="Rust", go="Go", node="
 START = "<!-- bench/lang/scorecard.py -->"
 END = "<!-- end bench/lang/scorecard.py -->"
 
+# Each report records its own program set and round count. Do not infer
+# either from the CSV. A missing program or final pair must fail the check.
+PAIRS = {
+    "file_reads": (21, "small ascii unicode binary events stationsWide image rle"),
+    "indices": (21, "small ascii asciiLarge asciiBack forward reverse random find sparse"),
+    "calendar": (21, "utc offsets reject dates strings"),
+    "delimiters": (21, "byte pair short absent fields partial fallback repeat stationsWide wordfreq rows longRows"),
+    "literals": (21, "numbers flags floats texts json nbody records"),
+    "toml": (21, "tiny flat256 flat1024 flat4096 section dotted headers array inline nested"),
+    "compiler": (21, "greet paths timestamps short toml nbody records"),
+    "regex_search": (21, "short tail absent anchored greedy fields empty split capture regex"),
+    "timestamps": (21, "utc offsets reject dates strings"),
+    "paths": (21, "files short deep unicode strings"),
+    "rows": (21, "stations stationsWide events wordfreq json records strings rows longRows"),
+    "lists": (21, "scan first shared flags numbers varying sieve records loop"),
+    "calls": (21, "local captured searches escape records"),
+    "json-lines": (21, "events tiny unique escaped long many nested json"),
+    "fields": (21, "stations stationsWide events wordfreq json records strings"),
+    "series": (31, "loop linear weighted"),
+}
+
 
 def number(value):
     n = float(value)
@@ -41,13 +62,17 @@ def checked_rounds(path, keys, get_key, minimum=5):
     return runs, {k: list(group.values()) for k, group in groups.items()}
 
 
-def read_samples(path, programs=CORE):
+def read_samples(path, programs=CORE, expected=EXPECTED):
     keys = [(p, b) for p, builds in programs.items() for b in builds]
     runs, groups = checked_rounds(path, keys, lambda r: (r["program"], r["build"]))
+    if expected is None:
+        # The paired runners check answers against their own fixtures. At
+        # publication, require the same answer from both builds in every round.
+        expected = {p: groups[p, "baseline"][0]["output"] for p in programs}
     data = {p: {} for p in programs}
     for (program, build), rows in groups.items():
         for row in rows:
-            if tuple(row) != FIELDS or row["output"] != EXPECTED[program]:
+            if tuple(row) != FIELDS or not row["output"] or row["output"] != expected[program]:
                 raise ValueError(f"Bad output or columns for {program} {build}")
         metrics = {}
         for metric in ("cpu_ms", "wall_ms", "peak_bytes"):
@@ -55,6 +80,40 @@ def read_samples(path, programs=CORE):
             metrics[metric] = quartiles(values)
         data[program][build] = metrics
     return runs, data
+
+
+def paired_table(path, rounds, names):
+    builds = ("baseline", "rift")
+    programs = {p: builds for p in names.split()}
+    runs, data = read_samples(path, programs, expected=None)
+    if runs != rounds:
+        raise ValueError(f"Expected {rounds} pairs in {path.name}, got {runs}")
+    lines = [
+        "| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for program, samples in data.items():
+        before, after = (samples[b]["cpu_ms"][1] for b in builds)
+        delta = round(100 * (after / before - 1), 1)
+        change = f"{delta:+.1f}%".replace("-", "−") if delta else "0.0%"
+        elapsed = [f"{samples[b]['wall_ms'][1]:.3f}" for b in builds]
+        peak = [f"{samples[b]['peak_bytes'][1] / 1e6:.2f}" for b in builds]
+        cells = [program, f"{before:.3f}", f"{after:.3f}", change, *elapsed, *peak]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def paired_sections(document):
+    for key, (rounds, names) in PAIRS.items():
+        start = f"<!-- controls/{key}.csv -->"
+        end = f"<!-- end controls/{key}.csv -->"
+        if document.count(start) != 1 or document.count(end) != 1 or document.index(start) > document.index(end):
+            raise ValueError(f"Expected one pair of table markers for {key}")
+        before, rest = document.split(start)
+        _, after = rest.split(end)
+        table = paired_table(HERE / "controls" / f"{key}.csv", rounds, names)
+        document = f"{before}{start}\n{table}\n{end}{after}"
+    return document
 
 
 def comparison(row, rival, tuned):
@@ -101,6 +160,95 @@ def table(rows, metric, keys):
 
 def middle(rows, key):
     return median(number(r[key]) for r in rows)
+
+
+STARTUP = {
+    "inline": "`rift run -e`",
+    "file": "`rift run examples/greet`",
+    "stdin": "`rift run -` with file input",
+    "module": "`rift run` with a module",
+    "node": "`node -e`",
+    "python": "`python3 -c`",
+}
+SCRIPT_ROUNDS = 31
+BATCH_REQUESTS = 20
+
+
+def script_results(folder):
+    rounds, data = read_samples(folder / "startup.csv", {"greet": STARTUP}, {"greet": "Hello, Ada!"})
+    cases = [(src, mode) for src in ("inline", "file") for mode in ("separate", "batch")]
+    runs, groups = checked_rounds(folder / "batch.csv", cases, lambda r: (r["source"], r["mode"]))
+    if rounds != SCRIPT_ROUNDS or runs != SCRIPT_ROUNDS:
+        raise ValueError(f"Expected {SCRIPT_ROUNDS} rounds for startup and batch")
+    times = {}
+    for key, rows in groups.items():
+        if any(tuple(row) != ("round", "source", "mode", "requests", "elapsed_ms")
+               or int(row["requests"]) != BATCH_REQUESTS for row in rows):
+            raise ValueError(f"Expected {BATCH_REQUESTS} requests per batch sample")
+        times[key] = middle(rows, "elapsed_ms")
+    return data["greet"], times
+
+
+def script_report(folder):
+    startup, times = script_results(folder)
+    rows = [
+        "| Command | Median elapsed ms | Middle 50% ms | Median CPU ms | Median peak MB |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for name, label in STARTUP.items():
+        samples = startup[name]
+        lo, wall, hi = samples["wall_ms"]
+        cpu, mb = samples["cpu_ms"][1], samples["peak_bytes"][1] / 1e6
+        rows.append(f"| {label} | {wall:.3f} | {lo:.3f}–{hi:.3f} | {cpu:.3f} | {mb:.2f} |")
+    batch = [
+        f"| Source | {BATCH_REQUESTS} launches, ms | One batch of {BATCH_REQUESTS}, ms | Less elapsed time |",
+        "|---|---:|---:|---:|",
+    ]
+    for src, label in [("inline", "Inline code"), ("file", "Script file")]:
+        launches, together = times[src, "separate"], times[src, "batch"]
+        saved = 100 * (1 - together / launches)
+        batch.append(f"| {label} | {launches:.3f} | {together:.3f} | {saved:.1f}% |")
+    startup_table = "\n".join(rows)
+    batch_table = "\n".join(batch)
+    report = f"""### Script startup
+
+Each process read one argument and printed `Hello, Ada!`. The timer includes
+startup, compilation, output and shutdown. Rift used the typed JIT.
+Both script tests used the [same host and tools](#how-to-read-these-results)
+as the core programs. Each test used {SCRIPT_ROUNDS} rounds after one warmup.
+The runner changed the order each round and checked every reply.
+
+{startup_table}
+
+The startup test measures a single short command. See the
+[method](../bench/lang/README.md#script-startup),
+[runner](../bench/lang/startup.py) and [samples](../bench/lang/controls/startup.csv).
+
+### Repeated script calls
+
+Each call read a different argument. The client checked the greeting before
+it sent the next request. Each cell shows a median over {SCRIPT_ROUNDS} rounds.
+
+{batch_table}
+
+The timer includes Python client work, process startup, compilation,
+communication, output checks and shutdown. Each batch started a new
+process. Later requests reused the workspace and compiled zero new
+functions. Rift read the file again for each request in the file test.
+
+Neither script test affects the language rankings. See the
+[method](../bench/lang/README.md#repeated-script-calls),
+[runner](../bench/lang/batch.py) and [samples](../bench/lang/controls/batch.csv)."""
+    rift, node, python = (startup[k]["wall_ms"][1] for k in ("inline", "node", "python"))
+    batch_ms = f"{times['file', 'batch']:.2f}"
+    single_ms = f"{times['file', 'separate']:.2f}"
+    overview = (
+        f"| Script startup | Node, Python | [One greeting](#script-startup) took {rift:.2f} ms with inline Rift, "
+        f"{node:.2f} ms with Node, and {python:.2f} ms with Python. Median elapsed time for a fresh process. |\n"
+        f"| Repeated script calls | Separate Rift processes | [{BATCH_REQUESTS} greetings](#repeated-script-calls) "
+        f"from a file took {batch_ms} ms in one batch and {single_ms} ms with separate launches. |\n"
+    )
+    return report, overview, {"requests": BATCH_REQUESTS, "batchMs": batch_ms, "separateMs": single_ms}
 
 
 def http_section(path):
@@ -257,9 +405,15 @@ within one row. See the [method and implementation differences](../bench/lang/RE
     sections.insert(0, report)
     sections.append(http_section(ROOT / "bench/net/results.csv"))
     sections.extend(tool_sections(HERE / "toolchain.csv"))
+    scripts, overview, calls = script_report(HERE / "controls")
+    sections.append(scripts)
     doc = ROOT / "docs/scorecard.md"
     before, rest = doc.read_text().split(START)
     _, after = rest.split(END)
+    after = paired_sections(after)
+    head, rest = before.split("| Script startup |")
+    _, tail = rest.split("| Diagnostics an agent can act on |")
+    before = head + overview + "| Diagnostics an agent can act on |" + tail
     head, rest = before.split("| Run speed |")
     _, tail = rest.split("| Program size |")
     summary_rows = (
@@ -277,6 +431,7 @@ export type Results = Record<string, Record<string, Record<Metric, Range>>>;
 
 """
     module += f"export const runtime = {json.dumps(dict(**meta, runs=runs), indent=2)};\n"
+    module += f"export const scriptCalls = {json.dumps(calls)};\n"
     for key, suite in [("core", core), ("extra", extra)]:
         module += f"\nexport const {key}: Results = {{\n"
         for program, builds in suite.items():
