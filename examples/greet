@@ -1,0 +1,4 @@
+#!/usr/bin/env -S rift run --script
+for name in program_args() {
+  print(f"Hello, {name}!")
+}

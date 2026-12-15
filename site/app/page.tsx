@@ -60,6 +60,7 @@ const CHECKS = [
 const AGENT_RUNS = [["rift with mcp", 22], ["strict typescript", 18]] as const;
 
 const TARGETS = [
+  ["scripts", "rift run -e 'print(\"hello\")'", "Build the CLI from main to run statements without a project. Pass code inline, in a file, or through standard input."],
   ["local development", "rift run .", "Run functions on the native JIT. Switch to an interpreter to compare results."],
   ["native binary", "rift build . -o app", "Bundle the runtime in a standalone program. Use --aot-c to compile through C99."],
   ["webassembly", "rift build . --wasm --js -o app.wasm", "Make a Wasm module with JavaScript bindings and TypeScript declarations."],
@@ -223,8 +224,8 @@ export default function Home() {
 
         <Section
           id="targets"
-          title="Build targets"
-          caption="Use one CLI to run code as you edit. Use it to build a native app, a browser module, or code for a device."
+          title="Run and build"
+          caption="Run a script or check a project as you edit. Build a native app, a browser module, or code for a device."
         >
           <div className="targets rows">
             {TARGETS.map(([name, command, text]) => (

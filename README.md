@@ -23,6 +23,21 @@ irm https://raw.githubusercontent.com/stack0dev/rift/main/scripts/install.ps1 | 
 cargo build --release
 ```
 
+## Run a script
+
+Build the CLI from `main` for script support. Run statements directly or read
+them from standard input. Use `print` to show a result.
+
+```sh
+target/release/rift run -e 'print("hello")'
+printf '%s\n' 'print("hello")' | target/release/rift run -
+target/release/rift run examples/greet -- Ada Lin
+```
+
+The [executable example](examples/greet) uses the same type checker and runtime
+as a project. See the [script guide](docs/guide.md#standalone-scripts) for
+arguments, imports, and effect limits.
+
 ## Commands
 
 ```sh

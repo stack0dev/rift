@@ -694,7 +694,32 @@ fn duplicate_diag(name: &str, module: &str, span: Span) -> Diag {
 
 impl Workspace {
     /// Checks a whole program from scratch. The prelude is added automatically.
-    pub fn build(mut inputs: Vec<(String, String)>, threads: usize) -> (Workspace, BuildTimings) {
+    pub fn build(inputs: Vec<(String, String)>, threads: usize) -> (Workspace, BuildTimings) {
+        Self::build_inputs(inputs, None, threads)
+    }
+
+    /// A single CLI source may contain statements instead of a module. Project
+    /// builds keep the normal module grammar, even for one-file directories.
+    pub fn build_standalone(
+        path: String,
+        mut text: String,
+        threads: usize,
+    ) -> (Workspace, BuildTimings) {
+        if text.starts_with("#!") {
+            text.replace_range(..2, "//");
+        }
+        if crate::parser::script::is_script(&text) {
+            Self::build_inputs(Vec::new(), Some((path, text)), threads)
+        } else {
+            Self::build(vec![(path, text)], threads)
+        }
+    }
+
+    fn build_inputs(
+        mut inputs: Vec<(String, String)>,
+        script: Option<(String, String)>,
+        threads: usize,
+    ) -> (Workspace, BuildTimings) {
         inputs.insert(0, (PRELUDE_PATH.to_string(), crate::PRELUDE.to_string()));
         let mut timings = BuildTimings::default();
 
@@ -822,6 +847,22 @@ impl Workspace {
                 }
                 (files, def_items)
             };
+
+        if let Some((path, text)) = script {
+            let script = crate::parser::script::parse(text);
+            let id = def_items.len() as SymbolId;
+            def_items.push((files.len() as FileId, script.body, script.main));
+            files.push(FileEntry {
+                path,
+                kind: FileKind::User,
+                preamble_text: script.preamble_text,
+                preamble: script.preamble,
+                preamble_diags: script.preamble_diags,
+                module: None,
+                imports: Vec::new(),
+                chunks: vec![id],
+            });
+        }
 
         // Lazily load built-in standard modules referenced by `import` (including transitive
         // built-in imports), unless a user or package file already declares that module name.

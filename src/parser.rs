@@ -2,6 +2,8 @@
 //! parsing: every top-level definition starts at column 0 with `type`, `function`, `law`,
 //! or `extern`, and nothing else does. A syntax error stays inside its own definition.
 
+pub(crate) mod script;
+
 use std::ops::Range;
 
 use crate::ast::*;
@@ -501,6 +503,16 @@ impl<'a> P<'a> {
                 break;
             }
         }
+        self.imports(pre)?;
+        if !self.at(Tok::Eof) {
+            return Err(self.unexpected(
+                "`import`, `proved` or `profile` after the module name, or a definition at column 0",
+            ));
+        }
+        Ok(())
+    }
+
+    fn imports(&mut self, pre: &mut Preamble) -> PResult<()> {
         while self.at(Tok::Kw(Kw::Import)) {
             let start = self.tok().span.start;
             self.bump();
@@ -509,11 +521,6 @@ impl<'a> P<'a> {
             pre.import_spans
                 .push(Span::new(start as usize, i.span.end as usize));
             pre.imports.push(i);
-        }
-        if !self.at(Tok::Eof) {
-            return Err(self.unexpected(
-                "`import`, `proved` or `profile` after the module name, or a definition at column 0",
-            ));
         }
         Ok(())
     }
@@ -1100,19 +1107,24 @@ impl<'a> P<'a> {
 
     fn block_inner(&mut self) -> PResult<Block> {
         let open = self.expect(Tok::LBrace, "`{`")?;
+        let stmts = self.statements_until(Tok::RBrace)?;
+        let close = self.bump();
+        Ok(Block {
+            stmts,
+            span: open.span.to(close.span),
+        })
+    }
+
+    fn statements_until(&mut self, end: Tok) -> PResult<Vec<Stmt>> {
         let mut stmts = Vec::new();
-        while !self.at(Tok::RBrace) {
+        while !self.at(end) {
             if self.at(Tok::Eof) {
                 return Err(self.unexpected("`}`"));
             }
             stmts.push(self.stmt()?);
             self.eat(Tok::Semi);
         }
-        let close = self.bump();
-        Ok(Block {
-            stmts,
-            span: open.span.to(close.span),
-        })
+        Ok(stmts)
     }
 
     fn stmt(&mut self) -> PResult<Stmt> {

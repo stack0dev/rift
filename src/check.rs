@@ -2561,7 +2561,10 @@ pub fn check_body<'a>(
     }
     ck.r.deps.finish();
     if f.body.is_some() && ck.r.diags.is_empty() {
-        ck.lint_effects();
+        // A script has no written effects clause to lint or repair.
+        if f.effects_close.is_some() {
+            ck.lint_effects();
+        }
         ck.r.diags.append(&mut ck.lints);
     }
     BodyOut {

@@ -82,8 +82,11 @@ Commands:
       --prelude       The sites of the prelude's own code too
       --format F      text (the default) or json
   run [PATH...] [-- ARG...]
-                      Check, then run the program's `main` function.
+                      Check and run a module or standalone statements.
+                      Use - to read the source from stdin.
                       `program_args()` returns the ARGs.
+  -e, --eval CODE     Run inline Rift source. Also works with check, stops and trace.
+      --script FILE   Run FILE and pass all remaining arguments to the program.
       --entry M.F     Run function F in module M instead of `main`
       --record FILE   Write every effect to a trace file
       --replay FILE   Replay a trace: effects return recorded results
@@ -248,6 +251,14 @@ impl Args {
                         .next()
                         .ok_or_else(|| ArgError::Bad(format!("--{name} needs a value")))?;
                     flags.push((name.to_string(), Some(v.clone())));
+                    // A shebang passes the file before the script's arguments.
+                    if name == "script" {
+                        return Ok(Args {
+                            positional,
+                            flags,
+                            rest: it.cloned().collect(),
+                        });
+                    }
                 } else if switches.contains(&name) {
                     flags.push((name.to_string(), None));
                 } else {
@@ -258,6 +269,11 @@ impl Args {
                     }
                     return Err(ArgError::Bad(message));
                 }
+            } else if a == "-e" && with_value.contains(&"eval") {
+                let code = it
+                    .next()
+                    .ok_or_else(|| ArgError::Bad("-e needs source code".into()))?;
+                flags.push(("eval".into(), Some(code.clone())));
             } else if a == "-o" && with_value.contains(&"out") {
                 let v = it
                     .next()
@@ -424,6 +440,69 @@ fn read_sources(positional: &[String]) -> Result<Vec<Input>, String> {
     Ok(inputs)
 }
 
+/// Only an explicitly named single file, inline source or stdin can be
+/// a script. A directory with one file still follows the project rules.
+struct RunSources {
+    files: Vec<Input>,
+    standalone: bool,
+}
+
+impl RunSources {
+    fn read(args: &Args) -> Result<Self, String> {
+        let eval = args.values("eval");
+        if eval.len() > 1 {
+            return Err("give -e or --eval only once".into());
+        }
+        let script = args.value("script");
+        let source_count =
+            eval.len() + usize::from(script.is_some()) + usize::from(!args.positional.is_empty());
+        if source_count > 1 {
+            return Err("choose one source: -e CODE, --script FILE, or a path".into());
+        }
+        let virtual_input = |name: &str, text| Self {
+            files: vec![Input {
+                name: name.into(),
+                relative: name.into(),
+                text,
+            }],
+            standalone: true,
+        };
+        if let Some(code) = eval.first() {
+            return Ok(virtual_input("<eval>", code.to_string()));
+        }
+        let paths = if let Some(path) = script {
+            if Path::new(path).is_dir() {
+                return Err("--script needs a file".into());
+            }
+            &[path.to_string()][..]
+        } else {
+            &args.positional[..]
+        };
+        if paths.iter().any(|path| path == "-") {
+            if paths.len() != 1 {
+                return Err("stdin (-) must be the only source".into());
+            }
+            let text = std::io::read_to_string(std::io::stdin().lock())
+                .map_err(|e| format!("cannot read source from stdin: {e}"))?;
+            return Ok(virtual_input("<stdin>", text));
+        }
+        Ok(Self {
+            standalone: matches!(paths, [path] if Path::new(path).is_file()),
+            files: read_sources(paths)?,
+        })
+    }
+
+    fn build(self, threads: usize) -> (Workspace, rift::store::BuildTimings) {
+        let mut inputs = self.files.into_iter();
+        if self.standalone {
+            let file = inputs.next().expect("one source");
+            Workspace::build_standalone(file.name, file.text, threads)
+        } else {
+            Workspace::build(inputs.map(|s| (s.name, s.text)).collect(), threads)
+        }
+    }
+}
+
 /// The files as `Workspace::build` takes them.
 fn named_texts(inputs: &[Input]) -> Vec<(String, String)> {
     inputs
@@ -515,6 +594,8 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
         &[
+            "eval",
+            "script",
             "threads",
             "entry",
             "record",
@@ -586,16 +667,15 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
         sandbox.timeout_ms = Some(ms);
     }
     let threads = args.num("threads", default_threads())?;
-    let sources = read_sources(&args.positional)?;
+    let sources = RunSources::read(&args)?;
     // Only traces need a program hash. A run can transfer the source
     // buffers to the checker because no other stage reads them.
     let hash = if args.value("record").is_some() || args.value("replay").is_some() {
-        program_hash(&sources)
+        program_hash(&sources.files)
     } else {
         String::new()
     };
-    let inputs = sources.into_iter().map(|s| (s.name, s.text)).collect();
-    let (mut ws, _) = Workspace::build(inputs, threads);
+    let (mut ws, _) = sources.build(threads);
     if args.has("audit-proofs") {
         ws.audit_proofs();
     }
@@ -794,6 +874,7 @@ fn cmd_trace(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
         &[
+            "eval",
             "threads",
             "entry",
             "replay",
@@ -834,8 +915,9 @@ fn cmd_trace(raw: &[String]) -> Result<ExitCode, String> {
         return Err("--value-bytes needs at least 1".into());
     }
     let threads = args.num("threads", default_threads())?;
-    let sources = read_sources(&args.positional)?;
-    let (ws, _) = Workspace::build(named_texts(&sources), threads);
+    let sources = RunSources::read(&args)?;
+    let hash = program_hash(&sources.files);
+    let (ws, _) = sources.build(threads);
     let errors: Vec<Located> = user_diagnostics(&ws)
         .into_iter()
         .filter(|d| !rift::diag::is_lint(d.code))
@@ -872,7 +954,7 @@ fn cmd_trace(raw: &[String]) -> Result<ExitCode, String> {
             ws.qualified_name(entry)
         ));
     }
-    if trace.program != program_hash(&sources) {
+    if trace.program != hash {
         report!("rift: note: the program changed since `{path}` was recorded");
     }
     let listing = rift::observe::replay(&ws, entry, trace, limits, value_bytes);
@@ -1004,7 +1086,7 @@ fn cmd_ts_types(raw: &[String]) -> Result<ExitCode, String> {
 fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
-        &["threads"],
+        &["eval", "threads"],
         &["json", "timing", "deny-open", "policy"],
         false,
     )?
@@ -1012,6 +1094,9 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     };
     let use_policy = args.has("policy");
+    if use_policy && (args.has("eval") || args.positional.iter().any(|p| p == "-")) {
+        return Err("check --policy needs project files".into());
+    }
     let active_policy = if use_policy {
         let root = single_policy_root("check --policy", &args.positional)?;
         let (pol, _) = rift::project::Policy::load(&root)?;
@@ -1020,10 +1105,10 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         None
     };
     let threads = args.num("threads", default_threads())?;
-    let inputs = named_texts(&read_sources(&args.positional)?);
-    let file_count = inputs.len();
+    let sources = RunSources::read(&args)?;
+    let file_count = sources.files.len();
     let start = Instant::now();
-    let (mut ws, t) = Workspace::build(inputs, threads);
+    let (mut ws, t) = sources.build(threads);
     ws.deny_open = args.has("deny-open") || active_policy.is_some_and(|pol| pol.block_open_stops);
     ws.stops_of_prelude = false;
     ws.run_examples();
@@ -1785,7 +1870,7 @@ fn cmd_verify(raw: &[String]) -> Result<ExitCode, String> {
 fn cmd_stops(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
-        &["threads", "fn", "kind", "format"],
+        &["eval", "threads", "fn", "kind", "format"],
         &["open", "prelude"],
         false,
     )?
@@ -1805,8 +1890,7 @@ fn cmd_stops(raw: &[String]) -> Result<ExitCode, String> {
         Some("json") => true,
         Some(other) => return Err(format!("--format needs json or text, found `{other}`")),
     };
-    let inputs = named_texts(&read_sources(&args.positional)?);
-    let (mut ws, _) = Workspace::build(inputs, threads);
+    let (mut ws, _) = RunSources::read(&args)?.build(threads);
     let errors: Vec<Located> = user_diagnostics(&ws)
         .into_iter()
         .filter(|d| rift::diag::is_error(d.code))

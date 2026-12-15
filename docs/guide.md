@@ -295,9 +295,48 @@ the end of input at once. `tasks` is the most threads the program's tasks run on
 Other sessions can read and edit while a program runs; the program runs the
 code as it was when the call arrived.
 
+## Standalone scripts
+
+Run a short program without a project. Use `-e CODE` or `--eval CODE` for
+inline source. Use `-` to read source from standard input until EOF.
+If the program needs to read standard input, give the source with `-e` or a file.
+
+```sh
+rift run -e 'print("hello")'
+printf '%s\n' 'print("hello")' | rift run -
+rift run examples/greet -- Ada Lin
+rift check -e 'print("hello")' --json
+```
+
+`run`, `check`, `stops`, and `trace` accept one file, inline source, or standard
+input as a script. A script can start with built-in module imports.
+Put each import on its own line before the statements. Rift checks the
+statements as the body of `script.main() -> Unit`. Use `print` for output.
+Use `match` to handle a `Result`. For `?` on a `Result`, write a module with
+an explicit `main` that returns `Result<Unit, Text>`.
+
+Scripts can use all application effects except `ffi`. The usual run limits,
+sandbox options, recording, and replay apply. For example,
+`rift run --deny-effect process -e 'print("hello")'` blocks child processes.
+
+On systems with `env -S`, start an executable file with this line.
+
+```text
+#!/usr/bin/env -S rift run --script
+```
+
+Put `rift` on your executable search path. Use `chmod +x examples/greet` if needed.
+Then run `./examples/greet Ada Lin`. Put CLI options before `--script FILE`.
+Rift passes every argument after the file to `program_args()`, including
+`--help` and `--`. With a plain file path or `-e`, use `--` before arguments.
+
+Source that starts with `module` keeps the normal module rules.
+Directories and multiple files require modules. Use project files for
+`check --policy`. Use modules for `build`, `fmt`, and project tools.
+
 ## Files and modules
 
-A file starts with `module <name>`, then `import` lines, then definitions.
+A module file starts with `module <name>`, then `import` lines, then definitions.
 
 ```rift
 module inventory
