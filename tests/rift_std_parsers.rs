@@ -762,6 +762,65 @@ effects { io }
 }
 
 #[test]
+fn toml_comments_strings_and_signed_limits() {
+    let src = r###"module test_layout
+import std_toml
+
+function main() -> Result<Unit, Text> effects { io } {
+  const doc = "#\tλ\r\nn = [\r\n# one\r\n+9_223_372_036_854_775_807, # max\r\n" +
+    " -9223372036854775808,\n] # min\n" +
+    "a = \"\"\"\r\none\\ \t\r\n \n\ttwo\r\nthree\"\"\"\"\"\n" +
+    "b = '''\n# one\\\r\ntwo''''\r\n# end"
+  const root = std_toml.parse(doc)?
+  const bounds = [std_toml.TomlValue.Int(9223372036854775807), std_toml.TomlValue.Int(-9223372036854775808)]
+  if std_toml.get_array(root, "n") != Some(bounds) { return Err("integer limits") }
+  if std_toml.get_text(root, "a") != Some("onetwo\nthree\"\"") { return Err("basic string") }
+  if std_toml.get_text(root, "b") != Some("# one\\\ntwo'") { return Err("literal string") }
+
+  var i = 0
+  while i <= 127 {
+    if (i < 32 && i != 9 && i != 10 && i != 13) || i == 127 {
+      const bad = "# bad" + text_of_codes([i]) + "\n"
+      for prefix in ["", "a = 1 ", "[table] ", "a = [1, ", "a = [1 ", "a = ["] {
+        const suffix = if text_contains(prefix, "a = [") { "]" } else { "" }
+        match std_toml.parse("# ok\r\n" + prefix + bad + suffix) {
+          Ok(_) => { return Err("accepted a control character") }
+          Err(msg) => {
+            if msg != "line 2: control character not allowed" { return Err(msg) }
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  for s in ["\r", " # note\r", "n = 1\r", "n = [\r]", "n = [1,\r2]", "n = [1\r]"] {
+    match std_toml.parse("\n# ok\r\n" + s) {
+      Ok(_) => { return Err("accepted a bare carriage return") }
+      Err(msg) => {
+        if msg != "line 3: bare carriage return is not allowed" { return Err(msg) }
+      }
+    }
+  }
+  for n in ["9223372036854775808", "-9_223_372_036_854_775_809", "+0_1", "1__2", "9223372036854775808_"] {
+    match std_toml.parse("n = " + n) {
+      Ok(_) => { return Err("accepted " + n) }
+      Err(msg) => {
+        if n == "9223372036854775808_" && msg != "line 1: invalid underscore in number" { return Err(msg) }
+      }
+    }
+  }
+  print("LAYOUT_OK")
+  return Ok(())
+}
+"###;
+    let dir = TestDir::with_files(
+        "std-toml-layout",
+        &[("test.rift", src), ("std_toml.rift", STD_TOML)],
+    );
+    check_parser_build(dir, "LAYOUT_OK");
+}
+
+#[test]
 fn toml_tables_and_arrays_grow_in_proportion_to_the_input() {
     use rift::host::LiveHost;
     use rift::vm::{self, Limits};

@@ -841,6 +841,11 @@ assert.equal(w.raw(new Uint8Array([0xff])), null);
 assert.equal(w.read_config("value = 0x7fff_ffff_ffff_ffff"), max);
 assert.equal(w.read_config("value = 0x8000_0000_0000_0000"), null);
 assert.equal(w.read_config("value = -9223372036854775808"), min);
+assert.equal(w.read_config('# note\r\nvalue = +9_223_372_036_854_775_807 # max'), max);
+assert.equal(w.read_config("value = -9_223_372_036_854_775_809"), null);
+assert.equal(w.read_config("value = 9223372036854775808"), null);
+assert.equal(w.read_config("value = 1 # invalid\x00"), null);
+assert.equal(w.read_config("a = [1,\r2]\nvalue = 3"), null);
 "#,
     );
 }

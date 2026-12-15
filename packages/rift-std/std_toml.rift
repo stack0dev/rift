@@ -65,67 +65,92 @@ function is_valid_scalar(cp: I64) -> Bool {
 }
 
 function skip_ws(inout p: Parser) -> Unit {
-  while p.pos < p.len {
-    const c = p.codes[p.pos]
-    if c == 32 || c == 9 {
-      p = Parser { ..p, pos: p.pos + 1 }
-    } else {
-      break
-    }
+  const codes = p.codes
+  var pos = p.pos
+  while pos >= 0 && pos < list_length<I64>(codes) {
+    const c = codes[pos]
+    if c != 32 && c != 9 { break }
+    pos = pos + 1
   }
+  if pos != p.pos { p = Parser { ..p, pos: pos } }
+}
+
+// Stop before a line ending or a forbidden control character.
+// Keep the position local to avoid a record update for each character.
+function comment_end(codes: List<I64>, start: I64) -> I64 {
+  var pos = start
+  while pos >= 0 && pos < list_length<I64>(codes) {
+    const c = codes[pos]
+    if (c < 32 && c != 9) || c == 127 { break }
+    pos = pos + 1
+  }
+  return pos
 }
 
 function skip_comment(inout p: Parser) -> Unit {
-  if p.pos < p.len && p.codes[p.pos] == 35 {
-    while p.pos < p.len {
-      const c = p.codes[p.pos]
-      if c == 10 || c == 13 {
-        break
-      }
-      p = Parser { ..p, pos: p.pos + 1 }
-    }
+  const codes = p.codes
+  const pos = p.pos
+  if pos >= 0 && pos < list_length<I64>(codes) && codes[pos] == 35 {
+    p = Parser { ..p, pos: comment_end(codes, pos) }
   }
 }
 
 function skip_ws_comments_newlines(inout p: Parser) -> Unit {
-  while p.pos < p.len {
-    const c = p.codes[p.pos]
-    if c == 32 || c == 9 {
-      p = Parser { ..p, pos: p.pos + 1 }
-    } else if c == 35 {
-      skip_comment(inout p)
+  const codes = p.codes
+  var pos = p.pos
+  var line = p.line
+  while pos >= 0 && pos < list_length<I64>(codes) {
+    const c = codes[pos]
+    if c == 35 {
+      pos = comment_end(codes, pos)
+    } else if c == 32 || c == 9 {
+      pos = pos + 1
     } else if c == 10 {
-      p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
-    } else if c == 13 {
-      if p.pos + 1 < p.len && p.codes[p.pos + 1] == 10 {
-        p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
-      } else {
-        p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
-      }
+      pos = pos + 1
+      line = line + 1
+    } else if c == 13 && pos + 1 < list_length<I64>(codes) && codes[pos + 1] == 10 {
+      pos = pos + 2
+      line = line + 1
     } else {
       break
     }
   }
+  if pos != p.pos { p = Parser { ..p, pos: pos, line: line } }
+}
+
+function next_token(inout p: Parser) -> Result<Unit, Text> {
+  skip_ws_comments_newlines(inout p)
+  const codes = p.codes
+  const pos = p.pos
+  if pos >= 0 && pos < list_length<I64>(codes) {
+    const c = codes[pos]
+    if c == 13 { return Err(err_at(p, "bare carriage return is not allowed")) }
+    if c < 32 || c == 127 { return Err(err_at(p, "control character not allowed")) }
+  }
+  return Ok(())
 }
 
 function expect_eol(inout p: Parser) -> Result<Unit, Text> {
   skip_ws(inout p)
   skip_comment(inout p)
-  if p.pos >= p.len {
+  const codes = p.codes
+  const pos = p.pos
+  if pos < 0 || pos >= list_length<I64>(codes) {
     return Ok(())
   }
-  const c = p.codes[p.pos]
+  const c = codes[pos]
   if c == 10 {
-    p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
+    p = Parser { ..p, pos: pos + 1, line: p.line + 1 }
     return Ok(())
   }
   if c == 13 {
-    if p.pos + 1 < p.len && p.codes[p.pos + 1] == 10 {
-      p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
+    if pos + 1 < list_length<I64>(codes) && codes[pos + 1] == 10 {
+      p = Parser { ..p, pos: pos + 2, line: p.line + 1 }
       return Ok(())
     }
     return Err(err_at(p, "bare carriage return is not allowed"))
   }
+  if c < 32 || c == 127 { return Err(err_at(p, "control character not allowed")) }
   return Err(err_at(p, "expected end of line"))
 }
 
@@ -187,198 +212,160 @@ function parse_escape(inout p: Parser) -> Result<I64, Text> {
 }
 
 function parse_basic_string(inout p: Parser) -> Result<Text, Text> {
-  p = Parser { ..p, pos: p.pos + 1 }
+  const codes = p.codes
+  var pos = p.pos + 1
   var out: List<I64> = []
-  while p.pos < p.len {
-    const c = p.codes[p.pos]
+  while pos >= 0 && pos < list_length<I64>(codes) {
+    const c = codes[pos]
     if c == 34 {
-      p = Parser { ..p, pos: p.pos + 1 }
+      p = Parser { ..p, pos: pos + 1 }
       return Ok(text_of_codes(out))
     }
     if c == 92 {
-      p = Parser { ..p, pos: p.pos + 1 }
+      p = Parser { ..p, pos: pos + 1 }
       const escaped = parse_escape(inout p)?
       out = list_push<I64>(out, escaped)
+      pos = p.pos
     } else if c == 10 || c == 13 {
       return Err(err_at(p, "unclosed basic string"))
-    } else if (c >= 0 && c <= 8) || (c >= 11 && c <= 31) || c == 127 {
+    } else if (c < 32 && c != 9) || c == 127 {
       return Err(err_at(p, "control character not allowed in string"))
     } else {
       out = list_push<I64>(out, c)
-      p = Parser { ..p, pos: p.pos + 1 }
+      pos = pos + 1
     }
   }
   return Err(err_at(p, "unclosed basic string"))
 }
 
-function parse_ml_basic_string(inout p: Parser) -> Result<Text, Text> {
-  p = Parser { ..p, pos: p.pos + 3 }
-  if p.pos < p.len && p.codes[p.pos] == 10 {
-    p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
-  } else if p.pos + 1 < p.len && p.codes[p.pos] == 13 && p.codes[p.pos + 1] == 10 {
-    p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
-  }
-  var out: List<I64> = []
-  while p.pos < p.len {
-    const c = p.codes[p.pos]
-    if c == 34 {
-      var q = 0
-      while p.pos + q < p.len && p.codes[p.pos + q] == 34 {
-        q = q + 1
-      }
-      if q < 3 {
-        var k = 0
-        while k < q {
-          out = list_push<I64>(out, 34)
-          k = k + 1
-        }
-        p = Parser { ..p, pos: p.pos + q }
-      } else if q <= 5 {
-        var k = 0
-        while k < q - 3 {
-          out = list_push<I64>(out, 34)
-          k = k + 1
-        }
-        p = Parser { ..p, pos: p.pos + q }
-        return Ok(text_of_codes(out))
-      } else {
-        return Err(err_at(p, "too many consecutive quotes in multiline basic string"))
-      }
-    } else if c == 92 {
-      p = Parser { ..p, pos: p.pos + 1 }
-      var scan = p.pos
-      while scan < p.len && (p.codes[scan] == 32 || p.codes[scan] == 9) {
-        scan = scan + 1
-      }
-      if scan < p.len && (p.codes[scan] == 10 || (p.codes[scan] == 13 && scan + 1 < p.len && p.codes[scan + 1] == 10)) {
-        p = Parser { ..p, pos: scan }
-        while p.pos < p.len {
-          const w = p.codes[p.pos]
-          if w == 32 || w == 9 {
-            p = Parser { ..p, pos: p.pos + 1 }
-          } else if w == 10 {
-            p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
-          } else if w == 13 && p.pos + 1 < p.len && p.codes[p.pos + 1] == 10 {
-            p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
-          } else {
-            break
-          }
-        }
-      } else {
-        const escaped = parse_escape(inout p)?
-        out = list_push<I64>(out, escaped)
-      }
-    } else if c == 10 {
-      out = list_push<I64>(out, 10)
-      p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
-    } else if c == 13 && p.pos + 1 < p.len && p.codes[p.pos + 1] == 10 {
-      out = list_push<I64>(out, 10)
-      p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
-    } else if (c >= 0 && c <= 8) || (c >= 11 && c <= 31) || c == 127 {
-      return Err(err_at(p, "control character not allowed in multiline string"))
-    } else {
-      out = list_push<I64>(out, c)
-      p = Parser { ..p, pos: p.pos + 1 }
-    }
-  }
-  return Err(err_at(p, "unclosed multiline basic string"))
-}
-
 function parse_literal_string(inout p: Parser) -> Result<Text, Text> {
-  p = Parser { ..p, pos: p.pos + 1 }
-  const start = p.pos
-  while p.pos < p.len {
-    const c = p.codes[p.pos]
+  const codes = p.codes
+  const start = p.pos + 1
+  var pos = start
+  while pos >= 0 && pos < list_length<I64>(codes) {
+    const c = codes[pos]
     if c == 39 {
-      const s = text_of_codes(list_slice<I64>(p.codes, start, p.pos))
-      p = Parser { ..p, pos: p.pos + 1 }
-      return Ok(s)
+      p = Parser { ..p, pos: pos + 1 }
+      return Ok(text_of_codes(list_slice<I64>(codes, start, pos)))
     }
     if c == 10 || c == 13 {
       return Err(err_at(p, "unclosed literal string"))
     }
-    if (c >= 0 && c <= 8) || (c >= 11 && c <= 31) || c == 127 {
+    if (c < 32 && c != 9) || c == 127 {
       return Err(err_at(p, "control character not allowed in literal string"))
     }
-    p = Parser { ..p, pos: p.pos + 1 }
+    pos = pos + 1
   }
   return Err(err_at(p, "unclosed literal string"))
 }
 
+function parse_ml_basic_string(inout p: Parser) -> Result<Text, Text> {
+  return parse_multiline(inout p, true)
+}
+
 function parse_ml_literal_string(inout p: Parser) -> Result<Text, Text> {
-  p = Parser { ..p, pos: p.pos + 3 }
-  if p.pos < p.len && p.codes[p.pos] == 10 {
-    p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
-  } else if p.pos + 1 < p.len && p.codes[p.pos] == 13 && p.codes[p.pos + 1] == 10 {
-    p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
-  }
+  return parse_multiline(inout p, false)
+}
+
+// Basic and literal strings have the same rules for quotes and newlines.
+// Only a basic string can contain escapes and line continuations.
+function parse_multiline(inout p: Parser, basic: Bool) -> Result<Text, Text> {
+  const quote = if basic { 34 } else { 39 }
+  const kind = if basic { "basic" } else { "literal" }
+  const codes = p.codes
+  const start = p.pos + 3
+  var pos = start
+  var line = p.line
   var out: List<I64> = []
-  while p.pos < p.len {
-    const c = p.codes[p.pos]
-    if c == 39 {
-      var q = 0
-      while p.pos + q < p.len && p.codes[p.pos + q] == 39 {
-        q = q + 1
-      }
-      if q < 3 {
-        var k = 0
-        while k < q {
-          out = list_push<I64>(out, 39)
-          k = k + 1
-        }
-        p = Parser { ..p, pos: p.pos + q }
-      } else if q <= 5 {
-        var k = 0
-        while k < q - 3 {
-          out = list_push<I64>(out, 39)
-          k = k + 1
-        }
-        p = Parser { ..p, pos: p.pos + q }
-        return Ok(text_of_codes(out))
-      } else {
-        return Err(err_at(p, "too many consecutive quotes in multiline literal string"))
-      }
-    } else if c == 10 {
-      out = list_push<I64>(out, 10)
-      p = Parser { ..p, pos: p.pos + 1, line: p.line + 1 }
-    } else if c == 13 && p.pos + 1 < p.len && p.codes[p.pos + 1] == 10 {
-      out = list_push<I64>(out, 10)
-      p = Parser { ..p, pos: p.pos + 2, line: p.line + 1 }
-    } else if (c >= 0 && c <= 8) || (c >= 11 && c <= 31) || c == 127 {
-      return Err(err_at(p, "control character not allowed in multiline literal string"))
-    } else {
-      out = list_push<I64>(out, c)
-      p = Parser { ..p, pos: p.pos + 1 }
+  var continuing = false
+  while pos >= 0 && pos < list_length<I64>(codes) {
+    const c = codes[pos]
+    if continuing && (c == 32 || c == 9) {
+      pos = pos + 1
+      continue
     }
+    if c == 10 || (c == 13 && pos + 1 < list_length<I64>(codes) && codes[pos + 1] == 10) {
+      if pos != start && !continuing {
+        out = list_push<I64>(out, 10)
+      }
+      if c == 13 { pos = pos + 1 }
+      line = line + 1
+    } else if c == quote {
+      continuing = false
+      var count = 1
+      while pos + 1 < list_length<I64>(codes) && codes[pos + 1] == quote {
+        if count == 5 {
+          p = Parser { ..p, pos: pos, line: line }
+          return Err(err_at(p, "too many consecutive quotes in multiline " + kind + " string"))
+        }
+        count = count + 1
+        pos = pos + 1
+      }
+      // The final three quotes close the string. Up to two are content.
+      const keep = if count >= 3 { count - 3 } else { count }
+      if keep >= 1 { out = list_push<I64>(out, quote) }
+      if keep == 2 { out = list_push<I64>(out, quote) }
+      if count >= 3 {
+        p = Parser { ..p, pos: pos + 1, line: line }
+        return Ok(text_of_codes(out))
+      }
+    } else if basic && c == 92 {
+      var scan = pos + 1
+      while scan >= 0 && scan < list_length<I64>(codes) && (codes[scan] == 32 || codes[scan] == 9) {
+        scan = scan + 1
+      }
+      if scan >= 0 && scan < list_length<I64>(codes) && (codes[scan] == 10 || codes[scan] == 13) {
+        continuing = true
+        pos = scan
+      } else {
+        p = Parser { ..p, pos: pos + 1, line: line }
+        const escaped = parse_escape(inout p)?
+        out = list_push<I64>(out, escaped)
+        pos = p.pos
+        continuing = false
+      }
+      continue
+    } else if (c < 32 && c != 9) || c == 127 {
+      p = Parser { ..p, pos: pos, line: line }
+      const name = if basic { "string" } else { "literal string" }
+      return Err(err_at(p, "control character not allowed in multiline " + name))
+    } else {
+      continuing = false
+      out = list_push<I64>(out, c)
+    }
+    pos = pos + 1
   }
-  return Err(err_at(p, "unclosed multiline literal string"))
+  p = Parser { ..p, pos: pos, line: line }
+  return Err(err_at(p, "unclosed multiline " + kind + " string"))
+}
+
+function triple_quote(codes: List<I64>, pos: I64, quote: I64) -> Bool {
+  return pos >= 0 && pos < list_length<I64>(codes) - 2 && codes[pos + 1] == quote && codes[pos + 2] == quote
 }
 
 function parse_key_segment(inout p: Parser) -> Result<Text, Text> {
-  if p.pos >= p.len {
+  const codes = p.codes
+  const start = p.pos
+  if start < 0 || start >= list_length<I64>(codes) {
     return Err(err_at(p, "expected key"))
   }
-  const c = p.codes[p.pos]
-  if c == 34 {
-    if p.pos + 2 < p.len && p.codes[p.pos + 1] == 34 && p.codes[p.pos + 2] == 34 {
+  const c = codes[start]
+  if c == 34 || c == 39 {
+    if triple_quote(codes, start, c) {
       return Err(err_at(p, "multiline strings cannot be used as keys"))
     }
-    return parse_basic_string(inout p)
-  }
-  if c == 39 {
-    if p.pos + 2 < p.len && p.codes[p.pos + 1] == 39 && p.codes[p.pos + 2] == 39 {
-      return Err(err_at(p, "multiline strings cannot be used as keys"))
-    }
+    if c == 34 { return parse_basic_string(inout p) }
     return parse_literal_string(inout p)
   }
-  const start = p.pos
-  while p.pos < p.len && is_bare_key_char(p.codes[p.pos]) {
-    p = Parser { ..p, pos: p.pos + 1 }
+  var pos = start
+  while pos >= 0 && pos < list_length<I64>(codes) && is_bare_key_char(codes[pos]) {
+    pos = pos + 1
   }
-  if p.pos == start {
+  if pos == start {
     return Err(err_at(p, "invalid key"))
   }
-  return Ok(text_of_codes(list_slice<I64>(p.codes, start, p.pos)))
+  p = Parser { ..p, pos: pos }
+  return Ok(text_of_codes(list_slice<I64>(codes, start, pos)))
 }
 
 function parse_dotted_key(inout p: Parser) -> Result<List<Text>, Text> {
@@ -471,22 +458,56 @@ function strip_and_check_digits(codes: List<I64>, start: I64, end: I64, allow_le
 }
 
 function parse_toml_dec_int(codes: List<I64>, line: I64) -> Result<I64, Text> {
+  return decimal_range(codes, 0, list_length<I64>(codes), line)
+}
+
+// Read directly from the document. Add signed digits so that the minimum
+// I64 never needs a positive intermediate value.
+function decimal_range(codes: List<I64>, start: I64, end: I64, line: I64) -> Result<I64, Text> {
   const n = list_length<I64>(codes)
-  if n == 0 {
+  if start < 0 || start >= n || end > n || start >= end {
     return Err("line " + text_of_int(line) + ": empty number")
   }
-  var start = 0
-  var prefix: List<I64> = []
-  if codes[0] == 43 || codes[0] == 45 {
-    prefix = list_push<I64>(prefix, codes[0])
-    start = 1
+  const negative = codes[start] == 45
+  const first = if negative || codes[start] == 43 { start + 1 } else { start }
+  if first >= end { return Err("line " + text_of_int(line) + ": expected digits") }
+  if codes[first] == 48 && first + 1 < end {
+    return Err("line " + text_of_int(line) + ": leading zeros are not allowed")
   }
-  const digits = strip_and_check_digits(codes, start, n, false, line)?
-  const cleaned = text_of_codes(list_concat<I64>(prefix, digits))
-  return match int_of_text(cleaned) {
-    Some(v) => Ok(v)
-    None => Err("line " + text_of_int(line) + ": invalid or overflowing integer")
+  var value = 0
+  var under = false
+  var overflow = false
+  var i = first
+  while i < end {
+    const c = codes[i]
+    if c == 95 {
+      if i == first || i + 1 == end || under {
+        return Err("line " + text_of_int(line) + ": invalid underscore in number")
+      }
+      under = true
+    } else if c >= 48 && c <= 57 {
+      const digit = if negative { 48 - c } else { c - 48 }
+      // Any digit fits below this limit. Check the boundary digit exactly.
+      const limit = 9223372036854775807 / 10
+      if value > -limit && value < limit {
+        value = value * 10 + digit
+      } else if value == limit || value == -limit {
+        match int_add_checked(value * 10, digit) {
+          Some(v) => { value = v }
+          None => { overflow = true }
+        }
+      } else {
+        overflow = true
+      }
+      under = false
+    } else {
+      return Err("line " + text_of_int(line) + ": invalid digit in number")
+    }
+    i = i + 1
   }
+  // Report a malformed number before a range error.
+  if overflow { return Err("line " + text_of_int(line) + ": invalid or overflowing integer") }
+  return Ok(value)
 }
 
 function parse_toml_float(codes: List<I64>, line: I64) -> Result<F64, Text> {
@@ -541,18 +562,26 @@ function parse_toml_float(codes: List<I64>, line: I64) -> Result<F64, Text> {
 }
 
 function parse_bare_value(inout p: Parser) -> Result<TomlValue, Text> {
+  const codes = p.codes
   const start = p.pos
-  while p.pos < p.len {
-    const c = p.codes[p.pos]
+  var pos = start
+  var decimal = true
+  while pos >= 0 && pos < list_length<I64>(codes) {
+    const c = codes[pos]
     if c == 32 || c == 9 || c == 10 || c == 13 || c == 35 || c == 44 || c == 93 || c == 125 {
       break
     }
-    p = Parser { ..p, pos: p.pos + 1 }
+    if (c < 48 || c > 57) && c != 95 && c != 43 && c != 45 { decimal = false }
+    pos = pos + 1
   }
-  if p.pos == start {
+  if pos == start {
     return Err(err_at(p, "expected value"))
   }
-  const tok_codes = list_slice<I64>(p.codes, start, p.pos)
+  p = Parser { ..p, pos: pos }
+  if decimal {
+    return Ok(TomlValue.Int(decimal_range(codes, start, pos, p.line)?))
+  }
+  const tok_codes = list_slice<I64>(codes, start, pos)
   const tok = text_of_codes(tok_codes)
   if tok == "true" {
     return Ok(TomlValue.Bool(true))
@@ -743,7 +772,7 @@ function parse_array(inout p: Parser, depth: I64) -> Result<TomlValue, Text> {
   }
   p = Parser { ..p, pos: p.pos + 1 }
   var items: List<TomlValue> = []
-  skip_ws_comments_newlines(inout p)
+  next_token(inout p)?
   if p.pos < p.len && p.codes[p.pos] == 93 {
     p = Parser { ..p, pos: p.pos + 1 }
     return Ok(TomlValue.Array(items))
@@ -751,13 +780,13 @@ function parse_array(inout p: Parser, depth: I64) -> Result<TomlValue, Text> {
   while p.pos < p.len {
     const pv = parse_value(inout p, depth + 1)?
     items = list_push<TomlValue>(items, pv.value)
-    skip_ws_comments_newlines(inout p)
+    next_token(inout p)?
     if p.pos >= p.len {
       return Err(err_at(p, "unclosed array"))
     }
     if p.codes[p.pos] == 44 {
       p = Parser { ..p, pos: p.pos + 1 }
-      skip_ws_comments_newlines(inout p)
+      next_token(inout p)?
       if p.pos < p.len && p.codes[p.pos] == 93 {
         p = Parser { ..p, pos: p.pos + 1 }
         return Ok(TomlValue.Array(items))
@@ -819,12 +848,14 @@ function parse_inline_table(inout p: Parser, depth: I64) -> Result<TomlValue, Te
 }
 
 function parse_value(inout p: Parser, depth: I64) -> Result<ParsedVal, Text> {
-  if p.pos >= p.len {
+  const codes = p.codes
+  const pos = p.pos
+  if pos < 0 || pos >= list_length<I64>(codes) {
     return Err(err_at(p, "expected value"))
   }
-  const c = p.codes[p.pos]
+  const c = codes[pos]
   if c == 34 {
-    if p.pos + 2 < p.len && p.codes[p.pos + 1] == 34 && p.codes[p.pos + 2] == 34 {
+    if triple_quote(codes, pos, c) {
       const s = parse_ml_basic_string(inout p)?
       return Ok(ParsedVal { value: TomlValue.Str(s), is_inline_table: false })
     }
@@ -832,7 +863,7 @@ function parse_value(inout p: Parser, depth: I64) -> Result<ParsedVal, Text> {
     return Ok(ParsedVal { value: TomlValue.Str(s), is_inline_table: false })
   }
   if c == 39 {
-    if p.pos + 2 < p.len && p.codes[p.pos + 1] == 39 && p.codes[p.pos + 2] == 39 {
+    if triple_quote(codes, pos, c) {
       const s = parse_ml_literal_string(inout p)?
       return Ok(ParsedVal { value: TomlValue.Str(s), is_inline_table: false })
     }
@@ -977,7 +1008,7 @@ example match parse("a = 1\na = 2\n") { Err(_) => true Ok(_) => false }
     current: []
   }
   while true {
-    skip_ws_comments_newlines(inout p)
+    next_token(inout p)?
     if p.pos >= p.len {
       break
     }

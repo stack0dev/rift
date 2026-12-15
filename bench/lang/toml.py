@@ -25,8 +25,23 @@ def documents():
         yield name, header + "".join(row.format(i=i) for i in range(1024))
 
 
-def programs(folder):
+def scans():
+    yield "comment", "#" + "x" * (1024 * 1024) + "\n"
+    yield "space", " \t" * (512 * 1024) + "port = 443\n"
+    yield "lines", (" # local config\r\n" * 32768) + "v = true\n"
+    value = "ab-1" * 64
+    yield "strings", "".join(f'k{i} = "{value}"\n' for i in range(1024))
+    yield "literal", "description = '" + "abc123" * 65536 + "'"
+    yield "multiline", 'text = """\r\n' + ("abc\\\r\n  def\r\n" * 32768) + '"""'
+    yield "numbers", "n = [" + ",".join(map(str, range(-16384, 16384))) + "]"
+    yield "limits", "n = [" + "+9_223_372_036_854_775_807,-9223372036854775808," * 4096 + "]"
     for name, text in documents():
+        if name in ("tiny", "flat4096", "nested", "inline"):
+            yield name, text
+
+
+def programs(folder, inputs=documents):
+    for name, text in inputs():
         path = folder / f"{name}.toml"
         path.write_text(text, encoding="utf-8")
         data = json.dumps(tomllib.loads(text), separators=(",", ":"))
@@ -37,9 +52,10 @@ def programs(folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     runner_options(parser)
+    parser.add_argument("--scans", action="store_true", help="compare comments, strings and numbers")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="rift-toml-") as folder:
-        cases = list(programs(Path(folder)))
+        cases = list(programs(Path(folder), scans if args.scans else documents))
         compare_runners(parser, args, cases, seed=429, digests={name for name, _, _ in cases})
 
 
