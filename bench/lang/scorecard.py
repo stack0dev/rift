@@ -21,6 +21,7 @@ END = "<!-- end bench/lang/scorecard.py -->"
 # Each report records its own program set and round count. Do not infer
 # either from the CSV. A missing program or final pair must fail the check.
 PAIRS = {
+    "containers": (21, "labels status numbers objects strings events tiny unique escaped long many nested json"),
     "toml_scans": (21, "comment space lines strings literal multiline numbers limits tiny flat4096 inline nested"),
     "decimals": (21, "whole cents four sevenths fixed round array precise json nbody strings"),
     "file_reads": (21, "small ascii unicode binary events stationsWide image rle"),

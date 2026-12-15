@@ -200,7 +200,7 @@ export default function Home() {
             Select a language or <a href="#tab-modes">compare both Rift modes</a>.
             {" "}Rift AOT excludes build time. <code>rift run</code> includes compilation.
             {" "}Lower values are better. A result is close when the middle 50% of the samples overlap.
-            {" "}Compare Rift builds on <Out href={SCORECARD + "#file-reads-in-the-native-runner"}>file reads</Out>,
+            {" "}Compare Rift builds on <Out href={SCORECARD + "#json-containers-in-the-native-runner"}>JSON containers</Out>,
             {" "}<Out href={SCORECARD + "#toml-scans-in-the-native-runner"}>TOML scans</Out>,
             {" "}<Out href={SCORECARD + "#decimal-output-in-the-native-runner"}>decimal output</Out>,
             {" "}and <Out href={SCORECARD + "#native-runner-comparisons"}>other workloads</Out>.

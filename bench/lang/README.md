@@ -28,6 +28,27 @@ The runner checks each answer against its fixture. Run
 The check rejects missing or repeated runs and inconsistent answers.
 Omit `--check` to generate the tables from the recorded samples.
 
+### JSON containers in the native runner
+
+Save the older release binary as `target/rift-before`. Choose a new output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/containers.py --baseline target/rift-before --output target/containers.csv
+```
+
+The [document program](controls/json_document.rift) reads a file, parses
+the document and writes the complete result. Each file contains 50,000
+items. The first two files alternate between two short arrays or two
+short objects. The next three use distinct numeric arrays, distinct
+objects and objects with a longer string. The runner compares the SHA-256
+digest of the output with compact JSON from Python.
+
+The other cases use the [JSON lines](#json-lines-in-the-native-runner)
+fixtures and the core JSON program. The runner checks each answer.
+Each build runs once to warm up. The runner randomizes the order in
+each of 21 pairs. Each process includes startup, compilation and output.
+
 ### TOML scans in the native runner
 
 Save the older release binary as `target/rift-before`. Use Python 3.11 or later
