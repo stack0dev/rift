@@ -1,0 +1,46 @@
+module delimiters
+
+function positions(data: Bytes, byte: Bool) -> I64 {
+  var start = 0
+  var total = 0
+  while start < bytes_length(data) {
+    const found = if byte {
+      bytes_find_byte(data, b'\n', start)
+    } else {
+      bytes_find(data, b"\r\n", start)
+    }
+    match found {
+      None => break
+      Some(at) => {
+        total = total + at
+        start = at + 1
+      }
+    }
+  }
+  return total
+}
+
+function parts(data: Bytes, sep: Bytes) -> I64 {
+  var total = 0
+  var i = 1
+  for part in bytes_split(data, sep) {
+    total = total + i * (bytes_length(part) + 1)
+    i = i + 1
+  }
+  return total
+}
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const args = program_args()
+  const data = file_read_bytes(args[0])?
+  const mode = args[1]
+  const total = if mode == "byte" || mode == "pair" {
+    positions(data, mode == "byte")
+  } else {
+    parts(data, bytes_of_text(mode))
+  }
+  print(text_of_int(total))
+  return Ok(())
+}

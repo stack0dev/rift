@@ -2335,7 +2335,7 @@ pub(crate) fn bytes_find_byte(b: &Value, byte: i64, from: i64) -> Result<Value, 
             "bytes_find_byte from {from} is outside the bytes (length {len})"
         ));
     }
-    let at = hay[from as usize..].iter().position(|&c| c == byte as u8);
+    let at = crate::search::find_byte(&hay[from as usize..], byte as u8);
     Ok(option_int(at.map(|i| from as usize + i)))
 }
 
@@ -2355,16 +2355,19 @@ pub(crate) fn bytes_ends_with(b: &Value, suffix: &Value) -> bool {
 /// finds them, from the end of each match. An empty separator gives one part, `b`.
 pub(crate) fn bytes_split(b: &Value, separator: &Value) -> Value {
     let (hay, sep) = (b.as_bytes().as_slice(), separator.as_bytes().as_slice());
-    if sep.is_empty() {
-        return Value::List([b.clone()].into_iter().collect());
-    }
     let mut parts = Items::new();
     let mut start = 0;
-    while let Some(at) = crate::search::find_bytes(hay, sep, start) {
-        parts.push(Value::Bytes(Bytes::from_slice(&hay[start..at])));
-        start = at + sep.len();
+    if !sep.is_empty() {
+        for at in crate::search::byte_matches(hay, sep) {
+            parts.push(Value::Bytes(Bytes::from_slice(&hay[start..at])));
+            start = at + sep.len();
+        }
     }
-    parts.push(Value::Bytes(Bytes::from_slice(&hay[start..])));
+    parts.push(if start == 0 {
+        b.clone()
+    } else {
+        Value::Bytes(Bytes::from_slice(&hay[start..]))
+    });
     Value::List(parts)
 }
 
@@ -6463,6 +6466,25 @@ mod tests {
     use super::*;
     use crate::host::LiveHost;
     use std::ffi::OsStr;
+
+    #[test]
+    fn a_split_with_no_separator_shares_the_input_until_a_write() {
+        let input = Value::Bytes(Bytes::from_slice(b"source"));
+        for sep in [b"".as_slice(), b".", b"source!"] {
+            let output = bytes_split(&input, &Value::Bytes(Bytes::from_slice(sep)));
+            let [part] = output.as_list().values() else {
+                panic!()
+            };
+            assert_eq!(
+                part.as_bytes().as_slice().as_ptr(),
+                input.as_bytes().as_slice().as_ptr()
+            );
+            let mut changed = part.clone().into_bytes();
+            changed.set(0, b'S');
+            assert_eq!(changed.as_slice(), b"Source");
+            assert_eq!(input.as_bytes().as_slice(), b"source");
+        }
+    }
 
     /// The kind the typed form gives a value of type `t` of a prelude declaration: a type
     /// parameter, like every owned type, is an owned value.

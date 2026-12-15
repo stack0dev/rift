@@ -161,7 +161,10 @@ pub(crate) fn split_end(s: &Value, start: i64, sep: i64) -> i64 {
 #[inline]
 pub(crate) fn split_bound(s: &Value, start: i64, limit: i64, sep: i64) -> i64 {
     if start < limit
-        && let Some(n) = s.as_text()[start as usize..limit as usize].find(char::from(sep as u8))
+        && let Some(n) = crate::search::find_byte(
+            &s.as_text().as_bytes()[start as usize..limit as usize],
+            sep as u8,
+        )
     {
         return start + n as i64;
     }
@@ -226,9 +229,8 @@ pub(crate) fn split_second_bound(
         return Err(super::list_index_error(1, 1));
     }
     let rest = &text[first_end as usize + 1..limit as usize];
-    let field = rest
-        .split_once(char::from(sep as u8))
-        .map_or(rest, |(second, _)| second);
+    let field =
+        crate::search::find_byte(rest.as_bytes(), sep as u8).map_or(rest, |end| &rest[..end]);
     Ok((field, ascii))
 }
 

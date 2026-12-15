@@ -95,60 +95,103 @@ pub fn find(haystack: &str, needle: &str) -> Option<usize> {
     Finder::new(needle).find_from(haystack, 0, &mut Work::default())
 }
 
-/// The position of the first match of `needle` in `haystack` at or after `start`, for
-/// `Bytes` (`bytes_find`, `bytes_split`). An empty pattern matches at `start`, and
-/// `start` is at most the length. A pattern of one byte is a scan for that byte; a
-/// longer one is the search of Knuth, Morris, and Pratt (`prefix_search`), whose work is
-/// linear in the length of `haystack` for every pattern.
-pub fn find_bytes(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
-    find_bytes_counting(haystack, needle, start, &mut Work::default())
+/// Read eight bytes at once. A matching byte becomes zero after XOR.
+/// Subtraction sets its high bit. A borrow can also mark later bytes,
+/// but cannot change the first hit in little-endian order.
+#[inline]
+pub(crate) fn find_byte(hay: &[u8], byte: u8) -> Option<usize> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let pattern = ONES * u64::from(byte);
+    let (words, tail) = hay.as_chunks::<8>();
+    for (i, &word) in words.iter().enumerate() {
+        let diff = u64::from_le_bytes(word) ^ pattern;
+        let hits = diff.wrapping_sub(ONES) & !diff & HIGH;
+        if hits != 0 {
+            return Some(i * 8 + hits.trailing_zeros() as usize / 8);
+        }
+    }
+    tail.iter()
+        .position(|&c| c == byte)
+        .map(|i| words.len() * 8 + i)
 }
 
-/// `find_bytes` from 0, and its work, for tests of its bound: `charged` is the number
-/// of comparisons of a byte of the text with a byte of the pattern.
+/// Find the first match at or after `start`. An empty pattern matches
+/// at `start`, which must be at most the length.
+pub fn find_bytes(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+    let rest = &haystack[start..];
+    find_bytes_work(rest, needle).0.map(|at| start + at)
+}
+
+/// Count the logical byte comparisons, including the initial scan.
+/// A probe of eight bytes counts up to its first match.
 pub fn find_bytes_work(haystack: &[u8], needle: &[u8]) -> (Option<usize>, Work) {
     let mut work = Work::default();
-    let at = find_bytes_counting(haystack, needle, 0, &mut work);
+    let at = find_bytes_counting(haystack, needle, &mut Vec::new(), &mut work);
     (at, work)
 }
 
-fn find_bytes_counting(
-    haystack: &[u8],
-    needle: &[u8],
-    start: usize,
-    work: &mut Work,
-) -> Option<usize> {
-    let rest = &haystack[start..];
-    let found = match needle {
-        [] => Some(0),
-        [b] => rest.iter().position(|c| c == b),
-        _ if needle.len() > rest.len() => None,
-        _ => prefix_search(rest, needle, work),
-    };
-    found.map(|at| start + at)
+/// Find disjoint matches. Keep one prefix table for the whole split.
+pub(crate) fn byte_matches<'a>(
+    hay: &'a [u8],
+    needle: &'a [u8],
+) -> impl Iterator<Item = usize> + 'a {
+    assert!(!needle.is_empty());
+    let mut back = Vec::new();
+    let mut start = 0;
+    std::iter::from_fn(move || {
+        let i = find_bytes_counting(&hay[start..], needle, &mut back, &mut Work::default())?;
+        let at = start + i;
+        start = at + needle.len();
+        Some(at)
+    })
 }
 
-/// The first position of `needle`, of two bytes or more, in `h`, by the search of
-/// Knuth, Morris, and Pratt. Each byte of `h` is read once, and each step back in the
-/// pattern is paid for by an earlier step forward, so it makes at most `2 h.len()`
-/// comparisons, after a table as long as `needle`.
-fn prefix_search(h: &[u8], needle: &[u8], work: &mut Work) -> Option<usize> {
+fn find_bytes_counting(
+    hay: &[u8],
+    needle: &[u8],
+    back: &mut Vec<usize>,
+    work: &mut Work,
+) -> Option<usize> {
     let m = needle.len();
-    // `back[i]`: the length of the longest proper prefix of `needle[..=i]` that is also
-    // its suffix.
-    let mut back = vec![0usize; m];
-    let mut k = 0;
-    for i in 1..m {
-        while k > 0 && needle[i] != needle[k] {
-            k = back[k - 1];
-        }
-        if needle[i] == needle[k] {
-            k += 1;
-        }
-        back[i] = k;
+    if m == 0 {
+        return Some(0);
     }
+    // Find the first possible end. The offset in this suffix is
+    // exactly the start of the candidate in the full input.
+    let ends = hay.get(m - 1..)?;
+    let Some(at) = find_byte(ends, needle[m - 1]) else {
+        work.charged += ends.len() as u64;
+        return None;
+    };
+    work.charged += (at + 1) as u64;
+    if m == 1 {
+        return Some(at);
+    }
+    // Check the candidate once. If it fails, continue at its longest
+    // matching suffix. Each retreat consumes a previous advance.
     let mut q = 0;
-    for (i, &c) in h.iter().enumerate() {
+    while q < m - 1 && hay[at + q] == needle[q] {
+        q += 1;
+    }
+    work.charged += q as u64;
+    if q == m - 1 {
+        return Some(at);
+    }
+    if back.is_empty() {
+        prefix_table(needle, back);
+    }
+    work.charged += 1;
+    // A mismatch at the first byte rules it out. Otherwise the same
+    // byte can continue a shorter prefix, so compare it again.
+    let mismatch = at + q;
+    let start = if q == 0 {
+        mismatch + 1
+    } else {
+        q = back[q - 1];
+        mismatch
+    };
+    for (i, &c) in hay.iter().enumerate().skip(start) {
         work.charged += 1;
         while q > 0 && c != needle[q] {
             q = back[q - 1];
@@ -162,6 +205,22 @@ fn prefix_search(h: &[u8], needle: &[u8], work: &mut Work) -> Option<usize> {
         }
     }
     None
+}
+
+/// Knuth-Morris-Pratt: back[i] is the length of the longest proper
+/// prefix of needle[..=i] that is also a suffix.
+fn prefix_table(needle: &[u8], back: &mut Vec<usize>) {
+    back.resize(needle.len(), 0);
+    let mut k = 0;
+    for i in 1..needle.len() {
+        while k > 0 && needle[i] != needle[k] {
+            k = back[k - 1];
+        }
+        if needle[i] == needle[k] {
+            k += 1;
+        }
+        back[i] = k;
+    }
 }
 
 /// The result of `find_from` when it needs no scan: an empty pattern, a pattern as long
@@ -186,7 +245,7 @@ fn without_scan(haystack: &str, needle: &str, start: usize) -> Option<Option<usi
 /// The work of one search, for tests of its bound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Work {
-    /// The bytes charged for full comparisons of the pattern.
+    /// The bytes charged for full text comparisons or for byte searches.
     pub charged: u64,
     /// Whether the search finished with `str::find`.
     pub changed: bool,
@@ -534,6 +593,36 @@ fn equal_lanes<const B: usize>(a: &[[u8; 16]; B], b: &[[u8; 16]; B], x: u8, y: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_search_returns_the_first_matching_byte_even_after_a_borrow() {
+        for byte in [0, 1, 127, 128, 254, 255] {
+            for n in 0..=25 {
+                let mut data = [byte ^ 1; 25];
+                assert_eq!(find_byte(&data[..n], byte), None);
+                for at in (0..n).rev() {
+                    data[at] = byte;
+                    assert_eq!(find_byte(&data[..n], byte), Some(at));
+                    assert_eq!(find_byte(&data[..at], byte), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_split_keeps_one_prefix_table_for_repeated_partial_matches() {
+        let input = b"abacxababxababxyabacxababx";
+        let needle = b"ababx";
+        let mut back = Vec::new();
+        let mut work = Work::default();
+        assert_eq!(
+            find_bytes_counting(input, needle, &mut back, &mut work),
+            Some(5)
+        );
+        assert_eq!(back, [0, 0, 1, 2, 0]);
+        assert_eq!(byte_matches(input, needle).collect::<Vec<_>>(), [5, 10, 21]);
+        assert_eq!(byte_matches(b"aaaaaaa", b"aaa").collect::<Vec<_>>(), [0, 3]);
+    }
 
     /// A fixed-seed xorshift generator, so a failure repeats.
     struct Rng(u64);

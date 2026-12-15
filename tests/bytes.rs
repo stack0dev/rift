@@ -729,7 +729,7 @@ fn bytes_find_is_linear_for_every_pattern_and_agrees_with_a_plain_search() {
     };
     for _ in 0..2_000 {
         let h: Vec<u8> = (0..next(200)).map(|_| next(3) as u8).collect();
-        let n: Vec<u8> = (0..next(6)).map(|_| next(3) as u8).collect();
+        let n: Vec<u8> = (0..next(16)).map(|_| next(3) as u8).collect();
         let start = next(h.len() as u64 + 1) as usize;
         let plain = if n.is_empty() {
             Some(start)
@@ -738,6 +738,9 @@ fn bytes_find_is_linear_for_every_pattern_and_agrees_with_a_plain_search() {
                 .position(|w| w == n)
                 .map(|i| start + i)
         };
+        let (found, work) = find_bytes_work(&h[start..], &n);
+        assert_eq!(found.map(|i| i + start), plain);
+        assert!(work.charged <= 2 * (h.len() - start) as u64 + 1);
         assert_eq!(
             find_bytes(&h, &n, start),
             plain,
