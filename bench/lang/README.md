@@ -28,6 +28,29 @@ The runner checks each answer against its fixture. Run
 The check rejects missing or repeated runs and inconsistent answers.
 Omit `--check` to generate the tables from the recorded samples.
 
+### TOML scans in the native runner
+
+Save the older release binary as `target/rift-before`. Use Python 3.11 or later
+and choose a new output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/toml.py --scans --baseline target/rift-before --output target/toml_scans.csv
+```
+
+The [program](controls/toml.rift) reads each file, parses it with `std_toml`
+and writes the result as JSON. The runner checks the SHA-256 digest against
+Python's `tomllib` and `json`. The cases include a 1 MiB comment, 1 MiB of
+spaces and tabs, and 32,768 comment lines with Windows line endings.
+The string cases cover 1,024 quoted values, a 384 KiB literal and 32,768
+line continuations. The integer arrays contain 32,768 consecutive values
+around zero or 4,096 pairs of the signed 64-bit limits.
+
+The other four cases reuse the small document, 4,096 keys, inline tables
+and nested tables from the [TOML comparison](#toml-in-the-native-runner).
+The runner warms up each build once and randomizes the order in each of
+21 pairs. The measurements include startup, compilation, file input and output.
+
 ### Decimal output in the native runner
 
 Save the older release binary as `target/rift-before`. Choose a new output path.
