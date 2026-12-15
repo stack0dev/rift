@@ -138,6 +138,12 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
           </p>
         )}
         <Workloads data={extra} label="additional" {...selection} />
+        {extra.stations?.[rivalId] && extra.stationsWide?.[rivalId] && (
+          <p className="chart-note">
+            The 100k and 1m row tests group temperatures by station name.
+            {mode === "source" && " Rift loads each file into memory and processes one line at a time. It copies a name only when it adds a station."}
+          </p>
+        )}
       </div>
       <p className="foot">
         <span>median of {runtime.runs} runs · {runtime.date}</span>
