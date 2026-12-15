@@ -8,8 +8,7 @@ from compare import HERE, compare_runners, runner_options
 from fields import row_programs
 
 
-def programs(folder):
-    source = HERE / "controls/delimiters.rift"
+def binary_programs(folder):
     for name, block, count, mode in [
         ("byte", b"\xff" * 255 + b"\n", 65536, "byte"),
         ("pair", b"\x00" * 254 + b"\r\n", 65536, "pair"),
@@ -29,7 +28,12 @@ def programs(folder):
             expected = sum(i * len(block) + block.index(needle) for i in range(count))
         else:
             expected = sum(i * (len(part) + 1) for i, part in enumerate(data.split(mode.encode()), 1))
-        yield name, [source, "--", path, mode], str(expected)
+        yield name, [path, mode], str(expected)
+
+
+def programs(folder):
+    for name, inputs, expected in binary_programs(folder):
+        yield name, [HERE / "controls/delimiters.rift", "--", *inputs], expected
     for case in row_programs(folder):
         if case[0] in ("stationsWide", "wordfreq", "rows", "longRows"):
             yield case

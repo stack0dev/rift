@@ -2242,35 +2242,93 @@ static int64_t rift_text_length(RiftVal a) {
   return count;
 }
 
-static size_t rift_search_scan(const char *sh, size_t lh, const char *sn, size_t ln) {
+/* Keep one prefix table per split or replacement. Most searches finish
+   without a table. The caller releases back after its final search. */
+typedef struct {
+  const char *data;
+  size_t len;
+  size_t *back;
+} RiftNeedle;
+
+static size_t rift_search_long(const char *h, size_t len, RiftNeedle *needle, size_t start) {
+  const char *p = needle->data;
+  size_t n = needle->len;
+  /* Knuth-Morris-Pratt. back[i] is the length of the longest proper
+     prefix of p[0..i] that is also a suffix, with i inclusive. */
+  if (!needle->back) {
+    if (n > SIZE_MAX / sizeof(size_t)) rift_trap("out of memory");
+    needle->back = malloc(n * sizeof(size_t));
+    if (!needle->back) rift_trap("out of memory");
+    needle->back[0] = 0;
+    for (size_t i = 1, q = 0; i < n; i++) {
+      while (q && p[i] != p[q]) q = needle->back[q - 1];
+      if (p[i] == p[q]) ++q;
+      needle->back[i] = q;
+    }
+  }
+  for (size_t i = start, q = 0; i < len; i++) {
+    while (q && h[i] != p[q]) q = needle->back[q - 1];
+    if (h[i] == p[q]) ++q;
+    if (q == n) return i + 1 - n;
+  }
+  return SIZE_MAX;
+}
+
+/* A candidate can cost the full pattern length. For long patterns
+   allow about four full comparisons plus eight bytes per position
+   scanned. Then finish the remaining range in linear time. The charge
+   stays below half the input length plus one eighth of the pattern. */
+static inline bool rift_search_check(const char *s, size_t len, RiftNeedle *needle,
+                                     size_t at, size_t *charge, size_t *result) {
+  size_t n = needle->len;
+  if (n > 64) {
+    if (*charge > (at + n) / 2) {
+      *result = rift_search_long(s, len, needle, at);
+      return true;
+    }
+    *charge += n / 8;
+  }
+  if (memcmp(s + at, needle->data, n)) return false;
+  *result = at;
+  return true;
+}
+
+static size_t rift_search_next(const char *sh, size_t lh, RiftNeedle *needle) {
+  const char *sn = needle->data;
+  size_t ln = needle->len;
   if (ln == 0) return 0;
   if (ln > lh) return SIZE_MAX;
   if (ln == 1) {
     const char *hit = memchr(sh, (unsigned char)sn[0], lh);
     return hit ? (size_t)(hit - sh) : SIZE_MAX;
   }
+  size_t max_start = lh - ln, i = 0;
   if (ln == 2) {
-    const char *p = sh, *limit = sh + (lh - 2);
-    int b0 = (unsigned char)sn[0];
-    unsigned char b1 = (unsigned char)sn[1];
-    while (p <= limit) {
-      const char *hit = (const char *)memchr(p, b0, (size_t)(limit - p) + 1);
-      if (!hit) return SIZE_MAX;
-      if ((unsigned char)hit[1] == b1) return (size_t)(hit - sh);
-      p = hit + 1;
+    /* Nearby pairs are common in short rows. */
+    for (; i < 8 && i <= max_start; i++) {
+      if (sh[i] == sn[0] && sh[i + 1] == sn[1]) return i;
     }
-    return SIZE_MAX;
+  }
+  /* Prefer inner bytes near the end. Many fields have the same
+     delimiters. Include the last byte for short or periodic suffixes. */
+  size_t p1 = ln - 2;
+  size_t p2 = ln > 2 ? ln - 3 : 0;
+  size_t p3 = ln >= 5 && sn[ln - 4] != sn[p1] ? ln - 4 : ln - 1;
+  if (ln > 64) {
+    p1 = 0;
+    p2 = ln / 2;
+    p3 = ln - 1;
+  }
+  size_t charge = 0, result;
+  if (sn[p1] == sn[p2] && sn[p2] == sn[p3]) {
+    p2 = ln - 2;
+    while (p2 && sn[p2] == sn[p1]) --p2;
   }
 #ifdef __aarch64__
-  if (lh >= ln + 16) {
-    size_t max_start = lh - ln;
-    size_t p1 = ln - 2;
-    size_t p2 = ln - 3;
-    size_t p3 = ln >= 5 ? ln - 4 : 0;
+  if (i + 16 <= max_start + 1) {
     uint8x16_t v1 = vdupq_n_u8((uint8_t)sn[p1]);
     uint8x16_t v2 = vdupq_n_u8((uint8_t)sn[p2]);
     uint8x16_t v3 = vdupq_n_u8((uint8_t)sn[p3]);
-    size_t i = 0;
     while (i + 16 <= max_start + 1) {
       uint8x16_t m = vandq_u8(
           vceqq_u8(vld1q_u8((const uint8_t *)(sh + i + p1)), v1),
@@ -2280,26 +2338,17 @@ static size_t rift_search_scan(const char *sh, size_t lh, const char *sn, size_t
         uint8_t lanes[16];
         vst1q_u8(lanes, m);
         for (int k = 0; k < 16; k++) {
-          if (lanes[k] && memcmp(sh + i + (size_t)k, sn, ln) == 0) return i + (size_t)k;
+          if (lanes[k] && rift_search_check(sh, lh, needle, i + (size_t)k, &charge, &result)) return result;
         }
       }
       i += 16;
     }
-    for (; i <= max_start; i++) {
-      if (sh[i + p1] == sn[p1] && sh[i + p2] == sn[p2] && memcmp(sh + i, sn, ln) == 0) return i;
-    }
-    return SIZE_MAX;
   }
 #elif defined(RIFT_HAS_SSE2)
-  if (lh >= ln + 16) {
-    size_t max_start = lh - ln;
-    size_t p1 = ln - 2;
-    size_t p2 = ln - 3;
-    size_t p3 = ln >= 5 ? ln - 4 : 0;
+  if (i + 16 <= max_start + 1) {
     __m128i v1 = _mm_set1_epi8(sn[p1]);
     __m128i v2 = _mm_set1_epi8(sn[p2]);
     __m128i v3 = _mm_set1_epi8(sn[p3]);
-    size_t i = 0;
     while (i + 16 <= max_start + 1) {
       __m128i m = _mm_and_si128(
           _mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)(sh + i + p1)), v1),
@@ -2315,33 +2364,25 @@ static size_t rift_search_scan(const char *sh, size_t lh, const char *sn, size_t
 #else
         size_t k = (size_t)__builtin_ctz(mask);
 #endif
-        if (memcmp(sh + i + k, sn, ln) == 0) return i + k;
+        if (rift_search_check(sh, lh, needle, i + k, &charge, &result)) return result;
         mask &= mask - 1;
       }
       i += 16;
     }
-    for (; i <= max_start; i++) {
-      if (sh[i + p1] == sn[p1] && sh[i + p2] == sn[p2] && memcmp(sh + i, sn, ln) == 0) return i;
-    }
-    return SIZE_MAX;
   }
 #endif
-  size_t probe = ln - 2;
-  int pbyte = (unsigned char)sn[probe];
-  unsigned char prev = (unsigned char)sn[probe - 1];
-  unsigned char last = (unsigned char)sn[ln - 1];
-  const char *p = sh + probe;
-  const char *limit = sh + (lh - ln) + probe;
-  while (p <= limit) {
-    const char *hit = (const char *)memchr(p, pbyte, (size_t)(limit - p) + 1);
-    if (!hit) return SIZE_MAX;
-    if ((unsigned char)hit[-1] == prev && (unsigned char)hit[1] == last) {
-      const char *start = hit - probe;
-      if (memcmp(start, sn, ln - 2) == 0) return (size_t)(start - sh);
-    }
-    p = hit + 1;
+  for (; i <= max_start; i++) {
+    if (sh[i + p1] == sn[p1] && sh[i + p2] == sn[p2] && sh[i + p3] == sn[p3] &&
+        rift_search_check(sh, lh, needle, i, &charge, &result)) return result;
   }
   return SIZE_MAX;
+}
+
+static size_t rift_search_scan(const char *sh, size_t lh, const char *sn, size_t ln) {
+  RiftNeedle needle = {sn, ln, NULL};
+  size_t at = rift_search_next(sh, lh, &needle);
+  if (needle.back) free(needle.back);
+  return at;
 }
 
 static bool rift_text_contains(RiftVal hay, RiftVal needle) {
@@ -2535,10 +2576,18 @@ static inline RiftSpan rift_split_at(const RiftSplit *v, int64_t i) {
   return (RiftSpan){ v->data + start, v->ends[i] - start };
 }
 
-/* The result list owns every cached text until the split is complete.
-   Reuse short tokens only after checking every byte. Collisions are misses. */
-static inline RiftVal rift_split_piece(RiftText **cache, const char *s, size_t n) {
-  if (!cache || n > 16) return rift_text_new(s, n);
+typedef struct {
+  void *slots[4096];
+  size_t misses;
+} RiftSplitCache;
+
+/* The result list owns every cached field until the split is complete.
+   A split has only one kind of field. Compare every byte on a hit. */
+static inline RiftVal rift_split_piece(RiftSplitCache *cache, const char *s, size_t n, bool bytes) {
+  /* Stop hashing after a long run of distinct values. */
+  if (!cache || n > 16 || cache->misses >= 4096) {
+    return bytes ? rift_bytes_from_slice((const uint8_t *)s, (int64_t)n) : rift_text_new(s, n);
+  }
   uint64_t hash = 0;
   if (n >= 4) {
     uint32_t first, last;
@@ -2549,47 +2598,68 @@ static inline RiftVal rift_split_piece(RiftText **cache, const char *s, size_t n
     memcpy(&hash, s, n);
   }
   size_t slot = (hash * UINT64_C(11400714819323198485)) >> 52;
-  RiftText *t = cache[slot];
-  if (t && t->len == n && !memcmp(t->data, s, n)) {
-    rift_retain(t);
-    return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = t };
+  if (bytes) {
+    RiftBytes *b = cache->slots[slot];
+    if (b && (size_t)b->len == n && !memcmp(b->data, s, n)) {
+      cache->misses = 0;
+      rift_retain(b);
+      return rift_val_bytes(b);
+    }
+  } else {
+    RiftText *t = cache->slots[slot];
+    if (t && t->len == n && !memcmp(t->data, s, n)) {
+      cache->misses = 0;
+      rift_retain(t);
+      return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = t };
+    }
   }
-  RiftVal v = rift_text_new(s, n);
-  cache[slot] = v.data.p;
+  RiftVal v = bytes ? rift_bytes_from_slice((const uint8_t *)s, (int64_t)n) : rift_text_new(s, n);
+  cache->misses++;
+  cache->slots[slot] = v.data.p;
   return v;
 }
 
-static RiftVal rift_text_split(RiftVal s_v, RiftVal sep_v) {
-  const char *sep = rift_text_str(sep_v);
-  size_t lsep = rift_text_byte_len(sep_v);
-  if (lsep == 0) rift_trap("text_split separator must not be empty");
-  const char *s = rift_text_str(s_v);
-  size_t ls = rift_text_byte_len(s_v);
+static inline RiftVal rift_split_values(RiftVal input, const char *s, size_t len,
+                                        const char *sep, size_t width, bool bytes) {
+  RiftNeedle needle = {sep, width, NULL};
+  size_t at = width ? rift_search_next(s, len, &needle) : SIZE_MAX;
+  if (at == SIZE_MAX) {
+    /* A write to either reference will copy the data first. */
+    if (needle.back) free(needle.back);
+    RiftList *one = rift_list_alloc(LK_VAL, 1);
+    ((RiftVal *)one->data)[one->len++] = rift_dup(input);
+    return rift_val_list(one);
+  }
+
   /* Short rows often have only two fields. Count large splits up front
      so the list does not need to copy the fields as it grows. */
-  size_t capacity = ls < 64 ? 2 : 16;
-  if (lsep == 1 && ls >= 65536) {
+  size_t capacity = len < 64 ? 2 : 16;
+  if (width == 1 && len >= 65536) {
     capacity = 1;
-    for (size_t i = 0; i < ls; i++) capacity += s[i] == sep[0];
+    for (size_t i = 0; i < len; i++) capacity += s[i] == sep[0];
     if (capacity > SIZE_MAX / sizeof(RiftVal)) rift_trap("out of memory");
   }
   RiftList *out = rift_list_alloc(LK_VAL, (int64_t)capacity);
-  const char *cur = s;
-  const char *end = s + ls;
-  RiftText **cache = ls >= 65536 ? calloc(4096, sizeof(*cache)) : NULL;
-  /* A zero byte is a text character in either operand. Use the same
-     bounded search as text_contains, including memchr for one byte. */
+  RiftSplitCache *cache = len >= 65536 ? calloc(1, sizeof(*cache)) : NULL;
   for (;;) {
-    size_t remaining = (size_t)(end - cur);
-    size_t at = rift_search_scan(cur, remaining, sep, lsep);
     rift_list_grow(out);
     ((RiftVal *)out->data)[out->len++] =
-        rift_split_piece(cache, cur, at == SIZE_MAX ? remaining : at);
+        rift_split_piece(cache, s, at == SIZE_MAX ? len : at, bytes);
     if (at == SIZE_MAX) break;
-    cur += at + lsep;
+    s += at + width;
+    len -= at + width;
+    at = rift_search_next(s, len, &needle);
   }
+  if (needle.back) free(needle.back);
   free(cache);
   return rift_val_list(out);
+}
+
+static RiftVal rift_text_split(RiftVal s_v, RiftVal sep_v) {
+  size_t width = rift_text_byte_len(sep_v);
+  if (!width) rift_trap("text_split separator must not be empty");
+  return rift_split_values(s_v, rift_text_str(s_v), rift_text_byte_len(s_v),
+                           rift_text_str(sep_v), width, false);
 }
 
 static RiftVal rift_text_slice(RiftVal s_v, int64_t start, int64_t end) {
@@ -4462,15 +4532,9 @@ static RiftVal rift_text_find_last(RiftVal text, RiftVal part) {
 /* Search only positions where the whole pattern can fit. A match
    consumes the pattern, including when it overlaps another candidate. */
 static size_t rift_replace_find(const char *s, size_t len, size_t pos,
-                                const char *from, size_t width) {
-  while (len - pos >= width) {
-    const char *hit = (const char *)memchr(s + pos, (unsigned char)*from, len - pos - width + 1);
-    if (!hit) break;
-    pos = (size_t)(hit - s);
-    if (memcmp(hit, from, width) == 0) return pos;
-    pos++;
-  }
-  return len;
+                                RiftNeedle *needle) {
+  size_t at = rift_search_next(s + pos, len - pos, needle);
+  return at == SIZE_MAX ? len : pos + at;
 }
 
 static RiftVal rift_text_replace(RiftVal s_v, RiftVal from_v, RiftVal to_v) {
@@ -4494,11 +4558,15 @@ static RiftVal rift_text_replace(RiftVal s_v, RiftVal from_v, RiftVal to_v) {
     out->len = used;
     return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = out };
   }
-  size_t first = rift_replace_find(s, slen, 0, from, flen);
-  if (first == slen) return rift_dup(s_v);
+  RiftNeedle needle = {from, flen, NULL};
+  size_t first = rift_replace_find(s, slen, 0, &needle);
+  if (first == slen) {
+    if (needle.back) free(needle.back);
+    return rift_dup(s_v);
+  }
   size_t len = slen;
   if (flen != tlen) {
-    for (size_t at = first; at < slen; at = rift_replace_find(s, slen, at + flen, from, flen)) {
+    for (size_t at = first; at < slen; at = rift_replace_find(s, slen, at + flen, &needle)) {
       len -= flen;
       if (tlen > SIZE_MAX - len) rift_trap("out of memory");
       len += tlen;
@@ -4506,13 +4574,14 @@ static RiftVal rift_text_replace(RiftVal s_v, RiftVal from_v, RiftVal to_v) {
   }
   RiftText *out = rift_text_alloc_in(NULL, len);
   size_t pos = 0, used = 0;
-  for (size_t at = first; at < slen; at = rift_replace_find(s, slen, pos, from, flen)) {
+  for (size_t at = first; at < slen; at = rift_replace_find(s, slen, pos, &needle)) {
     memcpy(out->data + used, s + pos, at - pos);
     used += at - pos;
     memcpy(out->data + used, to, tlen);
     used += tlen;
     pos = at + flen;
   }
+  if (needle.back) free(needle.back);
   memcpy(out->data + used, s + pos, slen - pos);
   return (RiftVal){ .tag = RK_TEXT, .vtag = 1, .data.p = out };
 }
@@ -4803,12 +4872,9 @@ static RiftVal rift_bytes_find(RiftVal b_v, RiftVal part_v, int64_t from) {
   const uint8_t *p = rift_bytes_ptr(part_v);
   int64_t plen = rift_bytes_len(part_v);
   if (from < 0 || from > blen) rift_trap("bytes_find: start out of range");
-  if (plen == 0) return rift_val_some(rift_val_int(from));
-  if (plen > blen - from) return rift_val_variant_unit(1);
-  for (int64_t i = from; i <= blen - plen; i++) {
-    if (b[i] == p[0] && memcmp(b + i, p, (size_t)plen) == 0) return rift_val_some(rift_val_int(i));
-  }
-  return rift_val_variant_unit(1);
+  size_t at = rift_search_scan((const char *)b + from, (size_t)(blen - from),
+                               (const char *)p, (size_t)plen);
+  return at == SIZE_MAX ? rift_val_variant_unit(1) : rift_val_some(rift_val_int(from + (int64_t)at));
 }
 
 static RiftVal rift_bytes_find_byte(RiftVal b_v, uint8_t byte, int64_t from) {
@@ -4834,30 +4900,8 @@ static bool rift_bytes_ends_with(RiftVal b_v, RiftVal suf_v) {
 }
 
 static RiftVal rift_bytes_split(RiftVal b_v, RiftVal sep_v) {
-  const uint8_t *b = rift_bytes_ptr(b_v);
-  int64_t blen = rift_bytes_len(b_v);
-  const uint8_t *s = rift_bytes_ptr(sep_v);
-  int64_t slen = rift_bytes_len(sep_v);
-  RiftList *out = rift_list_alloc(LK_VAL, 4);
-  if (slen == 0) {
-    rift_list_grow(out);
-    ((RiftVal *)out->data)[out->len++] = rift_bytes_from_slice(b, blen);
-    return rift_val_list(out);
-  }
-  int64_t start = 0;
-  for (int64_t i = 0; i <= blen - slen; ) {
-    if (b[i] == s[0] && memcmp(b + i, s, (size_t)slen) == 0) {
-      rift_list_grow(out);
-      ((RiftVal *)out->data)[out->len++] = rift_bytes_from_slice(b + start, i - start);
-      i += slen;
-      start = i;
-    } else {
-      i++;
-    }
-  }
-  rift_list_grow(out);
-  ((RiftVal *)out->data)[out->len++] = rift_bytes_from_slice(b + start, blen - start);
-  return rift_val_list(out);
+  return rift_split_values(b_v, (const char *)rift_bytes_ptr(b_v), (size_t)rift_bytes_len(b_v),
+                           (const char *)rift_bytes_ptr(sep_v), (size_t)rift_bytes_len(sep_v), true);
 }
 
 static RiftVal rift_bytes_trim(RiftVal b_v) {

@@ -3016,6 +3016,72 @@ function main() -> Unit effects { io } {
 }
 
 #[test]
+fn aot_c_binary_and_text_search_match_bytecode_with_shared_fields() {
+    compare_aot_with_bytecode(
+        "binary_search",
+        r#"module binary_search
+
+function show(position: Option<I64>) -> Unit effects { io } {
+  match position {
+    Some(at) => print(text_of_int(at))
+    None => print("none")
+  }
+}
+
+function doubled(piece: Text, times: I64) -> Text {
+  var s = piece
+  var i = 0
+  while i < times {
+    s = s + s
+    i = i + 1
+  }
+  return s
+}
+
+function main() -> Unit effects { io } {
+  for input in [b"", b"\xff\x00\xff\x00\xff", b"ababababaxabababa", b"::a::::"] {
+    for sep in [b"", b"\xff", b"\x00\xff", b"\xff\x00\xff", b"aba", b"ababax", b"::"] {
+      var start = 0
+      while start <= bytes_length(input) {
+        show(bytes_find(input, sep, start))
+        start = start + 1
+      }
+      const parts = bytes_split(input, sep)
+      print(text_of_int(list_length<Bytes>(parts)))
+      for part in parts { print(hex_of_bytes(part)) }
+    }
+  }
+
+  // Force a long search with many false matches before each separator.
+  const run = doubled("ab", 8)
+  const half = doubled("ab", 5)
+  const sep = half + half + "aa" + half
+  for s in ["é" + run, "é" + run + sep + run + sep, sep + sep, sep + "🙂" + sep] {
+    print(if text_contains(s, sep) { "yes" } else { "no" })
+    show(text_find(s, sep))
+    print(text_replace(s, sep, "🙂"))
+    print(text_join(text_split(s, sep), "|"))
+    const data = bytes_of_text(s)
+    const marker = bytes_of_text(sep)
+    show(bytes_find(data, marker, 0))
+    for piece in bytes_split(data, marker) { print(hex_of_bytes(piece)) }
+  }
+
+  // The fields have equal first and last four bytes. Their middles differ.
+  const data = bytes_of_text(doubled("abcd0wxyz|abcd0wxyz|abcd1wxyz|", 12))
+  const fields = bytes_split(data, b"|")
+  const whole = bytes_split(data, b"missing")[0]
+  print(hex_of_bytes(bytes_set(fields[0], 0, b'!')))
+  print(hex_of_bytes(bytes_push(fields[1], b'?')))
+  print(hex_of_bytes(fields[0]) + hex_of_bytes(fields[1]) + hex_of_bytes(fields[2]))
+  print(hex_of_bytes(bytes_slice(bytes_set(whole, 0, b'!'), 0, 9)))
+  print(hex_of_bytes(bytes_slice(data, 0, 9)))
+}
+"#,
+    );
+}
+
+#[test]
 fn aot_c_split_fields_keep_their_input_and_match_bytecode() {
     let code = compare_aot_with_bytecode(
         "split_tests",
