@@ -1263,6 +1263,7 @@ requires n <= 20
 const total: I64 = price * 2     // cannot change; the type is optional
 var count = 0                    // can change
 count = count + 1
+count += 1                       // shorthand for `count = count + 1` (also `-=`, `*=`)
 if count > 10 {
   ...
 } else if count > 5 {
@@ -1395,6 +1396,8 @@ match command {
   holds function values with more effects inside a list, `Some`, `Ok`, or another
   `if`, write the variable's type.
 - Text: `"line\n"`. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`. Join text with `+`.
+  Formatted text: `f"hello {name}, count={n + 1}"` interpolates `Text`, `Bool`, `F64`,
+  and `I64`/`I32`/`U8`/`U32` expressions directly; write `{{` and `}}` for literal braces.
 - Bytes: `b"\r\n"` is a `Bytes` and `b'%'` a `U8` (see "Bytes").
 - Operators, from loosest to tightest: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`,
   the bit operators `&` `|` `^` `<<` `>>`, `+` `-`, `*` `/` `%`. Unary: `-`, `!`, `~`.

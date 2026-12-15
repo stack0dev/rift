@@ -364,6 +364,14 @@ impl<'a> P<'a> {
                 .max()
                 .unwrap_or(0),
             ExprKind::List(items) => items.iter().map(h).max().unwrap_or(0),
+            ExprKind::Format(parts) => parts
+                .iter()
+                .filter_map(|p| match p {
+                    FormatPart::Expr(e) => Some(h(e)),
+                    FormatPart::Literal(_) => None,
+                })
+                .max()
+                .unwrap_or(0),
             ExprKind::Index(b, i) => h(b).max(h(i)),
             // Leaves. A function value never reaches this arm: `lambda` supplies the
             // height of its body.
@@ -1299,14 +1307,34 @@ impl<'a> P<'a> {
                     span: start.to(close.span),
                 })
             }
-            Tok::Ident if self.peek_at(1) == Tok::Eq => {
+            Tok::Ident
+                if matches!(
+                    self.peek_at(1),
+                    Tok::Eq | Tok::PlusEq | Tok::MinusEq | Tok::StarEq
+                ) =>
+            {
                 let target = self.ident("a variable name")?;
-                self.bump();
-                let value = self.expr(false)?;
+                let op_tok = self.bump();
+                let rhs = self.expr(false)?;
+                let span = start.to(self.span_of(rhs));
+                let value = match op_tok.tok {
+                    Tok::Eq => rhs,
+                    Tok::PlusEq | Tok::MinusEq | Tok::StarEq => {
+                        let op = match op_tok.tok {
+                            Tok::PlusEq => BinOp::Add,
+                            Tok::MinusEq => BinOp::Sub,
+                            Tok::StarEq => BinOp::Mul,
+                            _ => unreachable!(),
+                        };
+                        let lhs = self.push(ExprKind::Name(target.clone()), target.span)?;
+                        self.push(ExprKind::Binary(op, lhs, rhs), span)?
+                    }
+                    _ => unreachable!(),
+                };
                 Ok(Stmt::Assign {
                     target,
                     value,
-                    span: start.to(self.span_of(value)),
+                    span,
                 })
             }
             _ => {
@@ -1981,6 +2009,11 @@ impl<'a> P<'a> {
                 ExprKind::Float(digits.parse::<f64>().unwrap_or(0.0))
             }
             Tok::Text => ExprKind::Text(unescape(self.src(t), t.span)?),
+            Tok::FText => {
+                self.bump();
+                let kind = self.parse_ftext(t.span)?;
+                return self.push(kind, t.span);
+            }
             Tok::Byte => ExprKind::Byte(byte_value(self.src(t), t.span)?),
             Tok::Bytes => ExprKind::Bytes(unescape_bytes(self.src(t), t.span)?.into()),
             Tok::Kw(Kw::True) => ExprKind::Bool(true),
@@ -2016,6 +2049,205 @@ impl<'a> P<'a> {
         };
         self.bump();
         self.push(kind, t.span)
+    }
+
+    fn parse_ftext(&mut self, span: Span) -> PResult<ExprKind> {
+        let raw = &self.text[span.start as usize..span.end as usize];
+        let body_start = (span.start as usize) + 2;
+        let body_end = if raw.len() >= 3 && raw.ends_with('"') {
+            (span.end as usize) - 1
+        } else {
+            span.end as usize
+        };
+        if body_start >= body_end {
+            return Ok(ExprKind::Text("".into()));
+        }
+        let bytes = self.text.as_bytes();
+        let mut parts: Vec<FormatPart> = Vec::new();
+        let mut lit = String::new();
+        let mut has_expr = false;
+        let mut i = body_start;
+        while i < body_end {
+            match bytes[i] {
+                b'\\' => {
+                    i += 1;
+                    let esc = self.text[i..body_end].chars().next();
+                    let ch = match esc {
+                        Some('n') => '\n',
+                        Some('t') => '\t',
+                        Some('r') => '\r',
+                        Some('0') => '\0',
+                        Some('\\') => '\\',
+                        Some('"') => '"',
+                        other => {
+                            let shown = other.map_or(String::new(), |c| c.to_string());
+                            let end = i + other.map_or(0, char::len_utf8);
+                            return Err(Diag::error(
+                                "SYN005",
+                                format!(
+                                    "unknown escape `\\{shown}`; use \\n, \\t, \\r, \\0, \\\\, or \\\""
+                                ),
+                                Span::new(i.saturating_sub(1), end.min(body_end)),
+                            ));
+                        }
+                    };
+                    lit.push(ch);
+                    i += esc.map_or(0, char::len_utf8);
+                }
+                b'{' if i + 1 < body_end && bytes[i + 1] == b'{' => {
+                    lit.push('{');
+                    i += 2;
+                }
+                b'}' if i + 1 < body_end && bytes[i + 1] == b'}' => {
+                    lit.push('}');
+                    i += 2;
+                }
+                b'}' => {
+                    return Err(Diag::error(
+                        "SYN001",
+                        "unmatched `}` in formatted text literal; write `}}` for a literal `}`",
+                        Span::new(i, i + 1),
+                    ));
+                }
+                b'{' => {
+                    if !lit.is_empty() {
+                        parts.push(FormatPart::Literal(std::mem::take(&mut lit).into()));
+                    }
+                    let open = i;
+                    let expr_start = i + 1;
+                    #[derive(Clone, Copy)]
+                    enum Scan {
+                        Brace,
+                        FStr,
+                        Str(u8),
+                    }
+                    let mut stack = vec![Scan::Brace];
+                    let mut j = expr_start;
+                    let mut expr_end = None;
+                    while j < body_end {
+                        let Some(&mode) = stack.last() else {
+                            break;
+                        };
+                        let c = bytes[j];
+                        match mode {
+                            Scan::Brace => match c {
+                                b'"' => {
+                                    stack.push(Scan::Str(b'"'));
+                                    j += 1;
+                                }
+                                b'b' if j + 1 < body_end
+                                    && matches!(bytes[j + 1], b'"' | b'\'')
+                                    && (j == expr_start
+                                        || !(bytes[j - 1].is_ascii_alphanumeric()
+                                            || bytes[j - 1] == b'_')) =>
+                                {
+                                    stack.push(Scan::Str(bytes[j + 1]));
+                                    j += 2;
+                                }
+                                b'f' if j + 1 < body_end
+                                    && bytes[j + 1] == b'"'
+                                    && (j == expr_start
+                                        || !(bytes[j - 1].is_ascii_alphanumeric()
+                                            || bytes[j - 1] == b'_')) =>
+                                {
+                                    stack.push(Scan::FStr);
+                                    j += 2;
+                                }
+                                b'{' => {
+                                    stack.push(Scan::Brace);
+                                    j += 1;
+                                }
+                                b'}' => {
+                                    stack.pop();
+                                    if stack.is_empty() {
+                                        expr_end = Some(j);
+                                        break;
+                                    }
+                                    j += 1;
+                                }
+                                _ => j += 1,
+                            },
+                            Scan::FStr => match c {
+                                b'\\' => j += 2,
+                                b'"' => {
+                                    stack.pop();
+                                    j += 1;
+                                }
+                                b'{' if j + 1 < body_end && bytes[j + 1] == b'{' => j += 2,
+                                b'}' if j + 1 < body_end && bytes[j + 1] == b'}' => j += 2,
+                                b'{' => {
+                                    stack.push(Scan::Brace);
+                                    j += 1;
+                                }
+                                _ => j += 1,
+                            },
+                            Scan::Str(q) => match c {
+                                b'\\' => j += 2,
+                                x if x == q => {
+                                    stack.pop();
+                                    j += 1;
+                                }
+                                _ => j += 1,
+                            },
+                        }
+                    }
+                    let Some(end) = expr_end else {
+                        return Err(Diag::error(
+                            "SYN002",
+                            "unterminated `{` in formatted text literal",
+                            Span::new(open, body_end),
+                        ));
+                    };
+                    let inner = &self.text[expr_start..end];
+                    if inner.trim().is_empty() {
+                        return Err(Diag::error(
+                            "SYN001",
+                            "empty interpolation `{}` in formatted text literal",
+                            Span::new(open, end + 1),
+                        ));
+                    }
+                    let (mut sub_toks, sub_diags) = lex(inner);
+                    let shift = expr_start as u32;
+                    if let Some(mut d) = sub_diags.into_iter().next() {
+                        d.span.start += shift;
+                        d.span.end += shift;
+                        return Err(d);
+                    }
+                    for tok in &mut sub_toks {
+                        tok.span.start += shift;
+                        tok.span.end += shift;
+                    }
+                    let saved_pos = self.pos;
+                    std::mem::swap(&mut self.toks, &mut sub_toks);
+                    self.pos = 0;
+                    let parsed = self.nested(|p| {
+                        let e = p.expr(false)?;
+                        if !p.at(Tok::Eof) {
+                            return Err(p.unexpected("`}`"));
+                        }
+                        Ok(e)
+                    });
+                    std::mem::swap(&mut self.toks, &mut sub_toks);
+                    self.pos = saved_pos;
+                    let sub_expr = parsed?;
+                    parts.push(FormatPart::Expr(sub_expr));
+                    has_expr = true;
+                    i = end + 1;
+                }
+                _ => {
+                    let ch = self.text[i..body_end].chars().next().expect("inside slice");
+                    lit.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+        }
+        if !has_expr {
+            return Ok(ExprKind::Text(lit.into()));
+        }
+        if !lit.is_empty() {
+            parts.push(FormatPart::Literal(lit.into()));
+        }
+        Ok(ExprKind::Format(parts.into_boxed_slice()))
     }
 }
 

@@ -81,6 +81,8 @@ pub enum Tok {
     Int,
     Float,
     Text,
+    /// `f"hi {name}"`: formatted text with `{expr}` interpolation.
+    FText,
     /// `b'%'`: one byte.
     Byte,
     /// `b"\r\n"`: a `Bytes`.
@@ -106,8 +108,11 @@ pub enum Tok {
     Arrow,
     FatArrow,
     Plus,
+    PlusEq,
     Minus,
+    MinusEq,
     Star,
+    StarEq,
     Slash,
     Percent,
     AndAnd,
@@ -218,6 +223,105 @@ fn lex_inner(text: &str, toks: &mut Vec<Token>, mut comments: Option<&mut Vec<Sp
                 diags.push(Diag::error("SYN002", msg, Span::new(start, i)));
             }
             if quote == b'"' { Tok::Bytes } else { Tok::Byte }
+        } else if b == b'f' && bytes.get(i + 1) == Some(&b'"') {
+            // `f"hi {name}"`: formatted text literal. Track nested `{...}`, inner
+            // strings/bytes, and nested `f"..."` literals so the closing `"` matches.
+            #[derive(Clone, Copy)]
+            enum FMode {
+                FStr,
+                Brace,
+                Str(u8),
+            }
+            i += 2;
+            let mut stack = vec![FMode::FStr];
+            let mut closed = false;
+            while i < len {
+                let Some(&mode) = stack.last() else {
+                    break;
+                };
+                let c = bytes[i];
+                if c == b'\n' {
+                    break;
+                }
+                match mode {
+                    FMode::FStr => match c {
+                        b'\\' => {
+                            if bytes.get(i + 1) == Some(&b'\n') {
+                                break;
+                            }
+                            i += 2;
+                        }
+                        b'"' => {
+                            i += 1;
+                            stack.pop();
+                            if stack.is_empty() {
+                                closed = true;
+                                break;
+                            }
+                        }
+                        b'{' if bytes.get(i + 1) == Some(&b'{') => i += 2,
+                        b'}' if bytes.get(i + 1) == Some(&b'}') => i += 2,
+                        b'{' => {
+                            stack.push(FMode::Brace);
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    },
+                    FMode::Brace => match c {
+                        b'"' => {
+                            stack.push(FMode::Str(b'"'));
+                            i += 1;
+                        }
+                        b'b' if matches!(bytes.get(i + 1), Some(b'"' | b'\''))
+                            && (i == start + 2
+                                || !(bytes[i - 1].is_ascii_alphanumeric()
+                                    || bytes[i - 1] == b'_')) =>
+                        {
+                            stack.push(FMode::Str(bytes[i + 1]));
+                            i += 2;
+                        }
+                        b'f' if bytes.get(i + 1) == Some(&b'"')
+                            && (i == start + 2
+                                || !(bytes[i - 1].is_ascii_alphanumeric()
+                                    || bytes[i - 1] == b'_')) =>
+                        {
+                            stack.push(FMode::FStr);
+                            i += 2;
+                        }
+                        b'{' => {
+                            stack.push(FMode::Brace);
+                            i += 1;
+                        }
+                        b'}' => {
+                            stack.pop();
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    },
+                    FMode::Str(q) => match c {
+                        b'\\' => {
+                            if bytes.get(i + 1) == Some(&b'\n') {
+                                break;
+                            }
+                            i += 2;
+                        }
+                        x if x == q => {
+                            stack.pop();
+                            i += 1;
+                        }
+                        _ => i += 1,
+                    },
+                }
+            }
+            i = i.min(len);
+            if !closed {
+                diags.push(Diag::error(
+                    "SYN002",
+                    "unterminated formatted text literal; close it with `\"` on the same line",
+                    Span::new(start, i),
+                ));
+            }
+            Tok::FText
         } else if b.is_ascii_alphabetic() || b == b'_' {
             while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
@@ -273,11 +377,14 @@ fn lex_inner(text: &str, toks: &mut Vec<Token>, mut comments: Option<&mut Vec<Sp
                 b':' => (Tok::Colon, 1),
                 b';' => (Tok::Semi, 1),
                 b'.' => (Tok::Dot, 1),
+                b'+' if next_is(b'=') => (Tok::PlusEq, 2),
                 b'+' => (Tok::Plus, 1),
+                b'*' if next_is(b'=') => (Tok::StarEq, 2),
                 b'*' => (Tok::Star, 1),
                 b'/' => (Tok::Slash, 1),
                 b'%' => (Tok::Percent, 1),
                 b'-' if next_is(b'>') => (Tok::Arrow, 2),
+                b'-' if next_is(b'=') => (Tok::MinusEq, 2),
                 b'-' => (Tok::Minus, 1),
                 b'=' if next_is(b'>') => (Tok::FatArrow, 2),
                 b'=' if next_is(b'=') => (Tok::EqEq, 2),
@@ -362,7 +469,7 @@ pub fn hash_tokens(text: &str, toks: &[Token]) -> u64 {
         t.tok.hash(&mut h);
         if matches!(
             t.tok,
-            Tok::Ident | Tok::Int | Tok::Float | Tok::Text | Tok::Byte | Tok::Bytes
+            Tok::Ident | Tok::Int | Tok::Float | Tok::Text | Tok::FText | Tok::Byte | Tok::Bytes
         ) {
             h.write(&text.as_bytes()[t.span.start as usize..t.span.end as usize]);
         }

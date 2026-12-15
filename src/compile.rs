@@ -1888,6 +1888,89 @@ impl<'a> Gen<'a> {
             ExprKind::Int(v) => self.constant(Value::Int(*v as i64), span),
             ExprKind::Float(v) => self.constant(Value::F64(*v), span),
             ExprKind::Text(t) => self.constant(Value::text(t), span),
+            ExprKind::Format(parts) => {
+                if parts.is_empty() {
+                    self.constant(Value::text(""), span);
+                } else {
+                    for (idx, part) in parts.iter().enumerate() {
+                        match part {
+                            FormatPart::Literal(s) => self.constant(Value::text(s), span),
+                            FormatPart::Expr(sub) => {
+                                let sspan = self.ex(*sub).span;
+                                self.expr(*sub);
+                                let syms = self.ann.format_syms;
+                                match self.ty(*sub) {
+                                    Ty::Text => {}
+                                    Ty::Bool => {
+                                        let else_at = self.emit(Op::JumpIfFalse(0), sspan);
+                                        self.constant(Value::text("true"), sspan);
+                                        let end_at = self.emit(Op::Jump(0), sspan);
+                                        let else_target = self.code.len();
+                                        self.patch(else_at, else_target);
+                                        self.constant(Value::text("false"), sspan);
+                                        let end_target = self.code.len();
+                                        self.patch(end_at, end_target);
+                                    }
+                                    Ty::Int(IntKind::I64) => {
+                                        let func = syms.text_of_int.expect("text_of_int resolved");
+                                        self.emit(
+                                            Op::CallExtern {
+                                                func,
+                                                argc: 1,
+                                                types: NO_TYPES,
+                                            },
+                                            sspan,
+                                        );
+                                    }
+                                    Ty::Int(k @ (IntKind::U8 | IntKind::I32 | IntKind::U32)) => {
+                                        let widen = match k {
+                                            IntKind::U8 => syms.int_of_u8,
+                                            IntKind::I32 => syms.int_of_i32,
+                                            IntKind::U32 => syms.int_of_u32,
+                                            _ => None,
+                                        }
+                                        .expect("widen helper resolved");
+                                        let fmt = syms.text_of_int.expect("text_of_int resolved");
+                                        self.emit(
+                                            Op::CallExtern {
+                                                func: widen,
+                                                argc: 1,
+                                                types: NO_TYPES,
+                                            },
+                                            sspan,
+                                        );
+                                        self.emit(
+                                            Op::CallExtern {
+                                                func: fmt,
+                                                argc: 1,
+                                                types: NO_TYPES,
+                                            },
+                                            sspan,
+                                        );
+                                    }
+                                    Ty::F64 => {
+                                        let func = syms.text_of_f64.expect("text_of_f64 resolved");
+                                        self.emit(
+                                            Op::CallExtern {
+                                                func,
+                                                argc: 1,
+                                                types: NO_TYPES,
+                                            },
+                                            sspan,
+                                        );
+                                    }
+                                    other => {
+                                        panic!("unsupported format type {other:?}");
+                                    }
+                                }
+                            }
+                        }
+                        if idx > 0 {
+                            self.emit(Op::Concat, span);
+                        }
+                    }
+                }
+            }
             ExprKind::Byte(b) => self.constant(Value::Int(i64::from(*b)), span),
             ExprKind::Bytes(b) => {
                 self.constant(Value::Bytes(crate::value::Bytes::from_slice(b)), span)

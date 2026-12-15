@@ -272,6 +272,7 @@ fn is_prefix(toks: &[Token], generic: &[bool], i: usize) -> bool {
                     | Tok::Int
                     | Tok::Float
                     | Tok::Text
+                    | Tok::FText
                     | Tok::Byte
                     | Tok::Bytes
                     | Tok::RParen
