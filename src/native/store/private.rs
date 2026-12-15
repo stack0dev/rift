@@ -36,6 +36,7 @@ impl Copies {
         let mut optimized = None;
         if !ws.audits_proofs() {
             for pass in [
+                crate::tir::split::lower,
                 super::ranges::lower,
                 crate::tir::sums::defer,
                 crate::tir::series::fold,

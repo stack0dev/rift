@@ -852,6 +852,13 @@ pub enum Builtin {
     JoinRepeat,
     JsonPush,
     JsonFinish,
+    SplitSource,
+    SplitEnd,
+    SplitField,
+    SplitSecond,
+    SplitGetOr,
+    SplitSet,
+    IntRemoving,
 }
 
 impl Builtin {
@@ -1038,6 +1045,13 @@ pub(crate) const INTRINSICS: &[Row] = {
         rust("join.repeat", B::JoinRepeat, &[I, R, T], VALUE, OK),
         rust("json.push", B::JsonPush, &[T, T], VALUE, OK),
         rust("json.finish", B::JsonFinish, &[R], VALUE, OK),
+        rust("split.source", B::SplitSource, &[R], VALUE, OK),
+        rust("split.end", B::SplitEnd, &[R, I, I], INT, OK),
+        rust("split.get_or", B::SplitGetOr, &[R, R, I, I, T], VALUE, OK),
+        rust("split.set", B::SplitSet, &[T, R, I, I, T], VALUE, OK),
+        rust("split.second", B::SplitSecond, &[R, I, I], VALUE, FAILS),
+        rust("split.field", B::SplitField, &[R, I, I], VALUE, OK),
+        rust("int.removing", B::IntRemoving, &[R, R], VALUE, OK),
     ]
 };
 
@@ -1885,6 +1899,35 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         }
         Builtin::JsonPush => stream::json_push(args.take(0), args.take(1)),
         Builtin::JsonFinish => stream::json_finish(args.read(0)),
+        Builtin::IntRemoving => text::optional_int(text::int_removing(args.read(0), args.read(1))),
+        Builtin::SplitSource => args.read(0).clone(),
+        Builtin::SplitEnd => {
+            Value::Int(stream::split_end(args.read(0), int(args, 1), int(args, 2)))
+        }
+        Builtin::SplitGetOr => {
+            let default = args.take(4);
+            stream::get_or(
+                args.read(0),
+                args.read(1),
+                int(args, 2),
+                int(args, 3),
+                default,
+                drop,
+            )
+        }
+        Builtin::SplitSet => {
+            let map = args.take(0);
+            let v = args.take(4);
+            stream::set(map, args.read(1), int(args, 2), int(args, 3), v, drop)
+        }
+        Builtin::SplitSecond => {
+            let (field, ascii) = stream::split_second(args.read(0), int(args, 1), int(args, 2))?;
+            text::part(field, ascii)
+        }
+        Builtin::SplitField => {
+            let (field, ascii) = stream::split_field(args.read(0), int(args, 1), int(args, 2));
+            text::part(field, ascii)
+        }
         Builtin::TextOfInt => text_of_int(int(args, 0)),
         Builtin::TextLength => Value::Int(text_length(args.read(0))),
         Builtin::TextSlice => text_slice(args.read(0), int(args, 1), int(args, 2))?,
@@ -3252,10 +3295,14 @@ fn is_extern(ws: &Workspace, func: SymbolId) -> bool {
     matches!(&ws.ifaces[func as usize], Some(Iface::Function(sig)) if sig.is_extern)
 }
 
+fn list_index_error(index: i64, len: usize) -> String {
+    format!("index {index} is outside the list (length {len})")
+}
+
 /// The position `index` in a list of `len` elements, or the error that stops the program.
 fn in_list(index: i64, len: usize) -> Result<usize, String> {
     if index < 0 || index as u64 >= len as u64 {
-        return Err(format!("index {index} is outside the list (length {len})"));
+        return Err(list_index_error(index, len));
     }
     Ok(index as usize)
 }

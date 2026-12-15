@@ -148,3 +148,71 @@ pub(crate) fn repeat(count: i64, sep: &Value, item: Value) -> Value {
         }
     }))
 }
+
+/// A one-byte separator cannot occur inside a UTF-8 code point.
+/// After the final field start is one past the end, even for empty input.
+#[inline]
+pub(crate) fn split_end(s: &Value, start: i64, sep: i64) -> i64 {
+    let text = s.as_text();
+    let start = start as usize;
+    if start < text.len()
+        && let Some(n) = text[start..].find(char::from(sep as u8))
+    {
+        return (start + n) as i64;
+    }
+    text.len() as i64
+}
+
+#[inline]
+pub(crate) fn split_field(s: &Value, start: i64, end: i64) -> (&str, bool) {
+    let (text, ascii) = s.as_text_ascii();
+    (&text[start as usize..end as usize], ascii)
+}
+
+#[inline]
+pub(crate) fn get_or(
+    map: &Value,
+    s: &Value,
+    start: i64,
+    end: i64,
+    default: Value,
+    release: impl FnOnce(Value),
+) -> Value {
+    let (key, _) = split_field(s, start, end);
+    if let Some(value) = map.as_map().text_value_noting(key) {
+        release(default);
+        value.clone()
+    } else {
+        default
+    }
+}
+
+#[inline]
+pub(crate) fn set(
+    map: Value,
+    s: &Value,
+    start: i64,
+    end: i64,
+    v: Value,
+    release: impl FnOnce(Value),
+) -> Value {
+    let (key, _) = split_field(s, start, end);
+    let mut map = map.into_map();
+    if let Some(old) = map.make_mut().insert_text(key, v) {
+        release(old);
+    }
+    Value::Map(map)
+}
+
+#[inline]
+pub(crate) fn split_second(s: &Value, first_end: i64, sep: i64) -> Result<(&str, bool), String> {
+    let (text, ascii) = s.as_text_ascii();
+    if first_end as usize == text.len() {
+        return Err(super::list_index_error(1, 1));
+    }
+    let rest = &text[first_end as usize + 1..];
+    let field = rest
+        .split_once(char::from(sep as u8))
+        .map_or(rest, |(second, _)| second);
+    Ok((field, ascii))
+}

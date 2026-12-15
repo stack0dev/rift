@@ -20,6 +20,51 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### Split fields in the native runner
+
+Save the old release binary as `target/rift-before`. Build the new revision
+on the same host. Run the comparison with an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/fields.py --baseline target/rift-before --output target/fields.csv
+```
+
+The runner checks each answer. It runs one warmup and 21 measured pairs
+per program. It randomizes the order of the two builds in each pair.
+Each sample includes startup and compilation in a new `rift run` process.
+The CSV records CPU time, elapsed time and peak resident memory.
+
+- [stations](workloads/stations.rift) groups 100,000 rows by 128 station
+  names. `stationsWide` uses the same program with one million rows and
+  4,096 names. The runner checks a SHA-256 digest of all output rows.
+- [events](workloads/events.rift) reads 30,000 lines of JSON.
+- [wordfreq](rift/wordfreq.rift) counts one million words.
+- [json](rift/json.rift), [records](rift/records.rift) and
+  [strings](rift/strings.rift) check the cost of changes to the runtime
+  in programs without a split loop.
+
+The native compiler can read one field at a time when a loop is the
+only reader of a split list. The separator must be a single ASCII byte
+in a literal. The loop keeps the source text alive. If the field only
+serves as a key for `map_get_or` and `map_set` in the same block, the map
+can read it directly. Only a new key needs a copy. A loop that keeps
+its fields in another list still uses the full split.
+
+If a program reads only fields zero and one, the compiler can skip the
+list and the rest of the row. It checks for a missing second field when
+the program reads it. This preserves the location of the error.
+
+The compiler can also parse an integer while it skips one literal ASCII
+byte. This removes the temporary text in calls such as
+`int_of_text(text_replace(s, ".", ""))`. Both calls still take their steps.
+Proof audits use the original code.
+
+A native run can reuse discarded storage for records with up to eight
+fields and texts of up to 256 bytes. It clears the record fields first.
+It keeps one record per size and up to 16 texts longer than 20 bytes.
+Shared values keep their contents. All spares expire at the end of the run.
+
 ### Fixed sums in the native runner
 
 Use two release builds. Save the older executable as `target/rift-before`.

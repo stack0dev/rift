@@ -64,6 +64,11 @@ pub mod specialize;
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
 ))]
+pub(crate) mod split;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
 pub(crate) mod stream;
 pub(crate) mod sums;
 mod verify;

@@ -127,6 +127,7 @@ pub struct Rust<'c> {
     search: crate::search::repeated::Repeated,
     texts: crate::value::spares::TextBuffers,
     pairs: pairs::Pairs,
+    records: crate::value::spares::Records,
     /// The arguments of a built-in call, reused so a call does not allocate.
     args: Vec<Value>,
     /// The steps the task took from the run's budget (`Counters::limit`), which grows
@@ -217,6 +218,7 @@ impl<'c> Context<'c> {
                 search: Default::default(),
                 texts: Default::default(),
                 pairs: Default::default(),
+                records: Default::default(),
                 args: Vec::new(),
                 limit,
                 stop: None,
@@ -851,7 +853,14 @@ unsafe extern "C" fn rt_dup(raw: *mut RawContext, from: SlotPtr, to: SlotPtr) ->
 /// Drops the value at `at` and leaves `Unit` there. Returns 0, or 1 after a panic.
 unsafe extern "C" fn rt_drop(raw: *mut RawContext, at: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`.
-    let done = unsafe { with_context(raw, |cx| cx.rust.texts.release(at.take())) };
+    let done = unsafe {
+        with_context(raw, |cx| match at.take() {
+            Value::Variant(_, Some(fields)) if matches!(&*fields, [Value::Int(_)]) => {
+                cx.rust.records.save_fields(fields)
+            }
+            other => cx.rust.texts.release(other),
+        })
+    };
     done.is_none() as u64
 }
 
@@ -1707,8 +1716,25 @@ entries! {
     JoinFinish => rt_join_finish(|_, _| buf: read, sep: read) -> value ok = vm::stream::finish(buf, sep);
     JoinRepeat => rt_join_repeat(|_, _| count: int, sep: read, item: take) -> value ok =
         vm::stream::repeat(count, sep, item);
+    JsonParse => rt_json_parse(|_, _| s: read) -> value ok = vm::json_parse(s);
+    JsonText => rt_json_text(|_, _| v: read) -> value ok = vm::json_text(v);
     JsonPush => rt_json_push(|_, _| buf: take, item: take) -> value ok = vm::stream::json_push(buf, item);
     JsonFinish => rt_json_finish(|_, _| buf: read) -> value ok = vm::stream::json_finish(buf);
+    IntRemoving => rt_int_removing(|cx, _| s: read, skip: read) -> value ok =
+        cx.rust.records.integer(crate::text::int_removing(s, skip));
+    SplitSource => rt_split_source(|_, _| s: read) -> value ok = s.clone();
+    SplitEnd => rt_split_end(|_, _| s: read, start: int, sep: int) -> int ok =
+        vm::stream::split_end(s, start, sep);
+    SplitGetOr => rt_split_get_or(|cx, _| map: read, s: read, start: int, end: int, default: take) -> value ok =
+        vm::stream::get_or(map, s, start, end, default, |v| cx.rust.records.save(v));
+    SplitSet => rt_split_set(|cx, _| map: take, s: read, start: int, end: int, v: take) -> value ok =
+        vm::stream::set(map, s, start, end, v, |v| cx.rust.records.save(v));
+    SplitSecond => rt_split_second(|cx, _| s: read, end: int, sep: int) -> value fails =
+        vm::stream::split_second(s, end, sep).map(|(field, ascii)| cx.rust.texts.part(field, ascii));
+    SplitField => rt_split_field(|cx, _| s: read, start: int, end: int) -> value ok = {
+        let (field, ascii) = vm::stream::split_field(s, start, end);
+        cx.rust.texts.part(field, ascii)
+    };
     TextOfInt => rt_text_of_int(|cx, _| n: int) -> value ok = cx.rust.texts.decimal(n);
     TextLength => rt_text_length(|_, _| s: read) -> int ok = vm::text_length(s);
     TextSlice => rt_text_slice(|cx, _| s: read, start: int, end: int) -> value fails = {
@@ -1748,7 +1774,8 @@ entries! {
     TextChars => rt_text_chars(|_, _| s: read) -> value ok = vm::text_chars(s);
     TextCodes => rt_text_codes(|_, _| s: read) -> value ok = vm::text_codes(s);
     TextOfCodes => rt_text_of_codes(|_, _| codes: read) -> value fails = vm::text_of_codes(codes);
-    IntOfText => rt_int_of_text(|_, _| s: read) -> value ok = vm::int_of_text(s);
+    IntOfText => rt_int_of_text(|cx, _| s: read) -> value ok =
+        cx.rust.records.integer(s.as_text().parse().ok());
     F64OfText => rt_f64_of_text(|_, _| s: read) -> value ok = vm::f64_of_text(s);
     TextOfF64 => rt_text_of_f64(|_, _| x: f64) -> value ok = vm::text_of_f64(x);
     TextOfF64Fixed => rt_text_of_f64_fixed(|_, _| x: f64, decimals: int) -> value fails =
@@ -2670,10 +2697,21 @@ unsafe extern "C" fn rt_make_record(
     count: u64,
     out: SlotPtr,
 ) -> u64 {
-    // SAFETY: as in `rt_extern`.
+    // SAFETY: as in `rt_extern`. The caller supplies count initialized
+    // field slots and an empty output slot. A spare has exactly count
+    // fields, so both paths take each input slot once.
     let done = unsafe {
-        with_context(raw, |_| {
-            out.put(Value::Record(fields.take_fields(count as usize)));
+        with_context(raw, |cx| {
+            let record = if let Some(mut spare) = cx.rust.records.take(count as usize) {
+                let slots = spare.get_mut().expect("a spare has just one owner");
+                for (i, slot) in slots.iter_mut().enumerate() {
+                    *slot = fields.at(i).take();
+                }
+                spare
+            } else {
+                fields.take_fields(count as usize)
+            };
+            out.put(Value::Record(record));
         })
     };
     done.is_none() as u64
@@ -3625,8 +3663,6 @@ mod tests {
                 "list_length",
                 "list_push",
                 "list_set",
-                "json_parse",
-                "json_text",
             ]
         );
     }

@@ -419,13 +419,50 @@ impl MapData {
     #[inline]
     pub(crate) fn value_noting(&self, key: &Value) -> Option<&Value> {
         let i = self.find(hash_of(key), key)?;
+        self.note(i);
+        Some(&self.entries[i].value)
+    }
+
+    /// Borrow a text key directly from a split field.
+    #[inline]
+    pub(crate) fn text_value_noting(&self, key: &str) -> Option<&Value> {
+        let (i, _) = self.find_by(
+            hash::bytes(key.as_bytes()),
+            |k| matches!(k, Value::Text(t) if t.as_str() == key),
+        )?;
+        self.note(i);
+        Some(&self.entries[i].value)
+    }
+
+    #[inline]
+    fn note(&self, i: usize) {
         match self.noted.0.load(Ordering::Relaxed) {
             OFF => {}
             // Entry numbers are below `OFF` (`push`).
             ARMED => self.noted.0.store(i as u32, Ordering::Relaxed),
             _ => self.noted.0.store(OFF, Ordering::Relaxed),
         }
-        Some(&self.entries[i].value)
+    }
+
+    /// A note is only a hint. Check the key again, including after
+    /// another lookup or a copy of a shared map. Only new keys need a text.
+    #[inline]
+    pub(crate) fn insert_text(&mut self, key: &str, value: Value) -> Option<Value> {
+        let noted = std::mem::replace(self.noted.0.get_mut(), ARMED) as usize;
+        let same = |k: &Value| matches!(k, Value::Text(t) if t.as_str() == key);
+        if let Some(entry) = self.entries.get_mut(noted)
+            && same(&entry.key.0)
+        {
+            return Some(std::mem::replace(&mut entry.value, value));
+        }
+        let hash = hash::bytes(key.as_bytes());
+        match self.place_by(hash, same) {
+            Place::Found(i) => Some(std::mem::replace(&mut self.entries[i].value, value)),
+            Place::New(slot) => {
+                self.push(hash, Key(Value::text(key)), value, slot);
+                None
+            }
+        }
     }
 
     /// The value for `key`, to change in place. Notes the entry it found for
@@ -625,6 +662,35 @@ impl std::fmt::Debug for MapData {
 mod tests {
     use super::*;
     use crate::hash::with_one_hash;
+
+    #[test]
+    fn text_slices_check_the_key_after_collisions_removals_and_other_reads() {
+        with_one_hash(|| {
+            let mut m = MapData::default();
+            for i in 0..24 {
+                m.insert_text(&format!("key {i}"), Value::Int(i));
+            }
+            for i in (0..24).step_by(3) {
+                m.remove(&text(i));
+            }
+            for i in 0..24 {
+                let want = (i % 3 != 0).then_some(Value::Int(i));
+                let key = format!("key {i}");
+                assert_eq!(m.text_value_noting(&key), want.as_ref());
+                m.text_value_noting("key 23");
+                m.insert_text(&key, Value::Int(-i));
+                assert_eq!(m.value_of(&text(i).0), Some(&Value::Int(-i)));
+                check(&m);
+            }
+            assert_eq!(m.len(), 24);
+            for i in 0..24 {
+                assert_eq!(
+                    m.text_value_noting(&format!("key {i}")),
+                    Some(&Value::Int(-i))
+                );
+            }
+        });
+    }
 
     fn int(i: i64) -> Key {
         Key(Value::Int(i))

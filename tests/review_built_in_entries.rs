@@ -1620,3 +1620,297 @@ function joined(n: I64, prefix: Text) -> Text {{
         }
     }
 }
+
+#[test]
+fn streamed_fields_preserve_steps_and_release_storage_on_all_exits() {
+    let src = program(
+        r#"
+function scan(data: Text) -> I64 {
+  var total = 0
+  for row in text_split(data, "\n") {
+    if row == "" { continue }
+    if row == "stop" { break }
+    if row == "return" { return total }
+    const parts = text_split(row, ";")
+    match int_of_text(text_replace(parts[1], ".", "")) {
+      Some(n) => total = total + n + text_length(parts[0])
+      None => return -1
+    }
+  }
+  return total
+}
+
+function nested(data: Text) -> Text {
+  var out = ""
+  for row in text_split(data, "|") {
+    for field in text_split(row, ",") {
+      out = out + "[" + field + "]"
+    }
+  }
+  return out
+}
+
+function keep(data: Text) -> List<Text> {
+  var kept: List<Text> = []
+  for field in text_split(data, ",") {
+    kept = list_push<Text>(kept, field)
+  }
+  return kept
+}
+
+function lengths(data: Text) -> I64 {
+  var holder = [data]
+  var out = 0
+  for field in text_split(holder[0], ",") {
+    holder = list_set<Text>(holder, 0, "changed")
+    out = out * 10 + text_length(field)
+  }
+  return out + text_length(holder[0])
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for (name, data, error) in [
+        ("scan", "", false),
+        ("scan", "\n\n", false),
+        ("scan", "a;1.2\n\n東京;.-3.1\n", false),
+        ("scan", "a;1.2\nstop\nmissing", false),
+        ("scan", "a;1.2\nreturn\nmissing", false),
+        ("scan", "a;1.2\nx;..+..\n", false),
+        ("scan", "a;1.2\nmissing", true),
+        ("scan", "a;922337203685477580.7", true),
+        ("nested", "|,|東京,🦀||a,b,|", false),
+        ("keep", ",A,B,é,東京,,", false),
+        ("lengths", "aa,é,,東京,", false),
+    ] {
+        let entry = ws.lookup("t", name).unwrap();
+        let args = [Value::text(data)];
+        let case = format!("{name}({data:?})");
+        let full = agree_in_every_mode(&ws, entry, &args, None, &case);
+        assert_eq!(full.result.is_err(), error, "{case}");
+        for limit in 0..=full.steps {
+            agree_in_every_mode(&ws, entry, &args, Some(limit), &case);
+            no_leak(&ws, entry, &args, Native::Typed, Some(limit), &case);
+        }
+    }
+}
+
+#[test]
+fn recycled_map_fields_do_not_change_held_values() {
+    let src = program(
+        r#"
+type Item = record { name: Text, count: I64 }
+function run() -> Text {
+  var items = map_empty<Text, Item>()
+  const initial = Item { name: "first", count: 7 }
+  items = map_set<Text, Item>(items, "a", initial)
+  const old = items
+  var values: List<Item> = []
+  var parsed: List<Option<I64>> = []
+  for line in text_split("a;1.2,a;2.3,b;4.5,a;6.7,a;8.9", ",") {
+    const row = text_split(line, ";")
+    const key = row[0]
+    const n = int_of_text(text_replace(row[1], ".", ""))
+    parsed = list_push<Option<I64>>(parsed, n)
+    const item = map_get_or<Text, Item>(items, key, initial)
+    values = list_push<Item>(values, item)
+    items = map_set<Text, Item>(items, key, Item { name: text_of_int(item.count), count: item.count + option_unwrap_or(n, 0) })
+  }
+  var out = map_get_or<Text, Item>(old, "a", initial).name
+  for v in values { out = out + v.name + text_of_int(v.count) }
+  for n in parsed { out = out + text_of_int(option_unwrap_or(n, 0)) }
+  return out
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let entry = ws.lookup("t", "run").unwrap();
+    let full = agree_in_every_mode(&ws, entry, &[], None, "held values");
+    assert!(full.result.is_ok());
+    for limit in 1..=full.steps {
+        agree_in_every_mode(&ws, entry, &[], Some(limit), "held values");
+        no_leak(&ws, entry, &[], Native::Typed, Some(limit), "held values");
+    }
+}
+
+const COUNT_FIELDS: &str = r#"
+function count(data: Text) -> I64 {
+  var counts = map_empty<Text, I64>()
+  for key in text_split(data, ",") {
+    counts = map_set<Text, I64>(counts, key, map_get_or<Text, I64>(counts, key, 0) + 1)
+  }
+  return map_get_or<Text, I64>(counts, "aa", 0)
+}
+"#;
+
+#[test]
+fn split_keys_and_json_rows_agree_at_each_step() {
+    let src = program(&format!(
+        "{COUNT_FIELDS}{}",
+        r#"
+function keys(data: Text) -> List<Map<Text, I64>> {
+  var counts = map_empty<Text, I64>()
+  var history: List<Map<Text, I64>> = []
+  for key in text_split(data, ",") {
+    history = list_push<Map<Text, I64>>(history, counts)
+    const n = map_get_or<Text, I64>(counts, key, 0)
+    const m = map_get_or<Text, I64>(counts, "other", 0)
+    counts = map_set<Text, I64>(counts, key, n + m + 1)
+  }
+  return list_push<Map<Text, I64>>(history, counts)
+}
+
+function rows(data: Text) -> Text {
+  var out = ""
+  for line in text_split(data, "\n") {
+    match json_parse(line) {
+      Ok(j) => out = out + json_text(j) + json_text(j)
+      Err(e) => return e
+    }
+  }
+  return out
+}
+"#
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    for (name, data) in [
+        ("count", "aa,aa,é,,a,aa,東京,aa,,"),
+        ("keys", ",other,0,1,2,3,4,5,6,7,8,9,é,東京,0,,é,"),
+        ("rows", "{\"id\":1}\n[false,null,\"東京\"]\n-3"),
+        ("rows", "[]\n{\"id\":"),
+    ] {
+        let entry = ws.lookup("t", name).unwrap();
+        let args = [Value::text(data)];
+        let full = agree_in_every_mode(&ws, entry, &args, None, name);
+        assert!(full.result.is_ok());
+        for limit in 0..=full.steps {
+            agree_in_every_mode(&ws, entry, &args, Some(limit), name);
+            no_leak(&ws, entry, &args, Native::Typed, Some(limit), name);
+        }
+    }
+}
+
+#[test]
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+fn repeated_fields_and_map_hits_need_no_allocation_per_row() {
+    let src = program(&format!(
+        "{COUNT_FIELDS}{}",
+        r#"
+type Total = record { count: I64, sum: I64 }
+function aggregate(data: Text) -> I64 {
+  var amounts = map_empty<Text, Total>()
+  for line in text_split(data, ",") {
+    if line != "" {
+      const pair = text_split(line, ";")
+      match int_of_text(text_replace(pair[1], ".", "")) {
+        Some(n) => {
+          const key = pair[0]
+          const old = map_get_or<Text, Total>(amounts, key, Total { count: 0, sum: 0 })
+          amounts = map_set<Text, Total>(amounts, key, Total { count: old.count + 1, sum: old.sum + n })
+        }
+        None => return -1
+      }
+    }
+  }
+  return map_get_or<Text, Total>(amounts, "aa", Total { count: 0, sum: 0 }).sum
+}
+
+function lengths(data: Text) -> I64 {
+  var total = 0
+  for field in text_split(data, ",") {
+    total = total + text_length(field)
+  }
+  return total
+}
+"#
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    if ws.audits_proofs() {
+        // Proof audits run the original code.
+        return;
+    }
+    for (name, row, factor) in [
+        ("lengths", "aa,", 2),
+        ("count", "aa,", 1),
+        ("aggregate", "aa;1.2,", 12),
+    ] {
+        let entry = ws.lookup("t", name).unwrap();
+        let measure = |n| {
+            let args = vec![Value::text(&row.repeat(n))];
+            let ((out, stats), made) =
+                counting::made_by(|| run_entry(&ws, entry, args, Native::Typed, None));
+            assert!(stats.entry_typed);
+            assert_eq!(out.result, Ok(format!("Int({})", factor * n)));
+            made
+        };
+        measure(1);
+        assert_eq!(measure(10), measure(5000), "{name}");
+    }
+}
+
+#[test]
+fn split_prefix_checks_the_index_only_when_read() {
+    let src = program(
+        r#"
+function pair(data: Text, pick: Bool) -> Text {
+  const parts = text_split(data, ";")
+  if pick {
+    return parts[1] + "-" + parts[0]
+  }
+  return "skip"
+}
+
+function first(data: Text) -> Text {
+  return text_split(data, ";")[0]
+}
+
+function second(data: Text) -> Text {
+  return text_split(data, ";")[1]
+}
+
+function later(data: Text) -> Text {
+  return text_split(data, ";")[2]
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for data in [
+        "",
+        "a",
+        "a;",
+        ";",
+        ";;",
+        ";b;c",
+        "a;β;東京;d",
+        "🦀;;",
+        "a;\0x",
+        &";".repeat(300),
+    ] {
+        for (name, pick, min) in [
+            ("pair", true, 1),
+            ("pair", false, 0),
+            ("first", false, 0),
+            ("second", false, 1),
+            ("later", false, 2),
+        ] {
+            let entry = ws.lookup("t", name).unwrap();
+            let mut args = vec![Value::text(data)];
+            if name == "pair" {
+                args.push(Value::Bool(pick));
+            }
+            let full = agree_in_every_mode(&ws, entry, &args, None, name);
+            assert_eq!(
+                full.result.is_err(),
+                data.matches(';').count() < min,
+                "{name} {data:?}"
+            );
+            for limit in 0..=full.steps {
+                agree_in_every_mode(&ws, entry, &args, Some(limit), name);
+                no_leak(&ws, entry, &args, Native::Typed, Some(limit), name);
+            }
+        }
+    }
+}

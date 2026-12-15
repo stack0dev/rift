@@ -339,13 +339,37 @@ pub fn int_of_digits(b: &[u8]) -> Option<i64> {
     Some(n)
 }
 
+/// Parse the decimal text after deleting every occurrence of one ASCII
+/// byte. The sign, if any, is the first byte that survives deletion.
+/// Accumulate negative values so I64::MIN is representable.
+pub(crate) fn int_removing(s: &Value, skip: &Value) -> Option<i64> {
+    let byte = skip.as_text().as_bytes()[0];
+    let mut bytes = s.as_text().bytes().filter(|&b| b != byte).peekable();
+    let negative = matches!(bytes.peek(), Some(b'-'));
+    if negative || matches!(bytes.peek(), Some(b'+')) {
+        bytes.next();
+    }
+    bytes.peek()?;
+    let n = bytes.try_fold(0_i64, |n, b| {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        n.checked_mul(10)?.checked_sub(i64::from(b - b'0'))
+    });
+    n.and_then(|v| if negative { Some(v) } else { v.checked_neg() })
+}
+
+pub(crate) fn optional_int(n: Option<i64>) -> Value {
+    match n {
+        Some(n) => some(Value::Int(n)),
+        None => none(),
+    }
+}
+
 /// A decimal integer: an optional `+` or `-`, then digits. `int_of_digits` reads no
 /// `+`.
 pub fn parse_int(s: &str) -> Value {
-    match s.parse::<i64>() {
-        Ok(n) => some(Value::Int(n)),
-        Err(_) => none(),
-    }
+    optional_int(s.parse().ok())
 }
 
 /// Decimal or exponent notation, `inf`, `infinity`, or `NaN` (any case), with an
@@ -621,6 +645,51 @@ fn none() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deleting_a_byte_before_integer_parsing_matches_the_two_calls() {
+        use crate::value::Value;
+        for skip in ['.', '_', '+', '-', '0', '9', '\0'] {
+            let sep = Value::text(&skip.to_string());
+            let check = |s: &str| {
+                let want = s.replace(skip, "").parse::<i64>().ok();
+                assert_eq!(
+                    super::int_removing(&Value::text(s), &sep),
+                    want,
+                    "{s:?} {skip:?}"
+                );
+            };
+            for s in [
+                "",
+                "+",
+                "-",
+                "0",
+                "1_000",
+                "..+.1.0.",
+                ".-.0",
+                "1.2.3",
+                "++1",
+                "-+1",
+                "٠",
+                "12é",
+                " 1",
+                "1\0",
+                "00000000000000000000000042",
+                "9223372036854775807",
+                "9223372036854775808",
+                "-9223372036854775808",
+                "-9223372036854775809",
+            ] {
+                check(s);
+            }
+            for i in -100..=100 {
+                let s = ((i64::MAX / 100) * i).to_string();
+                for at in 0..=s.len() {
+                    check(&format!("{}{skip}{}", &s[..at], &s[at..]));
+                }
+            }
+        }
+    }
+
     #[test]
     fn split_samples_short_fields_before_allocating_a_cache() {
         let unique = (0..1000)
