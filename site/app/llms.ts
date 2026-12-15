@@ -15,7 +15,7 @@ export default function llms(): LlmsTxt {
       "The reference is in the binary. Run `rift guide --brief` for the short reference, or `rift guide` for the full language reference. The full guide lists every prelude function, effect, diagnostic code, and MCP tool, and a test keeps it in sync with the compiler.",
       "To edit a Rift project from an agent, attach the MCP server: `claude mcp add rift -- rift mcp /path/to/project` (add `--compact` to send the brief guide instead of the full guide in `initialize.instructions`; `tools/list` still exposes all 13 tools). All sessions on one project share one daemon. Each edit names the revision it read, and an edit against an old revision changes nothing.",
       "Use `rift check --json .` for diagnostics with structured fixes, `rift fix .` to apply each fix that has one answer, `rift stops .` to list each place a program can stop as proved, open, or fails, and `rift run DIR --record FILE` / `--replay FILE` to record and replay a run.",
-      "Rift syntax differs from other languages in ways that cause errors. Every generic call needs explicit type arguments (`list_length<I64>(xs)`). Bindings are `const` and `var`, not `let`. Functions declare their effects (`effects { io }`). Every top-level definition starts at column 0. Read the brief guide before writing code.",
+      "Rift syntax differs from other languages in ways that cause errors. Bindings are `const` and `var`, not `let` (with `+=`, `-=`, `*=` and `f\"...\"` string interpolation). Generic call type arguments are inferred locally from argument types (`list_length(xs)`, `map_get(m, k)`) and only need explicit `<T>` when uninferrable (such as `map_empty<Text, I64>()`). Functions declare their effects (`effects { io }`), 15 `std_*`/`web_*` modules load lazily with zero install, and every top-level definition starts at column 0. Read the brief guide before writing code.",
     ],
     sections: [
       {
@@ -35,7 +35,7 @@ export default function llms(): LlmsTxt {
           { title: "rift-agent", url: `${REPO}/tree/main/packages/rift-agent`, notes: "General-purpose multi-provider coding agent written in Rift" },
           { title: "rift-3d", url: `${REPO}/tree/main/packages/rift-3d`, notes: "Pure-Rift 3D SDF/CSG CAD engine, exact-polygon roof mesh builder & validator, studio PNG raymarcher/raytracer, STL/OBJ/GLB export, and live web studio" },
           { title: "rift-vision", url: `${REPO}/tree/main/packages/rift-vision`, notes: "Pure-Rift PNG encode and stored-DEFLATE 8-bit RGB PNG decode, Gaussian, Sobel, Canny, Otsu, Hough lines, Manhattan orientation, connected components" },
-          { title: "rift-std", url: `${REPO}/tree/main/packages/rift-std`, notes: "Pure-Rift std_path, std_url, std_csv, std_toml, std_regex, std_time, std_cli" },
+          { title: "rift-std", url: `${REPO}/tree/main/packages/rift-std`, notes: "Pure-Rift std_json, std_path, std_url, std_csv, std_toml, std_regex, std_time, std_cli (all embedded lazily in the compiler with zero install)" },
         ],
       },
       {

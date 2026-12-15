@@ -1,10 +1,12 @@
 # rift-std
 
-Pure-Rift standard library modules for everyday application and tooling tasks: UTC dates and timestamps, URL parsing and resolution, POSIX paths, declarative CLI flags, regular expressions, CSV tables, and TOML configuration. Every module is written in pure Rift with zero C FFI dependencies and returns typed `Result` / `Option` values on malformed input instead of trapping.
+Pure-Rift standard library modules for everyday application and tooling tasks: typed JSON extraction and builders, UTC dates and timestamps, URL parsing and resolution, POSIX paths, declarative CLI flags, regular expressions, CSV tables, and TOML configuration. Every module is written in pure Rift with zero C FFI dependencies and returns typed `Result` / `Option` values on malformed input instead of trapping.
 
-## Install the package
+## Using `rift-std`
 
-Add `rift-std` to any Rift project from a local checkout or Git repository:
+All `std_*` modules are embedded lazily in the `rift` compiler, so `import std_json`, `import std_time`, or `import std_url` works out of the box with zero install.
+
+To pin or override a specific version in a project (a package module shadows the built-in copy), add `rift-std` from a local checkout or Git repository:
 
 ```sh
 rift pkg init
@@ -17,6 +19,7 @@ Import each module by name, for example `import std_time` or `import std_url`.
 
 | Module | Use |
 | --- | --- |
+| `std_json` | Typed JSON parsing and extraction (`parse`, `stringify`, `parse_object`, `parse_array`, `get_*`, `req_*`), dot-separated path lookup with array indices (`get_path`, `get_path_*`), and concise builders (`field`, `object`, `array`, `set`, `merge`). |
 | `std_time` | O(1) Gregorian civil calendar conversion (`from_unix_ms`, `to_unix_ms`, `is_leap_year`, `days_in_month`, `weekday`), RFC 3339 parsing and formatting (`parse_rfc3339`, `format_rfc3339`, `format_rfc3339_ms`, `now_rfc3339`), RFC 9110 HTTP dates (`format_http_date`), and duration helpers (`ms_of_seconds`, `ms_of_minutes`, `ms_of_hours`, `ms_of_days`, `format_duration`). |
 | `std_url` | RFC 3986 URL parsing, formatting, and relative reference resolution (`parse`, `format`, `effective_port`, `resolve`) with userinfo, IPv6 literals, port validation, and `x-www-form-urlencoded` query helpers (`parse_query`, `query_get`, `query_get_all`, `format_query`). |
 | `std_path` | POSIX path manipulation (`is_abs`, `normalize`, `join`, `basename`, `dirname`, `extension`, `stem`, `with_extension`, `split_components`) and traversal-safe path joining (`safe_join`). |
@@ -72,4 +75,18 @@ const spec = std_cli.CliSpec {
 }
 const parsed = std_cli.parse_program(spec)?
 const port = match std_cli.get_int(parsed, "port")? { Some(p) => p None => 8080 }
+```
+
+## JSON extraction and builders (`std_json`)
+
+```rift
+import std_json
+
+const doc = std_json.parse("{\"users\":[{\"name\":\"Ada\",\"score\":42}]}")?
+const name = std_json.get_path_text(doc, "users.0.name")   // Some("Ada")
+const payload = std_json.object([
+  std_json.field("ok", Json.Bool(true)),
+  std_json.field("user", Json.Text("Ada"))
+])
+const wire = std_json.stringify(payload)
 ```
