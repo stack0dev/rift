@@ -351,6 +351,18 @@ mod tests {
     }
 
     #[test]
+    fn a_second_reader_keeps_the_row_but_a_lone_parse_needs_no_text() {
+        let source = include_str!("../../bench/lang/controls/rows.rift");
+        let ops = operations("rows", source);
+        assert!(ops.contains(&Builtin::SplitNumber));
+        assert!(!ops.contains(&Builtin::SplitField));
+        let kept = source.replace("total + n", "total + n + text_length(row)");
+        let ops = operations("rows", &kept);
+        assert!(ops.contains(&Builtin::SplitField));
+        assert!(!ops.contains(&Builtin::SplitNumber));
+    }
+
+    #[test]
     fn stream_lines_and_check_the_second_field_at_the_read() {
         let ops = operations(
             "stations",
@@ -358,13 +370,15 @@ mod tests {
         );
         assert!(!ops.contains(&Builtin::TextSplit));
         for (op, count) in [
-            (Builtin::SplitSource, 2),
-            (Builtin::SplitEnd, 2),
-            (Builtin::SplitField, 1),
+            (Builtin::SplitSource, 1),
+            (Builtin::SplitEnd, 1),
+            (Builtin::SplitBound, 1),
+            (Builtin::SplitField, 0),
             (Builtin::SplitSet, 1),
             (Builtin::SplitGetOr, 1),
-            (Builtin::SplitSecond, 1),
-            (Builtin::IntRemoving, 1),
+            (Builtin::SplitSecondBound, 0),
+            (Builtin::SplitNumber, 1),
+            (Builtin::IntRemoving, 0),
         ] {
             assert_eq!(ops.iter().filter(|&&b| b == op).count(), count, "{op:?}");
         }

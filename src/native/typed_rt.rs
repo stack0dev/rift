@@ -1725,6 +1725,12 @@ entries! {
     IntRemoving => rt_int_removing(|cx, _| s: read, skip: read) -> value ok =
         cx.rust.records.integer(crate::text::int_removing(s, skip));
     SplitSource => rt_split_source(|_, _| s: read) -> value ok = s.clone();
+    SplitBound => rt_split_bound(|_, _| s: read, start: int, limit: int, sep: int) -> int ok =
+        vm::stream::split_bound(s, start, limit, sep);
+    SplitNumber => rt_split_number(|cx, _| s: read, end: int, limit: int, sep: int, skip: int) -> value fails =
+        vm::stream::split_number(s, end, limit, sep, skip).map(|n| cx.rust.records.integer(n));
+    SplitSecondBound => rt_split_second_bound(|cx, _| s: read, end: int, limit: int, sep: int) -> value fails =
+        vm::stream::split_second_bound(s, end, limit, sep).map(|(field, ascii)| cx.rust.texts.part(field, ascii));
     SplitEnd => rt_split_end(|_, _| s: read, start: int, sep: int) -> int ok =
         vm::stream::split_end(s, start, sep);
     SplitGetOr => rt_split_get_or(|cx, _| map: read, s: read, start: int, end: int, default: take) -> value ok =

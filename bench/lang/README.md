@@ -121,6 +121,11 @@ cargo build --release
 python3 -B bench/lang/fields.py --baseline target/rift-before --output target/fields.csv
 ```
 
+Add `--rows` to include [two numeric inputs](controls/rows.rift).
+Both contain 100,000 rows. Each row starts with a name and a signed
+integer. The program sums the second field. The `longRows` input adds
+an unused third field of 288 UTF-8 bytes to each row.
+
 The runner checks each answer. It runs one warmup and 21 measured pairs
 per program. It randomizes the order of the two builds in each pair.
 Each sample includes startup and compilation in a new `rift run` process.
@@ -145,6 +150,11 @@ its fields in another list still uses the full split.
 If a program reads only fields zero and one, the compiler can skip the
 list and the rest of the row. It checks for a missing second field when
 the program reads it. This preserves the location of the error.
+If a loop splits each row and only checks whether the row is empty
+before the split, Rift can use offsets into the input. It searches
+for the separator up to the end of that row. It can parse a number
+in the second field without copying the field. If the program also
+uses the full row elsewhere, the loop keeps the row text.
 
 The compiler can also parse an integer while it skips one literal ASCII
 byte. This removes the temporary text in calls such as

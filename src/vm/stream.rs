@@ -153,14 +153,19 @@ pub(crate) fn repeat(count: i64, sep: &Value, item: Value) -> Value {
 /// After the final field start is one past the end, even for empty input.
 #[inline]
 pub(crate) fn split_end(s: &Value, start: i64, sep: i64) -> i64 {
-    let text = s.as_text();
-    let start = start as usize;
-    if start < text.len()
-        && let Some(n) = text[start..].find(char::from(sep as u8))
+    split_bound(s, start, s.as_text().len() as i64, sep)
+}
+
+/// The separator must occur inside this row. Return an absolute byte
+/// offset so field reads can keep using the original text.
+#[inline]
+pub(crate) fn split_bound(s: &Value, start: i64, limit: i64, sep: i64) -> i64 {
+    if start < limit
+        && let Some(n) = s.as_text()[start as usize..limit as usize].find(char::from(sep as u8))
     {
-        return (start + n) as i64;
+        return start + n as i64;
     }
-    text.len() as i64
+    limit
 }
 
 #[inline]
@@ -206,13 +211,40 @@ pub(crate) fn set(
 
 #[inline]
 pub(crate) fn split_second(s: &Value, first_end: i64, sep: i64) -> Result<(&str, bool), String> {
+    split_second_bound(s, first_end, s.as_text().len() as i64, sep)
+}
+
+#[inline]
+pub(crate) fn split_second_bound(
+    s: &Value,
+    first_end: i64,
+    limit: i64,
+    sep: i64,
+) -> Result<(&str, bool), String> {
     let (text, ascii) = s.as_text_ascii();
-    if first_end as usize == text.len() {
+    if first_end == limit {
         return Err(super::list_index_error(1, 1));
     }
-    let rest = &text[first_end as usize + 1..];
+    let rest = &text[first_end as usize + 1..limit as usize];
     let field = rest
         .split_once(char::from(sep as u8))
         .map_or(rest, |(second, _)| second);
     Ok((field, ascii))
+}
+
+/// Read a number directly from the second field of a row. An ASCII
+/// byte requests deletion of that byte. A negative value keeps all bytes.
+pub(crate) fn split_number(
+    s: &Value,
+    first_end: i64,
+    limit: i64,
+    sep: i64,
+    skip: i64,
+) -> Result<Option<i64>, String> {
+    let (part, _) = split_second_bound(s, first_end, limit, sep)?;
+    Ok(if let Ok(byte) = u8::try_from(skip) {
+        text::int_without(part, byte)
+    } else {
+        part.parse().ok()
+    })
 }

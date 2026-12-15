@@ -854,6 +854,9 @@ pub enum Builtin {
     JsonFinish,
     SplitSource,
     SplitEnd,
+    SplitBound,
+    SplitSecondBound,
+    SplitNumber,
     SplitField,
     SplitSecond,
     SplitGetOr,
@@ -1048,6 +1051,21 @@ pub(crate) const INTRINSICS: &[Row] = {
         rust("json.push", B::JsonPush, &[T, T], VALUE, OK),
         rust("json.finish", B::JsonFinish, &[R], VALUE, OK),
         rust("split.source", B::SplitSource, &[R], VALUE, OK),
+        rust(
+            "split.number",
+            B::SplitNumber,
+            &[R, I, I, I, I],
+            VALUE,
+            FAILS,
+        ),
+        rust("split.bound", B::SplitBound, &[R, I, I, I], INT, OK),
+        rust(
+            "split.second_bound",
+            B::SplitSecondBound,
+            &[R, I, I, I],
+            VALUE,
+            FAILS,
+        ),
         rust("split.end", B::SplitEnd, &[R, I, I], INT, OK),
         rust("split.get_or", B::SplitGetOr, &[R, R, I, I, T], VALUE, OK),
         rust("split.set", B::SplitSet, &[T, R, I, I, T], VALUE, OK),
@@ -1907,6 +1925,24 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         Builtin::RangeLength => Value::Int(range_length(int(args, 0), int(args, 1))?),
         Builtin::IntRemoving => text::optional_int(text::int_removing(args.read(0), args.read(1))),
         Builtin::SplitSource => args.read(0).clone(),
+        Builtin::SplitBound => Value::Int(stream::split_bound(
+            args.read(0),
+            int(args, 1),
+            int(args, 2),
+            int(args, 3),
+        )),
+        Builtin::SplitNumber => text::optional_int(stream::split_number(
+            args.read(0),
+            int(args, 1),
+            int(args, 2),
+            int(args, 3),
+            int(args, 4),
+        )?),
+        Builtin::SplitSecondBound => {
+            let (field, ascii) =
+                stream::split_second_bound(args.read(0), int(args, 1), int(args, 2), int(args, 3))?;
+            text::part(field, ascii)
+        }
         Builtin::SplitEnd => {
             Value::Int(stream::split_end(args.read(0), int(args, 1), int(args, 2)))
         }

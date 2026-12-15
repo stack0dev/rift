@@ -18,6 +18,18 @@ def programs(folder):
         yield name, [HERE / "rift" / (name + ".rift")], EXPECTED[name]
 
 
+def row_programs(folder):
+    yield from programs(folder)
+    n = 100_000
+    source = HERE / "controls/rows.rift"
+    for name, tail in [("rows", ""), ("longRows", ";" + "界" * 96)]:
+        path = folder / f"{name}.txt"
+        with path.open("w", encoding="utf-8") as output:
+            for i in range(n):
+                output.write(f"row{i};{i - n // 3}{tail}\n")
+        yield name, [source, "--", path], f"{n} {n * (n - 1) // 2 - n * (n // 3)}"
+
+
 def json_programs(folder):
     source = HERE / "workloads/events.rift"
     paths, expected = fixture("events", folder, None)
@@ -45,11 +57,15 @@ def json_programs(folder):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     runner_options(parser)
-    parser.add_argument("--json", action="store_true", help="Measure JSON lines and a document round trip")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--json", dest="cases", action="store_const", const=json_programs,
+                       help="Measure JSON lines and a document round trip")
+    group.add_argument("--rows", dest="cases", action="store_const", const=row_programs,
+                       help="Include short and long rows with a numeric field")
+    parser.set_defaults(cases=programs)
     args = parser.parse_args()
-    cases = json_programs if args.json else programs
     with tempfile.TemporaryDirectory(prefix="rift-fields-") as folder:
-        compare_runners(parser, args, cases(Path(folder)), seed=457,
+        compare_runners(parser, args, args.cases(Path(folder)), seed=457,
                         digests={"stations", "stationsWide"})
 
 

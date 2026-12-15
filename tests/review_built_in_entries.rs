@@ -2126,3 +2126,163 @@ function fill() -> I64 {
     assert_eq!(run(Some(full.steps)), full);
     assert_eq!(counting::bigs(), before + 1);
 }
+
+#[test]
+fn nested_split_fields_stop_at_row_boundaries() {
+    let src = program(
+        r#"
+function labels(data: Text, read: Bool) -> Text {
+  var result = ""
+  for row in text_split(data, ",") {
+    if "" != row {
+      const fields = text_split(row, ";")
+      result = result + "[" + fields[0] + "]"
+      if read {
+        result = result + fields[1]
+      }
+    }
+  }
+  return result
+}
+
+function seconds(data: Text) -> Text {
+  var result = ""
+  for row in text_split(data, ",") {
+    result = result + text_split(row, ";")[1]
+  }
+  return result
+}
+
+function retain(data: Text) -> Text {
+  var result = ""
+  for row in text_split(data, ",") {
+    const first = text_split(row, ";")[0]
+    result = result + first + row
+  }
+  return result
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for data in [
+        "",
+        ",",
+        ",;,,",
+        "ab,β;c",
+        "é;🦀,,東京;go,",
+        "x;,y;two;three",
+        "a;\0,b;;",
+        "x;1,bad,c;3",
+        "bare",
+        "a;ab,β;cd,z",
+        ";;,;b;,a;z",
+    ] {
+        for (name, read) in [
+            ("labels", false),
+            ("labels", true),
+            ("seconds", true),
+            ("retain", false),
+        ] {
+            let entry = ws.lookup("t", name).unwrap();
+            let mut args = vec![Value::text(data)];
+            if name == "labels" {
+                args.push(Value::Bool(read));
+            }
+            let case = format!("{name}({data:?}, {read})");
+            let full = agree_in_every_mode(&ws, entry, &args, None, &case);
+            let missing = read
+                && data
+                    .split(',')
+                    .any(|row| (name == "seconds" || !row.is_empty()) && !row.contains(';'));
+            assert_eq!(full.result.is_err(), missing, "{case}");
+            for limit in 0..=full.steps {
+                agree_in_every_mode(&ws, entry, &args, Some(limit), &case);
+                no_leak(&ws, entry, &args, Native::Typed, Some(limit), &case);
+            }
+        }
+    }
+}
+
+#[test]
+fn split_numbers_keep_the_index_error_and_parse_only_the_second_field() {
+    let src = program(
+        r#"
+function plain(data: Text) -> Text {
+  var result = ""
+  for row in text_split(data, ",") {
+    if row != "" {
+      const fields = text_split(row, ";")
+      match int_of_text(fields[1]) {
+        Some(n) => result = result + text_of_int(n) + "|"
+        None => result = result + "?"
+      }
+    }
+  }
+  return result
+}
+
+function omit(data: Text) -> Text {
+  var result = ""
+  for row in text_split(data, ",") {
+    if row != "" {
+      const fields = text_split(row, ";")
+      match int_of_text(text_replace(fields[1], ".", "")) {
+        Some(n) => result = result + text_of_int(n) + "|"
+        None => result = result + "?"
+      }
+    }
+  }
+  return result
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for data in [
+        "",
+        ",",
+        "a;,b;1",
+        "a;1.5,b;2;ignore",
+        "é;.+.4,;-.6,東京;１２",
+        "x;-,x;+0,y; 1",
+        "x;9223372036854775807,y;-9223372036854775808",
+        "x;9223372036854775808,y;-9223372036854775809",
+        "x;-922337203685477580.8,z;...",
+        "no separator,b;1",
+        "x;3,z",
+        "x;\0",
+    ] {
+        for name in ["plain", "omit"] {
+            let args = [Value::text(data)];
+            let entry = ws.lookup("t", name).unwrap();
+            let case = format!("{name}({data:?})");
+            let full = agree_in_every_mode(&ws, entry, &args, None, &case);
+            let mut expected = String::new();
+            let mut missing = false;
+            for row in data.split(',').filter(|row| !row.is_empty()) {
+                let Some(field) = row.split(';').nth(1) else {
+                    missing = true;
+                    break;
+                };
+                let field = if name == "omit" {
+                    field.replace('.', "")
+                } else {
+                    field.to_owned()
+                };
+                if let Ok(n) = field.parse::<i64>() {
+                    expected.push_str(&format!("{n}|"));
+                } else {
+                    expected.push('?');
+                }
+            }
+            if missing {
+                assert!(full.result.is_err(), "{case}");
+            } else {
+                assert_eq!(full.result, text_result(&expected), "{case}");
+            }
+            for limit in 0..=full.steps {
+                agree_in_every_mode(&ws, entry, &args, Some(limit), &case);
+                no_leak(&ws, entry, &args, Native::Typed, Some(limit), &case);
+            }
+        }
+    }
+}

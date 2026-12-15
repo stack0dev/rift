@@ -1,0 +1,23 @@
+module rows
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const data = file_read(program_args()[0])?
+  var count = 0
+  var total = 0
+  for row in text_split(data, "\n") {
+    if row != "" {
+      const parts = text_split(row, ";")
+      match int_of_text(parts[1]) {
+        Some(n) => {
+          count = count + 1
+          total = total + n
+        }
+        None => return Err("invalid number")
+      }
+    }
+  }
+  print(text_of_int(count) + " " + text_of_int(total))
+  return Ok(())
+}

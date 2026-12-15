@@ -343,8 +343,11 @@ pub fn int_of_digits(b: &[u8]) -> Option<i64> {
 /// byte. The sign, if any, is the first byte that survives deletion.
 /// Accumulate negative values so I64::MIN is representable.
 pub(crate) fn int_removing(s: &Value, skip: &Value) -> Option<i64> {
-    let byte = skip.as_text().as_bytes()[0];
-    let mut bytes = s.as_text().bytes().filter(|&b| b != byte).peekable();
+    int_without(s.as_text(), skip.as_text().as_bytes()[0])
+}
+
+pub(crate) fn int_without(s: &str, byte: u8) -> Option<i64> {
+    let mut bytes = s.bytes().filter(|&b| b != byte).peekable();
     let negative = matches!(bytes.peek(), Some(b'-'));
     if negative || matches!(bytes.peek(), Some(b'+')) {
         bytes.next();
