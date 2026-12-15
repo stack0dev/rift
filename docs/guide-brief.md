@@ -10,6 +10,7 @@ Compact reference for Rift (`rift guide` prints the full reference).
 - `rift stops [PATH]` / `rift stops --format json [PATH]` — list potential runtime trap sites (`proved`, `open`, `fails`).
 - `rift run [PATH] [--entry mod.fn] [--record F] [--replay F] [--fs-root D] [--net-allow R] [--net-deny-private] [--deny-listen] [--env-allow V] [--deny-effect E] [--timeout-ms N] [-- ARG...]` — check and run (optional runtime sandbox).
 - `rift run -e 'print("hi")'` runs statements in an implicit `script.main() -> Unit`. Use `-` for stdin or give one file. `check`, `stops`, and `trace` accept the same inputs. `rift run --script FILE` passes all remaining arguments to `program_args()`.
+- `rift run --batch FILE` reuses unchanged code. Send one JSON object per line, such as `{"args":["Ada"],"stdin":"hi\n"}`. Read one JSON reply per line.
 - `rift build [PATH] -o FILE [--entry mod.fn] [--deny-open] [--aot-c] [--emit-c F] [--freestanding] [--wasm] [--js]` — build native bundle, `--aot-c` C99, freestanding C11 (`profile system`), or WASM+WASI (`--wasm`, `--js`).
 - `rift pkg <init|add|remove|list|sync|audit|upgrade|update|gc|keygen|sign|verify>` — content-addressed packages (`rift.json`/`rift.lock`/`rift.sig`, SHA-256 store, Ed25519 signing, authority diffs).
 - `rift trace [PATH] --replay FILE [--format json|text] [--task ID] [--fn NAME] [--effect NAME] [--limit N]` — inspect recorded events.

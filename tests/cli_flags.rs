@@ -312,3 +312,174 @@ fn ambiguous_script_sources_fail_before_execution() {
         assert!(out.stdout.is_empty());
     }
 }
+
+mod batch {
+    use super::*;
+    use rift::json::{self, Json};
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    fn responses(out: Output, status: i32) -> Vec<Json> {
+        assert_eq!(out.status.code(), Some(status), "{out:?}");
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| json::parse(line).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn each_run_has_its_own_args_stdin_status_and_output() {
+        let dir = TestDir::new("batch_inputs");
+        let code = r#"if list_length(program_args()) > 0 { set_exit_status(19) }
+print(text_join(program_args(), ","))
+match read_line() { Some(line) => { print(line) } None => { print("end") } }"#;
+        for mode in ["typed", "tir", "off"] {
+            let rows = responses(
+                script(
+                    &dir,
+                    &["run", "--batch", "--native", mode, "-e", code],
+                    "{\"args\":[\"--help\",\"x\"],\"stdin\":\"abc\\nextra\"}\n{}\n{}",
+                ),
+                1,
+            );
+            assert_eq!(rows.len(), 3);
+            assert_eq!(
+                rows[0].get("output"),
+                Some(&Json::Str("--help,x\nabc\n".into()))
+            );
+            assert_eq!(rows[0].get("exit_status"), Some(&Json::Num("19".into())));
+            assert_eq!(rows[0].get("reused"), Some(&Json::Bool(false)));
+            for row in &rows[1..] {
+                assert_eq!(row.get("output"), Some(&Json::Str("\nend\n".into())));
+                assert!(row.get("exit_status").is_none());
+                assert_eq!(row.get("reused"), Some(&Json::Bool(true)));
+                assert_eq!(row.get("compiled_functions"), Some(&Json::Num("0".into())));
+            }
+        }
+    }
+
+    #[test]
+    fn edits_are_visible_before_the_next_reply_and_errors_never_run_old_code() {
+        common::bounded("batch edits", || {
+            let dir = project("batch_edits", GOOD);
+            let mut child = Command::new(env!("CARGO_BIN_EXE_rift"))
+                .current_dir(&*dir)
+                .args(["run", "--batch", "."])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let mut run = |request: &str| {
+                writeln!(input, "{request}").unwrap();
+                let mut line = String::new();
+                output.read_line(&mut line).unwrap();
+                json::parse(&line).unwrap()
+            };
+            let recorded = run(r#"{"record":true}"#);
+            assert_eq!(recorded.get("output"), Some(&Json::Str("hi\n".into())));
+            let replay = format!(r#"{{"replay":{}}}"#, recorded.get("recorded").unwrap());
+            let row = run(&replay);
+            assert_eq!(row.get("reused"), Some(&Json::Bool(true)));
+            assert_eq!(row.get("output"), recorded.get("output"));
+            assert!(row.get("program_changed").is_none());
+            let file = dir.join("app.rift");
+            std::fs::write(&file, GOOD.replace("hi", "yo")).unwrap();
+            let row = run("{}");
+            assert_eq!(row.get("output"), Some(&Json::Str("yo\n".into())));
+            assert_eq!(row.get("reused"), Some(&Json::Bool(false)));
+            assert_eq!(run(&replay).get("program_changed"), Some(&Json::Bool(true)));
+            std::fs::write(&file, GOOD.replace("\"hi\"", "1")).unwrap();
+            let error = run("{}");
+            assert_eq!(error.get("ok"), Some(&Json::Bool(false)));
+            assert!(error.get("diagnostics").is_some());
+            assert!(error.get("output").is_none());
+            std::fs::remove_file(&file).unwrap();
+            assert_eq!(run("{}").get("ok"), Some(&Json::Bool(false)));
+            std::fs::write(&file, GOOD).unwrap();
+            assert_eq!(run("{}").get("output"), recorded.get("output"));
+            drop(input);
+            assert_eq!(child.wait().unwrap().code(), Some(1));
+        });
+    }
+
+    #[test]
+    fn bad_requests_and_runtime_limits_do_not_end_the_session() {
+        let dir = TestDir::new("batch_errors");
+        let code = r#"if list_length(program_args()) > 0 { while true {} }
+print("done")"#;
+        let requests = "bad\n{\"args\":[1]}\n{\"stdin\":\"a\",\"stdin\":\"b\"}\n{\"other\":1}\n{\"record\":true,\"replay\":\"x\"}\n{\"args\":[\"loop\"]}\n{}\n";
+        let rows = responses(
+            script(
+                &dir,
+                &["run", "--batch", "-e", code, "--max-steps", "20"],
+                requests,
+            ),
+            1,
+        );
+        assert_eq!(rows.len(), 7);
+        for row in &rows[..6] {
+            assert_eq!(row.get("ok"), Some(&Json::Bool(false)), "{row}");
+        }
+        assert!(rows[5].to_string().contains("more than 20 steps"));
+        assert_eq!(rows[6].get("output"), Some(&Json::Str("done\n".into())));
+        let rows = responses(
+            script(
+                &dir,
+                &["run", "--batch", "-e", code, "--deny-effect", "io"],
+                "{}\n{}",
+            ),
+            1,
+        );
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter()
+                .all(|row| row.to_string().contains("sandbox denied"))
+        );
+    }
+
+    #[test]
+    fn batch_and_single_runs_exchange_traces() {
+        let dir = project(
+            "batch_trace",
+            "#!/usr/bin/env -S rift run --script\nprint(program_args()[0])",
+        );
+        let out = script(
+            &dir,
+            &["run", "app.rift", "--record", "trace", "--", "hello"],
+            "",
+        );
+        assert!(out.status.success(), "{out:?}");
+        let trace = Json::Str(std::fs::read_to_string(dir.join("trace")).unwrap());
+        let input = format!("{{\"replay\":{trace}}}\n{{\"args\":[\"bye\"],\"record\":true}}\n");
+        let rows = responses(script(&dir, &["run", "--batch", "app.rift"], &input), 0);
+        assert_eq!(rows[0].get("output"), Some(&Json::Str("hello\n".into())));
+        assert!(rows[0].get("program_changed").is_none());
+        let Some(Json::Str(recorded)) = rows[1].get("recorded") else {
+            panic!("missing trace")
+        };
+        std::fs::write(dir.join("trace"), recorded).unwrap();
+        let out = script(&dir, &["run", "app.rift", "--replay", "trace"], "");
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stderr.is_empty());
+        assert_eq!(out.stdout, b"bye\n");
+    }
+
+    #[test]
+    fn batch_rejects_conflicting_inputs() {
+        let dir = TestDir::new("batch_options");
+        for args in [
+            &["run", "--batch", "-"][..],
+            &["run", "--batch", "--script", "-"],
+            &["run", "--batch", "-e", GOOD, "app.rift"],
+            &["run", "--batch", "-e", GOOD, "--record", "file"],
+            &["run", "--batch", "-e", GOOD, "--replay", "file"],
+            &["run", "--batch", "-e", GOOD, "--", "arg"],
+        ] {
+            let out = script(&dir, args, "");
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+        }
+    }
+}

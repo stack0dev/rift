@@ -47,6 +47,7 @@ Print it with `rift guide`. It always matches the installed compiler.
   and a newline to stderr and the exit status is 1.
 - `rift run --entry module.function` runs another function with no parameters. It
   returns `Unit` or `Result<Unit, Text>`, like `main`.
+- `rift run --batch` keeps one process open for multiple requests. See "Batch runs".
 - `rift run --record FILE` writes every effect to a trace file.
 - `rift run --replay FILE` runs again with the recorded effect results.
 - `rift run --max-steps N` stops a program after N loop passes and calls.
@@ -282,7 +283,8 @@ the daemon holds `.rift/lock`. A daemon that starts while another process holds 
 lock waits up to 30 seconds for it, so a session can start a new daemon while the old
 one stops. `rift daemon` exits with status 3 when another daemon serves the project.
 
-`rift_run` runs the program in its own process. The working directory is the
+`rift_run` runs the program in its own process. It reports a nonzero
+`exit_status` even if the program made no `Err`. The working directory is the
 project root, so a relative path in `file_read` or `process_run_in` starts
 there. `timeout_ms` (default 60000, at most 600000) stops the program and every
 process it started; the result then has `timed_out: true` and the output up to
@@ -333,6 +335,46 @@ Rift passes every argument after the file to `program_args()`, including
 Source that starts with `module` keeps the normal module rules.
 Directories and multiple files require modules. Use project files for
 `check --policy`. Use modules for `build`, `fmt`, and project tools.
+
+## Batch runs
+
+Use `rift run --batch` to call the same program with different inputs.
+Give a file, a project directory, or inline source with `-e`. Send one JSON
+object per line on standard input. Rift writes one JSON reply per line.
+It flushes each reply before it reads the next request.
+
+```sh
+printf '%s\n' '{"args":["Ada"]}' '{"args":["Lin"]}' | rift run --batch examples/greet
+```
+
+The first reply contains `"output":"Hello, Ada!\n"`. The second contains
+`"output":"Hello, Lin!\n"`. All request fields are optional.
+
+| Field | Value |
+|---|---|
+| `args` | Array of strings for `program_args()`. The default is an empty array. |
+| `stdin` | Text for the program to read. The default is empty input. |
+| `record` | Set to `true` to get the trace text in `recorded`. |
+| `replay` | Trace text from a previous run. Send this field alone. |
+
+Use these fields in place of `-- ARG...`, `--record FILE`, or `--replay FILE`.
+The CLI reserves standard input for requests. Each run gets a fresh step
+budget, timeout, and output buffer. Sandbox options apply to every live run.
+External changes such as file writes persist.
+
+Rift reads the source files and locked packages again for each request.
+It reuses the last checked workspace only when all paths and contents match.
+An invalid edit returns diagnostics. It cannot run stale code.
+`reused` tells you if Rift reused the workspace. `compiled_functions` counts
+the functions that the JIT compiled during this request. The cache ends when
+the process exits. Rift writes no compiled code to disk.
+
+`ok` means the program returned normally. Check `exit_status` for a nonzero
+status and `returned_error` for an entry that returned `Err`. The reply keeps
+up to 64 KiB of program output. Check `output_truncated` for omitted bytes.
+`eprint` writes to standard error. A bad request or program error gives
+`"ok":false`. The next request can still run. Close standard input to finish.
+The batch exits with status 1 if any request failed or returned a nonzero status.
 
 ## Files and modules
 

@@ -38,6 +38,13 @@ The [executable example](examples/greet) uses the same type checker and runtime
 as a project. See the [script guide](docs/guide.md#standalone-scripts) for
 arguments, imports, and effect limits.
 
+For repeated calls, keep one process open. Each line supplies a new input.
+`--batch` reuses compiled code until a source file changes. See [batch runs](docs/guide.md#batch-runs).
+
+```sh
+printf '%s\n' '{"args":["Ada"]}' '{"args":["Lin"]}' | target/release/rift run --batch examples/greet
+```
+
 ## Commands
 
 ```sh

@@ -1467,9 +1467,60 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         },
         ..Limits::default()
     };
+    run_checked(
+        &ws,
+        entry,
+        CapturedRun {
+            limits,
+            args: Vec::new(),
+            stdin: req.stdin.clone().unwrap_or_default(),
+            sandbox: req.sandbox.as_ref(),
+            record: req.record,
+            replay: req
+                .replay
+                .as_ref()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+            program_hash: None,
+        },
+        output,
+    )
+}
+
+/// One run with its own input, effects and output. Only the checked workspace
+/// and its compiled code can be shared across calls.
+pub struct CapturedRun<'a> {
+    pub limits: Limits,
+    pub args: Vec<String>,
+    pub stdin: String,
+    pub sandbox: Option<&'a crate::sandbox::Sandbox>,
+    pub record: bool,
+    /// The trace label and contents.
+    pub replay: Option<(&'a str, &'a str)>,
+    /// The CLI hashes original source bytes and root-relative paths.
+    /// A tool snapshot uses the workspace paths.
+    pub program_hash: Option<&'a str>,
+}
+
+/// Run an entry selected by `vm::find_entry` in a checked workspace.
+pub fn run_checked(
+    ws: &Workspace,
+    entry: SymbolId,
+    run: CapturedRun<'_>,
+    output: &SharedOutput,
+) -> Json {
+    let CapturedRun {
+        limits,
+        args,
+        stdin,
+        sandbox,
+        record,
+        replay,
+        program_hash,
+    } = run;
+    let hash = || program_hash.map_or_else(|| ws.program_hash(), str::to_owned);
     let mut recorded = None;
     let mut program_changed = false;
-    let (result, error_path, exit_status) = match &req.replay {
+    let (result, error_path, exit_status) = match replay {
         Some((path, text)) => {
             let trace = match read_trace(text) {
                 Ok(t) => t,
@@ -1482,27 +1533,29 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
                     ws.qualified_name(entry)
                 ));
             }
-            program_changed = trace.program != ws.program_hash();
-            let mut host = ReplayHost::new(output.clone(), trace);
+            program_changed = trace.program != hash();
+            let mut host = ReplayHost::new(output.clone(), trace)
+                .with_timeout(sandbox.and_then(|s| s.timeout_ms));
             let (result, error_path) =
-                vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
+                vm::run_with_error_path(ws, entry, Vec::new(), &mut host, limits);
             (result, error_path, host.exit_status())
         }
         None => {
             // A tool run never reads the real standard input of this process.
-            let mut host = LiveHost::new(output.clone(), req.record)
-                .with_input(req.stdin.clone().unwrap_or_default());
-            if let Some(sb) = &req.sandbox {
+            let mut host = LiveHost::new(output.clone(), record)
+                .with_args(args)
+                .with_input(stdin);
+            if let Some(sb) = sandbox {
                 host = host.with_sandbox(sb.clone());
             }
             let (result, error_path) =
-                vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
+                vm::run_with_error_path(ws, entry, Vec::new(), &mut host, limits);
             if let Some(entries) = host.recorded.take() {
                 let stop = host.stop.take();
                 let trace = Trace {
-                    stopped: crate::report::stopped(&ws, result.as_ref().err(), stop, &entries),
+                    stopped: crate::report::stopped(ws, result.as_ref().err(), stop, &entries),
                     entry: ws.qualified_name(entry),
-                    program: ws.program_hash(),
+                    program: hash(),
                     entries,
                     returned: result.as_ref().ok().map(Returned::of_value),
                     waiting: result.as_ref().is_err_and(|t| !t.waiting.is_empty()),
@@ -1523,12 +1576,12 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
     }
     if let Err(trap) = &result {
         f.push(("error", s(trap.message.clone())));
-        f.push(("trace", report::trace(&ws, trap)));
+        f.push(("trace", report::trace(ws, trap)));
         if trap.omitted > 0 {
             f.push(("trace_omitted", n(trap.omitted)));
         }
         if !trap.waiting.is_empty() {
-            f.push(("waiting", report::waiting(&ws, trap)));
+            f.push(("waiting", report::waiting(ws, trap)));
         }
     }
     // An entry that returns `Err` ends with status 1 unless the program set one.
@@ -1542,18 +1595,14 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
     } else {
         exit_status
     };
-    if let Some(text) = returned_error {
+    if result.is_ok() && exit_status != 0 {
         f.push(("exit_status", n(exit_status)));
+    }
+    if let Some(text) = returned_error {
         f.push(("returned_error", s(text)));
-        if let Some(path) = &error_path {
-            f.push(("last_error", report::last_error(&ws, path)));
-        }
-    } else if let Some(path) = error_path.filter(|_| result.is_err() || exit_status != 0) {
-        // The last `Err` explains a failed run, and a run that ends with a nonzero status.
-        if result.is_ok() {
-            f.push(("exit_status", n(exit_status)));
-        }
-        f.push(("last_error", report::last_error(&ws, &path)));
+    }
+    if let Some(path) = error_path.filter(|_| result.is_err() || exit_status != 0) {
+        f.push(("last_error", report::last_error(ws, &path)));
     }
     if let Some(text) = recorded {
         f.push(("recorded", s(text)));

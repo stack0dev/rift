@@ -1,3 +1,5 @@
+mod batch;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -87,6 +89,8 @@ Commands:
                       `program_args()` returns the ARGs.
   -e, --eval CODE     Run inline Rift source. Also works with check, stops and trace.
       --script FILE   Run FILE and pass all remaining arguments to the program.
+      --batch         Read JSON requests from stdin. Reuse unchanged code.
+                      Each line can supply args, stdin, record or replay.
       --entry M.F     Run function F in module M instead of `main`
       --record FILE   Write every effect to a trace file
       --replay FILE   Replay a trace: effects return recorded results
@@ -378,6 +382,7 @@ fn human(d: &Located) -> String {
 }
 
 /// A source file read from the command line.
+#[derive(Clone, PartialEq)]
 struct Input {
     /// The path as the command line spelled it. Diagnostics print this name.
     name: String,
@@ -442,13 +447,14 @@ fn read_sources(positional: &[String]) -> Result<Vec<Input>, String> {
 
 /// Only an explicitly named single file, inline source or stdin can be
 /// a script. A directory with one file still follows the project rules.
+#[derive(Clone, PartialEq)]
 struct RunSources {
     files: Vec<Input>,
     standalone: bool,
 }
 
 impl RunSources {
-    fn read(args: &Args) -> Result<Self, String> {
+    fn validate(args: &Args) -> Result<(), String> {
         let eval = args.values("eval");
         if eval.len() > 1 {
             return Err("give -e or --eval only once".into());
@@ -459,6 +465,11 @@ impl RunSources {
         if source_count > 1 {
             return Err("choose one source: -e CODE, --script FILE, or a path".into());
         }
+        Ok(())
+    }
+
+    fn read(args: &Args) -> Result<Self, String> {
+        Self::validate(args)?;
         let virtual_input = |name: &str, text| Self {
             files: vec![Input {
                 name: name.into(),
@@ -467,10 +478,10 @@ impl RunSources {
             }],
             standalone: true,
         };
-        if let Some(code) = eval.first() {
+        if let Some(code) = args.value("eval") {
             return Ok(virtual_input("<eval>", code.to_string()));
         }
-        let paths = if let Some(path) = script {
+        let paths = if let Some(path) = args.value("script") {
             if Path::new(path).is_dir() {
                 return Err("--script needs a file".into());
             }
@@ -590,6 +601,50 @@ fn print_exit(ws: &Workspace, status: u8, returned_error: Option<&str>, path: Op
     report!("{out}");
 }
 
+fn check_sources(
+    sources: RunSources,
+    threads: usize,
+    audit: bool,
+) -> Result<Workspace, Vec<Located>> {
+    let (mut ws, _) = sources.build(threads);
+    if audit {
+        ws.audit_proofs();
+    }
+    let errors: Vec<Located> = ws
+        .errors()
+        .into_iter()
+        .filter(Located::visible_to_user)
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .collect();
+    if errors.is_empty() {
+        Ok(ws)
+    } else {
+        Err(errors)
+    }
+}
+
+fn run_limits(args: &Args) -> Result<Limits, String> {
+    Ok(Limits {
+        max_steps: match args.value("max-steps") {
+            Some(_) => Some(args.num("max-steps", 0)? as u64),
+            None => None,
+        },
+        native: match args.value("native") {
+            Some(name) => Native::parse(name)
+                .ok_or_else(|| format!("--native takes off, tir, or typed, not `{name}`"))?,
+            None => Native::from_env(),
+        },
+        // A replay runs on one thread unless `--tasks` says otherwise.
+        tasks: match (args.value("replay"), args.value("tasks")) {
+            (Some(_), None) => 1,
+            _ => match args.num("tasks", default_threads())? {
+                0 => return Err("--tasks needs at least 1 thread".into()),
+                n => n,
+            },
+        },
+    })
+}
+
 fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
@@ -610,7 +665,13 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             "timeout-ms",
             "sandbox-json",
         ],
-        &["json", "audit-proofs", "net-deny-private", "deny-listen"],
+        &[
+            "json",
+            "audit-proofs",
+            "net-deny-private",
+            "deny-listen",
+            "batch",
+        ],
         true,
     )?
     else {
@@ -667,6 +728,9 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
         sandbox.timeout_ms = Some(ms);
     }
     let threads = args.num("threads", default_threads())?;
+    if args.has("batch") {
+        return batch::run(&args, threads, sandbox, run_limits(&args)?);
+    }
     let sources = RunSources::read(&args)?;
     // Only traces need a program hash. A run can transfer the source
     // buffers to the checker because no other stage reads them.
@@ -675,45 +739,14 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     } else {
         String::new()
     };
-    let (mut ws, _) = sources.build(threads);
-    if args.has("audit-proofs") {
-        ws.audit_proofs();
-    }
-    let errors: Vec<Located> = ws
-        .errors()
-        .into_iter()
-        .filter(Located::visible_to_user)
-        .filter(|d| !rift::diag::is_lint(d.code))
-        .collect();
-    if !errors.is_empty() {
+    let ws = check_sources(sources, threads, args.has("audit-proofs")).map_err(|errors| {
         for d in &errors {
             report_raw!("{}", human(d));
         }
-        return Err(format!(
-            "{} error(s); fix them before running",
-            errors.len()
-        ));
-    }
+        format!("{} error(s); fix them before running", errors.len())
+    })?;
     let entry = vm::find_entry(&ws, args.value("entry"))?;
-    let limits = Limits {
-        max_steps: match args.value("max-steps") {
-            Some(_) => Some(args.num("max-steps", 0)? as u64),
-            None => None,
-        },
-        native: match args.value("native") {
-            Some(name) => Native::parse(name)
-                .ok_or_else(|| format!("--native takes off, tir, or typed, not `{name}`"))?,
-            None => Native::from_env(),
-        },
-        // A replay runs on one thread unless `--tasks` says otherwise.
-        tasks: match (args.value("replay"), args.value("tasks")) {
-            (Some(_), None) => 1,
-            _ => match args.num("tasks", default_threads())? {
-                0 => return Err("--tasks needs at least 1 thread".into()),
-                n => n,
-            },
-        },
-    };
+    let limits = run_limits(&args)?;
     let stdout = std::io::BufWriter::new(std::io::stdout());
     // `flushed` is the result of writing the program's buffered output after a trap.
     // A normal end flushes in `Host::finish`.
