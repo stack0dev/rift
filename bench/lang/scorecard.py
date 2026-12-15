@@ -239,7 +239,9 @@ It does not establish statistical significance.
 
 The `loop` program has fixed inputs. In this build, Rift AOT and tuned Rust
 computed the answer at compile time. Their timings mainly measure startup
-and output. The `weighted` program reads 8 MiB from a file at runtime.
+and output. The native runner also computes the sum during compilation.
+Its time includes compilation and step counting. See the [paired measurements](#fixed-sums-in-the-native-runner).
+The `weighted` program reads 8 MiB from a file at runtime.
 It checks the sum of each byte times its position against a Python calculation.
 
 The `trees` program builds many identical branches. Native `rift run` can share

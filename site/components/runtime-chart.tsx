@@ -119,10 +119,10 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
         </div>
         {hasTuning && tuned && <p className="chart-note">* tuned {rival.label} code. all other rows use the original code.</p>}
         <Workloads data={core} label="core" {...selection} />
-        {(core.loop?.[rivalId] || extra.loop?.[rivalId]) && (mode === "rift" || foldedRust) && (
+        {(core.loop?.[rivalId] || extra.loop?.[rivalId]) && (
           <p className="chart-note">
-            {mode === "rift" ? (foldedRust ? "Rift AOT and tuned Rust" : "Rift AOT") : "Tuned Rust"} computed
-            the fixed loop result at compile time.
+            {MODES[mode]}{foldedRust && " and tuned Rust"} computed the fixed sum at compile time.
+            {mode === "source" && " The timer includes compilation and step counting."}
             {extra.weighted?.[rivalId] && " The weighted test reads 8 MiB from a file at runtime."}
           </p>
         )}

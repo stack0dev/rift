@@ -200,7 +200,7 @@ export default function Home() {
             {" "}Rift AOT excludes build time. <code>rift run</code> includes compilation.
             {" "}Lower values are better. A result is close when the middle 50% of the samples overlap.
             {" "}Compare Rift builds on <Out href={SCORECARD + "#numbered-text-joins"}>numbered text joins</Out>,
-            {" "}<Out href={SCORECARD + "#modular-sums"}>modular sums</Out>,
+            {" "}<Out href={SCORECARD + "#fixed-sums-in-the-native-runner"}>fixed sums</Out>,
             {" "}and <Out href={SCORECARD + "#repeated-text-joins"}>repeated text joins</Out>.
           </>}
         >
