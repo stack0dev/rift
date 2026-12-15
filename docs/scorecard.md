@@ -22,8 +22,8 @@ gives its own date.
 | Safe edits by several agents | Any language with git | Not compared |
 | Changing an interface | Any | Not compared |
 | Record and replay | Any | [Settlement replay](#settlement-replay) reproduced the fault and the corrected output on 1, 4, and 8 threads. No cross-language comparison. |
-| Run speed | Python, Node, Go, Rust | [Ten core programs](#run-speed-and-memory-use) against tuned Rust and Go<br>Rift AOT vs Rust (8 lower, 2 close, 0 higher) and Go (9 lower, 1 close, 0 higher)<br>`rift run` vs Rust (2 lower, 0 close, 8 higher) and Go (4 lower, 0 close, 6 higher) |
-| Memory use | Python, Node, Go, Rust | [Ten core programs](#run-speed-and-memory-use) against tuned Rust and Go<br>Rift AOT vs Rust (4 lower, 0 close, 6 higher) and Go (6 lower, 0 close, 4 higher)<br>`rift run` vs Rust (0 lower, 0 close, 10 higher) and Go (1 lower, 0 close, 9 higher) |
+| Run speed | Python, Node, Go, Rust | [Ten core programs](#run-speed-and-memory-use) against tuned Rust and Go<br>Rift AOT vs Rust (7 lower, 3 close, 0 higher) and Go (9 lower, 1 close, 0 higher)<br>`rift run` vs Rust (2 lower, 0 close, 8 higher) and Go (4 lower, 0 close, 6 higher) |
+| Memory use | Python, Node, Go, Rust | [Ten core programs](#run-speed-and-memory-use) against tuned Rust and Go<br>Rift AOT vs Rust (4 lower, 0 close, 6 higher) and Go (6 lower, 0 close, 4 higher)<br>`rift run` vs Rust (0 lower, 0 close, 10 higher) and Go (0 lower, 1 close, 9 higher) |
 | Program size | Python, Node, Go | Behind: about twice the bytes of Python |
 | Expressiveness | TypeScript, Rust, Go | Behind |
 | Concurrency | Go, Rust | See [JSON throughput, latency, and idle memory](#http-json-responses) against Go. Earlier [task and channel measurements](#concurrency) cover worker scaling and waiting tasks. |
@@ -288,7 +288,7 @@ agent success on replay-debugging tasks, which is part of "Agent success".
 ### How to read these results
 
 The benchmark ran on 2026-12-15 on Apple M3 Ultra with macOS.
-Rift used compiler revision `c814956` and Apple Clang 21.0.0.
+Rift used compiler revision `c124de1` and Apple Clang 21.0.0.
 The other tools were Rust 1.98.1, Go 1.25.4, Node 22.19.0,
 Python 3.13.7, and Java 17.0.17. Each build produced the expected output.
 
@@ -317,15 +317,15 @@ for trees with distinct labels.
 
 | Rift mode | Comparison | Lower CPU | Close | Higher CPU | Lower peak memory | Close | Higher peak memory |
 |---|---|---:|---:|---:|---:|---:|---:|
-| Rift AOT | Rust tuned | 8 | 2 | 0 | 4 | 0 | 6 |
-| Rift AOT | Rust | 9 | 1 | 0 | 8 | 1 | 1 |
+| Rift AOT | Rust tuned | 7 | 3 | 0 | 4 | 0 | 6 |
+| Rift AOT | Rust | 9 | 1 | 0 | 8 | 0 | 2 |
 | Rift AOT | Go tuned | 9 | 1 | 0 | 6 | 0 | 4 |
 | Rift AOT | Go | 10 | 0 | 0 | 10 | 0 | 0 |
 | Rift AOT | Node | 10 | 0 | 0 | 10 | 0 | 0 |
 | Rift AOT | Python | 10 | 0 | 0 | 10 | 0 | 0 |
 | `rift run` | Rust tuned | 2 | 0 | 8 | 0 | 0 | 10 |
-| `rift run` | Rust | 5 | 1 | 4 | 3 | 0 | 7 |
-| `rift run` | Go tuned | 4 | 0 | 6 | 1 | 0 | 9 |
+| `rift run` | Rust | 5 | 1 | 4 | 2 | 1 | 7 |
+| `rift run` | Go tuned | 4 | 0 | 6 | 0 | 1 | 9 |
 | `rift run` | Go | 8 | 0 | 2 | 6 | 1 | 3 |
 | `rift run` | Node | 10 | 0 | 0 | 10 | 0 | 0 |
 | `rift run` | Python | 10 | 0 | 0 | 10 | 0 | 0 |
@@ -341,46 +341,46 @@ within one row. See the [method and implementation differences](../bench/lang/RE
 
 | Program | Rift AOT | `rift run` | Rust | Rust tuned | Go | Go tuned | Node | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 7.287 | 13.562 | 8.030 | — | 9.278 | — | 47.174 | 208.089 |
-| loop | 1.965 | 5.274 | 299.083 | 2.223 | 303.585 | 34.790 | 359.638 | 9409.300 |
-| sieve | 11.837 | 15.206 | 15.063 | 11.983 | 26.577 | 12.127 | 117.359 | 1593.699 |
-| wordfreq | 23.604 | 54.131 | 64.348 | 25.259 | 104.396 | 33.571 | 347.221 | 441.377 |
-| sort | 10.891 | 13.109 | 19.773 | 16.889 | 117.798 | 67.255 | 533.803 | 319.629 |
-| json | 37.475 | 100.570 | 71.655 | 46.678 | 560.122 | 111.297 | 122.030 | 271.586 |
-| strings | 27.772 | 44.037 | 1121.397 | 1098.412 | 1691.866 | — | 630.598 | 678.223 |
-| trees | 17.849 | 80.597 | 92.137 | 22.302 | 741.475 | 24.848 | 172.258 | 705.201 |
-| nbody | 9.317 | 18.423 | 9.340 | — | 14.501 | — | 49.773 | 1457.596 |
-| records | 12.123 | 25.073 | 17.295 | 13.081 | 38.171 | 16.615 | 105.545 | 499.199 |
+| fib | 7.397 | 13.396 | 8.156 | — | 9.180 | — | 48.201 | 208.569 |
+| loop | 2.135 | 5.206 | 300.066 | 2.186 | 301.523 | 34.983 | 358.610 | 9414.103 |
+| sieve | 11.893 | 14.986 | 15.070 | 11.812 | 25.944 | 12.223 | 115.653 | 1609.534 |
+| wordfreq | 23.449 | 53.821 | 64.545 | 25.138 | 105.165 | 33.790 | 363.089 | 448.987 |
+| sort | 10.696 | 12.612 | 19.977 | 16.714 | 117.466 | 67.483 | 530.031 | 315.426 |
+| json | 37.422 | 100.335 | 70.891 | 46.768 | 564.848 | 111.771 | 123.888 | 268.203 |
+| strings | 27.787 | 44.750 | 1125.098 | 1098.984 | 1684.760 | — | 635.284 | 680.175 |
+| trees | 17.961 | 81.582 | 91.823 | 22.063 | 783.383 | 24.618 | 171.894 | 706.266 |
+| nbody | 9.142 | 18.167 | 9.355 | — | 14.734 | — | 50.035 | 1471.304 |
+| records | 12.131 | 24.246 | 17.348 | 13.203 | 38.126 | 16.805 | 104.327 | 503.131 |
 
 **Elapsed time in ms**
 
 | Program | Rift AOT | `rift run` | Rust | Rust tuned | Go | Go tuned | Node | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 8.974 | 15.171 | 9.580 | — | 10.472 | — | 50.031 | 210.368 |
-| loop | 3.497 | 6.918 | 300.821 | 3.576 | 305.101 | 36.415 | 362.847 | 9424.326 |
-| sieve | 13.362 | 17.043 | 16.946 | 13.560 | 17.955 | 13.381 | 111.598 | 1597.423 |
-| wordfreq | 25.463 | 56.174 | 66.683 | 27.176 | 74.333 | 34.511 | 287.730 | 444.098 |
-| sort | 12.621 | 15.089 | 21.628 | 18.675 | 113.676 | 68.225 | 539.089 | 322.106 |
-| json | 40.325 | 102.951 | 73.530 | 48.875 | 184.466 | 96.634 | 95.261 | 273.944 |
-| strings | 29.820 | 46.472 | 1124.726 | 1101.192 | 1688.777 | — | 595.586 | 681.044 |
-| trees | 19.688 | 82.337 | 93.868 | 24.000 | 115.548 | 26.311 | 115.247 | 707.975 |
-| nbody | 10.946 | 20.171 | 10.852 | — | 16.159 | — | 51.023 | 1460.427 |
-| records | 13.840 | 27.005 | 19.090 | 14.602 | 25.785 | 17.791 | 101.266 | 502.113 |
+| fib | 8.855 | 15.060 | 9.608 | — | 10.473 | — | 51.647 | 210.975 |
+| loop | 3.483 | 6.797 | 301.764 | 3.637 | 302.729 | 36.427 | 362.213 | 9422.111 |
+| sieve | 13.447 | 16.545 | 16.509 | 13.235 | 17.362 | 13.210 | 109.996 | 1612.407 |
+| wordfreq | 25.017 | 55.729 | 66.700 | 26.785 | 74.130 | 34.193 | 297.944 | 451.575 |
+| sort | 12.336 | 14.358 | 21.662 | 18.250 | 113.433 | 68.783 | 529.036 | 318.121 |
+| json | 39.954 | 102.632 | 73.338 | 48.774 | 183.062 | 95.761 | 96.489 | 270.578 |
+| strings | 29.654 | 46.989 | 1128.159 | 1101.666 | 1681.477 | — | 598.606 | 682.876 |
+| trees | 19.460 | 83.385 | 93.321 | 23.746 | 115.539 | 26.048 | 116.776 | 708.495 |
+| nbody | 10.746 | 19.714 | 10.715 | — | 16.200 | — | 51.405 | 1477.205 |
+| records | 13.705 | 26.080 | 19.209 | 14.700 | 26.147 | 17.704 | 100.123 | 507.496 |
 
 **Peak resident memory in MB**
 
 | Program | Rift AOT | `rift run` | Rust | Rust tuned | Go | Go tuned | Node | Python |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| fib | 1.638 | 7.700 | 1.786 | — | 4.440 | — | 44.433 | 14.221 |
-| loop | 1.622 | 7.963 | 1.786 | 1.769 | 4.456 | 4.440 | 44.646 | 14.205 |
-| sieve | 6.668 | 13.271 | 9.028 | 6.816 | 22.577 | 10.306 | 159.810 | 56.492 |
-| wordfreq | 19.038 | 24.642 | 50.692 | 8.929 | 70.828 | 12.419 | 165.265 | 136.020 |
-| sort | 17.678 | 25.346 | 20.103 | 9.863 | 26.493 | 13.320 | 137.724 | 69.124 |
-| json | 96.797 | 73.482 | 76.186 | 58.966 | 108.741 | 56.099 | 135.889 | 107.184 |
-| strings | 32.571 | 34.013 | 55.542 | 13.779 | 35.865 | — | 173.916 | 100.631 |
-| trees | 6.144 | 8.274 | 3.932 | 3.916 | 17.875 | 6.685 | 82.887 | 22.692 |
-| nbody | 1.622 | 8.569 | 1.802 | — | 4.456 | — | 47.792 | 14.795 |
-| records | 22.020 | 40.092 | 32.375 | 11.796 | 48.398 | 15.057 | 114.049 | 131.039 |
+| fib | 1.638 | 7.684 | 1.786 | — | 4.440 | — | 44.417 | 14.189 |
+| loop | 1.622 | 7.897 | 1.786 | 1.769 | 4.456 | 4.440 | 44.597 | 14.156 |
+| sieve | 6.668 | 13.206 | 9.011 | 6.816 | 22.626 | 10.322 | 159.728 | 56.508 |
+| wordfreq | 19.022 | 24.461 | 50.692 | 8.929 | 70.926 | 12.354 | 196.477 | 138.068 |
+| sort | 17.678 | 25.248 | 20.103 | 9.863 | 26.526 | 13.320 | 137.675 | 70.648 |
+| json | 96.780 | 73.433 | 74.039 | 58.950 | 105.923 | 55.804 | 135.692 | 107.184 |
+| strings | 32.555 | 34.013 | 55.542 | 13.763 | 35.815 | — | 173.883 | 100.663 |
+| trees | 6.144 | 8.159 | 3.932 | 3.916 | 18.760 | 6.554 | 82.838 | 22.659 |
+| nbody | 1.622 | 8.454 | 1.802 | — | 4.555 | — | 47.890 | 14.778 |
+| records | 22.020 | 39.928 | 32.375 | 11.796 | 47.841 | 15.090 | 114.000 | 129.008 |
 
 ### Additional workloads and C comparisons
 
@@ -388,70 +388,70 @@ within one row. See the [method and implementation differences](../bench/lang/RE
 
 | Program | Rift AOT | `rift run` | Rust | Go | Node | Python | Java | C |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| stations | 7.463 | 17.434 | 10.068 | 12.020 | — | — | 256.836 | — |
-| stationsWide | 64.526 | 154.026 | 85.414 | 99.858 | — | — | 563.925 | — |
-| csv_rows | 5.752 | 14.681 | — | 8.009 | — | — | — | — |
-| events | 16.306 | 28.782 | 22.061 | 57.344 | 59.527 | 78.894 | — | — |
-| regex | 3.738 | 14.689 | — | 4.067 | — | — | — | — |
-| unicode | 9.051 | 14.762 | 8.974 | 12.422 | — | — | — | — |
-| graph | 11.541 | 20.417 | 12.935 | 15.857 | — | — | — | — |
-| lru | 6.964 | 11.413 | 7.266 | 8.226 | — | — | — | — |
-| weighted | 4.933 | 9.872 | 5.165 | 6.317 | — | — | — | — |
-| image | 3.520 | 9.584 | 4.513 | 6.614 | — | — | — | — |
-| rle | 4.694 | 16.125 | 4.725 | 8.146 | — | — | — | — |
-| matmul | 11.235 | 13.220 | — | — | — | — | — | 41.873 |
-| axpy | 27.637 | 23.626 | — | — | — | — | — | 13.500 |
-| fnv | 23.606 | 46.007 | 30.806 | 58.700 | — | — | — | — |
-| sha | 59.775 | 111.676 | 63.292 | 88.504 | — | — | — | — |
-| loop | 1.777 | 5.084 | — | — | — | — | — | 246.041 |
-| sieve | 11.777 | 14.798 | — | — | — | — | — | 13.180 |
-| nbody | 9.091 | 18.091 | — | — | — | — | — | 9.012 |
+| stations | 7.515 | 16.996 | 10.499 | 12.100 | — | — | 178.102 | — |
+| stationsWide | 64.070 | 150.984 | 85.125 | 99.770 | — | — | 548.212 | — |
+| csv_rows | 5.787 | 13.582 | — | 7.254 | — | — | — | — |
+| events | 16.183 | 28.515 | 22.048 | 57.283 | 58.934 | 79.293 | — | — |
+| regex | 3.484 | 12.694 | — | 3.801 | — | — | — | — |
+| unicode | 8.996 | 14.836 | 9.127 | 12.821 | — | — | — | — |
+| graph | 12.694 | 19.409 | 12.637 | 15.842 | — | — | — | — |
+| lru | 6.972 | 11.288 | 7.216 | 8.388 | — | — | — | — |
+| weighted | 5.034 | 9.853 | 5.171 | 6.272 | — | — | — | — |
+| image | 3.390 | 9.095 | 4.436 | 6.376 | — | — | — | — |
+| rle | 5.002 | 16.617 | 5.051 | 8.399 | — | — | — | — |
+| matmul | 11.226 | 13.264 | — | — | — | — | — | 41.713 |
+| axpy | 26.727 | 23.285 | — | — | — | — | — | 13.190 |
+| fnv | 23.748 | 43.884 | 30.944 | 58.996 | — | — | — | — |
+| sha | 59.448 | 111.634 | 63.643 | 85.852 | — | — | — | — |
+| loop | 1.822 | 5.152 | — | — | — | — | — | 244.698 |
+| sieve | 11.776 | 15.043 | — | — | — | — | — | 13.056 |
+| nbody | 8.998 | 18.205 | — | — | — | — | — | 9.205 |
 
 **Elapsed time in ms**
 
 | Program | Rift AOT | `rift run` | Rust | Go | Node | Python | Java | C |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| stations | 8.931 | 19.319 | 11.782 | 13.287 | — | — | 97.741 | — |
-| stationsWide | 66.433 | 156.111 | 87.185 | 97.418 | — | — | 275.556 | — |
-| csv_rows | 7.108 | 16.208 | — | 7.366 | — | — | — | — |
-| events | 17.905 | 30.595 | 23.568 | 56.131 | 61.394 | 81.111 | — | — |
-| regex | 5.327 | 16.478 | — | 5.527 | — | — | — | — |
-| unicode | 10.423 | 16.592 | 10.410 | 13.282 | — | — | — | — |
-| graph | 13.101 | 22.118 | 14.445 | 17.164 | — | — | — | — |
-| lru | 8.300 | 12.863 | 8.563 | 9.458 | — | — | — | — |
-| weighted | 6.266 | 11.541 | 6.466 | 7.312 | — | — | — | — |
-| image | 4.979 | 11.164 | 5.822 | 7.895 | — | — | — | — |
-| rle | 6.137 | 17.794 | 6.246 | 8.836 | — | — | — | — |
-| matmul | 12.584 | 14.823 | — | — | — | — | — | 43.694 |
-| axpy | 29.830 | 26.031 | — | — | — | — | — | 15.398 |
-| fnv | 25.480 | 48.135 | 32.844 | 37.878 | — | — | — | — |
-| sha | 61.393 | 114.161 | 65.339 | 77.606 | — | — | — | — |
-| loop | 3.108 | 6.494 | — | — | — | — | — | 247.567 |
-| sieve | 13.227 | 16.507 | — | — | — | — | — | 14.708 |
-| nbody | 10.499 | 19.597 | — | — | — | — | — | 10.410 |
+| stations | 8.929 | 18.600 | 11.877 | 13.175 | — | — | 108.778 | — |
+| stationsWide | 65.670 | 152.933 | 86.807 | 97.102 | — | — | 284.744 | — |
+| csv_rows | 7.082 | 14.983 | — | 6.807 | — | — | — | — |
+| events | 17.639 | 30.397 | 23.686 | 56.110 | 60.931 | 81.598 | — | — |
+| regex | 4.789 | 14.170 | — | 5.058 | — | — | — | — |
+| unicode | 10.408 | 16.613 | 10.605 | 13.497 | — | — | — | — |
+| graph | 14.080 | 20.994 | 14.282 | 17.050 | — | — | — | — |
+| lru | 8.339 | 12.837 | 8.512 | 9.590 | — | — | — | — |
+| weighted | 6.255 | 11.408 | 6.478 | 7.334 | — | — | — | — |
+| image | 4.702 | 10.599 | 5.874 | 7.740 | — | — | — | — |
+| rle | 6.496 | 18.188 | 6.710 | 9.014 | — | — | — | — |
+| matmul | 13.046 | 14.871 | — | — | — | — | — | 43.286 |
+| axpy | 28.561 | 25.191 | — | — | — | — | — | 14.890 |
+| fnv | 25.465 | 45.826 | 32.934 | 38.986 | — | — | — | — |
+| sha | 61.318 | 113.677 | 65.704 | 76.943 | — | — | — | — |
+| loop | 3.226 | 6.723 | — | — | — | — | — | 246.217 |
+| sieve | 13.531 | 16.817 | — | — | — | — | — | 14.811 |
+| nbody | 10.480 | 19.981 | — | — | — | — | — | 10.728 |
 
 **Peak resident memory in MB**
 
 | Program | Rift AOT | `rift run` | Rust | Go | Node | Python | Java | C |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| stations | 4.145 | 11.862 | 3.441 | 8.946 | — | — | 81.281 | — |
-| stationsWide | 8.028 | 16.597 | 6.570 | 16.302 | — | — | 180.863 | — |
-| csv_rows | 7.455 | 14.877 | — | 9.765 | — | — | — | — |
-| events | 11.338 | 16.990 | 6.193 | 15.270 | 71.352 | 39.338 | — | — |
-| regex | 2.556 | 12.157 | — | 5.079 | — | — | — | — |
-| unicode | 9.863 | 38.896 | 10.076 | 17.367 | — | — | — | — |
-| graph | 14.434 | 26.198 | 18.383 | 21.610 | — | — | — | — |
-| lru | 1.655 | 8.372 | 1.819 | 4.391 | — | — | — | — |
-| weighted | 10.060 | 25.002 | 10.224 | 13.517 | — | — | — | — |
-| image | 2.687 | 10.387 | 2.851 | 5.325 | — | — | — | — |
-| rle | 12.141 | 21.742 | 10.174 | 13.861 | — | — | — | — |
-| matmul | 2.621 | 9.044 | — | — | — | — | — | 2.621 |
-| axpy | 25.756 | 32.096 | — | — | — | — | — | 17.662 |
-| fnv | 18.448 | 27.509 | 20.824 | 59.621 | — | — | — | — |
-| sha | 18.448 | 27.525 | 20.824 | 49.578 | — | — | — | — |
-| loop | 1.622 | 7.995 | — | — | — | — | — | 1.622 |
-| sieve | 6.668 | 13.271 | — | — | — | — | — | 8.847 |
-| nbody | 1.622 | 8.552 | — | — | — | — | — | 1.606 |
+| stations | 4.145 | 11.698 | 3.441 | 8.913 | — | — | 79.757 | — |
+| stationsWide | 8.028 | 16.368 | 6.373 | 16.433 | — | — | 180.158 | — |
+| csv_rows | 7.438 | 14.582 | — | 9.568 | — | — | — | — |
+| events | 11.338 | 16.859 | 6.193 | 15.303 | 71.320 | 39.305 | — | — |
+| regex | 2.556 | 11.878 | — | 4.932 | — | — | — | — |
+| unicode | 9.863 | 38.699 | 10.076 | 17.383 | — | — | — | — |
+| graph | 14.418 | 26.051 | 18.383 | 21.610 | — | — | — | — |
+| lru | 1.655 | 8.241 | 1.819 | 4.391 | — | — | — | — |
+| weighted | 10.060 | 24.871 | 10.224 | 13.500 | — | — | — | — |
+| image | 2.687 | 10.240 | 2.851 | 5.325 | — | — | — | — |
+| rle | 12.141 | 21.578 | 10.158 | 13.861 | — | — | — | — |
+| matmul | 2.621 | 8.946 | — | — | — | — | — | 2.621 |
+| axpy | 25.756 | 32.080 | — | — | — | — | — | 17.662 |
+| fnv | 18.448 | 27.165 | 20.824 | 49.447 | — | — | — | — |
+| sha | 18.448 | 27.214 | 20.824 | 49.480 | — | — | — | — |
+| loop | 1.622 | 7.897 | — | — | — | — | — | 1.622 |
+| sieve | 6.668 | 13.238 | — | — | — | — | — | 8.847 |
+| nbody | 1.622 | 8.438 | — | — | — | — | — | 1.606 |
 
 ### HTTP JSON responses
 
@@ -464,8 +464,8 @@ See the [method](../bench/net/README.md) and [samples](../bench/net/results.csv)
 
 | Server | Requests/s | p50 µs | p95 µs | p99 µs | p99.9 µs | Idle MB |
 |---|---:|---:|---:|---:|---:|---:|
-| `rift run` | 93,606 | 594.5 | 1,009.5 | 1,382.2 | 2,379.2 | 15.14 |
-| Go | 94,308 | 591.9 | 1,021.1 | 1,368.8 | 2,367.2 | 7.59 |
+| `rift run` | 92,958 | 597.8 | 1,022.2 | 1,412.0 | 2,464.8 | 14.88 |
+| Go | 92,901 | 596.2 | 1,045.9 | 1,418.4 | 2,552.6 | 7.63 |
 
 ### Compiler and static analysis
 
@@ -476,16 +476,16 @@ checker ruled out. An open site needs further analysis. See the [raw measurement
 
 | Program | Check ms | Build ms | Peak build MB | Binary bytes | Proved | Open |
 |---|---:|---:|---:|---:|---:|---:|
-| fib | 5.072 | 146.688 | 74.94 | 34,096 | 2 | 1 |
-| loop | 4.952 | 145.697 | 74.22 | 33,688 | 4 | 1 |
-| sieve | 5.037 | 154.197 | 76.02 | 34,232 | 7 | 0 |
-| wordfreq | 5.081 | 250.438 | 84.34 | 35,768 | 17 | 2 |
-| sort | 5.044 | 182.703 | 79.97 | 34,696 | 12 | 2 |
-| json | 5.844 | 381.893 | 91.41 | 53,912 | 5 | 2 |
-| strings | 4.860 | 218.002 | 82.94 | 35,160 | 4 | 2 |
-| trees | 5.051 | 164.476 | 77.66 | 34,952 | 2 | 5 |
-| nbody | 5.502 | 171.412 | 78.40 | 34,232 | 16 | 0 |
-| records | 5.122 | 231.066 | 84.02 | 35,928 | 26 | 13 |
+| fib | 5.373 | 146.210 | 75.14 | 34,096 | 2 | 1 |
+| loop | 5.145 | 144.749 | 74.15 | 33,688 | 4 | 1 |
+| sieve | 5.017 | 151.841 | 76.01 | 34,232 | 7 | 0 |
+| wordfreq | 4.954 | 249.511 | 84.43 | 35,768 | 17 | 2 |
+| sort | 4.886 | 183.671 | 79.71 | 34,696 | 12 | 2 |
+| json | 5.268 | 379.303 | 91.10 | 53,912 | 5 | 2 |
+| strings | 5.252 | 222.646 | 83.08 | 35,160 | 4 | 2 |
+| trees | 4.794 | 165.171 | 77.77 | 34,952 | 2 | 5 |
+| nbody | 5.574 | 167.426 | 78.50 | 34,232 | 16 | 0 |
+| records | 4.959 | 231.355 | 84.30 | 35,928 | 26 | 13 |
 
 ### Settlement replay
 
@@ -493,15 +493,15 @@ The [settlement task](../bench/tasks/trace-channel-race/task.md) includes a trac
 of an overdraft. Every replay of that trace reproduced the same incorrect balance.
 The corrected program processed the hidden test input on four threads. Its output
 matched the expected balances during live execution, recording, and replay.
-Each replay received no input. Median elapsed time was 65.60 ms live and
-65.83 ms with recording. The median trace size was
+Each replay received no input. Median elapsed time was 64.75 ms live and
+66.01 ms with recording. The median trace size was
 22,743 bytes.
 
 | Threads | Original fault reproduced | Fixed output matched | Median fixed replay ms |
 |---|---:|---:|---:|
-| 1 | 5/5 | 5/5 | 8.13 |
-| 4 | 5/5 | 5/5 | 7.81 |
-| 8 | 5/5 | 5/5 | 8.27 |
+| 1 | 5/5 | 5/5 | 7.22 |
+| 4 | 5/5 | 5/5 | 7.18 |
+| 8 | 5/5 | 5/5 | 7.87 |
 <!-- end bench/lang/scorecard.py -->
 
 ### Native runner comparisons
@@ -509,6 +509,8 @@ Each replay received no input. Median elapsed time was 65.60 ms live and
 The tests below measure startup, script calls and changes to the
 compiler and runtime. Each section gives the revisions and test method.
 
+- [TOML](#toml-in-the-native-runner)
+- [Compilation and short runs](#compilation-and-short-runs)
 - [Regular expression searches](#regular-expression-searches-in-the-native-runner)
 - [Timestamps](#timestamps-in-the-native-runner)
 - [File paths](#file-paths-in-the-native-runner)
@@ -597,6 +599,72 @@ The table shows median CPU time including compilation and median peak
 resident memory. A result is close when the middle 50% of the CPU samples
 overlap. These [measurements](../bench/lang/controls/numbered.csv) compare
 Rift builds. They do not count toward the language rankings.
+
+### TOML in the native runner
+
+We compared `rift run` at `05850b2` and `c124de1` on an Apple M3 Ultra
+with macOS 26.4.1. A document with 4,096 keys at the root used 80.2%
+less CPU time. Peak memory fell from 15.55 MB to 14.01 MB. A single
+setting used 1.6% more CPU time. The middle 50% of CPU samples
+overlapped for the two smallest inputs.
+
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| tiny | 11.938 | 12.130 | +1.6% | 13.466 | 13.704 | 13.24 | 13.14 |
+| flat256 | 12.777 | 12.579 | −1.5% | 14.351 | 14.302 | 13.29 | 13.14 |
+| flat1024 | 18.710 | 13.763 | −26.4% | 20.371 | 15.412 | 13.71 | 13.27 |
+| flat4096 | 90.931 | 18.019 | −80.2% | 92.879 | 19.777 | 15.55 | 14.01 |
+| section | 19.155 | 14.252 | −25.6% | 20.854 | 15.849 | 13.86 | 13.30 |
+| dotted | 19.899 | 14.700 | −26.1% | 21.504 | 16.390 | 13.89 | 13.34 |
+| headers | 25.012 | 15.544 | −37.9% | 26.601 | 17.173 | 14.52 | 13.93 |
+| array | 20.512 | 15.720 | −23.4% | 22.051 | 17.400 | 14.25 | 13.86 |
+| inline | 22.303 | 16.112 | −27.8% | 23.938 | 17.763 | 14.68 | 14.20 |
+| nested | 32.842 | 22.912 | −30.2% | 34.571 | 24.737 | 15.37 | 14.84 |
+
+The parser kept a reference to the old table during each update.
+That forced a copy of every previous key. Each step now takes
+ownership of the document and returns the new state. A nested
+update releases the parent table's reference to the child before
+editing it. The key keeps its original position.
+
+Each value is a median over 21 pairs after one warmup per build.
+The runner randomized the order in each pair. Each run includes
+startup, compilation, file input, parsing and JSON output.
+The runner checked the full output against Python's TOML parser.
+These samples do not affect the language rankings. See the
+[method](../bench/lang/README.md#toml-in-the-native-runner),
+[runner](../bench/lang/toml.py) and [samples](../bench/lang/controls/toml.csv).
+
+### Compilation and short runs
+
+We compared `rift run` at `c33ecc4` and `05850b2` on an Apple M3 Ultra
+with macOS 26.4.1. The six-character regex search used 9.8% less CPU
+time. A single TOML setting used 9.5% less. The middle 50% of CPU
+samples overlapped for all five other programs. The greeting took
+0.24 ms longer on the elapsed clock.
+
+| Program | CPU ms before | CPU ms after | CPU change | Elapsed ms before | Elapsed ms after | Peak MB before | Peak MB after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| greet | 3.451 | 3.495 | +1.3% | 4.761 | 5.001 | 7.80 | 7.95 |
+| paths | 4.406 | 4.401 | −0.1% | 5.700 | 5.874 | 9.24 | 9.27 |
+| timestamps | 6.133 | 5.895 | −3.9% | 7.599 | 7.621 | 10.58 | 10.50 |
+| short | 10.463 | 9.439 | −9.8% | 11.711 | 11.011 | 12.12 | 12.11 |
+| toml | 13.033 | 11.801 | −9.5% | 14.549 | 13.439 | 13.04 | 13.01 |
+| nbody | 18.413 | 18.255 | −0.9% | 19.892 | 19.914 | 8.60 | 8.72 |
+| records | 24.619 | 23.985 | −2.6% | 26.551 | 26.065 | 40.12 | 40.17 |
+
+The proof engine skips bounds that cannot improve an existing result.
+Branches share unchanged facts. The compiler now starts its analysis
+of live values with the reads in each block. It needs only one pass
+when every jump goes forward. The typed instructions and machine
+code matched the previous build across the compiler test corpus.
+
+Each value is a median over 21 pairs after one warmup per build.
+The runner randomized the order in each pair and checked every answer.
+Each new process loaded the source, checked it, compiled it and ran it.
+The last two rows use the full benchmark inputs. See the
+[method](../bench/lang/README.md#compilation-and-short-runs),
+[runner](../bench/lang/compiler.py) and [samples](../bench/lang/controls/compiler.csv).
 
 ### Regular expression searches in the native runner
 
