@@ -3,6 +3,12 @@
 //! Positions count characters (Unicode scalar values), the same unit as `text_length`.
 //! Text that is all ASCII has one byte per character, so its positions need no scan.
 
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod positions;
+
 use crate::value::{Items, Text, Value};
 
 /// The number of characters in `s`.
@@ -28,21 +34,38 @@ fn char_of(s: &str, ascii: bool, b: usize) -> usize {
 }
 
 /// The byte range of characters `start` up to `end`, or `None` when it is not in `s`.
-fn byte_range(s: &str, ascii: bool, start: i64, end: i64) -> Option<(usize, usize)> {
+#[inline]
+fn byte_range(
+    s: &str,
+    ascii: bool,
+    start: i64,
+    end: i64,
+    seek: impl FnOnce(usize) -> Option<usize>,
+) -> Option<(usize, usize)> {
     if start < 0 || end < start {
         return None;
     }
-    let from = byte_of(s, ascii, start as usize)?;
-    let to = from + byte_of(&s[from..], ascii, (end - start) as usize)?;
+    let from = seek(usize::try_from(start).ok()?)?;
+    let to = from + byte_of(&s[from..], ascii, usize::try_from(end - start).ok()?)?;
     Some((from, to))
 }
 
 pub fn slice(s: &str, ascii: bool, start: i64, end: i64) -> Result<Value, String> {
-    Ok(part(slice_str(s, ascii, start, end)?, ascii))
+    Ok(part(
+        slice_with(s, ascii, start, end, |n| byte_of(s, ascii, n))?,
+        ascii,
+    ))
 }
 
-pub(crate) fn slice_str(s: &str, ascii: bool, start: i64, end: i64) -> Result<&str, String> {
-    let Some((from, to)) = byte_range(s, ascii, start, end) else {
+#[inline]
+pub(crate) fn slice_with(
+    s: &str,
+    ascii: bool,
+    start: i64,
+    end: i64,
+    seek: impl FnOnce(usize) -> Option<usize>,
+) -> Result<&str, String> {
+    let Some((from, to)) = byte_range(s, ascii, start, end, seek) else {
         return Err(format!(
             "text_slice from {start} to {end} is outside the text (length {})",
             length(s, ascii)
@@ -63,21 +86,23 @@ pub(crate) fn found(s: &str, ascii: bool, position: Option<usize>) -> Value {
 }
 
 pub fn find_from(s: &str, ascii: bool, part: &str, from: i64) -> Result<Value, String> {
-    find_from_with(s, ascii, from, |start| {
-        crate::search::find(&s[start..], part)
-    })
+    find_from_with(
+        s,
+        ascii,
+        from,
+        |n| byte_of(s, ascii, n),
+        |start| crate::search::find(&s[start..], part),
+    )
 }
 
 pub(crate) fn find_from_with(
     s: &str,
     ascii: bool,
     from: i64,
+    seek: impl FnOnce(usize) -> Option<usize>,
     find: impl FnOnce(usize) -> Option<usize>,
 ) -> Result<Value, String> {
-    let Some(start) = usize::try_from(from)
-        .ok()
-        .and_then(|i| byte_of(s, ascii, i))
-    else {
+    let Some(start) = usize::try_from(from).ok().and_then(seek) else {
         return Err(format!(
             "text_find_from from {from} is outside the text (length {})",
             length(s, ascii)

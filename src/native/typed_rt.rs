@@ -125,6 +125,7 @@ pub struct Rust<'c> {
     /// its first call.
     value_externs: Vec<Option<Extern>>,
     search: crate::search::repeated::Repeated,
+    positions: crate::text::positions::Positions,
     texts: crate::value::spares::TextBuffers,
     pairs: pairs::Pairs,
     records: crate::value::spares::Records,
@@ -217,6 +218,7 @@ impl<'c> Context<'c> {
                 externs: Vec::new(),
                 value_externs: Vec::new(),
                 search: Default::default(),
+                positions: Default::default(),
                 texts: Default::default(),
                 pairs: Default::default(),
                 records: Default::default(),
@@ -1744,10 +1746,11 @@ entries! {
         cx.rust.texts.part(field, ascii)
     };
     TextOfInt => rt_text_of_int(|cx, _| n: int) -> value ok = cx.rust.texts.decimal(n);
-    TextLength => rt_text_length(|_, _| s: read) -> int ok = vm::text_length(s);
+    TextLength => rt_text_length(|cx, _| s: read) -> int ok = cx.rust.positions.length(s);
     TextSlice => rt_text_slice(|cx, _| s: read, start: int, end: int) -> value fails = {
-        let (s, ascii) = s.as_text_ascii();
-        crate::text::slice_str(s, ascii, start, end).map(|p| cx.rust.texts.part(p, ascii))
+        let (text, ascii) = s.as_text_ascii();
+        crate::text::slice_with(text, ascii, start, end, |n| cx.rust.positions.byte_of(s, n))
+            .map(|p| cx.rust.texts.part(p, ascii))
     };
     TextFind => rt_text_find(|cx, _| s: read, part: read) -> value ok = {
         let (text, ascii) = s.as_text_ascii();
@@ -1757,7 +1760,7 @@ entries! {
         vm::text_find_last(s, part);
     TextFindFrom => rt_text_find_from(|cx, _| s: read, part: read, from: int) -> value fails = {
         let (text, ascii) = s.as_text_ascii();
-        crate::text::find_from_with(text, ascii, from, |start| cx.rust.search.find(s, part.as_text(), start))
+        crate::text::find_from_with(text, ascii, from, |n| cx.rust.positions.byte_of(s, n), |start| cx.rust.search.find(s, part.as_text(), start))
     };
     TextContains => rt_text_contains(|cx, _| s: read, part: read) -> bool ok =
         cx.rust.search.contains(s, part.as_text());

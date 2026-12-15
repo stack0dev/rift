@@ -1,0 +1,61 @@
+module indices
+
+function walk(text: Text, backwards: Bool) -> I64 {
+  var total = 0
+  var i = 0
+  while i < text_length(text) {
+    const at = if backwards { text_length(text) - i - 1 } else { i }
+    const part = text_slice(text, at, at + 1)
+    if part == "a" {
+      total = total + i
+    }
+    i = i + 1
+  }
+  return total
+}
+
+function pick(text: Text) -> I64 {
+  var total = 0
+  var i = 0
+  const n = text_length(text)
+  while i < n {
+    const at = (i * 12347) % n
+    if text_slice(text, at, at + 1) == "a" {
+      total = total + i
+    }
+    i = i + 1
+  }
+  return total
+}
+
+function locate(text: Text) -> I64 {
+  var total = 0
+  var start = 0
+  while start < text_length(text) {
+    match text_find_from(text, "a", start) {
+      None => break
+      Some(at) => {
+        total = total + at
+        start = at + 1
+      }
+    }
+  }
+  return total
+}
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const args = program_args()
+  const text = file_read(args[0])?
+  const mode = args[1]
+  const total = if mode == "find" {
+    locate(text)
+  } else if mode == "pick" {
+    pick(text)
+  } else {
+    walk(text, mode == "reverse")
+  }
+  print(text_of_int(total))
+  return Ok(())
+}

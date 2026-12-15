@@ -201,3 +201,60 @@ fn repeated_search_keeps_character_positions_and_the_first_match() {
         "30\n131072\n131072\n131072\n131085\n131085\nmissing\n"
     );
 }
+
+#[test]
+fn repeated_unicode_positions_and_range_errors_match_both_interpreters() {
+    use common::modes::{run_entry, workspace};
+    use vm::Native;
+    let source = r#"module t
+function query(text: Text, other: Text, at: I64, search: Bool) -> I64 {
+  var i = 0
+  var total = 0
+  while i < 400 {
+    const p = i * 107 % text_length(text)
+    const q = text_length(other) - i - 1
+    const item = text_slice(other, q, q + 1)
+    match text_find_from(text, item, p) {
+      Some(n) => { total = total + n }
+      None => {}
+    }
+    i = i + 1
+  }
+  if search {
+    return match text_find_from(text, "", at) {
+      Some(n) => total + n
+      None => -1
+    }
+  }
+  return total + text_length(text_slice(text, at, at))
+}
+"#;
+    let ws = workspace(&[("t.rift", source)]);
+    let entry = ws.lookup("t", "query").unwrap();
+    let a = Value::text(&"aé界🤖".repeat(128));
+    let b = Value::text(&"🇯🇵a\u{301}".repeat(128));
+    for at in [-1, 0, 383, 511, 512, 513, i64::MAX] {
+        for search in [true, false] {
+            let run = |native, limit| {
+                run_entry(
+                    &ws,
+                    entry,
+                    vec![a.clone(), b.clone(), Value::Int(at), Value::Bool(search)],
+                    native,
+                    limit,
+                )
+                .0
+            };
+            let expected = run(Native::Off, None);
+            assert_eq!(expected.result.is_ok(), (0..=512).contains(&at));
+            for mode in [Native::Tir, Native::Typed] {
+                assert_eq!(expected, run(mode, None));
+                if at == 512 {
+                    for limit in [1, 200, expected.steps - 1] {
+                        assert_eq!(run(Native::Off, Some(limit)), run(mode, Some(limit)));
+                    }
+                }
+            }
+        }
+    }
+}
