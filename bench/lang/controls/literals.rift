@@ -1,0 +1,66 @@
+module literals
+
+function numbers(n: I64) -> I64 {
+  var total = 0
+  var i = 0
+  while i < n {
+    const values = [i, n, i]
+    total = total + values[i % 3]
+    i = i + 1
+  }
+  return total
+}
+
+function flags(n: I64) -> I64 {
+  var total = 0
+  var i = 0
+  while i < n {
+    const values = [i % 2 == 0, true, false]
+    if values[i % 3] {
+      total = total + 1
+    }
+    i = i + 1
+  }
+  return total
+}
+
+function floats(n: I64) -> I64 {
+  var total = 0.0
+  var i = 0
+  while i < n {
+    const values = [f64_of_int(i), 0.0, 1.0, 2.0]
+    total = total + values[i % 4]
+    i = i + 1
+  }
+  return int_of_f64(total)
+}
+
+function texts(n: I64) -> I64 {
+  var total = 0
+  var i = 0
+  while i < n {
+    const values = ["abc", "世界", "d"]
+    total = total + text_length(values[i % 3])
+    i = i + 1
+  }
+  return total
+}
+
+function main() -> Result<Unit, Text>
+effects { env, io }
+{
+  const mode = program_args()[0]
+  const n = 1000000
+  if mode == "numbers" {
+    print(text_of_int(numbers(n)))
+  } else if mode == "flags" {
+    print(text_of_int(flags(n)))
+  } else if mode == "floats" {
+    print(text_of_int(floats(n)))
+  } else if mode == "texts" {
+    print(text_of_int(texts(n)))
+  } else {
+    return Err("select numbers, flags, floats or texts")
+  }
+  return Ok(())
+}

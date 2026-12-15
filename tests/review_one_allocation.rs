@@ -129,6 +129,50 @@ fn a_case_or_a_record_with_values_makes_one_allocation_and_one_without_none() {
 }
 
 #[test]
+fn a_list_literal_uses_one_allocation_in_each_mode() {
+    let src = program(
+        r#"
+function numbers(n: I64) -> I64 {
+  var total = 0
+  var i = 0
+  while i < n {
+    const values = [i, n, i]
+    total = total + values[i % 3]
+    i = i + 1
+  }
+  return total
+}
+
+function texts(n: I64) -> I64 {
+  var total = 0
+  var i = 0
+  while i < n {
+    const values = ["abc", "世界", "d"]
+    total = total + text_length(values[i % 3])
+    i = i + 1
+  }
+  return total
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for mode in [Native::Typed, Native::Tir, Native::Off] {
+        for name in ["numbers", "texts"] {
+            let f = ws.lookup("t", name).unwrap();
+            let run = |n| {
+                let args = vec![Value::Int(n)];
+                let ((out, _), made) = made_by(|| run_entry(&ws, f, args, mode, None));
+                assert!(out.result.is_ok(), "{name}: {:?}", out.result);
+                made
+            };
+            run(10);
+            let few = run(100);
+            assert_eq!(run(1100) - few, 1000, "{mode:?} {name}");
+        }
+    }
+}
+
+#[test]
 fn allocations_per_call_include_reuse_of_short_native_texts() {
     // `map_get` makes `Some(v)`; `map_get_or` makes nothing (plan 073). `lower` gets text that is not
     // ASCII, which goes through a `String`.

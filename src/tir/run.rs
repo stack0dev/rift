@@ -2899,11 +2899,11 @@ fn run_until_error<'w>(
                 st.words[wb + d as usize] = word(&v);
             }
             Ins::MakeList { d, items } => {
-                let items: Vec<Value> = code.lists[items as usize]
+                let items = code.lists[items as usize]
                     .iter()
-                    .map(|&i| take(&mut st.owned, ob + i as usize))
-                    .collect();
-                st.owned[ob + d as usize] = Some(make_list(items));
+                    .map(|&i| take(&mut st.owned, ob + i as usize));
+                let list = make_list(items);
+                st.owned[ob + d as usize] = Some(list);
             }
             Ins::Index { d, list, index } => {
                 let i = w[index as usize] as i64;
@@ -3447,8 +3447,9 @@ fn run_until_error<'w>(
 }
 
 /// `Op::MakeList`: the list of `items`. Machine code builds lists with it too.
-pub fn make_list(items: Vec<Value>) -> Value {
-    Value::List(items.into())
+/// The iterator reports its length so the list needs no temporary buffer.
+pub fn make_list(items: impl IntoIterator<Item = Value>) -> Value {
+    Value::List(items.into_iter().collect())
 }
 
 /// Moves one value between the slots of the frame at `wb` and `ob`.

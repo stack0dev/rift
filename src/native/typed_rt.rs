@@ -2061,7 +2061,7 @@ unsafe extern "C" fn rt_make_list(
     // SAFETY: as in `rt_extern`.
     let done = unsafe {
         with_context(raw, |_| {
-            let items: Vec<Value> = (0..count as usize).map(|i| items.at(i).take()).collect();
+            let items = (0..count as usize).map(|i| items.at(i).take());
             out.put(make_list(items));
         })
     };

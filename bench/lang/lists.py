@@ -19,11 +19,26 @@ def programs():
         yield name, [HERE / "rift" / (name + ".rift")], EXPECTED[name]
 
 
+def literals():
+    n = 1_000_000
+    cases = {
+        "numbers": sum((i, n, i)[i % 3] for i in range(n)),
+        "flags": sum((i % 2 == 0, True, False)[i % 3] for i in range(n)),
+        "floats": sum((i, 0, 1, 2)[i % 4] for i in range(n)),
+        "texts": sum(len(("abc", "世界", "d")[i % 3]) for i in range(n)),
+    }
+    for name, answer in cases.items():
+        yield name, [HERE / "controls/literals.rift", "--", name], str(answer)
+    for name in ("json", "nbody", "records"):
+        yield name, [HERE / "rift" / (name + ".rift")], EXPECTED[name]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     runner_options(parser)
+    parser.add_argument("--literals", action="store_true", help="Measure list literals inside loops")
     args = parser.parse_args()
-    compare_runners(parser, args, programs(), seed=947)
+    compare_runners(parser, args, literals() if args.literals else programs(), seed=947)
 
 
 if __name__ == "__main__":
