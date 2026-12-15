@@ -15,6 +15,9 @@ example match parse("\"unclosed") { Err(_) => true Ok(_) => false }
 /// Handles quoted fields, `""` escapes, embedded delimiters/newlines, and CRLF or LF line endings.
 function parse_with(text: Text, delimiter: Text) -> Result<List<List<Text>>, Text>
 example parse_with("a\tb\n1\t2", "\t") == Ok([["a", "b"], ["1", "2"]])
+example parse_with("êé\"bé\"écé", "é") == Ok([["ê", "bé", "c", ""]])
+example parse_with("a🍎\"b\"🍎c", "🍎") == Ok([["a", "b", "c"]])
+example parse_with("\"a\"êb", "é") == Err("unexpected character after closing quote on row 1")
 example match parse_with("a,b", "") { Err(_) => true Ok(_) => false }
 example match parse_with("a,b", "\"") { Err(_) => true Ok(_) => false }
 example match parse_with("a,b", "\n") { Err(_) => true Ok(_) => false }
@@ -81,10 +84,18 @@ example match parse_with("a,b", "\n") { Err(_) => true Ok(_) => false }
         }
         break
       }
-      if c != first || (width > 1 && !separator_at(data, pos, separator)) {
+      if c != first {
         return Err("unexpected character after closing quote on row " + text_of_int(row_num))
       }
-      pos = pos + width
+      pos = pos + 1
+      var matched = 1
+      while matched < width {
+        if pos >= n || data[pos] != separator[matched] {
+          return Err("unexpected character after closing quote on row " + text_of_int(row_num))
+        }
+        pos = pos + 1
+        matched = matched + 1
+      }
     }
     rows = list_push<List<Text>>(rows, row)
     row_num = row_num + 1
@@ -92,12 +103,19 @@ example match parse_with("a,b", "\n") { Err(_) => true Ok(_) => false }
   return Ok(rows)
 }
 
-function separator_at(data: Bytes, pos: I64, separator: Bytes) -> Bool {
-  const width = bytes_length(separator)
-  if bytes_length(data) - pos < width { return false }
+function separator_at(data: Bytes, pos: I64, separator: Bytes) -> Bool
+example !separator_at(bytes_of_text("a"), -1, bytes_of_text("a"))
+example !separator_at(bytes_of_text("a"), 9223372036854775807, bytes_empty())
+example !separator_at(bytes_of_text("a"), 0, bytes_of_text("ab"))
+example separator_at(bytes_of_text("a"), 1, bytes_empty())
+{
+  const n = bytes_length(data)
+  if pos < 0 || pos > n { return false }
+  var cursor = pos
   var i = 0
-  while i < width {
-    if data[pos + i] != separator[i] { return false }
+  while i < bytes_length(separator) {
+    if cursor >= n || data[cursor] != separator[i] { return false }
+    cursor = cursor + 1
     i = i + 1
   }
   return true

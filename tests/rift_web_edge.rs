@@ -66,6 +66,13 @@ function run_all() -> Text {
   const f5 = match text_find("abc", "xyz") { Some(i) => text_of_int(i) None => "none" }
   out = list_push<Text>(out, "find:" + f1 + "," + f2 + "," + f3 + "," + f4 + "," + f5)
 
+  for part in ["aba", "é", "", "β", "éababa!"] {
+    const last = match text_find_last("éababa", part) { Some(i) => text_of_int(i) None => "none" }
+    out = list_push<Text>(out, "last:" + last)
+  }
+  const end = match text_find_last("", "") { Some(i) => text_of_int(i) None => "none" }
+  out = list_push<Text>(out, "empty:" + end)
+
   // text_trim (ASCII + Unicode whitespace)
   const nbsp = text_of_codes([160])
   const ideo = text_of_codes([12288])

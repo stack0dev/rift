@@ -1,5 +1,5 @@
 //! Extended pure-Wasm text and byte-codec runtime helpers emitted on demand:
-//! `text_find`, `text_trim`, `text_trim_set`, `text_replace`,
+//! `text_find`, `text_find_last`, `text_trim`, `text_trim_set`, `text_replace`,
 //! `text_equal_ignore_ascii_case`, `text_codes`, `text_of_codes`,
 //! `text_of_bytes`, `text_of_bytes_lossy`, `percent_decode`, and `base64_encode`.
 
@@ -87,7 +87,7 @@ pub fn emit_text_ext_helpers(
         build_text_equal_ignore_ascii_case(),
     );
     let text_find = e.add(
-        vec![TY_I32, TY_I32],
+        vec![TY_I32, TY_I32, TY_I32],
         vec![TY_I32],
         build_text_find(deps.box_i64, make_some, make_none, mem_eq, utf8_char_len),
     );
@@ -1044,27 +1044,22 @@ fn build_text_find(
     mem_eq: u32,
     utf8_char_len: u32,
 ) -> Vec<u8> {
-    // params: 0: hay, 1: needle -> i32 (Option<I64>)
-    // locals: 2: n, 3: m, 4: hbase, 5: nbase, 6: pos, 7: char_idx (i32)
+    // Params: 0 haystack, 1 pattern, 2 find last (instead of first).
+    // Locals: 3 n, 4 m, 5 haystack base, 6 pattern base, 7 byte
+    // position, 8 character position, 9 last match or -1.
     let mut c = Code::new();
     c.local_get(0);
     c.load(OP_I32_LOAD, 2, 8);
-    c.local_set(2);
+    c.local_set(3);
     c.local_get(1);
     c.load(OP_I32_LOAD, 2, 8);
-    c.local_set(3);
+    c.local_set(4);
 
-    c.local_get(3);
-    c.op(OP_I32_EQZ);
-    c.if_(TY_VOID);
-    c.i64_const(0);
-    c.call(box_i64);
-    c.call(make_some);
-    c.op(OP_RETURN);
-    c.op(OP_END);
+    c.i32_const(-1);
+    c.local_set(9);
 
+    c.local_get(4);
     c.local_get(3);
-    c.local_get(2);
     c.op(OP_I32_GT_U);
     c.if_(TY_VOID);
     c.call(make_none);
@@ -1074,58 +1069,73 @@ fn build_text_find(
     c.local_get(0);
     c.i32_const(12);
     c.op(OP_I32_ADD);
-    c.local_set(4);
+    c.local_set(5);
     c.local_get(1);
     c.i32_const(12);
     c.op(OP_I32_ADD);
-    c.local_set(5);
-    c.i32_const(0);
     c.local_set(6);
     c.i32_const(0);
     c.local_set(7);
+    c.i32_const(0);
+    c.local_set(8);
 
     c.block(TY_VOID);
     c.loop_(TY_VOID);
     // Stop when pos + m > n (equivalently pos > n - m)
-    c.local_get(6);
-    c.local_get(2);
+    c.local_get(7);
     c.local_get(3);
+    c.local_get(4);
     c.op(OP_I32_SUB);
     c.op(OP_I32_GT_U);
     c.br_if(1);
 
-    c.local_get(4);
-    c.local_get(6);
-    c.op(OP_I32_ADD);
     c.local_get(5);
-    c.local_get(3);
+    c.local_get(7);
+    c.op(OP_I32_ADD);
+    c.local_get(6);
+    c.local_get(4);
     c.call(mem_eq);
     c.if_(TY_VOID);
+    c.local_get(8);
+    c.local_set(9);
+    c.local_get(2);
+    c.op(OP_I32_EQZ);
+    c.br_if(2); // First match. Leave the if, loop and block.
+    c.op(OP_END);
+
+    // The empty pattern matches at n. Do not read a byte past it.
     c.local_get(7);
+    c.local_get(3);
+    c.op(OP_I32_EQ);
+    c.br_if(1);
+    c.local_get(7);
+    c.local_get(5);
+    c.local_get(7);
+    c.op(OP_I32_ADD);
+    c.load(OP_I32_LOAD8_U, 0, 0);
+    c.call(utf8_char_len);
+    c.op(OP_I32_ADD);
+    c.local_set(7);
+    c.local_get(8);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(8);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+
+    c.local_get(9);
+    c.i32_const(-1);
+    c.op(OP_I32_NE);
+    c.if_(TY_VOID);
+    c.local_get(9);
     c.op(OP_I64_EXTEND_I32_U);
     c.call(box_i64);
     c.call(make_some);
     c.op(OP_RETURN);
     c.op(OP_END);
-
-    c.local_get(6);
-    c.local_get(4);
-    c.local_get(6);
-    c.op(OP_I32_ADD);
-    c.load(OP_I32_LOAD8_U, 0, 0);
-    c.call(utf8_char_len);
-    c.op(OP_I32_ADD);
-    c.local_set(6);
-    c.local_get(7);
-    c.i32_const(1);
-    c.op(OP_I32_ADD);
-    c.local_set(7);
-    c.br(0);
-    c.op(OP_END);
-    c.op(OP_END);
-
     c.call(make_none);
-    c.finish_body(&[(6, TY_I32)])
+    c.finish_body(&[(7, TY_I32)])
 }
 
 fn build_text_trim(

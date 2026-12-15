@@ -1,0 +1,15 @@
+module paths
+import std_path
+
+function main() -> Result<Unit, Text>
+effects { env, fs, io }
+{
+  const input = file_read(program_args()[0])?
+  for path in text_lines(input) {
+    const parent = std_path.dirname(path)
+    const name = std_path.basename(path)
+    const ext = option_unwrap_or<Text>(std_path.extension(path), "")
+    print(parent + "\t" + name + "\t" + ext)
+  }
+  return Ok(())
+}

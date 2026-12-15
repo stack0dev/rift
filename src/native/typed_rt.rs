@@ -1753,6 +1753,8 @@ entries! {
         let (text, ascii) = s.as_text_ascii();
         crate::text::found(text, ascii, cx.rust.search.find(s, part.as_text(), 0))
     };
+    TextFindLast => rt_text_find_last(|_, _| s: read, part: read) -> value ok =
+        vm::text_find_last(s, part);
     TextFindFrom => rt_text_find_from(|cx, _| s: read, part: read, from: int) -> value fails = {
         let (text, ascii) = s.as_text_ascii();
         crate::text::find_from_with(text, ascii, from, |start| cx.rust.search.find(s, part.as_text(), start))

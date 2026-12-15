@@ -555,6 +555,38 @@ requires y >= -1000 && y <= 1000
 }
 
 #[test]
+fn strict_checks_prove_every_path_url_and_csv_function() {
+    let dir = TestDir::new("stdlib_strict");
+    // Check the source files directly to include functions that no example calls.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("packages/rift-std");
+    for name in ["std_path.rift", "std_url.rift", "std_csv.rift"] {
+        std::fs::copy(root.join(name), dir.join(name)).unwrap();
+    }
+    let check = rift_cli(&dir, &["check", "--deny-open", "."]);
+    assert!(check.status.success(), "{check:?}");
+}
+
+#[test]
+fn an_empty_match_can_be_at_the_end_of_the_text() {
+    let dir = TestDir::new("last_match");
+    let src = r#"module app
+function suffix(s: Text) -> Text {
+  return match text_find_last(s, "") {
+    Some(i) => text_slice(s, i + 1, text_length(s))
+    None => s
+  }
+}
+"#;
+    std::fs::write(dir.join("app.rift"), src).unwrap();
+    let check = rift_cli(&dir, &["check", "--deny-open", "."]);
+    assert!(!check.status.success(), "{check:?}");
+    assert!(
+        String::from_utf8_lossy(&check.stdout).contains("1 open"),
+        "{check:?}"
+    );
+}
+
+#[test]
 fn strict_checks_prove_basename_and_help_with_options() {
     let dir = TestDir::new("builtin_std_paths_help");
     let src = r#"module app

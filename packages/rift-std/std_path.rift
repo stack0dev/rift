@@ -9,28 +9,22 @@ example !is_abs("")
   return text_starts_with(path, "/")
 }
 
-function find_last_char(text: Text, needle: Text) -> Option<I64> {
-  const n = text_length(text)
-  if n == 0 {
-    return None
+function find_last_char(text: Text, needle: Text) -> Option<I64>
+example find_last_char("", "") == None
+example find_last_char("aé", "") == Some(1)
+example find_last_char("éababa", "aba") == Some(3)
+{
+  // This helper searches only positions before the end of the text.
+  if needle == "" {
+    const n = text_length(text)
+    if n == 0 { return None }
+    return Some(n - 1)
   }
-  var found: Option<I64> = None
-  var pos = 0
-  while pos < n {
-    match text_find_from(text, needle, pos) {
-      Some(idx) => {
-        found = Some(idx)
-        pos = idx + 1
-      }
-      None => {
-        return found
-      }
-    }
-  }
-  return found
+  return text_find_last(text, needle)
 }
 
 function trim_trailing_slashes(path: Text) -> Text {
+  if !text_ends_with(path, "/") { return path }
   var end = text_length(path)
   while end > 0 && text_slice(path, end - 1, end) == "/" {
     end = end - 1
@@ -112,12 +106,8 @@ example basename("") == ""
   if trimmed == "" {
     return "/"
   }
-  return match find_last_char(trimmed, "/") {
-    Some(slash) => {
-      if slash >= 0 && slash < text_length(trimmed) {
-        text_slice(trimmed, slash + 1, text_length(trimmed))
-      } else { trimmed }
-    }
+  return match text_find_last(trimmed, "/") {
+    Some(slash) => text_slice(trimmed, slash + 1, text_length(trimmed))
     None => trimmed
   }
 }
@@ -129,6 +119,7 @@ example dirname("/file.txt") == "/"
 example dirname("/") == "/"
 example dirname("file.txt") == "."
 example dirname("") == "."
+example dirname("文書/été/file.txt/") == "文書/été"
 {
   if path == "" {
     return "."
@@ -137,7 +128,7 @@ example dirname("") == "."
   if trimmed == "" {
     return "/"
   }
-  return match find_last_char(trimmed, "/") {
+  return match text_find_last(trimmed, "/") {
     None => "."
     Some(slash) => {
       if slash == 0 {
@@ -164,7 +155,7 @@ example extension("/a/b/.env.local") == Some("local")
     return None
   }
   const len = text_length(name)
-  return match find_last_char(name, ".") {
+  return match text_find_last(name, ".") {
     Some(dot) => {
       if dot > 0 && dot < len - 1 {
         Some(text_slice(name, dot + 1, len))
@@ -187,7 +178,7 @@ example stem("/a/b/README") == "README"
     return name
   }
   const len = text_length(name)
-  return match find_last_char(name, ".") {
+  return match text_find_last(name, ".") {
     Some(dot) => {
       if dot > 0 && dot < len - 1 {
         text_slice(name, 0, dot)
@@ -211,7 +202,7 @@ example with_extension("/a/b/.gitignore", "bak") == "/a/b/.gitignore.bak"
   }
   var prefix = ""
   var name = path
-  match find_last_char(path, "/") {
+  match text_find_last(path, "/") {
     Some(slash) => {
       prefix = text_slice(path, 0, slash + 1)
       name = text_slice(path, slash + 1, text_length(path))

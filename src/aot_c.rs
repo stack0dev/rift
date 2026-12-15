@@ -4457,6 +4457,23 @@ static RiftVal rift_text_find(RiftVal hay_v, RiftVal needle_v) {
   return rift_text_find_from(hay_v, needle_v, 0);
 }
 
+static RiftVal rift_text_find_last(RiftVal text, RiftVal part) {
+  const uint8_t *s = (const uint8_t *)rift_text_str(text);
+  const uint8_t *needle = (const uint8_t *)rift_text_str(part);
+  size_t n = rift_text_byte_len(text), width = rift_text_byte_len(part);
+  if (width > n) return rift_val_variant_unit(1);
+  /* UTF-8 patterns cannot start in a continuation byte. The empty
+     pattern matches the boundary after the final character. */
+  size_t at = n - width;
+  while (width && (s[at] != needle[0] || memcmp(s + at, needle, width) != 0)) {
+    if (at == 0) return rift_val_variant_unit(1);
+    --at;
+  }
+  int64_t position = 0;
+  for (size_t i = 0; i < at; ++i) position += (s[i] & 0xc0) != 0x80;
+  return rift_val_some(rift_val_int(position));
+}
+
 /* Search only positions where the whole pattern can fit. A match
    consumes the pattern, including when it overlaps another candidate. */
 static size_t rift_replace_find(const char *s, size_t len, size_t pos,
@@ -10246,6 +10263,15 @@ fn emit_extern(
             let _ = writeln!(
                 out,
                 "  {} = rift_text_find({}, {});",
+                vname(dst.unwrap()),
+                vname(args[0]),
+                vname(args[1])
+            );
+        }
+        "text_find_last" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_text_find_last({}, {});",
                 vname(dst.unwrap()),
                 vname(args[0]),
                 vname(args[1])

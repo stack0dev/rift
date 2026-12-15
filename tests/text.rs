@@ -65,6 +65,22 @@ fn find_contains_and_affixes() {
 }
 
 #[test]
+fn text_find_last_counts_characters_and_includes_overlapping_matches() {
+    let body = r#"  for part in ["aba", "é", "β", "", "éababa!", "a"] {
+    match text_find_last("éababa", part) {
+      Some(i) => print(text_of_int(i))
+      None => print("none")
+    }
+  }
+  if text_find_last("", "") == Some(0) { print("empty") }
+  if text_find_last("é🍎日🍎", "🍎") == Some(3) { print("last") }"#;
+    assert_eq!(
+        run(body).unwrap(),
+        lines(&["3", "0", "none", "6", "none", "5", "empty", "last"])
+    );
+}
+
+#[test]
 fn split_join_trim_replace_and_case() {
     let out = prints(&[
         r#"text_join(text_split("a,b,,c", ","), "|")"#,

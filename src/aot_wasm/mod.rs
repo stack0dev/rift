@@ -790,6 +790,7 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         | "text_ends_with" | "text_upper" | "text_lower" | "text_upper_ascii"
         | "text_lower_ascii" | "text_split" => feat.text_ops = true,
         "text_find"
+        | "text_find_last"
         | "text_trim"
         | "text_trim_set"
         | "text_replace"
@@ -3182,9 +3183,10 @@ fn emit_call_extern(
             c.call(helpers.text_split.expect("text_split"));
             c.local_set(lay.loc(dst.unwrap()));
         }
-        "text_find" => {
+        "text_find" | "text_find_last" => {
             c.local_get(lay.loc(args[0]));
             c.local_get(lay.loc(args[1]));
+            c.i32_const(i32::from(name == "text_find_last"));
             c.call(helpers.text_ext.as_ref().expect("text_ext").text_find);
             c.local_set(lay.loc(dst.unwrap()));
         }

@@ -1665,6 +1665,11 @@ effects { io, env, fs, clock, random }
     opt_i(int_of_text("-9223372036854775808")) + "," +
     opt_i(int_of_text(" 42")) + "," +
     opt_i(text_find("héllo world", "world")) + "," +
+    opt_i(text_find_last("éababa", "aba")) + "," +
+    opt_i(text_find_last("é🍎", "")) + "," +
+    opt_i(text_find_last("", "")) + "," +
+    opt_i(text_find_last("a", "b")) + "," +
+    opt_i(text_find_last("a", "abc")) + "," +
     opt_i(text_find_from("ababa", "ba", 2)) + "," +
     text_replace("a-b-c", "-", "::") + "," +
     text_trim_set("..héllo!!", ".!") + "," +

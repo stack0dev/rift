@@ -1583,6 +1583,7 @@ random bytes from the operating system CSPRNG; `count` must be from 0 to 1048576
 ```rift
 extern function text_slice(value: Text, start: I64, end: I64) -> Text
 extern function text_find(value: Text, part: Text) -> Option<I64>
+extern function text_find_last(value: Text, part: Text) -> Option<I64>
 extern function text_find_from(value: Text, part: Text, from: I64) -> Option<I64>
 extern function text_contains(value: Text, part: Text) -> Bool
 extern function text_starts_with(value: Text, prefix: Text) -> Bool
@@ -1605,9 +1606,13 @@ extern function text_of_codes(codes: List<I64>) -> Text
 
 - Positions count characters, like `text_length`, and start at 0.
   `text_slice(t, start, end)` returns the characters from `start` up to, but not
-  including, `end`. `text_find` returns the position of the first match, and
-  `text_find_from(t, part, from)` searches from character position `from` (requiring
-  `0 <= from <= text_length(t)`).
+  including, `end`. `text_find` returns the position of the first match.
+  `text_find_last` returns the position of the last match, including overlaps.
+  Both return `None` if there is no match. An empty part matches at position
+  0 for `text_find` and at `text_length(t)` for `text_find_last`.
+  For example, `text_find_last("éababa", "aba")` returns `Some(3)`.
+  `text_find_from(t, part, from)` searches from character position `from`.
+  It requires `0 <= from <= text_length(t)`.
 - Finding a position is instant in text that is all ASCII. In other text it takes time
   in proportion to the position; to go through such text character by character, use
   `text_chars` or `text_codes`.

@@ -20,6 +20,32 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### File paths in the native runner
+
+Save the older release binary as `target/rift-before`. Build the new
+revision. Choose an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/paths.py --baseline target/rift-before --output target/paths.csv
+```
+
+The [path program](controls/paths.rift) reads one path per line.
+It prints the parent directory, file name and extension. Each file
+name ends in `.tar.gz`. The runner checks the SHA-256 digest of the
+complete output against Python's `posixpath` results.
+
+- `files` has 50,000 names without a directory.
+- `short` has the same names under `src/lib/`.
+- `deep` has 3,000 names under 96 directories named `src`.
+- `unicode` has 3,000 names under 96 directories that alternate
+  between `文書` and `été`.
+- `strings` runs the core string benchmark as a control.
+
+The runner starts a new process for each sample. It runs each build
+once to warm up. It then measures 21 pairs in random order. Each timing
+includes startup, compilation and input and output.
+
 ### Range loops and list construction in the native runner
 
 Save the older release binary as `target/rift-before`. Build the new

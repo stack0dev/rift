@@ -229,6 +229,7 @@ pub(crate) fn rows() -> Vec<Row> {
         row("text_length", &[], Int(Exactly(len(0, 0)))),
         row("text_slice", &[slice(0, 1, 2)], Seq(Exactly(diff), Unknown)),
         row("text_find", &[], SomeInt(Between(zero(0), less))),
+        row("text_find_last", &[], SomeInt(Between(zero(0), less))),
         row(
             "text_find_from",
             &[start(0, 2)],

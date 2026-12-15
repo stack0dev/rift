@@ -51,7 +51,13 @@ function valid_scheme(s: Text) -> Bool {
   return true
 }
 
-function parse_port(s: Text) -> Result<I64, Text> {
+function parse_port(s: Text) -> Result<I64, Text>
+example parse_port("00001") == Ok(1)
+example parse_port("65535") == Ok(65535)
+example parse_port("65536") == Err("port out of range")
+example parse_port("0") == Err("port out of range")
+example parse_port("9999x") == Err("invalid port")
+{
   const n = text_length(s)
   if n == 0 || n > 5 {
     return Err("invalid port")
@@ -61,9 +67,13 @@ function parse_port(s: Text) -> Result<I64, Text> {
     if c < 48 || c > 57 {
       return Err("invalid port")
     }
-    port = port * 10 + (c - 48)
+    const digit = c - 48
+    if port > 6553 || (port == 6553 && digit > 5) {
+      return Err("port out of range")
+    }
+    port = port * 10 + digit
   }
-  if port < 1 || port > 65535 {
+  if port < 1 {
     return Err("port out of range")
   }
   return Ok(port)
@@ -91,26 +101,12 @@ function valid_reg_host(host: Text) -> Bool {
   return true
 }
 
-function find_last(text: Text, needle: Text) -> Option<I64> {
-  const n = text_length(text)
-  const m = text_length(needle)
-  if m == 0 || m > n {
-    return None
-  }
-  var found: Option<I64> = None
-  var pos = 0
-  while pos <= n - m {
-    match text_find_from(text, needle, pos) {
-      Some(idx) => {
-        found = Some(idx)
-        pos = idx + 1
-      }
-      None => {
-        return found
-      }
-    }
-  }
-  return found
+function find_last(text: Text, needle: Text) -> Option<I64>
+example find_last("a@b@c", "@") == Some(3)
+example find_last("a", "") == None
+{
+  if needle == "" { return None }
+  return text_find_last(text, needle)
 }
 
 /// Parse an absolute URL with a `scheme://` authority (such as `http://`, `https://`,
@@ -168,7 +164,7 @@ example parse("http://example.com:99999/") == Err("port out of range")
 
   var userinfo: Option<Text> = None
   var hostport = authority
-  match find_last(authority, "@") {
+  match text_find_last(authority, "@") {
     Some(at) => {
       userinfo = Some(text_slice(authority, 0, at))
       hostport = text_slice(authority, at + 1, text_length(authority))
@@ -179,7 +175,7 @@ example parse("http://example.com:99999/") == Err("port out of range")
   var host = ""
   var port: Option<I64> = None
   if text_starts_with(hostport, "[") {
-    const close = match text_find(hostport, "]") {
+    const close = match text_find_from(hostport, "]", 1) {
       Some(i) => i
       None => { return Err("unterminated IPv6 host") }
     }
@@ -405,7 +401,7 @@ example remove_dot_segments("/../a") == "/a"
 {
   var buf = path
   var out: List<Text> = []
-  while buf != "" {
+  while text_length(buf) > 0 {
     const len = text_length(buf)
     if text_starts_with(buf, "../") {
       buf = text_slice(buf, 3, len)
@@ -514,7 +510,7 @@ example resolve(Url { scheme: "https", userinfo: None, host: "example.com", port
     const merged = if base.path == "" {
       "/" + rel_path
     } else {
-      match find_last(base.path, "/") {
+      match text_find_last(base.path, "/") {
         Some(last) => text_slice(base.path, 0, last + 1) + rel_path
         None => "/" + rel_path
       }

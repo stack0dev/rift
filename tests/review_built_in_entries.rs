@@ -161,6 +161,7 @@ function texts(s: Text, part: Text) -> Text {
   var out = text_of_int(text_length(s))
   out = out + "|" + text_slice(s, 0, text_length(s)) + "|" + text_slice(s, 0, 0)
   out = out + "|" + show_opt(text_find(s, part))
+  out = out + "|" + show_opt(text_find_last(s, part))
   out = out + "|" + yes(text_contains(s, part)) + yes(text_starts_with(s, part)) + yes(text_ends_with(s, part))
   out = out + "|" + show_list(text_split(s, ",")) + show_list(text_split(s, part + "x"))
   out = out + "|" + text_trim(s) + "|" + text_replace(s, ",", ";") + "|" + text_replace(s, "a", part)
@@ -248,19 +249,19 @@ effects { io }
 "#;
 
 const FAMILIES_OUTPUT: &str = concat!(
-    "0|||Some(0)|yyy|[][]||||||[][]|NoneNone\n",
+    "0|||Some(0)|Some(0)|yyy|[][]||||||[][]|NoneNone\n",
     "[][]|[][]|[]|nnNoneNone|[][]|[][5]|[][][1,2]\n",
     "0|Nonen|9998|[=5][5]1[][]0[][]0|[][]\n",
-    "8| a,b,ca ||Some(1)|ynn|[ a,b,ca ][ a,b,ca ]|a,b,ca| a;b;ca | a,b,ca | A,B,CA | a,b,ca |[ ,a,,,b,,,c,a, ][32,97,44,98,44,99,97,32] a,b,ca |NoneNone\n",
+    "8| a,b,ca ||Some(1)|Some(6)|ynn|[ a,b,ca ][ a,b,ca ]|a,b,ca| a;b;ca | a,b,ca | A,B,CA | a,b,ca |[ ,a,,,b,,,c,a, ][32,97,44,98,44,99,97,32] a,b,ca |NoneNone\n",
     "[ca,a,bbb][]|[1,2,3][a,bbb,ca]|[a,ca,bbb]|yySome(1)Some(0)|[bbb,a,ca][2,1,3]|[a,ca,a,bbb][3,1,2,5]|[a,bbb][1,2]|[0,1,2][ca,a,bbb,ca,a,bbb][3,1,2,1,2]\n",
     "2|Some(2)y|298|[a=1,bb=5][1,5]2[a=1][1]1[a=1,bb=2][1,2]2|[a,bb][1,2]\n",
-    "8| a,b,ca ||Some(5)|ynn|[ a,b,ca ][ a,b,ca ]|a,b,ca| a;b;ca | ca,b,cca | A,B,CA | a,b,ca |[ ,a,,,b,,,c,a, ][32,97,44,98,44,99,97,32] a,b,ca |NoneNone[ca,a,bbb][]|[1,2,3][a,bbb,ca]|[a,ca,bbb]|yySome(1)Some(0)|[bbb,a,ca][2,1,3]|[a,ca,a,bbb][3,1,2,5]|[a,bbb][1,2]|[0,1,2][ca,a,bbb,ca,a,bbb][3,1,2,1,2]2|Some(1)y|198|[a=5,bb=2][5,2]2[bb=2][2]1[a=1,bb=2][1,2]2|[a,bb][1,2]\n",
-    "7|4, a ,b||Some(0)|yyn|[4, a ,b][4, a ,b]|4, a ,b|4; a ;b|4, 4 ,b|4, A ,B|4, a ,b|[4,,, ,a, ,,,b][52,44,32,97,32,44,98]4, a ,b|NoneNone\n",
+    "8| a,b,ca ||Some(5)|Some(5)|ynn|[ a,b,ca ][ a,b,ca ]|a,b,ca| a;b;ca | ca,b,cca | A,B,CA | a,b,ca |[ ,a,,,b,,,c,a, ][32,97,44,98,44,99,97,32] a,b,ca |NoneNone[ca,a,bbb][]|[1,2,3][a,bbb,ca]|[a,ca,bbb]|yySome(1)Some(0)|[bbb,a,ca][2,1,3]|[a,ca,a,bbb][3,1,2,5]|[a,bbb][1,2]|[0,1,2][ca,a,bbb,ca,a,bbb][3,1,2,1,2]2|Some(1)y|198|[a=5,bb=2][5,2]2[bb=2][2]1[a=1,bb=2][1,2]2|[a,bb][1,2]\n",
+    "7|4, a ,b||Some(0)|Some(0)|yyn|[4, a ,b][4, a ,b]|4, a ,b|4; a ;b|4, 4 ,b|4, A ,B|4, a ,b|[4,,, ,a, ,,,b][52,44,32,97,32,44,98]4, a ,b|NoneNone\n",
     "[w4,a,bb][]|[3,9][a,bb,w4]|[a,w4,bb]|yySome(1)Some(1)|[bb,a,w4][3,9]|[a,w4,a,bb][9,3,5]|[a,bb][3]|[0,1][w4,a,bb,w4,a,bb][9,3,1,2]\n",
     "2|Some(4)y|498|[k4=5,a=1][5,1]2[a=1][1]1[k4=4,a=1][4,1]2|[k4,a][4,1]\n",
     "12|2.345|2.35|2|Some(19)Some(5)Some(144)Some(4)Some(0)NoneNone|-9223372036854775807|-0.004|0.00|0|Some(-9223372036854775800)NoneNoneSome(-3074457345618258602)Some(-1)NoneSome(0)\n",
     "Some(y1)y1defaultNonedefaultdefault\n",
-    "8| a,b,ca ||Some(1)|ynn|[ a,b,ca ][ a,b,ca ]|a,b,ca| a;b;ca | a,b,ca | A,B,CA | a,b,ca |[ ,a,,,b,,,c,a, ][32,97,44,98,44,99,97,32] a,b,ca |NoneNone3[a=1,bb=2][1,2]2\n",
+    "8| a,b,ca ||Some(1)|Some(6)|ynn|[ a,b,ca ][ a,b,ca ]|a,b,ca| a;b;ca | a,b,ca | A,B,CA | a,b,ca |[ ,a,,,b,,,c,a, ][32,97,44,98,44,99,97,32] a,b,ca |NoneNone3[a=1,bb=2][1,2]2\n",
 );
 
 #[test]

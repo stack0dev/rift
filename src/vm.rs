@@ -664,6 +664,7 @@ pub enum Builtin {
     TextLength,
     TextSlice,
     TextFind,
+    TextFindLast,
     TextContains,
     TextStartsWith,
     TextEndsWith,
@@ -1227,6 +1228,7 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("text_length", B::TextLength, &[R], INT, OK),
         rust("text_slice", B::TextSlice, &[R, I, I], VALUE, FAILS),
         rust("text_find", B::TextFind, &[R, R], VALUE, OK),
+        rust("text_find_last", B::TextFindLast, &[R, R], VALUE, OK),
         rust("text_find_from", B::TextFindFrom, &[R, R, I], VALUE, FAILS),
         rust("text_contains", B::TextContains, &[R, R], BOOL, OK),
         rust("text_starts_with", B::TextStartsWith, &[R, R], BOOL, OK),
@@ -1974,6 +1976,7 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         Builtin::TextLength => Value::Int(text_length(args.read(0))),
         Builtin::TextSlice => text_slice(args.read(0), int(args, 1), int(args, 2))?,
         Builtin::TextFind => text_find(args.read(0), args.read(1)),
+        Builtin::TextFindLast => text_find_last(args.read(0), args.read(1)),
         Builtin::TextFindFrom => text_find_from(args.read(0), args.read(1), int(args, 2))?,
         Builtin::TextContains => Value::Bool(text_contains(args.read(0), args.read(1))),
         Builtin::TextStartsWith => Value::Bool(text_starts_with(args.read(0), args.read(1))),
@@ -2858,6 +2861,11 @@ pub(crate) fn text_slice(s: &Value, start: i64, end: i64) -> Result<Value, Strin
 pub(crate) fn text_find(s: &Value, part: &Value) -> Value {
     let (s, ascii) = s.as_text_ascii();
     text::find(s, ascii, part.as_text())
+}
+
+pub(crate) fn text_find_last(s: &Value, part: &Value) -> Value {
+    let (s, ascii) = s.as_text_ascii();
+    text::found(s, ascii, s.rfind(part.as_text()))
 }
 
 pub(crate) fn text_find_from(s: &Value, part: &Value, from: i64) -> Result<Value, String> {
