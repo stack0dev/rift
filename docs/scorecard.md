@@ -16,6 +16,7 @@ gives its own date.
 | Agent success | TypeScript, Python | Not measured on frontier models (see Cheap-model success for local open-model baseline) |
 | Cheap-model success | TypeScript, Python | [One local model](#cheap-model-success) passed 22/24 neutral tasks in Rift and 18/24 in strict TypeScript. One trial per task. The difference was inconclusive. Python remains unmeasured. |
 | Check latency | TypeScript, Go, Python with a type checker | See [fresh CLI processes](#compiler-and-static-analysis) and [incremental checks](#check-latency). No cross-language comparison. |
+| Script startup | Node, Python | [One greeting](#script-startup) took 5.96 ms with inline Rift, 39.77 ms with Node, and 14.59 ms with Python. Median elapsed time for a fresh process. |
 | Diagnostics an agent can act on | TypeScript, Rust | Not compared. `rift stops` gives each place a function can stop a verdict: proved, open, or fails (plan 096) |
 | Safe edits by several agents | Any language with git | Not compared |
 | Changing an interface | Any | Not compared |
@@ -499,6 +500,29 @@ Each replay received no input. Median elapsed time was 65.80 ms live and
 | 4 | 5/5 | 5/5 | 9.52 |
 | 8 | 5/5 | 5/5 | 10.00 |
 <!-- end bench/lang/scorecard.py -->
+
+### Script startup
+
+Each process read one argument and printed `Hello, Ada!`. We tested Rift
+`04a2bef`, Node 22.19.0, and Python 3.13.7 on an Apple M3 Ultra with macOS
+26.4.1. The host recorded the measurement date as 2026-12-14.
+
+| Command | Median elapsed ms | Middle 50% ms | Median CPU ms | Median peak MB |
+|---|---:|---:|---:|---:|
+| `rift run -e` | 5.955 | 5.706–6.263 | 4.246 | 7.80 |
+| `rift run examples/greet` | 5.934 | 5.676–6.252 | 4.258 | 7.85 |
+| `rift run -` with file input | 5.859 | 5.629–6.119 | 4.223 | 7.80 |
+| `rift run` with a module | 6.000 | 5.771–6.268 | 4.286 | 7.80 |
+| `node -e` | 39.772 | 39.184–40.678 | 35.998 | 41.14 |
+| `python3 -c` | 14.590 | 14.420–14.973 | 12.662 | 14.25 |
+
+The runner checked each output. It started a fresh process for each command
+in 31 rounds after one warmup. It changed the order each round. Elapsed time
+includes startup, compilation, output, and shutdown. Rift used its typed JIT.
+The four Rift time ranges overlap. This test measures a short command on one
+host. It does not measure sustained throughput or affect the ten core results.
+See the [method](../bench/lang/README.md#script-startup),
+[runner](../bench/lang/startup.py), and [samples](../bench/lang/controls/startup.csv).
 
 ### Numbered text joins
 

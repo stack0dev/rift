@@ -225,7 +225,10 @@ export default function Home() {
         <Section
           id="targets"
           title="Run and build"
-          caption="Run a script or check a project as you edit. Build a native app, a browser module, or code for a device."
+          caption={<>
+            Run a script or check a project as you edit. Build a native app, a browser module, or code for a device.
+            {" "}See <Out href={SCORECARD + "#script-startup"}>script startup times</Out> for Rift, Node, and Python.
+          </>}
         >
           <div className="targets rows">
             {TARGETS.map(([name, command, text]) => (

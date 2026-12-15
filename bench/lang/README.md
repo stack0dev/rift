@@ -20,6 +20,27 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### Script startup
+
+Run this separate test after you build the release CLI. It needs Python and Node.
+
+```sh
+cargo build --release
+python3 -B bench/lang/startup.py --output target/startup.csv
+```
+
+Each process reads one argument and prints `Hello, Ada!`. The runner checks
+the output. It uses [the greeting script](../../examples/greet) for the Rift
+file and redirects that file to standard input for `rift run -`. For inline
+Rift and the module body, it removes the interpreter line. The module declares
+the `io` and `env` effects. All four commands use the typed JIT.
+Node and Python run equivalent inline code.
+
+The runner measures 31 rounds after one warmup per command. It changes the order
+with a fixed random seed. Elapsed time includes process startup, reading source,
+compilation, output, and shutdown. The operating system can cache files.
+The ten core program totals exclude this test.
+
 ### How the runner measures a program
 
 Each implementation runs once for warmup. The runner then starts a new process

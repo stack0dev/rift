@@ -70,6 +70,14 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(regression_percent({"baseline": base, "rift": [13] * 5}), 30)
         self.assertEqual(regression_percent({"baseline": base, "rift": [4] * 5}), 0)
 
+    def test_measure_reads_redirected_input_for_each_round(self):
+        self.path.write_bytes(b"sample\n")
+        with self.path.open("rb") as source:
+            for _ in range(2):
+                source.seek(0)
+                output, _, _, _ = measure(["/bin/cat"], stdin=source)
+                self.assertEqual(output, b"sample")
+
     @unittest.skipUnless(sys.platform == "linux", "Linux exec memory accounting")
     def test_linux_peak_excludes_python_parent(self):
         buffer = bytearray(b"x" * (16 * 1024 * 1024))

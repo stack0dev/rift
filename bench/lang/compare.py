@@ -41,20 +41,21 @@ def linux_launcher():
     return binary
 
 
-def measure(command, timeout=120):
+def measure(command, timeout=120, *, stdin=None):
     # wait4 reports usage for this process only. RUSAGE_CHILDREN would keep
     # the largest resident set of all earlier compilers and programs.
     with tempfile.TemporaryFile() as output:
         if sys.platform == "linux":
             fd = output.fileno()
             stats = subprocess.check_output(
-                [linux_launcher(), str(fd), str(timeout), *command], pass_fds=(fd,), timeout=timeout + 5
+                [linux_launcher(), str(fd), str(timeout), *command],
+                stdin=stdin, pass_fds=(fd,), timeout=timeout + 5
             )
             cpu_us, wall_ns, peak = map(int, stats.split())
             output.seek(0)
             return output.read().rstrip(b"\r\n"), cpu_us / 1000, wall_ns / 1e6, peak
         before = time.monotonic_ns()
-        with subprocess.Popen(command, stdout=output) as child:
+        with subprocess.Popen(command, stdin=stdin, stdout=output) as child:
             signal.alarm(timeout)
             try:
                 _, status, usage = os.wait4(child.pid, 0)
