@@ -54,6 +54,11 @@ mod print;
 pub(crate) mod prove;
 mod qualify;
 pub mod run;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod series;
 pub mod specialize;
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),

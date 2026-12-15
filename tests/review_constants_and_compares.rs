@@ -1245,3 +1245,94 @@ function large() -> I64 {
         }
     }
 }
+
+#[test]
+fn fixed_series_preserve_counters_steps_and_overflow_sites() {
+    let src = modes::program(
+        r#"
+function exact() -> I64 {
+  var total = 7
+  var i = 0
+  while i < 64 {
+    total = total + i
+    i += 1
+  }
+  return total + i
+}
+
+function prefix() -> I64 {
+  var i = 0
+  var total = 11
+  while i <= 94 {
+    total = ((i + 1) * 3 + total) % 113
+    i += 1
+  }
+  return total * 100 + i
+}
+
+function decreasing() -> I64 {
+  var i = 0
+  var total = 500
+  while i < 75 {
+    total = total + (i - 80)
+    i += 1
+  }
+  return total
+}
+
+function overflow() -> I64 {
+  var total = 9223372036854775800
+  var i = 0
+  while i < 81 {
+    total = total + (40 - i)
+    i += 1
+  }
+  return total
+}
+
+function product() -> I64 {
+  var total = 0
+  var i = 0
+  while i < 100 {
+    total = total + (i * 200000000000000000) * 0
+    i += 1
+  }
+  return total
+}
+
+function chunks() -> I64 {
+  var total = 0
+  var i = 0
+  while i < 8213 {
+    total = (total + i * 7) % 37
+    i += 1
+  }
+  return total / (i - 8213)
+}
+"#,
+    );
+    let ws = modes::workspace(&[("t.rift", &src)]);
+    for name in [
+        "exact",
+        "prefix",
+        "decreasing",
+        "overflow",
+        "product",
+        "chunks",
+    ] {
+        let full = agree(&ws, name, &[], None);
+        assert_eq!(
+            full.result.is_err(),
+            matches!(name, "overflow" | "product" | "chunks"),
+            "{name}"
+        );
+        for limit in 0..=full.steps.min(100) {
+            agree(&ws, name, &[], Some(limit));
+        }
+        if name == "chunks" {
+            for limit in [4095, 4096, 4097, 8191, 8192, 8193, 8212, 8213, 8214] {
+                agree(&ws, name, &[], Some(limit));
+            }
+        }
+    }
+}

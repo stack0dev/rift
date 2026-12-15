@@ -1,0 +1,14 @@
+module linear
+
+/// Sum a decreasing series. Keep the final index in the result.
+function main() -> Unit
+effects { io }
+{
+  var i = 0
+  var total = 17
+  while i <= 50000012 {
+    total = total + (150000038 - 3 * i)
+    i = i + 1
+  }
+  print(text_of_int(total + i))
+}

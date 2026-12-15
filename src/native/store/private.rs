@@ -38,6 +38,7 @@ impl Copies {
             for pass in [
                 super::ranges::lower,
                 crate::tir::sums::defer,
+                crate::tir::series::fold,
                 super::remainders::reduce,
             ] {
                 if let Some(body) = pass(optimized.as_ref().unwrap_or(original)) {

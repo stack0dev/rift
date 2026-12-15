@@ -2965,10 +2965,23 @@ impl<'g> FnGen<'g> {
                 let with_facts = std::mem::replace(&mut self.with_facts, with_facts);
                 let writing = std::mem::replace(&mut self.writing, writing);
                 let f = self.f;
-                for (k, inst) in f.blocks[block].insts[first..=last].iter().enumerate() {
-                    self.at = (block, first + k);
-                    self.inst_code(inst);
-                    self.writing.1 += 1;
+                let group = &f.blocks[block].insts[first..=last];
+                if count >= 3 && group.iter().all(|i| *i == group[0]) {
+                    // Repeated steps at one source site need only one
+                    // fallback. The steps trampoline preserves T1 (x13).
+                    self.at = (block, first);
+                    let again = self.a.label();
+                    self.a.mov_imm(T1, u64::from(count));
+                    self.a.bind(again);
+                    self.inst_code(&group[0]);
+                    self.a.sub_imm(T1, T1, 1);
+                    self.a.cbnz(T1, again);
+                } else {
+                    for (k, inst) in group.iter().enumerate() {
+                        self.at = (block, first + k);
+                        self.inst_code(inst);
+                        self.writing.1 += 1;
+                    }
                 }
                 self.a.b(done);
                 (self.around, self.with_facts, self.writing) = (around, with_facts, writing);
@@ -6845,7 +6858,7 @@ function fib(n: I64) -> I64 {
             programs.push((path.clone(), vec![read(&path)]));
         }
         for path in rift_files("examples") {
-            let files = if path.ends_with(".rift") {
+            let files = if std::path::Path::new(&path).is_file() {
                 vec![read(&path)]
             } else {
                 let mut files = Vec::new();
@@ -6861,7 +6874,12 @@ function fib(n: I64) -> I64 {
             programs.push((path, files));
         }
         for (name, files) in programs {
-            let (ws, _) = Workspace::build(files, 1);
+            let (ws, _) = if std::path::Path::new(&name).is_file() {
+                let (path, source) = files.into_iter().next().unwrap();
+                Workspace::build_standalone(path, source, 1)
+            } else {
+                Workspace::build(files, 1)
+            };
             println!("== {}", &name[root.len() + 1..]);
             let print_code = |g: Option<Code>| {
                 let Some(g) = g else {

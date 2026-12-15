@@ -20,6 +20,30 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### Fixed sums in the native runner
+
+Use two release builds. Save the older executable as `target/rift-before`.
+Then build the new revision and run the comparison on the same host.
+
+```sh
+cargo build --release
+python3 -B bench/lang/series.py --baseline target/rift-before --output target/series.csv
+```
+
+The runner starts a new `rift run` process for each sample. It checks
+each output. It runs one warmup and 31 measured pairs per program.
+It randomizes the order of the builds in each pair. The CSV records CPU
+time, elapsed time, and peak resident memory. Both builds use the typed JIT.
+
+- [loop](rift/loop.rift) sums multiples of seven and takes a remainder.
+- [linear](controls/linear.rift) adds decreasing terms. It includes the
+  last index in the result. The iteration count leaves a partial group.
+- [weighted](workloads/weighted.rift) reads 8 MiB of input at runtime.
+  The runner calculates the expected sum before it starts the timer.
+
+These pairs compare two Rift builds. They are separate from the language
+rankings.
+
 ### Script startup
 
 Run this separate test after you build the release CLI. It needs Python and Node.
@@ -155,9 +179,20 @@ limit. Otherwise it keeps the remainder.
 
 For `loop`, all inputs are constants. In the published build, Clang
 computed the Rift AOT result at compile time. Rust did the same for the
-tuned program. Those times mainly measure startup and output. Native
-`rift run` still executes the loop and counts its steps. Use `weighted`
-to measure the calculation with data that the compiler cannot see.
+tuned program. Those times mainly measure startup and output.
+
+The native runner can now calculate a fixed sum during compilation.
+The counter must start at zero and increase by one. The bound must give
+at least 64 iterations. Each term must be a linear expression in the
+counter, such as `3 * i + 2`. The compiler checks each intermediate
+expression at both ends of the range. The terms must all be nonnegative
+or all be nonpositive. This lets the compiler prove that the partial
+sums fit in `I64`. The loop must have no other effects.
+
+Rift still counts every step. On ARM64 it checks up to 64 steps at once.
+If the budget runs out in a group, Rift counts those steps individually
+at the original source location. On x86-64 Rift counts one step at a time.
+Use `weighted` to test a sum that depends on data from a file.
 
 In `strings` and `wordfreq`, native `rift run` can write each new piece
 of text to a buffer. The loop must start with an empty list. It must
