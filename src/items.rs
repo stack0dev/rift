@@ -954,17 +954,34 @@ impl Bytes {
     /// Adds `bytes` at the end. When this is the only handle, the bytes go into its own
     /// allocation, which grows by doubling.
     pub fn extend_from_slice(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
+        self.extend_parts([], bytes);
+    }
+
+    /// Append a row of byte slices and its separator with one capacity check.
+    #[inline]
+    pub(crate) fn extend_parts<const N: usize>(&mut self, parts: [&[u8]; N], separator: &[u8]) {
+        let Some(extra) = parts
+            .iter()
+            .try_fold(separator.len(), |n, p| n.checked_add(p.len()))
+        else {
+            capacity_overflow();
+        };
+        if extra == 0 {
             return;
         }
-        self.reserve(bytes.len());
-        let len = self.0.len();
-        // SAFETY: `reserve` made the handle unique with room for `bytes.len()` more bytes
-        // after the first `len`; `bytes` cannot be inside this allocation, which no other
-        // handle reads. The length counts the bytes after they are written.
+        self.reserve(extra);
+        let mut len = self.0.len();
+        // SAFETY: reserve made this allocation unique and left room for the
+        // checked sum of all lengths. A slice from a shared handle still
+        // reads the old allocation. Each copy starts after the previous one.
+        // Publish the new length only after every byte has been written.
         unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), self.0.data().add(len), bytes.len());
-            self.0.set_len(len + bytes.len());
+            let data = self.0.data();
+            for part in parts.into_iter().chain([separator]) {
+                ptr::copy_nonoverlapping(part.as_ptr(), data.add(len), part.len());
+                len += part.len();
+            }
+            self.0.set_len(len);
         }
     }
 
@@ -2132,6 +2149,24 @@ pub(crate) mod tests {
             v = Value::List(Items::from(vec![v, Value::Int(i)]));
         }
         drop(v);
+    }
+
+    #[test]
+    fn byte_parts_grow_once_and_can_read_the_old_allocation() {
+        let mut bytes = Bytes::new();
+        bytes.extend_parts([b"", b""], b"");
+        assert_eq!(bytes.capacity(), 0);
+        bytes.extend_parts([b"ab", b"", b"cd"], b"|");
+        let held = bytes.clone();
+        let old = held.as_slice();
+        bytes.extend_parts([&old[2..4], old, &old[..2]], &old[4..]);
+        assert_eq!(held.as_slice(), b"abcd|");
+        assert_eq!(bytes.as_slice(), b"abcd|cdabcd|ab|");
+        let mut filled = Bytes::with_capacity(4);
+        filled.extend_parts([b"a", b"bc"], b"d");
+        assert_eq!(filled.as_slice(), b"abcd");
+        filled.extend_parts([b"", b"ef", b""], b"");
+        assert_eq!(filled.as_slice(), b"abcdef");
     }
 
     /// Every operation of `Bytes`, against a `Vec<u8>`, with copies kept and dropped

@@ -15,10 +15,7 @@ pub(crate) fn append<const N: usize>(buf: Value, sep: &Value, parts: [&str; N]) 
 #[inline]
 fn append_bytes<const N: usize>(buf: Value, sep: &Value, parts: [&[u8]; N]) -> Value {
     let mut bytes = buf.into_bytes();
-    for part in parts {
-        bytes.extend_from_slice(part);
-    }
-    bytes.extend_from_slice(sep.as_text().as_bytes());
+    bytes.extend_parts(parts, sep.as_text().as_bytes());
     Value::Bytes(bytes)
 }
 
