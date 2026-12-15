@@ -199,9 +199,9 @@ export default function Home() {
             Compare ten core programs and additional workloads. Each tab shows the programs we measured in both languages.
             {" "}Rift AOT excludes build time. <code>rift run</code> includes compilation.
             {" "}Lower values are better. A result is close when the middle 50% of the samples overlap.
-            {" "}Compare Rift builds on <Out href={SCORECARD + "#range-loops-and-list-construction-in-the-native-runner"}>list operations</Out>,
+            {" "}Compare Rift builds on <Out href={SCORECARD + "#reading-delimited-rows-in-the-native-runner"}>delimited rows</Out>,
+            {" "}<Out href={SCORECARD + "#range-loops-and-list-construction-in-the-native-runner"}>list operations</Out>,
             {" "}<Out href={SCORECARD + "#direct-function-calls-in-the-native-runner"}>function calls</Out>,
-            {" "}<Out href={SCORECARD + "#json-lines-in-the-native-runner"}>JSON lines</Out>,
             {" "}and <Out href={SCORECARD + "#native-runner-comparisons"}>other workloads</Out>.
           </>}
         >

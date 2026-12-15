@@ -141,7 +141,7 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
         {extra.stations?.[rivalId] && extra.stationsWide?.[rivalId] && (
           <p className="chart-note">
             The 100k and 1m row tests group temperatures by station name.
-            {mode === "source" && " Rift loads each file into memory and processes one line at a time. It copies a name only when it adds a station."}
+            {mode === "source" && " Rift reads each file into memory. It parses temperatures directly from the input and copies a name only when it adds a station."}
           </p>
         )}
       </div>
