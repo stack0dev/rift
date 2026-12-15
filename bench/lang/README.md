@@ -50,7 +50,7 @@ The same ten programs in Rift, Python, JavaScript (Node), Go, and Rust, each pri
 checksum so every language's output can be compared:
 
 - `fib`: recursive calls, fib(32).
-- `loop`: 100 million iterations of integer arithmetic.
+- `loop`: a fixed sum over 100 million integers. Some compilers remove the loop.
 - `sieve`: primes up to 5 million in a list of Bools.
 - `wordfreq`: build 1 million words, split them, count them in a map.
 - `sort`: sort 1 million integers.
@@ -104,10 +104,20 @@ loop from the start and the index. This saves a temporary list in
 4,194,304. The compiler keeps the list if another operation reads it.
 Proof audits keep the original range checks.
 
-For `loop`, the native and C backends can replace a remainder with a
-conditional subtraction. They must prove that the sum stays in the range
-from zero up to twice the divisor, excluding the upper limit. The addition
-keeps its overflow check unless the compiler proves that it fits.
+In `loop` and `weighted`, the native and C backends can take the remainder
+once after the loop. The loop must run a known positive number of times.
+The starting value and each term must be nonnegative. The divisor must be
+a positive constant. The compiler must prove that the entire sum fits in
+`I64` and that only the final result is visible. If that proof fails,
+Rift can still replace a remainder with one conditional subtraction when
+the sum stays between zero and twice the divisor, excluding the upper
+limit. Otherwise it keeps the remainder.
+
+For `loop`, all inputs are constants. In the published build, Clang
+computed the Rift AOT result at compile time. Rust did the same for the
+tuned program. Those times mainly measure startup and output. Native
+`rift run` still executes the loop and counts its steps. Use `weighted`
+to measure the calculation with data that the compiler cannot see.
 
 In `strings` and `wordfreq`, native `rift run` can write each new piece
 of text to a buffer. The loop must start with an empty list. It must
@@ -169,7 +179,7 @@ implementation. It cannot isolate compiler quality.
 
 | Program | Changes from the original |
 |---|---|
-| loop | Subtract the modulus at most once. The increment is smaller than the modulus. |
+| loop | Take the remainder once after the loop. The full sum fits in a signed 64-bit integer. |
 | sieve | Allocate the complete array at the start. |
 | wordfreq | Write words into one buffer. Count borrowed slices in Rust. Use a split iterator in Go. |
 | sort | Reserve space. Use Rust `sort_unstable` and Go `slices.Sort`. Equal integers are interchangeable. |
@@ -221,11 +231,18 @@ The [sources](workloads) use standard libraries and the packages in this reposit
 | unicode | Replace text in 80,000 lines. Check the number and sum of Unicode code points. |
 | graph | Build a graph with 500,000 vertices and three edges per vertex. Check the breadth-first traversal order by checksum. |
 | lru | Access a 256-entry cache one million times with 1,024 integer keys. Check hits and the first and last keys. |
+| weighted | Read 8 MiB of bytes. Multiply each byte by its position, starting at one. Sum the products modulo 1,000,000,007. |
 | image | Apply a 3 by 3 box filter to the interior of a 1,024 by 1,024 grayscale image. Sum the output pixels. |
 | rle | Encode byte runs of lengths 1 to 511. Check the compressed size and exact decoded bytes. |
 | matmul, axpy | Compare checksums with C for ten 200 by 200 matrix products and 50 vector updates of one million elements. |
 | fnv, sha | Build a 16 MiB buffer and hash it with FNV-1a or SHA-256. All versions implement the algorithm directly. |
 | loop, sieve, nbody | Repeat these core programs with C in separate rounds. |
+
+For `weighted`, Python generates the file with seed 219 and calculates
+the expected sum with arbitrary-precision integers. All three languages
+read the same file during each timed run. The Rust and Go programs take
+the remainder once after the loop. The Rift source takes a remainder on
+each pass so the compiler must prove it can move that operation.
 
 The station tests use synthetic files. Temperatures range from −99.9 to 99.9.
 Each program prints the count, sum, minimum, and maximum for each station in

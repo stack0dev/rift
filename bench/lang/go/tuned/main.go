@@ -44,14 +44,12 @@ func main() {
 		}
 		fmt.Println(total, check(long, root))
 	case "loop":
+		// The full nonnegative sum fits in int64.
 		var total int64
 		for i := int64(0); i < 100000000; i++ {
 			total += i * 7
-			if total >= 1000000007 {
-				total -= 1000000007
-			}
 		}
-		fmt.Println(total)
+		fmt.Println(total % 1000000007)
 	case "sieve":
 		const n = 5000000
 		c := make([]bool, n+1)

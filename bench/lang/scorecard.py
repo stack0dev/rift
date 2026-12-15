@@ -237,6 +237,11 @@ use the original implementation wherever no tuned version exists. The summary co
 a result as close if the middle 50% of samples overlap. This describes sample spread.
 It does not establish statistical significance.
 
+The `loop` program has fixed inputs. In this build, Rift AOT and tuned Rust
+computed the answer at compile time. Their timings mainly measure startup
+and output. The `weighted` program reads 8 MiB from a file at runtime.
+It checks the sum of each byte times its position against a Python calculation.
+
 The `trees` program builds many identical branches. Native `rift run` can share
 storage for those branches. It still visits every node. The result can differ
 for trees with distinct labels.

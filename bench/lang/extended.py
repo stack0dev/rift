@@ -21,7 +21,7 @@ PROGRAMS = {
     "stations": "rust go java", "stationsWide": "rust go java",
     "csv_rows": "go", "events": "rust go node python", "regex": "go",
     "unicode": "rust go", "graph": "rust go", "lru": "rust go",
-    "image": "rust go", "rle": "rust go", "matmul": "c", "axpy": "c",
+    "weighted": "rust go", "image": "rust go", "rle": "rust go", "matmul": "c", "axpy": "c",
     "fnv": "rust go", "sha": "rust go",
     "loop": "c", "sieve": "c", "nbody": "c",
 }
@@ -85,6 +85,11 @@ def fixture(name, folder, rows):
         path.write_text(text, encoding="utf-8")
         changed = text.replace("東京", "東京駅")
         return [path], f"{len(changed)} {sum(map(ord, changed))}"
+    if name == "weighted":
+        data = random.Random(219).randbytes(8 * 1024 * 1024)
+        path.write_bytes(data)
+        total = sum(i * byte for i, byte in enumerate(data, 1))
+        return [path], str(total % 1_000_000_007)
     if name == "image":
         path.write_bytes(random.Random(17).randbytes(1024 * 1024))
         return [path], EXPECTED[name]

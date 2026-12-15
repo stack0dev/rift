@@ -88,6 +88,7 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
   const [tuned, setTuned] = useState(true);
   const hasTuning = rivalId === "rust" || rivalId === "go";
   const selection = { rival, mode, metric, tuned };
+  const foldedRust = rivalId === "rust" && tuned;
 
   return (
     <div className="chart rows">
@@ -118,6 +119,13 @@ export function RuntimeChart({ scorecard }: { scorecard: string }) {
         </div>
         {hasTuning && tuned && <p className="chart-note">* tuned {rival.label} code. all other rows use the original code.</p>}
         <Workloads data={core} label="core" {...selection} />
+        {(core.loop?.[rivalId] || extra.loop?.[rivalId]) && (mode === "rift" || foldedRust) && (
+          <p className="chart-note">
+            {mode === "rift" ? (foldedRust ? "Rift AOT and tuned Rust" : "Rift AOT") : "Tuned Rust"} computed
+            the fixed loop result at compile time.
+            {extra.weighted?.[rivalId] && " The weighted test reads 8 MiB from a file at runtime."}
+          </p>
+        )}
         {core.strings?.[rivalId] && (
           <p className="chart-note">
             The strings test includes 1,000 searches. Rift builds and reuses an index during the run.
