@@ -159,3 +159,49 @@ fn deeply_nested_loops_compile_quickly() {
     // 12 levels, to over 8,000.
     assert!(visits < 1_000, "{visits} statements visited");
 }
+
+#[test]
+fn early_returns_preserve_all_fields_of_an_inout_record() {
+    let out = run(r#"module t
+type State = record { items: List<I64>, count: I64 }
+
+function append(items: List<I64>, fail: Bool) -> Result<List<I64>, Text> {
+  if fail { return Err("append") }
+  return Ok(list_push<I64>(items, 8))
+}
+
+function update(inout st: State, mode: I64) -> Result<Unit, Text> {
+  if mode == 0 {
+    st = State { ..st, items: append(st.items, true)?, count: st.count + 1 }
+  } else {
+    st = State {
+      ..st,
+      items: list_push<I64>(st.items, 8),
+      count: if mode == 1 { return Err("count") } else { 11 }
+    }
+  }
+  return Ok(())
+}
+
+function maybe(inout st: State, count: Option<I64>) -> Option<I64> {
+  st = State { ..st, items: list_push<I64>(st.items, 13), count: count? }
+  return Some(st.count)
+}
+
+function main() -> Unit effects { io } {
+  var st = State { items: [3, 5], count: 10 }
+  for mode in [0, 1, 2] {
+    match update(inout st, mode) {
+      Err(e) => print(e)
+      Ok(_) => print("ok")
+    }
+    print(text_of_int(list_length<I64>(st.items)) + "/" + text_of_int(st.count))
+  }
+  match maybe(inout st, None) {
+    None => print(if st.items == [3, 5, 8] && st.count == 11 { "kept" } else { "changed" })
+    Some(_) => print("unexpected")
+  }
+}
+"#);
+    assert_eq!(out, "append\n2/10\ncount\n2/10\nok\n3/11\nkept\n");
+}

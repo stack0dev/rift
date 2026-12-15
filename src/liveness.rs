@@ -600,6 +600,9 @@ impl<'a> Analysis<'a> {
 /// 5. Inside `S`, the read of `v.f` and every read under rule 3 run unconditionally:
 ///    none is inside an arm of an `if` or `match` value, the right side of `&&` or `||`,
 ///    or a function value body.
+/// 6. If the statement can return before the update, `v` is neither an `inout`
+///    parameter nor a parameter that an `ensures` clause can read. Both can
+///    observe the old record when `?` or a nested `return` skips the update.
 ///
 /// After the take, field `f` of the record in `v` holds `Unit`. By rules 2 and 3, the
 /// rest of `S` reads only other fields or overwrites `f`, and after `S` the value is
@@ -646,6 +649,12 @@ struct Use<'a> {
     role: Role<'a>,
     /// Whether the read may not run when the statement runs.
     conditional: bool,
+}
+
+#[derive(Default)]
+struct StatementUses<'a> {
+    reads: Vec<Use<'a>>,
+    may_return: bool,
 }
 
 struct TakeScan<'a> {
@@ -700,14 +709,18 @@ impl<'a> TakeScan<'a> {
 
     /// Applies the rule to one statement whose expressions are `roots`.
     fn statement(&mut self, roots: &[ExprId]) {
-        let mut uses = Vec::new();
+        let mut statement = StatementUses::default();
         for &r in roots {
-            self.uses(r, false, &mut uses);
+            self.uses(r, false, &mut statement);
         }
+        let uses = statement.reads;
         let mut names: Vec<&str> = uses.iter().map(|u| u.name).collect();
         names.sort_unstable();
         names.dedup();
         for name in names {
+            if statement.may_return && self.read_on_return(name) {
+                continue;
+            }
             let mine: Vec<&Use> = uses.iter().filter(|u| u.name == name).collect();
             let plain = mine
                 .iter()
@@ -746,9 +759,20 @@ impl<'a> TakeScan<'a> {
         }
     }
 
+    fn read_on_return(&self, name: &str) -> bool {
+        let f = self.f;
+        if f.inout_params.is_empty() && f.ensures.is_empty() {
+            return false;
+        }
+        f.params.iter().enumerate().any(|(i, (p, _))| {
+            p.text.as_ref() == name
+                && (!f.ensures.is_empty() || f.inout_params.contains(&(i as u16)))
+        })
+    }
+
     /// Adds the variable reads in `id` to `out`. `conditional` is whether `id` may not
     /// run when its statement runs.
-    fn uses(&self, id: ExprId, conditional: bool, out: &mut Vec<Use<'a>>) {
+    fn uses(&self, id: ExprId, conditional: bool, out: &mut StatementUses<'a>) {
         match &self.ex(id).kind {
             ExprKind::Int(_)
             | ExprKind::Float(_)
@@ -762,7 +786,7 @@ impl<'a> TakeScan<'a> {
                     self.ann.res[id.0 as usize],
                     Res::Variant(_) | Res::FuncRef(_)
                 ) {
-                    out.push(Use {
+                    out.reads.push(Use {
                         name: &n.text,
                         read: id,
                         role: Role::Whole,
@@ -773,7 +797,7 @@ impl<'a> TakeScan<'a> {
             ExprKind::Field(base, _) => match self.ann.res[id.0 as usize] {
                 Res::Variant(_) | Res::FuncRef(_) => {}
                 Res::Field(i) => match self.local(*base) {
-                    Some(name) => out.push(Use {
+                    Some(name) => out.reads.push(Use {
                         name,
                         read: *base,
                         role: Role::Field(id, i),
@@ -791,11 +815,14 @@ impl<'a> TakeScan<'a> {
                     self.uses(*callee, conditional, out);
                 }
             }
-            ExprKind::Try(inner) => self.uses(*inner, conditional, out),
+            ExprKind::Try(inner) => {
+                out.may_return = true;
+                self.uses(*inner, conditional, out);
+            }
             // Creating a function value reads its captures. Its body is not scanned here.
             ExprKind::Lambda(_) => {
                 for name in self.ann.captures.get(&id.0).into_iter().flatten() {
-                    out.push(Use {
+                    out.reads.push(Use {
                         name,
                         read: id,
                         role: Role::Whole,
@@ -825,7 +852,7 @@ impl<'a> TakeScan<'a> {
                         (Some(name), Res::Record(order, _))
                             if record_base_last(self.f, self.ann, *b, fields) =>
                         {
-                            out.push(Use {
+                            out.reads.push(Use {
                                 name,
                                 read: *b,
                                 role: Role::Update(order),
@@ -878,17 +905,18 @@ impl<'a> TakeScan<'a> {
     }
 
     /// Adds the variable reads of every statement of `b`, each as one that may not run.
-    fn block_uses(&self, b: &'a Block, out: &mut Vec<Use<'a>>) {
+    fn block_uses(&self, b: &'a Block, out: &mut StatementUses<'a>) {
         for s in &b.stmts {
             self.stmt_uses(s, out);
         }
     }
 
     /// `block_uses` of one statement.
-    fn stmt_uses(&self, s: &'a Stmt, out: &mut Vec<Use<'a>>) {
+    fn stmt_uses(&self, s: &'a Stmt, out: &mut StatementUses<'a>) {
         match s {
             Stmt::Let { value, .. } | Stmt::Assign { value, .. } => self.uses(*value, true, out),
             Stmt::Return { value, .. } => {
+                out.may_return = true;
                 if let Some(v) = value {
                     self.uses(*v, true, out);
                 }
