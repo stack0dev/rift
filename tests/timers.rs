@@ -1973,16 +1973,12 @@ effects { io, clock }
         }
     }
     // The entry returns while a task reads a silent connection with such a limit, and
-    // another accepts with one: the run stops and lists them.
-    let src = "function reader(l: Listener) -> Unit
+    // another accepts with one: the run stops and lists them. Connect in
+    // the entry so it cannot return while the reader is still connecting.
+    let src = "function reader(l: Listener, c: Conn) -> Unit
 effects { net, clock }
 {
-  match net_connect(net_listener_address(l)) {
-    Ok(c) => {
-      const _ = net_read_within(c, 100, 9223372036854775807)
-    }
-    Err(_) => {}
-  }
+  const _ = net_read_within(c, 100, 9223372036854775807)
   // The listener lives until here, so the connection that waits in it stays open.
   net_close_listener(l)
 }
@@ -1999,10 +1995,17 @@ effects { io, net, clock }
   // The reader's connection waits in the first listener, which nobody accepts on.
   match net_listen(\"127.0.0.1:0\") {
     Ok(l) => {
-      const a = spawn reader(l)
-      match net_listen(\"127.0.0.1:0\") {
-        Ok(other) => {
-          const b = spawn acceptor(other)
+      match net_connect(net_listener_address(l)) {
+        Ok(c) => {
+          const a = spawn reader(l, c)
+          match net_listen(\"127.0.0.1:0\") {
+            Ok(other) => {
+              const b = spawn acceptor(other)
+            }
+            Err(e) => {
+              print(e)
+            }
+          }
         }
         Err(e) => {
           print(e)
