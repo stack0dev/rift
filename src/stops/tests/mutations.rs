@@ -1089,6 +1089,21 @@ function t1() -> I64 {
   return f(2)
 }",
     ),
+    (
+        83,
+        "assigning a record local keeps the old field bounds",
+        "type Box = record {
+  n: I64
+}
+function f(x: I64) -> I64 {
+  var b = Box { n: 1 }
+  b = Box { n: x }
+  return 10 / b.n
+}
+function t1() -> I64 {
+  return f(0)
+}",
+    ),
 ];
 
 fn program(src: &str) -> Program {
