@@ -1815,6 +1815,10 @@ entries! {
         vm::list_insert(items, index, item);
     ListRemove => rt_list_remove(|_, _| items: take, index: int) -> value fails =
         vm::list_remove(items, index);
+    ListFill => rt_list_fill(|_, _| value: take, n: int) -> value ok =
+        vm::list_fill(value, n);
+    RangeLength => rt_range_length(|_, _| start: int, end: int) -> int fails =
+        vm::range_length(start, end);
     ListRange => rt_list_range(|_, _| start: int, end: int) -> value fails =
         vm::list_range(start, end);
     ListConcat => rt_list_concat(|_, _| first: take, second: read) -> value ok =

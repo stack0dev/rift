@@ -1914,3 +1914,215 @@ function later(data: Text) -> Text {
         }
     }
 }
+
+#[test]
+fn input_ranges_keep_their_steps_errors_and_bounds() {
+    let src = program(
+        r#"
+function scan(lo: I64, hi: I64) -> I64 {
+  var sum = 0
+  for i in list_range(lo, hi) {
+    if i == 2 {
+      continue
+    }
+    if i == 4 {
+      break
+    }
+    sum = sum + i % 7
+  }
+  return sum
+}
+function count(lo: I64, hi: I64) -> I64 {
+  return list_length<I64>(list_range(lo, hi))
+}
+function inner(lo: I64, hi: I64) -> I64 {
+  var sum = 0
+  for i in list_range(lo, hi) {
+    for j in list_range(lo, i) {
+      sum = sum + j % 5
+    }
+  }
+  return sum
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for name in ["scan", "count", "inner"] {
+        let entry = ws.lookup("t", name).unwrap();
+        for (lo, hi) in [
+            (-3, 6),
+            (-2, -2),
+            (i64::MAX, i64::MIN),
+            (i64::MIN, i64::MIN + 3),
+            (i64::MAX - 3, i64::MAX),
+            (i64::MIN, i64::MAX),
+        ] {
+            let args = [Value::Int(lo), Value::Int(hi)];
+            let case = format!("{name}({lo}, {hi})");
+            let full = agree_in_every_mode(&ws, entry, &args, None, &case);
+            assert_eq!(
+                full.result.is_err(),
+                lo == i64::MIN && hi == i64::MAX,
+                "{case}"
+            );
+            for limit in 1..=full.steps {
+                agree_in_every_mode(&ws, entry, &args, Some(limit), &case);
+                no_leak(&ws, entry, &args, Native::Typed, Some(limit), &case);
+            }
+        }
+    }
+}
+
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn only_private_ranges_within_the_limit_skip_large_allocations() {
+    let src = program(
+        r#"
+function size(n: I64) -> I64 {
+  return list_length<I64>(list_range(0, n))
+}
+function last(n: I64) -> I64 {
+  var answer = -1
+  for i in list_range(0, n) {
+    answer = i
+  }
+  return answer
+}
+function first(n: I64) -> I64 {
+  for i in list_range(0, n) {
+    return i
+  }
+  return -1
+}
+function shared(n: I64) -> I64 {
+  const xs = list_range(0, n)
+  var answer = -1
+  for i in xs {
+    answer = i
+  }
+  return answer + xs[0]
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    if ws.audits_proofs() {
+        return;
+    }
+    for (name, n, expected, allocates) in [
+        ("first", 200_000, 0, false),
+        ("last", 200_000, 199_999, false),
+        ("shared", 200_000, 199_999, true),
+        ("size", 4_194_304, 4_194_304, false),
+        ("size", 4_194_305, 4_194_305, true),
+    ] {
+        let entry = ws.lookup("t", name).unwrap();
+        let run = || run_entry(&ws, entry, vec![Value::Int(n)], Native::Typed, None);
+        run();
+        let before = counting::bigs();
+        let (out, stats) = run();
+        let after = counting::bigs();
+        assert!(stats.entry_typed);
+        assert_eq!(out.result, Ok(format!("Int({expected})")));
+        assert_eq!(after > before, allocates, "{name}({n})");
+    }
+}
+
+#[test]
+fn scalar_fills_keep_step_locations_and_the_counter_after_the_loop() {
+    let src = program(
+        r#"
+function flags() -> I64 {
+  var xs: List<Bool> = []
+  var i = 0
+  while i <= 64 {
+    xs = list_push<Bool>(xs, true)
+    i = i + 1
+  }
+  xs = list_set<Bool>(xs, 1, false)
+  if xs[0] && !xs[1] && xs[64] {
+    return i + list_length<Bool>(xs)
+  }
+  return -1
+}
+function two(n: I64) -> I64 {
+  var a: List<I64> = []
+  var i = 0
+  while i < 95 {
+    a = list_push<I64>(a, n)
+    i = i + 1
+  }
+  var b: List<F64> = []
+  var j = 0
+  while j < 64 {
+    b = list_push<F64>(b, 1.25)
+    j = j + 1
+  }
+  a = list_push<I64>(a, j)
+  if b[63] == 1.25 {
+    return a[94] + a[95] + i + j
+  }
+  return -1
+}
+function narrow() -> I64 {
+  var xs: List<U8> = []
+  var i = 0
+  while i < 64 {
+    xs = list_push<U8>(xs, 254)
+    i = i + 1
+  }
+  return int_of_u8(xs[63])
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for (name, args, expected) in [
+        ("flags", vec![], 130),
+        ("two", vec![Value::Int(-3)], 220),
+        ("narrow", vec![], 254),
+    ] {
+        let entry = ws.lookup("t", name).unwrap();
+        let full = agree_in_every_mode(&ws, entry, &args, None, name);
+        assert_eq!(full.result, Ok(format!("Int({expected})")), "{name}");
+        for limit in 1..=full.steps {
+            agree_in_every_mode(&ws, entry, &args, Some(limit), name);
+            no_leak(&ws, entry, &args, Native::Typed, Some(limit), name);
+        }
+    }
+}
+
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+#[test]
+fn large_fills_allocate_once_and_only_after_the_last_step() {
+    let src = program(
+        r#"
+function fill() -> I64 {
+  var xs: List<I64> = []
+  var i = 0
+  while i < 250000 {
+    xs = list_push<I64>(xs, 42)
+    i = i + 1
+  }
+  return xs[249999]
+}
+"#,
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    if ws.audits_proofs() {
+        return;
+    }
+    let entry = ws.lookup("t", "fill").unwrap();
+    let run = |limit| run_entry(&ws, entry, vec![], Native::Typed, limit).0;
+    let full = run(None);
+    assert_eq!(full.result, Ok("Int(42)".into()));
+    let before = counting::bigs();
+    assert!(run(Some(full.steps - 1)).result.is_err());
+    assert_eq!(counting::bigs(), before);
+    assert_eq!(run(Some(full.steps)), full);
+    assert_eq!(counting::bigs(), before + 1);
+}

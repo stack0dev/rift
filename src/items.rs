@@ -751,6 +751,37 @@ impl Items {
         fresh
     }
 
+    /// Build a flat list from one scalar. No list exists until the
+    /// source loop has taken all its steps.
+    pub(crate) fn filled(value: &Value, len: usize) -> Items {
+        if len == 0 {
+            return Items::new();
+        }
+        let mut items = Items::allocate(Kind::of(value), len);
+        // SAFETY: The new allocation is unique. Its element kind, size and
+        // alignment follow from the same tag as the write. Each arm writes
+        // exactly len initialized elements before publishing the length.
+        unsafe {
+            let data = items.data();
+            match value {
+                Value::Bool(b) => data.write_bytes(u8::from(*b), len),
+                Value::Int(n) => {
+                    for i in 0..len {
+                        data.cast::<i64>().add(i).write(*n);
+                    }
+                }
+                Value::F64(n) => {
+                    for i in 0..len {
+                        data.cast::<f64>().add(i).write(*n);
+                    }
+                }
+                _ => unreachable!("list fill requires a scalar"),
+            }
+            items.set_len(len);
+        }
+        items
+    }
+
     /// A list of `kind` from the words of a flat slice.
     fn from_words<T: Copy>(kind: Kind, words: &[T]) -> Items {
         debug_assert_eq!(std::mem::size_of::<T>(), kind.size());
@@ -1638,6 +1669,39 @@ pub(crate) mod tests {
         let r = f();
         MIXING.with(|m| m.set(false));
         r
+    }
+
+    #[test]
+    fn scalar_fills_initialize_all_slots_and_preserve_float_bits() {
+        for value in [
+            Value::Bool(false),
+            Value::Bool(true),
+            Value::Int(i64::MIN),
+            Value::Int(73),
+            Value::F64(-0.0),
+            Value::F64(f64::from_bits(0x7ff8_0000_0000_0001)),
+        ] {
+            for len in [0, 1, 3, 65] {
+                let mut list = Items::filled(&value, len);
+                assert_eq!(list.len(), len);
+                assert_eq!(
+                    list.kind(),
+                    if len == 0 {
+                        Kind::Empty
+                    } else {
+                        Kind::of(&value)
+                    }
+                );
+                for i in 0..len {
+                    match (&value, list.get(i).unwrap()) {
+                        (Value::F64(a), Value::F64(b)) => assert_eq!(a.to_bits(), b.to_bits()),
+                        (a, b) => assert_eq!(*a, b),
+                    }
+                }
+                list.push(value.clone());
+                assert_eq!(list.len(), len + 1);
+            }
+        }
     }
 
     /// A seeded generator, so a failure repeats.

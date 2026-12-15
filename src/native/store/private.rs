@@ -35,6 +35,7 @@ impl Copies {
         let original = typed_form(ws, id);
         let mut optimized = None;
         if !ws.audits_proofs() {
+            optimized = crate::tir::fill::lower(original, ws);
             for pass in [
                 crate::tir::direct::lower,
                 crate::tir::split::lower,

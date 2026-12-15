@@ -50,6 +50,11 @@ mod borrow;
     any(target_os = "macos", target_os = "linux")
 ))]
 pub(crate) mod direct;
+#[cfg(all(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    any(target_os = "macos", target_os = "linux")
+))]
+pub(crate) mod fill;
 mod lend;
 mod live;
 pub(crate) mod loops;
@@ -85,7 +90,7 @@ pub use lower::{finish, lower_body, lower_tests};
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
 ))]
-pub(crate) use own::insert as insert_ownership;
+pub(crate) use own::{compact, insert as insert_ownership};
 pub use prove::Proofs;
 pub use qualify::{Answer, Answers, Qualified, Start, qualifies};
 pub use verify::verify;

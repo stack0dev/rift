@@ -1,0 +1,45 @@
+module ranges
+
+function scan(lo: I64, hi: I64) -> I64 {
+  var sum = 0
+  for i in list_range(lo, hi) {
+    sum = sum + i
+  }
+  return sum
+}
+
+function first(lo: I64, hi: I64) -> I64 {
+  for i in list_range(lo, hi) {
+    if i % 1024 == 0 {
+      return i
+    }
+  }
+  return -1
+}
+
+function shared(lo: I64, hi: I64) -> I64 {
+  const xs = list_range(lo, hi)
+  var sum = 0
+  for i in xs {
+    sum = sum + i
+  }
+  return sum + xs[0]
+}
+
+function main() -> Result<Unit, Text>
+effects { env, io }
+{
+  const args = program_args()
+  const lo = option_unwrap_or<I64>(int_of_text(args[1]), 0)
+  const hi = option_unwrap_or<I64>(int_of_text(args[2]), 0)
+  if args[0] == "scan" {
+    print(text_of_int(scan(lo, hi)))
+  } else if args[0] == "first" {
+    print(text_of_int(first(lo, hi)))
+  } else if args[0] == "shared" {
+    print(text_of_int(shared(lo, hi)))
+  } else {
+    return Err("select scan, first or shared")
+  }
+  return Ok(())
+}

@@ -27,64 +27,79 @@ pub(crate) fn fold(f: &Func) -> Option<Func> {
         let Some((n, final_sum, step)) = series(f, &facts, &info) else {
             continue;
         };
-        let End::Branch { then, .. } = &info.header.end else {
-            continue;
-        };
         let g = copy.get_or_insert_with(|| f.clone());
         let index = usize::from(info.header.params[1] == info.counter);
         let sum = 1 - index;
-        let mut emit = |value| {
-            let v = Val(g.kinds.len() as u32);
-            g.kinds.push(Kind::Int(IntKind::I64));
-            g.blocks[info.entry].insts.push(Inst {
-                dst: Some(v),
-                op: Op::Const(Const::Int(value)),
-                span: step.span,
-            });
-            v
-        };
-        // Run the short prefix before the first test. The remaining
-        // count is a multiple of GROUP. Both header parameters have
-        // their original final values when the test becomes false.
-        let start = emit(n.rem_euclid(GROUP));
-        let total = emit(final_sum);
-        let stride = emit(GROUP);
-        let entry = &mut g.blocks[info.entry];
-        let End::Jump(init) = &mut entry.end else {
+        let body = count_steps(g, &info, n, &[step])?;
+        let total = int_constant(g, info.entry, final_sum, step);
+        let End::Jump(init) = &mut g.blocks[info.entry].end else {
             return None;
         };
-        init.args[index] = start;
         init.args[sum] = total;
-        entry.insts.extend(std::iter::repeat_n(
-            step.clone(),
-            (n.rem_euclid(GROUP)) as usize,
-        ));
-
-        let body = &mut g.blocks[then.block.0 as usize];
-        body.insts = vec![step.clone(); GROUP as usize];
-        let End::Jump(back) = &mut body.end else {
+        let End::Jump(back) = &mut g.blocks[body].end else {
             return None;
         };
         back.args[sum] = info.header.params[sum];
-        body.insts.push(Inst {
-            dst: Some(back.args[index]),
-            op: Op::IntArith {
-                kind: IntKind::I64,
-                op: Arith::Add,
-                a: info.counter,
-                b: stride,
-                proved: Proved {
-                    overflow: true,
-                    zero: false,
-                },
-            },
-            span: step.span,
-        });
     }
     let mut g = copy?;
     super::own::compact(&mut g);
     super::verify(&g, false).ok()?;
     Some(g)
+}
+
+fn int_constant(g: &mut Func, block: usize, value: i64, at: &Inst) -> Val {
+    let v = Val(g.kinds.len() as u32);
+    g.kinds.push(Kind::Int(IntKind::I64));
+    g.blocks[block].insts.push(Inst {
+        dst: Some(v),
+        op: Op::Const(Const::Int(value)),
+        span: at.span,
+    });
+    v
+}
+
+/// Keep the steps of a loop whose other work the caller has proved
+/// safe to replace. Count a short prefix first. Then each pass takes
+/// a whole group of steps in the original order and advances by that
+/// many iterations. The counter ends at n.
+pub(super) fn count_steps(g: &mut Func, info: &Loop, n: i64, steps: &[&Inst]) -> Option<usize> {
+    let End::Branch { then, .. } = &info.header.end else {
+        return None;
+    };
+    let index = info.header.params.iter().position(|&v| v == info.counter)?;
+    let at = *steps.first()?;
+    let group = (GROUP / steps.len() as i64).max(1);
+    let prefix = n % group;
+    let start = int_constant(g, info.entry, prefix, at);
+    let stride = int_constant(g, info.entry, group, at);
+    let entry = &mut g.blocks[info.entry];
+    let End::Jump(init) = &mut entry.end else {
+        return None;
+    };
+    init.args[index] = start;
+    let repeat = |n: i64| (0..n).flat_map(|_| steps.iter().copied().cloned());
+    entry.insts.extend(repeat(prefix));
+    let id = then.block.0 as usize;
+    let body = &mut g.blocks[id];
+    body.insts = repeat(group).collect();
+    let End::Jump(back) = &body.end else {
+        return None;
+    };
+    body.insts.push(Inst {
+        dst: Some(back.args[index]),
+        op: Op::IntArith {
+            kind: IntKind::I64,
+            op: Arith::Add,
+            a: info.counter,
+            b: stride,
+            proved: Proved {
+                overflow: true,
+                zero: false,
+            },
+        },
+        span: at.span,
+    });
+    Some(id)
 }
 
 // Evaluate each linear intermediate at both ends of the iteration

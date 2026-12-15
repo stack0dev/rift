@@ -1,0 +1,61 @@
+module fills
+
+function flags(value: Bool) -> I64 {
+  var items: List<Bool> = []
+  var i = 0
+  while i < 4000000 {
+    items = list_push<Bool>(items, value)
+    i = i + 1
+  }
+  var count = 0
+  for flag in items {
+    if flag {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+function numbers(value: I64) -> I64 {
+  var items: List<I64> = []
+  var i = 0
+  while i < 2000000 {
+    items = list_push<I64>(items, value)
+    i = i + 1
+  }
+  var sum = 0
+  for n in items {
+    sum = sum + n
+  }
+  return sum
+}
+
+function varying() -> I64 {
+  var items: List<I64> = []
+  var i = 0
+  while i < 2000000 {
+    items = list_push<I64>(items, i)
+    i = i + 1
+  }
+  var sum = 0
+  for n in items {
+    sum = sum + n
+  }
+  return sum
+}
+
+function main() -> Result<Unit, Text>
+effects { env, io }
+{
+  const name = program_args()[0]
+  if name == "flags" {
+    print(text_of_int(flags(true)))
+  } else if name == "numbers" {
+    print(text_of_int(numbers(7)))
+  } else if name == "varying" {
+    print(text_of_int(varying()))
+  } else {
+    return Err("select flags, numbers or varying")
+  }
+  return Ok(())
+}

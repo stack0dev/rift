@@ -119,7 +119,7 @@ fn moves(func: &mut Func) {
 
 /// Numbers the values of `func` again, in their order, without the values that nothing
 /// defines.
-pub(super) fn compact(func: &mut Func) {
+pub(crate) fn compact(func: &mut Func) {
     let n = func.kinds.len();
     let mut defined = vec![false; n];
     for &p in &func.params {

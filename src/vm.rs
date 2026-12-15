@@ -859,6 +859,8 @@ pub enum Builtin {
     SplitGetOr,
     SplitSet,
     IntRemoving,
+    RangeLength,
+    ListFill,
 }
 
 impl Builtin {
@@ -1051,6 +1053,8 @@ pub(crate) const INTRINSICS: &[Row] = {
         rust("split.set", B::SplitSet, &[T, R, I, I, T], VALUE, OK),
         rust("split.second", B::SplitSecond, &[R, I, I], VALUE, FAILS),
         rust("split.field", B::SplitField, &[R, I, I], VALUE, OK),
+        rust("list.fill", B::ListFill, &[T, I], VALUE, OK),
+        rust("range.length", B::RangeLength, &[I, I], INT, FAILS),
         rust("int.removing", B::IntRemoving, &[R, R], VALUE, OK),
     ]
 };
@@ -1899,6 +1903,8 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         }
         Builtin::JsonPush => stream::json_push(args.take(0), args.take(1)),
         Builtin::JsonFinish => stream::json_finish(args.read(0)),
+        Builtin::ListFill => list_fill(args.take(0), int(args, 1)),
+        Builtin::RangeLength => Value::Int(range_length(int(args, 0), int(args, 1))?),
         Builtin::IntRemoving => text::optional_int(text::int_removing(args.read(0), args.read(1))),
         Builtin::SplitSource => args.read(0).clone(),
         Builtin::SplitEnd => {
@@ -3026,6 +3032,29 @@ pub(crate) fn list_remove(items: Value, index: i64) -> Result<Value, String> {
     let i = in_list(index, list.len())?;
     list.remove(i);
     Ok(Value::List(list))
+}
+
+pub(crate) fn list_fill(value: Value, n: i64) -> Value {
+    Value::List(Items::filled(
+        &value,
+        usize::try_from(n).expect("nonnegative fill length"),
+    ))
+}
+
+/// The native runner can skip a private range allocation up to this many
+/// elements. Larger ranges keep the original allocation and its error.
+pub(crate) const MAX_PRIVATE_RANGE: i64 = 1 << 22;
+
+pub(crate) fn range_length(start: i64, end: i64) -> Result<i64, String> {
+    if end <= start {
+        return Ok(0);
+    }
+    if let Some(len) = end.checked_sub(start)
+        && len <= MAX_PRIVATE_RANGE
+    {
+        return Ok(len);
+    }
+    Ok(list_range(start, end)?.as_list().len() as i64)
 }
 
 pub(crate) fn list_range(start: i64, end: i64) -> Result<Value, String> {

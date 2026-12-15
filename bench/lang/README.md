@@ -20,6 +20,35 @@ need a separate model and time budget.
 Shared runners can have different loads and CPUs. Use the same idle host and tool
 versions to measure a change.
 
+### Range loops and list construction in the native runner
+
+Save the older release binary as `target/rift-before`. Build the new
+revision. Use the same host and an unused output path.
+
+```sh
+cargo build --release
+python3 -B bench/lang/lists.py --baseline target/rift-before --output target/lists.csv
+```
+
+The [range program](controls/ranges.rift) reads the bounds from the
+command line. The input contains four million integers starting at 17.
+`scan` sums all the integers. `first` stops at the first multiple of
+1,024. `shared` adds the first list element to the sum after the loop.
+This last read requires the list.
+
+The [list program](controls/fills.rift) builds and reads each list.
+`flags` counts four million true values. `numbers` sums two million
+copies of 7. The control `varying` sums two million distinct integers.
+The runner also measures three programs from the core suite.
+[sieve](rift/sieve.rift) fills a list with false values.
+[records](rift/records.rift) uses constant range bounds.
+[loop](rift/loop.rift) computes a fixed sum.
+
+Each build runs once before measurement. The runner then measures
+21 pairs per program in random order within each pair. It checks the
+sum against the arithmetic series formula. Each sample includes startup
+and compilation.
+
 ### Direct function calls in the native runner
 
 Save the older release binary as `target/rift-before`. Build the new
@@ -274,11 +303,20 @@ The native compiler can also call a known function directly inside
 `list_find`. Its arguments and result must be scalars. It can capture
 numbers, booleans and values that it only reads.
 
-The native compiler can also calculate each integer in a `list_range`
-loop from the start and the index. This saves a temporary list in
-`records`. The loop must have constant bounds and a length from 1 to
-4,194,304. The compiler keeps the list if another operation reads it.
-Proof audits keep the original range checks.
+The native compiler can calculate each integer in a `list_range` loop
+from the start and the index. The bounds can come from input.
+The loop must check the index against the length before each read.
+The runner can skip the allocation for up to 4,194,304 integers.
+It can also skip the allocation if only the length is needed.
+Larger ranges still use the original allocation check. The compiler
+keeps the list if another operation reads it. Proof audits use the
+original code.
+
+For a fixed loop that appends the same integer, Boolean or floating-point
+value to an empty list, the native runner can allocate the list once.
+The loop must append 64 to 8,388,608 elements. The runner first counts
+the original steps. If the step limit stops the loop, it skips the
+allocation. A loop that changes the value on each pass keeps its pushes.
 
 In `loop` and `weighted`, the native and C backends can take the remainder
 once after the loop. The loop must run a known positive number of times.

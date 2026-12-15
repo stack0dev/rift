@@ -1,11 +1,11 @@
-//! A for loop over a private constant range needs only its start and
-//! length. Keep the step at list_range and all steps inside the loop.
+//! A private range needs only its start and length. Check dynamic bounds
+//! at the original call site. Keep its step and all steps inside the loop.
 use crate::check::IntKind;
 use crate::compile::{Arith, Rel};
 use crate::tir::loops::Facts;
 use crate::tir::{Const, End, Func, Kind, Op, Proved, Val};
-use crate::vm::Builtin;
-use std::collections::{HashMap, HashSet};
+use crate::vm::{Builtin, MAX_PRIVATE_RANGE};
+use std::collections::HashMap;
 
 pub(super) fn lower(f: &Func) -> Option<Func> {
     let mut ranges = HashMap::new();
@@ -13,26 +13,110 @@ pub(super) fn lower(f: &Func) -> Option<Func> {
         if let Op::CallExtern {
             builtin: Some(Builtin::ListRange),
             args,
+            func,
             ..
         } = &inst.op
         {
-            ranges.insert(inst.dst?, (args[0], args[1]));
+            ranges.insert(inst.dst?, (*func, args[0], args[1]));
         }
     }
     if ranges.is_empty() {
         return None;
     }
-    let facts = Facts::collect(f);
-    let drops: HashSet<_> = f
-        .blocks
-        .iter()
-        .flat_map(|b| &b.insts)
-        .filter_map(|i| match i.op {
-            Op::Drop { a } => Some(a),
-            _ => None,
-        })
-        .collect();
-    let mut replacements = HashMap::new();
+    let mut facts = Facts::collect(f);
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Op::Drop { a } = inst.op {
+            facts.uses[a.0 as usize] -= 1;
+        }
+    }
+    // Each entry replaces a definition or removes it and its drops.
+    let mut edits = HashMap::new();
+    let guarded = guarded_reads(f, &facts);
+    for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        let Op::ListLen { list } = inst.op else {
+            continue;
+        };
+        let Some(&(func, start, end)) = ranges.get(&list) else {
+            continue;
+        };
+        let length = inst.dst?;
+        let length_op = match (facts.int(start), facts.int(end)) {
+            (Some(lo), Some(hi)) => {
+                let len = hi.saturating_sub(lo).max(0);
+                if len > MAX_PRIVATE_RANGE {
+                    continue;
+                }
+                Op::Const(Const::Int(len))
+            }
+            _ => Op::CallExtern {
+                func,
+                builtin: Some(Builtin::RangeLength),
+                types: Box::new([]),
+                borrows: Builtin::RangeLength.row().reads(),
+                args: vec![start, end],
+            },
+        };
+        // The list can have one length read and at most one element
+        // read. The latter must be guarded by this exact length.
+        match facts.uses[list.0 as usize] {
+            1 => {}
+            2 => {
+                let Some(&(item, index)) = guarded.get(&length) else {
+                    continue;
+                };
+                // 0 <= index < end - start, hence start + index fits I64.
+                let value = Op::IntArith {
+                    kind: IntKind::I64,
+                    op: Arith::Add,
+                    a: index,
+                    b: start,
+                    proved: Proved {
+                        overflow: true,
+                        zero: false,
+                    },
+                };
+                edits.insert(item, Some((item, value)));
+            }
+            _ => continue,
+        }
+        // A constant belongs at the original length read. Moving it
+        // before the loop extends its register lifetime. A dynamic
+        // length can fail and must run at the original allocation site.
+        let (keep, discard) = if matches!(length_op, Op::Const(_)) {
+            (length, list)
+        } else {
+            (list, length)
+        };
+        edits.insert(keep, Some((length, length_op)));
+        edits.insert(discard, None);
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let mut body = f.clone();
+    for block in &mut body.blocks {
+        block.insts.retain_mut(|inst| {
+            if let Op::Drop { a } = inst.op {
+                return !edits.contains_key(&a);
+            }
+            match inst.dst.and_then(|dst| edits.get(&dst)) {
+                Some(Some((dst, op))) => {
+                    inst.dst = Some(*dst);
+                    inst.op = op.clone();
+                    true
+                }
+                Some(None) => false,
+                None => true,
+            }
+        });
+    }
+    crate::tir::compact(&mut body);
+    crate::tir::verify(&body, false).ok()?;
+    Some(body)
+}
+
+fn guarded_reads(f: &Func, facts: &Facts) -> HashMap<Val, (Val, Val)> {
+    let mut reads = HashMap::new();
     for (bi, header) in f.blocks.iter().enumerate() {
         let End::Branch { cond, then, .. } = &header.end else {
             continue;
@@ -41,71 +125,25 @@ pub(super) fn lower(f: &Func) -> Option<Func> {
             kind: Kind::Int(IntKind::I64),
             rel: Rel::Lt,
             a: index,
-            b: length,
+            b: bound,
         }) = facts.def(*cond)
         else {
             continue;
         };
-        let Some(&Op::ListLen { list }) = facts.def(length) else {
-            continue;
-        };
-        let Some(&(start, end)) = ranges.get(&list) else {
-            continue;
-        };
-        let (Some(lo), Some(hi)) = (facts.int(start), facts.int(end)) else {
-            continue;
-        };
-        let Some(len) = hi.checked_sub(lo) else {
-            continue;
-        };
         let body = then.block.0 as usize;
-        // A length, one guarded read and a drop are the only uses.
-        // Keep the ordinary allocation error path for oversized ranges.
-        if !(1..=1 << 22).contains(&len)
-            || facts.uses[list.0 as usize] != 3
-            || facts.incoming[body].len() != 1
-            || !drops.contains(&list)
-            || !nonnegative(&facts, bi, &header.params, index)
+        if let Some(&Op::ListLen { list }) = facts.def(bound)
+            && facts.incoming[body].len() == 1
+            && nonnegative(facts, bi, &header.params, index)
+            && let Some(item) = f.blocks[body]
+                .insts
+                .iter()
+                .find(|i| i.op == Op::ListGet { list, index })
+                .and_then(|i| i.dst)
         {
-            continue;
-        }
-        let Some(item) = f.blocks[body]
-            .insts
-            .iter()
-            .find(|i| i.op == Op::ListGet { list, index })
-            .and_then(|i| i.dst)
-        else {
-            continue;
-        };
-        // Keep the owned slot and drop. An empty list uses the static header.
-        replacements.insert(list, Op::MakeList { items: Vec::new() });
-        replacements.insert(length, Op::Const(Const::Int(len)));
-        // 0 <= index < hi - lo, hence lo + index fits I64.
-        replacements.insert(
-            item,
-            Op::IntArith {
-                kind: IntKind::I64,
-                op: Arith::Add,
-                a: index,
-                b: start,
-                proved: Proved {
-                    overflow: true,
-                    zero: false,
-                },
-            },
-        );
-    }
-    if replacements.is_empty() {
-        return None;
-    }
-    let mut body = f.clone();
-    for inst in body.blocks.iter_mut().flat_map(|b| &mut b.insts) {
-        if let Some(op) = inst.dst.and_then(|dst| replacements.remove(&dst)) {
-            inst.op = op;
+            reads.insert(bound, (item, index));
         }
     }
-    crate::tir::verify(&body, false).ok()?;
-    Some(body)
+    reads
 }
 
 // On every edge the index either starts at zero or advances by one.
@@ -139,14 +177,16 @@ mod tests {
     use crate::store::Workspace;
 
     #[test]
-    fn require_a_private_range_with_a_small_constant_length() {
+    fn only_private_ranges_with_a_checked_or_small_length() {
         for (end, result, expected) in [
             ("8", "sum", true),
-            ("3", "sum", false),
-            ("0", "sum", false),
+            ("3", "sum", true),
+            ("0", "sum", true),
             ("4194308", "sum", false),
-            ("n", "sum", false),
+            ("n", "sum", true),
             ("8", "sum + xs[0]", false),
+            ("n", "sum + xs[0]", false),
+            ("n", "sum + list_length<I64>(xs)", false),
         ] {
             let src = format!(
                 "module t
