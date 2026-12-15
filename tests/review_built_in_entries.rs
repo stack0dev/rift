@@ -1577,3 +1577,46 @@ function repeat(n: I64, sep: Text) -> Text {
         }
     }
 }
+
+#[test]
+fn decimal_joins_preserve_steps_and_drop_buffers_on_stops() {
+    for item in [
+        "text_of_int(i - 2)",
+        r#""名" + text_of_int(i - 2)"#,
+        r#"text_of_int(i - 2) + "!""#,
+        r#"f"名{i - 2}!""#,
+        r#"prefix + text_of_int(i - 2)"#,
+        r#"text_of_int(i - 2) + prefix"#,
+        r#""名" + text_of_int(10 / (i - 2))"#,
+        r#"text_of_int(-9223372036854775807 - 1)"#,
+    ] {
+        let src = program(&format!(
+            r#"
+function joined(n: I64, prefix: Text) -> Text {{
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {{
+    parts = list_push<Text>(parts, {item})
+    i = i + 1
+  }}
+  return text_join(parts, "∕") + prefix
+}}"#
+        ));
+        let ws = workspace(&[("t.rift", &src)]);
+        let entry = ws.lookup("t", "joined").unwrap();
+        for n in [0, 1, 5] {
+            let args = [Value::Int(n), Value::text("界")];
+            let case = format!("{item}, n={n}");
+            let full = agree_in_every_mode(&ws, entry, &args, None, &case);
+            assert_eq!(
+                full.result.is_err(),
+                n == 5 && item.contains("10 /"),
+                "{case}"
+            );
+            for limit in 1..=full.steps {
+                agree_in_every_mode(&ws, entry, &args, Some(limit), &case);
+                no_leak(&ws, entry, &args, Native::Typed, Some(limit), &case);
+            }
+        }
+    }
+}

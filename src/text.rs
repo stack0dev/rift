@@ -518,21 +518,41 @@ pub fn part(p: &str, ascii: bool) -> Value {
 /// The decimal digits of `n`, after a `-` when it is negative, written at the end of
 /// `buf`: what `format!("{n}")` writes, without the formatting machinery.
 pub fn int_digits(n: i64, buf: &mut [u8; 20]) -> &str {
+    std::str::from_utf8(int_digit_bytes(n, buf)).expect("digits and `-` are ASCII")
+}
+
+/// A byte buffer can take the digits without validating each integer as UTF-8.
+#[inline]
+pub(crate) fn int_digit_bytes(n: i64, buf: &mut [u8; 20]) -> &[u8] {
+    // Write two digits per division. Only the leading group may be one digit.
+    const PAIRS: [[u8; 2]; 100] = {
+        let mut pairs = [[0; 2]; 100];
+        let mut i = 0;
+        while i < pairs.len() {
+            pairs[i] = [b'0' + (i / 10) as u8, b'0' + (i % 10) as u8];
+            i += 1;
+        }
+        pairs
+    };
     let mut at = buf.len();
     let mut u = n.unsigned_abs();
-    loop {
+    while u >= 100 {
+        at -= 2;
+        buf[at..at + 2].copy_from_slice(&PAIRS[(u % 100) as usize]);
+        u /= 100;
+    }
+    if u < 10 {
         at -= 1;
-        buf[at] = b'0' + (u % 10) as u8;
-        u /= 10;
-        if u == 0 {
-            break;
-        }
+        buf[at] = b'0' + u as u8;
+    } else {
+        at -= 2;
+        buf[at..at + 2].copy_from_slice(&PAIRS[u as usize]);
     }
     if n < 0 {
         at -= 1;
         buf[at] = b'-';
     }
-    std::str::from_utf8(&buf[at..]).expect("digits and `-` are ASCII")
+    &buf[at..]
 }
 
 /// Text written by `format_args!`, kept on the stack when it fits, so that the `Text`
@@ -655,6 +675,8 @@ mod tests {
             values.extend([x - 1, x, x + 1, -x]);
             x *= 10;
         }
+        // Cover every pair of digits, including zeros inside a number.
+        values.extend(-10_000..=10_000);
         for n in values {
             let mut buf = [0; 20];
             assert_eq!(super::int_digits(n, &mut buf), format!("{n}"));

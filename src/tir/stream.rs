@@ -101,8 +101,12 @@ pub(crate) fn lower(f: &Func, audit: bool) -> Option<Func> {
                     let tail = &mut g.blocks[exit].insts;
                     let pos = tail.iter().position(|i| i.dst == Some(sep))?;
                     let literal = tail.remove(pos);
+                    let span = literal.span;
                     g.blocks[entry].insts.push(literal);
-                    let push = pieces(&mut g.blocks[body].insts, &facts, list, out, value, sep)
+                    let push = pieces(&mut g.blocks[body].insts, &facts, out, value)
+                        .map(|parts| {
+                            join_parts(g, &facts, [entry, body, exit], list, sep, parts, span)
+                        })
                         .unwrap_or((Builtin::JoinPush, vec![list, sep, value]));
                     (push, (Builtin::JoinFinish, vec![list, sep]))
                 }
@@ -269,59 +273,68 @@ impl Consumer {
     }
 }
 
-/// Write (a + b) + c without allocating the two intermediate texts.
-/// Only move reads across literals, steps and drops of these same parts.
-fn pieces(
-    insts: &mut Vec<Inst>,
-    facts: &Facts,
-    list: Val,
-    out: Val,
-    value: Val,
-    sep: Val,
-) -> Option<(Builtin, Vec<Val>)> {
-    let &Op::Concat { a: ab, b: c } = facts.def(value)? else {
-        return None;
+/// The decimal entry writes the digits between two texts. Either text
+/// can be absent. The three-text entry always needs both.
+struct Pieces {
+    prefix: Option<Val>,
+    middle: Val,
+    suffix: Option<Val>,
+    kind: Builtin,
+}
+
+/// Fuse (a + b) + c, or a decimal with zero or one adjacent text. Only
+/// move reads across literals, steps and drops of these same parts.
+fn pieces(insts: &mut Vec<Inst>, facts: &Facts, out: Val, value: Val) -> Option<Pieces> {
+    let decimal = |v| match facts.def(v)? {
+        Op::CallExtern {
+            builtin: Some(Builtin::TextOfInt),
+            args,
+            ..
+        } => Some(args[0]),
+        _ => None,
     };
-    let &Op::Concat { a, b } = facts.def(ab)? else {
-        return None;
+    let (prefix, middle, suffix, pair) = match *facts.def(value)? {
+        Op::Concat { a, b } => match facts.def(a) {
+            Some(&Op::Concat { a: x, b: y }) => (Some(x), y, Some(b), Some(a)),
+            _ if decimal(b).is_some() => (Some(a), b, None, None),
+            _ => (None, a, Some(b), None),
+        },
+        _ => (None, value, None, None),
     };
     let pos = |v| insts.iter().position(|i| i.dst == Some(v));
-    let (lo, mid, hi) = (pos(ab)?, pos(value)?, pos(out)?);
-    if !(lo < mid && mid < hi)
-        || facts.uses[value.0 as usize] != 1
-        || facts.uses[ab.0 as usize] != 2
-        || !insts[lo..hi]
-            .iter()
-            .any(|i| matches!(i.op, Op::Drop {a} if a == ab))
-    {
+    let (lo, mid, hi) = (pos(pair.unwrap_or(value))?, pos(value)?, pos(out)?);
+    let private = |v: Val| {
+        facts.uses[v.0 as usize] == 2
+            && insts[lo..hi]
+                .iter()
+                .any(|i| matches!(i.op, Op::Drop { a } if a == v))
+    };
+    if lo > mid || mid >= hi || pair.is_some_and(|v| !private(v)) {
         return None;
     }
     for i in &insts[lo + 1..hi] {
         match i.op {
             Op::Step | Op::ConstValue(_) => {}
             Op::Concat { .. } if i.dst == Some(value) => {}
-            Op::Drop { a: v } if [a, b, c, ab].contains(&v) => {}
+            Op::Drop { a } if [prefix, Some(middle), suffix, pair].contains(&Some(a)) => {}
             _ => return None,
         }
     }
-    let mut remove = vec![ab, value];
-    let mut kind = Builtin::JoinThree;
-    let mut middle = b;
-    if let Some(Op::CallExtern {
-        builtin: Some(Builtin::TextOfInt),
-        args,
-        ..
-    }) = facts.def(b)
-        && facts.uses[b.0 as usize] == 2
-        && pos(b).is_some()
-        && insts[lo..hi]
-            .iter()
-            .any(|i| matches!(i.op, Op::Drop {a} if a == b))
+    let mut remove = vec![value];
+    remove.extend(pair);
+    let (kind, middle) = if let Some(n) = decimal(middle)
+        && pos(middle).is_some()
+        && (middle == value || private(middle))
     {
-        middle = args[0];
-        kind = Builtin::JoinDecimal;
-        remove.push(b);
-    }
+        if middle != value {
+            remove.push(middle);
+        }
+        (Builtin::JoinDecimal, n)
+    } else if pair.is_some() {
+        (Builtin::JoinThree, middle)
+    } else {
+        return None;
+    };
     let mut drops = Vec::new();
     let mut rewritten = Vec::with_capacity(insts.len());
     for (k, i) in std::mem::take(insts).into_iter().enumerate() {
@@ -340,7 +353,75 @@ fn pieces(
         }
     }
     *insts = rewritten;
-    Some((kind, vec![list, sep, a, middle, c]))
+    Some(Pieces {
+        prefix,
+        middle,
+        suffix,
+        kind,
+    })
+}
+
+/// Keep immutable prefix and suffix literals for the whole loop. Only
+/// move a literal that the push alone reads and the body itself drops.
+fn join_parts(
+    g: &mut Func,
+    facts: &Facts,
+    [entry, body, exit]: [usize; 3],
+    list: Val,
+    sep: Val,
+    parts: Pieces,
+    span: super::Span,
+) -> (Builtin, Vec<Val>) {
+    let mut empty = None;
+    let mut text = |part: Option<Val>| {
+        if let Some(v) = part {
+            let insts = &mut g.blocks[body].insts;
+            if facts.uses[v.0 as usize] == 2
+                && let Some(i) = insts
+                    .iter()
+                    .position(|i| i.dst == Some(v) && matches!(i.op, Op::ConstValue(_)))
+                && let Some(j) = insts
+                    .iter()
+                    .position(|i| matches!(i.op, Op::Drop { a } if a == v))
+            {
+                // The definition precedes its drop. Remove the drop first.
+                let drop = insts.remove(j);
+                let literal = insts.remove(i);
+                g.blocks[entry].insts.push(literal);
+                g.blocks[exit].insts.insert(0, drop);
+            }
+            return v;
+        }
+        *empty.get_or_insert_with(|| {
+            let v = Val(g.kinds.len() as u32);
+            g.kinds.push(Kind::Value);
+            g.blocks[entry].insts.push(Inst {
+                dst: Some(v),
+                op: Op::ConstValue(g.values.len() as u32),
+                span,
+            });
+            g.values.push(Value::text(""));
+            g.blocks[exit].insts.insert(
+                0,
+                Inst {
+                    dst: None,
+                    op: Op::Drop { a: v },
+                    span,
+                },
+            );
+            v
+        })
+    };
+    (
+        parts.kind,
+        vec![
+            list,
+            sep,
+            text(parts.prefix),
+            parts.middle,
+            text(parts.suffix),
+        ],
+    )
 }
 
 #[cfg(test)]
@@ -376,6 +457,59 @@ mod tests {
                     .flat_map(|b| &b.insts)
                     .any(|i| matches!(i.op, Op::CallExtern {builtin:Some(b),..} if b == push)),
                 "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn decimal_joins_keep_literals_and_allocations_out_of_the_body() {
+        for item in [
+            "text_of_int(i)",
+            r#""名" + text_of_int(i)"#,
+            r#"text_of_int(i) + "!""#,
+            r#""名" + text_of_int(i) + "!""#,
+        ] {
+            let src = format!(
+                r#"module t
+function go(n: I64) -> Text {{
+  var parts: List<Text> = []
+  var i = 0
+  while i < n {{
+    parts = list_push<Text>(parts, {item})
+    i = i + 1
+  }}
+  return text_join(parts, "|")
+}}"#
+            );
+            let (ws, _) = Workspace::build(vec![("t.rift".into(), src)], 1);
+            let f = ws.typed(ws.lookup("t", "go").unwrap()).unwrap();
+            let g = lower(f, ws.audits_proofs()).expect(item);
+            let body = g
+                .blocks
+                .iter()
+                .find(|b| {
+                    b.insts.iter().any(|i| {
+                        matches!(
+                            i.op,
+                            Op::CallExtern {
+                                builtin: Some(Builtin::JoinDecimal),
+                                ..
+                            }
+                        )
+                    })
+                })
+                .expect(item);
+            assert!(
+                !body.insts.iter().any(|i| matches!(
+                    i.op,
+                    Op::ConstValue(_)
+                        | Op::Concat { .. }
+                        | Op::CallExtern {
+                            builtin: Some(Builtin::TextOfInt),
+                            ..
+                        }
+                )),
+                "{item}"
             );
         }
     }

@@ -9,19 +9,28 @@ use std::fmt::Write;
 /// distinguishes one empty element from an empty list for the next push.
 #[inline]
 pub(crate) fn append<const N: usize>(buf: Value, sep: &Value, parts: [&str; N]) -> Value {
+    append_bytes(buf, sep, parts.map(str::as_bytes))
+}
+
+#[inline]
+fn append_bytes<const N: usize>(buf: Value, sep: &Value, parts: [&[u8]; N]) -> Value {
     let mut bytes = buf.into_bytes();
     for part in parts {
-        bytes.extend_from_slice(part.as_bytes());
+        bytes.extend_from_slice(part);
     }
     bytes.extend_from_slice(sep.as_text().as_bytes());
     Value::Bytes(bytes)
 }
 
 pub(crate) fn decimal(buf: Value, sep: &Value, a: &Value, n: i64, c: &Value) -> Value {
-    append(
+    append_bytes(
         buf,
         sep,
-        [a.as_text(), text::int_digits(n, &mut [0; 20]), c.as_text()],
+        [
+            a.as_text().as_bytes(),
+            text::int_digit_bytes(n, &mut [0; 20]),
+            c.as_text().as_bytes(),
+        ],
     )
 }
 
