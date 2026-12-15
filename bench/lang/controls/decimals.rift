@@ -1,0 +1,41 @@
+module decimals
+
+function lines(denominator: F64, fixed: Bool) -> Text {
+  var out: List<Text> = []
+  var i = -100000
+  while i < 100000 {
+    const value = f64_of_int(i) / denominator
+    const part = if fixed { text_of_f64_fixed(value, 2) } else { text_of_f64(value) }
+    out = list_push<Text>(out, part)
+    i = i + 1
+  }
+  return text_join(out, "\n")
+}
+
+function array(denominator: F64) -> Text {
+  var out: List<Json> = []
+  var i = -100000
+  while i < 100000 {
+    out = list_push<Json>(out, Json.Float(f64_of_int(i) / denominator))
+    i = i + 1
+  }
+  return json_text(Json.Array(out))
+}
+
+function main() -> Result<Unit, Text>
+effects { env, io }
+{
+  const args = program_args()
+  const mode = args[0]
+  match f64_of_text(args[1]) {
+    None => return Err("expected a divisor")
+    Some(denominator) => {
+      if mode == "json" {
+        print(array(denominator))
+      } else {
+        print(lines(denominator, mode == "fixed"))
+      }
+    }
+  }
+  return Ok(())
+}

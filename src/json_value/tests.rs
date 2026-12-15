@@ -901,3 +901,26 @@ fn keys_with_one_hash_remain_distinct_after_the_cache_fills() {
         agrees(&input);
     });
 }
+
+#[test]
+fn short_and_full_precision_floats_keep_their_json_spelling() {
+    for x in [
+        -0.0,
+        0.0001,
+        -1.25,
+        0.1 + 0.2,
+        1e11,
+        1e16,
+        f64::MAX,
+        f64::NAN,
+        f64::INFINITY,
+    ] {
+        let number = Value::variant(super::FLOAT, [Value::F64(x)]);
+        let expected = if x.is_finite() {
+            format!("{x:?}")
+        } else {
+            "null".to_string()
+        };
+        assert_eq!(to_text(&number).as_text(), expected);
+    }
+}

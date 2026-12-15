@@ -286,10 +286,14 @@ pub(crate) fn write_to(out: &mut impl Write, v: &Value) -> bool {
             FLOAT => {
                 let f = field().as_f64();
                 // JSON has no NaN or infinity.
-                if f.is_finite() {
-                    let _ = write!(out, "{f:?}");
-                } else {
+                if !f.is_finite() {
                     push(out, "null");
+                } else if let Some(s) =
+                    text::decimal::short(f, &mut text::decimal::Buffer::default())
+                {
+                    push(out, s);
+                } else {
+                    let _ = write!(out, "{f:?}");
                 }
             }
             TEXT => {

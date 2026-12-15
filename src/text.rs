@@ -3,6 +3,7 @@
 //! Positions count characters (Unicode scalar values), the same unit as `text_length`.
 //! Text that is all ASCII has one byte per character, so its positions need no scan.
 
+pub(crate) mod decimal;
 #[cfg(all(
     any(target_arch = "aarch64", target_arch = "x86_64"),
     any(target_os = "macos", target_os = "linux")
@@ -549,7 +550,10 @@ pub fn parse_f64(s: &str) -> Value {
 /// The fewest digits that read back as the same number, in decimal notation, or in
 /// exponent notation below 1e-4 or from 1e16. Always has a `.` or an exponent.
 pub fn of_f64(f: f64) -> Value {
-    Value::text(Formatted::new(format_args!("{f:?}")).as_str())
+    match decimal::short(f, &mut decimal::Buffer::default()) {
+        Some(s) => Value::Text(Text::new(s, true)),
+        None => Value::text(Formatted::new(format_args!("{f:?}")).as_str()),
+    }
 }
 
 /// Rounds toward zero. Stops the program for NaN and for values outside `I64`.

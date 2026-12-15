@@ -2982,15 +2982,14 @@ pub(crate) fn text_of_f64_fixed(x: f64, decimals: i64) -> Result<Value, String> 
             "text_of_f64_fixed needs 0 to 17 decimals, but got {decimals}"
         ));
     }
+    if let Some(s) =
+        text::decimal::fixed(x, decimals as usize, &mut text::decimal::Buffer::default())
+    {
+        return Ok(Value::Text(Text::new(s, true)));
+    }
+    // Only large magnitudes and non-finite values reach this path.
     let text = text::Formatted::new(format_args!("{:.*}", decimals as usize, x));
-    let text = text.as_str();
-    // `-0.4` with no decimals is `0`, not `-0`.
-    let all_zero = text.bytes().all(|b| matches!(b, b'-' | b'0' | b'.'));
-    Ok(Value::text(if all_zero {
-        text.trim_start_matches('-')
-    } else {
-        text
-    }))
+    Ok(Value::text(text.as_str()))
 }
 
 #[inline]
