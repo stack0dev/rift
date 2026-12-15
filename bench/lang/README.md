@@ -41,6 +41,25 @@ with a fixed random seed. Elapsed time includes process startup, reading source,
 compilation, output, and shutdown. The operating system can cache files.
 The ten core program totals exclude this test.
 
+### Repeated script calls
+
+Use the same release CLI to measure the cost of repeated calls.
+
+```sh
+python3 -B bench/lang/batch.py --output target/batch.csv
+```
+
+Each round runs 20 greetings with distinct arguments. The runner uses either
+20 separate CLI processes or one `rift run --batch` process. It tests both
+inline code and the [script file](../../examples/greet). It checks each
+response before sending the next input. After the first request, each batch
+reply must report reuse and zero new JIT compilations.
+
+The clock starts before launch and stops after the last process exits.
+It includes client work, JSON messages, file reads, and output checks.
+The runner shuffles the four cases with a fixed seed. It measures 31 rounds
+after one warmup round. Each round starts with an empty compilation cache.
+
 ### How the runner measures a program
 
 Each implementation runs once for warmup. The runner then starts a new process

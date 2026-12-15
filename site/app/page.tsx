@@ -61,6 +61,7 @@ const AGENT_RUNS = [["rift with mcp", 22], ["strict typescript", 18]] as const;
 
 const TARGETS = [
   ["scripts", "rift run -e 'print(\"hello\")'", "Build the CLI from main to run statements without a project. Pass code inline, in a file, or through standard input."],
+  ["repeated calls", "rift run --batch examples/greet", 'Send {"args":["Ada"]} on one line. Send another name on the next line. Rift reuses the compiled code until the source changes.'],
   ["local development", "rift run .", "Run functions on the native JIT. Switch to an interpreter to compare results."],
   ["native binary", "rift build . -o app", "Bundle the runtime in a standalone program. Use --aot-c to compile through C99."],
   ["webassembly", "rift build . --wasm --js -o app.wasm", "Make a Wasm module with JavaScript bindings and TypeScript declarations."],
@@ -227,7 +228,8 @@ export default function Home() {
           title="Run and build"
           caption={<>
             Run a script or check a project as you edit. Build a native app, a browser module, or code for a device.
-            {" "}See <Out href={SCORECARD + "#script-startup"}>script startup times</Out> for Rift, Node, and Python.
+            {" "}Compare <Out href={SCORECARD + "#script-startup"}>script startup times</Out>.
+            {" "}Our greeting script took <Out href={SCORECARD + "#repeated-script-calls"}>5.88 ms for 20 calls</Out> in one batch.
           </>}
         >
           <div className="targets rows">

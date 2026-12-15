@@ -17,6 +17,7 @@ gives its own date.
 | Cheap-model success | TypeScript, Python | [One local model](#cheap-model-success) passed 22/24 neutral tasks in Rift and 18/24 in strict TypeScript. One trial per task. The difference was inconclusive. Python remains unmeasured. |
 | Check latency | TypeScript, Go, Python with a type checker | See [fresh CLI processes](#compiler-and-static-analysis) and [incremental checks](#check-latency). No cross-language comparison. |
 | Script startup | Node, Python | [One greeting](#script-startup) took 5.96 ms with inline Rift, 39.77 ms with Node, and 14.59 ms with Python. Median elapsed time for a fresh process. |
+| Repeated script calls | Separate Rift processes | [20 greetings](#repeated-script-calls) from a file took 5.88 ms in one batch and 90.22 ms with separate launches. |
 | Diagnostics an agent can act on | TypeScript, Rust | Not compared. `rift stops` gives each place a function can stop a verdict: proved, open, or fails (plan 096) |
 | Safe edits by several agents | Any language with git | Not compared |
 | Changing an interface | Any | Not compared |
@@ -523,6 +524,29 @@ The four Rift time ranges overlap. This test measures a short command on one
 host. It does not measure sustained throughput or affect the ten core results.
 See the [method](../bench/lang/README.md#script-startup),
 [runner](../bench/lang/startup.py), and [samples](../bench/lang/controls/startup.csv).
+
+### Repeated script calls
+
+We ran Rift `60de056` on an Apple M3 Ultra with macOS 26.4.1. We used
+the typed JIT for both commands. Each call read a different argument.
+The client checked the greeting before it sent the next request.
+
+| Source | 20 launches, ms | One batch of 20, ms | Less elapsed time |
+|---|---:|---:|---:|
+| Inline code | 91.272 | 5.664 | 93.8% |
+| Script file | 90.216 | 5.875 | 93.5% |
+
+Each cell shows the median total time for 20 calls over 31 rounds after
+one warmup. The timer includes the Python client work, process startup,
+compilation, communication, output checks, and shutdown. Every batch
+started in a new process. The last 19 requests in each batch reused the
+workspace and compiled zero new functions. Rift read the file again for
+each request in the file test.
+
+This measures the benefit of keeping one process open for short calls.
+A single launch still pays the startup cost. The test does not affect the
+language rankings. See the [method](../bench/lang/README.md#repeated-script-calls),
+[runner](../bench/lang/batch.py), and [samples](../bench/lang/controls/batch.csv).
 
 ### Numbered text joins
 
