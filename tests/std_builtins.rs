@@ -743,3 +743,173 @@ fn cli_respects_env_mode_and_audit_proofs() {
         EXPECTED_PURE_OUTPUT
     );
 }
+
+fn check_wasm_exports(name: &str, source: &str, assertions: &str) {
+    let dir = TestDir::new(name);
+    let src = dir.join("test.rift");
+    std::fs::write(&src, source).unwrap();
+    let build = common::bounded("build wasm exports", || {
+        Command::new(rift_bin())
+            .args(["build", "--wasm", "--js"])
+            .arg(&src)
+            .arg("-o")
+            .arg(dir.join("test.wasm"))
+            .output()
+            .unwrap()
+    });
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    if !Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    let runner = dir.join("run.mjs");
+    let setup = r#"import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { instantiate } from "./test.mjs";
+const w = await instantiate(await readFile("./test.wasm"));
+"#;
+    std::fs::write(&runner, format!("{setup}{assertions}")).unwrap();
+    let output = common::bounded("check wasm exports", || {
+        Command::new("node")
+            .arg(&runner)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    });
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn wasm_checked_integers_match_exact_arithmetic_and_parse_toml() {
+    check_wasm_exports(
+        "wasm-checked-integers",
+        r#"module integers
+import std_toml
+
+function add(a: I64, b: I64) -> Option<I64> { return int_add_checked(a, b) }
+function sub(a: I64, b: I64) -> Option<I64> { return int_sub_checked(a, b) }
+function mul(a: I64, b: I64) -> Option<I64> { return int_mul_checked(a, b) }
+function div(a: I64, b: I64) -> Option<I64> { return int_div_checked(a, b) }
+function rem(a: I64, b: I64) -> Option<I64> { return int_rem_checked(a, b) }
+function decimal(s: Text) -> Option<I64> { return int_of_text(s) }
+function raw(b: Bytes) -> Option<I64> { return int_of_bytes(b) }
+function product(a: I64, b: I64) -> I64 { return a * b }
+function read_config(s: Text) -> Option<I64> {
+  return match std_toml.parse(s) {
+    Ok(root) => std_toml.get_int(root, "value")
+    Err(_) => None
+  }
+}
+"#,
+        r#"const min = -(1n << 63n);
+const max = ~min;
+const checked = n => n < min || n > max ? null : n;
+const values = [min, min + 1n, -3037000500n, -7n, -2n, -1n, 0n, 1n, 2n, 7n,
+                3037000499n, 3037000500n, max - 1n, max];
+for (const a of values) {
+  for (const b of values) {
+    assert.equal(w.add(a, b), checked(a + b));
+    assert.equal(w.sub(a, b), checked(a - b));
+    assert.equal(w.mul(a, b), checked(a * b));
+    const invalid = b === 0n || (a === min && b === -1n);
+    assert.equal(w.div(a, b), invalid ? null : a / b);
+    assert.equal(w.rem(a, b), invalid ? null : a % b);
+    if (checked(a * b) === null) assert.throws(() => w.product(a, b), WebAssembly.RuntimeError);
+    else assert.equal(w.product(a, b), a * b);
+  }
+}
+const bytes = new TextEncoder();
+for (const s of ["", "-", "+", " 1", "1 ", "-0", "+0002", "-010", "1_2", "+-1",
+                 "1.0", "９", "1\x00", "0".repeat(1000) + "7", String(min), String(max),
+                 String(min - 1n), String(max + 1n), "9".repeat(200)]) {
+  const n = /^[+-]?[0-9]+$/.test(s) ? checked(BigInt(s)) : null;
+  assert.equal(w.decimal(s), n);
+  assert.equal(w.raw(bytes.encode(s)), s.startsWith("+") ? null : n);
+}
+assert.equal(w.raw(new Uint8Array([0xff])), null);
+assert.equal(w.read_config("value = 0x7fff_ffff_ffff_ffff"), max);
+assert.equal(w.read_config("value = 0x8000_0000_0000_0000"), null);
+assert.equal(w.read_config("value = -9223372036854775808"), min);
+"#,
+    );
+}
+
+#[test]
+fn wasm_list_edits_keep_aliases_and_run_regex_replacements() {
+    use std::fmt::Write;
+    let mut src = String::from("module edits\nimport std_regex\n");
+    for ty in ["I64", "U64", "I32", "U32", "U8", "Bool", "F64", "Text"] {
+        let suffix = ty.to_ascii_lowercase();
+        writeln!(
+            src,
+            r#"
+function insert_{suffix}(xs: List<{ty}>, i: I64, v: {ty}) -> List<{ty}> {{
+  return list_insert<{ty}>(xs, i, v)
+}}
+function remove_{suffix}(xs: List<{ty}>, i: I64) -> List<{ty}> {{
+  return list_remove<{ty}>(xs, i)
+}}"#
+        )
+        .unwrap();
+    }
+    src.push_str(
+        r#"
+function aliases(items: List<Text>) -> List<List<Text>> {
+  const inserted = list_insert<Text>(items, 1, "middle")
+  const removed = list_remove<Text>(inserted, 0)
+  return [items, inserted, removed]
+}
+
+function replace(input: Text) -> Result<Text, Text> {
+  const re = std_regex.compile("([a-z]+)=([0-9]+)")?
+  return Ok(std_regex.replace_all(re, input, "$2:$1"))
+}
+"#,
+    );
+    check_wasm_exports(
+        "wasm-list-edits",
+        &src,
+        r#"
+const cases = {
+  i64: [1n, -3n, 4294967296n], u64: [2n, 3n, 1n << 63n],
+  i32: [1, 2, -10], u32: [10, 4294967295, 3], u8: [0, 255, 128],
+  bool: [false, true], f64: [0.1, -0.25, 5], text: ["ab", "δ", "🤖", ""]
+};
+for (const [type, values] of Object.entries(cases)) {
+  const insert = w["insert_" + type];
+  const remove = w["remove_" + type];
+  for (const n of [0, 1, 2, 7, 8, 9, 31]) {
+    const xs = Array.from({length: n}, (_, i) => values[i % values.length]);
+    for (let i = 0; i <= n; i++) {
+      const expected = xs.slice();
+      expected.splice(i, 0, values[1]);
+      assert.deepEqual(insert(xs, BigInt(i), values[1]), expected);
+      if (i < n) {
+        expected.splice(i, 2);
+        assert.deepEqual(remove(xs, BigInt(i)), expected);
+      }
+    }
+    assert.throws(() => remove(xs, BigInt(n)), WebAssembly.RuntimeError);
+  }
+  for (const i of [-1n, 42n, 1n << 40n]) {
+    assert.throws(() => insert(values, i, values[0]), WebAssembly.RuntimeError);
+    assert.throws(() => remove(values, i), WebAssembly.RuntimeError);
+  }
+}
+assert.deepEqual(w.aliases(["left", "right"]),
+                 [["left", "right"], ["left", "middle", "right"], ["middle", "right"]]);
+assert.deepEqual(w.replace("a=1 b=28 c=441"), {ok: true, value: "1:a 28:b 441:c"});
+"#,
+    );
+}

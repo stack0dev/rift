@@ -377,7 +377,14 @@ function clean_path(raw: Text) -> Text {
     let out_wasm = dir.join("out.wasm");
     let build = rift_cli(
         &dir,
-        &["build", ".", "--wasm", "-o", out_wasm.to_str().unwrap()],
+        &[
+            "build",
+            ".",
+            "--wasm",
+            "--js",
+            "-o",
+            out_wasm.to_str().unwrap(),
+        ],
     );
     let stdout = String::from_utf8_lossy(&build.stdout);
     let stderr = String::from_utf8_lossy(&build.stderr);
@@ -389,7 +396,36 @@ function clean_path(raw: Text) -> Text {
         stdout.contains("1 exported function(s)"),
         "expected only user function exported, got:\n{stdout}"
     );
-    assert!(out_wasm.exists());
+    let types = std::fs::read_to_string(out_wasm.with_extension("d.ts")).unwrap();
+    assert!(types.contains(r#""clean_path"("#), "{types}");
+    assert!(!types.contains(r#""normalize"("#), "{types}");
+    if Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let output = Command::new("node")
+            .args([
+                "-e",
+                r#"
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const wasm = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
+const api = WebAssembly.Module.exports(wasm)
+  .filter(e => e.kind === "function" && !e.name.startsWith("__rift_"))
+  .map(e => e.name);
+assert.deepEqual(api, ["clean_path"]);
+"#,
+            ])
+            .arg(&out_wasm)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }
 
 #[test]

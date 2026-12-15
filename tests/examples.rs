@@ -45,6 +45,7 @@ fn run(dir: &str, args: &[&str], input: &str) -> (String, String, Option<i32>) {
 fn every_example_checks_clean_and_is_formatted() {
     for dir in [
         "wordcount",
+        "config",
         "orders",
         "calc",
         "todo",

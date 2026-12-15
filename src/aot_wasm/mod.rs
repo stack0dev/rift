@@ -21,6 +21,7 @@
 mod array;
 mod encode;
 mod f64_fmt;
+mod integer;
 mod js;
 mod json;
 mod runtime;
@@ -560,7 +561,9 @@ fn emit_wasm_inner<'a>(
         let Some(hdr) = ws.headers.get(id as usize).and_then(Option::as_ref) else {
             continue;
         };
-        if Some(hdr.module) == ws.prelude {
+        // Compile embedded helpers for calls from user code. Only an
+        // explicit entry can request an export from a standard module.
+        if Some(hdr.module) == ws.prelude || (ws.is_std_def(id) && !roots.contains(&id)) {
             continue;
         }
         let short_name = hdr.name.to_string();
@@ -785,6 +788,7 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
         "program_args" => feat.wasi_args = true,
         "set_exit_status" => feat.wasi_exit = true,
         "text_of_int" => feat.text_fmt = true,
+        "int_of_text" | "int_of_bytes" => feat.parse_int = true,
         "text_of_f64_fixed" => feat.f64_fmt = true,
         "text_length" | "text_slice" | "text_join" | "text_contains" | "text_starts_with"
         | "text_ends_with" | "text_upper" | "text_lower" | "text_upper_ascii"
@@ -805,6 +809,8 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
             feat.bytes = true;
         }
         "list_sort" => feat.list_sort = true,
+        "list_remove" => feat.list_remove = true,
+        "list_insert" => feat.list_insert = true,
         "list_slice" | "list_concat" | "list_reverse" | "list_contains" => feat.list_extra = true,
         "bytes_empty" | "bytes_length" | "bytes_push" | "bytes_set" | "bytes_slice"
         | "bytes_concat" | "bytes_push_u16_le" | "bytes_push_u16_be" | "bytes_push_u32_le"
@@ -3105,6 +3111,34 @@ fn emit_call_extern(
             c.local_get(lay.tmp_i32_a);
             c.local_set(lay.loc(dst.unwrap()));
         }
+        "int_of_text" | "int_of_bytes" => {
+            let text = name == "int_of_text";
+            c.local_get(lay.loc(args[0]));
+            if text {
+                c.i32_const(12);
+                c.op(OP_I32_ADD);
+            } else {
+                c.load(OP_I32_LOAD, 2, 20);
+            }
+            c.local_get(lay.loc(args[0]));
+            c.load(OP_I32_LOAD, 2, 8);
+            c.i32_const(i32::from(text));
+            c.call(helpers.parse_int.expect("decimal parser"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "int_add_checked" | "int_sub_checked" | "int_mul_checked" | "int_div_checked"
+        | "int_rem_checked" => {
+            let op = match name {
+                "int_add_checked" => Arith::Add,
+                "int_sub_checked" => Arith::Sub,
+                "int_mul_checked" => Arith::Mul,
+                "int_div_checked" => Arith::Div,
+                "int_rem_checked" => Arith::Rem,
+                _ => unreachable!(),
+            };
+            integer::emit_checked(c, lay, helpers, op, lay.loc(args[0]), lay.loc(args[1]));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
         "text_of_int" => {
             c.local_get(lay.loc(args[0]));
             c.call(helpers.text_of_int.expect("text_of_int"));
@@ -3269,6 +3303,17 @@ fn emit_call_extern(
             c.local_get(lay.loc(args[0]));
             c.i32_const(i32::from(unsigned));
             c.call(helpers.list_sort.expect("list_sort"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "list_insert" | "list_remove" => {
+            c.local_get(lay.loc(args[0]));
+            c.local_get(lay.loc(args[1]));
+            if name == "list_insert" {
+                push_val_boxed(c, f, lay, helpers, args[2]);
+                c.call(helpers.list_insert.expect("list_insert"));
+            } else {
+                c.call(helpers.list_remove.expect("list_remove"));
+            }
             c.local_set(lay.loc(dst.unwrap()));
         }
         "list_slice" => {
@@ -3923,88 +3968,17 @@ fn emit_int_arith(
     let lb = lay.loc(b);
     match kind {
         IntKind::I64 => match op {
-            Arith::Add => {
-                c.local_get(la);
-                c.local_get(lb);
-                c.op(OP_I64_ADD);
+            Arith::Add | Arith::Sub | Arith::Mul => {
                 if proved.overflow {
-                    c.local_set(d);
+                    integer::emit_binary(c, op, la, lb);
                 } else {
-                    c.local_tee(lay.tmp_i64_a);
-                    c.local_get(la);
-                    c.op(OP_I64_XOR);
-                    c.local_get(lay.tmp_i64_a);
-                    c.local_get(lb);
-                    c.op(OP_I64_XOR);
-                    c.op(OP_I64_AND);
-                    c.i64_const(0);
-                    c.op(OP_I64_LT_S);
+                    integer::emit_overflow(c, op, la, lb, lay.tmp_i64_a);
                     c.if_(TY_VOID);
                     c.op(OP_UNREACHABLE);
                     c.op(OP_END);
                     c.local_get(lay.tmp_i64_a);
-                    c.local_set(d);
                 }
-            }
-            Arith::Sub => {
-                c.local_get(la);
-                c.local_get(lb);
-                c.op(OP_I64_SUB);
-                if proved.overflow {
-                    c.local_set(d);
-                } else {
-                    c.local_tee(lay.tmp_i64_a);
-                    c.local_get(la);
-                    c.op(OP_I64_XOR);
-                    c.local_get(la);
-                    c.local_get(lb);
-                    c.op(OP_I64_XOR);
-                    c.op(OP_I64_AND);
-                    c.i64_const(0);
-                    c.op(OP_I64_LT_S);
-                    c.if_(TY_VOID);
-                    c.op(OP_UNREACHABLE);
-                    c.op(OP_END);
-                    c.local_get(lay.tmp_i64_a);
-                    c.local_set(d);
-                }
-            }
-            Arith::Mul => {
-                c.local_get(la);
-                c.local_get(lb);
-                c.op(OP_I64_MUL);
-                if proved.overflow {
-                    c.local_set(d);
-                } else {
-                    c.local_set(lay.tmp_i64_a);
-                    c.local_get(la);
-                    c.i64_const(0);
-                    c.op(OP_I64_NE);
-                    c.if_(TY_VOID);
-                    {
-                        c.local_get(la);
-                        c.i64_const(-1);
-                        c.op(OP_I64_EQ);
-                        c.local_get(lb);
-                        c.i64_const(i64::MIN);
-                        c.op(OP_I64_EQ);
-                        c.op(OP_I32_AND);
-                        c.if_(TY_VOID);
-                        c.op(OP_UNREACHABLE);
-                        c.op(OP_END);
-                        c.local_get(lay.tmp_i64_a);
-                        c.local_get(la);
-                        c.op(OP_I64_DIV_S);
-                        c.local_get(lb);
-                        c.op(OP_I64_NE);
-                        c.if_(TY_VOID);
-                        c.op(OP_UNREACHABLE);
-                        c.op(OP_END);
-                    }
-                    c.op(OP_END);
-                    c.local_get(lay.tmp_i64_a);
-                    c.local_set(d);
-                }
+                c.local_set(d);
             }
             Arith::Div | Arith::Rem => {
                 if !proved.zero {
@@ -4016,24 +3990,12 @@ fn emit_int_arith(
                     c.op(OP_END);
                 }
                 if !proved.overflow {
-                    c.local_get(la);
-                    c.i64_const(i64::MIN);
-                    c.op(OP_I64_EQ);
-                    c.local_get(lb);
-                    c.i64_const(-1);
-                    c.op(OP_I64_EQ);
-                    c.op(OP_I32_AND);
+                    integer::emit_div_overflow(c, la, lb);
                     c.if_(TY_VOID);
                     c.op(OP_UNREACHABLE);
                     c.op(OP_END);
                 }
-                c.local_get(la);
-                c.local_get(lb);
-                c.op(if op == Arith::Div {
-                    OP_I64_DIV_S
-                } else {
-                    OP_I64_REM_S
-                });
+                integer::emit_binary(c, op, la, lb);
                 c.local_set(d);
             }
         },

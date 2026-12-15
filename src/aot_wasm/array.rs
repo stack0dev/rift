@@ -3,6 +3,7 @@
 //! demand with zero host imports.
 
 use super::encode::*;
+use super::runtime::{emit_opt_none, emit_opt_some_ptr};
 
 pub struct MathDeps {
     pub alloc: u32,
@@ -114,45 +115,6 @@ impl<'a> Emitter<'a> {
         *self.next_fn_idx += 1;
         idx
     }
-}
-
-fn emit_opt_none(c: &mut Code, alloc: u32, tmp: u32) {
-    c.i32_const(16);
-    c.call(alloc);
-    c.local_tee(tmp);
-    c.i32_const(1);
-    c.store(OP_I32_STORE, 2, 0);
-    c.local_get(tmp);
-    c.i32_const(TAG_VARIANT);
-    c.store(OP_I32_STORE, 2, 4);
-    c.local_get(tmp);
-    c.i32_const(1);
-    c.store(OP_I32_STORE, 2, 8);
-    c.local_get(tmp);
-    c.i32_const(0);
-    c.store(OP_I32_STORE, 2, 12);
-    c.local_get(tmp);
-}
-
-fn emit_opt_some_ptr(c: &mut Code, alloc: u32, tmp: u32, ptr_local: u32) {
-    c.i32_const(20);
-    c.call(alloc);
-    c.local_tee(tmp);
-    c.i32_const(1);
-    c.store(OP_I32_STORE, 2, 0);
-    c.local_get(tmp);
-    c.i32_const(TAG_VARIANT);
-    c.store(OP_I32_STORE, 2, 4);
-    c.local_get(tmp);
-    c.i32_const(0);
-    c.store(OP_I32_STORE, 2, 8);
-    c.local_get(tmp);
-    c.i32_const(1);
-    c.store(OP_I32_STORE, 2, 12);
-    c.local_get(tmp);
-    c.local_get(ptr_local);
-    c.store(OP_I32_STORE, 2, 16);
-    c.local_get(tmp);
 }
 
 // --- Pure-Wasm IEEE-754 F64 math ---------------------------------------------------------

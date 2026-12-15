@@ -20,11 +20,14 @@ pub struct Features {
     pub wasi_args: bool,
     pub wasi_exit: bool,
     pub text_fmt: bool,
+    pub parse_int: bool,
     pub f64_fmt: bool,
     pub text_ops: bool,
     pub text_ext: bool,
     pub list_sort: bool,
     pub list_extra: bool,
+    pub list_remove: bool,
+    pub list_insert: bool,
     pub bytes: bool,
     pub map: bool,
     pub val_eq: bool,
@@ -68,6 +71,7 @@ pub struct Helpers {
     pub concat: u32,
     pub cmp_text: u32,
     pub text_of_int: Option<u32>,
+    pub parse_int: Option<u32>,
     pub text_of_f64_fixed: Option<u32>,
     pub text_length: Option<u32>,
     pub text_slice: Option<u32>,
@@ -85,6 +89,8 @@ pub struct Helpers {
     pub list_get_boxed: u32,
     pub list_set_boxed: u32,
     pub list_push_boxed: u32,
+    pub list_remove: Option<u32>,
+    pub list_insert: Option<u32>,
     pub list_sort: Option<u32>,
     pub list_slice: Option<u32>,
     pub list_concat: Option<u32>,
@@ -215,6 +221,13 @@ pub fn emit_helpers(
         None
     };
 
+    let parse_int = feat.parse_int.then(|| {
+        e.add(
+            vec![TY_I32, TY_I32, TY_I32],
+            vec![TY_I32],
+            super::integer::build_parse_int(alloc, box_i64),
+        )
+    });
     let text_of_int = if feat.text_fmt {
         Some(e.add(
             vec![TY_I64],
@@ -278,6 +291,31 @@ pub fn emit_helpers(
         vec![TY_I32],
         build_list_push_boxed_body(list_unique, list_grow, drop),
     );
+    let list_remove = feat.list_remove.then(|| {
+        e.add(
+            vec![TY_I32, TY_I64],
+            vec![TY_I32],
+            build_list_edit_body(
+                list_unique,
+                list_elem_size,
+                ListEdit::Remove { drop, copy: memcpy },
+            ),
+        )
+    });
+    let list_insert = feat.list_insert.then(|| {
+        e.add(
+            vec![TY_I32, TY_I64, TY_I32],
+            vec![TY_I32],
+            build_list_edit_body(
+                list_unique,
+                list_elem_size,
+                ListEdit::Insert {
+                    grow: list_grow,
+                    set: list_set_boxed,
+                },
+            ),
+        )
+    });
     let record_unique = e.add(
         vec![TY_I32],
         vec![TY_I32],
@@ -675,6 +713,7 @@ pub fn emit_helpers(
         concat,
         cmp_text,
         text_of_int,
+        parse_int,
         text_of_f64_fixed,
         text_length,
         text_slice,
@@ -692,6 +731,8 @@ pub fn emit_helpers(
         list_get_boxed,
         list_set_boxed,
         list_push_boxed,
+        list_remove,
+        list_insert,
         list_sort,
         list_slice,
         list_concat,
@@ -1276,6 +1317,45 @@ fn build_dup_body() -> Vec<u8> {
     c.op(OP_END);
     c.local_get(0);
     c.finish_body(&[])
+}
+
+pub(super) fn emit_opt_none(c: &mut Code, alloc: u32, tmp: u32) {
+    c.i32_const(16);
+    c.call(alloc);
+    c.local_tee(tmp);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(tmp);
+    c.i32_const(TAG_VARIANT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(tmp);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(tmp);
+    c.i32_const(0);
+    c.store(OP_I32_STORE, 2, 12);
+    c.local_get(tmp);
+}
+
+pub(super) fn emit_opt_some_ptr(c: &mut Code, alloc: u32, tmp: u32, ptr_local: u32) {
+    c.i32_const(20);
+    c.call(alloc);
+    c.local_tee(tmp);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 0);
+    c.local_get(tmp);
+    c.i32_const(TAG_VARIANT);
+    c.store(OP_I32_STORE, 2, 4);
+    c.local_get(tmp);
+    c.i32_const(0);
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(tmp);
+    c.i32_const(1);
+    c.store(OP_I32_STORE, 2, 12);
+    c.local_get(tmp);
+    c.local_get(ptr_local);
+    c.store(OP_I32_STORE, 2, 16);
+    c.local_get(tmp);
 }
 
 fn build_box_i64_body(alloc_idx: u32) -> Vec<u8> {
@@ -3813,6 +3893,132 @@ fn build_list_sort_dispatch_body(sort_i64_idx: u32, sort_shell_idx: u32) -> Vec<
     c.call(sort_shell_idx);
     c.op(OP_END);
     c.finish_body(&[])
+}
+
+enum ListEdit {
+    Insert { grow: u32, set: u32 },
+    Remove { drop: u32, copy: u32 },
+}
+
+/// Consume a list and edit it at a checked index. Move the tail in its
+/// existing representation. Only the inserted or removed item changes
+/// ownership. A shared list gets its own references from list_unique.
+fn build_list_edit_body(unique: u32, elem_size: u32, edit: ListEdit) -> Vec<u8> {
+    let mut c = Code::new();
+    let (list, index, value) = (0, 1, 2);
+    let insert = matches!(edit, ListEdit::Insert { .. });
+    let len = if insert { 3 } else { 2 };
+    let (width, slot, tail) = (len + 1, len + 2, len + 3);
+    c.local_get(list);
+    c.i32_const(LK_VAL);
+    c.call(unique);
+    c.local_tee(list);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_set(len);
+    c.local_get(index);
+    c.local_get(len);
+    c.op(OP_I64_EXTEND_I32_U);
+    c.op(if insert { OP_I64_GT_U } else { OP_I64_GE_U });
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    if let ListEdit::Insert { grow, .. } = edit {
+        c.local_get(list);
+        c.call(grow);
+    }
+    c.local_get(list);
+    c.load(OP_I32_LOAD, 2, 16);
+    c.call(elem_size);
+    c.local_set(width);
+    c.local_get(list);
+    c.load(OP_I32_LOAD, 2, 20);
+    c.local_get(index);
+    c.op(OP_I32_WRAP_I64);
+    c.local_get(width);
+    c.op(OP_I32_MUL);
+    c.op(OP_I32_ADD);
+    c.local_set(slot);
+    c.local_get(list);
+    c.local_get(len);
+    c.i32_const(1);
+    c.op(if insert { OP_I32_ADD } else { OP_I32_SUB });
+    c.store(OP_I32_STORE, 2, 8);
+    c.local_get(len);
+    c.local_get(index);
+    c.op(OP_I32_WRAP_I64);
+    c.op(OP_I32_SUB);
+    if !insert {
+        c.i32_const(1);
+        c.op(OP_I32_SUB);
+    }
+    c.local_get(width);
+    c.op(OP_I32_MUL);
+    c.local_set(tail);
+    match edit {
+        ListEdit::Remove { drop, copy } => {
+            c.local_get(list);
+            c.load(OP_I32_LOAD, 2, 16);
+            c.i32_const(LK_VAL);
+            c.op(OP_I32_EQ);
+            c.if_(TY_VOID);
+            c.local_get(slot);
+            c.load(OP_I32_LOAD, 2, 0);
+            c.call(drop);
+            c.op(OP_END);
+            // The runtime copy reads forward, so a left shift can overlap.
+            c.local_get(tail);
+            c.if_(TY_VOID);
+            c.local_get(slot);
+            c.local_get(slot);
+            c.local_get(width);
+            c.op(OP_I32_ADD);
+            c.local_get(tail);
+            c.call(copy);
+            c.op(OP_END);
+            c.local_get(list);
+        }
+        ListEdit::Insert { set, .. } => {
+            // A right shift must start with the last byte of the tail.
+            c.block(TY_VOID);
+            c.loop_(TY_VOID);
+            c.local_get(tail);
+            c.op(OP_I32_EQZ);
+            c.br_if(1);
+            c.local_get(slot);
+            c.local_get(tail);
+            c.i32_const(1);
+            c.op(OP_I32_SUB);
+            c.local_tee(tail);
+            c.op(OP_I32_ADD);
+            c.local_get(width);
+            c.op(OP_I32_ADD);
+            c.local_get(slot);
+            c.local_get(tail);
+            c.op(OP_I32_ADD);
+            c.load(OP_I32_LOAD8_U, 0, 0);
+            c.store(OP_I32_STORE8, 0, 0);
+            c.br(0);
+            c.op(OP_END);
+            c.op(OP_END);
+            // The old reference moved with the tail. The setter must
+            // find an empty slot so it cannot drop that reference.
+            c.local_get(list);
+            c.load(OP_I32_LOAD, 2, 16);
+            c.i32_const(LK_VAL);
+            c.op(OP_I32_EQ);
+            c.if_(TY_VOID);
+            c.local_get(slot);
+            c.i32_const(0);
+            c.store(OP_I32_STORE, 2, 0);
+            c.op(OP_END);
+            c.local_get(list);
+            c.local_get(index);
+            c.op(OP_I32_WRAP_I64);
+            c.local_get(value);
+            c.call(set);
+        }
+    }
+    c.finish_body(&[(4, TY_I32)])
 }
 
 fn build_list_slice_body(

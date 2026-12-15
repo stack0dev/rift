@@ -1,0 +1,40 @@
+module service
+import std_regex
+import std_toml
+
+type Service = record {
+  name: Text
+  port: I64
+  tls: Bool
+}
+
+function validate(input: Text) -> Result<Service, Text>
+example validate("[service]\nname = 'api'\nport = 443\ntls = true") == Ok(Service { name: "api", port: 443, tls: true })
+example validate("[service]\nname = 'api'\nport = 0\ntls = false") == Err("Use a port from 1 to 65535.")
+{
+  const config = std_toml.parse(input)?
+  const fields = match std_toml.get_table(config, "service") {
+    Some(table) => table
+    None => { return Err("Add a [service] table.") }
+  }
+  const name = match std_toml.get_text(fields, "name") {
+    Some(value) => value
+    None => { return Err("Set service.name to a string.") }
+  }
+  const pattern = std_regex.compile("^[a-z][a-z0-9-]*$")?
+  if !std_regex.is_match(pattern, name) {
+    return Err("Start the name with a lowercase letter. Use only a-z, digits and hyphens.")
+  }
+  const port = match std_toml.get_int(fields, "port") {
+    Some(value) => value
+    None => { return Err("Set service.port to an integer.") }
+  }
+  if port < 1 || port > 65535 {
+    return Err("Use a port from 1 to 65535.")
+  }
+  const tls = match std_toml.get_bool(fields, "tls") {
+    Some(value) => value
+    None => { return Err("Set service.tls to true or false.") }
+  }
+  return Ok(Service { name: name, port: port, tls: tls })
+}

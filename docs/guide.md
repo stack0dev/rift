@@ -102,6 +102,11 @@ Print it with `rift guide`. It always matches the installed compiler.
   instances run in bounded constant memory; adding `--js` also writes a zero-dependency ES module (`.mjs`) and
   TypeScript declarations (`.d.ts`) that marshal strings, bytes, lists, maps, options,
   results, records, and tagged unions automatically across browsers, Node.js, Deno, and Bun.
+  Run `rift build examples/config --wasm --js -o service.wasm` from the repository root.
+  Import `instantiate` from `./service.mjs`. Call `const service = await instantiate()`,
+  then `service.validate(input)` with TOML text. The result has `ok: true` and a
+  `value` record, or `ok: false` and an `error` string. The module keeps the imported
+  `std_toml` and `std_regex` functions private.
 - `rift trace PATH --replay FILE` replays a trace and prints what each task did, one
   event per line (see "Read a trace").
 - `rift fix [DIR]` applies every unambiguous compiler repair in `DIR` (default: `.`).

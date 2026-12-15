@@ -418,10 +418,10 @@ fn three_hundred_generated_functions_with_examples_give_the_same_results_in_ever
     }
 }
 
-/// How many definitions of `ws` have examples or are laws.
+/// Count the definitions whose tests run during a project check.
 fn tested(ws: &Workspace) -> u64 {
     (0..ws.headers.len() as rift::check::SymbolId)
-        .filter(|&id| has_tests(ws, id))
+        .filter(|&id| !ws.is_std_def(id) && has_tests(ws, id))
         .count() as u64
 }
 
@@ -448,6 +448,12 @@ fn a_check_of_each_example_program_in_typed_mode_builds_no_bytecode_and_one_batc
                 let numbers = rift::tir::Qualified::new(&ws);
                 for id in 0..ws.headers.len() as rift::check::SymbolId {
                     if !has_tests(&ws, id) {
+                        continue;
+                    }
+                    // A check skips examples in bundled modules. Asking for
+                    // their machine code here would compile additional batches.
+                    if ws.is_std_def(id) {
+                        assert!(ws.defs[id as usize].as_ref().unwrap().results.is_none());
                         continue;
                     }
                     let parts = ws.tests(id).unwrap().parts().count() as u32;
