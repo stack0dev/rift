@@ -125,6 +125,20 @@ append one piece per pass. Only `text_join` can read the list. The
 separator must be a short literal. The buffer and the final text both
 use memory during the last copy.
 
+For a private join of decimal integers, Rift writes the digits into
+the buffer without allocating a text for each number. A number can have
+a prefix, a suffix, or both. Rift loads a literal prefix or suffix once
+if only the join reads it. Other uses of the formatted number keep
+the original conversion. The loop keeps its steps and error locations.
+
+The [numbered text control](controls/generated.rift) joins 500,000
+numbered strings with a vertical bar. It prints the length, 3,888,889.
+It measures text construction without the 1,000 searches in `strings`.
+
+```sh
+target/release/rift run bench/lang/controls/generated.rift
+```
+
 If the loop appends the same text literal on each pass, native Rift
 can count the pushes instead. It still executes each loop step.
 At the join, it uses the count and separator to write the final text
