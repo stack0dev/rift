@@ -1,0 +1,15 @@
+module infer
+
+// W is the row-major encoder. The two action heads and readout are 2x2.
+function predict(pixels: List<F64>, weights: List<F64>, left: List<F64>, right: List<F64>, readout: List<F64>, actions: List<Bool>) -> List<F64> {
+  const x = array_reshape(array_of_list(pixels), [1, 64])
+  const w = array_reshape(array_of_list(weights), [64, 2])
+  const l = array_reshape(array_of_list(left), [2, 2])
+  const r = array_reshape(array_of_list(right), [2, 2])
+  const d = array_reshape(array_of_list(readout), [2, 2])
+  var z = array_matmul(x, w)
+  for turn in actions {
+    z = array_matmul(z, if turn { l } else { r })
+  }
+  return array_to_list(array_matmul(z, d))
+}

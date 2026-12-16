@@ -1,0 +1,53 @@
+module compare
+
+import orbit
+import jepa
+import export_model
+
+function export_data() -> Unit effects { io } {
+  var state = 42
+  const model = jepa.init(inout state, 64)
+  export_model.emit(model.encoder)
+  var i = 0
+  while i < 400 {
+    const data = orbit.transitions(inout state, 64)
+    export_model.emit(data.now)
+    export_model.emit(data.left)
+    export_model.emit(data.right)
+    i = i + 1
+  }
+}
+
+function epoch(initial: jepa.Model, batches: List<jepa.Batch>) -> jepa.Model {
+  var model = initial
+  for data in batches {
+    model = jepa.step(model, data, 2.0)
+  }
+  return model
+}
+
+function bench() -> Unit effects { io, clock } {
+  var state = 42
+  const initial = jepa.init(inout state, 64)
+  var batches: List<jepa.Batch> = []
+  while list_length<jepa.Batch>(batches) < 400 {
+    batches = list_push<jepa.Batch>(batches, orbit.transitions(inout state, 64))
+  }
+  const expected = epoch(initial, batches)
+  export_model.emit(expected.encoder)
+  export_model.emit(expected.teacher)
+  export_model.emit(expected.left)
+  export_model.emit(expected.right)
+  var i = 0
+  while i < 11 {
+    const start = now_ms()
+    var repeats = 0
+    while repeats < 5 {
+      const model = epoch(initial, batches)
+      if !array_equal(model.encoder, expected.encoder) { print("mismatch") }
+      repeats = repeats + 1
+    }
+    print(text_of_f64(f64_of_int(now_ms() - start) / 5.0))
+    i = i + 1
+  }
+}

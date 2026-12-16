@@ -1,0 +1,35 @@
+module export_model
+
+import jepa
+import orbit
+
+// Write one row per array. The demo packs these values into a single file.
+function emit(x: Array) -> Unit effects { io } {
+  var fields: List<Text> = []
+  for number in array_to_list(x) {
+    fields = list_push<Text>(fields, text_of_f64(number))
+  }
+  print(text_join(fields, ","))
+}
+
+function weights(model: jepa.Model, calibration: orbit.Probe) -> Unit effects { io } {
+  emit(model.encoder)
+  emit(model.left)
+  emit(model.right)
+  emit(orbit.decoder(model.encoder, calibration))
+}
+
+function main() -> Unit effects { io } {
+  const models = orbit.train(42, 400)
+  const calibration = orbit.calibration_set()
+  weights(models.trained, calibration)
+  weights(models.control, calibration)
+  weights(models.initial, calibration)
+  const test = orbit.test_set()
+  var i = 0
+  while i < 16 {
+    emit(array_row(test.frames, i))
+    emit(array_row(test.positions, i))
+    i = i + 1
+  }
+}

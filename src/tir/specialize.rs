@@ -993,9 +993,7 @@ fn build_specialized(
 
     // 3. Apply parameter unboxing (only if every parameter in `unboxed_params` can be
     //    safely unboxed without violating `Kind::Value` consumers).
-    if !unboxed_params.is_empty()
-        && !try_unbox_params_and_loops(&mut spec, &unboxed_params, key.ret_unbox)
-    {
+    if !unboxed_params.is_empty() && !try_unbox_params_and_loops(&mut spec, &unboxed_params) {
         // If unboxed params couldn't be promoted cleanly and there were no devirtualized
         // callables, skip this specialization; otherwise keep the devirtualized version
         // with original boxed params.
@@ -1004,7 +1002,7 @@ fn build_specialized(
         }
     } else if unboxed_params.is_empty() {
         // Still try loop/return unboxing when a devirtualized callable produces primitives!
-        try_unbox_params_and_loops(&mut spec, &unboxed_params, key.ret_unbox);
+        try_unbox_params_and_loops(&mut spec, &unboxed_params);
     }
 
     // 4. Fixed-point local cleanup:
@@ -1051,11 +1049,7 @@ fn build_specialized(
 
 /// Promotes `unboxed_params` and any loop-carried `Block::params` fed solely by those
 /// params or `Op::Box { a: raw }` of the same primitive kind `k` to unboxed kind `k`.
-fn try_unbox_params_and_loops(
-    f: &mut Func,
-    unboxed_params: &HashMap<Val, Kind>,
-    ret_unbox: Option<Kind>,
-) -> bool {
+fn try_unbox_params_and_loops(f: &mut Func, unboxed_params: &HashMap<Val, Kind>) -> bool {
     // Map `v -> (raw, kind)` for every `v = Op::Box { a: raw }` with primitive kind.
     let mut box_of: HashMap<Val, (Val, Kind)> = HashMap::new();
     for blk in &f.blocks {
@@ -1155,9 +1149,7 @@ fn try_unbox_params_and_loops(
 
     // Verify every use of every value in `promoted` is compatible with unboxing!
     // Allowed uses: `Dup`, `Drop`, `Unbox(_, k)`, jump arg to another `promoted` block param
-    // of the same kind `k`, `ListPush { value: v }`, or `Return(v)` if `ret_unbox == Some(k)`
-    // (or we can re-box at `Return` if needed, so check `Return` carefully).
-    let mut need_rebox_return = false;
+    // of the same kind, list insertion, or a return that we can box below.
     for blk in &f.blocks {
         for inst in &blk.insts {
             let mut ok = true;
@@ -1209,14 +1201,7 @@ fn try_unbox_params_and_loops(
                     return false;
                 }
             }
-            End::Return(v) => {
-                if let Some(&k) = promoted.get(v)
-                    && ret_unbox != Some(k)
-                {
-                    need_rebox_return = true;
-                }
-            }
-            End::Stop { .. } => {}
+            End::Return(_) | End::Stop { .. } => {}
         }
     }
 
@@ -1280,8 +1265,10 @@ fn try_unbox_params_and_loops(
         replace_val_everywhere(f, from, to);
     }
 
-    // Handle returns of promoted values.
-    if need_rebox_return {
+    // Keep the declared return kind until try_unbox_return can change every
+    // return together. A generic default can be raw while a case payload
+    // on another path still needs the boxed calling convention.
+    if f.ret == Kind::Value {
         for blk in &mut f.blocks {
             if let End::Return(v) = blk.end
                 && promoted.contains_key(&v)
@@ -1296,14 +1283,6 @@ fn try_unbox_params_and_loops(
                 });
                 blk.end = End::Return(bv);
             }
-        }
-    } else if let Some(rk) = ret_unbox {
-        let all_match = f.blocks.iter().all(|b| match b.end {
-            End::Return(v) => f.kind(v) == rk,
-            _ => true,
-        });
-        if all_match {
-            f.ret = rk;
         }
     }
 

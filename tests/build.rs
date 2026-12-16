@@ -781,7 +781,45 @@ effects { io }
     )
     .unwrap();
 
-    let wasm_out = dir.join("rich.wasm");
+    check_wasm_output(&src, "-4,-353100,42,3,3,10,ALPHA-BETA,12345678ab,ok\n");
+}
+
+#[test]
+fn float32_bytes_match_in_c_wasm_and_rift() {
+    let source = include_str!("common/f32_bytes.rift");
+    compare_aot_with_bytecode("f32_bytes", source);
+    let dir = common::TestDir::new("build-wasm-f32-bytes");
+    let src = dir.join("f32_bytes.rift");
+    std::fs::write(&src, source).unwrap();
+    check_wasm_output(
+        &src,
+        "0000803f000020c00000804b\n00000080010000000000807f0000c07f\n",
+    );
+}
+
+#[test]
+fn specialized_generic_returns_match_on_payload_and_default_paths() {
+    let source = r#"module ret
+function choose(x: Option<I64>) -> I64 {
+  return option_unwrap_or<I64>(x, -7)
+}
+function value(x: Option<F64>) -> F64 {
+  return option_unwrap_or<F64>(x, 2.5)
+}
+function main() -> Unit effects { io } {
+  print(text_of_int(choose(Some(13))) + "," + text_of_int(choose(None)))
+  if value(None) == 2.5 && value(Some(1.5)) == 1.5 { print("ok") }
+}
+"#;
+    compare_aot_with_bytecode("ret", source);
+    let dir = common::TestDir::new("build-wasm-default");
+    let src = dir.join("ret.rift");
+    std::fs::write(&src, source).unwrap();
+    check_wasm_output(&src, "13,-7\nok\n");
+}
+
+fn check_wasm_output(src: &std::path::Path, expected: &str) {
+    let wasm_out = src.with_extension("wasm");
     let build = Command::new(rift_bin())
         .args([
             "build",
@@ -794,7 +832,7 @@ effects { io }
         .unwrap();
     assert!(
         build.status.success(),
-        "wasm rich build failed: {}",
+        "wasm build failed: {}",
         String::from_utf8_lossy(&build.stderr)
     );
     let wasm_bytes = std::fs::read(&wasm_out).unwrap();
@@ -820,7 +858,7 @@ const {{ WASI }} = require('node:wasi');
         let run_node = Command::new("node").args(["-e", &js]).output().unwrap();
         assert!(
             run_node.status.success(),
-            "node wasm rich execution failed: {}",
+            "node wasm execution failed: {}",
             String::from_utf8_lossy(&run_node.stderr)
         );
         let node_out = String::from_utf8(run_node.stdout).unwrap();
@@ -831,7 +869,7 @@ const {{ WASI }} = require('node:wasi');
         assert!(run_jit.status.success());
         let jit_out = String::from_utf8(run_jit.stdout).unwrap();
         assert_eq!(node_out, jit_out);
-        assert_eq!(node_out, "-4,-353100,42,3,3,10,ALPHA-BETA,12345678ab,ok\n");
+        assert_eq!(node_out, expected);
     }
 }
 

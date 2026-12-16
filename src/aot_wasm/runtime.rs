@@ -29,6 +29,7 @@ pub struct Features {
     pub list_remove: bool,
     pub list_insert: bool,
     pub bytes: bool,
+    pub float_bytes: bool,
     pub map: bool,
     pub val_eq: bool,
     pub closures: bool,
@@ -107,6 +108,7 @@ pub struct Helpers {
     pub bytes_of_text: Option<u32>,
     pub bytes_of_list: Option<u32>,
     pub list_of_bytes: Option<u32>,
+    pub float_bytes: Option<(u32, u32)>,
     pub val_eq: Option<u32>,
     pub map_empty: Option<u32>,
     pub map_set: Option<u32>,
@@ -655,6 +657,26 @@ pub fn emit_helpers(
         None
     };
 
+    let arr_f64_at = (feat.array || feat.float_bytes).then(|| {
+        e.add(
+            vec![TY_I32, TY_I32],
+            vec![TY_F64],
+            super::array::build_arr_f64_at(),
+        )
+    });
+    let float_bytes = feat.float_bytes.then(|| {
+        let pack = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_pack_f32(bytes_alloc.expect("bytes"), arr_f64_at.expect("F64 list")),
+        );
+        let unpack = e.add(
+            vec![TY_I32],
+            vec![TY_I32],
+            build_unpack_f32(alloc, list_alloc),
+        );
+        (pack, unpack)
+    });
     let array = if feat.array {
         Some(emit_array_helpers(
             ArrayDeps {
@@ -668,6 +690,7 @@ pub fn emit_helpers(
                 text_of_int: text_of_int.expect("text_of_int for array"),
                 text_of_f64: text_of_f64.expect("text_of_f64 for array"),
                 math: math.expect("math for array"),
+                arr_f64_at: arr_f64_at.expect("F64 list"),
             },
             e.types,
             data,
@@ -749,6 +772,7 @@ pub fn emit_helpers(
         bytes_of_text,
         bytes_of_list,
         list_of_bytes,
+        float_bytes,
         val_eq,
         map_empty,
         map_set,
@@ -4824,6 +4848,108 @@ fn build_bytes_of_text_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {
     c.op(OP_END);
     c.local_get(2);
     c.finish_body(&[(2, TY_I32)])
+}
+
+// Local 1 holds the number of floats. Local 2 holds the output container.
+// The index in local 3 starts at zero. Only the conversion differs by direction.
+fn emit_float_loop(c: &mut Code, convert: impl FnOnce(&mut Code)) {
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(3);
+    c.local_get(1);
+    c.op(OP_I32_GE_U);
+    c.br_if(1);
+    convert(c);
+    c.local_get(3);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(3);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+}
+
+fn build_pack_f32(bytes_alloc: u32, f64_at: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(1);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.call(bytes_alloc);
+    c.local_tee(2);
+    c.local_get(1);
+    c.i32_const(2);
+    c.op(OP_I32_SHL);
+    c.store(OP_I32_STORE, 2, 8);
+    emit_float_loop(&mut c, |c| {
+        c.local_get(2);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(3);
+        c.i32_const(2);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_get(0);
+        c.local_get(3);
+        c.call(f64_at);
+        c.local_tee(4);
+        c.local_get(4);
+        c.op(OP_F64_NE);
+        c.if_(TY_I32);
+        c.i32_const(0x7fc0_0000);
+        c.op(OP_ELSE);
+        c.local_get(4);
+        c.op(OP_F32_DEMOTE_F64);
+        c.op(OP_I32_REINTERPRET_F32);
+        c.op(OP_END);
+        c.store(OP_I32_STORE, 2, 0);
+    });
+    c.local_get(2);
+    c.finish_body(&[(3, TY_I32), (1, TY_F64)])
+}
+
+fn build_unpack_f32(alloc: u32, list_alloc: u32) -> Vec<u8> {
+    let mut c = Code::new();
+    c.local_get(0);
+    c.load(OP_I32_LOAD, 2, 8);
+    c.local_tee(1);
+    c.i32_const(3);
+    c.op(OP_I32_AND);
+    c.if_(TY_VOID);
+    emit_opt_none(&mut c, alloc, 4);
+    c.op(OP_RETURN);
+    c.op(OP_END);
+    // The output buffer uses twice as many bytes as the input.
+    c.local_get(1);
+    c.i32_const(i32::MAX / 2);
+    c.op(OP_I32_GT_U);
+    c.if_(TY_VOID);
+    c.op(OP_UNREACHABLE);
+    c.op(OP_END);
+    c.i32_const(LK_F64);
+    c.local_get(1);
+    c.i32_const(2);
+    c.op(OP_I32_SHR_U);
+    c.local_tee(1);
+    c.call(list_alloc);
+    c.local_tee(2);
+    c.local_get(1);
+    c.store(OP_I32_STORE, 2, 8);
+    emit_float_loop(&mut c, |c| {
+        for (container, shift) in [(2, 3), (0, 2)] {
+            c.local_get(container);
+            c.load(OP_I32_LOAD, 2, 20);
+            c.local_get(3);
+            c.i32_const(shift);
+            c.op(OP_I32_SHL);
+            c.op(OP_I32_ADD);
+        }
+        c.load(OP_F32_LOAD, 2, 0);
+        c.op(OP_F64_PROMOTE_F32);
+        c.store(OP_F64_STORE, 3, 0);
+    });
+    emit_opt_some_ptr(&mut c, alloc, 4, 2);
+    c.finish_body(&[(4, TY_I32)])
 }
 
 fn build_bytes_of_list_body(bytes_alloc_idx: u32, memcpy_idx: u32) -> Vec<u8> {

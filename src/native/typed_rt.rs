@@ -1894,6 +1894,8 @@ entries! {
         vm::text_of_bytes_lossy(b);
     BytesOfList => rt_bytes_of_list(|_, _| items: read) -> value ok = vm::bytes_of_list(items);
     ListOfBytes => rt_list_of_bytes(|_, _| b: read) -> value ok = vm::list_of_bytes(b);
+    BytesPackF32Le => rt_bytes_pack_f32_le(|_, _| items: read) -> value ok = vm::bytes_pack_f32_le(items);
+    BytesUnpackF32Le => rt_bytes_unpack_f32_le(|_, _| b: read) -> value ok = vm::bytes_unpack_f32_le(b);
     BytesOfHex => rt_bytes_of_hex(|_, _| t: read) -> value ok = vm::bytes_of_hex(t);
     HexOfBytes => rt_hex_of_bytes(|_, _| b: read) -> value ok = vm::hex_of_bytes(b);
     Base64Encode => rt_base64_encode(|_, _| b: read) -> value ok = vm::base64_encode(b);

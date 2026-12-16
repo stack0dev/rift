@@ -1022,6 +1022,23 @@ pub(crate) fn array_mean_axis(
     make_array("array_mean_axis", &out_shape, out)
 }
 
+// Keep a short output row in registers across the whole inner product.
+// The reduction order for each column is the same as in the tiled kernel.
+fn narrow_product<const M: usize>(a: &[f64], b: &[f64], c: &mut [f64], k: usize) {
+    if k == 0 {
+        return;
+    }
+    for (row, out) in a.chunks_exact(k).zip(c.as_chunks_mut::<M>().0) {
+        let mut sums = [0.0; M];
+        for (&x, weights) in row.iter().zip(b.as_chunks::<M>().0) {
+            for j in 0..M {
+                sums[j] += x * weights[j];
+            }
+        }
+        *out = sums;
+    }
+}
+
 pub(crate) fn array_matmul(a: &Value, b: &Value, charge: StepCharge<'_>) -> Result<Value, String> {
     let (sa, ad) = parts(a);
     let (sb, bd) = parts(b);
@@ -1048,15 +1065,16 @@ pub(crate) fn array_matmul(a: &Value, b: &Value, charge: StepCharge<'_>) -> Resu
     let out_len = n.checked_mul(m).ok_or_else(|| oom("array_matmul"))?;
     let mut out = Items::try_f64s_zeroed(out_len).ok_or_else(|| oom("array_matmul"))?;
     if let Some(cd) = out.try_f64s_mut() {
-        if is_vec {
-            for i in 0..n {
-                let a_row = &ad[i * k..(i + 1) * k];
-                let mut s = 0.0f64;
-                for p in 0..k {
-                    s += a_row[p] * bd[p];
-                }
-                cd[i] = s;
-            }
+        if m == 1 {
+            narrow_product::<1>(ad, bd, cd, k);
+        } else if m == 2 {
+            narrow_product::<2>(ad, bd, cd, k);
+        } else if m == 3 {
+            narrow_product::<3>(ad, bd, cd, k);
+        } else if m == 4 {
+            narrow_product::<4>(ad, bd, cd, k);
+        } else if m == 8 {
+            narrow_product::<8>(ad, bd, cd, k);
         } else {
             // Cache-tiled i-p-j order: visits `p = 0..k` in exact increasing order for
             // every cell `(i, j)`, so every result is bit-equal to the naive i-j-k loop

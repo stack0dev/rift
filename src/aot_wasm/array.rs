@@ -34,6 +34,7 @@ pub struct ArrayDeps {
     pub text_of_int: u32,
     pub text_of_f64: u32,
     pub math: MathHelpers,
+    pub arr_f64_at: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -960,7 +961,7 @@ pub fn emit_array_helpers(
         build_arr_make(deps.alloc),
     );
     let arr_i64_at = e.add(vec![TY_I32, TY_I32], vec![TY_I64], build_arr_i64_at());
-    let arr_f64_at = e.add(vec![TY_I32, TY_I32], vec![TY_F64], build_arr_f64_at());
+    let arr_f64_at = deps.arr_f64_at;
     let arr_validate = e.add(vec![TY_I32], vec![TY_I32], build_arr_validate(arr_i64_at));
     let arr_copy_shape = e.add(
         vec![TY_I32],
@@ -1309,7 +1310,7 @@ fn build_arr_i64_at() -> Vec<u8> {
     c.finish_body(&[])
 }
 
-fn build_arr_f64_at() -> Vec<u8> {
+pub(super) fn build_arr_f64_at() -> Vec<u8> {
     // params: 0: list (i32), 1: idx (i32) -> f64
     let mut c = Code::new();
     c.local_get(0);

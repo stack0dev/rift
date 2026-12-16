@@ -1,0 +1,198 @@
+module metal
+
+import ml
+import std_json
+
+extern "C" "librift_metal" function rift_metal_train_f32(graph: Text, inputs: Bytes, size: I64, steps: I64, rate: F64) -> U64
+effects { ffi }
+
+type Run = record {
+  device: Text
+  loss: F64
+  weights: Map<I64, Array>
+  gradients: Map<I64, Array>
+}
+
+function weight(run: Run, id: ml.Id) -> Option<Array> {
+  return map_get<I64, Array>(run.weights, id.value)
+}
+
+function gradient(run: Run, id: ml.Id) -> Option<Array> {
+  return map_get<I64, Array>(run.gradients, id.value)
+}
+
+function ref_id(inout live: Map<I64, Bool>, id: ml.Id) -> Json {
+  live = map_set<I64, Bool>(live, id.value, true)
+  return Json.Int(id.value)
+}
+
+function pair(inout live: Map<I64, Bool>, name: Text, a: ml.Id, b: ml.Id) -> Json {
+  const left = ref_id(inout live, a)
+  const right = ref_id(inout live, b)
+  return Json.Array([Json.Text(name), left, right])
+}
+
+/// Replace one constant with a sequence of arrays of the same shape.
+type Stream = record {
+  id: ml.Id
+  batches: List<Array>
+}
+
+type Request = record {
+  batches: I64
+  graph: Text
+  inputs: Bytes
+}
+
+// Store only the shape and byte offset in the graph. Each call supplies
+// a fresh buffer for all inputs, including trainable parameters.
+function leaf(node: ml.Node, batches: List<Array>, inout inputs: Bytes) -> Result<Json, Text> {
+  var dims: List<Json> = []
+  for dim in array_shape(node.data) {
+    if dim <= 0 { return Err("Metal needs nonempty arrays") }
+    dims = list_push<Json>(dims, Json.Int(dim))
+  }
+  const offset = bytes_length(inputs)
+  for batch in batches {
+    if array_shape(batch) != array_shape(node.data) { return Err("batch shape differs from the input") }
+    inputs = bytes_concat(inputs, bytes_pack_f32_le(array_to_list(batch)))
+  }
+  const kind = if node.tracked { "var" } else { "const" }
+  return Ok(Json.Array([Json.Text(kind), Json.Array(dims), Json.Int(offset), Json.Int(list_length<Array>(batches))]))
+}
+
+function encode(node: ml.Node, batches: Option<List<Array>>, inout live: Map<I64, Bool>, inout inputs: Bytes) -> Result<Json, Text> {
+  if array_rank(node.data) > 2 { return Err("Metal supports vectors and matrices") }
+  const row = match node.op {
+    ml.Op.Leaf => leaf(node, option_unwrap_or<List<Array>>(batches, [node.data]), inout inputs)?
+    ml.Op.Add(a, b) => pair(inout live, "add", a, b)
+    ml.Op.Mul(a, b) => pair(inout live, "mul", a, b)
+    ml.Op.Matmul(a, b) => pair(inout live, "matmul", a, b)
+    ml.Op.Scale(a, k) => {
+      if !f64_is_finite(k) { return Err("Metal needs a finite scale") }
+      Json.Array([Json.Text("scale"), ref_id(inout live, a), Json.Float(k)])
+    }
+    ml.Op.Transpose(a) => Json.Array([Json.Text("transpose"), ref_id(inout live, a)])
+    ml.Op.Center(a) => Json.Array([Json.Text("center"), ref_id(inout live, a)])
+    ml.Op.Tanh(a) => Json.Array([Json.Text("tanh"), ref_id(inout live, a)])
+    ml.Op.Mean(a) => Json.Array([Json.Text("mean"), ref_id(inout live, a)])
+    ml.Op.Mse(a, b, _) => pair(inout live, "mse", a, b)
+    ml.Op.Covariance(a, _) => Json.Array([Json.Text("cov"), ref_id(inout live, a)])
+  }
+  return Ok(row)
+}
+
+// The last row is the loss. Keep original IDs so a shared parameter has one
+// gradient and callers can look it up even if earlier branches are unused.
+function graph(t: ml.Tape, loss: ml.Id, streams: List<Stream>) -> Result<Request, Text> {
+  if loss.value < 0 || loss.value >= list_length<ml.Node>(t.value) {
+    return Err("loss is outside this tape")
+  }
+  const output = t.value[loss.value]
+  if !output.tracked || array_size(output.data) != 1 {
+    return Err("Metal needs a one-element loss that depends on a variable")
+  }
+  var count = 1
+  var feeds = map_empty<I64, List<Array>>()
+  for stream in streams {
+    const id = stream.id.value
+    if id < 0 || id >= loss.value || t.value[id].tracked {
+      return Err("a batch stream must replace a constant input")
+    }
+    match t.value[id].op {
+      ml.Op.Leaf => {}
+      _ => return Err("a batch stream cannot replace an intermediate result")
+    }
+    if map_has<I64, List<Array>>(feeds, id) { return Err("duplicate batch stream") }
+    const n = list_length<Array>(stream.batches)
+    if n == 0 || (map_size<I64, List<Array>>(feeds) > 0 && n != count) {
+      return Err("all streams need the same positive number of batches")
+    }
+    count = n
+    feeds = map_set<I64, List<Array>>(feeds, id, stream.batches)
+  }
+  var live = map_empty<I64, Bool>()
+  live = map_set<I64, Bool>(live, loss.value, true)
+  var rows: List<Json> = []
+  var inputs = bytes_empty()
+  var i = loss.value
+  while i >= 0 {
+    const row = if map_has<I64, Bool>(live, i) {
+      const batches = map_get<I64, List<Array>>(feeds, i)
+      encode(t.value[i], batches, inout live, inout inputs)?
+    } else {
+      Json.Null
+    }
+    rows = list_push<Json>(rows, row)
+    i = i - 1
+  }
+  for stream in streams {
+    if !map_has<I64, Bool>(live, stream.id.value) { return Err("batch stream does not reach the loss") }
+  }
+  return Ok(Request { batches: count, graph: json_text(Json.Array(list_reverse<Json>(rows))), inputs: inputs })
+}
+
+function need<T>(x: Option<T>) -> Result<T, Text> {
+  return match x {
+    Some(v) => Ok(v)
+    None => Err("missing value in Metal response")
+  }
+}
+
+function tensor(raw: Json, original: Array) -> Result<Array, Text> {
+  const encoded = need<Text>(std_json.as_text(raw))?
+  const bytes = need<Bytes>(base64_decode(encoded))?
+  if bytes_length(bytes) != 4 * array_size(original) { return Err("wrong Metal result shape") }
+  const values = need<List<F64>>(bytes_unpack_f32_le(bytes))?
+  return Ok(array_reshape(array_of_list(values), array_shape(original)))
+}
+
+function decode(t: ml.Tape, reply: Text) -> Result<Run, Text> {
+  const data = json_parse(reply)?
+  match std_json.get_text(data, "error") {
+    Some(message) => return Err(message)
+    None => {}
+  }
+  const rows = need<List<Json>>(std_json.get_array(data, "variables"))?
+  var weights = map_empty<I64, Array>()
+  var grads = map_empty<I64, Array>()
+  for row in rows {
+    const fields = need<List<Json>>(std_json.as_array(row))?
+    if list_length<Json>(fields) != 3 { return Err("wrong Metal result format") }
+    const id = need<I64>(std_json.as_int(fields[0]))?
+    if id < 0 || id >= list_length<ml.Node>(t.value) { return Err("wrong Metal result ID") }
+    const x = t.value[id].data
+    weights = map_set<I64, Array>(weights, id, tensor(fields[1], x)?)
+    grads = map_set<I64, Array>(grads, id, tensor(fields[2], x)?)
+  }
+  return Ok(Run {
+    device: need<Text>(std_json.get_text(data, "device"))?,
+    loss: need<F64>(std_json.get_float(data, "loss"))?,
+    weights: weights,
+    gradients: grads
+  })
+}
+
+/// Apply full-batch SGD to the variables that reach loss. Zero steps gives
+/// the initial loss and gradients. The original F64 tape stays unchanged.
+function train(t: ml.Tape, loss: ml.Id, steps: I64, rate: F64) -> Result<Run, Text>
+effects { ffi }
+{
+  const streams: List<Stream> = []
+  return train_batches(t, loss, streams, steps, rate)
+}
+
+/// Run SGD over streams in order. One epoch uses each batch once. Evaluate
+/// the final loss and gradients on the last batch, or the first at zero epochs.
+function train_batches(t: ml.Tape, loss: ml.Id, streams: List<Stream>, epochs: I64, rate: F64) -> Result<Run, Text>
+effects { ffi }
+{
+  if epochs < 0 || rate < 0.0 || !f64_is_finite(rate) { return Err("invalid SGD settings") }
+  const request = graph(t, loss, streams)?
+  const steps = option_unwrap_or<I64>(int_mul_checked(epochs, request.batches), -1)
+  if steps < 0 { return Err("too many training steps") }
+  const ptr = rift_metal_train_f32(request.graph, request.inputs, bytes_length(request.inputs), steps, rate)
+  const reply = c_read_text(ptr)
+  c_free(ptr)
+  return decode(t, need<Text>(reply)?)
+}

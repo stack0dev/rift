@@ -61,6 +61,14 @@ fn main_of(body: &str) -> String {
 }
 
 #[test]
+fn float32_bytes_preserve_sign_round_ties_and_reject_partial_values() {
+    assert_eq!(
+        prints(include_str!("common/f32_bytes.rift")),
+        "0000803f000020c00000804b\n00000080010000000000807f0000c07f\n"
+    );
+}
+
+#[test]
 fn every_bytes_function_gives_the_same_result_in_every_mode() {
     let body = r#"  const e = bytes_empty()
   print(text_of_int(bytes_length(e)) + " " + show(e))

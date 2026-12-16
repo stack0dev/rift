@@ -372,6 +372,9 @@ function main() -> Bool {
   if !test_matmul(0, 5, 4) { return false }
   if !test_matmul(4, 0, 3) { return false }
   if !test_matmul(1, 1, 1) { return false }
+  for width in [1, 2, 3, 4, 5, 8] {
+    if !test_matmul(7, 67, width) { return false }
+  }
   if !test_matmul(7, 11, 9) { return false }
   if !test_matmul(35, 67, 131) { return false }
   return true

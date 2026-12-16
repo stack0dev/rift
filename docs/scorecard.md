@@ -1632,6 +1632,38 @@ first-party packages (`packages/rift-web`, `packages/rift-react`,
 `packages/rift-3d`, `packages/rift-vision`) are shipped, alongside TCP, UDP,
 TLS, and `extern "C"` C FFI.
 
+## Machine learning
+
+[Rift ML](../packages/rift-ml/README.md) computes first derivatives for small
+models on the CPU. The optional Metal backend trains on Apple GPUs.
+The [bank shot experiment](../packages/rift-ml-metal/README.md#bank-shot)
+predicts where a ball will stop. It uses perfect reflections and ignores spin.
+
+We trained on 2,048 simulated shots. We tested 64 new starting positions
+with eight targets each. Each planner chose from the same 1,408 shots.
+A hit requires the ball to stop within 5% of the table width from the target.
+
+| Planner | Hits out of 512 |
+| --- | ---: |
+| Random choice | 6 |
+| Untrained network | 11 |
+| Trained network | 510 |
+| Exact physics | 512 |
+
+We timed 24,000 updates on an Apple M3 Ultra. Each update used all 2,048
+examples. Both backends used float32 data and the same initial weights.
+
+| Backend | First call | Median of seven warm calls |
+| --- | ---: | ---: |
+| Rift Metal | 4,339 ms | 4,265 ms |
+| PyTorch 2.15.0 eager MPS | 7,547 ms | 7,725.2 ms |
+
+Each call includes model setup, data transfers, updates and final gradients.
+Rift can reuse the graph on warm calls. The root mean squared difference
+between final predictions was 1.62e-7 at a learning rate of 0.05.
+See the [method and limits](../packages/rift-ml-metal/README.md#compare-training-times)
+for the other batch sizes and the failed comparison at a higher learning rate.
+
 ## Model familiarity
 
 Behind, and not fixable by language design alone. Models have no training data

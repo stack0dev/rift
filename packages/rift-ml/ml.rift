@@ -1,0 +1,228 @@
+module ml
+
+/// A value on one tape. Use a new tape for each training step.
+type Id = nominal I64
+
+type Op = union {
+  Leaf
+  Add(Id, Id)
+  Mul(Id, Id)
+  Scale(Id, F64)
+  Matmul(Id, Id)
+  Transpose(Id)
+  Center(Id)
+  Tanh(Id)
+  Mean(Id)
+  Mse(Id, Id, Array)
+  Covariance(Id, Array)
+}
+
+type Node = record {
+  data: Array
+  op: Op
+  tracked: Bool
+}
+
+type Tape = nominal List<Node>
+
+function tape() -> Tape {
+  return Tape([])
+}
+
+function append(inout t: Tape, data: Array, op: Op, tracked: Bool) -> Id {
+  const id = Id(list_length<Node>(t.value))
+  t = Tape(list_push<Node>(t.value, Node { data: data, op: op, tracked: tracked }))
+  return id
+}
+
+function variable(inout t: Tape, data: Array) -> Id {
+  return append(inout t, data, Op.Leaf, true)
+}
+
+/// Use this for inputs and for targets that receive no gradient.
+function constant(inout t: Tape, data: Array) -> Id {
+  return append(inout t, data, Op.Leaf, false)
+}
+
+function value(t: Tape, id: Id) -> Array {
+  return t.value[id.value].data
+}
+
+function add(inout t: Tape, a: Id, b: Id) -> Id {
+  const x = t.value[a.value]
+  const y = t.value[b.value]
+  return append(inout t, array_add(x.data, y.data), Op.Add(a, b), x.tracked || y.tracked)
+}
+
+function mul(inout t: Tape, a: Id, b: Id) -> Id {
+  const x = t.value[a.value]
+  const y = t.value[b.value]
+  return append(inout t, array_mul(x.data, y.data), Op.Mul(a, b), x.tracked || y.tracked)
+}
+
+function scale(inout t: Tape, a: Id, factor: F64) -> Id {
+  const x = t.value[a.value]
+  return append(inout t, array_scale(x.data, factor), Op.Scale(a, factor), x.tracked)
+}
+
+function matmul(inout t: Tape, a: Id, b: Id) -> Id
+requires array_rank(value(t, a)) == 2
+requires array_rank(value(t, b)) == 2
+{
+  const x = t.value[a.value]
+  const y = t.value[b.value]
+  return append(inout t, array_matmul(x.data, y.data), Op.Matmul(a, b), x.tracked || y.tracked)
+}
+
+function transpose(inout t: Tape, a: Id) -> Id
+requires array_rank(value(t, a)) == 2
+{
+  const x = t.value[a.value]
+  return append(inout t, array_transpose(x.data), Op.Transpose(a), x.tracked)
+}
+
+/// Subtract each column mean. The rows are samples.
+function center_columns(x: Array) -> Array
+requires array_rank(x) == 2 && array_shape(x)[0] > 0
+{
+  const mean = array_reshape(array_mean_axis(x, 0), [1, array_shape(x)[1]])
+  return array_sub(x, array_matmul(array_full([array_shape(x)[0], 1], 1.0), mean))
+}
+
+function center(inout t: Tape, a: Id) -> Id {
+  const x = t.value[a.value]
+  return append(inout t, center_columns(x.data), Op.Center(a), x.tracked)
+}
+
+/// Population covariance of a batch. Divide by the number of rows.
+function covariance(inout t: Tape, samples: Id) -> Id {
+  const x = t.value[samples.value]
+  const c = center_columns(x.data)
+  const gram = array_matmul(array_transpose(c), c)
+  const result = array_scale(gram, 1.0 / f64_of_int(array_shape(c)[0]))
+  return append(inout t, result, Op.Covariance(samples, c), x.tracked)
+}
+
+function tanh(inout t: Tape, a: Id) -> Id {
+  const x = t.value[a.value]
+  return append(inout t, array_tanh(x.data), Op.Tanh(a), x.tracked)
+}
+
+function mean(inout t: Tape, a: Id) -> Id
+requires array_size(value(t, a)) > 0
+{
+  const x = t.value[a.value]
+  const m = array_sum(x.data) / f64_of_int(array_size(x.data))
+  return append(inout t, array_of_list([m]), Op.Mean(a), x.tracked)
+}
+
+function mse(inout t: Tape, predicted: Id, target: Id) -> Id
+requires array_size(value(t, predicted)) > 0
+{
+  const x = t.value[predicted.value]
+  const y = t.value[target.value]
+  const delta = array_sub(x.data, y.data)
+  const loss = array_sum(array_mul(delta, delta)) / f64_of_int(array_size(delta))
+  return append(inout t, array_of_list([loss]), Op.Mse(predicted, target, delta), x.tracked || y.tracked)
+}
+
+type Gradients = nominal List<Option<Array>>
+
+function gradient(g: Gradients, id: Id) -> Option<Array> {
+  return g.value[id.value]
+}
+
+// Sum all paths to a shared node before its turn in the reverse pass.
+function accumulate(inout grads: List<Option<Array>>, id: Id, delta: Array) -> Unit {
+  const sum = match grads[id.value] {
+    Some(old) => array_add(old, delta)
+    None => delta
+  }
+  grads = list_set<Option<Array>>(grads, id.value, Some(sum))
+}
+
+function propagate(t: Tape, node: Node, d: Array, inout grads: List<Option<Array>>) -> Unit {
+  match node.op {
+    Op.Leaf => {}
+    Op.Add(a, b) => {
+      if t.value[a.value].tracked { accumulate(inout grads, a, d) }
+      if t.value[b.value].tracked { accumulate(inout grads, b, d) }
+    }
+    Op.Mul(a, b) => {
+      if t.value[a.value].tracked { accumulate(inout grads, a, array_mul(d, value(t, b))) }
+      if t.value[b.value].tracked { accumulate(inout grads, b, array_mul(d, value(t, a))) }
+    }
+    Op.Scale(a, k) => accumulate(inout grads, a, array_scale(d, k))
+    Op.Matmul(a, b) => {
+      if t.value[a.value].tracked {
+        accumulate(inout grads, a, array_matmul(d, array_transpose(value(t, b))))
+      }
+      if t.value[b.value].tracked {
+        accumulate(inout grads, b, array_matmul(array_transpose(value(t, a)), d))
+      }
+    }
+    Op.Transpose(a) => accumulate(inout grads, a, array_transpose(d))
+    // Centering projects onto the zero-mean subspace. Its transpose is itself.
+    Op.Center(a) => accumulate(inout grads, a, center_columns(d))
+    Op.Tanh(a) => {
+      const squared = array_mul(node.data, node.data)
+      accumulate(inout grads, a, array_mul(d, array_add_number(array_neg(squared), 1.0)))
+    }
+    Op.Mse(a, b, delta) => {
+      const factor = array_at1(d, 0) / f64_of_int(array_size(delta))
+      const dx = array_scale(delta, 2.0 * factor)
+      if t.value[a.value].tracked { accumulate(inout grads, a, dx) }
+      if t.value[b.value].tracked { accumulate(inout grads, b, array_neg(dx)) }
+    }
+    Op.Covariance(a, c) => {
+      // Both factors of C^T C depend on the input. The incoming gradient
+      // need not be symmetric, even though the covariance is symmetric.
+      const g = array_scale(d, 1.0 / f64_of_int(array_shape(c)[0]))
+      const dc = array_matmul(c, array_add(g, array_transpose(g)))
+      accumulate(inout grads, a, center_columns(dc))
+    }
+    Op.Mean(a) => {
+      const x = value(t, a)
+      accumulate(inout grads, a, array_full(array_shape(x), array_at1(d, 0) / f64_of_int(array_size(x))))
+    }
+  }
+}
+
+/// Differentiate a one-element loss. Constants and disconnected nodes have no gradient.
+function backward(t: Tape, loss: Id) -> Gradients
+requires array_size(value(t, loss)) == 1
+{
+  var grads: List<Option<Array>> = []
+  for _ in t.value {
+    grads = list_push<Option<Array>>(grads, None)
+  }
+  if t.value[loss.value].tracked {
+    accumulate(inout grads, loss, array_full(array_shape(value(t, loss)), 1.0))
+  }
+  var i = loss.value
+  while i >= 0 {
+    match grads[i] {
+      Some(d) => propagate(t, t.value[i], d, inout grads)
+      None => {}
+    }
+    i = i - 1
+  }
+  return Gradients(grads)
+}
+
+function sgd(t: Tape, g: Gradients, id: Id, rate: F64) -> Array
+requires rate >= 0.0
+{
+  const x = value(t, id)
+  return match gradient(g, id) {
+    Some(d) => array_sub(x, array_scale(d, rate))
+    None => x
+  }
+}
+
+/// Update the target parameters after the online optimizer step.
+function ema(previous: Array, current: Array, decay: F64) -> Array
+requires decay >= 0.0 && decay <= 1.0
+{
+  return array_add(array_scale(previous, decay), array_scale(current, 1.0 - decay))
+}

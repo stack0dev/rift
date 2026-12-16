@@ -1,0 +1,143 @@
+module evaluate
+
+import bank
+import train
+
+function miss(x: F64, y: F64, tx: F64, ty: F64, rows: List<F64>, index: I64) -> F64 {
+  const dx = train.reflect(x + rows[index]) - tx
+  const dy = train.reflect(y + rows[index + 1]) - ty
+  return f64_sqrt(dx * dx + dy * dy)
+}
+
+type Miss = record {
+  trial: I64
+  x: F64
+  y: F64
+  tx: F64
+  ty: F64
+}
+
+type Scores = record {
+  trained: I64
+  random: I64
+  untrained: I64
+  best: I64
+  mean_miss: F64
+  misses: List<Miss>
+  initial_hits: List<I64>
+}
+
+function evaluate(model: bank.Model, initial: bank.Model, seed: I64) -> Scores {
+  var state = seed
+  var trained = 0
+  var random = 0
+  var untrained = 0
+  var best = 0
+  var distance = 0.0
+  var misses: List<Miss> = []
+  var initial_hits: List<I64> = []
+  var i = 0
+  while i < 64 {
+    const x = 0.5 * train.uniform(inout state)
+    const y = 0.5 * train.uniform(inout state)
+    const rows = bank.candidates(model, x, y)
+    const original = bank.candidates(initial, x, y)
+    var j = 0
+    while j < 8 {
+      const tx = 0.5 * train.uniform(inout state)
+      const ty = 0.5 * train.uniform(inout state)
+      const chosen = bank.closest(rows, tx, ty)
+      const before = bank.closest(original, tx, ty)
+      const sample = 4 * int_of_f64((train.uniform(inout state) + 1.0) * 704.0)
+      const error = miss(x, y, tx, ty, rows, chosen)
+      distance = distance + error
+      if error <= 0.1 {
+        trained = trained + 1
+      } else {
+        misses = list_push<Miss>(misses, Miss { trial: i * 8 + j, x: x, y: y, tx: tx, ty: ty })
+      }
+      if miss(x, y, tx, ty, original, before) <= 0.1 {
+        untrained = untrained + 1
+        initial_hits = list_push<I64>(initial_hits, i * 8 + j)
+      }
+      if miss(x, y, tx, ty, rows, sample) <= 0.1 { random = random + 1 }
+      // The oracle knows the physics. It measures the limit of this set of shots.
+      var k = 0
+      while k < list_length<F64>(rows) {
+        if miss(x, y, tx, ty, rows, k) <= 0.1 {
+          best = best + 1
+          break
+        }
+        k = k + 4
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return Scores { trained: trained, untrained: untrained, random: random, best: best, mean_miss: distance / 512.0,
+    misses: misses, initial_hits: initial_hits }
+}
+
+function pack(m: Array) -> Bytes {
+  return bytes_pack_f32_le(array_to_list(m))
+}
+
+function untrained() -> bank.Model {
+  const m = train.init(301)
+  return bank.decode(pack(m.a), pack(m.b), pack(m.c))
+}
+
+function report(model: bank.Model, shot_seed: I64, target_seed: I64) -> Scores effects { io } {
+  const test = train.shots(shot_seed, 512)
+  const initial = untrained()
+  print(f"Endpoint MSE {train.score(initial, test)} to {train.score(model, test)}")
+  const s = evaluate(model, initial, target_seed)
+  print(f"512 targets. Trained {s.trained}. Untrained {s.untrained}. Random {s.random}. Physics oracle {s.best}. Mean miss {s.mean_miss}")
+  return s
+}
+
+// Select the training duration on different shots and targets from the test set.
+function validate() -> Result<Unit, Text> effects { ffi, io } {
+  for steps in [6000, 12000, 18000, 24000] {
+    print(f"{steps} updates at 0.05")
+    const s = report(train.fit(steps, 0.05)?, 15001, 691991)
+    if s.best != 512 { return Err("validation targets outside the shot grid") }
+  }
+  return Ok(())
+}
+
+function fit_demo() -> Result<bank.Model, Text> effects { ffi } {
+  return train.fit(24000, 0.05)
+}
+
+function main() -> Result<Unit, Text> effects { ffi, io } {
+  const s = report(fit_demo()?, 7303, 215197)
+  if s.best != 512 || s.trained < 460 || s.trained <= s.random || s.trained <= s.untrained {
+    return Err("bank shot evaluation failed")
+  }
+  return Ok(())
+}
+
+// Evaluate and export the same weights. The demo never calls the GPU.
+function export_weights() -> Result<Unit, Text> effects { ffi, io } {
+  const fitted = fit_demo()?
+  const initial = untrained()
+  const s = evaluate(fitted, initial, 215197)
+  print(f"[{s.trained},{s.untrained},{s.random},{s.best}]")
+  var misses: List<Json> = []
+  for m in s.misses {
+    misses = list_push<Json>(misses, Json.Array([
+      Json.Int(m.trial), Json.Float(m.x), Json.Float(m.y), Json.Float(m.tx), Json.Float(m.ty)
+    ]))
+  }
+  print(json_text(Json.Array(misses)))
+  var hits: List<Json> = []
+  for trial in s.initial_hits { hits = list_push<Json>(hits, Json.Int(trial)) }
+  print(json_text(Json.Array(hits)))
+  for m in [fitted, initial] {
+    for weights in [m.a, m.b, m.c] {
+      print(json_text(Json.Text(base64_encode(pack(weights)))))
+    }
+  }
+  return Ok(())
+}

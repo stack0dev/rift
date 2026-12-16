@@ -1,0 +1,80 @@
+module bank
+
+type Model = record {
+  a: Array
+  b: Array
+  c: Array
+}
+
+function predict(model: Model, x: Array) -> Array {
+  const h = array_tanh(array_matmul(x, model.a))
+  const z = array_tanh(array_matmul(h, model.b))
+  return array_matmul(z, model.c)
+}
+
+// The planner sees only model predictions. It has no simulator or collision rule.
+// Each row stores dx, dy, predicted x and predicted y, in table coordinates.
+function candidates(model: Model, x: F64, y: F64) -> List<F64> {
+  var rows: List<List<F64>> = []
+  var i = 0
+  while i < 128 {
+    const angle = 6.283185307179586 * f64_of_int(i) / 128.0
+    var j = 0
+    while j <= 10 {
+      const speed = 1.6 + 0.1 * f64_of_int(j)
+      rows = list_push<List<F64>>(rows, [x, y, 0.5 * speed * f64_cos(angle), 0.5 * speed * f64_sin(angle), 1.0])
+      j = j + 1
+    }
+    i = i + 1
+  }
+  const output = array_to_list(predict(model, array_of_rows(rows)))
+  var result: List<F64> = []
+  i = 0
+  while i < list_length<List<F64>>(rows) {
+    result = list_push<F64>(result, 2.0 * rows[i][2])
+    result = list_push<F64>(result, 2.0 * rows[i][3])
+    result = list_push<F64>(result, output[2 * i])
+    result = list_push<F64>(result, output[2 * i + 1])
+    i = i + 1
+  }
+  return result
+}
+
+function closest(rows: List<F64>, x: F64, y: F64) -> I64
+requires list_length<F64>(rows) >= 4 && list_length<F64>(rows) % 4 == 0
+{
+  var best = 0
+  var distance = 0.0
+  var i = 0
+  while i < list_length<F64>(rows) {
+    const dx = rows[i + 2] - x
+    const dy = rows[i + 3] - y
+    const d = dx * dx + dy * dy
+    if i == 0 || d < distance {
+      best = i
+      distance = d
+    }
+    i = i + 4
+  }
+  return best
+}
+
+// Use the same packed weights in the native evaluation and the offline demo.
+function matrix(data: Bytes, rows: I64, cols: I64) -> Array
+requires rows > 0 && cols > 0 && bytes_length(data) == rows * cols * 4
+{
+  const values = option_unwrap_or<List<F64>>(bytes_unpack_f32_le(data), [])
+  return array_reshape(array_of_list(values), [rows, cols])
+}
+
+function decode(a: Bytes, b: Bytes, c: Bytes) -> Model {
+  return Model {
+    a: matrix(a, 5, 128),
+    b: matrix(b, 128, 64),
+    c: matrix(c, 64, 2)
+  }
+}
+
+function forecast(a: Bytes, b: Bytes, c: Bytes, x: F64, y: F64) -> List<F64> {
+  return candidates(decode(a, b, c), x, y)
+}

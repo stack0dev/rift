@@ -735,6 +735,8 @@ pub enum Builtin {
     TextOfBytesLossy,
     BytesOfList,
     ListOfBytes,
+    BytesPackF32Le,
+    BytesUnpackF32Le,
     BytesOfHex,
     HexOfBytes,
     BytesU16Le,
@@ -1350,6 +1352,8 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("text_of_bytes_lossy", B::TextOfBytesLossy, &[R], VALUE, OK),
         rust("bytes_of_list", B::BytesOfList, &[R], VALUE, OK),
         rust("list_of_bytes", B::ListOfBytes, &[R], VALUE, OK),
+        rust("bytes_pack_f32_le", B::BytesPackF32Le, &[R], VALUE, OK),
+        rust("bytes_unpack_f32_le", B::BytesUnpackF32Le, &[R], VALUE, OK),
         rust("bytes_of_hex", B::BytesOfHex, &[R], VALUE, OK),
         rust("hex_of_bytes", B::HexOfBytes, &[R], VALUE, OK),
         rust("base64_encode", B::Base64Encode, &[R], VALUE, OK),
@@ -2098,6 +2102,8 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
         Builtin::TextOfBytesLossy => text_of_bytes_lossy(args.read(0)),
         Builtin::BytesOfList => bytes_of_list(args.read(0)),
         Builtin::ListOfBytes => list_of_bytes(args.read(0)),
+        Builtin::BytesPackF32Le => bytes_pack_f32_le(args.read(0)),
+        Builtin::BytesUnpackF32Le => bytes_unpack_f32_le(args.read(0)),
         Builtin::BytesOfHex => bytes_of_hex(args.read(0)),
         Builtin::HexOfBytes => hex_of_bytes(args.read(0)),
         Builtin::Base64Encode => base64_encode(args.read(0)),
@@ -2539,6 +2545,37 @@ pub(crate) fn bytes_of_list(items: &Value) -> Value {
 pub(crate) fn list_of_bytes(b: &Value) -> Value {
     let words: Vec<i64> = b.as_bytes().as_slice().iter().map(|&x| x as i64).collect();
     Value::List(Items::from_ints(&words))
+}
+
+pub(crate) fn bytes_pack_f32_le(items: &Value) -> Value {
+    let xs = items.as_list().f64_slice().expect("expected List<F64>");
+    let bytes = Bytes::read_prefix(xs.len() * 4, |out| {
+        for (dst, &x) in out.as_chunks_mut::<4>().0.iter_mut().zip(xs) {
+            let bits = if x.is_nan() {
+                0x7fc0_0000
+            } else {
+                (x as f32).to_bits()
+            };
+            *dst = bits.to_le_bytes();
+        }
+        Ok(out.len())
+    })
+    .expect("cannot allocate packed floats");
+    Value::Bytes(bytes)
+}
+
+pub(crate) fn bytes_unpack_f32_le(b: &Value) -> Value {
+    let (words, tail) = b.as_bytes().as_slice().as_chunks::<4>();
+    if !tail.is_empty() {
+        return Value::variant(1, []);
+    }
+    let list = Items::try_f64s_init(words.len(), |out| {
+        for (dst, &word) in out.iter_mut().zip(words) {
+            dst.write(f64::from(f32::from_le_bytes(word)));
+        }
+    })
+    .expect("cannot allocate unpacked floats");
+    Value::variant(0, [Value::List(list)])
 }
 
 pub(crate) fn bytes_of_hex(t: &Value) -> Value {

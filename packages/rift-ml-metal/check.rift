@@ -1,0 +1,145 @@
+module metal_check
+
+import metal
+import ml
+
+function require_close(actual: Option<Array>, expected: Option<Array>) -> Result<Unit, Text> {
+  const a = metal.need<Array>(actual)?
+  const b = metal.need<Array>(expected)?
+  if !array_close(a, b, 0.00002) {
+    return Err("different arrays " + text_of_array(a) + " and " + text_of_array(b))
+  }
+  return Ok(())
+}
+
+// The small scalar model has an exact update: w -= rate * 2*x*(x*w-y).
+// Two streams change together. The third batch starts a new command buffer
+// in the 11th epoch. The reported gradient uses the last batch.
+function batch_check() -> Result<Unit, Text> effects { ffi } {
+  var t = ml.tape()
+  const w = ml.variable(inout t, array_of_list([2.0]))
+  const x = ml.constant(inout t, array_of_list([99.0]))
+  const y = ml.constant(inout t, array_of_list([99.0]))
+  const output = ml.mul(inout t, w, x)
+  const loss = ml.mse(inout t, output, y)
+  const xs = metal.Stream { id: x, batches: [array_of_list([1.0]), array_of_list([2.0]), array_of_list([1.0])] }
+  const ys = metal.Stream { id: y, batches: [array_of_list([0.0]), array_of_list([1.0]), array_of_list([3.0])] }
+  const initial = metal.train_batches(t, loss, [xs, ys], 0, 0.125)?
+  if initial.loss != 4.0 { return Err("zero epochs must use the first batch") }
+  const fit = metal.train_batches(t, loss, [xs, ys], 11, 0.125)?
+  // Batch two resets w to 0.5. Batch three moves it to 1.125.
+  require_close(metal.weight(fit, w), Some(array_of_list([1.125])))?
+  require_close(metal.gradient(fit, w), Some(array_of_list([-3.75])))?
+  if fit.loss != 3.515625 { return Err("expected final loss on batch three") }
+
+  // Reuse the same graph with new targets. All feeds must be fresh.
+  const xs_as_y = metal.Stream { id: y, batches: xs.batches }
+  const changed = metal.train_batches(t, loss, [xs, xs_as_y], 1, 0.125)?
+  require_close(metal.weight(changed, w), Some(array_of_list([1.0])))?
+  const no_change = metal.train_batches(t, loss, [xs, xs_as_y], 1, 0.0)?
+  require_close(metal.weight(no_change, w), Some(array_of_list([2.0])))?
+  match metal.train_batches(t, loss, [xs, ys], 9223372036854775807, 0.125) {
+    Err(_) => {}
+    Ok(_) => return Err("accepted a step count overflow")
+  }
+  const unused = ml.constant(inout t, array_of_list([0.0]))
+  for bad in [
+    xs,
+    metal.Stream { id: w, batches: ys.batches },
+    metal.Stream { id: output, batches: ys.batches },
+    metal.Stream { id: unused, batches: ys.batches },
+    metal.Stream { id: y, batches: [] },
+    metal.Stream { id: y, batches: [array_of_list([1.0])] },
+    metal.Stream { id: y, batches: [array_zeros([1]), array_of_list([f64_exp(120.0)]), array_zeros([1])] },
+    metal.Stream { id: y, batches: [array_zeros([1]), array_zeros([1, 1]), array_zeros([1])] }
+  ] {
+    match metal.train_batches(t, loss, [xs, bad], 1, 0.125) {
+      Err(_) => {}
+      Ok(_) => return Err("accepted an invalid batch stream")
+    }
+  }
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text> effects { ffi, io } {
+  var t = ml.tape()
+  const unused = ml.variable(inout t, array_zeros([0]))
+  const x = ml.constant(inout t, array_of_rows([[0.2, 0.4, -0.3], [-0.8, 0.3, -0.2], [0.5, 0.4, 0.2]]))
+  const w = ml.variable(inout t, array_of_rows([[0.6, 0.7, 0.1], [-0.3, 0.05, 0.2]]))
+  const y = ml.variable(inout t, array_of_rows([[0.1, 0.8], [0.3, 0.4]]))
+  const wt = ml.transpose(inout t, w)
+  const dot = ml.matmul(inout t, x, wt)
+  const hidden = ml.tanh(inout t, dot)
+  const centered = ml.center(inout t, hidden)
+  const squared = ml.mul(inout t, centered, centered)
+  const avg = ml.mean(inout t, squared)
+  const penalty = ml.scale(inout t, avg, 0.25)
+  const cov = ml.covariance(inout t, hidden)
+  const objective = ml.mse(inout t, cov, y)
+  const loss = ml.add(inout t, objective, penalty)
+  const cpu = ml.backward(t, loss)
+  const gpu = metal.train(t, loss, 0, 0.0)?
+  if !(f64_abs(gpu.loss - array_at1(ml.value(t, loss), 0)) < 0.00002) { return Err("wrong loss") }
+  require_close(metal.gradient(gpu, w), ml.gradient(cpu, w))?
+  require_close(metal.gradient(gpu, y), ml.gradient(cpu, y))?
+  if metal.gradient(gpu, x) != None || metal.weight(gpu, unused) != None { return Err("unexpected gradient") }
+  const updated = metal.train(t, loss, 1, 0.1)?
+  require_close(metal.weight(updated, w), Some(ml.sgd(t, cpu, w, 0.1)))?
+  require_close(metal.weight(updated, y), Some(ml.sgd(t, cpu, y, 0.1)))?
+  if !(updated.loss < gpu.loss) { return Err("one update did not reduce the loss") }
+  var single = ml.tape()
+  const a = ml.variable(inout single, array_of_list([2.0]))
+  const target = ml.constant(inout single, array_of_list([0.0]))
+  const error = ml.mse(inout single, a, target)
+  const fit = metal.train(single, error, 4, 0.25)?
+  require_close(metal.weight(fit, a), Some(array_of_list([0.125])))?
+  require_close(metal.gradient(fit, a), Some(array_of_list([0.25])))?
+  if fit.loss != 0.015625 { return Err("wrong final loss") }
+  // The first graph includes a disconnected empty tensor. Reaching one
+  // must instead return an error before the native backend runs.
+  var invalid = ml.tape()
+  const empty = ml.variable(inout invalid, array_zeros([0, 1]))
+  const v = ml.variable(inout invalid, array_of_list([f64_exp(120.0)]))
+  match metal.train(invalid, empty, 0, 0.0) {
+    Err(_) => {}
+    Ok(_) => return Err("accepted an empty loss")
+  }
+  match metal.train(invalid, v, 0, 0.0) {
+    Err(_) => {}
+    Ok(_) => return Err("accepted input outside float32 range")
+  }
+  match metal.train(single, error, -1, 0.25) {
+    Err(_) => {}
+    Ok(_) => return Err("accepted a negative step count")
+  }
+  batch_check()?
+  print("Metal loss, gradients, SGD and mini-batches agree on " + gpu.device)
+  return Ok(())
+}
+
+function check_seed(seed: F64) -> Result<Unit, Text> effects { ffi } {
+  var t = ml.tape()
+  const a = ml.variable(inout t, array_of_list([seed]))
+  const y = ml.constant(inout t, array_of_list([seed * 2.0]))
+  const error = ml.mse(inout t, a, y)
+  var i = 0
+  while i < 6 {
+    const model = metal.train(t, error, 4, 0.25)?
+    const actual = metal.need<Array>(metal.weight(model, a))?
+    if array_at1(actual, 0) != seed * 1.9375 { return Err("wrong weight after concurrent training") }
+    i = i + 1
+  }
+  return Ok(())
+}
+
+function concurrent() -> Result<Unit, Text> effects { ffi } {
+  const a = spawn check_seed(1.0)
+  const b = spawn check_seed(2.0)
+  const c = spawn check_seed(3.0)
+  const d = spawn check_seed(4.0)
+  wait<Result<Unit, Text>>(a)?
+  wait<Result<Unit, Text>>(b)?
+  wait<Result<Unit, Text>>(c)?
+  wait<Result<Unit, Text>>(d)?
+  return Ok(())
+}

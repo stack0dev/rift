@@ -1,0 +1,20 @@
+module t
+
+function main() -> Unit effects { io } {
+  const packed = bytes_pack_f32_le([1.0, -2.5, 16777217.0])
+  print(hex_of_bytes(packed))
+  const roundtrip = option_unwrap_or<List<F64>>(bytes_unpack_f32_le(packed), [])
+  if roundtrip != [1.0, -2.5, 16777216.0] { print("wrong values") }
+  const empty: List<F64> = []
+  if bytes_unpack_f32_le(bytes_empty()) != Some(empty) { print("wrong empty result") }
+  for n in [1, 2, 3] {
+    if bytes_unpack_f32_le(bytes_slice(packed, 0, n)) != None { print("wrong length") }
+  }
+  var special = bytes_push_u32_le(bytes_empty(), 2147483648)
+  special = bytes_push_u32_le(special, 1)
+  special = bytes_push_u32_le(special, 2139095040)
+  special = bytes_push_u32_le(special, 4290772993)
+  const xs = option_unwrap_or<List<F64>>(bytes_unpack_f32_le(special), [])
+  if f64_is_finite(xs[2]) || !f64_is_nan(xs[3]) { print("wrong special values") }
+  print(hex_of_bytes(bytes_pack_f32_le(xs)))
+}

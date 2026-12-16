@@ -121,6 +121,11 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 - **`docs/showcase.md` / `examples/kv`**: an HTTP key-value service in Rift with a
   concurrency bug, a load client that triggers it, and a recorded trace that replays
   identically on 1 and 8 threads with no network (`sh examples/kv/demo.sh`).
+- [**rift-ml**](packages/rift-ml/README.md) computes gradients for matrix operations in Rift.
+  The [JEPA examples](packages/rift-ml-examples/README.md) train a model to predict motion
+  from a noisy image and run the trained model in a browser with WebAssembly.
+  The [Metal backend](packages/rift-ml-metal/README.md) trains the bank shot planner
+  on an Apple GPU. The planner scores 1,408 shots before a simulator checks its choice.
 - **`examples/microgpt`**, **`examples/gpt2`**, **`examples/qwen`**: pure-Rift ML/LLM
   engines — Karpathy's `microgpt` with gradient check, GPT-2 124M / DialoGPT inference,
   and a Qwen2.5-0.5B-Instruct chatbot with optional Apple Accelerate AMX FFI.

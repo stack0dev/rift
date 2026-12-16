@@ -1,0 +1,147 @@
+module train
+
+import bank
+import metal
+import ml
+
+function uniform(inout seed: I64) -> F64 {
+  seed = (seed * 48271) % 2147483647
+  return 2.0 * f64_of_int(seed) / 2147483647.0 - 1.0
+}
+
+// Reflect on both sides of [-1, 1]. The formula repeats every four units.
+function reflect(p: F64) -> F64 {
+  const phase = p + 1.0 - 4.0 * f64_floor((p + 1.0) / 4.0)
+  return 1.0 - f64_abs(phase - 2.0)
+}
+
+function weights(inout seed: I64, rows: I64, cols: I64) -> Array {
+  const scale = f64_sqrt(3.0 / f64_of_int(rows))
+  var values: List<F64> = []
+  while list_length<F64>(values) < rows * cols {
+    values = list_push<F64>(values, scale * uniform(inout seed))
+  }
+  return array_reshape(array_of_list(values), [rows, cols])
+}
+
+type Data = record {
+  inputs: Array
+  labels: Array
+}
+
+function shots(seed: I64, count: I64) -> Data {
+  var state = seed
+  var inputs: List<List<F64>> = []
+  var labels: List<List<F64>> = []
+  var i = 0
+  while i < count {
+    const x = 0.5 * uniform(inout state)
+    const y = 0.5 * uniform(inout state)
+    const angle = 3.141592653589793 * uniform(inout state)
+    const power = 2.1 + 0.5 * uniform(inout state)
+    const dx = power * f64_cos(angle)
+    const dy = power * f64_sin(angle)
+    inputs = list_push<List<F64>>(inputs, [x, y, dx / 2.0, dy / 2.0, 1.0])
+    labels = list_push<List<F64>>(labels, [reflect(x + dx), reflect(y + dy)])
+    i = i + 1
+  }
+  return Data { inputs: array_of_rows(inputs), labels: array_of_rows(labels) }
+}
+
+type Graph = record {
+  tape: ml.Tape
+  loss: ml.Id
+  x: ml.Id
+  y: ml.Id
+  a: ml.Id
+  b: ml.Id
+  c: ml.Id
+}
+
+function init(seed: I64) -> bank.Model {
+  var state = seed
+  const a = weights(inout state, 5, 128)
+  const b = weights(inout state, 128, 64)
+  const c = weights(inout state, 64, 2)
+  return bank.Model { a: a, b: b, c: c }
+}
+
+function graph(data: Data, model: bank.Model) -> Graph {
+  var t = ml.tape()
+  const x = ml.constant(inout t, data.inputs)
+  const y = ml.constant(inout t, data.labels)
+  const a = ml.variable(inout t, model.a)
+  const b = ml.variable(inout t, model.b)
+  const c = ml.variable(inout t, model.c)
+  const first = ml.matmul(inout t, x, a)
+  const h = ml.tanh(inout t, first)
+  const second = ml.matmul(inout t, h, b)
+  const z = ml.tanh(inout t, second)
+  const output = ml.matmul(inout t, z, c)
+  const loss = ml.mse(inout t, output, y)
+  return Graph { tape: t, loss: loss, x: x, y: y, a: a, b: b, c: c }
+}
+
+function score(model: bank.Model, data: Data) -> F64 {
+  const residual = array_sub(bank.predict(model, data.inputs), data.labels)
+  return array_sum(array_mul(residual, residual)) / f64_of_int(array_size(residual))
+}
+
+function trained(g: Graph, run: metal.Run) -> Result<bank.Model, Text> {
+  return Ok(bank.Model {
+    a: metal.need<Array>(metal.weight(run, g.a))?,
+    b: metal.need<Array>(metal.weight(run, g.b))?,
+    c: metal.need<Array>(metal.weight(run, g.c))?
+  })
+}
+
+function fit(steps: I64, rate: F64) -> Result<bank.Model, Text>
+effects { ffi }
+{
+  const g = graph(shots(5911, 2048), init(301))
+  const run = metal.train(g.tape, g.loss, steps, rate)?
+  return trained(g, run)
+}
+
+function emit(array: Array) -> Unit effects { io } {
+  var fields: List<Json> = []
+  for x in array_to_list(array) {
+    fields = list_push<Json>(fields, Json.Float(x))
+  }
+  print(json_text(Json.Array(fields)))
+}
+
+function batches(values: Array, size: I64) -> List<Array>
+requires size > 0 && array_rank(values) == 2 && array_shape(values)[0] % size == 0
+{
+  var rows: List<Array> = []
+  var i = 0
+  while i < array_shape(values)[0] {
+    rows = list_push<Array>(rows, array_slice(values, 0, i, i + size))
+    i = i + size
+  }
+  return rows
+}
+
+// Include one batch in the tape to establish the input shapes. The streams
+// supply the actual training data for each epoch, starting at batch zero.
+function fit_batches(data: Data, initial: bank.Model, size: I64, epochs: I64, rate: F64) -> Result<bank.Model, Text>
+effects { ffi }
+{
+  const count = array_shape(data.inputs)[0]
+  if size <= 0 || count == 0 || count % size != 0 || count != array_shape(data.labels)[0] {
+    return Err("batch size must divide the number of samples")
+  }
+  if size == count {
+    const g = graph(data, initial)
+    return trained(g, metal.train(g.tape, g.loss, epochs, rate)?)
+  }
+  const xs = batches(data.inputs, size)
+  const ys = batches(data.labels, size)
+  const g = graph(Data { inputs: xs[0], labels: ys[0] }, initial)
+  const streams = [
+    metal.Stream { id: g.x, batches: xs },
+    metal.Stream { id: g.y, batches: ys }
+  ]
+  return trained(g, metal.train_batches(g.tape, g.loss, streams, epochs, rate)?)
+}

@@ -1,0 +1,162 @@
+module orbit
+
+import jepa
+
+// A noisy 8 by 8 frame. Only the simulator and the evaluation code see angles.
+function frame(inout state: I64, angle: F64) -> List<F64> {
+  const x = 3.5 + 2.4 * f64_cos(angle)
+  const y = 3.5 + 2.4 * f64_sin(angle)
+  var pixels: List<F64> = []
+  var i = 0
+  while i < 64 {
+    const dx = f64_of_int(i % 8) - x
+    const dy = f64_of_int(i / 8) - y
+    const spot = f64_exp(-0.5 * (dx * dx + dy * dy))
+    pixels = list_push<F64>(pixels, spot - 0.095 + 0.12 * jepa.uniform(inout state))
+    i = i + 1
+  }
+  return pixels
+}
+
+function angle_sample(inout state: I64) -> F64 {
+  return 3.141592653589793 * jepa.uniform(inout state)
+}
+
+function transitions(inout state: I64, count: I64) -> jepa.Batch
+requires count > 0
+{
+  var now: List<List<F64>> = []
+  var left: List<List<F64>> = []
+  var right: List<List<F64>> = []
+  var i = 0
+  while i < count {
+    const angle = angle_sample(inout state)
+    now = list_push<List<F64>>(now, frame(inout state, angle))
+    left = list_push<List<F64>>(left, frame(inout state, angle + 1.0))
+    right = list_push<List<F64>>(right, frame(inout state, angle - 1.0))
+    i = i + 1
+  }
+  return jepa.Batch { now: array_of_rows(now), left: array_of_rows(left), right: array_of_rows(right) }
+}
+
+type Probe = record {
+  frames: Array
+  positions: Array
+}
+
+function sample(inout state: I64, count: I64) -> Probe
+requires count > 0
+{
+  var frames: List<List<F64>> = []
+  var positions: List<List<F64>> = []
+  var i = 0
+  while i < count {
+    const angle = angle_sample(inout state)
+    frames = list_push<List<F64>>(frames, frame(inout state, angle))
+    positions = list_push<List<F64>>(positions, [f64_cos(angle), f64_sin(angle)])
+    i = i + 1
+  }
+  return Probe { frames: array_of_rows(frames), positions: array_of_rows(positions) }
+}
+
+// Fit a separate linear map from two frozen features to two position coordinates.
+// The small ridge term keeps the normal equations invertible even after collapse.
+function decoder(encoder: Array, calibration: Probe) -> Array {
+  const z = array_matmul(calibration.frames, encoder)
+  const zt = array_transpose(z)
+  const gram = array_add(array_matmul(zt, z), array_scale(array_identity(2), 0.00001))
+  const a = array_at2(gram, 0, 0)
+  const b = array_at2(gram, 0, 1)
+  const d = array_at2(gram, 1, 1)
+  const inverse = array_div_number(array_of_rows([[d, -b], [-b, a]]), a * d - b * b)
+  return array_matmul(inverse, array_matmul(zt, calibration.positions))
+}
+
+// Apply the chosen action to each row. Each mask repeats a binary choice twice.
+function advance(z: Array, left: Array, right: Array, mask: Array) -> Array {
+  const r = array_matmul(z, right)
+  return array_add(r, array_mul(mask, array_sub(array_matmul(z, left), r)))
+}
+
+function actions(inout state: I64, count: I64) -> Array {
+  var rows: List<List<F64>> = []
+  var i = 0
+  while i < count {
+    const action = if jepa.uniform(inout state) < 0.0 { 1.0 } else { 0.0 }
+    rows = list_push<List<F64>>(rows, [action, action])
+    i = i + 1
+  }
+  return array_of_rows(rows)
+}
+
+function rollout(seed: I64, steps: I64, penalty: F64, model: jepa.Model, calibration: Probe, test: Probe) -> Unit
+effects { io }
+{
+  const readout = decoder(model.encoder, calibration)
+  var z = array_matmul(test.frames, model.encoder)
+  var swapped = z
+  var truth = test.positions
+  const c = f64_cos(1.0)
+  const s = f64_sin(1.0)
+  const left = array_of_rows([[c, s], [-s, c]])
+  const right = array_transpose(left)
+  var state = 1700191
+  var i = 0
+  for horizon in [0, 1, 4, 8, 16, 32] {
+    while i < horizon {
+      const mask = actions(inout state, array_shape(z)[0])
+      z = advance(z, model.left, model.right, mask)
+      swapped = advance(swapped, model.right, model.left, mask)
+      truth = advance(truth, left, right, mask)
+      i = i + 1
+    }
+    const baseline = jepa.scatter(truth)
+    const r2 = 1.0 - jepa.squared_error(array_matmul(z, readout), truth) / baseline
+    const wrong = 1.0 - jepa.squared_error(array_matmul(swapped, readout), truth) / baseline
+    print(f"{seed},{steps},{penalty},{horizon},{r2},{wrong}")
+  }
+}
+
+type Experiment = record {
+  initial: jepa.Model
+  control: jepa.Model
+  trained: jepa.Model
+}
+
+function train(seed: I64, steps: I64) -> Experiment {
+  var state = seed
+  const initial = jepa.init(inout state, 64)
+  var model = initial
+  var control = initial
+  var i = 0
+  while i < steps {
+    const data = transitions(inout state, 64)
+    control = jepa.step(control, data, 0.0)
+    model = jepa.step(model, data, 2.0)
+    i = i + 1
+  }
+  return Experiment { initial: initial, control: control, trained: model }
+}
+
+function calibration_set() -> Probe {
+  var state = 193723
+  return sample(inout state, 128)
+}
+
+function test_set() -> Probe {
+  var state = 731337
+  return sample(inout state, 256)
+}
+
+function main() -> Unit effects { io } {
+  const calibration = calibration_set()
+  const test = test_set()
+  const steps = 400
+  print("seed,steps,penalty,horizon,position_r2,swapped_r2")
+  for seed in [7, 42, 2026] {
+    const models = train(seed, steps)
+    rollout(seed, 0, 0.0, models.initial, calibration, test)
+    rollout(seed, steps, 0.0, models.control, calibration, test)
+    rollout(seed, steps, 2.0, models.trained, calibration, test)
+  }
+}

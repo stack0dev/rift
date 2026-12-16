@@ -34,6 +34,7 @@ pub const OP_GLOBAL_SET: u8 = 0x24;
 
 pub const OP_I32_LOAD: u8 = 0x28;
 pub const OP_I64_LOAD: u8 = 0x29;
+pub const OP_F32_LOAD: u8 = 0x2a;
 pub const OP_F64_LOAD: u8 = 0x2b;
 pub const OP_I32_LOAD8_U: u8 = 0x2d;
 pub const OP_I32_STORE: u8 = 0x36;
@@ -122,8 +123,11 @@ pub const OP_I32_WRAP_I64: u8 = 0xa7;
 pub const OP_I64_EXTEND_I32_S: u8 = 0xac;
 pub const OP_I64_EXTEND_I32_U: u8 = 0xad;
 pub const OP_I64_TRUNC_F64_S: u8 = 0xb0;
+pub const OP_F32_DEMOTE_F64: u8 = 0xb6;
 pub const OP_F64_CONVERT_I64_S: u8 = 0xb9;
 pub const OP_F64_CONVERT_I64_U: u8 = 0xba;
+pub const OP_F64_PROMOTE_F32: u8 = 0xbb;
+pub const OP_I32_REINTERPRET_F32: u8 = 0xbc;
 pub const OP_I64_REINTERPRET_F64: u8 = 0xbd;
 pub const OP_F64_REINTERPRET_I64: u8 = 0xbf;
 

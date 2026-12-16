@@ -809,6 +809,10 @@ fn scan_extern_feature(name: &str, feat: &mut Features) {
             feat.bytes = true;
         }
         "list_sort" => feat.list_sort = true,
+        "bytes_pack_f32_le" | "bytes_unpack_f32_le" => {
+            feat.bytes = true;
+            feat.float_bytes = true;
+        }
         "list_remove" => feat.list_remove = true,
         "list_insert" => feat.list_insert = true,
         "list_slice" | "list_concat" | "list_reverse" | "list_contains" => feat.list_extra = true,
@@ -3408,6 +3412,16 @@ fn emit_call_extern(
         "bytes_of_text" => {
             c.local_get(lay.loc(args[0]));
             c.call(helpers.bytes_of_text.expect("bytes_of_text"));
+            c.local_set(lay.loc(dst.unwrap()));
+        }
+        "bytes_pack_f32_le" | "bytes_unpack_f32_le" => {
+            let (pack, unpack) = helpers.float_bytes.expect("float bytes");
+            c.local_get(lay.loc(args[0]));
+            c.call(if name == "bytes_pack_f32_le" {
+                pack
+            } else {
+                unpack
+            });
             c.local_set(lay.loc(dst.unwrap()));
         }
         "bytes_of_list" => {

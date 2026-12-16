@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Track the hidden dot · Rift ML</title>
+<style>
+  :root { color-scheme:dark; --hot:#ff713e; --line:#333532; --dim:#b3b6b3; --mono:ui-monospace,Menlo,monospace }
+  * { box-sizing:border-box }
+  body { margin:0; color:#f1f2ed; background:#10110f; font:16px/1.5 system-ui,sans-serif }
+  main { max-width:630px; margin:auto; padding:20px min(5vw,28px) 48px }
+  header, .line, .legend { display:flex; align-items:center; justify-content:space-between; gap:8px }
+  header, .line, .legend { font:12px/1.45 var(--mono) }
+  header { letter-spacing:.08em; color:var(--dim); border-bottom:1px solid var(--line); padding-bottom:12px }
+  strong, td:first-of-type, .hot { color:var(--hot) }
+  h1 { font-size:clamp(27px,7.6vw,42px); line-height:1.1; letter-spacing:-.045em; margin:19px 0 10px }
+  h2 { font-size:19px; letter-spacing:-.025em; margin:24px 0 6px }
+  p { margin:0 0 14px; color:var(--dim); font-size:15px }
+  .controls { display:flex; gap:7px }
+  button { flex:1; min-height:44px; background:#1b1c19; cursor:pointer; border:1px solid #43453f;
+    border-radius:5px; color:inherit; font:550 14px system-ui; padding:7px; touch-action:manipulation }
+  button:hover { border-color:var(--hot) }
+  button[aria-pressed=true] { border-color:var(--hot); background:#2d1c16; color:#ff956c }
+  #left, #right { background:var(--hot); color:#140a01; border-color:var(--hot) }
+  button:disabled { opacity:.5; cursor:default }
+  #sample, #reset { flex:none; background:none; border:0; color:var(--dim); font:13px var(--mono); padding:0 5px; text-decoration:underline }
+  #chart { display:block; width:min(100%,34svh,360px); min-width:215px; margin:auto }
+  #pixels { transform:scaleY(-1) }
+  .legend { margin:6px auto 13px; justify-content:center; gap:clamp(10px,4vw,25px) }
+  .start { color:#76dfd6 }
+  .line { min-height:45px; margin:0 0 9px; border-block:1px solid var(--line); font-size:14px }
+  #turns svg { vertical-align:-3px; margin-right:6px; width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2 }
+  #actions { align-items:center; gap:18px; margin-top:8px }
+  #models { margin-bottom:12px }
+  #modelNote { font-size:14px }
+  details { margin-top:24px; border-block:1px solid var(--line); padding:14px 0 }
+  summary { cursor:pointer; font-size:15px; font-weight:600 }
+  table { width:100%; font:13px var(--mono); text-align:right; border-collapse:collapse; margin:12px 0 }
+  td, th { border-bottom:1px solid var(--line); padding:9px 0; font-weight:400 }
+  thead { color:var(--dim); font-size:11px }
+  th:first-child { text-align:left }
+  small { color:var(--dim); display:block; margin-top:14px; line-height:1.6 }
+  #control { margin-top:14px }
+  @media (min-width:850px) {
+    main { max-width:1110px; padding-top:clamp(28px,6vh,90px) }
+    h1 { font-size:clamp(42px,4vw,60px); margin-top:32px }
+    main > p { max-width:700px; font-size:18px }
+    .demo { display:grid; grid-template-columns:1.15fr 1fr; align-items:center; gap:7%; margin:28px 0 }
+    #chart { width:min(100%,52vh,500px); min-width:330px }
+    .legend { font-size:14px; margin:16px auto 0 }
+    .line { font-size:16px; padding:16px 0; margin-bottom:16px }
+    button { min-height:49px; font-size:16px }
+    h2 { font-size:23px; margin-top:32px }
+    #modelNote { min-height:3em }
+    details { margin-top:32px }
+    small { font-size:15px; max-width:75ch }
+  }
+  @media (max-width:365px) { button { font-size:12px; padding:5px } .legend { font-size:11px } #actions { gap:7px } }
+</style>
+</head>
+<body>
+<main>
+  <header><strong>RIFT / ML</strong><span>MOTION &nbsp; 01</span></header>
+  <h1>Track the hidden dot</h1>
+  <p>The model sees one blurry image of a dot on a circle. You choose the moves. Can it predict where the dot ends up without seeing another image?</p>
+  <noscript>Enable JavaScript to move the dot. You can still read the results below.</noscript>
+  <div class="demo">
+  <div>
+  <svg id="chart" viewBox="-4 -4 8 8" role="img" aria-label="The blue glow shows the first image. White shows the actual position. Orange shows the prediction.">
+    <g id="pixels"></g>
+    <circle r="2.4" fill="none" stroke="#949f98" stroke-width=".033" stroke-dasharray=".075 .11"/>
+    <path d="M-.16 0H.16M0 -.16V.16" stroke="#a6b2a9" stroke-width=".03"/>
+    <path id="trail" stroke="#76dfd6" stroke-width=".048" fill="none"/>
+    <path id="last" stroke="#f3fff7" stroke-width=".065" fill="none"/>
+    <path id="arrow" d="M.13 0L-.10 -.12V.12Z" fill="#f3fff7"/>
+    <circle id="start" r=".135" fill="#76dfd6" stroke="#10231d" stroke-width=".04"/>
+    <path id="error" stroke="#ff713e" stroke-width=".054"/>
+    <circle id="truth" r=".275" stroke="#fff" fill="none" stroke-width=".064"/>
+    <circle id="prediction" r=".15" fill="#ff713e" stroke="#1b110e" stroke-width=".03"/>
+  </svg>
+  <div class="legend"><span class="start">● Start</span><span>○ Actual</span><span class="hot">● Model guess</span></div>
+  </div>
+  <div>
+  <div class="line"><span id="horizon">Loading model…</span><output id="distance" class="hot"></output></div>
+  <div id="turns" class="controls">
+    <button id="left"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 18A8 8 0 1 0 2 10M2 3V10H9"/></svg>Turn left</button>
+    <button id="right"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 18A8 8 0 1 1 18 10M18 3V10H11"/></svg>Turn right</button>
+  </div>
+  <div id="actions" class="controls">
+    <button id="play">Play 32 moves</button><button id="reset">Reset</button><button id="sample">New image</button>
+  </div>
+  <h2>What did it learn?</h2>
+  <p>Switch models to compare their guesses for the same moves.</p>
+  <div id="models" class="controls" role="group" aria-label="Model">
+    <button aria-pressed="true">Trained</button><button aria-pressed="false">Untrained</button>
+  </div>
+  <p id="modelNote"></p>
+  </div>
+  </div>
+  <details>
+    <summary>How the model learns and scores</summary>
+    <small>Rift trains a small model called a joint-embedding predictive architecture (JEPA). It turns an 8 × 8 image into two numbers. It learns how each turn changes those numbers by comparing its guesses with features from the next image.</small>
+    <small>After training, we use 128 labeled images to convert the two numbers into a visible position. The blue and white markers come from the simulator. Only the orange marker comes from the model.</small>
+    <button id="control" aria-pressed="false">Try training without the penalty</button>
+    <small>The penalty encourages both numbers to vary and reduces their correlation. Without it, the model lost track of the dot. In the reversed test, the model gets the wrong turn instructions.</small>
+    <h2>Position scores (R²)</h2>
+    <p>1 means perfect prediction. A score of 0 matches a constant guess at the average position. Negative scores are worse than that guess.</p>
+    <table>
+      <thead><tr><th>Moves</th><th>Trained</th><th>No penalty</th><th>Reversed</th></tr></thead>
+      <tbody><!-- RESULTS --></tbody>
+    </table>
+    <small>Scores average three runs on the same 256 simulated paths. The demo uses seed 42. The model runs locally in WebAssembly.</small>
+  </details>
+</main>
+<script type="module">
+/* BINDINGS */
+const data = /* DATA */;
+const byId = id => document.getElementById(id);
+const models = [byId("models").children[0], byId("control"), byId("models").children[1]];
+const descriptions = [
+  "This model practiced with 25,600 starting images. It learned to move its guess around the circle.",
+  "Without the extra training penalty, the model often guesses near the center.",
+  "This model has random starting weights. It has never practiced a turn."
+];
+let model = 0, sample = 0, turns = [true, true], timer, paused = false;
+const bytes = Uint8Array.from(atob("/* WASM */"), ch => ch.charCodeAt(0));
+const net = await instantiate(bytes);
+const radius = 2.4;
+function dot(id, [x, y]) {
+  byId(id).setAttribute("cx", x);
+  byId(id).setAttribute("cy", y);
+}
+function drawImage() {
+  byId("pixels").replaceChildren(...data[12 + 2 * sample].map((p, i) => {
+    const cell = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    cell.setAttribute("x", i % 8 - 3.98);
+    cell.setAttribute("y", Math.floor(i / 8) - 3.98);
+    cell.setAttribute("width", .96);
+    cell.setAttribute("height", .96);
+    cell.setAttribute("fill", "#42d1c5");
+    cell.setAttribute("opacity", .022 + Math.max(0, p + .095) * .55);
+    return cell;
+  }));
+}
+function draw() {
+  const pixels = data[12 + 2 * sample];
+  const [u, v] = data[13 + 2 * sample];
+  const start = Math.atan2(v, u);
+  const point = a => [radius * Math.cos(a), -radius * Math.sin(a)];
+  dot("start", point(start));
+  let angle = start, trail = "", last = "";
+  for (const left of turns) {
+    const direction = left ? 1 : -1;
+    trail += last;
+    last = `M${point(angle)} A${radius} ${radius} 0 0 ${left ? 0 : 1} ${point(angle + direction)}`;
+    angle += direction;
+  }
+  byId("arrow").style.display = turns.length ? "" : "none";
+  if (turns.length) {
+    const direction = turns[turns.length - 1] ? 1 : -1;
+    const mid = angle - direction / 2;
+    const rotation = -90 * direction - mid * 180 / Math.PI;
+    byId("arrow").setAttribute("transform", `translate(${point(mid)}) rotate(${rotation})`);
+  }
+  byId("trail").setAttribute("d", trail);
+  byId("last").setAttribute("d", last);
+  const [x, y] = point(angle);
+  const [px, py] = net.predict(pixels, ...data.slice(4 * model, 4 * model + 4), turns);
+  dot("truth", [x, y]);
+  dot("prediction", [radius * px, -radius * py]);
+  byId("error").setAttribute("d", `M${x} ${y}L${radius * px} ${-radius * py}`);
+  const miss = Math.hypot(x - radius * px, y + radius * py);
+  byId("distance").textContent = `Off by ${miss.toFixed(2)} pixels`;
+  byId("horizon").textContent = turns.length === 1 ? "1 move" : `${turns.length} moves`;
+  byId("left").disabled = byId("right").disabled = turns.length >= 32;
+  byId("play").textContent = timer ? "Pause" : paused ? "Resume" : "Play 32 moves";
+  models.forEach((b, i) => b.setAttribute("aria-pressed", i === model));
+  byId("modelNote").textContent = descriptions[model];
+}
+function stopPlayback(resume = false) {
+  paused = resume;
+  clearInterval(timer);
+  timer = undefined;
+}
+function turn(left) {
+  stopPlayback();
+  turns.push(left);
+  draw();
+}
+models.forEach((button, i) => button.onclick = () => { model = i; draw() });
+byId("sample").onclick = () => {
+  sample = (sample + 1) % ((data.length - 12) / 2);
+  drawImage();
+  draw();
+};
+byId("left").onclick = () => turn(true);
+byId("right").onclick = () => turn(false);
+byId("reset").onclick = () => { stopPlayback(); turns = []; draw() };
+byId("play").onclick = () => {
+  if (timer) { stopPlayback(true); draw(); return }
+  if (!paused) turns = [];
+  paused = false;
+  timer = setInterval(() => {
+    turns.push(Math.random() < .5);
+    if (turns.length === 32) stopPlayback();
+    draw();
+  }, 430);
+  draw();
+};
+drawImage();
+draw();
+</script>
+</body>
+</html>

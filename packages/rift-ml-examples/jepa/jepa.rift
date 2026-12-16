@@ -1,0 +1,166 @@
+module jepa
+
+import ml
+
+// Each observation has two position coordinates and six unrelated sensors.
+// Neither the position nor the action changes the distribution of the noise.
+type Batch = record {
+  now: Array
+  left: Array
+  right: Array
+}
+
+function uniform(inout state: I64) -> F64
+requires state > 0 && state < 2147483647
+{
+  state = (state * 48271) % 2147483647
+  return 2.0 * f64_of_int(state) / 2147483647.0 - 1.0
+}
+
+function observe(inout state: I64, angle: F64) -> List<F64> {
+  var row = [f64_cos(angle), f64_sin(angle)]
+  while list_length<F64>(row) < 8 {
+    row = list_push<F64>(row, uniform(inout state))
+  }
+  return row
+}
+
+function batch(inout state: I64, count: I64) -> Batch
+requires count > 0
+{
+  var now: List<List<F64>> = []
+  var left: List<List<F64>> = []
+  var right: List<List<F64>> = []
+  var i = 0
+  while i < count {
+    const angle = 3.141592653589793 * uniform(inout state)
+    now = list_push<List<F64>>(now, observe(inout state, angle))
+    left = list_push<List<F64>>(left, observe(inout state, angle + 1.0))
+    right = list_push<List<F64>>(right, observe(inout state, angle - 1.0))
+    i = i + 1
+  }
+  return Batch { now: array_of_rows(now), left: array_of_rows(left), right: array_of_rows(right) }
+}
+
+type Model = record {
+  encoder: Array
+  teacher: Array
+  left: Array
+  right: Array
+}
+
+// Keep the encoder's total squared weight at two. Otherwise it can minimize
+// the objective by shrinking every representation to zero.
+function normalize(w: Array) -> Array
+requires array_norm(w) > 0.0
+{
+  return array_scale(w, f64_sqrt(2.0) / array_norm(w))
+}
+
+function init(inout state: I64, width: I64) -> Model
+requires width > 0
+{
+  var weights: List<F64> = []
+  while list_length<F64>(weights) < width * 2 {
+    weights = list_push<F64>(weights, uniform(inout state))
+  }
+  const w = normalize(array_reshape(array_of_list(weights), [width, 2]))
+  return Model { encoder: w, teacher: w, left: array_identity(2), right: array_identity(2) }
+}
+
+function loss_for_action(inout t: ml.Tape, z: ml.Id, head: ml.Id, future: Array, teacher: Array) -> ml.Id {
+  const predicted = ml.matmul(inout t, z, head)
+  const target = ml.constant(inout t, array_matmul(future, teacher))
+  return ml.mse(inout t, predicted, target)
+}
+
+function step(model: Model, data: Batch, penalty: F64) -> Model
+requires penalty >= 0.0
+{
+  var t = ml.tape()
+  const x = ml.constant(inout t, data.now)
+  const w = ml.variable(inout t, model.encoder)
+  const left = ml.variable(inout t, model.left)
+  const right = ml.variable(inout t, model.right)
+  const z = ml.matmul(inout t, x, w)
+  const a = loss_for_action(inout t, z, left, data.left, model.teacher)
+  const b = loss_for_action(inout t, z, right, data.right, model.teacher)
+  var total = ml.add(inout t, a, b)
+  if penalty > 0.0 {
+    // Both coordinates should vary across samples and stay uncorrelated.
+    const cov = ml.covariance(inout t, z)
+    const goal = ml.constant(inout t, array_scale(array_identity(2), 0.5))
+    const error = ml.mse(inout t, cov, goal)
+    const regularizer = ml.scale(inout t, error, penalty)
+    total = ml.add(inout t, total, regularizer)
+  }
+  const g = ml.backward(t, total)
+  const next = normalize(ml.sgd(t, g, w, 0.15))
+  return Model {
+    encoder: next,
+    teacher: ml.ema(model.teacher, next, 0.95),
+    left: ml.sgd(t, g, left, 0.25),
+    right: ml.sgd(t, g, right, 0.25)
+  }
+}
+
+function squared_error(a: Array, b: Array) -> F64 {
+  const d = array_sub(a, b)
+  return array_sum(array_mul(d, d))
+}
+
+// Total squared deviation from the best constant on this evaluation set.
+function scatter(x: Array) -> F64 {
+  const centered = ml.center_columns(x)
+  return array_sum(array_mul(centered, centered))
+}
+
+type Scores = record {
+  r2: F64
+  swapped: F64
+  variance: F64
+  balance: F64
+}
+
+function evaluate(m: Model, data: Batch) -> Scores {
+  const z = array_matmul(data.now, m.encoder)
+  const a = array_matmul(z, m.left)
+  const b = array_matmul(z, m.right)
+  const left = array_matmul(data.left, m.teacher)
+  const right = array_matmul(data.right, m.teacher)
+  const baseline = scatter(left) + scatter(right)
+  const n = f64_of_int(array_shape(z)[0])
+  // The determinant is zero if both encoded coordinates lie on one line.
+  const centered = ml.center_columns(z)
+  const cov = array_div_number(array_matmul(array_transpose(centered), centered), n)
+  const trace = array_at2(cov, 0, 0) + array_at2(cov, 1, 1)
+  const det = array_at2(cov, 0, 0) * array_at2(cov, 1, 1) - array_at2(cov, 0, 1) * array_at2(cov, 1, 0)
+  if baseline <= 0.00000001 || trace <= 0.00000001 {
+    return Scores { r2: 0.0, swapped: 0.0, variance: 0.0, balance: 0.0 }
+  }
+  return Scores {
+    r2: 1.0 - (squared_error(a, left) + squared_error(b, right)) / baseline,
+    swapped: 1.0 - (squared_error(a, right) + squared_error(b, left)) / baseline,
+    variance: baseline / (2.0 * n),
+    balance: 4.0 * det / (trace * trace)
+  }
+}
+
+function main() -> Unit effects { io } {
+  var test = 173129
+  const held_out = batch(inout test, 512)
+  print("seed,steps,r2,swapped_r2,target_variance,encoder_balance")
+  for seed in [7, 42, 2026] {
+    var state = seed
+    var model = init(inout state, 8)
+    var i = 0
+    for steps in [0, 40, 120, 240] {
+      while i < steps {
+        model = step(model, batch(inout state, 64), 0.0)
+        i = i + 1
+      }
+      const s = evaluate(model, held_out)
+      print(f"{seed},{steps},{s.r2},{s.swapped},{s.variance},{s.balance}")
+    }
+  }
+}

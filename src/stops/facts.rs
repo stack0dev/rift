@@ -600,6 +600,8 @@ pub(crate) const NO_ROW: &[&str] = &[
     "map_get_or",
     "bytes_equal_ignore_ascii_case",
     "int_of_bytes",
+    "bytes_pack_f32_le",
+    "bytes_unpack_f32_le",
     "bytes_of_hex",
     "hex_of_bytes",
     "base64_encode",

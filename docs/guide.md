@@ -1883,6 +1883,8 @@ extern function text_of_bytes(bytes: Bytes) -> Option<Text>
 extern function text_of_bytes_lossy(bytes: Bytes) -> Text
 extern function bytes_of_list(items: List<U8>) -> Bytes
 extern function list_of_bytes(bytes: Bytes) -> List<U8>
+extern function bytes_pack_f32_le(items: List<F64>) -> Bytes
+extern function bytes_unpack_f32_le(bytes: Bytes) -> Option<List<F64>>
 extern function bytes_of_hex(text: Text) -> Option<Bytes>
 extern function hex_of_bytes(bytes: Bytes) -> Text
 extern function base64_encode(bytes: Bytes) -> Text
@@ -1914,6 +1916,12 @@ function header(size: U32) -> Bytes {
 }
 ```
 
+- `bytes_pack_f32_le` writes each number as four bytes in little-endian order.
+  It rounds to the nearest IEEE 754 binary32 value. Ties round to even.
+  Overflow gives signed infinity. Each NaN has the bit pattern `0x7fc00000`.
+- `bytes_unpack_f32_le` converts each binary32 value to an `F64`.
+  It returns `None` if the byte count is not a multiple of four.
+  Empty input gives `Some([])`. Both functions preserve signed zero.
 - A `Bytes` is a sequence of bytes. It cannot change, as a `Text` cannot. The functions
   return a new value.
 - `b"GET \r\n"` is a `Bytes` literal: each character gives its UTF-8 bytes, with the

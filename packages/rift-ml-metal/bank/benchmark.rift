@@ -1,0 +1,74 @@
+module benchmark
+
+import bank
+import metal
+import ml
+import train
+
+function cpu(data: train.Data, initial: bank.Model, steps: I64, rate: F64) -> bank.Model {
+  var model = initial
+  var i = 0
+  while i < steps {
+    const g = train.graph(data, model)
+    const grads = ml.backward(g.tape, g.loss)
+    model = bank.Model {
+      a: ml.sgd(g.tape, grads, g.a, rate),
+      b: ml.sgd(g.tape, grads, g.b, rate),
+      c: ml.sgd(g.tape, grads, g.c, rate)
+    }
+    i = i + 1
+  }
+  return model
+}
+
+function main() -> Result<Unit, Text> effects { ffi, clock, io } {
+  const data = train.shots(5911, 2048)
+  const initial = train.init(301)
+  const steps = 128
+  const rate = 0.1
+  const start = now_ms()
+  const expected = cpu(data, initial, steps, rate)
+  const loss = train.score(expected, data)
+  const elapsed = now_ms() - start
+  const g = train.graph(data, initial)
+  const run = metal.train(g.tape, g.loss, steps, rate)?
+  const actual = train.trained(g, run)?
+  const gpu = now_ms() - start - elapsed
+  const err = array_sub(bank.predict(actual, data.inputs), bank.predict(expected, data.inputs))
+  const rmse = f64_sqrt(array_sum(array_mul(err, err)) / f64_of_int(array_size(err)))
+  print(f"{run.device}, {steps} steps. CPU F64 {elapsed} ms, loss {loss}. Metal F32 {gpu} ms, loss {run.loss}. Prediction RMSE {rmse}")
+  if !(rmse < 0.001) { return Err("prediction disagreement") }
+  return Ok(())
+}
+
+// Output one warmup and seven timed fits for the optional MPS comparison.
+// Include the tape construction and all transfers on the Rift side.
+function compare() -> Result<Unit, Text> effects { io, ffi, clock, env } {
+  const args = program_args()
+  if list_length<Text>(args) < 2 || list_length<Text>(args) > 3 {
+    return Err("supply a step count, learning rate and optional batch size")
+  }
+  const steps = option_unwrap_or<I64>(int_of_text(args[0]), 0)
+  const rate = option_unwrap_or<F64>(f64_of_text(args[1]), -1.0)
+  const size = if list_length<Text>(args) == 3 { option_unwrap_or<I64>(int_of_text(args[2]), 0) } else { 2048 }
+  if size <= 0 || 2048 % size != 0 { return Err("batch size must divide 2048") }
+  if steps <= 0 || steps % (2048 / size) != 0 { return Err("steps must cover whole epochs") }
+  const epochs = steps / (2048 / size)
+  const data = train.shots(5911, 2048)
+  const initial = train.init(301)
+  train.emit(data.inputs)
+  train.emit(data.labels)
+  train.emit(initial.a)
+  train.emit(initial.b)
+  train.emit(initial.c)
+  var sample = 0
+  while sample < 8 {
+    const start = now_ms()
+    const result = train.fit_batches(data, initial, size, epochs, rate)?
+    const elapsed = now_ms() - start
+    print(text_of_int(elapsed))
+    if sample == 7 { train.emit(bank.predict(result, data.inputs)) }
+    sample = sample + 1
+  }
+  return Ok(())
+}

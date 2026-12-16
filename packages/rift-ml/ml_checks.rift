@@ -1,0 +1,121 @@
+module ml_checks
+
+import ml
+
+// Differentiate a nonlinear expression with both operands of a rectangular
+// product trainable. Use the ordinary array operations as an independent oracle.
+function objective(a: Array, b: Array) -> F64 {
+  const delta = array_scale(array_sub(array_row(a, 0), array_row(a, 1)), 0.5)
+  const centered = array_of_rows([array_to_list(delta), array_to_list(array_neg(delta))])
+  const out = array_tanh(array_matmul(centered, array_transpose(b)))
+  const diff = array_add_number(out, -0.3)
+  return array_sum(array_mul(diff, diff)) / f64_of_int(array_size(diff))
+}
+
+function check_partial(a: Array, b: Array, d: Array, left: Bool) -> Bool {
+  const x = if left { a } else { b }
+  const h = 0.00001
+  if array_shape(x) != array_shape(d) { return false }
+  var i = 0
+  while i < array_shape(x)[0] {
+    var j = 0
+    while j < array_shape(x)[1] {
+      const v = array_at2(x, i, j)
+      const hi = array_put2(x, i, j, v + h)
+      const lo = array_put2(x, i, j, v - h)
+      const plus = if left { objective(hi, b) } else { objective(a, hi) }
+      const minus = if left { objective(lo, b) } else { objective(a, lo) }
+      const err = f64_abs(array_at2(d, i, j) - (plus - minus) / (2.0 * h))
+      if !(err < 0.0000001) { return false }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return true
+}
+
+function finite_differences() -> Bool
+example finite_differences()
+{
+  const a = array_of_rows([[0.2, -0.3, 0.4], [0.1, 0.6, -0.7]])
+  const b = array_of_rows([[0.4, 0.3, 0.1], [-0.2, 0.8, -0.7]])
+  var t = ml.tape()
+  const x = ml.variable(inout t, a)
+  const y = ml.variable(inout t, b)
+  const target = ml.constant(inout t, array_full([2, 2], 0.3))
+  const centered = ml.center(inout t, x)
+  const transposed = ml.transpose(inout t, y)
+  const product = ml.matmul(inout t, centered, transposed)
+  const out = ml.tanh(inout t, product)
+  const loss = ml.mse(inout t, out, target)
+  const g = ml.backward(t, loss)
+  if ml.gradient(g, target) != None { return false }
+  const dx = match ml.gradient(g, x) {
+    Some(d) => d
+    None => { return false }
+  }
+  const dy = match ml.gradient(g, y) {
+    Some(d) => d
+    None => { return false }
+  }
+  return check_partial(a, b, dx, true) && check_partial(a, b, dy, false)
+}
+
+function shared_paths() -> Bool
+example shared_paths()
+{
+  var t = ml.tape()
+  const x = ml.variable(inout t, array_of_list([2.0]))
+  const a = ml.scale(inout t, x, 3.0)
+  const b = ml.mul(inout t, x, x)
+  const loss = ml.add(inout t, a, b)
+  const unused = ml.scale(inout t, x, 20.0)
+  const g = ml.backward(t, loss)
+  return ml.gradient(g, unused) == None &&
+    ml.gradient(g, x) == Some(array_of_list([7.0])) &&
+    ml.sgd(t, g, x, 0.25) == array_of_list([0.25]) &&
+    ml.ema(array_of_list([2.0]), array_of_list([6.0]), 0.75) == array_of_list([3.0])
+}
+
+// Compare the fused rules with the primitive graph. A nonsymmetric target
+// makes it necessary to use both factors in the covariance derivative.
+function covariance_gradients(fused: Bool) -> List<Option<Array>> {
+  var t = ml.tape()
+  const x = ml.variable(inout t, array_of_rows([[1.0, -2.0], [0.5, 1.0], [-0.8, 0.25]]))
+  const y = ml.variable(inout t, array_of_rows([[0.5, -0.4], [0.8, 1.0]]))
+  const loss = if fused {
+    const cov = ml.covariance(inout t, x)
+    ml.mse(inout t, cov, y)
+  } else {
+    const c = ml.center(inout t, x)
+    const tr = ml.transpose(inout t, c)
+    const gram = ml.matmul(inout t, tr, c)
+    const cov = ml.scale(inout t, gram, 1.0 / 3.0)
+    const negative = ml.scale(inout t, y, -1.0)
+    const delta = ml.add(inout t, cov, negative)
+    const squares = ml.mul(inout t, delta, delta)
+    ml.mean(inout t, squares)
+  }
+  const weighted = ml.scale(inout t, loss, -0.25)
+  const g = ml.backward(t, weighted)
+  return [Some(ml.value(t, weighted)), ml.gradient(g, x), ml.gradient(g, y)]
+}
+
+function fused_rules() -> Bool
+example fused_rules()
+{
+  const actual = covariance_gradients(true)
+  const reference = covariance_gradients(false)
+  for i in [0, 1, 2] {
+    const a = match actual[i] {
+      Some(data) => data
+      None => { return false }
+    }
+    const b = match reference[i] {
+      Some(data) => data
+      None => { return false }
+    }
+    if !array_close(a, b, 0.000000000001) { return false }
+  }
+  return true
+}

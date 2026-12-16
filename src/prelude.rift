@@ -586,6 +586,12 @@ extern function bytes_of_list(items: List<U8>) -> Bytes
 /// Each byte, in order.
 extern function list_of_bytes(bytes: Bytes) -> List<U8>
 
+/// Round each number to IEEE 754 binary32 and write four little-endian bytes.
+extern function bytes_pack_f32_le(items: List<F64>) -> Bytes
+
+/// Read little-endian binary32 values. Return None for an incomplete value.
+extern function bytes_unpack_f32_le(bytes: Bytes) -> Option<List<F64>>
+
 /// The bytes that two hexadecimal digits each write, or `None` for any other text.
 extern function bytes_of_hex(text: Text) -> Option<Bytes>
 

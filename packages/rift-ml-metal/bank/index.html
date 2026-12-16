@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bank shot · Rift ML</title>
+<style>
+:root { color-scheme:dark; --accent:#ff763f; --muted:#afb5ae; --line:#343931; --mono:ui-monospace,Menlo,monospace }
+* { box-sizing:border-box }
+body { margin:0; background:#10120f; color:#f8f7f3; font:16px/1.45 system-ui,sans-serif }
+main { width:min(92%,1100px); margin:auto; padding:clamp(20px,5vh,72px) 0 }
+header,footer,.line,.pair,.key { display:flex; align-items:center; justify-content:space-between; gap:10px }
+header,footer,.key,.line,dt { font:12px/1.45 var(--mono); color:var(--muted) }
+header,footer,dt { text-transform:uppercase; letter-spacing:.08em }
+header { border-bottom:1px solid var(--line); padding-bottom:17px }
+header b,#live { color:var(--accent) }
+section { display:grid; grid-template-columns:1.42fr 1fr; gap:7%; align-items:center; margin:clamp(24px,5vh,60px) 0 }
+figure { margin:0 }
+canvas { display:block; width:100%; aspect-ratio:1; touch-action:none; cursor:crosshair; border-radius:6%; box-shadow:0 15px 45px #0006 }
+.key { justify-content:center; gap:22px; margin-top:18px }
+.key b { font:18px/1 var(--mono); vertical-align:-1px; margin-right:3px }
+.key b:first-child { color:var(--accent) }
+.key span:nth-child(2) b { color:#fff }
+.key span:nth-child(3) b { color:#bce5c5 }
+.predictions { display:flex; gap:8px; align-items:center; margin:18px 0 0; cursor:pointer; font-size:14px; color:#d0d6ce }
+.predictions input { width:16px; height:16px; margin:0; accent-color:var(--accent) }
+h1 { font-size:clamp(46px,5.2vw,78px); letter-spacing:-.06em; line-height:1; margin:0 0 16px }
+p { margin:0 0 22px; line-height:1.55; color:#c5cbc3 }
+button { cursor:pointer; font:600 15px system-ui; background:#20251f; border:1px solid #454b43; color:inherit; border-radius:6px; min-height:46px; width:100%; padding:10px 7px; touch-action:manipulation }
+button:hover { border-color:var(--accent) }
+button[aria-pressed=true] { border-color:var(--accent); color:#ff9b6d; background:#2e1d16 }
+button:disabled { cursor:default; opacity:.6 }
+#shoot { background:var(--accent); color:#1d0d03; border-color:transparent; font-size:17px; min-height:54px; margin:20px 0 10px }
+dl { border-block:1px solid var(--line); margin:20px 0; padding:18px 0; display:grid; grid-template-columns:repeat(3,1fr); gap:10px }
+dd { margin:7px 0 0; font:22px var(--mono); color:#fff }
+#lineup { font:15px/1.5 var(--mono); color:var(--muted); min-height:46px; margin:0 }
+#live { font:600 20px system-ui; margin:0 0 4px; display:block }
+details { margin:18px 0; border-top:1px solid var(--line); padding-top:15px }
+summary { cursor:pointer; font-weight:600 }
+details p { margin:14px 0 0; max-width:76ch; font-size:15px }
+footer { font-size:11px; margin-top:26px; flex-wrap:wrap }
+@media(max-width:800px) {
+  main { max-width:520px }
+  section { display:flex; flex-direction:column; gap:20px; margin:22px 0 }
+  .panel { display:contents }
+  .intro { order:-1; width:100% }
+  .intro p { margin:0 }
+  figure { width:min(100%,52vh) }
+  .actions { width:100% }
+  .key { margin-top:12px; gap:12px; font-size:11px }
+  dl { padding:12px 0; margin:12px 0 }
+  #shoot { margin-top:8px }
+  h1 { font-size:43px; margin-bottom:10px }
+}
+</style>
+</head>
+<body>
+<main>
+  <header><b>Rift / ML</b><span>Motion &nbsp; 02</span></header>
+  <section>
+    <figure>
+      <canvas id="table" width="1200" height="1200" tabindex="0" aria-label="Bank shot table. Click in the dashed square or use the arrow keys to move the target."></canvas>
+      <figcaption class="key"><span><b>◎</b> Target</span><span><b>×</b> Prediction</span><span><b>┄</b> Actual path</span></figcaption>
+    </figure>
+    <div class="panel">
+      <div class="intro">
+        <h1>Bank shot</h1>
+        <p>Move the orange ring inside the dashed square. The model must bounce the ball off a rail and stop it inside the ring.</p>
+      </div>
+      <div class="actions">
+        <div class="pair" role="group" aria-label="Select model">
+          <button id="trained" aria-pressed="true">Trained</button>
+          <button id="raw" aria-pressed="false">Untrained</button>
+        </div>
+        <label class="predictions"><input id="endpoints" type="checkbox">Show all 1,408 predicted stops</label>
+        <dl>
+          <div><dt>Angle</dt><dd id="angle">…</dd></div>
+          <div><dt>Distance</dt><dd id="power">…</dd></div>
+          <div><dt>Predicted</dt><dd id="guess">…</dd></div>
+        </dl>
+        <div aria-live="polite">
+          <strong id="live">Loading the model…</strong>
+          <p id="lineup">The model ranks 1,408 possible shots.</p>
+        </div>
+        <button id="shoot" disabled>Take the shot &nbsp; ↗</button>
+        <div class="pair"><button id="target">New target</button><button id="start">Move ball</button></div>
+      </div>
+    </div>
+  </section>
+  <details>
+    <summary>How it works · <!-- SCORE 0 --> hits in 512 tests</summary>
+    <p>The model trained on 2,048 simulated shots. It learned to predict where the ball stops from its starting point, direction and travel distance. A distance of 1 is the full table width.</p>
+    <p>The model chooses the prediction closest to the target. Only then does the simulator calculate the real path. The ball slows at a constant rate and reflects off the rails. The simulator ignores spin.</p>
+    <p>On 512 separate targets, the trained model hit <!-- SCORE 0 -->. The untrained model hit <!-- SCORE 1 -->. Random shots hit <!-- SCORE 2 -->. A solver that tried every shot with the exact physics hit <!-- SCORE 3 -->.</p>
+    <p>Both the ball and the target start in the center square. Every shot travels at least 80% of the table width, so a direct shot cannot stop in the ring. A hit requires the ball’s center to finish inside it.</p>
+  </details>
+  <footer><span>Trained in Rift · Apple Metal</span><span>Local inference · WebAssembly</span></footer>
+</main>
+<script type="module">
+/* BINDINGS */
+const decodeBytes = encoded => Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+const weights = /* WEIGHTS */.map(decodeBytes);
+const el = id => document.getElementById(id);
+const table = el("table");
+const ctx = table.getContext("2d");
+const tau = 2 * Math.PI, scale = 500;
+const board = document.createElement("canvas");
+board.width = board.height = 1200;
+const bg = board.getContext("2d");
+function rounded(inset, radius, fill) {
+  bg.beginPath();
+  bg.roundRect(inset, inset, 1200 - 2*inset, 1200 - 2*inset, radius);
+  bg.fillStyle = fill;
+  bg.fill();
+}
+function circle(c,x,y,r,color) {
+  c.fillStyle = color;
+  c.beginPath(); c.arc(x,y,r,0,tau); c.fill();
+}
+function drawBoard() {
+  const rail = bg.createLinearGradient(0,0,1200,1200);
+  rail.addColorStop(0,"#605340"); rail.addColorStop(.48,"#322b23"); rail.addColorStop(1,"#514638");
+  rounded(0,75,rail); rounded(7,69,"#29251f"); rounded(12,64,rail);
+  rounded(50,38,"#182a23"); rounded(55,33,"#296052"); rounded(70,24,"#0d392e");
+  const felt = bg.createRadialGradient(480,440,20,500,500,940);
+  felt.addColorStop(0,"#206350"); felt.addColorStop(1,"#0c372d");
+  rounded(80,14,felt);
+  const pixels = bg.getImageData(0,0,1200,1200);
+  let seed = 11;
+  for (let i=0; i<pixels.data.length; i+=4) {
+    seed = Math.imul(seed,1664525) + 1013904223 | 0;
+    const n = seed >>> 28;
+    for (let j=0; j<3; j++) pixels.data[i+j] += n - 7;
+  }
+  bg.putImageData(pixels,0,0);
+  for (let d=100; d<=1100; d+=125) {
+    for (const edge of [31,1169]) {
+      circle(bg,d,edge,5,"#d5c69f"); circle(bg,edge,d,5,"#d5c69f");
+    }
+  }
+  bg.setLineDash([12,12]); bg.strokeStyle="#c9ffe24a"; bg.lineWidth=3;
+  bg.strokeRect(350,350,500,500);
+}
+drawBoard();
+const position = ([x,y]) => [600+scale*x,600-scale*y];
+let start = [-.35,-.2], goal = [.34,.36], model = 0, net, rows, choice;
+let frame = 0, dragging = false;
+function show(ball, trail, spin, aim) {
+  ctx.drawImage(board,0,0);
+  if (aim && el("endpoints").checked) {
+    ctx.save();
+    ctx.beginPath(); ctx.rect(80,80,1040,1040); ctx.clip();
+    for (let i=0; i<rows.length; i+=4) {
+      const [x,y] = position([rows[i+2], rows[i+3]]);
+      circle(ctx,x,y,3.5,"#e0ffef77");
+    }
+    ctx.restore();
+  }
+  const [tx,ty] = position(goal);
+  circle(ctx,tx,ty,50,"#ff70394d");
+  ctx.strokeStyle="#ff783c"; ctx.lineWidth=7;
+  ctx.beginPath(); ctx.arc(tx,ty,50,0,tau); ctx.stroke();
+  const [dx,dy,px,py] = choice;
+  const [a,b] = position([px,py]);
+  ctx.beginPath(); ctx.moveTo(a-10,b-10); ctx.lineTo(a+10,b+10);
+  ctx.moveTo(a-10,b+10); ctx.lineTo(a+10,b-10);
+  ctx.lineWidth=5; ctx.strokeStyle="#fff"; ctx.stroke();
+  const [x,y] = position(ball);
+  if (aim) {
+    const length = Math.hypot(dx,dy), vx = dx/length, vy = -dy/length;
+    ctx.save(); ctx.translate(x,y); ctx.rotate(Math.atan2(vy,vx));
+    ctx.strokeStyle="#fffbd1"; ctx.lineWidth=4; ctx.beginPath();
+    ctx.moveTo(35,0); ctx.lineTo(166,0); ctx.lineTo(143,15);
+    ctx.moveTo(166,0); ctx.lineTo(143,-15); ctx.stroke(); ctx.restore();
+  } else {
+    ctx.strokeStyle="#d8ffda"; ctx.lineWidth=4; ctx.setLineDash([9,10]);
+    ctx.beginPath(); ctx.moveTo(...position(start));
+    for (const pt of trail) ctx.lineTo(...position(pt));
+    ctx.lineTo(x,y); ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.shadowColor="#081610b0"; ctx.shadowOffsetY=9; ctx.shadowBlur=12;
+  const light = ctx.createRadialGradient(x-8,y-10,3,x,y,22);
+  light.addColorStop(0,"#fff"); light.addColorStop(.6,"#f5f1da"); light.addColorStop(1,"#aaac95");
+  circle(ctx,x,y,20,light); ctx.shadowColor="transparent";
+  const s = Math.sin(spin);
+  if (Math.cos(spin)>0) circle(ctx,x+dx*6*s,y-dy*6*s,3,"#a84327");
+}
+function plan() {
+  cancelAnimationFrame(frame);
+  frame = 0;
+  const at = Number(net.closest(rows,...goal));
+  choice = rows.slice(at,at+4);
+  const [dx,dy,x,y] = choice;
+  el("angle").textContent = ((Math.atan2(dy,dx)*360/tau+360)%360).toFixed(1)+"°";
+  el("power").textContent = (Math.hypot(dx,dy)/2).toFixed(2);
+  el("guess").textContent = Math.hypot(x-goal[0],y-goal[1])<=.1 ? "Hit" : "Miss";
+  el("live").textContent = "Shot selected";
+  el("lineup").textContent = el("endpoints").checked
+    ? "Each dot is one prediction. The × marks the one closest to the target."
+    : "The arrow shows the chosen shot. The × shows where the model expects the ball to stop.";
+  el("shoot").disabled=false;
+  el("shoot").textContent="Take the shot ↗";
+  show(start,[],0,true);
+}
+function refresh() {
+  rows = net.forecast(...weights.slice(3*model,3*model+3),...start);
+  el("trained").setAttribute("aria-pressed",model===0);
+  el("raw").setAttribute("aria-pressed",model===1);
+  plan();
+}
+// The planner has no access to this simulator. Travel follows constant drag.
+function shoot() {
+  const [dx,dy] = choice;
+  const fold = v => 1-Math.abs(((v+1)%4+4)%4-2);
+  const at = f => [fold(start[0]+dx*f),fold(start[1]+dy*f)];
+  const collisions = [];
+  for (const [p,d] of [[start[0],dx],[start[1],dy]]) {
+    for (const wall of [-3,-1,1,3]) {
+      const f = (wall-p)/d;
+      if (f>0 && f<1) collisions.push(f);
+    }
+  }
+  collisions.sort((a,b)=>a-b);
+  const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 1 : 1700;
+  const begin = performance.now();
+  el("live").textContent="Ball in motion";
+  el("lineup").textContent="The simulator is checking the model’s shot.";
+  el("shoot").disabled=true;
+  function tick(now) {
+    const t=Math.max(0,Math.min(1,(now-begin)/duration)), f=t*(2-t);
+    const ball=at(f), trail=collisions.filter(h=>h<f).map(at);
+    show(ball,trail,f*Math.hypot(dx,dy)*25,false);
+    if(t<1) { frame=requestAnimationFrame(tick); return }
+    const miss=Math.hypot(ball[0]-goal[0],ball[1]-goal[1]);
+    el("live").textContent=miss<=.1 && trail.length ? "Target hit" : "Missed";
+    const percent = (miss*50).toFixed(Math.abs(miss-.1)<.001 ? 3 : 1);
+    const label = miss>.1 && Number(percent)<=5 ? ">5" : percent;
+    el("lineup").textContent=`${trail.length} rail ${trail.length===1?"bounce":"bounces"}. The ball stopped ${label}% of the table width from the center of the target.`;
+    el("shoot").disabled=false;
+    el("shoot").textContent="Replay shot ↻";
+  }
+  frame=requestAnimationFrame(tick);
+}
+const clamp = n => Math.max(-.5,Math.min(.5,n));
+function move(event) {
+  const box=table.getBoundingClientRect();
+  goal=[clamp(((event.clientX-box.left)/box.width-.5)*2.4),clamp((.5-(event.clientY-box.top)/box.height)*2.4)];
+  plan();
+}
+const randomPoint=()=>[Math.random()-.5,Math.random()-.5];
+net=await instantiate(decodeBytes("/* WASM */"));
+table.onpointerdown=e=>{ dragging=true; table.setPointerCapture(e.pointerId); move(e) };
+table.onpointermove=e=>{ if(dragging) move(e) };
+table.onlostpointercapture=()=>{ dragging=false };
+table.onkeydown=e=>{
+  const direction={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,1],ArrowDown:[0,-1]}[e.key];
+  if(direction) { e.preventDefault(); goal=goal.map((v,i)=>clamp(v+.03*direction[i])); plan() }
+};
+el("shoot").onclick=shoot;
+el("endpoints").onchange=plan;
+el("target").onclick=()=>{ goal=randomPoint(); plan() };
+el("start").onclick=()=>{ start=randomPoint(); refresh() };
+el("trained").onclick=()=>{ model=0; refresh() };
+el("raw").onclick=()=>{ model=1; refresh() };
+refresh();
+</script>
+</body>
+</html>

@@ -4128,6 +4128,19 @@ static RiftVal rift_array_sum_or_mean_axis(RiftVal a, int64_t axis, bool is_mean
   return res;
 }
 
+// As in array::narrow_product, each call supplies a constant row width.
+static inline void rift_arr_narrow(const double *a, const double *b, double *c,
+                                   int64_t n, int64_t k, int64_t m) {
+  for (int64_t i = 0; i < n; i++) {
+    double sums[8] = {0};
+    for (int64_t p = 0; p < k; p++) {
+      double x = a[i * k + p];
+      for (int64_t j = 0; j < m; j++) sums[j] += x * b[p * m + j];
+    }
+    for (int64_t j = 0; j < m; j++) c[i * m + j] = sums[j];
+  }
+}
+
 static RiftVal rift_array_matmul(RiftVal a, RiftVal b) {
   const RiftList *sa = NULL, *da = NULL, *sb = NULL, *db = NULL;
   rift_arr_parts(a, &sa, &da);
@@ -4151,14 +4164,12 @@ static RiftVal rift_array_matmul(RiftVal a, RiftVal b) {
   if (out_len > 0) {
     memset(out->data, 0, (size_t)out_len * sizeof(double));
     double *cd = (double *)out->data;
-    if (is_vec) {
-      for (int64_t i = 0; i < n; i++) {
-        const double *arow = ad + i * k;
-        double s = 0.0;
-        for (int64_t p = 0; p < k; p++) s += arow[p] * bd[p];
-        cd[i] = s;
-      }
-    } else {
+    if (m == 1) rift_arr_narrow(ad, bd, cd, n, k, 1);
+    else if (m == 2) rift_arr_narrow(ad, bd, cd, n, k, 2);
+    else if (m == 3) rift_arr_narrow(ad, bd, cd, n, k, 3);
+    else if (m == 4) rift_arr_narrow(ad, bd, cd, n, k, 4);
+    else if (m == 8) rift_arr_narrow(ad, bd, cd, n, k, 8);
+    else {
       const int64_t BI = 32, BP = 64, BJ = 128;
       for (int64_t i0 = 0; i0 < n; i0 += BI) {
         int64_t i_end = (i0 + BI < n) ? (i0 + BI) : n;
@@ -4973,6 +4984,34 @@ static RiftVal rift_list_of_bytes(RiftVal b_v) {
   out->len = len;
   if (len > 0) memcpy(out->data, p, (size_t)len);
   return rift_val_list(out);
+}
+
+static RiftVal rift_bytes_pack_f32_le(RiftVal items) {
+  const RiftList *l = (const RiftList *)items.data.p;
+  int64_t n = l ? l->len : 0;
+  RiftBytes *out = rift_bytes_alloc(4 * n);
+  out->len = 4 * n;
+  for (int64_t i = 0; i < n; i++) {
+    float x = (float)rift_arr_f64_at(l, i);
+    uint32_t bits = 0x7fc00000;
+    if (!isnan(x)) memcpy(&bits, &x, sizeof(bits));
+    for (int j = 0; j < 4; j++) out->data[4*i+j] = (uint8_t)(bits >> (8*j));
+  }
+  return rift_val_bytes(out);
+}
+
+static RiftVal rift_bytes_unpack_f32_le(RiftVal b) {
+  int64_t len = rift_bytes_len(b);
+  if (len % 4) return rift_val_variant_unit(1);
+  RiftList *out = rift_list_alloc(LK_F64, len / 4);
+  out->len = len / 4;
+  for (int64_t i = 0; i < out->len; i++) {
+    uint32_t bits = (uint32_t)rift_bytes_read(b, 4*i, 4, false);
+    float x;
+    memcpy(&x, &bits, sizeof(x));
+    ((double *)out->data)[i] = (double)x;
+  }
+  return rift_val_some(rift_val_list(out));
 }
 
 static RiftVal rift_bytes_of_hex(RiftVal s_v) {
@@ -10538,6 +10577,14 @@ fn emit_extern(
             let _ = writeln!(
                 out,
                 "  {} = rift_list_of_bytes({});",
+                vname(dst.unwrap()),
+                vname(args[0])
+            );
+        }
+        "bytes_pack_f32_le" | "bytes_unpack_f32_le" => {
+            let _ = writeln!(
+                out,
+                "  {} = rift_{name}({});",
                 vname(dst.unwrap()),
                 vname(args[0])
             );
