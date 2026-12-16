@@ -1541,6 +1541,19 @@ impl<'a> Engine<'a> {
         }
     }
 
+    // Give repeated reads of .value one integer term. Use the full base type
+    // until a constructor, guard, or contract has actually checked the number.
+    fn refined_base(&self, ty: &Ty) -> Option<&'a Ty> {
+        let Ty::Named(id, _) = ty else { return None };
+        match self.ws.ifaces.get(*id as usize)?.as_ref()? {
+            Iface::Nominal {
+                inner,
+                range: Some(_),
+            } => Some(inner),
+            _ => None,
+        }
+    }
+
     fn record_field_tys(&self, ty: &Ty) -> Option<(SymbolId, Vec<Ty>)> {
         let Ty::Named(rec_id, targs) = ty else {
             return None;
@@ -1551,13 +1564,20 @@ impl<'a> Engine<'a> {
         if fields.len() > MAX_REC_FIELDS {
             return None;
         }
-        let tys = fields.iter().map(|(_, ft)| subst(ft, targs)).collect();
+        let tys = fields
+            .iter()
+            .map(|(_, ft)| {
+                let field = subst(ft, targs);
+                self.refined_base(&field).cloned().unwrap_or(field)
+            })
+            .collect();
         Some((*rec_id, tys))
     }
 
     /// A new local. An integer, a container, or an accessed integer/container field of a
     /// record gets a term while there is one free.
     fn declare(&mut self, name: &'a str, ty: &Ty, v: AVal, s: &mut State) {
+        let ty = self.refined_base(ty).unwrap_or(ty);
         let id = self.next_id;
         self.next_id += 1;
         let mut slot = None;
@@ -4391,8 +4411,8 @@ impl<'a> Engine<'a> {
     }
 
     /// A call of a function with a body: each `requires` line is a site, and each
-    /// `ensures` line is a fact about the result. Inside a `law`, pure direct callees
-    /// are also symbolically unfolded (with well-founded induction when recursive).
+    /// `ensures` line is a fact about the result. Unfold small pure helpers for
+    /// refined results and laws. Only laws can use induction for recursion.
     #[allow(clippy::too_many_arguments)]
     fn call_user(
         &mut self,
@@ -4451,7 +4471,18 @@ impl<'a> Engine<'a> {
             }
             return top_of(&ty);
         }
-        let can_unfold = self.law
+        // A result type alone is no proof. For a small direct helper use the
+        // same one-level analysis as a law. Join every return, including early
+        // returns from `?`, so forwarding an unchecked argument stays open.
+        let result = match &sig.ret {
+            Ty::Option(t) | Ty::Result(t, _) => t.as_ref(),
+            t => t,
+        };
+        let refined_helper = self.refined_base(result).is_some()
+            && matches!(self.frame().ann.res[id.0 as usize], Res::Call(_))
+            && sig.tparams.is_empty()
+            && sig.spread.is_empty();
+        let can_unfold = (self.law || refined_helper)
             && !self.gave_up
             && is_pure
             && callee.f.exprs.len() <= 128

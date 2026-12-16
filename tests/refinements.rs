@@ -96,3 +96,56 @@ example current() != None && Full(-9223372036854775808) != None && Full(92233720
     ws.run_examples();
     assert_eq!(ws.example_counts(), (2, 0));
 }
+
+#[test]
+fn editing_a_helper_or_its_range_restores_the_callers_division_check() {
+    use rift::stops::{Kind, Verdict};
+    use rift::value::Value;
+    use rift::vm::Native;
+
+    let mut ws = common::modes::workspace(&[(
+        "t.rift",
+        r#"module t
+type Size = refined I64(1, 64)
+function parse(n: I64, other: Size) -> Option<Size> { return Size(n) }
+function divide(n: I64, other: Size) -> Option<I64> {
+  const size = parse(n, other)?
+  return Some(100 / size.value)
+}
+"#,
+    )]);
+    let divide = ws.lookup("t", "divide").unwrap();
+    let parse = ws.lookup("t", "parse").unwrap();
+    let size = ws.lookup("t", "Size").unwrap();
+    let check = |ws: &mut rift::store::Workspace, proved: bool| {
+        ws.prove_stops();
+        assert!(ws.errors().is_empty(), "{:?}", ws.errors());
+        let site = ws
+            .stop_sites(divide)
+            .unwrap()
+            .iter()
+            .find(|site| site.kind == Kind::ZeroDivision)
+            .unwrap();
+        assert_eq!(site.verdict == Verdict::Proved, proved);
+        for mode in [Native::Off, Native::Tir, Native::Typed] {
+            let (out, _) = common::modes::run_entry(
+                ws,
+                divide,
+                vec![Value::Int(0), Value::Int(0)],
+                mode,
+                None,
+            );
+            assert_eq!(out.result.is_ok(), proved, "{mode:?}: {out:?}");
+        }
+    };
+    check(&mut ws, true);
+    ws.replace_def(size, "type Size = refined I64(0, 64)".into());
+    check(&mut ws, false);
+    ws.replace_def(size, "type Size = refined I64(1, 64)".into());
+    check(&mut ws, true);
+    ws.replace_def(
+        parse,
+        "function parse(n: I64, other: Size) -> Option<Size> { return Some(other) }".into(),
+    );
+    check(&mut ws, false);
+}

@@ -497,7 +497,33 @@ Call `Port` again to check a result.
 
 After a successful constructor match, `rift stops` can use the bounds of the value.
 For example, it can prove that `100 / p.value` has a nonzero divisor in the `Some` arm.
+The prover can also follow one direct call to a small, pure helper.
+It checks the possible return values of the helper. The helper can return the refined
+integer directly, in `Some`, or in `Ok`. For example, the check in `parse_port` proves
+the precondition of `divide` below.
+
+```rift
+function parse_port(raw: Text) -> Option<Port> {
+  return Port(int_of_text(raw)?)
+}
+
+function divide(p: Port) -> I64
+requires p.value > 0
+{
+  return 100 / p.value
+}
+
+function calculate(raw: Text) -> Option<I64> {
+  const p = parse_port(raw)?
+  return Some(divide(p))
+}
+```
+
 The prover does not assume that an external caller checked the range.
+In `divide`, the `requires` clause proves the divisor is positive.
+An early return for invalid inputs also works. The proof applies to the value
+that passed the check. Replacing a variable or record field can change its bounds.
+
 Generated JavaScript bindings check inputs and throw `RangeError` outside the range.
 Raw C and WebAssembly callers must check values before passing them as refined types.
 Range declarations do not support type parameters or `linear`.

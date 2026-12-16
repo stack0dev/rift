@@ -1514,3 +1514,141 @@ function goes_on(i: I64) -> I64 {
         assert_eq!(judged, Judged::Fine, "{i}");
     }
 }
+
+#[test]
+fn refined_guards_apply_to_the_checked_value_only() {
+    let p = program(
+        r#"
+type Size = refined I64(1, 64)
+type Block = record { size: Size }
+
+function guarded(s: Size) -> I64
+requires s.value > 0
+{ return 100 / s.value }
+
+function aliased(s: Size) -> I64 {
+  const n = s.value
+  if n < 1 { return 0 }
+  return 100 / s.value
+}
+
+function field(b: Block) -> I64 {
+  if b.size.value <= 0 { return 0 }
+  return 100 / b.size.value
+}
+
+function unchecked(s: Size) -> I64 { return 100 / s.value }
+
+function replaced(first: Size, next: Size) -> I64 {
+  var s = first
+  if s.value <= 0 { return 0 }
+  s = next
+  return 100 / s.value
+}
+
+function changed(first: Size, next: Size) -> I64 {
+  var b = Block { size: first }
+  if b.size.value <= 0 { return 0 }
+  b = Block { size: next }
+  return 100 / b.size.value
+}
+"#,
+    );
+    let inputs = || {
+        [i64::MIN, -1, 0, 1, 64, 65, i64::MAX]
+            .into_iter()
+            .map(|n| vec![Value::Int(n)])
+            .collect()
+    };
+    for name in ["guarded", "aliased", "field"] {
+        assert_eq!(open_and_fails(&p, name), 0, "{name}");
+    }
+    assert_eq!(run_all(&p, "guarded", inputs()), 3);
+    assert_eq!(run_all(&p, "aliased", inputs()), 0);
+    // A raw entry point can receive a zero despite the declared refinement.
+    assert_eq!(open_and_fails(&p, "unchecked"), 1);
+    assert_eq!(run_all(&p, "unchecked", inputs()), 1);
+    for name in ["replaced", "changed"] {
+        assert_eq!(open_and_fails(&p, name), 1, "{name}");
+        assert_eq!(
+            run_all(&p, name, vec![vec![Value::Int(1), Value::Int(0)]]),
+            1
+        );
+    }
+}
+
+#[test]
+fn refined_helpers_must_check_every_success_path() {
+    let p = program(
+        r#"
+type Size = refined I64(1, 64)
+
+function parse(text: Text) -> Option<Size> {
+  return Size(int_of_text(text)?)
+}
+
+function checked(n: I64) -> Result<Size, Text> {
+  match Size(n) {
+    Some(s) => return Ok(s)
+    None => return Err("bad size")
+  }
+}
+
+function from_text(text: Text) -> Option<I64> {
+  const s = parse(text)?
+  return Some(100 / s.value)
+}
+
+function from_int(n: I64) -> Result<I64, Text> {
+  const s = checked(n)?
+  return Ok(100 / s.value)
+}
+
+function fallback(n: I64, other: Size) -> Option<Size> {
+  if n < 0 { return Some(other) }
+  return Size(n)
+}
+
+function mixed(n: I64, other: Size) -> Option<I64> {
+  const s = fallback(n, other)?
+  return Some(100 / s.value)
+}
+"#,
+    );
+    for name in ["from_text", "from_int"] {
+        assert_eq!(
+            verdicts(&p, name),
+            ["overflow / proved", "zero_division / proved"]
+        );
+    }
+    assert_eq!(
+        run_all(
+            &p,
+            "from_text",
+            ["bad", "0", "1", "64", "65"]
+                .into_iter()
+                .map(|t| vec![Value::text(t)])
+                .collect()
+        ),
+        0
+    );
+    assert_eq!(
+        run_all(
+            &p,
+            "from_int",
+            (-1..=65).map(|n| vec![Value::Int(n)]).collect()
+        ),
+        0
+    );
+    assert_eq!(open_and_fails(&p, "mixed"), 1);
+    assert_eq!(
+        run_all(
+            &p,
+            "mixed",
+            (-1..=65)
+                .map(|n| vec![Value::Int(n), Value::Int(0)])
+                .collect()
+        ),
+        1
+    );
+}

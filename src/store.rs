@@ -1817,8 +1817,8 @@ impl Workspace {
             }
         }
         // The flags of a typed form come from the sites of its definition (plan 097),
-        // which read the `requires` and `ensures` of each definition it names, and
-        // whether that one has a `requires` at all. A definition whose signature
+        // which read direct callees' contracts and can inspect the bodies of
+        // helpers that return refined values. A definition whose signature
         // changed is checked again, and so are its users, so one step of users is
         // every form whose sites can differ now.
         let made = |u: SymbolId| {
@@ -3321,8 +3321,8 @@ impl Workspace {
             (0..self.defs.len() as SymbolId).collect()
         } else {
             let dirty = std::mem::take(&mut self.stops_dirty);
-            // The sites of a definition read the contracts of the functions it names, and
-            // a contract is typed by the signatures of what it names: two steps of users.
+            // Sites can read a direct callee's contracts or body. Their types
+            // depend on the definitions the callee names. Follow two steps of users.
             let mut affected: BTreeSet<SymbolId> = dirty;
             for _ in 0..2 {
                 let mut more = Vec::new();
