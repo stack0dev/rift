@@ -1025,9 +1025,6 @@ pub(crate) fn array_mean_axis(
 // Keep a short output row in registers across the whole inner product.
 // The reduction order for each column is the same as in the tiled kernel.
 fn narrow_product<const M: usize>(a: &[f64], b: &[f64], c: &mut [f64], k: usize) {
-    if k == 0 {
-        return;
-    }
     for (row, out) in a.chunks_exact(k).zip(c.as_chunks_mut::<M>().0) {
         let mut sums = [0.0; M];
         for (&x, weights) in row.iter().zip(b.as_chunks::<M>().0) {
@@ -1036,6 +1033,39 @@ fn narrow_product<const M: usize>(a: &[f64], b: &[f64], c: &mut [f64], k: usize)
             }
         }
         *out = sums;
+    }
+}
+
+// Four rows share each load from B. Keep eight adjacent sums per row in
+// registers, in increasing p order. For a long inner dimension, work on
+// 128 rows of B at a time so the next group of columns reuses cache lines.
+fn tiled_product(a: &[f64], b: &[f64], c: &mut [f64], k: usize, m: usize) {
+    const DEPTH: usize = 128;
+    for (rows, out) in a.chunks_exact(k * 4).zip(c.chunks_exact_mut(m * 4)) {
+        let inputs: [&[f64]; 4] = std::array::from_fn(|i| &rows[i * k..(i + 1) * k]);
+        for start in (0..k).step_by(DEPTH) {
+            let end = k.min(start + DEPTH);
+            for j in (0..m).step_by(8) {
+                let mut sums = [[0.0; 8]; 4];
+                if start != 0 {
+                    for (sum, row) in sums.iter_mut().zip(out.chunks_exact(m)) {
+                        sum.copy_from_slice(&row[j..j + 8]);
+                    }
+                }
+                for (p, weights) in b[start * m..end * m].chunks_exact(m).enumerate() {
+                    let w = &weights[j..j + 8];
+                    for r in 0..4 {
+                        let x = inputs[r][start + p];
+                        for (sum, y) in sums[r].iter_mut().zip(w) {
+                            *sum += x * y;
+                        }
+                    }
+                }
+                for (sum, row) in sums.iter().zip(out.chunks_exact_mut(m)) {
+                    row[j..j + 8].copy_from_slice(sum);
+                }
+            }
+        }
     }
 }
 
@@ -1064,7 +1094,10 @@ pub(crate) fn array_matmul(a: &Value, b: &Value, charge: StepCharge<'_>) -> Resu
     charge_matmul(charge, n, k, m)?;
     let out_len = n.checked_mul(m).ok_or_else(|| oom("array_matmul"))?;
     let mut out = Items::try_f64s_zeroed(out_len).ok_or_else(|| oom("array_matmul"))?;
-    if let Some(cd) = out.try_f64s_mut() {
+    if out_len != 0
+        && k != 0
+        && let Some(cd) = out.try_f64s_mut()
+    {
         if m == 1 {
             narrow_product::<1>(ad, bd, cd, k);
         } else if m == 2 {
@@ -1075,6 +1108,8 @@ pub(crate) fn array_matmul(a: &Value, b: &Value, charge: StepCharge<'_>) -> Resu
             narrow_product::<4>(ad, bd, cd, k);
         } else if m == 8 {
             narrow_product::<8>(ad, bd, cd, k);
+        } else if n.is_multiple_of(4) && m.is_multiple_of(8) {
+            tiled_product(ad, bd, cd, k, m);
         } else {
             // Cache-tiled i-p-j order: visits `p = 0..k` in exact increasing order for
             // every cell `(i, j)`, so every result is bit-equal to the naive i-j-k loop

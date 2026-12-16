@@ -377,6 +377,8 @@ function main() -> Bool {
   }
   if !test_matmul(7, 11, 9) { return false }
   if !test_matmul(35, 67, 131) { return false }
+  if !test_matmul(8, 129, 24) { return false }
+  if !test_matmul(4, 128, 16) { return false }
   return true
 }
 "#;

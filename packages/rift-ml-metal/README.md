@@ -161,6 +161,28 @@ network hit 11. Random selection hit 6. An exact physics solver with the same
 1,408 choices hit all 512. These controls measure the cost of approximating
 a known rule. They do not establish performance on a real pool table.
 
+## Measure WebAssembly inference
+
+Run these commands from the repository root. The first command saves the
+module from before the matrix changes. The second command runs both modules
+with the same weights and checks that every output has identical bits.
+
+```sh
+mkdir -p target/rift-ml
+git show 32352c0:site/public/wasm/rift-ml/bank.wasm >target/rift-ml/before.wasm
+node packages/rift-ml-metal/bank/bench-wasm.mjs target/rift-ml/before.wasm
+```
+
+Omit the last argument to time only the current module. The script times
+one call to `bank.forecast` per starting position. Each call decodes the
+weights, predicts 1,408 stops and returns the rows to JavaScript. The test
+excludes loading the module, choosing a target and drawing the table.
+
+On an Apple M3 Ultra with Node 22.19.0, the median fell from 30.73 ms to
+5.74 ms over 64 starts after five warmup calls. The script alternates
+which module runs first. It compares both sets of weights and reports
+times for the trained model. Browser times can differ.
+
 ## Compare training times
 
 ```sh

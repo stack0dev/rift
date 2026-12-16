@@ -399,7 +399,7 @@ within one row. See the [method and implementation differences](../bench/lang/RE
 | weighted | 5.330 | 9.632 | 5.463 | 6.818 | — | — | — | — |
 | image | 3.816 | 9.546 | 4.903 | 6.861 | — | — | — | — |
 | rle | 5.103 | 16.024 | 5.090 | 8.547 | — | — | — | — |
-| matmul | 11.246 | 13.518 | — | — | — | — | — | 41.488 |
+| matmul | 9.017 | 11.675 | — | — | — | — | — | 42.836 |
 | axpy | 26.929 | 22.862 | — | — | — | — | — | 13.343 |
 | fnv | 23.775 | 44.109 | 30.786 | 59.100 | — | — | — | — |
 | sha | 59.469 | 110.237 | 64.620 | 84.505 | — | — | — | — |
@@ -422,7 +422,7 @@ within one row. See the [method and implementation differences](../bench/lang/RE
 | weighted | 6.806 | 11.422 | 7.013 | 8.009 | — | — | — | — |
 | image | 5.308 | 11.407 | 6.488 | 8.342 | — | — | — | — |
 | rle | 6.801 | 17.883 | 6.748 | 9.526 | — | — | — | — |
-| matmul | 13.000 | 15.255 | — | — | — | — | — | 43.325 |
+| matmul | 10.763 | 13.547 | — | — | — | — | — | 45.052 |
 | axpy | 29.267 | 25.331 | — | — | — | — | — | 15.345 |
 | fnv | 25.719 | 46.124 | 32.765 | 39.728 | — | — | — | — |
 | sha | 61.804 | 112.579 | 66.633 | 77.066 | — | — | — | — |
@@ -445,7 +445,7 @@ within one row. See the [method and implementation differences](../bench/lang/RE
 | weighted | 10.060 | 16.646 | 10.224 | 13.550 | — | — | — | — |
 | image | 2.703 | 9.241 | 2.851 | 5.439 | — | — | — | — |
 | rle | 12.141 | 17.564 | 10.158 | 13.894 | — | — | — | — |
-| matmul | 2.982 | 9.273 | — | — | — | — | — | 2.621 |
+| matmul | 2.621 | 9.306 | — | — | — | — | — | 2.621 |
 | axpy | 25.805 | 32.047 | — | — | — | — | — | 17.662 |
 | fnv | 18.432 | 27.296 | 20.824 | 59.507 | — | — | — | — |
 | sha | 18.432 | 27.296 | 20.824 | 54.428 | — | — | — | — |
@@ -1649,6 +1649,11 @@ A hit requires the ball to stop within 5% of the table width from the target.
 | Untrained network | 11 |
 | Trained network | 510 |
 | Exact physics | 512 |
+
+On an Apple M3 Ultra, the WebAssembly model predicted 1,408 stops in
+5.74 ms per start. The previous module took 30.73 ms. Both modules returned
+identical bits for all 64 starts with trained and untrained weights.
+These are [Node 22.19.0 medians after five warmups](../packages/rift-ml-metal/README.md#measure-webassembly-inference).
 
 We timed 24,000 updates on an Apple M3 Ultra. Each update used all 2,048
 examples. Both backends used float32 data and the same initial weights.

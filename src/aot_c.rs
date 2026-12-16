@@ -4141,6 +4141,30 @@ static inline void rift_arr_narrow(const double *a, const double *b, double *c,
   }
 }
 
+// Match array::tiled_product. A and B can alias. C is a fresh allocation.
+static void rift_arr_tiled(const double *a, const double *b, double *c,
+                           int64_t n, int64_t k, int64_t m) {
+  for (int64_t i = 0; i < n; i += 4) {
+    for (int64_t start = 0; start < k; start += 128) {
+      int64_t end = start + 128 < k ? start + 128 : k;
+      for (int64_t j = 0; j < m; j += 8) {
+        double sums[4][8] = {{0}};
+        if (start != 0) {
+          for (int r = 0; r < 4; r++) memcpy(sums[r], c + (i+r)*m + j, sizeof sums[r]);
+        }
+        for (int64_t p = start; p < end; p++) {
+          const double *weights = b + p*m + j;
+          for (int r = 0; r < 4; r++) {
+            double x = a[(i+r)*k + p];
+            for (int col = 0; col < 8; col++) sums[r][col] += x * weights[col];
+          }
+        }
+        for (int r = 0; r < 4; r++) memcpy(c + (i+r)*m + j, sums[r], sizeof sums[r]);
+      }
+    }
+  }
+}
+
 static RiftVal rift_array_matmul(RiftVal a, RiftVal b) {
   const RiftList *sa = NULL, *da = NULL, *sb = NULL, *db = NULL;
   rift_arr_parts(a, &sa, &da);
@@ -4169,6 +4193,7 @@ static RiftVal rift_array_matmul(RiftVal a, RiftVal b) {
     else if (m == 3) rift_arr_narrow(ad, bd, cd, n, k, 3);
     else if (m == 4) rift_arr_narrow(ad, bd, cd, n, k, 4);
     else if (m == 8) rift_arr_narrow(ad, bd, cd, n, k, 8);
+    else if (n % 4 == 0 && m % 8 == 0) rift_arr_tiled(ad, bd, cd, n, k, m);
     else {
       const int64_t BI = 32, BP = 64, BJ = 128;
       for (int64_t i0 = 0; i0 < n; i0 += BI) {

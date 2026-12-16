@@ -1173,6 +1173,7 @@ pub fn emit_array_helpers(
             arr_shape1,
             arr_shape2,
             arr_make,
+            arr_validate,
         ),
     );
     let equal = e.add(
@@ -4199,31 +4200,35 @@ fn build_array_matmul(
     shape1: u32,
     shape2: u32,
     arr_make: u32,
+    validate: u32,
 ) -> Vec<u8> {
-    // params: 0: a, 1: b -> i32
-    // locals: 2: sa, 3: sb, 4: da, 5: db, 6: n, 7: k, 8: m, 9: is_vec, 10: out_len,
-    //         11: out, 12: dst, 13: i, 14: p, 15: j, 16: addr, 17: a_ip (f64)
+    // 0,1: inputs; 2,3: shapes; 4,5: data; 6,7,8: n,k,m; 9: is_vec;
+    // 10: output length; 11: output list; 12: next output address;
+    // 13,14,15: i,p,j; 16: B address; 17: output shape; 18: full inner dimension;
+    // 19: A[i,p]; 20..27: sums for adjacent columns.
     let mut c = Code::new();
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 16);
-    c.local_tee(2);
+    for input in 0..2 {
+        c.local_get(input);
+        c.load(OP_I32_LOAD, 2, 16);
+        c.local_set(2 + input);
+        c.local_get(input);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_set(4 + input);
+    }
+    c.local_get(2);
     c.load(OP_I32_LOAD, 2, 8);
     c.i32_const(2);
     c.op(OP_I32_NE);
-    c.if_(TY_VOID);
-    c.op(OP_UNREACHABLE);
-    c.op(OP_END);
-    c.local_get(1);
-    c.load(OP_I32_LOAD, 2, 16);
-    c.local_tee(3);
+    c.local_get(3);
     c.load(OP_I32_LOAD, 2, 8);
-    c.local_tee(9); // temporarily rank_b
+    c.local_tee(9);
     c.i32_const(1);
     c.op(OP_I32_NE);
     c.local_get(9);
     c.i32_const(2);
     c.op(OP_I32_NE);
     c.op(OP_I32_AND);
+    c.op(OP_I32_OR);
     c.if_(TY_VOID);
     c.op(OP_UNREACHABLE);
     c.op(OP_END);
@@ -4231,44 +4236,37 @@ fn build_array_matmul(
     c.i32_const(1);
     c.op(OP_I32_EQ);
     c.local_set(9);
-    c.local_get(2);
-    c.i32_const(0);
-    c.call(i64_at);
-    c.op(OP_I32_WRAP_I64);
-    c.local_set(6);
+
+    // Empty arrays can have axes larger than i32. Compare the original axes
+    // and validate the output shape before narrowing any loop bounds.
     c.local_get(2);
     c.i32_const(1);
     c.call(i64_at);
-    c.op(OP_I32_WRAP_I64);
-    c.local_set(7);
-    c.local_get(7);
+    c.local_tee(18);
     c.local_get(3);
     c.i32_const(0);
     c.call(i64_at);
-    c.op(OP_I32_WRAP_I64);
-    c.op(OP_I32_NE);
+    c.op(OP_I64_NE);
     c.if_(TY_VOID);
     c.op(OP_UNREACHABLE);
     c.op(OP_END);
     c.local_get(9);
     c.if_(TY_I32);
-    c.i32_const(1);
+    c.local_get(2);
+    c.i32_const(0);
+    c.call(i64_at);
+    c.call(shape1);
     c.op(OP_ELSE);
+    c.local_get(2);
+    c.i32_const(0);
+    c.call(i64_at);
     c.local_get(3);
     c.i32_const(1);
     c.call(i64_at);
-    c.op(OP_I32_WRAP_I64);
+    c.call(shape2);
     c.op(OP_END);
-    c.local_set(8);
-    c.local_get(0);
-    c.load(OP_I32_LOAD, 2, 20);
-    c.local_set(4);
-    c.local_get(1);
-    c.load(OP_I32_LOAD, 2, 20);
-    c.local_set(5);
-    c.local_get(6);
-    c.local_get(8);
-    c.op(OP_I32_MUL);
+    c.local_tee(17);
+    c.call(validate);
     c.local_set(10);
     c.i32_const(LK_F64);
     c.local_get(10);
@@ -4276,124 +4274,159 @@ fn build_array_matmul(
     c.local_tee(11);
     c.local_get(10);
     c.store(OP_I32_STORE, 2, 8);
-    c.local_get(11);
-    c.load(OP_I32_LOAD, 2, 20);
-    c.local_set(12);
-    // Zero output
-    c.i32_const(0);
-    c.local_set(13);
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    c.local_get(13);
     c.local_get(10);
-    c.op(OP_I32_GE_S);
-    c.br_if(1);
-    c.local_get(12);
-    c.local_get(13);
-    c.i32_const(3);
-    c.op(OP_I32_SHL);
-    c.op(OP_I32_ADD);
-    c.f64_const(0.0);
-    c.store(OP_F64_STORE, 3, 0);
-    c.local_get(13);
-    c.i32_const(1);
-    c.op(OP_I32_ADD);
-    c.local_set(13);
-    c.br(0);
+    c.if_(TY_VOID);
+    {
+        c.local_get(11);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_set(12);
+        c.local_get(2);
+        c.i32_const(0);
+        c.call(i64_at);
+        c.op(OP_I32_WRAP_I64);
+        c.local_set(6);
+        c.local_get(18);
+        c.op(OP_I32_WRAP_I64);
+        c.local_set(7);
+        c.local_get(10);
+        c.local_get(6);
+        c.op(OP_I32_DIV_U);
+        c.local_set(8);
+
+        // Each pass writes one complete row. With k == 0 the sums stay +0.
+        c.loop_(TY_VOID);
+        c.i32_const(0);
+        c.local_set(15);
+        for data in [4, 5] {
+            c.local_get(data);
+            c.load(OP_I32_LOAD, 2, 16);
+            c.i32_const(LK_F64);
+            c.op(OP_I32_EQ);
+        }
+        c.op(OP_I32_AND);
+        c.if_(TY_VOID);
+        for width in [8, 4, 2] {
+            emit_matmul_columns(&mut c, f64_at, width);
+        }
+        c.op(OP_END);
+        emit_matmul_columns(&mut c, f64_at, 1);
+        c.local_get(13);
+        c.i32_const(1);
+        c.op(OP_I32_ADD);
+        c.local_tee(13);
+        c.local_get(6);
+        c.op(OP_I32_LT_U);
+        c.br_if(0);
+        c.op(OP_END);
+    }
     c.op(OP_END);
-    c.op(OP_END);
-    // i-p-j order (exact p = 0..k order, non-FMA bit-exact)
-    c.i32_const(0);
-    c.local_set(13);
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    c.local_get(13);
-    c.local_get(6);
-    c.op(OP_I32_GE_S);
-    c.br_if(1);
-    c.i32_const(0);
-    c.local_set(14);
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    c.local_get(14);
-    c.local_get(7);
-    c.op(OP_I32_GE_S);
-    c.br_if(1);
-    c.local_get(4);
-    c.local_get(13);
-    c.local_get(7);
-    c.op(OP_I32_MUL);
-    c.local_get(14);
-    c.op(OP_I32_ADD);
-    c.call(f64_at);
-    c.local_set(17);
-    c.i32_const(0);
-    c.local_set(15);
-    c.block(TY_VOID);
-    c.loop_(TY_VOID);
-    c.local_get(15);
-    c.local_get(8);
-    c.op(OP_I32_GE_S);
-    c.br_if(1);
-    c.local_get(12);
-    c.local_get(13);
-    c.local_get(8);
-    c.op(OP_I32_MUL);
-    c.local_get(15);
-    c.op(OP_I32_ADD);
-    c.i32_const(3);
-    c.op(OP_I32_SHL);
-    c.op(OP_I32_ADD);
-    c.local_tee(16);
-    c.local_get(16);
-    c.load(OP_F64_LOAD, 3, 0);
     c.local_get(17);
-    c.local_get(5);
-    c.local_get(14);
-    c.local_get(8);
-    c.op(OP_I32_MUL);
-    c.local_get(15);
-    c.op(OP_I32_ADD);
-    c.call(f64_at);
-    c.op(OP_F64_MUL);
-    c.op(OP_F64_ADD);
-    c.store(OP_F64_STORE, 3, 0);
-    c.local_get(15);
-    c.i32_const(1);
-    c.op(OP_I32_ADD);
-    c.local_set(15);
-    c.br(0);
-    c.op(OP_END);
-    c.op(OP_END);
-    c.local_get(14);
-    c.i32_const(1);
-    c.op(OP_I32_ADD);
-    c.local_set(14);
-    c.br(0);
-    c.op(OP_END);
-    c.op(OP_END);
-    c.local_get(13);
-    c.i32_const(1);
-    c.op(OP_I32_ADD);
-    c.local_set(13);
-    c.br(0);
-    c.op(OP_END);
-    c.op(OP_END);
-    c.local_get(9);
-    c.if_(TY_I32);
-    c.local_get(6);
-    c.op(OP_I64_EXTEND_I32_S);
-    c.call(shape1);
-    c.op(OP_ELSE);
-    c.local_get(6);
-    c.op(OP_I64_EXTEND_I32_S);
-    c.local_get(8);
-    c.op(OP_I64_EXTEND_I32_S);
-    c.call(shape2);
-    c.op(OP_END);
     c.local_get(11);
     c.call(arr_make);
-    c.finish_body(&[(15, TY_I32), (1, TY_F64)])
+    c.finish_body(&[(16, TY_I32), (1, TY_I64), (9, TY_F64)])
+}
+
+// Flat inputs use groups of adjacent columns, with one sum per local.
+// The scalar loop handles the last column and boxed inputs. Every group
+// visits p in order, with separate multiply and add instructions.
+fn emit_matmul_columns(c: &mut Code, f64_at: u32, width: u32) {
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(15);
+    c.i32_const(width as i32);
+    c.op(OP_I32_ADD);
+    c.local_get(8);
+    c.op(OP_I32_GT_U);
+    c.br_if(1);
+    for lane in 0..width {
+        c.f64_const(0.0);
+        c.local_set(20 + lane);
+    }
+    if width > 1 {
+        c.local_get(5);
+        c.load(OP_I32_LOAD, 2, 20);
+        c.local_get(15);
+        c.i32_const(3);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_set(16);
+    }
+    c.i32_const(0);
+    c.local_set(14);
+    c.block(TY_VOID);
+    c.loop_(TY_VOID);
+    c.local_get(14);
+    c.local_get(7);
+    c.op(OP_I32_GE_U);
+    c.br_if(1);
+    c.local_get(4);
+    if width > 1 {
+        c.load(OP_I32_LOAD, 2, 20);
+    }
+    c.local_get(13);
+    c.local_get(7);
+    c.op(OP_I32_MUL);
+    c.local_get(14);
+    c.op(OP_I32_ADD);
+    if width > 1 {
+        c.i32_const(3);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.load(OP_F64_LOAD, 3, 0);
+    } else {
+        c.call(f64_at);
+    }
+    c.local_set(19);
+    for lane in 0..width {
+        c.local_get(20 + lane);
+        c.local_get(19);
+        if width > 1 {
+            c.local_get(16);
+            c.load(OP_F64_LOAD, 3, lane * 8);
+        } else {
+            c.local_get(5);
+            c.local_get(14);
+            c.local_get(8);
+            c.op(OP_I32_MUL);
+            c.local_get(15);
+            c.op(OP_I32_ADD);
+            c.call(f64_at);
+        }
+        c.op(OP_F64_MUL);
+        c.op(OP_F64_ADD);
+        c.local_set(20 + lane);
+    }
+    if width > 1 {
+        c.local_get(16);
+        c.local_get(8);
+        c.i32_const(3);
+        c.op(OP_I32_SHL);
+        c.op(OP_I32_ADD);
+        c.local_set(16);
+    }
+    c.local_get(14);
+    c.i32_const(1);
+    c.op(OP_I32_ADD);
+    c.local_set(14);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
+    for lane in 0..width {
+        c.local_get(12);
+        c.local_get(20 + lane);
+        c.store(OP_F64_STORE, 3, lane * 8);
+    }
+    c.local_get(12);
+    c.i32_const(width as i32 * 8);
+    c.op(OP_I32_ADD);
+    c.local_set(12);
+    c.local_get(15);
+    c.i32_const(width as i32);
+    c.op(OP_I32_ADD);
+    c.local_set(15);
+    c.br(0);
+    c.op(OP_END);
+    c.op(OP_END);
 }
 
 fn build_array_equal(shapes_eq: u32, f64_at: u32) -> Vec<u8> {

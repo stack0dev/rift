@@ -785,6 +785,16 @@ effects { io }
 }
 
 #[test]
+fn matrix_products_match_scalar_sums_in_c_wasm_and_rift() {
+    let source = include_str!("common/matmul.rift");
+    compare_aot_with_bytecode("matmul", source);
+    let dir = common::TestDir::new("build-wasm-matmul");
+    let src = dir.join("matmul.rift");
+    std::fs::write(&src, source).unwrap();
+    check_wasm_output(&src, "ok\n");
+}
+
+#[test]
 fn float32_bytes_match_in_c_wasm_and_rift() {
     let source = include_str!("common/f32_bytes.rift");
     compare_aot_with_bytecode("f32_bytes", source);
@@ -2732,6 +2742,10 @@ fn aot_c_and_wasm_enforce_bytes_text_and_range_bounds_traps() {
         &src,
         r#"module traps
 
+function empty_product(n: I64, k: I64, m: I64) -> I64 {
+  return array_size(array_matmul(array_zeros([n, k]), array_zeros([0, m])))
+}
+
 function push_u16_le_wrap(v: I64) -> I64 {
   return bytes_length(bytes_push_u16_le(bytes_empty(), v))
 }
@@ -2876,6 +2890,8 @@ const cases = [
   ["slice_2p32", () => sdk.slice_huge_end(4294967296n)],
   ["range_min_zero", () => sdk.range_huge(-9223372036854775808n, 0n)],
   ["range_2p32", () => sdk.range_huge(0n, 4294967296n)],
+  ["matmul_inner_mismatch", () => sdk.empty_product(0n, 4294967296n, 0n)],
+  ["matmul_output_too_large", () => sdk.empty_product(65536n, 0n, 65536n)],
 ];
 for (const [name, fn] of cases) {{
   let trapped = false;
