@@ -1,20 +1,18 @@
 # Rift Brief Agent Guide
 
-Compact reference for Rift (`rift guide` prints the full reference).
-
 ## Commands
-- `rift new DIR [--template basic|web|fullstack|worker|ui] [--name PKG] [--json]` — scaffold a new project.
-- `rift verify [PATH] [--json] [--strict] [--check-fmt] [--audit-deps] [--behavior]` — one-shot read-only gate (types, lints, examples, laws, stops, policy, repairs, fmt, audit, traces).
-- `rift check [PATH]` / `rift check --json [PATH]` / `rift check --deny-open [PATH]` / `rift check --policy [DIR]` — check types, effects, examples, laws, stops, and `.rift/policy.json`.
+- `rift new DIR [--template basic|web|fullstack|worker|ui] [--name PKG] [--json]` creates a project.
+- `rift verify [PATH] [--json] [--strict] [--check-fmt] [--audit-deps] [--behavior]` runs all selected checks without edits.
+- `rift check [PATH] [--json] [--deny-open] [--policy]` checks types, effects, examples, laws, stops and policy.
 - `rift policy init|show [DIR]` — create or inspect `.rift/policy.json` (`lock_laws`, `block_failed_laws`, `block_unproved_laws`, `block_open_stops`).
-- `rift stops [PATH]` / `rift stops --format json [PATH]` — list potential runtime trap sites (`proved`, `open`, `fails`).
-- `rift run [PATH] [--entry mod.fn] [--record F] [--replay F] [--fs-root D] [--net-allow R] [--net-deny-private] [--deny-listen] [--env-allow V] [--deny-effect E] [--timeout-ms N] [-- ARG...]` — check and run (optional runtime sandbox).
+- `rift stops [PATH] [--format json]` lists stop sites (`proved`, `open`, `fails`).
+- `rift run [PATH] [--entry mod.fn] [--record F] [--replay F] [--fs-root D] [--net-allow R] [--net-deny-private] [--deny-listen] [--env-allow V] [--deny-effect E] [--timeout-ms N] [-- ARG...]` runs a program.
 - `rift run -e 'print("hi")'` runs statements in an implicit `script.main() -> Unit`. Use `-` for stdin or give one file. `check`, `stops`, and `trace` accept the same inputs. `rift run --script FILE` passes all remaining arguments to `program_args()`.
 - `rift run --batch FILE` reuses unchanged code. Send one JSON object per line, such as `{"args":["Ada"],"stdin":"hi\n"}`. Read one JSON reply per line.
-- `rift build [PATH] -o FILE [--entry mod.fn] [--deny-open] [--aot-c] [--emit-c F] [--freestanding] [--wasm] [--js]` — build native bundle, `--aot-c` C99, freestanding C11 (`profile system`), or WASM+WASI (`--wasm`, `--js`).
+- `rift build [PATH] -o FILE [--entry mod.fn] [--deny-open] [--aot-c] [--emit-c F] [--freestanding] [--wasm] [--js]` builds a native bundle, C99, freestanding C11 or WASM.
 - `rift pkg <init|add|remove|list|sync|audit|upgrade|update|gc|keygen|sign|verify>` — content-addressed packages (`rift.json`/`rift.lock`/`rift.sig`, SHA-256 store, Ed25519 signing, authority diffs).
-- `rift trace [PATH] --replay FILE [--format json|text] [--task ID] [--fn NAME] [--effect NAME] [--limit N]` — inspect recorded events.
-- `rift fix [DIR] [--dry-run] [--json]` — apply unambiguous compiler repairs.
+- `rift trace [PATH] --replay FILE [--format json|text] [--task ID] [--fn NAME] [--effect NAME] [--limit N]` shows events.
+- `rift fix [DIR] [--dry-run] [--json]` applies clear fixes.
 - `rift fmt [PATH]` — format `.rift` files.
 - `rift guide` — print the full language reference.
 
@@ -28,6 +26,7 @@ Compact reference for Rift (`rift guide` prints the full reference).
 ## Types
 - Primitives: `I64` (default int literal), `I32`, `U8`, `U32`, `U64`, `F64`, `Bool`, `Text`, `Bytes`, `Unit` (`()`).
 - Built-in generics: `List<T>`, `Map<K, V>`, `Option<T>` (`Some(v)` / `None`), `Result<T, E>` (`Ok(v)` / `Err(e)`), `Task<T>`, `Channel<T>`.
+- `type Port = refined I64(1, 65535)` includes both bounds. `Port(n)` returns `Option<Port>`. Match `Some(p)` to read `p.value`.
 - Records (nominal):
   ```rift
   type Point = record {
@@ -63,6 +62,7 @@ example add(2, 3) == 5
 - **Call-site type arguments are inferred when unambiguous**: `list_push(xs, 1)`, `list_length(xs)`, `map_get(m, "k")`, `const m: Map<Text, I64> = map_empty()`, `send(ch, v)`, `wait(t)`. Write explicit `<T>` when a type cannot be determined from arguments or expected return type (or anytime for clarity).
 - Empty list literals need a type annotation: `var out: List<I64> = []`.
 - Function values / closures: `fn(x: I64) -> Bool { return x > 0 }`; type is `fn(I64) -> Bool`.
+- Place `handle now_ms = fixed_time` between `effects` and `requires`. It replaces direct calls. Match the parameter and result types. Declare the new effects.
 - Effects MUST be declared on functions that perform them: `effects { io, fs, net, clock, random, env, process, ffi }` or polymorphic `effects { ..f }`.
 - C FFI: `extern "C" "libm" function sin(x: F64) -> F64 effects { ffi }` (optional 3rd string for custom C symbol; supports primitives, `Text`, `Bytes` params, primitives/`Unit`/`Text`/`Option<Text>` returns; recorded and replayed deterministically).
 - Laws: `law prop(x: I64) requires x >= 0 { return x + 1 > x }` (must return `Bool`, no effects).

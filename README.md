@@ -89,6 +89,9 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
 - **Batteries-included ergonomics**: local call-site generic inference (`list_length(xs)`),
   `f"..."` string interpolation, compound assignment (`+=`, `-=`, `*=`), and 15 built-in
   lazy `std_*` / `web_*` modules embedded directly in the compiler with zero install.
+- [**Refined integers**](docs/guide.md#refined-integers) check a range at construction.
+  [**Static handlers**](docs/guide.md#static-effect-handlers) replace direct calls to effect
+  operations at compile time. A test can supply a fixed clock without clock access.
 - **Deterministic record & replay**: every effect (`io`, `fs`, `net`, `clock`, `random`,
   `env`, `process`, `ffi`), task spawn, channel op, and `select` records to a trace that
   replays identically across thread counts with no live I/O.
@@ -131,6 +134,9 @@ sh scripts/verify.sh                                # fmt, clippy, typed/tir/off
   and a Qwen2.5-0.5B-Instruct chatbot with optional Apple Accelerate AMX FFI.
 - **`packages/rift-3d-examples/studio`**: interactive pure-Rift live 3D CAD studio server
   serving live `.glb`/`.stl`/`.obj` meshes and multi-core raymarched studio `.png` sheets.
+- [**rlog**](tools/rift-log/) filters JSON Lines and ranks groups by count.
+  The tool uses a refined integer for its output limit.
+  Run `rift run tools/rift-log -- --count-by http.code < events.jsonl`.
 - **`tools/rift-coder`**: MLX SFT + live-verifier GRPO training, evaluation, OpenCode +
   `rift mcp --compact` harness, and adaptive CLI self-repair for local coding models.
 - **`examples/wasm`**: pure-Rust `rift build --wasm --js` demo running in Node.js and

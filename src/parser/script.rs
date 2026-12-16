@@ -93,6 +93,7 @@ pub(crate) fn parse(text: String) -> ParsedScript {
                     effect_spreads: vec![],
                     effects_close: None,
                     effects_insert: 0,
+                    handlers: vec![],
                     requires: vec![],
                     ensures: vec![],
                     examples: vec![],

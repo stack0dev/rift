@@ -4,7 +4,7 @@ const KEYWORDS = new Set([
   "module", "import", "proved", "profile", "type", "record", "union", "function", "law",
   "lemma", "extern", "requires", "ensures", "example", "effects", "replaced_by", "return",
   "const", "var", "if", "else", "while", "for", "in", "break", "continue", "match", "spawn",
-  "select", "after", "as", "fn", "linear", "consume", "nominal", "inout", "repr", "true",
+  "select", "after", "as", "fn", "linear", "consume", "nominal", "refined", "handle", "inout", "repr", "true",
   "false",
 ]);
 

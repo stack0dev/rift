@@ -1840,7 +1840,7 @@ entries! {
     MapHas => rt_map_has(|_, _| map: read, key: read) -> bool ok = vm::map_has(map, key);
     MapSet => rt_map_set(|_, _| map: take, key: take, value: take) -> value ok =
         vm::map_set(map, key, value);
-    MapRemove => rt_map_remove(|_, _| map: take, key: take) -> value ok =
+    MapRemove => rt_map_remove(|_, _| map: take, key: read) -> value ok =
         vm::map_remove(map, key);
     MapGetOr => rt_map_get_or(|_, _| map: read, key: read, default: take) -> value ok =
         vm::map_get_or(map, key, default);

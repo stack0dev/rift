@@ -64,7 +64,7 @@ fn is_unsigned_sort_ty(ws: &Workspace, ty: &Ty) -> bool {
             Ty::Int(IntKind::U8 | IntKind::U32 | IntKind::U64) => return true,
             Ty::Int(_) => return false,
             Ty::Named(id, _) => {
-                if let Some(Iface::Nominal { inner }) = &ws.ifaces[*id as usize] {
+                if let Some(Iface::Nominal { inner, .. }) = &ws.ifaces[*id as usize] {
                     cur = inner;
                 } else {
                     return false;
@@ -124,7 +124,7 @@ fn ty_mentions_map(ws: &Workspace, ty: &crate::check::Ty, seen: &mut BTreeSet<Sy
                 return false;
             }
             match &ws.ifaces[*id as usize] {
-                Some(Iface::Nominal { inner }) => ty_mentions_map(ws, inner, seen),
+                Some(Iface::Nominal { inner, .. }) => ty_mentions_map(ws, inner, seen),
                 Some(Iface::Record { params, fields, .. }) if params.is_empty() => {
                     fields.iter().any(|(_, t)| ty_mentions_map(ws, t, seen))
                 }
@@ -3526,8 +3526,15 @@ fn emit_call_extern(
         "map_remove" => {
             c.local_get(lay.loc(args[0]));
             push_val_boxed(c, f, lay, helpers, args[1]);
+            if f.kind(args[1]) != Kind::Value {
+                c.local_tee(lay.tmp_i32_a);
+            }
             c.call(helpers.map_remove.expect("map_remove"));
             c.local_set(lay.loc(dst.unwrap()));
+            if f.kind(args[1]) != Kind::Value {
+                c.local_get(lay.tmp_i32_a);
+                c.call(helpers.drop);
+            }
         }
         "map_keys" => {
             c.local_get(lay.loc(args[0]));

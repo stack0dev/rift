@@ -41,6 +41,33 @@ requires balance >= 0 && amount > 0
   }
 }`,
 
+  workershare: `module workershare
+
+type Workers = refined I64(1, 64)
+
+function share(n: I64) -> Option<I64>
+example share(0) == None
+example share(65) == None
+{
+  match Workers(n) {
+    Some(w) => return Some(1024 / w.value)
+    None => return None
+  }
+}
+
+function config(key: Text) -> Option<Text> {
+  if key == "WORKERS" { return Some("4") }
+  return None
+}
+
+function test_share() -> Option<I64>
+handle env_get = config
+example test_share() == Some(256)
+{
+  const raw = env_get("WORKERS")?
+  return share(int_of_text(raw)?)
+}`,
+
   bounds: `module bounds
 proved
 
@@ -157,7 +184,7 @@ example parse_header(b"short") == None
 }`,
 } as const;
 
-type FeatureId = "contracts" | "checks" | "proofs" | "concurrency" | "replay" | "system";
+type FeatureId = "ranges" | "contracts" | "checks" | "proofs" | "concurrency" | "replay" | "system";
 
 type FeatureTab = { id: "checks"; label: string } | {
   id: Exclude<FeatureId, "checks">;
@@ -196,6 +223,35 @@ const FEATURES: FeatureTab[] = [
       </>
     ),
     note: "The examples cover a successful debit and a payment with insufficient funds.",
+  },
+  {
+    id: "ranges",
+    label: "Ranges & effects",
+    file: "workershare.rift",
+    source: FEATURE_SNIPPETS.workershare,
+    summary: (
+      <>
+        Split 1,024 jobs among 1 to 64 workers. Once <code>Workers(n)</code> succeeds,
+        Rift can prove that the divisor is positive.
+      </>
+    ),
+    output: (
+      <>
+        <Cmd>rift check --deny-open .</Cmd>
+        <Tone tone="ok">0 error(s), 0 lint(s), 0 of 3 example(s) failed</Tone>
+        {"\n\n"}
+        <Cmd>rift stops .</Cmd>
+        workershare.share ./workershare.rift:10:28 overflow `/` <Tone tone="ok">proved</Tone>
+        {"\n"}
+        workershare.share ./workershare.rift:10:28 zero_division `/` <Tone tone="ok">proved</Tone>
+      </>
+    ),
+    note: (
+      <span>
+        The <code>handle</code> clause replaces <code>env_get</code> in this test.
+        Four workers get 256 jobs each. The test reads no environment variables.
+      </span>
+    ),
   },
   {
     id: "proofs",

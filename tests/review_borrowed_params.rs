@@ -246,6 +246,10 @@ function to_prelude(t: Text) -> I64 {
   return list_length<Text>(list_insert<Text>(["a", "b"], 0, t))
 }
 
+function without(m: Map<Text, I64>, key: Text) -> Map<Text, I64> {
+  return map_remove<Text, I64>(m, key)
+}
+
 function to_prelude_reader(t: Text) -> I64 {
   return text_length(t)
 }
@@ -337,7 +341,7 @@ effects { io }
 #[test]
 fn each_use_that_reads_a_parameter_borrows_it_and_each_use_that_keeps_or_changes_it_takes_it() {
     let ws = workspace(&[("t.rift", USES)]);
-    let expected: [(&str, &[bool]); 32] = [
+    let expected: [(&str, &[bool]); 33] = [
         ("read_field", &[true]),
         ("same_text", &[true, true]),
         ("joined", &[true, true]),
@@ -360,6 +364,7 @@ fn each_use_that_reads_a_parameter_borrows_it_and_each_use_that_keeps_or_changes
         // (plan 073).
         ("to_prelude", &[false]),
         ("to_prelude_reader", &[true]),
+        ("without", &[false, true]),
         ("to_taker", &[false]),
         ("to_value", &[false, false]),
         // A jump passes `a` and `b` on to the join.

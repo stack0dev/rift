@@ -1,0 +1,98 @@
+mod common;
+
+#[test]
+fn changing_bounds_and_handlers_invalidates_examples() {
+    let mut ws = common::modes::workspace(&[(
+        "t.rift",
+        r#"module t
+
+type Port = refined I64(1, 65535)
+
+function fixed() -> I64 { return 1 }
+function zero() -> I64 { return 0 }
+
+function available() -> Bool
+handle now_ms = fixed
+example available()
+{ return Port(now_ms()) != None }
+"#,
+    )]);
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (1, 0));
+    let port = ws.lookup("t", "Port").unwrap();
+    ws.replace_def(port, "type Port = refined I64(0, 0)".into());
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (1, 1));
+    let available = ws.lookup("t", "available").unwrap();
+    ws.replace_def(available, "function available() -> Bool\nhandle now_ms = zero\nexample available()\n{ return Port(now_ms()) != None }".into());
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (1, 0));
+    let zero = ws.lookup("t", "zero").unwrap();
+    ws.replace_def(zero, "function zero() -> Bool { return true }".into());
+    assert!(ws.errors().iter().any(|d| d.code == "EFF005"));
+}
+
+#[test]
+fn malformed_ranges_and_invalid_handlers_fail_at_check_time() {
+    for (code, body) in [
+        ("SYN007", "type Bad = refined I64(2, 1)"),
+        ("SYN007", "type Bad = refined U64(0, 1)"),
+        ("SYN004", "type Bad = refined I64(0, 9223372036854775808)"),
+        (
+            "EFF005",
+            "function bad() -> I64 handle now_ms = bad { return now_ms() }",
+        ),
+        (
+            "EFF005",
+            "function bad() -> I64 handle now_ms = fixed handle now_ms = fixed { return now_ms() }",
+        ),
+        (
+            "EFF005",
+            "function bad() -> I64 handle text_length = fixed { return 1 }",
+        ),
+        (
+            "EFF005",
+            "function bad() -> I64 handle print = fixed { return 1 }",
+        ),
+        (
+            "EFF001",
+            "function bad() -> I64 handle now_ms = real { return now_ms() }",
+        ),
+        (
+            "EFF001",
+            "function bad() -> I64 handle now_ms = fixed { return real() }",
+        ),
+    ] {
+        let text = format!(
+            "module t\nfunction fixed() -> I64 {{ return 0 }}\nfunction real() -> I64 effects {{ clock }} {{ return now_ms() }}\n{body}\n"
+        );
+        let ws = common::build(&[("t.rift", &text)]);
+        let errors = ws.errors();
+        assert!(errors.iter().any(|d| d.code == code), "{body}: {errors:?}");
+    }
+}
+
+#[test]
+fn a_handler_can_be_imported_and_a_range_can_span_all_of_i64() {
+    let mut ws = common::modes::workspace(&[
+        (
+            "clock.rift",
+            "module clock\nfunction frozen() -> I64 { return 123 }",
+        ),
+        (
+            "t.rift",
+            r#"module t
+import clock
+
+type Full = refined I64(-9223372036854775808, 9223372036854775807)
+function current() -> Option<Full>
+handle now_ms = clock.frozen
+example current() == Full(123)
+example current() != None && Full(-9223372036854775808) != None && Full(9223372036854775807) != None
+{ return Full(now_ms()) }
+"#,
+        ),
+    ]);
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (2, 0));
+}

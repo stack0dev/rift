@@ -3616,6 +3616,18 @@ impl<'a> Engine<'a> {
                     _ => AVal::Top,
                 }
             }
+            Res::Refine(range) => {
+                // Only a successful construction carries this fact. Do not assume
+                // a value supplied by an external caller is inside the range.
+                let x = self
+                    .int_of(&vals[0], &fr.ann.tys[args[0].0 as usize])
+                    .clamp(range.lo.into(), range.hi.into());
+                AVal::Opt(Box::new(if x.is_none() {
+                    AVal::Never
+                } else {
+                    AVal::Int(x)
+                }))
+            }
             Res::Nominal => vals.into_iter().last().unwrap_or(AVal::Top),
             Res::CallValue => {
                 let target = target.unwrap_or(AVal::Top);
@@ -4619,7 +4631,7 @@ impl<'a> Engine<'a> {
                         return false;
                     }
                     match fr.ann.res[x.0 as usize] {
-                        Res::Variant(_) | Res::Nominal => true,
+                        Res::Variant(_) | Res::Nominal | Res::Refine(_) => true,
                         Res::Call(sym) => {
                             self.in_prelude(sym)
                                 && matches!(

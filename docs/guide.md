@@ -473,6 +473,35 @@ type ItemId = nominal I64
 A nominal type is a distinct type over another type. Build it with `ItemId(42)`.
 Read the inner value with `id.value`.
 
+### Refined integers
+
+A refined type gives a name to an inclusive range of `I64` values.
+The bounds must be integer literals. The lower bound can equal the upper bound.
+
+```rift
+type Port = refined I64(1, 65535)
+
+function port_number(n: I64) -> I64 {
+  match Port(n) {
+    Some(p) => return p.value
+    None => return 0
+  }
+}
+```
+
+`Port(n)` evaluates `n` once and returns an `Option<Port>`.
+It returns `Some` for 1 and 65535. It returns `None` for 0 and 65536.
+The type checker keeps `Port` distinct from `I64` and other named types.
+Use `.value` to get the integer. Arithmetic on this integer returns an ordinary integer.
+Call `Port` again to check a result.
+
+After a successful constructor match, `rift stops` can use the bounds of the value.
+For example, it can prove that `100 / p.value` has a nonzero divisor in the `Some` arm.
+The prover does not assume that an external caller checked the range.
+Generated JavaScript bindings check inputs and throw `RangeError` outside the range.
+Raw C and WebAssembly callers must check values before passing them as refined types.
+Range declarations do not support type parameters or `linear`.
+
 ### Generic types
 
 ```rift
@@ -500,7 +529,7 @@ ensures true
 ```
 
 - Every parameter has a type. The return type is required; use `-> Unit` for none.
-- The signature order is: return type, `effects`, `requires`, `ensures`, `example`,
+- The signature order is return type, `effects`, `handle`, `requires`, `ensures`, `example`,
   `replaced_by`, body.
 - `replaced_by name` marks an old version of the function `name` in the same module.
   `change_signature` writes it for you.
@@ -643,6 +672,33 @@ without `..` is expected (`TYP001`), and a function value written inside the fun
 cannot call it (`EFF001`). A function with a spread parameter is not a function value
 (`TYP004`). `rift_search` with an `effect` matches the listed effects only, so it does
 not find a function whose clause is just `..f`. A spread is not allowed in a function type or on a function value.
+
+### Static effect handlers
+
+Use `handle` to replace direct calls to a prelude effect operation in one function.
+The checker resolves the replacement at compile time.
+
+```rift
+function fixed_time() -> I64 { return 1700 }
+
+function timestamp() -> I64
+handle now_ms = fixed_time
+example timestamp() == 1700
+{
+  return now_ms()
+}
+```
+
+Here `timestamp` calls `fixed_time`. It needs no clock access.
+The replacement can use effects if the calling function declares them.
+Record and replay see only the effects that run.
+
+Write one clause per operation after `effects` and before `requires`.
+Use a local function name or a qualified name such as `fixtures.fixed_time`.
+The replacement must be a different Rift function with the same parameter and return types.
+Both signatures must have fixed effects, no type parameters, and no `inout` parameters.
+The clause applies to direct calls written in this definition.
+It does not change calls inside other named functions or references passed as function values.
 
 ## Tasks
 
@@ -3104,6 +3160,7 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | EFF002 | Unknown effect |
 | EFF003 | Effect or `..name` listed twice |
 | EFF004 | `..name` in an effects clause does not name a function parameter |
+| EFF005 | Invalid effect operation, duplicate handler, or incompatible handler function |
 | CLO001 | Function value reads a `var` or changes a variable of the enclosing function. Repair for reads: copy the `var`s to constants first |
 | MAT001 | `match` does not cover every case |
 | MAT002 | Pattern does not fit the value |

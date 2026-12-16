@@ -70,10 +70,18 @@ pub enum Profile {
     System,
 }
 
+/// Inclusive bounds on an I64 nominal type. Construction returns Option.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IntRange {
+    pub lo: i64,
+    pub hi: i64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum DefKind {
     Nominal {
         inner: TypeExpr,
+        range: Option<IntRange>,
     },
     Record {
         repr_c: bool,
@@ -98,7 +106,15 @@ pub struct ExternC {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Handler {
+    pub operation: Ident,
+    pub module: Option<Ident>,
+    pub target: Ident,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct FnDef {
+    pub handlers: Vec<Handler>,
     pub is_extern: bool,
     pub extern_c: Option<ExternC>,
     pub tparams: Vec<Ident>,

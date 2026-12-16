@@ -398,3 +398,32 @@ fn generated_programs_of_long_blocks_agree_with_bytecode() {
         agree_in_every_mode(&ws, Some(4000), &format!("program {n}:\n{src}"));
     }
 }
+
+#[test]
+fn an_index_checked_before_an_append_stays_valid_across_growth_and_copy_on_write() {
+    let src = r#"module t
+function grow(values: List<I64>, seed: I64) -> I64 {
+  var items = values
+  var total = 0
+  var n = 0
+  while n < 8192 {
+    const index = (seed + n) % list_length(items)
+    const earlier = items[index]
+    items = list_push(items, earlier + 1)
+    total += items[index]
+    n += 1
+  }
+  return total
+}
+
+function main() -> Unit effects { io } {
+  const xs = [2, 3, 5]
+  print(text_of_int(grow(xs, 991)))
+  print(text_of_int(xs[1]))
+}
+"#;
+    let ws = workspace(&[("t.rift", src)]);
+    let outcome = agree_in_every_mode(&ws, None, "append");
+    assert!(outcome.result.is_ok(), "{outcome:?}");
+    assert_eq!(outcome.output, "27883\n3\n");
+}

@@ -1312,7 +1312,7 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("map_has", B::MapHas, &[R, R], BOOL, OK),
         rust("map_set", B::MapSet, &[T, T, T], VALUE, OK),
         compiler("map_update", &[T, T, T, T], VALUE),
-        rust("map_remove", B::MapRemove, &[T, T], VALUE, OK),
+        rust("map_remove", B::MapRemove, &[T, R], VALUE, OK),
         rust("map_get_or", B::MapGetOr, &[R, R, T], VALUE, OK),
         rust("map_keys", B::MapKeys, &[R], VALUE, OK),
         rust("map_values", B::MapValues, &[R], VALUE, OK),
@@ -2054,8 +2054,8 @@ pub(crate) fn run_builtin_steps<A: Args + ?Sized>(
             map_set(args.take(0), key, value)
         }
         Builtin::MapRemove => {
-            let key = args.take(1);
-            map_remove(args.take(0), key)
+            let map = args.take(0);
+            map_remove(map, args.read(1))
         }
         Builtin::MapGetOr => {
             let default = args.take(2);
@@ -3193,11 +3193,11 @@ pub(crate) fn map_set(map: Value, key: Value, value: Value) -> Value {
     Value::Map(map)
 }
 
-pub(crate) fn map_remove(map: Value, key: Value) -> Value {
+pub(crate) fn map_remove(map: Value, key: &Value) -> Value {
     let mut map = map.into_map();
     // One lookup when nothing else refers to the map; otherwise a missing key leaves the
     // map as it is, without a copy.
-    map.remove(&Key(key));
+    map.remove_value(key);
     Value::Map(map)
 }
 
@@ -3345,7 +3345,7 @@ fn sort(ws: &Workspace, t: &Ty, list: &mut Items) {
 fn unnamed<'a>(ws: &'a Workspace, mut t: &'a Ty) -> &'a Ty {
     while let Ty::Named(id, _) = t {
         match &ws.ifaces[*id as usize] {
-            Some(Iface::Nominal { inner }) => t = inner,
+            Some(Iface::Nominal { inner, .. }) => t = inner,
             _ => break,
         }
     }
@@ -3382,7 +3382,7 @@ fn order(ws: &Workspace, t: &Ty, a: &Value, b: &Value) -> std::cmp::Ordering {
         Ty::Bytes => a.as_bytes().as_slice().cmp(b.as_bytes().as_slice()),
         Ty::Bool => a.as_bool().cmp(&b.as_bool()),
         Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
-            Some(Iface::Nominal { inner }) => order(ws, inner, a, b),
+            Some(Iface::Nominal { inner, .. }) => order(ws, inner, a, b),
             other => panic!("cannot order values of {other:?}; the checker should prevent this"),
         },
         other => panic!("cannot order values of {other:?}; the checker should prevent this"),
@@ -3586,7 +3586,10 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
             .iter()
             .all(|(key, v)| has_type(ws, key, k, depth + 1) && has_type(ws, v, t, depth + 1)),
         (Ty::Named(id, args), v) => match (&ws.ifaces[*id as usize], v) {
-            (Some(Iface::Nominal { inner }), v) => has_type(ws, v, inner, depth + 1),
+            (Some(Iface::Nominal { range: Some(r), .. }), Value::Int(n)) => {
+                (r.lo..=r.hi).contains(n)
+            }
+            (Some(Iface::Nominal { inner, .. }), v) => has_type(ws, v, inner, depth + 1),
             (Some(Iface::Record { fields, .. }), Value::Record(vals)) => {
                 let tys: Vec<Ty> = fields.iter().map(|(_, t)| t.clone()).collect();
                 each(vals, &tys, args)

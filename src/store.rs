@@ -3002,7 +3002,7 @@ impl Workspace {
             Ty::Named(id, args) => {
                 let name = self.type_source(&Ty::Named(*id, Vec::new()), module);
                 match self.ifaces[*id as usize].as_ref() {
-                    Some(Iface::Nominal { inner }) => {
+                    Some(Iface::Nominal { inner, .. }) => {
                         let _ = write!(out, "{name}(");
                         self.write_value(out, v, &check::subst(inner, args), module, limit);
                         out.push(')');
@@ -3906,7 +3906,7 @@ impl Workspace {
     fn iface_ranked(&self, id: SymbolId, ranks: &Ranks) -> Option<Iface> {
         let mut iface = self.ifaces[id as usize].clone()?;
         match &mut iface {
-            Iface::Nominal { inner } => rank_type(inner, ranks),
+            Iface::Nominal { inner, .. } => rank_type(inner, ranks),
             Iface::Record { fields, .. } => {
                 fields.iter_mut().for_each(|f| rank_type(&mut f.1, ranks))
             }

@@ -558,11 +558,21 @@ pub struct FnSig {
     pub replaced_by: Option<SymbolId>,
 }
 
+fn nominal_result(id: SymbolId, range: Option<IntRange>) -> Ty {
+    let ty = Ty::Named(id, Vec::new());
+    if range.is_some() {
+        Ty::Option(Box::new(ty))
+    } else {
+        ty
+    }
+}
+
 /// A resolved signature: everything a caller or user of the definition can rely on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Iface {
     Nominal {
         inner: Ty,
+        range: Option<IntRange>,
     },
     Record {
         repr_c: bool,
@@ -785,7 +795,7 @@ fn c_ty_size_align(
         Ty::Int(IntKind::I32 | IntKind::U32) => Some((4, 4)),
         Ty::Int(IntKind::I64 | IntKind::U64) | Ty::F64 => Some((8, 8)),
         Ty::Named(id, args) if args.is_empty() => match ifaces.get(*id as usize)? {
-            Some(Iface::Nominal { inner }) => c_ty_size_align(ifaces, inner, visiting),
+            Some(Iface::Nominal { inner, .. }) => c_ty_size_align(ifaces, inner, visiting),
             Some(Iface::Record { repr_c: true, .. }) => {
                 let l = c_record_layout(ifaces, *id, visiting)?;
                 Some((l.size, l.align))
@@ -837,6 +847,8 @@ pub enum Res {
     Variant(u16),
     /// A nominal constructor. At run time it is the value itself.
     Nominal,
+    /// A checked constructor. Some contains the original I64.
+    Refine(IntRange),
     /// A record literal: the declaration position of each written field, in written
     /// order, and the number of fields in the declaration.
     Record(Box<[u16]>, u16),
@@ -1751,16 +1763,22 @@ pub struct BodyOut {
 pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -> IfaceOut {
     let mut r = Resolver::new(env, scope);
     let iface = match &def.kind {
-        DefKind::Nominal { inner } => {
+        DefKind::Nominal { inner, range } => {
             r.check_name(&def.name, "type", true);
             if inner.module.is_none() && inner.name.text == def.name.text {
                 let msg = format!("nominal type `{}` cannot wrap itself", def.name.text);
                 r.err(Diag::error("TYP013", msg, inner.span));
-                Iface::Nominal { inner: Ty::Error }
+                Iface::Nominal {
+                    inner: Ty::Error,
+                    range: None,
+                }
             } else {
                 let ty = r.resolve_type(inner, &[]);
                 r.check_system_ty(&ty, inner.span);
-                Iface::Nominal { inner: ty }
+                Iface::Nominal {
+                    inner: ty,
+                    range: *range,
+                }
             }
         }
         DefKind::Record {
@@ -2093,7 +2111,7 @@ fn check_c_field_ty(
                 return Err("forms a recursive cycle; `repr(C)` structs must have finite size".into());
             }
             match r.iface(*id) {
-                Some(Iface::Nominal { inner }) => {
+                Some(Iface::Nominal { inner, .. }) => {
                     visiting.push(*id);
                     let res = check_c_field_ty(r, inner, visiting);
                     visiting.pop();
@@ -2346,6 +2364,7 @@ impl Exit {
 }
 
 struct BodyCk<'a> {
+    handlers: Vec<(SymbolId, SymbolId)>,
     env: &'a Env<'a>,
     r: Resolver<'a>,
     f: &'a FnDef,
@@ -2429,6 +2448,7 @@ pub fn check_body<'a>(
         return BodyOut::default();
     };
     let mut ck = BodyCk {
+        handlers: Vec::new(),
         env,
         r: Resolver::new(env, scope),
         f,
@@ -2470,6 +2490,9 @@ pub fn check_body<'a>(
         spawned: Vec::new(),
         borrowing_field: false,
     };
+    for handler in &f.handlers {
+        ck.bind_handler(handler);
+    }
     for (i, (p, _)) in f.params.iter().enumerate() {
         let mut ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
         if sig.spread.contains(&(i as u16))
@@ -2620,7 +2643,7 @@ impl<'a> BodyCk<'a> {
                 }
                 seen.push(*id);
                 let found = match self.r.iface(*id) {
-                    Some(Iface::Nominal { inner }) => self.is_linear_ty_inner(inner, seen),
+                    Some(Iface::Nominal { inner, .. }) => self.is_linear_ty_inner(inner, seen),
                     Some(Iface::Record { fields, .. }) => fields
                         .iter()
                         .any(|(_, ft)| self.is_linear_ty_inner(ft, seen)),
@@ -3129,7 +3152,7 @@ impl<'a> BodyCk<'a> {
                         }
                         Some(subst(ft, &targs))
                     }
-                    Iface::Nominal { inner } if &*name.text == "value" => Some(inner.clone()),
+                    Iface::Nominal { inner, .. } if &*name.text == "value" => Some(inner.clone()),
                     _ => None,
                 }
             }
@@ -3208,7 +3231,7 @@ impl<'a> BodyCk<'a> {
         depth: u8,
     ) -> Option<Ty> {
         match self.r.peek_iface(sym)? {
-            Iface::Nominal { .. } => Some(Ty::Named(sym, Vec::new())),
+            Iface::Nominal { range, .. } => Some(nominal_result(sym, *range)),
             Iface::Function(sig) => {
                 if sig.tparams.is_empty() {
                     return targs.is_empty().then(|| sig.ret.clone());
@@ -3364,6 +3387,64 @@ impl<'a> BodyCk<'a> {
             };
             self.err(d);
         }
+    }
+
+    fn handler_symbol(&mut self, module: Option<&Ident>, name: &Ident) -> Option<SymbolId> {
+        match self.r.lookup(module, name) {
+            Found::Sym(id) => Some(id),
+            Found::Missing => {
+                self.unknown_name(name);
+                None
+            }
+            Found::ModuleError => None,
+        }
+    }
+
+    // Resolve both names here so changes to either signature invalidate the body.
+    // Only direct calls are rewritten. The normal call checker checks the target's effects.
+    fn bind_handler(&mut self, h: &Handler) {
+        let Some(op) = self.handler_symbol(None, &h.operation) else {
+            return;
+        };
+        let Some(target) = self.handler_symbol(h.module.as_ref(), &h.target) else {
+            return;
+        };
+        let plain = |s: &FnSig| s.tparams.is_empty() && s.inout.is_empty() && s.spread.is_empty();
+        let builtin = self
+            .r
+            .header(op)
+            .is_some_and(|hdr| Some(hdr.module) == self.env.prelude);
+        let source = match self.r.iface(op) {
+            Some(Iface::Function(s)) if builtin && s.is_extern && s.effects.0 != 0 && plain(s) => s,
+            _ => {
+                self.err(Diag::error(
+                    "EFF005",
+                    "`handle` needs a non-generic prelude effect operation",
+                    h.operation.span,
+                ));
+                return;
+            }
+        };
+        if self.handlers.iter().any(|&(id, _)| id == op) {
+            self.err(Diag::error(
+                "EFF005",
+                "this operation already has a handler",
+                h.operation.span,
+            ));
+            return;
+        }
+        if !matches!(self.r.iface(target), Some(Iface::Function(s))
+            if target != self.id && !s.is_extern && plain(s) && s.ret == source.ret
+            && s.params.iter().map(|(_, ty)| ty).eq(source.params.iter().map(|(_, ty)| ty)))
+        {
+            self.err(Diag::error(
+                "EFF005",
+                "use another non-generic Rift function with the same parameter and return types",
+                h.target.span,
+            ));
+            return;
+        }
+        self.handlers.push((op, target));
     }
 
     fn unknown_name(&mut self, n: &Ident) {
@@ -3598,7 +3679,7 @@ impl<'a> BodyCk<'a> {
                 }
                 seen.push(t.clone());
                 let parts: Vec<Ty> = match self.r.iface(*id) {
-                    Some(Iface::Nominal { inner }) => vec![subst(inner, args)],
+                    Some(Iface::Nominal { inner, .. }) => vec![subst(inner, args)],
                     Some(Iface::Record { fields, .. }) => {
                         fields.iter().map(|(_, f)| subst(f, args)).collect()
                     }
@@ -3619,7 +3700,7 @@ impl<'a> BodyCk<'a> {
         match t {
             Ty::Error | Ty::Bool | Ty::Text | Ty::Bytes | Ty::Int(_) => true,
             Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
-                Some(Iface::Nominal { inner }) => {
+                Some(Iface::Nominal { inner, .. }) => {
                     seen.push(*id);
                     self.is_key(inner, seen)
                 }
@@ -3677,7 +3758,7 @@ impl<'a> BodyCk<'a> {
         match t {
             Ty::Error | Ty::Bool | Ty::Text | Ty::Bytes | Ty::Int(_) | Ty::F64 => true,
             Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
-                Some(Iface::Nominal { inner }) => {
+                Some(Iface::Nominal { inner, .. }) => {
                     seen.push(*id);
                     self.is_ordered(inner, seen)
                 }
@@ -4382,7 +4463,7 @@ impl<'a> BodyCk<'a> {
                         }
                     }
                 }
-                Some(Iface::Nominal { inner }) => {
+                Some(Iface::Nominal { inner, .. }) => {
                     if self
                         .r
                         .header(*id)
@@ -4610,6 +4691,11 @@ impl<'a> BodyCk<'a> {
         inout_args: &'a [u16],
         expected: Option<&Ty>,
     ) -> Ty {
+        let id = self
+            .handlers
+            .iter()
+            .find(|(op, _)| *op == id)
+            .map_or(id, |&(_, target)| target);
         match self.r.iface(id) {
             Some(Iface::Function(sig)) => {
                 self.resolved(at, Res::Call(id));
@@ -5032,7 +5118,7 @@ impl<'a> BodyCk<'a> {
                 }
                 subst(&sig.ret, &tys)
             }
-            Some(Iface::Nominal { inner }) => {
+            Some(Iface::Nominal { inner, range }) => {
                 if self
                     .r
                     .header(id)
@@ -5046,7 +5132,7 @@ impl<'a> BodyCk<'a> {
                 }
                 self.reject_inout_args(inout_args, args, &format!("`{}`", name.text));
                 self.no_type_args(targs, &name.text);
-                self.resolved(at, Res::Nominal);
+                self.resolved(at, range.map_or(Res::Nominal, Res::Refine));
                 if args.len() == 1 {
                     self.expect_expr(args[0], inner);
                 } else {
@@ -5058,7 +5144,7 @@ impl<'a> BodyCk<'a> {
                     self.err(Diag::error("TYP002", msg, span));
                     self.args_unknown(args);
                 }
-                Ty::Named(id, Vec::new())
+                nominal_result(id, *range)
             }
             Some(Iface::Record { .. }) => {
                 let msg = format!(
@@ -6343,7 +6429,7 @@ impl<'a> BodyCk<'a> {
                     text(self, *callee)
                 ),
             ),
-            Res::Variant(_) | Res::Nominal => (
+            Res::Variant(_) | Res::Nominal | Res::Refine(_) => (
                 "TSK002",
                 format!(
                     "`spawn` runs a named function, and `{}` builds a value; write the value without `spawn`",

@@ -6196,7 +6196,7 @@ fn build_map_remove_body(
     val_hash_idx: u32,
     drop_idx: u32,
 ) -> Vec<u8> {
-    // params: 0: m (Take), 1: key (Take) -> i32 (Map)
+    // params: 0: m (Take), 1: key (Borrow) -> i32 (Map)
     // locals: 2: nm, 3: bcap, 4: mask, 5: h, 6: slot, 7: bptr, 8: eptr, 9: eidx, 10: eoff
     let mut c = Code::new();
     c.local_get(0);
@@ -6206,8 +6206,6 @@ fn build_map_remove_body(
     c.local_tee(3);
     c.op(OP_I32_EQZ);
     c.if_(TY_VOID);
-    c.local_get(1);
-    c.call(drop_idx);
     c.local_get(2);
     c.op(OP_RETURN);
     c.op(OP_END);
@@ -6272,8 +6270,6 @@ fn build_map_remove_body(
                     c.local_get(10);
                     c.load(OP_I32_LOAD, 2, 4);
                     c.call(drop_idx);
-                    c.local_get(1);
-                    c.call(drop_idx);
                     c.local_get(7);
                     c.local_get(6);
                     c.i32_const(2);
@@ -6305,8 +6301,6 @@ fn build_map_remove_body(
     }
     c.op(OP_END);
     c.op(OP_END);
-    c.local_get(1);
-    c.call(drop_idx);
     c.local_get(2);
     c.finish_body(&[(9, TY_I32)])
 }

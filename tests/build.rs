@@ -1041,6 +1041,10 @@ function find_pos(xs: List<Text>, needle: Text) -> Option<I64> {
   return None
 }
 
+type Grade = refined I64(-5, 5)
+function grade(x: Grade) -> I64 { return x.value }
+function grades(xs: List<Grade>) -> I64 { return list_length<Grade>(xs) }
+
 function log_line(msg: Text) -> Unit
 effects { io }
 {
@@ -1122,6 +1126,12 @@ assertEq(sdk.safe_div(42n, 6n), {{ ok: true, value: 7n }}, "safe_div ok");
 assertEq(sdk.safe_div(42n, 0n), {{ ok: false, error: "division by zero" }}, "safe_div err");
 assertEq(sdk.find_pos(["a", "b", "c"], "b"), 1n, "find_pos some");
 assertEq(sdk.find_pos(["a", "b", "c"], "z"), null, "find_pos none");
+assertEq(sdk.grade(-5n), -5n, "grade");
+assertEq(sdk.grades([5n]), 1n, "grades");
+for (const call of [() => sdk.grade(-6n), () => sdk.grades([1n, 6n])]) {{
+  try {{ call(); throw new Error("invalid grade accepted"); }}
+  catch (err) {{ if (!(err instanceof RangeError)) throw err; }}
+}}
 sdk.log_line("hello browser");
 assertEq(captured, "[rift] hello browser\n", "onStdout");
 console.log("ALL_JS_BINDINGS_OK");
@@ -4075,4 +4085,135 @@ effects { io }
 }
 "#,
     );
+}
+
+#[test]
+fn refined_constructors_and_static_handlers_agree_across_targets() {
+    let source = r#"module ranges
+
+type Port = refined I64(1, 65535)
+
+function fixed() -> I64 { return 2 }
+
+function divide(n: I64) -> I64 {
+  match Port(n) {
+    Some(p) => return 100 / p.value
+    None => return -1
+  }
+}
+
+function main() -> Unit
+effects { io }
+handle now_ms = fixed
+{
+  print(text_of_int(divide(0)))
+  print(text_of_int(divide(1)))
+  print(text_of_int(divide(65535)))
+  print(text_of_int(divide(65536)))
+  print(text_of_int(divide(now_ms())))
+  const key = text_of_int(now_ms())
+  const m = map_set<Text, I64>(map_empty<Text, I64>(), key, 42)
+  print(text_of_int(map_size<Text, I64>(map_remove<Text, I64>(m, key))) + key)
+}
+"#;
+    let expected = "-1\n100\n0\n-1\n50\n02\n";
+    let dir = common::TestDir::new("checked-range");
+    let src = dir.join("ranges.rift");
+    std::fs::write(&src, source).unwrap();
+    let checked = Command::new(rift_bin())
+        .args(["check", "--deny-open"])
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    let output = Command::new(rift_bin())
+        .args(["run", "--deny-effect", "clock"])
+        .arg(&src)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, expected.as_bytes());
+    compare_aot_with_bytecode("ranges", source);
+    check_wasm_output(&src, expected);
+}
+
+#[test]
+fn rlog_filters_and_groups_streams_in_the_vm_and_compiled_binary() {
+    let dir = common::TestDir::new("rlog");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/rift-log");
+    let exe = dir.join("rlog");
+    let built = Command::new(rift_bin())
+        .args(["build", "--aot-c", "--deny-open"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let input = dir.join("events.jsonl");
+    let rows = r#"{"ok":false,"http":{"code":503}}
+{"ok":true,"http":{"code":200}}
+{"ok":false,"http":{"code":500}}
+{"ok":false,"http":{"code":503}}
+{"ok":false,"http":{"code":null}}
+{"ok":false}"#;
+    for compiled in [false, true] {
+        let run = |raw: &str, args: &[&str], status: i32, stdout: &str, err: &str| {
+            std::fs::write(&input, raw).unwrap();
+            let mut cmd = if compiled {
+                Command::new(&exe)
+            } else {
+                let mut cmd = Command::new(rift_bin());
+                cmd.arg("run").arg(&source).arg("--");
+                cmd
+            };
+            let output = common::bounded("rlog", || {
+                cmd.args(args)
+                    .stdin(std::fs::File::open(&input).unwrap())
+                    .output()
+                    .unwrap()
+            });
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(status), "{cmd:?}: {stderr}");
+            assert_eq!(output.stdout, stdout.as_bytes(), "{cmd:?}");
+            assert!(stderr.contains(err), "{cmd:?}: {stderr}");
+        };
+        run(
+            rows,
+            &[
+                "--where",
+                "ok",
+                "false",
+                "--count-by",
+                "http.code",
+                "--limit",
+                "2",
+            ],
+            0,
+            "{\"key\":503,\"count\":2}\n{\"key\":500,\"count\":1}\n",
+            "",
+        );
+        run(
+            rows,
+            &["--select", "http.code"],
+            0,
+            "503\n200\n500\n503\nnull\n",
+            "",
+        );
+        run("42\r\nbad", &["--limit", "1"], 0, "42\n", "");
+        run("\ninvalid", &[], 1, "", "line 2");
+        run("", &["--limit", "0"], 2, "", "limit must be");
+    }
 }

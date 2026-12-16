@@ -317,11 +317,15 @@ impl Map {
 
     /// Removes `key`. A missing key leaves the map as it is, without a copy.
     pub fn remove(&mut self, key: &Key) {
+        self.remove_value(&key.0);
+    }
+
+    pub(crate) fn remove_value(&mut self, key: &Value) {
         match Arc::get_mut(&mut self.0) {
-            Some(data) => data.remove(key),
+            Some(data) => data.remove_value(key),
             None => {
-                if self.get(key).is_some() {
-                    self.make_mut().remove(key);
+                if self.value_of(key).is_some() {
+                    self.make_mut().remove_value(key);
                 }
             }
         }

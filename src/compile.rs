@@ -1532,6 +1532,26 @@ impl<'a> Gen<'a> {
                 }
             }
             Res::Nominal => {}
+            Res::Refine(range) => {
+                let IntRange { lo, hi } = *range;
+                self.emit(Op::Dup, span);
+                self.constant(Value::Int(lo), span);
+                self.emit(Op::Ge(Num::I64), span);
+                let low = self.emit(Op::JumpIfFalse(0), span);
+                self.emit(Op::Dup, span);
+                self.constant(Value::Int(hi), span);
+                self.emit(Op::Le(Num::I64), span);
+                let high = self.emit(Op::JumpIfFalse(0), span);
+                self.emit(Op::MakeVariant { tag: 0, n: 1 }, span);
+                let done = self.emit(Op::Jump(0), span);
+                let none = self.here();
+                self.patch(low, none);
+                self.patch(high, none);
+                self.emit(Op::Pop, span);
+                self.emit(Op::MakeVariant { tag: 1, n: 0 }, span);
+                let end = self.here();
+                self.patch(done, end);
+            }
             other => panic!("call resolved to {other:?}"),
         }
     }

@@ -633,7 +633,7 @@ pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
         | Ty::Param(_) => true,
         Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
             Some(Iface::Record { .. } | Iface::Union { .. }) => true,
-            Some(Iface::Nominal { inner }) => owned_type(ws, inner),
+            Some(Iface::Nominal { inner, .. }) => owned_type(ws, inner),
             _ => false,
         },
         _ => false,
@@ -654,7 +654,7 @@ pub(super) fn kind_of(ws: &Workspace, t: &Ty) -> Option<Kind> {
         Ty::Map(key, value) => kind_of(ws, key)
             .and(kind_of(ws, value))
             .map(|_| Kind::Value),
-        Ty::Named(id, _) if let Some(Iface::Nominal { inner }) = &ws.ifaces[*id as usize] => {
+        Ty::Named(id, _) if let Some(Iface::Nominal { inner, .. }) = &ws.ifaces[*id as usize] => {
             kind_of(ws, inner)
         }
         t if owned_type(ws, t) => Some(Kind::Value),
@@ -2859,6 +2859,26 @@ impl<'a> Lowerer<'a> {
                     vals.push(self.boxed(v, span));
                 }
                 return self.make_variant(id, tag, vals, span);
+            }
+            Res::Refine(range) => {
+                let range = *range;
+                let x = self.expr(args[0]);
+                let kind = Kind::Int(IntKind::I64);
+                let mut join = Join {
+                    vars: self.vars.len(),
+                    extra: vec![Kind::Value],
+                    edges: Vec::new(),
+                };
+                let none = self.make_variant(id, 1, Vec::new(), span);
+                for (rel, limit) in [(Rel::Ge, range.lo), (Rel::Le, range.hi)] {
+                    let b = self.value(Op::Const(Const::Int(limit)), kind, span);
+                    let ok = self.value(Op::Compare { kind, rel, a: x, b }, Kind::Bool, span);
+                    self.branch_to(ok, &mut join, 1, vec![none]);
+                }
+                let boxed = self.boxed(x, span);
+                let some = self.make_variant(id, 0, vec![boxed], span);
+                self.jump_to(&mut join, vec![some]);
+                return self.finish(join)[0];
             }
             // A nominal value is the value it wraps.
             Res::Nominal => match args {

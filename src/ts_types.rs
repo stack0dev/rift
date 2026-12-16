@@ -217,7 +217,7 @@ impl Generator<'_> {
                 }
                 out.push_str(";\n");
             }
-            Iface::Nominal { inner } => {
+            Iface::Nominal { inner, .. } => {
                 writeln!(out, "type {name} = {};", self.ty(inner, &params)).unwrap()
             }
             _ => unreachable!("only data types have declarations"),

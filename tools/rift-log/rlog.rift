@@ -1,0 +1,187 @@
+module rlog
+
+type Limit = refined I64(1, 1000000)
+
+type Filter = record {
+  path: List<Text>
+  expected: Json
+}
+
+type Query = record {
+  filters: List<Filter>
+  path: List<Text>
+  count: Bool
+  limit: Option<Limit>
+}
+
+function usage() -> Text {
+  return "rlog [--where PATH JSON]... [--select PATH | --count-by PATH] [--limit N]\nRead JSON Lines from stdin. Use dots for nested keys. Quote JSON strings."
+}
+
+function parse_path(raw: Text) -> Result<List<Text>, Text> {
+  const parts = text_split(raw, ".")
+  if raw == "" || list_contains<Text>(parts, "") { return Err("empty path component") }
+  return Ok(parts)
+}
+
+function parse_limit(raw: Text) -> Result<Limit, Text>
+example parse_limit("0") == Err("limit must be 1 to 1000000")
+{
+  match int_of_text(raw) {
+    Some(n) => {
+      match Limit(n) {
+        Some(limit) => return Ok(limit)
+        None => {}
+      }
+    }
+    None => {}
+  }
+  return Err("limit must be 1 to 1000000")
+}
+
+function query(args: List<Text>) -> Result<Query, Text> {
+  var filters: List<Filter> = []
+  var path: List<Text> = []
+  var count = false
+  var limit: Option<Limit> = None
+  var i = 0
+  const n = list_length<Text>(args)
+  while i < n {
+    const flag = args[i]
+    i += 1
+    if i == n { return Err("missing value for " + flag) }
+    const value = args[i]
+    i += 1
+    if flag == "--where" {
+      if i == n { return Err("--where needs a path and a JSON value") }
+      const expected = json_parse(args[i])?
+      i += 1
+      filters = list_push<Filter>(filters, Filter { path: parse_path(value)?, expected: expected })
+    } else if flag == "--limit" {
+      if limit != None { return Err("use --limit once") }
+      limit = Some(parse_limit(value)?)
+    } else if flag == "--select" || flag == "--count-by" {
+      if list_length<Text>(path) > 0 { return Err("use one --select or --count-by") }
+      path = parse_path(value)?
+      count = flag == "--count-by"
+    } else {
+      return Err("unknown option " + flag)
+    }
+  }
+  return Ok(Query { filters: filters, path: path, count: count, limit: limit })
+}
+
+function field(row: Json, path: List<Text>) -> Option<Json> {
+  var node = row
+  for key in path {
+    match node {
+      Json.Object(fields) => {
+        match map_get<Text, Json>(fields, key) {
+          Some(value) => { node = value }
+          None => return None
+        }
+      }
+      _ => return None
+    }
+  }
+  return Some(node)
+}
+
+function select_row(row: Json, q: Query) -> Option<Json> {
+  for filter in q.filters {
+    if field(row, filter.path) != Some(filter.expected) { return None }
+  }
+  return field(row, q.path)
+}
+
+function reached(limit: Option<Limit>, n: I64) -> Bool {
+  return match limit {
+    Some(bound) => n >= bound.value
+    None => false
+  }
+}
+
+function emit_counts(counts: Map<Text, I64>, limit: Option<Limit>) -> Unit
+effects { io }
+{
+  const keys = map_keys<Text, I64>(counts)
+  const scores = list_map<Text, I64>(keys, fn(key: Text) -> I64 {
+    return -int_max(0, map_get_or<Text, I64>(counts, key, 0))
+  })
+  var remaining = match limit {
+    Some(bound) => bound.value
+    None => list_length<Text>(keys)
+  }
+  for key in list_sort_by_keys<Text, I64>(keys, scores) {
+    if remaining <= 0 { break }
+    const count = map_get_or<Text, I64>(counts, key, 0)
+    print("{\"key\":" + key + ",\"count\":" + text_of_int(count) + "}")
+    remaining -= 1
+  }
+}
+
+function process(q: Query) -> Result<Unit, Text>
+effects { io }
+{
+  var counts = map_empty<Text, I64>()
+  var line = 0
+  var written = 0
+  while true {
+    match read_line() {
+      None => break
+      Some(raw) => {
+        if line == 9223372036854775807 { return Err("line count exceeds I64") }
+        line += 1
+        if text_trim(raw) == "" { continue }
+        match json_parse(raw) {
+          Err(message) => return Err("line " + text_of_int(line) + ": " + message)
+          Ok(row) => {
+            match select_row(row, q) {
+              None => continue
+              Some(value) => {
+                if q.count {
+                  const key = json_text(value)
+                  const n = map_get_or<Text, I64>(counts, key, 0)
+                  if n == 0 && map_size<Text, I64>(counts) >= 1000000 {
+                    return Err("more than 1000000 distinct groups")
+                  }
+                  if n == 9223372036854775807 { return Err("group count exceeds I64") }
+                  counts = map_set<Text, I64>(counts, key, n + 1)
+                } else {
+                  if list_length<Text>(q.path) == 0 { print(raw) } else { print(json_text(value)) }
+                  written += 1
+                  if reached(q.limit, written) { break }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if q.count { emit_counts(counts, q.limit) }
+  return Ok(())
+}
+
+function main() -> Unit
+effects { io, env }
+{
+  const args = program_args()
+  if args == ["--help"] { print(usage()) return }
+  match query(args) {
+    Err(message) => {
+      eprint("rlog: " + message)
+      eprint(usage())
+      set_exit_status(2)
+    }
+    Ok(q) => {
+      match process(q) {
+        Err(message) => {
+          eprint("rlog: " + message)
+          set_exit_status(1)
+        }
+        Ok(_) => {}
+      }
+    }
+  }
+}

@@ -23,18 +23,25 @@ pub struct ExportedFn<'a> {
 }
 
 fn unwrap_nominal<'a>(ws: &'a Workspace, ty: &'a Ty) -> &'a Ty {
+    nominal_base(ws, ty).0
+}
+
+fn nominal_base<'a>(ws: &'a Workspace, ty: &'a Ty) -> (&'a Ty, Option<crate::ast::IntRange>) {
     let mut cur = ty;
     for _ in 0..8 {
         if let Ty::Named(id, args) = cur
             && args.is_empty()
-            && let Some(Iface::Nominal { inner }) = &ws.ifaces[*id as usize]
+            && let Some(Iface::Nominal { inner, range }) = &ws.ifaces[*id as usize]
         {
+            if range.is_some() {
+                return (inner, *range);
+            }
             cur = inner;
             continue;
         }
         break;
     }
-    cur
+    (cur, None)
 }
 
 fn collect_named(
@@ -208,7 +215,15 @@ pub(super) fn fully_decoded(ws: &Workspace, ty: &Ty) -> bool {
 
 /// Emits a JS expression converting a JS value `expr` into the raw Wasm argument type.
 fn js_to_wasm(ws: &Workspace, ty: &Ty, expr: &str, boxed: bool) -> String {
-    let ty = unwrap_nominal(ws, ty);
+    let (ty, range) = nominal_base(ws, ty);
+    if let Some(range) = range {
+        let checked = js_checked_int(range, expr);
+        return if boxed {
+            format!("__rift_box_i64({checked})")
+        } else {
+            checked
+        };
+    }
     if boxed {
         match ty {
             Ty::Unit => "__rift_box_i64(0n)".into(),
@@ -262,8 +277,19 @@ fn js_to_wasm(ws: &Workspace, ty: &Ty, expr: &str, boxed: bool) -> String {
     }
 }
 
+fn js_checked_int(range: crate::ast::IntRange, expr: &str) -> String {
+    let (lo, hi) = (range.lo, range.hi);
+    format!(
+        "((x) => {{ if (x < {lo}n || x > {hi}n) throw new RangeError('expected {lo} to {hi}'); return x; }})(BigInt({expr}))"
+    )
+}
+
 fn js_write_list(ws: &Workspace, inner: &Ty, expr: &str) -> String {
-    let inner = unwrap_nominal(ws, inner);
+    let (inner, range) = nominal_base(ws, inner);
+    if let Some(range) = range {
+        let check = js_checked_int(range, "item");
+        return format!("writeListI64(Array.from({expr}, item => {check}), false)");
+    }
     match inner {
         Ty::Int(IntKind::I64) => format!("writeListI64({expr}, false)"),
         Ty::Int(IntKind::U64) => format!("writeListI64({expr}, true)"),

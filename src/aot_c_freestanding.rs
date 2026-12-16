@@ -107,7 +107,7 @@ impl<'a> TypeReg<'a> {
                 Ok(cty)
             }
             Ty::Named(id, args) if args.is_empty() => match &self.ws.ifaces[*id as usize] {
-                Some(Iface::Nominal { inner }) => self.lower_ty(inner),
+                Some(Iface::Nominal { inner, .. }) => self.lower_ty(inner),
                 Some(Iface::Record { fields, .. }) => {
                     let cty = CTy::Record(*id);
                     if !self.seen.contains(&cty) {
@@ -302,7 +302,7 @@ impl<'a> TypeReg<'a> {
                 Box::new(self.lower_ty_ro(err)),
             ),
             Ty::Named(id, _) => match &self.ws.ifaces[*id as usize] {
-                Some(Iface::Nominal { inner }) => self.lower_ty_ro(inner),
+                Some(Iface::Nominal { inner, .. }) => self.lower_ty_ro(inner),
                 Some(Iface::Record { .. }) => CTy::Record(*id),
                 Some(Iface::Union { .. }) => CTy::Union(*id),
                 _ => CTy::Unit,
@@ -1709,6 +1709,22 @@ impl<'a> FnEmitter<'a> {
     ) -> Result<String, String> {
         match self.ann.res[id.0 as usize] {
             Res::Nominal => self.emit_expr(args[0]),
+            Res::Refine(range) => {
+                let arg = self.emit_expr(args[0])?;
+                let x = self.materialize(&CTy::I64, "checked_", arg);
+                let cname = self.reg.c_name(ret_cty);
+                let bound = |n: i64| {
+                    if n == i64::MIN {
+                        "INT64_MIN".into()
+                    } else {
+                        format!("{n}LL")
+                    }
+                };
+                let (lo, hi) = (bound(range.lo), bound(range.hi));
+                Ok(format!(
+                    "(({x} >= {lo} && {x} <= {hi}) ? ({cname}){{ .tag = 0, .val = {x} }} : ({cname}){{ .tag = 1 }})"
+                ))
+            }
             Res::Variant(tag) => {
                 let mut vals = Vec::with_capacity(args.len());
                 for &a in args {

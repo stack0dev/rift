@@ -579,7 +579,11 @@ impl MapData {
     }
 
     pub fn remove(&mut self, key: &Key) {
-        let Some((i, at)) = self.find_slot(hash_of(&key.0), &key.0) else {
+        self.remove_value(&key.0);
+    }
+
+    pub(crate) fn remove_value(&mut self, key: &Value) {
+        let Some((i, at)) = self.find_slot(hash_of(key), key) else {
             return;
         };
         if !self.index.is_empty() {

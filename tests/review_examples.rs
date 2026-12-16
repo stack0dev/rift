@@ -249,7 +249,7 @@ fn an_example_before_ensures_is_an_order_error() {
     assert_eq!(
         d.notes,
         vec![
-            "write `effects`, then `requires`, then `ensures`, then `example`, then `replaced_by`"
+            "write `effects`, then `handle`, then `requires`, then `ensures`, then `example`, then `replaced_by`"
         ]
     );
 }

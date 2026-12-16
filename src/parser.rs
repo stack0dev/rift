@@ -582,6 +582,14 @@ impl<'a> P<'a> {
         Ok(out)
     }
 
+    fn range_bound(&mut self) -> PResult<i64> {
+        let negative = self.eat(Tok::Minus);
+        let token = self.expect(Tok::Int, "an I64 bound")?;
+        let magnitude = i128::from(self.int_value(token)?);
+        i64::try_from(if negative { -magnitude } else { magnitude })
+            .map_err(|_| Diag::error("SYN004", "bound does not fit I64", token.span))
+    }
+
     fn type_def(&mut self) -> PResult<Def> {
         self.bump();
         let name = self.ident("a type name")?;
@@ -605,6 +613,39 @@ impl<'a> P<'a> {
                 }
                 DefKind::Nominal {
                     inner: self.type_expr()?,
+                    range: None,
+                }
+            }
+            Tok::Ident if self.src(self.tok()) == "refined" => {
+                self.bump();
+                let inner = self.type_expr()?;
+                if linear
+                    || !params.is_empty()
+                    || inner.module.is_some()
+                    || !inner.args.is_empty()
+                    || &*inner.name.text != "I64"
+                {
+                    return Err(Diag::error(
+                        "SYN007",
+                        "a refined type needs a plain I64 base and no type parameters or linear modifier",
+                        inner.span,
+                    ));
+                }
+                let open = self.expect(Tok::LParen, "`(` before the inclusive bounds")?;
+                let lo = self.range_bound()?;
+                self.expect(Tok::Comma, "`,` between the bounds")?;
+                let hi = self.range_bound()?;
+                let close = self.expect(Tok::RParen, "`)` after the bounds")?;
+                if lo > hi {
+                    return Err(Diag::error(
+                        "SYN007",
+                        "the lower bound exceeds the upper bound",
+                        open.span.to(close.span),
+                    ));
+                }
+                DefKind::Nominal {
+                    inner,
+                    range: Some(IntRange { lo, hi }),
                 }
             }
             Tok::Ident if self.src(self.tok()) == "repr" => {
@@ -687,7 +728,7 @@ impl<'a> P<'a> {
                 self.bump();
                 DefKind::Union { params, variants }
             }
-            _ => return Err(self.unexpected("`record`, `union`, or `nominal`")),
+            _ => return Err(self.unexpected("`record`, `union`, `nominal`, or `refined`")),
         };
         self.end()?;
         Ok(Def {
@@ -739,6 +780,30 @@ impl<'a> P<'a> {
             }
             effects_close = Some(self.expect(Tok::RBrace, "`,` or `}`")?.span);
         }
+        let mut handlers = Vec::new();
+        while self.at(Tok::Ident) && self.src(self.tok()) == "handle" {
+            let kw = self.bump();
+            if is_extern {
+                return Err(Diag::error(
+                    "SYN007",
+                    "an external function has no calls to handle",
+                    kw.span,
+                ));
+            }
+            let operation = self.ident("an effect operation")?;
+            self.expect(Tok::Eq, "`=` before the handler")?;
+            let name = self.ident("a handler function")?;
+            let (module, target) = if self.eat(Tok::Dot) {
+                (Some(name), self.ident("a handler function")?)
+            } else {
+                (None, name)
+            };
+            handlers.push(Handler {
+                operation,
+                module,
+                target,
+            });
+        }
         let mut requires = Vec::new();
         while self.eat(Tok::Kw(Kw::Requires)) {
             requires.push(self.expr(true)?);
@@ -769,7 +834,7 @@ impl<'a> P<'a> {
             Tok::Kw(Kw::Effects | Kw::Requires | Kw::Ensures | Kw::Example | Kw::ReplacedBy)
         ) {
             return Err(self.unexpected("the function body").note(
-                "write `effects`, then `requires`, then `ensures`, then `example`, then `replaced_by`",
+                "write `effects`, then `handle`, then `requires`, then `ensures`, then `example`, then `replaced_by`",
             ));
         }
         let body = if is_extern {
@@ -799,6 +864,7 @@ impl<'a> P<'a> {
             effect_spreads,
             effects_close,
             effects_insert,
+            handlers,
             requires,
             ensures,
             examples,
@@ -917,6 +983,7 @@ impl<'a> P<'a> {
             effect_spreads: Vec::new(),
             effects_close: None,
             effects_insert: close.end,
+            handlers: Vec::new(),
             requires,
             ensures: Vec::new(),
             examples: Vec::new(),

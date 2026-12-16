@@ -42,9 +42,8 @@
 //!   before. A write ends `taken`: the element is no longer known to be `Unit`, and two
 //!   values may be one index. `ListTakeAt` then makes `taken` for its own index.
 //! - `ListPush` stores one element and adds one to the length after testing the kind,
-//!   the count, and the room. The kind and the count are as before. Every `inside` and
-//!   `taken` ends: the rule is kept short, though the longer list still has every
-//!   element that the list had.
+//!   the count, and the room. The kind and the count stay the same. Each index in
+//!   `inside` is still valid because the length increased. As for a set, clear `taken`.
 //!
 //! The result of `ListSet`, `ListPutAt`, and `ListPush` is the same list. When it has the
 //! operand's slot, the facts stay; when it has another slot, the facts of both end.
@@ -1166,18 +1165,13 @@ fn step(
         }
         match o.access {
             Access::Len | Access::Read => {}
-            Access::Set | Access::Put => {
+            Access::Set | Access::Put | Access::Push => {
                 f.unique = true;
                 f.taken = None;
             }
             Access::Take => {
                 f.unique = true;
                 f.taken = o.index;
-            }
-            Access::Push => {
-                f.unique = true;
-                f.taken = None;
-                f.inside.clear();
             }
         }
     }
@@ -1314,7 +1308,21 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_fact_ends_at_a_copy_a_push_and_a_call() {
+    fn a_push_preserves_checked_indices_only() {
+        let (found, _) = known(
+            "function f(xs: List<I64>, i: I64, j: I64) -> I64 {
+  const a = xs[i]
+  const ys = list_push<I64>(xs, a)
+  return ys[i] + ys[j]
+}
+",
+            "f",
+        );
+        assert_eq!(found, ["get:----", "push:k---", "get:k-i-", "get:k---"]);
+    }
+
+    #[test]
+    fn a_fact_ends_at_a_copy_and_a_call() {
         let (found, _) = known(
             "function f(xs: List<I64>, i: I64) -> I64 {
   var ys = list_set<I64>(xs, i, 1)
@@ -1332,7 +1340,7 @@ pub(super) mod tests {
         );
         // The form copies the list for `kept` where the push takes it, so the read before
         // the push still knows the kind and the index from the set, and the push, after
-        // the copy, tests the kind and the count again. The push ends the index: the
+        // the copy, tests the kind and the count again. The copy ends the index: the
         // read after it tests it. The call that reads the list ends every fact: the read
         // after it tests the kind and the index, and the set the count. The lengths are
         // those of the result of `list_concat`, of `kept`, and of the list.

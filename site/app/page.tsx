@@ -198,7 +198,7 @@ export default function Home() {
         <Section
           id="features"
           title="Language"
-          caption="Step through a compiler repair. Then see how an agent checks a contract, proves a property, or replays a run."
+          caption="Step through a compiler repair. Check a worker count, replace an environment read in a test, or replay a run."
         >
           <FeatureShowcase />
         </Section>
@@ -230,6 +230,7 @@ export default function Home() {
           title="Run and build"
           caption={<>
             Run a script or check a project as you edit. Build a native app, a browser module, or code for a device.
+            {" "}Try <Out href={REPO + "/tree/main/tools/rift-log"}>rlog</Out> to count HTTP status codes in JSON logs.
             {" "}Compare <Out href={SCORECARD + "#script-startup"}>script startup times</Out>.
             {" "}For <Out href={SCORECARD + "#repeated-script-calls"}>{scriptCalls.requests} greetings</Out>,
             {" "}one batch took {scriptCalls.batchMs} ms. Separate launches took {scriptCalls.separateMs} ms.

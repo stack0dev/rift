@@ -96,7 +96,10 @@ impl<'a, F: FnMut(SymbolId) -> Option<&'a Iface>> Smallest<'a, F> {
                     return v.clone();
                 }
                 let found = match (self.iface)(*id) {
-                    Some(Iface::Nominal { inner }) => self.within(&subst(inner, args), d - 1),
+                    Some(Iface::Nominal { range: Some(r), .. }) => {
+                        Some(Value::Int(0.clamp(r.lo, r.hi)))
+                    }
+                    Some(Iface::Nominal { inner, .. }) => self.within(&subst(inner, args), d - 1),
                     Some(Iface::Record { fields, .. }) => fields
                         .iter()
                         .map(|(_, t)| self.within(&subst(t, args), d - 1))
@@ -180,7 +183,7 @@ impl<'a, F: FnMut(SymbolId) -> Option<&'a Iface>> Walk<'a, F> {
                     return None;
                 }
                 let inner: Vec<Ty> = match (self.smallest.iface)(*id) {
-                    Some(Iface::Nominal { inner }) => vec![subst(inner, args)],
+                    Some(Iface::Nominal { inner, .. }) => vec![subst(inner, args)],
                     Some(Iface::Record { fields, .. }) => {
                         fields.iter().map(|(_, t)| subst(t, args)).collect()
                     }
@@ -209,7 +212,7 @@ impl<'a, F: FnMut(SymbolId) -> Option<&'a Iface>> Walk<'a, F> {
             Ty::Named(id, _) if !seen.contains(id) => {
                 seen.push(*id);
                 match (self.smallest.iface)(*id) {
-                    Some(Iface::Nominal { inner }) => self.key(inner, seen),
+                    Some(Iface::Nominal { inner, .. }) => self.key(inner, seen),
                     _ => false,
                 }
             }
@@ -316,7 +319,16 @@ impl<'w> Generator<'w> {
                 }
             }
             Ty::Named(id, args) => match ws.ifaces.get(*id as usize).and_then(Option::as_ref) {
-                Some(Iface::Nominal { inner }) => self.make(&subst(inner, args), size, below, rng),
+                Some(Iface::Nominal { range: Some(r), .. }) => Value::Int(int_in_range(
+                    IntKind::I64,
+                    r.lo.into(),
+                    r.hi.into(),
+                    size,
+                    rng,
+                )),
+                Some(Iface::Nominal { inner, .. }) => {
+                    self.make(&subst(inner, args), size, below, rng)
+                }
                 Some(Iface::Record { fields, .. }) => {
                     let values: Vec<Value> = fields
                         .iter()
@@ -506,6 +518,8 @@ type Shape = union {
 
 type Id = nominal U64
 
+type Port = refined I64(1, 65535)
+
 type Key = nominal Text
 
 type Tree = union {
@@ -564,6 +578,7 @@ type Rec = record {
     /// One type of each kind the generator makes, with the workspace's named types.
     fn types(ws: &Workspace) -> Vec<Ty> {
         let mut out = vec![
+            named(ws, "Port", vec![]),
             Ty::Unit,
             Ty::Bool,
             Ty::Text,
@@ -620,7 +635,10 @@ type Rec = record {
             (Ty::Result(t, _), Value::Variant(0, Some(f)))
             | (Ty::Result(_, t), Value::Variant(1, Some(f))) => f.len() == 1 && valid(ws, &f[0], t),
             (Ty::Named(id, args), v) => match (ws.ifaces[*id as usize].as_ref(), v) {
-                (Some(Iface::Nominal { inner }), v) => valid(ws, v, &subst(inner, args)),
+                (Some(Iface::Nominal { range: Some(r), .. }), Value::Int(n)) => {
+                    (r.lo..=r.hi).contains(n)
+                }
+                (Some(Iface::Nominal { inner, .. }), v) => valid(ws, v, &subst(inner, args)),
                 (Some(Iface::Record { fields, .. }), Value::Record(f)) => {
                     f.len() == fields.len()
                         && fields

@@ -147,7 +147,7 @@ fn is_unsigned_sort_ty(ws: &Workspace, ty: &Ty) -> bool {
             Ty::Int(IntKind::U8 | IntKind::U32 | IntKind::U64) => return true,
             Ty::Int(_) => return false,
             Ty::Named(id, _) => {
-                if let Some(Iface::Nominal { inner }) = &ws.ifaces[*id as usize] {
+                if let Some(Iface::Nominal { inner, .. }) = &ws.ifaces[*id as usize] {
                     cur = inner;
                 } else {
                     return false;
@@ -1798,12 +1798,10 @@ static inline RiftVal rift_map_set_fields(RiftVal mv, RiftVal key, int64_t idx, 
 static RiftVal rift_map_remove(RiftVal mv, RiftVal key) {
   RiftMap *m = (mv.tag == RK_MAP) ? (RiftMap *)mv.data.p : NULL;
   if (!m || m->len == 0) {
-    rift_drop(key);
     return mv;
   }
   uint64_t h = rift_hash_val(key);
   if (rift_map_find(m, key, h) < 0) {
-    rift_drop(key);
     return mv;
   }
   m = rift_map_unique(m);
@@ -1822,7 +1820,6 @@ static RiftVal rift_map_remove(RiftVal mv, RiftVal key) {
     }
     slot = (slot + 1) & mask;
   }
-  rift_drop(key);
   return rift_val_map(m);
 }
 

@@ -16,7 +16,7 @@
         { "name": "keyword.operator.spread.rift", "match": "\\.\\." }
       ]
     },
-    { "name": "keyword.declaration.rift", "match": "\\b(module|import|type|record|union|nominal|function|fn|extern|law|example|requires|ensures|replaced_by|const|var)\\b" },
+    { "name": "keyword.declaration.rift", "match": "\\b(module|import|type|record|union|nominal|refined|handle|function|fn|extern|law|example|requires|ensures|replaced_by|const|var)\\b" },
     { "name": "keyword.control.rift", "match": "\\b(return|if|else|while|for|in|match|break|continue|spawn|select)\\b" },
     { "name": "keyword.other.contextual.rift", "match": "\\b(proved|profile|linear|repr|lemma|otherwise|after|as|consume|inout|try|borrow)\\b" },
     { "name": "support.function.rift", "match": "\\bwait\\b" },
