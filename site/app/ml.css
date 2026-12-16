@@ -1,0 +1,99 @@
+@layer components {
+  .ml-results {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 32px;
+  }
+  .ml-results figcaption, .bank-figure figcaption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    color: var(--color-muted);
+  }
+  .ml-results strong { color: var(--color-fg); font-weight: 500; }
+  .ml-results svg { width: 100%; margin-top: 12px; }
+
+  .bank {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 46%);
+    gap: clamp(40px, 7vw, 108px);
+    align-items: center;
+  }
+  .bank .lede { margin-top: 28px; max-width: 55ch; }
+  .bank .hero-links { margin-top: 20px; gap: 8px 24px; font-size: 13px; }
+  .bank-panel {
+    margin-top: 40px;
+    padding-top: 28px;
+    border-top: 1px solid var(--color-rule-strong);
+    font-size: 14px;
+    color: var(--color-fg-2);
+  }
+  .bank-panel h2 {
+    font-size: 17px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-fg);
+    margin-bottom: 12px;
+  }
+  .bank-modes, .bank-actions { display: flex; gap: 24px; align-items: center; }
+  .bank-modes { margin-top: 12px; border-bottom: 1px solid var(--color-rule-strong); }
+  .bank button {
+    cursor: pointer;
+    padding-block: 10px;
+    color: var(--color-muted);
+    transition: color .15s, background-color .15s, transform .12s;
+  }
+  .bank button:hover:not(:disabled), .bank button[aria-pressed=true] { color: var(--color-fg); }
+  .bank button[aria-pressed=true] { box-shadow: 0 1px var(--color-signal); }
+  .bank button:active:not(:disabled) { transform: scale(.96); }
+  .bank button:disabled { cursor: default; opacity: .65; }
+  .bank .bank-primary {
+    padding: 11px 18px;
+    border-radius: 4px;
+    background-color: var(--color-signal);
+    color: var(--color-bg);
+    font-weight: 600;
+    min-width: 16ch;
+  }
+  .bank .bank-primary:hover:not(:disabled) { background-color: var(--color-kw); color: var(--color-bg); }
+  .bank-note, .bank-readout { font-size: 13px; color: var(--color-muted); margin-top: 14px; }
+  .bank-readout b, .bank-figure b { color: var(--color-signal); font-weight: 500; }
+  .bank-actions { margin-top: 24px; }
+  .bank-table { width: 100%; cursor: crosshair; touch-action: none; user-select: none; }
+  .bank-figure figcaption { margin-top: 16px; flex-wrap: wrap; gap: 6px 16px; }
+  .bank-figure label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .bank-figure input { accent-color: var(--color-signal); }
+
+  .ml-times { overflow-x: auto; }
+  .ml-times table { width: 100%; font-size: 14px; text-align: right; white-space: nowrap; }
+  .ml-times caption { text-align: left; margin-bottom: 16px; white-space: normal; }
+  .ml-times th, .ml-times td { padding: 9px 8px; border-bottom: 1px solid var(--color-rule); }
+  .ml-times th { color: var(--color-muted); font-size: 13px; font-weight: 400; }
+  .ml-times th[rowspan], .ml-times td:nth-child(-n+2) { text-align: left; }
+  .ml-times th[colspan] { text-align: center; background-color: var(--color-panel-2); }
+  .ml-times :is(th[colspan], td:nth-child(3), td:nth-child(5)), .ml-times tr + tr th:nth-child(odd) {
+    border-left: 1px solid var(--color-rule-strong);
+  }
+  .ml-times td:nth-child(3), .ml-times td:nth-child(5) { color: var(--color-signal); }
+  .ml-details { border-top: 1px solid var(--color-rule); padding-top: 14px; font-size: 14px; }
+  .ml-details summary { cursor: pointer; color: var(--color-muted); }
+  .ml-details summary:hover { color: var(--color-fg); }
+  .ml-details p { margin-top: 16px; max-width: 70ch; color: var(--color-fg-2); }
+  @media (max-width: 880px) {
+    .bank { grid-template-columns: 1fr; gap: 28px; }
+    .bank-figure { width: min(100%, 520px); justify-self: center; }
+    .ml-results { grid-template-columns: 1fr; gap: 20px; }
+  }
+  @media (max-width: 540px) {
+    .bank-actions, .bank-modes { font-size: 13px; gap: 14px; flex-wrap: wrap; }
+    .bank .bank-primary { min-width: 0; padding-inline: 12px; }
+    .bank-figure figcaption { font-size: 12px; }
+    .topbar { flex-wrap: wrap; row-gap: 8px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bank button { transition: none; }
+    .bank button:active:not(:disabled) { transform: none; }
+  }
+}

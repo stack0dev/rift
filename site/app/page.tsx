@@ -1,5 +1,7 @@
 import React from "react";
 import { FeatureShowcase } from "@/components/feature-showcase";
+import { Section } from "@/components/section";
+import { ShotResults } from "@/components/shot-results";
 import { InstallBar } from "@/components/install-bar";
 import { RiftLogo, SiteHeader } from "@/components/site-header";
 import { RuntimeChart } from "@/components/runtime-chart";
@@ -75,6 +77,7 @@ const PACKAGES = [
   ["rift-ui", "Render a browser interface from a Rift state model.", "packages/rift-ui"],
   ["@rift/react", "Call Rift modules from React with typed bindings.", "packages/rift-react"],
   ["rift-3d", "Model parts and export meshes.", "packages/rift-3d"],
+  ["rift-ml", "Train small models with automatic differentiation.", "/ml"],
   ["rift-vision", "Find edges and lines in images.", "packages/rift-vision"],
   ["rift-std", "Work with paths, dates, and data formats.", "packages/rift-std"],
   ["vs code and grok build", "Check and repair code in your editor.", "editors/vscode"],
@@ -86,23 +89,6 @@ const PLATFORMS = [
   ["windows (x86_64)", "full", "typed interpreter (tir), bytecode (off)", "tasks, channels, select, timers (Win64 stacks, WSAPoll)"],
   ["freebsd", "full", "typed interpreter (tir), bytecode (off)", "tasks, timers (kqueue). channels and a waiting select stop with an error."],
 ] as const;
-
-function Section({ id, title, caption, children }: {
-  id: string;
-  title: string;
-  caption: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <section id={id} className="section prose-code" aria-labelledby={id + "-title"}>
-      <div className="section-side">
-        <h2 id={id + "-title"}>{title}</h2>
-        <p>{caption}</p>
-      </div>
-      <div className="section-body">{children}</div>
-    </section>
-  );
-}
 
 function Out({ href, children }: { href: string; children: React.ReactNode }) {
   return <a href={href}>{children}<span className="arrow">↗</span></a>;
@@ -226,6 +212,20 @@ export default function Home() {
         </Section>
 
         <Section
+          id="ml"
+          title="Rift ML"
+          caption="Train a neural network on a CPU or an Apple GPU. Run the model in a browser with WebAssembly."
+        >
+          <p>Can a model learn how a ball bounces? We trained one on 2,048 shots.
+            Then we gave it 512 new targets. Each orange square marks a hit.</p>
+          <ShotResults />
+          <p className="foot">
+            <a href="/ml">Try the bank shot demo<span className="arrow">→</span></a>
+            <a href="/ml#start">Train your first model<span className="arrow">→</span></a>
+          </p>
+        </Section>
+
+        <Section
           id="targets"
           title="Run and build"
           caption={<>
@@ -253,9 +253,9 @@ export default function Home() {
         >
           <div className="packages">
             {PACKAGES.map(([name, summary, path]) => (
-              <a key={path} className="row-link" href={REPO + "/tree/main/" + path}>
+              <a key={path} className="row-link" href={path.startsWith("/") ? path : REPO + "/tree/main/" + path}>
                 <strong>{name}</strong>
-                <span className="arrow">↗</span>
+                <span className="arrow">{path.startsWith("/") ? "→" : "↗"}</span>
                 <span>{summary}</span>
               </a>
             ))}

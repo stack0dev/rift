@@ -9,11 +9,12 @@ export function RiftLogo({ className }: { className?: string }) {
   );
 }
 
-export function SiteHeader({ repo }: { repo: string }) {
+export function SiteHeader({ repo, ml = false }: { repo: string; ml?: boolean }) {
   return (
     <nav className="topbar" aria-label="Main">
-      <a href="#demos">demos</a>
-      <a href="#install">install</a>
+      {ml ? <a href="/">← rift</a> : <a href="#demos">demos</a>}
+      {ml ? <a href="#start">quickstart</a> : <a href="/ml">rift ml</a>}
+      <a href={ml ? "/#install" : "#install"}>install</a>
       <a href={repo + "/blob/main/docs/guide.md"}>guide<span className="arrow">↗</span></a>
       <a href={repo}>github<span className="arrow">↗</span></a>
     </nav>

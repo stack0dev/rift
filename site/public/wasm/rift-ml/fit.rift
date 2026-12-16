@@ -1,0 +1,14 @@
+module fit
+import ml
+
+function main() -> Unit effects { io } {
+  var t = ml.tape()
+  const x = ml.constant(inout t, array_of_rows([[2.0]]))
+  const y = ml.constant(inout t, array_of_rows([[4.0]]))
+  const w = ml.variable(inout t, array_of_rows([[0.0]]))
+  const prediction = ml.matmul(inout t, x, w)
+  const loss = ml.mse(inout t, prediction, y)
+  const gradients = ml.backward(t, loss)
+  const next = ml.sgd(t, gradients, w, 0.0625)
+  print(text_of_f64(array_to_list(next)[0]))
+}

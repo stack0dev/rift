@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./ml.css";
 
 @source "../app/**/*.{tsx,ts}";
 @source "../components/**/*.{tsx,ts}";
