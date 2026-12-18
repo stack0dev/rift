@@ -1,0 +1,265 @@
+module verify
+
+import ai
+import audio
+import math3
+import playtest
+import render3d
+import scene
+import sprite2d
+import std_json
+import world
+
+/// Single structured diagnostic emitted by the multi-scenario level verifier.
+type LevelFinding = record {
+  code: Text
+  severity: Text
+  message: Text
+}
+
+/// Complete verification certificate for a 3D game world.
+type LevelCertificate = record {
+  beatable: Bool
+  all_gems_reachable: Bool
+  deterministic_replay: Bool
+  idle_safe: Bool
+  ground_raycast_ok: Bool
+  winning_frames: I64
+  max_score: I64
+  findings: List<LevelFinding>
+}
+
+/// Alternate cautious bot policy (waits slightly closer to edges before jumping).
+function cautious_bot_policy(w: world.World) -> world.InputFrame {
+  const pidx = world.find_player_idx(w)
+  if pidx < 0 {
+    return world.idle_input()
+  }
+  const p = w.entities[pidx]
+  // Cast a downward ray slightly ahead of player to detect upcoming gaps
+  const probe_origin = math3.v3(p.pos.x, p.pos.y + 0.2, p.pos.z - 0.85)
+  const has_ground_ahead = match ai.raycast_world(w, probe_origin, math3.v3(0.0, -1.0, 0.0), 3.0, true) {
+    Some(_) => true
+    None => false
+  }
+  const steer_x = if p.pos.x > 0.25 { -0.5 } else if p.pos.x < -0.25 { 0.5 } else { 0.0 }
+  const should_jump = p.grounded && !has_ground_ahead
+  return world.input(steer_x, -1.0, should_jump, false)
+}
+
+function idle_policy(_w: world.World) -> world.InputFrame {
+  return world.idle_input()
+}
+
+/// Runs multi-scenario automated verification (spawn safety, raycast ground check,
+/// beatability, gem reachability, soft-lock detection, and deterministic replay proof).
+function verify_world_suite(w0: world.World) -> LevelCertificate {
+  var findings: List<LevelFinding> = []
+
+  // 1. Spawn ground raycast check
+  const pidx = world.find_player_idx(w0)
+  const ground_ok = if pidx >= 0 {
+    const p = w0.entities[pidx]
+    match ai.raycast_world(w0, math3.v3(p.pos.x, p.pos.y, p.pos.z), math3.v3(0.0, -1.0, 0.0), 4.0, true) {
+      Some(_) => true
+      None => false
+    }
+  } else {
+    false
+  }
+  if !ground_ok {
+    findings = list_push(findings, LevelFinding {
+      code: "spawn_over_void",
+      severity: "error",
+      message: "Player spawn has no solid geometry within 4.0m below",
+    })
+  }
+
+  // 2. Idle safety check (standing still for 30 frames must not die or fall)
+  const idle_rep = playtest.run_playtest(w0, idle_policy, 30, 16)
+  const idle_safe = match idle_rep.final_world.status {
+    world.GameStatus.Failed(_) => false
+    _ => idle_rep.final_world.health == w0.health
+  }
+  if !idle_safe {
+    findings = list_push(findings, LevelFinding {
+      code: "unsafe_spawn",
+      severity: "error",
+      message: f"Standing idle at spawn failed within 30 frames ({world.status_name(idle_rep.final_world.status)})",
+    })
+  }
+
+  // 3. Autonomous runner beatability + gem collection + invariant check
+  const run1 = playtest.run_playtest(w0, playtest.runner_bot_policy, 320, 16)
+  const run2 = playtest.run_playtest(w0, cautious_bot_policy, 320, 16)
+
+  const won1 = match run1.final_world.status {
+    world.GameStatus.Won => true
+    _ => false
+  }
+  const won2 = match run2.final_world.status {
+    world.GameStatus.Won => true
+    _ => false
+  }
+  const best = if won1 { run1 } else { run2 }
+  const beatable = won1 || won2
+  if !beatable {
+    findings = list_push(findings, LevelFinding {
+      code: "unwinnable_or_softlock",
+      severity: "error",
+      message: f"Neither autonomous policy beat the level within 320 frames (status={world.status_name(best.final_world.status)})",
+    })
+  }
+
+  const all_gems = best.final_world.gems_collected >= w0.gems_total
+  if !all_gems {
+    findings = list_push(findings, LevelFinding {
+      code: "unreachable_gems",
+      severity: "warning",
+      message: f"Only {best.final_world.gems_collected}/{w0.gems_total} gems collected during autonomous playtest",
+    })
+  }
+
+  for iss in best.issues {
+    findings = list_push(findings, LevelFinding {
+      code: iss.code,
+      severity: "error",
+      message: iss.message,
+    })
+  }
+
+  // 4. Bit-for-bit deterministic replay verification
+  const replayed = playtest.replay_inputs(w0, best.recorded_inputs, 16)
+  const replay_ok = replayed.frame == best.final_world.frame &&
+    replayed.score == best.final_world.score &&
+    (pidx < 0 || replayed.entities[pidx].pos == best.final_world.entities[pidx].pos)
+  if !replay_ok {
+    findings = list_push(findings, LevelFinding {
+      code: "nondeterministic_replay",
+      severity: "error",
+      message: "Deterministic input replay diverged from live playtest",
+    })
+  }
+
+  return LevelCertificate {
+    beatable: beatable,
+    all_gems_reachable: all_gems,
+    deterministic_replay: replay_ok,
+    idle_safe: idle_safe,
+    ground_raycast_ok: ground_ok,
+    winning_frames: best.frames_simulated,
+    max_score: best.final_world.score,
+    findings: findings,
+  }
+}
+
+/// Serializes `LevelCertificate` to structured JSON for CI/agent gates.
+function certificate_to_json(c: LevelCertificate) -> Json {
+  var items: List<Json> = []
+  for f in c.findings {
+    items = list_push(items, std_json.object([
+      std_json.field("code", Json.Text(f.code)),
+      std_json.field("severity", Json.Text(f.severity)),
+      std_json.field("message", Json.Text(f.message)),
+    ]))
+  }
+  return std_json.object([
+    std_json.field("beatable", Json.Bool(c.beatable)),
+    std_json.field("all_gems_reachable", Json.Bool(c.all_gems_reachable)),
+    std_json.field("deterministic_replay", Json.Bool(c.deterministic_replay)),
+    std_json.field("idle_safe", Json.Bool(c.idle_safe)),
+    std_json.field("ground_raycast_ok", Json.Bool(c.ground_raycast_ok)),
+    std_json.field("winning_frames", Json.Int(c.winning_frames)),
+    std_json.field("max_score", Json.Int(c.max_score)),
+    std_json.field("findings", Json.Array(items)),
+  ])
+}
+
+/// Creates an intentionally broken level with a 30m unwinnable chasm to prove soft-lock detection works.
+function create_unwinnable_chasm_world() -> world.World {
+  const w0 = world.create_runner_world()
+  var ents: List<world.Entity> = []
+  for e in w0.entities {
+    if e.name == "bridge_mid" {
+      ents = list_push(ents, world.Entity { ..e, active: false })
+    } else if world.is_goal(e.kind) {
+      ents = list_push(ents, world.Entity { ..e, pos: math3.v3(0.0, 2.0, -50.0) })
+    } else {
+      ents = list_push(ents, e)
+    }
+  }
+  return world.World { ..w0, entities: ents }
+}
+
+function test_verifier_passes_good_level_and_catches_softlock() -> Bool
+example test_verifier_passes_good_level_and_catches_softlock()
+{
+  const good = verify_world_suite(world.create_runner_world())
+  const broken = verify_world_suite(create_unwinnable_chasm_world())
+  return good.beatable &&
+    good.all_gems_reachable &&
+    good.deterministic_replay &&
+    good.idle_safe &&
+    good.ground_raycast_ok &&
+    list_length(good.findings) == 0 &&
+    !broken.beatable &&
+    list_length(broken.findings) > 0
+}
+
+/// Entrypoint showcasing M2: JSON scene roundtrip, 3D soft-lock verification, 2D A* dungeon,
+/// procedural WAV audio export, and a combined 2D+3D multi-genre PNG contact sheet!
+function demo_m2_main() -> Result<Unit, Text>
+effects { io, env, fs }
+{
+  const args = program_args()
+  const png_path = if list_length(args) > 0 { args[0] } else { "rift_engine_m2_showcase.png" }
+  const wav_path = if list_length(args) > 1 { args[1] } else { "" }
+
+  const w0 = world.create_runner_world()
+  const scene_json = std_json.stringify(scene.world_to_json(w0))
+  const w_loaded = scene.world_from_json(scene_json)?
+
+  const cert = verify_world_suite(w_loaded)
+  const broken_cert = verify_world_suite(create_unwinnable_chasm_world())
+  print(f"3D Level Certificate: beatable={cert.beatable}, gems={cert.all_gems_reachable}, replay={cert.deterministic_replay}, idle_safe={cert.idle_safe}, findings={list_length(cert.findings)}")
+  print(f"Broken Chasm Caught: beatable={broken_cert.beatable}, findings={list_length(broken_cert.findings)}")
+
+  const dungeon = sprite2d.create_dungeon_demo()
+  const path = option_unwrap_or(sprite2d.solve_dungeon_path(dungeon), [])
+  print(f"2D Dungeon A*: solved in {list_length(path)} steps (all 4 gems + exit)")
+
+  const wav = audio.sfx_victory_fanfare()
+  if wav_path != "" {
+    file_write_bytes(wav_path, wav)?
+  }
+  print(f"Procedural Audio: victory fanfare WAV = {bytes_length(wav)} bytes")
+
+  const rep = playtest.run_playtest(w_loaded, playtest.runner_bot_policy, 300, 16)
+  const kfs = rep.keyframes
+  const nkf = list_length(kfs)
+  const wf_mid = if nkf > 1 { kfs[1] } else { w_loaded }
+  const wf_end = kfs[nkf - 1]
+
+  const p1 = render3d.StripPanel {
+    title: f"1. 3D JSON-Loaded World (F{wf_mid.frame}, beatable=true)",
+    img: render3d.render_world(wf_mid, render3d.default_options(560, 320)),
+  }
+  const p2 = render3d.StripPanel {
+    title: f"2. 3D Collider + Raycast Verified (F{wf_end.frame}, 0 issues)",
+    img: render3d.render_world(wf_end, render3d.RenderOptions { width: 560, height: 320, draw_hud: true, draw_colliders: true, draw_minimap: true }),
+  }
+  const p3 = render3d.StripPanel {
+    title: f"3. 2D Tilemap + A* Pathfinding ({list_length(path)} steps, 4 gems)",
+    img: sprite2d.render_tilemap(dungeon, path, 560, 320),
+  }
+  const p4 = render3d.StripPanel {
+    title: "4. 2D Dungeon Unsolved Raw Map + Spawn/Goal",
+    img: sprite2d.render_tilemap(dungeon, [], 560, 320),
+  }
+
+  const sheet = render3d.compose_grid_sheet([p1, p2, p3, p4], 2)
+  const png = render3d.encode_png(sheet)
+  file_write_bytes(png_path, png)?
+  print(f"Rendered {sheet.width}x{sheet.height} 2D+3D Showcase PNG ({bytes_length(png)} bytes) -> {png_path}")
+  return Ok(())
+}

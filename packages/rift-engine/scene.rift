@@ -1,0 +1,265 @@
+module scene
+
+import math3
+import std_json
+import world
+
+/// Triangle vertex index triple into a `Mesh3D.vertices` list.
+type TriIdx = record {
+  a: I64
+  b: I64
+  c: I64
+}
+
+/// Pure-Rift 3D triangle mesh (loadable from Wavefront `.obj` text).
+type Mesh3D = record {
+  name: Text
+  vertices: List<math3.Vec3>
+  triangles: List<TriIdx>
+}
+
+function kind_from_name(s: Text) -> world.EntityKind {
+  const low = text_lower_ascii(text_trim(s))
+  if low == "player" { return world.EntityKind.Player }
+  if low == "gem" { return world.EntityKind.Gem }
+  if low == "hazard" { return world.EntityKind.Hazard }
+  if low == "goal" { return world.EntityKind.Goal }
+  if low == "pillar" { return world.EntityKind.Pillar }
+  return world.EntityKind.Platform
+}
+
+function vec3_to_json(v: math3.Vec3) -> Json {
+  return Json.Array([Json.Float(v.x), Json.Float(v.y), Json.Float(v.z)])
+}
+
+function vec3_from_json(j: Json, fallback: math3.Vec3) -> math3.Vec3 {
+  match j {
+    Json.Array(arr) => {
+      if list_length(arr) >= 3 {
+        const x = json_num(arr[0], fallback.x)
+        const y = json_num(arr[1], fallback.y)
+        const z = json_num(arr[2], fallback.z)
+        return math3.v3(x, y, z)
+      }
+      return fallback
+    }
+    _ => { return fallback }
+  }
+}
+
+function json_num(j: Json, fallback: F64) -> F64 {
+  match j {
+    Json.Float(f) => { return f }
+    Json.Int(i) => { return f64_of_int(i) }
+    _ => { return fallback }
+  }
+}
+
+function rgb_to_json(c: world.Rgb) -> Json {
+  return Json.Array([Json.Int(c.r), Json.Int(c.g), Json.Int(c.b)])
+}
+
+function rgb_from_json(j: Json, fallback: world.Rgb) -> world.Rgb {
+  match j {
+    Json.Array(arr) => {
+      if list_length(arr) >= 3 {
+        const r = int_of_f64(json_num(arr[0], f64_of_int(fallback.r)))
+        const g = int_of_f64(json_num(arr[1], f64_of_int(fallback.g)))
+        const b = int_of_f64(json_num(arr[2], f64_of_int(fallback.b)))
+        return world.rgb(int_clamp(r, 0, 255), int_clamp(g, 0, 255), int_clamp(b, 0, 255))
+      }
+      return fallback
+    }
+    _ => { return fallback }
+  }
+}
+
+/// Serializes a complete `world.World` scene to readable, diffable JSON.
+function world_to_json(w: world.World) -> Json {
+  var ents: List<Json> = []
+  for e in w.entities {
+    ents = list_push(ents, std_json.object([
+      std_json.field("id", Json.Int(e.id)),
+      std_json.field("name", Json.Text(e.name)),
+      std_json.field("kind", Json.Text(world.kind_name(e.kind))),
+      std_json.field("pos", vec3_to_json(e.pos)),
+      std_json.field("vel", vec3_to_json(e.vel)),
+      std_json.field("half", vec3_to_json(e.half)),
+      std_json.field("rot_y", Json.Float(e.rot_y)),
+      std_json.field("color", rgb_to_json(e.color)),
+      std_json.field("active", Json.Bool(e.active)),
+      std_json.field("patrol_origin_x", Json.Float(e.patrol_origin_x)),
+      std_json.field("patrol_amp", Json.Float(e.patrol_amp)),
+      std_json.field("patrol_speed", Json.Float(e.patrol_speed)),
+    ]))
+  }
+  return std_json.object([
+    std_json.field("version", Json.Int(2)),
+    std_json.field("health", Json.Int(w.health)),
+    std_json.field("max_health", Json.Int(w.max_health)),
+    std_json.field("cam_pos", vec3_to_json(w.cam_pos)),
+    std_json.field("cam_target", vec3_to_json(w.cam_target)),
+    std_json.field("entities", Json.Array(ents)),
+  ])
+}
+
+/// Deserializes a JSON scene string into a ready-to-simulate `world.World`.
+function world_from_json(raw: Text) -> Result<world.World, Text> {
+  const obj = std_json.parse(raw)?
+  const health = option_unwrap_or(std_json.get_int(obj, "health"), 3)
+  const max_health = option_unwrap_or(std_json.get_int(obj, "max_health"), 3)
+  const cam_pos = match std_json.get(obj, "cam_pos") {
+    Some(v) => vec3_from_json(v, math3.v3(0.0, 4.5, 8.0))
+    None => math3.v3(0.0, 4.5, 8.0)
+  }
+  const cam_target = match std_json.get(obj, "cam_target") {
+    Some(v) => vec3_from_json(v, math3.v3(0.0, 1.0, 0.0))
+    None => math3.v3(0.0, 1.0, 0.0)
+  }
+  var entities: List<world.Entity> = []
+  var gems_total = 0
+  match std_json.get_array(obj, "entities") {
+    None => { return Err("scene JSON missing `entities` array") }
+    Some(arr) => {
+      var idx = 0
+      for item in arr {
+        const eid = option_unwrap_or(std_json.get_int(item, "id"), idx)
+        const name = option_unwrap_or(std_json.get_text(item, "name"), f"entity_{idx}")
+        const kind = kind_from_name(option_unwrap_or(std_json.get_text(item, "kind"), "platform"))
+        if world.is_gem(kind) {
+          gems_total += 1
+        }
+        const pos = match std_json.get(item, "pos") {
+          Some(v) => vec3_from_json(v, math3.v3_zero())
+          None => math3.v3_zero()
+        }
+        const vel = match std_json.get(item, "vel") {
+          Some(v) => vec3_from_json(v, math3.v3_zero())
+          None => math3.v3_zero()
+        }
+        const half = match std_json.get(item, "half") {
+          Some(v) => vec3_from_json(v, math3.v3(0.5, 0.5, 0.5))
+          None => math3.v3(0.5, 0.5, 0.5)
+        }
+        const rot_y = match std_json.get(item, "rot_y") {
+          Some(v) => json_num(v, 0.0)
+          None => 0.0
+        }
+        const color = match std_json.get(item, "color") {
+          Some(v) => rgb_from_json(v, world.rgb(148, 163, 184))
+          None => world.rgb(148, 163, 184)
+        }
+        const active = option_unwrap_or(std_json.get_bool(item, "active"), true)
+        const pox = match std_json.get(item, "patrol_origin_x") {
+          Some(v) => json_num(v, pos.x)
+          None => pos.x
+        }
+        const pamp = match std_json.get(item, "patrol_amp") {
+          Some(v) => json_num(v, 0.0)
+          None => 0.0
+        }
+        const pspd = match std_json.get(item, "patrol_speed") {
+          Some(v) => json_num(v, 0.0)
+          None => 0.0
+        }
+        entities = list_push(entities, world.Entity {
+          id: eid,
+          name: name,
+          kind: kind,
+          pos: pos,
+          vel: vel,
+          half: half,
+          rot_y: rot_y,
+          color: color,
+          active: active,
+          grounded: false,
+          patrol_origin_x: pox,
+          patrol_amp: pamp,
+          patrol_speed: pspd,
+        })
+        idx += 1
+      }
+    }
+  }
+  return Ok(world.World {
+    frame: 0,
+    time_ms: 0,
+    status: world.GameStatus.Playing,
+    score: 0,
+    gems_collected: 0,
+    gems_total: gems_total,
+    health: health,
+    max_health: max_health,
+    coyote_ms: 0,
+    invuln_ms: 0,
+    cam_pos: cam_pos,
+    cam_target: cam_target,
+    entities: entities,
+    events: [],
+  })
+}
+
+function parse_obj_index(tok: Text, vcount: I64) -> I64 {
+  const head = match text_find(tok, "/") {
+    Some(s) => text_slice(tok, 0, s)
+    None => tok
+  }
+  const raw = option_unwrap_or(int_of_text(text_trim(head)), 0)
+  if raw > 0 { return raw - 1 }
+  if raw < 0 { return vcount + raw }
+  return -1
+}
+
+/// Parses a Wavefront `.obj` 3D mesh string (supports `v`, `o`, and `f` triangle/quad fan faces).
+function parse_obj(src: Text) -> Mesh3D {
+  var name = "mesh"
+  var verts: List<math3.Vec3> = []
+  var tris: List<TriIdx> = []
+  for raw_line in text_split(src, "\n") {
+    const line = text_trim(raw_line)
+    if line == "" || text_starts_with(line, "#") { continue }
+    const parts = text_split(line, " ")
+    var toks: List<Text> = []
+    for p in parts {
+      const t = text_trim(p)
+      if t != "" { toks = list_push(toks, t) }
+    }
+    const n = list_length(toks)
+    if n < 2 { continue }
+    const tag = toks[0]
+    if tag == "o" || tag == "g" {
+      name = toks[1]
+    } else if tag == "v" && n >= 4 {
+      const x = option_unwrap_or(f64_of_text(toks[1]), 0.0)
+      const y = option_unwrap_or(f64_of_text(toks[2]), 0.0)
+      const z = option_unwrap_or(f64_of_text(toks[3]), 0.0)
+      verts = list_push(verts, math3.v3(x, y, z))
+    } else if tag == "f" && n >= 4 {
+      const vc = list_length(verts)
+      const i0 = parse_obj_index(toks[1], vc)
+      var k = 2
+      while k + 1 < n {
+        const i1 = parse_obj_index(toks[k], vc)
+        const i2 = parse_obj_index(toks[k + 1], vc)
+        if i0 >= 0 && i1 >= 0 && i2 >= 0 && i0 < vc && i1 < vc && i2 < vc {
+          tris = list_push(tris, TriIdx { a: i0, b: i1, c: i2 })
+        }
+        k += 1
+      }
+    }
+  }
+  return Mesh3D { name: name, vertices: verts, triangles: tris }
+}
+
+function test_scene_json_roundtrip_and_obj_import() -> Bool
+example test_scene_json_roundtrip_and_obj_import()
+{
+  const w0 = world.create_runner_world()
+  const raw = std_json.stringify(world_to_json(w0))
+  const ok_rt = match world_from_json(raw) {
+    Err(_) => false
+    Ok(w1) => list_length(w1.entities) == list_length(w0.entities) && w1.gems_total == w0.gems_total
+  }
+  const mesh = parse_obj("o pyramid\nv 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\nv 0.5 1 0.5\nf 1 2 3 4\nf 1 2 5\n")
+  return ok_rt && mesh.name == "pyramid" && list_length(mesh.vertices) == 5 && list_length(mesh.triangles) == 3
+}
