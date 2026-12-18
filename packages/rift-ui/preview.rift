@@ -1,0 +1,796 @@
+module preview
+
+import display
+import layout
+import node
+import style
+import ttf
+
+/// 8-bit sRGB pixel canvas (`rgb` length = `width * height * 3`, row-major).
+type Canvas = record {
+  width: I64
+  height: I64
+  rgb: Bytes
+}
+
+type ClipRect = record {
+  x0: I64
+  y0: I64
+  x1: I64
+  y1: I64
+}
+
+/// Labeled panel for composing multi-viewport/multi-theme contact sheets.
+type SheetPanel = record {
+  title: Text
+  canvas: Canvas
+}
+
+function fabs(v: F64) -> F64 => if v < 0.0 { -v } else { v }
+
+function clamp01(v: F64) -> F64 => f64_min(1.0, f64_max(0.0, v))
+
+/// Allocates a solid-filled RGB canvas of size `(width, height)`.
+function make_canvas(width: I64, height: I64, bg: display.Color) -> Canvas
+requires width > 0
+requires height > 0
+{
+  const rw = u8_wrap(bg.r)
+  const gw = u8_wrap(bg.g)
+  const bw = u8_wrap(bg.b)
+  var row_list: List<U8> = []
+  var x = 0
+  while x < width {
+    row_list = list_push(row_list, rw)
+    row_list = list_push(row_list, gw)
+    row_list = list_push(row_list, bw)
+    x += 1
+  }
+  const one_row = bytes_of_list(row_list)
+  var out = bytes_empty()
+  var y = 0
+  while y < height {
+    out = bytes_concat(out, one_row)
+    y += 1
+  }
+  return Canvas { width: width, height: height, rgb: out }
+}
+
+function intersect_clip(a: ClipRect, b: ClipRect) -> ClipRect => ClipRect {
+  x0: int_max(a.x0, b.x0),
+  y0: int_max(a.y0, b.y0),
+  x1: int_min(a.x1, b.x1),
+  y1: int_min(a.y1, b.y1),
+}
+
+/// Exact 2D Signed Distance Function for a rounded box centered at `(cx, cy)`.
+function sd_rounded_box(px: F64, py: F64, cx: F64, cy: F64, hw: F64, hh: F64, r: F64) -> F64 {
+  const qx = fabs(px - cx) - (hw - r)
+  const qy = fabs(py - cy) - (hh - r)
+  const ox = f64_max(qx, 0.0)
+  const oy = f64_max(qy, 0.0)
+  return f64_sqrt(ox * ox + oy * oy) + f64_min(f64_max(qx, qy), 0.0) - r
+}
+
+function blend_buf_alpha(buf0: Bytes, off: I64, col: display.Color, alpha_255: I64) -> Bytes {
+  if alpha_255 <= 0 {
+    return buf0
+  }
+  var buf = buf0
+  if alpha_255 >= 255 {
+    buf = bytes_set(buf, off, u8_wrap(col.r))
+    buf = bytes_set(buf, off + 1, u8_wrap(col.g))
+    buf = bytes_set(buf, off + 2, u8_wrap(col.b))
+    return buf
+  }
+  const inv = 255 - alpha_255
+  const nr = (int_of_u8(buf[off]) * inv + col.r * alpha_255 + 127) / 255
+  const ng = (int_of_u8(buf[off + 1]) * inv + col.g * alpha_255 + 127) / 255
+  const nb = (int_of_u8(buf[off + 2]) * inv + col.b * alpha_255 + 127) / 255
+  buf = bytes_set(buf, off, u8_wrap(nr))
+  buf = bytes_set(buf, off + 1, u8_wrap(ng))
+  buf = bytes_set(buf, off + 2, u8_wrap(nb))
+  return buf
+}
+
+/// Anti-aliased SDF rounded rectangle fill with interior fast-path.
+function draw_fill_rrect(
+  c: Canvas,
+  clip: ClipRect,
+  x: F64,
+  y: F64,
+  w: F64,
+  h: F64,
+  r: F64,
+  col: display.Color,
+  alpha: F64
+) -> Canvas {
+  if w <= 0.0 || h <= 0.0 || alpha <= 0.0 {
+    return c
+  }
+  const rad = f64_max(0.0, f64_min(r, f64_min(w * 0.5, h * 0.5)))
+  const x0 = int_max(clip.x0, int_of_f64(f64_floor(x)) - 1)
+  const y0 = int_max(clip.y0, int_of_f64(f64_floor(y)) - 1)
+  const x1 = int_min(clip.x1, int_of_f64(f64_ceil(x + w)) + 1)
+  const y1 = int_min(clip.y1, int_of_f64(f64_ceil(y + h)) + 1)
+  if x0 >= x1 || y0 >= y1 {
+    return c
+  }
+  const hw = w * 0.5
+  const hh = h * 0.5
+  const cx = x + hw
+  const cy = y + hh
+  const solid_a = int_clamp(int_of_f64(f64_round(alpha * 255.0)), 0, 255)
+  const inner_x0 = int_of_f64(f64_ceil(x + rad)) + 1
+  const inner_x1 = int_of_f64(f64_floor(x + w - rad)) - 1
+  const inner_y0 = int_of_f64(f64_ceil(y + 1.0))
+  const inner_y1 = int_of_f64(f64_floor(y + h - 1.0))
+
+  var buf = c.rgb
+  var py = y0
+  while py < y1 {
+    const fpy = f64_of_int(py) + 0.5
+    const row_base = py * c.width
+    const in_inner_y = py >= inner_y0 && py < inner_y1
+    var px = x0
+    while px < x1 {
+      const off = (row_base + px) * 3
+      if in_inner_y && px >= inner_x0 && px < inner_x1 {
+        buf = blend_buf_alpha(buf, off, col, solid_a)
+      } else {
+        const d = sd_rounded_box(f64_of_int(px) + 0.5, fpy, cx, cy, hw, hh, rad)
+        const cov = clamp01(0.5 - d)
+        if cov > 0.0 {
+          const a255 = int_clamp(int_of_f64(f64_round(cov * alpha * 255.0)), 0, 255)
+          buf = blend_buf_alpha(buf, off, col, a255)
+        }
+      }
+      px += 1
+    }
+    py += 1
+  }
+  return Canvas { ..c, rgb: buf }
+}
+
+/// Anti-aliased SDF rounded rectangle stroke.
+function draw_stroke_rrect(
+  c: Canvas,
+  clip: ClipRect,
+  x: F64,
+  y: F64,
+  w: F64,
+  h: F64,
+  r: F64,
+  stroke_w: F64,
+  col: display.Color,
+  alpha: F64
+) -> Canvas {
+  if w <= 0.0 || h <= 0.0 || stroke_w <= 0.0 || alpha <= 0.0 {
+    return c
+  }
+  const rad = f64_max(0.0, f64_min(r, f64_min(w * 0.5, h * 0.5)))
+  const pad = int_of_f64(f64_ceil(stroke_w)) + 2
+  const x0 = int_max(clip.x0, int_of_f64(f64_floor(x)) - pad)
+  const y0 = int_max(clip.y0, int_of_f64(f64_floor(y)) - pad)
+  const x1 = int_min(clip.x1, int_of_f64(f64_ceil(x + w)) + pad)
+  const y1 = int_min(clip.y1, int_of_f64(f64_ceil(y + h)) + pad)
+  if x0 >= x1 || y0 >= y1 {
+    return c
+  }
+  const hw = w * 0.5
+  const hh = h * 0.5
+  const cx = x + hw
+  const cy = y + hh
+  const half_sw = stroke_w * 0.5
+  const skip_x0 = int_of_f64(f64_ceil(x + stroke_w + 2.0))
+  const skip_x1 = int_of_f64(f64_floor(x + w - stroke_w - 2.0))
+  const skip_y0 = int_of_f64(f64_ceil(y + stroke_w + 2.0))
+  const skip_y1 = int_of_f64(f64_floor(y + h - stroke_w - 2.0))
+
+  var buf = c.rgb
+  var py = y0
+  while py < y1 {
+    const fpy = f64_of_int(py) + 0.5
+    const row_base = py * c.width
+    const in_skip_y = py >= skip_y0 && py < skip_y1
+    var px = x0
+    while px < x1 {
+      if in_skip_y && px == skip_x0 && skip_x1 > skip_x0 {
+        px = skip_x1
+        continue
+      }
+      const d = sd_rounded_box(f64_of_int(px) + 0.5, fpy, cx, cy, hw, hh, rad)
+      const ring_d = fabs(d + half_sw) - half_sw
+      const cov = clamp01(0.5 - ring_d)
+      if cov > 0.0 {
+        const a255 = int_clamp(int_of_f64(f64_round(cov * alpha * 255.0)), 0, 255)
+        buf = blend_buf_alpha(buf, (row_base + px) * 3, col, a255)
+      }
+      px += 1
+    }
+    py += 1
+  }
+  return Canvas { ..c, rgb: buf }
+}
+
+/// Smooth soft SDF drop shadow.
+function draw_drop_shadow(
+  c: Canvas,
+  clip: ClipRect,
+  x: F64,
+  y: F64,
+  w: F64,
+  h: F64,
+  r: F64,
+  blur: F64,
+  offset_y: F64,
+  col: display.Color,
+  alpha: F64
+) -> Canvas {
+  if w <= 0.0 || h <= 0.0 || blur <= 0.0 || alpha <= 0.0 {
+    return c
+  }
+  const rad = f64_max(0.0, f64_min(r, f64_min(w * 0.5, h * 0.5)))
+  const sy = y + offset_y
+  const pad = int_of_f64(f64_ceil(blur)) + 1
+  const x0 = int_max(clip.x0, int_of_f64(f64_floor(x)) - pad)
+  const y0 = int_max(clip.y0, int_of_f64(f64_floor(sy)) - pad)
+  const x1 = int_min(clip.x1, int_of_f64(f64_ceil(x + w)) + pad)
+  const y1 = int_min(clip.y1, int_of_f64(f64_ceil(sy + h)) + pad)
+  if x0 >= x1 || y0 >= y1 {
+    return c
+  }
+  const hw = w * 0.5
+  const hh = h * 0.5
+  const cx = x + hw
+  const cy = sy + hh
+
+  // Skip deep interior that will be immediately overpainted by the opaque card surface
+  const oc_x0 = int_of_f64(f64_ceil(x + rad + 1.0))
+  const oc_x1 = int_of_f64(f64_floor(x + w - rad - 1.0))
+  const oc_y0 = int_of_f64(f64_ceil(y + rad + 1.0))
+  const oc_y1 = int_of_f64(f64_floor(y + h - rad - 1.0))
+
+  var buf = c.rgb
+  var py = y0
+  while py < y1 {
+    const fpy = f64_of_int(py) + 0.5
+    const row_base = py * c.width
+    const in_oc_y = py >= oc_y0 && py < oc_y1
+    var px = x0
+    while px < x1 {
+      if in_oc_y && px == oc_x0 && oc_x1 > oc_x0 {
+        px = oc_x1
+        continue
+      }
+      const d = sd_rounded_box(f64_of_int(px) + 0.5, fpy, cx, cy, hw, hh, rad)
+      if d < blur {
+        const fall = if d <= 0.0 { 1.0 } else { 1.0 - d / blur }
+        const cov = fall * fall * alpha
+        if cov > 0.004 {
+          const a255 = int_clamp(int_of_f64(f64_round(cov * 255.0)), 0, 255)
+          buf = blend_buf_alpha(buf, (row_base + px) * 3, col, a255)
+        }
+      }
+      px += 1
+    }
+    py += 1
+  }
+  return Canvas { ..c, rgb: buf }
+}
+
+/// Anti-aliased line segment using exact point-to-segment distance SDF.
+function draw_aa_line(
+  c: Canvas,
+  clip: ClipRect,
+  x0: F64,
+  y0: F64,
+  x1: F64,
+  y1: F64,
+  thickness: F64,
+  col: display.Color,
+  alpha: F64
+) -> Canvas {
+  const pad = int_of_f64(f64_ceil(thickness)) + 2
+  const bx0 = int_max(clip.x0, int_of_f64(f64_floor(f64_min(x0, x1))) - pad)
+  const by0 = int_max(clip.y0, int_of_f64(f64_floor(f64_min(y0, y1))) - pad)
+  const bx1 = int_min(clip.x1, int_of_f64(f64_ceil(f64_max(x0, x1))) + pad)
+  const by1 = int_min(clip.y1, int_of_f64(f64_ceil(f64_max(y0, y1))) + pad)
+  if bx0 >= bx1 || by0 >= by1 {
+    return c
+  }
+  const dx = x1 - x0
+  const dy = y1 - y0
+  const len2 = dx * dx + dy * dy
+  const half_t = thickness * 0.5
+  var buf = c.rgb
+  var py = by0
+  while py < by1 {
+    const fpy = f64_of_int(py) + 0.5
+    const row_base = py * c.width
+    var px = bx0
+    while px < bx1 {
+      const fpx = f64_of_int(px) + 0.5
+      const t = if len2 > 0.00001 {
+        clamp01(((fpx - x0) * dx + (fpy - y0) * dy) / len2)
+      } else {
+        0.0
+      }
+      const nx = x0 + t * dx
+      const ny = y0 + t * dy
+      const dist = f64_sqrt((fpx - nx) * (fpx - nx) + (fpy - ny) * (fpy - ny))
+      const cov = clamp01(0.5 + half_t - dist)
+      if cov > 0.0 {
+        const a255 = int_clamp(int_of_f64(f64_round(cov * alpha * 255.0)), 0, 255)
+        buf = blend_buf_alpha(buf, (row_base + px) * 3, col, a255)
+      }
+      px += 1
+    }
+    py += 1
+  }
+  return Canvas { ..c, rgb: buf }
+}
+
+// --- Built-in 5x7 fallback bitmap font (used only when no TrueType font is loaded) ---
+
+function pack_glyph(r0: I64, r1: I64, r2: I64, r3: I64, r4: I64, r5: I64, r6: I64) -> I64 =>
+r0 | (r1 << 5) | (r2 << 10) | (r3 << 15) | (r4 << 20) | (r5 << 25) | (r6 << 30)
+
+function glyph_bits(cp: I64) -> I64 {
+  if cp == 32 { return 0 }
+  if cp == 48 { return pack_glyph(14, 17, 19, 21, 25, 17, 14) }
+  if cp == 49 { return pack_glyph(4, 12, 4, 4, 4, 4, 14) }
+  if cp == 50 { return pack_glyph(14, 17, 1, 2, 4, 8, 31) }
+  if cp == 51 { return pack_glyph(30, 1, 1, 14, 1, 1, 30) }
+  if cp == 52 { return pack_glyph(2, 6, 10, 18, 31, 2, 2) }
+  if cp == 53 { return pack_glyph(31, 16, 30, 1, 1, 17, 14) }
+  if cp == 54 { return pack_glyph(6, 8, 16, 30, 17, 17, 14) }
+  if cp == 55 { return pack_glyph(31, 1, 2, 4, 8, 8, 8) }
+  if cp == 56 { return pack_glyph(14, 17, 17, 14, 17, 17, 14) }
+  if cp == 57 { return pack_glyph(14, 17, 17, 15, 1, 2, 12) }
+  if cp == 65 { return pack_glyph(14, 17, 17, 31, 17, 17, 17) }
+  if cp == 66 { return pack_glyph(30, 17, 17, 30, 17, 17, 30) }
+  if cp == 67 { return pack_glyph(14, 17, 16, 16, 16, 17, 14) }
+  if cp == 68 { return pack_glyph(28, 18, 17, 17, 17, 18, 28) }
+  if cp == 69 { return pack_glyph(31, 16, 16, 30, 16, 16, 31) }
+  if cp == 70 { return pack_glyph(31, 16, 16, 30, 16, 16, 16) }
+  if cp == 71 { return pack_glyph(14, 17, 16, 23, 17, 17, 15) }
+  if cp == 72 { return pack_glyph(17, 17, 17, 31, 17, 17, 17) }
+  if cp == 73 { return pack_glyph(14, 4, 4, 4, 4, 4, 14) }
+  if cp == 74 { return pack_glyph(7, 2, 2, 2, 18, 18, 12) }
+  if cp == 75 { return pack_glyph(17, 18, 20, 24, 20, 18, 17) }
+  if cp == 76 { return pack_glyph(16, 16, 16, 16, 16, 16, 31) }
+  if cp == 77 { return pack_glyph(17, 27, 21, 21, 17, 17, 17) }
+  if cp == 78 { return pack_glyph(17, 25, 21, 19, 17, 17, 17) }
+  if cp == 79 { return pack_glyph(14, 17, 17, 17, 17, 17, 14) }
+  if cp == 80 { return pack_glyph(30, 17, 17, 30, 16, 16, 16) }
+  if cp == 81 { return pack_glyph(14, 17, 17, 17, 21, 18, 13) }
+  if cp == 82 { return pack_glyph(30, 17, 17, 30, 20, 18, 17) }
+  if cp == 83 { return pack_glyph(15, 16, 16, 14, 1, 1, 30) }
+  if cp == 84 { return pack_glyph(31, 4, 4, 4, 4, 4, 4) }
+  if cp == 85 { return pack_glyph(17, 17, 17, 17, 17, 17, 14) }
+  if cp == 86 { return pack_glyph(17, 17, 17, 17, 17, 10, 4) }
+  if cp == 87 { return pack_glyph(17, 17, 17, 21, 21, 27, 17) }
+  if cp == 88 { return pack_glyph(17, 17, 10, 4, 10, 17, 17) }
+  if cp == 89 { return pack_glyph(17, 17, 10, 4, 4, 4, 4) }
+  if cp == 90 { return pack_glyph(31, 1, 2, 4, 8, 16, 31) }
+  if cp == 97 { return pack_glyph(0, 0, 14, 1, 15, 17, 15) }
+  if cp == 98 { return pack_glyph(16, 16, 22, 25, 17, 17, 30) }
+  if cp == 99 { return pack_glyph(0, 0, 14, 16, 16, 17, 14) }
+  if cp == 100 { return pack_glyph(1, 1, 13, 19, 17, 17, 15) }
+  if cp == 101 { return pack_glyph(0, 0, 14, 17, 31, 16, 14) }
+  if cp == 102 { return pack_glyph(6, 9, 8, 28, 8, 8, 8) }
+  if cp == 103 { return pack_glyph(0, 0, 15, 17, 15, 1, 14) }
+  if cp == 104 { return pack_glyph(16, 16, 22, 25, 17, 17, 17) }
+  if cp == 105 { return pack_glyph(4, 0, 12, 4, 4, 4, 14) }
+  if cp == 106 { return pack_glyph(2, 0, 6, 2, 2, 18, 12) }
+  if cp == 107 { return pack_glyph(16, 16, 18, 20, 24, 20, 18) }
+  if cp == 108 { return pack_glyph(12, 4, 4, 4, 4, 4, 14) }
+  if cp == 109 { return pack_glyph(0, 0, 26, 21, 21, 21, 17) }
+  if cp == 110 { return pack_glyph(0, 0, 22, 25, 17, 17, 17) }
+  if cp == 111 { return pack_glyph(0, 0, 14, 17, 17, 17, 14) }
+  if cp == 112 { return pack_glyph(0, 0, 30, 17, 30, 16, 16) }
+  if cp == 113 { return pack_glyph(0, 0, 15, 17, 15, 1, 1) }
+  if cp == 114 { return pack_glyph(0, 0, 22, 25, 16, 16, 16) }
+  if cp == 115 { return pack_glyph(0, 0, 15, 16, 14, 1, 30) }
+  if cp == 116 { return pack_glyph(8, 8, 28, 8, 8, 9, 6) }
+  if cp == 117 { return pack_glyph(0, 0, 17, 17, 17, 19, 13) }
+  if cp == 118 { return pack_glyph(0, 0, 17, 17, 17, 10, 4) }
+  if cp == 119 { return pack_glyph(0, 0, 17, 17, 21, 21, 10) }
+  if cp == 120 { return pack_glyph(0, 0, 17, 10, 4, 10, 17) }
+  if cp == 121 { return pack_glyph(0, 0, 17, 17, 15, 1, 14) }
+  if cp == 122 { return pack_glyph(0, 0, 31, 2, 4, 8, 31) }
+  if cp == 46 { return pack_glyph(0, 0, 0, 0, 0, 12, 12) }
+  if cp == 44 { return pack_glyph(0, 0, 0, 0, 4, 4, 8) }
+  if cp == 58 { return pack_glyph(0, 12, 12, 0, 12, 12, 0) }
+  if cp == 59 { return pack_glyph(0, 4, 4, 0, 4, 4, 8) }
+  if cp == 33 { return pack_glyph(4, 4, 4, 4, 4, 0, 4) }
+  if cp == 63 { return pack_glyph(14, 17, 1, 2, 4, 0, 4) }
+  if cp == 45 { return pack_glyph(0, 0, 0, 31, 0, 0, 0) }
+  if cp == 95 { return pack_glyph(0, 0, 0, 0, 0, 0, 31) }
+  if cp == 47 { return pack_glyph(1, 1, 2, 4, 8, 16, 16) }
+  if cp == 40 { return pack_glyph(2, 4, 8, 8, 8, 4, 2) }
+  if cp == 41 { return pack_glyph(8, 4, 2, 2, 2, 4, 8) }
+  if cp == 91 { return pack_glyph(14, 8, 8, 8, 8, 8, 14) }
+  if cp == 93 { return pack_glyph(14, 2, 2, 2, 2, 2, 14) }
+  if cp == 43 { return pack_glyph(0, 4, 4, 31, 4, 4, 0) }
+  if cp == 61 { return pack_glyph(0, 0, 31, 0, 31, 0, 0) }
+  if cp == 37 { return pack_glyph(25, 25, 2, 4, 8, 19, 19) }
+  if cp == 38 { return pack_glyph(12, 18, 20, 8, 21, 18, 13) }
+  if cp == 64 { return pack_glyph(14, 17, 23, 21, 23, 16, 14) }
+  if cp == 35 { return pack_glyph(10, 10, 31, 10, 31, 10, 10) }
+  return pack_glyph(31, 17, 17, 17, 17, 17, 31)
+}
+
+function draw_bitmap_text(
+  c: Canvas,
+  clip: ClipRect,
+  x: I64,
+  y: I64,
+  text: Text,
+  scale: I64,
+  col: display.Color,
+  max_x: I64
+) -> Canvas {
+  const sc = int_max(1, scale)
+  var buf = c.rgb
+  var cx = x
+  for cp in text_codes(text) {
+    if cx + 5 * sc > max_x {
+      break
+    }
+    const bits = glyph_bits(cp)
+    if bits != 0 {
+      var row = 0
+      while row < 7 {
+        const row_bits = (bits >> (row * 5)) & 31
+        if row_bits != 0 {
+          var col_i = 0
+          while col_i < 5 {
+            if (row_bits & (16 >> col_i)) != 0 {
+              var sy = 0
+              while sy < sc {
+                const ty = y + row * sc + sy
+                if ty >= clip.y0 && ty < clip.y1 {
+                  const row_base = ty * c.width
+                  var sx = 0
+                  while sx < sc {
+                    const tx = cx + col_i * sc + sx
+                    if tx >= clip.x0 && tx < clip.x1 {
+                      buf = blend_buf_alpha(buf, (row_base + tx) * 3, col, 255)
+                    }
+                    sx += 1
+                  }
+                }
+                sy += 1
+              }
+            }
+            col_i += 1
+          }
+        }
+        row += 1
+      }
+    }
+    cx += 6 * sc
+  }
+  return Canvas { ..c, rgb: buf }
+}
+
+/// Renders anti-aliased TrueType `.ttf` text using a shared glyph cache.
+function draw_ttf_text(
+  c: Canvas,
+  clip: ClipRect,
+  font: ttf.Font,
+  inout cache: Map<Text, ttf.RasterGlyph>,
+  x: F64,
+  y: F64,
+  text: Text,
+  px_size: I64,
+  col: display.Color,
+  max_x: F64
+) -> Canvas {
+  const baseline_y = y + ttf.ascent_px(font, f64_of_int(px_size))
+  var cursor_x = x
+  var buf = c.rgb
+  for cp in text_codes(text) {
+    const g = ttf.cached_glyph(font, inout cache, cp, px_size)
+    if cursor_x + g.advance_px > max_x + 2.0 {
+      break
+    }
+    if g.width > 0 && g.height > 0 {
+      const gx0 = int_of_f64(f64_round(cursor_x)) + g.offset_x
+      const gy0 = int_of_f64(f64_round(baseline_y)) + g.offset_y
+      var gy = 0
+      while gy < g.height {
+        const ty = gy0 + gy
+        if ty >= clip.y0 && ty < clip.y1 {
+          const dst_row = ty * c.width
+          const src_row = gy * g.width
+          var gx = 0
+          while gx < g.width {
+            const tx = gx0 + gx
+            if tx >= clip.x0 && tx < clip.x1 {
+              const a = int_of_u8(g.alpha[src_row + gx])
+              if a > 0 {
+                buf = blend_buf_alpha(buf, (dst_row + tx) * 3, col, a)
+              }
+            }
+            gx += 1
+          }
+        }
+        gy += 1
+      }
+    }
+    cursor_x += g.advance_px
+  }
+  return Canvas { ..c, rgb: buf }
+}
+
+/// Rasterizes a `display.DisplayList` into a `Canvas` at integer DPI `scale` (`1` = 1x, `2` = Retina 2x).
+function rasterize_with_cache(
+  dl: display.DisplayList,
+  font_opt: Option<ttf.Font>,
+  inout cache: Map<Text, ttf.RasterGlyph>,
+  scale: I64
+) -> Canvas {
+  const sc = int_max(1, scale)
+  const fsc = f64_of_int(sc)
+  const cw = int_max(1, dl.width * sc)
+  const ch = int_max(1, dl.height * sc)
+  var c = make_canvas(cw, ch, dl.bg)
+  const full_clip = ClipRect { x0: 0, y0: 0, x1: cw, y1: ch }
+  var clip_stack: List<ClipRect> = [full_clip]
+
+  for cmd in dl.commands {
+    const cur_clip = clip_stack[list_length(clip_stack) - 1]
+    match cmd {
+      display.DrawCmd.ClipPush(x, y, w, h) => {
+        const next_c = intersect_clip(cur_clip, ClipRect {
+          x0: x * sc,
+          y0: y * sc,
+          x1: (x + w) * sc,
+          y1: (y + h) * sc,
+        })
+        clip_stack = list_push(clip_stack, next_c)
+      }
+      display.DrawCmd.ClipPop => {
+        if list_length(clip_stack) > 1 {
+          clip_stack = list_slice(clip_stack, 0, list_length(clip_stack) - 1)
+        }
+      }
+      display.DrawCmd.DropShadow(x, y, w, h, r, blur, oy, col, a) => {
+        c = draw_drop_shadow(c, cur_clip, x * fsc, y * fsc, w * fsc, h * fsc, r * fsc, blur * fsc, oy * fsc, col, a)
+      }
+      display.DrawCmd.FillRoundedRect(x, y, w, h, r, col, a) => {
+        c = draw_fill_rrect(c, cur_clip, x * fsc, y * fsc, w * fsc, h * fsc, r * fsc, col, a)
+      }
+      display.DrawCmd.StrokeRoundedRect(x, y, w, h, r, sw, col, a) => {
+        c = draw_stroke_rrect(c, cur_clip, x * fsc, y * fsc, w * fsc, h * fsc, r * fsc, sw * fsc, col, a)
+      }
+      display.DrawCmd.DrawLine(x0, y0, x1, y1, th, col, a) => {
+        c = draw_aa_line(c, cur_clip, x0 * fsc, y0 * fsc, x1 * fsc, y1 * fsc, th * fsc, col, a)
+      }
+      display.DrawCmd.DrawText(x, y, txt, px, col, mw) => {
+        match font_opt {
+          Some(font) => {
+            c = draw_ttf_text(c, cur_clip, font, inout cache, x * fsc, y * fsc, txt, px * sc, col, (x + mw) * fsc)
+          }
+          None => {
+            const bsc = if px >= 20 { 2 * sc } else { sc }
+            c = draw_bitmap_text(
+              c,
+              cur_clip,
+              int_of_f64(f64_round(x * fsc)),
+              int_of_f64(f64_round((y + 3.0) * fsc)),
+              txt,
+              bsc,
+              col,
+              int_of_f64(f64_round((x + mw) * fsc))
+            )
+          }
+        }
+      }
+    }
+  }
+  return c
+}
+
+/// Rasterizes a `display.DisplayList` at `scale` (creating a fresh glyph cache).
+function rasterize(dl: display.DisplayList, font_opt: Option<ttf.Font>, scale: I64) -> Canvas {
+  var cache: Map<Text, ttf.RasterGlyph> = map_empty()
+  return rasterize_with_cache(dl, font_opt, inout cache, scale)
+}
+
+/// Renders a laid-out `rift-ui` tree onto an RGB `Canvas` (backwards-compatible helper).
+function render_canvas(tree: layout.LayoutTree, dark: Bool, highlight_issues: Bool) -> Canvas {
+  const dl = display.build(tree, dark, "", highlight_issues)
+  return rasterize(dl, None, 1)
+}
+
+/// Blits `src` onto `dst` at `(dx, dy)`.
+function blit(dst: Canvas, src: Canvas, dx: I64, dy: I64) -> Canvas {
+  var buf = dst.rgb
+  var y = 0
+  while y < src.height {
+    const ty = dy + y
+    if ty >= 0 && ty < dst.height {
+      var x = 0
+      while x < src.width {
+        const tx = dx + x
+        if tx >= 0 && tx < dst.width {
+          const soff = (y * src.width + x) * 3
+          const doff = (ty * dst.width + tx) * 3
+          buf = bytes_set(buf, doff, src.rgb[soff])
+          buf = bytes_set(buf, doff + 1, src.rgb[soff + 1])
+          buf = bytes_set(buf, doff + 2, src.rgb[soff + 2])
+        }
+        x += 1
+      }
+    }
+    y += 1
+  }
+  return Canvas { ..dst, rgb: buf }
+}
+
+/// Stitches panels horizontally with Retina headers into a single presentation contact sheet.
+function compose_sheet_with_font(
+  panels: List<SheetPanel>,
+  dark: Bool,
+  font_opt: Option<ttf.Font>,
+  inout cache: Map<Text, ttf.RasterGlyph>
+) -> Canvas {
+  const n = list_length(panels)
+  if n == 0 {
+    return make_canvas(16, 16, display.rgb(0, 0, 0))
+  }
+  const pal = if dark { display.dark_palette() } else { display.light_palette() }
+  const outer = 28
+  const gap = 24
+  const header_h = 38
+  var total_w = outer * 2 + gap * (n - 1)
+  var max_h = 0
+  for p in panels {
+    total_w += p.canvas.width
+    if p.canvas.height > max_h {
+      max_h = p.canvas.height
+    }
+  }
+  const total_h = outer * 2 + header_h + max_h
+  var out = make_canvas(total_w, total_h, if dark { display.rgb(14, 14, 18) } else { display.rgb(232, 236, 242) })
+  const full_clip = ClipRect { x0: 0, y0: 0, x1: total_w, y1: total_h }
+  var cx = outer
+  for p in panels {
+    match font_opt {
+      Some(font) => {
+        out = draw_ttf_text(out, full_clip, font, inout cache, f64_of_int(cx + 2), f64_of_int(outer + 4), p.title, 18, pal.text, f64_of_int(cx + p.canvas.width))
+      }
+      None => {
+        out = draw_bitmap_text(out, full_clip, cx + 2, outer + 10, p.title, 1, pal.text, cx + p.canvas.width)
+      }
+    }
+    out = blit(out, p.canvas, cx, outer + header_h)
+    out = draw_stroke_rrect(out, full_clip, f64_of_int(cx), f64_of_int(outer + header_h), f64_of_int(p.canvas.width), f64_of_int(p.canvas.height), 0.0, 1.0, pal.border, 1.0)
+    cx += p.canvas.width + gap
+  }
+  return out
+}
+
+function compose_sheet(panels: List<SheetPanel>, dark: Bool) -> Canvas {
+  var cache: Map<Text, ttf.RasterGlyph> = map_empty()
+  return compose_sheet_with_font(panels, dark, None, inout cache)
+}
+
+// --- Zero-dependency Pure-Rift 8-bit RGB PNG encoder ---
+
+function crc32_step(crc: I64, byte_val: I64) -> I64 {
+  var c = crc ^ byte_val
+  var bit = 0
+  while bit < 8 {
+    if (c & 1) != 0 {
+      c = ((c >> 1) & 2147483647) ^ 3988292384
+    } else {
+      c = (c >> 1) & 2147483647
+    }
+    bit += 1
+  }
+  return c
+}
+
+function crc32(data: Bytes) -> U32 {
+  var c = 4294967295
+  const n = bytes_length(data)
+  var i = 0
+  while i < n {
+    c = crc32_step(c, int_of_u8(data[i]))
+    i += 1
+  }
+  return u32_wrap(c ^ 4294967295)
+}
+
+function make_chunk(kind: Text, payload: Bytes) -> Bytes {
+  const kind_bytes = bytes_of_text(kind)
+  const crc_input = bytes_concat(kind_bytes, payload)
+  var out = bytes_empty()
+  out = bytes_push_u32_be(out, u32_wrap(bytes_length(payload)))
+  out = bytes_concat(out, crc_input)
+  out = bytes_push_u32_be(out, crc32(crc_input))
+  return out
+}
+
+/// Encodes `Canvas` as a standard 8-bit RGB PNG byte stream.
+function encode_png(c: Canvas) -> Bytes
+requires c.width > 0
+requires c.height > 0
+{
+  const sig: List<U8> = [137, 80, 78, 71, 13, 10, 26, 10]
+  var out = bytes_of_list(sig)
+
+  var ihdr = bytes_empty()
+  ihdr = bytes_push_u32_be(ihdr, u32_wrap(c.width))
+  ihdr = bytes_push_u32_be(ihdr, u32_wrap(c.height))
+  ihdr = bytes_push(ihdr, u8_wrap(8))
+  ihdr = bytes_push(ihdr, u8_wrap(2))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  out = bytes_concat(out, make_chunk("IHDR", ihdr))
+
+  const row_bytes = c.width * 3
+  var raw = bytes_empty()
+  var s1 = 1
+  var s2 = 0
+  var r = 0
+  while r < c.height {
+    raw = bytes_push(raw, u8_wrap(0))
+    s2 = (s2 + s1) % 65521
+    const base = r * row_bytes
+    const slice = bytes_slice(c.rgb, base, base + row_bytes)
+    raw = bytes_concat(raw, slice)
+    var k = 0
+    while k < row_bytes {
+      s1 = (s1 + int_of_u8(slice[k])) % 65521
+      s2 = (s2 + s1) % 65521
+      k += 1
+    }
+    r += 1
+  }
+
+  const z_hdr: List<U8> = [120, 1]
+  var zlib = bytes_of_list(z_hdr)
+  const total_raw = bytes_length(raw)
+  var off = 0
+  while off < total_raw {
+    const block_len = int_min(65535, total_raw - off)
+    const is_final = (off + block_len) >= total_raw
+    const nlen = 65535 - block_len
+    zlib = bytes_push(zlib, if is_final { u8_wrap(1) } else { u8_wrap(0) })
+    zlib = bytes_push_u16_le(zlib, block_len)
+    zlib = bytes_push_u16_le(zlib, nlen)
+    zlib = bytes_concat(zlib, bytes_slice(raw, off, off + block_len))
+    off += block_len
+  }
+
+  zlib = bytes_push_u32_be(zlib, u32_wrap((s2 << 16) | s1))
+  out = bytes_concat(out, make_chunk("IDAT", zlib))
+  out = bytes_concat(out, make_chunk("IEND", bytes_empty()))
+  return out
+}
+
+/// Renders a `rift-ui` node tree directly to PNG bytes at viewport `vp` (pure fallback font).
+function render_png(root: node.Node, vp: layout.Viewport, dark: Bool, highlight_issues: Bool) -> Bytes {
+  const lt = layout.compute(root, vp)
+  const dl = display.build(lt, dark, "", highlight_issues)
+  return encode_png(rasterize(dl, None, 1))
+}
+
+function verify_sdf_preview_png() -> Bool
+example verify_sdf_preview_png()
+{
+  const ui = node.card("c", style.Space.Md, [
+    node.heading("h", 2, "Rift SDF"),
+    node.button("b", "go", style.Tone.Primary, "Go", false),
+  ])
+  const png = render_png(ui, layout.card_viewport(120, 90), true, true)
+  const sig: List<U8> = [137, 80, 78, 71, 13, 10, 26, 10]
+  return bytes_length(png) > 100 && bytes_starts_with(png, bytes_of_list(sig))
+}

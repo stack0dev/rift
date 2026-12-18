@@ -1,0 +1,745 @@
+module ttf
+
+/// Parsed TrueType (.ttf) SFNT font ready for exact glyph metrics and anti-aliased rasterization.
+type Font = record {
+  data: Bytes
+  units_per_em: I64
+  ascent: I64
+  descent: I64
+  line_gap: I64
+  num_hmetrics: I64
+  num_glyphs: I64
+  loca_is_long: Bool
+  cmap_off: I64
+  cmap_format: I64
+  hmtx_off: I64
+  loca_off: I64
+  glyf_off: I64
+}
+
+/// Cached anti-aliased 8-bit alpha glyph bitmap at a given pixel size.
+type RasterGlyph = record {
+  width: I64
+  height: I64
+  offset_x: I64
+  offset_y: I64
+  advance_px: F64
+  alpha: Bytes
+}
+
+/// Directed line segment in pixel coordinates (y downward from baseline).
+type Edge = record {
+  x0: F64
+  y0: F64
+  x1: F64
+  y1: F64
+}
+
+type Pt = record {
+  x: F64
+  y: F64
+  on_curve: Bool
+}
+
+type Crossing = record {
+  x: F64
+  dir: I64
+}
+
+function read_u16_be(b: Bytes, off: I64) -> I64 {
+  if off < 0 || off + 2 > bytes_length(b) {
+    return 0
+  }
+  return bytes_u16_be(b, off)
+}
+
+function read_i16_be(b: Bytes, off: I64) -> I64 {
+  const u = read_u16_be(b, off)
+  if u >= 32768 {
+    return u - 65536
+  }
+  return u
+}
+
+function read_u32_be(b: Bytes, off: I64) -> I64 {
+  if off < 0 || off + 4 > bytes_length(b) {
+    return 0
+  }
+  return int_of_u32(bytes_u32_be(b, off))
+}
+
+function read_tag(b: Bytes, off: I64) -> Text {
+  if off < 0 || off + 4 > bytes_length(b) {
+    return ""
+  }
+  return text_of_bytes_lossy(bytes_slice(b, off, off + 4))
+}
+
+/// Finds the best Unicode `cmap` subtable (prefers format 12, then format 4).
+type CmapPick = record {
+  offset: I64
+  format: I64
+}
+
+function find_cmap_subtable(b: Bytes, cmap_table: I64) -> Option<CmapPick> {
+  const num_sub = read_u16_be(b, cmap_table + 2)
+  var best_off = -1
+  var best_fmt = -1
+  var i = 0
+  while i < num_sub {
+    const rec = cmap_table + 4 + i * 8
+    const pid = read_u16_be(b, rec)
+    const eid = read_u16_be(b, rec + 2)
+    const sub_off = cmap_table + read_u32_be(b, rec + 4)
+    const fmt = read_u16_be(b, sub_off)
+    const is_unicode = pid == 0 || (pid == 3 && (eid == 1 || eid == 10))
+    if is_unicode {
+      if fmt == 12 {
+        return Some(CmapPick { offset: sub_off, format: 12 })
+      }
+      if fmt == 4 && best_fmt != 4 {
+        best_off = sub_off
+        best_fmt = 4
+      }
+    }
+    i += 1
+  }
+  if best_off >= 0 {
+    return Some(CmapPick { offset: best_off, format: best_fmt })
+  }
+  return None
+}
+
+/// Parses an in-memory TrueType (`.ttf`) font byte buffer.
+function parse_font(data: Bytes) -> Result<Font, Text> {
+  const n = bytes_length(data)
+  if n < 12 {
+    return Err("TTF file too short")
+  }
+  const num_tables = read_u16_be(data, 4)
+  var head_off = -1
+  var hhea_off = -1
+  var maxp_off = -1
+  var hmtx_off = -1
+  var loca_off = -1
+  var glyf_off = -1
+  var cmap_table = -1
+
+  var i = 0
+  while i < num_tables {
+    const rec = 12 + i * 16
+    if rec + 16 > n {
+      break
+    }
+    const tag = read_tag(data, rec)
+    const off = read_u32_be(data, rec + 8)
+    if tag == "head" { head_off = off }
+    if tag == "hhea" { hhea_off = off }
+    if tag == "maxp" { maxp_off = off }
+    if tag == "hmtx" { hmtx_off = off }
+    if tag == "loca" { loca_off = off }
+    if tag == "glyf" { glyf_off = off }
+    if tag == "cmap" { cmap_table = off }
+    i += 1
+  }
+
+  if head_off < 0 || hhea_off < 0 || maxp_off < 0 || hmtx_off < 0 || loca_off < 0 || glyf_off < 0 || cmap_table < 0 {
+    return Err("TTF is missing required TrueType tables (head/hhea/maxp/hmtx/loca/glyf/cmap)")
+  }
+
+  const cmap_pick = match find_cmap_subtable(data, cmap_table) {
+    Some(p) => p
+    None => { return Err("TTF has no supported Unicode cmap subtable (format 4 or 12)") }
+  }
+
+  const upem = read_u16_be(data, head_off + 18)
+  if upem <= 0 {
+    return Err("TTF has invalid unitsPerEm")
+  }
+  const loca_fmt = read_i16_be(data, head_off + 50)
+  const ascent = read_i16_be(data, hhea_off + 4)
+  const descent = read_i16_be(data, hhea_off + 6)
+  const line_gap = read_i16_be(data, hhea_off + 8)
+  const num_hmetrics = read_u16_be(data, hhea_off + 34)
+  const num_glyphs = read_u16_be(data, maxp_off + 4)
+
+  return Ok(Font {
+    data: data,
+    units_per_em: upem,
+    ascent: ascent,
+    descent: descent,
+    line_gap: line_gap,
+    num_hmetrics: num_hmetrics,
+    num_glyphs: num_glyphs,
+    loca_is_long: loca_fmt != 0,
+    cmap_off: cmap_pick.offset,
+    cmap_format: cmap_pick.format,
+    hmtx_off: hmtx_off,
+    loca_off: loca_off,
+    glyf_off: glyf_off,
+  })
+}
+
+/// Loads and parses a `.ttf` font file from disk.
+function load_font(path: Text) -> Result<Font, Text>
+effects { fs }
+{
+  const raw = file_read_bytes(path)?
+  return parse_font(raw)
+}
+
+/// Loads the best available macOS/Linux system sans-serif TrueType font if present.
+function load_system_sans() -> Option<Font>
+effects { fs }
+{
+  const candidates: List<Text> = [
+    "/System/Library/Fonts/SFNS.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/System/Library/Fonts/Supplemental/Verdana.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+  ]
+  for path in candidates {
+    if file_exists(path) {
+      match load_font(path) {
+        Ok(f) => return Some(f)
+        Err(_) => {}
+      }
+    }
+  }
+  return None
+}
+
+/// Maps a Unicode codepoint `cp` to its TrueType glyph index (0 = `.notdef`).
+function glyph_index(font: Font, cp: I64) -> I64 {
+  const b = font.data
+  if font.cmap_format == 12 {
+    const ngroups = read_u32_be(b, font.cmap_off + 12)
+    var lo = 0
+    var hi = ngroups - 1
+    while lo <= hi {
+      const mid = lo + (hi - lo) / 2
+      const g_off = font.cmap_off + 16 + mid * 12
+      const start_c = read_u32_be(b, g_off)
+      const end_c = read_u32_be(b, g_off + 4)
+      if cp < start_c {
+        hi = mid - 1
+      } else if cp > end_c {
+        lo = mid + 1
+      } else {
+        const start_gid = read_u32_be(b, g_off + 8)
+        return start_gid + (cp - start_c)
+      }
+    }
+    return 0
+  }
+  // Format 4 (BMP)
+  if cp > 65535 {
+    return 0
+  }
+  const seg_count = read_u16_be(b, font.cmap_off + 6) / 2
+  const end_base = font.cmap_off + 14
+  const start_base = end_base + seg_count * 2 + 2
+  const delta_base = start_base + seg_count * 2
+  const range_base = delta_base + seg_count * 2
+
+  var lo = 0
+  var hi = seg_count - 1
+  while lo <= hi {
+    const mid = lo + (hi - lo) / 2
+    const end_c = read_u16_be(b, end_base + mid * 2)
+    if cp > end_c {
+      lo = mid + 1
+    } else {
+      const start_c = read_u16_be(b, start_base + mid * 2)
+      if cp < start_c {
+        hi = mid - 1
+      } else {
+        const range_off = read_u16_be(b, range_base + mid * 2)
+        if range_off == 0 {
+          const delta = read_i16_be(b, delta_base + mid * 2)
+          return (cp + delta) & 65535
+        }
+        const entry_addr = range_base + mid * 2 + range_off + (cp - start_c) * 2
+        const gid = read_u16_be(b, entry_addr)
+        if gid == 0 {
+          return 0
+        }
+        const delta = read_i16_be(b, delta_base + mid * 2)
+        return (gid + delta) & 65535
+      }
+    }
+  }
+  return 0
+}
+
+/// Returns horizontal advance width in font units for `gid`.
+function advance_units(font: Font, gid: I64) -> I64 {
+  if font.num_hmetrics <= 0 {
+    return font.units_per_em / 2
+  }
+  const idx = if gid < font.num_hmetrics { gid } else { font.num_hmetrics - 1 }
+  return read_u16_be(font.data, font.hmtx_off + idx * 4)
+}
+
+/// Computes pixel scale factor for a target pixel em height `px_size`.
+function scale_for_px(font: Font, px_size: F64) -> F64 => px_size / f64_of_int(font.units_per_em)
+
+/// Returns font ascent in pixels at `px_size`.
+function ascent_px(font: Font, px_size: F64) -> F64 => f64_of_int(font.ascent) * scale_for_px(font, px_size)
+
+/// Measures exact pixel width of `text` at `px_size`.
+function measure_text(font: Font, text: Text, px_size: F64) -> F64 {
+  const sc = scale_for_px(font, px_size)
+  var sum = 0
+  for cp in text_codes(text) {
+    sum += advance_units(font, glyph_index(font, cp))
+  }
+  return f64_of_int(sum) * sc
+}
+
+function glyph_byte_offset(font: Font, gid: I64) -> I64 {
+  if gid < 0 || gid > font.num_glyphs {
+    return -1
+  }
+  if font.loca_is_long {
+    return font.glyf_off + read_u32_be(font.data, font.loca_off + gid * 4)
+  }
+  return font.glyf_off + read_u16_be(font.data, font.loca_off + gid * 2) * 2
+}
+
+/// Flattens a quadratic Bézier `(p0, ctrl, p1)` into `steps` directed edges.
+function push_quad_edges(edges0: List<Edge>, x0: F64, y0: F64, cx: F64, cy: F64, x1: F64, y1: F64, steps: I64) -> List<Edge> {
+  var edges = edges0
+  var px = x0
+  var py = y0
+  var s = 1
+  const fs = f64_of_int(steps)
+  while s <= steps {
+    const t = f64_of_int(s) / fs
+    const omt = 1.0 - t
+    const nx = omt * omt * x0 + 2.0 * omt * t * cx + t * t * x1
+    const ny = omt * omt * y0 + 2.0 * omt * t * cy + t * t * y1
+    if ny != py {
+      edges = list_push(edges, Edge { x0: px, y0: py, x1: nx, y1: ny })
+    }
+    px = nx
+    py = ny
+    s += 1
+  }
+  return edges
+}
+
+/// Converts a single closed TrueType contour (with implied midpoints) into pixel-space edges.
+function contour_to_edges(pts: List<Pt>, edges0: List<Edge>) -> List<Edge> {
+  const n = list_length(pts)
+  if n < 2 {
+    return edges0
+  }
+  var edges = edges0
+  // Find starting on-curve point (or midpoint between last and first if both off-curve)
+  var sx = 0.0
+  var sy = 0.0
+  var start_idx = 0
+  if pts[0].on_curve {
+    sx = pts[0].x
+    sy = pts[0].y
+    start_idx = 1
+  } else if pts[n - 1].on_curve {
+    sx = pts[n - 1].x
+    sy = pts[n - 1].y
+    start_idx = 0
+  } else {
+    sx = (pts[n - 1].x + pts[0].x) * 0.5
+    sy = (pts[n - 1].y + pts[0].y) * 0.5
+    start_idx = 0
+  }
+
+  var cur_x = sx
+  var cur_y = sy
+  var has_ctrl = false
+  var ctrl_x = 0.0
+  var ctrl_y = 0.0
+
+  var step = 0
+  while step < n {
+    const idx = (start_idx + step) % n
+    const p = pts[idx]
+    if p.on_curve {
+      if has_ctrl {
+        edges = push_quad_edges(edges, cur_x, cur_y, ctrl_x, ctrl_y, p.x, p.y, 5)
+        has_ctrl = false
+      } else if p.y != cur_y {
+        edges = list_push(edges, Edge { x0: cur_x, y0: cur_y, x1: p.x, y1: p.y })
+      }
+      cur_x = p.x
+      cur_y = p.y
+    } else {
+      if has_ctrl {
+        // Implied midpoint on-curve point between two consecutive off-curve control points
+        const mx = (ctrl_x + p.x) * 0.5
+        const my = (ctrl_y + p.y) * 0.5
+        edges = push_quad_edges(edges, cur_x, cur_y, ctrl_x, ctrl_y, mx, my, 5)
+        cur_x = mx
+        cur_y = my
+      }
+      ctrl_x = p.x
+      ctrl_y = p.y
+      has_ctrl = true
+    }
+    step += 1
+  }
+
+  // Close contour back to `(sx, sy)`
+  if has_ctrl {
+    edges = push_quad_edges(edges, cur_x, cur_y, ctrl_x, ctrl_y, sx, sy, 5)
+  } else if sy != cur_y {
+    edges = list_push(edges, Edge { x0: cur_x, y0: cur_y, x1: sx, y1: sy })
+  }
+  return edges
+}
+
+/// Extracts transformed pixel-space edges for `gid` (`y` inverted so downward is positive).
+function collect_glyph_edges(
+  font: Font,
+  gid: I64,
+  scale: F64,
+  dx: F64,
+  dy: F64,
+  m00: F64,
+  m01: F64,
+  m10: F64,
+  m11: F64,
+  depth: I64,
+  edges0: List<Edge>
+) -> List<Edge> {
+  if depth > 6 || gid < 0 || gid >= font.num_glyphs {
+    return edges0
+  }
+  const off = glyph_byte_offset(font, gid)
+  const next_off = glyph_byte_offset(font, gid + 1)
+  if off < 0 || next_off <= off || off + 10 > bytes_length(font.data) {
+    return edges0
+  }
+  const b = font.data
+  const num_contours = read_i16_be(b, off)
+  var edges = edges0
+
+  if num_contours > 0 {
+    var end_pts: List<I64> = []
+    var c = 0
+    while c < num_contours {
+      end_pts = list_push(end_pts, read_u16_be(b, off + 10 + c * 2))
+      c += 1
+    }
+    const total_pts = end_pts[num_contours - 1] + 1
+    const inst_len_off = off + 10 + num_contours * 2
+    const inst_len = read_u16_be(b, inst_len_off)
+    var pos = inst_len_off + 2 + inst_len
+
+    // Decode flags
+    var flags: List<I64> = []
+    while list_length(flags) < total_pts && pos < next_off {
+      const fl = int_of_u8(b[pos])
+      pos += 1
+      flags = list_push(flags, fl)
+      if (fl & 8) != 0 && pos < next_off {
+        const rep = int_of_u8(b[pos])
+        pos += 1
+        var r = 0
+        while r < rep && list_length(flags) < total_pts {
+          flags = list_push(flags, fl)
+          r += 1
+        }
+      }
+    }
+    if list_length(flags) < total_pts {
+      return edges
+    }
+
+    // Decode X coordinates
+    var xs: List<I64> = []
+    var cur_x = 0
+    var i = 0
+    while i < total_pts {
+      const fl = flags[i]
+      if (fl & 2) != 0 {
+        const v = int_of_u8(b[pos])
+        pos += 1
+        if (fl & 16) != 0 { cur_x += v } else { cur_x -= v }
+      } else if (fl & 16) == 0 {
+        cur_x += read_i16_be(b, pos)
+        pos += 2
+      }
+      xs = list_push(xs, cur_x)
+      i += 1
+    }
+
+    // Decode Y coordinates
+    var ys: List<I64> = []
+    var cur_y = 0
+    i = 0
+    while i < total_pts {
+      const fl = flags[i]
+      if (fl & 4) != 0 {
+        const v = int_of_u8(b[pos])
+        pos += 1
+        if (fl & 32) != 0 { cur_y += v } else { cur_y -= v }
+      } else if (fl & 32) == 0 {
+        cur_y += read_i16_be(b, pos)
+        pos += 2
+      }
+      ys = list_push(ys, cur_y)
+      i += 1
+    }
+
+    // Build pixel-space contours
+    var start_pt = 0
+    c = 0
+    while c < num_contours {
+      const end_pt = end_pts[c]
+      var pts: List<Pt> = []
+      var k = start_pt
+      while k <= end_pt {
+        const fx = f64_of_int(xs[k])
+        const fy = f64_of_int(ys[k])
+        const tx = (m00 * fx + m01 * fy + dx) * scale
+        const ty = -(m10 * fx + m11 * fy + dy) * scale
+        pts = list_push(pts, Pt { x: tx, y: ty, on_curve: (flags[k] & 1) != 0 })
+        k += 1
+      }
+      edges = contour_to_edges(pts, edges)
+      start_pt = end_pt + 1
+      c += 1
+    }
+    return edges
+  }
+
+  // Compound glyph (`num_contours < 0`)
+  if num_contours < 0 {
+    var pos = off + 10
+    var more = true
+    while more && pos + 4 <= next_off {
+      const fl = read_u16_be(b, pos)
+      const sub_gid = read_u16_be(b, pos + 2)
+      pos += 4
+      var arg1 = 0
+      var arg2 = 0
+      if (fl & 1) != 0 {
+        arg1 = read_i16_be(b, pos)
+        arg2 = read_i16_be(b, pos + 2)
+        pos += 4
+      } else {
+        var a1 = int_of_u8(b[pos])
+        if a1 >= 128 { a1 -= 256 }
+        var a2 = int_of_u8(b[pos + 1])
+        if a2 >= 128 { a2 -= 256 }
+        arg1 = a1
+        arg2 = a2
+        pos += 2
+      }
+      var cdx = 0.0
+      var cdy = 0.0
+      if (fl & 2) != 0 {
+        cdx = f64_of_int(arg1)
+        cdy = f64_of_int(arg2)
+      }
+      var c00 = 1.0
+      var c01 = 0.0
+      var c10 = 0.0
+      var c11 = 1.0
+      if (fl & 8) != 0 {
+        const sc = f64_of_int(read_i16_be(b, pos)) / 16384.0
+        c00 = sc
+        c11 = sc
+        pos += 2
+      } else if (fl & 64) != 0 {
+        c00 = f64_of_int(read_i16_be(b, pos)) / 16384.0
+        c11 = f64_of_int(read_i16_be(b, pos + 2)) / 16384.0
+        pos += 4
+      } else if (fl & 128) != 0 {
+        c00 = f64_of_int(read_i16_be(b, pos)) / 16384.0
+        c01 = f64_of_int(read_i16_be(b, pos + 2)) / 16384.0
+        c10 = f64_of_int(read_i16_be(b, pos + 4)) / 16384.0
+        c11 = f64_of_int(read_i16_be(b, pos + 6)) / 16384.0
+        pos += 8
+      }
+      edges = collect_glyph_edges(
+        font,
+        sub_gid,
+        scale,
+        dx + m00 * cdx + m01 * cdy,
+        dy + m10 * cdx + m11 * cdy,
+        m00 * c00 + m01 * c10,
+        m00 * c01 + m01 * c11,
+        m10 * c00 + m11 * c10,
+        m10 * c01 + m11 * c11,
+        depth + 1,
+        edges
+      )
+      more = (fl & 32) != 0
+    }
+  }
+  return edges
+}
+
+function sort_crossings(xs0: List<Crossing>) -> List<Crossing> {
+  // Insertion sort (usually 2..6 crossings per scanline)
+  var xs = xs0
+  const n = list_length(xs)
+  var i = 1
+  while i < n {
+    const key = xs[i]
+    var j = i - 1
+    while j >= 0 && xs[j].x > key.x {
+      xs = list_set(xs, j + 1, xs[j])
+      j -= 1
+    }
+    xs = list_set(xs, j + 1, key)
+    i += 1
+  }
+  return xs
+}
+
+/// Rasterizes codepoint `cp` at `px_size` using 4x vertical + exact horizontal analytic AA.
+function rasterize_codepoint(font: Font, cp: I64, px_size: I64) -> RasterGlyph {
+  const gid = glyph_index(font, cp)
+  const fpx = f64_of_int(int_max(6, px_size))
+  const sc = scale_for_px(font, fpx)
+  const adv = f64_of_int(advance_units(font, gid)) * sc
+
+  const edges = collect_glyph_edges(font, gid, sc, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0, [])
+  if list_length(edges) == 0 {
+    return RasterGlyph {
+      width: 0,
+      height: 0,
+      offset_x: 0,
+      offset_y: 0,
+      advance_px: adv,
+      alpha: bytes_empty(),
+    }
+  }
+
+  // Compute tight pixel bounding box
+  var min_x = edges[0].x0
+  var max_x = edges[0].x0
+  var min_y = edges[0].y0
+  var max_y = edges[0].y0
+  for e in edges {
+    min_x = f64_min(min_x, f64_min(e.x0, e.x1))
+    max_x = f64_max(max_x, f64_max(e.x0, e.x1))
+    min_y = f64_min(min_y, f64_min(e.y0, e.y1))
+    max_y = f64_max(max_y, f64_max(e.y0, e.y1))
+  }
+
+  const ix0 = int_of_f64(f64_floor(min_x)) - 1
+  const iy0 = int_of_f64(f64_floor(min_y)) - 1
+  const ix1 = int_of_f64(f64_ceil(max_x)) + 1
+  const iy1 = int_of_f64(f64_ceil(max_y)) + 1
+  const w = int_max(1, ix1 - ix0)
+  const h = int_max(1, iy1 - iy0)
+
+  var alpha_list: List<U8> = []
+  var row_cov_zero: List<F64> = []
+  var zi = 0
+  while zi < w {
+    row_cov_zero = list_push(row_cov_zero, 0.0)
+    zi += 1
+  }
+
+  var py = 0
+  while py < h {
+    var cov = row_cov_zero
+    var sub = 0
+    while sub < 4 {
+      const sy = f64_of_int(iy0 + py) + (f64_of_int(sub) + 0.5) * 0.25
+      var crossings: List<Crossing> = []
+      for e in edges {
+        const y_lo = f64_min(e.y0, e.y1)
+        const y_hi = f64_max(e.y0, e.y1)
+        if sy >= y_lo && sy < y_hi {
+          const dy = e.y1 - e.y0
+          if dy != 0.0 {
+            const t = (sy - e.y0) / dy
+            const cx = e.x0 + t * (e.x1 - e.x0) - f64_of_int(ix0)
+            const dir = if dy > 0.0 { 1 } else { -1 }
+            crossings = list_push(crossings, Crossing { x: cx, dir: dir })
+          }
+        }
+      }
+      if list_length(crossings) >= 2 {
+        const sorted = sort_crossings(crossings)
+        var winding = 0
+        var span_start = 0.0
+        for cr in sorted {
+          const prev_w = winding
+          winding += cr.dir
+          if prev_w == 0 && winding != 0 {
+            span_start = cr.x
+          } else if prev_w != 0 && winding == 0 {
+            const x_a = f64_max(0.0, span_start)
+            const x_b = f64_min(f64_of_int(w), cr.x)
+            if x_b > x_a {
+              const p0 = int_of_f64(f64_floor(x_a))
+              const p1 = int_min(w - 1, int_of_f64(f64_floor(x_b)))
+              var px = p0
+              while px <= p1 {
+                const seg_lo = f64_max(x_a, f64_of_int(px))
+                const seg_hi = f64_min(x_b, f64_of_int(px + 1))
+                if seg_hi > seg_lo {
+                  cov = list_set(cov, px, cov[px] + (seg_hi - seg_lo) * 0.25)
+                }
+                px += 1
+              }
+            }
+          }
+        }
+      }
+      sub += 1
+    }
+
+    var px = 0
+    while px < w {
+      const a = int_clamp(int_of_f64(f64_round(f64_min(1.0, f64_max(0.0, cov[px])) * 255.0)), 0, 255)
+      alpha_list = list_push(alpha_list, u8_wrap(a))
+      px += 1
+    }
+    py += 1
+  }
+
+  return RasterGlyph {
+    width: w,
+    height: h,
+    offset_x: ix0,
+    offset_y: iy0,
+    advance_px: adv,
+    alpha: bytes_of_list(alpha_list),
+  }
+}
+
+/// Looks up or rasterizes a glyph into `cache`, keyed by `"{px_size}:{cp}"`.
+function cached_glyph(
+  font: Font,
+  inout cache: Map<Text, RasterGlyph>,
+  cp: I64,
+  px_size: I64
+) -> RasterGlyph {
+  const key = f"{px_size}:{cp}"
+  match map_get(cache, key) {
+    Some(g) => return g
+    None => {
+      const g = rasterize_codepoint(font, cp, px_size)
+      cache = map_set(cache, key, g)
+      return g
+    }
+  }
+}
+
+function verify_ttf_edge_raster() -> Bool
+example verify_ttf_edge_raster()
+{
+  // Smoke-test quadratic flattening + crossing sort purely without filesystem access
+  const edges = push_quad_edges([], 0.0, 0.0, 5.0, 0.0, 10.0, 10.0, 4)
+  const sorted = sort_crossings([Crossing { x: 8.5, dir: -1 }, Crossing { x: 2.0, dir: 1 }])
+  return list_length(edges) == 4 && sorted[0].x == 2.0 && sorted[1].x == 8.5
+}

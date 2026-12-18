@@ -1,0 +1,450 @@
+module display
+
+import layout
+import std_json
+import ttf
+
+/// 8-bit sRGB color.
+type Color = record {
+  r: I64
+  g: I64
+  b: I64
+}
+
+/// Semantic color palette shared by both CPU headless rasterization and native GPU hosts.
+type Palette = record {
+  bg: Color
+  surface: Color
+  surface_alt: Color
+  shadow: Color
+  border: Color
+  text: Color
+  text_muted: Color
+  text_on_accent: Color
+  primary: Color
+  primary_soft: Color
+  primary_text: Color
+  danger: Color
+  danger_soft: Color
+  success: Color
+  success_soft: Color
+  warning: Color
+  warning_soft: Color
+  muted_btn: Color
+  disabled_bg: Color
+  disabled_text: Color
+  divider: Color
+  scrim: Color
+  focus_ring: Color
+  error_outline: Color
+}
+
+/// Backend-agnostic 2D drawing command.
+/// Consumed identically by `preview.rift` (CPU SDF rasterizer) and native Metal/WebGPU hosts.
+type DrawCmd = union {
+  FillRoundedRect(F64, F64, F64, F64, F64, Color, F64)
+  StrokeRoundedRect(F64, F64, F64, F64, F64, F64, Color, F64)
+  DropShadow(F64, F64, F64, F64, F64, F64, F64, Color, F64)
+  DrawText(F64, F64, Text, I64, Color, F64)
+  DrawLine(F64, F64, F64, F64, F64, Color, F64)
+  ClipPush(I64, I64, I64, I64)
+  ClipPop
+}
+
+/// Complete scene description in logical points for a single frame.
+type DisplayList = record {
+  width: I64
+  height: I64
+  bg: Color
+  commands: List<DrawCmd>
+}
+
+function rgb(r: I64, g: I64, b: I64) -> Color => Color { r: r, g: g, b: b }
+
+function light_palette() -> Palette => Palette {
+  bg: rgb(243, 245, 249),
+  surface: rgb(255, 255, 255),
+  surface_alt: rgb(248, 250, 252),
+  shadow: rgb(15, 23, 42),
+  border: rgb(220, 226, 235),
+  text: rgb(15, 23, 42),
+  text_muted: rgb(100, 116, 139),
+  text_on_accent: rgb(255, 255, 255),
+  primary: rgb(37, 99, 235),
+  primary_soft: rgb(219, 234, 254),
+  primary_text: rgb(29, 78, 216),
+  danger: rgb(220, 38, 38),
+  danger_soft: rgb(254, 226, 226),
+  success: rgb(22, 163, 74),
+  success_soft: rgb(220, 252, 231),
+  warning: rgb(217, 119, 6),
+  warning_soft: rgb(254, 243, 199),
+  muted_btn: rgb(241, 245, 249),
+  disabled_bg: rgb(226, 232, 240),
+  disabled_text: rgb(148, 163, 184),
+  divider: rgb(226, 232, 240),
+  scrim: rgb(15, 23, 42),
+  focus_ring: rgb(59, 130, 246),
+  error_outline: rgb(239, 68, 68),
+}
+
+function dark_palette() -> Palette => Palette {
+  bg: rgb(10, 10, 13),
+  surface: rgb(24, 24, 28),
+  surface_alt: rgb(32, 32, 38),
+  shadow: rgb(0, 0, 0),
+  border: rgb(52, 52, 62),
+  text: rgb(244, 244, 246),
+  text_muted: rgb(158, 160, 172),
+  text_on_accent: rgb(255, 255, 255),
+  primary: rgb(59, 130, 246),
+  primary_soft: rgb(30, 58, 138),
+  primary_text: rgb(191, 219, 254),
+  danger: rgb(220, 38, 38),
+  danger_soft: rgb(69, 10, 10),
+  success: rgb(34, 197, 94),
+  success_soft: rgb(20, 83, 45),
+  warning: rgb(245, 158, 11),
+  warning_soft: rgb(69, 26, 3),
+  muted_btn: rgb(39, 39, 47),
+  disabled_bg: rgb(36, 36, 44),
+  disabled_text: rgb(113, 113, 126),
+  divider: rgb(45, 45, 55),
+  scrim: rgb(0, 0, 0),
+  focus_ring: rgb(96, 165, 250),
+  error_outline: rgb(248, 113, 113),
+}
+
+function tone_accent(pal: Palette, tone: Text) -> Color {
+  if tone == "primary" { return pal.primary }
+  if tone == "danger" { return pal.danger }
+  if tone == "success" { return pal.success }
+  if tone == "warning" { return pal.warning }
+  if tone == "muted" { return pal.muted_btn }
+  return pal.surface_alt
+}
+
+function tone_soft(pal: Palette, tone: Text) -> Color {
+  if tone == "primary" { return pal.primary_soft }
+  if tone == "danger" { return pal.danger_soft }
+  if tone == "success" { return pal.success_soft }
+  if tone == "warning" { return pal.warning_soft }
+  return pal.muted_btn
+}
+
+function tone_text(pal: Palette, tone: Text) -> Color {
+  if tone == "primary" { return pal.primary }
+  if tone == "danger" { return pal.danger }
+  if tone == "success" { return pal.success }
+  if tone == "warning" { return pal.warning }
+  if tone == "muted" { return pal.text_muted }
+  return pal.text
+}
+
+function emit_box_cmds(
+  cmds0: List<DrawCmd>,
+  b: layout.LayoutBox,
+  pal: Palette,
+  dark: Bool,
+  focus_action: Text,
+  vp_w: I64,
+  vp_h: I64,
+  font_opt: Option<ttf.Font>
+) -> List<DrawCmd> {
+  var cmds = cmds0
+  const x = f64_of_int(b.rect.x)
+  const y = f64_of_int(b.rect.y)
+  const w = f64_of_int(b.rect.w)
+  const h = f64_of_int(b.rect.h)
+  const rad = f64_of_int(b.radius)
+  const is_focused = focus_action != "" && b.action_id == focus_action
+
+  if b.role == "card" {
+    const sh_alpha = if dark { 0.36 } else { 0.11 }
+    cmds = list_push(cmds, DrawCmd.DropShadow(x, y, w, h, rad, 14.0, 5.0, pal.shadow, sh_alpha))
+    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, pal.surface, 1.0))
+    cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, 1.0, pal.border, 1.0))
+    return cmds
+  }
+
+  if b.is_modal {
+    cmds = list_push(cmds, DrawCmd.FillRoundedRect(0.0, 0.0, f64_of_int(vp_w), f64_of_int(vp_h), 0.0, pal.scrim, 0.42))
+    cmds = list_push(cmds, DrawCmd.DropShadow(x, y, w, h, rad, 22.0, 8.0, pal.shadow, 0.35))
+    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, pal.surface, 1.0))
+    cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, 1.0, pal.border, 1.0))
+    return cmds
+  }
+
+  if b.tag == "hr" || b.role == "divider" {
+    return list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, 1.0, 0.0, pal.divider, 1.0))
+  }
+
+  if b.role == "toast" {
+    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, tone_soft(pal, b.tone), 1.0))
+    cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, 1.0, tone_accent(pal, b.tone), 0.55))
+    const lh = f64_of_int(layout.line_height_for(b.font_px))
+    var ly = y + 9.0
+    for line in b.lines {
+      cmds = list_push(cmds, DrawCmd.DrawText(x + 14.0, ly, line, b.font_px, pal.text, w - 28.0))
+      ly += lh
+    }
+    return cmds
+  }
+
+  if b.role == "badge" {
+    const bg_col = tone_soft(pal, b.tone)
+    const fg_col = if b.tone == "primary" { pal.primary_text } else if b.tone == "muted" { pal.text_muted } else { tone_text(pal, b.tone) }
+    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, bg_col, 1.0))
+    const tw = f64_of_int(layout.measure_text_px(b.text, b.font_px, font_opt))
+    const tx = x + f64_max(8.0, (w - tw) * 0.5)
+    const ty = y + (h - f64_of_int(b.font_px)) * 0.5 - 1.0
+    return list_push(cmds, DrawCmd.DrawText(tx, ty, b.text, b.font_px, fg_col, w - 12.0))
+  }
+
+  if b.tag == "button" {
+    const bg_col = if b.disabled {
+      pal.disabled_bg
+    } else if b.tone == "muted" {
+      pal.muted_btn
+    } else {
+      tone_accent(pal, b.tone)
+    }
+    const fg_col = if b.disabled {
+      pal.disabled_text
+    } else if b.tone == "muted" || b.tone == "neutral" {
+      pal.text
+    } else {
+      pal.text_on_accent
+    }
+    if !b.disabled && b.tone != "muted" {
+      cmds = list_push(cmds, DrawCmd.DropShadow(x, y, w, h, rad, 5.0, 2.0, pal.shadow, if dark { 0.28 } else { 0.12 }))
+    }
+    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, bg_col, 1.0))
+    if b.bordered || b.disabled {
+      cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, 1.0, pal.border, 1.0))
+    }
+    if is_focused {
+      cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x - 2.0, y - 2.0, w + 4.0, h + 4.0, rad + 2.0, 2.0, pal.focus_ring, 0.9))
+    }
+    const tw = f64_of_int(layout.measure_text_px(b.text, b.font_px, font_opt))
+    const tx = x + f64_max(10.0, (w - tw) * 0.5)
+    const ty = y + (h - f64_of_int(b.font_px)) * 0.5 - 1.0
+    return list_push(cmds, DrawCmd.DrawText(tx, ty, b.text, b.font_px, fg_col, w - 12.0))
+  }
+
+  if b.tag == "input" {
+    if b.rect.w == 20 && b.rect.h == 20 {
+      const bg_col = if b.checked { pal.primary } else { pal.surface_alt }
+      cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, 5.0, bg_col, 1.0))
+      if !b.checked {
+        cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, 5.0, 1.25, pal.border, 1.0))
+      } else {
+        cmds = list_push(cmds, DrawCmd.DrawLine(x + 5.0, y + 10.5, x + 8.5, y + 14.0, 2.0, pal.text_on_accent, 1.0))
+        cmds = list_push(cmds, DrawCmd.DrawLine(x + 8.5, y + 14.0, x + 15.0, y + 6.5, 2.0, pal.text_on_accent, 1.0))
+      }
+      if is_focused {
+        cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x - 2.0, y - 2.0, w + 4.0, h + 4.0, 7.0, 2.0, pal.focus_ring, 0.9))
+      }
+      return cmds
+    }
+    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, pal.surface_alt, 1.0))
+    const stroke_col = if is_focused { pal.focus_ring } else { pal.border }
+    const stroke_w = if is_focused { 1.75 } else { 1.0 }
+    cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, stroke_w, stroke_col, 1.0))
+    const shown = if text_length(b.text) > 0 { b.text } else { b.placeholder }
+    const fg = if text_length(b.text) > 0 { pal.text } else { pal.text_muted }
+    const ty = y + (h - f64_of_int(b.font_px)) * 0.5 - 1.0
+    return list_push(cmds, DrawCmd.DrawText(x + 12.0, ty, shown, b.font_px, fg, w - 20.0))
+  }
+
+  if b.role == "progress" {
+    cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, w, h, rad, pal.muted_btn, 1.0))
+    const fill_w = w * f64_of_int(b.progress_pct) / 100.0
+    if fill_w > 1.0 {
+      cmds = list_push(cmds, DrawCmd.FillRoundedRect(x, y, fill_w, h, rad, tone_accent(pal, b.tone), 1.0))
+    }
+    cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(x, y, w, h, rad, 1.0, pal.border, 0.8))
+    const tw = f64_of_int(layout.measure_text_px(b.text, 12, font_opt))
+    const tx = x + (w - tw) * 0.5
+    const ty = y + (h - 12.0) * 0.5 - 1.0
+    const lbl_col = if b.progress_pct >= 55 { pal.text_on_accent } else { pal.text }
+    return list_push(cmds, DrawCmd.DrawText(tx, ty, b.text, 12, lbl_col, w - 8.0))
+  }
+
+  if b.tag == "h1" || b.tag == "h2" || b.tag == "h3" || b.tag == "h4" || b.tag == "h5" || b.tag == "h6" ||
+  b.tag == "p" || b.role == "paragraph" || b.tag == "span" || b.tag == "#text" {
+    const fg = if b.tag == "span" || b.tag == "p" || b.role == "paragraph" { tone_text(pal, b.tone) } else { pal.text }
+    const lh = f64_of_int(layout.line_height_for(b.font_px))
+    var ly = y + 1.0
+    for line in b.lines {
+      cmds = list_push(cmds, DrawCmd.DrawText(x, ly, line, b.font_px, fg, w + 8.0))
+      ly += lh
+    }
+    return cmds
+  }
+
+  return cmds
+}
+
+function walk_emit(
+  tree: layout.LayoutTree,
+  box_id: I64,
+  pal: Palette,
+  dark: Bool,
+  focus_action: Text,
+  skip_modals: Bool,
+  font_opt: Option<ttf.Font>,
+  cmds0: List<DrawCmd>
+) -> List<DrawCmd> {
+  if box_id < 0 || box_id >= list_length(tree.boxes) {
+    return cmds0
+  }
+  const b = tree.boxes[box_id]
+  if skip_modals && b.is_modal {
+    return cmds0
+  }
+  var cmds = emit_box_cmds(cmds0, b, pal, dark, focus_action, tree.viewport.width, tree.viewport.height, font_opt)
+  const clips = b.scrolls_y || b.role == "safe-area"
+  if clips {
+    cmds = list_push(cmds, DrawCmd.ClipPush(b.rect.x, b.rect.y, b.rect.w, b.rect.h))
+  }
+  for cid in b.children {
+    cmds = walk_emit(tree, cid, pal, dark, focus_action, skip_modals, font_opt, cmds)
+  }
+  if clips {
+    cmds = list_push(cmds, DrawCmd.ClipPop)
+  }
+  return cmds
+}
+
+/// Builds a backend-agnostic `DisplayList` from a computed `layout.LayoutTree` using optional real font metrics.
+function build_with_font(
+  tree: layout.LayoutTree,
+  dark: Bool,
+  focus_action: Text,
+  highlight_issues: Bool,
+  font_opt: Option<ttf.Font>
+) -> DisplayList {
+  const pal = if dark { dark_palette() } else { light_palette() }
+  var cmds: List<DrawCmd> = []
+  if tree.root >= 0 {
+    cmds = walk_emit(tree, tree.root, pal, dark, focus_action, true, font_opt, cmds)
+    for b in tree.boxes {
+      if b.is_modal {
+        cmds = walk_emit(tree, b.id, pal, dark, focus_action, false, font_opt, cmds)
+      }
+    }
+  }
+  if highlight_issues {
+    for iss in layout.audit_layout(tree) {
+      for b in tree.boxes {
+        if b.path == iss.path {
+          const rx = f64_of_int(int_max(0, b.rect.x))
+          const ry = f64_of_int(int_max(0, b.rect.y))
+          const rw = f64_of_int(int_min(tree.viewport.width - int_max(0, b.rect.x), b.rect.w))
+          const rh = f64_of_int(int_min(tree.viewport.height - int_max(0, b.rect.y), b.rect.h))
+          if rw > 3.0 && rh > 3.0 {
+            cmds = list_push(cmds, DrawCmd.StrokeRoundedRect(rx, ry, rw, rh, 4.0, 2.0, pal.error_outline, 0.95))
+          }
+          break
+        }
+      }
+    }
+  }
+  return DisplayList {
+    width: int_max(1, tree.viewport.width),
+    height: int_max(1, tree.viewport.height),
+    bg: pal.bg,
+    commands: cmds,
+  }
+}
+
+/// Builds a backend-agnostic `DisplayList` from a computed `layout.LayoutTree`.
+function build(
+  tree: layout.LayoutTree,
+  dark: Bool,
+  focus_action: Text,
+  highlight_issues: Bool
+) -> DisplayList => build_with_font(tree, dark, focus_action, highlight_issues, None)
+
+function color_to_json(c: Color) -> Json => std_json.array([Json.Int(c.r), Json.Int(c.g), Json.Int(c.b)])
+
+function cmd_to_json(cmd: DrawCmd) -> Json {
+  match cmd {
+    DrawCmd.FillRoundedRect(x, y, w, h, r, col, a) => return std_json.object([
+      std_json.field("op", Json.Text("fill_rrect")),
+      std_json.field("x", Json.Float(x)),
+      std_json.field("y", Json.Float(y)),
+      std_json.field("w", Json.Float(w)),
+      std_json.field("h", Json.Float(h)),
+      std_json.field("r", Json.Float(r)),
+      std_json.field("color", color_to_json(col)),
+      std_json.field("alpha", Json.Float(a)),
+    ])
+    DrawCmd.StrokeRoundedRect(x, y, w, h, r, sw, col, a) => return std_json.object([
+      std_json.field("op", Json.Text("stroke_rrect")),
+      std_json.field("x", Json.Float(x)),
+      std_json.field("y", Json.Float(y)),
+      std_json.field("w", Json.Float(w)),
+      std_json.field("h", Json.Float(h)),
+      std_json.field("r", Json.Float(r)),
+      std_json.field("sw", Json.Float(sw)),
+      std_json.field("color", color_to_json(col)),
+      std_json.field("alpha", Json.Float(a)),
+    ])
+    DrawCmd.DropShadow(x, y, w, h, r, blur, oy, col, a) => return std_json.object([
+      std_json.field("op", Json.Text("shadow")),
+      std_json.field("x", Json.Float(x)),
+      std_json.field("y", Json.Float(y)),
+      std_json.field("w", Json.Float(w)),
+      std_json.field("h", Json.Float(h)),
+      std_json.field("r", Json.Float(r)),
+      std_json.field("blur", Json.Float(blur)),
+      std_json.field("oy", Json.Float(oy)),
+      std_json.field("color", color_to_json(col)),
+      std_json.field("alpha", Json.Float(a)),
+    ])
+    DrawCmd.DrawText(x, y, txt, px, col, mw) => return std_json.object([
+      std_json.field("op", Json.Text("text")),
+      std_json.field("x", Json.Float(x)),
+      std_json.field("y", Json.Float(y)),
+      std_json.field("text", Json.Text(txt)),
+      std_json.field("px", Json.Int(px)),
+      std_json.field("color", color_to_json(col)),
+      std_json.field("max_w", Json.Float(mw)),
+    ])
+    DrawCmd.DrawLine(x0, y0, x1, y1, th, col, a) => return std_json.object([
+      std_json.field("op", Json.Text("line")),
+      std_json.field("x0", Json.Float(x0)),
+      std_json.field("y0", Json.Float(y0)),
+      std_json.field("x1", Json.Float(x1)),
+      std_json.field("y1", Json.Float(y1)),
+      std_json.field("th", Json.Float(th)),
+      std_json.field("color", color_to_json(col)),
+      std_json.field("alpha", Json.Float(a)),
+    ])
+    DrawCmd.ClipPush(x, y, w, h) => return std_json.object([
+      std_json.field("op", Json.Text("clip_push")),
+      std_json.field("x", Json.Int(x)),
+      std_json.field("y", Json.Int(y)),
+      std_json.field("w", Json.Int(w)),
+      std_json.field("h", Json.Int(h)),
+    ])
+    DrawCmd.ClipPop => return std_json.object([std_json.field("op", Json.Text("clip_pop"))])
+  }
+}
+
+/// Serializes `DisplayList` to JSON (for native GPU hosts, tests, and agent inspection).
+function to_json(dl: DisplayList) -> Json {
+  var arr: List<Json> = []
+  for cmd in dl.commands {
+    arr = list_push(arr, cmd_to_json(cmd))
+  }
+  return std_json.object([
+    std_json.field("width", Json.Int(dl.width)),
+    std_json.field("height", Json.Int(dl.height)),
+    std_json.field("bg", color_to_json(dl.bg)),
+    std_json.field("command_count", Json.Int(list_length(dl.commands))),
+    std_json.field("commands", Json.Array(arr)),
+  ])
+}

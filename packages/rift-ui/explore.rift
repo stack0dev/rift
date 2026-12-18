@@ -1,0 +1,242 @@
+module explore
+
+import app
+import diff
+import layout
+import node
+import ssr
+import style
+
+/// Configuration for automatic headless state-space exploration.
+type ExploreConfig = record {
+  max_states: I64
+  viewports: List<layout.Viewport>
+  input_samples: List<Text>
+}
+
+/// A single failure discovered while exploring reachable UI states.
+type Failure = record {
+  viewport_label: Text
+  issue: node.AuditIssue
+  repro_events: List<app.UiEvent>
+}
+
+/// Summary report returned by `explore_app`.
+type ExploreReport = record {
+  states_visited: I64
+  transitions_tested: I64
+  patch_failures: I64
+  tree_issue_count: I64
+  layout_issue_count: I64
+  failures: List<Failure>
+}
+
+function default_config() -> ExploreConfig => ExploreConfig {
+  max_states: 32,
+  viewports: [layout.card_viewport(640, 480)],
+  input_samples: ["Ship headless UI"],
+}
+
+function walk_events(n: node.Node, input_samples: List<Text>, acc0: List<app.UiEvent>) -> List<app.UiEvent> {
+  var acc = acc0
+  match n {
+    node.Node.Empty => return acc
+    node.Node.Text(_) => return acc
+    node.Node.Elem(tag, _, attrs, children) => {
+      const disabled = node.get_attr(attrs, "disabled") == Some("true")
+      if !disabled {
+        match node.get_attr(attrs, "data-action") {
+          Some(act) => {
+            if act != "" {
+              acc = list_push(acc, app.UiEvent.Click(act))
+            }
+          }
+          None => {}
+        }
+        match node.get_attr(attrs, "data-toggle") {
+          Some(tid) => {
+            if tid != "" {
+              const is_checked = node.get_attr(attrs, "checked") == Some("true")
+              acc = list_push(acc, app.UiEvent.Toggle(tid, !is_checked))
+            }
+          }
+          None => {}
+        }
+        match node.get_attr(attrs, "data-input") {
+          Some(iid) => {
+            if iid != "" {
+              const cur = option_unwrap_or(node.get_attr(attrs, "value"), "")
+              for sample in input_samples {
+                if sample != cur {
+                  acc = list_push(acc, app.UiEvent.Input(iid, sample))
+                }
+              }
+            }
+          }
+          None => {}
+        }
+        if tag == "dialog" {
+          match node.get_attr(attrs, "data-close-action") {
+            Some(cid) => {
+              if cid != "" {
+                acc = list_push(acc, app.UiEvent.Click(cid))
+              }
+            }
+            None => {}
+          }
+        }
+      }
+      for ch in children {
+        acc = walk_events(ch, input_samples, acc)
+      }
+      return acc
+    }
+  }
+}
+
+/// Automatically extracts all enabled interactive `UiEvent`s directly from a rendered UI tree.
+function discover_events(root: node.Node, input_samples: List<Text>) -> List<app.UiEvent> =>
+walk_events(root, input_samples, [])
+
+type QueueItem<S> = record {
+  state: S
+  tree: node.Node
+  trace: List<app.UiEvent>
+}
+
+function viewport_label(vp: layout.Viewport) -> Text => f"{vp.width}x{vp.height}"
+
+/// Exhaustively explores reachable states of a `rift-ui` app via bounded BFS, auditing
+/// accessibility (`audit_tree`), VDOM patch soundness (`diff_nodes`/`apply_patches`),
+/// and pixel layout (`audit_layout`) across every viewport on every reachable screen.
+function explore_app<S>(
+  initial: S,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node,
+  cfg: ExploreConfig
+) -> ExploreReport {
+  const init_tree = view(initial)
+  const init_key = ssr.render_a11y(init_tree)
+  var visited: Map<Text, Bool> = map_set(map_empty(), init_key, true)
+  var queue: List<QueueItem<S>> = [QueueItem<S> { state: initial, tree: init_tree, trace: [] }]
+  var head = 0
+
+  var states_visited = 0
+  var transitions_tested = 0
+  var patch_failures = 0
+  var tree_issue_count = 0
+  var layout_issue_count = 0
+  var failures: List<Failure> = []
+
+  const max_states = int_max(1, cfg.max_states)
+
+  while head < list_length(queue) && states_visited < max_states {
+    const cur = queue[head]
+    head += 1
+    states_visited += 1
+
+    // 1. Audit tree a11y & structure
+    const tree_issues = node.audit_tree(cur.tree)
+    for iss in tree_issues {
+      tree_issue_count += 1
+      failures = list_push(failures, Failure {
+        viewport_label: "tree",
+        issue: iss,
+        repro_events: cur.trace,
+      })
+    }
+
+    // 2. Audit layout across every configured viewport
+    for vp in cfg.viewports {
+      const lt = layout.compute(cur.tree, vp)
+      const lay_issues = layout.audit_layout(lt)
+      const vlbl = viewport_label(vp)
+      for iss in lay_issues {
+        layout_issue_count += 1
+        failures = list_push(failures, Failure {
+          viewport_label: vlbl,
+          issue: iss,
+          repro_events: cur.trace,
+        })
+      }
+    }
+
+    // 3. Discover and fire all interactive events on this screen
+    const events = discover_events(cur.tree, cfg.input_samples)
+    for ev in events {
+      transitions_tested += 1
+      const step = update(cur.state, ev)
+      const next_tree = view(step.state)
+      const patches = diff.diff_nodes(cur.tree, next_tree)
+      if !diff.nodes_equal(diff.apply_patches(cur.tree, patches), next_tree) {
+        patch_failures += 1
+        failures = list_push(failures, Failure {
+          viewport_label: "vdom",
+          issue: node.AuditIssue {
+            code: "VDOM001",
+            path: "/",
+            message: "apply_patches(prev, diff_nodes(prev, next)) != next",
+          },
+          repro_events: list_push(cur.trace, ev),
+        })
+      }
+      const next_key = ssr.render_a11y(next_tree)
+      if !map_has(visited, next_key) && list_length(queue) < max_states {
+        visited = map_set(visited, next_key, true)
+        queue = list_push(queue, QueueItem<S> {
+          state: step.state,
+          tree: next_tree,
+          trace: list_push(cur.trace, ev),
+        })
+      }
+    }
+  }
+
+  return ExploreReport {
+    states_visited: states_visited,
+    transitions_tested: transitions_tested,
+    patch_failures: patch_failures,
+    tree_issue_count: tree_issue_count,
+    layout_issue_count: layout_issue_count,
+    failures: failures,
+  }
+}
+
+/// Returns true iff every explored state passed a11y, VDOM patch, and layout checks.
+function report_clean(r: ExploreReport) -> Bool =>
+r.patch_failures == 0 && r.tree_issue_count == 0 && r.layout_issue_count == 0
+
+function verify_explore_counter_app() -> Bool
+example verify_explore_counter_app()
+{
+  const upd = fn(n: I64, ev: app.UiEvent) -> app.Step<I64> {
+    match ev {
+      app.UiEvent.Click(id) => {
+        if id == "inc" && n < 3 {
+          return app.pure_step(n + 1)
+        }
+        if id == "reset" {
+          return app.pure_step(0)
+        }
+        return app.pure_step(n)
+      }
+      _ => return app.pure_step(n)
+    }
+  }
+  const render = fn(n: I64) -> node.Node {
+    return node.card("root", style.Space.Lg, [
+      node.heading("h", 2, f"Count: {n}"),
+      node.row("actions", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+        node.button("inc", "inc", style.Tone.Primary, "Increment", n >= 3),
+        node.button("rst", "reset", style.Tone.Muted, "Reset", n == 0),
+      ]),
+    ])
+  }
+  const cfg = ExploreConfig {
+    max_states: 16,
+    viewports: [layout.card_viewport(640, 480), layout.mobile_viewport()],
+    input_samples: [],
+  }
+  const rep = explore_app(0, upd, render, cfg)
+  return rep.states_visited == 4 && rep.transitions_tested >= 6 && report_clean(rep)
+}
