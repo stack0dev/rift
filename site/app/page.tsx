@@ -74,7 +74,9 @@ const TARGETS = [
 const PACKAGES = [
   ["rift-agent", "Build a coding agent with tools and session history.", "packages/rift-agent"],
   ["rift-web", "Serve HTTP and WebSockets. Connect to SQLite or PostgreSQL.", "packages/rift-web"],
-  ["rift-ui", "Render a browser interface from a Rift state model.", "packages/rift-ui"],
+  ["rift-ui", "Build deterministic browser, headless Retina, and Metal UIs with layout checks.", "packages/rift-ui"],
+  ["rift-browser", "Parse HTML, query selectors, snapshot pages, and audit accessibility in parallel.", "packages/rift-browser"],
+  ["rift-engine", "Simulate and render deterministic 3D games with headless playtesting and Metal.", "packages/rift-engine"],
   ["@rift/react", "Call Rift modules from React with typed bindings.", "packages/rift-react"],
   ["rift-3d", "Model parts and export meshes.", "packages/rift-3d"],
   ["rift-ml", "Train small models with automatic differentiation.", "/ml"],
