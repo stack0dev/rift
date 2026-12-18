@@ -1,0 +1,311 @@
+module mcp
+
+import app
+import demo
+import explore
+import headless
+import layout
+import node
+import preview
+import std_json
+import ttf
+import visual_diff
+
+/// Stateful MCP server session wrapping any `rift-ui` app with visual-diff baseline tracking.
+type McpUiSession<S> = record {
+  hs: headless.HeadlessSession<S>
+  prev_canvas: Option<preview.Canvas>
+}
+
+type RpcStep<S> = record {
+  session: McpUiSession<S>
+  response: Option<Json>
+}
+
+function prop_str(desc: Text) -> Json {
+  return std_json.object([
+    std_json.field("type", Json.Text("string")),
+    std_json.field("description", Json.Text(desc)),
+  ])
+}
+
+function prop_int(desc: Text) -> Json {
+  return std_json.object([
+    std_json.field("type", Json.Text("integer")),
+    std_json.field("description", Json.Text(desc)),
+  ])
+}
+
+function prop_bool(desc: Text) -> Json {
+  return std_json.object([
+    std_json.field("type", Json.Text("boolean")),
+    std_json.field("description", Json.Text(desc)),
+  ])
+}
+
+function tool_def(name: Text, desc: Text, props: List<std_json.Field>, required: List<Text>) -> Json {
+  var req: List<Json> = []
+  for r in required {
+    req = list_push(req, Json.Text(r))
+  }
+  return std_json.object([
+    std_json.field("name", Json.Text(name)),
+    std_json.field("description", Json.Text(desc)),
+    std_json.field("inputSchema", std_json.object([
+      std_json.field("type", Json.Text("object")),
+      std_json.field("properties", std_json.object(props)),
+      std_json.field("required", Json.Array(req)),
+    ])),
+  ])
+}
+
+function tools_list_json() -> Json {
+  return std_json.object([
+    std_json.field("tools", Json.Array([
+      tool_def("ui_inspect", "Inspect the current UI layout boxes, focus ring, interactive action IDs, and LAY001-LAY007 audit issues.", [], []),
+      tool_def("ui_click", "Click a widget by `action_id` or `(x, y)` coordinates, recording a visual baseline before the update.", [
+        std_json.field("action_id", prop_str("Interactive action ID (e.g. add-task)")),
+        std_json.field("x", prop_int("Optional pixel X coordinate for hit-testing")),
+        std_json.field("y", prop_int("Optional pixel Y coordinate for hit-testing")),
+      ], []),
+      tool_def("ui_type", "Type text into a named `action_id` or currently focused input.", [
+        std_json.field("action_id", prop_str("Optional input action ID")),
+        std_json.field("value", prop_str("Text value to set")),
+      ], ["value"]),
+      tool_def("ui_key", "Dispatch keyboard navigation (`Tab`, `Shift+Tab`, `Enter`, `Escape`).", [
+        std_json.field("key", prop_str("Key name")),
+      ], ["key"]),
+      tool_def("ui_explore", "Run automatic BFS state-space exploration across all reachable UI screens and audit LAY001-LAY007.", [], []),
+      tool_def("ui_render", "Render the current UI to a Retina PNG (scale 1 or 2) with optional issue highlights.", [
+        std_json.field("path", prop_str("Output PNG file path")),
+        std_json.field("scale", prop_int("Pixel scale factor (1 or 2, default 2)")),
+        std_json.field("highlight_issues", prop_bool("Draw red/amber overlays on layout violations")),
+      ], ["path"]),
+      tool_def("ui_diff", "Compute pixel-level visual regression diff against the previous state and optionally save a 3-panel Before | After | Diff PNG.", [
+        std_json.field("path", prop_str("Optional output path for 3-panel diff PNG")),
+        std_json.field("threshold", prop_int("Per-channel pixel delta threshold (default 2)")),
+      ], []),
+    ])),
+  ])
+}
+
+function rpc_ok(id: Json, result: Json) -> Json {
+  return std_json.object([
+    std_json.field("jsonrpc", Json.Text("2.0")),
+    std_json.field("id", id),
+    std_json.field("result", result),
+  ])
+}
+
+function rpc_err(id: Json, code: I64, msg: Text) -> Json {
+  return std_json.object([
+    std_json.field("jsonrpc", Json.Text("2.0")),
+    std_json.field("id", id),
+    std_json.field("error", std_json.object([
+      std_json.field("code", Json.Int(code)),
+      std_json.field("message", Json.Text(msg)),
+    ])),
+  ])
+}
+
+function wrap_tool_reply(id: Json, payload: Json, is_err: Bool) -> Json {
+  return rpc_ok(id, std_json.object([
+    std_json.field("content", Json.Array([
+      std_json.object([
+        std_json.field("type", Json.Text("text")),
+        std_json.field("text", Json.Text(std_json.stringify(payload))),
+      ]),
+    ])),
+    std_json.field("isError", Json.Bool(is_err)),
+  ]))
+}
+
+function handle_rpc<S>(
+  sess0: McpUiSession<S>,
+  msg: Json,
+  initial: S,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> RpcStep<S>
+effects { fs }
+{
+  const method = option_unwrap_or(std_json.get_text(msg, "method"), "")
+  const id_opt = std_json.get(msg, "id")
+  const has_id = match id_opt {
+    Some(_) => true
+    None => false
+  }
+  const id = option_unwrap_or(id_opt, Json.Null)
+
+  if method == "notifications/initialized" || !has_id {
+    return RpcStep<S> { session: sess0, response: None }
+  }
+  if method == "ping" {
+    return RpcStep<S> { session: sess0, response: Some(rpc_ok(id, std_json.object([]))) }
+  }
+  if method == "initialize" {
+    const res = std_json.object([
+      std_json.field("protocolVersion", Json.Text("2024-11-05")),
+      std_json.field("capabilities", std_json.object([
+        std_json.field("tools", std_json.object([])),
+      ])),
+      std_json.field("serverInfo", std_json.object([
+        std_json.field("name", Json.Text("rift-ui")),
+        std_json.field("version", Json.Text("0.2.0")),
+      ])),
+      std_json.field("instructions", Json.Text("Headless pure-Rift UI verification & visual diff MCP server. Inspect layouts, drive clicks/keys/typing, run BFS state-space audits, render 2x Retina PNGs, and compute pixel-level visual regression diffs.")),
+    ])
+    return RpcStep<S> { session: sess0, response: Some(rpc_ok(id, res)) }
+  }
+  if method == "tools/list" {
+    return RpcStep<S> { session: sess0, response: Some(rpc_ok(id, tools_list_json())) }
+  }
+  if method == "tools/call" {
+    const params = option_unwrap_or(std_json.get(msg, "params"), std_json.object([]))
+    const tool_name = option_unwrap_or(std_json.get_text(params, "name"), "")
+    const args = option_unwrap_or(std_json.get(params, "arguments"), std_json.object([]))
+
+    if tool_name == "ui_inspect" {
+      const snap = headless.snapshot_json(sess0.hs)
+      return RpcStep<S> { session: sess0, response: Some(wrap_tool_reply(id, snap, false)) }
+    }
+    if tool_name == "ui_click" {
+      const before_c = preview.rasterize(headless.current_display_list(sess0.hs, false), sess0.hs.font, 1)
+      const aid = option_unwrap_or(std_json.get_text(args, "action_id"), "")
+      const next_hs = if aid != "" {
+        headless.click_id(sess0.hs, aid, update, view)
+      } else {
+        const x = option_unwrap_or(std_json.get_int(args, "x"), 0)
+        const y = option_unwrap_or(std_json.get_int(args, "y"), 0)
+        headless.click_xy(sess0.hs, x, y, update, view)
+      }
+      const next_sess = McpUiSession<S> { hs: next_hs, prev_canvas: Some(before_c) }
+      return RpcStep<S> { session: next_sess, response: Some(wrap_tool_reply(id, headless.snapshot_json(next_hs), false)) }
+    }
+    if tool_name == "ui_type" {
+      const before_c = preview.rasterize(headless.current_display_list(sess0.hs, false), sess0.hs.font, 1)
+      const aid = option_unwrap_or(std_json.get_text(args, "action_id"), "")
+      const val = option_unwrap_or(std_json.get_text(args, "value"), "")
+      const next_hs = headless.type_text(sess0.hs, aid, val, update, view)
+      const next_sess = McpUiSession<S> { hs: next_hs, prev_canvas: Some(before_c) }
+      return RpcStep<S> { session: next_sess, response: Some(wrap_tool_reply(id, headless.snapshot_json(next_hs), false)) }
+    }
+    if tool_name == "ui_key" {
+      const before_c = preview.rasterize(headless.current_display_list(sess0.hs, false), sess0.hs.font, 1)
+      const key = option_unwrap_or(std_json.get_text(args, "key"), "Tab")
+      const next_hs = headless.press_key(sess0.hs, key, update, view)
+      const next_sess = McpUiSession<S> { hs: next_hs, prev_canvas: Some(before_c) }
+      return RpcStep<S> { session: next_sess, response: Some(wrap_tool_reply(id, headless.snapshot_json(next_hs), false)) }
+    }
+    if tool_name == "ui_explore" {
+      const rep = explore.explore_app(initial, update, view, explore.default_config())
+      const payload = std_json.object([
+        std_json.field("states_visited", Json.Int(rep.states_visited)),
+        std_json.field("transitions_tested", Json.Int(rep.transitions_tested)),
+        std_json.field("clean", Json.Bool(explore.report_clean(rep))),
+        std_json.field("issue_count", Json.Int(rep.tree_issue_count + rep.layout_issue_count + rep.patch_failures)),
+        std_json.field("failure_count", Json.Int(list_length(rep.failures))),
+      ])
+      return RpcStep<S> { session: sess0, response: Some(wrap_tool_reply(id, payload, false)) }
+    }
+    if tool_name == "ui_render" {
+      const path = option_unwrap_or(std_json.get_text(args, "path"), "")
+      const scale = int_clamp(option_unwrap_or(std_json.get_int(args, "scale"), 2), 1, 2)
+      const hi = option_unwrap_or(std_json.get_bool(args, "highlight_issues"), false)
+      match headless.save_screenshot(sess0.hs, path, scale, hi) {
+        Err(err) => {
+          return RpcStep<S> { session: sess0, response: Some(wrap_tool_reply(id, std_json.object([std_json.field("error", Json.Text(err))]), true)) }
+        }
+        Ok(nbytes) => {
+          const payload = std_json.object([
+            std_json.field("ok", Json.Bool(true)),
+            std_json.field("path", Json.Text(path)),
+            std_json.field("bytes", Json.Int(nbytes)),
+          ])
+          return RpcStep<S> { session: sess0, response: Some(wrap_tool_reply(id, payload, false)) }
+        }
+      }
+    }
+    if tool_name == "ui_diff" {
+      const after_c = preview.rasterize(headless.current_display_list(sess0.hs, false), sess0.hs.font, 1)
+      const before_c = option_unwrap_or(sess0.prev_canvas, after_c)
+      const thr = option_unwrap_or(std_json.get_int(args, "threshold"), 2)
+      const d = visual_diff.compare_canvases(before_c, after_c, thr)
+      const out_path = option_unwrap_or(std_json.get_text(args, "path"), "")
+      var sheet_bytes = 0
+      if out_path != "" {
+        const sheet = visual_diff.compose_diff_sheet(before_c, after_c, d, sess0.hs.dark, sess0.hs.font)
+        const png = preview.encode_png(sheet)
+        match file_write_bytes(out_path, png) {
+          Ok(_) => { sheet_bytes = bytes_length(png) }
+          Err(err) => {
+            return RpcStep<S> { session: sess0, response: Some(wrap_tool_reply(id, std_json.object([std_json.field("error", Json.Text(err))]), true)) }
+          }
+        }
+      }
+      const payload = std_json.object([
+        std_json.field("ok", Json.Bool(true)),
+        std_json.field("diff", visual_diff.diff_to_json(d)),
+        std_json.field("sheet_bytes", Json.Int(sheet_bytes)),
+      ])
+      return RpcStep<S> { session: sess0, response: Some(wrap_tool_reply(id, payload, false)) }
+    }
+    return RpcStep<S> { session: sess0, response: Some(rpc_err(id, -32601, f"unknown tool: {tool_name}")) }
+  }
+  return RpcStep<S> { session: sess0, response: Some(rpc_err(id, -32601, f"method not found: {method}")) }
+}
+
+/// Runs a JSON-RPC 2.0 MCP server over stdio for any `(initial, update, view)` `rift-ui` app.
+function run_mcp_server<S>(
+  initial: S,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node,
+  vp: layout.Viewport,
+  dark: Bool
+) -> Result<Unit, Text>
+effects { io, fs }
+{
+  const font_opt = ttf.load_system_sans()
+  const hs0 = headless.start(initial, view, vp, dark, font_opt)
+  var sess = McpUiSession<S> { hs: hs0, prev_canvas: None }
+  while true {
+    match read_line() {
+      None => { break }
+      Some(line) => {
+        const trimmed = text_trim(line)
+        if trimmed == "" { continue }
+        match std_json.parse(trimmed) {
+          Err(err) => {
+            print(std_json.stringify(rpc_err(Json.Null, -32700, f"parse error: {err}")))
+          }
+          Ok(msg) => {
+            const step = handle_rpc(sess, msg, initial, update, view)
+            sess = step.session
+            match step.response {
+              Some(resp) => { print(std_json.stringify(resp)) }
+              None => {}
+            }
+          }
+        }
+      }
+    }
+  }
+  return Ok(())
+}
+
+/// Ready-to-run MCP entrypoint for the built-in `rift-ui` demo app:
+/// `rift run packages/rift-ui --entry mcp.run_demo_mcp`
+function run_demo_mcp() -> Result<Unit, Text>
+effects { io, fs }
+{
+  return run_mcp_server(demo.init_state(), demo.update, demo.view, layout.card_viewport(460, 620), true)
+}
+
+function test_rift_ui_mcp_tools_list() -> Bool
+example test_rift_ui_mcp_tools_list()
+{
+  match std_json.get_array(tools_list_json(), "tools") {
+    Some(arr) => { return list_length(arr) == 7 }
+    None => { return false }
+  }
+}

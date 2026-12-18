@@ -1,8 +1,9 @@
 mod common;
 
 use common::TestDir;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const PACKAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/packages/rift-ui");
 
@@ -875,4 +876,65 @@ console.log("RIFT_UI_EXPO_OK");
         String::from_utf8_lossy(&run.stdout).trim(),
         "RIFT_UI_EXPO_OK"
     );
+}
+
+#[test]
+fn rift_ui_m2_mcp_server_and_visual_diff_png() {
+    let dir = TestDir::new("rift-ui-mcp");
+    let diff_png = dir.join("ui_visual_diff.png");
+
+    let rpc = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{}}}}\n\
+{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n\
+{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}}\n\
+{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"ui_inspect\",\"arguments\":{{}}}}}}\n\
+{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"ui_click\",\"arguments\":{{\"action_id\":\"delete:2\"}}}}}}\n\
+{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"ui_diff\",\"arguments\":{{\"path\":{:?}}}}}}}\n",
+        diff_png.to_str().unwrap()
+    );
+
+    let output = common::bounded("rift-ui mcp", || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["run", PACKAGE, "--entry", "mcp.run_demo_mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(rpc.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    });
+    assert!(
+        output.status.success(),
+        "rift-ui mcp failed: stdout={}\nstderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let out = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 5, "expected 5 JSON-RPC replies:\n{out}");
+    assert!(lines[0].contains("\"protocolVersion\":\"2024-11-05\""));
+    assert!(lines[1].contains("\"ui_diff\"") && lines[1].contains("\"ui_explore\""));
+    assert!(lines[2].contains("\"isError\":false"));
+    assert!(lines[3].contains("\"isError\":false"));
+    assert!(
+        lines[4].contains("\"isError\":false")
+            && lines[4].contains("changed_pixels")
+            && !lines[4].contains("\\\"changed_pixels\\\":0"),
+        "expected non-zero pixel diff after delete:2 click: {}",
+        lines[4]
+    );
+
+    let png = std::fs::read(&diff_png).expect("ui_visual_diff.png should exist");
+    assert!(
+        png.len() > 200_000,
+        "unexpectedly small diff PNG: {}",
+        png.len()
+    );
+    assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
 }

@@ -1,0 +1,201 @@
+module widgets
+
+import node
+import style
+
+/// Immutable text editor state with explicit cursor position for deterministic keyboard editing.
+type TextFieldState = record {
+  text: Text
+  cursor: I64
+}
+
+/// Column definition for `data_table`.
+type TableColumn = record {
+  id: Text
+  title: Text
+}
+
+/// Single bar item for `bar_chart`.
+type ChartBar = record {
+  label: Text
+  value: I64
+  tone: style.Tone
+}
+
+/// Single KPI tile for `kpi_strip`.
+type KpiMetric = record {
+  id: Text
+  title: Text
+  value: Text
+  delta: Text
+  tone: style.Tone
+}
+
+function new_text_field(initial: Text) -> TextFieldState {
+  return TextFieldState { text: initial, cursor: text_length(initial) }
+}
+
+function text_insert(st: TextFieldState, chunk: Text) -> TextFieldState {
+  const n = text_length(st.text)
+  const pos = int_clamp(st.cursor, 0, n)
+  const left = text_slice(st.text, 0, pos)
+  const right = text_slice(st.text, pos, n)
+  return TextFieldState {
+    text: left + chunk + right,
+    cursor: pos + text_length(chunk),
+  }
+}
+
+function text_backspace(st: TextFieldState) -> TextFieldState {
+  const n = text_length(st.text)
+  const pos = int_clamp(st.cursor, 0, n)
+  if pos <= 0 {
+    return st
+  }
+  const left = text_slice(st.text, 0, pos - 1)
+  const right = text_slice(st.text, pos, n)
+  return TextFieldState { text: left + right, cursor: pos - 1 }
+}
+
+function text_move_left(st: TextFieldState) -> TextFieldState {
+  return TextFieldState { ..st, cursor: int_max(0, st.cursor - 1) }
+}
+
+function text_move_right(st: TextFieldState) -> TextFieldState {
+  return TextFieldState { ..st, cursor: int_min(text_length(st.text), st.cursor + 1) }
+}
+
+/// Renders an editable text field with an explicit visual caret when `focused` is true.
+function text_field_with_caret(
+  key: Text,
+  label_text: Text,
+  input_id: Text,
+  st: TextFieldState,
+  placeholder: Text,
+  focused: Bool
+) -> node.Node {
+  const n = text_length(st.text)
+  const pos = int_clamp(st.cursor, 0, n)
+  const shown = if focused {
+    text_slice(st.text, 0, pos) + "|" + text_slice(st.text, pos, n)
+  } else {
+    st.text
+  }
+  return node.stack(key, style.Space.Xs, style.Space.None, [
+    node.label(f"{key}-lbl", style.Tone.Muted, label_text),
+    node.text_input(f"{key}-in", input_id, shown, placeholder, label_text),
+  ])
+}
+
+/// Renders a responsive multi-column KPI metric strip.
+function kpi_strip(key: Text, metrics: List<KpiMetric>) -> node.Node {
+  var cards: List<node.Node> = []
+  for m in metrics {
+    cards = list_push(cards, node.card(f"{key}-{m.id}", style.Space.Sm, [
+      node.stack(f"{key}-{m.id}-s", style.Space.Xs, style.Space.None, [
+        node.label(f"{key}-{m.id}-t", style.Tone.Muted, m.title),
+        node.heading(f"{key}-{m.id}-v", 2, m.value),
+        node.badge(f"{key}-{m.id}-d", m.tone, m.delta),
+      ]),
+    ]))
+  }
+  const cols = int_max(1, int_min(4, list_length(metrics)))
+  return node.grid(key, cols, style.Space.Sm, style.Space.None, cards)
+}
+
+/// Renders a sortable data table using `rift-ui`'s grid + button primitives.
+function data_table(
+  key: Text,
+  columns: List<TableColumn>,
+  rows: List<List<Text>>,
+  sort_col: Text,
+  sort_asc: Bool,
+  sort_action_prefix: Text
+) -> node.Node {
+  const ncols = int_max(1, list_length(columns))
+  var header_cells: List<node.Node> = []
+  for col in columns {
+    const arrow = if col.id == sort_col {
+      if sort_asc { " ^" } else { " v" }
+    } else {
+      ""
+    }
+    const tone = if col.id == sort_col { style.Tone.Primary } else { style.Tone.Neutral }
+    header_cells = list_push(
+      header_cells,
+      node.button(f"{key}-h-{col.id}", f"{sort_action_prefix}:{col.id}", tone, col.title + arrow, false)
+    )
+  }
+  var table_rows: List<node.Node> = [
+    node.grid(f"{key}-hdr", ncols, style.Space.Xs, style.Space.None, header_cells),
+    node.divider(f"{key}-div"),
+  ]
+  var ri = 0
+  for r in rows {
+    var cells: List<node.Node> = []
+    var ci = 0
+    while ci < ncols {
+      const val = if ci < list_length(r) { r[ci] } else { "" }
+      const tone = if ci == 0 { style.Tone.Neutral } else { style.Tone.Muted }
+      cells = list_push(cells, node.label(f"{key}-r{ri}-c{ci}", tone, val))
+      ci += 1
+    }
+    table_rows = list_push(table_rows, node.grid(f"{key}-r{ri}", ncols, style.Space.Xs, style.Space.Xs, cells))
+    ri += 1
+  }
+  return node.card(key, style.Space.Sm, [
+    node.stack(f"{key}-body", style.Space.Xs, style.Space.None, table_rows),
+  ])
+}
+
+/// Renders a normalized horizontal metric bar chart using `node.progress`.
+function bar_chart(key: Text, title: Text, bars: List<ChartBar>) -> node.Node {
+  var max_val = 1
+  for b in bars {
+    if b.value > max_val {
+      max_val = b.value
+    }
+  }
+  var rows: List<node.Node> = [node.heading(f"{key}-title", 3, title)]
+  var idx = 0
+  for b in bars {
+    rows = list_push(rows, node.stack(f"{key}-b{idx}", style.Space.Xs, style.Space.None, [
+      node.row(f"{key}-b{idx}-hdr", style.Space.Sm, style.Align.Center, style.Justify.Between, [
+        node.label(f"{key}-b{idx}-l", style.Tone.Neutral, b.label),
+        node.badge(f"{key}-b{idx}-v", b.tone, text_of_int(b.value)),
+      ]),
+      node.progress(f"{key}-b{idx}-p", b.value, max_val, b.tone, b.label),
+    ]))
+    idx += 1
+  }
+  return node.card(key, style.Space.Sm, [
+    node.stack(f"{key}-s", style.Space.Sm, style.Space.None, rows),
+  ])
+}
+
+function test_widgets_and_cursor_editor() -> Bool
+example test_widgets_and_cursor_editor()
+{
+  var tf = new_text_field("hello")
+  tf = text_move_left(tf)
+  tf = text_insert(tf, "X")
+  tf = text_backspace(tf)
+  tf = text_move_right(tf)
+  tf = text_insert(tf, "!")
+  const tbl = data_table(
+    "tbl",
+    [TableColumn { id: "name", title: "Service" }, TableColumn { id: "ms", title: "p99" }],
+    [["api", "12ms"], ["worker", "8ms"]],
+    "ms",
+    true,
+    "sort"
+  )
+  const chart = bar_chart("ch", "Throughput", [
+    ChartBar { label: "Rift", value: 92, tone: style.Tone.Success },
+    ChartBar { label: "TS", value: 58, tone: style.Tone.Primary },
+  ])
+  return tf.text == "hello!" &&
+    tf.cursor == 6 &&
+    list_length(node.audit_tree(tbl)) == 0 &&
+    list_length(node.audit_tree(chart)) == 0
+}
