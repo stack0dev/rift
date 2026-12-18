@@ -1,0 +1,175 @@
+module visual_diff
+
+import display
+import layout
+import node
+import preview
+import std_json
+import style
+import ttf
+
+/// Pixel-level regression diff between two rendered `preview.Canvas` images.
+type VisualDiff = record {
+  width: I64
+  height: I64
+  changed_pixels: I64
+  total_pixels: I64
+  changed_pct_x100: I64
+  max_delta: I64
+  bbox_x0: I64
+  bbox_y0: I64
+  bbox_x1: I64
+  bbox_y1: I64
+  diff_canvas: preview.Canvas
+}
+
+/// Compares `before` and `after` pixel-by-pixel with per-channel `threshold` (0..255),
+/// returning exact changed-pixel statistics, regression bounding box, and a heatmap canvas.
+function compare_canvases(before: preview.Canvas, after: preview.Canvas, threshold: I64) -> VisualDiff {
+  const w = int_max(1, int_min(before.width, after.width))
+  const h = int_max(1, int_min(before.height, after.height))
+  const thr = int_max(0, threshold)
+  const total = w * h
+
+  var out_list: List<U8> = []
+  var changed = 0
+  var max_d = 0
+  var bx0 = w
+  var by0 = h
+  var bx1 = -1
+  var by1 = -1
+
+  var y = 0
+  while y < h {
+    var x = 0
+    while x < w {
+      const boff = (y * before.width + x) * 3
+      const aoff = (y * after.width + x) * 3
+      const br = int_of_u8(before.rgb[boff])
+      const bg = int_of_u8(before.rgb[boff + 1])
+      const bb = int_of_u8(before.rgb[boff + 2])
+      const ar = int_of_u8(after.rgb[aoff])
+      const ag = int_of_u8(after.rgb[aoff + 1])
+      const ab = int_of_u8(after.rgb[aoff + 2])
+
+      const dr = int_abs(ar - br)
+      const dg = int_abs(ag - bg)
+      const db = int_abs(ab - bb)
+      const d = int_max(dr, int_max(dg, db))
+      if d > max_d {
+        max_d = d
+      }
+      if d > thr {
+        changed += 1
+        if x < bx0 { bx0 = x }
+        if y < by0 { by0 = y }
+        if x > bx1 { bx1 = x }
+        if y > by1 { by1 = y }
+        // Hot magenta highlight for changed pixels
+        out_list = list_push(out_list, u8_wrap(244))
+        out_list = list_push(out_list, u8_wrap(63))
+        out_list = list_push(out_list, u8_wrap(94))
+      } else {
+        // Dimmed grayscale base so changed regions pop immediately
+        const gray = (ar * 3 + ag * 6 + ab) / 25
+        out_list = list_push(out_list, u8_wrap(gray))
+        out_list = list_push(out_list, u8_wrap(gray))
+        out_list = list_push(out_list, u8_wrap(int_min(255, gray + 6)))
+      }
+      x += 1
+    }
+    y += 1
+  }
+
+  var diff_c = preview.Canvas { width: w, height: h, rgb: bytes_of_list(out_list) }
+  if changed > 0 && bx1 >= bx0 && by1 >= by0 {
+    const clip = preview.ClipRect { x0: 0, y0: 0, x1: w, y1: h }
+    diff_c = preview.draw_stroke_rrect(
+      diff_c,
+      clip,
+      f64_of_int(int_max(0, bx0 - 2)),
+      f64_of_int(int_max(0, by0 - 2)),
+      f64_of_int(int_min(w, bx1 - bx0 + 5)),
+      f64_of_int(int_min(h, by1 - by0 + 5)),
+      2.0,
+      2.0,
+      display.rgb(56, 189, 248),
+      1.0
+    )
+  } else {
+    bx0 = 0
+    by0 = 0
+    bx1 = 0
+    by1 = 0
+  }
+
+  const pct_x100 = (changed * 10000) / int_max(1, total)
+  return VisualDiff {
+    width: w,
+    height: h,
+    changed_pixels: changed,
+    total_pixels: total,
+    changed_pct_x100: pct_x100,
+    max_delta: max_d,
+    bbox_x0: bx0,
+    bbox_y0: by0,
+    bbox_x1: bx1,
+    bbox_y1: by1,
+    diff_canvas: diff_c,
+  }
+}
+
+/// Composes a 3-panel Before | After | Diff-Highlight Retina contact sheet.
+function compose_diff_sheet(
+  before: preview.Canvas,
+  after: preview.Canvas,
+  d: VisualDiff,
+  dark: Bool,
+  font_opt: Option<ttf.Font>
+) -> preview.Canvas {
+  var cache: Map<Text, ttf.RasterGlyph> = map_empty()
+  const whole = d.changed_pct_x100 / 100
+  const frac = d.changed_pct_x100 % 100
+  const frac_txt = if frac < 10 { f"0{frac}" } else { text_of_int(frac) }
+  return preview.compose_sheet_with_font(
+    [
+      preview.SheetPanel { title: "1. Before", canvas: before },
+      preview.SheetPanel { title: "2. After", canvas: after },
+      preview.SheetPanel { title: f"3. Diff ({whole}.{frac_txt}% changed, {d.changed_pixels} px)", canvas: d.diff_canvas },
+    ],
+    dark,
+    font_opt,
+    inout cache
+  )
+}
+
+/// Serializes `VisualDiff` metrics to structured JSON.
+function diff_to_json(d: VisualDiff) -> Json {
+  return std_json.object([
+    std_json.field("width", Json.Int(d.width)),
+    std_json.field("height", Json.Int(d.height)),
+    std_json.field("changed_pixels", Json.Int(d.changed_pixels)),
+    std_json.field("total_pixels", Json.Int(d.total_pixels)),
+    std_json.field("changed_pct_x100", Json.Int(d.changed_pct_x100)),
+    std_json.field("max_delta", Json.Int(d.max_delta)),
+    std_json.field("bbox", std_json.object([
+      std_json.field("x0", Json.Int(d.bbox_x0)),
+      std_json.field("y0", Json.Int(d.bbox_y0)),
+      std_json.field("x1", Json.Int(d.bbox_x1)),
+      std_json.field("y1", Json.Int(d.bbox_y1)),
+    ])),
+  ])
+}
+
+function test_visual_diff_detects_button_change_and_identical_zero() -> Bool
+example test_visual_diff_detects_button_change_and_identical_zero()
+{
+  const vp = layout.card_viewport(120, 72)
+  const n1 = node.card("c", style.Space.Sm, [node.button("b", "go", style.Tone.Primary, "Save", false)])
+  const n2 = node.card("c", style.Space.Sm, [node.button("b", "go", style.Tone.Success, "Saved!", false)])
+  const c1 = preview.render_canvas(layout.compute(n1, vp), true, false)
+  const c2 = preview.render_canvas(layout.compute(n2, vp), true, false)
+  const same = compare_canvases(c1, c1, 2)
+  const diff = compare_canvases(c1, c2, 2)
+  return same.changed_pixels == 0 && diff.changed_pixels > 10 && diff.max_delta > 20
+}
