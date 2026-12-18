@@ -509,18 +509,19 @@ def prepare_command(
 
 
 class McpClient:
-    """Minimal stdio JSON-RPC 2.0 client for `rift mcp`."""
+    """Minimal stdio JSON-RPC 2.0 client for `rift mcp` or `ts_mcp.py`."""
 
-    def __init__(self, rift_bin: str, work: pathlib.Path, env: dict):
+    def __init__(self, cmd: list[str], work: pathlib.Path, env: dict, label: str = "mcp"):
         self._id = 0
-        self.rift_bin = rift_bin
+        self.cmd = cmd
+        self.label = label
         self.work = work
         self.env = dict(env)
         # Keep Unix domain socket paths well under macOS's 104-byte sun_path limit.
         if len(self.env.get("TMPDIR", "")) > 40 and not self.env.get("XDG_RUNTIME_DIR"):
             self.env["XDG_RUNTIME_DIR"] = "/tmp"
         self.proc = subprocess.Popen(
-            [rift_bin, "mcp", str(work)],
+            cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -558,7 +559,7 @@ class McpClient:
             line = self.proc.stdout.readline()
             if not line:
                 err = self.proc.stderr.read() if self.proc.stderr else ""
-                raise RuntimeError(f"rift mcp closed unexpectedly: {err[:400]}")
+                raise RuntimeError(f"{self.label} closed unexpectedly: {err[:400]}")
             line = line.strip()
             if not line:
                 continue
@@ -949,6 +950,8 @@ def main() -> int:
     ap.add_argument("--request-timeout", type=float, default=120.0)
     ap.add_argument("--rift-bin", default="rift")
     ap.add_argument("--rift-mcp", action="store_true")
+    ap.add_argument("--ts-mcp", action="store_true")
+    ap.add_argument("--ts-mcp-script", default=str(pathlib.Path(__file__).with_name("ts_mcp.py")))
     ap.add_argument("--price-in", type=float, default=0.0)
     ap.add_argument("--price-cache", type=float, default=-1.0)
     ap.add_argument("--price-out", type=float, default=0.0)
@@ -1007,11 +1010,20 @@ def main() -> int:
     )
 
     mcp = None
+    mcp_name = ""
     mcp_tool_names = set()
     tools = base_tools()
+    mcp_cmd: list[str] | None = None
     if args.rift_mcp and args.lang == "rift":
+        mcp_cmd = [args.rift_bin, "mcp", str(work)]
+        mcp_name = "rift"
+    elif args.ts_mcp and args.lang == "ts":
+        mcp_cmd = [sys.executable, str(pathlib.Path(args.ts_mcp_script).resolve()), str(work)]
+        mcp_name = "ts"
+
+    if mcp_cmd is not None:
         try:
-            mcp = McpClient(args.rift_bin, work, clean_env)
+            mcp = McpClient(mcp_cmd, work, clean_env, label=f"{mcp_name} mcp")
             for t in mcp.tools:
                 tname = t["name"]
                 mcp_tool_names.add(tname)
@@ -1034,7 +1046,7 @@ def main() -> int:
                     "duration_ms": 0,
                     "duration_api_ms": 0,
                     "num_turns": 0,
-                    "result": f"failed to start rift mcp: {exc}",
+                    "result": f"failed to start {mcp_name} mcp: {exc}",
                     "total_cost_usd": 0.0,
                     "usage": {"input_tokens": 0, "output_tokens": 0},
                 }
@@ -1050,7 +1062,7 @@ def main() -> int:
             "model": args.model,
             "api_base": args.api_base,
             "tools": tool_names,
-            "mcp_servers": ["rift"] if mcp is not None else [],
+            "mcp_servers": [mcp_name] if mcp is not None else [],
             "skills": [],
             "plugins": [],
             "slash_commands": [],

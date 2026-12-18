@@ -246,6 +246,34 @@ into text unseen), and `rift-hindered` (harder in Rift: a trace task whose crash
 say where it began, where TypeScript prints a call stack). A group has fewer tasks than the whole set and
 shows less.
 
+## 4-Way Factorial Evaluation (Language vs. Structured Tooling)
+
+To separate the effect of the Rift language from the effect of structured MCP tooling,
+`bench/agent_matrix.py` runs a randomized 2×2 factorial matrix across four paired arms:
+
+| Arm | Language | Tooling |
+|---|---|---|
+| `ts` | TypeScript | Standard 6-tool CLI (`tsc`, `node`, file read/edit) |
+| `ts-mcp` | TypeScript | Standard tools + `bench/harness/ts_mcp.py` (`ts_status`, `ts_symbols`, `ts_read`, `ts_edit` with optimistic revisions & instant `tsc` diagnostics, `ts_diagnostics`, `ts_run`) |
+| `rift` | Rift | Standard 6-tool CLI (`rift check`, `rift run`, file read/edit) |
+| `rift-mcp` | Rift | Standard tools + `rift mcp` |
+
+Run across one or more models (local Ollama or any OpenAI-compatible `--api-base`):
+
+```sh
+python3 bench/agent_matrix.py \
+  --model qwen3-coder --model gpt-5.3-codex \
+  --list bench/measured.txt --runs 3 \
+  --api-base http://127.0.0.1:11434/v1 \
+  --out target/bench/factorial-4way
+```
+
+`bench/agent_matrix.py` automatically invokes `bench/analysis/factorial_4way.py` to write
+`report.md` with per-arm Wilson 95% intervals, exact two-sided McNemar p-values, paired
+bootstrap 95% CIs for the pure language effects (`rift - ts`, `rift-mcp - ts-mcp`), pure
+tooling effects (`ts-mcp - ts`, `rift-mcp - rift`), and the Diff-in-Diff interaction
+`(rift-mcp - rift) - (ts-mcp - ts)`.
+
 ## Coverage
 
 The [scorecard](../docs/scorecard.md#cheap-model-success) reports a local model

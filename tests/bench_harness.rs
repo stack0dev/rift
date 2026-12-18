@@ -1698,3 +1698,87 @@ fn analysis_rejects_results_with_mixed_configurations() {
         text(&out.stderr)
     );
 }
+
+#[test]
+fn openai_agent_supports_ts_mcp_and_factorial_4way_analyzer() {
+    let tmp = OutsideDir::new("bench_ts_mcp");
+    let transcripts = tmp.join("transcripts");
+    let ts_solution = std::fs::read_to_string(
+        root().join("bench/tasks/fix-room-free-slots/solution/ts/availability.ts"),
+    )
+    .unwrap();
+    let write_args = rift::json::Json::Object(vec![
+        (
+            "path".into(),
+            rift::json::Json::Str("availability.ts".into()),
+        ),
+        ("content".into(), rift::json::Json::Str(ts_solution)),
+    ])
+    .to_string();
+    let write_args_str = rift::json::Json::Str(write_args).to_string();
+    let replies = vec![
+        format!(
+            r#"{{"id":"t1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"ts_status","arguments":"{{}}"}}}},{{"id":"c2","type":"function","function":{{"name":"ts_symbols","arguments":"{{}}"}}}},{{"id":"c3","type":"function","function":{{"name":"write_file","arguments":{write_args_str}}}}}]}}}}],"usage":{{"prompt_tokens":110,"completion_tokens":40}}}}"#
+        ),
+        r#"{"id":"t2","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"c4","type":"function","function":{"name":"ts_diagnostics","arguments":"{}"}}]}}],"usage":{"prompt_tokens":90,"completion_tokens":15}}"#.to_string(),
+        r#"{"id":"t3","choices":[{"message":{"role":"assistant","content":"Done via ts-mcp."}}],"usage":{"prompt_tokens":70,"completion_tokens":10}}"#.to_string(),
+    ];
+    let (addr, server) = serve_mock_openai(replies);
+    let out_file = tmp.join("ts-mcp.jsonl");
+    let out = harness(
+        &tmp.0,
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--task",
+            "fix-room-free-slots",
+            "--langs",
+            "ts",
+            "--agent",
+            "openai",
+            "--model",
+            "mock-ts-mcp",
+            "--api-base",
+            &format!("http://{addr}/v1"),
+            "--ts-mcp",
+            "true",
+            "--out",
+            out_file.to_str().unwrap(),
+            "--transcripts",
+            transcripts.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let reqs = server.join().unwrap();
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs[1].contains("symbol_count"), "{}", reqs[1]);
+    assert!(reqs[2].contains("\\\"error_count\\\": 0"), "{}", reqs[2]);
+
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(flag(&rows[0], "pass"));
+    assert!(flag(&rows[0], "counted"));
+    assert!(
+        field(&rows[0], "given").to_string().contains("\"ts_edit\""),
+        "{}",
+        rows[0]
+    );
+
+    let fact = Command::new("python3")
+        .args(["bench/analysis/factorial_4way.py", "--self-test"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(
+        fact.status.success(),
+        "factorial_4way self-test failed: {}",
+        text(&fact.stderr)
+    );
+}
