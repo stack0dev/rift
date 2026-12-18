@@ -1,0 +1,441 @@
+module js
+
+import dom
+import html
+import selector
+import std_json
+
+extern "C" "target/rift-browser/librift_browser_qjs.dylib" "rift_qjs_version" function qjs_version_macos() -> I64
+effects { ffi }
+
+extern "C" "target/rift-browser/librift_browser_qjs.dylib" "rift_qjs_run_page" function qjs_run_page_macos(request_json: Text) -> Text
+effects { ffi }
+
+extern "C" "target/rift-browser/librift_browser_qjs.so" "rift_qjs_version" function qjs_version_linux() -> I64
+effects { ffi }
+
+extern "C" "target/rift-browser/librift_browser_qjs.so" "rift_qjs_run_page" function qjs_run_page_linux(request_json: Text) -> Text
+effects { ffi }
+
+/// Interactive browser action to replay inside the page JS runtime.
+type Action = record {
+  kind: Text
+  selector: Text
+  value: Text
+  code: Text
+}
+
+/// Result of executing page scripts, actions, and an optional `eval` expression.
+type JsOutcome = record {
+  doc: dom.Document
+  engine: Text
+  eval_result: Text
+  console: List<Text>
+  errors: List<Text>
+  mutations: I64
+}
+
+function action_click(sel: Text) -> Action {
+  return Action { kind: "click", selector: sel, value: "", code: "" }
+}
+
+function action_fill(sel: Text, val: Text) -> Action {
+  return Action { kind: "fill", selector: sel, value: val, code: "" }
+}
+
+function action_eval(code: Text) -> Action {
+  return Action { kind: "eval", selector: "", value: "", code: code }
+}
+
+function qjs_dylib_path() -> Text {
+  return "target/rift-browser/librift_browser_qjs.dylib"
+}
+
+function qjs_so_path() -> Text {
+  return "target/rift-browser/librift_browser_qjs.so"
+}
+
+/// Returns true if the native QuickJS-NG shared library has been built in `target/rift-browser/`.
+function has_quickjs() -> Bool
+effects { fs }
+{
+  return file_exists(qjs_dylib_path()) || file_exists(qjs_so_path())
+}
+
+function build_request_json(doc: dom.Document, actions: List<Action>, eval_code: Text) -> Text {
+  var act_items: List<Json> = []
+  for a in actions {
+    act_items = list_push(act_items, std_json.object([
+      std_json.field("kind", Json.Text(a.kind)),
+      std_json.field("selector", Json.Text(a.selector)),
+      std_json.field("value", Json.Text(a.value)),
+      std_json.field("code", Json.Text(a.code)),
+    ]))
+  }
+  return std_json.stringify(std_json.object([
+    std_json.field("url", Json.Text(doc.url)),
+    std_json.field("html", Json.Text(dom.outer_html(doc, doc.root))),
+    std_json.field("actions", Json.Array(act_items)),
+    std_json.field("eval", Json.Text(eval_code)),
+  ]))
+}
+
+function json_text_list(j: Json, key: Text) -> List<Text> {
+  var out: List<Text> = []
+  match std_json.get_array(j, key) {
+    Some(arr) => {
+      for item in arr {
+        match item {
+          Json.Text(s) => { out = list_push(out, s) }
+          _ => {}
+        }
+      }
+    }
+    None => {}
+  }
+  return out
+}
+
+function parse_qjs_response(raw: Text, fallback_doc: dom.Document) -> JsOutcome {
+  match std_json.parse(raw) {
+    Err(err) => {
+      return JsOutcome {
+        doc: fallback_doc,
+        engine: "quickjs-ng",
+        eval_result: "",
+        console: [],
+        errors: [f"invalid QuickJS-NG bridge response: {err}"],
+        mutations: 0,
+      }
+    }
+    Ok(obj) => {
+      const ok = option_unwrap_or(std_json.get_bool(obj, "ok"), false)
+      if !ok {
+        const msg = option_unwrap_or(std_json.get_text(obj, "error"), "QuickJS-NG error")
+        return JsOutcome {
+          doc: fallback_doc,
+          engine: "quickjs-ng",
+          eval_result: "",
+          console: [],
+          errors: [msg],
+          mutations: 0,
+        }
+      }
+      const out_html = option_unwrap_or(std_json.get_text(obj, "html"), "")
+      const next_doc = if out_html != "" {
+        html.parse_with_url(out_html, fallback_doc.url)
+      } else {
+        fallback_doc
+      }
+      return JsOutcome {
+        doc: next_doc,
+        engine: option_unwrap_or(std_json.get_text(obj, "engine"), "quickjs-ng"),
+        eval_result: option_unwrap_or(std_json.get_text(obj, "eval_result"), ""),
+        console: json_text_list(obj, "console"),
+        errors: json_text_list(obj, "errors"),
+        mutations: option_unwrap_or(std_json.get_int(obj, "mutations"), 0),
+      }
+    }
+  }
+}
+
+// --- Zero-dependency Pure-Rift DOM Script Fallback (`rift-lite`) ---
+
+function unquote_js_str(raw: Text) -> Option<Text> {
+  const s = text_trim(raw)
+  const n = text_length(s)
+  if n < 2 { return None }
+  const first = text_slice(s, 0, 1)
+  const last = text_slice(s, n - 1, n)
+  if (first == "\"" && last == "\"") || (first == "'" && last == "'") || (first == "`" && last == "`") {
+    return Some(text_slice(s, 1, n - 1))
+  }
+  return None
+}
+
+function replace_node_text(doc0: dom.Document, node_id: I64, text: Text) -> dom.Document {
+  const node = match dom.get_node(doc0, node_id) {
+    Some(n) => n
+    None => { return doc0 }
+  }
+  const cleared = dom.Node { ..node, children: [] }
+  const doc1 = dom.Document { ..doc0, nodes: list_set(doc0.nodes, node_id, cleared) }
+  const added = dom.append_text(doc1, node_id, text)
+  return added.doc
+}
+
+function find_target_from_expr(doc: dom.Document, lhs: Text) -> Option<I64> {
+  const trimmed = text_trim(lhs)
+  if text_starts_with(trimmed, "document.getElementById(") {
+    match text_find(trimmed, ")") {
+      Some(rp) => {
+        const arg = text_slice(trimmed, 24, rp)
+        match unquote_js_str(arg) {
+          Some(eid) => {
+            return result_unwrap_or(selector.query_selector(doc, doc.root, f"#{eid}"), None)
+          }
+          None => { return None }
+        }
+      }
+      None => { return None }
+    }
+  }
+  if text_starts_with(trimmed, "document.querySelector(") {
+    match text_find(trimmed, ")") {
+      Some(rp) => {
+        const arg = text_slice(trimmed, 23, rp)
+        match unquote_js_str(arg) {
+          Some(sel) => {
+            return result_unwrap_or(selector.query_selector(doc, doc.root, sel), None)
+          }
+          None => { return None }
+        }
+      }
+      None => { return None }
+    }
+  }
+  return None
+}
+
+type LiteState = record {
+  doc: dom.Document
+  logs: List<Text>
+  mutations: I64
+}
+
+function eval_lite_statement(st0: LiteState, raw_stmt: Text) -> LiteState {
+  const stmt = text_trim(raw_stmt)
+  if stmt == "" || text_starts_with(stmt, "//") {
+    return st0
+  }
+  // console.log("...")
+  if text_starts_with(stmt, "console.log(") && text_ends_with(stmt, ")") {
+    const inner = text_slice(stmt, 12, text_length(stmt) - 1)
+    const msg = option_unwrap_or(unquote_js_str(inner), text_trim(inner))
+    return LiteState { ..st0, logs: list_push(st0.logs, msg) }
+  }
+  // document.title = "..."
+  if text_starts_with(stmt, "document.title") {
+    match text_find(stmt, "=") {
+      Some(eq) => {
+        const rhs = text_slice(stmt, eq + 1, text_length(stmt))
+        match unquote_js_str(rhs) {
+          Some(new_title) => {
+            match result_unwrap_or(selector.query_selector(st0.doc, st0.doc.root, "title"), None) {
+              Some(tid) => {
+                return LiteState { ..st0, doc: replace_node_text(st0.doc, tid, new_title), mutations: st0.mutations + 1 }
+              }
+              None => { return st0 }
+            }
+          }
+          None => { return st0 }
+        }
+      }
+      None => { return st0 }
+    }
+  }
+  // document.getElementById("...").textContent = "..." or .innerText = "..."
+  match text_find(stmt, ").textContent") {
+    Some(pos) => {
+      const target_expr = text_slice(stmt, 0, pos + 1)
+      const rest = text_slice(stmt, pos + 13, text_length(stmt))
+      match text_find(rest, "=") {
+        Some(eq) => {
+          match unquote_js_str(text_slice(rest, eq + 1, text_length(rest))) {
+            Some(val) => {
+              match find_target_from_expr(st0.doc, target_expr) {
+                Some(nid) => {
+                  return LiteState { ..st0, doc: replace_node_text(st0.doc, nid, val), mutations: st0.mutations + 1 }
+                }
+                None => { return st0 }
+              }
+            }
+            None => { return st0 }
+          }
+        }
+        None => { return st0 }
+      }
+    }
+    None => {}
+  }
+  // document.getElementById("...").setAttribute("k", "v")
+  match text_find(stmt, ").setAttribute(") {
+    Some(pos) => {
+      const target_expr = text_slice(stmt, 0, pos + 1)
+      const rest = text_slice(stmt, pos + 15, text_length(stmt))
+      match text_find(rest, ",") {
+        Some(comma) => {
+          const k_raw = text_slice(rest, 0, comma)
+          const v_part = text_slice(rest, comma + 1, text_length(rest))
+          const v_raw = if text_ends_with(text_trim(v_part), ")") {
+            const vt = text_trim(v_part)
+            text_slice(vt, 0, text_length(vt) - 1)
+          } else {
+            v_part
+          }
+          match unquote_js_str(k_raw) {
+            Some(k) => {
+              match unquote_js_str(v_raw) {
+                Some(v) => {
+                  match find_target_from_expr(st0.doc, target_expr) {
+                    Some(nid) => {
+                      return LiteState { ..st0, doc: dom.set_attr(st0.doc, nid, k, v), mutations: st0.mutations + 1 }
+                    }
+                    None => { return st0 }
+                  }
+                }
+                None => { return st0 }
+              }
+            }
+            None => { return st0 }
+          }
+        }
+        None => { return st0 }
+      }
+    }
+    None => {}
+  }
+  // document.getElementById("...").classList.add("cls")
+  match text_find(stmt, ").classList.add(") {
+    Some(pos) => {
+      const target_expr = text_slice(stmt, 0, pos + 1)
+      const rest = text_trim(text_slice(stmt, pos + 16, text_length(stmt)))
+      const arg = if text_ends_with(rest, ")") { text_slice(rest, 0, text_length(rest) - 1) } else { rest }
+      match unquote_js_str(arg) {
+        Some(cls) => {
+          match find_target_from_expr(st0.doc, target_expr) {
+            Some(nid) => {
+              const cur = option_unwrap_or(dom.get_attr(st0.doc, nid, "class"), "")
+              const next_cls = if cur == "" { cls } else { f"{cur} {cls}" }
+              return LiteState { ..st0, doc: dom.set_attr(st0.doc, nid, "class", next_cls), mutations: st0.mutations + 1 }
+            }
+            None => { return st0 }
+          }
+        }
+        None => { return st0 }
+      }
+    }
+    None => {}
+  }
+  return st0
+}
+
+function eval_lite_expr(doc: dom.Document, raw_expr: Text) -> Text {
+  const expr = text_trim(raw_expr)
+  if expr == "" { return "" }
+  if expr == "document.title" {
+    return dom.title(doc)
+  }
+  match text_find(expr, ").textContent") {
+    Some(pos) => {
+      const target_expr = text_slice(expr, 0, pos + 1)
+      match find_target_from_expr(doc, target_expr) {
+        Some(nid) => { return dom.text_content(doc, nid) }
+        None => { return "null" }
+      }
+    }
+    None => {}
+  }
+  return ""
+}
+
+/// Pure-Rift fallback script engine (zero dependencies, runs everywhere including CI without C libs).
+function run_page_lite(doc0: dom.Document, actions: List<Action>, eval_code: Text) -> JsOutcome {
+  var st = LiteState { doc: doc0, logs: [], mutations: 0 }
+  for id in dom.descendant_elements(doc0, doc0.root) {
+    match dom.get_node(doc0, id) {
+      Some(n) => {
+        if n.tag == "script" && !dom.has_attr(doc0, id, "src") {
+          const code = dom.text_content(doc0, id)
+          for line in text_split(code, "\n") {
+            for stmt in text_split(line, ";") {
+              st = eval_lite_statement(st, stmt)
+            }
+          }
+        }
+      }
+      None => {}
+    }
+  }
+  for a in actions {
+    if a.kind == "fill" && a.selector != "" {
+      match result_unwrap_or(selector.query_selector(st.doc, st.doc.root, a.selector), None) {
+        Some(nid) => {
+          st = LiteState { ..st, doc: dom.set_attr(st.doc, nid, "value", a.value), mutations: st.mutations + 1 }
+        }
+        None => {}
+      }
+    } else if a.kind == "eval" && a.code != "" {
+      for stmt in text_split(a.code, ";") {
+        st = eval_lite_statement(st, stmt)
+      }
+    }
+  }
+  var eval_res = ""
+  if text_trim(eval_code) != "" {
+    st = eval_lite_statement(st, eval_code)
+    eval_res = eval_lite_expr(st.doc, eval_code)
+  }
+  return JsOutcome {
+    doc: st.doc,
+    engine: "rift-lite",
+    eval_result: eval_res,
+    console: st.logs,
+    errors: [],
+    mutations: st.mutations,
+  }
+}
+
+/// Runs inline `<script>` tags, queued interactive `actions`, and optional `eval_code`
+/// using native QuickJS-NG when `target/rift-browser/librift_browser_qjs.{dylib,so}` is built,
+/// falling back cleanly to `run_page_lite` otherwise.
+function run_page(doc: dom.Document, actions: List<Action>, eval_code: Text) -> JsOutcome
+effects { fs, ffi }
+{
+  if file_exists(qjs_dylib_path()) {
+    const _ = qjs_version_macos()
+    const req = build_request_json(doc, actions, eval_code)
+    const raw = qjs_run_page_macos(req)
+    return parse_qjs_response(raw, doc)
+  }
+  if file_exists(qjs_so_path()) {
+    const _ = qjs_version_linux()
+    const req = build_request_json(doc, actions, eval_code)
+    const raw = qjs_run_page_linux(req)
+    return parse_qjs_response(raw, doc)
+  }
+  return run_page_lite(doc, actions, eval_code)
+}
+
+/// Serializes `JsOutcome` metadata to JSON.
+function outcome_to_json(o: JsOutcome) -> Json {
+  var log_items: List<Json> = []
+  for l in o.console {
+    log_items = list_push(log_items, Json.Text(l))
+  }
+  var err_items: List<Json> = []
+  for e in o.errors {
+    err_items = list_push(err_items, Json.Text(e))
+  }
+  return std_json.object([
+    std_json.field("engine", Json.Text(o.engine)),
+    std_json.field("eval_result", Json.Text(o.eval_result)),
+    std_json.field("mutations", Json.Int(o.mutations)),
+    std_json.field("console", Json.Array(log_items)),
+    std_json.field("errors", Json.Array(err_items)),
+  ])
+}
+
+function test_lite_js_engine_mutates_dom() -> Bool
+example test_lite_js_engine_mutates_dom()
+{
+  const doc = html.parse(
+    "<html><head><title>Before</title></head><body><h1 id=\"status\">Idle</h1><script>document.title = \"Hydrated\"; document.getElementById(\"status\").textContent = \"Ready\"; console.log(\"booted\");</script></body></html>"
+  )
+  const out = run_page_lite(doc, [], "document.getElementById(\"status\").textContent")
+  return out.engine == "rift-lite" &&
+    out.eval_result == "Ready" &&
+    dom.title(out.doc) == "Hydrated" &&
+    out.mutations == 2 &&
+    list_length(out.console) == 1
+}

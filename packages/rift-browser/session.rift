@@ -148,6 +148,16 @@ type ParsedCookie = record {
   delete: Bool
 }
 
+function is_common_public_suffix(dom_low: Text) -> Bool {
+  if !text_contains(dom_low, ".") {
+    return true
+  }
+  return dom_low == "co.uk" || dom_low == "org.uk" || dom_low == "ac.uk" || dom_low == "gov.uk" ||
+    dom_low == "com.au" || dom_low == "net.au" || dom_low == "org.au" ||
+    dom_low == "co.jp" || dom_low == "ne.jp" || dom_low == "or.jp" ||
+    dom_low == "co.nz" || dom_low == "com.br" || dom_low == "co.in" || dom_low == "com.cn"
+}
+
 /// Parses a single `Set-Cookie` header value relative to `req_url`.
 function parse_set_cookie(header_val: Text, req_url: Text) -> Option<ParsedCookie> {
   const parts = text_split(header_val, ";")
@@ -188,8 +198,9 @@ function parse_set_cookie(header_val: Text, req_url: Text) -> Option<ParsedCooki
           if k == "domain" {
             const cleaned = if text_starts_with(v, ".") { text_slice(v, 1, text_length(v)) } else { v }
             const dom_low = text_lower_ascii(cleaned)
-            // Reject empty, single-label TLD/public-suffix, or non-matching explicit Domain attributes
-            if dom_low == "" || !text_contains(dom_low, ".") || text_ends_with(dom_low, ".") || !domain_matches(parsed_u.host, dom_low) {
+            // Reject empty, single-label, common two-label public suffixes, or non-matching explicit Domain attributes
+            // (full Mozilla Public Suffix List enforcement is not embedded).
+            if dom_low == "" || text_ends_with(dom_low, ".") || is_common_public_suffix(dom_low) || !domain_matches(parsed_u.host, dom_low) {
               return None
             }
             domain = dom_low
