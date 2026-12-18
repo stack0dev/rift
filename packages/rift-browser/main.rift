@@ -1,0 +1,335 @@
+module main
+
+import dom
+import selector
+import session
+import snapshot
+import std_json
+
+type PageCheckResult = record {
+  url: Text
+  status: I64
+  elapsed_ms: I64
+  title: Text
+  ref_count: I64
+  findings: List<snapshot.Finding>
+  error: Text
+}
+
+function check_single_url(url: Text) -> PageCheckResult
+effects { net, clock, fs }
+{
+  const started = now_ms()
+  match session.open_url(session.new_session(), url) {
+    Err(err) => {
+      return PageCheckResult {
+        url: url,
+        status: 0,
+        elapsed_ms: int_max(0, now_ms() - started),
+        title: "",
+        ref_count: 0,
+        findings: [snapshot.Finding {
+          code: "fetch_error",
+          severity: snapshot.Severity.Error,
+          node_id: 0,
+          selector_hint: "document",
+          message: err,
+        }],
+        error: err,
+      }
+    }
+    Ok(s) => {
+      const snap = snapshot.capture(s.doc)
+      const findings = snapshot.audit_document(s.doc, s.status)
+      return PageCheckResult {
+        url: s.url,
+        status: s.status,
+        elapsed_ms: s.elapsed_ms,
+        title: snap.title,
+        ref_count: list_length(snap.refs),
+        findings: findings,
+        error: "",
+      }
+    }
+  }
+}
+
+function page_result_to_json(r: PageCheckResult) -> Json => std_json.object([
+  std_json.field("url", Json.Text(r.url)),
+  std_json.field("status", Json.Int(r.status)),
+  std_json.field("elapsed_ms", Json.Int(r.elapsed_ms)),
+  std_json.field("title", Json.Text(r.title)),
+  std_json.field("ref_count", Json.Int(r.ref_count)),
+  std_json.field("findings", snapshot.findings_to_json(r.findings)),
+  std_json.field("error", Json.Text(r.error)),
+])
+
+function count_errors(findings: List<snapshot.Finding>) -> I64 {
+  var c = 0
+  for f in findings {
+    if snapshot.is_error(f.severity) {
+      c += 1
+    }
+  }
+  return c
+}
+
+function has_flag(args: List<Text>, flag: Text) -> Bool {
+  for a in args {
+    if a == flag { return true }
+  }
+  return false
+}
+
+function get_opt_int(args: List<Text>, flag: Text, default_val: I64) -> I64 {
+  const n = list_length(args)
+  var i = 0
+  while i < n {
+    if args[i] == flag && i + 1 < n {
+      match int_of_text(args[i + 1]) {
+        Some(v) => return v
+        None => return default_val
+      }
+    }
+    i += 1
+  }
+  return default_val
+}
+
+function positional_args(args: List<Text>) -> List<Text> {
+  var out: List<Text> = []
+  const n = list_length(args)
+  var i = 0
+  while i < n {
+    const a = args[i]
+    if a == "--max-pages" {
+      i += 2
+      continue
+    }
+    if text_starts_with(a, "--") {
+      i += 1
+      continue
+    }
+    out = list_push(out, a)
+    i += 1
+  }
+  return out
+}
+
+function print_usage() -> Unit
+effects { io }
+{
+  print("rift-browser — fast pure-Rift agent browser & UI verifier (M1)")
+  print("")
+  print("Usage:")
+  print("  rift-browser open <url|file> [--json]")
+  print("  rift-browser snapshot <url|file> [--json]")
+  print("  rift-browser query <url|file> <css-selector> [--json]")
+  print("  rift-browser links <url|file> [--json]")
+  print("  rift-browser audit <url|file> [--json]")
+  print("  rift-browser check <url|file> [--crawl] [--max-pages N] [--json]")
+}
+
+function cmd_snapshot(target: Text, as_json: Bool) -> Result<Unit, Text>
+effects { io, net, clock, fs }
+{
+  const s = session.open_url(session.new_session(), target)?
+  const snap = snapshot.capture(s.doc)
+  if as_json {
+    const payload = std_json.object([
+      std_json.field("status", Json.Int(s.status)),
+      std_json.field("elapsed_ms", Json.Int(s.elapsed_ms)),
+      std_json.field("snapshot", snapshot.to_json(snap)),
+    ])
+    print(std_json.stringify(payload))
+  } else {
+    print(f"HTTP {s.status} ({s.elapsed_ms} ms)")
+    print(snapshot.format_text(snap))
+  }
+  return Ok(())
+}
+
+function cmd_query(target: Text, sel_str: Text, as_json: Bool) -> Result<Unit, Text>
+effects { io, net, clock, fs }
+{
+  const s = session.open_url(session.new_session(), target)?
+  const ids = selector.query_selector_all(s.doc, s.doc.root, sel_str)?
+  if as_json {
+    var items: List<Json> = []
+    for id in ids {
+      match dom.get_node(s.doc, id) {
+        Some(n) => {
+          items = list_push(items, std_json.object([
+            std_json.field("node_id", Json.Int(id)),
+            std_json.field("tag", Json.Text(n.tag)),
+            std_json.field("text", Json.Text(dom.inner_text(s.doc, id))),
+            std_json.field("html", Json.Text(dom.outer_html(s.doc, id))),
+          ]))
+        }
+        None => {}
+      }
+    }
+    print(std_json.stringify(std_json.object([
+      std_json.field("url", Json.Text(s.url)),
+      std_json.field("selector", Json.Text(sel_str)),
+      std_json.field("count", Json.Int(list_length(ids))),
+      std_json.field("matches", Json.Array(items)),
+    ])))
+  } else {
+    print(f"{list_length(ids)} match(es) for `{sel_str}` on {s.url}:")
+    for id in ids {
+      match dom.get_node(s.doc, id) {
+        Some(n) => {
+          print(f"  <{n.tag}> {dom.inner_text(s.doc, id)}")
+        }
+        None => {}
+      }
+    }
+  }
+  return Ok(())
+}
+
+function cmd_links(target: Text, as_json: Bool) -> Result<Unit, Text>
+effects { io, net, clock, fs }
+{
+  const s = session.open_url(session.new_session(), target)?
+  const links = snapshot.extract_links(s.doc)
+  if as_json {
+    var items: List<Json> = []
+    for l in links {
+      items = list_push(items, Json.Text(l))
+    }
+    print(std_json.stringify(std_json.object([
+      std_json.field("url", Json.Text(s.url)),
+      std_json.field("count", Json.Int(list_length(links))),
+      std_json.field("links", Json.Array(items)),
+    ])))
+  } else {
+    print(f"{list_length(links)} link(s) on {s.url}:")
+    for l in links {
+      print(f"  {l}")
+    }
+  }
+  return Ok(())
+}
+
+function cmd_check(target: Text, crawl: Bool, max_pages: I64, as_json: Bool) -> Result<Unit, Text>
+effects { io, net, clock, fs }
+{
+  const s0 = session.open_url(session.new_session(), target)?
+  const snap0 = snapshot.capture(s0.doc)
+  const findings0 = snapshot.audit_document(s0.doc, s0.status)
+  var results: List<PageCheckResult> = [PageCheckResult {
+    url: s0.url,
+    status: s0.status,
+    elapsed_ms: s0.elapsed_ms,
+    title: snap0.title,
+    ref_count: list_length(snap0.refs),
+    findings: findings0,
+    error: "",
+  }]
+
+  if crawl && (text_starts_with(s0.url, "http://") || text_starts_with(s0.url, "https://")) {
+    const start_canon = session.strip_fragment(s0.url)
+    var to_fetch: List<Text> = []
+    for link in snapshot.extract_links(s0.doc) {
+      if link != start_canon && session.same_origin_url(start_canon, link) {
+        if list_length(to_fetch) + 1 < max_pages {
+          to_fetch = list_push(to_fetch, link)
+        }
+      }
+    }
+    // Fan out same-origin page checks in parallel across CPU cores!
+    var tasks: List<Task<PageCheckResult>> = []
+    for u in to_fetch {
+      tasks = list_push(tasks, spawn check_single_url(u))
+    }
+    for t in tasks {
+      results = list_push(results, wait(t))
+    }
+  }
+
+  var total_errors = 0
+  var total_warnings = 0
+  for r in results {
+    const errs = count_errors(r.findings)
+    total_errors += errs
+    total_warnings += list_length(r.findings) - errs
+  }
+
+  if as_json {
+    var pages_json: List<Json> = []
+    for r in results {
+      pages_json = list_push(pages_json, page_result_to_json(r))
+    }
+    print(std_json.stringify(std_json.object([
+      std_json.field("pages_checked", Json.Int(list_length(results))),
+      std_json.field("errors", Json.Int(total_errors)),
+      std_json.field("warnings", Json.Int(total_warnings)),
+      std_json.field("pages", Json.Array(pages_json)),
+    ])))
+  } else {
+    print(f"Checked {list_length(results)} page(s): {total_errors} error(s), {total_warnings} warning(s)")
+    for r in results {
+      print(f"  [{r.status}] {r.url} ({r.elapsed_ms} ms, {r.ref_count} refs, {list_length(r.findings)} finding(s))")
+      for f in r.findings {
+        print(f"    - [{snapshot.severity_text(f.severity)}] {f.code} ({f.selector_hint}): {f.message}")
+      }
+    }
+  }
+
+  if total_errors > 0 {
+    set_exit_status(1)
+  }
+  return Ok(())
+}
+
+function main() -> Result<Unit, Text>
+effects { io, env, net, clock, fs }
+{
+  const raw_args = program_args()
+  const as_json = has_flag(raw_args, "--json")
+  const crawl = has_flag(raw_args, "--crawl")
+  const max_pages = int_max(1, get_opt_int(raw_args, "--max-pages", 16))
+  const pos = positional_args(raw_args)
+
+  if list_length(pos) == 0 {
+    print_usage()
+    return Ok(())
+  }
+  const cmd = pos[0]
+  if cmd == "help" {
+    print_usage()
+    return Ok(())
+  }
+  if list_length(pos) < 2 {
+    eprint(f"missing target URL or file for `{cmd}`")
+    set_exit_status(2)
+    return Ok(())
+  }
+  const target = pos[1]
+  if cmd == "open" || cmd == "snapshot" {
+    return cmd_snapshot(target, as_json)
+  }
+  if cmd == "links" {
+    return cmd_links(target, as_json)
+  }
+  if cmd == "audit" {
+    return cmd_check(target, false, 1, as_json)
+  }
+  if cmd == "check" {
+    return cmd_check(target, crawl, max_pages, as_json)
+  }
+  if cmd == "query" {
+    if list_length(pos) < 3 {
+      eprint("missing CSS selector for `query`")
+      set_exit_status(2)
+      return Ok(())
+    }
+    return cmd_query(target, pos[2], as_json)
+  }
+  eprint(f"unknown command `{cmd}`")
+  print_usage()
+  set_exit_status(2)
+  return Ok(())
+}

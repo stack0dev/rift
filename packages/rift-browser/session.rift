@@ -1,0 +1,589 @@
+module session
+
+import dom
+import html
+import selector
+import std_url
+import web_client
+
+/// Single HTTP cookie stored in the browser session's jar.
+type Cookie = record {
+  name: Text
+  value: Text
+  domain: Text
+  path: Text
+  secure: Bool
+  http_only: Bool
+}
+
+type HistoryEntry = record {
+  url: Text
+  status: I64
+  title: Text
+}
+
+/// Headless browser session holding current document, cookies, history, and HTTP config.
+type Session = record {
+  url: Text
+  status: I64
+  content_type: Text
+  elapsed_ms: I64
+  headers: Map<Text, Text>
+  doc: dom.Document
+  cookies: List<Cookie>
+  history: List<HistoryEntry>
+  history_index: I64
+  user_agent: Text
+  timeout_ms: I64
+  max_redirects: I64
+}
+
+/// Creates a fresh empty browser session.
+function new_session() -> Session => Session {
+  url: "about:blank",
+  status: 0,
+  content_type: "text/html",
+  elapsed_ms: 0,
+  headers: map_empty(),
+  doc: dom.new_document("about:blank"),
+  cookies: [],
+  history: [],
+  history_index: -1,
+  user_agent: "rift-browser/0.1 (+https://rift.stack0.app)",
+  timeout_ms: 15000,
+  max_redirects: 8,
+}
+
+/// Resolves `href` against `base_url` (handling relative paths, queries, and root-relative URLs).
+function resolve_url(base_url: Text, href: Text) -> Result<Text, Text>
+example resolve_url("https://rift.stack0.app/docs/guide", "../bench") == Ok("https://rift.stack0.app/bench")
+example resolve_url("https://rift.stack0.app/docs/guide", "/about?x=1") == Ok("https://rift.stack0.app/about?x=1")
+example resolve_url("https://rift.stack0.app/", "https://example.com/a") == Ok("https://example.com/a")
+{
+  const trimmed = text_trim(href)
+  if trimmed == "" {
+    return Ok(base_url)
+  }
+  if text_starts_with(trimmed, "http://") || text_starts_with(trimmed, "https://") {
+    const parsed = std_url.parse(trimmed)?
+    return Ok(std_url.format(parsed))
+  }
+  const base = std_url.parse(base_url)?
+  const resolved = std_url.resolve(base, trimmed)?
+  return Ok(std_url.format(resolved))
+}
+
+/// Strips any `#fragment` from a URL for canonical page deduplication.
+function strip_fragment(url: Text) -> Text
+example strip_fragment("https://example.com/docs#intro") == "https://example.com/docs"
+example strip_fragment("https://example.com/docs") == "https://example.com/docs"
+{
+  match text_find(url, "#") {
+    Some(idx) => return text_slice(url, 0, idx)
+    None => return url
+  }
+}
+
+/// Returns whether two HTTP(S) URLs share the same scheme, host, and effective port.
+function same_origin_url(a: Text, b: Text) -> Bool
+example same_origin_url("https://rift.stack0.app/a", "https://rift.stack0.app:443/b")
+example !same_origin_url("https://rift.stack0.app/a", "https://example.com/a")
+{
+  const ua = match std_url.parse(a) {
+    Ok(u) => u
+    Err(_) => { return false }
+  }
+  const ub = match std_url.parse(b) {
+    Ok(u) => u
+    Err(_) => { return false }
+  }
+  return ua.scheme == ub.scheme &&
+  ua.host == ub.host &&
+  std_url.effective_port(ua) == std_url.effective_port(ub)
+}
+
+function default_cookie_path(url_path: Text) -> Text {
+  if url_path == "" || !text_starts_with(url_path, "/") {
+    return "/"
+  }
+  match text_find_last(url_path, "/") {
+    Some(idx) => if idx == 0 { return "/" } else { return text_slice(url_path, 0, idx) }
+    None => return "/"
+  }
+}
+
+function domain_matches(host: Text, cookie_domain: Text) -> Bool {
+  const h = text_lower_ascii(host)
+  const d = text_lower_ascii(cookie_domain)
+  if h == d {
+    return true
+  }
+  return text_ends_with(h, "." + d)
+}
+
+function path_matches(req_path: Text, cookie_path: Text) -> Bool {
+  if cookie_path == "/" || cookie_path == "" {
+    return true
+  }
+  if req_path == cookie_path {
+    return true
+  }
+  if text_starts_with(req_path, cookie_path) {
+    if text_ends_with(cookie_path, "/") {
+      return true
+    }
+    const plen = text_length(cookie_path)
+    if text_length(req_path) > plen && text_slice(req_path, plen, plen + 1) == "/" {
+      return true
+    }
+  }
+  return false
+}
+
+type ParsedCookie = record {
+  cookie: Cookie
+  delete: Bool
+}
+
+/// Parses a single `Set-Cookie` header value relative to `req_url`.
+function parse_set_cookie(header_val: Text, req_url: Text) -> Option<ParsedCookie> {
+  const parts = text_split(header_val, ";")
+  if list_length(parts) == 0 {
+    return None
+  }
+  const first = text_trim(parts[0])
+  const eq = text_find(first, "=")?
+  const name = text_trim(text_slice(first, 0, eq))
+  if name == "" {
+    return None
+  }
+  const value = text_trim(text_slice(first, eq + 1, text_length(first)))
+  const parsed_u = match std_url.parse(req_url) {
+    Ok(u) => u
+    Err(_) => { return None }
+  }
+  var domain = text_lower_ascii(parsed_u.host)
+  var path = default_cookie_path(parsed_u.path)
+  var secure = false
+  var http_only = false
+  var delete = false
+
+  var idx = 1
+  while idx < list_length(parts) {
+    const attr = text_trim(parts[idx])
+    const attr_low = text_lower_ascii(attr)
+    if attr_low == "secure" {
+      secure = true
+    } else if attr_low == "httponly" {
+      http_only = true
+    } else {
+      match text_find(attr, "=") {
+        Some(aeq) => {
+          const k = text_lower_ascii(text_trim(text_slice(attr, 0, aeq)))
+          const v = text_trim(text_slice(attr, aeq + 1, text_length(attr)))
+          if k == "domain" && v != "" {
+            const cleaned = if text_starts_with(v, ".") { text_slice(v, 1, text_length(v)) } else { v }
+            if domain_matches(parsed_u.host, cleaned) {
+              domain = text_lower_ascii(cleaned)
+            }
+          } else if k == "path" && text_starts_with(v, "/") {
+            path = v
+          } else if k == "max-age" {
+            match int_of_text(v) {
+              Some(secs) => {
+                if secs <= 0 {
+                  delete = true
+                }
+              }
+              None => {}
+            }
+          }
+        }
+        None => {}
+      }
+    }
+    idx += 1
+  }
+  return Some(ParsedCookie {
+    cookie: Cookie {
+      name: name,
+      value: value,
+      domain: domain,
+      path: path,
+      secure: secure,
+      http_only: http_only,
+    },
+    delete: delete,
+  })
+}
+
+/// Applies `Set-Cookie` headers from a response at `req_url` to `jar`.
+function apply_set_cookies(jar: List<Cookie>, set_cookies: List<Text>, req_url: Text) -> List<Cookie> {
+  var next = jar
+  for sc in set_cookies {
+    match parse_set_cookie(sc, req_url) {
+      Some(pc) => {
+        var filtered: List<Cookie> = []
+        for existing in next {
+          const same = existing.name == pc.cookie.name &&
+          existing.domain == pc.cookie.domain &&
+          existing.path == pc.cookie.path
+          if !same {
+            filtered = list_push(filtered, existing)
+          }
+        }
+        if !pc.delete {
+          filtered = list_push(filtered, pc.cookie)
+        }
+        next = filtered
+      }
+      None => {}
+    }
+  }
+  return next
+}
+
+/// Builds the `Cookie` request header for `req_url`, or `None` if no cookies match.
+function cookie_header_for(jar: List<Cookie>, req_url: Text) -> Option<Text> {
+  const u = match std_url.parse(req_url) {
+    Ok(v) => v
+    Err(_) => { return None }
+  }
+  const is_https = u.scheme == "https"
+  const req_path = if u.path == "" { "/" } else { u.path }
+  var pairs: List<Text> = []
+  for c in jar {
+    if c.secure && !is_https {
+      continue
+    }
+    if domain_matches(u.host, c.domain) && path_matches(req_path, c.path) {
+      pairs = list_push(pairs, f"{c.name}={c.value}")
+    }
+  }
+  if list_length(pairs) == 0 {
+    return None
+  }
+  return Some(text_join(pairs, "; "))
+}
+
+function push_history(s: Session, entry: HistoryEntry) -> Session {
+  var base = s.history
+  if s.history_index >= 0 && s.history_index + 1 < list_length(base) {
+    base = list_slice(base, 0, s.history_index + 1)
+  }
+  const next_hist = list_push(base, entry)
+  return Session {
+    ..s,
+    history: next_hist,
+    history_index: list_length(next_hist) - 1,
+  }
+}
+
+/// Loads raw HTML directly into `session` with zero network I/O (ideal for SSR/fixtures/tests).
+function open_html(s: Session, url: Text, raw_html: Text) -> Session {
+  const doc = html.parse_with_url(raw_html, url)
+  const page_title = dom.title(doc)
+  const next = Session {
+    ..s,
+    url: url,
+    status: 200,
+    content_type: "text/html; charset=utf-8",
+    elapsed_ms: 0,
+    headers: map_empty(),
+    doc: doc,
+  }
+  return push_history(next, HistoryEntry { url: url, status: 200, title: page_title })
+}
+
+/// Loads a local HTML file into `session`.
+function open_file(s: Session, path: Text) -> Result<Session, Text>
+effects { fs }
+{
+  const raw = file_read(path)?
+  const url = if text_starts_with(path, "file://") { path } else { "file://" + path }
+  return Ok(open_html(s, url, raw))
+}
+
+/// Sends an HTTP(S) request with the session's cookie jar, following redirects across hops.
+function navigate(s: Session, method: Text, target_url: Text, extra_headers: Map<Text, Text>, body: Bytes) -> Result<Session, Text>
+effects { net, clock, fs }
+{
+  const started = now_ms()
+  var current_url = target_url
+  var cur_method = method
+  var cur_body = body
+  var cur_extra = extra_headers
+  var jar = s.cookies
+  var hops = 0
+  const max_hops = int_max(0, s.max_redirects)
+  const cfg = web_client.ClientConfig {
+    timeout_ms: s.timeout_ms,
+    max_body_bytes: 10485760,
+    max_redirects: 0,
+    ca_file: "",
+  }
+
+  while true {
+    var req_headers = cur_extra
+    req_headers = map_set(req_headers, "user-agent", s.user_agent)
+    req_headers = map_set(req_headers, "accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+    req_headers = map_set(req_headers, "accept-encoding", "identity")
+    match cookie_header_for(jar, current_url) {
+      Some(cookie_hdr) => {
+        req_headers = map_set(req_headers, "cookie", cookie_hdr)
+      }
+      None => {}
+    }
+
+    const req = web_client.ClientRequest {
+      method: cur_method,
+      url: current_url,
+      headers: req_headers,
+      body: cur_body,
+    }
+    const resp = web_client.request(req, cfg)?
+    jar = apply_set_cookies(jar, resp.set_cookies, current_url)
+
+    const is_redir = resp.status == 301 || resp.status == 302 ||
+    resp.status == 303 || resp.status == 307 || resp.status == 308
+    if is_redir {
+      match web_client.header(resp, "location") {
+        Some(loc) => {
+          if loc != "" && hops < max_hops {
+            const next_url = resolve_url(current_url, loc)?
+            if !same_origin_url(current_url, next_url) {
+              cur_extra = map_remove(cur_extra, "authorization")
+              cur_extra = map_remove(cur_extra, "Authorization")
+            }
+            if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && cur_method == "POST") {
+              cur_method = "GET"
+              cur_body = b""
+              cur_extra = map_remove(cur_extra, "content-type")
+              cur_extra = map_remove(cur_extra, "Content-Type")
+            }
+            current_url = next_url
+            hops += 1
+            continue
+          }
+        }
+        None => {}
+      }
+    }
+
+    const body_text = text_of_bytes_lossy(resp.body)
+    const ct = option_unwrap_or(web_client.header(resp, "content-type"), "")
+    const doc = html.parse_with_url(body_text, current_url)
+    const page_title = dom.title(doc)
+    const elapsed = int_max(0, now_ms() - started)
+    const next = Session {
+      ..s,
+      url: current_url,
+      status: resp.status,
+      content_type: ct,
+      elapsed_ms: elapsed,
+      headers: resp.headers,
+      doc: doc,
+      cookies: jar,
+    }
+    return Ok(push_history(next, HistoryEntry { url: current_url, status: resp.status, title: page_title }))
+  }
+  return Err("navigation loop ended unexpectedly")
+}
+
+/// Fetches an HTTP(S) URL (or local file if path does not start with `http://` or `https://`).
+function open_url(s: Session, target: Text) -> Result<Session, Text>
+effects { net, clock, fs }
+{
+  if text_starts_with(target, "http://") || text_starts_with(target, "https://") {
+    return navigate(s, "GET", target, map_empty(), b"")
+  }
+  if text_starts_with(target, "file://") {
+    return open_file(s, text_slice(target, 7, text_length(target)))
+  }
+  return open_file(s, target)
+}
+
+/// Updates the value of an `<input>` or `<textarea>` in the current document.
+function fill_input(s: Session, node_id: I64, value: Text) -> Session {
+  const node = match dom.get_node(s.doc, node_id) {
+    Some(n) => n
+    None => { return s }
+  }
+  if node.tag == "input" {
+    return Session { ..s, doc: dom.set_attr(s.doc, node_id, "value", value) }
+  }
+  if node.tag == "textarea" {
+    if list_length(node.children) > 0 {
+      return Session { ..s, doc: dom.set_text(s.doc, node.children[0], value) }
+    }
+    const added = dom.append_text(s.doc, node_id, value)
+    return Session { ..s, doc: added.doc }
+  }
+  return s
+}
+
+/// Sets or clears the `checked` attribute on a checkbox/radio `<input>`.
+function set_checked(s: Session, node_id: I64, checked: Bool) -> Session {
+  if checked {
+    return Session { ..s, doc: dom.set_attr(s.doc, node_id, "checked", "checked") }
+  }
+  return Session { ..s, doc: dom.remove_attr(s.doc, node_id, "checked") }
+}
+
+/// Selects the `<option>` matching `val` (by `value` attribute or visible text) inside `<select>`.
+function select_option(s: Session, select_id: I64, val: Text) -> Session {
+  var doc = s.doc
+  const kids = dom.descendant_elements(doc, select_id)
+  for cid in kids {
+    match dom.get_node(doc, cid) {
+      Some(n) => {
+        if n.tag == "option" {
+          const opt_val = option_unwrap_or(dom.node_attr(n, "value"), dom.inner_text(doc, cid))
+          const opt_txt = dom.inner_text(doc, cid)
+          if opt_val == val || opt_txt == val {
+            doc = dom.set_attr(doc, cid, "selected", "selected")
+          } else {
+            doc = dom.remove_attr(doc, cid, "selected")
+          }
+        }
+      }
+      None => {}
+    }
+  }
+  return Session { ..s, doc: doc }
+}
+
+/// Collects submittable `(name, value)` fields from a `<form>` element.
+function collect_form_params(doc: dom.Document, form_id: I64) -> List<std_url.QueryParam> {
+  var params: List<std_url.QueryParam> = []
+  for id in dom.descendant_elements(doc, form_id) {
+    match dom.get_node(doc, id) {
+      None => {}
+      Some(n) => {
+        if !dom.has_attr(doc, id, "disabled") {
+          const name = option_unwrap_or(dom.node_attr(n, "name"), "")
+          if name != "" {
+            if n.tag == "input" {
+              const itype = text_lower_ascii(option_unwrap_or(dom.node_attr(n, "type"), "text"))
+              if itype != "submit" && itype != "button" && itype != "reset" && itype != "image" && itype != "file" {
+                if itype == "checkbox" || itype == "radio" {
+                  if dom.has_attr(doc, id, "checked") {
+                    const v = option_unwrap_or(dom.node_attr(n, "value"), "on")
+                    params = list_push(params, std_url.QueryParam { key: name, value: v })
+                  }
+                } else {
+                  const v = option_unwrap_or(dom.node_attr(n, "value"), "")
+                  params = list_push(params, std_url.QueryParam { key: name, value: v })
+                }
+              }
+            } else if n.tag == "textarea" {
+              params = list_push(params, std_url.QueryParam { key: name, value: dom.text_content(doc, id) })
+            } else if n.tag == "select" {
+              var chosen: Option<Text> = None
+              var first_opt: Option<Text> = None
+              for oid in dom.descendant_elements(doc, id) {
+                match dom.get_node(doc, oid) {
+                  Some(opt) => {
+                    if opt.tag == "option" && !dom.has_attr(doc, oid, "disabled") {
+                      const ov = option_unwrap_or(dom.node_attr(opt, "value"), dom.inner_text(doc, oid))
+                      match first_opt {
+                        None => { first_opt = Some(ov) }
+                        Some(_) => {}
+                      }
+                      if dom.has_attr(doc, oid, "selected") {
+                        chosen = Some(ov)
+                      }
+                    }
+                  }
+                  None => {}
+                }
+              }
+              const final_val = match chosen {
+                Some(v) => v
+                None => option_unwrap_or(first_opt, "")
+              }
+              params = list_push(params, std_url.QueryParam { key: name, value: final_val })
+            }
+          }
+        }
+      }
+    }
+  }
+  return params
+}
+
+/// Follows an `<a href="...">` element's resolved URL.
+function click_link(s: Session, link_id: I64) -> Result<Session, Text>
+effects { net, clock, fs }
+{
+  const href = match dom.get_attr(s.doc, link_id, "href") {
+    Some(h) => h
+    None => { return Err("element has no href attribute") }
+  }
+  const trimmed = text_trim(href)
+  if text_starts_with(trimmed, "#") || text_starts_with(text_lower_ascii(trimmed), "javascript:") {
+    return Ok(s)
+  }
+  const dest = resolve_url(s.url, trimmed)?
+  return open_url(s, dest)
+}
+
+/// Submits a `<form>` (or the closest ancestor `<form>` of `node_id`) over HTTP(S).
+function submit_form(s: Session, node_id: I64) -> Result<Session, Text>
+effects { net, clock, fs }
+{
+  const form_id = match selector.closest(s.doc, node_id, "form")? {
+    Some(fid) => fid
+    None => { return Err("no enclosing <form> found") }
+  }
+  const action = option_unwrap_or(dom.get_attr(s.doc, form_id, "action"), "")
+  const method = text_upper_ascii(option_unwrap_or(dom.get_attr(s.doc, form_id, "method"), "GET"))
+  const base_dest = if action == "" { s.url } else { resolve_url(s.url, action)? }
+  const params = collect_form_params(s.doc, form_id)
+  const encoded = std_url.format_query(params)
+
+  if method == "POST" {
+    var hdrs: Map<Text, Text> = map_empty()
+    hdrs = map_set(hdrs, "content-type", "application/x-www-form-urlencoded")
+    return navigate(s, "POST", base_dest, hdrs, bytes_of_text(encoded))
+  }
+  const clean_dest = strip_fragment(base_dest)
+  const sep = if text_contains(clean_dest, "?") { "&" } else { "?" }
+  const full_dest = if encoded == "" { clean_dest } else { f"{clean_dest}{sep}{encoded}" }
+  return navigate(s, "GET", full_dest, map_empty(), b"")
+}
+
+function verify_cookies_and_forms() -> Bool
+example verify_cookies_and_forms()
+{
+  var jar: List<Cookie> = []
+  jar = apply_set_cookies(jar, ["sid=abc123; Path=/; HttpOnly", "theme=dark; Path=/app; Secure"], "https://rift.stack0.app/app/home")
+  const hdr_https = cookie_header_for(jar, "https://rift.stack0.app/app/settings")
+  const hdr_http = cookie_header_for(jar, "http://rift.stack0.app/app/settings")
+  if hdr_https != Some("sid=abc123; theme=dark") || hdr_http != Some("sid=abc123") {
+    return false
+  }
+  jar = apply_set_cookies(jar, ["sid=; Path=/; Max-Age=0"], "https://rift.stack0.app/")
+  if cookie_header_for(jar, "https://rift.stack0.app/app/settings") != Some("theme=dark") {
+    return false
+  }
+
+  var s = open_html(new_session(), "https://rift.stack0.app/login", "<form action=\"/auth\" method=\"post\"><input id=\"u\" name=\"user\" value=\"\"><input id=\"rem\" type=\"checkbox\" name=\"remember\"><select id=\"r\" name=\"role\"><option value=\"dev\">Dev</option><option value=\"ops\">Ops</option></select></form>")
+  const u_id = match dom.get_element_by_id(s.doc, "u") {
+    Some(id) => id
+    None => { return false }
+  }
+  const rem_id = match dom.get_element_by_id(s.doc, "rem") {
+    Some(id) => id
+    None => { return false }
+  }
+  const r_id = match dom.get_element_by_id(s.doc, "r") {
+    Some(id) => id
+    None => { return false }
+  }
+  s = fill_input(s, u_id, "ada")
+  s = set_checked(s, rem_id, true)
+  s = select_option(s, r_id, "ops")
+  const params = collect_form_params(s.doc, s.doc.root)
+  return std_url.format_query(params) == "user=ada&remember=on&role=ops"
+}

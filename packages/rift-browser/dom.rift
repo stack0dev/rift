@@ -1,0 +1,668 @@
+module dom
+
+/// Kind of node stored in the flat DOM arena.
+type NodeKind = union {
+  Document
+  Element
+  Text
+  Comment
+}
+
+/// Element attribute key-value pair (attribute names are stored lowercase ASCII).
+type Attr = record {
+  name: Text
+  value: Text
+}
+
+/// Single node inside a `Document` arena.
+type Node = record {
+  id: I64
+  kind: NodeKind
+  tag: Text
+  text: Text
+  attrs: List<Attr>
+  parent: I64
+  children: List<I64>
+}
+
+/// Arena-allocated DOM tree. Node 0 is always the root `Document` node.
+type Document = record {
+  nodes: List<Node>
+  root: I64
+  url: Text
+}
+
+/// Result of inserting a new node into a `Document`.
+type Added = record {
+  doc: Document
+  id: I64
+}
+
+/// Creates a new empty `Document` with root node id 0.
+function new_document(url: Text) -> Document
+example list_length(new_document("https://example.com").nodes) == 1
+example new_document("https://example.com").root == 0
+{
+  const root = Node {
+    id: 0,
+    kind: NodeKind.Document,
+    tag: "#document",
+    text: "",
+    attrs: [],
+    parent: -1,
+    children: [],
+  }
+  return Document { nodes: [root], root: 0, url: url }
+}
+
+/// Returns the total number of nodes in `doc`.
+function node_count(doc: Document) -> I64 => list_length(doc.nodes)
+
+/// Returns the node at `id` if in bounds.
+function get_node(doc: Document, id: I64) -> Option<Node> {
+  if id < 0 || id >= list_length(doc.nodes) {
+    return None
+  }
+  return Some(doc.nodes[id])
+}
+
+/// Appends a new element node with `tag` (normalized to lowercase ASCII) and `attrs`.
+function add_element(doc: Document, tag: Text, attrs: List<Attr>) -> Added {
+  const id = list_length(doc.nodes)
+  const n = Node {
+    id: id,
+    kind: NodeKind.Element,
+    tag: text_lower_ascii(tag),
+    text: "",
+    attrs: attrs,
+    parent: -1,
+    children: [],
+  }
+  const next = Document { ..doc, nodes: list_push(doc.nodes, n) }
+  return Added { doc: next, id: id }
+}
+
+/// Appends a new text node.
+function add_text(doc: Document, text: Text) -> Added {
+  const id = list_length(doc.nodes)
+  const n = Node {
+    id: id,
+    kind: NodeKind.Text,
+    tag: "#text",
+    text: text,
+    attrs: [],
+    parent: -1,
+    children: [],
+  }
+  const next = Document { ..doc, nodes: list_push(doc.nodes, n) }
+  return Added { doc: next, id: id }
+}
+
+/// Appends a new comment node.
+function add_comment(doc: Document, text: Text) -> Added {
+  const id = list_length(doc.nodes)
+  const n = Node {
+    id: id,
+    kind: NodeKind.Comment,
+    tag: "#comment",
+    text: text,
+    attrs: [],
+    parent: -1,
+    children: [],
+  }
+  const next = Document { ..doc, nodes: list_push(doc.nodes, n) }
+  return Added { doc: next, id: id }
+}
+
+/// Links `child_id` as the last child of `parent_id`.
+function append_child(doc: Document, parent_id: I64, child_id: I64) -> Document {
+  const n = list_length(doc.nodes)
+  if parent_id < 0 || parent_id >= n || child_id < 0 || child_id >= n || parent_id == child_id {
+    return doc
+  }
+  var nodes = doc.nodes
+  const parent = nodes[parent_id]
+  const updated_parent = Node { ..parent, children: list_push(parent.children, child_id) }
+  nodes = list_set(nodes, parent_id, updated_parent)
+  const child = nodes[child_id]
+  const updated_child = Node { ..child, parent: parent_id }
+  nodes = list_set(nodes, child_id, updated_child)
+  return Document { ..doc, nodes: nodes }
+}
+
+/// Creates an element and appends it directly to `parent_id`.
+function append_element(doc: Document, parent_id: I64, tag: Text, attrs: List<Attr>) -> Added {
+  const added = add_element(doc, tag, attrs)
+  return Added { doc: append_child(added.doc, parent_id, added.id), id: added.id }
+}
+
+/// Creates a text node and appends it directly to `parent_id`.
+function append_text(doc: Document, parent_id: I64, text: Text) -> Added {
+  const added = add_text(doc, text)
+  return Added { doc: append_child(added.doc, parent_id, added.id), id: added.id }
+}
+
+/// Sets or replaces attribute `name` (case-insensitive) on `node_id`.
+function set_attr(doc: Document, node_id: I64, name: Text, value: Text) -> Document {
+  if node_id < 0 || node_id >= list_length(doc.nodes) {
+    return doc
+  }
+  const key = text_lower_ascii(name)
+  const node = doc.nodes[node_id]
+  var out: List<Attr> = []
+  var replaced = false
+  for a in node.attrs {
+    if a.name == key {
+      out = list_push(out, Attr { name: key, value: value })
+      replaced = true
+    } else {
+      out = list_push(out, a)
+    }
+  }
+  if !replaced {
+    out = list_push(out, Attr { name: key, value: value })
+  }
+  const updated = Node { ..node, attrs: out }
+  return Document { ..doc, nodes: list_set(doc.nodes, node_id, updated) }
+}
+
+/// Removes attribute `name` (case-insensitive) from `node_id`.
+function remove_attr(doc: Document, node_id: I64, name: Text) -> Document {
+  if node_id < 0 || node_id >= list_length(doc.nodes) {
+    return doc
+  }
+  const key = text_lower_ascii(name)
+  const node = doc.nodes[node_id]
+  var out: List<Attr> = []
+  for a in node.attrs {
+    if a.name != key {
+      out = list_push(out, a)
+    }
+  }
+  const updated = Node { ..node, attrs: out }
+  return Document { ..doc, nodes: list_set(doc.nodes, node_id, updated) }
+}
+
+/// Replaces the text payload of a text node.
+function set_text(doc: Document, node_id: I64, text: Text) -> Document {
+  if node_id < 0 || node_id >= list_length(doc.nodes) {
+    return doc
+  }
+  const node = doc.nodes[node_id]
+  const updated = Node { ..node, text: text }
+  return Document { ..doc, nodes: list_set(doc.nodes, node_id, updated) }
+}
+
+/// Returns whether `node` is an Element node.
+function is_element(node: Node) -> Bool {
+  match node.kind {
+    NodeKind.Element => return true
+    _ => return false
+  }
+}
+
+/// Returns whether `node` is a Text node.
+function is_text(node: Node) -> Bool {
+  match node.kind {
+    NodeKind.Text => return true
+    _ => return false
+  }
+}
+
+/// Looks up attribute `name` (case-insensitive) on a `Node`.
+function node_attr(node: Node, name: Text) -> Option<Text> {
+  const key = text_lower_ascii(name)
+  for a in node.attrs {
+    if a.name == key {
+      return Some(a.value)
+    }
+  }
+  return None
+}
+
+/// Looks up attribute `name` (case-insensitive) on `node_id`.
+function get_attr(doc: Document, node_id: I64, name: Text) -> Option<Text> {
+  const node = get_node(doc, node_id)?
+  return node_attr(node, name)
+}
+
+/// Whether `node_id` has attribute `name` (even if its value is empty).
+function has_attr(doc: Document, node_id: I64, name: Text) -> Bool {
+  match get_attr(doc, node_id, name) {
+    Some(_) => return true
+    None => return false
+  }
+}
+
+/// Returns the `id` attribute value or `""` if absent.
+function element_id(doc: Document, node_id: I64) -> Text => option_unwrap_or(get_attr(doc, node_id, "id"), "")
+
+/// Splits an ASCII whitespace-separated token list (such as `class`).
+function split_ws_tokens(s: Text) -> List<Text>
+example split_ws_tokens("btn  btn-primary\tactive\n") == ["btn", "btn-primary", "active"]
+example split_ws_tokens("   ") == []
+{
+  const raw = bytes_of_text(s)
+  const n = bytes_length(raw)
+  var out: List<Text> = []
+  var i = 0
+  while i < n {
+    while i < n && is_ascii_ws(int_of_u8(raw[i])) {
+      i += 1
+    }
+    const start = i
+    while i < n && !is_ascii_ws(int_of_u8(raw[i])) {
+      i += 1
+    }
+    if i > start {
+      out = list_push(out, text_of_bytes_lossy(bytes_slice(raw, start, i)))
+    }
+  }
+  return out
+}
+
+function is_ascii_ws(b: I64) -> Bool => b == 32 || b == 9 || b == 10 || b == 13 || b == 12
+
+/// Returns the list of classes on `node`.
+function node_classes(node: Node) -> List<Text> {
+  match node_attr(node, "class") {
+    Some(cls) => return split_ws_tokens(cls)
+    None => return []
+  }
+}
+
+/// Returns whether `node` has CSS class `cls`.
+function node_has_class(node: Node, cls: Text) -> Bool {
+  if cls == "" {
+    return false
+  }
+  for c in node_classes(node) {
+    if c == cls {
+      return true
+    }
+  }
+  return false
+}
+
+/// Returns whether `node_id` has CSS class `cls`.
+function has_class(doc: Document, node_id: I64, cls: Text) -> Bool {
+  match get_node(doc, node_id) {
+    Some(n) => return node_has_class(n, cls)
+    None => return false
+  }
+}
+
+/// Returns the parent element node id, or `-1` if parent is absent or not an element.
+function parent_element(doc: Document, node_id: I64) -> I64 {
+  match get_node(doc, node_id) {
+    Some(n) => {
+      if n.parent < 0 {
+        return -1
+      }
+      match get_node(doc, n.parent) {
+        Some(p) => if is_element(p) { return p.id } else { return -1 }
+        None => return -1
+      }
+    }
+    None => return -1
+  }
+}
+
+/// Returns direct child element ids of `node_id`.
+function child_elements(doc: Document, node_id: I64) -> List<I64> {
+  var out: List<I64> = []
+  match get_node(doc, node_id) {
+    Some(n) => {
+      for cid in n.children {
+        match get_node(doc, cid) {
+          Some(c) => {
+            if is_element(c) {
+              out = list_push(out, cid)
+            }
+          }
+          None => {}
+        }
+      }
+    }
+    None => {}
+  }
+  return out
+}
+
+/// Returns the immediately preceding element sibling id, or `-1`.
+function prev_element_sibling(doc: Document, node_id: I64) -> I64 {
+  match get_node(doc, node_id) {
+    Some(n) => {
+      if n.parent < 0 {
+        return -1
+      }
+      match get_node(doc, n.parent) {
+        Some(p) => {
+          var prev = -1
+          for cid in p.children {
+            if cid == node_id {
+              return prev
+            }
+            match get_node(doc, cid) {
+              Some(c) => {
+                if is_element(c) {
+                  prev = cid
+                }
+              }
+              None => {}
+            }
+          }
+          return -1
+        }
+        None => return -1
+      }
+    }
+    None => return -1
+  }
+}
+
+/// Returns 1-based element index among element siblings (0 if not found).
+function element_position(doc: Document, node_id: I64) -> I64 {
+  match get_node(doc, node_id) {
+    Some(n) => {
+      if n.parent < 0 {
+        return 0
+      }
+      match get_node(doc, n.parent) {
+        Some(p) => {
+          var pos = 0
+          for cid in p.children {
+            match get_node(doc, cid) {
+              Some(c) => {
+                if is_element(c) {
+                  pos += 1
+                  if cid == node_id {
+                    return pos
+                  }
+                }
+              }
+              None => {}
+            }
+          }
+          return 0
+        }
+        None => return 0
+      }
+    }
+    None => return 0
+  }
+}
+
+/// Counts total element siblings under the parent of `node_id`.
+function sibling_element_count(doc: Document, node_id: I64) -> I64 {
+  match get_node(doc, node_id) {
+    Some(n) => {
+      if n.parent < 0 {
+        return 0
+      }
+      return list_length(child_elements(doc, n.parent))
+    }
+    None => return 0
+  }
+}
+
+/// Returns all element node ids in document pre-order under `root_id` (excluding `root_id`).
+function descendant_elements(doc: Document, root_id: I64) -> List<I64> {
+  var out: List<I64> = []
+  var stack: List<I64> = []
+  match get_node(doc, root_id) {
+    Some(root) => {
+      var j = list_length(root.children) - 1
+      while j >= 0 {
+        stack = list_push(stack, root.children[j])
+        j -= 1
+      }
+    }
+    None => return out
+  }
+  while list_length(stack) > 0 {
+    const last_idx = list_length(stack) - 1
+    const cur_id = stack[last_idx]
+    stack = list_slice(stack, 0, last_idx)
+    match get_node(doc, cur_id) {
+      Some(cur) => {
+        if is_element(cur) {
+          out = list_push(out, cur_id)
+        }
+        var j = list_length(cur.children) - 1
+        while j >= 0 {
+          stack = list_push(stack, cur.children[j])
+          j -= 1
+        }
+      }
+      None => {}
+    }
+  }
+  return out
+}
+
+/// Collapses runs of ASCII whitespace into single spaces and trims ends.
+function collapse_ws(s: Text) -> Text
+example collapse_ws("  hello \n\t  world  ") == "hello world"
+example collapse_ws("") == ""
+{
+  const raw = bytes_of_text(s)
+  const n = bytes_length(raw)
+  var out = bytes_empty()
+  var in_ws = true
+  var i = 0
+  while i < n {
+    const b = raw[i]
+    const c = int_of_u8(b)
+    if is_ascii_ws(c) {
+      if !in_ws {
+        out = bytes_push(out, b' ')
+        in_ws = true
+      }
+    } else {
+      out = bytes_push(out, b)
+      in_ws = false
+    }
+    i += 1
+  }
+  const m = bytes_length(out)
+  if m > 0 && out[m - 1] == b' ' {
+    out = bytes_slice(out, 0, m - 1)
+  }
+  return text_of_bytes_lossy(out)
+}
+
+function is_non_rendered_tag(tag: Text) -> Bool =>
+tag == "script" || tag == "style" || tag == "noscript" || tag == "template"
+
+/// Collects raw text content of `node_id` (including all descendant text nodes).
+function text_content(doc: Document, node_id: I64) -> Text {
+  var parts: List<Text> = []
+  var stack: List<I64> = [node_id]
+  while list_length(stack) > 0 {
+    const last = list_length(stack) - 1
+    const cid = stack[last]
+    stack = list_slice(stack, 0, last)
+    match get_node(doc, cid) {
+      Some(n) => {
+        match n.kind {
+          NodeKind.Text => {
+            parts = list_push(parts, n.text)
+          }
+          NodeKind.Document => {
+            var j = list_length(n.children) - 1
+            while j >= 0 {
+              stack = list_push(stack, n.children[j])
+              j -= 1
+            }
+          }
+          NodeKind.Element => {
+            var j = list_length(n.children) - 1
+            while j >= 0 {
+              stack = list_push(stack, n.children[j])
+              j -= 1
+            }
+          }
+          NodeKind.Comment => {}
+        }
+      }
+      None => {}
+    }
+  }
+  return text_join(parts, "")
+}
+
+/// Collects normalized visible text of `node_id`, skipping script/style/template/hidden nodes.
+function inner_text(doc: Document, node_id: I64) -> Text {
+  var parts: List<Text> = []
+  var stack: List<I64> = [node_id]
+  while list_length(stack) > 0 {
+    const last = list_length(stack) - 1
+    const cid = stack[last]
+    stack = list_slice(stack, 0, last)
+    match get_node(doc, cid) {
+      Some(n) => {
+        match n.kind {
+          NodeKind.Text => {
+            parts = list_push(parts, n.text)
+          }
+          NodeKind.Element => {
+            if !is_non_rendered_tag(n.tag) {
+              if n.tag == "br" {
+                parts = list_push(parts, " ")
+              } else {
+                var j = list_length(n.children) - 1
+                while j >= 0 {
+                  stack = list_push(stack, n.children[j])
+                  j -= 1
+                }
+              }
+            }
+          }
+          NodeKind.Document => {
+            var j = list_length(n.children) - 1
+            while j >= 0 {
+              stack = list_push(stack, n.children[j])
+              j -= 1
+            }
+          }
+          NodeKind.Comment => {}
+        }
+      }
+      None => {}
+    }
+  }
+  return collapse_ws(text_join(parts, " "))
+}
+
+/// Returns the first `<title>` element's normalized text, or `""`.
+function title(doc: Document) -> Text {
+  for id in descendant_elements(doc, doc.root) {
+    match get_node(doc, id) {
+      Some(n) => {
+        if n.tag == "title" {
+          return collapse_ws(text_content(doc, id))
+        }
+      }
+      None => {}
+    }
+  }
+  return ""
+}
+
+/// Finds the first element with matching `id` attribute.
+function get_element_by_id(doc: Document, target_id: Text) -> Option<I64> {
+  if target_id == "" {
+    return None
+  }
+  for id in descendant_elements(doc, doc.root) {
+    if element_id(doc, id) == target_id {
+      return Some(id)
+    }
+  }
+  return None
+}
+
+function escape_attr_val(s: Text) -> Text {
+  var out = text_replace(s, "&", "&amp;")
+  out = text_replace(out, "\"", "&quot;")
+  out = text_replace(out, "<", "&lt;")
+  out = text_replace(out, ">", "&gt;")
+  return out
+}
+
+function escape_text_val(s: Text) -> Text {
+  var out = text_replace(s, "&", "&amp;")
+  out = text_replace(out, "<", "&lt;")
+  out = text_replace(out, ">", "&gt;")
+  return out
+}
+
+function is_void_tag(tag: Text) -> Bool =>
+tag == "area" || tag == "base" || tag == "br" || tag == "col" ||
+tag == "embed" || tag == "hr" || tag == "img" || tag == "input" ||
+tag == "link" || tag == "meta" || tag == "param" || tag == "source" ||
+tag == "track" || tag == "wbr"
+
+/// Serializes `node_id` and its subtree back to HTML.
+function outer_html(doc: Document, node_id: I64) -> Text {
+  match get_node(doc, node_id) {
+    None => return ""
+    Some(n) => {
+      match n.kind {
+        NodeKind.Text => return escape_text_val(n.text)
+        NodeKind.Comment => return f"<!--{n.text}-->"
+        NodeKind.Document => {
+          var parts: List<Text> = []
+          for cid in n.children {
+            parts = list_push(parts, outer_html(doc, cid))
+          }
+          return text_join(parts, "")
+        }
+        NodeKind.Element => {
+          var head_parts: List<Text> = [f"<{n.tag}"]
+          for a in n.attrs {
+            head_parts = list_push(head_parts, f" {a.name}=\"{escape_attr_val(a.value)}\"")
+          }
+          head_parts = list_push(head_parts, ">")
+          const open_tag = text_join(head_parts, "")
+          if is_void_tag(n.tag) {
+            return open_tag
+          }
+          var body_parts: List<Text> = [open_tag]
+          for cid in n.children {
+            if n.tag == "script" || n.tag == "style" {
+              match get_node(doc, cid) {
+                Some(c) => {
+                  body_parts = list_push(body_parts, c.text)
+                }
+                None => {}
+              }
+            } else {
+              body_parts = list_push(body_parts, outer_html(doc, cid))
+            }
+          }
+          body_parts = list_push(body_parts, f"</{n.tag}>")
+          return text_join(body_parts, "")
+        }
+      }
+    }
+  }
+}
+
+function verify_dom_basics() -> Bool
+example verify_dom_basics()
+{
+  const d0 = new_document("https://example.com")
+  const r1 = append_element(d0, d0.root, "DIV", [Attr { name: "id", value: "app" }, Attr { name: "class", value: "card active" }])
+  const r2 = append_element(r1.doc, r1.id, "p", [])
+  const r3 = append_text(r2.doc, r2.id, "  Hello   Rift  ")
+  const d = set_attr(r3.doc, r1.id, "data-ready", "true")
+  return element_id(d, r1.id) == "app" &&
+  has_class(d, r1.id, "card") &&
+  has_class(d, r1.id, "active") &&
+  !has_class(d, r1.id, "missing") &&
+  get_attr(d, r1.id, "DATA-READY") == Some("true") &&
+  inner_text(d, r1.id) == "Hello Rift" &&
+  get_element_by_id(d, "app") == Some(r1.id)
+}
