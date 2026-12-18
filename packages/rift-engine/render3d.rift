@@ -1,0 +1,880 @@
+module render3d
+
+import math3
+import world
+
+/// 8-bit sRGB framebuffer (`rgb` length = `width * height * 3`) paired with a depth Z-buffer.
+type FrameBuffer = record {
+  width: I64
+  height: I64
+  rgb: Bytes
+  depth: List<F64>
+}
+
+/// Pure-Rift 8-bit RGB image without depth (for PNG export and contact-sheet composition).
+type Image = record {
+  width: I64
+  height: I64
+  rgb: Bytes
+}
+
+type RenderOptions = record {
+  width: I64
+  height: I64
+  draw_hud: Bool
+  draw_colliders: Bool
+  draw_minimap: Bool
+}
+
+function default_options(w: I64, h: I64) -> RenderOptions => RenderOptions {
+  width: w,
+  height: h,
+  draw_hud: true,
+  draw_colliders: false,
+  draw_minimap: true,
+}
+
+function clamp01(v: F64) -> F64 => f64_min(1.0, f64_max(0.0, v))
+
+function fabs(v: F64) -> F64 => if v < 0.0 { -v } else { v }
+
+/// Creates a sky-gradient framebuffer with Z-buffer initialized to `1e9`.
+function new_sky_framebuffer(width: I64, height: I64) -> FrameBuffer
+requires width > 0
+requires height > 0
+{
+  var rgb_list: List<U8> = []
+  var zbuf: List<F64> = []
+  const fh = f64_of_int(int_max(1, height - 1))
+  var y = 0
+  while y < height {
+    const t = f64_of_int(y) / fh
+    // Deep twilight indigo top -> warm slate horizon glow -> dark abyss bottom
+    const r = if t < 0.58 {
+      int_clamp(int_of_f64(14.0 + t * 44.0), 0, 255)
+    } else {
+      int_clamp(int_of_f64(40.0 - (t - 0.58) * 58.0), 0, 255)
+    }
+    const g = if t < 0.58 {
+      int_clamp(int_of_f64(18.0 + t * 58.0), 0, 255)
+    } else {
+      int_clamp(int_of_f64(52.0 - (t - 0.58) * 76.0), 0, 255)
+    }
+    const b = if t < 0.58 {
+      int_clamp(int_of_f64(36.0 + t * 92.0), 0, 255)
+    } else {
+      int_clamp(int_of_f64(89.0 - (t - 0.58) * 125.0), 0, 255)
+    }
+    const ru = u8_wrap(r)
+    const gu = u8_wrap(g)
+    const bu = u8_wrap(b)
+    var x = 0
+    while x < width {
+      rgb_list = list_push(rgb_list, ru)
+      rgb_list = list_push(rgb_list, gu)
+      rgb_list = list_push(rgb_list, bu)
+      zbuf = list_push(zbuf, 1000000000.0)
+      x += 1
+    }
+    y += 1
+  }
+  return FrameBuffer {
+    width: width,
+    height: height,
+    rgb: bytes_of_list(rgb_list),
+    depth: zbuf,
+  }
+}
+
+function blend_px(buf0: Bytes, off: I64, r: I64, g: I64, b: I64, alpha_255: I64) -> Bytes {
+  if alpha_255 <= 0 {
+    return buf0
+  }
+  var buf = buf0
+  if alpha_255 >= 255 {
+    buf = bytes_set(buf, off, u8_wrap(r))
+    buf = bytes_set(buf, off + 1, u8_wrap(g))
+    buf = bytes_set(buf, off + 2, u8_wrap(b))
+    return buf
+  }
+  const inv = 255 - alpha_255
+  const nr = (int_of_u8(buf[off]) * inv + r * alpha_255 + 127) / 255
+  const ng = (int_of_u8(buf[off + 1]) * inv + g * alpha_255 + 127) / 255
+  const nb = (int_of_u8(buf[off + 2]) * inv + b * alpha_255 + 127) / 255
+  buf = bytes_set(buf, off, u8_wrap(nr))
+  buf = bytes_set(buf, off + 1, u8_wrap(ng))
+  buf = bytes_set(buf, off + 2, u8_wrap(nb))
+  return buf
+}
+
+function edge_fn(ax: F64, ay: F64, bx: F64, by: F64, cx: F64, cy: F64) -> F64 =>
+(cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
+
+/// Rasterizes one lit 3D triangle with backface culling, directional + hemisphere shading,
+/// distance fog, and per-pixel Z-buffering.
+function draw_tri_3d(
+  fb: FrameBuffer,
+  cam: math3.Camera,
+  p0: math3.Vec3,
+  p1: math3.Vec3,
+  p2: math3.Vec3,
+  base_col: world.Rgb,
+  emissive: F64
+) -> FrameBuffer {
+  const s0 = math3.project_point(cam, p0, fb.width, fb.height)
+  const s1 = math3.project_point(cam, p1, fb.width, fb.height)
+  const s2 = math3.project_point(cam, p2, fb.width, fb.height)
+  if !s0.visible || !s1.visible || !s2.visible {
+    return fb
+  }
+  const area = edge_fn(s0.x, s0.y, s1.x, s1.y, s2.x, s2.y)
+  if fabs(area) < 0.25 {
+    return fb
+  }
+
+  // Face normal in world space (ensure facing toward camera for double-sided safety)
+  var n = math3.v3_norm(math3.v3_cross(math3.v3_sub(p1, p0), math3.v3_sub(p2, p0)))
+  const to_cam = math3.v3_norm(math3.v3_sub(cam.pos, p0))
+  if math3.v3_dot(n, to_cam) < 0.0 {
+    n = math3.v3_scale(n, -1.0)
+  }
+
+  // Directional sun + sky/ground hemisphere ambient + crisp specular highlight
+  const sun = math3.v3_norm(math3.v3(0.48, 0.82, 0.32))
+  const ndl = f64_max(0.0, math3.v3_dot(n, sun))
+  const hemi = 0.26 + 0.22 * (n.y * 0.5 + 0.5)
+  const half_vec = math3.v3_norm(math3.v3_add(sun, to_cam))
+  const ndh = f64_max(0.0, math3.v3_dot(n, half_vec))
+  const spec = ndh * ndh * ndh * ndh * ndh * ndh * ndh * ndh * 0.35
+  const light = f64_min(1.45, hemi + ndl * 0.72 + emissive)
+
+  // Subtle depth fog toward twilight slate
+  const avg_z = (s0.z_cam + s1.z_cam + s2.z_cam) / 3.0
+  const fog = clamp01((avg_z - 18.0) / 36.0) * 0.55
+
+  const sr = int_clamp(int_of_f64((f64_of_int(base_col.r) * light + spec * 255.0) * (1.0 - fog) + 28.0 * fog), 0, 255)
+  const sg = int_clamp(int_of_f64((f64_of_int(base_col.g) * light + spec * 255.0) * (1.0 - fog) + 38.0 * fog), 0, 255)
+  const sb = int_clamp(int_of_f64((f64_of_int(base_col.b) * light + spec * 255.0) * (1.0 - fog) + 64.0 * fog), 0, 255)
+  const ru = u8_wrap(sr)
+  const gu = u8_wrap(sg)
+  const bu = u8_wrap(sb)
+
+  const min_x = int_max(0, int_of_f64(f64_floor(f64_min(s0.x, f64_min(s1.x, s2.x)))))
+  const max_x = int_min(fb.width - 1, int_of_f64(f64_ceil(f64_max(s0.x, f64_max(s1.x, s2.x)))))
+  const min_y = int_max(0, int_of_f64(f64_floor(f64_min(s0.y, f64_min(s1.y, s2.y)))))
+  const max_y = int_min(fb.height - 1, int_of_f64(f64_ceil(f64_max(s0.y, f64_max(s1.y, s2.y)))))
+  if min_x > max_x || min_y > max_y {
+    return fb
+  }
+
+  const inv_area = 1.0 / area
+  const flip = area < 0.0
+  var rgb = fb.rgb
+  var zbuf = fb.depth
+  var py = min_y
+  while py <= max_y {
+    const fpy = f64_of_int(py) + 0.5
+    const row_base = py * fb.width
+    var px = min_x
+    while px <= max_x {
+      const fpx = f64_of_int(px) + 0.5
+      const w0 = edge_fn(s1.x, s1.y, s2.x, s2.y, fpx, fpy)
+      const w1 = edge_fn(s2.x, s2.y, s0.x, s0.y, fpx, fpy)
+      const w2 = edge_fn(s0.x, s0.y, s1.x, s1.y, fpx, fpy)
+      const inside = if flip {
+        w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0
+      } else {
+        w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0
+      }
+      if inside {
+        const b0 = w0 * inv_area
+        const b1 = w1 * inv_area
+        const b2 = w2 * inv_area
+        const z = b0 * s0.z_cam + b1 * s1.z_cam + b2 * s2.z_cam
+        const pidx = row_base + px
+        if z < zbuf[pidx] {
+          zbuf = list_set(zbuf, pidx, z)
+          const off = pidx * 3
+          rgb = bytes_set(rgb, off, ru)
+          rgb = bytes_set(rgb, off + 1, gu)
+          rgb = bytes_set(rgb, off + 2, bu)
+        }
+      }
+      px += 1
+    }
+    py += 1
+  }
+  return FrameBuffer { ..fb, rgb: rgb, depth: zbuf }
+}
+
+function draw_quad_3d(
+  fb: FrameBuffer,
+  cam: math3.Camera,
+  p0: math3.Vec3,
+  p1: math3.Vec3,
+  p2: math3.Vec3,
+  p3: math3.Vec3,
+  col: world.Rgb,
+  emissive: F64
+) -> FrameBuffer {
+  const f1 = draw_tri_3d(fb, cam, p0, p1, p2, col, emissive)
+  return draw_tri_3d(f1, cam, p0, p2, p3, col, emissive)
+}
+
+/// Renders an oriented 3D box with optional brighter top tint (gives platforms crisp visual readability).
+function draw_box_3d(
+  fb0: FrameBuffer,
+  cam: math3.Camera,
+  center: math3.Vec3,
+  half: math3.Vec3,
+  rot_y: F64,
+  side_col: world.Rgb,
+  top_col: world.Rgb,
+  emissive: F64
+) -> FrameBuffer {
+  const lx = half.x
+  const ly = half.y
+  const lz = half.z
+  const c0 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(-lx, -ly, -lz), rot_y))
+  const c1 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(lx, -ly, -lz), rot_y))
+  const c2 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(lx, ly, -lz), rot_y))
+  const c3 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(-lx, ly, -lz), rot_y))
+  const c4 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(-lx, -ly, lz), rot_y))
+  const c5 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(lx, -ly, lz), rot_y))
+  const c6 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(lx, ly, lz), rot_y))
+  const c7 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(-lx, ly, lz), rot_y))
+
+  var fb = fb0
+  fb = draw_quad_3d(fb, cam, c3, c2, c6, c7, top_col, emissive) // Top
+  fb = draw_quad_3d(fb, cam, c0, c4, c5, c1, side_col, emissive) // Bottom
+  fb = draw_quad_3d(fb, cam, c4, c7, c6, c5, side_col, emissive) // Front (+Z)
+  fb = draw_quad_3d(fb, cam, c1, c2, c3, c0, side_col, emissive) // Back (-Z)
+  fb = draw_quad_3d(fb, cam, c0, c3, c7, c4, side_col, emissive) // Left (-X)
+  fb = draw_quad_3d(fb, cam, c5, c6, c2, c1, side_col, emissive) // Right (+X)
+  return fb
+}
+
+/// Renders a rotated glowing 3D octahedron (used for collectible gems and the summit goal beacon).
+function draw_octahedron_3d(
+  fb0: FrameBuffer,
+  cam: math3.Camera,
+  center: math3.Vec3,
+  rx: F64,
+  ry: F64,
+  rot_y: F64,
+  col: world.Rgb,
+  emissive: F64
+) -> FrameBuffer {
+  const top = math3.v3_add(center, math3.v3(0.0, ry, 0.0))
+  const bot = math3.v3_add(center, math3.v3(0.0, -ry, 0.0))
+  const e0 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(rx, 0.0, 0.0), rot_y))
+  const e1 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(0.0, 0.0, rx), rot_y))
+  const e2 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(-rx, 0.0, 0.0), rot_y))
+  const e3 = math3.v3_add(center, math3.v3_rotate_y(math3.v3(0.0, 0.0, -rx), rot_y))
+
+  var fb = fb0
+  fb = draw_tri_3d(fb, cam, top, e0, e1, col, emissive)
+  fb = draw_tri_3d(fb, cam, top, e1, e2, col, emissive)
+  fb = draw_tri_3d(fb, cam, top, e2, e3, col, emissive)
+  fb = draw_tri_3d(fb, cam, top, e3, e0, col, emissive)
+  fb = draw_tri_3d(fb, cam, bot, e1, e0, col, emissive * 0.6)
+  fb = draw_tri_3d(fb, cam, bot, e2, e1, col, emissive * 0.6)
+  fb = draw_tri_3d(fb, cam, bot, e3, e2, col, emissive * 0.6)
+  fb = draw_tri_3d(fb, cam, bot, e0, e3, col, emissive * 0.6)
+  return fb
+}
+
+/// Draws a 2D line directly onto `fb.rgb` (used for collider wireframes and screen-box overlays).
+function draw_line_2d(
+  fb: FrameBuffer,
+  x0: I64,
+  y0: I64,
+  x1: I64,
+  y1: I64,
+  col: world.Rgb,
+  alpha: I64
+) -> FrameBuffer {
+  var buf = fb.rgb
+  var x = x0
+  var y = y0
+  const dx = int_abs(x1 - x0)
+  const dy = -int_abs(y1 - y0)
+  const sx = if x0 < x1 { 1 } else { -1 }
+  const sy = if y0 < y1 { 1 } else { -1 }
+  var err = dx + dy
+  var steps = 0
+  const max_steps = dx + int_abs(dy) + 2
+  while steps < max_steps {
+    if x >= 0 && x < fb.width && y >= 0 && y < fb.height {
+      buf = blend_px(buf, (y * fb.width + x) * 3, col.r, col.g, col.b, alpha)
+    }
+    if x == x1 && y == y1 {
+      break
+    }
+    const e2 = 2 * err
+    if e2 >= dy {
+      err += dy
+      x += sx
+    }
+    if e2 <= dx {
+      err += dx
+      y += sy
+    }
+    steps += 1
+  }
+  return FrameBuffer { ..fb, rgb: buf }
+}
+
+function draw_seg_3d(fb: FrameBuffer, cam: math3.Camera, a: math3.Vec3, b: math3.Vec3, col: world.Rgb) -> FrameBuffer {
+  const sa = math3.project_point(cam, a, fb.width, fb.height)
+  const sb = math3.project_point(cam, b, fb.width, fb.height)
+  if !sa.visible || !sb.visible {
+    return fb
+  }
+  return draw_line_2d(
+    fb,
+    int_of_f64(f64_round(sa.x)),
+    int_of_f64(f64_round(sa.y)),
+    int_of_f64(f64_round(sb.x)),
+    int_of_f64(f64_round(sb.y)),
+    col,
+    220
+  )
+}
+
+/// Draws a 3D AABB wireframe collider overlay.
+function draw_aabb_wireframe(fb0: FrameBuffer, cam: math3.Camera, box: math3.Aabb, col: world.Rgb) -> FrameBuffer {
+  const c0 = math3.v3(box.min.x, box.min.y, box.min.z)
+  const c1 = math3.v3(box.max.x, box.min.y, box.min.z)
+  const c2 = math3.v3(box.max.x, box.max.y, box.min.z)
+  const c3 = math3.v3(box.min.x, box.max.y, box.min.z)
+  const c4 = math3.v3(box.min.x, box.min.y, box.max.z)
+  const c5 = math3.v3(box.max.x, box.min.y, box.max.z)
+  const c6 = math3.v3(box.max.x, box.max.y, box.max.z)
+  const c7 = math3.v3(box.min.x, box.max.y, box.max.z)
+  var fb = fb0
+  fb = draw_seg_3d(fb, cam, c0, c1, col)
+  fb = draw_seg_3d(fb, cam, c1, c2, col)
+  fb = draw_seg_3d(fb, cam, c2, c3, col)
+  fb = draw_seg_3d(fb, cam, c3, c0, col)
+  fb = draw_seg_3d(fb, cam, c4, c5, col)
+  fb = draw_seg_3d(fb, cam, c5, c6, col)
+  fb = draw_seg_3d(fb, cam, c6, c7, col)
+  fb = draw_seg_3d(fb, cam, c7, c4, col)
+  fb = draw_seg_3d(fb, cam, c0, c4, col)
+  fb = draw_seg_3d(fb, cam, c1, c5, col)
+  fb = draw_seg_3d(fb, cam, c2, c6, col)
+  fb = draw_seg_3d(fb, cam, c3, c7, col)
+  return fb
+}
+
+// --- SDF Glassmorphic HUD & Crisp 5x7 HUD Typography ---
+
+function sd_rrect(px: F64, py: F64, cx: F64, cy: F64, hw: F64, hh: F64, r: F64) -> F64 {
+  const qx = fabs(px - cx) - (hw - r)
+  const qy = fabs(py - cy) - (hh - r)
+  const ox = f64_max(qx, 0.0)
+  const oy = f64_max(qy, 0.0)
+  return f64_sqrt(ox * ox + oy * oy) + f64_min(f64_max(qx, qy), 0.0) - r
+}
+
+function draw_hud_rrect(
+  fb: FrameBuffer,
+  x: I64,
+  y: I64,
+  w: I64,
+  h: I64,
+  r: I64,
+  col: world.Rgb,
+  alpha: F64
+) -> FrameBuffer {
+  const x0 = int_max(0, x - 1)
+  const y0 = int_max(0, y - 1)
+  const x1 = int_min(fb.width, x + w + 1)
+  const y1 = int_min(fb.height, y + h + 1)
+  if x0 >= x1 || y0 >= y1 {
+    return fb
+  }
+  const hw = f64_of_int(w) * 0.5
+  const hh = f64_of_int(h) * 0.5
+  const cx = f64_of_int(x) + hw
+  const cy = f64_of_int(y) + hh
+  const rad = f64_min(f64_of_int(r), f64_min(hw, hh))
+  var buf = fb.rgb
+  var py = y0
+  while py < y1 {
+    const fpy = f64_of_int(py) + 0.5
+    const rb = py * fb.width
+    var px = x0
+    while px < x1 {
+      const d = sd_rrect(f64_of_int(px) + 0.5, fpy, cx, cy, hw, hh, rad)
+      const cov = clamp01(0.5 - d)
+      if cov > 0.0 {
+        const a255 = int_clamp(int_of_f64(f64_round(cov * alpha * 255.0)), 0, 255)
+        buf = blend_px(buf, (rb + px) * 3, col.r, col.g, col.b, a255)
+      }
+      px += 1
+    }
+    py += 1
+  }
+  return FrameBuffer { ..fb, rgb: buf }
+}
+
+function pack_g(r0: I64, r1: I64, r2: I64, r3: I64, r4: I64, r5: I64, r6: I64) -> I64 =>
+r0 | (r1 << 5) | (r2 << 10) | (r3 << 15) | (r4 << 20) | (r5 << 25) | (r6 << 30)
+
+function hud_glyph(cp: I64) -> I64 {
+  if cp == 32 { return 0 }
+  if cp == 48 { return pack_g(14, 17, 19, 21, 25, 17, 14) }
+  if cp == 49 { return pack_g(4, 12, 4, 4, 4, 4, 14) }
+  if cp == 50 { return pack_g(14, 17, 1, 2, 4, 8, 31) }
+  if cp == 51 { return pack_g(30, 1, 1, 14, 1, 1, 30) }
+  if cp == 52 { return pack_g(2, 6, 10, 18, 31, 2, 2) }
+  if cp == 53 { return pack_g(31, 16, 30, 1, 1, 17, 14) }
+  if cp == 54 { return pack_g(6, 8, 16, 30, 17, 17, 14) }
+  if cp == 55 { return pack_g(31, 1, 2, 4, 8, 8, 8) }
+  if cp == 56 { return pack_g(14, 17, 17, 14, 17, 17, 14) }
+  if cp == 57 { return pack_g(14, 17, 17, 15, 1, 2, 12) }
+  if cp == 65 { return pack_g(14, 17, 17, 31, 17, 17, 17) }
+  if cp == 66 { return pack_g(30, 17, 17, 30, 17, 17, 30) }
+  if cp == 67 { return pack_g(14, 17, 16, 16, 16, 17, 14) }
+  if cp == 68 { return pack_g(28, 18, 17, 17, 17, 18, 28) }
+  if cp == 69 { return pack_g(31, 16, 16, 30, 16, 16, 31) }
+  if cp == 70 { return pack_g(31, 16, 16, 30, 16, 16, 16) }
+  if cp == 71 { return pack_g(14, 17, 16, 23, 17, 17, 15) }
+  if cp == 72 { return pack_g(17, 17, 17, 31, 17, 17, 17) }
+  if cp == 73 { return pack_g(14, 4, 4, 4, 4, 4, 14) }
+  if cp == 74 { return pack_g(7, 2, 2, 2, 18, 18, 12) }
+  if cp == 75 { return pack_g(17, 18, 20, 24, 20, 18, 17) }
+  if cp == 76 { return pack_g(16, 16, 16, 16, 16, 16, 31) }
+  if cp == 77 { return pack_g(17, 27, 21, 21, 17, 17, 17) }
+  if cp == 78 { return pack_g(17, 25, 21, 19, 17, 17, 17) }
+  if cp == 79 { return pack_g(14, 17, 17, 17, 17, 17, 14) }
+  if cp == 80 { return pack_g(30, 17, 17, 30, 16, 16, 16) }
+  if cp == 81 { return pack_g(14, 17, 17, 17, 21, 18, 13) }
+  if cp == 82 { return pack_g(30, 17, 17, 30, 20, 18, 17) }
+  if cp == 83 { return pack_g(15, 16, 16, 14, 1, 1, 30) }
+  if cp == 84 { return pack_g(31, 4, 4, 4, 4, 4, 4) }
+  if cp == 85 { return pack_g(17, 17, 17, 17, 17, 17, 14) }
+  if cp == 86 { return pack_g(17, 17, 17, 17, 17, 10, 4) }
+  if cp == 87 { return pack_g(17, 17, 17, 21, 21, 27, 17) }
+  if cp == 88 { return pack_g(17, 17, 10, 4, 10, 17, 17) }
+  if cp == 89 { return pack_g(17, 17, 10, 4, 4, 4, 4) }
+  if cp == 90 { return pack_g(31, 1, 2, 4, 8, 16, 31) }
+  if cp == 97 { return pack_g(0, 0, 14, 1, 15, 17, 15) }
+  if cp == 98 { return pack_g(16, 16, 22, 25, 17, 17, 30) }
+  if cp == 99 { return pack_g(0, 0, 14, 16, 16, 17, 14) }
+  if cp == 100 { return pack_g(1, 1, 13, 19, 17, 17, 15) }
+  if cp == 101 { return pack_g(0, 0, 14, 17, 31, 16, 14) }
+  if cp == 102 { return pack_g(6, 9, 8, 28, 8, 8, 8) }
+  if cp == 103 { return pack_g(0, 0, 15, 17, 15, 1, 14) }
+  if cp == 104 { return pack_g(16, 16, 22, 25, 17, 17, 17) }
+  if cp == 105 { return pack_g(4, 0, 12, 4, 4, 4, 14) }
+  if cp == 106 { return pack_g(2, 0, 6, 2, 2, 18, 12) }
+  if cp == 107 { return pack_g(16, 16, 18, 20, 24, 20, 18) }
+  if cp == 108 { return pack_g(12, 4, 4, 4, 4, 4, 14) }
+  if cp == 109 { return pack_g(0, 0, 26, 21, 21, 21, 17) }
+  if cp == 110 { return pack_g(0, 0, 22, 25, 17, 17, 17) }
+  if cp == 111 { return pack_g(0, 0, 14, 17, 17, 17, 14) }
+  if cp == 112 { return pack_g(0, 0, 30, 17, 30, 16, 16) }
+  if cp == 113 { return pack_g(0, 0, 15, 17, 15, 1, 1) }
+  if cp == 114 { return pack_g(0, 0, 22, 25, 16, 16, 16) }
+  if cp == 115 { return pack_g(0, 0, 15, 16, 14, 1, 30) }
+  if cp == 116 { return pack_g(8, 8, 28, 8, 8, 9, 6) }
+  if cp == 117 { return pack_g(0, 0, 17, 17, 17, 19, 13) }
+  if cp == 118 { return pack_g(0, 0, 17, 17, 17, 10, 4) }
+  if cp == 119 { return pack_g(0, 0, 17, 17, 21, 21, 10) }
+  if cp == 120 { return pack_g(0, 0, 17, 10, 4, 10, 17) }
+  if cp == 121 { return pack_g(0, 0, 17, 17, 15, 1, 14) }
+  if cp == 122 { return pack_g(0, 0, 31, 2, 4, 8, 31) }
+  if cp == 46 { return pack_g(0, 0, 0, 0, 0, 12, 12) }
+  if cp == 44 { return pack_g(0, 0, 0, 0, 4, 4, 8) }
+  if cp == 58 { return pack_g(0, 12, 12, 0, 12, 12, 0) }
+  if cp == 47 { return pack_g(1, 1, 2, 4, 8, 16, 16) }
+  if cp == 45 { return pack_g(0, 0, 0, 31, 0, 0, 0) }
+  if cp == 40 { return pack_g(2, 4, 8, 8, 8, 4, 2) }
+  if cp == 41 { return pack_g(8, 4, 2, 2, 2, 4, 8) }
+  if cp == 43 { return pack_g(0, 4, 4, 31, 4, 4, 0) }
+  if cp == 61 { return pack_g(0, 0, 31, 0, 31, 0, 0) }
+  if cp == 37 { return pack_g(25, 25, 2, 4, 8, 19, 19) }
+  if cp == 124 { return pack_g(4, 4, 4, 4, 4, 4, 4) }
+  return 0
+}
+
+function draw_hud_text(fb: FrameBuffer, x: I64, y: I64, txt: Text, scale: I64, col: world.Rgb) -> FrameBuffer {
+  const sc = int_max(1, scale)
+  var buf = fb.rgb
+  var cx = x
+  for cp in text_codes(txt) {
+    const bits = hud_glyph(cp)
+    if bits != 0 {
+      var row = 0
+      while row < 7 {
+        const rb = (bits >> (row * 5)) & 31
+        if rb != 0 {
+          var ci = 0
+          while ci < 5 {
+            if (rb & (16 >> ci)) != 0 {
+              var sy = 0
+              while sy < sc {
+                const ty = y + row * sc + sy
+                if ty >= 0 && ty < fb.height {
+                  var sx = 0
+                  while sx < sc {
+                    const tx = cx + ci * sc + sx
+                    if tx >= 0 && tx < fb.width {
+                      buf = blend_px(buf, (ty * fb.width + tx) * 3, col.r, col.g, col.b, 255)
+                    }
+                    sx += 1
+                  }
+                }
+                sy += 1
+              }
+            }
+            ci += 1
+          }
+        }
+        row += 1
+      }
+    }
+    cx += 6 * sc
+  }
+  return FrameBuffer { ..fb, rgb: buf }
+}
+
+/// Renders a translucent HUD panel + live 2D minimap directly over the 3D viewport.
+function draw_hud_overlay(fb0: FrameBuffer, w: world.World, draw_minimap: Bool) -> FrameBuffer {
+  var fb = fb0
+  // Top-left status bar (Score, Gems, Frame, Status)
+  fb = draw_hud_rrect(fb, 12, 12, 260, 58, 10, world.rgb(12, 16, 28), 0.78)
+  fb = draw_hud_text(fb, 24, 22, f"SCORE {w.score}   GEMS {w.gems_collected}/{w.gems_total}", 1, world.rgb(248, 250, 252))
+  const sec_tenths = w.time_ms / 100
+  const sec_whole = sec_tenths / 10
+  const sec_frac = sec_tenths % 10
+  const st_txt = match w.status {
+    world.GameStatus.Playing => "PLAYING"
+    world.GameStatus.Won => "GOAL REACHED"
+    world.GameStatus.Failed(_) => "FAILED"
+  }
+  const st_col = match w.status {
+    world.GameStatus.Playing => world.rgb(56, 189, 248)
+    world.GameStatus.Won => world.rgb(74, 222, 128)
+    world.GameStatus.Failed(_) => world.rgb(248, 113, 113)
+  }
+  fb = draw_hud_text(fb, 24, 38, f"T {sec_whole}.{sec_frac}s  F{w.frame}", 1, world.rgb(148, 163, 184))
+  fb = draw_hud_text(fb, 152, 38, st_txt, 1, st_col)
+
+  // Health bar strip
+  fb = draw_hud_rrect(fb, 24, 54, 110, 6, 3, world.rgb(30, 41, 59), 0.9)
+  const hp_w = if w.max_health > 0 { (110 * w.health) / w.max_health } else { 0 }
+  if hp_w > 0 {
+    fb = draw_hud_rrect(fb, 24, 54, hp_w, 6, 3, world.rgb(34, 197, 94), 0.95)
+  }
+
+  // Top-right 2D Minimap showing XZ arena, platforms, gems, hazard, goal, and player
+  if draw_minimap && fb.width >= 360 {
+    const mw = 92
+    const mh = 110
+    const mx = fb.width - mw - 12
+    const my = 12
+    fb = draw_hud_rrect(fb, mx, my, mw, mh, 10, world.rgb(12, 16, 28), 0.78)
+    // Map world X in [-5..5], Z in [-12..9] into minimap interior
+    for e in w.entities {
+      if !e.active {
+        continue
+      }
+      const ex = mx + 8 + int_of_f64(((e.pos.x + 5.0) / 10.0) * f64_of_int(mw - 16))
+      const ey = my + 8 + int_of_f64(((e.pos.z + 12.0) / 21.0) * f64_of_int(mh - 16))
+      if world.is_solid(e.kind) {
+        const bw = int_max(4, int_of_f64((e.half.x * 2.0 / 10.0) * f64_of_int(mw - 16)))
+        const bh = int_max(4, int_of_f64((e.half.z * 2.0 / 21.0) * f64_of_int(mh - 16)))
+        fb = draw_hud_rrect(fb, ex - bw / 2, ey - bh / 2, bw, bh, 2, world.rgb(71, 85, 105), 0.9)
+      } else {
+        const dot_r = if world.is_player(e.kind) { 4 } else { 3 }
+        fb = draw_hud_rrect(fb, ex - dot_r, ey - dot_r, dot_r * 2, dot_r * 2, dot_r, e.color, 1.0)
+      }
+    }
+  }
+  return fb
+}
+
+/// Renders the entire 3D `world.World` + lighting + contact shadows + optional collider wireframes + HUD.
+function render_world(w: world.World, opts: RenderOptions) -> Image {
+  const width = int_max(64, opts.width)
+  const height = int_max(64, opts.height)
+  const cam = math3.make_camera(w.cam_pos, w.cam_target, 54.0, width, height)
+  var fb = new_sky_framebuffer(width, height)
+  const t_sec = f64_of_int(w.time_ms) / 1000.0
+
+  // 1. Render all solid platforms & pillars first
+  for e in w.entities {
+    if !e.active {
+      continue
+    }
+    match e.kind {
+      world.EntityKind.Platform => {
+        const top_c = world.rgb(
+          int_min(255, e.color.r + 34),
+          int_min(255, e.color.g + 42),
+          int_min(255, e.color.b + 52)
+        )
+        fb = draw_box_3d(fb, cam, e.pos, e.half, 0.0, e.color, top_c, 0.0)
+      }
+      world.EntityKind.Pillar => {
+        const top_c = world.rgb(148, 163, 184)
+        fb = draw_box_3d(fb, cam, e.pos, e.half, 0.0, e.color, top_c, 0.04)
+      }
+      _ => {}
+    }
+  }
+
+  // 2. Render dynamic actors (Hero, bobbing Gems, Sentinel Hazard, Goal Beacon)
+  for e in w.entities {
+    if !e.active {
+      continue
+    }
+    match e.kind {
+      world.EntityKind.Player => {
+        // Stylized body + glowing visor
+        const body_c = e.color
+        const top_c = world.rgb(125, 211, 252)
+        fb = draw_box_3d(fb, cam, e.pos, e.half, e.rot_y, body_c, top_c, 0.14)
+        const visor_pos = math3.v3_add(e.pos, math3.v3_rotate_y(math3.v3(0.0, 0.22, 0.38), e.rot_y))
+        fb = draw_box_3d(fb, cam, visor_pos, math3.v3(0.32, 0.14, 0.12), e.rot_y, world.rgb(255, 255, 255), world.rgb(224, 242, 254), 0.45)
+      }
+      world.EntityKind.Gem => {
+        const bob = f64_sin(t_sec * 4.0 + f64_of_int(e.id)) * 0.16
+        const gpos = math3.v3(e.pos.x, e.pos.y + bob, e.pos.z)
+        fb = draw_octahedron_3d(fb, cam, gpos, 0.36, 0.48, e.rot_y, e.color, 0.38)
+      }
+      world.EntityKind.Hazard => {
+        fb = draw_box_3d(fb, cam, e.pos, e.half, e.rot_y, e.color, world.rgb(252, 165, 165), 0.25)
+      }
+      world.EntityKind.Goal => {
+        const bob = f64_sin(t_sec * 2.5) * 0.12
+        const gpos = math3.v3(e.pos.x, e.pos.y + bob, e.pos.z)
+        fb = draw_octahedron_3d(fb, cam, gpos, 0.65, 1.05, e.rot_y, e.color, 0.45)
+      }
+      _ => {}
+    }
+  }
+
+  // 3. Optional 3D collider wireframes & 2D projected screen-rect debug boxes
+  if opts.draw_colliders {
+    for e in w.entities {
+      if !e.active {
+        continue
+      }
+      const wcol = match e.kind {
+        world.EntityKind.Player => world.rgb(56, 189, 248)
+        world.EntityKind.Gem => world.rgb(250, 204, 21)
+        world.EntityKind.Hazard => world.rgb(248, 113, 113)
+        world.EntityKind.Goal => world.rgb(74, 222, 128)
+        _ => world.rgb(148, 163, 184)
+      }
+      fb = draw_aabb_wireframe(fb, cam, world.entity_aabb(e), wcol)
+      if !world.is_solid(e.kind) {
+        const sr = math3.project_aabb(cam, world.entity_aabb(e), fb.width, fb.height)
+        if sr.visible {
+          fb = draw_line_2d(fb, sr.x, sr.y, sr.x + sr.w, sr.y, wcol, 180)
+          fb = draw_line_2d(fb, sr.x + sr.w, sr.y, sr.x + sr.w, sr.y + sr.h, wcol, 180)
+          fb = draw_line_2d(fb, sr.x + sr.w, sr.y + sr.h, sr.x, sr.y + sr.h, wcol, 180)
+          fb = draw_line_2d(fb, sr.x, sr.y + sr.h, sr.x, sr.y, wcol, 180)
+        }
+      }
+    }
+  }
+
+  // 4. Composite SDF HUD + Minimap
+  if opts.draw_hud {
+    fb = draw_hud_overlay(fb, w, opts.draw_minimap)
+  }
+
+  return Image { width: fb.width, height: fb.height, rgb: fb.rgb }
+}
+
+/// Labeled frame panel for multi-frame playtest filmstrips.
+type StripPanel = record {
+  title: Text
+  img: Image
+}
+
+/// Composes a 2-column grid contact sheet of 3D frames with headers.
+function compose_grid_sheet(panels: List<StripPanel>, cols: I64) -> Image {
+  const n = list_length(panels)
+  if n == 0 {
+    return Image { width: 16, height: 16, rgb: bytes_empty() }
+  }
+  const safe_cols = int_max(1, cols)
+  const rows = (n + safe_cols - 1) / safe_cols
+  const pw = panels[0].img.width
+  const ph = panels[0].img.height
+  const outer = 20
+  const gap = 18
+  const hdr_h = 26
+  const total_w = outer * 2 + safe_cols * pw + (safe_cols - 1) * gap
+  const total_h = outer * 2 + rows * (ph + hdr_h) + (rows - 1) * gap
+
+  var fb = FrameBuffer {
+    width: total_w,
+    height: total_h,
+    rgb: bytes_empty(),
+    depth: [],
+  }
+  // Fill dark slate canvas
+  var row_list: List<U8> = []
+  var rx = 0
+  while rx < total_w {
+    row_list = list_push(row_list, u8_wrap(11))
+    row_list = list_push(row_list, u8_wrap(14))
+    row_list = list_push(row_list, u8_wrap(20))
+    rx += 1
+  }
+  const one_row = bytes_of_list(row_list)
+  var bg = bytes_empty()
+  var ry = 0
+  while ry < total_h {
+    bg = bytes_concat(bg, one_row)
+    ry += 1
+  }
+  fb = FrameBuffer { ..fb, rgb: bg }
+
+  var i = 0
+  while i < n {
+    const col_i = i % safe_cols
+    const row_i = i / safe_cols
+    const dx = outer + col_i * (pw + gap)
+    const dy = outer + row_i * (ph + hdr_h + gap)
+    const p = panels[i]
+    fb = draw_hud_text(fb, dx + 2, dy + 8, p.title, 1, world.rgb(226, 232, 240))
+    // Blit panel
+    var buf = fb.rgb
+    var y = 0
+    while y < p.img.height {
+      const ty = dy + hdr_h + y
+      if ty >= 0 && ty < total_h {
+        var x = 0
+        while x < p.img.width {
+          const tx = dx + x
+          if tx >= 0 && tx < total_w {
+            const soff = (y * p.img.width + x) * 3
+            const doff = (ty * total_w + tx) * 3
+            buf = bytes_set(buf, doff, p.img.rgb[soff])
+            buf = bytes_set(buf, doff + 1, p.img.rgb[soff + 1])
+            buf = bytes_set(buf, doff + 2, p.img.rgb[soff + 2])
+          }
+          x += 1
+        }
+      }
+      y += 1
+    }
+    fb = FrameBuffer { ..fb, rgb: buf }
+    i += 1
+  }
+  return Image { width: fb.width, height: fb.height, rgb: fb.rgb }
+}
+
+// --- Zero-dependency Pure-Rift 8-bit RGB PNG encoder ---
+
+function crc32_step(crc: I64, byte_val: I64) -> I64 {
+  var c = crc ^ byte_val
+  var bit = 0
+  while bit < 8 {
+    if (c & 1) != 0 {
+      c = ((c >> 1) & 2147483647) ^ 3988292384
+    } else {
+      c = (c >> 1) & 2147483647
+    }
+    bit += 1
+  }
+  return c
+}
+
+function crc32(data: Bytes) -> U32 {
+  var c = 4294967295
+  const n = bytes_length(data)
+  var i = 0
+  while i < n {
+    c = crc32_step(c, int_of_u8(data[i]))
+    i += 1
+  }
+  return u32_wrap(c ^ 4294967295)
+}
+
+function make_chunk(kind: Text, payload: Bytes) -> Bytes {
+  const kind_bytes = bytes_of_text(kind)
+  const crc_input = bytes_concat(kind_bytes, payload)
+  var out = bytes_empty()
+  out = bytes_push_u32_be(out, u32_wrap(bytes_length(payload)))
+  out = bytes_concat(out, crc_input)
+  out = bytes_push_u32_be(out, crc32(crc_input))
+  return out
+}
+
+function encode_png(img: Image) -> Bytes
+requires img.width > 0
+requires img.height > 0
+{
+  const sig: List<U8> = [137, 80, 78, 71, 13, 10, 26, 10]
+  var out = bytes_of_list(sig)
+
+  var ihdr = bytes_empty()
+  ihdr = bytes_push_u32_be(ihdr, u32_wrap(img.width))
+  ihdr = bytes_push_u32_be(ihdr, u32_wrap(img.height))
+  ihdr = bytes_push(ihdr, u8_wrap(8))
+  ihdr = bytes_push(ihdr, u8_wrap(2))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  ihdr = bytes_push(ihdr, u8_wrap(0))
+  out = bytes_concat(out, make_chunk("IHDR", ihdr))
+
+  const row_bytes = img.width * 3
+  var raw = bytes_empty()
+  var s1 = 1
+  var s2 = 0
+  var r = 0
+  while r < img.height {
+    raw = bytes_push(raw, u8_wrap(0))
+    s2 = (s2 + s1) % 65521
+    const base = r * row_bytes
+    const slice = bytes_slice(img.rgb, base, base + row_bytes)
+    raw = bytes_concat(raw, slice)
+    var k = 0
+    while k < row_bytes {
+      s1 = (s1 + int_of_u8(slice[k])) % 65521
+      s2 = (s2 + s1) % 65521
+      k += 1
+    }
+    r += 1
+  }
+
+  const z_hdr: List<U8> = [120, 1]
+  var zlib = bytes_of_list(z_hdr)
+  const total_raw = bytes_length(raw)
+  var off = 0
+  while off < total_raw {
+    const block_len = int_min(65535, total_raw - off)
+    const is_final = (off + block_len) >= total_raw
+    const nlen = 65535 - block_len
+    zlib = bytes_push(zlib, if is_final { u8_wrap(1) } else { u8_wrap(0) })
+    zlib = bytes_push_u16_le(zlib, block_len)
+    zlib = bytes_push_u16_le(zlib, nlen)
+    zlib = bytes_concat(zlib, bytes_slice(raw, off, off + block_len))
+    off += block_len
+  }
+
+  zlib = bytes_push_u32_be(zlib, u32_wrap((s2 << 16) | s1))
+  out = bytes_concat(out, make_chunk("IDAT", zlib))
+  out = bytes_concat(out, make_chunk("IEND", bytes_empty()))
+  return out
+}
+
+function verify_render3d() -> Bool
+example verify_render3d()
+{
+  const w = world.create_runner_world()
+  const img = render_world(w, default_options(96, 64))
+  const png = encode_png(img)
+  const sig: List<U8> = [137, 80, 78, 71, 13, 10, 26, 10]
+  return img.width == 96 && img.height == 64 && bytes_starts_with(png, bytes_of_list(sig))
+}
