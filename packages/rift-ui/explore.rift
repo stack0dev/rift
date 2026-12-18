@@ -31,10 +31,12 @@ type ExploreReport = record {
   failures: List<Failure>
 }
 
-function default_config() -> ExploreConfig => ExploreConfig {
-  max_states: 32,
-  viewports: [layout.card_viewport(640, 480)],
-  input_samples: ["Ship headless UI"],
+function default_config() -> ExploreConfig {
+  return ExploreConfig {
+    max_states: 32,
+    viewports: [layout.card_viewport(640, 480)],
+    input_samples: ["Ship headless UI"],
+  }
 }
 
 function walk_events(n: node.Node, input_samples: List<Text>, acc0: List<app.UiEvent>) -> List<app.UiEvent> {
@@ -95,8 +97,9 @@ function walk_events(n: node.Node, input_samples: List<Text>, acc0: List<app.UiE
 }
 
 /// Automatically extracts all enabled interactive `UiEvent`s directly from a rendered UI tree.
-function discover_events(root: node.Node, input_samples: List<Text>) -> List<app.UiEvent> =>
-walk_events(root, input_samples, [])
+function discover_events(root: node.Node, input_samples: List<Text>) -> List<app.UiEvent> {
+  return walk_events(root, input_samples, [])
+}
 
 type QueueItem<S> = record {
   state: S
@@ -104,7 +107,9 @@ type QueueItem<S> = record {
   trace: List<app.UiEvent>
 }
 
-function viewport_label(vp: layout.Viewport) -> Text => f"{vp.width}x{vp.height}"
+function viewport_label(vp: layout.Viewport) -> Text {
+  return f"{vp.width}x{vp.height}"
+}
 
 /// Exhaustively explores reachable states of a `rift-ui` app via bounded BFS, auditing
 /// accessibility (`audit_tree`), VDOM patch soundness (`diff_nodes`/`apply_patches`),
@@ -203,8 +208,9 @@ function explore_app<S>(
 }
 
 /// Returns true iff every explored state passed a11y, VDOM patch, and layout checks.
-function report_clean(r: ExploreReport) -> Bool =>
-r.patch_failures == 0 && r.tree_issue_count == 0 && r.layout_issue_count == 0
+function report_clean(r: ExploreReport) -> Bool {
+  return r.patch_failures == 0 && r.tree_issue_count == 0 && r.layout_issue_count == 0
+}
 
 function verify_explore_counter_app() -> Bool
 example verify_explore_counter_app()

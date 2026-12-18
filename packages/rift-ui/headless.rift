@@ -30,24 +30,28 @@ function start<S>(
   vp: layout.Viewport,
   dark: Bool,
   font_opt: Option<ttf.Font>
-) -> HeadlessSession<S> => HeadlessSession<S> {
-  app_session: app.start_session(initial, view),
-  viewport: vp,
-  dark: dark,
-  scroll_y: 0,
-  focus_action: "",
-  clock_ms: 0,
-  springs: map_empty(),
-  font: font_opt,
+) -> HeadlessSession<S> {
+  return HeadlessSession<S> {
+    app_session: app.start_session(initial, view),
+    viewport: vp,
+    dark: dark,
+    scroll_y: 0,
+    focus_action: "",
+    clock_ms: 0,
+    springs: map_empty(),
+    font: font_opt,
+  }
 }
 
 /// Computes the current pixel `LayoutTree` with font metrics and scroll offset.
-function current_layout<S>(hs: HeadlessSession<S>) -> layout.LayoutTree =>
-layout.compute_with_font(hs.app_session.tree, hs.viewport, hs.font, hs.scroll_y)
+function current_layout<S>(hs: HeadlessSession<S>) -> layout.LayoutTree {
+  return layout.compute_with_font(hs.app_session.tree, hs.viewport, hs.font, hs.scroll_y)
+}
 
 /// Builds the current backend-agnostic `display.DisplayList` (shared by CPU PNG & native Metal host).
-function current_display_list<S>(hs: HeadlessSession<S>, highlight_issues: Bool) -> display.DisplayList =>
-display.build_with_font(current_layout(hs), hs.dark, hs.focus_action, highlight_issues, hs.font)
+function current_display_list<S>(hs: HeadlessSession<S>, highlight_issues: Bool) -> display.DisplayList {
+  return display.build_with_font(current_layout(hs), hs.dark, hs.focus_action, highlight_issues, hs.font)
+}
 
 /// Collects enabled interactive focus targets in tab order.
 function focusable_actions<S>(hs: HeadlessSession<S>) -> List<Text> {
@@ -197,8 +201,9 @@ function press_key<S>(
 }
 
 /// Scrolls active scroll viewports by `dy` pixels (clamped `>= 0`).
-function scroll_by<S>(hs: HeadlessSession<S>, dy: I64) -> HeadlessSession<S> =>
-HeadlessSession<S> { ..hs, scroll_y: int_max(0, hs.scroll_y + dy) }
+function scroll_by<S>(hs: HeadlessSession<S>, dy: I64) -> HeadlessSession<S> {
+  return HeadlessSession<S> { ..hs, scroll_y: int_max(0, hs.scroll_y + dy) }
+}
 
 /// Sets or retargets a named spring animation on the session.
 function set_spring<S>(hs: HeadlessSession<S>, name: Text, target: F64) -> HeadlessSession<S> {
@@ -439,7 +444,8 @@ effects { io, fs }
 function verify_headless_session() -> Bool
 example verify_headless_session()
 {
-  var hs = start(demo.init_state(), demo.view, layout.card_viewport(520, 360), true, None)
+  const no_font: Option<ttf.Font> = None
+  var hs = start(demo.init_state(), demo.view, layout.card_viewport(520, 360), true, no_font)
   // 1. Tab focuses the text input (`task:draft`), typing sets draft, Enter adds the task!
   hs = press_key(hs, "Tab", demo.update, demo.view)
   if hs.focus_action != "task:draft" {

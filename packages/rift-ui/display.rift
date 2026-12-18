@@ -59,60 +59,66 @@ type DisplayList = record {
   commands: List<DrawCmd>
 }
 
-function rgb(r: I64, g: I64, b: I64) -> Color => Color { r: r, g: g, b: b }
-
-function light_palette() -> Palette => Palette {
-  bg: rgb(243, 245, 249),
-  surface: rgb(255, 255, 255),
-  surface_alt: rgb(248, 250, 252),
-  shadow: rgb(15, 23, 42),
-  border: rgb(220, 226, 235),
-  text: rgb(15, 23, 42),
-  text_muted: rgb(100, 116, 139),
-  text_on_accent: rgb(255, 255, 255),
-  primary: rgb(37, 99, 235),
-  primary_soft: rgb(219, 234, 254),
-  primary_text: rgb(29, 78, 216),
-  danger: rgb(220, 38, 38),
-  danger_soft: rgb(254, 226, 226),
-  success: rgb(22, 163, 74),
-  success_soft: rgb(220, 252, 231),
-  warning: rgb(217, 119, 6),
-  warning_soft: rgb(254, 243, 199),
-  muted_btn: rgb(241, 245, 249),
-  disabled_bg: rgb(226, 232, 240),
-  disabled_text: rgb(148, 163, 184),
-  divider: rgb(226, 232, 240),
-  scrim: rgb(15, 23, 42),
-  focus_ring: rgb(59, 130, 246),
-  error_outline: rgb(239, 68, 68),
+function rgb(r: I64, g: I64, b: I64) -> Color {
+  return Color { r: r, g: g, b: b }
 }
 
-function dark_palette() -> Palette => Palette {
-  bg: rgb(10, 10, 13),
-  surface: rgb(24, 24, 28),
-  surface_alt: rgb(32, 32, 38),
-  shadow: rgb(0, 0, 0),
-  border: rgb(52, 52, 62),
-  text: rgb(244, 244, 246),
-  text_muted: rgb(158, 160, 172),
-  text_on_accent: rgb(255, 255, 255),
-  primary: rgb(59, 130, 246),
-  primary_soft: rgb(30, 58, 138),
-  primary_text: rgb(191, 219, 254),
-  danger: rgb(220, 38, 38),
-  danger_soft: rgb(69, 10, 10),
-  success: rgb(34, 197, 94),
-  success_soft: rgb(20, 83, 45),
-  warning: rgb(245, 158, 11),
-  warning_soft: rgb(69, 26, 3),
-  muted_btn: rgb(39, 39, 47),
-  disabled_bg: rgb(36, 36, 44),
-  disabled_text: rgb(113, 113, 126),
-  divider: rgb(45, 45, 55),
-  scrim: rgb(0, 0, 0),
-  focus_ring: rgb(96, 165, 250),
-  error_outline: rgb(248, 113, 113),
+function light_palette() -> Palette {
+  return Palette {
+    bg: rgb(243, 245, 249),
+    surface: rgb(255, 255, 255),
+    surface_alt: rgb(248, 250, 252),
+    shadow: rgb(15, 23, 42),
+    border: rgb(220, 226, 235),
+    text: rgb(15, 23, 42),
+    text_muted: rgb(100, 116, 139),
+    text_on_accent: rgb(255, 255, 255),
+    primary: rgb(37, 99, 235),
+    primary_soft: rgb(219, 234, 254),
+    primary_text: rgb(29, 78, 216),
+    danger: rgb(220, 38, 38),
+    danger_soft: rgb(254, 226, 226),
+    success: rgb(22, 163, 74),
+    success_soft: rgb(220, 252, 231),
+    warning: rgb(217, 119, 6),
+    warning_soft: rgb(254, 243, 199),
+    muted_btn: rgb(241, 245, 249),
+    disabled_bg: rgb(226, 232, 240),
+    disabled_text: rgb(148, 163, 184),
+    divider: rgb(226, 232, 240),
+    scrim: rgb(15, 23, 42),
+    focus_ring: rgb(59, 130, 246),
+    error_outline: rgb(239, 68, 68),
+  }
+}
+
+function dark_palette() -> Palette {
+  return Palette {
+    bg: rgb(10, 10, 13),
+    surface: rgb(24, 24, 28),
+    surface_alt: rgb(32, 32, 38),
+    shadow: rgb(0, 0, 0),
+    border: rgb(52, 52, 62),
+    text: rgb(244, 244, 246),
+    text_muted: rgb(158, 160, 172),
+    text_on_accent: rgb(255, 255, 255),
+    primary: rgb(59, 130, 246),
+    primary_soft: rgb(30, 58, 138),
+    primary_text: rgb(191, 219, 254),
+    danger: rgb(220, 38, 38),
+    danger_soft: rgb(69, 10, 10),
+    success: rgb(34, 197, 94),
+    success_soft: rgb(20, 83, 45),
+    warning: rgb(245, 158, 11),
+    warning_soft: rgb(69, 26, 3),
+    muted_btn: rgb(39, 39, 47),
+    disabled_bg: rgb(36, 36, 44),
+    disabled_text: rgb(113, 113, 126),
+    divider: rgb(45, 45, 55),
+    scrim: rgb(0, 0, 0),
+    focus_ring: rgb(96, 165, 250),
+    error_outline: rgb(248, 113, 113),
+  }
 }
 
 function tone_accent(pal: Palette, tone: Text) -> Color {
@@ -365,9 +371,13 @@ function build(
   dark: Bool,
   focus_action: Text,
   highlight_issues: Bool
-) -> DisplayList => build_with_font(tree, dark, focus_action, highlight_issues, None)
+) -> DisplayList {
+  return build_with_font(tree, dark, focus_action, highlight_issues, None)
+}
 
-function color_to_json(c: Color) -> Json => std_json.array([Json.Int(c.r), Json.Int(c.g), Json.Int(c.b)])
+function color_to_json(c: Color) -> Json {
+  return std_json.array([Json.Int(c.r), Json.Int(c.g), Json.Int(c.b)])
+}
 
 function cmd_to_json(cmd: DrawCmd) -> Json {
   match cmd {

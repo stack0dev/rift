@@ -55,13 +55,21 @@ type LayoutTree = record {
   root: I64
 }
 
-function mobile_viewport() -> Viewport => Viewport { width: 390, height: 844, mobile: true }
+function mobile_viewport() -> Viewport {
+  return Viewport { width: 390, height: 844, mobile: true }
+}
 
-function tablet_viewport() -> Viewport => Viewport { width: 768, height: 1024, mobile: false }
+function tablet_viewport() -> Viewport {
+  return Viewport { width: 768, height: 1024, mobile: false }
+}
 
-function desktop_viewport() -> Viewport => Viewport { width: 1280, height: 800, mobile: false }
+function desktop_viewport() -> Viewport {
+  return Viewport { width: 1280, height: 800, mobile: false }
+}
 
-function card_viewport(w: I64, h: I64) -> Viewport => Viewport { width: w, height: h, mobile: w <= 480 }
+function card_viewport(w: I64, h: I64) -> Viewport {
+  return Viewport { width: w, height: h, mobile: w <= 480 }
+}
 
 type ParsedBox = record {
   is_row: Bool
@@ -196,7 +204,9 @@ function measure_text_px(s: Text, px_size: I64, font_opt: Option<ttf.Font>) -> I
 }
 
 /// Backwards-compatible width helper used by legacy callers.
-function text_width_px(s: Text, scale: I64) -> I64 => measure_text_px(s, 13 * int_max(1, scale), None)
+function text_width_px(s: Text, scale: I64) -> I64 {
+  return measure_text_px(s, 13 * int_max(1, scale), None)
+}
 
 /// Word-wraps `text` into lines that fit within `max_w` pixels.
 function wrap_text_lines(text: Text, px_size: I64, max_w: I64, font_opt: Option<ttf.Font>) -> List<Text> {
@@ -238,10 +248,13 @@ function heading_px(tag: Text) -> I64 {
   return 15
 }
 
-function line_height_for(px_size: I64) -> I64 => int_max(px_size + 4, (px_size * 14) / 10)
+function line_height_for(px_size: I64) -> I64 {
+  return int_max(px_size + 4, (px_size * 14) / 10)
+}
 
-function is_heading(tag: Text) -> Bool =>
-tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
+function is_heading(tag: Text) -> Bool {
+  return tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
+}
 
 function is_interactive_elem(tag: Text, attrs: List<node.Attr>) -> Bool {
   if tag == "button" || tag == "input" {
@@ -906,7 +919,9 @@ function compute_with_font(root: node.Node, vp: Viewport, font_opt: Option<ttf.F
 }
 
 /// Pure zero-FS layout computation using accurate proportional text metrics.
-function compute(root: node.Node, vp: Viewport) -> LayoutTree => compute_with_font(root, vp, None, 0)
+function compute(root: node.Node, vp: Viewport) -> LayoutTree {
+  return compute_with_font(root, vp, None, 0)
+}
 
 function rects_overlap(a: Rect, b: Rect) -> Bool {
   if a.w <= 0 || a.h <= 0 || b.w <= 0 || b.h <= 0 {
@@ -915,8 +930,9 @@ function rects_overlap(a: Rect, b: Rect) -> Bool {
   return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 }
 
-function rect_contains_point(r: Rect, x: I64, y: I64) -> Bool =>
-x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+function rect_contains_point(r: Rect, x: I64, y: I64) -> Bool {
+  return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
 
 /// Returns the deepest/topmost box containing `(x, y)`.
 function hit_test(tree: LayoutTree, x: I64, y: I64) -> Option<LayoutBox> {

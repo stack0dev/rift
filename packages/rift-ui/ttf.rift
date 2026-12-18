@@ -283,10 +283,14 @@ function advance_units(font: Font, gid: I64) -> I64 {
 }
 
 /// Computes pixel scale factor for a target pixel em height `px_size`.
-function scale_for_px(font: Font, px_size: F64) -> F64 => px_size / f64_of_int(font.units_per_em)
+function scale_for_px(font: Font, px_size: F64) -> F64 {
+  return px_size / f64_of_int(font.units_per_em)
+}
 
 /// Returns font ascent in pixels at `px_size`.
-function ascent_px(font: Font, px_size: F64) -> F64 => f64_of_int(font.ascent) * scale_for_px(font, px_size)
+function ascent_px(font: Font, px_size: F64) -> F64 {
+  return f64_of_int(font.ascent) * scale_for_px(font, px_size)
+}
 
 /// Measures exact pixel width of `text` at `px_size`.
 function measure_text(font: Font, text: Text, px_size: F64) -> F64 {

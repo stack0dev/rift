@@ -26,9 +26,13 @@ type SheetPanel = record {
   canvas: Canvas
 }
 
-function fabs(v: F64) -> F64 => if v < 0.0 { -v } else { v }
+function fabs(v: F64) -> F64 {
+  return if v < 0.0 { -v } else { v }
+}
 
-function clamp01(v: F64) -> F64 => f64_min(1.0, f64_max(0.0, v))
+function clamp01(v: F64) -> F64 {
+  return f64_min(1.0, f64_max(0.0, v))
+}
 
 /// Allocates a solid-filled RGB canvas of size `(width, height)`.
 function make_canvas(width: I64, height: I64, bg: display.Color) -> Canvas
@@ -56,11 +60,13 @@ requires height > 0
   return Canvas { width: width, height: height, rgb: out }
 }
 
-function intersect_clip(a: ClipRect, b: ClipRect) -> ClipRect => ClipRect {
-  x0: int_max(a.x0, b.x0),
-  y0: int_max(a.y0, b.y0),
-  x1: int_min(a.x1, b.x1),
-  y1: int_min(a.y1, b.y1),
+function intersect_clip(a: ClipRect, b: ClipRect) -> ClipRect {
+  return ClipRect {
+    x0: int_max(a.x0, b.x0),
+    y0: int_max(a.y0, b.y0),
+    x1: int_min(a.x1, b.x1),
+    y1: int_min(a.y1, b.y1),
+  }
 }
 
 /// Exact 2D Signed Distance Function for a rounded box centered at `(cx, cy)`.
@@ -333,8 +339,9 @@ function draw_aa_line(
 
 // --- Built-in 5x7 fallback bitmap font (used only when no TrueType font is loaded) ---
 
-function pack_glyph(r0: I64, r1: I64, r2: I64, r3: I64, r4: I64, r5: I64, r6: I64) -> I64 =>
-r0 | (r1 << 5) | (r2 << 10) | (r3 << 15) | (r4 << 20) | (r5 << 25) | (r6 << 30)
+function pack_glyph(r0: I64, r1: I64, r2: I64, r3: I64, r4: I64, r5: I64, r6: I64) -> I64 {
+  return r0 | (r1 << 5) | (r2 << 10) | (r3 << 15) | (r4 << 20) | (r5 << 25) | (r6 << 30)
+}
 
 function glyph_bits(cp: I64) -> I64 {
   if cp == 32 { return 0 }

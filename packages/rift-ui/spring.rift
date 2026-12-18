@@ -14,25 +14,39 @@ type SpringState = record {
   target: F64
 }
 
-function snappy() -> SpringConfig => SpringConfig { stiffness: 380.0, damping: 32.0, mass: 1.0 }
+function snappy() -> SpringConfig {
+  return SpringConfig { stiffness: 380.0, damping: 32.0, mass: 1.0 }
+}
 
-function smooth() -> SpringConfig => SpringConfig { stiffness: 220.0, damping: 28.0, mass: 1.0 }
+function smooth() -> SpringConfig {
+  return SpringConfig { stiffness: 220.0, damping: 28.0, mass: 1.0 }
+}
 
-function bouncy() -> SpringConfig => SpringConfig { stiffness: 300.0, damping: 16.0, mass: 1.0 }
+function bouncy() -> SpringConfig {
+  return SpringConfig { stiffness: 300.0, damping: 16.0, mass: 1.0 }
+}
 
-function gentle() -> SpringConfig => SpringConfig { stiffness: 120.0, damping: 22.0, mass: 1.0 }
+function gentle() -> SpringConfig {
+  return SpringConfig { stiffness: 120.0, damping: 22.0, mass: 1.0 }
+}
 
-function at_rest(v: F64) -> SpringState => SpringState { value: v, velocity: 0.0, target: v }
+function at_rest(v: F64) -> SpringState {
+  return SpringState { value: v, velocity: 0.0, target: v }
+}
 
 /// Updates the spring's target while preserving current position and velocity (interruptible).
-function retarget(st: SpringState, new_target: F64) -> SpringState =>
-SpringState { ..st, target: new_target }
+function retarget(st: SpringState, new_target: F64) -> SpringState {
+  return SpringState { ..st, target: new_target }
+}
 
-function fabs(v: F64) -> F64 => if v < 0.0 { -v } else { v }
+function fabs(v: F64) -> F64 {
+  return if v < 0.0 { -v } else { v }
+}
 
 /// Returns true when both displacement and velocity are within `eps`.
-function is_settled(st: SpringState, eps: F64) -> Bool =>
-fabs(st.value - st.target) <= eps && fabs(st.velocity) <= eps
+function is_settled(st: SpringState, eps: F64) -> Bool {
+  return fabs(st.value - st.target) <= eps && fabs(st.velocity) <= eps
+}
 
 /// Exact closed-form analytic solution for a damped harmonic oscillator over `dt_ms` milliseconds.
 /// Zero numerical drift and completely invariant to timestep subdivision.
