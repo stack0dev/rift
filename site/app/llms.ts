@@ -35,7 +35,9 @@ export default function llms(): LlmsTxt {
         links: [
           { title: "rlog", url: `${REPO}/tree/main/tools/rift-log`, notes: "Filter JSON Lines, select nested fields, and rank groups by count" },
           { title: "rift-web", url: `${REPO}/tree/main/packages/rift-web`, notes: "HTTP/HTTPS, WebSockets, SQLite, PostgreSQL over TLS, migrations, sessions, batteries (query/cache/jobs/mail/storage), and serverless Web Fetch WASM adapter" },
-          { title: "rift-ui", url: `${REPO}/tree/main/packages/rift-ui`, notes: "Deterministic UI framework that compiles to a constant-memory WASM bundle with a DOM reconciler" },
+          { title: "rift-ui", url: `${REPO}/tree/main/packages/rift-ui`, notes: "Deterministic UI framework (WASM DOM reconciler + pure-Rift TrueType .ttf rasterizer, Flexbox/Grid layout auditor, 2x Retina SDF PNGs, analytic springs, BFS state explorer, headless JSON server, and macOS Metal host)" },
+          { title: "rift-browser", url: `${REPO}/tree/main/packages/rift-browser`, notes: "Pure-Rift headless agent browser with Arena DOM, HTML5 parser, CSS selectors, hardened HTTP sessions, @e1 semantic snapshots, and parallel accessibility/HTML crawl audits" },
+          { title: "rift-engine", url: `${REPO}/tree/main/packages/rift-engine`, notes: "Deterministic pure-Rift 3D game engine with immutable ECS, swept AABB physics, Z-buffer renderer + PNG filmstrips, headless autonomous playtesting, and macOS Metal host" },
           { title: "rift-agent", url: `${REPO}/tree/main/packages/rift-agent`, notes: "General-purpose multi-provider coding agent written in Rift" },
           { title: "rift-3d", url: `${REPO}/tree/main/packages/rift-3d`, notes: "Pure-Rift 3D SDF/CSG CAD engine, exact-polygon roof mesh builder & validator, studio PNG raymarcher/raytracer, STL/OBJ/GLB export, and live web studio" },
           { title: "rift-ml", url: `${SITE}/ml`, notes: "Automatic differentiation, CPU and Metal training, WebAssembly inference, and a bank shot demo" },

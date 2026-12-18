@@ -76,6 +76,8 @@ jobs:
           full=false
           t_3d=false
           t_agent=false
+          t_browser=false
+          t_engine=false
           t_react=false
           t_std=false
           t_tui=false
@@ -93,6 +95,12 @@ jobs:
               packages/rift-agent/*|tests/rift_agent.rs)
                 t_agent=true
                 ;;
+              packages/rift-browser/*|tests/rift_browser.rs)
+                t_browser=true
+                ;;
+              packages/rift-engine/*|tests/rift_engine.rs)
+                t_engine=true
+                ;;
               packages/rift-react/*|packages/rift-react-examples/*|tests/rift_react.rs)
                 t_react=true
                 needs_bun=true
@@ -108,6 +116,7 @@ jobs:
                 ;;
               packages/rift-web/*|packages/rift-web-examples/*|tests/rift_web_*.rs|tests/web.rs)
                 t_web=true
+                t_browser=true
                 t_react=true
                 needs_bun=true
                 ;;
@@ -115,6 +124,8 @@ jobs:
                 t_std=true
                 t_3d=true
                 t_agent=true
+                t_browser=true
+                t_engine=true
                 t_react=true
                 t_tui=true
                 t_ui=true
@@ -141,6 +152,8 @@ jobs:
           }
           if [ "$t_3d" = true ]; then add_test rift_3d; fi
           if [ "$t_agent" = true ]; then add_test rift_agent; fi
+          if [ "$t_browser" = true ]; then add_test rift_browser; fi
+          if [ "$t_engine" = true ]; then add_test rift_engine; fi
           if [ "$t_react" = true ]; then add_test rift_react; fi
           if [ "$t_std" = true ]; then
             add_test rift_std_core
@@ -162,7 +175,7 @@ jobs:
           tests="${tests# }"
 
           packages=false
-          if [ "$full" = false ] && { [ "$t_3d" = true ] || [ "$t_agent" = true ] || [ "$t_react" = true ] || [ "$t_std" = true ] || [ "$t_tui" = true ] || [ "$t_ui" = true ] || [ "$t_vision" = true ] || [ "$t_web" = true ]; }; then
+          if [ "$full" = false ] && { [ "$t_3d" = true ] || [ "$t_agent" = true ] || [ "$t_browser" = true ] || [ "$t_engine" = true ] || [ "$t_react" = true ] || [ "$t_std" = true ] || [ "$t_tui" = true ] || [ "$t_ui" = true ] || [ "$t_vision" = true ] || [ "$t_web" = true ]; }; then
             packages=true
           fi
 
