@@ -1,0 +1,860 @@
+module layout
+
+import css
+import dom
+import html
+import snapshot
+import std_json
+
+/// Target viewport dimensions for CSS layout and responsive auditing.
+type Viewport = record {
+  width: F64
+  height: F64
+  is_mobile: Bool
+}
+
+/// Laid-out bounding box for a single DOM element.
+type LayoutBox = record {
+  node_id: I64
+  parent_node_id: I64
+  tag: Text
+  selector_hint: Text
+  ref_id: Text
+  interactive: Bool
+  x: F64
+  y: F64
+  w: F64
+  h: F64
+  scroll_w: F64
+  scroll_h: F64
+  z_index: I64
+  clipped_by_ancestor: Bool
+  text: Text
+  effective_bg: css.Color
+  style: css.ComputedStyle
+}
+
+/// Complete layout tree computed for a document at `viewport`.
+type LayoutTree = record {
+  viewport: Viewport
+  boxes: List<LayoutBox>
+  content_width: F64
+  content_height: F64
+}
+
+function desktop_viewport() -> Viewport {
+  return Viewport { width: 1280.0, height: 800.0, is_mobile: false }
+}
+
+function mobile_viewport() -> Viewport {
+  return Viewport { width: 390.0, height: 844.0, is_mobile: true }
+}
+
+function viewport(w: F64, h: F64) -> Viewport {
+  return Viewport { width: w, height: h, is_mobile: w <= 500.0 }
+}
+
+/// Parses a `WxH` viewport string (e.g., `"1280x800"` or `"390x844"`).
+function parse_viewport(raw: Text) -> Option<Viewport>
+example parse_viewport("390x844") == Some(Viewport { width: 390.0, height: 844.0, is_mobile: true })
+{
+  const low = text_lower_ascii(text_trim(raw))
+  match text_find(low, "x") {
+    None => { return None }
+    Some(ix) => {
+      const ws = text_trim(text_slice(low, 0, ix))
+      const hs = text_trim(text_slice(low, ix + 1, text_length(low)))
+      match f64_of_text(ws) {
+        None => { return None }
+        Some(w) => {
+          match f64_of_text(hs) {
+            None => { return None }
+            Some(h) => {
+              if w >= 100.0 && h >= 100.0 {
+                return Some(viewport(w, h))
+              }
+              return None
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+function fmax(a: F64, b: F64) -> F64 {
+  if a >= b { return a }
+  return b
+}
+
+function fmin(a: F64, b: F64) -> F64 {
+  if a <= b { return a }
+  return b
+}
+
+/// Alpha-composites foreground `fg` over opaque background `bg`.
+function blend_bg(bg: css.Color, fg: css.Color) -> css.Color {
+  if fg.a <= 0 {
+    return bg
+  }
+  if fg.a >= 255 {
+    return fg
+  }
+  const a = f64_of_int(fg.a) / 255.0
+  const inv = 1.0 - a
+  return css.rgb(
+    int_of_f64(f64_of_int(fg.r) * a + f64_of_int(bg.r) * inv),
+    int_of_f64(f64_of_int(fg.g) * a + f64_of_int(bg.g) * inv),
+    int_of_f64(f64_of_int(fg.b) * a + f64_of_int(bg.b) * inv)
+  )
+}
+
+function srgb_channel_lum(c: I64) -> F64 {
+  const s = f64_of_int(c) / 255.0
+  if s <= 0.03928 {
+    return s / 12.92
+  }
+  const base = (s + 0.055) / 1.055
+  return base * base * f64_sqrt(base)
+}
+
+/// Relative luminance per WCAG 2.1 (approx gamma 2.4 via x^2 * sqrt(x)).
+function relative_luminance(c: css.Color) -> F64 {
+  return 0.2126 * srgb_channel_lum(c.r) + 0.7152 * srgb_channel_lum(c.g) + 0.0722 * srgb_channel_lum(c.b)
+}
+
+/// WCAG 2.1 contrast ratio between two opaque colors (1.0 .. 21.0).
+function contrast_ratio(fg: css.Color, bg: css.Color) -> F64
+example contrast_ratio(css.rgb(0, 0, 0), css.rgb(255, 255, 255)) > 20.0
+example contrast_ratio(css.rgb(180, 180, 180), css.rgb(200, 200, 200)) < 1.5
+{
+  const l1 = relative_luminance(fg)
+  const l2 = relative_luminance(bg)
+  const hi = fmax(l1, l2)
+  const lo = fmin(l1, l2)
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+function direct_text_of(doc: dom.Document, node: dom.Node) -> Text {
+  if node.tag == "input" {
+    const v = option_unwrap_or(dom.node_attr(node, "value"), "")
+    if v != "" { return v }
+    return option_unwrap_or(dom.node_attr(node, "placeholder"), "")
+  }
+  var parts: List<Text> = []
+  for cid in node.children {
+    match dom.get_node(doc, cid) {
+      Some(c) => {
+        match c.kind {
+          dom.NodeKind.Text => {
+            const t = dom.collapse_ws(c.text)
+            if t != "" {
+              parts = list_push(parts, t)
+            }
+          }
+          _ => {}
+        }
+      }
+      None => {}
+    }
+  }
+  return text_join(parts, " ")
+}
+
+function visible_element_children(doc: dom.Document, node: dom.Node) -> List<I64> {
+  var out: List<I64> = []
+  for cid in node.children {
+    match dom.get_node(doc, cid) {
+      Some(c) => {
+        match c.kind {
+          dom.NodeKind.Element => {
+            out = list_push(out, cid)
+          }
+          _ => {}
+        }
+      }
+      None => {}
+    }
+  }
+  return out
+}
+
+function is_interactive_tag(doc: dom.Document, node: dom.Node) -> Bool {
+  if node.tag == "button" || node.tag == "select" || node.tag == "textarea" {
+    return true
+  }
+  if node.tag == "a" && dom.has_attr(doc, node.id, "href") {
+    return true
+  }
+  if node.tag == "input" {
+    const itype = text_lower_ascii(option_unwrap_or(dom.node_attr(node, "type"), "text"))
+    return itype != "hidden"
+  }
+  match dom.node_attr(node, "role") {
+    Some(r) => {
+      const rl = text_lower_ascii(text_trim(r))
+      return rl == "button" || rl == "link" || rl == "textbox" || rl == "checkbox" || rl == "switch" || rl == "tab"
+    }
+    None => { return false }
+  }
+}
+
+function build_ref_map(doc: dom.Document) -> Map<I64, Text> {
+  const snap = snapshot.capture(doc)
+  var m: Map<I64, Text> = map_empty()
+  for r in snap.refs {
+    m = map_set(m, r.node_id, r.ref_id)
+  }
+  return m
+}
+
+function hint_for(doc: dom.Document, node: dom.Node) -> Text {
+  const eid = dom.element_id(doc, node.id)
+  if eid != "" {
+    return f"{node.tag}#{eid}"
+  }
+  const classes = dom.node_classes(node)
+  if list_length(classes) > 0 {
+    return f"{node.tag}.{classes[0]}"
+  }
+  return node.tag
+}
+
+type TextMetrics = record {
+  w: F64
+  h: F64
+  lines: I64
+}
+
+function measure_text(text: Text, font_size: F64, line_height: F64, max_w: F64) -> TextMetrics {
+  const n = text_length(text)
+  if n == 0 {
+    return TextMetrics { w: 0.0, h: 0.0, lines: 0 }
+  }
+  const char_w = font_size * 0.56
+  const single_w = f64_of_int(n) * char_w
+  const lh = font_size * line_height
+  if max_w <= 0.0 || single_w <= max_w {
+    return TextMetrics { w: single_w, h: lh, lines: 1 }
+  }
+  const chars_per_line = int_max(1, int_of_f64(max_w / char_w))
+  const lines = (n + chars_per_line - 1) / chars_per_line
+  return TextMetrics { w: max_w, h: f64_of_int(lines) * lh, lines: lines }
+}
+
+function clamp_size(v: F64, min_l: css.Length, max_l: css.Length, basis: F64, vp: Viewport, font_size: F64) -> F64 {
+  var out = v
+  if !css.is_auto(min_l) {
+    const mn = css.resolve_length(min_l, basis, vp.width, vp.height, font_size, 0.0)
+    out = fmax(out, mn)
+  }
+  if !css.is_auto(max_l) {
+    const mx = css.resolve_length(max_l, basis, vp.width, vp.height, font_size, out)
+    out = fmin(out, mx)
+  }
+  return fmax(0.0, out)
+}
+
+type LayoutResult = record {
+  boxes: List<LayoutBox>
+  w: F64
+  h: F64
+}
+
+function shift_boxes(boxes: List<LayoutBox>, dx: F64, dy: F64) -> List<LayoutBox> {
+  if dx == 0.0 && dy == 0.0 {
+    return boxes
+  }
+  var out: List<LayoutBox> = []
+  for b in boxes {
+    out = list_push(out, LayoutBox { ..b, x: b.x + dx, y: b.y + dy })
+  }
+  return out
+}
+
+function append_boxes(dst: List<LayoutBox>, src: List<LayoutBox>) -> List<LayoutBox> {
+  var out = dst
+  for b in src {
+    out = list_push(out, b)
+  }
+  return out
+}
+
+function layout_node(
+  doc: dom.Document,
+  node_id: I64,
+  parent_node_id: I64,
+  rules: List<css.Rule>,
+  parent_style: css.ComputedStyle,
+  parent_bg: css.Color,
+  ref_map: Map<I64, Text>,
+  vp: Viewport,
+  avail_x: F64,
+  avail_y: F64,
+  avail_w: F64,
+  pos_origin_x: F64,
+  pos_origin_y: F64,
+  pos_origin_w: F64,
+  pos_origin_h: F64,
+  ancestor_clips: Bool,
+  depth: I64
+) -> LayoutResult {
+  if depth > 48 {
+    return LayoutResult { boxes: [], w: 0.0, h: 0.0 }
+  }
+  const node = match dom.get_node(doc, node_id) {
+    Some(n) => n
+    None => { return LayoutResult { boxes: [], w: 0.0, h: 0.0 } }
+  }
+  match node.kind {
+    dom.NodeKind.Element => {}
+    _ => { return LayoutResult { boxes: [], w: 0.0, h: 0.0 } }
+  }
+
+  const st = css.compute_style(doc, node_id, rules, parent_style, vp.width)
+  if st.display == "none" {
+    return LayoutResult { boxes: [], w: 0.0, h: 0.0 }
+  }
+
+  const eff_bg = blend_bg(parent_bg, st.bg_color)
+  const pad_x = st.padding_left + st.padding_right + st.border_width * 2.0
+  const pad_y = st.padding_top + st.padding_bottom + st.border_width * 2.0
+  const own_text = direct_text_of(doc, node)
+  const is_inline = st.display == "inline" || st.display == "inline-block"
+
+  // Determine box width
+  const auto_inner_w = fmax(0.0, avail_w - st.margin_left - st.margin_right)
+  var box_w = auto_inner_w
+  if !css.is_auto(st.width) {
+    box_w = css.resolve_length(st.width, avail_w, vp.width, vp.height, st.font_size, auto_inner_w)
+  } else if is_inline {
+    const tm0 = measure_text(own_text, st.font_size, st.line_height, 0.0)
+    if node.tag == "img" {
+      box_w = 120.0
+    } else if tm0.w > 0.0 {
+      box_w = fmin(auto_inner_w, tm0.w + pad_x + 4.0)
+    } else {
+      box_w = pad_x
+    }
+  }
+  box_w = clamp_size(box_w, st.min_width, st.max_width, avail_w, vp, st.font_size)
+
+  // Determine box origin
+  var bx = avail_x + st.margin_left
+  var by = avail_y + st.margin_top
+  if st.position == "fixed" {
+    bx = if !css.is_auto(st.left) {
+      css.resolve_length(st.left, vp.width, vp.width, vp.height, st.font_size, 0.0)
+    } else if !css.is_auto(st.right) {
+      vp.width - css.resolve_length(st.right, vp.width, vp.width, vp.height, st.font_size, 0.0) - box_w
+    } else {
+      0.0
+    }
+    by = if !css.is_auto(st.top) {
+      css.resolve_length(st.top, vp.height, vp.width, vp.height, st.font_size, 0.0)
+    } else {
+      0.0
+    }
+  } else if st.position == "absolute" {
+    bx = if !css.is_auto(st.left) {
+      pos_origin_x + css.resolve_length(st.left, pos_origin_w, vp.width, vp.height, st.font_size, 0.0)
+    } else if !css.is_auto(st.right) {
+      pos_origin_x + pos_origin_w - css.resolve_length(st.right, pos_origin_w, vp.width, vp.height, st.font_size, 0.0) - box_w
+    } else {
+      bx
+    }
+    by = if !css.is_auto(st.top) {
+      pos_origin_y + css.resolve_length(st.top, pos_origin_h, vp.width, vp.height, st.font_size, 0.0)
+    } else {
+      by
+    }
+  } else if st.position == "relative" {
+    if !css.is_auto(st.left) {
+      bx = bx + css.resolve_length(st.left, avail_w, vp.width, vp.height, st.font_size, 0.0)
+    }
+    if !css.is_auto(st.top) {
+      by = by + css.resolve_length(st.top, vp.height, vp.width, vp.height, st.font_size, 0.0)
+    }
+  }
+
+  const inner_x = bx + st.padding_left + st.border_width
+  const inner_y = by + st.padding_top + st.border_width
+  const inner_w = fmax(0.0, box_w - pad_x)
+  const self_clips = st.overflow_x == "hidden" || st.overflow_x == "scroll" || st.overflow_x == "auto" ||
+    st.overflow_y == "hidden" || st.overflow_y == "scroll" || st.overflow_y == "auto"
+  const child_clipped = ancestor_clips || self_clips
+  const next_pos_x = if st.position != "static" { bx } else { pos_origin_x }
+  const next_pos_y = if st.position != "static" { by } else { pos_origin_y }
+  const next_pos_w = if st.position != "static" { box_w } else { pos_origin_w }
+  const next_pos_h = if st.position != "static" { fmax(pos_origin_h, 200.0) } else { pos_origin_h }
+
+  // Direct text metrics
+  const tm = measure_text(own_text, st.font_size, st.line_height, if inner_w > 0.0 { inner_w } else { 0.0 })
+  var cur_y = inner_y + tm.h
+  var max_child_right = inner_x + tm.w
+  var max_child_bottom = cur_y
+  var child_boxes: List<LayoutBox> = []
+
+  const children = visible_element_children(doc, node)
+  const n_children = list_length(children)
+
+  if st.display == "flex" && st.flex_direction != "column" {
+    // Horizontal flex row (with optional wrap and gap)
+    const gap = if st.col_gap > 0.0 { st.col_gap } else { st.gap }
+    const rgap = if st.row_gap > 0.0 { st.row_gap } else { st.gap }
+    var visible_cids: List<I64> = []
+    var grow_sum = 0.0
+    var fixed_sum = 0.0
+    for cid in children {
+      const cst = css.compute_style(doc, cid, rules, st, vp.width)
+      if cst.display == "none" || cst.position == "absolute" || cst.position == "fixed" {
+        continue
+      }
+      visible_cids = list_push(visible_cids, cid)
+      if cst.flex_grow > 0.0 {
+        grow_sum = grow_sum + cst.flex_grow
+      } else if !css.is_auto(cst.width) {
+        fixed_sum = fixed_sum + css.resolve_length(cst.width, inner_w, vp.width, vp.height, cst.font_size, 0.0) + cst.margin_left + cst.margin_right
+      }
+    }
+    const nv = list_length(visible_cids)
+    const total_gaps = if nv > 1 { f64_of_int(nv - 1) * gap } else { 0.0 }
+    const rem_w = fmax(0.0, inner_w - fixed_sum - total_gaps)
+    var fx = inner_x
+    var fy = cur_y
+    var row_h = 0.0
+    var row_start_idx = 0
+    for cid in children {
+      const cst = css.compute_style(doc, cid, rules, st, vp.width)
+      if cst.display == "none" { continue }
+      if cst.position == "absolute" || cst.position == "fixed" {
+        const res = layout_node(doc, cid, node_id, rules, st, eff_bg, ref_map, vp, inner_x, cur_y, inner_w, next_pos_x, next_pos_y, next_pos_w, next_pos_h, child_clipped, depth + 1)
+        child_boxes = append_boxes(child_boxes, res.boxes)
+        continue
+      }
+      const item_avail = if cst.flex_grow > 0.0 && grow_sum > 0.0 {
+        rem_w * (cst.flex_grow / grow_sum)
+      } else if !css.is_auto(cst.width) {
+        css.resolve_length(cst.width, inner_w, vp.width, vp.height, cst.font_size, inner_w) + cst.margin_left + cst.margin_right
+      } else {
+        // Shrink-to-fit flex item basis
+        const cnode = option_unwrap_or(dom.get_node(doc, cid), node)
+        const ctext = dom.inner_text(doc, cid)
+        const ctm = measure_text(ctext, cst.font_size, cst.line_height, 0.0)
+        const cpad = cst.padding_left + cst.padding_right + cst.border_width * 2.0 + cst.margin_left + cst.margin_right
+        const est = fmax(ctm.w + cpad + 6.0, if cnode.tag == "input" { 200.0 } else { 60.0 })
+        if nv > 0 { fmin(inner_w, est) } else { inner_w }
+      }
+      if st.flex_wrap == "wrap" && fx > inner_x && fx + item_avail > inner_x + inner_w + 1.0 {
+        fx = inner_x
+        fy = fy + row_h + rgap
+        row_h = 0.0
+        row_start_idx = list_length(child_boxes)
+      }
+      const res = layout_node(doc, cid, node_id, rules, st, eff_bg, ref_map, vp, fx, fy, item_avail, next_pos_x, next_pos_y, next_pos_w, next_pos_h, child_clipped, depth + 1)
+      child_boxes = append_boxes(child_boxes, res.boxes)
+      const step_w = fmax(res.w, item_avail)
+      fx = fx + step_w + gap
+      row_h = fmax(row_h, res.h)
+      max_child_right = fmax(max_child_right, fx - gap)
+      max_child_bottom = fmax(max_child_bottom, fy + row_h)
+    }
+    // Justify-content center / flex-end when single row fits
+    if row_start_idx == 0 && nv > 0 {
+      const used_w = fmax(0.0, (fx - gap) - inner_x)
+      const slack = inner_w - used_w
+      if slack > 1.0 {
+        if st.justify_content == "center" {
+          child_boxes = shift_boxes(child_boxes, slack * 0.5, 0.0)
+        } else if st.justify_content == "flex-end" || st.justify_content == "end" {
+          child_boxes = shift_boxes(child_boxes, slack, 0.0)
+        }
+      }
+    }
+    cur_y = max_child_bottom
+  } else if st.display == "grid" && st.grid_cols > 1 {
+    const cols = st.grid_cols
+    const cgap = if st.col_gap > 0.0 { st.col_gap } else { st.gap }
+    const rgap = if st.row_gap > 0.0 { st.row_gap } else { st.gap }
+    const cell_w = fmax(20.0, (inner_w - f64_of_int(cols - 1) * cgap) / f64_of_int(cols))
+    var col = 0
+    var gy = cur_y
+    var row_h = 0.0
+    for cid in children {
+      const cst = css.compute_style(doc, cid, rules, st, vp.width)
+      if cst.display == "none" { continue }
+      if cst.position == "absolute" || cst.position == "fixed" {
+        const res = layout_node(doc, cid, node_id, rules, st, eff_bg, ref_map, vp, inner_x, cur_y, inner_w, next_pos_x, next_pos_y, next_pos_w, next_pos_h, child_clipped, depth + 1)
+        child_boxes = append_boxes(child_boxes, res.boxes)
+        continue
+      }
+      const gx = inner_x + f64_of_int(col) * (cell_w + cgap)
+      const res = layout_node(doc, cid, node_id, rules, st, eff_bg, ref_map, vp, gx, gy, cell_w, next_pos_x, next_pos_y, next_pos_w, next_pos_h, child_clipped, depth + 1)
+      child_boxes = append_boxes(child_boxes, res.boxes)
+      row_h = fmax(row_h, res.h)
+      max_child_right = fmax(max_child_right, gx + res.w)
+      max_child_bottom = fmax(max_child_bottom, gy + row_h)
+      col += 1
+      if col >= cols {
+        col = 0
+        gy = gy + row_h + rgap
+        row_h = 0.0
+      }
+    }
+    cur_y = max_child_bottom
+  } else {
+    // Block or flex-column flow (with inline siblings flowing horizontally)
+    const vgap = if st.display == "flex" {
+      if st.row_gap > 0.0 { st.row_gap } else { st.gap }
+    } else {
+      0.0
+    }
+    var ix = inner_x
+    var inline_row_h = 0.0
+    var in_inline_run = false
+    var flow_count = 0
+    for cid in children {
+      const cst = css.compute_style(doc, cid, rules, st, vp.width)
+      if cst.display == "none" { continue }
+      if cst.position == "absolute" || cst.position == "fixed" {
+        const res = layout_node(doc, cid, node_id, rules, st, eff_bg, ref_map, vp, inner_x, cur_y, inner_w, next_pos_x, next_pos_y, next_pos_w, next_pos_h, child_clipped, depth + 1)
+        child_boxes = append_boxes(child_boxes, res.boxes)
+        continue
+      }
+      const child_is_inline = st.display != "flex" && (cst.display == "inline" || cst.display == "inline-block")
+      if child_is_inline {
+        const probe = layout_node(doc, cid, node_id, rules, st, eff_bg, ref_map, vp, ix, cur_y, inner_w, next_pos_x, next_pos_y, next_pos_w, next_pos_h, child_clipped, depth + 1)
+        if in_inline_run && ix + probe.w > inner_x + inner_w + 1.0 {
+          cur_y = cur_y + inline_row_h + 4.0
+          ix = inner_x
+          inline_row_h = 0.0
+          const wrapped = layout_node(doc, cid, node_id, rules, st, eff_bg, ref_map, vp, ix, cur_y, inner_w, next_pos_x, next_pos_y, next_pos_w, next_pos_h, child_clipped, depth + 1)
+          child_boxes = append_boxes(child_boxes, wrapped.boxes)
+          ix = ix + wrapped.w + 8.0
+          inline_row_h = fmax(inline_row_h, wrapped.h)
+          max_child_right = fmax(max_child_right, ix - 8.0)
+          max_child_bottom = fmax(max_child_bottom, cur_y + inline_row_h)
+        } else {
+          child_boxes = append_boxes(child_boxes, probe.boxes)
+          ix = ix + probe.w + 8.0
+          inline_row_h = fmax(inline_row_h, probe.h)
+          max_child_right = fmax(max_child_right, ix - 8.0)
+          max_child_bottom = fmax(max_child_bottom, cur_y + inline_row_h)
+        }
+        in_inline_run = true
+      } else {
+        if in_inline_run {
+          cur_y = cur_y + inline_row_h + 4.0
+          ix = inner_x
+          inline_row_h = 0.0
+          in_inline_run = false
+        }
+        if flow_count > 0 && vgap > 0.0 {
+          cur_y = cur_y + vgap
+        }
+        const res = layout_node(doc, cid, node_id, rules, st, eff_bg, ref_map, vp, inner_x, cur_y, inner_w, next_pos_x, next_pos_y, next_pos_w, next_pos_h, child_clipped, depth + 1)
+        child_boxes = append_boxes(child_boxes, res.boxes)
+        cur_y = cur_y + res.h
+        max_child_right = fmax(max_child_right, inner_x + res.w)
+        max_child_bottom = fmax(max_child_bottom, cur_y)
+        flow_count += 1
+      }
+    }
+    if in_inline_run {
+      cur_y = cur_y + inline_row_h
+      max_child_bottom = fmax(max_child_bottom, cur_y)
+    }
+  }
+
+  // Final box height and scroll extents
+  const content_h = fmax(0.0, max_child_bottom - inner_y)
+  const content_w = fmax(0.0, max_child_right - inner_x)
+  var auto_h = content_h + pad_y
+  if node.tag == "img" && css.is_auto(st.height) {
+    auto_h = 80.0
+  } else if node.tag == "body" && auto_h < vp.height {
+    auto_h = fmax(auto_h, vp.height - st.margin_top - st.margin_bottom)
+  } else if n_children == 0 && own_text == "" && auto_h == 0.0 && st.bg_color.a > 0 {
+    auto_h = 16.0
+  }
+
+  var box_h = auto_h
+  if !css.is_auto(st.height) {
+    box_h = css.resolve_length(st.height, vp.height, vp.width, vp.height, st.font_size, auto_h)
+  }
+  box_h = clamp_size(box_h, st.min_height, st.max_height, vp.height, vp, st.font_size)
+
+  const scroll_w = fmax(box_w, content_w + pad_x)
+  const scroll_h = fmax(box_h, content_h + pad_y)
+  const ref_id = option_unwrap_or(map_get(ref_map, node_id), "")
+  const interactive = is_interactive_tag(doc, node)
+
+  const self_box = LayoutBox {
+    node_id: node_id,
+    parent_node_id: parent_node_id,
+    tag: node.tag,
+    selector_hint: hint_for(doc, node),
+    ref_id: ref_id,
+    interactive: interactive,
+    x: bx,
+    y: by,
+    w: box_w,
+    h: box_h,
+    scroll_w: scroll_w,
+    scroll_h: scroll_h,
+    z_index: st.z_index,
+    clipped_by_ancestor: ancestor_clips,
+    text: own_text,
+    effective_bg: eff_bg,
+    style: st,
+  }
+
+  var all_boxes: List<LayoutBox> = [self_box]
+  all_boxes = append_boxes(all_boxes, child_boxes)
+
+  const outer_w = box_w + st.margin_left + st.margin_right
+  const outer_h = box_h + st.margin_top + st.margin_bottom
+  return LayoutResult { boxes: all_boxes, w: outer_w, h: outer_h }
+}
+
+/// Computes the full `LayoutTree` for `doc` at `vp`.
+function compute(doc: dom.Document, vp: Viewport) -> LayoutTree {
+  const rules = css.extract_stylesheet(doc)
+  const ref_map = build_ref_map(doc)
+  const root_bg = css.rgb(255, 255, 255)
+
+  // Prefer <body> if present, else <html>, else direct element children of root
+  var start_id = -1
+  for id in dom.descendant_elements(doc, doc.root) {
+    match dom.get_node(doc, id) {
+      Some(n) => {
+        if n.tag == "body" {
+          start_id = id
+          break
+        }
+      }
+      None => {}
+    }
+  }
+  var boxes: List<LayoutBox> = []
+  if start_id >= 0 {
+    const res = layout_node(doc, start_id, 0, rules, css.default_style(), root_bg, ref_map, vp, 0.0, 0.0, vp.width, 0.0, 0.0, vp.width, vp.height, false, 0)
+    boxes = res.boxes
+  } else {
+    var y = 0.0
+    match dom.get_node(doc, doc.root) {
+      Some(r) => {
+        for cid in r.children {
+          const res = layout_node(doc, cid, doc.root, rules, css.default_style(), root_bg, ref_map, vp, 0.0, y, vp.width, 0.0, 0.0, vp.width, vp.height, false, 0)
+          boxes = append_boxes(boxes, res.boxes)
+          y = y + res.h
+        }
+      }
+      None => {}
+    }
+  }
+
+  var max_r = vp.width
+  var max_b = vp.height
+  for b in boxes {
+    if !b.clipped_by_ancestor {
+      max_r = fmax(max_r, b.x + b.w)
+    }
+    max_b = fmax(max_b, b.y + b.h)
+  }
+  return LayoutTree {
+    viewport: vp,
+    boxes: boxes,
+    content_width: max_r,
+    content_height: max_b,
+  }
+}
+
+function is_ancestor(doc: dom.Document, maybe_anc: I64, node_id: I64) -> Bool {
+  var cur = node_id
+  var steps = 0
+  while cur >= 0 && steps < 64 {
+    if cur == maybe_anc {
+      return true
+    }
+    match dom.get_node(doc, cur) {
+      Some(n) => { cur = n.parent }
+      None => { return false }
+    }
+    steps += 1
+  }
+  return false
+}
+
+/// Audits `tree` for visual, responsive, tap-target, overlap, clipping, and WCAG contrast bugs.
+function audit_layout(doc: dom.Document, tree: LayoutTree) -> List<snapshot.Finding> {
+  var findings: List<snapshot.Finding> = []
+  const vp = tree.viewport
+  const min_tap = if vp.is_mobile { 40.0 } else { 24.0 }
+  var interactives: List<LayoutBox> = []
+
+  for b in tree.boxes {
+    if b.style.visibility_hidden || b.style.opacity <= 0.01 {
+      continue
+    }
+    if b.tag == "html" || b.tag == "body" {
+      continue
+    }
+
+    // 1. Horizontal overflow past viewport right edge
+    if !b.clipped_by_ancestor && b.w > 0.0 && b.x + b.w > vp.width + 2.0 {
+      const over = int_of_f64(b.x + b.w - vp.width)
+      findings = list_push(findings, snapshot.Finding {
+        code: "horizontal_overflow",
+        severity: snapshot.Severity.Error,
+        node_id: b.node_id,
+        selector_hint: b.selector_hint,
+        message: f"Element overflows viewport width ({int_of_f64(vp.width)}px) by {over}px (right={int_of_f64(b.x + b.w)}px)",
+      })
+    }
+
+    // 2. Clipped text inside overflow: hidden container
+    const clips_y = b.style.overflow_y == "hidden"
+    const clips_x = b.style.overflow_x == "hidden"
+    if (clips_y && b.scroll_h > b.h + 2.0 && b.text != "") || (clips_x && b.scroll_w > b.w + 2.0 && b.text != "") {
+      findings = list_push(findings, snapshot.Finding {
+        code: "clipped_text",
+        severity: snapshot.Severity.Warning,
+        node_id: b.node_id,
+        selector_hint: b.selector_hint,
+        message: f"Text clipped inside overflow:hidden box ({int_of_f64(b.w)}x{int_of_f64(b.h)}px vs content {int_of_f64(b.scroll_w)}x{int_of_f64(b.scroll_h)}px)",
+      })
+    }
+
+    // 3. WCAG AA contrast check on elements with visible direct text
+    if b.text != "" {
+      const ratio = contrast_ratio(b.style.color, b.effective_bg)
+      const is_large = b.style.font_size >= 24.0 || (b.style.font_bold && b.style.font_size >= 18.6)
+      const min_ratio = if is_large { 3.0 } else { 4.5 }
+      if ratio < min_ratio {
+        const r10 = int_of_f64(ratio * 10.0)
+        findings = list_push(findings, snapshot.Finding {
+          code: "low_contrast",
+          severity: snapshot.Severity.Warning,
+          node_id: b.node_id,
+          selector_hint: b.selector_hint,
+          message: f"Low text contrast ratio ({r10 / 10}.{r10 % 10}:1 < {int_of_f64(min_ratio)}.5:1)",
+        })
+      }
+    }
+
+    // 4. Interactive geometry checks
+    if b.interactive {
+      interactives = list_push(interactives, b)
+      if b.w <= 0.5 || b.h <= 0.5 {
+        findings = list_push(findings, snapshot.Finding {
+          code: "zero_size_interactive",
+          severity: snapshot.Severity.Error,
+          node_id: b.node_id,
+          selector_hint: b.selector_hint,
+          message: f"Interactive <{b.tag}> has zero rendered size ({int_of_f64(b.w)}x{int_of_f64(b.h)}px)",
+        })
+      } else {
+        if b.x + b.w <= 0.0 || b.x >= vp.width || b.y + b.h <= 0.0 {
+          findings = list_push(findings, snapshot.Finding {
+            code: "offscreen_interactive",
+            severity: snapshot.Severity.Error,
+            node_id: b.node_id,
+            selector_hint: b.selector_hint,
+            message: f"Interactive <{b.tag}> is positioned offscreen at ({int_of_f64(b.x)}, {int_of_f64(b.y)})",
+          })
+        }
+        if b.w < min_tap || b.h < min_tap {
+          findings = list_push(findings, snapshot.Finding {
+            code: "small_tap_target",
+            severity: snapshot.Severity.Warning,
+            node_id: b.node_id,
+            selector_hint: b.selector_hint,
+            message: f"Interactive <{b.tag}> target ({int_of_f64(b.w)}x{int_of_f64(b.h)}px) is smaller than {int_of_f64(min_tap)}x{int_of_f64(min_tap)}px",
+          })
+        }
+      }
+    }
+  }
+
+  // 5. Pairwise overlapping interactive elements
+  const ni = list_length(interactives)
+  var i = 0
+  while i < ni {
+    const a = interactives[i]
+    var j = i + 1
+    while j < ni {
+      const b = interactives[j]
+      if a.w > 1.0 && a.h > 1.0 && b.w > 1.0 && b.h > 1.0 {
+        const ox = fmin(a.x + a.w, b.x + b.w) - fmax(a.x, b.x)
+        const oy = fmin(a.y + a.h, b.y + b.h) - fmax(a.y, b.y)
+        if ox >= 4.0 && oy >= 4.0 {
+          if !is_ancestor(doc, a.node_id, b.node_id) && !is_ancestor(doc, b.node_id, a.node_id) {
+            findings = list_push(findings, snapshot.Finding {
+              code: "overlapping_interactive",
+              severity: snapshot.Severity.Error,
+              node_id: b.node_id,
+              selector_hint: b.selector_hint,
+              message: f"Interactive {b.selector_hint} overlaps {a.selector_hint} by {int_of_f64(ox)}x{int_of_f64(oy)}px",
+            })
+          }
+        }
+      }
+      j += 1
+    }
+    i += 1
+  }
+  return findings
+}
+
+/// Serializes `LayoutTree` to structured JSON.
+function to_json(tree: LayoutTree) -> Json {
+  var items: List<Json> = []
+  for b in tree.boxes {
+    items = list_push(items, std_json.object([
+      std_json.field("node_id", Json.Int(b.node_id)),
+      std_json.field("tag", Json.Text(b.tag)),
+      std_json.field("selector", Json.Text(b.selector_hint)),
+      std_json.field("ref", Json.Text(b.ref_id)),
+      std_json.field("interactive", Json.Bool(b.interactive)),
+      std_json.field("x", Json.Int(int_of_f64(b.x))),
+      std_json.field("y", Json.Int(int_of_f64(b.y))),
+      std_json.field("w", Json.Int(int_of_f64(b.w))),
+      std_json.field("h", Json.Int(int_of_f64(b.h))),
+      std_json.field("display", Json.Text(b.style.display)),
+    ]))
+  }
+  return std_json.object([
+    std_json.field("viewport", std_json.object([
+      std_json.field("width", Json.Int(int_of_f64(tree.viewport.width))),
+      std_json.field("height", Json.Int(int_of_f64(tree.viewport.height))),
+      std_json.field("mobile", Json.Bool(tree.viewport.is_mobile)),
+    ])),
+    std_json.field("content_width", Json.Int(int_of_f64(tree.content_width))),
+    std_json.field("content_height", Json.Int(int_of_f64(tree.content_height))),
+    std_json.field("box_count", Json.Int(list_length(tree.boxes))),
+    std_json.field("boxes", Json.Array(items)),
+  ])
+}
+
+function has_code(findings: List<snapshot.Finding>, code: Text) -> Bool {
+  for f in findings {
+    if f.code == code { return true }
+  }
+  return false
+}
+
+function test_layout_auditor_catches_overflow_overlap_clip_tap_contrast() -> Bool
+example test_layout_auditor_catches_overflow_overlap_clip_tap_contrast()
+{
+  const broken = html.parse(
+    "<html><head><style>body { margin: 0; } .wide { width: 520px; height: 40px; background: #1e293b; color: #fff; } .clip { width: 120px; height: 18px; overflow: hidden; } .pale { color: #cbd5e1; background: #ffffff; } .tiny { width: 14px; height: 14px; padding: 0; } .b1 { position: absolute; left: 20px; top: 180px; width: 120px; height: 36px; } .b2 { position: absolute; left: 40px; top: 190px; width: 120px; height: 36px; }</style></head><body><div class=\"wide\">Overflow banner</div><div class=\"clip\">This long headline definitely overflows a tiny 18px clipped box</div><p class=\"pale\">Hard to read text</p><button class=\"tiny\">x</button><button class=\"b1\">Save</button><button class=\"b2\">Cancel</button></body></html>"
+  )
+  const tree = compute(broken, mobile_viewport())
+  const findings = audit_layout(broken, tree)
+  return has_code(findings, "horizontal_overflow") &&
+    has_code(findings, "clipped_text") &&
+    has_code(findings, "low_contrast") &&
+    has_code(findings, "small_tap_target") &&
+    has_code(findings, "overlapping_interactive")
+}

@@ -1,7 +1,11 @@
 module main
 
 import dom
+import js
+import layout
+import render
 import selector
+import server
 import session
 import snapshot
 import std_json
@@ -16,8 +20,8 @@ type PageCheckResult = record {
   error: Text
 }
 
-function check_single_url(url: Text) -> PageCheckResult
-effects { net, clock, fs }
+function check_single_url(url: Text, with_layout: Bool, vp: layout.Viewport, run_js: Bool) -> PageCheckResult
+effects { net, clock, fs, ffi }
 {
   const started = now_ms()
   match session.open_url(session.new_session(), url) {
@@ -38,13 +42,20 @@ effects { net, clock, fs }
         error: err,
       }
     }
-    Ok(s) => {
-      const snap = snapshot.capture(s.doc)
-      const findings = snapshot.audit_document(s.doc, s.status)
+    Ok(s0) => {
+      const doc = if run_js { js.run_page(s0.doc, [], "").doc } else { s0.doc }
+      const snap = snapshot.capture(doc)
+      var findings = snapshot.audit_document(doc, s0.status)
+      if with_layout {
+        const tree = layout.compute(doc, vp)
+        for lf in layout.audit_layout(doc, tree) {
+          findings = list_push(findings, lf)
+        }
+      }
       return PageCheckResult {
-        url: s.url,
-        status: s.status,
-        elapsed_ms: s.elapsed_ms,
+        url: s0.url,
+        status: s0.status,
+        elapsed_ms: s0.elapsed_ms,
         title: snap.title,
         ref_count: list_length(snap.refs),
         findings: findings,
@@ -83,19 +94,22 @@ function has_flag(args: List<Text>, flag: Text) -> Bool {
   return false
 }
 
-function get_opt_int(args: List<Text>, flag: Text, default_val: I64) -> I64 {
+function get_opt_text(args: List<Text>, flag: Text, default_val: Text) -> Text {
   const n = list_length(args)
   var i = 0
   while i < n {
     if args[i] == flag && i + 1 < n {
-      match int_of_text(args[i + 1]) {
-        Some(v) => return v
-        None => return default_val
-      }
+      return args[i + 1]
     }
     i += 1
   }
   return default_val
+}
+
+function get_opt_int(args: List<Text>, flag: Text, default_val: I64) -> I64 {
+  const raw = get_opt_text(args, flag, "")
+  if raw == "" { return default_val }
+  return option_unwrap_or(int_of_text(raw), default_val)
 }
 
 function positional_args(args: List<Text>) -> List<Text> {
@@ -104,7 +118,7 @@ function positional_args(args: List<Text>) -> List<Text> {
   var i = 0
   while i < n {
     const a = args[i]
-    if a == "--max-pages" {
+    if a == "--max-pages" || a == "--viewport" {
       i += 2
       continue
     }
@@ -118,25 +132,44 @@ function positional_args(args: List<Text>) -> List<Text> {
   return out
 }
 
+function resolve_viewport(args: List<Text>) -> layout.Viewport {
+  const custom = get_opt_text(args, "--viewport", "")
+  if custom != "" {
+    match layout.parse_viewport(custom) {
+      Some(vp) => { return vp }
+      None => {}
+    }
+  }
+  if has_flag(args, "--mobile") {
+    return layout.mobile_viewport()
+  }
+  return layout.desktop_viewport()
+}
+
 function print_usage() -> Unit
 effects { io }
 {
-  print("rift-browser — fast pure-Rift agent browser & UI verifier (M1)")
+  print("rift-browser — fast pure-Rift agent browser, layout auditor & JS runtime (M2)")
   print("")
   print("Usage:")
-  print("  rift-browser open <url|file> [--json]")
-  print("  rift-browser snapshot <url|file> [--json]")
-  print("  rift-browser query <url|file> <css-selector> [--json]")
+  print("  rift-browser open <url|file> [--js] [--json]")
+  print("  rift-browser snapshot <url|file> [--js] [--json]")
+  print("  rift-browser query <url|file> <css-selector> [--js] [--json]")
   print("  rift-browser links <url|file> [--json]")
-  print("  rift-browser audit <url|file> [--json]")
-  print("  rift-browser check <url|file> [--crawl] [--max-pages N] [--json]")
+  print("  rift-browser layout <url|file> [--viewport WxH] [--mobile] [--js] [--json]")
+  print("  rift-browser audit <url|file> [--layout] [--viewport WxH] [--mobile] [--js] [--json]")
+  print("  rift-browser check <url|file> [--crawl] [--max-pages N] [--layout] [--viewport WxH] [--mobile] [--js] [--json]")
+  print("  rift-browser eval <url|file> <js-expr> [--json]")
+  print("  rift-browser screenshot <url|file> <out.png> [--viewport WxH] [--mobile] [--responsive] [--js] [--no-overlay] [--json]")
+  print("  rift-browser serve")
 }
 
-function cmd_snapshot(target: Text, as_json: Bool) -> Result<Unit, Text>
-effects { io, net, clock, fs }
+function cmd_snapshot(target: Text, run_js: Bool, as_json: Bool) -> Result<Unit, Text>
+effects { io, net, clock, fs, ffi }
 {
   const s = session.open_url(session.new_session(), target)?
-  const snap = snapshot.capture(s.doc)
+  const doc = if run_js { js.run_page(s.doc, [], "").doc } else { s.doc }
+  const snap = snapshot.capture(doc)
   if as_json {
     const payload = std_json.object([
       std_json.field("status", Json.Int(s.status)),
@@ -151,21 +184,22 @@ effects { io, net, clock, fs }
   return Ok(())
 }
 
-function cmd_query(target: Text, sel_str: Text, as_json: Bool) -> Result<Unit, Text>
-effects { io, net, clock, fs }
+function cmd_query(target: Text, sel_str: Text, run_js: Bool, as_json: Bool) -> Result<Unit, Text>
+effects { io, net, clock, fs, ffi }
 {
   const s = session.open_url(session.new_session(), target)?
-  const ids = selector.query_selector_all(s.doc, s.doc.root, sel_str)?
+  const doc = if run_js { js.run_page(s.doc, [], "").doc } else { s.doc }
+  const ids = selector.query_selector_all(doc, doc.root, sel_str)?
   if as_json {
     var items: List<Json> = []
     for id in ids {
-      match dom.get_node(s.doc, id) {
+      match dom.get_node(doc, id) {
         Some(n) => {
           items = list_push(items, std_json.object([
             std_json.field("node_id", Json.Int(id)),
             std_json.field("tag", Json.Text(n.tag)),
-            std_json.field("text", Json.Text(dom.inner_text(s.doc, id))),
-            std_json.field("html", Json.Text(dom.outer_html(s.doc, id))),
+            std_json.field("text", Json.Text(dom.inner_text(doc, id))),
+            std_json.field("html", Json.Text(dom.outer_html(doc, id))),
           ]))
         }
         None => {}
@@ -180,9 +214,9 @@ effects { io, net, clock, fs }
   } else {
     print(f"{list_length(ids)} match(es) for `{sel_str}` on {s.url}:")
     for id in ids {
-      match dom.get_node(s.doc, id) {
+      match dom.get_node(doc, id) {
         Some(n) => {
-          print(f"  <{n.tag}> {dom.inner_text(s.doc, id)}")
+          print(f"  <{n.tag}> {dom.inner_text(doc, id)}")
         }
         None => {}
       }
@@ -215,12 +249,129 @@ effects { io, net, clock, fs }
   return Ok(())
 }
 
-function cmd_check(target: Text, crawl: Bool, max_pages: I64, as_json: Bool) -> Result<Unit, Text>
-effects { io, net, clock, fs }
+function cmd_layout(target: Text, vp: layout.Viewport, run_js: Bool, as_json: Bool) -> Result<Unit, Text>
+effects { io, net, clock, fs, ffi }
+{
+  const s = session.open_url(session.new_session(), target)?
+  const doc = if run_js { js.run_page(s.doc, [], "").doc } else { s.doc }
+  const tree = layout.compute(doc, vp)
+  const findings = layout.audit_layout(doc, tree)
+  const errs = count_errors(findings)
+  if as_json {
+    print(std_json.stringify(std_json.object([
+      std_json.field("url", Json.Text(s.url)),
+      std_json.field("errors", Json.Int(errs)),
+      std_json.field("warnings", Json.Int(list_length(findings) - errs)),
+      std_json.field("layout", layout.to_json(tree)),
+      std_json.field("findings", snapshot.findings_to_json(findings)),
+    ])))
+  } else {
+    print(f"Layout {int_of_f64(vp.width)}x{int_of_f64(vp.height)}: {list_length(tree.boxes)} box(es), {errs} error(s), {list_length(findings) - errs} warning(s)")
+    for f in findings {
+      print(f"  - [{snapshot.severity_text(f.severity)}] {f.code} ({f.selector_hint}): {f.message}")
+    }
+  }
+  if errs > 0 {
+    set_exit_status(1)
+  }
+  return Ok(())
+}
+
+function cmd_eval(target: Text, code: Text, as_json: Bool) -> Result<Unit, Text>
+effects { io, net, clock, fs, ffi }
+{
+  const s = session.open_url(session.new_session(), target)?
+  const out = js.run_page(s.doc, [], code)
+  const snap = snapshot.capture(out.doc)
+  if as_json {
+    print(std_json.stringify(std_json.object([
+      std_json.field("url", Json.Text(s.url)),
+      std_json.field("js", js.outcome_to_json(out)),
+      std_json.field("snapshot", snapshot.to_json(snap)),
+    ])))
+  } else {
+    print(f"[{out.engine}] eval => {out.eval_result} ({out.mutations} mutation(s))")
+    for l in out.console {
+      print(f"  console: {l}")
+    }
+    for e in out.errors {
+      print(f"  error: {e}")
+    }
+  }
+  if list_length(out.errors) > 0 {
+    set_exit_status(1)
+  }
+  return Ok(())
+}
+
+function cmd_screenshot(
+  target: Text,
+  out_path: Text,
+  vp: layout.Viewport,
+  responsive: Bool,
+  run_js: Bool,
+  overlay: Bool,
+  as_json: Bool
+) -> Result<Unit, Text>
+effects { io, net, clock, fs, ffi }
+{
+  const s = session.open_url(session.new_session(), target)?
+  const doc = if run_js { js.run_page(s.doc, [], "").doc } else { s.doc }
+  const img = if responsive {
+    const dvp = layout.viewport(800.0, 620.0)
+    const mvp = layout.viewport(390.0, 620.0)
+    const dtree = layout.compute(doc, dvp)
+    const mtree = layout.compute(doc, mvp)
+    const dfind = layout.audit_layout(doc, dtree)
+    const mfind = layout.audit_layout(doc, mtree)
+    const dimg = render.render_page(dtree, dfind, overlay)
+    const mimg = render.render_page(mtree, mfind, overlay)
+    render.compose_side_by_side([
+      render.Panel { title: f"Desktop 800x620 ({list_length(dfind)} issue(s))", img: dimg },
+      render.Panel { title: f"Mobile 390x620 ({list_length(mfind)} issue(s))", img: mimg },
+    ])
+  } else {
+    const tree = layout.compute(doc, vp)
+    const findings = layout.audit_layout(doc, tree)
+    render.render_page(tree, findings, overlay)
+  }
+  const png = render.encode_png(img)
+  file_write_bytes(out_path, png)?
+  if as_json {
+    print(std_json.stringify(std_json.object([
+      std_json.field("url", Json.Text(s.url)),
+      std_json.field("path", Json.Text(out_path)),
+      std_json.field("width", Json.Int(img.width)),
+      std_json.field("height", Json.Int(img.height)),
+      std_json.field("bytes", Json.Int(bytes_length(png))),
+    ])))
+  } else {
+    print(f"Rendered {img.width}x{img.height} PNG ({bytes_length(png)} bytes) -> {out_path}")
+  }
+  return Ok(())
+}
+
+function cmd_check(
+  target: Text,
+  crawl: Bool,
+  max_pages: I64,
+  with_layout: Bool,
+  vp: layout.Viewport,
+  run_js: Bool,
+  as_json: Bool
+) -> Result<Unit, Text>
+effects { io, net, clock, fs, ffi }
 {
   const s0 = session.open_url(session.new_session(), target)?
-  const snap0 = snapshot.capture(s0.doc)
-  const findings0 = snapshot.audit_document(s0.doc, s0.status)
+  const doc0 = if run_js { js.run_page(s0.doc, [], "").doc } else { s0.doc }
+  const snap0 = snapshot.capture(doc0)
+  var findings0 = snapshot.audit_document(doc0, s0.status)
+  if with_layout {
+    const tree0 = layout.compute(doc0, vp)
+    for lf in layout.audit_layout(doc0, tree0) {
+      findings0 = list_push(findings0, lf)
+    }
+  }
   var results: List<PageCheckResult> = [PageCheckResult {
     url: s0.url,
     status: s0.status,
@@ -234,7 +385,7 @@ effects { io, net, clock, fs }
   if crawl && (text_starts_with(s0.url, "http://") || text_starts_with(s0.url, "https://")) {
     const start_canon = session.strip_fragment(s0.url)
     var to_fetch: List<Text> = []
-    for link in snapshot.extract_links(s0.doc) {
+    for link in snapshot.extract_links(doc0) {
       if link != start_canon && session.same_origin_url(start_canon, link) {
         if list_length(to_fetch) + 1 < max_pages {
           to_fetch = list_push(to_fetch, link)
@@ -244,7 +395,7 @@ effects { io, net, clock, fs }
     // Fan out same-origin page checks in parallel across CPU cores!
     var tasks: List<Task<PageCheckResult>> = []
     for u in to_fetch {
-      tasks = list_push(tasks, spawn check_single_url(u))
+      tasks = list_push(tasks, spawn check_single_url(u, with_layout, vp, run_js))
     }
     for t in tasks {
       results = list_push(results, wait(t))
@@ -287,12 +438,17 @@ effects { io, net, clock, fs }
 }
 
 function main() -> Result<Unit, Text>
-effects { io, env, net, clock, fs }
+effects { io, env, net, clock, fs, ffi }
 {
   const raw_args = program_args()
   const as_json = has_flag(raw_args, "--json")
   const crawl = has_flag(raw_args, "--crawl")
+  const run_js = has_flag(raw_args, "--js")
+  const with_layout = has_flag(raw_args, "--layout")
+  const responsive = has_flag(raw_args, "--responsive")
+  const overlay = !has_flag(raw_args, "--no-overlay")
   const max_pages = int_max(1, get_opt_int(raw_args, "--max-pages", 16))
+  const vp = resolve_viewport(raw_args)
   const pos = positional_args(raw_args)
 
   if list_length(pos) == 0 {
@@ -304,6 +460,9 @@ effects { io, env, net, clock, fs }
     print_usage()
     return Ok(())
   }
+  if cmd == "serve" {
+    return server.run_stdio_server()
+  }
   if list_length(pos) < 2 {
     eprint(f"missing target URL or file for `{cmd}`")
     set_exit_status(2)
@@ -311,16 +470,19 @@ effects { io, env, net, clock, fs }
   }
   const target = pos[1]
   if cmd == "open" || cmd == "snapshot" {
-    return cmd_snapshot(target, as_json)
+    return cmd_snapshot(target, run_js, as_json)
   }
   if cmd == "links" {
     return cmd_links(target, as_json)
   }
+  if cmd == "layout" {
+    return cmd_layout(target, vp, run_js, as_json)
+  }
   if cmd == "audit" {
-    return cmd_check(target, false, 1, as_json)
+    return cmd_check(target, false, 1, with_layout, vp, run_js, as_json)
   }
   if cmd == "check" {
-    return cmd_check(target, crawl, max_pages, as_json)
+    return cmd_check(target, crawl, max_pages, with_layout, vp, run_js, as_json)
   }
   if cmd == "query" {
     if list_length(pos) < 3 {
@@ -328,7 +490,23 @@ effects { io, env, net, clock, fs }
       set_exit_status(2)
       return Ok(())
     }
-    return cmd_query(target, pos[2], as_json)
+    return cmd_query(target, pos[2], run_js, as_json)
+  }
+  if cmd == "eval" {
+    if list_length(pos) < 3 {
+      eprint("missing JavaScript expression for `eval`")
+      set_exit_status(2)
+      return Ok(())
+    }
+    return cmd_eval(target, pos[2], as_json)
+  }
+  if cmd == "screenshot" {
+    if list_length(pos) < 3 {
+      eprint("missing output PNG path for `screenshot`")
+      set_exit_status(2)
+      return Ok(())
+    }
+    return cmd_screenshot(target, pos[2], vp, responsive, run_js, overlay, as_json)
   }
   eprint(f"unknown command `{cmd}`")
   print_usage()
