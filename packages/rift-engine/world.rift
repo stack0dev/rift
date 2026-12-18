@@ -68,12 +68,17 @@ type World = record {
   events: List<Text>
 }
 
-function rgb(r: I64, g: I64, b: I64) -> Rgb => Rgb { r: r, g: g, b: b }
+function rgb(r: I64, g: I64, b: I64) -> Rgb {
+  return Rgb { r: r, g: g, b: b }
+}
 
-function idle_input() -> InputFrame => InputFrame { move_x: 0.0, move_z: 0.0, jump: false, dash: false }
+function idle_input() -> InputFrame {
+  return InputFrame { move_x: 0.0, move_z: 0.0, jump: false, dash: false }
+}
 
-function input(mx: F64, mz: F64, jump: Bool, dash: Bool) -> InputFrame =>
-InputFrame { move_x: mx, move_z: mz, jump: jump, dash: dash }
+function input(mx: F64, mz: F64, jump: Bool, dash: Bool) -> InputFrame {
+  return InputFrame { move_x: mx, move_z: mz, jump: jump, dash: dash }
+}
 
 function kind_name(k: EntityKind) -> Text {
   match k {
@@ -142,9 +147,13 @@ function find_player_idx(w: World) -> I64 {
   return -1
 }
 
-function entity_aabb(e: Entity) -> math3.Aabb => math3.aabb_from_center(e.pos, e.half)
+function entity_aabb(e: Entity) -> math3.Aabb {
+  return math3.aabb_from_center(e.pos, e.half)
+}
 
-function clamp_f64(v: F64, lo: F64, hi: F64) -> F64 => f64_min(hi, f64_max(lo, v))
+function clamp_f64(v: F64, lo: F64, hi: F64) -> F64 {
+  return f64_min(hi, f64_max(lo, v))
+}
 
 type MoveRes = record {
   pos: math3.Vec3

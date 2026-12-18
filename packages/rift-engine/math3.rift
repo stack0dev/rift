@@ -43,25 +43,41 @@ type ScreenRect = record {
   visible: Bool
 }
 
-function v3(x: F64, y: F64, z: F64) -> Vec3 => Vec3 { x: x, y: y, z: z }
-
-function v3_zero() -> Vec3 => Vec3 { x: 0.0, y: 0.0, z: 0.0 }
-
-function v3_add(a: Vec3, b: Vec3) -> Vec3 => Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
-
-function v3_sub(a: Vec3, b: Vec3) -> Vec3 => Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
-
-function v3_scale(a: Vec3, s: F64) -> Vec3 => Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
-
-function v3_dot(a: Vec3, b: Vec3) -> F64 => a.x * b.x + a.y * b.y + a.z * b.z
-
-function v3_cross(a: Vec3, b: Vec3) -> Vec3 => Vec3 {
-  x: a.y * b.z - a.z * b.y,
-  y: a.z * b.x - a.x * b.z,
-  z: a.x * b.y - a.y * b.x,
+function v3(x: F64, y: F64, z: F64) -> Vec3 {
+  return Vec3 { x: x, y: y, z: z }
 }
 
-function v3_len(a: Vec3) -> F64 => f64_sqrt(v3_dot(a, a))
+function v3_zero() -> Vec3 {
+  return Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+function v3_add(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+function v3_sub(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+function v3_scale(a: Vec3, s: F64) -> Vec3 {
+  return Vec3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+function v3_dot(a: Vec3, b: Vec3) -> F64 {
+  return a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+function v3_cross(a: Vec3, b: Vec3) -> Vec3 {
+  return Vec3 {
+    x: a.y * b.z - a.z * b.y,
+    y: a.z * b.x - a.x * b.z,
+    z: a.x * b.y - a.y * b.x,
+  }
+}
+
+function v3_len(a: Vec3) -> F64 {
+  return f64_sqrt(v3_dot(a, a))
+}
 
 function v3_norm(a: Vec3) -> Vec3 {
   const l = v3_len(a)
@@ -71,7 +87,9 @@ function v3_norm(a: Vec3) -> Vec3 {
   return v3_scale(a, 1.0 / l)
 }
 
-function v3_lerp(a: Vec3, b: Vec3, t: F64) -> Vec3 => v3_add(a, v3_scale(v3_sub(b, a), t))
+function v3_lerp(a: Vec3, b: Vec3, t: F64) -> Vec3 {
+  return v3_add(a, v3_scale(v3_sub(b, a), t))
+}
 
 function v3_rotate_y(p: Vec3, angle: F64) -> Vec3 {
   const c = f64_cos(angle)
@@ -83,18 +101,22 @@ function v3_rotate_y(p: Vec3, angle: F64) -> Vec3 {
   }
 }
 
-function v3_is_finite(v: Vec3) -> Bool =>
-f64_is_finite(v.x) && f64_is_finite(v.y) && f64_is_finite(v.z)
-
-function aabb_from_center(pos: Vec3, half: Vec3) -> Aabb => Aabb {
-  min: v3_sub(pos, half),
-  max: v3_add(pos, half),
+function v3_is_finite(v: Vec3) -> Bool {
+  return f64_is_finite(v.x) && f64_is_finite(v.y) && f64_is_finite(v.z)
 }
 
-function aabb_overlaps(a: Aabb, b: Aabb) -> Bool =>
-a.min.x < b.max.x && a.max.x > b.min.x &&
-a.min.y < b.max.y && a.max.y > b.min.y &&
-a.min.z < b.max.z && a.max.z > b.min.z
+function aabb_from_center(pos: Vec3, half: Vec3) -> Aabb {
+  return Aabb {
+    min: v3_sub(pos, half),
+    max: v3_add(pos, half),
+  }
+}
+
+function aabb_overlaps(a: Aabb, b: Aabb) -> Bool {
+  return a.min.x < b.max.x && a.max.x > b.min.x &&
+  a.min.y < b.max.y && a.max.y > b.min.y &&
+  a.min.z < b.max.z && a.max.z > b.min.z
+}
 
 /// Constructs a look-at perspective camera for viewport `(width, height)`.
 function make_camera(pos: Vec3, target: Vec3, fov_deg: F64, width: I64, height: I64) -> Camera {

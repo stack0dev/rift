@@ -26,17 +26,23 @@ type RenderOptions = record {
   draw_minimap: Bool
 }
 
-function default_options(w: I64, h: I64) -> RenderOptions => RenderOptions {
-  width: w,
-  height: h,
-  draw_hud: true,
-  draw_colliders: false,
-  draw_minimap: true,
+function default_options(w: I64, h: I64) -> RenderOptions {
+  return RenderOptions {
+    width: w,
+    height: h,
+    draw_hud: true,
+    draw_colliders: false,
+    draw_minimap: true,
+  }
 }
 
-function clamp01(v: F64) -> F64 => f64_min(1.0, f64_max(0.0, v))
+function clamp01(v: F64) -> F64 {
+  return f64_min(1.0, f64_max(0.0, v))
+}
 
-function fabs(v: F64) -> F64 => if v < 0.0 { -v } else { v }
+function fabs(v: F64) -> F64 {
+  return if v < 0.0 { -v } else { v }
+}
 
 /// Creates a sky-gradient framebuffer with Z-buffer initialized to `1e9`.
 function new_sky_framebuffer(width: I64, height: I64) -> FrameBuffer
@@ -107,8 +113,9 @@ function blend_px(buf0: Bytes, off: I64, r: I64, g: I64, b: I64, alpha_255: I64)
   return buf
 }
 
-function edge_fn(ax: F64, ay: F64, bx: F64, by: F64, cx: F64, cy: F64) -> F64 =>
-(cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
+function edge_fn(ax: F64, ay: F64, bx: F64, by: F64, cx: F64, cy: F64) -> F64 {
+  return (cx - ax) * (by - ay) - (cy - ay) * (bx - ax)
+}
 
 /// Rasterizes one lit 3D triangle with backface culling, directional + hemisphere shading,
 /// distance fog, and per-pixel Z-buffering.
@@ -420,8 +427,9 @@ function draw_hud_rrect(
   return FrameBuffer { ..fb, rgb: buf }
 }
 
-function pack_g(r0: I64, r1: I64, r2: I64, r3: I64, r4: I64, r5: I64, r6: I64) -> I64 =>
-r0 | (r1 << 5) | (r2 << 10) | (r3 << 15) | (r4 << 20) | (r5 << 25) | (r6 << 30)
+function pack_g(r0: I64, r1: I64, r2: I64, r3: I64, r4: I64, r5: I64, r6: I64) -> I64 {
+  return r0 | (r1 << 5) | (r2 << 10) | (r3 << 15) | (r4 << 20) | (r5 << 25) | (r6 << 30)
+}
 
 function hud_glyph(cp: I64) -> I64 {
   if cp == 32 { return 0 }
