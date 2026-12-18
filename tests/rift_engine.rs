@@ -66,3 +66,49 @@ fn rift_engine_renders_3d_playtest_filmstrip_png() {
         "output should start with the PNG signature"
     );
 }
+
+#[test]
+fn rift_engine_m2_verifies_levels_solves_2d_astar_and_exports_png_and_wav() {
+    let dir = TestDir::new("rift-engine-m2");
+    let png_path = dir.join("showcase_m2.png");
+    let wav_path = dir.join("victory.wav");
+
+    let run = common::bounded("rift run rift-engine verify.demo_m2_main", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                PACKAGE,
+                "--entry",
+                "verify.demo_m2_main",
+                "--",
+                png_path.to_str().unwrap(),
+                wav_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap()
+    });
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        run.status.success(),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(
+        stdout.contains("3D Level Certificate: beatable=true, gems=true, replay=true, idle_safe=true, findings=0"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Broken Chasm Caught: beatable=false"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("2D Dungeon A*: solved in "), "{stdout}");
+
+    let png = std::fs::read(&png_path).expect("showcase_m2.png should exist");
+    assert!(png.len() > 500_000, "unexpectedly small PNG: {}", png.len());
+    assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+
+    let wav = std::fs::read(&wav_path).expect("victory.wav should exist");
+    assert!(wav.len() > 10_000, "unexpectedly small WAV: {}", wav.len());
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(&wav[8..12], b"WAVE");
+}

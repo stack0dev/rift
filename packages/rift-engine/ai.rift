@@ -1,0 +1,337 @@
+module ai
+
+import math3
+import world
+
+/// Result of intersecting a 3D ray with a world entity's AABB.
+type RayHit = record {
+  entity_idx: I64
+  entity_name: Text
+  distance: F64
+  point: math3.Vec3
+  normal: math3.Vec3
+}
+
+/// 2D integer grid coordinate for A* pathfinding and tilemaps.
+type GridPos = record {
+  x: I64
+  y: I64
+}
+
+/// Walkable/blocked 2D navigation grid (`0` = walkable, `1` = blocked).
+type NavGrid = record {
+  width: I64
+  height: I64
+  blocked: List<Bool>
+}
+
+function fmax(a: F64, b: F64) -> F64 {
+  if a >= b { return a }
+  return b
+}
+
+function fmin(a: F64, b: F64) -> F64 {
+  if a <= b { return a }
+  return b
+}
+
+function fabs(v: F64) -> F64 {
+  if v < 0.0 { return -v }
+  return v
+}
+
+type SlabHit = record {
+  hit: Bool
+  t: F64
+  normal: math3.Vec3
+}
+
+/// Exact ray-vs-AABB slab intersection (`dir` should be unit-length).
+function raycast_aabb(origin: math3.Vec3, dir: math3.Vec3, box: math3.Aabb, max_dist: F64) -> SlabHit {
+  var tmin = 0.0
+  var tmax = max_dist
+  var nx = 0.0
+  var ny = 0.0
+  var nz = 0.0
+
+  // X slab
+  if fabs(dir.x) < 0.000001 {
+    if origin.x < box.min.x || origin.x > box.max.x {
+      return SlabHit { hit: false, t: 0.0, normal: math3.v3_zero() }
+    }
+  } else {
+    const inv = 1.0 / dir.x
+    var t1 = (box.min.x - origin.x) * inv
+    var t2 = (box.max.x - origin.x) * inv
+    var sx = -1.0
+    if t1 > t2 {
+      const tmp = t1
+      t1 = t2
+      t2 = tmp
+      sx = 1.0
+    }
+    if t1 > tmin {
+      tmin = t1
+      nx = sx
+      ny = 0.0
+      nz = 0.0
+    }
+    tmax = fmin(tmax, t2)
+    if tmin > tmax { return SlabHit { hit: false, t: 0.0, normal: math3.v3_zero() } }
+  }
+
+  // Y slab
+  if fabs(dir.y) < 0.000001 {
+    if origin.y < box.min.y || origin.y > box.max.y {
+      return SlabHit { hit: false, t: 0.0, normal: math3.v3_zero() }
+    }
+  } else {
+    const inv = 1.0 / dir.y
+    var t1 = (box.min.y - origin.y) * inv
+    var t2 = (box.max.y - origin.y) * inv
+    var sy = -1.0
+    if t1 > t2 {
+      const tmp = t1
+      t1 = t2
+      t2 = tmp
+      sy = 1.0
+    }
+    if t1 > tmin {
+      tmin = t1
+      nx = 0.0
+      ny = sy
+      nz = 0.0
+    }
+    tmax = fmin(tmax, t2)
+    if tmin > tmax { return SlabHit { hit: false, t: 0.0, normal: math3.v3_zero() } }
+  }
+
+  // Z slab
+  if fabs(dir.z) < 0.000001 {
+    if origin.z < box.min.z || origin.z > box.max.z {
+      return SlabHit { hit: false, t: 0.0, normal: math3.v3_zero() }
+    }
+  } else {
+    const inv = 1.0 / dir.z
+    var t1 = (box.min.z - origin.z) * inv
+    var t2 = (box.max.z - origin.z) * inv
+    var sz = -1.0
+    if t1 > t2 {
+      const tmp = t1
+      t1 = t2
+      t2 = tmp
+      sz = 1.0
+    }
+    if t1 > tmin {
+      tmin = t1
+      nx = 0.0
+      ny = 0.0
+      nz = sz
+    }
+    tmax = fmin(tmax, t2)
+    if tmin > tmax { return SlabHit { hit: false, t: 0.0, normal: math3.v3_zero() } }
+  }
+
+  return SlabHit { hit: true, t: tmin, normal: math3.v3(nx, ny, nz) }
+}
+
+/// Casts a 3D ray through `w.entities` and returns the closest active hit within `max_dist`.
+function raycast_world(
+  w: world.World,
+  origin: math3.Vec3,
+  dir: math3.Vec3,
+  max_dist: F64,
+  only_solid: Bool
+) -> Option<RayHit> {
+  const unit_dir = math3.v3_norm(dir)
+  var best_t = max_dist
+  var best_idx = -1
+  var best_name = ""
+  var best_n = math3.v3_zero()
+  const n = list_length(w.entities)
+  var i = 0
+  while i < n {
+    const e = w.entities[i]
+    if e.active && (!only_solid || world.is_solid(e.kind)) {
+      const box = math3.aabb_from_center(e.pos, e.half)
+      const h = raycast_aabb(origin, unit_dir, box, best_t)
+      if h.hit && h.t < best_t {
+        best_t = h.t
+        best_idx = i
+        best_name = e.name
+        best_n = h.normal
+      }
+    }
+    i += 1
+  }
+  if best_idx < 0 {
+    return None
+  }
+  return Some(RayHit {
+    entity_idx: best_idx,
+    entity_name: best_name,
+    distance: best_t,
+    point: math3.v3_add(origin, math3.v3_scale(unit_dir, best_t)),
+    normal: best_n,
+  })
+}
+
+/// Returns true if an entity at `pos` lies inside a trigger sphere of radius `radius` around `center`.
+function in_trigger_sphere(pos: math3.Vec3, center: math3.Vec3, radius: F64) -> Bool {
+  const d = math3.v3_sub(pos, center)
+  return math3.v3_dot(d, d) <= radius * radius
+}
+
+// --- Deterministic 4-Neighbor Grid A* Pathfinding ---
+
+function grid_index(g: NavGrid, x: I64, y: I64) -> I64 {
+  return y * g.width + x
+}
+
+function grid_walkable(g: NavGrid, x: I64, y: I64) -> Bool {
+  if x < 0 || y < 0 || x >= g.width || y >= g.height {
+    return false
+  }
+  return !g.blocked[grid_index(g, x, y)]
+}
+
+function manhattan(ax: I64, ay: I64, bx: I64, by: I64) -> I64 {
+  return int_abs(ax - bx) + int_abs(ay - by)
+}
+
+/// Computes the deterministic shortest 4-neighbor path from `(sx, sy)` to `(gx, gy)` on `grid`.
+function astar_path(grid: NavGrid, sx: I64, sy: I64, gx: I64, gy: I64) -> Option<List<GridPos>> {
+  if !grid_walkable(grid, sx, sy) || !grid_walkable(grid, gx, gy) {
+    return None
+  }
+  const total = grid.width * grid.height
+  const inf = 1000000
+  var g_score: List<I64> = []
+  var f_score: List<I64> = []
+  var came_from: List<I64> = []
+  var closed: List<Bool> = []
+  var in_open: List<Bool> = []
+  var k = 0
+  while k < total {
+    g_score = list_push(g_score, inf)
+    f_score = list_push(f_score, inf)
+    came_from = list_push(came_from, -1)
+    closed = list_push(closed, false)
+    in_open = list_push(in_open, false)
+    k += 1
+  }
+
+  const start_idx = grid_index(grid, sx, sy)
+  const goal_idx = grid_index(grid, gx, gy)
+  g_score = list_set(g_score, start_idx, 0)
+  f_score = list_set(f_score, start_idx, manhattan(sx, sy, gx, gy))
+  in_open = list_set(in_open, start_idx, true)
+  var open_list: List<I64> = [start_idx]
+
+  const dx_list: List<I64> = [1, -1, 0, 0]
+  const dy_list: List<I64> = [0, 0, 1, -1]
+
+  while list_length(open_list) > 0 {
+    // Pick lowest f_score node (deterministic tie-break by lowest index)
+    var best_pos = 0
+    var best_node = open_list[0]
+    var best_f = f_score[best_node]
+    var oi = 1
+    while oi < list_length(open_list) {
+      const cand = open_list[oi]
+      const cf = f_score[cand]
+      if cf < best_f || (cf == best_f && cand < best_node) {
+        best_f = cf
+        best_node = cand
+        best_pos = oi
+      }
+      oi += 1
+    }
+
+    if best_node == goal_idx {
+      // Reconstruct path from goal back to start, then reverse
+      var rev: List<GridPos> = []
+      var cur = goal_idx
+      var guard = 0
+      while cur >= 0 && guard <= total {
+        rev = list_push(rev, GridPos { x: cur % grid.width, y: cur / grid.width })
+        if cur == start_idx { break }
+        cur = came_from[cur]
+        guard += 1
+      }
+      var path: List<GridPos> = []
+      var ri = list_length(rev) - 1
+      while ri >= 0 {
+        path = list_push(path, rev[ri])
+        ri -= 1
+      }
+      return Some(path)
+    }
+
+    // Remove best_pos from open_list via swap-pop
+    const last_i = list_length(open_list) - 1
+    var next_open: List<I64> = []
+    var j = 0
+    while j <= last_i {
+      if j != best_pos {
+        next_open = list_push(next_open, open_list[j])
+      }
+      j += 1
+    }
+    open_list = next_open
+    in_open = list_set(in_open, best_node, false)
+    closed = list_set(closed, best_node, true)
+
+    const cx = best_node % grid.width
+    const cy = best_node / grid.width
+    const cur_g = g_score[best_node]
+
+    var dir_i = 0
+    while dir_i < 4 {
+      const nx = cx + dx_list[dir_i]
+      const ny = cy + dy_list[dir_i]
+      if grid_walkable(grid, nx, ny) {
+        const nidx = grid_index(grid, nx, ny)
+        if !closed[nidx] {
+          const tentative_g = cur_g + 1
+          if tentative_g < g_score[nidx] {
+            came_from = list_set(came_from, nidx, best_node)
+            g_score = list_set(g_score, nidx, tentative_g)
+            f_score = list_set(f_score, nidx, tentative_g + manhattan(nx, ny, gx, gy))
+            if !in_open[nidx] {
+              in_open = list_set(in_open, nidx, true)
+              open_list = list_push(open_list, nidx)
+            }
+          }
+        }
+      }
+      dir_i += 1
+    }
+  }
+  return None
+}
+
+function test_raycast_and_astar() -> Bool
+example test_raycast_and_astar()
+{
+  const w = world.create_runner_world()
+  // Cast straight down from above the start terrace — must hit solid ground!
+  const hit_ok = match raycast_world(w, math3.v3(0.0, 5.0, 0.0), math3.v3(0.0, -1.0, 0.0), 20.0, true) {
+    Some(h) => h.distance > 0.0 && h.normal.y > 0.5
+    None => false
+  }
+  // 5x5 grid with a wall forcing detour
+  const blocked: List<Bool> = [
+    false, true,  false, false, false,
+    false, true,  false, true,  false,
+    false, true,  false, true,  false,
+    false, false, false, true,  false,
+    false, false, false, false, false,
+  ]
+  const g = NavGrid { width: 5, height: 5, blocked: blocked }
+  const path_ok = match astar_path(g, 0, 0, 4, 0) {
+    Some(p) => list_length(p) == 11 && p[0].x == 0 && p[0].y == 0 && p[10].x == 4 && p[10].y == 0
+    None => false
+  }
+  return hit_ok && path_ok
+}

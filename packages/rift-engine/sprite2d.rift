@@ -1,0 +1,220 @@
+module sprite2d
+
+import ai
+import render3d
+import world
+
+/// 2D tilemap (`0`=floor, `1`=wall, `2`=lava hazard, `3`=exit goal, `4`=gem loot).
+type TileMap2D = record {
+  width: I64
+  height: I64
+  tiles: List<I64>
+  spawn_x: I64
+  spawn_y: I64
+  goal_x: I64
+  goal_y: I64
+}
+
+/// Returns the tile code at `(x, y)` (out-of-bounds treated as wall `1`).
+function tile_at(m: TileMap2D, x: I64, y: I64) -> I64 {
+  if x < 0 || y < 0 || x >= m.width || y >= m.height {
+    return 1
+  }
+  return m.tiles[y * m.width + x]
+}
+
+/// Builds an `ai.NavGrid` from a `TileMap2D` (`wall` and `lava` are blocked).
+function to_nav_grid(m: TileMap2D) -> ai.NavGrid {
+  var blocked: List<Bool> = []
+  for t in m.tiles {
+    blocked = list_push(blocked, t == 1 || t == 2)
+  }
+  return ai.NavGrid { width: m.width, height: m.height, blocked: blocked }
+}
+
+/// Lists all gem tile coordinates in `m`.
+function gem_positions(m: TileMap2D) -> List<ai.GridPos> {
+  var out: List<ai.GridPos> = []
+  var y = 0
+  while y < m.height {
+    var x = 0
+    while x < m.width {
+      if tile_at(m, x, y) == 4 {
+        out = list_push(out, ai.GridPos { x: x, y: y })
+      }
+      x += 1
+    }
+    y += 1
+  }
+  return out
+}
+
+/// Built-in 14x9 top-down 2D dungeon demo with stone walls, lava rivers, gems, and exit portal.
+function create_dungeon_demo() -> TileMap2D {
+  const tiles: List<I64> = [
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 0, 0, 0, 1, 0, 0, 4, 0, 2, 0, 0, 3, 1,
+    1, 0, 1, 0, 1, 0, 1, 1, 0, 2, 0, 1, 0, 1,
+    1, 0, 1, 4, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1,
+    1, 0, 1, 1, 1, 1, 0, 1, 2, 2, 0, 1, 0, 1,
+    1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+    1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1,
+    1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  ]
+  return TileMap2D {
+    width: 14,
+    height: 9,
+    tiles: tiles,
+    spawn_x: 1,
+    spawn_y: 1,
+    goal_x: 12,
+    goal_y: 1,
+  }
+}
+
+/// Solves a 2D dungeon by chaining deterministic A* legs from spawn -> each gem -> exit.
+function solve_dungeon_path(m: TileMap2D) -> Option<List<ai.GridPos>> {
+  const nav = to_nav_grid(m)
+  const gems = gem_positions(m)
+  var full_path: List<ai.GridPos> = []
+  var cx = m.spawn_x
+  var cy = m.spawn_y
+  var targets: List<ai.GridPos> = []
+  for g in gems {
+    targets = list_push(targets, g)
+  }
+  targets = list_push(targets, ai.GridPos { x: m.goal_x, y: m.goal_y })
+
+  for tgt in targets {
+    match ai.astar_path(nav, cx, cy, tgt.x, tgt.y) {
+      None => { return None }
+      Some(leg) => {
+        const start_i = if list_length(full_path) == 0 { 0 } else { 1 }
+        var i = start_i
+        while i < list_length(leg) {
+          full_path = list_push(full_path, leg[i])
+          i += 1
+        }
+        cx = tgt.x
+        cy = tgt.y
+      }
+    }
+  }
+  return Some(full_path)
+}
+
+function fill_rect_rgb(buf0: Bytes, img_w: I64, img_h: I64, x0: I64, y0: I64, w: I64, h: I64, col: world.Rgb) -> Bytes {
+  var buf = buf0
+  const xa = int_max(0, x0)
+  const ya = int_max(0, y0)
+  const xb = int_min(img_w, x0 + w)
+  const yb = int_min(img_h, y0 + h)
+  const ru = u8_wrap(col.r)
+  const gu = u8_wrap(col.g)
+  const bu = u8_wrap(col.b)
+  var y = ya
+  while y < yb {
+    const rb = y * img_w
+    var x = xa
+    while x < xb {
+      const off = (rb + x) * 3
+      buf = bytes_set(buf, off, ru)
+      buf = bytes_set(buf, off + 1, gu)
+      buf = bytes_set(buf, off + 2, bu)
+      x += 1
+    }
+    y += 1
+  }
+  return buf
+}
+
+/// Renders a 2D tilemap with procedural shading, glowing gems, hero/goal sprites, and A* path overlay.
+function render_tilemap(m: TileMap2D, path: List<ai.GridPos>, width: I64, height: I64) -> render3d.Image {
+  const w = int_max(64, width)
+  const h = int_max(64, height)
+  var row_u8: List<U8> = []
+  var rx = 0
+  while rx < w {
+    row_u8 = list_push(row_u8, u8_wrap(12))
+    row_u8 = list_push(row_u8, u8_wrap(16))
+    row_u8 = list_push(row_u8, u8_wrap(26))
+    rx += 1
+  }
+  const one_row = bytes_of_list(row_u8)
+  var buf = bytes_empty()
+  var ry = 0
+  while ry < h {
+    buf = bytes_concat(buf, one_row)
+    ry += 1
+  }
+
+  const ts = int_max(8, int_min((w - 24) / int_max(1, m.width), (h - 24) / int_max(1, m.height)))
+  const ox = (w - m.width * ts) / 2
+  const oy = (h - m.height * ts) / 2
+
+  var ty = 0
+  while ty < m.height {
+    var tx = 0
+    while tx < m.width {
+      const t = tile_at(m, tx, ty)
+      const px = ox + tx * ts
+      const py = oy + ty * ts
+      if t == 1 {
+        // Beveled stone wall
+        buf = fill_rect_rgb(buf, w, h, px, py, ts, ts, world.rgb(51, 65, 85))
+        buf = fill_rect_rgb(buf, w, h, px + 2, py + 2, ts - 4, ts - 4, world.rgb(71, 85, 105))
+        buf = fill_rect_rgb(buf, w, h, px + 2, py + 2, ts - 4, 3, world.rgb(100, 116, 139))
+      } else if t == 2 {
+        // Glowing lava hazard
+        buf = fill_rect_rgb(buf, w, h, px, py, ts, ts, world.rgb(185, 28, 28))
+        buf = fill_rect_rgb(buf, w, h, px + 3, py + 3, ts - 6, ts - 6, world.rgb(249, 115, 22))
+      } else {
+        // Checkerboard dungeon floor
+        const checker = ((tx + ty) & 1) == 0
+        const floor_col = if checker { world.rgb(24, 32, 48) } else { world.rgb(30, 41, 59) }
+        buf = fill_rect_rgb(buf, w, h, px, py, ts, ts, floor_col)
+        if t == 4 {
+          // Diamond gem sprite
+          const m1 = ts / 4
+          buf = fill_rect_rgb(buf, w, h, px + m1, py + m1, ts - m1 * 2, ts - m1 * 2, world.rgb(250, 204, 21))
+          buf = fill_rect_rgb(buf, w, h, px + m1 + 3, py + m1 + 3, int_max(2, ts - m1 * 2 - 6), int_max(2, ts - m1 * 2 - 6), world.rgb(254, 249, 195))
+        } else if t == 3 {
+          // Emerald exit portal
+          const m1 = ts / 6
+          buf = fill_rect_rgb(buf, w, h, px + m1, py + m1, ts - m1 * 2, ts - m1 * 2, world.rgb(16, 185, 129))
+          buf = fill_rect_rgb(buf, w, h, px + m1 + 4, py + m1 + 4, int_max(2, ts - m1 * 2 - 8), int_max(2, ts - m1 * 2 - 8), world.rgb(167, 243, 208))
+        }
+      }
+      tx += 1
+    }
+    ty += 1
+  }
+
+  // Draw A* path breadcrumbs
+  const dot = int_max(4, ts / 4)
+  for step in path {
+    const px = ox + step.x * ts + (ts - dot) / 2
+    const py = oy + step.y * ts + (ts - dot) / 2
+    buf = fill_rect_rgb(buf, w, h, px, py, dot, dot, world.rgb(56, 189, 248))
+  }
+
+  // Draw hero sprite at spawn
+  const hm = ts / 5
+  const hx = ox + m.spawn_x * ts + hm
+  const hy = oy + m.spawn_y * ts + hm
+  buf = fill_rect_rgb(buf, w, h, hx, hy, ts - hm * 2, ts - hm * 2, world.rgb(59, 130, 246))
+  buf = fill_rect_rgb(buf, w, h, hx + 3, hy + 3, int_max(2, ts - hm * 2 - 6), 4, world.rgb(191, 219, 254))
+
+  return render3d.Image { width: w, height: h, rgb: buf }
+}
+
+function test_dungeon_is_solvable_with_all_gems() -> Bool
+example test_dungeon_is_solvable_with_all_gems()
+{
+  const m = create_dungeon_demo()
+  match solve_dungeon_path(m) {
+    None => { return false }
+    Some(p) => { return list_length(p) > 20 }
+  }
+}

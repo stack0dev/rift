@@ -1,0 +1,149 @@
+module audio
+
+/// Zero-dependency pure-Rift 16-bit mono PCM WAV procedural audio synthesizer.
+
+type NoteEvent = record {
+  start_ms: I64
+  duration_ms: I64
+  freq_start: F64
+  freq_end: F64
+  volume: F64
+  waveform: I64
+}
+
+function pi2() -> F64 {
+  return 6.283185307179586
+}
+
+/// Fast deterministic sine approximation over any phase `t` in `[0, 1)`.
+function fast_sin_unit(phase: F64) -> F64 {
+  const p = phase - f64_floor(phase)
+  // Bhaskara/parabolic wave approximation on [-1, 1]
+  const x = p * 2.0 - 1.0
+  const y = 4.0 * x * (1.0 - (if x < 0.0 { -x } else { x }))
+  return -(0.225 * (y * (if y < 0.0 { -y } else { y }) - y) + y)
+}
+
+function sample_wave(waveform: I64, phase: F64) -> F64 {
+  const p = phase - f64_floor(phase)
+  if waveform == 1 {
+    // Square wave
+    return if p < 0.5 { 0.85 } else { -0.85 }
+  }
+  if waveform == 2 {
+    // Triangle wave
+    if p < 0.25 { return p * 4.0 }
+    if p < 0.75 { return 2.0 - p * 4.0 }
+    return p * 4.0 - 4.0
+  }
+  return fast_sin_unit(p)
+}
+
+function push_u32_le(buf0: Bytes, v: I64) -> Bytes {
+  var b = buf0
+  b = bytes_push(b, u8_wrap(v & 255))
+  b = bytes_push(b, u8_wrap((v >> 8) & 255))
+  b = bytes_push(b, u8_wrap((v >> 16) & 255))
+  b = bytes_push(b, u8_wrap((v >> 24) & 255))
+  return b
+}
+
+function push_i16_le(buf0: Bytes, sample: I64) -> Bytes {
+  const clamped = int_clamp(sample, -32767, 32767)
+  const u = if clamped < 0 { 65536 + clamped } else { clamped }
+  var b = buf0
+  b = bytes_push(b, u8_wrap(u & 255))
+  b = bytes_push(b, u8_wrap((u >> 8) & 255))
+  return b
+}
+
+/// Renders a list of procedural `NoteEvent`s into a complete 16-bit mono PCM `.wav` binary.
+function render_wav(notes: List<NoteEvent>, sample_rate: I64, total_ms: I64) -> Bytes {
+  const sr = int_max(8000, sample_rate)
+  const n_samples = int_max(1, (sr * total_ms) / 1000)
+  var mix: List<F64> = []
+  var i = 0
+  while i < n_samples {
+    mix = list_push(mix, 0.0)
+    i += 1
+  }
+
+  for note in notes {
+    const s0 = int_max(0, (sr * note.start_ms) / 1000)
+    const count = int_max(1, (sr * note.duration_ms) / 1000)
+    const s1 = int_min(n_samples, s0 + count)
+    const fcount = f64_of_int(count)
+    var phase = 0.0
+    var s = s0
+    while s < s1 {
+      const t = f64_of_int(s - s0) / fcount
+      const freq = note.freq_start + (note.freq_end - note.freq_start) * t
+      // Smooth attack/release envelope (no clicks)
+      const atk = if t < 0.05 { t / 0.05 } else { 1.0 }
+      const rel = if t > 0.75 { (1.0 - t) / 0.25 } else { 1.0 }
+      const env = atk * rel
+      const val = sample_wave(note.waveform, phase) * note.volume * env
+      mix = list_set(mix, s, mix[s] + val)
+      phase = phase + freq / f64_of_int(sr)
+      s += 1
+    }
+  }
+
+  const data_bytes = n_samples * 2
+  const riff_size = 36 + data_bytes
+  var out = bytes_of_text("RIFF")
+  out = push_u32_le(out, riff_size)
+  out = bytes_concat(out, bytes_of_text("WAVE"))
+  out = bytes_concat(out, bytes_of_text("fmt "))
+  out = push_u32_le(out, 16)
+  out = bytes_push_u16_le(out, 1)
+  out = bytes_push_u16_le(out, 1)
+  out = push_u32_le(out, sr)
+  out = push_u32_le(out, sr * 2)
+  out = bytes_push_u16_le(out, 2)
+  out = bytes_push_u16_le(out, 16)
+  out = bytes_concat(out, bytes_of_text("data"))
+  out = push_u32_le(out, data_bytes)
+
+  var j = 0
+  while j < n_samples {
+    const v = f64_max(-1.0, f64_min(1.0, mix[j]))
+    out = push_i16_le(out, int_of_f64(v * 30000.0))
+    j += 1
+  }
+  return out
+}
+
+/// Crisp upward frequency-sweep jump SFX.
+function sfx_jump() -> Bytes {
+  return render_wav([
+    NoteEvent { start_ms: 0, duration_ms: 140, freq_start: 260.0, freq_end: 620.0, volume: 0.45, waveform: 2 },
+  ], 16000, 150)
+}
+
+/// Bright two-tone arcade gem pickup chime.
+function sfx_gem_pickup() -> Bytes {
+  return render_wav([
+    NoteEvent { start_ms: 0, duration_ms: 70, freq_start: 880.0, freq_end: 880.0, volume: 0.4, waveform: 0 },
+    NoteEvent { start_ms: 60, duration_ms: 140, freq_start: 1318.5, freq_end: 1318.5, volume: 0.45, waveform: 0 },
+  ], 16000, 210)
+}
+
+/// Triumphant major arpeggio victory fanfare (C5 - E5 - G5 - C6).
+function sfx_victory_fanfare() -> Bytes {
+  return render_wav([
+    NoteEvent { start_ms: 0, duration_ms: 110, freq_start: 523.25, freq_end: 523.25, volume: 0.35, waveform: 2 },
+    NoteEvent { start_ms: 95, duration_ms: 110, freq_start: 659.25, freq_end: 659.25, volume: 0.35, waveform: 2 },
+    NoteEvent { start_ms: 190, duration_ms: 110, freq_start: 783.99, freq_end: 783.99, volume: 0.35, waveform: 2 },
+    NoteEvent { start_ms: 285, duration_ms: 280, freq_start: 1046.5, freq_end: 1046.5, volume: 0.45, waveform: 0 },
+  ], 16000, 580)
+}
+
+function test_wav_header_and_size() -> Bool
+example test_wav_header_and_size()
+{
+  const wav = render_wav([
+    NoteEvent { start_ms: 0, duration_ms: 10, freq_start: 440.0, freq_end: 440.0, volume: 0.5, waveform: 0 },
+  ], 8000, 10)
+  return bytes_starts_with(wav, bytes_of_text("RIFF")) && bytes_length(wav) == 44 + 80 * 2
+}
