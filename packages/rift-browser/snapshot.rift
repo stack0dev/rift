@@ -145,16 +145,19 @@ function interactive_role(doc: dom.Document, node: dom.Node) -> Option<Text> {
   return None
 }
 
-function is_heading_tag(tag: Text) -> Bool =>
-tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
+function is_heading_tag(tag: Text) -> Bool {
+  return tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
+}
 
-function is_landmark_tag(tag: Text) -> Bool =>
-tag == "main" || tag == "nav" || tag == "header" || tag == "footer" ||
-tag == "aside" || tag == "section" || tag == "article" || tag == "form" || tag == "dialog"
+function is_landmark_tag(tag: Text) -> Bool {
+  return tag == "main" || tag == "nav" || tag == "header" || tag == "footer" ||
+  tag == "aside" || tag == "section" || tag == "article" || tag == "form" || tag == "dialog"
+}
 
-function is_text_block_tag(tag: Text) -> Bool =>
-tag == "p" || tag == "li" || tag == "blockquote" || tag == "pre" ||
-tag == "figcaption" || tag == "dt" || tag == "dd" || tag == "th" || tag == "td"
+function is_text_block_tag(tag: Text) -> Bool {
+  return tag == "p" || tag == "li" || tag == "blockquote" || tag == "pre" ||
+  tag == "figcaption" || tag == "dt" || tag == "dd" || tag == "th" || tag == "td"
+}
 
 /// Finds `<label for="id">` text in `doc` (or enclosing `<label>` text).
 function find_label_for(doc: dom.Document, node_id: I64, label_map: Map<Text, Text>) -> Text {

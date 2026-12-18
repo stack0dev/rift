@@ -56,7 +56,9 @@ example new_document("https://example.com").root == 0
 }
 
 /// Returns the total number of nodes in `doc`.
-function node_count(doc: Document) -> I64 => list_length(doc.nodes)
+function node_count(doc: Document) -> I64 {
+  return list_length(doc.nodes)
+}
 
 /// Returns the node at `id` if in bounds.
 function get_node(doc: Document, id: I64) -> Option<Node> {
@@ -235,7 +237,9 @@ function has_attr(doc: Document, node_id: I64, name: Text) -> Bool {
 }
 
 /// Returns the `id` attribute value or `""` if absent.
-function element_id(doc: Document, node_id: I64) -> Text => option_unwrap_or(get_attr(doc, node_id, "id"), "")
+function element_id(doc: Document, node_id: I64) -> Text {
+  return option_unwrap_or(get_attr(doc, node_id, "id"), "")
+}
 
 /// Splits an ASCII whitespace-separated token list (such as `class`).
 function split_ws_tokens(s: Text) -> List<Text>
@@ -261,7 +265,9 @@ example split_ws_tokens("   ") == []
   return out
 }
 
-function is_ascii_ws(b: I64) -> Bool => b == 32 || b == 9 || b == 10 || b == 13 || b == 12
+function is_ascii_ws(b: I64) -> Bool {
+  return b == 32 || b == 9 || b == 10 || b == 13 || b == 12
+}
 
 /// Returns the list of classes on `node`.
 function node_classes(node: Node) -> List<Text> {
@@ -472,8 +478,9 @@ example collapse_ws("") == ""
   return text_of_bytes_lossy(out)
 }
 
-function is_non_rendered_tag(tag: Text) -> Bool =>
-tag == "script" || tag == "style" || tag == "noscript" || tag == "template"
+function is_non_rendered_tag(tag: Text) -> Bool {
+  return tag == "script" || tag == "style" || tag == "noscript" || tag == "template"
+}
 
 /// Collects raw text content of `node_id` (including all descendant text nodes).
 function text_content(doc: Document, node_id: I64) -> Text {
@@ -598,11 +605,12 @@ function escape_text_val(s: Text) -> Text {
   return out
 }
 
-function is_void_tag(tag: Text) -> Bool =>
-tag == "area" || tag == "base" || tag == "br" || tag == "col" ||
-tag == "embed" || tag == "hr" || tag == "img" || tag == "input" ||
-tag == "link" || tag == "meta" || tag == "param" || tag == "source" ||
-tag == "track" || tag == "wbr"
+function is_void_tag(tag: Text) -> Bool {
+  return tag == "area" || tag == "base" || tag == "br" || tag == "col" ||
+  tag == "embed" || tag == "hr" || tag == "img" || tag == "input" ||
+  tag == "link" || tag == "meta" || tag == "param" || tag == "source" ||
+  tag == "track" || tag == "wbr"
+}
 
 /// Serializes `node_id` and its subtree back to HTML.
 function outer_html(doc: Document, node_id: I64) -> Text {

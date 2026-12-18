@@ -68,23 +68,29 @@ type SelectorList = record {
   items: List<ComplexSelector>
 }
 
-function empty_compound() -> Compound => Compound {
-  tag: "",
-  id: "",
-  classes: [],
-  attrs: [],
-  pseudos: [],
+function empty_compound() -> Compound {
+  return Compound {
+    tag: "",
+    id: "",
+    classes: [],
+    attrs: [],
+    pseudos: [],
+  }
 }
 
-function is_compound_empty(c: Compound) -> Bool =>
-c.tag == "" && c.id == "" && list_length(c.classes) == 0 &&
-list_length(c.attrs) == 0 && list_length(c.pseudos) == 0
+function is_compound_empty(c: Compound) -> Bool {
+  return c.tag == "" && c.id == "" && list_length(c.classes) == 0 &&
+  list_length(c.attrs) == 0 && list_length(c.pseudos) == 0
+}
 
-function is_ws(c: I64) -> Bool => c == 32 || c == 9 || c == 10 || c == 13 || c == 12
+function is_ws(c: I64) -> Bool {
+  return c == 32 || c == 9 || c == 10 || c == 13 || c == 12
+}
 
-function is_ident_char(c: I64) -> Bool =>
-(c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
-(c >= 48 && c <= 57) || c == 45 || c == 95 || c >= 128
+function is_ident_char(c: I64) -> Bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+  (c >= 48 && c <= 57) || c == 45 || c == 95 || c >= 128
+}
 
 /// Parses an `an+b` expression for `:nth-child(...)`.
 function parse_nth_expr(raw_s: Text) -> Result<PseudoClass, Text> {
@@ -662,8 +668,9 @@ function match_complex_at(doc: dom.Document, node_id: I64, complex: ComplexSelec
 }
 
 /// Returns whether `node_id` matches a single `ComplexSelector`.
-function matches_complex(doc: dom.Document, node_id: I64, complex: ComplexSelector) -> Bool =>
-match_complex_at(doc, node_id, complex, list_length(complex.rest))
+function matches_complex(doc: dom.Document, node_id: I64, complex: ComplexSelector) -> Bool {
+  return match_complex_at(doc, node_id, complex, list_length(complex.rest))
+}
 
 /// Returns whether `node_id` matches any selector in `sel`.
 function matches_parsed(doc: dom.Document, node_id: I64, sel: SelectorList) -> Bool {

@@ -12,6 +12,7 @@ type Cookie = record {
   value: Text
   domain: Text
   path: Text
+  host_only: Bool
   secure: Bool
   http_only: Bool
 }
@@ -39,19 +40,21 @@ type Session = record {
 }
 
 /// Creates a fresh empty browser session.
-function new_session() -> Session => Session {
-  url: "about:blank",
-  status: 0,
-  content_type: "text/html",
-  elapsed_ms: 0,
-  headers: map_empty(),
-  doc: dom.new_document("about:blank"),
-  cookies: [],
-  history: [],
-  history_index: -1,
-  user_agent: "rift-browser/0.1 (+https://rift.stack0.app)",
-  timeout_ms: 15000,
-  max_redirects: 8,
+function new_session() -> Session {
+  return Session {
+    url: "about:blank",
+    status: 0,
+    content_type: "text/html",
+    elapsed_ms: 0,
+    headers: map_empty(),
+    doc: dom.new_document("about:blank"),
+    cookies: [],
+    history: [],
+    history_index: -1,
+    user_agent: "rift-browser/0.1 (+https://rift.stack0.app)",
+    timeout_ms: 15000,
+    max_redirects: 8,
+  }
 }
 
 /// Resolves `href` against `base_url` (handling relative paths, queries, and root-relative URLs).
@@ -163,6 +166,7 @@ function parse_set_cookie(header_val: Text, req_url: Text) -> Option<ParsedCooki
     Err(_) => { return None }
   }
   var domain = text_lower_ascii(parsed_u.host)
+  var host_only = true
   var path = default_cookie_path(parsed_u.path)
   var secure = false
   var http_only = false
@@ -181,11 +185,15 @@ function parse_set_cookie(header_val: Text, req_url: Text) -> Option<ParsedCooki
         Some(aeq) => {
           const k = text_lower_ascii(text_trim(text_slice(attr, 0, aeq)))
           const v = text_trim(text_slice(attr, aeq + 1, text_length(attr)))
-          if k == "domain" && v != "" {
+          if k == "domain" {
             const cleaned = if text_starts_with(v, ".") { text_slice(v, 1, text_length(v)) } else { v }
-            if domain_matches(parsed_u.host, cleaned) {
-              domain = text_lower_ascii(cleaned)
+            const dom_low = text_lower_ascii(cleaned)
+            // Reject empty, single-label TLD/public-suffix, or non-matching explicit Domain attributes
+            if dom_low == "" || !text_contains(dom_low, ".") || text_ends_with(dom_low, ".") || !domain_matches(parsed_u.host, dom_low) {
+              return None
             }
+            domain = dom_low
+            host_only = false
           } else if k == "path" && text_starts_with(v, "/") {
             path = v
           } else if k == "max-age" {
@@ -210,6 +218,7 @@ function parse_set_cookie(header_val: Text, req_url: Text) -> Option<ParsedCooki
       value: value,
       domain: domain,
       path: path,
+      host_only: host_only,
       secure: secure,
       http_only: http_only,
     },
@@ -256,7 +265,12 @@ function cookie_header_for(jar: List<Cookie>, req_url: Text) -> Option<Text> {
     if c.secure && !is_https {
       continue
     }
-    if domain_matches(u.host, c.domain) && path_matches(req_path, c.path) {
+    const host_ok = if c.host_only {
+      text_lower_ascii(u.host) == c.domain
+    } else {
+      domain_matches(u.host, c.domain)
+    }
+    if host_ok && path_matches(req_path, c.path) {
       pairs = list_push(pairs, f"{c.name}={c.value}")
     }
   }
@@ -352,14 +366,14 @@ effects { net, clock, fs }
           if loc != "" && hops < max_hops {
             const next_url = resolve_url(current_url, loc)?
             if !same_origin_url(current_url, next_url) {
-              cur_extra = map_remove(cur_extra, "authorization")
-              cur_extra = map_remove(cur_extra, "Authorization")
+              cur_extra = web_client.strip_cross_origin_headers(cur_extra)
+            } else {
+              cur_extra = web_client.strip_headers(cur_extra, ["host"])
             }
             if resp.status == 303 || ((resp.status == 301 || resp.status == 302) && cur_method == "POST") {
               cur_method = "GET"
               cur_body = b""
-              cur_extra = map_remove(cur_extra, "content-type")
-              cur_extra = map_remove(cur_extra, "Content-Type")
+              cur_extra = web_client.strip_headers(cur_extra, ["content-type", "content-length", "transfer-encoding"])
             }
             current_url = next_url
             hops += 1

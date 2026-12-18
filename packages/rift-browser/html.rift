@@ -122,29 +122,37 @@ function codepoint_to_text(cp: I64) -> Option<Text> {
   return Some(text_of_codes([cp]))
 }
 
-function is_ws(c: I64) -> Bool => c == 32 || c == 9 || c == 10 || c == 13 || c == 12
+function is_ws(c: I64) -> Bool {
+  return c == 32 || c == 9 || c == 10 || c == 13 || c == 12
+}
 
-function is_ascii_alpha(c: I64) -> Bool => (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+function is_ascii_alpha(c: I64) -> Bool {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
 
-function is_tag_char(c: I64) -> Bool =>
-is_ascii_alpha(c) || (c >= 48 && c <= 57) || c == 45 || c == 58 || c == 95
+function is_tag_char(c: I64) -> Bool {
+  return is_ascii_alpha(c) || (c >= 48 && c <= 57) || c == 45 || c == 58 || c == 95
+}
 
-function is_raw_text_tag(tag: Text) -> Bool =>
-tag == "script" || tag == "style" || tag == "textarea" || tag == "title" || tag == "noscript"
+function is_raw_text_tag(tag: Text) -> Bool {
+  return tag == "script" || tag == "style" || tag == "textarea" || tag == "title" || tag == "noscript"
+}
 
-function is_void_tag(tag: Text) -> Bool =>
-tag == "area" || tag == "base" || tag == "br" || tag == "col" ||
-tag == "embed" || tag == "hr" || tag == "img" || tag == "input" ||
-tag == "link" || tag == "meta" || tag == "param" || tag == "source" ||
-tag == "track" || tag == "wbr"
+function is_void_tag(tag: Text) -> Bool {
+  return tag == "area" || tag == "base" || tag == "br" || tag == "col" ||
+  tag == "embed" || tag == "hr" || tag == "img" || tag == "input" ||
+  tag == "link" || tag == "meta" || tag == "param" || tag == "source" ||
+  tag == "track" || tag == "wbr"
+}
 
-function closes_p_tag(tag: Text) -> Bool =>
-tag == "address" || tag == "article" || tag == "aside" || tag == "blockquote" ||
-tag == "details" || tag == "div" || tag == "dl" || tag == "fieldset" ||
-tag == "figcaption" || tag == "figure" || tag == "footer" || tag == "form" ||
-tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6" ||
-tag == "header" || tag == "hr" || tag == "main" || tag == "menu" || tag == "nav" ||
-tag == "ol" || tag == "p" || tag == "pre" || tag == "section" || tag == "table" || tag == "ul"
+function closes_p_tag(tag: Text) -> Bool {
+  return tag == "address" || tag == "article" || tag == "aside" || tag == "blockquote" ||
+  tag == "details" || tag == "div" || tag == "dl" || tag == "fieldset" ||
+  tag == "figcaption" || tag == "figure" || tag == "footer" || tag == "form" ||
+  tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6" ||
+  tag == "header" || tag == "hr" || tag == "main" || tag == "menu" || tag == "nav" ||
+  tag == "ol" || tag == "p" || tag == "pre" || tag == "section" || tag == "table" || tag == "ul"
+}
 
 function should_auto_close(open_tag: Text, next_tag: Text) -> Bool {
   if open_tag == "p" && closes_p_tag(next_tag) { return true }
@@ -302,7 +310,9 @@ function parse_open_tag(raw: Bytes, start: I64) -> ParsedTag {
 }
 
 /// Parses HTML source into an arena `dom.Document` (fault-tolerant HTML5 tokenizer + tree builder).
-function parse(src: Text) -> dom.Document => parse_with_url(src, "")
+function parse(src: Text) -> dom.Document {
+  return parse_with_url(src, "")
+}
 
 /// Parses HTML source with an associated base URL.
 function parse_with_url(src: Text, url: Text) -> dom.Document {
