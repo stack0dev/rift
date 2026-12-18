@@ -13,6 +13,8 @@ A fast, agent-first headless browser, CSS layout/visual auditor, PNG renderer, a
 - **`layout.rift`** — Pure-Rift Box-Model, Flexbox, CSS Grid, and positioned layout engine (`desktop` / `mobile` / custom `WxH` viewports) plus automated visual & layout auditing (`horizontal_overflow`, `overlapping_interactive`, `offscreen_interactive`, `zero_size_interactive`, `clipped_text`, `small_tap_target`, `low_contrast` WCAG 2.1).
 - **`render.rift`** — Zero-dependency pure-Rift 2D page renderer & stored-DEFLATE PNG encoder with SDF rounded rectangles, CSS z-order stacking, red/amber layout-bug bounding-box overlays, and side-by-side Desktop + Mobile responsive audit sheets.
 - **`js.rift` + `native/qjs_bridge.c`** — Embedded ES2023 JavaScript execution via optional **QuickJS-NG** `extern "C"` FFI (`native/build_qjs.sh` builds `target/rift-browser/librift_browser_qjs.{dylib,so}`) with a Browser DOM & event-loop shim (`document`, `Element`, `Event`, `addEventListener`, `dispatchEvent`, `innerHTML`, `MutationObserver`, `console`, `localStorage`, timers, microtasks) and strict 64 MiB memory + 2s execution timeout limits. Falls back cleanly to the zero-dependency built-in `rift-lite` DOM script evaluator when the native library is not built.
+- **`resources.rift`** — Parallel external subresource loader (`<link rel="stylesheet" href="...">` inlined for CSS layout/rendering, `<script src="...">` pre-fetched in document order, and cooperative `fetch()` HTTP/cookie requests for both `http(s)://` and `file://`).
+- **`mcp.rift`** — Native JSON-RPC 2.0 MCP server (`rift-browser mcp`) exposing 10 tools (`browser_open`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_query`, `browser_eval`, `browser_layout`, `browser_audit`, `browser_screenshot`, `browser_status`) as a zero-Chromium Playwright MCP replacement.
 - **`server.rift`** — Persistent newline-delimited JSON-RPC stdio control server (`rift-browser serve`) keeping live session, cookies, history, viewport, and JS interaction state warm across agent turns (`open`, `snapshot`, `click`, `fill`, `query`, `eval`, `layout`, `audit`, `screenshot`, `viewport`, `back`, `status`, `quit`).
 - **`main.rift`** — Unified CLI with `--json`, `--js`, `--layout`, `--mobile`, `--viewport WxH`, `--responsive`, and full `rift run --record` / `--replay` compatibility.
 
@@ -38,6 +40,7 @@ rift run packages/rift-browser -- screenshot packages/rift-browser/examples/demo
 # Audit and crawl same-origin routes in parallel (HTML + a11y + layout)
 rift run packages/rift-browser -- check https://rift.stack0.app --crawl --max-pages 10 --layout --json
 
-# Run the persistent JSON-RPC agent control server over stdio
+# Run the persistent JSON-RPC agent control server or MCP server over stdio
 rift run packages/rift-browser -- serve
+rift run packages/rift-browser -- mcp
 ```

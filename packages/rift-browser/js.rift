@@ -2,7 +2,9 @@ module js
 
 import dom
 import html
+import resources
 import selector
+import session
 import std_json
 
 extern "C" "target/rift-browser/librift_browser_qjs.dylib" "rift_qjs_version" function qjs_version_macos() -> I64
@@ -25,7 +27,15 @@ type Action = record {
   code: Text
 }
 
-/// Result of executing page scripts, actions, and an optional `eval` expression.
+/// Pending JS `fetch()` request reported by QuickJS-NG for cooperative Rift HTTP resolution.
+type PendingFetch = record {
+  key: Text
+  method: Text
+  url: Text
+  body: Text
+}
+
+/// Result of executing page scripts, external resources, `fetch()` calls, actions, and optional `eval`.
 type JsOutcome = record {
   doc: dom.Document
   engine: Text
@@ -33,6 +43,7 @@ type JsOutcome = record {
   console: List<Text>
   errors: List<Text>
   mutations: I64
+  fetched_urls: List<Text>
 }
 
 function action_click(sel: Text) -> Action {
@@ -62,7 +73,13 @@ effects { fs }
   return file_exists(qjs_dylib_path()) || file_exists(qjs_so_path())
 }
 
-function build_request_json(doc: dom.Document, actions: List<Action>, eval_code: Text) -> Text {
+function build_request_json(
+  doc: dom.Document,
+  actions: List<Action>,
+  eval_code: Text,
+  ext_scripts: Map<Text, Text>,
+  fetch_cache: Map<Text, resources.ResourceResponse>
+) -> Text {
   var act_items: List<Json> = []
   for a in actions {
     act_items = list_push(act_items, std_json.object([
@@ -72,11 +89,35 @@ function build_request_json(doc: dom.Document, actions: List<Action>, eval_code:
       std_json.field("code", Json.Text(a.code)),
     ]))
   }
+  var script_fields: List<std_json.Field> = []
+  for sk in map_keys(ext_scripts) {
+    match map_get(ext_scripts, sk) {
+      Some(sv) => { script_fields = list_push(script_fields, std_json.field(sk, Json.Text(sv))) }
+      None => {}
+    }
+  }
+  var cache_fields: List<std_json.Field> = []
+  for ck in map_keys(fetch_cache) {
+    match map_get(fetch_cache, ck) {
+      Some(resp) => {
+        cache_fields = list_push(cache_fields, std_json.field(ck, std_json.object([
+          std_json.field("url", Json.Text(resp.url)),
+          std_json.field("status", Json.Int(resp.status)),
+          std_json.field("ok", Json.Bool(resp.ok)),
+          std_json.field("body", Json.Text(resp.body)),
+          std_json.field("content_type", Json.Text(resp.content_type)),
+        ])))
+      }
+      None => {}
+    }
+  }
   return std_json.stringify(std_json.object([
     std_json.field("url", Json.Text(doc.url)),
     std_json.field("html", Json.Text(dom.outer_html(doc, doc.root))),
     std_json.field("actions", Json.Array(act_items)),
     std_json.field("eval", Json.Text(eval_code)),
+    std_json.field("scripts", std_json.object(script_fields)),
+    std_json.field("fetch_cache", std_json.object(cache_fields)),
   ]))
 }
 
@@ -96,29 +137,42 @@ function json_text_list(j: Json, key: Text) -> List<Text> {
   return out
 }
 
-function parse_qjs_response(raw: Text, fallback_doc: dom.Document) -> JsOutcome {
+type QjsParsed = record {
+  outcome: JsOutcome
+  pending_fetches: List<PendingFetch>
+}
+
+function parse_qjs_response(raw: Text, fallback_doc: dom.Document, fetched_urls: List<Text>) -> QjsParsed {
   match std_json.parse(raw) {
     Err(err) => {
-      return JsOutcome {
-        doc: fallback_doc,
-        engine: "quickjs-ng",
-        eval_result: "",
-        console: [],
-        errors: [f"invalid QuickJS-NG bridge response: {err}"],
-        mutations: 0,
+      return QjsParsed {
+        outcome: JsOutcome {
+          doc: fallback_doc,
+          engine: "quickjs-ng",
+          eval_result: "",
+          console: [],
+          errors: [f"invalid QuickJS-NG bridge response: {err}"],
+          mutations: 0,
+          fetched_urls: fetched_urls,
+        },
+        pending_fetches: [],
       }
     }
     Ok(obj) => {
       const ok = option_unwrap_or(std_json.get_bool(obj, "ok"), false)
       if !ok {
         const msg = option_unwrap_or(std_json.get_text(obj, "error"), "QuickJS-NG error")
-        return JsOutcome {
-          doc: fallback_doc,
-          engine: "quickjs-ng",
-          eval_result: "",
-          console: [],
-          errors: [msg],
-          mutations: 0,
+        return QjsParsed {
+          outcome: JsOutcome {
+            doc: fallback_doc,
+            engine: "quickjs-ng",
+            eval_result: "",
+            console: [],
+            errors: [msg],
+            mutations: 0,
+            fetched_urls: fetched_urls,
+          },
+          pending_fetches: [],
         }
       }
       const out_html = option_unwrap_or(std_json.get_text(obj, "html"), "")
@@ -127,13 +181,32 @@ function parse_qjs_response(raw: Text, fallback_doc: dom.Document) -> JsOutcome 
       } else {
         fallback_doc
       }
-      return JsOutcome {
-        doc: next_doc,
-        engine: option_unwrap_or(std_json.get_text(obj, "engine"), "quickjs-ng"),
-        eval_result: option_unwrap_or(std_json.get_text(obj, "eval_result"), ""),
-        console: json_text_list(obj, "console"),
-        errors: json_text_list(obj, "errors"),
-        mutations: option_unwrap_or(std_json.get_int(obj, "mutations"), 0),
+      var pending: List<PendingFetch> = []
+      match std_json.get_array(obj, "pending_fetches") {
+        Some(arr) => {
+          for item in arr {
+            const pk = option_unwrap_or(std_json.get_text(item, "key"), "")
+            const pm = option_unwrap_or(std_json.get_text(item, "method"), "GET")
+            const pu = option_unwrap_or(std_json.get_text(item, "url"), "")
+            const pb = option_unwrap_or(std_json.get_text(item, "body"), "")
+            if pk != "" && pu != "" {
+              pending = list_push(pending, PendingFetch { key: pk, method: pm, url: pu, body: pb })
+            }
+          }
+        }
+        None => {}
+      }
+      return QjsParsed {
+        outcome: JsOutcome {
+          doc: next_doc,
+          engine: option_unwrap_or(std_json.get_text(obj, "engine"), "quickjs-ng"),
+          eval_result: option_unwrap_or(std_json.get_text(obj, "eval_result"), ""),
+          console: json_text_list(obj, "console"),
+          errors: json_text_list(obj, "errors"),
+          mutations: option_unwrap_or(std_json.get_int(obj, "mutations"), 0),
+          fetched_urls: fetched_urls,
+        },
+        pending_fetches: pending,
       }
     }
   }
@@ -208,13 +281,11 @@ function eval_lite_statement(st0: LiteState, raw_stmt: Text) -> LiteState {
   if stmt == "" || text_starts_with(stmt, "//") {
     return st0
   }
-  // console.log("...")
   if text_starts_with(stmt, "console.log(") && text_ends_with(stmt, ")") {
     const inner = text_slice(stmt, 12, text_length(stmt) - 1)
     const msg = option_unwrap_or(unquote_js_str(inner), text_trim(inner))
     return LiteState { ..st0, logs: list_push(st0.logs, msg) }
   }
-  // document.title = "..."
   if text_starts_with(stmt, "document.title") {
     match text_find(stmt, "=") {
       Some(eq) => {
@@ -234,7 +305,6 @@ function eval_lite_statement(st0: LiteState, raw_stmt: Text) -> LiteState {
       None => { return st0 }
     }
   }
-  // document.getElementById("...").textContent = "..." or .innerText = "..."
   match text_find(stmt, ").textContent") {
     Some(pos) => {
       const target_expr = text_slice(stmt, 0, pos + 1)
@@ -258,7 +328,6 @@ function eval_lite_statement(st0: LiteState, raw_stmt: Text) -> LiteState {
     }
     None => {}
   }
-  // document.getElementById("...").setAttribute("k", "v")
   match text_find(stmt, ").setAttribute(") {
     Some(pos) => {
       const target_expr = text_slice(stmt, 0, pos + 1)
@@ -295,7 +364,6 @@ function eval_lite_statement(st0: LiteState, raw_stmt: Text) -> LiteState {
     }
     None => {}
   }
-  // document.getElementById("...").classList.add("cls")
   match text_find(stmt, ").classList.add(") {
     Some(pos) => {
       const target_expr = text_slice(stmt, 0, pos + 1)
@@ -339,17 +407,27 @@ function eval_lite_expr(doc: dom.Document, raw_expr: Text) -> Text {
   return ""
 }
 
-/// Pure-Rift fallback script engine (zero dependencies, runs everywhere including CI without C libs).
-function run_page_lite(doc0: dom.Document, actions: List<Action>, eval_code: Text) -> JsOutcome {
+function run_lite_with_scripts(
+  doc0: dom.Document,
+  actions: List<Action>,
+  eval_code: Text,
+  ext_scripts: Map<Text, Text>,
+  fetched_urls: List<Text>
+) -> JsOutcome {
   var st = LiteState { doc: doc0, logs: [], mutations: 0 }
   for id in dom.descendant_elements(doc0, doc0.root) {
     match dom.get_node(doc0, id) {
       Some(n) => {
-        if n.tag == "script" && !dom.has_attr(doc0, id, "src") {
-          const code = dom.text_content(doc0, id)
-          for line in text_split(code, "\n") {
-            for stmt in text_split(line, ";") {
-              st = eval_lite_statement(st, stmt)
+        if n.tag == "script" {
+          const code = match dom.node_attr(n, "src") {
+            Some(src) => option_unwrap_or(map_get(ext_scripts, src), "")
+            None => dom.text_content(doc0, id)
+          }
+          if code != "" {
+            for line in text_split(code, "\n") {
+              for stmt in text_split(line, ";") {
+                st = eval_lite_statement(st, stmt)
+              }
             }
           }
         }
@@ -383,28 +461,91 @@ function run_page_lite(doc0: dom.Document, actions: List<Action>, eval_code: Tex
     console: st.logs,
     errors: [],
     mutations: st.mutations,
+    fetched_urls: fetched_urls,
   }
 }
 
-/// Runs inline `<script>` tags, queued interactive `actions`, and optional `eval_code`
-/// using native QuickJS-NG when `target/rift-browser/librift_browser_qjs.{dylib,so}` is built,
-/// falling back cleanly to `run_page_lite` otherwise.
-function run_page(doc: dom.Document, actions: List<Action>, eval_code: Text) -> JsOutcome
+/// Pure-Rift fallback script engine (zero dependencies, runs everywhere including CI without C libs).
+function run_page_lite(doc0: dom.Document, actions: List<Action>, eval_code: Text) -> JsOutcome {
+  return run_lite_with_scripts(doc0, actions, eval_code, map_empty(), [])
+}
+
+function invoke_qjs(req: Text) -> Option<Text>
 effects { fs, ffi }
 {
   if file_exists(qjs_dylib_path()) {
     const _ = qjs_version_macos()
-    const req = build_request_json(doc, actions, eval_code)
-    const raw = qjs_run_page_macos(req)
-    return parse_qjs_response(raw, doc)
+    return Some(qjs_run_page_macos(req))
   }
   if file_exists(qjs_so_path()) {
     const _ = qjs_version_linux()
-    const req = build_request_json(doc, actions, eval_code)
-    const raw = qjs_run_page_linux(req)
-    return parse_qjs_response(raw, doc)
+    return Some(qjs_run_page_linux(req))
   }
-  return run_page_lite(doc, actions, eval_code)
+  return None
+}
+
+/// Runs inline scripts only (without external HTTP/file subresource loading).
+function run_page(doc: dom.Document, actions: List<Action>, eval_code: Text) -> JsOutcome
+effects { fs, ffi }
+{
+  const req = build_request_json(doc, actions, eval_code, map_empty(), map_empty())
+  match invoke_qjs(req) {
+    Some(raw) => { return parse_qjs_response(raw, doc, []).outcome }
+    None => { return run_page_lite(doc, actions, eval_code) }
+  }
+}
+
+/// Full M3 page hydration: fetches external `<link rel="stylesheet">` and `<script src>` in parallel,
+/// then runs QuickJS-NG (or `rift-lite`) with cooperative `fetch()` resolution through `sess`'s HTTP/cookie stack.
+function run_page_session(
+  sess: session.Session,
+  doc0: dom.Document,
+  actions: List<Action>,
+  eval_code: Text
+) -> JsOutcome
+effects { net, clock, fs, ffi }
+{
+  const hydrated = resources.hydrate_external_resources(sess, doc0)
+  var fetched_urls = hydrated.fetched_urls
+  if !has_quickjs() {
+    return run_lite_with_scripts(hydrated.doc, actions, eval_code, hydrated.scripts, fetched_urls)
+  }
+
+  var fetch_cache: Map<Text, resources.ResourceResponse> = map_empty()
+  var round = 0
+  while round < 4 {
+    const req = build_request_json(hydrated.doc, actions, eval_code, hydrated.scripts, fetch_cache)
+    match invoke_qjs(req) {
+      None => {
+        return run_lite_with_scripts(hydrated.doc, actions, eval_code, hydrated.scripts, fetched_urls)
+      }
+      Some(raw) => {
+        const parsed = parse_qjs_response(raw, hydrated.doc, fetched_urls)
+        if list_length(parsed.pending_fetches) == 0 || round == 3 {
+          return parsed.outcome
+        }
+        // Cooperatively resolve pending JS fetch() calls through Rift's HTTP/cookie client
+        var added = 0
+        for pf in parsed.pending_fetches {
+          if !map_has(fetch_cache, pf.key) {
+            const target_url = match resources.resolve_subresource(hydrated.doc.url, pf.url) {
+              Ok(u) => u
+              Err(_) => pf.url
+            }
+            const resp = resources.fetch_resource(sess, target_url, pf.method, pf.body)
+            fetch_cache = map_set(fetch_cache, pf.key, resp)
+            fetched_urls = list_push(fetched_urls, target_url)
+            added += 1
+          }
+        }
+        if added == 0 {
+          return parsed.outcome
+        }
+      }
+    }
+    round += 1
+  }
+  return run_lite_with_scripts(hydrated.doc, actions, eval_code, hydrated.scripts, fetched_urls)
 }
 
 /// Serializes `JsOutcome` metadata to JSON.
@@ -417,10 +558,15 @@ function outcome_to_json(o: JsOutcome) -> Json {
   for e in o.errors {
     err_items = list_push(err_items, Json.Text(e))
   }
+  var url_items: List<Json> = []
+  for u in o.fetched_urls {
+    url_items = list_push(url_items, Json.Text(u))
+  }
   return std_json.object([
     std_json.field("engine", Json.Text(o.engine)),
     std_json.field("eval_result", Json.Text(o.eval_result)),
     std_json.field("mutations", Json.Int(o.mutations)),
+    std_json.field("fetched_urls", Json.Array(url_items)),
     std_json.field("console", Json.Array(log_items)),
     std_json.field("errors", Json.Array(err_items)),
   ])

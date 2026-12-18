@@ -3,7 +3,9 @@ module main
 import dom
 import js
 import layout
+import mcp
 import render
+import resources
 import selector
 import server
 import session
@@ -43,7 +45,13 @@ effects { net, clock, fs, ffi }
       }
     }
     Ok(s0) => {
-      const doc = if run_js { js.run_page(s0.doc, [], "").doc } else { s0.doc }
+      const doc = if run_js {
+        js.run_page_session(s0, s0.doc, [], "").doc
+      } else if with_layout {
+        resources.hydrate_external_resources(s0, s0.doc).doc
+      } else {
+        s0.doc
+      }
       const snap = snapshot.capture(doc)
       var findings = snapshot.audit_document(doc, s0.status)
       if with_layout {
@@ -149,7 +157,7 @@ function resolve_viewport(args: List<Text>) -> layout.Viewport {
 function print_usage() -> Unit
 effects { io }
 {
-  print("rift-browser — fast pure-Rift agent browser, layout auditor & JS runtime (M2)")
+  print("rift-browser — fast pure-Rift agent browser, layout auditor, JS runtime & MCP server (M3)")
   print("")
   print("Usage:")
   print("  rift-browser open <url|file> [--js] [--json]")
@@ -162,13 +170,14 @@ effects { io }
   print("  rift-browser eval <url|file> <js-expr> [--json]")
   print("  rift-browser screenshot <url|file> <out.png> [--viewport WxH] [--mobile] [--responsive] [--js] [--no-overlay] [--json]")
   print("  rift-browser serve")
+  print("  rift-browser mcp")
 }
 
 function cmd_snapshot(target: Text, run_js: Bool, as_json: Bool) -> Result<Unit, Text>
 effects { io, net, clock, fs, ffi }
 {
   const s = session.open_url(session.new_session(), target)?
-  const doc = if run_js { js.run_page(s.doc, [], "").doc } else { s.doc }
+  const doc = if run_js { js.run_page_session(s, s.doc, [], "").doc } else { s.doc }
   const snap = snapshot.capture(doc)
   if as_json {
     const payload = std_json.object([
@@ -188,7 +197,7 @@ function cmd_query(target: Text, sel_str: Text, run_js: Bool, as_json: Bool) -> 
 effects { io, net, clock, fs, ffi }
 {
   const s = session.open_url(session.new_session(), target)?
-  const doc = if run_js { js.run_page(s.doc, [], "").doc } else { s.doc }
+  const doc = if run_js { js.run_page_session(s, s.doc, [], "").doc } else { s.doc }
   const ids = selector.query_selector_all(doc, doc.root, sel_str)?
   if as_json {
     var items: List<Json> = []
@@ -253,7 +262,11 @@ function cmd_layout(target: Text, vp: layout.Viewport, run_js: Bool, as_json: Bo
 effects { io, net, clock, fs, ffi }
 {
   const s = session.open_url(session.new_session(), target)?
-  const doc = if run_js { js.run_page(s.doc, [], "").doc } else { s.doc }
+  const doc = if run_js {
+    js.run_page_session(s, s.doc, [], "").doc
+  } else {
+    resources.hydrate_external_resources(s, s.doc).doc
+  }
   const tree = layout.compute(doc, vp)
   const findings = layout.audit_layout(doc, tree)
   const errs = count_errors(findings)
@@ -281,7 +294,7 @@ function cmd_eval(target: Text, code: Text, as_json: Bool) -> Result<Unit, Text>
 effects { io, net, clock, fs, ffi }
 {
   const s = session.open_url(session.new_session(), target)?
-  const out = js.run_page(s.doc, [], code)
+  const out = js.run_page_session(s, s.doc, [], code)
   const snap = snapshot.capture(out.doc)
   if as_json {
     print(std_json.stringify(std_json.object([
@@ -316,7 +329,11 @@ function cmd_screenshot(
 effects { io, net, clock, fs, ffi }
 {
   const s = session.open_url(session.new_session(), target)?
-  const doc = if run_js { js.run_page(s.doc, [], "").doc } else { s.doc }
+  const doc = if run_js {
+    js.run_page_session(s, s.doc, [], "").doc
+  } else {
+    resources.hydrate_external_resources(s, s.doc).doc
+  }
   const img = if responsive {
     const dvp = layout.viewport(800.0, 620.0)
     const mvp = layout.viewport(390.0, 620.0)
@@ -363,7 +380,13 @@ function cmd_check(
 effects { io, net, clock, fs, ffi }
 {
   const s0 = session.open_url(session.new_session(), target)?
-  const doc0 = if run_js { js.run_page(s0.doc, [], "").doc } else { s0.doc }
+  const doc0 = if run_js {
+    js.run_page_session(s0, s0.doc, [], "").doc
+  } else if with_layout {
+    resources.hydrate_external_resources(s0, s0.doc).doc
+  } else {
+    s0.doc
+  }
   const snap0 = snapshot.capture(doc0)
   var findings0 = snapshot.audit_document(doc0, s0.status)
   if with_layout {
@@ -462,6 +485,9 @@ effects { io, env, net, clock, fs, ffi }
   }
   if cmd == "serve" {
     return server.run_stdio_server()
+  }
+  if cmd == "mcp" {
+    return mcp.run_mcp_server()
   }
   if list_length(pos) < 2 {
     eprint(f"missing target URL or file for `{cmd}`")

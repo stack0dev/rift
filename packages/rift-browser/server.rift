@@ -5,6 +5,7 @@ import html
 import js
 import layout
 import render
+import resources
 import selector
 import session
 import snapshot
@@ -101,7 +102,7 @@ function err_reply(msg: Text) -> Json {
 }
 
 function hydrate_if_enabled(b0: AgentBrowser, extra_actions: List<js.Action>, eval_code: Text) -> AgentBrowser
-effects { fs, ffi }
+effects { net, clock, fs, ffi }
 {
   if !b0.enable_js && text_trim(eval_code) == "" && list_length(extra_actions) == 0 {
     return b0
@@ -110,7 +111,7 @@ effects { fs, ffi }
   for a in extra_actions {
     all_actions = list_push(all_actions, a)
   }
-  const out = js.run_page(b0.raw_doc, all_actions, eval_code)
+  const out = js.run_page_session(b0.sess, b0.raw_doc, all_actions, eval_code)
   const next_sess = session.Session { ..b0.sess, doc: out.doc }
   return AgentBrowser {
     ..b0,
@@ -179,13 +180,24 @@ effects { net, clock, fs, ffi }
       return StepResult { browser: b0, reply: err_reply("`open` requires `url`"), should_quit: false }
     }
     const want_js = option_unwrap_or(std_json.get_bool(req, "js"), b0.enable_js)
+    const next_vp = match std_json.get_text(req, "viewport") {
+      Some(vs) => option_unwrap_or(layout.parse_viewport(vs), b0.viewport)
+      None => b0.viewport
+    }
     match session.open_url(b0.sess, url) {
       Err(err) => { return StepResult { browser: b0, reply: err_reply(err), should_quit: false } }
-      Ok(next_sess) => {
+      Ok(next_sess0) => {
+        const next_sess = if !want_js {
+          const ext = resources.hydrate_external_resources(next_sess0, next_sess0.doc)
+          session.Session { ..next_sess0, doc: ext.doc }
+        } else {
+          next_sess0
+        }
         var b1 = AgentBrowser {
           ..b0,
           sess: next_sess,
-          raw_doc: next_sess.doc,
+          raw_doc: next_sess0.doc,
+          viewport: next_vp,
           enable_js: want_js,
           js_actions: [],
           last_engine: "none",
@@ -322,7 +334,7 @@ effects { net, clock, fs, ffi }
     if code == "" {
       return StepResult { browser: b0, reply: err_reply("`eval` requires `code`"), should_quit: false }
     }
-    const out = js.run_page(b0.raw_doc, b0.js_actions, code)
+    const out = js.run_page_session(b0.sess, b0.raw_doc, b0.js_actions, code)
     const b1 = AgentBrowser {
       ..b0,
       sess: session.Session { ..b0.sess, doc: out.doc },
