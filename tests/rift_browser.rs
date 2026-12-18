@@ -1,8 +1,14 @@
 mod common;
 
 use common::TestDir;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::process::{Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::thread;
 
 const PACKAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/packages/rift-browser");
 
@@ -367,4 +373,240 @@ fn rift_browser_serve_stdio_json_rpc_session() {
 
     let bytes = std::fs::read(&png_path).expect("serve screenshot should exist");
     assert_eq!(&bytes[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+}
+
+#[test]
+fn rift_browser_m3_external_resources_and_mcp_server() {
+    let dir = TestDir::new("rift-browser-m3");
+    let css_path = dir.join("app.css");
+    let js_path = dir.join("app.js");
+    let html_path = dir.join("index.html");
+
+    std::fs::write(
+        &css_path,
+        "body { margin: 0; } .wide { width: 520px; height: 40px; background: #1e293b; color: #fff; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &js_path,
+        "document.getElementById(\"status\").textContent = \"External Script Loaded\";\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &html_path,
+        r#"<!doctype html>
+<html>
+<head>
+  <title>M3 External App</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <h1 id="status">Loading...</h1>
+  <div class="wide">External CSS overflow test</div>
+  <button id="ok">Continue</button>
+  <script src="app.js"></script>
+</body>
+</html>
+"#,
+    )
+    .unwrap();
+
+    let html_str = html_path.to_str().unwrap();
+
+    // 1. External stylesheet is automatically loaded by `layout --mobile`
+    let lay = common::bounded("rift-browser external css layout", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run", PACKAGE, "--", "layout", html_str, "--mobile", "--json",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert_eq!(lay.status.code(), Some(1));
+    let lay_out = String::from_utf8(lay.stdout).unwrap();
+    assert!(
+        lay_out.contains("\"code\":\"horizontal_overflow\""),
+        "external CSS should trigger horizontal_overflow: {lay_out}"
+    );
+
+    // 2. External <script src="app.js"> executes under `eval`
+    let eval = common::bounded("rift-browser external js eval", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                PACKAGE,
+                "--",
+                "eval",
+                html_str,
+                "document.getElementById(\"status\").textContent",
+                "--json",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        eval.status.success(),
+        "eval failed: stdout={}\nstderr={}",
+        String::from_utf8_lossy(&eval.stdout),
+        String::from_utf8_lossy(&eval.stderr)
+    );
+    let eval_out = String::from_utf8(eval.stdout).unwrap();
+    assert!(
+        eval_out.contains("\"eval_result\":\"External Script Loaded\""),
+        "{eval_out}"
+    );
+
+    // 3. Native JSON-RPC 2.0 MCP server handshake + tools/list + tools/call
+    let rpc_input = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{}}}}\n\
+{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n\
+{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}}\n\
+{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"browser_open\",\"arguments\":{{\"url\":{:?},\"js\":true,\"viewport\":\"390x844\"}}}}}}\n\
+{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"browser_layout\",\"arguments\":{{}}}}}}\n",
+        html_str
+    );
+
+    let mcp = common::bounded("rift-browser mcp", || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["run", PACKAGE, "--", "mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(rpc_input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    });
+    assert!(
+        mcp.status.success(),
+        "mcp failed: stdout={}\nstderr={}",
+        String::from_utf8_lossy(&mcp.stdout),
+        String::from_utf8_lossy(&mcp.stderr)
+    );
+    let mcp_out = String::from_utf8(mcp.stdout).unwrap();
+    let lines: Vec<&str> = mcp_out.lines().collect();
+    assert_eq!(lines.len(), 4, "expected 4 JSON-RPC replies:\n{mcp_out}");
+    assert!(lines[0].contains("\"protocolVersion\":\"2024-11-05\""));
+    assert!(lines[1].contains("\"browser_open\"") && lines[1].contains("\"browser_screenshot\""));
+    assert!(lines[2].contains("\"isError\":false") && lines[2].contains("M3 External App"));
+    assert!(lines[3].contains("\"isError\":false") && lines[3].contains("horizontal_overflow"));
+}
+
+#[test]
+fn rift_browser_m3_live_http_external_css_js_and_fetch_hydration() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+
+    let srv = thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|l| l.split_whitespace().nth(1))
+                        .unwrap_or("/");
+                    let (ct, body) = match path {
+                        "/app.css" => (
+                            "text/css",
+                            "body { margin: 0; } .wide { width: 520px; height: 32px; }",
+                        ),
+                        "/app.js" => (
+                            "application/javascript",
+                            "document.getElementById(\"js-tag\").textContent = \"HTTP_JS_OK\";\n\
+                             (async () => {\n\
+                               const r = await fetch(\"/api/metrics\");\n\
+                               const d = await r.json();\n\
+                               document.getElementById(\"api-val\").textContent = d.region + \":\" + d.active;\n\
+                             })();",
+                        ),
+                        "/api/metrics" => {
+                            ("application/json", "{\"region\":\"us-west\",\"active\":42}")
+                        }
+                        _ => (
+                            "text/html; charset=utf-8",
+                            "<!doctype html><html><head><title>Live HTTP M3</title>\
+                             <link rel=\"stylesheet\" href=\"/app.css\"></head>\
+                             <body><div id=\"js-tag\">SSR</div><div id=\"api-val\">pending</div>\
+                             <div class=\"wide\">Overflow</div>\
+                             <script src=\"/app.js\"></script></body></html>",
+                        ),
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let url = format!("http://{addr}/");
+    let eval = common::bounded("rift-browser live http eval", || {
+        Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args([
+                "run",
+                PACKAGE,
+                "--",
+                "eval",
+                &url,
+                "document.getElementById(\"js-tag\").textContent",
+                "--json",
+            ])
+            .output()
+            .unwrap()
+    });
+    assert!(
+        eval.status.success(),
+        "live http eval failed: stdout={}\nstderr={}",
+        String::from_utf8_lossy(&eval.stdout),
+        String::from_utf8_lossy(&eval.stderr)
+    );
+    let eval_out = String::from_utf8(eval.stdout).unwrap();
+    assert!(
+        eval_out.contains("\"eval_result\":\"HTTP_JS_OK\""),
+        "{eval_out}"
+    );
+    if eval_out.contains("\"engine\":\"quickjs-ng\"") {
+        // Under QuickJS-NG, verify cooperative await fetch("/api/metrics") resolved and mutated the DOM!
+        let api_check = common::bounded("rift-browser live http fetch()", || {
+            Command::new(env!("CARGO_BIN_EXE_rift"))
+                .args([
+                    "run",
+                    PACKAGE,
+                    "--",
+                    "eval",
+                    &url,
+                    "document.getElementById(\"api-val\").textContent",
+                    "--json",
+                ])
+                .output()
+                .unwrap()
+        });
+        let api_out = String::from_utf8(api_check.stdout).unwrap();
+        assert!(
+            api_out.contains("\"eval_result\":\"us-west:42\""),
+            "expected cooperative fetch() to hydrate api-val: {api_out}"
+        );
+    }
+
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv.join();
 }

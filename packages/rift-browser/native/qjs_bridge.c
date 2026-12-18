@@ -55,6 +55,17 @@ static int qjs_interrupt_handler(JSRuntime *rt, void *opaque) {
   return 0;
 }
 
+static JSValue js_drain_microtasks(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+  (void)this_val; (void)argc; (void)argv;
+  JSRuntime *rt = JS_GetRuntime(ctx);
+  JSContext *pctx = NULL;
+  int count = 0;
+  while (count < 256 && JS_ExecutePendingJob(rt, &pctx) > 0) {
+    count++;
+  }
+  return JS_NewInt32(ctx, count);
+}
+
 /*
  * Embedded ES2023 Browser DOM & Event Loop Bootstrap.
  *
@@ -641,6 +652,10 @@ static const char *kDomBootstrapJs =
 "    const logs = [];\n"
 "    const errors = [];\n"
 "    const timers = [];\n"
+"    const extScripts = (req.scripts && typeof req.scripts === 'object') ? req.scripts : {};\n"
+"    const fetchCache = (req.fetch_cache && typeof req.fetch_cache === 'object') ? req.fetch_cache : {};\n"
+"    const pendingFetches = [];\n"
+"    const seenPending = new Set();\n"
 "    let nextTimerId = 1;\n"
 "    const doc = new Document(req.url || 'about:blank');\n"
 "    parseHtmlInto(req.html || '', doc, doc);\n"
@@ -673,6 +688,29 @@ static const char *kDomBootstrapJs =
 "    win.requestAnimationFrame = function(fn) { return win.setTimeout(() => fn(Date.now()), 0); };\n"
 "    win.cancelAnimationFrame = win.clearTimeout;\n"
 "    win.queueMicrotask = function(fn) { Promise.resolve().then(fn); };\n"
+"    win.fetch = function(input, init) {\n"
+"      const url = typeof input === 'string' ? input : (input && input.url ? String(input.url) : '');\n"
+"      const method = (init && init.method ? String(init.method) : 'GET').toUpperCase();\n"
+"      const body = (init && init.body !== undefined && init.body !== null) ? String(init.body) : '';\n"
+"      const key = method + ' ' + url;\n"
+"      if (Object.prototype.hasOwnProperty.call(fetchCache, key)) {\n"
+"        const cached = fetchCache[key];\n"
+"        const resp = {\n"
+"          url: cached.url || url,\n"
+"          status: Number(cached.status || 200),\n"
+"          ok: !!cached.ok,\n"
+"          headers: { get: (k) => String(k).toLowerCase() === 'content-type' ? (cached.content_type || '') : null },\n"
+"          text: () => Promise.resolve(String(cached.body || '')),\n"
+"          json: () => Promise.resolve(JSON.parse(String(cached.body || 'null')))\n"
+"        };\n"
+"        return Promise.resolve(resp);\n"
+"      }\n"
+"      if (!seenPending.has(key) && pendingFetches.length < 16) {\n"
+"        seenPending.add(key);\n"
+"        pendingFetches.push({ key, method, url, body });\n"
+"      }\n"
+"      return new Promise(() => {});\n"
+"    };\n"
 "    win._listeners = Object.create(null);\n"
 "    win.addEventListener = Node.prototype.addEventListener;\n"
 "    win.removeEventListener = Node.prototype.removeEventListener;\n"
@@ -680,12 +718,18 @@ static const char *kDomBootstrapJs =
 "    function flushAsync() {\n"
 "      for (let round = 0; round < 32; round++) {\n"
 "        let ran = false;\n"
+"        if (typeof globalThis.__rift_drain_microtasks === 'function') {\n"
+"          if (globalThis.__rift_drain_microtasks() > 0) ran = true;\n"
+"        }\n"
 "        for (const t of timers.slice()) {\n"
 "          if (!t.cancelled && t.delay <= 50) {\n"
 "            t.cancelled = true;\n"
 "            ran = true;\n"
 "            try { if (typeof t.fn === 'function') t.fn(); } catch (e) { errors.push(String(e)); }\n"
 "          }\n"
+"        }\n"
+"        if (typeof globalThis.__rift_drain_microtasks === 'function') {\n"
+"          if (globalThis.__rift_drain_microtasks() > 0) ran = true;\n"
 "        }\n"
 "        for (const obs of _observers) {\n"
 "          const recs = obs.takeRecords();\n"
@@ -694,13 +738,18 @@ static const char *kDomBootstrapJs =
 "        if (!ran) break;\n"
 "      }\n"
 "    }\n"
-"    // Execute inline <script> tags in document order\n"
+"    // Execute inline and external (<script src=...>) tags in document order\n"
 "    const scripts = doc.getElementsByTagName('script');\n"
 "    for (const sc of scripts) {\n"
 "      const t = (sc.getAttribute('type') || '').trim().toLowerCase();\n"
 "      if (t && t !== 'text/javascript' && t !== 'application/javascript' && t !== 'module') continue;\n"
-"      if (sc.hasAttribute('src')) continue;\n"
-"      const code = sc.textContent || '';\n"
+"      let code = '';\n"
+"      if (sc.hasAttribute('src')) {\n"
+"        const src = sc.getAttribute('src') || '';\n"
+"        if (Object.prototype.hasOwnProperty.call(extScripts, src)) code = String(extScripts[src] || '');\n"
+"      } else {\n"
+"        code = sc.textContent || '';\n"
+"      }\n"
 "      if (!code.trim()) continue;\n"
 "      try { (0, eval)(code); } catch (e) { errors.push(String(e && e.stack ? e.stack : e)); }\n"
 "    }\n"
@@ -751,7 +800,8 @@ static const char *kDomBootstrapJs =
 "      eval_result: evalResult,\n"
 "      console: logs,\n"
 "      errors: errors,\n"
-"      mutations: _mutationCount\n"
+"      mutations: _mutationCount,\n"
+"      pending_fetches: pendingFetches\n"
 "    });\n"
 "  };\n"
 "})(globalThis);\n";
@@ -781,6 +831,10 @@ const char *rift_qjs_run_page(const char *request_json) {
     JS_FreeRuntime(rt);
     return set_last_result("{\"ok\":false,\"error\":\"failed to create QuickJS-NG context\"}");
   }
+
+  JSValue global_init = JS_GetGlobalObject(ctx);
+  JS_SetPropertyStr(ctx, global_init, "__rift_drain_microtasks", JS_NewCFunction(ctx, js_drain_microtasks, "__rift_drain_microtasks", 0));
+  JS_FreeValue(ctx, global_init);
 
   JSValue boot = JS_Eval(ctx, kDomBootstrapJs, strlen(kDomBootstrapJs), "<rift-dom>", JS_EVAL_TYPE_GLOBAL);
   if (JS_IsException(boot)) {
