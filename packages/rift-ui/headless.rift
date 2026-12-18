@@ -1,0 +1,479 @@
+module headless
+
+import app
+import demo
+import display
+import layout
+import node
+import preview
+import spring
+import ssr
+import std_json
+import ttf
+
+/// Complete stateful headless driver for any `rift-ui` app (Rune-style agent control loop).
+type HeadlessSession<S> = record {
+  app_session: app.Session<S>
+  viewport: layout.Viewport
+  dark: Bool
+  scroll_y: I64
+  focus_action: Text
+  clock_ms: I64
+  springs: Map<Text, spring.SpringState>
+  font: Option<ttf.Font>
+}
+
+/// Starts a new headless interactive session for any `(initial, view)` `rift-ui` app.
+function start<S>(
+  initial: S,
+  view: fn(S) -> node.Node,
+  vp: layout.Viewport,
+  dark: Bool,
+  font_opt: Option<ttf.Font>
+) -> HeadlessSession<S> {
+  return HeadlessSession<S> {
+    app_session: app.start_session(initial, view),
+    viewport: vp,
+    dark: dark,
+    scroll_y: 0,
+    focus_action: "",
+    clock_ms: 0,
+    springs: map_empty(),
+    font: font_opt,
+  }
+}
+
+/// Computes the current pixel `LayoutTree` with font metrics and scroll offset.
+function current_layout<S>(hs: HeadlessSession<S>) -> layout.LayoutTree {
+  return layout.compute_with_font(hs.app_session.tree, hs.viewport, hs.font, hs.scroll_y)
+}
+
+/// Builds the current backend-agnostic `display.DisplayList` (shared by CPU PNG & native Metal host).
+function current_display_list<S>(hs: HeadlessSession<S>, highlight_issues: Bool) -> display.DisplayList {
+  return display.build_with_font(current_layout(hs), hs.dark, hs.focus_action, highlight_issues, hs.font)
+}
+
+/// Collects enabled interactive focus targets in tab order.
+function focusable_actions<S>(hs: HeadlessSession<S>) -> List<Text> {
+  const lt = current_layout(hs)
+  var out: List<Text> = []
+  for b in lt.boxes {
+    if b.is_interactive && !b.disabled && b.action_id != "" {
+      out = list_push(out, b.action_id)
+    }
+  }
+  return out
+}
+
+function apply_cmd<S>(hs: HeadlessSession<S>, cmd: app.Command) -> HeadlessSession<S> {
+  match cmd {
+    app.Command.Focus(target) => return HeadlessSession<S> { ..hs, focus_action: target }
+    app.Command.Batch(cmds) => {
+      var cur = hs
+      for c in cmds {
+        cur = apply_cmd(cur, c)
+      }
+      return cur
+    }
+    _ => return hs
+  }
+}
+
+/// Dispatches a `UiEvent` through the app's `update`/`view` and applies focus commands.
+function dispatch<S>(
+  hs: HeadlessSession<S>,
+  ev: app.UiEvent,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> HeadlessSession<S> {
+  const next_app = app.dispatch(hs.app_session, ev, update, view)
+  const next_hs = HeadlessSession<S> { ..hs, app_session: next_app }
+  return apply_cmd(next_hs, next_app.last_cmd)
+}
+
+/// Clicks an interactive control by its `action_id`.
+function click_id<S>(
+  hs: HeadlessSession<S>,
+  action_id: Text,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> HeadlessSession<S> {
+  const focused = HeadlessSession<S> { ..hs, focus_action: action_id }
+  return dispatch(focused, app.UiEvent.Click(action_id), update, view)
+}
+
+/// Performs pixel-level `(x, y)` hit testing and dispatches `Click`, `Toggle`, or focus on the hit widget.
+function click_xy<S>(
+  hs: HeadlessSession<S>,
+  x: I64,
+  y: I64,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> HeadlessSession<S> {
+  const lt = current_layout(hs)
+  match layout.hit_test(lt, x, y) {
+    None => return hs
+    Some(hit) => {
+      if hit.disabled || hit.action_id == "" {
+        return hs
+      }
+      const focused = HeadlessSession<S> { ..hs, focus_action: hit.action_id }
+      if hit.tag == "input" && hit.rect.w == 20 && hit.rect.h == 20 {
+        return dispatch(focused, app.UiEvent.Toggle(hit.action_id, !hit.checked), update, view)
+      }
+      if hit.tag == "input" {
+        return focused
+      }
+      return dispatch(focused, app.UiEvent.Click(hit.action_id), update, view)
+    }
+  }
+}
+
+/// Types `value` into `input_id` (or the currently focused control if `input_id == ""`).
+function type_text<S>(
+  hs: HeadlessSession<S>,
+  input_id: Text,
+  value: Text,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> HeadlessSession<S> {
+  const target = if input_id != "" { input_id } else { hs.focus_action }
+  if target == "" {
+    return hs
+  }
+  const focused = HeadlessSession<S> { ..hs, focus_action: target }
+  return dispatch(focused, app.UiEvent.Input(target, value), update, view)
+}
+
+/// Handles keyboard navigation (`Tab`, `Shift+Tab`, `Enter`, `Escape`, or forwards `KeyDown`).
+function press_key<S>(
+  hs: HeadlessSession<S>,
+  key: Text,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> HeadlessSession<S> {
+  if key == "Tab" || key == "Shift+Tab" {
+    const items = focusable_actions(hs)
+    const n = list_length(items)
+    if n == 0 {
+      return hs
+    }
+    var cur_idx = -1
+    var i = 0
+    while i < n {
+      if items[i] == hs.focus_action {
+        cur_idx = i
+        break
+      }
+      i += 1
+    }
+    const next_idx = if key == "Tab" {
+      if cur_idx < 0 { 0 } else { (cur_idx + 1) % n }
+    } else {
+      if cur_idx <= 0 { n - 1 } else { cur_idx - 1 }
+    }
+    return HeadlessSession<S> { ..hs, focus_action: items[next_idx] }
+  }
+  if key == "Escape" {
+    const lt = current_layout(hs)
+    for b in lt.boxes {
+      if b.is_modal && b.action_id != "" {
+        return dispatch(hs, app.UiEvent.Click(b.action_id), update, view)
+      }
+    }
+    return HeadlessSession<S> { ..hs, focus_action: "" }
+  }
+  if hs.focus_action == "" {
+    return hs
+  }
+  if key == "Enter" {
+    const lt = current_layout(hs)
+    for b in lt.boxes {
+      if b.action_id == hs.focus_action {
+        if b.tag == "button" {
+          return dispatch(hs, app.UiEvent.Click(hs.focus_action), update, view)
+        }
+        return dispatch(hs, app.UiEvent.KeyDown(hs.focus_action, "Enter"), update, view)
+      }
+    }
+  }
+  return dispatch(hs, app.UiEvent.KeyDown(hs.focus_action, key), update, view)
+}
+
+/// Scrolls active scroll viewports by `dy` pixels (clamped `>= 0`).
+function scroll_by<S>(hs: HeadlessSession<S>, dy: I64) -> HeadlessSession<S> {
+  return HeadlessSession<S> { ..hs, scroll_y: int_max(0, hs.scroll_y + dy) }
+}
+
+/// Sets or retargets a named spring animation on the session.
+function set_spring<S>(hs: HeadlessSession<S>, name: Text, target: F64) -> HeadlessSession<S> {
+  const next_st = match map_get(hs.springs, name) {
+    Some(cur) => spring.retarget(cur, target)
+    None => spring.retarget(spring.at_rest(0.0), target)
+  }
+  return HeadlessSession<S> { ..hs, springs: map_set(hs.springs, name, next_st) }
+}
+
+/// Advances deterministic animation clock by `dt_ms` and steps every active spring analytically.
+function advance_ms<S>(hs: HeadlessSession<S>, dt_ms: I64, cfg: spring.SpringConfig) -> HeadlessSession<S> {
+  const safe_dt = int_max(0, dt_ms)
+  var next_springs = hs.springs
+  for k in map_keys(hs.springs) {
+    match map_get(hs.springs, k) {
+      Some(st) => {
+        next_springs = map_set(next_springs, k, spring.step_spring(st, cfg, f64_of_int(safe_dt)))
+      }
+      None => {}
+    }
+  }
+  return HeadlessSession<S> {
+    ..hs,
+    clock_ms: hs.clock_ms + safe_dt,
+    springs: next_springs,
+  }
+}
+
+function issues_to_json(issues: List<node.AuditIssue>) -> Json {
+  var arr: List<Json> = []
+  for iss in issues {
+    arr = list_push(arr, std_json.object([
+      std_json.field("code", Json.Text(iss.code)),
+      std_json.field("path", Json.Text(iss.path)),
+      std_json.field("message", Json.Text(iss.message)),
+    ]))
+  }
+  return Json.Array(arr)
+}
+
+/// Returns a complete JSON snapshot (a11y tree, bounding boxes, focus, springs, and audit issues).
+function snapshot_json<S>(hs: HeadlessSession<S>) -> Json {
+  const lt = current_layout(hs)
+  const tree_issues = node.audit_tree(hs.app_session.tree)
+  const lay_issues = layout.audit_layout(lt)
+  var sp_fields: List<std_json.Field> = []
+  for k in map_keys(hs.springs) {
+    match map_get(hs.springs, k) {
+      Some(st) => {
+        sp_fields = list_push(sp_fields, std_json.field(k, std_json.object([
+          std_json.field("value", Json.Float(st.value)),
+          std_json.field("velocity", Json.Float(st.velocity)),
+          std_json.field("target", Json.Float(st.target)),
+          std_json.field("settled", Json.Bool(spring.is_settled(st, 0.05))),
+        ])))
+      }
+      None => {}
+    }
+  }
+  return std_json.object([
+    std_json.field("clock_ms", Json.Int(hs.clock_ms)),
+    std_json.field("dark", Json.Bool(hs.dark)),
+    std_json.field("focus", Json.Text(hs.focus_action)),
+    std_json.field("scroll_y", Json.Int(hs.scroll_y)),
+    std_json.field("a11y", Json.Text(ssr.render_a11y(hs.app_session.tree))),
+    std_json.field("layout", layout.layout_to_json(lt)),
+    std_json.field("tree_issues", issues_to_json(tree_issues)),
+    std_json.field("layout_issues", issues_to_json(lay_issues)),
+    std_json.field("springs", std_json.object(sp_fields)),
+  ])
+}
+
+/// Renders the current headless session directly to a PNG file using the shared Display List.
+function save_screenshot<S>(hs: HeadlessSession<S>, path: Text, scale: I64, highlight_issues: Bool) -> Result<I64, Text>
+effects { fs }
+{
+  const dl = current_display_list(hs, highlight_issues)
+  const canvas = preview.rasterize(dl, hs.font, scale)
+  const png = preview.encode_png(canvas)
+  file_write_bytes(path, png)?
+  return Ok(bytes_length(png))
+}
+
+type CommandReply<S> = record {
+  session: HeadlessSession<S>
+  reply: Json
+  done: Bool
+}
+
+/// Handles a single JSON agent command (`snapshot`, `click`, `click_xy`, `type`, `key`, `scroll`,
+/// `advance_ms`, `resize`, `theme`, `screenshot`, `display_list`, `quit`).
+function handle_command<S>(
+  hs0: HeadlessSession<S>,
+  raw_line: Text,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node
+) -> CommandReply<S>
+effects { fs }
+{
+  const parsed = match std_json.parse(raw_line) {
+    Ok(v) => v
+    Err(e) => {
+      return CommandReply<S> {
+        session: hs0,
+        reply: std_json.object([std_json.field("error", Json.Text(e))]),
+        done: false,
+      }
+    }
+  }
+  const op = option_unwrap_or(std_json.get_text(parsed, "op"), "")
+  if op == "quit" {
+    return CommandReply<S> {
+      session: hs0,
+      reply: std_json.object([std_json.field("ok", Json.Bool(true))]),
+      done: true,
+    }
+  }
+  if op == "snapshot" || op == "audit" {
+    return CommandReply<S> { session: hs0, reply: snapshot_json(hs0), done: false }
+  }
+  if op == "display_list" {
+    return CommandReply<S> { session: hs0, reply: display.to_json(current_display_list(hs0, false)), done: false }
+  }
+  if op == "click" {
+    const id = option_unwrap_or(std_json.get_text(parsed, "id"), "")
+    const hs1 = click_id(hs0, id, update, view)
+    return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+  }
+  if op == "click_xy" {
+    const x = option_unwrap_or(std_json.get_int(parsed, "x"), 0)
+    const y = option_unwrap_or(std_json.get_int(parsed, "y"), 0)
+    const hs1 = click_xy(hs0, x, y, update, view)
+    return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+  }
+  if op == "type" {
+    const id = option_unwrap_or(std_json.get_text(parsed, "id"), "")
+    const txt = option_unwrap_or(std_json.get_text(parsed, "text"), "")
+    const hs1 = type_text(hs0, id, txt, update, view)
+    return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+  }
+  if op == "key" {
+    const key = option_unwrap_or(std_json.get_text(parsed, "key"), "")
+    const hs1 = press_key(hs0, key, update, view)
+    return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+  }
+  if op == "scroll" {
+    const dy = option_unwrap_or(std_json.get_int(parsed, "dy"), 0)
+    const hs1 = scroll_by(hs0, dy)
+    return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+  }
+  if op == "advance_ms" {
+    const dt = option_unwrap_or(std_json.get_int(parsed, "dt"), 16)
+    const hs1 = advance_ms(hs0, dt, spring.snappy())
+    return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+  }
+  if op == "resize" {
+    const w = int_max(160, option_unwrap_or(std_json.get_int(parsed, "width"), hs0.viewport.width))
+    const h = int_max(160, option_unwrap_or(std_json.get_int(parsed, "height"), hs0.viewport.height))
+    const hs1 = HeadlessSession<S> { ..hs0, viewport: layout.card_viewport(w, h) }
+    return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+  }
+  if op == "theme" {
+    const dark = option_unwrap_or(std_json.get_bool(parsed, "dark"), hs0.dark)
+    const hs1 = HeadlessSession<S> { ..hs0, dark: dark }
+    return CommandReply<S> { session: hs1, reply: snapshot_json(hs1), done: false }
+  }
+  if op == "screenshot" {
+    const path = option_unwrap_or(std_json.get_text(parsed, "path"), "screenshot.png")
+    const scale = int_max(1, option_unwrap_or(std_json.get_int(parsed, "scale"), 2))
+    const hl = option_unwrap_or(std_json.get_bool(parsed, "highlight_issues"), true)
+    match save_screenshot(hs0, path, scale, hl) {
+      Ok(nbytes) => {
+        return CommandReply<S> {
+          session: hs0,
+          reply: std_json.object([
+            std_json.field("ok", Json.Bool(true)),
+            std_json.field("path", Json.Text(path)),
+            std_json.field("bytes", Json.Int(nbytes)),
+          ]),
+          done: false,
+        }
+      }
+      Err(e) => {
+        return CommandReply<S> {
+          session: hs0,
+          reply: std_json.object([std_json.field("error", Json.Text(e))]),
+          done: false,
+        }
+      }
+    }
+  }
+  return CommandReply<S> {
+    session: hs0,
+    reply: std_json.object([std_json.field("error", Json.Text(f"unknown op `{op}`"))]),
+    done: false,
+  }
+}
+
+/// Runs a newline-delimited JSON headless agent control server over stdin/stdout.
+function run_stdio_server<S>(
+  initial: S,
+  update: fn(S, app.UiEvent) -> app.Step<S>,
+  view: fn(S) -> node.Node,
+  vp: layout.Viewport,
+  dark: Bool
+) -> Unit
+effects { io, fs }
+{
+  const font_opt = ttf.load_system_sans()
+  var hs = start(initial, view, vp, dark, font_opt)
+  while true {
+    match read_line() {
+      None => break
+      Some(line) => {
+        const trimmed = text_trim(line)
+        if trimmed == "" {
+          continue
+        }
+        const res = handle_command(hs, trimmed, update, view)
+        hs = res.session
+        print(std_json.stringify(res.reply))
+        if res.done {
+          break
+        }
+      }
+    }
+  }
+}
+
+/// Entrypoint to run the `demo` app as an interactive headless agent server over stdio.
+function serve_demo() -> Unit
+effects { io, fs }
+{
+  run_stdio_server(demo.init_state(), demo.update, demo.view, layout.card_viewport(520, 360), true)
+}
+
+function verify_headless_session() -> Bool
+example verify_headless_session()
+{
+  const no_font: Option<ttf.Font> = None
+  var hs = start(demo.init_state(), demo.view, layout.card_viewport(520, 360), true, no_font)
+  // 1. Tab focuses the text input (`task:draft`), typing sets draft, Enter adds the task!
+  hs = press_key(hs, "Tab", demo.update, demo.view)
+  if hs.focus_action != "task:draft" {
+    return false
+  }
+  hs = type_text(hs, "", "Added via headless keyboard", demo.update, demo.view)
+  hs = press_key(hs, "Enter", demo.update, demo.view)
+  if list_length(hs.app_session.state.tasks) != 3 {
+    return false
+  }
+  // 2. Click pixel coordinates of the `filter:done` button via real hit_test!
+  const lt = current_layout(hs)
+  var click_x = -1
+  var click_y = -1
+  for b in lt.boxes {
+    if b.action_id == "filter:done" {
+      click_x = b.rect.x + b.rect.w / 2
+      click_y = b.rect.y + b.rect.h / 2
+    }
+  }
+  if click_x < 0 {
+    return false
+  }
+  hs = click_xy(hs, click_x, click_y, demo.update, demo.view)
+  // 3. Step an analytic spring deterministically
+  hs = set_spring(hs, "modal_y", 1.0)
+  hs = advance_ms(hs, 80, spring.snappy())
+  const snap = snapshot_json(hs)
+  return std_json.get_int(snap, "clock_ms") == Some(80) &&
+  text_contains(option_unwrap_or(std_json.get_text(snap, "a11y"), ""), "Prove stop sites")
+}

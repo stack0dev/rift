@@ -1,0 +1,125 @@
+module spring
+
+/// Physical spring parameters (`stiffness > 0`, `damping >= 0`, `mass > 0`).
+type SpringConfig = record {
+  stiffness: F64
+  damping: F64
+  mass: F64
+}
+
+/// Velocity-preserving spring animation state.
+type SpringState = record {
+  value: F64
+  velocity: F64
+  target: F64
+}
+
+function snappy() -> SpringConfig {
+  return SpringConfig { stiffness: 380.0, damping: 32.0, mass: 1.0 }
+}
+
+function smooth() -> SpringConfig {
+  return SpringConfig { stiffness: 220.0, damping: 28.0, mass: 1.0 }
+}
+
+function bouncy() -> SpringConfig {
+  return SpringConfig { stiffness: 300.0, damping: 16.0, mass: 1.0 }
+}
+
+function gentle() -> SpringConfig {
+  return SpringConfig { stiffness: 120.0, damping: 22.0, mass: 1.0 }
+}
+
+function at_rest(v: F64) -> SpringState {
+  return SpringState { value: v, velocity: 0.0, target: v }
+}
+
+/// Updates the spring's target while preserving current position and velocity (interruptible).
+function retarget(st: SpringState, new_target: F64) -> SpringState {
+  return SpringState { ..st, target: new_target }
+}
+
+function fabs(v: F64) -> F64 {
+  return if v < 0.0 { -v } else { v }
+}
+
+/// Returns true when both displacement and velocity are within `eps`.
+function is_settled(st: SpringState, eps: F64) -> Bool {
+  return fabs(st.value - st.target) <= eps && fabs(st.velocity) <= eps
+}
+
+/// Exact closed-form analytic solution for a damped harmonic oscillator over `dt_ms` milliseconds.
+/// Zero numerical drift and completely invariant to timestep subdivision.
+function step_spring(st: SpringState, cfg: SpringConfig, dt_ms: F64) -> SpringState {
+  if dt_ms <= 0.0 || cfg.stiffness <= 0.0 || cfg.mass <= 0.0 {
+    return st
+  }
+  const dt = dt_ms / 1000.0
+  const x0 = st.value - st.target
+  const v0 = st.velocity
+  const w0 = f64_sqrt(cfg.stiffness / cfg.mass)
+  const zeta = cfg.damping / (2.0 * f64_sqrt(cfg.stiffness * cfg.mass))
+
+  if zeta < 0.9999 {
+    // Underdamped: decaying sinusoid
+    const wd = w0 * f64_sqrt(1.0 - zeta * zeta)
+    const decay = f64_exp(-zeta * w0 * dt)
+    const c1 = x0
+    const c2 = (v0 + zeta * w0 * x0) / wd
+    const cos_t = f64_cos(wd * dt)
+    const sin_t = f64_sin(wd * dt)
+    const x = decay * (c1 * cos_t + c2 * sin_t)
+    const v = decay * ((c2 * wd - c1 * zeta * w0) * cos_t - (c1 * wd + c2 * zeta * w0) * sin_t)
+    return SpringState { value: st.target + x, velocity: v, target: st.target }
+  }
+
+  if zeta <= 1.0001 {
+    // Critically damped
+    const decay = f64_exp(-w0 * dt)
+    const c1 = x0
+    const c2 = v0 + w0 * x0
+    const x = decay * (c1 + c2 * dt)
+    const v = decay * (c2 - w0 * (c1 + c2 * dt))
+    return SpringState { value: st.target + x, velocity: v, target: st.target }
+  }
+
+  // Overdamped
+  const sq = f64_sqrt(zeta * zeta - 1.0)
+  const r1 = -w0 * (zeta - sq)
+  const r2 = -w0 * (zeta + sq)
+  const c2 = (v0 - r1 * x0) / (r2 - r1)
+  const c1 = x0 - c2
+  const e1 = f64_exp(r1 * dt)
+  const e2 = f64_exp(r2 * dt)
+  const x = c1 * e1 + c2 * e2
+  const v = c1 * r1 * e1 + c2 * r2 * e2
+  return SpringState { value: st.target + x, velocity: v, target: st.target }
+}
+
+function verify_analytic_springs() -> Bool
+example verify_analytic_springs()
+{
+  // 1. Step-size invariance: 1 x 200ms == 20 x 10ms for underdamped bouncy spring
+  const start = retarget(at_rest(0.0), 100.0)
+  const big = step_spring(start, bouncy(), 200.0)
+  var stepped = start
+  var i = 0
+  while i < 20 {
+    stepped = step_spring(stepped, bouncy(), 10.0)
+    i += 1
+  }
+  if fabs(big.value - stepped.value) > 0.0001 || fabs(big.velocity - stepped.velocity) > 0.001 {
+    return false
+  }
+  // 2. Convergence across underdamped, critically damped, and overdamped
+  const s_under = step_spring(start, bouncy(), 2000.0)
+  const s_crit = step_spring(start, SpringConfig { stiffness: 100.0, damping: 20.0, mass: 1.0 }, 2000.0)
+  const s_over = step_spring(start, SpringConfig { stiffness: 100.0, damping: 35.0, mass: 1.0 }, 4000.0)
+  if !is_settled(s_under, 0.01) || !is_settled(s_crit, 0.01) || !is_settled(s_over, 0.01) {
+    return false
+  }
+  // 3. Interruptible retargeting preserves velocity mid-flight
+  const mid = step_spring(start, snappy(), 60.0)
+  const interrupted = retarget(mid, 0.0)
+  return mid.velocity > 0.0 && interrupted.velocity == mid.velocity && interrupted.value == mid.value
+}

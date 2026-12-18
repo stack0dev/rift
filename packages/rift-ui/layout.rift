@@ -1,0 +1,1108 @@
+module layout
+
+import node
+import std_json
+import style
+import ttf
+
+/// Target viewport dimensions for headless layout computation and verification.
+type Viewport = record {
+  width: I64
+  height: I64
+  mobile: Bool
+}
+
+/// Axis-aligned pixel rectangle in viewport coordinates.
+type Rect = record {
+  x: I64
+  y: I64
+  w: I64
+  h: I64
+}
+
+/// Computed layout box for a single rendered element in a `rift-ui` tree.
+type LayoutBox = record {
+  id: I64
+  parent: I64
+  tag: Text
+  key: Text
+  path: Text
+  role: Text
+  tone: Text
+  text: Text
+  lines: List<Text>
+  font_px: I64
+  placeholder: Text
+  action_id: Text
+  checked: Bool
+  disabled: Bool
+  selected: Bool
+  progress_pct: I64
+  rect: Rect
+  radius: I64
+  bordered: Bool
+  is_interactive: Bool
+  is_modal: Bool
+  scrolls_y: Bool
+  scroll_offset_y: I64
+  children: List<I64>
+}
+
+/// Complete laid-out tree for a `Viewport`, suitable for hit-testing, auditing, and rendering.
+type LayoutTree = record {
+  viewport: Viewport
+  boxes: List<LayoutBox>
+  root: I64
+}
+
+function mobile_viewport() -> Viewport {
+  return Viewport { width: 390, height: 844, mobile: true }
+}
+
+function tablet_viewport() -> Viewport {
+  return Viewport { width: 768, height: 1024, mobile: false }
+}
+
+function desktop_viewport() -> Viewport {
+  return Viewport { width: 1280, height: 800, mobile: false }
+}
+
+function card_viewport(w: I64, h: I64) -> Viewport {
+  return Viewport { width: w, height: h, mobile: w <= 480 }
+}
+
+type ParsedBox = record {
+  is_row: Bool
+  is_grid: Bool
+  grid_cols: I64
+  wrap: Bool
+  gap: I64
+  pad: I64
+  align: Text
+  justify: Text
+  radius: I64
+  bordered: Bool
+  full_width: Bool
+  flex_grow: Bool
+  scrolls_y: Bool
+}
+
+function parse_px(raw: Text) -> I64 {
+  const s = text_trim(raw)
+  const clean = if text_ends_with(s, "px") {
+    text_slice(s, 0, text_length(s) - 2)
+  } else {
+    s
+  }
+  return option_unwrap_or(int_of_text(clean), 0)
+}
+
+function parse_box_style(attrs: List<node.Attr>) -> ParsedBox {
+  var is_row = false
+  var is_grid = false
+  const grid_cols = option_unwrap_or(int_of_text(option_unwrap_or(node.get_attr(attrs, "data-cols"), "1")), 1)
+  var wrap = false
+  var gap = 0
+  var pad = 0
+  var align = "stretch"
+  var justify = "flex-start"
+  var radius = 0
+  var bordered = false
+  var full_width = false
+  var flex_grow = false
+  var scrolls_y = false
+
+  match node.get_attr(attrs, "style") {
+    Some(css) => {
+      for decl in text_split(css, ";") {
+        const d = text_trim(decl)
+        if d == "" {
+          continue
+        }
+        match text_find(d, ":") {
+          Some(colon) => {
+            const prop = text_lower_ascii(text_trim(text_slice(d, 0, colon)))
+            const val = text_lower_ascii(text_trim(text_slice(d, colon + 1, text_length(d))))
+            if prop == "display" && val == "grid" {
+              is_grid = true
+            } else if prop == "flex-direction" {
+              is_row = val == "row"
+            } else if prop == "flex-wrap" && val == "wrap" {
+              wrap = true
+            } else if prop == "gap" {
+              gap = parse_px(val)
+            } else if prop == "padding" {
+              pad = parse_px(val)
+            } else if prop == "align-items" {
+              align = val
+            } else if prop == "justify-content" {
+              justify = val
+            } else if prop == "border-radius" {
+              radius = parse_px(val)
+            } else if prop == "border" {
+              bordered = val != "none" && val != "0"
+            } else if prop == "width" && val == "100%" {
+              full_width = true
+            } else if prop == "flex" && val == "1" {
+              flex_grow = true
+            } else if prop == "overflow-y" && (val == "auto" || val == "scroll") {
+              scrolls_y = true
+            }
+          }
+          None => {}
+        }
+      }
+    }
+    None => {}
+  }
+
+  return ParsedBox {
+    is_row: is_row,
+    is_grid: is_grid,
+    grid_cols: int_max(1, grid_cols),
+    wrap: wrap,
+    gap: gap,
+    pad: pad,
+    align: align,
+    justify: justify,
+    radius: radius,
+    bordered: bordered,
+    full_width: full_width,
+    flex_grow: flex_grow,
+    scrolls_y: scrolls_y,
+  }
+}
+
+/// Measures text width in pixels using real TrueType metrics when `font_opt` is `Some`,
+/// or accurate proportional sans-serif estimates when `None`.
+function measure_text_px(s: Text, px_size: I64, font_opt: Option<ttf.Font>) -> I64 {
+  if text_length(s) == 0 {
+    return 0
+  }
+  match font_opt {
+    Some(f) => return int_of_f64(f64_ceil(ttf.measure_text(f, s, f64_of_int(px_size))))
+    None => {
+      // Proportional estimate (~0.56 * px_size average width per char)
+      const fpx = f64_of_int(px_size)
+      var total = 0.0
+      for cp in text_codes(s) {
+        if cp == 32 {
+          total += fpx * 0.28
+        } else if cp == 105 || cp == 108 || cp == 106 || cp == 73 || cp == 33 || cp == 46 || cp == 44 || cp == 58 || cp == 59 {
+          total += fpx * 0.28
+        } else if cp == 109 || cp == 119 || cp == 77 || cp == 87 {
+          total += fpx * 0.84
+        } else if cp >= 65 && cp <= 90 {
+          total += fpx * 0.66
+        } else {
+          total += fpx * 0.54
+        }
+      }
+      return int_of_f64(f64_ceil(total))
+    }
+  }
+}
+
+/// Backwards-compatible width helper used by legacy callers.
+function text_width_px(s: Text, scale: I64) -> I64 {
+  return measure_text_px(s, 13 * int_max(1, scale), None)
+}
+
+/// Word-wraps `text` into lines that fit within `max_w` pixels.
+function wrap_text_lines(text: Text, px_size: I64, max_w: I64, font_opt: Option<ttf.Font>) -> List<Text> {
+  if text == "" {
+    return []
+  }
+  if max_w <= 0 || measure_text_px(text, px_size, font_opt) <= max_w {
+    return [text]
+  }
+  const words = text_split(text, " ")
+  var lines: List<Text> = []
+  var cur = ""
+  for w in words {
+    if w == "" {
+      continue
+    }
+    if cur == "" {
+      cur = w
+    } else {
+      const cand = cur + " " + w
+      if measure_text_px(cand, px_size, font_opt) <= max_w {
+        cur = cand
+      } else {
+        lines = list_push(lines, cur)
+        cur = w
+      }
+    }
+  }
+  if cur != "" {
+    lines = list_push(lines, cur)
+  }
+  return lines
+}
+
+function heading_px(tag: Text) -> I64 {
+  if tag == "h1" { return 26 }
+  if tag == "h2" { return 21 }
+  if tag == "h3" { return 17 }
+  return 15
+}
+
+function line_height_for(px_size: I64) -> I64 {
+  return int_max(px_size + 4, (px_size * 14) / 10)
+}
+
+function is_heading(tag: Text) -> Bool {
+  return tag == "h1" || tag == "h2" || tag == "h3" || tag == "h4" || tag == "h5" || tag == "h6"
+}
+
+function is_interactive_elem(tag: Text, attrs: List<node.Attr>) -> Bool {
+  if tag == "button" || tag == "input" {
+    return true
+  }
+  match node.get_attr(attrs, "data-action") {
+    Some(v) => {
+      if v != "" { return true }
+    }
+    None => {}
+  }
+  return false
+}
+
+function action_id_of(attrs: List<node.Attr>) -> Text {
+  match node.get_attr(attrs, "data-action") {
+    Some(v) => {
+      if v != "" { return v }
+    }
+    None => {}
+  }
+  match node.get_attr(attrs, "data-input") {
+    Some(v) => {
+      if v != "" { return v }
+    }
+    None => {}
+  }
+  match node.get_attr(attrs, "data-toggle") {
+    Some(v) => {
+      if v != "" { return v }
+    }
+    None => {}
+  }
+  match node.get_attr(attrs, "data-close-action") {
+    Some(v) => {
+      if v != "" { return v }
+    }
+    None => {}
+  }
+  return ""
+}
+
+type Size = record {
+  w: I64
+  h: I64
+}
+
+function is_text_input_node(n: node.Node) -> Bool {
+  match n {
+    node.Node.Elem(tag, _, attrs, _) => {
+      if tag != "input" {
+        return false
+      }
+      return option_unwrap_or(node.get_attr(attrs, "type"), "text") != "checkbox"
+    }
+    _ => return false
+  }
+}
+
+/// Computes intrinsic `(width, height)` of `n` given available width `avail_w` and optional TTF font.
+function measure_node(n: node.Node, avail_w: I64, font_opt: Option<ttf.Font>) -> Size {
+  match n {
+    node.Node.Empty => return Size { w: 0, h: 0 }
+    node.Node.Text(s) => {
+      const lines = wrap_text_lines(s, 14, avail_w, font_opt)
+      var max_lw = 0
+      for l in lines {
+        const lw = measure_text_px(l, 14, font_opt)
+        if lw > max_lw { max_lw = lw }
+      }
+      return Size { w: max_lw, h: int_max(1, list_length(lines)) * line_height_for(14) }
+    }
+    node.Node.Elem(tag, _, attrs, children) => {
+      const role = option_unwrap_or(node.get_attr(attrs, "data-role"), "")
+      if tag == "hr" || role == "divider" {
+        return Size { w: int_max(1, avail_w), h: 1 }
+      }
+      if is_heading(tag) {
+        const txt = node.visible_text(n)
+        const px = heading_px(tag)
+        const lines = wrap_text_lines(txt, px, avail_w, font_opt)
+        var max_lw = 0
+        for l in lines {
+          const lw = measure_text_px(l, px, font_opt)
+          if lw > max_lw { max_lw = lw }
+        }
+        return Size { w: max_lw, h: int_max(1, list_length(lines)) * line_height_for(px) }
+      }
+      if role == "badge" {
+        const txt = node.visible_text(n)
+        return Size { w: measure_text_px(txt, 12, font_opt) + 20, h: 24 }
+      }
+      if role == "toast" {
+        const txt = node.visible_text(n)
+        const lines = wrap_text_lines(txt, 13, int_max(80, avail_w - 28), font_opt)
+        return Size { w: int_max(120, avail_w), h: int_max(1, list_length(lines)) * line_height_for(13) + 18 }
+      }
+      if tag == "p" || role == "paragraph" {
+        const txt = node.visible_text(n)
+        const lines = wrap_text_lines(txt, 14, avail_w, font_opt)
+        var max_lw = 0
+        for l in lines {
+          const lw = measure_text_px(l, 14, font_opt)
+          if lw > max_lw { max_lw = lw }
+        }
+        return Size { w: max_lw, h: int_max(1, list_length(lines)) * line_height_for(14) }
+      }
+      if tag == "span" {
+        const txt = node.visible_text(n)
+        return Size { w: measure_text_px(txt, 14, font_opt), h: line_height_for(14) }
+      }
+      if tag == "button" {
+        const txt = node.visible_text(n)
+        const h = if role == "tab" { 34 } else { 36 }
+        const px_pad = if role == "tab" { 24 } else { 28 }
+        return Size { w: int_max(48, measure_text_px(txt, 13, font_opt) + px_pad), h: h }
+      }
+      if tag == "input" {
+        const itype = option_unwrap_or(node.get_attr(attrs, "type"), "text")
+        if itype == "checkbox" {
+          return Size { w: 20, h: 20 }
+        }
+        const val = option_unwrap_or(node.get_attr(attrs, "value"), "")
+        const ph = option_unwrap_or(node.get_attr(attrs, "placeholder"), "")
+        const shown = if text_length(val) > 0 { val } else { ph }
+        const intrinsic_w = int_max(180, measure_text_px(shown, 14, font_opt) + 26)
+        return Size { w: int_min(int_max(120, avail_w), intrinsic_w), h: 36 }
+      }
+      if role == "progress" {
+        return Size { w: int_max(120, avail_w), h: 22 }
+      }
+      if tag == "dialog" || role == "modal" {
+        const modal_w = int_min(440, int_max(220, avail_w - 32))
+        const inner_w = int_max(160, modal_w - 32)
+        var total_h = 32
+        var visible_count = 0
+        for ch in children {
+          match ch {
+            node.Node.Empty => {}
+            _ => {
+              const cs = measure_node(ch, inner_w, font_opt)
+              total_h += cs.h
+              if visible_count > 0 {
+                total_h += 12
+              }
+              visible_count += 1
+            }
+          }
+        }
+        return Size { w: modal_w, h: int_max(80, total_h) }
+      }
+
+      // Container: grid, row (wrapping or single-line), or column
+      const box = parse_box_style(attrs)
+      const border_px = if box.bordered { 2 } else { 0 }
+      const inner_avail = int_max(0, avail_w - box.pad * 2 - border_px)
+
+      if box.is_grid {
+        const cols = box.grid_cols
+        const col_w = int_max(1, (inner_avail - box.gap * (cols - 1)) / cols)
+        var total_h = 0
+        var row_h = 0
+        var col_i = 0
+        var row_count = 0
+        for ch in children {
+          match ch {
+            node.Node.Empty => {}
+            _ => {
+              const cs = measure_node(ch, col_w, font_opt)
+              if cs.h > row_h { row_h = cs.h }
+              col_i += 1
+              if col_i == cols {
+                if row_count > 0 { total_h += box.gap }
+                total_h += row_h
+                row_count += 1
+                row_h = 0
+                col_i = 0
+              }
+            }
+          }
+        }
+        if col_i > 0 {
+          if row_count > 0 { total_h += box.gap }
+          total_h += row_h
+        }
+        return Size { w: int_max(avail_w, box.pad * 2 + border_px), h: total_h + box.pad * 2 + border_px }
+      }
+
+      var visible_sizes: List<Size> = []
+      for ch in children {
+        match ch {
+          node.Node.Empty => {}
+          _ => {
+            visible_sizes = list_push(visible_sizes, measure_node(ch, inner_avail, font_opt))
+          }
+        }
+      }
+      const k = list_length(visible_sizes)
+      const total_gap = if k > 1 { box.gap * (k - 1) } else { 0 }
+
+      if box.is_row {
+        if box.wrap {
+          var line_w = 0
+          var line_h = 0
+          var total_h = 0
+          var max_w = 0
+          var line_count = 0
+          for s in visible_sizes {
+            const need_w = if line_w == 0 { s.w } else { line_w + box.gap + s.w }
+            if line_w > 0 && need_w > inner_avail {
+              if line_count > 0 { total_h += box.gap }
+              total_h += line_h
+              if line_w > max_w { max_w = line_w }
+              line_count += 1
+              line_w = s.w
+              line_h = s.h
+            } else {
+              line_w = need_w
+              if s.h > line_h { line_h = s.h }
+            }
+          }
+          if line_w > 0 {
+            if line_count > 0 { total_h += box.gap }
+            total_h += line_h
+            if line_w > max_w { max_w = line_w }
+          }
+          return Size {
+            w: int_max(max_w + box.pad * 2 + border_px, avail_w),
+            h: total_h + box.pad * 2 + border_px,
+          }
+        }
+        var sum_w = total_gap
+        var max_h = 0
+        for s in visible_sizes {
+          sum_w += s.w
+          if s.h > max_h { max_h = s.h }
+        }
+        const raw_w = sum_w + box.pad * 2 + border_px
+        const final_w = if box.full_width || box.justify == "space-between" {
+          int_max(raw_w, avail_w)
+        } else {
+          raw_w
+        }
+        return Size { w: final_w, h: max_h + box.pad * 2 + border_px }
+      }
+
+      // Column container
+      var max_w = 0
+      var sum_h = total_gap
+      for s in visible_sizes {
+        if s.w > max_w { max_w = s.w }
+        sum_h += s.h
+      }
+      const raw_w = max_w + box.pad * 2 + border_px
+      const final_w = if box.full_width || box.align == "stretch" || role == "card" || role == "safe-area" || role == "scroll" {
+        int_max(raw_w, avail_w)
+      } else {
+        raw_w
+      }
+      return Size { w: final_w, h: sum_h + box.pad * 2 + border_px }
+    }
+  }
+}
+
+type BuildAcc = record {
+  boxes: List<LayoutBox>
+  id: I64
+}
+
+function layout_node(
+  n: node.Node,
+  parent_id: I64,
+  path: Text,
+  x: I64,
+  y: I64,
+  avail_w: I64,
+  avail_h: I64,
+  vp: Viewport,
+  font_opt: Option<ttf.Font>,
+  scroll_y: I64,
+  boxes0: List<LayoutBox>
+) -> BuildAcc {
+  match n {
+    node.Node.Empty => return BuildAcc { boxes: boxes0, id: -1 }
+    node.Node.Text(s) => {
+      const lines = wrap_text_lines(s, 14, avail_w, font_opt)
+      const sz = measure_node(n, avail_w, font_opt)
+      const id = list_length(boxes0)
+      const b = LayoutBox {
+        id: id,
+        parent: parent_id,
+        tag: "#text",
+        key: "",
+        path: path + "/#text",
+        role: "text",
+        tone: "neutral",
+        text: s,
+        lines: lines,
+        font_px: 14,
+        placeholder: "",
+        action_id: "",
+        checked: false,
+        disabled: false,
+        selected: false,
+        progress_pct: 0,
+        rect: Rect { x: x, y: y, w: sz.w, h: sz.h },
+        radius: 0,
+        bordered: false,
+        is_interactive: false,
+        is_modal: false,
+        scrolls_y: false,
+        scroll_offset_y: 0,
+        children: [],
+      }
+      return BuildAcc { boxes: list_push(boxes0, b), id: id }
+    }
+    node.Node.Elem(tag, key, attrs, children) => {
+      const cur_path = if text_length(key) > 0 { f"{path}/{tag}#{key}" } else { f"{path}/{tag}" }
+      const role = option_unwrap_or(node.get_attr(attrs, "data-role"), "")
+      const tone = option_unwrap_or(node.get_attr(attrs, "data-tone"), "neutral")
+      const box_style = parse_box_style(attrs)
+      const is_modal = tag == "dialog" || role == "modal"
+
+      const measured = measure_node(n, avail_w, font_opt)
+      var bw = measured.w
+      var bh = measured.h
+      var bx = x
+      var by = y
+
+      if role == "safe-area" {
+        bw = vp.width
+        bh = vp.height
+        bx = 0
+        by = 0
+      } else if is_modal {
+        bw = measured.w
+        bh = measured.h
+        bx = (vp.width - bw) / 2
+        by = (vp.height - bh) / 2
+      } else if is_text_input_node(n) && avail_w > bw {
+        bw = avail_w
+      } else if box_style.flex_grow && avail_h > bh {
+        bh = avail_h
+      } else if (role == "row" || role == "grid") && avail_w > bw {
+        if parent_id >= 0 && parent_id < list_length(boxes0) {
+          if boxes0[parent_id].role != "row" {
+            bw = avail_w
+          }
+        }
+      }
+
+      var pct = 0
+      if role == "progress" {
+        const cur_v = option_unwrap_or(int_of_text(option_unwrap_or(node.get_attr(attrs, "data-value"), "0")), 0)
+        const max_v = int_max(1, option_unwrap_or(int_of_text(option_unwrap_or(node.get_attr(attrs, "data-max"), "1")), 1))
+        pct = node.progress_pct(int_max(0, int_min(max_v, cur_v)), max_v)
+      }
+
+      const txt = if tag == "input" {
+        option_unwrap_or(node.get_attr(attrs, "value"), "")
+      } else if is_heading(tag) || tag == "span" || tag == "p" || tag == "button" || role == "badge" || role == "progress" || role == "toast" || role == "paragraph" {
+        node.visible_text(n)
+      } else {
+        ""
+      }
+
+      const fpx = if is_heading(tag) {
+        heading_px(tag)
+      } else if role == "badge" {
+        12
+      } else if tag == "button" || role == "toast" {
+        13
+      } else {
+        14
+      }
+
+      const wrapped = if is_heading(tag) || tag == "p" || role == "paragraph" {
+        wrap_text_lines(txt, fpx, avail_w, font_opt)
+      } else if role == "toast" {
+        wrap_text_lines(txt, fpx, int_max(80, bw - 28), font_opt)
+      } else if txt != "" {
+        [txt]
+      } else {
+        []
+      }
+
+      const radius = if box_style.radius > 0 {
+        box_style.radius
+      } else if is_modal {
+        14
+      } else if role == "badge" {
+        12
+      } else if role == "toast" {
+        10
+      } else if tag == "button" || tag == "input" || role == "progress" {
+        8
+      } else {
+        0
+      }
+      const bordered = box_style.bordered || is_modal || tag == "input" || role == "toast" || (tag == "button" && tone == "muted")
+
+      const my_id = list_length(boxes0)
+      const placeholder_box = LayoutBox {
+        id: my_id,
+        parent: parent_id,
+        tag: tag,
+        key: key,
+        path: cur_path,
+        role: role,
+        tone: tone,
+        text: txt,
+        lines: wrapped,
+        font_px: fpx,
+        placeholder: option_unwrap_or(node.get_attr(attrs, "placeholder"), ""),
+        action_id: action_id_of(attrs),
+        checked: node.get_attr(attrs, "checked") == Some("true"),
+        disabled: node.get_attr(attrs, "disabled") == Some("true"),
+        selected: node.get_attr(attrs, "aria-selected") == Some("true") || node.get_attr(attrs, "aria-pressed") == Some("true"),
+        progress_pct: pct,
+        rect: Rect { x: bx, y: by, w: bw, h: bh },
+        radius: radius,
+        bordered: bordered,
+        is_interactive: is_interactive_elem(tag, attrs),
+        is_modal: is_modal,
+        scrolls_y: box_style.scrolls_y,
+        scroll_offset_y: if box_style.scrolls_y { scroll_y } else { 0 },
+        children: [],
+      }
+      var boxes = list_push(boxes0, placeholder_box)
+
+      // Leaf primitives do not lay out child boxes
+      if tag == "hr" || role == "divider" || is_heading(tag) || tag == "span" || tag == "p" || role == "paragraph" || tag == "button" || tag == "input" || role == "badge" || role == "progress" || role == "toast" {
+        return BuildAcc { boxes: boxes, id: my_id }
+      }
+
+      const pad = if is_modal { 20 } else { box_style.pad }
+      const gap = if is_modal { 12 } else { box_style.gap }
+      const border_px = if bordered { 1 } else { 0 }
+      const inner_x = bx + pad + border_px
+      const inner_y = by + pad + border_px - (if box_style.scrolls_y { scroll_y } else { 0 })
+      const inner_w = int_max(0, bw - (pad + border_px) * 2)
+      const inner_h = int_max(0, bh - (pad + border_px) * 2)
+
+      var vis_kids: List<node.Node> = []
+      for ch in children {
+        match ch {
+          node.Node.Empty => {}
+          _ => {
+            vis_kids = list_push(vis_kids, ch)
+          }
+        }
+      }
+      const nkids = list_length(vis_kids)
+      var child_ids: List<I64> = []
+
+      if box_style.is_grid && !is_modal {
+        const cols = box_style.grid_cols
+        const col_w = int_max(1, (inner_w - gap * (cols - 1)) / cols)
+        var cursor_y = inner_y
+        var i = 0
+        while i < nkids {
+          var row_h = 0
+          var c = 0
+          while c < cols && i + c < nkids {
+            const sz = measure_node(vis_kids[i + c], col_w, font_opt)
+            if sz.h > row_h { row_h = sz.h }
+            c += 1
+          }
+          c = 0
+          while c < cols && i + c < nkids {
+            const cx = inner_x + c * (col_w + gap)
+            const sub = layout_node(
+              vis_kids[i + c],
+              my_id,
+              f"{cur_path}[{i + c}]",
+              cx,
+              cursor_y,
+              col_w,
+              row_h,
+              vp,
+              font_opt,
+              0,
+              boxes
+            )
+            boxes = sub.boxes
+            if sub.id >= 0 {
+              child_ids = list_push(child_ids, sub.id)
+            }
+            c += 1
+          }
+          cursor_y += row_h + gap
+          i += cols
+        }
+      } else if box_style.is_row && !is_modal {
+        if box_style.wrap {
+          var cursor_x = inner_x
+          var cursor_y = inner_y
+          var line_h = 0
+          var k = 0
+          while k < nkids {
+            const sz = measure_node(vis_kids[k], inner_w, font_opt)
+            if cursor_x > inner_x && cursor_x + sz.w > inner_x + inner_w {
+              cursor_x = inner_x
+              cursor_y += line_h + gap
+              line_h = 0
+            }
+            const sub = layout_node(
+              vis_kids[k],
+              my_id,
+              f"{cur_path}[{k}]",
+              cursor_x,
+              cursor_y,
+              sz.w,
+              sz.h,
+              vp,
+              font_opt,
+              0,
+              boxes
+            )
+            boxes = sub.boxes
+            if sub.id >= 0 {
+              child_ids = list_push(child_ids, sub.id)
+            }
+            if sz.h > line_h { line_h = sz.h }
+            cursor_x += sz.w + gap
+            k += 1
+          }
+        } else {
+          var kid_sizes: List<Size> = []
+          var fixed_w = 0
+          var input_count = 0
+          for ch in vis_kids {
+            const sz = measure_node(ch, inner_w, font_opt)
+            kid_sizes = list_push(kid_sizes, sz)
+            if is_text_input_node(ch) {
+              input_count += 1
+            } else {
+              fixed_w += sz.w
+            }
+          }
+          const total_gap = if nkids > 1 { gap * (nkids - 1) } else { 0 }
+          var total_w = total_gap
+          var max_h = 0
+          var i = 0
+          while i < nkids {
+            var sz = kid_sizes[i]
+            if is_text_input_node(vis_kids[i]) && input_count == 1 {
+              const rem_w = inner_w - fixed_w - total_gap
+              if rem_w > 80 {
+                sz = Size { ..sz, w: rem_w }
+                kid_sizes = list_set(kid_sizes, i, sz)
+              }
+            }
+            total_w += sz.w
+            if sz.h > max_h { max_h = sz.h }
+            i += 1
+          }
+
+          const free_x = int_max(0, inner_w - total_w)
+          var cursor_x = inner_x
+          var extra_gap = gap
+          if box_style.justify == "center" {
+            cursor_x = inner_x + free_x / 2
+          } else if box_style.justify == "flex-end" {
+            cursor_x = inner_x + free_x
+          } else if box_style.justify == "space-between" && nkids > 1 {
+            extra_gap = gap + free_x / (nkids - 1)
+          }
+
+          var k = 0
+          while k < nkids {
+            const sz = kid_sizes[k]
+            var cy = inner_y
+            if box_style.align == "center" {
+              cy = inner_y + (max_h - sz.h) / 2
+            } else if box_style.align == "flex-end" {
+              cy = inner_y + (max_h - sz.h)
+            }
+            const sub = layout_node(
+              vis_kids[k],
+              my_id,
+              f"{cur_path}[{k}]",
+              cursor_x,
+              cy,
+              sz.w,
+              max_h,
+              vp,
+              font_opt,
+              0,
+              boxes
+            )
+            boxes = sub.boxes
+            if sub.id >= 0 {
+              child_ids = list_push(child_ids, sub.id)
+            }
+            cursor_x += sz.w + extra_gap
+            k += 1
+          }
+        }
+      } else {
+        // Column layout
+        var cursor_y = inner_y
+        var k = 0
+        while k < nkids {
+          const ch = vis_kids[k]
+          const sz = measure_node(ch, inner_w, font_opt)
+          const cw = if box_style.align == "stretch" || is_modal { inner_w } else { sz.w }
+          var cx = inner_x
+          if box_style.align == "center" {
+            cx = inner_x + int_max(0, inner_w - cw) / 2
+          } else if box_style.align == "flex-end" {
+            cx = inner_x + int_max(0, inner_w - cw)
+          }
+          const rem_h = int_max(0, inner_y + inner_h - cursor_y)
+          const sub = layout_node(
+            ch,
+            my_id,
+            f"{cur_path}[{k}]",
+            cx,
+            cursor_y,
+            cw,
+            rem_h,
+            vp,
+            font_opt,
+            scroll_y,
+            boxes
+          )
+          boxes = sub.boxes
+          if sub.id >= 0 {
+            child_ids = list_push(child_ids, sub.id)
+            const actual_h = boxes[sub.id].rect.h
+            if !boxes[sub.id].is_modal {
+              cursor_y += actual_h + gap
+            }
+          }
+          k += 1
+        }
+      }
+
+      const final_box = LayoutBox { ..boxes[my_id], children: child_ids }
+      boxes = list_set(boxes, my_id, final_box)
+      return BuildAcc { boxes: boxes, id: my_id }
+    }
+  }
+}
+
+/// Computes pixel bounding boxes for `root` inside `vp` using optional real TrueType metrics & scroll offset.
+function compute_with_font(root: node.Node, vp: Viewport, font_opt: Option<ttf.Font>, scroll_y: I64) -> LayoutTree {
+  var pad_outer = 16
+  match root {
+    node.Node.Elem(_, _, attrs, _) => {
+      if node.get_attr(attrs, "data-role") == Some("safe-area") {
+        pad_outer = 0
+      }
+    }
+    _ => {}
+  }
+  const avail_w = int_max(0, vp.width - pad_outer * 2)
+  const avail_h = int_max(0, vp.height - pad_outer * 2)
+  const res = layout_node(root, -1, "", pad_outer, pad_outer, avail_w, avail_h, vp, font_opt, scroll_y, [])
+  return LayoutTree { viewport: vp, boxes: res.boxes, root: res.id }
+}
+
+/// Pure zero-FS layout computation using accurate proportional text metrics.
+function compute(root: node.Node, vp: Viewport) -> LayoutTree {
+  return compute_with_font(root, vp, None, 0)
+}
+
+function rects_overlap(a: Rect, b: Rect) -> Bool {
+  if a.w <= 0 || a.h <= 0 || b.w <= 0 || b.h <= 0 {
+    return false
+  }
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+function rect_contains_point(r: Rect, x: I64, y: I64) -> Bool {
+  return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// Returns the deepest/topmost box containing `(x, y)`.
+function hit_test(tree: LayoutTree, x: I64, y: I64) -> Option<LayoutBox> {
+  var best: Option<LayoutBox> = None
+  for b in tree.boxes {
+    if rect_contains_point(b.rect, x, y) {
+      best = Some(b)
+    }
+  }
+  return best
+}
+
+/// Audits computed layout geometry for horizontal overflow, sibling/interactive overlaps,
+/// zero-size interactive controls, undersized mobile targets, and off-screen modals.
+function audit_layout(tree: LayoutTree) -> List<node.AuditIssue> {
+  var issues: List<node.AuditIssue> = []
+  const vp = tree.viewport
+  const n = list_length(tree.boxes)
+
+  var interactives: List<LayoutBox> = []
+  for b in tree.boxes {
+    if b.rect.x < 0 || b.rect.x + b.rect.w > vp.width {
+      issues = list_push(issues, node.AuditIssue {
+        code: "LAY001",
+        path: b.path,
+        message: f"horizontal overflow: box [{b.rect.x}..{b.rect.x + b.rect.w}] exceeds viewport width {vp.width}px",
+      })
+    }
+    if b.is_modal {
+      if b.rect.x < 0 || b.rect.y < 0 || b.rect.x + b.rect.w > vp.width || b.rect.y + b.rect.h > vp.height {
+        issues = list_push(issues, node.AuditIssue {
+          code: "LAY006",
+          path: b.path,
+          message: f"modal exceeds viewport {vp.width}x{vp.height}",
+        })
+      }
+    }
+    if b.is_interactive {
+      if b.rect.w <= 0 || b.rect.h <= 0 {
+        issues = list_push(issues, node.AuditIssue {
+          code: "LAY004",
+          path: b.path,
+          message: f"interactive control `{b.action_id}` has zero area ({b.rect.w}x{b.rect.h})",
+        })
+      } else if vp.mobile && b.tag == "button" && (b.rect.w < 32 || b.rect.h < 32) {
+        issues = list_push(issues, node.AuditIssue {
+          code: "LAY005",
+          path: b.path,
+          message: f"mobile tap target `{b.action_id}` is too small ({b.rect.w}x{b.rect.h})",
+        })
+      }
+      interactives = list_push(interactives, b)
+    }
+
+    const k = list_length(b.children)
+    var i = 0
+    while i < k {
+      const cid = b.children[i]
+      if cid >= 0 && cid < n {
+        const ca = tree.boxes[cid]
+        if !ca.is_modal && !b.is_modal {
+          if ca.rect.x + ca.rect.w > b.rect.x + b.rect.w {
+            issues = list_push(issues, node.AuditIssue {
+              code: "LAY007",
+              path: ca.path,
+              message: f"child overflows parent container width ({ca.rect.x + ca.rect.w} > {b.rect.x + b.rect.w})",
+            })
+          }
+          var j = i + 1
+          while j < k {
+            const cjd = b.children[j]
+            if cjd >= 0 && cjd < n {
+              const cb = tree.boxes[cjd]
+              if !cb.is_modal && rects_overlap(ca.rect, cb.rect) {
+                issues = list_push(issues, node.AuditIssue {
+                  code: "LAY002",
+                  path: ca.path,
+                  message: f"sibling overlap between `{ca.path}` and `{cb.path}`",
+                })
+              }
+            }
+            j += 1
+          }
+        }
+      }
+      i += 1
+    }
+  }
+
+  const ni = list_length(interactives)
+  var a_idx = 0
+  while a_idx < ni {
+    var b_idx = a_idx + 1
+    while b_idx < ni {
+      const ia = interactives[a_idx]
+      const ib = interactives[b_idx]
+      if rects_overlap(ia.rect, ib.rect) {
+        issues = list_push(issues, node.AuditIssue {
+          code: "LAY003",
+          path: ia.path,
+          message: f"interactive overlap between `{ia.action_id}` and `{ib.action_id}`",
+        })
+      }
+      b_idx += 1
+    }
+    a_idx += 1
+  }
+
+  return issues
+}
+
+/// Serializes the full `LayoutTree` (bounding boxes + roles + action IDs) to JSON for agents.
+function layout_to_json(tree: LayoutTree) -> Json {
+  var items: List<Json> = []
+  for b in tree.boxes {
+    items = list_push(items, std_json.object([
+      std_json.field("id", Json.Int(b.id)),
+      std_json.field("tag", Json.Text(b.tag)),
+      std_json.field("key", Json.Text(b.key)),
+      std_json.field("role", Json.Text(b.role)),
+      std_json.field("action_id", Json.Text(b.action_id)),
+      std_json.field("text", Json.Text(b.text)),
+      std_json.field("x", Json.Int(b.rect.x)),
+      std_json.field("y", Json.Int(b.rect.y)),
+      std_json.field("w", Json.Int(b.rect.w)),
+      std_json.field("h", Json.Int(b.rect.h)),
+      std_json.field("interactive", Json.Bool(b.is_interactive)),
+    ]))
+  }
+  return std_json.object([
+    std_json.field("viewport_w", Json.Int(tree.viewport.width)),
+    std_json.field("viewport_h", Json.Int(tree.viewport.height)),
+    std_json.field("mobile", Json.Bool(tree.viewport.mobile)),
+    std_json.field("box_count", Json.Int(list_length(tree.boxes))),
+    std_json.field("boxes", Json.Array(items)),
+  ])
+}
+
+function verify_layout_grid_wrap_and_overflow() -> Bool
+example verify_layout_grid_wrap_and_overflow()
+{
+  const wrapped_ui = node.card("c", style.Space.Md, [
+    node.heading("h", 2, "Responsive Grid & Wrap"),
+    node.paragraph("p", style.Tone.Muted, "This long paragraph automatically wraps across multiple lines inside narrow viewports."),
+    node.wrap_row("chips", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+      node.button("b1", "a1", style.Tone.Primary, "Deploy Production", false),
+      node.button("b2", "a2", style.Tone.Muted, "Run Benchmarks", false),
+      node.button("b3", "a3", style.Tone.Success, "Verify Proofs", false),
+    ]),
+    node.grid("g", 2, style.Space.Sm, style.Space.None, [
+      node.card("g1", style.Space.Sm, [node.label("l1", style.Tone.Neutral, "Metric A")]),
+      node.card("g2", style.Space.Sm, [node.label("l2", style.Tone.Neutral, "Metric B")]),
+    ]),
+  ])
+  const lt_ok = compute(wrapped_ui, card_viewport(340, 600))
+  if list_length(audit_layout(lt_ok)) != 0 {
+    return false
+  }
+
+  // Non-wrapping row on 320px MUST still catch LAY001 overflow!
+  const narrow_ui = node.card("narrow", style.Space.Md, [
+    node.row("wide-row", style.Space.Sm, style.Align.Center, style.Justify.Start, [
+      node.button("b1", "a1", style.Tone.Primary, "Very Long Action Button One", false),
+      node.button("b2", "a2", style.Tone.Danger, "Very Long Action Button Two", false),
+    ]),
+  ])
+  const lt_bad = compute(narrow_ui, Viewport { width: 320, height: 600, mobile: true })
+  var caught = false
+  for iss in audit_layout(lt_bad) {
+    if iss.code == "LAY001" { caught = true }
+  }
+  return caught
+}
