@@ -1,0 +1,605 @@
+module world
+
+import math3
+
+/// Semantic entity archetype inside the pure-data ECS world.
+type EntityKind = union {
+  Player
+  Platform
+  Gem
+  Hazard
+  Goal
+  Pillar
+}
+
+/// 8-bit RGB surface tint for an entity.
+type Rgb = record {
+  r: I64
+  g: I64
+  b: I64
+}
+
+/// Single entity record in the flat `World.entities` arena (zero hidden singletons or GUIDs).
+type Entity = record {
+  id: I64
+  name: Text
+  kind: EntityKind
+  pos: math3.Vec3
+  vel: math3.Vec3
+  half: math3.Vec3
+  rot_y: F64
+  color: Rgb
+  active: Bool
+  grounded: Bool
+  patrol_origin_x: F64
+  patrol_amp: F64
+  patrol_speed: F64
+}
+
+/// Deterministic per-frame player/agent input.
+type InputFrame = record {
+  move_x: F64
+  move_z: F64
+  jump: Bool
+  dash: Bool
+}
+
+type GameStatus = union {
+  Playing
+  Won
+  Failed(Text)
+}
+
+/// Complete immutable game world state — 100% serializable, diffable, and replayable.
+type World = record {
+  frame: I64
+  time_ms: I64
+  status: GameStatus
+  score: I64
+  gems_collected: I64
+  gems_total: I64
+  health: I64
+  max_health: I64
+  coyote_ms: I64
+  invuln_ms: I64
+  cam_pos: math3.Vec3
+  cam_target: math3.Vec3
+  entities: List<Entity>
+  events: List<Text>
+}
+
+function rgb(r: I64, g: I64, b: I64) -> Rgb {
+  return Rgb { r: r, g: g, b: b }
+}
+
+function idle_input() -> InputFrame {
+  return InputFrame { move_x: 0.0, move_z: 0.0, jump: false, dash: false }
+}
+
+function input(mx: F64, mz: F64, jump: Bool, dash: Bool) -> InputFrame {
+  return InputFrame { move_x: mx, move_z: mz, jump: jump, dash: dash }
+}
+
+function kind_name(k: EntityKind) -> Text {
+  match k {
+    EntityKind.Player => return "player"
+    EntityKind.Platform => return "platform"
+    EntityKind.Gem => return "gem"
+    EntityKind.Hazard => return "hazard"
+    EntityKind.Goal => return "goal"
+    EntityKind.Pillar => return "pillar"
+  }
+}
+
+function status_name(s: GameStatus) -> Text {
+  match s {
+    GameStatus.Playing => return "playing"
+    GameStatus.Won => return "won"
+    GameStatus.Failed(reason) => return "failed:" + reason
+  }
+}
+
+function is_solid(k: EntityKind) -> Bool {
+  match k {
+    EntityKind.Platform => return true
+    EntityKind.Pillar => return true
+    _ => return false
+  }
+}
+
+function is_player(k: EntityKind) -> Bool {
+  match k {
+    EntityKind.Player => return true
+    _ => return false
+  }
+}
+
+function is_gem(k: EntityKind) -> Bool {
+  match k {
+    EntityKind.Gem => return true
+    _ => return false
+  }
+}
+
+function is_hazard(k: EntityKind) -> Bool {
+  match k {
+    EntityKind.Hazard => return true
+    _ => return false
+  }
+}
+
+function is_goal(k: EntityKind) -> Bool {
+  match k {
+    EntityKind.Goal => return true
+    _ => return false
+  }
+}
+
+/// Finds the player entity index in `w.entities` (or `-1`).
+function find_player_idx(w: World) -> I64 {
+  var i = 0
+  while i < list_length(w.entities) {
+    if is_player(w.entities[i].kind) {
+      return i
+    }
+    i += 1
+  }
+  return -1
+}
+
+function entity_aabb(e: Entity) -> math3.Aabb {
+  return math3.aabb_from_center(e.pos, e.half)
+}
+
+function clamp_f64(v: F64, lo: F64, hi: F64) -> F64 {
+  return f64_min(hi, f64_max(lo, v))
+}
+
+type MoveRes = record {
+  pos: math3.Vec3
+  vel: math3.Vec3
+  grounded: Bool
+}
+
+/// Axis-separated swept AABB collision resolution against all active solid platforms/pillars.
+/// Substeps whenever displacement exceeds half-extent so high-speed jumps never tunnel.
+function move_and_collide(
+  start_pos: math3.Vec3,
+  vel0: math3.Vec3,
+  half: math3.Vec3,
+  dt: F64,
+  entities: List<Entity>
+) -> MoveRes {
+  const dx = vel0.x * dt
+  const dy = vel0.y * dt
+  const dz = vel0.z * dt
+  const max_disp = f64_max(if dx < 0.0 { -dx } else { dx }, f64_max(if dy < 0.0 { -dy } else { dy }, if dz < 0.0 { -dz } else { dz }))
+  const min_half = f64_min(half.x, f64_min(half.y, half.z))
+  const substeps = if min_half > 0.05 && max_disp > min_half * 0.5 {
+    int_clamp(int_of_f64(f64_ceil(max_disp / (min_half * 0.5))), 1, 8)
+  } else {
+    1
+  }
+  const sdt = dt / f64_of_int(substeps)
+  var pos = start_pos
+  var vel = vel0
+  var grounded = false
+
+  var step = 0
+  while step < substeps {
+    // 1. Move along X
+    pos = math3.v3(pos.x + vel.x * sdt, pos.y, pos.z)
+    var pbox = math3.aabb_from_center(pos, half)
+    for e in entities {
+      if e.active && is_solid(e.kind) {
+        const sbox = entity_aabb(e)
+        if math3.aabb_overlaps(pbox, sbox) {
+          if vel.x > 0.0 {
+            pos = math3.v3(sbox.min.x - half.x - 0.0001, pos.y, pos.z)
+          } else if vel.x < 0.0 {
+            pos = math3.v3(sbox.max.x + half.x + 0.0001, pos.y, pos.z)
+          }
+          vel = math3.v3(0.0, vel.y, vel.z)
+          pbox = math3.aabb_from_center(pos, half)
+        }
+      }
+    }
+
+    // 2. Move along Z
+    pos = math3.v3(pos.x, pos.y, pos.z + vel.z * sdt)
+    pbox = math3.aabb_from_center(pos, half)
+    for e in entities {
+      if e.active && is_solid(e.kind) {
+        const sbox = entity_aabb(e)
+        if math3.aabb_overlaps(pbox, sbox) {
+          if vel.z > 0.0 {
+            pos = math3.v3(pos.x, pos.y, sbox.min.z - half.z - 0.0001)
+          } else if vel.z < 0.0 {
+            pos = math3.v3(pos.x, pos.y, sbox.max.z + half.z + 0.0001)
+          }
+          vel = math3.v3(vel.x, vel.y, 0.0)
+          pbox = math3.aabb_from_center(pos, half)
+        }
+      }
+    }
+
+    // 3. Move along Y
+    pos = math3.v3(pos.x, pos.y + vel.y * sdt, pos.z)
+    pbox = math3.aabb_from_center(pos, half)
+    for e in entities {
+      if e.active && is_solid(e.kind) {
+        const sbox = entity_aabb(e)
+        if math3.aabb_overlaps(pbox, sbox) {
+          if vel.y <= 0.0 {
+            pos = math3.v3(pos.x, sbox.max.y + half.y, pos.z)
+            vel = math3.v3(vel.x, 0.0, vel.z)
+            grounded = true
+          } else {
+            pos = math3.v3(pos.x, sbox.min.y - half.y - 0.0001, pos.z)
+            vel = math3.v3(vel.x, 0.0, vel.z)
+          }
+          pbox = math3.aabb_from_center(pos, half)
+        }
+      }
+    }
+    step += 1
+  }
+
+  return MoveRes { pos: pos, vel: vel, grounded: grounded }
+}
+
+/// Advances the entire 3D game world deterministically by `dt_ms` milliseconds (e.g. 16ms = 60Hz).
+function step_world(w: World, inp: InputFrame, dt_ms: I64) -> World {
+  match w.status {
+    GameStatus.Playing => {}
+    _ => return w
+  }
+  const safe_dt_ms = int_clamp(dt_ms, 1, 50)
+  const dt = f64_of_int(safe_dt_ms) / 1000.0
+  const next_time_ms = w.time_ms + safe_dt_ms
+  const t_sec = f64_of_int(next_time_ms) / 1000.0
+
+  // 1. Update animated collectibles & patrolling hazards
+  var entities = w.entities
+  var i = 0
+  while i < list_length(entities) {
+    const e = entities[i]
+    if e.active {
+      if is_gem(e.kind) {
+        entities = list_set(entities, i, Entity { ..e, rot_y: e.rot_y + 2.4 * dt })
+      } else if is_hazard(e.kind) && e.patrol_amp > 0.0 {
+        const nx = e.patrol_origin_x + f64_sin(t_sec * e.patrol_speed) * e.patrol_amp
+        entities = list_set(entities, i, Entity { ..e, pos: math3.v3(nx, e.pos.y, e.pos.z), rot_y: e.rot_y + 1.8 * dt })
+      } else if is_goal(e.kind) {
+        entities = list_set(entities, i, Entity { ..e, rot_y: e.rot_y + 1.2 * dt })
+      }
+    }
+    i += 1
+  }
+
+  const pidx = find_player_idx(w)
+  if pidx < 0 {
+    return World { ..w, frame: w.frame + 1, time_ms: next_time_ms, entities: entities }
+  }
+  const player = entities[pidx]
+
+  // 2. Player locomotion, coyote-time jump, dash, and gravity
+  const mx = clamp_f64(inp.move_x, -1.0, 1.0)
+  const mz = clamp_f64(inp.move_z, -1.0, 1.0)
+  const speed = if inp.dash { 10.5 } else { 7.2 }
+  const target_vx = mx * speed
+  const target_vz = mz * speed
+  const accel = if player.grounded { 14.0 } else { 7.5 }
+  const blend = clamp_f64(accel * dt, 0.0, 1.0)
+  const vx = player.vel.x + (target_vx - player.vel.x) * blend
+  const vz = player.vel.z + (target_vz - player.vel.z) * blend
+  var vy = player.vel.y - 24.0 * dt
+
+  var coyote = if player.grounded { 110 } else { int_max(0, w.coyote_ms - safe_dt_ms) }
+  var events: List<Text> = []
+  if inp.jump && coyote > 0 {
+    vy = 10.8
+    coyote = 0
+    events = list_push(events, "jump")
+  }
+
+  var rot_y = player.rot_y
+  if (mx * mx + mz * mz) > 0.02 {
+    rot_y = f64_atan2(mx, mz)
+  }
+
+  const moved = move_and_collide(player.pos, math3.v3(vx, vy, vz), player.half, dt, entities)
+  const next_player = Entity {
+    ..player,
+    pos: moved.pos,
+    vel: moved.vel,
+    grounded: moved.grounded,
+    rot_y: rot_y,
+  }
+  entities = list_set(entities, pidx, next_player)
+  if moved.grounded {
+    coyote = 110
+  }
+
+  // 3. Collectibles, hazards, goal trigger, and fall-out check
+  const pbox = entity_aabb(next_player)
+  var score = w.score
+  var gems = w.gems_collected
+  var health = w.health
+  var invuln = int_max(0, w.invuln_ms - safe_dt_ms)
+  var status = w.status
+
+  i = 0
+  while i < list_length(entities) {
+    const e = entities[i]
+    if e.active && i != pidx {
+      if is_gem(e.kind) && math3.aabb_overlaps(pbox, entity_aabb(e)) {
+        entities = list_set(entities, i, Entity { ..e, active: false })
+        gems += 1
+        score += 100
+        events = list_push(events, f"gem:{e.name}")
+      } else if is_hazard(e.kind) && invuln == 0 && math3.aabb_overlaps(pbox, entity_aabb(e)) {
+        health = int_max(0, health - 1)
+        invuln = 800
+        events = list_push(events, f"hit:{e.name}")
+        if health == 0 {
+          status = GameStatus.Failed("hazard_defeat")
+        }
+      } else if is_goal(e.kind) && math3.aabb_overlaps(pbox, entity_aabb(e)) {
+        score += 500
+        status = GameStatus.Won
+        events = list_push(events, "goal_reached")
+      }
+    }
+    i += 1
+  }
+
+  if next_player.pos.y < -12.0 {
+    status = GameStatus.Failed("fell_out_of_world")
+    events = list_push(events, "fell_out")
+  }
+
+  // 4. Smooth spring-damped third-person camera follow
+  const desired_target = math3.v3(next_player.pos.x, next_player.pos.y + 1.0, next_player.pos.z)
+  const desired_cam = math3.v3(next_player.pos.x * 0.65, next_player.pos.y + 5.8, next_player.pos.z + 11.2)
+  const cam_k = clamp_f64(6.5 * dt, 0.0, 1.0)
+  const next_cam_pos = math3.v3_lerp(w.cam_pos, desired_cam, cam_k)
+  const next_cam_target = math3.v3_lerp(w.cam_target, desired_target, cam_k)
+
+  return World {
+    frame: w.frame + 1,
+    time_ms: next_time_ms,
+    status: status,
+    score: score,
+    gems_collected: gems,
+    gems_total: w.gems_total,
+    health: health,
+    max_health: w.max_health,
+    coyote_ms: coyote,
+    invuln_ms: invuln,
+    cam_pos: next_cam_pos,
+    cam_target: next_cam_target,
+    entities: entities,
+    events: events,
+  }
+}
+
+/// Builds the built-in 3D stylized platformer arena ("Rift Runner 3D").
+function create_runner_world() -> World {
+  const entities: List<Entity> = [
+    // Player avatar (cyan/blue hero cube)
+    Entity {
+      id: 0,
+      name: "hero",
+      kind: EntityKind.Player,
+      pos: math3.v3(0.0, 1.2, 6.0),
+      vel: math3.v3_zero(),
+      half: math3.v3(0.45, 0.65, 0.45),
+      rot_y: 3.14159,
+      color: rgb(56, 189, 248),
+      active: true,
+      grounded: false,
+      patrol_origin_x: 0.0,
+      patrol_amp: 0.0,
+      patrol_speed: 0.0,
+    },
+    // Starting terrace
+    Entity {
+      id: 1,
+      name: "start_deck",
+      kind: EntityKind.Platform,
+      pos: math3.v3(0.0, -0.5, 5.5),
+      vel: math3.v3_zero(),
+      half: math3.v3(4.2, 0.5, 3.2),
+      rot_y: 0.0,
+      color: rgb(51, 65, 85),
+      active: true,
+      grounded: true,
+      patrol_origin_x: 0.0,
+      patrol_amp: 0.0,
+      patrol_speed: 0.0,
+    },
+    // Mid elevated bridge
+    Entity {
+      id: 2,
+      name: "mid_bridge",
+      kind: EntityKind.Platform,
+      pos: math3.v3(0.0, 0.4, -1.2),
+      vel: math3.v3_zero(),
+      half: math3.v3(3.4, 0.5, 2.8),
+      rot_y: 0.0,
+      color: rgb(62, 78, 102),
+      active: true,
+      grounded: true,
+      patrol_origin_x: 0.0,
+      patrol_amp: 0.0,
+      patrol_speed: 0.0,
+    },
+    // Upper summit platform
+    Entity {
+      id: 3,
+      name: "summit_deck",
+      kind: EntityKind.Platform,
+      pos: math3.v3(0.0, 1.3, -8.0),
+      vel: math3.v3_zero(),
+      half: math3.v3(4.0, 0.5, 3.2),
+      rot_y: 0.0,
+      color: rgb(71, 85, 105),
+      active: true,
+      grounded: true,
+      patrol_origin_x: 0.0,
+      patrol_amp: 0.0,
+      patrol_speed: 0.0,
+    },
+    // Decorative architectural pillars framing the arena
+    Entity {
+      id: 4,
+      name: "pillar_left",
+      kind: EntityKind.Pillar,
+      pos: math3.v3(-3.3, 3.4, -9.8),
+      vel: math3.v3_zero(),
+      half: math3.v3(0.45, 2.0, 0.45),
+      rot_y: 0.0,
+      color: rgb(100, 116, 139),
+      active: true,
+      grounded: true,
+      patrol_origin_x: 0.0,
+      patrol_amp: 0.0,
+      patrol_speed: 0.0,
+    },
+    Entity {
+      id: 5,
+      name: "pillar_right",
+      kind: EntityKind.Pillar,
+      pos: math3.v3(3.3, 3.4, -9.8),
+      vel: math3.v3_zero(),
+      half: math3.v3(0.45, 2.0, 0.45),
+      rot_y: 0.0,
+      color: rgb(100, 116, 139),
+      active: true,
+      grounded: true,
+      patrol_origin_x: 0.0,
+      patrol_amp: 0.0,
+      patrol_speed: 0.0,
+    },
+    // 3 Golden collectible gems
+    Entity {
+      id: 6,
+      name: "gem_1",
+      kind: EntityKind.Gem,
+      pos: math3.v3(0.0, 0.9, 3.6),
+      vel: math3.v3_zero(),
+      half: math3.v3(0.35, 0.45, 0.35),
+      rot_y: 0.3,
+      color: rgb(250, 204, 21),
+      active: true,
+      grounded: false,
+      patrol_origin_x: 0.0,
+      patrol_amp: 0.0,
+      patrol_speed: 0.0,
+    },
+    Entity {
+      id: 7,
+      name: "gem_2",
+      kind: EntityKind.Gem,
+      pos: math3.v3(0.0, 1.8, -1.2),
+      vel: math3.v3_zero(),
+      half: math3.v3(0.35, 0.45, 0.35),
+      rot_y: 1.1,
+      color: rgb(250, 204, 21),
+      active: true,
+      grounded: false,
+      patrol_origin_x: 0.0,
+      patrol_amp: 0.0,
+      patrol_speed: 0.0,
+    },
+    Entity {
+      id: 8,
+      name: "gem_3",
+      kind: EntityKind.Gem,
+      pos: math3.v3(0.0, 2.7, -6.2),
+      vel: math3.v3_zero(),
+      half: math3.v3(0.35, 0.45, 0.35),
+      rot_y: 2.0,
+      color: rgb(250, 204, 21),
+      active: true,
+      grounded: false,
+      patrol_origin_x: 0.0,
+      patrol_amp: 0.0,
+      patrol_speed: 0.0,
+    },
+    // Patrolling crimson hazard cube on the mid bridge (starts off to the right)
+    Entity {
+      id: 9,
+      name: "sentinel_1",
+      kind: EntityKind.Hazard,
+      pos: math3.v3(2.2, 1.45, -1.2),
+      vel: math3.v3_zero(),
+      half: math3.v3(0.45, 0.45, 0.45),
+      rot_y: 0.4,
+      color: rgb(239, 68, 68),
+      active: true,
+      grounded: true,
+      patrol_origin_x: 2.2,
+      patrol_amp: 0.85,
+      patrol_speed: 2.2,
+    },
+    // Emerald Goal Beacon at the summit
+    Entity {
+      id: 10,
+      name: "goal_beacon",
+      kind: EntityKind.Goal,
+      pos: math3.v3(0.0, 2.9, -9.2),
+      vel: math3.v3_zero(),
+      half: math3.v3(0.75, 1.05, 0.75),
+      rot_y: 0.5,
+      color: rgb(34, 197, 94),
+      active: true,
+      grounded: true,
+      patrol_origin_x: 0.0,
+      patrol_amp: 0.0,
+      patrol_speed: 0.0,
+    },
+  ]
+
+  return World {
+    frame: 0,
+    time_ms: 0,
+    status: GameStatus.Playing,
+    score: 0,
+    gems_collected: 0,
+    gems_total: 3,
+    health: 3,
+    max_health: 3,
+    coyote_ms: 110,
+    invuln_ms: 0,
+    cam_pos: math3.v3(0.0, 6.8, 16.5),
+    cam_target: math3.v3(0.0, 1.5, 4.0),
+    entities: entities,
+    events: [],
+  }
+}
+
+function verify_physics_determinism_and_no_tunneling() -> Bool
+example verify_physics_determinism_and_no_tunneling()
+{
+  const w0 = create_runner_world()
+  // Step 30 frames letting hero settle on start_deck -> must land cleanly at y = 0.65 (not tunnel!)
+  var wa = w0
+  var wb = w0
+  var i = 0
+  while i < 30 {
+    wa = step_world(wa, idle_input(), 16)
+    wb = step_world(wb, idle_input(), 16)
+    i += 1
+  }
+  const pa = wa.entities[0]
+  const pb = wb.entities[0]
+  // Exact determinism + landed cleanly on top of start_deck (top y=0.0, hero half_y=0.65)
+  if pa.pos != pb.pos || !pa.grounded || pa.pos.y < 0.60 || pa.pos.y > 0.70 {
+    return false
+  }
+  // Jumping lifts player cleanly off the deck
+  const jumped = step_world(wa, input(0.0, -1.0, true, false), 16)
+  return jumped.entities[0].vel.y > 9.0
+}

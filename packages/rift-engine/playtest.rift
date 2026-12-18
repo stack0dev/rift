@@ -1,0 +1,275 @@
+module playtest
+
+import math3
+import render3d
+import std_json
+import world
+
+/// Single physics or game-logic invariant violation detected during headless simulation.
+type InvariantIssue = record {
+  frame: I64
+  code: Text
+  entity: Text
+  message: Text
+}
+
+/// Complete record of a headless automated playtest run.
+type PlaytestReport = record {
+  frames_simulated: I64
+  final_world: world.World
+  recorded_inputs: List<world.InputFrame>
+  issues: List<InvariantIssue>
+  keyframes: List<world.World>
+}
+
+/// Checks physics & safety invariants on a single `World` frame.
+function check_invariants(w: world.World) -> List<InvariantIssue> {
+  var issues: List<InvariantIssue> = []
+  const pidx = world.find_player_idx(w)
+
+  for e in w.entities {
+    if !e.active {
+      continue
+    }
+    if !math3.v3_is_finite(e.pos) || !math3.v3_is_finite(e.vel) {
+      issues = list_push(issues, InvariantIssue {
+        frame: w.frame,
+        code: "ENG001",
+        entity: e.name,
+        message: "non-finite position or velocity",
+      })
+    }
+    if e.pos.x < -100.0 || e.pos.x > 100.0 || e.pos.z < -100.0 || e.pos.z > 100.0 || e.pos.y > 100.0 {
+      issues = list_push(issues, InvariantIssue {
+        frame: w.frame,
+        code: "ENG003",
+        entity: e.name,
+        message: "entity escaped world bounds",
+      })
+    }
+  }
+
+  if pidx >= 0 {
+    const p = w.entities[pidx]
+    const pbox = world.entity_aabb(p)
+    // Verify player does not deeply interpenetrate any solid platform
+    const shrunk = math3.Aabb {
+      min: math3.v3(pbox.min.x + 0.02, pbox.min.y + 0.02, pbox.min.z + 0.02),
+      max: math3.v3(pbox.max.x - 0.02, pbox.max.y - 0.02, pbox.max.z - 0.02),
+    }
+    for e in w.entities {
+      if e.active && world.is_solid(e.kind) && math3.aabb_overlaps(shrunk, world.entity_aabb(e)) {
+        issues = list_push(issues, InvariantIssue {
+          frame: w.frame,
+          code: "ENG002",
+          entity: p.name,
+          message: f"player interpenetrated solid `{e.name}`",
+        })
+      }
+    }
+  }
+  return issues
+}
+
+/// Serializes full semantic 3D world state + 2D projected screen bounding boxes to JSON for AI agents.
+function world_snapshot_json(w: world.World, width: I64, height: I64) -> Json {
+  const cam = math3.make_camera(w.cam_pos, w.cam_target, 54.0, width, height)
+  var ents: List<Json> = []
+  for e in w.entities {
+    if !e.active {
+      continue
+    }
+    const sr = math3.project_aabb(cam, world.entity_aabb(e), width, height)
+    ents = list_push(ents, std_json.object([
+      std_json.field("id", Json.Int(e.id)),
+      std_json.field("name", Json.Text(e.name)),
+      std_json.field("kind", Json.Text(world.kind_name(e.kind))),
+      std_json.field("pos", std_json.array([Json.Float(e.pos.x), Json.Float(e.pos.y), Json.Float(e.pos.z)])),
+      std_json.field("vel", std_json.array([Json.Float(e.vel.x), Json.Float(e.vel.y), Json.Float(e.vel.z)])),
+      std_json.field("grounded", Json.Bool(e.grounded)),
+      std_json.field("screen_rect", std_json.object([
+        std_json.field("x", Json.Int(sr.x)),
+        std_json.field("y", Json.Int(sr.y)),
+        std_json.field("w", Json.Int(sr.w)),
+        std_json.field("h", Json.Int(sr.h)),
+        std_json.field("visible", Json.Bool(sr.visible)),
+      ])),
+    ]))
+  }
+  const issues = check_invariants(w)
+  var iss_arr: List<Json> = []
+  for iss in issues {
+    iss_arr = list_push(iss_arr, std_json.object([
+      std_json.field("frame", Json.Int(iss.frame)),
+      std_json.field("code", Json.Text(iss.code)),
+      std_json.field("entity", Json.Text(iss.entity)),
+      std_json.field("message", Json.Text(iss.message)),
+    ]))
+  }
+  return std_json.object([
+    std_json.field("frame", Json.Int(w.frame)),
+    std_json.field("time_ms", Json.Int(w.time_ms)),
+    std_json.field("status", Json.Text(world.status_name(w.status))),
+    std_json.field("score", Json.Int(w.score)),
+    std_json.field("gems", Json.Int(w.gems_collected)),
+    std_json.field("gems_total", Json.Int(w.gems_total)),
+    std_json.field("health", Json.Int(w.health)),
+    std_json.field("entities", Json.Array(ents)),
+    std_json.field("invariants", Json.Array(iss_arr)),
+  ])
+}
+
+/// Deterministic autonomous playtester policy for "Rift Runner 3D":
+/// navigates forward toward the summit, times jumps across both elevation gaps, and dodges the sentinel.
+function runner_bot_policy(w: world.World) -> world.InputFrame {
+  const pidx = world.find_player_idx(w)
+  if pidx < 0 {
+    return world.idle_input()
+  }
+  const p = w.entities[pidx]
+  // Jump right before the two platform edges (z ~ 2.65 on start_deck and z ~ -3.75 on mid_bridge)
+  const near_gap_1 = p.pos.z <= 2.75 && p.pos.z >= 2.15 && p.grounded
+  const near_gap_2 = p.pos.z <= -3.55 && p.pos.z >= -4.25 && p.grounded
+  const should_jump = near_gap_1 || near_gap_2
+  // Steer smoothly back toward center lane x = 0 while dodging sentinel on right
+  var steer_x = 0.0
+  if p.pos.x > 0.15 {
+    steer_x = -0.6
+  } else if p.pos.x < -0.15 {
+    steer_x = 0.6
+  }
+  return world.input(steer_x, -1.0, should_jump, false)
+}
+
+/// Runs a headless automated playtest for up to `max_frames`, checking every invariant on every frame
+/// and capturing keyframes + deterministic input log.
+function run_playtest(
+  initial: world.World,
+  policy: fn(world.World) -> world.InputFrame,
+  max_frames: I64,
+  dt_ms: I64
+) -> PlaytestReport {
+  var w = initial
+  var inputs: List<world.InputFrame> = []
+  var all_issues: List<InvariantIssue> = check_invariants(w)
+  var keyframes: List<world.World> = [w]
+  var captured_jump = false
+  var captured_mid = false
+
+  var f = 0
+  while f < max_frames {
+    match w.status {
+      world.GameStatus.Playing => {}
+      _ => break
+    }
+    const inp = policy(w)
+    inputs = list_push(inputs, inp)
+    w = world.step_world(w, inp, dt_ms)
+    for iss in check_invariants(w) {
+      all_issues = list_push(all_issues, iss)
+    }
+    const pidx = world.find_player_idx(w)
+    if pidx >= 0 {
+      const p = w.entities[pidx]
+      if !captured_jump && !p.grounded && p.pos.z < 2.2 && p.pos.y > 1.8 {
+        keyframes = list_push(keyframes, w)
+        captured_jump = true
+      }
+      if !captured_mid && p.pos.z < -2.6 && w.gems_collected >= 2 {
+        keyframes = list_push(keyframes, w)
+        captured_mid = true
+      }
+    }
+    f += 1
+  }
+  keyframes = list_push(keyframes, w)
+
+  return PlaytestReport {
+    frames_simulated: list_length(inputs),
+    final_world: w,
+    recorded_inputs: inputs,
+    issues: all_issues,
+    keyframes: keyframes,
+  }
+}
+
+/// Replays a recorded `List<world.InputFrame>` from `initial` for bit-for-bit determinism verification.
+function replay_inputs(initial: world.World, inputs: List<world.InputFrame>, dt_ms: I64) -> world.World {
+  var w = initial
+  for inp in inputs {
+    w = world.step_world(w, inp, dt_ms)
+  }
+  return w
+}
+
+/// Interactive newline-delimited JSON agent server for controlling the 3D engine headlessly.
+function serve_agent() -> Unit
+effects { io, fs }
+{
+  var w = world.create_runner_world()
+  while true {
+    match read_line() {
+      None => break
+      Some(line) => {
+        const trimmed = text_trim(line)
+        if trimmed == "" {
+          continue
+        }
+        match std_json.parse(trimmed) {
+          Err(e) => {
+            print(std_json.stringify(std_json.object([std_json.field("error", Json.Text(e))])))
+          }
+          Ok(cmd) => {
+            const op = option_unwrap_or(std_json.get_text(cmd, "op"), "")
+            if op == "quit" {
+              print(std_json.stringify(std_json.object([std_json.field("ok", Json.Bool(true))])))
+              break
+            } else if op == "reset" {
+              w = world.create_runner_world()
+              print(std_json.stringify(world_snapshot_json(w, 640, 360)))
+            } else if op == "snapshot" {
+              print(std_json.stringify(world_snapshot_json(w, 640, 360)))
+            } else if op == "step" {
+              const frames = int_clamp(option_unwrap_or(std_json.get_int(cmd, "frames"), 1), 1, 600)
+              const mx = option_unwrap_or(std_json.get_float(cmd, "move_x"), 0.0)
+              const mz = option_unwrap_or(std_json.get_float(cmd, "move_z"), 0.0)
+              const jump = option_unwrap_or(std_json.get_bool(cmd, "jump"), false)
+              const dash = option_unwrap_or(std_json.get_bool(cmd, "dash"), false)
+              var k = 0
+              while k < frames {
+                w = world.step_world(w, world.input(mx, mz, jump && k == 0, dash), 16)
+                k += 1
+              }
+              print(std_json.stringify(world_snapshot_json(w, 640, 360)))
+            } else if op == "screenshot" {
+              const path = option_unwrap_or(std_json.get_text(cmd, "path"), "frame.png")
+              const coll = option_unwrap_or(std_json.get_bool(cmd, "colliders"), false)
+              const opts = render3d.RenderOptions {
+                width: 640,
+                height: 360,
+                draw_hud: true,
+                draw_colliders: coll,
+                draw_minimap: true,
+              }
+              const png = render3d.encode_png(render3d.render_world(w, opts))
+              match file_write_bytes(path, png) {
+                Ok(_) => {
+                  print(std_json.stringify(std_json.object([
+                    std_json.field("ok", Json.Bool(true)),
+                    std_json.field("path", Json.Text(path)),
+                    std_json.field("bytes", Json.Int(bytes_length(png))),
+                  ])))
+                }
+                Err(e) => {
+                  print(std_json.stringify(std_json.object([std_json.field("error", Json.Text(e))])))
+                }
+              }
+            } else {
+              print(std_json.stringify(std_json.object([std_json.field("error", Json.Text(f"unknown op `{op}`"))])))
+            }
+          }
+        }
+      }
+    }
+  }
+}
