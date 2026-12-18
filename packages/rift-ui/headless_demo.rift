@@ -26,7 +26,7 @@ example verify_demo_headless()
 
 /// Renders a Retina-grade contact sheet PNG using pure-Rift TrueType (.ttf) rasterization,
 /// anti-aliased SDF rounded rectangles, soft drop shadows, wrapped text, and responsive grid.
-function main() -> Result<Unit, Text>
+function run_demo() -> Result<Unit, Text>
 effects { io, env, clock, fs }
 {
   const args = program_args()

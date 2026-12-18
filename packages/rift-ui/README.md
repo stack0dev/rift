@@ -32,7 +32,7 @@ zero-dependency WebAssembly deployment:
   `preview.rift`)**: Emits one shared `DisplayList` (`FillRoundedRect`,
   `StrokeRoundedRect`, `DropShadow`, `DrawText`, `DrawLine`, `ClipPush`/`ClipPop`)
   rasterized with smooth 2D Rounded-Box SDF anti-aliasing, soft shadows, and 2x
-  Retina PNG encoding (`rift run packages/rift-ui --entry headless_demo.main -- out.png`).
+  Retina PNG encoding (`rift run packages/rift-ui --entry headless_demo.run_demo -- out.png`).
 - **Analytic spring physics & headless agent server (`spring.rift`,
   `headless.rift`)**: Exact closed-form damped harmonic springs (underdamped,
   critically damped, overdamped; velocity-preserving on interrupt) plus a reusable
