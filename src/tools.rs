@@ -41,6 +41,88 @@ pub fn definitions() -> Json {
         .clone()
 }
 
+fn compact_tool_description(name: &str, fallback: &str) -> String {
+    match name {
+        "rift_guide" => "Read Rift guide (brief by default, or pass section like channels, laws, prelude, diagnostics).".into(),
+        "rift_status" => "Project root, snapshot, and file/definition/error/law/stop counts.".into(),
+        "rift_diagnostics" => "Current errors with ids and repairs (optional file, symbol, limit).".into(),
+        "rift_read" => "Read text and revision of symbols (module.name) or a file. Pass revision to rift_edit.".into(),
+        "rift_context" => "Read one symbol (module.name), signatures it uses, and its callers.".into(),
+        "rift_search" => "Find definitions by query, kind, returns, takes, or effect.".into(),
+        "rift_references" => "Find every place that names a symbol (module.name).".into(),
+        "rift_edit" => "Atomic transaction of changes (replace|add|remove|rename|write_file|change_signature) with expected_revision; supports dry_run and behavior.".into(),
+        "rift_fix" => "Apply one repair from rift_diagnostics by diagnostic id.".into(),
+        "rift_migrations" => "List old function versions and definitions still calling them.".into(),
+        "rift_run" => "Run zero-arg main (or entry); returns output or stop error. Supports record, replay, stdin, sandbox.".into(),
+        "rift_stops" => "List static stop proof sites (proved, open, fails); filter by fn, kind, or open.".into(),
+        "rift_trace_events" => "Replay a trace file and filter events (task, fn, channel, effect, from/to, grep, around, message, summary).".into(),
+        "rift_verify" => "Full verification gate (checks, examples, laws, stops, policy; optional strict, check_fmt, audit_deps, behavior).".into(),
+        _ => fallback.split(". ").next().unwrap_or(fallback).into(),
+    }
+}
+
+fn strip_schema_descriptions(value: &Json) -> Json {
+    match value {
+        Json::Object(fields) => Json::Object(
+            fields
+                .iter()
+                .filter(|(k, _)| k != "description")
+                .map(|(k, v)| (k.clone(), strip_schema_descriptions(v)))
+                .collect(),
+        ),
+        Json::Array(items) => Json::Array(items.iter().map(strip_schema_descriptions).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Compact MCP tool definitions derived directly from `DEFINITIONS` (zero schema drift):
+/// keeps every tool name, property, type, enum, and `required` list while cutting verbose
+/// per-field prose (>50% smaller per turn for local/small-context models).
+pub fn compact_definitions() -> Json {
+    static COMPACT: OnceLock<Json> = OnceLock::new();
+    COMPACT
+        .get_or_init(|| {
+            let Json::Array(list) = definitions() else {
+                unreachable!("tool definitions must be a JSON array");
+            };
+            Json::Array(
+                list.into_iter()
+                    .map(|tool| {
+                        let Json::Object(fields) = tool else {
+                            return tool;
+                        };
+                        let name = fields
+                            .iter()
+                            .find_map(|(k, v)| {
+                                (k == "name").then_some(v).and_then(|v| match v {
+                                    Json::Str(s) => Some(s.as_str()),
+                                    _ => None,
+                                })
+                            })
+                            .unwrap_or("");
+                        let mut out = Vec::with_capacity(fields.len());
+                        for (k, v) in &fields {
+                            let new_v = match k.as_str() {
+                                "description" => {
+                                    let fb = match v {
+                                        Json::Str(s) => s.as_str(),
+                                        _ => "",
+                                    };
+                                    Json::Str(compact_tool_description(name, fb))
+                                }
+                                "inputSchema" => strip_schema_descriptions(v),
+                                _ => v.clone(),
+                            };
+                            out.push((k.clone(), new_v));
+                        }
+                        Json::Object(out)
+                    })
+                    .collect(),
+            )
+        })
+        .clone()
+}
+
 const MAX_OUTPUT: usize = 64 * 1024;
 const DEFAULT_STEPS: u64 = 10_000_000;
 const MAX_STEPS: u64 = 1_000_000_000;
@@ -136,23 +218,7 @@ fn guide(args: &Json) -> Result<Json, String> {
     else {
         return Ok(s(crate::GUIDE_BRIEF));
     };
-    let needle = section.to_ascii_lowercase();
-    let mut headings = Vec::new();
-    let mut matched = Vec::new();
-    for chunk in crate::GUIDE.split("\n## ").skip(1) {
-        let heading = chunk.lines().next().unwrap_or("").trim();
-        headings.push(heading);
-        if heading.to_ascii_lowercase().contains(&needle) {
-            matched.push(format!("## {chunk}"));
-        }
-    }
-    if matched.is_empty() {
-        return Err(format!(
-            "no guide section matches `{section}`; available sections: {}",
-            headings.join(", ")
-        ));
-    }
-    Ok(s(matched.join("\n\n")))
+    crate::guide_section(section).map(s)
 }
 
 fn status(p: &Project) -> Json {

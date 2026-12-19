@@ -28,8 +28,10 @@ type Settings = record {
   openai_runner: Text
   max_turns: I64
   rift_mcp: Bool
+  rift_mcp_compact: Bool
   ts_mcp: Bool
   brief_guide: Bool
+  mini_guide: Bool
   guide_in_system: Bool
   think: Text
   price_in: Text
@@ -99,11 +101,11 @@ effects { io, fs, env, process, clock }
 }
 
 function usage() -> Text {
-  return "usage: harness --tasks DIR --rift-bin DIR [--list FILE] [--langs rift,ts] [--task NAME] [--agent claude|openai|solution|none] [--config-dir DIR] [--model sonnet] [--runs N] [--timeout SECONDS] [--request-timeout SECONDS] [--out FILE] [--transcripts DIR] [--mode run|check-env|probe] [--claude PROGRAM] [--api-base URL] [--api-key-env VAR] [--openai-runner FILE] [--max-turns N] [--rift-mcp true|false] [--ts-mcp true|false] [--brief-guide true|false] [--guide-in-system true|false] [--think MODE] [--price-in USD] [--price-cache USD] [--price-out USD]"
+  return "usage: harness --tasks DIR --rift-bin DIR [--list FILE] [--langs rift,ts] [--task NAME] [--agent claude|openai|solution|none] [--config-dir DIR] [--model sonnet] [--runs N] [--timeout SECONDS] [--request-timeout SECONDS] [--out FILE] [--transcripts DIR] [--mode run|check-env|probe] [--claude PROGRAM] [--api-base URL] [--api-key-env VAR] [--openai-runner FILE] [--max-turns N] [--rift-mcp true|false] [--rift-mcp-compact true|false] [--ts-mcp true|false] [--brief-guide true|false] [--mini-guide true|false] [--guide-in-system true|false] [--think MODE] [--price-in USD] [--price-cache USD] [--price-out USD]"
 }
 
 function settings(args: List<Text>) -> Result<Settings, Text> {
-  var s = Settings { mode: "run", tasks: "", list: None, langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, request_timeout_seconds: 120, out: "results.jsonl", rift_bin: "", config_dir: "", claude: "claude", transcripts: "target/bench/transcripts", api_base: "http://127.0.0.1:11434/v1", api_key_env: "OPENAI_API_KEY", openai_runner: "bench/harness/openai_agent.py", max_turns: 40, rift_mcp: false, ts_mcp: false, brief_guide: false, guide_in_system: false, think: "", price_in: "0", price_cache: "", price_out: "0" }
+  var s = Settings { mode: "run", tasks: "", list: None, langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, request_timeout_seconds: 120, out: "results.jsonl", rift_bin: "", config_dir: "", claude: "claude", transcripts: "target/bench/transcripts", api_base: "http://127.0.0.1:11434/v1", api_key_env: "OPENAI_API_KEY", openai_runner: "bench/harness/openai_agent.py", max_turns: 40, rift_mcp: false, rift_mcp_compact: false, ts_mcp: false, brief_guide: false, mini_guide: false, guide_in_system: false, think: "", price_in: "0", price_cache: "", price_out: "0" }
   var i = 0
   while i < list_length<Text>(args) {
     if i + 1 >= list_length<Text>(args) {
@@ -131,8 +133,10 @@ function settings(args: List<Text>) -> Result<Settings, Text> {
       "--openai-runner" => s = Settings { ..s, openai_runner: value }
       "--max-turns" => s = Settings { ..s, max_turns: whole(value)? }
       "--rift-mcp" => s = Settings { ..s, rift_mcp: parse_bool_flag("--rift-mcp", value)? }
+      "--rift-mcp-compact" => s = Settings { ..s, rift_mcp_compact: parse_bool_flag("--rift-mcp-compact", value)? }
       "--ts-mcp" => s = Settings { ..s, ts_mcp: parse_bool_flag("--ts-mcp", value)? }
       "--brief-guide" => s = Settings { ..s, brief_guide: parse_bool_flag("--brief-guide", value)? }
+      "--mini-guide" => s = Settings { ..s, mini_guide: parse_bool_flag("--mini-guide", value)? }
       "--guide-in-system" => s = Settings { ..s, guide_in_system: parse_bool_flag("--guide-in-system", value)? }
       "--think" => s = Settings { ..s, think: value }
       "--price-in" => s = Settings { ..s, price_in: value }
@@ -151,6 +155,9 @@ function settings(args: List<Text>) -> Result<Settings, Text> {
   const needs_claude = s.mode != "run" || s.agent == "claude"
   if needs_claude && s.config_dir == "" {
     return Err("Claude Code runs need `--config-dir DIR`: a configuration folder of their own, which the owner logged in to once with `CLAUDE_CONFIG_DIR=DIR claude auth login`")
+  }
+  if s.brief_guide && s.mini_guide {
+    return Err("pass at most one of `--brief-guide true` or `--mini-guide true`")
   }
   if s.mode == "run" && (s.tasks == "" || s.rift_bin == "") {
     return Err(usage())
@@ -227,7 +234,9 @@ function task_kind(task: Text) -> Text {
 }
 
 function config_tag(s: Settings) -> Text {
-  return "brief=" + (if s.brief_guide { "1" } else { "0" }) + ",sys=" + (if s.guide_in_system { "1" } else { "0" }) + ",mcp=" + (if s.rift_mcp { "1" } else { "0" }) + ",ts_mcp=" + (if s.ts_mcp { "1" } else { "0" }) + ",turns=" + text_of_int(s.max_turns) + ",timeout=" + text_of_int(s.timeout_seconds) + ",think=" + s.think
+  const extra_mini = if s.mini_guide { ",mini=1" } else { "" }
+  const extra_compact = if s.rift_mcp_compact { ",mcp_compact=1" } else { "" }
+  return "brief=" + (if s.brief_guide { "1" } else { "0" }) + extra_mini + ",sys=" + (if s.guide_in_system { "1" } else { "0" }) + ",mcp=" + (if s.rift_mcp { "1" } else { "0" }) + extra_compact + ",ts_mcp=" + (if s.ts_mcp { "1" } else { "0" }) + ",turns=" + text_of_int(s.max_turns) + ",timeout=" + text_of_int(s.timeout_seconds) + ",think=" + s.think
 }
 
 function run_key(agent: Text, model: Text, cfg: Text, r: Run) -> Text {
@@ -530,7 +539,7 @@ effects { process }
 function write_guide_to(s: Settings, target: Text) -> Result<I64, Text>
 effects { fs, process }
 {
-  const guide_args = if s.brief_guide { ["guide", "--brief"] } else { ["guide"] }
+  const guide_args = if s.mini_guide { ["guide", "--mini"] } else if s.brief_guide { ["guide", "--brief"] } else { ["guide"] }
   const out = process_run(s.rift_bin + "/rift", guide_args)?
   if out.status != 0 {
     return Err("cannot read the guide: " + out.stderr)
@@ -600,6 +609,9 @@ effects { fs, env, process }
   }
   if s.rift_mcp && lang == "rift" {
     argv = list_push<Text>(argv, "--rift-mcp")
+    if s.rift_mcp_compact {
+      argv = list_push<Text>(argv, "--rift-mcp-compact")
+    }
   }
   if s.ts_mcp && lang == "ts" {
     argv = list_push<Text>(argv, "--ts-mcp")

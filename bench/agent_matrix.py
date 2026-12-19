@@ -53,6 +53,17 @@ def main():
         default="ts,ts-mcp,rift,rift-mcp",
         help="Comma-separated subset of arms from ts,ts-mcp,rift,rift-mcp",
     )
+    parser.add_argument(
+        "--guide-mode",
+        choices=("full", "brief", "mini"),
+        default="brief",
+        help="Rift guide mode injected into Rift arms (full, brief, or mini)",
+    )
+    parser.add_argument(
+        "--compact-mcp",
+        action="store_true",
+        help="Launch `rift mcp --compact` (mini instructions + compact tool schemas) for rift-mcp",
+    )
     parser.add_argument("--out", required=True, type=Path, help="Directory for a new or resumed evaluation")
     args = parser.parse_args()
 
@@ -86,10 +97,16 @@ def main():
         max_turns=args.max_turns,
         api_base=args.api_base,
         arms=selected_arms,
+        guide_mode=args.guide_mode,
+        compact_mcp=args.compact_mcp,
     )
     manifest = output / "config.json"
-    if manifest.exists() and json.loads(manifest.read_text()) != config:
-        parser.error("Use a new output directory for a different evaluation")
+    if manifest.exists():
+        saved = json.loads(manifest.read_text())
+        saved.setdefault("guide_mode", "brief")
+        saved.setdefault("compact_mcp", False)
+        if saved != config:
+            parser.error("Use a new output directory for a different evaluation")
     manifest.write_text(json.dumps(config, indent=2) + "\n")
 
     rng = random.Random(8197)
@@ -130,9 +147,13 @@ def main():
                             "--max-turns",
                             str(args.max_turns),
                             "--brief-guide",
-                            "true",
+                            "true" if args.guide_mode == "brief" else "false",
+                            "--mini-guide",
+                            "true" if args.guide_mode == "mini" else "false",
                             "--rift-mcp",
                             rift_mcp,
+                            "--rift-mcp-compact",
+                            "true" if (args.compact_mcp and rift_mcp == "true") else "false",
                             "--ts-mcp",
                             ts_mcp,
                             "--timeout",

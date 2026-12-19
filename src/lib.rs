@@ -67,8 +67,37 @@ pub mod wal;
 /// The agent guide, shipped with the compiler so it always matches this version.
 pub const GUIDE: &str = include_str!("../docs/guide.md");
 
-/// A compact (~2.5k-token) quick-reference guide (`rift guide --brief`).
+/// A brief (~5k-token) quick-reference guide (`rift guide --brief`).
 pub const GUIDE_BRIEF: &str = include_str!("../docs/guide-brief.md");
+
+/// An ultra-compact (~1.2k-token) cheat sheet for local/small-context models (`rift guide --mini`).
+pub const GUIDE_MINI: &str = include_str!("../docs/guide-mini.md");
+
+/// Extracts one or more `## ` sections from `GUIDE` whose heading matches `section`
+/// (case-insensitive substring match). Returns an error listing available headings on miss.
+pub fn guide_section(section: &str) -> Result<String, String> {
+    let section = section.trim();
+    if section.is_empty() {
+        return Err("`section` must not be empty".into());
+    }
+    let needle = section.to_ascii_lowercase();
+    let mut headings = Vec::new();
+    let mut matched = Vec::new();
+    for chunk in GUIDE.split("\n## ").skip(1) {
+        let heading = chunk.lines().next().unwrap_or("").trim();
+        headings.push(heading);
+        if heading.to_ascii_lowercase().contains(&needle) {
+            matched.push(format!("## {chunk}"));
+        }
+    }
+    if matched.is_empty() {
+        return Err(format!(
+            "no guide section matches `{section}`; available sections: {}",
+            headings.join(", ")
+        ));
+    }
+    Ok(matched.join("\n\n"))
+}
 
 /// Declarations that every module can use without an import.
 pub const PRELUDE: &str = include_str!("prelude.rift");

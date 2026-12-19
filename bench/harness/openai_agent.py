@@ -959,6 +959,7 @@ def main() -> int:
     ap.add_argument("--request-timeout", type=float, default=120.0)
     ap.add_argument("--rift-bin", default="rift")
     ap.add_argument("--rift-mcp", action="store_true")
+    ap.add_argument("--rift-mcp-compact", action="store_true")
     ap.add_argument("--ts-mcp", action="store_true")
     ap.add_argument("--ts-mcp-script", default=str(pathlib.Path(__file__).with_name("ts_mcp.py")))
     ap.add_argument("--price-in", type=float, default=0.0)
@@ -1024,7 +1025,10 @@ def main() -> int:
     tools = base_tools()
     mcp_cmd: list[str] | None = None
     if args.rift_mcp and args.lang == "rift":
-        mcp_cmd = [args.rift_bin, "mcp", str(work)]
+        mcp_cmd = [args.rift_bin, "mcp"]
+        if args.rift_mcp_compact:
+            mcp_cmd.append("--compact")
+        mcp_cmd.append(str(work))
         mcp_name = "rift"
     elif args.ts_mcp and args.lang == "ts":
         mcp_cmd = [sys.executable, str(pathlib.Path(args.ts_mcp_script).resolve()), str(work)]
