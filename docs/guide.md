@@ -137,14 +137,17 @@ Print it with `rift guide`. It always matches the installed compiler.
   default, or `--strict` for all four gates, or explicit `--lock-laws` /
   `--block-failed-laws` / `--block-unproved-laws` / `--block-open-stops`; pass `--force`
   to overwrite). `rift policy show [DIR] [--json]` prints the active gates.
-- `rift guide` prints this guide. Pass `--brief` for a compact quick-reference (~2.5k tokens).
+- `rift guide` prints this guide. Pass `--brief` for a brief quick-reference (~5k tokens),
+  `--mini` for an ultra-compact cheat sheet (~1.2k tokens, ideal for local/small-context models),
+  or `--section NAME` to print matching section(s) from the full guide (case-insensitive).
 
 ## Agent tools
 
 `rift mcp [--compact] [DIR]` serves these MCP tools for the project in DIR. All sessions on one
-project share one daemon, so they see the same state. Pass `--compact` to send the ~2.5k-token
-brief quick reference instead of the full guide in MCP `initialize` instructions (ideal for local
-models; agents can still query full sections on demand via `rift_guide`).
+project share one daemon, so they see the same state. Pass `--compact` to send the ~1.2k-token
+mini cheat sheet in MCP `initialize` instructions and compact tool schemas in `tools/list` (>50%
+smaller per turn, ideal for local/small-context models; agents can still query full sections on
+demand via `rift_guide`).
 
 The daemon socket is in `$XDG_RUNTIME_DIR/rift-<uid>` when that variable names a
 directory, and otherwise in `rift-<uid>` in the temporary directory. That directory must

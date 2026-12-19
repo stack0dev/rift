@@ -155,8 +155,8 @@ Commands:
   lsp [DIR]           Serve editor requests over LSP on stdin and stdout
   mcp [DIR]           Serve the agent tools over MCP on stdin and stdout
                       (starts the project's daemon if needed)
-      --compact       Send the ~2.5k-token brief guide instead of the full guide
-                      in MCP initialize instructions (for local/small-context models)
+      --compact       Send the ~1.2k-token mini guide and compact tool schemas
+                      (for local/small-context models; full sections via rift_guide)
   daemon [DIR]        Run the project's daemon in the foreground
       --stop          Stop the running daemon
       --idle-minutes N
@@ -198,7 +198,9 @@ Commands:
                       --block-unproved-laws, --block-open-stops, --force)
       show [DIR]      Print active .rift/policy.json gates (--json)
   guide               Print the agent guide for this version
-      --brief         Print the compact quick-reference guide (~2.5k tokens)
+      --brief         Print the brief quick-reference guide (~5k tokens)
+      --mini          Print the ultra-compact cheat sheet (~1.2k tokens)
+      --section NAME  Print matching section(s) from the full guide
   version             Print the version
 
 Common options:
@@ -3120,13 +3122,26 @@ fn cmd_new(raw: &[String]) -> Result<ExitCode, String> {
 }
 
 fn cmd_guide(raw: &[String]) -> Result<ExitCode, String> {
-    let Some(args) = parse_args(raw, &[], &["brief"], false)? else {
+    let Some(args) = parse_args(raw, &["section"], &["brief", "mini"], false)? else {
         return Ok(ExitCode::SUCCESS);
     };
     if !args.positional.is_empty() {
         return Err("guide takes no path arguments".into());
     }
-    print_text(if args.has("brief") {
+    let brief = args.has("brief");
+    let mini = args.has("mini");
+    let section = args.value("section");
+    let chosen = usize::from(brief) + usize::from(mini) + usize::from(section.is_some());
+    if chosen > 1 {
+        return Err("`guide`: pass at most one of `--brief`, `--mini`, or `--section`".into());
+    }
+    if let Some(name) = section {
+        let body = rift::guide_section(name)?;
+        return print_text(&body);
+    }
+    print_text(if mini {
+        rift::GUIDE_MINI
+    } else if brief {
         rift::GUIDE_BRIEF
     } else {
         rift::GUIDE

@@ -18,6 +18,7 @@ from scorecard import (
 # The compiler embeds the guides and the standard and web libraries.
 BUILD_INPUTS = (
     "src", "Cargo.toml", "Cargo.lock", "docs/guide.md", "docs/guide-brief.md",
+    "docs/guide-mini.md",
     "packages/rift-std/*.rift", "packages/rift-web/*.rift",
 )
 

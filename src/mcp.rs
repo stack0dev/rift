@@ -22,10 +22,10 @@ const INSTRUCTIONS: &str = "Rift is a programming language for AI agents. The gu
 const COMPACT_INSTRUCTIONS: &str = "Rift is a programming language for AI agents. The quick reference below covers core syntax; call rift_guide with section (e.g. channels, laws, prelude, diagnostics) for full details. Read definitions with rift_read or rift_context. Pass the revisions you read to rift_edit. Use dry_run to see the errors a change causes before you commit it.";
 
 /// The server's instructions: the usage notes, then either the whole guide (default, for
-/// cloud prompt caching) or the ~2.5k-token brief guide (`--compact`, for local models).
+/// cloud prompt caching) or the ~1.2k-token mini cheat sheet (`--compact`, for local models).
 fn instructions(compact: bool) -> String {
     if compact {
-        format!("{COMPACT_INSTRUCTIONS}\n\n{}", crate::GUIDE_BRIEF)
+        format!("{COMPACT_INSTRUCTIONS}\n\n{}", crate::GUIDE_MINI)
     } else {
         format!("{INSTRUCTIONS}\n\n{}", crate::GUIDE)
     }
@@ -168,7 +168,14 @@ fn handle(session: &mut Session, msg: &Json) -> Option<Json> {
             ]))
         }
         "ping" => Ok(Json::Object(Vec::new())),
-        "tools/list" => Ok(Json::Object(vec![("tools".into(), tools::definitions())])),
+        "tools/list" => Ok(Json::Object(vec![(
+            "tools".into(),
+            if session.compact {
+                tools::compact_definitions()
+            } else {
+                tools::definitions()
+            },
+        )])),
         "tools/call" => match params.get("name") {
             Some(Json::Str(name)) => {
                 let args = params
@@ -196,8 +203,8 @@ pub fn serve_stdio(root: &Path) -> Result<(), String> {
 }
 
 /// Serves MCP on stdin and stdout for the project at `root`. When `compact` is true,
-/// `initialize` sends the ~2.5k-token brief quick reference instead of the full guide;
-/// clients can read full sections on demand via `rift_guide`.
+/// `initialize` sends the ~1.2k-token mini cheat sheet and `tools/list` returns compact
+/// tool schemas (>50% smaller); clients can read full sections on demand via `rift_guide`.
 pub fn serve_stdio_with_options(root: &Path, compact: bool) -> Result<(), String> {
     let root = root
         .canonicalize()
@@ -266,12 +273,64 @@ mod tests {
     }
 
     #[test]
-    fn compact_mcp_instructions_use_brief_guide() {
+    fn compact_mcp_instructions_use_mini_guide_and_compact_schemas() {
         let full = init_instructions(false);
         let compact = init_instructions(true);
         assert!(full.contains(crate::GUIDE));
-        assert!(compact.contains(crate::GUIDE_BRIEF));
+        assert!(compact.contains(crate::GUIDE_MINI));
         assert!(compact.contains("rift_guide"));
-        assert!(compact.len() < full.len() / 5);
+        assert!(compact.len() < full.len() / 20);
+
+        let full_tools = tools::definitions();
+        let compact_tools = tools::compact_definitions();
+        let full_str = full_tools.to_string();
+        let compact_str = compact_tools.to_string();
+        assert!(
+            compact_str.len() * 2 < full_str.len(),
+            "compact tool schemas should be <50% of full ({} vs {})",
+            compact_str.len(),
+            full_str.len()
+        );
+
+        let (Json::Array(fa), Json::Array(ca)) = (&full_tools, &compact_tools) else {
+            panic!("expected arrays");
+        };
+        assert_eq!(fa.len(), ca.len());
+        for (f, c) in fa.iter().zip(ca.iter()) {
+            assert_eq!(f.get("name"), c.get("name"));
+            assert_eq!(
+                f.get("inputSchema").and_then(|s| s.get("required")),
+                c.get("inputSchema").and_then(|s| s.get("required"))
+            );
+            assert_eq!(
+                f.get("inputSchema")
+                    .and_then(|s| s.get("properties"))
+                    .map(|p| match p {
+                        Json::Object(o) => o.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+                        _ => vec![],
+                    }),
+                c.get("inputSchema")
+                    .and_then(|s| s.get("properties"))
+                    .map(|p| match p {
+                        Json::Object(o) => o.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+                        _ => vec![],
+                    })
+            );
+        }
+
+        // Verify `tools/list` switches based on `session.compact`.
+        let list_req =
+            json::parse(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#).unwrap();
+        let mut s_compact = Session {
+            root: PathBuf::from("."),
+            client_name: "test".into(),
+            daemon: None,
+            compact: true,
+        };
+        let reply = handle(&mut s_compact, &list_req).unwrap();
+        assert_eq!(
+            reply.get("result").and_then(|r| r.get("tools")),
+            Some(&compact_tools)
+        );
     }
 }
