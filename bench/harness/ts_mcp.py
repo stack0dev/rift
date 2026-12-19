@@ -10,6 +10,7 @@ for controlled 2x2 factorial agent benchmarks:
   4. rift-mcp (Rift + `rift mcp`)
 """
 
+import hashlib
 import json
 import os
 import pathlib
@@ -17,6 +18,9 @@ import re
 import shutil
 import subprocess
 import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from openai_agent import _validate_tsconfig_confined, detect_node_permission_flag
 
 
 SYMBOL_RE = re.compile(
@@ -58,6 +62,29 @@ class TsWorkspace:
         self.revision = 1
         self.tsc_bin = shutil.which("tsc")
         self.node_bin = shutil.which("node")
+        self.node_perm_flag = detect_node_permission_flag(self.node_bin, dict(os.environ))
+        self._last_digest = self._workspace_digest()
+
+    def _workspace_digest(self) -> str:
+        h = hashlib.sha256()
+        for rel in self.list_ts_files():
+            p = self.root / rel
+            try:
+                data = p.read_bytes()
+            except OSError:
+                continue
+            h.update(rel.encode("utf-8"))
+            h.update(b"\0")
+            h.update(data)
+            h.update(b"\0")
+        return h.hexdigest()
+
+    def sync_revision(self) -> int:
+        cur = self._workspace_digest()
+        if cur != self._last_digest:
+            self._last_digest = cur
+            self.revision += 1
+        return self.revision
 
     def list_ts_files(self) -> list[str]:
         out: list[str] = []
@@ -98,13 +125,19 @@ class TsWorkspace:
     def run_tsc(self) -> dict:
         if not self.tsc_bin:
             return {"ok": False, "error": "tsc not found in PATH", "diagnostics": []}
-        proc = subprocess.run(
-            [self.tsc_bin, "-p", ".", "--noEmit", "--pretty", "false"],
-            cwd=str(self.root),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        cfg_err = _validate_tsconfig_confined(self.root, self.root)
+        if cfg_err is not None:
+            return {"ok": False, "error": cfg_err, "diagnostics": []}
+        try:
+            proc = subprocess.run(
+                [self.tsc_bin, "-p", ".", "--noEmit", "--incremental", "false", "--pretty", "false"],
+                cwd=str(self.root),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "tsc timed out after 30s", "diagnostics": []}
         diags: list[dict] = []
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
         for raw_line in combined.splitlines():
@@ -129,6 +162,7 @@ class TsWorkspace:
         }
 
     def tool_status(self) -> dict:
+        self.sync_revision()
         files = self.list_ts_files()
         diag = self.run_tsc()
         return {
@@ -140,6 +174,7 @@ class TsWorkspace:
         }
 
     def tool_read(self, path: str, symbol: str = "") -> dict:
+        self.sync_revision()
         p = safe_rel_path(self.root, path)
         if not p.is_file():
             return {"ok": False, "error": f"file not found: {path}", "revision": self.revision}
@@ -189,6 +224,7 @@ class TsWorkspace:
         expected_revision: int | None = None,
         replace_all: bool = False,
     ) -> dict:
+        self.sync_revision()
         if expected_revision is not None and expected_revision != self.revision:
             return {
                 "ok": False,
@@ -218,6 +254,7 @@ class TsWorkspace:
             else original.replace(old_text, new_text, 1)
         )
         p.write_text(updated, encoding="utf-8")
+        self._last_digest = self._workspace_digest()
         self.revision += 1
         diag = self.run_tsc()
         return {
@@ -231,19 +268,37 @@ class TsWorkspace:
     def tool_run(self, file_path: str, extra_args: list[str] | None = None) -> dict:
         if not self.node_bin:
             return {"ok": False, "error": "node not found in PATH"}
+        if not self.node_perm_flag:
+            return {
+                "ok": False,
+                "error": "`node` does not support `--permission`; refusing unsandboxed execution",
+            }
         p = safe_rel_path(self.root, file_path)
         if not p.is_file():
             return {"ok": False, "error": f"file not found: {file_path}"}
-        cmd = [self.node_bin, "--experimental-strip-types", str(p)]
+        work_resolved = str(self.root)
+        cmd = [
+            self.node_bin,
+            self.node_perm_flag,
+            f"--allow-fs-read={work_resolved}",
+            f"--allow-fs-write={work_resolved}",
+            "--experimental-strip-types",
+            "--no-warnings",
+            "--",
+            str(p),
+        ]
         if extra_args:
             cmd.extend(str(a) for a in extra_args[:16])
-        proc = subprocess.run(
-            cmd,
-            cwd=str(self.root),
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=work_resolved,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "error": "node execution timed out after 30s"}
         return {
             "ok": proc.returncode == 0,
             "exit_code": proc.returncode,

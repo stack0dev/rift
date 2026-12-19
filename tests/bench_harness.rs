@@ -1700,7 +1700,27 @@ fn analysis_rejects_results_with_mixed_configurations() {
 }
 
 #[test]
+fn factorial_4way_analyzer_self_test() {
+    if !have("python3") {
+        return;
+    }
+    let fact = Command::new("python3")
+        .args(["bench/analysis/factorial_4way.py", "--self-test"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    assert!(
+        fact.status.success(),
+        "factorial_4way self-test failed: {}",
+        text(&fact.stderr)
+    );
+}
+
+#[test]
 fn openai_agent_supports_ts_mcp_and_factorial_4way_analyzer() {
+    if !have("python3") || !have("tsc") || !have("node") {
+        return;
+    }
     let tmp = OutsideDir::new("bench_ts_mcp");
     let transcripts = tmp.join("transcripts");
     let ts_solution = std::fs::read_to_string(

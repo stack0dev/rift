@@ -511,10 +511,18 @@ def prepare_command(
 class McpClient:
     """Minimal stdio JSON-RPC 2.0 client for `rift mcp` or `ts_mcp.py`."""
 
-    def __init__(self, cmd: list[str], work: pathlib.Path, env: dict, label: str = "mcp"):
+    def __init__(
+        self,
+        cmd: list[str],
+        work: pathlib.Path,
+        env: dict,
+        label: str = "mcp",
+        rift_bin: str | None = None,
+    ):
         self._id = 0
         self.cmd = cmd
         self.label = label
+        self.rift_bin = rift_bin
         self.work = work
         self.env = dict(env)
         # Keep Unix domain socket paths well under macOS's 104-byte sun_path limit.
@@ -588,16 +596,17 @@ class McpClient:
                 self.proc.kill()
             except Exception:
                 pass
-        try:
-            subprocess.run(
-                [self.rift_bin, "daemon", "--stop", str(self.work)],
-                env=self.env,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            )
-        except Exception:
-            pass
+        if self.rift_bin:
+            try:
+                subprocess.run(
+                    [self.rift_bin, "daemon", "--stop", str(self.work)],
+                    env=self.env,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                )
+            except Exception:
+                pass
 
 
 def base_tools() -> list:
@@ -1023,7 +1032,13 @@ def main() -> int:
 
     if mcp_cmd is not None:
         try:
-            mcp = McpClient(mcp_cmd, work, clean_env, label=f"{mcp_name} mcp")
+            mcp = McpClient(
+                mcp_cmd,
+                work,
+                clean_env,
+                label=f"{mcp_name} mcp",
+                rift_bin=args.rift_bin if mcp_name == "rift" else None,
+            )
             for t in mcp.tools:
                 tname = t["name"]
                 mcp_tool_names.add(tname)

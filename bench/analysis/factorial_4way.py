@@ -41,12 +41,17 @@ def wilson_ci(successes: int, total: int, z: float = 1.959963984540054) -> tuple
 
 
 def mcnemar_exact_p(n_a_only: int, n_b_only: int) -> float:
-    """Two-sided exact binomial McNemar p-value on discordant pairs."""
+    """Two-sided exact binomial McNemar p-value on discordant pairs (overflow-safe)."""
     n = n_a_only + n_b_only
     if n == 0:
         return 1.0
     k = min(n_a_only, n_b_only)
-    tail = sum(math.comb(n, i) for i in range(0, k + 1)) / (2.0**n)
+    if k * 2 == n:
+        return 1.0
+    # Use integer ratio via bit_length scaling so n >= 1024 never overflows float.
+    num = sum(math.comb(n, i) for i in range(0, k + 1))
+    shift = max(0, n - 900)
+    tail = (num >> shift) / float(1 << (n - shift))
     return min(1.0, 2.0 * tail)
 
 
@@ -71,23 +76,28 @@ def parse_bool(val: object) -> bool:
 
 def load_rows(paths: list[Path]) -> list[dict]:
     rows: list[dict] = []
-    for p in paths:
+    seen: set[tuple[int, str, str, int, str]] = set()
+    for src_idx, p in enumerate(paths):
         with p.open("r", encoding="utf-8", newline="") as f:
             for row in csv.DictReader(f):
-                rows.append(
-                    {
-                        "model": row["model"],
-                        "task": row["task"],
-                        "run": int(row["run"]),
-                        "arm": row["arm"],
-                        "pass": parse_bool(row["pass"]),
-                        "timed_out": parse_bool(row.get("timed_out", "false")),
-                        "turns": int(float(row.get("turns", 0) or 0)),
-                        "tokens_in": int(float(row.get("tokens_in", 0) or 0)),
-                        "tokens_out": int(float(row.get("tokens_out", 0) or 0)),
-                        "seconds": float(row.get("seconds", 0.0) or 0.0),
-                    }
-                )
+                rec = {
+                    "source": src_idx,
+                    "model": row["model"],
+                    "task": row["task"],
+                    "run": int(row["run"]),
+                    "arm": row["arm"],
+                    "pass": parse_bool(row["pass"]),
+                    "timed_out": parse_bool(row.get("timed_out", "false")),
+                    "turns": int(float(row.get("turns", 0) or 0)),
+                    "tokens_in": int(float(row.get("tokens_in", 0) or 0)),
+                    "tokens_out": int(float(row.get("tokens_out", 0) or 0)),
+                    "seconds": float(row.get("seconds", 0.0) or 0.0),
+                }
+                identity = (src_idx, rec["model"], rec["task"], rec["run"], rec["arm"])
+                if identity in seen:
+                    raise ValueError(f"Duplicate observation {identity[1:]} in {p}")
+                seen.add(identity)
+                rows.append(rec)
     return rows
 
 
@@ -116,10 +126,24 @@ def summarize_arm(rows: list[dict], arm: str) -> dict:
     }
 
 
+def _pair_key(r: dict) -> tuple[int, str, str, int]:
+    return (int(r.get("source", 0)), r["model"], r["task"], r["run"])
+
+
 def paired_contrast(rows: list[dict], arm_a: str, arm_b: str, label: str) -> dict:
-    """Computes paired `arm_a - arm_b` over matched `(model, task, run)` keys."""
-    by_key_a = {(r["model"], r["task"], r["run"]): r for r in rows if r["arm"] == arm_a}
-    by_key_b = {(r["model"], r["task"], r["run"]): r for r in rows if r["arm"] == arm_b}
+    """Computes paired `arm_a - arm_b` over matched `(source, model, task, run)` keys."""
+    by_key_a: dict[tuple[int, str, str, int], dict] = {}
+    by_key_b: dict[tuple[int, str, str, int], dict] = {}
+    for r in rows:
+        k = _pair_key(r)
+        if r["arm"] == arm_a:
+            if k in by_key_a:
+                raise ValueError(f"Duplicate observation for arm `{arm_a}` at {k}")
+            by_key_a[k] = r
+        elif r["arm"] == arm_b:
+            if k in by_key_b:
+                raise ValueError(f"Duplicate observation for arm `{arm_b}` at {k}")
+            by_key_b[k] = r
     keys = sorted(set(by_key_a) & set(by_key_b))
     a_only = 0
     b_only = 0
@@ -136,7 +160,20 @@ def paired_contrast(rows: list[dict], arm_a: str, arm_b: str, label: str) -> dic
             a_only += 1
         elif rb["pass"] and not ra["pass"]:
             b_only += 1
-    mean_delta = (sum(pass_deltas) / len(pass_deltas)) if pass_deltas else 0.0
+    if not keys:
+        return {
+            "label": label,
+            "contrast": f"{arm_a} - {arm_b}",
+            "pairs": 0,
+            "a_only": 0,
+            "b_only": 0,
+            "delta_pp": None,
+            "ci_lo_pp": None,
+            "ci_hi_pp": None,
+            "p_mcnemar": None,
+            "mean_sec_delta": None,
+        }
+    mean_delta = sum(pass_deltas) / len(pass_deltas)
     ci_lo, ci_hi = paired_bootstrap_ci(pass_deltas)
     return {
         "label": label,
@@ -148,23 +185,29 @@ def paired_contrast(rows: list[dict], arm_a: str, arm_b: str, label: str) -> dic
         "ci_lo_pp": ci_lo * 100.0,
         "ci_hi_pp": ci_hi * 100.0,
         "p_mcnemar": mcnemar_exact_p(a_only, b_only),
-        "mean_sec_delta": (sum(sec_deltas) / len(sec_deltas)) if sec_deltas else 0.0,
+        "mean_sec_delta": sum(sec_deltas) / len(sec_deltas),
     }
 
 
 def interaction_did(rows: list[dict]) -> dict:
     """Computes paired Diff-in-Diff `(rift-mcp - rift) - (ts-mcp - ts)`."""
-    by_arm = {
-        arm: {(r["model"], r["task"], r["run"]): r for r in rows if r["arm"] == arm}
-        for arm in ARMS
-    }
+    by_arm: dict[str, dict[tuple[int, str, str, int], dict]] = {arm: {} for arm in ARMS}
+    for r in rows:
+        arm = r["arm"]
+        if arm in by_arm:
+            k = _pair_key(r)
+            if k in by_arm[arm]:
+                raise ValueError(f"Duplicate observation for arm `{arm}` at {k}")
+            by_arm[arm][k] = r
     keys = sorted(set(by_arm["ts"]) & set(by_arm["ts-mcp"]) & set(by_arm["rift"]) & set(by_arm["rift-mcp"]))
+    if not keys:
+        return {"quads": 0, "did_pp": None, "ci_lo_pp": None, "ci_hi_pp": None}
     dids = [
         ((1.0 if by_arm["rift-mcp"][k]["pass"] else 0.0) - (1.0 if by_arm["rift"][k]["pass"] else 0.0))
         - ((1.0 if by_arm["ts-mcp"][k]["pass"] else 0.0) - (1.0 if by_arm["ts"][k]["pass"] else 0.0))
         for k in keys
     ]
-    mean_did = (sum(dids) / len(dids)) if dids else 0.0
+    mean_did = sum(dids) / len(dids)
     lo, hi = paired_bootstrap_ci(dids)
     return {
         "quads": len(keys),
@@ -213,6 +256,9 @@ def format_markdown(rows: list[dict]) -> str:
         "|---|---|---:|---:|---:|---:|---:|",
     ]
     for c in contrasts:
+        if c["pairs"] == 0:
+            lines.append(f"| {c['label']} | `{c['contrast']}` | 0 | 0 / 0 | n/a | n/a | n/a |")
+            continue
         lines.append(
             f"| {c['label']} | `{c['contrast']}` | {c['pairs']} | {c['a_only']} / {c['b_only']} "
             f"| {c['delta_pp']:+.1f} pp ({c['ci_lo_pp']:+.1f}, {c['ci_hi_pp']:+.1f}) | {c['p_mcnemar']:.4f} "
@@ -220,20 +266,31 @@ def format_markdown(rows: list[dict]) -> str:
         )
 
     did = interaction_did(rows)
-    lines += [
-        "",
-        f"**Language x Tooling Interaction (Diff-in-Diff, n={did['quads']} complete quads):** "
-        f"`{did['did_pp']:+.1f} pp` (95% bootstrap CI `{did['ci_lo_pp']:+.1f}` to `{did['ci_hi_pp']:+.1f} pp`).",
-        "",
-    ]
+    if did["quads"] == 0:
+        lines += [
+            "",
+            "**Language x Tooling Interaction (Diff-in-Diff, n=0 complete quads):** n/a.",
+            "",
+        ]
+    else:
+        lines += [
+            "",
+            f"**Language x Tooling Interaction (Diff-in-Diff, n={did['quads']} complete quads):** "
+            f"`{did['did_pp']:+.1f} pp` (95% bootstrap CI `{did['ci_lo_pp']:+.1f}` to `{did['ci_hi_pp']:+.1f} pp`).",
+            "",
+        ]
     return "\n".join(lines)
 
 
 def self_test() -> None:
     assert abs(mcnemar_exact_p(8, 0) - (2.0 / 256.0)) < 1e-12
     assert abs(mcnemar_exact_p(0, 0) - 1.0) < 1e-12
+    assert abs(mcnemar_exact_p(512, 512) - 1.0) < 1e-12
+    assert mcnemar_exact_p(600, 500) < 0.01
     lo, hi = wilson_ci(9, 10)
     assert 0.55 < lo < 0.9 < hi < 1.0
+    empty_md = format_markdown([])
+    assert "n/a" in empty_md
     sample = []
     for i in range(1, 11):
         sample.append({"model": "m", "task": f"t{i}", "run": 1, "arm": "ts", "pass": i <= 5, "timed_out": False, "turns": 8, "tokens_in": 1000, "tokens_out": 800, "seconds": 20.0})

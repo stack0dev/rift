@@ -57,8 +57,12 @@ def main():
     args = parser.parse_args()
 
     selected_arms = [a.strip() for a in args.arms.split(",") if a.strip()]
-    if not selected_arms or any(a not in ARMS for a in selected_arms):
-        parser.error(f"Unknown arm in --arms `{args.arms}`; expected subset of {list(ARMS)}")
+    if (
+        not selected_arms
+        or len(set(selected_arms)) != len(selected_arms)
+        or any(a not in ARMS for a in selected_arms)
+    ):
+        parser.error(f"Use a nonempty list of distinct arms from {list(ARMS)}")
     tasks = [line.split("#")[0].strip() for line in args.list.read_text().splitlines()]
     tasks = [t for t in tasks if t]
     if not tasks or len(set(tasks)) != len(tasks) or len(set(args.model)) != len(args.model):
