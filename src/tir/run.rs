@@ -3132,7 +3132,7 @@ fn run_until_error<'w>(
                             match vm::run_job(env.ws, native, &mut *env.host, job) {
                                 vm::Ran::Done(v) => env.host.finished(&t, Outcome::Done(v)),
                                 vm::Ran::Failed(trap) => {
-                                    env.host.finished(&t, Outcome::Failed(Box::new(trap)))
+                                    env.host.finished(&t, Outcome::Failed(trap))
                                 }
                                 vm::Ran::Cancelled => env.host.finished(&t, Outcome::Cancelled),
                                 vm::Ran::Stopped(trap) => {
@@ -3668,7 +3668,7 @@ fn counted_wait(
     };
     match vm::run_job(env.ws, native, &mut *env.host, job) {
         vm::Ran::Done(v) => env.host.finished(&t, Outcome::Done(v)),
-        vm::Ran::Failed(trap) => env.host.finished(&t, Outcome::Failed(Box::new(trap))),
+        vm::Ran::Failed(trap) => env.host.finished(&t, Outcome::Failed(trap)),
         vm::Ran::Cancelled => env.host.finished(&t, Outcome::Cancelled),
         vm::Ran::Stopped(trap) => return CountedWait::Failed(Stop::of_trap(&trap)),
     }

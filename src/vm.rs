@@ -1582,6 +1582,82 @@ pub(crate) fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
 /// a call of a function with effects in the typed interpreter and in machine code run
 /// here. `unused` gives back the steps the task took and did not count, for a slow
 /// effect that suspends the task (`Effects::effect`).
+#[inline(never)]
+fn call_extern_builtin(
+    ws: &Workspace,
+    b: Builtin,
+    args: &mut [Value],
+    types: &[Ty],
+    host: &mut dyn Effects,
+    charge: &mut dyn FnMut(&mut dyn Effects, u64) -> Result<(), String>,
+) -> Result<Value, CallErr> {
+    Ok(run_builtin_steps(ws, b, args, types, &mut |extra| {
+        charge(host, extra)
+    })?)
+}
+
+#[cold]
+#[inline(never)]
+fn call_extern_cancel(
+    args: &mut [Value],
+    host: &mut dyn Effects,
+    unused: &mut dyn FnMut() -> u64,
+) -> Result<Value, CallErr> {
+    let task = as_task(&args[0]);
+    match host.cancel_task(&task, unused) {
+        Ok(Outcome::Done(v)) => Ok(Value::variant(0, [v])),
+        Ok(Outcome::Cancelled) => Ok(Value::variant(1, [])),
+        Ok(Outcome::Failed(trap)) => Err(CallErr::Trap(trap)),
+        Err(msg) => Err(CallErr::Message(msg)),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn call_extern_ffi(
+    ws: &Workspace,
+    func: SymbolId,
+    args: &mut [Value],
+    host: &mut dyn Effects,
+) -> Result<Value, CallErr> {
+    let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
+    let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
+        return Err(format!("`{name}` is not a function").into());
+    };
+    let Some(ext) = &sig.extern_c else {
+        return Err(format!("`{name}` is not an `extern \"C\"` function").into());
+    };
+    let mut params = Vec::with_capacity(sig.params.len());
+    for (_, ty) in &sig.params {
+        let ct = crate::ffi::c_param_type(ty)
+            .ok_or_else(|| format!("`{name}` has an unsupported `extern \"C\"` parameter type"))?;
+        params.push(ct);
+    }
+    let ret = crate::ffi::c_ret_type(&sig.ret)
+        .ok_or_else(|| format!("`{name}` has an unsupported `extern \"C\"` return type"))?;
+    let spec = crate::ffi::CallSpec {
+        lib: ext.lib.clone(),
+        symbol: ext.symbol.clone(),
+        params,
+        ret,
+    };
+    let eff_name = crate::ffi::effect_name(&ext.lib, &ext.symbol);
+    let v = host.ffi_call(&eff_name, &spec, args)?;
+    if !has_type(ws, &v, &sig.ret, 0) {
+        return Err(format!(
+            "effect `{eff_name}` returned a value that does not have its return type"
+        )
+        .into());
+    }
+    Ok(v)
+}
+
+#[cold]
+#[inline(never)]
+fn call_extern_bad_return(name: &str) -> CallErr {
+    format!("effect `{name}` returned a value that does not have its return type").into()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn call_extern(
     ws: &Workspace,
@@ -1593,72 +1669,26 @@ pub(crate) fn call_extern(
     unused: &mut dyn FnMut() -> u64,
     charge: &mut dyn FnMut(&mut dyn Effects, u64) -> Result<(), String>,
 ) -> Result<Value, CallErr> {
-    let name = || ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match kind {
-        Extern::Builtin(b) => Ok(run_builtin_steps(ws, b, args, types, &mut |extra| {
-            charge(host, extra)
-        })?),
-        Extern::Missing => Err(format!("the runtime has no function `{}`", name()).into()),
-        Extern::Cancel => {
-            let task = as_task(&args[0]);
-            match host.cancel_task(&task, unused) {
-                Ok(Outcome::Done(v)) => Ok(Value::variant(0, [v])),
-                Ok(Outcome::Cancelled) => Ok(Value::variant(1, [])),
-                Ok(Outcome::Failed(trap)) => Err(CallErr::Trap(trap)),
-                Err(msg) => Err(CallErr::Message(msg)),
-            }
-        }
-        Extern::Ffi => {
-            let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
-                return Err(format!("`{}` is not a function", name()).into());
-            };
-            let Some(ext) = &sig.extern_c else {
-                return Err(format!("`{}` is not an `extern \"C\"` function", name()).into());
-            };
-            let mut params = Vec::with_capacity(sig.params.len());
-            for (_, ty) in &sig.params {
-                let ct = crate::ffi::c_param_type(ty).ok_or_else(|| {
-                    format!(
-                        "`{}` has an unsupported `extern \"C\"` parameter type",
-                        name()
-                    )
-                })?;
-                params.push(ct);
-            }
-            let ret = crate::ffi::c_ret_type(&sig.ret).ok_or_else(|| {
-                format!("`{}` has an unsupported `extern \"C\"` return type", name())
-            })?;
-            let spec = crate::ffi::CallSpec {
-                lib: ext.lib.clone(),
-                symbol: ext.symbol.clone(),
-                params,
-                ret,
-            };
-            let eff_name = crate::ffi::effect_name(&ext.lib, &ext.symbol);
-            let v = host.ffi_call(&eff_name, &spec, args)?;
-            if !has_type(ws, &v, &sig.ret, 0) {
-                return Err(format!(
-                    "effect `{eff_name}` returned a value that does not have its return type"
-                )
-                .into());
-            }
-            Ok(v)
-        }
         Extern::Effect => {
+            let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
             let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
-                return Err(format!("`{}` is not a function", name()).into());
+                return Err(format!("`{name}` is not a function").into());
             };
             // A replay trace can hold anything, so check the value before the program
             // uses it.
-            let v = host.effect(name(), args, unused)?;
+            let v = host.effect(name, args, unused)?;
             if !has_type(ws, &v, &sig.ret, 0) {
-                return Err(format!(
-                    "effect `{}` returned a value that does not have its return type",
-                    name()
-                )
-                .into());
+                return Err(call_extern_bad_return(name));
             }
             Ok(v)
+        }
+        Extern::Builtin(b) => call_extern_builtin(ws, b, args, types, host, charge),
+        Extern::Cancel => call_extern_cancel(args, host, unused),
+        Extern::Ffi => call_extern_ffi(ws, func, args, host),
+        Extern::Missing => {
+            let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
+            Err(format!("the runtime has no function `{name}`").into())
         }
     }
 }
@@ -4256,14 +4286,14 @@ fn run_queued_alone<const COUNTS: bool>(
         };
         match ran {
             Ran::Done(v) => here.finished(&task, Outcome::Done(v)),
-            Ran::Failed(trap) => here.finished(&task, Outcome::Failed(Box::new(trap))),
+            Ran::Failed(trap) => here.finished(&task, Outcome::Failed(trap)),
             Ran::Cancelled => here.finished(&task, Outcome::Cancelled),
             Ran::Stopped(trap) => match here.waited() {
-                Some(waited) => add_waiting(run, waited, trap),
+                Some(waited) => add_waiting(run, waited, *trap),
                 // The run stopped the tasks that waited on the network after the entry
                 // returned: the entry's result stands.
                 None if run.strand_stopped() => {}
-                None => return Err(trap),
+                None => return Err(*trap),
             },
         }
     }
@@ -4435,6 +4465,28 @@ fn abort_on_panic() -> impl Drop {
     Abort
 }
 
+#[cold]
+#[inline(never)]
+fn finish_queued_other(
+    run: &Run,
+    task: &Task,
+    token: u64,
+    waited: Option<(tasks::TaskId, Waits)>,
+    at: usize,
+    ran: Result<Ran, Box<dyn std::any::Any + Send>>,
+) {
+    match ran {
+        Ok(Ran::Done(v)) => run.finish(task, Outcome::Done(v), at),
+        Ok(Ran::Failed(trap)) => run.finish(task, Outcome::Failed(trap), at),
+        Ok(Ran::Cancelled) => run.finish(task, Outcome::Cancelled, at),
+        Ok(Ran::Stopped(trap)) => match waited {
+            Some(waited) => add_waiting(run, waited, *trap),
+            None => run.set_trap(token, *trap),
+        },
+        Err(payload) => run.panicked(token, payload),
+    }
+}
+
 /// Runs the job of `task`, which a thread took from the queue, unless a `wait` took it
 /// first, and sets the task's outcome, on the stack run `leave`, or on this thread's stack
 /// with `None`. When the run is over, keeps the error for the run if this task made it
@@ -4470,13 +4522,7 @@ fn run_queued<const COUNTS: bool>(
     let at = leave.map_or(0, Leave::thread);
     match ran {
         Ok(Ran::Done(v)) => run.finish(&task, Outcome::Done(v), at),
-        Ok(Ran::Failed(trap)) => run.finish(&task, Outcome::Failed(Box::new(trap)), at),
-        Ok(Ran::Cancelled) => run.finish(&task, Outcome::Cancelled, at),
-        Ok(Ran::Stopped(trap)) => match waited {
-            Some(waited) => add_waiting(run, waited, trap),
-            None => run.set_trap(token, trap),
-        },
-        Err(payload) => run.panicked(token, payload),
+        other => finish_queued_other(run, &task, token, waited, at, other),
     }
 }
 
@@ -4484,12 +4530,134 @@ fn run_queued<const COUNTS: bool>(
 pub(crate) enum Ran {
     Done(Value),
     /// A run-time error the task holds, with its call stack to the line of its spawn.
-    Failed(Trap),
+    Failed(Box<Trap>),
     /// Stopped by `cancel<T>` (plan 109): no error line printed, no exit status change.
     Cancelled,
     /// The run is over (`Effects::ended`), so the task does not hold the error, with its
     /// call stack to the line of its spawn.
-    Stopped(Trap),
+    Stopped(Box<Trap>),
+}
+
+#[cold]
+#[inline(never)]
+fn job_before_start_cancelled(fx: &mut dyn Effects, spawn: (SymbolId, Span)) -> Ran {
+    let ended = fx.ended();
+    fx.leave_job();
+    if ended {
+        Ran::Stopped(Box::new(with_spawn_line(
+            Trap {
+                message: tasks::STOPPED_WAITING.into(),
+                frames: Vec::new(),
+                spawns: Vec::new(),
+                omitted: 0,
+                waiting: Waited::none(),
+            },
+            spawn,
+        )))
+    } else {
+        Ran::Cancelled
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn run_job_machine(
+    ws: &Workspace,
+    func: SymbolId,
+    args: Vec<Value>,
+    fx: &mut dyn Effects,
+    native: Native,
+    depth: usize,
+) -> Result<Value, Box<Trap>> {
+    Machine::for_job(ws, func, args, fx, native, depth)
+        .and_then(|mut m| m.run())
+        .map_err(Box::new)
+}
+
+#[cold]
+#[inline(never)]
+fn finish_job_err(fx: &mut dyn Effects, spawn: (SymbolId, Span), mut trap: Box<Trap>) -> Ran {
+    let ended = fx.ended();
+    let cancelled = !ended && trap.message == tasks::TASK_CANCELLED && fx.task_cancelled();
+    fx.leave_job();
+    if cancelled {
+        return Ran::Cancelled;
+    }
+    let inner = std::mem::replace(
+        &mut *trap,
+        Trap {
+            message: String::new(),
+            frames: Vec::new(),
+            spawns: Vec::new(),
+            omitted: 0,
+            waiting: Waited::none(),
+        },
+    );
+    *trap = with_spawn_line(inner, spawn);
+    if ended {
+        Ran::Stopped(trap)
+    } else {
+        Ran::Failed(trap)
+    }
+}
+
+/// Direct `Native::Typed` job fast path: avoids allocating bytecode `Machine`, `Box<Typed>`,
+/// `tir::Qualified`, and `tir::run::Interpreter` on the stack/heap of every spawned task
+/// (shrinking parked idle connection frames by ~2 KB). Returns `Err(args)` to fall back to
+/// `run_job_machine` when machine code is unavailable or does not fit below the current sp.
+#[inline(never)]
+fn prepare_typed_job(
+    ws: &Workspace,
+    func: SymbolId,
+    nargs: usize,
+) -> Result<Option<(&tir::Func, native::EntryCode)>, Box<Trap>> {
+    if ws.test_entry(func).is_some() {
+        return Ok(None);
+    }
+    if ws.typed(func).is_err() {
+        return Err(Box::new(not_a_body()));
+    }
+    let numbers = tir::Qualified::new(ws);
+    let Some(start) = numbers.entry(func) else {
+        return Ok(None);
+    };
+    if nargs != start.func.params.len() {
+        return Err(Box::new(wrong_count(start.func.params.len(), nargs)));
+    }
+    let Some(code) = ws.machine_code(&start) else {
+        return Ok(None);
+    };
+    Ok(Some((start.func, code)))
+}
+
+#[inline(never)]
+fn run_typed_job_direct(
+    ws: &Workspace,
+    func_ir: &tir::Func,
+    code: &native::EntryCode,
+    args: &mut [Value],
+    fx: &mut dyn Effects,
+    low: usize,
+    depth: usize,
+) -> Option<Result<Value, Box<Trap>>> {
+    let mut counters = tir::run::Counters {
+        steps: 0,
+        limit: 0,
+        depth,
+    };
+    let mut inner = 0;
+    let mut error_path = None;
+    let outside = native::Outside {
+        ws,
+        host: fx,
+        error_path: &mut error_path,
+    };
+    let ran =
+        native::run_typed_below(code, func_ir, args, low, &mut counters, &mut inner, outside)?;
+    if counters.limit > counters.steps {
+        fx.give_back(counters.limit - counters.steps);
+    }
+    Some(ran.map_err(|stop| Box::new(trap_of_machine(stop))))
 }
 
 /// Runs `job` on this thread in mode `native`, as a run of its own in the task of `fx`:
@@ -4498,7 +4666,7 @@ pub(crate) enum Ran {
 pub(crate) fn run_job(ws: &Workspace, native: Native, fx: &mut dyn Effects, job: Job) -> Ran {
     let Job {
         func,
-        args,
+        mut args,
         id,
         depth,
         spawn,
@@ -4507,36 +4675,33 @@ pub(crate) fn run_job(ws: &Workspace, native: Native, fx: &mut dyn Effects, job:
     fx.enter_job(id);
     if fx.before_start_cancelled() {
         drop(args);
-        let ended = fx.ended();
-        fx.leave_job();
-        return if ended {
-            Ran::Stopped(with_spawn_line(
-                Trap {
-                    message: tasks::STOPPED_WAITING.into(),
-                    frames: Vec::new(),
-                    spawns: Vec::new(),
-                    omitted: 0,
-                    waiting: Waited::none(),
-                },
-                spawn,
-            ))
-        } else {
-            Ran::Cancelled
-        };
+        return job_before_start_cancelled(fx, spawn);
     }
-    let result =
-        Machine::for_job(ws, func, args, &mut *fx, native, depth).and_then(|mut m| m.run());
-    // Whether the run is over matters, and costs a lock, only when the job failed.
-    let ended = result.is_err() && fx.ended();
-    let cancelled = result
-        .as_ref()
-        .is_err_and(|t| !ended && t.message == tasks::TASK_CANCELLED && fx.task_cancelled());
-    fx.leave_job();
+    let result = if native == Native::Typed
+        && let Some(low) = fx.stack_low()
+    {
+        match prepare_typed_job(ws, func, args.len()) {
+            Ok(Some((func_ir, code))) => {
+                match run_typed_job_direct(ws, func_ir, &code, &mut args, fx, low, depth) {
+                    Some(r) => r,
+                    None => {
+                        drop(code);
+                        run_job_machine(ws, func, args, fx, native, depth)
+                    }
+                }
+            }
+            Ok(None) => run_job_machine(ws, func, args, fx, native, depth),
+            Err(trap) => Err(trap),
+        }
+    } else {
+        run_job_machine(ws, func, args, fx, native, depth)
+    };
     match result {
-        Ok(v) => Ran::Done(v),
-        Err(trap) if ended => Ran::Stopped(with_spawn_line(trap, spawn)),
-        Err(_) if cancelled => Ran::Cancelled,
-        Err(trap) => Ran::Failed(with_spawn_line(trap, spawn)),
+        Ok(v) => {
+            fx.leave_job();
+            Ran::Done(v)
+        }
+        Err(trap) => finish_job_err(fx, spawn, trap),
     }
 }
 

@@ -6018,21 +6018,6 @@ impl Here<'_, '_> {
             _ => (name, None),
         };
         let result = match call {
-            "net_listen" => self.net_listen(args[0].as_text(), unused),
-            "net_connect" => self.net_connect(name, args[0].as_text(), deadline, unused),
-            "unix_listen" => self.unix_listen(args[0].as_text()),
-            "unix_connect" => self.unix_connect(name, args[0].as_text(), deadline, unused),
-            "net_accept" => {
-                let l = &*as_socket(&args[0]);
-                let id = self.next_socket();
-                match self.socket_op(name, l, Dir::Read, deadline, unused, net::accept)? {
-                    Ok(fd) => {
-                        let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
-                        Ok(ok(Value::handle(c)))
-                    }
-                    Err(e) => Ok(err(&e)),
-                }
-            }
             "net_read" => {
                 let max = args[1].as_int();
                 if max < 1 {
@@ -6090,6 +6075,17 @@ impl Here<'_, '_> {
                     Err(e) => Ok(err(&e)),
                 }
             }
+            "net_accept" => {
+                let l = &*as_socket(&args[0]);
+                let id = self.next_socket();
+                match self.socket_op(name, l, Dir::Read, deadline, unused, net::accept)? {
+                    Ok(fd) => {
+                        let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
+                        Ok(ok(Value::handle(c)))
+                    }
+                    Err(e) => Ok(err(&e)),
+                }
+            }
             "net_close" | "net_close_listener" | "udp_close" => {
                 as_socket(&args[0]).close();
                 Ok(Value::Unit)
@@ -6098,6 +6094,44 @@ impl Here<'_, '_> {
                 as_socket(&args[0]).close_write();
                 Ok(Value::Unit)
             }
+            _ => self.net_other(call, name, args, deadline, unused),
+        };
+        if record {
+            self.record_net_end(name, args, &result);
+        }
+        result
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_net_end(&mut self, name: &str, args: &[Value], result: &Result<Value, String>) {
+        let id = self.kept_id();
+        let ended = self.run.host(|h| {
+            h.end(&id, name, args, result);
+            h.ended()
+        });
+        if ended {
+            self.run.stop_by(self.token);
+        }
+    }
+
+    /// Less frequent network operations (`net_listen`, `net_connect`, UDP, TLS handshake,
+    /// Unix sockets), kept out of `Here::net`'s stack frame so idle connections waiting
+    /// in `net_read` save minimal stack bytes.
+    #[inline(never)]
+    fn net_other(
+        &mut self,
+        call: &str,
+        name: &str,
+        args: &[Value],
+        deadline: Option<u64>,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        match call {
+            "net_listen" => self.net_listen(args[0].as_text(), unused),
+            "net_connect" => self.net_connect(name, args[0].as_text(), deadline, unused),
+            "unix_listen" => self.unix_listen(args[0].as_text()),
+            "unix_connect" => self.unix_connect(name, args[0].as_text(), deadline, unused),
             "net_listener_address" | "udp_address" => {
                 Ok(Value::text(&as_socket(&args[0]).address(false)))
             }
@@ -6227,18 +6261,7 @@ impl Here<'_, '_> {
                 }
             }
             other => unreachable!("`{other}` is not a function of the network"),
-        };
-        if record {
-            let id = self.kept_id();
-            let ended = self.run.host(|h| {
-                h.end(&id, name, args, &result);
-                h.ended()
-            });
-            if ended {
-                self.run.stop_by(self.token);
-            }
         }
-        result
     }
 
     /// `net_listen(address)`: a listener on the first address that `address` names on
