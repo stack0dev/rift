@@ -101,8 +101,12 @@ def main():
         compact_mcp=args.compact_mcp,
     )
     manifest = output / "config.json"
-    if manifest.exists() and json.loads(manifest.read_text()) != config:
-        parser.error("Use a new output directory for a different evaluation")
+    if manifest.exists():
+        saved = json.loads(manifest.read_text())
+        saved.setdefault("guide_mode", "brief")
+        saved.setdefault("compact_mcp", False)
+        if saved != config:
+            parser.error("Use a new output directory for a different evaluation")
     manifest.write_text(json.dumps(config, indent=2) + "\n")
 
     rng = random.Random(8197)

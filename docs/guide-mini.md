@@ -1,6 +1,6 @@
 # Rift Mini Agent Guide
 
-Compact ~1k-token cheat sheet. For full details on any topic, run `rift guide --section <name>` (or MCP `rift_guide({"section": "..."})`) — e.g. `prelude`, `channels`, `laws`, `stops`, `diagnostics`, `record and replay`, `network`, `std`.
+Compact ~1k-token cheat sheet. For full details on any topic, run `rift guide --section <name>` (or MCP `rift_guide({"section": "..."})`) — e.g. `prelude`, `built-in standard modules`, `channels`, `laws`, `diagnostics`, `record and replay`, `c ffi`.
 
 ## Commands
 - `rift check [PATH] [--json] [--deny-open] [--policy]` — check types, effects, examples, laws, stops.
@@ -29,7 +29,7 @@ Compact ~1k-token cheat sheet. For full details on any topic, run `rift guide --
     Empty
     Circle(F64)
   }
-  type Id = I64   // wrap Id(7), unwrap id.value
+  type Id = nominal I64   // wrap Id(7), unwrap id.value
   ```
   Construct `Pt { x: 1, y: 2 }`, update `Pt { ..p, x: 9 }`, variant `Shape.Circle(3.0)`. No implicit numeric conversions.
 
@@ -43,7 +43,7 @@ example add(2, 3) == 5
   return a + b
 }
 ```
-- Single-expression form: `function double(n: I64) -> I64 => n * 2`; closure: `fn(x: I64) -> Bool => x > 0`.
+- Every function and closure body uses `{ ... }` with explicit `return` (no `=>` bodies): `function double(n: I64) -> I64 { return n * 2 }`, closure `fn(x: I64) -> Bool { return x > 0 }`.
 - Declare effects before `{`: `effects { io, fs, net, clock, random, env, process, ffi }` or `effects { ..f }`.
 - Entry `main() -> Unit` or `main() -> Result<Unit, Text>`.
 

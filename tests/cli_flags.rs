@@ -143,11 +143,32 @@ fn rift_skill_prints_and_installs_version_matched_skill() {
         mini_text.len()
     );
 
+    for topic in [
+        "prelude",
+        "built-in standard modules",
+        "channels",
+        "laws",
+        "diagnostics",
+        "record and replay",
+        "c ffi",
+    ] {
+        let section = Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["guide", "--section", topic])
+            .output()
+            .unwrap();
+        assert_eq!(
+            section.status.code(),
+            Some(0),
+            "guide --section `{topic}` failed: {}",
+            String::from_utf8_lossy(&section.stderr)
+        );
+        let section_text = String::from_utf8(section.stdout).unwrap();
+        assert!(section_text.starts_with("## "), "topic `{topic}`");
+    }
     let section = Command::new(env!("CARGO_BIN_EXE_rift"))
         .args(["guide", "--section", "laws"])
         .output()
         .unwrap();
-    assert_eq!(section.status.code(), Some(0));
     let section_text = String::from_utf8(section.stdout).unwrap();
     assert!(section_text.starts_with("## Laws"));
     assert!(section_text.len() < rift::GUIDE.len() / 5);
