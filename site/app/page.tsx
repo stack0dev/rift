@@ -1,4 +1,5 @@
 import React from "react";
+import { AgentSuiteShowcase } from "@/components/agent-suite-showcase";
 import { FeatureShowcase } from "@/components/feature-showcase";
 import { Section } from "@/components/section";
 import { ShotResults } from "@/components/shot-results";
@@ -74,9 +75,9 @@ const TARGETS = [
 const PACKAGES = [
   ["rift-agent", "Build a coding agent with tools and session history.", "packages/rift-agent"],
   ["rift-web", "Serve HTTP and WebSockets. Connect to SQLite or PostgreSQL.", "packages/rift-web"],
-  ["rift-ui", "Build deterministic browser, headless Retina, and Metal UIs with layout checks.", "packages/rift-ui"],
-  ["rift-browser", "Parse HTML, query selectors, snapshot pages, and audit accessibility in parallel.", "packages/rift-browser"],
-  ["rift-engine", "Simulate and render deterministic 3D games with headless playtesting and Metal.", "packages/rift-engine"],
+  ["rift-ui", "WASM, Retina PNG, and Metal UI with widget kit, visual diff, and 7-tool MCP.", "packages/rift-ui"],
+  ["rift-browser", "Headless CSS/WCAG auditor, QuickJS-NG + fetch() hydration, PNGs, and 10-tool MCP.", "packages/rift-browser"],
+  ["rift-engine", "Deterministic 2D/3D engine with JSON scenes, .obj, A*, WAV audio, and soft-lock prover.", "packages/rift-engine"],
   ["@rift/react", "Call Rift modules from React with typed bindings.", "packages/rift-react"],
   ["rift-3d", "Model parts and export meshes.", "packages/rift-3d"],
   ["rift-ml", "Train small models with automatic differentiation.", "/ml"],
@@ -211,6 +212,14 @@ export default function Home() {
           caption="Each demo runs in your browser as WebAssembly compiled from Rift."
         >
           <WasmPlayground />
+        </Section>
+
+        <Section
+          id="suite"
+          title="Agent tooling"
+          caption="Rendered directly by pure-Rift packages with zero headless Chrome, Unity, or native GUI wrappers."
+        >
+          <AgentSuiteShowcase />
         </Section>
 
         <Section
