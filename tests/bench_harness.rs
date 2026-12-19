@@ -507,6 +507,127 @@ fn a_claude_run_that_was_given_an_mcp_server_does_not_count_and_stops_the_harnes
     assert!(word(&lines[0], "note").contains("mcp_servers"));
 }
 
+#[test]
+fn claude_run_supports_controlled_rift_and_ts_mcp_arms_and_rejects_stray_servers() {
+    if !have("timeout") {
+        return;
+    }
+    let outside = OutsideDir::new("claude-4way-mcp");
+    let config = outside.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+
+    // 1. Controlled `--rift-mcp true` arm passes when Claude reports `rift` connected.
+    let fake_rift = fake_claude(&outside.0, r#"[{"name":"rift","status":"connected"}]"#);
+    let out_rift = outside.join("rift-mcp.jsonl");
+    let run = harness(
+        &outside.join("tmp-rift"),
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--task",
+            "fix-room-free-slots",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--langs",
+            "rift",
+            "--rift-mcp",
+            "true",
+            "--rift-mcp-compact",
+            "true",
+            "--mini-guide",
+            "true",
+            "--agent",
+            "claude",
+            "--claude",
+            fake_rift.to_str().unwrap(),
+            "--config-dir",
+            config.to_str().unwrap(),
+            "--transcripts",
+            outside.join("transcripts-rift").to_str().unwrap(),
+            "--out",
+            out_rift.to_str().unwrap(),
+        ],
+    );
+    assert!(run.status.success(), "{}", text(&run.stderr));
+    let lines = results(&out_rift);
+    assert_eq!(lines.len(), 1);
+    assert!(flag(&lines[0], "counted"));
+    assert!(flag(&lines[0], "env_ok"));
+    assert!(whole(&lines[0], "guide_bytes") < 6_000);
+
+    // 2. Controlled `--ts-mcp true` arm passes when Claude reports `ts` connected,
+    //    and rejects a wrong/stray server name.
+    let fake_ts_dir = outside.join("fake-ts");
+    std::fs::create_dir_all(&fake_ts_dir).unwrap();
+    let fake_ts = fake_claude(&fake_ts_dir, r#"[{"name":"ts","status":"connected"}]"#);
+    let out_ts = outside.join("ts-mcp.jsonl");
+    let run_ts = harness(
+        &outside.join("tmp-ts"),
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--task",
+            "fix-room-free-slots",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--langs",
+            "ts",
+            "--ts-mcp",
+            "true",
+            "--agent",
+            "claude",
+            "--claude",
+            fake_ts.to_str().unwrap(),
+            "--config-dir",
+            config.to_str().unwrap(),
+            "--transcripts",
+            outside.join("transcripts-ts").to_str().unwrap(),
+            "--out",
+            out_ts.to_str().unwrap(),
+        ],
+    );
+    assert!(run_ts.status.success(), "{}", text(&run_ts.stderr));
+    let ts_lines = results(&out_ts);
+    assert_eq!(ts_lines.len(), 1);
+    assert!(flag(&ts_lines[0], "counted"));
+    assert!(flag(&ts_lines[0], "env_ok"));
+
+    let fake_wrong_dir = outside.join("fake-wrong");
+    std::fs::create_dir_all(&fake_wrong_dir).unwrap();
+    let fake_wrong = fake_claude(&fake_wrong_dir, r#"[{"name":"docs","status":"connected"}]"#);
+    let out_wrong = outside.join("wrong-mcp.jsonl");
+    let run_wrong = harness(
+        &outside.join("tmp-wrong"),
+        &[
+            "--tasks",
+            "bench/tasks",
+            "--task",
+            "fix-room-free-slots",
+            "--rift-bin",
+            rift_bin().to_str().unwrap(),
+            "--langs",
+            "ts",
+            "--ts-mcp",
+            "true",
+            "--agent",
+            "claude",
+            "--claude",
+            fake_wrong.to_str().unwrap(),
+            "--config-dir",
+            config.to_str().unwrap(),
+            "--transcripts",
+            outside.join("transcripts-wrong").to_str().unwrap(),
+            "--out",
+            out_wrong.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(run_wrong.status.code(), Some(1));
+    let wrong_lines = results(&out_wrong);
+    assert_eq!(wrong_lines.len(), 1);
+    assert!(!flag(&wrong_lines[0], "counted"));
+    assert!(!flag(&wrong_lines[0], "env_ok"));
+}
+
 /// A results file with known rates: per task, how many of 5 runs pass in Rift and
 /// in TypeScript. Rift passes 25 of 40 and TypeScript 18 of 40; Rift is higher on 5
 /// tasks, TypeScript on 1, and 2 are equal. A Rift run takes 100 s and a TypeScript

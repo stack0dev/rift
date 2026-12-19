@@ -33,6 +33,7 @@ FIELDS = [
     "turns",
     "tokens_in",
     "tokens_out",
+    "cost_usd",
     "guide_bytes",
     "seconds",
 ]
@@ -41,6 +42,17 @@ FIELDS = [
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, action="append", help="Model name (repeatable)")
+    parser.add_argument(
+        "--agent",
+        choices=("openai", "claude"),
+        default="openai",
+        help="Agent backend: openai (OpenAI-compatible / Ollama) or claude (Claude Code CLI)",
+    )
+    parser.add_argument(
+        "--config-dir",
+        default="",
+        help="Dedicated clean Claude Code config dir (required when --agent claude)",
+    )
     parser.add_argument("--list", type=Path, default=ROOT / "bench/smoke.txt")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=480)
@@ -87,10 +99,15 @@ def main():
         ):
             parser.error(f"Need both oracles for {task}")
 
+    if args.agent == "claude" and not args.config_dir:
+        parser.error("--agent claude requires --config-dir DIR (a dedicated clean Claude config folder)")
+
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=True)
     config = dict(
         models=args.model,
+        agent=args.agent,
+        config_dir=args.config_dir,
         tasks=tasks,
         runs=args.runs,
         timeout=args.timeout,
@@ -103,6 +120,8 @@ def main():
     manifest = output / "config.json"
     if manifest.exists():
         saved = json.loads(manifest.read_text())
+        saved.setdefault("agent", "openai")
+        saved.setdefault("config_dir", "")
         saved.setdefault("guide_mode", "brief")
         saved.setdefault("compact_mcp", False)
         if saved != config:
@@ -120,51 +139,59 @@ def main():
                     folder.mkdir(parents=True, exist_ok=True)
                     log = folder / "runs.jsonl"
                     print(model, task, trial, arm, flush=True)
+                    cmd = [
+                        BIN / "rift",
+                        "run",
+                        "bench/harness",
+                        "--",
+                        "--tasks",
+                        "bench/tasks",
+                        "--rift-bin",
+                        BIN,
+                        "--task",
+                        task,
+                        "--langs",
+                        lang,
+                        "--agent",
+                        args.agent,
+                        "--model",
+                        model,
+                        "--brief-guide",
+                        "true" if args.guide_mode == "brief" else "false",
+                        "--mini-guide",
+                        "true" if args.guide_mode == "mini" else "false",
+                        "--rift-mcp",
+                        rift_mcp,
+                        "--rift-mcp-compact",
+                        "true" if (args.compact_mcp and rift_mcp == "true") else "false",
+                        "--ts-mcp",
+                        ts_mcp,
+                        "--timeout",
+                        str(args.timeout),
+                        "--runs",
+                        str(trial),
+                        "--out",
+                        log,
+                        "--transcripts",
+                        folder / "transcripts",
+                    ]
+                    if args.agent == "claude":
+                        cmd.extend(["--config-dir", args.config_dir])
+                    else:
+                        cmd.extend(
+                            [
+                                "--api-base",
+                                args.api_base,
+                                "--api-key-env",
+                                args.api_key_env,
+                                "--think",
+                                args.think,
+                                "--max-turns",
+                                str(args.max_turns),
+                            ]
+                        )
                     subprocess.run(
-                        [
-                            BIN / "rift",
-                            "run",
-                            "bench/harness",
-                            "--",
-                            "--tasks",
-                            "bench/tasks",
-                            "--rift-bin",
-                            BIN,
-                            "--task",
-                            task,
-                            "--langs",
-                            lang,
-                            "--agent",
-                            "openai",
-                            "--api-base",
-                            args.api_base,
-                            "--api-key-env",
-                            args.api_key_env,
-                            "--model",
-                            model,
-                            "--think",
-                            args.think,
-                            "--max-turns",
-                            str(args.max_turns),
-                            "--brief-guide",
-                            "true" if args.guide_mode == "brief" else "false",
-                            "--mini-guide",
-                            "true" if args.guide_mode == "mini" else "false",
-                            "--rift-mcp",
-                            rift_mcp,
-                            "--rift-mcp-compact",
-                            "true" if (args.compact_mcp and rift_mcp == "true") else "false",
-                            "--ts-mcp",
-                            ts_mcp,
-                            "--timeout",
-                            str(args.timeout),
-                            "--runs",
-                            str(trial),
-                            "--out",
-                            log,
-                            "--transcripts",
-                            folder / "transcripts",
-                        ],
+                        cmd,
                         cwd=ROOT,
                         check=True,
                     )

@@ -82,8 +82,18 @@ For an evaluation, use an idle host, a fresh output directory, and a time limit
 that allows the model to finish. Repeat `--model` to include more local
 models. Use `--list bench/measured.txt` for the 36 paired tasks.
 Repeat the exact command to resume. The runner checks the saved configuration
-before it resumes. It writes one row per counted attempt to `summary.csv`.
+before it resumes. It writes one row per counted attempt to `summary.csv` and a
+paired 2×2 factorial analysis to `report.md`.
 Keep the transcripts and full logs local. They can contain paths and file contents.
+
+To run the same 4-way 2×2 factorial matrix (`ts`, `ts-mcp`, `rift`, `rift-mcp`)
+with frontier Claude Code models using a dedicated clean `--config-dir`:
+
+```sh
+python3 -B bench/agent_matrix.py --agent claude --config-dir ~/.claude-bench \
+  --model sonnet --list bench/smoke.txt --runs 2 --timeout 300 \
+  --out target/bench/frontier-sonnet
+```
 
 ## Running
 
