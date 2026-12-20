@@ -857,6 +857,8 @@ def chat_completion(
         ollama_msgs = []
         for m in messages:
             msg = {"role": m["role"], "content": m.get("content") or ""}
+            if m.get("thinking"):
+                msg["thinking"] = m["thinking"]
             if m.get("tool_calls"):
                 tc_out = []
                 for tc in m["tool_calls"]:
@@ -909,9 +911,12 @@ def chat_completion(
                 }
             )
         norm_msg = {"role": "assistant", "content": m.get("content") or None}
+        if m.get("thinking"):
+            norm_msg["thinking"] = m["thinking"]
         if norm_tcs:
             norm_msg["tool_calls"] = norm_tcs
         cached = int(raw.get("prompt_eval_cached_count") or 0)
+        prompt_eval = int(raw.get("prompt_eval_count") or 0)
         return {
             "id": f"ollama-{raw.get('created_at', '')}",
             "choices": [
@@ -921,7 +926,7 @@ def chat_completion(
                 }
             ],
             "usage": {
-                "prompt_tokens": int(raw.get("prompt_eval_count") or 0) + cached,
+                "prompt_tokens": max(prompt_eval, cached),
                 "prompt_tokens_details": {"cached_tokens": cached},
                 "completion_tokens": int(raw.get("eval_count") or 0),
             },
@@ -1260,7 +1265,8 @@ def main() -> int:
                     and turns < args.max_turns
                 ):
                     empty_retries += 1
-                    messages.pop()
+                    if not msg.get("thinking"):
+                        messages.pop()
                     messages.append(
                         {
                             "role": "user",

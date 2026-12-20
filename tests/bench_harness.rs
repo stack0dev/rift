@@ -1923,3 +1923,85 @@ fn openai_agent_supports_ts_mcp_and_factorial_4way_analyzer() {
         text(&fact.stderr)
     );
 }
+
+#[test]
+fn openai_agent_ollama_api_preserves_thinking_and_cached_token_accounting() {
+    if !common::bounded("check python3", || have("python3")) {
+        return;
+    }
+    let tmp = OutsideDir::new("bench_ollama_thinking");
+    let transcripts = tmp.join("transcripts");
+    let rift_solution = std::fs::read_to_string(
+        root().join("bench/tasks/fix-room-free-slots/solution/rift/availability.rift"),
+    )
+    .unwrap();
+    let write_args = rift::json::Json::Object(vec![
+        (
+            "path".into(),
+            rift::json::Json::Str("availability.rift".into()),
+        ),
+        ("content".into(), rift::json::Json::Str(rift_solution)),
+    ])
+    .to_string();
+    let replies = vec![
+        format!(
+            r#"{{"created_at":"t1","done":true,"done_reason":"stop","prompt_eval_count":1000,"prompt_eval_cached_count":200,"eval_count":50,"message":{{"role":"assistant","content":"","thinking":"Let me write the fix now.","tool_calls":[{{"function":{{"name":"write_file","arguments":{write_args}}}}}]}}}}"#
+        ),
+        r#"{"created_at":"t2","done":true,"done_reason":"stop","prompt_eval_count":1200,"prompt_eval_cached_count":1050,"eval_count":25,"message":{"role":"assistant","content":"Done.","thinking":"All set."}}"#
+            .to_string(),
+    ];
+    let (addr, server) = serve_mock_openai(replies);
+    let out_file = tmp.join("ollama.jsonl");
+    let out = common::bounded("ollama harness run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-room-free-slots",
+                "--langs",
+                "rift",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-ollama",
+                "--api-base",
+                &format!("http://{addr}/api"),
+                "--think",
+                "medium",
+                "--mini-guide",
+                "true",
+                "--out",
+                out_file.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let reqs = common::bounded("join mock ollama server", || server.join().unwrap());
+    assert_eq!(reqs.len(), 2);
+    assert!(
+        reqs[1].contains("\"thinking\": \"Let me write the fix now.\"")
+            || reqs[1].contains("\"thinking\":\"Let me write the fix now.\""),
+        "second Ollama request must replay assistant thinking to keep KV cache intact:\n{}",
+        reqs[1]
+    );
+
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(flag(&rows[0], "pass"));
+    // Turn 1: 1000 total - 200 cached = 800 uncached.
+    // Turn 2: 1200 total - 1050 cached = 150 uncached.
+    assert_eq!(whole(&rows[0], "tokens_in"), 950);
+    assert_eq!(whole(&rows[0], "tokens_cache_read"), 1250);
+    assert_eq!(whole(&rows[0], "tokens_out"), 75);
+}
