@@ -1240,6 +1240,8 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
         }
         let mut applied: Vec<Json> = Vec::new();
         let mut skipped: Vec<Json> = Vec::new();
+        let mut warnings: Vec<Json> = Vec::new();
+        let mut truncated = false;
         if dry_run {
             for d in p.diagnostics() {
                 if d.file_kind == FileKind::User
@@ -1256,19 +1258,19 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
                 }
             }
         } else {
-            let mut seen: std::collections::HashSet<(
-                String,
-                Option<String>,
-                &'static str,
-                String,
-            )> = std::collections::HashSet::new();
-            for _ in 0..64 {
+            type RepairKey = (String, u32, u32, Option<String>, &'static str, String);
+            let mut seen: std::collections::HashSet<RepairKey> = std::collections::HashSet::new();
+            let mut steps = 0usize;
+            let mut last_applied_key: Option<RepairKey> = None;
+            loop {
                 let next = p.diagnostics().into_iter().find(|d| {
                     d.file_kind == FileKind::User
                         && d.repairs.len() == 1
                         && file_filter.is_none_or(|f| d.at.file == f)
                         && !seen.contains(&(
                             d.at.file.clone(),
+                            d.at.line,
+                            d.at.col,
                             d.symbol.clone(),
                             d.code,
                             d.repairs[0].title.clone(),
@@ -1277,14 +1279,39 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
                 let Some(d) = next else {
                     break;
                 };
+                if steps >= 1024 {
+                    truncated = true;
+                    break;
+                }
+                steps += 1;
                 let title = d.repairs[0].title.clone();
-                let key = (d.at.file.clone(), d.symbol.clone(), d.code, title.clone());
+                let key = (
+                    d.at.file.clone(),
+                    d.at.line,
+                    d.at.col,
+                    d.symbol.clone(),
+                    d.code,
+                    title.clone(),
+                );
+                if last_applied_key.as_ref() == Some(&key) {
+                    seen.insert(key);
+                    skipped.push(obj(vec![
+                        ("file", s(d.at.file)),
+                        ("line", n(d.at.line)),
+                        ("column", n(d.at.col)),
+                        ("code", s(d.code)),
+                        ("reason", s("repair repeated without resolving diagnostic")),
+                    ]));
+                    continue;
+                }
                 let ops = match p.repair_ops(&d.repairs[0].edits) {
                     Ok(ops) => ops,
                     Err(reason) => {
                         seen.insert(key);
                         skipped.push(obj(vec![
                             ("file", s(d.at.file)),
+                            ("line", n(d.at.line)),
+                            ("column", n(d.at.col)),
                             ("code", s(d.code)),
                             ("reason", s(reason)),
                         ]));
@@ -1295,8 +1322,24 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
                     author: client.to_string(),
                     ..TxOptions::default()
                 };
-                let tx = p.transact_synced(ops, &opts)?;
+                let tx = match p.transact_synced(ops, &opts) {
+                    Ok(tx) => tx,
+                    Err(err) => {
+                        skipped.push(obj(vec![
+                            ("file", s(d.at.file)),
+                            ("line", n(d.at.line)),
+                            ("column", n(d.at.col)),
+                            ("code", s(d.code)),
+                            ("reason", s(err)),
+                        ]));
+                        break;
+                    }
+                };
                 if tx.committed {
+                    last_applied_key = Some(key);
+                    for w in tx.warnings {
+                        warnings.push(s(w));
+                    }
                     applied.push(obj(vec![
                         ("file", s(d.at.file)),
                         ("line", n(d.at.line)),
@@ -1308,6 +1351,8 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
                     seen.insert(key);
                     skipped.push(obj(vec![
                         ("file", s(d.at.file)),
+                        ("line", n(d.at.line)),
+                        ("column", n(d.at.col)),
                         ("code", s(d.code)),
                         (
                             "reason",
@@ -1318,7 +1363,7 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
             }
         }
         let all_diags = p.diagnostics();
-        return Ok(obj(vec![
+        let mut fields = vec![
             ("snapshot", n(p.snapshot)),
             ("dry_run", Json::Bool(dry_run)),
             ("applied", Json::Array(applied)),
@@ -1331,7 +1376,14 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
                 "lints",
                 n(all_diags.iter().filter(|d| is_lint(d.code)).count()),
             ),
-        ]));
+        ];
+        if !warnings.is_empty() {
+            fields.push(("warnings", Json::Array(warnings)));
+        }
+        if truncated {
+            fields.push(("truncated", Json::Bool(true)));
+        }
+        return Ok(obj(fields));
     }
 
     let id = arg_str(args, "diagnostic")?.ok_or("pass `diagnostic` or `all: true`")?;
