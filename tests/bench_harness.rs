@@ -2005,3 +2005,69 @@ fn openai_agent_ollama_api_preserves_thinking_and_cached_token_accounting() {
     assert_eq!(whole(&rows[0], "tokens_cache_read"), 1250);
     assert_eq!(whole(&rows[0], "tokens_out"), 75);
 }
+
+#[test]
+fn openai_agent_supports_strict_typed_python_arm() {
+    if !common::bounded("check python3 and mypy", || have("python3") && have("mypy")) {
+        return;
+    }
+    let tmp = OutsideDir::new("bench_typed_python");
+    let transcripts = tmp.join("transcripts");
+    let py_solution =
+        std::fs::read_to_string(root().join("bench/tasks/fix-card-hands/solution/py/hands.py"))
+            .unwrap();
+    let write_args = rift::json::Json::Object(vec![
+        ("path".into(), rift::json::Json::Str("hands.py".into())),
+        ("content".into(), rift::json::Json::Str(py_solution)),
+    ])
+    .to_string();
+    let write_args_str = rift::json::Json::Str(write_args).to_string();
+    let replies = vec![
+        format!(
+            r#"{{"id":"p1","choices":[{{"message":{{"role":"assistant","content":null,"tool_calls":[{{"id":"c1","type":"function","function":{{"name":"write_file","arguments":{write_args_str}}}}},{{"id":"c2","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"mypy --strict .\"}}"}}}},{{"id":"c3","type":"function","function":{{"name":"run_command","arguments":"{{\"command\":\"python3 main.py\"}}"}}}}]}}}}],"usage":{{"prompt_tokens":100,"completion_tokens":30}}}}"#
+        ),
+        r#"{"id":"p2","choices":[{"message":{"role":"assistant","content":"Done in strict typed Python."}}],"usage":{"prompt_tokens":120,"completion_tokens":10}}"#
+            .to_string(),
+    ];
+    let (addr, server) = serve_mock_openai(replies);
+    let out_file = tmp.join("py.jsonl");
+    let out = common::bounded("typed python harness run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-card-hands",
+                "--langs",
+                "py",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-py",
+                "--api-base",
+                &format!("http://{addr}/v1"),
+                "--out",
+                out_file.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let reqs = common::bounded("join mock py server", || server.join().unwrap());
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[1].contains("[exit 0]"), "{}", reqs[1]);
+
+    let rows = results(&out_file);
+    assert_eq!(rows.len(), 1);
+    assert!(flag(&rows[0], "pass"));
+    assert!(flag(&rows[0], "counted"));
+}

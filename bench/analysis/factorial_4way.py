@@ -27,7 +27,7 @@ import random
 import statistics
 
 
-ARMS = ("ts", "ts-mcp", "rift", "rift-mcp")
+ARMS = ("ts", "ts-mcp", "py", "rift", "rift-mcp")
 
 
 def wilson_ci(successes: int, total: int, z: float = 1.959963984540054) -> tuple[float, float]:
@@ -248,6 +248,14 @@ def format_markdown(rows: list[dict]) -> str:
         paired_contrast(rows, "ts-mcp", "ts", "Pure Tooling Effect (TypeScript)"),
         paired_contrast(rows, "rift-mcp", "rift", "Pure Tooling Effect (Rift)"),
     ]
+    if any(r["arm"] == "py" for r in rows):
+        contrasts.extend(
+            [
+                paired_contrast(rows, "rift", "py", "Language Effect vs Typed Python (CLI)"),
+                paired_contrast(rows, "rift-mcp", "py", "Rift MCP vs Typed Python (CLI)"),
+                paired_contrast(rows, "ts", "py", "TypeScript vs Typed Python (CLI)"),
+            ]
+        )
     lines += [
         "",
         "## 2x2 Factorial Effect Decomposition (Paired)",

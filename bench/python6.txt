@@ -1,0 +1,7 @@
+# Six paired tasks ported across Rift, strict TypeScript, and strict Typed Python (`mypy --strict`).
+fix-card-hands
+fix-league-table
+change-cost-breakdown
+change-vote-ranking
+trace-disk-quota
+fix-dep-planner-dag

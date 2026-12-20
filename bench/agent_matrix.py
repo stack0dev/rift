@@ -20,6 +20,7 @@ BIN = ROOT / "target/release"
 ARMS = {
     "ts": ("ts", "false", "false"),
     "ts-mcp": ("ts", "false", "true"),
+    "py": ("py", "false", "false"),
     "rift": ("rift", "false", "false"),
     "rift-mcp": ("rift", "true", "false"),
 }
@@ -63,7 +64,7 @@ def main():
     parser.add_argument(
         "--arms",
         default="ts,ts-mcp,rift,rift-mcp",
-        help="Comma-separated subset of arms from ts,ts-mcp,rift,rift-mcp",
+        help="Comma-separated subset of arms from ts,ts-mcp,py,rift,rift-mcp",
     )
     parser.add_argument(
         "--guide-mode",
@@ -92,12 +93,13 @@ def main():
         parser.error("Use a nonempty list of distinct tasks and models")
     if min(args.runs, args.timeout, args.max_turns) < 1:
         parser.error("Use positive runs, timeout, and max-turns")
+    needed_langs = sorted({ARMS[a][0] for a in selected_arms})
     for task in tasks:
         if Path(task).name != task or not all(
             (ROOT / "bench/tasks" / task / "oracle" / lang / "check.sh").is_file()
-            for lang in ("rift", "ts")
+            for lang in needed_langs
         ):
-            parser.error(f"Need both oracles for {task}")
+            parser.error(f"Need oracles for {needed_langs} in {task}")
 
     if args.agent == "claude" and not args.config_dir:
         parser.error("--agent claude requires --config-dir DIR (a dedicated clean Claude config folder)")
