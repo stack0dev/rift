@@ -14,7 +14,7 @@ gives its own date.
 | Respect | Languages to beat | Status |
 |---|---|---|
 | Agent success | TypeScript, Python | Not measured on frontier models (see Cheap-model success for local open-model baseline) |
-| Cheap-model success | TypeScript, Python | [Local open-model studies](#cheap-model-success): `inkling-2-mini` passed 22/24 neutral tasks in Rift MCP vs 18/24 in strict TypeScript; in controlled 2×2 factorial runs, `muse-glimmer-1.5` hit 12/12 neutral parity in Rift CLI (`4.7 KB` mini guide) and tied `ts-mcp` at 8/10 on hard tasks with `rift mcp --compact` (+20 pp over Rift CLI). Python remains unmeasured. |
+| Cheap-model success | TypeScript, Python | [Local open-model studies](#cheap-model-success): `inkling-2-mini` passed 22/24 neutral tasks in Rift MCP vs 18/24 in strict TypeScript; on `muse-glimmer-1.5` (30B), Rift CLI hit 12/12 neutral parity (`4.7 KB` mini guide), tied `ts-mcp` at 8/10 on hard tasks with `rift mcp --compact` (+20 pp over Rift CLI), and hit 6/6 (100%) parity against both strict TypeScript (6/6) and strict Typed Python (`mypy --strict`, 6/6) on `bench/python6.txt`. |
 | Check latency | TypeScript, Go, Python with a type checker | See [fresh CLI processes](#compiler-and-static-analysis) and [incremental checks](#check-latency). No cross-language comparison. |
 | Script startup | Node, Python | [One greeting](#script-startup) took 5.69 ms with inline Rift, 38.50 ms with Node, and 14.39 ms with Python. Median elapsed time for a fresh process. |
 | Repeated script calls | Separate Rift processes | [20 greetings](#repeated-script-calls) from a file took 7.18 ms in one batch and 110.64 ms with separate launches. |
@@ -172,6 +172,32 @@ invalidation):**
   `+70.0 pp`, `n = 10` quads, `p = 0.5000` McNemar on `rift-mcp - rift`).
   `change-cross-module-refactor-large` (32 files) failed across all four arms;
   `build-http-service` passed in TypeScript and timed out/exhausted turns in Rift.
+- **Follow-up after PR #69 (built-in std-module API lookup in `rift guide --section`
+  and unloaded std-module discovery in `rift_search`):** re-running all 10 hard
+  tasks on `rift` and `rift-mcp` (`20` trials, `0` timeouts) flipped
+  `build-http-service` from `0 / 2` to **`2 / 2`** (`235.0 s` in `rift-mcp`,
+  `283.5 s` in `rift`), lifted `rift` CLI from `6 / 10` to **`7 / 10`** (`12,210`
+  out tok/success, `-16.2%`, `15.4` tasks/hr), and cut `rift-mcp` median wall
+  time by **36.0%** (`220.6 s → 141.1 s`, `7 / 10` passed).
+
+**Rift vs. TypeScript vs. Strict Typed Python (`bench/python6.txt`, 24 trials,
+`muse-glimmer-1.5:latest`, `--think medium`, `--guide-mode mini --compact-mcp`,
+`timeout = 360 s`, `max-turns = 25`, measured 2026-12-20 after PR #70):**
+
+| Arm | Passed | Rate (95% Wilson CI) | Median time | Output tok / success | Correct / agent-hour |
+|---|---:|---:|---:|---:|---:|
+| `py` (`mypy --strict`) | 6 / 6 | 100.0% (61.0%–100.0%) | 61.5 s | 3,198 | 57.8 |
+| `ts` (`tsc`) | 6 / 6 | 100.0% (61.0%–100.0%) | 70.8 s | 4,053 | 51.5 |
+| `rift` (CLI + mini guide) | 6 / 6 | 100.0% (61.0%–100.0%) | 93.6 s | 4,946 | 36.6 |
+| `rift-mcp` (`--compact`) | 6 / 6 | 100.0% (61.0%–100.0%) | 118.8 s | 5,002 | 26.1 |
+
+- All four arms passed **6 / 6 (100.0%)** across `fix-card-hands`,
+  `fix-league-table`, `change-cost-breakdown`, `change-vote-ranking`,
+  `trace-disk-quota`, and `fix-dep-planner-dag`. Typed Python (`mypy --strict`)
+  was fastest and most token-concise (`61.5 s`, `3,198` out tok); `rift` CLI
+  achieved 100% zero-shot parity and edged both `py` and `ts` on
+  `fix-card-hands` (`59.4 s` vs `80.7 s` / `63.9 s`) and `ts` on
+  `fix-league-table` (`43.6 s` vs `45.0 s`).
 - Caveat: `n = 1` trial per task per arm; frontier-model 2×2 runs (via
   `bench/agent_matrix.py --agent claude`) remain pending.
 
@@ -182,16 +208,22 @@ definitions in 500 modules.
 
 | Measurement | Target | Result |
 |---|---|---|
-| Cold check, all threads | under 1 s | 177 ms |
-| Body edit, p99 | under 10 ms | 0.017 ms |
-| Signature edit, p99 | | 0.035 ms |
-| Union variant added or removed, p99 | | 0.070 ms |
-| Edit with a typo, 100,000 names in one module, p99 | under 10 ms | 7.8 ms |
-| `rift_edit` transaction on disk, 500 files, p99 | under 10 ms | 14.3 ms (p50 9.1 ms) |
-| `rift_edit` transaction, 100,000 functions in one 5.3 MB file | under 10 ms | p50 28.5 ms, p99 55.5 ms |
+| Cold check, all threads (100,305 defs, 500 modules) | under 1 s | 95.8 ms |
+| Body edit, p99 | under 10 ms | 0.020 ms (p50 0.009 ms) |
+| Signature edit, p99 | | 0.031 ms (p50 0.022 ms) |
+| Union variant added or removed, p99 | | 0.139 ms (p50 0.042 ms) |
+| Edit with a typo, 100,000 names in one module, p99 | under 10 ms | 8.65 ms (p50 6.51 ms) |
+| `rift_diagnostics` alone, 500 files, 0 errors | under 10 ms | p50 0.77 ms, p99 1.39 ms (PR #71; was 5.55 / 6.21 ms) |
+| Outside save → `rift_diagnostics` (500 files: add / remove / body) | under 10 ms | p99 8.01 / 8.24 / 14.09 ms (p50 6.77 / 6.91 / 9.14 ms) |
+| `rift_edit` transaction on disk, 500 files, p99 | under 10 ms | 14.01 ms (p50 9.08 ms; includes macOS `F_FULLFSYNC` ~5 ms) |
+| `rift_edit` transaction, 100,000 functions in one 5.3 MB file | under 10 ms | p50 32.42 ms, p99 41.25 ms (PR #71; was 56.76 / 73.38 ms) |
 
-Each figure is the worse of two runs. The 500-file transaction p99 varied
-between 11 and 14 ms across sessions on the same machine.
+Measured on 2026-12-20 at `74f571d` (after PR #71 cached per-file `import_lints`
+and workspace `test_counts`, skipped no-op checkpoints on external saves,
+eliminated double `sync()` in MCP edits, and single-pass assembled/hashed
+modified files while keeping `F_FULLFSYNC` WAL durability and plan 114's
+`verified_stamp` check intact). The 500-file transaction p99 is bounded by
+macOS NVMe `F_FULLFSYNC` (~5 ms per WAL barrier).
 
 Two cases outside the benchmark used to grow with the square of their size
 and were fixed in `e418755`: a module of 80,000 functions that call prelude
