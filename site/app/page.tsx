@@ -189,7 +189,7 @@ export default function Home() {
           <p className="foot">
             <span>one counted run per task per arm. on hard tasks, <code>rift mcp --compact</code> lifted pass rate +20 pp over Rift CLI and cut output tokens 25%.</span>
             <Out href={SCORECARD + "#cheap-model-success"}>full 2×2 results</Out>
-            <Out href={SCORECARD + "#http-json-responses"}>97k req/s · 78 MB @ 10k conns</Out>
+            <Out href={SCORECARD + "#concurrency"}>97k req/s · 78 MB @ 10k conns</Out>
           </p>
         </Section>
 

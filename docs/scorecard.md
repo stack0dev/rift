@@ -507,7 +507,6 @@ within one row. See the [method and implementation differences](../bench/lang/RE
 
 ### HTTP JSON responses
 
-Measured on 2026-12-20 at `aeb3e95` (after PR #65 reduced per-task idle memory).
 Two loopback servers generated an ID and a Boolean on each request. The client
 checked each response. Rift used eight workers. Go used `GOMAXPROCS=8`. The client
 kept 64 connections open. Each of 5 rounds had one second of warmup and 5 measured seconds.
@@ -515,18 +514,10 @@ The table gives the median of each per-round measurement. A separate server held
 256 connections open after one request on each. Memory includes the whole server.
 See the [method](../bench/net/README.md) and [samples](../bench/net/results.csv).
 
-| Server | Requests/s | p50 µs | p95 µs | p99 µs | p99.9 µs | Idle 256 MB | Idle 10,000 MB (1 req each) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `rift run` | 97,048 | 621.9 | 1,057.5 | 1,423.7 | 2,163.8 | 14.02 | 78.42 (7.16 KB/conn) |
-| Go | 96,417 | 621.1 | 1,109.6 | 1,500.0 | 2,215.7 | 7.30 | 101.09 (9.88 KB/conn) |
-
-With 10,000 idle kept-alive connections that each received one verified JSON
-response (`ulimit -n 24576`, `bench/net/rift/server.rift` vs `bench/net/go/server`),
-Rift held **78.42 MB** (`8.47 MB` base, `69.95 MB` marginal = **7.16 KB/conn**)
-against Go's **101.09 MB** (`4.59 MB` base, `96.50 MB` marginal = **9.88 KB/conn**)
-— down **85.1%** from Rift's earlier 526 MB measurement. Immediately after
-`accept` (zero requests sent), Rift held **78.08 MB** (`7.13 KB/conn`) and Go
-held **68.11 MB** (`6.51 KB/conn`).
+| Server | Requests/s | p50 µs | p95 µs | p99 µs | p99.9 µs | Idle MB |
+|---|---:|---:|---:|---:|---:|---:|
+| `rift run` | 97,048 | 621.9 | 1,057.5 | 1,423.7 | 2,163.8 | 14.70 |
+| Go | 96,417 | 621.1 | 1,109.6 | 1,500.0 | 2,215.7 | 7.65 |
 
 ### Compiler and static analysis
 
