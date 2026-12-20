@@ -139,7 +139,8 @@ Print it with `rift guide`. It always matches the installed compiler.
   to overwrite). `rift policy show [DIR] [--json]` prints the active gates.
 - `rift guide` prints this guide. Pass `--brief` for a brief quick-reference (~5k tokens),
   `--mini` for an ultra-compact cheat sheet (~1.2k tokens, ideal for local/small-context models),
-  or `--section NAME` to print matching section(s) from the full guide (case-insensitive).
+  or `--section NAME` to print matching section(s) from the full guide (case-insensitive) or the
+  API signatures of any built-in standard module (`web_http`, `web_webhook`, `std_time`, etc.).
 
 ## Agent tools
 
@@ -158,13 +159,13 @@ project, so sessions with different `TMPDIR` values share one daemon.
 
 | Tool | Use |
 |---|---|
-| `rift_guide` | Read the brief language guide, or pass `section` for one full section. |
+| `rift_guide` | Read the brief language guide, or pass `section` for one full section or built-in module API (`web_http`, `std_time`, etc.). |
 | `rift_status` | Get the snapshot number and the error count. |
 | `rift_diagnostics` | Get errors with ids and repairs. |
 | `rift_fix` | Apply a repair by error id. |
 | `rift_read` | Get definitions or a file, with revisions. |
 | `rift_context` | Get a definition, the signatures it uses, and its users. |
-| `rift_search` | Find definitions by name, type, or effect. |
+| `rift_search` | Find workspace, prelude, and built-in standard module definitions by name, type, or effect. |
 | `rift_references` | Get every place that names a definition. |
 | `rift_edit` | Apply changes as one transaction. |
 | `rift_run` | Run a function and get its output or run-time error. |

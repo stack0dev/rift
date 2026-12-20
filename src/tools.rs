@@ -18,7 +18,7 @@ use crate::vm::{self, Limits};
 
 /// Tool names, descriptions, and input schemas, as MCP lists them.
 const DEFINITIONS: &str = r#"[
-{"name":"rift_guide","description":"Return the brief Rift language quick reference. Pass `section` (e.g. `channels`, `laws`, `prelude`, `diagnostics`, `record and replay`) to read one full section from the complete reference.","inputSchema":{"type":"object","properties":{"section":{"type":"string","description":"Optional section name from the full guide (case-insensitive match, e.g. `channels`, `laws`, `match`, `prelude`). Omit for the brief quick reference."}},"additionalProperties":false}},
+{"name":"rift_guide","description":"Return the brief Rift language quick reference. Pass `section` (e.g. `channels`, `laws`, `prelude`, `diagnostics`, `record and replay`, or any built-in module such as `web_http`, `web_webhook`, `std_time`) to read one full section or built-in module API.","inputSchema":{"type":"object","properties":{"section":{"type":"string","description":"Optional guide section name (case-insensitive, e.g. `channels`, `laws`, `prelude`) or built-in module name (`web_http`, `web_webhook`, `std_time`, `std_json`). Omit for the brief quick reference."}},"additionalProperties":false}},
 {"name":"rift_status","description":"Return the project root, the snapshot number, and the counts of files, definitions, and errors.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"rift_diagnostics","description":"Return the current errors. Each error has an id for rift_fix and repairs that you can apply.","inputSchema":{"type":"object","properties":{"file":{"type":"string","description":"Only errors in this file."},"symbol":{"type":"string","description":"Only errors in this definition, as module.name."},"limit":{"type":"integer","description":"The most errors to return. The default is 50."}},"additionalProperties":false}},
 {"name":"rift_read","description":"Return the text and revision of definitions or of a whole file. Pass the revision to rift_edit.","inputSchema":{"type":"object","properties":{"symbols":{"type":"array","items":{"type":"string"},"description":"Definitions as module.name."},"file":{"type":"string","description":"A file path relative to the project root."}},"additionalProperties":false}},
@@ -43,14 +43,14 @@ pub fn definitions() -> Json {
 
 fn compact_tool_description(name: &str, fallback: &str) -> String {
     match name {
-        "rift_guide" => "Read Rift guide (brief by default, or pass section like channels, laws, prelude, diagnostics).".into(),
+        "rift_guide" => "Read Rift guide (brief by default, or pass section/built-in module like web_http, web_webhook, std_time, channels, laws).".into(),
         "rift_status" => "Project root, snapshot, and file/definition/error/law/stop counts.".into(),
         "rift_diagnostics" => "Current errors with ids and repairs (optional file, symbol, limit).".into(),
         "rift_read" => "Read text and revision of symbols (module.name) or a file. Pass revision to rift_edit.".into(),
         "rift_context" => "Read one symbol (module.name), signatures it uses, and its callers.".into(),
-        "rift_search" => "Find definitions by query, kind, returns, takes, or effect.".into(),
+        "rift_search" => "Find workspace, prelude, and built-in std/web module definitions by query, kind, returns, takes, or effect.".into(),
         "rift_references" => "Find every place that names a symbol (module.name).".into(),
-        "rift_edit" => "Atomic transaction of changes (replace|add|remove|rename|write_file|change_signature) with expected_revision; supports dry_run and behavior.".into(),
+        "rift_edit" => "Atomic transaction (replace|add|remove|rename|write_file|change_signature); existing files/symbols require expected_revision from rift_read. Supports dry_run and behavior.".into(),
         "rift_fix" => "Apply one repair from rift_diagnostics by diagnostic id.".into(),
         "rift_migrations" => "List old function versions and definitions still calling them.".into(),
         "rift_run" => "Run zero-arg main (or entry); returns output or stop error. Supports record, replay, stdin, sandbox.".into(),
@@ -597,6 +597,80 @@ fn normalize_type(t: &str) -> String {
     t.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+struct StdSymbol {
+    module: &'static str,
+    name: String,
+    qualified: String,
+    kind: &'static str,
+    signature: String,
+}
+
+fn std_symbol_index() -> &'static [StdSymbol] {
+    static INDEX: OnceLock<Vec<StdSymbol>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut out = Vec::new();
+        for &(module, src) in crate::STD_MODULES {
+            let lines: Vec<&str> = src.lines().collect();
+            let mut i = 0;
+            while i < lines.len() {
+                let line = lines[i];
+                let col0 = !line.starts_with(' ') && !line.starts_with('\t');
+                let trimmed = line.trim();
+                if col0 && let Some(rest) = trimmed.strip_prefix("type ") {
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() {
+                        out.push(StdSymbol {
+                            module,
+                            qualified: format!("{module}.{name}"),
+                            name,
+                            kind: "type",
+                            signature: trimmed.trim_end_matches('{').trim_end().to_string(),
+                        });
+                    }
+                } else if col0 && let Some(rest) = trimmed.strip_prefix("function ") {
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !name.is_empty() {
+                        let mut sig = match trimmed.find(" {") {
+                            Some(pos) => trimmed[..pos].trim_end().to_string(),
+                            None => trimmed.to_string(),
+                        };
+                        let mut j = i + 1;
+                        while j < lines.len() {
+                            let next = lines[j].trim();
+                            if next == "{" || next.is_empty() {
+                                break;
+                            }
+                            if next.starts_with("effects ") {
+                                sig.push(' ');
+                                sig.push_str(next.trim_end_matches('{').trim_end());
+                            }
+                            if next.ends_with('{') {
+                                break;
+                            }
+                            j += 1;
+                        }
+                        out.push(StdSymbol {
+                            module,
+                            qualified: format!("{module}.{name}"),
+                            name,
+                            kind: "function",
+                            signature: sig,
+                        });
+                    }
+                }
+                i += 1;
+            }
+        }
+        out
+    })
+}
+
 fn search(p: &Project, args: &Json) -> Result<Json, String> {
     let query = arg_str(args, "query")?.map(str::to_lowercase);
     let kind = arg_str(args, "kind")?;
@@ -610,10 +684,12 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
     };
     let limit = arg_u64(args, "limit")?.unwrap_or(20) as usize;
     let mut hits: Vec<(usize, String, SymbolId)> = Vec::new();
+    let mut loaded_modules: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for id in 0..p.ws.headers.len() as SymbolId {
         let Some(h) = &p.ws.headers[id as usize] else {
             continue;
         };
+        loaded_modules.insert(&*p.ws.modules.names[h.module as usize]);
         if p.ws.is_builtin_def(id)
             && query.is_none()
             && returns.is_none()
@@ -651,13 +727,17 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
             }
         }
         // Rank: exact name, then name contains the query, then a close spelling.
+        let qualified = p.ws.qualified_name(id);
         let rank = match &query {
             None => 0,
             Some(q) => {
                 let name = h.name.to_lowercase();
-                if name == *q {
+                let qual_low = qualified.to_lowercase();
+                if name == *q || qual_low == *q {
                     0
-                } else if name.contains(q.as_str()) {
+                } else if name.contains(q.as_str())
+                    || (q.contains('.') && qual_low.contains(q.as_str()))
+                {
                     1
                 } else if crate::check::edit_distance(&name, q) <= 2 {
                     2
@@ -666,14 +746,46 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
                 }
             }
         };
-        hits.push((rank, p.ws.qualified_name(id), id));
+        hits.push((rank, qualified, id));
     }
     // Definitions with one name (all but the first have `NAM002`) are listed in program
     // order.
     p.ws.sort_in_program_order(&mut hits, |hit| hit.2);
     hits.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    let total = hits.len();
-    let results = hits
+
+    // Also search unloaded built-in standard modules when a query is given so agents can
+    // discover `std_*` / `web_*` APIs before writing `import <module>`.
+    let mut std_hits: Vec<(usize, &StdSymbol)> = Vec::new();
+    if let Some(q) = &query
+        && returns.is_none()
+        && takes.is_none()
+        && effect.is_none()
+    {
+        for sym in std_symbol_index() {
+            if loaded_modules.contains(sym.module) {
+                continue;
+            }
+            if kind.is_some_and(|k| k != sym.kind) {
+                continue;
+            }
+            let name_low = sym.name.to_ascii_lowercase();
+            let qual_low = sym.qualified.to_ascii_lowercase();
+            let rank = if name_low == *q || qual_low == *q {
+                0
+            } else if name_low.contains(q.as_str()) || qual_low.contains(q.as_str()) {
+                1
+            } else if crate::check::edit_distance(&name_low, q) <= 2 {
+                2
+            } else {
+                continue;
+            };
+            std_hits.push((rank, sym));
+        }
+        std_hits.sort_by(|a, b| (a.0, &a.1.qualified).cmp(&(b.0, &b.1.qualified)));
+    }
+
+    let total = hits.len() + std_hits.len();
+    let mut results: Vec<Json> = hits
         .into_iter()
         .take(limit)
         .map(|(_, sym, id)| {
@@ -684,6 +796,16 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
             ])
         })
         .collect();
+    if results.len() < limit {
+        for (_, sym) in std_hits.into_iter().take(limit - results.len()) {
+            results.push(obj(vec![
+                ("symbol", s(&sym.qualified)),
+                ("revision", Json::Null),
+                ("signature", s(&sym.signature)),
+                ("import", s(format!("import {}", sym.module))),
+            ]));
+        }
+    }
     Ok(obj(vec![
         ("total", n(total)),
         ("results", Json::Array(results)),
