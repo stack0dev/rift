@@ -73,27 +73,172 @@ pub const GUIDE_BRIEF: &str = include_str!("../docs/guide-brief.md");
 /// An ultra-compact (~1.2k-token) cheat sheet for local/small-context models (`rift guide --mini`).
 pub const GUIDE_MINI: &str = include_str!("../docs/guide-mini.md");
 
-/// Extracts one or more `## ` sections from `GUIDE` whose heading matches `section`
-/// (case-insensitive substring match). Returns an error listing available headings on miss.
+/// Extracts a compact API reference (module header, imports, doc comments, `type`
+/// definitions, and `function` signatures with contracts/effects, omitting function
+/// bodies) for a built-in standard module in `STD_MODULES`.
+pub fn std_module_api(name: &str) -> Option<String> {
+    let needle = name.trim().to_ascii_lowercase();
+    let &(mod_name, src) = STD_MODULES
+        .iter()
+        .find(|&&(m, _)| m.eq_ignore_ascii_case(&needle))?;
+    let mut out = String::new();
+    out.push_str(&format!(
+        "## Built-in module `{mod_name}`\n\nAdd `import {mod_name}` to use this module.\n\n```rift\n"
+    ));
+    let mut pending_docs: Vec<&str> = Vec::new();
+    let mut in_type = false;
+    let mut in_fn_header = false;
+    let mut in_fn_body = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        let col0 = !line.starts_with(' ') && !line.starts_with('\t');
+        if in_fn_body {
+            if col0 && trimmed == "}" {
+                in_fn_body = false;
+            }
+            continue;
+        }
+        if in_type {
+            out.push_str(line);
+            out.push('\n');
+            if col0 && trimmed == "}" {
+                in_type = false;
+                out.push('\n');
+            }
+            continue;
+        }
+        if in_fn_header {
+            if trimmed == "{" {
+                in_fn_header = false;
+                in_fn_body = true;
+                out.push('\n');
+                continue;
+            }
+            if let Some(before) = line.strip_suffix(" {") {
+                out.push_str(before);
+                out.push('\n');
+                out.push('\n');
+                in_fn_header = false;
+                in_fn_body = true;
+                continue;
+            }
+            if trimmed.starts_with("requires ")
+                || trimmed.starts_with("ensures ")
+                || trimmed.starts_with("effects ")
+            {
+                out.push_str(line);
+                out.push('\n');
+            }
+            continue;
+        }
+        if col0 && trimmed.starts_with("///") {
+            pending_docs.push(line);
+            continue;
+        }
+        if col0 && (trimmed.starts_with("module ") || trimmed.starts_with("import ")) {
+            pending_docs.clear();
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+        if col0 && trimmed.starts_with("type ") {
+            for doc in pending_docs.drain(..) {
+                out.push_str(doc);
+                out.push('\n');
+            }
+            out.push_str(line);
+            out.push('\n');
+            if trimmed.ends_with('{') {
+                in_type = true;
+            } else {
+                out.push('\n');
+            }
+            continue;
+        }
+        if col0 && trimmed.starts_with("function ") {
+            for doc in pending_docs.drain(..) {
+                out.push_str(doc);
+                out.push('\n');
+            }
+            if let Some(idx) = line.find(" {") {
+                out.push_str(line[..idx].trim_end());
+                out.push('\n');
+                out.push('\n');
+                if !trimmed.ends_with('}') {
+                    in_fn_body = true;
+                }
+            } else {
+                out.push_str(line);
+                out.push('\n');
+                in_fn_header = true;
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        pending_docs.clear();
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("```\n");
+    Some(out)
+}
+
+/// Extracts one or more `## ` sections (or `### ` subsections if no `## ` heading matches)
+/// from `GUIDE` whose heading matches `section` (case-insensitive substring match), or the
+/// API reference of a built-in standard module in `STD_MODULES`. Returns an error listing
+/// available headings and built-in modules on miss.
 pub fn guide_section(section: &str) -> Result<String, String> {
     let section = section.trim();
     if section.is_empty() {
         return Err("`section` must not be empty".into());
     }
+    if let Some(api) = std_module_api(section) {
+        return Ok(api);
+    }
     let needle = section.to_ascii_lowercase();
     let mut headings = Vec::new();
-    let mut matched = Vec::new();
+    let mut exact = Vec::new();
+    let mut partial = Vec::new();
     for chunk in GUIDE.split("\n## ").skip(1) {
         let heading = chunk.lines().next().unwrap_or("").trim();
         headings.push(heading);
-        if heading.to_ascii_lowercase().contains(&needle) {
-            matched.push(format!("## {chunk}"));
+        let low = heading.to_ascii_lowercase();
+        if low == needle {
+            exact.push(format!("## {chunk}"));
+        } else if low.contains(&needle) {
+            partial.push(format!("## {chunk}"));
         }
     }
+    let mut matched = if !exact.is_empty() { exact } else { partial };
     if matched.is_empty() {
+        let mut sub_exact = Vec::new();
+        let mut sub_partial = Vec::new();
+        for chunk in GUIDE.split("\n## ").skip(1) {
+            for sub in chunk.split("\n### ").skip(1) {
+                let heading = sub.lines().next().unwrap_or("").trim();
+                let low = heading.to_ascii_lowercase();
+                if low == needle {
+                    sub_exact.push(format!("### {sub}"));
+                } else if low.contains(&needle) {
+                    sub_partial.push(format!("### {sub}"));
+                }
+            }
+        }
+        matched = if !sub_exact.is_empty() {
+            sub_exact
+        } else {
+            sub_partial
+        };
+    }
+    if matched.is_empty() {
+        let mods: Vec<&str> = STD_MODULES.iter().map(|&(m, _)| m).collect();
         return Err(format!(
-            "no guide section matches `{section}`; available sections: {}",
-            headings.join(", ")
+            "no guide section matches `{section}`; available sections: {}; built-in modules: {}",
+            headings.join(", "),
+            mods.join(", ")
         ));
     }
     Ok(matched.join("\n\n"))

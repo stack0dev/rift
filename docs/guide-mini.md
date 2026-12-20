@@ -1,6 +1,6 @@
 # Rift Mini Agent Guide
 
-Compact ~1k-token cheat sheet. For full details on any topic, run `rift guide --section <name>` (or MCP `rift_guide({"section": "..."})`) — e.g. `prelude`, `built-in standard modules`, `channels`, `laws`, `diagnostics`, `record and replay`, `c ffi`.
+Compact cheat sheet. For focused docs or any built-in module API, run `rift guide --section <name>` or `rift_guide({"section": "..."})` (e.g. `bytes`, `json`, `network`, `channels`, `laws`, `diagnostics`, `c ffi`, `web_http`, `web_webhook`, `std_time`).
 
 ## Commands
 - `rift check [PATH] [--json] [--deny-open] [--policy]` — check types, effects, examples, laws, stops.
@@ -60,7 +60,9 @@ example add(2, 3) == 5
 - **Text:** `text_length`, `text_slice`, `text_contains`, `text_find`, `text_starts_with`, `text_ends_with`, `text_split`, `text_lines`, `text_join`, `text_trim`, `text_replace`, `text_lower`, `text_upper`.
 - **Lists (value type):** `list_length`, `list_push`, `list_set`, `list_update`, `list_slice`, `list_concat`, `list_sort`, `list_sort_by`, `list_contains`, `list_index_of`, `list_reverse`, `list_range(start, end)`, `list_map`, `list_filter`, `list_fold`, `list_any`, `list_all`, `list_find`.
 - **Maps (insertion-ordered):** `map_empty`, `map_size`, `map_get`, `map_get_or`, `map_has`, `map_set`, `map_update`, `map_remove`, `map_keys`, `map_values`.
-- **Option/Result/JSON:** `option_unwrap_or`, `result_unwrap_or`, `json_parse`, `json_text`.
+- **Option/Result/JSON:** `option_unwrap_or`, `result_unwrap_or`, `json_parse`, `json_text` (`Json.Null|Bool|Int|Float|Str|Array|Object`).
+- **Bytes/Net/Tasks:** `bytes_empty|of_text|to_text|length|slice|find|concat|of_hex|eq_const`, `hmac_sha256`; `{net}` `net_listen|listener_address|accept|read|write|close|close_listener`; `spawn`, `wait`, `channel`, `send`, `receive`, `close`.
+- **Std modules (`import <mod>`):** `std_cli`, `std_csv`, `std_json`, `std_path`, `std_regex`, `std_time`, `std_toml`, `std_url`, `web_auth`, `web_client`, `web_html`, `web_http`, `web_mw`, `web_webhook`, `web_ws` (`rift_guide({"section": "<mod>"})` or `rift_search`).
 
 ## Top Gotchas
 1. No `let` — use `const` or `var`.
@@ -69,4 +71,4 @@ example add(2, 3) == 5
 4. `Option`/`Result` have NO `.unwrap()` or `.value` — use `match` or `?`.
 5. Records have no methods (`p.x` reads fields; pass `p` to standalone functions).
 6. `Map<K, V>` keys must be primitives (or nominal primitives), not records/unions.
-7. MCP tools (`rift_read`, `rift_edit`, `rift_diagnostics`, `rift_run`, `rift_guide`) are called directly as tools; pass revisions from `rift_read` to `rift_edit`.
+7. Call MCP tools (`rift_read`, `rift_edit`, `rift_diagnostics`, `rift_run`, `rift_search`, `rift_guide`) directly; `rift_edit` requires `expected_revision` from `rift_read` on existing files/symbols.

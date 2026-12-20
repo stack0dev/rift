@@ -570,6 +570,33 @@ fn search_context_references_and_run_tools_work() {
         Some(&Json::Str("util.double".into()))
     );
 
+    // Unloaded built-in standard modules are discoverable via rift_search before `import`.
+    let wh = tool(
+        &mut p,
+        "rift_search",
+        r#"{"query":"parse_signature_header"}"#,
+    );
+    let Some(Json::Array(wh_results)) = wh.get("results") else {
+        panic!("expected array from rift_search: {wh}")
+    };
+    assert!(
+        wh_results.iter().any(|r| {
+            r.get("symbol") == Some(&Json::Str("web_webhook.parse_signature_header".into()))
+                && r.get("import") == Some(&Json::Str("import web_webhook".into()))
+        }),
+        "expected unloaded web_webhook symbol in search results: {wh}"
+    );
+    let http = tool(&mut p, "rift_search", r#"{"query":"web_http.serve_on"}"#);
+    let Some(Json::Array(http_results)) = http.get("results") else {
+        panic!("expected array from rift_search: {http}")
+    };
+    assert!(
+        http_results
+            .iter()
+            .any(|r| r.get("symbol") == Some(&Json::Str("web_http.serve_on".into()))),
+        "expected qualified std symbol match: {http}"
+    );
+
     let c = tool(&mut p, "rift_context", r#"{"symbol":"shop.size"}"#);
     let uses = c.get("uses").unwrap().to_string();
     assert!(
