@@ -581,6 +581,7 @@ function language_note(lang: Text, guide_in_system: Bool) -> Text {
       const ref_note = if guide_in_system { "The Rift language reference is included in the system instructions." } else { "`guide.md` in this folder is the reference for the language; read it first." }
       return "The project is written in Rift. " + ref_note + " The task above names files, commands, and identifiers as they are in the TypeScript version of the project, and its last paragraph gives the Rift ones. Check the code with `rift check .`. Run a function with no parameters with `rift run . --entry module.function`."
     }
+    "py" => return "The project is strict typed Python 3. Type-check it with `mypy --strict .`. Run a file with `python3 FILE.py`. Keep the Python file names, type annotations, and snake_case exported names as they are in this folder."
     _ => return "The project is strict TypeScript. Type-check it with `tsc -p .`. Run a file with `node --experimental-strip-types FILE.ts`."
   }
 }
@@ -674,6 +675,7 @@ function allowed_tools(lang: Text) -> List<Text> {
   const common = ["Read", "Edit", "Write", "Glob", "Grep"]
   match lang {
     "rift" => return list_push<Text>(common, "Bash(rift *)")
+    "py" => return list_concat<Text>(common, ["Bash(mypy *)", "Bash(python3 *)"])
     _ => return list_concat<Text>(common, ["Bash(tsc *)", "Bash(node *)"])
   }
 }

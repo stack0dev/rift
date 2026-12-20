@@ -314,6 +314,35 @@ _TSC_FORBIDDEN_FLAGS = frozenset(
         "--sourceRoot",
     }
 )
+_MYPY_FORBIDDEN_FLAGS = frozenset(
+    {
+        "--config-file",
+        "--custom-typeshed-dir",
+        "--python-executable",
+        "--cache-dir",
+        "--sqlite-cache",
+        "--any-exprs-report",
+        "--cobertura-xml-report",
+        "--html-report",
+        "--junit-xml",
+        "--linecount-report",
+        "--linecoverage-report",
+        "--lineprecision-report",
+        "--txt-report",
+        "--xslt-html-report",
+        "--xslt-txt-report",
+        "--xml-report",
+        "-c",
+        "--command",
+        "-m",
+        "--module",
+        "-p",
+        "--package",
+        "--shadow-file",
+        "--junit-format",
+    }
+)
+_PYTHON_SAFE_FLAGS = frozenset({"-u", "-B"})
 _TSC_VALUE_FLAGS = frozenset(
     {
         "--target",
@@ -452,6 +481,66 @@ def prepare_command(
         if not has_no_emit:
             out_argv.append("--noEmit")
         return out_argv, None
+
+    if prog == "mypy":
+        for raw_tok in argv[1:]:
+            if raw_tok.startswith("@"):
+                return None, "error: response files (`@...`) are not allowed for `mypy`"
+            raw_flag = raw_tok.split("=", 1)[0]
+            if raw_flag in _MYPY_FORBIDDEN_FLAGS:
+                return None, f"error: flag `{raw_flag}` is not allowed for `mypy`"
+        has_strict = False
+        has_no_inc = False
+        idx = 1
+        while idx < len(argv):
+            tok = argv[idx]
+            if tok == "--strict":
+                has_strict = True
+                idx += 1
+                continue
+            if tok == "--no-incremental":
+                has_no_inc = True
+                idx += 1
+                continue
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            try:
+                safe_path_or_dot(work, tok)
+            except ValueError as exc:
+                return None, f"error: {exc}"
+            idx += 1
+        out_argv = [exe, *argv[1:]]
+        if not has_strict:
+            out_argv.append("--strict")
+        if not has_no_inc:
+            out_argv.append("--no-incremental")
+        return out_argv, None
+
+    if prog == "python3":
+        safe_flags = []
+        idx = 1
+        while idx < len(argv):
+            tok = argv[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok.startswith("-"):
+                if tok in _PYTHON_SAFE_FLAGS:
+                    safe_flags.append(tok)
+                    idx += 1
+                    continue
+                return None, f"error: flag `{tok}` is not allowed for `python3`"
+            break
+        if idx >= len(argv):
+            return None, "error: `python3` requires a workspace script file"
+        script_arg = argv[idx]
+        try:
+            safe_path(work, script_arg)
+        except ValueError as exc:
+            return None, f"error: {exc}"
+        prog_args = argv[idx + 1 :]
+        return [exe, "-s", "-E", *safe_flags, script_arg, *prog_args], None
 
     if prog == "rift":
         if len(argv) < 2 or argv[1] not in _RIFT_ALLOWED_SUBCOMMANDS:
@@ -978,7 +1067,11 @@ def main() -> int:
     work = pathlib.Path(args.work)
     prompt = pathlib.Path(args.prompt_file).read_text(encoding="utf-8")
     api_key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
-    allowed_bins = {"rift"} if args.lang == "rift" else {"tsc", "node"}
+    allowed_bins = (
+        {"rift"}
+        if args.lang == "rift"
+        else ({"mypy", "python3"} if args.lang == "py" else {"tsc", "node"})
+    )
 
     clean_env = {
         k: v
