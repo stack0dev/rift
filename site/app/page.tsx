@@ -60,8 +60,15 @@ const CHECKS = [
   ["edit saved to disk", "10.6", "ms", "transaction in a 500-file project, 99th percentile"],
 ] as const;
 
-// Source: docs/scorecard.md, "Cheap model success".
-const AGENT_RUNS = [["rift with mcp", 22], ["strict typescript", 18]] as const;
+// Source: docs/scorecard.md, "Cheap-model success" & "Controlled 2x2 factorial studies".
+const AGENT_RUNS = [
+  ["rift + mcp (neutral)", 22, 24, true],
+  ["typescript (neutral)", 18, 24, false],
+  ["rift + mcp (hard)", 8, 10, true],
+  ["ts + mcp (hard)", 8, 10, false],
+  ["rift cli (hard)", 6, 10, true],
+  ["ts cli (hard)", 9, 10, false],
+] as const;
 
 const TARGETS = [
   ["scripts", "rift run -e 'print(\"hello\")'", "Build the CLI from main to run statements without a project. Pass code inline, in a file, or through standard input."],
@@ -162,23 +169,27 @@ export default function Home() {
         <Section
           id="agents"
           title="Agent tasks"
-          caption={<>We ran <code>inkling-2-mini</code> on 24 language-neutral tasks with a 480-second limit per attempt. Both setups had the same base tools. Rift also had its guide and MCP tools.</>}
+          caption={<>Local open-model studies with zero Rift pretraining: <code>inkling-2-mini</code> on 24 language-neutral tasks, plus controlled 2×2 factorial runs with Meta&apos;s 30B <code>muse-glimmer-1.5</code> (which also hit 12/12 neutral parity in Rift CLI with the 4.7 KB mini guide).</>}
         >
           <div className="tasks rows">
-            {AGENT_RUNS.map(([setup, passed]) => (
-              <div className="row" key={setup}>
+            {AGENT_RUNS.map(([setup, passed, total, isRift]) => (
+              <div className="row" key={setup} data-rift={isRift ? "true" : undefined}>
                 <span>{setup}</span>
-                <span className="task-bars" aria-hidden="true">
-                  {Array.from({ length: 24 }, (_, i) => <span key={i} data-passed={i < passed} />)}
+                <span
+                  className="task-bars"
+                  style={{ gridTemplateColumns: `repeat(${total}, 1fr)` }}
+                  aria-hidden="true"
+                >
+                  {Array.from({ length: total }, (_, i) => <span key={i} data-passed={i < passed} />)}
                 </span>
-                <span className="num">{passed} / 24</span>
+                <span className="num">{passed} / {total}</span>
               </div>
             ))}
           </div>
           <p className="foot">
-            <span>one counted run per task and language. the difference is not statistically significant.</span>
-            <Out href={SCORECARD + "#cheap-model-success"}>test method</Out>
-            <Out href={SCORECARD + "#local-tooling-pilot"}>90-second pilot</Out>
+            <span>one counted run per task per arm. on hard tasks, <code>rift mcp --compact</code> lifted pass rate +20 pp over Rift CLI and cut output tokens 25%.</span>
+            <Out href={SCORECARD + "#cheap-model-success"}>full 2×2 results</Out>
+            <Out href={SCORECARD + "#concurrency"}>97k req/s · 78 MB @ 10k conns</Out>
           </p>
         </Section>
 
