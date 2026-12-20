@@ -1784,6 +1784,7 @@ impl Workspace {
 
     /// The resolved `vm::Extern` kind of `id`, cached once per workspace and shared
     /// lock-free across all concurrent tasks.
+    #[allow(dead_code)]
     pub(crate) fn extern_kind(&self, id: SymbolId) -> crate::vm::Extern {
         let slots = self
             .extern_kinds

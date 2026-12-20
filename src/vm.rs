@@ -4680,18 +4680,16 @@ pub(crate) fn run_job(ws: &Workspace, native: Native, fx: &mut dyn Effects, job:
     let result = if native == Native::Typed
         && let Some(low) = fx.stack_low()
     {
-        match prepare_typed_job(ws, func, args.len()) {
+        let fast = match prepare_typed_job(ws, func, args.len()) {
             Ok(Some((func_ir, code))) => {
-                match run_typed_job_direct(ws, func_ir, &code, &mut args, fx, low, depth) {
-                    Some(r) => r,
-                    None => {
-                        drop(code);
-                        run_job_machine(ws, func, args, fx, native, depth)
-                    }
-                }
+                run_typed_job_direct(ws, func_ir, &code, &mut args, fx, low, depth)
             }
-            Ok(None) => run_job_machine(ws, func, args, fx, native, depth),
-            Err(trap) => Err(trap),
+            Ok(None) => None,
+            Err(trap) => Some(Err(trap)),
+        };
+        match fast {
+            Some(r) => r,
+            None => run_job_machine(ws, func, args, fx, native, depth),
         }
     } else {
         run_job_machine(ws, func, args, fx, native, depth)

@@ -141,7 +141,10 @@ fn alloc_scratch() -> Box<Scratch> {
 }
 
 #[inline(never)]
-fn recycle_scratch(scratch: Box<Scratch>) {
+fn recycle_scratch(mut scratch: Box<Scratch>) {
+    // Release any cached text/record/search buffers so parked tasks or completed runs
+    // never retain stale values across tasks or runs, while keeping the Box allocation.
+    *scratch = Scratch::default();
     let _ = SCRATCH_POOL.try_with(|pool| {
         let mut slots = pool.borrow_mut();
         if slots[0].is_none() {
