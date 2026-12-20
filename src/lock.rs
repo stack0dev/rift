@@ -157,6 +157,15 @@ impl<T> Lock<T> {
         Guard { lock: self }
     }
 
+    /// Takes the lock immediately when uncontended and unqueued, or returns `None`.
+    #[inline]
+    pub fn try_lock(&self) -> Option<Guard<'_, T>> {
+        self.state
+            .compare_exchange(0, LOCKED, Ordering::Acquire, Ordering::Relaxed)
+            .ok()
+            .map(|_| Guard { lock: self })
+    }
+
     pub fn into_inner(self) -> T {
         self.value.into_inner()
     }

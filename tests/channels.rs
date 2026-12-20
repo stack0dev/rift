@@ -1282,11 +1282,10 @@ fn a_hundred_thousand_requests_that_carry_their_reply_channel_are_each_answered_
 }
 
 #[test]
-fn a_request_that_holds_its_own_channel_is_a_cycle_that_leaks_only_its_memory() {
+fn a_request_that_holds_its_own_channel_is_a_cycle_that_is_collected() {
     let _s = serial();
     // A message that holds the channel it is sent on is a cycle of counted values, which
-    // is never freed (the known limit of plan 082, wider since plan 092). The run is
-    // right and the next run frees what it made.
+    // the handle-scoped cycle collector (`crate::cycle::Cycles`) frees automatically.
     let src = program(
         "type Msg = record {
   n: I64
@@ -1311,14 +1310,14 @@ effects { io }
             assert_eq!(o.result, Ok("Unit".into()), "{mode:?}");
         };
         run();
-        let grew = (0..5).any(|_| {
+        let freed = (0..5).any(|_| {
             let before = all_live();
             for _ in 0..10 {
                 run();
             }
-            all_live() - before >= 10
+            all_live() <= before
         });
-        assert!(grew, "{mode:?}: the cycle was freed");
+        assert!(freed, "{mode:?}: the cycle leaked");
     }
     assert_eq!(output(&program(POOL)), "1000\n");
 }

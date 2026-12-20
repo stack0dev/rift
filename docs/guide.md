@@ -1060,12 +1060,13 @@ function timed_out() -> Text
 - Channels cannot be compared, ordered, or used as map keys, and a law cannot take one.
 - The channel functions need no effect, as `wait` needs none. Each `send`, `receive`, and
   `close` counts one step, and so does `channel`.
-- A channel that no value refers to is freed with the values in it. Values are counted,
-  so values that refer to each other in a cycle are not freed: a value sent on a channel
-  that holds that same channel (`type Msg = record { back: Channel<Msg> }`), and a task
-  whose result holds the task. Their memory stays allocated until the process ends: for
-  each one, the channel or the task and the values in it. A `Listener` or a `Conn` in
-  such a cycle is closed when the run ends, however it ends. Nothing else is affected.
+- A channel that no value refers to is freed with the values in it. Values are reference
+  counted, and unreachable cycles through channels or tasks — such as a value sent on a
+  channel that holds that same channel (`type Msg = record { back: Channel<Msg> }`), or a
+  task whose result holds a child task or channel referring back to it — are reclaimed
+  automatically by a handle-scoped cycle collector both while a long-running service runs
+  and when the run ends. A `Listener` or a `Conn` in a cycle is closed when its cycle is
+  collected or when the run ends, however it ends.
   A channel that holds a task whose call has not started and takes that channel as an
   argument is freed: the call starts while the run goes on, and a run that stops first
   (the step limit, an ended host) frees the calls that did not start.

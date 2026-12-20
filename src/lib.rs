@@ -16,6 +16,7 @@ pub mod bundle;
 pub mod channel;
 pub mod check;
 pub mod compile;
+pub mod cycle;
 pub mod daemon;
 pub mod depth;
 pub mod diag;

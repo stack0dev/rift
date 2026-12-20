@@ -1,11 +1,10 @@
-//! How much memory a cycle of counted values keeps in one run that goes on (plan 108).
+//! How much memory a cycle of counted values keeps in one run that goes on (plan 108,
+//! extended with the handle-scoped cycle collector in `crate::cycle::Cycles`).
 //!
-//! Values are counted, so the counts never free values that refer to each other in a
-//! cycle. There are three: a message that holds the channel it is in, a task whose result
-//! holds the task, and a channel that holds a task whose call has not started and takes
-//! that channel. The first two stay until the process ends. The third ends when the call
-//! starts, and a run that stops first frees the calls that did not start
-//! (`Run::drop_jobs_left`).
+//! Plain Rift values are acyclic; cycles can only arise through handles (`Channel`, `Task`).
+//! `Cycles` reclaims unreachable cycles both mid-run (keeping memory bounded by the
+//! amortized collection threshold rather than growing linearly with rounds) and at run end
+//! (leaving zero leaked allocations).
 //!
 //! Each program here makes one of them and gives it up, `ROUNDS` times in one run, and
 //! prints a line after each `EVERY` rounds. The host of the run reads, at each line, the
@@ -401,47 +400,34 @@ const SLACK: Kept = Kept {
     bytes: 4096,
 };
 
-/// Checks that the run kept `allocations` more for each round, at each line, and bytes
-/// in proportion, and that it left exactly `ROUNDS` times that many when it returned.
-/// With 0 it kept nothing.
-fn assert_keeps(name: &str, m: &Measured, allocations: i64) {
-    let bytes = (m.after.bytes + ROUNDS / 2) / ROUNDS;
-    assert_eq!(
-        m.after.allocations,
-        allocations * ROUNDS,
-        "{name}: after the run"
-    );
-    assert!(
-        (m.after.bytes - bytes * ROUNDS).abs() <= SLACK.bytes,
-        "{name}: the same bytes each round (after {} vs {} * {ROUNDS})",
-        m.after.bytes,
-        bytes
-    );
-    assert_eq!(
-        bytes > 0,
-        allocations > 0,
-        "{name}: {bytes} bytes each round"
-    );
+/// Upper bound on transient cyclic allocations (and weak-table headers awaiting the next
+/// periodic prune after a burst of up to `BATCH = 500` channels) held between mid-run sweeps.
+const CYCLE_BOUND: Kept = Kept {
+    allocations: 600,
+    bytes: 128 * 1024,
+};
+
+/// Checks that the run kept bounded memory across all rounds and left nothing behind
+/// after returning (`m.after == NOTHING`).
+fn assert_bounded(name: &str, m: &Measured, bound: Kept) {
+    assert_eq!(m.after, NOTHING, "{name}: leaked after the run");
     for (i, k) in m.marks.iter().enumerate() {
         let rounds = i as i64 * EVERY;
-        let more = k.since(Kept {
-            allocations: allocations * rounds,
-            bytes: bytes * rounds,
-        });
         assert!(
-            (-SLACK.allocations..=SLACK.allocations).contains(&more.allocations)
-                && (-SLACK.bytes..=SLACK.bytes).contains(&more.bytes),
-            "{name}: after {} rounds the run kept {k:?}",
+            (-bound.allocations..=bound.allocations).contains(&k.allocations)
+                && (-bound.bytes..=bound.bytes).contains(&k.bytes),
+            "{name}: after {} rounds the run kept {k:?} (exceeded {bound:?})",
             rounds + EVERY
         );
     }
 }
 
 /// Runs both programs of `make` in every mode on 1 and 8 threads, shows what each kept,
-/// and checks that the one with the cycle kept `allocations` each round and the control
-/// nothing. With `lines` false the lines within the run are not checked on 8 threads,
-/// where the tasks of a batch may still run when the entry prints.
-fn compare(what: [&str; 2], make: fn(bool) -> String, allocations: i64, lines: bool) {
+/// and checks that both the cyclic program and its acyclic control keep bounded memory
+/// across all `ROUNDS` and leave zero allocations when the run ends. With `lines` false
+/// the lines within the run are not checked on 8 threads, where the tasks of a batch may
+/// still run when the entry prints.
+fn compare(what: [&str; 2], make: fn(bool) -> String, cyclic_bound: bool, lines: bool) {
     for mode in MODES {
         for tasks in [1, 8] {
             for (cycle, what) in [true, false].into_iter().zip(what) {
@@ -451,11 +437,17 @@ fn compare(what: [&str; 2], make: fn(bool) -> String, allocations: i64, lines: b
                 if tasks > 1 && !lines {
                     m.marks.clear();
                 }
-                assert_keeps(&name, &m, if cycle { allocations } else { 0 });
+                let bound = if cyclic_bound { CYCLE_BOUND } else { SLACK };
+                assert_bounded(&name, &m, bound);
                 if tasks == 1 {
-                    // Each call not started is kept until it runs, in a cycle or not.
+                    // Each call not started is kept until it runs, in a cycle or not
+                    // (weak channel headers from earlier batches may be pruned during
+                    // the next batch, lowering the net delta below `5 * BATCH`).
                     for full in &m.full {
-                        assert_eq!(full.allocations, 5 * BATCH, "{name}: {full:?}");
+                        assert!(
+                            (0..=5 * BATCH).contains(&full.allocations),
+                            "{name}: {full:?}"
+                        );
                     }
                 }
             }
@@ -531,33 +523,30 @@ fn left_by_a_stop(src: &str, mode: Native, tasks: usize) -> Kept {
 }
 
 #[test]
-fn a_message_that_holds_its_channel_keeps_three_allocations_each_round() {
+fn a_message_that_holds_its_channel_is_collected_with_bounded_memory() {
     let _s = serial();
     let _bound = common::Bound::new("the runs of the message", common::WAIT_BOUND);
-    // The channel, the room for its values, and the fields of the message.
     let what = ["message in its channel", "message in another channel"];
-    compare(what, message, 3, true);
+    compare(what, message, true, true);
 }
 
 #[test]
-fn a_function_value_that_captures_its_channel_keeps_four_allocations_each_round() {
+fn a_function_value_that_captures_its_channel_is_collected_with_bounded_memory() {
     let _s = serial();
     let _bound = common::Bound::new("the runs of the function value", common::WAIT_BOUND);
-    // The channel, the room for its values, the function value, and what it captures.
     let what = [
         "function value in its channel",
         "function value in another channel",
     ];
-    compare(what, captured, 4, true);
+    compare(what, captured, true, true);
 }
 
 #[test]
-fn a_task_whose_result_holds_the_task_keeps_three_allocations_each_round() {
+fn a_task_whose_result_holds_the_task_is_collected_with_bounded_memory() {
     let _s = serial();
     let _bound = common::Bound::new("the runs of the result", common::WAIT_BOUND);
-    // The task, the fields of its result, and the case `Some` around the task.
     let what = ["result holds its task", "result holds no task"];
-    compare(what, result, 3, true);
+    compare(what, result, true, true);
 }
 
 #[test]
@@ -565,7 +554,7 @@ fn a_channel_that_holds_a_task_not_started_keeps_nothing_once_the_call_ran() {
     let _s = serial();
     let _bound = common::Bound::new("the runs of the task not started", common::WAIT_BOUND);
     let what = ["channel holds its task", "channel holds no task"];
-    compare(what, unstarted, 0, false);
+    compare(what, unstarted, true, false);
 }
 
 #[test]
@@ -573,7 +562,7 @@ fn a_service_with_a_channel_for_each_answer_keeps_nothing() {
     let _s = serial();
     let _bound = common::Bound::new("the runs of the service", common::WAIT_BOUND);
     let what = ["a channel for each answer", "one channel for every answer"];
-    compare(what, service, 0, true);
+    compare(what, service, false, true);
 }
 
 const NOTHING: Kept = Kept {

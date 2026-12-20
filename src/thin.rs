@@ -418,6 +418,12 @@ impl<T> Thin<T> {
     pub fn count(&self) -> usize {
         self.head().count.load(Ordering::Relaxed)
     }
+
+    /// The reference count loaded with `Acquire` ordering so it synchronizes with prior
+    /// `Release` decrements (`cycle::Cycles`).
+    pub(crate) fn count_acquire(&self) -> usize {
+        self.head().count.load(Ordering::Acquire)
+    }
 }
 
 impl<T> Clone for Thin<T> {

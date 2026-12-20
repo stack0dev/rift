@@ -244,6 +244,15 @@ impl Items {
         self.kind() != Kind::Empty && self.head().count.load(Ordering::Acquire) == 1
     }
 
+    /// The reference count loaded with `Acquire` ordering (or 1 for the static empty list),
+    /// for cycle collection (`cycle::Cycles`).
+    pub(crate) fn count_acquire(&self) -> usize {
+        if self.kind() == Kind::Empty {
+            return 1;
+        }
+        self.head().count.load(Ordering::Acquire)
+    }
+
     /// The first element. The caller has checked that the kind is not `Empty`.
     fn data(&self) -> *mut u8 {
         debug_assert!(self.kind() != Kind::Empty);

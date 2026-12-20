@@ -3754,7 +3754,7 @@ fn finished(
     let Some(t) = v.opaque::<Task>() else {
         panic!("waited for {v:?}, which is not a task; the checker should prevent this")
     };
-    match t.outcome()? {
+    match &*t.outcome()? {
         Outcome::Done(v) => Some(Ok(v.clone())),
         Outcome::Failed(trap) => Some(Err(Stop::of_trap(trap))),
         Outcome::Cancelled => Some(Err(Stop {
