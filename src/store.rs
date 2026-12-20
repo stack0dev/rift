@@ -85,6 +85,8 @@ pub struct FileEntry {
     pub imports: Vec<Box<str>>,
     /// Definitions in file order.
     pub chunks: Vec<SymbolId>,
+    /// Cached `LNT005` unused-import lints, cleared whenever any definition in this file changes.
+    pub(crate) import_lints: OnceLock<Vec<Diag>>,
 }
 
 #[derive(Default)]
@@ -505,6 +507,8 @@ pub struct Workspace {
     /// Definitions that have at least one diagnostic, so finding errors does not scan
     /// every definition.
     with_diags: std::collections::BTreeSet<SymbolId>,
+    /// Cached `(example_counts, law_counts)` invalidated whenever test results change.
+    test_counts: OnceLock<((usize, usize), (usize, usize))>,
     /// While a transaction runs, what each definition was before its first change.
     recording: Option<Recording>,
     /// Definitions whose text, names, or diagnostics may have changed since examples and
@@ -790,6 +794,7 @@ impl Workspace {
                         module: None,
                         imports: Vec::new(),
                         chunks: chunks_ids,
+                        import_lints: OnceLock::new(),
                     });
                 }
                 (files, def_items)
@@ -830,6 +835,7 @@ impl Workspace {
                         module: None,
                         imports: Vec::new(),
                         chunks: chunks_ids,
+                        import_lints: OnceLock::new(),
                     });
                 }
                 let parsed_chunks = par_map_chunks(
@@ -864,6 +870,7 @@ impl Workspace {
                 module: None,
                 imports: Vec::new(),
                 chunks: vec![id],
+                import_lints: OnceLock::new(),
             });
         }
 
@@ -930,6 +937,7 @@ impl Workspace {
                         module: None,
                         imports: Vec::new(),
                         chunks: chunks_ids,
+                        import_lints: OnceLock::new(),
                     });
                 }
             }
@@ -967,6 +975,7 @@ impl Workspace {
             chunk_builds: AtomicU64::new(0),
             law_steps: AtomicU64::new(0),
             with_diags: std::collections::BTreeSet::new(),
+            test_counts: OnceLock::new(),
             recording: None,
             examples_dirty: BTreeSet::new(),
             all_examples_dirty: true,
@@ -1601,6 +1610,15 @@ impl Workspace {
 
     /// Keeps `with_diags` in step with one definition's diagnostics.
     fn index_diags(&mut self, id: SymbolId) {
+        if self.test_counts.get().is_some() {
+            self.test_counts = OnceLock::new();
+        }
+        if let Some(e) = &self.defs[id as usize] {
+            let fi = e.file as usize;
+            if self.files[fi].import_lints.get().is_some() {
+                self.files[fi].import_lints = OnceLock::new();
+            }
+        }
         let has = self.defs[id as usize].as_ref().is_some_and(|e| {
             entry_diags(e).next().is_some() || failed_tests(e) || !self.stop_diags(id, e).is_empty()
         });
@@ -1757,8 +1775,15 @@ impl Workspace {
         }
         self.with_diags.remove(&id);
         self.lemma_users.remove(&id);
+        if self.test_counts.get().is_some() {
+            self.test_counts = OnceLock::new();
+        }
         if let Some(e) = self.defs[id as usize].take() {
-            self.files[e.file as usize].chunks.retain(|&c| c != id);
+            let f = &mut self.files[e.file as usize];
+            f.chunks.retain(|&c| c != id);
+            if f.import_lints.get().is_some() {
+                f.import_lints = OnceLock::new();
+            }
         }
         self.ifaces[id as usize] = None;
         self.drop_code(id);
@@ -2529,10 +2554,12 @@ impl Workspace {
             .filter_map(|&id| self.defs[id as usize].as_ref().map(|e| e.file))
             .collect();
         for (fi, f) in self.files.iter().enumerate() {
-            let import_lints = if lints {
-                self.unused_imports(fi as FileId)
+            let import_lints: &[Diag] = if lints {
+                f.import_lints
+                    .get_or_init(|| self.unused_imports(fi as FileId))
+                    .as_slice()
             } else {
-                Vec::new()
+                &[]
             };
             if f.preamble_diags.is_empty()
                 && import_lints.is_empty()
@@ -2540,7 +2567,7 @@ impl Workspace {
             {
                 continue;
             }
-            for d in f.preamble_diags.iter().chain(&import_lints) {
+            for d in f.preamble_diags.iter().chain(import_lints) {
                 out.push(locate(f, d, &f.preamble_text, 1, None));
             }
             let mut base = 1 + count_newlines(&f.preamble_text);
@@ -3268,31 +3295,40 @@ impl Workspace {
         out
     }
 
+    fn cached_test_counts(&self) -> ((usize, usize), (usize, usize)) {
+        *self.test_counts.get_or_init(|| {
+            let mut ex = (0usize, 0usize);
+            let mut law = (0usize, 0usize);
+            for r in self
+                .defs
+                .iter()
+                .flatten()
+                .filter_map(|e| e.results.as_ref())
+            {
+                match &r.found {
+                    Found::Examples { run, failures } => {
+                        ex.0 += run;
+                        ex.1 += failures.len();
+                    }
+                    Found::Law(failure) => {
+                        law.0 += 1;
+                        law.1 += usize::from(failure.is_some());
+                    }
+                }
+            }
+            (ex, law)
+        })
+    }
+
     /// How many examples ran, and how many of those failed, as of the last
     /// `run_examples`.
     pub fn example_counts(&self) -> (usize, usize) {
-        let results = self
-            .defs
-            .iter()
-            .flatten()
-            .filter_map(|e| e.results.as_ref());
-        results.fold((0, 0), |(run, failed), r| match &r.found {
-            Found::Examples { run: n, failures } => (run + n, failed + failures.len()),
-            Found::Law(_) => (run, failed),
-        })
+        self.cached_test_counts().0
     }
 
     /// How many laws ran, and how many of those failed, as of the last `run_examples`.
     pub fn law_counts(&self) -> (usize, usize) {
-        let results = self
-            .defs
-            .iter()
-            .flatten()
-            .filter_map(|e| e.results.as_ref());
-        results.fold((0, 0), |(run, failed), r| match &r.found {
-            Found::Law(failure) => (run + 1, failed + usize::from(failure.is_some())),
-            Found::Examples { .. } => (run, failed),
-        })
+        self.cached_test_counts().1
     }
 
     /// How many examples this workspace has run, counting each run of each example.
@@ -3310,6 +3346,9 @@ impl Workspace {
     /// changed. Results are reused only when their definitions hash the same here (see
     /// `example_key`).
     pub fn adopt_examples(&mut self, old: &Workspace) {
+        if self.test_counts.get().is_some() {
+            self.test_counts = OnceLock::new();
+        }
         for id in 0..self.defs.len() as SymbolId {
             if self.is_std_def(id) || !self.defs[id as usize].as_ref().is_some_and(has_tests) {
                 continue;
@@ -3763,15 +3802,31 @@ impl Workspace {
         if f.preamble.imports.is_empty() || !f.preamble_diags.is_empty() {
             return Vec::new();
         }
-        let mut used: HashSet<&str> = HashSet::new();
+        // Check `with_diags` first so we can exit the chunk scan early once every import
+        // in the preamble has been seen.
+        for &id in &self.with_diags {
+            if let Some(e) = &self.defs[id as usize]
+                && e.file == file
+                && entry_diags(e).any(|d| !is_lint(d.code))
+            {
+                return Vec::new();
+            }
+        }
+        let target: HashSet<&str> = f.preamble.imports.iter().map(|i| &*i.text).collect();
+        let mut used: HashSet<&str> = HashSet::with_capacity(target.len());
         for &id in &f.chunks {
             let Some(e) = &self.defs[id as usize] else {
                 continue;
             };
-            if self.with_diags.contains(&id) && entry_diags(e).any(|d| !is_lint(d.code)) {
+            for m in e.iface_modules.iter().chain(&e.body_modules) {
+                let s = &**m;
+                if target.contains(s) {
+                    used.insert(s);
+                }
+            }
+            if used.len() == target.len() {
                 return Vec::new();
             }
-            used.extend(e.iface_modules.iter().chain(&e.body_modules).map(|m| &**m));
         }
         let pre = &f.preamble;
         pre.imports
