@@ -1926,7 +1926,7 @@ fn openai_agent_supports_ts_mcp_and_factorial_4way_analyzer() {
 
 #[test]
 fn openai_agent_ollama_api_preserves_thinking_and_cached_token_accounting() {
-    if !have("python3") {
+    if !common::bounded("check python3", || have("python3")) {
         return;
     }
     let tmp = OutsideDir::new("bench_ollama_thinking");
@@ -1952,40 +1952,42 @@ fn openai_agent_ollama_api_preserves_thinking_and_cached_token_accounting() {
     ];
     let (addr, server) = serve_mock_openai(replies);
     let out_file = tmp.join("ollama.jsonl");
-    let out = harness(
-        &tmp.0,
-        &[
-            "--tasks",
-            "bench/tasks",
-            "--rift-bin",
-            rift_bin().to_str().unwrap(),
-            "--task",
-            "fix-room-free-slots",
-            "--langs",
-            "rift",
-            "--agent",
-            "openai",
-            "--model",
-            "mock-ollama",
-            "--api-base",
-            &format!("http://{addr}/api"),
-            "--think",
-            "medium",
-            "--mini-guide",
-            "true",
-            "--out",
-            out_file.to_str().unwrap(),
-            "--transcripts",
-            transcripts.to_str().unwrap(),
-        ],
-    );
+    let out = common::bounded("ollama harness run", || {
+        harness(
+            &tmp.0,
+            &[
+                "--tasks",
+                "bench/tasks",
+                "--rift-bin",
+                rift_bin().to_str().unwrap(),
+                "--task",
+                "fix-room-free-slots",
+                "--langs",
+                "rift",
+                "--agent",
+                "openai",
+                "--model",
+                "mock-ollama",
+                "--api-base",
+                &format!("http://{addr}/api"),
+                "--think",
+                "medium",
+                "--mini-guide",
+                "true",
+                "--out",
+                out_file.to_str().unwrap(),
+                "--transcripts",
+                transcripts.to_str().unwrap(),
+            ],
+        )
+    });
     assert!(
         out.status.success(),
         "stdout:\n{}\nstderr:\n{}",
         text(&out.stdout),
         text(&out.stderr)
     );
-    let reqs = server.join().unwrap();
+    let reqs = common::bounded("join mock ollama server", || server.join().unwrap());
     assert_eq!(reqs.len(), 2);
     assert!(
         reqs[1].contains("\"thinking\": \"Let me write the fix now.\"")

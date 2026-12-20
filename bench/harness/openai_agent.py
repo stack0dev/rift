@@ -1265,7 +1265,8 @@ def main() -> int:
                     and turns < args.max_turns
                 ):
                     empty_retries += 1
-                    messages.pop()
+                    if not msg.get("thinking"):
+                        messages.pop()
                     messages.append(
                         {
                             "role": "user",
