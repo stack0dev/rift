@@ -867,3 +867,71 @@ fn two_agent_sessions_share_one_daemon_and_cannot_overwrite_each_other() {
         String::from_utf8_lossy(&stop.stderr)
     );
 }
+
+#[test]
+fn rift_read_files_batch_and_rift_fix_all_work() {
+    let dir = project_dir(&[
+        ("util.rift", UTIL),
+        (
+            "a.rift",
+            "module a\nimport util\n\nfunction fa() -> I64 {\n  return 1\n}\n",
+        ),
+        (
+            "b.rift",
+            "module b\nimport util\n\nfunction fb() -> I64 {\n  return 2\n}\n",
+        ),
+    ]);
+    let mut p = load(&dir);
+
+    // 1. Batch rift_read across multiple files (including a missing path).
+    let batch = tool(
+        &mut p,
+        "rift_read",
+        r#"{"files":["a.rift","b.rift","missing.rift"]}"#,
+    );
+    let Some(Json::Array(files)) = batch.get("files") else {
+        panic!("expected files array: {batch}");
+    };
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[0].get("path"), Some(&Json::Str("a.rift".into())));
+    assert!(files[0].get("revision").is_some());
+    assert!(files[0].get("text").unwrap().to_string().contains("fa"));
+    assert_eq!(files[1].get("path"), Some(&Json::Str("b.rift".into())));
+    assert!(files[1].get("text").unwrap().to_string().contains("fb"));
+    assert!(files[2].get("error").is_some());
+
+    // 2. rift_fix all: true dry_run reports both unused-import repairs without mutating disk.
+    let preview = tool(&mut p, "rift_fix", r#"{"all":true,"dry_run":true}"#);
+    assert_eq!(preview.get("dry_run"), Some(&Json::Bool(true)));
+    let Some(Json::Array(preview_applied)) = preview.get("applied") else {
+        panic!("expected applied array: {preview}");
+    };
+    assert_eq!(preview_applied.len(), 2, "{preview}");
+    assert_eq!(preview.get("lints"), Some(&Json::Num("2".into())));
+
+    // 3. rift_fix all: true scoped to one file fixes only a.rift.
+    let only_a = tool(&mut p, "rift_fix", r#"{"all":true,"file":"a.rift"}"#);
+    let Some(Json::Array(a_applied)) = only_a.get("applied") else {
+        panic!("expected applied array: {only_a}");
+    };
+    assert_eq!(a_applied.len(), 1, "{only_a}");
+    assert_eq!(only_a.get("lints"), Some(&Json::Num("1".into())));
+
+    // 4. rift_fix all: true fixes remaining b.rift cleanly.
+    let rest = tool(&mut p, "rift_fix", r#"{"all":true}"#);
+    let Some(Json::Array(rest_applied)) = rest.get("applied") else {
+        panic!("expected applied array: {rest}");
+    };
+    assert_eq!(rest_applied.len(), 1, "{rest}");
+    assert_eq!(rest.get("lints"), Some(&Json::Num("0".into())));
+    assert_eq!(rest.get("errors"), Some(&Json::Num("0".into())));
+
+    // 5. Passing both `all: true` and `diagnostic` is rejected cleanly.
+    let err = rift::tools::call(
+        &mut p,
+        "rift_fix",
+        &json::parse(r#"{"all":true,"diagnostic":"0-0"}"#).unwrap(),
+        "test",
+    );
+    assert!(err.is_err());
+}

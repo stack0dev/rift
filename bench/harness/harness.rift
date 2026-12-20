@@ -592,7 +592,7 @@ function ts_mcp_language_note() -> Text {
 
 function mcp_language_note(guide_in_system: Bool) -> Text {
   const ref_note = if guide_in_system { "The Rift language reference is included in the system instructions." } else { "`guide.md` in this folder is the reference for the language; read it first." }
-  return "The project is written in Rift, with the Rift MCP tools attached (`rift_status`, `rift_diagnostics`, `rift_read`, `rift_context`, `rift_edit`, `rift_fix`, `rift_stops`, `rift_run`, `rift_trace_events`). " + ref_note + " The task above names files, commands, and identifiers as they are in the TypeScript version of the project, and its last paragraph gives the Rift ones. Read `.rift` files with `rift_read` (not `read_file`) so you get revisions in one step, apply `rift_edit` one file at a time, and verify with `rift_diagnostics` and `rift_run`."
+  return "The project is written in Rift, with the Rift MCP tools attached (`rift_status`, `rift_diagnostics`, `rift_read`, `rift_context`, `rift_edit`, `rift_fix`, `rift_stops`, `rift_run`, `rift_trace_events`). " + ref_note + " The task above names files, commands, and identifiers as they are in the TypeScript version of the project, and its last paragraph gives the Rift ones. Batch-read `.rift` files in one call with `rift_read({\"files\": [...]})` to get text and revisions together, apply multi-file edits atomically with `rift_edit` (passing `expected_revision` from `rift_read`), auto-fix unambiguous diagnostics with `rift_fix({\"all\": true})`, and verify with `rift_diagnostics` and `rift_run`."
 }
 
 /// Runs the OpenAI-compatible agent (`openai_agent.py`) in `work` against `--api-base`

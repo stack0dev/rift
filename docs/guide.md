@@ -162,8 +162,8 @@ project, so sessions with different `TMPDIR` values share one daemon.
 | `rift_guide` | Read the brief language guide, or pass `section` for one full section or built-in module API (`web_http`, `std_time`, etc.). |
 | `rift_status` | Get the snapshot number and the error count. |
 | `rift_diagnostics` | Get errors with ids and repairs. |
-| `rift_fix` | Apply a repair by error id. |
-| `rift_read` | Get definitions or a file, with revisions. |
+| `rift_fix` | Apply one repair by error id, or pass `all: true` (optional `file`) to apply all unambiguous repairs. |
+| `rift_read` | Get definitions, one file, or multiple `files` in one call, with revisions. |
 | `rift_context` | Get a definition, the signatures it uses, and its users. |
 | `rift_search` | Find workspace, prelude, and built-in standard module definitions by name, type, or effect. |
 | `rift_references` | Get every place that names a definition. |
