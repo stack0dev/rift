@@ -26,6 +26,7 @@ type Settings = record {
   api_base: Text
   api_key_env: Text
   openai_runner: Text
+  ts_mcp_script: Text
   max_turns: I64
   rift_mcp: Bool
   rift_mcp_compact: Bool
@@ -101,11 +102,11 @@ effects { io, fs, env, process, clock }
 }
 
 function usage() -> Text {
-  return "usage: harness --tasks DIR --rift-bin DIR [--list FILE] [--langs rift,ts] [--task NAME] [--agent claude|openai|solution|none] [--config-dir DIR] [--model sonnet] [--runs N] [--timeout SECONDS] [--request-timeout SECONDS] [--out FILE] [--transcripts DIR] [--mode run|check-env|probe] [--claude PROGRAM] [--api-base URL] [--api-key-env VAR] [--openai-runner FILE] [--max-turns N] [--rift-mcp true|false] [--rift-mcp-compact true|false] [--ts-mcp true|false] [--brief-guide true|false] [--mini-guide true|false] [--guide-in-system true|false] [--think MODE] [--price-in USD] [--price-cache USD] [--price-out USD]"
+  return "usage: harness --tasks DIR --rift-bin DIR [--list FILE] [--langs rift,ts] [--task NAME] [--agent claude|openai|solution|none] [--config-dir DIR] [--model sonnet] [--runs N] [--timeout SECONDS] [--request-timeout SECONDS] [--out FILE] [--transcripts DIR] [--mode run|check-env|probe] [--claude PROGRAM] [--api-base URL] [--api-key-env VAR] [--openai-runner FILE] [--ts-mcp-script FILE] [--max-turns N] [--rift-mcp true|false] [--rift-mcp-compact true|false] [--ts-mcp true|false] [--brief-guide true|false] [--mini-guide true|false] [--guide-in-system true|false] [--think MODE] [--price-in USD] [--price-cache USD] [--price-out USD]"
 }
 
 function settings(args: List<Text>) -> Result<Settings, Text> {
-  var s = Settings { mode: "run", tasks: "", list: None, langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, request_timeout_seconds: 120, out: "results.jsonl", rift_bin: "", config_dir: "", claude: "claude", transcripts: "target/bench/transcripts", api_base: "http://127.0.0.1:11434/v1", api_key_env: "OPENAI_API_KEY", openai_runner: "bench/harness/openai_agent.py", max_turns: 40, rift_mcp: false, rift_mcp_compact: false, ts_mcp: false, brief_guide: false, mini_guide: false, guide_in_system: false, think: "", price_in: "0", price_cache: "", price_out: "0" }
+  var s = Settings { mode: "run", tasks: "", list: None, langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, request_timeout_seconds: 120, out: "results.jsonl", rift_bin: "", config_dir: "", claude: "claude", transcripts: "target/bench/transcripts", api_base: "http://127.0.0.1:11434/v1", api_key_env: "OPENAI_API_KEY", openai_runner: "bench/harness/openai_agent.py", ts_mcp_script: "bench/harness/ts_mcp.py", max_turns: 40, rift_mcp: false, rift_mcp_compact: false, ts_mcp: false, brief_guide: false, mini_guide: false, guide_in_system: false, think: "", price_in: "0", price_cache: "", price_out: "0" }
   var i = 0
   while i < list_length<Text>(args) {
     if i + 1 >= list_length<Text>(args) {
@@ -131,6 +132,7 @@ function settings(args: List<Text>) -> Result<Settings, Text> {
       "--api-base" => s = Settings { ..s, api_base: value }
       "--api-key-env" => s = Settings { ..s, api_key_env: value }
       "--openai-runner" => s = Settings { ..s, openai_runner: value }
+      "--ts-mcp-script" => s = Settings { ..s, ts_mcp_script: value }
       "--max-turns" => s = Settings { ..s, max_turns: whole(value)? }
       "--rift-mcp" => s = Settings { ..s, rift_mcp: parse_bool_flag("--rift-mcp", value)? }
       "--rift-mcp-compact" => s = Settings { ..s, rift_mcp_compact: parse_bool_flag("--rift-mcp-compact", value)? }
@@ -393,8 +395,22 @@ effects { fs, env, process, clock }
     }
     _ => {
       const guide_bytes = add_guide(s, r.lang, work)?
-      const prompt = file_read(task_dir + "/task.md")? + "\n" + language_note(r.lang, false)
-      const agent = run_claude(s, name, work, path, prompt, allowed_tools(r.lang))?
+      const expected_mcp = if r.lang == "rift" && s.rift_mcp {
+        "rift"
+      } else if r.lang == "ts" && s.ts_mcp {
+        "ts"
+      } else {
+        ""
+      }
+      const note = if expected_mcp == "rift" {
+        mcp_language_note(false)
+      } else if expected_mcp == "ts" {
+        ts_mcp_language_note()
+      } else {
+        language_note(r.lang, false)
+      }
+      const prompt = file_read(task_dir + "/task.md")? + "\n" + note
+      const agent = run_claude(s, name, work, path, prompt, allowed_tools_for(r.lang, expected_mcp), expected_mcp)?
       o = Outcome { ..agent, guide_bytes: guide_bytes }
     }
   }
@@ -690,16 +706,78 @@ effects { fs, env }
   return Ok(())
 }
 
+function allowed_tools_for(lang: Text, expected_mcp: Text) -> List<Text> {
+  const base = allowed_tools(lang)
+  if expected_mcp != "" {
+    return list_push<Text>(base, "mcp__" + expected_mcp + "__*")
+  }
+  return base
+}
+
+function abs_path(p: Text) -> Result<Text, Text>
+effects { process }
+{
+  if text_starts_with(p, "/") {
+    return Ok(p)
+  }
+  const out = process_run("pwd", [])?
+  if out.status != 0 {
+    return Err("cannot read pwd: " + out.stderr)
+  }
+  return Ok(text_trim(out.stdout) + "/" + p)
+}
+
+function write_claude_mcp_config(s: Settings, expected_mcp: Text, work: Text, target: Text) -> Result<Unit, Text>
+effects { fs, process }
+{
+  var srv = map_empty<Text, Json>()
+  if expected_mcp == "rift" {
+    const rift_exe = abs_path(s.rift_bin + "/rift")?
+    var argv: List<Json> = [Json.Text("mcp")]
+    if s.rift_mcp_compact {
+      argv = list_push<Json>(argv, Json.Text("--compact"))
+    }
+    argv = list_push<Json>(argv, Json.Text(work))
+    srv = map_set<Text, Json>(srv, "command", Json.Text(rift_exe))
+    srv = map_set<Text, Json>(srv, "args", Json.Array(argv))
+  } else {
+    const script = abs_path(s.ts_mcp_script)?
+    const argv: List<Json> = [Json.Text(script), Json.Text(work)]
+    srv = map_set<Text, Json>(srv, "command", Json.Text("python3"))
+    srv = map_set<Text, Json>(srv, "args", Json.Array(argv))
+  }
+  var servers = map_empty<Text, Json>()
+  servers = map_set<Text, Json>(servers, expected_mcp, Json.Object(srv))
+  var root = map_empty<Text, Json>()
+  root = map_set<Text, Json>(root, "mcpServers", Json.Object(servers))
+  file_write(target, json_text(Json.Object(root)) + "\n")?
+  return Ok(())
+}
+
 /// Runs Claude Code in print mode in `work` and reads what it wrote. The stream is
 /// kept as a file in the transcripts folder. The run does not count when the
 /// environment is not clean or when Claude Code ended without a result for a reason
 /// other than the time limit.
-function run_claude(s: Settings, name: Text, work: Text, path: Text, prompt: Text, allowed: List<Text>) -> Result<Outcome, Text>
+function run_claude(s: Settings, name: Text, work: Text, path: Text, prompt: Text, allowed: List<Text>, expected_mcp: Text) -> Result<Outcome, Text>
 effects { fs, env, process }
 {
   refuse_unclean(s.config_dir, work)?
-  const flags = ["timeout", text_of_int(s.timeout_seconds), s.claude, "-p", prompt, "--output-format", "stream-json", "--verbose", "--model", s.model, "--permission-mode", "acceptEdits", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--tools", text_join(tools(), ","), "--allowedTools"]
+  const mcp_file = if expected_mcp != "" { work_root() + "/mcp-" + name + ".json" } else { "" }
+  if mcp_file != "" {
+    write_claude_mcp_config(s, expected_mcp, work, mcp_file)?
+  }
+  var flags = ["timeout", text_of_int(s.timeout_seconds), s.claude, "-p", prompt, "--output-format", "stream-json", "--verbose", "--model", s.model, "--permission-mode", "acceptEdits", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--tools", text_join(tools(), ",")]
+  if mcp_file != "" {
+    flags = list_concat<Text>(flags, ["--mcp-config", mcp_file])
+  }
+  flags = list_push<Text>(flags, "--allowedTools")
   const ran = process_run_in(work, "env", list_concat<Text>(claude_env(s, path), list_concat<Text>(flags, allowed)))?
+  if mcp_file != "" {
+    const _ = file_remove(mcp_file)
+  }
+  if expected_mcp == "rift" {
+    const _ = process_run(s.rift_bin + "/rift", ["daemon", "--stop", work])
+  }
   make_dir(s.transcripts)?
   const transcript = s.transcripts + "/" + name + ".jsonl"
   file_write(transcript, ran.stdout)?
@@ -709,7 +787,7 @@ effects { fs, env, process }
   const t = read_transcript(ran.stdout)
   const measured = outcome_of(t)
   const timed_out = ran.status == 124
-  const given_problems = problems_of_given(t.init)
+  const given_problems = problems_of_given(t.init, expected_mcp)
   var note = measured.note
   var counted = true
   if list_length<Text>(given_problems) > 0 {
@@ -815,22 +893,53 @@ function given_json(init: Map<Text, Json>) -> Json {
   return Json.Object(g)
 }
 
-/// What the first event of a run shows that a clean run does not have: an MCP
-/// server, a plugin, a skill, an agent or a command of the user's, or a tool
-/// outside the list. A run without a first event cannot be shown to be clean.
-function problems_of_given(init: Option<Map<Text, Json>>) -> List<Text> {
+function mcp_entry_matches(entry: Json, expected_mcp: Text) -> Bool {
+  match entry {
+    Json.Text(name) => return name == expected_mcp
+    Json.Object(f) => {
+      const name = text_of(map_get<Text, Json>(f, "name"))
+      const status = text_of(map_get<Text, Json>(f, "status"))
+      return name == expected_mcp && (status == "" || status == "connected")
+    }
+    _ => return false
+  }
+}
+
+function is_allowed_init_tool(tool_name: Text, expected_mcp: Text) -> Bool {
+  if list_contains<Text>(tools(), tool_name) {
+    return true
+  }
+  if expected_mcp != "" && text_starts_with(tool_name, "mcp__" + expected_mcp + "__") {
+    return true
+  }
+  return false
+}
+
+/// What the first event of a run shows that a clean run does not have: an unexpected MCP
+/// server, a plugin, a skill, an agent or a command of the user's, or a tool outside the
+/// allowed list. A run without a first event cannot be shown to be clean.
+function problems_of_given(init: Option<Map<Text, Json>>, expected_mcp: Text) -> List<Text> {
   match init {
     None => return ["Claude Code did not say what the run was given (no `init` event)"]
     Some(f) => {
       var found: List<Text> = []
-      for name in ["mcp_servers", "plugins", "skills", "slash_commands"] {
+      const mcps = array_of(map_get<Text, Json>(f, "mcp_servers"))
+      const mcp_n = list_length<Json>(mcps)
+      if expected_mcp == "" {
+        if mcp_n > 0 {
+          found = list_push<Text>(found, "the run was given " + text_of_int(mcp_n) + " `mcp_servers`: " + json_text(Json.Array(mcps)))
+        }
+      } else if mcp_n != 1 || !mcp_entry_matches(mcps[0], expected_mcp) {
+        found = list_push<Text>(found, "expected connected MCP server `" + expected_mcp + "`, got `mcp_servers`: " + json_text(Json.Array(mcps)))
+      }
+      for name in ["plugins", "skills", "slash_commands"] {
         const n = list_length<Json>(array_of(map_get<Text, Json>(f, name)))
         if n > 0 {
           found = list_push<Text>(found, "the run was given " + text_of_int(n) + " `" + name + "`: " + json_text(Json.Array(array_of(map_get<Text, Json>(f, name)))))
         }
       }
       for tool in array_of(map_get<Text, Json>(f, "tools")) {
-        if !list_contains<Text>(tools(), text_of(Some(tool))) {
+        if !is_allowed_init_tool(text_of(Some(tool)), expected_mcp) {
           found = list_push<Text>(found, "the run was given the tool " + json_text(tool))
         }
       }
@@ -1059,7 +1168,7 @@ effects { fs, env, process, clock }
   make_dir(work)?
   const path = s.rift_bin + ":" + env_or("PATH", "/usr/bin:/bin")
   const prompt = "List, one per line, the name of every tool, MCP server, skill, and instruction or memory file you were given in this session, and say whether you were given any instructions besides this message and your built-in ones. Then write the word END. Use no tool."
-  const o = run_claude(s, name, work, path, prompt, allowed_tools("rift"))?
+  const o = run_claude(s, name, work, path, prompt, allowed_tools("rift"), "")?
   lines = list_push<Text>(lines, "transcript: " + o.transcript)
   match o.given {
     Json.Object(g) => {
