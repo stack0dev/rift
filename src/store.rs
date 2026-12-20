@@ -458,6 +458,9 @@ pub struct Workspace {
     /// Bytecode per definition, compiled on first use and dropped when the body is
     /// checked again. Allocated lazily on first run so cold checks pay nothing.
     code: OnceLock<Vec<OnceLock<Arc<Chunk>>>>,
+    /// Resolved `vm::Extern` kind per definition, shared across all tasks of a run
+    /// (avoiding per-task lookup vectors on idle connections).
+    extern_kinds: OnceLock<Vec<OnceLock<crate::vm::Extern>>>,
     /// The typed form per definition (`tir::finish`), built on first use and dropped with
     /// the bytecode, or when an answer of `lending` it follows is dropped. `Err` for a
     /// definition that is not a checked function with a body. Boxed so an empty cell is
@@ -950,6 +953,7 @@ impl Workspace {
             name_sets_iface: HashMap::new(),
             name_sets_body: HashMap::new(),
             code: OnceLock::new(),
+            extern_kinds: OnceLock::new(),
             typed: OnceLock::new(),
             analysed: OnceLock::new(),
             audit: audit_from_env(),
@@ -1496,6 +1500,9 @@ impl Workspace {
         }
         let changed = self.ifaces[id as usize] != out.iface;
         self.ifaces[id as usize] = out.iface;
+        if changed && let Some(v) = self.extern_kinds.get_mut() {
+            v[id as usize] = OnceLock::new();
+        }
         changed
     }
 
@@ -1670,6 +1677,9 @@ impl Workspace {
         if let Some(v) = self.code.get_mut() {
             v.push(OnceLock::new());
         }
+        if let Some(v) = self.extern_kinds.get_mut() {
+            v.push(OnceLock::new());
+        }
         if let Some(v) = self.typed.get_mut() {
             v.push(OnceLock::new());
         }
@@ -1772,6 +1782,16 @@ impl Workspace {
             .get_or_init(|| (0..self.defs.len()).map(|_| OnceLock::new()).collect())
     }
 
+    /// The resolved `vm::Extern` kind of `id`, cached once per workspace and shared
+    /// lock-free across all concurrent tasks.
+    #[allow(dead_code)]
+    pub(crate) fn extern_kind(&self, id: SymbolId) -> crate::vm::Extern {
+        let slots = self
+            .extern_kinds
+            .get_or_init(|| (0..self.defs.len()).map(|_| OnceLock::new()).collect());
+        *slots[id as usize].get_or_init(|| crate::vm::resolve_extern(self, id))
+    }
+
     fn typed_slots(&self) -> &[LazySlot<tir::Func>] {
         self.typed
             .get_or_init(|| (0..self.defs.len()).map(|_| OnceLock::new()).collect())
@@ -1799,6 +1819,9 @@ impl Workspace {
 
     fn drop_code(&mut self, id: SymbolId) {
         if let Some(v) = self.code.get_mut() {
+            v[id as usize] = OnceLock::new();
+        }
+        if let Some(v) = self.extern_kinds.get_mut() {
             v[id as usize] = OnceLock::new();
         }
         if let Some(v) = self.uses.get_mut() {

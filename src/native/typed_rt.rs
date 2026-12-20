@@ -108,6 +108,66 @@ pub struct Context<'c> {
     pub rust: Rust<'c>,
 }
 
+/// Ephemeral hot-loop scratch/spare caches used while a task is actively running in
+/// machine code. Kept out of line (`Option<Box<Scratch>>`) and returned to a small
+/// thread-local pool before a task suspends so thousands of idle waiting tasks retain
+/// neither the ~650 B inline stack frame nor cached text/record heap buffers.
+#[derive(Default)]
+struct Scratch {
+    search: crate::search::repeated::Repeated,
+    positions: crate::text::positions::Positions,
+    texts: crate::value::spares::TextBuffers,
+    pairs: pairs::Pairs,
+    records: crate::value::spares::Records,
+    documents: crate::json_value::Documents,
+}
+
+thread_local! {
+    static SCRATCH_POOL: std::cell::RefCell<[Option<Box<Scratch>>; 2]> =
+        const { std::cell::RefCell::new([None, None]) };
+}
+
+#[cold]
+#[inline(never)]
+fn alloc_scratch() -> Box<Scratch> {
+    SCRATCH_POOL
+        .try_with(|pool| {
+            let mut slots = pool.borrow_mut();
+            slots[0].take().or_else(|| slots[1].take())
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Box::new(Scratch::default()))
+}
+
+#[inline(never)]
+fn recycle_scratch(mut scratch: Box<Scratch>) {
+    // Release any cached text/record/search buffers so parked tasks or completed runs
+    // never retain stale values across tasks or runs, while keeping the Box allocation.
+    *scratch = Scratch::default();
+    let _ = SCRATCH_POOL.try_with(|pool| {
+        let mut slots = pool.borrow_mut();
+        if slots[0].is_none() {
+            slots[0] = Some(scratch);
+        } else if slots[1].is_none() {
+            slots[1] = Some(scratch);
+        }
+    });
+}
+
+/// Owned slot for a task's ephemeral `Box<Scratch>`. Implementing `Drop` here rather than
+/// on `Rust<'c>` keeps Rust's drop-checker from extending `&'c mut` borrows in `Rust<'c>`.
+#[derive(Default)]
+struct ScratchSlot(Option<Box<Scratch>>);
+
+impl Drop for ScratchSlot {
+    fn drop(&mut self) {
+        if let Some(scratch) = self.0.take() {
+            recycle_scratch(scratch);
+        }
+    }
+}
+
 /// The part of a `Context` that only the runtime functions and `run` use.
 pub struct Rust<'c> {
     /// The sites, constants, and record update positions of every batch, and the value
@@ -118,18 +178,9 @@ pub struct Rust<'c> {
     host: &'c mut dyn Effects,
     /// The run's last `Err` path, which `ErrMade` and `ErrPassed` change.
     error_path: &'c mut Option<ErrorPath>,
-    /// How each prelude function called by name runs, by symbol, found on its first
-    /// call.
-    externs: Vec<Option<Extern>>,
-    /// How each prelude function called as a function value runs, by symbol, found on
-    /// its first call.
-    value_externs: Vec<Option<Extern>>,
-    search: crate::search::repeated::Repeated,
-    positions: crate::text::positions::Positions,
-    texts: crate::value::spares::TextBuffers,
-    pairs: pairs::Pairs,
-    records: crate::value::spares::Records,
-    documents: crate::json_value::Documents,
+    /// Lazily acquired hot-loop scratch caches, released back to `SCRATCH_POOL` before
+    /// any suspending call (`net_*`, `wait`, `receive`, `send`, `select`).
+    scratch: ScratchSlot,
     /// The arguments of a built-in call, reused so a call does not allocate.
     args: Vec<Value>,
     /// The steps the task took from the run's budget (`Counters::limit`), which grows
@@ -179,6 +230,20 @@ pub const SELECTED: u32 = word_of(std::mem::offset_of!(Context, selected));
 /// received, or `Unit`, and sets `Context::received`.
 pub const RECEIVE_VALUE: u64 = 1 << 8;
 
+impl Rust<'_> {
+    #[inline(always)]
+    fn scratch(&mut self) -> &mut Scratch {
+        self.scratch.0.get_or_insert_with(alloc_scratch)
+    }
+
+    #[inline(always)]
+    fn release_scratch(&mut self) {
+        if let Some(scratch) = self.scratch.0.take() {
+            recycle_scratch(scratch);
+        }
+    }
+}
+
 /// What a call into machine code uses from outside it: the run's workspace and host,
 /// which built-in calls use, and the run's last `Err` path (`Machine::error_path`).
 pub struct Outside<'c> {
@@ -215,14 +280,7 @@ impl<'c> Context<'c> {
                 ws: outside.ws,
                 host: outside.host,
                 error_path: outside.error_path,
-                externs: Vec::new(),
-                value_externs: Vec::new(),
-                search: Default::default(),
-                positions: Default::default(),
-                texts: Default::default(),
-                pairs: Default::default(),
-                records: Default::default(),
-                documents: Default::default(),
+                scratch: ScratchSlot::default(),
                 args: Vec::new(),
                 limit,
                 stop: None,
@@ -860,9 +918,20 @@ unsafe extern "C" fn rt_drop(raw: *mut RawContext, at: SlotPtr) -> u64 {
     let done = unsafe {
         with_context(raw, |cx| match at.take() {
             Value::Variant(_, Some(fields)) if matches!(&*fields, [Value::Int(_)]) => {
-                cx.rust.records.save_fields(fields)
+                cx.rust.scratch().records.save_fields(fields)
             }
-            other => cx.rust.texts.release(other),
+            other @ Value::Text(_) => cx.rust.scratch().texts.release(other),
+            other @ Value::List(_) => {
+                if let Some(s) = cx.rust.scratch.0.as_deref_mut() {
+                    s.texts.release(other);
+                }
+            }
+            other @ Value::Record(_) => {
+                if let Some(s) = cx.rust.scratch.0.as_deref_mut() {
+                    s.records.save(other);
+                }
+            }
+            _ => {}
         })
     };
     done.is_none() as u64
@@ -985,12 +1054,13 @@ fn wait_pending(cx: &mut Context, t: &Task) -> Result<(), Stopped> {
             };
             match ran {
                 vm::Ran::Done(v) => cx.rust.host.finished(t, Outcome::Done(v)),
-                vm::Ran::Failed(trap) => cx.rust.host.finished(t, Outcome::Failed(Box::new(trap))),
+                vm::Ran::Failed(trap) => cx.rust.host.finished(t, Outcome::Failed(trap)),
                 vm::Ran::Cancelled => cx.rust.host.finished(t, Outcome::Cancelled),
                 vm::Ran::Stopped(trap) => return Err(Stopped::of_trap(&trap)),
             }
         }
         None => {
+            cx.rust.release_scratch();
             give_back_steps(cx);
             if let Err(message) = cx.rust.host.wait_running(t) {
                 return run_counted(cx, t, message);
@@ -1017,7 +1087,7 @@ fn run_counted(cx: &mut Context, t: &Task, message: String) -> Result<(), Stoppe
     };
     match ran {
         vm::Ran::Done(v) => cx.rust.host.finished(t, Outcome::Done(v)),
-        vm::Ran::Failed(trap) => cx.rust.host.finished(t, Outcome::Failed(Box::new(trap))),
+        vm::Ran::Failed(trap) => cx.rust.host.finished(t, Outcome::Failed(trap)),
         vm::Ran::Cancelled => cx.rust.host.finished(t, Outcome::Cancelled),
         vm::Ran::Stopped(trap) => return Err(Stopped::of_trap(&trap)),
     }
@@ -1166,8 +1236,8 @@ fn nested_run<const COUNTED: bool>(
                 let trap = vm::trap_of_machine(stop);
                 let trap = vm::with_spawn_line(trap, spawn);
                 match ended {
-                    true => vm::Ran::Stopped(trap),
-                    false => vm::Ran::Failed(trap),
+                    true => vm::Ran::Stopped(Box::new(trap)),
+                    false => vm::Ran::Failed(Box::new(trap)),
                 }
             }
         }
@@ -1291,6 +1361,7 @@ unsafe extern "C" fn rt_channel(
                 Tried::Done(v) => Ok(v),
                 Tried::Failed(message) => Err(message),
                 Tried::Waits(pending) => {
+                    cx.rust.release_scratch();
                     give_back_steps(cx);
                     cx.rust.host.channel_wait(c, pending)
                 }
@@ -1388,6 +1459,7 @@ unsafe extern "C" fn rt_select(
                 SelectEnd::After => Last::After(ms),
                 SelectEnd::Otherwise => Last::Otherwise,
             };
+            cx.rust.release_scratch();
             let (left, limit) = (&mut cx.steps_left, &mut cx.rust.limit);
             let unused = &mut || unused_steps(left, limit);
             let place = (s.func, &**at);
@@ -1448,15 +1520,13 @@ unsafe extern "C" fn rt_extern(
             let SiteKind::Extern { func, types } = &tables.site(site).kind else {
                 unreachable!("site {site} is a built-in call");
             };
-            let externs = &mut cx.rust.externs;
-            if externs.len() <= *func as usize {
-                externs.resize(*func as usize + 1, None);
-            }
             let ws = cx.rust.ws;
-            let kind =
-                *externs[*func as usize].get_or_insert_with(|| vm::resolve_extern(ws, *func));
+            let kind = ws.extern_kind(*func);
             if matches!(kind, Extern::Effect) && cx.rust.observes {
                 cx.observe_at(site);
+            }
+            if matches!(kind, Extern::Effect | Extern::Cancel) {
+                cx.rust.release_scratch();
             }
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
@@ -1720,75 +1790,77 @@ entries! {
     JoinFinish => rt_join_finish(|_, _| buf: read, sep: read) -> value ok = vm::stream::finish(buf, sep);
     JoinRepeat => rt_join_repeat(|_, _| count: int, sep: read, item: take) -> value ok =
         vm::stream::repeat(count, sep, item);
-    JsonParse => rt_json_parse(|cx, _| s: read) -> value ok = cx.rust.documents.parse(s.as_text());
+    JsonParse => rt_json_parse(|cx, _| s: read) -> value ok = cx.rust.scratch().documents.parse(s.as_text());
     JsonText => rt_json_text(|_, _| v: read) -> value ok = vm::json_text(v);
     JsonPush => rt_json_push(|_, _| buf: take, item: take) -> value ok = vm::stream::json_push(buf, item);
     JsonFinish => rt_json_finish(|_, _| buf: read) -> value ok = vm::stream::json_finish(buf);
     IntRemoving => rt_int_removing(|cx, _| s: read, skip: read) -> value ok =
-        cx.rust.records.integer(crate::text::int_removing(s, skip));
+        cx.rust.scratch().records.integer(crate::text::int_removing(s, skip));
     SplitSource => rt_split_source(|_, _| s: read) -> value ok = s.clone();
     SplitBound => rt_split_bound(|_, _| s: read, start: int, limit: int, sep: int) -> int ok =
         vm::stream::split_bound(s, start, limit, sep);
     SplitNumber => rt_split_number(|cx, _| s: read, end: int, limit: int, sep: int, skip: int) -> value fails =
-        vm::stream::split_number(s, end, limit, sep, skip).map(|n| cx.rust.records.integer(n));
+        vm::stream::split_number(s, end, limit, sep, skip).map(|n| cx.rust.scratch().records.integer(n));
     SplitSecondBound => rt_split_second_bound(|cx, _| s: read, end: int, limit: int, sep: int) -> value fails =
-        vm::stream::split_second_bound(s, end, limit, sep).map(|(field, ascii)| cx.rust.texts.part(field, ascii));
+        vm::stream::split_second_bound(s, end, limit, sep).map(|(field, ascii)| cx.rust.scratch().texts.part(field, ascii));
     SplitEnd => rt_split_end(|_, _| s: read, start: int, sep: int) -> int ok =
         vm::stream::split_end(s, start, sep);
     SplitGetOr => rt_split_get_or(|cx, _| map: read, s: read, start: int, end: int, default: take) -> value ok =
-        vm::stream::get_or(map, s, start, end, default, |v| cx.rust.records.save(v));
+        vm::stream::get_or(map, s, start, end, default, |v| cx.rust.scratch().records.save(v));
     SplitSet => rt_split_set(|cx, _| map: take, s: read, start: int, end: int, v: take) -> value ok =
-        vm::stream::set(map, s, start, end, v, |v| cx.rust.records.save(v));
+        vm::stream::set(map, s, start, end, v, |v| cx.rust.scratch().records.save(v));
     SplitSecond => rt_split_second(|cx, _| s: read, end: int, sep: int) -> value fails =
-        vm::stream::split_second(s, end, sep).map(|(field, ascii)| cx.rust.texts.part(field, ascii));
+        vm::stream::split_second(s, end, sep).map(|(field, ascii)| cx.rust.scratch().texts.part(field, ascii));
     SplitField => rt_split_field(|cx, _| s: read, start: int, end: int) -> value ok = {
         let (field, ascii) = vm::stream::split_field(s, start, end);
-        cx.rust.texts.part(field, ascii)
+        cx.rust.scratch().texts.part(field, ascii)
     };
-    TextOfInt => rt_text_of_int(|cx, _| n: int) -> value ok = cx.rust.texts.decimal(n);
-    TextLength => rt_text_length(|cx, _| s: read) -> int ok = cx.rust.positions.length(s);
+    TextOfInt => rt_text_of_int(|cx, _| n: int) -> value ok = cx.rust.scratch().texts.decimal(n);
+    TextLength => rt_text_length(|cx, _| s: read) -> int ok = cx.rust.scratch().positions.length(s);
     TextSlice => rt_text_slice(|cx, _| s: read, start: int, end: int) -> value fails = {
         let (text, ascii) = s.as_text_ascii();
-        crate::text::slice_with(text, ascii, start, end, |n| cx.rust.positions.byte_of(s, n))
-            .map(|p| cx.rust.texts.part(p, ascii))
+        let sc = cx.rust.scratch();
+        crate::text::slice_with(text, ascii, start, end, |n| sc.positions.byte_of(s, n))
+            .map(|p| sc.texts.part(p, ascii))
     };
     TextFind => rt_text_find(|cx, _| s: read, part: read) -> value ok = {
         let (text, ascii) = s.as_text_ascii();
-        crate::text::found(text, ascii, cx.rust.search.find(s, part.as_text(), 0))
+        crate::text::found(text, ascii, cx.rust.scratch().search.find(s, part.as_text(), 0))
     };
     TextFindLast => rt_text_find_last(|_, _| s: read, part: read) -> value ok =
         vm::text_find_last(s, part);
     TextFindFrom => rt_text_find_from(|cx, _| s: read, part: read, from: int) -> value fails = {
         let (text, ascii) = s.as_text_ascii();
-        crate::text::find_from_with(text, ascii, from, |n| cx.rust.positions.byte_of(s, n), |start| cx.rust.search.find(s, part.as_text(), start))
+        let sc = cx.rust.scratch();
+        crate::text::find_from_with(text, ascii, from, |n| sc.positions.byte_of(s, n), |start| sc.search.find(s, part.as_text(), start))
     };
     TextContains => rt_text_contains(|cx, _| s: read, part: read) -> bool ok =
-        cx.rust.search.contains(s, part.as_text());
+        cx.rust.scratch().search.contains(s, part.as_text());
     TextStartsWith => rt_text_starts_with(|_, _| s: read, prefix: read) -> bool ok =
         vm::text_starts_with(s, prefix);
     TextEndsWith => rt_text_ends_with(|_, _| s: read, suffix: read) -> bool ok =
         vm::text_ends_with(s, suffix);
     TextSplit => rt_text_split(|cx, _| s: read, separator: read) -> value fails =
-        cx.rust.texts.split(s, separator);
+        cx.rust.scratch().texts.split(s, separator);
     TextJoin => rt_text_join(|_, _| parts: read, separator: read) -> value ok =
         vm::text_join(parts, separator);
     TextTrim => rt_text_trim(|cx, _| s: read) -> value ok = {
         let (s, ascii) = s.as_text_ascii();
-        cx.rust.texts.part(s.trim(), ascii)
+        cx.rust.scratch().texts.part(s.trim(), ascii)
     };
     TextTrimSet => rt_text_trim_set(|cx, _| s: read, set: read) -> value ok = {
         let (s, ascii) = s.as_text_ascii();
-        cx.rust.texts.part(crate::text::trim_set_str(s, ascii, set.as_text()), ascii)
+        cx.rust.scratch().texts.part(crate::text::trim_set_str(s, ascii, set.as_text()), ascii)
     };
     TextReplace => rt_text_replace(|cx, _| s: read, from: read, to: read) -> value fails =
-        cx.rust.texts.replace(s, from, to);
+        cx.rust.scratch().texts.replace(s, from, to);
     TextUpper => rt_text_upper(|_, _| s: read) -> value ok = vm::text_upper(s);
     TextLower => rt_text_lower(|_, _| s: read) -> value ok = vm::text_lower(s);
     TextChars => rt_text_chars(|_, _| s: read) -> value ok = vm::text_chars(s);
     TextCodes => rt_text_codes(|_, _| s: read) -> value ok = vm::text_codes(s);
     TextOfCodes => rt_text_of_codes(|_, _| codes: read) -> value fails = vm::text_of_codes(codes);
     IntOfText => rt_int_of_text(|cx, _| s: read) -> value ok =
-        cx.rust.records.integer(s.as_text().parse().ok());
+        cx.rust.scratch().records.integer(s.as_text().parse().ok());
     F64OfText => rt_f64_of_text(|_, _| s: read) -> value ok = vm::f64_of_text(s);
     TextOfF64 => rt_text_of_f64(|_, _| x: f64) -> value ok = vm::text_of_f64(x);
     TextOfF64Fixed => rt_text_of_f64_fixed(|_, _| x: f64, decimals: int) -> value fails =
@@ -2650,7 +2722,7 @@ unsafe extern "C" fn rt_concat(raw: *mut RawContext, a: SlotPtr, b: SlotPtr, out
     // SAFETY: as in `rt_dup`; `a` and `b` may be the same slot, which both borrow.
     let done = unsafe {
         with_context(raw, |cx| {
-            out.put(cx.rust.texts.concat(a.borrow(), b.borrow()))
+            out.put(cx.rust.scratch().texts.concat(a.borrow(), b.borrow()))
         })
     };
     done.is_none() as u64
@@ -2721,7 +2793,7 @@ unsafe extern "C" fn rt_make_record(
     // fields, so both paths take each input slot once.
     let done = unsafe {
         with_context(raw, |cx| {
-            let record = if let Some(mut spare) = cx.rust.records.take(count as usize) {
+            let record = if let Some(mut spare) = cx.rust.scratch().records.take(count as usize) {
                 let slots = spare.get_mut().expect("a spare has just one owner");
                 for (i, slot) in slots.iter_mut().enumerate() {
                     *slot = fields.at(i).take();
@@ -2819,7 +2891,12 @@ unsafe extern "C" fn rt_make_variant(
         with_context(raw, |cx| {
             let fields = match count {
                 0 => None,
-                2 => Some(cx.rust.pairs.make(values.take(), values.at(1).take())),
+                2 => Some(
+                    cx.rust
+                        .scratch()
+                        .pairs
+                        .make(values.take(), values.at(1).take()),
+                ),
                 _ => Some(values.take_fields(count as usize)),
             };
             out.put(Value::Variant(tag as u16, fields));
@@ -3003,13 +3080,12 @@ unsafe extern "C" fn rt_value_extern(
             let ValueTarget::Extern(func) = vm::value_target(ws, func_value(&taken)) else {
                 unreachable!("`rt_value_target` found no value entry for a body");
             };
-            let externs = &mut cx.rust.value_externs;
-            if externs.len() <= func as usize {
-                externs.resize(func as usize + 1, None);
-            }
-            let kind = *externs[func as usize].get_or_insert_with(|| vm::resolve_extern(ws, func));
+            let kind = ws.extern_kind(func);
             if matches!(kind, Extern::Effect) && cx.rust.observes {
                 cx.observe_at(site);
+            }
+            if matches!(kind, Extern::Effect | Extern::Cancel) {
+                cx.rust.release_scratch();
             }
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
