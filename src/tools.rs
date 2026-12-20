@@ -973,7 +973,7 @@ fn tx_json(r: &TxResult) -> Json {
 fn edit(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
     if !wants_behavior(args)? {
         let (changes, opts) = edit_input(args, client)?;
-        return Ok(tx_json(&p.transact(changes, &opts)?));
+        return Ok(tx_json(&p.transact_synced(changes, &opts)?));
     }
     let preview = behavior_preview(p, args, client)?;
     let report = preview
@@ -1029,7 +1029,7 @@ pub fn behavior_preview(
         return Err("`behavior` needs `dry_run: true`".into());
     }
     let include_stale = arg_bool(args, "include_stale")?;
-    let result = p.transact_preview(changes, &opts)?;
+    let result = p.transact_preview_synced(changes, &opts)?;
     let Json::Object(dry_run) = tx_json(&result) else {
         unreachable!("tx_json returns an object");
     };
@@ -1233,7 +1233,7 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
         author: client.to_string(),
         ..TxOptions::default()
     };
-    Ok(tx_json(&p.transact(ops, &opts)?))
+    Ok(tx_json(&p.transact_synced(ops, &opts)?))
 }
 
 /// Everything a run needs, taken from the project under its lock: the checked
