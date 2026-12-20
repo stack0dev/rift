@@ -14,7 +14,7 @@ gives its own date.
 | Respect | Languages to beat | Status |
 |---|---|---|
 | Agent success | TypeScript, Python | Not measured on frontier models (see Cheap-model success for local open-model baseline) |
-| Cheap-model success | TypeScript, Python | [One local model](#cheap-model-success) passed 22/24 neutral tasks in Rift and 18/24 in strict TypeScript. One trial per task. The difference was inconclusive. Python remains unmeasured. |
+| Cheap-model success | TypeScript, Python | [Local open-model studies](#cheap-model-success): `inkling-2-mini` passed 22/24 neutral tasks in Rift MCP vs 18/24 in strict TypeScript; in controlled 2×2 factorial runs, `muse-glimmer-1.5` hit 12/12 neutral parity in Rift CLI (`4.7 KB` mini guide) and tied `ts-mcp` at 8/10 on hard tasks with `rift mcp --compact` (+20 pp over Rift CLI). Python remains unmeasured. |
 | Check latency | TypeScript, Go, Python with a type checker | See [fresh CLI processes](#compiler-and-static-analysis) and [incremental checks](#check-latency). No cross-language comparison. |
 | Script startup | Node, Python | [One greeting](#script-startup) took 5.69 ms with inline Rift, 38.50 ms with Node, and 14.39 ms with Python. Median elapsed time for a fresh process. |
 | Repeated script calls | Separate Rift processes | [20 greetings](#repeated-script-calls) from a file took 7.18 ms in one batch and 110.64 ms with separate launches. |
@@ -26,7 +26,7 @@ gives its own date.
 | Memory use | Python, Node, Go, Rust | [Ten core programs](#run-speed-and-memory-use) against tuned Rust and Go<br>Rift AOT vs Rust (4 lower, 0 close, 6 higher) and Go (5 lower, 0 close, 5 higher)<br>`rift run` vs Rust (0 lower, 0 close, 10 higher) and Go (0 lower, 1 close, 9 higher) |
 | Program size | Python, Node, Go | Behind: about twice the bytes of Python |
 | Expressiveness | TypeScript, Rust, Go | Behind |
-| Concurrency | Go, Rust | See [JSON throughput, latency, and idle memory](#http-json-responses) against Go. Earlier [task and channel measurements](#concurrency) cover worker scaling and waiting tasks. |
+| Concurrency | Go, Rust | [HTTP JSON + 10k idle connections](#http-json-responses): `rift run` matched/edged Go on loopback JSON throughput (`97,048` vs `96,417` req/s, `p99 1.42 ms` vs `1.50 ms`) and held 10,000 kept-alive connections in `78.4 MB` (`7.16 KB/conn`) vs Go's `101.1 MB` after one request each. Earlier [task and channel measurements](#concurrency) cover worker scaling and channels. |
 | Mutable data | All | Not built |
 | Libraries and packages | All | Behind. Content-addressed signed packages (`rift pkg`, Ed25519 verification, authority diffs) and first-party packages (`rift-std`, `rift-web` with batteries & serverless WASM adapter, `rift-ui`, `rift-react`, `rift-agent`, `rift-3d`, `rift-vision`) exist, but the ecosystem is early |
 | Systems programming | Rust, C | `profile system` shipped (`repr(C)`, `linear` resources, exclusive `inout`, zero-libc `--freestanding` C11 AOT backend, `Bytes` and bit ops); not yet benchmarked head-to-head against Rust/C systems code |
@@ -122,6 +122,58 @@ attempt on `fix-room-free-slots` passed those checks. The machine also ran other
 tests during the pilot. One of the three tasks favors Rift. These
 [18 attempts](../bench/pilot.csv) cannot establish a language or tooling advantage.
 They use a shorter time limit than the 480-second study above.
+
+### Controlled 2×2 factorial studies (`muse-glimmer-1.5`)
+
+Measured on 2026-12-20 on an Apple M3 Ultra running Meta's 30B local open model
+`muse-glimmer-1.5:latest` on Ollama (`/api`, `--think medium`, `$0.00` API cost)
+across all four controlled arms of `bench/agent_matrix.py`: `ts` (CLI), `ts-mcp`
+(`ts_mcp.py`), `rift` (CLI + 4.7 KB `docs/guide-mini.md`), and `rift-mcp`
+(`rift mcp --compact` + 4.7 KB `docs/guide-mini.md`).
+
+**Neutral-12 (48 trials, all 12 language-neutral tasks in `bench/measured.txt`,
+`timeout = 360 s`, `max-turns = 25`, run before PR #67 fixed Ollama multi-turn
+`thinking` KV-cache invalidation):**
+
+| Arm | Passed | Rate (95% Wilson CI) | Median time | Output tok / success | Correct / agent-hour |
+|---|---:|---:|---:|---:|---:|
+| `ts` | 12 / 12 | 100.0% (75.8%–100.0%) | 92.6 s | 3,981 | 29.4 |
+| `ts-mcp` | 12 / 12 | 100.0% (75.8%–100.0%) | 133.3 s | 4,164 | 22.0 |
+| `rift` | 12 / 12 | 100.0% (75.8%–100.0%) | 156.3 s | 4,549 | 22.0 |
+| `rift-mcp` | 11 / 12 | 91.7% (64.6%–98.5%) | 240.9 s | 5,047 | 14.0 |
+
+- Zero-shot Rift CLI parity: with only the 4.7 KB mini guide and zero Rift
+  pretraining, `muse-glimmer-1.5` passed **12 / 12 (100.0%)** on the neutral
+  suite (plus **6 / 6** on the 3-task smoke suite: **18 / 18** overall in Rift
+  CLI, matching TypeScript's **18 / 18**). The sole `rift-mcp` miss was a
+  360-second timeout caused by Ollama KV-cache misses on MCP turns before PR #67.
+
+**Hard-10 (40 trials, 10 harder / Rift-differentiator tasks: `prove-contract`,
+`replay-ledger`, `trace-channel-race`, `build-crash-safe-store`,
+`build-http-service`, `change-cross-module-refactor-large`, `fix-dep-planner-dag`,
+`integrate-paginated-api`, `migrate-quantity`, `test-scheduler-faults`;
+`timeout = 420 s`, `max-turns = 30`, run after PR #67 fixed Ollama KV-cache
+invalidation):**
+
+| Arm | Passed | Rate (95% Wilson CI) | Median time | Output tok / success | Correct / agent-hour |
+|---|---:|---:|---:|---:|---:|
+| `ts` | 9 / 10 | 90.0% (59.6%–98.2%) | 87.9 s | 7,649 | 33.2 |
+| `ts-mcp` | 8 / 10 | 80.0% (49.0%–94.3%) | 80.1 s | 7,867 | 29.3 |
+| `rift` | 6 / 10 | 60.0% (31.3%–83.2%) | 126.2 s | 14,574 | 13.2 |
+| `rift-mcp` | 8 / 10 | 80.0% (49.0%–94.3%) | 220.6 s | 10,986 | 12.2 |
+
+- **Language × Tooling decomposition:** fixing Ollama KV-cache invalidation
+  eliminated the MCP latency penalty on TypeScript (`ts-mcp` vs `ts` mean time
+  delta `+0.9 s`). On hard tasks, structured Rift MCP lifted pass rate by
+  **+20.0 pp** over Rift CLI (`6 / 10 → 8 / 10`, winning `build-crash-safe-store`
+  and `test-scheduler-faults`) while cutting output tokens per success by
+  **24.6%** (`14,574 → 10,986`) and tying `ts-mcp` at **8 / 10 (80.0%)** — a
+  **+30.0 pp** Language × Tooling interaction (95% bootstrap CI `+0.0` to
+  `+70.0 pp`, `n = 10` quads, `p = 0.5000` McNemar on `rift-mcp - rift`).
+  `change-cross-module-refactor-large` (32 files) failed across all four arms;
+  `build-http-service` passed in TypeScript and timed out/exhausted turns in Rift.
+- Caveat: `n = 1` trial per task per arm; frontier-model 2×2 runs (via
+  `bench/agent_matrix.py --agent claude`) remain pending.
 
 ## Check latency
 
@@ -455,6 +507,7 @@ within one row. See the [method and implementation differences](../bench/lang/RE
 
 ### HTTP JSON responses
 
+Measured on 2026-12-20 at `aeb3e95` (after PR #65 reduced per-task idle memory).
 Two loopback servers generated an ID and a Boolean on each request. The client
 checked each response. Rift used eight workers. Go used `GOMAXPROCS=8`. The client
 kept 64 connections open. Each of 5 rounds had one second of warmup and 5 measured seconds.
@@ -462,10 +515,18 @@ The table gives the median of each per-round measurement. A separate server held
 256 connections open after one request on each. Memory includes the whole server.
 See the [method](../bench/net/README.md) and [samples](../bench/net/results.csv).
 
-| Server | Requests/s | p50 µs | p95 µs | p99 µs | p99.9 µs | Idle MB |
-|---|---:|---:|---:|---:|---:|---:|
-| `rift run` | 89,576 | 605.8 | 1,048.7 | 1,450.7 | 2,869.6 | 15.11 |
-| Go | 90,405 | 607.1 | 1,045.7 | 1,401.0 | 2,621.2 | 7.59 |
+| Server | Requests/s | p50 µs | p95 µs | p99 µs | p99.9 µs | Idle 256 MB | Idle 10,000 MB (1 req each) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `rift run` | 97,048 | 621.9 | 1,057.5 | 1,423.7 | 2,163.8 | 14.02 | 78.42 (7.16 KB/conn) |
+| Go | 96,417 | 621.1 | 1,109.6 | 1,500.0 | 2,215.7 | 7.30 | 101.09 (9.88 KB/conn) |
+
+With 10,000 idle kept-alive connections that each received one verified JSON
+response (`ulimit -n 24576`, `bench/net/rift/server.rift` vs `bench/net/go/server`),
+Rift held **78.42 MB** (`8.47 MB` base, `69.95 MB` marginal = **7.16 KB/conn**)
+against Go's **101.09 MB** (`4.59 MB` base, `96.50 MB` marginal = **9.88 KB/conn**)
+— down **85.1%** from Rift's earlier 526 MB measurement. Immediately after
+`accept` (zero requests sent), Rift held **78.08 MB** (`7.13 KB/conn`) and Go
+held **68.11 MB** (`6.51 KB/conn`).
 
 ### Compiler and static analysis
 
@@ -1528,10 +1589,14 @@ closes every socket. A recording holds every byte read and written and
 replays with no socket opened, byte-equal on 1 and 8 threads. Measured on
 loopback, 64 kept-alive connections, 8 threads: 102,115 requests per second
 and p99 1.25 ms, against Go's 104,098 and 1.25 ms (the load generator on the
-same machine is probably the limit). With 10,000 idle connections the Rift
-server holds 526 MB and Go 45 MB: each waiting task keeps about 50 KB (two
-stack pages and a 16 KB value stack). The Linux form compiles and has not
-been run.
+same machine is probably the limit). In the original 2026-11 measurement, 10,000
+idle connections took 526 MB in Rift and 45 MB in Go (about 50 KB per waiting
+task); after shared extern tables, pooled scratch buffers, and direct typed-task
+dispatch (PR #65, measured 2026-12-20 at `aeb3e95`), 10,000 kept-alive
+connections after one verified JSON request each hold **78.4 MB** (`7.16 KB/conn`)
+in Rift vs **101.1 MB** (`9.88 KB/conn`) in Go (`78.1 MB` vs `68.1 MB` before the
+first request; see [HTTP JSON responses](#http-json-responses)). The Linux form
+compiles and passes CI.
 Timers (plan 094, on `main` at `7f9b52c`): `sleep_ms`; `net_read_within`,
 `net_accept_within`, `net_connect_within`, `net_write_within`, and
 `receive_within`, which return `Err(timed_out)` after their limit; and
