@@ -1054,6 +1054,11 @@ fn pkg_transitive_diamond_dedup_orphan_pruning_and_global_cache() {
     );
 }
 
+/// `path` as it is written inside a JSON string: Windows paths have backslashes.
+fn json_path(path: &std::path::Path) -> String {
+    path.display().to_string().replace('\\', "\\\\")
+}
+
 fn pkg_in(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
     let out = Command::new(rift_bin())
         .arg("pkg")
@@ -1072,7 +1077,7 @@ fn pkg_in(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
 fn a_git_revision_url_or_transport_in_a_manifest_or_lockfile_runs_no_command() {
     let dir = common::TestDir::new("pkg-git-options");
     let marker = dir.join("MARKER");
-    let run = format!("touch {}", marker.display());
+    let run = format!("touch {}", json_path(&marker));
     let option = format!("--upload-pack={run};");
     let git = |url: &str, rev: &str| format!(r#"{{ "git": "{url}", "rev": "{rev}" }}"#);
     let cases = [
@@ -1127,10 +1132,11 @@ fn a_package_from_a_remote_source_cannot_use_a_local_one() {
     let secret = dir.join("secret");
     std::fs::create_dir_all(&secret).unwrap();
     std::fs::write(secret.join("secret.rift"), "module secret\n").unwrap();
+    let path = json_path(&secret);
     for (i, source) in [
-        format!(r#"{{ "path": "{}" }}"#, secret.display()),
-        format!(r#"{{ "git": "file://{}" }}"#, secret.display()),
-        format!(r#"{{ "url": "file://{}/secret.rift" }}"#, secret.display()),
+        format!(r#"{{ "path": "{path}" }}"#),
+        format!(r#"{{ "git": "file://{path}" }}"#),
+        format!(r#"{{ "url": "file://{path}/secret.rift" }}"#),
     ]
     .iter()
     .enumerate()
@@ -1145,10 +1151,10 @@ fn a_package_from_a_remote_source_cannot_use_a_local_one() {
         .unwrap();
         let archive = dir.join(format!("lib{i}.tar.gz"));
         let packed = Command::new("tar")
+            // Relative names: some versions of tar read `D:` in a path as a host.
+            .current_dir(&lib)
             .arg("-czf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(&lib)
+            .arg(format!("../lib{i}.tar.gz"))
             .args(["lib.rift", "rift.json"])
             .status()
             .unwrap();
