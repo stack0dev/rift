@@ -975,7 +975,7 @@ unsafe extern "C" fn rt_wait(raw: *mut RawContext, site: u64, task: SlotPtr, out
                 panic!("waited for a value that is not a task; the checker should prevent this");
             };
             match t.outcome() {
-                Some(outcome) => outcome_to(cx, site, &t, outcome, out),
+                Some(outcome) => outcome_to(cx, site, &t, &outcome, out),
                 None => wait_then_outcome(cx, site, &t, out),
             }
         })
@@ -1037,7 +1037,7 @@ fn wait_then_outcome(cx: &mut Context, site: u64, t: &Task, out: SlotPtr) -> u64
     let outcome = t
         .outcome()
         .expect("`wait_pending` waited until the task finished");
-    outcome_to(cx, site, t, outcome, out)
+    outcome_to(cx, site, t, &outcome, out)
 }
 
 /// `rt_wait` for `t`, which has not finished (see `rt_wait`). `Err` with the stop of the

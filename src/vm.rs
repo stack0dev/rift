@@ -4123,9 +4123,11 @@ fn end_of(
 ) -> Result<Value, Trap> {
     let (owner, trap, panic) = run.take_cause();
     // Every task ended. A socket a cycle of values still holds is closed: none outlives
-    // the run. The jobs a stop left go with their arguments.
+    // the run. The jobs a stop left go with their arguments, and any remaining unreachable
+    // channel/task cycles are collected.
     run.close_sockets();
     run.drop_jobs_left();
+    run.collect_cycles_at_end();
     if let Some(payload) = panic.or(lost) {
         resume_unwind(payload);
     }
@@ -5436,40 +5438,40 @@ impl<'w, 'h> Machine<'w, 'h> {
         let Some(task) = v.opaque::<Task>() else {
             panic!("waited for {v:?}, which is not a task; the checker should prevent this");
         };
-        match task.outcome() {
-            Some(Outcome::Done(result)) => {
-                if self.observes {
-                    self.observe_wait(&task);
+        if let Some(outcome) = task.outcome() {
+            return match &*outcome {
+                Outcome::Done(result) => {
+                    if self.observes {
+                        self.observe_wait(&task);
+                    }
+                    let result = result.clone();
+                    self.push(result);
+                    Ok(false)
                 }
-                let result = result.clone();
-                self.push(result);
-                Ok(false)
-            }
-            Some(Outcome::Failed(trap)) => Err(trap.clone()),
-            Some(Outcome::Cancelled) => {
-                let mut unused = || {
-                    let n = self.limit - self.steps;
-                    self.limit = self.steps;
-                    n
-                };
-                let msg = if self.host.is_cancelled_at(&mut unused) {
-                    tasks::TASK_CANCELLED.into()
-                } else {
-                    tasks::WAITED_CANCELLED.into()
-                };
-                Err(Box::new(Trap {
-                    message: msg,
-                    frames: Vec::new(),
-                    spawns: Vec::new(),
-                    omitted: 0,
-                    waiting: Waited::none(),
-                }))
-            }
-            None => {
-                self.push(v);
-                Ok(true)
-            }
+                Outcome::Failed(trap) => Err(trap.clone()),
+                Outcome::Cancelled => {
+                    let mut unused = || {
+                        let n = self.limit - self.steps;
+                        self.limit = self.steps;
+                        n
+                    };
+                    let msg = if self.host.is_cancelled_at(&mut unused) {
+                        tasks::TASK_CANCELLED.into()
+                    } else {
+                        tasks::WAITED_CANCELLED.into()
+                    };
+                    Err(Box::new(Trap {
+                        message: msg,
+                        frames: Vec::new(),
+                        spawns: Vec::new(),
+                        omitted: 0,
+                        waiting: Waited::none(),
+                    }))
+                }
+            };
         }
+        self.push(v);
+        Ok(true)
     }
 
     /// `wait` for the task on top, which has not finished. When its job has not started,

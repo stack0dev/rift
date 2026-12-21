@@ -2513,6 +2513,8 @@ pub struct Run<'h> {
     /// The sockets the run made (`Here::adopt`), which a stop closes, and how many of them
     /// lived when the list was last cut down.
     sockets_made: Mutex<(Vec<WeakSocket>, usize)>,
+    /// Handle-scoped cycle collector for cyclic `Channel` and `Task` graphs.
+    cycles: crate::cycle::Cycles,
     /// The entry's call returned (`entry_returned`).
     returned: AtomicBool,
     /// The entry returned `Unit` or `Ok` (`entry_returned`).
@@ -2658,6 +2660,7 @@ impl<'h> Run<'h> {
             flying: AtomicUsize::new(0),
             never: AtomicUsize::new(0),
             sockets_made: Mutex::new((Vec::new(), 0)),
+            cycles: crate::cycle::Cycles::new(),
             returned: AtomicBool::new(false),
             returned_well: AtomicBool::new(false),
             trace_ended: AtomicBool::new(false),
@@ -4091,6 +4094,11 @@ impl<'h> Run<'h> {
         }
     }
 
+    /// Reclaims any remaining unreachable `Channel`/`Task` cycles once no task is running.
+    pub(crate) fn collect_cycles_at_end(&self) -> usize {
+        self.cycles.collect_at_end()
+    }
+
     /// The entry's call ended: `well` when it returned `Unit` or `Ok`, not when it
     /// stopped with a run-time error or returned `Err`. From now on, when nothing but
     /// tasks that wait on the network is left, the run stops (`strand`); its error is
@@ -4406,7 +4414,7 @@ impl<'h> Run<'h> {
     /// `SPINS` rounds before it blocks.
     fn wait_for(&self, task: &Task, caller: &TaskTree, cancel_ready: bool) -> Result<(), bool> {
         for _ in 0..SPINS {
-            if task.outcome().is_some() {
+            if task.is_finished() {
                 return Ok(());
             }
             if self.stopping() {
@@ -4423,7 +4431,7 @@ impl<'h> Run<'h> {
         self.blocked.fetch_add(1, Ordering::SeqCst);
         fence(Ordering::SeqCst);
         let r = loop {
-            if task.outcome().is_some() {
+            if task.is_finished() {
                 break Ok(());
             }
             if self.stopping() {
@@ -4452,6 +4460,11 @@ impl<'h> Run<'h> {
     /// On one thread no task blocks, and until a task waited (`switched`) no stack run
     /// waits, so it only sets the outcome, with plain stores (`Task::finish_alone`).
     pub fn finish(&self, task: &Task, outcome: Outcome, at: usize) {
+        if let Outcome::Done(ref v) = outcome
+            && crate::value::is_container(v)
+        {
+            self.cycles.register_task(task);
+        }
         if let Outcome::Failed(trap) = &outcome {
             self.audit(trap);
         }
@@ -4649,7 +4662,7 @@ impl<'h> Run<'h> {
                         }
                         node = next;
                     }
-                    if found || task.outcome().is_some() || self.stopping() {
+                    if found || task.is_finished() || self.stopping() {
                         break;
                     }
                     if round < 32 {
@@ -4952,8 +4965,10 @@ impl<'h> Run<'h> {
 }
 
 impl Drop for Run<'_> {
-    /// Frees the spare stack runs. Every stack run finished before the run returned.
+    /// Frees the spare stack runs and breaks any remaining unreachable handle cycles.
+    /// Every stack run finished before the run returned.
     fn drop(&mut self) {
+        self.cycles.collect_at_end();
         let p = self.pool.get_mut().unwrap_or_else(PoisonError::into_inner);
         assert!(
             p.live.is_empty()
@@ -5268,6 +5283,12 @@ impl Here<'_, '_> {
     /// Tries `op` on `c` at `turn`, and wakes the waiters it lets go on. Records the
     /// operation when the run records.
     fn attempt(&mut self, c: &Channel, op: Op, turn: Turn) -> Tried {
+        if let Op::Send(ref v) = op
+            && crate::value::is_container(v)
+            && c.mark_registered()
+        {
+            self.run.cycles.register_channel(c);
+        }
         let kind = op.kind();
         let (a, woken) = c.attempt(op, turn, self.run.orders && turn != Turn::Any);
         self.wake(woken);
@@ -7288,7 +7309,7 @@ impl Here<'_, '_> {
                     }
                 }
                 SelectArm::Wait(t) => {
-                    if t.outcome().is_some() {
+                    if t.is_finished() {
                         return Ok(Some(chosen(None, false)));
                     }
                 }
@@ -7491,7 +7512,7 @@ impl Here<'_, '_> {
     ) -> Result<Vec<usize>, String> {
         for arm in arms.iter() {
             if let SelectArm::Wait(t) = arm
-                && t.outcome().is_none()
+                && !t.is_finished()
             {
                 self.carry(t);
             }
@@ -7904,7 +7925,7 @@ impl Effects for Here<'_, '_> {
         self.publish();
         self.run.release();
         let r = loop {
-            if task.outcome().is_some() {
+            if task.is_finished() {
                 break Ok(());
             }
             if self.run.stopping() {
@@ -9259,7 +9280,10 @@ mod tests {
         here.leave_job();
         assert!(here.id().is_root());
         here.finished(&b, Outcome::Done(Value::Unit));
-        assert!(matches!(b.outcome(), Some(Outcome::Done(Value::Unit))));
+        assert!(matches!(
+            b.outcome().as_deref(),
+            Some(Outcome::Done(Value::Unit))
+        ));
         assert!(here.take_job(&b).is_none());
         // Tasks 1 and 2.1 are left on the queue, the oldest first.
         let first = here.next_queued().unwrap();
@@ -9486,7 +9510,9 @@ mod tests {
             run.close();
         });
         for (k, t) in tasks.iter().enumerate() {
-            assert!(matches!(t.outcome(), Some(Outcome::Done(Value::Int(n))) if *n == k as i64));
+            assert!(
+                matches!(t.outcome().as_deref(), Some(Outcome::Done(Value::Int(n))) if *n == k as i64)
+            );
         }
         drop(root);
     }
