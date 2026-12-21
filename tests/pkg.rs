@@ -1053,3 +1053,131 @@ fn pkg_transitive_diamond_dedup_orphan_pruning_and_global_cache() {
         "orphaned transitive leaf must be pruned"
     );
 }
+
+fn pkg_in(dir: &std::path::Path, args: &[&str]) -> (bool, String) {
+    let out = Command::new(rift_bin())
+        .arg("pkg")
+        .args(args)
+        .current_dir(dir)
+        .env("RIFT_STORE_DIR", dir.join("global-store"))
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_git_revision_url_or_transport_in_a_manifest_or_lockfile_runs_no_command() {
+    let dir = common::TestDir::new("pkg-git-options");
+    let marker = dir.join("MARKER");
+    let run = format!("touch {}", marker.display());
+    let option = format!("--upload-pack={run};");
+    let git = |url: &str, rev: &str| format!(r#"{{ "git": "{url}", "rev": "{rev}" }}"#);
+    let cases = [
+        (git("file:///nonexistent", &option), "Git revision"),
+        (git(&option, "main"), "Git URL"),
+        (git(&format!("ext::sh -c {run}"), "main"), "not allowed"),
+        (r#"{ "url": "--config=x.rift" }"#.into(), "package URL"),
+    ];
+    for (i, (source, error)) in cases.iter().enumerate() {
+        let manifest = format!(r#"{{ "name": "p", "dependencies": {{ "deep": {source} }} }}"#);
+
+        // As a dependency of the project itself.
+        let app = dir.join(format!("app{i}"));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("rift.json"), &manifest).unwrap();
+        let (ok, stderr) = pkg_in(&app, &["sync"]);
+        assert!(!ok && stderr.contains(error), "{source}: {stderr}");
+
+        // As a dependency of a library that the project adds.
+        let lib = dir.join(format!("lib{i}"));
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("rift.json"), &manifest).unwrap();
+        std::fs::write(lib.join("lib.rift"), "module lib\n").unwrap();
+        let user = dir.join(format!("user{i}"));
+        std::fs::create_dir_all(&user).unwrap();
+        let (ok, stderr) = pkg_in(&user, &["add", "lib", lib.to_str().unwrap()]);
+        assert!(!ok && stderr.contains(error), "{source}: {stderr}");
+    }
+
+    // A lockfile has its own revision, which `sync` prefers to the one in the source.
+    let app = dir.join("locked");
+    std::fs::create_dir_all(&app).unwrap();
+    let hash = "0".repeat(64);
+    std::fs::write(
+        app.join("rift.lock"),
+        format!(
+            r#"{{ "version": 1, "packages": [{{ "name": "deep", "source": "git+file:///nonexistent",
+            "rev": "{option}", "hash": "sha256:{hash}", "files": 1, "direct": true,
+            "effects": [], "extern_c": [] }}] }}"#
+        ),
+    )
+    .unwrap();
+    let (ok, stderr) = pkg_in(&app, &["sync"]);
+    assert!(!ok && stderr.contains("Git revision"), "{stderr}");
+    assert!(!marker.exists(), "a package value ran a command");
+}
+
+#[test]
+fn a_package_from_a_remote_source_cannot_use_a_local_one() {
+    use std::io::{Read, Write};
+    let dir = common::TestDir::new("pkg-remote-local");
+    let secret = dir.join("secret");
+    std::fs::create_dir_all(&secret).unwrap();
+    std::fs::write(secret.join("secret.rift"), "module secret\n").unwrap();
+    for (i, source) in [
+        format!(r#"{{ "path": "{}" }}"#, secret.display()),
+        format!(r#"{{ "git": "file://{}" }}"#, secret.display()),
+        format!(r#"{{ "url": "file://{}/secret.rift" }}"#, secret.display()),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let lib = dir.join(format!("lib{i}"));
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("lib.rift"), "module lib\n").unwrap();
+        std::fs::write(
+            lib.join("rift.json"),
+            format!(r#"{{ "name": "lib", "dependencies": {{ "secret": {source} }} }}"#),
+        )
+        .unwrap();
+        let archive = dir.join(format!("lib{i}.tar.gz"));
+        let packed = Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&lib)
+            .args(["lib.rift", "rift.json"])
+            .status()
+            .unwrap();
+        assert!(packed.success());
+        let body = std::fs::read(&archive).unwrap();
+
+        // Nothing joins this thread, so a client that never connects cannot hold the test.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") && conn.read(&mut byte).unwrap() == 1 {
+                request.push(byte[0]);
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            conn.write_all(head.as_bytes()).unwrap();
+            conn.write_all(&body).unwrap();
+        });
+
+        let app = dir.join(format!("app{i}"));
+        std::fs::create_dir_all(&app).unwrap();
+        let url = format!("http://127.0.0.1:{port}/lib.tar.gz");
+        let (ok, stderr) = pkg_in(&app, &["add", "lib", &url]);
+        assert!(!ok && stderr.contains("is remote"), "{source}: {stderr}");
+        assert!(!app.join("rift.lock").exists());
+    }
+}

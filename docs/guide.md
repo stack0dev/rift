@@ -126,7 +126,9 @@ Print it with `rift guide`. It always matches the installed compiler.
   `rift pkg remove <name> [dir] [--gc]` removes a dependency and any orphaned transitive deps
   (pruning `.rift/store/` with `--gc`); `rift pkg gc [dir] [--global]` prunes unreferenced local
   entries or corrupt global cache entries.
-  Zero code runs at install time (`core.hooksPath=/dev/null`, symlinks/traversal rejected); every
+  Zero code runs at install time (`core.hooksPath=/dev/null`, symlinks/traversal rejected). A URL or
+  revision that starts with `-` is refused. Git can use only `https`, `http`, `ssh`, `git` and `file`. A
+  package from a remote source cannot depend on a local path or a `file://` URL. Every
   package's authority (effects and `extern "C"` bindings) is derived directly from its signatures,
   and `rift pkg upgrade` (or `update`, supporting `--dry-run` and `--json`) refuses authority
   escalation unless `--allow-new-authority` is passed. The project daemon (`rift mcp`)
